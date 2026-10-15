@@ -28,8 +28,12 @@ export const PROBE_DELAY_MS = 1500;
 /** A stuck compositor never answers a capture, so do not wait on it forever. */
 export const PROBE_TIMEOUT_MS = 2000;
 
-/** How long to give the restarted GPU process before the confirmation probe. */
-export const VERIFY_DELAY_MS = 2500;
+/**
+ * How long to give the restarted GPU process before the confirmation probe.
+ * 2.5 s was enough on three wakes and too short on a fourth (the capture hit
+ * UnknownVizError while the new process was still coming up), so 5 s.
+ */
+export const VERIFY_DELAY_MS = 5000;
 
 /**
  * The probe rect in DIPs. Maestro's top-left corner always carries the wordmark
