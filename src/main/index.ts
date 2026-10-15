@@ -281,6 +281,7 @@ import {
 	createSettingsWatcher,
 	createWindowManager,
 	createQuitHandler,
+	createGpuWakeRecovery,
 	closeCadenzaHudWindow,
 	claimDataDirForDesktop,
 	type QuitHandler,
@@ -4117,6 +4118,12 @@ app
 			}
 		});
 
+		// A GPU process that wakes up mute leaves the window black while the
+		// renderer keeps working (macOS 27 + Electron 41, reproduced 2026-10-14).
+		// Probe the window after each wake and restart the GPU process if it is
+		// showing nothing. Renderer state survives; no reload is involved.
+		const gpuWakeRecovery = createGpuWakeRecovery({ getMainWindow: () => mainWindow });
+
 		// The main process is the only place that can measure a sleep gap: the
 		// renderer is frozen through the whole suspend and its Page Visibility
 		// state never changes, so a renderer-side `Date.now()` span silently
@@ -4135,6 +4142,7 @@ app
 				`System resumed from sleep/suspend (slept ${Math.round(sleptMs / 1000)}s)`,
 				'PowerMonitor'
 			);
+			gpuWakeRecovery.onResume();
 			// Broadcast: every window runs its own Auto Run timers, so a secondary
 			// window must hear about the sleep too.
 			for (const win of BrowserWindow.getAllWindows()) {

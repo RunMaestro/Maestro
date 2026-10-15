@@ -25,3 +25,8 @@ export {
 	type SettingsWatcherDependencies,
 } from './settings-watcher';
 export { claimDataDirForDesktop, type DataDirClaim, type DataDirGuardDeps } from './data-dir-guard';
+export {
+	createGpuWakeRecovery,
+	type GpuWakeRecovery,
+	type GpuWakeRecoveryDeps,
+} from './gpu-wake-recovery';

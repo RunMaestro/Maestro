@@ -1,0 +1,230 @@
+/**
+ * Tests for GPU wake recovery: the probe-and-restart that repaints a window
+ * left black by a GPU process that wakes up mute.
+ */
+
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import type { BrowserWindow } from 'electron';
+
+const { mockLogger, mockGetAppMetrics } = vi.hoisted(() => ({
+	mockLogger: {
+		debug: vi.fn(),
+		info: vi.fn(),
+		warn: vi.fn(),
+		error: vi.fn(),
+	},
+	mockGetAppMetrics: vi.fn(() => [] as Array<{ pid: number; type: string }>),
+}));
+
+vi.mock('electron', () => ({
+	app: { getAppMetrics: mockGetAppMetrics },
+}));
+
+vi.mock('../../../main/utils/logger', () => ({
+	logger: mockLogger,
+}));
+
+import {
+	createGpuWakeRecovery,
+	isFlatBitmap,
+	PROBE_DELAY_MS,
+	PROBE_RECT,
+	PROBE_TIMEOUT_MS,
+	VERIFY_DELAY_MS,
+} from '../../../main/app-lifecycle/gpu-wake-recovery';
+
+const METRICS = [
+	{ pid: 100, type: 'Browser' },
+	{ pid: 200, type: 'GPU' },
+	{ pid: 300, type: 'Tab' },
+];
+
+function flatImage(width = 4, height = 4) {
+	return {
+		isEmpty: () => false,
+		toBitmap: () => Buffer.alloc(width * height * 4, 0x0b),
+	};
+}
+
+function paintedImage() {
+	const bitmap = Buffer.alloc(16 * 4, 0x0b);
+	bitmap[5 * 4] = 0xff;
+	return {
+		isEmpty: () => false,
+		toBitmap: () => bitmap,
+	};
+}
+
+function emptyImage() {
+	return {
+		isEmpty: () => true,
+		toBitmap: () => Buffer.alloc(0),
+	};
+}
+
+function fakeWindow(capturePage: ReturnType<typeof vi.fn>) {
+	return {
+		isDestroyed: () => false,
+		webContents: {
+			isDestroyed: () => false,
+			capturePage,
+		},
+	} as unknown as BrowserWindow;
+}
+
+describe('isFlatBitmap', () => {
+	it('treats an empty buffer as flat', () => {
+		expect(isFlatBitmap(Buffer.alloc(0))).toBe(true);
+	});
+
+	it('is true when every pixel matches the first', () => {
+		expect(isFlatBitmap(Buffer.alloc(8 * 4, 0x0b))).toBe(true);
+	});
+
+	it('is false when any channel of any pixel differs', () => {
+		const bitmap = Buffer.alloc(8 * 4, 0x0b);
+		bitmap[3 * 4 + 2] = 0x0c;
+		expect(isFlatBitmap(bitmap)).toBe(false);
+	});
+});
+
+describe('createGpuWakeRecovery', () => {
+	let capturePage: ReturnType<typeof vi.fn>;
+	let killProcess: ReturnType<typeof vi.fn>;
+
+	beforeEach(() => {
+		vi.useFakeTimers();
+		capturePage = vi.fn();
+		killProcess = vi.fn();
+		mockGetAppMetrics.mockReset();
+		mockGetAppMetrics.mockReturnValue(METRICS);
+		Object.values(mockLogger).forEach((fn) => fn.mockReset());
+	});
+
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	function build(overrides: Partial<Parameters<typeof createGpuWakeRecovery>[0]> = {}) {
+		return createGpuWakeRecovery({
+			getMainWindow: () => fakeWindow(capturePage),
+			getAppMetrics: mockGetAppMetrics,
+			killProcess,
+			isAffectedPlatform: () => true,
+			...overrides,
+		});
+	}
+
+	it('does nothing on a platform that is not affected', async () => {
+		const recovery = build({ isAffectedPlatform: () => false });
+		recovery.onResume();
+		await vi.advanceTimersByTimeAsync(PROBE_DELAY_MS + PROBE_TIMEOUT_MS);
+		expect(capturePage).not.toHaveBeenCalled();
+		expect(killProcess).not.toHaveBeenCalled();
+	});
+
+	it('waits for the compositor to settle, then probes the corner of the window', async () => {
+		capturePage.mockResolvedValue(paintedImage());
+		const recovery = build();
+		recovery.onResume();
+		await vi.advanceTimersByTimeAsync(PROBE_DELAY_MS - 1);
+		expect(capturePage).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(1);
+		expect(capturePage).toHaveBeenCalledWith(PROBE_RECT);
+	});
+
+	it('leaves a healthy window alone', async () => {
+		capturePage.mockResolvedValue(paintedImage());
+		const recovery = build();
+		const result = await recovery.recoverNow();
+		expect(result).toEqual({ verdict: 'healthy', restarted: false });
+		expect(killProcess).not.toHaveBeenCalled();
+	});
+
+	it('restarts only the GPU process when the capture is one flat color', async () => {
+		capturePage.mockResolvedValue(flatImage());
+		const recovery = build();
+		const result = await recovery.recoverNow();
+		expect(result).toEqual({ verdict: 'blank', restarted: true });
+		expect(killProcess).toHaveBeenCalledTimes(1);
+		expect(killProcess).toHaveBeenCalledWith(200);
+	});
+
+	it('restarts the GPU process when the capture never answers', async () => {
+		capturePage.mockReturnValue(new Promise(() => {}));
+		const recovery = build();
+		const pending = recovery.recoverNow();
+		await vi.advanceTimersByTimeAsync(PROBE_TIMEOUT_MS);
+		const result = await pending;
+		expect(result).toEqual({ verdict: 'timeout', restarted: true });
+		expect(killProcess).toHaveBeenCalledWith(200);
+	});
+
+	it('restarts the GPU process when the capture throws', async () => {
+		capturePage.mockRejectedValue(new Error('compositor gone'));
+		const recovery = build();
+		const result = await recovery.recoverNow();
+		expect(result).toEqual({ verdict: 'error', restarted: true });
+		expect(killProcess).toHaveBeenCalledWith(200);
+	});
+
+	it('does not judge a window it cannot see', async () => {
+		capturePage.mockResolvedValue(emptyImage());
+		const recovery = build();
+		const result = await recovery.recoverNow();
+		expect(result).toEqual({ verdict: 'empty', restarted: false });
+		expect(killProcess).not.toHaveBeenCalled();
+	});
+
+	it('skips a window that is gone', async () => {
+		const recovery = build({ getMainWindow: () => null });
+		const result = await recovery.recoverNow();
+		expect(result).toEqual({ verdict: 'empty', restarted: false });
+		expect(capturePage).not.toHaveBeenCalled();
+	});
+
+	it('reports when there is no GPU process to restart', async () => {
+		capturePage.mockResolvedValue(flatImage());
+		mockGetAppMetrics.mockReturnValue([{ pid: 100, type: 'Browser' }]);
+		const recovery = build();
+		const result = await recovery.recoverNow();
+		expect(result).toEqual({ verdict: 'blank', restarted: false });
+		expect(killProcess).not.toHaveBeenCalled();
+		expect(mockLogger.warn).toHaveBeenCalledWith(
+			'No GPU process found to restart',
+			'GpuWakeRecovery'
+		);
+	});
+
+	it('collapses several resume events into one probe', async () => {
+		capturePage.mockResolvedValue(paintedImage());
+		const recovery = build();
+		recovery.onResume();
+		recovery.onResume();
+		recovery.onResume();
+		await vi.advanceTimersByTimeAsync(PROBE_DELAY_MS);
+		expect(capturePage).toHaveBeenCalledTimes(1);
+	});
+
+	it('probes again after a restart and logs the outcome', async () => {
+		capturePage.mockResolvedValueOnce(flatImage()).mockResolvedValueOnce(paintedImage());
+		const recovery = build();
+		await recovery.recoverNow();
+		expect(capturePage).toHaveBeenCalledTimes(1);
+		await vi.advanceTimersByTimeAsync(VERIFY_DELAY_MS);
+		expect(capturePage).toHaveBeenCalledTimes(2);
+		expect(mockLogger.info).toHaveBeenCalledWith(
+			'Window probe after GPU restart: healthy',
+			'GpuWakeRecovery'
+		);
+	});
+
+	it('dispose cancels a pending probe', async () => {
+		capturePage.mockResolvedValue(paintedImage());
+		const recovery = build();
+		recovery.onResume();
+		recovery.dispose();
+		await vi.advanceTimersByTimeAsync(PROBE_DELAY_MS);
+		expect(capturePage).not.toHaveBeenCalled();
+	});
+});
