@@ -24,6 +24,12 @@ export const TAB_WINDOW_MIN_HEIGHT = 360;
 /** Space left between an owner window and a tab window opened beside it. */
 const TAB_WINDOW_GAP = 16;
 
+/**
+ * Where the drop point sits inside a tab window opened by dragging a chip out:
+ * over the header, so the released tab lands under the cursor.
+ */
+export const TAB_WINDOW_DROP_OFFSET = { x: 120, y: 16 };
+
 /** A minimum window size, in DIPs. */
 export type MinWindowSize = { width: number; height: number };
 
@@ -160,6 +166,8 @@ export function resolveVisibleWindowPosition(state: {
  * Resolves where a NEW tab window opens (Tab Windows TW-1). A restored tab
  * window uses its saved bounds instead.
  *
+ * - A chip was dragged out of its window (`dropPoint`): open under the drop
+ *   point, offset by {@link TAB_WINDOW_DROP_OFFSET}, on that point's display.
  * - The cursor is on another display than the owner window (or there is no
  *   owner): center the window on the cursor's display, so a pop-out lands on the
  *   monitor the user is working on.
@@ -172,10 +180,34 @@ export function resolveVisibleWindowPosition(state: {
 export function resolveTabWindowPlacement(state: {
 	ownerBounds?: DisplayWorkArea;
 	cursor?: { x: number; y: number };
+	dropPoint?: { x: number; y: number };
 	width: number;
 	height: number;
 }): { x: number; y: number; width: number; height: number } {
-	const { ownerBounds, cursor } = state;
+	const { ownerBounds, cursor, dropPoint } = state;
+
+	if (dropPoint) {
+		const workArea = screen.getDisplayNearestPoint(dropPoint).workArea;
+		const width = Math.min(state.width, workArea.width);
+		const height = Math.min(state.height, workArea.height);
+		const clamp = (value: number, min: number, max: number) =>
+			Math.round(Math.min(Math.max(value, min), max));
+		return {
+			x: clamp(
+				dropPoint.x - TAB_WINDOW_DROP_OFFSET.x,
+				workArea.x,
+				workArea.x + workArea.width - width
+			),
+			y: clamp(
+				dropPoint.y - TAB_WINDOW_DROP_OFFSET.y,
+				workArea.y,
+				workArea.y + workArea.height - height
+			),
+			width,
+			height,
+		};
+	}
+
 	const ownerDisplay = ownerBounds ? screen.getDisplayMatching(ownerBounds) : undefined;
 	const cursorDisplay = cursor ? screen.getDisplayNearestPoint(cursor) : undefined;
 

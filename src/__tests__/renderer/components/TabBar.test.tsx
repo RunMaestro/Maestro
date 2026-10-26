@@ -4333,6 +4333,121 @@ describe('FileTab overlay menu', () => {
 	});
 });
 
+describe('Drag a tab out of the window (Tab Windows)', () => {
+	// The window sits at (0, 0) on screen and is 1000x800, so x = 1500 is outside.
+	const FRAME = { screenX: 0, screenY: 0, outerWidth: 1000, outerHeight: 800 };
+	const savedFrame: Partial<Record<keyof typeof FRAME, number>> = {};
+
+	beforeEach(() => {
+		Element.prototype.scrollTo = vi.fn();
+		for (const [key, value] of Object.entries(FRAME) as Array<[keyof typeof FRAME, number]>) {
+			savedFrame[key] = window[key];
+			Object.defineProperty(window, key, { value, configurable: true, writable: true });
+		}
+	});
+
+	afterEach(() => {
+		for (const [key, value] of Object.entries(savedFrame)) {
+			Object.defineProperty(window, key, { value, configurable: true, writable: true });
+		}
+	});
+
+	const aiTab = createTab({ id: 'ai-tab-1', name: 'AI Tab 1', agentSessionId: 'sess-1' });
+	const fileTab: FilePreviewTab = {
+		id: 'file-tab-1',
+		path: '/path/to/file1.ts',
+		name: 'file1',
+		extension: '.ts',
+		content: 'const x = 1;',
+		scrollTop: 0,
+		searchQuery: '',
+		editMode: false,
+		editContent: undefined,
+		createdAt: Date.now(),
+		lastModified: Date.now(),
+	};
+	const unifiedTabs = [
+		{ type: 'ai' as const, id: 'ai-tab-1', data: aiTab },
+		{ type: 'file' as const, id: 'file-tab-1', data: fileTab },
+	];
+
+	function renderBar(onTabDragOut?: ReturnType<typeof vi.fn>) {
+		render(
+			<TabBar
+				tabs={[aiTab]}
+				activeTabId="ai-tab-1"
+				theme={mockTheme}
+				onTabSelect={vi.fn()}
+				onTabClose={vi.fn()}
+				onNewTab={vi.fn()}
+				onUnifiedTabReorder={vi.fn()}
+				unifiedTabs={unifiedTabs}
+				activeFileTabId={null}
+				onFileTabSelect={vi.fn()}
+				onFileTabClose={vi.fn()}
+				onTabDragOut={onTabDragOut}
+			/>
+		);
+	}
+
+	// jsdom has no DragEvent, so dispatch a MouseEvent (it carries screenX/Y)
+	// and attach the dataTransfer the way the browser does.
+	function dragOut(chip: Element, screenX: number, screenY: number, dropEffect = 'none') {
+		fireEvent.dragStart(chip, { dataTransfer: { effectAllowed: '', setData: vi.fn() } });
+		const end = new MouseEvent('dragend', { bubbles: true, screenX, screenY });
+		Object.defineProperty(end, 'dataTransfer', { value: { dropEffect } });
+		fireEvent(chip, end);
+	}
+
+	it('pops out an AI tab released outside the window, at the release point', () => {
+		const onTabDragOut = vi.fn();
+		renderBar(onTabDragOut);
+
+		dragOut(screen.getByText('AI Tab 1').closest('[data-tab-id]')!, 1500, 300);
+
+		expect(onTabDragOut).toHaveBeenCalledWith({ type: 'ai', id: 'ai-tab-1' }, { x: 1500, y: 300 });
+	});
+
+	it('pops out a file tab with its own tab type', () => {
+		const onTabDragOut = vi.fn();
+		renderBar(onTabDragOut);
+
+		dragOut(screen.getByText('file1').closest('[data-tab-id]')!, 400, 900);
+
+		expect(onTabDragOut).toHaveBeenCalledWith(
+			{ type: 'file', id: 'file-tab-1' },
+			{ x: 400, y: 900 }
+		);
+	});
+
+	it('does nothing for a release inside the window', () => {
+		const onTabDragOut = vi.fn();
+		renderBar(onTabDragOut);
+
+		dragOut(screen.getByText('AI Tab 1').closest('[data-tab-id]')!, 500, 300);
+
+		expect(onTabDragOut).not.toHaveBeenCalled();
+	});
+
+	it('does nothing when a drop target took the drop', () => {
+		const onTabDragOut = vi.fn();
+		renderBar(onTabDragOut);
+
+		dragOut(screen.getByText('AI Tab 1').closest('[data-tab-id]')!, 1500, 300, 'move');
+
+		expect(onTabDragOut).not.toHaveBeenCalled();
+	});
+
+	it('still ends the drag cleanly when drag-out is not offered', () => {
+		renderBar(undefined);
+		const chip = screen.getByText('AI Tab 1').closest('[data-tab-id]')!;
+
+		dragOut(chip, 1500, 300);
+
+		expect(chip).not.toHaveClass('opacity-50');
+	});
+});
+
 describe('Unified tabs drag and drop', () => {
 	const mockOnUnifiedTabReorder = vi.fn();
 	const mockOnTabReorder = vi.fn();

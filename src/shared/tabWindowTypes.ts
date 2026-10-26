@@ -97,6 +97,18 @@ export type TabWindowChannel = (typeof TAB_WINDOW_CHANNELS)[keyof typeof TAB_WIN
 export interface TabWindowPopOutOptions {
 	/** Add the tab without raising the tab window or taking focus. */
 	background?: boolean;
+	/**
+	 * Screen point the tab was dragged out to. A NEW tab window opens there, so
+	 * the tab lands under the cursor; an agent's existing tab window stays put.
+	 */
+	at?: { x: number; y: number };
+}
+
+/** Whether `value` is a usable {@link TabWindowPopOutOptions.at} screen point. */
+export function isTabWindowDropPoint(value: unknown): value is { x: number; y: number } {
+	if (!value || typeof value !== 'object') return false;
+	const { x, y } = value as { x?: unknown; y?: unknown };
+	return typeof x === 'number' && Number.isFinite(x) && typeof y === 'number' && Number.isFinite(y);
 }
 
 /** Answer of {@link TAB_WINDOW_CHANNELS.popOut}. */

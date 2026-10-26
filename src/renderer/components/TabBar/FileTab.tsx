@@ -43,7 +43,7 @@ export interface FileTabProps {
 	onDragStart: (tabId: string, e: React.DragEvent) => void;
 	/** Stable callback - receives tabId and event */
 	onDragOver: (tabId: string, e: React.DragEvent) => void;
-	onDragEnd: () => void;
+	onDragEnd: (e: React.DragEvent) => void;
 	/** Stable callback - receives tabId and event */
 	onDrop: (tabId: string, e: React.DragEvent) => void;
 	isDragging: boolean;

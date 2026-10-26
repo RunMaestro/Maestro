@@ -26,6 +26,7 @@ import { SearchPopover } from './SearchPopover';
 import { isUnifiedTabActive, getShortcutHint } from './tabBarUtils';
 import { buildFileTabDisplayNames } from '../../hooks/tabs/internal/filePreviewTabHelpers';
 import { useEventListener } from '../../hooks/utils/useEventListener';
+import { tabDragOutPoint } from '../../utils/tabDragOut';
 import { useWindowOwnsSession } from '../../contexts/WindowContext';
 import { useDragAutoScroll } from '../../hooks/ui/useDragAutoScroll';
 import type { TabBarProps } from './types';
@@ -62,6 +63,7 @@ function TabBarInner({
 	onExportHtml,
 	onSnooze,
 	onTabWindowMove,
+	onTabDragOut,
 	onPublishGist,
 	ghCliAvailable,
 	showUnreadOnly: showUnreadOnlyProp,
@@ -403,10 +405,20 @@ function TabBarInner({
 		[draggingTabId]
 	);
 
-	const handleDragEnd = useCallback(() => {
-		setDraggingTabId(null);
-		setDragOverTabId(null);
-	}, []);
+	const handleDragEnd = useCallback(
+		(e?: React.DragEvent) => {
+			// Tab Windows: a chip released outside the window, where nothing took the
+			// drop, pops out under the cursor. A group chip has no tab to pop out.
+			if (e && onTabDragOut && draggingTabId) {
+				const at = tabDragOutPoint(e);
+				const type = unifiedTabs ? unifiedTabs.find((ut) => ut.id === draggingTabId)?.type : 'ai';
+				if (at && type && type !== 'group') onTabDragOut({ type, id: draggingTabId }, at);
+			}
+			setDraggingTabId(null);
+			setDragOverTabId(null);
+		},
+		[onTabDragOut, draggingTabId, unifiedTabs]
+	);
 
 	// Defensive cleanup for a stuck drag highlight. When a chip is dragged out of
 	// the strip and into a tiled group, its ref is pulled from unifiedTabOrder and

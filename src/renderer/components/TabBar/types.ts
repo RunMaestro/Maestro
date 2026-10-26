@@ -42,6 +42,12 @@ export interface TabBarProps {
 	 * "Dock to Main Window" inside a tab window. Omit to hide it (web-desktop).
 	 */
 	onTabWindowMove?: (ref: TabWindowTabRef) => void;
+	/**
+	 * Tab Windows: a chip dragged out of the window and released where nothing
+	 * took the drop. `at` is the release point in screen coordinates. Omit to
+	 * keep drag-out inert (web-desktop, and inside a tab window).
+	 */
+	onTabDragOut?: (ref: TabWindowTabRef, at: { x: number; y: number }) => void;
 	/** Handler to publish tab context as GitHub Gist */
 	onPublishGist?: (tabId: string) => void;
 	/** Whether GitHub CLI is available for gist publishing */

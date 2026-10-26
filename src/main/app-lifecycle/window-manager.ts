@@ -134,8 +134,9 @@ export interface WindowManager {
 	 *
 	 * With no `bounds` the window opens at about 900x700 beside the agent's owner
 	 * window, or centered on the cursor's display when that is another display.
-	 * A restore passes the saved `bounds`. `background` shows it without taking
-	 * focus.
+	 * A restore passes the saved `bounds`. `at` (a chip dragged out of its
+	 * window) opens it under that screen point instead. `background` shows it
+	 * without taking focus.
 	 *
 	 * Closing the window docks its tabs (TW-9): their refs leave the registry,
 	 * which broadcasts `tab-window-changed`, so the owner shows them again. When
@@ -147,6 +148,7 @@ export interface WindowManager {
 		activeTabRef?: TabWindowTabRef | null;
 		bounds?: Partial<SharedWindowState>;
 		background?: boolean;
+		at?: { x: number; y: number };
 	}) => BrowserWindow;
 }
 
@@ -557,7 +559,14 @@ export function createWindowManager(deps: WindowManagerDependencies): WindowMana
 			return browserWindow;
 		},
 
-		createTabWindow: ({ agentId, tabRefs, activeTabRef, bounds, background }): BrowserWindow => {
+		createTabWindow: ({
+			agentId,
+			tabRefs,
+			activeTabRef,
+			bounds,
+			background,
+			at,
+		}): BrowserWindow => {
 			if (!windowRegistry) throw new Error('A tab window needs the window registry');
 			if (tabRefs.length === 0) throw new Error('A tab window needs at least one tab');
 			// Refuse BEFORE building a BrowserWindow, so a second window for the
@@ -570,7 +579,7 @@ export function createWindowManager(deps: WindowManagerDependencies): WindowMana
 			const browserWindow = createBrowserWindow({
 				windowId,
 				sessionIds: [],
-				bounds: bounds ?? placeNewTabWindow(windowRegistry, agentId),
+				bounds: bounds ?? placeNewTabWindow(windowRegistry, agentId, at),
 				isMain: false,
 				mode: 'tab',
 				minSize: TAB_WINDOW_MIN_SIZE,
@@ -633,15 +642,21 @@ export function createWindowManager(deps: WindowManagerDependencies): WindowMana
 /**
  * Bounds for a new tab window: the default size, beside the agent's owner
  * window (the primary when no window owns it), or centered on the cursor's
- * display when that is another display.
+ * display when that is another display. Under `dropPoint` when a chip was
+ * dragged out to it.
  */
-function placeNewTabWindow(registry: WindowRegistry, agentId: string): WindowCreationBounds {
+function placeNewTabWindow(
+	registry: WindowRegistry,
+	agentId: string,
+	dropPoint?: { x: number; y: number }
+): WindowCreationBounds {
 	const owner = registry.getOwnerWindowForAgent(agentId);
 	const ownerBounds =
 		owner && !owner.browserWindow.isDestroyed() ? owner.browserWindow.getBounds() : undefined;
 	return resolveTabWindowPlacement({
 		ownerBounds,
 		cursor: screen.getCursorScreenPoint(),
+		dropPoint,
 		width: TAB_WINDOW_DEFAULT_WIDTH,
 		height: TAB_WINDOW_DEFAULT_HEIGHT,
 	});

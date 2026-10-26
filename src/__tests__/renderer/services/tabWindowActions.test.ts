@@ -150,6 +150,15 @@ describe('popOutTab', () => {
 		expect(api.popOut).toHaveBeenCalledWith(AGENT, { type: 'ai', id: 'a2' }, { background: true });
 	});
 
+	it('forwards the drop point of a chip dragged out of the window', async () => {
+		await popOutTab(AGENT, { type: 'ai', id: 'a2' }, { at: { x: 10, y: 20 } });
+		expect(api.popOut).toHaveBeenCalledWith(
+			AGENT,
+			{ type: 'ai', id: 'a2' },
+			{ background: false, at: { x: 10, y: 20 } }
+		);
+	});
+
 	it('passes a refusal from main through', async () => {
 		api.popOut.mockResolvedValue({ poppedOut: false, error: 'nope' });
 		expect(await popOutTab(AGENT, { type: 'ai', id: 'a2' })).toEqual({
@@ -310,6 +319,15 @@ describe('popOutTabFromUi / dockTabFromUi', () => {
 		await popOutTabFromUi(AGENT, { type: 'ai', id: 'a2' });
 		expect(api.popOut).toHaveBeenCalledWith(AGENT, { type: 'ai', id: 'a2' }, { background: false });
 		expect(notifyToast).not.toHaveBeenCalled();
+	});
+
+	it('pops out a dragged-out chip at its drop point', async () => {
+		await popOutTabFromUi(AGENT, { type: 'ai', id: 'a2' }, { at: { x: 300, y: 400 } });
+		expect(api.popOut).toHaveBeenCalledWith(
+			AGENT,
+			{ type: 'ai', id: 'a2' },
+			{ background: false, at: { x: 300, y: 400 } }
+		);
 	});
 
 	it('shows a pop-out refusal as a toast', async () => {

@@ -24,6 +24,7 @@ import { toTabWindowInfo, type WindowRegistry } from './window-registry';
 import { isSingleTabRef } from '../shared/unifiedTabRef';
 import {
 	TAB_WINDOW_CHANNELS,
+	isTabWindowDropPoint,
 	isTabWindowIntent,
 	isTabWindowSessionPatch,
 	type TabWindowDockResult,
@@ -73,7 +74,8 @@ export function isStoredAiTabHidden(
  * Pop one of `agentId`'s tabs out into the agent's tab window. Reuses the
  * agent's window when it has one (TW-4), else opens it. The window is raised
  * and the tab shown unless `background` is set, in which case the tab joins
- * the strip and nothing on screen moves.
+ * the strip and nothing on screen moves. A new window opens at `at` when set
+ * (a chip dragged out of its window).
  */
 export function popOutTab(
 	deps: TabWindowServiceDeps,
@@ -105,7 +107,12 @@ export function popOutTab(
 		return { poppedOut: true, windowId: existing.id, created: false };
 	}
 
-	const browserWindow = deps.manager.createTabWindow({ agentId, tabRefs: [tabRef], background });
+	const browserWindow = deps.manager.createTabWindow({
+		agentId,
+		tabRefs: [tabRef],
+		background,
+		...(isTabWindowDropPoint(options.at) ? { at: options.at } : {}),
+	});
 	const created = registry.getTabWindowForAgent(agentId);
 	if (!created || created.browserWindow !== browserWindow) {
 		// createTabWindow registers the window itself, so this means it opened

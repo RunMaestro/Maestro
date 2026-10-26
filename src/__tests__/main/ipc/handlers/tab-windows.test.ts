@@ -243,6 +243,25 @@ describe('Tab Windows IPC Handlers', () => {
 			expect(createTabWindow).toHaveBeenCalledWith(expect.objectContaining({ background: true }));
 		});
 
+		it('passes a drag-out drop point to the factory and drops a malformed one', async () => {
+			await invoke('tabWindows:popOut', 'agent-1', AI_TAB, { at: { x: 1200, y: 40 } });
+			expect(createTabWindow).toHaveBeenLastCalledWith(
+				expect.objectContaining({ at: { x: 1200, y: 40 } })
+			);
+
+			await invoke('tabWindows:popOut', 'agent-2', { type: 'ai', id: 'other' }, { at: { x: 'a' } });
+			expect(createTabWindow.mock.calls.at(-1)?.[0]).not.toHaveProperty('at');
+		});
+
+		it('leaves an existing tab window where it is when a chip is dragged out to it', async () => {
+			await invoke('tabWindows:popOut', 'agent-1', AI_TAB);
+
+			const result = await invoke('tabWindows:popOut', 'agent-1', FILE_TAB, { at: { x: 5, y: 5 } });
+
+			expect(createTabWindow).toHaveBeenCalledTimes(1);
+			expect(result).toMatchObject({ poppedOut: true, created: false });
+		});
+
 		it('adds a second tab of the same agent to its existing window and raises it (TW-4)', async () => {
 			await invoke('tabWindows:popOut', 'agent-1', AI_TAB);
 			const entry = registry.getTabWindowForAgent('agent-1')!;

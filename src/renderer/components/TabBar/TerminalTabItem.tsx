@@ -40,7 +40,7 @@ export interface TerminalTabItemProps {
 	onRename?: (tabId: string) => void;
 	onDragStart: (tabId: string, e: React.DragEvent) => void;
 	onDragOver: (tabId: string, e: React.DragEvent) => void;
-	onDragEnd: () => void;
+	onDragEnd: (e: React.DragEvent) => void;
 	onDrop: (tabId: string, e: React.DragEvent) => void;
 	isDragging: boolean;
 	isDragOver: boolean;

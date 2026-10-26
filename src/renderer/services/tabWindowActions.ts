@@ -131,6 +131,7 @@ export async function popOutTab(
 	try {
 		return await window.maestro.tabWindows.popOut(agentId, ref, {
 			background: options.background === true,
+			...(options.at ? { at: options.at } : {}),
 		});
 	} catch (error) {
 		return { poppedOut: false, error: reportRejection(error, 'popOut', ref) };
@@ -157,11 +158,16 @@ function toastRefusal(error: string): void {
 }
 
 /**
- * {@link popOutTab} for a UI entry point (chip menu, Cmd+K, shortcut): the
- * window is raised, and a refusal is shown as a toast.
+ * {@link popOutTab} for a UI entry point (chip menu, Cmd+K, shortcut, chip
+ * dragged out of the window): the window is raised, and a refusal is shown as
+ * a toast. A drag-out passes `at`, its drop point.
  */
-export async function popOutTabFromUi(agentId: string, ref: TabWindowTabRef): Promise<void> {
-	const result = await popOutTab(agentId, ref);
+export async function popOutTabFromUi(
+	agentId: string,
+	ref: TabWindowTabRef,
+	options: Pick<TabWindowPopOutOptions, 'at'> = {}
+): Promise<void> {
+	const result = await popOutTab(agentId, ref, options);
 	if (!result.poppedOut) toastRefusal(result.error);
 }
 

@@ -547,6 +547,11 @@ export const MainPanel = React.memo(
 			const session = selectActiveSession(useSessionStore.getState());
 			if (session) void popOutTabFromUi(session.id, ref);
 		}, []);
+		// A chip dragged out of the window pops out under the release point.
+		const handleTabDragOut = useCallback((ref: TabWindowTabRef, at: { x: number; y: number }) => {
+			const session = selectActiveSession(useSessionStore.getState());
+			if (session) void popOutTabFromUi(session.id, ref, { at });
+		}, []);
 		const tabWindowsAvailable = canUseTabWindows();
 
 		// Expose methods to parent via ref
@@ -1285,6 +1290,7 @@ export const MainPanel = React.memo(
 									onExportHtml={onExportHtml}
 									onSnooze={handleOpenSnooze}
 									onTabWindowMove={tabWindowsAvailable ? handleMoveToTabWindow : undefined}
+									onTabDragOut={tabWindowsAvailable ? handleTabDragOut : undefined}
 									onPublishGist={props.onPublishTabGist}
 									ghCliAvailable={props.ghCliAvailable}
 									showUnreadOnly={showUnreadOnly}

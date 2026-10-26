@@ -2922,6 +2922,35 @@ describe('app-lifecycle/window-manager', () => {
 			expect(lastBrowserWindowOptions).toMatchObject({ x: 2430, y: 190 });
 		});
 
+		it('opens under the drop point when a chip was dragged out to it', async () => {
+			mockScreen.state.displays = [
+				{ id: 1, workArea: { x: 0, y: 0, width: 1920, height: 1080 } },
+				{ id: 2, workArea: { x: 1920, y: 0, width: 1920, height: 1080 } },
+			];
+			const { windowManager } = await setup();
+
+			windowManager.createTabWindow({
+				agentId: 'agent-1',
+				tabRefs: [AI_TAB],
+				at: { x: 2400, y: 200 },
+			});
+
+			// The drop point sits over the header: 120 right of the left edge, 16 down.
+			expect(lastBrowserWindowOptions).toMatchObject({ x: 2280, y: 184, width: 900, height: 700 });
+		});
+
+		it('keeps a drag-out window inside the drop point display work area', async () => {
+			const { windowManager } = await setup();
+
+			windowManager.createTabWindow({
+				agentId: 'agent-1',
+				tabRefs: [AI_TAB],
+				at: { x: 1900, y: 1070 },
+			});
+
+			expect(lastBrowserWindowOptions).toMatchObject({ x: 1020, y: 380 });
+		});
+
 		it('restores saved bounds and id as given', async () => {
 			mockScreen.state.displays = [
 				{ id: 1, workArea: { x: 0, y: 0, width: 1920, height: 1080 } },
