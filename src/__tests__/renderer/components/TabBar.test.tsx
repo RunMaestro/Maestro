@@ -4333,23 +4333,13 @@ describe('FileTab overlay menu', () => {
 	});
 });
 
-describe('Drag a tab out of the window (Tab Windows)', () => {
-	// The window sits at (0, 0) on screen and is 1000x800, so x = 1500 is outside.
-	const FRAME = { screenX: 0, screenY: 0, outerWidth: 1000, outerHeight: 800 };
-	const savedFrame: Partial<Record<keyof typeof FRAME, number>> = {};
+describe('Tear a tab off the strip (Tab Windows)', () => {
+	// The strip spans x 0-1000, y 0-35 in client coordinates; the window sits at
+	// (0, 33) on screen, so screen y is client y + 33.
+	const STRIP = { left: 0, top: 0, right: 1000, bottom: 35, width: 1000, height: 35, x: 0, y: 0 };
 
 	beforeEach(() => {
 		Element.prototype.scrollTo = vi.fn();
-		for (const [key, value] of Object.entries(FRAME) as Array<[keyof typeof FRAME, number]>) {
-			savedFrame[key] = window[key];
-			Object.defineProperty(window, key, { value, configurable: true, writable: true });
-		}
-	});
-
-	afterEach(() => {
-		for (const [key, value] of Object.entries(savedFrame)) {
-			Object.defineProperty(window, key, { value, configurable: true, writable: true });
-		}
 	});
 
 	const aiTab = createTab({ id: 'ai-tab-1', name: 'AI Tab 1', agentSessionId: 'sess-1' });
@@ -4372,7 +4362,7 @@ describe('Drag a tab out of the window (Tab Windows)', () => {
 	];
 
 	function renderBar(onTabDragOut?: ReturnType<typeof vi.fn>) {
-		render(
+		const { container } = render(
 			<TabBar
 				tabs={[aiTab]}
 				activeTabId="ai-tab-1"
@@ -4388,43 +4378,51 @@ describe('Drag a tab out of the window (Tab Windows)', () => {
 				onTabDragOut={onTabDragOut}
 			/>
 		);
+		const strip = container.querySelector('[data-tour="tab-bar"]') as HTMLElement;
+		strip.getBoundingClientRect = () => ({ ...STRIP, toJSON: () => STRIP }) as DOMRect;
 	}
 
-	// jsdom has no DragEvent, so dispatch a MouseEvent (it carries screenX/Y)
-	// and attach the dataTransfer the way the browser does.
-	function dragOut(chip: Element, screenX: number, screenY: number, dropEffect = 'none') {
+	// jsdom has no DragEvent, so dispatch a MouseEvent (it carries the client and
+	// screen points) and attach the dataTransfer the way the browser does.
+	function release(chip: Element, clientX: number, clientY: number, dropEffect = 'none') {
 		fireEvent.dragStart(chip, { dataTransfer: { effectAllowed: '', setData: vi.fn() } });
-		const end = new MouseEvent('dragend', { bubbles: true, screenX, screenY });
+		const end = new MouseEvent('dragend', {
+			bubbles: true,
+			clientX,
+			clientY,
+			screenX: clientX,
+			screenY: clientY + 33,
+		});
 		Object.defineProperty(end, 'dataTransfer', { value: { dropEffect } });
 		fireEvent(chip, end);
 	}
 
-	it('pops out an AI tab released outside the window, at the release point', () => {
+	it('pops out an AI tab released below the strip, at the screen release point', () => {
 		const onTabDragOut = vi.fn();
 		renderBar(onTabDragOut);
 
-		dragOut(screen.getByText('AI Tab 1').closest('[data-tab-id]')!, 1500, 300);
+		release(screen.getByText('AI Tab 1').closest('[data-tab-id]')!, 500, 400);
 
-		expect(onTabDragOut).toHaveBeenCalledWith({ type: 'ai', id: 'ai-tab-1' }, { x: 1500, y: 300 });
+		expect(onTabDragOut).toHaveBeenCalledWith({ type: 'ai', id: 'ai-tab-1' }, { x: 500, y: 433 });
 	});
 
 	it('pops out a file tab with its own tab type', () => {
 		const onTabDragOut = vi.fn();
 		renderBar(onTabDragOut);
 
-		dragOut(screen.getByText('file1').closest('[data-tab-id]')!, 400, 900);
+		release(screen.getByText('file1').closest('[data-tab-id]')!, 400, 600);
 
 		expect(onTabDragOut).toHaveBeenCalledWith(
 			{ type: 'file', id: 'file-tab-1' },
-			{ x: 400, y: 900 }
+			{ x: 400, y: 633 }
 		);
 	});
 
-	it('does nothing for a release inside the window', () => {
+	it('does nothing for a release on the strip (an abandoned reorder)', () => {
 		const onTabDragOut = vi.fn();
 		renderBar(onTabDragOut);
 
-		dragOut(screen.getByText('AI Tab 1').closest('[data-tab-id]')!, 500, 300);
+		release(screen.getByText('AI Tab 1').closest('[data-tab-id]')!, 500, 20);
 
 		expect(onTabDragOut).not.toHaveBeenCalled();
 	});
@@ -4433,16 +4431,16 @@ describe('Drag a tab out of the window (Tab Windows)', () => {
 		const onTabDragOut = vi.fn();
 		renderBar(onTabDragOut);
 
-		dragOut(screen.getByText('AI Tab 1').closest('[data-tab-id]')!, 1500, 300, 'move');
+		release(screen.getByText('AI Tab 1').closest('[data-tab-id]')!, 500, 400, 'move');
 
 		expect(onTabDragOut).not.toHaveBeenCalled();
 	});
 
-	it('still ends the drag cleanly when drag-out is not offered', () => {
+	it('still ends the drag cleanly when tear-off is not offered', () => {
 		renderBar(undefined);
 		const chip = screen.getByText('AI Tab 1').closest('[data-tab-id]')!;
 
-		dragOut(chip, 1500, 300);
+		release(chip, 500, 400);
 
 		expect(chip).not.toHaveClass('opacity-50');
 	});

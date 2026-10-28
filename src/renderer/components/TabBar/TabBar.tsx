@@ -26,7 +26,7 @@ import { SearchPopover } from './SearchPopover';
 import { isUnifiedTabActive, getShortcutHint } from './tabBarUtils';
 import { buildFileTabDisplayNames } from '../../hooks/tabs/internal/filePreviewTabHelpers';
 import { useEventListener } from '../../hooks/utils/useEventListener';
-import { tabDragOutPoint } from '../../utils/tabDragOut';
+import { tabTearOffPoint } from '../../utils/tabDragOut';
 import { useWindowOwnsSession } from '../../contexts/WindowContext';
 import { useDragAutoScroll } from '../../hooks/ui/useDragAutoScroll';
 import type { TabBarProps } from './types';
@@ -407,10 +407,12 @@ function TabBarInner({
 
 	const handleDragEnd = useCallback(
 		(e?: React.DragEvent) => {
-			// Tab Windows: a chip released outside the window, where nothing took the
-			// drop, pops out under the cursor. A group chip has no tab to pop out.
-			if (e && onTabDragOut && draggingTabId) {
-				const at = tabDragOutPoint(e);
+			// Tab Windows: a chip torn off the strip (released away from it, where
+			// nothing took the drop) pops out under the cursor. A group chip has no
+			// tab to pop out.
+			const strip = tabBarRef.current?.getBoundingClientRect();
+			if (e && strip && onTabDragOut && draggingTabId) {
+				const at = tabTearOffPoint(e, strip);
 				const type = unifiedTabs ? unifiedTabs.find((ut) => ut.id === draggingTabId)?.type : 'ai';
 				if (at && type && type !== 'group') onTabDragOut({ type, id: draggingTabId }, at);
 			}

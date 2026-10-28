@@ -103,7 +103,7 @@ Pick the tab, then use any of these:
 - **Tab menu** - Hover the tab to open its menu and choose **Move to Tab Window**. Every tab kind has it: AI, terminal, file, and browser.
 - **Shortcut** - Press `Opt+Cmd+O` (`Alt+Ctrl+O` on Windows and Linux) to pop out the tab you are looking at.
 - **Quick Actions** - Open Quick Actions (`Cmd+K`) and run **Move Tab to Tab Window**.
-- **Drag it out** - Drag the tab out of the window and release it over empty space or another app. A new tab window opens where you release it. If the agent already has a tab window, the tab joins it and that window stays where it is. To cancel, drag the tab back into the window before you release it.
+- **Tear it off** - Drag the tab away from the tab bar and release it where nothing takes the drop: over the Left Bar or Right Bar, over the tab's own content, or outside the window. This works in a maximized window too. A new tab window opens where you release the tab. If the agent already has a tab window, the tab joins it and that window stays where it is. A tab released over the content of a different tab tiles beside it instead. To cancel, drag the tab back onto the tab bar before you release it.
 
 A tab inside a tiled group leaves the group first and then pops out on its own. Popping out a whole group is not supported.
 
