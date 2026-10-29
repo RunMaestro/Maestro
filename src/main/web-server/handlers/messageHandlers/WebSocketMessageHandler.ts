@@ -37,6 +37,7 @@ import { HOST_CAPABILITIES } from '../../../../shared/maestro-lib/client/types';
  * are handled by ./autoRun.
  */
 
+import { handleMemoryCommand } from './memoryCommand';
 import { app } from 'electron';
 import { newTabAdmission } from './tabs';
 import { logger } from '../../../utils/logger';
@@ -450,6 +451,10 @@ export class WebSocketMessageHandler {
 
 			case 'star_tab':
 				handleStarTab(this.ctx, client, message);
+				break;
+
+			case 'memory_command':
+				void handleMemoryCommand(this.ctx, client, message);
 				break;
 
 			case 'snooze_command':

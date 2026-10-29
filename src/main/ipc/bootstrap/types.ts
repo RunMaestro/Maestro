@@ -1,5 +1,6 @@
 import type { ConfirmQueueItem, ReleaseQueueItem } from '../../stores/queue-item-receipt';
 import type { App, BrowserWindow } from 'electron';
+import type { PersistenceHandlers } from '../handlers/persistence';
 import type { ProcessManager } from '../../process-manager';
 import type { WebServer } from '../../web-server';
 import type { AgentDetector } from '../../agents';
@@ -56,6 +57,7 @@ export interface IpcBootstrapDependencies {
 	setReleaseQueueItem?: (release: ReleaseQueueItem) => void;
 	setConfirmQueueItem?: (confirm: ConfirmQueueItem) => void;
 	setNoteSessionActivated: (fn: (sessionId: string) => void) => void;
+	setSettingsWriter?: (writer: PersistenceHandlers['setSetting']) => void;
 
 	// plain values - stable consts in index.ts, never reassigned
 	app: App;

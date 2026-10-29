@@ -21,7 +21,8 @@
 import semver from 'semver';
 
 /**
- * The host API version this Maestro build implements. 1.31.0 adds durable Relay
+ * The host API version this Maestro build implements. 1.32.0 adds selected-memory
+ * command drafts, request-bound cancellation and host previews. 1.31.0 adds durable Relay
  * conversation/message identity, replay receipts, and explicit task completion.
  * 1.30.0 adds separately consented bounded original-audio staging for supported
  * local agent sends. 1.29.0 adds generic verified invocations, consented TLS, opaque secrets,

@@ -342,6 +342,7 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 	deps.setNoteSessionActivated(persistenceHandlers.noteSessionActivated);
 	deps.setReleaseQueueItem?.(persistenceHandlers.releaseQueueItem);
 	deps.setConfirmQueueItem?.(persistenceHandlers.confirmQueueItem);
+	deps.setSettingsWriter?.(persistenceHandlers.setSetting);
 
 	// System operations - extracted to src/main/ipc/handlers/system.ts
 	registerSystemHandlers({
