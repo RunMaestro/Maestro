@@ -54,7 +54,11 @@ import { useLiveOverlay, useResizablePanel, useViewportBreakpoint } from '../../
 import { useGitFileStatus } from '../../contexts/GitStatusContext';
 import { useUIStore } from '../../stores/uiStore';
 import { useSessionStore } from '../../stores/sessionStore';
-import { selectGroupsPlusEnabled, useSettingsStore } from '../../stores/settingsStore';
+import {
+	selectGroupsPlusEnabled,
+	selectStudioEnabled,
+	useSettingsStore,
+} from '../../stores/settingsStore';
 import { useBatchStore, selectActiveBatchSessionIds } from '../../stores/batchStore';
 import { useActiveOutageSessionSignature } from '../../stores/retryStore';
 import { useShallow } from 'zustand/react/shallow';
@@ -86,6 +90,7 @@ import { CollapsedSessionPillRows } from './CollapsedSessionPill';
 import { EscCloseButton } from '../ui/EscCloseButton';
 import { SidebarActions } from './SidebarActions';
 import { SkinnySidebar } from './SkinnySidebar';
+import { StudioSidebarTopActions } from './StudioSidebarTopActions';
 import { LiveOverlayPanel } from './LiveOverlayPanel';
 import { useSessionCategories } from '../../hooks/session/useSessionCategories';
 import { useSessionFilterMode } from '../../hooks/session/useSessionFilterMode';
@@ -740,6 +745,7 @@ function SessionListInner(props: SessionListProps) {
 		});
 	const sessionFilterOpen = useUIStore((s) => s.sessionFilterOpen);
 	const setSessionFilterOpen = useUIStore((s) => s.setSessionFilterOpen);
+	const studio = useSettingsStore(selectStudioEnabled);
 	const showUnreadAgentsOnly = useUIStore((s) => s.showUnreadAgentsOnly);
 	const toggleShowUnreadAgentsOnly = useUIStore((s) => s.toggleShowUnreadAgentsOnly);
 	// Agent Resilience: agents stuck auto-retrying an outage count as "needs
@@ -1819,6 +1825,19 @@ function SessionListInner(props: SessionListProps) {
 								}}
 							/>
 						</div>
+					)}
+
+					{/* Studio: New agent and Search agents lead the list, where the
+					    reference apps put New and Search. */}
+					{studio && !sessionFilterOpen && (
+						<StudioSidebarTopActions
+							theme={theme}
+							onNewAgent={addNewSession}
+							onSearch={() => {
+								setSessionFilterOpen(true);
+								setTimeout(() => sessionFilterInputRef.current?.focus(), 0);
+							}}
+						/>
 					)}
 
 					{pluginGroupings.length > 0 && !isSecondaryWindow && (

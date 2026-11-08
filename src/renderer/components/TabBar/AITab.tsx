@@ -563,6 +563,8 @@ export const AITab = memo(function AITab({
 			{!hasActiveOutage && tab.state === 'busy' && (
 				<div
 					className="w-2 h-2 rounded-full shrink-0"
+					// Styling hook only (studio.css): Studio draws the shared busy spinner.
+					data-tab-busy
 					style={{
 						backgroundColor: theme.colors.warning,
 						boxShadow: activeStatusHalo(theme.colors.warning),

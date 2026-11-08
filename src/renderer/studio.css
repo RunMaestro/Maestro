@@ -208,22 +208,38 @@ html[data-studio] [data-unread-badge] {
 	background-color: var(--accent-color) !important;
 }
 
-/* Section labels (groups, Starred, Group Chats): one style for all of them,
-   small uppercase in the faint tone at a light weight, so a group a user named
-   in capitals and one named in title case read alike and the agent names do
-   the talking. The label text starts on the rows' text edge; its hover
+/* Section labels (groups, Starred, Group Chats): small, quiet, sentence case,
+   the way the reference sidebars label their groups, so the agent names do
+   the talking. Maestro's own labels ("Starred sessions", "Ungrouped agents",
+   "Group chats") are set in sentence case; a group's name shows exactly as
+   its owner typed it. The label text starts on the rows' text edge; its
    chevron sits in the margin to the left. */
 html[data-studio] [data-panel='left'] .uppercase.tracking-wider {
 	margin-left: -0.8125rem;
-	font-size: 0.65rem;
+	font-size: 0.75rem;
 	font-weight: 500;
-	letter-spacing: 0.05em;
-	text-transform: uppercase;
+	letter-spacing: 0;
+	text-transform: none;
 	color: var(--studio-faint) !important;
 }
 
 html[data-studio] [data-panel='left'] .uppercase.tracking-wider > span {
 	font-size: inherit;
+}
+
+html[data-studio]
+	[data-panel='left']
+	.uppercase.tracking-wider:not([data-group-depth] *)
+	> span:not(.text-sm):not(.gc-count-badge) {
+	display: inline-block;
+	text-transform: lowercase;
+}
+
+html[data-studio]
+	[data-panel='left']
+	.uppercase.tracking-wider:not([data-group-depth] *)
+	> span:not(.text-sm):not(.gc-count-badge)::first-letter {
+	text-transform: uppercase;
 }
 
 /* Section labels carry no leading icon (Studio keeps the chevron, shown on
@@ -1081,7 +1097,7 @@ html[data-studio] :is([data-diff-cwd], [data-diff-file-counter]) {
    --------------------------------------------------------------------------- */
 
 html[data-studio] {
-	--studio-diff-width: min(44vw, 780px);
+	--studio-diff-width: min(40vw, 760px);
 }
 
 html[data-studio][data-git-diff-open] [data-panel='right'] {
@@ -1210,11 +1226,14 @@ html[data-studio] [data-diff-file] {
 
 /* Long code lines soft-wrap at word boundaries (spaces, punctuation), so the
    whole change is visible without scrolling sideways; only a single token
-   longer than the line breaks inside itself. */
+   longer than the line breaks inside itself. A wrapped continuation hangs
+   four characters in, so it never reads as a line of its own. */
 html[data-studio] [data-diff-file] td.diff-code {
 	white-space: pre-wrap;
 	word-break: normal;
 	overflow-wrap: anywhere;
+	padding-left: calc(0.625rem + 4ch) !important;
+	text-indent: -4ch;
 }
 
 html[data-studio] [data-diff-file] > :first-child {
@@ -1294,16 +1313,26 @@ html[data-studio] .status-pill-container > div > .animate-pulse:first-child {
 	animation: studio-spin 0.9s linear infinite;
 }
 
-/* Studio's "Load earlier messages" link (TerminalOutput): faint, and the
-   failure that made it necessary lives in its tooltip. */
+/* Studio's "Load earlier messages" (TerminalOutput): a small centered ghost
+   button; the failure that made it necessary lives in its tooltip. */
 html[data-studio] [data-history-notice] {
+	display: flex;
+	justify-content: center;
 	max-width: var(--studio-column);
 	margin: 0 auto;
 	padding: 0.25rem 1.5rem 0;
 }
 
 html[data-studio] [data-history-notice] > button {
-	color: var(--studio-faint) !important;
+	padding: 0.25rem 0.75rem;
+	border: 1px solid var(--studio-line);
+	border-radius: 9999px;
+	color: var(--studio-muted) !important;
+}
+
+html[data-studio] [data-history-notice] > button:hover {
+	background-color: var(--studio-hover);
+	text-decoration: none;
 }
 
 /* Stop while an agent works: a neutral pill with its square, not an alarm.
@@ -1530,10 +1559,8 @@ html[data-studio]
 	content: 'Pinned';
 	display: block;
 	padding: 0.25rem 1.125rem 0.25rem;
-	font-size: 0.65rem;
+	font-size: 0.75rem;
 	font-weight: 500;
-	letter-spacing: 0.05em;
-	text-transform: uppercase;
 	color: var(--studio-faint);
 }
 
@@ -1733,4 +1760,56 @@ html[data-studio] [data-studio-diff-card]:not(:has(> :nth-child(2))) > [data-stu
 
 html[data-studio] [data-studio-diff-stack] .diff {
 	font-family: var(--maestro-font-mono, ui-monospace, monospace);
+}
+
+/* One busy signal everywhere: the tab's pulsing dot becomes the same accent
+   spinner as the Left Bar and the working line; the star is the accent in the
+   tab strip as in the Left Bar. */
+html[data-studio] [data-tab-busy] {
+	width: 0.625rem !important;
+	height: 0.625rem !important;
+	background-color: transparent !important;
+	border: 2px solid var(--accent-color);
+	border-top-color: transparent;
+	animation: studio-spin 0.9s linear infinite !important;
+}
+
+html[data-studio] [data-tour='tab-bar'] [role='tab'] svg.fill-current {
+	color: var(--accent-color) !important;
+}
+
+/* Your message's delivered check shows while you hover it, not on every
+   bubble. */
+html[data-studio] [data-log-role='user'] span[title='Message delivered'] {
+	opacity: 0;
+	transition: opacity 0.15s ease;
+}
+
+html[data-studio] [data-log-role='user']:hover span[title='Message delivered'] {
+	opacity: 1;
+}
+
+/* New agent leads the Left Bar (StudioSidebarTopActions), so the footer keeps
+   only Feedback and the notification bell. */
+html[data-studio] [data-panel-footer] [data-new-agent-button] {
+	display: none;
+}
+
+/* The running tool call reads like its neighbours in the activity run: the
+   spinner leads the row in the icon column, and the tool name is a label,
+   not a bold tag. */
+html[data-studio] [data-log-source='tool'] [data-log-activity] > div:first-child > .animate-pulse {
+	order: -1;
+}
+
+html[data-studio] [data-log-source='tool'] [data-log-tag] {
+	font-weight: 500;
+}
+
+html[data-studio] [data-studio-sidebar-actions] > button {
+	font-size: 0.8125rem;
+}
+
+html[data-studio] [data-log-source='tool'] [data-log-activity] {
+	font-size: 0.875rem;
 }
