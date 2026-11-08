@@ -12,15 +12,11 @@ import { safeStorageGet, safeStorageSet } from '../../utils/safeLocalStorage';
 export const STUDIO_WIDE_MIN_PX = 1280;
 
 /**
- * Set while the Right Bar is closed because Studio closed it. The bar's open
- * state is persisted per window, so without this a bar Studio folded would
- * stay folded after a restart even once Studio is off.
+ * Set ('1') while the Right Bar is closed because Studio closed it. The bar's
+ * open state is persisted per window, so without this a bar Studio folded
+ * would stay folded after a restart even once Studio is off.
  */
 const FOLDED_KEY = 'maestro.studio.rightBarFolded';
-
-function setFolded(folded: boolean): void {
-	safeStorageSet(FOLDED_KEY, folded ? '1' : '0');
-}
 
 /**
  * Studio's panel rules, the only ones it applies to state rather than to CSS:
@@ -54,7 +50,7 @@ export function useStudioLayout(studio: boolean): void {
 	// not cleared by this render's (still open) snapshot.
 	useEffect(() => {
 		if (!ready || !studio || !rightPanelOpen) return;
-		setFolded(false);
+		safeStorageSet(FOLDED_KEY, '0');
 		foldedByNarrow.current = false;
 	}, [ready, studio, rightPanelOpen]);
 
@@ -68,7 +64,7 @@ export function useStudioLayout(studio: boolean): void {
 			// A real enable, not a launch with Studio already on.
 			if (previous === false && ui.rightPanelOpen) {
 				ui.setRightPanelOpen(false);
-				setFolded(true);
+				safeStorageSet(FOLDED_KEY, '1');
 			}
 			return;
 		}
@@ -76,7 +72,7 @@ export function useStudioLayout(studio: boolean): void {
 		foldedByNarrow.current = false;
 		if (safeStorageGet(FOLDED_KEY) === '1') {
 			if (!ui.rightPanelOpen) ui.setRightPanelOpen(true);
-			setFolded(false);
+			safeStorageSet(FOLDED_KEY, '0');
 		}
 	}, [studio, ready]);
 
@@ -89,7 +85,7 @@ export function useStudioLayout(studio: boolean): void {
 			const state = useUIStore.getState();
 			if (narrow && state.rightPanelOpen) {
 				state.setRightPanelOpen(false);
-				setFolded(true);
+				safeStorageSet(FOLDED_KEY, '1');
 				foldedByNarrow.current = true;
 			} else if (!narrow && foldedByNarrow.current) {
 				foldedByNarrow.current = false;

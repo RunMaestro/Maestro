@@ -160,6 +160,9 @@ export const SkinnySidebar = memo(function SkinnySidebar({
 												}
 									}
 									data-testid="skinny-initials-fill"
+									// Styling hooks only (studio.css): Studio quiets idle badges.
+									data-status={isHollow || shouldPulse ? undefined : session.state}
+									data-active={isActive || undefined}
 								/>
 								<span
 									className="relative text-xs-plus font-semibold leading-none tracking-tight select-none"

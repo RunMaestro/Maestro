@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef } from 'react';
-import { useSettingsStore } from '../../stores/settingsStore';
+import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
 import {
 	useComposerInputStore,
 	selectAiComposerValue,
@@ -177,6 +177,7 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 
 	const spellCheckEnabled = useSettingsStore((state) => state.spellCheck);
 	const encoreFeatures = useSettingsStore((state) => state.encoreFeatures);
+	const studio = useSettingsStore(selectStudioEnabled);
 	const openAnnotator = useImageAnnotatorStore((state) => state.openAnnotator);
 	const {
 		modelMenuOpen,
@@ -471,6 +472,15 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 		stagedImages.length > 0 ||
 		(!isTerminalMode && stagedDesignPicks.length > 0);
 
+	// Studio: while the active tab works and there is nothing staged to send, the
+	// Send slot is Stop (typing turns it back into Send, which queues as always).
+	const sendStop =
+		studio &&
+		!isTerminalMode &&
+		activeTab?.state === 'busy' &&
+		stagedImages.length === 0 &&
+		inputValue.trim().length === 0;
+
 	const sendMenu = useAiSendMenu(theme, isTerminalMode, processInput);
 
 	// The AI-only toolbar fields. The toolbar is memoized field by field, so this
@@ -577,6 +587,8 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 			isBusy={phoneHandleBusy}
 			hasDraft={phoneHandleHasDraft}
 			warningBorder={showQueueingBorder}
+			sendStop={sendStop}
+			onInterrupt={handleInterrupt}
 			// MainPanelContent registers the toast avoid zone around all of InputArea.
 			avoidToasts={false}
 			raised

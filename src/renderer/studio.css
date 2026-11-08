@@ -43,10 +43,10 @@ html[data-studio][data-theme-mode='light'] {
 	/* On a light canvas a darker card reads as a recess; lift it toward white. */
 	--studio-card: color-mix(in srgb, #fff 60%, var(--bg-main));
 	--studio-shadow: 0 1px 2px rgb(0 0 0 / 6%), 0 6px 24px rgb(0 0 0 / 8%);
-	/* Light palettes put secondary text on tinted sidebars: one step darker
-	   keeps it at a readable contrast. */
-	--studio-muted: color-mix(in srgb, var(--text-main) 80%, var(--bg-main));
-	--studio-faint: color-mix(in srgb, var(--text-main) 68%, var(--bg-main));
+	/* Light palettes put secondary text on tinted sidebars: darker steps keep
+	   it at a readable contrast (about 4.5:1 for the faint labels). */
+	--studio-muted: color-mix(in srgb, var(--text-main) 84%, var(--bg-main));
+	--studio-faint: color-mix(in srgb, var(--text-main) 76%, var(--bg-main));
 	--studio-active: color-mix(in srgb, var(--text-main) 13%, transparent);
 }
 
@@ -209,12 +209,15 @@ html[data-studio] [data-unread-badge] {
 }
 
 /* Section labels (groups, Starred, Group Chats): one style for all of them,
-   small uppercase in the muted tone, so a group a user named in capitals and
-   one named in title case read alike. The agent names do the talking. */
+   small uppercase in the faint tone at a light weight, so a group a user named
+   in capitals and one named in title case read alike and the agent names do
+   the talking. The label text starts on the rows' text edge; its hover
+   chevron sits in the margin to the left. */
 html[data-studio] [data-panel='left'] .uppercase.tracking-wider {
-	font-size: 0.6875rem;
-	font-weight: 600;
-	letter-spacing: 0.03em;
+	margin-left: -0.8125rem;
+	font-size: 0.65rem;
+	font-weight: 500;
+	letter-spacing: 0.05em;
 	text-transform: uppercase;
 	color: var(--studio-faint) !important;
 }
@@ -255,6 +258,7 @@ html[data-studio] [data-group-body] > button:has(> span.text-xs) {
 	gap: 0.5rem;
 	/* Ends on the agent rows' date column. */
 	padding-right: 2.125rem;
+	padding-left: 1.125rem;
 }
 
 html[data-studio] [data-group-body] > button > span.text-sm {
@@ -598,12 +602,12 @@ html[data-studio] .terminal-output .prose > :first-child {
 }
 
 html[data-studio] .terminal-output .prose h1 {
-	font-size: 1.3em !important;
+	font-size: 1.2em !important;
 }
 
 html[data-studio] .terminal-output .prose h2 {
-	font-size: 1.1em !important;
-	margin-top: 1.5em !important;
+	font-size: 1.07em !important;
+	margin-top: 1.25em !important;
 }
 
 html[data-studio] .terminal-output .prose :is(h3, h4, h5, h6) {
@@ -614,7 +618,7 @@ html[data-studio] .terminal-output .prose :is(h3, h4, h5, h6) {
 /* A transcript reads a step smaller than the interface, the density agent
    apps use for long answers; it still follows the chat size setting. */
 html[data-studio] [data-transcript] {
-	font-size: calc(var(--maestro-size-chat, 15px) - 1.5px);
+	font-size: calc(var(--maestro-size-chat, 15px) - 2px);
 }
 
 html[data-studio] .terminal-output .prose :is(p, li) {
@@ -1189,25 +1193,16 @@ html[data-studio] [data-panel='right'] .fx-btn {
 html[data-studio] [data-diff-file] {
 	border: 1px solid var(--studio-line-strong);
 	border-radius: var(--studio-radius);
-	overflow-x: auto;
-	/* A visible thin scrollbar says a long line continues past the edge. */
-	scrollbar-width: thin;
-	scrollbar-color: var(--studio-line-strong) transparent;
-	overflow-y: hidden;
+	overflow: hidden;
 }
 
-/* Code lines stay whole and the file card scrolls sideways, rather than
-   breaking a token across two lines. */
-html[data-studio] [data-diff-file] table.diff {
-	table-layout: auto;
-	min-width: 100%;
-	width: max-content;
-}
-
+/* Long code lines soft-wrap at word boundaries (spaces, punctuation), so the
+   whole change is visible without scrolling sideways; only a single token
+   longer than the line breaks inside itself. */
 html[data-studio] [data-diff-file] td.diff-code {
-	white-space: pre;
+	white-space: pre-wrap;
 	word-break: normal;
-	overflow-wrap: normal;
+	overflow-wrap: anywhere;
 }
 
 html[data-studio] [data-diff-file] > :first-child {
@@ -1342,10 +1337,22 @@ html[data-studio] [data-tab-unread-filter='off'] {
 	display: none;
 }
 
-/* Send reads as ready only when there is something to send. */
-html[data-studio] [data-composer-row]:has(textarea:placeholder-shown) [data-composer-send] {
+/* Send reads as ready only when there is something to send. Stop (Send's slot
+   while the tab works) keeps its ink fill. */
+html[data-studio]
+	[data-composer-row]:has(textarea:placeholder-shown)
+	[data-composer-send]:not([data-composer-stop]) {
 	background-color: var(--studio-active) !important;
 	color: var(--studio-muted) !important;
+}
+
+/* While Send's slot is Stop, the busy tab above the composer drops its own
+   Stop, so there is one place to stop the agent. */
+html[data-studio]
+	[data-composer]:has([data-composer-stop])
+	.status-pill-container
+	button[title^='Stop'] {
+	display: none;
 }
 
 /* Branch and changes read as one chip, "main | +3 -1 ~1": the branch half
@@ -1518,10 +1525,10 @@ html[data-studio]
 	div:has(> .session-row [aria-label='Pinned manager agent'])::before {
 	content: 'Pinned';
 	display: block;
-	padding: 0.25rem 2rem 0.25rem;
-	font-size: 0.6875rem;
-	font-weight: 600;
-	letter-spacing: 0.03em;
+	padding: 0.25rem 1.125rem 0.25rem;
+	font-size: 0.65rem;
+	font-weight: 500;
+	letter-spacing: 0.05em;
 	text-transform: uppercase;
 	color: var(--studio-faint);
 }
@@ -1613,4 +1620,48 @@ html[data-studio][data-theme-mode='light']
 	[data-log-source='tool']
 	[data-log-activity]:has(.animate-pulse)::after {
 	font-weight: 600;
+}
+
+/* ---------------------------------------------------------------------------
+   THINKING FOLD (StudioThinkingFold)
+   Reasoning reads as one muted line until opened; opened, the toggle row is
+   the block's label, so the block's own "thinking" tag row steps aside.
+   --------------------------------------------------------------------------- */
+
+html[data-studio] [data-thinking-fold] [data-log-activity] > :first-child {
+	display: none;
+}
+
+html[data-studio] [data-thinking-fold][data-open] [data-log-activity] {
+	margin-top: 0.25rem;
+}
+
+html[data-studio] [data-thinking-toggle] {
+	font-family: var(--maestro-font-interface, inherit);
+	font-style: normal;
+}
+
+/* The Left Bar's rail (folded in narrow windows): an idle agent is a neutral
+   initials badge, so busy, waiting, and error badges keep their color and
+   stand out; the active agent gets the accent ring; unread is the accent dot. */
+html[data-studio] [data-testid='skinny-initials-fill'][data-status='idle'] {
+	background-color: var(--studio-hover) !important;
+}
+
+html[data-studio] [data-testid='skinny-initials-badge']:has([data-status='idle']) > span {
+	color: var(--studio-muted) !important;
+}
+
+html[data-studio] [data-testid='skinny-initials-fill'][data-status='idle'][data-active] {
+	border-color: var(--accent-color) !important;
+}
+
+html[data-studio]
+	[data-testid='skinny-initials-badge']:has([data-status='idle'][data-active])
+	> span {
+	color: var(--text-main) !important;
+}
+
+html[data-studio] [data-panel='left'] [title='Unread messages'] {
+	background-color: var(--accent-color) !important;
 }
