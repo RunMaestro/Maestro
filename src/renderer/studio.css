@@ -1154,11 +1154,6 @@ html[data-studio]
 	opacity: 1;
 }
 
-/* A busy agent's row shows its spinner in the date's place. */
-html[data-studio] .session-row:has([data-status-busy]) [data-row-recent-at] {
-	display: none;
-}
-
 /* A fresh tab gets the whole window: the Right Bar steps aside until the
    first message lands (its open/closed setting is untouched). */
 html[data-studio]:has([data-studio-empty]) [data-panel='right'] {
@@ -1528,18 +1523,38 @@ html[data-studio]
    LEFT BAR DETAILS
    --------------------------------------------------------------------------- */
 
-/* Unread sits beside the name it belongs to, not across the row at the edge. */
+/* One status column. Every agent row keeps a fixed slot before its name for
+   the agent's single status mark, so names start on one edge and the marks
+   line up down the list: a spinner while it works, the waiting or error color
+   when it needs you, an accent dot when it has news, nothing when it is idle.
+   The slot lines up with the leading icons of the starred and group chat rows
+   below. (The unread badge's own corner dot is not needed: the status mark
+   carries it.) */
+html[data-studio] .session-row {
+	position: relative;
+	padding-left: 1.5rem;
+}
+
+html[data-studio] .session-row .row-actions > :last-child {
+	position: absolute !important;
+	left: 0.6875rem;
+	top: 0.875rem;
+	margin: 0 !important;
+}
+
 html[data-studio] .session-row [data-unread-badge] {
 	display: none;
 }
 
-html[data-studio] .session-row:has([data-unread-badge]) .row-title::after {
-	content: '';
-	flex: none;
-	width: 0.4375rem;
-	height: 0.4375rem;
-	border-radius: 9999px;
-	background-color: var(--accent-color);
+html[data-studio] .session-row:has([data-unread-badge]) [data-status-rest] {
+	visibility: visible;
+	border: 0 !important;
+	background-color: var(--accent-color) !important;
+}
+
+/* The Pinned label above it already says what the manager agent is. */
+html[data-studio] .session-row [aria-label='Pinned manager agent'] {
+	display: none;
 }
 
 /* The pinned manager agent gets its own label, so it does not sit unexplained
