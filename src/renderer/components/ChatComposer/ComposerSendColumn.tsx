@@ -76,12 +76,17 @@ export const ComposerSendColumn = memo(function ComposerSendColumn({
 	const menuAvailable = !!sendMenu?.available;
 
 	return (
-		<div className={`flex flex-shrink-0 flex-col gap-2${className ? ` ${className}` : ''}`}>
+		// Styling hooks only (studio.css): Studio docks this column inside the composer card.
+		<div
+			className={`flex flex-shrink-0 flex-col gap-2${className ? ` ${className}` : ''}`}
+			data-composer-actions
+		>
 			<button
 				ref={notificationBtnRef}
 				type="button"
 				onClick={() => setNotificationPopoverOpen((prev) => !prev)}
 				className="p-2 rounded-lg border transition-all"
+				data-composer-bell
 				style={{
 					backgroundColor: theme.colors.bgMain,
 					borderColor: theme.colors.border,
@@ -105,6 +110,7 @@ export const ComposerSendColumn = memo(function ComposerSendColumn({
 				onContextMenu={handleSendContextMenu}
 				disabled={sendDisabled}
 				className="p-2 rounded-md shadow-sm transition-all hover:opacity-90 cursor-pointer"
+				data-composer-send
 				style={{
 					backgroundColor: sendDisabled
 						? theme.colors.border

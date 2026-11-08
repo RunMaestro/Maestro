@@ -16,7 +16,7 @@ import {
 import type { Shortcut, Theme, ThinkingMode } from '../../../types';
 import { formatEnterToSend, formatEnterToSendTooltip } from '../../../utils/shortcutFormatter';
 import { getPermissionModeLabel, getPermissionModeTooltip } from '../../../../shared/agentMetadata';
-import { useSettingsStore } from '../../../stores/settingsStore';
+import { selectStudioEnabled, useSettingsStore } from '../../../stores/settingsStore';
 import { shortcutSuffix } from '../../ui/ShortcutHint';
 import { isCoarsePointer } from '../../../utils/touch';
 import { useViewportBreakpoint } from '../../../hooks/ui';
@@ -25,6 +25,7 @@ import { nextPermissionMode } from '../../../utils/tabHelpers';
 import { ImageAttachInput, type ComposerCapabilities } from '../../ChatComposer';
 import { ComposerOptionsSheet, type PermissionMode } from './ComposerOptionsSheet';
 import { ModelEffortPills } from './ModelEffortPills';
+import { StudioComposerMenu } from './StudioComposerMenu';
 import { isWebDesktop } from '../../../utils/runtimeContext';
 
 /**
@@ -231,6 +232,7 @@ export const ToolbarControls = memo(function ToolbarControls({
 	// from the tab shortcut map rather than spelling the default combo into the
 	// tooltip: a user who rebinds one should see their own chord, not ours.
 	const tabShortcuts = useSettingsStore((s) => s.tabShortcuts);
+	const studio = useSettingsStore(selectStudioEnabled);
 
 	// One hidden file input, rendered by whichever row (phone or desktop) is on
 	// screen. The attach buttons reach it through this ref rather than an element
@@ -380,7 +382,11 @@ export const ToolbarControls = memo(function ToolbarControls({
 
 	return (
 		<div className="flex min-w-0 flex-wrap items-center gap-1 px-2 pb-2 pt-1">
-			<div className="flex min-w-0 flex-1 gap-1 items-center">
+			{/* The pills must not shrink below their labels: with `min-w-0` here they
+			    overflowed under the toggle group instead of letting the row wrap,
+			    which painted "default" through "History" on a narrow main panel.
+			    Terminal mode keeps `min-w-0` so a long cwd truncates. */}
+			<div className={`flex flex-1 gap-1 items-center ${isTerminalMode ? 'min-w-0' : 'shrink-0'}`}>
 				{isTerminalMode && (
 					<div
 						className="text-xs font-mono opacity-60 px-2 truncate"
@@ -389,9 +395,27 @@ export const ToolbarControls = memo(function ToolbarControls({
 						{terminalCwd}
 					</div>
 				)}
+				{/* Studio gathers the secondary actions into one "+" menu and hides the
+				    individual buttons below (studio.css keys off data-composer-tool and
+				    data-composer-toggle); classic shows them inline. */}
+				{studio && !isTerminalMode && (
+					<StudioComposerMenu
+						theme={theme}
+						onAttachImage={capabilities.imageAttach ? openImagePicker : undefined}
+						onOpenPromptComposer={onOpenPromptComposer}
+						saveToHistory={tabSaveToHistory}
+						onToggleSaveToHistory={onToggleTabSaveToHistory}
+						showThinking={tabShowThinking}
+						onToggleShowThinking={capabilities.thinking ? onToggleTabShowThinking : undefined}
+						enterToSend={enterToSend}
+						onToggleEnterToSend={() => setEnterToSend(!enterToSend)}
+						shortcuts={{ ...shortcuts, ...tabShortcuts }}
+					/>
+				)}
 				{onOpenPromptComposer && (
 					<button
 						onClick={onOpenPromptComposer}
+						data-composer-tool="prompt-composer"
 						className="p-1 hover:bg-white/10 rounded opacity-50 hover:opacity-100"
 						title={`Open Prompt Composer${shortcutSuffix(shortcuts?.openPromptComposer?.keys)}`}
 					>
@@ -401,6 +425,7 @@ export const ToolbarControls = memo(function ToolbarControls({
 				{capabilities.imageAttach && (
 					<button
 						onClick={openImagePicker}
+						data-composer-tool="attach-image"
 						className="p-1 hover:bg-white/10 rounded opacity-50 hover:opacity-100"
 						title={isWebDesktop() ? 'Upload Image to Host' : 'Attach Image'}
 					>
@@ -476,6 +501,8 @@ export const ToolbarControls = memo(function ToolbarControls({
 				{capabilities.saveToHistory && onToggleTabSaveToHistory && (
 					<button
 						onClick={onToggleTabSaveToHistory}
+						data-composer-toggle="history"
+						aria-pressed={tabSaveToHistory}
 						className={`flex items-center gap-1.5 text-2xs px-2 py-1 rounded-full cursor-pointer transition-all whitespace-nowrap ${
 							tabSaveToHistory ? '' : 'opacity-40 hover:opacity-70'
 						}`}
@@ -499,6 +526,7 @@ export const ToolbarControls = memo(function ToolbarControls({
 								nextPermissionMode(currentPermissionMode, hasStandardCapability)
 							)
 						}
+						data-permission-mode={currentPermissionMode}
 						className={`flex items-center gap-1.5 text-2xs px-2 py-1 rounded-full cursor-pointer transition-all whitespace-nowrap ${
 							currentPermissionMode === 'standard' ? 'opacity-40 hover:opacity-70' : ''
 						}`}
@@ -534,6 +562,8 @@ export const ToolbarControls = memo(function ToolbarControls({
 				{capabilities.thinking && onToggleTabShowThinking && (
 					<button
 						onClick={onToggleTabShowThinking}
+						data-composer-toggle="thinking"
+						aria-pressed={tabShowThinking !== 'off'}
 						className={`flex items-center gap-1.5 text-2xs px-2 py-1 rounded-full cursor-pointer transition-all whitespace-nowrap ${
 							tabShowThinking !== 'off' ? '' : 'opacity-40 hover:opacity-70'
 						}`}
@@ -573,6 +603,7 @@ export const ToolbarControls = memo(function ToolbarControls({
 				{toolbarExtras}
 				<button
 					onClick={() => setEnterToSend(!enterToSend)}
+					data-composer-toggle="enter"
 					className="flex items-center gap-1 text-2xs opacity-50 hover:opacity-100 px-2 py-1 rounded hover:bg-white/5"
 					title={formatEnterToSendTooltip(enterToSend)}
 				>

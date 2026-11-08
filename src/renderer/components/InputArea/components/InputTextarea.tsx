@@ -12,7 +12,7 @@
 import React, { memo, useCallback, useMemo } from 'react';
 import type { Session, Group, Theme, ToolType } from '../../../types';
 import { getProviderDisplayName } from '../../../utils/sessionValidation';
-import { useSettingsStore } from '../../../stores/settingsStore';
+import { selectStudioEnabled, useSettingsStore } from '../../../stores/settingsStore';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { buildKnownMentionNameSet } from '../../../hooks/input/useAgentMentionCompletion';
 import { useFixedPitchFont } from '../../../hooks/ui/useFixedPitchFont';
@@ -79,6 +79,7 @@ export const InputTextarea = memo(function InputTextarea({
 	// The chip overlay is an AI-mode enhancement. In terminal mode (shell
 	// commands) the textarea behaves exactly as before: opaque text, no overlay.
 	const overlayEnabled = !isTerminalMode;
+	const studio = useSettingsStore(selectStudioEnabled);
 
 	// The mentionable agent/group roster (from this agent's vantage point).
 	// A bare `@word` only lights up when it names a known agent/group; unknown
@@ -133,7 +134,9 @@ export const InputTextarea = memo(function InputTextarea({
 							? 'Describe what you want to accomplish... (Esc for Command Mode)'
 							: isCommandModeDraft
 								? 'Run shell command... (! for AI Command, Esc for the agent)'
-								: `Talking to ${agentName} powered by ${getProviderDisplayName(toolType)}`
+								: studio
+									? `Ask ${agentName} anything, or type / for commands`
+									: `Talking to ${agentName} powered by ${getProviderDisplayName(toolType)}`
 			}
 			spellCheck={spellCheckEnabled}
 			knownMentionNames={knownMentionNames}

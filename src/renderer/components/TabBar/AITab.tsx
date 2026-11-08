@@ -585,6 +585,7 @@ export const AITab = memo(function AITab({
 			{tab.state !== 'busy' && tab.hasUnread && (
 				<div
 					className="w-2 h-2 rounded-full shrink-0"
+					data-tab-unread
 					style={{ backgroundColor: theme.colors.error }}
 					title="New messages"
 				/>
@@ -606,6 +607,7 @@ export const AITab = memo(function AITab({
 			{shortcutHint !== null && shortcutHint !== undefined && (
 				<span
 					className="w-4 h-4 flex items-center justify-center rounded text-2xs font-medium shrink-0 opacity-50"
+					data-tab-shortcut-hint
 					style={{
 						backgroundColor: theme.colors.border,
 						color: theme.colors.textMain,
@@ -621,6 +623,7 @@ export const AITab = memo(function AITab({
 			{!isWizard && (
 				<MessageSquare
 					className="w-3.5 h-3.5 shrink-0"
+					data-tab-kind-icon
 					style={{ color: getTabKindColor('ai', theme) }}
 					aria-hidden="true"
 				/>

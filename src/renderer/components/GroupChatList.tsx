@@ -480,6 +480,7 @@ function GroupChatListInner({
 							border: `1px solid ${theme.colors.accent}40`,
 						}}
 						title="New Group Chat"
+						data-section-action
 					>
 						<span aria-hidden="true">+</span>
 						<span className="gc-newchat-label">New Chat</span>
@@ -497,6 +498,7 @@ function GroupChatListInner({
 					) : (
 						<div
 							className="flex flex-col border-l ml-4"
+							data-group-body
 							style={{ borderColor: theme.colors.border }}
 						>
 							{sortedGroupChats.map((chat) => {

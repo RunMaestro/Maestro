@@ -559,6 +559,9 @@ export const LogItem = memo(
 				// Jump anchor for cross-tab message search. For a collapsed response
 				// group this is the FIRST entry's id (see buildRenderedIdMap).
 				data-log-id={log.id}
+				// Styling hooks only (studio.css): who spoke, the bubble, and the time gutter.
+				data-log-role={isUserMessage ? 'user' : 'agent'}
+				data-log-source={log.source}
 				// PERF: the transcript is not virtualized, so every message stays in the
 				// DOM. content-visibility:auto lets the browser skip style/layout/paint for
 				// off-screen rows (the dominant scroll cost - a huge static layer tree the
@@ -570,6 +573,7 @@ export const LogItem = memo(
 			>
 				<div
 					className={`shrink-0 text-2xs sm:w-20 sm:pt-2 flex gap-1 sm:block ${isReversed ? 'text-right justify-end' : 'text-left'}`}
+					data-log-gutter
 					style={{ fontFamily, color: theme.colors.textDim, opacity: 0.6 }}
 				>
 					<LogTimestamp timestamp={log.timestamp} />
@@ -611,6 +615,7 @@ export const LogItem = memo(
 				)}
 				<div
 					className={`flex-1 min-w-0 p-4 pb-10 rounded-xl border ${isReversed ? 'rounded-tr-none' : 'rounded-tl-none'} relative overflow-hidden ${isCrossAgentStreaming ? 'animate-status-glow' : ''}`}
+					data-log-bubble
 					style={{
 						backgroundColor: crossAgent
 							? crossAgentBubbleBg
@@ -760,6 +765,7 @@ export const LogItem = memo(
 					{log.source === 'thinking' && (
 						<div
 							className="px-4 py-2 text-sm font-mono border-l-2"
+							data-log-activity
 							style={{
 								color: theme.colors.textMain,
 								borderColor: theme.colors.accent,
@@ -768,6 +774,7 @@ export const LogItem = memo(
 							<div className="flex items-center gap-2 mb-1">
 								<span
 									className="text-2xs px-1.5 py-0.5 rounded"
+									data-log-tag
 									style={{
 										backgroundColor: `${theme.colors.accent}30`,
 										color: theme.colors.accent,
@@ -802,6 +809,7 @@ export const LogItem = memo(
 					{isHiddenProgressEntry(log) && (
 						<div
 							className="px-4 py-1.5 text-xs border-l-2"
+							data-log-activity
 							style={{
 								color: theme.colors.textMain,
 								borderColor: theme.colors.accent,
@@ -810,6 +818,7 @@ export const LogItem = memo(
 							<div className="flex items-start gap-2">
 								<span
 									className="px-1.5 py-0.5 rounded shrink-0"
+									data-log-tag
 									style={{
 										backgroundColor: `${theme.colors.accent}30`,
 										color: theme.colors.accent,
@@ -849,6 +858,7 @@ export const LogItem = memo(
 					{log.source === 'tool' && (
 						<div
 							className="px-4 py-1.5 text-xs font-mono border-l-2"
+							data-log-activity
 							style={{
 								color: theme.colors.textMain,
 								borderColor: theme.colors.accent,

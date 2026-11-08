@@ -611,6 +611,7 @@ function TabBarInner({
 	const separator = (
 		<div
 			className="w-px h-4 self-center shrink-0"
+			data-tab-separator
 			style={{ backgroundColor: theme.colors.border }}
 		/>
 	);
@@ -716,6 +717,8 @@ function TabBarInner({
 				<button
 					onClick={toggleUnreadFilter}
 					className="relative flex items-center justify-center w-6 h-6 rounded transition-colors"
+					// Styling hook only (studio.css): Studio hides the filter until it is on.
+					data-tab-unread-filter={showUnreadOnly ? 'on' : 'off'}
 					style={{
 						color: showUnreadOnly ? theme.colors.accentForeground : theme.colors.textDim,
 						backgroundColor: showUnreadOnly ? theme.colors.accent : undefined,

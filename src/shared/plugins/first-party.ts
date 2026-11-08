@@ -46,7 +46,8 @@ export type FirstPartyEncoreFlag =
 	| 'maestroRun'
 	| 'throughputGauge'
 	| 'dataview'
-	| 'promptLinks';
+	| 'promptLinks'
+	| 'studio';
 
 /** A supervised background service a first-party plugin runs. */
 export interface FirstPartyBackgroundService {
@@ -1527,6 +1528,51 @@ export const PROMPT_LINKS_FIRST_PARTY_PLUGIN: FirstPartyPluginDefinition = {
 	},
 };
 
+/** Studio restyles host-owned renderer surfaces and nothing else: it re-reads its
+ * own flag and touches no agent, file, process, or network surface. */
+export const STUDIO_FIRST_PARTY_PLUGIN_ID = 'com.maestro.studio';
+
+export const STUDIO_FIRST_PARTY_PLUGIN: FirstPartyPluginDefinition = {
+	id: STUDIO_FIRST_PARTY_PLUGIN_ID,
+	name: 'Studio',
+	description:
+		'A calmer, conversation-first main window: a quiet Left Bar, a centered transcript, and a floating composer.',
+	firstParty: true,
+	category: 'ui',
+	permissions: [
+		{
+			capability: 'settings:read',
+			reason: 'Re-read the Studio Encore flag before restyling the main window.',
+		},
+	],
+	settingsNamespace: 'studio',
+	encoreFlag: 'studio',
+	releaseDate: '2026-11-07',
+	usage: {
+		overview: [
+			'Studio puts the conversation first. The transcript and the composer sit in one centered reading column, assistant replies read as plain text instead of cards, and your own messages sit in quiet bubbles on the right.',
+			'The chrome around it steps back: Left Bar rows are one calm line with their badges and actions shown on hover, the header and tab strip lose their colored pills, and the accent color is kept for the things you act on.',
+		],
+		access: [
+			{
+				label: 'Turn it on or off',
+				menu: 'the Studio tile in Settings > Plugins',
+			},
+		],
+		agentCommands: [
+			{ label: 'Turn Studio on', command: 'maestro-cli encore enable studio' },
+			{ label: 'Turn Studio off', command: 'maestro-cli encore disable studio' },
+		],
+		notes: [
+			'Studio changes how the main window looks, never what it does: every panel, shortcut, and setting works the same, and your theme still supplies every color.',
+			'Turning it off restores the classic look at once. Nothing is stored that needs cleaning up.',
+		],
+		docsSlug: 'studio',
+	},
+	// Presentation only: no service, no broker entry point, nothing to stop on disable.
+	backgroundServices: [],
+};
+
 /**
  * Every first-party plugin definition, in marketplace display order (matches
  * the pre-lift BUILTIN_FEATURES tile order).
@@ -1548,6 +1594,7 @@ export const FIRST_PARTY_PLUGIN_DEFINITIONS: readonly FirstPartyPluginDefinition
 	THROUGHPUT_GAUGE_FIRST_PARTY_PLUGIN,
 	DATAVIEW_FIRST_PARTY_PLUGIN,
 	PROMPT_LINKS_FIRST_PARTY_PLUGIN,
+	STUDIO_FIRST_PARTY_PLUGIN,
 ];
 
 /**
@@ -1575,4 +1622,5 @@ export const FIRST_PARTY_PLUGINS: Readonly<
 	throughputGauge: THROUGHPUT_GAUGE_FIRST_PARTY_PLUGIN,
 	dataview: DATAVIEW_FIRST_PARTY_PLUGIN,
 	promptLinks: PROMPT_LINKS_FIRST_PARTY_PLUGIN,
+	studio: STUDIO_FIRST_PARTY_PLUGIN,
 };

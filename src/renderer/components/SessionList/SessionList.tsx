@@ -1573,6 +1573,8 @@ function SessionListInner(props: SessionListProps) {
 			{/* Branding Header */}
 			<div
 				className="p-4 border-b flex items-center justify-between h-16 shrink-0 relative z-20"
+				// Styling hook only (studio.css).
+				data-panel-header
 				style={{ borderColor: theme.colors.border }}
 			>
 				{leftSidebarOpen ? (
@@ -1904,6 +1906,7 @@ function SessionListInner(props: SessionListProps) {
 							{!starredSectionCollapsed && (
 								<div
 									className="flex flex-col border-l ml-4"
+									data-group-body
 									style={{ borderColor: theme.colors.accent }}
 								>
 									{starredItems.map((item) => {
@@ -2023,6 +2026,7 @@ function SessionListInner(props: SessionListProps) {
 							{!bookmarksCollapsed ? (
 								<div
 									className="flex flex-col border-l ml-4"
+									data-group-body
 									style={{ borderColor: theme.colors.accent }}
 								>
 									{sortedBookmarkedSessions.map((session) => {
@@ -2081,6 +2085,7 @@ function SessionListInner(props: SessionListProps) {
 									{!collapsed && (
 										<div
 											className="flex flex-col border-l ml-4"
+											data-group-body
 											style={{ borderColor: theme.colors.border }}
 										>
 											{groupSessions.map((session) =>
@@ -2279,6 +2284,7 @@ function SessionListInner(props: SessionListProps) {
 									{expanded ? (
 										<div
 											className="flex flex-col border-l ml-4"
+											data-group-body
 											style={{ borderColor: theme.colors.border }}
 										>
 											{groupSessions.map((session) =>
@@ -2331,6 +2337,7 @@ function SessionListInner(props: SessionListProps) {
 											border: `1px solid ${theme.colors.accent}40`,
 										}}
 										title="Create new group"
+										data-section-action
 									>
 										<Plus className="w-3 h-3" />
 										<span>New Group</span>
@@ -2401,6 +2408,7 @@ function SessionListInner(props: SessionListProps) {
 											border: `1px solid ${theme.colors.accent}40`,
 										}}
 										title="Create new group"
+										data-section-action
 									>
 										<Plus className="w-3 h-3" />
 										<span>New Group</span>
@@ -2411,6 +2419,7 @@ function SessionListInner(props: SessionListProps) {
 							{!ungroupedCollapsed ? (
 								<div
 									className="flex flex-col border-l ml-4"
+									data-group-body
 									style={{ borderColor: theme.colors.border }}
 								>
 									{sortedUngroupedSessions.map((session) =>
@@ -2476,6 +2485,7 @@ function SessionListInner(props: SessionListProps) {
 									border: `1px solid ${theme.colors.accent}40`,
 								}}
 								title="Create new group"
+								data-section-action
 							>
 								<Plus className="w-3 h-3" />
 								<span>New Group</span>
@@ -2519,8 +2529,10 @@ function SessionListInner(props: SessionListProps) {
 							</div>
 						)}
 
-					{/* Flexible spacer to push group chats to bottom */}
-					<div className="flex-grow min-h-4" />
+					{/* Flexible spacer to push group chats to bottom. `data-group-chats-spacer`
+					    is a styling hook only: Studio (studio.css) collapses it so group chats
+					    follow the agent list. */}
+					<div className="flex-grow min-h-4" data-group-chats-spacer />
 
 					{/* GROUP CHATS SECTION - Only show when at least 2 AI agents exist */}
 					{groupChatSectionDrawn &&

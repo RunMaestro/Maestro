@@ -5,6 +5,7 @@ import type { Theme } from '../../../types';
 import { ShortcutHint, shortcutSuffix } from '../../ui/ShortcutHint';
 import { elevatedSurfaceStyle } from '../../../utils/elevatedSurface';
 import { isImeComposing } from '../../../utils/ime';
+import { selectStudioEnabled, useSettingsStore } from '../../../stores/settingsStore';
 
 interface ModelEffortPillsProps {
 	isVisible: boolean;
@@ -62,6 +63,8 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 	effortMenuRef,
 }: ModelEffortPillsProps) {
 	const [typedModel, setTypedModel] = useState('');
+	// Studio names what each pill controls; two bare "default" pills read as one setting twice.
+	const studio = useSettingsStore(selectStudioEnabled);
 
 	if (!isVisible) {
 		return null;
@@ -85,7 +88,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 						title={`Change model${shortcutSuffix(shortcutKeys)}`}
 					>
 						<Sparkles className="w-3 h-3" />
-						<span>{currentModel || 'default'}</span>
+						<span>{currentModel || (studio ? 'Default model' : 'default')}</span>
 					</button>
 					{modelMenuOpen && (
 						<div
@@ -208,7 +211,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 						title={`Change effort level${shortcutSuffix(shortcutKeys)}`}
 					>
 						<Gauge className="w-3 h-3" />
-						<span>{currentEffort || 'default'}</span>
+						<span>{currentEffort || (studio ? 'Default effort' : 'default')}</span>
 					</button>
 					{effortMenuOpen && (
 						<div

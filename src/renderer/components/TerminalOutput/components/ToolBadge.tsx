@@ -36,6 +36,7 @@ export const ToolBadge = React.memo(({ log, theme }: { log: LogEntry; theme: The
 			<div className="flex items-start gap-2">
 				<span
 					className="px-1.5 py-0.5 rounded shrink-0"
+					data-log-tag
 					style={{
 						backgroundColor: `${theme.colors.accent}30`,
 						color: theme.colors.accent,
@@ -68,6 +69,7 @@ export const ToolBadge = React.memo(({ log, theme }: { log: LogEntry; theme: The
 			{toolSummary?.detail && (
 				<div
 					className="mt-1 ml-1 pl-2 opacity-70 break-words whitespace-pre-wrap border-l"
+					data-tool-detail="input"
 					style={{
 						color: theme.colors.textMain,
 						borderColor: `${theme.colors.accent}40`,
@@ -79,6 +81,7 @@ export const ToolBadge = React.memo(({ log, theme }: { log: LogEntry; theme: The
 			{outputSummary && (
 				<div
 					className="mt-1 ml-1 pl-2 opacity-60 break-words whitespace-pre-wrap border-l"
+					data-tool-detail="output"
 					style={{
 						color: theme.colors.textMain,
 						borderColor: `${theme.colors.success}40`,

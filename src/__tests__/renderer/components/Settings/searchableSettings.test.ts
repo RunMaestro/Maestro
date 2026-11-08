@@ -285,6 +285,7 @@ describe('searchableSettings', () => {
 				'encore-throughput-gauge',
 				'encore-dataview',
 				'encore-federation',
+				'encore-studio',
 				'encore-plugins',
 			]);
 			for (const entry of tiles) expect(tileIds.has(entry.id), entry.id).toBe(false);

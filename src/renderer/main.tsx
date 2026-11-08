@@ -21,6 +21,8 @@ import { WizardProvider } from './components/Wizard';
 import { logger } from './utils/logger';
 import { installMotionPause } from './utils/motionPause';
 import './index.css';
+// Encore Feature `studio`: every rule is scoped to html[data-studio], inert while off.
+import './studio.css';
 
 // Initialize Sentry for renderer process
 // Uses IPCMode.Classic in main process to avoid "sentry-ipc://" protocol conflicts

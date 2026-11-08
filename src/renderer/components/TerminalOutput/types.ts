@@ -172,6 +172,9 @@ export type TranscriptViewSession = Pick<
 	Partial<
 		Pick<
 			Session,
+			| 'name'
+			| 'busySource'
+			| 'thinkingStartTime'
 			| 'projectRoot'
 			| 'remoteCwd'
 			| 'sshRemoteId'

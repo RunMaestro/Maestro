@@ -719,6 +719,14 @@ export type SettingsStore = SettingsStoreState & SettingsStoreActions;
 export const selectGroupsPlusEnabled = (state: SettingsStore) =>
 	state.encoreFeatures.groupsPlus === true;
 
+/**
+ * The one gate for every Studio surface that CSS alone cannot express (the
+ * empty-session greeting, pill labels, the narrow-window panel rule). The
+ * stylesheet keys off `<html data-studio>`, which `useThemeStyles` derives
+ * from this same flag.
+ */
+export const selectStudioEnabled = (state: SettingsStore) => state.encoreFeatures.studio === true;
+
 // ============================================================================
 // Auto Run watchdog helpers
 // ============================================================================

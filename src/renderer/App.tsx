@@ -140,6 +140,7 @@ import {
 	// Session switching callbacks (navigate to session/tab from various UI surfaces)
 	useSessionSwitchCallbacks,
 } from './hooks';
+import { useStudioLayout } from './hooks/ui/useStudioLayout';
 import { SidebarNavSync } from './hooks/session/SidebarNavSync';
 import { usePluginFocusRequestListener } from './hooks/session/usePluginFocusRequestListener';
 import { useSidebarNavStore } from './stores/sidebarNavStore';
@@ -1604,7 +1605,10 @@ function MaestroConsoleInner() {
 		themeColors: theme.colors,
 		themeMode: theme.mode,
 		glossLevel: themeGloss,
+		studio: encoreFeatures.studio === true,
 	});
+	// Studio folds the Right Bar (on enable, and in a narrow window); off = no-op.
+	useStudioLayout(encoreFeatures.studio === true);
 
 	// Get capabilities for the active session's agent type
 	const { hasCapability: hasActiveSessionCapability } = useAgentCapabilities(

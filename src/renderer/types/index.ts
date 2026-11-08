@@ -2153,6 +2153,10 @@ export interface EncoreFeatureFlags {
 	// and send a stored prompt. Off by default. Optional so older fixtures and
 	// persisted settings remain valid.
 	promptLinks?: boolean;
+	// Studio - a calmer, conversation-first presentation of the main window:
+	// quiet Left Bar, centered transcript, floating composer. Presentation only.
+	// Off by default. Optional so older fixtures and persisted settings remain valid.
+	studio?: boolean;
 }
 
 // Director's Notes settings for synopsis generation

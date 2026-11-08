@@ -744,6 +744,17 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 		dialogRef.current?.focus();
 	}, []);
 
+	// Styling hook only (studio.css): Studio docks this viewer at the right edge
+	// and widens the Right Bar slot under it so the conversation reflows into the
+	// space that is left instead of disappearing behind the pane.
+	useEffect(() => {
+		const root = document.documentElement;
+		root.dataset.gitDiffOpen = '';
+		return () => {
+			delete root.dataset.gitDiffOpen;
+		};
+	}, []);
+
 	if (parsedFiles.length === 0) {
 		return (
 			<div
@@ -850,6 +861,7 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 						<ModalSubtitle theme={theme} subtitle={agentName} />
 						<span
 							className="text-xs px-2 py-1 rounded truncate min-w-0"
+							data-diff-cwd
 							style={{ backgroundColor: theme.colors.bgActivity, color: theme.colors.textDim }}
 						>
 							{cwd}
@@ -858,6 +870,7 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 						    below already shows which file is active and the total count. */}
 						<span
 							className="hidden md:inline text-xs shrink-0"
+							data-diff-file-counter
 							style={{ color: theme.colors.textDim }}
 						>
 							File {activeTab + 1} of {parsedFiles.length}
@@ -904,6 +917,7 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 				<div
 					ref={tabStripRef}
 					className="flex gap-0 border-b overflow-x-auto scrollbar-thin"
+					data-diff-file-tabs
 					style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgSidebar }}
 				>
 					{parsedFiles.map((file, index) => {
@@ -986,7 +1000,7 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 							<style>{generateDiffViewStyles(theme, colorBlindMode)}</style>
 							{canReview && <style>{generateDiffReviewStyles(theme)}</style>}
 							{activeFile.parsedDiff.map((file, fileIndex) => (
-								<div key={fileIndex}>
+								<div key={fileIndex} data-diff-file>
 									{/* File header (click to open the file as a preview tab) */}
 									<GitFilePathHeader
 										theme={theme}
@@ -1048,6 +1062,7 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 				{/* Footer with stats */}
 				<div
 					className="flex items-center justify-between gap-4 px-6 py-3 border-t text-xs"
+					data-diff-footer
 					style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgSidebar }}
 				>
 					<div className="flex items-center gap-4 shrink-0">

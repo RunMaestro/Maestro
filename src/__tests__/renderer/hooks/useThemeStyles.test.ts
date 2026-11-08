@@ -542,6 +542,27 @@ describe('useThemeStyles', () => {
 
 			expect(document.documentElement.dataset.gloss).toBe('off');
 		});
+
+		it('publishes data-studio only while Studio is on', () => {
+			// Every rule in studio.css is scoped to html[data-studio]. A stale
+			// attribute would keep the whole skin applied after the user turned
+			// Studio off, so the off transition has to REMOVE it, not blank it.
+			const { rerender } = renderHook(
+				({ studio }: { studio: boolean }) =>
+					useThemeStyles({
+						themeColors: DARK_COLORS,
+						themeMode: 'dark',
+						glossLevel: 'off',
+						studio,
+					}),
+				{ initialProps: { studio: true } }
+			);
+			expect(document.documentElement.hasAttribute('data-studio')).toBe(true);
+
+			rerender({ studio: false });
+
+			expect(document.documentElement.hasAttribute('data-studio')).toBe(false);
+		});
 	});
 
 	describe('return value', () => {
