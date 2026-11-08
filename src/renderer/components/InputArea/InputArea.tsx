@@ -507,6 +507,7 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 		isTerminalMode,
 		terminalCwd: isTerminalMode ? formatTerminalCwd(session) : undefined,
 		agentId: session.toolType,
+		session,
 		hasStandardCapability,
 		permissionMode: toolbarBinding.permissionMode,
 		onPermissionModeChange: toolbarBinding.onPermissionModeChange,

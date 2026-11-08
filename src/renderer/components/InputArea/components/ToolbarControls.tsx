@@ -13,7 +13,7 @@ import {
 	Upload,
 	X,
 } from 'lucide-react';
-import type { Shortcut, Theme, ThinkingMode } from '../../../types';
+import type { Session, Shortcut, Theme, ThinkingMode } from '../../../types';
 import { formatEnterToSend, formatEnterToSendTooltip } from '../../../utils/shortcutFormatter';
 import { getPermissionModeLabel, getPermissionModeTooltip } from '../../../../shared/agentMetadata';
 import { selectStudioEnabled, useSettingsStore } from '../../../stores/settingsStore';
@@ -26,6 +26,7 @@ import { ImageAttachInput, type ComposerCapabilities } from '../../ChatComposer'
 import { ComposerOptionsSheet, type PermissionMode } from './ComposerOptionsSheet';
 import { ModelEffortPills } from './ModelEffortPills';
 import { StudioComposerMenu } from './StudioComposerMenu';
+import { StudioWorkspaceChips } from './StudioWorkspaceChips';
 import { isWebDesktop } from '../../../utils/runtimeContext';
 
 /**
@@ -43,6 +44,8 @@ export interface ToolbarControlsProps {
 	terminalCwd?: string;
 	/** Provider id, so the permission pill reads as the agent's own word for it. */
 	agentId?: string;
+	/** The active AI session, for Studio's workspace chip. Group chat omits it. */
+	session?: Session;
 	onUploadFiles?: (files: File[]) => void;
 	/**
 	 * Surface-specific controls, drawn in the toggle group just before the
@@ -128,6 +131,7 @@ export const ToolbarControls = memo(function ToolbarControls({
 	isTerminalMode,
 	terminalCwd,
 	agentId,
+	session,
 	onUploadFiles,
 	hasStandardCapability = false,
 	permissionMode: rawPermissionMode = 'full',
@@ -412,6 +416,7 @@ export const ToolbarControls = memo(function ToolbarControls({
 						shortcuts={{ ...shortcuts, ...tabShortcuts }}
 					/>
 				)}
+				{studio && !isTerminalMode && session && <StudioWorkspaceChips theme={theme} session={session} />}
 				{onOpenPromptComposer && (
 					<button
 						onClick={onOpenPromptComposer}

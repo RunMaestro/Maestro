@@ -877,6 +877,21 @@ html[data-studio] [data-composer-card] [data-permission-mode] {
 	order: 1;
 }
 
+/* Workspace context (StudioWorkspaceChips) follows the permission mode: what
+   the agent may do, then where it does it. It is quiet secondary text in both
+   themes, and a fresh tab leaves it to the greeting, which already names the
+   folder. */
+html[data-studio] [data-composer-card] [data-studio-workspace] {
+	order: 2;
+	min-width: 0;
+	flex-shrink: 1;
+	color: var(--studio-muted) !important;
+}
+
+html[data-studio]:has([data-studio-empty]) [data-studio-workspace] {
+	display: none;
+}
+
 html[data-studio] [data-composer-card] [data-tour='model-selector'] {
 	order: 10;
 	margin-left: auto;
