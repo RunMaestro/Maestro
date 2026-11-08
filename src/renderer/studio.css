@@ -208,38 +208,26 @@ html[data-studio] [data-unread-badge] {
 	background-color: var(--accent-color) !important;
 }
 
-/* Section labels (groups, Starred, Group Chats): small, quiet, sentence case,
-   the way the reference sidebars label their groups, so the agent names do
-   the talking. Maestro's own labels ("Starred sessions", "Ungrouped agents",
-   "Group chats") are set in sentence case; a group's name shows exactly as
-   its owner typed it. The label text starts on the rows' text edge; its
-   chevron sits in the margin to the left. */
+/* Section labels (groups, Starred, Group Chats): one quiet style for every
+   section, small caps in the faint tone, so Maestro's own labels and the
+   groups you named (in whatever case you typed them) read as one set and the
+   agent names do the talking. Small caps change only how the letters are
+   drawn, never the text. The label starts on the rows' text edge; its
+   collapse chevron follows the label and shows while the section is hovered,
+   the way Claude Code's group labels work. */
 html[data-studio] [data-panel='left'] .uppercase.tracking-wider {
-	margin-left: -0.8125rem;
-	font-size: 0.75rem;
+	margin-left: 0;
+	padding-left: 0.375rem;
+	font-size: 0.8125rem;
 	font-weight: 500;
-	letter-spacing: 0;
+	font-variant-caps: all-small-caps;
+	letter-spacing: 0.03em;
 	text-transform: none;
 	color: var(--studio-faint) !important;
 }
 
 html[data-studio] [data-panel='left'] .uppercase.tracking-wider > span {
 	font-size: inherit;
-}
-
-html[data-studio]
-	[data-panel='left']
-	.uppercase.tracking-wider:not([data-group-depth] *)
-	> span:not(.text-sm):not(.gc-count-badge) {
-	display: inline-block;
-	text-transform: lowercase;
-}
-
-html[data-studio]
-	[data-panel='left']
-	.uppercase.tracking-wider:not([data-group-depth] *)
-	> span:not(.text-sm):not(.gc-count-badge)::first-letter {
-	text-transform: uppercase;
 }
 
 /* Section labels carry no leading icon (Studio keeps the chevron, shown on
@@ -252,13 +240,16 @@ html[data-studio]
 }
 
 html[data-studio] [data-panel='left'] .uppercase.tracking-wider > svg:first-child {
-	opacity: 0.45;
+	order: 2;
+	opacity: 0;
 	transition: opacity 0.15s ease;
 }
 
 html[data-studio] [data-panel='left'] :hover > .uppercase.tracking-wider > svg:first-child,
-html[data-studio] [data-panel='left'] .uppercase.tracking-wider:hover > svg:first-child {
-	opacity: 0.8;
+html[data-studio] [data-panel='left'] .uppercase.tracking-wider:hover > svg:first-child,
+html[data-studio] [data-panel='left'] .uppercase.tracking-wider:focus-visible > svg:first-child,
+html[data-studio] [data-panel='left'] :focus-visible > .uppercase.tracking-wider > svg:first-child {
+	opacity: 0.7;
 }
 
 html[data-studio] [data-panel='left'] :not(:hover) > * > [data-section-action],
@@ -1559,8 +1550,10 @@ html[data-studio]
 	content: 'Pinned';
 	display: block;
 	padding: 0.25rem 1.125rem 0.25rem;
-	font-size: 0.75rem;
+	font-size: 0.8125rem;
 	font-weight: 500;
+	font-variant-caps: all-small-caps;
+	letter-spacing: 0.03em;
 	color: var(--studio-faint);
 }
 
@@ -1841,4 +1834,32 @@ html[data-studio] [data-header-tabs] > [data-tour='tab-bar'] > :is(.sticky, :las
 /* With the tabs in the title row, that row carries the window's one rule. */
 html[data-studio] .header-container:has([data-header-tabs]) {
 	border-bottom-color: var(--studio-line) !important;
+}
+
+/* The activity run (Thinking, Used N tools, the running call, Working) shares
+   one icon column: each leading icon is nudged onto the same left edge as the
+   Thinking chevron (their labels already share one text edge). */
+html[data-studio] [data-log-source='tool'] [data-log-activity] > div:first-child > .animate-pulse {
+	position: relative;
+	left: -0.1875rem;
+}
+
+html[data-studio] [data-studio-working] [data-studio-spinner] {
+	position: relative;
+	left: 0.125rem;
+}
+
+/* Diff rows: a changed line carries a solid edge in its +/- color at the code's
+   left, so what changed reads from the line itself, not only from the tint;
+   context lines keep the plain pane background. */
+html[data-studio] [data-studio-diff-stack] td.diff-code-insert {
+	box-shadow: inset 3px 0 0 rgb(34 197 94 / 70%);
+}
+
+html[data-studio] [data-studio-diff-stack] td.diff-code-delete {
+	box-shadow: inset 3px 0 0 rgb(239 68 68 / 70%);
+}
+
+html[data-studio] [data-studio-diff-stack] td.diff-code-normal {
+	background-color: var(--bg-main) !important;
 }
