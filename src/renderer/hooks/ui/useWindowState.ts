@@ -78,6 +78,7 @@ export function useWindowState(): void {
 				setRightPanelOpen(!state.rightPanelCollapsed);
 			}
 			hydratedRef.current = true;
+			useUIStore.getState().setPanelStateHydrated(true);
 		})();
 		return () => {
 			cancelled = true;

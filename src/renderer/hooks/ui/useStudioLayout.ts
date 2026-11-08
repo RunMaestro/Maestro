@@ -1,6 +1,8 @@
 import { useEffect, useRef } from 'react';
 import { useUIStore } from '../../stores/uiStore';
+import { useSettingsStore } from '../../stores/settingsStore';
 import { useEventListener } from '../utils/useEventListener';
+import { safeStorageGet, safeStorageSet } from '../../utils/safeLocalStorage';
 
 /**
  * Below this window width a Right Bar the user reopened folds away again: at a
@@ -8,6 +10,17 @@ import { useEventListener } from '../utils/useEventListener';
  * the `xl` breakpoint in useViewportBreakpoint.
  */
 export const STUDIO_WIDE_MIN_PX = 1280;
+
+/**
+ * Set while the Right Bar is closed because Studio closed it. The bar's open
+ * state is persisted per window, so without this a bar Studio folded would
+ * stay folded after a restart even once Studio is off.
+ */
+const FOLDED_KEY = 'maestro.studio.rightBarFolded';
+
+function setFolded(folded: boolean): void {
+	safeStorageSet(FOLDED_KEY, folded ? '1' : '0');
+}
 
 /**
  * Studio's panel rules, the only ones it applies to state rather than to CSS:
@@ -18,49 +31,71 @@ export const STUDIO_WIDE_MIN_PX = 1280;
  * - A window narrowing below {@link STUDIO_WIDE_MIN_PX} folds an open Right Bar;
  *   widening again reopens it only if the narrowing was what folded it.
  * - Turning Studio off hands back a Right Bar it folded and that is still
- *   folded.
+ *   folded, including across a restart.
  *
- * Every rule acts on a transition (enable, a width crossing), never on each
- * render or resize, so the user's own toggles always win.
+ * Every rule acts on a transition (enable, disable, a width crossing), never
+ * on each render or resize, so the user's own toggles always win. Nothing runs
+ * until both the settings (which carry the flag) and the window's persisted
+ * panel state have loaded: before that, a launch with Studio on would look
+ * like an enable, and hydration would overwrite any decision.
  */
 export function useStudioLayout(studio: boolean): void {
-	const folded = useRef({ onEnable: false, byNarrow: false, wasNarrow: false });
+	const panelStateHydrated = useUIStore((s) => s.panelStateHydrated);
+	const settingsLoaded = useSettingsStore((s) => s.settingsLoaded);
+	const ready = panelStateHydrated && settingsLoaded;
+	const rightPanelOpen = useUIStore((s) => s.rightPanelOpen);
+	const previousStudio = useRef<boolean | null>(null);
+	const foldedByNarrow = useRef(false);
+	const wasNarrow = useRef(false);
+
+	// An open Right Bar while Studio is on means there is nothing to hand back:
+	// the user reopened it, or Studio never folded it. Declared before the
+	// transition effect so the fold that effect makes in this same commit is
+	// not cleared by this render's (still open) snapshot.
+	useEffect(() => {
+		if (!ready || !studio || !rightPanelOpen) return;
+		setFolded(false);
+		foldedByNarrow.current = false;
+	}, [ready, studio, rightPanelOpen]);
 
 	useEffect(() => {
-		if (!studio) return;
-		const flags = folded.current;
-		flags.wasNarrow = window.innerWidth < STUDIO_WIDE_MIN_PX;
+		if (!ready) return;
+		const previous = previousStudio.current;
+		previousStudio.current = studio;
 		const ui = useUIStore.getState();
-		if (ui.rightPanelOpen) {
-			ui.setRightPanelOpen(false);
-			flags.onEnable = true;
-		}
-		return () => {
-			const state = useUIStore.getState();
-			if ((flags.onEnable || flags.byNarrow) && !state.rightPanelOpen) {
-				state.setRightPanelOpen(true);
+		if (studio) {
+			wasNarrow.current = window.innerWidth < STUDIO_WIDE_MIN_PX;
+			// A real enable, not a launch with Studio already on.
+			if (previous === false && ui.rightPanelOpen) {
+				ui.setRightPanelOpen(false);
+				setFolded(true);
 			}
-			flags.onEnable = false;
-			flags.byNarrow = false;
-		};
-	}, [studio]);
+			return;
+		}
+		// Off, whether just turned off or off at launch.
+		foldedByNarrow.current = false;
+		if (safeStorageGet(FOLDED_KEY) === '1') {
+			if (!ui.rightPanelOpen) ui.setRightPanelOpen(true);
+			setFolded(false);
+		}
+	}, [studio, ready]);
 
 	useEventListener(
 		'resize',
 		() => {
-			const flags = folded.current;
 			const narrow = window.innerWidth < STUDIO_WIDE_MIN_PX;
-			if (narrow === flags.wasNarrow) return;
-			flags.wasNarrow = narrow;
+			if (narrow === wasNarrow.current) return;
+			wasNarrow.current = narrow;
 			const state = useUIStore.getState();
 			if (narrow && state.rightPanelOpen) {
 				state.setRightPanelOpen(false);
-				flags.byNarrow = true;
-			} else if (!narrow && flags.byNarrow) {
-				flags.byNarrow = false;
+				setFolded(true);
+				foldedByNarrow.current = true;
+			} else if (!narrow && foldedByNarrow.current) {
+				foldedByNarrow.current = false;
 				state.setRightPanelOpen(true);
 			}
 		},
-		{ enabled: studio }
+		{ enabled: studio && ready }
 	);
 }

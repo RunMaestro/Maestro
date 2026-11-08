@@ -558,6 +558,12 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 							role="button"
 							tabIndex={0}
 							aria-label="Toggle context timeline"
+							// Styling hook only (studio.css): Studio draws the readout as a ring.
+							style={
+								{
+									'--studio-context-pct': `${Math.min(100, Math.max(0, activeTabContextUsage))}%`,
+								} as React.CSSProperties
+							}
 							{...contextTooltip.triggerHandlers}
 							onClick={(e) => toggleContextTimeline(e.currentTarget)}
 							onKeyDown={(e) => {
@@ -930,6 +936,7 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 						onClick={() => setMemoryViewerOpen(true)}
 						aria-label="Memory Viewer"
 						className="header-secondary-btn p-2 rounded hover:bg-white/5"
+						data-header-tool="memory"
 						title={`Memory Viewer (${shortcuts.openMemoryViewer ? formatShortcutKeys(shortcuts.openMemoryViewer.keys) : formatShortcutKeys(['Meta', 'Shift', 'm'])})`}
 						data-tour="memory-viewer-button"
 					>
@@ -945,6 +952,7 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 							setAgentSessionsOpen(true);
 						}}
 						className="header-secondary-btn p-2 rounded hover:bg-white/5"
+						data-header-tool="sessions"
 						title={`Agent Sessions (${shortcuts.agentSessions ? formatShortcutKeys(shortcuts.agentSessions.keys) : formatShortcutKeys(['Meta', 'Shift', 'l'])})`}
 						aria-label="Agent Sessions"
 						data-tour="agent-sessions-button"
@@ -971,6 +979,7 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 					<button
 						onClick={() => useUIStore.getState().setRightPanelOpen(true)}
 						className="p-2 rounded hover:bg-white/5"
+						data-header-tool="right-panel"
 						title={`Show right panel (${formatShortcutKeys(shortcuts.toggleRightPanel.keys)})`}
 					>
 						<Columns className="w-4 h-4" />
