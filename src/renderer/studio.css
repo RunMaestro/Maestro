@@ -160,24 +160,10 @@ html[data-studio] .session-row .row-title {
 	min-width: 0;
 }
 
-/* The provider repeats on nearly every row, so it is a detail: it shows for
-   the active agent and on hover, and the name has the line to itself
-   otherwise. */
+/* The provider repeats on nearly every row, so Studio leaves it to the header
+   and the row's tooltip; the name has the line to itself. */
 html[data-studio] .session-row .row-meta {
-	flex: 0 1000 auto;
-	min-width: 0;
-	margin-top: 0;
-	overflow: hidden;
-	white-space: nowrap;
-}
-
-html[data-studio] .session-row:not(:hover) .row-meta {
 	display: none;
-}
-
-html[data-studio] .session-row .row-meta .row-provider {
-	overflow: hidden;
-	text-overflow: ellipsis;
 }
 
 html[data-studio] .session-row .row-actions {
@@ -185,8 +171,11 @@ html[data-studio] .session-row .row-actions {
 	grid-row: 1;
 }
 
-/* Badges and the bookmark toggle wait for hover; the status dot stays. */
-html[data-studio] .session-row:not(:hover) .row-actions > :not(:last-child) {
+/* Hover swaps the date for the row's badges and bookmark toggle in the same
+   slot at the right edge, so nothing else in the row moves; the status dot
+   (the last action) stays put either way. */
+html[data-studio] .session-row:not(:hover) .row-actions > :not(:last-child),
+html[data-studio] .session-row:hover [data-row-recent-at] {
 	display: none;
 }
 
@@ -392,7 +381,20 @@ html[data-studio] [data-tab-unread] {
 	height: 0.4375rem;
 }
 
-/* The Ctrl+N hint is for the keyboard; it shows while you hover the strip. */
+/* The Ctrl+N hint is for the keyboard; it shows while you hover the strip, as
+   a small badge over the tab's corner, so the tabs never change width. */
+html[data-studio] [data-tab-shortcut-hint] {
+	position: absolute;
+	top: -0.125rem;
+	left: -0.125rem;
+	z-index: 1;
+	width: 0.875rem !important;
+	height: 0.875rem !important;
+	font-size: 0.5625rem !important;
+	opacity: 1 !important;
+	pointer-events: none;
+}
+
 html[data-studio] [data-tour='tab-bar']:not(:hover) [data-tab-shortcut-hint],
 html[data-studio] [data-tab-separator] {
 	display: none;
@@ -1325,7 +1327,7 @@ html[data-studio]
 }
 
 /* Around 1100px the conversation needs the room more than the Left Bar does:
-   the bar narrows (its saved width is untouched) and dates wait for hover. */
+   the bar narrows (its saved width is untouched) and drops the dates. */
 @media (max-width: 1200px) {
 	html[data-studio] [data-panel='left'][data-collapsed='false'] {
 		width: 15rem !important;
@@ -1335,7 +1337,7 @@ html[data-studio]
 		gap: 0.25rem;
 	}
 
-	html[data-studio] .session-row:not(:hover) [data-row-recent-at] {
+	html[data-studio] .session-row [data-row-recent-at] {
 		display: none;
 	}
 }
