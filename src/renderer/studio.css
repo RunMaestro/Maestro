@@ -1813,3 +1813,32 @@ html[data-studio] [data-studio-sidebar-actions] > button {
 html[data-studio] [data-log-source='tool'] [data-log-activity] {
 	font-size: 0.875rem;
 }
+
+/* ---------------------------------------------------------------------------
+   UNIFIED HEADER (MainPanelHeader tabStrip, wide windows)
+   Title, tabs, and controls share one row: the tab strip sits between the
+   agent's title group and the controls, with no rule or padding of its own.
+   --------------------------------------------------------------------------- */
+
+html[data-studio] [data-header-tabs] {
+	align-items: center;
+	margin: 0 0.75rem;
+}
+
+html[data-studio] [data-header-tabs] > [data-tour='tab-bar'] {
+	flex: 1 1 auto;
+	min-width: 0;
+	align-items: center;
+	padding: 0 !important;
+	border-bottom-width: 0 !important;
+	background-color: transparent !important;
+}
+
+html[data-studio] [data-header-tabs] > [data-tour='tab-bar'] > :is(.sticky, :last-child) {
+	background-color: var(--bg-main) !important;
+}
+
+/* With the tabs in the title row, that row carries the window's one rule. */
+html[data-studio] .header-container:has([data-header-tabs]) {
+	border-bottom-color: var(--studio-line) !important;
+}

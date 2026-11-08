@@ -101,6 +101,12 @@ export interface MainPanelHeaderProps {
 	onStopBatchRun?: (sessionId?: string) => void;
 	onOpenWorktreeConfig?: () => void;
 	hasCapability: (cap: keyof AgentCapabilities) => boolean;
+	/**
+	 * Studio's unified header: the tab strip rendered inside this row, between
+	 * the title group and the controls, instead of in a second row below.
+	 * Omitted in Classic (and in Studio below the wide breakpoint).
+	 */
+	tabStrip?: React.ReactNode;
 }
 
 export const MainPanelHeader = React.memo(function MainPanelHeader({
@@ -126,6 +132,7 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 	onStopBatchRun,
 	onOpenWorktreeConfig,
 	hasCapability,
+	tabStrip,
 }: MainPanelHeaderProps) {
 	const shortcuts = useSettingsStore((s) => s.shortcuts);
 	const showAgentName = useSettingsStore((s) => s.showAgentName);
@@ -482,6 +489,12 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 						</>
 					)}
 				</button>
+			)}
+
+			{tabStrip && (
+				<div className="flex-1 min-w-0 self-stretch flex items-end" data-header-tabs>
+					{tabStrip}
+				</div>
 			)}
 
 			<div className="flex items-center gap-3 justify-end shrink-0">
