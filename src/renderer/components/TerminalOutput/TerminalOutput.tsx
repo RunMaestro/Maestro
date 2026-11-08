@@ -53,6 +53,7 @@ import { toggleMessagePin } from '../../services/messagePins';
 import { resolvePinnedRows } from '../../../shared/messagePins';
 import { StudioEmptyState } from './components/StudioEmptyState';
 import { StudioToolRunSummary } from './components/StudioToolRunSummary';
+import { StudioWorkingLine } from './components/StudioWorkingLine';
 import { useLogItemUiState } from './hooks/useLogItemUiState';
 import { useTerminalOutputSearch } from './hooks/useTerminalOutputSearch';
 import { useTerminalOutputScroll } from './hooks/useTerminalOutputScroll';
@@ -925,6 +926,17 @@ export const TerminalOutput = memo(
 									cwd={session.cwd}
 								/>
 							)}
+
+						{/* Studio: the active tab's progress, inline at the end of the
+						    transcript (the busy tab above the composer then only shows
+						    work elsewhere). */}
+						{studio && session.inputMode === 'ai' && activeTab?.state === 'busy' && (
+							<StudioWorkingLine
+								theme={theme}
+								label={session.busySource === 'terminal' ? 'Running command' : 'Working'}
+								startTime={activeTab.thinkingStartTime || session.thinkingStartTime}
+							/>
+						)}
 
 						{/* Queued items section - filtered to active tab */}
 						{session.executionQueue && session.executionQueue.length > 0 && (

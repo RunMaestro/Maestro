@@ -12,8 +12,9 @@ import { revealActiveProps, useRevealActiveItem } from '../hooks/ui/useRevealAct
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { ImageDiffViewer } from './ImageDiffViewer';
 import { GitFilePathHeader } from './GitFilePathHeader';
+import { StudioDiffStack } from './StudioDiffStack';
 import { generateDiffViewStyles } from '../utils/markdownConfig';
-import { useSettingsStore } from '../stores/settingsStore';
+import { selectStudioEnabled, useSettingsStore } from '../stores/settingsStore';
 import { safeStorageGet, safeStorageSet } from '../utils/safeLocalStorage';
 import { ResizeHandles } from './ui/ResizeHandles';
 import { Keycap } from './ui/Keycap';
@@ -178,6 +179,9 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 	const tabStripRef = useRevealActiveItem<HTMLDivElement>(activeTab, { align: 'center' });
 	const dialogRef = useRef<HTMLDivElement>(null);
 	const colorBlindMode = useSettingsStore((s) => s.colorBlindMode);
+	// Studio stacks every changed file in one scrolling column (StudioDiffStack)
+	// instead of one file per tab.
+	const studio = useSettingsStore(selectStudioEnabled);
 
 	// Persist the user's chosen view type so it sticks across all diff views and app restarts.
 	useEffect(() => {
@@ -975,7 +979,19 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 
 				{/* Diff Content */}
 				<div ref={contentRef} className="flex-1 overflow-auto p-6">
-					{activeFile && activeFile.isImage ? (
+					{studio ? (
+						<div className="text-sm">
+							<style>{generateDiffViewStyles(theme, colorBlindMode)}</style>
+							<StudioDiffStack
+								files={parsedFiles}
+								theme={theme}
+								cwd={cwd}
+								viewType={viewType}
+								colorBlindMode={colorBlindMode}
+								onOpenFile={onOpenFile ? openFileInPreview : undefined}
+							/>
+						</div>
+					) : activeFile && activeFile.isImage ? (
 						// Image diff view - side-by-side comparison
 						<ImageDiffViewer
 							oldPath={activeFile.oldPath}

@@ -236,7 +236,7 @@ html[data-studio]
 }
 
 html[data-studio] [data-panel='left'] .uppercase.tracking-wider > svg:first-child {
-	opacity: 0;
+	opacity: 0.45;
 	transition: opacity 0.15s ease;
 }
 
@@ -822,9 +822,11 @@ html[data-studio] [data-composer-actions] {
 	position: absolute;
 	right: 0.625rem;
 	bottom: 0.5rem;
+	flex-direction: row;
+	gap: 0.375rem;
 }
 
-html[data-studio] [data-composer-send] {
+html[data-studio] :is([data-composer-send], [data-composer-stop]) {
 	width: 2rem;
 	height: 2rem;
 	display: inline-flex;
@@ -833,6 +835,15 @@ html[data-studio] [data-composer-send] {
 	padding: 0;
 	border-radius: 9999px;
 	box-shadow: none;
+}
+
+/* Stop and Send side by side (the tab works and there is a draft): the
+   toolbar row leaves room for both. */
+html[data-studio]
+	[data-composer-row]:has([data-composer-stop] + [data-composer-send])
+	[data-composer-card]
+	> :last-child {
+	padding-right: 5.625rem;
 }
 
 html[data-studio] [data-composer-bell] {
@@ -1117,18 +1128,14 @@ html[data-studio] [data-queued-list] {
 }
 
 /* A folded run of tool calls (StudioToolRunSummary) and the call that is
-   still running, shown as a small card with its command. */
+   still running read as one activity group: plain rows on the same indent,
+   the running call marked by its spinner rather than a card of its own. */
 html[data-studio] [data-studio-tool-run] + [data-log-source='tool'],
 html[data-studio] [data-log-source='tool']:has(.animate-pulse) {
 	margin-top: 0.125rem;
 }
 
 html[data-studio] [data-log-source='tool'] [data-log-activity]:has(.animate-pulse) {
-	padding: 0.5rem 0.75rem;
-	border: 1px solid var(--studio-line-strong) !important;
-	border-left: 2px solid var(--accent-color) !important;
-	border-radius: var(--studio-radius);
-	background-color: var(--studio-card);
 	color: var(--text-main) !important;
 }
 
@@ -1138,6 +1145,11 @@ html[data-studio]
 	:is(span, [data-tool-detail='input']) {
 	color: color-mix(in srgb, var(--text-main) 85%, var(--bg-main)) !important;
 	opacity: 1;
+}
+
+/* A busy agent's row shows its spinner in the date's place. */
+html[data-studio] .session-row:has([data-status-busy]) [data-row-recent-at] {
+	display: none;
 }
 
 /* A fresh tab gets the whole window: the Right Bar steps aside until the
@@ -1259,8 +1271,8 @@ html[data-studio] .session-row .animate-ping {
 	display: none;
 }
 
-/* The running tool call: its pulse dot becomes the same spinner, and the card
-   says in words that it is still going. */
+/* The running tool call: its pulse dot becomes the same spinner; the working
+   line under it says the turn is still going. */
 html[data-studio] [data-log-source='tool'] [data-log-activity] .animate-pulse {
 	display: inline-block;
 	padding: 0 !important;
@@ -1272,14 +1284,6 @@ html[data-studio] [data-log-source='tool'] [data-log-activity] .animate-pulse {
 	border-top-color: transparent;
 	border-radius: 9999px;
 	animation: studio-spin 0.9s linear infinite;
-}
-
-html[data-studio] [data-log-source='tool'] [data-log-activity]:has(.animate-pulse)::after {
-	content: 'Running…';
-	margin-left: auto;
-	flex: none;
-	color: var(--accent-color);
-	font-size: 0.85em;
 }
 
 /* The busy line's dot: the same spinner the Left Bar uses. */
@@ -1346,8 +1350,8 @@ html[data-studio]
 	color: var(--studio-muted) !important;
 }
 
-/* While Send's slot is Stop, the busy tab above the composer drops its own
-   Stop, so there is one place to stop the agent. */
+/* While Stop is in the composer, the busy tab above it (other work, when it
+   shows) drops its own Stop, so there is one place to stop the agent. */
 html[data-studio]
 	[data-composer]:has([data-composer-stop])
 	.status-pill-container
@@ -1616,12 +1620,6 @@ html[data-studio][data-theme-mode='light']
 	border-width: 2.5px !important;
 }
 
-html[data-studio][data-theme-mode='light']
-	[data-log-source='tool']
-	[data-log-activity]:has(.animate-pulse)::after {
-	font-weight: 600;
-}
-
 /* ---------------------------------------------------------------------------
    THINKING FOLD (StudioThinkingFold)
    Reasoning reads as one muted line until opened; opened, the toggle row is
@@ -1664,4 +1662,75 @@ html[data-studio]
 
 html[data-studio] [data-panel='left'] [title='Unread messages'] {
 	background-color: var(--accent-color) !important;
+}
+
+/* ---------------------------------------------------------------------------
+   WORKING LINE (StudioWorkingLine)
+   The active tab's progress at the end of the transcript: the Left Bar's
+   spinner, a label with a soft moving sheen, and the elapsed time.
+   --------------------------------------------------------------------------- */
+
+html[data-studio] [data-studio-spinner] {
+	width: 0.75rem;
+	height: 0.75rem;
+	border: 2px solid var(--accent-color);
+	border-top-color: transparent;
+	border-radius: 9999px;
+	animation: studio-spin 0.9s linear infinite;
+}
+
+@keyframes studio-sheen {
+	from {
+		background-position: 100% 0;
+	}
+	to {
+		background-position: -100% 0;
+	}
+}
+
+html[data-studio] [data-studio-working-label] {
+	font-weight: 500;
+	background: linear-gradient(
+			90deg,
+			var(--text-main) 0%,
+			var(--text-main) 40%,
+			var(--studio-faint) 50%,
+			var(--text-main) 60%,
+			var(--text-main) 100%
+		)
+		0 0 / 200% 100%;
+	-webkit-background-clip: text;
+	background-clip: text;
+	color: transparent !important;
+	animation: studio-sheen 2.2s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	html[data-studio] [data-studio-working-label] {
+		animation: none;
+	}
+}
+
+/* ---------------------------------------------------------------------------
+   DIFF STACK (StudioDiffStack)
+   Every changed file is a card in one column, so the per-file tabs above it
+   would only repeat the cards' headers.
+   --------------------------------------------------------------------------- */
+
+html[data-studio]
+	[data-modal-resize-key='git-diff']:has([data-studio-diff-stack])
+	[data-diff-file-tabs] {
+	display: none;
+}
+
+html[data-studio] [data-studio-diff-header] {
+	background-color: var(--studio-card);
+}
+
+html[data-studio] [data-studio-diff-card]:not(:has(> :nth-child(2))) > [data-studio-diff-header] {
+	border-bottom-width: 0 !important;
+}
+
+html[data-studio] [data-studio-diff-stack] .diff {
+	font-family: var(--maestro-font-mono, ui-monospace, monospace);
 }

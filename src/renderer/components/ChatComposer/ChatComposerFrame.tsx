@@ -171,8 +171,10 @@ export interface ChatComposerFrameProps {
 	sendMenu?: ComposerSendMenu;
 	sendDisabled?: boolean;
 	sendTone?: 'accent' | 'warning';
-	/** Studio: the Send slot draws Stop while the tab works and the draft is empty. */
+	/** Studio: draw Stop in the composer corner while the active tab works. */
 	sendStop?: boolean;
+	/** Whether Send draws beside Stop (or alone). Defaults to true. */
+	sendVisible?: boolean;
 	/** Stops the active tab's turn; forwarded to the send column. */
 	onInterrupt?: () => void;
 	sendColumnClassName?: string;
@@ -224,6 +226,7 @@ export const ChatComposerFrame = React.memo(function ChatComposerFrame({
 	sendDisabled,
 	sendTone,
 	sendStop,
+	sendVisible,
 	onInterrupt,
 	sendColumnClassName,
 	className,
@@ -374,6 +377,7 @@ export const ChatComposerFrame = React.memo(function ChatComposerFrame({
 						sendTone={sendTone}
 						sendMenu={sendMenu}
 						sendStop={sendStop}
+						sendVisible={sendVisible}
 						onInterrupt={onInterrupt}
 					/>
 				)}

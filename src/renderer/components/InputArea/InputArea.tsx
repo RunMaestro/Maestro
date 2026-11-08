@@ -174,10 +174,24 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 	// are not re-rendered on every streaming log flush.
 	const ownsSession = useWindowContextOptional()?.ownsSession;
 	const thinkingItems = useThinkingItems(ownsSession);
+	// Studio shows the active tab's own progress inline in the transcript
+	// (StudioWorkingLine), so the busy pill above the composer keeps only work
+	// elsewhere: other tabs, other agents.
+	const studio = useSettingsStore(selectStudioEnabled);
+	const pillItems = useMemo(
+		() =>
+			studio
+				? thinkingItems.filter(
+						(item) =>
+							item.session.id !== session.id ||
+							(item.tab !== null && item.tab.id !== session.activeTabId)
+					)
+				: thinkingItems,
+		[studio, thinkingItems, session.id, session.activeTabId]
+	);
 
 	const spellCheckEnabled = useSettingsStore((state) => state.spellCheck);
 	const encoreFeatures = useSettingsStore((state) => state.encoreFeatures);
-	const studio = useSettingsStore(selectStudioEnabled);
 	const openAnnotator = useImageAnnotatorStore((state) => state.openAnnotator);
 	const {
 		modelMenuOpen,
@@ -472,14 +486,18 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 		stagedImages.length > 0 ||
 		(!isTerminalMode && stagedDesignPicks.length > 0);
 
-	// Studio: while the active tab works and there is nothing staged to send, the
-	// Send slot is Stop (typing turns it back into Send, which queues as always).
-	const sendStop =
-		studio &&
-		!isTerminalMode &&
-		activeTab?.state === 'busy' &&
-		stagedImages.length === 0 &&
-		inputValue.trim().length === 0;
+	// Studio: while the active tab works, Stop sits in the composer corner. With
+	// nothing to send it takes the Send slot; once there is a draft (or staged
+	// images), Send returns beside it, so typing ahead never stops the agent.
+	const activeTabState =
+		studio && activeTab?.state === 'busy'
+			? stagedImages.length > 0
+				? 'busy-with-images'
+				: 'busy'
+			: null;
+	const sendStop = studio && !isTerminalMode && activeTabState !== null;
+	const sendVisible =
+		!sendStop || inputValue.trim().length > 0 || activeTabState === 'busy-with-images';
 
 	const sendMenu = useAiSendMenu(theme, isTerminalMode, processInput);
 
@@ -589,6 +607,7 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 			warningBorder={showQueueingBorder}
 			sendStop={sendStop}
 			onInterrupt={handleInterrupt}
+			sendVisible={sendVisible}
 			// MainPanelContent registers the toast avoid zone around all of InputArea.
 			avoidToasts={false}
 			raised
@@ -629,7 +648,7 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 					    watches Auto Runs on OTHER agents, which only it subscribes to. */}
 					{session.inputMode === 'ai' && (
 						<ThinkingStatusPill
-							thinkingItems={thinkingItems}
+							thinkingItems={pillItems}
 							theme={theme}
 							onSessionClick={onSessionClick}
 							namedSessions={namedSessions}

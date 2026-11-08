@@ -35,9 +35,10 @@ export interface ComposerSendColumnProps {
 	/** `warning` is the room's "this will queue" tint. Defaults to `accent`. */
 	sendTone?: 'accent' | 'warning';
 	sendMenu?: ComposerSendMenu;
-	/** Studio: while the active tab works and the draft is empty, this slot
-	    draws Stop instead of Send. */
+	/** Studio: while the active tab works, draw Stop in the composer corner. */
 	sendStop?: boolean;
+	/** Whether Send draws beside Stop (or alone). Defaults to true. */
+	sendVisible?: boolean;
 	/** Stops the active tab's turn; `sendStop` only draws when this is set. */
 	onInterrupt?: () => void;
 	/** Extra classes for the column, e.g. its alignment in the surface's row. */
@@ -52,6 +53,7 @@ export const ComposerSendColumn = memo(function ComposerSendColumn({
 	sendTone = 'accent',
 	sendMenu,
 	sendStop = false,
+	sendVisible = true,
 	onInterrupt,
 	className,
 }: ComposerSendColumnProps) {
@@ -111,12 +113,12 @@ export const ComposerSendColumn = memo(function ComposerSendColumn({
 					onClose={() => setNotificationPopoverOpen(false)}
 				/>
 			)}
-			{showStop ? (
+			{showStop && (
 				<button
 					type="button"
 					onClick={onInterrupt}
 					className="p-2 rounded-md shadow-sm transition-all hover:opacity-90 cursor-pointer"
-					data-composer-send
+					data-composer-send={sendVisible ? undefined : true}
 					data-composer-stop
 					style={{ backgroundColor: theme.colors.textMain, color: theme.colors.bgMain }}
 					title="Stop"
@@ -124,7 +126,8 @@ export const ComposerSendColumn = memo(function ComposerSendColumn({
 				>
 					<Square className="w-4 h-4" fill="currentColor" />
 				</button>
-			) : (
+			)}
+			{sendVisible && (
 				<button
 					ref={sendBtnRef}
 					type="button"
