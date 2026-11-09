@@ -917,16 +917,16 @@ html[data-studio] [data-studio-composer-menu] > button[aria-expanded='true'] {
 /* Composer pills: neutral text. A toggle that is on gets a soft fill; one that
    is off keeps the fade it already has. The permission pill keeps its own
    color: Read-only versus Full Access is a safety signal, not decoration. */
-html[data-studio] [data-composer-card] [data-tour='model-selector'] button,
-html[data-studio] [data-composer-card] [data-tour='effort-selector'] button,
+html[data-studio] [data-composer-card] [data-tour='model-selector'] > button,
+html[data-studio] [data-composer-card] [data-tour='effort-selector'] > button,
 html[data-studio] [data-composer-card] [data-composer-toggle] {
 	color: var(--studio-muted) !important;
 	border-color: transparent !important;
 	background-color: transparent !important;
 }
 
-html[data-studio] [data-composer-card] [data-tour='model-selector'] button,
-html[data-studio] [data-composer-card] [data-tour='effort-selector'] button {
+html[data-studio] [data-composer-card] [data-tour='model-selector'] > button,
+html[data-studio] [data-composer-card] [data-tour='effort-selector'] > button {
 	opacity: 1;
 	font-size: 0.75rem;
 }
@@ -959,8 +959,8 @@ html[data-studio] [data-composer-card] [data-permission-mode='full'] svg {
 html[data-studio]
 	[data-composer-card]
 	:is(
-		[data-tour='model-selector'] button,
-		[data-tour='effort-selector'] button,
+		[data-tour='model-selector'] > button,
+		[data-tour='effort-selector'] > button,
 		[data-composer-toggle]
 	):hover {
 	background-color: var(--studio-active) !important;
@@ -1499,7 +1499,7 @@ html[data-studio] [data-diff-file-tabs] .font-mono {
 html[data-studio]
 	[data-composer-card]
 	:is([data-tour='model-selector'], [data-tour='effort-selector'])
-	button {
+	> button {
 	border: 1px solid var(--studio-line) !important;
 	border-radius: 9999px;
 }
@@ -1507,7 +1507,7 @@ html[data-studio]
 html[data-studio]
 	[data-composer-card]
 	:is([data-tour='model-selector'], [data-tour='effort-selector'])
-	button::after {
+	> button::after {
 	content: '';
 	width: 0.3125rem;
 	height: 0.3125rem;
@@ -2079,7 +2079,7 @@ html[data-studio] [data-studio-header-more-menu] > [role='menuitem']:is(:hover, 
 html[data-studio][data-theme-mode='light']
 	[data-composer-card]
 	:is([data-tour='model-selector'], [data-tour='effort-selector'])
-	button,
+	> button,
 html[data-studio][data-theme-mode='light'] [data-composer-card] [data-permission-mode] {
 	border: 1px solid var(--studio-line-strong) !important;
 }
@@ -2138,4 +2138,18 @@ html[data-studio][data-theme-mode='light']
    the transcript paints inline, so this only changes the canvas inside it. */
 html[data-studio][data-theme-mode='light'] .terminal-output {
 	background-color: var(--bg-main) !important;
+}
+
+/* ----------------------------------------------------------------------------
+   PERMISSION HOVER
+   Permission mode is a button too (a click cycles the mode), so it takes the
+   same hover wash as model and effort. Read-only keeps its warning tint on
+   hover: that color is the safety signal. (The busy placeholder that came with
+   this round is set in InputTextarea.)
+   ---------------------------------------------------------------------------- */
+html[data-studio]
+	[data-composer-card]
+	[data-permission-mode]:not([data-permission-mode='readonly']):hover {
+	background-color: var(--studio-active) !important;
+	color: var(--text-main) !important;
 }

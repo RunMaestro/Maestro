@@ -1,10 +1,11 @@
-import { fireEvent, render } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ComponentProps, RefObject } from 'react';
 import { InputTextarea } from '../../../../../renderer/components/InputArea/components/InputTextarea';
 import { KEYSTROKE_TEXTAREA_MAX_HEIGHT } from '../../../../../renderer/utils/textareaSizing';
 import { useSettingsStore } from '../../../../../renderer/stores/settingsStore';
-import { inputAreaTheme } from '../_fixtures';
+import { useSessionStore } from '../../../../../renderer/stores/sessionStore';
+import { createInputAreaSession, inputAreaTheme } from '../_fixtures';
 
 /**
  * jsdom performs no layout, so the browser's scroll clamping (scrollTop can
@@ -233,5 +234,96 @@ describe('InputTextarea font', () => {
 		expect(overlay).not.toBeNull();
 		expect(overlay.style.fontFamily).toBe(textarea.style.fontFamily);
 		expect(overlay.style.fontFamily).toMatch(/monospace/);
+	});
+});
+
+/**
+ * Enter queues a message while the active tab works, so in Studio the empty
+ * composer says so instead of inviting a question it will not send yet.
+ */
+describe('InputTextarea placeholder', () => {
+	function seedActiveTab(state: 'busy' | 'idle') {
+		const session = createInputAreaSession({ name: 'Development' });
+		session.aiTabs = session.aiTabs.map((tab) => ({ ...tab, state }));
+		useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+		return session;
+	}
+
+	function setStudio(studio: boolean) {
+		useSettingsStore.setState((s) => ({ encoreFeatures: { ...s.encoreFeatures, studio } }));
+	}
+
+	afterEach(() => {
+		useSessionStore.setState({ sessions: [], activeSessionId: '' });
+		setStudio(false);
+	});
+
+	it('tells the user a message will be queued while the active tab works', () => {
+		setStudio(true);
+		const session = seedActiveTab('busy');
+		const { textarea } = renderTextarea({
+			agentId: session.id,
+			agentName: session.name,
+			toolType: session.toolType,
+			inputValue: '',
+		});
+
+		expect(textarea.placeholder).toBe('Development is working. Your message will be queued');
+	});
+
+	it('keeps the usual Studio prompt while the active tab is idle', () => {
+		setStudio(true);
+		const session = seedActiveTab('idle');
+		const { textarea } = renderTextarea({
+			agentId: session.id,
+			agentName: session.name,
+			toolType: session.toolType,
+			inputValue: '',
+		});
+
+		expect(textarea.placeholder).toBe('Ask Development anything, or type / for commands');
+	});
+
+	it('switches back to the usual prompt when the turn ends', () => {
+		setStudio(true);
+		const session = seedActiveTab('busy');
+		const { textarea } = renderTextarea({
+			agentId: session.id,
+			agentName: session.name,
+			toolType: session.toolType,
+			inputValue: '',
+		});
+
+		act(() => {
+			seedActiveTab('idle');
+		});
+
+		expect(textarea.placeholder).toBe('Ask Development anything, or type / for commands');
+	});
+
+	it('keeps the Classic placeholder while busy with Studio off', () => {
+		const session = seedActiveTab('busy');
+		const { textarea } = renderTextarea({
+			agentId: session.id,
+			agentName: session.name,
+			toolType: session.toolType,
+			inputValue: '',
+		});
+
+		expect(textarea.placeholder).toMatch(/^Talking to Development powered by /);
+	});
+
+	it('keeps the shell placeholder in terminal mode while busy', () => {
+		setStudio(true);
+		const session = seedActiveTab('busy');
+		const { textarea } = renderTextarea({
+			agentId: session.id,
+			agentName: session.name,
+			toolType: session.toolType,
+			inputValue: '',
+			isTerminalMode: true,
+		});
+
+		expect(textarea.placeholder).toBe('Run shell command...');
 	});
 });
