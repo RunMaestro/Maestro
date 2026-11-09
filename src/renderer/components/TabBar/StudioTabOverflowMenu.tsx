@@ -63,10 +63,11 @@ export const StudioTabOverflowMenu = memo(function StudioTabOverflowMenu({
 		if (!open || !pos) return;
 		const el = menuRef.current;
 		if (!el) return;
-		const rect = el.getBoundingClientRect();
-		let { right } = pos;
-		if (rect.left < VIEWPORT_MARGIN) right -= VIEWPORT_MARGIN - rect.left;
-		if (right < VIEWPORT_MARGIN) right = VIEWPORT_MARGIN;
+		// Derived from the menu's width rather than its current left edge, so a
+		// second pass computes the same value and the effect settles at once.
+		const { width } = el.getBoundingClientRect();
+		const maxRight = window.innerWidth - width - VIEWPORT_MARGIN;
+		const right = Math.max(VIEWPORT_MARGIN, Math.min(pos.right, maxRight));
 		if (right !== pos.right) setPos({ top: pos.top, right });
 	}, [open, pos]);
 

@@ -30,7 +30,11 @@ export const StudioEmptyState = memo(function StudioEmptyState({
 			<h2 className="text-2xl font-medium tracking-tight" style={{ color: theme.colors.textMain }}>
 				What should we build in {agentName}?
 			</h2>
-			<p className="mt-2 text-sm" style={{ color: theme.colors.textDim }}>
+			<p
+				data-studio-empty-subtitle
+				className="mt-2 text-sm"
+				style={{ color: theme.colors.textDim }}
+			>
 				{getAgentDisplayName(toolType)}
 				{folder ? ` · ${folder}` : ''}
 			</p>

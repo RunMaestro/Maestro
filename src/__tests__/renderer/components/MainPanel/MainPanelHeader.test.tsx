@@ -751,6 +751,63 @@ describe('MainPanelHeader', () => {
 			fireEvent.click(toggle);
 			expect(uiMocks.setRightPanelOpen).toHaveBeenCalledWith(false);
 		});
+
+		it('lists Memory Viewer and Agent Sessions by name in the "..." menu', () => {
+			const setMemoryViewerOpen = vi.fn();
+			const setAgentSessionsOpen = vi.fn();
+			const setActiveAgentSessionId = vi.fn();
+			render(
+				<MainPanelHeader
+					{...defaultProps}
+					setMemoryViewerOpen={setMemoryViewerOpen}
+					setAgentSessionsOpen={setAgentSessionsOpen}
+					setActiveAgentSessionId={setActiveAgentSessionId}
+				/>
+			);
+			// The look-alike icon buttons are gone from the row.
+			expect(screen.queryByTitle(/Memory Viewer/)).not.toBeInTheDocument();
+			expect(screen.queryByTitle(/Agent Sessions/)).not.toBeInTheDocument();
+
+			const more = screen.getByRole('button', { name: 'More tools' });
+			expect(more).toHaveAttribute('aria-haspopup', 'menu');
+			expect(more).toHaveAttribute('aria-expanded', 'false');
+			fireEvent.click(more);
+			expect(more).toHaveAttribute('aria-expanded', 'true');
+
+			fireEvent.click(screen.getByRole('menuitem', { name: /Memory Viewer/ }));
+			expect(setMemoryViewerOpen).toHaveBeenCalledWith(true);
+			expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+
+			fireEvent.click(more);
+			fireEvent.click(screen.getByRole('menuitem', { name: /Agent Sessions/ }));
+			expect(setActiveAgentSessionId).toHaveBeenCalledWith(null);
+			expect(setAgentSessionsOpen).toHaveBeenCalledWith(true);
+		});
+
+		it('lists only the tools the agent supports, and drops "..." when there are none', () => {
+			const { unmount } = render(
+				<MainPanelHeader
+					{...defaultProps}
+					hasCapability={(cap) => cap === 'supportsProjectMemory'}
+				/>
+			);
+			fireEvent.click(screen.getByRole('button', { name: 'More tools' }));
+			expect(screen.getByRole('menuitem', { name: /Memory Viewer/ })).toBeInTheDocument();
+			expect(screen.queryByRole('menuitem', { name: /Agent Sessions/ })).not.toBeInTheDocument();
+			unmount();
+
+			render(<MainPanelHeader {...defaultProps} hasCapability={() => false} />);
+			expect(screen.queryByRole('button', { name: 'More tools' })).not.toBeInTheDocument();
+		});
+
+		it('closes the "..." menu on Escape and returns focus to the button', () => {
+			render(<MainPanelHeader {...defaultProps} />);
+			const more = screen.getByRole('button', { name: 'More tools' });
+			fireEvent.click(more);
+			fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
+			expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+			expect(more).toHaveFocus();
+		});
 	});
 
 	it('renders data-tour attribute for guided tours', () => {

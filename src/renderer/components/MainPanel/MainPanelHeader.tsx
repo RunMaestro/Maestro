@@ -12,7 +12,7 @@ import { useGitAgentActions } from '../../hooks/git/useGitAgentActions';
 import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
 import { NowPlayingIndicator } from '../MediaPlayback/NowPlayingIndicator';
 import { useUIStore } from '../../stores/uiStore';
-import { getModalActions, selectModalOpen, useModalStore } from '../../stores/modalStore';
+import { getModalActions } from '../../stores/modalStore';
 import { useViewportBreakpoint, usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import {
@@ -45,6 +45,7 @@ import {
 	profileAccountShortLabel,
 } from '../../../shared/providerProfiles';
 import { PluginUiItemsSlot } from '../plugins/PluginUiItemsSlot';
+import { StudioHeaderMoreMenu, type StudioHeaderMoreItem } from './StudioHeaderMoreMenu';
 
 /** Snapshot an element's viewport rect as plain numbers for the timeline anchor. */
 function rectOf(el: HTMLElement): TimelineAnchorRect {
@@ -158,10 +159,6 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 			: activeTabContextUsage >= contextWarningYellowThreshold
 				? 'warn'
 				: 'ok';
-	// Studio shows the header tools as pressed while their surface is open.
-	// Classic never reads these, so its header does not re-render on them.
-	const memoryViewerOpen = useModalStore((s) => studio && selectModalOpen('memoryViewer')(s));
-	const agentSessionsOpen = useModalStore((s) => studio && selectModalOpen('agentSessions')(s));
 	const { isXs, isNarrow } = useViewportBreakpoint();
 	const isPhone = usePhoneLayout();
 	// On web-desktop phones the collapsed 64px strip is hidden entirely (see
@@ -375,6 +372,40 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 	// there is spare width; once the left cluster has shrunk to fit, nothing
 	// else separated the zones and the AUTO pill sat flush against the context
 	// readout beside it.
+	// Memory Viewer and Agent Sessions: Classic draws each as its own icon
+	// button, Studio lists them by name in the "..." menu. Both read the same
+	// capability gates and shortcut hints from here so the two cannot drift.
+	const showMemoryViewer = hasCapability('supportsProjectMemory');
+	const showAgentSessions = hasCapability('supportsSessionStorage');
+	const memoryViewerKeys = shortcuts.openMemoryViewer
+		? formatShortcutKeys(shortcuts.openMemoryViewer.keys)
+		: formatShortcutKeys(['Meta', 'Shift', 'm']);
+	const agentSessionsKeys = shortcuts.agentSessions
+		? formatShortcutKeys(shortcuts.agentSessions.keys)
+		: formatShortcutKeys(['Meta', 'Shift', 'l']);
+	const openAgentSessions = () => {
+		setActiveAgentSessionId(null);
+		setAgentSessionsOpen(true);
+	};
+	const studioMoreItems: StudioHeaderMoreItem[] = [];
+	if (studio && showMemoryViewer) {
+		studioMoreItems.push({
+			id: 'memory',
+			label: 'Memory Viewer',
+			icon: Brain,
+			hint: memoryViewerKeys,
+			onSelect: () => setMemoryViewerOpen(true),
+		});
+	}
+	if (studio && showAgentSessions) {
+		studioMoreItems.push({
+			id: 'sessions',
+			label: 'Agent Sessions',
+			icon: List,
+			hint: agentSessionsKeys,
+			onSelect: openAgentSessions,
+		});
+	}
 	return (
 		<div
 			ref={headerRef}
@@ -966,37 +997,46 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 
 				<PluginUiItemsSlot surface="toolbar" />
 
-				{/* Memory Viewer Button - only show if agent maintains per-project memory */}
-				{hasCapability('supportsProjectMemory') && (
-					<button
-						onClick={() => setMemoryViewerOpen(true)}
-						aria-label="Memory Viewer"
-						className="header-secondary-btn p-2 rounded hover:bg-white/5"
-						data-header-tool="memory"
-						title={`Memory Viewer (${shortcuts.openMemoryViewer ? formatShortcutKeys(shortcuts.openMemoryViewer.keys) : formatShortcutKeys(['Meta', 'Shift', 'm'])})`}
-						data-tour="memory-viewer-button"
-						aria-pressed={studio ? memoryViewerOpen : undefined}
-					>
-						<Brain className="w-4 h-4" style={{ color: theme.colors.textDim }} />
-					</button>
-				)}
+				{studio ? (
+					studioMoreItems.length > 0 && (
+						<StudioHeaderMoreMenu
+							theme={theme}
+							items={studioMoreItems}
+							// The guided tour's Agent Sessions step points at the button
+							// that now holds it.
+							dataTour={showAgentSessions ? 'agent-sessions-button' : undefined}
+						/>
+					)
+				) : (
+					<>
+						{/* Memory Viewer Button - only show if agent maintains per-project memory */}
+						{showMemoryViewer && (
+							<button
+								onClick={() => setMemoryViewerOpen(true)}
+								className="header-secondary-btn p-2 rounded hover:bg-white/5"
+								data-header-tool="memory"
+								title={`Memory Viewer (${memoryViewerKeys})`}
+								aria-label="Memory Viewer"
+								data-tour="memory-viewer-button"
+							>
+								<Brain className="w-4 h-4" style={{ color: theme.colors.textDim }} />
+							</button>
+						)}
 
-				{/* Agent Sessions Button - only show if agent supports session storage */}
-				{hasCapability('supportsSessionStorage') && (
-					<button
-						onClick={() => {
-							setActiveAgentSessionId(null);
-							setAgentSessionsOpen(true);
-						}}
-						className="header-secondary-btn p-2 rounded hover:bg-white/5"
-						data-header-tool="sessions"
-						title={`Agent Sessions (${shortcuts.agentSessions ? formatShortcutKeys(shortcuts.agentSessions.keys) : formatShortcutKeys(['Meta', 'Shift', 'l'])})`}
-						aria-label="Agent Sessions"
-						data-tour="agent-sessions-button"
-						aria-pressed={studio ? agentSessionsOpen : undefined}
-					>
-						<List className="w-4 h-4" style={{ color: theme.colors.textDim }} />
-					</button>
+						{/* Agent Sessions Button - only show if agent supports session storage */}
+						{showAgentSessions && (
+							<button
+								onClick={openAgentSessions}
+								className="header-secondary-btn p-2 rounded hover:bg-white/5"
+								data-header-tool="sessions"
+								title={`Agent Sessions (${agentSessionsKeys})`}
+								aria-label="Agent Sessions"
+								data-tour="agent-sessions-button"
+							>
+								<List className="w-4 h-4" style={{ color: theme.colors.textDim }} />
+							</button>
+						)}
+					</>
 				)}
 
 				{/* Quick Actions / command palette opener. Cmd+K is keyboard-only, so

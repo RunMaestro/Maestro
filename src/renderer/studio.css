@@ -2048,3 +2048,44 @@ html[data-studio] [data-composer-card] {
 		display: none;
 	}
 }
+
+/* ----------------------------------------------------------------------------
+   HEADER MORE MENU AND COMPOSER EDGES
+   The title row's "..." button names Memory Viewer and Agent Sessions in a
+   menu instead of showing them as look-alike icons; light themes give the
+   composer's pickers a visible edge; the greeting's subtitle stays neutral.
+   ---------------------------------------------------------------------------- */
+
+/* While its menu is open the "..." button reads as pressed, like a header
+   tool whose surface is open. */
+html[data-studio] [data-header-tool][aria-expanded='true'] {
+	background-color: var(--studio-active) !important;
+	border-color: var(--studio-line-strong);
+}
+
+html[data-studio] [data-header-tool][aria-expanded='true'] svg {
+	color: var(--text-main) !important;
+}
+
+/* Menu rows take the Studio wash on hover and on keyboard focus; the white
+   wash they carry otherwise cannot show on a light theme. */
+html[data-studio] [data-studio-header-more-menu] > [role='menuitem']:is(:hover, :focus) {
+	background-color: var(--studio-hover) !important;
+}
+
+/* On a light canvas the hairline around the model and effort pickers, and
+   the permission pill's transparent edge, leave them reading as plain text.
+   A firmer edge marks all three as controls; the hover wash above is kept. */
+html[data-studio][data-theme-mode='light']
+	[data-composer-card]
+	:is([data-tour='model-selector'], [data-tour='effort-selector'])
+	button,
+html[data-studio][data-theme-mode='light'] [data-composer-card] [data-permission-mode] {
+	border: 1px solid var(--studio-line-strong) !important;
+}
+
+/* The greeting's provider and folder line is secondary text. textDim is a
+   saturated blue in some dark themes, which reads as a link here. */
+html[data-studio] [data-studio-empty-subtitle] {
+	color: var(--studio-muted) !important;
+}
