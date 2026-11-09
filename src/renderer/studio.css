@@ -2089,3 +2089,53 @@ html[data-studio][data-theme-mode='light'] [data-composer-card] [data-permission
 html[data-studio] [data-studio-empty-subtitle] {
 	color: var(--studio-muted) !important;
 }
+
+/* ----------------------------------------------------------------------------
+   ACTIVITY TAIL AND LIGHT CANVAS
+   The working line joins the activity run above it instead of floating a
+   row's worth of space below it, and light themes put the conversation on a
+   near-white surface beside the tinted Left Bar, the way the reference apps
+   do.
+   ---------------------------------------------------------------------------- */
+
+/* A thinking or tool row already ends in its own bottom band (the bubble's
+   0.375rem plus the activity's 0.25rem); the working line's full top padding
+   on top of that left a gap twice the run's step. Trimmed, the space from the
+   last call to "Working" matches the space from "Used N tools" to the call
+   under it. After a folded run summary, which ends in only its button's
+   padding, the default spacing already gives that step. */
+html[data-studio]
+	:is([data-log-source='thinking'], [data-log-source='tool'])
+	+ [data-studio-working] {
+	padding-top: 0.125rem;
+}
+
+/* The theme's main color is a tinted gray on most light palettes, so the
+   bubble, the composer and code blocks barely stand off it. The conversation
+   surface is lifted toward white; the Left Bar keeps the theme's sidebar
+   tint and the Right Bar the theme's own main color. The card goes fully
+   white: a 60% lift would now match the canvas, and its border and shadow
+   carry the edge. Declared here, on the root, so the Studio tokens mixed
+   against --bg-main keep resolving against the theme's color. */
+html[data-studio][data-theme-mode='light'] {
+	--studio-canvas: color-mix(in srgb, #fff 55%, var(--bg-main));
+	--studio-card: #fff;
+}
+
+/* The main panel's root (the header's parent, or the input area's
+   grandparent while the header is hidden in a phone's landscape view)
+   repaints --bg-main for its subtree, so every Studio rule there that paints
+   var(--bg-main) (title row, tab strip, composer area, diff rows) follows the
+   canvas without its own override. The root and the transcript paint the
+   theme color inline, so they take it explicitly. */
+html[data-studio][data-theme-mode='light']
+	:is(:has(> .header-container), :has(> * > [data-tour='input-area'])) {
+	--bg-main: var(--studio-canvas);
+	background-color: var(--bg-main) !important;
+}
+
+/* Outside the main panel --bg-main is still the theme color, the same value
+   the transcript paints inline, so this only changes the canvas inside it. */
+html[data-studio][data-theme-mode='light'] .terminal-output {
+	background-color: var(--bg-main) !important;
+}
