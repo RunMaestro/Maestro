@@ -518,6 +518,7 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 		onToggleTabShowThinking,
 		currentModel,
 		currentEffort,
+		lastReportedModel: activeTab?.lastReportedModel,
 		availableModels,
 		availableEfforts,
 		onModelChange,

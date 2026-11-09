@@ -21,6 +21,7 @@ import { useGitRunActive } from '../../stores/gitCommandRunStore';
 import { usePRCreationActive } from '../../stores/prCreationStore';
 import type { GitChangeTotals, GitStreamingOperation } from '../../../shared/gitUtils';
 import type { Session } from '../../types';
+import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
 
 export interface GitAgentActions {
 	/** False for non-git agents - callers should render nothing. */
@@ -156,7 +157,9 @@ export function useGitAgentActions(session: Session | null | undefined): GitAgen
 
 	const viewDiff = useCallback(async () => {
 		if (!target) return;
-		const { diff } = await gitService.getDiff(target.cwd, undefined, target.sshRemoteId);
+		const { diff } = selectStudioEnabled(useSettingsStore.getState())
+			? await gitService.getReviewDiff(target.cwd, target.sshRemoteId)
+			: await gitService.getDiff(target.cwd, undefined, target.sshRemoteId);
 		if (diff) {
 			// Pass the repo path so the viewer opens clicked files against THIS
 			// agent's tree, not whichever agent happens to be active.

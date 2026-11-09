@@ -596,6 +596,7 @@ export class CodexOutputParser implements AgentOutputParser {
 			}
 			return {
 				type: 'system',
+				reportedModel: msg.payload.model,
 				raw: msg,
 			};
 		}

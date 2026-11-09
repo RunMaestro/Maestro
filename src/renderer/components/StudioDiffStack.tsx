@@ -1,10 +1,15 @@
-import { memo, useState, type CSSProperties } from 'react';
+import { memo, useRef, useState, type CSSProperties } from 'react';
 import { Diff, Hunk } from 'react-diff-view';
 import { ChevronRight, ExternalLink } from 'lucide-react';
 import type { Theme } from '../types';
 import { getDiffStats, type ParsedFileDiff } from '../utils/gitDiffParser';
 import { ImageDiffViewer } from './ImageDiffViewer';
 import type { GitDiffViewType } from './GitDiffViewer';
+import { gitService } from '../services/git';
+import { useModalStore } from '../stores/modalStore';
+import { notifyToast } from '../stores/notificationStore';
+import { ipcErrorMessage } from '../utils/ipcErrorMessage';
+import { StudioCommitModal } from './StudioCommitModal';
 
 interface StudioDiffStackProps {
 	files: ParsedFileDiff[];
@@ -14,14 +19,17 @@ interface StudioDiffStackProps {
 	colorBlindMode: boolean;
 	/** Opens a repo-relative path as a preview tab; omitted when the host has no file opener. */
 	onOpenFile?: (relPath: string) => void;
+	sshRemoteId?: string;
+	/** Only a live working-tree viewer supplies this; historical diffs remain read-only. */
+	onRefresh?: () => Promise<void>;
 }
 
 /**
  * Studio's review surface for Git Diff: every changed file as one card, in a
  * single scrolling column, each with its path, its +/- counts, a collapse
  * chevron, and an open-file button, the way the reference review panes read.
- * Classic keeps one file at a time behind tabs. Read-only: nothing here
- * stages, reverts, or commits.
+ * Classic keeps one file at a time behind tabs. Only a working-tree viewer
+ * supplies the refresh callback that enables mutation controls.
  */
 export const StudioDiffStack = memo(function StudioDiffStack({
 	files,
@@ -30,8 +38,72 @@ export const StudioDiffStack = memo(function StudioDiffStack({
 	viewType,
 	colorBlindMode,
 	onOpenFile,
+	sshRemoteId,
+	onRefresh,
 }: StudioDiffStackProps) {
 	const [collapsed, setCollapsed] = useState<ReadonlySet<number>>(() => new Set());
+	const [busy, setBusy] = useState(false);
+	const running = useRef(false);
+	const [commitOpen, setCommitOpen] = useState(false);
+	const paths = [
+		...new Set(files.map((file) => (file.isDeletedFile ? file.oldPath : file.newPath))),
+	];
+	const act = async (
+		action: 'stage' | 'revert' | 'commit',
+		selected: string[],
+		message?: string
+	) => {
+		if (running.current || !onRefresh) return;
+		running.current = true;
+		setBusy(true);
+		try {
+			const result =
+				action === 'commit'
+					? await gitService.commitAll(cwd, message!, sshRemoteId)
+					: await gitService[action](cwd, selected, sshRemoteId);
+			if (action === 'commit' && result.success) setCommitOpen(false);
+			const committed = 'committed' in result ? result.committed : undefined;
+			notifyToast({
+				color: result.success ? 'green' : 'red',
+				title: result.success
+					? action === 'commit'
+						? committed
+							? 'Committed'
+							: 'Nothing to commit'
+						: action === 'stage'
+							? 'Staged'
+							: 'Reverted'
+					: `Git ${action} failed`,
+				message: result.success
+					? action === 'commit'
+						? message!
+						: selected.join('\n')
+					: result.error || `git ${action} failed`,
+			});
+		} catch (error) {
+			notifyToast({ color: 'red', title: `Git ${action} failed`, message: ipcErrorMessage(error) });
+		} finally {
+			try {
+				// A failed hook or partially completed revert can still change the index.
+				await onRefresh();
+			} catch (error) {
+				notifyToast({ color: 'red', title: 'Git refresh failed', message: ipcErrorMessage(error) });
+			} finally {
+				running.current = false;
+				setBusy(false);
+			}
+		}
+	};
+	const confirmRevert = (selected: string[]) => {
+		useModalStore.getState().openModal('confirm', {
+			title: 'Revert changes?',
+			destructive: true,
+			message: `Discard changes to these files in ${cwd}?\n\n${selected.join('\n')}\n\nStaged and working-tree changes will be discarded. New files will be deleted. This cannot be undone.`,
+			onConfirm: () => {
+				void act('revert', selected);
+			},
+		});
+	};
 	const toggle = (index: number) =>
 		setCollapsed((prev) => {
 			const next = new Set(prev);
@@ -68,6 +140,35 @@ export const StudioDiffStack = memo(function StudioDiffStack({
 				<span className="tabular-nums" style={{ color: delColor }}>
 					-{totalRemoved}
 				</span>
+				{onRefresh && (
+					<div className="ml-auto flex items-center gap-2" data-studio-diff-actions>
+						<button
+							type="button"
+							disabled={busy || paths.length === 0}
+							onClick={() => confirmRevert(paths)}
+						>
+							Revert all
+						</button>
+						<button
+							type="button"
+							disabled={busy || paths.length === 0}
+							onClick={() => {
+								void act('stage', paths);
+							}}
+						>
+							Stage all
+						</button>
+						<button
+							type="button"
+							disabled={busy || paths.length === 0}
+							data-primary
+							onClick={() => setCommitOpen(true)}
+							style={{ backgroundColor: theme.colors.accent, color: theme.colors.accentForeground }}
+						>
+							Commit...
+						</button>
+					</div>
+				)}
 			</div>
 			{files.map((file, index) => {
 				const stats = fileStats[index];
@@ -112,6 +213,28 @@ export const StudioDiffStack = memo(function StudioDiffStack({
 									<span style={{ color: delColor }}>-{stats.deletions}</span>
 								</span>
 							)}
+							{onRefresh && (
+								<div className="flex items-center gap-2 shrink-0" data-studio-diff-actions>
+									<button
+										type="button"
+										disabled={busy}
+										aria-label={`Revert ${path}`}
+										onClick={() => confirmRevert([path])}
+									>
+										Revert
+									</button>
+									<button
+										type="button"
+										disabled={busy}
+										aria-label={`Stage ${path}`}
+										onClick={() => {
+											void act('stage', [path]);
+										}}
+									>
+										Stage
+									</button>
+								</div>
+							)}
 							{onOpenFile && !file.isDeletedFile && (
 								<button
 									type="button"
@@ -150,6 +273,17 @@ export const StudioDiffStack = memo(function StudioDiffStack({
 					</section>
 				);
 			})}
+			{commitOpen && (
+				<StudioCommitModal
+					theme={theme}
+					cwd={cwd}
+					busy={busy}
+					onClose={() => setCommitOpen(false)}
+					onCommit={(message) => {
+						void act('commit', [], message);
+					}}
+				/>
+			)}
 		</div>
 	);
 });

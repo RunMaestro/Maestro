@@ -2153,3 +2153,43 @@ html[data-studio]
 	background-color: var(--studio-active) !important;
 	color: var(--text-main) !important;
 }
+
+/* ----------------------------------------------------------------------------
+   ONE PINNED GROUP
+   The pinned manager agent, starred tabs and bookmarked agents share one
+   Pinned group (SessionList). Its label is a real row, so it shows even when
+   there is no manager agent; the label drawn on the manager row itself would
+   repeat it, so it stands down inside the group.
+   ---------------------------------------------------------------------------- */
+html[data-studio]
+	[data-panel='left']
+	[data-pinned-group]
+	div:has(> .session-row [aria-label='Pinned manager agent'])::before {
+	content: none;
+}
+
+/* ----------------------------------------------------------------------------
+   DIFF REVIEW ACTIONS
+   Actions wrap rather than squeeze filenames off the narrow review pane.
+   Disabled controls stay visible so an in-flight mutation cannot be repeated.
+   ---------------------------------------------------------------------------- */
+html[data-studio] [data-studio-diff-summary] {
+	flex-wrap: wrap;
+}
+
+html[data-studio] [data-studio-diff-actions] button {
+	border: 1px solid var(--studio-line-strong);
+	border-radius: 0.375rem;
+	padding: 0.25rem 0.5rem;
+	white-space: nowrap;
+}
+
+html[data-studio] [data-studio-diff-actions] button:not([data-primary]):hover:not(:disabled) {
+	background-color: var(--studio-hover);
+	color: var(--text-main);
+}
+
+html[data-studio] [data-studio-diff-actions] button:disabled {
+	opacity: 0.45;
+	cursor: default;
+}

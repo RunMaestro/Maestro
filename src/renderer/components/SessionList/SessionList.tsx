@@ -71,6 +71,7 @@ import { useWindowContextOptional } from '../../contexts/WindowContext';
 import { rollUpWizardActivityToSessions } from '../../utils/wizardActivity';
 import { buildSessionJumpSlotMap } from '../../utils/sessionJumpSlots';
 import { collectHiddenGroupIds, countHiddenGroups } from '../../utils/sidebarMembership';
+import { isPinnedSectionCollapsed } from '../../utils/pinnedGroup';
 import { filterSessionsVisibleInSidebar } from '../../utils/sessionVisibility';
 import { getModalActions, useModalStore } from '../../stores/modalStore';
 import { SessionContextMenu } from './SessionContextMenu';
@@ -1167,7 +1168,7 @@ function SessionListInner(props: SessionListProps) {
 		if (pianolaRowDrawn && pianolaSession) {
 			sections.push({ variant: 'flat', sessions: [pianolaSession] });
 		}
-		if (bookmarksSectionDrawn && !bookmarksCollapsed) {
+		if (bookmarksSectionDrawn && !isPinnedSectionCollapsed(bookmarksCollapsed, studio)) {
 			sections.push({ variant: 'bookmark', sessions: sortedBookmarkedSessions });
 		}
 		if (activeVirtualGrouping) {
@@ -1187,7 +1188,10 @@ function SessionListInner(props: SessionListProps) {
 			sections.push({ variant: 'ungrouped', sessions: sortedUngroupedSessions });
 		}
 		return buildSidebarRowOrder({
-			starredItems: starredSectionDrawn && !starredSectionCollapsed ? starredItems : [],
+			starredItems:
+				starredSectionDrawn && !isPinnedSectionCollapsed(starredSectionCollapsed, studio)
+					? starredItems
+					: [],
 			sections,
 			drawnWorktreeChildren: (parent) =>
 				onToggleWorktreeExpanded && sidebarWorktreesExpanded(parent, showUnreadAgentsOnly)
@@ -1207,6 +1211,7 @@ function SessionListInner(props: SessionListProps) {
 		});
 	}, [
 		leftSidebarOpen,
+		studio,
 		pianolaRowDrawn,
 		pianolaSession,
 		bookmarksSectionDrawn,
@@ -1518,6 +1523,87 @@ function SessionListInner(props: SessionListProps) {
 
 	const getSessionJumpNumber = (sessionId: string): string | null => {
 		return jumpNumberMap.get(sessionId) ?? null;
+	};
+
+	const renderStarredRow = (item: StarredItem) => {
+		// Not focus-gated: a starred row has no separate "active" highlight,
+		// so this doubles as the indicator when Cmd+[ / Cmd+] (a global
+		// shortcut, fired with focus on the main panel) lands here.
+		const isStarredKeyboardSelected =
+			sidebarExtraSelection?.kind === 'starred' && sidebarExtraSelection.key === item.key;
+		// Open rows carry a tab, so they get the same deep link and unread
+		// dot as the tab itself. A closed row has no tab for a link to open.
+		const showUnread = item.kind === 'open' && item.hasUnread;
+		return (
+			<div
+				key={item.key}
+				className="group flex items-center hover:bg-white/5 transition-colors"
+				style={{
+					backgroundColor: isStarredKeyboardSelected ? theme.colors.bgActivity + '40' : undefined,
+					boxShadow: isStarredKeyboardSelected
+						? `inset 2px 0 0 0 ${theme.colors.accent}`
+						: undefined,
+				}}
+			>
+				<button
+					type="button"
+					data-nav-key={`starred:${item.key}`}
+					onClick={() => void activateStarredItem(item)}
+					className="flex-1 min-w-0 px-3 py-1.5 flex flex-col text-left"
+					style={{ color: theme.colors.textMain }}
+					title={`${item.displayName} - ${item.agentName}${showUnread ? ' (unread)' : ''}`}
+				>
+					<span className="flex items-center gap-1.5 text-sm min-w-0 w-full">
+						<Star
+							className="w-3 h-3 flex-shrink-0"
+							fill={theme.colors.accent}
+							stroke={theme.colors.accent}
+						/>
+						<span className="truncate">{item.displayName}</span>
+						{showUnread && (
+							<span
+								className="w-1.5 h-1.5 rounded-full flex-shrink-0"
+								style={{ backgroundColor: theme.colors.error }}
+								title="Unread messages"
+								data-testid="starred-unread-dot"
+							/>
+						)}
+					</span>
+					<span
+						className="text-xs opacity-60 truncate ml-[1.125rem]"
+						style={{ color: theme.colors.textDim }}
+					>
+						{item.agentName}
+					</span>
+				</button>
+				{item.kind === 'open' && (
+					<GhostIconButton
+						onClick={() => {
+							const link = buildSessionDeepLink(item.parentSessionId, item.tabId);
+							void safeClipboardWrite(link).then((ok) => {
+								if (ok) flashCopiedToClipboard(link);
+							});
+						}}
+						stopPropagation
+						title="Copy Deep Link"
+						ariaLabel={`Copy deep link to ${item.displayName}`}
+						color={theme.colors.textDim}
+						className="mr-2 flex-shrink-0 opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+						testId="starred-copy-link"
+					>
+						<Link2 className="w-3.5 h-3.5" />
+					</GhostIconButton>
+				)}
+			</div>
+		);
+	};
+
+	const renderBookmarkRow = (session: Session) => {
+		const group = groups.find((g) => g.id === session.groupId);
+		return renderSessionWithWorktrees(session, 'bookmark', {
+			keyPrefix: 'bookmark',
+			group,
+		});
 	};
 
 	return (
@@ -1870,12 +1956,47 @@ function SessionListInner(props: SessionListProps) {
 					    the pianola Encore flag. Stays pinned at the top even while filtering by
 					    unread agents (it is the control surface, always reachable), rendered before
 					    the empty state so it is not pushed down. Excluded from all normal categories. */}
-					{pianolaRowDrawn && pianolaSession && (
+					{!studio && pianolaRowDrawn && pianolaSession && (
 						<div className="mb-1">
 							{renderSessionWithWorktrees(pianolaSession, 'flat', {
 								keyPrefix: 'pianola',
 							})}
 							<div className="mx-3 mt-1 border-t" style={{ borderColor: theme.colors.border }} />
+						</div>
+					)}
+
+					{/* Studio: ONE PINNED GROUP. The pinned manager agent, then starred tabs,
+					    then bookmarked agents, under one Pinned label instead of three
+					    blocks. Each kind keeps its own order, visibility rules and rows
+					    (star icon, bookmark toggle, context menu); only the Starred and
+					    Bookmarks headers go, and with them their collapse, so a collapse
+					    flag saved in Classic never hides rows here. A kind with nothing to
+					    show adds no rows. */}
+					{studio && (pianolaRowDrawn || starredSectionDrawn || bookmarksSectionDrawn) && (
+						<div className="mb-1" role="group" aria-label="Pinned" data-pinned-group>
+							<div className="px-3 py-1.5 flex items-center" aria-hidden="true">
+								<div
+									className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider flex-1"
+									style={{ color: theme.colors.textDim }}
+								>
+									<span>Pinned</span>
+								</div>
+							</div>
+							{pianolaRowDrawn &&
+								pianolaSession &&
+								renderSessionWithWorktrees(pianolaSession, 'flat', {
+									keyPrefix: 'pianola',
+								})}
+							{starredSectionDrawn && (
+								<div className="flex flex-col" data-group-body>
+									{starredItems.map(renderStarredRow)}
+								</div>
+							)}
+							{bookmarksSectionDrawn && (
+								<div className="flex flex-col" data-group-body>
+									{sortedBookmarkedSessions.map(renderBookmarkRow)}
+								</div>
+							)}
 						</div>
 					)}
 
@@ -1895,7 +2016,7 @@ function SessionListInner(props: SessionListProps) {
 					    aggregated from agentSessions.getAllNamedSessions, across all agents.
 					    Click switches to the owning agent and either jumps to the open tab
 					    or resumes the closed session. */}
-					{starredSectionDrawn && (
+					{!studio && starredSectionDrawn && (
 						<div className="mb-1">
 							<button
 								type="button"
@@ -1928,88 +2049,14 @@ function SessionListInner(props: SessionListProps) {
 									data-group-body
 									style={{ borderColor: theme.colors.accent }}
 								>
-									{starredItems.map((item) => {
-										// Not focus-gated: a starred row has no separate "active" highlight,
-										// so this doubles as the indicator when Cmd+[ / Cmd+] (a global
-										// shortcut, fired with focus on the main panel) lands here.
-										const isStarredKeyboardSelected =
-											sidebarExtraSelection?.kind === 'starred' &&
-											sidebarExtraSelection.key === item.key;
-										// Open rows carry a tab, so they get the same deep link and unread
-										// dot as the tab itself. A closed row has no tab for a link to open.
-										const showUnread = item.kind === 'open' && item.hasUnread;
-										return (
-											<div
-												key={item.key}
-												className="group flex items-center hover:bg-white/5 transition-colors"
-												style={{
-													backgroundColor: isStarredKeyboardSelected
-														? theme.colors.bgActivity + '40'
-														: undefined,
-													boxShadow: isStarredKeyboardSelected
-														? `inset 2px 0 0 0 ${theme.colors.accent}`
-														: undefined,
-												}}
-											>
-												<button
-													type="button"
-													data-nav-key={`starred:${item.key}`}
-													onClick={() => void activateStarredItem(item)}
-													className="flex-1 min-w-0 px-3 py-1.5 flex flex-col text-left"
-													style={{ color: theme.colors.textMain }}
-													title={`${item.displayName} - ${item.agentName}${showUnread ? ' (unread)' : ''}`}
-												>
-													<span className="flex items-center gap-1.5 text-sm min-w-0 w-full">
-														<Star
-															className="w-3 h-3 flex-shrink-0"
-															fill={theme.colors.accent}
-															stroke={theme.colors.accent}
-														/>
-														<span className="truncate">{item.displayName}</span>
-														{showUnread && (
-															<span
-																className="w-1.5 h-1.5 rounded-full flex-shrink-0"
-																style={{ backgroundColor: theme.colors.error }}
-																title="Unread messages"
-																data-testid="starred-unread-dot"
-															/>
-														)}
-													</span>
-													<span
-														className="text-xs opacity-60 truncate ml-[1.125rem]"
-														style={{ color: theme.colors.textDim }}
-													>
-														{item.agentName}
-													</span>
-												</button>
-												{item.kind === 'open' && (
-													<GhostIconButton
-														onClick={() => {
-															const link = buildSessionDeepLink(item.parentSessionId, item.tabId);
-															void safeClipboardWrite(link).then((ok) => {
-																if (ok) flashCopiedToClipboard(link);
-															});
-														}}
-														stopPropagation
-														title="Copy Deep Link"
-														ariaLabel={`Copy deep link to ${item.displayName}`}
-														color={theme.colors.textDim}
-														className="mr-2 flex-shrink-0 opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
-														testId="starred-copy-link"
-													>
-														<Link2 className="w-3.5 h-3.5" />
-													</GhostIconButton>
-												)}
-											</div>
-										);
-									})}
+									{starredItems.map(renderStarredRow)}
 								</div>
 							)}
 						</div>
 					)}
 
 					{/* BOOKMARKS SECTION - hidden when filtering by unread agents */}
-					{bookmarksSectionDrawn && (
+					{!studio && bookmarksSectionDrawn && (
 						<div className="mb-1">
 							<button
 								type="button"
@@ -2048,13 +2095,7 @@ function SessionListInner(props: SessionListProps) {
 									data-group-body
 									style={{ borderColor: theme.colors.accent }}
 								>
-									{sortedBookmarkedSessions.map((session) => {
-										const group = groups.find((g) => g.id === session.groupId);
-										return renderSessionWithWorktrees(session, 'bookmark', {
-											keyPrefix: 'bookmark',
-											group,
-										});
-									})}
+									{sortedBookmarkedSessions.map(renderBookmarkRow)}
 								</div>
 							) : (
 								/* Collapsed Bookmarks Palette - uses subdivided pills for worktrees */

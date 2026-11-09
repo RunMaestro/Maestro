@@ -22,6 +22,7 @@ import { useEventListener } from '../hooks/utils/useEventListener';
 import { ModalSubtitle } from './ui/Modal';
 import { useSessionStore } from '../stores/sessionStore';
 import { ReviewCommentCard, ReviewCommentEditor, ReviewTray } from './ReviewComments';
+import { StudioWorkingDiff } from './StudioWorkingDiff';
 import {
 	anchorForSelection,
 	buildReviewRows,
@@ -108,6 +109,8 @@ interface GitDiffViewerProps {
 	 * the agent a review left in the viewer is sent to.
 	 */
 	sessionId?: string;
+	/** Mutation controls only belong to the live working tree, never a saved diff. */
+	workingTree?: boolean;
 	/**
 	 * Let the user pin comments to diff lines and send them to `sessionId` as
 	 * one review. Off for viewers that show a diff no agent produced (Cue
@@ -165,6 +168,7 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 	sessionId,
 	enableReview = false,
 	onOpenFile,
+	workingTree = false,
 }: GitDiffViewerProps) {
 	// Name the agent whose repo this is. Subscribe to the name alone, never the
 	// Session: these viewers stay open over a streaming agent and a whole-session
@@ -982,14 +986,26 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 					{studio ? (
 						<div className="text-sm">
 							<style>{generateDiffViewStyles(theme, colorBlindMode)}</style>
-							<StudioDiffStack
-								files={parsedFiles}
-								theme={theme}
-								cwd={cwd}
-								viewType={viewType}
-								colorBlindMode={colorBlindMode}
-								onOpenFile={onOpenFile ? openFileInPreview : undefined}
-							/>
+							{workingTree ? (
+								<StudioWorkingDiff
+									diffText={diffText}
+									theme={theme}
+									cwd={cwd}
+									sshRemoteId={sshRemoteId}
+									viewType={viewType}
+									colorBlindMode={colorBlindMode}
+									onOpenFile={onOpenFile ? openFileInPreview : undefined}
+								/>
+							) : (
+								<StudioDiffStack
+									files={parsedFiles}
+									theme={theme}
+									cwd={cwd}
+									viewType={viewType}
+									colorBlindMode={colorBlindMode}
+									onOpenFile={onOpenFile ? openFileInPreview : undefined}
+								/>
+							)}
 						</div>
 					) : activeFile && activeFile.isImage ? (
 						// Image diff view - side-by-side comparison

@@ -296,6 +296,7 @@ export class AntigravityOutputParser implements AgentOutputParser {
 		return {
 			type: 'init',
 			sessionId: raw.conversation_id,
+			reportedModel: raw.init?.model,
 			raw: raw.init ?? {},
 		};
 	}

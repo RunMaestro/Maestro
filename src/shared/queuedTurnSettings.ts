@@ -20,6 +20,7 @@ export function codifyTurnSettings<T extends string>(
 		turnProvider: session.toolType,
 		turnModel: tab?.customModel ?? session.customModel,
 		turnEffort: tab?.customEffort ?? session.customEffort,
+		lastReportedModel: undefined,
 	};
 }
 

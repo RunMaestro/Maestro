@@ -164,6 +164,7 @@ export class OmpOutputParser implements AgentOutputParser {
 						...(event.message.responseId || event.id
 							? { usageEventId: event.message.responseId || event.id }
 							: {}),
+						reportedModel: event.message.model,
 						usage: this.extractUsageFromMessage(event.message),
 						raw: event,
 					};

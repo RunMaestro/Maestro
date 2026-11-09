@@ -109,6 +109,7 @@ const mockProcess = {
 		onUsageHandler = handler;
 		return mockUnsubscribeUsage;
 	}),
+	onModelReported: vi.fn(() => vi.fn()),
 	onAgentError: vi.fn((handler: ListenerCallback) => {
 		onAgentErrorHandler = handler;
 		return mockUnsubscribeAgentError;

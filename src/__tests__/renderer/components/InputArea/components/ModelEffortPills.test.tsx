@@ -1,9 +1,11 @@
 import { fireEvent, render, screen } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ModelEffortPills } from '../../../../../renderer/components/InputArea/components/ModelEffortPills';
 import { inputAreaTheme } from '../_fixtures';
 import { formatShortcutKeys } from '../../../../../renderer/utils/shortcutFormatter';
 import { getShortcutKeys } from '../../../../helpers/shortcutKeys';
+import { useSettingsStore } from '../../../../../renderer/stores/settingsStore';
+import { resetStore } from '../../../../helpers/resetStores';
 
 // Formatted through the real formatter rather than spelled out: the chord
 // renders as '⌘X' on macOS and 'Ctrl+X' elsewhere, and hardcoding either makes
@@ -14,6 +16,8 @@ const HINT_TEXT = `Try: ${formatShortcutKeys(HINT_KEYS)}`;
 const hintRow = () => getShortcutKeys(HINT_KEYS).closest('div') as HTMLElement;
 
 describe('ModelEffortPills', () => {
+	beforeEach(() => resetStore(useSettingsStore));
+
 	function renderPills(overrides = {}) {
 		return render(
 			<ModelEffortPills
@@ -35,6 +39,53 @@ describe('ModelEffortPills', () => {
 			/>
 		);
 	}
+
+	it('names the provider default before a model has been reported in Studio', () => {
+		useSettingsStore.setState((s) => ({ encoreFeatures: { ...s.encoreFeatures, studio: true } }));
+		renderPills({ provider: 'claude-code', currentModel: '', currentEffort: '' });
+		expect(screen.getByText('Claude Code default')).toBeInTheDocument();
+		expect(screen.getByText('Default effort')).toBeInTheDocument();
+	});
+
+	it('shows the reported model without changing what the default menu selects', () => {
+		useSettingsStore.setState((s) => ({ encoreFeatures: { ...s.encoreFeatures, studio: true } }));
+		const onModelChange = vi.fn();
+		renderPills({
+			provider: 'claude-code',
+			currentModel: '',
+			lastReportedModel: 'claude-opus-4-5-20251101',
+			modelMenuOpen: true,
+			onModelChange,
+		});
+		expect(screen.getByText('Opus 4.5')).toBeInTheDocument();
+		expect(screen.getByTitle('Change model: claude-opus-4-5-20251101')).toBeInTheDocument();
+		fireEvent.click(screen.getByText('(default)'));
+		expect(onModelChange).toHaveBeenCalledWith('');
+	});
+
+	it('prefers the configured model and effort over provider reports', () => {
+		useSettingsStore.setState((s) => ({ encoreFeatures: { ...s.encoreFeatures, studio: true } }));
+		renderPills({
+			provider: 'claude-code',
+			currentModel: 'sonnet',
+			currentEffort: 'high',
+			lastReportedModel: 'claude-opus-4-5-20251101',
+		});
+		expect(screen.getByText('sonnet')).toBeInTheDocument();
+		expect(screen.getByText('high')).toBeInTheDocument();
+		expect(screen.queryByText('Opus 4.5')).not.toBeInTheDocument();
+	});
+
+	it('leaves Classic default labels and tooltips unchanged even after a reported model', () => {
+		renderPills({
+			provider: 'claude-code',
+			currentModel: '',
+			currentEffort: '',
+			lastReportedModel: 'claude-opus-4-5-20251101',
+		});
+		expect(screen.getAllByText('default')).toHaveLength(2);
+		expect(screen.getByTitle('Change model')).toBeInTheDocument();
+	});
 
 	it('renders nothing when not visible', () => {
 		renderPills({ isVisible: false });

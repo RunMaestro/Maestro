@@ -3,6 +3,7 @@ import { renderHook, act } from '@testing-library/react';
 import { useKeyboardNavigation, UseKeyboardNavigationDeps } from '../../../renderer/hooks';
 import type { Session, Group, FocusArea } from '../../../renderer/types';
 import { createMockSession as baseCreateMockSession } from '../../helpers/mockSession';
+import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 
 // Thin wrapper: pre-populates an AI tab so keyboard nav has a tab to
 // cycle through.
@@ -963,6 +964,86 @@ describe('useKeyboardNavigation', () => {
 			expect(setGroups).toHaveBeenCalled();
 			expect(setSelectedSidebarIndex).toHaveBeenCalledWith(1);
 			expect(setActiveSessionId).toHaveBeenCalledWith('s2');
+		});
+	});
+
+	describe('Studio Pinned group', () => {
+		// Studio draws starred and bookmark rows in one Pinned group with no
+		// collapse, so the Classic flags neither hide those rows nor get toggled.
+		const savedEncoreFeatures = { ...useSettingsStore.getState().encoreFeatures };
+
+		beforeEach(() => {
+			useSettingsStore.setState({ encoreFeatures: { ...savedEncoreFeatures, studio: true } });
+		});
+
+		afterEach(() => {
+			useSettingsStore.setState({ encoreFeatures: savedEncoreFeatures });
+		});
+
+		it('walks from a starred row onto a bookmark row without opening Classic sections', () => {
+			const bookmarked = createMockSession({ id: 's1', name: 'Alpha', bookmarked: true });
+			const star = makeStarred('star-1', 's1');
+			const setSelectedSidebarIndex = vi.fn();
+			const setBookmarksCollapsed = vi.fn();
+			const deps = createMockDeps({
+				activeFocus: 'sidebar',
+				sortedSessions: [bookmarked],
+				// navIndex 0 = the bookmark row, 1 = the same agent ungrouped
+				navSessions: [bookmarked, bookmarked],
+				bookmarkNavSize: 1,
+				selectedSidebarIndex: -1,
+				sidebarExtraSelection: { kind: 'starred', key: star.key },
+				starredItems: [star],
+				starredSectionCollapsed: true,
+				bookmarksCollapsed: true,
+				setSelectedSidebarIndex,
+				setBookmarksCollapsed,
+			});
+			const { result } = renderHook(() => useKeyboardNavigation(deps));
+
+			result.current.handleSidebarNavigation(new KeyboardEvent('keydown', { key: 'ArrowDown' }));
+
+			expect(setSelectedSidebarIndex).toHaveBeenCalledWith(0);
+			expect(setBookmarksCollapsed).not.toHaveBeenCalled();
+		});
+
+		it('leaves the Classic flags alone on ArrowLeft and ArrowRight', () => {
+			const bookmarked = createMockSession({ id: 's1', bookmarked: true });
+			const star = makeStarred('star-1', 's1');
+			const setBookmarksCollapsed = vi.fn();
+			const setStarredSectionCollapsed = vi.fn();
+			const bookmarkDeps = createMockDeps({
+				activeFocus: 'sidebar',
+				sortedSessions: [bookmarked],
+				navSessions: [bookmarked],
+				bookmarkNavSize: 1,
+				selectedSidebarIndex: 0,
+				bookmarksCollapsed: true,
+				setBookmarksCollapsed,
+			});
+			const bookmarkNav = renderHook(() => useKeyboardNavigation(bookmarkDeps));
+			bookmarkNav.result.current.handleSidebarNavigation(
+				new KeyboardEvent('keydown', { key: 'ArrowRight' })
+			);
+			bookmarkNav.result.current.handleSidebarNavigation(
+				new KeyboardEvent('keydown', { key: 'ArrowLeft' })
+			);
+
+			const starredDeps = createMockDeps({
+				activeFocus: 'sidebar',
+				selectedSidebarIndex: -1,
+				sidebarExtraSelection: { kind: 'starred', key: star.key },
+				starredItems: [star],
+				starredSectionCollapsed: false,
+				setStarredSectionCollapsed,
+			});
+			const starredNav = renderHook(() => useKeyboardNavigation(starredDeps));
+			starredNav.result.current.handleSidebarNavigation(
+				new KeyboardEvent('keydown', { key: 'ArrowLeft' })
+			);
+
+			expect(setBookmarksCollapsed).not.toHaveBeenCalled();
+			expect(setStarredSectionCollapsed).not.toHaveBeenCalled();
 		});
 	});
 });

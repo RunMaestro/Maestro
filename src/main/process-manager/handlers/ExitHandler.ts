@@ -199,6 +199,8 @@ export class ExitHandler {
 				// The flushed line never went through StdoutHandler, so this is where
 				// it is handed on as a parsed event, like every line before it.
 				emitParsedEvent(this.emitter, sessionId, event);
+				const reportedModel = event.reportedModel || event.usage?.model;
+				if (reportedModel) this.emitter.emit('model-reported', sessionId, reportedModel);
 				const eventSessionId = outputParser.extractSessionId(event);
 				if (eventSessionId) {
 					managedProcess.agentSessionId = eventSessionId;

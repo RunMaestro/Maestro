@@ -673,6 +673,41 @@ describe('cycleSession', () => {
 			expect(useSessionStore.getState().activeSessionId).toBe('b');
 		});
 
+		it('walks the starred and bookmark rows in Studio even when Classic collapsed them', () => {
+			// Studio draws both kinds in one Pinned group with no collapse, so the
+			// cycle has to visit them whatever the Classic flags say.
+			const sessA = makeSession({ id: 'a', name: 'Alpha', bookmarked: true });
+			const sessB = makeSession({ id: 'b', name: 'Beta' });
+
+			useSessionStore.setState({
+				sessions: [sessA, sessB],
+				activeSessionId: 'b',
+				cyclePosition: -1,
+			});
+			useUIStore.setState({ leftSidebarOpen: true, bookmarksCollapsed: true });
+			useSettingsStore.setState({
+				groupChatsExpanded: false,
+				starredSessionsCollapsed: true,
+				encoreFeatures: { ...useSettingsStore.getState().encoreFeatures, studio: true },
+			});
+
+			const activateStarredItem = vi.fn();
+			const starredItems = [makeOpenStarred('b', 't1', 'Zstar')];
+			const deps = makeDeps({ starredItems, activateStarredItem });
+
+			// Visual order: [Zstar, Alpha (bookmark), Alpha, Beta]. next from Beta
+			// wraps to the starred row, then lands on the bookmark row.
+			cycleSession('next', deps);
+			expect(activateStarredItem).toHaveBeenCalledWith(starredItems[0]);
+
+			cycleSession('next', deps);
+			expect(useSessionStore.getState().activeSessionId).toBe('a');
+			expect(useSessionStore.getState().cyclePosition).toBe(1);
+			// The Classic flags stay as the user left them.
+			expect(useUIStore.getState().bookmarksCollapsed).toBe(true);
+			expect(useSettingsStore.getState().starredSessionsCollapsed).toBe(true);
+		});
+
 		it('skips the starred section when the unread-agents filter is active', () => {
 			// Section is hidden in SessionList under the unread filter, so cycling
 			// must not traverse it either.

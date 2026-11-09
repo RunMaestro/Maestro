@@ -1085,7 +1085,9 @@ export const MainPanel = React.memo(
 				activeSession.inputMode === 'terminal'
 					? activeSession.shellCwd || activeSession.cwd
 					: activeSession.cwd;
-			const diff = await gitService.getDiff(cwd, undefined, filePreviewSshRemoteId);
+			const diff = selectStudioEnabled(useSettingsStore.getState())
+				? await gitService.getReviewDiff(cwd, filePreviewSshRemoteId)
+				: await gitService.getDiff(cwd, undefined, filePreviewSshRemoteId);
 
 			if (diff.diff) {
 				setGitDiffPreview(diff.diff);

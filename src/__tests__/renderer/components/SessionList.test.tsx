@@ -1114,6 +1114,137 @@ describe('SessionList', () => {
 		});
 	});
 
+	describe('Studio Pinned group', () => {
+		const enableStudio = (extra: Record<string, boolean> = {}) =>
+			useSettingsStore.setState({
+				encoreFeatures: { ...useSettingsStore.getState().encoreFeatures, studio: true, ...extra },
+			});
+		const starredItem = {
+			kind: 'open' as const,
+			key: 'open:s1:t1',
+			displayName: 'Release notes',
+			agentName: 'Docs Agent',
+			parentSessionId: 's1',
+			tabId: 't1',
+		};
+		const seedPinnedKinds = () => {
+			const docs = createMockSession({ id: 's1', name: 'Docs Agent' });
+			const bookmarked = createMockSession({
+				id: 's2',
+				name: 'Bookmarked Agent',
+				bookmarked: true,
+			});
+			const sessions = [docs, bookmarked];
+			useSessionStore.setState({ sessions });
+			useUIStore.setState({ leftSidebarOpen: true });
+			return sessions;
+		};
+
+		beforeEach(() => {
+			useSettingsStore.setState({
+				showStarredSessionsSection: true,
+				starredSessionsCollapsed: false,
+			});
+		});
+
+		afterEach(() => {
+			useSettingsStore.setState({ starredSessionsCollapsed: false });
+		});
+
+		it('draws the manager agent, starred tabs and bookmarks under one Pinned label', () => {
+			enableStudio({ pianola: true });
+			const pianola = createMockSession({
+				id: 'pianola-1',
+				name: 'Maestro Pianola',
+				isPianola: true,
+			});
+			const sessions = [pianola, ...seedPinnedKinds()];
+			useSessionStore.setState({ sessions });
+
+			render(
+				<SessionList
+					{...createDefaultProps({ sortedSessions: sessions, starredItems: [starredItem] })}
+				/>
+			);
+
+			const pinned = screen.getByRole('group', { name: 'Pinned' });
+			const manager = within(pinned).getByText('Maestro Pianola');
+			const starredRow = within(pinned).getByTitle('Release notes - Docs Agent');
+			const bookmarkRow = within(pinned).getByText('Bookmarked Agent');
+			// Manager, then starred tabs, then bookmarks, each kind keeping its own row.
+			expect(
+				manager.compareDocumentPosition(starredRow) & Node.DOCUMENT_POSITION_FOLLOWING
+			).toBeTruthy();
+			expect(
+				starredRow.compareDocumentPosition(bookmarkRow) & Node.DOCUMENT_POSITION_FOLLOWING
+			).toBeTruthy();
+			expect(starredRow.querySelector('svg')).not.toBeNull();
+			expect(within(pinned).getAllByTitle(/bookmark/i).length).toBeGreaterThan(0);
+			expect(screen.queryByText('Starred Sessions')).toBeNull();
+			expect(screen.queryByText('Bookmarks')).toBeNull();
+		});
+
+		it('shows the Pinned label for starred tabs and bookmarks without a manager agent', () => {
+			enableStudio();
+			const sessions = seedPinnedKinds();
+
+			render(
+				<SessionList
+					{...createDefaultProps({ sortedSessions: sessions, starredItems: [starredItem] })}
+				/>
+			);
+
+			const pinned = screen.getByRole('group', { name: 'Pinned' });
+			expect(within(pinned).getByText('Pinned')).toBeInTheDocument();
+			expect(within(pinned).getByTitle('Release notes - Docs Agent')).toBeInTheDocument();
+			expect(within(pinned).getByText('Bookmarked Agent')).toBeInTheDocument();
+		});
+
+		it('ignores the Classic collapse flags for starred tabs and bookmarks', () => {
+			enableStudio();
+			const sessions = seedPinnedKinds();
+			useUIStore.setState({ bookmarksCollapsed: true });
+			useSettingsStore.setState({ starredSessionsCollapsed: true });
+
+			render(
+				<SessionList
+					{...createDefaultProps({ sortedSessions: sessions, starredItems: [starredItem] })}
+				/>
+			);
+
+			const pinned = screen.getByRole('group', { name: 'Pinned' });
+			expect(within(pinned).getByTitle('Release notes - Docs Agent')).toBeInTheDocument();
+			expect(within(pinned).getByText('Bookmarked Agent')).toBeInTheDocument();
+			// Untouched: Classic still finds its sections the way the user left them.
+			expect(useUIStore.getState().bookmarksCollapsed).toBe(true);
+			expect(useSettingsStore.getState().starredSessionsCollapsed).toBe(true);
+		});
+
+		it('draws no Pinned group when every kind is empty', () => {
+			enableStudio();
+			const sessions = [createMockSession({ id: 's1', name: 'Plain Agent' })];
+			useSessionStore.setState({ sessions });
+
+			render(<SessionList {...createDefaultProps({ sortedSessions: sessions })} />);
+
+			expect(screen.queryByRole('group', { name: 'Pinned' })).toBeNull();
+		});
+
+		it('keeps the separate Starred Sessions and Bookmarks headers with Studio off', () => {
+			const sessions = seedPinnedKinds();
+
+			render(
+				<SessionList
+					{...createDefaultProps({ sortedSessions: sessions, starredItems: [starredItem] })}
+				/>
+			);
+
+			expect(screen.getByText('Starred Sessions')).toBeInTheDocument();
+			expect(screen.getByText('Bookmarks')).toBeInTheDocument();
+			expect(screen.queryByRole('group', { name: 'Pinned' })).toBeNull();
+		});
+	});
+
 	// ============================================================================
 	// Published Row Order (what Cmd+[ / Cmd+] walks)
 	// ============================================================================

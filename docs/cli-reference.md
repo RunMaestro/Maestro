@@ -174,6 +174,52 @@ Close Maestro Lite only; host work continues
 | `--json` | Output JSON                                                    | -       |
 | `--yes`  | Explicitly confirm closing this client without a native dialog | -       |
 
+## `maestro-cli git`
+
+Review and change an agent repository (local or SSH)
+
+## `maestro-cli git stage <agent> <paths>`
+
+Stage repository-relative paths
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+## `maestro-cli git unstage <agent> <paths>`
+
+Unstage repository-relative paths
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+## `maestro-cli git revert <agent> <paths>`
+
+Discard selected changes and delete selected new files (requires --yes)
+
+| Option   | Description                                       | Default |
+| -------- | ------------------------------------------------- | ------- |
+| `--json` | Output as JSON (for scripting)                    | -       |
+| `--yes`  | Confirm discarding changes and deleting new files | -       |
+
+## `maestro-cli git commit <agent>`
+
+Stage and commit all pending changes, including new files
+
+| Option                    | Description                    | Default |
+| ------------------------- | ------------------------------ | ------- |
+| `-m, --message <message>` | Commit message                 | -       |
+| `--json`                  | Output as JSON (for scripting) | -       |
+
+## `maestro-cli git status <agent>`
+
+Read staged, working-tree, and untracked file status
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
 ## `maestro-cli agent-run`
 
 Record and inspect agent runs
@@ -3847,7 +3893,7 @@ Show the window state, the agent, the mode, and the current conversation
 | -------- | ------------------------------ | ------- |
 | `--json` | Output as JSON (for scripting) | -       |
 
-## `maestro-cli quick-chat send [message...]`
+## `maestro-cli quick-chat send [message]`
 
 Send a message in the current Quick Chat (starts a chat if none is open); --image attaches images
 

@@ -6,6 +6,7 @@ import { useModalStore } from '../../../../renderer/stores/modalStore';
 import { useMediaPlaybackStore } from '../../../../renderer/stores/mediaPlaybackStore';
 import { usePeerMirrorStore } from '../../../../renderer/stores/peerMirrorStore';
 import { hasCapability } from '../../../../shared/maestro-lib/providers/capabilities';
+import { gitService } from '../../../../renderer/services/git';
 import type { Session, Theme, AITab } from '../../../../renderer/types';
 
 import { mockTheme } from '../../../helpers/mockTheme';
@@ -19,27 +20,33 @@ const settingsMocks = vi.hoisted(() => ({
 	contextWarningRedThreshold: 80,
 }));
 vi.mock('../../../../renderer/stores/settingsStore', () => ({
-	useSettingsStore: vi.fn((selector) =>
-		selector({
-			federationHostedAgents: settingsMocks.hostingOn,
-			shortcuts: {
-				agentSessions: { keys: ['Meta', 'Shift', 'l'] },
-				toggleRightPanel: { keys: ['Meta', 'b'] },
-				quickAction: { keys: ['Meta', 'k'] },
-			},
-			showAgentName: true,
-			showSessionIdPill: true,
-			showSessionCostPill: true,
-			// The header derives the Context Details width from the Timeline's
-			// remembered modal size, so the partial store needs the record even
-			// when no size was ever saved.
-			modalSizes: {},
-			encoreFeatures: { studio: settingsMocks.studio },
-			contextManagementSettings: {
-				contextWarningYellowThreshold: settingsMocks.contextWarningYellowThreshold,
-				contextWarningRedThreshold: settingsMocks.contextWarningRedThreshold,
-			},
-		})
+	useSettingsStore: Object.assign(
+		vi.fn((selector) =>
+			selector({
+				federationHostedAgents: settingsMocks.hostingOn,
+				shortcuts: {
+					agentSessions: { keys: ['Meta', 'Shift', 'l'] },
+					toggleRightPanel: { keys: ['Meta', 'b'] },
+					quickAction: { keys: ['Meta', 'k'] },
+				},
+				showAgentName: true,
+				showSessionIdPill: true,
+				showSessionCostPill: true,
+				// The header derives the Context Details width from the Timeline's
+				// remembered modal size, so the partial store needs the record even
+				// when no size was ever saved.
+				modalSizes: {},
+				encoreFeatures: { studio: settingsMocks.studio },
+				contextManagementSettings: {
+					contextWarningYellowThreshold: settingsMocks.contextWarningYellowThreshold,
+					contextWarningRedThreshold: settingsMocks.contextWarningRedThreshold,
+				},
+			})
+		),
+		{
+			// Diff actions read the flag at click time, through Zustand's imperative API.
+			getState: () => ({ encoreFeatures: { studio: settingsMocks.studio } }),
+		}
 	),
 	selectStudioEnabled: (s: { encoreFeatures: { studio?: boolean } }) =>
 		s.encoreFeatures.studio === true,
@@ -89,7 +96,10 @@ vi.mock('../../../../renderer/hooks', async () => {
 });
 
 vi.mock('../../../../renderer/services/git', () => ({
-	gitService: { getDiff: vi.fn().mockResolvedValue({ diff: 'diff --git a/x b/x' }) },
+	gitService: {
+		getDiff: vi.fn().mockResolvedValue({ diff: 'diff --git a/x b/x' }),
+		getReviewDiff: vi.fn().mockResolvedValue({ diff: 'diff --git a/review b/review' }),
+	},
 }));
 
 vi.mock('../../../../renderer/stores/centerFlashStore', () => ({
@@ -839,7 +849,8 @@ describe('MainPanelHeader', () => {
 			expect(screen.queryByTestId('git-pill-menu')).not.toBeInTheDocument();
 		});
 
-		it('opens the git diff from the menu', async () => {
+		it.each([false, true])('opens the git diff from the menu with Studio %s', async (studio) => {
+			settingsMocks.studio = studio;
 			render(<MainPanelHeader {...defaultProps} />);
 
 			fireEvent.click(screen.getByText('main'));
@@ -850,9 +861,19 @@ describe('MainPanelHeader', () => {
 			await waitFor(() =>
 				expect(mockOpenModal).toHaveBeenCalledWith(
 					'gitDiff',
-					expect.objectContaining({ cwd: '/test' })
+					expect.objectContaining({
+						cwd: '/test',
+						diff: studio ? 'diff --git a/review b/review' : 'diff --git a/x b/x',
+					})
 				)
 			);
+			if (studio) {
+				expect(gitService.getReviewDiff).toHaveBeenCalledWith('/test', undefined);
+				expect(gitService.getDiff).not.toHaveBeenCalled();
+			} else {
+				expect(gitService.getDiff).toHaveBeenCalledWith('/test', undefined, undefined);
+				expect(gitService.getReviewDiff).not.toHaveBeenCalled();
+			}
 		});
 
 		it('opens the streaming command modal for pull and push', () => {

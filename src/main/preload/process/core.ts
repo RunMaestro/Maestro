@@ -622,6 +622,12 @@ export function createProcessCoreApi() {
 			return () => ipcRenderer.removeListener('process:usage', handler);
 		},
 
+		onModelReported: (callback: (sessionId: string, model: string) => void): (() => void) => {
+			const handler = (_: unknown, sessionId: string, model: string) => callback(sessionId, model);
+			ipcRenderer.on('process:model-reported', handler);
+			return () => ipcRenderer.removeListener('process:model-reported', handler);
+		},
+
 		/**
 		 * Subscribe to one API call's new spend, sent mid-turn (claude-code only).
 		 * A live progress signal; the turn's `onUsage` still reports the whole turn.

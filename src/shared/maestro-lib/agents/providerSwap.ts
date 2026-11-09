@@ -120,6 +120,7 @@ export interface ProviderTabSession {
 	usageStats?: UsageStats;
 	customModel?: string;
 	customEffort?: string;
+	lastReportedModel?: string;
 }
 
 /** The AI tab fields a provider switch reads and writes. */
@@ -129,6 +130,7 @@ export interface ProviderSwitchTab {
 	usageStats?: UsageStats;
 	customModel?: string;
 	customEffort?: string;
+	lastReportedModel?: string;
 	awaitingSessionId?: boolean;
 	providerSessions?: Partial<Record<ToolType, ProviderTabSession>>;
 	/** The provider that owns the tab's most recent turn, captured at send. */

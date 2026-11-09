@@ -52,6 +52,16 @@ export class QwenOutputParser extends ClaudeOutputParser {
 			return event;
 		}
 
+		const raw = parsed as { type?: string; subtype?: string; model?: unknown };
+		if (
+			raw.type === 'system' &&
+			raw.subtype === 'session_start' &&
+			typeof raw.model === 'string' &&
+			raw.model
+		) {
+			event.reportedModel = raw.model;
+		}
+
 		// Qwen's native context window is 256K (262144). The inherited ClaudeOutputParser
 		// routes usage through aggregateModelUsage, which initializes contextWindow to the
 		// Claude fallback (200000) and only overrides it with a per-model value LARGER than

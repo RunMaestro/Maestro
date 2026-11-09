@@ -413,6 +413,7 @@ import {
 import { logger } from '../main/utils/logger';
 
 import { registerLiteCommands } from './commands/lite';
+import { registerGitCommands } from './commands/git';
 // Injected at build time by scripts/build-cli.mjs via esbuild `define`.
 // The typeof guard keeps non-esbuild execution paths (ts-node, plain tsc output) from
 // throwing a ReferenceError; in those paths the constant is never substituted.
@@ -442,6 +443,7 @@ program
 	.option('--verbose', 'Print extra detail where available');
 
 registerLiteCommands(program);
+registerGitCommands(program);
 
 program.hook('preAction', (thisCommand) => {
 	const opts = thisCommand.opts();

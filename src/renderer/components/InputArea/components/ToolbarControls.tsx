@@ -100,6 +100,7 @@ export interface ToolbarControlsProps {
 	onToggleTabShowThinking?: () => void;
 	currentModel?: string;
 	currentEffort?: string;
+	lastReportedModel?: string;
 	availableModels?: string[];
 	availableEfforts?: string[];
 	onModelChange?: (model: string) => void;
@@ -160,6 +161,7 @@ export const ToolbarControls = memo(function ToolbarControls({
 	onToggleTabShowThinking,
 	currentModel,
 	currentEffort,
+	lastReportedModel,
 	availableModels = NO_OPTIONS,
 	availableEfforts = NO_OPTIONS,
 	onModelChange,
@@ -416,7 +418,9 @@ export const ToolbarControls = memo(function ToolbarControls({
 						shortcuts={{ ...shortcuts, ...tabShortcuts }}
 					/>
 				)}
-				{studio && !isTerminalMode && session && <StudioWorkspaceChips theme={theme} session={session} />}
+				{studio && !isTerminalMode && session && (
+					<StudioWorkspaceChips theme={theme} session={session} />
+				)}
 				{onOpenPromptComposer && (
 					<button
 						onClick={onOpenPromptComposer}
@@ -464,6 +468,8 @@ export const ToolbarControls = memo(function ToolbarControls({
 					shortcutKeys={modelEffortKeys}
 					currentModel={currentModel}
 					currentEffort={currentEffort}
+					provider={session?.toolType ?? agentId}
+					lastReportedModel={lastReportedModel}
 					availableModels={availableModels}
 					availableEfforts={availableEfforts}
 					onModelChange={onModelChange}

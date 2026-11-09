@@ -6,6 +6,8 @@ import { ShortcutHint, shortcutSuffix } from '../../ui/ShortcutHint';
 import { elevatedSurfaceStyle } from '../../../utils/elevatedSurface';
 import { isImeComposing } from '../../../utils/ime';
 import { selectStudioEnabled, useSettingsStore } from '../../../stores/settingsStore';
+import { getAgentDisplayName } from '../../../../shared/agentMetadata';
+import { formatModelDisplayName } from '../../../utils/modelFamily';
 
 interface ModelEffortPillsProps {
 	isVisible: boolean;
@@ -23,6 +25,8 @@ interface ModelEffortPillsProps {
 	shortcutKeys?: string[];
 	currentModel?: string;
 	currentEffort?: string;
+	provider?: string;
+	lastReportedModel?: string;
 	availableModels: string[];
 	availableEfforts: string[];
 	onModelChange?: (model: string) => void;
@@ -49,6 +53,8 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 	shortcutKeys,
 	currentModel,
 	currentEffort,
+	provider,
+	lastReportedModel,
 	availableModels,
 	availableEfforts,
 	onModelChange,
@@ -63,12 +69,21 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 	effortMenuRef,
 }: ModelEffortPillsProps) {
 	const [typedModel, setTypedModel] = useState('');
-	// Studio names what each pill controls; two bare "default" pills read as one setting twice.
+	// Reported models describe past execution, never the selection sent to the provider.
 	const studio = useSettingsStore(selectStudioEnabled);
 
 	if (!isVisible) {
 		return null;
 	}
+
+	const displayedModel = currentModel || lastReportedModel;
+	const modelLabel = studio
+		? displayedModel
+			? formatModelDisplayName(displayedModel)
+			: provider
+				? `${getAgentDisplayName(provider)} default`
+				: 'Provider default'
+		: currentModel || 'default';
 
 	return (
 		<>
@@ -85,10 +100,10 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 							color: theme.colors.accent,
 							border: `1px solid ${theme.colors.accent}25`,
 						}}
-						title={`Change model${shortcutSuffix(shortcutKeys)}`}
+						title={`Change model${studio && displayedModel ? `: ${displayedModel}` : ''}${shortcutSuffix(shortcutKeys)}`}
 					>
 						<Sparkles className="w-3 h-3" />
-						<span>{currentModel || (studio ? 'Default model' : 'default')}</span>
+						<span>{modelLabel}</span>
 					</button>
 					{modelMenuOpen && (
 						<div

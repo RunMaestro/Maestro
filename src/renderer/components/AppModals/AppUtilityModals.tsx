@@ -742,6 +742,7 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 				<Suspense fallback={null}>
 					<GitDiffViewer
 						diffText={gitDiffPreview}
+						workingTree
 						cwd={gitDiffCwd ?? gitViewerCwd}
 						// Falls back to the active agent, matching the cwd fallback
 						// above: the header names whichever agent's repo is on screen.

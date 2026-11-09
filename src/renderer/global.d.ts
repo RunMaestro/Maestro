@@ -1463,6 +1463,7 @@ interface MaestroAPI {
 		onStderr: (callback: (sessionId: string, data: string) => void) => () => void;
 		onCommandExit: (callback: (sessionId: string, code: number) => void) => () => void;
 		onUsage: (callback: (sessionId: string, usageStats: UsageStats) => void) => () => void;
+		onModelReported: (callback: (sessionId: string, model: string) => void) => () => void;
 		onCallUsage: (callback: (sessionId: string, usage: CallUsage) => void) => () => void;
 		onAgentError: (
 			callback: (
@@ -1777,6 +1778,10 @@ interface MaestroAPI {
 			sshRemoteId?: string,
 			remoteCwd?: string
 		) => Promise<{ success: boolean; committed: boolean; commitHash?: string; error?: string }>;
+		stage: import('../main/preload/git').GitApi['stage'];
+		unstage: import('../main/preload/git').GitApi['unstage'];
+		revert: import('../main/preload/git').GitApi['revert'];
+		reviewDiff: import('../main/preload/git').GitApi['reviewDiff'];
 		numstat: (
 			cwd: string,
 			sshRemoteId?: string,

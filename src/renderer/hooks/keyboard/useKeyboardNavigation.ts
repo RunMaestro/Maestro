@@ -7,6 +7,13 @@ import { orderGroupChatsForDisplay } from '../../utils/groupChatOrdering';
 import { requestSidebarReveal } from '../../utils/sidebarReveal';
 import { useSidebarNavStore } from '../../stores/sidebarNavStore';
 import { isImeComposing } from '../../utils/ime';
+import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
+import { isPinnedSectionCollapsed } from '../../utils/pinnedGroup';
+
+// Studio draws starred and bookmark rows in one Pinned group with no collapse,
+// so there they are always on screen and Left / Right have nothing to fold.
+// Read at event time like the nav projections, so App does not subscribe.
+const isStudioNow = () => selectStudioEnabled(useSettingsStore.getState());
 
 /**
  * Minimal group-chat shape the sidebar navigation needs. Mirrors the fields
@@ -311,11 +318,13 @@ export function useKeyboardNavigation(
 	const isEntryVisible = useCallback((entry: VirtualEntry): boolean => {
 		switch (entry.type) {
 			case 'starred':
-				return !starredSectionCollapsedRef.current;
+				return !isPinnedSectionCollapsed(starredSectionCollapsedRef.current, isStudioNow());
 			case 'groupChat':
 				return groupChatsExpandedRef.current;
 			case 'session': {
-				if (entry.section === 'bookmarks') return !bookmarksCollapsedRef.current;
+				if (entry.section === 'bookmarks') {
+					return !isPinnedSectionCollapsed(bookmarksCollapsedRef.current, isStudioNow());
+				}
 				if (entry.section.startsWith('group:')) {
 					const group = groupsRef.current.find((g) => g.id === entry.session.groupId);
 					return !group?.collapsed;
@@ -453,11 +462,15 @@ export function useKeyboardNavigation(
 			// ArrowLeft: collapse the current entry's section.
 			if (e.key === 'ArrowLeft') {
 				if (currentEntry.type === 'starred') {
-					if (!starredSectionCollapsedRef.current) setStarredSectionCollapsed(true);
+					if (!isStudioNow() && !starredSectionCollapsedRef.current) {
+						setStarredSectionCollapsed(true);
+					}
 				} else if (currentEntry.type === 'groupChat') {
 					if (groupChatsExpandedRef.current) setGroupChatsExpanded(false);
 				} else if (currentEntry.section === 'bookmarks') {
-					if (!bookmarksCollapsedRef.current) setBookmarksCollapsed(true);
+					if (!isStudioNow() && !bookmarksCollapsedRef.current) {
+						setBookmarksCollapsed(true);
+					}
 				} else if (currentEntry.section.startsWith('group:')) {
 					const groupId = currentEntry.session.groupId;
 					const group = groupsRef.current.find((g) => g.id === groupId);
@@ -473,11 +486,15 @@ export function useKeyboardNavigation(
 			// ArrowRight: expand the current entry's section if collapsed.
 			if (e.key === 'ArrowRight') {
 				if (currentEntry.type === 'starred') {
-					if (starredSectionCollapsedRef.current) setStarredSectionCollapsed(false);
+					if (isPinnedSectionCollapsed(starredSectionCollapsedRef.current, isStudioNow())) {
+						setStarredSectionCollapsed(false);
+					}
 				} else if (currentEntry.type === 'groupChat') {
 					if (!groupChatsExpandedRef.current) setGroupChatsExpanded(true);
 				} else if (currentEntry.section === 'bookmarks') {
-					if (bookmarksCollapsedRef.current) setBookmarksCollapsed(false);
+					if (isPinnedSectionCollapsed(bookmarksCollapsedRef.current, isStudioNow())) {
+						setBookmarksCollapsed(false);
+					}
 				} else if (currentEntry.section.startsWith('group:')) {
 					const groupId = currentEntry.session.groupId;
 					const group = groupsRef.current.find((g) => g.id === groupId);

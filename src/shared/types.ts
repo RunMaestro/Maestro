@@ -416,6 +416,8 @@ export interface SessionInfo {
 	codexAutoResetOnExhaustion?: boolean;
 	/** Per-session SSH remote config - when enabled, CLI spawns via SSH. */
 	sessionSshRemoteConfig?: AgentSshRemoteConfig;
+	/** Runtime SSH target persisted by older desktop agents. */
+	sshRemoteId?: string;
 	/**
 	 * Federation: set once this SSH agent was lifted onto its remote's host. The agent keeps every
 	 * tab and transcript, but its sends are refused with a pointer at `peer:agentId`. Read it
