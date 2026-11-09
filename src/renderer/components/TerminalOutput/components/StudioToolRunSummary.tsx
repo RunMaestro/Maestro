@@ -1,5 +1,5 @@
 import { memo } from 'react';
-import { ChevronRight, Wrench } from 'lucide-react';
+import { Check, ChevronRight } from 'lucide-react';
 import type { Theme } from '../../../types';
 
 interface StudioToolRunSummaryProps {
@@ -33,7 +33,8 @@ export const StudioToolRunSummary = memo(function StudioToolRunSummary({
 				className="flex items-center gap-1.5 py-1 text-sm transition-colors hover:opacity-80 min-w-0 max-w-full"
 				style={{ color: theme.colors.textMain }}
 			>
-				<Wrench className="w-3.5 h-3.5 shrink-0" style={{ color: theme.colors.textDim }} />
+				{/* A finished step reads as done: the spinner belongs to the call that is still running. */}
+				<Check className="w-3.5 h-3.5 shrink-0" style={{ color: theme.colors.textDim }} />
 				<span className="shrink-0">
 					Used {count} {count === 1 ? 'tool' : 'tools'}
 				</span>

@@ -257,8 +257,9 @@ html[data-studio] [data-panel='left'] :not(:hover) > [data-section-action] {
 	opacity: 0;
 }
 
-/* Starred tabs: one line like an agent row, the tab name and then, muted on
-   the right, the agent it belongs to. */
+/* Starred tabs: one line like an agent row, the tab name and then, muted right
+   after it, the agent it belongs to. The right-hand column stays the agent
+   rows' date column, so no row puts a name where the others put a date. */
 html[data-studio] [data-group-body] > button:has(> span.text-xs) {
 	flex-direction: row;
 	align-items: baseline;
@@ -275,11 +276,19 @@ html[data-studio] [data-group-body] > button > span.text-sm {
 }
 
 html[data-studio] [data-group-body] > button > span.text-xs {
-	flex: none;
-	margin-left: auto !important;
+	flex: 0 10 auto;
+	min-width: 0;
+	margin-left: 0 !important;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 	font-size: 0.6875rem;
 	opacity: 1;
 	color: var(--studio-faint) !important;
+}
+
+html[data-studio] [data-group-body] > button > span.text-xs::before {
+	content: '\00b7\00a0';
 }
 
 html[data-studio] [data-panel='left'] .border-t.mt-4 {
@@ -1759,6 +1768,17 @@ html[data-studio] [data-studio-working-label] {
 	html[data-studio] [data-studio-working-label] {
 		animation: none;
 	}
+}
+
+/* One spinner per turn: while the row above is a call that is still running,
+   that call carries the spinner and the Working line keeps only its label and
+   time (its icon slot stays, so the column of marks does not shift). */
+html[data-studio]
+	[data-transcript]
+	> [data-log-source='tool']:has(.animate-pulse)
+	+ [data-studio-working]
+	[data-studio-spinner] {
+	visibility: hidden;
 }
 
 /* ---------------------------------------------------------------------------
