@@ -11,7 +11,13 @@ import type { Session, Theme, AITab } from '../../../../renderer/types';
 import { mockTheme } from '../../../helpers/mockTheme';
 // Mock stores
 // `federationHostedAgents` is mutable so the parity test can draw a hosted agent.
-const settingsMocks = vi.hoisted(() => ({ hostingOn: false }));
+// Studio and the context warning thresholds are mutable so a test can drive them.
+const settingsMocks = vi.hoisted(() => ({
+	hostingOn: false,
+	studio: false,
+	contextWarningYellowThreshold: 60,
+	contextWarningRedThreshold: 80,
+}));
 vi.mock('../../../../renderer/stores/settingsStore', () => ({
 	useSettingsStore: vi.fn((selector) =>
 		selector({
@@ -28,8 +34,15 @@ vi.mock('../../../../renderer/stores/settingsStore', () => ({
 			// remembered modal size, so the partial store needs the record even
 			// when no size was ever saved.
 			modalSizes: {},
+			encoreFeatures: { studio: settingsMocks.studio },
+			contextManagementSettings: {
+				contextWarningYellowThreshold: settingsMocks.contextWarningYellowThreshold,
+				contextWarningRedThreshold: settingsMocks.contextWarningRedThreshold,
+			},
 		})
 	),
+	selectStudioEnabled: (s: { encoreFeatures: { studio?: boolean } }) =>
+		s.encoreFeatures.studio === true,
 }));
 
 // Mutable UI state + stable setters so tests can drive the sidebar opener.
@@ -202,6 +215,9 @@ describe('MainPanelHeader', () => {
 		// to hand it back: a leaked pill is a stray control in every later test.
 		useMediaPlaybackStore.setState({ dismissed: false, dormant: true, activeItemId: null });
 		runtimeMocks.isWebDesktop.mockReturnValue(false);
+		settingsMocks.studio = false;
+		settingsMocks.contextWarningYellowThreshold = 60;
+		settingsMocks.contextWarningRedThreshold = 80;
 		// Default to a desktop-width viewport so useViewportBreakpoint reports a
 		// non-xs breakpoint unless a test opts into a phone width.
 		setViewportWidth(1280);
@@ -697,6 +713,44 @@ describe('MainPanelHeader', () => {
 	it('renders right panel toggle when panel is closed', () => {
 		render(<MainPanelHeader {...defaultProps} />);
 		expect(screen.getByTitle(/Show right panel/)).toBeInTheDocument();
+	});
+
+	describe('Studio', () => {
+		beforeEach(() => {
+			settingsMocks.studio = true;
+		});
+
+		it('keeps the context readout neutral until the configured warning threshold', () => {
+			// A non-default threshold proves the level follows the user's setting.
+			settingsMocks.contextWarningYellowThreshold = 50;
+			const { rerender } = render(<MainPanelHeader {...defaultProps} activeTabContextUsage={49} />);
+			expect(screen.getByTestId('header-context-widget')).toHaveAttribute(
+				'data-context-level',
+				'ok'
+			);
+
+			rerender(<MainPanelHeader {...defaultProps} activeTabContextUsage={50} />);
+			expect(screen.getByTestId('header-context-widget')).toHaveAttribute(
+				'data-context-level',
+				'warn'
+			);
+		});
+
+		it('keeps the right panel toggle in place, pressed while the panel is open', () => {
+			// The mocked uiStore does not subscribe and the header is memoized, so
+			// each panel state gets its own mount.
+			const { unmount } = render(<MainPanelHeader {...defaultProps} />);
+			expect(screen.getByTitle(/Show right panel/)).toHaveAttribute('aria-pressed', 'false');
+			unmount();
+
+			uiMocks.state.rightPanelOpen = true;
+			render(<MainPanelHeader {...defaultProps} />);
+			const toggle = screen.getByTitle(/Hide right panel/);
+			expect(toggle).toHaveAttribute('aria-pressed', 'true');
+
+			fireEvent.click(toggle);
+			expect(uiMocks.setRightPanelOpen).toHaveBeenCalledWith(false);
+		});
 	});
 
 	it('renders data-tour attribute for guided tours', () => {

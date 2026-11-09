@@ -1893,3 +1893,158 @@ html[data-studio] [data-studio-diff-stack] td.diff-code-delete {
 html[data-studio] [data-studio-diff-stack] td.diff-code-normal {
 	background-color: var(--bg-main) !important;
 }
+
+/* ---------------------------------------------------------------------------
+   DIFF REVIEW (StudioDiffStack)
+   Reads like the reference review panes: context rows sit on the plain pane,
+   and a changed row is a light wash of its +/- color with the strong color
+   kept to its edge. --studio-diff-add/-del are set inline by StudioDiffStack
+   from the same palette as its counts, so colorblind mode reaches every tint.
+   --------------------------------------------------------------------------- */
+
+html[data-studio] [data-studio-diff-stack] {
+	--studio-diff-add-tint: color-mix(in srgb, var(--studio-diff-add) 12%, var(--bg-main));
+	--studio-diff-del-tint: color-mix(in srgb, var(--studio-diff-del) 12%, var(--bg-main));
+}
+
+/* A light canvas shows the same share of green or red far louder. */
+html[data-studio][data-theme-mode='light'] [data-studio-diff-stack] {
+	--studio-diff-add-tint: color-mix(in srgb, var(--studio-diff-add) 9%, var(--bg-main));
+	--studio-diff-del-tint: color-mix(in srgb, var(--studio-diff-del) 9%, var(--bg-main));
+}
+
+/* Context rows, line numbers included, and the empty side of a split row are
+   the pane itself, so only changed rows carry color. */
+html[data-studio] [data-studio-diff-stack] :is(td.diff-gutter, td.diff-code) {
+	background-color: var(--bg-main) !important;
+}
+
+html[data-studio] [data-studio-diff-stack] td.diff-gutter {
+	border-right-color: var(--studio-line) !important;
+}
+
+html[data-studio] [data-studio-diff-stack] :is(td.diff-gutter-insert, td.diff-code-insert) {
+	background-color: var(--studio-diff-add-tint) !important;
+}
+
+html[data-studio] [data-studio-diff-stack] :is(td.diff-gutter-delete, td.diff-code-delete) {
+	background-color: var(--studio-diff-del-tint) !important;
+}
+
+/* A changed row's numbers are worth reading at full strength; context numbers
+   stay dim. */
+html[data-studio] [data-studio-diff-stack] :is(td.diff-gutter-insert, td.diff-gutter-delete) {
+	color: var(--text-main) !important;
+}
+
+/* The edge carries the strong color, from the same palette as the tint. */
+html[data-studio] [data-studio-diff-stack] td.diff-code-insert {
+	box-shadow: inset 3px 0 0 var(--studio-diff-add);
+}
+
+html[data-studio] [data-studio-diff-stack] td.diff-code-delete {
+	box-shadow: inset 3px 0 0 var(--studio-diff-del);
+}
+
+/* ---------------------------------------------------------------------------
+   HEADER AND LEFT BAR POLISH
+   The title row's context readout stays neutral until it means something, its
+   tool toggles show when their surface is open, and the Left Bar keeps its
+   secondary text legible on light themes.
+   --------------------------------------------------------------------------- */
+
+/* Below the user's warning threshold (MainPanelHeader sets the level from the
+   same settings as getContextColor) the readout and its bar are secondary
+   text: a mostly empty window is not news. At warn or high the inline warning
+   or error color shows through unchanged. */
+html[data-studio] .header-context-widget[data-context-level='ok'] > span {
+	color: var(--studio-muted) !important;
+}
+
+/* A header tool whose surface is open reads as pressed: the selected fill,
+   a firmer edge, and its icon at full text color. */
+html[data-studio] [data-header-tool][aria-pressed='true'] {
+	background-color: var(--studio-active) !important;
+	border-color: var(--studio-line-strong);
+}
+
+html[data-studio] [data-header-tool][aria-pressed='true'] svg {
+	color: var(--text-main) !important;
+}
+
+/* Light themes tint the Left Bar, and the light tokens above are mixed against
+   the canvas, not the bar: mixed against the bar itself, dates, section labels
+   and the active row's tab line stay above 4.5:1. */
+html[data-studio][data-theme-mode='light'] [data-panel='left'] {
+	--studio-muted: color-mix(in srgb, var(--text-main) 88%, var(--bg-sidebar));
+	--studio-faint: color-mix(in srgb, var(--text-main) 80%, var(--bg-sidebar));
+}
+
+html[data-studio][data-theme-mode='light'] [data-panel='left'] .session-row [data-row-recent-at] {
+	opacity: 1;
+}
+
+/* The selected agent on a light bar: an opaque neutral fill with a hairline
+   around it, the accent edge kept, and the name a step heavier. */
+html[data-studio][data-theme-mode='light'] [data-panel='left'] .session-row[data-row-active] {
+	background-color: color-mix(in srgb, var(--text-main) 11%, var(--bg-sidebar)) !important;
+	box-shadow:
+		inset 2px 0 0 var(--accent-color),
+		inset 0 0 0 1px var(--studio-line-strong);
+}
+
+html[data-studio][data-theme-mode='light']
+	[data-panel='left']
+	.session-row[data-row-active]
+	.row-name {
+	font-weight: 500;
+}
+
+/* ---------------------------------------------------------------------------
+   TAB OVERFLOW (StudioTabOverflowMenu)
+   The active tab keeps its whole name, and the "+N" button beside "+" lists
+   the tabs that do not fit, so no tab is ever hidden without a way to reach
+   it.
+   --------------------------------------------------------------------------- */
+
+/* The active tab keeps its natural width: its name is the one being read. */
+html[data-studio] [data-tour='tab-bar'] [role='tab'][aria-selected='true'] [data-tab-label] {
+	max-width: none;
+}
+
+/* The "+N" button is quiet like the strip's other controls until it is
+   hovered or its menu is open. */
+html[data-studio] [data-studio-tab-overflow] > button {
+	min-width: 1.5rem;
+	color: var(--studio-muted) !important;
+	font-variant-numeric: tabular-nums;
+}
+
+html[data-studio] [data-studio-tab-overflow] > button:hover,
+html[data-studio] [data-studio-tab-overflow] > button[aria-expanded='true'] {
+	background-color: var(--studio-hover);
+	color: var(--text-main) !important;
+}
+
+/* Menu rows take the Studio wash on hover and on keyboard focus; the white
+   wash they carry otherwise cannot show on a light theme. */
+html[data-studio] [data-studio-tab-overflow-menu] > [role='menuitem']:is(:hover, :focus) {
+	background-color: var(--studio-hover) !important;
+}
+
+/* ----------------------------------------------------------------------------
+   NARROW COMPOSER
+   When the conversation column is narrow (a docked Git Diff pane, a small
+   window), the composer row keeps one line: the folder chip goes first, since
+   the greeting and the header already name the agent's place, and the pickers
+   never wrap under the Send button.
+   ---------------------------------------------------------------------------- */
+html[data-studio] [data-composer-card] {
+	container-type: inline-size;
+}
+
+@container (max-width: 34rem) {
+	html[data-studio] [data-composer-card] [data-studio-workspace] {
+		display: none;
+	}
+}

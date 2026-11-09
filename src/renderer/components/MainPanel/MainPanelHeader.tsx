@@ -9,10 +9,10 @@ import { GitStatusWidget } from '../GitStatusWidget';
 import { GitPillMenu } from '../GitPillMenu';
 import { useHoverTooltip } from '../../hooks';
 import { useGitAgentActions } from '../../hooks/git/useGitAgentActions';
-import { useSettingsStore } from '../../stores/settingsStore';
+import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
 import { NowPlayingIndicator } from '../MediaPlayback/NowPlayingIndicator';
 import { useUIStore } from '../../stores/uiStore';
-import { getModalActions } from '../../stores/modalStore';
+import { getModalActions, selectModalOpen, useModalStore } from '../../stores/modalStore';
 import { useViewportBreakpoint, usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import {
@@ -141,6 +141,27 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 	const rightPanelOpen = useUIStore((s) => s.rightPanelOpen);
 	const leftSidebarHidden = useUIStore((s) => s.leftSidebarHidden);
 	const leftSidebarOpen = useUIStore((s) => s.leftSidebarOpen);
+	const studio = useSettingsStore(selectStudioEnabled);
+	// Studio quiets the context readout until it crosses the user's own warning
+	// thresholds (the same ones App binds into getContextColor), so a mostly
+	// empty window does not read as a status signal in the title row.
+	const contextWarningYellowThreshold = useSettingsStore(
+		(s) => s.contextManagementSettings.contextWarningYellowThreshold ?? 60
+	);
+	const contextWarningRedThreshold = useSettingsStore(
+		(s) => s.contextManagementSettings.contextWarningRedThreshold ?? 80
+	);
+	const contextLevel = !studio
+		? undefined
+		: activeTabContextUsage >= contextWarningRedThreshold
+			? 'high'
+			: activeTabContextUsage >= contextWarningYellowThreshold
+				? 'warn'
+				: 'ok';
+	// Studio shows the header tools as pressed while their surface is open.
+	// Classic never reads these, so its header does not re-render on them.
+	const memoryViewerOpen = useModalStore((s) => studio && selectModalOpen('memoryViewer')(s));
+	const agentSessionsOpen = useModalStore((s) => studio && selectModalOpen('agentSessions')(s));
 	const { isXs, isNarrow } = useViewportBreakpoint();
 	const isPhone = usePhoneLayout();
 	// On web-desktop phones the collapsed 64px strip is hidden entirely (see
@@ -571,7 +592,9 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 							role="button"
 							tabIndex={0}
 							aria-label="Toggle context timeline"
-							// Styling hook only (studio.css): Studio draws the readout as a ring.
+							// Styling hooks only (studio.css): Studio draws the readout as a
+							// fill bar, neutral until the context level reaches a warning.
+							data-context-level={contextLevel}
 							style={
 								{
 									'--studio-context-pct': `${Math.min(100, Math.max(0, activeTabContextUsage))}%`,
@@ -952,6 +975,7 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 						data-header-tool="memory"
 						title={`Memory Viewer (${shortcuts.openMemoryViewer ? formatShortcutKeys(shortcuts.openMemoryViewer.keys) : formatShortcutKeys(['Meta', 'Shift', 'm'])})`}
 						data-tour="memory-viewer-button"
+						aria-pressed={studio ? memoryViewerOpen : undefined}
 					>
 						<Brain className="w-4 h-4" style={{ color: theme.colors.textDim }} />
 					</button>
@@ -969,6 +993,7 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 						title={`Agent Sessions (${shortcuts.agentSessions ? formatShortcutKeys(shortcuts.agentSessions.keys) : formatShortcutKeys(['Meta', 'Shift', 'l'])})`}
 						aria-label="Agent Sessions"
 						data-tour="agent-sessions-button"
+						aria-pressed={studio ? agentSessionsOpen : undefined}
 					>
 						<List className="w-4 h-4" style={{ color: theme.colors.textDim }} />
 					</button>
@@ -988,12 +1013,16 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 					</button>
 				)}
 
-				{!rightPanelOpen && (
+				{/* Studio keeps this toggle in place while the Right Bar is open,
+				    drawn pressed, so its state reads from the title row the way the
+				    references' panel toggles do. Classic shows it only to reopen. */}
+				{(studio || !rightPanelOpen) && (
 					<button
-						onClick={() => useUIStore.getState().setRightPanelOpen(true)}
+						onClick={() => useUIStore.getState().setRightPanelOpen(studio ? !rightPanelOpen : true)}
 						className="p-2 rounded hover:bg-white/5"
 						data-header-tool="right-panel"
-						title={`Show right panel (${formatShortcutKeys(shortcuts.toggleRightPanel.keys)})`}
+						aria-pressed={studio ? rightPanelOpen : undefined}
+						title={`${studio && rightPanelOpen ? 'Hide' : 'Show'} right panel (${formatShortcutKeys(shortcuts.toggleRightPanel.keys)})`}
 					>
 						<Columns className="w-4 h-4" />
 					</button>

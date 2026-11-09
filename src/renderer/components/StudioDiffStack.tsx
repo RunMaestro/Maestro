@@ -1,4 +1,4 @@
-import { memo, useState } from 'react';
+import { memo, useState, type CSSProperties } from 'react';
 import { Diff, Hunk } from 'react-diff-view';
 import { ChevronRight, ExternalLink } from 'lucide-react';
 import type { Theme } from '../types';
@@ -45,8 +45,15 @@ export const StudioDiffStack = memo(function StudioDiffStack({
 	const totalAdded = fileStats.reduce((sum, s) => sum + s.additions, 0);
 	const totalRemoved = fileStats.reduce((sum, s) => sum + s.deletions, 0);
 
+	// studio.css tints changed rows from these, so the colorblind palette reaches
+	// the row tints and edges, not only the +/- counts.
+	const diffColors = {
+		'--studio-diff-add': addColor,
+		'--studio-diff-del': delColor,
+	} as CSSProperties;
+
 	return (
-		<div className="flex flex-col gap-3" data-studio-diff-stack>
+		<div className="flex flex-col gap-3" data-studio-diff-stack style={diffColors}>
 			<div
 				className="flex items-center gap-2 text-xs"
 				data-studio-diff-summary
