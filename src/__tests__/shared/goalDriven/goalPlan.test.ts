@@ -133,7 +133,8 @@ describe('parseGoalPlanDoc', () => {
 		const text = CANONICAL.replace('## Conductor Notes', '- [ ]\n\n## Conductor Notes');
 		const doc = parseGoalPlanDoc(text);
 		expect(doc.items).toHaveLength(4);
-		expect(doc.preserved.planText).toEqual([{ afterId: 'h1', text: '- [ ]' }]);
+		// The blank line that separates it from the last item is kept as layout.
+		expect(doc.preserved.planText).toEqual([{ afterId: 'h1', text: '\n- [ ]' }]);
 	});
 
 	it('ignores checkbox and heading lines inside fenced code', () => {
@@ -145,7 +146,7 @@ describe('parseGoalPlanDoc', () => {
 		expect(doc.items).toHaveLength(4);
 		expect(doc.conductorNotes).toBe('Prefer small commits.\n```\n## Plan\n```');
 		expect(doc.preserved.planText).toEqual([
-			{ afterId: 'h1', text: '```md\n- [ ] example only\n```' },
+			{ afterId: 'h1', text: '\n```md\n- [ ] example only\n```' },
 		]);
 	});
 
@@ -252,7 +253,7 @@ describe('renderGoalPlanDoc', () => {
 		);
 		doc.items = doc.items.filter((item) => item.id !== 'h1');
 		expect(renderGoalPlanDoc(doc)).toContain(
-			'  - [ ] Write the migration test first <!-- id:a3 by:agent it:3 -->\nafter billing\n\n## Conductor Notes'
+			'  - [ ] Write the migration test first <!-- id:a3 by:agent it:3 -->\n\nafter billing\n\n## Conductor Notes'
 		);
 	});
 
