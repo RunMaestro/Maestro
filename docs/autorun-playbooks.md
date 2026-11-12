@@ -235,6 +235,60 @@ A goal run ends on any of four conditions:
 
 The stop reason and final progress are recorded in the **History** panel.
 
+### The Plan Doc
+
+Every goal run keeps its plan in one Markdown file, the **Plan Doc**. The engine creates it when the run starts, at `<Auto Run folder>/Goals/<YYYY-MM-DD>-<goal-slug>.plan.md` (a `-2`, `-3` suffix is added when the name is taken, so an older run's Plan Doc is never overwritten). The Auto Run panel opens it when the run starts and lists it under **Goal Plans**, apart from your playbooks, so the `.plan.md` file never shows up as a Spec-Driven document.
+
+The file looks like this:
+
+```markdown
+---
+goal-run: <runId>
+status: running
+iteration: 4
+max-iterations: 20
+progress: 45
+updated: 2026-10-16T21:14:00-05:00
+---
+
+## Goal
+
+## Exit Criteria
+
+## Plan
+
+- [x] Map the current auth flow <!-- id:a1 by:agent it:1 -->
+- [ ] Migrate the data layer <!-- id:a2 by:agent it:2 -->
+- [ ] Do not touch the billing module <!-- id:h1 by:human -->
+
+## Conductor Notes
+
+## Iteration Log
+
+- it:1 12% map done, data layer next
+```
+
+Each part has one owner:
+
+| Section                       | Agent                                                       | You                                                                               |
+| ----------------------------- | ----------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| Front matter `max-iterations` | Read only                                                   | Edit                                                                              |
+| Front matter, other keys      | The engine writes them                                      | Read only (your edits are overwritten)                                            |
+| Goal, Exit Criteria           | Read only                                                   | Edit                                                                              |
+| Plan                          | Proposes changes: add, check, reorder, reword its own items | Edit anything. Your items (`by:human`) are never deleted or reworded by the agent |
+| Conductor Notes               | Read only                                                   | Edit. A standing instruction the agent reads every iteration                      |
+| Iteration Log                 | The engine appends one line per iteration                   | Read only                                                                         |
+
+**Edits apply at the next iteration boundary.** You can edit the Plan Doc at any time, including while an iteration runs. The engine reads the file fresh at the start of every iteration, so the next iteration works from your Goal, Exit Criteria, Conductor Notes, and Plan, not from the text you typed when the run started. An edit made during an iteration is kept: when the iteration ends, the engine merges the agent's proposed Plan into the file as it is on disk, and where you and the agent changed the same item, your change wins. A Plan line you type with no `<!-- id:... -->` comment becomes one of your items on the next write.
+
+**`max-iterations` is editable mid-run.** Raise it to give a run more room, or lower it to wind it down. The new cap takes effect at the next iteration. Deleting the key keeps the cap the run started with.
+
+**The agent never writes the file.** It proposes its Plan in a `<!-- maestro:plan -->` block at the end of its response, and the engine is the only writer. That keeps an agent's write from racing your save in the editor. When the engine rewrites the file under an open editor with unsaved changes, the panel offers **Reload** or **Keep mine** instead of replacing your text.
+
+The Auto Run pill shows `plan n/m` (checked items over all items) next to the self-reported percent. A large gap between the two is a sign the self-report is drifting; the stop conditions still use the progress marker. The final History entry links the Plan Doc, and `maestro-cli goal-plan show -a <agent-id>` prints it (`goal-plan path` prints where it lives). See [`maestro-cli goal-plan`](cli-reference.md#maestro-cli-goal-plan).
+
+**Steering works in goal mode too.** A [steering note](#steering-a-run-in-flight) sent during a goal run is delivered at the start of the next iteration. Use a steering note for a one-off correction, and the Conductor Notes section for an instruction that should hold for the rest of the run.
+
 ## Progress Tracking
 
 The runner will:
@@ -291,7 +345,7 @@ Capture is in-memory only - it does not survive an app restart, and it is bounde
 
 ## Steering a Run in Flight
 
-You do not have to stop a run to change its direction. Open the **Thought Stream** for the running agent, click **Steer Auto Run** in the bar under its header, type what you want changed, and press Enter: the message becomes a **steering note** and is delivered at the start of the next task.
+You do not have to stop a run to change its direction. Open the **Thought Stream** for the running agent, click **Steer Auto Run** in the bar under its header, type what you want changed, and press Enter: the message becomes a **steering note** and is delivered at the start of the next task (in a Goal-Driven run, the next iteration).
 
 Steering lives in the Thought Stream and nowhere else. The agent's chat composer keeps its ordinary meaning during a run: a message you type there is a message to the agent, queued for when the run finishes.
 

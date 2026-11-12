@@ -212,6 +212,15 @@ describe('AutoRunnerHelpModal', () => {
 			expect(screen.getByText(/to gracefully stop/)).toBeInTheDocument();
 		});
 
+		it('should explain the goal Plan Doc and goal-mode steering', () => {
+			expect(screen.getByText('Plan Doc.')).toBeInTheDocument();
+			expect(screen.getByText('Goals/<date>-<goal>.plan.md')).toBeInTheDocument();
+			expect(screen.getByText(/read fresh at the start of every iteration/)).toBeInTheDocument();
+			expect(
+				screen.getByText(/Steering notes from the Thought Stream also reach/)
+			).toBeInTheDocument();
+		});
+
 		it('should render Halt Marker section', () => {
 			expect(screen.getByText('Halt Marker (Agent Early Exit)')).toBeInTheDocument();
 			expect(screen.getByText('<!-- maestro:halt: brief reason here -->')).toBeInTheDocument();

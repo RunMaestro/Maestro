@@ -516,6 +516,14 @@ export function AutoRunnerHelpModal({ theme, onClose, zIndex = 50 }: AutoRunnerH
 							The stop reason and final progress are recorded in the{' '}
 							<strong style={{ color: theme.colors.textMain }}>History</strong> panel.
 						</p>
+						<p>
+							<strong style={{ color: theme.colors.textMain }}>Plan Doc.</strong> Each run keeps its
+							plan in <code>Goals/&lt;date&gt;-&lt;goal&gt;.plan.md</code> in the Auto Run folder,
+							which you can edit at any time: the Goal, Exit Criteria, Plan, Conductor Notes and{' '}
+							<code>max-iterations</code> are read fresh at the start of every iteration, and your
+							edits win over the agent's. Steering notes from the Thought Stream also reach a goal
+							run, at the start of its next iteration.
+						</p>
 					</div>
 				</section>
 
