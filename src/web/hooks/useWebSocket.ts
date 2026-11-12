@@ -115,6 +115,8 @@ export interface AutoRunState {
 	goalProgress?: number; // 0-100 self-reported progress
 	goalRationale?: string; // One-line rationale for the latest progress report
 	goalIteration?: number; // 1-based iteration the goal loop is on
+	goalPlanChecked?: number; // Checked items in the run's Plan Doc
+	goalPlanTotal?: number; // All items in the run's Plan Doc
 }
 
 /**

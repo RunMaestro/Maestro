@@ -707,6 +707,8 @@ export interface BatchRunState {
 	goalProgress?: number; // Latest self-reported progress toward the goal (0-100)
 	goalRationale?: string; // One-line rationale accompanying the latest progress report
 	goalIteration?: number; // 1-based iteration number the goal loop is on
+	goalPlanChecked?: number; // Checked items in the run's Plan Doc after the latest iteration
+	goalPlanTotal?: number; // All items in the run's Plan Doc after the latest iteration
 	goalExitReason?: import('../../shared/goalDriven/types').GoalExitReason; // Why the goal run stopped
 	goalPlanDocument?: string; // The run's Plan Doc as an Auto Run document name (folder-relative, no `.md`)
 

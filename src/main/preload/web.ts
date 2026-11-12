@@ -36,6 +36,8 @@ export interface AutoRunState {
 	goalProgress?: number;
 	goalRationale?: string;
 	goalIteration?: number;
+	goalPlanChecked?: number;
+	goalPlanTotal?: number;
 }
 
 /**

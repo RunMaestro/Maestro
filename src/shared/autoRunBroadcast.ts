@@ -59,6 +59,10 @@ export interface AutoRunBroadcastState {
 	goalRationale?: string;
 	/** 1-based iteration number the goal loop is on */
 	goalIteration?: number;
+	/** Checked items in the run's Plan Doc after the latest iteration */
+	goalPlanChecked?: number;
+	/** All items in the run's Plan Doc after the latest iteration */
+	goalPlanTotal?: number;
 
 	// --- Fields a full mirror of the desktop Auto Run card needs ---
 	// The mobile web app draws a progress bar and needs none of these. A

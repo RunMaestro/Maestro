@@ -191,6 +191,31 @@ describe('useBatchBroadcast', () => {
 		);
 	});
 
+	it('broadcasts and dispatches the Plan Doc progress of a goal run', () => {
+		const dispatch = vi.fn();
+		const { result } = renderHook(() => useBatchBroadcast({ dispatch }));
+
+		useBatchStore.setState({
+			batchRunStates: { sess: mkState({ goalMode: true, goalPlanChecked: 1, goalPlanTotal: 4 }) },
+		});
+
+		act(() => {
+			result.current.updateBatchStateAndBroadcast(
+				'sess',
+				(prev) => ({ ...prev, sess: { ...prev.sess, goalPlanChecked: 2, goalPlanTotal: 5 } }),
+				true
+			);
+		});
+
+		const payload = (dispatch.mock.calls[0][0] as { payload: Record<string, unknown> }).payload;
+		expect(payload.goalPlanChecked).toBe(2);
+		expect(payload.goalPlanTotal).toBe(5);
+		expect(broadcastMock).toHaveBeenCalledWith(
+			'sess',
+			expect.objectContaining({ goalMode: true, goalPlanChecked: 2, goalPlanTotal: 5 })
+		);
+	});
+
 	it('only dispatches diff fields that actually changed', () => {
 		const dispatch = vi.fn();
 		const { result } = renderHook(() => useBatchBroadcast({ dispatch }));

@@ -59,6 +59,23 @@ describe('buildMirroredBatchState', () => {
 		expect(state.loopIteration).toBe(2);
 	});
 
+	it('carries the goal readout, Plan Doc progress included', () => {
+		const state = buildMirroredBatchState(
+			mkFrame({
+				goalMode: true,
+				goalProgress: 40,
+				goalIteration: 3,
+				goalPlanChecked: 2,
+				goalPlanTotal: 5,
+			})
+		);
+
+		expect(state.goalMode).toBe(true);
+		expect(state.goalIteration).toBe(3);
+		expect(state.goalPlanChecked).toBe(2);
+		expect(state.goalPlanTotal).toBe(5);
+	});
+
 	it("keeps the owner's start time rather than stamping the moment this client saw the run", () => {
 		const ownerStart = 1_700_000_000_000;
 		expect(buildMirroredBatchState(mkFrame({ startTime: ownerStart })).startTime).toBe(ownerStart);

@@ -80,12 +80,12 @@ export interface GoalPlanTracker {
 	/** Read the file and start an iteration from it. */
 	begin(): Promise<GoalPlanTurn>;
 	/** Merge the agent's plan block into the file and record the iteration. */
-	end(input: {
-		agentText: string;
-		iteration: number;
-		markers: GoalMarkers;
-		now: Date;
-	}): Promise<{ conflicts: GoalPlanMergeResult['conflicts']; warnings: string[] }>;
+	end(input: { agentText: string; iteration: number; markers: GoalMarkers; now: Date }): Promise<{
+		conflicts: GoalPlanMergeResult['conflicts'];
+		warnings: string[];
+		/** Checked items over all items in the merged Plan. */
+		planProgress: { checked: number; total: number };
+	}>;
 	/** Stamp the run's final status. */
 	finish(reason: GoalExitReason, now: Date): Promise<void>;
 }
@@ -171,7 +171,11 @@ export async function openGoalPlan(options: OpenGoalPlanOptions): Promise<GoalPl
 				now: endedAt,
 			});
 			await write(result.text);
-			return { conflicts: result.conflicts, warnings: result.warnings };
+			return {
+				conflicts: result.conflicts,
+				warnings: result.warnings,
+				planProgress: result.planProgress,
+			};
 		},
 		async finish(reason, finishedAt) {
 			await write(finishGoalPlan(await read(), goalPlanStatusForExit(reason), finishedAt));

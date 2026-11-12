@@ -459,6 +459,11 @@ const AutoRunPill = memo(
 										· iteration {autoRunState.goalIteration}
 									</span>
 								) : null}
+								{autoRunState.goalPlanTotal ? (
+									<span className="opacity-70 pill-label">
+										· plan {autoRunState.goalPlanChecked ?? 0}/{autoRunState.goalPlanTotal}
+									</span>
+								) : null}
 							</div>
 						</div>
 					) : (
@@ -977,6 +982,8 @@ export const ThinkingStatusPill = memo(ThinkingStatusPillInner, (prevProps, next
 			prevAutoRun?.goalMode !== nextAutoRun?.goalMode ||
 			prevAutoRun?.goalProgress !== nextAutoRun?.goalProgress ||
 			prevAutoRun?.goalIteration !== nextAutoRun?.goalIteration ||
+			prevAutoRun?.goalPlanChecked !== nextAutoRun?.goalPlanChecked ||
+			prevAutoRun?.goalPlanTotal !== nextAutoRun?.goalPlanTotal ||
 			prevAutoRun?.goalRationale !== nextAutoRun?.goalRationale
 		) {
 			return false;

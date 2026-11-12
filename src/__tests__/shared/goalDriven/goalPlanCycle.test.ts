@@ -125,6 +125,7 @@ describe('endIteration', () => {
 		const end = finish(base, renderGoalPlanDoc(base), agentText, 1);
 		expect(end.conflicts).toEqual([]);
 		expect(end.warnings).toEqual([]);
+		expect(end.planProgress).toEqual({ checked: 1, total: 2 });
 
 		const doc = parseGoalPlanDoc(end.text);
 		expect(doc.frontMatter).toEqual({

@@ -22,6 +22,7 @@ import {
 	mergeGoalPlan,
 	parseGoalPlanDoc,
 	parsePlanMarker,
+	planProgress,
 	renderGoalPlanBody,
 	renderGoalPlanDoc,
 } from './goalPlan';
@@ -129,6 +130,8 @@ export interface GoalPlanIterationEnd {
 	conflicts: GoalPlanMergeResult['conflicts'];
 	/** Non-fatal oddities, including a missing plan block. */
 	warnings: string[];
+	/** Checked items over all items in the merged Plan, for the `plan n/m` readout. */
+	planProgress: { checked: number; total: number };
 }
 
 /** Front-matter status for an iteration that ended with these markers. */
@@ -186,6 +189,7 @@ export function endIteration(input: GoalPlanIterationEndInput): GoalPlanIteratio
 		text: renderGoalPlanDoc(doc),
 		conflicts: merge.conflicts,
 		warnings: merge.warnings,
+		planProgress: planProgress(doc),
 	};
 }
 

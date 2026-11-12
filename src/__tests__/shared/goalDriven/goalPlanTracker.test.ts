@@ -88,11 +88,12 @@ describe('GoalPlanTracker iteration cycle', () => {
 		const turn1 = await tracker.begin();
 		expect(turn1.effectiveConfig).toEqual(CONFIG);
 		expect(turn1.goalEdited).toBe(false);
-		await end(
+		const end1 = await end(
 			tracker,
 			'<!-- maestro:progress 20 | started -->\n<!-- maestro:plan -->\n- [ ] Write code\n<!-- /maestro:plan -->',
 			1
 		);
+		expect(end1.planProgress).toEqual({ checked: 0, total: 1 });
 
 		// The human adds a step and lowers the cap between iterations.
 		files.set(

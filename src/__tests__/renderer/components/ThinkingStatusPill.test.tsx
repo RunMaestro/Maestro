@@ -734,6 +734,54 @@ describe('ThinkingStatusPill', () => {
 			expect(screen.getByText('3/10')).toBeInTheDocument();
 		});
 
+		it('shows the Plan Doc progress beside the goal percent', () => {
+			const autoRunState: BatchRunState = {
+				isRunning: true,
+				isPaused: false,
+				isStopping: false,
+				currentTaskIndex: 0,
+				totalTasks: 100,
+				completedTasks: 40,
+				startTime: Date.now(),
+				tasks: [],
+				batchName: 'Goal',
+				goalMode: true,
+				goalProgress: 40,
+				goalIteration: 3,
+				goalPlanChecked: 2,
+				goalPlanTotal: 5,
+			};
+			render(
+				<ThinkingStatusPill thinkingItems={[]} theme={mockTheme} autoRunState={autoRunState} />
+			);
+			expect(screen.getByText('40%')).toBeInTheDocument();
+			expect(screen.getByText('· iteration 3')).toBeInTheDocument();
+			expect(screen.getByText('· plan 2/5')).toBeInTheDocument();
+		});
+
+		it('omits the plan readout until the Plan Doc has items', () => {
+			const autoRunState: BatchRunState = {
+				isRunning: true,
+				isPaused: false,
+				isStopping: false,
+				currentTaskIndex: 0,
+				totalTasks: 100,
+				completedTasks: 0,
+				startTime: Date.now(),
+				tasks: [],
+				batchName: 'Goal',
+				goalMode: true,
+				goalProgress: 0,
+				goalIteration: 1,
+				goalPlanChecked: 0,
+				goalPlanTotal: 0,
+			};
+			render(
+				<ThinkingStatusPill thinkingItems={[]} theme={mockTheme} autoRunState={autoRunState} />
+			);
+			expect(screen.queryByText(/· plan/)).not.toBeInTheDocument();
+		});
+
 		it('shows elapsed time in AutoRunPill', () => {
 			const autoRunState: BatchRunState = {
 				isRunning: true,
@@ -1440,6 +1488,33 @@ describe('ThinkingStatusPill', () => {
 			);
 
 			expect(screen.getByText('AutoRun')).toBeInTheDocument();
+		});
+
+		it('re-renders when the Plan Doc progress changes', () => {
+			const goalState = {
+				isRunning: true,
+				completedTasks: 40,
+				totalTasks: 100,
+				startTime: Date.now(),
+				goalMode: true,
+				goalProgress: 40,
+				goalIteration: 2,
+				goalPlanChecked: 1,
+				goalPlanTotal: 4,
+			} as BatchRunState;
+			const { rerender } = render(
+				<ThinkingStatusPill thinkingItems={[]} theme={mockTheme} autoRunState={goalState} />
+			);
+			expect(screen.getByText('· plan 1/4')).toBeInTheDocument();
+
+			rerender(
+				<ThinkingStatusPill
+					thinkingItems={[]}
+					theme={mockTheme}
+					autoRunState={{ ...goalState, goalPlanChecked: 2, goalPlanTotal: 5 }}
+				/>
+			);
+			expect(screen.getByText('· plan 2/5')).toBeInTheDocument();
 		});
 
 		it('re-renders when thinking item count changes', () => {

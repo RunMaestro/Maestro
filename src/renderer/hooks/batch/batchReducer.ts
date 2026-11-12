@@ -206,6 +206,8 @@ export interface UpdateProgressPayload {
 	goalProgress?: number;
 	goalRationale?: string;
 	goalIteration?: number;
+	goalPlanChecked?: number;
+	goalPlanTotal?: number;
 	goalExitReason?: GoalExitReason;
 	goalPlanDocument?: string;
 }
@@ -385,6 +387,10 @@ export function batchReducer(state: BatchState, action: BatchAction): BatchState
 					...(payload.goalProgress !== undefined && { goalProgress: payload.goalProgress }),
 					...(payload.goalRationale !== undefined && { goalRationale: payload.goalRationale }),
 					...(payload.goalIteration !== undefined && { goalIteration: payload.goalIteration }),
+					...(payload.goalPlanChecked !== undefined && {
+						goalPlanChecked: payload.goalPlanChecked,
+					}),
+					...(payload.goalPlanTotal !== undefined && { goalPlanTotal: payload.goalPlanTotal }),
 					...(payload.goalExitReason !== undefined && { goalExitReason: payload.goalExitReason }),
 					...(payload.goalPlanDocument !== undefined && {
 						goalPlanDocument: payload.goalPlanDocument,

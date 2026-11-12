@@ -812,6 +812,20 @@ export function useGoalRunner({
 					now: new Date(),
 				});
 				const planNotes = formatGoalPlanNotes(planMerge.conflicts, planMerge.warnings);
+				// The Plan's own measure (checked over all items), shown as `plan n/m`
+				// beside the agent's self-reported percent.
+				updateBatchStateAndBroadcastRef.current!(
+					sessionId,
+					(prev) => ({
+						...prev,
+						[sessionId]: {
+							...prev[sessionId],
+							goalPlanChecked: planMerge.planProgress.checked,
+							goalPlanTotal: planMerge.planProgress.total,
+						},
+					}),
+					true
+				);
 				const iterationSummary = `Goal progress: ${displayProgress}% - ${rationaleText || synopsis}`;
 
 				// Bring the iteration's reply back to the notes it was steered by, failed
