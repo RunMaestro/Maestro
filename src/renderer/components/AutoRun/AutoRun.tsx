@@ -100,6 +100,7 @@ const AutoRunInner = forwardRef<AutoRunHandle, AutoRunProps>(function AutoRunInn
 		selectedFile,
 		documentList,
 		documentTree,
+		goalPlanList,
 		projectFileTree,
 		projectRoot,
 		onOpenProjectFile,
@@ -791,6 +792,7 @@ const AutoRunInner = forwardRef<AutoRunHandle, AutoRunProps>(function AutoRunInn
 						documentTree={
 							documentTree as import('./AutoRunDocumentSelector').DocTreeNode[] | undefined
 						}
+						goalPlans={goalPlanList}
 						selectedDocument={selectedFile}
 						onSelectDocument={onSelectDocument}
 						onRefresh={onRefresh}
@@ -1151,6 +1153,7 @@ export const AutoRun = memo(AutoRunInner, (prevProps, nextProps) => {
 		prevProps.folderPath === nextProps.folderPath &&
 		prevProps.selectedFile === nextProps.selectedFile &&
 		prevProps.documentList === nextProps.documentList &&
+		prevProps.goalPlanList === nextProps.goalPlanList &&
 		prevProps.isLoadingDocuments === nextProps.isLoadingDocuments &&
 		// Compare batch run state values, not object reference
 		prevProps.batchRunState?.isRunning === nextProps.batchRunState?.isRunning &&

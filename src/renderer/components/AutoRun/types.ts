@@ -19,6 +19,8 @@ export interface AutoRunProps {
 		path: string;
 		children?: unknown[];
 	}>; // Tree structure for subfolders
+	/** Goal-Driven Plan Docs (`.md`-less), listed apart from the playbooks. */
+	goalPlanList?: string[];
 
 	// Project context for markdown file links. An Auto Run document routinely
 	// references notes elsewhere in the project; without these a `[[Note]]`

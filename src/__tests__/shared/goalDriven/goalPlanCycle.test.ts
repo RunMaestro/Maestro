@@ -21,6 +21,7 @@ import {
 	formatGoalPlanNotes,
 	goalPlanFileName,
 	goalPlanStatusForExit,
+	isGoalPlanPath,
 } from '../../../shared/goalDriven/goalPlanCycle';
 import type { GoalIterationRecord, GoalRunConfig } from '../../../shared/goalDriven/types';
 
@@ -273,6 +274,29 @@ describe('goalPlanFileName', () => {
 	it('adds -2, -3 on a collision and keeps old files (listDocs form, any case)', () => {
 		const existing = ['Goals/2026-11-12-ship-it.plan', 'goals/2026-11-12-ship-it-2.PLAN.md'];
 		expect(goalPlanFileName('Ship it', NOON, existing)).toBe('Goals/2026-11-12-ship-it-3.plan.md');
+	});
+});
+
+describe('isGoalPlanPath', () => {
+	it('matches Plan Docs with or without .md, in any case', () => {
+		expect(isGoalPlanPath('Goals/2026-11-12-ship-it.plan.md')).toBe(true);
+		expect(isGoalPlanPath('Goals/2026-11-12-ship-it.plan')).toBe(true);
+		expect(isGoalPlanPath('Goals/X.PLAN.MD')).toBe(true);
+	});
+
+	it('leaves ordinary playbooks alone', () => {
+		expect(isGoalPlanPath('plan')).toBe(false);
+		expect(isGoalPlanPath('plan.md')).toBe(false);
+		expect(isGoalPlanPath('Goals/planning')).toBe(false);
+		expect(isGoalPlanPath('Goals/the-plan-doc.md')).toBe(false);
+	});
+
+	it('matches every name goalPlanFileName produces', () => {
+		expect(
+			isGoalPlanPath(
+				goalPlanFileName('Ship it', new Date(2026, 10, 12, 12), ['Goals/2026-11-12-ship-it.plan'])
+			)
+		).toBe(true);
 	});
 });
 

@@ -189,6 +189,7 @@ export const RightPanel = memo(
 
 		const autoRunDocumentList = useBatchStore((s) => s.documentList);
 		const autoRunDocumentTree = useBatchStore((s) => s.documentTree);
+		const autoRunGoalPlanList = useBatchStore((s) => s.goalPlanList);
 		const autoRunIsLoadingDocuments = useBatchStore((s) => s.isLoadingDocuments);
 		const autoRunDocumentTaskCounts = useBatchStore((s) => s.documentTaskCounts);
 
@@ -471,6 +472,7 @@ export const RightPanel = memo(
 			selectedFile: session.autoRunSelectedFile || null,
 			documentList: autoRunDocumentList,
 			documentTree: autoRunDocumentTree,
+			goalPlanList: autoRunGoalPlanList,
 			// A playbook links to notes all over the project, not just to its
 			// sibling playbooks - resolve both, and hand project hits to the same
 			// handler the Files panel uses so they open as preview tabs.

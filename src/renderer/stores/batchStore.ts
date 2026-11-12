@@ -41,6 +41,8 @@ export interface BatchStoreState {
 	// --- AutoRun document state ---
 	documentList: string[];
 	documentTree: AutoRunTreeNode[];
+	/** Goal-Driven Plan Docs in the folder, `.md`-less; never part of `documentList`. */
+	goalPlanList: string[];
 	isLoadingDocuments: boolean;
 	documentTaskCounts: Map<string, TaskCountEntry>;
 
@@ -55,6 +57,7 @@ export interface BatchStoreActions {
 	setDocumentTree: (
 		v: AutoRunTreeNode[] | ((prev: AutoRunTreeNode[]) => AutoRunTreeNode[])
 	) => void;
+	setGoalPlanList: (v: string[]) => void;
 	setIsLoadingDocuments: (v: boolean | ((prev: boolean) => boolean)) => void;
 	setDocumentTaskCounts: (
 		v:
@@ -63,7 +66,7 @@ export interface BatchStoreActions {
 	) => void;
 	/** Update task count for a single document */
 	updateTaskCount: (filename: string, completed: number, total: number) => void;
-	/** Reset documentList, documentTree, and documentTaskCounts */
+	/** Reset documentList, documentTree, goalPlanList, and documentTaskCounts */
 	clearDocumentList: () => void;
 
 	// --- Batch run actions ---
@@ -133,6 +136,7 @@ export const useBatchStore = create<BatchStore>()((set) => ({
 	// --- State ---
 	documentList: [],
 	documentTree: [],
+	goalPlanList: [],
 	isLoadingDocuments: false,
 	documentTaskCounts: new Map(),
 	batchRunStates: {},
@@ -150,6 +154,8 @@ export const useBatchStore = create<BatchStore>()((set) => ({
 			return { documentList: next };
 		}),
 	setDocumentTree: (v) => set((s) => ({ documentTree: resolve(v, s.documentTree) })),
+	setGoalPlanList: (v) =>
+		set((s) => (shallowArrayEqual(v, s.goalPlanList) ? {} : { goalPlanList: v })),
 	setIsLoadingDocuments: (v) =>
 		set((s) => ({ isLoadingDocuments: resolve(v, s.isLoadingDocuments) })),
 	setDocumentTaskCounts: (v) =>
@@ -170,6 +176,7 @@ export const useBatchStore = create<BatchStore>()((set) => ({
 		set({
 			documentList: [],
 			documentTree: [],
+			goalPlanList: [],
 			documentTaskCounts: new Map(),
 		}),
 

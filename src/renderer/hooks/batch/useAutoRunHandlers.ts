@@ -131,7 +131,12 @@ export function useAutoRunHandlers(deps: UseAutoRunHandlersDeps): UseAutoRunHand
 			if (!activeSession) return;
 
 			const sshRemoteId = getSshRemoteId(activeSession);
-			let result: { success: boolean; files?: string[]; tree?: AutoRunTreeNode[] } | null = null;
+			let result: {
+				success: boolean;
+				files?: string[];
+				tree?: AutoRunTreeNode[];
+				goalPlans?: string[];
+			} | null = null;
 
 			try {
 				// Load the document list from the folder (use SSH if remote session)
@@ -143,6 +148,7 @@ export function useAutoRunHandlers(deps: UseAutoRunHandlersDeps): UseAutoRunHand
 			if (result?.success) {
 				setAutoRunDocumentList(result.files || []);
 				setAutoRunDocumentTree(result.tree || []);
+				useBatchStore.getState().setGoalPlanList(result.goalPlans ?? []);
 				// Auto-select first document if available
 				const firstFile = result.files?.[0];
 				// Load content of first document
@@ -174,6 +180,7 @@ export function useAutoRunHandlers(deps: UseAutoRunHandlersDeps): UseAutoRunHand
 			} else {
 				setAutoRunDocumentList([]);
 				setAutoRunDocumentTree([]);
+				useBatchStore.getState().setGoalPlanList([]);
 				setSessions((prev) =>
 					prev.map((s) =>
 						s.id === activeSession.id
@@ -491,6 +498,7 @@ export function useAutoRunHandlers(deps: UseAutoRunHandlersDeps): UseAutoRunHand
 					const newFiles = result.files || [];
 					setAutoRunDocumentList(newFiles);
 					setAutoRunDocumentTree(result.tree || []);
+					useBatchStore.getState().setGoalPlanList(result.goalPlans ?? []);
 					// The per-document task counts are cached in the batch store and
 					// only (re)computed by the Batch Runner for documents missing from
 					// that cache, so a document edited on disk kept its stale count
@@ -582,6 +590,7 @@ export function useAutoRunHandlers(deps: UseAutoRunHandlersDeps): UseAutoRunHand
 					if (listResult.success) {
 						setAutoRunDocumentList(listResult.files || []);
 						setAutoRunDocumentTree(listResult.tree || []);
+						useBatchStore.getState().setGoalPlanList(listResult.goalPlans ?? []);
 					}
 
 					// Select the new document, set content, and switch to edit mode (atomically)

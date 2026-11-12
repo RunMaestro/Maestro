@@ -192,6 +192,19 @@ export function endIteration(input: GoalPlanIterationEndInput): GoalPlanIteratio
 /** Folder under the Auto Run folder that holds every run's Plan Doc. */
 export const GOAL_PLAN_FOLDER = 'Goals';
 
+/** File-name suffix that marks a Plan Doc, after the goal slug. */
+export const GOAL_PLAN_SUFFIX = '.plan.md';
+
+/**
+ * Whether a folder-relative Auto Run path is a Plan Doc. Accepts the path with
+ * or without `.md` (the `autorun:listDocs` form drops it), case-insensitively.
+ * A Plan Doc is not a checkbox playbook, so the document picker and the batch
+ * runner keep it out of the spec-driven list.
+ */
+export function isGoalPlanPath(relPath: string): boolean {
+	return /\.plan(\.md)?$/i.test(relPath);
+}
+
 /** Longest goal slug in a Plan Doc file name, before the date and suffix. */
 const GOAL_SLUG_MAX_LENGTH = 48;
 
@@ -227,7 +240,7 @@ export function goalPlanFileName(goal: string, now: Date, existingPaths: Iterabl
 	const taken = new Set([...existingPaths].map(comparablePath));
 	const stem = `${GOAL_PLAN_FOLDER}/${toLocalYmd(now)}-${goalSlug(goal)}`;
 	for (let n = 1; ; n++) {
-		const candidate = `${stem}${n === 1 ? '' : `-${n}`}.plan.md`;
+		const candidate = `${stem}${n === 1 ? '' : `-${n}`}${GOAL_PLAN_SUFFIX}`;
 		if (!taken.has(comparablePath(candidate))) return candidate;
 	}
 }

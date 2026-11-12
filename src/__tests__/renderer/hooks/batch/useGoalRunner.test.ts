@@ -1013,6 +1013,27 @@ describe('useGoalRunner (Goal-Driven Auto Run engine)', () => {
 			expect(prompt).not.toContain('goal-run:');
 		});
 
+		it('does not reuse a Plan Doc name the listing reports under goalPlans', async () => {
+			// The real listing keeps Plan Docs out of `files`; the collision check
+			// must still see them.
+			window.maestro.autorun.listDocs = vi.fn(async () => {
+				const keys = [...planFiles.keys()].map((k) => k.replace(/\.md$/, ''));
+				return {
+					success: true,
+					files: keys.filter((k) => !k.endsWith('.plan')),
+					goalPlans: keys.filter((k) => k.endsWith('.plan')),
+				};
+			}) as typeof window.maestro.autorun.listDocs;
+
+			await run(goalConfig('Ship the feature', 'Tests pass', 1));
+			const first = planPath();
+			await run(goalConfig('Ship the feature', 'Tests pass', 1));
+
+			const plans = [...planFiles.keys()].filter((p) => p.endsWith('.plan.md'));
+			expect(plans).toHaveLength(2);
+			expect(plans).toContain(first.replace(/\.plan\.md$/, '-2.plan.md'));
+		});
+
 		it('writes the iteration log and the final status', async () => {
 			mockOnSpawnAgent
 				.mockResolvedValueOnce({ success: true, response: progressResponse(40, 'half') })

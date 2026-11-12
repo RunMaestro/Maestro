@@ -60,6 +60,7 @@ describe('batchStore', () => {
 		useBatchStore.setState({
 			documentList: [],
 			documentTree: [],
+			goalPlanList: [],
 			isLoadingDocuments: false,
 			documentTaskCounts: new Map(),
 			batchRunStates: {},
@@ -213,11 +214,23 @@ describe('batchStore', () => {
 		});
 	});
 
+	describe('setGoalPlanList', () => {
+		it('stores the Plan Doc list and keeps the reference when the content is unchanged', () => {
+			useBatchStore.getState().setGoalPlanList(['Goals/a.plan']);
+			const first = useBatchStore.getState().goalPlanList;
+			expect(first).toEqual(['Goals/a.plan']);
+
+			useBatchStore.getState().setGoalPlanList(['Goals/a.plan']);
+			expect(useBatchStore.getState().goalPlanList).toBe(first);
+		});
+	});
+
 	describe('clearDocumentList', () => {
-		it('resets documentList, documentTree, and documentTaskCounts', () => {
+		it('resets documentList, documentTree, goalPlanList, and documentTaskCounts', () => {
 			// Set up state
 			useBatchStore.getState().setDocumentList(['a.md', 'b.md']);
 			useBatchStore.getState().setDocumentTree([createTreeNode()]);
+			useBatchStore.getState().setGoalPlanList(['Goals/x.plan']);
 			useBatchStore.getState().updateTaskCount('a.md', 3, 5);
 			useBatchStore.getState().setIsLoadingDocuments(true);
 
@@ -226,6 +239,7 @@ describe('batchStore', () => {
 
 			expect(useBatchStore.getState().documentList).toEqual([]);
 			expect(useBatchStore.getState().documentTree).toEqual([]);
+			expect(useBatchStore.getState().goalPlanList).toEqual([]);
 			expect(useBatchStore.getState().documentTaskCounts.size).toBe(0);
 			// isLoadingDocuments should NOT be cleared
 			expect(useBatchStore.getState().isLoadingDocuments).toBe(true);
@@ -1600,6 +1614,7 @@ describe('batchStore', () => {
 			useBatchStore.setState({
 				documentList: [],
 				documentTree: [],
+				goalPlanList: [],
 				isLoadingDocuments: false,
 				documentTaskCounts: new Map(),
 				batchRunStates: {},

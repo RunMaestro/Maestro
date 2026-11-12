@@ -47,6 +47,7 @@ interface AutoRunExpandedModalProps {
 		path: string;
 		children?: unknown[];
 	}>;
+	goalPlanList?: string[];
 	// Project context for markdown file links (see AutoRunProps).
 	projectFileTree?: FileNode[];
 	projectRoot?: string;

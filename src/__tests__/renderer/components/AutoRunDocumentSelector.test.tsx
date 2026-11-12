@@ -54,6 +54,11 @@ vi.mock('lucide-react', () => ({
 			🔍
 		</span>
 	),
+	Target: ({ className, style }: { className?: string; style?: React.CSSProperties }) => (
+		<span data-testid="target-icon" className={className} style={style}>
+			◎
+		</span>
+	),
 }));
 
 // Mock theme utils (getExplorerFileIcon returns JSX with lucide-react icons)
@@ -384,6 +389,142 @@ describe('AutoRunDocumentSelector', () => {
 			fireEvent.change(filter, { target: { value: 'zzz-no-such-doc' } });
 
 			expect(screen.getByText(/No matches for/i)).toBeInTheDocument();
+		});
+	});
+
+	describe('Goal Plans group', () => {
+		const tree: DocTreeNode[] = [
+			{ name: 'doc1', type: 'file', path: 'doc1' },
+			{ name: 'doc2', type: 'file', path: 'doc2' },
+		];
+		const goalPlans = ['Goals/2026-11-12-ship-it.plan', 'Goals/2026-11-13-refactor.plan'];
+
+		const openDropdown = () =>
+			fireEvent.click(screen.getByRole('button', { name: /select a document/i }));
+
+		it('lists Plan Docs under a separate "Goal Plans" heading, apart from the playbooks', () => {
+			render(
+				<AutoRunDocumentSelector
+					{...defaultProps}
+					documents={['doc1', 'doc2']}
+					documentTree={tree}
+					goalPlans={goalPlans}
+				/>
+			);
+			openDropdown();
+
+			const group = screen.getByTestId('autorun-goal-plans-group');
+			expect(within(group).getByText('Goal Plans')).toBeInTheDocument();
+			expect(within(group).getByText('2026-11-12-ship-it.plan.md')).toBeInTheDocument();
+			expect(within(group).getByText('2026-11-13-refactor.plan.md')).toBeInTheDocument();
+			// Playbooks stay outside the group.
+			expect(within(group).queryByText('doc1.md')).not.toBeInTheDocument();
+			expect(screen.getByText('doc1.md')).toBeInTheDocument();
+		});
+
+		it('opens a Plan Doc by its folder-relative path when clicked', () => {
+			const onSelectDocument = vi.fn();
+			render(
+				<AutoRunDocumentSelector
+					{...defaultProps}
+					documents={['doc1', 'doc2']}
+					documentTree={tree}
+					goalPlans={goalPlans}
+					onSelectDocument={onSelectDocument}
+				/>
+			);
+			openDropdown();
+
+			fireEvent.click(screen.getByText('2026-11-13-refactor.plan.md'));
+			expect(onSelectDocument).toHaveBeenCalledWith('Goals/2026-11-13-refactor.plan');
+			expect(screen.queryByTestId('autorun-document-dropdown')).not.toBeInTheDocument();
+		});
+
+		it('renders no group when the folder has no Plan Docs', () => {
+			render(
+				<AutoRunDocumentSelector
+					{...defaultProps}
+					documents={['doc1', 'doc2']}
+					documentTree={tree}
+				/>
+			);
+			openDropdown();
+
+			expect(screen.queryByTestId('autorun-goal-plans-group')).not.toBeInTheDocument();
+			expect(screen.queryByText('Goal Plans')).not.toBeInTheDocument();
+		});
+
+		it('shows the group, not the empty state, when the folder holds only Plan Docs', () => {
+			render(
+				<AutoRunDocumentSelector
+					{...defaultProps}
+					documents={[]}
+					documentTree={[]}
+					goalPlans={goalPlans}
+				/>
+			);
+			openDropdown();
+
+			expect(screen.queryByText('No markdown files found')).not.toBeInTheDocument();
+			expect(screen.getByTestId('autorun-goal-plans-group')).toBeInTheDocument();
+			expect(screen.getByPlaceholderText('Filter documents...')).toBeInTheDocument();
+		});
+
+		it('filters Plan Docs with the same fuzzy filter as the playbooks', () => {
+			render(
+				<AutoRunDocumentSelector
+					{...defaultProps}
+					documents={['doc1', 'doc2']}
+					documentTree={tree}
+					goalPlans={goalPlans}
+				/>
+			);
+			openDropdown();
+
+			fireEvent.change(screen.getByPlaceholderText('Filter documents...'), {
+				target: { value: 'refactor' },
+			});
+
+			const group = screen.getByTestId('autorun-goal-plans-group');
+			expect(within(group).getByText('2026-11-13-refactor.plan.md')).toBeInTheDocument();
+			expect(within(group).queryByText('2026-11-12-ship-it.plan.md')).not.toBeInTheDocument();
+			expect(screen.queryByText('doc1.md')).not.toBeInTheDocument();
+		});
+
+		it('reaches Plan Docs with the arrow keys after the playbooks', () => {
+			const onSelectDocument = vi.fn();
+			render(
+				<AutoRunDocumentSelector
+					{...defaultProps}
+					documents={['doc1', 'doc2']}
+					documentTree={tree}
+					goalPlans={goalPlans}
+					onSelectDocument={onSelectDocument}
+				/>
+			);
+			openDropdown();
+
+			const filter = screen.getByPlaceholderText('Filter documents...');
+			// doc1 (start) -> doc2 -> first Plan Doc.
+			fireEvent.keyDown(filter, { key: 'ArrowDown' });
+			fireEvent.keyDown(filter, { key: 'ArrowDown' });
+			fireEvent.keyDown(filter, { key: 'Enter' });
+			expect(onSelectDocument).toHaveBeenCalledWith('Goals/2026-11-12-ship-it.plan');
+		});
+
+		it('lists Plan Docs in the flat fallback when no tree is provided', () => {
+			render(
+				<AutoRunDocumentSelector
+					{...defaultProps}
+					documents={['doc1']}
+					goalPlans={['Goals/2026-11-12-ship-it.plan']}
+				/>
+			);
+			openDropdown();
+
+			const group = screen.getByTestId('autorun-goal-plans-group');
+			expect(within(group).getByText('2026-11-12-ship-it.plan.md')).toBeInTheDocument();
+			expect(screen.getByText('doc1.md')).toBeInTheDocument();
 		});
 	});
 

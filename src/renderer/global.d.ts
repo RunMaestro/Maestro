@@ -2889,6 +2889,8 @@ interface MaestroAPI {
 			success: boolean;
 			files: string[];
 			tree?: AutoRunTreeNode[];
+			/** Goal-Driven Plan Docs (`*.plan.md`), `.md`-less, kept out of `files` and `tree`. */
+			goalPlans?: string[];
 			error?: string;
 		}>;
 		readDoc: (

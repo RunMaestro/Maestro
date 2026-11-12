@@ -14,6 +14,7 @@ import {
 	Plus,
 	Folder,
 	Search,
+	Target,
 } from 'lucide-react';
 import type { Theme } from '../../types';
 import { useClickOutside } from '../../hooks';
@@ -40,6 +41,8 @@ export const DOCUMENT_DROPDOWN_HEIGHT_KEY = 'maestro:autoRunDocumentDropdownHeig
 const DOCUMENT_DROPDOWN_DEFAULT_HEIGHT = 562;
 /** Filter row, a couple of entries, and the Change Folder row. */
 const DOCUMENT_DROPDOWN_MIN_HEIGHT = 160;
+/** Stable default so an absent `goalPlans` prop does not re-run the memos. */
+const EMPTY_GOAL_PLANS: string[] = [];
 
 // Tree node type for folder structure
 export interface DocTreeNode {
@@ -59,6 +62,12 @@ interface AutoRunDocumentSelectorProps {
 	theme: Theme;
 	documents: string[]; // List of document filenames (without .md extension) - flat list for backwards compat
 	documentTree?: DocTreeNode[]; // Tree structure for folder display
+	/**
+	 * Goal-Driven Plan Docs (`.md`-less paths). The listing keeps them out of
+	 * `documents` and `documentTree` (they are not checkbox playbooks); they are
+	 * shown in their own "Goal Plans" group so the user can still open one.
+	 */
+	goalPlans?: string[];
 	selectedDocument: string | null;
 	onSelectDocument: (filename: string) => void;
 	onRefresh: () => void;
@@ -80,6 +89,7 @@ export const AutoRunDocumentSelector = forwardRef<
 		theme,
 		documents,
 		documentTree,
+		goalPlans = EMPTY_GOAL_PLANS,
 		selectedDocument,
 		onSelectDocument,
 		onRefresh,
@@ -179,13 +189,20 @@ export const AutoRunDocumentSelector = forwardRef<
 		return all;
 	}, [matchingPaths, filteredTree, expandedFolders]);
 
+	// Plan Docs that survive the current filter, in listing order.
+	const visibleGoalPlans = useMemo<string[]>(() => {
+		if (!filterQuery.trim()) return goalPlans;
+		return goalPlans.filter((plan) => fuzzyMatchWithScore(plan, filterQuery, '/').matches);
+	}, [goalPlans, filterQuery]);
+
 	// Flat, in-order list of file paths currently visible to the user. This is
 	// the keyboard-navigation cursor's domain - ArrowUp/Down cycle through it,
-	// Enter opens the highlighted entry.
+	// Enter opens the highlighted entry. The "Goal Plans" group comes last.
 	const visibleFiles = useMemo<string[]>(() => {
 		// Flat-list fallback when no tree structure is provided.
 		if (!filteredTree) {
-			return matchingPaths ? documents.filter((d) => matchingPaths.has(d)) : documents;
+			const docs = matchingPaths ? documents.filter((d) => matchingPaths.has(d)) : documents;
+			return [...docs, ...visibleGoalPlans];
 		}
 		const out: string[] = [];
 		const walk = (nodes: DocTreeNode[]) => {
@@ -198,8 +215,12 @@ export const AutoRunDocumentSelector = forwardRef<
 			}
 		};
 		walk(filteredTree);
+		out.push(...visibleGoalPlans);
 		return out;
-	}, [filteredTree, effectiveExpanded, matchingPaths, documents]);
+	}, [filteredTree, effectiveExpanded, matchingPaths, documents, visibleGoalPlans]);
+
+	// Whether the folder holds anything to pick: playbooks or Plan Docs.
+	const hasAnyEntry = documents.length > 0 || goalPlans.length > 0;
 
 	// Toggle a folder's manual expansion state (no-op visually while filtering
 	// since effectiveExpanded ignores this set in that mode, but we still
@@ -356,16 +377,27 @@ export const AutoRunDocumentSelector = forwardRef<
 			);
 		}
 
-		// File node
-		const isSelected = node.path === selectedDocument;
-		const isHighlighted = node.path === highlightedPath;
-		const taskStats = getTaskStats(node.path);
+		return renderFileRow(node.path, node.name, paddingLeft);
+	};
+
+	// One selectable document row: a tree file node or a "Goal Plans" entry.
+	// Rows take part in arrow-key highlight via `highlightedPath`.
+	const renderFileRow = (
+		docPath: string,
+		label: string,
+		paddingLeft: number,
+		testId?: string
+	): React.ReactNode => {
+		const isSelected = docPath === selectedDocument;
+		const isHighlighted = docPath === highlightedPath;
+		const taskStats = getTaskStats(docPath);
 		return (
 			<button
-				key={node.path}
-				onClick={() => handleSelectDocument(node.path)}
+				key={docPath}
+				data-testid={testId}
+				onClick={() => handleSelectDocument(docPath)}
 				onMouseEnter={() => {
-					const idx = visibleFiles.indexOf(node.path);
+					const idx = visibleFiles.indexOf(docPath);
 					if (idx >= 0) setHighlightedIndex(idx);
 				}}
 				data-selected={isSelected || undefined}
@@ -387,11 +419,39 @@ export const AutoRunDocumentSelector = forwardRef<
 					className="shrink-0 w-3.5 h-3.5 flex items-center justify-center"
 					style={{ color: theme.colors.textDim }}
 				>
-					{getExplorerFileIcon(`${node.name}.md`, theme)}
+					{getExplorerFileIcon(`${label}.md`, theme)}
 				</span>
-				<span className="truncate">{node.name}.md</span>
+				<span className="truncate">{label}.md</span>
 				{taskStats && renderTaskBadge(taskStats, 'ml-auto')}
 			</button>
+		);
+	};
+
+	// The "Goal Plans" group under the playbooks. Plan Docs are not checkbox
+	// playbooks, so they never sit in the tree the batch runner reads from.
+	const renderGoalPlansGroup = (): React.ReactNode => {
+		if (visibleGoalPlans.length === 0) return null;
+		// A divider only when tree or flat rows are drawn above the group.
+		const hasPlaybooksAbove = filteredTree
+			? filteredTree.length > 0
+			: visibleFiles.length > visibleGoalPlans.length;
+		return (
+			<div
+				data-testid="autorun-goal-plans-group"
+				className={hasPlaybooksAbove ? 'border-t' : undefined}
+				style={{ borderColor: theme.colors.border }}
+			>
+				<div
+					className="flex items-center gap-1.5 px-3 pt-2 pb-1 text-xs font-semibold uppercase tracking-wide"
+					style={{ color: theme.colors.textDim }}
+				>
+					<Target className="w-3.5 h-3.5 shrink-0" style={{ color: theme.colors.accent }} />
+					Goal Plans
+				</div>
+				{visibleGoalPlans.map((plan) =>
+					renderFileRow(plan, plan.slice(plan.lastIndexOf('/') + 1), 12, 'autorun-goal-plan-row')
+				)}
+			</div>
 		);
 	};
 
@@ -527,7 +587,7 @@ export const AutoRunDocumentSelector = forwardRef<
 						>
 							{/* Fuzzy filter input. Always present so the dropdown is keyboard-driven
 							    whether opened by click or cmd+o. */}
-							{documents.length > 0 && (
+							{hasAnyEntry && (
 								<div
 									className="flex items-center gap-2 px-3 py-2 border-b shrink-0"
 									style={{
@@ -574,7 +634,7 @@ export const AutoRunDocumentSelector = forwardRef<
 							)}
 
 							<div className="overflow-y-auto flex-1 min-h-0">
-								{documents.length === 0 ? (
+								{!hasAnyEntry ? (
 									<div className="px-3 py-2 text-sm" style={{ color: theme.colors.textDim }}>
 										No markdown files found
 									</div>
@@ -586,44 +646,52 @@ export const AutoRunDocumentSelector = forwardRef<
 									// Nested tree view. Empty filter → full tree honoring the user's
 									// manual folder expansion. Non-empty filter → tree pruned to
 									// matches with surviving folders auto-expanded.
-									<div className="py-1">{filteredTree.map((node) => renderTreeNode(node))}</div>
+									<div className="py-1">
+										{filteredTree.map((node) => renderTreeNode(node))}
+										{renderGoalPlansGroup()}
+									</div>
 								) : (
 									// Flat fallback (no documentTree provided) - still keyboard-navigable.
-									visibleFiles.map((doc) => {
-										const taskStats = getTaskStats(doc);
-										const isDocSelected = doc === selectedDocument;
-										const isHighlighted = doc === highlightedPath;
-										return (
-											<button
-												key={doc}
-												onClick={() => handleSelectDocument(doc)}
-												onMouseEnter={() => {
-													const idx = visibleFiles.indexOf(doc);
-													if (idx >= 0) setHighlightedIndex(idx);
-												}}
-												data-selected={isDocSelected || undefined}
-												data-highlighted={isHighlighted || undefined}
-												className="w-full flex items-center gap-1.5 px-3 py-1.5 text-sm transition-colors"
-												style={{
-													color: isDocSelected ? theme.colors.accent : theme.colors.textMain,
-													backgroundColor: isHighlighted
-														? `${theme.colors.accent}25`
-														: isDocSelected
-															? theme.colors.bgActivity
-															: 'transparent',
-												}}
-											>
-												<span
-													className="shrink-0 w-3.5 h-3.5 flex items-center justify-center"
-													style={{ color: theme.colors.textDim }}
-												>
-													{getExplorerFileIcon(`${doc}.md`, theme)}
-												</span>
-												<span className="truncate">{doc}.md</span>
-												{taskStats && renderTaskBadge(taskStats, 'ml-auto')}
-											</button>
-										);
-									})
+									<>
+										{visibleFiles
+											.slice(0, visibleFiles.length - visibleGoalPlans.length)
+											.map((doc) => {
+												const taskStats = getTaskStats(doc);
+												const isDocSelected = doc === selectedDocument;
+												const isHighlighted = doc === highlightedPath;
+												return (
+													<button
+														key={doc}
+														onClick={() => handleSelectDocument(doc)}
+														onMouseEnter={() => {
+															const idx = visibleFiles.indexOf(doc);
+															if (idx >= 0) setHighlightedIndex(idx);
+														}}
+														data-selected={isDocSelected || undefined}
+														data-highlighted={isHighlighted || undefined}
+														className="w-full flex items-center gap-1.5 px-3 py-1.5 text-sm transition-colors"
+														style={{
+															color: isDocSelected ? theme.colors.accent : theme.colors.textMain,
+															backgroundColor: isHighlighted
+																? `${theme.colors.accent}25`
+																: isDocSelected
+																	? theme.colors.bgActivity
+																	: 'transparent',
+														}}
+													>
+														<span
+															className="shrink-0 w-3.5 h-3.5 flex items-center justify-center"
+															style={{ color: theme.colors.textDim }}
+														>
+															{getExplorerFileIcon(`${doc}.md`, theme)}
+														</span>
+														<span className="truncate">{doc}.md</span>
+														{taskStats && renderTaskBadge(taskStats, 'ml-auto')}
+													</button>
+												);
+											})}
+										{renderGoalPlansGroup()}
+									</>
 								)}
 							</div>
 							{/* Bottom action row */}

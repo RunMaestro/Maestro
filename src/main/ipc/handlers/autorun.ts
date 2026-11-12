@@ -23,6 +23,7 @@ import {
 	listTreeRemote,
 } from '../../utils/remote-fs';
 import { PLAYBOOKS_DIR, LEGACY_PLAYBOOKS_DIR, STATUS_PATH } from '../../../shared/maestro-paths';
+import { isGoalPlanPath } from '../../../shared/goalDriven/goalPlanCycle';
 import { WatcherLeases } from '../../utils/watcher-leases';
 
 const LOG_CONTEXT = '[AutoRun]';
@@ -352,6 +353,35 @@ function flattenTree(nodes: TreeNode[]): string[] {
 }
 
 /**
+ * Split Goal-Driven Plan Docs (`*.plan.md`) out of a scanned document tree.
+ *
+ * A Plan Doc is not a checkbox playbook, so it must never reach the
+ * spec-driven document list the batch runner executes. The returned tree
+ * drops every Plan Doc file node and any folder left empty by that (the
+ * scan's own "folders only when they hold a document" rule); `goalPlans` lists
+ * the removed paths, in tree order, in the listing's `.md`-less form.
+ *
+ * @internal
+ */
+function partitionGoalPlans(nodes: TreeNode[]): { tree: TreeNode[]; goalPlans: string[] } {
+	const goalPlans: string[] = [];
+	const prune = (level: TreeNode[]): TreeNode[] => {
+		const kept: TreeNode[] = [];
+		for (const node of level) {
+			if (node.type === 'file') {
+				if (isGoalPlanPath(node.path)) goalPlans.push(node.path);
+				else kept.push(node);
+			} else if (node.children) {
+				const children = prune(node.children);
+				if (children.length > 0) kept.push({ ...node, children });
+			}
+		}
+		return kept;
+	};
+	return { tree: prune(nodes), goalPlans };
+}
+
+/**
  * Validate path is within allowed folder (prevent directory traversal)
  */
 function validatePathWithinFolder(filePath: string, folderPath: string): boolean {
@@ -440,14 +470,16 @@ export function registerAutorunHandlers(
 				}
 				logger.debug(`${LOG_CONTEXT} listDocs via SSH: ${folderPath}`, LOG_CONTEXT);
 
-				const tree = await scanDirectoryRemote(folderPath, sshConfig);
+				const { tree, goalPlans } = partitionGoalPlans(
+					await scanDirectoryRemote(folderPath, sshConfig)
+				);
 				const files = flattenTree(tree);
 
 				logger.info(
 					`Listed ${files.length} remote markdown files in ${folderPath} (with subfolders)`,
 					LOG_CONTEXT
 				);
-				return { files, tree };
+				return { files, tree, goalPlans };
 			}
 
 			// Local: Validate the folder path exists
@@ -456,14 +488,14 @@ export function registerAutorunHandlers(
 				throw new Error('Path is not a directory');
 			}
 
-			const tree = await scanDirectory(folderPath);
+			const { tree, goalPlans } = partitionGoalPlans(await scanDirectory(folderPath));
 			const files = flattenTree(tree);
 
 			logger.info(
 				`Listed ${files.length} markdown files in ${folderPath} (with subfolders)`,
 				LOG_CONTEXT
 			);
-			return { files, tree };
+			return { files, tree, goalPlans };
 		})
 	);
 

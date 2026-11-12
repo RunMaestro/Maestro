@@ -653,6 +653,57 @@ describe('autorun IPC handlers', () => {
 			// Only the root was read: neither skipped tree was opened.
 			expect(vi.mocked(fs.readdir)).toHaveBeenCalledTimes(1);
 		});
+
+		it('keeps Goal Plan Docs out of files and tree and lists them as goalPlans', async () => {
+			vi.mocked(fs.stat).mockResolvedValue({
+				isDirectory: () => true,
+				isFile: () => false,
+			} as any);
+			const file = (name: string) => ({
+				name,
+				isDirectory: () => false,
+				isFile: () => true,
+				isSymbolicLink: () => false,
+			});
+			const dir = (name: string) => ({
+				name,
+				isDirectory: () => true,
+				isFile: () => false,
+				isSymbolicLink: () => false,
+			});
+			vi.mocked(fs.readdir).mockImplementation((async (dirPath: string) => {
+				const normalized = String(dirPath).replace(/\\/g, '/');
+				if (normalized.endsWith('/Goals')) {
+					return [file('a-goal.plan.md'), file('b-goal.PLAN.md')];
+				}
+				if (normalized.endsWith('/Mixed')) {
+					return [file('notes.md'), file('old.plan.md')];
+				}
+				return [dir('Goals'), dir('Mixed'), file('doc1.md'), file('top.plan.md')];
+			}) as any);
+
+			const handler = handlers.get('autorun:listDocs');
+			const result = await handler!({} as any, '/test/folder');
+
+			expect(result.success).toBe(true);
+			expect(result.files).toEqual(['Mixed/notes', 'doc1']);
+			// A folder holding only Plan Docs leaves the playbook tree entirely.
+			expect(result.tree).toEqual([
+				{
+					name: 'Mixed',
+					type: 'folder',
+					path: 'Mixed',
+					children: [{ name: 'notes', type: 'file', path: 'Mixed/notes' }],
+				},
+				{ name: 'doc1', type: 'file', path: 'doc1' },
+			]);
+			expect(result.goalPlans).toEqual([
+				'Goals/a-goal.plan',
+				'Goals/b-goal.PLAN',
+				'Mixed/old.plan',
+				'top.plan',
+			]);
+		});
 	});
 
 	describe('autorun:listDocs SSH', () => {
@@ -707,6 +758,18 @@ describe('autorun IPC handlers', () => {
 				},
 				{ name: 'zeta', type: 'file', path: 'zeta' },
 			]);
+		});
+
+		it('keeps Goal Plan Docs out of the remote playbook listing', async () => {
+			mockListTreeRemote.mockResolvedValue(
+				listTreeOk(['root.md', 'Goals/2026-11-12-ship-it.plan.md', 'Goals/notes.md'])
+			);
+
+			const handler = handlers.get('autorun:listDocs');
+			const result = await handler!({} as any, '/remote/folder', 'ssh-remote-1');
+
+			expect(result.files).toEqual(['Goals/notes', 'root']);
+			expect(result.goalPlans).toEqual(['Goals/2026-11-12-ship-it.plan']);
 		});
 
 		it('should ignore non-markdown files returned by the scan', async () => {

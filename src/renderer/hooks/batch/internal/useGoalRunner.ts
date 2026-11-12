@@ -166,7 +166,9 @@ function autoRunGoalPlanPort(
 		async list() {
 			const result = await window.maestro.autorun.listDocs(folderPath, sshRemoteId);
 			if (!result.success) throw new Error(result.error || 'listDocs failed');
-			return result.files ?? [];
+			// Plan Docs come back apart from the playbooks; the new run's file name
+			// must not collide with either.
+			return [...(result.files ?? []), ...(result.goalPlans ?? [])];
 		},
 		async read(relPath) {
 			const result = await window.maestro.autorun.readDoc(folderPath, relPath, sshRemoteId);

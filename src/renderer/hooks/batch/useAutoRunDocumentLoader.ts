@@ -119,6 +119,7 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 	const {
 		setDocumentList: setAutoRunDocumentList,
 		setDocumentTree: setAutoRunDocumentTree,
+		setGoalPlanList: setAutoRunGoalPlanList,
 		setIsLoadingDocuments: setAutoRunIsLoadingDocuments,
 		setDocumentTaskCounts: setAutoRunDocumentTaskCounts,
 	} = useBatchStore.getState();
@@ -162,6 +163,7 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 			loadedStructureKeyRef.current = null;
 			setAutoRunDocumentList([]);
 			setAutoRunDocumentTree([]);
+			setAutoRunGoalPlanList([]);
 			setAutoRunDocumentTaskCounts(new Map());
 			setAutoRunIsLoadingDocuments(false);
 			return;
@@ -181,6 +183,7 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 				setAutoRunIsLoadingDocuments(true);
 				setAutoRunDocumentList([]);
 				setAutoRunDocumentTree([]);
+				setAutoRunGoalPlanList([]);
 				setAutoRunDocumentTaskCounts(new Map());
 				try {
 					const listResult = await window.maestro.autorun.listDocs(folderPath, sshRemoteId);
@@ -189,6 +192,7 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 						const files = listResult.files || [];
 						setAutoRunDocumentList(files);
 						setAutoRunDocumentTree(listResult.tree || []);
+						setAutoRunGoalPlanList(listResult.goalPlans ?? []);
 
 						const { counts, capturedContent, captureInList } = await readTaskCountsAndContent(
 							folderPath,
@@ -285,6 +289,7 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 			const files = listResult.files || [];
 			setAutoRunDocumentList(files);
 			setAutoRunDocumentTree(listResult.tree || []);
+			setAutoRunGoalPlanList(listResult.goalPlans ?? []);
 
 			// Re-read selectedFile from the store at refresh time (the user may
 			// have switched docs since this effect was set up).

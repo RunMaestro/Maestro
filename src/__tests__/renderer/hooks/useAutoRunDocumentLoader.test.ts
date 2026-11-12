@@ -79,6 +79,7 @@ beforeEach(() => {
 	useBatchStore.setState({
 		documentList: [],
 		documentTree: [],
+		goalPlanList: [],
 		isLoadingDocuments: false,
 		documentTaskCounts: new Map(),
 		batchRunStates: {},
@@ -469,6 +470,25 @@ describe('useAutoRunDocumentLoader', () => {
 			const counts = useBatchStore.getState().documentTaskCounts;
 			expect(counts.get('sprint')).toEqual({ completed: 1, total: 2 });
 			expect(counts.get('backlog')).toEqual({ completed: 0, total: 1 });
+		});
+
+		it("stores the listing's Plan Docs apart from the playbook list", async () => {
+			mockListDocs.mockResolvedValue({
+				success: true,
+				files: ['sprint'],
+				tree: [{ name: 'sprint', type: 'file', path: 'sprint' }],
+				goalPlans: ['Goals/2026-11-12-ship-it.plan'],
+			});
+
+			const session = createMockSession({ id: 'session-1', autoRunFolderPath: '/work' });
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+
+			renderHook(() => useAutoRunDocumentLoader());
+
+			await waitFor(() => {
+				expect(useBatchStore.getState().goalPlanList).toEqual(['Goals/2026-11-12-ship-it.plan']);
+			});
+			expect(useBatchStore.getState().documentList).toEqual(['sprint']);
 		});
 
 		it('does not call listDocs when listResult.success is false', async () => {
