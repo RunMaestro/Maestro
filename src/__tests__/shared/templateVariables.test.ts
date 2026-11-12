@@ -111,6 +111,10 @@ describe('TEMPLATE_VARIABLES constant', () => {
 		expect(autoRunOnlyNames).toContain('{{DOCUMENT_NAME}}');
 		expect(autoRunOnlyNames).toContain('{{DOCUMENT_PATH}}');
 		expect(autoRunOnlyNames).toContain('{{LOOP_NUMBER}}');
+		expect(autoRunOnlyNames).toContain('{{GOAL}}');
+		expect(autoRunOnlyNames).toContain('{{GOAL_EXIT_CRITERIA}}');
+		expect(autoRunOnlyNames).toContain('{{GOAL_PLAN}}');
+		expect(autoRunOnlyNames).toContain('{{GOAL_PLAN_PATH}}');
 	});
 });
 
@@ -524,6 +528,56 @@ describe('substituteTemplateVariables', () => {
 			});
 			const result = substituteTemplateVariables('Iteration: {{LOOP_NUMBER_HUMAN}}', context);
 			expect(result).toBe('Iteration: 1');
+		});
+	});
+
+	describe('Goal-Driven Variables', () => {
+		it('should replace {{GOAL}} and {{GOAL_EXIT_CRITERIA}} with the goal context', () => {
+			const context = createTestContext({
+				goal: 'Ship the parser',
+				goalExitCriteria: 'All parser tests pass',
+			});
+			const result = substituteTemplateVariables(
+				'Goal: {{GOAL}}\nExit: {{GOAL_EXIT_CRITERIA}}',
+				context
+			);
+			expect(result).toBe('Goal: Ship the parser\nExit: All parser tests pass');
+		});
+
+		it('should replace {{GOAL_PLAN}} and {{GOAL_PLAN_PATH}} with the Plan Doc body and path', () => {
+			const plan = '## Plan\n\n- [ ] Write the lexer <!-- id:p1 by:agent -->';
+			const context = createTestContext({
+				goalPlan: plan,
+				goalPlanPath: '/Users/dev/playbooks/Goals/2026-11-12-ship-parser.plan.md',
+			});
+			const result = substituteTemplateVariables(
+				'Path: {{GOAL_PLAN_PATH}}\n{{GOAL_PLAN}}',
+				context
+			);
+			expect(result).toBe(
+				`Path: /Users/dev/playbooks/Goals/2026-11-12-ship-parser.plan.md\n${plan}`
+			);
+		});
+
+		it('should not confuse {{GOAL}} with {{GOAL_PLAN}}', () => {
+			const context = createTestContext({ goal: 'G', goalPlan: 'P' });
+			const result = substituteTemplateVariables('{{GOAL}}|{{GOAL_PLAN}}', context);
+			expect(result).toBe('G|P');
+		});
+
+		it('should insert $-sequences in a plan literally', () => {
+			const context = createTestContext({ goalPlan: 'cost $& and $1' });
+			const result = substituteTemplateVariables('{{GOAL_PLAN}}', context);
+			expect(result).toBe('cost $& and $1');
+		});
+
+		it('should replace every goal variable with an empty string outside a goal run', () => {
+			const context = createTestContext();
+			const result = substituteTemplateVariables(
+				'[{{GOAL}}][{{GOAL_EXIT_CRITERIA}}][{{GOAL_PLAN}}][{{GOAL_PLAN_PATH}}]',
+				context
+			);
+			expect(result).toBe('[][][][]');
 		});
 	});
 

@@ -36,6 +36,8 @@ import { resolveEncoreFeatures, type EncoreFeatureDefaults } from './encoreFeatu
  *   {{LOOP_NUMBER}}       - Current loop iteration (5-digit padded, e.g., 00001)
  *   {{GOAL}}              - Goal-Driven Auto Run: the free-text objective the agent pursues
  *   {{GOAL_EXIT_CRITERIA}} - Goal-Driven Auto Run: free-text description of what "done" looks like
+ *   {{GOAL_PLAN}}         - Goal-Driven Auto Run: the current Plan Doc body (front matter removed)
+ *   {{GOAL_PLAN_PATH}}    - Goal-Driven Auto Run: absolute path to the run's Plan Doc
  *
  * Date/Time Variables:
  *   {{DATE}}              - Current date (YYYY-MM-DD)
@@ -214,6 +216,14 @@ export interface TemplateContext {
 	 * src/shared/goalDriven/goalHandoff.ts). Empty on the first iteration.
 	 */
 	predecessorHandoff?: string;
+	/**
+	 * Body of the run's Plan Doc as rendered for this iteration, with the front
+	 * matter removed (see src/shared/goalDriven/goalPlan.ts). Empty when the
+	 * run is not goal-driven.
+	 */
+	goalPlan?: string;
+	/** Absolute path to the run's Plan Doc. Empty when the run is not goal-driven. */
+	goalPlanPath?: string;
 	// History file path for task recall
 	historyFilePath?: string;
 	/**
@@ -515,6 +525,16 @@ export const TEMPLATE_VARIABLES = [
 		autoRunOnly: true,
 	},
 	{
+		variable: '{{GOAL_PLAN}}',
+		description: 'Goal-Driven Auto Run: current Plan Doc body (no front matter)',
+		autoRunOnly: true,
+	},
+	{
+		variable: '{{GOAL_PLAN_PATH}}',
+		description: 'Goal-Driven Auto Run: absolute path to the Plan Doc',
+		autoRunOnly: true,
+	},
+	{
 		variable: '{{PREDECESSOR_HANDOFF}}',
 		description: "Goal-Driven Auto Run: previous iteration's handoff note (empty on the first)",
 		autoRunOnly: true,
@@ -580,6 +600,8 @@ export function substituteTemplateVariables(template: string, context: TemplateC
 		goal,
 		goalExitCriteria,
 		predecessorHandoff,
+		goalPlan,
+		goalPlanPath,
 		historyFilePath,
 		computerHistoryDir,
 		maestroRunPath,
@@ -639,6 +661,9 @@ export function substituteTemplateVariables(template: string, context: TemplateC
 		// Goal-Driven Auto Run variables
 		GOAL: goal || '',
 		GOAL_EXIT_CRITERIA: goalExitCriteria || '',
+		// The live Plan Doc body and its path; empty outside a goal run.
+		GOAL_PLAN: goalPlan || '',
+		GOAL_PLAN_PATH: goalPlanPath || '',
 		// Pre-formatted handoff from the prior iteration; empty when there is none.
 		PREDECESSOR_HANDOFF: predecessorHandoff || '',
 
