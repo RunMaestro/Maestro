@@ -100,6 +100,14 @@ export interface AutoRunProps {
 
 	// Flash notification callback (for showing center-screen messages)
 	onShowFlash?: (message: string) => void;
+
+	/**
+	 * A goal run rewrote the selected Plan Doc under an unsaved draft. Shows
+	 * the "Plan updated by the run" banner (Reload / Keep mine).
+	 */
+	planUpdatedByRun?: boolean;
+	/** Retire the banner (after Reload or Keep mine). */
+	onDismissPlanUpdate?: () => void;
 }
 
 export interface AutoRunHandle {

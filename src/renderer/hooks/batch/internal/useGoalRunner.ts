@@ -22,6 +22,7 @@ import { formatGoalRunDocumentPath } from '../../../../shared/goalDriven/goalRun
 import { formatGoalPlanNotes } from '../../../../shared/goalDriven/goalPlanCycle';
 import { openGoalPlan, type GoalPlanFilePort } from '../../../../shared/goalDriven/goalPlanTracker';
 import { generateUUID } from '../../../../shared/uuid';
+import { resolveAutoRunDocumentName } from '../../../../shared/autoRunDocumentPaths';
 import {
 	GOAL_SYNOPSIS_REQUEST_PROMPT,
 	formatPredecessorHandoff,
@@ -540,6 +541,19 @@ export function useGoalRunner({
 				log: { warn: (message, data) => logger.warn(`[GoalRunner] ${message}`, undefined, data) },
 			});
 			window.maestro.logger.autorun('Goal Plan Doc ready', session.name, { path: plan.absPath });
+			// Name the Plan Doc in the run state, in the Auto Run document form, so
+			// the Auto Run panel opens it while the run is live (useAutoRunAutoFollow).
+			const planDocument = resolveAutoRunDocumentName(plan.relPath, folderPath);
+			if ('name' in planDocument) {
+				updateBatchStateAndBroadcastRef.current!(
+					sessionId,
+					(prev) => ({
+						...prev,
+						[sessionId]: { ...prev[sessionId], goalPlanDocument: planDocument.name },
+					}),
+					true
+				);
+			}
 			// The config each iteration runs with: the run-start config until the
 			// Plan Doc says otherwise (a human edit to Goal, Exit Criteria or
 			// max-iterations applies at the next iteration boundary).

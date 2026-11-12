@@ -841,4 +841,90 @@ describe('AutoRun Content Synchronization Race Conditions', () => {
 			expect(ref.current?.isDirty()).toBe(false);
 		});
 	});
+
+	describe('Goal Plan Doc live reload', () => {
+		const planProps = (overrides: Partial<React.ComponentProps<typeof AutoRun>> = {}) =>
+			createDefaultProps({
+				selectedFile: 'Goals/2026-11-12-ship-it.plan',
+				documentList: [],
+				goalPlanList: ['Goals/2026-11-12-ship-it.plan'],
+				content: '# Plan v1',
+				contentVersion: 1,
+				...overrides,
+			});
+
+		it('reloads a clean editor when the run rewrites the Plan Doc, with no banner', () => {
+			const props = planProps();
+			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+
+			rerender(<AutoRun {...props} content="# Plan v2" contentVersion={2} />);
+
+			expect(screen.getByRole('textbox')).toHaveValue('# Plan v2');
+			expect(screen.queryByText('Plan updated by the run')).not.toBeInTheDocument();
+		});
+
+		it('keeps a dirty draft and offers Reload when the run rewrites the Plan Doc', async () => {
+			const ref = React.createRef<AutoRunHandle>();
+			const onDismissPlanUpdate = vi.fn();
+			const props = planProps({ onDismissPlanUpdate });
+			const { rerender } = renderWithProviders(<AutoRun {...props} ref={ref} />);
+
+			const textarea = screen.getByRole('textbox');
+			fireEvent.change(textarea, { target: { value: '# Plan v1\n- my note' } });
+
+			rerender(
+				<AutoRun {...props} ref={ref} content="# Plan v2" contentVersion={2} planUpdatedByRun />
+			);
+
+			// Nothing was overwritten: the draft stays and the banner asks.
+			expect(textarea).toHaveValue('# Plan v1\n- my note');
+			expect(screen.getByText('Plan updated by the run')).toBeInTheDocument();
+
+			await act(async () => {
+				fireEvent.click(screen.getByRole('button', { name: /Reload/ }));
+			});
+
+			expect(textarea).toHaveValue('# Plan v2');
+			expect(ref.current?.isDirty()).toBe(false);
+			expect(onDismissPlanUpdate).toHaveBeenCalledTimes(1);
+		});
+
+		it('Keep mine leaves the draft, and saving writes it through the autorun save path', async () => {
+			const ref = React.createRef<AutoRunHandle>();
+			const onDismissPlanUpdate = vi.fn();
+			const props = planProps({ onDismissPlanUpdate });
+			const { rerender } = renderWithProviders(<AutoRun {...props} ref={ref} />);
+
+			const textarea = screen.getByRole('textbox');
+			fireEvent.change(textarea, { target: { value: '# Plan v1\n- my note' } });
+			rerender(
+				<AutoRun {...props} ref={ref} content="# Plan v2" contentVersion={2} planUpdatedByRun />
+			);
+
+			fireEvent.click(screen.getByRole('button', { name: /Keep mine/ }));
+			expect(onDismissPlanUpdate).toHaveBeenCalledTimes(1);
+			expect(textarea).toHaveValue('# Plan v1\n- my note');
+			expect(ref.current?.isDirty()).toBe(true);
+
+			await act(async () => {
+				await ref.current?.save();
+			});
+
+			expect(mockMaestro.autorun.writeDoc).toHaveBeenCalledWith(
+				'/test/folder',
+				'Goals/2026-11-12-ship-it.plan.md',
+				'# Plan v1\n- my note',
+				undefined
+			);
+			expect(ref.current?.isDirty()).toBe(false);
+		});
+
+		it('hides the banner once the draft no longer differs from disk', () => {
+			const props = planProps({ planUpdatedByRun: true });
+			renderWithProviders(<AutoRun {...props} />);
+
+			// planUpdatedByRun alone is not enough: there is no draft to protect.
+			expect(screen.queryByText('Plan updated by the run')).not.toBeInTheDocument();
+		});
+	});
 });

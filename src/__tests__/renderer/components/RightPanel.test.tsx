@@ -550,6 +550,69 @@ describe('RightPanel', () => {
 			expect(lastAutoRunProps().externalLocalContent).toBe('- [x] Saved.');
 			expect(notifyToast).not.toHaveBeenCalled();
 		});
+
+		describe('goal Plan Doc', () => {
+			const planSession = { ...mockSession, autoRunSelectedFile: 'Goals/2026-11-12-ship.plan' };
+			const setPlanDisk = (content: string, version: number) =>
+				act(() => {
+					useSessionStore.setState({
+						sessions: [{ ...planSession, autoRunContent: content, autoRunContentVersion: version }],
+					});
+				});
+
+			beforeEach(() => {
+				useSessionStore.setState({
+					sessions: [{ ...planSession, autoRunContent: 'Plan v1', autoRunContentVersion: 1 }],
+				});
+			});
+
+			it('raises the Plan updated banner instead of a toast when the run rewrites it', () => {
+				render(<RightPanel {...createDefaultProps()} />);
+				expect(lastAutoRunProps().planUpdatedByRun).toBe(false);
+				act(() => {
+					lastAutoRunProps().onExternalLocalContentChange('Plan v1 + my note');
+				});
+
+				setPlanDisk('Plan v2', 2);
+
+				expect(lastAutoRunProps().externalLocalContent).toBe('Plan v1 + my note');
+				expect(lastAutoRunProps().externalSavedContent).toBe('Plan v2');
+				expect(lastAutoRunProps().planUpdatedByRun).toBe(true);
+				expect(notifyToast).not.toHaveBeenCalled();
+			});
+
+			it('retires the banner on dismiss, and on a save', () => {
+				render(<RightPanel {...createDefaultProps()} />);
+				act(() => {
+					lastAutoRunProps().onExternalLocalContentChange('Plan v1 + my note');
+				});
+				setPlanDisk('Plan v2', 2);
+				expect(lastAutoRunProps().planUpdatedByRun).toBe(true);
+
+				act(() => {
+					lastAutoRunProps().onDismissPlanUpdate();
+				});
+				expect(lastAutoRunProps().planUpdatedByRun).toBe(false);
+
+				// A second run write raises it again; saving the draft retires it.
+				setPlanDisk('Plan v3', 3);
+				expect(lastAutoRunProps().planUpdatedByRun).toBe(true);
+				act(() => {
+					lastAutoRunProps().onExternalSavedContentChange('Plan v1 + my note');
+				});
+				expect(lastAutoRunProps().planUpdatedByRun).toBe(false);
+			});
+
+			it('reloads a clean editor without a banner', () => {
+				render(<RightPanel {...createDefaultProps()} />);
+
+				setPlanDisk('Plan v2', 2);
+
+				expect(lastAutoRunProps().externalLocalContent).toBe('Plan v2');
+				expect(lastAutoRunProps().planUpdatedByRun).toBe(false);
+				expect(notifyToast).not.toHaveBeenCalled();
+			});
+		});
 	});
 
 	describe('Focus management', () => {

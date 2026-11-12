@@ -355,4 +355,95 @@ describe('useAutoRunAutoFollow', () => {
 
 		expect(onAutoRunSelectDocument).toHaveBeenCalledWith('doc-x');
 	});
+
+	describe('goal run Plan Doc', () => {
+		const PLAN = 'Goals/2026-11-12-ship-it.plan';
+		const goalState = (overrides: Partial<BatchRunState> = {}) =>
+			createBatchState({ isRunning: true, goalMode: true, ...overrides });
+
+		it('opens the Plan Doc once the runner names it, even with auto-follow off', () => {
+			const onAutoRunSelectDocument = vi.fn();
+			const setActiveRightTab = vi.fn();
+			const deps = createDeps({
+				onAutoRunSelectDocument,
+				setActiveRightTab,
+				selectedFile: 'notes',
+			});
+			const { rerender } = renderHook(
+				(props: UseAutoRunAutoFollowDeps) => useAutoRunAutoFollow(props),
+				{ initialProps: deps }
+			);
+
+			// The run starts before its Plan Doc exists.
+			rerender({ ...deps, currentSessionBatchState: goalState() });
+			expect(onAutoRunSelectDocument).not.toHaveBeenCalled();
+
+			rerender({ ...deps, currentSessionBatchState: goalState({ goalPlanDocument: PLAN }) });
+			expect(onAutoRunSelectDocument).toHaveBeenCalledTimes(1);
+			expect(onAutoRunSelectDocument).toHaveBeenCalledWith(PLAN);
+			// Without auto-follow it never moves the user's view.
+			expect(setActiveRightTab).not.toHaveBeenCalled();
+
+			// Later progress updates do not re-open it.
+			rerender({
+				...deps,
+				currentSessionBatchState: goalState({ goalPlanDocument: PLAN, goalIteration: 2 }),
+			});
+			expect(onAutoRunSelectDocument).toHaveBeenCalledTimes(1);
+		});
+
+		it('does not replace an unsaved draft when auto-follow is off', () => {
+			const onAutoRunSelectDocument = vi.fn();
+			const deps = createDeps({
+				onAutoRunSelectDocument,
+				selectedFile: 'notes',
+				hasUnsavedDraft: true,
+			});
+			const { rerender } = renderHook(
+				(props: UseAutoRunAutoFollowDeps) => useAutoRunAutoFollow(props),
+				{ initialProps: deps }
+			);
+
+			rerender({ ...deps, currentSessionBatchState: goalState({ goalPlanDocument: PLAN }) });
+
+			expect(onAutoRunSelectDocument).not.toHaveBeenCalled();
+		});
+
+		it('with auto-follow on, opens the Plan Doc in edit mode', () => {
+			useUIStore.setState({ autoFollowEnabled: true });
+			const onAutoRunSelectDocument = vi.fn();
+			const onAutoRunModeChange = vi.fn();
+			const setActiveRightTab = vi.fn();
+			const deps = createDeps({
+				onAutoRunSelectDocument,
+				onAutoRunModeChange,
+				setActiveRightTab,
+				currentMode: 'edit',
+			});
+			const { rerender } = renderHook(
+				(props: UseAutoRunAutoFollowDeps) => useAutoRunAutoFollow(props),
+				{ initialProps: deps }
+			);
+
+			rerender({ ...deps, currentSessionBatchState: goalState({ goalPlanDocument: PLAN }) });
+
+			expect(onAutoRunSelectDocument).toHaveBeenCalledTimes(1);
+			expect(onAutoRunSelectDocument).toHaveBeenCalledWith(PLAN);
+			expect(setActiveRightTab).toHaveBeenCalledWith('autorun');
+			expect(onAutoRunModeChange).not.toHaveBeenCalled();
+		});
+
+		it('leaves the Plan Doc alone when it is already selected', () => {
+			const onAutoRunSelectDocument = vi.fn();
+			const deps = createDeps({ onAutoRunSelectDocument, selectedFile: PLAN });
+			const { rerender } = renderHook(
+				(props: UseAutoRunAutoFollowDeps) => useAutoRunAutoFollow(props),
+				{ initialProps: deps }
+			);
+
+			rerender({ ...deps, currentSessionBatchState: goalState({ goalPlanDocument: PLAN }) });
+
+			expect(onAutoRunSelectDocument).not.toHaveBeenCalled();
+		});
+	});
 });

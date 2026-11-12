@@ -51,6 +51,7 @@ import { AutoRunSearchBar } from './AutoRunSearchBar';
 import { AutoRunToolbar } from './AutoRunToolbar';
 import { AutoRunErrorBanner } from './AutoRunErrorBanner';
 import { AutoRunHumanStepBanner } from './AutoRunHumanStepBanner';
+import { AutoRunPlanUpdatedBanner } from './AutoRunPlanUpdatedBanner';
 import { AutoRunBottomPanel } from './AutoRunBottomPanel';
 import { NoFolderState, EmptyFolderState } from './AutoRunEmptyStates';
 import { useBatchStore } from '../../stores/batchStore';
@@ -138,6 +139,8 @@ const AutoRunInner = forwardRef<AutoRunHandle, AutoRunProps>(function AutoRunInn
 		hideTopControls = false,
 		showLineNumbers = false,
 		onShowFlash,
+		planUpdatedByRun = false,
+		onDismissPlanUpdate,
 	},
 	ref
 ) {
@@ -225,6 +228,22 @@ const AutoRunInner = forwardRef<AutoRunHandle, AutoRunProps>(function AutoRunInn
 	// these to an agent that cannot finish them, so the run stalls. Warn while
 	// the author still has the document open, before they hit Run.
 	const humanOnlyTasks = useMemo(() => findHumanOnlyTasks(localContent), [localContent]);
+
+	// A folder holding only goal Plan Docs is not empty: the editor must still
+	// open the Plan Doc a goal run is driving.
+	const hasDocuments = documentList.length > 0 || (goalPlanList?.length ?? 0) > 0;
+
+	// "Plan updated by the run": the baseline already holds the run's version
+	// (reconcileDiskContent moved it there), so Reload is a Revert. Keep mine
+	// leaves the draft dirty; saving it goes through the normal autorun write,
+	// which the run reads at its next iteration boundary.
+	const handleReloadPlan = useCallback(() => {
+		handleRevert();
+		onDismissPlanUpdate?.();
+	}, [handleRevert, onDismissPlanUpdate]);
+	const handleKeepMyPlan = useCallback(() => {
+		onDismissPlanUpdate?.();
+	}, [onDismissPlanUpdate]);
 
 	// Track mode before auto-run to restore when it ends
 	const modeBeforeAutoRunRef = useRef<'edit' | 'preview' | null>(null);
@@ -818,6 +837,15 @@ const AutoRunInner = forwardRef<AutoRunHandle, AutoRunProps>(function AutoRunInn
 				/>
 			)}
 
+			{/* A goal run rewrote its Plan Doc under an unsaved draft */}
+			{planUpdatedByRun && isDirty && (
+				<AutoRunPlanUpdatedBanner
+					theme={theme}
+					onReload={handleReloadPlan}
+					onKeepMine={handleKeepMyPlan}
+				/>
+			)}
+
 			{/* Human-step warning - unchecked tasks no agent can complete */}
 			{folderPath && selectedFile && (
 				<AutoRunHumanStepBanner
@@ -858,7 +886,7 @@ const AutoRunInner = forwardRef<AutoRunHandle, AutoRunProps>(function AutoRunInn
 					    is open in a file tab or in this panel. Sticky (not absolute) so
 					    it stays pinned while the document scrolls without needing a
 					    positioned ancestor, and h-0 so it never displaces the content. */}
-					{documentList.length > 0 && (
+					{hasDocuments && (
 						<div className="sticky top-2 z-20 h-0 flex items-start justify-end pr-2 pointer-events-none">
 							<FontScaleControl
 								theme={theme}
@@ -873,7 +901,7 @@ const AutoRunInner = forwardRef<AutoRunHandle, AutoRunProps>(function AutoRunInn
 						</div>
 					)}
 					{/* Empty folder state - show when folder is configured but has no documents */}
-					{documentList.length === 0 && !isLoadingDocuments ? (
+					{!hasDocuments && !isLoadingDocuments ? (
 						<EmptyFolderState
 							theme={theme}
 							isRefreshingEmpty={isRefreshingEmpty}
@@ -1003,7 +1031,7 @@ const AutoRunInner = forwardRef<AutoRunHandle, AutoRunProps>(function AutoRunInn
 			)}
 
 			{/* Editor Mode Bar - Expand, Edit/Preview toggle below content area */}
-			{folderPath && documentList.length > 0 && (
+			{folderPath && hasDocuments && (
 				<div className="flex mx-2 mt-1 mb-1 gap-1 shrink-0">
 					{/* Expand button */}
 					{onExpand && !hideTopControls && (
@@ -1183,7 +1211,10 @@ export const AutoRun = memo(AutoRunInner, (prevProps, nextProps) => {
 		// External change detection
 		prevProps.contentVersion === nextProps.contentVersion &&
 		// Auto-follow state
-		prevProps.autoFollowEnabled === nextProps.autoFollowEnabled
+		prevProps.autoFollowEnabled === nextProps.autoFollowEnabled &&
+		// Goal Plan Doc "updated by the run" banner
+		prevProps.planUpdatedByRun === nextProps.planUpdatedByRun &&
+		prevProps.onDismissPlanUpdate === nextProps.onDismissPlanUpdate
 		// Note: initialCursorPosition, initialEditScrollPos, initialPreviewScrollPos
 		// are intentionally NOT compared - they're only used on mount
 		// Note: documentTree is derived from documentList, comparing documentList is sufficient

@@ -180,6 +180,10 @@ export function useBatchBroadcast({ dispatch }: UseBatchBroadcastDeps): UseBatch
 										newStateForSession.goalExitReason !== prevSessionState.goalExitReason
 											? newStateForSession.goalExitReason
 											: undefined,
+									goalPlanDocument:
+										newStateForSession.goalPlanDocument !== prevSessionState.goalPlanDocument
+											? newStateForSession.goalPlanDocument
+											: undefined,
 								},
 							});
 						}

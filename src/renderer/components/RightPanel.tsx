@@ -41,6 +41,7 @@ import { useWindowOwnsSession } from '../contexts/WindowContext';
 import { notifyToast } from '../stores/notificationStore';
 import { isAutoRunDocumentLocked, reconcileDiskContent } from '../utils/autoRunDraft';
 import type { FileNode } from '../types/fileTree';
+import { isGoalPlanPath } from '../../shared/goalDriven/goalPlanCycle';
 import type { FileClickOptions } from '../hooks/ui/useAppHandlers';
 import {
 	RIGHT_PANEL_MIN_WIDTH,
@@ -287,6 +288,10 @@ export const RightPanel = memo(
 		// This ensures edits in one view are immediately visible in the other
 		const [sharedLocalContent, setSharedLocalContent] = useState(autoRunContent);
 		const [sharedSavedContent, setSharedSavedContent] = useState(autoRunContent);
+		// The disk text of a goal Plan Doc that changed under an unsaved draft.
+		// It drives the "Plan updated by the run" banner, and lives here (not in
+		// the editor) so the banner survives the Auto Run tab being hidden.
+		const [planUpdateOnDisk, setPlanUpdateOnDisk] = useState<string | null>(null);
 
 		// Sync shared state when the source content changes (e.g., document switch, external file change)
 		const prevAutoRunContentRef = useRef(autoRunContent);
@@ -316,6 +321,7 @@ export const RightPanel = memo(
 			if (sessionChanged || fileChanged) {
 				setSharedLocalContent(autoRunContent);
 				setSharedSavedContent(autoRunContent);
+				setPlanUpdateOnDisk(null);
 				return;
 			}
 
@@ -330,7 +336,11 @@ export const RightPanel = memo(
 			});
 			setSharedLocalContent(next.draft);
 			setSharedSavedContent(next.saved);
-			if (next.conflict) {
+			if (next.conflict && isGoalPlanPath(session?.autoRunSelectedFile ?? '')) {
+				// A goal run rewrote its Plan Doc while the human was editing it.
+				// The editor offers Reload / Keep mine instead of a toast.
+				setPlanUpdateOnDisk(next.saved);
+			} else if (next.conflict) {
 				notifyToast({
 					color: 'orange',
 					title: 'Auto Run document changed on disk',
@@ -358,7 +368,10 @@ export const RightPanel = memo(
 			setRightPanelOpen,
 			onAutoRunModeChange,
 			currentMode: session?.autoRunMode,
+			hasUnsavedDraft: sharedLocalContent !== sharedSavedContent,
 		});
+
+		const dismissPlanUpdate = useCallback(() => setPlanUpdateOnDisk(null), []);
 
 		// Expanded modal state for Auto Run
 		const [autoRunExpanded, setAutoRunExpanded] = useState(false);
@@ -512,6 +525,13 @@ export const RightPanel = memo(
 			onLaunchWizard,
 			onShowFlash,
 			autoFollowEnabled,
+			// Shown while the draft still differs from the Plan Doc the run wrote.
+			// Saving moves the baseline past that text, which retires the banner.
+			planUpdatedByRun:
+				planUpdateOnDisk !== null &&
+				planUpdateOnDisk === sharedSavedContent &&
+				sharedLocalContent !== sharedSavedContent,
+			onDismissPlanUpdate: dismissPlanUpdate,
 		};
 
 		return (

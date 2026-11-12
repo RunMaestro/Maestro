@@ -708,6 +708,7 @@ export interface BatchRunState {
 	goalRationale?: string; // One-line rationale accompanying the latest progress report
 	goalIteration?: number; // 1-based iteration number the goal loop is on
 	goalExitReason?: import('../../shared/goalDriven/types').GoalExitReason; // Why the goal run stopped
+	goalPlanDocument?: string; // The run's Plan Doc as an Auto Run document name (folder-relative, no `.md`)
 
 	// Live playbook status parsed from .maestro/STATUS.json (feature, phase,
 	// tests, summary). Populated by the STATUS.json watcher while the run is

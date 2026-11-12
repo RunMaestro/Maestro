@@ -87,6 +87,9 @@ interface AutoRunExpandedModalProps {
 	sessionState?: SessionState;
 	shortcuts?: Record<string, Shortcut>;
 	onOpenMarketplace?: () => void;
+	// "Plan updated by the run" banner (see AutoRunProps)
+	planUpdatedByRun?: boolean;
+	onDismissPlanUpdate?: () => void;
 }
 
 export function AutoRunExpandedModal({

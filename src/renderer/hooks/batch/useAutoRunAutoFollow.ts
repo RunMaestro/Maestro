@@ -11,6 +11,21 @@ export interface UseAutoRunAutoFollowDeps {
 	setRightPanelOpen?: (open: boolean) => void;
 	onAutoRunModeChange?: (mode: 'edit' | 'preview') => void;
 	currentMode?: 'edit' | 'preview';
+	/**
+	 * The editor holds edits not yet saved. A goal run's Plan Doc opens even
+	 * with auto-follow off, but never by throwing such a draft away.
+	 */
+	hasUnsavedDraft?: boolean;
+}
+
+/**
+ * The document a running batch is on: the current playbook document, or a
+ * goal run's Plan Doc (a goal run has no playbook documents).
+ */
+export function activeRunDocument(state: BatchRunState | null | undefined): string | undefined {
+	if (!state?.isRunning) return undefined;
+	if (state.goalMode) return state.goalPlanDocument;
+	return state.documents?.[state.currentDocumentIndex ?? -1];
 }
 
 export interface UseAutoRunAutoFollowReturn {
@@ -28,20 +43,21 @@ export function useAutoRunAutoFollow(deps: UseAutoRunAutoFollowDeps): UseAutoRun
 		setRightPanelOpen,
 		onAutoRunModeChange,
 		currentMode,
+		hasUnsavedDraft = false,
 	} = deps;
 
 	const autoFollowEnabled = useUIStore((s) => s.autoFollowEnabled);
 	const setAutoFollowStoreRaw = useUIStore((s) => s.setAutoFollowEnabled);
 	const prevBatchDocIndexRef = useRef<number>(-1);
 	const prevIsRunningRef = useRef<boolean>(false);
+	const prevGoalPlanDocumentRef = useRef<string | undefined>(undefined);
 
 	// Wrap setAutoFollowEnabled to immediately jump to active task when toggling on during a running batch
 	const setAutoFollowEnabled = useCallback(
 		(enabled: boolean) => {
 			setAutoFollowStoreRaw(enabled);
 			if (enabled && currentSessionBatchState?.isRunning) {
-				const currentDocumentIndex = currentSessionBatchState.currentDocumentIndex ?? -1;
-				const activeDoc = currentSessionBatchState.documents?.[currentDocumentIndex];
+				const activeDoc = activeRunDocument(currentSessionBatchState);
 				if (activeDoc && activeDoc !== selectedFile) {
 					onAutoRunSelectDocument(activeDoc);
 				}
@@ -49,7 +65,8 @@ export function useAutoRunAutoFollow(deps: UseAutoRunAutoFollowDeps): UseAutoRun
 				if (!rightPanelOpen) {
 					setRightPanelOpen?.(true);
 				}
-				if (currentMode === 'edit') {
+				// A goal run's Plan Doc is there to be edited, so it stays in edit mode.
+				if (currentMode === 'edit' && !currentSessionBatchState.goalMode) {
 					onAutoRunModeChange?.('preview');
 				}
 			}
@@ -70,7 +87,8 @@ export function useAutoRunAutoFollow(deps: UseAutoRunAutoFollowDeps): UseAutoRun
 	useEffect(() => {
 		const isRunning = currentSessionBatchState?.isRunning ?? false;
 		const currentDocumentIndex = currentSessionBatchState?.currentDocumentIndex ?? -1;
-		const documents = currentSessionBatchState?.documents;
+		const isGoalRun = currentSessionBatchState?.goalMode ?? false;
+		const goalPlanDocument = isRunning ? currentSessionBatchState?.goalPlanDocument : undefined;
 
 		// Detect batch start
 		const batchJustStarted = isRunning && !prevIsRunningRef.current;
@@ -78,9 +96,20 @@ export function useAutoRunAutoFollow(deps: UseAutoRunAutoFollowDeps): UseAutoRun
 		// Detect document transition
 		const docChanged = currentDocumentIndex !== prevBatchDocIndexRef.current;
 
-		// Auto-follow on batch start or document transition (only while running)
-		if (autoFollowEnabled && isRunning && (batchJustStarted || docChanged)) {
-			const activeDoc = documents?.[currentDocumentIndex];
+		// A goal run names its Plan Doc a moment after it starts (the runner
+		// creates the file first), so its arrival is the goal run's "start".
+		const goalPlanArrived =
+			goalPlanDocument !== undefined && goalPlanDocument !== prevGoalPlanDocumentRef.current;
+
+		// Auto-follow on batch start or document transition (only while running).
+		// The live Plan Doc also opens when a goal run starts, auto-follow or not:
+		// it is the run's only document and the place the human steers it.
+		// Without auto-follow it only swaps the panel's document (no tab switch,
+		// no panel opening), and never over an unsaved draft.
+		const followRun = autoFollowEnabled && isRunning && (batchJustStarted || docChanged);
+		const openGoalPlan = goalPlanArrived && (autoFollowEnabled || !hasUnsavedDraft);
+		if (followRun || openGoalPlan) {
+			const activeDoc = activeRunDocument(currentSessionBatchState);
 			if (activeDoc && activeDoc !== selectedFile) {
 				onAutoRunSelectDocument(activeDoc);
 			}
@@ -92,8 +121,9 @@ export function useAutoRunAutoFollow(deps: UseAutoRunAutoFollowDeps): UseAutoRun
 			if (!rightPanelOpen) {
 				setRightPanelOpen?.(true);
 			}
-			// Switch to preview mode so the user sees rendered markdown with scrolling tasks
-			if (currentMode === 'edit') {
+			// Switch to preview mode so the user sees rendered markdown with scrolling
+			// tasks. A goal run's Plan Doc is there to be edited, so it stays put.
+			if (currentMode === 'edit' && !isGoalRun) {
 				onAutoRunModeChange?.('preview');
 			}
 		}
@@ -105,11 +135,11 @@ export function useAutoRunAutoFollow(deps: UseAutoRunAutoFollowDeps): UseAutoRun
 			prevBatchDocIndexRef.current = currentDocumentIndex ?? -1;
 		}
 		prevIsRunningRef.current = !!isRunning;
+		prevGoalPlanDocumentRef.current = goalPlanDocument;
 	}, [
-		currentSessionBatchState?.isRunning,
-		currentSessionBatchState?.currentDocumentIndex,
-		currentSessionBatchState?.documents,
+		currentSessionBatchState,
 		autoFollowEnabled,
+		hasUnsavedDraft,
 		onAutoRunSelectDocument,
 		selectedFile,
 		setActiveRightTab,

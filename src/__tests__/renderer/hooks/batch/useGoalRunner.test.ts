@@ -13,6 +13,7 @@ import type { AgentError, Session, Group, BatchRunConfig } from '../../../../ren
 import { useBatchProcessor } from '../../../../renderer/hooks';
 import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
 import { useSessionStore } from '../../../../renderer/stores/sessionStore';
+import { useBatchStore } from '../../../../renderer/stores/batchStore';
 import { createMockSession as baseCreateMockSession } from '../../../helpers/mockSession';
 import { GOAL_RUN_HARD_ITERATION_CAP } from '../../../../shared/goalDriven/types';
 import { GOAL_SYNOPSIS_REQUEST_PROMPT } from '../../../../shared/goalDriven/goalHandoff';
@@ -1011,6 +1012,22 @@ describe('useGoalRunner (Goal-Driven Auto Run engine)', () => {
 			expect(prompt).toContain(`Plan at /test/folder/${planPath()}`);
 			expect(prompt).toContain('## Goal\nShip the feature');
 			expect(prompt).not.toContain('goal-run:');
+		});
+
+		it('names the Plan Doc in the run state so the Auto Run panel opens it', async () => {
+			const named = new Set<string>();
+			const unsubscribe = useBatchStore.subscribe((state) => {
+				const doc = state.batchRunStates[SESSION_ID]?.goalPlanDocument;
+				if (doc) named.add(doc);
+			});
+			try {
+				await run(goalConfig('Ship the feature', 'Tests pass', 1));
+			} finally {
+				unsubscribe();
+			}
+
+			// The Auto Run document form: folder-relative, without `.md`.
+			expect([...named]).toEqual([planPath().replace(/\.md$/, '')]);
 		});
 
 		it('does not reuse a Plan Doc name the listing reports under goalPlans', async () => {
