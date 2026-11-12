@@ -192,6 +192,31 @@ describe('evaluateGoalExit', () => {
 			expect(evaluateGoalExit(history, config())).toEqual({ action: 'continue' });
 		});
 
+		it('restarts the stall count at stallWindowStart (a human Goal edit)', () => {
+			// [60, 60] under the old goal, then [40, 40] under the edited one. The
+			// drop is not a regression and the old records do not count toward a stall.
+			const history = [rec(1, 60), rec(2, 60), rec(3, 40), rec(4, 40)];
+			expect(evaluateGoalExit(history, config(), { stallWindowStart: 2 })).toEqual({
+				action: 'continue',
+			});
+			// Without the restart the same history stalls.
+			expect(evaluateGoalExit(history, config()).action).toBe('stop');
+		});
+
+		it('still stalls after the restart once the new window is flat', () => {
+			const history = [rec(1, 60), rec(2, 40), rec(3, 40), rec(4, 40)];
+			const decision = evaluateGoalExit(history, config(), { stallWindowStart: 1 });
+			expect(decision.action === 'stop' && decision.reason).toBe('stalled');
+		});
+
+		it('counts the whole run toward max-iterations after a stall restart', () => {
+			const history = [rec(1, 10), rec(2, 20), rec(3, 30)];
+			const decision = evaluateGoalExit(history, config({ maxIterations: 3 }), {
+				stallWindowStart: 2,
+			});
+			expect(decision.action === 'stop' && decision.reason).toBe('max-iterations');
+		});
+
 		it('resets the stall when there is an upward tick inside the window', () => {
 			// Last 3 = [50, 50, 60] -> the final upward tick means not stalled.
 			const history = [rec(1, 50), rec(2, 50), rec(3, 60)];

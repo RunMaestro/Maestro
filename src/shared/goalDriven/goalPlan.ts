@@ -433,7 +433,14 @@ export function renderGoalPlanDoc(doc: GoalPlanDoc): string {
 		`updated: ${fm.updated}`,
 		...doc.preserved.frontMatterLines,
 	];
+	return `---\n${frontMatterLines.join('\n')}\n---\n\n${renderGoalPlanBody(doc)}`;
+}
 
+/**
+ * The Plan Doc as `{{GOAL_PLAN}}` carries it: `renderGoalPlanDoc` without
+ * the front matter, which is engine bookkeeping.
+ */
+export function renderGoalPlanBody(doc: GoalPlanDoc): string {
 	const block = (heading: string, body: string) => (body ? `${heading}\n${body}` : heading);
 	const blocks: string[] = [];
 	if (doc.preserved.preamble) blocks.push(doc.preserved.preamble);
@@ -457,7 +464,7 @@ export function renderGoalPlanDoc(doc: GoalPlanDoc): string {
 		pushExtras(key);
 	}
 
-	return `---\n${frontMatterLines.join('\n')}\n---\n\n${blocks.join('\n\n')}\n`;
+	return `${blocks.join('\n\n')}\n`;
 }
 
 /**

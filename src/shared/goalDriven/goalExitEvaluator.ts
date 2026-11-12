@@ -68,10 +68,17 @@ function detectStall(series: number[]): number | null {
  *   5. otherwise      - continue
  *
  * `detail` is a concise, human-readable string surfaced in History.
+ *
+ * `options.stallWindowStart` is the index of the first record the stall check
+ * may look at. A runner sets it to the iteration where the human edited the
+ * Goal or Exit Criteria (decision Q4): the stall count restarts there, and a
+ * drop against the old goal's progress is not a regression. The iteration
+ * cap still counts the whole run.
  */
 export function evaluateGoalExit(
 	history: GoalIterationRecord[],
-	config: GoalRunConfig
+	config: GoalRunConfig,
+	options: { stallWindowStart?: number } = {}
 ): GoalExitDecision {
 	// Nothing has run yet - keep going.
 	if (history.length === 0) {
@@ -118,7 +125,9 @@ export function evaluateGoalExit(
 	// 4. Stall - running without moving the number is no real progress. Use the
 	// normalized series so a silent (missing-progress) latest iteration reports
 	// the value it's stuck at rather than a raw null.
-	const stuckAt = detectStall(normalizeProgressSeries(history));
+	const stuckAt = detectStall(
+		normalizeProgressSeries(history).slice(Math.max(0, options.stallWindowStart ?? 0))
+	);
 	if (stuckAt !== null) {
 		return {
 			action: 'stop',

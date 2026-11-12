@@ -19,6 +19,9 @@ import { isLimitError } from '../../../../shared/types';
 import { parseGoalMarkers, stripMaestroMarkers } from '../../../../shared/goalDriven/goalMarkers';
 import { evaluateGoalExit } from '../../../../shared/goalDriven/goalExitEvaluator';
 import { formatGoalRunDocumentPath } from '../../../../shared/goalDriven/goalRunLabel';
+import { formatGoalPlanNotes } from '../../../../shared/goalDriven/goalPlanCycle';
+import { openGoalPlan, type GoalPlanFilePort } from '../../../../shared/goalDriven/goalPlanTracker';
+import { generateUUID } from '../../../../shared/uuid';
 import {
 	GOAL_SYNOPSIS_REQUEST_PROMPT,
 	formatPredecessorHandoff,
@@ -147,6 +150,34 @@ export interface UseGoalRunnerDeps {
 
 export interface UseGoalRunnerReturn {
 	startGoalRun: (sessionId: string, config: BatchRunConfig, folderPath: string) => Promise<void>;
+}
+
+/**
+ * The Plan Doc's file access for a desktop goal run: the `autorun:*` IPC, so
+ * an SSH remote's Auto Run folder is read and written on the remote. Each
+ * call throws on failure; the tracker logs it and falls back to its
+ * in-memory copy, so a file problem never fails the run.
+ */
+function autoRunGoalPlanPort(
+	folderPath: string,
+	sshRemoteId: string | undefined
+): GoalPlanFilePort {
+	return {
+		async list() {
+			const result = await window.maestro.autorun.listDocs(folderPath, sshRemoteId);
+			if (!result.success) throw new Error(result.error || 'listDocs failed');
+			return result.files ?? [];
+		},
+		async read(relPath) {
+			const result = await window.maestro.autorun.readDoc(folderPath, relPath, sshRemoteId);
+			if (!result.success) throw new Error(result.error || 'readDoc failed');
+			return result.notFound ? null : (result.content ?? '');
+		},
+		async write(relPath, text) {
+			const result = await window.maestro.autorun.writeDoc(folderPath, relPath, text, sshRemoteId);
+			if (!result.success) throw new Error(result.error || 'writeDoc failed');
+		},
+	};
 }
 
 /**
@@ -289,6 +320,8 @@ export function useGoalRunner({
 			// Goal mode has no worktree - the agent runs in its own cwd. SSH remains
 			// honored inside onSpawnAgent regardless of the cwd override.
 			const effectiveCwd = session.cwd;
+			const sshRemoteId =
+				session.sshRemoteId || session.sessionSshRemoteConfig?.remoteId || undefined;
 
 			// Git branch for the {{GIT_BRANCH}} template variable (best-effort).
 			let gitBranch: string | undefined;
@@ -493,6 +526,26 @@ export function useGoalRunner({
 			let exitReason: GoalExitReason = 'stopped-by-user';
 			let exitDetail = 'Stopped by user.';
 
+			// The run's Plan Doc (`<folder>/Goals/<date>-<slug>.plan.md`). The engine
+			// is its only writer; the human edits it in the Auto Run editor, and each
+			// iteration boundary picks those edits up. See goalPlanTracker.ts.
+			const plan = await openGoalPlan({
+				port: autoRunGoalPlanPort(folderPath, sshRemoteId),
+				config: goalConfig,
+				runId: generateUUID(),
+				folderPath,
+				now: new Date(),
+				log: { warn: (message, data) => logger.warn(`[GoalRunner] ${message}`, undefined, data) },
+			});
+			window.maestro.logger.autorun('Goal Plan Doc ready', session.name, { path: plan.absPath });
+			// The config each iteration runs with: the run-start config until the
+			// Plan Doc says otherwise (a human edit to Goal, Exit Criteria or
+			// max-iterations applies at the next iteration boundary).
+			let runConfig: GoalRunConfig = goalConfig;
+			// First history index the stall check looks at. A Goal or Exit Criteria
+			// edit restarts stall detection there (decision Q4).
+			let stallWindowStart = 0;
+
 			// Main goal loop. A finite maxIterations is enforced by the evaluator; an
 			// infinite (null) run relies on completion/deadlock/stall to stop, with the
 			// hard cap below as a last-resort safety net (see GOAL_RUN_HARD_ITERATION_CAP).
@@ -504,11 +557,29 @@ export function useGoalRunner({
 					break;
 				}
 
+				// Pick up the human's Plan Doc edits for this iteration.
+				const planTurn = await plan.begin();
+				runConfig = planTurn.effectiveConfig;
+				if (planTurn.goalEdited) {
+					stallWindowStart = history.length;
+				}
+
+				// A human may have lowered max-iterations below the count already run;
+				// re-check the cap under the edited config before spawning again.
+				if (history.length > 0) {
+					const boundary = evaluateGoalExit(history, runConfig, { stallWindowStart });
+					if (boundary.action === 'stop') {
+						exitReason = boundary.reason;
+						exitDetail = boundary.detail;
+						break;
+					}
+				}
+
 				// Absolute safety bound for infinite runs: a buggy/adversarial agent can
 				// defeat stall detection indefinitely without ever completing or
 				// deadlocking, which would otherwise spin forever. `iteration` here is the
 				// count already completed, so this stops after exactly the cap.
-				if (goalConfig.maxIterations === null && iteration >= GOAL_RUN_HARD_ITERATION_CAP) {
+				if (runConfig.maxIterations === null && iteration >= GOAL_RUN_HARD_ITERATION_CAP) {
 					exitReason = 'max-iterations';
 					exitDetail = `Safety limit reached: stopped after ${GOAL_RUN_HARD_ITERATION_CAP} iterations without completion, deadlock, or stall.`;
 					break;
@@ -525,8 +596,10 @@ export function useGoalRunner({
 					activeTabId: session.activeTabId,
 					autoRunFolder: folderPath,
 					loopNumber: iteration,
-					goal: goalConfig.goal,
-					goalExitCriteria: goalConfig.exitCriteria,
+					goal: runConfig.goal,
+					goalExitCriteria: runConfig.exitCriteria,
+					goalPlan: planTurn.body,
+					goalPlanPath: plan.absPath,
 					predecessorHandoff: formatPredecessorHandoff(predecessorBlurb),
 				};
 				// Taken once per iteration, right before the prompt is built: a note the
@@ -713,6 +786,16 @@ export function useGoalRunner({
 					: result.error || result.response || synopsis;
 				const fullResponse = stripMaestroMarkers(rawFullResponse);
 				const rationaleText = markers.rationale?.trim();
+
+				// Merge the agent's plan block into the Plan Doc (human wins) and log
+				// the iteration there. What the merge refused goes into History.
+				const planMerge = await plan.end({
+					agentText: result.response ?? '',
+					iteration,
+					markers,
+					now: new Date(),
+				});
+				const planNotes = formatGoalPlanNotes(planMerge.conflicts, planMerge.warnings);
 				const iterationSummary = `Goal progress: ${displayProgress}% - ${rationaleText || synopsis}`;
 
 				// Bring the iteration's reply back to the notes it was steered by, failed
@@ -726,7 +809,7 @@ export function useGoalRunner({
 					type: 'AUTO',
 					timestamp: Date.now(),
 					summary: iterationSummary,
-					fullResponse,
+					fullResponse: planNotes ? `${fullResponse}\n\n---\n\n${planNotes}` : fullResponse,
 					agentSessionId: result.agentSessionId,
 					projectPath: effectiveCwd,
 					sessionId,
@@ -756,8 +839,6 @@ export function useGoalRunner({
 				// failed commit (missing git identity, failing hooks) is logged but never
 				// aborts the run. SSH sessions commit on the remote host.
 				if (session.isGitRepo) {
-					const sshRemoteId =
-						session.sshRemoteId || session.sessionSshRemoteConfig?.remoteId || undefined;
 					const commitRationale = markers.rationale?.trim();
 					const commitMessage = `Maestro Auto Run (goal) iteration ${iteration} - ${
 						commitRationale || `progress ${displayProgress}%`
@@ -787,7 +868,9 @@ export function useGoalRunner({
 				}
 
 				// Feed the running history into the pure exit evaluator.
-				const decision = evaluateGoalExit(history, goalConfig);
+				// The cap comes from this iteration's config, so a human edit to
+				// max-iterations in the Plan Doc applies here.
+				const decision = evaluateGoalExit(history, runConfig, { stallWindowStart });
 				if (decision.action === 'stop') {
 					exitReason = decision.reason;
 					exitDetail = decision.detail;
@@ -844,6 +927,9 @@ export function useGoalRunner({
 				}
 			}
 
+			// Leave the run's outcome in the Plan Doc front matter.
+			await plan.finish(exitReason, new Date());
+
 			// Record the exit reason in state (broadcast to web before the COMPLETE_BATCH reset).
 			updateBatchStateAndBroadcastRef.current!(
 				sessionId,
@@ -877,7 +963,7 @@ export function useGoalRunner({
 				`- **Final Progress:** ${finalProgress}%`,
 				`- **Iterations:** ${iteration}`,
 				`- **Total Duration:** ${formatElapsedTime(totalElapsedMs)}`,
-				`- **Goal:** ${goalConfig.goal}`,
+				`- **Goal:** ${runConfig.goal}`,
 			].join('\n');
 
 			// Claim the flush state: if killBatchRun already flushed, skip the history +

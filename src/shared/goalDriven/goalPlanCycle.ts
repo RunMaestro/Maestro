@@ -18,8 +18,16 @@
  * reaches this module.
  */
 
-import { mergeGoalPlan, parseGoalPlanDoc, parsePlanMarker, renderGoalPlanDoc } from './goalPlan';
+import {
+	mergeGoalPlan,
+	parseGoalPlanDoc,
+	parsePlanMarker,
+	renderGoalPlanBody,
+	renderGoalPlanDoc,
+} from './goalPlan';
+import { toLocalYmd } from '../localDay';
 import type {
+	GoalExitReason,
 	GoalMarkers,
 	GoalPlanDoc,
 	GoalPlanMergeResult,
@@ -65,6 +73,8 @@ export interface GoalPlanIterationStart {
 	 * end-of-iteration merge keys on the same ids `base` has.
 	 */
 	text: string;
+	/** `base` without its front matter: the `{{GOAL_PLAN}}` value for this iteration. */
+	body: string;
 }
 
 /**
@@ -87,7 +97,12 @@ export function beginIteration(
 			? base.frontMatter.maxIterations
 			: fallbackConfig.maxIterations,
 	};
-	return { base, effectiveConfig, text: renderGoalPlanDoc(base) };
+	return {
+		base,
+		effectiveConfig,
+		text: renderGoalPlanDoc(base),
+		body: renderGoalPlanBody(base),
+	};
 }
 
 /** Input of `endIteration`. */
@@ -172,4 +187,91 @@ export function endIteration(input: GoalPlanIterationEndInput): GoalPlanIteratio
 		conflicts: merge.conflicts,
 		warnings: merge.warnings,
 	};
+}
+
+/** Folder under the Auto Run folder that holds every run's Plan Doc. */
+export const GOAL_PLAN_FOLDER = 'Goals';
+
+/** Longest goal slug in a Plan Doc file name, before the date and suffix. */
+const GOAL_SLUG_MAX_LENGTH = 48;
+
+/** Lowercase, hyphen-separated, ASCII-only slug of the goal's first line. */
+function goalSlug(goal: string): string {
+	const firstLine = goal.trim().split('\n')[0] ?? '';
+	const slug = firstLine
+		.normalize('NFKD')
+		.toLowerCase()
+		.replace(/[^a-z0-9]+/g, '-')
+		.replace(/^-+|-+$/g, '');
+	if (slug.length <= GOAL_SLUG_MAX_LENGTH) return slug || 'goal';
+	const cut = slug.slice(0, GOAL_SLUG_MAX_LENGTH);
+	const lastHyphen = cut.lastIndexOf('-');
+	return (lastHyphen > 0 ? cut.slice(0, lastHyphen) : cut).replace(/-+$/, '');
+}
+
+/** A path compared case-insensitively and without its `.md` extension. */
+function comparablePath(relPath: string): string {
+	return relPath.replace(/\\/g, '/').replace(/\.md$/i, '').toLowerCase();
+}
+
+/**
+ * Folder-relative path of a new run's Plan Doc:
+ * `Goals/<YYYY-MM-DD>-<goal-slug>.plan.md`, with `-2`, `-3` before
+ * `.plan.md` when that name is taken. Old Plan Docs are never overwritten.
+ *
+ * `existingPaths` are the Auto Run folder's documents, folder-relative, with
+ * or without `.md` (the `autorun:listDocs` form drops it). The date is the
+ * local calendar day of `now`.
+ */
+export function goalPlanFileName(goal: string, now: Date, existingPaths: Iterable<string>): string {
+	const taken = new Set([...existingPaths].map(comparablePath));
+	const stem = `${GOAL_PLAN_FOLDER}/${toLocalYmd(now)}-${goalSlug(goal)}`;
+	for (let n = 1; ; n++) {
+		const candidate = `${stem}${n === 1 ? '' : `-${n}`}.plan.md`;
+		if (!taken.has(comparablePath(candidate))) return candidate;
+	}
+}
+
+/** The Plan Doc `status` a finished run leaves behind. */
+export function goalPlanStatusForExit(reason: GoalExitReason): GoalPlanStatus {
+	switch (reason) {
+		case 'completed':
+			return 'done';
+		case 'deadlock':
+			return 'deadlock';
+		case 'stalled':
+			return 'stalled';
+		case 'max-iterations':
+		case 'stopped-by-user':
+			return 'stopped';
+	}
+}
+
+/**
+ * Stamp the final `status` (and `updated`) into the Plan Doc text on disk,
+ * keeping everything else, human edits included, as it is.
+ */
+export function finishGoalPlan(fileText: string, status: GoalPlanStatus, now: Date): string {
+	const doc = parseGoalPlanDoc(fileText);
+	return renderGoalPlanDoc({
+		...doc,
+		frontMatter: { ...doc.frontMatter, status, updated: now.toISOString() },
+	});
+}
+
+/**
+ * Markdown block for an iteration's History entry listing the Plan merge's
+ * conflicts and warnings. Empty when there is nothing to report.
+ */
+export function formatGoalPlanNotes(
+	conflicts: GoalPlanMergeResult['conflicts'],
+	warnings: string[]
+): string {
+	if (conflicts.length === 0 && warnings.length === 0) return '';
+	return [
+		'**Plan Doc**',
+		'',
+		...conflicts.map((conflict) => `- Conflict (${conflict.id}): ${conflict.reason}`),
+		...warnings.map((warning) => `- Warning: ${warning}`),
+	].join('\n');
 }

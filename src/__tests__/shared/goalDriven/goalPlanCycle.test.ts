@@ -14,7 +14,14 @@ import {
 	parseGoalPlanDoc,
 	renderGoalPlanDoc,
 } from '../../../shared/goalDriven/goalPlan';
-import { beginIteration, endIteration } from '../../../shared/goalDriven/goalPlanCycle';
+import {
+	beginIteration,
+	endIteration,
+	finishGoalPlan,
+	formatGoalPlanNotes,
+	goalPlanFileName,
+	goalPlanStatusForExit,
+} from '../../../shared/goalDriven/goalPlanCycle';
 import type { GoalIterationRecord, GoalRunConfig } from '../../../shared/goalDriven/types';
 
 const CONFIG: GoalRunConfig = {
@@ -228,5 +235,74 @@ describe('a human max-iterations edit mid-run', () => {
 		const ours = text.replace(/^---\n[\s\S]*?\n---\n\n/, '');
 		const doc = parseGoalPlanDoc(finish(base, ours, '<!-- maestro:progress 5 -->', 1).text);
 		expect(doc.frontMatter.maxIterations).toBe(10);
+	});
+});
+
+describe('beginIteration body', () => {
+	it('is the {{GOAL_PLAN}} value: the doc without its front matter', () => {
+		const { body, text } = beginIteration(freshText(), CONFIG);
+		expect(body.startsWith('## Goal\n')).toBe(true);
+		expect(body).not.toContain('goal-run:');
+		expect(text.endsWith(body)).toBe(true);
+	});
+});
+
+describe('goalPlanFileName', () => {
+	// Local noon, so the local calendar day is the 12th in every time zone.
+	const NOON = new Date(2026, 10, 12, 12, 0, 0);
+
+	it('names the file Goals/<date>-<goal-slug>.plan.md', () => {
+		expect(goalPlanFileName('Ship the Auth refactor!', NOON, [])).toBe(
+			'Goals/2026-11-12-ship-the-auth-refactor.plan.md'
+		);
+	});
+
+	it('slugs only the first line and caps it at a word boundary', () => {
+		const goal = `${'implement the new data layer for every service '.repeat(3)}\nsecond line`;
+		const name = goalPlanFileName(goal, NOON, []);
+		const slug = name.replace(/^Goals\/2026-11-12-/, '').replace(/\.plan\.md$/, '');
+		expect(slug.length).toBeLessThanOrEqual(48);
+		expect(slug.endsWith('-')).toBe(false);
+		expect(name).not.toContain('second');
+	});
+
+	it('falls back to "goal" when nothing sluggable is left', () => {
+		expect(goalPlanFileName('!!!', NOON, [])).toBe('Goals/2026-11-12-goal.plan.md');
+	});
+
+	it('adds -2, -3 on a collision and keeps old files (listDocs form, any case)', () => {
+		const existing = ['Goals/2026-11-12-ship-it.plan', 'goals/2026-11-12-ship-it-2.PLAN.md'];
+		expect(goalPlanFileName('Ship it', NOON, existing)).toBe('Goals/2026-11-12-ship-it-3.plan.md');
+	});
+});
+
+describe('goalPlanStatusForExit', () => {
+	it('maps every exit reason to a Plan Doc status', () => {
+		expect(goalPlanStatusForExit('completed')).toBe('done');
+		expect(goalPlanStatusForExit('deadlock')).toBe('deadlock');
+		expect(goalPlanStatusForExit('stalled')).toBe('stalled');
+		expect(goalPlanStatusForExit('max-iterations')).toBe('stopped');
+		expect(goalPlanStatusForExit('stopped-by-user')).toBe('stopped');
+	});
+});
+
+describe('finishGoalPlan', () => {
+	it('stamps status and updated, and keeps the human edits', () => {
+		const edited = freshText().replace('## Plan', '## Plan\n- [ ] Human step');
+		const doc = parseGoalPlanDoc(finishGoalPlan(edited, 'done', LATER));
+		expect(doc.frontMatter.status).toBe('done');
+		expect(doc.frontMatter.updated).toBe(LATER.toISOString());
+		expect(doc.items.map((item) => item.text)).toEqual(['Human step']);
+	});
+});
+
+describe('formatGoalPlanNotes', () => {
+	it('is empty when the merge had nothing to report', () => {
+		expect(formatGoalPlanNotes([], [])).toBe('');
+	});
+
+	it('lists conflicts, then warnings', () => {
+		const notes = formatGoalPlanNotes([{ id: 'h1', reason: 'kept' }], ['no plan block']);
+		expect(notes).toBe('**Plan Doc**\n\n- Conflict (h1): kept\n- Warning: no plan block');
 	});
 });

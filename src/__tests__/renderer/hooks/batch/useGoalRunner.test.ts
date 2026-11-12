@@ -953,4 +953,165 @@ describe('useGoalRunner (Goal-Driven Auto Run engine)', () => {
 
 		useSettingsStore.setState({ autoRunDisabled: false });
 	});
+
+	describe('Plan Doc', () => {
+		/** The Auto Run folder as an in-memory map, served through the autorun IPC mocks. */
+		let planFiles: Map<string, string>;
+
+		/** The one Plan Doc the run created. */
+		const planPath = () => {
+			const paths = [...planFiles.keys()].filter((p) => p.endsWith('.plan.md'));
+			expect(paths).toHaveLength(1);
+			return paths[0];
+		};
+		const planText = () => planFiles.get(planPath())!;
+		const editPlan = (edit: (text: string) => string) =>
+			planFiles.set(planPath(), edit(planText()));
+		const promptAt = (index: number): string => mockOnSpawnAgent.mock.calls[index][1];
+
+		const run = async (config: BatchRunConfig) => {
+			const { result } = renderProcessor([createMockSession()], [createMockGroup()]);
+			await act(async () => {
+				await result.current.startBatchRun(SESSION_ID, config, '/test/folder');
+			});
+		};
+
+		beforeEach(() => {
+			planFiles = new Map();
+			window.maestro = {
+				...window.maestro,
+				prompts: {
+					...window.maestro.prompts,
+					get: vi.fn().mockResolvedValue({
+						success: true,
+						content: 'Goal: {{GOAL}}\nPlan at {{GOAL_PLAN_PATH}}\n{{GOAL_PLAN}}',
+					}),
+				},
+				autorun: {
+					...window.maestro.autorun,
+					listDocs: vi.fn(async () => ({ success: true, files: [...planFiles.keys()] })),
+					readDoc: vi.fn(async (_folder: string, relPath: string) =>
+						planFiles.has(relPath)
+							? { success: true, content: planFiles.get(relPath) }
+							: { success: true, content: '', notFound: true }
+					),
+					writeDoc: vi.fn(async (_folder: string, relPath: string, content: string) => {
+						planFiles.set(relPath, content);
+						return { success: true };
+					}),
+				},
+			};
+		});
+
+		it('creates the Plan Doc under Goals/ and threads it into the prompt', async () => {
+			await run(goalConfig('Ship the feature', 'Tests pass', 3));
+
+			expect(planPath()).toMatch(/^Goals\/\d{4}-\d{2}-\d{2}-ship-the-feature\.plan\.md$/);
+			const prompt = promptAt(0);
+			expect(prompt).toContain(`Plan at /test/folder/${planPath()}`);
+			expect(prompt).toContain('## Goal\nShip the feature');
+			expect(prompt).not.toContain('goal-run:');
+		});
+
+		it('writes the iteration log and the final status', async () => {
+			mockOnSpawnAgent
+				.mockResolvedValueOnce({ success: true, response: progressResponse(40, 'half') })
+				.mockResolvedValueOnce({ success: true, response: progressResponse(100, 'done') });
+
+			await run(goalConfig('Ship the feature', 'Tests pass', 5));
+
+			const text = planText();
+			expect(text).toContain('status: done');
+			expect(text).toContain('iteration: 2');
+			expect(text).toContain('- it:1 40% half\n- it:2 100% done');
+		});
+
+		it('applies a human max-iterations edit at the next iteration boundary', async () => {
+			let call = 0;
+			mockOnSpawnAgent.mockImplementation(async () => {
+				call++;
+				// The human lowers the cap while iteration 1 runs.
+				if (call === 1) editPlan((t) => t.replace('max-iterations: 10', 'max-iterations: 2'));
+				return { success: true, response: progressResponse(call * 10) };
+			});
+
+			await run(goalConfig('Ship the feature', 'Tests pass', 10));
+
+			expect(mockOnSpawnAgent).toHaveBeenCalledTimes(2);
+			expect(finalSummaryEntry().summary).toContain('iteration limit');
+		});
+
+		it('stops before spawning when the edited cap is already reached', async () => {
+			let call = 0;
+			mockOnSpawnAgent.mockImplementation(async () => {
+				call++;
+				if (call === 2) editPlan((t) => t.replace('max-iterations: 10', 'max-iterations: 1'));
+				return { success: true, response: progressResponse(call * 10) };
+			});
+
+			await run(goalConfig('Ship the feature', 'Tests pass', 10));
+
+			expect(mockOnSpawnAgent).toHaveBeenCalledTimes(2);
+			expect(finalSummaryEntry().summary).toContain('iteration limit');
+			expect(planText()).toContain('status: stopped');
+		});
+
+		it('uses an edited Goal in the next prompt', async () => {
+			let call = 0;
+			mockOnSpawnAgent.mockImplementation(async () => {
+				call++;
+				if (call === 1) editPlan((t) => t.replace('## Goal\nShip the feature', '## Goal\nShip v2'));
+				return { success: true, response: progressResponse(call === 2 ? 100 : 30) };
+			});
+
+			await run(goalConfig('Ship the feature', 'Tests pass', 5));
+
+			expect(promptAt(1)).toContain('Goal: Ship v2');
+			expect(finalSummaryEntry().fullResponse).toContain('**Goal:** Ship v2');
+		});
+
+		it('records a refused agent deletion of a human step in History and keeps the step', async () => {
+			let call = 0;
+			mockOnSpawnAgent.mockImplementation(async () => {
+				call++;
+				if (call === 1) {
+					editPlan((t) => t.replace('## Plan', '## Plan\n- [ ] Keep me'));
+					return { success: true, response: progressResponse(30) };
+				}
+				return {
+					success: true,
+					response: `${progressResponse(100)}\n<!-- maestro:plan -->\n- [x] Agent step\n<!-- /maestro:plan -->`,
+				};
+			});
+
+			await run(goalConfig('Ship the feature', 'Tests pass', 5));
+
+			const iterationEntries = mockOnAddHistoryEntry.mock.calls
+				.map((c) => c[0])
+				.filter((e) => e?.summary?.startsWith('Goal progress:'));
+			expect(iterationEntries[1].fullResponse).toContain('**Plan Doc**');
+			expect(iterationEntries[1].fullResponse).toMatch(/Conflict \(h\d+\)/);
+			expect(planText()).toContain('Keep me');
+		});
+
+		it('falls back to the in-memory config when the Plan Doc cannot be read or written', async () => {
+			window.maestro = {
+				...window.maestro,
+				autorun: {
+					...window.maestro.autorun,
+					readDoc: vi.fn().mockResolvedValue({ success: false, error: 'EACCES' }),
+					writeDoc: vi.fn().mockResolvedValue({ success: false, error: 'EACCES' }),
+				},
+			};
+			mockOnSpawnAgent
+				.mockResolvedValueOnce({ success: true, response: progressResponse(50) })
+				.mockResolvedValueOnce({ success: true, response: progressResponse(100) });
+
+			await run(goalConfig('Ship the feature', 'Tests pass', 5));
+
+			expect(mockOnSpawnAgent).toHaveBeenCalledTimes(2);
+			expect(promptAt(1)).toContain('Goal: Ship the feature');
+			expect(finalSummaryEntry().summary).toContain('Goal completed');
+		});
+	});
 });
