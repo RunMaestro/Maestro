@@ -1227,6 +1227,33 @@ steerAutoRun
 	.option('--json', 'Output the cancelled note as JSON')
 	.action(steerAutoRunCancel);
 
+// Goal Plan - read the live Plan Doc of a Goal-Driven Auto Run (lazy-loaded).
+// Read-only: the Plan Doc is a Markdown file, and the run picks up an edit to
+// it at the next iteration boundary, so `path` is how a caller edits it.
+const goalPlan = program
+	.command('goal-plan')
+	.description("Read the Plan Doc of an agent's active or last Goal-Driven Auto Run");
+
+goalPlan
+	.command('show')
+	.description('Print the Plan Doc of the active run, else the last run')
+	.requiredOption('-a, --agent <id>', 'Agent whose Plan Doc to print')
+	.option('--json', 'Output as JSON: path, status, iteration, progress, plan n/m, and content')
+	.action(async (options: { agent: string; json?: boolean }) => {
+		const { goalPlanShow } = await import('./commands/goal-plan');
+		goalPlanShow(options);
+	});
+
+goalPlan
+	.command('path')
+	.description('Print the absolute path of the Plan Doc of the active run, else the last run')
+	.requiredOption('-a, --agent <id>', 'Agent whose Plan Doc to locate')
+	.option('--json', 'Output as JSON: path, status, iteration, progress, and plan n/m')
+	.action(async (options: { agent: string; json?: boolean }) => {
+		const { goalPlanPath } = await import('./commands/goal-plan');
+		goalPlanPath(options);
+	});
+
 // Playbook Exchange - browse and install community playbooks
 const marketplace = program
 	.command('marketplace')

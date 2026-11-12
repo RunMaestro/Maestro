@@ -1016,6 +1016,28 @@ Take back a note no task has read yet (accepts a unique id prefix)
 | `--focus`          | Accepted and ignored: cancelling a note raises no notice | -       |
 | `--json`           | Output the cancelled note as JSON                        | -       |
 
+## `maestro-cli goal-plan`
+
+Read the Plan Doc of an agent's active or last Goal-Driven Auto Run
+
+## `maestro-cli goal-plan show`
+
+Print the Plan Doc of the active run, else the last run
+
+| Option             | Description                                                              | Default |
+| ------------------ | ------------------------------------------------------------------------ | ------- |
+| `-a, --agent <id>` | Agent whose Plan Doc to print                                            | -       |
+| `--json`           | Output as JSON: path, status, iteration, progress, plan n/m, and content | -       |
+
+## `maestro-cli goal-plan path`
+
+Print the absolute path of the Plan Doc of the active run, else the last run
+
+| Option             | Description                                                     | Default |
+| ------------------ | --------------------------------------------------------------- | ------- |
+| `-a, --agent <id>` | Agent whose Plan Doc to locate                                  | -       |
+| `--json`           | Output as JSON: path, status, iteration, progress, and plan n/m | -       |
+
 ## `maestro-cli marketplace`
 
 Browse and import Playbook Exchange playbooks (the modal: `open marketplace`)
