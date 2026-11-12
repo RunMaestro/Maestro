@@ -17,6 +17,7 @@ import {
 	countMarkdownTasks,
 	forEachMarkdownLine,
 } from '../../markdownTaskScan';
+import { listAutoRunDocumentNames } from '../autorun/documents';
 import type { AutoRunDeps, AutoRunDocumentRead } from '../autorun/engine-types';
 
 const UNCHECKED_PREFIX = /^[\s]*[-*+]\s*\[\s*\]\s*/;
@@ -27,10 +28,14 @@ function documentPath(folder: string, name: string): string {
 }
 
 /** The engine's documents port, with the synchronous answers a local file system gives. */
-export type LocalDocuments = Omit<AutoRunDeps['documents'], 'read' | 'readTasks' | 'write'> & {
+export type LocalDocuments = Omit<
+	AutoRunDeps['documents'],
+	'read' | 'readTasks' | 'write' | 'list'
+> & {
 	read(folder: string, name: string): AutoRunDocumentRead;
 	readTasks(folder: string, name: string): { content: string; tasks: string[] };
 	write(folder: string, file: string, content: string): void;
+	list(folder: string): string[];
 };
 
 export function createLocalDocuments(): LocalDocuments {
@@ -71,6 +76,7 @@ export function createLocalDocuments(): LocalDocuments {
 			fs.mkdirSync(path.dirname(target), { recursive: true });
 			fs.writeFileSync(target, content, 'utf-8');
 		},
+		list: (folder) => listAutoRunDocumentNames(folder),
 		uncheckAll: (content) => content.replace(CHECKED_TASK_REGEX, '$1[ ]'),
 	};
 }

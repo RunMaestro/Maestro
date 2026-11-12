@@ -26,6 +26,7 @@ import {
 	writeDoc,
 	type SpawnAgentOptions,
 } from './agent-spawner';
+import { listAutoRunDocumentNames } from '../../shared/maestro-lib/autorun/documents';
 import { captureCliRun, settlementFromAgentResult } from './agent-run-capture';
 import { getGitBranch, isGitRepo } from './git-utils';
 import { getCliPrompt, getCliTaskSelectionBlock } from './prompt-loader';
@@ -157,6 +158,7 @@ export function createCliAutoRunDeps(session: SessionInfo): AutoRunDeps {
 			},
 			readTasks: (folder, name) => readDocAndGetTasks(folder, name),
 			write: (folder, file, content) => writeDoc(folder, file, content),
+			list: (folder) => listAutoRunDocumentNames(folder),
 			uncheckAll: (content) => uncheckAllTasks(content),
 		},
 		history: {

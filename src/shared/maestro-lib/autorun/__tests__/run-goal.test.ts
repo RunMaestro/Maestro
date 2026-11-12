@@ -68,6 +68,52 @@ describe('runGoal (library engine)', () => {
 		expect(second.prompt).toContain('NOTE-FOR-NEXT');
 	});
 
+	it('merges the live Plan Doc: a human step survives an agent block that drops it', async () => {
+		const fake = createFakeDeps({});
+		fake.deps.documents.list = () => [...fake.docs.keys()];
+		fake.deps.prompts.get = async () => 'GOAL {{GOAL}}\n{{GOAL_PLAN}}';
+		const planName = () => [...fake.docs.keys()].find((name) => name.startsWith('Goals/'))!;
+		fake.onTurn = (request, f) => {
+			if (request.purpose === 'goal-handoff') {
+				// Between iterations: a person adds a step to the Plan Doc.
+				f.docs.set(
+					planName(),
+					f.docs.get(planName())!.replace('## Plan', '## Plan\n- [ ] Keep me')
+				);
+				return { success: true, response: 'carry on' };
+			}
+			const n = f.requests.filter((r) => r.purpose === 'goal-iteration').length;
+			return {
+				success: true,
+				response:
+					n === 1
+						? '<!-- maestro:progress 10 -->'
+						: '<!-- maestro:progress 100 -->\n<!-- maestro:goal-complete -->\n<!-- maestro:plan -->\n- [ ] Agent step\n<!-- /maestro:plan -->',
+				agentSessionId: `prov-${n}`,
+			};
+		};
+
+		await collect(
+			runGoal(
+				session({ autoRunFolderPath: '/work/project/.maestro/playbooks' }),
+				goal(),
+				{},
+				fake.deps
+			)
+		);
+
+		expect(planName()).toMatch(/^Goals\/\d{4}-\d{2}-\d{2}-ship-the-feature\.plan$/);
+		const second = fake.requests.filter((r) => r.purpose === 'goal-iteration')[1];
+		expect(second.prompt).toContain('Keep me');
+		const finalText = fake.docs.get(planName())!;
+		expect(finalText).toContain('Keep me');
+		expect(finalText).toContain('Agent step');
+		expect(finalText).toContain('status: done');
+		// The refused deletion is recorded on iteration 2's History row.
+		expect(fake.history[2].fullResponse).toContain('**Plan Doc**');
+		expect(fake.history[2].fullResponse).toContain('Conflict');
+	});
+
 	it('carries on when the handoff turn throws', async () => {
 		const fake = createFakeDeps({});
 		const warnings: string[] = [];

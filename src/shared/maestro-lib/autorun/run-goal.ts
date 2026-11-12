@@ -4,8 +4,8 @@
  *
  * The CLI's goal runner moved into the library (`Plans/maestro-tui-autorun-engine.md`, AE1). It
  * drives the same pure goal rules the desktop's `useGoalRunner` hook does (`src/shared/goalDriven/`):
- * each iteration runs a fresh agent with the `autorun-goal` prompt (goal, exit criteria, and
- * iteration number substituted in), parses the agent's self-reported progress markers, records
+ * each iteration runs a fresh agent with the `autorun-goal` prompt (goal, exit criteria, the
+ * live Plan Doc, and iteration number substituted in), parses the agent's self-reported progress markers, records
  * the iteration, and asks the exit evaluator whether to continue. This file supplies the loop and
  * the ports it runs on; the decisions are shared so the surfaces behave alike.
  */
@@ -21,8 +21,16 @@ import {
 	sanitizeHandoffBlurb,
 } from '../../goalDriven/goalHandoff';
 import { parseGoalMarkers, stripMaestroMarkers } from '../../goalDriven/goalMarkers';
+import { formatGoalPlanNotes } from '../../goalDriven/goalPlanCycle';
+import {
+	openGoalPlan,
+	type GoalPlanFilePort,
+	type GoalPlanTracker,
+	type GoalPlanTurn,
+} from '../../goalDriven/goalPlanTracker';
 import { formatGoalRunDocumentPath } from '../../goalDriven/goalRunLabel';
 import { prependNewSessionMessage } from '../../newSessionMessage';
+import { generateUUID } from '../../uuid';
 import { PROMPT_IDS } from '../../promptDefinitions';
 import { substituteTemplateVariables, type TemplateContext } from '../../templateVariables';
 import type { SessionInfo, UsageStats } from '../../types';
@@ -95,6 +103,56 @@ async function requestHandoffBlurb(
 		deps.log.warn('[GoalRunner] Handoff synopsis request failed', undefined, err);
 	}
 	return { blurb: '' };
+}
+
+/**
+ * The Plan Doc's file access for a goal run: the documents port, so the CLI and
+ * the runtime use the file access they already give the engine. Each call
+ * throws on failure; the tracker logs it and falls back to its in-memory copy.
+ */
+function documentsGoalPlanPort(
+	documents: AutoRunDeps['documents'],
+	list: (folder: string) => string[] | Promise<string[]>,
+	folder: string
+): GoalPlanFilePort {
+	return {
+		list: async () => list(folder),
+		async read(relPath) {
+			// The documents port names a document without `.md`.
+			const doc = await documents.read(folder, relPath.replace(/\.md$/i, ''));
+			return doc.missingPath ? null : doc.content;
+		},
+		async write(relPath, text) {
+			await documents.write(folder, relPath, text);
+		},
+	};
+}
+
+/**
+ * Open the run's Plan Doc (`<folder>/Goals/<date>-<slug>.plan.md`), or `null`
+ * when the agent has no Auto Run folder or the documents port cannot list one
+ * (a Plan Doc named without listing could overwrite an older run's). The run
+ * then works from the run-start config alone, as it did before Plan Docs.
+ */
+async function openRunGoalPlan(
+	session: SessionInfo,
+	goalConfig: GoalRunConfig,
+	deps: AutoRunDeps
+): Promise<GoalPlanTracker | null> {
+	const folder = session.autoRunFolderPath;
+	const list = deps.documents.list?.bind(deps.documents);
+	if (!folder || !list) {
+		deps.log.autorun('Goal run keeps no Plan Doc: no Auto Run folder to keep it in', session.name);
+		return null;
+	}
+	return openGoalPlan({
+		port: documentsGoalPlanPort(deps.documents, list, folder),
+		config: goalConfig,
+		runId: generateUUID(),
+		folderPath: folder,
+		now: new Date(deps.clock.now()),
+		log: { warn: (message, data) => deps.log.warn(`[GoalRunner] ${message}`, session.name, data) },
+	});
 }
 
 /**
@@ -185,18 +243,48 @@ export async function* runGoal(
 		let exitReason: GoalExitReason = 'stopped-by-user';
 		let exitDetail = 'Stopped before any iteration completed.';
 
-		while (true) {
-			// Absolute safety bound for infinite runs (matches the desktop cap).
-			if (goalConfig.maxIterations === null && iteration >= GOAL_RUN_HARD_ITERATION_CAP) {
-				exitReason = 'max-iterations';
-				exitDetail = `Safety limit reached: stopped after ${GOAL_RUN_HARD_ITERATION_CAP} iterations without completion, deadlock, or stall.`;
-				break;
-			}
+		// The run's Plan Doc. The engine is its only writer; a person edits it
+		// between iterations, and each iteration boundary picks those edits up.
+		// Same lifecycle as the desktop runner (see goalPlanTracker.ts).
+		const plan = await openRunGoalPlan(session, goalConfig, deps);
+		if (plan) log.autorun('Goal Plan Doc ready', session.name, { path: plan.absPath });
+		// The config each iteration runs with: the run-start config until the Plan
+		// Doc says otherwise (a Goal, Exit Criteria or max-iterations edit).
+		let runConfig: GoalRunConfig = goalConfig;
+		// First history index the stall check looks at. A Goal or Exit Criteria
+		// edit restarts stall detection there (decision Q4).
+		let stallWindowStart = 0;
 
+		while (true) {
 			// The operator stopped the run between iterations.
 			if (signal?.aborted || controller?.stopRequested()) {
 				exitReason = 'stopped-by-user';
 				if (iteration > 0) exitDetail = `Stopped by the operator after iteration ${iteration}.`;
+				break;
+			}
+
+			// Pick up the person's Plan Doc edits for this iteration.
+			let planTurn: GoalPlanTurn | null = null;
+			if (plan) {
+				planTurn = await plan.begin();
+				runConfig = planTurn.effectiveConfig;
+				if (planTurn.goalEdited) stallWindowStart = history.length;
+				// A person may have lowered max-iterations below the count already
+				// run; re-check the cap under the edited config before spawning again.
+				if (history.length > 0) {
+					const boundary = evaluateGoalExit(history, runConfig, { stallWindowStart });
+					if (boundary.action === 'stop') {
+						exitReason = boundary.reason;
+						exitDetail = boundary.detail;
+						break;
+					}
+				}
+			}
+
+			// Absolute safety bound for infinite runs (matches the desktop cap).
+			if (runConfig.maxIterations === null && iteration >= GOAL_RUN_HARD_ITERATION_CAP) {
+				exitReason = 'max-iterations';
+				exitDetail = `Safety limit reached: stopped after ${GOAL_RUN_HARD_ITERATION_CAP} iterations without completion, deadlock, or stall.`;
 				break;
 			}
 
@@ -209,8 +297,10 @@ export async function* runGoal(
 				groupId: session.groupId,
 				autoRunFolder: session.autoRunFolderPath,
 				loopNumber: iteration,
-				goal: goalConfig.goal,
-				goalExitCriteria: goalConfig.exitCriteria,
+				goal: runConfig.goal,
+				goalExitCriteria: runConfig.exitCriteria,
+				goalPlan: planTurn?.body,
+				goalPlanPath: plan?.absPath,
 				predecessorHandoff: formatPredecessorHandoff(predecessorBlurb),
 			};
 			// Each goal iteration spawns a fresh provider session, so prefix the
@@ -327,18 +417,30 @@ export async function* runGoal(
 			const rationaleText = markers.rationale?.trim();
 			const iterationSummary = `Goal progress: ${displayProgress}% - ${rationaleText || synopsis}`;
 
+			// Merge the agent's plan block into the Plan Doc (the person's edits win)
+			// and log the iteration there. What the merge refused goes into History.
+			let planNotes = '';
+			if (plan) {
+				const planMerge = await plan.end({
+					agentText: result.response ?? '',
+					iteration,
+					markers,
+					now: new Date(clock.now()),
+				});
+				planNotes = formatGoalPlanNotes(planMerge.conflicts, planMerge.warnings);
+			}
+
 			if (writeHistory) {
+				// Strip internal `<!-- maestro:... -->` control markers before storing
+				// so they never enter history or leak into any render surface.
+				const fullResponse = stripMaestroMarkers(
+					result.success ? result.response || synopsis : result.error || result.response || synopsis
+				);
 				await deps.history.append(
 					buildGoalIterationEntry(session, {
 						now: clock.now(),
 						summary: iterationSummary,
-						// Strip internal `<!-- maestro:... -->` control markers before storing
-						// so they never enter history or leak into any render surface.
-						fullResponse: stripMaestroMarkers(
-							result.success
-								? result.response || synopsis
-								: result.error || result.response || synopsis
-						),
+						fullResponse: planNotes ? `${fullResponse}\n\n---\n\n${planNotes}` : fullResponse,
 						agentSessionId: result.agentSessionId,
 						success: result.success,
 						usageStats: result.usageStats,
@@ -385,7 +487,7 @@ export async function* runGoal(
 			};
 
 			// Pure decision: completion / deadlock / max-iterations / stall.
-			const decision = evaluateGoalExit(history, goalConfig);
+			const decision = evaluateGoalExit(history, runConfig, { stallWindowStart });
 			if (decision.action === 'stop') {
 				exitReason = decision.reason;
 				exitDetail = decision.detail;
@@ -429,6 +531,9 @@ export async function* runGoal(
 				}
 			}
 		}
+
+		// Leave the run's outcome in the Plan Doc front matter.
+		if (plan) await plan.finish(exitReason, new Date(clock.now()));
 
 		// Paused time is waiting on a person, not work (AE10).
 		const totalElapsedMs = clock.now() - runStartTime - (controller?.pausedMs() ?? 0);

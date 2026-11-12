@@ -10,11 +10,17 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import type { SessionInfo } from '../../../shared/types';
 import type { JsonlEvent } from '../../../cli/output/jsonl';
 import type { GoalRunConfig } from '../../../shared/goalDriven/types';
 
-vi.mock('../../../cli/services/agent-spawner', () => ({
+// Only the spawn is mocked: the document helpers stay real so the Plan Doc
+// tests below read and write a real Auto Run folder.
+vi.mock('../../../cli/services/agent-spawner', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../cli/services/agent-spawner')>()),
 	spawnAgent: vi.fn(),
 }));
 
@@ -26,7 +32,7 @@ vi.mock('../../../cli/services/prompt-loader', () => ({
 	getCliPrompt: vi
 		.fn()
 		.mockResolvedValue(
-			'Goal: {{GOAL}}\nExit: {{GOAL_EXIT_CRITERIA}}\nN: {{LOOP_NUMBER}}\n{{PREDECESSOR_HANDOFF}}'
+			'Goal: {{GOAL}}\nExit: {{GOAL_EXIT_CRITERIA}}\nN: {{LOOP_NUMBER}}\n{{PREDECESSOR_HANDOFF}}\nPlan at {{GOAL_PLAN_PATH}}\n{{GOAL_PLAN}}'
 		),
 }));
 
@@ -439,6 +445,112 @@ describe('goal-runner (runGoal)', () => {
 			// iteration it summarizes actually ran on.
 			const handoffOpts = vi.mocked(spawnAgent).mock.calls[1][4];
 			expect(handoffOpts).toMatchObject({ customModel: 'sonnet' });
+		});
+	});
+
+	describe('Plan Doc', () => {
+		let folder: string;
+
+		beforeEach(() => {
+			folder = fs.mkdtempSync(path.join(os.tmpdir(), 'goal-plan-cli-'));
+		});
+
+		afterEach(() => {
+			fs.rmSync(folder, { recursive: true, force: true });
+		});
+
+		/** The run's one Plan Doc, folder-relative. */
+		const planFile = (): string => {
+			const names = fs.readdirSync(path.join(folder, 'Goals'));
+			expect(names).toHaveLength(1);
+			return path.join(folder, 'Goals', names[0]);
+		};
+
+		/** Iteration prompts only: handoff resumes carry an agent session id. */
+		const iterationPrompts = (): string[] =>
+			vi
+				.mocked(spawnAgent)
+				.mock.calls.filter((call) => !call[3])
+				.map((call) => call[2]);
+
+		it('creates the Plan Doc and hands a human edit made between iterations to the next prompt', async () => {
+			const responses = [
+				`${progressResponse(40, 'phase 1')}\n<!-- maestro:plan -->\n- [ ] Write code\n<!-- /maestro:plan -->`,
+				progressResponse(100, 'done'),
+			];
+			let call = 0;
+			vi.mocked(spawnAgent).mockImplementation(async (_tool, _cwd, _prompt, agentSessionId) => {
+				if (agentSessionId) return { success: true, response: 'handoff note', agentSessionId };
+				return { success: true, response: responses[call++], agentSessionId: `agent-${call}` };
+			});
+
+			const generator = runGoal(mockSession({ autoRunFolderPath: folder }), goalConfig());
+			const events: JsonlEvent[] = [];
+			for await (const event of generator) {
+				events.push(event);
+				// The run is parked at this yield: edit the file the way a person would.
+				if (event.type === 'goal_iteration_complete' && event.iteration === 1) {
+					const file = planFile();
+					fs.writeFileSync(
+						file,
+						fs
+							.readFileSync(file, 'utf-8')
+							.replace('## Goal\nShip the feature', '## Goal\nShip the feature with docs')
+							.replace(/(## Plan\n)/, '$1- [ ] Human step\n')
+					);
+				}
+			}
+
+			const prompts = iterationPrompts();
+			expect(prompts).toHaveLength(2);
+			expect(prompts[0]).toContain('Goal: Ship the feature\n');
+			expect(prompts[0]).toContain(`Plan at ${planFile()}`);
+			expect(prompts[1]).toContain('Goal: Ship the feature with docs');
+			expect(prompts[1]).toContain('Human step');
+			// The agent's plan block from iteration 1 reached the file and the next prompt.
+			expect(prompts[1]).toContain('Write code');
+
+			const finalText = fs.readFileSync(planFile(), 'utf-8');
+			expect(finalText).toContain('Human step');
+			expect(finalText).toContain('status: done');
+			expect(finalText).toMatch(/it:1 40% phase 1/);
+			expect(finalText).toMatch(/it:2 100% done/);
+			expect(events.find((e) => e.type === 'goal_complete')?.exitReason).toBe('completed');
+		});
+
+		it('stops at the boundary when a human lowers max-iterations below the count already run', async () => {
+			vi.mocked(spawnAgent).mockImplementation(async (_tool, _cwd, _prompt, agentSessionId) => {
+				if (agentSessionId) return { success: true, response: 'handoff note', agentSessionId };
+				return { success: true, response: progressResponse(20, 'slow'), agentSessionId: 'a' };
+			});
+
+			const generator = runGoal(
+				mockSession({ autoRunFolderPath: folder }),
+				goalConfig({ maxIterations: 5 })
+			);
+			const events: JsonlEvent[] = [];
+			for await (const event of generator) {
+				events.push(event);
+				if (event.type === 'goal_iteration_complete' && event.iteration === 2) {
+					const file = planFile();
+					fs.writeFileSync(
+						file,
+						fs.readFileSync(file, 'utf-8').replace('max-iterations: 5', 'max-iterations: 1')
+					);
+				}
+			}
+
+			expect(iterationPrompts()).toHaveLength(2);
+			const complete = events.find((e) => e.type === 'goal_complete');
+			expect(complete?.exitReason).toBe('max-iterations');
+			expect(fs.readFileSync(planFile(), 'utf-8')).toContain('status: stopped');
+		});
+
+		it('keeps no Plan Doc when the agent has no Auto Run folder', async () => {
+			const events = await collectEvents(runGoal(mockSession(), goalConfig()));
+
+			expect(events.find((e) => e.type === 'goal_complete')?.exitReason).toBe('completed');
+			expect(vi.mocked(spawnAgent).mock.calls[0][2]).toContain('Plan at \n');
 		});
 	});
 });

@@ -154,8 +154,15 @@ export interface AutoRunDeps {
 		read(folder: string, name: string): MaybePromise<AutoRunDocumentRead>;
 		/** The text of every unchecked task, for a dry run. */
 		readTasks(folder: string, name: string): MaybePromise<{ content: string; tasks: string[] }>;
-		/** `file` carries its extension. */
+		/** `file` carries its extension and may sit in a subfolder, which the write creates. */
 		write(folder: string, file: string, content: string): MaybePromise<void>;
+		/**
+		 * Every document under `folder`: folder-relative names, `/`-separated, without `.md`.
+		 * Throws when the folder cannot be read; a missing folder has none. A goal run lists the
+		 * folder to name its Plan Doc without overwriting an older run's (decision Q1 of the goal
+		 * live plan). Absent: a goal run keeps no Plan Doc.
+		 */
+		list?(folder: string): MaybePromise<string[]>;
 		/** Reset on completion: the document's text with every task unchecked. */
 		uncheckAll(content: string): string;
 	};

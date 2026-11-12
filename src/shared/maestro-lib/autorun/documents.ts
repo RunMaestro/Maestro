@@ -131,6 +131,18 @@ export function listAutoRunDocuments(folder: string): AutoRunListing {
 	}
 }
 
+/**
+ * The names of every document under `folder` (folder-relative, without `.md`):
+ * the documents port's `list`. A missing folder has none; an unreadable one
+ * throws, so a caller can tell "nothing there" from "could not look".
+ */
+export function listAutoRunDocumentNames(folder: string): string[] {
+	const listing = listAutoRunDocuments(folder);
+	if (listing.status === 'ok') return listing.documents.map((document) => document.name);
+	if (listing.status === 'missing') return [];
+	throw new Error(`Could not list ${folder}: ${listing.reason}`);
+}
+
 function compareNames(a: string, b: string): number {
 	const left = a.split('/');
 	const right = b.split('/');

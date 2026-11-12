@@ -1764,9 +1764,11 @@ export function uncheckAllTasks(content: string): string {
 }
 
 /**
- * Write content to a document
+ * Write content to a document. `filename` may sit in a subfolder (a goal run's
+ * `Goals/<date>-<slug>.plan.md`), which is created when missing.
  */
 export function writeDoc(folderPath: string, filename: string, content: string): void {
 	const filePath = `${folderPath}/${filename}`;
+	fs.mkdirSync(path.dirname(filePath), { recursive: true });
 	fs.writeFileSync(filePath, content, 'utf-8');
 }
