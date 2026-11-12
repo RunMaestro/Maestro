@@ -351,4 +351,146 @@ describe('Goal-Driven Auto Run (integration via useBatchProcessor)', () => {
 			unsubscribe();
 		}
 	});
+
+	describe('live Plan Doc', () => {
+		/** The Auto Run folder as an in-memory map, served through the autorun IPC mocks. */
+		let planFiles: Map<string, string>;
+
+		/** The one Plan Doc the run created. */
+		const planPath = () => {
+			const paths = [...planFiles.keys()].filter((p) => p.endsWith('.plan.md'));
+			expect(paths).toHaveLength(1);
+			return paths[0];
+		};
+		const planText = () => planFiles.get(planPath())!;
+		/** A human edit in the Auto Run editor: rewrite the file on "disk". */
+		const editPlan = (edit: (text: string) => string) => {
+			const before = planText();
+			const after = edit(before);
+			expect(after).not.toBe(before);
+			planFiles.set(planPath(), after);
+		};
+
+		/** Start a deferred goal run; each spawn waits for a resolver. */
+		const startDeferredRun = () => {
+			const resolvers: Array<(value: SpawnResult) => void> = [];
+			mockOnSpawnAgent.mockImplementation(
+				() => new Promise<SpawnResult>((resolve) => resolvers.push(resolve))
+			);
+			const { result } = renderProcessor();
+			const state = { finished: false };
+			act(() => {
+				void result.current
+					.startBatchRun(
+						SESSION_ID,
+						goalConfig('Ship the feature', 'All tests pass', 5),
+						'/test/folder'
+					)
+					.then(() => {
+						state.finished = true;
+					});
+			});
+			return { resolvers, state };
+		};
+
+		beforeEach(() => {
+			planFiles = new Map();
+			window.maestro = {
+				...window.maestro,
+				prompts: {
+					...window.maestro.prompts,
+					get: vi.fn().mockResolvedValue({
+						success: true,
+						content: 'Goal: {{GOAL}}\nPlan at {{GOAL_PLAN_PATH}}\n{{GOAL_PLAN}}',
+					}),
+				},
+				autorun: {
+					...window.maestro.autorun,
+					listDocs: vi.fn(async () => ({ success: true, files: [...planFiles.keys()] })),
+					readDoc: vi.fn(async (_folder: string, relPath: string) =>
+						planFiles.has(relPath)
+							? { success: true, content: planFiles.get(relPath) }
+							: { success: true, content: '', notFound: true }
+					),
+					writeDoc: vi.fn(async (_folder: string, relPath: string, content: string) => {
+						planFiles.set(relPath, content);
+						return { success: true };
+					}),
+				},
+			};
+		});
+
+		it('carries a human edit to the plan file into the next iteration prompt', async () => {
+			const { resolvers, state } = startDeferredRun();
+
+			// Iteration 1 is in flight; the human edits the Plan Doc in the editor.
+			await waitFor(() => expect(mockOnSpawnAgent).toHaveBeenCalledTimes(1));
+			const firstPrompt = mockOnSpawnAgent.mock.calls[0][1] as string;
+			expect(firstPrompt).toContain('Goal: Ship the feature');
+			expect(firstPrompt).toContain(`Plan at /test/folder/${planPath()}`);
+			editPlan((t) =>
+				t
+					.replace('## Goal\nShip the feature', '## Goal\nShip the feature behind a flag')
+					.replace('## Plan', '## Plan\n- [ ] Add the feature flag')
+			);
+
+			await act(async () => {
+				resolvers[0]({ success: true, agentSessionId: 'a1', response: progressResponse(30) });
+			});
+			await waitFor(() => expect(mockOnSpawnAgent).toHaveBeenCalledTimes(2));
+
+			// The edit applies at the iteration boundary: iteration 2 sees both changes.
+			const secondPrompt = mockOnSpawnAgent.mock.calls[1][1] as string;
+			expect(secondPrompt).toContain('Goal: Ship the feature behind a flag');
+			expect(secondPrompt).toContain('- [ ] Add the feature flag');
+			expect(firstPrompt).not.toContain('Add the feature flag');
+
+			await act(async () => {
+				resolvers[1]({ success: true, agentSessionId: 'a2', response: progressResponse(100) });
+			});
+			await waitFor(() => expect(state.finished).toBe(true));
+
+			// The engine kept the human's edits when it wrote the file back.
+			const text = planText();
+			expect(text).toContain('Ship the feature behind a flag');
+			expect(text).toContain('- [ ] Add the feature flag');
+			expect(text).toContain('status: done');
+			expect(finalSummaryEntry()?.summary).toContain('Goal completed');
+		});
+
+		it('records a conflict when the agent plan block deletes a human item, and keeps the item', async () => {
+			const { resolvers, state } = startDeferredRun();
+
+			await waitFor(() => expect(mockOnSpawnAgent).toHaveBeenCalledTimes(1));
+			editPlan((t) => t.replace('## Plan', '## Plan\n- [ ] Keep the human step'));
+
+			await act(async () => {
+				resolvers[0]({ success: true, agentSessionId: 'a1', response: progressResponse(30) });
+			});
+			await waitFor(() => expect(mockOnSpawnAgent).toHaveBeenCalledTimes(2));
+			expect(mockOnSpawnAgent.mock.calls[1][1]).toContain('- [ ] Keep the human step');
+
+			// The agent proposes a plan without the human's step.
+			await act(async () => {
+				resolvers[1]({
+					success: true,
+					agentSessionId: 'a2',
+					response: `${progressResponse(100)}\n<!-- maestro:plan -->\n- [x] Agent step\n<!-- /maestro:plan -->`,
+				});
+			});
+			await waitFor(() => expect(state.finished).toBe(true));
+
+			const iterationEntries = mockOnAddHistoryEntry.mock.calls
+				.map((call) => call[0])
+				.filter((entry) => entry?.summary?.startsWith('Goal progress:'));
+			expect(iterationEntries).toHaveLength(2);
+			expect(iterationEntries[1].fullResponse).toContain('**Plan Doc**');
+			expect(iterationEntries[1].fullResponse).toMatch(/Conflict \(h\d+\)/);
+
+			// The human step survives; the agent's own step merged in beside it.
+			const text = planText();
+			expect(text).toContain('- [ ] Keep the human step');
+			expect(text).toContain('Agent step');
+		});
+	});
 });
