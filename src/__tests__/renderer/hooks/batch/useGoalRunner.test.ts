@@ -1064,6 +1064,15 @@ describe('useGoalRunner (Goal-Driven Auto Run engine)', () => {
 			expect(text).toContain('- it:1 40% half\n- it:2 100% done');
 		});
 
+		it('links the Plan Doc from the final History summary', async () => {
+			await run(goalConfig('Ship the feature', 'Tests pass', 1));
+
+			const name = planPath().slice('Goals/'.length);
+			expect(finalSummaryEntry().fullResponse).toContain(
+				`- **Plan Doc:** [${name}](</test/folder/${planPath()}>)`
+			);
+		});
+
 		it('applies a human max-iterations edit at the next iteration boundary', async () => {
 			let call = 0;
 			mockOnSpawnAgent.mockImplementation(async () => {

@@ -95,6 +95,25 @@ describe('Auto Run History rows', () => {
 		expect(stalled.summary).toBe('Goal run stalled (40%)');
 	});
 
+	it('links the Plan Doc from the goal final row only when the run kept one', () => {
+		const base = {
+			exitReason: 'completed' as const,
+			exitDetail: 'why',
+			finalProgress: 100,
+			iterations: 3,
+			totalElapsedMs: 0,
+			goal: 'g',
+		};
+		const linked = buildGoalFinalEntry(agent, 1, {
+			...base,
+			planPath: '/runs/Goals/2026-11-12-g.plan.md',
+		});
+		expect(linked.fullResponse).toContain(
+			'- **Plan Doc:** [2026-11-12-g.plan.md](</runs/Goals/2026-11-12-g.plan.md>)'
+		);
+		expect(buildGoalFinalEntry(agent, 1, base).fullResponse).not.toContain('Plan Doc');
+	});
+
 	it('records the goal and its limit on the start row', () => {
 		const row = buildGoalStartEntry(agent, 0, {
 			goal: 'g',

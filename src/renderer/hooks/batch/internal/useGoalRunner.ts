@@ -19,7 +19,10 @@ import { isLimitError } from '../../../../shared/types';
 import { parseGoalMarkers, stripMaestroMarkers } from '../../../../shared/goalDriven/goalMarkers';
 import { evaluateGoalExit } from '../../../../shared/goalDriven/goalExitEvaluator';
 import { formatGoalRunDocumentPath } from '../../../../shared/goalDriven/goalRunLabel';
-import { formatGoalPlanNotes } from '../../../../shared/goalDriven/goalPlanCycle';
+import {
+	formatGoalPlanHistoryLink,
+	formatGoalPlanNotes,
+} from '../../../../shared/goalDriven/goalPlanCycle';
 import { openGoalPlan, type GoalPlanFilePort } from '../../../../shared/goalDriven/goalPlanTracker';
 import { generateUUID } from '../../../../shared/uuid';
 import { resolveAutoRunDocumentName } from '../../../../shared/autoRunDocumentPaths';
@@ -994,6 +997,7 @@ export function useGoalRunner({
 				`- **Iterations:** ${iteration}`,
 				`- **Total Duration:** ${formatElapsedTime(totalElapsedMs)}`,
 				`- **Goal:** ${runConfig.goal}`,
+				formatGoalPlanHistoryLink(plan.absPath),
 			].join('\n');
 
 			// Claim the flush state: if killBatchRun already flushed, skip the history +

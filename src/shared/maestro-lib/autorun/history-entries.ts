@@ -9,6 +9,7 @@
  */
 
 import type { GoalExitReason } from '../../goalDriven/types';
+import { formatGoalPlanHistoryLink } from '../../goalDriven/goalPlanCycle';
 import { formatElapsedTime } from '../../formatters';
 import type { FinalSummaryTotals } from '../../autoRunHistoryReconciliation';
 import type { HistoryEntry, UsageStats } from '../../types';
@@ -334,6 +335,8 @@ export function buildGoalFinalEntry(
 		totalElapsedMs: number;
 		goal: string;
 		usageStats?: UsageStats;
+		/** The run's Plan Doc (absolute path), linked from the summary. Absent when the run kept none. */
+		planPath?: string;
 	}
 ): HistoryEntry {
 	const label = goalExitReasonLabel(fields.exitReason);
@@ -351,6 +354,7 @@ export function buildGoalFinalEntry(
 			`- **Iterations:** ${fields.iterations}`,
 			`- **Total Duration:** ${formatElapsedTime(fields.totalElapsedMs)}`,
 			`- **Goal:** ${fields.goal}`,
+			...(fields.planPath ? [formatGoalPlanHistoryLink(fields.planPath)] : []),
 		].join('\n'),
 		projectPath: agent.cwd,
 		sessionId: agent.id,

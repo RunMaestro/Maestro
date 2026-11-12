@@ -27,6 +27,7 @@ import {
 	renderGoalPlanDoc,
 } from './goalPlan';
 import { toLocalYmd } from '../localDay';
+import { getBasename } from '../formatters';
 import type {
 	GoalExitReason,
 	GoalMarkers,
@@ -291,4 +292,16 @@ export function formatGoalPlanNotes(
 		...conflicts.map((conflict) => `- Conflict (${conflict.id}): ${conflict.reason}`),
 		...warnings.map((warning) => `- Warning: ${warning}`),
 	].join('\n');
+}
+
+/**
+ * The final History summary's line that links the run's Plan Doc. The
+ * destination is in angle brackets so a folder with spaces still links; the
+ * History renderer turns an absolute href into a link that opens the file. A
+ * path markdown cannot hold as a destination is written out plain instead.
+ */
+export function formatGoalPlanHistoryLink(absPath: string): string {
+	if (/[<>\r\n]/.test(absPath)) return `- **Plan Doc:** ${absPath}`;
+	const name = getBasename(absPath).replace(/([\\[\]])/g, '\\$1');
+	return `- **Plan Doc:** [${name}](<${absPath}>)`;
 }

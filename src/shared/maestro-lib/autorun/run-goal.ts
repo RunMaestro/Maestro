@@ -559,6 +559,7 @@ export async function* runGoal(
 					totalElapsedMs,
 					goal: goalConfig.goal,
 					usageStats,
+					planPath: plan?.absPath,
 				})
 			);
 		}

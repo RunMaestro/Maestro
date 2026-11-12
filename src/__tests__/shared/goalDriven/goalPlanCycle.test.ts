@@ -18,6 +18,7 @@ import {
 	beginIteration,
 	endIteration,
 	finishGoalPlan,
+	formatGoalPlanHistoryLink,
 	formatGoalPlanNotes,
 	goalPlanFileName,
 	goalPlanStatusForExit,
@@ -329,5 +330,25 @@ describe('formatGoalPlanNotes', () => {
 	it('lists conflicts, then warnings', () => {
 		const notes = formatGoalPlanNotes([{ id: 'h1', reason: 'kept' }], ['no plan block']);
 		expect(notes).toBe('**Plan Doc**\n\n- Conflict (h1): kept\n- Warning: no plan block');
+	});
+});
+
+describe('formatGoalPlanHistoryLink', () => {
+	it('links the Plan Doc by name with an angle-bracket destination', () => {
+		expect(formatGoalPlanHistoryLink('/Users/me/Auto Run/Goals/2026-11-12-auth.plan.md')).toBe(
+			'- **Plan Doc:** [2026-11-12-auth.plan.md](</Users/me/Auto Run/Goals/2026-11-12-auth.plan.md>)'
+		);
+	});
+
+	it('escapes brackets in the link text', () => {
+		expect(formatGoalPlanHistoryLink('/a/Goals/x[1].plan.md')).toBe(
+			'- **Plan Doc:** [x\\[1\\].plan.md](</a/Goals/x[1].plan.md>)'
+		);
+	});
+
+	it('writes a path markdown cannot hold as a destination out plain', () => {
+		expect(formatGoalPlanHistoryLink('/a/<odd>/Goals/x.plan.md')).toBe(
+			'- **Plan Doc:** /a/<odd>/Goals/x.plan.md'
+		);
 	});
 });
