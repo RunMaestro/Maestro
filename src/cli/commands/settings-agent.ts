@@ -28,6 +28,7 @@ import {
 import { emitJsonl } from '../output/jsonl';
 import { withMaestroClient } from '../services/maestro-client';
 import { MaestroNotRunningError } from '../services/maestro-not-running';
+import { readCliServerInfo } from '../../shared/maestro-lib/client/discovery';
 
 // Known agent config keys with descriptions for --verbose mode
 const AGENT_CONFIG_METADATA: Record<string, { description: string; type: string }> = {
@@ -344,6 +345,13 @@ async function setCustomPathInDesktop(
 	agentId: string,
 	customPath: string | null
 ): Promise<boolean> {
+	// Only this machine's desktop app owns the file this verb writes and the
+	// detector the path is for. With MAESTRO_CLI_HOST the bridge reaches another
+	// machine's store (while `get` reads this one), and a headless host
+	// (`maestro-cli host`) has no `agents:setCustomPath`: both keep the file write.
+	if (process.env.MAESTRO_CLI_HOST?.trim()) return false;
+	const server = readCliServerInfo();
+	if (!server || server.hostKind === 'headless') return false;
 	try {
 		await withMaestroClient(async (client) => {
 			const response = await client.sendCommand<{ ok: boolean; error?: string }>(

@@ -24,6 +24,10 @@ vi.mock('../../../cli/services/maestro-client', () => ({
 	withMaestroClient: vi.fn(),
 }));
 
+vi.mock('../../../shared/maestro-lib/client/discovery', () => ({
+	readCliServerInfo: vi.fn(),
+}));
+
 import {
 	settingsAgentGet,
 	settingsAgentList,
@@ -39,6 +43,7 @@ import {
 } from '../../../cli/services/storage';
 import { withMaestroClient } from '../../../cli/services/maestro-client';
 import { MaestroNotRunningError } from '../../../cli/services/maestro-not-running';
+import { readCliServerInfo } from '../../../shared/maestro-lib/client/discovery';
 
 const codexAgent: SessionInfo = {
 	id: 'a1b2c3d4-0000-4000-8000-000000000001',
@@ -157,6 +162,13 @@ describe('settings agent', () => {
 	});
 
 	describe('customPath', () => {
+		beforeEach(() => {
+			vi.mocked(readCliServerInfo).mockReturnValue({ port: 1, token: 't', pid: 1 } as never);
+		});
+		afterEach(() => {
+			vi.unstubAllEnvs();
+		});
+
 		function desktopAnswers(response: { ok: boolean; error?: string }) {
 			const sendCommand = vi.fn().mockResolvedValue({ type: 'bridge.response', ...response });
 			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
@@ -196,6 +208,37 @@ describe('settings agent', () => {
 
 			await settingsAgentSet('claude-code', 'customPath', '/opt/stub.sh', { json: true });
 
+			expect(writeAgentConfigValue).toHaveBeenCalledWith(
+				'claude-code',
+				'customPath',
+				'/opt/stub.sh'
+			);
+		});
+
+		it('writes the file when the running host is headless (no agents:setCustomPath there)', async () => {
+			vi.mocked(readCliServerInfo).mockReturnValue({
+				port: 1,
+				token: 't',
+				pid: 1,
+				hostKind: 'headless',
+			} as never);
+
+			await settingsAgentSet('claude-code', 'customPath', '/opt/stub.sh', { json: true });
+
+			expect(withMaestroClient).not.toHaveBeenCalled();
+			expect(writeAgentConfigValue).toHaveBeenCalledWith(
+				'claude-code',
+				'customPath',
+				'/opt/stub.sh'
+			);
+		});
+
+		it('writes the local file when MAESTRO_CLI_HOST points the bridge at another machine', async () => {
+			vi.stubEnv('MAESTRO_CLI_HOST', 'other-box');
+
+			await settingsAgentSet('claude-code', 'customPath', '/opt/stub.sh', { json: true });
+
+			expect(withMaestroClient).not.toHaveBeenCalled();
 			expect(writeAgentConfigValue).toHaveBeenCalledWith(
 				'claude-code',
 				'customPath',
