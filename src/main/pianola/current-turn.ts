@@ -37,6 +37,7 @@ type State = {
 	/** Metadata only, retained before an authenticated queued submission. */
 	queuedSubmission?: { boundaryId: string; rowRevision: number; base: CurrentTurnRead };
 	pendingAnnouncement?: string;
+	handoverSubmission?: { base: CurrentTurnCursor; boundaryId: string; revision: number };
 };
 
 /** One bounded current-turn projection per native tab; no fleet transcript hashing on census.
@@ -229,6 +230,20 @@ export class NativeCurrentTurns {
 			this.states.delete(key);
 			this.states.set(key, state);
 		}
+		const submitted =
+			patch.upserts.length === 1 ? (patch.upserts[0] as CurrentTurnMessage) : undefined;
+		state.handoverSubmission =
+			!initial &&
+			!replaced &&
+			!patch.snapshot &&
+			!patch.removedIds.length &&
+			meta.sequence === state.sequence + 1 &&
+			this.canStartHandover(state) &&
+			submitted?.source === 'user' &&
+			!state.rows.has(submitted.id) &&
+			patch.orderIds.at(-1) === submitted.id
+				? { base: { ...state.cursor }, boundaryId: submitted.id, revision: this.revision + 1 }
+				: undefined;
 		if (meta.sequence !== state.sequence + 1) state.reason = 'commit-gap';
 		state.sequence = meta.sequence;
 		state.cursor.revision = ++this.revision;
@@ -459,6 +474,7 @@ export class NativeCurrentTurns {
 		const state = this.states.get(this.key(native.agentId, native.tabId));
 		if (!state) return;
 		delete state.queuedSubmission;
+		delete state.handoverSubmission;
 		const boundary = boundaryId && state.rows.get(boundaryId);
 		const valid =
 			boundary &&
@@ -589,6 +605,42 @@ export class NativeCurrentTurns {
 		if (reply?.source !== 'user' || reply.text !== text)
 			throw new Error('Native reply boundary mismatch');
 		return true;
+	}
+
+	private canStartHandover(state: State): boolean {
+		return (
+			!state.pendingAnnouncement &&
+			(state.reason === 'missing-native-boundary' || state.reason === 'native-spawn-unbound')
+		);
+	}
+
+	/** A handover dispatch can add precisely its own authenticated user row to
+	 * the unchanged, incomplete native observation. This never makes it readable. */
+	assertHandoverDispatch(
+		cursor: CurrentTurnCursor,
+		boundaryId: string | undefined,
+		text: string,
+		images: string[] | undefined
+	): void {
+		const state = this.states.get(this.key(cursor.agentId, cursor.tabId));
+		if (!state || !this.canStartHandover(state)) throw new Error('DispatchHandoverUnavailable');
+		if (!boundaryId && canonicalJson(state.cursor) === canonicalJson(cursor)) return;
+		const proof = state.handoverSubmission;
+		const row = boundaryId && state.rows.get(boundaryId);
+		if (
+			!proof ||
+			proof.boundaryId !== boundaryId ||
+			canonicalJson(proof.base) !== canonicalJson(cursor) ||
+			canonicalJson(state.cursor) !== canonicalJson({ ...cursor, revision: proof.revision }) ||
+			state.orderMutationRevision > cursor.revision ||
+			state.freshBoundaryId !== boundaryId ||
+			state.order.at(-1) !== boundaryId ||
+			!row ||
+			row.source !== 'user' ||
+			row.text !== text ||
+			canonicalJson(row.images ?? []) !== canonicalJson(images ?? [])
+		)
+			throw new Error('DispatchHandoverBoundaryChanged');
 	}
 
 	/**

@@ -1,3 +1,4 @@
+import { sameCurrentTurnCursor, type CurrentTurnCursor } from '../../shared/currentTurn';
 import type {
 	CrossAgentResponseChunk,
 	ManagedQueueRoutingProgress,
@@ -91,7 +92,8 @@ export interface PianolaDispatchAdmissionDeps {
 	/** Adapter must hold exact tab/queue item and call guard at the actual send/drain. */
 	release(
 		receipt: PianolaDispatchReceipt,
-		guard: () => void
+		guard: () => void,
+		handover?: CurrentTurnCursor
 	): Promise<Exclude<PianolaDispatchOutcome, 'not-started'>>;
 }
 
@@ -271,7 +273,11 @@ export class PianolaDispatchAdmissionService {
 		});
 	}
 
-	enroll(client: Client, dispatchId: string): Promise<PianolaDispatchReceipt> {
+	enroll(
+		client: Client,
+		dispatchId: string,
+		allowHandover = false
+	): Promise<PianolaDispatchReceipt> {
 		return this.queue.enqueue('admissions', async () => {
 			const record = this.record(client, dispatchId);
 			if (record.queuePrepare) throw new Error('DispatchQueueDrainUnavailable');
@@ -287,7 +293,7 @@ export class PianolaDispatchAdmissionService {
 				this.checkPolicy(record, auth);
 				if (canonicalJson(this.record(client, dispatchId)) !== canonicalJson(record))
 					throw new Error('DispatchIntentMismatch');
-				this.enrollRecord(record, auth, write);
+				this.enrollRecord(record, auth, write, allowHandover);
 			});
 			return this.receipt(record);
 		});
@@ -300,12 +306,13 @@ export class PianolaDispatchAdmissionService {
 	private enrollRecord(
 		record: PianolaDispatchAdmission,
 		auth: Awaited<ReturnType<PianolaDispatchAdmissionService['authorizeOwner']>>,
-		write = this.deps.store.writeScopeCheckpoint
+		write = this.deps.store.writeScopeCheckpoint,
+		allowHandover = false
 	) {
 		const tab = auth.snapshot.tabs.find(
 			(t) => t.agentId === record.targetAgentId && t.tabId === record.targetTabId
 		)!;
-		if (!tab.cursorAvailable || tab.busy) throw new Error('DispatchBaselineUnavailable');
+		if (tab.busy) throw new Error('DispatchBaselineUnavailable');
 		const configurationFingerprint = pianolaScopeConfigurationFingerprint(auth.scope);
 		let checkpoint = this.deps.store.readScopeCheckpoint(record.scopeId);
 		// Never silently re-arm a suspended or reconfigured existing scope.
@@ -329,6 +336,15 @@ export class PianolaDispatchAdmissionService {
 			auth.snapshot.owners
 		);
 		const saved = checkpoint.tabs.find((t) => t.agentId === tab.agentId && t.tabId === tab.tabId);
+		if (
+			!tab.cursorAvailable &&
+			(!allowHandover ||
+				record.queueItemId !== undefined ||
+				!saved?.handover ||
+				saved.unresolvedIntent ||
+				!sameCurrentTurnCursor(saved.handover, tab.historicalHandover))
+		)
+			throw new Error('DispatchBaselineUnavailable');
 		if (saved && (saved.status !== 'active' || saved.bindingFingerprint !== bindingFingerprint))
 			throw new Error('PianolaEnrollmentUnavailable');
 		if (!saved)
@@ -362,7 +378,11 @@ export class PianolaDispatchAdmissionService {
 			throw new Error('PianolaPolicyChanged');
 	}
 
-	release(client: Client, dispatchId: string): Promise<PianolaDispatchReceipt> {
+	release(
+		client: Client,
+		dispatchId: string,
+		allowHandover = false
+	): Promise<PianolaDispatchReceipt> {
 		return this.queue.enqueue('admissions', async () => {
 			const record = this.record(client, dispatchId);
 			if (record.queuePrepare) throw new Error('DispatchQueueDrainUnavailable');
@@ -375,6 +395,18 @@ export class PianolaDispatchAdmissionService {
 				record.targetAgentId,
 				auth.snapshot.owners
 			);
+			const target = auth.snapshot.tabs.find(
+				(tab) => tab.agentId === record.targetAgentId && tab.tabId === record.targetTabId
+			)!;
+			const handover = target.cursorAvailable ? undefined : target.historicalHandover;
+			if (
+				!target.cursorAvailable &&
+				(!allowHandover || record.queueItemId !== undefined || !handover)
+			)
+				throw new Error('DispatchBaselineUnavailable');
+			const enrollmentRevision = this.deps.store.readScopeCheckpoint(
+				record.scopeId
+			)?.enrollmentRevision;
 			/**
 			 * Require the enrolled tab and armed checkpoint to retain their configuration and binding.
 			 * Recheck target readiness immediately before releasing this admission.
@@ -390,7 +422,11 @@ export class PianolaDispatchAdmissionService {
 					checkpoint.configurationFingerprint !==
 						pianolaScopeConfigurationFingerprint(auth.scope) ||
 					saved?.status !== 'active' ||
-					saved.bindingFingerprint !== binding
+					saved.bindingFingerprint !== binding ||
+					(handover &&
+						(saved.unresolvedIntent ||
+							checkpoint.enrollmentRevision !== enrollmentRevision ||
+							!sameCurrentTurnCursor(saved.handover, handover)))
 				)
 					throw new Error('PianolaEnrollmentUnavailable');
 				this.deps.assertTargetReady(this.receipt(record), binding);
@@ -400,7 +436,7 @@ export class PianolaDispatchAdmissionService {
 			record.phase = 'released';
 			record.outcome = 'unknown';
 			this.deps.store.writeDispatchAdmission(record);
-			const outcome = await this.deps.release(this.receipt(record), guard);
+			const outcome = await this.deps.release(this.receipt(record), guard, handover);
 			return this.settle(record, outcome);
 		});
 	}

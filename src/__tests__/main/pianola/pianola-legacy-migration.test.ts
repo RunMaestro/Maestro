@@ -25,6 +25,7 @@ import { PianolaSupervisor } from '../../../main/pianola/pianola-supervisor';
 import { migratePianolaLegacyWatches } from '../../../main/pianola/pianola-legacy-migration';
 import { HostCallerRuns, hostCallerRuns } from '../../../main/agent-run/caller-identity';
 import { runWatchIteration, initialWatchState } from '../../../shared/pianola/pianola-watcher';
+import type { CurrentTurnCursor } from '../../../shared/currentTurn';
 import type { PianolaMessage } from '../../../shared/pianola/types';
 import { CALLER_RUN_PROOF_FILE_ENV_VAR } from '../../../shared/agentDelegation';
 import { resolvePianolaScopeOwnership } from '../../../shared/pianola/pianola-scope';
@@ -173,6 +174,201 @@ afterEach(() => {
 	vi.unstubAllEnvs();
 	vi.restoreAllMocks();
 	fs.rmSync(directory, { recursive: true, force: true });
+});
+
+describe('native handover across scope lifecycle changes', () => {
+	function restoredTab() {
+		const target = snapshot.tabs[0];
+		snapshot.tabs = [target];
+		const cursor: CurrentTurnCursor = {
+			generation: 'host',
+			sourceGeneration: 'renderer',
+			agentId: target.agentId,
+			tabId: target.tabId,
+			createdAt: target.createdAt,
+			provider: 'claude-code',
+			agentSessionId: null,
+			runId: null,
+			turnId: null,
+			revision: 10,
+		};
+		Object.assign(target, { cursorAvailable: false, cursor: null, historicalHandover: cursor });
+		let messages: PianolaMessage[] = [];
+		function turn(revision: number, provider = 'claude-code', relay = false) {
+			const native = {
+				...cursor,
+				provider,
+				revision,
+				runId: `run-${revision}`,
+				turnId: `user-${revision}`,
+			};
+			messages = [
+				{
+					id: native.turnId,
+					source: 'user',
+					role: 'user',
+					content: 'Inspect naming',
+					timestamp: '2026-11-04T10:00:00.000Z',
+				},
+			];
+			if (!relay)
+				messages.push({
+					id: `ask-${revision}`,
+					source: 'ai',
+					role: 'assistant',
+					content: 'Should I name it count or total?',
+					timestamp: messages[0].timestamp,
+				});
+			const lastEntry = messages.at(-1)!;
+			Object.assign(target, {
+				cursorAvailable: true,
+				cursor: {
+					id: lastEntry.id,
+					count: messages.length,
+					textLength: lastEntry.content.length,
+					native,
+				},
+				runStartedRevision: revision,
+				historicalHandover: undefined,
+				busy: relay,
+				nativeQuestion: relay
+					? {
+							requestId: `relay-${revision}`,
+							cursor: native,
+							processId: `${target.agentId}-ai-${target.tabId}`,
+							question: 'Should I name it count or total?',
+							options: ['count', 'total'],
+							observedRisk: 'low',
+							createdAt: snapshot.capturedAt,
+						}
+					: undefined,
+			});
+		}
+		store.writeRules([
+			{
+				id: 'fixture-naming',
+				scope: 'global',
+				enabled: true,
+				priority: 1,
+				match: { kinds: ['question'], maxRisk: 'low' },
+				action: 'auto_answer',
+				answer: 'count',
+				createdAt: 1,
+				updatedAt: 1,
+			},
+		]);
+		const dispatch = vi.fn<PianolaScopeCycleDeps['dispatch']>(async (_target, answer, guard) => {
+			admitPianolaScopeReply(guard, answer, snapshot, store);
+			return { status: 'accepted' };
+		});
+		const cycle = () => {
+			snapshot.capturedAt++;
+			return runPianolaScopeCycle(
+				scopeId,
+				{
+					store,
+					dispatch,
+					readSnapshot: async () => structuredClone(snapshot),
+					readTranscript: async () => ({
+						agentId: target.agentId,
+						tabId: target.tabId,
+						messages,
+						currentTurn: {
+							version: 1,
+							cursor: target.cursor!.native!,
+							status: 'complete',
+							observedRisk: 'low',
+							messages: [],
+						},
+					}),
+					watch: {
+						readRules: store.readRules,
+						recordDecision: store.appendDecision,
+						now: () => new Date().toISOString(),
+						genId: () => 'fixture-decision',
+						log: vi.fn(),
+					},
+				},
+				{ dryRun: false }
+			);
+		};
+		return { target, turn, cycle, dispatch };
+	}
+
+	it.each(['pause', 'close', 'ownership', 'provider'] as const)(
+		'baselines intervening work after observed %s before accepting another run',
+		async (change) => {
+			const f = restoredTab();
+			expect(await migrate(scope(), () => true)).toMatchObject({ status: 'migrated' });
+			if (change === 'pause') f.target.paused = true;
+			if (change === 'close') snapshot.tabs = [];
+			if (change === 'ownership') store.upsertSupervisorTarget(legacy('new-owner'));
+			if (change !== 'provider') {
+				await f.cycle();
+				expect(store.readScopeCheckpoint(scopeId)?.tabs[0].handover).toBeUndefined();
+			}
+			f.target.paused = false;
+			snapshot.tabs = [f.target];
+			if (change === 'ownership')
+				store.writeSupervisorTargets(
+					store.readSupervisorTargets().filter((entry) => entry.id !== 'new-owner')
+				);
+			const provider = change === 'provider' ? 'codex' : 'claude-code';
+			f.turn(20, provider);
+			await f.cycle();
+			expect(f.dispatch).not.toHaveBeenCalled();
+			expect(store.readScopeCheckpoint(scopeId)?.tabs[0]).toMatchObject({
+				baseline: f.target.cursor,
+			});
+			f.turn(30, provider);
+			await f.cycle();
+			expect(f.dispatch).toHaveBeenCalledOnce();
+		}
+	);
+
+	it.each([false, true])(
+		'retains the first post-takeover turn unless the scope pauses again: %s',
+		async (pausedAgain) => {
+			const f = restoredTab();
+			expect(await migrate({ ...scope(), enabled: false }, () => true)).toMatchObject({
+				status: 'registered',
+			});
+			await f.cycle();
+			expect(store.readScopeCheckpoint(scopeId)?.status).toBe('suspended');
+			store.upsertSupervisorTarget(scope());
+			expect(await migrate(scope(), () => true)).toMatchObject({ status: 'migrated' });
+			if (pausedAgain) {
+				const target = store.readSupervisorTargets().find((entry) => entry.id === scopeId)!;
+				store.upsertSupervisorTarget({ ...target, enabled: false });
+				await f.cycle();
+				f.turn(20);
+				store.upsertSupervisorTarget(target);
+			} else f.turn(20);
+			await f.cycle();
+			expect(f.dispatch).toHaveBeenCalledTimes(pausedAgain ? 0 : 1);
+			if (pausedAgain) {
+				f.turn(30);
+				await f.cycle();
+				expect(f.dispatch).toHaveBeenCalledOnce();
+			}
+		}
+	);
+
+	it('ignores a Claude relay question from the baseline run and accepts one from a later run', async () => {
+		const f = restoredTab();
+		f.turn(20, 'claude-code', true);
+		expect(await migrate(scope(), () => true)).toMatchObject({ status: 'migrated' });
+		await f.cycle();
+		expect(f.dispatch).not.toHaveBeenCalled();
+		expect(store.readDecisions()).toEqual([]);
+		f.turn(30, 'claude-code', true);
+		await f.cycle();
+		expect(f.dispatch).toHaveBeenCalledExactlyOnceWith(
+			expect.anything(),
+			'count',
+			expect.objectContaining({ messageId: 'relay-30' })
+		);
+	});
 });
 
 describe('atomic legacy handover', () => {

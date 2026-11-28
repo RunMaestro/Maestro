@@ -376,6 +376,17 @@ export async function migratePianolaLegacyWatches(
 			}
 			if (snapshot.capturedAt < (checkpoint.lastSnapshotAt ?? checkpoint.activatedAt))
 				throw new Error('Migration clock precedes scope checkpoint');
+			// A confirmed takeover may follow activation of a previously saved paused scope.
+			// Give the newly taken-over tabs their explicit boundary, while other tabs
+			// still require an ordinary resume baseline.
+			if (active.length && checkpoint.status === 'suspended') {
+				checkpoint.status = 'armed';
+				for (const member of checkpoint.tabs) {
+					member.status = 'suspended';
+					delete member.handover;
+					delete member.emptyEnrollment;
+				}
+			}
 			// All existing chats are historical at handover, including busy streams.
 			// Never expose the old unanswered question by setting baselineBusy=true.
 			for (const tab of selectedTabs) {
@@ -402,9 +413,11 @@ export async function migratePianolaLegacyWatches(
 					tabId: tab.tabId,
 					bindingFingerprint: pianolaScopeBindingFingerprint(scope, tab.agentId, snapshot.owners),
 					emptyEnrollment: handover ? undefined : tab.enrollment,
-					handover,
+					handover: replacement.enabled && !tab.paused ? handover : undefined,
 					baseline: tab.cursor,
 					baselineBusy: false,
+					nativeStreamingBaseline: false,
+					historicalNativeQuestions: !!tab.cursor?.native,
 					lastSeen: tab.cursor,
 					state: initialWatchState(),
 					status: tab.paused ? ('suspended' as const) : ('active' as const),
