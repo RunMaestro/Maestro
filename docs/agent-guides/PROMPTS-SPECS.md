@@ -58,9 +58,18 @@ An earlier build step compiled these templates into `src/generated/prompts.ts`. 
 | File                                | Export                              | Purpose                                                                                                                             |
 | ----------------------------------- | ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
 | `group-chat-moderator-system.md`    | `groupChatModeratorSystemPrompt`    | Moderator system prompt. Instructs the moderator to assist directly for simple tasks and delegate via `@mentions` for complex work. |
+| `group-chat-workflow-planning.md`   | (runtime only)                      | Plan-mode fragment. Instructs the moderator to author a staged workflow and wait for explicit user approval before dispatch.        |
+| `group-chat-workflow-stage.md`      | (runtime only)                      | Execution-mode fragment. Keeps the moderator scoped to the active stage and defines completion and failure handoffs.                |
 | `group-chat-moderator-synthesis.md` | `groupChatModeratorSynthesisPrompt` | Synthesis prompt for reviewing agent responses. Moderator decides whether to continue delegating or summarize.                      |
 | `group-chat-participant.md`         | `groupChatParticipantPrompt`        | Participant system prompt. Sets response format (overview first, then details).                                                     |
 | `group-chat-participant-request.md` | `groupChatParticipantRequestPrompt` | Per-message request prompt with chat history and moderator's delegation.                                                            |
+
+The workflow fragments are registered in `src/shared/promptDefinitions.ts` as
+`group-chat-workflow-planning` and `group-chat-workflow-stage`. The group chat
+engine reads them through its `prompts` port
+(`src/shared/maestro-lib/groupchat/workflow/controller.ts`, `promptSection()`):
+the planning fragment on every moderator turn with no active run, the stage
+fragment while a stage runs.
 
 #### Context Management Prompts
 
@@ -435,7 +444,7 @@ Registered in `src/main/ipc/handlers/openspec.ts`:
 ### At Runtime (Standard Prompts)
 
 1. `src/main/prompt-manager.ts` reads every `.md` under `Resources/prompts/core/` once at startup
-2. A user customization from `userData/core-prompts-customizations.json` wins over the bundled text when `isModified` is set
+2. A user customization from `userData/core-prompts-customizations.json` wins over the bundled text when `isModified` is set. A file that is not valid JSON is moved aside to `core-prompts-customizations.corrupt-<stamp>.json` and the app runs on the bundled text; only a missing BUNDLED prompt stops startup
 3. `{{INCLUDE:name}}` inlines another prompt (recursive, max depth 3, cycle-detected) and `{{REF:name}}` expands to the bundled file's absolute path
 4. Template variables (`{{...}}`) are replaced at call sites, and the fully resolved prompt is passed to the agent spawn configuration
 

@@ -115,6 +115,10 @@ export interface ActiveProcess {
 	cueEventType?: string;
 	/** Child processes running inside this process (e.g., commands in a terminal shell) */
 	childProcesses?: Array<{ pid: number; command: string }>;
+	/** With `includeUnsentAnswer`: the answer text main holds until the turn ends. */
+	unsentAnswer?: string;
+	/** With `includeUnsentAnswer`: a durable SSH turn a quit leaves running on its remote. */
+	outlivesQuit?: boolean;
 }
 
 /**
@@ -308,6 +312,13 @@ export function createProcessCoreApi() {
 			ipcRenderer.invoke('process:broadcast-user-input', payload),
 
 		/**
+		 * Tell this Maestro's Federation clients that a tab's transcript grew outside a turn, so they
+		 * read it again (a `/skills` or `/history` run for one of them).
+		 */
+		broadcastTranscriptChanged: (sessionId: string, tabId: string): Promise<void> =>
+			ipcRenderer.invoke('process:broadcast-transcript-changed', sessionId, tabId),
+
+		/**
 		 * Send interrupt signal (Ctrl+C) to a process
 		 */
 		interrupt: (sessionId: string): Promise<boolean> =>
@@ -356,6 +367,7 @@ export function createProcessCoreApi() {
 		},
 		getActiveProcesses: (options?: {
 			includeChildProcesses?: boolean;
+			includeUnsentAnswer?: boolean;
 		}): Promise<ActiveProcess[]> =>
 			options === undefined
 				? ipcRenderer.invoke('process:getActiveProcesses')

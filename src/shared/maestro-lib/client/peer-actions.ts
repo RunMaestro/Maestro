@@ -20,7 +20,18 @@
 // A send to a busy tab waits in the HOST's execution queue, as it would for a local agent.
 
 import type { QueueSteerResult } from '../../chatSteering';
-import { parseWireTranscript, type RemoteAskerContext } from '../../crossAgentTypes';
+import {
+	parseSteeringCommandRequest,
+	type SteeringCommandInput,
+	type SteeringCommandResult,
+} from '../../autoRunSteeringCommands';
+import {
+	buildRemoteAskerKey,
+	parseWireTranscript,
+	type RemoteAskerContext,
+} from '../../crossAgentTypes';
+import { parseWireClosedTabs } from '../../closedTabHistory';
+import type { ClosedTabSummary } from '../../closedTabCommands';
 import { isCodexTransport } from '../../codexTransport';
 import {
 	validateAutoRunLaunch,
@@ -35,6 +46,7 @@ import type {
 	AgentPatch,
 	AgentPatchField,
 	ClientError,
+	ClientMethod,
 	ClientResult,
 	MaestroClient,
 	QueuedTurnEdit,
@@ -42,7 +54,12 @@ import type {
 	TurnOverrides,
 	TurnSendReceipt,
 } from './types';
-import { parseQueuedTurnEdit } from './types';
+import {
+	parseQueuedTurnEdit,
+	readRequestedTabId,
+	readTurnAgentText,
+	readTurnEntryId,
+} from './types';
 
 /** One thing to do to a peer's agent. */
 export type PeerAgentAction =
@@ -60,10 +77,20 @@ export type PeerAgentAction =
 			overrides?: TurnOverrides;
 			/** Queue Held: the host queues it paused, even on an idle tab (`TurnInput.held`). */
 			held?: boolean;
+			/** Agent-only text ahead of the message (`TurnInput.agentContext`). */
+			agentContext?: string;
+			/** Agent-only notes behind the message (`TurnInput.agentNotes`). */
+			agentNotes?: string;
+			/** The id the host gives the message's transcript entry (`TurnInput.entryId`). */
+			entryId?: string;
 	  }
 	/** Stop a tab's turn; without `tabId`, every busy tab of the agent (the Stop pill). */
 	| { kind: 'interrupt'; tabId?: string }
-	| { kind: 'new-tab' }
+	/**
+	 * `tabId`: the id this client already drew the tab under (R15); the host takes it when no tab
+	 * of the agent has it, else answers its own id. An older host ignores it.
+	 */
+	| { kind: 'new-tab'; tabId?: string }
 	/** An empty name clears it, so the tab shows its session id label again. */
 	| { kind: 'rename-tab'; tabId: string; name: string }
 	| { kind: 'star-tab'; tabId: string; starred: boolean }
@@ -95,9 +122,23 @@ export type PeerAgentAction =
 	 * Consult the host's agent for an agent on this machine (a typed `@mention`, `maestro-cli
 	 * ask`): the host runs the consult in its own hidden consult tab and records it in its History,
 	 * as a consult of a local agent does here. The asker is not on the host, so it sends its own
-	 * windowed context and name (`RemoteAskerContext`).
+	 * windowed context and name (`RemoteAskerContext`). `asker` is the asking agent and tab here:
+	 * with this machine's hostname it becomes the asker key the host keeps one consult tab per.
 	 */
-	| ({ kind: 'consult'; question: string } & RemoteAskerContext)
+	| ({
+			kind: 'consult';
+			question: string;
+			asker?: { agentId: string; tabId: string };
+	  } & Omit<RemoteAskerContext, 'askerKey'>)
+	/**
+	 * Stop on the asking tab: end the consults that tab (`asker`, as the consult named it) has
+	 * running on the host, which end there as stopped ones, as main ends a local target's.
+	 */
+	| { kind: 'consult-cancel'; asker: { agentId: string; tabId: string } }
+	/** Read the agent's closed-tab stack on the host (Quick Chat, Cmd+Shift+T). */
+	| { kind: 'closed-tabs' }
+	/** Reopen a closed tab on the host in the background: the newest, or the one closed as `tabId`. */
+	| { kind: 'reopen-tab'; index?: number; tabId?: string }
 	/** Change the agent's settings on the host (Federation settings sync). `ssh` is never sent. */
 	| { kind: 'update-agent'; patch: AgentPatch }
 	/** Change one tab's composer settings on the host. */
@@ -107,7 +148,9 @@ export type PeerAgentAction =
 	/** Start a goal-driven Auto Run on the host. */
 	| { kind: 'goal-run'; launch: GoalRunLaunchInput }
 	/** Stop the host's run, or answer its pause (resume, skip the document, abort). */
-	| { kind: 'auto-run-control'; control: AutoRunControl };
+	| { kind: 'auto-run-control'; control: AutoRunControl }
+	/** The Thought Stream's Steer on the host's run: send, list, cancel, or dismiss a note. */
+	| { kind: 'steer-auto-run'; input: SteeringCommandInput };
 
 /** What a person can do to a running Auto Run from another machine. */
 export type AutoRunControl = 'stop' | 'resume' | 'skip' | 'abort';
@@ -116,16 +159,61 @@ const AUTO_RUN_CONTROLS: readonly AutoRunControl[] = ['stop', 'resume', 'skip', 
 
 export type PeerAgentActionKind = PeerAgentAction['kind'];
 
+/** How long a Stop waits for its read of the host queue before it stops without it. */
+export const STOP_QUEUE_READ_MS = 1_500;
+
+async function queueReadBeforeStop(
+	client: MaestroClient,
+	agentId: string
+): Promise<Awaited<ReturnType<MaestroClient['turns']['queue']['list']>> | undefined> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const late = new Promise<undefined>((resolve) => {
+		timer = setTimeout(() => resolve(undefined), STOP_QUEUE_READ_MS);
+	});
+	try {
+		return await Promise.race([client.turns.queue.list(agentId), late]);
+	} catch {
+		// A read that fails never fails the Stop: the answer goes without the list.
+		return undefined;
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
+/**
+ * What a Stop's answer tells the client about the host's queue at the Stop, for the consults of
+ * waiting messages the Stop may have ended (M25, M27).
+ */
+export interface HostStopAnswer {
+	/**
+	 * The host's queue item ids still waiting, read from the host just before it was told to stop
+	 * (its live queue, on a desktop host too): one waiting here waited through the Stop, one gone
+	 * had started or gone before it (M25). Absent when the read failed.
+	 */
+	waitingAtStop?: string[];
+	/**
+	 * The host's queue items whose turns the Stop ended, named by the host in the same tick as
+	 * its stop (a desktop host of this build). Present, maybe empty, only when the host names
+	 * them: then a waiting message not named was not the stopped turn (M27).
+	 */
+	stoppedItemIds?: string[];
+	/**
+	 * The host named nothing and its queue frames can arrive after its answer (an older desktop
+	 * host, whose frames trail its writes): a message still listed may have been the stopped turn.
+	 */
+	queueFramesTrail?: true;
+}
+
 /** What the host answered, per action. */
 export type PeerAgentActionResult =
 	| { kind: 'send'; receipt: TurnSendReceipt }
-	| {
+	| ({
 			kind: 'interrupt';
 			/** The tabs the action asked the host to stop. */
 			targetTabIds: string[];
 			/** The tabs the host reports it stopped. */
 			stoppedTabIds: string[];
-	  }
+	  } & HostStopAnswer)
 	| { kind: 'new-tab'; tabId: string }
 	| { kind: 'rename-tab'; tabId: string }
 	| { kind: 'star-tab'; tabId: string; starred: boolean }
@@ -147,6 +235,12 @@ export type PeerAgentActionResult =
 	| { kind: 'side-question'; tabId: string; answer: string }
 	/** `agentName`: the consulted agent's name, as the host reports it. */
 	| { kind: 'consult'; answer: string; agentName?: string }
+	/** `canceled`: how many consults the host stopped (0: none was running, or it already ended). */
+	| { kind: 'consult-cancel'; canceled: number }
+	/** The host's stack, newest first, bounded (`parseWireClosedTabs()`). */
+	| { kind: 'closed-tabs'; closedTabs: ClosedTabSummary[] }
+	/** `tabId`: the tab open on the host now. `wasDuplicate`: it was already open. */
+	| { kind: 'reopen-tab'; tabId: string; wasDuplicate?: boolean }
 	| { kind: 'update-agent'; applied: AgentPatchField[]; notices?: string[] }
 	| { kind: 'update-tab'; tabId: string }
 	/** The host accepted the launch; the run's progress arrives as `autorun` events. */
@@ -154,7 +248,9 @@ export type PeerAgentActionResult =
 	/** `tabId`: the tab the host shows the goal run on, when it says. */
 	| { kind: 'goal-run'; tabId?: string }
 	/** The host took the control; the run's `autorun` events show it land. */
-	| { kind: 'auto-run-control'; control: AutoRunControl };
+	| { kind: 'auto-run-control'; control: AutoRunControl }
+	/** The host's answer, a refusal included (`success: false`). */
+	| { kind: 'steer-auto-run'; result: SteeringCommandResult };
 
 /** The agent fields an action reads: interrupt picks the busy tabs from the record. */
 export type PeerActionAgent = Pick<AgentRecord, 'id' | 'aiTabs'>;
@@ -175,11 +271,15 @@ const ACTION_KINDS: readonly PeerAgentActionKind[] = [
 	'send-now-queued',
 	'side-question',
 	'consult',
+	'consult-cancel',
+	'closed-tabs',
+	'reopen-tab',
 	'update-agent',
 	'update-tab',
 	'auto-run',
 	'goal-run',
 	'auto-run-control',
+	'steer-auto-run',
 ];
 
 /**
@@ -190,6 +290,29 @@ const ACTION_KINDS: readonly PeerAgentActionKind[] = [
 export interface PeerActionContext {
 	/** This machine's hostname: a send stamps its History entry with it on the host (`originHost`). */
 	originHost?: string;
+}
+
+/** An action the host's client has no call for (an older host): a stated refusal. */
+function unsupportedAction(
+	method: ClientMethod,
+	what: string
+): ClientResult<PeerAgentActionResult> {
+	return {
+		ok: false,
+		error: { code: 'unsupported', message: `This host cannot ${what}.`, method },
+	};
+}
+
+/** The asker key the host keeps a consult tab per: this machine, the asking agent, its tab. */
+function remoteAskerKeyOf(
+	asker: { agentId: string; tabId: string },
+	context: PeerActionContext
+): string {
+	return buildRemoteAskerKey({
+		machine: context.originHost ?? '',
+		agentId: asker.agentId,
+		tabId: asker.tabId,
+	});
 }
 
 export async function runPeerAgentAction(
@@ -207,6 +330,9 @@ export async function runPeerAgentAction(
 				...(context.originHost ? { originHost: context.originHost } : {}),
 				...(action.overrides ? { overrides: action.overrides } : {}),
 				...(action.held === true ? { held: true } : {}),
+				...(action.agentContext ? { agentContext: action.agentContext } : {}),
+				...(action.agentNotes ? { agentNotes: action.agentNotes } : {}),
+				...(action.entryId ? { entryId: action.entryId } : {}),
 			});
 			return sent.ok ? { ok: true, value: { kind: 'send', receipt: sent.value } } : sent;
 		}
@@ -214,16 +340,41 @@ export async function runPeerAgentAction(
 			const targetTabIds = action.tabId
 				? [action.tabId]
 				: (agent.aiTabs ?? []).filter((tab) => tab.state === 'busy').map((tab) => tab.id);
+			// The host's own queue as it stands just before the Stop: a desktop host's queue frames
+			// trail its writes by seconds, so only this read says which message the Stop ended (M25).
+			// Bounded: a slow read never holds up the Stop, it only leaves the answer without it.
+			const waiting = targetTabIds.length ? await queueReadBeforeStop(client, agent.id) : undefined;
 			const stoppedTabIds: string[] = [];
+			// Named by every tab's answer, or by none: one tab the host could not name for leaves the
+			// Stop unnamed, so no waiting message is cleared on a partial answer.
+			let stoppedItemIds: string[] | undefined = [];
 			for (const tabId of targetTabIds) {
 				const stopped = await client.turns.interrupt(agent.id, tabId);
 				if (!stopped.ok) return stopped;
 				if (stopped.value.stopped) stoppedTabIds.push(tabId);
+				stoppedItemIds = stopped.value.stoppedItemIds
+					? stoppedItemIds && [...stoppedItemIds, ...stopped.value.stoppedItemIds]
+					: undefined;
 			}
-			return { ok: true, value: { kind: 'interrupt', targetTabIds, stoppedTabIds } };
+			const named = targetTabIds.length > 0 && stoppedItemIds;
+			return {
+				ok: true,
+				value: {
+					kind: 'interrupt',
+					targetTabIds,
+					stoppedTabIds,
+					...(waiting?.ok ? { waitingAtStop: waiting.value.map((item) => item.itemId) } : {}),
+					...(named ? { stoppedItemIds: [...new Set(named)] } : {}),
+					...(!named && client.connection?.host?.()?.kind === 'desktop'
+						? { queueFramesTrail: true as const }
+						: {}),
+				},
+			};
 		}
 		case 'new-tab': {
-			const created = await client.tabs.create(agent.id);
+			const created = action.tabId
+				? await client.tabs.create(agent.id, { tabId: action.tabId })
+				: await client.tabs.create(agent.id);
 			return created.ok
 				? { ok: true, value: { kind: 'new-tab', tabId: created.value.tabId } }
 				: created;
@@ -323,6 +474,7 @@ export async function runPeerAgentAction(
 				question: action.question,
 				...(action.transcript ? { transcript: action.transcript } : {}),
 				...(action.fromAgentName ? { fromAgentName: action.fromAgentName } : {}),
+				...(action.asker ? { askerKey: remoteAskerKeyOf(action.asker, context) } : {}),
 				...(action.handoffAnswer !== undefined ? { handoffAnswer: action.handoffAnswer } : {}),
 			});
 			return asked.ok
@@ -335,6 +487,38 @@ export async function runPeerAgentAction(
 						},
 					}
 				: asked;
+		}
+		case 'consult-cancel': {
+			if (!client.consults.cancel) return unsupportedAction('consults.cancel', 'stop a consult');
+			const stopped = await client.consults.cancel({
+				askerKey: remoteAskerKeyOf(action.asker, context),
+			});
+			return stopped.ok
+				? { ok: true, value: { kind: 'consult-cancel', canceled: stopped.value.canceled } }
+				: stopped;
+		}
+		case 'closed-tabs': {
+			if (!client.tabs.closed) return unsupportedAction('tabs.closed', 'keep closed tabs');
+			const read = await client.tabs.closed(agent.id);
+			return read.ok
+				? { ok: true, value: { kind: 'closed-tabs', closedTabs: parseWireClosedTabs(read.value) } }
+				: read;
+		}
+		case 'reopen-tab': {
+			if (!client.tabs.reopen) return unsupportedAction('tabs.reopen', 'reopen a closed tab');
+			const reopened = await client.tabs.reopen(agent.id, {
+				...(action.tabId ? { tabId: action.tabId } : { index: action.index ?? 0 }),
+			});
+			return reopened.ok
+				? {
+						ok: true,
+						value: {
+							kind: 'reopen-tab',
+							tabId: reopened.value.tabId,
+							...(reopened.value.wasDuplicate ? { wasDuplicate: true } : {}),
+						},
+					}
+				: reopened;
 		}
 		case 'update-agent': {
 			const updated = await client.agents.update(agent.id, action.patch);
@@ -377,7 +561,28 @@ export async function runPeerAgentAction(
 				? { ok: true, value: { kind: 'auto-run-control', control: action.control } }
 				: controlled;
 		}
+		case 'steer-auto-run': {
+			const steered = await client.autoRun.steer(agent.id, action.input);
+			return steered.ok
+				? { ok: true, value: { kind: 'steer-auto-run', result: steered.value } }
+				: steered;
+		}
 	}
+}
+
+/**
+ * A steering command that crossed a process boundary, read as the host reads one
+ * (`parseSteeringCommandRequest()`), so an over-long note is refused here, never cut.
+ */
+function parseSteeringInput(raw: unknown): SteeringCommandInput {
+	if (!raw || typeof raw !== 'object') throw new Error('steer-auto-run needs an input');
+	const parsed = parseSteeringCommandRequest({
+		...(raw as Record<string, unknown>),
+		sessionId: 'agent',
+	});
+	if (!parsed.ok) throw new Error(parsed.error);
+	const { sessionId: _agent, background: _notice, ...input } = parsed.request;
+	return input;
 }
 
 /** A send's images: data URLs only. Anything else in the list is refused, not dropped. */
@@ -416,6 +621,11 @@ export function parsePeerAgentAction(raw: unknown): PeerAgentAction {
 				throw new Error('There is nothing to send.');
 			}
 			const overrides = value.overrides == null ? undefined : parseTurnOverrides(value.overrides);
+			const agentContext = readTurnAgentText(value.agentContext, 'agentContext');
+			if (!agentContext.ok) throw new Error(agentContext.error);
+			const agentNotes = readTurnAgentText(value.agentNotes, 'agentNotes');
+			if (!agentNotes.ok) throw new Error(agentNotes.error);
+			const entryId = readTurnEntryId(value.entryId);
 			return {
 				kind,
 				tabId: tabId(),
@@ -424,12 +634,17 @@ export function parsePeerAgentAction(raw: unknown): PeerAgentAction {
 				...(nonEmptyString(value.dispatchId) ? { dispatchId: value.dispatchId } : {}),
 				...(overrides ? { overrides } : {}),
 				...(value.held === true ? { held: true } : {}),
+				...(agentContext.value ? { agentContext: agentContext.value } : {}),
+				...(agentNotes.value ? { agentNotes: agentNotes.value } : {}),
+				...(entryId ? { entryId } : {}),
 			};
 		}
 		case 'interrupt':
 			return value.tabId === undefined ? { kind } : { kind, tabId: tabId() };
-		case 'new-tab':
-			return { kind };
+		case 'new-tab': {
+			const requested = readRequestedTabId(value.tabId);
+			return requested ? { kind, tabId: requested } : { kind };
+		}
 		case 'rename-tab':
 			if (typeof value.name !== 'string') throw new Error('Missing tab name');
 			return { kind, tabId: tabId(), name: value.name.trim() };
@@ -485,6 +700,7 @@ export function parsePeerAgentAction(raw: unknown): PeerAgentAction {
 		case 'consult': {
 			if (!nonEmptyString(value.question)) throw new Error('The question is empty.');
 			const transcript = parseWireTranscript(value.transcript);
+			const asker = parseAsker(value.asker);
 			return {
 				kind,
 				question: value.question.trim(),
@@ -492,8 +708,26 @@ export function parsePeerAgentAction(raw: unknown): PeerAgentAction {
 				...(nonEmptyString(value.fromAgentName)
 					? { fromAgentName: value.fromAgentName.trim() }
 					: {}),
+				...(asker ? { asker } : {}),
 				...(typeof value.handoffAnswer === 'string' ? { handoffAnswer: value.handoffAnswer } : {}),
 			};
+		}
+		case 'closed-tabs':
+			return { kind };
+		case 'reopen-tab': {
+			if (typeof value.tabId === 'string' && value.tabId.trim()) {
+				return { kind, tabId: value.tabId.trim() };
+			}
+			const index = value.index ?? 0;
+			if (typeof index !== 'number' || !Number.isInteger(index) || index < 0) {
+				throw new Error('index must be a non-negative integer');
+			}
+			return { kind, index };
+		}
+		case 'consult-cancel': {
+			const asker = parseAsker(value.asker);
+			if (!asker) throw new Error('Missing asker');
+			return { kind, asker };
 		}
 		case 'update-agent':
 			return { kind, patch: parseAgentPatch(value.patch) };
@@ -510,7 +744,18 @@ export function parsePeerAgentAction(raw: unknown): PeerAgentAction {
 			}
 			return { kind, control };
 		}
+		case 'steer-auto-run':
+			return { kind, input: parseSteeringInput(value.input) };
 	}
+}
+
+/** The asking agent and tab a consult names, or undefined when either is missing. */
+function parseAsker(raw: unknown): { agentId: string; tabId: string } | undefined {
+	if (!raw || typeof raw !== 'object') return undefined;
+	const asker = raw as Record<string, unknown>;
+	return nonEmptyString(asker.agentId) && nonEmptyString(asker.tabId)
+		? { agentId: asker.agentId, tabId: asker.tabId }
+		: undefined;
 }
 
 function launchRecord(raw: unknown): Record<string, unknown> {

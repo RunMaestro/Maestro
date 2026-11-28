@@ -97,6 +97,7 @@ import {
 	computeOmpCatalogKey,
 } from '../../../../main/agents/omp-model-catalog';
 import { runAsActingUser } from '../../../../main/web-server/auth/acting-user';
+import { setComeHomeRunner } from '../../../../main/federation/come-home';
 import {
 	noteTurnActor,
 	resolveTurnActor,
@@ -440,6 +441,7 @@ describe('process IPC handlers', () => {
 			resize: vi.fn(),
 			getAll: vi.fn().mockReturnValue([]),
 			get: vi.fn(),
+			startRestoredDurableTurns: vi.fn(),
 			on: vi.fn(),
 			off: vi.fn(),
 			runCommand: vi.fn(),
@@ -523,6 +525,7 @@ describe('process IPC handlers', () => {
 				'process:write',
 				'process:steer',
 				'process:broadcast-user-input',
+				'process:broadcast-transcript-changed',
 				'process:interrupt',
 				'process:closeAgent',
 				'process:kill',
@@ -544,6 +547,33 @@ describe('process IPC handlers', () => {
 			}
 			expect(handlers.size).toBe(expectedChannels.length);
 			expect(ipcMain.on).toHaveBeenCalledWith('concerto-html:release', expect.any(Function));
+		});
+	});
+
+	describe('process:broadcast-transcript-changed (M13)', () => {
+		it("tells this host's Federation clients to read the tab again, and ignores malformed ids", async () => {
+			const safeSendSpy = vi.fn();
+			deps = { ...deps, safeSend: safeSendSpy };
+			handlers.clear();
+			vi.mocked(ipcMain.handle).mockImplementation((channel, h) => {
+				handlers.set(channel, h);
+			});
+			registerProcessHandlers(deps);
+			const handler = handlers.get('process:broadcast-transcript-changed')!;
+
+			await handler({} as any, 'agent-1', 'tab-2');
+			expect(safeSendSpy).toHaveBeenCalledExactlyOnceWith(
+				'process:transcript-changed',
+				'agent-1-ai-tab-2',
+				'agent-1',
+				'tab-2'
+			);
+
+			safeSendSpy.mockClear();
+			await handler({} as any, 'agent-1', 42);
+			await handler({} as any, '', 'tab-2');
+			await handler({} as any, { id: 'x' }, 'tab-2');
+			expect(safeSendSpy).not.toHaveBeenCalled();
 		});
 	});
 
@@ -680,9 +710,12 @@ describe('process IPC handlers', () => {
 			mockSessionsStore.get.mockImplementation((key, fallback) =>
 				key === 'sessions' ? [lifted] : fallback
 			);
-			// Hosting is opt-in: the refusal applies only once it is switched on.
+			// Hosting is opt-in: the refusal applies only once it is switched on, after the
+			// default-off migration ran.
 			mockSettingsStore.get.mockImplementation((key, fallback) =>
-				key === 'federationHostedAgents' ? true : fallback
+				key === 'federationHostedAgents' || key === 'migration_federationHostingDefaultOffV1'
+					? true
+					: fallback
 			);
 			mockAgentDetector.getAgent.mockResolvedValue({
 				id: 'claude-code',
@@ -725,8 +758,11 @@ describe('process IPC handlers', () => {
 				mockSessionsStore.get.mockImplementation((key, fallback) =>
 					key === 'sessions' ? [agent] : fallback
 				);
+				// Hosting on, after the default-off migration ran (the gate reads both).
 				mockSettingsStore.get.mockImplementation((key, fallback) =>
-					key === 'federationHostedAgents' ? true : fallback
+					key === 'federationHostedAgents' || key === 'migration_federationHostingDefaultOffV1'
+						? true
+						: fallback
 				);
 				mockAgentDetector.getAgent.mockResolvedValue({
 					id: 'claude-code',
@@ -757,7 +793,7 @@ describe('process IPC handlers', () => {
 			}
 		);
 
-		it('runs a lifted agent as its SSH agent while hosting was never switched on', async () => {
+		it('with hosting off, refuses a lifted agent turn until it is home, but not a shell', async () => {
 			const lifted = {
 				id: 'lifted-agent',
 				name: 'Lifted',
@@ -787,7 +823,122 @@ describe('process IPC handlers', () => {
 				}
 			).catch((error: Error) => error);
 
-			expect(outcome instanceof Error ? outcome.message : '').not.toContain('build-box');
+			// It would resume the provider session its host owns: refused until the come-home job
+			// clears the pointer. The window holds the message in the queue meanwhile.
+			expect(outcome instanceof Error ? outcome.message : '').toContain(
+				'"Lifted" is still on its Federation host. Bringing this agent back from build-box.'
+			);
+			expect(mockProcessManager.spawn).not.toHaveBeenCalled();
+
+			// R3: once a run could not bring it home, the refusal says why, as its queued card does.
+			setComeHomeRunner({
+				run: vi.fn(),
+				lastReport: () => ({
+					startedAt: 1,
+					finishedAt: 2,
+					agents: [
+						{
+							id: 'lifted-agent',
+							name: 'Lifted',
+							from: 'build-box:host-1',
+							result: 'failed',
+							reason: 'This machine could not restore it: timed out.',
+							notices: [],
+						},
+					],
+				}),
+			});
+			try {
+				const refused = await handlers.get('process:spawn')!(
+					{},
+					{
+						sessionId: 'lifted-agent-ai-tab',
+						toolType: 'claude-code',
+						cwd: '/project',
+						command: 'claude',
+						args: [],
+					}
+				).catch((error: Error) => error);
+				expect(refused instanceof Error ? refused.message : '').toBe(
+					'"Lifted" is still on its Federation host. Waiting to bring this agent back from build-box: This machine could not restore it: timed out. Maestro tries again every 5 minutes. Its messages wait in its queue.'
+				);
+			} finally {
+				setComeHomeRunner(null);
+			}
+			expect(mockProcessManager.spawn).not.toHaveBeenCalled();
+
+			const shell = await handlers.get('process:spawn')!(
+				{},
+				{
+					sessionId: 'lifted-agent-terminal-1',
+					toolType: 'terminal',
+					cwd: '/project',
+					command: 'zsh',
+					args: [],
+				}
+			).catch((error: Error) => error);
+			expect(shell instanceof Error ? shell.message : '').not.toContain('Federation host');
+		});
+
+		it('holds a lifted agent for the come-home job while the default-off migration could not write', async () => {
+			// The old `true` is still on disk with no marker: the gate keeps hosting off, so the
+			// launch guard must too, or the agent would be sent to a host no mirror reaches.
+			const lifted = {
+				id: 'lifted-agent',
+				name: 'Lifted',
+				toolType: 'claude-code',
+				cwd: '/project',
+				aiTabs: [{ id: 'tab' }],
+				liftedTo: { peer: 'build-box', agentId: 'host-1', at: 1 },
+			};
+			mockSessionsStore.get.mockImplementation((key, fallback) =>
+				key === 'sessions' ? [lifted] : fallback
+			);
+			mockSettingsStore.get.mockImplementation((key: string, fallback: unknown) => {
+				if (key === 'federationHostedAgents' || key === 'federationAutoMove') return true;
+				if (key === 'sshRemotes') {
+					return [
+						{
+							id: 'remote-1',
+							name: 'Dev Server',
+							host: 'dev.example.com',
+							port: 22,
+							username: 'devuser',
+							privateKeyPath: '',
+							enabled: true,
+						},
+					];
+				}
+				return fallback;
+			});
+			mockAgentDetector.getAgent.mockResolvedValue({
+				id: 'claude-code',
+				path: '/usr/bin/claude',
+				requiresPty: false,
+			});
+			mockProcessManager.spawn.mockReturnValue({ success: true, pid: 123 });
+
+			const outcome = await handlers.get('process:spawn')!(
+				{},
+				{
+					sessionId: 'lifted-agent-ai-tab',
+					toolType: 'claude-code',
+					cwd: '/project',
+					command: 'claude',
+					args: [],
+					sessionSshRemoteConfig: { enabled: true, remoteId: 'remote-1' },
+				}
+			).catch((error: Error) => error);
+
+			// Hosting reads off, as the gate reads it: never the hosted refusal that points at the
+			// host. The agent waits for the come-home job instead, which brings it back to run here
+			// over SSH; until then a turn would resume the provider session its host owns.
+			const message = outcome instanceof Error ? outcome.message : '';
+			expect(message).not.toContain('Send to build-box:host-1 instead.');
+			expect(message).toContain(
+				'"Lifted" is still on its Federation host. Bringing this agent back from build-box.'
+			);
+			expect(mockProcessManager.spawn).not.toHaveBeenCalled();
 		});
 
 		it('binds an announced first desktop provider id before a CLI resume can start', async () => {
@@ -3112,6 +3263,65 @@ describe('process IPC handlers', () => {
 	});
 
 	describe('process:getActiveProcesses', () => {
+		// F-H6-4: a confirmed quit reads the answer a stream-json turn still holds in main.
+		it('returns the answer a turn still holds only when asked, and none once its result was sent', async () => {
+			mockProcessManager.getAll.mockReturnValue([
+				{ sessionId: 'a-ai-t1', toolType: 'claude-code', pid: 1, streamedText: 'partial' },
+				{
+					sessionId: 'a-ai-t2',
+					toolType: 'claude-code',
+					pid: 2,
+					streamedText: 'whole',
+					resultEmitted: true,
+				},
+			]);
+			const handler = handlers.get('process:getActiveProcesses')!;
+			const asked = await handler({}, { includeChildProcesses: false, includeUnsentAnswer: true });
+			expect(asked.map((p: any) => p.unsentAnswer)).toEqual(['partial', undefined]);
+			const plain = await handler({}, { includeChildProcesses: false });
+			expect(plain.map((p: any) => p.unsentAnswer)).toEqual([undefined, undefined]);
+		});
+
+		it('marks a durable SSH turn a quit leaves running, only when asked and only before a Stop', async () => {
+			mockProcessManager.getAll.mockReturnValue([
+				{ sessionId: 'a-ai-t1', toolType: 'claude-code', pid: 1, detachDurableTurn: vi.fn() },
+				{
+					sessionId: 'a-ai-t2',
+					toolType: 'claude-code',
+					pid: 2,
+					detachDurableTurn: vi.fn(),
+					interrupted: true,
+				},
+				{ sessionId: 'a-ai-t3', toolType: 'claude-code', pid: 3 },
+			]);
+			const handler = handlers.get('process:getActiveProcesses')!;
+			const asked = await handler({}, { includeChildProcesses: false, includeUnsentAnswer: true });
+			expect(asked.map((p: any) => p.outlivesQuit)).toEqual([true, undefined, undefined]);
+			const plain = await handler({}, { includeChildProcesses: false });
+			expect(plain.map((p: any) => p.outlivesQuit)).toEqual([undefined, undefined, undefined]);
+		});
+
+		it('starts the durable SSH turns restored from the last run once a renderer asks, after it answers', async () => {
+			// A terminal whose child lookup is slow: the answer is not built yet.
+			let finishLookup!: (children: never[]) => void;
+			vi.mocked(getChildProcesses).mockImplementationOnce(
+				() => new Promise((resolve) => (finishLookup = resolve))
+			);
+			mockProcessManager.getAll.mockReturnValue([
+				{ sessionId: 'agent-1-terminal-1', toolType: 'terminal', pid: 77, isTerminal: true },
+			]);
+			const handler = handlers.get('process:getActiveProcesses')!;
+			const answer = handler({}, {});
+			await new Promise((resolve) => setImmediate(resolve));
+			await new Promise((resolve) => setImmediate(resolve));
+			expect(mockProcessManager.startRestoredDurableTurns).not.toHaveBeenCalled();
+			finishLookup([]);
+			const result = await answer;
+			expect(result).toEqual([expect.objectContaining({ sessionId: 'agent-1-terminal-1' })]);
+			await new Promise((resolve) => setImmediate(resolve));
+			expect(mockProcessManager.startRestoredDurableTurns).toHaveBeenCalledOnce();
+		});
+
 		it('reattaches queued and running Host Relay turns and stops them by real tab identity', async () => {
 			writerGate.enabled = true;
 			let owner: any = {
@@ -4369,7 +4579,13 @@ describe('process IPC handlers', () => {
 			});
 
 			expect(mockProcessManager.spawn).not.toHaveBeenCalled();
-			expect(result).toMatchObject({ success: false, pid: 0 });
+			// The refusal is returned too: no process starts, so no exit settles the
+			// tab, and the renderer settles it with this error instead.
+			expect(result).toMatchObject({
+				success: false,
+				pid: 0,
+				error: expect.stringContaining('"remote-1" no longer exists'),
+			});
 			const window = deps.getMainWindow() as unknown as {
 				webContents: { send: ReturnType<typeof vi.fn> };
 			};

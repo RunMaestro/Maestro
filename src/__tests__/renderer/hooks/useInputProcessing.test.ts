@@ -34,6 +34,13 @@ vi.mock('../../../renderer/services/hostedTurns', async (importOriginal) => {
 	};
 });
 
+// A hosted send its host could not take is kept for a retry; its own suite covers the keep.
+vi.mock('../../../renderer/services/hostedQueuedTurn', async (importOriginal) => {
+	const actual =
+		await importOriginal<typeof import('../../../renderer/services/hostedQueuedTurn')>();
+	return { ...actual, keepTurnForHost: vi.fn(() => true) };
+});
+
 // Steer Running Turn on a hosted agent steers the item the host queued; its own suite covers it.
 vi.mock('../../../renderer/services/chatSteering', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('../../../renderer/services/chatSteering')>();
@@ -58,6 +65,11 @@ import { useInputProcessing } from '../../../renderer/hooks/input/useInputProces
 import { askSideQuestion } from '../../../renderer/services/sideQuestion';
 import { dispatchShellCommand } from '../../../renderer/services/shellCommand';
 import { sendHostedTurn } from '../../../renderer/services/hostedTurns';
+import { keepTurnForHost } from '../../../renderer/services/hostedQueuedTurn';
+import {
+	holdHostedTabLine,
+	resetHostedTabLinesForTest,
+} from '../../../renderer/utils/hostedTabLine';
 import { usePeerMirrorStore } from '../../../renderer/stores/peerMirrorStore';
 import {
 	createMirroredPeer,
@@ -89,10 +101,16 @@ import type {
 	CustomAICommand,
 	BatchRunState,
 	QueuedItem,
+	LogEntry,
 } from '../../../renderer/types';
 import type { GrokCommandDiscoveryResult } from '../../../main/agents/grok-skills';
 import { createMockAITab, createMockDesignPick } from '../../helpers/mockTab';
-import { createMockSession as baseCreateMockSession } from '../../helpers/mockSession';
+import {
+	AGENT_MODES,
+	createModeSession,
+	createMockSession as baseCreateMockSession,
+	type AgentMode,
+} from '../../helpers/mockSession';
 
 // Create a mock AITab
 const createMockTab = (overrides: Partial<AITab> = {}): AITab =>
@@ -757,6 +775,36 @@ describe('useInputProcessing', () => {
 			expect(updatedSessions[0].executionQueue[0].type).toBe('command');
 			expect(updatedSessions[0].executionQueue[0].command).toBe('/test');
 			expect(updatedSessions[0].executionQueue[0].querySource).toBe('user');
+		});
+
+		it('queues a command to an agent still moved onto a host, unpaused, and runs nothing', async () => {
+			vi.useFakeTimers();
+			const moved = createMockSession({
+				state: 'idle',
+				executionQueue: [],
+				liftedTo: { peer: 'build-box', agentId: 'host-1', at: 1 },
+			});
+			const deps = createDeps({
+				activeSession: moved,
+				inputValue: '/commit',
+				customAICommands: customCommands,
+			});
+			const { result } = renderHook(() => useInputProcessing(deps));
+
+			await act(async () => {
+				await result.current.processInput();
+			});
+			await act(async () => {
+				vi.advanceTimersByTime(100);
+			});
+
+			expect(mockProcessQueuedItemRef.current).not.toHaveBeenCalled();
+			const setSessionsCall = mockSetSessions.mock.calls[0][0];
+			const [updated] = setSessionsCall([moved]);
+			expect(updated.executionQueue).toHaveLength(1);
+			expect(updated.executionQueue[0]).toMatchObject({ type: 'command', command: '/commit' });
+			expect(updated.executionQueue[0].paused).toBeUndefined();
+			vi.useRealTimers();
 		});
 
 		describe('forced parallel for slash commands', () => {
@@ -1796,11 +1844,178 @@ describe('useInputProcessing', () => {
 				session.activeTabId,
 				'hello',
 				expect.any(Array),
-				{ held: false }
+				{ held: false, nameFrom: { text: 'hello' }, onHostUnavailable: expect.any(Function) }
 			);
 			expect(window.maestro.process.spawn).not.toHaveBeenCalled();
-			expect(mockSetSessions).not.toHaveBeenCalled();
+			// Nothing is drawn here: the host's record brings the bubble. Only Up-arrow recall is.
+			const live = useSessionStore.getState().sessions.find((s) => s.id === session.id)!;
+			expect(live.aiTabs).toEqual(session.aiTabs);
+			expect(live.aiCommandHistory).toEqual(['hello']);
 			expect(mockSetInputValue).toHaveBeenCalledWith('');
+		});
+
+		it('keeps a message the host could not take (not connected) for a retry, and clears the draft', async () => {
+			vi.mocked(sendHostedTurn).mockClear();
+			vi.mocked(keepTurnForHost).mockClear();
+			vi.mocked(keepTurnForHost).mockReturnValue(true);
+			vi.mocked(sendHostedTurn).mockImplementation(async (_s, _t, _x, _i, opts) => {
+				opts?.onHostUnavailable?.('Not connected to peer "build-box" (lost). Nothing was sent.');
+				return null;
+			});
+			const session = createMockSession({ liftedTo });
+			const deps = createDeps({ activeSession: session, inputValue: 'hello' });
+			const { result } = renderHook(() => useInputProcessing(deps));
+
+			await act(async () => {
+				await result.current.processInput();
+			});
+
+			expect(keepTurnForHost).toHaveBeenCalledWith(
+				session.id,
+				expect.objectContaining({ type: 'message', text: 'hello', tabId: session.activeTabId }),
+				'Not connected to peer "build-box" (lost). Nothing was sent.'
+			);
+			expect(useNotificationStore.getState().toasts).toHaveLength(0);
+			expect(mockSetInputValue).toHaveBeenCalledWith('');
+			expect(window.maestro.process.spawn).not.toHaveBeenCalled();
+			vi.mocked(sendHostedTurn).mockReset();
+			vi.mocked(sendHostedTurn).mockResolvedValue({ status: 'started' });
+		});
+
+		it('queues a custom command behind a turn of the tab still on its way to the host (CodeRabbit on #2166)', async () => {
+			vi.useFakeTimers();
+			vi.mocked(sendHostedTurn).mockClear();
+			mockProcessQueuedItemRef.current.mockClear();
+			const session = createMockSession({ liftedTo });
+			holdHostedTabLine(session.id, session.activeTabId, 'send:on-its-way', { handingOver: true });
+			try {
+				const deps = createDeps({
+					activeSession: session,
+					inputValue: '/commit',
+					customAICommands: [
+						{
+							id: 'commit',
+							command: '/commit',
+							description: 'Commit changes',
+							prompt: 'Please commit all outstanding changes.',
+						},
+					],
+				});
+				const { result } = renderHook(() => useInputProcessing(deps));
+				await act(async () => {
+					await result.current.processInput();
+				});
+				await act(async () => {
+					vi.advanceTimersByTime(100);
+				});
+
+				// It waits in this machine's line for the drain: not run, not sent past the turn.
+				expect(mockProcessQueuedItemRef.current).not.toHaveBeenCalled();
+				expect(sendHostedTurn).not.toHaveBeenCalled();
+			} finally {
+				resetHostedTabLinesForTest();
+				vi.useRealTimers();
+			}
+		});
+
+		it('keeps a draft typed while the hosted send was in flight when the message is kept', async () => {
+			vi.mocked(keepTurnForHost).mockClear();
+			vi.mocked(keepTurnForHost).mockReturnValue(true);
+			mockSetInputValue.mockClear();
+			let draft = 'first';
+			vi.mocked(sendHostedTurn).mockImplementation(async (_s, _t, _x, _i, opts) => {
+				// The user types the next message during the host round trip.
+				draft = 'second, typed meanwhile';
+				opts?.onHostUnavailable?.('Not connected to peer "build-box" (lost). Nothing was sent.');
+				return null;
+			});
+			const session = createMockSession({ liftedTo });
+			const deps = createDeps({ activeSession: session, getInputValue: () => draft });
+			const { result } = renderHook(() => useInputProcessing(deps));
+
+			await act(async () => {
+				await result.current.processInput();
+			});
+
+			expect(keepTurnForHost).toHaveBeenCalledWith(
+				session.id,
+				expect.objectContaining({ text: 'first' }),
+				expect.any(String)
+			);
+			expect(mockSetInputValue).not.toHaveBeenCalledWith('');
+			expect(draft).toBe('second, typed meanwhile');
+			vi.mocked(sendHostedTurn).mockReset();
+			vi.mocked(sendHostedTurn).mockResolvedValue({ status: 'started' });
+		});
+
+		it('keeps a message sent behind a waiting retry with a real reason, not an empty one', async () => {
+			vi.mocked(sendHostedTurn).mockClear();
+			vi.mocked(keepTurnForHost).mockClear();
+			vi.mocked(keepTurnForHost).mockReturnValue(true);
+			const session = createMockSession({ liftedTo });
+			const key = `${session.id}:${session.activeTabId}`;
+			useRetryStore.setState({
+				retries: { [key]: { key, sessionId: session.id, tabId: session.activeTabId } as never },
+			});
+			const deps = createDeps({ activeSession: session, inputValue: 'later' });
+			const { result } = renderHook(() => useInputProcessing(deps));
+
+			await act(async () => {
+				await result.current.processInput();
+			});
+
+			expect(sendHostedTurn).not.toHaveBeenCalled();
+			const reason = vi.mocked(keepTurnForHost).mock.calls[0]?.[2];
+			expect(reason).toContain('An earlier message on this tab is waiting for the host');
+			useRetryStore.setState({ retries: {} });
+		});
+
+		it('Queue Held while an earlier message waits for its retry says so and keeps the draft', async () => {
+			vi.mocked(sendHostedTurn).mockClear();
+			vi.mocked(keepTurnForHost).mockReturnValue(false);
+			mockSetInputValue.mockClear();
+			const session = createMockSession({ liftedTo });
+			const key = `${session.id}:${session.activeTabId}`;
+			useRetryStore.setState({
+				retries: { [key]: { key, sessionId: session.id, tabId: session.activeTabId } as never },
+			});
+			const deps = createDeps({ activeSession: session, inputValue: 'later' });
+			const { result } = renderHook(() => useInputProcessing(deps));
+
+			await act(async () => {
+				await result.current.processInput(undefined, { hold: true });
+			});
+
+			expect(sendHostedTurn).not.toHaveBeenCalled();
+			expect(useNotificationStore.getState().toasts[0]?.message).toContain(
+				'An earlier message on this tab is waiting for the host'
+			);
+			expect(mockSetInputValue).not.toHaveBeenCalledWith('');
+			useRetryStore.setState({ retries: {} });
+			vi.mocked(keepTurnForHost).mockReturnValue(true);
+		});
+
+		it('leaves the draft in place when a message the host could not take is not kept', async () => {
+			vi.mocked(keepTurnForHost).mockClear();
+			vi.mocked(keepTurnForHost).mockReturnValue(false);
+			vi.mocked(sendHostedTurn).mockImplementation(async (_s, _t, _x, _i, opts) => {
+				opts?.onHostUnavailable?.('Not connected.');
+				return null;
+			});
+			mockSetInputValue.mockClear();
+			const session = createMockSession({ liftedTo });
+			const deps = createDeps({ activeSession: session, inputValue: 'hello' });
+			const { result } = renderHook(() => useInputProcessing(deps));
+
+			await act(async () => {
+				await result.current.processInput();
+			});
+
+			expect(keepTurnForHost).toHaveBeenCalledTimes(1);
+			expect(mockSetInputValue).not.toHaveBeenCalledWith('');
+			vi.mocked(keepTurnForHost).mockReturnValue(true);
+			vi.mocked(sendHostedTurn).mockReset();
+			vi.mocked(sendHostedTurn).mockResolvedValue({ status: 'started' });
 		});
 
 		it('Queue Held sends the message held to the host, as a local Queue Held queues it paused', async () => {
@@ -1819,7 +2034,7 @@ describe('useInputProcessing', () => {
 				session.activeTabId,
 				'later',
 				expect.any(Array),
-				{ held: true }
+				{ held: true, nameFrom: { text: 'later' }, onHostUnavailable: expect.any(Function) }
 			);
 			expect(useNotificationStore.getState().toasts).toHaveLength(0);
 			expect(window.maestro.process.spawn).not.toHaveBeenCalled();
@@ -1898,7 +2113,7 @@ describe('useInputProcessing', () => {
 							session.activeTabId,
 							command,
 							expect.any(Array),
-							{ held: false }
+							{ held: false, onHostUnavailable: expect.any(Function) }
 						);
 						expect(handler, mode).not.toHaveBeenCalled();
 					} else {
@@ -2178,6 +2393,135 @@ describe('useInputProcessing', () => {
 			expect(settings[0]).toEqual({ model: 'opus', effort: 'high', readOnly: true });
 			expect(settings[1]).toEqual(settings[0]);
 			expect(settings[2]).toEqual(settings[0]);
+		});
+
+		// Parity round 3, N6: Up arrow recalls a sent message in every mode.
+		it('local, SSH, and hosted agents add a sent message to Up-arrow recall', async () => {
+			const actual = await vi.importActual<typeof import('../../../renderer/services/hostedTurns')>(
+				'../../../renderer/services/hostedTurns'
+			);
+			const maestro = window.maestro as unknown as Record<string, unknown>;
+			maestro.federation = {
+				act: vi.fn().mockResolvedValue({
+					ok: true,
+					result: { kind: 'send', receipt: { status: 'started' } },
+				}),
+			};
+			const recalls: Array<string[] | undefined> = [];
+			try {
+				for (const [mode, fields] of modes) {
+					const tab = createMockTab();
+					const { peer } = replacePeerAgents(
+						createMirroredPeer({ peerId: 'build-box', remoteId: 'build-box', name: 'Box' }),
+						[{ id: 'host-1', name: 'Docs', toolType: 'claude-code', aiTabs: [{ id: tab.id }] }],
+						[],
+						1
+					);
+					usePeerMirrorStore.getState().hydrate([{ ...peer, connection: 'connected' }]);
+					if (mode === 'hosted') {
+						vi.mocked(sendHostedTurn).mockImplementationOnce(actual.sendHostedTurn);
+					}
+					const session = createMockSession({
+						state: 'idle',
+						aiTabs: [tab],
+						activeTabId: tab.id,
+						aiCommandHistory: ['earlier'],
+						...fields,
+					});
+					const deps = createDeps({
+						activeSession: session,
+						sessionsRef: { current: [session] },
+						inputValue: '  Fix the login bug  ',
+					});
+					const { result, unmount } = renderHook(() => useInputProcessing(deps));
+					await act(async () => {
+						await result.current.processInput();
+					});
+					unmount();
+					recalls.push(
+						useSessionStore.getState().sessions.find((s) => s.id === session.id)?.aiCommandHistory
+					);
+				}
+			} finally {
+				delete maestro.federation;
+				usePeerMirrorStore.setState({ peers: {} } as never);
+			}
+			expect(recalls[0]).toEqual(['earlier', 'Fix the login bug']);
+			expect(recalls[1]).toEqual(recalls[0]);
+			expect(recalls[2]).toEqual(recalls[0]);
+		});
+
+		// Parity round 3, N1: a hosted tab is named from its first message as a local and an SSH
+		// tab are, through the same namer, and the name reaches the host tab.
+		it('local, SSH, and hosted agents name a new tab from its first message', async () => {
+			const actual = await vi.importActual<typeof import('../../../renderer/services/hostedTurns')>(
+				'../../../renderer/services/hostedTurns'
+			);
+			const federationAct = vi.fn(
+				async (_peer: string, _agent: string, action: { kind: string }) =>
+					action.kind === 'send'
+						? { ok: true, result: { kind: 'send', receipt: { status: 'started' } } }
+						: { ok: true, result: { kind: action.kind } }
+			);
+			const generateTabName = vi.fn().mockResolvedValue('Login Bug Fix');
+			const maestro = window.maestro as unknown as Record<string, unknown>;
+			maestro.federation = { act: federationAct };
+			maestro.tabNaming = { generateTabName };
+			useSettingsStore.setState({ automaticTabNamingEnabled: true } as never);
+			const names: Array<{ name: string | null; asked: string; hostRename?: unknown }> = [];
+			try {
+				for (const [mode, fields] of modes) {
+					federationAct.mockClear();
+					generateTabName.mockClear();
+					const tab = createMockTab({ name: null, agentSessionId: null });
+					const { peer } = replacePeerAgents(
+						createMirroredPeer({ peerId: 'build-box', remoteId: 'build-box', name: 'Box' }),
+						[{ id: 'host-1', name: 'Docs', toolType: 'claude-code', aiTabs: [{ id: tab.id }] }],
+						[],
+						1
+					);
+					usePeerMirrorStore.getState().hydrate([{ ...peer, connection: 'connected' }]);
+					if (mode === 'hosted') {
+						vi.mocked(sendHostedTurn).mockImplementationOnce(actual.sendHostedTurn);
+					}
+					const session = createMockSession({
+						state: 'idle',
+						aiTabs: [tab],
+						activeTabId: tab.id,
+						...fields,
+					});
+					const deps = createDeps({
+						activeSession: session,
+						sessionsRef: { current: [session] },
+						inputValue: 'Fix the login bug',
+					});
+					const { result, unmount } = renderHook(() => useInputProcessing(deps));
+					await act(async () => {
+						await result.current.processInput();
+					});
+					unmount();
+					const named = useSessionStore
+						.getState()
+						.sessions.find((s) => s.id === session.id)
+						?.aiTabs.find((t) => t.id === tab.id);
+					names.push({
+						name: named?.name ?? null,
+						asked: generateTabName.mock.calls[0]?.[0]?.userMessage,
+					});
+					if (mode === 'hosted') {
+						expect(
+							federationAct.mock.calls.map(([, , action]) => action),
+							mode
+						).toContainEqual({ kind: 'rename-tab', tabId: tab.id, name: 'Login Bug Fix' });
+					}
+				}
+			} finally {
+				delete maestro.federation;
+				usePeerMirrorStore.setState({ peers: {} } as never);
+			}
+			expect(names[0]).toEqual({ name: 'Login Bug Fix', asked: 'Fix the login bug' });
+			expect(names[1]).toEqual(names[0]);
+			expect(names[2]).toEqual(names[0]);
 		});
 
 		// docs/parity/agent-ux-parity.md, Composer "Repeat-submit guard": a second Enter that
@@ -2787,6 +3131,29 @@ describe('useInputProcessing', () => {
 			expect([first.item?.text, second.item?.text]).toEqual(['A', 'B']);
 		});
 
+		it('holds a send to an agent still moved onto a host in the queue, and spawns nothing', async () => {
+			// Hosting is off, so hostedTargetOf() answers nothing; the agent is on its way home.
+			const session = createMockSession({
+				state: 'idle',
+				executionQueue: [],
+				liftedTo: { peer: 'build-box', agentId: 'host-1', at: 1 },
+			});
+			const deps = createDeps({
+				activeSession: session,
+				sessionsRef: { current: [session] },
+				inputValue: 'run once I am home',
+			});
+			const { result } = renderHook(() => useInputProcessing(deps));
+
+			await act(async () => {
+				await result.current.processInput();
+			});
+
+			expect(window.maestro.process.spawn).not.toHaveBeenCalled();
+			const [updated] = useSessionStore.getState().sessions;
+			expect(updated.executionQueue.map((queued) => queued.text)).toEqual(['run once I am home']);
+		});
+
 		it('keeps queue order when reconciliation releases the hold during a new send', async () => {
 			let resolveProbe!: (value: []) => void;
 			vi.mocked(window.maestro.process.getActiveProcesses).mockReturnValue(
@@ -2945,6 +3312,40 @@ describe('useInputProcessing', () => {
 			expect(live.aiTabs[0].state).toBe('idle');
 			expect(
 				live.aiTabs[0].logs.some((log) => log.text?.includes('Failed to spawn agent process'))
+			).toBe(true);
+		});
+
+		it('settles the tab with the refusal when the spawn is refused before it starts', async () => {
+			// An SSH remote that does not resolve: main returns success:false and
+			// starts no process, so no exit ever settles the tab. It stayed Thinking
+			// until Stop.
+			const session = createMockSession({ state: 'idle' });
+			vi.mocked(window.maestro.process.spawn).mockResolvedValue({
+				success: false,
+				pid: 0,
+				error: 'SSH remote "durable" could not be resolved',
+			} as never);
+			const deps = createDeps({
+				activeSession: session,
+				sessionsRef: { current: [session] },
+				inputValue: 'refused before it starts',
+			});
+			const { result } = renderHook(() => useInputProcessing(deps));
+
+			await act(async () => {
+				await result.current.processInput();
+				await Promise.resolve();
+				await Promise.resolve();
+			});
+
+			const [live] = useSessionStore.getState().sessions;
+			expect(live.aiTabs[0].state).toBe('idle');
+			expect(
+				live.aiTabs[0].logs.some((log) =>
+					log.text?.includes(
+						'Failed to spawn agent process - SSH remote "durable" could not be resolved'
+					)
+				)
 			).toBe(true);
 		});
 
@@ -4746,6 +5147,145 @@ describe('useInputProcessing', () => {
 	// message that lands in the execution queue carries `crossAgentMention` and is
 	// consulted at dequeue time instead.
 	describe('cross-agent @mention dispatch', () => {
+		// Parity M7: a hosted agent's `@mention` plans and consults on this machine, as a local
+		// agent's does (the mentioned agent is in this machine's roster); only its turn goes to the
+		// host, through this machine's queue (`sendTakenItemToHost()`, hostedQueuedTurn.test.ts).
+		describe('in every mode (M7)', () => {
+			beforeEach(() => useSettingsStore.setState({ federationHostedAgents: true }));
+			afterEach(() => useSettingsStore.setState({ federationHostedAgents: false }));
+
+			const modeSession = (mode: AgentMode) => {
+				const tab = createMockTab();
+				return createModeSession(mode, {
+					state: 'idle',
+					aiPid: 1234,
+					aiTabs: [tab],
+					activeTabId: tab.id,
+				});
+			};
+
+			it.each(AGENT_MODES)(
+				'%s: a message that leads with an @mention consults now, draws the bubble, and sends the agent nothing',
+				async (mode) => {
+					vi.mocked(sendHostedTurn).mockClear();
+					const plan = { targetSessionIds: ['backend'], suppressLocal: true };
+					const onPlanCrossAgentMentions = vi.fn().mockReturnValue(plan);
+					const onDispatchCrossAgentMentions = vi.fn();
+					const session = modeSession(mode);
+					const deps = createDeps({
+						activeSession: session,
+						activeSessionId: session.id,
+						sessionsRef: { current: [session] },
+						inputValue: '@Backend does this look right?',
+						onPlanCrossAgentMentions,
+						onDispatchCrossAgentMentions,
+					});
+					const { result } = renderHook(() => useInputProcessing(deps));
+					await act(async () => {
+						await result.current.processInput();
+					});
+
+					expect(onDispatchCrossAgentMentions).toHaveBeenCalledWith(
+						plan,
+						'@Backend does this look right?',
+						session,
+						session.activeTabId,
+						[]
+					);
+					expect(sendHostedTurn).not.toHaveBeenCalled();
+					expect(window.maestro.process.spawn).not.toHaveBeenCalled();
+					const bubble = mockSetSessions.mock.calls
+						.map(([update]) => update([session])[0])
+						.flatMap((s: Session) => s.aiTabs[0].logs)
+						.find((entry: LogEntry) => entry.source === 'user');
+					expect(bubble?.text).toBe('@Backend does this look right?');
+					expect(mockSetInputValue).toHaveBeenCalledWith('');
+				}
+			);
+
+			it.each(AGENT_MODES)(
+				'%s: a follow-up waits behind the consult hold of the turn before it',
+				async (mode) => {
+					vi.mocked(sendHostedTurn).mockClear();
+					const session = modeSession(mode);
+					session.executionQueue = [
+						{
+							id: 'hold',
+							timestamp: 1,
+							tabId: session.activeTabId,
+							type: 'message',
+							text: 'Waiting for Backend to reply before finishing this answer.',
+							awaitingConsult: {
+								pending: [{ targetSessionId: 'backend', targetAgentName: 'Backend' }],
+								replies: [],
+							},
+						},
+					];
+					const deps = createDeps({
+						activeSession: session,
+						activeSessionId: session.id,
+						sessionsRef: { current: [session] },
+						inputValue: 'and one more thing',
+						onPlanCrossAgentMentions: vi.fn().mockReturnValue(null),
+					});
+					const { result } = renderHook(() => useInputProcessing(deps));
+					await act(async () => {
+						await result.current.processInput();
+					});
+
+					expect(sendHostedTurn).not.toHaveBeenCalled();
+					expect(window.maestro.process.spawn).not.toHaveBeenCalled();
+					const queue = mockSetSessions.mock.calls
+						.map(([update]) => update([session])[0])
+						.map((s: Session) => s.executionQueue.map((item: QueuedItem) => item.id));
+					expect(queue.at(-1)?.[0]).toBe('hold');
+					expect(queue.at(-1)).toHaveLength(2);
+				}
+			);
+
+			it.each(AGENT_MODES)(
+				'%s: a message that also mentions an agent keeps the mention for the turn that runs it',
+				async (mode) => {
+					vi.mocked(sendHostedTurn).mockClear();
+					const plan = { targetSessionIds: ['backend'], suppressLocal: false };
+					const onPlanCrossAgentMentions = vi.fn().mockReturnValue(plan);
+					const onDispatchCrossAgentMentions = vi.fn();
+					const session = modeSession(mode);
+					const deps = createDeps({
+						activeSession: session,
+						activeSessionId: session.id,
+						sessionsRef: { current: [session] },
+						inputValue: 'does this look right to @Backend?',
+						onPlanCrossAgentMentions,
+						onDispatchCrossAgentMentions,
+					});
+					const { result } = renderHook(() => useInputProcessing(deps));
+					await act(async () => {
+						await result.current.processInput();
+					});
+
+					// Never the literal text to the host with the mention dropped.
+					expect(sendHostedTurn).not.toHaveBeenCalled();
+					if (mode === 'hosted') {
+						// Its turn runs on the host: it queues here, still carrying the mention, and the
+						// drain consults as it hands the turn over.
+						expect(onDispatchCrossAgentMentions).not.toHaveBeenCalled();
+						expect(window.maestro.process.spawn).not.toHaveBeenCalled();
+						const queued = mockSetSessions.mock.calls
+							.map(([update]) => update([session])[0])
+							.flatMap((s: Session) => s.executionQueue)
+							.find((item: QueuedItem) => item.text === 'does this look right to @Backend?');
+						expect(queued?.crossAgentMention).toBe(true);
+						expect(queued?.crossAgentOnly).toBeUndefined();
+					} else {
+						expect(onDispatchCrossAgentMentions).toHaveBeenCalledTimes(1);
+						expect(window.maestro.process.spawn).toHaveBeenCalled();
+					}
+					expect(mockSetInputValue).toHaveBeenCalledWith('');
+				}
+			);
+		});
+
 		it('suppresses the local send when the plan says the message is addressed elsewhere', async () => {
 			const onPlanCrossAgentMentions = vi
 				.fn()

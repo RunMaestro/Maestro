@@ -73,6 +73,8 @@ import {
 import { isCodexTransport } from '../../../shared/codexTransport';
 import { isHarnessControlMode } from '../../../shared/maestro-lib/providers/native-control';
 import { TAB_EDITABLE_KEYS, withAgentInGroup } from '../../../shared/maestro-lib/agents/rules';
+import { setTabThinkingMode } from '../../services/tabThinkingMode';
+import { starHostedTab, updateHostedTab } from '../../services/hostedTurns';
 import { liftBusyReason, readLiftedTo } from '../../../shared/maestro-lib/agents/lift-pointer';
 import {
 	readReturnedFromHost,
@@ -1681,6 +1683,13 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			}
 		}
 
+		// Its playbooks go with it, as the Left Bar's Remove Agent does (`performDeleteSession`).
+		try {
+			await window.maestro.playbooks.deleteAll(sessionId);
+		} catch (error) {
+			captureException(error, { extra: { sessionId, operation: 'remote-delete-playbooks' } });
+		}
+
 		// Remove session
 		setSessions((prev: Session[]) => {
 			const filtered = prev.filter((s) => s.id !== sessionId);
@@ -1903,9 +1912,14 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 		// before the ack, so the host's copy is removed only once this is on disk.
 		if ('returnedFromHost' in patchObj) {
 			const returned = readReturnedFromHost(patchObj.returnedFromHost);
+			// Main stops waiting at `restoreBy` and may then release what the return held on the
+			// host: a restore that reaches this window later is refused, never applied.
+			const restoreBy = typeof patchObj.restoreBy === 'number' ? patchObj.restoreBy : undefined;
 			const refusal = !returned
 				? "Invalid value for field 'returnedFromHost'"
-				: returnRestoreRefusal(session);
+				: restoreBy !== undefined && Date.now() > restoreBy
+					? 'The move back reached this window after Maestro stopped waiting for it'
+					: returnRestoreRefusal(session);
 			if (refusal || !returned) {
 				window.maestro.process.sendRemoteUpdateSessionConfigResponse(responseChannel, {
 					success: false,
@@ -1919,16 +1933,25 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 					returned
 				) as unknown as Session;
 			const restored = applyReturn(session);
-			setSessions((prev: Session[]) => prev.map((s) => (s.id === sessionId ? applyReturn(s) : s)));
+			// Saved first, shown second: a save that fails leaves nothing applied here, so the
+			// return may let the host run what it held without it running here too.
+			// `setMany` answers false for a write it could not make (a full disk): a refusal too.
+			let saveError: string | undefined;
 			try {
-				await window.maestro.sessions.setMany([restored as any], []);
+				if ((await window.maestro.sessions.setMany([restored as any], [])) === false) {
+					saveError = 'the write did not reach the disk';
+				}
 			} catch (persistErr) {
+				saveError = persistErr instanceof Error ? persistErr.message : String(persistErr);
+			}
+			if (saveError !== undefined) {
 				window.maestro.process.sendRemoteUpdateSessionConfigResponse(responseChannel, {
 					success: false,
-					error: `Could not save the agent: ${persistErr instanceof Error ? persistErr.message : String(persistErr)}`,
+					error: `Could not save the agent: ${saveError}`,
 				});
 				return;
 			}
+			setSessions((prev: Session[]) => prev.map((s) => (s.id === sessionId ? applyReturn(s) : s)));
 			window.maestro.process.sendRemoteUpdateSessionConfigResponse(responseChannel, {
 				success: true,
 			});
@@ -1993,6 +2016,13 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				return;
 			}
 
+			// A Thinking change takes the one write every Thinking control takes
+			// (`setTabThinkingMode()`): it drops the stored reasoning when the mode goes off and
+			// tells a hosted agent's host, which runs the turn. `null` clears it to off.
+			const thinking =
+				'showThinking' in tabPatch ? (asThinkingMode(tabPatch.showThinking) ?? 'off') : undefined;
+			delete tabPatch.showThinking;
+
 			const applyTabPatch = (s: Session): Session => ({
 				...s,
 				aiTabs: s.aiTabs.map((t) => {
@@ -2007,12 +2037,28 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				}),
 			});
 
-			setSessions((prev: Session[]) =>
-				prev.map((s) => (s.id === sessionId ? applyTabPatch(s) : s))
-			);
+			if (Object.keys(tabPatch).length > 0) {
+				setSessions((prev: Session[]) =>
+					prev.map((s) => (s.id === sessionId ? applyTabPatch(s) : s))
+				);
+			}
+			if (thinking !== undefined) setTabThinkingMode(sessionId, targetTabId, thinking);
+			// The rest of what a hosted tab's host holds goes there as the UI control sends it: a
+			// star through the tab strip's own call, a provider session as a finished wizard hands
+			// it over. The composer settings (read-only, model, effort, history, enter-to-send) and
+			// a merged context ride the next send, as they do from the composer.
+			if (typeof tabPatch.starred === 'boolean') {
+				starHostedTab(session, targetTabId, tabPatch.starred);
+			}
+			if (typeof tabPatch.agentSessionId === 'string') {
+				updateHostedTab(session, targetTabId, { agentSessionId: tabPatch.agentSessionId });
+			}
 
 			try {
-				await window.maestro.sessions.setMany([applyTabPatch(session) as any], []);
+				// The store's record holds every write above; a window that has not applied the
+				// thinking write yet falls back to the patch.
+				const stored = selectSessionById(sessionId)(useSessionStore.getState());
+				await window.maestro.sessions.setMany([(stored ?? applyTabPatch(session)) as any], []);
 			} catch (persistErr) {
 				logger.error('[Remote] Failed to persist tab config:', undefined, persistErr);
 			}
@@ -2153,7 +2199,13 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 		// read see the stale name. setMany merges incrementally so the next
 		// debounced flush is idempotent.
 		try {
-			await window.maestro.sessions.setMany([{ ...session, name: newName } as any], []);
+			// The record read above is the baseline, so only the name is written: a Move Back
+			// restore saved meanwhile keeps its cleared host pointer (#2199).
+			await window.maestro.sessions.setMany(
+				[{ ...session, name: newName } as any],
+				[],
+				[session as any]
+			);
 		} catch (persistErr) {
 			logger.error('[Remote] Failed to persist session rename:', undefined, persistErr);
 		}

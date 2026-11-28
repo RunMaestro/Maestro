@@ -20,7 +20,12 @@ import type { TranslationReport } from '../../shared/maestro-lib/translation/typ
 // peer is dialed.
 
 import { withMaestroClient } from '../services/maestro-client';
-import { resolveAgentId, resolveGroupId, getSessionById } from '../services/storage';
+import {
+	resolveAgentId,
+	resolveGroupId,
+	getSessionById,
+	resolveSshRemoteId,
+} from '../services/storage';
 import { formatError, formatSuccess } from '../output/formatter';
 import { toClaudeTokenModeSource, type ClaudeTokenMode } from '../../shared/claudeTokenMode';
 import { AGENT_IDS } from '../../shared/agentIds';
@@ -537,8 +542,14 @@ export async function updateAgent(agentId: string, options: UpdateAgentOptions):
 				sshPatch.enabled = false;
 				sshPatch.remoteId = null;
 			} else {
+				// A name or an ID prefix resolves to the real ID; the raw argument
+				// stored as the ID left every later spawn refused.
+				try {
+					sshPatch.remoteId = resolveSshRemoteId(raw);
+				} catch (error) {
+					emitError(error instanceof Error ? error.message : String(error), options);
+				}
 				sshPatch.enabled = true;
-				sshPatch.remoteId = raw;
 			}
 		}
 		if (options.sshCwd !== undefined) {

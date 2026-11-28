@@ -21,7 +21,7 @@ import { flushSessionPersistenceNow } from './sessionPersistenceFlush';
  * an IPC listener) run outside React.
  */
 
-import type { AITab, QueuedItem, QueuedItemEditPatch, Session } from '../types';
+import type { AITab, ModalSaveOutcome, QueuedItem, QueuedItemEditPatch, Session } from '../types';
 import { selectSessionById, useSessionStore, updateSessionWith } from '../stores/sessionStore';
 import { hostedTargetOf } from './hostedTurns';
 import { notifyToast } from '../stores/notificationStore';
@@ -29,6 +29,8 @@ import { handQueuedItemToHost } from './hostedQueuedTurn';
 import {
 	type HostMergeAnswer,
 	type HostQueueAnswer,
+	HOST_NO_ANSWER_REASON,
+	actOnMirroredAgentQuietly,
 	editMirrorQueuedItem,
 	mergeMirrorQueuedItem,
 	moveMirrorQueuedItem,
@@ -39,7 +41,7 @@ import {
 import { useAgentStore } from '../stores/agentStore';
 import { getDispatchDeps } from '../stores/retryStore';
 import type { QueuedSlashCommand } from '../utils/executionQueue';
-import { getActiveTab, getTabDisplayName } from '../utils/tabHelpers';
+import { getActiveTab, getTabDisplayName, isAwaitingComeHome } from '../utils/tabHelpers';
 import {
 	applyQueuedItemDispatch,
 	applyQueuedItemEdit,
@@ -406,11 +408,7 @@ async function settledHostAnswer<T extends HostQueueAnswer | HostMergeAnswer>(
 	answer: Promise<T>
 ): Promise<Exclude<T, null>> {
 	const result = await answer;
-	if (result === null) {
-		throw new Error(
-			"The agent's host did not answer. It may be offline: check the agent in Maestro."
-		);
-	}
+	if (result === null) throw new Error(HOST_NO_ANSWER_REASON);
 	return result as Exclude<T, null>;
 }
 
@@ -655,13 +653,67 @@ function editOnHost(
 	itemId: string,
 	edit: QueuedTurnEdit
 ): Promise<HostQueueAnswer> {
-	// The mirror holds the host item's images, so the edit's list is the whole list, as it is
-	// for a local item: an empty one clears them, and an absent one keeps the host's own.
-	return editMirrorQueuedItem(hosted.peerId, hosted.agentId, itemId, {
+	return editMirrorQueuedItem(hosted.peerId, hosted.agentId, itemId, hostQueuedEdit(edit));
+}
+
+/**
+ * An edit as a host takes it. The mirror holds the host item's images, so the edit's list is the
+ * whole list, as it is for a local item: an empty one clears them, and an absent one keeps the
+ * host's own.
+ */
+function hostQueuedEdit(edit: QueuedTurnEdit): QueuedTurnEdit {
+	return {
 		text: edit.text,
 		...(edit.turnSettings ? { turnSettings: edit.turnSettings } : {}),
 		...(edit.images ? { images: edit.images } : {}),
+	};
+}
+
+/** Why an edit that adds images waits: the host's own images for the message are not here yet. */
+export const QUEUED_EDIT_IMAGES_PENDING_REASON =
+	"This message's images are still loading from its host. Try again in a moment.";
+
+/** An edit that keeps the host's images: it names none. */
+function withoutEditImages({ images: _images, ...edit }: QueuedTurnEdit): QueuedTurnEdit {
+	return edit;
+}
+
+/** Why an edit did not land: the message left the queue (it started, or was removed). */
+export const QUEUED_EDIT_GONE_REASON =
+	'It no longer waits in the queue: it may have started already.';
+
+/**
+ * `editQueuedItem` for the Edit Queued Message modal (the queued card's Edit and the Execution
+ * Queue's Edit): it waits for a hosted agent's host and answers with the reason a save did not
+ * land, instead of a toast, so the modal can stay open with what the person typed. A local item
+ * that left the queue gets the same reason a host gives.
+ */
+export async function saveQueuedItemEdit(
+	sessionId: string,
+	itemId: string,
+	edit: QueuedTurnEdit
+): Promise<ModalSaveOutcome> {
+	const hosted = hostQueuedItemTarget(sessionId, itemId);
+	if (!hosted) {
+		return editQueuedItem(sessionId, itemId, edit)
+			? { saved: true }
+			: { saved: false, reason: QUEUED_EDIT_GONE_REASON };
+	}
+	// Its images are on the host but not here yet (M28): the card drew none, so an edit that names
+	// none keeps the host's, and one that adds images waits until the host's are here to keep.
+	const imagesPending = hosted.item.hostImagesPending === true;
+	if (imagesPending && edit.images?.length) {
+		return { saved: false, reason: QUEUED_EDIT_IMAGES_PENDING_REASON };
+	}
+	const hostEdit = hostQueuedEdit(edit);
+	const answer = await actOnMirroredAgentQuietly(hosted.peerId, hosted.agentId, {
+		kind: 'edit-queued',
+		itemId,
+		edit: imagesPending ? withoutEditImages(hostEdit) : hostEdit,
 	});
+	if ('error' in answer) return { saved: false, reason: answer.error };
+	if (answer.result.kind !== 'edit-queued') return { saved: false, reason: HOST_NO_ANSWER_REASON };
+	return answer.result.found ? { saved: true } : { saved: false, reason: QUEUED_EDIT_GONE_REASON };
 }
 
 /**
@@ -712,6 +764,7 @@ export function reorderQueuedItems(
 function refuseCrossingMove(session: Pick<Session, 'liftedTo'>): false {
 	const host = hostedTargetOf(session)?.peerId ?? 'its host';
 	notifyToast({
+		flashWhenToastsOff: true,
 		color: 'theme',
 		title: 'Cannot move it there',
 		message: `A message held on this machine and the messages waiting on ${host} are two lines. Resume a held message to send it to the end of the host's line.`,
@@ -823,6 +876,9 @@ export function sendQueuedItemNow(
 
 	const { targetTabBusy, otherBusyTabs } = getQueueBusyContext(session, item);
 	if (targetTabBusy) return false;
+	// An agent coming home from a host (hosting off) may not start a turn yet: main
+	// refuses it and the prompt would be lost. It stays queued; the drain runs it home.
+	if (isAwaitingComeHome(session)) return false;
 	// A hosted agent's host item runs on its host, which applies this same rule to its own tabs.
 	const hosted = hostQueuedItemTarget(sessionId, itemId);
 	if (hosted) {

@@ -310,15 +310,17 @@ Response format:
 Remove orphaned playbooks for deleted sessions.
 
 ```bash
-maestro-cli clean playbooks [--dry-run] [--json]
+maestro-cli clean playbooks [--dry-run] [--force] [--json]
 ```
+
+A playbook is an orphan when its agent is not in the list `readSessions()` returns, so the command refuses (exit 1, nothing removed, `--dry-run` included) when that list cannot be believed: no agents at all (`--force` overrides this one), or a custom Storage Location the bootstrap file names that `resolveSyncDir()` fell back from, which `getSyncDirFallbackReason()` in `src/cli/services/storage.ts` reports (`--force` does not override this one). A command that deletes on the agent list must make the same check.
 
 ### `create-agent <name>`
 
 Create a new agent in the running Maestro desktop app via WebSocket (`withMaestroClient`). Sends a `create_session` message with optional config fields that flow through the full IPC pipeline (messageHandlers → CallbackRegistry → web-server-factory → preload → useRemoteIntegration → useAppRemoteEventListeners).
 
 ```bash
-maestro-cli create-agent <name> -d <cwd> [-t <type>] [-g <group-id>] [--nudge <msg>] [--new-session-message <msg>] [--custom-path <path>] [--custom-args <args>] [--env KEY=VALUE]... [--model <model>] [--effort <level>] [--context-window <size>] [--provider-path <path>] [--ssh-remote <id>] [--ssh-cwd <path>] [--json]
+maestro-cli create-agent <name> -d <cwd> [-t <type>] [-g <group-id>] [--nudge <msg>] [--new-session-message <msg>] [--custom-path <path>] [--custom-args <args>] [--env KEY=VALUE]... [--model <model>] [--effort <level>] [--context-window <size>] [--provider-path <path>] [--ssh-remote <id-or-name>] [--ssh-cwd <path>] [--json]
 ```
 
 Options:
@@ -327,7 +329,7 @@ Options:
 - `--type <type>` - Agent type, validated against `AGENT_IDS` (default: `claude-code`)
 - `--env KEY=VALUE` - Repeatable environment variable; parsed into a `Record<string, string>`
 - `--context-window <size>` - Validated as positive integer
-- `--ssh-remote <id>` + `--ssh-cwd <path>` - Builds `sessionSshRemoteConfig` for remote execution
+- `--ssh-remote <id-or-name>` + `--ssh-cwd <path>` - Builds `sessionSshRemoteConfig` for remote execution; a name or an ID prefix resolves to the remote's ID, and an unknown remote is refused with exit 1
 
 ### `create-worktree`
 

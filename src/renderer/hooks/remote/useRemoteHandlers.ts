@@ -22,6 +22,7 @@ import { useSessionStore, updateAiTab } from '../../stores/sessionStore';
 import { useUIStore } from '../../stores/uiStore';
 import {
 	getActiveTab,
+	isAwaitingComeHome,
 	settleAgentStateFromTabs,
 	settleTabThinkingState,
 } from '../../utils/tabHelpers';
@@ -206,10 +207,18 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 			// prompt is handed over, never after the agent replies. Every drop
 			// branch below answers `false` with the reason it dropped.
 			let receiptSent = false;
-			const reportDelivery = (accepted: boolean, reason?: string) => {
+			const reportDelivery = (
+				accepted: boolean,
+				reason?: string,
+				queued?: { itemId: string; position: number }
+			) => {
 				if (!receiptChannel || receiptSent) return;
 				receiptSent = true;
-				window.maestro.process.sendRemoteCommandReceipt(receiptChannel, accepted, reason);
+				if (queued) {
+					window.maestro.process.sendRemoteCommandReceipt(receiptChannel, accepted, reason, queued);
+				} else {
+					window.maestro.process.sendRemoteCommandReceipt(receiptChannel, accepted, reason);
+				}
 			};
 
 			logger.info('[Remote] Processing remote command via event:', undefined, {
@@ -245,6 +254,10 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 					!requestedTabId ||
 					session.state === 'busy' ||
 					session.agentErrorPaused ||
+					// A managed dispatch carries an admission identity the come-home queue
+					// below does not keep: refuse it while the agent is coming home, as a busy
+					// target is refused, so its sender keeps it and sends it again.
+					isAwaitingComeHome(session) ||
 					!session.aiTabs.some(
 						(t) => t.id === requestedTabId && t.state !== 'busy' && !t.agentError
 					))
@@ -358,9 +371,23 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 			// admission stays with its native owner. The receipt is the host's: it took the
 			// message, or it said why not in a toast.
 			const hostedTarget = pianolaDispatchId ? undefined : hostedTargetOf(session);
-			const sendToHost = async () => {
-				const receipt = await sendHostedTurn(session, writeTabId, command, images ?? []);
-				reportDelivery(!!receipt, receipt ? undefined : 'host-refused');
+			const sendToHost = async (namesTab = false) => {
+				const receipt = await sendHostedTurn(
+					session,
+					writeTabId,
+					command,
+					images ?? [],
+					namesTab ? { nameFrom: { text: command, label: 'remote' } } : {}
+				);
+				// A host has no `--force`: a message for a busy host tab waits in its queue, and the
+				// CLI says queued, never delivered.
+				reportDelivery(
+					!!receipt,
+					receipt ? undefined : 'host-refused',
+					receipt?.status === 'queued'
+						? { itemId: receipt.itemId, position: receipt.position }
+						: undefined
+				);
 			};
 
 			// Maestro's own commands run for the tab now, busy or not, as the composer runs them,
@@ -432,15 +459,22 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 				return;
 			}
 
+			// Slash text a local dispatch resolves as a command (queued, refused, or unknown) names
+			// nothing; anything else names the tab it lands in.
+			const commandText = command.trim();
+			const resolvesAsCommand =
+				commandText.startsWith('/') && (!literalPrompt || session.toolType === 'grok');
+
 			if (hostedTarget) {
-				await sendToHost();
+				// Named from the dispatched text as a local dispatch names it, so the tab and its
+				// History entries carry the same name in every mode.
+				await sendToHost(!resolvesAsCommand);
 				return;
 			}
 
 			// Maestro prompt commands share the ordinary queue's argument/template
 			// expansion and admitted spawn. A native advertisement is never a prompt.
-			const commandText = command.trim();
-			if (commandText.startsWith('/') && (!literalPrompt || session.toolType === 'grok')) {
+			if (resolvesAsCommand) {
 				const baseCommand = commandText.split(/\s/, 1)[0];
 				const matchingCommand =
 					!literalPrompt &&
@@ -545,6 +579,52 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 				);
 				// No command arguments enter the receipt's main-process log.
 				reportDelivery(false, 'unknown-command');
+				return;
+			}
+
+			// An agent an earlier release moved onto a host is coming home (hosting off):
+			// its turns may not start here yet, because the host can still hold its
+			// provider session. Queue the prompt the way the composer does
+			// (`useInputProcessing`, `isAwaitingComeHome`); the queue drain runs it once the
+			// agent is home. Sending now would only be refused by main, and the prompt lost.
+			// `force` does not lift this: the refusal is about the session's owner, not a
+			// busy tab. Slash commands never reach here: the branch above queues them as
+			// commands, and the drain holds them the same way.
+			const comingHomeSession = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
+			if (comingHomeSession && isAwaitingComeHome(comingHomeSession)) {
+				// A managed dispatch is refused here too, not only by the guard above: the
+				// setting can change while capabilities are awaited, and this queue would drop
+				// its admission identity.
+				if (pianolaDispatchId) {
+					reportDelivery(false, 'DispatchTargetUnavailable');
+					return;
+				}
+				// The pinned tab is read again: it may have closed while capabilities were
+				// resolved above, and the queue would otherwise fall back to another tab.
+				const pinnedTab = writeTabId
+					? comingHomeSession.aiTabs.find((tab) => tab.id === writeTabId)
+					: undefined;
+				const queued = pinnedTab
+					? enqueuePromptForTab({
+							sessionId,
+							tabId: pinnedTab.id,
+							text: command,
+							images,
+							mentionRouting,
+						})
+					: null;
+				if (!queued) {
+					reportDelivery(false, 'command-target-unavailable');
+					return;
+				}
+				logger.info('[Remote] Agent is coming home from its host; queued the command');
+				// Say it was queued, with its place, so `dispatch` reports queued, not delivered.
+				const waiting =
+					useSessionStore.getState().sessions.find((s) => s.id === sessionId)?.executionQueue ?? [];
+				reportDelivery(true, undefined, {
+					itemId: queued.id,
+					position: waiting.findIndex((item) => item.id === queued.id) + 1,
+				});
 				return;
 			}
 

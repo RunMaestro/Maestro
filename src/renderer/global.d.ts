@@ -528,6 +528,7 @@ interface MaestroAPI {
 				forceParallel?: boolean;
 			};
 		}) => Promise<void>;
+		broadcastTranscriptChanged: (sessionId: string, tabId: string) => Promise<void>;
 		interrupt: (sessionId: string) => Promise<boolean>;
 		kill: (sessionId: string) => Promise<boolean>;
 		closeAgent: (agentId: string) => Promise<boolean>;
@@ -552,7 +553,10 @@ interface MaestroAPI {
 		onHeadlessActivity: (
 			handler: (activity: import('../shared/headlessAgentActivity').HeadlessAgentActivity) => void
 		) => () => void;
-		getActiveProcesses: (options?: { includeChildProcesses?: boolean }) => Promise<
+		getActiveProcesses: (options?: {
+			includeChildProcesses?: boolean;
+			includeUnsentAnswer?: boolean;
+		}) => Promise<
 			Array<{
 				sessionId: string;
 				toolType: string;
@@ -570,6 +574,10 @@ interface MaestroAPI {
 				cueSubscriptionName?: string;
 				cueEventType?: string;
 				childProcesses?: Array<{ pid: number; command: string }>;
+				/** With `includeUnsentAnswer`: the answer text main holds until the turn ends. */
+				unsentAnswer?: string;
+				/** With `includeUnsentAnswer`: a durable SSH turn a quit leaves running on its remote. */
+				outlivesQuit?: boolean;
 			}>
 		>;
 		isTerminalBusy: (sessionId: string) => Promise<boolean>;
@@ -685,8 +693,14 @@ interface MaestroAPI {
 		) => () => void;
 		/** Answer a `remote:executeCommand` receipt channel. `accepted: true`
 		 *  means the command reached the spawn/queue logic, not that it
-		 *  completed. Drives the CLI's `dispatch` success flag. */
-		sendRemoteCommandReceipt: (receiptChannel: string, accepted: boolean, reason?: string) => void;
+		 *  completed. Drives the CLI's `dispatch` success flag. `queued`: a hosted
+		 *  agent's host queued it behind the running turn. */
+		sendRemoteCommandReceipt: (
+			receiptChannel: string,
+			accepted: boolean,
+			reason?: string,
+			queued?: { itemId: string; position: number }
+		) => void;
 		onRemoteSwitchMode: (
 			callback: (sessionId: string, mode: 'ai' | 'terminal', background?: boolean) => void
 		) => () => void;
@@ -708,7 +722,12 @@ interface MaestroAPI {
 			) => void
 		) => () => void;
 		onRemoteNewTab: (
-			callback: (sessionId: string, responseChannel: string, background?: boolean) => void
+			callback: (
+				sessionId: string,
+				responseChannel: string,
+				background?: boolean,
+				tabId?: string
+			) => void
 		) => () => void;
 		sendRemoteNewTabResponse: (responseChannel: string, result: { tabId: string } | null) => void;
 		onRemoteCloseTab: (
@@ -1090,7 +1109,10 @@ interface MaestroAPI {
 				held?: boolean,
 				mentionRouting?: import('../shared/crossAgentContext').MentionRouting,
 				dispatchCallback?: boolean,
-				control?: PianolaQueueControl
+				control?: PianolaQueueControl,
+				turnOverrides?: import('../shared/maestro-lib/client/types').TurnOverrides,
+				agentText?: import('../shared/maestro-lib/client/types').TurnAgentText,
+				entryId?: string
 			) => void
 		) => () => void;
 		sendRemoteEnqueueCommandResponse: (
@@ -2136,6 +2158,10 @@ interface MaestroAPI {
 			sshRemoteId: string,
 			localDestPath?: string
 		) => Promise<{ success: boolean; path: string }>;
+		watchRemoteCopy: (
+			remotePath: string,
+			sshRemoteId: string
+		) => Promise<import('../shared/types').RemoteCopyWatchResult>;
 		downloadRemoteFolder: (
 			remotePath: string,
 			sshRemoteId: string
@@ -2170,6 +2196,7 @@ interface MaestroAPI {
 			totalSize: number;
 			fileCount: number;
 			folderCount: number;
+			fileCountCapped?: boolean;
 		}>;
 		fetchImageAsBase64: (url: string) => Promise<string | null>;
 		rename: (
@@ -3847,6 +3874,11 @@ interface MaestroAPI {
 			summary: string
 		) => Promise<void>;
 		getModeratorSessionId: (id: string) => Promise<string | null>;
+		// Staged workflow runs
+		workflowAction: (
+			id: string,
+			action: import('../shared/group-chat-workflow-types').GroupChatWorkflowAction
+		) => Promise<import('../shared/group-chat-workflow-types').GroupChatWorkflowActionResult>;
 		// Participants
 		addParticipant: (
 			id: string,
@@ -3979,8 +4011,19 @@ interface MaestroAPI {
 		onModeratorSessionIdChanged: (
 			callback: (groupChatId: string, sessionId: string) => void
 		) => () => void;
+		onWorkflowRunChanged: (
+			callback: (
+				groupChatId: string,
+				run: import('../shared/group-chat-workflow-types').GroupChatWorkflowRun | null
+			) => void
+		) => () => void;
 		onAutoRunTriggered: (
-			callback: (groupChatId: string, participantName: string, filename?: string) => void
+			callback: (
+				groupChatId: string,
+				participantName: string,
+				filename?: string,
+				agentId?: string
+			) => void
 		) => () => void;
 		onAutoRunBatchComplete: (
 			callback: (groupChatId: string, participantName: string) => void
@@ -4364,10 +4407,12 @@ interface MaestroAPI {
 			range: 'day' | 'week' | 'month' | 'quarter' | 'year' | 'all'
 		) => Promise<Array<{ hour: number; count: number; successCount: number }>>;
 		// Token & cost usage aggregate for the Tokens tab. Reads agent session
-		// transcripts; `force` bypasses the accessor's in-memory memo.
+		// transcripts; `force` bypasses the accessor's in-memory memo;
+		// `waitForRemote` resolves once agents on another computer are counted.
 		getTokenUsage: (
 			query?: import('../shared/tokenUsage').TokenUsageQuery,
-			force?: boolean
+			force?: boolean,
+			waitForRemote?: boolean
 		) => Promise<import('../shared/tokenUsage').TokenUsageAggregate>;
 		// Progress of the long transcript scans behind the usage caches
 		getIndexingState: () => Promise<import('../shared/statsIndexing').StatsIndexingState>;

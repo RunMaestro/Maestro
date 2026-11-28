@@ -36,6 +36,7 @@ import { resolveSshPath } from '../../utils/cliDetection';
 import type { SshRemoteConfig } from '../../../shared/types';
 import { buildSshOptionArgs } from '../../../shared/sshOptions';
 import { noteSshExit } from '../../ssh-reachability';
+import { readHostingSwitches } from '../../federation/hosting-gate';
 import { MaestroSettings } from './persistence';
 import { getDefaultShell, resolveConfiguredShell } from '../../stores/defaults';
 import { handleProcessSpawn, cancelPendingDesktopSpawns } from './process/handle-spawn';
@@ -46,7 +47,12 @@ import {
 	liftedSendRefusal,
 } from '../../../shared/maestro-lib/agents/lift-pointer';
 import { statelessHelperOfProcess } from '../../../shared/maestro-lib/agents/hosted-launch';
+import {
+	TRANSCRIPT_CHANGED_CHANNEL,
+	transcriptChangedArgs,
+} from '../../../shared/maestro-lib/client/bridge-frames';
 import { installHostedLaunchGuard } from '../../utils/hosted-launch-guard';
+import { movedAgentWaitRefusal } from '../../federation/come-home';
 import {
 	initPermissionRelay,
 	resolvePermissionResponse,
@@ -160,6 +166,8 @@ export interface CueProcessEntry {
 
 interface ProcessQuery {
 	includeChildProcesses?: boolean;
+	/** Also return each AI turn's answer text main still holds (`unsentAnswer`), for a quit. */
+	includeUnsentAnswer?: boolean;
 }
 
 export interface ProcessHandlerDependencies {
@@ -220,7 +228,7 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 	// hosted agent against the same records this handler's backstop reads.
 	installHostedLaunchGuard({
 		sessions: () => deps.sessionsStore.get('sessions', []),
-		hostedEnabled: () => settingsStore.get(HOSTED_AGENTS_SETTING, false) === true,
+		hostedEnabled: () => readHostingSwitches(settingsStore)[HOSTED_AGENTS_SETTING],
 	});
 
 	// Wire the Claude Code permission relay: surface requests to the renderer
@@ -285,12 +293,15 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 		// of it may start here: it would resume the provider session the host owns. Shell tabs stay,
 		// and so does a named stateless helper (`HOSTED_STATELESS_HELPERS`): it writes nothing into
 		// the agent, so it runs over the record's SSH remote exactly as it does for an SSH agent.
+		// With hosting off the agent is on its way home (`src/main/federation/come-home.ts`): the
+		// window holds its messages in the queue until then, and this refuses any other path.
 		if (config.toolType !== 'terminal') {
 			const lifted = liftedOwnerOfProcess(deps.sessionsStore.get('sessions', []), config.sessionId);
 			const refusal =
 				lifted &&
 				!statelessHelperOfProcess(config.sessionId, lifted.id) &&
-				liftedSendRefusal(lifted, settingsStore.get(HOSTED_AGENTS_SETTING, false) === true);
+				(liftedSendRefusal(lifted, readHostingSwitches(settingsStore)[HOSTED_AGENTS_SETTING]) ??
+					movedAgentWaitRefusal(lifted));
 			if (refusal) throw new Error(refusal);
 		}
 		// A web/CLI caller cannot assert the native renderer's submitted log boundary.
@@ -541,6 +552,20 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 		)
 	);
 
+	// A tab's transcript grew outside a turn (`/skills`, `/history` run for a Federation client):
+	// tell this host's clients to read the tab again, as a headless host does.
+	ipcMain.handle(
+		'process:broadcast-transcript-changed',
+		withIpcErrorLogging(
+			handlerOpts('broadcast-transcript-changed'),
+			async (sessionId: unknown, tabId: unknown) => {
+				if (typeof sessionId !== 'string' || typeof tabId !== 'string') return;
+				if (!sessionId || !tabId) return;
+				safeSend?.(TRANSCRIPT_CHANGED_CHANNEL, ...transcriptChangedArgs(sessionId, tabId));
+			}
+		)
+	);
+
 	// Send SIGINT to a process
 	ipcMain.handle(
 		'process:interrupt',
@@ -616,6 +641,16 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 						maestroEnvVars: p.maestroEnvVars,
 						sshRemoteCommand: p.sshRemoteCommand,
 					};
+					// A stream-json provider's answer reaches the tab only when its turn ends: a confirmed
+					// quit reads it here so the cut turn keeps what it streamed (F-H6-4).
+					if (options?.includeUnsentAnswer && !p.resultEmitted && p.streamedText) {
+						entry.unsentAnswer = p.streamedText;
+					}
+					// A durable SSH turn the quit detaches keeps running on its remote and
+					// reattaches at the next launch (ProcessManager.kill): it is not cut.
+					if (options?.includeUnsentAnswer && p.detachDurableTurn && p.interrupted !== true) {
+						entry.outlivesQuit = true;
+					}
 					if (options?.includeChildProcesses !== false && p.isTerminal && p.pid) {
 						const children = await getChildProcesses(p.pid);
 						if (children.length > 0) {
@@ -655,6 +690,10 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 				});
 			}
 
+			// A renderer asking for the live turns has restored its tabs and can
+			// hear their output: durable SSH turns from the last run reattach once
+			// this answer, which shows their tabs busy, is built and on its way.
+			setImmediate(() => processManager.startRestoredDurableTurns());
 			return result;
 		})
 	);

@@ -57,6 +57,45 @@ export function asThinkingMode(value: unknown): ThinkingMode | undefined {
 }
 
 /**
+ * The exit clearing point of {@link ThinkingMode}: what a tab's transcript keeps once its turn
+ * ends. 'sticky' keeps the `thinking` and `tool` entries; 'on' and 'off' drop them. One rule for
+ * the desktop's exit cleanup (`cleanupExitedTabLogs()`) and a headless host's turn record
+ * (`buildTurnTranscript()`), so a sticky tab reads the same in every mode. Returns `logs` itself
+ * when nothing is dropped.
+ */
+export function logsKeptAtTurnEnd<T extends { source: string }>(logs: T[], mode: unknown): T[] {
+	if (mode === 'sticky') return logs;
+	const kept = logs.filter((log) => log.source !== 'thinking' && log.source !== 'tool');
+	return kept.length === logs.length ? logs : kept;
+}
+
+/**
+ * The mid-turn clearing points of {@link ThinkingMode}: what a turn that is still running shows.
+ * 'off' shows no `thinking` entry (the desktop drops the chunk, `useAgentThinkingListener`); once
+ * answer text arrived, 'on' and 'off' show no `thinking` or `tool` entry from before it (the
+ * inline clear point of `useBatchedSessionUpdates`); 'sticky' shows them all. For the live tail of
+ * a turn another Maestro runs (`projectHostedSession()`), so it draws what a local turn draws.
+ * Returns `logs` itself when nothing is dropped.
+ */
+export function logsShownMidTurn<T extends { source: string }>(logs: T[], mode: unknown): T[] {
+	if (mode === 'sticky') return logs;
+	const showsThinking = !!mode && mode !== 'off';
+	let answerAt = -1;
+	for (let i = logs.length - 1; i >= 0; i--) {
+		if (logs[i].source === 'stdout') {
+			answerAt = i;
+			break;
+		}
+	}
+	const kept = logs.filter((log, i) => {
+		if (log.source !== 'thinking' && log.source !== 'tool') return true;
+		if (i < answerAt) return false;
+		return log.source === 'tool' || showsThinking;
+	});
+	return kept.length === logs.length ? logs : kept;
+}
+
+/**
  * Capability flags that determine what features are available for each agent.
  *
  * This is the single canonical definition. All other AgentCapabilities types
@@ -380,6 +419,10 @@ export interface SessionInfo {
 	 * through `readLiftedTo()` / `liftedSendRefusal()` in `src/shared/maestro-lib/agents/lift-pointer.ts`.
 	 */
 	liftedTo?: LiftedToPointer;
+	/** Federation: the host's copy a move back left behind. Read it through `readLeftOnHost()`. */
+	leftOnHost?: LiftedToPointer;
+	/** Federation, on a host: the id of the agent this record was lifted from (`planAgentImport()`). */
+	liftedFromAgentId?: string;
 }
 
 /**
@@ -984,8 +1027,12 @@ export interface AgentError {
 	/** The category of error */
 	type: AgentErrorType;
 
-	/** Set only when the host supervisor terminates the turn; overrides a successful process exit. */
-	source?: 'host-supervision';
+	/**
+	 * `host-supervision`: set only when the host supervisor terminates the turn; overrides a
+	 * successful process exit. `host-link`: a hosted turn drawn ended here because the link to its
+	 * Federation host was lost; it clears when the host reports again.
+	 */
+	source?: 'host-supervision' | 'host-link';
 
 	/** Human-readable error message for display */
 	message: string;
@@ -1235,6 +1282,15 @@ export interface SshRemoteConfig {
 	 * Maestro never probes it for a host. See `isFederationRemote()`.
 	 */
 	federation?: boolean;
+
+	/**
+	 * "Keep turns running when the connection drops". When true, an agent's
+	 * turn on this remote runs under a supervisor that outlives the ssh
+	 * channel, and Maestro reattaches to it after a lost link. Absent or false
+	 * (the default): every byte on the wire and every file on the remote is as
+	 * before. See `src/shared/maestro-lib/control/ssh-durable-turn.ts`.
+	 */
+	keepTurnsOnDisconnect?: boolean;
 }
 
 /**
@@ -1423,6 +1479,16 @@ export interface DirectoryEntry {
 	isFile: boolean;
 	isSymlink?: boolean;
 	path: string;
+}
+
+/** The answer of `fs:watchRemoteCopy`: where the copy is, and whether it saves back. */
+export interface RemoteCopyWatchResult {
+	/** The copy's path on this machine. */
+	path: string;
+	/** False when the copy is not watched, so a change saved in it stays here. */
+	savesBack: boolean;
+	/** Why it does not save back, in words for the user (set when `savesBack` is false). */
+	reason?: string;
 }
 
 /**

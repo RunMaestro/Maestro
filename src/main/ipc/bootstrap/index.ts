@@ -97,6 +97,7 @@ import { createCotStateKeyringAnchor } from '../../cot-export/config-store';
 import { getSshRemoteById, flushPendingSessionWrites } from '../../stores';
 import { createSshRemoteStoreAdapter } from '../../utils/ssh-remote-resolver';
 import { tunnelManager } from '../../tunnel-manager';
+import { hostingSettingOf, readHostingSwitches } from '../../federation/hosting-gate';
 import { MAX_ENTRIES_PER_SESSION, resolveHistoryEntryLimit } from '../../../shared/history';
 import {
 	setGetSessionsCallback,
@@ -107,7 +108,8 @@ import {
 	setGetCustomShellPathCallback,
 } from '../../group-chat/group-chat-router';
 import { mapSessionsForMentions } from './session-mention-mapper';
-import { getPeerMirrorService } from '../../federation';
+import { getPeerMirrorService, noteHostedAgentsChanged } from '../../federation';
+import { withHostedAgentsNote } from './sessions-persisted';
 import { resolveSessionWindow } from './session-window';
 import { filterLiveAgents } from '../../../shared/agentVisibility';
 import type { IpcBootstrapDependencies } from './types';
@@ -152,15 +154,20 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 		readAgentConfigs: () => deps.agentConfigsStore.get('configs', {}),
 		getMainWindow: deps.getMainWindow,
 		getProcessManager: deps.getProcessManager,
-		// With hosted agents off, nothing moves onto a host on its own either.
-		readAutoMove: () =>
-			deps.settingsStore.get('federationAutoMove', false) === true &&
-			deps.settingsStore.get('federationHostedAgents', false) === true,
+		// With hosted agents off, nothing moves onto a host on its own either. Both switches read
+		// as the gate reads them: off until the default-off migration ran.
+		readAutoMove: () => {
+			const switches = readHostingSwitches(deps.settingsStore);
+			return switches.federationAutoMove && switches.federationHostedAgents;
+		},
+		// Automatic Federation runs only while hosted agents are on; off, moved agents come home.
+		hosting: hostingSettingOf(deps.settingsStore),
 		watchSessions: (onChange) => deps.sessionsStore.onDidChange('sessions', () => onChange()),
 		safeSend: deps.safeSend,
 		// A hosted agent's Cue runs run here: its History panel lists them as a local agent's does.
 		getCueHistoryEntries,
 		getCueHistoryGroups,
+		writeSshRemotes: (remotes) => deps.settingsStore.set('sshRemotes', remotes),
 	});
 
 	// MaestroRun - install, grant walkthrough, and the readiness that gates its
@@ -230,6 +237,11 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 		getAgentDetector: deps.getAgentDetector,
 		agentConfigsStore: deps.agentConfigsStore,
 		getMainWindow: deps.getMainWindow,
+		// Cue runs live in `cue_events`, never in the JSONL History. Without these
+		// Director's Notes reports zero Cue activity and its graph has no CUE bars.
+		getCueHistoryEntries,
+		getCueHistoryBuckets,
+		getCueHistoryFingerprint,
 	});
 
 	// Cross-agent @mention dispatch - streams a target agent's response back
@@ -320,7 +332,10 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 		// block the UI thread. Await it here so the handlers' boolean
 		// acknowledgement keeps meaning "this revision reached disk".
 		flushSessionWrites: flushPendingSessionWrites,
-		onSessionsPersisted: pianolaPersistenceConsumer(deps.getPianolaSupervisor),
+		onSessionsPersisted: withHostedAgentsNote(
+			pianolaPersistenceConsumer(deps.getPianolaSupervisor),
+			noteHostedAgentsChanged
+		),
 	});
 	// Wire the plugin focus verbs into the persistence layer's session.activated
 	// dedupe so the two emit paths share one last-emitted id.
@@ -544,7 +559,7 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 			getSshRemoteById,
 			deps.getProcessManager(),
 			{
-				hostingEnabled: () => deps.settingsStore.get('federationHostedAgents', false) === true,
+				hostingEnabled: () => readHostingSwitches(deps.settingsStore).federationHostedAgents,
 				peers: () => getPeerMirrorService()?.snapshot().peers ?? [],
 			}
 		)
@@ -572,7 +587,7 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 	setupLoggerEventForwarding(deps.getMainWindow);
 
 	// Register filesystem handlers (extracted to handlers/filesystem.ts)
-	registerFilesystemHandlers();
+	registerFilesystemHandlers({ safeSend: deps.safeSend });
 
 	// Parquet preview handlers. Registered HERE, not only in registerAllHandlers()
 	// - that function is dead code, so a registration that lives solely there
@@ -653,5 +668,7 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 	registerFeedbackHandlers({
 		getProcessManager: deps.getProcessManager,
 		debugPackageDeps: deps.debugPackageDeps,
+		// Lets the feedback conversation prompt say whether maestro-cli is installed.
+		getMaestroCliManager: () => deps.maestroCliManager,
 	});
 }

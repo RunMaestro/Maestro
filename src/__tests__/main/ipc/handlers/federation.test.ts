@@ -37,7 +37,12 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { registerFederationHandlers } from '../../../../main/ipc/handlers/federation';
 import { configureImageStore } from '../../../../main/storage/session-image-store';
-import { setPeerMirrorServiceForTests, type PeerMirrorService } from '../../../../main/federation';
+import {
+	getAutoFederation,
+	setAutoFederation,
+	setPeerMirrorServiceForTests,
+	type PeerMirrorService,
+} from '../../../../main/federation';
 import { FEDERATION_NOT_RUNNING_MESSAGE } from '../../../../shared/federationCommands';
 import type { AgentRecord } from '../../../../shared/maestro-lib/store/records';
 
@@ -51,6 +56,10 @@ const liftableAgent: AgentRecord = {
 	aiTabs: [{ id: 'tab-1', name: 'Main', agentSessionId: 'sess-1', logs: [] }],
 };
 const mainWindow = { webContents: {} };
+/** What `readSessions` answers; a test may swap in moved agents. */
+let sessions: AgentRecord[] = [liftableAgent];
+let remotes: Array<Record<string, unknown>> = [];
+let hostingOn = true;
 
 const HOUR = 3_600_000;
 const NOW = Date.now();
@@ -101,8 +110,11 @@ function fakeService() {
 	};
 }
 
+const safeSend = vi.fn();
+
 describe('federation IPC handlers', () => {
 	beforeEach(() => {
+		safeSend.mockReset();
 		handlers.clear();
 		(ipcMain.handle as Mock).mockImplementation(
 			(channel: string, handler: (...args: unknown[]) => Promise<unknown>) => {
@@ -111,34 +123,40 @@ describe('federation IPC handlers', () => {
 		);
 		setPeerMirrorServiceForTests(null);
 		requestFromRenderer.mockReset();
+		sessions = [liftableAgent];
+		remotes = [{ id: 'remote-1', name: 'build-box', enabled: true, federation: true }];
+		hostingOn = true;
 		registerFederationHandlers({
-			readSessions: () => [liftableAgent],
-			readSshRemotes: () => [
-				{ id: 'remote-1', name: 'build-box', enabled: true, federation: true },
-			],
+			readSessions: () => sessions,
+			readSshRemotes: () => remotes,
 			readAgentConfigs: () => ({}),
 			getMainWindow: () => mainWindow as never,
 			getProcessManager: () => null,
 			readAutoMove: () => true,
+			hosting: { isOn: () => hostingOn, watch: () => () => undefined },
+			safeSend,
 		});
 	});
 
-	it('registers the sixteen federation channels', () => {
+	it('registers the eighteen federation channels', () => {
 		expect([...handlers.keys()].sort()).toEqual([
 			'federation:act',
 			'federation:autoRun',
 			'federation:autoStatus',
+			'federation:comeHome',
 			'federation:historyDelete',
 			'federation:historyGraph',
 			'federation:historyOffset',
 			'federation:historyPage',
 			'federation:historyUpdate',
+			'federation:lastComeHomeReport',
 			'federation:lift',
 			'federation:peers',
 			'federation:reconnect',
 			'federation:setupHost',
 			'federation:snapshot',
 			'federation:status',
+			'federation:stopHost',
 			'federation:transcript',
 			'federation:unlift',
 		]);
@@ -152,6 +170,68 @@ describe('federation IPC handlers', () => {
 		expect(status).toMatchObject({ autoMove: true, running: false });
 		const ran = (await call('federation:autoRun')) as { lastPassAt?: number };
 		expect(typeof ran.lastPassAt).toBe('number');
+	});
+
+	describe('federation:comeHome (hosting off)', () => {
+		beforeEach(() => {
+			hostingOn = false;
+		});
+
+		it('with no moved agent, reports nothing and asks the window nothing', async () => {
+			const report = (await call('federation:comeHome')) as { agents: unknown[] };
+			expect(report.agents).toEqual([]);
+			expect(requestFromRenderer).not.toHaveBeenCalled();
+		});
+
+		it('pushes each report to every window, and answers the last one to a window opened later (#2195)', async () => {
+			expect(await call('federation:lastComeHomeReport')).toBeNull();
+			const report = await call('federation:comeHome');
+			expect(safeSend).toHaveBeenCalledWith('federation:comeHomeReport', report);
+			expect(await call('federation:lastComeHomeReport')).toBe(report);
+		});
+
+		it('brings an agent on an opted-out remote home offline, without dialing, and names why', async () => {
+			remotes = [{ id: 'remote-1', name: 'build-box', enabled: true, federation: false }];
+			sessions = [
+				{ ...liftableAgent, liftedTo: { peer: 'build-box', agentId: 'host-1', at: 1 } },
+			] as AgentRecord[];
+			requestFromRenderer.mockImplementation(async () => {
+				sessions = [liftableAgent];
+				return { success: true };
+			});
+			const first = call('federation:comeHome');
+			// Single flight: a second call joins the run in flight.
+			const second = call('federation:comeHome');
+			const [report, joined] = (await Promise.all([first, second])) as Array<{
+				agents: Array<{ result: string; notices: string[] }>;
+			}>;
+			expect(joined).toBe(report);
+			expect(report.agents).toHaveLength(1);
+			expect(report.agents[0].result).toBe('offline');
+			expect(report.agents[0].notices.join(' ')).toContain('opted out of Federation');
+			expect(requestFromRenderer).toHaveBeenCalledTimes(1);
+			expect(requestFromRenderer.mock.calls[0][2]).toMatchObject({
+				args: ['agent-1', { returnedFromHost: { tabs: [] } }],
+			});
+		});
+	});
+
+	it('with hosted agents off, builds no coordinator and answers the idle snapshot', async () => {
+		handlers.clear();
+		setAutoFederation(null);
+		registerFederationHandlers({
+			readSessions: () => [liftableAgent],
+			readSshRemotes: () => [],
+			readAgentConfigs: () => ({}),
+			getMainWindow: () => mainWindow as never,
+			getProcessManager: () => null,
+			readAutoMove: () => false,
+			hosting: { isOn: () => false, watch: () => () => undefined },
+		});
+		expect(getAutoFederation()).toBeNull();
+		const idle = { autoMove: false, running: false, remotes: [], agents: [] };
+		expect(await call('federation:autoStatus')).toEqual(idle);
+		expect(await call('federation:autoRun')).toEqual(idle);
 	});
 
 	describe('while the peer mirror is not running', () => {
@@ -183,6 +263,15 @@ describe('federation IPC handlers', () => {
 			await expect(
 				call('federation:historyUpdate', 'a', 'x', 'h1', { validated: true })
 			).rejects.toThrow(off);
+		});
+
+		it('still serves Stop Host and Remove Host: they need no peer mirror', async () => {
+			// An unknown remote answers before any ssh call; it is not refused for the missing mirror.
+			expect(await call('federation:stopHost', 'no-such-remote', { uninstall: true })).toEqual({
+				ok: false,
+				code: 'REMOTE_NOT_FOUND',
+				error: 'SSH remote not found',
+			});
 		});
 	});
 

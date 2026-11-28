@@ -19,6 +19,8 @@ import type {
 	DesktopReturnAnswer,
 } from '../federation/lift';
 import type { DesktopSetupHostAnswer, DesktopSetupHostOptions } from '../federation/setup-host';
+import type { ComeHomeReport } from '../../shared/federationComeHome';
+import type { DesktopStopHostAnswer, DesktopStopHostOptions } from '../federation/stop-host';
 import {
 	FEDERATION_WINDOW_REQUEST_CHANNEL,
 	type FederationWindowReply,
@@ -123,6 +125,23 @@ export function createFederationApi() {
 		): Promise<DesktopReturnAnswer> =>
 			ipcRenderer.invoke('federation:unlift', agentId, options ?? {}),
 		/**
+		 * Bring every agent an earlier release moved onto a host home (hosting off), one at a time,
+		 * and answer what happened to each. Joins the run in flight; does nothing with hosting on.
+		 */
+		comeHome: (): Promise<ComeHomeReport> => ipcRenderer.invoke('federation:comeHome'),
+		/** The last come-home report main has, or null before the first run. */
+		lastComeHomeReport: (): Promise<ComeHomeReport | null> =>
+			ipcRenderer.invoke('federation:lastComeHomeReport'),
+		/** Fires with each come-home report, in every window. Returns the unsubscribe. */
+		onComeHomeReport: (handler: (report: ComeHomeReport) => void): (() => void) => {
+			const wrapped = (_event: Electron.IpcRendererEvent, report: ComeHomeReport) =>
+				handler(report);
+			ipcRenderer.on('federation:comeHomeReport', wrapped);
+			return () => {
+				ipcRenderer.removeListener('federation:comeHomeReport', wrapped);
+			};
+		},
+		/**
 		 * Answer main's Federation questions for the CLI: the hosted agents' settings conflicts
 		 * (`maestro-cli federation conflicts|resolve`) and the host agents the Left Bar shows or adds
 		 * (`maestro-cli federation agents|add`). Only the main window registers. Returns the
@@ -159,6 +178,16 @@ export function createFederationApi() {
 			options?: DesktopSetupHostOptions
 		): Promise<DesktopSetupHostAnswer> =>
 			ipcRenderer.invoke('federation:setupHost', remoteId, options ?? {}),
+		/**
+		 * Settings > SSH Hosts Stop Host (and, with `uninstall`, Remove Host): disable the boot service
+		 * and stop the host on an SSH remote, and for Remove Host take away Maestro's install there.
+		 * The same `stopRemoteHost()` as `maestro-cli remote-host stop` / `uninstall`.
+		 */
+		stopHost: (
+			remoteId: string,
+			options?: DesktopStopHostOptions
+		): Promise<DesktopStopHostAnswer> =>
+			ipcRenderer.invoke('federation:stopHost', remoteId, options ?? {}),
 		/** What automatic Federation did, waits on, or could not do, per remote and per agent. */
 		autoStatus: (): Promise<AutoFederationSnapshot> => ipcRenderer.invoke('federation:autoStatus'),
 		/** Run an automatic Federation pass now and answer what it left behind. */

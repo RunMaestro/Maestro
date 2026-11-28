@@ -731,7 +731,7 @@ For text fields, passing an empty string (for example `--nudge ""`) clears the f
 | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | ------- |
 | `-g, --group <id>`                 | Move the agent to this group; supports partial IDs. Use `none` (or `null`) to ungroup                                    | -       |
 | `-d, --cwd <path>`                 | New working directory (resolved to absolute). Agent must be stopped                                                      | -       |
-| `--ssh-remote <id>`                | SSH remote for remote execution. Use `none` to revert to local. Agent must be stopped                                    | -       |
+| `--ssh-remote <id-or-name>`        | SSH remote (ID or name) for remote execution. Use `none` to revert to local. Agent must be stopped                       | -       |
 | `--ssh-cwd <path>`                 | Working directory override on the SSH remote. Agent must be stopped                                                      | -       |
 | `--sync-history-to-remote <bool>`  | Sync history entries to `.maestro/history/` on the remote host                                                           | -       |
 | `--nudge <message>`                | Nudge message appended to every message. Empty string clears                                                             | -       |
@@ -772,7 +772,7 @@ The flag table below covers `create-agent`:
 | `--effort <level>`                | Effort/reasoning level override                          | -                          |
 | `--context-window <size>`         | Context window size in tokens                            | -                          |
 | `--provider-path <path>`          | Custom provider path                                     | -                          |
-| `--ssh-remote <id>`               | SSH remote ID for remote execution                       | -                          |
+| `--ssh-remote <id-or-name>`       | SSH remote (ID or name) for remote execution             | -                          |
 | `--ssh-cwd <path>`                | Working directory override on the SSH remote             | -                          |
 | `--auto-run-folder <path>`        | Auto Run / playbooks folder for this agent               | `<cwd>/.maestro/playbooks` |
 | `--background`                    | Create the agent without selecting it in the Left Bar    | -                          |
@@ -1144,7 +1144,17 @@ maestro-cli playbook <playbook-id> --model opus --effort high
 # Clean orphaned playbooks (for deleted sessions)
 maestro-cli clean playbooks
 maestro-cli clean playbooks --dry-run
+
+# Clean when you deleted every agent on purpose (the agent list is empty)
+maestro-cli clean playbooks --force
 ```
+
+`clean playbooks` removes nothing when it cannot trust the agent list, because a wrong list makes every playbook look orphaned and a removed file does not come back. It stops, prints why, and exits 1 in two cases:
+
+- **No agents found.** Every playbook would look orphaned. This is also what a wrong data folder looks like (check `MAESTRO_USER_DATA`). `--force` overrides this check when you really deleted every agent.
+- **The Storage Location is not in use.** Settings > General names a custom Storage Location whose folder is missing (an unmounted drive, a renamed folder) or refused. `maestro-cli` then reads the agent list from the default data folder, which is empty or out of date, so playbooks of live agents would look orphaned. `--force` does not override this check. Restore the folder, or choose **Use Default** in Settings > General > Storage Location, then run the command again.
+
+`--dry-run` runs the same checks, so a preview never lists playbooks the real run would refuse to remove.
 
 ### Goal-Driven Auto Run
 
@@ -2216,7 +2226,10 @@ set - runs `gh pr create` once the batch completes. See
 Once an Auto Run is going, these commands stop it or recover it from an error pause - the counterpart to launching with `auto-run --launch`. They require the desktop app to be running.
 
 ```bash
-# Stop the active Auto Run for an agent
+# Stop the active Auto Run for an agent (it finishes the current task or goal iteration first)
+maestro-cli stop-auto-run -a <agent-id>
+
+# Run it again on a run already stopping to end it now, like the Force Kill button
 maestro-cli stop-auto-run -a <agent-id>
 
 # When an Auto Run pauses on an error, choose how to proceed:
@@ -2442,7 +2455,7 @@ Asks the host to stop and waits for its process to exit. With work in flight (a 
 | `--force`           | Stop even with work in flight. A running Auto Run records how it ended first                                                                                       | -                             |
 | `--json`            | Output as JSON (for scripting)                                                                                                                                     | -                             |
 
-### `remote-host install`, `remote-host status`, and `remote-host start`
+### `remote-host install`, `remote-host status`, `remote-host start`, `remote-host stop`, and `remote-host uninstall`
 
 Install, check, and start the `maestro-cli host` on an SSH remote, for [Federation](/federation) over SSH. Federation is opportunistic: every SSH remote takes part unless it opted out with `update-ssh-remote <id> --federation off`, and these verbs refuse a remote that opted out. The `<ssh-remote>` argument is the remote's name or its ID (a unique prefix works).
 
@@ -2485,6 +2498,15 @@ maestro-cli remote-host start build-box --json
 | `--timeout <seconds>` | Give up on each SSH call after this many seconds | `60`    |
 | `--json`              | Output as JSON (for scripting)                   | -       |
 
+`remote-host status` also reads the boot service (a second SSH call, after the first): whether a systemd user unit or a launchd agent is registered, whether it starts the host at boot or login, and whether it runs now. `--json` carries it as `service`.
+
+`remote-host stop` undoes `start`: it disables the boot service first, so nothing starts the host again, then stops the host with `host stop --wait 120` (work in flight finishes first) and reports what it stopped. The install and the host's data stay. While the host still holds agents, it names them with their count and changes nothing; move them back first (`maestro-cli unlift <agent>`), or pass `--force`, which leaves them behind on the remote (their data stays there, and nothing runs them). A running host is always asked for its agents, and asked again right before anything changes; when they cannot be read, they count as held. A host counts as stopped only when its CLI answers `"running": false`; a failed or unreadable answer (for example a discovery file other users can read) leaves its state unknown, and the verb changes nothing without `--force`. A running host whose CLI does not say whether it is headless or the desktop app (an earlier release) is judged by its process, and when that does not tell either, the verb changes nothing without `--force`. When the boot service cannot be disabled (a systemd user unit with no user session, a launchd domain error), the verb exits `1` and says the host comes back at boot; for systemd it first removes the unit's `default.target.wants` link, which needs no user session. `remote-host uninstall` stops the host the same way, then removes the service file and Maestro's own install under `~/.maestro` (`cli/`, `node/`, `npm-cache/`, the launcher and the service wrapper). It keeps `~/.maestro/host.env` (your own settings), any `maestro-cli` Maestro did not install (named in the output), and the host's data directory. A service file that cannot be removed fails the verb and leaves the service disabled. `--purge-data` removes the data directory too; it is refused while the host holds an agent, even with `--force`, while the directory's store holds any agent (it reads the store itself, so agents the list hides, such as stored Pianola agents, count), when the directory is or holds `~/.maestro` or `host.env`, and when the Maestro desktop app on that machine uses the same directory. The store is read again in the same step that removes the directory. Once either verb stops or removes something, it turns the remote's Federation switch off (`federation: false`), because automatic Federation would otherwise start the host again and register its service again; turn it back on with `update-ssh-remote <id> --federation on`. A verb that fails part way after the host stopped or its service was disabled still turns the switch off. `--purge-data` that the last check on the remote turned down (an agent appeared while the host stopped) exits `1`. On a remote where the Maestro desktop app is the host, both verbs say so and change nothing: quit the app there to stop it. Both work on a remote whose Federation is off, since undoing Maestro's setup is what such a remote's owner asks for, and so does `remote-host status`, so you can check what a stop left.
+
+```bash
+maestro-cli remote-host stop build-box
+maestro-cli remote-host uninstall build-box --json
+```
+
 ### Agents on a Peer
 
 A peer is an SSH remote that runs a `maestro-cli host` (and has not opted out of Federation). Its peer name is the remote's name, or the remote's ID when two remotes share a name. `list agents --peer <name>` reads the agents from that host over the SSH forward and prints them with the peer name beside each row. Each ID line reads `peer:agent-id`, the form other verbs take as a target. `list agents --all-peers` prints the local agents, then the agents on every enabled SSH remote that has not opted out of Federation. It visits the peers one after another, never at the same time. With `--json` each row has a `peer` field: the peer name, or `null` for a local agent in an `--all-peers` list.
@@ -2508,16 +2530,16 @@ maestro-cli queue list --agent build-box:docs
 maestro-cli queue remove <item-id> --agent build-box:docs
 ```
 
-| Verb                                                                                                                                   | On a peer                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| -------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `show agent`                                                                                                                           | Reads the agent from the host and lists its tabs with their state. `stats` and `recentHistory` come from the host's History, which includes the project's shared History. Each recent row has a `hostname` when another machine sent it. A host that cannot serve History gives `stats: null`.                                                                                                                                                                        |
-| `send`                                                                                                                                 | Opens a new tab on the host (or the tab that holds `--session`, which must be idle), sends the message, and waits for the turn to end. The host records the turn in its own History. `--model`, `--effort`, `--read-only` and `--no-history` apply to this turn only, as your own choice. `--tab`, `--no-system-prompt`, `--no-synopsis` and the plugin-tool flags are refused (`PEER_UNSUPPORTED_OPTION`).                                                           |
-| `ask`                                                                                                                                  | Sends the same consult to the host. `--from` and `--with-context` name a local agent the host cannot see, so they are refused.                                                                                                                                                                                                                                                                                                                                        |
-| `dispatch`                                                                                                                             | Sends the same message as a local dispatch to the host. `--notify-on-complete`, the `--callback-*` flags and `--routing` are refused, because they name local agents. A lost acknowledgement is `DISPATCH_UNKNOWN`, as it is locally: reconcile with the same `--dispatch-id`.                                                                                                                                                                                        |
-| `interrupt`                                                                                                                            | Stops every busy tab of the agent on the host, or the one `--tab` names.                                                                                                                                                                                                                                                                                                                                                                                              |
-| `update-agent`                                                                                                                         | Changes the agent's shared settings on the host, which every conductor then sees: `--model`, `--effort`, `--nudge`, `--new-session-message`, `--custom-path`, `--custom-args`, `--env` / `--clear-env`, `--context-window`, `--token-source`, `--codex-transport`, `--bookmark`, `--provider` (a switch, on its own), and `--cwd` (an absolute path on the host). `--group`, the `--ssh-*` flags, `--maestro-p-path`, and provider conversion are refused.            |
-| `tab new`, `tab rename`, `tab star`, `tab unstar`                                                                                      | With `--agent <peer:agent>`, open, rename, star or unstar a tab of the host's agent. `<tab-id>` is an ID, a unique prefix, or `active`, matched against the host's tabs. `tab new --prompt` is refused: open the tab, then `send`, or use `dispatch`.                                                                                                                                                                                                                 |
-| `queue list`, `queue remove`, `queue hold`, `queue resume`, `queue merge`, `queue steer`, `queue edit`, `queue move`, `queue send-now` | With `--agent <peer:agent>`, read or change the messages waiting in the host's queue for that agent. `queue list` prints the local shape plus `peer`, with `sessionId` set to the `peer:agent` target. A message that already started is `ITEM_NOT_FOUND`, a merge with nothing above it is `NOT_MERGEABLE`, and a steer reports the host's outcome with the local codes, as they are locally. A headless host cannot steer and refuses it; the message stays queued. |
+| Verb                                                                                                                                   | On a peer                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| -------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `show agent`                                                                                                                           | Reads the agent from the host and lists its tabs with their state. `stats` and `recentHistory` come from the host's History, which includes the project's shared History. Each recent row has a `hostname` when another machine sent it. A host that cannot serve History gives `stats: null`.                                                                                                                                                                                                                                                                                 |
+| `send`                                                                                                                                 | Opens a new tab on the host (or the tab that holds `--session`, which must be idle), sends the message, and waits for the turn to end. The host records the turn in its own History. `--model`, `--effort`, `--read-only` and `--no-history` apply to this turn only, as your own choice. `--tab`, `--no-system-prompt`, `--no-synopsis` and the plugin-tool flags are refused (`PEER_UNSUPPORTED_OPTION`).                                                                                                                                                                    |
+| `ask`                                                                                                                                  | Sends the same consult to the host. `--from` and `--with-context` name a local agent the host cannot see, so they are refused.                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `dispatch`                                                                                                                             | Sends the same message as a local dispatch to the host. `--notify-on-complete`, the `--callback-*` flags and `--routing` are refused, because they name local agents. A lost acknowledgement is `DISPATCH_UNKNOWN`, as it is locally: reconcile with the same `--dispatch-id`. A hosted agent of this machine, named by its own ID or name rather than `peer:agent`, goes through the desktop app instead, as a local agent does, so `--notify-on-complete` and `--routing` work for it; only while the desktop is not running does it go to the host, where they are refused. |
+| `interrupt`                                                                                                                            | Stops every busy tab of the agent on the host, or the one `--tab` names.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `update-agent`                                                                                                                         | Changes the agent's shared settings on the host, which every conductor then sees: `--model`, `--effort`, `--nudge`, `--new-session-message`, `--custom-path`, `--custom-args`, `--env` / `--clear-env`, `--context-window`, `--token-source`, `--codex-transport`, `--bookmark`, `--provider` (a switch, on its own), and `--cwd` (an absolute path on the host). `--group`, the `--ssh-*` flags, `--maestro-p-path`, and provider conversion are refused.                                                                                                                     |
+| `tab new`, `tab rename`, `tab star`, `tab unstar`                                                                                      | With `--agent <peer:agent>`, open, rename, star or unstar a tab of the host's agent. `<tab-id>` is an ID, a unique prefix, or `active`, matched against the host's tabs. `tab new --prompt` is refused: open the tab, then `send`, or use `dispatch`.                                                                                                                                                                                                                                                                                                                          |
+| `queue list`, `queue remove`, `queue hold`, `queue resume`, `queue merge`, `queue steer`, `queue edit`, `queue move`, `queue send-now` | With `--agent <peer:agent>`, read or change the messages waiting in the host's queue for that agent. `queue list` prints the local shape plus `peer`, with `sessionId` set to the `peer:agent` target. A message that already started is `ITEM_NOT_FOUND`, a merge with nothing above it is `NOT_MERGEABLE`, and a steer reports the host's outcome with the local codes, as they are locally. A headless host cannot steer and refuses it; the message stays queued.                                                                                                          |
 
 `send`, `interrupt`, the tab verbs, and the queue verbs run the same shared action as the desktop's mirrored agent (its composer, Stop, the tab controls beside its tab strip, and its queued cards), so a script and the desktop reach the host the same way. Nothing is queued or retried on this machine. A peer that is down, or a forward that is dead, exits non-zero with a `PEER_*` code (`PEER_HOST_DOWN` exits `3`). If the forward drops while `send` waits, the turn keeps running on the host: `send` exits `3` with `PEER_CONNECTION_LOST`, the tab ID, and the command that shows the tab (`maestro-cli show agent <peer>:<agent>`). A colon target that names a local agent (a name like `Maestro: rc`) stays local.
 
@@ -2553,24 +2575,26 @@ The desktop app runs the same lift. Right-click the agent in the Left Bar and ch
 
 ### Move a Hosted Agent Back
 
-`maestro-cli unlift <agent>` reverses a lift: the hosted agent becomes an SSH agent again. The host's tabs come back with their transcripts and provider session IDs, so a tab that moved lands on its own local tab and the next turn over SSH resumes the same conversation. A tab started on the host arrives as a new tab. Tabs are never dropped: a local tab the host closed stays. The host's copy is then removed, unless you pass `--keep-host-copy`. Automatic Federation leaves the agent an SSH agent from then on; **Move to Host** (or `lift`) hosts it again.
+`maestro-cli unlift <agent>` reverses a lift: the hosted agent becomes an SSH agent again. The host's tabs come back with their transcripts and provider session IDs, so a tab that moved lands on its own local tab and the next turn over SSH resumes the same conversation. A tab started on the host arrives as a new tab. Tabs are never dropped: a local tab the host closed stays. Messages that wait in the host's queue come back into this machine's queue, in their order, and a held message stays held. The host's copy is then removed, unless you pass `--keep-host-copy`. Automatic Federation leaves the agent an SSH agent from then on; **Move to Host** (or `lift`) hosts it again.
 
-| Refusal                                 | Code                    |
-| --------------------------------------- | ----------------------- |
-| The agent is not hosted                 | `RETURN_NOT_HOSTED`     |
-| The agent has no SSH remote to run on   | `RETURN_NO_SSH`         |
-| A turn is running on the host           | `RETURN_BUSY`           |
-| Messages still wait in the host's queue | `RETURN_QUEUED`         |
-| The local agent could not be restored   | `RETURN_RESTORE_FAILED` |
+| Refusal                               | Code                    |
+| ------------------------------------- | ----------------------- |
+| The agent is not hosted               | `RETURN_NOT_HOSTED`     |
+| The agent has no SSH remote to run on | `RETURN_NO_SSH`         |
+| A turn is running on the host         | `RETURN_BUSY`           |
+| The local agent could not be restored | `RETURN_RESTORE_FAILED` |
 
 When the host cannot be reached, `--offline` moves the agent back with only what this machine kept. Conversations started on the host stay there, and its copy is not removed: remove it on the host when it is back (`maestro-cli remove-agent <id>`).
+
+`maestro-cli unlift --all` moves every agent that is on a host back, one at a time, and reports each one. An agent whose host does not answer stays on its host and is reported; the others still come back. With `--offline`, every agent comes back from this machine's copy without reaching any host.
 
 ```bash
 maestro-cli unlift docs
 maestro-cli unlift docs --offline --json
+maestro-cli unlift --all --json
 ```
 
-The desktop app runs the same steps: right-click a hosted agent and choose **Move Back from Host**, or run it from the command palette. When the host cannot be reached, it offers to move the agent back offline.
+The desktop app runs the same steps: right-click a hosted agent and choose **Move Back from Host**, or run it from the command palette. It is offered for every agent on a host, whether hosted agents are on or off. When the host cannot be reached, it offers to move the agent back offline.
 
 ### One Host Per Data Directory
 
@@ -2611,15 +2635,18 @@ To keep the host running across reboots, have your service manager run `maestro-
 
 ### Automatic Federation from the CLI
 
-The desktop app keeps Federation hosts running and, with **Run hosted agents on their host** and **Move SSH agents to their host automatically** on (both off by default), installs hosts and moves SSH agents onto them by itself ([how it decides](/federation#automatic-moves-and-their-sanity-checks)). Two verbs show and drive it:
+With **Run hosted agents on their host** and **Move SSH agents to their host automatically** on (both off by default), the desktop app keeps Federation hosts running, installs hosts, and moves SSH agents onto them by itself ([how it decides](/federation#automatic-moves-and-their-sanity-checks)). Two verbs show and drive it:
 
 ```bash
 maestro-cli federation auto            # every remote and SSH agent, its state, and what needs you
 maestro-cli federation auto run        # run a pass now (Run Now in Settings > SSH Hosts)
-maestro-cli settings set federationAutoMove true    # turn automatic moves on (off by default)
+maestro-cli settings set federationHostedAgents true    # turn hosted agents on first (off by default)
+maestro-cli settings set federationAutoMove true        # then automatic moves (off by default)
 ```
 
 Both print each remote's state (`ready`, `setting-up`, `waiting`, `blocked`) with its service, and each SSH agent's state (`moved`, `pending`, `waiting`, `blocked`, `manual`) with its reason. Anything `blocked` carries a `To fix:` line. Both exit `1` when something needs a person: a `blocked` remote or agent, or a running host whose service still needs one step (lingering off, or a service that failed to register). A remote that can never have a service (Windows, Linux without a user session, a Mac with Maestro.app) shows its workaround as a note and does not make them exit `1`. `--json` prints the same snapshot. They need the desktop app: a headless host mirrors no peers.
+
+With hosted agents off, the desktop brings every agent an earlier release moved onto a host back at launch, with no question. `federation auto` then reports that run under **Moved back from a host this launch**, with the same text as the notice the desktop shows: each agent that came home, and for one that came back with only this machine's copy, what may be missing and where it still is (`comeHome` in `--json`). An agent still on its host makes it exit `1`.
 
 ### Hosted agents in the Left Bar
 

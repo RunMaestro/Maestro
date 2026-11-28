@@ -24,7 +24,9 @@ import {
 	getTabDisplayName as libGetTabDisplayName,
 } from '../../../shared/maestro-lib/store/tab-display';
 import { generateId } from '../ids';
+import { readLiftedTo } from '../../../shared/maestro-lib/agents/lift-pointer';
 import { MAX_CLOSED_TAB_HISTORY } from '../../../shared/closedTabHistory';
+import { DEFAULT_TAB_DEFAULTS, turnEntryIdFor } from '../../../shared/maestro-lib/agents/rules';
 import type { MessagePin } from '../../../shared/messagePins';
 import { collectGroupMemberTabKeys } from '../../../shared/tabStripMembership';
 import { getAutoRunFolderPath } from '../existingDocsDetector';
@@ -50,6 +52,7 @@ import {
 	rehydrateBrowserTab,
 } from '../browserTabPersistence';
 import { getLiveDraft } from '../liveDraftStore';
+import { hostedTabHoldsLine } from '../hostedTabLine';
 import { codifyQueuedTurnSettings } from '../providerTabSessions';
 import {
 	aiTabFocusFields,
@@ -59,7 +62,6 @@ import {
 	toggleReadOnlyModeFields,
 	permissionModeFields,
 	nextPermissionMode,
-	cycleShowThinkingFields,
 	setShowThinkingFields,
 } from './focusFields';
 import {
@@ -89,7 +91,6 @@ export {
 	toggleReadOnlyModeFields,
 	permissionModeFields,
 	nextPermissionMode,
-	cycleShowThinkingFields,
 	setShowThinkingFields,
 };
 export { groupFocusFields, resolveFocusedPaneTabRef, findGroupPaneForTab };
@@ -884,7 +885,25 @@ export function resolveQueuedItemTarget(
 }
 
 /**
- * True when the tab a queued item would run on is already mid-turn.
+ * True while hosting is off and the agent still points at a Federation host (`liftedTo`). Its
+ * local queue holds: a turn spawned here would resume the provider session the host owns. The
+ * come-home job (`src/main/federation/come-home.ts`) clears the pointer, and the queue drains then.
+ * With hosting on, nothing is held: sends go to the host (`hostedTargetOf()`) as before. Same
+ * reading of the setting as `hostingEnabled()` in `services/hostedTurns.ts` (not imported: that
+ * module imports this one). A component passes `hostingOn` from its own subscription to the
+ * setting, so a change of it redraws what this decides.
+ */
+export function isAwaitingComeHome(
+	session: Pick<Session, 'liftedTo'>,
+	hostingOn: boolean = useSettingsStore.getState().federationHostedAgents === true
+): boolean {
+	if (hostingOn) return false;
+	return readLiftedTo(session.liftedTo) !== undefined;
+}
+
+/**
+ * True when the tab a queued item would run on is already mid-turn, or the agent is still moved
+ * onto a host ({@link isAwaitingComeHome}).
  *
  * The agent process is keyed per tab (`${sessionId}-ai-${tabId}`), so an agent can
  * read idle - or a parallel `-batch-` Auto Run task can exit - while that exact tab
@@ -892,10 +911,17 @@ export function resolveQueuedItemTarget(
  * ("Agent process already running for session ...-ai-<tabId>", MAESTRO-ZS). Every
  * drain path checks this first and leaves the item queued; the busy tab's own exit
  * drains it.
+ *
+ * A hosted agent's tab is also busy while it holds its line here (`hostedTabHoldsLine()`):
+ * a turn on its way to the host, or a consult waiting for its turn to start there. The tab
+ * reads the host's state, idle until the host's first frame of that turn, and the next
+ * item must not overtake it (U1).
  */
 export function isQueuedItemTargetBusy(session: Session, item: Pick<QueuedItem, 'tabId'>): boolean {
+	if (isAwaitingComeHome(session)) return true;
 	const target = resolveQueuedItemTarget(session, item);
 	if (!target) return false;
+	if (hostedTabHoldsLine(session.id, target.tabId)) return true;
 	const tab =
 		session.aiTabs?.find((candidate) => candidate.id === target.tabId) ??
 		session.orphanedThinkingTabs?.find((candidate) => candidate.id === target.tabId);
@@ -924,8 +950,12 @@ export function isQueuedItemTargetBusy(session: Session, item: Pick<QueuedItem, 
 export function markTabRunningQueuedItem(tab: AITab, item: QueuedItem, session: Session): AITab {
 	const next = markTabRunningTurn(tab, item, session);
 	if (item.type === 'message' && (item.text || item.images?.length)) {
+		// The id a Federation client named for it (`TurnInput.entryId`), read as a headless host
+		// reads it: a resend of a message this tab already holds is that entry, written once.
+		const entryId = turnEntryIdFor(tab, item.entryId, item.text ?? '', item.images);
+		if (entryId && tab.logs.some((entry) => entry.id === entryId)) return next;
 		const logEntry: LogEntry = {
-			id: generateId(),
+			id: entryId ?? generateId(),
 			timestamp: next.thinkingStartTime ?? Date.now(),
 			source: 'user',
 			text: item.text ?? '',
@@ -938,9 +968,44 @@ export function markTabRunningQueuedItem(tab: AITab, item: QueuedItem, session: 
 			...(item.readOnlyMode && { readOnly: true }),
 			...(item.turnSaveToHistory !== undefined && { saveToHistory: item.turnSaveToHistory }),
 		};
+		// The bubble drawn for it while it was kept for a host (`QueuedItem.keptEntryId`), still here
+		// after a Move Back: the message runs here now, and that bubble becomes its entry, drawn once.
+		const keptAt = item.keptEntryId
+			? tab.logs.findIndex((entry) => entry.id === item.keptEntryId && entry.keptForHost)
+			: -1;
+		if (keptAt !== -1) {
+			const logs = [...tab.logs];
+			logs[keptAt] = { ...logEntry, id: tab.logs[keptAt].id };
+			next.logs = logs;
+			return next;
+		}
 		next.logs = [...tab.logs, logEntry];
 	}
 	return next;
+}
+
+/**
+ * The queue items a busy tab's running work came from, by the `queuedItemId`
+ * {@link markTabRunningQueuedItem} stamped on their user entries: the latest user
+ * entry that started a turn, and each steer after it that the agent took as input of
+ * its own (`steered`, `steerState: 'queued'`). Such a steer waits inside the turn while
+ * that turn runs, then runs as the turn's follow-up in the same busy stretch, and the
+ * tab records no start between the two, so a Stop in that stretch ends both (Greptile
+ * and CodeRabbit on #2162). A steer the turn absorbed is part of it and named by none.
+ * Empty for an idle tab and for a turn sent straight from the composer (no id).
+ */
+export function runningQueuedItemIds(tab: Pick<AITab, 'state' | 'logs'>): string[] {
+	if (tab.state !== 'busy') return [];
+	const steers: string[] = [];
+	for (let index = tab.logs.length - 1; index >= 0; index--) {
+		const entry = tab.logs[index];
+		if (entry.source !== 'user') continue;
+		if (!entry.steered) {
+			return entry.queuedItemId ? [entry.queuedItemId, ...steers] : steers;
+		}
+		if (entry.steerState === 'queued' && entry.queuedItemId) steers.unshift(entry.queuedItemId);
+	}
+	return steers;
 }
 
 /**
@@ -1187,8 +1252,9 @@ export function createTab(
 		starred = false,
 		usageStats,
 		pinnedMessages,
-		saveToHistory = true,
-		showThinking = 'off',
+		// The one default for a new tab, shared with a hosted agent's new tab (`openHostedTab()`).
+		saveToHistory = DEFAULT_TAB_DEFAULTS.saveToHistory,
+		showThinking = DEFAULT_TAB_DEFAULTS.showThinking,
 		activate: activateOption = true,
 		hidden = false,
 		id,
@@ -2040,6 +2106,38 @@ export interface ReopenUnifiedClosedTabResult {
 }
 
 /**
+ * `tab` placed at `unifiedIndex` of the strip (a closed tab's old slot), and among the AI tabs
+ * after as many AI tabs as come before that slot. A tab of the same id already in the session is
+ * moved there, not doubled, so a hosted reopen whose host update landed first (and appended it)
+ * still returns to its slot. The index is clamped to the strip.
+ */
+export function insertAiTabAtUnifiedIndex(
+	session: Pick<Session, 'aiTabs' | 'unifiedTabOrder'>,
+	tab: AITab,
+	unifiedIndex: number
+): Pick<Session, 'aiTabs' | 'unifiedTabOrder'> {
+	const order = (session.unifiedTabOrder ?? []).filter(
+		(ref) => !(ref.type === 'ai' && ref.id === tab.id)
+	);
+	const aiTabs = session.aiTabs.filter((candidate) => candidate.id !== tab.id);
+	const targetUnifiedIndex = Math.max(0, Math.min(unifiedIndex, order.length));
+	// Count how many AI tabs come before this position
+	let aiTabsBeforeIndex = 0;
+	for (let i = 0; i < targetUnifiedIndex; i++) {
+		if (order[i].type === 'ai') aiTabsBeforeIndex++;
+	}
+	const insertIndex = Math.min(aiTabsBeforeIndex, aiTabs.length);
+	return {
+		aiTabs: [...aiTabs.slice(0, insertIndex), tab, ...aiTabs.slice(insertIndex)],
+		unifiedTabOrder: [
+			...order.slice(0, targetUnifiedIndex),
+			{ type: 'ai', id: tab.id },
+			...order.slice(targetUnifiedIndex),
+		],
+	};
+}
+
+/**
  * Restore a closed AI tab into a session, handling orphan re-attach and
  * duplicate detection. Does NOT mutate either closed-tab history list - the
  * caller is responsible for popping/removing the entry it pulled this tab from
@@ -2107,42 +2205,16 @@ function restoreClosedAiTab(
 		id: restoredTabId ?? generateId(),
 	};
 
-	// Calculate insert position in aiTabs based on unified index
-	// Find where this tab should go in unifiedTabOrder
-	const targetUnifiedIndex = Math.min(unifiedIndex, session.unifiedTabOrder.length);
-
-	// Count how many AI tabs come before this position
-	let aiTabsBeforeIndex = 0;
-	for (let i = 0; i < targetUnifiedIndex && i < session.unifiedTabOrder.length; i++) {
-		if (session.unifiedTabOrder[i].type === 'ai') {
-			aiTabsBeforeIndex++;
-		}
-	}
-	const insertIndex = Math.min(aiTabsBeforeIndex, session.aiTabs.length);
-
-	const updatedAiTabs = [
-		...session.aiTabs.slice(0, insertIndex),
-		restoredTab,
-		...session.aiTabs.slice(insertIndex),
-	];
-
-	// Insert into unifiedTabOrder at the original position
-	const newTabRef: UnifiedTabRef = { type: 'ai', id: restoredTab.id };
-	const updatedUnifiedTabOrder = [
-		...session.unifiedTabOrder.slice(0, targetUnifiedIndex),
-		newTabRef,
-		...session.unifiedTabOrder.slice(targetUnifiedIndex),
-	];
+	const placed = insertAiTabAtUnifiedIndex(session, restoredTab, unifiedIndex);
 
 	return {
 		tabType: 'ai',
 		tabId: restoredTab.id,
 		session: {
 			...session,
-			aiTabs: updatedAiTabs,
+			...placed,
 			activeTabId: restoredTab.id,
 			activeFileTabId: null,
-			unifiedTabOrder: updatedUnifiedTabOrder,
 		},
 		wasDuplicate: false,
 	};

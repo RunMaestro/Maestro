@@ -13,16 +13,22 @@
 import {
 	normalizeTurnOverrides,
 	type QueuedTurnEdit,
+	type TurnInput,
 	type TurnOverrides,
 	type TurnSendReceipt,
 } from '../../shared/maestro-lib/client/types';
 import type {
+	HostStopAnswer,
 	PeerAgentAction,
 	PeerAgentActionKind,
 	PeerAgentActionResult,
 } from '../../shared/maestro-lib/client/peer-actions';
 import type { QueueSteerResult } from '../../shared/chatSteering';
-import type { RemoteAskerContext } from '../../shared/crossAgentTypes';
+import type {
+	SteeringCommandInput,
+	SteeringCommandResult,
+} from '../../shared/autoRunSteeringCommands';
+import type { ClosedTabSummary } from '../../shared/closedTabCommands';
 import { usePeerMirrorStore } from '../stores/peerMirrorStore';
 import { notifyToast } from '../stores/notificationStore';
 import { ipcErrorMessage } from '../utils/ipcErrorMessage';
@@ -67,7 +73,26 @@ export async function reconnectPeer(peerId: string): Promise<void> {
 		error = ipcErrorMessage(caught);
 	}
 	if (error) {
-		notifyToast({ color: 'red', title: `Could not reconnect to ${peerId}`, message: error });
+		notifyToast({
+			flashWhenToastsOff: true,
+			color: 'red',
+			title: `Could not reconnect to ${peerId}`,
+			message: error,
+		});
+	}
+}
+
+/**
+ * Ask the peer's host for its whole agent list again, quietly (`federation reconnect` with no
+ * toast): for a decision that waits on the host's report since the link came back, when none came
+ * on its own (a resumed attach sends no snapshot). A failure says nothing here: the caller keeps
+ * waiting, and its own bound decides.
+ */
+export async function requestPeerReport(peerId: string): Promise<void> {
+	try {
+		await window.maestro?.federation?.reconnect(peerId);
+	} catch {
+		// The connection state already says why; the caller's wait ends on its own bound.
 	}
 }
 
@@ -88,11 +113,15 @@ const ACTION_FAILURE_TITLES: Record<PeerAgentActionKind, string> = {
 	'send-now-queued': 'Could not send the queued message now',
 	'side-question': 'Could not ask the side question',
 	consult: 'Could not consult the agent',
+	'consult-cancel': 'Could not stop the consult',
+	'closed-tabs': 'Could not read the closed tabs',
+	'reopen-tab': 'Could not reopen the tab',
 	'update-agent': 'Could not change the agent on its host',
 	'update-tab': 'Could not change the tab on its host',
 	'auto-run': 'Auto Run did not start',
 	'goal-run': 'Auto Run did not start',
 	'auto-run-control': 'Auto Run control failed',
+	'steer-auto-run': 'Could not steer the Auto Run',
 };
 
 /** What the main-process service answered for one action (`PeerMirrorService.act()`). */
@@ -129,20 +158,73 @@ export async function actOnMirroredAgent(
 	agentId: string,
 	action: PeerAgentAction
 ): Promise<PeerAgentActionResult | null> {
-	const answer = await callMirroredAgentAction(peerId, agentId, action);
+	return settleMirroredAnswer(action, await callMirroredAgentAction(peerId, agentId, action));
+}
+
+/** An action's answer as `actOnMirroredAgent()` reports it: the result, or a red toast and null. */
+export function settleMirroredAnswer(
+	action: PeerAgentAction,
+	answer: MirroredActionAnswer | null
+): PeerAgentActionResult | null {
 	if (!answer) return null;
 	if (answer.ok) return answer.result;
-	const error = answer.unknown
+	notifyToast({
+		flashWhenToastsOff: true,
+		color: 'red',
+		title: ACTION_FAILURE_TITLES[action.kind],
+		message: mirroredActionError(answer),
+	});
+	return null;
+}
+
+/** Why an action on a hosted agent has no result: its host never answered. */
+export const HOST_NO_ANSWER_REASON =
+	"The agent's host did not answer. It may be offline: check the agent in Maestro.";
+
+/**
+ * `actOnMirroredAgent` with no toast, for a modal that shows the reason itself and keeps what the
+ * person typed (Edit Queued Message, Rename Tab): the host's result, or why it did not take the
+ * action (the host's own words, or `HOST_NO_ANSWER_REASON`).
+ */
+export async function actOnMirroredAgentQuietly(
+	peerId: string,
+	agentId: string,
+	action: PeerAgentAction
+): Promise<{ result: PeerAgentActionResult } | { error: string }> {
+	const answer = await callMirroredAgentAction(peerId, agentId, action);
+	if (!answer) return { error: HOST_NO_ANSWER_REASON };
+	return answer.ok ? { result: answer.result } : { error: mirroredActionError(answer) };
+}
+
+/** The words for an action the host did not take, as the red toast and a modal's own line say it. */
+function mirroredActionError(answer: Extract<MirroredActionAnswer, { ok: false }>): string {
+	return answer.unknown
 		? `${answer.error} The host may have taken it: check the tab before sending again.`
 		: answer.error;
-	notifyToast({ color: 'red', title: ACTION_FAILURE_TITLES[action.kind], message: error });
-	return null;
+}
+
+/**
+ * Whether an answer says the peer was not connected, so nothing reached the host: the one refusal
+ * a caller may send again without any risk of the host running it twice. Only the service's own
+ * refusal before it handed the action to the client counts (`notSent`); a send whose receipt was
+ * lost (`unknown`), or a client closed while a send was pending, never does.
+ */
+export function isHostUnavailableAnswer(answer: MirroredActionAnswer | null): boolean {
+	return (
+		!!answer &&
+		!answer.ok &&
+		answer.notSent === true &&
+		answer.code === 'host-unavailable' &&
+		!answer.unknown
+	);
 }
 
 /**
  * Send what the person typed to one mirrored tab, with this conductor's own tab choices for that
  * one turn. The host's receipt when it took it (ran, queued, or held), null when it did not.
  * `held` is Queue Held: the host queues it paused, even on an idle tab, as a local Queue Held does.
+ * `agentText` is the agent-only context and notes an `@mention` adds to this one turn, and the
+ * transcript entry the message already is (`entryId`, a resend drawn once).
  */
 export async function sendToMirroredTab(
 	peerId: string,
@@ -151,17 +233,33 @@ export async function sendToMirroredTab(
 	text: string,
 	overrides?: TurnOverrides,
 	images?: readonly string[],
-	held?: boolean
+	held?: boolean,
+	agentText: Pick<TurnInput, 'agentContext' | 'agentNotes' | 'entryId'> = {},
+	/**
+	 * Takes a refusal that sent nothing because the peer is not connected
+	 * (`isHostUnavailableAnswer()`), instead of the red toast: the caller keeps the message for a
+	 * retry. Answers null, as any refusal does.
+	 */
+	onHostUnavailable?: (message: string) => void
 ): Promise<TurnSendReceipt | null> {
 	const clean = normalizeTurnOverrides(overrides);
-	const result = await actOnMirroredAgent(peerId, agentId, {
+	const action: PeerAgentAction = {
 		kind: 'send',
 		tabId,
 		text,
 		...(images && images.length > 0 ? { images: [...images] } : {}),
 		...(clean ? { overrides: clean } : {}),
 		...(held === true ? { held: true } : {}),
-	});
+		...(agentText.agentContext ? { agentContext: agentText.agentContext } : {}),
+		...(agentText.agentNotes ? { agentNotes: agentText.agentNotes } : {}),
+		...(agentText.entryId ? { entryId: agentText.entryId } : {}),
+	};
+	const answer = await callMirroredAgentAction(peerId, agentId, action);
+	if (onHostUnavailable && answer && !answer.ok && isHostUnavailableAnswer(answer)) {
+		onHostUnavailable(answer.error);
+		return null;
+	}
+	const result = settleMirroredAnswer(action, answer);
 	return result?.kind === 'send' ? result.receipt : null;
 }
 
@@ -170,12 +268,20 @@ export async function interruptMirroredAgent(
 	peerId: string,
 	agentId: string,
 	tabId?: string
-): Promise<void> {
-	await actOnMirroredAgent(
+): Promise<HostStopAnswer | undefined> {
+	const result = await actOnMirroredAgent(
 		peerId,
 		agentId,
 		tabId ? { kind: 'interrupt', tabId } : { kind: 'interrupt' }
 	);
+	if (result?.kind !== 'interrupt') return undefined;
+	// What the host said of its queue at the Stop (M25, M27), for the consults it may have ended.
+	const { waitingAtStop, stoppedItemIds, queueFramesTrail } = result;
+	return {
+		...(waitingAtStop ? { waitingAtStop } : {}),
+		...(stoppedItemIds ? { stoppedItemIds } : {}),
+		...(queueFramesTrail ? { queueFramesTrail } : {}),
+	};
 }
 
 /** Rename a mirrored tab on its host. An empty name clears it. */
@@ -210,6 +316,7 @@ export async function removeMirrorQueuedItem(
 	if (result?.kind !== 'remove-queued') return null;
 	if (!result.removed) {
 		notifyToast({
+			flashWhenToastsOff: true,
 			color: 'yellow',
 			title: 'Message not removed',
 			message: 'It no longer waits on the host: it may have started already.',
@@ -236,6 +343,7 @@ export async function setMirrorQueuedItemPaused(
 	if (result?.kind !== 'pause-queued') return null;
 	if (!result.found) {
 		notifyToast({
+			flashWhenToastsOff: true,
 			color: 'yellow',
 			title: paused ? 'Message not held' : 'Message not resumed',
 			message: 'It no longer waits on the host: it may have started already.',
@@ -264,6 +372,7 @@ export async function mergeMirrorQueuedItem(
 	if (result?.kind !== 'merge-queued') return null;
 	if (!result.merged) {
 		notifyToast({
+			flashWhenToastsOff: true,
 			color: 'yellow',
 			title: 'Messages not merged',
 			message: 'They no longer both wait on the host: one may have started already.',
@@ -287,6 +396,7 @@ export async function editMirrorQueuedItem(
 	if (result?.kind !== 'edit-queued') return null;
 	if (!result.found) {
 		notifyToast({
+			flashWhenToastsOff: true,
 			color: 'yellow',
 			title: 'Message not edited',
 			message: 'It no longer waits on the host: it may have started already.',
@@ -316,6 +426,7 @@ export async function moveMirrorQueuedItem(
 	if (result?.kind !== 'move-queued') return null;
 	if (!result.moved) {
 		notifyToast({
+			flashWhenToastsOff: true,
 			color: 'yellow',
 			title: 'Message not moved',
 			message: 'It no longer waits on the host: it may have started already.',
@@ -337,6 +448,7 @@ export async function sendMirrorQueuedItemNow(
 	if (result?.kind !== 'send-now-queued') return null;
 	if (!result.sent) {
 		notifyToast({
+			flashWhenToastsOff: true,
 			color: 'yellow',
 			title: 'Message not sent now',
 			message: 'Its tab on the host is mid-turn, or it already started.',
@@ -357,6 +469,43 @@ export async function steerMirrorQueuedItem(
 ): Promise<QueueSteerResult | null> {
 	const result = await actOnMirroredAgent(peerId, agentId, { kind: 'steer-queued', itemId });
 	return result?.kind === 'steer-queued' ? result.result : null;
+}
+
+/**
+ * What a host said to one steering command: its result (a refusal is `success: false` in it), or
+ * why it gave none. `unsupported`: the host does not know the op (an older host), so asking it
+ * again cannot help. `unknown`: the command may have reached the host before the answer was lost.
+ */
+export type MirrorSteeringAnswer =
+	| { ok: true; result: SteeringCommandResult }
+	| { ok: false; error: string; unsupported: boolean; unknown?: boolean };
+
+/**
+ * The Thought Stream's Steer on a mirrored agent's run (send, list, cancel, dismiss), with no
+ * toast: the caller says a failure where the user looked, and keeps what the user typed.
+ */
+export async function steerMirrorAutoRun(
+	peerId: string,
+	agentId: string,
+	input: SteeringCommandInput
+): Promise<MirrorSteeringAnswer> {
+	const answer = await callMirroredAgentAction(peerId, agentId, { kind: 'steer-auto-run', input });
+	if (!answer) return { ok: false, error: HOST_NO_ANSWER_REASON, unsupported: false };
+	if (!answer.ok) {
+		return {
+			ok: false,
+			error: mirroredActionError(answer),
+			unsupported: answer.code === 'unsupported',
+			// A connection lost, or a call timed out, after the command left: the host may have it.
+			...(answer.unknown || answer.code === 'host-lost' || answer.code === 'timeout'
+				? { unknown: true }
+				: {}),
+		};
+	}
+	if (answer.result.kind !== 'steer-auto-run' || !answer.result.result) {
+		return { ok: false, error: HOST_NO_ANSWER_REASON, unsupported: false };
+	}
+	return { ok: true, result: answer.result.result };
 }
 
 /**
@@ -391,7 +540,7 @@ export async function askMirrorSideQuestion(
 export async function askMirrorConsult(
 	peerId: string,
 	agentId: string,
-	consult: { question: string } & RemoteAskerContext
+	consult: Omit<Extract<PeerAgentAction, { kind: 'consult' }>, 'kind'>
 ): Promise<{ answer: string; agentName?: string } | { error: string }> {
 	const answer = await callMirroredAgentAction(peerId, agentId, { kind: 'consult', ...consult });
 	if (!answer) return { error: 'Federation is not available in this window.' };
@@ -404,13 +553,67 @@ export async function askMirrorConsult(
 		: { error: 'The host answered something else.' };
 }
 
-/** Close a mirrored tab on its host: it moves to the host's closed-tab history. */
+/**
+ * Stop on the asking tab, carried to the host: end the consults that tab has running there, which
+ * end as stopped ones in the host's consult tab and History, as main ends a local target's. The
+ * bubble already shows the consult stopped; a Stop that did not reach the host is a red toast,
+ * since the host may still finish that consult. Answers whether the host took it.
+ */
+export async function cancelMirrorConsult(
+	peerId: string,
+	agentId: string,
+	asker: { agentId: string; tabId: string }
+): Promise<boolean> {
+	const answer = await callMirroredAgentAction(peerId, agentId, { kind: 'consult-cancel', asker });
+	if (answer?.ok) return true;
+	notifyToast({
+		flashWhenToastsOff: true,
+		color: 'red',
+		title: ACTION_FAILURE_TITLES['consult-cancel'],
+		message: `${answer?.error ?? 'Federation is not available in this window.'} The host may still finish the consult.`,
+	});
+	return false;
+}
+
+/**
+ * The closed-tab stack of a mirrored agent, read from its host, newest first and bounded. Empty
+ * with no toast when the host cannot say (down, or an older host): a Quick Chat route then simply
+ * has no closed conversation to offer, as a local agent with none.
+ */
+export async function readMirrorClosedTabs(
+	peerId: string,
+	agentId: string
+): Promise<ClosedTabSummary[]> {
+	const answer = await callMirroredAgentAction(peerId, agentId, { kind: 'closed-tabs' });
+	return answer?.ok && answer.result.kind === 'closed-tabs' ? answer.result.closedTabs : [];
+}
+
+/**
+ * Reopen a closed tab of a mirrored agent on its host, in the background: the newest, or the one
+ * closed as `tabId`. The tab open there now, or null after a red toast when the host refused.
+ */
+export async function reopenMirrorClosedTab(
+	peerId: string,
+	agentId: string,
+	target: { index?: number; tabId?: string }
+): Promise<{ tabId: string; wasDuplicate?: boolean } | null> {
+	const result = await actOnMirroredAgent(peerId, agentId, { kind: 'reopen-tab', ...target });
+	return result?.kind === 'reopen-tab'
+		? { tabId: result.tabId, ...(result.wasDuplicate ? { wasDuplicate: true } : {}) }
+		: null;
+}
+
+/**
+ * Close a mirrored tab on its host: it moves to the host's closed-tab history. Whether the host
+ * took it (a refusal is a red toast).
+ */
 export async function closeMirrorTab(
 	peerId: string,
 	agentId: string,
 	tabId: string
-): Promise<void> {
-	await actOnMirroredAgent(peerId, agentId, { kind: 'close-tab', tabId });
+): Promise<boolean> {
+	const result = await actOnMirroredAgent(peerId, agentId, { kind: 'close-tab', tabId });
+	return result !== null;
 }
 
 /** Star or unstar a mirrored tab on its host. */

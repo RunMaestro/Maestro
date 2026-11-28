@@ -1,4 +1,5 @@
 import type { ManagedQueueRoutingProgress } from '../../../../shared/crossAgentTypes';
+import { HOST_CAPABILITIES } from '../../../../shared/maestro-lib/client/types';
 /**
  * WebSocket Message Handlers for Web Server
  *
@@ -56,6 +57,7 @@ import {
 	handleSwitchMode,
 	handleSelectSession,
 	handleCrossAgentAsk,
+	handleCrossAgentCancel,
 	handleInterruptTurn,
 } from './commands';
 import {
@@ -199,6 +201,7 @@ import {
 	handleSendGroupChatMessage,
 	handleSteerGroupChat,
 	handleStopGroupChat,
+	handleGroupChatWorkflow,
 	handleArchiveGroupChat,
 	handleSetGroupChatUnread,
 	handleAddGroupChatParticipant,
@@ -241,6 +244,7 @@ import {
 import {
 	handleGetStatsAggregation,
 	handleGetTokenUsage,
+	handleGetProjectTokenUsage,
 	handleGetStatsIndexing,
 	handleStatsQuery,
 	handleGetAchievements,
@@ -394,6 +398,10 @@ export class WebSocketMessageHandler {
 				handleCrossAgentAsk(this.ctx, client, message);
 				break;
 
+			case 'cross_agent_cancel':
+				void handleCrossAgentCancel(this.ctx, client, message);
+				break;
+
 			case 'switch_mode':
 				handleSwitchMode(this.ctx, client, message);
 				break;
@@ -412,6 +420,16 @@ export class WebSocketMessageHandler {
 
 			case 'get_app_info':
 				this.handleGetAppInfo(client, message);
+				break;
+
+			// What this host does beyond the base protocol (the headless host answers the same).
+			case 'host_capabilities':
+				this.send(client, {
+					type: 'host_capabilities_result',
+					requestId: message.requestId,
+					success: true,
+					capabilities: [...HOST_CAPABILITIES],
+				});
 				break;
 
 			case 'select_tab':
@@ -825,6 +843,10 @@ export class WebSocketMessageHandler {
 				handleStopGroupChat(this.ctx, client, message);
 				break;
 
+			case 'group_chat_workflow':
+				handleGroupChatWorkflow(this.ctx, client, message);
+				break;
+
 			case 'archive_group_chat':
 				handleArchiveGroupChat(this.ctx, client, message);
 				break;
@@ -903,6 +925,10 @@ export class WebSocketMessageHandler {
 
 			case 'get_token_usage':
 				handleGetTokenUsage(this.ctx, client, message);
+				break;
+
+			case 'get_project_token_usage':
+				handleGetProjectTokenUsage(this.ctx, client, message);
 				break;
 
 			case 'get_stats_indexing':

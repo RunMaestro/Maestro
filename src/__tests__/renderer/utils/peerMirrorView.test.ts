@@ -6,6 +6,7 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+	applyPeerEvent,
 	createMirroredPeer,
 	replacePeerAgents,
 	type MirroredPeer,
@@ -19,6 +20,7 @@ import {
 	mirrorLogEntry,
 	mirrorQueuedItem,
 	mirrorTab,
+	sameFederationStatus,
 } from '../../../renderer/utils/peerMirrorView';
 
 const entry = (id: string, text: string, extra: Partial<LogEntryRecord> = {}): LogEntryRecord => ({
@@ -30,6 +32,48 @@ const entry = (id: string, text: string, extra: Partial<LogEntryRecord> = {}): L
 });
 
 describe('mirrorLogEntry', () => {
+	it('keeps the steer mark on a message the host steered into its running turn (M4)', () => {
+		expect(mirrorLogEntry(entry('s1', 'go left', { source: 'user', steered: true })).steered).toBe(
+			true
+		);
+		// Only a real mark: anything else from the wire draws no header.
+		expect(
+			mirrorLogEntry(entry('s2', 'hi', { source: 'user', steered: 'yes' as unknown as boolean }))
+				.steered
+		).toBeUndefined();
+	});
+
+	// Parity R51: what the agent did with a steer crosses the wire, so a steer run as its own turn
+	// (`queued`) is told from one folded into the running turn.
+	it('keeps what the agent did with a steered message (R51)', () => {
+		for (const steerState of ['queued', 'absorbed', 'pending'] as const) {
+			expect(
+				mirrorLogEntry(entry('s1', 'go left', { source: 'user', steered: true, steerState }))
+					.steerState
+			).toBe(steerState);
+		}
+		expect(
+			mirrorLogEntry(
+				entry('s2', 'go', { source: 'user', steered: true, steerState: 'other' as never })
+			).steerState
+		).toBeUndefined();
+	});
+
+	it("keeps the host's queue item id on a user entry, so a queued consult finds its own turn (M23)", () => {
+		expect(
+			mirrorLogEntry(entry('u1', 'run it', { source: 'user', queuedItemId: 'q1' })).queuedItemId
+		).toBe('q1');
+		// Only a real id: anything else from the wire is left off.
+		expect(
+			mirrorLogEntry(
+				entry('u2', 'run it', { source: 'user', queuedItemId: 7 as unknown as string })
+			).queuedItemId
+		).toBeUndefined();
+		expect(mirrorLogEntry(entry('u3', 'run it', { source: 'user' }))).not.toHaveProperty(
+			'queuedItemId'
+		);
+	});
+
 	it('copies the drawn fields and maps an unknown kind to a system line', () => {
 		expect(mirrorLogEntry(entry('e1', 'hi', { source: 'future-kind' })).source).toBe('system');
 		const mapped = mirrorLogEntry(
@@ -90,6 +134,29 @@ describe('tabs', () => {
 		).toBeUndefined();
 		expect(mirrorTab({ id: 't1', thinkingStartTime: 42 }).thinkingStartTime).toBeUndefined();
 	});
+
+	// Parity round 3, N2: a tab the host opened (another client, the CLI) shows the composer
+	// settings the host will run it with, so its pills match a local tab's.
+	it("carries the host tab's Save to History, thinking, read-only, model, and effort", () => {
+		expect(
+			mirrorTab({
+				id: 't1',
+				saveToHistory: true,
+				showThinking: 'sticky',
+				readOnlyMode: false,
+				customModel: 'opus',
+				customEffort: 'high',
+			})
+		).toMatchObject({
+			saveToHistory: true,
+			showThinking: 'sticky',
+			readOnlyMode: false,
+			customModel: 'opus',
+			customEffort: 'high',
+		});
+		const bare = mirrorTab({ id: 't1', showThinking: 'loud' });
+		expect('saveToHistory' in bare || 'showThinking' in bare || 'customModel' in bare).toBe(false);
+	});
 });
 
 const queued = (itemId: string, extra: Partial<QueuedTurn> = {}): QueuedTurn => ({
@@ -136,6 +203,16 @@ describe('mirrorQueuedItem', () => {
 		expect(mirrorQueuedItem(queued('q5', { images })).images).toEqual(images);
 		expect(mirrorQueuedItem(queued('q6', { images: [] }))).not.toHaveProperty('images');
 		expect(mirrorQueuedItem(queued('q7'))).not.toHaveProperty('images');
+	});
+
+	// Parity M28: an older desktop host's `imagesKept` before this window held the images.
+	it('marks an item whose host images are not here yet, so an edit keeps them', () => {
+		expect(mirrorQueuedItem(queued('q8', { imagesKept: true })).hostImagesPending).toBe(true);
+		const images = ['data:image/png;base64,AAAA'];
+		expect(mirrorQueuedItem(queued('q9', { imagesKept: true, images }))).not.toHaveProperty(
+			'hostImagesPending'
+		);
+		expect(mirrorQueuedItem(queued('q10'))).not.toHaveProperty('hostImagesPending');
 	});
 
 	it('carries the model and effort the host will run it with', () => {
@@ -198,5 +275,38 @@ describe('Federation status of a local agent', () => {
 		expect(canMoveToHost(agentFederationStatus(ssh, []))).toBe(false);
 		expect(canMoveToHost({ kind: 'local' })).toBe(false);
 		expect(canMoveToHost({ kind: 'moved', peerId: 'build', agentId: 'a1' })).toBe(false);
+	});
+
+	it('names only the peer fields a status draws, so a turn frame leaves it the same (L36)', () => {
+		const hosted = { liftedTo: { peer: 'build', agentId: 'a1', at: 1 } };
+		const before = peer('connected', true);
+		const framed = applyPeerEvent(
+			before,
+			{ type: 'turn', agentId: 'a1', tabId: 't1', event: { kind: 'text', at: 1, text: 'hi' } },
+			{ now: () => 1, newId: () => 'id' }
+		).peer;
+		expect(framed).not.toBe(before);
+		for (const agent of [hosted, ssh]) {
+			const a = agentFederationStatus(agent, [before]);
+			const b = agentFederationStatus(agent, [framed]);
+			expect(a).not.toHaveProperty('peer.liveTurns');
+			expect(sameFederationStatus(a, b)).toBe(true);
+			expect(sameFederationStatus(a, agentFederationStatus(agent, [peer('host-down', true)]))).toBe(
+				false
+			);
+			expect(sameFederationStatus(a, agentFederationStatus(agent, []))).toBe(false);
+		}
+		expect(
+			sameFederationStatus(
+				agentFederationStatus({ ...hosted, liftedTo: { ...hosted.liftedTo, agentId: 'a2' } }, [
+					before,
+				]),
+				agentFederationStatus(hosted, [before])
+			)
+		).toBe(false);
+		expect(sameFederationStatus({ kind: 'local' }, { kind: 'local' })).toBe(true);
+		expect(sameFederationStatus({ kind: 'local' }, agentFederationStatus(ssh, [before]))).toBe(
+			false
+		);
 	});
 });

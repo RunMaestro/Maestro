@@ -32,6 +32,7 @@ import { queuedItemRunsReadOnly } from '../../shared/queuedTurnSettings';
 import { supportsNativeSteering } from '../../shared/maestro-lib/providers/native-control';
 import {
 	findQueueMergeTarget,
+	joinMergedQueueImages,
 	joinMergedQueueText,
 	moveQueueEntry,
 } from '../../shared/maestro-lib/turns/queue';
@@ -561,13 +562,13 @@ export function mergeQueuedItemIntoPrevious(
 	const item = queue.find((i) => i.id === itemId);
 	if (!target || !item) return null;
 	const text = joinMergedQueueText(target.text, item.text);
-	const images = [...(target.images ?? []), ...(item.images ?? [])];
+	const images = joinMergedQueueImages(target.images, item.images);
 	const merged: QueuedItem = {
 		...target,
 		// Combining queued data cannot promote automatic/unknown work to a human turn.
 		querySource: target.querySource === 'user' ? item.querySource : target.querySource,
 		text,
-		images: images.length > 0 ? images : undefined,
+		images,
 		crossAgentMention: target.crossAgentMention || item.crossAgentMention || undefined,
 		mentionRouting: target.mentionRouting ?? item.mentionRouting,
 	};
@@ -879,6 +880,7 @@ export function getSteerEligibility(
 		| 'awaitingConsult'
 		| 'crossAgentMention'
 		| 'agentContext'
+		| 'agentNotes'
 		| 'paused'
 		| 'waitingForConnection'
 		| 'pendingAdmissionId'
@@ -996,7 +998,9 @@ export function getSteerEligibility(
 	if (item.crossAgentMention) return { canSteer: false, blockedReason: 'cross-agent-mention' };
 	// A released hold carries the consult's replies in agentContext, which only the
 	// spawn prepends. Typing the visible text alone would lose the replies.
-	if (item.agentContext) return { canSteer: false, blockedReason: 'has-agent-context' };
+	if (item.agentContext || item.agentNotes) {
+		return { canSteer: false, blockedReason: 'has-agent-context' };
+	}
 	// Over the per-frame cap maestro-p accepts; it would be refused, so it waits and
 	// sends normally instead. Same predicate as the client and server.
 	if (steeringTextTooLong(item.text)) return { canSteer: false, blockedReason: 'too-long' };

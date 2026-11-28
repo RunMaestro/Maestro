@@ -31,12 +31,12 @@ import { notifyToast, triggerCustomNotification } from '../../../stores/notifica
 import { REGEX_AI_TAB } from '../../../utils/sessionIdParser';
 import { isQuickChatTab } from '../../../services/quickChatEngine';
 import {
-	formatSessionId,
 	getActiveTab,
 	markTabRunningQueuedItem,
 	resolveQueuedItemTarget,
 } from '../../../utils/tabHelpers';
 import { summarizeAnswer } from '../../../../shared/maestro-lib/turns/summary';
+import { historyEntryTabName } from '../../../../shared/maestro-lib/store/tab-display';
 import { generateId } from '../../../utils/ids';
 import { logger } from '../../../utils/logger';
 import { cleanupExitedTabLogs } from './helpers/exitTabCleanup';
@@ -231,6 +231,8 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 				projectPath?: string;
 				startTime?: number;
 				isRemote?: boolean;
+				/** The turn ended in an agent error (raised before this exit): it did not complete. */
+				endedOnError?: boolean;
 			} | null = null;
 			let queuedItemToProcess: { sessionId: string; item: QueuedItem } | null = null;
 			let synopsisData: SynopsisData | null = null;
@@ -319,8 +321,7 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 					// thread id (`THREAD_A` vs the strip's `THR_ABC1`), so the history
 					// entry recorded a placeholder that matched nothing on screen and that
 					// no "is this just the id?" check could recognize.
-					const tabName =
-						completedTab?.name || (agentSessionId ? formatSessionId(agentSessionId) : undefined);
+					const tabName = historyEntryTabName(completedTab, agentSessionId);
 
 					toastData = {
 						title,
@@ -342,6 +343,12 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 						isRemote: !!(
 							currentSession.sshRemoteId || currentSession.sessionSshRemoteConfig?.enabled
 						),
+						// onAgentError lands before the exit and stamps the tab. An error from
+						// before this turn began (a stale stamp a queued send did not clear) is
+						// not this turn's outcome.
+						endedOnError:
+							!!completedTabData?.agentError &&
+							completedTabData.agentError.timestamp >= (completedTabData.thinkingStartTime ?? 0),
 					};
 
 					if (shouldRunSynopsisOnExit(currentSession, completedTab)) {
@@ -881,6 +888,7 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 
 			if (
 				toastData &&
+				!toastData.endedOnError &&
 				!(tabIdFromSession && isRetryPending(tabIdFromSession)) &&
 				(!queuedItemToProcess || useSettingsStore.getState().notificationHistoryQueuedReplies)
 			) {

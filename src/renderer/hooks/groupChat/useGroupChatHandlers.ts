@@ -26,7 +26,11 @@ import type { ToolType } from '../../../shared/types';
 import { notifyToast } from '../../stores/notificationStore';
 import { generateId } from '../../utils/ids';
 import { aiTabFocusFields } from '../../utils/tabHelpers';
-import { getAutoRunSessionsForGroupChat } from '../../utils/groupChatAutoRunRegistry';
+import {
+	consumeGroupChatAutoRun,
+	getAutoRunSessionsForGroupChat,
+	hasGroupChatAutoRun,
+} from '../../utils/groupChatAutoRunRegistry';
 import { archiveGroupChat, stopGroupChatWork } from '../../services/remoteGroupChat';
 import { steerGroupChatQueuedItem } from '../../services/groupChatSteering';
 import { logger } from '../../utils/logger';
@@ -130,12 +134,14 @@ function resetGroupChatUI(): void {
 		setGroupChatState,
 		setParticipantStates,
 		setGroupChatError,
+		setWorkflowRun,
 	} = useGroupChatStore.getState();
 	setActiveGroupChatId(null);
 	setGroupChatMessages([]);
 	setGroupChatState('idle');
 	setParticipantStates(new Map());
 	setGroupChatError(null);
+	setWorkflowRun(null);
 }
 
 // ---------------------------------------------------------------------------
@@ -185,6 +191,7 @@ export function useGroupChatHandlers(): GroupChatHandlersReturn {
 			setParticipantStates,
 			appendParticipantLiveOutput,
 			clearParticipantLiveOutput,
+			setWorkflowRun,
 		} = useGroupChatStore.getState();
 
 		const unsubState = window.maestro.groupChat.onStateChange((id, state) => {
@@ -296,6 +303,12 @@ export function useGroupChatHandlers(): GroupChatHandlersReturn {
 			}
 		);
 
+		const unsubWorkflowRun = window.maestro.groupChat.onWorkflowRunChanged((id, run) => {
+			if (id === useGroupChatStore.getState().activeGroupChatId) {
+				setWorkflowRun(run);
+			}
+		});
+
 		// Force-complete the batch run for an autorun participant.
 		// Fired by the main process on both normal completion (reportAutoRunComplete) and
 		// on the participant timeout, so the AUTO badge and progress bar always clear.
@@ -310,6 +323,9 @@ export function useGroupChatHandlers(): GroupChatHandlersReturn {
 						sessions.some((s) => s.id === sid && s.name === participantName)
 					);
 					if (matchingSessionId) {
+						// The chat is done waiting (a report or its timeout): a later run of
+						// this agent must not report to it.
+						consumeGroupChatAutoRun(matchingSessionId);
 						useBatchStore.getState().dispatchBatch({
 							type: 'COMPLETE_BATCH',
 							sessionId: matchingSessionId,
@@ -320,6 +336,15 @@ export function useGroupChatHandlers(): GroupChatHandlersReturn {
 				// Fallback: resolve by participant name if registry entry was already consumed
 				const session = useSessionStore.getState().sessions.find((s) => s.name === participantName);
 				if (!session) return;
+				// This chat holds no entry for the agent, so a run still going on it, or
+				// one another chat is waiting on, is not this chat's run. That is the case
+				// when this chat's request was refused because the agent was busy.
+				if (
+					hasGroupChatAutoRun(session.id) ||
+					useBatchStore.getState().batchRunStates[session.id]?.isRunning
+				) {
+					return;
+				}
 				useBatchStore.getState().dispatchBatch({
 					type: 'COMPLETE_BATCH',
 					sessionId: session.id,
@@ -334,6 +359,7 @@ export function useGroupChatHandlers(): GroupChatHandlersReturn {
 			unsubParticipantState?.();
 			unsubLiveOutput?.();
 			unsubModeratorSessionId?.();
+			unsubWorkflowRun?.();
 			unsubBatchComplete?.();
 		};
 	}, []); // Mount once - global listeners read activeGroupChatId from store at call time
@@ -425,6 +451,7 @@ export function useGroupChatHandlers(): GroupChatHandlersReturn {
 			setGroupChatRightTab,
 			setGroupChats,
 			setParticipantStates,
+			setWorkflowRun,
 			clearGroupChatUnread,
 		} = useGroupChatStore.getState();
 		const { setActiveFocus, closeLeftSidebarForNavigation } = useUIStore.getState();
@@ -441,8 +468,16 @@ export function useGroupChatHandlers(): GroupChatHandlersReturn {
 			// Deferred until the room actually loads, so a chat that could not be
 			// opened does not dismiss the drawer for nothing.
 			closeLeftSidebarForNavigation();
-			const messages = await window.maestro.groupChat.getMessages(id);
+			setWorkflowRun(null);
+			const [messages, workflowRun] = await Promise.all([
+				window.maestro.groupChat.getMessages(id),
+				window.maestro.groupChat
+					.workflowAction(id, 'show')
+					.then((result) => result.run)
+					.catch(() => null),
+			]);
 			setGroupChatMessages(messages);
+			setWorkflowRun(workflowRun);
 
 			// Restore the state for this specific chat from the per-chat state map.
 			//
@@ -841,6 +876,7 @@ export function useGroupChatHandlers(): GroupChatHandlersReturn {
 			// the steer, so the message is still queued; say so instead of nothing.
 			logger.error('[GroupChat] Steer failed:', undefined, error);
 			notifyToast({
+				flashWhenToastsOff: true,
 				color: 'red',
 				title: 'Could not steer this round',
 				message: 'The request did not reach the app. The message stays queued.',

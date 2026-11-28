@@ -18,7 +18,8 @@
 import * as fs from 'fs';
 
 import { MAX_ENTRIES_PER_SESSION, mergeEntriesById } from '../../history';
-import type { HistoryEntry } from '../../types';
+import { sharesHistoryInProject } from '../../historySharing';
+import type { AgentSshRemoteConfig, HistoryEntry } from '../../types';
 import { sshRecordOf } from '../agents/rules';
 import type { AgentRepository } from '../agents/repository';
 import type { ClientError, ClientMethod, ClientResult, HistoryApi } from '../client/types';
@@ -53,6 +54,11 @@ export interface RuntimeHistoryOptions {
 	maxEntries?: number;
 	/** Is this process still the data directory's writer? Asked before every write. */
 	fence?: () => DataDirVerdict;
+	/**
+	 * Called once an agent's own History changed: an entry was appended, removed, or updated. The
+	 * runtime says it to its clients (`history.changed`), so one that holds the list reads it again.
+	 */
+	onChanged?(agentId: string): void;
 }
 
 export interface RuntimeHistory {
@@ -97,9 +103,14 @@ export function createRuntimeHistory(options: RuntimeHistoryOptions): RuntimeHis
 		const agent = repository.getAgent(agentId);
 		const project = (agent?.projectRoot || agent?.cwd || '').trim();
 		if (!agent || !project) return undefined;
-		const optedIn =
-			(sshRecordOf(agent.sessionSshRemoteConfig) as { shareHistoryToProjectDir?: unknown })
-				?.shareHistoryToProjectDir === true;
+		const ssh = sshRecordOf(agent.sessionSshRemoteConfig) as
+			| Pick<AgentSshRemoteConfig, 'enabled' | 'syncHistory' | 'shareHistoryToProjectDir'>
+			| undefined;
+		// An agent whose turns run over SSH has its project on the remote: its path
+		// is never written on this machine.
+		if (ssh?.enabled === true) return undefined;
+		// History sharing is one setting stored in two fields.
+		const optedIn = sharesHistoryInProject(ssh);
 		return optedIn || fs.existsSync(sharedHistoryDir(project)) ? project : undefined;
 	}
 
@@ -180,11 +191,25 @@ export function createRuntimeHistory(options: RuntimeHistoryOptions): RuntimeHis
 		}
 	}
 
-	const writer = createHistoryWriter({
+	const written = createHistoryWriter({
 		paths,
 		...(options.fence ? { fence: options.fence } : {}),
-		onAppended: share,
+		onAppended: (agentId, entry) => {
+			share(agentId, entry);
+			options.onChanged?.(agentId);
+		},
 	});
+	/** An edit that changed the agent's own History is said, as an append is. */
+	const said = (agentId: string, result: HistoryEditResult): HistoryEditResult => {
+		if (result.ok && result.changed) options.onChanged?.(agentId);
+		return result;
+	};
+	const writer: HistoryWriter = {
+		...written,
+		remove: async (agentId, entryId) => said(agentId, await written.remove(agentId, entryId)),
+		update: async (agentId, entryId, updates) =>
+			said(agentId, await written.update(agentId, entryId, updates)),
+	};
 
 	return { api, share, writer };
 }

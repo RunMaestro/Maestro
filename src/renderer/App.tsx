@@ -152,6 +152,7 @@ import { installAutoRunSnapshotResponder } from './services/debugPackage';
 import { useSessionRecovery } from './hooks/agent/useSessionRecovery';
 import { useAutoResumeCoordinator } from './hooks/agent/useAutoResumeCoordinator';
 import { useAutoRunRestartResume } from './hooks/batch/useAutoRunRestartResume';
+import { useGroupChatAutoRunTrigger } from './hooks/groupChat/useGroupChatAutoRunTrigger';
 import { useCapabilitiesPriming } from './hooks/agent/useCapabilitiesPriming';
 import { useSymphonyContribution } from './hooks/symphony/useSymphonyContribution';
 import { useCueAutoDiscovery } from './hooks/useCueAutoDiscovery';
@@ -181,7 +182,10 @@ import {
 import { useBatchStore } from './stores/batchStore';
 import { registerBatchResumer } from './services/batchResumer';
 import { registerMaestroBuiltinCommandHandlers } from './services/maestroBuiltinCommands';
-import { registerSessionPersistenceFlush } from './services/sessionPersistenceFlush';
+import {
+	registerBatchedOutputFlush,
+	registerSessionPersistenceFlush,
+} from './services/sessionPersistenceFlush';
 import {
 	mergeQueuedItemIntoAbove,
 	removeQueuedItem,
@@ -234,7 +238,7 @@ import type {
 } from './types';
 import { useResolvedTheme } from './hooks/ui/useResolvedTheme';
 import { getActiveOutputSearchKey } from './utils/outputSearch';
-import { editQueuedItem } from './services/queuedPrompt';
+import { saveQueuedItemEdit } from './services/queuedPrompt';
 import { getContextColor } from './utils/theme';
 // safeClipboardWrite moved to AppStandaloneModals (GistPublishModal handler)
 // Tiling-aware Cmd+Shift+T: restores a pane back into its tiled group when the
@@ -274,6 +278,7 @@ import { useTabStore } from './stores/tabStore';
 import { useFileExplorerStore } from './stores/fileExplorerStore';
 import { usePeerMirrorBridge } from './hooks/federation/usePeerMirrorBridge';
 import { useLiftedAgentSettingsSync } from './hooks/federation/useLiftedAgentSettingsSync';
+import { showComeHomeNotice, useComeHome } from './hooks/federation/useComeHome';
 
 /** Coordinates the desktop workspace, shared listeners, and app-level surfaces. */
 function MaestroConsoleInner() {
@@ -635,6 +640,11 @@ function MaestroConsoleInner() {
 	const batchedUpdater = useBatchedSessionUpdates();
 	const batchedUpdaterRef = useRef(batchedUpdater);
 	batchedUpdaterRef.current = batchedUpdater;
+	// A transcript read answered for another machine lands the batched output first (R29).
+	useEffect(() => {
+		registerBatchedOutputFlush(() => batchedUpdaterRef.current.flushNow());
+		return () => registerBatchedOutputFlush(null);
+	}, []);
 
 	// setActiveSessionId wrapper - flushes batched updates before switching
 	const setActiveSessionIdFromContext = useCallback(
@@ -1815,6 +1825,8 @@ function MaestroConsoleInner() {
 	// Starts the Auto Runs the update modal saved before the app restarted, at
 	// the document and loop pass each one stopped on. Primary window only.
 	useAutoRunRestartResume({ enabled: isLifecycleOwner, sessionsLoaded, startBatchRun });
+	// A group chat moderator's `!autorun` starts the participant's run here.
+	useGroupChatAutoRunTrigger({ enabled: isLifecycleOwner, startBatchRun });
 
 	// --- AGENT CAPABILITY CACHE PRIMING ---
 	// One bulk fetch on mount so synchronous `hasCapabilityCached` callers that
@@ -1839,10 +1851,13 @@ function MaestroConsoleInner() {
 	}, []);
 
 	// Edit a queued message's prompt text and attached images in place. Same
-	// service `maestro-cli queue edit` reaches; a hosted card's edit goes to its host.
-	const handleEditQueuedItem = useCallback((itemId: string, patch: QueuedItemEditPatch) => {
-		editQueuedItem(activeSessionIdRef.current, itemId, patch);
-	}, []);
+	// rules `maestro-cli queue edit` reaches; a hosted card's edit goes to its host,
+	// and the answer comes back so a refused save keeps the modal open.
+	const handleEditQueuedItem = useCallback(
+		(itemId: string, patch: QueuedItemEditPatch) =>
+			saveQueuedItemEdit(activeSessionIdRef.current, itemId, patch),
+		[]
+	);
 
 	// Reorder a queued item within the active session's inline chat list. The
 	// inline list is filtered to a single tab, so fromIndex/toIndex address that
@@ -2257,6 +2272,8 @@ function MaestroConsoleInner() {
 	usePeerMirrorBridge();
 	// Federation: a lifted agent's settings changed here reach its host, and the host's come back.
 	useLiftedAgentSettingsSync(isLifecycleOwner);
+	// Every agent an earlier release moved onto a host comes home (hosting off), once per launch.
+	useComeHome({ enabled: isLifecycleOwner, sessionsLoaded, onReport: showComeHomeNotice });
 
 	// Persist sessions to electron-store using debounced persistence (reduces disk writes from 100+/sec to <1/sec during streaming)
 	// The hook handles: debouncing, flush-on-unmount, flush-on-visibility-change, flush-on-beforeunload

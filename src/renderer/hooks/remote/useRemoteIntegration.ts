@@ -23,6 +23,8 @@ import {
 	focusAiTabInSession,
 	reopenClosedAiTabById,
 	hasActiveWizard,
+	isAwaitingComeHome,
+	resolveQueuedItemTarget,
 	syncAgentStateToTabs,
 	visibleAiTabs,
 } from '../../utils/tabHelpers';
@@ -39,18 +41,32 @@ import {
 	mergeQueuedItemIntoAboveSettled,
 	moveQueuedItemSettled,
 } from '../../services/queuedPrompt';
-import { withQueuedTurnOverrides } from '../../../shared/queuedTurnSettings';
-import type { TurnOverrides } from '../../../shared/maestro-lib/client/types';
+import {
+	queuedItemRunsReadOnly,
+	withQueuedTurnOverrides,
+} from '../../../shared/queuedTurnSettings';
+import type { TurnAgentText, TurnOverrides } from '../../../shared/maestro-lib/client/types';
 import { runCrossAgentAsk } from '../../services/crossAgentAsk';
 import { runRemoteSideQuestion } from '../../services/sideQuestion';
 import { runMaestroBuiltinCommand } from '../../services/maestroBuiltinCommands';
-import { hostedTargetOf, openHostedTab, sendHostedTurn } from '../../services/hostedTurns';
+import {
+	closeHostedTab,
+	hostedTargetOf,
+	openHostedTab,
+	openHostedTabOrHere,
+	renameHostedTabSettled,
+	sendHostedTurn,
+} from '../../services/hostedTurns';
+import { hostedTabHoldsLine } from '../../utils/hostedTabLine';
 import { parseMaestroBuiltinCommand } from '../../../shared/maestroBuiltinCommands';
 import { runRemoteSnoozeCommand } from '../../services/snoozeActions';
-import { runRemoteClosedTabCommand } from '../../services/closedTabCommands';
+import {
+	reopenHostedClosedEntry,
+	runRemoteClosedTabCommand,
+} from '../../services/closedTabCommands';
 import { runRemoteMessagePinCommand } from '../../services/messagePins';
 import { runRemoteThroughputGaugeCommand } from '../../services/throughputGaugeCommands';
-import { runRemoteSteeringCommand } from '../../services/autoRunSteering';
+import { answerSteeringCommand } from '../../services/autoRunSteering';
 import { runRemoteDiffReviewCommand } from '../../services/diffReview';
 import { runRemoteFileReviewCommand } from '../../services/fileReview';
 import { runRemoteDesignPickCommand } from '../../services/designModePick';
@@ -64,7 +80,7 @@ import type { ThroughputGaugeCommandResult } from '../../../shared/throughputGau
 import type { SteeringCommandResult } from '../../../shared/autoRunSteeringCommands';
 import { recordAgentDelegation } from '../../services/agentDelegation';
 import { requestFileTreeRefresh } from '../../utils/fileTreeRefresh';
-import { persistTabStarred } from '../../utils/starredSessions';
+import { setTabStarred } from '../../services/tabStar';
 import { resolveTurnProvider } from '../../../shared/maestro-lib/agents/providerSwap';
 import { formatLogsForClipboard } from '../../utils/contextExtractor';
 import { messagesToLogEntries } from '../../components/AgentSessionsBrowser/utils/messagesToLogEntries';
@@ -109,6 +125,7 @@ import { loadAllSettings } from '../../stores/settingsStore';
 import { useRemoteGroupChat } from './useRemoteGroupChat';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import { getGrokSlashCommandRefusal } from '../../slashCommands';
+import { toQueuedItemSnapshot } from '../../../shared/queueSnapshot';
 
 /**
  * Dependencies for the useRemoteIntegration hook.
@@ -725,15 +742,49 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 
 		// Handle remote new tab from web interface
 		const unsubscribeNewTab = window.maestro.process.onRemoteNewTab(
-			(sessionId: string, responseChannel: string, background?: boolean) => {
+			(sessionId: string, responseChannel: string, background?: boolean, tabId?: string) => {
+				// A hosted agent's AI tabs live on its host: `maestro-cli tab new` makes the tab
+				// through the service the window's New Tab calls (`openHostedTabOrHere()`), on the
+				// host and here, with the same defaults, so the id it prints names one tab on both
+				// sides (R42). A Federation client's request (`tabId`) names a tab of this machine.
+				const hostedSession = tabId
+					? undefined
+					: selectSessionById(sessionId)(useSessionStore.getState());
+				if (hostedSession && hostedTargetOf(hostedSession)) {
+					void openHostedTabOrHere(hostedSession, {
+						fields: { saveToHistory: defaultSaveToHistory, showThinking: defaultShowThinking },
+						...(background ? { background: true } : {}),
+					})
+						.catch(() => null)
+						.then((hostedTabId) => {
+							if (hostedTabId && !background) {
+								setActiveSessionId(sessionId);
+								noteDesktopAiTabSelection(sessionId, hostedTabId);
+							}
+							window.maestro.process.sendRemoteNewTabResponse(
+								responseChannel,
+								hostedTabId ? { tabId: hostedTabId } : null
+							);
+						});
+					return;
+				}
 				let newTabId: string | null = null;
 
 				flushSync(() => {
 					updateSessionWith(sessionId, (s) => {
+						// A Federation client draws the tab under a fresh id before it asks (R15), so a
+						// tab already under that id is the one this same request made (its answer was
+						// lost): answer it, make no second one (R25).
+						if (tabId && s.aiTabs.some((tab) => tab.id === tabId)) {
+							newTabId = tabId;
+							return s;
+						}
 						// Use createTab helper. `activate: false` appends the tab without
 						// touching any active-* id, so it shows up in the tab bar the way
-						// a browser opens a background tab.
+						// a browser opens a background tab. A Federation client's id for a tab it
+						// already drew (R15) is taken.
 						const result = createTab(s, {
+							...(tabId ? { id: tabId } : {}),
 							saveToHistory: defaultSaveToHistory,
 							showThinking: defaultShowThinking,
 							activate: !background,
@@ -1017,6 +1068,13 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 						ack({ success: true, tabId: createdTabId, queued: true });
 						return;
 					}
+					// The command handler refuses a managed dispatch while the agent is coming home
+					// (`isAwaitingComeHome()`): refuse it here, before the release is recorded and
+					// acknowledged, so the release stays retryable and its sender keeps it (#2199).
+					if (control && isAwaitingComeHome(liveSession)) {
+						ack({ success: false, error: 'DispatchTargetUnavailable' });
+						return;
+					}
 					if (control) releasedAdmissions.add(control.dispatchId);
 					// Pass the new tab id explicitly so the renderer writes into the tab
 					// we just created - without it, useRemoteHandlers would fall back to
@@ -1093,6 +1151,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 				let closed = false;
 				let closedSession: Session | undefined;
 				try {
+					const before = selectSessionById(sessionId)(useSessionStore.getState());
 					updateSessionWith(sessionId, (s) => {
 						const tab = s.aiTabs.find((t) => t.id === tabId);
 						if (!tab) return s;
@@ -1109,6 +1168,12 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 						closedSession = updated;
 						return updated;
 					});
+					// A hosted agent's tab closes on its host too, as the window's close does
+					// (`closeHostedTab()`, a no-op for any other agent), so the host sync does not
+					// bring it back (R42). Only once the close here was allowed: a refused one leaves
+					// the tab open in both places, never gone on the host while the CLI says not
+					// closed (R57).
+					if (closed && before) closeHostedTab(before, tabId);
 					// Do not leave a confirmed close waiting for the 500ms inventory poll.
 					if (closedSession) broadcastTabInventory(closedSession);
 				} finally {
@@ -1119,6 +1184,39 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 
 		const unsubscribeReopenTab = window.maestro.process.onRemoteReopenTab(
 			(sessionId: string, tabId: string, responseChannel: string) => {
+				// A hosted agent's AI tab closed on its host too (R42): it reopens there, as the
+				// window's reopen does (`reopenHostedClosedEntry()`), so its conversation goes on in
+				// that host tab, never a second one. A host that cannot reopen it says so in a toast,
+				// the entry stays closed, and the caller hears null (CodeRabbit on #2171).
+				const current = selectSessionById(sessionId)(useSessionStore.getState());
+				const hostedEntry =
+					current && hostedTargetOf(current)
+						? current.unifiedClosedTabHistory?.find(
+								(entry) => entry.type === 'ai' && entry.tab.id === tabId
+							)
+						: undefined;
+				if (current && hostedEntry) {
+					void reopenHostedClosedEntry(current, hostedEntry)
+						.then((hosted) => {
+							if (hosted) {
+								updateSessionWith(sessionId, (session) => ({
+									...session,
+									closedTabHistory: session.closedTabHistory.filter(
+										(entry) => entry.tab.id !== tabId
+									),
+								}));
+							}
+							window.maestro.process.sendRemoteReopenTabResponse(
+								responseChannel,
+								hosted ? { tabId: hosted.tabId } : null
+							);
+						})
+						.catch((error) => {
+							logger.error('[useRemoteIntegration] Hosted reopen failed', undefined, error);
+							window.maestro.process.sendRemoteReopenTabResponse(responseChannel, null);
+						});
+					return;
+				}
 				let reopened: { tabId: string } | null = null;
 				try {
 					updateSessionWith(sessionId, (session) => {
@@ -1166,6 +1264,16 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 
 					const tab = session.aiTabs.find((t) => t.id === tabId);
 					if (!tab) return { success: false, error: `Tab not found: ${tabId}` };
+
+					// A hosted agent's tab is renamed on its host first, as the Rename Tab modal
+					// does (`useSessionLifecycle`): the tab is drawn from the host's record, so a
+					// name kept only here is gone on the next sync. A name the host refuses
+					// changes nothing here and answers the caller with the host's reason.
+					const onHost = renameHostedTabSettled(session, tabId, target);
+					if (onHost) {
+						const outcome = await onHost;
+						if (!outcome.saved) return { success: false, error: outcome.reason };
+					}
 
 					const isGrokTab =
 						session.toolType === 'grok' || resolveTurnProvider(tab, session) === 'grok';
@@ -1299,11 +1407,9 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 				const tab = session?.aiTabs.find((t) => t.id === tabId);
 				if (!session || !tab?.agentSessionId) return;
 
-				// Persist starred state and broadcast the change (same logic as
-				// desktop handleTabStar) so the Left Bar's starred cache refreshes.
-				persistTabStarred(session, tab, starred);
-
-				updateAiTab(sessionId, tabId, (t) => ({ ...t, starred }));
+				// The desktop star's own write: a hosted agent's host gets it too, so the
+				// next sync does not draw the tab unstarred again.
+				setTabStarred(sessionId, tabId, starred);
 			}
 		);
 
@@ -1436,8 +1542,20 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 				// A Federation sender's own tab chips for this one message (`TurnInput.overrides`).
 				// The model, effort, and read-only ride on the queued item; save-to-History has no
 				// per-item field here, so the tab's own chip decides it.
-				turnOverrides?: TurnOverrides
+				turnOverrides?: TurnOverrides,
+				// A Federation sender's agent-only text for this turn: a consult's replies ahead of the
+				// message, the `@mention` notes behind it. It rides on the queued item, never drawn.
+				agentText?: TurnAgentText,
+				// The id a Federation sender named for the message's entry (`TurnInput.entryId`): the
+				// user entry takes it when the item runs, as a headless host writes it.
+				entryId?: string
 			) => {
+				const withAgentText = (item: QueuedItem): QueuedItem => ({
+					...item,
+					...(agentText?.agentContext ? { agentContext: agentText.agentContext } : {}),
+					...(agentText?.agentNotes ? { agentNotes: agentText.agentNotes } : {}),
+					...(entryId ? { entryId } : {}),
+				});
 				const reply = (result: {
 					success: boolean;
 					tabId?: string;
@@ -1513,11 +1631,65 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 					// A hosted agent's line is its host's queue: the message goes there as typed, with
 					// the sender's chips, and the host runs it now, runs `/history` or `/skills` for the
 					// tab, or queues it (held when held), as this handler does below for a local agent.
-					// Nothing waits here for a drain.
+					// Nothing waits here for a drain, unless it `@mentions` another agent: the mention
+					// runs on this machine (its roster), so the message gets in this machine's line as
+					// for a local agent, and the drain consults as it hands the turn to the host
+					// (`sendTakenItemToHost()`). Never the text alone with the mention dropped.
+					// This machine holds a line for the tab (a consult's hold, a mention waiting its turn):
+					// a plain follow-up waits behind it too, as it does for a local agent.
+					// A turn of the tab on its way to the host, or a consult waiting for its turn there,
+					// holds the line too (`hostedTabHoldsLine()`).
+					const hostedLocalLine =
+						hostedTabHoldsLine(sessionId, resolvedTabId) ||
+						(session.executionQueue ?? []).some(
+							(queued) => queued.tabId === resolvedTabId && !queued.hostQueued
+						);
+					if (
+						hostedTargetOf(session) &&
+						(hostedLocalLine || planCrossAgentMentions(command, sessionId, mentionRouting))
+					) {
+						const item: QueuedItem = {
+							...withAgentText(
+								withQueuedTurnOverrides(
+									buildQueuedMessageItem({
+										session,
+										tab: targetTab,
+										text: command,
+										images,
+										mentionRouting,
+									}),
+									turnOverrides
+								)
+							),
+							...(held && { paused: true }),
+						};
+						// It waits in this machine's line, and an idle drain takes it at once. The caller
+						// gets its id either way, so a turn the host then refuses (back here, held) can be
+						// found and resumed.
+						updateSessionWith(sessionId, (s) => ({
+							...s,
+							executionQueue: [...s.executionQueue, item],
+						}));
+						const waiting =
+							useSessionStore.getState().sessions.find((s) => s.id === sessionId)?.executionQueue ??
+							[];
+						reply({
+							success: true,
+							tabId: resolvedTabId,
+							queued: true,
+							queuePosition: waiting.findIndex((queued) => queued.id === item.id) + 1,
+							queueLength: waiting.length,
+							itemId: item.id,
+						});
+						return;
+					}
 					if (hostedTargetOf(session)) {
 						const receipt = await sendHostedTurn(session, resolvedTabId, command, images ?? [], {
 							held,
 							overrides: turnOverrides,
+							...(entryId ? { entryId } : {}),
+							...(agentText?.agentContext ? { agentContext: agentText.agentContext } : {}),
+							...(agentText?.agentNotes ? { agentNotes: agentText.agentNotes } : {}),
 						});
 						if (!receipt) {
 							reply({ success: false, tabId: resolvedTabId, error: 'The host did not take it' });
@@ -1560,27 +1732,37 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 					// that tab's turn runs beside this one, as desktop tabs do. Respect
 					// the dispatch --focus opt-in via `background`. A held send (Queue
 					// Held, `dispatch --queue --held`) never dispatches now: it waits paused.
-					const lineForTab = (session.executionQueue ?? []).some(
-						(item) => item.tabId === resolvedTabId
-					);
+					// An agent coming home from a host (hosting off) is a line of its own: its
+					// turns wait in the queue until it is home, as the composer's do. Sending now
+					// would only be refused by main, and the prompt lost.
+					const lineForTab =
+						isAwaitingComeHome(session) ||
+						(session.executionQueue ?? []).some((item) => item.tabId === resolvedTabId);
 					// One of the user's own slash commands (custom AI, speckit, openspec, bmad) is queued
 					// as a command, so the drain expands it, as the composer and the plain remote-command
 					// path do. A provider's own `/compact` stays a message, as typed.
 					const isUserSlashCommand = matchQueuedSlashCommand(session, command) !== null;
-					// The plain remote-command path spawns on the live tab's settings, so a message
-					// carrying the sender's own chips goes through the queue instead and is sent at
-					// once from there (Force Send): the queued item is what carries them.
-					if (turnOverrides && targetTab.state !== 'busy' && !lineForTab && !held) {
-						const item = withQueuedTurnOverrides(
-							buildQueuedMessageItem({
-								session,
-								tab: targetTab,
-								text: command,
-								images,
-								mentionRouting,
-								slashCommand: isUserSlashCommand,
-							}),
-							turnOverrides
+					// The plain remote-command path spawns on the live tab's settings and the bare text, so
+					// a message carrying the sender's own chips, agent-only text or entry id goes through the
+					// queue instead and is sent at once from there (Force Send): the queued item carries them.
+					if (
+						(turnOverrides || agentText || entryId) &&
+						targetTab.state !== 'busy' &&
+						!lineForTab &&
+						!held
+					) {
+						const item = withAgentText(
+							withQueuedTurnOverrides(
+								buildQueuedMessageItem({
+									session,
+									tab: targetTab,
+									text: command,
+									images,
+									mentionRouting,
+									slashCommand: isUserSlashCommand,
+								}),
+								turnOverrides
+							)
 						);
 						if (!background) {
 							setActiveSessionId(sessionId);
@@ -1633,16 +1815,18 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 					// here) and the model/effort capture that keeps a queued turn running
 					// under the settings it was queued with.
 					const queuedItem: QueuedItem = {
-						...withQueuedTurnOverrides(
-							buildQueuedMessageItem({
-								session,
-								tab: targetTab,
-								text: command,
-								images,
-								mentionRouting,
-								slashCommand: isUserSlashCommand,
-							}),
-							turnOverrides
+						...withAgentText(
+							withQueuedTurnOverrides(
+								buildQueuedMessageItem({
+									session,
+									tab: targetTab,
+									text: command,
+									images,
+									mentionRouting,
+									slashCommand: isUserSlashCommand,
+								}),
+								turnOverrides
+							)
 						),
 						...(held && { paused: true }),
 						...(dispatchCallback && { dispatchCallback: true }),
@@ -1688,25 +1872,29 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 					const relevant = sessionId
 						? sessions.filter((s) => s.id === sessionId)
 						: sessions.filter((s) => (s.executionQueue?.length ?? 0) > 0);
+					const dispatchTabOf = (s: Session, item: QueuedItem) => {
+						const target = resolveQueuedItemTarget(s, item);
+						if (!target) return undefined;
+						return [...(s.aiTabs ?? []), ...(s.orphanedThinkingTabs ?? [])].find(
+							(tab) => tab.id === target.tabId
+						);
+					};
 					const queues = relevant.map((s) => ({
 						sessionId: s.id,
 						name: s.name,
 						state: s.state,
 						items: (s.executionQueue ?? []).map((item) => ({
-							id: item.id,
-							timestamp: item.timestamp,
-							tabId: item.tabId,
-							type: item.type,
-							...(item.text !== undefined ? { text: item.text } : {}),
-							...(item.command !== undefined ? { command: item.command } : {}),
-							...(item.commandArgs !== undefined ? { commandArgs: item.commandArgs } : {}),
-							...(item.tabName !== undefined ? { tabName: item.tabName } : {}),
-							...(item.paused !== undefined ? { paused: item.paused } : {}),
-							...(item.mentionRouting ? { mentionRouting: item.mentionRouting } : {}),
-							// A client's hosted queued card draws the model and effort it runs with.
-							...(item.turnSettings ? { turnSettings: item.turnSettings } : {}),
-							// Store refs as held: main inlines them only for a client that asks.
-							...(item.images?.length ? { images: item.images } : {}),
+							...toQueuedItemSnapshot(item),
+							// What the item runs with here, so a Move Back keeps it (Federation): its
+							// tab as dispatch resolves it (a closed tab's orphan, else the active tab).
+							readOnly: queuedItemRunsReadOnly(item, dispatchTabOf(s, item)),
+							// Only the sender's own choice may lift a tab's read-only after a Move Back.
+							...(typeof item.turnReadOnly === 'boolean'
+								? { readOnlyChoice: 'sender' as const }
+								: {}),
+							...(item.turnSaveToHistory !== undefined
+								? { saveToHistory: item.turnSaveToHistory }
+								: {}),
 						})),
 					}));
 					window.maestro.process.sendRemoteListQueueResponse(responseChannel, {
@@ -2576,15 +2764,14 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 			(request, responseChannel) => {
 				const reply = (result: SteeringCommandResult) =>
 					window.maestro.process.sendRemoteAutoRunSteeringCommandResponse(responseChannel, result);
-				try {
-					reply(runRemoteSteeringCommand(request));
-				} catch (error) {
+				// A hosted agent's answer comes from its host, so the reply waits for it.
+				answerSteeringCommand(request).then(reply, (error: unknown) => {
 					logger.error('[useRemoteIntegration] Steering command failed', undefined, error);
 					reply({
 						success: false,
 						error: error instanceof Error ? error.message : String(error),
 					});
-				}
+				});
 			}
 		);
 		return () => {
@@ -2995,6 +3182,14 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 	// to be broadcast immediately for proper UI feedback on the web interface
 	const prevSessionStatesRef = useRef<Map<string, string>>(new Map());
 
+	// The agent object each tick last hashed. Agents are replaced, never mutated,
+	// so an agent that is the same object as last tick has the same tabs and the
+	// same hash, and the tick can skip it. A Nov 2026 field trace measured this
+	// loop as the window's single largest JS cost (~1.2s of every minute in Live
+	// mode) on a branch whose hash projects each tab's provider: every tab of
+	// every agent, twice a second, for agents that had not changed.
+	const prevHashedSessionsRef = useRef<Map<string, Session>>(new Map());
+
 	// Only set up the interval when live mode is active
 	useEffect(() => {
 		// Skip entirely if not in live mode - no web clients to broadcast to
@@ -3002,13 +3197,14 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 		const stopSelectionSync = startDesktopAiTabSelectionSync();
 		const previousTabs = prevTabsRef.current;
 		const previousStates = prevSessionStatesRef.current;
+		const previousHashed = prevHashedSessionsRef.current;
 
 		// Use an interval to periodically check for changes instead of running on every render
 		// This dramatically reduces CPU usage during normal typing
 		const intervalId = setInterval(() => {
 			const sessions = sessionsRef.current;
 			const sessionIds = new Set(sessions.map((session) => session.id));
-			for (const cache of [previousTabs, previousStates]) {
+			for (const cache of [previousTabs, previousStates, previousHashed]) {
 				for (const sessionId of cache.keys()) {
 					if (!sessionIds.has(sessionId)) cache.delete(sessionId);
 				}
@@ -3033,6 +3229,10 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 					session.id,
 					session.activeTabId || session.aiTabs?.[0]?.id || ''
 				);
+
+				// Unchanged since the last tick: nothing the hash reads can differ.
+				if (!activeTabChanged && previousHashed.get(session.id) === session) return;
+				previousHashed.set(session.id, session);
 
 				// An empty aiTabs array is a valid state and still has to be broadcast,
 				// otherwise remote clients keep rendering tabs the user already closed.
@@ -3068,6 +3268,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 			clearInterval(intervalId);
 			previousTabs.clear();
 			previousStates.clear();
+			previousHashed.clear();
 			stopSelectionSync();
 		};
 	}, [isLiveMode, sessionsRef]);

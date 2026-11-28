@@ -41,8 +41,10 @@ import { gitService } from '../../services/git';
 import { cueService } from '../../services/cue';
 import { resumeSelectionKey } from '../../services/resumableSession';
 import { saveAutoRunsForRestart } from '../../services/autoRunRestartResume';
+import { keepTurnsCutByQuit } from '../../services/turnInterrupt';
 import type { QuitConfirmOptions } from '../../components/QuitConfirmModal';
 import { logger } from '../../utils/logger';
+import { captureException } from '../../utils/sentry';
 import { notifyCenterFlash } from '../../stores/centerFlashStore';
 import { useGitDetail } from '../../contexts/GitStatusContext';
 
@@ -314,6 +316,16 @@ export function useModalHandlers(
 					error: String(error),
 				});
 			}
+		}
+		// Every running turn ends with the quit: keep what each one streamed, end it on the cut-turn
+		// note, and save that before main kills the processes (F-H6-4).
+		try {
+			await keepTurnsCutByQuit();
+		} catch (error) {
+			logger.error('[Quit] Could not keep the turns the quit cuts', undefined, {
+				error: String(error),
+			});
+			captureException(error, { extra: { context: 'handleConfirmQuit.keepTurnsCutByQuit' } });
 		}
 		window.maestro.app.confirmQuit();
 	}, []);

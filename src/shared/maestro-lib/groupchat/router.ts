@@ -19,6 +19,7 @@
  * No Electron, and nothing from `src/main`, `src/renderer`, or `src/cli`.
  */
 
+import { randomUUID } from 'crypto';
 import * as os from 'os';
 import * as path from 'path';
 import { createIdleWatchdog, type IdleWatchdog } from '../control/idle-watchdog';
@@ -59,6 +60,8 @@ import type { AgentConfig } from '../providers/definitions';
 import { calculateContextTokens } from '../parsers/usage-aggregator';
 import { logger, captureException } from '../host';
 import { appendToLog, readLog, saveImage } from './log';
+import { createGroupChatWorkflows } from './workflow/controller';
+import type { GroupChatWorkflowRun } from '../../group-chat-workflow-types';
 import { createGroupChatModerators, type GroupChatProcessControl } from './moderator';
 import { createGroupChatParticipants } from './participants';
 import { createSessionRecovery, needsSessionRecovery } from './session-recovery';
@@ -71,6 +74,7 @@ import {
 import { extractFirstSentence, type GroupChatStore } from './storage';
 import { GROUP_CHAT_MODERATOR_NAME, resolveGroupChatTurnKey } from './turn-metrics';
 import type { GroupChatTurnMetrics } from './turn-metrics';
+import { maskEnvVarValues } from '../../agentEnvironment';
 import { mediaSubtype, parseBase64DataUrl } from '../../dataUrl';
 import type {
 	GroupChatAgentDirectory,
@@ -426,6 +430,10 @@ export interface GroupChatEngineOptions {
 		| 'getParticipant'
 		| 'addGroupChatHistoryEntry'
 		| 'getGroupChatDir'
+		| 'loadWorkflowRun'
+		| 'saveWorkflowRun'
+		| 'writeWorkflowArtifact'
+		| 'clearWorkflowArtifacts'
 	>;
 	/** Where UI updates go. Called synchronously and may drop an update the host does not render. */
 	events: GroupChatEventSink;
@@ -507,6 +515,23 @@ export function createGroupChatEngine(options: GroupChatEngineOptions) {
 		wasParticipantRecentlyRemoved,
 	} = participantRegistry;
 	const recovery = createSessionRecovery({ store });
+	// Staged workflows: a plan the user approves, run one stage per round. Every
+	// routing step below asks it first, so a desktop and a headless host run alike.
+	const workflows = createGroupChatWorkflows({
+		store,
+		prompts,
+		announce: (groupChatId, logPath, content) => announceToChat(groupChatId, logPath, content),
+		postModeratorMessage: async (groupChatId, logPath, content) => {
+			await appendToLog(logPath, 'moderator', content);
+			events.message(groupChatId, {
+				timestamp: new Date().toISOString(),
+				from: 'moderator',
+				content,
+			});
+		},
+		runChanged: (groupChatId, run) => events.workflowRun?.(groupChatId, run),
+		newRunId: options.newId ?? randomUUID,
+	});
 	// Keep provider lookups and card updates ordered, including across replacement turns.
 	const usageUpdates = createKeyedWriteQueue();
 
@@ -1210,6 +1235,18 @@ export function createGroupChatEngine(options: GroupChatEngineOptions) {
 
 		logger.debug(`[GroupChat:Debug] Moderator is active: true`);
 
+		// A plan the user pasted, or a cancel, is the workflow's: it is recorded and
+		// no moderator turn runs. An approval starts the run and falls through, so the
+		// moderator's turn runs the first stage.
+		if (!routingRetry && (await workflows.onUserMessage(chat, message, readOnly))) {
+			await recordUserMessage(groupChatId, chat.logPath, message, { readOnly });
+			settleGroupChatToIdle(groupChatId);
+			return;
+		}
+		// A message that names no mode (an approval from a button or the CLI) runs in
+		// the mode its read-only plan was made in.
+		readOnly = await workflows.readOnlyFor(groupChatId, readOnly);
+
 		// Auto-add participants mentioned by the user if they match available sessions.
 		// A routing retry reuses the already-resolved participant set and must not
 		// reinterpret its correction prompt as a new user turn.
@@ -1383,10 +1420,13 @@ export function createGroupChatEngine(options: GroupChatEngineOptions) {
 				const chatHistory = await readLog(chat.logPath);
 				logger.debug(`[GroupChat:Debug] Chat history entries: ${chatHistory.length}`);
 
-				const historyContext = chatHistory
-					.slice(-20)
-					.map((m) => `[${m.from}]: ${m.content}`)
-					.join('\n');
+				const workflowRun = await workflows.get(groupChatId);
+				const historyContext =
+					workflows.projectHistory(workflowRun, chatHistory, 20) ??
+					chatHistory
+						.slice(-20)
+						.map((m) => `[${m.from}]: ${m.content}`)
+						.join('\n');
 
 				// Build image context if user attached images
 				let imageContext = '';
@@ -1425,6 +1465,8 @@ ${routingRetry.previousResponse}`
 
 				const fullPrompt = `${baseSystemPrompt}
 
+${workflows.promptSection(workflowRun)}
+
 ## Current Participants:
 ${participantContext}${availableSessionsContext}
 
@@ -1442,8 +1484,25 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 				// Get the base args from the agent configuration
 				const args = [...agent.args];
 				const agentConfigValues = agents.providerConfig(chat.moderatorAgentId);
+				const loggedConfigValues = {
+					...agentConfigValues,
+					...(agentConfigValues.customEnvVars
+						? {
+								customEnvVars: maskEnvVarValues(
+									agentConfigValues.customEnvVars as Record<string, unknown>
+								),
+							}
+						: {}),
+					...(agentConfigValues.customEnvVarsDisabled
+						? {
+								customEnvVarsDisabled: maskEnvVarValues(
+									agentConfigValues.customEnvVarsDisabled as Record<string, unknown>
+								),
+							}
+						: {}),
+				};
 				logger.debug(
-					`[GroupChat:Debug] agentConfigValues for ${chat.moderatorAgentId}: ${JSON.stringify(agentConfigValues)}`
+					`[GroupChat:Debug] agentConfigValues for ${chat.moderatorAgentId}: ${JSON.stringify(loggedConfigValues)}`
 				);
 				const baseArgs = buildAgentArgs(agent, {
 					baseArgs: args,
@@ -1970,6 +2029,23 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 
 		logger.debug(`[GroupChat:Debug] Chat loaded: "${chat.name}"`);
 
+		// A plan or a stage directive is the workflow's: it posts the reply itself, and
+		// either the room settles or the next stage's moderator turn starts.
+		const workflowStep = await workflows.onModeratorResponse(
+			chat,
+			message,
+			readOnly ?? getGroupChatReadOnlyState(groupChatId)
+		);
+		if (workflowStep.kind !== 'continue') {
+			pendingExplicitParticipantHandoffs.delete(groupChatId);
+			if (workflowStep.kind === 'next-stage' && launcher) {
+				await spawnModeratorSynthesis(groupChatId, launcher);
+			} else {
+				settleGroupChatToIdle(groupChatId);
+			}
+			return;
+		}
+
 		// Strip internal !autorun directives from the message before logging/display.
 		// These are machine-to-machine commands; storing them in the chat log causes
 		// the synthesis moderator to see them in history and potentially re-trigger them.
@@ -2064,6 +2140,7 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 		logger.debug(
 			`[GroupChat:Debug] Valid participant mentions found: ${mentions.join(', ') || '(none)'}`
 		);
+		await workflows.noteOffRosterMentions(updatedChat, mentions);
 
 		const pendingExplicitHandoff = pendingExplicitParticipantHandoffs.get(groupChatId);
 		// `extractMentions` has already resolved these names against the live participant
@@ -2225,7 +2302,7 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 					logger.debug(`[GroupChat:Debug] Emitted state change: agent-working`);
 				}
 				// Now emit the trigger - renderer will start the batch run
-				events.autoRunTriggered(groupChatId, participant.name, targetFilename);
+				events.autoRunTriggered(groupChatId, participant.name, targetFilename, matchingSession.id);
 				logger.debug(
 					`[GroupChat:Debug] Emitted autoRunTriggered for @${participant.name}${targetFilename ? `:${targetFilename}` : ''} in chat ${groupChatId}`
 				);
@@ -2416,7 +2493,7 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 					);
 					logger.debug(`[GroupChat:Debug] Prompt length: ${participantPrompt.length}`);
 					logger.debug(
-						`[GroupChat:Debug] CustomEnvVars: ${JSON.stringify(configResolution.effectiveCustomEnvVars || {})}`
+						`[GroupChat:Debug] CustomEnvVars: ${JSON.stringify(maskEnvVarValues(configResolution.effectiveCustomEnvVars || {}))}`
 					);
 
 					const spawnResult = await launcher.runner.start({
@@ -2561,7 +2638,18 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 
 		// If no actionable participant work was started (all directives invalid/skipped, no mentions),
 		// clean up lifecycle state so power blocks don't leak.
-		if (participantsToRespond.size === 0) {
+		// A running stage whose moderator started nothing has stalled: tell it to act
+		// instead of ending the round (the workflow aborts after its retries).
+		const idleStep =
+			participantsToRespond.size === 0 && launcher
+				? await workflows.onIdleModeratorTurn(updatedChat, {
+						autoRunAttempted: autoRunDirectives.length > 0,
+						queuedForBusyAgents: busyQueuedParticipants.length > 0,
+					})
+				: ({ kind: 'none' } as const);
+		if (idleStep.kind === 'retry' && launcher) {
+			await spawnModeratorSynthesis(groupChatId, launcher, idleStep.correction);
+		} else if (participantsToRespond.size === 0) {
 			logger.debug(
 				`[GroupChat:Debug] No actionable participant work started - moderator response is final`
 			);
@@ -2658,6 +2746,9 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 			`[GroupChat:Debug] Participant verified: ${participantName} (agent: ${participant.agentId})`
 		);
 
+		// A reply during a running stage is that stage's handoff to the next one.
+		await workflows.recordStageResponse(groupChatId, participantName, message);
+
 		// Log the message as coming from the participant
 		await appendToLog(chat.logPath, participantName, message);
 		logger.debug(`[GroupChat:Debug] Message appended to log`);
@@ -2718,6 +2809,28 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 	}
 
 	/**
+	 * End a chat's active workflow run: the user cancelled it, or stopped the room.
+	 * The round in flight, if any, finishes as an ordinary round. Returns the ended
+	 * run, or null when the chat held no active run.
+	 */
+	async function cancelWorkflow(
+		groupChatId: string,
+		reason = 'user-cancelled'
+	): Promise<GroupChatWorkflowRun | null> {
+		const chat = await loadGroupChat(groupChatId);
+		return chat ? workflows.cancel(chat, reason) : null;
+	}
+
+	/** A participant left: warn when a workflow stage still lists it. */
+	async function noteWorkflowParticipantRemoved(
+		groupChatId: string,
+		participantName: string
+	): Promise<void> {
+		const chat = await loadGroupChat(groupChatId);
+		if (chat) await workflows.noteParticipantRemoved(chat, participantName);
+	}
+
+	/**
 	 * Spawns a moderator synthesis round to summarize participant responses.
 	 * Called from index.ts when the last pending participant has responded.
 	 *
@@ -2726,7 +2839,8 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 	 */
 	async function spawnModeratorSynthesis(
 		groupChatId: string,
-		launcher: GroupChatLauncher
+		launcher: GroupChatLauncher,
+		workflowCorrection?: string
 	): Promise<void> {
 		logger.debug(`[GroupChat:Debug] ========== SPAWN MODERATOR SYNTHESIS ==========`);
 		logger.debug(`[GroupChat:Debug] Group Chat ID: ${groupChatId}`);
@@ -2798,10 +2912,13 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 		const chatHistory = await readLog(chat.logPath);
 		logger.debug(`[GroupChat:Debug] Chat history entries for synthesis: ${chatHistory.length}`);
 
-		const historyContext = chatHistory
-			.slice(-30)
-			.map((m) => `[${m.from}]: ${m.content}`)
-			.join('\n');
+		const workflowRun = await workflows.get(groupChatId);
+		const historyContext =
+			workflows.projectHistory(workflowRun, chatHistory, 30) ??
+			chatHistory
+				.slice(-30)
+				.map((m) => `[${m.from}]: ${m.content}`)
+				.join('\n');
 
 		// Build participant context for potential follow-up @mentions
 		// Use normalized names (spaces → hyphens) so moderator can @mention them properly
@@ -2826,6 +2943,8 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 		);
 
 		const synthesisPrompt = `${synthBasePrompt}
+
+${workflows.promptSection(workflowRun)}${workflowCorrection ? `\n\n${workflowCorrection}` : ''}
 
 ${getModeratorSynthesisPrompt()}
 
@@ -3649,6 +3768,11 @@ Review the agent responses above. Either:
 		clearPendingParticipants,
 		clearActiveParticipantTaskSession,
 		markParticipantResponded,
+		// Staged workflows
+		getWorkflowRun: (groupChatId: string) => workflows.get(groupChatId),
+		cancelWorkflow,
+		forgetWorkflow: (groupChatId: string) => workflows.forget(groupChatId),
+		noteWorkflowParticipantRemoved,
 	};
 }
 

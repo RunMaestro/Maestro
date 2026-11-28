@@ -27,7 +27,23 @@ export interface DesktopSetupHostOptions {
 	restart?: boolean;
 	/** Install over a `maestro-cli` Maestro did not install (`--force`). */
 	force?: boolean;
+	/**
+	 * Automatic setup only: read when the setup leaves the mirror's queue, right before it touches
+	 * the remote. False answers `SETUP_NOT_WANTED_CODE` and changes nothing.
+	 */
+	stillWanted?: () => boolean;
 }
+
+/**
+ * The setup did not run: whoever asked for it no longer wants it (automatic moves turned off), or
+ * the remote's own Federation switch went off while it waited (Stop Host, Remove Host).
+ */
+export const SETUP_NOT_WANTED_CODE = 'SETUP_NOT_WANTED';
+
+class SetupNotWantedError extends Error {}
+
+/** The remote's own Federation switch went off (Stop Host, Remove Host) while the setup waited. */
+class SetupRemoteOffError extends Error {}
 
 export type DesktopSetupHostAnswer =
 	| { ok: true; result: RemoteHostSetupResult; peer?: MirrorPeerSummary; reconnectError?: string }
@@ -68,16 +84,38 @@ export async function setupHostFromDesktop(
 	try {
 		const bundle = deps.localBundle();
 		const setup = deps.setup ?? setupRemoteHost;
-		result = await service.exclusive(() =>
-			setup(remote, bundle, {
+		result = await service.exclusive(() => {
+			if (options.stillWanted && !options.stillWanted()) throw new SetupNotWantedError();
+			// Read the remote again as it leaves the queue: a Stop Host or Remove Host that ran ahead
+			// of this setup turned its Federation switch off, and the stop must hold.
+			const current = deps.readRemotes().find((candidate) => candidate.id === remoteId);
+			if (!current || current.enabled === false || !isFederationRemote(current)) {
+				throw new SetupRemoteOffError();
+			}
+			return setup(current, bundle, {
 				start: true,
 				// Move to Host's setup keeps the host running across reboots too.
 				service: true,
 				restart: options.restart === true,
 				force: options.force === true,
-			})
-		);
+			});
+		});
 	} catch (error) {
+		if (error instanceof SetupRemoteOffError) {
+			return {
+				ok: false,
+				code: SETUP_NOT_WANTED_CODE,
+				error: `Federation was turned off for "${remote.name}" before the setup started. Nothing changed on the remote.`,
+			};
+		}
+		if (error instanceof SetupNotWantedError) {
+			return {
+				ok: false,
+				code: SETUP_NOT_WANTED_CODE,
+				error:
+					'Automatic moves turned off before the setup started. Nothing changed on the remote.',
+			};
+		}
 		const code =
 			error instanceof RemoteInstallError || error instanceof RemoteDiscoveryError
 				? error.code

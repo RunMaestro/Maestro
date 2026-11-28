@@ -1,5 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { importInputFromMessage } from '../../runtime/server-requests';
 import { createWsMaestroClient } from '../ws-client';
+import { TRANSCRIPT_CHANGED_CHANNEL } from '../bridge-frames';
 import { normalizeOriginHost } from '../types';
 import type {
 	MaestroClient,
@@ -123,8 +125,9 @@ describe('createWsMaestroClient', () => {
 			const result = await client.connection.connect();
 			expect(result).toMatchObject({ ok: true, value: { label: `desktop pid ${process.pid}` } });
 			expect(bridge.connections[0].headers['x-maestro-cli-secret']).toBe(CLI_SECRET);
-			// No sessionId: a subscription would narrow session_output and user_input.
-			expect(bridge.connections[0].url).toBe(`/${TOKEN}/ws`);
+			// No sessionId: a subscription would narrow session_output and user_input. It says it reads
+			// a desktop host's queue changes (M28).
+			expect(bridge.connections[0].url).toBe(`/${TOKEN}/ws?queueChanges=1`);
 			expect(client.connection.state()).toBe('connected');
 			expect(client.connection.host()?.label).toBe(`desktop pid ${process.pid}`);
 		});
@@ -314,6 +317,42 @@ describe('createWsMaestroClient', () => {
 				});
 			});
 
+			it('names the copy the import replaces, and reads it back on the host (T5)', async () => {
+				bridge.typed.set(
+					'import_agent',
+					reply('import_agent_result', { sessionId: 'host-agent', queued: 0 })
+				);
+				await client.agents.import({ ...input, replacesAgentId: 'stale-1' });
+				const sent = bridge.sent('import_agent')[0];
+				expect(sent).toMatchObject({ replacesAgentId: 'stale-1' });
+				const read = importInputFromMessage(sent as never);
+				expect(read.ok && read.input.replacesAgentId).toBe('stale-1');
+				// An absent or blank id replaces nothing.
+				const plain = importInputFromMessage({ ...sent, replacesAgentId: '' } as never);
+				expect(plain.ok).toBe(true);
+				if (plain.ok) expect(plain.input).not.toHaveProperty('replacesAgentId');
+			});
+
+			// Parity R50: a held queued message stays held across the wire, to both host kinds.
+			it('carries a held queued message held to the host (R50)', async () => {
+				bridge.typed.set(
+					'import_agent',
+					reply('import_agent_result', { sessionId: 'h', queued: 2 })
+				);
+				await client.agents.import({
+					...input,
+					queue: [
+						{ tabId: input.tabs[0].id, text: 'ready' },
+						{ tabId: input.tabs[0].id, text: 'held', held: true },
+					],
+				});
+				const read = importInputFromMessage(bridge.sent('import_agent')[0] as never);
+				expect(read.ok && read.input.queue).toEqual([
+					{ tabId: input.tabs[0].id, text: 'ready' },
+					{ tabId: input.tabs[0].id, text: 'held', held: true },
+				]);
+			});
+
 			it('passes on the notices for queued messages the host did not accept', async () => {
 				bridge.typed.set(
 					'import_agent',
@@ -418,6 +457,24 @@ describe('createWsMaestroClient', () => {
 					agent: expect.objectContaining({ name: 'New name' }),
 				})
 			);
+		});
+
+		it('reads an agent busy from the live get_sessions projection while its stored record reads idle (T8)', async () => {
+			agents = [
+				agentRecord(A1, { state: 'idle', aiTabs: [{ id: A1_TAB, state: 'idle' }] }),
+				agentRecord('a2'),
+			];
+			bridge.typed.set('get_sessions', () => ({
+				type: 'sessions_list',
+				sessions: [
+					{ id: A1, state: 'busy' },
+					{ id: 'a2', state: 'idle' },
+				],
+			}));
+			const result = await client.agents.get(A1);
+			expect(result.ok && result.value.state).toBe('busy');
+			const list = await client.agents.list();
+			expect(list.ok && list.value.map((a) => a.id)).toEqual([A1, 'a2']);
 		});
 
 		it('stops a busy tab process before deleting the agent (gap G6)', async () => {
@@ -880,6 +937,54 @@ describe('createWsMaestroClient', () => {
 			expect(turnKinds()).toEqual([]);
 		});
 
+		it('reports answered, and begins no turn, when the host had already answered the message it names (R19)', async () => {
+			bridge.typed.set(
+				'enqueue_command',
+				reply('enqueue_command_result', { tabId: A1_TAB, queued: false, answered: true })
+			);
+			const result = await client.turns.send(A1, A1_TAB, { text: 'hello', entryId: 'u1' });
+			expect(result).toEqual({ ok: true, value: { status: 'answered' } });
+			expect(bridge.sent('enqueue_command')[0]).toMatchObject({ entryId: 'u1' });
+			expect(turnKinds()).toEqual([]);
+		});
+
+		it("reports retrying, and begins no turn, when the host's own retry holds the message it names (R41)", async () => {
+			bridge.typed.set(
+				'enqueue_command',
+				// `answered` as well: what a client too old to know `retrying` reads.
+				reply('enqueue_command_result', {
+					tabId: A1_TAB,
+					queued: false,
+					answered: true,
+					retrying: true,
+				})
+			);
+			const result = await client.turns.send(A1, A1_TAB, { text: 'hello', entryId: 'u1' });
+			expect(result).toEqual({ ok: true, value: { status: 'retrying' } });
+			expect(turnKinds()).toEqual([]);
+		});
+
+		it('reads a transcript-changed frame for an idle tab as a gap, so the tab is read again (M13)', async () => {
+			bridge.pushBridgeEvent(TRANSCRIPT_CHANGED_CHANNEL, PID, A1, A1_TAB);
+			await vi.waitFor(() => expect(turnKinds()).toEqual(['gap']));
+			expect(turnEvents()[0]).toMatchObject({ kind: 'gap' });
+			expect(events.find((event) => event.type === 'turn')).toMatchObject({
+				agentId: A1,
+				tabId: A1_TAB,
+			});
+		});
+
+		it('leaves a running turn alone on a transcript-changed frame, and ignores a malformed one (M13)', async () => {
+			bridge.pushBridgeEvent('process:data', PID, 'partial');
+			await vi.waitFor(() => expect(turnKinds()).toContain('text'));
+			bridge.pushBridgeEvent(TRANSCRIPT_CHANGED_CHANNEL, PID);
+			bridge.pushBridgeEvent(TRANSCRIPT_CHANGED_CHANNEL, 42);
+			bridge.pushBridgeEvent(TRANSCRIPT_CHANGED_CHANNEL, 'not-a-tab-process');
+			bridge.pushBridgeEvent('process:data', PID, ' more');
+			await vi.waitFor(() => expect(turnKinds().filter((kind) => kind === 'text')).toHaveLength(2));
+			expect(turnKinds()).not.toContain('gap');
+		});
+
 		it('sends the origin host on enqueue_command, trimmed, and leaves out one that is not a hostname', async () => {
 			bridge.typed.set(
 				'enqueue_command',
@@ -892,6 +997,18 @@ describe('createWsMaestroClient', () => {
 			expect(sent[0]).toMatchObject({ command: 'one', originHost: 'laptop.local' });
 			expect(sent[1]).not.toHaveProperty('originHost');
 			expect(sent[2]).not.toHaveProperty('originHost');
+		});
+
+		it('sends the entry a message already is (entryId), and leaves out an id the host cannot take (R13)', async () => {
+			bridge.typed.set(
+				'enqueue_command',
+				reply('enqueue_command_result', { tabId: A1_TAB, queued: false })
+			);
+			await client.turns.send(A1, A1_TAB, { text: 'one', entryId: 'u1' });
+			await client.turns.send(A1, A1_TAB, { text: 'two', entryId: 'not an id' });
+			const sent = bridge.sent('enqueue_command');
+			expect(sent[0]).toMatchObject({ command: 'one', entryId: 'u1' });
+			expect(sent[1]).not.toHaveProperty('entryId');
 		});
 
 		it("sends the sender's own tab choices as turnOverrides, cleaned, and only when there are some", async () => {
@@ -915,6 +1032,69 @@ describe('createWsMaestroClient', () => {
 				turnOverrides: { model: 'opus', effort: 'high', readOnly: true, saveToHistory: false },
 			});
 			for (const message of sent.slice(1)) expect(message).not.toHaveProperty('turnOverrides');
+		});
+
+		it('gives a host that applies agent-only text the two fields, asking once per connection (M16)', async () => {
+			bridge.typed.set(
+				'host_capabilities',
+				reply('host_capabilities_result', { capabilities: ['turn-agent-text', 'later-thing'] })
+			);
+			bridge.typed.set(
+				'enqueue_command',
+				reply('enqueue_command_result', { tabId: A1_TAB, queued: false })
+			);
+			await client.turns.send(A1, A1_TAB, { text: 'plain' });
+			expect(bridge.sent('host_capabilities')).toHaveLength(0);
+			await client.turns.send(A1, A1_TAB, {
+				text: 'Finish your answer.',
+				agentContext: 'Replies:\nBackend: fine.',
+			});
+			await client.turns.send(A1, A1_TAB, { text: 'look', agentNotes: 'Consulting Backend.' });
+			expect(bridge.sent('host_capabilities')).toHaveLength(1);
+			const sent = bridge.sent('enqueue_command');
+			expect(sent[1]).toMatchObject({
+				command: 'Finish your answer.',
+				agentContext: 'Replies:\nBackend: fine.',
+			});
+			expect(sent[2]).toMatchObject({ command: 'look', agentNotes: 'Consulting Backend.' });
+		});
+
+		// Parity R57: what the host does beyond the base protocol, for a lift to ask before it plans.
+		it('answers the host capabilities it knows, asking once per connection (R57)', async () => {
+			bridge.typed.set(
+				'host_capabilities',
+				reply('host_capabilities_result', { capabilities: ['import-held', 'later-thing'] })
+			);
+			expect(await client.connection.capabilities?.()).toEqual({
+				ok: true,
+				value: ['import-held'],
+			});
+			await client.connection.capabilities?.();
+			expect(bridge.sent('host_capabilities')).toHaveLength(1);
+		});
+
+		it('answers no capabilities for a host that echoes the ask (R57)', async () => {
+			expect(await client.connection.capabilities?.()).toEqual({ ok: true, value: [] });
+		});
+
+		it('gives a host too old to know the fields the text in the message, never a turn without it (M16)', async () => {
+			// No responder: the host echoes `host_capabilities`, as a build before it does.
+			bridge.typed.set(
+				'enqueue_command',
+				reply('enqueue_command_result', { tabId: A1_TAB, queued: false })
+			);
+			const result = await client.turns.send(A1, A1_TAB, {
+				text: 'Finish your answer.',
+				agentContext: 'Replies:\nBackend: fine.',
+				agentNotes: 'Your answer goes to Backend.',
+			});
+			expect(result).toEqual({ ok: true, value: { status: 'started' } });
+			const [message] = bridge.sent('enqueue_command');
+			expect(message.command).toBe(
+				'Replies:\nBackend: fine.\n\n---\n\nFinish your answer.\n\n---\n\nYour answer goes to Backend.'
+			);
+			expect(message).not.toHaveProperty('agentContext');
+			expect(message).not.toHaveProperty('agentNotes');
 		});
 
 		it('sends Queue Held as held: true, and leaves the field off a plain send', async () => {
@@ -1028,6 +1208,70 @@ describe('createWsMaestroClient', () => {
 			});
 		});
 
+		it("stops a desktop host's tab through the host's own Stop, which names the queue item it ended (M27)", async () => {
+			bridge.typed.set(
+				'interrupt_turn',
+				reply('interrupt_turn_result', {
+					success: true,
+					stoppedTabIds: [A1_TAB],
+					// Only bounded strings are kept: anything else off the wire goes.
+					stoppedItemIds: ['q-9', 7, 'x'.repeat(201)],
+				})
+			);
+			expect(await client.turns.interrupt(A1, A1_TAB)).toEqual({
+				ok: true,
+				value: { stopped: true, stoppedItemIds: ['q-9'] },
+			});
+			expect(bridge.sent('interrupt_turn')).toMatchObject([{ sessionId: A1, tabId: A1_TAB }]);
+			expect(bridge.invoked('process:interrupt')).toEqual([]);
+		});
+
+		it('takes the process signal from a desktop host too old for its own Stop, and names nothing (M27)', async () => {
+			// No responder: the host echoes `interrupt_turn`, as a build without it does.
+			bridge.invokes.set('process:interrupt', (args) => args[0] === PID);
+			expect(await client.turns.interrupt(A1, A1_TAB)).toEqual({
+				ok: true,
+				value: { stopped: true },
+			});
+			expect(bridge.sent('interrupt_turn')).toHaveLength(1);
+			expect(bridge.invoked('process:interrupt').map((m) => m.args)).toEqual([[PID]]);
+		});
+
+		it("never signals the tab's process after a desktop host's own Stop failed once it may have signalled (CodeRabbit on #2160)", async () => {
+			bridge.invokes.set('process:interrupt', () => true);
+			bridge.typed.set(
+				'interrupt_turn',
+				reply('interrupt_turn_result', {
+					success: false,
+					code: 'RENDERER_TIMEOUT',
+					error: 'The Maestro window did not answer the interrupt in time',
+				})
+			);
+			expect(await client.turns.interrupt(A1, A1_TAB)).toMatchObject({
+				ok: false,
+				error: { message: 'The Maestro window did not answer the interrupt in time' },
+			});
+			bridge.typed.set(
+				'interrupt_turn',
+				reply('interrupt_turn_result', { success: false, code: 'TAB_NOT_FOUND' })
+			);
+			expect(await client.turns.interrupt(A1, A1_TAB)).toEqual({
+				ok: true,
+				value: { stopped: false },
+			});
+			expect(bridge.invoked('process:interrupt')).toEqual([]);
+			// No window owns the agent: nothing was signalled, so the process signal goes.
+			bridge.typed.set(
+				'interrupt_turn',
+				reply('interrupt_turn_result', { success: false, code: 'RENDERER_UNAVAILABLE' })
+			);
+			expect(await client.turns.interrupt(A1, A1_TAB)).toEqual({
+				ok: true,
+				value: { stopped: true },
+			});
+			expect(bridge.invoked('process:interrupt')).toHaveLength(1);
+		});
+
 		it('lists and removes queued items', async () => {
 			bridge.typed.set(
 				'list_queue',
@@ -1039,6 +1283,16 @@ describe('createWsMaestroClient', () => {
 							state: 'busy',
 							items: [
 								{ id: 'q1', timestamp: 5, tabId: A1_TAB, type: 'message', text: 'hi' },
+								{
+									id: 'q3',
+									timestamp: 7,
+									tabId: A1_TAB,
+									type: 'message',
+									text: 'ro',
+									readOnly: true,
+									readOnlyChoice: 'sender',
+									saveToHistory: false,
+								},
 								{
 									id: 'q2',
 									timestamp: 6,
@@ -1058,7 +1312,19 @@ describe('createWsMaestroClient', () => {
 			expect(await client.turns.queue.list(A1)).toEqual({
 				ok: true,
 				value: [
+					// No read-only field: an older host, so it stays unknown.
 					{ itemId: 'q1', tabId: A1_TAB, queuedAt: 5, kind: 'message', text: 'hi', paused: false },
+					{
+						itemId: 'q3',
+						tabId: A1_TAB,
+						queuedAt: 7,
+						kind: 'message',
+						text: 'ro',
+						paused: false,
+						readOnly: true,
+						readOnlyChoice: 'sender',
+						saveToHistory: false,
+					},
 					{
 						itemId: 'q2',
 						tabId: A1_TAB,
@@ -1124,6 +1390,52 @@ describe('createWsMaestroClient', () => {
 			it('answers unsupported from a desktop bridge that does not know get_history', async () => {
 				const result = await client.history.list(A1);
 				expect(result).toMatchObject({ ok: false, error: { code: 'unsupported' } });
+			});
+		});
+
+		describe('usage.projectTokens', () => {
+			const projects = [{ provider: 'claude-code', projectPath: '/srv/app' }];
+			const record = {
+				sessionId: 's1',
+				agentType: 'claude-code',
+				projectPath: '/srv/app',
+				accountKey: 'default',
+				timestampMs: 5,
+				byModel: [],
+				inputTokens: 3,
+				outputTokens: 4,
+				cacheReadTokens: 0,
+				cacheCreationTokens: 0,
+				costUsd: 0,
+				costEstimated: false,
+				coverage: 'full',
+			};
+
+			it('sends get_project_token_usage and keeps only records that hold together', async () => {
+				bridge.typed.set(
+					'get_project_token_usage',
+					reply('project_token_usage_result', {
+						projects: [
+							{
+								status: 'read',
+								breakdowns: [record, { ...record, sessionId: 's2', inputTokens: -1 }],
+							},
+						],
+					})
+				);
+				expect(await client.usage!.projectTokens(projects)).toEqual({
+					ok: true,
+					value: { projects: [{ status: 'read', breakdowns: [record], complete: false }] },
+				});
+				expect(bridge.sent('get_project_token_usage')[0]).toMatchObject({ projects });
+			});
+
+			it('answers unsupported from a host that does not know the message', async () => {
+				const result = await client.usage!.projectTokens(projects);
+				expect(result).toMatchObject({
+					ok: false,
+					error: { code: 'unsupported', method: 'usage.projectTokens' },
+				});
 			});
 		});
 
@@ -1420,6 +1732,321 @@ describe('createWsMaestroClient', () => {
 			]);
 		});
 
+		it("reads a desktop host's imagesKept on an item with no images, and never beside images (M26)", async () => {
+			await connect();
+			const item = { id: 'q1', timestamp: 5, tabId: A1_TAB, type: 'message', text: 'next' };
+			bridge.push({
+				type: 'queue_changed',
+				sessionId: A1,
+				items: [
+					{ ...item, imagesKept: true },
+					{ ...item, id: 'q2', imagesKept: true, images: ['data:image/png;base64,AAAA'] },
+					{ ...item, id: 'q3', imagesKept: 'yes' },
+				],
+			});
+			await vi.waitFor(() =>
+				expect(events.filter((event) => event.type === 'queue.changed')).toHaveLength(1)
+			);
+			const read = { tabId: A1_TAB, queuedAt: 5, kind: 'message', text: 'next', paused: false };
+			expect(events.find((event) => event.type === 'queue.changed')).toEqual({
+				type: 'queue.changed',
+				agentId: A1,
+				items: [
+					{ itemId: 'q1', ...read, imagesKept: true },
+					{ itemId: 'q2', ...read, images: ['data:image/png;base64,AAAA'] },
+					{ itemId: 'q3', ...read },
+				],
+			});
+		});
+
+		describe("a desktop host's queue changes (M28)", () => {
+			const item = { id: 'q1', timestamp: 5, tabId: A1_TAB, type: 'message', text: 'next' };
+			const read = { tabId: A1_TAB, queuedAt: 5, kind: 'message', text: 'next', paused: false };
+			const image = 'data:image/png;base64,AAAA';
+			const queueEvents = () => events.filter((event) => event.type === 'queue.changed');
+			const listAt = (queueSeq: number, items: object[]) =>
+				reply('list_queue_result', { queues: [{ sessionId: A1, items, queueSeq }] });
+
+			it('applies a change over the queue it read, keeping the images it holds, and emits the whole list', async () => {
+				await connect();
+				bridge.typed.set('list_queue', listAt(3, [{ ...item, images: [image] }]));
+				await client.turns.queue.list(A1);
+				bridge.push({
+					type: 'queue_changed',
+					sessionId: A1,
+					namesExits: true,
+					changes: { seq: 4, base: 3, order: ['q1', 'q2'], changed: [{ ...item, id: 'q2' }] },
+				});
+				await vi.waitFor(() => expect(queueEvents()).toHaveLength(1));
+				expect(queueEvents()[0]).toEqual({
+					type: 'queue.changed',
+					agentId: A1,
+					items: [
+						{ itemId: 'q1', ...read, images: [image] },
+						{ itemId: 'q2', ...read },
+					],
+					namesExits: true,
+				});
+				// The next change chains from it.
+				bridge.push({
+					type: 'queue_changed',
+					sessionId: A1,
+					namesExits: true,
+					exit: { itemId: 'q1', exit: 'started' },
+					changes: { seq: 5, base: 4, order: ['q2'], changed: [] },
+				});
+				await vi.waitFor(() => expect(queueEvents()).toHaveLength(2));
+				expect(queueEvents()[1]).toMatchObject({
+					items: [{ itemId: 'q2' }],
+					exit: { itemId: 'q1', exit: 'started' },
+				});
+				expect(bridge.sent('list_queue')).toHaveLength(1);
+			});
+
+			it('reads the queue whole once for a change that does not fit what it holds, and emits that read as a whole read', async () => {
+				await connect();
+				bridge.typed.set('list_queue', listAt(8, [{ ...item, images: [image] }]));
+				// A change this client cannot apply (it never read the queue), then another before the read.
+				const change = (seq: number) => ({
+					type: 'queue_changed',
+					sessionId: A1,
+					namesExits: true,
+					changes: { seq, base: seq - 1, order: ['q1'], changed: [] },
+				});
+				bridge.push(change(7));
+				bridge.push(change(8));
+				await vi.waitFor(() => expect(queueEvents()).toHaveLength(1));
+				// A whole read: no namesExits, so the mirror counts the gap.
+				expect(queueEvents()[0]).toEqual({
+					type: 'queue.changed',
+					agentId: A1,
+					items: [{ itemId: 'q1', ...read, images: [image] }],
+				});
+				expect(bridge.sent('list_queue')).toHaveLength(1);
+				expect(bridge.sent('list_queue')[0]).toMatchObject({ inlineImages: true });
+				// The read answered seq 8: the next change chains from it.
+				bridge.push(change(9));
+				await vi.waitFor(() => expect(queueEvents()).toHaveLength(2));
+				expect(queueEvents()[1]).toMatchObject({ namesExits: true, items: [{ itemId: 'q1' }] });
+				expect(bridge.sent('list_queue')).toHaveLength(1);
+			});
+
+			it('applies the changes that came while its whole read was out over the answer, so the last list is at the newest change (CodeRabbit on #2162)', async () => {
+				await connect();
+				bridge.typed.set('list_queue', listAt(4, [item]));
+				// A change this client cannot apply, then one sent while its read is out.
+				bridge.push({
+					type: 'queue_changed',
+					sessionId: A1,
+					changes: { seq: 4, base: 3, order: ['q1'], changed: [] },
+				});
+				bridge.push({
+					type: 'queue_changed',
+					sessionId: A1,
+					namesExits: true,
+					changes: { seq: 5, base: 4, order: ['q1', 'q2'], changed: [{ ...item, id: 'q2' }] },
+				});
+				await vi.waitFor(() => expect(queueEvents()).toHaveLength(2));
+				expect(queueEvents()[0]).toMatchObject({ items: [{ itemId: 'q1' }] });
+				expect(queueEvents()[0]).not.toHaveProperty('namesExits');
+				expect(queueEvents()[1]).toMatchObject({
+					namesExits: true,
+					items: [{ itemId: 'q1' }, { itemId: 'q2' }],
+				});
+				expect(bridge.sent('list_queue')).toHaveLength(1);
+			});
+
+			it('reads the queue again when more changes came during its read than it keeps, so an edit past the bound is not lost (CodeRabbit on #2162)', async () => {
+				await connect();
+				let reads = 0;
+				bridge.typed.set('list_queue', () => {
+					reads += 1;
+					return reads === 1
+						? {
+								type: 'list_queue_result',
+								success: true,
+								queues: [{ sessionId: A1, items: [item], queueSeq: 4 }],
+							}
+						: {
+								type: 'list_queue_result',
+								success: true,
+								queues: [{ sessionId: A1, items: [{ ...item, text: 'edited' }], queueSeq: 105 }],
+							};
+				});
+				bridge.push({
+					type: 'queue_changed',
+					sessionId: A1,
+					changes: { seq: 4, base: 3, order: ['q1'], changed: [] },
+				});
+				// 101 changes while the read is out; the last one edits the item, and nothing follows.
+				for (let seq = 5; seq <= 105; seq++) {
+					bridge.push({
+						type: 'queue_changed',
+						sessionId: A1,
+						changes: {
+							seq,
+							base: seq - 1,
+							order: ['q1'],
+							changed: seq === 105 ? [{ ...item, text: 'edited' }] : [],
+						},
+					});
+				}
+				await vi.waitFor(() =>
+					expect(queueEvents().at(-1)).toMatchObject({ items: [{ itemId: 'q1', text: 'edited' }] })
+				);
+				expect(bridge.sent('list_queue')).toHaveLength(2);
+			});
+
+			it('emits the newest list it holds when a queue read while its own was out answered newer (CodeRabbit on #2162)', async () => {
+				await connect();
+				let recovery: unknown;
+				bridge.typed.set('list_queue', (message) => {
+					// The recovery read is held; the caller's read answers with the newer list.
+					if (recovery === undefined) {
+						recovery = message.requestId;
+						return 'silent';
+					}
+					return {
+						type: 'list_queue_result',
+						success: true,
+						queues: [{ sessionId: A1, items: [{ ...item, text: 'newer' }], queueSeq: 6 }],
+					};
+				});
+				bridge.push({
+					type: 'queue_changed',
+					sessionId: A1,
+					changes: { seq: 4, base: 3, order: ['q1'], changed: [] },
+				});
+				await vi.waitFor(() => expect(bridge.sent('list_queue')).toHaveLength(1));
+				await client.turns.queue.list(A1);
+				bridge.push({
+					type: 'list_queue_result',
+					success: true,
+					queues: [{ sessionId: A1, items: [item], queueSeq: 4 }],
+					requestId: recovery,
+				});
+				await vi.waitFor(() => expect(queueEvents()).toHaveLength(1));
+				expect(queueEvents()[0]).toMatchObject({ items: [{ itemId: 'q1', text: 'newer' }] });
+			});
+
+			it("drops the queue it held for an agent the host removed, so that agent's restarted changes read the queue whole (CodeRabbit on #2162)", async () => {
+				await connect();
+				bridge.typed.set('list_queue', listAt(3, [item]));
+				await client.turns.queue.list(A1);
+				bridge.push({ type: 'session_removed', sessionId: A1 });
+				// The agent comes back; its frames restart at seq 1.
+				bridge.push({
+					type: 'queue_changed',
+					sessionId: A1,
+					changes: { seq: 1, base: 0, order: ['q1'], changed: [] },
+				});
+				await vi.waitFor(() => expect(bridge.sent('list_queue')).toHaveLength(2));
+			});
+
+			it('never lets a queue read answered after the agent was removed restore what it held (CodeRabbit on #2162)', async () => {
+				await connect();
+				let held: unknown;
+				bridge.typed.set('list_queue', (message) => {
+					if (held === undefined) {
+						held = message.requestId;
+						return 'silent';
+					}
+					return {
+						type: 'list_queue_result',
+						success: true,
+						queues: [{ sessionId: A1, items: [item], queueSeq: 1 }],
+					};
+				});
+				const pending = client.turns.queue.list(A1);
+				await vi.waitFor(() => expect(bridge.sent('list_queue')).toHaveLength(1));
+				bridge.push({ type: 'session_removed', sessionId: A1 });
+				// The old answer lands after the removal, at seq 9.
+				bridge.push({
+					type: 'list_queue_result',
+					success: true,
+					queues: [{ sessionId: A1, items: [item], queueSeq: 9 }],
+					requestId: held,
+				});
+				await pending;
+				// The agent comes back; its first change (seq 1) does not fit, so the queue is read whole.
+				bridge.push({
+					type: 'queue_changed',
+					sessionId: A1,
+					changes: { seq: 1, base: 0, order: ['q1'], changed: [] },
+				});
+				await vi.waitFor(() => expect(bridge.sent('list_queue')).toHaveLength(2));
+				await vi.waitFor(() => expect(queueEvents()).toHaveLength(1));
+			});
+
+			it('never applies a change from a frame it cannot read, and keeps reading whole frames', async () => {
+				await connect();
+				bridge.push({
+					type: 'queue_changed',
+					sessionId: A1,
+					changes: { seq: 2, base: 2, order: ['q1'], changed: [] },
+				});
+				bridge.push({ type: 'queue_changed', sessionId: A1, items: [item] });
+				await vi.waitFor(() => expect(queueEvents()).toHaveLength(1));
+				expect(queueEvents()[0]).toMatchObject({ items: [{ itemId: 'q1' }] });
+				expect(bridge.sent('list_queue')).toHaveLength(0);
+			});
+		});
+
+		it('reads how an item left the queue, and that the host names every exit (M14)', async () => {
+			await connect();
+			bridge.push({
+				type: 'queue_changed',
+				sessionId: A1,
+				items: [],
+				namesExits: true,
+				exit: { itemId: 'q1', exit: 'started' },
+			});
+			bridge.push({
+				type: 'queue_changed',
+				sessionId: A1,
+				items: [],
+				namesExits: true,
+				exit: { itemId: 'q2', exit: 'removed' },
+			});
+			// A malformed exit is not passed on as one; an older host sends neither field.
+			bridge.push({ type: 'queue_changed', sessionId: A1, items: [], exit: { itemId: 42 } });
+			bridge.push({
+				type: 'queue_changed',
+				sessionId: A1,
+				items: [],
+				namesExits: 'yes',
+				exit: { itemId: 'x'.repeat(201), exit: 'started' },
+			});
+			bridge.push({
+				type: 'queue_changed',
+				sessionId: A1,
+				items: [],
+				exit: { itemId: 'q3', exit: 'paused' },
+			});
+			await vi.waitFor(() =>
+				expect(events.filter((event) => event.type === 'queue.changed')).toHaveLength(5)
+			);
+			expect(events.filter((event) => event.type === 'queue.changed')).toEqual([
+				{
+					type: 'queue.changed',
+					agentId: A1,
+					items: [],
+					namesExits: true,
+					exit: { itemId: 'q1', exit: 'started' },
+				},
+				{
+					type: 'queue.changed',
+					agentId: A1,
+					items: [],
+					namesExits: true,
+					exit: { itemId: 'q2', exit: 'removed' },
+				},
+				{ type: 'queue.changed', agentId: A1, items: [] },
+				{ type: 'queue.changed', agentId: A1, items: [] },
+				{ type: 'queue.changed', agentId: A1, items: [] },
+			]);
+		});
+
 		describe('event stream', () => {
 			it('streams a whole turn: started, thinking, text, tool, usage, outcome', async () => {
 				const seen: TurnEvent[] = [];
@@ -1694,6 +2321,21 @@ describe('createWsMaestroClient', () => {
 			// A subscriber to other keys hears only the 'unknown' ones.
 			expect(only).toEqual(['unknown', 'unknown']);
 		});
+
+		// L31: a desktop host says its History changed with the frames its own windows hear; a
+		// headless host sends the same `history:externalChange` (server-frames).
+		it('reports a History write a desktop host announces as history.changed for the agent', async () => {
+			bridge.pushBridgeEvent('history:entryAdded', { id: 'h1', type: 'USER', timestamp: 1 }, A1);
+			bridge.pushBridgeEvent('history:externalChange', A1);
+			// No agent named: nothing to say.
+			bridge.pushBridgeEvent('history:externalChange');
+			bridge.pushBridgeEvent('settings:externalChange', 'fontSize');
+			await vi.waitFor(() => expect(types()).toContain('settings.changed'));
+			expect(events.filter((event) => event.type === 'history.changed')).toEqual([
+				{ type: 'history.changed', agentId: A1 },
+				{ type: 'history.changed', agentId: A1 },
+			]);
+		});
 	});
 
 	// -----------------------------------------------------------------------
@@ -1853,6 +2495,24 @@ describe('createWsMaestroClient', () => {
 			]);
 		});
 
+		it('always launches, and never asks a host to save a playbook or run in a worktree (M8: the desktop does those itself)', async () => {
+			await connect();
+			bridge.typed.set('configure_auto_run', reply('configure_auto_run_result'));
+			await client.autoRun.launch(A1, {
+				documents: [{ file: '/work/a1/.maestro/playbooks/first.md' }],
+				saveAsPlaybook: 'Mine',
+				worktree: { branchName: 'feat/x' },
+			} as never);
+			const message = bridge.sent('configure_auto_run')[0];
+			expect(message).toMatchObject({ launch: true });
+			// The refusals a headless host keeps for these (`server-requests.ts` `configure_auto_run`)
+			// are never reached from a hosted agent's panel: it saves a playbook and makes a
+			// worktree child on this machine (`resolveAutoRunDispatchTarget()`), then launches.
+			expect(message).not.toHaveProperty('saveAsPlaybook');
+			expect(message).not.toHaveProperty('worktree');
+			expect(message).not.toHaveProperty('worktreeTarget');
+		});
+
 		it('sends only what was chosen', async () => {
 			await connect();
 			bridge.typed.set('configure_auto_run', reply('configure_auto_run_result'));
@@ -1970,6 +2630,35 @@ describe('createWsMaestroClient', () => {
 			});
 		});
 
+		it("steers the host's run with the desktop's own message, and reads a refusal as its answer", async () => {
+			await connect();
+			const type = 'auto_run_steering_command';
+			bridge.typed.set(type, () => ({
+				type: `${type}_result`,
+				success: true,
+				note: { id: 'n1', text: 'Prefer the fixtures', timestamp: 5 },
+			}));
+			expect(
+				await client.autoRun.steer(A1, { action: 'send', text: 'Prefer the fixtures' })
+			).toEqual({
+				ok: true,
+				value: { success: true, note: { id: 'n1', text: 'Prefer the fixtures', timestamp: 5 } },
+			});
+			expect(bridge.sent(type)).toEqual([
+				expect.objectContaining({ sessionId: A1, action: 'send', text: 'Prefer the fixtures' }),
+			]);
+
+			bridge.typed.set(type, () => ({
+				type: `${type}_result`,
+				success: false,
+				error: 'No Auto Run is active on this agent',
+			}));
+			expect(await client.autoRun.steer(A1, { action: 'list' })).toEqual({
+				ok: true,
+				value: { success: false, error: 'No Auto Run is active on this agent' },
+			});
+		});
+
 		it('turns the host state frames into autorun events, with the null that clears them', async () => {
 			await connect();
 			bridge.push({
@@ -2037,7 +2726,7 @@ describe('createWsMaestroClient', () => {
 			]);
 		});
 
-		it('turns the run process stream into output and usage, and none of it into a turn', async () => {
+		it('turns the run process stream into output, tool calls, usage, and reasoning, and none of it into a turn', async () => {
 			await connect();
 			bridge.pushBridgeEvent('process:data', batchId, '\u001b[1mTask one done\u001b[0m');
 			bridge.pushBridgeEvent('process:tool-execution', batchId, {
@@ -2057,12 +2746,18 @@ describe('createWsMaestroClient', () => {
 				contextWindow: 200000,
 			});
 			bridge.pushBridgeEvent('process:thinking-chunk', batchId, 'hmm');
-			await vi.waitFor(() => expect(autoRunEvents()).toHaveLength(3));
-			const [data, tool, used] = autoRunEvents();
+			await vi.waitFor(() => expect(autoRunEvents()).toHaveLength(5));
+			const [data, started, finished, used, thought] = autoRunEvents();
 			expect(data).toMatchObject({ kind: 'output', processId: batchId });
-			expect(tool).toMatchObject({ kind: 'output', processId: batchId });
-			expect(tool.kind === 'output' && tool.text).toMatch(/^Read .*index\.ts$/);
+			expect(started).toMatchObject({
+				kind: 'tool',
+				processId: batchId,
+				toolName: 'Read',
+				state: { status: 'running' },
+			});
+			expect(finished).toMatchObject({ kind: 'tool', state: { status: 'completed' } });
 			expect(used).toMatchObject({ kind: 'usage', processId: batchId });
+			expect(thought).toMatchObject({ kind: 'thinking', processId: batchId, text: 'hmm' });
 			expect(types()).not.toContain('turn');
 			// The batch process is not a tab's turn, so no tab was marked busy.
 			expect(events.filter((event) => event.type === 'tab.updated')).toEqual([]);
@@ -2455,6 +3150,24 @@ describe('createWsMaestroClient', () => {
 			bridge.typed.set('stop_group_chat', reply('stop_group_chat_result'));
 			expect(await client.groupChats.stop(CHAT)).toEqual({ ok: true, value: undefined });
 			expect(bridge.sent('stop_group_chat')).toEqual([expect.objectContaining({ chatId: CHAT })]);
+		});
+
+		it('reads, approves, and cancels a workflow run, and answers a refusal as rejected', async () => {
+			await connect();
+			const run = { status: 'running' };
+			bridge.typed.set('group_chat_workflow', reply('group_chat_workflow_result', { run }));
+			expect(await client.groupChats.workflow(CHAT, 'approve')).toEqual({ ok: true, value: run });
+			expect(bridge.sent('group_chat_workflow')).toEqual([
+				expect.objectContaining({ chatId: CHAT, action: 'approve' }),
+			]);
+			bridge.typed.set(
+				'group_chat_workflow',
+				reply('group_chat_workflow_result', { success: false, error: 'Nothing to cancel.' })
+			);
+			expect(await client.groupChats.workflow(CHAT, 'cancel')).toMatchObject({
+				ok: false,
+				error: { code: 'rejected', message: 'Nothing to cancel.' },
+			});
 		});
 
 		it('renames and deletes through the desktop IPC handlers, since no message exists (gap G15)', async () => {
