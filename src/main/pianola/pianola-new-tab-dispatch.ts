@@ -1,3 +1,5 @@
+import { getPrompt } from '../prompt-manager';
+import { resolveImageOnlyPrompt } from '../../shared/maestro-lib/turns/prompt';
 import type { ManagedQueueRoutingProgress } from '../../shared/crossAgentTypes';
 import { generateUUID } from '../../shared/uuid';
 import { readAgentRuns } from '../../cli/services/agent-run-store';
@@ -379,6 +381,9 @@ export class PianolaNewTabDispatch {
 				 * Recheck admission and the pinned target creation/provider identity. Throw before transport
 				 * if the tab was replaced or rebound.
 				 */
+				const images =
+					'targetTabId' in request ? (request as PianolaExistingTabRequest).images : undefined;
+				let handoverPrompt = request.prompt;
 				let handoverBoundary: string | undefined;
 				const guard = (boundaryId?: string) => {
 					admissionGuard();
@@ -400,12 +405,7 @@ export class PianolaNewTabDispatch {
 							throw new Error('DispatchTargetIdentityChanged');
 					}
 					if (handover) {
-						nativeCurrentTurns.assertHandoverDispatch(
-							handover,
-							boundaryId,
-							request.prompt,
-							'targetTabId' in request ? (request as PianolaExistingTabRequest).images : undefined
-						);
+						nativeCurrentTurns.assertHandoverDispatch(handover, boundaryId, handoverPrompt, images);
 						handoverBoundary = boundaryId;
 					}
 				};
@@ -447,6 +447,10 @@ export class PianolaNewTabDispatch {
 						: undefined
 				);
 				try {
+					if (handover)
+						handoverPrompt = resolveImageOnlyPrompt(request.prompt, !!images?.length, () =>
+							getPrompt('image-only-default')
+						);
 					guard();
 				} catch {
 					// The final guard failed before invoking any renderer transport.
@@ -574,11 +578,11 @@ export class PianolaNewTabDispatch {
 					});
 				// No renderer prepare: this exact tab must already exist and have an idle baseline or a native handover fence.
 				await this.admission.bind(client, request.dispatchId, request.targetTabId);
-				await this.admission.enroll(client, request.dispatchId, true);
+				const { handover } = await this.admission.enroll(client, request.dispatchId, true);
 				if (!this.callbacks.has(request.dispatchId))
 					this.callbacks.set(request.dispatchId, armCallback(request.targetTabId));
 				this.requests.set(request.dispatchId, request);
-				receipt = await this.admission.release(client, request.dispatchId, true);
+				receipt = await this.admission.release(client, request.dispatchId, handover);
 				const runId = this.startedRuns.get(request.dispatchId);
 				if (runId) receipt = await this.admission.reconcile(request.dispatchId, 'accepted', runId);
 			} catch (error) {

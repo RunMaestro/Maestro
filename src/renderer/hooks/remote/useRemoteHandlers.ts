@@ -1,3 +1,4 @@
+import { resolveImageOnlyPrompt } from '../../../shared/maestro-lib/turns/prompt';
 /**
  * useRemoteHandlers - extracted from App.tsx (Phase 2K)
  *
@@ -676,17 +677,20 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 				return;
 			}
 
-			let promptToSend = command;
-
-			// Image-only sends (web/mobile composer paste with no text) arrive
-			// with an empty command. Inject the user-customizable image-only
-			// default prompt so the agent CLI doesn't crash on an empty --print
-			// arg, mirroring the desktop input path in useInputProcessing.
-			if (!promptToSend.trim() && images && images.length > 0) {
-				promptToSend = DEFAULT_IMAGE_ONLY_PROMPT;
-			}
-
 			try {
+				// Managed sends read the same host prompt as the spawn guard. Resolve it
+				// after routing so a customized default remains literal image prompt text.
+				const imagePrompt = resolveImageOnlyPrompt(command, !!images?.length, () => {
+					if (!pianolaDispatchId) return DEFAULT_IMAGE_ONLY_PROMPT;
+					return window.maestro.prompts.get('image-only-default').then((result) => {
+						if (!result.success || result.content === undefined)
+							throw new Error('Image-only prompt unavailable');
+						return result.content;
+					});
+				});
+
+				const promptToSend = typeof imagePrompt === 'string' ? imagePrompt : await imagePrompt;
+
 				// Get agent configuration for this session's tool type
 				const agent = await window.maestro.agents.get(session.toolType);
 				if (!agent) {

@@ -10,7 +10,15 @@ import {
 import { createPianolaFsStore } from '../../../shared/pianola/fs-store';
 import type { PianolaScopeSnapshot } from '../../../shared/pianola/pianola-scope-cycle';
 import type { NewAITabWithPromptCallback } from '../../../shared/pianola/pianola-dispatch';
-import { nativeCurrentTurns } from '../../../main/pianola/current-turn';
+import * as promptManager from '../../../main/prompt-manager';
+import * as tabHandlers from '../../../main/web-server/handlers/messageHandlers/tabs';
+import * as supervision from '../../../main/web-server/handlers/messageHandlers/dispatchSupervision';
+import { handleSendCommand } from '../../../main/web-server/handlers/messageHandlers/commands';
+import type {
+	MessageHandlerContext,
+	WebClient,
+} from '../../../main/web-server/handlers/messageHandlers/types';
+import { NativeCurrentTurns, nativeCurrentTurns } from '../../../main/pianola/current-turn';
 import { AgentRunCaptureService } from '../../../main/agent-run/capture-service';
 import { migratePianolaLegacyWatches } from '../../../main/pianola/pianola-legacy-migration';
 import { generateUUID } from '../../../shared/uuid';
@@ -122,6 +130,13 @@ function fixture() {
 describe('native new-tab Pianola admission adapter', () => {
 	it.each([
 		'valid',
+		'restart',
+		'revision',
+		'revision-before-release',
+		'revision-before-spawn',
+		'changed-binding',
+		'unverified',
+		'image-only',
 		'wrong-text',
 		'missing-boundary',
 		'missing-capture',
@@ -162,25 +177,45 @@ describe('native new-tab Pianola admission adapter', () => {
 				open: true,
 			};
 			nativeCurrentTurns.setEnabled(true);
-			const commit = (id: string, text: string, legacy = false) =>
-				nativeCurrentTurns.commit({
+			const image = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB';
+			let sequence = 0;
+			const publish = (
+				native: NativeCurrentTurns,
+				rows: Array<{
+					id: string;
+					source: 'user' | 'ai';
+					text: string;
+					timestamp: number;
+					images?: string[];
+				}>,
+				orderIds: string[],
+				snapshot = false
+			) =>
+				native.commit({
 					sessionId: 'worker',
 					tabId,
 					field: 'logs',
-					snapshot: legacy,
-					upserts: [{ id, text, source: legacy ? 'ai' : 'user', timestamp: 1 }],
-					orderIds: legacy ? [id] : ['historical', id],
+					snapshot,
+					upserts: rows,
+					orderIds,
 					removedIds: [],
 					runtime: { state: 'idle' },
 					observation: {
 						sourceGeneration: 'renderer',
-						sequence: legacy ? 1 : 2,
+						sequence: ++sequence,
 						createdAt: 90,
 						provider: 'codex',
 					},
 				});
-			commit('historical', 'Old question', true);
-			const mark = nativeCurrentTurns.read(binding).cursor;
+			const history = {
+				id: 'historical',
+				source: 'ai' as const,
+				timestamp: 1,
+				text: 'Old question',
+			};
+			const previous = mode === 'restart' ? new NativeCurrentTurns() : nativeCurrentTurns;
+			publish(previous, [history], [history.id], true);
+			const mark = previous.read(binding).cursor;
 			f.snapshot.tabs.push({
 				...binding,
 				cursorAvailable: false,
@@ -200,9 +235,52 @@ describe('native new-tab Pianola admission adapter', () => {
 						featureEnabled: () => true,
 					})
 				).toMatchObject({ status: 'migrated' });
+				const updateCursor = () => {
+					f.snapshot.tabs[0].historicalHandover = nativeCurrentTurns.read(binding).cursor;
+				};
+				if (mode === 'restart') {
+					sequence = 0;
+					publish(nativeCurrentTurns, [history], [history.id], true);
+					updateCursor();
+					expect(f.snapshot.tabs[0].historicalHandover?.generation).not.toBe(mark.generation);
+				}
+				if (mode === 'revision') {
+					publish(nativeCurrentTurns, [], []);
+					updateCursor();
+				}
+				if (mode === 'unverified') delete f.snapshot.tabs[0].historicalHandover;
+				if (mode === 'changed-binding') {
+					f.snapshot.tabs[0].historicalHandover = { ...mark, agentSessionId: 'other-session' };
+					f.snapshot.tabs[0].agentSessionId = 'other-session';
+				}
+				if (mode === 'revision-before-release') {
+					const write = f.store.writeDispatchAdmission;
+					vi.spyOn(f.store, 'writeDispatchAdmission').mockImplementation((record) => {
+						write(record);
+						if (record.phase === 'enrolled') {
+							publish(nativeCurrentTurns, [], []);
+							updateCursor();
+						}
+					});
+				}
 				let spawned = false;
-				const executeCommand = vi.fn(async () => {
-					commit('submitted', mode === 'wrong-text' ? 'Different task' : f.request.prompt);
+				const imagePrompt = 'Describe this fixture image';
+				const executeCommand = vi.fn(async (_agent: string, command: string) => {
+					if (mode === 'image-only') expect(command).toBe('');
+					const submitted = {
+						id: 'submitted',
+						source: 'user' as const,
+						timestamp: 2,
+						text:
+							mode === 'wrong-text'
+								? 'Different task'
+								: mode === 'image-only'
+									? imagePrompt
+									: command,
+						...(mode === 'image-only' && { images: [image] }),
+					};
+					if (mode === 'revision-before-spawn') publish(nativeCurrentTurns, [], []);
+					publish(nativeCurrentTurns, [submitted], [history.id, submitted.id]);
 					if (mode === 'paused') f.snapshot.tabs[0].paused = true;
 					let guard;
 					try {
@@ -247,18 +325,49 @@ describe('native new-tab Pianola admission adapter', () => {
 					const checkpoint = f.store.readScopeCheckpoint(f.scopeId)!;
 					delete checkpoint.tabs[0].handover;
 					f.store.writeScopeCheckpoint(checkpoint);
+				}
+				if (
+					['unmarked', 'unverified', 'changed-binding', 'revision-before-release'].includes(mode)
+				) {
 					await expect(adapter.runExisting(f.client, request, f.arm)).rejects.toThrow(
 						'DispatchBaselineUnavailable'
 					);
 					expect(executeCommand).not.toHaveBeenCalled();
 					return;
 				}
-				const result = await adapter.runExisting(f.client, request, f.arm);
+				let outcome: string | undefined;
+				if (mode === 'image-only') {
+					vi.spyOn(promptManager, 'getPrompt').mockReturnValue(imagePrompt);
+					vi.spyOn(tabHandlers, 'newTabAdmission').mockReturnValue(adapter);
+					vi.spyOn(supervision, 'dispatchSupervision').mockReturnValue({ managed: true });
+					const send = vi.fn();
+					const ctx = {
+						send,
+						callbacks: { getSessionDetail: () => ({ state: 'idle', inputMode: 'ai' }) },
+					} as unknown as MessageHandlerContext;
+					handleSendCommand(ctx, f.client as WebClient, {
+						type: 'send_command',
+						sessionId: 'worker',
+						tabId,
+						inputMode: 'ai',
+						dispatchId: f.request.dispatchId,
+						images: [image],
+						background: true,
+					});
+					await vi.waitFor(() => expect(send).toHaveBeenCalled());
+					const result = send.mock.calls[0][1];
+					expect(result).toMatchObject({ type: 'command_result', success: true });
+					outcome = result.admission.outcome;
+				} else {
+					outcome = (await adapter.runExisting(f.client, request, f.arm)).receipt.outcome;
+				}
+				const accepted = ['valid', 'restart', 'revision', 'image-only'].includes(mode);
 				expect(executeCommand).toHaveBeenCalledOnce();
-				expect(spawned).toBe(mode === 'valid' || mode === 'missing-capture');
-				expect(result.receipt.outcome).toBe(
-					mode === 'valid' ? 'accepted' : mode === 'missing-capture' ? 'unknown' : 'rejected'
+				expect(spawned).toBe(accepted || mode === 'missing-capture');
+				expect(outcome).toBe(
+					accepted ? 'accepted' : mode === 'missing-capture' ? 'unknown' : 'rejected'
 				);
+				expect(f.store.readScopeCheckpoint(f.scopeId)?.tabs[0].handover).toEqual(mark);
 			} finally {
 				pianolaNewTabSpawns.cancelHold('worker', tabId);
 				nativeCurrentTurns.setEnabled(false);
