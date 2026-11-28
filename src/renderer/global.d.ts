@@ -133,6 +133,8 @@ interface ProcessConfig {
 	// (e.g. background synopsis) forward these inline so the handler can resolve.
 	enableMaestroP?: boolean;
 	maestroPMode?: 'interactive' | 'dynamic';
+	/** Codex transport fallback when the session has not yet flushed to disk. */
+	codexTransport?: import('../shared/codexTransport').CodexTransport;
 	maestroPPath?: string;
 	/** maestro-p idle cap (`--max-wait`) for a TUI turn. Unset keeps maestro-p's
 	 *  300s default; Auto Run raises it to its own inactivity budget. */

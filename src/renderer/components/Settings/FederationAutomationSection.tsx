@@ -97,7 +97,7 @@ export function FederationAutomationSection({ theme }: { theme: Theme }) {
 		} catch (error) {
 			notifyToast({
 				color: 'red',
-				title: 'Automatic Federation did not run',
+				title: 'Automatic hosting did not run',
 				message: ipcErrorMessage(error),
 			});
 		} finally {
@@ -116,7 +116,7 @@ export function FederationAutomationSection({ theme }: { theme: Theme }) {
 				icon={Network}
 				description="Both switches are off by default. With them off, Maestro changes nothing on your SSH remotes and every SSH agent stays a plain SSH agent."
 			>
-				Federation automation
+				Hosted agents
 			</SettingsSectionHeading>
 			<SectionCard theme={theme}>
 				<ToggleSettingRow
@@ -150,7 +150,7 @@ export function FederationAutomationSection({ theme }: { theme: Theme }) {
 						type="button"
 						onClick={() => void runNow()}
 						disabled={busy || !available}
-						title={available ? undefined : 'Automatic Federation runs in the desktop app'}
+						title={available ? undefined : 'Automatic hosting runs in the desktop app'}
 						className="flex items-center gap-1.5 px-2.5 py-1 rounded border text-xs disabled:opacity-50"
 						style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
 						data-testid="federation-auto-run-now"

@@ -928,12 +928,12 @@ export function getSteerEligibility(
 		// transport's limit, which the agent settings can change, not as a mode rule.
 		if (isSessionRemote(session)) return { canSteer: false, blockedReason: 'native-local-only' };
 	} else if (session.toolType === 'codex') {
-		// A Codex turn is steerable only on the opt-in app-server transport, which
-		// accepts `turn/steer` while a turn runs, locally or over SSH (the protocol
-		// rides the ssh client's stdio). `codex exec` (the default) accepts nothing
-		// once the turn has started. An app-server agent can still run a given turn
-		// on exec (images, an unsupported arg); main answers that steer `refused`
-		// with `not-running`, so the routing is not re-derived here.
+		// A Codex turn is steerable only on the app-server transport (the default),
+		// which accepts `turn/steer` while a turn runs, locally or over SSH (the
+		// protocol rides the ssh client's stdio). `codex exec` (an explicit opt-out)
+		// accepts nothing once the turn has started. An app-server agent can still
+		// run a given turn on exec (images, an unsupported arg); main answers that
+		// steer `refused` with `not-running`, so the routing is not re-derived here.
 		if (resolveCodexTransport(session) !== 'app-server') {
 			return { canSteer: false, blockedReason: 'codex-exec' };
 		}

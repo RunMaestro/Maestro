@@ -1961,6 +1961,8 @@ export interface ProcessConfig {
 	 *  the spawned process env as MAESTRO_QUERY_SOURCE. Cue runs never come through
 	 *  this IPC path - they spawn in the main process and mark themselves 'cue'. */
 	querySource?: 'user' | 'auto';
+	/** Codex transport fallback when the session has not yet flushed to disk. */
+	codexTransport?: CodexTransport;
 }
 
 // DirectoryEntry and ShellInfo re-exported from shared/types above

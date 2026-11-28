@@ -17,13 +17,8 @@
 import {
 	RemoteDiscoveryError,
 	discoverRemoteHost,
-	remoteVersionSkew,
 	startRemoteHost,
 	type DiscoverRemoteHostOptions,
-	type RemoteCliLauncher,
-	type RemoteHostDiscovery,
-	type RemoteLingerWarning,
-	type RemoteVersionSkew,
 } from '../../shared/maestro-lib/client/remote-discovery';
 import {
 	DEFAULT_INSTALL_TIMEOUT_MS,
@@ -34,6 +29,11 @@ import {
 	type RemoteHostSetupResult,
 } from '../../shared/maestro-lib/client/remote-install';
 import { peerIdFor } from '../../shared/maestro-lib/client/peer-connection';
+import {
+	buildRemoteHostStatusReport,
+	describeHostedAgentSupport,
+	type RemoteHostStatusReport,
+} from '../../shared/maestro-lib/client/remote-host-status';
 import { describeRemoteService } from '../../shared/maestro-lib/client/remote-service';
 import {
 	RemoteHostStopError,
@@ -43,7 +43,6 @@ import {
 	stopRemoteHost,
 	surveyRemoteHost,
 	type RemoteHostStopResult,
-	type RemoteServiceStatus,
 } from '../../shared/maestro-lib/client/remote-uninstall';
 import type { SshRemoteConfig } from '../../shared/types';
 import { ExitCode } from '../exit-codes';
@@ -62,35 +61,6 @@ export interface RemoteHostOptions {
 	json?: boolean;
 	/** Seconds each SSH call may take. Default 60. */
 	timeout?: string | number;
-}
-
-/**
- * What `remote-host status --json` prints. Never holds the token or the CLI secret. `linger: false`
- * (with `lingerFix`) is the remote's own warning, passed through: the host there may stop when the
- * SSH session that started it ends.
- */
-export interface RemoteHostStatusReport extends RemoteLingerWarning {
-	remote: { id: string; name: string };
-	installed: boolean;
-	/** `installed: false` only: what to install on the remote. */
-	fix?: string;
-	running?: boolean;
-	launcher?: RemoteCliLauncher;
-	/** The remote `maestro-cli --version`. */
-	cliVersion?: string;
-	/** The running host's version, from its discovery file. */
-	hostVersion?: string;
-	pid?: number;
-	/** The host's port on the remote's loopback. */
-	port?: number;
-	/** This CLI's version. */
-	localVersion: string;
-	/** The running host's version (else the remote CLI's) against this CLI. */
-	skew: RemoteVersionSkew;
-	/** The boot service Maestro registered there (`kind: 'none'` when there is none). */
-	service?: RemoteServiceStatus;
-	/** Why the boot service could not be read, when it could not. */
-	serviceError?: string;
 }
 
 /** What `remote-host` needs from the world, so a test can stand in for it. */
@@ -150,40 +120,8 @@ function discoveryOptions(options: RemoteHostOptions): DiscoverRemoteHostOptions
 	return { timeoutMs: Math.round(parsed * 1000) };
 }
 
-export function buildRemoteHostStatusReport(
-	remote: SshRemoteConfig,
-	found: RemoteHostDiscovery,
-	localVersion: string
-): RemoteHostStatusReport {
-	const base = { remote: { id: remote.id, name: remote.name }, localVersion };
-	if (!found.installed) {
-		return { ...base, installed: false, fix: found.fix, skew: 'unknown' };
-	}
-	const common = {
-		...base,
-		installed: true,
-		launcher: found.launcher,
-		...(found.cliVersion ? { cliVersion: found.cliVersion } : {}),
-		...(found.linger === false ? { linger: false as const } : {}),
-		...(found.linger === false && found.lingerFix ? { lingerFix: found.lingerFix } : {}),
-	};
-	if (!found.running) {
-		return {
-			...common,
-			running: false,
-			skew: remoteVersionSkew(localVersion, found.cliVersion),
-		};
-	}
-	const { endpoint } = found;
-	return {
-		...common,
-		running: true,
-		...(endpoint.version ? { hostVersion: endpoint.version } : {}),
-		pid: endpoint.pid,
-		port: endpoint.port,
-		skew: remoteVersionSkew(localVersion, endpoint.version ?? found.cliVersion),
-	};
-}
+// The report and its builder live in shared code: the desktop's Edit Agent > SSH tab reads the same.
+export { buildRemoteHostStatusReport, type RemoteHostStatusReport };
 
 function describeSkew(report: RemoteHostStatusReport): string {
 	const remoteVersion = report.hostVersion ?? report.cliVersion;
@@ -237,6 +175,11 @@ export function formatRemoteHostStatus(report: RemoteHostStatusReport): string {
 			: `Host: ${colorize('yellow', 'not running')} (start it with: maestro-cli remote-host start ${report.remote.id})`
 	);
 	lines.push(`Version skew: ${describeSkew(report)}`);
+	lines.push(
+		report.hostedAgents === 'supported'
+			? `Hosted agents: ${describeHostedAgentSupport(report)}`
+			: `Hosted agents: ${colorize('yellow', describeHostedAgentSupport(report))}`
+	);
 	if (serviceLine) lines.push(serviceLine);
 	if (report.linger === false) {
 		lines.push(

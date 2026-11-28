@@ -347,8 +347,8 @@ export class AutoFederationCoordinator {
 						reason:
 							remote.enabled === false
 								? `SSH remote "${remote.name}" is disabled.`
-								: `Federation is off for SSH remote "${remote.name}".`,
-						fix: 'Turn the remote and its Federation switch on in Settings > SSH Hosts to move this agent automatically.',
+								: `Hosted agents are off for SSH remote "${remote.name}".`,
+						fix: 'Turn the remote and its Hosted agents switch on in Settings > SSH Hosts to move this agent automatically.',
 					});
 				}
 				continue;
@@ -746,7 +746,7 @@ function setupFix(code: string): string {
 			return 'Let the remote reach nodejs.org and the npm registry (or install Node.js 22+ there), then Move to Host or wait for the next try.';
 		case 'unsupported-os':
 		case 'unsupported-arch':
-			return 'This remote cannot run a Maestro host. Turn Federation off for it in Settings > SSH Hosts to stop the attempts.';
+			return 'This remote cannot run a Maestro host. Turn Hosted agents off for it in Settings > SSH Hosts to stop the attempts.';
 		case 'ssh-failed':
 		case 'timeout':
 			return 'Check the remote is reachable with Test Connection in Settings > SSH Hosts. Maestro tries again later.';

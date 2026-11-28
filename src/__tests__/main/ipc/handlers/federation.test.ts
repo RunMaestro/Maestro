@@ -138,7 +138,7 @@ describe('federation IPC handlers', () => {
 		});
 	});
 
-	it('registers the eighteen federation channels', () => {
+	it('registers the nineteen federation channels', () => {
 		expect([...handlers.keys()].sort()).toEqual([
 			'federation:act',
 			'federation:autoRun',
@@ -149,6 +149,7 @@ describe('federation IPC handlers', () => {
 			'federation:historyOffset',
 			'federation:historyPage',
 			'federation:historyUpdate',
+			'federation:hostStatus',
 			'federation:lastComeHomeReport',
 			'federation:lift',
 			'federation:peers',
@@ -268,6 +269,14 @@ describe('federation IPC handlers', () => {
 		it('still serves Stop Host and Remove Host: they need no peer mirror', async () => {
 			// An unknown remote answers before any ssh call; it is not refused for the missing mirror.
 			expect(await call('federation:stopHost', 'no-such-remote', { uninstall: true })).toEqual({
+				ok: false,
+				code: 'REMOTE_NOT_FOUND',
+				error: 'SSH remote not found',
+			});
+		});
+
+		it('still serves the host check: it reads only and needs no peer mirror', async () => {
+			expect(await call('federation:hostStatus', 'no-such-remote')).toEqual({
 				ok: false,
 				code: 'REMOTE_NOT_FOUND',
 				error: 'SSH remote not found',

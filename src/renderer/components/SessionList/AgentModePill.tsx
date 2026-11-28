@@ -4,6 +4,7 @@ import { useAgentFederationStatus } from '../../hooks/federation/useAgentLift';
 import { useSshRemoteNames } from '../../hooks/remote/useSshRemoteNames';
 import { FederationBadge } from './FederationBadge';
 import { useAutoFederationAgent } from '../../stores/federationAutoStore';
+import { useSettingsStore } from '../../stores/settingsStore';
 
 /**
  * The one mark of an agent's mode, drawn by every surface that shows one (the Left Bar row, the
@@ -22,6 +23,7 @@ export const AgentModePill = memo(function AgentModePill({
 	const status = useAgentFederationStatus(session);
 	const auto = useAutoFederationAgent(session.id);
 	const remoteNames = useSshRemoteNames();
+	const hostingOn = useSettingsStore((s) => s.federationHostedAgents === true);
 	if (status.kind === 'moved') {
 		return (
 			<FederationBadge
@@ -47,6 +49,7 @@ export const AgentModePill = memo(function AgentModePill({
 				...(session.sshConnectionFailed ? { connectionFailed: true } : {}),
 				hostReady: status.hostReady,
 				canFederate: status.peer !== undefined,
+				hostingOn,
 				...(auto && auto.state !== 'moved' && auto.state !== 'manual'
 					? { auto: { state: auto.state, reason: auto.reason, fix: auto.fix } }
 					: {}),
