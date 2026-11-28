@@ -25,6 +25,7 @@ import {
 	retryNow,
 	cancelRetry,
 	hostSettledText,
+	CUT_REPLY_TEXT,
 } from '../stores/retryStore';
 import { formatDurationHuman } from '../../shared/formatters';
 import { describeQuotaWindow } from '../../shared/quotaLimitDetail';
@@ -118,6 +119,11 @@ export function RetryStatusCard({
 	// A link that was down is not a provider outage: name the connection, never
 	// "Service overloaded", for an SSH and a hosted agent alike.
 	const connectionLost = outage.cause === 'connection';
+	// The link cut a reply mid-stream and the message runs again (F-H6-3): the text above the card
+	// is the cut run, never the start of the reply below it. A kept message its host already had
+	// is not run again, so it says nothing of the kind.
+	const cutReplyNote =
+		connectionLost && outage.cutReply && !outage.settledByHost ? ` ${CUT_REPLY_TEXT}` : '';
 	const strategyLabel = connectionLost
 		? 'Connection lost'
 		: outage.strategy === 'availability'
@@ -159,7 +165,7 @@ export function RetryStatusCard({
 						{connectionLost && outage.settledByHost
 							? hostSettledText(outage)
 							: connectionLost
-								? `Sent after ${retries}${over}, once the link was back.`
+								? `Sent after ${retries}${over}, once the link was back.${cutReplyNote}`
 								: `${strategyLabel} cleared after ${retries}${over}.`}
 					</span>
 				</span>
@@ -206,7 +212,7 @@ export function RetryStatusCard({
 						Auto-retry stopped.
 					</span>{' '}
 					{connectionLost ? 'The link was still down' : `${strategyLabel} was not resolved`} after{' '}
-					{retryCount} {retryCount === 1 ? 'retry' : 'retries'}.
+					{retryCount} {retryCount === 1 ? 'retry' : 'retries'}.{cutReplyNote}
 				</span>
 			</div>
 		);
@@ -249,6 +255,12 @@ export function RetryStatusCard({
 			    whether anything can be done. The heading above already names the
 			    window, so the block only adds the rest. */}
 			<QuotaLimitEvidence detail={outage.quota} theme={theme} hideWindowName />
+
+			{cutReplyNote && (
+				<div className="text-xs" style={{ color: theme.colors.textDim }}>
+					{CUT_REPLY_TEXT}
+				</div>
+			)}
 
 			<div className="flex items-center gap-6 flex-wrap">
 				<StatBlock label="Retries" value={String(retryCount)} color={theme.colors.textMain} />

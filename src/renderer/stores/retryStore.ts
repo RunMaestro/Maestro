@@ -63,7 +63,8 @@ import { logger } from '../utils/logger';
 import { useSessionStore, selectSessionById, updateAiTab, updateSessionWith } from './sessionStore';
 import { notifyToast } from './notificationStore';
 import { useAgentStore, type ProcessQueuedItemDeps } from './agentStore';
-import type { AgentError, QueuedItem } from '../types';
+import type { AgentError, LogEntry, QueuedItem } from '../types';
+import { isUserTurnStart } from '../../shared/maestro-lib/agents/rules';
 import { registerBatchResumer, getBatchResumer } from '../services/batchResumer';
 import { isSshTransportError } from './sshOutageStore';
 
@@ -184,6 +185,12 @@ export interface OutageRecord {
 	 */
 	cause?: OutageCause;
 	/**
+	 * With `cause: 'connection'`: the link dropped after the turn had streamed part of its reply.
+	 * The text above the card is that cut run, and the resend runs the message again from the
+	 * start, so the card says so (`CUT_REPLY_TEXT`) instead of letting the two read as one reply.
+	 */
+	cutReply?: boolean;
+	/**
 	 * The kept message was not sent again because the hosted agent's host already had it: the turn
 	 * a lost link cut was still running there, or had finished (`settleRetryOnHost()`). The card
 	 * says so instead of "Sent after n retries".
@@ -262,6 +269,10 @@ export function notOnHostText(notOnHost: HeldOnHost): string {
 		? 'Its tab is no longer on the host, so the message was not sent. It is held in the queue for you to send again.'
 		: 'The message is no longer on the host (its tab was cleared), so it was not sent. It is held in the queue for you to send again.';
 }
+
+/** What a connection outage card says when the link cut a reply mid-stream (`OutageRecord.cutReply`). */
+export const CUT_REPLY_TEXT =
+	'The link dropped mid-reply: the text above is the cut run, and the message runs again from the start.';
 
 /** The cause an outage card names for `error`: the link (SSH or hosted host), or the provider. */
 export function outageCauseOf(error: AgentError): OutageCause | undefined {
@@ -1361,6 +1372,23 @@ function isWaitingToCompact(entry: RetryEntry | undefined): entry is RetryEntry 
  * the exit listener reads an in-flight entry on exit as a resend that settled:
  * firing any earlier would have the failed turn's own exit clear the recovery.
  */
+/**
+ * Mark a connection outage's card as cutting a reply (`OutageRecord.cutReply`) when the turn
+ * running in `logs` had streamed reply text before the link dropped. Called once, on the first
+ * failure of the outage, after that text is in the tab (F-H6-3).
+ */
+export function noteOutageCutReply(outageId: string, logs: readonly LogEntry[] | undefined): void {
+	const outage = useRetryStore.getState().outages[outageId];
+	if (!outage || outage.cause !== 'connection' || !logs) return;
+	for (let i = logs.length - 1; i >= 0; i -= 1) {
+		if (isUserTurnStart(logs[i])) return;
+		if (logs[i].source === 'stdout' || logs[i].source === 'ai') {
+			useRetryStore.getState().patchOutage(outageId, { cutReply: true });
+			return;
+		}
+	}
+}
+
 export function noteFailedTurnExited(sessionId: string, tabId: string): void {
 	const key = keyFor(sessionId, tabId);
 	if (!isWaitingToCompact(useRetryStore.getState().retries[key])) return;
