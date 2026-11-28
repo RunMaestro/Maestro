@@ -645,6 +645,9 @@ describe('useSessionCrud', () => {
 			await act(async () => {
 				await create(...args);
 			});
+			const sessions = useSessionStore.getState().sessions;
+			expect(sessions).toHaveLength(1);
+			expect(sessions[0].codexTransport).toBe(stored);
 		});
 		describe('Grok creation consumer', () => {
 			beforeEach(() => {

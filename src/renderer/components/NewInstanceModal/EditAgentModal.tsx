@@ -51,8 +51,11 @@ import { isAbsolutePath } from '../../../shared/formatters';
 import { isSameDirectory, workingDirectoryChangeBlocker } from '../../utils/agentWorkingDirectory';
 import { withBlankEnvVarRow } from '../../../shared/envVarCatalog';
 import { isImeComposing } from '../../utils/ime';
-import type { CodexTransport } from '../../../shared/codexTransport';
-import { CODEX_DEFAULT_TRANSPORT, resolveCodexTransport } from '../../../shared/codexTransport';
+import {
+	isCodexTransport,
+	resolveCodexTransport,
+	type CodexTransport,
+} from '../../../shared/codexTransport';
 import type { HarnessControlMode } from '../../../shared/maestro-lib/providers/native-control';
 
 /**
@@ -128,7 +131,7 @@ export function EditAgentModal({
 	// rule: reset credits are finite and irreversible.
 	const [codexAutoReset, setCodexAutoReset] = useState(false);
 	// Codex transport. `exec` is the default; app-server is an experimental opt-in.
-	const [codexTransport, setCodexTransport] = useState<CodexTransport>(CODEX_DEFAULT_TRANSPORT);
+	const [codexTransport, setCodexTransport] = useState<CodexTransport | undefined>(undefined);
 	const [harnessControlMode, setHarnessControlMode] = useState<HarnessControlMode>('current');
 	const [editDynamicOptions, setEditDynamicOptions] = useState<Record<string, string[]>>({});
 	const [editLoadingDynamicOptions, setEditLoadingDynamicOptions] = useState(false);
@@ -446,16 +449,16 @@ export function EditAgentModal({
 		setRetryOnAvailabilityErrors(resilienceEnabled(session.retryOnAvailabilityErrors));
 		setRetryOnTokenExhaustion(resilienceEnabled(session.retryOnTokenExhaustion));
 		setCodexAutoReset(session.codexAutoResetOnExhaustion === true);
-		// Codex shows what its turns actually use (an unset value is the default).
-		// Other agents keep the stored value: `resolveCodexTransport` answers `exec`
-		// for them, and saving that back would erase the preference of an agent that
-		// was moved off Codex and may move back.
+		// When Codex is selected (including switching a non-Codex agent to Codex),
+		// resolve an unset value to the Codex default (`app-server`). For other
+		// providers, keep any stored Codex preference intact and leave unset as
+		// undefined so saving a non-Codex agent does not stamp a Codex transport.
 		setCodexTransport(
-			session.toolType === 'codex'
-				? resolveCodexTransport(session)
-				: session.codexTransport === 'app-server'
-					? 'app-server'
-					: 'exec'
+			selectedToolType === 'codex'
+				? resolveCodexTransport({ toolType: 'codex', codexTransport: session.codexTransport })
+				: isCodexTransport(session.codexTransport)
+					? session.codexTransport
+					: undefined
 		);
 		setHarnessControlMode(session.harnessControlMode === 'native' ? 'native' : 'current');
 

@@ -178,6 +178,8 @@ export class CodexAppServerEventTranslator {
 	private streamedReasoningItems = new Set<string>();
 	/** Reasoning items whose summary has produced text, so a new summary part is separated from it. */
 	private reasoningItemsWithText = new Set<string>();
+	/** Whether any reasoning text has been emitted in this turn, so consecutive reasoning items stay separated. */
+	private reasoningTextEmitted = false;
 
 	/** The thread id (the provider session id), once known. */
 	get threadId(): string | null {
@@ -327,9 +329,17 @@ export class CodexAppServerEventTranslator {
 		const itemId = typeof params.itemId === 'string' ? params.itemId : undefined;
 		const delta = typeof params.delta === 'string' ? params.delta : '';
 		if (!itemId || !delta || !turnId || turnId !== this._activeTurnId) return [];
+		const lines: CodexExecLine[] = [];
+		// Separate consecutive reasoning items in the same turn so a new item's
+		// `**Heading**` does not glue directly onto the end of the previous item.
+		if (!this.reasoningItemsWithText.has(itemId) && this.reasoningTextEmitted) {
+			lines.push({ type: CODEX_REASONING_DELTA_LINE_TYPE, text: '\n\n' });
+		}
 		this.streamedReasoningItems.add(itemId);
 		this.reasoningItemsWithText.add(itemId);
-		return [{ type: CODEX_REASONING_DELTA_LINE_TYPE, text: delta }];
+		this.reasoningTextEmitted = true;
+		lines.push({ type: CODEX_REASONING_DELTA_LINE_TYPE, text: delta });
+		return lines;
 	}
 
 	/** A new summary part of a reasoning item, separated from the text before it the way `reasoningText` joins parts. */
@@ -365,6 +375,7 @@ export class CodexAppServerEventTranslator {
 			case 'reasoning': {
 				const text = reasoningText(item);
 				if (!text) return [];
+				this.reasoningTextEmitted = true;
 				return [{ type: 'item.completed', item: { id: item.id, type: 'reasoning', text } }];
 			}
 

@@ -1615,7 +1615,9 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 					retryOnTokenExhaustion: config.retryOnTokenExhaustion,
 				}),
 				...(config?.codexAutoResetOnExhaustion === true && { codexAutoResetOnExhaustion: true }),
-				...(config?.codexTransport === 'app-server' && { codexTransport: 'app-server' as const }),
+				...(isCodexTransport(config?.codexTransport) && {
+					codexTransport: config.codexTransport,
+				}),
 				...(config?.harnessControlMode === 'native' && { harnessControlMode: 'native' as const }),
 				claudeInteractive: newAgentClaudeInteractive(toolType),
 			};

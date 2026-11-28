@@ -1318,7 +1318,7 @@ describe('EditAgentModal', () => {
 				undefined, // customEnvVarsDisabled (nothing switched off)
 				undefined, // workingDirectory unchanged
 				false, // codexAutoResetOnExhaustion: off by default
-				'exec' // codexTransport: Standard by default
+				undefined // codexTransport: unset for non-Codex agent
 			);
 		});
 
@@ -1419,7 +1419,7 @@ describe('EditAgentModal', () => {
 			undefined, // customEnvVarsDisabled (nothing switched off)
 			undefined, // workingDirectory unchanged
 			false, // codexAutoResetOnExhaustion: off by default
-			'exec' // codexTransport: Standard by default
+			undefined // codexTransport: unset for non-Codex agent
 		);
 		expect(onClose).toHaveBeenCalled();
 	});
@@ -1717,7 +1717,7 @@ describe('EditAgentModal', () => {
 			undefined, // customEnvVarsDisabled (nothing switched off)
 			undefined, // workingDirectory unchanged
 			false, // codexAutoResetOnExhaustion: off by default
-			'exec' // codexTransport: Standard by default
+			undefined // codexTransport: unset for non-Codex agent
 		);
 	});
 
@@ -1795,7 +1795,7 @@ describe('EditAgentModal', () => {
 			undefined, // customEnvVarsDisabled (nothing switched off)
 			undefined, // workingDirectory unchanged
 			false, // codexAutoResetOnExhaustion: off by default
-			'exec' // codexTransport: Standard by default
+			undefined // codexTransport: unset for non-Codex agent
 		);
 	});
 
@@ -1879,7 +1879,7 @@ describe('EditAgentModal', () => {
 			undefined, // customEnvVarsDisabled (nothing switched off)
 			undefined, // workingDirectory unchanged
 			false, // codexAutoResetOnExhaustion: off by default
-			'exec' // codexTransport: Standard by default
+			undefined // codexTransport: unset for non-Codex agent
 		);
 	});
 
@@ -2394,6 +2394,49 @@ describe('EditAgentModal', () => {
 
 				await waitFor(() => expect(screen.getByDisplayValue('My Agent')).toBeInTheDocument());
 				expect(screen.queryByTestId('codex-transport-option')).not.toBeInTheDocument();
+			});
+
+			it('defaults to app-server when switching an unset non-Codex agent to Codex, and preserves stored exec', async () => {
+				vi.mocked(window.maestro.agents.detect).mockResolvedValue([codexAgent]);
+				const { unmount } = render(
+					<EditAgentModal
+						isOpen={true}
+						onClose={onClose}
+						onSave={onSave}
+						theme={theme}
+						session={createSession({ toolType: 'claude-code', codexTransport: undefined })}
+						existingSessions={[]}
+					/>
+				);
+
+				await waitFor(() => expect(screen.getByDisplayValue('My Agent')).toBeInTheDocument());
+				fireEvent.click(screen.getByRole('button', { name: 'Agent Provider' }));
+				fireEvent.click(screen.getByRole('option', { name: /Codex/i }));
+				await waitFor(() => expect(screen.getByText('Codex Transport')).toBeInTheDocument());
+				expect(appServerButton()?.className).toContain('ring-2');
+				fireEvent.click(screen.getByText('Save Changes'));
+				expect(onSave.mock.calls[0][onSave.mock.calls[0].length - 1]).toBe('app-server');
+
+				unmount();
+				onSave.mockClear();
+
+				render(
+					<EditAgentModal
+						isOpen={true}
+						onClose={onClose}
+						onSave={onSave}
+						theme={theme}
+						session={createSession({ toolType: 'claude-code', codexTransport: 'exec' })}
+						existingSessions={[]}
+					/>
+				);
+				await waitFor(() => expect(screen.getByDisplayValue('My Agent')).toBeInTheDocument());
+				fireEvent.click(screen.getByRole('button', { name: 'Agent Provider' }));
+				fireEvent.click(screen.getByRole('option', { name: /Codex/i }));
+				await waitFor(() => expect(screen.getByText('Codex Transport')).toBeInTheDocument());
+				expect(appServerButton()?.className).not.toContain('ring-2');
+				fireEvent.click(screen.getByText('Save Changes'));
+				expect(onSave.mock.calls[0][onSave.mock.calls[0].length - 1]).toBe('exec');
 			});
 		});
 	});

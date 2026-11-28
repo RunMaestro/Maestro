@@ -79,6 +79,28 @@ describe('Codex app-server reasoning summary deltas', () => {
 		expect(reasoningPart(t, 'r1', 0)).toEqual([]);
 	});
 
+	it('separates consecutive reasoning items in the same turn so headings do not run together', () => {
+		const t = liveTranslator();
+		expect(delta(t, 'r1', '**Inspecting**\nChecking files.')).toEqual([
+			{ type: 'maestro.reasoning_delta', text: '**Inspecting**\nChecking files.' },
+		]);
+		expect(delta(t, 'r2', '**Editing**\nUpdating code.')).toEqual([
+			{ type: 'maestro.reasoning_delta', text: '\n\n' },
+			{ type: 'maestro.reasoning_delta', text: '**Editing**\nUpdating code.' },
+		]);
+		// Subsequent deltas within the same item do not re-emit a separator.
+		expect(delta(t, 'r2', ' Done.')).toEqual([{ type: 'maestro.reasoning_delta', text: ' Done.' }]);
+	});
+
+	it('separates a streamed reasoning item after an earlier completed reasoning item', () => {
+		const t = liveTranslator();
+		expect(completedReasoning(t, 'r1', ['**First**\nCompleted.'])).toHaveLength(1);
+		expect(delta(t, 'r2', '**Second**\nStreamed.')).toEqual([
+			{ type: 'maestro.reasoning_delta', text: '\n\n' },
+			{ type: 'maestro.reasoning_delta', text: '**Second**\nStreamed.' },
+		]);
+	});
+
 	it('does not re-emit a completed reasoning item whose summary already streamed', () => {
 		const t = liveTranslator();
 		delta(t, 'r1', 'streamed');

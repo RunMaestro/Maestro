@@ -43,7 +43,7 @@ import { collectLeafTabRefs, generateGroupName, resolveTabRefTitle } from '../..
 import { resolveActiveNavTab } from './useNavigationHistory';
 import type { NavHistoryEntry } from './useNavigationHistory';
 import { captureException } from '../../utils/sentry';
-import type { CodexTransport } from '../../../shared/codexTransport';
+import { isCodexTransport, type CodexTransport } from '../../../shared/codexTransport';
 import type { HarnessControlMode } from '../../../shared/maestro-lib/providers/native-control';
 import { setTabStarred } from '../../services/tabStar';
 import { flushGroupsToDisk } from '../../services/groupPersistence';
@@ -299,9 +299,10 @@ export function useSessionLifecycle(deps: SessionLifecycleDeps): SessionLifecycl
 					// flag is inert for any provider without reset credits.
 					codexAutoResetOnExhaustion,
 					// Same provider-switch rule as the reset flag: kept, and inert off
-					// Codex because `resolveCodexTransport` ignores it there. Only the
-					// opt-in is stored, so choosing Standard clears the field.
-					codexTransport: codexTransport === 'app-server' ? 'app-server' : undefined,
+					// Codex because `resolveCodexTransport` ignores it there. Store both
+					// valid values so an explicit `exec` opt-out is never collapsed to
+					// unset (which resolves to the `app-server` default).
+					codexTransport: isCodexTransport(codexTransport) ? codexTransport : undefined,
 					harnessControlMode: harnessControlMode === 'native' ? 'native' : undefined,
 				};
 
