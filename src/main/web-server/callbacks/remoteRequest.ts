@@ -3,6 +3,14 @@ import { ipcMain, type BrowserWindow } from 'electron';
 import { logger } from '../../utils/logger';
 import { isWebContentsAvailable } from '../../utils/safe-send';
 
+/** A missing renderer receipt leaves dispatch in flight. */
+export class RendererDeliveryUnknownError extends Error {
+	constructor() {
+		super('Renderer delivery outcome unknown');
+		this.name = 'RendererDeliveryUnknownError';
+	}
+}
+
 /**
  * Shared by the AutoRun control-flow and Playbooks callbacks - both bridge a
  * request to the renderer and wait for a single response on a per-call

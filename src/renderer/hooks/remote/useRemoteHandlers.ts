@@ -79,16 +79,37 @@ export interface UseRemoteHandlersDeps {
 	sshRemoteConfigs: Array<{ id: string; name: string }>;
 }
 
-/**
- * How long the remote AI spawn may run before delivery is acked anyway.
- *
- * Kept comfortably inside the main side's `REMOTE_COMMAND_RECEIPT_TIMEOUT_MS`
- * (3000ms, `src/main/web-server/callbacks/commandCallbacks.ts`) so a slow spawn
- * is acked as handover rather than timing the caller out, while a spawn that
- * rejects quickly - a missing or misconfigured agent binary, typically inside a
- * few milliseconds - still reports the failure honestly.
- */
-const REMOTE_SPAWN_ACK_GRACE_MS = 1500;
+// A native start can outlive the listener that reserved it.
+const pendingRemoteStarts = new Set<string>();
+
+function managedDispatchTargetAvailable(
+	session: Session,
+	tabId: string | undefined,
+	inputMode: Session['inputMode']
+): boolean {
+	return (
+		inputMode === 'ai' &&
+		!!tabId &&
+		session.state !== 'busy' &&
+		!session.agentErrorPaused &&
+		!isAwaitingComeHome(session) &&
+		!!session.aiTabs?.some((tab) => tab.id === tabId && tab.state !== 'busy' && !tab.agentError)
+	);
+}
+
+// The same values are compared at reservation and passed to the native spawn.
+function remoteLaunchSettings(session: Session) {
+	return {
+		cwd: session.cwd,
+		sessionCustomPath: session.customPath,
+		sessionCustomArgs: session.customArgs,
+		sessionAdditionalDirectories: session.additionalDirectories,
+		sessionCustomEnvVars: session.customEnvVars,
+		sessionCustomModel: session.customModel,
+		sessionCustomContextWindow: session.customContextWindow,
+		sessionSshRemoteConfig: session.sessionSshRemoteConfig,
+	};
+}
 
 // ============================================================================
 // Return type
@@ -159,7 +180,8 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 	// ====================================================================
 
 	useEffect(() => {
-		const pendingRemoteStarts = new Set<string>();
+		const targetSubscriptions = new Set<() => void>();
+		let disposed = false;
 		const runRemoteCommand = async (
 			event: Event,
 			targetLifetime: { removed: boolean; dispose?: () => void }
@@ -255,17 +277,7 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 
 			if (
 				pianolaDispatchId &&
-				(effectiveInputMode !== 'ai' ||
-					!requestedTabId ||
-					session.state === 'busy' ||
-					session.agentErrorPaused ||
-					// A managed dispatch carries an admission identity the come-home queue
-					// below does not keep: refuse it while the agent is coming home, as a busy
-					// target is refused, so its sender keeps it and sends it again.
-					isAwaitingComeHome(session) ||
-					!session.aiTabs.some(
-						(t) => t.id === requestedTabId && t.state !== 'busy' && !t.agentError
-					))
+				!managedDispatchTargetAvailable(session, requestedTabId, effectiveInputMode)
 			) {
 				reportDelivery(false, 'DispatchTargetUnavailable');
 				return;
@@ -388,6 +400,11 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 			const commandText = command.trim();
 			const resolvesAsCommand =
 				commandText.startsWith('/') && (!literalPrompt || session.toolType === 'grok');
+			const launchSettings =
+				targetTab && !hostedTarget && !resolvesAsCommand
+					? structuredClone(remoteLaunchSettings(session))
+					: undefined;
+
 			if (targetTab && !hostedTarget && !resolvesAsCommand) {
 				const { id, createdAt } = targetTab;
 				const isPresent = (sessions: Session[]) =>
@@ -400,6 +417,7 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 					if (!targetLifetime.removed && live.sessions !== previous.sessions)
 						targetLifetime.removed = !isPresent(live.sessions);
 				});
+				targetSubscriptions.add(targetLifetime.dispose);
 			}
 
 			const sendToHost = async (namesTab = false) => {
@@ -468,6 +486,10 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 					reportDelivery(false, `capability-lookup-failed:${session.toolType}`);
 					return;
 				}
+			}
+			if (disposed) {
+				reportDelivery(false, 'DispatchTargetUnavailable');
+				return;
 			}
 			if (!supportsBatchMode) {
 				logger.info('[Remote] Not a batch-mode agent, skipping', undefined, {
@@ -682,6 +704,14 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 					reportDelivery(false, 'no-target-tab-for-mention');
 					return;
 				}
+				if (targetLifetime.removed) {
+					reportDelivery(false, 'dispatch-target-changed');
+					return;
+				}
+				if (pendingRemoteStarts.has(`${sessionId}-ai-${writeTabId}`)) {
+					reportDelivery(false, 'tab-busy');
+					return;
+				}
 				dispatchCrossAgentMentions(mentionPlan, command, session, writeTabId, images);
 				// The bubble below lands in this tab, so name it from the message just as
 				// the composer does for a leading mention (it names before planning).
@@ -701,7 +731,7 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 				return;
 			}
 
-			if (!targetTab) {
+			if (!targetTab || !launchSettings) {
 				reportDelivery(false, 'no-target-tab');
 				return;
 			}
@@ -768,9 +798,18 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 				};
 
 				let refusal = 'session-not-found';
+				const launchFingerprint = canonicalJson(launchSettings);
 				setSessions((prev) => {
 					const s = prev.find((entry) => entry.id === sessionId);
 					if (!s) return prev;
+					if (
+						disposed ||
+						(pianolaDispatchId &&
+							!managedDispatchTargetAvailable(s, requestedTabId, webInputMode || s.inputMode))
+					) {
+						refusal = 'DispatchTargetUnavailable';
+						return prev;
+					}
 
 					const currentTab = s.aiTabs?.find((tab) => tab.id === dispatchTabId);
 					if (!currentTab) {
@@ -784,15 +823,12 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 						targetLifetime.removed ||
 						s.createdAt !== session.createdAt ||
 						s.toolType !== session.toolType ||
-						s.cwd !== session.cwd ||
 						currentTab.createdAt !== tabCreatedAt ||
 						(currentTab.agentSessionId ?? null) !== tabAgentSessionId ||
 						livePermissionMode !== effectivePermissionMode ||
 						canonicalJson(currentTab.nativeSessionBinding ?? null) !==
 							canonicalJson(targetTab.nativeSessionBinding ?? null) ||
-						canonicalJson(s.sessionSshRemoteConfig ?? null) !==
-							canonicalJson(session.sessionSshRemoteConfig ?? null) ||
-						canonicalJson(s.customEnvVars ?? null) !== canonicalJson(session.customEnvVars ?? null)
+						canonicalJson(remoteLaunchSettings(s)) !== launchFingerprint
 					) {
 						refusal = 'dispatch-target-changed';
 						return prev;
@@ -881,9 +917,7 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 				//
 				// The item mirrors what the composer queues: a plain message pinned to
 				// the resolved target tab, so a replay lands on the same tab this
-				// spawn is writing to. Skip when no real tab resolved: the spawn falls
-				// back to a `-ai-default` route, and a replay keyed on that would land
-				// nowhere.
+				// spawn is writing to.
 				if (targetTab?.id) {
 					noteDirectDispatch(sessionId, {
 						id: generateId(),
@@ -894,66 +928,36 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 					});
 				}
 
-				// Ack delivery on whichever comes first: the spawn settling, or a
-				// timer set inside the main-side receipt timeout.
-				//
-				// Acking unconditionally before the await (the first cut of this
-				// fix) made the catch below dead code - `receiptSent` was already
-				// true - so a spawn that rejected immediately, the usual shape of a
-				// missing or misconfigured agent binary, still reported
-				// `accepted: true`. That is the very "accepted but never runs"
-				// failure this PR exists to remove, reintroduced one layer down
-				// (review of PR #1357).
-				//
-				// Awaiting the spawn outright is not the answer either: the caller
-				// gives up after REMOTE_COMMAND_RECEIPT_TIMEOUT_MS and would turn a
-				// merely slow dispatch into a reported failure. So the timer keeps
-				// the handover contract for slow spawns while fast failures - which
-				// settle in milliseconds, far inside the window - report honestly.
-				const ackTimer = setTimeout(() => reportDelivery(true), REMOTE_SPAWN_ACK_GRACE_MS);
-
-				try {
-					// Spawn agent with the prompt
-					const spawnResult = await window.maestro.process.spawn({
-						sessionId: targetSessionId,
-						transcriptBoundaryId: userLogEntry.id,
-						pianolaDispatchId,
-						toolType: session.toolType,
-						cwd: session.cwd,
-						command: commandToUse,
-						args: spawnArgs,
-						// A trailing mention is answered by the consulted agent in parallel,
-						// or handed this turn's answer when it ends (dispatched below); tell
-						// this turn which, so it waits for the reply or writes an answer
-						// that stands alone. Agent-only: the user bubble above keeps the
-						// plain `promptToSend`.
-						prompt:
-							mentionPlan && writeTabId
-								? withMentionTurnNotes(agentPrompt, previewMentionDispatch(mentionPlan))
-								: agentPrompt,
-						images: remoteImages,
-						appendSystemPrompt,
-						agentSessionId: tabAgentSessionId ?? undefined,
-						readOnlyMode: isReadOnly,
-						permissionMode: effectivePermissionMode,
-						sessionCustomPath: session.customPath,
-						sessionCustomArgs: session.customArgs,
-						sessionAdditionalDirectories: session.additionalDirectories,
-						sessionCustomEnvVars: session.customEnvVars,
-						sessionCustomModel: session.customModel,
-						sessionCustomContextWindow: session.customContextWindow,
-						sessionSshRemoteConfig: session.sessionSshRemoteConfig,
-					});
-					if (spawnResult?.success === false)
-						throw new Error(spawnResult.error ?? 'Agent spawn was refused');
-				} finally {
-					clearTimeout(ackTimer);
-				}
+				// The receipt confirms the native outcome, even if the caller's wait expires first.
+				if (disposed || targetLifetime.removed) throw new Error('DispatchTargetUnavailable');
+				const spawnResult = await window.maestro.process.spawn({
+					sessionId: targetSessionId,
+					transcriptBoundaryId: userLogEntry.id,
+					pianolaDispatchId,
+					toolType: session.toolType,
+					...launchSettings,
+					command: commandToUse,
+					args: spawnArgs,
+					// A trailing mention is answered by the consulted agent in parallel,
+					// or handed this turn's answer when it ends (dispatched below); tell
+					// this turn which, so it waits for the reply or writes an answer
+					// that stands alone. Agent-only: the user bubble above keeps the
+					// plain `promptToSend`.
+					prompt:
+						mentionPlan && writeTabId
+							? withMentionTurnNotes(agentPrompt, previewMentionDispatch(mentionPlan))
+							: agentPrompt,
+					images: remoteImages,
+					appendSystemPrompt,
+					agentSessionId: tabAgentSessionId ?? undefined,
+					readOnlyMode: isReadOnly,
+					permissionMode: effectivePermissionMode,
+				});
+				if (spawnResult?.success === false)
+					throw new Error(spawnResult.error ?? 'Agent spawn was refused');
 
 				// The native process now owns the busy interval and settles it on exit.
 				busyOwner = undefined;
-				// Reached only when the spawn resolved, so this is a real accept.
-				// A no-op if the grace timer already acked.
 				reportDelivery(true);
 				logger.info(`[Remote] ${session.toolType} spawn initiated successfully`);
 				// Trailing mention: this agent answers AND the mentioned agent is
@@ -994,35 +998,39 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 				};
 				setSessions((prev) =>
 					prev.map((s) => {
-						if (targetLifetime.removed || s.id !== sessionId || s.createdAt !== session.createdAt)
-							return s;
-						const tab = s.aiTabs?.find(
-							(t) => t.id === dispatchTabId && t.createdAt === tabCreatedAt
-						);
-						if (!tab) {
-							logger.error(
-								'[runAICommand error] Target tab not found in session - dropping error log'
-							);
-							return s;
-						}
+						if (s.id !== sessionId || s.createdAt !== session.createdAt) return s;
+						const liveTab = s.aiTabs?.find((tab) => tab.id === dispatchTabId);
+						const tab = liveTab ?? s.orphanedThinkingTabs?.find((tab) => tab.id === dispatchTabId);
+						if (!tab || tab.createdAt !== tabCreatedAt) return s;
 
-						const withLog = {
-							...s,
-							aiTabs: s.aiTabs.map((tab) =>
-								tab.id === dispatchTabId ? { ...tab, logs: [...tab.logs, errorLogEntry] } : tab
-							),
-						};
-						// A failed preparation owns no busy state. After acquisition, settle only
-						// while our exact user row still owns the tab's current busy interval.
+						// A restored tab can still carry our exact pending busy interval.
+						// Release only that interval, and keep stale error output out of restored tabs.
 						const ownsBusy =
+							!isSpawnCollision &&
 							busyOwner?.tabId === tab.id &&
 							tab.state === 'busy' &&
 							tab.thinkingStartTime === busyOwner.startedAt &&
 							tab.logs.filter((entry) => entry.source === 'user').at(-1)?.id ===
 								busyOwner.boundaryId;
-						return ownsBusy && !isSpawnCollision
-							? settleTabThinkingState(withLog, tab.id)
-							: withLog;
+						const withLog =
+							liveTab && !targetLifetime.removed && !disposed
+								? {
+										...s,
+										aiTabs: s.aiTabs.map((tab) =>
+											tab === liveTab ? { ...tab, logs: [...tab.logs, errorLogEntry] } : tab
+										),
+									}
+								: s;
+						if (!ownsBusy) return withLog;
+						const settled = settleTabThinkingState(withLog, tab.id);
+						return withLog.busySource === 'terminal'
+							? {
+									...settled,
+									state: withLog.state,
+									busySource: withLog.busySource,
+									thinkingStartTime: withLog.thinkingStartTime,
+								}
+							: settled;
 					})
 				);
 			} finally {
@@ -1034,11 +1042,17 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 			try {
 				await runRemoteCommand(event, targetLifetime);
 			} finally {
-				targetLifetime.dispose?.();
+				if (targetLifetime.dispose && targetSubscriptions.delete(targetLifetime.dispose))
+					targetLifetime.dispose();
 			}
 		};
 		window.addEventListener('maestro:remoteCommand', handleRemoteCommand);
-		return () => window.removeEventListener('maestro:remoteCommand', handleRemoteCommand);
+		return () => {
+			disposed = true;
+			window.removeEventListener('maestro:remoteCommand', handleRemoteCommand);
+			for (const dispose of targetSubscriptions) dispose();
+			targetSubscriptions.clear();
+		};
 	}, []);
 
 	// ====================================================================

@@ -1322,6 +1322,36 @@ describe('web-server/web-server-factory', () => {
 			);
 		});
 
+		it.each([true, false])(
+			'keeps a strict delivery request open for the delayed native result (%s)',
+			async (accepted) => {
+				vi.useFakeTimers();
+				try {
+					const server = createWebServerFactory(deps)();
+					const callback = vi.mocked(server.setExecuteCommandCallback).mock.calls[0][0];
+					const receipt = vi.fn();
+					const result = callback(
+						'session-1',
+						'delayed command',
+						'ai',
+						'tab-1',
+						false,
+						undefined,
+						true,
+						undefined,
+						true
+					).then(receipt);
+					await vi.advanceTimersByTimeAsync(2200);
+					expect(receipt).not.toHaveBeenCalled();
+					answerReceipt(accepted, accepted ? undefined : 'remote-spawn-error:Native refusal');
+					await result;
+					expect(receipt).toHaveBeenCalledExactlyOnceWith(accepted);
+				} finally {
+					vi.useRealTimers();
+				}
+			}
+		);
+
 		it('resolves false when no receipt arrives within the window', async () => {
 			vi.useFakeTimers();
 			try {

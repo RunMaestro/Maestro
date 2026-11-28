@@ -3,7 +3,7 @@ import type { WebServerFactoryDependencies } from '../web-server-factory';
 import type { StoredSession } from '../../stores/types';
 import { logger } from '../../utils/logger';
 import { isWebContentsAvailable } from '../../utils/safe-send';
-import { requestFromRenderer } from './remoteRequest';
+import { RendererDeliveryUnknownError, requestFromRenderer } from './remoteRequest';
 import type { ConsultAgentResult, ExecuteCommandQueued } from '../types';
 import type { MentionRouting } from '../../../shared/crossAgentContext';
 import { snapshotAiTurnProcesses, waitForAiTurnsToExit } from '../../utils/agent-busy';
@@ -156,14 +156,9 @@ export function registerCommandCallbacks(
 				logger.warn('webContents is not available for executeCommand', 'WebServer');
 				return false;
 			}
-			// Wait for the renderer's delivery receipt instead of reporting
-			// success for the mere fact that an IPC send was issued. `success`
-			// means "the renderer accepted the command for execution" - a
-			// dropped, not-found or busy command must not read as success.
-			// This is delivery, not execution: the renderer acks as soon as it
-			// hands the prompt to the spawn/queue logic. An old renderer build
-			// simply ignores the extra response channel and falls through to
-			// the timeout below, which is why the fallback resolves `false`.
+			// Wait for the renderer to confirm a native start or acceptance by a
+			// queue. A start receipt does not wait for the provider's turn to finish.
+			// A missing receipt leaves delivery unknown for callers that require it.
 			const receipt = await requestFromRenderer<RemoteCommandReceipt>(
 				targetWindow,
 				'remote:executeCommand',
@@ -187,15 +182,14 @@ export function registerCommandCallbacks(
 			if (!receipt.accepted) {
 				logger.warn(
 					receipt.timedOut
-						? `[Web → Renderer] No delivery receipt within ${REMOTE_COMMAND_RECEIPT_TIMEOUT_MS}ms for session ${sessionId} - reporting dispatch as failed`
+						? `[Web → Renderer] No delivery receipt within ${REMOTE_COMMAND_RECEIPT_TIMEOUT_MS}ms for session ${sessionId}`
 						: `[Web → Renderer] Renderer rejected command for session ${sessionId}: ${receiptReasonCode(receipt.reason)}`,
 					'WebServer'
 				);
 			}
-			// A missing/malformed receipt says nothing about delivery. Scoped
-			// callers preserve the durable intent when this throws.
+			// Managed callers preserve their durable intent when delivery is unknown.
 			if (requireDeliveryReceipt && (receipt.timedOut || receipt.reason === 'malformed-receipt')) {
-				throw new Error('Renderer delivery outcome unknown');
+				throw new RendererDeliveryUnknownError();
 			}
 			if (receipt.accepted && receipt.queued) {
 				return {

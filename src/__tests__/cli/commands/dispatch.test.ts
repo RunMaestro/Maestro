@@ -255,6 +255,31 @@ describe('dispatch command', () => {
 		});
 	});
 
+	it('keeps an untracked native timeout unknown and points to the addressed tab before retry', async () => {
+		vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');
+		const dispatchId = '22222222-2222-4222-8222-222222222222';
+		const sendCommand = vi.fn().mockResolvedValue({
+			success: false,
+			unknown: true,
+			dispatchId,
+			tabId: 'target',
+			code: 'DISPATCH_UNKNOWN',
+		});
+		vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+			action({ sendCommand } as never)
+		);
+
+		expect(await runDispatch('agent-abc', 'Hello', { tab: 'target', dispatchId })).toMatchObject({
+			success: false,
+			unknown: true,
+			code: 'DISPATCH_UNKNOWN',
+			tabId: 'target',
+			dispatchId,
+			error: 'Delivery is unknown. Check the target tab before retrying.',
+		});
+		expect(sendCommand).toHaveBeenCalledOnce();
+	});
+
 	describe('--new-tab flow', () => {
 		it('preserves the dispatch ID on a transport timeout and never retries', async () => {
 			vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');

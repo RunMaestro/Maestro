@@ -6,6 +6,7 @@
  */
 
 import { logger } from '../../../utils/logger';
+import { RendererDeliveryUnknownError } from '../../callbacks/remoteRequest';
 import { readBackgroundField } from '../../../../shared/focusPlacement';
 import { getDispatchCallbackRegistry } from '../../../dispatch-callbacks';
 import {
@@ -411,7 +412,8 @@ export function handleSendCommand(
 				force,
 				images,
 				background,
-				mentionRouting
+				mentionRouting,
+				...(isAiMode ? ([true] as const) : [])
 			)
 			.then((outcome) => {
 				const success = !!outcome;
@@ -457,6 +459,21 @@ export function handleSendCommand(
 				}
 			})
 			.catch((error) => {
+				if (error instanceof RendererDeliveryUnknownError) {
+					ctx.send(client, {
+						type: 'command_result',
+						success: false,
+						unknown: true,
+						code: 'DISPATCH_UNKNOWN',
+						error: 'The native start has not been confirmed. Check the target tab before retrying.',
+						sessionId,
+						dispatchId,
+						...(resolvedTabId ? { tabId: resolvedTabId } : {}),
+						...(sendCallbackId ? { callbackId: sendCallbackId } : {}),
+						requestId: message.requestId,
+					});
+					return;
+				}
 				cancelArmedCallback();
 				ctx.reportHandlerError(
 					client,

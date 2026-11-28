@@ -1,3 +1,4 @@
+import { RendererDeliveryUnknownError } from '../../../../main/web-server/callbacks/remoteRequest';
 const hostPaths = vi.hoisted(() => ({ userData: '' }));
 vi.mock('electron', () => ({ app: { getPath: () => hostPaths.userData } }));
 
@@ -833,7 +834,8 @@ describe('WebSocketMessageHandler', () => {
 					false,
 					undefined,
 					false,
-					undefined
+					undefined,
+					true
 				);
 			});
 
@@ -860,7 +862,8 @@ describe('WebSocketMessageHandler', () => {
 					false,
 					undefined,
 					false,
-					'consult-first'
+					'consult-first',
+					true
 				);
 			});
 		});
@@ -987,7 +990,8 @@ describe('WebSocketMessageHandler', () => {
 					false,
 					undefined,
 					false,
-					undefined
+					undefined,
+					true
 				);
 			});
 			const response = JSON.parse((client.socket.send as any).mock.calls[0][0]);
@@ -1100,7 +1104,8 @@ describe('WebSocketMessageHandler', () => {
 					false,
 					undefined,
 					false,
-					undefined
+					undefined,
+					true
 				);
 			});
 
@@ -1132,7 +1137,8 @@ describe('WebSocketMessageHandler', () => {
 					false,
 					images,
 					false,
-					undefined
+					undefined,
+					true
 				);
 			});
 
@@ -1172,7 +1178,8 @@ describe('WebSocketMessageHandler', () => {
 					false,
 					images,
 					false,
-					undefined
+					undefined,
+					true
 				);
 			});
 		});
@@ -1197,7 +1204,8 @@ describe('WebSocketMessageHandler', () => {
 					true,
 					undefined,
 					false,
-					undefined
+					undefined,
+					true
 				);
 			});
 
@@ -1224,7 +1232,8 @@ describe('WebSocketMessageHandler', () => {
 					false,
 					undefined,
 					true,
-					undefined
+					undefined,
+					true
 				);
 			});
 		});
@@ -1249,7 +1258,8 @@ describe('WebSocketMessageHandler', () => {
 					false,
 					undefined,
 					false,
-					undefined
+					undefined,
+					true
 				);
 			});
 		});
@@ -1293,6 +1303,29 @@ describe('WebSocketMessageHandler', () => {
 
 			const response = JSON.parse((client.socket.send as any).mock.calls[0][0]);
 			expect(response).toMatchObject({ type: 'command_result', success: false });
+		});
+
+		it('replies unknown when a direct AI dispatch has no native confirmation by the receipt deadline', async () => {
+			vi.mocked(callbacks.executeCommand).mockRejectedValueOnce(new RendererDeliveryUnknownError());
+			handler.handleMessage(client, {
+				type: 'send_command',
+				sessionId: 'session-1',
+				tabId: 'target',
+				inputMode: 'ai',
+				command: 'late turn',
+				dispatchId: '22222222-2222-4222-8222-222222222222',
+				requestId: 'late-receipt',
+			});
+			await vi.waitFor(() => expect(client.socket.send).toHaveBeenCalledOnce());
+			expect(JSON.parse(vi.mocked(client.socket.send).mock.calls[0][0] as string)).toMatchObject({
+				type: 'command_result',
+				success: false,
+				unknown: true,
+				code: 'DISPATCH_UNKNOWN',
+				dispatchId: '22222222-2222-4222-8222-222222222222',
+				tabId: 'target',
+				requestId: 'late-receipt',
+			});
 		});
 
 		it('should handle command execution failure', async () => {
@@ -8147,6 +8180,7 @@ describe('Grok through the web message routes', () => {
 			images,
 			false,
 			undefined,
+			true,
 		]);
 		expect(JSON.stringify(call)).not.toContain('forged');
 		expect(JSON.stringify(call)).not.toContain('claude-code');

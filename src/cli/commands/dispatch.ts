@@ -743,8 +743,9 @@ async function deliverDispatch(
 				? {
 						unknown: true,
 						code: 'DISPATCH_UNKNOWN',
-						error:
-							'Delivery is unknown; reconcile with the same dispatch ID. Do not send a new dispatch.',
+						error: dispatched.admission
+							? 'Delivery is unknown; reconcile with the same dispatch ID. Do not send a new dispatch.'
+							: 'Delivery is unknown. Check the target tab before retrying.',
 					}
 				: {}),
 			agentId,
