@@ -758,26 +758,27 @@ For text fields, passing an empty string (for example `--nudge ""`) clears the f
 
 The flag table below covers `create-agent`:
 
-| Flag                              | Description                                              | Default                    |
-| --------------------------------- | -------------------------------------------------------- | -------------------------- |
-| `-d, --cwd <path>`                | Working directory for the agent (required)               | -                          |
-| `-t, --type <type>`               | Agent type (claude-code, codex, opencode, factory-droid) | `claude-code`              |
-| `-g, --group <id>`                | Group ID to assign the agent to                          | -                          |
-| `--nudge <message>`               | Nudge message appended to every user message             | -                          |
-| `--new-session-message <message>` | Message prefixed to first message in new sessions        | -                          |
-| `--custom-path <path>`            | Custom binary path for the agent CLI                     | -                          |
-| `--custom-args <args>`            | Custom CLI arguments                                     | -                          |
-| `--env <KEY=VALUE>`               | Environment variable (repeatable)                        | -                          |
-| `--model <model>`                 | Model override (e.g., sonnet, opus)                      | -                          |
-| `--effort <level>`                | Effort/reasoning level override                          | -                          |
-| `--context-window <size>`         | Context window size in tokens                            | -                          |
-| `--provider-path <path>`          | Custom provider path                                     | -                          |
-| `--ssh-remote <id-or-name>`       | SSH remote (ID or name) for remote execution             | -                          |
-| `--ssh-cwd <path>`                | Working directory override on the SSH remote             | -                          |
-| `--auto-run-folder <path>`        | Auto Run / playbooks folder for this agent               | `<cwd>/.maestro/playbooks` |
-| `--background`                    | Create the agent without selecting it in the Left Bar    | -                          |
-| `--focus`                         | Select the new agent after creating it (default)         | -                          |
-| `--json`                          | Machine-readable JSON output                             | -                          |
+| Flag                              | Description                                                                                                              | Default                    |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | -------------------------- |
+| `-d, --cwd <path>`                | Working directory for the agent (required)                                                                               | -                          |
+| `-t, --type <type>`               | Agent type (claude-code, codex, opencode, factory-droid)                                                                 | `claude-code`              |
+| `-g, --group <id>`                | Group ID to assign the agent to                                                                                          | -                          |
+| `--nudge <message>`               | Nudge message appended to every user message                                                                             | -                          |
+| `--new-session-message <message>` | Message prefixed to first message in new sessions                                                                        | -                          |
+| `--custom-path <path>`            | Custom binary path for the agent CLI                                                                                     | -                          |
+| `--custom-args <args>`            | Custom CLI arguments                                                                                                     | -                          |
+| `--env <KEY=VALUE>`               | Environment variable (repeatable)                                                                                        | -                          |
+| `--model <model>`                 | Model override (e.g., sonnet, opus)                                                                                      | -                          |
+| `--effort <level>`                | Effort/reasoning level override                                                                                          | -                          |
+| `--context-window <size>`         | Context window size in tokens                                                                                            | -                          |
+| `--provider-path <path>`          | Custom provider path                                                                                                     | -                          |
+| `--codex-transport <transport>`   | Codex transport: `app-server` (default: streams reasoning, enables steering a running turn) or `exec`. Codex agents only | -                          |
+| `--ssh-remote <id-or-name>`       | SSH remote (ID or name) for remote execution                                                                             | -                          |
+| `--ssh-cwd <path>`                | Working directory override on the SSH remote                                                                             | -                          |
+| `--auto-run-folder <path>`        | Auto Run / playbooks folder for this agent                                                                               | `<cwd>/.maestro/playbooks` |
+| `--background`                    | Create the agent without selecting it in the Left Bar                                                                    | -                          |
+| `--focus`                         | Select the new agent after creating it (default)                                                                         | -                          |
+| `--json`                          | Machine-readable JSON output                                                                                             | -                          |
 
 `duplicate-agent <agent>` copies what the Left Bar's **Duplicate...** copies, through the same rules the New Agent modal prefills from: provider, working directory, group, additional directories, nudge and new session messages, custom path, args, env vars, model, effort, context window and provider path, Adaptive Mode, Agent Resilience, Codex automatic resets and transport, and the SSH remote. It does not copy tabs, history, the Auto Run folder (the copy gets `<cwd>/.maestro/playbooks`), or SSH history-sync flags. A name already in use is refused, as in the modal; sharing the source's directory prints a warning. The Pianola manager cannot be duplicated. Read the copy back with `show-agent <new-id>`.
 

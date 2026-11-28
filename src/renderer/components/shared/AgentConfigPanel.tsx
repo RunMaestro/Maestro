@@ -913,10 +913,10 @@ export function AgentConfigPanel({
 			)}
 
 			{/* Codex Transport selector - Codex only, in the same slot the Claude
-			    Token Source occupies for Claude. App server is an opt-in preference,
-			    not a guarantee: turns the app-server spawner cannot carry (SSH,
-			    images, Auto Run, Cue) still run on codex exec. Gated on the handler
-			    so a surface that does not persist the field shows nothing. */}
+			    Token Source occupies for Claude. App server is the default preference,
+			    not a guarantee: turns the app-server spawner cannot carry (images,
+			    Auto Run, Cue) still run on codex exec. Gated on the handler so a
+			    surface that does not persist the field shows nothing. */}
 			{agent.id === 'codex' && onCodexTransportChange && (
 				<div
 					className={`${padding} rounded border`}
@@ -933,10 +933,10 @@ export function AgentConfigPanel({
 						theme={theme}
 					/>
 					<p className="text-xs opacity-50 mt-2">
-						codex app-server is the default: it streams reasoning and runs local interactive chat
-						turns so a queued message can steer a turn that is already running. codex exec is the
-						explicit alternative and never shows reasoning. Image, Auto Run, and Cue turns use codex
-						exec on either setting.
+						codex app-server is the default: it streams reasoning and runs interactive chat turns
+						(locally or over SSH) so a queued message can steer a turn that is already running.
+						codex exec is the explicit alternative and never shows reasoning. Image, Auto Run, and
+						Cue turns use codex exec on either setting.
 					</p>
 				</div>
 			)}

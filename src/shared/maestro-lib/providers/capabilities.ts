@@ -199,7 +199,7 @@ export const AGENT_CAPABILITIES: Record<string, AgentCapabilities> = {
 	codex: {
 		supportsResume: true, // exec resume <id> (v0.30.0+) - Verified
 		supportsReadOnlyMode: true, // --sandbox read-only - Verified
-		supportsStandardPermissionMode: true, // Native app-server approval requests (opt-in transport)
+		supportsStandardPermissionMode: true, // Native app-server approval requests (default interactive transport)
 		supportsJsonOutput: true, // --json flag - Verified
 		supportsSessionId: true, // thread_id in thread.started event - Verified
 		supportsImageInput: true, // -i, --image flag - Documented
