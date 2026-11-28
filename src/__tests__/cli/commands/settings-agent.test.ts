@@ -20,6 +20,10 @@ vi.mock('../../../cli/services/storage', () => ({
 	getSessionById: vi.fn(),
 }));
 
+vi.mock('../../../cli/services/maestro-client', () => ({
+	withMaestroClient: vi.fn(),
+}));
+
 import {
 	settingsAgentGet,
 	settingsAgentList,
@@ -33,6 +37,8 @@ import {
 	deleteAgentConfigValue,
 	getSessionById,
 } from '../../../cli/services/storage';
+import { withMaestroClient } from '../../../cli/services/maestro-client';
+import { MaestroNotRunningError } from '../../../cli/services/maestro-not-running';
 
 const codexAgent: SessionInfo = {
 	id: 'a1b2c3d4-0000-4000-8000-000000000001',
@@ -128,24 +134,98 @@ describe('settings agent', () => {
 	});
 
 	describe('set / reset', () => {
-		it('refuses to write provider config under an agent ID', () => {
-			expect(() =>
+		it('refuses to write provider config under an agent ID', async () => {
+			await expect(
 				settingsAgentSet(codexAgent.id, 'codexTransport', 'app-server', { json: true })
-			).toThrow('process.exit(1)');
+			).rejects.toThrow('process.exit(1)');
 			expect(writeAgentConfigValue).not.toHaveBeenCalled();
 			expect(String(errorSpy.mock.calls[0][0])).toContain('update-agent');
 		});
 
-		it('refuses to reset provider config under an agent ID', () => {
-			expect(() => settingsAgentReset(codexAgent.id, 'codexTransport', { json: true })).toThrow(
-				'process.exit(1)'
-			);
+		it('refuses to reset provider config under an agent ID', async () => {
+			await expect(
+				settingsAgentReset(codexAgent.id, 'codexTransport', { json: true })
+			).rejects.toThrow('process.exit(1)');
 			expect(deleteAgentConfigValue).not.toHaveBeenCalled();
 		});
 
-		it('still writes provider config for a provider type', () => {
-			settingsAgentSet('codex', 'contextWindow', '128000', { json: true });
+		it('still writes provider config for a provider type', async () => {
+			await settingsAgentSet('codex', 'contextWindow', '128000', { json: true });
 			expect(writeAgentConfigValue).toHaveBeenCalledWith('codex', 'contextWindow', 128000);
+			expect(withMaestroClient).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('customPath', () => {
+		function desktopAnswers(response: { ok: boolean; error?: string }) {
+			const sendCommand = vi.fn().mockResolvedValue({ type: 'bridge.response', ...response });
+			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+				action({ sendCommand } as never)
+			);
+			return sendCommand;
+		}
+
+		it('applies a custom path through the desktop handler the Settings UI calls', async () => {
+			// Writing the file alone left the agent detector on its startup paths
+			// until the settings watcher saw the write, seconds later on a busy Mac:
+			// a group chat started right after ran the old binary.
+			const sendCommand = desktopAnswers({ ok: true });
+
+			await settingsAgentSet('claude-code', 'customPath', '/opt/stub.sh', { json: true });
+
+			expect(sendCommand).toHaveBeenCalledWith(
+				{
+					type: 'bridge.invoke',
+					channel: 'agents:setCustomPath',
+					args: ['claude-code', '/opt/stub.sh'],
+				},
+				'bridge.response'
+			);
+			expect(writeAgentConfigValue).not.toHaveBeenCalled();
+			expect(jsonLines(logSpy)[0]).toMatchObject({
+				type: 'setting_set',
+				key: 'customPath',
+				newValue: '/opt/stub.sh',
+			});
+		});
+
+		it('writes the file when the desktop is not running', async () => {
+			vi.mocked(withMaestroClient).mockRejectedValue(
+				new MaestroNotRunningError('no-discovery-file')
+			);
+
+			await settingsAgentSet('claude-code', 'customPath', '/opt/stub.sh', { json: true });
+
+			expect(writeAgentConfigValue).toHaveBeenCalledWith(
+				'claude-code',
+				'customPath',
+				'/opt/stub.sh'
+			);
+		});
+
+		it('reports a desktop refusal and writes nothing', async () => {
+			desktopAnswers({ ok: false, error: 'boom' });
+
+			await expect(
+				settingsAgentSet('claude-code', 'customPath', '/opt/stub.sh', { json: true })
+			).rejects.toThrow('process.exit(1)');
+
+			expect(writeAgentConfigValue).not.toHaveBeenCalled();
+			expect(JSON.parse(String(errorSpy.mock.calls[0][0])).error).toContain('boom');
+		});
+
+		it('clears a custom path through the desktop handler on reset', async () => {
+			vi.mocked(readAgentConfigValue).mockReturnValue('/opt/stub.sh');
+			const sendCommand = desktopAnswers({ ok: true });
+
+			await settingsAgentReset('claude-code', 'customPath', { json: true });
+
+			expect(sendCommand).toHaveBeenCalledWith(
+				expect.objectContaining({ channel: 'agents:setCustomPath', args: ['claude-code', null] }),
+				'bridge.response'
+			);
+			expect(deleteAgentConfigValue).not.toHaveBeenCalled();
+			expect(jsonLines(logSpy)[0]).toMatchObject({ type: 'setting_reset', key: 'customPath' });
 		});
 	});
 });
@@ -207,9 +287,9 @@ describe('settings agent Grok', () => {
 		expect(value('codexTransport')).toBeNull();
 	});
 
-	it('writes the grok model default to the provider store', () => {
+	it('writes the grok model default to the provider store', async () => {
 		vi.mocked(readAgentConfigValue).mockReturnValue('grok-4');
-		settingsAgentSet('grok', 'model', 'grok-code-fast-1', { json: true });
+		await settingsAgentSet('grok', 'model', 'grok-code-fast-1', { json: true });
 		expect(writeAgentConfigValue).toHaveBeenCalledWith('grok', 'model', 'grok-code-fast-1');
 		expect(jsonLines(logSpy)[0]).toMatchObject({
 			type: 'setting_set',
@@ -220,8 +300,8 @@ describe('settings agent Grok', () => {
 		});
 	});
 
-	it('refuses a provider write under a Grok agent ID before any write', () => {
-		expect(() => settingsAgentSet(grokAgent.id, 'model', 'grok-4', { json: true })).toThrow(
+	it('refuses a provider write under a Grok agent ID before any write', async () => {
+		await expect(settingsAgentSet(grokAgent.id, 'model', 'grok-4', { json: true })).rejects.toThrow(
 			'process.exit(1)'
 		);
 		expect(writeAgentConfigValue).not.toHaveBeenCalled();
