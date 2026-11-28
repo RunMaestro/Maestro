@@ -63,7 +63,8 @@ import { logger } from '../utils/logger';
 import { useSessionStore, selectSessionById, updateAiTab, updateSessionWith } from './sessionStore';
 import { notifyToast } from './notificationStore';
 import { useAgentStore, type ProcessQueuedItemDeps } from './agentStore';
-import type { AgentError, QueuedItem } from '../types';
+import type { AgentError, LogEntry, QueuedItem } from '../types';
+import { runningTurnMessageIndex, userTurnSpan } from '../../shared/maestro-lib/agents/rules';
 import { registerBatchResumer, getBatchResumer } from '../services/batchResumer';
 import { isSshTransportError } from './sshOutageStore';
 
@@ -184,6 +185,12 @@ export interface OutageRecord {
 	 */
 	cause?: OutageCause;
 	/**
+	 * With `cause: 'connection'`: the link dropped after the turn had streamed part of its reply.
+	 * The text above the card is that cut run, and the resend runs the message again from the
+	 * start, so the card says so (`CUT_REPLY_TEXT`) instead of letting the two read as one reply.
+	 */
+	cutReply?: boolean;
+	/**
 	 * The kept message was not sent again because the hosted agent's host already had it: the turn
 	 * a lost link cut was still running there, or had finished (`settleRetryOnHost()`). The card
 	 * says so instead of "Sent after n retries".
@@ -262,6 +269,13 @@ export function notOnHostText(notOnHost: HeldOnHost): string {
 		? 'Its tab is no longer on the host, so the message was not sent. It is held in the queue for you to send again.'
 		: 'The message is no longer on the host (its tab was cleared), so it was not sent. It is held in the queue for you to send again.';
 }
+
+/** What a connection outage card says when the link cut a reply mid-stream (`OutageRecord.cutReply`). */
+export const CUT_REPLY_TEXT =
+	'The link dropped mid-reply: the text above is the cut run, and the message runs again from the start.';
+
+/** `CUT_REPLY_TEXT` for a stopped outage: nothing runs again, so it promises no resend. */
+export const CUT_REPLY_STOPPED_TEXT = 'The link dropped mid-reply: the text above is the cut run.';
 
 /** The cause an outage card names for `error`: the link (SSH or hosted host), or the provider. */
 export function outageCauseOf(error: AgentError): OutageCause | undefined {
@@ -1350,6 +1364,25 @@ function armCompactionExitTimer(key: string): void {
 /** Whether this entry is a compaction still waiting for the failed turn to exit. */
 function isWaitingToCompact(entry: RetryEntry | undefined): entry is RetryEntry {
 	return !!entry?.compaction && !entry.compaction.compacted && entry.status === 'scheduled';
+}
+
+/**
+ * Mark a connection outage's card as cutting a reply (`OutageRecord.cutReply`) when the turn
+ * running in `logs` had streamed reply text before the link dropped. Called on every failure of
+ * the outage, after that text is in the tab: a resend that streams and then fails cuts a reply too,
+ * and the mark is only ever set (F-H6-3; CodeRabbit on #2204). The running turn's entries come from
+ * `userTurnSpan()`, so a steer the agent will run after this turn never ends the scan early.
+ */
+export function noteOutageCutReply(outageId: string, logs: readonly LogEntry[] | undefined): void {
+	const outage = useRetryStore.getState().outages[outageId];
+	if (!outage || outage.cause !== 'connection' || !logs) return;
+	const at = runningTurnMessageIndex(logs);
+	const span = at < 0 ? null : userTurnSpan(logs, at);
+	if (!span) return;
+	const streamed = logs
+		.slice(span.from, span.to)
+		.some((entry) => entry.source === 'stdout' || entry.source === 'ai');
+	if (streamed) useRetryStore.getState().patchOutage(outageId, { cutReply: true });
 }
 
 /**

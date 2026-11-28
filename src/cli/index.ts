@@ -2526,7 +2526,7 @@ program
 	.option('--effort <level>', 'Effort/reasoning level override')
 	.option('--context-window <size>', 'Context window size in tokens')
 	.option('--provider-path <path>', 'Custom provider path')
-	.option('--ssh-remote <id>', 'SSH remote ID for remote execution')
+	.option('--ssh-remote <id-or-name>', 'SSH remote (ID or name) for remote execution')
 	.option(
 		'--ssh-cwd <path>',
 		'Working directory on the SSH remote (the agent runs there; defaults to --cwd)'
@@ -2698,8 +2698,8 @@ program
 		"Change the agent's working directory (resolved to absolute; agent must be stopped)"
 	)
 	.option(
-		'--ssh-remote <id>',
-		'Set the SSH remote for remote execution (use "none" to revert to local; agent must be stopped)'
+		'--ssh-remote <id-or-name>',
+		'Set the SSH remote (ID or name) for remote execution (use "none" to revert to local; agent must be stopped)'
 	)
 	.option('--ssh-cwd <path>', 'Working directory override on the SSH remote')
 	.option(
@@ -3156,7 +3156,7 @@ program
 
 // Test SSH remote command - dial a configured remote and report the result
 program
-	.command('test-ssh-remote <remote-id>')
+	.command('test-ssh-remote <remote>')
 	.description('Test an SSH remote connection and report what the remote answered')
 	.option('-a, --agent <command>', 'Also check whether this binary is on the remote PATH')
 	.option('--timeout <seconds>', 'Give up after this many seconds', Number, 60)

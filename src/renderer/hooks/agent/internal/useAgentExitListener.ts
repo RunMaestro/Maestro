@@ -231,6 +231,8 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 				projectPath?: string;
 				startTime?: number;
 				isRemote?: boolean;
+				/** The turn ended in an agent error (raised before this exit): it did not complete. */
+				endedOnError?: boolean;
 			} | null = null;
 			let queuedItemToProcess: { sessionId: string; item: QueuedItem } | null = null;
 			let synopsisData: SynopsisData | null = null;
@@ -341,6 +343,12 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 						isRemote: !!(
 							currentSession.sshRemoteId || currentSession.sessionSshRemoteConfig?.enabled
 						),
+						// onAgentError lands before the exit and stamps the tab. An error from
+						// before this turn began (a stale stamp a queued send did not clear) is
+						// not this turn's outcome.
+						endedOnError:
+							!!completedTabData?.agentError &&
+							completedTabData.agentError.timestamp >= (completedTabData.thinkingStartTime ?? 0),
 					};
 
 					if (shouldRunSynopsisOnExit(currentSession, completedTab)) {
@@ -880,6 +888,7 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 
 			if (
 				toastData &&
+				!toastData.endedOnError &&
 				!(tabIdFromSession && isRetryPending(tabIdFromSession)) &&
 				(!queuedItemToProcess || useSettingsStore.getState().notificationHistoryQueuedReplies)
 			) {

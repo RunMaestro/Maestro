@@ -3315,6 +3315,40 @@ describe('useInputProcessing', () => {
 			).toBe(true);
 		});
 
+		it('settles the tab with the refusal when the spawn is refused before it starts', async () => {
+			// An SSH remote that does not resolve: main returns success:false and
+			// starts no process, so no exit ever settles the tab. It stayed Thinking
+			// until Stop.
+			const session = createMockSession({ state: 'idle' });
+			vi.mocked(window.maestro.process.spawn).mockResolvedValue({
+				success: false,
+				pid: 0,
+				error: 'SSH remote "durable" could not be resolved',
+			} as never);
+			const deps = createDeps({
+				activeSession: session,
+				sessionsRef: { current: [session] },
+				inputValue: 'refused before it starts',
+			});
+			const { result } = renderHook(() => useInputProcessing(deps));
+
+			await act(async () => {
+				await result.current.processInput();
+				await Promise.resolve();
+				await Promise.resolve();
+			});
+
+			const [live] = useSessionStore.getState().sessions;
+			expect(live.aiTabs[0].state).toBe('idle');
+			expect(
+				live.aiTabs[0].logs.some((log) =>
+					log.text?.includes(
+						'Failed to spawn agent process - SSH remote "durable" could not be resolved'
+					)
+				)
+			).toBe(true);
+		});
+
 		it('a second send that resumes after the first queues instead of racing it', async () => {
 			// The ownership probe is the only await between Enter and the busy-state
 			// write, and everything after it is synchronous. N sends parked on a

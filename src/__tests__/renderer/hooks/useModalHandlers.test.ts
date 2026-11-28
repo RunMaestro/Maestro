@@ -17,6 +17,11 @@ vi.mock('../../../renderer/services/autoRunRestartResume', () => ({
 	saveAutoRunsForRestart: vi.fn().mockResolvedValue(0),
 }));
 
+vi.mock('../../../renderer/services/turnInterrupt', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../renderer/services/turnInterrupt')>()),
+	keepTurnsCutByQuit: vi.fn().mockResolvedValue(undefined),
+}));
+
 vi.mock('../../../renderer/services/git', () => ({
 	gitService: {
 		getDiff: vi.fn().mockResolvedValue({ diff: '' }),
@@ -43,6 +48,7 @@ import { useAgentStore } from '../../../renderer/stores/agentStore';
 import { useAgentErrorRecovery } from '../../../renderer/hooks/agent/useAgentErrorRecovery';
 import { gitService } from '../../../renderer/services/git';
 import { saveAutoRunsForRestart } from '../../../renderer/services/autoRunRestartResume';
+import { keepTurnsCutByQuit } from '../../../renderer/services/turnInterrupt';
 import type { Session, AITab } from '../../../renderer/types';
 import { createMockAITab as createBaseMockAITab, createMockFileTab } from '../../helpers/mockTab';
 import { createMockSession } from '../../helpers/mockSession';
@@ -397,6 +403,38 @@ describe('useModalHandlers', () => {
 
 		it('handleConfirmQuit still quits when the Auto Run save fails', async () => {
 			vi.mocked(saveAutoRunsForRestart).mockRejectedValueOnce(new Error('disk full'));
+			const { result } = renderHook(() =>
+				useModalHandlers(createInputRef(), createTerminalOutputRef())
+			);
+			await act(async () => {
+				await result.current.handleConfirmQuit();
+			});
+
+			expect(window.maestro.app.confirmQuit).toHaveBeenCalledOnce();
+		});
+
+		// F-H6-4: main kills every turn and exits right after confirmQuit, so the turns it cuts are
+		// kept and saved first.
+		it('handleConfirmQuit keeps the turns the quit cuts before quitting', async () => {
+			const order: string[] = [];
+			vi.mocked(keepTurnsCutByQuit).mockImplementationOnce(async () => {
+				order.push('keep');
+			});
+			vi.mocked(window.maestro.app.confirmQuit).mockImplementationOnce(() => {
+				order.push('quit');
+			});
+			const { result } = renderHook(() =>
+				useModalHandlers(createInputRef(), createTerminalOutputRef())
+			);
+			await act(async () => {
+				await result.current.handleConfirmQuit();
+			});
+
+			expect(order).toEqual(['keep', 'quit']);
+		});
+
+		it('handleConfirmQuit still quits when keeping the cut turns fails', async () => {
+			vi.mocked(keepTurnsCutByQuit).mockRejectedValueOnce(new Error('bridge gone'));
 			const { result } = renderHook(() =>
 				useModalHandlers(createInputRef(), createTerminalOutputRef())
 			);

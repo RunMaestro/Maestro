@@ -10,7 +10,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { RetryStatusCard } from '../../../renderer/components/RetryStatusCard';
-import { useRetryStore } from '../../../renderer/stores/retryStore';
+import {
+	useRetryStore,
+	CUT_REPLY_TEXT,
+	CUT_REPLY_STOPPED_TEXT,
+} from '../../../renderer/stores/retryStore';
 import { mockTheme } from '../../helpers/mockTheme';
 import type { OutageRecord } from '../../../renderer/stores/retryStore';
 
@@ -88,6 +92,40 @@ describe('RetryStatusCard', () => {
 			screen.getByText('Sent after 1 retry over 5s, once the link was back.')
 		).toBeInTheDocument();
 		expect(screen.queryByText(/overloaded/i)).not.toBeInTheDocument();
+	});
+
+	// F-H6-3: a dropped link re-sent the kept message, and the cut run's lines then read as the
+	// start of the full reply that followed.
+	it('says the text above is the cut run when the link cut a reply mid-stream', () => {
+		setOutage({ cause: 'connection', cutReply: true });
+		const { unmount } = render(<RetryStatusCard outageId="o1" theme={mockTheme} />);
+		expect(screen.getByText(CUT_REPLY_TEXT)).toBeInTheDocument();
+		unmount();
+		setOutage({
+			cause: 'connection',
+			cutReply: true,
+			status: 'recovered',
+			attempts: 0,
+			startedAt: NOW,
+			resolvedAt: NOW + 5_000,
+		});
+		render(<RetryStatusCard outageId="o1" theme={mockTheme} />);
+		expect(
+			screen.getByText(`Sent after 1 retry over 5s, once the link was back. ${CUT_REPLY_TEXT}`)
+		).toBeInTheDocument();
+	});
+
+	it('names the cut run on a stopped card without promising another run', () => {
+		setOutage({ cause: 'connection', cutReply: true, status: 'stopped', attempts: 0 });
+		render(<RetryStatusCard outageId="o1" theme={mockTheme} />);
+		expect(screen.getByText(new RegExp(CUT_REPLY_STOPPED_TEXT))).toBeInTheDocument();
+		expect(screen.queryByText(/runs again from the start/)).not.toBeInTheDocument();
+	});
+
+	it('names no cut run when the host already had the message', () => {
+		setOutage({ cause: 'connection', cutReply: true, settledByHost: true, status: 'recovered' });
+		render(<RetryStatusCard outageId="o1" theme={mockTheme} />);
+		expect(screen.queryByText(new RegExp(CUT_REPLY_TEXT.slice(0, 20)))).not.toBeInTheDocument();
 	});
 
 	it('says the host already had the message when it was not sent again (R13)', () => {

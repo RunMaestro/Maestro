@@ -965,12 +965,28 @@ export function writeSshRemotes(remotes: SshRemoteConfig[], dir?: string): void 
 }
 
 /**
- * Resolve an SSH remote ID (partial or full)
- * Throws if ambiguous or not found
+ * Resolve an SSH remote by its ID (full or a prefix) or its name.
+ * Throws if ambiguous or not found.
+ *
+ * An exact ID wins, then an exact (case-insensitive) name, then an ID prefix.
+ * The name comes before the prefix: `create-agent --ssh-remote durable` once
+ * stored the NAME as the remote ID, and every spawn on that agent was refused,
+ * so a name a person reads in `list-ssh-remotes` must resolve to the remote it
+ * names, never to a remote whose ID merely starts with the same letters.
  */
 export function resolveSshRemoteId(partialId: string): string {
 	const remotes = readSshRemotes();
 	const allIds = remotes.map((r) => r.id);
+	if (allIds.includes(partialId)) return partialId;
+
+	const lower = partialId.trim().toLowerCase();
+	const byName = remotes.filter((r) => (r.name ?? '').trim().toLowerCase() === lower);
+	if (byName.length === 1) return byName[0].id;
+	if (byName.length > 1) {
+		const matchList = byName.map((r) => `  ${r.id.slice(0, 8)}  ${r.name}`).join('\n');
+		throw new Error(`Ambiguous SSH remote name '${partialId}'. Matches:\n${matchList}`);
+	}
+
 	const resolution = resolveId(partialId, allIds);
 
 	if (resolution.ambiguous) {

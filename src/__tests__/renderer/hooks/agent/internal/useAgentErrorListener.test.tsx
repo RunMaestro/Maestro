@@ -20,6 +20,7 @@ import {
 	raiseAgentError,
 } from '../../../../../renderer/stores/retryStore';
 import { AGENT_MODES, createModeSession } from '../../../../helpers';
+import { getSessionSshRemoteId } from '../../../../../renderer/utils/sessionHelpers';
 import { useAgentStore } from '../../../../../renderer/stores/agentStore';
 import { registerContextCompactionSpawner } from '../../../../../renderer/services/contextCompaction';
 import { useAuthOutageStore } from '../../../../../renderer/stores/authOutageStore';
@@ -780,6 +781,46 @@ describe('useAgentErrorListener', () => {
 		expect(markers).toHaveLength(1);
 		expect(markers[0].retryOutageId).toBe(outageId);
 
+		cancelRetry('sess-1', 'tab-1');
+	});
+
+	// F-H6-3 (CodeRabbit on #2204): the first link drop came before any reply; the resend then
+	// streamed part of a reply and the link dropped again. That later failure cut a reply too.
+	it('marks the outage as a cut reply when a later failure of it cut streamed text', () => {
+		const tab = createMockAITab({
+			id: 'tab-1',
+			logs: [{ id: 'u', timestamp: 1, source: 'user', text: 'go' }] as any,
+		});
+		const session = createModeSession('ssh', { id: 'sess-1', aiTabs: [tab], activeTabId: 'tab-1' });
+		useSessionStore.setState({ sessions: [session] } as any);
+		seedSnapshot('sess-1', 'tab-1');
+		const linkDown = {
+			...baseError,
+			type: 'network_error',
+			message: 'SSH connection failed: Connection refused',
+			sshRemoteId: getSessionSshRemoteId(session),
+			recoverable: true,
+		};
+
+		renderHook(() => useAgentErrorListener(makeDeps()));
+		handler!('sess-1-ai-tab-1', linkDown);
+		const outageId = getRetryEntry('sess-1', 'tab-1')!.outageId;
+		expect(getOutage(outageId)?.cause).toBe('connection');
+		expect(getOutage(outageId)?.cutReply).toBeUndefined();
+
+		useSessionStore.setState((state: any) => ({
+			sessions: state.sessions.map((s: any) => ({
+				...s,
+				aiTabs: s.aiTabs.map((t: any) => ({
+					...t,
+					logs: [...t.logs, { id: 'a', timestamp: 2, source: 'stdout', text: 'partial' }],
+				})),
+			})),
+		}));
+		handler!('sess-1-ai-tab-1', linkDown);
+
+		expect(getRetryEntry('sess-1', 'tab-1')!.outageId).toBe(outageId);
+		expect(getOutage(outageId)?.cutReply).toBe(true);
 		cancelRetry('sess-1', 'tab-1');
 	});
 

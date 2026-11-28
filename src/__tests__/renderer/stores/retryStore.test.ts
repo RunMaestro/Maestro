@@ -37,6 +37,7 @@ import {
 	isAwaitingContextCompaction,
 	registerAgentErrorSurfacer,
 	outageCauseOf,
+	noteOutageCutReply,
 } from '../../../renderer/stores/retryStore';
 import {
 	registerContextCompactionSpawner,
@@ -264,6 +265,67 @@ describe('scheduleRetryForError - what the outage card names (R6)', () => {
 			expect(outage?.cause).toBe('connection');
 		}
 	);
+
+	// F-H6-3: a dropped link re-sends the kept message, so the card must say the text above it
+	// is the cut run when the turn had streamed part of its reply.
+	it.each([
+		['streamed reply text', [{ source: 'user' }, { source: 'stdout' }], true],
+		['streamed nothing yet', [{ source: 'user' }, { source: 'thinking' }], undefined],
+		['a reply from an earlier turn only', [{ source: 'stdout' }, { source: 'user' }], undefined],
+		// A steer the agent runs after this turn is written while this turn runs: the text above it
+		// is still this turn's (CodeRabbit on #2204).
+		[
+			'streamed reply text before a queued steer',
+			[
+				{ source: 'user' },
+				{ source: 'stdout' },
+				{ source: 'user', steered: true, steerState: 'queued' },
+			],
+			true,
+		],
+		[
+			'is a queued steer run after the earlier turn ended',
+			[
+				{ source: 'user' },
+				{ source: 'stdout', turnEnded: true },
+				{ source: 'user', steered: true, steerState: 'queued' },
+				{ source: 'thinking' },
+			],
+			undefined,
+		],
+	])('marks a connection outage as a cut reply when the turn %s', (_label, sources, expected) => {
+		const session = createModeSession('ssh', {
+			id: 'm3',
+			aiTabs: [createMockAITab({ id: 't1' })],
+			activeTabId: 't1',
+		});
+		useSessionStore.setState({ sessions: [session] } as any);
+		seedSnapshot('m3', 't1');
+		expect(scheduleRetryForError('m3', 't1', linkDown(getSessionSshRemoteId(session)!))).toBe(true);
+		const outageId = getRetryEntry('m3', 't1')!.outageId;
+		const logs = (sources as Array<Record<string, unknown>>).map((entry, i) => ({
+			id: `l${i}`,
+			timestamp: i,
+			text: 'x',
+			...entry,
+		}));
+		noteOutageCutReply(outageId, logs as any);
+		expect(getOutage(outageId)?.cutReply).toBe(expected);
+	});
+
+	it('never marks a provider outage as a cut reply', () => {
+		useSessionStore.setState({
+			sessions: [createMockSession({ id: 'm4', aiTabs: [createMockAITab({ id: 't1' })] })],
+		} as any);
+		seedSnapshot('m4', 't1');
+		expect(scheduleRetryForError('m4', 't1', overload())).toBe(true);
+		const outageId = getRetryEntry('m4', 't1')!.outageId;
+		noteOutageCutReply(outageId, [
+			{ id: 'u', timestamp: 0, source: 'user', text: 'go' },
+			{ id: 'a', timestamp: 1, source: 'stdout', text: 'partial' },
+		] as any);
+		expect(getOutage(outageId)?.cutReply).toBeUndefined();
+	});
 
 	it('keeps a provider network error with no link as the provider (a local agent)', () => {
 		expect(

@@ -2079,7 +2079,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 
 						// Spawn agent with generic config - the main process will use agent-specific
 						// argument builders (resumeArgs, readOnlyArgs, etc.) to construct the final args
-						await window.maestro.process.spawn({
+						const spawnResult = await window.maestro.process.spawn({
 							sessionId: targetSessionId,
 							transcriptBoundaryId: newEntry.id,
 							querySource,
@@ -2105,6 +2105,13 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 							// Per-session SSH remote config (takes precedence over agent-level SSH config)
 							sessionSshRemoteConfig: freshSession.sessionSshRemoteConfig,
 						});
+						// A spawn refused before it starts (an SSH remote that does not
+						// resolve) has no process, so no exit will settle the tab: it
+						// stayed Thinking until Stop. The catch below settles it with
+						// the refusal as an error entry.
+						if (spawnResult?.success === false) {
+							throw new Error(spawnResult.error ?? 'Agent spawn was refused');
+						}
 					} catch (error) {
 						logger.error('Failed to spawn agent batch process:', undefined, error);
 						// "Agent process already running" is a COLLISION, not an outcome:

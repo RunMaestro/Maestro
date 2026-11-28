@@ -3263,6 +3263,44 @@ describe('process IPC handlers', () => {
 	});
 
 	describe('process:getActiveProcesses', () => {
+		// F-H6-4: a confirmed quit reads the answer a stream-json turn still holds in main.
+		it('returns the answer a turn still holds only when asked, and none once its result was sent', async () => {
+			mockProcessManager.getAll.mockReturnValue([
+				{ sessionId: 'a-ai-t1', toolType: 'claude-code', pid: 1, streamedText: 'partial' },
+				{
+					sessionId: 'a-ai-t2',
+					toolType: 'claude-code',
+					pid: 2,
+					streamedText: 'whole',
+					resultEmitted: true,
+				},
+			]);
+			const handler = handlers.get('process:getActiveProcesses')!;
+			const asked = await handler({}, { includeChildProcesses: false, includeUnsentAnswer: true });
+			expect(asked.map((p: any) => p.unsentAnswer)).toEqual(['partial', undefined]);
+			const plain = await handler({}, { includeChildProcesses: false });
+			expect(plain.map((p: any) => p.unsentAnswer)).toEqual([undefined, undefined]);
+		});
+
+		it('marks a durable SSH turn a quit leaves running, only when asked and only before a Stop', async () => {
+			mockProcessManager.getAll.mockReturnValue([
+				{ sessionId: 'a-ai-t1', toolType: 'claude-code', pid: 1, detachDurableTurn: vi.fn() },
+				{
+					sessionId: 'a-ai-t2',
+					toolType: 'claude-code',
+					pid: 2,
+					detachDurableTurn: vi.fn(),
+					interrupted: true,
+				},
+				{ sessionId: 'a-ai-t3', toolType: 'claude-code', pid: 3 },
+			]);
+			const handler = handlers.get('process:getActiveProcesses')!;
+			const asked = await handler({}, { includeChildProcesses: false, includeUnsentAnswer: true });
+			expect(asked.map((p: any) => p.outlivesQuit)).toEqual([true, undefined, undefined]);
+			const plain = await handler({}, { includeChildProcesses: false });
+			expect(plain.map((p: any) => p.outlivesQuit)).toEqual([undefined, undefined, undefined]);
+		});
+
 		it('starts the durable SSH turns restored from the last run once a renderer asks, after it answers', async () => {
 			// A terminal whose child lookup is slow: the answer is not built yet.
 			let finishLookup!: (children: never[]) => void;
@@ -4541,7 +4579,13 @@ describe('process IPC handlers', () => {
 			});
 
 			expect(mockProcessManager.spawn).not.toHaveBeenCalled();
-			expect(result).toMatchObject({ success: false, pid: 0 });
+			// The refusal is returned too: no process starts, so no exit settles the
+			// tab, and the renderer settles it with this error instead.
+			expect(result).toMatchObject({
+				success: false,
+				pid: 0,
+				error: expect.stringContaining('"remote-1" no longer exists'),
+			});
 			const window = deps.getMainWindow() as unknown as {
 				webContents: { send: ReturnType<typeof vi.fn> };
 			};
