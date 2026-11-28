@@ -498,6 +498,28 @@ describe('atomic legacy handover', () => {
 		expect(store.readSupervisorTargets()).toEqual(before);
 	});
 
+	it('stores a paused selection without a send fence and preserves the running watch', async () => {
+		const target = { ...scope(), enabled: false };
+		const watch = store.readSupervisorTargets().find((entry) => entry.id === 'legacy');
+		const canFence = vi.fn(() => false);
+
+		expect(await migrate(target, canFence)).toMatchObject({ status: 'registered', watchIds: [] });
+		expect(canFence).not.toHaveBeenCalled();
+		expect(store.readSupervisorTargets().find((entry) => entry.id === 'legacy')).toEqual(watch);
+		expect(ownership('old')).toEqual({ kind: 'explicit-watch' });
+
+		await store.updateSupervisorTargetsAsync((targets) =>
+			targets.map((entry) => (entry.id === scopeId ? { ...entry, enabled: true } : entry))
+		);
+		expect(await migrate({ ...target, enabled: true }, canFence)).toMatchObject({
+			status: 'NeedsConfiguration',
+			reason: expect.stringContaining('host-verified send fence'),
+		});
+		expect(canFence).toHaveBeenCalledExactlyOnceWith('legacy');
+		expect(store.readSupervisorTargets().find((entry) => entry.id === 'legacy')).toEqual(watch);
+		expect(ownership('old')).toEqual({ kind: 'explicit-watch' });
+	});
+
 	it('baselines busy historical questions and retains the baseline and receipt across restart', async () => {
 		snapshot.tabs[0].busy = true;
 		await migrate(scope(), () => true);
@@ -597,7 +619,25 @@ describe('atomic legacy handover', () => {
 			]!;
 			if (process.platform === 'win32') {
 				expect(proofPath).toBe('');
-				expect(await migrate(target)).toMatchObject({ status: 'NeedsConfiguration' });
+				const before = store.readSupervisorTargets();
+				const watch = before.find((entry) => entry.id === 'legacy');
+				const result = await migrate(target);
+				if (targetPaused) {
+					expect(result).toMatchObject({ status: 'registered', watchIds: [] });
+					expect(store.readSupervisorTargets().find((entry) => entry.id === scopeId)).toMatchObject(
+						{
+							enabled: false,
+						}
+					);
+				} else {
+					expect(result).toMatchObject({
+						status: 'NeedsConfiguration',
+						reason: expect.stringContaining('host-verified send fence'),
+					});
+					expect(store.readSupervisorTargets()).toEqual(before);
+				}
+				expect(store.readSupervisorTargets().find((entry) => entry.id === 'legacy')).toEqual(watch);
+				expect(ownership('old')).toEqual({ kind: 'explicit-watch' });
 				expect(dispatch).not.toHaveBeenCalled();
 				return;
 			}

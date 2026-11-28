@@ -26,6 +26,7 @@ import { generateUUID } from '../../../shared/uuid';
 const directories: string[] = [];
 afterEach(() => {
 	vi.restoreAllMocks();
+	vi.unstubAllEnvs();
 	for (const dir of directories.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });
 function fixture() {
@@ -124,7 +125,20 @@ function fixture() {
 		events.push('callback');
 		return 'callback-1';
 	});
-	return { store, scopeId, snapshot, client, request, key, newTab, deps, adapter, arm, events };
+	return {
+		dir,
+		store,
+		scopeId,
+		snapshot,
+		client,
+		request,
+		key,
+		newTab,
+		deps,
+		adapter,
+		arm,
+		events,
+	};
 }
 
 describe('native new-tab Pianola admission adapter', () => {
@@ -134,6 +148,13 @@ describe('native new-tab Pianola admission adapter', () => {
 		'revision',
 		'revision-before-release',
 		'revision-before-spawn',
+		'runtime-after-row',
+		'runtime-after-claim',
+		'row-edited',
+		'order-changed',
+		'provider-rebound',
+		'media-edited',
+		'nonstart-after-ack',
 		'changed-binding',
 		'unverified',
 		'image-only',
@@ -189,7 +210,8 @@ describe('native new-tab Pianola admission adapter', () => {
 					images?: string[];
 				}>,
 				orderIds: string[],
-				snapshot = false
+				snapshot = false,
+				runtime: Record<string, unknown> = { state: 'idle' }
 			) =>
 				native.commit({
 					sessionId: 'worker',
@@ -199,7 +221,7 @@ describe('native new-tab Pianola admission adapter', () => {
 					upserts: rows,
 					orderIds,
 					removedIds: [],
-					runtime: { state: 'idle' },
+					runtime,
 					observation: {
 						sourceGeneration: 'renderer',
 						sequence: ++sequence,
@@ -263,7 +285,9 @@ describe('native new-tab Pianola admission adapter', () => {
 						}
 					});
 				}
-				let spawned = false;
+				const spawn = vi.fn();
+				let refuseAfterAck: (() => void) | undefined;
+				const hasImage = mode === 'image-only' || mode === 'media-edited';
 				const imagePrompt = 'Describe this fixture image';
 				const executeCommand = vi.fn(async (_agent: string, command: string) => {
 					if (mode === 'image-only') expect(command).toBe('');
@@ -277,10 +301,40 @@ describe('native new-tab Pianola admission adapter', () => {
 								: mode === 'image-only'
 									? imagePrompt
 									: command,
-						...(mode === 'image-only' && { images: [image] }),
+						...(hasImage && { images: [image] }),
 					};
 					if (mode === 'revision-before-spawn') publish(nativeCurrentTurns, [], []);
 					publish(nativeCurrentTurns, [submitted], [history.id, submitted.id]);
+					// The renderer publishes an independent runtime patch with empty transcript arrays.
+					if (mode === 'runtime-after-row')
+						publish(nativeCurrentTurns, [], [], false, {
+							state: 'busy',
+							statusMessage: 'Preparing',
+						});
+					if (mode === 'row-edited')
+						publish(nativeCurrentTurns, [{ ...submitted, text: 'Different task' }], [submitted.id]);
+					if (mode === 'media-edited')
+						publish(
+							nativeCurrentTurns,
+							[{ ...submitted, images: ['other-image'] }],
+							[submitted.id]
+						);
+					if (mode === 'order-changed')
+						publish(
+							nativeCurrentTurns,
+							[{ ...history, id: 'inserted' }],
+							['inserted', submitted.id]
+						);
+					if (mode === 'provider-rebound')
+						publish(nativeCurrentTurns, [], [], false, { agentSessionId: 'other-session' });
+					if (mode === 'nonstart-after-ack') {
+						refuseAfterAck = () => {
+							expect(() => pianolaNewTabSpawns.claim(key, f.request.dispatchId)).toThrow(
+								'DispatchHandoverBoundaryMissing'
+							);
+						};
+						return true;
+					}
 					if (mode === 'paused') f.snapshot.tabs[0].paused = true;
 					let guard;
 					try {
@@ -290,12 +344,17 @@ describe('native new-tab Pianola admission adapter', () => {
 							undefined,
 							mode === 'missing-boundary' ? undefined : 'submitted'
 						);
+						if (mode === 'runtime-after-claim')
+							publish(nativeCurrentTurns, [], [], false, {
+								state: 'busy',
+								statusMessage: 'Starting',
+							});
 						guard();
 					} catch {
 						guard?.notStarted();
-						return false;
+						return mode === 'wrong-text'; // A renderer acknowledgement can precede native refusal.
 					}
-					spawned = true;
+					spawn();
 					if (mode !== 'missing-capture') {
 						const capture = new AgentRunCaptureService({
 							getAgentRun: () => undefined,
@@ -317,7 +376,7 @@ describe('native new-tab Pianola admission adapter', () => {
 					return true;
 				});
 				const adapter = new PianolaNewTabDispatch({ ...f.deps, executeCommand });
-				const request = { ...f.request, targetTabId: tabId };
+				const request = { ...f.request, targetTabId: tabId, ...(hasImage && { images: [image] }) };
 				await expect(adapter.runExisting({}, request, f.arm)).rejects.toThrow(
 					'CallerRunUnavailable'
 				);
@@ -337,6 +396,7 @@ describe('native new-tab Pianola admission adapter', () => {
 				}
 				let outcome: string | undefined;
 				if (mode === 'image-only') {
+					vi.stubEnv('MAESTRO_USER_DATA', f.dir);
 					vi.spyOn(promptManager, 'getPrompt').mockReturnValue(imagePrompt);
 					vi.spyOn(tabHandlers, 'newTabAdmission').mockReturnValue(adapter);
 					vi.spyOn(supervision, 'dispatchSupervision').mockReturnValue({ managed: true });
@@ -361,12 +421,28 @@ describe('native new-tab Pianola admission adapter', () => {
 				} else {
 					outcome = (await adapter.runExisting(f.client, request, f.arm)).receipt.outcome;
 				}
-				const accepted = ['valid', 'restart', 'revision', 'image-only'].includes(mode);
+				const accepted = [
+					'valid',
+					'restart',
+					'revision',
+					'image-only',
+					'runtime-after-row',
+					'runtime-after-claim',
+				].includes(mode);
+				const uncertain = mode === 'missing-capture' || mode === 'nonstart-after-ack';
 				expect(executeCommand).toHaveBeenCalledOnce();
-				expect(spawned).toBe(accepted || mode === 'missing-capture');
-				expect(outcome).toBe(
-					accepted ? 'accepted' : mode === 'missing-capture' ? 'unknown' : 'rejected'
-				);
+				expect(spawn).toHaveBeenCalledTimes(accepted || mode === 'missing-capture' ? 1 : 0);
+				expect(outcome).toBe(accepted ? 'accepted' : uncertain ? 'unknown' : 'rejected');
+				if (refuseAfterAck) {
+					refuseAfterAck();
+					await vi.waitFor(() =>
+						expect(f.store.readDispatchAdmission(f.request.dispatchId)?.outcome).toBe('rejected')
+					);
+					expect((await adapter.runExisting(f.client, request, f.arm)).receipt.outcome).toBe(
+						'rejected'
+					);
+					expect(executeCommand).toHaveBeenCalledOnce();
+				}
 				expect(f.store.readScopeCheckpoint(f.scopeId)?.tabs[0].handover).toEqual(mark);
 			} finally {
 				pianolaNewTabSpawns.cancelHold('worker', tabId);

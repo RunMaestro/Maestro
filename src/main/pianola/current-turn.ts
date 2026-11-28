@@ -37,7 +37,7 @@ type State = {
 	/** Metadata only, retained before an authenticated queued submission. */
 	queuedSubmission?: { boundaryId: string; rowRevision: number; base: CurrentTurnRead };
 	pendingAnnouncement?: string;
-	handoverSubmission?: { base: CurrentTurnCursor; boundaryId: string; revision: number };
+	handoverSubmission?: { base: CurrentTurnCursor; boundaryId: string; rowRevision: number };
 };
 
 /** One bounded current-turn projection per native tab; no fleet transcript hashing on census.
@@ -232,18 +232,35 @@ export class NativeCurrentTurns {
 		}
 		const submitted =
 			patch.upserts.length === 1 ? (patch.upserts[0] as CurrentTurnMessage) : undefined;
-		state.handoverSubmission =
+		const continuousHandover =
 			!initial &&
 			!replaced &&
 			!patch.snapshot &&
+			!meta.closed &&
 			!patch.removedIds.length &&
 			meta.sequence === state.sequence + 1 &&
-			this.canStartHandover(state) &&
+			this.canStartHandover(state);
+		if (
+			continuousHandover &&
 			submitted?.source === 'user' &&
 			!state.rows.has(submitted.id) &&
 			patch.orderIds.at(-1) === submitted.id
-				? { base: { ...state.cursor }, boundaryId: submitted.id, revision: this.revision + 1 }
-				: undefined;
+		) {
+			state.handoverSubmission = {
+				base: { ...state.cursor },
+				boundaryId: submitted.id,
+				rowRevision: this.revision + 1,
+			};
+		} else if (
+			!continuousHandover ||
+			patch.upserts.length ||
+			patch.orderIds.length ||
+			(!patch.runtime && !patch.clearRuntimeFields?.length)
+		) {
+			// The owner may publish runtime separately while spawn is pending.
+			// Only a contiguous runtime-only patch can carry the row proof forward.
+			delete state.handoverSubmission;
+		}
 		if (meta.sequence !== state.sequence + 1) state.reason = 'commit-gap';
 		state.sequence = meta.sequence;
 		state.cursor.revision = ++this.revision;
@@ -262,6 +279,11 @@ export class NativeCurrentTurns {
 			if (state.cursor.agentSessionId) state.reason = 'provider-session-reset';
 			state.cursor.agentSessionId = null;
 		}
+		if (
+			state.handoverSubmission &&
+			state.cursor.agentSessionId !== state.handoverSubmission.base.agentSessionId
+		)
+			delete state.handoverSubmission;
 		// A snapshot during a captured turn is a replacement, not proof that dropped risk never existed.
 		if (patch.snapshot && (state.cursor.runId || state.enrollment))
 			state.reason = 'transcript-reset';
@@ -631,7 +653,9 @@ export class NativeCurrentTurns {
 			!proof ||
 			proof.boundaryId !== boundaryId ||
 			canonicalJson(proof.base) !== canonicalJson(cursor) ||
-			canonicalJson(state.cursor) !== canonicalJson({ ...cursor, revision: proof.revision }) ||
+			canonicalJson(state.cursor) !==
+				canonicalJson({ ...cursor, revision: state.cursor.revision }) ||
+			state.rowRevisions.get(proof.boundaryId) !== proof.rowRevision ||
 			state.orderMutationRevision > cursor.revision ||
 			state.freshBoundaryId !== boundaryId ||
 			state.order.at(-1) !== boundaryId ||

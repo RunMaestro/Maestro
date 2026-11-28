@@ -385,6 +385,7 @@ export class PianolaNewTabDispatch {
 					'targetTabId' in request ? (request as PianolaExistingTabRequest).images : undefined;
 				let handoverPrompt = request.prompt;
 				let handoverBoundary: string | undefined;
+				let handoverNotStarted = false;
 				const guard = (boundaryId?: string) => {
 					admissionGuard();
 					if (identity || handover) {
@@ -442,7 +443,12 @@ export class PianolaNewTabDispatch {
 										turn.cursor.agentSessionId === handover.agentSessionId
 									);
 								},
-								notStarted: () => {},
+								notStarted: () => {
+									handoverNotStarted = true;
+									void this.admission
+										.reconcile(receipt.dispatchId, 'rejected')
+										.catch(deps.onReconcileError);
+								},
 							}
 						: undefined
 				);
@@ -470,11 +476,8 @@ export class PianolaNewTabDispatch {
 						true,
 						request.dispatchId
 					);
-					return this.startedRuns.has(receipt.dispatchId)
-						? 'accepted'
-						: accepted
-							? 'unknown'
-							: 'rejected';
+					if (this.startedRuns.has(receipt.dispatchId)) return 'accepted';
+					return accepted && !handoverNotStarted ? 'unknown' : 'rejected';
 				}
 				const result = await deps.newTab(
 					request.targetAgentId,

@@ -677,6 +677,7 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 				return;
 			}
 
+			let busyOwner: { tabId: string; boundaryId: string; startedAt: number } | undefined;
 			try {
 				// Managed sends read the same host prompt as the spawn guard. Resolve it
 				// after routing so a customized default remains literal image prompt text.
@@ -789,27 +790,26 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 						// different active tab if the user switched while we awaited
 						// the agent config above.
 						const resolvedWriteTabId = writeTabId ?? s.activeTabId;
-						const updatedAiTabs =
-							s.aiTabs?.length > 0
-								? s.aiTabs.map((tab) =>
-										tab.id === resolvedWriteTabId
-											? {
-													...tab,
-													state: 'busy' as const,
-													// Per-tab, like a composer send: a tab's elapsed timer (Quick
-													// Chat's "Working for", parallel tabs) reads the tab's own start.
-													thinkingStartTime: Date.now(),
-													logs: [...tab.logs, userLogEntry],
-													...codifyTurnSettings(tab, s),
-												}
-											: tab
-									)
-								: s.aiTabs;
-
-						if (!s.aiTabs?.some((t) => t.id === resolvedWriteTabId)) {
+						const currentTab = s.aiTabs?.find((tab) => tab.id === resolvedWriteTabId);
+						if (!currentTab) {
 							logger.error('[runAICommand] Target tab not found in session - dropping user log');
 							return s;
 						}
+
+						const startedAt = userLogEntry.timestamp;
+						if (currentTab.state !== 'busy')
+							busyOwner = { tabId: currentTab.id, boundaryId: userLogEntry.id, startedAt };
+						const updatedAiTabs = s.aiTabs.map((tab) =>
+							tab === currentTab
+								? {
+										...tab,
+										state: 'busy' as const,
+										thinkingStartTime: busyOwner ? startedAt : tab.thinkingStartTime,
+										logs: [...tab.logs, userLogEntry],
+										...codifyTurnSettings(tab, s),
+									}
+								: tab
+						);
 
 						return {
 							...s,
@@ -902,6 +902,8 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 					clearTimeout(ackTimer);
 				}
 
+				// The native process now owns the busy interval and settles it on exit.
+				busyOwner = undefined;
 				// Reached only when the spawn resolved, so this is a real accept.
 				// A no-op if the grace timer already acked.
 				reportDelivery(true);
@@ -948,7 +950,8 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 						// Mirror the success path: route the error log to the same tab
 						// we tried to write into, falling back to active when unset.
 						const resolvedWriteTabId = writeTabId ?? s.activeTabId;
-						if (!s.aiTabs?.some((t) => t.id === resolvedWriteTabId)) {
+						const tab = s.aiTabs?.find((t) => t.id === resolvedWriteTabId);
+						if (!tab) {
 							logger.error(
 								'[runAICommand error] Target tab not found in session - dropping error log'
 							);
@@ -961,12 +964,17 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 								tab.id === resolvedWriteTabId ? { ...tab, logs: [...tab.logs, errorLogEntry] } : tab
 							),
 						};
-						// A collision means another turn is live on this tab: leave its
-						// busy state exactly as it is, the same rule the composer and the
-						// queue follow - its exit settles it. Any other failure started
-						// nothing, so settle only this tab; another tab mid-turn keeps the
-						// agent busy.
-						return isSpawnCollision ? withLog : settleTabThinkingState(withLog, resolvedWriteTabId);
+						// A failed preparation owns no busy state. After acquisition, settle only
+						// while our exact user row still owns the tab's current busy interval.
+						const ownsBusy =
+							busyOwner?.tabId === tab.id &&
+							tab.state === 'busy' &&
+							tab.thinkingStartTime === busyOwner.startedAt &&
+							tab.logs.filter((entry) => entry.source === 'user').at(-1)?.id ===
+								busyOwner.boundaryId;
+						return ownsBusy && !isSpawnCollision
+							? settleTabThinkingState(withLog, tab.id)
+							: withLog;
 					})
 				);
 			}

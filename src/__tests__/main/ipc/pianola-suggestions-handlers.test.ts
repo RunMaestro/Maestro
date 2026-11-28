@@ -186,7 +186,19 @@ describe('supervisor scope handover adapter', () => {
 						{ id: 'owner', cwd: '/project', groupId: null, isPianola: false, remote: false },
 						{ id: 'manager', cwd: '/manager', groupId: null, isPianola: true, remote: false },
 					],
-					tabs: [],
+					tabs: [
+						{
+							agentId: 'owner',
+							tabId: 'old-tab',
+							createdAt: 1,
+							busy: false,
+							paused: false,
+							consult: false,
+							ephemeral: false,
+							cursorAvailable: true,
+							cursor: { id: 'existing-row', count: 1, textLength: 12 },
+						},
+					],
 				}),
 			})) as never,
 		});
@@ -221,6 +233,18 @@ describe('supervisor scope handover adapter', () => {
 			enabled: false,
 			migratedToScopeId: scopeId,
 		});
+		expect(supervisor.canFenceLegacyWatch).toHaveBeenCalledWith('old');
+		expect(store.writeScopeCheckpoint).toHaveBeenCalledWith(
+			expect.objectContaining({
+				tabs: [
+					expect.objectContaining({
+						tabId: 'old-tab',
+						baseline: { id: 'existing-row', count: 1, textLength: 12 },
+					}),
+				],
+			}),
+			true
+		);
 		expect(store.writeScopeCheckpoint).toHaveBeenCalledOnce();
 		expect(supervisor.reconcile).toHaveBeenCalledOnce();
 	});

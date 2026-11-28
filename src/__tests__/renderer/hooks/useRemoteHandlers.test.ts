@@ -103,7 +103,7 @@ import {
 	dispatchCrossAgentMentions,
 } from '../../../renderer/services/crossAgentMentions';
 import { requestTabAutoNameForMessage } from '../../../renderer/services/tabAutoNaming';
-import { useSessionStore } from '../../../renderer/stores/sessionStore';
+import { updateAiTab, useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { useUIStore } from '../../../renderer/stores/uiStore';
 import { usePeerMirrorStore } from '../../../renderer/stores/peerMirrorStore';
@@ -1843,6 +1843,151 @@ describe('useRemoteHandlers', () => {
 			});
 
 			expect(window.maestro.process.spawn).not.toHaveBeenCalled();
+		});
+
+		it.each(['image prompt', 'agent config'])(
+			'keeps the tab busy when a concurrent turn starts before the %s lookup fails',
+			async (lookup) => {
+				const error = new Error('Preparation failed');
+				const isImage = lookup === 'image prompt';
+				const session = createMockSession({ inputMode: 'ai' });
+				useSessionStore.setState({ sessions: [session] });
+				const mock = isImage
+					? vi.mocked(window.maestro.prompts.get)
+					: vi.mocked(window.maestro.agents.get);
+				mock.mockImplementationOnce(async () => {
+					// A different turn acquires busy while this handler is still preparing.
+					updateAiTab('session-1', 'tab-1', (tab) => ({
+						...tab,
+						state: 'busy',
+						thinkingStartTime: 42,
+					}));
+					useSessionStore
+						.getState()
+						.setSessions((prev) => prev.map((s) => ({ ...s, state: 'busy', busySource: 'ai' })));
+					throw error;
+				});
+				renderHook(() =>
+					useRemoteHandlers(createMockDeps({ sessionsRef: { current: [session] } }))
+				);
+
+				await act(async () => {
+					await getRemoteCommandHandler()(
+						new CustomEvent('maestro:remoteCommand', {
+							detail: {
+								sessionId: 'session-1',
+								tabId: 'tab-1',
+								inputMode: 'ai',
+								receiptChannel: 'receipt',
+								command: isImage ? '' : 'Send a prompt',
+								...(isImage && {
+									images: ['data:image/png;base64,fixture'],
+									pianolaDispatchId: 'managed-image',
+								}),
+							},
+						})
+					);
+				});
+
+				const updated = useSessionStore.getState().sessions[0];
+				expect(updated).toMatchObject({ state: 'busy', busySource: 'ai' });
+				expect(updated.aiTabs[0]).toMatchObject({ state: 'busy', thinkingStartTime: 42 });
+				expect(updated.aiTabs[0].logs).toContainEqual(
+					expect.objectContaining({
+						source: 'system',
+						text: expect.stringContaining(error.message),
+					})
+				);
+				expect(window.maestro.process.spawn).not.toHaveBeenCalled();
+				expect(window.maestro.process.sendRemoteCommandReceipt).toHaveBeenCalledWith(
+					'receipt',
+					false,
+					'remote-spawn-error:Preparation failed'
+				);
+			}
+		);
+
+		it('leaves a newer same-tab turn busy when the previous dispatch fails late', async () => {
+			const session = createMockSession({ inputMode: 'ai' });
+			useSessionStore.setState({ sessions: [session] });
+			vi.mocked(window.maestro.process.spawn).mockImplementationOnce(async () => {
+				updateAiTab('session-1', 'tab-1', (tab) => ({
+					...tab,
+					thinkingStartTime: 42,
+					logs: [
+						...tab.logs,
+						{ source: 'user', id: 'next-turn', text: 'Next turn', timestamp: 42 },
+					],
+				}));
+				throw new Error('Delayed spawn failure');
+			});
+			renderHook(() => useRemoteHandlers(createMockDeps({ sessionsRef: { current: [session] } })));
+
+			await act(async () => {
+				await getRemoteCommandHandler()(
+					new CustomEvent('maestro:remoteCommand', {
+						detail: { sessionId: 'session-1', command: 'First turn', inputMode: 'ai' },
+					})
+				);
+			});
+
+			const updated = useSessionStore.getState().sessions[0];
+			expect(updated).toMatchObject({ state: 'busy', busySource: 'ai' });
+			expect(updated.aiTabs[0]).toMatchObject({ state: 'busy', thinkingStartTime: 42 });
+			expect(updated.aiTabs[0].logs).toContainEqual(
+				expect.objectContaining({
+					source: 'system',
+					text: expect.stringContaining('Delayed spawn failure'),
+				})
+			);
+		});
+
+		it('leaves the spawned turn busy when trailing mention delivery fails', async () => {
+			const session = createMockSession({ inputMode: 'ai' });
+			useSessionStore.setState({ sessions: [session] });
+			vi.mocked(planCrossAgentMentions).mockReturnValueOnce({
+				targetSessionIds: ['reviewer-1'],
+				routing: 'parallel',
+				inferredRouting: 'parallel',
+				routingSource: 'wording',
+				suppressLocal: false,
+			});
+			vi.mocked(dispatchCrossAgentMentions).mockImplementationOnce(() => {
+				throw new Error('Mention delivery failed');
+			});
+			renderHook(() => useRemoteHandlers(createMockDeps({ sessionsRef: { current: [session] } })));
+
+			await act(async () => {
+				await getRemoteCommandHandler()(
+					new CustomEvent('maestro:remoteCommand', {
+						detail: {
+							sessionId: 'session-1',
+							command: 'First turn, ask @Reviewer too',
+							inputMode: 'ai',
+							receiptChannel: 'receipt',
+						},
+					})
+				);
+			});
+
+			const updated = useSessionStore.getState().sessions[0];
+			expect(window.maestro.process.spawn).toHaveBeenCalledOnce();
+			expect(window.maestro.process.sendRemoteCommandReceipt).toHaveBeenCalledExactlyOnceWith(
+				'receipt',
+				true,
+				undefined
+			);
+			expect(updated.state).toBe('busy');
+			expect(updated.aiTabs[0]).toMatchObject({
+				state: 'busy',
+				thinkingStartTime: expect.any(Number),
+			});
+			expect(updated.aiTabs[0].logs).toContainEqual(
+				expect.objectContaining({
+					source: 'system',
+					text: expect.stringContaining('Mention delivery failed'),
+				})
+			);
 		});
 
 		it('resets session to idle and adds error log on spawn failure', async () => {
