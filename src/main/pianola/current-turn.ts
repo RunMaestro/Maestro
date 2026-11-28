@@ -634,6 +634,9 @@ export class NativeCurrentTurns {
 			cursor,
 			status,
 			reason,
+			// A pending reply row makes the read incomplete before the final
+			// spawn fence checks the still-bound, unchanged native prefix.
+			runStartedRevision: state?.runStartedRevision,
 			...(status === 'incomplete' && state?.enrollment && { enrollment: { ...state.enrollment } }),
 			messages: [],
 		});

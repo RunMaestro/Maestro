@@ -16,9 +16,10 @@ import Conf from 'conf';
 import { createPluginSessionLifecycle } from '../../../../main/plugins/plugin-session-lifecycle';
 import { pianolaPersistenceConsumer } from '../../../../main/ipc/bootstrap/pianola-persistence';
 import { PianolaSupervisor } from '../../../../main/pianola/pianola-supervisor';
+import * as appStores from '../../../../main/stores';
+import { deliverPianolaScopeDecision } from '../../../../main/pianola/pianola-decisions';
 import { configurePianolaScope } from '../../../../main/pianola/pianola-legacy-migration';
 import {
-	admitPianolaScopeReply,
 	pianolaScopeSnapshotFromDesktop,
 	validatePianolaScopeDelivery,
 	runPianolaScopeCycle,
@@ -6697,12 +6698,6 @@ describe('persistence IPC handlers', () => {
 							updatedAt: 1,
 						},
 					]);
-				const dispatch = vi.fn<PianolaScopeCycleDeps['dispatch']>(
-					async (_target, answer, guard) => {
-						admitPianolaScopeReply(guard, answer, census(), store);
-						return { status: 'accepted' };
-					}
-				);
 				const watch: PianolaScopeCycleDeps['watch'] = {
 					...(adapter === 'plugin' && {
 						resolveProfile: () => ({
@@ -6717,7 +6712,7 @@ describe('persistence IPC handlers', () => {
 					log: vi.fn(),
 					notify: vi.fn(),
 				};
-				const readTranscript = vi.fn(async () => {
+				const readCurrentTurn = () => {
 					const currentTurn = nativeCurrentTurns.read({
 						agentId,
 						tabId,
@@ -6727,7 +6722,56 @@ describe('persistence IPC handlers', () => {
 						open: true,
 					});
 					return { agentId, tabId, currentTurn, messages: currentTurnMessages(currentTurn) };
-				});
+				};
+				const readTranscript = vi.fn(async () => readCurrentTurn());
+				const nativeSettings =
+					migrating &&
+					vi.spyOn(appStores, 'getSettingsStore').mockReturnValue({
+						get: () => ({ pianola: true }),
+					} as never);
+				const dispatch = vi.fn<PianolaScopeCycleDeps['dispatch']>(
+					async (_target, answer, guard) => {
+						return deliverPianolaScopeDecision(
+							{
+								listDesktopSessions: callbacks.setListDesktopSessionsCallback as never,
+								getSessionHistory: readCurrentTurn as never,
+								executeCommand: async (
+									_agent,
+									text,
+									_mode,
+									_tab,
+									_autorun,
+									_workflow,
+									_background,
+									_logSource,
+									_suppress,
+									dispatchId
+								) => {
+									const { currentTurn } = readCurrentTurn();
+									const replyId = 'fixture-reply';
+									publish(
+										[{ id: replyId, source: 'user', text, timestamp: 13 }],
+										[...currentTurn.messages.map((row) => row.id), replyId]
+									);
+									const processId = `${agentId}-ai-${tabId}`;
+									const spawnGuard = pianolaNewTabSpawns.claim(
+										processId,
+										dispatchId,
+										undefined,
+										replyId
+									);
+									spawnGuard();
+									pianolaNewTabSpawns.started(processId, undefined, dispatchId);
+									return true;
+								},
+							},
+							guard,
+							answer,
+							false,
+							store
+						);
+					}
+				);
 				const requestJudgment = vi.fn<NonNullable<PianolaScopeCycleDeps['requestJudgment']>>(
 					async () => ({ status: 'accepted' as const })
 				);
@@ -6930,6 +6974,7 @@ describe('persistence IPC handlers', () => {
 						await captureFirstQuestion();
 						await cycle();
 						expect(store.readDecisions()).toHaveLength(1);
+						if (migrating) expect(store.readDecisions()[0]).toMatchObject({ dispatched: true });
 						if (migrating) {
 							expect(dispatch).toHaveBeenCalledExactlyOnceWith(
 								expect.objectContaining({ agentId, tabId }),
@@ -7069,6 +7114,7 @@ describe('persistence IPC handlers', () => {
 						false
 					);
 				} finally {
+					if (nativeSettings) nativeSettings.mockRestore();
 					supervisor.stopAll();
 					expect(supervisor.getHealth()).toEqual([]);
 					nativeCurrentTurns.setEnabled(true);
