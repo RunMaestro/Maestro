@@ -877,6 +877,30 @@ describe('keepTurnsCutByQuit: a quit keeps what each running turn streamed', () 
 		]);
 	});
 
+	it('leaves a durable SSH turn the quit keeps running untouched', async () => {
+		// "Keep turns running when the connection drops": main detaches the turn at quit and
+		// reattaches it at launch, so a cut here left a partial and a cancel note above its answer.
+		const { sshRemoteId, sessionSshRemoteConfig } = createModeSession('ssh');
+		seedAgent({ sshRemoteId, sessionSshRemoteConfig });
+		processApi.getActiveProcesses.mockResolvedValue([
+			{
+				sessionId: 'agent-1-ai-tab-b',
+				isTerminal: false,
+				unsentAnswer: 'line 001\n',
+				outlivesQuit: true,
+			},
+		]);
+
+		await keepTurnsCutByQuit();
+
+		expect(tab('tab-b').logs.map((l) => `${l.source}:${l.text}`)).toEqual([
+			'user:go',
+			'thinking:hmm',
+		]);
+		expect(tab('tab-b').state).toBe('busy');
+		expect(order).toEqual(['output']);
+	});
+
 	it('changes and saves nothing when no turn runs here', async () => {
 		seedAgent();
 		processApi.getActiveProcesses.mockResolvedValue([

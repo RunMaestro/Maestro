@@ -3282,6 +3282,25 @@ describe('process IPC handlers', () => {
 			expect(plain.map((p: any) => p.unsentAnswer)).toEqual([undefined, undefined]);
 		});
 
+		it('marks a durable SSH turn a quit leaves running, only when asked and only before a Stop', async () => {
+			mockProcessManager.getAll.mockReturnValue([
+				{ sessionId: 'a-ai-t1', toolType: 'claude-code', pid: 1, detachDurableTurn: vi.fn() },
+				{
+					sessionId: 'a-ai-t2',
+					toolType: 'claude-code',
+					pid: 2,
+					detachDurableTurn: vi.fn(),
+					interrupted: true,
+				},
+				{ sessionId: 'a-ai-t3', toolType: 'claude-code', pid: 3 },
+			]);
+			const handler = handlers.get('process:getActiveProcesses')!;
+			const asked = await handler({}, { includeChildProcesses: false, includeUnsentAnswer: true });
+			expect(asked.map((p: any) => p.outlivesQuit)).toEqual([true, undefined, undefined]);
+			const plain = await handler({}, { includeChildProcesses: false });
+			expect(plain.map((p: any) => p.outlivesQuit)).toEqual([undefined, undefined, undefined]);
+		});
+
 		it('starts the durable SSH turns restored from the last run once a renderer asks, after it answers', async () => {
 			// A terminal whose child lookup is slow: the answer is not built yet.
 			let finishLookup!: (children: never[]) => void;

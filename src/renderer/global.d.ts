@@ -576,6 +576,8 @@ interface MaestroAPI {
 				childProcesses?: Array<{ pid: number; command: string }>;
 				/** With `includeUnsentAnswer`: the answer text main holds until the turn ends. */
 				unsentAnswer?: string;
+				/** With `includeUnsentAnswer`: a durable SSH turn a quit leaves running on its remote. */
+				outlivesQuit?: boolean;
 			}>
 		>;
 		isTerminalBusy: (sessionId: string) => Promise<boolean>;

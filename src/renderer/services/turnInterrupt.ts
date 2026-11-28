@@ -500,7 +500,8 @@ function settleStoppedTabs(sessionId: string, tabIds: Iterable<string>, note: Lo
  * provider's answer is still held in main (`unsentAnswer`); output already sent sits in the
  * batched updater and is flushed first. The tab stays busy until its process is gone, so nothing
  * from its queue starts in the quit's last moment. Local and SSH turns alike: both are processes
- * here. Resolves once the save landed; a failure rejects, for the caller to log.
+ * here, except a durable SSH turn the quit leaves running (`outlivesQuit`): it reattaches at
+ * launch. Resolves once the save landed; a failure rejects, for the caller to log.
  */
 export async function keepTurnsCutByQuit(): Promise<void> {
 	flushBatchedOutputNow();
@@ -510,7 +511,10 @@ export async function keepTurnsCutByQuit(): Promise<void> {
 	});
 	const cut = new Map<string, Map<string, string[]>>();
 	for (const proc of active) {
-		if (proc.isTerminal) continue;
+		// A durable SSH turn ("Keep turns running when the connection drops")
+		// keeps running on its remote and reattaches at launch: cutting it here
+		// would save a partial reply and a cancel note above its full answer.
+		if (proc.isTerminal || proc.outlivesQuit) continue;
 		const parsed = parseSessionId(proc.sessionId);
 		if (parsed.type !== 'ai-tab' || !parsed.tabId) continue;
 		const tabs = cut.get(parsed.actualSessionId) ?? new Map<string, string[]>();

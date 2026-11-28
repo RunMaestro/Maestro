@@ -646,6 +646,11 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 					if (options?.includeUnsentAnswer && !p.resultEmitted && p.streamedText) {
 						entry.unsentAnswer = p.streamedText;
 					}
+					// A durable SSH turn the quit detaches keeps running on its remote and
+					// reattaches at the next launch (ProcessManager.kill): it is not cut.
+					if (options?.includeUnsentAnswer && p.detachDurableTurn && p.interrupted !== true) {
+						entry.outlivesQuit = true;
+					}
 					if (options?.includeChildProcesses !== false && p.isTerminal && p.pid) {
 						const children = await getChildProcesses(p.pid);
 						if (children.length > 0) {
