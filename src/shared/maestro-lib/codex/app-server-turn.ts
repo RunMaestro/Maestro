@@ -46,7 +46,11 @@ import {
 	type TurnProcessSpec,
 } from '../run/start-turn';
 import { TurnCapture } from '../run/turn-capture';
-import { resolveTurnOutcome, type ResolveTurnOutcomeOptions } from '../streaming/turn-outcome';
+import {
+	resolveTurnOutcome,
+	type ResolveTurnOutcomeOptions,
+	type TurnTerminal,
+} from '../streaming/turn-outcome';
 import { CodexAppServerEventTranslator, type CodexExecLine } from './event-translator';
 import { codexThreadPolicyMismatch, type CodexAppServerInvocation } from './invocation';
 import {
@@ -136,6 +140,7 @@ export function startCodexAppServerTurn(
 
 	let phase: TurnPhase = 'setup';
 	let cancelled = false;
+	let ending = false;
 	let settled = false;
 	let turnEnded = false;
 	let heldLines: CodexExecLine[] = [];
@@ -145,6 +150,26 @@ export function startCodexAppServerTurn(
 	let exitGraceTimer: ReturnType<typeof setTimeout> | undefined;
 	let fallbackTurn: CodexAppServerFallbackTurn | undefined;
 	const turnEndListeners = new Set<() => void>();
+	/** In-flight or delivered steers whose final verdict (`absorbed` / `dropped`) has not fired yet. */
+	const activeSteers = new Set<object>();
+	const steerDrainWaiters = new Set<() => void>();
+
+	const releaseSteer = (token: object): void => {
+		if (!activeSteers.delete(token) || activeSteers.size > 0) return;
+		const waiters = [...steerDrainWaiters];
+		steerDrainWaiters.clear();
+		for (const resolve of waiters) resolve();
+	};
+
+	const afterSteersDrain = (finish: () => void): void => {
+		if (activeSteers.size === 0) {
+			finish();
+			return;
+		}
+		void new Promise<void>((resolve) => {
+			steerDrainWaiters.add(resolve);
+		}).then(finish);
+	};
 
 	let resolveCompleted!: (completed: CompletedTurn) => void;
 	const completed = new Promise<CompletedTurn>((resolve) => {
@@ -315,7 +340,11 @@ export function startCodexAppServerTurn(
 		return true;
 	};
 
-	const settleOutcome = (exit: TurnExit, explicitError?: AgentError): void => {
+	const settleOutcome = (
+		exit: TurnExit,
+		explicitError?: AgentError,
+		terminal?: TurnTerminal
+	): void => {
 		if (settled) return;
 		settled = true;
 		detachAbort();
@@ -330,6 +359,7 @@ export function startCodexAppServerTurn(
 				stdinError: exit.stdinError,
 				capturedAnswerText: capture.answerText,
 				resultMessageSeen: capture.resultMessageSeen,
+				...(terminal ? { terminal } : {}),
 			},
 			parser,
 			{ providerId: 'codex', sessionId: options.sessionId },
@@ -346,23 +376,29 @@ export function startCodexAppServerTurn(
 	};
 
 	const endTurn = (): void => {
+		if (ending || settled) return;
+		ending = true;
 		phase = 'ended';
 		notifyTurnEnded();
 		const failed = translator.outcome === 'failed';
 		const interrupted = cancelled || translator.outcome === 'interrupted';
-		settleOutcome({
+		const exitSnapshot: TurnExit = {
 			exitCode: failed ? 1 : 0,
 			signal: null,
 			interrupted,
 			stdoutText: '',
 			stderrText,
 			droppedOutputBytes,
-		});
+		};
 		releaseChild();
+		// Wait for any in-flight steer (e.g. an absorbed echo deferred via setTimeout(settle, 0)
+		// when turn/steer response, userMessage, and turn/completed arrive in the same chunk)
+		// so its verdict reaches the caller before `completed` resolves.
+		afterSteersDrain(() => settleOutcome(exitSnapshot));
 	};
 
 	const fallBack = (error: unknown): void => {
-		if (!holding() || settled) return;
+		if (!holding() || settled || ending) return;
 		logger.warn('Codex app-server setup failed; falling back to codex exec', LOG_CONTEXT, {
 			sessionId: options.sessionId,
 			error: String(error),
@@ -420,33 +456,33 @@ export function startCodexAppServerTurn(
 	};
 
 	const handleRunError = (error: unknown): void => {
-		if (settled || cancelled || fallbackTurn) return;
+		if (settled || ending || cancelled || fallbackTurn) return;
 		logger.warn('Codex app-server turn failed', LOG_CONTEXT, {
 			sessionId: options.sessionId,
 			error: String(error),
 		});
 		flushIfStarting();
+		ending = true;
 		phase = 'ended';
 		notifyTurnEnded();
-		settleOutcome(
-			{
-				exitCode: 1,
-				signal: null,
-				interrupted: false,
-				stdoutText: '',
-				stderrText,
-				droppedOutputBytes,
-			},
-			{
-				type: 'agent_crashed',
-				message: `Codex app-server error: ${error instanceof Error ? error.message : String(error)}`,
-				recoverable: true,
-				agentId: 'codex',
-				sessionId: options.sessionId,
-				timestamp: Date.now(),
-			}
-		);
+		const exitSnapshot: TurnExit = {
+			exitCode: 1,
+			signal: null,
+			interrupted: false,
+			stdoutText: '',
+			stderrText,
+			droppedOutputBytes,
+		};
+		const agentError: AgentError = {
+			type: 'agent_crashed',
+			message: `Codex app-server error: ${error instanceof Error ? error.message : String(error)}`,
+			recoverable: true,
+			agentId: 'codex',
+			sessionId: options.sessionId,
+			timestamp: Date.now(),
+		};
 		releaseChild();
+		afterSteersDrain(() => settleOutcome(exitSnapshot, agentError));
 	};
 
 	const answerServerRequest = (request: CodexAppServerRequest): void => {
@@ -465,7 +501,7 @@ export function startCodexAppServerTurn(
 	};
 
 	const handleLine = (line: string): void => {
-		if (fallbackTurn || settled) return;
+		if (fallbackTurn || settled || ending) return;
 		const trimmed = line.trim();
 		if (!trimmed) return;
 		let message: CodexAppServerMessage;
@@ -499,7 +535,7 @@ export function startCodexAppServerTurn(
 	};
 
 	const handleStderr = (text: string): void => {
-		if (fallbackTurn || settled) return;
+		if (fallbackTurn || settled || ending) return;
 		if (holding()) {
 			heldStderr = (heldStderr + text).slice(-SETUP_STDERR_LIMIT);
 			return;
@@ -511,15 +547,18 @@ export function startCodexAppServerTurn(
 		clearExitGrace();
 		notifyTurnEnded();
 		rpc.close('app-server exited');
-		if (settled || fallbackTurn) return;
+		if (settled || ending || fallbackTurn) return;
 
 		if (phase === 'setup' && !cancelled) {
 			fallBack(exit.spawnError ?? new Error(`app-server exited (code ${exit.exitCode})`));
 			return;
 		}
 
+		const wasStarting = phase === 'starting';
 		flushIfStarting();
+		ending = true;
 		phase = 'ended';
+		const finalStderr = stderrText || exit.stderrText;
 		const spawnFailure: AgentError | undefined = exit.spawnError
 			? {
 					type: 'agent_crashed',
@@ -530,18 +569,40 @@ export function startCodexAppServerTurn(
 					timestamp: Date.now(),
 				}
 			: undefined;
-		settleOutcome(
-			{
-				exitCode: cancelled ? 0 : (exit.exitCode ?? 1),
-				signal: cancelled ? null : exit.signal,
-				interrupted: cancelled || exit.interrupted,
-				stdoutText: '',
-				stderrText: stderrText || exit.stderrText,
-				droppedOutputBytes: Math.max(droppedOutputBytes, exit.droppedOutputBytes),
-				spawnError: exit.spawnError,
-				stdinError: exit.stdinError,
-			},
-			spawnFailure
+		// An unsolicited exit after turn/start was dispatched with no `turn/completed`
+		// notification must not be upgraded to `completed`, even on exit code 0.
+		const missingTerminal: TurnTerminal | undefined =
+			!cancelled && !exit.interrupted && !exit.spawnError && !translator.outcome
+				? {
+						status: 'incomplete',
+						kind: 'missing-terminal',
+						dispatchState: wasStarting ? 'unknown' : 'dispatched',
+						reason: 'Codex app-server exited before turn/completed',
+					}
+				: undefined;
+		const missingTerminalError: AgentError | undefined =
+			missingTerminal && !capture.inBandError
+				? (parser.detectErrorFromExit(exit.exitCode ?? 1, finalStderr, '') ?? {
+						type: 'agent_crashed',
+						message: 'Codex app-server exited before completing the turn.',
+						recoverable: true,
+						agentId: 'codex',
+						sessionId: options.sessionId,
+						timestamp: Date.now(),
+					})
+				: undefined;
+		const exitSnapshot: TurnExit = {
+			exitCode: cancelled ? 0 : (exit.exitCode ?? 1),
+			signal: cancelled ? null : exit.signal,
+			interrupted: cancelled || exit.interrupted,
+			stdoutText: '',
+			stderrText: finalStderr,
+			droppedOutputBytes: Math.max(droppedOutputBytes, exit.droppedOutputBytes),
+			spawnError: exit.spawnError,
+			stdinError: exit.stdinError,
+		};
+		afterSteersDrain(() =>
+			settleOutcome(exitSnapshot, spawnFailure ?? missingTerminalError, missingTerminal)
 		);
 	};
 
@@ -725,7 +786,7 @@ export function startCodexAppServerTurn(
 	void runProtocol().catch(handleRunError);
 
 	const steer = async (text: string, id: string): Promise<SteeringResultFrame> => {
-		if (fallbackTurn || settled) {
+		if (fallbackTurn || settled || ending) {
 			return {
 				type: 'steering',
 				id,
@@ -734,9 +795,27 @@ export function startCodexAppServerTurn(
 				detail: STEERING_TURN_FINISHED_DETAIL,
 			};
 		}
-		return steerCodexAppServerTurn(processHandle, { id, text }, (verdict) =>
-			handlers.onSteeringVerdict?.(verdict)
-		);
+		const token = {};
+		activeSteers.add(token);
+		let verdictDelivered = false;
+		let frame: SteeringResultFrame;
+		try {
+			frame = await steerCodexAppServerTurn(processHandle, { id, text }, (verdict) => {
+				verdictDelivered = true;
+				try {
+					handlers.onSteeringVerdict?.(verdict);
+				} finally {
+					releaseSteer(token);
+				}
+			});
+		} catch (error) {
+			releaseSteer(token);
+			throw error;
+		}
+		if (frame.verdict !== 'delivered' || verdictDelivered) {
+			releaseSteer(token);
+		}
+		return frame;
 	};
 
 	return {

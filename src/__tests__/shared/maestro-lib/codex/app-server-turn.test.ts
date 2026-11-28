@@ -30,6 +30,12 @@ import {
 import type { CodexAppServerInvocation } from '../../../../shared/maestro-lib/codex/invocation';
 import type { ParsedEvent } from '../../../../shared/maestro-lib/parsers/agent-output-parser';
 import type { CompletedTurn } from '../../../../shared/maestro-lib/run/run-to-completion';
+import {
+	createRuntimeSteering,
+	type SteerableItem,
+} from '../../../../shared/maestro-lib/runtime/steering';
+import type { LogEntryRecord } from '../../../../shared/maestro-lib/store/transcript';
+import { createExecutionQueue } from '../../../../shared/maestro-lib/turns/queue';
 
 /**
  * Fake `codex app-server` script driven by `FAKE_CODEX_MODE` env var.
@@ -144,7 +150,12 @@ function handle(msg) {
 			return;
 		}
 
-		if (mode === 'hold-for-steer' || mode === 'hold-for-steer-drop' || mode === 'hold-for-interrupt') {
+		if (
+			mode === 'hold-for-steer' ||
+			mode === 'hold-for-steer-coalesced' ||
+			mode === 'hold-for-steer-drop' ||
+			mode === 'hold-for-interrupt'
+		) {
 			heldSteer = true;
 			send({
 				method: 'item/completed',
@@ -154,6 +165,21 @@ function handle(msg) {
 					item: { id: 'r1', type: 'reasoning', summary: ['Thinking about it'] },
 				},
 			});
+			return;
+		}
+
+		if (mode === 'exit-zero-no-terminal') {
+			if (process.env.FAKE_CODEX_PARTIAL === '1') {
+				send({
+					method: 'item/completed',
+					params: {
+						threadId,
+						turnId,
+						item: { id: 'm1', type: 'agentMessage', text: 'Partial before silent exit' },
+					},
+				});
+			}
+			process.exit(0);
 			return;
 		}
 
@@ -229,8 +255,42 @@ function handle(msg) {
 			return;
 		}
 		const steerText = msg.params.input[0].text;
+		if (mode === 'hold-for-steer-coalesced') {
+			// Write the turn/steer reply, matching userMessage, answer, and turn/completed
+			// in ONE single stdout write so all frames land in the same read chunk.
+			const batch = [
+				{ id: msg.id, result: { turnId } },
+				{
+					method: 'item/completed',
+					params: {
+						threadId,
+						turnId,
+						item: {
+							id: 'u-steer-coalesced',
+							type: 'userMessage',
+							content: [{ type: 'text', text: steerText }],
+						},
+					},
+				},
+				{
+					method: 'item/completed',
+					params: {
+						threadId,
+						turnId,
+						item: { id: 'm1', type: 'agentMessage', text: 'Coalesced: ' + steerText },
+					},
+				},
+				{
+					method: 'turn/completed',
+					params: { threadId, turn: { id: turnId, status: 'completed' } },
+				},
+			];
+			process.stdout.write(batch.map((obj) => JSON.stringify(obj) + '\\n').join(''));
+			return;
+		}
 		send({ id: msg.id, result: { turnId } });
-		setTimeout(() => {
+		const releaseFile = process.env.FAKE_CODEX_RELEASE_FILE;
+		const finishAfterSteer = () => {
 			if (mode === 'hold-for-steer') {
 				send({
 					method: 'item/completed',
@@ -262,7 +322,17 @@ function handle(msg) {
 				method: 'turn/completed',
 				params: { threadId, turn: { id: turnId, status: 'completed' } },
 			});
-		}, 10);
+		};
+		if (releaseFile) {
+			const poll = setInterval(() => {
+				if (fs.existsSync(releaseFile)) {
+					clearInterval(poll);
+					finishAfterSteer();
+				}
+			}, 5);
+		} else {
+			setTimeout(finishAfterSteer, 10);
+		}
 		return;
 	}
 
@@ -333,12 +403,12 @@ function makeFakeFallback(
 	};
 }
 
-function serverSpec(mode: string, logFile: string) {
+function serverSpec(mode: string, logFile: string, extraEnv: Record<string, string> = {}) {
 	return {
 		command: process.execPath,
 		args: [scriptPath],
 		cwd: tmpDir,
-		env: { ...process.env, FAKE_CODEX_MODE: mode, FAKE_CODEX_LOG: logFile },
+		env: { ...process.env, FAKE_CODEX_MODE: mode, FAKE_CODEX_LOG: logFile, ...extraEnv },
 	};
 }
 
@@ -457,7 +527,7 @@ describe('startCodexAppServerTurn', () => {
 		expect(verdicts).toContainEqual({ type: 'steering', id: 'steer-1', verdict: 'absorbed' });
 	});
 
-	it('reports dropped BEFORE completed resolves when a steered turn ends without echoing the steer', async () => {
+	it('reports absorbed BEFORE completed when turn/steer reply, userMessage, and turn/completed arrive in one stdout chunk', async () => {
 		const logFile = path.join(tmpDir, `log-${++seq}.jsonl`);
 		const order: string[] = [];
 		let readyResolve!: () => void;
@@ -466,7 +536,117 @@ describe('startCodexAppServerTurn', () => {
 		});
 
 		const run = startCodexAppServerTurn(
-			serverSpec('hold-for-steer-drop', logFile),
+			serverSpec('hold-for-steer-coalesced', logFile),
+			{
+				sessionId: 'agent-1-ai-tab-1',
+				invocation: DEFAULT_INVOCATION,
+				prompt: 'Initial prompt',
+				fallback: makeFakeFallback(),
+			},
+			{
+				onEvent: (event) => {
+					if (event.isReasoning) readyResolve();
+				},
+				onSteeringVerdict: (v) => order.push(`verdict:${v.verdict}`),
+			}
+		);
+
+		await ready;
+		const immediate = await run.steer('single chunk steer', 'steer-coalesced');
+		expect(immediate).toEqual({
+			type: 'steering',
+			id: 'steer-coalesced',
+			verdict: 'delivered',
+		});
+
+		const completed = await run.completed;
+		order.push('completed');
+		expect(completed.outcome).toBe('completed');
+		expect(completed.answerText).toBe('Coalesced: single chunk steer');
+		expect(order).toEqual(['verdict:absorbed', 'completed']);
+	});
+
+	it('never pauses an accepted steer in runtime steering when reply, userMessage, and turn/completed arrive together', async () => {
+		const logFile = path.join(tmpDir, `log-${++seq}.jsonl`);
+		const entries: LogEntryRecord[] = [];
+		let idSeq = 0;
+		const queue = createExecutionQueue<SteerableItem>({
+			start: async () => ({ done: new Promise<void>(() => undefined), interrupt: () => undefined }),
+			onEvent: () => undefined,
+		});
+		const steering = createRuntimeSteering<SteerableItem>({
+			queueOf: () => queue,
+			toolTypeOf: () => 'codex',
+			appendEntry: async (_agentId, _tabId, entry) => {
+				entries.push(entry);
+			},
+			stampSteerState: async (_agentId, _tabId, entryId, steerState) => {
+				const idx = entries.findIndex((entry) => entry.id === entryId);
+				if (idx !== -1) entries[idx] = { ...entries[idx], steerState };
+			},
+			newId: () => `rt-${++idSeq}`,
+			now: () => 10,
+		});
+
+		queue.submit({ id: 'run-1', tabId: 't1', text: 'first' });
+		queue.submit({ id: 'q-steer', tabId: 't1', text: 'single chunk runtime steer' });
+
+		let readyResolve!: () => void;
+		const ready = new Promise<void>((r) => {
+			readyResolve = r;
+		});
+		let turnHandle: ReturnType<typeof steering.turnStarted> | undefined;
+		const run = startCodexAppServerTurn(
+			serverSpec('hold-for-steer-coalesced', logFile),
+			{
+				sessionId: 'agent-1-ai-tab-1',
+				invocation: DEFAULT_INVOCATION,
+				prompt: 'Initial prompt',
+				fallback: makeFakeFallback(),
+			},
+			{
+				onEvent: (event) => {
+					if (event.isReasoning) readyResolve();
+				},
+				onSteeringVerdict: (verdict) => turnHandle?.verdict(verdict),
+			}
+		);
+		turnHandle = steering.turnStarted('a1', 't1', {
+			provider: 'codex',
+			readOnly: false,
+			steer: run.steer,
+		});
+		const endedDone = run.completed.then(() => turnHandle?.ended());
+
+		await ready;
+		const steerResult = await steering.steer('a1', 'q-steer');
+		await endedDone;
+
+		expect(steerResult.outcome).toMatch(/^(delivered|settled)$/);
+		// Consumed message must NOT return to the queue paused as unconfirmed.
+		expect(queue.items()).toEqual([]);
+		expect(entries).toEqual([
+			expect.objectContaining({
+				source: 'user',
+				text: 'single chunk runtime steer',
+				steered: true,
+				steerState: 'absorbed',
+				queuedItemId: 'q-steer',
+			}),
+		]);
+	});
+
+	it('reports dropped BEFORE completed resolves when a steered turn ends without echoing the steer', async () => {
+		const logFile = path.join(tmpDir, `log-${++seq}.jsonl`);
+		const releaseFile = path.join(tmpDir, `release-${seq}.flag`);
+		const order: string[] = [];
+		let readyResolve!: () => void;
+		const ready = new Promise<void>((r) => {
+			readyResolve = r;
+		});
+
+		const run = startCodexAppServerTurn(
+			serverSpec('hold-for-steer-drop', logFile, { FAKE_CODEX_RELEASE_FILE: releaseFile }),
 			{
 				sessionId: 'agent-1-ai-tab-1',
 				invocation: DEFAULT_INVOCATION,
@@ -484,6 +664,8 @@ describe('startCodexAppServerTurn', () => {
 		await ready;
 		const immediate = await run.steer('late nudge', 'steer-drop');
 		expect(immediate.verdict).toBe('delivered');
+		// Hold item/completed and turn/completed until the parent has handled the steer reply.
+		fs.writeFileSync(releaseFile, '1', 'utf8');
 		await run.completed.then(() => order.push('completed'));
 		expect(order).toEqual(['verdict:dropped', 'completed']);
 	});
@@ -588,6 +770,29 @@ describe('startCodexAppServerTurn', () => {
 		expect(fallbackCalled).not.toHaveBeenCalled();
 		expect(completed.outcome).toBe('crashed');
 	});
+
+	it.each([
+		['with no answer', {}],
+		['after partial text', { FAKE_CODEX_PARTIAL: '1' }],
+	])(
+		'reports crashed (missing-terminal) and does NOT replay when app-server exits 0 after turn/start without turn/completed (%s)',
+		async (_label, extraEnv) => {
+			const logFile = path.join(tmpDir, `log-${++seq}.jsonl`);
+			const fallbackCalled = vi.fn();
+
+			const run = startCodexAppServerTurn(serverSpec('exit-zero-no-terminal', logFile, extraEnv), {
+				sessionId: 'agent-1-ai-tab-1',
+				invocation: DEFAULT_INVOCATION,
+				prompt: 'Do not report as completed',
+				fallback: makeFakeFallback('should-not-run', fallbackCalled),
+			});
+
+			const completed = await run.completed;
+			expect(fallbackCalled).not.toHaveBeenCalled();
+			expect(completed.outcome).toBe('crashed');
+			expect(completed.error?.message).toContain('exited before completing');
+		}
+	);
 
 	it('reports failed turn/completed status as crashed with the server error message', async () => {
 		const logFile = path.join(tmpDir, `log-${++seq}.jsonl`);
