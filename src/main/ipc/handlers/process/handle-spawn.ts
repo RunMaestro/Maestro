@@ -720,7 +720,7 @@ async function handleProcessSpawnImpl(
 				});
 			}
 			reportSpawnRefusal(deps, config.sessionId, planResult.error);
-			return { success: false, pid: 0 };
+			return { success: false, pid: 0, error: planResult.error };
 		}
 		if (config.toolType === 'grok' && planResult.plan.target.kind === 'remote') {
 			grokLaunchRemote = structuredClone(planResult.plan.target.remote);

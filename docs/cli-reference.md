@@ -1970,7 +1970,7 @@ Create a new agent in the Maestro desktop app
 | `--effort <level>`                | Effort/reasoning level override                                                                                                    | -               |
 | `--context-window <size>`         | Context window size in tokens                                                                                                      | -               |
 | `--provider-path <path>`          | Custom provider path                                                                                                               | -               |
-| `--ssh-remote <id>`               | SSH remote ID for remote execution                                                                                                 | -               |
+| `--ssh-remote <id-or-name>`       | SSH remote (ID or name) for remote execution                                                                                       | -               |
 | `--ssh-cwd <path>`                | Working directory on the SSH remote (the agent runs there; defaults to --cwd)                                                      | -               |
 | `--sync-history-to-remote <bool>` | Sync history entries to .maestro/history/ on the remote host (true/false; requires --ssh-remote)                                   | -               |
 | `--auto-run-folder <path>`        | Path to the agent Auto Run / playbooks folder (overrides the default &lt;cwd>/.maestro/playbooks)                                  | -               |
@@ -2071,7 +2071,7 @@ Update an existing agent's group, working directory, and per-agent settings
 | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | ------- |
 | `-g, --group <id>`                 | Move the agent to this group (use "none" to ungroup; supports partial IDs)                                                          | -       |
 | `-d, --cwd <path>`                 | Change the agent's working directory (resolved to absolute; agent must be stopped)                                                  | -       |
-| `--ssh-remote <id>`                | Set the SSH remote for remote execution (use "none" to revert to local; agent must be stopped)                                      | -       |
+| `--ssh-remote <id-or-name>`        | Set the SSH remote (ID or name) for remote execution (use "none" to revert to local; agent must be stopped)                         | -       |
 | `--ssh-cwd <path>`                 | Working directory override on the SSH remote                                                                                        | -       |
 | `--sync-history-to-remote <bool>`  | Sync history entries to .maestro/history/ on the remote host (true/false)                                                           | -       |
 | `--nudge <message>`                | Nudge message appended to every message (empty string clears)                                                                       | -       |
@@ -2512,7 +2512,7 @@ Remove an SSH remote configuration
 | -------- | ------------------------------ | ------- |
 | `--json` | Output as JSON (for scripting) | -       |
 
-## `maestro-cli test-ssh-remote <remote-id>`
+## `maestro-cli test-ssh-remote <remote>`
 
 Test an SSH remote connection and report what the remote answered
 

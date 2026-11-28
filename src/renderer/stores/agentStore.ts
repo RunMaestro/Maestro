@@ -859,6 +859,13 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 					sessionCustomContextWindow: session.customContextWindow,
 					sessionSshRemoteConfig: session.sessionSshRemoteConfig,
 				});
+				// A spawn refused before it starts (an SSH remote that does not
+				// resolve) has no process, so no exit will ever settle this tab: it
+				// stayed Thinking until Stop. Throw it into the recovery below, which
+				// writes the refusal as an error entry and holds the message.
+				if (!managedQueue && spawnResult?.success === false) {
+					throw new Error(spawnResult.error ?? 'Agent spawn was refused');
+				}
 				if (managedQueue) {
 					if (!spawnResult.success)
 						throw new Error(spawnResult.error ?? 'DispatchNativeStartFailed');

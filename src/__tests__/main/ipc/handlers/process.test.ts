@@ -4560,7 +4560,13 @@ describe('process IPC handlers', () => {
 			});
 
 			expect(mockProcessManager.spawn).not.toHaveBeenCalled();
-			expect(result).toMatchObject({ success: false, pid: 0 });
+			// The refusal is returned too: no process starts, so no exit settles the
+			// tab, and the renderer settles it with this error instead.
+			expect(result).toMatchObject({
+				success: false,
+				pid: 0,
+				error: expect.stringContaining('"remote-1" no longer exists'),
+			});
 			const window = deps.getMainWindow() as unknown as {
 				webContents: { send: ReturnType<typeof vi.fn> };
 			};

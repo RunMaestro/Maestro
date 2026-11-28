@@ -14,6 +14,7 @@ vi.mock('../../../cli/services/storage', () => ({
 	resolveAgentId: vi.fn(),
 	resolveGroupId: vi.fn(),
 	getSessionById: vi.fn(),
+	resolveSshRemoteId: vi.fn((ref: string) => ref),
 }));
 
 vi.mock('../../../cli/output/formatter', () => ({
@@ -23,7 +24,12 @@ vi.mock('../../../cli/output/formatter', () => ({
 
 import { updateAgent } from '../../../cli/commands/update-agent';
 import { withMaestroClient } from '../../../cli/services/maestro-client';
-import { resolveAgentId, resolveGroupId, getSessionById } from '../../../cli/services/storage';
+import {
+	resolveAgentId,
+	resolveGroupId,
+	getSessionById,
+	resolveSshRemoteId,
+} from '../../../cli/services/storage';
 import { formatError, formatSuccess } from '../../../cli/output/formatter';
 
 describe('update-agent command', () => {
@@ -157,6 +163,49 @@ describe('update-agent command', () => {
 			}),
 			'update_session_ssh_result'
 		);
+	});
+
+	it('stores the resolved remote ID when --ssh-remote names the remote', async () => {
+		vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+		vi.mocked(resolveSshRemoteId).mockReturnValueOnce('remote-uuid-1');
+		const sendCommand = vi.fn().mockResolvedValue({
+			type: 'update_session_ssh_result',
+			success: true,
+		});
+		vi.mocked(withMaestroClient).mockImplementation(async (action) => {
+			return action({ sendCommand } as never);
+		});
+
+		await updateAgent('agent-1', { sshRemote: 'durable' });
+
+		expect(resolveSshRemoteId).toHaveBeenCalledWith('durable');
+		expect(sendCommand).toHaveBeenCalledWith(
+			expect.objectContaining({
+				type: 'update_session_ssh',
+				sshPatch: { enabled: true, remoteId: 'remote-uuid-1' },
+			}),
+			'update_session_ssh_result'
+		);
+	});
+
+	it('refuses an unknown --ssh-remote with a non-zero exit and changes nothing', async () => {
+		vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+		vi.mocked(resolveSshRemoteId).mockImplementationOnce(() => {
+			throw new Error('SSH remote not found: nope');
+		});
+		processExitSpy.mockImplementation(() => {
+			throw new Error('exit');
+		});
+		const sendCommand = vi.fn();
+		vi.mocked(withMaestroClient).mockImplementation(async (action) => {
+			return action({ sendCommand } as never);
+		});
+
+		await expect(updateAgent('agent-1', { sshRemote: 'nope' })).rejects.toThrow('exit');
+
+		expect(formatError).toHaveBeenCalledWith('SSH remote not found: nope');
+		expect(processExitSpy).toHaveBeenCalledWith(1);
+		expect(sendCommand).not.toHaveBeenCalled();
 	});
 
 	it('treats --ssh-remote none as reverting to local (enabled:false, remoteId:null)', async () => {

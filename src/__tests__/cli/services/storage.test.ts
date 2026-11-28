@@ -1919,6 +1919,36 @@ describe('storage service', () => {
 			expect(() => resolveSshRemoteId('remote-abc')).toThrow('Ambiguous SSH remote ID');
 		});
 
+		it('resolves a remote by its name, case-insensitively', () => {
+			const remotes = [
+				mockSshRemote({ id: 'remote-abc-1', name: 'Durable' }),
+				mockSshRemote({ id: 'remote-abc-2', name: 'Other' }),
+			];
+			vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify({ sshRemotes: remotes }));
+
+			expect(resolveSshRemoteId('durable')).toBe('remote-abc-1');
+		});
+
+		it('prefers an exact name over an ID prefix', () => {
+			const remotes = [
+				mockSshRemote({ id: 'abc-123', name: 'Server A' }),
+				mockSshRemote({ id: 'remote-2', name: 'abc' }),
+			];
+			vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify({ sshRemotes: remotes }));
+
+			expect(resolveSshRemoteId('abc')).toBe('remote-2');
+		});
+
+		it('throws for a name two remotes share', () => {
+			const remotes = [
+				mockSshRemote({ id: 'remote-1', name: 'box' }),
+				mockSshRemote({ id: 'remote-2', name: 'Box' }),
+			];
+			vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify({ sshRemotes: remotes }));
+
+			expect(() => resolveSshRemoteId('box')).toThrow('Ambiguous SSH remote name');
+		});
+
 		it('should throw for non-existent ID', () => {
 			vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify({ sshRemotes: [] }));
 
