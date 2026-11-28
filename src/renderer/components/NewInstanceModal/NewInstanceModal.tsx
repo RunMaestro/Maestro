@@ -89,7 +89,7 @@ import {
 	providerLocationLabel,
 } from '../../utils/providerAvailability';
 import { logger } from '../../utils/logger';
-import type { CodexTransport } from '../../../shared/codexTransport';
+import { isCodexTransport, type CodexTransport } from '../../../shared/codexTransport';
 import type { HarnessControlMode } from '../../../shared/maestro-lib/providers/native-control';
 import { getEffortConfigKey, readEffortFromConfig } from '../../utils/agentEffort';
 import { gitService } from '../../services/git';
@@ -704,10 +704,13 @@ export function NewInstanceModal({
 						...prev,
 						[seedProvider]: source.codexAutoResetOnExhaustion === true,
 					}));
-					// A copy runs its chat turns on the same transport as the original.
+					// A copy runs its chat turns on the same transport as the original. An
+					// unset transport stays unset: it means the default (app-server).
 					setCodexTransportByAgent((prev) => ({
 						...prev,
-						[seedProvider]: source.codexTransport === 'app-server' ? 'app-server' : 'exec',
+						[seedProvider]: isCodexTransport(source.codexTransport)
+							? source.codexTransport
+							: undefined,
 					}));
 					setHarnessControlModeByAgent((prev) => ({
 						...prev,

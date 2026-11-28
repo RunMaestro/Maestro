@@ -60,7 +60,7 @@ sequenceDiagram
 
 - **SSH is the authentication.** On every connect the laptop reads the host's own port, token, and CLI secret over SSH. It keeps them in memory and never writes them to disk.
 - **The host stays on loopback.** The laptop reaches it through an SSH local forward. No port is opened on the remote's network. The forward runs on its own private SSH connection and skips any `LocalForward` your ssh config sets for that host, so a tunnel you open yourself (a VNC forward, for example) keeps its port. On Windows, whose OpenSSH cannot do this, the forward also opens your config's forwards; one whose port is taken is skipped with a warning.
-- **Opportunistic, with an opt-out per remote.** Maestro probes every enabled SSH remote once at startup, with one SSH call, to see whether it runs a host. A remote with no host stays a plain SSH remote and is not shown as a peer. Maestro probes it again after the laptop wakes, when you edit your SSH remotes, after **Move to Host** sets up a host, or **Start Host**, and every 15 minutes. A host that should answer and does not (it was found but did not accept the connection, the SSH forward failed, or a connected host dropped) is tried again sooner: after 30 seconds, then 1, 2, and 5 minutes. Turn **Federation** off on a remote and Maestro never probes it.
+- **Opportunistic, with an opt-out per remote.** Maestro probes every enabled SSH remote once at startup, with one SSH call, to see whether it runs a host. A remote with no host stays a plain SSH remote and is not shown as a peer. Maestro probes it again after the laptop wakes, when you edit your SSH remotes, after **Move to Host** sets up a host, or **Start Host**, and every 15 minutes. A host that should answer and does not (it was found but did not accept the connection, the SSH forward failed, or a connected host dropped) is tried again sooner: after 30 seconds, then 1, 2, and 5 minutes. Turn **Hosted agents** off on a remote and Maestro never probes it.
 - **One at a time.** Maestro connects to the remotes one after another, never at the same time, so a laptop with many remotes does not start an SSH storm.
 - **The host is the only record.** Mirrored agents live in memory only. They are never written to your local agent store, so a disconnect or a removed remote cannot damage local data.
 
@@ -68,7 +68,7 @@ A remote with Federation on and a running host is called a **peer**. Its peer na
 
 ## Setup
 
-Hosting is opt-in. Both **Run hosted agents on their host** and **Move SSH agents to their host automatically** are off by default (in **Settings > SSH Hosts > Federation automation**), so every SSH agent stays a plain SSH agent until you turn them on. With both on, Maestro does the whole job on its own, one remote and one agent at a time:
+Hosting is opt-in. Both **Run hosted agents on their host** and **Move SSH agents to their host automatically** are off by default (in **Settings > SSH Hosts > Hosted agents**), so every SSH agent stays a plain SSH agent until you turn them on. With both on, Maestro does the whole job on its own, one remote and one agent at a time:
 
 1. It checks each SSH remote for a Maestro host.
 2. Where a remote has an SSH agent but no host, it installs its own `maestro-cli` there. A `maestro-cli` too old to run a host is upgraded the same way. See [What Maestro installs on the remote](#what-maestro-installs-on-the-remote).
@@ -102,7 +102,7 @@ A blocked agent is tried again when its record or its remote changes, or after a
 
 Maestro never replaces a running host on its own to upgrade it, because that would interrupt its work. A host on an older version keeps running and gets agents, and the status names the upgrade command.
 
-An agent you moved back with **Move Back from Host** is never moved automatically again. Turn **Move SSH agents to their host automatically** off and the moves stop: **Move to Host** stays a right-click, and Maestro changes nothing on a remote by itself (a stopped host stays stopped until you use **Start Host**). With **Run hosted agents on their host** off, Maestro opens no connection to a remote for Federation at all. To keep one remote out of all of this, turn its **Federation** switch off.
+An agent you moved back with **Move Back from Host** is never moved automatically again. Turn **Move SSH agents to their host automatically** off and the moves stop: **Move to Host** stays a right-click, and Maestro changes nothing on a remote by itself (a stopped host stays stopped until you use **Start Host**). With **Run hosted agents on their host** off, Maestro opens no connection to a remote for Federation at all. To keep one remote out of all of this, turn its **Hosted agents** switch off.
 
 ### When Maestro needs you
 
@@ -110,7 +110,7 @@ Whatever Maestro cannot do itself ends with the reason and the one thing you hav
 
 - **A toast**, when an agent moves and when something new needs you.
 - **The agent's badge.** The `REMOTE` pill turns red. Hover it for the reason and the fix.
-- **Settings > SSH Hosts > Federation automation**, which lists every remote and agent with its state, and **Run Now**.
+- **Settings > SSH Hosts > Hosted agents**, which lists every remote and agent with its state, and **Run Now**.
 - **`maestro-cli federation auto`**, the same list. It exits `1` when something needs you, so a script can check it.
 
 The usual cases:
@@ -147,9 +147,9 @@ The new install is staged beside the old one and swapped in only after SQLite lo
 
 A remote Mac that runs the Maestro desktop app is already a host while the app is open. Its agents show up without an install.
 
-### Turn Federation off for one remote
+### Turn hosting off for one remote
 
-Open **Settings > SSH Hosts**, edit the remote, and switch **Federation** off. Maestro then never probes that remote for a host, and its agents stay SSH agents. From the CLI:
+Open **Settings > SSH Hosts**, edit the remote, and switch **Hosted agents** off. Maestro then never probes that remote for a host, and its agents stay SSH agents. From the CLI:
 
 ```bash
 maestro-cli list ssh-remotes
@@ -295,7 +295,7 @@ An SSH remote agent already runs its provider on the remote as the SSH user, so 
 - Your local agent keeps its tabs and transcripts but becomes a pointer. Its Left Bar row stays in its group with a `HOSTED` pill, and clicking it opens the agent on its host, with the tabs it kept here listed after the host's. Sends to the local copy are refused. Its settings follow the host from then on (see [Settings of a hosted agent](#settings-of-a-hosted-agent)).
 - Settings the import cannot carry (bookmark, token source, Codex transport, harness control mode) are sent right after it, so the hosted agent starts with all of them.
 
-From the desktop, right-click the agent in the Left Bar and choose **Move to Host**, or run it from the command palette. When the remote runs no host yet, it sets one up first and then continues. Either way it shows the plan (what moves and which env vars stay) before anything moves. From the CLI:
+From the desktop, right-click the agent in the Left Bar and choose **Move to Host**, or run it from the command palette. The **Hosted agent** switch in **Edit Agent > SSH** does the same: it first checks that the remote runs Maestro 1.1.1-RC or later (`maestro-cli remote-host status` reports this as `hostedAgents`), offers **Install Host** or **Upgrade Host** when it does not, then opens **Move to Host**. Switching it off opens **Move Back from Host**. When the remote runs no host yet, it sets one up first and then continues. Either way it shows the plan (what moves and which env vars stay) before anything moves. From the CLI:
 
 ```bash
 maestro-cli lift docs --dry-run    # the same plan, nothing moves
@@ -353,7 +353,7 @@ Run the host as the same user your SSH agents run as. The host then reads the sa
 
 | What you see                                                       | Why, and what to do                                                                                                                                                                                                                               |
 | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A remote's agents do not show in the Left Bar                      | No host runs there, or its **Federation** switch is off. Check with `maestro-cli remote-host status <remote>`; **Move to Host** sets a host up                                                                                                    |
+| A remote's agents do not show in the Left Bar                      | No host runs there, or its **Hosted agents** switch is off. Check with `maestro-cli remote-host status <remote>`; **Move to Host** sets a host up                                                                                                 |
 | The peer's dot is red                                              | The host stopped, or the SSH forward failed. Right-click the peer and choose **Start Host** or **Reconnect**. Its agents stay in the list, dimmed, until it is back                                                                               |
 | A send fails with "Not connected to peer"                          | The peer is down. Nothing was sent, and your draft is still in the message box. Send again once the dot is green                                                                                                                                  |
 | A setting you changed did not reach the host                       | The peer was down, so the change is pending. It goes out when the peer reconnects                                                                                                                                                                 |

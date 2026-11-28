@@ -6,6 +6,7 @@ import { FederationBadge } from './FederationBadge';
 import { useAutoFederationAgent } from '../../stores/federationAutoStore';
 import { useSshOutageStore } from '../../stores/sshOutageStore';
 import { getSessionSshRemoteId } from '../../utils/sessionHelpers';
+import { useSettingsStore } from '../../stores/settingsStore';
 
 /**
  * The one mark of an agent's mode, drawn by every surface that shows one (the Left Bar row, the
@@ -35,6 +36,7 @@ export const AgentModePill = memo(function AgentModePill({
 	const remoteId = getSessionSshRemoteId(session);
 	const outage = useSshOutageStore((s) => (remoteId ? s.outages[remoteId] : undefined));
 	const remoteNames = useSshRemoteNames();
+	const hostingOn = useSettingsStore((s) => s.federationHostedAgents === true);
 	if (status.kind === 'moved') {
 		return (
 			<FederationBadge
@@ -59,6 +61,7 @@ export const AgentModePill = memo(function AgentModePill({
 				...(session.sshConnectionFailed ? { connectionFailed: true } : {}),
 				hostReady: status.hostReady,
 				canFederate: status.peer !== undefined,
+				hostingOn,
 				...(auto && auto.state !== 'moved' && auto.state !== 'manual'
 					? { auto: { state: auto.state, reason: auto.reason, fix: auto.fix } }
 					: {}),

@@ -350,15 +350,11 @@ export function MoveToHostModal({
 							this agent can move onto it. Same as maestro-cli remote-host install --start.
 						</p>
 						{!canSetUp && (
-							<BundleNotice
-								theme={theme}
-								tone="error"
-								title="Federation does not reach this remote"
-							>
+							<BundleNotice theme={theme} tone="error" title="Hosting is off for this remote">
 								<div>
-									The remote is disabled, Federation is off for it, or Maestro has not checked it
-									yet. Check Settings &gt; SSH Hosts: the remote must be enabled with Federation on
-									(maestro-cli update-ssh-remote &lt;id&gt; --enabled true --federation on).
+									Turn on Settings &gt; SSH Hosts &gt; Run hosted agents on their host, and Hosted
+									agents in this remote&apos;s settings (maestro-cli update-ssh-remote &lt;id&gt;
+									--enabled true --federation on).
 								</div>
 							</BundleNotice>
 						)}

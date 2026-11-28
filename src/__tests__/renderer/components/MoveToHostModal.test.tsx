@@ -276,9 +276,9 @@ describe('MoveToHostModal', () => {
 			);
 		});
 
-		it('cannot set up a remote Federation does not reach (opted out, disabled, not checked)', () => {
+		it('cannot set up a remote where hosting is off (opted out, disabled, not checked)', () => {
 			renderModal(vi.fn(), { kind: 'ssh', remoteId: 'r1', hostReady: false });
-			expect(screen.getByText('Federation does not reach this remote')).toBeTruthy();
+			expect(screen.getByText('Hosting is off for this remote')).toBeTruthy();
 			expect(setupButton()).toBeDisabled();
 		});
 	});

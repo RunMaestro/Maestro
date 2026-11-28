@@ -90,6 +90,7 @@ import {
 } from '../../../shared/local-models/run-on';
 import { parseTierTargetsEdit, type TierTargets } from '../../../shared/modelTiers';
 import { useAgentModelEffortOptions } from '../../hooks/agent/useAgentModelEffortOptions';
+import { HostedAgentSection } from './HostedAgentSection';
 import { getEffortConfigKey } from '../../utils/agentEffort';
 import { safeClipboardWrite } from '../../utils/clipboard';
 import { getAgentDisplayName } from '../../../shared/agentMetadata';
@@ -1925,7 +1926,14 @@ export function EditAgentModal({
 								sshRemotes={sshRemotes}
 								sshRemoteConfig={sshRemoteConfig}
 								onSshRemoteConfigChange={setSshRemoteConfig}
-							/>
+							>
+								<HostedAgentSection
+									theme={theme}
+									session={session}
+									sshRemotes={sshRemotes}
+									draftRemoteId={sshRemoteConfig?.enabled ? sshRemoteConfig.remoteId : null}
+								/>
+							</SshTab>
 						</FederatedSetting>
 					)}
 

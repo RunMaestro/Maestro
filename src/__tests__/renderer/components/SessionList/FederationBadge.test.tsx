@@ -20,9 +20,7 @@ describe('federationBadgeCopy', () => {
 			'REMOTE'
 		);
 		expect(federationBadgeCopy({ kind: 'hosted', peerName: 'build' }).label).toBe('HOSTED');
-		expect(federationBadgeCopy({ kind: 'local' }).lines).toEqual([
-			'This Maestro starts every turn on this machine.',
-		]);
+		expect(federationBadgeCopy({ kind: 'local' }).lines).toEqual(['Runs on this machine.']);
 	});
 
 	it('says when a remote agent could not reach its remote', () => {
@@ -33,19 +31,18 @@ describe('federationBadgeCopy', () => {
 			hostReady: false,
 			canFederate: true,
 		});
-		expect(copy.lines[0]).toBe('Could not reach the remote on build over SSH.');
+		expect(copy.lines[0]).toBe('Could not reach build over SSH.');
 	});
 
-	it('explains a hosted agent: leads with the benefit, then who owns it', () => {
+	it('explains a hosted agent in one line', () => {
 		const copy = federationBadgeCopy({ kind: 'hosted', peerName: 'build' });
 		expect(copy.label).toBe('HOSTED');
 		expect(copy.title).toBe('Hosted on build');
-		expect(copy.lines[0]).toBe('Keeps running while this machine sleeps or is off.');
-		expect(copy.lines[1]).toMatch(/Maestro host on build owns this agent/);
+		expect(copy.lines[0]).toBe('Runs on the remote. Keeps working while this machine sleeps.');
 		// Connected: no status line.
 		expect(
 			federationBadgeCopy({ kind: 'hosted', peerName: 'build', connection: 'connected' }).lines
-		).toHaveLength(2);
+		).toHaveLength(1);
 	});
 
 	it("says when a hosted agent's host is out of reach, and why", () => {
@@ -55,8 +52,8 @@ describe('federationBadgeCopy', () => {
 			connection: 'lost',
 			error: 'ssh timed out',
 		});
-		expect(down.lines.slice(2)).toEqual([
-			'Not connected to build. Showing the last known state. To reconnect, run Reconnect Federation Peer from Quick Actions.',
+		expect(down.lines.slice(1)).toEqual([
+			'Not connected. Showing the last known state. Quick Actions > Reconnect Host: build.',
 			'ssh timed out',
 		]);
 		const pending = federationBadgeCopy({
@@ -67,19 +64,38 @@ describe('federationBadgeCopy', () => {
 		expect(pending.lines.at(-1)).toBe('Connecting to build.');
 	});
 
-	it('explains an SSH agent and names the next step', () => {
-		const base = { kind: 'ssh' as const, remoteName: 'build' };
+	it('explains an SSH agent in two lines and names the next step', () => {
+		const base = { kind: 'ssh' as const, remoteName: 'build', hostingOn: true };
 		const install = federationBadgeCopy({ ...base, hostReady: false, canFederate: true });
 		expect(install.label).toBe('REMOTE');
-		expect(install.title).toBe('Remote agent on build (SSH)');
-		expect(install.lines[0]).toMatch(/^Stops when this machine sleeps/);
-		expect(install.lines.at(-1)).toMatch(/Move to Host: Maestro sets up a host/);
+		expect(install.title).toBe('Remote on build');
+		expect(install.lines).toEqual([
+			'Runs over SSH. Stops when this machine sleeps.',
+			'To keep it running, right-click > Move to Host (sets up a host first).',
+		]);
 
 		const ready = federationBadgeCopy({ ...base, hostReady: true, canFederate: true });
-		expect(ready.lines.at(-1)).toMatch(/Move to Host/);
+		expect(ready.lines.at(-1)).toBe('To keep it running, right-click > Move to Host.');
 
-		const off = federationBadgeCopy({ ...base, hostReady: false, canFederate: false });
-		expect(off.lines.at(-1)).toMatch(/does not reach this remote right now/);
+		const remoteOff = federationBadgeCopy({ ...base, hostReady: false, canFederate: false });
+		expect(remoteOff.lines.at(-1)).toBe(
+			"To keep it running, turn on Hosted agents in this remote's SSH Hosts settings."
+		);
+	});
+
+	it('names the app-wide switch when hosted agents are off, never the word Federation', () => {
+		const copy = federationBadgeCopy({
+			kind: 'ssh',
+			remoteName: 'build',
+			hostReady: false,
+			canFederate: false,
+			hostingOn: false,
+		});
+		expect(copy.lines.at(-1)).toBe(
+			'To keep it running, turn on Settings > SSH Hosts > Run hosted agents on their host.'
+		);
+		const all = [copy, federationBadgeCopy({ kind: 'hosted', peerName: 'b', connection: 'lost' })];
+		for (const c of all) expect([c.title, ...c.lines].join(' ')).not.toMatch(/federation/i);
 	});
 });
 
@@ -105,12 +121,10 @@ describe('FederationBadge', () => {
 		const badge = screen.getByTestId('federation-badge-ssh');
 		expect(badge).toHaveTextContent('REMOTE');
 		fireEvent.mouseEnter(badge.parentElement as HTMLElement);
-		expect(screen.getByTestId('federation-badge-card')).toHaveTextContent(
-			'Remote agent on build (SSH)'
-		);
+		expect(screen.getByTestId('federation-badge-card')).toHaveTextContent('Remote on build');
 	});
 
-	it('turns red with the reason and the fix when automatic Federation is blocked', () => {
+	it('turns red with the reason and the fix when automatic hosting is blocked', () => {
 		render(
 			<FederationBadge
 				theme={mockTheme}
@@ -137,16 +151,14 @@ describe('FederationBadge', () => {
 		);
 	});
 
-	it('says an agent moves on its own while automatic Federation waits on it', () => {
+	it('says an agent moves on its own while automatic hosting waits on it', () => {
 		const copy = federationBadgeCopy({
 			kind: 'ssh',
 			hostReady: true,
 			canFederate: true,
 			auto: { state: 'waiting', reason: 'A turn is running.' },
 		});
-		expect(copy.lines.at(-1)).toBe(
-			"Maestro moves it onto the remote's host automatically. A turn is running."
-		);
+		expect(copy.lines.at(-1)).toBe("Moving to the remote's host automatically. A turn is running.");
 		expect(copy.blocked).toBeUndefined();
 	});
 

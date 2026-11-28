@@ -109,7 +109,7 @@ export const SSH_SETTINGS: SearchableSetting[] = [
 		id: 'ssh-federation-automation',
 		tab: 'ssh',
 		tabLabel: 'SSH Hosts',
-		label: 'Federation automation',
+		label: 'Hosted agents',
 		description:
 			'Run hosted agents on their host and move SSH agents to their host automatically (both off by default), and see what needs you',
 		keywords: [

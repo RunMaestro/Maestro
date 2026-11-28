@@ -9,6 +9,8 @@ describe('DataviewSection', () => {
 	beforeEach(() => {
 		useSettingsStore.setState({ dataviewJsEnabled: false, dataviewJsTrustedRoots: [] });
 		window.maestro.settings.set = vi.fn();
+		vi.mocked(window.maestro.dialog.selectFolder).mockClear();
+		vi.mocked(window.maestro.dataview.trust).mockClear();
 	});
 
 	it('anchors the tile and both DataviewJS settings for search', () => {
@@ -54,6 +56,51 @@ describe('DataviewSection', () => {
 		expect(useSettingsStore.getState().dataviewJsTrustedRoots).toEqual(['/vault/b']);
 		// Main wrote the setting; the window never writes it back.
 		expect(window.maestro.settings.set).not.toHaveBeenCalled();
+	});
+
+	it('adds a picked vault through the trust service', async () => {
+		vi.mocked(window.maestro.dialog.selectFolder).mockResolvedValueOnce('/vault/new');
+		vi.mocked(window.maestro.dataview.trust).mockResolvedValueOnce({
+			root: '/vault/new',
+			trusted: true,
+			changed: true,
+			roots: ['/vault/a', '/vault/new'],
+		});
+		useSettingsStore.setState({ dataviewJsTrustedRoots: ['/vault/a'] });
+		render(<DataviewSection theme={mockTheme} />);
+
+		fireEvent.click(screen.getByRole('button', { name: /Add vault/ }));
+		await waitFor(() => expect(screen.getByText('/vault/new')).toBeInTheDocument());
+		expect(window.maestro.dataview.trust).toHaveBeenCalledWith({ root: '/vault/new' });
+		expect(useSettingsStore.getState().dataviewJsTrustedRoots).toEqual(['/vault/a', '/vault/new']);
+		// Main wrote the setting; the window never writes it back.
+		expect(window.maestro.settings.set).not.toHaveBeenCalled();
+	});
+
+	it('trusts nothing when the folder picker is canceled', async () => {
+		vi.mocked(window.maestro.dialog.selectFolder).mockResolvedValueOnce(null);
+		render(<DataviewSection theme={mockTheme} />);
+
+		fireEvent.click(screen.getByRole('button', { name: /Add vault/ }));
+		await waitFor(() => expect(window.maestro.dialog.selectFolder).toHaveBeenCalled());
+		expect(window.maestro.dataview.trust).not.toHaveBeenCalled();
+		expect(screen.getByText('No vault is trusted.')).toBeInTheDocument();
+	});
+
+	it('says why when main refuses to trust a picked vault', async () => {
+		vi.mocked(window.maestro.dialog.selectFolder).mockResolvedValueOnce('/vault/new');
+		vi.mocked(window.maestro.dataview.trust).mockRejectedValueOnce(
+			new Error('Dataview: root must be an absolute path')
+		);
+		render(<DataviewSection theme={mockTheme} />);
+
+		fireEvent.click(screen.getByRole('button', { name: /Add vault/ }));
+		await waitFor(() =>
+			expect(useNotificationStore.getState().toasts.at(-1)?.message).toMatch(
+				/Could not trust \/vault\/new/
+			)
+		);
+		expect(useSettingsStore.getState().dataviewJsTrustedRoots).toEqual([]);
 	});
 
 	it('keeps the vault and says why when main refuses to stop trusting it', async () => {

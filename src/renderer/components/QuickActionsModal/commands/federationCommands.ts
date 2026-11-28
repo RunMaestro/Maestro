@@ -118,7 +118,7 @@ export function buildFederationCommands({
 	for (const peer of peers) {
 		actions.push({
 			id: `federation-reconnect-${peer.peerId}`,
-			label: `Reconnect Federation Peer: ${peer.name}`,
+			label: `Reconnect Host: ${peer.name}`,
 			subtext: 'Restart the connection and reload its agents',
 			action: () => {
 				void reconnectPeer(peer.peerId);

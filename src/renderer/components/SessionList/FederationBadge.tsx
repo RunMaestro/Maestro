@@ -5,17 +5,17 @@
  *
  * - `local`: this Maestro starts each turn on this machine.
  * - `ssh` (`REMOTE`): this Maestro starts each turn over SSH, so the work stops when this machine
- *   sleeps or loses the connection. Red while the SSH connection failed or automatic Federation
+ *   sleeps or loses the connection. Red while the SSH connection failed or automatic hosting
  *   could not move it.
  * - `hosted`: an agent owned by the Maestro host on the remote (a local row that points at it).
  *   Turns, the queue, Auto Run, and Cue keep running there while this machine is off. The pill
  *   also carries the host's connection: accent while connected, warning while (re)connecting,
  *   error while the host is out of reach (the hover card says why).
  *
- * Users see "Hosted", not "Federated": the word names what they get (the agent keeps working while
- * this machine sleeps), where "federation" names the mechanism. Federation is opportunistic, so the
- * card on a remote agent also says what the next step is (Move to Host, which sets a host up first
- * when the remote has none).
+ * Users see "Hosted" and "hosting", never "Federation": the word names what they get (the agent
+ * keeps working while this machine sleeps), where "federation" names the mechanism and stays in
+ * code. The card stays short: what the mode means, then the one next step (the switch to turn on,
+ * or Move to Host, which sets a host up first when the remote has none).
  *
  * An SSH agent whose remote is down (the main process confirmed it with a probe) keeps the same
  * chip in the same place, in the error color with the label struck through. That is the whole
@@ -57,6 +57,8 @@ export type FederationBadgeMode =
 			connectionFailed?: boolean;
 			hostReady: boolean;
 			canFederate: boolean;
+			/** The app-wide hosted agents switch (`federationHostedAgents`). Off: no remote is probed. */
+			hostingOn?: boolean;
 			auto?: FederationBadgeAuto;
 			unreachable?: FederationBadgeUnreachable;
 	  }
@@ -94,7 +96,7 @@ export function federationBadgeCopy(mode: FederationBadgeMode): {
 		return {
 			label: agentModePillLabel('local'),
 			title: 'Local agent',
-			lines: ['This Maestro starts every turn on this machine.'],
+			lines: ['Runs on this machine.'],
 		};
 	}
 	if (mode.kind === 'hosted') {
@@ -105,39 +107,39 @@ export function federationBadgeCopy(mode: FederationBadgeMode): {
 				: tone === 'pending'
 					? [`Connecting to ${mode.peerName}.`]
 					: [
-							`Not connected to ${mode.peerName}. Showing the last known state. To reconnect, run Reconnect Federation Peer from Quick Actions.`,
+							`Not connected. Showing the last known state. Quick Actions > Reconnect Host: ${mode.peerName}.`,
 							...(mode.error ? [mode.error] : []),
 						];
 		return {
 			label: agentModePillLabel('hosted'),
 			title: `Hosted on ${mode.peerName}`,
-			lines: [
-				'Keeps running while this machine sleeps or is off.',
-				`The Maestro host on ${mode.peerName} owns this agent and runs its turns, queue, Auto Run, and Cue. This window is a live view of it.`,
-				...status,
-			],
+			lines: ['Runs on the remote. Keeps working while this machine sleeps.', ...status],
 		};
 	}
 	const where = mode.remoteName ? ` on ${mode.remoteName}` : '';
 	const auto = mode.auto;
-	const manualNext = !mode.canFederate
-		? 'Federation does not reach this remote right now: it is disabled, Federation is off for it, or Maestro has not checked it yet.'
-		: mode.hostReady
-			? 'This remote runs a Maestro host: right-click > Move to Host to run this agent there.'
-			: 'Right-click > Move to Host: Maestro sets up a host on the remote, then runs this agent there.';
+	const manualNext =
+		mode.hostingOn === false
+			? 'To keep it running, turn on Settings > SSH Hosts > Run hosted agents on their host.'
+			: !mode.canFederate
+				? "To keep it running, turn on Hosted agents in this remote's SSH Hosts settings."
+				: mode.hostReady
+					? 'To keep it running, right-click > Move to Host.'
+					: 'To keep it running, right-click > Move to Host (sets up a host first).';
 	const next =
 		auto?.state === 'pending' || auto?.state === 'waiting'
-			? `Maestro moves it onto the remote's host automatically. ${auto.reason ?? ''}`.trim()
+			? `Moving to the remote's host automatically. ${auto.reason ?? ''}`.trim()
 			: auto?.state === 'blocked'
-				? 'Maestro could not move it onto the host automatically:'
+				? 'Could not move it to the host automatically:'
 				: manualNext;
 	return {
 		label: agentModePillLabel('remote'),
-		title: `Remote agent${where} (SSH)`,
+		title: `Remote${where}`,
 		lines: [
-			...(mode.connectionFailed ? [`Could not reach the remote${where} over SSH.`] : []),
-			'Stops when this machine sleeps or disconnects: this Maestro starts every turn over SSH.',
-			"A hosted agent runs on the remote's own Maestro host instead and keeps working with this machine off.",
+			...(mode.connectionFailed
+				? [`Could not reach ${mode.remoteName ?? 'the remote'} over SSH.`]
+				: []),
+			'Runs over SSH. Stops when this machine sleeps.',
 			next,
 		],
 		...(auto?.state === 'blocked' ? { blocked: { reason: auto.reason, fix: auto.fix } } : {}),

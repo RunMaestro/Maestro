@@ -2778,7 +2778,11 @@ describe('EditAgentModal', () => {
 					/>
 				);
 
-				await waitFor(() => expect(screen.getByDisplayValue('My Agent')).toBeInTheDocument());
+				// The dialog may reopen on the tab it was left on, so go to Provider first.
+				openTab('Provider');
+				await waitFor(() =>
+					expect(screen.getByRole('button', { name: 'Agent Provider' })).toBeInTheDocument()
+				);
 				fireEvent.click(screen.getByRole('button', { name: 'Agent Provider' }));
 				fireEvent.click(screen.getByRole('option', { name: /Codex/i }));
 				await waitFor(() => expect(screen.getByText('Codex Transport')).toBeInTheDocument());
@@ -2799,7 +2803,11 @@ describe('EditAgentModal', () => {
 						existingSessions={[]}
 					/>
 				);
-				await waitFor(() => expect(screen.getByDisplayValue('My Agent')).toBeInTheDocument());
+				// The dialog may reopen on the tab it was left on, so go to Provider first.
+				openTab('Provider');
+				await waitFor(() =>
+					expect(screen.getByRole('button', { name: 'Agent Provider' })).toBeInTheDocument()
+				);
 				fireEvent.click(screen.getByRole('button', { name: 'Agent Provider' }));
 				fireEvent.click(screen.getByRole('option', { name: /Codex/i }));
 				await waitFor(() => expect(screen.getByText('Codex Transport')).toBeInTheDocument());
@@ -4418,7 +4426,11 @@ describe('EditAgentModal', () => {
 				pickerDisabled: picker.disabled,
 				extraDirPlaceholder: !!screen.queryByPlaceholderText('/path/to/directory or ~/path'),
 			};
-			const text = view.container.ownerDocument.body.textContent;
+			// The Hosted agent switch is the mode setting itself (as the SSH selector is), so it is
+			// the one place a mode word may appear: read the rest of the modal without it.
+			const body = view.container.ownerDocument.body.cloneNode(true) as HTMLElement;
+			body.querySelector('[data-testid="hosted-agent-section"]')?.remove();
+			const text = body.textContent;
 			await browseAndPick(mode, () => fireEvent.click(picker), '/picked/project');
 			const pickedValue = input.value;
 			resetPathPicker();

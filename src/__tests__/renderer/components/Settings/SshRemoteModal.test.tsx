@@ -62,14 +62,14 @@ afterEach(() => {
 describe('SshRemoteModal federation toggle', () => {
 	it('is on for a remote with no federation field, and saves nothing for it', async () => {
 		const { onSave } = renderModal(existing);
-		const toggle = screen.getByRole('switch', { name: 'Federation' });
+		const toggle = screen.getByRole('switch', { name: 'Hosted agents' });
 		expect(toggle).toHaveAttribute('aria-checked', 'true');
 		expect((await save(onSave)).federation).toBeUndefined();
 	});
 
 	it('saves the opt-out when switched off', async () => {
 		const { onSave } = renderModal(existing);
-		const toggle = screen.getByRole('switch', { name: 'Federation' });
+		const toggle = screen.getByRole('switch', { name: 'Hosted agents' });
 		fireEvent.click(toggle);
 		expect(toggle).toHaveAttribute('aria-checked', 'false');
 		expect(await save(onSave)).toMatchObject({ id: 'r1', federation: false });
@@ -77,7 +77,7 @@ describe('SshRemoteModal federation toggle', () => {
 
 	it('reflects an existing opt-out and clears it when switched back on', async () => {
 		const { onSave } = renderModal({ ...existing, federation: false });
-		const toggle = screen.getByRole('switch', { name: 'Federation' });
+		const toggle = screen.getByRole('switch', { name: 'Hosted agents' });
 		expect(toggle).toHaveAttribute('aria-checked', 'false');
 
 		fireEvent.click(toggle);
@@ -86,7 +86,7 @@ describe('SshRemoteModal federation toggle', () => {
 
 	it('starts on for a new remote', () => {
 		renderModal();
-		expect(screen.getByRole('switch', { name: 'Federation' })).toHaveAttribute(
+		expect(screen.getByRole('switch', { name: 'Hosted agents' })).toHaveAttribute(
 			'aria-checked',
 			'true'
 		);
