@@ -26,6 +26,7 @@ import {
 	cancelRetry,
 	hostSettledText,
 	CUT_REPLY_TEXT,
+	CUT_REPLY_STOPPED_TEXT,
 } from '../stores/retryStore';
 import { formatDurationHuman } from '../../shared/formatters';
 import { describeQuotaWindow } from '../../shared/quotaLimitDetail';
@@ -212,7 +213,8 @@ export function RetryStatusCard({
 						Auto-retry stopped.
 					</span>{' '}
 					{connectionLost ? 'The link was still down' : `${strategyLabel} was not resolved`} after{' '}
-					{retryCount} {retryCount === 1 ? 'retry' : 'retries'}.{cutReplyNote}
+					{retryCount} {retryCount === 1 ? 'retry' : 'retries'}.
+					{cutReplyNote && ` ${CUT_REPLY_STOPPED_TEXT}`}
 				</span>
 			</div>
 		);

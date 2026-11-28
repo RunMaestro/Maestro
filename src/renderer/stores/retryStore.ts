@@ -274,6 +274,9 @@ export function notOnHostText(notOnHost: HeldOnHost): string {
 export const CUT_REPLY_TEXT =
 	'The link dropped mid-reply: the text above is the cut run, and the message runs again from the start.';
 
+/** `CUT_REPLY_TEXT` for a stopped outage: nothing runs again, so it promises no resend. */
+export const CUT_REPLY_STOPPED_TEXT = 'The link dropped mid-reply: the text above is the cut run.';
+
 /** The cause an outage card names for `error`: the link (SSH or hosted host), or the provider. */
 export function outageCauseOf(error: AgentError): OutageCause | undefined {
 	return isSshTransportError(error) ? 'connection' : undefined;

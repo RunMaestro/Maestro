@@ -10,7 +10,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { RetryStatusCard } from '../../../renderer/components/RetryStatusCard';
-import { useRetryStore, CUT_REPLY_TEXT } from '../../../renderer/stores/retryStore';
+import {
+	useRetryStore,
+	CUT_REPLY_TEXT,
+	CUT_REPLY_STOPPED_TEXT,
+} from '../../../renderer/stores/retryStore';
 import { mockTheme } from '../../helpers/mockTheme';
 import type { OutageRecord } from '../../../renderer/stores/retryStore';
 
@@ -109,6 +113,13 @@ describe('RetryStatusCard', () => {
 		expect(
 			screen.getByText(`Sent after 1 retry over 5s, once the link was back. ${CUT_REPLY_TEXT}`)
 		).toBeInTheDocument();
+	});
+
+	it('names the cut run on a stopped card without promising another run', () => {
+		setOutage({ cause: 'connection', cutReply: true, status: 'stopped', attempts: 0 });
+		render(<RetryStatusCard outageId="o1" theme={mockTheme} />);
+		expect(screen.getByText(new RegExp(CUT_REPLY_STOPPED_TEXT))).toBeInTheDocument();
+		expect(screen.queryByText(/runs again from the start/)).not.toBeInTheDocument();
 	});
 
 	it('names no cut run when the host already had the message', () => {
