@@ -1736,7 +1736,6 @@ export function applyAgentConfigPatch(
 		let value = key in peerValues ? peerValues[key] : patch[key];
 		if (key === 'peerDescription' && typeof value === 'string') value = value.trim() || null;
 		if (key === 'customEffort' && typeof value === 'string') value = value.trim() || null;
-		if (key === 'codexTransport' && value === 'exec') value = null;
 		if (key === 'harnessControlMode' && value === 'current') value = null;
 		if (value === null) delete next[key];
 		else next[key] = value;

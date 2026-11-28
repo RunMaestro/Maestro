@@ -663,6 +663,8 @@ Ask another agent a question and print its answer (background consult - never to
 | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
 | `--from <agent-id>`   | Your own agent id. Names the consult on the target, keeps continuity across repeat asks, forwards your working directory so it can read your project, and lets Stop cancel the consult. Defaults to the agent this runs under inside Maestro | -       |
 | `--with-context`      | Forward your current transcript as context. Off by default: ask sends a self-contained question in a fresh context                                                                                                                           | -       |
+| `--btw`               | Ask a side question (`/btw`) instead: answered from a throwaway fork of the agent's tab conversation, runs even while that tab is busy, and is never written to it. Claude Code agents only; the answer also shows on that tab's /btw card   | -       |
+| `--tab <tab-id>`      | With --btw: the AI tab whose conversation to fork (default: its active tab)                                                                                                                                                                  | -       |
 | `--timeout <seconds>` | How long to wait for the answer (default 600, min 10, max 3600)                                                                                                                                                                              | -       |
 | `--json`              | Output the answer as JSON                                                                                                                                                                                                                    | -       |
 
@@ -670,7 +672,7 @@ Ask another agent a question and print its answer (background consult - never to
 maestro-cli ask <agent-id> "Which module owns retries?" --from <your-agent-id>
 ```
 
-`ask` is a background consult: it prints an answer without touching the target agent's open conversation. `dispatch` hands over work and returns a tab ID; with `--new-tab`, background tabs are hidden unless `--visible` is passed. Ask a self-contained question, or pass `--with-context` to include your transcript. The consult is recorded in the target's history. Pass `--btw` to ask a side question (`/btw`) instead: it is answered from a throwaway fork of the agent's tab conversation (`--tab <tab-id>` picks the tab, default its active tab), runs even while that tab is busy, and is never written to it. Claude Code agents only.
+`ask` is a background consult: it prints an answer without touching the target agent's open conversation. `dispatch` hands over work and returns a tab ID; with `--new-tab`, background tabs are hidden unless `--visible` is passed. Ask a self-contained question, or pass `--with-context` to include your transcript. The consult is recorded in the target's history.
 
 ```bash
 maestro-cli ask "Substrate PedTome" "How does your authentication gate work?" --from "$MY_AGENT_ID"
@@ -2626,6 +2628,24 @@ Force the desktop to reconnect to a peer and reload its agent list
 maestro-cli federation reconnect <peer>
 ```
 
+## `maestro-cli federation conflicts`
+
+List hosted agents' settings that this machine and the host both changed (exit 1 while any wait)
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+## `maestro-cli federation resolve <agent> <field>`
+
+Settle one settings conflict of a hosted agent (peer:agent): take the host's value, keep this machine's, or send a merged text
+
+| Option           | Description                                          | Default |
+| ---------------- | ---------------------------------------------------- | ------- |
+| `--take <side>`  | host or local                                        | -       |
+| `--value <text>` | A merged text to use instead (free-text fields only) | -       |
+| `--json`         | Output as JSON (for scripting)                       | -       |
+
 ## `maestro-cli install-command <provider>`
 
 Print the command that installs a provider CLI (e.g. codex) on this platform, for an agent whose CLI is missing
@@ -2672,7 +2692,7 @@ Create a new agent in the Maestro desktop app. With --group, the agent starts fr
 | Option                             | Description                                                                                                                                                                                                                                | Default         |
 | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------- |
 | `-d, --cwd <path>`                 | Working directory for the agent (required, unless --group names a group whose defaults set one)                                                                                                                                            | -               |
-| `-t, --type <type>`                | Agent type (antigravity, claude-code, codex, copilot-cli, factory-droid, grok, hermes, omp, opencode, pi, qwen3-coder)                                                                                                                     | `"claude-code"` |
+| `-t, --type <type>`                | Agent type (antigravity, claude-code, codex, copilot-cli, factory-droid, grok, hermes, kilo, omp, opencode, pi, qwen3-coder)                                                                                                               | `"claude-code"` |
 | `-g, --group <id>`                 | Group to assign the agent to. The agent starts from the group's defaults (provider, model, environment variables, peers, ...), and every flag below overrides one                                                                          | -               |
 | `--no-group-defaults`              | Create a bare agent in --group, ignoring the group's defaults (no effect without --group)                                                                                                                                                  | -               |
 | `--nudge <message>`                | Nudge message appended to every user message                                                                                                                                                                                               | -               |
@@ -2684,6 +2704,7 @@ Create a new agent in the Maestro desktop app. With --group, the agent starts fr
 | `--effort <level>`                 | Effort/reasoning level override                                                                                                                                                                                                            | -               |
 | `--context-window <size>`          | Context window size in tokens                                                                                                                                                                                                              | -               |
 | `--provider-path <path>`           | Custom provider path                                                                                                                                                                                                                       | -               |
+| `--codex-transport <transport>`    | Codex transport: app-server (default, streams reasoning and enables steering) \| exec (Codex only)                                                                                                                                         | -               |
 | `--ssh-remote <id-or-name>`        | SSH remote (ID or name) for remote execution                                                                                                                                                                                               | -               |
 | `--ssh-cwd <path>`                 | Working directory on the SSH remote (the agent runs there; defaults to --cwd)                                                                                                                                                              | -               |
 | `--sync-history-to-remote <bool>`  | Sync history entries to .maestro/history/ on the remote host (true/false; requires --ssh-remote)                                                                                                                                           | -               |
@@ -2911,11 +2932,12 @@ maestro-cli create-worktree --agent <agent-id> --branch feat/search --base-branc
 
 ## `maestro-cli remove-agent <agent-id>`
 
-Remove an agent from the Maestro desktop app
+Remove an agent from the Maestro desktop app, or, given peer:agent, from that peer's host
 
-| Option   | Description                    | Default |
-| -------- | ------------------------------ | ------- |
-| `--json` | Output as JSON (for scripting) | -       |
+| Option    | Description                                                                 | Default |
+| --------- | --------------------------------------------------------------------------- | ------- |
+| `--force` | Remove it even while it runs a turn (the turn stops and its answer is lost) | -       |
+| `--json`  | Output as JSON (for scripting)                                              | -       |
 
 ```bash
 maestro-cli remove-agent <agent-id>
@@ -2957,7 +2979,7 @@ Update an existing agent's group, working directory, and per-agent settings
 | `--context-window <size>`               | Context window size in tokens (0 or "none" clears)                                                                                                                                                                                                                                                                                                          | -       |
 | `--token-source <mode>`                 | Claude token source: api \| tui \| dynamic (Claude Code agents only)                                                                                                                                                                                                                                                                                        | -       |
 | `--maestro-p-path <path>`               | Override the maestro-p binary path (empty string clears)                                                                                                                                                                                                                                                                                                    | -       |
-| `--codex-transport <transport>`         | Codex transport: exec \| app-server (experimental, enables steering; Codex only)                                                                                                                                                                                                                                                                            | -       |
+| `--codex-transport <transport>`         | Codex transport: app-server (default, streams reasoning and enables steering) \| exec (Codex only)                                                                                                                                                                                                                                                          | -       |
 | `--bookmark <bool>`                     | Bookmark the agent in the Left Bar (true/false)                                                                                                                                                                                                                                                                                                             | -       |
 | `--retry-on-availability <bool>`        | Agent Resilience: resend a turn the provider refused as overloaded (true/false; "default" drops the choice, which is on)                                                                                                                                                                                                                                    | -       |
 | `--retry-on-token-exhaustion <bool>`    | Agent Resilience: resend a turn refused for a spent quota once it resets (true/false; "default" drops the choice, which is on)                                                                                                                                                                                                                              | -       |

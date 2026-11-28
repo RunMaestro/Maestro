@@ -419,7 +419,7 @@ describe('maestro:remoteCreateSession', () => {
 		expect(agent.maestroPPath).toBeUndefined();
 	});
 
-	it('stores only the Codex opt-ins, like createNewSession()', async () => {
+	it('stores both valid Codex transports and omits unset defaults, like createNewSession()', async () => {
 		const optedIn = await create('codex', {
 			codexAutoResetOnExhaustion: true,
 			codexTransport: 'app-server',
@@ -431,11 +431,15 @@ describe('maestro:remoteCreateSession', () => {
 		expect(optedIn.claudeInteractive).toBeUndefined();
 
 		respond.mockClear();
-		const defaults = await create('codex', {
+		const explicitExec = await create('codex', {
 			codexAutoResetOnExhaustion: false,
 			codexTransport: 'exec',
 		});
-		expect('codexAutoResetOnExhaustion' in defaults).toBe(false);
+		expect('codexAutoResetOnExhaustion' in explicitExec).toBe(false);
+		expect(explicitExec.codexTransport).toBe('exec');
+
+		respond.mockClear();
+		const defaults = await create('codex', {});
 		expect('codexTransport' in defaults).toBe(false);
 	});
 });

@@ -903,6 +903,7 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 					transcriptBoundaryId: userLogEntry.id,
 					pianolaDispatchId,
 					toolType: session.toolType,
+					codexTransport: session.codexTransport,
 					cwd: session.cwd,
 					command: commandToUse,
 					args: spawnArgs,

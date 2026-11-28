@@ -1152,3 +1152,101 @@ describe('create-agent Grok', () => {
 		expect(exitSpy).toHaveBeenCalledWith(1);
 	});
 });
+
+describe('create-agent --codex-transport', () => {
+	let consoleSpy: MockInstance;
+	let consoleErrorSpy: MockInstance;
+	let processExitSpy: MockInstance;
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+		consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+		processExitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+	});
+
+	it.each([
+		['exec', 'exec'],
+		['app-server', 'app-server'],
+		['App-Server', 'app-server'],
+		[' EXEC ', 'exec'],
+	])(
+		'normalizes and forwards --codex-transport %s as %s for Codex agents',
+		async (input, expected) => {
+			let sentPayload: Record<string, unknown> = {};
+			vi.mocked(withMaestroClient).mockImplementation(async (action) => {
+				const mockClient = {
+					sendCommand: vi.fn().mockImplementation((payload) => {
+						sentPayload = payload;
+						return Promise.resolve({
+							type: 'create_session_result',
+							success: true,
+							sessionId: 'codex-1',
+						});
+					}),
+				};
+				return action(mockClient as never);
+			});
+
+			await createAgent('Codex Worker', {
+				cwd: '/tmp/project',
+				type: 'codex',
+				codexTransport: input,
+			});
+
+			expect(sentPayload.codexTransport).toBe(expected);
+			expect(processExitSpy).not.toHaveBeenCalled();
+		}
+	);
+
+	it('omits codexTransport from payload when --codex-transport is not passed', async () => {
+		let sentPayload: Record<string, unknown> = {};
+		vi.mocked(withMaestroClient).mockImplementation(async (action) => {
+			const mockClient = {
+				sendCommand: vi.fn().mockImplementation((payload) => {
+					sentPayload = payload;
+					return Promise.resolve({
+						type: 'create_session_result',
+						success: true,
+						sessionId: 'codex-2',
+					});
+				}),
+			};
+			return action(mockClient as never);
+		});
+
+		await createAgent('Codex Default', { cwd: '/tmp/project', type: 'codex' });
+
+		expect('codexTransport' in sentPayload).toBe(false);
+		expect(processExitSpy).not.toHaveBeenCalled();
+	});
+
+	it('rejects --codex-transport on non-Codex agents before calling the bridge', async () => {
+		await createAgent('Claude Worker', {
+			cwd: '/tmp/project',
+			type: 'claude-code',
+			codexTransport: 'exec',
+			json: true,
+		});
+
+		expect(withMaestroClient).not.toHaveBeenCalled();
+		expect(processExitSpy).toHaveBeenCalledWith(1);
+		const parsed = JSON.parse(String(consoleSpy.mock.calls.at(-1)?.[0]));
+		expect(parsed.success).toBe(false);
+		expect(parsed.error).toContain('--codex-transport only applies to Codex agents');
+	});
+
+	it('rejects unknown --codex-transport values before calling the bridge', async () => {
+		await createAgent('Codex Bad', {
+			cwd: '/tmp/project',
+			type: 'codex',
+			codexTransport: 'websocket',
+		});
+
+		expect(withMaestroClient).not.toHaveBeenCalled();
+		expect(processExitSpy).toHaveBeenCalledWith(1);
+		expect(consoleErrorSpy).toHaveBeenCalledWith(
+			expect.stringContaining('--codex-transport expects')
+		);
+	});
+});

@@ -31,7 +31,7 @@ import { gitService } from '../../services/git';
 import { applySeededTokenProxy } from '../../services/groupDefaultsPublish';
 import { applyDefaultAgentTokenProxy } from '../../services/agentGateway';
 import { buildNewAgentRecord, newAgentClaudeInteractive } from '../../../shared/newAgentRecord';
-import type { CodexTransport } from '../../../shared/codexTransport';
+import { isCodexTransport, type CodexTransport } from '../../../shared/codexTransport';
 import type { RunOnSourceTarget } from '../../../shared/local-models/run-on';
 import type { PeerGrants } from '../../../shared/peerAgents';
 import type { GroupDefaultsCreateExtras } from '../../../shared/groupAgentDefaults';
@@ -317,8 +317,9 @@ export function useSessionCrud(deps: UseSessionCrudDeps): UseSessionCrudReturn {
 					// value already means off and storing `false` on every non-Codex
 					// agent would be noise in every session record.
 					codexAutoResetOnExhaustion: codexAutoResetOnExhaustion === true ? true : undefined,
-					// Same rule: `exec` is the default, so only the opt-in is stored.
-					codexTransport: codexTransport === 'app-server' ? 'app-server' : undefined,
+					// An explicit choice is stored as given, exec included: an absent value now
+					// means the default (app-server), so `exec` must not be dropped here.
+					codexTransport: isCodexTransport(codexTransport) ? codexTransport : undefined,
 					// Set from the New Agent Models tab. The token proxy mode is not set
 					// here: absent reads as `passthrough` when this URL is the proxy's.
 					gatewayUrl: gatewayUrl || undefined,

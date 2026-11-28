@@ -306,12 +306,31 @@ describe('planLiftedSettingsSync', () => {
 
 	it('treats the default spellings of unset as unset', () => {
 		const plan = planLiftedSettingsSync({
-			local: local({ codexTransport: 'exec', harnessControlMode: 'current', customEffort: '  ' }),
+			local: local({ harnessControlMode: 'current', customEffort: '  ' }),
 			host: host(),
 			now: 0,
 		});
 		expect(plan.conflicts).toEqual([]);
 		expect(plan.pushes).toEqual([]);
+	});
+
+	it('syncs an explicit codexTransport exec opt-out to a host with unset transport', () => {
+		const plan = planLiftedSettingsSync({
+			local: local({ codexTransport: 'exec' }),
+			host: host(),
+			baseline: agreed(),
+			now: 0,
+		});
+		expect(plan.conflicts).toEqual([]);
+		expect(plan.pushes).toEqual([
+			expect.objectContaining({
+				action: {
+					kind: 'update-agent',
+					patch: { codexTransport: 'exec' },
+				},
+				ids: ['codexTransport'],
+			}),
+		]);
 	});
 
 	it('never syncs the group, the SSH settings, or the maestro-p binary path', () => {
@@ -498,8 +517,14 @@ describe('liftFollowUpPatch', () => {
 		).toEqual({ bookmarked: true, codexTransport: 'app-server', enableMaestroP: false });
 	});
 
+	it('carries an explicit codexTransport exec opt-out in the follow-up patch', () => {
+		expect(liftFollowUpPatch(local({ codexTransport: 'exec' }))).toEqual({
+			codexTransport: 'exec',
+		});
+	});
+
 	it('is undefined when the agent sets none of them', () => {
-		expect(liftFollowUpPatch(local({ codexTransport: 'exec' }))).toBeUndefined();
+		expect(liftFollowUpPatch(local({}))).toBeUndefined();
 	});
 });
 

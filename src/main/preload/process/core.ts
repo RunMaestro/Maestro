@@ -67,6 +67,8 @@ export interface ProcessConfig {
 	// The Auto Run this spawn is a task of (MAESTRO_CALLER_AUTORUN_ID), so a
 	// `maestro-cli dispatch` it runs reports its result back to the run.
 	autoRunId?: string;
+	/** Codex transport fallback when the session has not yet flushed to disk. */
+	codexTransport?: import('../../../shared/codexTransport').CodexTransport;
 }
 
 /**

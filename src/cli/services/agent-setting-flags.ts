@@ -283,9 +283,8 @@ export function buildConfigPatch(
 				`--codex-transport expects ${CODEX_TRANSPORTS.join(' or ')}, got "${options.codexTransport}"`
 			);
 		}
-		// Only the opt-in is stored; `exec` clears the field, matching the Edit
-		// Agent modal, where Standard leaves `codexTransport` unset.
-		patch.codexTransport = transport === 'app-server' ? transport : null;
+		// Stored as given: an unset field now means the default (app-server).
+		patch.codexTransport = transport;
 	}
 
 	// The Agent Resilience switches and the Codex auto reset: on, off, or

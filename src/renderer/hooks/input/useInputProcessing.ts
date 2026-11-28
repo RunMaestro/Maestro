@@ -2189,6 +2189,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 							sessionCustomContextWindow: freshSession.customContextWindow,
 							// Per-session SSH remote config (takes precedence over agent-level SSH config)
 							sessionSshRemoteConfig: freshSession.sessionSshRemoteConfig,
+							codexTransport: freshSession.codexTransport,
 						});
 						// A spawn refused before it starts (an SSH remote that does not
 						// resolve) has no process, so no exit will settle the tab: it

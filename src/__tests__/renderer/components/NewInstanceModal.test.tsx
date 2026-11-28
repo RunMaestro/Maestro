@@ -949,7 +949,7 @@ describe('NewInstanceModal', () => {
 				true, // retryOnTokenExhaustion
 				undefined, // additionalDirectories
 				false, // codexAutoResetOnExhaustion: off by default
-				'exec', // codexTransport: Standard by default
+				undefined, // codexTransport: unset, so the default
 				undefined, // gatewayUrl: none unless set on the Models tab
 				undefined, // runOn: the provider's own model unless chosen on the Models tab
 				NO_PEER_GRANTS, // peerGrants: nothing granted unless set on the Peers tab
@@ -1010,7 +1010,7 @@ describe('NewInstanceModal', () => {
 				true, // retryOnTokenExhaustion
 				undefined, // additionalDirectories
 				false, // codexAutoResetOnExhaustion: off by default
-				'exec', // codexTransport: Standard by default
+				undefined, // codexTransport: unset, so the default
 				undefined, // gatewayUrl: none unless set on the Models tab
 				undefined, // runOn: the provider's own model unless chosen on the Models tab
 				NO_PEER_GRANTS, // peerGrants: nothing granted unless set on the Peers tab
@@ -1071,7 +1071,7 @@ describe('NewInstanceModal', () => {
 				true, // retryOnTokenExhaustion
 				undefined, // additionalDirectories
 				false, // codexAutoResetOnExhaustion: off by default
-				'exec', // codexTransport: Standard by default
+				undefined, // codexTransport: unset, so the default
 				undefined, // gatewayUrl: none unless set on the Models tab
 				undefined, // runOn: the provider's own model unless chosen on the Models tab
 				NO_PEER_GRANTS, // peerGrants: nothing granted unless set on the Peers tab
@@ -1133,7 +1133,7 @@ describe('NewInstanceModal', () => {
 				true, // retryOnTokenExhaustion
 				undefined, // additionalDirectories
 				false, // codexAutoResetOnExhaustion: off by default
-				'exec', // codexTransport: Standard by default
+				undefined, // codexTransport: unset, so the default
 				undefined, // gatewayUrl: none unless set on the Models tab
 				undefined, // runOn: the provider's own model unless chosen on the Models tab
 				NO_PEER_GRANTS, // peerGrants: nothing granted unless set on the Peers tab
@@ -1739,7 +1739,7 @@ describe('NewInstanceModal', () => {
 				true, // retryOnTokenExhaustion
 				undefined, // additionalDirectories
 				false, // codexAutoResetOnExhaustion: off by default
-				'exec', // codexTransport: Standard by default
+				undefined, // codexTransport: unset, so the default
 				undefined, // gatewayUrl: none unless set on the Models tab
 				undefined, // runOn: the provider's own model unless chosen on the Models tab
 				NO_PEER_GRANTS, // peerGrants: nothing granted unless set on the Peers tab
@@ -1906,7 +1906,7 @@ describe('NewInstanceModal', () => {
 				true, // retryOnTokenExhaustion
 				undefined, // additionalDirectories
 				false, // codexAutoResetOnExhaustion: off by default
-				'exec', // codexTransport: Standard by default
+				undefined, // codexTransport: unset, so the default
 				undefined, // gatewayUrl: none unless set on the Models tab
 				undefined, // runOn: the provider's own model unless chosen on the Models tab
 				NO_PEER_GRANTS, // peerGrants: nothing granted unless set on the Peers tab
@@ -2414,7 +2414,7 @@ describe('NewInstanceModal', () => {
 					true,
 					undefined,
 					false,
-					'exec',
+					undefined, // codexTransport: a Grok agent has none
 					undefined, // gatewayUrl
 					undefined, // runOn
 					NO_PEER_GRANTS,
@@ -4056,7 +4056,7 @@ describe('NewInstanceModal', () => {
 				true, // retryOnTokenExhaustion
 				undefined, // additionalDirectories
 				false, // codexAutoResetOnExhaustion: off by default
-				'exec', // codexTransport: Standard by default
+				undefined, // codexTransport: unset, so the default
 				undefined, // gatewayUrl: none unless set on the Models tab
 				undefined, // runOn: the provider's own model unless chosen on the Models tab
 				NO_PEER_GRANTS, // peerGrants: nothing granted unless set on the Peers tab
@@ -4298,7 +4298,7 @@ describe('NewInstanceModal', () => {
 				true, // retryOnTokenExhaustion
 				undefined, // additionalDirectories
 				false, // codexAutoResetOnExhaustion: off by default
-				'exec', // codexTransport: Standard by default
+				undefined, // codexTransport: unset, so the default
 				undefined, // gatewayUrl: none unless set on the Models tab
 				undefined, // runOn: the provider's own model unless chosen on the Models tab
 				NO_PEER_GRANTS, // peerGrants: nothing granted unless set on the Peers tab
@@ -4618,7 +4618,7 @@ describe('NewInstanceModal', () => {
 				true, // retryOnTokenExhaustion
 				undefined, // additionalDirectories
 				false, // codexAutoResetOnExhaustion: off by default
-				'exec', // codexTransport: Standard by default
+				undefined, // codexTransport: Standard by default
 				undefined, // gatewayUrl: none unless set on the Models tab
 				undefined, // runOn: the provider's own model unless chosen on the Models tab
 				NO_PEER_GRANTS, // peerGrants: nothing granted unless set on the Peers tab
