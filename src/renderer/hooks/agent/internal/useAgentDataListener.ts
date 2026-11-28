@@ -24,6 +24,7 @@ import { logger } from '../../../utils/logger';
 import { removeHiddenProgressLog } from './helpers/exitTabCleanup';
 import { removeMatchingAgentErrorLog } from './helpers/agentErrorLogMatch';
 import { isAwaitingContextCompaction } from '../../../stores/retryStore';
+import { isTurnCutByQuit } from '../../../services/turnInterrupt';
 import { useOwnedSideEffectGate } from './useOwnedSessionGate';
 import type { SessionState } from '../../../types';
 import type { BatchedUpdater, ToolProgressState } from './types';
@@ -70,6 +71,9 @@ export function useAgentDataListener(deps: UseAgentDataListenerDeps): void {
 			if (tabIdFromSession && isAwaitingContextCompaction(actualSessionId, tabIdFromSession)) {
 				return;
 			}
+			// A confirmed quit cut this tab's turn and saved it ending on the cut-turn note: what
+			// its dying process still prints must not land after that note.
+			if (tabIdFromSession && isTurnCutByQuit(actualSessionId, tabIdFromSession)) return;
 
 			if (!isFromAi) {
 				deps.batchedUpdater.appendLog(actualSessionId, null, false, data);

@@ -6,6 +6,11 @@ import { createMockSession } from '../../../../helpers/mockSession';
 import { createMockAITab } from '../../../../helpers/mockTab';
 import { useRetryStore } from '../../../../../renderer/stores/retryStore';
 import type { BatchedUpdater } from '../../../../../renderer/hooks/agent/internal/types';
+import { isTurnCutByQuit } from '../../../../../renderer/services/turnInterrupt';
+
+vi.mock('../../../../../renderer/services/turnInterrupt', () => ({
+	isTurnCutByQuit: vi.fn(() => false),
+}));
 
 let handler: ((sessionId: string, data: string) => void) | undefined;
 const mockUnsubscribe = vi.fn();
@@ -145,6 +150,26 @@ describe('useAgentDataListener', () => {
 	// Claude prints "Prompt is too long" on the result envelope as ordinary
 	// output, after the error that started the compaction recovery. Rendered, it
 	// puts the failure the recovery is masking straight back into the transcript.
+	// F-H6-4 (CodeRabbit on #2204): a confirmed quit saved the cut turn ending on its note; what the
+	// dying process still prints must not land after it.
+	it('drops output from a turn a confirmed quit cut', () => {
+		const tab = createMockAITab({ id: 'tab-1' });
+		const session = createMockSession({ id: 'sess-1', aiTabs: [tab], activeTabId: 'tab-1' });
+		useSessionStore.setState({ sessions: [session] } as any);
+		vi.mocked(isTurnCutByQuit).mockImplementation(
+			(sessionId, tabId) => sessionId === 'sess-1' && tabId === 'tab-1'
+		);
+
+		const batched = makeBatched();
+		renderHook(() =>
+			useAgentDataListener({ batchedUpdater: batched, activeHiddenToolRef: makeRef() })
+		);
+		handler!('sess-1-ai-tab-1', 'late\n');
+
+		expect(batched.appendLog).not.toHaveBeenCalled();
+		vi.mocked(isTurnCutByQuit).mockImplementation(() => false);
+	});
+
 	it('drops output from a turn that failed on the context limit and is being re-run', () => {
 		const tab = createMockAITab({ id: 'tab-1' });
 		const session = createMockSession({ id: 'sess-1', aiTabs: [tab], activeTabId: 'tab-1' });

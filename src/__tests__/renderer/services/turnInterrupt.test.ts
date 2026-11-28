@@ -40,8 +40,10 @@ vi.mock('../../../renderer/services/peerMirror', async (importOriginal) => ({
 
 import {
 	interruptTurn,
+	isTurnCutByQuit,
 	keepTurnsCutByQuit,
 	registerTurnInterruptDeps,
+	resetTurnsCutByQuitForTests,
 } from '../../../renderer/services/turnInterrupt';
 import {
 	registerBatchedOutputFlush,
@@ -807,6 +809,7 @@ describe('keepTurnsCutByQuit: a quit keeps what each running turn streamed', () 
 	afterEach(() => {
 		registerBatchedOutputFlush(null);
 		registerSessionPersistenceFlush(null);
+		resetTurnsCutByQuitForTests();
 	});
 
 	it.each(['local', 'ssh'] as const)(
@@ -832,7 +835,8 @@ describe('keepTurnsCutByQuit: a quit keeps what each running turn streamed', () 
 				includeChildProcesses: false,
 				includeUnsentAnswer: true,
 			});
-			expect(order).toEqual(['output', 'read', 'save']);
+			// Output sent before main's read reaches the tab first: the cut is at that read.
+			expect(order).toEqual(['read', 'output', 'save']);
 			// The thinking row goes, as a Stop drops it; the answer is the reply; the note ends the turn.
 			const expected = ['user:go', 'stdout:line 001\nline 002\n', `system:${TURN_CANCELED_NOTE}`];
 			expect(tab('tab-b').logs.map((l) => `${l.source}:${l.text}`)).toEqual(expected);
@@ -841,6 +845,9 @@ describe('keepTurnsCutByQuit: a quit keeps what each running turn streamed', () 
 			expect(tab('tab-b').state).toBe('busy');
 			// A busy tab with no live process here is not cut by the quit.
 			expect(tab('tab-a').logs.map((l) => l.text)).toEqual(['go']);
+			// What the cut tab's process still sends during the save is dropped (CodeRabbit on #2204).
+			expect(isTurnCutByQuit('agent-1', 'tab-b')).toBe(true);
+			expect(isTurnCutByQuit('agent-1', 'tab-a')).toBe(false);
 		}
 	);
 
@@ -899,6 +906,7 @@ describe('keepTurnsCutByQuit: a quit keeps what each running turn streamed', () 
 		]);
 		expect(tab('tab-b').state).toBe('busy');
 		expect(order).toEqual(['output']);
+		expect(isTurnCutByQuit('agent-1', 'tab-b')).toBe(false);
 	});
 
 	it('changes and saves nothing when no turn runs here', async () => {

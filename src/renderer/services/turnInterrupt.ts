@@ -502,13 +502,18 @@ function settleStoppedTabs(sessionId: string, tabIds: Iterable<string>, note: Lo
  * from its queue starts in the quit's last moment. Local and SSH turns alike: both are processes
  * here, except a durable SSH turn the quit leaves running (`outlivesQuit`): it reattaches at
  * launch. Resolves once the save landed; a failure rejects, for the caller to log.
+ *
+ * The cut is at main's read: output sent before it is flushed into the tab, and each cut tab is
+ * fenced (`isTurnCutByQuit()`) in the same tick, so output its dying process sends during the save
+ * never lands after the note (CodeRabbit on #2204). The fence lives until the app exits, which a
+ * confirmed quit always does.
  */
 export async function keepTurnsCutByQuit(): Promise<void> {
-	flushBatchedOutputNow();
 	const active = await window.maestro.process.getActiveProcesses({
 		includeChildProcesses: false,
 		includeUnsentAnswer: true,
 	});
+	flushBatchedOutputNow();
 	const cut = new Map<string, Map<string, string[]>>();
 	for (const proc of active) {
 		// A durable SSH turn ("Keep turns running when the connection drops")
@@ -530,13 +535,35 @@ export async function keepTurnsCutByQuit(): Promise<void> {
 			kept = true;
 			return {
 				...s,
-				aiTabs: s.aiTabs.map((t) =>
-					t.state === 'busy' && tabs.has(t.id) ? quitCutTab(t, tabs.get(t.id)!) : t
-				),
+				aiTabs: s.aiTabs.map((t) => {
+					if (t.state !== 'busy' || !tabs.has(t.id)) return t;
+					quitCutTabKeys.add(quitCutTabKey(sessionId, t.id));
+					return quitCutTab(t, tabs.get(t.id)!);
+				}),
 			};
 		});
 	}
 	if (kept) await flushSessionPersistenceNow(useSessionStore.getState().sessions);
+}
+
+/** The tabs whose turn a confirmed quit cut (`keepTurnsCutByQuit()`). */
+const quitCutTabKeys = new Set<string>();
+
+function quitCutTabKey(sessionId: string, tabId: string): string {
+	return `${sessionId}:${tabId}`;
+}
+
+/**
+ * Whether a confirmed quit cut the turn on this tab: output its process still sends belongs to
+ * that cut turn and is dropped, so nothing lands after the cut-turn note.
+ */
+export function isTurnCutByQuit(sessionId: string, tabId: string): boolean {
+	return quitCutTabKeys.has(quitCutTabKey(sessionId, tabId));
+}
+
+/** Tests only: forget the tabs earlier quits cut. */
+export function resetTurnsCutByQuitForTests(): void {
+	quitCutTabKeys.clear();
 }
 
 /** A tab whose turn a quit cut: its streamed `answers` kept as the reply, then the cut-turn note. */
