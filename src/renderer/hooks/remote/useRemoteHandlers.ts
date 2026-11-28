@@ -19,7 +19,7 @@ import {
 	DEFAULT_CAPABILITIES,
 	type AgentCapabilities,
 } from '../agent/useAgentCapabilities';
-import { useSessionStore, updateAiTab } from '../../stores/sessionStore';
+import { useSessionStore, updateAiTab, updateSessionWith } from '../../stores/sessionStore';
 import { useUIStore } from '../../stores/uiStore';
 import {
 	getActiveTab,
@@ -228,11 +228,8 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 				pianolaDispatchId,
 			} = customEvent.detail;
 
-			// The CLI's `dispatch` success flag is this ack, not the fact that an
-			// IPC send happened. `accepted: true` means the command reached the
-			// spawn/queue logic - delivery, not execution - so it is sent as the
-			// prompt is handed over, never after the agent replies. Every drop
-			// branch below answers `false` with the reason it dropped.
+			// Direct AI dispatch confirms native start. Queue paths confirm handover.
+			// Neither waits for the provider's turn to finish.
 			let receiptSent = false;
 			const reportDelivery = (
 				accepted: boolean,
@@ -799,22 +796,20 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 
 				let refusal = 'session-not-found';
 				const launchFingerprint = canonicalJson(launchSettings);
-				setSessions((prev) => {
-					const s = prev.find((entry) => entry.id === sessionId);
-					if (!s) return prev;
+				updateSessionWith(sessionId, (s) => {
 					if (
 						disposed ||
 						(pianolaDispatchId &&
 							!managedDispatchTargetAvailable(s, requestedTabId, webInputMode || s.inputMode))
 					) {
 						refusal = 'DispatchTargetUnavailable';
-						return prev;
+						return s;
 					}
 
 					const currentTab = s.aiTabs?.find((tab) => tab.id === dispatchTabId);
 					if (!currentTab) {
 						refusal = `tab-closed-before-spawn:${dispatchTabId}`;
-						return prev;
+						return s;
 					}
 					const livePermissionMode =
 						currentTab.readOnlyMode === true ? 'readonly' : resolveTabPermissionMode(currentTab);
@@ -831,14 +826,14 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 						canonicalJson(remoteLaunchSettings(s)) !== launchFingerprint
 					) {
 						refusal = 'dispatch-target-changed';
-						return prev;
+						return s;
 					}
 					const processId = `${sessionId}-ai-${currentTab.id}`;
 					// The user row and reservation are committed together. Force can
 					// interleave with a running turn after its remote spawn is confirmed.
 					if (pendingRemoteStarts.has(processId) || (currentTab.state === 'busy' && !force)) {
 						refusal = 'tab-busy';
-						return prev;
+						return s;
 					}
 
 					targetSessionId = processId;
@@ -860,19 +855,15 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 							: tab
 					);
 
-					return prev.map((entry) =>
-						entry === s
-							? {
-									...s,
-									state: 'busy' as SessionState,
-									busySource: 'ai',
-									thinkingStartTime: Date.now(),
-									currentCycleTokens: 0,
-									currentCycleBytes: 0,
-									aiTabs: updatedAiTabs,
-								}
-							: entry
-					);
+					return {
+						...s,
+						state: 'busy' as const,
+						busySource: 'ai',
+						thinkingStartTime: Date.now(),
+						currentCycleTokens: 0,
+						currentCycleBytes: 0,
+						aiTabs: updatedAiTabs,
+					};
 				});
 				if (!targetSessionId) {
 					reportDelivery(false, refusal);
@@ -996,43 +987,40 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 					source: 'system',
 					text: `Error: Failed to process remote command - ${errorMessage}`,
 				};
-				setSessions((prev) =>
-					prev.map((s) => {
-						if (s.id !== sessionId || s.createdAt !== session.createdAt) return s;
-						const liveTab = s.aiTabs?.find((tab) => tab.id === dispatchTabId);
-						const tab = liveTab ?? s.orphanedThinkingTabs?.find((tab) => tab.id === dispatchTabId);
-						if (!tab || tab.createdAt !== tabCreatedAt) return s;
+				updateSessionWith(sessionId, (s) => {
+					if (s.createdAt !== session.createdAt) return s;
+					const liveTab = s.aiTabs?.find((tab) => tab.id === dispatchTabId);
+					const tab = liveTab ?? s.orphanedThinkingTabs?.find((tab) => tab.id === dispatchTabId);
+					if (!tab || tab.createdAt !== tabCreatedAt) return s;
 
-						// A restored tab can still carry our exact pending busy interval.
-						// Release only that interval, and keep stale error output out of restored tabs.
-						const ownsBusy =
-							!isSpawnCollision &&
-							busyOwner?.tabId === tab.id &&
-							tab.state === 'busy' &&
-							tab.thinkingStartTime === busyOwner.startedAt &&
-							tab.logs.filter((entry) => entry.source === 'user').at(-1)?.id ===
-								busyOwner.boundaryId;
-						const withLog =
-							liveTab && !targetLifetime.removed && !disposed
-								? {
-										...s,
-										aiTabs: s.aiTabs.map((tab) =>
-											tab === liveTab ? { ...tab, logs: [...tab.logs, errorLogEntry] } : tab
-										),
-									}
-								: s;
-						if (!ownsBusy) return withLog;
-						const settled = settleTabThinkingState(withLog, tab.id);
-						return withLog.busySource === 'terminal'
+					// A restored tab can still carry our exact pending busy interval.
+					// Release only that interval, and keep stale error output out of restored tabs.
+					const ownsBusy =
+						!isSpawnCollision &&
+						busyOwner?.tabId === tab.id &&
+						tab.state === 'busy' &&
+						tab.thinkingStartTime === busyOwner.startedAt &&
+						tab.logs.filter((entry) => entry.source === 'user').at(-1)?.id === busyOwner.boundaryId;
+					const withLog =
+						liveTab && !targetLifetime.removed && !disposed
 							? {
-									...settled,
-									state: withLog.state,
-									busySource: withLog.busySource,
-									thinkingStartTime: withLog.thinkingStartTime,
+									...s,
+									aiTabs: s.aiTabs.map((tab) =>
+										tab === liveTab ? { ...tab, logs: [...tab.logs, errorLogEntry] } : tab
+									),
 								}
-							: settled;
-					})
-				);
+							: s;
+					if (!ownsBusy) return withLog;
+					const settled = settleTabThinkingState(withLog, tab.id);
+					return withLog.busySource === 'terminal'
+						? {
+								...settled,
+								state: withLog.state,
+								busySource: withLog.busySource,
+								thinkingStartTime: withLog.thinkingStartTime,
+							}
+						: settled;
+				});
 			} finally {
 				if (pendingStartId) pendingRemoteStarts.delete(pendingStartId);
 			}
