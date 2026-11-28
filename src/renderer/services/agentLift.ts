@@ -18,6 +18,7 @@ import type {
 	DesktopStopHostAnswer,
 	DesktopStopHostOptions,
 } from '../../main/federation/stop-host';
+import type { DesktopHostStatusAnswer } from '../../main/federation/host-status';
 import type {
 	DesktopSetupHostAnswer,
 	DesktopSetupHostOptions,
@@ -77,6 +78,23 @@ export async function setupRemoteHostFromWindow(
 		notifyToast({ color: 'red', title: 'Could not set up the host', message: answer.error });
 	}
 	return answer;
+}
+
+/**
+ * Edit Agent > SSH > Hosted agent: whether the SSH remote's Maestro is installed, running, and new
+ * enough for hosted agents. Main runs the same check as `maestro-cli remote-host status`; it reads
+ * only, needs no peer mirror, and never dials a disabled or opted-out remote.
+ */
+export async function checkRemoteHost(remoteId: string): Promise<DesktopHostStatusAnswer> {
+	const api = window.maestro?.federation;
+	if (!api) {
+		return { ok: false, code: 'FEDERATION_NOT_RUNNING', error: FEDERATION_NOT_RUNNING_MESSAGE };
+	}
+	try {
+		return await api.hostStatus(remoteId);
+	} catch (error) {
+		return { ok: false, code: 'HOST_STATUS_FAILED', error: ipcErrorMessage(error) };
+	}
 }
 
 /**

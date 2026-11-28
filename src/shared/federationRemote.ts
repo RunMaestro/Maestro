@@ -37,5 +37,5 @@ export function withFederationOff<T extends Pick<SshRemoteConfig, 'id' | 'federa
 
 /** What a person reads once Stop Host or Remove Host switched Federation off for the remote. */
 export function federationTurnedOffNote(remoteName: string): string {
-	return `Federation is now off for ${remoteName}, so Maestro does not start the host there again. Switch it back on in the remote's SSH Hosts settings, or with maestro-cli update-ssh-remote <id> --federation on.`;
+	return `Hosted agents are now off for ${remoteName}, so Maestro does not start the host there again. Switch them back on in the remote's SSH Hosts settings, or with maestro-cli update-ssh-remote <id> --federation on.`;
 }

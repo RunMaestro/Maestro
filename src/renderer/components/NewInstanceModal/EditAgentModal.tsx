@@ -38,6 +38,7 @@ import { AgentConfigPanel } from '../shared/AgentConfigPanel';
 import { useHomeDir } from '../../hooks/utils/useHomeDir';
 import { useAgentModelEffortOptions } from '../../hooks/agent/useAgentModelEffortOptions';
 import { SshRemoteSelector } from '../shared/SshRemoteSelector';
+import { HostedAgentSection } from './HostedAgentSection';
 import { getEffortConfigKey } from '../../utils/agentEffort';
 import { safeClipboardWrite } from '../../utils/clipboard';
 import { getAgentDisplayName } from '../../../shared/agentMetadata';
@@ -1367,6 +1368,14 @@ export function EditAgentModal({
 					sshRemoteConfig={sshRemoteConfig}
 					onSshRemoteConfigChange={setSshRemoteConfig}
 				/>
+				{session && (
+					<HostedAgentSection
+						theme={theme}
+						session={session}
+						sshRemotes={sshRemotes}
+						draftRemoteId={sshRemoteConfig?.enabled ? sshRemoteConfig.remoteId : null}
+					/>
+				)}
 			</div>
 		</Modal>
 	);

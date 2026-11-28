@@ -15,6 +15,7 @@
  */
 
 import { app, ipcMain } from 'electron';
+import { hostStatusFromDesktop, type DesktopHostStatusAnswer } from '../../federation/host-status';
 import { FEDERATION_NOT_RUNNING_MESSAGE } from '../../../shared/federationCommands';
 import type { MirrorPeerSummary } from '../../../shared/maestro-lib/client/peer-mirror';
 import type { LogEntryRecord } from '../../../shared/maestro-lib/store/transcript';
@@ -568,6 +569,23 @@ export function registerFederationHandlers(deps: FederationHandlerDeps): void {
 					readSetupOptions(options),
 					setupDeps
 				)
+		)
+	);
+	// Edit Agent > SSH > Hosted agent: the same check as `maestro-cli remote-host status`. Reads
+	// only; needs no peer mirror, so it answers with hosted agents off too.
+	ipcMain.handle(
+		'federation:hostStatus',
+		withIpcErrorLogging(
+			opts('hostStatus'),
+			async (remoteId: unknown): Promise<DesktopHostStatusAnswer> =>
+				hostStatusFromDesktop(requireId(remoteId, 'SSH remote id'), {
+					readRemotes: () => {
+						const remotes = deps.readSshRemotes();
+						return Array.isArray(remotes) ? (remotes as SshRemoteConfig[]) : [];
+					},
+					service: getPeerMirrorService,
+					localVersion: () => app.getVersion(),
+				})
 		)
 	);
 	// Settings > SSH Hosts Stop Host / Remove Host: the same `stopRemoteHost()` as

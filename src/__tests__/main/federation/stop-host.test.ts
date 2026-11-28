@@ -69,7 +69,7 @@ describe('stopHostFromDesktop', () => {
 			expect(answer.message).toContain(
 				'The host on build is stopped. Its boot service is disabled, so it does not come back after a reboot.'
 			);
-			expect(answer.message).toContain('Federation is now off for build');
+			expect(answer.message).toContain('Hosted agents are now off for build');
 		}
 		// Automatic Federation skips a remote whose switch is off, so it does not start the host again.
 		expect(d.writeRemotes).toHaveBeenCalledWith([{ ...remote, federation: false }]);

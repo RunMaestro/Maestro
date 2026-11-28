@@ -2741,7 +2741,11 @@ describe('EditAgentModal', () => {
 				pickerDisabled: picker.disabled,
 				extraDirPlaceholder: !!screen.queryByPlaceholderText('/path/to/directory or ~/path'),
 			};
-			const text = view.container.ownerDocument.body.textContent;
+			// The Hosted agent switch is the mode setting itself (as the SSH selector is), so it is
+			// the one place a mode word may appear: read the rest of the modal without it.
+			const body = view.container.ownerDocument.body.cloneNode(true) as HTMLElement;
+			body.querySelector('[data-testid="hosted-agent-section"]')?.remove();
+			const text = body.textContent;
 			await browseAndPick(mode, () => fireEvent.click(picker), '/picked/project');
 			const pickedValue = input.value;
 			resetPathPicker();
