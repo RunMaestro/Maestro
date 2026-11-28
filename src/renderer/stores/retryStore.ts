@@ -1364,15 +1364,6 @@ function isWaitingToCompact(entry: RetryEntry | undefined): entry is RetryEntry 
 }
 
 /**
- * Called from the process-exit listener once it has finished settling the tab.
- * If the turn that just exited is one a compaction is waiting on, start it.
- *
- * Tied to the exit rather than to a timer for two reasons. The compaction is a
- * second process on the same provider session, and the first must be gone. And
- * the exit listener reads an in-flight entry on exit as a resend that settled:
- * firing any earlier would have the failed turn's own exit clear the recovery.
- */
-/**
  * Mark a connection outage's card as cutting a reply (`OutageRecord.cutReply`) when the turn
  * running in `logs` had streamed reply text before the link dropped. Called once, on the first
  * failure of the outage, after that text is in the tab (F-H6-3).
@@ -1389,6 +1380,15 @@ export function noteOutageCutReply(outageId: string, logs: readonly LogEntry[] |
 	}
 }
 
+/**
+ * Called from the process-exit listener once it has finished settling the tab.
+ * If the turn that just exited is one a compaction is waiting on, start it.
+ *
+ * Tied to the exit rather than to a timer for two reasons. The compaction is a
+ * second process on the same provider session, and the first must be gone. And
+ * the exit listener reads an in-flight entry on exit as a resend that settled:
+ * firing any earlier would have the failed turn's own exit clear the recovery.
+ */
 export function noteFailedTurnExited(sessionId: string, tabId: string): void {
 	const key = keyFor(sessionId, tabId);
 	if (!isWaitingToCompact(useRetryStore.getState().retries[key])) return;
