@@ -21,6 +21,7 @@ import { migrationHoldsTurns } from '../../shared/maestro-lib/translation/sessio
 
 import { create } from 'zustand';
 import type {
+	AITab,
 	Session,
 	SessionState,
 	AgentConfig,
@@ -1191,21 +1192,25 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 					if (isTransientCollision) return recovered;
 
 					const resolvedTabId = recoveryItem.tabId;
-					const targetTabExists = recovered.aiTabs?.some((tab) => tab.id === resolvedTabId);
-					if (!targetTabExists) {
-						logger.error(
-							'[processQueuedItem error] Target tab not found - error log dropped',
-							undefined,
-							{ sessionId, resolvedTabId }
-						);
-						return recovered;
+					const withError = (tab: AITab): AITab =>
+						tab.id === resolvedTabId ? { ...tab, logs: [...tab.logs, errorLogEntry] } : tab;
+					if (recovered.aiTabs?.some((tab) => tab.id === resolvedTabId)) {
+						return { ...recovered, aiTabs: recovered.aiTabs.map(withError) };
 					}
-					return {
-						...recovered,
-						aiTabs: recovered.aiTabs.map((tab) =>
-							tab.id === resolvedTabId ? { ...tab, logs: [...tab.logs, errorLogEntry] } : tab
-						),
-					};
+					// A closed tab's queued work dispatches from orphanedThinkingTabs: its record keeps the
+					// refusal too (CodeRabbit on #2204).
+					if (recovered.orphanedThinkingTabs?.some((tab) => tab.id === resolvedTabId)) {
+						return {
+							...recovered,
+							orphanedThinkingTabs: recovered.orphanedThinkingTabs.map(withError),
+						};
+					}
+					logger.error(
+						'[processQueuedItem error] Target tab not found - error log dropped',
+						undefined,
+						{ sessionId, resolvedTabId }
+					);
+					return recovered;
 				})
 			);
 

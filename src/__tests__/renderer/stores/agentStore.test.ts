@@ -3304,13 +3304,13 @@ describe('agentStore', () => {
 			consoleSpy.mockRestore();
 		});
 
-		it('logs a diagnostic instead of silently dropping the error when the resolved tab no longer exists in aiTabs', async () => {
+		it('keeps the error on a closed tab whose queued work dispatches from orphanedThinkingTabs', async () => {
 			mockSpawn.mockRejectedValueOnce(new Error('Spawn failed'));
 			const consoleSpy = vi.spyOn(logger, 'error').mockImplementation(() => {});
 
 			// tab-1 was closed while it had queued work, so it now lives in
 			// orphanedThinkingTabs (not aiTabs) - it's still a valid spawn target,
-			// but the catch block's error log has nowhere in aiTabs to land.
+			// and its record keeps the failure (CodeRabbit on #2204).
 			const session = createMockSession({
 				id: 'session-1',
 				state: 'busy',
@@ -3350,13 +3350,19 @@ describe('agentStore', () => {
 				useAgentStore.getState().processQueuedItem('session-1', item, defaultDeps)
 			).rejects.toThrow('Spawn failed');
 
-			expect(consoleSpy).toHaveBeenCalledWith(
+			expect(consoleSpy).not.toHaveBeenCalledWith(
 				'[processQueuedItem error] Target tab not found - error log dropped',
 				undefined,
-				{ sessionId: 'session-1', resolvedTabId: 'tab-1' }
+				expect.anything()
 			);
 
 			const updated = useSessionStore.getState().sessions[0];
+			expect(updated.orphanedThinkingTabs?.[0].logs).toEqual([
+				expect.objectContaining({
+					source: 'error',
+					text: expect.stringContaining('Spawn failed'),
+				}),
+			]);
 			const tab2 = updated.aiTabs.find((t) => t.id === 'tab-2')!;
 			expect(tab2.logs).toHaveLength(0);
 
