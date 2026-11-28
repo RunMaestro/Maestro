@@ -33,6 +33,7 @@ type State = {
 	observedRisk: PianolaRisk;
 	reason?: string;
 	freshBoundaryId?: string;
+	runStartedRevision?: number;
 	/** Metadata only, retained before an authenticated queued submission. */
 	queuedSubmission?: { boundaryId: string; rowRevision: number; base: CurrentTurnRead };
 	pendingAnnouncement?: string;
@@ -477,6 +478,7 @@ export class NativeCurrentTurns {
 			turnId: boundaryId ?? null,
 		};
 		state.reason = valid ? undefined : 'missing-native-boundary';
+		state.runStartedRevision = valid ? state.cursor.revision : undefined;
 		if (valid) {
 			state.observedRisk = 'low';
 			state.freshBoundaryId = undefined;
@@ -684,6 +686,7 @@ export class NativeCurrentTurns {
 			version: 1,
 			cursor,
 			status: 'complete',
+			runStartedRevision: state.runStartedRevision,
 			observedRisk: state.observedRisk,
 			...(state.enrollment && { enrollment: { ...state.enrollment } }),
 			entryCount: state.order.length,

@@ -411,10 +411,16 @@ describe('atomic legacy handover', () => {
 			const before = activeStore.readSupervisorTargets();
 			const overlappingCheckpoint = activeStore.readScopeCheckpoint(overlappingId);
 			const result = await migrate(target);
-			if (createdAt === 0) {
+			const transferred = !targetPaused && createdAt !== 0 && !overlappingPaused;
+			if (targetPaused) {
+				expect(result).toMatchObject({ status: 'registered', watchIds: [] });
+				expect(callerRuns.resolve(client)).toBeDefined();
+			} else if (!transferred) {
 				expect(result).toMatchObject({
 					status: 'NeedsConfiguration',
-					reason: expect.stringContaining(overlappingId),
+					reason: expect.stringContaining(
+						createdAt === 0 ? overlappingId : 'without the selected scope'
+					),
 				});
 				expect(activeStore.readSupervisorTargets()).toEqual(before);
 				expect(activeStore.readScopeCheckpoint(scopeId)).toBeNull();
@@ -436,7 +442,7 @@ describe('atomic legacy handover', () => {
 			snapshot.tabs[0].paused = false;
 			supervisor.reconcile();
 			expect(ownership('old')).toEqual(
-				createdAt === 0 ? { kind: 'explicit-watch' } : { kind: 'scope', scopeId }
+				transferred ? { kind: 'scope', scopeId } : { kind: 'explicit-watch' }
 			);
 			await cycle(overlappingId);
 			if (createdAt !== 0) await cycle(scopeId);
@@ -659,6 +665,7 @@ describe('atomic legacy handover', () => {
 		await migrate(scope(), () => true);
 		expect(store.readSupervisorTargets().find((t) => t.id === scopeId)?.enabled).toBe(false);
 		expect(ownership('new')).toMatchObject({ kind: 'excluded', reason: 'disabled scope' });
+		expect(ownership('old')).toEqual({ kind: 'explicit-watch' });
 		await store.updateSupervisorTargetsAsync((targets) =>
 			targets.map((t) => (t.id === scopeId ? { ...t, enabled: true } : t))
 		);
@@ -675,6 +682,8 @@ describe('atomic legacy handover', () => {
 				excludedAgentIds: [],
 			},
 		});
+		expect(ownership('old')).toEqual({ kind: 'explicit-watch' });
+		expect(await migrate(scope(), () => true)).toMatchObject({ status: 'migrated' });
 		expect(ownership('old')).toEqual({ kind: 'scope', scopeId });
 	});
 });

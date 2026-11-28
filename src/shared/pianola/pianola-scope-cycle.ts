@@ -56,6 +56,9 @@ export interface PianolaScopeSnapshotTab extends PianolaScopeTab {
 	busy: boolean;
 	nativeQuestion?: NativeQuestionRequest;
 	enrollment?: CurrentTurnRead['cursor'];
+	/** Persisted history plus a bound incomplete native turn may establish a handover fence. */
+	historicalHandover?: CurrentTurnRead['cursor'];
+	runStartedRevision?: number;
 	cursorAvailable: boolean;
 	cursor: PianolaScopeCursor | null;
 }
@@ -301,6 +304,18 @@ export function pianolaScopeSnapshotFromDesktop(raw: unknown): PianolaScopeSnaps
 			typeof info.busy !== 'boolean'
 		)
 			throw new PianolaCensusError('Incomplete native supervision tab metadata');
+		const native = info.currentTurn;
+		const historicalHandover =
+			native?.status === 'incomplete' &&
+			isCurrentTurnCursor(native.cursor) &&
+			native.cursor.agentId === tab.agentId &&
+			native.cursor.tabId === tab.tabId &&
+			native.cursor.createdAt === tab.createdAt &&
+			info.cursorAvailable === true &&
+			info.cursor !== null &&
+			isPianolaScopeCursor(info.cursor)
+				? native.cursor
+				: undefined;
 		return {
 			agentId: tab.agentId,
 			tabId: tab.tabId,
@@ -311,7 +326,9 @@ export function pianolaScopeSnapshotFromDesktop(raw: unknown): PianolaScopeSnaps
 			nativeQuestion: info.nativeQuestion,
 			consult: info.consult,
 			ephemeral: info.ephemeral,
-			enrollment: info.currentTurn?.enrollment,
+			enrollment: native?.enrollment,
+			historicalHandover,
+			runStartedRevision: native?.runStartedRevision,
 			cursorAvailable: info.currentTurn
 				? info.currentTurn.status === 'empty-enrollment' ||
 					(info.currentTurn.status === 'complete' && !!info.currentTurn.lastEntry)
@@ -390,6 +407,26 @@ function sameCursor(a: PianolaScopeCursor | null, b: PianolaScopeCursor | null):
  * Only a proven question-free enrollment row may develop its first question.
  * Different hashes cannot distinguish a new ask from a historical paraphrase.
  */
+function isPostHandoverTurn(
+	tab: PianolaScopeSnapshotTab,
+	handover: CurrentTurnRead['cursor']
+): boolean {
+	const cursor = tab.cursor?.native;
+	const started = tab.runStartedRevision;
+	return (
+		!!cursor?.runId &&
+		!!cursor.turnId &&
+		cursor.createdAt === handover.createdAt &&
+		cursor.provider === handover.provider &&
+		typeof started === 'number' &&
+		Number.isSafeInteger(started) &&
+		started > 0 &&
+		started <= cursor.revision &&
+		// A new host generation has no retained run from the previous generation.
+		(cursor.generation !== handover.generation || started > handover.revision)
+	);
+}
+
 function freshNativeStream(saved: PianolaScopeCheckpointTab, cursor: PianolaScopeCursor): boolean {
 	const base = saved.baseline;
 	return !!(
@@ -646,6 +683,16 @@ export async function runPianolaScopeCycle(
 			if (saved) delete saved.emptyEnrollment;
 		}
 		if (!tab.cursorAvailable && firstNativeTurn) continue;
+		const binding = pianolaScopeBindingFingerprint(scope, tab.agentId, snapshot.owners);
+		const atHandover = saved?.handover;
+		const afterHandover = atHandover && isPostHandoverTurn(tab, atHandover);
+		if (tab.cursorAvailable && atHandover && !afterHandover) continue;
+		const firstHandoverTurn =
+			afterHandover &&
+			!tab.paused &&
+			!resume &&
+			!configurationChanged &&
+			saved?.bindingFingerprint === binding;
 		if (!tab.cursorAvailable) {
 			// Persist even first-enrollment failures: otherwise a missing cursor
 			// disappears from the status API entirely.
@@ -691,29 +738,29 @@ export async function runPianolaScopeCycle(
 				saved.baselineBusy === false &&
 				tab.cursor?.id === saved.baseline.id &&
 				tab.cursor.count === saved.baseline.count);
-		const binding = pianolaScopeBindingFingerprint(scope, tab.agentId, snapshot.owners);
 		const needsBaseline =
-			firstActivation ||
-			resume ||
-			saved?.status !== 'active' ||
-			saved.bindingFingerprint !== binding ||
-			(!firstNativeTurn &&
-				!!tab.cursor?.native &&
-				(!saved?.lastSeen?.native ||
-					canonicalJson({
-						...saved.lastSeen.native,
-						revision: 0,
-						runId: null,
-						turnId: null,
-						agentSessionId: null,
-					}) !==
+			!firstHandoverTurn &&
+			(firstActivation ||
+				resume ||
+				saved?.status !== 'active' ||
+				saved.bindingFingerprint !== binding ||
+				(!firstNativeTurn &&
+					!!tab.cursor?.native &&
+					(!saved?.lastSeen?.native ||
 						canonicalJson({
-							...tab.cursor.native,
+							...saved.lastSeen.native,
 							revision: 0,
 							runId: null,
 							turnId: null,
 							agentSessionId: null,
-						})));
+						}) !==
+							canonicalJson({
+								...tab.cursor.native,
+								revision: 0,
+								runId: null,
+								turnId: null,
+								agentSessionId: null,
+							}))));
 		if (!saved) {
 			// Only a genuinely new host-created tab may expose its first ask. An
 			// old/unknown timestamp, re-enrollment or ownership change baselines it.
@@ -751,6 +798,7 @@ export async function runPianolaScopeCycle(
 			checkpoint.tabs.push(saved);
 			savedByKey.set(key, saved);
 		} else if (needsBaseline || tab.paused) {
+			delete saved.handover;
 			saved.emptyEnrollment = tab.enrollment;
 			saved.baseline = tab.cursor;
 			saved.nativeStreamingBaseline =
@@ -766,6 +814,7 @@ export async function runPianolaScopeCycle(
 			saved.status = tab.paused ? 'suspended' : 'active';
 			// An unresolved intent survives loss of ownership, disable and close.
 		}
+		if (firstHandoverTurn && saved.status === 'suspended') saved.status = 'active';
 		// A renewed scope cannot reuse a streaming exception from its old enrollment.
 		if (configurationChanged) saved.nativeStreamingBaseline = false;
 		// A transcript failure persists until an actual successful retry. An
@@ -1235,6 +1284,7 @@ export async function runPianolaScopeCycle(
 				: undefined;
 			saved.baselineBusy = false;
 			saved.lastSeen = tab.cursor;
+			delete saved.handover;
 			saved.unresolvedIntent = null;
 			if (iteration.result.record || saved.state.pendingRetry || saved.state.pendingHandoff)
 				persist(true);
@@ -1393,6 +1443,7 @@ export function validatePianolaScopeDelivery(
 		checkpoint.configurationFingerprint !== guard.configurationFingerprint ||
 		snapshot.capturedAt < (checkpoint.lastSnapshotAt ?? checkpoint.activatedAt) ||
 		!saved ||
+		(saved.handover !== undefined && !isPostHandoverTurn(tab, saved.handover)) ||
 		(!guard.nativeQuestion &&
 			(requireIntent || !!guard.cursor.native) &&
 			!saved.baselineBusy &&

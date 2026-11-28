@@ -18,6 +18,7 @@ import { pianolaPersistenceConsumer } from '../../../../main/ipc/bootstrap/piano
 import { PianolaSupervisor } from '../../../../main/pianola/pianola-supervisor';
 import { configurePianolaScope } from '../../../../main/pianola/pianola-legacy-migration';
 import {
+	admitPianolaScopeReply,
 	pianolaScopeSnapshotFromDesktop,
 	validatePianolaScopeDelivery,
 	runPianolaScopeCycle,
@@ -6528,7 +6529,7 @@ describe('persistence IPC handlers', () => {
 			expect(onSessionsPersisted).toHaveBeenCalledWith([newcomer], [newcomer], ['s1']);
 		});
 
-		it.each(['persistence', 'plugin'] as const)(
+		it.each(['persistence', 'plugin', 'legacy-consult', 'legacy-incomplete'] as const)(
 			'composes %s lifecycle, owner enrollment, native census and the first real question',
 			async (adapter) => {
 				const root = os.tmpdir();
@@ -6540,6 +6541,7 @@ describe('persistence IPC handlers', () => {
 					indent: 2,
 					trailingNewline: true,
 				});
+				const migrating = adapter.startsWith('legacy-');
 				const scopeId = generateUUID();
 				const agentId = generateUUID();
 				let tabId = generateUUID();
@@ -6549,7 +6551,7 @@ describe('persistence IPC handlers', () => {
 					cwd: directory,
 					toolType: 'codex',
 					groupId: null,
-					aiTabs: [{ id: tab, createdAt: 10, state: 'idle', logs: [] }],
+					aiTabs: [{ id: tab, createdAt: 10, state: 'idle', logs: [] as unknown[] }],
 					...extra,
 				});
 				let agent = make(agentId, tabId);
@@ -6651,7 +6653,7 @@ describe('persistence IPC handlers', () => {
 								sequence: sender === 42 ? ++sequence : 1,
 								createdAt: agent.aiTabs[0].createdAt,
 								provider: 'codex',
-								emptyCreation: adapter === 'persistence' && empty,
+								emptyCreation: adapter !== 'plugin' && empty,
 							},
 						}
 					);
@@ -6675,12 +6677,32 @@ describe('persistence IPC handlers', () => {
 						{
 							store,
 							snapshot: census,
-							canFence: () => false,
+							canFence: () => migrating,
 							featureEnabled: () => true,
 							ownerAuthorized: () => true,
 							readRules: store.readRulesResult,
 						}
 					);
+				if (migrating)
+					store.writeRules([
+						{
+							id: 'fixture-naming',
+							scope: 'global',
+							enabled: true,
+							priority: 1,
+							match: { kinds: ['question'], maxRisk: 'low' },
+							action: 'auto_answer',
+							answer: 'Use count.',
+							createdAt: 1,
+							updatedAt: 1,
+						},
+					]);
+				const dispatch = vi.fn<PianolaScopeCycleDeps['dispatch']>(
+					async (_target, answer, guard) => {
+						admitPianolaScopeReply(guard, answer, census(), store);
+						return { status: 'accepted' };
+					}
+				);
 				const watch: PianolaScopeCycleDeps['watch'] = {
 					...(adapter === 'plugin' && {
 						resolveProfile: () => ({
@@ -6688,7 +6710,7 @@ describe('persistence IPC handlers', () => {
 							updatedAt: 1,
 						}),
 					}),
-					readRules: () => [],
+					readRules: store.readRules,
 					recordDecision: store.appendDecision,
 					now: () => new Date().toISOString(),
 					genId: generateUUID,
@@ -6717,7 +6739,7 @@ describe('persistence IPC handlers', () => {
 							readSnapshot: async () => census(),
 							readTranscript,
 							watch,
-							dispatch: async () => ({ status: 'accepted' }),
+							dispatch,
 							requestJudgment,
 						},
 						{ dryRun: false }
@@ -6763,39 +6785,107 @@ describe('persistence IPC handlers', () => {
 					expect(
 						JSON.parse(readFileSync(file, 'utf8')).map((row: { id: string }) => row.id)
 					).toContain(agentId);
-					expect(consumer).toHaveBeenCalledTimes(adapter === 'persistence' ? 1 : 0);
-					expect(spawn).toHaveBeenCalledTimes(adapter === 'persistence' ? 0 : 1);
+					expect(consumer).toHaveBeenCalledTimes(adapter !== 'plugin' ? 1 : 0);
+					expect(spawn).toHaveBeenCalledTimes(adapter !== 'plugin' ? 0 : 1);
 					// An unknown empty disk window and a non-owner publisher cannot enroll.
 					expect(census().tabs.find((tab) => tab.tabId === tabId)?.cursorAvailable).toBe(false);
 					publish([], [], true, 99);
-					if (adapter === 'persistence')
-						await expect(configure()).rejects.toThrow('Migration cursor unavailable');
+					if (adapter !== 'plugin')
+						expect(await configure()).toMatchObject({
+							status: 'NeedsConfiguration',
+							reason: expect.stringContaining('Migration cursor unavailable'),
+						});
 					else {
 						await cycle();
 						expect(store.readScopeCheckpoint(scopeId)?.tabs[0].coverage?.status).toBe('blocked');
 					}
-					publish([], [], true);
-					expect(census().tabs.find((tab) => tab.tabId === tabId)).toMatchObject({
-						cursorAvailable: true,
-						cursor: null,
-					});
-					if (adapter === 'persistence')
-						expect(await configure()).toMatchObject({ status: 'registered' });
+					if (migrating) {
+						const legacy = {
+							id: generateUUID(),
+							kind: 'watch' as const,
+							agentId,
+							tabId,
+							enabled: true,
+							createdAt: 1,
+						};
+						store.upsertSupervisorTarget(legacy);
+						expect(await configure()).toMatchObject({
+							status: 'NeedsConfiguration',
+							reason: expect.stringContaining('Migration cursor unavailable'),
+						});
+						expect(store.readSupervisorTargets()).toEqual([legacy]);
+						expect(store.readScopeCheckpoint(scopeId)).toBeNull();
+					}
+					if (adapter === 'legacy-consult') {
+						agent = {
+							...agent,
+							aiTabs: [
+								...agent.aiTabs,
+								{
+									...agent.aiTabs[0],
+									...{
+										id: generateUUID(),
+										name: '↩ Pianola',
+										hidden: true,
+										consultOrigin: { sourceSessionId: 'manager', sourceTabId: 'manager-tab' },
+									},
+								},
+							],
+						};
+						sessions = sessions.map((row) => (row.id === agentId ? agent : row));
+						expect(census().tabs.find((tab) => tab.tabId === agent.aiTabs[1].id)).toMatchObject({
+							consult: true,
+							cursorAvailable: false,
+						});
+					}
+					if (adapter === 'legacy-incomplete') {
+						const historical = {
+							id: 'historical',
+							source: 'ai',
+							text: 'Should I name it old or older?',
+							timestamp: 10,
+						};
+						publish([historical], [historical.id], true);
+						const existing = sessions.find((row) => row.id === agentId)!;
+						existing.aiTabs[0] = { ...existing.aiTabs[0], ...{ logs: [historical] } };
+						const native = callbacks.setListDesktopSessionsCallback() as {
+							sessions: Array<{ tabId: string; supervision: unknown }>;
+						};
+						expect(native.sessions.find((tab) => tab.tabId === tabId)?.supervision).toMatchObject({
+							cursor: { id: historical.id },
+							currentTurn: { status: 'incomplete' },
+						});
+					} else {
+						publish([], [], true);
+						expect(census().tabs.find((tab) => tab.tabId === tabId)).toMatchObject({
+							cursorAvailable: true,
+							cursor: null,
+						});
+					}
+					if (adapter !== 'plugin')
+						expect(await configure()).toMatchObject({
+							status: migrating ? 'migrated' : 'registered',
+						});
 					else await cycle();
-					expect(store.readScopeCheckpoint(scopeId)?.tabs[0]).toMatchObject({
-						baseline: null,
-						emptyEnrollment: { runId: null, turnId: null },
-					});
+					expect(store.readScopeCheckpoint(scopeId)?.tabs).toHaveLength(1);
+					if (adapter !== 'legacy-incomplete')
+						expect(store.readScopeCheckpoint(scopeId)?.tabs[0]).toMatchObject({
+							baseline: null,
+							emptyEnrollment: { runId: null, turnId: null },
+						});
 					await cycle();
 					expect(readTranscript).not.toHaveBeenCalled();
 					expect(requestJudgment).not.toHaveBeenCalled();
 					// Duplicate durable notifications reconcile one scope, never initial tab watches.
 					await handlers.get('sessions:setMany')!({}, [agent], []);
 					await handlers.get('sessions:setMany')!({}, [agent], []);
-					expect(spawn).toHaveBeenCalledOnce();
+					expect(spawn).toHaveBeenCalledTimes(1);
 					expect(
-						store.readSupervisorTargets().every((target) => target.kind === 'watch-scope')
-					).toBe(true);
+						store
+							.readSupervisorTargets()
+							.filter((target) => target.enabled)
+							.map((target) => target.kind)
+					).toEqual(['watch-scope']);
 					const captureFirstQuestion = async () => {
 						const user = {
 							id: 'first-user',
@@ -6803,7 +6893,7 @@ describe('persistence IPC handlers', () => {
 							text: 'Inspect naming',
 							timestamp: 11,
 						};
-						publish([user], [user.id]);
+						publish([user], adapter === 'legacy-incomplete' ? ['historical', user.id] : [user.id]);
 						await cycle(); // First user row is not yet a captured turn.
 						expect(requestJudgment).not.toHaveBeenCalled();
 						const capture = new AgentRunCaptureService({
@@ -6836,7 +6926,19 @@ describe('persistence IPC handlers', () => {
 								.some((decision) => decision.classification.evidence.messageId === question.id)
 						).toBe(true);
 					};
-					if (adapter === 'persistence') await captureFirstQuestion();
+					if (adapter !== 'plugin') {
+						await captureFirstQuestion();
+						await cycle();
+						expect(store.readDecisions()).toHaveLength(1);
+						if (migrating) {
+							expect(dispatch).toHaveBeenCalledExactlyOnceWith(
+								expect.objectContaining({ agentId, tabId }),
+								'Use count.',
+								expect.objectContaining({ messageId: 'first-question' })
+							);
+							expect(await configure()).toMatchObject({ status: 'already-migrated' });
+						}
+					}
 					// Later sibling and worktree inventory uses the same persisted owner census.
 					const sibling = { id: generateUUID(), createdAt: 20, state: 'idle', logs: [] };
 					const child = make(generateUUID(), generateUUID(), { parentSessionId: agentId });
@@ -6921,7 +7023,9 @@ describe('persistence IPC handlers', () => {
 						store.readScopeCheckpoint(scopeId)?.tabs.find((tab) => tab.tabId === sibling.id)?.status
 					).toBe('suspended');
 					const targets = store.readSupervisorTargets();
-					targets[0].selection!.excludedAgentIds.push(child.id);
+					targets
+						.find((target) => target.id === scopeId)!
+						.selection!.excludedAgentIds.push(child.id);
 					store.writeSupervisorTargets(targets);
 					await cycle();
 					expect(

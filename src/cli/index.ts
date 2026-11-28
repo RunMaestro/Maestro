@@ -3841,6 +3841,7 @@ pianolaSupervise
 		'--request-owner-approval',
 		'Request one native owner confirmation for this exact configuration'
 	)
+	.option('--enable', 'Request an enabled new scope (requires --request-owner-approval)')
 	.option('--json', 'Output as JSON')
 	.action((options) => pianolaSuperviseScope(options));
 

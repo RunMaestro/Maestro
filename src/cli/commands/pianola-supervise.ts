@@ -55,6 +55,7 @@ export interface PianolaSuperviseScopeOptions {
 	exclude?: string;
 	futureLocalAgents?: boolean;
 	requestOwnerApproval?: boolean;
+	enable?: boolean;
 	json?: boolean;
 }
 
@@ -79,6 +80,8 @@ function parsePositiveInt(raw: string | undefined, min: number): number | undefi
 /** Ask the host to reconcile an owner-authorized whole-agent selection. */
 export async function pianolaSuperviseScope(options: PianolaSuperviseScopeOptions): Promise<void> {
 	ensurePianolaEnabled(options.json);
+	if (options.enable && !options.requestOwnerApproval)
+		fail('--enable requires --request-owner-approval', options.json);
 	if (options.futureLocalAgents && !options.id && !options.requestOwnerApproval)
 		fail(
 			'--future-local-agents requires an existing --id or --request-owner-approval',
@@ -104,6 +107,7 @@ export async function pianolaSuperviseScope(options: PianolaSuperviseScopeOption
 					{
 						id: options.id,
 						kind: 'watch-scope',
+						...(options.enable && { enabled: true }),
 						managerAgentId: options.manager,
 						selection: {
 							label: options.label,

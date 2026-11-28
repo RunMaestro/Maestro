@@ -62,6 +62,8 @@ export interface PianolaScopeCheckpointTab {
 	dispatchEnrollmentId?: string;
 	coverage?: PianolaScopeTabCoverage;
 	emptyEnrollment?: import('../currentTurn').CurrentTurnCursor;
+	/** An incomplete native turn at handover. Only a verified later run can open it. */
+	handover?: import('../currentTurn').CurrentTurnCursor;
 	baseline: PianolaScopeCursor | null;
 	/** Only a live stream at enrollment may complete within the baseline entry. */
 	baselineBusy?: boolean;
@@ -204,6 +206,10 @@ export function validatePianolaScopeCheckpoint(
 				(typeof tab.dispatchEnrollmentId !== 'string' ||
 					!isPianolaScopeId(tab.dispatchEnrollmentId))) ||
 			(tab.emptyEnrollment !== undefined && !isCurrentTurnCursor(tab.emptyEnrollment)) ||
+			(tab.handover !== undefined &&
+				(!isCurrentTurnCursor(tab.handover) ||
+					tab.handover.agentId !== tab.agentId ||
+					tab.handover.tabId !== tab.tabId)) ||
 			!isPianolaScopeCursor(tab.baseline) ||
 			(tab.baselineBusy !== undefined && typeof tab.baselineBusy !== 'boolean') ||
 			(tab.nativeStreamingBaseline !== undefined &&

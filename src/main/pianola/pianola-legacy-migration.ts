@@ -122,23 +122,27 @@ export async function migratePianolaLegacyWatches(
 		// Automation can propose a different ID for an existing standing scope.
 		// Resolve that host identity without mutating, then reacquire its own lock.
 		if (scope.id !== lockedScopeId) return current;
-		const matches = (agentId: string, tabId: string) =>
+		const matches = (tab: PianolaScopeSnapshot['tabs'][number]) =>
 			resolvePianolaScopeOwnership(
-				{ agentId, tabId, paused: false, consult: false, ephemeral: false },
+				{ ...tab, paused: false },
 				snapshot.owners,
 				[{ ...scope, enabled: true }],
 				[]
 			).kind === 'scope';
+		const selectedTabs = snapshot.tabs.filter(matches);
+		const selectedTabIds = new Map(selectedTabs.map((tab) => [tab.tabId, tab.agentId]));
+		const existing = current.find((entry) => entry.id === scope.id);
+		const replacementEnabled = existing?.enabled ?? scope.enabled;
 		const legacy = current.filter(
 			(watch) =>
 				watch.kind === 'watch' &&
 				!watch.migratedToScopeId &&
 				watch.agentId &&
 				watch.tabId &&
-				matches(watch.agentId, watch.tabId)
+				selectedTabIds.get(watch.tabId) === watch.agentId
 		);
-		const active = legacy.filter((watch) => watch.enabled);
-		const existing = current.find((entry) => entry.id === scope.id);
+		// A paused replacement cannot assume responsibility for a running watcher.
+		const active = replacementEnabled ? legacy.filter((watch) => watch.enabled) : [];
 		if (
 			existing &&
 			(existing.kind !== 'watch-scope' ||
@@ -169,11 +173,11 @@ export async function migratePianolaLegacyWatches(
 		 * Check whether the existing configured scope already selected this tab. Evaluate native
 		 * ownership with the scope enabled to distinguish selection from its current pause state.
 		 */
-		const previouslySelected = (agentId: string, tabId: string) =>
+		const previouslySelected = (tab: PianolaScopeSnapshot['tabs'][number]) =>
 			!!existing?.selection &&
 			!!existing.managerAgentId &&
 			resolvePianolaScopeOwnership(
-				{ agentId, tabId, paused: false, consult: false, ephemeral: false },
+				{ ...tab, paused: false },
 				snapshot.owners,
 				[
 					{
@@ -185,7 +189,7 @@ export async function migratePianolaLegacyWatches(
 				],
 				[]
 			).kind === 'scope';
-		if (legacy.length) {
+		if (active.length) {
 			const manager = snapshot.owners.filter(
 				(owner) => owner.id === scope.managerAgentId && !owner.remote
 			);
@@ -241,7 +245,7 @@ export async function migratePianolaLegacyWatches(
 				return current;
 			}
 		}
-		if (existing && !legacy.length && canonicalJson(existing) === canonicalJson(scope)) {
+		if (existing && !active.length && canonicalJson(existing) === canonicalJson(scope)) {
 			result = {
 				status: existing.legacyMigration ? 'already-migrated' : 'registered',
 				scopeId: existing.id,
@@ -273,10 +277,10 @@ export async function migratePianolaLegacyWatches(
 		// Preserve an explicitly paused scope and each disabled concrete tab watch.
 		const replacement = {
 			...scope,
-			enabled: existing?.enabled ?? scope.enabled,
+			enabled: replacementEnabled,
 			...(existing?.legacyMigration ? { legacyMigration: existing.legacyMigration } : {}),
 		};
-		if (legacy.length) {
+		if (active.length) {
 			replacement.legacyMigration = {
 				version: 1,
 				watchIds: [
@@ -298,7 +302,7 @@ export async function migratePianolaLegacyWatches(
 		if (!existing) next.push(replacement);
 		if (
 			selectionChanged ||
-			legacy.length ||
+			active.length ||
 			!existing ||
 			(!!deps.prepare && !existing.delegationPolicy)
 		) {
@@ -317,11 +321,14 @@ export async function migratePianolaLegacyWatches(
 						]
 					: []
 			);
+			const enabledState = new Map(next.map((entry) => [entry.id, entry.enabled]));
+			const effectiveScopes = scopes.map((entry) => ({
+				...entry,
+				enabled: enabledState.get(entry.id) === true,
+			}));
 			const watches = next.filter((entry) => entry.kind === 'watch');
 			for (const tab of snapshot.tabs.filter(
-				(tab) =>
-					matches(tab.agentId, tab.tabId) ||
-					(selectionChanged && previouslySelected(tab.agentId, tab.tabId))
+				(tab) => matches(tab) || (selectionChanged && previouslySelected(tab))
 			)) {
 				// Resolve the potential winner after resume, not current send authority.
 				// Temporary scope/tab pauses must not hide a missing handover baseline.
@@ -335,11 +342,23 @@ export async function migratePianolaLegacyWatches(
 					result.reason = `Legacy takeover would assign ${tab.agentId}/${tab.tabId} to scope ${owner.scopeId} without a handover baseline; reconcile overlapping scopes first`;
 					return current;
 				}
+				if (active.some((watch) => watch.tabId === tab.tabId && watch.agentId === tab.agentId)) {
+					const effective = resolvePianolaScopeOwnership(
+						{ ...tab, paused: false },
+						snapshot.owners,
+						effectiveScopes,
+						watches
+					);
+					if (effective.kind !== 'scope' || effective.scopeId !== scope.id) {
+						result.reason = `Legacy takeover would leave ${tab.agentId}/${tab.tabId} without the selected scope; reconcile paused or overlapping targets first`;
+						return current;
+					}
+				}
 			}
 		}
 		if (
 			selectionChanged ||
-			legacy.length ||
+			active.length ||
 			!existing ||
 			(!!deps.prepare && !existing.delegationPolicy)
 		) {
@@ -359,7 +378,7 @@ export async function migratePianolaLegacyWatches(
 				throw new Error('Migration clock precedes scope checkpoint');
 			// All existing chats are historical at handover, including busy streams.
 			// Never expose the old unanswered question by setting baselineBusy=true.
-			for (const tab of snapshot.tabs.filter((tab) => matches(tab.agentId, tab.tabId))) {
+			for (const tab of selectedTabs) {
 				const saved = checkpoint.tabs.find(
 					(entry) => entry.agentId === tab.agentId && entry.tabId === tab.tabId
 				);
@@ -370,17 +389,20 @@ export async function migratePianolaLegacyWatches(
 					saved &&
 					!takenOver &&
 					(!selectionChanged ||
-						(previouslySelected(tab.agentId, tab.tabId) &&
-							existing?.managerAgentId === scope.managerAgentId))
+						(previouslySelected(tab) && existing?.managerAgentId === scope.managerAgentId))
 				)
 					continue;
-				if (!tab.cursorAvailable)
-					throw new Error(`Migration cursor unavailable: ${tab.agentId}/${tab.tabId}`);
+				const handover = !tab.cursorAvailable && !tab.busy ? tab.historicalHandover : undefined;
+				if (!tab.cursorAvailable && !handover) {
+					result.reason = `Migration cursor unavailable: ${tab.agentId}/${tab.tabId}`;
+					return current;
+				}
 				const baseline = {
 					agentId: tab.agentId,
 					tabId: tab.tabId,
 					bindingFingerprint: pianolaScopeBindingFingerprint(scope, tab.agentId, snapshot.owners),
-					emptyEnrollment: tab.enrollment,
+					emptyEnrollment: handover ? undefined : tab.enrollment,
+					handover,
 					baseline: tab.cursor,
 					baselineBusy: false,
 					lastSeen: tab.cursor,
