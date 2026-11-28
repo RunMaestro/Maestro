@@ -196,10 +196,15 @@ describe('IPC handler wiring parity', () => {
 
 	it('uses the composed post-flush Pianola consumer in the live bootstrap', () => {
 		const source = stripComments(readFileSync(BOOTSTRAP_INDEX, 'utf8'));
+		// Parity R17: wrapped so a Move Back drops its host outage at once (`withHostedAgentsNote()`),
+		// around the Pianola consumer and the token proxy sync.
+		expect(source).toMatch(/onSessionsPersisted: withHostedAgentsNote\(/);
 		expect(source).toContain(
-			'pianolaPersistenceConsumer(deps.getPianolaSupervisor)(added, current, removedIds)'
+			'await pianolaPersistenceConsumer(deps.getPianolaSupervisor)(added, current, removedIds)'
 		);
+		expect(source).toMatch(/void syncTokenProxy\(\);\s*\},\s*noteHostedAgentsChanged\s*\)/);
 		expect(source).toContain("from './pianola-persistence'");
+		expect(source).toContain("from './sessions-persisted'");
 	});
 
 	it('registers the same plugin create/delete implementation as the adapter composition', () => {

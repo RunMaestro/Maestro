@@ -12,6 +12,8 @@ import type { Group } from '../../../shared/types';
 vi.mock('../../../cli/services/maestro-client', () => ({ withMaestroClient: vi.fn() }));
 vi.mock('../../../cli/services/storage', () => ({
 	resolveGroupId: vi.fn((id: string) => id),
+	// `--ssh-remote` resolves a name or an ID prefix (`buildSshPatch()`).
+	resolveSshRemoteId: vi.fn((id: string) => id),
 	resolveAgentId: vi.fn((id: string) => id),
 	readActiveAgentId: vi.fn(() => undefined),
 	readGroups: vi.fn(() => [] as Group[]),

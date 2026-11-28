@@ -95,6 +95,19 @@ describe('framesForEvent', () => {
 			frame: { kind: 'stream', event: { kind: 'text', text: 'hello' } },
 		});
 
+		// Parity R58: a thinking chunk that is also answer text keeps the flag across the wire.
+		const answer = framesForEvent(
+			turn({ kind: 'thinking', at, text: 'Part', answer: true }),
+			state
+		);
+		expect(answer[0].args).toEqual([id, 'Part', true]);
+		expect(parsed(answer[0])?.frame).toEqual({
+			kind: 'stream',
+			event: { kind: 'thinking', text: 'Part', answer: true },
+		});
+		const reasoning = framesForEvent(turn({ kind: 'thinking', at, text: 'Hmm' }), state);
+		expect(reasoning[0].args).toEqual([id, 'Hmm']);
+
 		const tool = framesForEvent(
 			turn({
 				kind: 'tool',
@@ -291,6 +304,13 @@ describe('framesForEvent', () => {
 			framesForEvent({ type: 'autorun.ended', agentId: 'a1', at: 4, outcome }, createFrameState())
 		).toEqual([{ type: 'autorun_ended', sessionId: 'a1', outcome }]);
 	});
+
+	// L31: the frame a desktop's History watcher sends, so a client reads both host kinds alike.
+	it('pushes a History write as the history:externalChange a desktop host sends', () => {
+		expect(framesForEvent({ type: 'history.changed', agentId: 'a1' }, createFrameState())).toEqual([
+			{ type: 'bridge.event', channel: 'history:externalChange', args: ['a1'] },
+		]);
+	});
 });
 
 describe('withLiveTabState', () => {
@@ -372,6 +392,18 @@ describe('queue frames', () => {
 
 	it("projects waiting messages in list_queue's item shape", () => {
 		expect(queuedTurnsToWire(items)).toEqual(wire);
+	});
+
+	it('carries the read-only and save to History choices, so a Move Back keeps them (#2195)', () => {
+		const chosen: QueuedTurn = {
+			...items[0],
+			readOnly: true,
+			readOnlyChoice: 'sender',
+			saveToHistory: false,
+		};
+		expect(queuedTurnsToWire([chosen])).toEqual([
+			{ ...wire[0], readOnly: true, readOnlyChoice: 'sender', saveToHistory: false },
+		]);
 	});
 
 	it('sends a queue.changed as a queue_changed frame', () => {

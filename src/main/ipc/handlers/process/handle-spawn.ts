@@ -899,7 +899,7 @@ async function handleProcessSpawnImpl(
 				});
 			}
 			reportSpawnRefusal(deps, config.sessionId, planResult.error);
-			return { success: false, pid: 0 };
+			return { success: false, pid: 0, error: planResult.error };
 		}
 		if (config.toolType === 'grok' && planResult.plan.target.kind === 'remote') {
 			grokLaunchRemote = structuredClone(planResult.plan.target.remote);
@@ -1952,6 +1952,8 @@ async function handleProcessSpawnImpl(
 		sshRemoteHost: sshRemoteUsed?.host,
 		// SSH stdin script - the entire command is sent via stdin to /bin/bash on remote
 		sshStdinScript,
+		// The remote's switch: the turn outlives a lost link (off by default).
+		sshKeepTurnsOnDisconnect: sshRemoteUsed?.keepTurnsOnDisconnect === true,
 		// Human-readable remote agent invocation (shown in Process Details)
 		sshRemoteCommand,
 		// Extra dirs to prepend to spawn PATH (local non-SSH only)

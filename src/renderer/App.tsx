@@ -185,7 +185,10 @@ import {
 import { useBatchStore } from './stores/batchStore';
 import { registerBatchResumer } from './services/batchResumer';
 import { registerMaestroBuiltinCommandHandlers } from './services/maestroBuiltinCommands';
-import { registerSessionPersistenceFlush } from './services/sessionPersistenceFlush';
+import {
+	registerBatchedOutputFlush,
+	registerSessionPersistenceFlush,
+} from './services/sessionPersistenceFlush';
 import {
 	mergeQueuedItemIntoAbove,
 	removeQueuedItem,
@@ -278,6 +281,7 @@ import { useTabStore } from './stores/tabStore';
 import { useFileExplorerStore } from './stores/fileExplorerStore';
 import { usePeerMirrorBridge } from './hooks/federation/usePeerMirrorBridge';
 import { useLiftedAgentSettingsSync } from './hooks/federation/useLiftedAgentSettingsSync';
+import { showComeHomeNotice, useComeHome } from './hooks/federation/useComeHome';
 
 /** Coordinates the desktop workspace, shared listeners, and app-level surfaces. */
 function MaestroConsoleInner() {
@@ -639,6 +643,11 @@ function MaestroConsoleInner() {
 	const batchedUpdater = useBatchedSessionUpdates();
 	const batchedUpdaterRef = useRef(batchedUpdater);
 	batchedUpdaterRef.current = batchedUpdater;
+	// A transcript read answered for another machine lands the batched output first (R29).
+	useEffect(() => {
+		registerBatchedOutputFlush(() => batchedUpdaterRef.current.flushNow());
+		return () => registerBatchedOutputFlush(null);
+	}, []);
 
 	// setActiveSessionId wrapper - flushes batched updates before switching
 	const setActiveSessionIdFromContext = useCallback(
@@ -2275,6 +2284,8 @@ function MaestroConsoleInner() {
 	usePeerMirrorBridge();
 	// Federation: a lifted agent's settings changed here reach its host, and the host's come back.
 	useLiftedAgentSettingsSync(isLifecycleOwner);
+	// Every agent an earlier release moved onto a host comes home (hosting off), once per launch.
+	useComeHome({ enabled: isLifecycleOwner, sessionsLoaded, onReport: showComeHomeNotice });
 
 	// Persist sessions to electron-store using debounced persistence (reduces disk writes from 100+/sec to <1/sec during streaming)
 	// The hook handles: debouncing, flush-on-unmount, flush-on-visibility-change, flush-on-beforeunload

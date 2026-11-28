@@ -19,6 +19,7 @@ import {
 	getActiveTab,
 	getBusyTabs,
 	getTabDisplayName,
+	isAwaitingComeHome,
 	settleAgentStateFromTabs,
 	settleTabThinkingState,
 } from '../../utils/tabHelpers';
@@ -83,6 +84,7 @@ import { notifyToast } from '../../stores/notificationStore';
 import { admitGrokNativeCommand } from '../../slashCommands';
 import { hostedTargetOf, sendHostedTurn } from '../../services/hostedTurns';
 import { inHostTabOrder, keepTurnForHost } from '../../services/hostedQueuedTurn';
+import { hostedTabHoldsLine } from '../../utils/hostedTabLine';
 
 let cachedImageOnlyPrompt: string = '';
 let inputProcessingPromptsLoaded = false;
@@ -712,12 +714,16 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				const tabId = resolveTargetTab(activeSession)?.id || activeSession.activeTabId;
 				return onPlanCrossAgentMentions(planText, activeSession, tabId) !== null;
 			};
-			// This machine holds a line for the tab (a consult's hold, a mention waiting its turn):
-			// the message waits behind it, as it would for a local agent, instead of overtaking it.
+			// This machine holds a line for the tab (a turn on its way to the host, a consult's hold,
+			// a mention waiting its turn): the message waits behind it, as it would for a local agent,
+			// instead of overtaking it.
 			const hostedTabHasLocalLine = (): boolean => {
 				const tabId = resolveTargetTab(activeSession)?.id || activeSession.activeTabId;
-				return (activeSession.executionQueue ?? []).some(
-					(item) => item.tabId === tabId && !item.hostQueued
+				return (
+					hostedTabHoldsLine(activeSession.id, tabId) ||
+					(activeSession.executionQueue ?? []).some(
+						(item) => item.tabId === tabId && !item.hostQueued
+					)
 				);
 			};
 			if (
@@ -983,9 +989,19 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 							activeSession.id,
 							activeTab?.id || activeSession.activeTabId
 						);
+						// A hosted tab whose turn is on its way to the host, or whose consult waits for
+						// its turn there, holds its line here: the command waits behind it, as a
+						// message does (`hostedTabHoldsLine()`).
+						const hostedLineHoldsTab = hostedTabHoldsLine(
+							activeSession.id,
+							activeTab?.id || activeSession.activeTabId
+						);
+						// Still moved onto a host: queue it like a message, it runs once the agent is home.
 						const sessionIsIdle =
 							!options?.hold &&
 							!retryHoldsTab &&
+							!hostedLineHoldsTab &&
+							!isAwaitingComeHome(activeSession) &&
 							(forceParallel
 								? activeTab?.state !== 'busy'
 								: activeSession.state !== 'busy' && !isAutoRunActive);
@@ -1450,6 +1466,9 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				const liveTab = resolveTargetTab(liveSession) ?? activeTab;
 				const connectionHold = liveSession.executionQueue.some((item) => item.waitingForConnection);
 				const queuedWorkAhead = hasRunnableQueueItem(liveSession.executionQueue);
+				// Still moved onto a host and on its way home: hold the message, it runs once the
+				// agent is back. A spawn now would resume the provider session the host owns.
+				const comingHome = isAwaitingComeHome(liveSession);
 
 				// Check if write command can bypass queue (all running/queued items are read-only)
 				const canWriteBypassQueue = (): boolean => {
@@ -1540,6 +1559,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 							)
 						)) ||
 					options?.hold ||
+					comingHome ||
 					connectionHold ||
 					retryHoldsTab ||
 					consultHoldsTab ||
@@ -1563,6 +1583,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					anySessionAiProcessActive,
 					processStateRequiresQueue,
 					connectionHold,
+					comingHome,
 					queuedWorkAhead,
 					retryHoldsTab,
 					consultHoldsTab,
@@ -2140,7 +2161,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 
 						// Spawn agent with generic config - the main process will use agent-specific
 						// argument builders (resumeArgs, readOnlyArgs, etc.) to construct the final args
-						await window.maestro.process.spawn({
+						const spawnResult = await window.maestro.process.spawn({
 							sessionId: targetSessionId,
 							transcriptBoundaryId: newEntry.id,
 							querySource,
@@ -2169,6 +2190,13 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 							// Per-session SSH remote config (takes precedence over agent-level SSH config)
 							sessionSshRemoteConfig: freshSession.sessionSshRemoteConfig,
 						});
+						// A spawn refused before it starts (an SSH remote that does not
+						// resolve) has no process, so no exit will settle the tab: it
+						// stayed Thinking until Stop. The catch below settles it with
+						// the refusal as an error entry.
+						if (spawnResult?.success === false) {
+							throw new Error(spawnResult.error ?? 'Agent spawn was refused');
+						}
 					} catch (error) {
 						if (error instanceof TranslationSendHeldError) {
 							const targetRunning =

@@ -1,3 +1,7 @@
+import type {
+	GroupChatWorkflowAction,
+	GroupChatWorkflowActionResult,
+} from '../../shared/group-chat-workflow-types';
 import type { QueuedItemSnapshot } from '../../shared/queueSnapshot';
 import type { PianolaQueueControl } from '../../shared/pianola/pianola-dispatch';
 import type {
@@ -134,6 +138,8 @@ export interface AITabData {
 	createdAt: number;
 	state: 'idle' | 'busy';
 	thinkingStartTime?: number | null;
+	/** This desktop's own Agent Resilience holds the tab's failed turn for a resend (R56). */
+	retryPending?: boolean;
 	hasUnread?: boolean;
 }
 
@@ -470,7 +476,9 @@ export type SelectSessionCallback = (
 export type SelectTabCallback = (sessionId: string, tabId: string) => Promise<boolean>;
 export type NewTabCallback = (
 	sessionId: string,
-	background?: boolean
+	background?: boolean,
+	/** The id the tab takes when no tab of the agent has it (a Federation client's, R15). */
+	tabId?: string
 ) => Promise<{ tabId: string } | null>;
 export type ReopenTabCallback = (
 	sessionId: string,
@@ -736,6 +744,8 @@ export type EnqueueCommandCallback = (
 	turnOverrides?: TurnOverrides,
 	/** A Federation client's agent-only text for this turn (`TurnInput.agentContext`, `agentNotes`). */
 	agentText?: TurnAgentText,
+	/** The id a Federation client named for the message's entry (`TurnInput.entryId`). */
+	entryId?: string,
 	/** Sent over the client protocol: the turn is a hosted agent's (`MAESTRO_HOSTED_TURN`). */
 	hostedTurn?: boolean
 ) => Promise<EnqueueCommandResult>;
@@ -1738,6 +1748,11 @@ export type SteerGroupChatCallback = (
 	request: SteerGroupChatRequest
 ) => Promise<GroupChatSteerResult>;
 export type GetGroupChatsCallback = () => Promise<GroupChatState[]>;
+/** Read, approve, or cancel a chat's staged workflow run (`group_chat_workflow`). */
+export type GroupChatWorkflowCallback = (
+	chatId: string,
+	action: GroupChatWorkflowAction
+) => Promise<GroupChatWorkflowActionResult>;
 
 // =============================================================================
 // Context Management Callback Types

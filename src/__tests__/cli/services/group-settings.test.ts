@@ -11,6 +11,8 @@ import type { Group } from '../../../shared/types';
 
 vi.mock('../../../cli/services/storage', () => ({
 	readGroups: vi.fn(() => [] as Group[]),
+	// `--ssh-remote` resolves a name or an ID prefix (`buildSshPatch()`).
+	resolveSshRemoteId: vi.fn((id: string) => id),
 	resolveAgentId: vi.fn((id: string) => id),
 	readLocalModelEndpoints: vi.fn(() => []),
 	readSessions: vi.fn(() => []),

@@ -89,6 +89,7 @@ import type { RunOnSourceTarget, RunOnTarget } from '../../shared/local-models/r
 import type { TierTargets } from '../../shared/modelTiers';
 import type { HarnessControlMode } from '../../shared/maestro-lib/providers/native-control';
 import type { LiftedToPointer } from '../../shared/maestro-lib/agents/lift-pointer';
+import type { HostCopyLeft } from '../../shared/maestro-lib/agents/lift-return-record';
 import type { DesignPickKind } from '../../shared/designPickCommands';
 import type { ComposerCommandMode } from '../utils/shellCommandInput';
 import type { MindMapLayoutType } from '../components/DocumentGraph/layoutTypes';
@@ -263,6 +264,29 @@ export interface LogEntry {
 	 * only: every host sync drops these and rebuilds them (`projectHostedSession()`).
 	 */
 	hostLive?: boolean;
+	/**
+	 * The key the transcript draws this entry's row under, when it is not `id`: a hosted turn's
+	 * answer the host saved under its own id keeps the key of the live row that showed it while it
+	 * streamed, so the row is updated in place instead of drawn a second time (`mergeHostedLogs()`).
+	 * Display only, never an id: pins, deletes, and lookups use `id`.
+	 */
+	rowKey?: string;
+	/**
+	 * A hosted agent's message kept on this machine for its host while the link is down
+	 * (`keepTurnForHost()`), drawn here as an SSH agent's send draws its message. The host's own
+	 * entry for it replaces it once the host has it (`mergeHostedLogs()`).
+	 */
+	keptForHost?: boolean;
+	/**
+	 * When this machine handed a kept message (`keptForHost`) to its host. Only then may a host
+	 * message with the same words be taken as its copy; cleared when the host refused it again.
+	 */
+	keptSentAt?: number;
+	/**
+	 * The time a kept message's bubble was drawn: the host's entry that replaced it is drawn there,
+	 * above the retry card, as an SSH agent's kept message is, not at the host's later time.
+	 */
+	keptPlace?: number;
 	// One union shared with the on-disk record (`LogEntryRecord`) every client reads.
 	source: LogEntrySource;
 	text: string;
@@ -283,6 +307,19 @@ export interface LogEntry {
 	// applyQueuedItemDispatchFailure) instead of matching on text, which would
 	// also delete an identical message the user really did send earlier.
 	queuedItemId?: string;
+	// The turn this entry belongs to ended here: stamped on a tab's last entry when its turn's
+	// process exits (`markTurnEnded()`), so a Federation client asking whether a message ran tells
+	// a turn that ended from one its host lost mid-stream (`turnFateAfter()`).
+	turnEnded?: boolean;
+	// On a user message: when its turn's latest attempt ended with nothing of its own that stays
+	turnEndedAt?: number;
+	// On a queued steer: its own follow-up turn ended on it with nothing of its own that stays
+	// (`markTurnEnded()`); its `turnEnded` may also be the end of the turn it was steered into
+	steerTurnEnded?: boolean;
+	steerTurnEndedAt?: number;
+	// This machine's copy of the reply text a hosted turn streamed before its link was cut, drawn
+	// as an SSH turn's partial reply is (R58); dropped when the host turns out to have answered
+	cutReply?: boolean;
 	// For user messages - tracks if message was sent in read-only mode
 	readOnly?: boolean;
 	// For user messages - the sender's own save to History choice for this turn (Federation
@@ -394,6 +431,9 @@ export interface LogEntry {
 	// card collapses all subsequent auto-retry attempts into a single live stat
 	// readout (attempt count, elapsed, next-retry countdown, Retry now / Stop).
 	retryOutageId?: string;
+	// The outage of that card was stopped by the user: its retry no longer holds the message,
+	// which waits paused. A Federation client reads a stopped card as no retry of the host's own.
+	retryStopped?: boolean;
 	// Command mode: anchors the live output card for a `!command` the user ran
 	// from the AI composer. The command never reaches the agent - Maestro runs
 	// it directly and streams stdout/stderr into `text`. See
@@ -666,6 +706,18 @@ export interface QueuedItem {
 	 * turn a lost link cut, kept for a resend (`noteHostedTurnsCut()`).
 	 */
 	hostEntryId?: string;
+	/**
+	 * The bubble this machine drew for a hosted agent's message it kept while the host was not
+	 * connected (`LogEntry.keptForHost`). Unlike `hostEntryId`, the host never had it: the send names
+	 * it (`TurnInput.entryId`) so a host that takes the id writes the same entry, drawn once.
+	 */
+	keptEntryId?: string;
+	/**
+	 * On a desktop HOST: the id a Federation client named for this message (`TurnInput.entryId`).
+	 * Its user entry takes that id when it runs (`markTabRunningQueuedItem()`), or is the entry
+	 * the tab already holds under it, as a headless host writes it, so the client draws it once.
+	 */
+	entryId?: string;
 	/** Dispatch ID held until host admission and its pre-start baseline are complete. */
 	pendingAdmissionId?: string;
 	/** Host-journaled release revision. Pending ID remains provenance and a
@@ -1104,6 +1156,13 @@ export interface AITab {
 	 */
 	hostSeenAt?: number;
 	/**
+	 * On a hosted agent's tab: opened here while its host was not connected
+	 * (`openHostedTabOrHere()`), and not yet made on the host. It is made there under this id when
+	 * the link is back or at its first send (`createPendingHostTab()`); the host's first report of
+	 * it clears the flag.
+	 */
+	pendingHostTab?: boolean;
+	/**
 	 * Set on a tab Quick Chat created (the hotkey-summoned floating chat window,
 	 * see src/shared/quickChat.ts). An ephemeral Quick Chat tab is also `hidden`
 	 * and is deleted when the next chat starts; a kept one is an ordinary tab.
@@ -1258,6 +1317,10 @@ export interface FilePreviewTab {
 	searchQuery: string; // Preserved search query
 	editMode: boolean; // Whether tab was in edit mode
 	editContent: string | undefined; // Unsaved edit content (undefined if no pending changes)
+	// The file `editContent` was typed for. Written with the draft by `nextEditContentPath()` and
+	// read only while a draft exists: Save refuses to write a draft anywhere else. A draft saved
+	// before this field existed has none and is taken to belong to `path`.
+	editContentPath?: string;
 	createdAt: number; // Timestamp for ordering
 	// When the tab started showing its current path (ms). Differs from createdAt
 	// once an open replaces the file in this tab. The User Journey dwell time on
@@ -1880,6 +1943,9 @@ export interface Session {
 	// Federation, on a host: the id of the agent this record was lifted from. A later Move to Host
 	// of that agent may replace this record (`planAgentImport()`).
 	liftedFromAgentId?: string;
+	// Federation: home again, but the copy on its host was not removed yet (a crash, a lost link,
+	// or an offline return). The come-home job removes it at the next launch (readHostCopyLeft()).
+	hostCopyLeft?: HostCopyLeft;
 
 	// Inline wizard state for /wizard command
 	// Keeps per-session/per-tab wizard state for creating or iterating on Auto Run documents

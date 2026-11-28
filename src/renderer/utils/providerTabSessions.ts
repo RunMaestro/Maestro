@@ -384,6 +384,19 @@ export function queuedTurnPills(settings: QueuedTurnSettings | undefined): {
  * Auto routing inputs alongside the selection. Dispatch reads only that
  * snapshot; cache eligibility is checked against the resumed native slot.
  */
+/**
+ * Whether a queued item's frozen `turnSettings` belong to a provider the agent has since been
+ * translated off (`providerTranslationQueuedOrigins`): that model and effort are not the current
+ * provider's, so the live ones decide.
+ */
+export function queuedSettingsFromOtherProvider(
+	item: Partial<Pick<QueuedItem, 'id'>>,
+	session: Pick<Session, 'providerTranslationQueuedOrigins' | 'toolType'>
+): boolean {
+	const origin = item.id ? session.providerTranslationQueuedOrigins?.[item.id] : undefined;
+	return !!origin && origin !== session.toolType;
+}
+
 export function codifyQueuedTurnSettings(
 	item: Pick<QueuedItem, 'turnSettings'> & Partial<Pick<QueuedItem, 'id'>>,
 	tab: AITab | undefined,
@@ -399,10 +412,7 @@ export function codifyQueuedTurnSettings(
 	const live = codifyTurnSettings(tab, session);
 	if (
 		!item.turnSettings ||
-		(!item.turnSettings.provider &&
-			item.id &&
-			session.providerTranslationQueuedOrigins?.[item.id] &&
-			session.providerTranslationQueuedOrigins[item.id] !== session.toolType)
+		(!item.turnSettings.provider && queuedSettingsFromOtherProvider(item, session))
 	)
 		return live;
 	const { model, effort, route } = item.turnSettings;

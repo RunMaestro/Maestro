@@ -1,4 +1,8 @@
 import type { TabConfigResult } from '../../../shared/desktopTabs';
+import type {
+	GroupChatWorkflowAction,
+	GroupChatWorkflowActionResult,
+} from '../../../shared/group-chat-workflow-types';
 import type { PianolaQueueControl } from '../../../shared/pianola/pianola-dispatch';
 import type {
 	QueuedTurnEdit,
@@ -163,6 +167,7 @@ import type {
 	SendGroupChatMessageCallback,
 	SteerGroupChatCallback,
 	SteerGroupChatRequest,
+	GroupChatWorkflowCallback,
 	GroupChatState,
 	TabContextOpCallback,
 	CreateGistCallback,
@@ -354,6 +359,7 @@ export interface WebServerCallbacks {
 	addGroupChatParticipant: AddGroupChatParticipantCallback | null;
 	sendGroupChatMessage: SendGroupChatMessageCallback | null;
 	steerGroupChat: SteerGroupChatCallback | null;
+	groupChatWorkflow: GroupChatWorkflowCallback | null;
 	tabContextOp: TabContextOpCallback | null;
 	createGist: CreateGistCallback | null;
 	getCueSubscriptions: GetCueSubscriptionsCallback | null;
@@ -481,6 +487,7 @@ export class CallbackRegistry {
 		addGroupChatParticipant: null,
 		sendGroupChatMessage: null,
 		steerGroupChat: null,
+		groupChatWorkflow: null,
 		tabContextOp: null,
 		createGist: null,
 		getCueSubscriptions: null,
@@ -596,9 +603,15 @@ export class CallbackRegistry {
 		return this.callbacks.selectTab(sessionId, tabId);
 	}
 
-	async newTab(sessionId: string, background?: boolean): Promise<{ tabId: string } | null> {
+	async newTab(
+		sessionId: string,
+		background?: boolean,
+		tabId?: string
+	): Promise<{ tabId: string } | null> {
 		if (!this.callbacks.newTab) return null;
-		return this.callbacks.newTab(sessionId, background);
+		return tabId
+			? this.callbacks.newTab(sessionId, background, tabId)
+			: this.callbacks.newTab(sessionId, background);
 	}
 
 	async closeTab(sessionId: string, tabId: string): Promise<boolean> {
@@ -841,6 +854,7 @@ export class CallbackRegistry {
 		control?: PianolaQueueControl,
 		turnOverrides?: TurnOverrides,
 		agentText?: TurnAgentText,
+		entryId?: string,
 		hostedTurn?: boolean
 	): Promise<EnqueueCommandResult> {
 		if (!this.callbacks.enqueueCommand) return { success: false, error: 'not configured' };
@@ -857,8 +871,9 @@ export class CallbackRegistry {
 			dispatchCallback,
 			control,
 		];
-		if (turnOverrides || agentText || hostedTurn) args.push(turnOverrides);
-		if (agentText || hostedTurn) args.push(agentText);
+		if (turnOverrides || agentText || entryId || hostedTurn) args.push(turnOverrides);
+		if (agentText || entryId || hostedTurn) args.push(agentText);
+		if (entryId || hostedTurn) args.push(entryId);
 		if (hostedTurn) args.push(true);
 		return this.callbacks.enqueueCommand(...args);
 	}
@@ -1287,6 +1302,16 @@ export class CallbackRegistry {
 			return { outcome: 'unavailable', detail: 'group chat steering is not configured' };
 		}
 		return this.callbacks.steerGroupChat(chatId, request);
+	}
+
+	async groupChatWorkflow(
+		chatId: string,
+		action: GroupChatWorkflowAction
+	): Promise<GroupChatWorkflowActionResult> {
+		if (!this.callbacks.groupChatWorkflow) {
+			return { ok: false, error: 'Group chat workflows are not configured', run: null };
+		}
+		return this.callbacks.groupChatWorkflow(chatId, action);
 	}
 
 	async tabContextOp(request: TabContextOpRequest): Promise<TabContextOpResult> {
@@ -1864,6 +1889,10 @@ export class CallbackRegistry {
 
 	setSteerGroupChatCallback(callback: SteerGroupChatCallback): void {
 		this.callbacks.steerGroupChat = callback;
+	}
+
+	setGroupChatWorkflowCallback(callback: GroupChatWorkflowCallback): void {
+		this.callbacks.groupChatWorkflow = callback;
 	}
 
 	setTabContextOpCallback(callback: TabContextOpCallback): void {

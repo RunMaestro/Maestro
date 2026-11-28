@@ -597,6 +597,7 @@ Remove playbooks for deleted sessions
 | Option      | Description                                          | Default |
 | ----------- | ---------------------------------------------------- | ------- |
 | `--dry-run` | Show what would be removed without actually removing | -       |
+| `--force`   | Remove even when the agent list is empty             | -       |
 | `--json`    | Output as JSON (for scripting)                       | -       |
 
 ```bash
@@ -1193,6 +1194,16 @@ Add an agent (ID, ID prefix, or name) to a group chat without an @mention; linke
 ```bash
 maestro-cli group-chat add <chat> <agent-id>
 ```
+
+## `maestro-cli group-chat workflow <chat>`
+
+Show a group chat's staged workflow run; --approve starts its plan, --cancel ends it
+
+| Option      | Description                                                      | Default |
+| ----------- | ---------------------------------------------------------------- | ------- |
+| `--approve` | Approve the plan waiting for approval (sends the moderator "go") | -       |
+| `--cancel`  | Cancel the workflow that is running or waiting for approval      | -       |
+| `--json`    | Output as JSON (for scripting)                                   | -       |
 
 ## `maestro-cli group-chat archive <chat>`
 
@@ -2442,7 +2453,7 @@ maestro-cli host stop --dev --wait
 
 ## `maestro-cli remote-host`
 
-Install, check, and start the maestro-cli host on an SSH remote (Federation)
+Install, check, start, stop, and remove the maestro-cli host on an SSH remote (Federation)
 
 ## `maestro-cli remote-host status <ssh-remote>`
 
@@ -2487,6 +2498,27 @@ Start the host on the remote (as the SSH user) when none runs, then report statu
 maestro-cli remote-host start <ssh-remote> --timeout 120
 ```
 
+## `maestro-cli remote-host stop <ssh-remote>`
+
+Stop the host on the remote and disable its boot service, so it does not come back after a reboot; the install and its data stay
+
+| Option                | Description                                                               | Default |
+| --------------------- | ------------------------------------------------------------------------- | ------- |
+| `--force`             | Stop even though agents live on the host (their data stays on the remote) | -       |
+| `--timeout <seconds>` | Give up on each SSH call after this many seconds (default 60)             | -       |
+| `--json`              | Output as JSON (for scripting)                                            | -       |
+
+## `maestro-cli remote-host uninstall <ssh-remote>`
+
+Stop the host, then remove its boot service and Maestro's own install under ~/.maestro; a maestro-cli Maestro did not install is left alone
+
+| Option                | Description                                                                  | Default |
+| --------------------- | ---------------------------------------------------------------------------- | ------- |
+| `--force`             | Remove even though agents live on the host (their data stays on the remote)  | -       |
+| `--purge-data`        | Also remove the host's data directory; refused while the host holds an agent | -       |
+| `--timeout <seconds>` | Give up on each SSH call after this many seconds (default 60)                | -       |
+| `--json`              | Output as JSON (for scripting)                                               | -       |
+
 ## `maestro-cli lift <agent>`
 
 Move an SSH remote agent, with its tabs, transcripts, provider sessions and queue, onto the host on its remote
@@ -2497,17 +2529,18 @@ Move an SSH remote agent, with its tabs, transcripts, provider sessions and queu
 | `--with-env` | Send secret env vars too (non-secret ones always move) | -       |
 | `--json`     | Output as JSON (for scripting)                         | -       |
 
-## `maestro-cli unlift <agent>`
+## `maestro-cli unlift [agent]`
 
 ```bash
 maestro-cli lift <agent-id> --dry-run
 ```
 
-| Option             | Description                                                  | Default |
-| ------------------ | ------------------------------------------------------------ | ------- |
-| `--offline`        | Do not reach the host: restore from this machine's copy only | -       |
-| `--keep-host-copy` | Leave the agent on the host too (it then has two owners)     | -       |
-| `--json`           | Output as JSON (for scripting)                               | -       |
+| Option             | Description                                                                 | Default |
+| ------------------ | --------------------------------------------------------------------------- | ------- |
+| `--all`            | Move every agent that is on a host back, one at a time, and report each one | -       |
+| `--offline`        | Do not reach the host: restore from this machine's copy only                | -       |
+| `--keep-host-copy` | Leave the agent on the host too (it then has two owners)                    | -       |
+| `--json`           | Output as JSON (for scripting)                                              | -       |
 
 Move a hosted agent back from its host: an SSH agent again, with the host's tabs and transcripts; automatic moves then leave it alone
 
@@ -2651,7 +2684,7 @@ Create a new agent in the Maestro desktop app. With --group, the agent starts fr
 | `--effort <level>`                 | Effort/reasoning level override                                                                                                                                                                                                            | -               |
 | `--context-window <size>`          | Context window size in tokens                                                                                                                                                                                                              | -               |
 | `--provider-path <path>`           | Custom provider path                                                                                                                                                                                                                       | -               |
-| `--ssh-remote <id>`                | SSH remote ID for remote execution                                                                                                                                                                                                         | -               |
+| `--ssh-remote <id-or-name>`        | SSH remote (ID or name) for remote execution                                                                                                                                                                                               | -               |
 | `--ssh-cwd <path>`                 | Working directory on the SSH remote (the agent runs there; defaults to --cwd)                                                                                                                                                              | -               |
 | `--sync-history-to-remote <bool>`  | Sync history entries to .maestro/history/ on the remote host (true/false; requires --ssh-remote)                                                                                                                                           | -               |
 | `--auto-run-folder <path>`         | Path to the agent Auto Run / playbooks folder (overrides the default &lt;cwd>/.maestro/playbooks)                                                                                                                                          | -               |
@@ -2896,7 +2929,7 @@ Update an existing agent's group, working directory, and per-agent settings
 | --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
 | `-g, --group <id>`                      | Move the agent to this group (use "none" to ungroup; supports partial IDs)                                                                                                                                                                                                                                                                                  | -       |
 | `-d, --cwd <path>`                      | Change the agent's working directory (resolved to absolute; agent must be stopped)                                                                                                                                                                                                                                                                          | -       |
-| `--ssh-remote <id>`                     | Set the SSH remote for remote execution (use "none" to revert to local; agent must be stopped)                                                                                                                                                                                                                                                              | -       |
+| `--ssh-remote <id-or-name>`             | Set the SSH remote (ID or name) for remote execution (use "none" to revert to local; agent must be stopped)                                                                                                                                                                                                                                                 | -       |
 | `--ssh-cwd <path>`                      | Working directory override on the SSH remote                                                                                                                                                                                                                                                                                                                | -       |
 | `--sync-history-to-remote <bool>`       | Sync history entries to .maestro/history/ on the remote host (true/false)                                                                                                                                                                                                                                                                                   | -       |
 | `--nudge <message>`                     | Nudge message appended to every message (empty string clears)                                                                                                                                                                                                                                                                                               | -       |
@@ -3499,19 +3532,20 @@ maestro-cli tab transfer <tab-id> --to <agent-id> --background
 
 Create a new SSH remote configuration
 
-| Option                     | Description                                                                  | Default |
-| -------------------------- | ---------------------------------------------------------------------------- | ------- |
-| `-H, --host <host>`        | SSH hostname or IP (or SSH config Host pattern with --ssh-config)            | -       |
-| `-p, --port <port>`        | SSH port (default: 22)                                                       | -       |
-| `-u, --username <user>`    | SSH username                                                                 | -       |
-| `-k, --key <path>`         | Path to private key file                                                     | -       |
-| `--env <KEY=VALUE>`        | Remote environment variable (repeatable)                                     | `[]`    |
-| `--ssh-option <KEY=VALUE>` | Extra ssh -o option, e.g. ProxyCommand=... or ConnectTimeout=45 (repeatable) | `[]`    |
-| `--ssh-config`             | Use ~/.ssh/config for connection settings (host becomes Host pattern)        | -       |
-| `--disabled`               | Create in disabled state                                                     | -       |
-| `--federation <on\|off>`   | Look for a Maestro host on this remote (on, the default) or never (off)      | -       |
-| `--set-default`            | Set as the global default SSH remote                                         | -       |
-| `--json`                   | Output as JSON (for scripting)                                               | -       |
+| Option                     | Description                                                                                           | Default |
+| -------------------------- | ----------------------------------------------------------------------------------------------------- | ------- |
+| `-H, --host <host>`        | SSH hostname or IP (or SSH config Host pattern with --ssh-config)                                     | -       |
+| `-p, --port <port>`        | SSH port (default: 22)                                                                                | -       |
+| `-u, --username <user>`    | SSH username                                                                                          | -       |
+| `-k, --key <path>`         | Path to private key file                                                                              | -       |
+| `--env <KEY=VALUE>`        | Remote environment variable (repeatable)                                                              | `[]`    |
+| `--ssh-option <KEY=VALUE>` | Extra ssh -o option, e.g. ProxyCommand=... or ConnectTimeout=45 (repeatable)                          | `[]`    |
+| `--ssh-config`             | Use ~/.ssh/config for connection settings (host becomes Host pattern)                                 | -       |
+| `--disabled`               | Create in disabled state                                                                              | -       |
+| `--federation <on\|off>`   | Look for a Maestro host on this remote (on, the default) or never (off)                               | -       |
+| `--keep-turns <on\|off>`   | Keep a turn running on this remote when the connection drops, and pick it up again (off, the default) | -       |
+| `--set-default`            | Set as the global default SSH remote                                                                  | -       |
+| `--json`                   | Output as JSON (for scripting)                                                                        | -       |
 
 ```bash
 maestro-cli create-ssh-remote "Build box" --host build.example.com --username deploy --key ~/.ssh/id_ed25519
@@ -3530,32 +3564,35 @@ maestro-cli create-ssh-remote "Tunnelled box" \
 
 Update an existing SSH remote configuration
 
-| Option                       | Description                                                             | Default |
-| ---------------------------- | ----------------------------------------------------------------------- | ------- |
-| `-n, --name <name>`          | Display name                                                            | -       |
-| `-H, --host <host>`          | SSH hostname, IP, or SSH config Host pattern                            | -       |
-| `-p, --port <port>`          | SSH port                                                                | -       |
-| `-u, --username <user>`      | SSH username (empty string clears it)                                   | -       |
-| `-k, --key <path>`           | Path to private key file (empty string clears it)                       | -       |
-| `--env <KEY=VALUE>`          | Remote environment variable, merged with existing (repeatable)          | `[]`    |
-| `--clear-env`                | Remove all remote environment variables before applying --env           | -       |
-| `--disable-env <KEY>`        | Switch an env var off, keeping its value (repeatable)                   | `[]`    |
-| `--enable-env <KEY>`         | Switch a previously disabled env var back on (repeatable)               | `[]`    |
-| `--ssh-option <KEY=VALUE>`   | Extra ssh -o option, merged with existing (repeatable)                  | `[]`    |
-| `--clear-ssh-options`        | Remove all extra ssh -o options before applying --ssh-option            | -       |
-| `--disable-ssh-option <KEY>` | Switch an ssh -o option off, keeping its value (repeatable)             | `[]`    |
-| `--enable-ssh-option <KEY>`  | Switch a previously disabled ssh -o option back on (repeatable)         | `[]`    |
-| `--ssh-config <bool>`        | Use ~/.ssh/config for connection settings (true/false)                  | -       |
-| `--enabled <bool>`           | Enable or disable this remote (true/false)                              | -       |
-| `--federation <on\|off>`     | Look for a Maestro host on this remote (on, the default) or never (off) | -       |
-| `--set-default`              | Set as the global default SSH remote                                    | -       |
-| `--json`                     | Output as JSON (for scripting)                                          | -       |
+| Option                       | Description                                                                                           | Default |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------- | ------- |
+| `-n, --name <name>`          | Display name                                                                                          | -       |
+| `-H, --host <host>`          | SSH hostname, IP, or SSH config Host pattern                                                          | -       |
+| `-p, --port <port>`          | SSH port                                                                                              | -       |
+| `-u, --username <user>`      | SSH username (empty string clears it)                                                                 | -       |
+| `-k, --key <path>`           | Path to private key file (empty string clears it)                                                     | -       |
+| `--env <KEY=VALUE>`          | Remote environment variable, merged with existing (repeatable)                                        | `[]`    |
+| `--clear-env`                | Remove all remote environment variables before applying --env                                         | -       |
+| `--disable-env <KEY>`        | Switch an env var off, keeping its value (repeatable)                                                 | `[]`    |
+| `--enable-env <KEY>`         | Switch a previously disabled env var back on (repeatable)                                             | `[]`    |
+| `--ssh-option <KEY=VALUE>`   | Extra ssh -o option, merged with existing (repeatable)                                                | `[]`    |
+| `--clear-ssh-options`        | Remove all extra ssh -o options before applying --ssh-option                                          | -       |
+| `--disable-ssh-option <KEY>` | Switch an ssh -o option off, keeping its value (repeatable)                                           | `[]`    |
+| `--enable-ssh-option <KEY>`  | Switch a previously disabled ssh -o option back on (repeatable)                                       | `[]`    |
+| `--ssh-config <bool>`        | Use ~/.ssh/config for connection settings (true/false)                                                | -       |
+| `--enabled <bool>`           | Enable or disable this remote (true/false)                                                            | -       |
+| `--federation <on\|off>`     | Look for a Maestro host on this remote (on, the default) or never (off)                               | -       |
+| `--keep-turns <on\|off>`     | Keep a turn running on this remote when the connection drops, and pick it up again (off, the default) | -       |
+| `--set-default`              | Set as the global default SSH remote                                                                  | -       |
+| `--json`                     | Output as JSON (for scripting)                                                                        | -       |
 
 ```bash
 maestro-cli update-ssh-remote <remote-id> --port 2222 --set-default
 ```
 
 Only supplied fields change. `--env` and `--ssh-option` merge with existing values; use `--clear-env` or `--clear-ssh-options` to start from empty. `--disable-*` keeps a value but stops passing it to SSH; `--enable-*` restores it. Clearing also removes disabled entries. JSON output includes `sshOptions`, disabled entries, and `resolvedSshOptions` (the effective options including defaults).
+
+`--keep-turns on` lets a turn on this remote outlive a lost link: the agent keeps running on the remote and Maestro reattaches to its output when the link is back. It is off by default, and only `on` is stored. The JSON output reports `keepTurnsOnDisconnect`. See [SSH Remote Execution](/ssh-remote-execution).
 
 ## `maestro-cli remove-ssh-remote <remote-id>`
 
@@ -3569,7 +3606,7 @@ Remove an SSH remote configuration
 maestro-cli remove-ssh-remote <remote-id>
 ```
 
-## `maestro-cli test-ssh-remote <remote-id>`
+## `maestro-cli test-ssh-remote <remote>`
 
 Test an SSH remote connection and report what the remote answered
 

@@ -83,6 +83,7 @@ export function registerQueueCallbacks(
 			control?: PianolaQueueControl,
 			turnOverrides?: TurnOverrides,
 			agentText?: TurnAgentText,
+			entryId?: string,
 			hostedTurn?: boolean
 		) => {
 			const mainWindow = resolveSessionWindow(sessionId);
@@ -138,11 +139,12 @@ export function registerQueueCallbacks(
 					mentionRouting,
 					dispatchCallback,
 					// Positional: the overrides follow `control`, the agent-only text follows the
-					// overrides, and the hosted-turn mark follows the agent-only text; a slot before a
-					// sent one is sent as undefined.
-					...(control || turnOverrides || agentText || hostedTurn ? [control] : []),
-					...(turnOverrides || agentText || hostedTurn ? [turnOverrides] : []),
-					...(agentText || hostedTurn ? [agentText] : []),
+					// overrides, the entry id follows the agent-only text, and the hosted-turn mark
+					// follows the entry id; a slot before a sent one is sent as undefined.
+					...(control || turnOverrides || agentText || entryId || hostedTurn ? [control] : []),
+					...(turnOverrides || agentText || entryId || hostedTurn ? [turnOverrides] : []),
+					...(agentText || entryId || hostedTurn ? [agentText] : []),
+					...(entryId || hostedTurn ? [entryId] : []),
 					...(hostedTurn ? [true] : [])
 				);
 

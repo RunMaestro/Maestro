@@ -1,3 +1,7 @@
+import type {
+	GroupChatWorkflowAction,
+	GroupChatWorkflowActionResult,
+} from '../../../../shared/group-chat-workflow-types';
 import type { QueuedTurnEdit } from '../../../../shared/maestro-lib/client/types';
 import type { TabConfigResult } from '../../../../shared/desktopTabs';
 import type {
@@ -172,7 +176,11 @@ export interface MessageHandlerCallbacks {
 	) => Promise<boolean>;
 	selectSession: (sessionId: string, tabId?: string, focus?: boolean) => Promise<boolean>;
 	selectTab: (sessionId: string, tabId: string) => Promise<boolean>;
-	newTab: (sessionId: string, background?: boolean) => Promise<{ tabId: string } | null>;
+	newTab: (
+		sessionId: string,
+		background?: boolean,
+		tabId?: string
+	) => Promise<{ tabId: string } | null>;
 	closeTab: (sessionId: string, tabId: string) => Promise<boolean>;
 	renameTab: (
 		sessionId: string,
@@ -273,6 +281,8 @@ export interface MessageHandlerCallbacks {
 		control?: import('../../../../shared/pianola/pianola-dispatch').PianolaQueueControl,
 		turnOverrides?: import('../../../../shared/maestro-lib/client/types').TurnOverrides,
 		agentText?: import('../../../../shared/maestro-lib/client/types').TurnAgentText,
+		/** The id a Federation client named for the message's entry (`TurnInput.entryId`). */
+		entryId?: string,
 		hostedTurn?: boolean
 	) => Promise<EnqueueCommandResult>;
 	confirmQueueItem?: import('../../../stores/queue-item-receipt').ConfirmQueueItem;
@@ -478,6 +488,10 @@ export interface MessageHandlerCallbacks {
 		chatId: string,
 		request: SteerGroupChatRequest
 	) => Promise<GroupChatSteerResult>;
+	groupChatWorkflow?: (
+		chatId: string,
+		action: GroupChatWorkflowAction
+	) => Promise<GroupChatWorkflowActionResult>;
 	tabContextOp: TabContextOpCallback;
 	createGist: (
 		sessionId: string,

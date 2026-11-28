@@ -15,6 +15,7 @@ import { inspectTabProvider } from '../../desktopTabs';
  */
 
 import { parseConsultChain } from '../../consultBudget';
+import { isGroupChatWorkflowAction } from '../../group-chat-workflow-types';
 import type { AgentRecord } from '../store/records';
 import {
 	parseWireAgentName,
@@ -46,6 +47,7 @@ import {
 	normalizeOriginHost,
 	normalizeTurnOverrides,
 	parseQueuedTurnEdit,
+	readRequestedTabId,
 	readTurnEntryId,
 } from '../client/types';
 import {
@@ -334,6 +336,8 @@ function receiptFields(receipt: TurnSendReceipt): Frame {
 	if (receipt.status === 'ran') return { queued: false, ran: true };
 	// The message it named already ran (`entryId`): nothing began, and the sender must not wait.
 	if (receipt.status === 'answered') return { queued: false, answered: true };
+	// The host's own retry holds it: `answered` too, for a client too old to know `retrying`.
+	if (receipt.status === 'retrying') return { queued: false, answered: true, retrying: true };
 	return receipt.status === 'queued'
 		? {
 				queued: true,
@@ -417,10 +421,14 @@ function importQueueItemFromWire(entry: unknown): AgentImportQueuedMessage | und
 	const tabId = str(item?.tabId);
 	if (!item || !tabId) return undefined;
 	const images = imagesOf(item);
+	// The choices it was queued with, checked as any client's per-turn overrides are (R55).
+	const overrides = normalizeTurnOverrides(item.overrides);
 	return {
 		tabId,
 		text: typeof item.text === 'string' ? item.text : '',
 		...(images ? { images } : {}),
+		...(item.held === true ? { held: true } : {}),
+		...(overrides ? { overrides } : {}),
 	};
 }
 
@@ -706,9 +714,13 @@ export function createRequestHandler(
 
 			// -- tabs -------------------------------------------------------
 			case 'new_tab':
-				return outcome('new_tab_result', await client.tabs.create(sessionId(message)), (value) => ({
-					tabId: value.tabId,
-				}));
+				return outcome(
+					'new_tab_result',
+					await client.tabs.create(sessionId(message), {
+						tabId: readRequestedTabId(message.tabId),
+					}),
+					(value) => ({ tabId: value.tabId })
+				);
 			case 'rename_tab':
 				return outcome(
 					'rename_tab_result',
@@ -1075,6 +1087,17 @@ export function createRequestHandler(
 					'stop_group_chat_result',
 					await client.groupChats.stop(str(message.chatId) ?? '')
 				);
+			case 'group_chat_workflow': {
+				const action = message.action ?? 'show';
+				if (!isGroupChatWorkflowAction(action)) {
+					return refusal('group_chat_workflow_result', 'action must be show, approve, or cancel');
+				}
+				return outcome(
+					'group_chat_workflow_result',
+					await client.groupChats.workflow(str(message.chatId) ?? '', action),
+					(run) => ({ run, action })
+				);
+			}
 
 			// -- consults ----------------------------------------------------
 			// Waits as long as the answer takes: the caller's own timeout bounds it, not a delivery receipt.

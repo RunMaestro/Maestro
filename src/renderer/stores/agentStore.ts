@@ -28,6 +28,7 @@ import { migrationHoldsTurns } from '../../shared/maestro-lib/translation/sessio
 
 import { create } from 'zustand';
 import type {
+	AITab,
 	Session,
 	SessionState,
 	AgentConfig,
@@ -670,12 +671,14 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 				session,
 				targetTab.id,
 				item.images,
-				// Set only when another agent's `maestro-cli dispatch` queued the item:
-				// the mentions in it are then that agent's consults, and spend its chain.
-				item.consultChain,
 				{
+					// Set only when another agent's `maestro-cli dispatch` queued the item:
+					// the mentions in it are then that agent's consults, and spend its chain.
+					consultChain: item.consultChain,
 					routingOverride: item.mentionRouting,
 					planText: withoutDesignPickPageText(item.text, item.designPickPageText),
+					// The hold, and the turn it releases into, run on what the message was queued with.
+					settings: item,
 				}
 			);
 
@@ -781,8 +784,14 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 					session,
 					targetTab.id,
 					item.images,
-					item.consultChain,
-					{ dispatchId: item.pendingAdmissionId!, generation: prepared.generation, starts }
+					{
+						managedQueue: {
+							dispatchId: item.pendingAdmissionId!,
+							generation: prepared.generation,
+							starts,
+						},
+						consultChain: item.consultChain,
+					}
 				);
 				await Promise.all(starts);
 				if (prepared.routing === 'only' || prepared.routing === 'consult-first') return true; // no local AgentRun, retry snapshot or spawn
@@ -944,6 +953,13 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 					// A conductor's message to a hosted agent: its consults stay on this host.
 					...(item.hostedTurn ? { hostedTurn: true } : {}),
 				});
+				// A spawn refused before it starts (an SSH remote that does not
+				// resolve) has no process, so no exit will ever settle this tab: it
+				// stayed Thinking until Stop. Throw it into the recovery below, which
+				// writes the refusal as an error entry and holds the message.
+				if (!managedQueue && spawnResult?.success === false) {
+					throw new Error(spawnResult.error ?? 'Agent spawn was refused');
+				}
 				if (managedQueue) {
 					if (!spawnResult.success)
 						throw new Error(spawnResult.error ?? 'DispatchNativeStartFailed');
@@ -1255,6 +1271,9 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 			const isTransientCollision =
 				isSpawnCollision && noteSpawnCollision(item.id) < SPAWN_COLLISION_MAX_ATTEMPTS;
 			if (!isTransientCollision) clearSpawnCollision(item.id);
+			// An item with no tabId was dispatched to the active tab. Recover THAT
+			// tab: releasing an undefined tab left it Thinking with nothing running.
+			const recoveryItem = item.tabId ? item : { ...item, tabId: targetTab.id };
 			const errorLogEntry: LogEntry = {
 				id: generateId(),
 				timestamp: Date.now(),
@@ -1266,7 +1285,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 					if (s.id !== sessionId) return s;
 					let recovered = applyQueuedItemDispatchFailure(
 						s,
-						isTransientCollision ? item : { ...item, paused: true },
+						isTransientCollision ? recoveryItem : { ...recoveryItem, paused: true },
 						{ collision: isTransientCollision || liveCommandOwner }
 					);
 					if (commandSynopsisWritten && recovered.pendingAICommandForSynopsis === item.command) {
@@ -1277,22 +1296,26 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 					}
 					if (isTransientCollision) return recovered;
 
-					const resolvedTabId = item.tabId ?? s.activeTabId;
-					const targetTabExists = recovered.aiTabs?.some((tab) => tab.id === resolvedTabId);
-					if (!targetTabExists) {
-						logger.error(
-							'[processQueuedItem error] Target tab not found - error log dropped',
-							undefined,
-							{ sessionId, resolvedTabId }
-						);
-						return recovered;
+					const resolvedTabId = recoveryItem.tabId;
+					const withError = (tab: AITab): AITab =>
+						tab.id === resolvedTabId ? { ...tab, logs: [...tab.logs, errorLogEntry] } : tab;
+					if (recovered.aiTabs?.some((tab) => tab.id === resolvedTabId)) {
+						return { ...recovered, aiTabs: recovered.aiTabs.map(withError) };
 					}
-					return {
-						...recovered,
-						aiTabs: recovered.aiTabs.map((tab) =>
-							tab.id === resolvedTabId ? { ...tab, logs: [...tab.logs, errorLogEntry] } : tab
-						),
-					};
+					// A closed tab's queued work dispatches from orphanedThinkingTabs: its record keeps the
+					// refusal too (CodeRabbit on #2204).
+					if (recovered.orphanedThinkingTabs?.some((tab) => tab.id === resolvedTabId)) {
+						return {
+							...recovered,
+							orphanedThinkingTabs: recovered.orphanedThinkingTabs.map(withError),
+						};
+					}
+					logger.error(
+						'[processQueuedItem error] Target tab not found - error log dropped',
+						undefined,
+						{ sessionId, resolvedTabId }
+					);
+					return recovered;
 				})
 			);
 

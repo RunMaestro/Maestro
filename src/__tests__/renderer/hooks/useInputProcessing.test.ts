@@ -66,6 +66,10 @@ import { askSideQuestion } from '../../../renderer/services/sideQuestion';
 import { dispatchShellCommand } from '../../../renderer/services/shellCommand';
 import { sendHostedTurn } from '../../../renderer/services/hostedTurns';
 import { keepTurnForHost } from '../../../renderer/services/hostedQueuedTurn';
+import {
+	holdHostedTabLine,
+	resetHostedTabLinesForTest,
+} from '../../../renderer/utils/hostedTabLine';
 import { usePeerMirrorStore } from '../../../renderer/stores/peerMirrorStore';
 import {
 	createMirroredPeer,
@@ -855,6 +859,36 @@ describe('useInputProcessing', () => {
 			expect(updatedSessions[0].executionQueue[0].type).toBe('command');
 			expect(updatedSessions[0].executionQueue[0].command).toBe('/test');
 			expect(updatedSessions[0].executionQueue[0].querySource).toBe('user');
+		});
+
+		it('queues a command to an agent still moved onto a host, unpaused, and runs nothing', async () => {
+			vi.useFakeTimers();
+			const moved = createMockSession({
+				state: 'idle',
+				executionQueue: [],
+				liftedTo: { peer: 'build-box', agentId: 'host-1', at: 1 },
+			});
+			const deps = createDeps({
+				activeSession: moved,
+				inputValue: '/commit',
+				customAICommands: customCommands,
+			});
+			const { result } = renderHook(() => useInputProcessing(deps));
+
+			await act(async () => {
+				await result.current.processInput();
+			});
+			await act(async () => {
+				vi.advanceTimersByTime(100);
+			});
+
+			expect(mockProcessQueuedItemRef.current).not.toHaveBeenCalled();
+			const setSessionsCall = mockSetSessions.mock.calls[0][0];
+			const [updated] = setSessionsCall([moved]);
+			expect(updated.executionQueue).toHaveLength(1);
+			expect(updated.executionQueue[0]).toMatchObject({ type: 'command', command: '/commit' });
+			expect(updated.executionQueue[0].paused).toBeUndefined();
+			vi.useRealTimers();
 		});
 
 		describe('forced parallel for slash commands', () => {
@@ -1930,6 +1964,42 @@ describe('useInputProcessing', () => {
 			expect(window.maestro.process.spawn).not.toHaveBeenCalled();
 			vi.mocked(sendHostedTurn).mockReset();
 			vi.mocked(sendHostedTurn).mockResolvedValue({ status: 'started' });
+		});
+
+		it('queues a custom command behind a turn of the tab still on its way to the host (CodeRabbit on #2166)', async () => {
+			vi.useFakeTimers();
+			vi.mocked(sendHostedTurn).mockClear();
+			mockProcessQueuedItemRef.current.mockClear();
+			const session = createMockSession({ liftedTo });
+			holdHostedTabLine(session.id, session.activeTabId, 'send:on-its-way', { handingOver: true });
+			try {
+				const deps = createDeps({
+					activeSession: session,
+					inputValue: '/commit',
+					customAICommands: [
+						{
+							id: 'commit',
+							command: '/commit',
+							description: 'Commit changes',
+							prompt: 'Please commit all outstanding changes.',
+						},
+					],
+				});
+				const { result } = renderHook(() => useInputProcessing(deps));
+				await act(async () => {
+					await result.current.processInput();
+				});
+				await act(async () => {
+					vi.advanceTimersByTime(100);
+				});
+
+				// It waits in this machine's line for the drain: not run, not sent past the turn.
+				expect(mockProcessQueuedItemRef.current).not.toHaveBeenCalled();
+				expect(sendHostedTurn).not.toHaveBeenCalled();
+			} finally {
+				resetHostedTabLinesForTest();
+				vi.useRealTimers();
+			}
 		});
 
 		it('keeps a draft typed while the hosted send was in flight when the message is kept', async () => {
@@ -3145,6 +3215,29 @@ describe('useInputProcessing', () => {
 			expect([first.item?.text, second.item?.text]).toEqual(['A', 'B']);
 		});
 
+		it('holds a send to an agent still moved onto a host in the queue, and spawns nothing', async () => {
+			// Hosting is off, so hostedTargetOf() answers nothing; the agent is on its way home.
+			const session = createMockSession({
+				state: 'idle',
+				executionQueue: [],
+				liftedTo: { peer: 'build-box', agentId: 'host-1', at: 1 },
+			});
+			const deps = createDeps({
+				activeSession: session,
+				sessionsRef: { current: [session] },
+				inputValue: 'run once I am home',
+			});
+			const { result } = renderHook(() => useInputProcessing(deps));
+
+			await act(async () => {
+				await result.current.processInput();
+			});
+
+			expect(window.maestro.process.spawn).not.toHaveBeenCalled();
+			const [updated] = useSessionStore.getState().sessions;
+			expect(updated.executionQueue.map((queued) => queued.text)).toEqual(['run once I am home']);
+		});
+
 		it('keeps queue order when reconciliation releases the hold during a new send', async () => {
 			let resolveProbe!: (value: []) => void;
 			vi.mocked(window.maestro.process.getActiveProcesses).mockReturnValue(
@@ -3303,6 +3396,40 @@ describe('useInputProcessing', () => {
 			expect(live.aiTabs[0].state).toBe('idle');
 			expect(
 				live.aiTabs[0].logs.some((log) => log.text?.includes('Failed to spawn agent process'))
+			).toBe(true);
+		});
+
+		it('settles the tab with the refusal when the spawn is refused before it starts', async () => {
+			// An SSH remote that does not resolve: main returns success:false and
+			// starts no process, so no exit ever settles the tab. It stayed Thinking
+			// until Stop.
+			const session = createMockSession({ state: 'idle' });
+			vi.mocked(window.maestro.process.spawn).mockResolvedValue({
+				success: false,
+				pid: 0,
+				error: 'SSH remote "durable" could not be resolved',
+			} as never);
+			const deps = createDeps({
+				activeSession: session,
+				sessionsRef: { current: [session] },
+				inputValue: 'refused before it starts',
+			});
+			const { result } = renderHook(() => useInputProcessing(deps));
+
+			await act(async () => {
+				await result.current.processInput();
+				await Promise.resolve();
+				await Promise.resolve();
+			});
+
+			const [live] = useSessionStore.getState().sessions;
+			expect(live.aiTabs[0].state).toBe('idle');
+			expect(
+				live.aiTabs[0].logs.some((log) =>
+					log.text?.includes(
+						'Failed to spawn agent process - SSH remote "durable" could not be resolved'
+					)
+				)
 			).toBe(true);
 		});
 

@@ -52,6 +52,8 @@ import {
 	failInFlightRetry,
 	persistDispatchSnapshotForAuth,
 	registerAgentErrorSurfacer,
+	noteOutageCutReply,
+	type RaisedErrorRetry,
 } from '../../../stores/retryStore';
 import { scheduleAutoResume } from '../../../stores/autoRunResumeStore';
 import { reportAuthFailure } from '../../../stores/authOutageStore';
@@ -82,9 +84,12 @@ export function useAgentErrorListener(deps: UseAgentErrorListenerDeps): void {
 		const getSessions = () => useSessionStore.getState().sessions;
 		const { openModal } = useModalStore.getState();
 
-		const handleAgentError: Parameters<typeof window.maestro.process.onAgentError>[0] = (
-			sessionId,
-			error
+		// `retry` comes only from `raiseAgentError()` (a hosted turn's error raised here): how the
+		// retry it schedules goes on. A process's own error never carries it.
+		const handleAgentError = (
+			sessionId: string,
+			error: Parameters<Parameters<typeof window.maestro.process.onAgentError>[0]>[1],
+			retry?: RaisedErrorRetry
 		) => {
 			// Window scoping: only the owning window handles the error (and pauses
 			// its batch). Events are broadcast to all windows.
@@ -279,7 +284,12 @@ export function useAgentErrorListener(deps: UseAgentErrorListenerDeps): void {
 			const willAutoRetryInteractive =
 				canAutoRetry &&
 				!batchOwnsError &&
-				scheduleRetryForError(actualSessionId, tabIdFromSession!, agentError);
+				scheduleRetryForError(
+					actualSessionId,
+					tabIdFromSession!,
+					agentError,
+					retry?.freshOutage ? { freshOutage: retry.freshOutage } : undefined
+				);
 			const willAutoRetryBatch =
 				canAutoRetry &&
 				batchOwnsError &&
@@ -442,6 +452,19 @@ export function useAgentErrorListener(deps: UseAgentErrorListenerDeps): void {
 						aiTabs: updatedAiTabs,
 					};
 				});
+
+				// A dropped link that cut a reply mid-stream: its card says the text above it is the
+				// cut run, since the resend runs the message again from the start (F-H6-3). Read after
+				// the flush above, so the streamed text is in the tab. Every failure of the outage: a
+				// resend that streamed before it failed cut a reply too (CodeRabbit on #2204).
+				if (retryOutageId) {
+					noteOutageCutReply(
+						retryOutageId,
+						getSessions()
+							.find((s) => s.id === actualSessionId)
+							?.aiTabs.find((tab) => tab.id === tabIdFromSession)?.logs
+					);
+				}
 
 				// Best-effort: estimate when the provider limit window reopens and stamp
 				// it onto the paused error so the auto-resume coordinator (Phase 3) can
@@ -641,7 +664,9 @@ export function useAgentErrorListener(deps: UseAgentErrorListenerDeps): void {
 			}
 		};
 
-		const unsubscribe = window.maestro.process.onAgentError(handleAgentError);
+		const unsubscribe = window.maestro.process.onAgentError((sessionId, error) =>
+			handleAgentError(sessionId, error)
+		);
 		registerAgentErrorSurfacer(handleAgentError);
 
 		return () => {

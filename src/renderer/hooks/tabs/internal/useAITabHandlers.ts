@@ -10,7 +10,6 @@ import {
 } from '../../../stores/sessionStore';
 import { clearLiveDraft } from '../../../utils/liveDraftStore';
 import { logger } from '../../../utils/logger';
-import { persistTabStarred } from '../../../utils/starredSessions';
 import { isWebDesktop } from '../../../utils/runtimeContext';
 import { closeAiTabInSession } from '../../../services/aiTabClose';
 import { requestDesktopTabCloses } from '../../../services/desktopTabClose';
@@ -35,7 +34,8 @@ import {
 import type { AITabHandlersReturn } from './types';
 import type { ToolType } from '../../../types';
 import { projectTabProvider, resolveTabNativeProvider } from '../../../utils/providerTabSessions';
-import { hostedTargetOf, openHostedTab, starHostedTab } from '../../../services/hostedTurns';
+import { hostedTargetOf, openHostedTabOrHere } from '../../../services/hostedTurns';
+import { setTabStarred } from '../../../services/tabStar';
 
 /** Manage AI tabs, delegating browser inventory changes to the owning desktop. */
 export function useAITabHandlers(
@@ -49,13 +49,13 @@ export function useAITabHandlers(
 		if (!activeSessionId) return;
 
 		// A hosted agent's AI tabs live on its host: the host makes the tab, and it shows here
-		// at once (`openHostedTab()`) with the same defaults a local new tab starts with; the host
-		// sync fills it in.
+		// at once (`openHostedTabOrHere()`) with the same defaults a local new tab starts with; the
+		// host sync fills it in. With the host down it opens here and is made there later (R15).
 		const activeSession = selectActiveSession(useSessionStore.getState());
 		if (!isWebDesktop() && hostedTargetOf(activeSession)) {
 			inputRef?.current?.focus();
 			if (activeSession) {
-				void openHostedTab(activeSession, {
+				void openHostedTabOrHere(activeSession, {
 					fields: { saveToHistory: defaultSaveToHistory, showThinking: defaultShowThinking },
 				});
 			}
@@ -313,9 +313,7 @@ export function useAITabHandlers(
 		const tabToStar = session.aiTabs.find((t) => t.id === tabId);
 		if (!tabToStar?.agentSessionId) return;
 
-		persistTabStarred(session, tabToStar, starred);
-		starHostedTab(session, tabId, starred);
-		updateAiTab(session.id, tabId, (t) => ({ ...t, starred }));
+		setTabStarred(session.id, tabId, starred);
 	}, []);
 
 	const handleTabMarkUnread = useCallback((tabId: string) => {

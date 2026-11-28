@@ -30,6 +30,7 @@ import { asTokenProxyMode, TOKEN_PROXY_MODES } from '../../shared/local-models/t
 import { parseTierAssignment, type TierTarget } from '../../shared/modelTiers';
 import { parseAdditionalDirFlag, type EnvParkEdits } from '../../shared/agentConfigExtras';
 import { isInheritValue, parseCliBool } from '../utils/parse';
+import { resolveSshRemoteId } from './storage';
 
 /** The commander options the setting flags populate. */
 export interface AgentSettingFlagOptions {
@@ -93,8 +94,10 @@ export function buildSshPatch(options: SshFlagOptions): Record<string, unknown> 
 			sshPatch.enabled = false;
 			sshPatch.remoteId = null;
 		} else {
+			// A name or an ID prefix resolves to the real ID (throws on an unknown or ambiguous
+			// one): the raw argument stored as the ID left every later spawn refused.
+			sshPatch.remoteId = resolveSshRemoteId(raw);
 			sshPatch.enabled = true;
-			sshPatch.remoteId = raw;
 		}
 	}
 	if (options.sshCwd !== undefined) {

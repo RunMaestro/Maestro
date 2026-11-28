@@ -66,7 +66,14 @@ import type {
 import type { ConsultChain } from '../../shared/consultBudget';
 import { useSessionStore, updateSessionWith } from '../stores/sessionStore';
 import { getTabDisplayName } from '../utils/tabHelpers';
-import { captureQueuedTurnSettings } from '../utils/providerTabSessions';
+import {
+	captureQueuedTurnSettings,
+	queuedSettingsFromOtherProvider,
+} from '../utils/providerTabSessions';
+import {
+	queuedItemRunsReadOnly,
+	type QueuedTurnOverrideFields,
+} from '../../shared/queuedTurnSettings';
 import { generateId } from '../utils/ids';
 
 // ============================================================================
@@ -175,7 +182,22 @@ export function consultHoldReleasedText(replies: ConsultHoldReply[], deferred = 
 	return parts.join(' ');
 }
 
-/** Build the hold item for one source tab. */
+/**
+ * The settings a queued message was codified with when the user sent it (model, effort,
+ * read-only, save to History). The hold of its consult carries them, and so does the turn the
+ * hold releases into, so a message queued read-only or on a model runs that way when the replies
+ * are in, whatever the tab is set to by then.
+ */
+export type ConsultHoldSettings = Pick<
+	QueuedTurnOverrideFields,
+	'readOnlyMode' | 'turnReadOnly' | 'turnSettings' | 'turnSaveToHistory'
+> &
+	Partial<Pick<QueuedItem, 'id'>>;
+
+/**
+ * Build the hold item for one source tab. `settings` are the queued message's own (a drain);
+ * with none (a message sent at once), the tab's current settings are the ones it was sent with.
+ */
 export function buildConsultHoldItem(opts: {
 	session: Session;
 	tab: AITab;
@@ -188,8 +210,9 @@ export function buildConsultHoldItem(opts: {
 	 * without this that spawn would root a fresh chain with a fresh budget.
 	 */
 	consultChain?: ConsultChain;
+	settings?: ConsultHoldSettings;
 }): QueuedItem {
-	const { session, tab, targets, deferred, consultChain } = opts;
+	const { session, tab, targets, deferred, consultChain, settings } = opts;
 	return {
 		id: generateId(),
 		timestamp: Date.now(),
@@ -197,8 +220,17 @@ export function buildConsultHoldItem(opts: {
 		type: 'message',
 		text: consultHoldWaitingText(targets, !!deferred),
 		tabName: getTabDisplayName(tab, session.agentSessionId),
-		readOnlyMode: tab.readOnlyMode === true || tab.permissionMode === 'readonly',
-		turnSettings: captureQueuedTurnSettings(tab, session),
+		readOnlyMode: queuedItemRunsReadOnly(settings, tab),
+		// The hold has an id of its own, so the provider-translation rule is applied here, by the
+		// queued message's id: settings frozen on a provider the agent left give way to the tab's.
+		turnSettings:
+			settings?.turnSettings && !queuedSettingsFromOtherProvider(settings, session)
+				? settings.turnSettings
+				: captureQueuedTurnSettings(tab, session),
+		...(typeof settings?.turnReadOnly === 'boolean' && { turnReadOnly: settings.turnReadOnly }),
+		...(typeof settings?.turnSaveToHistory === 'boolean' && {
+			turnSaveToHistory: settings.turnSaveToHistory,
+		}),
 		awaitingConsult: { pending: [...targets], replies: [], ...(deferred && { deferred }) },
 		...(consultChain && { consultChain }),
 	};
@@ -339,7 +371,11 @@ export function holdTurnForConsults(
 	sessionId: string,
 	tabId: string,
 	targets: ConsultHoldTarget[],
-	options: { deferred?: ConsultHold['deferred']; consultChain?: ConsultChain } = {}
+	options: {
+		deferred?: ConsultHold['deferred'];
+		consultChain?: ConsultChain;
+		settings?: ConsultHoldSettings;
+	} = {}
 ): void {
 	if (targets.length === 0) return;
 	updateSessionWith(sessionId, (session) => {

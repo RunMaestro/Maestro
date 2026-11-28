@@ -41,6 +41,7 @@ import type { GroupSeededCreateReport } from '../../shared/groupAgentDefaults';
 import { ExitCode, exitWith } from '../exit-codes';
 import { failCommand, failFromError } from '../services/session-command';
 import { exitIfMaestroNotRunning } from '../services/session-command';
+import { resolveSshRemoteId } from '../services/storage';
 
 /**
  * Every provider ID `create-agent --type` accepts, in registry order. The
@@ -239,9 +240,24 @@ export async function createAgent(name: string, options: CreateAgentFlags): Prom
 	let sessionSshRemoteConfig: GroupAgentDefaults['sessionSshRemoteConfig'] | undefined;
 	const groupSsh = groupDefaults?.sessionSshRemoteConfig;
 	if (options.sshRemote) {
+		// Resolve a name or an ID prefix to the remote's real ID. Storing the raw
+		// argument made `--ssh-remote <name>` an agent whose every spawn was
+		// refused ("SSH remote could not be resolved"), with no word at create.
+		let remoteId: string;
+		try {
+			remoteId = resolveSshRemoteId(options.sshRemote);
+		} catch (error) {
+			const msg = error instanceof Error ? error.message : String(error);
+			if (options.json) {
+				console.log(JSON.stringify({ success: false, error: msg }));
+			} else {
+				console.error(formatError(msg));
+			}
+			process.exit(1);
+		}
 		sessionSshRemoteConfig = {
 			enabled: true,
-			remoteId: options.sshRemote,
+			remoteId,
 			workingDirOverride: cwd,
 			syncHistory,
 		};

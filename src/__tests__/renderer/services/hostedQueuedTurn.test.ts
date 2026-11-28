@@ -17,10 +17,14 @@ vi.mock('../../../renderer/hooks/agent/useCrossAgentDispatch', async (importOrig
 import {
 	handQueuedItemToHost,
 	isQueuedItemForHost,
+	queuedItemHostOverrides,
 	queuedItemHostText,
 } from '../../../renderer/services/hostedQueuedTurn';
 import { enqueuePromptForTab } from '../../../renderer/services/queuedPrompt';
-import { loadCrossAgentConsultPrompts } from '../../../renderer/services/crossAgentConsultHold';
+import {
+	loadCrossAgentConsultPrompts,
+	settleConsultHold,
+} from '../../../renderer/services/crossAgentConsultHold';
 import {
 	dropMentionHandoffs,
 	followHostedHandoffs,
@@ -40,7 +44,15 @@ import {
 } from '../../../renderer/services/hostedQueuedTurn';
 import { useAgentStore } from '../../../renderer/stores/agentStore';
 import { usePeerMirrorStore } from '../../../renderer/stores/peerMirrorStore';
-import { useSessionStore } from '../../../renderer/stores/sessionStore';
+import {
+	getRetryEntry,
+	registerAgentErrorSurfacer,
+	registerDispatchDepsProvider,
+	scheduleRetryForError,
+	useRetryStore,
+} from '../../../renderer/stores/retryStore';
+import { parseSessionId } from '../../../renderer/utils/sessionIdParser';
+import { updateSessionWith, useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import type { LogEntry, QueuedItem } from '../../../renderer/types';
 import type { QueueExit } from '../../../shared/maestro-lib/client/types';
@@ -325,6 +337,39 @@ describe('hostedQueuedTurn', () => {
 // Parity M7: a hosted agent's `@mention` consults from this machine, as a local agent's does (the
 // mentioned agent is in this machine's roster). The drain fires it as the turn goes to the host;
 // the turn carries the agent-only notes and a released consult's replies there.
+// Parity R51: a queued message's read-only choice reaches the host by the one rule every dispatch
+// path asks (`queuedItemRunsReadOnly()`): a sender's own `turnReadOnly` decides when present.
+describe('queuedItemHostOverrides (R51)', () => {
+	const item = (fields: Partial<QueuedItem>) => queuedMessage(fields);
+
+	it.each([
+		[
+			'the sender chose writable, the chip was read-only',
+			{ turnReadOnly: false, readOnlyMode: true },
+			false,
+		],
+		['the sender chose read-only', { turnReadOnly: true }, true],
+		['read-only when queued', { readOnlyMode: true }, true],
+		// CodeRabbit on #2171: writable when queued is no choice; the host tab's read-only state
+		// decides, as a local drain lets the tab's lock it further.
+		['writable when queued', { readOnlyMode: false }, undefined],
+	] as const)('%s', (_name, fields, readOnly) => {
+		expect(queuedItemHostOverrides(item(fields))?.readOnly).toBe(readOnly);
+	});
+
+	it('leaves read-only to the host tab when the message made no choice', () => {
+		expect(queuedItemHostOverrides(item({}))).toBeUndefined();
+	});
+
+	// Parity R55: the save to History choice the message was queued with goes too (one shared rule
+	// with a Move to Host's queue, `queuedTurnOverrides()`).
+	it('sends the save to History choice the message was queued with (R55)', () => {
+		expect(queuedItemHostOverrides(item({ turnSaveToHistory: false }))).toEqual({
+			saveToHistory: false,
+		});
+	});
+});
+
 describe('hostedQueuedTurn: @mentions (M7)', () => {
 	const drainDeps = {
 		conductorProfile: '',
@@ -433,6 +478,223 @@ describe('hostedQueuedTurn: @mentions (M7)', () => {
 		expect(sendCrossAgentRequest).not.toHaveBeenCalled();
 		expect(queue()).toHaveLength(1);
 		expect(queue()[0]).toMatchObject({ id: 'q1', paused: true, crossAgentMention: true });
+	});
+
+	// R32: a mention in a message kept while the link is down runs its consult at once, from this
+	// machine, as an SSH agent's dispatch consults before its spawn fails; once, across the retry.
+	describe('a mention kept while the link is down (R32)', () => {
+		const setConnection = (connection: 'connected' | 'lost') => {
+			const peer = usePeerMirrorStore.getState().peers.box;
+			usePeerMirrorStore.getState().hydrate([{ ...peer, connection }]);
+		};
+		const keptItem = () => queue().find((queued) => queued.id === 'q1')!;
+		const parallel = () =>
+			queuedMessage({
+				text: 'look into the cache with @Backend',
+				crossAgentMention: true,
+				mentionRouting: 'parallel',
+			});
+
+		beforeEach(() => {
+			useRetryStore.setState({ retries: {}, outages: {} });
+			registerAgentErrorSurfacer((processSessionId, error) => {
+				const parsed = parseSessionId(processSessionId);
+				scheduleRetryForError(parsed.baseSessionId, parsed.tabId as string, error);
+			});
+			registerDispatchDepsProvider(() => ({}) as never);
+		});
+
+		afterEach(() => {
+			registerAgentErrorSurfacer(null);
+			registerDispatchDepsProvider(null);
+			useRetryStore.setState({ retries: {}, outages: {} });
+		});
+
+		it.each(['ssh', 'hosted'] as const)(
+			'%s: consults the mentioned agent at once, from this machine',
+			async (mode) => {
+				seedWithBackend(mode);
+				if (mode === 'hosted') setConnection('lost');
+				// An SSH turn fails after its consult ran (its spawn cannot reach the remote); here the
+				// spawn step has no agent config and throws, which stands in for that failure.
+				await useAgentStore
+					.getState()
+					.processQueuedItem('row', parallel(), drainDeps)
+					.catch(() => undefined);
+				await flush();
+
+				expect(sendCrossAgentRequest).toHaveBeenCalledTimes(1);
+				expect(sendCrossAgentRequest.mock.calls[0][0]).toMatchObject({
+					sourceSessionId: 'row',
+					sourceTabId: 't1',
+					targetSessionId: 'backend',
+				});
+			}
+		);
+
+		it('hosted: the kept message carries the consult notes and goes once the host is back, consulting nobody again', async () => {
+			seedWithBackend('hosted');
+			setConnection('lost');
+			await useAgentStore.getState().processQueuedItem('row', parallel(), drainDeps);
+			await flush();
+
+			expect(sends()).toHaveLength(0);
+			expect(getRetryEntry('row', 't1')).toMatchObject({ heldItemId: 'q1' });
+			// The kept message first, then the hold its consult's replies release into, as for SSH.
+			expect(queue().map((queued) => [queued.id === 'q1', !!queued.awaitingConsult])).toEqual([
+				[true, false],
+				[false, true],
+			]);
+			// What persists (a restart) and what Force Send after a Stop takes: no mention, the notes.
+			expect(keptItem()).toMatchObject({ agentNotes: 'Consulting Backend: do not finish yet.' });
+			expect(keptItem().crossAgentMention).toBeUndefined();
+
+			// Refused again: still no second consult.
+			await useAgentStore.getState().processQueuedItem('row', keptItem(), drainDeps);
+			await flush();
+			expect(sendCrossAgentRequest).toHaveBeenCalledTimes(1);
+
+			setConnection('connected');
+			const entry = getRetryEntry('row', 't1')!;
+			useRetryStore.getState().setEntry(entry.key, { ...entry, status: 'in-flight' });
+			await useAgentStore.getState().processQueuedItem('row', keptItem(), drainDeps);
+			await flush();
+
+			expect(sends()).toHaveLength(1);
+			expect(sends()[0][2]).toMatchObject({
+				kind: 'send',
+				text: 'look into the cache with @Backend',
+				agentNotes: 'Consulting Backend: do not finish yet.',
+			});
+			expect(sendCrossAgentRequest).toHaveBeenCalledTimes(1);
+		});
+
+		// CodeRabbit on #2167: a consult-first message has one owner of its send, its consult's hold,
+		// as for SSH (the drain consults and waits). No retry is kept beside it: that would send it
+		// before the replies, and the hold would send it again after them.
+		it('hosted: a consult-first message waits on its consult hold, with no retry of its own', async () => {
+			seedWithBackend('hosted');
+			setConnection('lost');
+			const item = queuedMessage({
+				text: 'ask @Backend about the cache first',
+				crossAgentMention: true,
+				mentionRouting: 'consult-first',
+			});
+			await useAgentStore.getState().processQueuedItem('row', item, drainDeps);
+			await flush();
+
+			expect(sendCrossAgentRequest).toHaveBeenCalledTimes(1);
+			expect(sends()).toHaveLength(0);
+			expect(getRetryEntry('row', 't1')).toBeUndefined();
+			// The one copy of the message: on the hold, released with the replies as a plain message.
+			expect(queue().map((queued) => queued.awaitingConsult?.deferred?.message)).toEqual([
+				'ask @Backend about the cache first',
+			]);
+		});
+
+		// Parity R48: settings are codified at send. A consult-first message queued read-only on its
+		// own model runs that way once the replies are in, whatever the tab is set to by then: the
+		// hold and the turn it releases into carry the message's settings, in every mode (hosted:
+		// with the host down, the hold is built here).
+		it.each(AGENT_MODES)(
+			'%s: a consult-first message runs on the settings it was queued with (R48)',
+			async (mode) => {
+				const session = seedWithBackend(mode);
+				// The tab now: writable, on another model.
+				updateSessionWith('row', (s) => ({
+					...s,
+					aiTabs: s.aiTabs.map((tab) => ({
+						...tab,
+						readOnlyMode: false,
+						customModel: 'tab-model',
+						customEffort: 'low',
+					})),
+				}));
+				expect(session.id).toBe('row');
+				if (mode === 'hosted') setConnection('lost');
+				// As the composer queues it: addressed at the mention first (`crossAgentOnly`).
+				const item = queuedMessage({
+					text: 'ask @Backend about the cache first',
+					crossAgentMention: true,
+					crossAgentOnly: true,
+					mentionRouting: 'consult-first',
+					readOnlyMode: true,
+					turnSettings: { model: 'queued-model', effort: 'high' },
+				});
+				await useAgentStore.getState().processQueuedItem('row', item, drainDeps);
+				await flush();
+
+				const hold = queue().find((queued) => queued.awaitingConsult?.deferred);
+				expect(hold).toMatchObject({
+					readOnlyMode: true,
+					turnSettings: { model: 'queued-model', effort: 'high' },
+				});
+				settleConsultHold({
+					sourceSessionId: 'row',
+					sourceTabId: 't1',
+					targetSessionId: 'backend',
+					text: 'the cache is fine',
+				});
+				const released = queue().find((queued) => queued.id === hold!.id);
+				expect(released?.awaitingConsult).toBeUndefined();
+				expect(released).toMatchObject({
+					readOnlyMode: true,
+					turnSettings: { model: 'queued-model', effort: 'high' },
+				});
+			}
+		);
+
+		// Parity R48: the host refused the send as not connected, and the consult-first hold is built
+		// then (`consultFirstWhileHostDown`): it carries the message's settings, not the tab's.
+		it('hosted: a consult-first message the host could not take keeps its settings on the hold (R48)', async () => {
+			seedWithBackend('hosted');
+			updateSessionWith('row', (s) => ({
+				...s,
+				aiTabs: s.aiTabs.map((tab) => ({ ...tab, readOnlyMode: false, customModel: 'tab-model' })),
+			}));
+			setConnection('lost');
+			const item = queuedMessage({
+				text: 'ask @Backend about the cache first',
+				crossAgentMention: true,
+				mentionRouting: 'consult-first',
+				readOnlyMode: true,
+				turnSettings: { model: 'queued-model' },
+			});
+			await useAgentStore.getState().processQueuedItem('row', item, drainDeps);
+			await flush();
+
+			expect(sends()).toHaveLength(0);
+			expect(queue().find((queued) => queued.awaitingConsult?.deferred)).toMatchObject({
+				readOnlyMode: true,
+				turnSettings: { model: 'queued-model' },
+			});
+		});
+
+		it('hosted: a kept hand-off keeps its mention and is armed when the host takes the turn', async () => {
+			seedWithBackend('hosted');
+			setConnection('lost');
+			const item = queuedMessage({
+				text: 'look into the cache, then tell @Backend',
+				crossAgentMention: true,
+				mentionRouting: 'handoff',
+			});
+			await useAgentStore.getState().processQueuedItem('row', item, drainDeps);
+			await flush();
+
+			// Nobody is consulted before the turn has an answer, as for SSH.
+			expect(sendCrossAgentRequest).not.toHaveBeenCalled();
+			expect(keptItem()).toMatchObject({ crossAgentMention: true, mentionRouting: 'handoff' });
+
+			setConnection('connected');
+			const entry = getRetryEntry('row', 't1')!;
+			useRetryStore.getState().setEntry(entry.key, { ...entry, status: 'in-flight' });
+			await useAgentStore.getState().processQueuedItem('row', keptItem(), drainDeps);
+			await flush();
+
+			expect(sends()).toHaveLength(1);
+			expect(sends()[0][2].agentNotes).toBe('Your answer goes to Backend.');
+			expect(row().aiTabs[0].pendingMentionHandoff?.hostTurn).toMatchObject({ stage: 'sent' });
+		});
 	});
 
 	it("hosted: a released consult's replies ride to the host as agent-only context", async () => {
@@ -1727,6 +1989,31 @@ describe('hostedQueuedTurn: @mentions (M7)', () => {
 					fireHostStartedMentions(row(), [started(id)], now);
 					settleStoppedHostStartMentions(first, { waitingAtStop: [id], stoppedItemIds: [id] });
 					fireHostStartedMentions(row(), [started(id)], now);
+					expect(sendCrossAgentRequest).not.toHaveBeenCalled();
+					expect(row().aiTabs[0].logs.map((entry) => entry.text)).toContain(stoppedNote);
+				});
+
+				it("an earlier Stop with no answer keeps its doubt through a later Stop's answer that names nothing (CodeRabbit on #2160)", async () => {
+					const id = `m27o-${routing}`;
+					const text = await drainQueued(id, routing);
+					const now = Date.now();
+					hostSays(id, text, { queued: true, busy: 100 });
+					hydrateHost(100);
+					fireHostStartedMentions(row(), [], now);
+					const first = dropStoppedHostStartMentions('row', ['t1']);
+					const second = dropStoppedHostStartMentions('row', ['t1']);
+					mirrorHostQueue([id], []);
+					// The first Stop gets no answer; the second names no queued turn.
+					settleStoppedHostStartMentions(first);
+					settleStoppedHostStartMentions(second, { waitingAtStop: [id], stoppedItemIds: [] });
+					// A stale frame still lists it; then its late start, with the stopped turn ended.
+					hostSays(id, text, { queued: true, busy: 100 });
+					fireHostStartedMentions(row(), [], now);
+					hostSays(id, text, { queued: false, logs: true });
+					fireHostStartedMentions(row(), [started(id)], now, 0, {
+						read: vi.fn(),
+						isCurrent: () => true,
+					});
 					expect(sendCrossAgentRequest).not.toHaveBeenCalled();
 					expect(row().aiTabs[0].logs.map((entry) => entry.text)).toContain(stoppedNote);
 				});

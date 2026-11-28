@@ -243,6 +243,52 @@ describe('peerMirrorStore', () => {
 			expect(versions()).toEqual({ 'buildbox:a1': 2, 'buildbox:a2': 1 });
 		});
 
+		// L31: the host wrote a synopsis after the turn's end; an open History panel reads again.
+		it('bumps one agent when its host says it wrote the History (agent.history)', () => {
+			const store = usePeerMirrorStore.getState();
+			store.hydrate([peerWith('buildbox', [agent('a1'), agent('a2')])]);
+			store.applyPush(push('buildbox', { type: 'agent.history', agentId: 'a1' }));
+			expect(versions()).toEqual({ 'buildbox:a1': 2, 'buildbox:a2': 1 });
+			// A peer this window does not hold yet: nothing to bump.
+			usePeerMirrorStore
+				.getState()
+				.applyPush(push('gpu', { type: 'agent.history', agentId: 'b1' }));
+			expect(versions()).toEqual({ 'buildbox:a1': 2, 'buildbox:a2': 1 });
+		});
+
+		// L34 (b): an older host never says it wrote; the Synopsis watch's find stands in for it.
+		it('bumps one agent once when a History read found a host entry, only for a host that never says it wrote', () => {
+			const store = usePeerMirrorStore.getState();
+			store.hydrate([
+				peerWith('buildbox', [agent('a1'), agent('a2')]),
+				peerWith('gpu', [agent('b1')]),
+			]);
+			usePeerMirrorStore.getState().noteHostHistoryEntry('buildbox', 'a1');
+			expect(versions()).toEqual({ 'buildbox:a1': 2, 'buildbox:a2': 1, 'gpu:b1': 1 });
+			// A host that says it wrote already bumped the version: the find adds nothing.
+			usePeerMirrorStore
+				.getState()
+				.applyPush(push('gpu', { type: 'agent.history', agentId: 'b1' }));
+			expect(versions()['gpu:b1']).toBe(2);
+			const announced = usePeerMirrorStore.getState();
+			usePeerMirrorStore.getState().noteHostHistoryEntry('gpu', 'b1');
+			expect(versions()['gpu:b1']).toBe(2);
+			// No change is no new state, so no listener runs (CodeRabbit on #2176).
+			expect(usePeerMirrorStore.getState()).toBe(announced);
+			// A connection that could not resume may reach an older build: the find bumps again.
+			usePeerMirrorStore.getState().applyPush(push('gpu', { type: 'peer.stale' }));
+			expect(versions()['gpu:b1']).toBe(3);
+			usePeerMirrorStore.getState().noteHostHistoryEntry('gpu', 'b1');
+			expect(versions()['gpu:b1']).toBe(4);
+			// A peer this window does not hold: nothing to bump.
+			usePeerMirrorStore.getState().noteHostHistoryEntry('nope', 'x1');
+			expect(versions()).toEqual({ 'buildbox:a1': 2, 'buildbox:a2': 1, 'gpu:b1': 4 });
+			// A peer id that names a prototype key is not taken for an announcement (CodeRabbit on #2176).
+			usePeerMirrorStore.getState().hydrate([peerWith('constructor', [agent('c1')])]);
+			usePeerMirrorStore.getState().noteHostHistoryEntry('constructor', 'c1');
+			expect(versions()).toEqual({ 'constructor:c1': 2 });
+		});
+
 		it('bumps every agent of the peer on peer.stale and on peer.agents', () => {
 			const store = usePeerMirrorStore.getState();
 			store.hydrate([
@@ -313,6 +359,58 @@ describe('peerMirrorStore', () => {
 			const slot = usePeerMirrorStore.getState().transcripts.buildbox[liveTurnKey('a1', 't1')];
 			expect(slot.loaded).toBe(true);
 			expect(slot.stale).toBe(true);
+		});
+
+		// Parity R8: the ended turn's live copy goes once a read that began after the turn ended
+		// lands, even when another stale mark came while it ran; otherwise the reply is drawn
+		// twice (the live copy and the host's), the doubled DOM the soak measured.
+		it('a read that began after the turn ended ends the carryover, even when marked stale again (R8)', () => {
+			const store = usePeerMirrorStore.getState();
+			store.hydrate([peerWith('buildbox', [agent('a1')])]);
+			const key = liveTurnKey('a1', 't1');
+			const turn = (event: Record<string, unknown>) =>
+				usePeerMirrorStore
+					.getState()
+					.applyPush(
+						push('buildbox', { type: 'turn', agentId: 'a1', tabId: 't1', event } as never)
+					);
+			turn({ kind: 'text', at: 1, text: 'a long reply' });
+			turn({ kind: 'outcome', at: 2, outcome: 'completed', exitCode: 0 });
+			expect(usePeerMirrorStore.getState().transcripts.buildbox[key].carryover).toHaveLength(1);
+
+			const version = usePeerMirrorStore.getState().beginTranscriptRead('buildbox', 'a1', 't1');
+			// Another stale mark while the read runs (the agent was updated after its turn).
+			usePeerMirrorStore.getState().applyPush(push('buildbox', { type: 'peer.stale' }));
+			usePeerMirrorStore
+				.getState()
+				.finishTranscriptRead(
+					'buildbox',
+					'a1',
+					't1',
+					[{ id: 'host-a1', timestamp: 2, source: 'stdout', text: 'a long reply' }],
+					version
+				);
+			const slot = usePeerMirrorStore.getState().transcripts.buildbox[key];
+			expect(slot.stale).toBe(true);
+			expect(slot.carryover).toBeUndefined();
+			expect(slot.entries.map((entry) => entry.id)).toEqual(['host-a1']);
+		});
+
+		it('a read that began before the turn ended keeps the carryover (R8)', () => {
+			const store = usePeerMirrorStore.getState();
+			store.hydrate([peerWith('buildbox', [agent('a1')])]);
+			const key = liveTurnKey('a1', 't1');
+			const version = store.beginTranscriptRead('buildbox', 'a1', 't1');
+			const turn = (event: Record<string, unknown>) =>
+				usePeerMirrorStore
+					.getState()
+					.applyPush(
+						push('buildbox', { type: 'turn', agentId: 'a1', tabId: 't1', event } as never)
+					);
+			turn({ kind: 'text', at: 1, text: 'a long reply' });
+			turn({ kind: 'outcome', at: 2, outcome: 'completed', exitCode: 0 });
+			usePeerMirrorStore.getState().finishTranscriptRead('buildbox', 'a1', 't1', [], version);
+			expect(usePeerMirrorStore.getState().transcripts.buildbox[key].carryover).toHaveLength(1);
 		});
 
 		it('a read with no stale mark in between clears staleness and the carryover', () => {

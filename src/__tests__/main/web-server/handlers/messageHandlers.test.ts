@@ -12,6 +12,10 @@ vi.mock(
 	async () => await import('../../../helpers/pluginScan')
 );
 import {
+	noteAiTabRetryPending,
+	resetAiTabRetryStateForTests,
+} from '../../../../main/utils/ai-tab-retry-state';
+import {
 	recordFramedQueue,
 	resetQueueChangeFrames,
 } from '../../../../main/web-server/queue-change-frames';
@@ -712,6 +716,7 @@ function createMockCallbacks(): MessageHandlerCallbacks {
 			verdict: 'delivered',
 			targets: ['Moderator'],
 		}),
+		groupChatWorkflow: vi.fn().mockResolvedValue({ ok: true, run: null }),
 		tabContextOp: vi.fn().mockResolvedValue({ success: true }),
 		createGist: vi.fn().mockResolvedValue({ success: true, gistUrl: 'https://gist.example' }),
 		getCueSubscriptions: vi.fn().mockResolvedValue([]),
@@ -2122,6 +2127,27 @@ describe('WebSocketMessageHandler', () => {
 
 			await vi.waitFor(() => {
 				expect(callbacks.newTab).toHaveBeenCalledWith('session-1', true);
+			});
+		});
+
+		it('asks for the tab under the id a Federation client sent, and ignores one that is not an id (R15)', async () => {
+			handler.handleMessage(client, {
+				type: 'new_tab',
+				sessionId: 'session-1',
+				background: true,
+				tabId: 'drawn-here-1',
+			});
+			await vi.waitFor(() => {
+				expect(callbacks.newTab).toHaveBeenCalledWith('session-1', true, 'drawn-here-1');
+			});
+			(callbacks.newTab as any).mockClear();
+			handler.handleMessage(client, {
+				type: 'new_tab',
+				sessionId: 'session-1',
+				tabId: '../not an id',
+			});
+			await vi.waitFor(() => {
+				expect(callbacks.newTab).toHaveBeenCalledWith('session-1', false);
 			});
 		});
 
@@ -3754,6 +3780,66 @@ describe('WebSocketMessageHandler', () => {
 			});
 		});
 
+		describe('group_chat_workflow', () => {
+			it('runs the action in main and answers with the run', async () => {
+				const run = { status: 'running' };
+				(callbacks.groupChatWorkflow as any).mockResolvedValue({ ok: true, run });
+				handler.handleMessage(client, {
+					type: 'group_chat_workflow',
+					chatId: 'chat-1',
+					action: 'approve',
+					requestId: 'req-w1',
+				});
+
+				await vi.waitFor(() => {
+					expect(lastResponse()).toMatchObject({
+						type: 'group_chat_workflow_result',
+						success: true,
+						chatId: 'chat-1',
+						action: 'approve',
+						run,
+						requestId: 'req-w1',
+					});
+				});
+				expect(callbacks.groupChatWorkflow).toHaveBeenCalledWith('chat-1', 'approve');
+			});
+
+			it('answers a refusal as a result with its reason', async () => {
+				(callbacks.groupChatWorkflow as any).mockResolvedValue({
+					ok: false,
+					error: 'Nothing to cancel.',
+					run: null,
+				});
+				handler.handleMessage(client, {
+					type: 'group_chat_workflow',
+					chatId: 'chat-1',
+					action: 'cancel',
+					requestId: 'req-w2',
+				});
+
+				await vi.waitFor(() => {
+					expect(lastResponse()).toMatchObject({
+						type: 'group_chat_workflow_result',
+						success: false,
+						error: 'Nothing to cancel.',
+						requestId: 'req-w2',
+					});
+				});
+			});
+
+			it('refuses an unknown action without calling main', () => {
+				handler.handleMessage(client, {
+					type: 'group_chat_workflow',
+					chatId: 'chat-1',
+					action: 'delete',
+					requestId: 'req-w3',
+				});
+
+				expect(lastResponse()).toMatchObject({ type: 'error', requestId: 'req-w3' });
+				expect(callbacks.groupChatWorkflow).not.toHaveBeenCalled();
+			});
+		});
+
 		describe('steer_group_chat', () => {
 			it('steers new text and answers with the result', async () => {
 				handler.handleMessage(client, {
@@ -4585,6 +4671,7 @@ describe('WebSocketMessageHandler', () => {
 					undefined,
 					undefined,
 					undefined,
+					undefined,
 					true
 				);
 			});
@@ -4641,7 +4728,11 @@ describe('WebSocketMessageHandler', () => {
 
 			it('answers "already ran" and queues nothing when an answer follows the entry', async () => {
 				bridgeRead.invokeAsBridge.mockResolvedValue({
-					logs: [QUESTION, { id: 'a1', timestamp: 2, source: 'ai', text: 'The docs say...' }],
+					logs: [
+						QUESTION,
+						// This desktop stamps a turn's end when its process exits (R36).
+						{ id: 'a1', timestamp: 2, source: 'ai', text: 'The docs say...', turnEnded: true },
+					],
 				});
 				resend();
 				await vi.waitFor(() =>
@@ -4662,8 +4753,149 @@ describe('WebSocketMessageHandler', () => {
 				expect(callbacks.enqueueCommand).not.toHaveBeenCalled();
 			});
 
+			// Parity R37: a turn that ended on the provider's own error is retried by that error's rule
+			// (the client's retry sends it): the resend runs. A turn the person stopped never runs again.
+			it("runs the resend when the entry's turn ended on a provider error", async () => {
+				bridgeRead.invokeAsBridge.mockResolvedValue({
+					logs: [
+						QUESTION,
+						{
+							id: 'e1',
+							timestamp: 2,
+							source: 'error',
+							text: 'API Error: 529 overloaded',
+							turnEnded: true,
+						},
+					],
+				});
+				resend();
+				await vi.waitFor(() => expect(callbacks.enqueueCommand).toHaveBeenCalled());
+				expect(lastSend()).not.toHaveProperty('answered');
+			});
+
+			// Parity R38: a resend that arrives while this desktop still runs the message's turn (its
+			// sender lost the link and cannot see that) is the message running: never queued to run
+			// a second time, as a headless host refuses it.
+			it.each([
+				['runs it right now', 'busy', true],
+				['is idle (the turn died with the host)', 'idle', false],
+			])('answers "already ran" only when the tab %s (R38)', async (_how, state, answered) => {
+				bridgeRead.invokeAsBridge.mockResolvedValue({
+					logs: [QUESTION, { id: 'o1', timestamp: 2, source: 'stdout', text: 'The docs s' }],
+					transcriptSnapshots: [{ sessionId: 'session-1', tabId: 'tab-1', runtime: { state } }],
+				});
+				resend();
+				if (answered) {
+					await vi.waitFor(() => expect(lastSend()).toMatchObject({ answered: true }));
+					expect(callbacks.enqueueCommand).not.toHaveBeenCalled();
+				} else {
+					await vi.waitFor(() => expect(callbacks.enqueueCommand).toHaveBeenCalled());
+					expect(lastSend()).not.toHaveProperty('answered');
+				}
+			});
+
+			// Parity R41: one side owns a retry. When this desktop's own Agent Resilience holds the
+			// tab's failed turn for a resend, a client's resend of that message would run it twice:
+			// it is refused as "the host retries it" (`answered` too, for an older client).
+			it.each([
+				['holds a retry of the turn', true, true],
+				['holds no retry', false, false],
+			])(
+				'answers "the host retries it" only when the tab %s (R41)',
+				async (_how, pending, retrying) => {
+					noteAiTabRetryPending('session-1', 'tab-1', pending);
+					bridgeRead.invokeAsBridge.mockResolvedValue({
+						logs: [
+							QUESTION,
+							{ id: 'e1', timestamp: 2, source: 'error', text: 'API Error: 529', turnEnded: true },
+						],
+					});
+					resend();
+					try {
+						if (retrying) {
+							await vi.waitFor(() =>
+								expect(lastSend()).toMatchObject({ answered: true, retrying: true, queued: false })
+							);
+							expect(callbacks.enqueueCommand).not.toHaveBeenCalled();
+						} else {
+							await vi.waitFor(() => expect(callbacks.enqueueCommand).toHaveBeenCalled());
+							expect(lastSend()).not.toHaveProperty('retrying');
+						}
+					} finally {
+						resetAiTabRetryStateForTests();
+					}
+				}
+			);
+
+			it("runs a resend of an earlier message while the tab's retry holds a later one (R41)", async () => {
+				noteAiTabRetryPending('session-1', 'tab-1', true);
+				bridgeRead.invokeAsBridge.mockResolvedValue({
+					logs: [
+						QUESTION,
+						{ id: 'e1', timestamp: 2, source: 'error', text: 'API Error: 529', turnEnded: true },
+						{ id: 'u2', timestamp: 3, source: 'user', text: 'Next' },
+					],
+				});
+				resend();
+				try {
+					await vi.waitFor(() => expect(callbacks.enqueueCommand).toHaveBeenCalled());
+					expect(lastSend()).not.toHaveProperty('retrying');
+				} finally {
+					resetAiTabRetryStateForTests();
+				}
+			});
+
+			// CodeRabbit on #2167: a busy tab whose turn began after the message (a command that writes
+			// no message of its own) is not running this message: the resend runs.
+			it('runs the resend when the tab is busy with a turn that began after the message', async () => {
+				bridgeRead.invokeAsBridge.mockResolvedValue({
+					logs: [QUESTION, { id: 'o1', timestamp: 2, source: 'stdout', text: 'The docs s' }],
+					transcriptSnapshots: [
+						{
+							sessionId: 'session-1',
+							tabId: 'tab-1',
+							runtime: { state: 'busy', thinkingStartTime: 600_000 },
+						},
+					],
+				});
+				resend();
+				await vi.waitFor(() => expect(callbacks.enqueueCommand).toHaveBeenCalled());
+				expect(lastSend()).not.toHaveProperty('answered');
+			});
+
+			it('answers "already ran" when the entry\'s turn was stopped by the person', async () => {
+				bridgeRead.invokeAsBridge.mockResolvedValue({
+					logs: [
+						QUESTION,
+						{ id: 's1', timestamp: 2, source: 'system', text: 'Canceled by user', turnEnded: true },
+					],
+				});
+				resend();
+				await vi.waitFor(() => expect(lastSend()).toMatchObject({ answered: true }));
+				expect(callbacks.enqueueCommand).not.toHaveBeenCalled();
+			});
+
 			it.each([
 				['the turn died before an answer', { logs: [QUESTION] }, 'Summarize the docs'],
+				// Parity R36: this desktop writes streamed text as it arrives, so text with no end stamp
+				// is a turn that died with the host part way through, never an answer.
+				[
+					'the turn streamed some text and died with the host (no end stamp, R36)',
+					{
+						logs: [
+							{ id: 'u0', timestamp: 0, source: 'user', text: 'Hello' },
+							{ id: 'a0', timestamp: 0, source: 'ai', text: 'Hi', turnEnded: true },
+							QUESTION,
+							{ id: 'o1', timestamp: 2, source: 'stdout', text: 'The docs s' },
+						],
+					},
+					'Summarize the docs',
+				],
+				[
+					'the turn streamed some text and died, on a host too old to stamp (R36)',
+					{ logs: [QUESTION, { id: 'o1', timestamp: 2, source: 'stdout', text: 'The docs s' }] },
+					'Summarize the docs',
+				],
 				// Parity R23: a2 answers the later u2, never u1, whose own turn died.
 				[
 					'only a later message was answered',
@@ -4692,6 +4924,46 @@ describe('WebSocketMessageHandler', () => {
 				bridgeRead.invokeAsBridge.mockRejectedValue(new Error('no owner'));
 				resend();
 				await vi.waitFor(() => expect(callbacks.enqueueCommand).toHaveBeenCalled());
+			});
+
+			// Parity R26: the desktop host writes the message under the id the client named, as a
+			// headless host does, so the client's kept bubble is replaced by id, never by its words.
+			it('hands the entry id to the renderer after the agent-only text slot (R26)', async () => {
+				bridgeRead.invokeAsBridge.mockResolvedValue({ logs: [] });
+				resend();
+				await vi.waitFor(() =>
+					expect(callbacks.enqueueCommand).toHaveBeenCalledWith(
+						'session-1',
+						'Summarize the docs',
+						'ai',
+						'tab-1',
+						undefined,
+						true,
+						false,
+						undefined,
+						undefined,
+						undefined,
+						undefined,
+						undefined,
+						undefined,
+						'u1'
+					)
+				);
+			});
+
+			it('sends no entry id slot for an id it cannot take (R26)', async () => {
+				handler.handleMessage(client, {
+					type: 'enqueue_command',
+					sessionId: 'session-1',
+					command: 'Mine',
+					inputMode: 'ai',
+					tabId: 'tab-1',
+					background: true,
+					entryId: 'not an id!',
+				});
+				await vi.waitFor(() => expect(callbacks.enqueueCommand).toHaveBeenCalled());
+				// The base slots plus acappella's consult chain slot; no entry id slot.
+				expect(vi.mocked(callbacks.enqueueCommand).mock.calls[0]).toHaveLength(9);
 			});
 		});
 
@@ -4727,7 +4999,7 @@ describe('WebSocketMessageHandler', () => {
 					type: 'host_capabilities_result',
 					requestId: 'r1',
 					success: true,
-					capabilities: ['turn-agent-text'],
+					capabilities: ['turn-agent-text', 'import-held'],
 				})
 			);
 		});
@@ -4924,6 +5196,27 @@ describe('WebSocketMessageHandler', () => {
 					{ sessionId: 'session-1', queueSeq: 4 },
 					{ sessionId: 'session-2', queueSeq: 0 },
 				]);
+			});
+			resetQueueChangeFrames();
+		});
+
+		// Parity M29: a frame sent while the read was out labelled the older list with its newer seq.
+		it('names the seq taken before it read the queues, never one a frame sent meanwhile (M29)', async () => {
+			resetQueueChangeFrames();
+			recordFramedQueue('session-1', { seq: 4, items: new Map() });
+			vi.mocked(callbacks.listQueue).mockImplementation(async () => {
+				// A change lands while the renderer answers.
+				recordFramedQueue('session-1', { seq: 5, items: new Map() });
+				return {
+					success: true,
+					queues: [{ sessionId: 'session-1', name: 'A', state: 'idle', items: [] }],
+				};
+			});
+			handler.handleMessage(client, { type: 'list_queue', sessionId: 'session-1' });
+			await vi.waitFor(() => {
+				const response = lastSend();
+				expect(response.type).toBe('list_queue_result');
+				expect(response.queues).toMatchObject([{ sessionId: 'session-1', queueSeq: 4 }]);
 			});
 			resetQueueChangeFrames();
 		});
@@ -10161,6 +10454,22 @@ describe('WebSocketMessageHandler - plugin MCP tool bridge', () => {
 			await vi.waitFor(() => expect(lastResponse().type).toBe('feedback_submit_result'));
 			expect(vi.mocked(submitFeedbackConversation).mock.calls[0][1]).toEqual({ settingsStore: {} });
 			expect(lastResponse().issueUrl).toContain('/issues/1');
+		});
+
+		it('feedback_submit hands performanceTracePath to the shared service, which checks it', async () => {
+			// The bridge neither screens nor drops the path: the trace check lives in
+			// submitFeedbackConversation(), so this route and the IPC route share it.
+			const tracePath = '/Users/me/.ssh/id_rsa';
+			handler.handleMessage(client, {
+				type: 'feedback_submit',
+				requestId: 'sub-trace',
+				payload: { category: 'bug_report', performanceTracePath: tracePath },
+			});
+			await vi.waitFor(() => expect(lastResponse().requestId).toBe('sub-trace'));
+			expect(submitFeedbackConversation).toHaveBeenLastCalledWith(
+				expect.objectContaining({ performanceTracePath: tracePath }),
+				undefined
+			);
 		});
 
 		it('feedback_submit refuses more screenshots than the modal allows', async () => {

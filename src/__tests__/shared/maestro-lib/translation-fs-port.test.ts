@@ -194,7 +194,7 @@ describe('translation filesystem boundary', () => {
 			};
 			expect(
 				await discoverClaudeMemoryRoot(projectRoot, accountRoot, projectRoot, nativeFs)
-			).toEqual({ path: path.join(projectRoot, 'memory'), source: 'project' });
+			).toEqual({ path: path.join(projectRoot, 'memory'), source: 'project', ignored: [] });
 			const { artifacts } = await collectTranslationResources(
 				identity,
 				{ projectKnowledge: true, selectedUserResources: [] },

@@ -2112,8 +2112,12 @@ describe('agentStore', () => {
 				'tab-1',
 				undefined,
 				// The user queued it, so the mention is in no consult chain.
-				undefined,
-				{ routingOverride: undefined, planText: 'now ask @Backend to review' }
+				{
+					consultChain: undefined,
+					routingOverride: undefined,
+					planText: 'now ask @Backend to review',
+					settings: expect.objectContaining({ text: 'now ask @Backend to review' }),
+				}
 			);
 			// The local turn still runs: a trailing mention does not suppress it.
 			expect(mockSpawn).toHaveBeenCalledTimes(1);
@@ -2157,8 +2161,12 @@ describe('agentStore', () => {
 				expect.objectContaining({ id: 'session-1' }),
 				'tab-1',
 				undefined,
-				{ chainId: 'chain-a', depth: 1 },
-				{ routingOverride: 'parallel', planText: 'now ask @Backend to review' }
+				{
+					consultChain: { chainId: 'chain-a', depth: 1 },
+					routingOverride: 'parallel',
+					planText: 'now ask @Backend to review',
+					settings: expect.objectContaining({ mentionRouting: 'parallel' }),
+				}
 			);
 		});
 
@@ -2200,11 +2208,12 @@ describe('agentStore', () => {
 				expect.objectContaining({ id: 'session-1' }),
 				'tab-1',
 				undefined,
-				// The user queued it, so the mention is in no consult chain.
-				undefined,
 				{
+					// The user queued it, so the mention is in no consult chain.
+					consultChain: undefined,
 					routingOverride: undefined,
 					planText: '(Design Mode pick)\n\nask @Backend about it',
+					settings: expect.objectContaining({ type: 'message' }),
 				}
 			);
 		});
@@ -3417,6 +3426,99 @@ describe('agentStore', () => {
 			consoleSpy.mockRestore();
 		});
 
+		it('settles the tab with the refusal as an error entry when the spawn is refused before it starts', async () => {
+			// An SSH remote that does not resolve: main refuses the spawn and returns
+			// success:false with no process, so no exit ever settles the tab. It
+			// stayed Thinking until Stop.
+			mockSpawn.mockResolvedValueOnce({
+				success: false,
+				pid: 0,
+				error: 'SSH remote "durable" could not be resolved',
+			});
+			const consoleSpy = vi.spyOn(logger, 'error').mockImplementation(() => {});
+
+			const session = createMockSession({
+				id: 'session-1',
+				state: 'busy',
+				aiTabs: [
+					{
+						id: 'tab-1',
+						agentSessionId: null,
+						name: null,
+						starred: false,
+						logs: [],
+						inputValue: '',
+						stagedImages: [],
+						createdAt: Date.now(),
+						state: 'busy',
+					},
+				],
+				activeTabId: 'tab-1',
+			});
+			useSessionStore.getState().setSessions([session]);
+
+			const item = createQueuedItem({ tabId: 'tab-1', text: 'Refused' });
+
+			await expect(
+				useAgentStore.getState().processQueuedItem('session-1', item, defaultDeps)
+			).rejects.toThrow('could not be resolved');
+
+			const updated = useSessionStore.getState().sessions[0];
+			expect(updated.state).toBe('idle');
+			expect(updated.aiTabs[0].state).toBe('idle');
+			expect(updated.aiTabs[0].logs).toEqual([
+				expect.objectContaining({
+					source: 'error',
+					text: expect.stringContaining('SSH remote "durable" could not be resolved'),
+				}),
+			]);
+			// The message is kept, held, not lost.
+			expect(updated.executionQueue).toEqual([
+				expect.objectContaining({ id: item.id, paused: true }),
+			]);
+
+			consoleSpy.mockRestore();
+		});
+
+		it('releases the active tab it dispatched to when an item with no tabId is refused', async () => {
+			mockSpawn.mockResolvedValueOnce({ success: false, pid: 0, error: 'remote not found' });
+			const consoleSpy = vi.spyOn(logger, 'error').mockImplementation(() => {});
+			const session = createMockSession({
+				id: 'session-1',
+				state: 'busy',
+				aiTabs: [
+					{
+						id: 'tab-1',
+						agentSessionId: null,
+						name: null,
+						starred: false,
+						logs: [],
+						inputValue: '',
+						stagedImages: [],
+						createdAt: Date.now(),
+						state: 'busy',
+					},
+				],
+				activeTabId: 'tab-1',
+			});
+			useSessionStore.getState().setSessions([session]);
+			const item = createQueuedItem({ tabId: undefined, text: 'No tab' });
+
+			await expect(
+				useAgentStore.getState().processQueuedItem('session-1', item, defaultDeps)
+			).rejects.toThrow('remote not found');
+
+			const updated = useSessionStore.getState().sessions[0];
+			expect(updated.aiTabs[0].state).toBe('idle');
+			expect(updated.aiTabs[0].logs).toEqual([
+				expect.objectContaining({
+					source: 'error',
+					text: expect.stringContaining('remote not found'),
+				}),
+			]);
+			consoleSpy.mockRestore();
+		});
+
 		it('targets the queued item tab, not whatever tab is currently active, when spawn throws', async () => {
 			mockSpawn.mockRejectedValueOnce(new Error('Spawn failed'));
 			const consoleSpy = vi.spyOn(logger, 'error').mockImplementation(() => {});
@@ -3471,13 +3573,13 @@ describe('agentStore', () => {
 			consoleSpy.mockRestore();
 		});
 
-		it('logs a diagnostic instead of silently dropping the error when the resolved tab no longer exists in aiTabs', async () => {
+		it('keeps the error on a closed tab whose queued work dispatches from orphanedThinkingTabs', async () => {
 			mockSpawn.mockRejectedValueOnce(new Error('Spawn failed'));
 			const consoleSpy = vi.spyOn(logger, 'error').mockImplementation(() => {});
 
 			// tab-1 was closed while it had queued work, so it now lives in
 			// orphanedThinkingTabs (not aiTabs) - it's still a valid spawn target,
-			// but the catch block's error log has nowhere in aiTabs to land.
+			// and its record keeps the failure (CodeRabbit on #2204).
 			const session = createMockSession({
 				id: 'session-1',
 				state: 'busy',
@@ -3517,13 +3619,19 @@ describe('agentStore', () => {
 				useAgentStore.getState().processQueuedItem('session-1', item, defaultDeps)
 			).rejects.toThrow('Spawn failed');
 
-			expect(consoleSpy).toHaveBeenCalledWith(
+			expect(consoleSpy).not.toHaveBeenCalledWith(
 				'[processQueuedItem error] Target tab not found - error log dropped',
 				undefined,
-				{ sessionId: 'session-1', resolvedTabId: 'tab-1' }
+				expect.anything()
 			);
 
 			const updated = useSessionStore.getState().sessions[0];
+			expect(updated.orphanedThinkingTabs?.[0].logs).toEqual([
+				expect.objectContaining({
+					source: 'error',
+					text: expect.stringContaining('Spawn failed'),
+				}),
+			]);
 			const tab2 = updated.aiTabs.find((t) => t.id === 'tab-2')!;
 			expect(tab2.logs).toHaveLength(0);
 

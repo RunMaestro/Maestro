@@ -38,6 +38,7 @@ import type {
 	TurnsApi,
 	Unsubscribe,
 } from '../client/types';
+import { HOST_CAPABILITIES } from '../client/types';
 import type { SshRemoteConfig } from '../../types';
 import { parseWireAskerKey, remoteAskerConsultKey } from '../../crossAgentTypes';
 import type { MaestroPaths } from '../paths/resolve';
@@ -161,6 +162,10 @@ export function createRuntimeClient(deps: RuntimeClientDeps): MaestroClient {
 			const sent = await deps.turns.send(agentId, item.tabId, {
 				text: item.text,
 				...(item.images && item.images.length > 0 ? { images: item.images } : {}),
+				// Held where it came from: it waits paused here too (R50).
+				...(item.held === true ? { held: true } : {}),
+				// The settings it was queued with, not the tab's (R55).
+				...(item.overrides ? { overrides: item.overrides } : {}),
 			});
 			if (sent.ok) queued += 1;
 			else
@@ -179,6 +184,8 @@ export function createRuntimeClient(deps: RuntimeClientDeps): MaestroClient {
 			close: () => deps.shutdown(),
 			state: (): ConnectionState => (deps.phase() === 'open' ? 'connected' : 'idle'),
 			host: () => (deps.phase() === 'open' ? host : undefined),
+			// The runtime is the host: it has every capability of this build.
+			capabilities: () => guarded('connection.capabilities', () => ok([...HOST_CAPABILITIES])),
 		},
 
 		agents: {
@@ -213,7 +220,8 @@ export function createRuntimeClient(deps: RuntimeClientDeps): MaestroClient {
 					const tabs = repository.listTabs(agentId);
 					return tabs ? ok(tabs) : fail('tabs.list', 'not-found', `No agent ${agentId}.`);
 				}),
-			create: (agentId) => guarded('tabs.create', () => repository.createTab(agentId)),
+			create: (agentId, opts) =>
+				guarded('tabs.create', () => repository.createTab(agentId, opts?.tabId)),
 			rename: (agentId, tabId, name) =>
 				guarded('tabs.rename', () => repository.renameTab(agentId, tabId, name)),
 			close: (agentId, tabId) => guarded('tabs.close', () => repository.closeTab(agentId, tabId)),
@@ -303,6 +311,12 @@ export function createRuntimeClient(deps: RuntimeClientDeps): MaestroClient {
 				Promise.resolve(gate('groupChats.send', true) ?? deps.groupChats.send(chatId, message)),
 			// Stopping only reduces what runs, so it stays available when fenced.
 			stop: (chatId) => guarded('groupChats.stop', () => deps.groupChats.stop(chatId)),
+			// Reading the run is always allowed; approving sends a message and cancelling writes the run.
+			workflow: (chatId, action) =>
+				Promise.resolve(
+					(action === 'show' ? undefined : gate('groupChats.workflow', true)) ??
+						deps.groupChats.workflow(chatId, action)
+				),
 			rename: (chatId, name) =>
 				Promise.resolve(gate('groupChats.rename', true) ?? deps.groupChats.rename(chatId, name)),
 			remove: (chatId) =>

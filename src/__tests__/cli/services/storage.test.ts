@@ -10,6 +10,7 @@
  * - History entry writing
  */
 
+import { hostedAgentsEnabled } from '../../../shared/maestro-lib/agents/lift-pointer';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -58,6 +59,7 @@ import {
 	getSessionsByGroup,
 	getConfigDirectory,
 	getSyncDir,
+	getSyncDirFallbackReason,
 	addHistoryEntry,
 	readSshRemotes,
 	readSshRemotesForEdit,
@@ -374,6 +376,55 @@ describe('storage service', () => {
 			expect(file).toBe(path.join(configDir, 'maestro-settings.json'));
 			expect(JSON.parse(content as string).defaultSshRemoteId).toBeNull();
 		});
+
+		// A command that deletes on the agent list asks this before it trusts the list.
+		describe('getSyncDirFallbackReason', () => {
+			it('is undefined while the Storage Location is in use', () => {
+				mockFiles(bootstrap);
+
+				expect(getSyncDir()).toBe(syncDir);
+				expect(getSyncDirFallbackReason()).toBeUndefined();
+			});
+
+			it('is undefined when no Storage Location is set', () => {
+				mockFiles({});
+
+				expect(getSyncDirFallbackReason()).toBeUndefined();
+			});
+
+			it('is undefined for a bootstrap file that names no location', () => {
+				mockFiles({ [path.join(configDir, 'maestro-bootstrap.json')]: {} });
+
+				expect(getSyncDirFallbackReason()).toBeUndefined();
+			});
+
+			it('says the folder does not exist when the Storage Location is missing', () => {
+				vi.mocked(fs.existsSync).mockReturnValue(false);
+				mockFiles(bootstrap);
+
+				expect(getSyncDir()).toBe(configDir);
+				expect(getSyncDirFallbackReason()).toBe(`Custom sync path does not exist: ${syncDir}`);
+			});
+
+			it('says why when the desktop would refuse the path', () => {
+				mockFiles({
+					[path.join(configDir, 'maestro-bootstrap.json')]: { customSyncPath: 'relative/sync' },
+				});
+
+				expect(getSyncDir()).toBe(configDir);
+				expect(getSyncDirFallbackReason()).toBe('Custom sync path must be absolute: relative/sync');
+			});
+
+			it('creates nothing', () => {
+				vi.mocked(fs.existsSync).mockReturnValue(false);
+				mockFiles(bootstrap);
+
+				getSyncDirFallbackReason();
+
+				expect(fs.mkdirSync).not.toHaveBeenCalled();
+				expect(fs.writeFileSync).not.toHaveBeenCalled();
+			});
+		});
 	});
 
 	describe('readSessions', () => {
@@ -547,6 +598,31 @@ describe('storage service', () => {
 			const result = readSettings();
 
 			expect(result).toEqual({});
+		});
+
+		it('reads hosted agents and automatic moves as off until the desktop ran the default-off migration', () => {
+			vi.mocked(fs.readFileSync).mockReturnValue(
+				JSON.stringify({ federationHostedAgents: true, federationAutoMove: true, other: 1 })
+			);
+			const result = readSettings();
+			expect(result.federationHostedAgents).toBe(false);
+			expect(result.federationAutoMove).toBe(false);
+			expect(result.other).toBe(1);
+			// The send gates read the same answer.
+			expect(hostedAgentsEnabled(result)).toBe(false);
+		});
+
+		it('keeps an opt-in made after the migration', () => {
+			vi.mocked(fs.readFileSync).mockReturnValue(
+				JSON.stringify({
+					federationHostedAgents: true,
+					federationAutoMove: true,
+					migration_federationHostingDefaultOffV1: true,
+				})
+			);
+			const result = readSettings();
+			expect(result.federationHostedAgents).toBe(true);
+			expect(result.federationAutoMove).toBe(true);
 		});
 	});
 
@@ -1910,6 +1986,36 @@ describe('storage service', () => {
 			vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify({ sshRemotes: remotes }));
 
 			expect(() => resolveSshRemoteId('remote-abc')).toThrow('Ambiguous SSH remote ID');
+		});
+
+		it('resolves a remote by its name, case-insensitively', () => {
+			const remotes = [
+				mockSshRemote({ id: 'remote-abc-1', name: 'Durable' }),
+				mockSshRemote({ id: 'remote-abc-2', name: 'Other' }),
+			];
+			vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify({ sshRemotes: remotes }));
+
+			expect(resolveSshRemoteId('durable')).toBe('remote-abc-1');
+		});
+
+		it('prefers an exact name over an ID prefix', () => {
+			const remotes = [
+				mockSshRemote({ id: 'abc-123', name: 'Server A' }),
+				mockSshRemote({ id: 'remote-2', name: 'abc' }),
+			];
+			vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify({ sshRemotes: remotes }));
+
+			expect(resolveSshRemoteId('abc')).toBe('remote-2');
+		});
+
+		it('throws for a name two remotes share', () => {
+			const remotes = [
+				mockSshRemote({ id: 'remote-1', name: 'box' }),
+				mockSshRemote({ id: 'remote-2', name: 'Box' }),
+			];
+			vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify({ sshRemotes: remotes }));
+
+			expect(() => resolveSshRemoteId('box')).toThrow('Ambiguous SSH remote name');
 		});
 
 		it('should throw for non-existent ID', () => {

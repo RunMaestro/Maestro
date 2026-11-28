@@ -77,8 +77,14 @@ export interface QueuedTurnWire {
 	type: QueuedTurn['kind'];
 	text: string;
 	paused: boolean;
+	handOver?: boolean;
+	handOverSince?: number;
 	turnSettings?: QueuedTurn['turnSettings'];
 	images?: QueuedTurn['images'];
+	readOnly?: boolean;
+	/** `QueuedTurn.readOnlyChoice`. */
+	readOnlyChoice?: 'sender';
+	saveToHistory?: boolean;
 }
 
 /**
@@ -93,8 +99,13 @@ export function queuedTurnsToWire(items: readonly QueuedTurn[]): QueuedTurnWire[
 		type: item.kind,
 		text: item.text,
 		paused: item.paused,
+		...(item.handOver !== undefined ? { handOver: item.handOver } : {}),
+		...(item.handOverSince !== undefined ? { handOverSince: item.handOverSince } : {}),
 		...(item.turnSettings ? { turnSettings: item.turnSettings } : {}),
 		...(item.images?.length ? { images: item.images } : {}),
+		...(item.readOnly !== undefined ? { readOnly: item.readOnly } : {}),
+		...(item.readOnlyChoice ? { readOnlyChoice: item.readOnlyChoice } : {}),
+		...(item.saveToHistory !== undefined ? { saveToHistory: item.saveToHistory } : {}),
 	}));
 }
 
@@ -237,7 +248,16 @@ function turnFrames(agentId: string, tabId: string, event: TurnEvent, state: Fra
 		case 'session':
 			return [bridgeEvent('process:session-id', processId, event.providerSessionId)];
 		case 'thinking':
-			return [bridgeEvent('process:thinking-chunk', processId, event.text)];
+			// A third argument, `true`, when the chunk is also answer text (R58); the desktop's own
+			// `process:thinking-chunk` carries it the same way.
+			return [
+				bridgeEvent(
+					'process:thinking-chunk',
+					processId,
+					event.text,
+					...(event.answer === true ? [true] : [])
+				),
+			];
 		case 'text':
 			return [bridgeEvent('process:data', processId, event.text)];
 		case 'tool':
@@ -395,6 +415,10 @@ export function framesForEvent(event: MaestroEvent, state: FrameState): Frame[] 
 			return autoRunFrames(event.agentId, event.event);
 		case 'autorun.ended':
 			return [autoRunEndedFrame(event.agentId, event.outcome)];
+		case 'history.changed':
+			// The frame a desktop's History watcher sends (`history:externalChange`), so a client reads
+			// both host kinds the same way.
+			return [bridgeEvent('history:externalChange', event.agentId)];
 		case 'groupChat':
 			return groupChatFrames(event.chatId, event.event);
 		default:

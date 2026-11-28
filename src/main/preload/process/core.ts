@@ -124,6 +124,10 @@ export interface ActiveProcess {
 	cueEventType?: string;
 	/** Child processes running inside this process (e.g., commands in a terminal shell) */
 	childProcesses?: Array<{ pid: number; command: string }>;
+	/** With `includeUnsentAnswer`: the answer text main holds until the turn ends. */
+	unsentAnswer?: string;
+	/** With `includeUnsentAnswer`: a durable SSH turn a quit leaves running on its remote. */
+	outlivesQuit?: boolean;
 }
 
 /**
@@ -372,6 +376,7 @@ export function createProcessCoreApi() {
 		},
 		getActiveProcesses: (options?: {
 			includeChildProcesses?: boolean;
+			includeUnsentAnswer?: boolean;
 		}): Promise<ActiveProcess[]> =>
 			options === undefined
 				? ipcRenderer.invoke('process:getActiveProcesses')

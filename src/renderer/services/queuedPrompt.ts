@@ -49,7 +49,7 @@ import {
 import { useAgentStore } from '../stores/agentStore';
 import { getDispatchDeps } from '../stores/retryStore';
 import type { QueuedSlashCommand } from '../utils/executionQueue';
-import { getActiveTab, getTabDisplayName } from '../utils/tabHelpers';
+import { getActiveTab, getTabDisplayName, isAwaitingComeHome } from '../utils/tabHelpers';
 import {
 	applyQueuedItemDispatch,
 	applyQueuedItemEdit,
@@ -797,6 +797,7 @@ export function reorderQueuedItems(
 function refuseCrossingMove(session: Pick<Session, 'liftedTo'>): false {
 	const host = hostedTargetOf(session)?.peerId ?? 'its host';
 	notifyToast({
+		flashWhenToastsOff: true,
 		color: 'theme',
 		title: 'Cannot move it there',
 		message: `A message held on this machine and the messages waiting on ${host} are two lines. Resume a held message to send it to the end of the host's line.`,
@@ -908,6 +909,9 @@ export function sendQueuedItemNow(
 
 	const { targetTabBusy, otherBusyTabs } = getQueueBusyContext(session, item);
 	if (targetTabBusy) return false;
+	// An agent coming home from a host (hosting off) may not start a turn yet: main
+	// refuses it and the prompt would be lost. It stays queued; the drain runs it home.
+	if (isAwaitingComeHome(session)) return false;
 	// A hosted agent's host item runs on its host, which applies this same rule to its own tabs.
 	const hosted = hostQueuedItemTarget(sessionId, itemId);
 	if (hosted) {

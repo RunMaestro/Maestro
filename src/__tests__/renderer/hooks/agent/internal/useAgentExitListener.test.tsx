@@ -1045,6 +1045,48 @@ describe('useAgentExitListener', () => {
 		}
 	);
 
+	// F-H6-2: a plain SSH turn whose local ssh was killed raised the Agent Error
+	// modal and an error entry, and ALSO a green "Completed in 20s" toast quoting
+	// the partial reply.
+	it.each([
+		['an error raised during this turn', 1_000, 0],
+		['an error left over from an earlier turn', -1_000, 1],
+	])('counts the success toasts of a turn with %s', async (_label, errorOffset, count) => {
+		const thinkingStartTime = Date.now() - 100;
+		const agentError = {
+			type: 'agent_crashed',
+			message: 'Claude Code was terminated by SIGKILL before it finished.',
+			recoverable: true,
+			agentId: 'claude-code',
+			timestamp: thinkingStartTime + errorOffset,
+		} as any;
+		const tab = createMockAITab({
+			id: 'tab-1',
+			state: 'busy',
+			thinkingStartTime,
+			agentError,
+			logs: [
+				{ id: 'u', timestamp: thinkingStartTime, source: 'user', text: 'go' },
+				{ id: 'a', timestamp: thinkingStartTime + 1, source: 'stdout', text: 'partial' },
+			],
+		});
+		useSessionStore.setState({
+			sessions: [
+				createMockSession({ id: 'sess-1', aiTabs: [tab], activeTabId: 'tab-1', state: 'busy' }),
+			],
+			activeSessionId: '',
+		});
+		renderHook(() => useAgentExitListener(makeDeps()));
+		await act(async () => {
+			await handler!('sess-1-ai-tab-1', 0);
+			await new Promise((resolve) => setTimeout(resolve, 0));
+		});
+		const successes = useNotificationStore
+			.getState()
+			.history.filter((entry: any) => entry.type === 'success');
+		expect(successes).toHaveLength(count);
+	});
+
 	it.each([false, true])(
 		'records intermediate queued replies only when opted in (%s)',
 		async (enabled) => {

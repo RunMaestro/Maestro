@@ -37,6 +37,7 @@ import {
 	isAwaitingContextCompaction,
 	registerAgentErrorSurfacer,
 	outageCauseOf,
+	noteOutageCutReply,
 } from '../../../renderer/stores/retryStore';
 import {
 	registerContextCompactionSpawner,
@@ -44,7 +45,11 @@ import {
 } from '../../../renderer/services/contextCompaction';
 import { getContextCompactionBlocker } from '../../../shared/contextCompaction';
 import { logger } from '../../../renderer/utils/logger';
-import { useSessionStore, updateSessionWith } from '../../../renderer/stores/sessionStore';
+import {
+	useSessionStore,
+	updateAiTab,
+	updateSessionWith,
+} from '../../../renderer/stores/sessionStore';
 import { settleTabThinkingState } from '../../../renderer/utils/tabHelpers';
 import { useNotificationStore } from '../../../renderer/stores/notificationStore';
 import { useAgentStore, type ProcessQueuedItemDeps } from '../../../renderer/stores/agentStore';
@@ -260,6 +265,67 @@ describe('scheduleRetryForError - what the outage card names (R6)', () => {
 			expect(outage?.cause).toBe('connection');
 		}
 	);
+
+	// F-H6-3: a dropped link re-sends the kept message, so the card must say the text above it
+	// is the cut run when the turn had streamed part of its reply.
+	it.each([
+		['streamed reply text', [{ source: 'user' }, { source: 'stdout' }], true],
+		['streamed nothing yet', [{ source: 'user' }, { source: 'thinking' }], undefined],
+		['a reply from an earlier turn only', [{ source: 'stdout' }, { source: 'user' }], undefined],
+		// A steer the agent runs after this turn is written while this turn runs: the text above it
+		// is still this turn's (CodeRabbit on #2204).
+		[
+			'streamed reply text before a queued steer',
+			[
+				{ source: 'user' },
+				{ source: 'stdout' },
+				{ source: 'user', steered: true, steerState: 'queued' },
+			],
+			true,
+		],
+		[
+			'is a queued steer run after the earlier turn ended',
+			[
+				{ source: 'user' },
+				{ source: 'stdout', turnEnded: true },
+				{ source: 'user', steered: true, steerState: 'queued' },
+				{ source: 'thinking' },
+			],
+			undefined,
+		],
+	])('marks a connection outage as a cut reply when the turn %s', (_label, sources, expected) => {
+		const session = createModeSession('ssh', {
+			id: 'm3',
+			aiTabs: [createMockAITab({ id: 't1' })],
+			activeTabId: 't1',
+		});
+		useSessionStore.setState({ sessions: [session] } as any);
+		seedSnapshot('m3', 't1');
+		expect(scheduleRetryForError('m3', 't1', linkDown(getSessionSshRemoteId(session)!))).toBe(true);
+		const outageId = getRetryEntry('m3', 't1')!.outageId;
+		const logs = (sources as Array<Record<string, unknown>>).map((entry, i) => ({
+			id: `l${i}`,
+			timestamp: i,
+			text: 'x',
+			...entry,
+		}));
+		noteOutageCutReply(outageId, logs as any);
+		expect(getOutage(outageId)?.cutReply).toBe(expected);
+	});
+
+	it('never marks a provider outage as a cut reply', () => {
+		useSessionStore.setState({
+			sessions: [createMockSession({ id: 'm4', aiTabs: [createMockAITab({ id: 't1' })] })],
+		} as any);
+		seedSnapshot('m4', 't1');
+		expect(scheduleRetryForError('m4', 't1', overload())).toBe(true);
+		const outageId = getRetryEntry('m4', 't1')!.outageId;
+		noteOutageCutReply(outageId, [
+			{ id: 'u', timestamp: 0, source: 'user', text: 'go' },
+			{ id: 'a', timestamp: 1, source: 'stdout', text: 'partial' },
+		] as any);
+		expect(getOutage(outageId)?.cutReply).toBeUndefined();
+	});
 
 	it('keeps a provider network error with no link as the provider (a local agent)', () => {
 		expect(
@@ -846,6 +912,44 @@ describe('cancel and settle transitions', () => {
 		vi.advanceTimersByTime(availabilityDelayMs(0));
 		expect(processQueuedItem).toHaveBeenCalledTimes(1);
 		expect(processQueuedItem.mock.calls[0][0]).toBe('stopB');
+	});
+
+	// Parity R45: a stopped card says so on its own transcript entry, so a client that reads this
+	// tab from another machine (a hosted agent's desktop host) knows no retry holds the message.
+	it.each(AGENT_MODES)('%s: Stop marks the card it ends as stopped (R45)', (mode) => {
+		useSessionStore.setState({
+			sessions: [
+				createModeSession(mode, {
+					id: 'stopCard',
+					aiTabs: [
+						createMockAITab({
+							id: 't1',
+							logs: [
+								{ id: 'u1', timestamp: 1, source: 'user', text: 'hi' },
+								{ id: 'old', timestamp: 2, source: 'system', text: 'x', retryOutageId: 'other' },
+							],
+						}),
+					],
+				}),
+			],
+		} as any);
+		seedSnapshot('stopCard', 't1');
+		scheduleRetryForError('stopCard', 't1', overload());
+		const outageId = getRetryEntry('stopCard', 't1')!.outageId;
+		updateAiTab('stopCard', 't1', (tab) => ({
+			...tab,
+			logs: [
+				...tab.logs,
+				{ id: 'card', timestamp: 3, source: 'system', text: 'Overloaded', retryOutageId: outageId },
+			],
+		}));
+
+		stopRetriesForAgent('stopCard');
+
+		const logs = useSessionStore.getState().sessions[0].aiTabs[0].logs;
+		expect(logs.find((entry) => entry.id === 'card')?.retryStopped).toBe(true);
+		// Another outage's card is left alone.
+		expect(logs.find((entry) => entry.id === 'old')?.retryStopped).toBeUndefined();
 	});
 
 	// `maestro-cli interrupt --tab` stops one turn: the agent's other tabs keep
@@ -1820,6 +1924,42 @@ describe('queue durability across an outage', () => {
 		expect(session.agentErrorTabId).toBe('t1');
 		expect(sessionQueue()).toEqual(['item-2']);
 	});
+
+	// Parity R62: Stop on a message kept for a lost link leaves the agent Ready, as a local agent
+	// and a hosted one read: the outage dialog says what is down, nothing in the agent is the
+	// user's to fix. The stopped card stays; the tab's copy of the link error goes with it.
+	it.each(['ssh', 'hosted'] as const)(
+		'leaves a %s agent Ready after Stop on a message kept for a lost link (R62)',
+		(mode) => {
+			const linkDown = err({
+				type: 'network_error',
+				message: 'SSH connection failed: Connection refused',
+				sshRemoteId: 'r1',
+			});
+			useSessionStore.setState({
+				sessions: [
+					createModeSession(mode, {
+						id: 'q7',
+						state: 'idle',
+						activeTabId: 't1',
+						aiTabs: [createMockAITab({ id: 't1', agentError: linkDown })],
+					}),
+				],
+			} as any);
+			seedSnapshot('q7', 't1');
+			expect(scheduleRetryForError('q7', 't1', linkDown)).toBe(true);
+			const outageId = getRetryEntry('q7', 't1')!.outageId;
+
+			cancelRetry('q7', 't1');
+
+			const session = useSessionStore.getState().sessions[0];
+			expect(session.state).not.toBe('error');
+			expect(session.agentError).toBeUndefined();
+			expect(session.agentErrorTabId).toBeUndefined();
+			expect(session.aiTabs[0].agentError).toBeUndefined();
+			expect(useRetryStore.getState().outages[outageId]?.status).toBe('stopped');
+		}
+	);
 });
 
 /**

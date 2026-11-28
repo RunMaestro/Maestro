@@ -28,6 +28,8 @@ vi.mock('../../../cli/services/storage', () => ({
 	// `--group` is resolved and its defaults read from the stored group list.
 	readGroups: vi.fn(() => []),
 	resolveGroupId: vi.fn((id: string) => id),
+	// `--ssh-remote` takes a name or an ID prefix.
+	resolveSshRemoteId: vi.fn((ref: string) => ref),
 	// `--peer` names an agent the way every agent flag does.
 	resolveAgentId: vi.fn((ref: string) => {
 		if (ref === 'ghost') throw new Error('Agent not found: ghost');
@@ -46,6 +48,7 @@ import { AGENT_IDS } from '../../../shared/agentIds';
 import { withMaestroClient } from '../../../cli/services/maestro-client';
 import { readGroups, readHarnessTierDefaults, resolveGroupId } from '../../../cli/services/storage';
 import { formatError, formatSuccess } from '../../../cli/output/formatter';
+import { resolveSshRemoteId } from '../../../cli/services/storage';
 
 describe('create-agent command', () => {
 	let consoleSpy: MockInstance;
@@ -240,6 +243,61 @@ describe('create-agent command', () => {
 			// the New Agent dialog stores it. A local --cwd here made every turn cd
 			// into a path that does not exist on the remote.
 			expect(sentPayload.cwd).toBe('/remote/path');
+		});
+
+		it('stores the resolved remote ID when --ssh-remote names the remote', async () => {
+			vi.mocked(resolveSshRemoteId).mockReturnValueOnce('remote-uuid-1');
+			let sentPayload: Record<string, unknown> = {};
+			vi.mocked(withMaestroClient).mockImplementation(async (action) => {
+				const mockClient = {
+					sendCommand: vi.fn().mockImplementation((payload: Record<string, unknown>) => {
+						sentPayload = payload;
+						return Promise.resolve({
+							type: 'create_session_result',
+							success: true,
+							sessionId: 'id-3',
+						});
+					}),
+				};
+				return action(mockClient as never);
+			});
+
+			await createAgent('Remote Agent', {
+				cwd: '/srv/app',
+				type: 'claude-code',
+				sshRemote: 'durable',
+			});
+
+			expect(resolveSshRemoteId).toHaveBeenCalledWith('durable');
+			expect(sentPayload.sessionSshRemoteConfig).toEqual({
+				enabled: true,
+				remoteId: 'remote-uuid-1',
+				workingDirOverride: '/srv/app',
+			});
+		});
+
+		it('refuses an unknown --ssh-remote with a non-zero exit and creates nothing', async () => {
+			vi.mocked(resolveSshRemoteId).mockImplementationOnce(() => {
+				throw new Error('SSH remote not found: nope');
+			});
+			processExitSpy.mockImplementation(() => {
+				throw new Error('exit');
+			});
+
+			await expect(
+				createAgent('Remote Agent', {
+					cwd: '/srv/app',
+					type: 'claude-code',
+					sshRemote: 'nope',
+					json: true,
+				})
+			).rejects.toThrow('exit');
+
+			expect(consoleSpy).toHaveBeenCalledWith(
+				JSON.stringify({ success: false, error: 'SSH remote not found: nope' })
+			);
+			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(withMaestroClient).not.toHaveBeenCalled();
 		});
 
 		it('uses --cwd as the remote directory when --ssh-cwd is absent', async () => {

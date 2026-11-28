@@ -103,6 +103,7 @@ import { createCotStateKeyringAnchor } from '../../cot-export/config-store';
 import { getSshRemoteById, flushPendingSessionWrites } from '../../stores';
 import { createSshRemoteStoreAdapter } from '../../utils/ssh-remote-resolver';
 import { tunnelManager } from '../../tunnel-manager';
+import { hostingSettingOf, readHostingSwitches } from '../../federation/hosting-gate';
 import { MAX_ENTRIES_PER_SESSION, resolveHistoryEntryLimit } from '../../../shared/history';
 import {
 	setGetSessionsCallback,
@@ -113,7 +114,8 @@ import {
 	setGetCustomShellPathCallback,
 } from '../../group-chat/group-chat-router';
 import { mapSessionsForMentions } from './session-mention-mapper';
-import { getPeerMirrorService } from '../../federation';
+import { getPeerMirrorService, noteHostedAgentsChanged } from '../../federation';
+import { withHostedAgentsNote } from './sessions-persisted';
 import { resolveSessionWindow } from './session-window';
 import { filterLiveAgents } from '../../../shared/agentVisibility';
 import type { IpcBootstrapDependencies } from './types';
@@ -158,15 +160,20 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 		readAgentConfigs: () => deps.agentConfigsStore.get('configs', {}),
 		getMainWindow: deps.getMainWindow,
 		getProcessManager: deps.getProcessManager,
-		// With hosted agents off, nothing moves onto a host on its own either.
-		readAutoMove: () =>
-			deps.settingsStore.get('federationAutoMove', false) === true &&
-			deps.settingsStore.get('federationHostedAgents', false) === true,
+		// With hosted agents off, nothing moves onto a host on its own either. Both switches read
+		// as the gate reads them: off until the default-off migration ran.
+		readAutoMove: () => {
+			const switches = readHostingSwitches(deps.settingsStore);
+			return switches.federationAutoMove && switches.federationHostedAgents;
+		},
+		// Automatic Federation runs only while hosted agents are on; off, moved agents come home.
+		hosting: hostingSettingOf(deps.settingsStore),
 		watchSessions: (onChange) => deps.sessionsStore.onDidChange('sessions', () => onChange()),
 		safeSend: deps.safeSend,
 		// A hosted agent's Cue runs run here: its History panel lists them as a local agent's does.
 		getCueHistoryEntries,
 		getCueHistoryGroups,
+		writeSshRemotes: (remotes) => deps.settingsStore.set('sshRemotes', remotes),
 	});
 
 	// MaestroRun - install, grant walkthrough, and the readiness that gates its
@@ -331,10 +338,10 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 		// block the UI thread. Await it here so the handlers' boolean
 		// acknowledgement keeps meaning "this revision reached disk".
 		flushSessionWrites: flushPendingSessionWrites,
-		onSessionsPersisted: (added, current, removedIds) => {
-			pianolaPersistenceConsumer(deps.getPianolaSupervisor)(added, current, removedIds);
+		onSessionsPersisted: withHostedAgentsNote(async (added, current, removedIds) => {
+			await pianolaPersistenceConsumer(deps.getPianolaSupervisor)(added, current, removedIds);
 			void syncTokenProxy();
-		},
+		}, noteHostedAgentsChanged),
 	});
 	// Wire the plugin focus verbs into the persistence layer's session.activated
 	// dedupe so the two emit paths share one last-emitted id.
@@ -630,7 +637,7 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 			getSshRemoteById,
 			deps.getProcessManager(),
 			{
-				hostingEnabled: () => deps.settingsStore.get('federationHostedAgents', false) === true,
+				hostingEnabled: () => readHostingSwitches(deps.settingsStore).federationHostedAgents,
 				peers: () => getPeerMirrorService()?.snapshot().peers ?? [],
 			}
 		)

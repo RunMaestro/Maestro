@@ -1,3 +1,7 @@
+import type {
+	GroupChatWorkflowAction,
+	GroupChatWorkflowRun,
+} from '../../group-chat-workflow-types';
 import { generateUUID } from '../../uuid';
 import type { PianolaDispatchReceipt } from '../../pianola/pianola-dispatch';
 /**
@@ -140,6 +144,7 @@ import type {
 	TurnSendReceipt,
 	Unsubscribe,
 	WsMaestroClientOptions,
+	HostCapability,
 } from './types';
 import {
 	normalizeOriginHost,
@@ -147,6 +152,7 @@ import {
 	parseHostCapabilities,
 	parseQueuedTurnImages,
 	parseQueuedTurnSettings,
+	readRequestedTabId,
 	readTurnEntryId,
 } from './types';
 import { withTurnAgentText } from '../turns/prompt';
@@ -209,7 +215,7 @@ function parseQueueExit(raw: unknown): QueueExit | undefined {
  * The waiting messages of one agent, from `list_queue`'s item shape: the desktop bridge's reply
  * and a headless host's `queue_changed` frame (`queuedTurnsToWire`) both carry it.
  */
-function parseQueuedTurns(raw: unknown): QueuedTurn[] {
+export function parseQueuedTurns(raw: unknown): QueuedTurn[] {
 	const items = Array.isArray(raw) ? raw : [];
 	return items.filter(isObject).map((item): QueuedTurn => {
 		const command = asString(item.command);
@@ -223,16 +229,30 @@ function parseQueuedTurns(raw: unknown): QueuedTurn[] {
 			kind: item.type === 'command' ? 'command' : 'message',
 			text: asString(item.text) ?? (command ? (args ? `${command} ${args}` : command) : ''),
 			paused: item.paused === true,
+			// Off the wire: a boolean and a finite time, or nothing (an older host says neither).
+			...(typeof item.handOver === 'boolean' ? { handOver: item.handOver } : {}),
+			...(item.handOver === true && Number.isFinite(item.handOverSince)
+				? { handOverSince: item.handOverSince as number }
+				: {}),
 			...(turnSettings ? { turnSettings } : {}),
 			...(images ? { images } : {}),
 			// The host sent this item's images before: the mirror keeps the ones it holds (M26).
 			...(!images && item.imagesKept === true ? { imagesKept: true as const } : {}),
+			...(typeof item.readOnly === 'boolean' ? { readOnly: item.readOnly } : {}),
+			...(item.readOnlyChoice === 'sender' ? { readOnlyChoice: 'sender' as const } : {}),
+			...(typeof item.saveToHistory === 'boolean' ? { saveToHistory: item.saveToHistory } : {}),
 		};
 	});
 }
 
 /** The most item ids a desktop host's queue changes frame may list (a host caps its queue at 100). */
 const MAX_QUEUE_CHANGES_ORDER = 1_000;
+
+/** The most changes of one agent kept while its whole read is out; past it the queue is read again. */
+const MAX_QUEUE_CHANGES_WHILE_READING = 100;
+
+/** The most whole reads in a row one gap may take when changes keep outrunning the kept ones. */
+const MAX_QUEUE_GAP_READS = 3;
 
 /** A desktop host's queue change (`QueueChangesFrame`, M28), read off the wire. */
 interface QueueChanges {
@@ -398,22 +418,34 @@ class WsMaestroClient implements MaestroClient {
 	private state: ConnectionState = 'idle';
 	private hostInfo: HostInfo | undefined;
 	/**
-	 * Whether the attached host puts a turn's agent-only text into its prompt (`host_capabilities`),
-	 * asked once per connection: a reconnect may reach an upgraded host.
+	 * What the attached host does beyond the base protocol (`host_capabilities`), asked once per
+	 * connection: a reconnect may reach an upgraded host.
 	 */
-	private agentTextSupport: Promise<ClientResult<boolean>> | undefined;
+	private capabilitySupport: Promise<ClientResult<HostCapability[]>> | undefined;
 	/**
 	 * Per agent, its desktop host queue as this client last resolved it, and the `seq` of the
 	 * changes frame (or the queue read's `queueSeq`) that list is at (M28). Dropped with the socket.
 	 */
 	private readonly heldQueues = new Map<string, { seq: number; items: QueuedTurn[] }>();
-	/** Per agent, a whole queue read in flight, which a change this client cannot apply joins. */
-	private readonly queueReads = new Map<string, Promise<ClientResult<QueuedTurn[]>>>();
 	/**
-	 * Agents whose changes wait for a whole read, with the newest `seq` a change has named since:
-	 * an answer older than it is read again.
+	 * Agents whose changes wait for a whole read, with the changes that came while it was out, in
+	 * order: they are applied over its answer, so the list emitted last is at the newest change
+	 * received (CodeRabbit on #2162). Bounded: past it the chain breaks and the next change reads
+	 * the queue again.
 	 */
-	private readonly queueGapReads = new Map<string, number>();
+	/**
+	 * Per agent, bumped when the host removes it: a queue read answered after that never restores
+	 * what it held, nor emits it (CodeRabbit on #2162).
+	 */
+	private readonly queueGenerations = new Map<string, number>();
+	private readonly queueGapReads = new Map<
+		string,
+		{
+			later: Array<{ changes: QueueChanges; named: { namesExits?: true; exit?: QueueExit } }>;
+			/** A change came past the bound: the replay ends short of it, so the queue is read again. */
+			overflowed: boolean;
+		}
+	>();
 	private conn: BridgeConnection | undefined;
 	private attempt: Attempt | undefined;
 	private connecting: Promise<ClientResult<HostInfo>> | undefined;
@@ -460,6 +492,8 @@ class WsMaestroClient implements MaestroClient {
 		close: async (): Promise<void> => this.closePublic(),
 		state: (): ConnectionState => this.state,
 		host: (): HostInfo | undefined => (this.state === 'connected' ? this.hostInfo : undefined),
+		capabilities: (): Promise<ClientResult<HostCapability[]>> =>
+			this.hostCapabilities('connection.capabilities'),
 	};
 
 	readonly agents = {
@@ -493,7 +527,7 @@ class WsMaestroClient implements MaestroClient {
 			const tabs = this.mirror.visibleTabs(agentId);
 			return tabs ? ok(tabs) : this.fail('tabs.list', 'not-found', `No agent ${agentId}`);
 		},
-		create: (agentId: string) => this.tabsCreate(agentId),
+		create: (agentId: string, opts?: { tabId?: string }) => this.tabsCreate(agentId, opts),
 		rename: (agentId: string, tabId: string, name: string) => this.tabsRename(agentId, tabId, name),
 		close: (agentId: string, tabId: string) => this.tabsClose(agentId, tabId),
 		closed: (agentId: string) => this.tabsClosed(agentId),
@@ -573,6 +607,8 @@ class WsMaestroClient implements MaestroClient {
 		create: (input: GroupChatCreateInput) => this.groupChatsCreate(input),
 		send: (chatId: string, message: string) => this.groupChatsSend(chatId, message),
 		stop: (chatId: string) => this.groupChatsStop(chatId),
+		workflow: (chatId: string, action: GroupChatWorkflowAction) =>
+			this.groupChatsWorkflow(chatId, action),
 		rename: (chatId: string, name: string) => this.groupChatsRename(chatId, name),
 		remove: (chatId: string) => this.groupChatsRemove(chatId),
 	};
@@ -716,13 +752,15 @@ class WsMaestroClient implements MaestroClient {
 		conn: BridgeConnection,
 		method: ClientMethod,
 		channel: string,
-		args: unknown[] = []
+		args: unknown[] = [],
+		options: { timeoutMs?: number } = {}
 	): Promise<ClientResult<T>> {
 		const sent = await this.sendOn<Reply>(
 			conn,
 			method,
 			{ type: 'bridge.invoke', channel, args },
-			'bridge.response'
+			'bridge.response',
+			options
 		);
 		if (!sent.ok) return sent;
 		const reply = sent.value;
@@ -750,7 +788,8 @@ class WsMaestroClient implements MaestroClient {
 	private invoke<T = unknown>(
 		method: ClientMethod,
 		channel: string,
-		args: unknown[] = []
+		args: unknown[] = [],
+		options: { timeoutMs?: number } = {}
 	): Promise<ClientResult<T>> {
 		const gate = this.requireConnected(method);
 		if (gate || !this.conn) {
@@ -758,7 +797,7 @@ class WsMaestroClient implements MaestroClient {
 				gate ?? this.fail(method, 'host-unavailable', 'Not connected to a Maestro desktop.')
 			);
 		}
-		return this.invokeOn<T>(this.conn, method, channel, args);
+		return this.invokeOn<T>(this.conn, method, channel, args, options);
 	}
 
 	/**
@@ -1014,7 +1053,7 @@ class WsMaestroClient implements MaestroClient {
 		this.conn = conn;
 		this.attempt = undefined;
 		this.hostInfo = host;
-		this.agentTextSupport = undefined;
+		this.capabilitySupport = undefined;
 		this.state = 'connected';
 		if (snapshot) this.mirror.replace(snapshot.agents, snapshot.groups);
 		this.startTimers();
@@ -1121,7 +1160,7 @@ class WsMaestroClient implements MaestroClient {
 			}
 			case 'session_removed': {
 				const id = asString(frame.sessionId);
-				if (id) this.emitAll(this.mirror.remove(id));
+				if (id) this.removeAgent(id);
 				break;
 			}
 			case 'session_state_change': {
@@ -1240,7 +1279,7 @@ class WsMaestroClient implements MaestroClient {
 				}
 				if (Array.isArray(payload.removedIds)) {
 					for (const id of payload.removedIds) {
-						if (typeof id === 'string') this.emitAll(this.mirror.remove(id));
+						if (typeof id === 'string') this.removeAgent(id);
 					}
 				}
 				return;
@@ -1248,6 +1287,14 @@ class WsMaestroClient implements MaestroClient {
 			case 'settings:externalChange':
 				this.emit({ type: 'settings.changed', keys: 'unknown' });
 				return;
+			case 'history:externalChange':
+			case 'history:entryAdded': {
+				// A host wrote an agent's History. `externalChange` names the agent first, `entryAdded`
+				// (a desktop's renderer write) after the entry.
+				const agentId = asString(channel === 'history:entryAdded' ? args[1] : args[0]);
+				if (agentId) this.emit({ type: 'history.changed', agentId });
+				return;
+			}
 			case 'process:user-input': {
 				const input = parseUserInputFrame(args);
 				if (!input) return;
@@ -1933,10 +1980,19 @@ class WsMaestroClient implements MaestroClient {
 	// Tabs
 	// =======================================================================
 
-	private async tabsCreate(agentId: string): Promise<ClientResult<{ tabId: string }>> {
+	private async tabsCreate(
+		agentId: string,
+		opts?: { tabId?: string }
+	): Promise<ClientResult<{ tabId: string }>> {
+		const requested = readRequestedTabId(opts?.tabId);
 		const sent = await this.send(
 			'tabs.create',
-			{ type: 'new_tab', sessionId: agentId, background: true },
+			{
+				type: 'new_tab',
+				sessionId: agentId,
+				background: true,
+				...(requested ? { tabId: requested } : {}),
+			},
 			'new_tab_result'
 		);
 		if (!sent.ok) return sent;
@@ -2033,7 +2089,8 @@ class WsMaestroClient implements MaestroClient {
 		const read = await this.invoke<{ logs?: unknown[] }>(
 			'tabs.transcript',
 			'sessions:getDeferredContent',
-			[agentId, tabId, false]
+			[agentId, tabId, false],
+			options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}
 		);
 		if (!read.ok) return read;
 		return ok(sliceTranscript(transcriptOf({ id: tabId, logs: read.value?.logs ?? [] }), options));
@@ -2139,6 +2196,9 @@ class WsMaestroClient implements MaestroClient {
 		}
 		// One of Maestro's own commands: the host ran it, and no turn will end, so none begins here.
 		if (reply.ran === true) return ok({ status: 'ran' });
+		// The host's own retry holds the message it named (`TurnSendReceipt` `retrying`): nothing
+		// began. Checked first: the host also says `answered` for a client too old to know it.
+		if (reply.retrying === true) return ok({ status: 'retrying' });
 		// The message it named already ran on the host (`TurnSendReceipt` `answered`): nothing began.
 		if (reply.answered === true) return ok({ status: 'answered' });
 		this.beginTurn(agentId, asString(reply.tabId) ?? tabId);
@@ -2217,23 +2277,30 @@ class WsMaestroClient implements MaestroClient {
 	 * Whether the host puts a turn's `agentContext` and `agentNotes` into the prompt. A host that
 	 * echoes `host_capabilities` (an older build) does not; a failed ask is not remembered.
 	 */
-	private hostAppliesAgentText(): Promise<ClientResult<boolean>> {
-		if (!this.agentTextSupport) {
+	private async hostAppliesAgentText(): Promise<ClientResult<boolean>> {
+		const capabilities = await this.hostCapabilities('turns.send');
+		return capabilities.ok ? ok(capabilities.value.includes('turn-agent-text')) : capabilities;
+	}
+
+	/**
+	 * What the attached host does beyond the base protocol. A host that echoes `host_capabilities`
+	 * (an older build) has none; a failed ask is not remembered.
+	 */
+	private hostCapabilities(method: ClientMethod): Promise<ClientResult<HostCapability[]>> {
+		if (!this.capabilitySupport) {
 			const asked = this.send<Reply>(
-				'turns.send',
+				method,
 				{ type: 'host_capabilities' },
 				'host_capabilities_result'
-			).then((reply): ClientResult<boolean> => {
-				if (reply.ok) {
-					return ok(parseHostCapabilities(reply.value.capabilities).includes('turn-agent-text'));
-				}
-				if (reply.error.code === 'unsupported') return ok(false);
-				if (this.agentTextSupport === asked) this.agentTextSupport = undefined;
+			).then((reply): ClientResult<HostCapability[]> => {
+				if (reply.ok) return ok(parseHostCapabilities(reply.value.capabilities));
+				if (reply.error.code === 'unsupported') return ok([]);
+				if (this.capabilitySupport === asked) this.capabilitySupport = undefined;
 				return reply;
 			});
-			this.agentTextSupport = asked;
+			this.capabilitySupport = asked;
 		}
-		return this.agentTextSupport;
+		return this.capabilitySupport;
 	}
 
 	/**
@@ -2241,7 +2308,8 @@ class WsMaestroClient implements MaestroClient {
 	 * the one it changes (its `base`), and emitted as the whole list, as every host's frame is. Any
 	 * other list (a frame missed, a socket new since) reads the queue whole instead, once, and that
 	 * answer goes out as a whole read (no `namesExits`), so the mirror counts the gap and judges
-	 * what waits by the tab, as after a reconnect. Frames until that answer are no newer than it.
+	 * what waits by the tab, as after a reconnect. The changes that come while the read is out are
+	 * kept and applied over its answer, from the `seq` it names on (CodeRabbit on #2162).
 	 */
 	private onQueueChanges(
 		agentId: string,
@@ -2249,45 +2317,76 @@ class WsMaestroClient implements MaestroClient {
 		named: { namesExits?: true; exit?: QueueExit }
 	): void {
 		const waiting = this.queueGapReads.get(agentId);
-		if (waiting !== undefined) {
-			this.queueGapReads.set(agentId, Math.max(waiting, changes.seq));
+		if (waiting) {
+			if (waiting.later.length < MAX_QUEUE_CHANGES_WHILE_READING) {
+				waiting.later.push({ changes, named });
+			} else {
+				waiting.overflowed = true;
+			}
 			return;
 		}
 		const held = this.heldQueues.get(agentId);
+		// A change the list held already includes (a read answered at or past it): nothing to do.
+		if (held && changes.seq <= held.seq) return;
 		const items = held?.seq === changes.base ? applyQueueChanges(held.items, changes) : undefined;
 		if (items) {
 			this.heldQueues.set(agentId, { seq: changes.seq, items });
 			this.emit({ type: 'queue.changed', agentId, items, ...named });
 			return;
 		}
+		this.readQueueAfterGap(agentId, 1);
+	}
+
+	/**
+	 * The whole read a change that did not fit asked for. A read sent after that change answers at
+	 * or past it (the host takes its `queueSeq` as it starts the read, M29); every change sent
+	 * while it was out chains from that `seq`, and is applied over the answer in order. When more
+	 * changes came than are kept, the queue is read again once the replay is done (CodeRabbit on
+	 * #2162), at most `MAX_QUEUE_GAP_READS` times in a row; past that the list is not held as
+	 * current, so the next change reads it again.
+	 */
+	private readQueueAfterGap(agentId: string, attempt: number): void {
 		this.heldQueues.delete(agentId);
-		this.queueGapReads.set(agentId, changes.seq);
-		const readWhole = async (): Promise<void> => {
-			// A read already out may have been answered before the newest change: then read again,
-			// once. A later change that still does not fit reads again itself.
-			let read = await (this.queueReads.get(agentId) ?? this.queueList(agentId));
-			const newest = () => this.queueGapReads.get(agentId) ?? changes.seq;
-			if (read.ok && (this.heldQueues.get(agentId)?.seq ?? -1) < newest()) {
-				read = await this.queueList(agentId);
-			}
+		this.queueGapReads.set(agentId, { later: [], overflowed: false });
+		const generation = this.queueGenerations.get(agentId) ?? 0;
+		void this.queueList(agentId).then((read) => {
+			// The agent was removed while the read was out: its answer is for an agent gone.
+			if ((this.queueGenerations.get(agentId) ?? 0) !== generation) return;
+			const { later, overflowed } = this.queueGapReads.get(agentId) ?? {
+				later: [],
+				overflowed: false,
+			};
 			this.queueGapReads.delete(agentId);
 			// A failed read leaves the mirror as it was; the next change tries again.
-			if (read.ok) this.emit({ type: 'queue.changed', agentId, items: read.value });
-		};
-		void readWhole();
+			if (!read.ok) return;
+			// The newest list this client holds: a queue read meanwhile may have been newer.
+			this.emit({
+				type: 'queue.changed',
+				agentId,
+				items: this.heldQueues.get(agentId)?.items ?? read.value,
+			});
+			// An answer with no `seq` (a host before M28 sends no changes) has nothing to chain from.
+			if (!this.heldQueues.has(agentId)) return;
+			for (const { changes, named } of later) this.onQueueChanges(agentId, changes, named);
+			if (!overflowed || this.queueGapReads.has(agentId)) return;
+			if (attempt < MAX_QUEUE_GAP_READS) this.readQueueAfterGap(agentId, attempt + 1);
+			else this.heldQueues.delete(agentId);
+		});
 	}
 
-	private queueList(agentId: string): Promise<ClientResult<QueuedTurn[]>> {
-		const read = this.readQueue(agentId);
-		this.queueReads.set(agentId, read);
-		const settle = () => {
-			if (this.queueReads.get(agentId) === read) this.queueReads.delete(agentId);
-		};
-		read.then(settle, settle);
-		return read;
+	/**
+	 * An agent the host no longer has: its mirror record, its held queue and any gap read go (M29),
+	 * and a read still out for it is answered into nothing.
+	 */
+	private removeAgent(agentId: string): void {
+		this.queueGenerations.set(agentId, (this.queueGenerations.get(agentId) ?? 0) + 1);
+		this.heldQueues.delete(agentId);
+		this.queueGapReads.delete(agentId);
+		this.emitAll(this.mirror.remove(agentId));
 	}
 
-	private async readQueue(agentId: string): Promise<ClientResult<QueuedTurn[]>> {
+	private async queueList(agentId: string): Promise<ClientResult<QueuedTurn[]>> {
+		const generation = this.queueGenerations.get(agentId) ?? 0;
 		const sent = await this.send(
 			'turns.queue.list',
 			// The images ride along as data URLs, so a hosted card draws them as a local one does.
@@ -2303,7 +2402,8 @@ class WsMaestroClient implements MaestroClient {
 		// A desktop host's answer says which changes frame it is at (M28): the next change applies
 		// over it. A list a newer frame already gave is kept.
 		const queueSeq = isObject(mine) ? mine.queueSeq : undefined;
-		if (Number.isSafeInteger(queueSeq) && (queueSeq as number) >= 0) {
+		const current = (this.queueGenerations.get(agentId) ?? 0) === generation;
+		if (current && Number.isSafeInteger(queueSeq) && (queueSeq as number) >= 0) {
 			const held = this.heldQueues.get(agentId);
 			if (!held || held.seq <= (queueSeq as number)) {
 				this.heldQueues.set(agentId, { seq: queueSeq as number, items });
@@ -2777,6 +2877,26 @@ class WsMaestroClient implements MaestroClient {
 		if (!sent.ok) return sent;
 		const result = this.checkResult(method, sent.value);
 		return result.ok ? ok(undefined) : result;
+	}
+
+	private async groupChatsWorkflow(
+		chatId: string,
+		action: GroupChatWorkflowAction
+	): Promise<ClientResult<GroupChatWorkflowRun | null>> {
+		const method: ClientMethod = 'groupChats.workflow';
+		const sent = await this.send(
+			method,
+			{ type: 'group_chat_workflow', chatId, action },
+			'group_chat_workflow_result'
+		);
+		if (!sent.ok) return sent;
+		const reply = sent.value as Reply & { run?: GroupChatWorkflowRun | null };
+		if (reply.success === true) return ok(reply.run ?? null);
+		return this.fail(
+			method,
+			'rejected',
+			asString(reply.error) ?? 'The workflow action was refused.'
+		);
 	}
 
 	/** The host has no message for these two (gap G15), so they ride the IPC handlers the desktop's own UI calls. */

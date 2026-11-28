@@ -52,6 +52,11 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	'remote-host status': ['maestro-cli remote-host status <ssh-remote> --json'],
 	'remote-host start': ['maestro-cli remote-host start <ssh-remote> --timeout 120'],
 	'remote-host install': ['maestro-cli remote-host install <ssh-remote> --start --json'],
+	'remote-host stop': [
+		'maestro-cli remote-host stop <ssh-remote>',
+		'maestro-cli remote-host stop <ssh-remote> --force --json',
+	],
+	'remote-host uninstall': ['maestro-cli remote-host uninstall <ssh-remote> --json'],
 	lift: ['maestro-cli lift <agent-id> --dry-run'],
 	unlift: ['maestro-cli unlift <agent-id>', 'maestro-cli unlift <agent-id> --offline --json'],
 	'federation peers': ['maestro-cli federation peers --json'],
@@ -112,6 +117,11 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	'quick-chat tab': ['maestro-cli quick-chat tab new'],
 	'quick-chat thinking': ['maestro-cli quick-chat thinking sticky'],
 	'quick-chat steer': ['maestro-cli quick-chat steer <message-id>'],
+	'group-chat workflow': [
+		'maestro-cli group-chat workflow <chat> --json',
+		'maestro-cli group-chat workflow <chat> --approve',
+		'maestro-cli group-chat workflow <chat> --cancel',
+	],
 	'group-chat archive': [
 		'maestro-cli group-chat archive <chat>',
 		'maestro-cli group-chat archive <chat> --restore',

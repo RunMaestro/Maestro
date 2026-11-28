@@ -35,6 +35,8 @@ export function createQueueRemoteApi() {
 				turnOverrides?: TurnOverrides,
 				/** A Federation sender's agent-only text for this turn (`agentContext`, `agentNotes`). */
 				agentText?: TurnAgentText,
+				/** The id a Federation sender named for the message's entry (`TurnInput.entryId`). */
+				entryId?: string,
 				/** Sent over the client protocol: a hosted agent's turn (`MAESTRO_HOSTED_TURN`). */
 				hostedTurn?: boolean
 			) => void
@@ -59,6 +61,7 @@ export function createQueueRemoteApi() {
 				control?: PianolaQueueControl,
 				turnOverrides?: TurnOverrides,
 				agentText?: TurnAgentText,
+				entryId?: string,
 				hostedTurn?: boolean
 			) => {
 				try {
@@ -76,8 +79,9 @@ export function createQueueRemoteApi() {
 						dispatchCallback,
 						control,
 					];
-					if (turnOverrides || agentText || hostedTurn) args.push(turnOverrides);
-					if (agentText || hostedTurn) args.push(agentText);
+					if (turnOverrides || agentText || entryId || hostedTurn) args.push(turnOverrides);
+					if (agentText || entryId || hostedTurn) args.push(agentText);
+					if (entryId || hostedTurn) args.push(entryId);
 					if (hostedTurn) args.push(true);
 					callback(...args);
 				} catch (error) {

@@ -91,6 +91,8 @@ import {
 	isSessionIdLabel,
 	visibleAiTabs,
 	hasUnreadVisibleTab,
+	isAwaitingComeHome,
+	isQueuedItemTargetBusy,
 } from '../../../renderer/utils/tabHelpers';
 import { resolveTabPermissionMode } from '../../../shared/agentMetadata';
 import type { LogEntry } from '../../../renderer/types';
@@ -6450,6 +6452,88 @@ describe('tabHelpers', () => {
 	});
 
 	describe('markTabRunningQueuedItem', () => {
+		// Parity R26: on a desktop host, a Federation client's message takes the id it named
+		// (`TurnInput.entryId`), read as a headless host reads it.
+		describe('the entry id a Federation client named (R26)', () => {
+			const queued = (text: string, entryId = 'kept-1'): QueuedItem => ({
+				id: 'q-kept',
+				tabId: 't1',
+				type: 'message',
+				text,
+				timestamp: 1,
+				entryId,
+			});
+
+			it('writes the user entry under that id', () => {
+				const tab = createMockTab({ id: 't1', state: 'idle', logs: [] });
+				const result = markTabRunningQueuedItem(
+					tab,
+					queued('continue'),
+					createMockSession({ aiTabs: [tab] })
+				);
+				expect(result.state).toBe('busy');
+				expect(result.logs).toHaveLength(1);
+				expect(result.logs[0]).toMatchObject({ id: 'kept-1', source: 'user', text: 'continue' });
+			});
+
+			it('writes no second entry when the tab already holds this message under that id', () => {
+				const held = { id: 'kept-1', timestamp: 1, source: 'user' as const, text: 'continue' };
+				const tab = createMockTab({ id: 't1', state: 'idle', logs: [held] });
+				const result = markTabRunningQueuedItem(
+					tab,
+					queued('continue'),
+					createMockSession({ aiTabs: [tab] })
+				);
+				expect(result.state).toBe('busy');
+				expect(result.logs).toEqual([held]);
+			});
+
+			// The integrator's Move Back check on #2161: a message kept for a host while it was down,
+			// then the agent moved back, runs here and is drawn once, in its bubble's place.
+			it('takes over the bubble a message kept for a host drew, after a Move Back', () => {
+				const bubble = {
+					id: 'bubble-1',
+					timestamp: 1,
+					source: 'user' as const,
+					text: 'continue',
+					keptForHost: true,
+					keptSentAt: 5,
+				};
+				const tab = createMockTab({ id: 't1', state: 'idle', logs: [bubble] });
+				const item: QueuedItem = {
+					id: 'q-kept',
+					tabId: 't1',
+					type: 'message',
+					text: 'continue, briefly',
+					timestamp: 1,
+					keptEntryId: 'bubble-1',
+				};
+				const result = markTabRunningQueuedItem(tab, item, createMockSession({ aiTabs: [tab] }));
+				expect(result.logs).toHaveLength(1);
+				expect(result.logs[0]).toMatchObject({
+					id: 'bubble-1',
+					source: 'user',
+					text: 'continue, briefly',
+					queuedItemId: 'q-kept',
+				});
+				expect(result.logs[0].keptForHost).toBeUndefined();
+				expect(result.logs[0].keptSentAt).toBeUndefined();
+			});
+
+			it('gives the message its own id when that id names another entry', () => {
+				const other = { id: 'kept-1', timestamp: 1, source: 'ai' as const, text: 'an answer' };
+				const tab = createMockTab({ id: 't1', state: 'idle', logs: [other] });
+				const result = markTabRunningQueuedItem(
+					tab,
+					queued('continue'),
+					createMockSession({ aiTabs: [tab] })
+				);
+				expect(result.logs).toHaveLength(2);
+				expect(result.logs[1]).toMatchObject({ source: 'user', text: 'continue' });
+				expect(result.logs[1].id).not.toBe('kept-1');
+			});
+		});
+
 		it.each([undefined, ''])(
 			'records a boundary for an image-only message with text=%s',
 			(text) => {
@@ -7360,5 +7444,39 @@ describe('Ensemble tab lifecycle', () => {
 		const reopened = reopenClosedTab(session)!;
 		expect(reopened.tab.tabProvider).toBe('codex');
 		expect(reopened.session.orphanedThinkingTabs).toEqual([orphan]);
+	});
+});
+
+describe('isAwaitingComeHome (a moved agent on its way home)', () => {
+	const liftedTo = { peer: 'build-box', agentId: 'host-1', at: 1 };
+
+	afterEach(() => {
+		useSettingsStore.setState({ federationHostedAgents: false });
+	});
+
+	it('holds a moved agent while hosting is off, and its queue reads as busy', () => {
+		useSettingsStore.setState({ federationHostedAgents: false });
+		const session = createMockSession({ liftedTo });
+		expect(isAwaitingComeHome(session)).toBe(true);
+		expect(isQueuedItemTargetBusy(session, { tabId: session.activeTabId })).toBe(true);
+	});
+
+	it('holds nothing while hosting is on: a moved agent sends to its host as before (R4)', () => {
+		useSettingsStore.setState({ federationHostedAgents: true });
+		const session = createMockSession({ liftedTo });
+		expect(isAwaitingComeHome(session)).toBe(false);
+		expect(isQueuedItemTargetBusy(session, { tabId: session.activeTabId })).toBe(false);
+	});
+
+	it('holds nothing for an agent that is home', () => {
+		expect(isAwaitingComeHome(createMockSession())).toBe(false);
+	});
+
+	it("a caller's own reading of the hosting setting decides, so a subscribed view follows it (#2195)", () => {
+		useSettingsStore.setState({ federationHostedAgents: false });
+		const session = createMockSession({ liftedTo });
+		expect(isAwaitingComeHome(session, true)).toBe(false);
+		useSettingsStore.setState({ federationHostedAgents: true });
+		expect(isAwaitingComeHome(session, false)).toBe(true);
 	});
 });

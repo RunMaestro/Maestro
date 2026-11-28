@@ -10,11 +10,15 @@ import * as os from 'os';
 import { describe, expect, it, vi } from 'vitest';
 import {
 	MIRROR_ACT_RECONNECT_WAIT_MS,
+	MIRROR_IDLE_REDIAL_MAX_MS,
 	MIRROR_TURN_COALESCE_MS,
+	MIRROR_UNANNOUNCED_HISTORY_TTL_MS,
+	MIRROR_HISTORY_PUSH_MERGE_MS,
 	PeerMirrorService,
 	type PeerMirrorServiceDeps,
 } from '../../../main/federation/peer-mirror-service';
 import type { MirrorPush } from '../../../shared/maestro-lib/client/peer-mirror';
+import { STREAM_FLUSH_INTERVAL_MS } from '../../../shared/streamFlushInterval';
 import {
 	SshForwardError,
 	type SshForwardLease,
@@ -347,7 +351,8 @@ describe('PeerMirrorService', () => {
 				},
 			},
 		]);
-		expect(MIRROR_TURN_COALESCE_MS).toBe(50);
+		// The cadence a local tab flushes its output at (R34).
+		expect(MIRROR_TURN_COALESCE_MS).toBe(STREAM_FLUSH_INTERVAL_MS);
 
 		// A non-turn push flushes the buffered turn first, so order holds.
 		h.pushes.length = 0;
@@ -360,6 +365,42 @@ describe('PeerMirrorService', () => {
 		a.emit({ type: 'agent.removed', agentId: 'a-a1' });
 		expect(h.pushes.map((p) => p.event.type)).toEqual(['turn', 'agent.removed', 'peer.state']);
 		expect(h.service.snapshot().peers[0].agents).toEqual([]);
+	});
+
+	// Parity R34: a hosted reply rendered four times as often as a local one (pushes every 50 ms
+	// against a local flush every 200 ms), so its tab made more React commits per turn. The same
+	// streamed reply now reaches a window as many times as a local tab flushes its output.
+	it('pushes a streaming reply as often as a local tab flushes its output (R34)', async () => {
+		vi.useFakeTimers();
+		try {
+			const a = fakeHost('a');
+			const h = harness([remoteOf('a')], { a }, { setTimer: (cb, ms) => setTimeout(cb, ms) });
+			h.service.start();
+			await settle();
+			h.pushes.length = 0;
+			// A 4 s reply, one chunk every 10 ms.
+			const streamMs = 4_000;
+			for (let at = 0; at < streamMs; at += 10) {
+				a.emit({
+					type: 'turn',
+					agentId: 'a-a1',
+					tabId: 't1',
+					event: { kind: 'text', at, text: 'x' },
+				});
+				vi.advanceTimersByTime(10);
+			}
+			const turnPushes = h.pushes.filter((p) => p.event.type === 'turn');
+			// The flushes a local tab's output batch makes over the same 4 s.
+			expect(turnPushes).toHaveLength(streamMs / STREAM_FLUSH_INTERVAL_MS);
+			const text = turnPushes
+				.map((p) =>
+					p.event.type === 'turn' && p.event.event.kind === 'text' ? p.event.event.text : ''
+				)
+				.join('');
+			expect(text).toBe('x'.repeat(streamMs / 10));
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it('keeps the last known agents when the host or the forward drops', async () => {
@@ -446,6 +487,60 @@ describe('PeerMirrorService', () => {
 		expect(await h.service.reconnect('nope')).toMatchObject({ ok: false });
 	});
 
+	// Parity R16: a host nothing here is hosted on redials slowly while it stays down; one that runs
+	// an agent of this machine keeps the forward's own pace, and an explicit act dials at once.
+	describe('redial pace (R16)', () => {
+		const withCeiling = (host: FakeHost) => {
+			const setBackoffCeiling = vi.fn();
+			(host.lease as unknown as Record<string, unknown>).setBackoffCeiling = setBackoffCeiling;
+			return setBackoffCeiling;
+		};
+
+		it('slows the redial of a host nothing here is hosted on, and keeps the pace of one that is', async () => {
+			const a = fakeHost('a');
+			const b = fakeHost('b');
+			const ceilingA = withCeiling(a);
+			const ceilingB = withCeiling(b);
+			const h = harness(
+				[remoteOf('a'), remoteOf('b')],
+				{ a, b },
+				{
+					hostsAgents: (peerId) => peerId === 'b',
+				}
+			);
+			h.service.start();
+			await settle();
+			expect(ceilingA).toHaveBeenLastCalledWith(MIRROR_IDLE_REDIAL_MAX_MS);
+			expect(ceilingB).toHaveBeenLastCalledWith(undefined);
+		});
+
+		it('takes the pace again when what this machine hosts changes', async () => {
+			const a = fakeHost('a');
+			const ceiling = withCeiling(a);
+			let hosted = false;
+			const h = harness([remoteOf('a')], { a }, { hostsAgents: () => hosted });
+			h.service.start();
+			await settle();
+			expect(ceiling).toHaveBeenLastCalledWith(MIRROR_IDLE_REDIAL_MAX_MS);
+			hosted = true;
+			h.service.noteHostedAgentsChanged();
+			expect(ceiling).toHaveBeenLastCalledWith(undefined);
+			hosted = false;
+			h.service.noteHostedAgentsChanged();
+			expect(ceiling).toHaveBeenLastCalledWith(MIRROR_IDLE_REDIAL_MAX_MS);
+		});
+
+		it('leaves the pace alone without the predicate', async () => {
+			const a = fakeHost('a');
+			const ceiling = withCeiling(a);
+			const h = harness([remoteOf('a')], { a });
+			h.service.start();
+			await settle();
+			h.service.noteHostedAgentsChanged();
+			expect(ceiling).not.toHaveBeenCalled();
+		});
+	});
+
 	it('drops a remote that is deleted or opted out, and mirrors a newly opted-in one', async () => {
 		const a = fakeHost('a');
 		const b = fakeHost('b');
@@ -477,6 +572,27 @@ describe('PeerMirrorService', () => {
 		h.service.start();
 		h.service.reloadAfterWake();
 		await settle();
+		expect(h.deps.acquireForward).toHaveBeenCalledTimes(1);
+	});
+
+	it('stop ends a forward whose connect is still in flight, and that connect keeps nothing', async () => {
+		// Discovery is still out when hosting turns off: the forward must end now, not once the
+		// connect returns, or it could dial the remote while hosting is off.
+		const a = fakeHost('a', { manualReady: true });
+		const h = harness([remoteOf('a')], { a });
+		h.service.start();
+		await settle();
+		expect(h.deps.acquireForward).toHaveBeenCalledTimes(1);
+		expect(a.lease.release).not.toHaveBeenCalled();
+
+		await h.service.stop();
+		expect(a.lease.release).toHaveBeenCalledTimes(1);
+
+		// The connect resolves after the stop: it closes what it opened and saves nothing.
+		a.open();
+		await settle();
+		expect(a.close).toHaveBeenCalled();
+		expect(h.service.peers()).toEqual([]);
 		expect(h.deps.acquireForward).toHaveBeenCalledTimes(1);
 	});
 
@@ -698,6 +814,175 @@ describe('PeerMirrorService', () => {
 			expect(a.historyList).toHaveBeenLastCalledWith('a-a1');
 		});
 
+		// L31: the host writes a turn's synopsis entry AFTER the turn's end, so the read the turn's
+		// end let through fills the cache without it. The host says it wrote (`history.changed`).
+		it("serves an entry the host writes after the turn's end on the next read, and tells the windows", async () => {
+			const a = fakeHost('a');
+			a.setAgents([agent('a-a1'), agent('a-a2')]);
+			const h = harness([remoteOf('a')], { a });
+			h.service.start();
+			await settle();
+			await h.service.history('a', 'a-a1');
+			await h.service.history('a', 'a-a2');
+			ended(a, 'a-a1');
+			// The watch's first read after the end: the host has not written the synopsis yet.
+			expect((await h.service.history('a', 'a-a1')).map((e) => e.id)).toEqual(['h3']);
+			expect((await h.service.history('a', 'a-a1')).map((e) => e.id)).toEqual(['h3']);
+			a.emit({ type: 'history.changed', agentId: 'a-a1' });
+			// The windows hear of it once the merge wait is out (L34).
+			h.flushTimers();
+			expect(h.pushes.at(-1)).toEqual({
+				peerId: 'a',
+				event: { type: 'agent.history', agentId: 'a-a1' },
+			});
+			expect((await h.service.history('a', 'a-a1')).map((e) => e.id)).toEqual(['h4']);
+			// Only that agent's list was dropped.
+			expect((await h.service.history('a', 'a-a2')).map((e) => e.id)).toEqual(['h2']);
+			expect(a.historyList).toHaveBeenCalledTimes(4);
+			// An agent the peer does not have is no push.
+			a.emit({ type: 'history.changed', agentId: 'nope' });
+			h.flushTimers();
+			expect(h.pushes.at(-1)?.event.type).toBe('agent.history');
+			expect(h.pushes.filter((p) => p.event.type === 'agent.history')).toHaveLength(1);
+		});
+
+		// L34: a desktop host sends one write as `history:entryAdded` plus the 2 to 4 `fs.watch`
+		// events macOS fires for it; each push made an open History panel read the whole list again.
+		it('merges the History writes of one agent within the merge wait into one push', async () => {
+			const timers: Array<{ cb: () => void; ms: number }> = [];
+			const a = fakeHost('a');
+			a.setAgents([agent('a-a1'), agent('a-a2')]);
+			const h = harness(
+				[remoteOf('a')],
+				{ a },
+				{
+					setTimer: (cb, ms) => {
+						timers.push({ cb, ms });
+						return timers.length;
+					},
+				}
+			);
+			const fire = () => timers.splice(0).forEach(({ cb }) => cb());
+			const historyPushes = () => h.pushes.filter((p) => p.event.type === 'agent.history');
+			h.service.start();
+			await settle();
+			fire();
+			await h.service.history('a', 'a-a1');
+			for (let i = 0; i < 4; i++) a.emit({ type: 'history.changed', agentId: 'a-a1' });
+			a.emit({ type: 'history.changed', agentId: 'a-a2' });
+			expect(historyPushes()).toEqual([]);
+			// One wait per agent, of the merge length.
+			expect(timers.map((t) => t.ms)).toEqual([
+				MIRROR_HISTORY_PUSH_MERGE_MS,
+				MIRROR_HISTORY_PUSH_MERGE_MS,
+			]);
+			// Each write already dropped the list: a read inside the burst is fresh.
+			expect((await h.service.history('a', 'a-a1')).map((e) => e.id)).toEqual(['h2']);
+			fire();
+			expect(historyPushes()).toEqual([
+				{ peerId: 'a', event: { type: 'agent.history', agentId: 'a-a1' } },
+				{ peerId: 'a', event: { type: 'agent.history', agentId: 'a-a2' } },
+			]);
+			// The list read inside the burst is dropped as the push leaves: the panel reads the end.
+			expect((await h.service.history('a', 'a-a1')).map((e) => e.id)).toEqual(['h3']);
+			expect(a.historyList).toHaveBeenCalledTimes(3);
+			// A write after the push is a push of its own.
+			a.emit({ type: 'history.changed', agentId: 'a-a1' });
+			fire();
+			expect(historyPushes()).toHaveLength(3);
+		});
+
+		// CodeRabbit on #2176: a push still waiting after a resync would tell the windows the build
+		// it reached announces its writes, which an older build never does.
+		it('drops a History push still waiting when the peer goes stale, and merges the next write anew', async () => {
+			const timers: Array<() => void> = [];
+			const clearTimer = vi.fn();
+			const a = fakeHost('a');
+			const h = harness(
+				[remoteOf('a')],
+				{ a },
+				{
+					setTimer: (cb) => {
+						timers.push(cb);
+						return timers.length;
+					},
+					clearTimer,
+				}
+			);
+			const historyPushes = () => h.pushes.filter((p) => p.event.type === 'agent.history');
+			h.service.start();
+			await settle();
+			timers.splice(0);
+			a.emit({ type: 'history.changed', agentId: 'a-a1' });
+			expect(timers).toHaveLength(1);
+			h.service.reloadAfterWake();
+			await settle();
+			expect(h.types('a')).toContain('peer.stale');
+			expect(clearTimer).toHaveBeenCalledWith(1);
+			// Even a timer that runs anyway sends nothing.
+			const waiting = timers.splice(0);
+			waiting.forEach((cb) => cb());
+			expect(historyPushes()).toEqual([]);
+			a.emit({ type: 'history.changed', agentId: 'a-a1' });
+			timers.splice(0).forEach((cb) => cb());
+			expect(historyPushes()).toEqual([
+				{ peerId: 'a', event: { type: 'agent.history', agentId: 'a-a1' } },
+			]);
+		});
+
+		it('sends no merged History push for a peer dropped or a service stopped during the wait', async () => {
+			const a = fakeHost('a');
+			const b = fakeHost('b');
+			const clearTimer = vi.fn();
+			const h = harness([remoteOf('a'), remoteOf('b')], { a, b }, { clearTimer });
+			h.service.start();
+			await settle();
+			h.flushTimers();
+			a.emit({ type: 'history.changed', agentId: 'a-a1' });
+			h.setRemotes([remoteOf('b')]);
+			await settle();
+			b.emit({ type: 'history.changed', agentId: 'b-a1' });
+			await h.service.stop();
+			h.flushTimers();
+			expect(h.pushes.filter((p) => p.event.type === 'agent.history')).toEqual([]);
+			// Both waits were cleared, not left to run.
+			expect(clearTimer).toHaveBeenCalledTimes(2);
+		});
+
+		it('keeps a read from an older host that never says it wrote only briefly', async () => {
+			let now = 1000;
+			const a = fakeHost('a');
+			const h = harness([remoteOf('a')], { a }, { now: () => now });
+			h.service.start();
+			await settle();
+			await h.service.history('a', 'a-a1');
+			now += MIRROR_UNANNOUNCED_HISTORY_TTL_MS - 1;
+			expect((await h.service.history('a', 'a-a1')).map((e) => e.id)).toEqual(['h1']);
+			now += 1;
+			// The synopsis this host wrote after the turn's end, and never announced.
+			expect((await h.service.history('a', 'a-a1')).map((e) => e.id)).toEqual(['h2']);
+			expect(a.historyList).toHaveBeenCalledTimes(2);
+		});
+
+		it('keeps a read from a host that says it wrote until it says so again, and forgets that on a resync', async () => {
+			let now = 1000;
+			const a = fakeHost('a');
+			const h = harness([remoteOf('a')], { a }, { now: () => now });
+			h.service.start();
+			await settle();
+			a.emit({ type: 'history.changed', agentId: 'a-a1' });
+			await h.service.history('a', 'a-a1');
+			now += MIRROR_UNANNOUNCED_HISTORY_TTL_MS * 10;
+			expect((await h.service.history('a', 'a-a1')).map((e) => e.id)).toEqual(['h1']);
+			expect(a.historyList).toHaveBeenCalledTimes(1);
+			// A connection that could not resume may have reached an older build: brief again.
+			a.emit({ type: 'host.connected', host: { kind: 'headless', label: 'h' }, resumed: false });
+			await h.service.history('a', 'a-a1');
+			now += MIRROR_UNANNOUNCED_HISTORY_TTL_MS;
+			await h.service.history('a', 'a-a1');
+			expect(a.historyList).toHaveBeenCalledTimes(3);
+		});
+
 		it('drops an agent cache when the agent is removed', async () => {
 			const a = fakeHost('a');
 			const h = harness([remoteOf('a')], { a });
@@ -825,6 +1110,60 @@ describe('PeerMirrorService', () => {
 			(host.client as unknown as Record<string, unknown>).turns = turns;
 			return { turns, tabs };
 		}
+
+		// Parity R16 and R18: an act (an auto-retry's send too) on a peer whose forward waits out a
+		// backoff dials at once and waits for that dial, as for a reconnect in progress.
+		describe('on a peer whose forward is down (R16, R18)', () => {
+			const down: SshForwardState = {
+				status: 'down',
+				error: new Error('ssh: connect refused'),
+				attempt: 3,
+				retryInMs: 240_000,
+			};
+			async function downedPeer() {
+				const a = fakeHost('a');
+				const h = harness([remoteOf('a')], { a }, { hostsAgents: () => false });
+				const { turns } = withInput(a);
+				h.service.start();
+				await settle();
+				(a.lease as unknown as { state: () => SshForwardState }).state = () => down;
+				a.setState('disconnected' as ConnectionState);
+				a.emitLease(down);
+				expect(h.service.peers()[0].connection).toBe('lost');
+				return { a, h, turns };
+			}
+
+			it('dials at once and sends once the dial attaches', async () => {
+				const { a, h, turns } = await downedPeer();
+				const answer = await h.service.act('a', 'a-a1', {
+					kind: 'send',
+					tabId: 't1',
+					text: 'hi',
+				} as never);
+				expect(a.lease.restart).toHaveBeenCalledTimes(1);
+				expect(a.reconnect).toHaveBeenCalled();
+				expect(turns.send).toHaveBeenCalledTimes(1);
+				expect(answer).toMatchObject({ ok: true });
+				expect(h.service.peers()[0].connection).toBe('connected');
+			});
+
+			it('refuses with what the dial found when it fails, and sends nothing', async () => {
+				const { a, h, turns } = await downedPeer();
+				a.reconnect.mockResolvedValueOnce({
+					ok: false,
+					error: { code: 'not-running', message: 'No maestro-cli host is running.' },
+				});
+				const answer = await h.service.act('a', 'a-a1', {
+					kind: 'send',
+					tabId: 't1',
+					text: 'hi',
+				} as never);
+				expect(a.lease.restart).toHaveBeenCalledTimes(1);
+				expect(turns.send).not.toHaveBeenCalled();
+				expect(answer).toMatchObject({ ok: false, notSent: true });
+				expect((answer as { error: string }).error).toContain('No maestro-cli host is running.');
+			});
+		});
 
 		it('runs each action on the held client of a connected peer', async () => {
 			const a = fakeHost('a');
@@ -1163,6 +1502,20 @@ describe('PeerMirrorService', () => {
 				h.service.exclusive(async () => Promise.reject(new Error('boom')))
 			).rejects.toThrow('boom');
 			expect(await h.service.exclusive(async () => 'next')).toBe('next');
+		});
+
+		it('never runs an exclusive task still queued when the service stops', async () => {
+			const a = fakeHost('a', { manualReady: true });
+			const h = harness([remoteOf('a')], { a }, { reprobeIntervalMs: 0 });
+			h.service.start();
+			const work = vi.fn(async () => 'installed');
+			const task = h.service.exclusive(work);
+			await settle();
+			const stopped = h.service.stop();
+			a.open();
+			await stopped;
+			await expect(task).rejects.toThrow('not running');
+			expect(work).not.toHaveBeenCalled();
 		});
 
 		it('reconnects by SSH remote id, and names a remote it does not mirror', async () => {

@@ -574,7 +574,10 @@ interface MaestroAPI {
 		onHeadlessActivity: (
 			handler: (activity: import('../shared/headlessAgentActivity').HeadlessAgentActivity) => void
 		) => () => void;
-		getActiveProcesses: (options?: { includeChildProcesses?: boolean }) => Promise<
+		getActiveProcesses: (options?: {
+			includeChildProcesses?: boolean;
+			includeUnsentAnswer?: boolean;
+		}) => Promise<
 			Array<{
 				sessionId: string;
 				toolType: string;
@@ -593,6 +596,10 @@ interface MaestroAPI {
 				cueSubscriptionName?: string;
 				cueEventType?: string;
 				childProcesses?: Array<{ pid: number; command: string }>;
+				/** With `includeUnsentAnswer`: the answer text main holds until the turn ends. */
+				unsentAnswer?: string;
+				/** With `includeUnsentAnswer`: a durable SSH turn a quit leaves running on its remote. */
+				outlivesQuit?: boolean;
 			}>
 		>;
 		isTerminalBusy: (sessionId: string) => Promise<boolean>;
@@ -744,7 +751,12 @@ interface MaestroAPI {
 			) => void
 		) => () => void;
 		onRemoteNewTab: (
-			callback: (sessionId: string, responseChannel: string, background?: boolean) => void
+			callback: (
+				sessionId: string,
+				responseChannel: string,
+				background?: boolean,
+				tabId?: string
+			) => void
 		) => () => void;
 		sendRemoteNewTabResponse: (responseChannel: string, result: { tabId: string } | null) => void;
 		/** Land on one AI tab, waking or reopening it if that is what it takes. */
@@ -1153,6 +1165,7 @@ interface MaestroAPI {
 				control?: PianolaQueueControl,
 				turnOverrides?: import('../shared/maestro-lib/client/types').TurnOverrides,
 				agentText?: import('../shared/maestro-lib/client/types').TurnAgentText,
+				entryId?: string,
 				hostedTurn?: boolean
 			) => void
 		) => () => void;
@@ -3926,6 +3939,11 @@ interface MaestroAPI {
 			summary: string
 		) => Promise<void>;
 		getModeratorSessionId: (id: string) => Promise<string | null>;
+		// Staged workflow runs
+		workflowAction: (
+			id: string,
+			action: import('../shared/group-chat-workflow-types').GroupChatWorkflowAction
+		) => Promise<import('../shared/group-chat-workflow-types').GroupChatWorkflowActionResult>;
 		// Participants
 		addParticipant: (
 			id: string,
@@ -4057,6 +4075,12 @@ interface MaestroAPI {
 		) => () => void;
 		onModeratorSessionIdChanged: (
 			callback: (groupChatId: string, sessionId: string) => void
+		) => () => void;
+		onWorkflowRunChanged: (
+			callback: (
+				groupChatId: string,
+				run: import('../shared/group-chat-workflow-types').GroupChatWorkflowRun | null
+			) => void
 		) => () => void;
 		onAutoRunTriggered: (
 			callback: (

@@ -48,7 +48,10 @@ import {
 	DEFAULT_RULE_CONTEXT,
 	isSameUserEntry,
 	recordTabSession,
+	turnEntryIdFor,
+	tabRunsUserEntry,
 	userEntryAnswered,
+	userEntryFate,
 	type RuleContext,
 	type TabSessionUpdate,
 } from '../agents/rules';
@@ -80,7 +83,7 @@ import { logger } from '../host';
 import { admitTurnImages, turnImageBoundsError } from '../launch/image-delivery';
 import { inlineImageList, withInlineEntryImages } from '../launch/image-refs';
 import type { SessionImageStore } from '../store/session-images';
-import type { LogEntryRecord } from '../store/transcript';
+import { transcriptOf, type LogEntryRecord } from '../store/transcript';
 import { agentIdCanReadImages } from '../providers/capabilities';
 import { getAgentDisplayName } from '../../agentMetadata';
 import { steeringSocketPathFor } from '../../chatSteeringSocket';
@@ -95,6 +98,7 @@ import {
 	joinMergedQueueText,
 	TurnCollisionError,
 	type ExecutionQueue,
+	type HandOver,
 	type QueueEvent,
 	type QueueItem,
 	type QueuedTurnHandle,
@@ -196,7 +200,7 @@ export const MAX_WAITING_TURNS_PER_AGENT = 100;
 
 export interface RuntimeTurns {
 	readonly api: TurnsApi;
-	/** Look at an agent's queue again, for a hold that cleared (an Auto Run ended). */
+	/** Look at an agent's queue again, for a hold that cleared or began (an Auto Run ended or started). */
 	drain(agentId: string): void;
 	/** `/btw` side questions about this host's tabs, which `consults.ask` hands over (M6). */
 	readonly sideQuestions: Pick<RuntimeSideQuestions, 'ask'>;
@@ -243,27 +247,6 @@ interface TurnItem extends QueueItem {
 
 type Verdict = { ok: true } | { ok: false; message: string };
 
-/**
- * The entry id a message may take (`TurnInput.entryId`): one the tab does not hold yet, or the user
- * entry of this same message (a resend: the same text and images), which then stands for it. An id
- * that names another entry is dropped, and the message gets a new one: a send never hides or
- * replaces what is there. Asked when the turn starts, against the entry it writes: a command's
- * expanded prompt, and a message edited or merged while it waited.
- */
-function turnEntryIdFor(
-	tab: { logs?: unknown } | undefined,
-	raw: unknown,
-	text: string,
-	images: readonly string[] | undefined
-): string | undefined {
-	const entryId = readTurnEntryId(raw);
-	if (!entryId) return undefined;
-	const logs = Array.isArray(tab?.logs) ? (tab.logs as LogEntryRecord[]) : [];
-	const existing = logs.find((entry) => entry?.id === entryId);
-	if (!existing) return entryId;
-	return isSameUserEntry(existing, { id: entryId, text, images }) ? entryId : undefined;
-}
-
 /** A start the provider layer refused before anything ran, with its reason. */
 class TurnStartRefusal extends Error {
 	constructor(
@@ -276,7 +259,8 @@ class TurnStartRefusal extends Error {
 }
 
 /** A waiting message as a client sees it (`turns.queue.list`, `queue.changed`). */
-function toQueuedTurn(item: TurnItem): QueuedTurn {
+function toQueuedTurn(item: TurnItem, handOver: HandOver | undefined): QueuedTurn {
+	const isHandOver = handOver?.itemId === item.id;
 	return {
 		itemId: item.id,
 		tabId: item.tabId,
@@ -284,10 +268,19 @@ function toQueuedTurn(item: TurnItem): QueuedTurn {
 		kind: 'message',
 		text: item.text,
 		paused: item.paused === true,
+		// Whether it waits for its tab alone (U6): every item says, so a client tells this host from
+		// an older one that says nothing.
+		handOver: isHandOver,
+		...(isHandOver ? { handOverSince: handOver.since } : {}),
 		turnSettings: parseQueuedTurnSettings(item.turnSettings) ?? {},
 		// The images ride along, so a hosted card draws them as a local card does. The item holds
 		// store refs, which name this machine's disk: the client gets the bytes (M10).
 		...(item.images?.length ? inlineQueuedImages(item.images) : {}),
+		readOnly: item.readOnly === true,
+		...(item.overrides?.readOnly !== undefined ? { readOnlyChoice: 'sender' as const } : {}),
+		...(item.overrides?.saveToHistory !== undefined
+			? { saveToHistory: item.overrides.saveToHistory }
+			: {}),
 	};
 }
 
@@ -474,6 +467,21 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 			}
 			announceEntry(agentId, tabId, entry);
 		},
+		stampSteerState: async (agentId, tabId, entryId, state) => {
+			const written = await repository.stampSteerState(agentId, tabId, entryId, state);
+			if (!written.ok) {
+				logger.warn(
+					`A steer's outcome was not written to its transcript entry: ${written.error.message}`,
+					LOG_CONTEXT
+				);
+				return;
+			}
+			// Clients hear it as a local bubble's outcome is drawn: mid-turn the entry takes its own
+			// place in the live turn; on an idle tab they read the tab again (CodeRabbit on #2171).
+			const tab = repository.getTab(agentId, tabId);
+			const stamped = tab ? transcriptOf(tab).find((entry) => entry.id === entryId) : undefined;
+			if (stamped) announceEntry(agentId, tabId, stamped);
+		},
 		newId: () => ctx.newId(),
 		now: () => deps.now(),
 	});
@@ -495,6 +503,30 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 	// Starting one turn (the queue's `start`)
 	// -----------------------------------------------------------------------
 
+	/**
+	 * For each message (agent, tab, entry id) a copy of which this host started since it came up,
+	 * the item id of that copy, so a resend of it that waited meanwhile is known (`startItem`). Kept
+	 * while that copy runs or another copy of the message waits, however many other turns start
+	 * (CodeRabbit on #2167); let go once neither holds (`releaseStartedEntry()`).
+	 */
+	const startedEntries = new Map<string, string>();
+	const startedEntryKey = (agentId: string, tabId: string, entryId: string) =>
+		`${agentId}\u0000${tabId}\u0000${entryId}`;
+	const startedEntryKeyOf = (agentId: string, item: TurnItem) =>
+		startedEntryKey(agentId, item.tabId, item.entryId ?? '');
+	const releaseStartedEntry = (agentId: string, item: TurnItem) => {
+		if (!item.entryId) return;
+		const key = startedEntryKey(agentId, item.tabId, item.entryId);
+		const ranBy = startedEntries.get(key);
+		if (ranBy === undefined) return;
+		const queue = queues.get(agentId);
+		if (queue?.busyItemId(item.tabId) === ranBy) return;
+		const waits = queue
+			?.items()
+			.some((queued) => queued.tabId === item.tabId && queued.entryId === item.entryId);
+		if (!waits) startedEntries.delete(key);
+	};
+
 	async function startItem(agentId: string, item: TurnItem): Promise<QueuedTurnHandle> {
 		let record = repository.getAgent(agentId);
 		if (!record) throw new Error(`No agent ${agentId}.`);
@@ -506,6 +538,31 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 		// session: a timing collision, not a verdict on the item.
 		if (registry.isBusy(agentId, item.tabId) || synopsisHolds.has(waiterKey(agentId, item.tabId))) {
 			throw new TurnCollisionError();
+		}
+		// A resend that waited here while an earlier copy of the same message started on this host
+		// (it could not be told apart when it came: that turn was still starting, or not begun yet).
+		// The message ran once, from that copy, and never runs again (CodeRabbit on #2167). Only a
+		// copy started since this host came up counts: the turn a crash cut is run again.
+		if (item.entryId) {
+			const key = startedEntryKey(agentId, item.tabId, item.entryId);
+			const sent = { id: item.entryId, text: item.text, images: item.images ?? [] };
+			const logs = (Array.isArray(tabRecord.logs) ? tabRecord.logs : []) as LogEntryRecord[];
+			const ranBy = logs.find((entry) => isSameUserEntry(entry, sent))?.queuedItemId;
+			// A copy that ended on its own error is not one that ran: its retry runs into the entry,
+			// as `send()` admits it (`userEntryAnswered()`; CodeRabbit on #2167).
+			if (
+				ranBy &&
+				ranBy !== item.id &&
+				startedEntries.get(key) === ranBy &&
+				userEntryFate(logs, sent) !== 'errored'
+			) {
+				return { done: Promise.resolve(), interrupt: () => undefined };
+			}
+			// A copy edited while it waited is another message: it gets an entry of its own
+			// (`turnEntryIdFor()`), so it never stands for the copy that started this entry, and a
+			// later copy of the original is still known as run (CodeRabbit on #2167).
+			const held = logs.find((entry) => entry?.id === item.entryId);
+			if (!held || isSameUserEntry(held, sent)) startedEntries.set(key, item.id);
 		}
 
 		const getTranslationSession = () => {
@@ -769,6 +826,7 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 				scope,
 				expected,
 				writeGuard,
+				userEntryId: userEntry.id,
 				...(item.originHost ? { originHost: item.originHost } : {}),
 				...(item.overrides?.saveToHistory !== undefined
 					? { saveToHistory: item.overrides.saveToHistory }
@@ -797,11 +855,14 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 		scope: RecordedTurn['scope'];
 		expected: NonNullable<TabSessionUpdate['expected']>;
 		writeGuard?: TabWriteGuard;
+		/** The id of the message's transcript entry `beginTurn` wrote. */
+		userEntryId: string;
 		originHost?: string;
 		/** The sender's save-to-History chip for this turn (`TurnOverrides.saveToHistory`). */
 		saveToHistory?: boolean;
 	}): Promise<void> {
 		const { agentId, tabId, turn, run, startedAt, expected, writeGuard, originHost } = input;
+		const { userEntryId } = input;
 		const { saveToHistory } = input;
 		const provider = turn.settings.provider;
 		const mapper = createTurnEventMapper({
@@ -942,6 +1003,7 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 				startedAt,
 				endedAt,
 				userEntryWritten: true,
+				userEntryId,
 				...(streamed ? { streamed: streamed.entries } : {}),
 				ranTool,
 				scope,
@@ -1014,11 +1076,13 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 	 * tab's state, and never takes a start still in flight for a removal.
 	 */
 	function emitQueue(agentId: string, exit?: QueueExit): void {
-		const items = queues.get(agentId)?.items() ?? [];
+		const queue = queues.get(agentId);
+		const items = queue?.items() ?? [];
+		const handOver = queue?.handOver();
 		bus.emit({
 			type: 'queue.changed',
 			agentId,
-			items: items.map(toQueuedTurn),
+			items: items.map((item) => toQueuedTurn(item, handOver)),
 			namesExits: true,
 			...(exit ? { exit } : {}),
 		});
@@ -1043,8 +1107,16 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 				break;
 			case 'ended':
 				wakeIdleWaiters(agentId, event.item.tabId);
+				releaseStartedEntry(agentId, event.item);
+				break;
+			case 'removed':
+				releaseStartedEntry(agentId, event.item);
 				break;
 			case 'dispatch-failed': {
+				// The copy that set the record did not start: a later copy may run the message.
+				if (startedEntries.get(startedEntryKeyOf(agentId, event.item)) === event.item.id) {
+					startedEntries.delete(startedEntryKeyOf(agentId, event.item));
+				}
 				if (event.held) {
 					logger.warn(`A turn could not start: ${event.error.message}`, LOG_CONTEXT);
 					emitTurn(agentId, event.item.tabId, {
@@ -1082,6 +1154,7 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 				holdsTree: () => options.autoRunHolds?.(agentId) ?? false,
 				...(deps.recheckMs !== undefined ? { recheckMs: deps.recheckMs } : {}),
 				...(deps.schedule ? { schedule: deps.schedule } : {}),
+				now: deps.now,
 			});
 			queues.set(agentId, queue);
 		}
@@ -1195,17 +1268,26 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 		const kept = await keepImages(admitted.images);
 		if (!kept.ok) return fail(method, 'failed', kept.error);
 		const images = kept.images;
+		// Read again: a turn may have begun on the tab while the images were kept (CodeRabbit on #2167).
+		const currentTab = repository.getTab(agentId, tabId);
+		if (!currentTab) return fail(method, 'not-found', `No tab ${tabId}.`);
 		// The resend of a message whose turn already answered (its sender lost the link, or quit, while
 		// it ran): it ran once, and never runs again. The sender reads `answered` as "already ran".
+		// The same for the message of the turn running on the tab now (the entry it wrote names the
+		// running item): a sender whose link dropped cannot see that it still runs (parity R31). The
+		// item the queue runs or starts on the tab must be the turn the tab record names: a turn that
+		// is starting before it wrote its own id leaves the record naming the one before it.
 		const entryId = readTurnEntryId(input.entryId);
-		if (
-			entryId &&
-			userEntryAnswered(Array.isArray(tabRecord.logs) ? tabRecord.logs : [], {
-				id: entryId,
-				text,
-				images,
-			})
-		) {
+		const tabLogs = (Array.isArray(currentTab.logs) ? currentTab.logs : []) as LogEntryRecord[];
+		const sentEntry = { id: entryId ?? '', text, images };
+		const busyItemId = queues.get(agentId)?.busyItemId(tabId);
+		const runsNow =
+			!!entryId &&
+			tabRunsUserEntry(tabLogs, sentEntry, {
+				busy: !!busyItemId && busyItemId === currentTab.runtimeTurnId,
+				itemId: busyItemId,
+			});
+		if (entryId && (runsNow || userEntryAnswered(tabLogs, sentEntry))) {
 			return ok({ status: 'answered' });
 		}
 
@@ -1266,7 +1348,13 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 
 		interrupt: async (agentId, tabId) => {
 			const queue = queues.get(agentId);
-			if (!queue?.isTabBusy(tabId)) return ok({ stopped: false });
+			if (!queue?.isTabBusy(tabId)) {
+				// The hand-over: the tab's next message waits only for the tab (its last turn's History
+				// synopsis holds the session), and a client draws the tab busy through it (U2). Stop
+				// ends that message as it starts, as a local Stop ends it in the same moment.
+				const next = queue?.interruptNext(tabId);
+				return ok(next ? { stopped: true, stoppedItemIds: [next] } : { stopped: false });
+			}
 			queue.interrupt(tabId);
 			return ok({ stopped: true });
 		},
@@ -1276,7 +1364,9 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 				if (!repository.getAgent(agentId)) {
 					return fail('turns.queue.list', 'not-found', `No agent ${agentId}.`);
 				}
-				return ok((queues.get(agentId)?.items() ?? []).map(toQueuedTurn));
+				const queue = queues.get(agentId);
+				const handOver = queue?.handOver();
+				return ok((queue?.items() ?? []).map((item) => toQueuedTurn(item, handOver)));
 			},
 			remove: async (agentId, itemId) => {
 				if (!repository.getAgent(agentId)) {

@@ -16,7 +16,7 @@ import { peerAgentRef } from '../agents/lift-pointer';
 import type { AgentRecord, GroupRecord } from '../store/records';
 import { foldLiveTurn, liveTurnKey, type LiveTurn, type LiveTurnContext } from './live-turn';
 import type { PeerConnectErrorCode } from './peer-connection';
-import type { MaestroEvent, QueuedTurn, QueueExit, TurnEvent } from './types';
+import type { HostKind, MaestroEvent, QueuedTurn, QueueExit, TurnEvent } from './types';
 
 /** How the desktop's connection to a peer stands. The failure codes are `PeerConnectErrorCode`. */
 export type PeerMirrorConnection =
@@ -70,6 +70,28 @@ export interface MirroredPeer {
 	staleTabs: Record<string, true>;
 	/** When the agent list was last replaced whole, epoch ms. */
 	lastSyncAt?: number;
+	/**
+	 * The host listed its agents whole (a snapshot, or a list read) since the link was last down.
+	 * Until then the agents held are the host's report from before (kept to draw them dimmed): a
+	 * host that restarted is connected before its first snapshot lands, and a tab it last reported
+	 * busy, or an agent list still empty, says nothing about the host now (`hostReportIsCurrent()`).
+	 */
+	reportedSinceLink?: boolean;
+	/**
+	 * The kind of host this peer last attached to (`host.connected`): what a transcript's turn with
+	 * no end stamp means (`turnFateAfter()`). Kept through a disconnect.
+	 */
+	hostKind?: HostKind;
+}
+
+/**
+ * Whether `peer`'s agents are the host's report as it is now: connected, and listed whole since the
+ * link was last down. A decision that trusts a tab's state or the agent list waits for this.
+ */
+export function hostReportIsCurrent(
+	peer: Pick<MirroredPeer, 'connection' | 'reportedSinceLink'>
+): boolean {
+	return peer.connection === 'connected' && peer.reportedSinceLink === true;
 }
 
 /** A peer as `maestro-cli federation peers` and the Left Bar header show it. */
@@ -81,6 +103,10 @@ export interface MirrorPeerSummary {
 	error?: string;
 	agentCount: number;
 	lastSyncAt?: number;
+	/** `MirroredPeer.reportedSinceLink`, carried so every window judges the report the same. */
+	reportedSinceLink?: boolean;
+	/** `MirroredPeer.hostKind`. */
+	hostKind?: HostKind;
 }
 
 /** A change a window applies to its own copy of a peer. */
@@ -114,6 +140,8 @@ export type MirrorEvent =
 	| { type: 'agent.autorunActivity'; agentId: string; activity: AutoRunActivity }
 	/** Read this tab's transcript again on next open (now, when it is open). */
 	| { type: 'tab.stale'; agentId: string; tabId: string }
+	/** The host wrote the agent's History (`history.changed`): read it again. */
+	| { type: 'agent.history'; agentId: string }
 	/** Every tab is stale: the connection could not resume, or the desktop woke up. */
 	| { type: 'peer.stale' }
 	/** The peer is no longer mirrored: its remote was deleted or opted out. */
@@ -167,6 +195,8 @@ export function summarizePeer(peer: MirroredPeer): MirrorPeerSummary {
 		...(peer.error ? { error: peer.error } : {}),
 		agentCount: peer.agents.length,
 		...(peer.lastSyncAt !== undefined ? { lastSyncAt: peer.lastSyncAt } : {}),
+		...(peer.reportedSinceLink ? { reportedSinceLink: true } : {}),
+		...(peer.hostKind ? { hostKind: peer.hostKind } : {}),
 	};
 }
 
@@ -209,16 +239,23 @@ function stateStep(peer: MirroredPeer): MirrorStep {
 	return { peer, push: [{ type: 'peer.state', peer: summarizePeer(peer) }] };
 }
 
-/** Set the connection. A change that changes nothing pushes nothing. */
+/**
+ * Set the connection. A change that changes nothing pushes nothing. Any state but connected means
+ * the link is down: the host's next whole list is the first report since (`reportedSinceLink`).
+ */
 export function setPeerConnection(
 	peer: MirroredPeer,
 	connection: PeerMirrorConnection,
 	error?: string
 ): MirrorStep {
-	if (peer.connection === connection && peer.error === error) return { peer, push: [] };
+	const forgetsReport = connection !== 'connected' && peer.reportedSinceLink === true;
+	if (peer.connection === connection && peer.error === error && !forgetsReport) {
+		return { peer, push: [] };
+	}
 	const next: MirroredPeer = { ...peer, connection };
 	if (error) next.error = error;
 	else delete next.error;
+	if (forgetsReport) delete next.reportedSinceLink;
 	return stateStep(next);
 }
 
@@ -253,6 +290,14 @@ function pruneByAgent<T>(
 
 /** How many queue exits the mirror keeps per agent (`MirroredPeer.queueExits`). */
 export const MAX_MIRRORED_QUEUE_EXITS = 32;
+
+/**
+ * How long the desktop mirror merges the `agent.history` pushes of one agent into one: a desktop
+ * host sends one History write as `history:entryAdded` plus the two to four `fs.watch` events
+ * macOS fires for it, and each push makes an open History panel read the host's whole list again.
+ * A window that waits on such a push waits longer than this (L34).
+ */
+export const MIRROR_HISTORY_PUSH_MERGE_MS = 150;
 
 /** How `itemId` left its host's queue, when the host named it; undefined while not named. */
 export function queueExitOf(
@@ -414,6 +459,8 @@ export function replacePeerAgents(
 		autoRuns: pruneByAgent(peer.autoRuns, agents),
 		staleTabs: pruneByTabs(peer.staleTabs, keys),
 		lastSyncAt: now,
+		// Only a live link lists the agents: this is the host's report as it is now.
+		reportedSinceLink: true,
 	};
 	return {
 		peer: next,
@@ -527,7 +574,11 @@ export function applyPeerEvent(
 ): MirrorStep {
 	switch (event.type) {
 		case 'host.connected': {
-			const connected = setPeerConnection(peer, 'connected');
+			const kind = event.host?.kind;
+			const connected =
+				kind && kind !== peer.hostKind
+					? stateStep({ ...setPeerConnection(peer, 'connected').peer, hostKind: kind })
+					: setPeerConnection(peer, 'connected');
 			if (event.resumed) return connected;
 			// Nothing was replayed: every transcript a window holds may be behind.
 			const stale = markAllTabsStale(connected.peer);
@@ -567,6 +618,9 @@ export function applyPeerEvent(
 			if (run.frame === undefined && run.state !== null) return { peer, push: [] };
 			return setAgentAutoRun(peer, event.agentId, run.frame ?? null);
 		}
+		case 'history.changed':
+			if (!peer.agents.some((agent) => agent.id === event.agentId)) return { peer, push: [] };
+			return { peer, push: [{ type: 'agent.history', agentId: event.agentId }] };
 		default:
 			return { peer, push: [] };
 	}

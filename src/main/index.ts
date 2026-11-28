@@ -34,7 +34,6 @@ import {
 	powerMonitor,
 	protocol,
 	safeStorage,
-	shell,
 	ipcMain,
 	dialog,
 	type OpenExternalOptions,
@@ -54,6 +53,7 @@ import { readFile } from 'fs/promises';
 // Sentry is imported dynamically below to avoid module-load-time access to electron.app
 // which causes "Cannot read properties of undefined (reading 'getAppPath')" errors
 import { ProcessManager } from './process-manager';
+import { isRetiredOnRendererCrash } from './process-manager/utils/rendererCrashCleanup';
 import { WebServer } from './web-server';
 import { AgentDetector } from './agents';
 import { createAgentConfigLookup, customPathsFromAgentConfigs } from './agents/agent-config-lookup';
@@ -85,7 +85,13 @@ import { createComputerHistoryForApp } from './computer-history/bootstrap';
 import { getMaestroRunService } from './maestro-run';
 import { createMaestroRunForApp } from './maestro-run/bootstrap';
 import { createDataviewSupervisorHooks } from './dataview/dataview-service';
-import { createFederationRuntime, getPeerMirrorService, onMirrorPush } from './federation';
+import {
+	getPeerMirrorService,
+	noteHostedAgentsChanged,
+	onMirrorPush,
+	startFederationWhileHosting,
+} from './federation';
+import { hostingSettingOf, settleHostingAfterExternalChange } from './federation/hosting-gate';
 import { execFile } from 'child_process';
 import { PluginManager } from './plugins/plugin-manager';
 import { PluginToolRunProofFiles } from './plugins/plugin-tool-run-proof-file';
@@ -191,6 +197,7 @@ import {
 import { setSusFactorNotifier } from './cue/cue-susfactor';
 import { emitCueNotifyToast } from './cue/cue-notify-bridge';
 import { logger } from './utils/logger';
+import { openExternalUrl } from './utils/open-local-path';
 import { tunnelManager } from './tunnel-manager';
 import { powerManager } from './power-manager';
 import { getHistoryManager } from './history-manager';
@@ -716,6 +723,17 @@ capabilitySnapshots.init(agentCapabilitiesStore, createSnapshotBroadcaster(safeS
 // A forced model discovery pushes the fresh list to every open model picker.
 setModelsRefreshedBroadcaster(safeSend);
 
+/**
+ * Whether an agent on this machine runs on the Maestro host behind `peerId` (a hosted agent, with
+ * hosted agents on). The one predicate the host outage and the mirror's redial pace both read.
+ */
+const hostsAgentsOn = (peerId: string): boolean => {
+	// The Federation gate's own rule: on only with the default-off migration's marker written.
+	if (!hostingSettingOf(store).isOn()) return false;
+	const sessions = sessionsStore.get('sessions', []) as Array<{ liftedTo?: unknown }>;
+	return sessions.some((session) => readLiftedTo(session?.liftedTo)?.peer === peerId);
+};
+
 // One dialog per unreachable SSH remote, in every window and web client, fed by
 // every path that runs ssh (agent turns, remote-fs, remote git, shell commands).
 configureSshReachability({
@@ -725,12 +743,7 @@ configureSshReachability({
 	hasLiveTransport: (remoteId) => getPeerMirrorService()?.isRemoteConnected(remoteId) ?? false,
 	// A hosted agent's host that stops answering is an outage of its remote, told through the
 	// same dialog. Only a host one of this machine's agents runs on counts.
-	hostsAgents: (peerId) => {
-		const hostedEnabled = store.get(HOSTED_AGENTS_SETTING, false) === true;
-		if (!hostedEnabled) return false;
-		const sessions = sessionsStore.get('sessions', []) as Array<{ liftedTo?: unknown }>;
-		return sessions.some((session) => readLiftedTo(session?.liftedTo)?.peer === peerId);
-	},
+	hostsAgents: hostsAgentsOn,
 	reconnectHost: async (remoteId) => {
 		const result = await getPeerMirrorService()?.reconnectRemote(remoteId);
 		return result?.ok ?? false;
@@ -813,6 +826,9 @@ const settingsWatcher = createSettingsWatcher({
 		// hotkeys follow the store's change event, which an outside write never
 		// fires, so they are re-read here.
 		syncACappellaAfterExternalSettingsChange();
+		// `maestro-cli settings set federationHostedAgents ...` writes the file directly: start or
+		// stop Federation now, not at the next launch.
+		settleHostingAfterExternalChange();
 	},
 	onAgentConfigsChangedExternally: () => {
 		// A provider's custom binary set outside the Settings UI (maestro-cli
@@ -1232,12 +1248,14 @@ function createWindow(options?: { sessionIds?: string[]; bounds?: Partial<Shared
 		}
 	});
 
-	// Kill all managed processes before the renderer reloads after a crash.
-	// Without this, the new renderer restores sessions with pid:0 and spawns fresh
-	// PTYs, but only the *active* tab's old PTY gets killed (via spawn-before-kill).
-	// Non-active tabs' orphaned PTYs survive indefinitely, leaking PTY file descriptors.
+	// The main process owns AI tab turns across a renderer reload, and session
+	// restoration reattaches to them. Stop only what the crashed renderer owned:
+	// terminal PTYs, Auto Run tasks and synopses (see rendererCrashCleanup.ts).
 	mainWindow.webContents.on('render-process-gone', () => {
-		processManager?.killAll();
+		if (!processManager) return;
+		for (const proc of processManager.getAll()) {
+			if (isRetiredOnRendererCrash(proc)) processManager.kill(proc.sessionId, { sync: true });
+		}
 	});
 }
 
@@ -1462,6 +1480,11 @@ app
 			appVersion: app.getVersion(),
 			isCoworkingEnabled: () => isEncoreFeatureEnabled(store, 'coworking'),
 		});
+		// Durable SSH turns the last run left running at quit: their tabs are busy
+		// from the first look, and they reattach only when a renderer asks for
+		// them, so their output and their end reach a tab. Until then the remote
+		// keeps the turn and this machine keeps its record.
+		processManager.restoreRecordedDurableTurns();
 		// Note: webServer is created on-demand when user enables web interface (see setupWebServerCallbacks)
 		agentDetector = new AgentDetector();
 
@@ -1612,7 +1635,11 @@ app
 		// the user having to toggle Live Mode to coax it back.
 		startCliDiscoveryWatchdog(cliServerDeps);
 
-		// Initialize core prompts from disk (must happen before features that use them)
+		// Initialize core prompts from disk (must happen before features that use them).
+		// A customizations file that is not valid JSON never reaches the catch below: the prompt
+		// manager moves it aside and starts from the bundled prompts. What does reach it is a
+		// missing BUNDLED prompt (a broken install, which a reinstall fixes) or a customizations
+		// file that cannot be read at all (permissions, disk).
 		try {
 			await initializePrompts();
 		} catch (error) {
@@ -3361,7 +3388,9 @@ app
 						logger.info(`shell.openExternal by plugin -> ${url} (demo no-op)`, '[PluginAudit]');
 						return;
 					}
-					await shell.openExternal(url, opts as OpenExternalOptions);
+					// A `file:` URL (the broker passes one only under a `file:` scope)
+					// opens like a clicked link: an app, script or installer is revealed.
+					await openExternalUrl(url, opts as OpenExternalOptions);
 				},
 				powerPreventSleep: (reason) => powerManager.addBlockReason(reason),
 				powerReleaseSleep: (reason) => powerManager.removeBlockReason(reason),
@@ -4196,15 +4225,21 @@ app
 		const bootEncoreFeatures = store.get('encoreFeatures');
 		encoreLifecycle.startIfEnabled('pianola', bootEncoreFeatures);
 		encoreLifecycle.startIfEnabled('plugins', bootEncoreFeatures);
-		// Federation is opportunistic and always on: the peer mirror probes each enabled SSH
-		// remote that has not opted out, one at a time, and mirrors the ones that run a host.
-		const federation = createFederationRuntime({
+		// Federation runs only while hosted agents are on: then the peer mirror probes each
+		// enabled SSH remote that has not opted out, one at a time, and mirrors the ones that run
+		// a host. Off (the default), it is never built and no remote is dialed.
+		const stopFederation = startFederationWhileHosting({
 			readRemotes: () => (store.get('sshRemotes', []) ?? []) as SshRemoteConfig[],
 			watchRemotes: (onChange) => store.onDidChange('sshRemotes', () => onChange()),
 			safeSend,
+			// A host nothing here is hosted on redials slowly while it stays down.
+			hostsAgents: hostsAgentsOn,
+			hosting: hostingSettingOf(store),
 		});
-		federation.start();
-		app.on('will-quit', () => federation.stop());
+		// Hosted agents switched on or off: the host outages and the redial pace follow at once
+		// (a no-op on the mirror while hosting is off: no service runs).
+		store.onDidChange(HOSTED_AGENTS_SETTING, () => noteHostedAgentsChanged());
+		app.on('will-quit', () => stopFederation());
 
 		// Install the application menu (File / Edit / View / Window on macOS,
 		// removed entirely on Windows/Linux). See src/main/app-menu.ts for why the

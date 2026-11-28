@@ -1,3 +1,7 @@
+import type {
+	GroupChatWorkflowAction,
+	GroupChatWorkflowRun,
+} from '../../group-chat-workflow-types';
 import type { ClosedTabSummary } from '../../closedTabCommands';
 import type { PianolaDispatchReceipt } from '../../pianola/pianola-dispatch';
 /**
@@ -81,6 +85,7 @@ export type ClientMethod =
 	| 'connection.discover'
 	| 'connection.connect'
 	| 'connection.reconnect'
+	| 'connection.capabilities'
 	| 'agents.list'
 	| 'agents.get'
 	| 'agents.create'
@@ -128,6 +133,7 @@ export type ClientMethod =
 	| 'groupChats.create'
 	| 'groupChats.send'
 	| 'groupChats.stop'
+	| 'groupChats.workflow'
 	| 'groupChats.rename'
 	| 'groupChats.remove'
 	| 'consults.ask'
@@ -183,6 +189,11 @@ export interface ConnectionApi {
 	state(): ConnectionState;
 	/** The attached host, or undefined while not connected. */
 	host(): HostInfo | undefined;
+	/**
+	 * What the attached host does beyond the base protocol (`host_capabilities`). An older host
+	 * that echoes the request has none. Optional: a client without it is taken to know none.
+	 */
+	capabilities?(): Promise<ClientResult<HostCapability[]>>;
 }
 
 // ---------------------------------------------------------------------------
@@ -251,6 +262,17 @@ export interface AgentImportQueuedMessage {
 	text: string;
 	/** Images as data URLs. */
 	images?: string[];
+	/**
+	 * Held by the person (paused in the queue it moved from): it waits paused on the host too,
+	 * until someone resumes it (`TurnInput.held`). A host older than this field queues it ready.
+	 */
+	held?: boolean;
+	/**
+	 * The choices it froze when it was queued (model, effort, read-only, save to History), so it
+	 * runs on the host as it would have here (`TurnInput.overrides`). The host checks them
+	 * (`normalizeTurnOverrides()`). A host older than this field runs it on the host tab's settings.
+	 */
+	overrides?: TurnOverrides;
 }
 
 /**
@@ -418,12 +440,19 @@ export interface TranscriptOptions {
 	sinceMs?: number;
 	/** At most this many of the newest entries. 0 returns none. */
 	tail?: number;
+	/** How long to wait for the read, ms. A long transcript is a large frame. */
+	timeoutMs?: number;
 }
 
 export interface TabsApi {
 	/** CH-1. The AI tabs a person sees, in strip order. Hidden consult tabs are left out. */
 	list(agentId: string): Promise<ClientResult<AITabRecord[]>>;
-	create(agentId: string): Promise<ClientResult<{ tabId: string }>>;
+	/**
+	 * `opts.tabId`: the id the new tab takes, when no tab of the agent has it (a client that drew
+	 * the tab while the host was not connected, R15), so nothing it keyed on the tab moves. A host
+	 * that does not know the field, or finds the id taken, answers its own id.
+	 */
+	create(agentId: string, opts?: { tabId?: string }): Promise<ClientResult<{ tabId: string }>>;
 	/** An empty name clears it, so the tab shows its session id label again. */
 	rename(agentId: string, tabId: string, name: string): Promise<ClientResult<void>>;
 	/** The tab moves to the host's closed-tab history. */
@@ -513,6 +542,9 @@ export function readTurnEntryId(value: unknown): string | undefined {
 	return typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value) ? value : undefined;
 }
 
+/** A requested tab id (`TabsApi.create` `tabId`): the same shape as a `TurnInput.entryId`. */
+export const readRequestedTabId = readTurnEntryId;
+
 /** The most characters `TurnInput.agentContext` or `agentNotes` may hold, each. */
 export const MAX_TURN_AGENT_TEXT_CHARS = 1_000_000;
 
@@ -549,11 +581,13 @@ export type TurnAgentText = Pick<TurnInput, 'agentContext' | 'agentNotes'>;
  * What a host does beyond the base protocol, as its reply to `host_capabilities` names it. A host
  * that echoes the request (an older build) has none of them.
  * - `turn-agent-text`: it puts a turn's `agentContext` and `agentNotes` into the prompt.
+ * - `import-held`: an imported agent's held queued message (`AgentImportQueuedMessage.held`)
+ *   waits paused there; a host without it runs that message at once (R57).
  */
-export type HostCapability = 'turn-agent-text';
+export type HostCapability = 'turn-agent-text' | 'import-held';
 
 /** Every capability a host of this build has: both host kinds answer `host_capabilities` with it. */
-export const HOST_CAPABILITIES: readonly HostCapability[] = ['turn-agent-text'];
+export const HOST_CAPABILITIES: readonly HostCapability[] = ['turn-agent-text', 'import-held'];
 
 /** The capabilities a host's `host_capabilities_result` names; anything this build does not know goes. */
 export function parseHostCapabilities(raw: unknown): HostCapability[] {
@@ -608,6 +642,12 @@ export type TurnSendReceipt =
 	 * track of (a cut link, a restart) reads this as "already ran". An older host never says it.
 	 */
 	| { status: 'answered' }
+	/**
+	 * The send named a message whose turn ended on an error the host retries itself (a desktop
+	 * host's Agent Resilience holds it, `TurnInput.entryId`): the host's own retry sends it, so
+	 * nothing ran now and the sender keeps no copy of its own. An older host never says it.
+	 */
+	| { status: 'retrying' }
 	/** The agent was busy; the message waits in the host's execution queue (CH-4). */
 	| {
 			status: 'queued';
@@ -628,6 +668,29 @@ export interface QueuedTurn {
 	text: string;
 	/** The host paused the queue on this item. */
 	paused: boolean;
+	/**
+	 * Whether the message runs read-only, as the sender chose it (or the tab was when it was
+	 * queued). Absent: the host did not say (a host older than this field).
+	 */
+	readOnly?: boolean;
+	/**
+	 * `'sender'`: `readOnly` is the sender's own choice for this one message, and it stands in for
+	 * the tab's setting. Absent: `readOnly` is only the state the host saw, so wherever the message
+	 * runs later its tab decides, and a read-only value still holds (only a sender's choice may lift
+	 * a tab's read-only).
+	 */
+	readOnlyChoice?: 'sender';
+	/** The sender's save to History choice for this one message. Absent: the tab's own chip. */
+	saveToHistory?: boolean;
+	/**
+	 * The item waits for its own tab alone (the hand-over, `handOverItem()`): it starts the moment
+	 * the tab's own hold ends, so a client draws the tab busy and a Stop there ends it as it starts.
+	 * False: it waits for something else (or a desktop host, which starts it in the moment the turn
+	 * before ends). Absent: an older host that does not say (`hostQueueHandOver()`).
+	 */
+	handOver?: boolean;
+	/** With `handOver`: since when it waits that way. */
+	handOverSince?: number;
 	/**
 	 * Model and effort captured when it was queued (an absent field: the agent's default applies).
 	 * Absent when the host did not say, so the card and the editor fall back to the tab's own.
@@ -739,8 +802,14 @@ export type TurnEvent =
 	| { kind: 'started'; at: number }
 	/** The provider assigned or confirmed its session id (CH-5 resume). */
 	| { kind: 'session'; at: number; providerSessionId: string }
-	/** The live stream the desktop shows as thinking. Show it per the tab's thinking mode. */
-	| { kind: 'thinking'; at: number; text: string }
+	/**
+	 * The live stream the desktop shows as thinking. Show it per the tab's thinking mode.
+	 * `answer`: this chunk is also answer text (a provider that streams its reply as thinking:
+	 * Claude), what a desktop holds as the turn's streamed answer and draws as a reply row when the
+	 * turn ends with no result (a cut). Absent from an older host: reasoning only, as far as a
+	 * client can tell.
+	 */
+	| { kind: 'thinking'; at: number; text: string; answer?: boolean }
 	/** Answer text, in order. Append it. */
 	| { kind: 'text'; at: number; text: string }
 	| { kind: 'tool'; at: number; tool: TurnToolCall }
@@ -928,6 +997,15 @@ export interface GroupChatsApi {
 	send(chatId: string, message: string): Promise<ClientResult<void>>;
 	/** GC-3. Stop the moderator, every participant, and any Auto Run the chat started. */
 	stop(chatId: string): Promise<ClientResult<void>>;
+	/**
+	 * The chat's staged workflow run (null: none): read it, approve its plan (the
+	 * moderator is sent `go`, so the chat must be idle), or cancel it. A plan that
+	 * is not waiting, or no run to cancel, is `rejected`.
+	 */
+	workflow(
+		chatId: string,
+		action: GroupChatWorkflowAction
+	): Promise<ClientResult<GroupChatWorkflowRun | null>>;
 	/** GC-1. The desktop's Left Bar reads the new name after its next load (gap G15). */
 	rename(chatId: string, name: string): Promise<ClientResult<void>>;
 	/**
@@ -1151,6 +1229,14 @@ export type MaestroEvent =
 	 * not, so a client attached to a desktop still sees only the `null`.
 	 */
 	| { type: 'autorun.ended'; agentId: string; at: number; outcome: AutoRunOutcome }
+	/**
+	 * The host wrote the agent's History: a turn's entry (a synopsis is written after its turn
+	 * ends), a Delete, or a Validate. A client that holds the agent's History reads it again. A
+	 * desktop host says it as its History files change (`history:externalChange`), a headless host
+	 * as its writer writes (the same frame); an older headless host does not say it, so a client
+	 * keeps a list read from a host that never said it only briefly.
+	 */
+	| { type: 'history.changed'; agentId: string }
 	/**
 	 * Something happened in a group chat. Fold it with `reduceGroupChat`. A `gap`
 	 * follows a connection that could not resume: re-read the chats you hold.

@@ -1,11 +1,12 @@
 /**
  * The Federation peer mirror's place in the main process: the one service instance, the runtime
- * that starts it at boot and stops it on quit, and the push channels.
+ * that starts it while hosted agents are on and stops it when they turn off or the app quits, and
+ * the push channels.
  *
- * Federation is always on and opportunistic: the service probes every enabled SSH remote that has
- * not opted out (`federation: false`), one at a time, and mirrors the ones that run a host. A
- * remote without a host is probed once and left alone until something changes (see
- * `PeerMirrorService`).
+ * Federation runs only while hosted agents are on (`followHostingSetting()`). Then the service
+ * probes every enabled SSH remote that has not opted out (`federation: false`), one at a time, and
+ * mirrors the ones that run a host. A remote without a host is probed once and left alone until
+ * something changes (see `PeerMirrorService`). Off, nothing of it runs and no remote is dialed.
  */
 
 import { getSshForwardManager } from '../../shared/maestro-lib/client/ssh-forward';
@@ -13,10 +14,18 @@ import { createWsMaestroClient } from '../../shared/maestro-lib/client/ws-client
 import type { MirrorPush } from '../../shared/maestro-lib/client/peer-mirror';
 import type { SshRemoteConfig } from '../../shared/types';
 import { captureException } from '../utils/sentry';
-import { forgetAllHostConnections } from '../ssh-reachability';
+import {
+	forgetAllHostConnections,
+	noteHostedAgentsChanged as noteHostOutagesChanged,
+} from '../ssh-reachability';
 import type { SafeSendFn } from '../utils/safe-send';
 import { PeerMirrorService, type PeerMirrorServiceDeps } from './peer-mirror-service';
 import type { AutoFederationCoordinator } from './auto-federation';
+import {
+	emptyAutoFederationSnapshot,
+	type AutoFederationSnapshot,
+} from '../../shared/federationAuto';
+import { followHostingSetting, type HostingSetting } from './hosting-gate';
 
 export { PeerMirrorService } from './peer-mirror-service';
 
@@ -44,6 +53,26 @@ export function setAutoFederation(next: AutoFederationCoordinator | null): void 
 	autoFederation = next;
 }
 
+// The come-home job's holder lives beside the job, so the spawn refusal can read it without this
+// module's imports.
+export { getComeHomeRunner, setComeHomeRunner } from './come-home';
+
+/**
+ * What automatic Federation reports: the coordinator's snapshot, or, while it does not run (hosted
+ * agents off), the idle one: nothing seen and no automatic moves in effect. The IPC and the CLI
+ * bridge both answer this.
+ */
+export function autoFederationSnapshot(): AutoFederationSnapshot {
+	return autoFederation?.snapshot() ?? emptyAutoFederationSnapshot(false);
+}
+
+/** Run Now: a pass while the coordinator runs; while it does not, the idle snapshot (nothing dials). */
+export function runAutoFederationNow(): Promise<AutoFederationSnapshot> {
+	return autoFederation
+		? autoFederation.runNow()
+		: Promise.resolve(emptyAutoFederationSnapshot(false));
+}
+
 /** Pushes the automatic Federation snapshot to every window. */
 export const FEDERATION_AUTO_CHANNEL = 'federation:auto';
 
@@ -59,6 +88,8 @@ export interface FederationRuntimeDeps {
 	watchRemotes(onChange: () => void): () => void;
 	/** The all-windows push. */
 	safeSend: SafeSendFn;
+	/** Whether an agent on this machine is hosted on `peerId` (`PeerMirrorServiceDeps.hostsAgents`). */
+	hostsAgents?(peerId: string): boolean;
 	/** Test seam: build the service from these deps instead of the real forward and client. */
 	overrides?: Partial<PeerMirrorServiceDeps>;
 }
@@ -76,6 +107,7 @@ export function buildPeerMirrorServiceDeps(deps: FederationRuntimeDeps): PeerMir
 		},
 		reset: () => deps.safeSend(FEDERATION_RESET_CHANNEL),
 		onError: (error, operation) => void captureException(error, { operation }),
+		...(deps.hostsAgents ? { hostsAgents: deps.hostsAgents } : {}),
 		...deps.overrides,
 	};
 }
@@ -89,25 +121,64 @@ export interface FederationRuntime {
 }
 
 export function createFederationRuntime(deps: FederationRuntimeDeps): FederationRuntime {
+	/** Whether the service should run: the last call was `start()`. */
+	let wanted = false;
+	/**
+	 * The stop of the previous service, until it finished. A new service starts only after it: the
+	 * old stop ends with `federation:reset`, which would empty what a new service already pushed.
+	 */
+	let stopping: Promise<void> | null = null;
+	const launch = (): void => {
+		if (!wanted || service || stopping) return;
+		service = new PeerMirrorService(buildPeerMirrorServiceDeps(deps));
+		service.start();
+	};
 	return {
 		start: () => {
+			wanted = true;
 			if (service) {
 				service.reconcile();
 				return;
 			}
-			service = new PeerMirrorService(buildPeerMirrorServiceDeps(deps));
-			service.start();
+			launch();
 		},
 		stop: () => {
+			wanted = false;
 			const running = service;
 			service = null;
+			if (!running) return;
 			// The mirror reports no host from here on: an outage it raised must not outlive it.
-			if (running) forgetAllHostConnections();
-			void running
-				?.stop()
-				.catch((error) => void captureException(error, { operation: 'federation:stop' }));
+			forgetAllHostConnections();
+			const done = running
+				.stop()
+				.catch((error) => void captureException(error, { operation: 'federation:stop' }))
+				.finally(() => {
+					if (stopping === done) stopping = null;
+					// Turned on again while the old service was stopping: start the new one now.
+					launch();
+				});
+			stopping = done;
 		},
 	};
+}
+
+/**
+ * What this machine hosts may have changed (a sessions write, the hosted agents setting): the host
+ * outages and the mirror's redial pace follow it at once (`noteHostedAgentsChanged()` on each).
+ */
+export function noteHostedAgentsChanged(): void {
+	noteHostOutagesChanged();
+	service?.noteHostedAgentsChanged();
+}
+
+/**
+ * The boot start site: build the runtime and run it only while hosted agents are on. Returns the
+ * dispose the app calls on quit (stops a running service).
+ */
+export function startFederationWhileHosting(
+	deps: FederationRuntimeDeps & { hosting: HostingSetting }
+): () => void {
+	return followHostingSetting(deps.hosting, createFederationRuntime(deps));
 }
 
 /** Test seam. */

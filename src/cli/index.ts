@@ -74,6 +74,7 @@ import {
 	groupChatStop,
 	groupChatArchive,
 	groupChatAdd,
+	groupChatWorkflow,
 	groupChatUnread,
 } from './commands/group-chat';
 import { doctor } from './commands/doctor';
@@ -104,9 +105,15 @@ import {
 } from './commands/cue-engine';
 import { bundleExport, bundleImport, bundleInspect, bundleValidate } from './commands/bundle';
 import { hostEndpoint, hostStart, hostStatus, hostStop } from './commands/host';
-import { remoteHostInstall, remoteHostStart, remoteHostStatus } from './commands/remote-host';
+import {
+	remoteHostInstall,
+	remoteHostStart,
+	remoteHostStatus,
+	remoteHostStop,
+	remoteHostUninstall,
+} from './commands/remote-host';
 import { lift } from './commands/lift';
-import { unlift } from './commands/unlift';
+import { unlift, unliftAll } from './commands/unlift';
 import {
 	federationAdd,
 	federationAgents,
@@ -796,6 +803,7 @@ clean
 	.command('playbooks')
 	.description('Remove playbooks for deleted sessions')
 	.option('--dry-run', 'Show what would be removed without actually removing')
+	.option('--force', 'Remove even when the agent list is empty')
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(cleanPlaybooks);
 
@@ -1314,6 +1322,16 @@ groupChat
 	.description("Stop a group chat's moderator and participants")
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(groupChatStop);
+
+groupChat
+	.command('workflow <chat>')
+	.description(
+		"Show a group chat's staged workflow run; --approve starts its plan, --cancel ends it"
+	)
+	.option('--approve', 'Approve the plan waiting for approval (sends the moderator "go")')
+	.option('--cancel', 'Cancel the workflow that is running or waiting for approval')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(groupChatWorkflow);
 
 groupChat
 	.command('add <chat> <agent>')
@@ -2507,7 +2525,9 @@ host
 // Remote host commands - the `maestro-cli host` on an SSH remote (Federation, #1716)
 const remoteHost = program
 	.command('remote-host')
-	.description('Install, check, and start the maestro-cli host on an SSH remote (Federation)');
+	.description(
+		'Install, check, start, stop, and remove the maestro-cli host on an SSH remote (Federation)'
+	);
 
 remoteHost
 	.command('status <ssh-remote>')
@@ -2541,6 +2561,30 @@ remoteHost
 	.option('--json', 'Output as JSON (for scripting)')
 	.action((ref: string, options) => remoteHostStart(ref, options, cliVersion));
 
+remoteHost
+	.command('stop <ssh-remote>')
+	.description(
+		'Stop the host on the remote and disable its boot service, so it does not come back after a reboot; the install and its data stay'
+	)
+	.option('--force', 'Stop even though agents live on the host (their data stays on the remote)')
+	.option('--timeout <seconds>', 'Give up on each SSH call after this many seconds (default 60)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((ref: string, options) => remoteHostStop(ref, options));
+
+remoteHost
+	.command('uninstall <ssh-remote>')
+	.description(
+		"Stop the host, then remove its boot service and Maestro's own install under ~/.maestro; a maestro-cli Maestro did not install is left alone"
+	)
+	.option('--force', 'Remove even though agents live on the host (their data stays on the remote)')
+	.option(
+		'--purge-data',
+		"Also remove the host's data directory; refused while the host holds an agent"
+	)
+	.option('--timeout <seconds>', 'Give up on each SSH call after this many seconds (default 60)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((ref: string, options) => remoteHostUninstall(ref, options));
+
 // Lift - move an SSH remote agent onto the maestro-cli host on its remote (Federation, #1716)
 program
 	.command('lift <agent>')
@@ -2554,14 +2598,28 @@ program
 
 // Unlift - move a hosted agent back from its host: an SSH agent again (Move Back from Host)
 program
-	.command('unlift <agent>')
+	.command('unlift [agent]')
 	.description(
 		"Move a hosted agent back from its host: an SSH agent again, with the host's tabs and transcripts; automatic moves then leave it alone"
 	)
+	.option('--all', 'Move every agent that is on a host back, one at a time, and report each one')
 	.option('--offline', "Do not reach the host: restore from this machine's copy only")
 	.option('--keep-host-copy', 'Leave the agent on the host too (it then has two owners)')
 	.option('--json', 'Output as JSON (for scripting)')
-	.action((agent: string, options) => unlift(agent, options));
+	.action((agent: string | undefined, options) => {
+		if (options.all && agent) {
+			console.error('Pass an agent or --all, not both');
+			process.exitCode = ExitCode.InvalidUsage;
+			return;
+		}
+		if (options.all) return unliftAll(options);
+		if (!agent) {
+			console.error('Name the agent to move back, or pass --all');
+			process.exitCode = ExitCode.InvalidUsage;
+			return;
+		}
+		return unlift(agent, options);
+	});
 
 // Federation peer mirror - the peers the desktop mirrors in its Left Bar (FED-SSH-05)
 const federation = program
@@ -2709,7 +2767,7 @@ program
 	.option('--effort <level>', 'Effort/reasoning level override')
 	.option('--context-window <size>', 'Context window size in tokens')
 	.option('--provider-path <path>', 'Custom provider path')
-	.option('--ssh-remote <id>', 'SSH remote ID for remote execution')
+	.option('--ssh-remote <id-or-name>', 'SSH remote (ID or name) for remote execution')
 	.option(
 		'--ssh-cwd <path>',
 		'Working directory on the SSH remote (the agent runs there; defaults to --cwd)'
@@ -3120,8 +3178,8 @@ program
 		"Change the agent's working directory (resolved to absolute; agent must be stopped)"
 	)
 	.option(
-		'--ssh-remote <id>',
-		'Set the SSH remote for remote execution (use "none" to revert to local; agent must be stopped)'
+		'--ssh-remote <id-or-name>',
+		'Set the SSH remote (ID or name) for remote execution (use "none" to revert to local; agent must be stopped)'
 	)
 	.option('--ssh-cwd <path>', 'Working directory override on the SSH remote')
 	.option(
@@ -3623,6 +3681,13 @@ const federationOption = (): Option =>
 		'Look for a Maestro host on this remote (on, the default) or never (off)'
 	);
 
+/** The SSH remote editor's "Keep turns running when the connection drops" switch. */
+const keepTurnsOption = (): Option =>
+	new Option(
+		'--keep-turns <on|off>',
+		'Keep a turn running on this remote when the connection drops, and pick it up again (off, the default)'
+	);
+
 // Create SSH remote command - add a new SSH remote configuration
 program
 	.command('create-ssh-remote <name>')
@@ -3649,6 +3714,7 @@ program
 	.option('--ssh-config', 'Use ~/.ssh/config for connection settings (host becomes Host pattern)')
 	.option('--disabled', 'Create in disabled state')
 	.addOption(federationOption())
+	.addOption(keepTurnsOption())
 	.option('--set-default', 'Set as the global default SSH remote')
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(createSshRemote);
@@ -3703,6 +3769,7 @@ program
 	.option('--ssh-config <bool>', 'Use ~/.ssh/config for connection settings (true/false)')
 	.option('--enabled <bool>', 'Enable or disable this remote (true/false)')
 	.addOption(federationOption())
+	.addOption(keepTurnsOption())
 	.option('--set-default', 'Set as the global default SSH remote')
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(updateSshRemote);
@@ -3716,7 +3783,7 @@ program
 
 // Test SSH remote command - dial a configured remote and report the result
 program
-	.command('test-ssh-remote <remote-id>')
+	.command('test-ssh-remote <remote>')
 	.description('Test an SSH remote connection and report what the remote answered')
 	.option('-a, --agent <command>', 'Also check whether this binary is on the remote PATH')
 	.option('--timeout <seconds>', 'Give up after this many seconds', Number, 60)

@@ -22,12 +22,15 @@ import {
 	resetQueueChangeFrames,
 } from '../../../main/web-server/queue-change-frames';
 
+// `handOver: false` is what every desktop item says on the wire (`toQueuedItemSnapshot()`, U6), so
+// an item reads the same going in and coming out.
 const message = (id: string, extra: Record<string, unknown> = {}) => ({
 	id,
 	timestamp: 1,
 	tabId: 't1',
 	type: 'message' as const,
 	text: id,
+	handOver: false as const,
 	...extra,
 });
 
@@ -330,6 +333,27 @@ describe('broadcastDesktopQueueChanges (M23, M28)', () => {
 			{ itemId: 's1', exit: 'started' },
 			{ itemId: 'g1', exit: 'started' },
 		]);
+	});
+
+	// Parity M29: an agent's frame state outlived the agent.
+	it('forgets the frames of an agent that is gone from the stored list, also with no client attached (M29)', async () => {
+		broadcastDesktopQueueChanges(
+			server(1, 1),
+			[{ id: 'm29g', executionQueue: [] }],
+			[{ id: 'm29g', executionQueue: [message('g1')] }]
+		);
+		await settled();
+		expect(queueChangesSeq('m29g')).toBe(1);
+		broadcastDesktopQueueChanges(
+			server(0),
+			[
+				{ id: 'm29g', executionQueue: [message('g1')] },
+				{ id: 'kept', executionQueue: [] },
+			],
+			[{ id: 'kept', executionQueue: [] }]
+		);
+		await settled();
+		expect(queueChangesSeq('m29g')).toBe(0);
 	});
 
 	it('sends nothing with no client attached, or no queue changed', async () => {
