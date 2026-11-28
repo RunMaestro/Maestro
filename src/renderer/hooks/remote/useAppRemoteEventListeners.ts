@@ -1615,7 +1615,9 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 					retryOnTokenExhaustion: config.retryOnTokenExhaustion,
 				}),
 				...(config?.codexAutoResetOnExhaustion === true && { codexAutoResetOnExhaustion: true }),
-				...(config?.codexTransport === 'app-server' && { codexTransport: 'app-server' as const }),
+				...(isCodexTransport(config?.codexTransport) && {
+					codexTransport: config.codexTransport,
+				}),
 				...(config?.harnessControlMode === 'native' && { harnessControlMode: 'native' as const }),
 				claudeInteractive: newAgentClaudeInteractive(toolType),
 			};
@@ -2126,12 +2128,6 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			}
 			if (key === 'harnessControlMode' && value === 'current') {
 				updated.harnessControlMode = undefined;
-				continue;
-			}
-			// `exec` is the default, so it is stored the way the Edit Agent modal
-			// stores it: as an unset field.
-			if (key === 'codexTransport' && value === 'exec') {
-				updated.codexTransport = undefined;
 				continue;
 			}
 			(updated as Record<string, unknown>)[key] = value === null ? undefined : value;

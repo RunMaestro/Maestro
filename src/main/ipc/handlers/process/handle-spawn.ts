@@ -527,7 +527,7 @@ async function handleProcessSpawnImpl(
 		isClaudeCode,
 		isSshEnabled,
 	} = claudeContext;
-	// Codex transport (exec default, app-server opt-in), read from the persisted
+	// Codex transport (app-server default, exec opt-out), read from the persisted
 	// agent record so a stale renderer cannot route the turn differently from
 	// what is saved. Handed to ProcessManager.spawn() below.
 	const codexTransport = resolveCodexSpawnTransport(config, baseSessionId, deps.sessionsStore);

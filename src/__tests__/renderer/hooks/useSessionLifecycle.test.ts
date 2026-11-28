@@ -249,11 +249,13 @@ describe('useSessionLifecycle', () => {
 			expect(updated.customEnvVarsDisabled).toEqual({ PARKED: 'b' });
 		});
 
-		// Only the app-server opt-in is stored; choosing Standard clears the field
-		// so a saved `exec` and a never-configured agent read the same.
+		// Both valid transports are stored so an explicit `exec` opt-out is never
+		// collapsed to unset (which resolves to the `app-server` default).
 		it.each([
 			[undefined, 'app-server', 'app-server'],
-			['app-server', 'exec', undefined],
+			['app-server', 'exec', 'exec'],
+			['exec', 'exec', 'exec'],
+			[undefined, undefined, undefined],
 		] as const)('saves codexTransport (stored %s, chosen %s) as %s', (before, chosen, after) => {
 			const session = createMockSession({
 				id: 'session-1',

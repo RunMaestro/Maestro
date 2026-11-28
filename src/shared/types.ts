@@ -383,8 +383,9 @@ export interface SessionInfo {
 	/** Per-session override of the maestro-p binary path. */
 	maestroPPath?: string;
 	/**
-	 * Codex transport opt-in: `'app-server'` runs local interactive chat turns on
-	 * `codex app-server` so they can be steered mid-turn. Absent means `'exec'`.
+	 * Codex transport preference: `'app-server'` (default when absent) runs interactive
+	 * chat turns (locally or over SSH) on `codex app-server` so reasoning streams and
+	 * turns can be steered mid-turn; `'exec'` explicitly opts out to `codex exec`.
 	 * Resolve with `resolveCodexTransport` in shared/codexTransport.
 	 */
 	codexTransport?: CodexTransport;

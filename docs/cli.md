@@ -708,8 +708,8 @@ maestro-cli update-agent <agent-id> --provider codex --dry-run --json
 maestro-cli update-agent <agent-id> --provider codex --migration-plan <plan-id> --accept-translation-limitations --json
 maestro-cli update-agent <agent-id> --migration status --migration-plan <plan-id> --json
 
-# Opt a Codex agent into the experimental app-server transport (enables steering)
-maestro-cli update-agent <agent-id> --codex-transport app-server
+# Run a Codex agent on the codex exec transport instead of the default app-server
+maestro-cli update-agent <agent-id> --codex-transport exec
 
 # Update SSH execution config (use "none" to revert to local)
 maestro-cli update-agent <agent-id> --ssh-remote <remote-id> --ssh-cwd /remote/workdir
@@ -721,63 +721,64 @@ maestro-cli update-agent <agent-id> --sync-history-to-remote true
 
 The group update reuses the same write path as drag-and-drop in the Left Bar. The cwd update moves the agent as a whole: the working directory, the project root the Files panel and Edit dialog read, and an Auto Run folder that lives inside the old directory all follow the new path (an Auto Run folder elsewhere is left where you put it). Provider conversations stored under the old path may not resume from the new one. Stop the agent before changing its cwd or SSH config; the underlying PTY's working directory and spawn target are fixed at launch time, so the renderer refuses those updates while the agent is busy or its process is alive and surfaces the reason on stderr. The remaining settings (nudge, messages, model, effort, env, token source, etc.) are spawn-time values and apply on the next launch, so they are accepted even while the agent is running.
 
-For text fields, passing an empty string (for example `--nudge ""`) clears the field. `--env` replaces the environment map with the provided pairs; `--clear-env` empties it. `--context-window 0` (or `none`) clears the context-window override. `--token-source` only carries meaning for Claude Code agents: `api` uses `claude --print` (per-token API credit), `tui` drives the maestro-p TUI (Max-plan quota), and `dynamic` starts on the TUI and falls back to API when a usage window hits its limit. The `tui` and `dynamic` modes need the [maestro-p helper](https://runmaestro.ai/maestro-p/) on PATH; it is bundled locally, but for SSH remotes it must be installed on the remote host. See [Provider Notes](/provider-notes#token-source-max-plan-vs-api). `--codex-transport` only carries meaning for Codex agents: `exec` (the default) runs `codex exec`, and `app-server` is an experimental opt-in that lets a running chat turn be steered, on this machine or an SSH remote (which needs a `codex` there that has `app-server`). Image, Auto Run, and Cue turns keep using `codex exec` either way.
+For text fields, passing an empty string (for example `--nudge ""`) clears the field. `--env` replaces the environment map with the provided pairs; `--clear-env` empties it. `--context-window 0` (or `none`) clears the context-window override. `--token-source` only carries meaning for Claude Code agents: `api` uses `claude --print` (per-token API credit), `tui` drives the maestro-p TUI (Max-plan quota), and `dynamic` starts on the TUI and falls back to API when a usage window hits its limit. The `tui` and `dynamic` modes need the [maestro-p helper](https://runmaestro.ai/maestro-p/) on PATH; it is bundled locally, but for SSH remotes it must be installed on the remote host. See [Provider Notes](/provider-notes#token-source-max-plan-vs-api). `--codex-transport` only carries meaning for Codex agents: `app-server` (the default) streams reasoning and lets a running chat turn be steered, on this machine or an SSH remote (which needs a `codex` there that has `app-server`), and `exec` explicitly opts out to `codex exec`. Image, Auto Run, and Cue turns keep using `codex exec` either way.
 
 `--provider` on its own is a plain switch, the same as Edit Agent with **Convert memory and session history** unchecked: tabs keep their transcripts, each starts a fresh conversation on the new provider, and switching back resumes the old one. Provider-specific settings are parked per provider and restored on the way back. JSON output reports `converted: false` and any `notices` (queued messages whose model or effort could not carry across).
 
 `--convert` opts into the desktop's native conversation translation flow; every translation option below implies it. Review it with `--dry-run --json`, take the returned `plan.id`, then apply that ID with `--migration-plan` and `--accept-translation-limitations` if you accept the reported limits (`--force` is an alias). Acceptance does not bypass a blocked plan. `--migration` supports `plan`, `apply`, `status`, `recover`, and `rollback`; `--translation-resource` selects an individual user resource and is repeatable. Tabs, transcripts, drafts, queued messages, and file previews are preserved. This changes the agent's active provider. Inspect the reported state and exit status before reporting completion; a deferred or failed switch exits nonzero. Provider translation requires a matching desktop build and is refused by a headless host without changing agent state. See [Provider Notes](/provider-notes#switching-providers-with-memory-and-session-carry) for supported versions, live evidence, and remaining limitations.
 
-| Flag                               | Description                                                                                                           | Default |
-| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------- | ------- |
-| `-g, --group <id>`                 | Move the agent to this group; supports partial IDs. Use `none` (or `null`) to ungroup                                 | -       |
-| `-d, --cwd <path>`                 | New working directory (resolved to absolute). Agent must be stopped                                                   | -       |
-| `--ssh-remote <id-or-name>`        | SSH remote (ID or name) for remote execution. Use `none` to revert to local. Agent must be stopped                    | -       |
-| `--ssh-cwd <path>`                 | Working directory override on the SSH remote. Agent must be stopped                                                   | -       |
-| `--sync-history-to-remote <bool>`  | Sync history entries to `.maestro/history/` on the remote host                                                        | -       |
-| `--nudge <message>`                | Nudge message appended to every message. Empty string clears                                                          | -       |
-| `--new-session-message <message>`  | Message prefixed to the first message of new sessions. Empty string clears                                            | -       |
-| `--custom-path <path>`             | Override the agent binary path. Empty string clears                                                                   | -       |
-| `--custom-args <args>`             | Custom CLI arguments. Empty string clears                                                                             | -       |
-| `--env <KEY=VALUE>`                | Set an environment variable (repeatable; replaces the env map)                                                        | -       |
-| `--clear-env`                      | Clear all per-agent environment variables                                                                             | -       |
-| `--model <model>`                  | Model override (e.g. sonnet, opus). Empty string clears                                                               | -       |
-| `--effort <level>`                 | Effort/reasoning level override. Empty string clears                                                                  | -       |
-| `--context-window <size>`          | Context window size in tokens. `0` or `none` clears                                                                   | -       |
-| `--token-source <mode>`            | Claude Code token source: `api`, `tui`, or `dynamic` (Claude Code agents only)                                        | -       |
-| `--maestro-p-path <path>`          | Override the maestro-p binary path. Empty string clears                                                               | -       |
-| `--codex-transport <transport>`    | Codex transport: `exec` (standard) or `app-server` (experimental, enables steering a running turn). Codex agents only | -       |
-| `--provider <type>`                | Switch the agent to another provider without converting (desktop required)                                            | -       |
-| `--convert`                        | With `--provider`: convert native conversations and project memory too (opt-in)                                       | -       |
-| `--dry-run`                        | Plan translation without native writes; requires `--provider`                                                         | -       |
-| `--accept-translation-limitations` | Accept the reported conversion limits; blocked plans remain blocked                                                   | -       |
-| `--migration <action>`             | Plan, apply, inspect status, recover, or roll back a migration                                                        | -       |
-| `--migration-plan <id>`            | Apply a reviewed plan or inspect, recover, or roll back a specific operation                                          | -       |
-| `--translation-resource <path>`    | Include one selected user resource; repeatable, without importing account-global data                                 | -       |
-| `--force`                          | Alias for `--accept-translation-limitations`                                                                          | -       |
-| `--json`                           | Machine-readable JSON output                                                                                          | -       |
+| Flag                               | Description                                                                                                              | Default |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | ------- |
+| `-g, --group <id>`                 | Move the agent to this group; supports partial IDs. Use `none` (or `null`) to ungroup                                    | -       |
+| `-d, --cwd <path>`                 | New working directory (resolved to absolute). Agent must be stopped                                                      | -       |
+| `--ssh-remote <id-or-name>`        | SSH remote (ID or name) for remote execution. Use `none` to revert to local. Agent must be stopped                       | -       |
+| `--ssh-cwd <path>`                 | Working directory override on the SSH remote. Agent must be stopped                                                      | -       |
+| `--sync-history-to-remote <bool>`  | Sync history entries to `.maestro/history/` on the remote host                                                           | -       |
+| `--nudge <message>`                | Nudge message appended to every message. Empty string clears                                                             | -       |
+| `--new-session-message <message>`  | Message prefixed to the first message of new sessions. Empty string clears                                               | -       |
+| `--custom-path <path>`             | Override the agent binary path. Empty string clears                                                                      | -       |
+| `--custom-args <args>`             | Custom CLI arguments. Empty string clears                                                                                | -       |
+| `--env <KEY=VALUE>`                | Set an environment variable (repeatable; replaces the env map)                                                           | -       |
+| `--clear-env`                      | Clear all per-agent environment variables                                                                                | -       |
+| `--model <model>`                  | Model override (e.g. sonnet, opus). Empty string clears                                                                  | -       |
+| `--effort <level>`                 | Effort/reasoning level override. Empty string clears                                                                     | -       |
+| `--context-window <size>`          | Context window size in tokens. `0` or `none` clears                                                                      | -       |
+| `--token-source <mode>`            | Claude Code token source: `api`, `tui`, or `dynamic` (Claude Code agents only)                                           | -       |
+| `--maestro-p-path <path>`          | Override the maestro-p binary path. Empty string clears                                                                  | -       |
+| `--codex-transport <transport>`    | Codex transport: `app-server` (default: streams reasoning, enables steering a running turn) or `exec`. Codex agents only | -       |
+| `--provider <type>`                | Switch the agent to another provider without converting (desktop required)                                               | -       |
+| `--convert`                        | With `--provider`: convert native conversations and project memory too (opt-in)                                          | -       |
+| `--dry-run`                        | Plan translation without native writes; requires `--provider`                                                            | -       |
+| `--accept-translation-limitations` | Accept the reported conversion limits; blocked plans remain blocked                                                      | -       |
+| `--migration <action>`             | Plan, apply, inspect status, recover, or roll back a migration                                                           | -       |
+| `--migration-plan <id>`            | Apply a reviewed plan or inspect, recover, or roll back a specific operation                                             | -       |
+| `--translation-resource <path>`    | Include one selected user resource; repeatable, without importing account-global data                                    | -       |
+| `--force`                          | Alias for `--accept-translation-limitations`                                                                             | -       |
+| `--json`                           | Machine-readable JSON output                                                                                             | -       |
 
 The flag table below covers `create-agent`:
 
-| Flag                              | Description                                              | Default                    |
-| --------------------------------- | -------------------------------------------------------- | -------------------------- |
-| `-d, --cwd <path>`                | Working directory for the agent (required)               | -                          |
-| `-t, --type <type>`               | Agent type (claude-code, codex, opencode, factory-droid) | `claude-code`              |
-| `-g, --group <id>`                | Group ID to assign the agent to                          | -                          |
-| `--nudge <message>`               | Nudge message appended to every user message             | -                          |
-| `--new-session-message <message>` | Message prefixed to first message in new sessions        | -                          |
-| `--custom-path <path>`            | Custom binary path for the agent CLI                     | -                          |
-| `--custom-args <args>`            | Custom CLI arguments                                     | -                          |
-| `--env <KEY=VALUE>`               | Environment variable (repeatable)                        | -                          |
-| `--model <model>`                 | Model override (e.g., sonnet, opus)                      | -                          |
-| `--effort <level>`                | Effort/reasoning level override                          | -                          |
-| `--context-window <size>`         | Context window size in tokens                            | -                          |
-| `--provider-path <path>`          | Custom provider path                                     | -                          |
-| `--ssh-remote <id-or-name>`       | SSH remote (ID or name) for remote execution             | -                          |
-| `--ssh-cwd <path>`                | Working directory override on the SSH remote             | -                          |
-| `--auto-run-folder <path>`        | Auto Run / playbooks folder for this agent               | `<cwd>/.maestro/playbooks` |
-| `--background`                    | Create the agent without selecting it in the Left Bar    | -                          |
-| `--focus`                         | Select the new agent after creating it (default)         | -                          |
-| `--json`                          | Machine-readable JSON output                             | -                          |
+| Flag                              | Description                                                                                                              | Default                    |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | -------------------------- |
+| `-d, --cwd <path>`                | Working directory for the agent (required)                                                                               | -                          |
+| `-t, --type <type>`               | Agent type (claude-code, codex, opencode, factory-droid)                                                                 | `claude-code`              |
+| `-g, --group <id>`                | Group ID to assign the agent to                                                                                          | -                          |
+| `--nudge <message>`               | Nudge message appended to every user message                                                                             | -                          |
+| `--new-session-message <message>` | Message prefixed to first message in new sessions                                                                        | -                          |
+| `--custom-path <path>`            | Custom binary path for the agent CLI                                                                                     | -                          |
+| `--custom-args <args>`            | Custom CLI arguments                                                                                                     | -                          |
+| `--env <KEY=VALUE>`               | Environment variable (repeatable)                                                                                        | -                          |
+| `--model <model>`                 | Model override (e.g., sonnet, opus)                                                                                      | -                          |
+| `--effort <level>`                | Effort/reasoning level override                                                                                          | -                          |
+| `--context-window <size>`         | Context window size in tokens                                                                                            | -                          |
+| `--provider-path <path>`          | Custom provider path                                                                                                     | -                          |
+| `--codex-transport <transport>`   | Codex transport: `app-server` (default: streams reasoning, enables steering a running turn) or `exec`. Codex agents only | -                          |
+| `--ssh-remote <id-or-name>`       | SSH remote (ID or name) for remote execution                                                                             | -                          |
+| `--ssh-cwd <path>`                | Working directory override on the SSH remote                                                                             | -                          |
+| `--auto-run-folder <path>`        | Auto Run / playbooks folder for this agent                                                                               | `<cwd>/.maestro/playbooks` |
+| `--background`                    | Create the agent without selecting it in the Left Bar                                                                    | -                          |
+| `--focus`                         | Select the new agent after creating it (default)                                                                         | -                          |
+| `--json`                          | Machine-readable JSON output                                                                                             | -                          |
 
 `duplicate-agent <agent>` copies what the Left Bar's **Duplicate...** copies, through the same rules the New Agent modal prefills from: provider, working directory, group, additional directories, nudge and new session messages, custom path, args, env vars, model, effort, context window and provider path, Adaptive Mode, Agent Resilience, Codex automatic resets and transport, and the SSH remote. It does not copy tabs, history, the Auto Run folder (the copy gets `<cwd>/.maestro/playbooks`), or SSH history-sync flags. A name already in use is refused, as in the modal; sharing the source's directory prints a warning. The Pianola manager cannot be duplicated. Read the copy back with `show-agent <new-id>`.
 
