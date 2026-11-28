@@ -454,8 +454,9 @@ export function useAgentErrorListener(deps: UseAgentErrorListenerDeps): void {
 
 				// A dropped link that cut a reply mid-stream: its card says the text above it is the
 				// cut run, since the resend runs the message again from the start (F-H6-3). Read after
-				// the flush above, so the streamed text is in the tab.
-				if (isFirstOutageFailure && retryOutageId) {
+				// the flush above, so the streamed text is in the tab. Every failure of the outage: a
+				// resend that streamed before it failed cut a reply too (CodeRabbit on #2204).
+				if (retryOutageId) {
 					noteOutageCutReply(
 						retryOutageId,
 						getSessions()

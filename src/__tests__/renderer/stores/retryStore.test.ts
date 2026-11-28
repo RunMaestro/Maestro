@@ -272,6 +272,27 @@ describe('scheduleRetryForError - what the outage card names (R6)', () => {
 		['streamed reply text', [{ source: 'user' }, { source: 'stdout' }], true],
 		['streamed nothing yet', [{ source: 'user' }, { source: 'thinking' }], undefined],
 		['a reply from an earlier turn only', [{ source: 'stdout' }, { source: 'user' }], undefined],
+		// A steer the agent runs after this turn is written while this turn runs: the text above it
+		// is still this turn's (CodeRabbit on #2204).
+		[
+			'streamed reply text before a queued steer',
+			[
+				{ source: 'user' },
+				{ source: 'stdout' },
+				{ source: 'user', steered: true, steerState: 'queued' },
+			],
+			true,
+		],
+		[
+			'is a queued steer run after the earlier turn ended',
+			[
+				{ source: 'user' },
+				{ source: 'stdout', turnEnded: true },
+				{ source: 'user', steered: true, steerState: 'queued' },
+				{ source: 'thinking' },
+			],
+			undefined,
+		],
 	])('marks a connection outage as a cut reply when the turn %s', (_label, sources, expected) => {
 		const session = createModeSession('ssh', {
 			id: 'm3',
@@ -282,7 +303,7 @@ describe('scheduleRetryForError - what the outage card names (R6)', () => {
 		seedSnapshot('m3', 't1');
 		expect(scheduleRetryForError('m3', 't1', linkDown(getSessionSshRemoteId(session)!))).toBe(true);
 		const outageId = getRetryEntry('m3', 't1')!.outageId;
-		const logs = (sources as Array<{ source: string }>).map((entry, i) => ({
+		const logs = (sources as Array<Record<string, unknown>>).map((entry, i) => ({
 			id: `l${i}`,
 			timestamp: i,
 			text: 'x',

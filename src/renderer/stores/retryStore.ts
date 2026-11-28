@@ -64,7 +64,7 @@ import { useSessionStore, selectSessionById, updateAiTab, updateSessionWith } fr
 import { notifyToast } from './notificationStore';
 import { useAgentStore, type ProcessQueuedItemDeps } from './agentStore';
 import type { AgentError, LogEntry, QueuedItem } from '../types';
-import { isUserTurnStart } from '../../shared/maestro-lib/agents/rules';
+import { runningTurnMessageIndex, userTurnSpan } from '../../shared/maestro-lib/agents/rules';
 import { registerBatchResumer, getBatchResumer } from '../services/batchResumer';
 import { isSshTransportError } from './sshOutageStore';
 
@@ -1368,19 +1368,21 @@ function isWaitingToCompact(entry: RetryEntry | undefined): entry is RetryEntry 
 
 /**
  * Mark a connection outage's card as cutting a reply (`OutageRecord.cutReply`) when the turn
- * running in `logs` had streamed reply text before the link dropped. Called once, on the first
- * failure of the outage, after that text is in the tab (F-H6-3).
+ * running in `logs` had streamed reply text before the link dropped. Called on every failure of
+ * the outage, after that text is in the tab: a resend that streams and then fails cuts a reply too,
+ * and the mark is only ever set (F-H6-3; CodeRabbit on #2204). The running turn's entries come from
+ * `userTurnSpan()`, so a steer the agent will run after this turn never ends the scan early.
  */
 export function noteOutageCutReply(outageId: string, logs: readonly LogEntry[] | undefined): void {
 	const outage = useRetryStore.getState().outages[outageId];
 	if (!outage || outage.cause !== 'connection' || !logs) return;
-	for (let i = logs.length - 1; i >= 0; i -= 1) {
-		if (isUserTurnStart(logs[i])) return;
-		if (logs[i].source === 'stdout' || logs[i].source === 'ai') {
-			useRetryStore.getState().patchOutage(outageId, { cutReply: true });
-			return;
-		}
-	}
+	const at = runningTurnMessageIndex(logs);
+	const span = at < 0 ? null : userTurnSpan(logs, at);
+	if (!span) return;
+	const streamed = logs
+		.slice(span.from, span.to)
+		.some((entry) => entry.source === 'stdout' || entry.source === 'ai');
+	if (streamed) useRetryStore.getState().patchOutage(outageId, { cutReply: true });
 }
 
 /**
