@@ -2640,3 +2640,210 @@ describe('runAgentTurn: Grok native headless records', () => {
 		expect(argv.join(' ').length).toBeLessThan(2048);
 	});
 });
+
+describe('Codex app-server transport', () => {
+	const DUAL_CODEX_SCRIPT = `
+const args = process.argv.slice(2);
+const mode = process.env.FAKE_CODEX_MODE || 'ok';
+if (args[0] === 'app-server') {
+	if (mode === 'fail-app-server') {
+		process.stderr.write('app-server broken\\n');
+		process.exit(2);
+	}
+	const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+	let buf = '';
+	const threadId = 'codex-thread-1';
+	const turnId = 'codex-turn-1';
+	process.stdin.setEncoding('utf8');
+	process.stdin.on('data', (chunk) => {
+		buf += chunk;
+		let nl;
+		while ((nl = buf.indexOf('\\n')) >= 0) {
+			const raw = buf.slice(0, nl).trim();
+			buf = buf.slice(nl + 1);
+			if (!raw) continue;
+			let msg;
+			try { msg = JSON.parse(raw); } catch { continue; }
+			if (msg.method === 'initialize') {
+				send({ id: msg.id, result: { userAgent: 'codex-dual/1.0' } });
+			} else if (msg.method === 'thread/start' || msg.method === 'thread/resume') {
+				send({ id: msg.id, result: { thread: { id: threadId }, sandbox: { type: 'dangerFullAccess' } } });
+			} else if (msg.method === 'turn/start') {
+				send({ id: msg.id, result: { turn: { id: turnId, status: 'inProgress' } } });
+				send({ method: 'turn/started', params: { threadId, turn: { id: turnId, status: 'inProgress' } } });
+				send({ method: 'item/completed', params: { threadId, turnId, item: { id: 'r1', type: 'reasoning', summary: ['Inspecting'] } } });
+				if (mode !== 'hold-for-steer') {
+					send({ method: 'item/completed', params: { threadId, turnId, item: { id: 'm1', type: 'agentMessage', text: 'from-app-server' } } });
+					send({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'completed' } } });
+				}
+			} else if (msg.method === 'turn/steer') {
+				const text = msg.params.input[0].text;
+				send({ id: msg.id, result: { turnId } });
+				setTimeout(() => {
+					send({ method: 'item/completed', params: { threadId, turnId, item: { id: 'u1', type: 'userMessage', content: [{ type: 'text', text }] } } });
+					send({ method: 'item/completed', params: { threadId, turnId, item: { id: 'm1', type: 'agentMessage', text: 'steered:' + text } } });
+					send({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'completed' } } });
+				}, 10);
+			}
+		}
+	});
+} else {
+	// codex exec --json path
+	process.stdout.write(JSON.stringify({ type: 'thread.started', thread_id: 'exec-thread-1' }) + '\\n');
+	process.stdout.write(JSON.stringify({ type: 'item.completed', item: { id: 'm1', type: 'agent_message', text: 'from-exec' } }) + '\\n');
+	process.stdout.write(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 10, output_tokens: 5 } }) + '\\n');
+}
+`;
+
+	function writeDualCodexWrapper(): string {
+		const jsPath = path.join(scratch.dir, `dual-codex-${++sequence}.cjs`);
+		fs.writeFileSync(jsPath, DUAL_CODEX_SCRIPT, 'utf8');
+		if (process.platform === 'win32') {
+			const cmdPath = path.join(scratch.dir, `dual-codex-${sequence}.cmd`);
+			fs.writeFileSync(cmdPath, `@echo off\r\n"${process.execPath}" "${jsPath}" %*\r\n`, 'utf8');
+			return cmdPath;
+		}
+		const shPath = path.join(scratch.dir, `dual-codex-${sequence}.sh`);
+		fs.writeFileSync(shPath, `#!/bin/sh\nexec "${process.execPath}" "${jsPath}" "$@"\n`, 'utf8');
+		fs.chmodSync(shPath, 0o755);
+		return shPath;
+	}
+
+	function assembleDualCodex(
+		opts: {
+			mode?: string;
+			permissionMode?: 'full' | 'standard' | 'readonly';
+			querySource?: 'user' | 'auto-run';
+			sshRemoteConfig?: SshRemoteConfig;
+		} = {}
+	): AssembledTurn {
+		const bin = writeDualCodexWrapper();
+		const res = assembleTurn(
+			makeAgent({
+				toolType: 'codex',
+				cwd: scratch.dir,
+				customPath: bin,
+				customEnvVars: opts.mode ? { FAKE_CODEX_MODE: opts.mode } : undefined,
+				...(opts.sshRemoteConfig
+					? { sessionSshRemoteConfig: { enabled: true, remoteId: opts.sshRemoteConfig.id } }
+					: {}),
+			}),
+			makeTab({
+				...(opts.permissionMode ? { permissionMode: opts.permissionMode } : {}),
+			}),
+			{ text: 'hello codex' },
+			makeContext('codex', {
+				command: bin,
+				provider: providerFor('codex', bin),
+				...(opts.querySource ? { querySource: opts.querySource } : {}),
+			})
+		);
+		if (!res.ok) throw new Error(`expected codex turn: ${res.message}`);
+		return opts.querySource
+			? { ...res.turn, launch: { ...res.turn.launch, querySource: opts.querySource } }
+			: res.turn;
+	}
+
+	it('runs on codex app-server when configured, streams reasoning, and supports live steering', async () => {
+		const turn = assembleDualCodex({ mode: 'hold-for-steer' });
+		const verdicts: Array<{ id: string; verdict: string }> = [];
+		const run = await start(turn, {
+			codexTransport: 'app-server',
+			onSteeringVerdict: (v) => verdicts.push({ id: v.id, verdict: v.verdict }),
+		});
+		expect(typeof run.steer).toBe('function');
+
+		const events: ParsedEvent[] = [];
+		const reading = (async () => {
+			for await (const event of run.events) {
+				events.push(event);
+				if (event.isReasoning) {
+					const reply = await run.steer!('pivot now', 'st-1');
+					expect(reply).toEqual({ type: 'steering', id: 'st-1', verdict: 'delivered' });
+				}
+			}
+		})();
+
+		const completed = await run.result;
+		await reading;
+		expect(completed.outcome).toBe('completed');
+		expect(completed.sessionId).toBe('codex-thread-1');
+		expect(completed.answerText).toBe('steered:pivot now');
+		expect(events.some((e) => e.isReasoning && e.text?.includes('Inspecting'))).toBe(true);
+		expect(verdicts).toContainEqual({ id: 'st-1', verdict: 'absorbed' });
+	});
+
+	it('uses codex exec when codexTransport is exec or querySource is non-user', async () => {
+		const execRun = await start(assembleDualCodex(), { codexTransport: 'exec' });
+		expect(execRun.steer).toBeUndefined();
+		expect((await execRun.result).answerText).toBe('from-exec');
+
+		const autoRun = await start(assembleDualCodex({ querySource: 'auto-run' }), {
+			codexTransport: 'app-server',
+		});
+		expect(autoRun.steer).toBeUndefined();
+		expect((await autoRun.result).answerText).toBe('from-exec');
+	});
+
+	it('falls back to codex exec when codex app-server fails setup', async () => {
+		const turn = assembleDualCodex({ mode: 'fail-app-server' });
+		const run = await start(turn, { codexTransport: 'app-server' });
+		const events = await collect(run);
+		const completed = await run.result;
+		expect(completed.outcome).toBe('completed');
+		expect(completed.answerText).toBe('from-exec');
+		expect(events.some((e) => e.text === 'from-exec')).toBe(true);
+	});
+
+	it('refuses Standard permission mode for Codex on a headless host', async () => {
+		const turn = assembleDualCodex({ permissionMode: 'standard' });
+		const res = await runAgentTurn(turn, optionsFor({ codexTransport: 'app-server' }));
+		expect(res).toEqual({
+			ok: false,
+			reason: 'standard-mode-unsupported',
+			message: expect.stringContaining('Standard permission mode is not available for Codex'),
+		});
+	});
+
+	it('routes SSH Codex turns through buildCodexAppServerSshLaunch with remote PID tracking', async () => {
+		const remote = {
+			id: 'ssh-codex-1',
+			name: 'Box',
+			host: 'box.example',
+			port: 22,
+			username: 'dev',
+			authMethod: 'key',
+			enabled: true,
+		} as SshRemoteConfig;
+		const turn = assembleDualCodex({ sshRemoteConfig: remote });
+		const jsPath = path.join(scratch.dir, `ssh-dual-codex-${++sequence}.cjs`);
+		fs.writeFileSync(jsPath, DUAL_CODEX_SCRIPT, 'utf8');
+
+		const run = await start(turn, {
+			codexTransport: 'app-server',
+			sshStore: { getSshRemotes: () => [remote] },
+			deps: {
+				wrapSpawnWithSsh: async () => ({
+					command: process.execPath,
+					args: [jsPath, 'exec'],
+					cwd: scratch.dir,
+					sshRemoteUsed: remote,
+				}),
+				buildCodexAppServerSshLaunch: async (_rem, opts) => ({
+					command: process.execPath,
+					args: [jsPath, 'app-server'],
+					stdinScript: '# remote-script\n',
+					remoteCommandLine: `${opts.remoteCommand} app-server`,
+					execArgs: opts.execArgs,
+					cwd: opts.cwd,
+					prompt: opts.prompt ?? '',
+				}),
+			},
+		});
+
+		expect(typeof run.steer).toBe('function');
+		const completed = await run.result;
+		expect(completed.outcome).toBe('completed');
+		expect(completed.answerText).toBe('from-app-server');
+	});
+});

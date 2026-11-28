@@ -249,4 +249,43 @@ describe('runtimeSteerBlockedReason', () => {
 			null
 		);
 	});
+
+	it('steers a codex app-server turn via the direct steer callback, including slash/bang prefixes', async () => {
+		const { steering, entries, ids, queue } = setup();
+		const codexSteerCalls: Array<{ text: string; id: string }> = [];
+		const codexTurn: SteeredTurn = {
+			provider: 'codex',
+			readOnly: false,
+			steer: async (text, id) => {
+				codexSteerCalls.push({ text, id });
+				return { type: 'steering', id, verdict: 'delivered' };
+			},
+		};
+
+		// Codex receives turn/steer as plain input, so a leading `/` or `!` is not blocked.
+		expect(runtimeSteerBlockedReason(item({ text: '/status check' }), codexTurn)).toBe(null);
+		expect(runtimeSteerBlockedReason(item({ text: '!important note' }), codexTurn)).toBe(null);
+
+		queue.submit({ id: 'q-slash', tabId: 't1', text: '/status check' });
+		const handle = steering.turnStarted('a1', 't1', codexTurn);
+		expect(await steering.steer('a1', 'q-slash')).toEqual({
+			outcome: 'delivered',
+			verdict: 'delivered',
+		});
+		expect(codexSteerCalls).toEqual([{ text: '/status check', id: 'id-1' }]);
+		expect(ids()).toEqual(['q1']);
+		expect(entries).toEqual([
+			expect.objectContaining({
+				source: 'user',
+				text: '/status check',
+				steered: true,
+				steerState: 'pending',
+				queuedItemId: 'q-slash',
+			}),
+		]);
+
+		handle.verdict({ type: 'steering', id: 'id-1', verdict: 'absorbed' });
+		await Promise.resolve();
+		expect(entries[0]).toMatchObject({ steerState: 'absorbed' });
+	});
 });

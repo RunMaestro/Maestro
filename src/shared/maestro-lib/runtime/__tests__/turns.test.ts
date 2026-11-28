@@ -76,6 +76,13 @@ describe('runtime turns', () => {
 	let hold: boolean;
 	/** Run each turn as a maestro-p TUI turn, which opens its steering socket. */
 	let tui: boolean;
+	/** Attach an in-process steer handler to the run (as Codex app-server does). */
+	let directSteer:
+		| ((
+				text: string,
+				id: string
+		  ) => Promise<{ type: 'steering'; id: string; verdict: 'delivered' }>)
+		| undefined;
 	let argvFiles: string[];
 	/** The options each turn was started with. */
 	let turnOptions: RunAgentTurnOptions[];
@@ -118,6 +125,9 @@ describe('runtime turns', () => {
 		// A maestro-p TUI turn opens the socket it was given; the fake agent stands in for it.
 		if (tui && started.ok && options.steeringSocketPath) {
 			return { ...started, run: { ...started.run, steeringSocket: options.steeringSocketPath } };
+		}
+		if (directSteer && started.ok) {
+			return { ...started, run: { ...started.run, steer: directSteer } };
 		}
 		return started;
 	};
@@ -265,6 +275,7 @@ describe('runtime turns', () => {
 		open = [];
 		hold = false;
 		tui = false;
+		directSteer = undefined;
 		argvFiles = [];
 		live.now = 0;
 		live.max = 0;
@@ -276,6 +287,14 @@ describe('runtime turns', () => {
 				work,
 				fakeTurnFromRecording(CAPTURED_RECORDINGS['captured-claude-code-normal'])
 			),
+			codex: writeFakeTurn(work, {
+				chunks: [
+					'{"type":"thread.started","thread_id":"codex-t1"}\n',
+					'{"type":"item.completed","item":{"id":"m1","type":"agent_message","text":"ok"}}\n',
+					'{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":5}}\n',
+				],
+				close: { code: 0, signal: null },
+			}),
 			opencode: writeFakeTurn(
 				work,
 				fakeTurnFromRecording(CAPTURED_RECORDINGS['captured-opencode-normal'])
@@ -2151,6 +2170,48 @@ describe('runtime turns', () => {
 				detail: expect.stringContaining('stays queued'),
 			});
 			expect(value(await runtime.turns.queue.list('a1'))).toHaveLength(1);
+			value(await runtime.turns.interrupt('a1', 't1'));
+			await turn.outcome();
+		});
+
+		it('forwards codexTransport and steers a Codex app-server turn via run.steer', async () => {
+			hold = true;
+			const received: Array<{ text: string; id: string }> = [];
+			directSteer = async (text, id) => {
+				received.push({ text, id });
+				return { type: 'steering', id, verdict: 'delivered' };
+			};
+			const runtime = await start([seedAgent({ toolType: 'codex', codexTransport: 'app-server' })]);
+			const turn = watch(runtime);
+			value(await runtime.turns.send('a1', 't1', { text: 'first' }));
+			await turn.started();
+			expect(turnOptions[0].codexTransport).toBe('app-server');
+
+			const queued = value(await runtime.turns.send('a1', 't1', { text: '/check tests too' }));
+			if (queued.status !== 'queued') throw new Error('expected queued');
+
+			expect(value(await runtime.turns.queue.steer('a1', queued.itemId))).toEqual({
+				outcome: 'delivered',
+				verdict: 'delivered',
+			});
+			expect(received).toHaveLength(1);
+			expect(received[0].text).toBe('/check tests too');
+			turnOptions[0].onSteeringVerdict!({
+				type: 'steering',
+				id: received[0].id,
+				verdict: 'absorbed',
+			});
+			await vi.waitFor(async () => {
+				expect(await transcript(runtime)).toContainEqual(
+					expect.objectContaining({
+						source: 'user',
+						text: '/check tests too',
+						steered: true,
+						steerState: 'absorbed',
+					})
+				);
+			});
+
 			value(await runtime.turns.interrupt('a1', 't1'));
 			await turn.outcome();
 		});
