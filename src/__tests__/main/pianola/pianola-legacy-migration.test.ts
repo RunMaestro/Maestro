@@ -498,28 +498,6 @@ describe('atomic legacy handover', () => {
 		expect(store.readSupervisorTargets()).toEqual(before);
 	});
 
-	it('stores a paused selection without a send fence and preserves the running watch', async () => {
-		const target = { ...scope(), enabled: false };
-		const watch = store.readSupervisorTargets().find((entry) => entry.id === 'legacy');
-		const canFence = vi.fn(() => false);
-
-		expect(await migrate(target, canFence)).toMatchObject({ status: 'registered', watchIds: [] });
-		expect(canFence).not.toHaveBeenCalled();
-		expect(store.readSupervisorTargets().find((entry) => entry.id === 'legacy')).toEqual(watch);
-		expect(ownership('old')).toEqual({ kind: 'explicit-watch' });
-
-		await store.updateSupervisorTargetsAsync((targets) =>
-			targets.map((entry) => (entry.id === scopeId ? { ...entry, enabled: true } : entry))
-		);
-		expect(await migrate({ ...target, enabled: true }, canFence)).toMatchObject({
-			status: 'NeedsConfiguration',
-			reason: expect.stringContaining('host-verified send fence'),
-		});
-		expect(canFence).toHaveBeenCalledExactlyOnceWith('legacy');
-		expect(store.readSupervisorTargets().find((entry) => entry.id === 'legacy')).toEqual(watch);
-		expect(ownership('old')).toEqual({ kind: 'explicit-watch' });
-	});
-
 	it('baselines busy historical questions and retains the baseline and receipt across restart', async () => {
 		snapshot.tabs[0].busy = true;
 		await migrate(scope(), () => true);
@@ -543,11 +521,13 @@ describe('atomic legacy handover', () => {
 				{ targetPaused: false, tabPaused: true, overlappingPaused: false },
 				{ targetPaused: false, tabPaused: false, overlappingPaused: true },
 				{ targetPaused: true, tabPaused: true, overlappingPaused: true },
-			].map((pauses) => ({ createdAt, ...pauses }))
+			].flatMap((pauses) =>
+				(['host', 'unavailable'] as const).map((fence) => ({ createdAt, ...pauses, fence }))
+			)
 		)
 	)(
 		'checks potential ownership before busy-question handover: %j',
-		async ({ createdAt, targetPaused, tabPaused, overlappingPaused }) => {
+		async ({ createdAt, targetPaused, tabPaused, overlappingPaused, fence }) => {
 			const callerRuns = new HostCallerRuns();
 			vi.spyOn(hostCallerRuns, 'issue').mockImplementation(callerRuns.issue.bind(callerRuns));
 			const overlappingId = '22222222-2222-4222-8222-222222222222';
@@ -612,65 +592,60 @@ describe('atomic legacy handover', () => {
 					{ dryRun: false }
 				);
 			supervisor.reconcile();
-			expect(supervisor.canFenceLegacyWatch('legacy')).toBe(process.platform !== 'win32');
+			const hostCanFence = process.platform !== 'win32';
+			expect(supervisor.canFenceLegacyWatch('legacy')).toBe(hostCanFence);
 			const client = { cliAuthenticated: true };
 			const proofPath = spawned.find((child) => child.args.includes('watch'))!.opts.env![
 				CALLER_RUN_PROOF_FILE_ENV_VAR
 			]!;
-			if (process.platform === 'win32') {
-				expect(proofPath).toBe('');
-				const before = store.readSupervisorTargets();
-				const watch = before.find((entry) => entry.id === 'legacy');
-				const result = await migrate(target);
-				if (targetPaused) {
-					expect(result).toMatchObject({ status: 'registered', watchIds: [] });
-					expect(store.readSupervisorTargets().find((entry) => entry.id === scopeId)).toMatchObject(
-						{
-							enabled: false,
-						}
-					);
-				} else {
-					expect(result).toMatchObject({
-						status: 'NeedsConfiguration',
-						reason: expect.stringContaining('host-verified send fence'),
-					});
-					expect(store.readSupervisorTargets()).toEqual(before);
-				}
-				expect(store.readSupervisorTargets().find((entry) => entry.id === 'legacy')).toEqual(watch);
-				expect(ownership('old')).toEqual({ kind: 'explicit-watch' });
-				expect(dispatch).not.toHaveBeenCalled();
-				return;
-			}
-			callerRuns.bind(client, fs.readFileSync(proofPath, 'utf8'));
-			expect(callerRuns.resolve(client)).toBeDefined();
+			expect(Boolean(proofPath)).toBe(hostCanFence);
+			if (proofPath) callerRuns.bind(client, fs.readFileSync(proofPath, 'utf8'));
+			expect(Boolean(callerRuns.resolve(client))).toBe(hostCanFence);
+
+			// Exercise the actual platform fence and the unavailable fence on every platform.
+			const canFence = vi.fn((id: string) =>
+				fence === 'host' ? supervisor.canFenceLegacyWatch(id) : false
+			);
+			const canTransfer = fence === 'host' && hostCanFence;
 			await cycle(overlappingId);
 			const before = activeStore.readSupervisorTargets();
+			const legacyBefore = before.find((entry) => entry.id === 'legacy');
 			const overlappingCheckpoint = activeStore.readScopeCheckpoint(overlappingId);
-			const result = await migrate(target);
-			const transferred = !targetPaused && createdAt !== 0 && !overlappingPaused;
+			const result = await migrate(target, canFence);
+			const transferred = !targetPaused && canTransfer && createdAt !== 0 && !overlappingPaused;
 			if (targetPaused) {
 				expect(result).toMatchObject({ status: 'registered', watchIds: [] });
-				expect(callerRuns.resolve(client)).toBeDefined();
+				expect(canFence).not.toHaveBeenCalled();
+				expect(
+					activeStore.readSupervisorTargets().find((entry) => entry.id === scopeId)
+				).toMatchObject({
+					enabled: false,
+				});
 			} else if (!transferred) {
+				const reason = !canTransfer
+					? 'host-verified send fence'
+					: createdAt === 0
+						? overlappingId
+						: 'without the selected scope';
 				expect(result).toMatchObject({
 					status: 'NeedsConfiguration',
-					reason: expect.stringContaining(
-						createdAt === 0 ? overlappingId : 'without the selected scope'
-					),
+					reason: expect.stringContaining(reason),
 				});
+				expect(canFence).toHaveBeenCalledExactlyOnceWith('legacy');
 				expect(activeStore.readSupervisorTargets()).toEqual(before);
 				expect(activeStore.readScopeCheckpoint(scopeId)).toBeNull();
 				expect(activeStore.readScopeCheckpoint(overlappingId)).toEqual(overlappingCheckpoint);
-				expect(ownership('old')).toEqual({ kind: 'explicit-watch' });
-				expect(callerRuns.resolve(client)).toBeDefined();
-				expect(supervisor.canFenceLegacyWatch('legacy')).toBe(true);
 			} else {
-				expect(result.status).toBe('migrated');
-				expect(callerRuns.resolve(client)).toBeUndefined();
-				expect(store.readSupervisorTargets().find((entry) => entry.id === scopeId)?.enabled).toBe(
-					!targetPaused
-				);
+				expect(result).toMatchObject({ status: 'migrated', watchIds: ['legacy'] });
+				expect(
+					activeStore.readSupervisorTargets().find((entry) => entry.id === scopeId)?.enabled
+				).toBe(true);
 			}
+			if (!transferred)
+				expect(activeStore.readSupervisorTargets().find((entry) => entry.id === 'legacy')).toEqual(
+					legacyBefore
+				);
+			expect(Boolean(callerRuns.resolve(client))).toBe(hostCanFence && !transferred);
 			// Resume the actual persisted scopes and tab before idle and restart.
 			await activeStore.updateSupervisorTargetsAsync((targets) =>
 				targets.map((entry) => (entry.kind === 'watch-scope' ? { ...entry, enabled: true } : entry))
@@ -680,11 +655,25 @@ describe('atomic legacy handover', () => {
 			expect(ownership('old')).toEqual(
 				transferred ? { kind: 'scope', scopeId } : { kind: 'explicit-watch' }
 			);
+			if (targetPaused && (!canTransfer || createdAt === 0)) {
+				const resumedTargets = activeStore.readSupervisorTargets();
+				const resumedCheckpoint = activeStore.readScopeCheckpoint(scopeId);
+				const competingCheckpoint = activeStore.readScopeCheckpoint(overlappingId);
+				expect(await migrate({ ...target, enabled: true }, canFence)).toMatchObject({
+					status: 'NeedsConfiguration',
+					reason: expect.stringContaining(canTransfer ? overlappingId : 'host-verified send fence'),
+				});
+				expect(canFence).toHaveBeenCalledExactlyOnceWith('legacy');
+				expect(activeStore.readSupervisorTargets()).toEqual(resumedTargets);
+				expect(activeStore.readScopeCheckpoint(scopeId)).toEqual(resumedCheckpoint);
+				expect(activeStore.readScopeCheckpoint(overlappingId)).toEqual(competingCheckpoint);
+				expect(ownership('old')).toEqual({ kind: 'explicit-watch' });
+			}
 			await cycle(overlappingId);
-			if (createdAt !== 0) await cycle(scopeId);
+			if (transferred || targetPaused) await cycle(scopeId);
 			snapshot.tabs[0].busy = false;
 			await cycle(overlappingId);
-			if (createdAt !== 0) await cycle(scopeId);
+			if (transferred || targetPaused) await cycle(scopeId);
 			// Reopen real storage and restart the supervisor while the same old question remains.
 			supervisor.stopAll();
 			activeStore = createPianolaFsStore({
@@ -694,7 +683,7 @@ describe('atomic legacy handover', () => {
 			});
 			supervisor.reconcile();
 			await cycle(overlappingId);
-			if (createdAt !== 0) await cycle(scopeId);
+			if (transferred || targetPaused) await cycle(scopeId);
 			expect(dispatch).not.toHaveBeenCalled();
 			expect(activeStore.readDecisions()).toEqual([]);
 			callerRuns.stop();
