@@ -8,15 +8,28 @@
  * end: Move to Host installs or upgrades this app's own `maestro-cli` there first.
  */
 
+// Browser-safe: the renderer imports this module, so it takes only types from the ssh modules
+// (`remote-discovery.ts` and `remote-uninstall.ts` reach child_process and fs).
 import { compareVersions } from '../../pathUtils';
-import {
-	remoteVersionSkew,
-	type RemoteCliLauncher,
-	type RemoteHostDiscovery,
-	type RemoteLingerWarning,
-	type RemoteVersionSkew,
+import type {
+	RemoteCliLauncher,
+	RemoteHostDiscovery,
+	RemoteLingerWarning,
 } from './remote-discovery';
 import type { RemoteServiceStatus } from './remote-uninstall';
+
+/** How a remote's Maestro version compares with this one. */
+export type RemoteVersionSkew = 'none' | 'remote-older' | 'remote-newer' | 'unknown';
+
+/**
+ * Compare a remote's version with this side's. Case is folded first, because builds stamp `-RC`
+ * where manifests write `-rc`. `unknown` when either side did not report one.
+ */
+export function remoteVersionSkew(local?: string, remote?: string): RemoteVersionSkew {
+	if (!local || !remote) return 'unknown';
+	const order = compareVersions(remote.toLowerCase(), local.toLowerCase());
+	return order === 0 ? 'none' : order < 0 ? 'remote-older' : 'remote-newer';
+}
 
 /** The first Maestro release whose host can import an agent (`import_agent`). */
 export const MIN_HOSTED_AGENT_HOST_VERSION = '1.1.1-RC';
