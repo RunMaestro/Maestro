@@ -159,6 +159,7 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 	// ====================================================================
 
 	useEffect(() => {
+		const pendingRemoteStarts = new Set<string>();
 		const handleRemoteCommand = async (event: Event) => {
 			const customEvent = event as CustomEvent<{
 				sessionId: string;
@@ -678,6 +679,8 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 			}
 
 			let busyOwner: { tabId: string; boundaryId: string; startedAt: number } | undefined;
+			let pendingStartId: string | undefined;
+			let dispatchTarget: { tabId: string; processId: string } | undefined;
 			try {
 				// Managed sends read the same host prompt as the spawn guard. Resolve it
 				// after routing so a customized default remains literal image prompt text.
@@ -727,8 +730,6 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 				const agentArgs = agent.args ?? [];
 				const spawnArgs = isReadOnly ? filterYoloArgs(agentArgs, agent) : [...agentArgs];
 
-				// Include tab ID in targetSessionId for proper output routing
-				const targetSessionId = `${sessionId}-ai-${targetTab?.id || 'default'}`;
 				const commandToUse = agent.path ?? agent.command ?? '';
 
 				const appendSystemPrompt = await prepareMaestroSystemPrompt({
@@ -756,7 +757,7 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 					...(remoteImages && { images: remoteImages }),
 				};
 
-				let refusal: string | undefined = 'session-not-found';
+				let refusal = 'session-not-found';
 				setSessions((prev) => {
 					const s = prev.find((entry) => entry.id === sessionId);
 					if (!s) return prev;
@@ -767,17 +768,21 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 						refusal = `tab-closed-before-spawn:${resolvedWriteTabId}`;
 						return prev;
 					}
-					// Config and prompt preparation can let another send acquire this tab.
-					// Check live busy in the same store update that appends the user row.
-					if (currentTab.state === 'busy' && !force) {
+					const processId = `${sessionId}-ai-${currentTab.id}`;
+					// The user row and reservation are committed together. Force can
+					// interleave with a running turn after its remote spawn is confirmed.
+					if (pendingRemoteStarts.has(processId) || (currentTab.state === 'busy' && !force)) {
 						refusal = 'tab-busy';
 						return prev;
 					}
 
-					refusal = undefined;
+					dispatchTarget = { tabId: currentTab.id, processId };
 					const startedAt = userLogEntry.timestamp;
-					if (currentTab.state !== 'busy')
+					if (currentTab.state !== 'busy') {
 						busyOwner = { tabId: currentTab.id, boundaryId: userLogEntry.id, startedAt };
+						pendingStartId = processId;
+						pendingRemoteStarts.add(processId);
+					}
 					const updatedAiTabs = s.aiTabs.map((tab) =>
 						tab === currentTab
 							? {
@@ -804,15 +809,16 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 							: entry
 					);
 				});
-				if (refusal) {
+				if (!dispatchTarget) {
 					reportDelivery(false, refusal);
 					return;
 				}
+				const { tabId: dispatchTabId, processId: targetSessionId } = dispatchTarget;
 
 				logger.info('[Remote] Spawning agent:', undefined, {
 					maestroSessionId: sessionId,
 					targetSessionId,
-					targetTabId: targetTab?.id,
+					targetTabId: dispatchTabId,
 					tabAgentSessionId: tabAgentSessionId || 'NEW SESSION',
 					isResume: !!tabAgentSessionId,
 					hasAppendSystemPrompt: !!appendSystemPrompt,
@@ -961,7 +967,7 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 						if (s.id !== sessionId) return s;
 						// Mirror the success path: route the error log to the same tab
 						// we tried to write into, falling back to active when unset.
-						const resolvedWriteTabId = writeTabId ?? s.activeTabId;
+						const resolvedWriteTabId = dispatchTarget?.tabId ?? writeTabId ?? s.activeTabId;
 						const tab = s.aiTabs?.find((t) => t.id === resolvedWriteTabId);
 						if (!tab) {
 							logger.error(
@@ -989,6 +995,8 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 							: withLog;
 					})
 				);
+			} finally {
+				if (pendingStartId) pendingRemoteStarts.delete(pendingStartId);
 			}
 		};
 		window.addEventListener('maestro:remoteCommand', handleRemoteCommand);

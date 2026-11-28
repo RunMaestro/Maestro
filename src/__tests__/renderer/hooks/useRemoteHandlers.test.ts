@@ -1848,11 +1848,23 @@ describe('useRemoteHandlers', () => {
 		it.each([
 			{ scenario: 'the first spawn fails', starts: false, force: false },
 			{ scenario: 'the first spawn succeeds', starts: true, force: false },
-			{ scenario: 'the second send explicitly forces', starts: true, force: true },
+			{
+				scenario: 'force arrives while the first spawn is pending and fails',
+				starts: false,
+				force: true,
+			},
+			{ scenario: 'force arrives after the first spawn succeeds', starts: true, force: true },
+			{
+				scenario: 'an independent tab sends while the first spawn is pending',
+				starts: false,
+				force: false,
+				otherTab: true,
+			},
 		])(
 			'atomically acquires the live target after overlapping config lookups when $scenario',
-			async ({ starts, force }) => {
-				const session = createMockSession({ inputMode: 'ai' });
+			async ({ starts, force, otherTab }) => {
+				const session = createMockSession({ inputMode: 'ai', activeTabId: 'tab-2' });
+				session.aiTabs.push({ ...session.aiTabs[0], id: 'tab-2', logs: [] });
 				useSessionStore.setState({ sessions: [session] });
 				const sessionsRef = { current: [session] };
 				renderHook(() => useRemoteHandlers(createMockDeps({ sessionsRef })));
@@ -1861,7 +1873,6 @@ describe('useRemoteHandlers', () => {
 				type AgentConfig = Awaited<ReturnType<typeof window.maestro.agents.get>>;
 				const config = {
 					command: 'claude',
-					path: '/usr/local/bin/claude',
 					args: [],
 				} as AgentConfig;
 				const firstConfig = Promise.withResolvers<AgentConfig>();
@@ -1876,12 +1887,12 @@ describe('useRemoteHandlers', () => {
 				spawn
 					.mockRejectedValue(new Error('Second spawn refused'))
 					.mockReturnValueOnce(firstSpawn.promise);
-				const send = (command: string, force = false) =>
+				const send = (command: string, force = false, tabId = 'tab-1') =>
 					handler(
 						new CustomEvent('maestro:remoteCommand', {
 							detail: {
 								sessionId: 'session-1',
-								tabId: 'tab-1',
+								tabId,
 								command,
 								inputMode: 'ai',
 								receiptChannel: command,
@@ -1898,11 +1909,15 @@ describe('useRemoteHandlers', () => {
 
 				await act(async () => {
 					const first = send('First');
-					const second = send('Second', force);
+					const second = send('Second', force, otherTab ? 'tab-2' : 'tab-1');
 					expect(window.maestro.agents.get).toHaveBeenCalledTimes(2);
 					firstConfig.resolve(config);
 					await vi.waitFor(() => expect(spawn).toHaveBeenCalledTimes(1));
 					expect(userRows()).toEqual(['First']);
+					expect(spawn).toHaveBeenCalledWith(
+						expect.objectContaining({ sessionId: 'session-1-ai-tab-1' })
+					);
+					expect(useSessionStore.getState().sessions[0].aiTabs[1].logs).toEqual([]);
 
 					if (starts) {
 						firstSpawn.resolve(started);
@@ -1916,7 +1931,20 @@ describe('useRemoteHandlers', () => {
 						firstSpawn.reject(new Error('First spawn refused'));
 						await first;
 					}
-					if (force) {
+					if (otherTab) {
+						expect(spawn).toHaveBeenCalledTimes(2);
+						expect(spawn).toHaveBeenLastCalledWith(
+							expect.objectContaining({ sessionId: 'session-1-ai-tab-2' })
+						);
+						const updated = useSessionStore.getState().sessions[0];
+						expect(updated.state).toBe('idle');
+						expect(updated.aiTabs[1].logs).toContainEqual(
+							expect.objectContaining({ source: 'user', text: 'Second' })
+						);
+						expect(userRows()).toEqual(['First']);
+						return;
+					}
+					if (force && starts) {
 						expect(spawn).toHaveBeenCalledTimes(2);
 						expect(userRows()).toEqual(['First', 'Second']);
 						expect(getTab()).toMatchObject({ state: 'busy', thinkingStartTime: firstStartTime });
