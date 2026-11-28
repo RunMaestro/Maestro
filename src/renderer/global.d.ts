@@ -553,7 +553,10 @@ interface MaestroAPI {
 		onHeadlessActivity: (
 			handler: (activity: import('../shared/headlessAgentActivity').HeadlessAgentActivity) => void
 		) => () => void;
-		getActiveProcesses: (options?: { includeChildProcesses?: boolean }) => Promise<
+		getActiveProcesses: (options?: {
+			includeChildProcesses?: boolean;
+			includeUnsentAnswer?: boolean;
+		}) => Promise<
 			Array<{
 				sessionId: string;
 				toolType: string;
@@ -571,6 +574,8 @@ interface MaestroAPI {
 				cueSubscriptionName?: string;
 				cueEventType?: string;
 				childProcesses?: Array<{ pid: number; command: string }>;
+				/** With `includeUnsentAnswer`: the answer text main holds until the turn ends. */
+				unsentAnswer?: string;
 			}>
 		>;
 		isTerminalBusy: (sessionId: string) => Promise<boolean>;

@@ -3263,6 +3263,25 @@ describe('process IPC handlers', () => {
 	});
 
 	describe('process:getActiveProcesses', () => {
+		// F-H6-4: a confirmed quit reads the answer a stream-json turn still holds in main.
+		it('returns the answer a turn still holds only when asked, and none once its result was sent', async () => {
+			mockProcessManager.getAll.mockReturnValue([
+				{ sessionId: 'a-ai-t1', toolType: 'claude-code', pid: 1, streamedText: 'partial' },
+				{
+					sessionId: 'a-ai-t2',
+					toolType: 'claude-code',
+					pid: 2,
+					streamedText: 'whole',
+					resultEmitted: true,
+				},
+			]);
+			const handler = handlers.get('process:getActiveProcesses')!;
+			const asked = await handler({}, { includeChildProcesses: false, includeUnsentAnswer: true });
+			expect(asked.map((p: any) => p.unsentAnswer)).toEqual(['partial', undefined]);
+			const plain = await handler({}, { includeChildProcesses: false });
+			expect(plain.map((p: any) => p.unsentAnswer)).toEqual([undefined, undefined]);
+		});
+
 		it('starts the durable SSH turns restored from the last run once a renderer asks, after it answers', async () => {
 			// A terminal whose child lookup is slow: the answer is not built yet.
 			let finishLookup!: (children: never[]) => void;

@@ -38,7 +38,15 @@ vi.mock('../../../renderer/services/peerMirror', async (importOriginal) => ({
 	interruptMirroredAgent: vi.fn(async () => ({ stoppedItemIds: [] as string[] })),
 }));
 
-import { interruptTurn, registerTurnInterruptDeps } from '../../../renderer/services/turnInterrupt';
+import {
+	interruptTurn,
+	keepTurnsCutByQuit,
+	registerTurnInterruptDeps,
+} from '../../../renderer/services/turnInterrupt';
+import {
+	registerBatchedOutputFlush,
+	registerSessionPersistenceFlush,
+} from '../../../renderer/services/sessionPersistenceFlush';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { runningQueuedItemIds } from '../../../renderer/utils/tabHelpers';
 import { cancelContextCompaction, stopRetriesForAgent } from '../../../renderer/stores/retryStore';
@@ -773,5 +781,111 @@ describe('interruptTurn: mode parity (local, SSH, hosted)', () => {
 
 		expect(interruptMirroredAgent).toHaveBeenCalled();
 		expect(tab('tab-a').logs.some((l) => l.text === TURN_CANCELED_NOTE)).toBe(false);
+	});
+});
+
+// F-H6-4: a confirmed quit kills every turn process and exits at once, so the turn's partial reply
+// (a stream-json provider holds it in main until the turn ends) and its note are saved first.
+describe('keepTurnsCutByQuit: a quit keeps what each running turn streamed', () => {
+	const order: string[] = [];
+	const savedLogs: Array<Record<string, string[]>> = [];
+	beforeEach(() => {
+		order.length = 0;
+		savedLogs.length = 0;
+		registerBatchedOutputFlush(() => order.push('output'));
+		registerSessionPersistenceFlush(async (sessions) => {
+			order.push('save');
+			savedLogs.push(
+				Object.fromEntries(
+					(sessions ?? []).flatMap((s) =>
+						s.aiTabs.map((t) => [t.id, t.logs.map((l) => `${l.source}:${l.text}`)])
+					)
+				)
+			);
+		});
+	});
+	afterEach(() => {
+		registerBatchedOutputFlush(null);
+		registerSessionPersistenceFlush(null);
+	});
+
+	it.each(['local', 'ssh'] as const)(
+		'keeps the unsent answer as the reply, then the cut-turn note, and saves before resolving (%s)',
+		async (mode) => {
+			const { sshRemoteId, sessionSshRemoteConfig } = createModeSession(mode);
+			seedAgent({ sshRemoteId, sessionSshRemoteConfig });
+			processApi.getActiveProcesses.mockImplementation(async () => {
+				order.push('read');
+				return [
+					{
+						sessionId: 'agent-1-ai-tab-b',
+						isTerminal: false,
+						unsentAnswer: 'line 001\nline 002\n',
+					},
+					{ sessionId: 'agent-1-terminal', isTerminal: true, unsentAnswer: 'never' },
+				];
+			});
+
+			await keepTurnsCutByQuit();
+
+			expect(processApi.getActiveProcesses).toHaveBeenCalledWith({
+				includeChildProcesses: false,
+				includeUnsentAnswer: true,
+			});
+			expect(order).toEqual(['output', 'read', 'save']);
+			// The thinking row goes, as a Stop drops it; the answer is the reply; the note ends the turn.
+			const expected = ['user:go', 'stdout:line 001\nline 002\n', `system:${TURN_CANCELED_NOTE}`];
+			expect(tab('tab-b').logs.map((l) => `${l.source}:${l.text}`)).toEqual(expected);
+			expect(savedLogs[0]['tab-b']).toEqual(expected);
+			// The process is still alive until main kills it: the tab stays busy, so its queue holds.
+			expect(tab('tab-b').state).toBe('busy');
+			// A busy tab with no live process here is not cut by the quit.
+			expect(tab('tab-a').logs.map((l) => l.text)).toEqual(['go']);
+		}
+	);
+
+	it('ends on the note after output that already reached the tab', async () => {
+		seedAgent();
+		useSessionStore.setState({
+			sessions: [
+				{
+					...agent(),
+					aiTabs: agent().aiTabs.map((t) =>
+						t.id === 'tab-a'
+							? {
+									...t,
+									logs: [
+										...t.logs,
+										{ id: 'o1', timestamp: 4, source: 'stdout' as const, text: 'partial' },
+									],
+								}
+							: t
+					),
+				},
+			],
+		} as any);
+		processApi.getActiveProcesses.mockResolvedValue([
+			{ sessionId: 'agent-1-ai-tab-a', isTerminal: false },
+		]);
+
+		await keepTurnsCutByQuit();
+
+		expect(tab('tab-a').logs.map((l) => `${l.source}:${l.text}`)).toEqual([
+			'user:go',
+			'stdout:partial',
+			`system:${TURN_CANCELED_NOTE}`,
+		]);
+	});
+
+	it('changes and saves nothing when no turn runs here', async () => {
+		seedAgent();
+		processApi.getActiveProcesses.mockResolvedValue([
+			{ sessionId: 'agent-1-ai-tab-c', isTerminal: false, unsentAnswer: 'late' },
+		]);
+
+		await keepTurnsCutByQuit();
+
+		expect(tab('tab-c').logs).toEqual([]);
+		expect(order).toEqual(['output']);
 	});
 });

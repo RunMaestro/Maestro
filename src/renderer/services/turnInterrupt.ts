@@ -42,7 +42,9 @@ import {
 } from '../utils/tabHelpers';
 import { takeNextRunnableQueueItem } from '../utils/executionQueue';
 import { parseSessionId } from '../utils/sessionIdParser';
+import { canAppendToLogEntry } from '../utils/logEntries';
 import { logger } from '../utils/logger';
+import { flushBatchedOutputNow, flushSessionPersistenceNow } from './sessionPersistenceFlush';
 import {
 	interruptTurnFailure,
 	isTurnProcessInScope,
@@ -488,6 +490,61 @@ function settleStoppedTabs(sessionId: string, tabIds: Iterable<string>, note: Lo
 			aiTabs: s.aiTabs.map((t) => (ids.has(t.id) ? idleStoppedTab(t, note) : t)),
 		});
 	});
+}
+
+/**
+ * A confirmed quit cuts every turn this machine runs: main kills each process and exits a moment
+ * later, so no exit reaches the tab and nothing after this is saved. Each busy tab with a live
+ * turn process ends here the way a Stop ends it (F-H6-4): it keeps what it streamed as its reply,
+ * ends on the cut-turn note, and the transcript is saved before the quit goes on. A stream-json
+ * provider's answer is still held in main (`unsentAnswer`); output already sent sits in the
+ * batched updater and is flushed first. The tab stays busy until its process is gone, so nothing
+ * from its queue starts in the quit's last moment. Local and SSH turns alike: both are processes
+ * here. Resolves once the save landed; a failure rejects, for the caller to log.
+ */
+export async function keepTurnsCutByQuit(): Promise<void> {
+	flushBatchedOutputNow();
+	const active = await window.maestro.process.getActiveProcesses({
+		includeChildProcesses: false,
+		includeUnsentAnswer: true,
+	});
+	const cut = new Map<string, Map<string, string[]>>();
+	for (const proc of active) {
+		if (proc.isTerminal) continue;
+		const parsed = parseSessionId(proc.sessionId);
+		if (parsed.type !== 'ai-tab' || !parsed.tabId) continue;
+		const tabs = cut.get(parsed.actualSessionId) ?? new Map<string, string[]>();
+		const answers = tabs.get(parsed.tabId) ?? [];
+		if (proc.unsentAnswer?.trim()) answers.push(proc.unsentAnswer);
+		tabs.set(parsed.tabId, answers);
+		cut.set(parsed.actualSessionId, tabs);
+	}
+	let kept = false;
+	for (const [sessionId, tabs] of cut) {
+		updateSessionWith(sessionId, (s) => {
+			if (!s.aiTabs.some((t) => t.state === 'busy' && tabs.has(t.id))) return s;
+			kept = true;
+			return {
+				...s,
+				aiTabs: s.aiTabs.map((t) =>
+					t.state === 'busy' && tabs.has(t.id) ? quitCutTab(t, tabs.get(t.id)!) : t
+				),
+			};
+		});
+	}
+	if (kept) await flushSessionPersistenceNow(useSessionStore.getState().sessions);
+}
+
+/** A tab whose turn a quit cut: its streamed `answers` kept as the reply, then the cut-turn note. */
+function quitCutTab(tab: AITab, answers: readonly string[]): AITab {
+	const logs = idleStoppedTab(tab).logs;
+	for (const text of answers) {
+		const last = logs[logs.length - 1];
+		if (canAppendToLogEntry(last, 'stdout'))
+			logs[logs.length - 1] = { ...last, text: last.text + text };
+		else logs.push({ id: generateId(), timestamp: Date.now(), source: 'stdout', text });
+	}
+	return { ...tab, logs: [...logs, systemLog(TURN_CANCELED_NOTE)] };
 }
 
 /**

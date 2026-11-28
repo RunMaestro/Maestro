@@ -166,6 +166,8 @@ export interface CueProcessEntry {
 
 interface ProcessQuery {
 	includeChildProcesses?: boolean;
+	/** Also return each AI turn's answer text main still holds (`unsentAnswer`), for a quit. */
+	includeUnsentAnswer?: boolean;
 }
 
 export interface ProcessHandlerDependencies {
@@ -639,6 +641,11 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 						maestroEnvVars: p.maestroEnvVars,
 						sshRemoteCommand: p.sshRemoteCommand,
 					};
+					// A stream-json provider's answer reaches the tab only when its turn ends: a confirmed
+					// quit reads it here so the cut turn keeps what it streamed (F-H6-4).
+					if (options?.includeUnsentAnswer && !p.resultEmitted && p.streamedText) {
+						entry.unsentAnswer = p.streamedText;
+					}
 					if (options?.includeChildProcesses !== false && p.isTerminal && p.pid) {
 						const children = await getChildProcesses(p.pid);
 						if (children.length > 0) {
