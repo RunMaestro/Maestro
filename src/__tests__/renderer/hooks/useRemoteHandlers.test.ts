@@ -1042,6 +1042,7 @@ describe('useRemoteHandlers', () => {
 					} as any,
 				],
 			});
+			useSessionStore.setState({ sessions: [session] });
 			const deps = createMockDeps({
 				sessionsRef: { current: [session] },
 			});
@@ -1088,6 +1089,7 @@ describe('useRemoteHandlers', () => {
 						} as any,
 					],
 				});
+				useSessionStore.setState({ sessions: [session] });
 				const deps = createMockDeps({ sessionsRef: { current: [session] } });
 
 				renderHook(() => useRemoteHandlers(deps));
@@ -2124,6 +2126,250 @@ describe('useRemoteHandlers', () => {
 					source: 'system',
 					text: expect.stringContaining('Mention delivery failed'),
 				})
+			);
+		});
+
+		it.each([undefined, 'Host refused the native start'])(
+			'clears only its own busy reservation after a resolved nonstart (%s)',
+			async (error) => {
+				const session = createMockSession({ inputMode: 'ai' });
+				useSessionStore.setState({ sessions: [session] });
+				const sessionsRef = { current: [session] };
+				renderHook(() => useRemoteHandlers(createMockDeps({ sessionsRef })));
+				const spawn = vi.mocked(window.maestro.process.spawn);
+				spawn.mockResolvedValueOnce({ success: false, pid: 0, error });
+				const dispatch = (command: string) =>
+					getRemoteCommandHandler()(
+						new CustomEvent('maestro:remoteCommand', {
+							detail: { sessionId: session.id, command, inputMode: 'ai', receiptChannel: command },
+						})
+					);
+
+				await act(async () => dispatch('Refused'));
+				const updated = useSessionStore.getState().sessions[0];
+				const reason = error ?? 'Agent spawn was refused';
+				expect(window.maestro.process.sendRemoteCommandReceipt).toHaveBeenCalledExactlyOnceWith(
+					'Refused',
+					false,
+					`remote-spawn-error:${reason}`
+				);
+				expect(updated.state).toBe('idle');
+				expect(updated.aiTabs[0]).toMatchObject({ state: 'idle', thinkingStartTime: undefined });
+				expect(updated.aiTabs[0].logs).toContainEqual(
+					expect.objectContaining({ source: 'system', text: expect.stringContaining(reason) })
+				);
+
+				sessionsRef.current = [updated];
+				spawn.mockResolvedValueOnce({ success: true, pid: 123 });
+				await act(async () => dispatch('Retry'));
+				expect(spawn).toHaveBeenCalledTimes(2);
+				expect(window.maestro.process.sendRemoteCommandReceipt).toHaveBeenLastCalledWith(
+					'Retry',
+					true,
+					undefined
+				);
+			}
+		);
+
+		it('keeps the running tab busy when a forced spawn resolves to a nonstart', async () => {
+			const session = createBusyTabSession();
+			session.aiTabs[0].thinkingStartTime = 42;
+			useSessionStore.setState({ sessions: [session] });
+			renderHook(() => useRemoteHandlers(createMockDeps({ sessionsRef: { current: [session] } })));
+			vi.mocked(window.maestro.process.spawn).mockResolvedValueOnce({
+				success: false,
+				pid: 0,
+				error: 'Host refused the forced start',
+			});
+
+			await act(async () =>
+				getRemoteCommandHandler()(
+					new CustomEvent('maestro:remoteCommand', {
+						detail: {
+							sessionId: session.id,
+							command: 'Force',
+							inputMode: 'ai',
+							tabId: 'tab-1',
+							force: true,
+							receiptChannel: 'force',
+						},
+					})
+				)
+			);
+
+			expect(window.maestro.process.sendRemoteCommandReceipt).toHaveBeenCalledExactlyOnceWith(
+				'force',
+				false,
+				'remote-spawn-error:Host refused the forced start'
+			);
+			const updated = useSessionStore.getState().sessions[0];
+			expect(updated.state).toBe('busy');
+			expect(updated.aiTabs[0]).toMatchObject({ state: 'busy', thinkingStartTime: 42 });
+		});
+
+		it('refuses an unaddressed send before preparation if only a later read-only tab could receive it', async () => {
+			const base = createMockSession();
+			const session = createMockSession({ aiTabs: [], activeTabId: '' });
+			const restored: Session = {
+				...session,
+				activeTabId: 'tab-1',
+				aiTabs: [
+					{
+						...base.aiTabs[0],
+						createdAt: 42,
+						permissionMode: 'readonly',
+						agentSessionId: 'restored-provider-session',
+					},
+				],
+			};
+			useSessionStore.setState({ sessions: [session] });
+			const sessionsRef = { current: [session] };
+			renderHook(() => useRemoteHandlers(createMockDeps({ sessionsRef })));
+
+			await act(async () => {
+				const pending = getRemoteCommandHandler()(
+					new CustomEvent('maestro:remoteCommand', {
+						detail: {
+							sessionId: session.id,
+							command: 'Do not reroute',
+							inputMode: 'ai',
+							receiptChannel: 'missing',
+						},
+					})
+				);
+				useSessionStore.setState({ sessions: [restored] });
+				sessionsRef.current = [restored];
+				await pending;
+			});
+
+			expect(window.maestro.agents.get).not.toHaveBeenCalled();
+			expect(window.maestro.process.spawn).not.toHaveBeenCalled();
+			expect(useSessionStore.getState().sessions[0].aiTabs[0].logs).toEqual([]);
+			expect(window.maestro.process.sendRemoteCommandReceipt).toHaveBeenCalledExactlyOnceWith(
+				'missing',
+				false,
+				'no-target-tab'
+			);
+		});
+
+		it.each([
+			{ tabId: undefined, expected: 'tab-1' },
+			{ tabId: 'tab-2', expected: 'tab-2' },
+			{ tabId: 'missing', expected: undefined },
+		])('keeps the original live target for tab option $tabId', async ({ tabId, expected }) => {
+			const session = createMockSession();
+			session.aiTabs[0].agentSessionId = 'native-first';
+			session.aiTabs.push({
+				...session.aiTabs[0],
+				id: 'tab-2',
+				agentSessionId: 'native-second',
+				permissionMode: 'readonly',
+			});
+			useSessionStore.setState({ sessions: [session] });
+			const sessionsRef = { current: [session] };
+			renderHook(() => useRemoteHandlers(createMockDeps({ sessionsRef })));
+			const config = Promise.withResolvers<Awaited<ReturnType<typeof window.maestro.agents.get>>>();
+			vi.mocked(window.maestro.agents.get).mockReturnValueOnce(config.promise);
+
+			await act(async () => {
+				const pending = getRemoteCommandHandler()(
+					new CustomEvent('maestro:remoteCommand', {
+						detail: {
+							sessionId: session.id,
+							tabId,
+							command: 'Keep the target',
+							inputMode: 'ai',
+							receiptChannel: 'target',
+						},
+					})
+				);
+				const switched = { ...session, activeTabId: 'tab-2' };
+				useSessionStore.setState({ sessions: [switched] });
+				sessionsRef.current = [switched];
+				config.resolve({ command: 'claude', args: [] } as Awaited<
+					ReturnType<typeof window.maestro.agents.get>
+				>);
+				await pending;
+			});
+
+			if (!expected) {
+				expect(window.maestro.agents.get).not.toHaveBeenCalled();
+				expect(window.maestro.process.spawn).not.toHaveBeenCalled();
+				expect(window.maestro.process.sendRemoteCommandReceipt).toHaveBeenCalledExactlyOnceWith(
+					'target',
+					false,
+					'tab-not-found:missing'
+				);
+				return;
+			}
+			const explicit = expected === 'tab-2';
+			expect(window.maestro.process.spawn).toHaveBeenCalledExactlyOnceWith(
+				expect.objectContaining({
+					sessionId: `session-1-ai-${expected}`,
+					agentSessionId: explicit ? 'native-second' : 'native-first',
+					permissionMode: explicit ? 'readonly' : 'full',
+				})
+			);
+			expect(window.maestro.process.sendRemoteCommandReceipt).toHaveBeenCalledExactlyOnceWith(
+				'target',
+				true,
+				undefined
+			);
+		});
+
+		it.each([
+			['removed', 'tab-closed-before-spawn:tab-1'],
+			['replaced with the same ID', 'dispatch-target-changed'],
+			['closed and restored under the same ID', 'dispatch-target-changed'],
+			['provider session changed', 'dispatch-target-changed'],
+			['provider changed', 'dispatch-target-changed'],
+			['permission changed', 'dispatch-target-changed'],
+		])('refuses an initially selected tab %s during preparation', async (change, reason) => {
+			const session = createMockSession();
+			session.aiTabs[0].createdAt = 1;
+			session.aiTabs[0].agentSessionId = 'original-provider-session';
+			useSessionStore.setState({ sessions: [session] });
+			const sessionsRef = { current: [session] };
+			renderHook(() => useRemoteHandlers(createMockDeps({ sessionsRef })));
+			const config = Promise.withResolvers<Awaited<ReturnType<typeof window.maestro.agents.get>>>();
+			vi.mocked(window.maestro.agents.get).mockReturnValueOnce(config.promise);
+			const latest = { ...session, aiTabs: [{ ...session.aiTabs[0] }] };
+			if (change === 'removed') latest.aiTabs = [];
+			if (change === 'replaced with the same ID') latest.aiTabs[0].createdAt = 2;
+			if (change === 'provider session changed')
+				latest.aiTabs[0].agentSessionId = 'new-provider-session';
+			if (change === 'provider changed') latest.toolType = 'codex';
+			if (change === 'permission changed') latest.aiTabs[0].permissionMode = 'readonly';
+
+			await act(async () => {
+				const pending = getRemoteCommandHandler()(
+					new CustomEvent('maestro:remoteCommand', {
+						detail: {
+							sessionId: session.id,
+							tabId: 'tab-1',
+							command: 'Do not reuse',
+							inputMode: 'ai',
+							force: true,
+							receiptChannel: 'changed',
+						},
+					})
+				);
+				if (change === 'closed and restored under the same ID')
+					useSessionStore.setState({ sessions: [{ ...session, aiTabs: [] }] });
+				useSessionStore.setState({ sessions: [latest] });
+				sessionsRef.current = [latest];
+				config.resolve({ command: 'claude', args: [] } as Awaited<
+					ReturnType<typeof window.maestro.agents.get>
+				>);
+				await pending;
+			});
+
+			expect(window.maestro.process.spawn).not.toHaveBeenCalled();
+			expect(useSessionStore.getState().sessions[0]).toEqual(latest);
+			expect(window.maestro.process.sendRemoteCommandReceipt).toHaveBeenCalledExactlyOnceWith(
+				'changed',
+				false,
+				reason
 			);
 		});
 

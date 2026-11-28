@@ -160,7 +160,10 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 
 	useEffect(() => {
 		const pendingRemoteStarts = new Set<string>();
-		const handleRemoteCommand = async (event: Event) => {
+		const runRemoteCommand = async (
+			event: Event,
+			targetLifetime: { removed: boolean; dispose?: () => void }
+		) => {
 			const customEvent = event as CustomEvent<{
 				sessionId: string;
 				command: string;
@@ -373,6 +376,32 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 			// admission stays with its native owner. The receipt is the host's: it took the
 			// message, or it said why not in a toast.
 			const hostedTarget = pianolaDispatchId ? undefined : hostedTargetOf(session);
+			if (!targetTab && !hostedTarget) {
+				const mentionOnly = planCrossAgentMentions(
+					command,
+					sessionId,
+					mentionRouting
+				)?.suppressLocal;
+				reportDelivery(false, mentionOnly ? 'no-target-tab-for-mention' : 'no-target-tab');
+				return;
+			}
+			const commandText = command.trim();
+			const resolvesAsCommand =
+				commandText.startsWith('/') && (!literalPrompt || session.toolType === 'grok');
+			if (targetTab && !hostedTarget && !resolvesAsCommand) {
+				const { id, createdAt } = targetTab;
+				const isPresent = (sessions: Session[]) =>
+					sessions
+						.find((live) => live.id === sessionId && live.createdAt === session.createdAt)
+						?.aiTabs.some((tab) => tab.id === id && tab.createdAt === createdAt) === true;
+				targetLifetime.removed = !isPresent(useSessionStore.getState().sessions);
+				// A closed tab can be restored with the same saved ID and creation time.
+				targetLifetime.dispose = useSessionStore.subscribe((live, previous) => {
+					if (!targetLifetime.removed && live.sessions !== previous.sessions)
+						targetLifetime.removed = !isPresent(live.sessions);
+				});
+			}
+
 			const sendToHost = async (namesTab = false) => {
 				const receipt = await sendHostedTurn(
 					session,
@@ -460,12 +489,6 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 				reportDelivery(false, 'tab-busy');
 				return;
 			}
-
-			// Slash text a local dispatch resolves as a command (queued, refused, or unknown) names
-			// nothing; anything else names the tab it lands in.
-			const commandText = command.trim();
-			const resolvesAsCommand =
-				commandText.startsWith('/') && (!literalPrompt || session.toolType === 'grok');
 
 			if (hostedTarget) {
 				// Named from the dispatched text as a local dispatch names it, so the tab and its
@@ -678,9 +701,19 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 				return;
 			}
 
+			if (!targetTab) {
+				reportDelivery(false, 'no-target-tab');
+				return;
+			}
+			const { id: dispatchTabId, createdAt: tabCreatedAt } = targetTab;
+			const tabAgentSessionId = targetTab.agentSessionId ?? null;
+			const effectivePermissionMode =
+				targetTab.readOnlyMode === true ? 'readonly' : resolveTabPermissionMode(targetTab);
+			const isReadOnly = effectivePermissionMode === 'readonly';
+
 			let busyOwner: { tabId: string; boundaryId: string; startedAt: number } | undefined;
 			let pendingStartId: string | undefined;
-			let dispatchTarget: { tabId: string; processId: string } | undefined;
+			let targetSessionId: string | undefined;
 			try {
 				// Managed sends read the same host prompt as the spawn guard. Resolve it
 				// after routing so a customized default remains literal image prompt text.
@@ -703,29 +736,6 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 					return;
 				}
 
-				// The agent-config await above is a real microtask gap. Re-check
-				// that the tab we resolved still exists; if it was closed in the
-				// interim, abort before spawning so the agent doesn't start with
-				// a `${sessionId}-ai-${tabId}` route that nothing reads from.
-				if (writeTabId) {
-					const liveSession = sessionsRef.current.find((s) => s.id === sessionId);
-					const tabStillExists = liveSession?.aiTabs?.some((t) => t.id === writeTabId);
-					if (!tabStillExists) {
-						logger.warn(
-							`[Remote] Target tab "${writeTabId}" was closed before spawn - dropping command`
-						);
-						reportDelivery(false, `tab-closed-before-spawn:${writeTabId}`);
-						return;
-					}
-				}
-
-				const tabAgentSessionId = targetTab?.agentSessionId;
-				const isReadOnly =
-					targetTab?.readOnlyMode === true || targetTab?.permissionMode === 'readonly';
-				const effectivePermissionMode = isReadOnly
-					? 'readonly'
-					: resolveTabPermissionMode(targetTab);
-
 				// Filter out YOLO/skip-permissions flags when read-only mode is active
 				const agentArgs = agent.args ?? [];
 				const spawnArgs = isReadOnly ? filterYoloArgs(agentArgs, agent) : [...agentArgs];
@@ -734,7 +744,7 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 
 				const appendSystemPrompt = await prepareMaestroSystemPrompt({
 					session,
-					activeTabId: targetTab?.id,
+					activeTabId: dispatchTabId,
 				});
 
 				const remoteImages = images && images.length > 0 ? images : undefined;
@@ -762,10 +772,29 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 					const s = prev.find((entry) => entry.id === sessionId);
 					if (!s) return prev;
 
-					const resolvedWriteTabId = writeTabId ?? s.activeTabId;
-					const currentTab = s.aiTabs?.find((tab) => tab.id === resolvedWriteTabId);
+					const currentTab = s.aiTabs?.find((tab) => tab.id === dispatchTabId);
 					if (!currentTab) {
-						refusal = `tab-closed-before-spawn:${resolvedWriteTabId}`;
+						refusal = `tab-closed-before-spawn:${dispatchTabId}`;
+						return prev;
+					}
+					const livePermissionMode =
+						currentTab.readOnlyMode === true ? 'readonly' : resolveTabPermissionMode(currentTab);
+					// The prepared spawn belongs to the original tab and provider binding.
+					if (
+						targetLifetime.removed ||
+						s.createdAt !== session.createdAt ||
+						s.toolType !== session.toolType ||
+						s.cwd !== session.cwd ||
+						currentTab.createdAt !== tabCreatedAt ||
+						(currentTab.agentSessionId ?? null) !== tabAgentSessionId ||
+						livePermissionMode !== effectivePermissionMode ||
+						canonicalJson(currentTab.nativeSessionBinding ?? null) !==
+							canonicalJson(targetTab.nativeSessionBinding ?? null) ||
+						canonicalJson(s.sessionSshRemoteConfig ?? null) !==
+							canonicalJson(session.sessionSshRemoteConfig ?? null) ||
+						canonicalJson(s.customEnvVars ?? null) !== canonicalJson(session.customEnvVars ?? null)
+					) {
+						refusal = 'dispatch-target-changed';
 						return prev;
 					}
 					const processId = `${sessionId}-ai-${currentTab.id}`;
@@ -776,7 +805,7 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 						return prev;
 					}
 
-					dispatchTarget = { tabId: currentTab.id, processId };
+					targetSessionId = processId;
 					const startedAt = userLogEntry.timestamp;
 					if (currentTab.state !== 'busy') {
 						busyOwner = { tabId: currentTab.id, boundaryId: userLogEntry.id, startedAt };
@@ -809,11 +838,10 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 							: entry
 					);
 				});
-				if (!dispatchTarget) {
+				if (!targetSessionId) {
 					reportDelivery(false, refusal);
 					return;
 				}
-				const { tabId: dispatchTabId, processId: targetSessionId } = dispatchTarget;
 
 				logger.info('[Remote] Spawning agent:', undefined, {
 					maestroSessionId: sessionId,
@@ -886,7 +914,7 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 
 				try {
 					// Spawn agent with the prompt
-					await window.maestro.process.spawn({
+					const spawnResult = await window.maestro.process.spawn({
 						sessionId: targetSessionId,
 						transcriptBoundaryId: userLogEntry.id,
 						pianolaDispatchId,
@@ -916,6 +944,8 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 						sessionCustomContextWindow: session.customContextWindow,
 						sessionSshRemoteConfig: session.sessionSshRemoteConfig,
 					});
+					if (spawnResult?.success === false)
+						throw new Error(spawnResult.error ?? 'Agent spawn was refused');
 				} finally {
 					clearTimeout(ackTimer);
 				}
@@ -964,11 +994,11 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 				};
 				setSessions((prev) =>
 					prev.map((s) => {
-						if (s.id !== sessionId) return s;
-						// Mirror the success path: route the error log to the same tab
-						// we tried to write into, falling back to active when unset.
-						const resolvedWriteTabId = dispatchTarget?.tabId ?? writeTabId ?? s.activeTabId;
-						const tab = s.aiTabs?.find((t) => t.id === resolvedWriteTabId);
+						if (targetLifetime.removed || s.id !== sessionId || s.createdAt !== session.createdAt)
+							return s;
+						const tab = s.aiTabs?.find(
+							(t) => t.id === dispatchTabId && t.createdAt === tabCreatedAt
+						);
 						if (!tab) {
 							logger.error(
 								'[runAICommand error] Target tab not found in session - dropping error log'
@@ -979,7 +1009,7 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 						const withLog = {
 							...s,
 							aiTabs: s.aiTabs.map((tab) =>
-								tab.id === resolvedWriteTabId ? { ...tab, logs: [...tab.logs, errorLogEntry] } : tab
+								tab.id === dispatchTabId ? { ...tab, logs: [...tab.logs, errorLogEntry] } : tab
 							),
 						};
 						// A failed preparation owns no busy state. After acquisition, settle only
@@ -997,6 +1027,14 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 				);
 			} finally {
 				if (pendingStartId) pendingRemoteStarts.delete(pendingStartId);
+			}
+		};
+		const handleRemoteCommand = async (event: Event) => {
+			const targetLifetime: { removed: boolean; dispose?: () => void } = { removed: false };
+			try {
+				await runRemoteCommand(event, targetLifetime);
+			} finally {
+				targetLifetime.dispose?.();
 			}
 		};
 		window.addEventListener('maestro:remoteCommand', handleRemoteCommand);
