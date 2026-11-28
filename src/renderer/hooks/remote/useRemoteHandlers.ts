@@ -747,6 +747,68 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 					tabAgentSessionId
 				);
 
+				// Add user message to target tab's logs and set state to busy
+				const userLogEntry: LogEntry = {
+					id: generateId(),
+					timestamp: Date.now(),
+					source: 'user',
+					text: promptToSend,
+					...(remoteImages && { images: remoteImages }),
+				};
+
+				let refusal: string | undefined = 'session-not-found';
+				setSessions((prev) => {
+					const s = prev.find((entry) => entry.id === sessionId);
+					if (!s) return prev;
+
+					const resolvedWriteTabId = writeTabId ?? s.activeTabId;
+					const currentTab = s.aiTabs?.find((tab) => tab.id === resolvedWriteTabId);
+					if (!currentTab) {
+						refusal = `tab-closed-before-spawn:${resolvedWriteTabId}`;
+						return prev;
+					}
+					// Config and prompt preparation can let another send acquire this tab.
+					// Check live busy in the same store update that appends the user row.
+					if (currentTab.state === 'busy' && !force) {
+						refusal = 'tab-busy';
+						return prev;
+					}
+
+					refusal = undefined;
+					const startedAt = userLogEntry.timestamp;
+					if (currentTab.state !== 'busy')
+						busyOwner = { tabId: currentTab.id, boundaryId: userLogEntry.id, startedAt };
+					const updatedAiTabs = s.aiTabs.map((tab) =>
+						tab === currentTab
+							? {
+									...tab,
+									state: 'busy' as const,
+									thinkingStartTime: busyOwner ? startedAt : tab.thinkingStartTime,
+									logs: [...tab.logs, userLogEntry],
+									...codifyTurnSettings(tab, s),
+								}
+							: tab
+					);
+
+					return prev.map((entry) =>
+						entry === s
+							? {
+									...s,
+									state: 'busy' as SessionState,
+									busySource: 'ai',
+									thinkingStartTime: Date.now(),
+									currentCycleTokens: 0,
+									currentCycleBytes: 0,
+									aiTabs: updatedAiTabs,
+								}
+							: entry
+					);
+				});
+				if (refusal) {
+					reportDelivery(false, refusal);
+					return;
+				}
+
 				logger.info('[Remote] Spawning agent:', undefined, {
 					maestroSessionId: sessionId,
 					targetSessionId,
@@ -772,56 +834,6 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 				if (targetTab) {
 					requestTabAutoNameForMessage(session, targetTab.id, command, 'remote');
 				}
-
-				// Add user message to target tab's logs and set state to busy
-				const userLogEntry: LogEntry = {
-					id: generateId(),
-					timestamp: Date.now(),
-					source: 'user',
-					text: promptToSend,
-					...(remoteImages && { images: remoteImages }),
-				};
-
-				setSessions((prev) =>
-					prev.map((s) => {
-						if (s.id !== sessionId) return s;
-
-						// Pin the target tab id so we don't accidentally write into a
-						// different active tab if the user switched while we awaited
-						// the agent config above.
-						const resolvedWriteTabId = writeTabId ?? s.activeTabId;
-						const currentTab = s.aiTabs?.find((tab) => tab.id === resolvedWriteTabId);
-						if (!currentTab) {
-							logger.error('[runAICommand] Target tab not found in session - dropping user log');
-							return s;
-						}
-
-						const startedAt = userLogEntry.timestamp;
-						if (currentTab.state !== 'busy')
-							busyOwner = { tabId: currentTab.id, boundaryId: userLogEntry.id, startedAt };
-						const updatedAiTabs = s.aiTabs.map((tab) =>
-							tab === currentTab
-								? {
-										...tab,
-										state: 'busy' as const,
-										thinkingStartTime: busyOwner ? startedAt : tab.thinkingStartTime,
-										logs: [...tab.logs, userLogEntry],
-										...codifyTurnSettings(tab, s),
-									}
-								: tab
-						);
-
-						return {
-							...s,
-							state: 'busy' as SessionState,
-							busySource: 'ai',
-							thinkingStartTime: Date.now(),
-							currentCycleTokens: 0,
-							currentCycleBytes: 0,
-							aiTabs: updatedAiTabs,
-						};
-					})
-				);
 
 				// Agent Resilience: snapshot the prompt BEFORE spawning so a
 				// transient failure can auto-resend it.

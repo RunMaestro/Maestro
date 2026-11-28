@@ -1845,6 +1845,115 @@ describe('useRemoteHandlers', () => {
 			expect(window.maestro.process.spawn).not.toHaveBeenCalled();
 		});
 
+		it.each([
+			{ scenario: 'the first spawn fails', starts: false, force: false },
+			{ scenario: 'the first spawn succeeds', starts: true, force: false },
+			{ scenario: 'the second send explicitly forces', starts: true, force: true },
+		])(
+			'atomically acquires the live target after overlapping config lookups when $scenario',
+			async ({ starts, force }) => {
+				const session = createMockSession({ inputMode: 'ai' });
+				useSessionStore.setState({ sessions: [session] });
+				const sessionsRef = { current: [session] };
+				renderHook(() => useRemoteHandlers(createMockDeps({ sessionsRef })));
+				const handler = getRemoteCommandHandler();
+
+				type AgentConfig = Awaited<ReturnType<typeof window.maestro.agents.get>>;
+				const config = {
+					command: 'claude',
+					path: '/usr/local/bin/claude',
+					args: [],
+				} as AgentConfig;
+				const firstConfig = Promise.withResolvers<AgentConfig>();
+				const secondConfig = Promise.withResolvers<AgentConfig>();
+				vi.mocked(window.maestro.agents.get)
+					.mockReturnValueOnce(firstConfig.promise)
+					.mockReturnValueOnce(secondConfig.promise);
+				const firstSpawn =
+					Promise.withResolvers<Awaited<ReturnType<typeof window.maestro.process.spawn>>>();
+				const started = { pid: 123, success: true };
+				const spawn = vi.mocked(window.maestro.process.spawn);
+				spawn
+					.mockRejectedValue(new Error('Second spawn refused'))
+					.mockReturnValueOnce(firstSpawn.promise);
+				const send = (command: string, force = false) =>
+					handler(
+						new CustomEvent('maestro:remoteCommand', {
+							detail: {
+								sessionId: 'session-1',
+								tabId: 'tab-1',
+								command,
+								inputMode: 'ai',
+								receiptChannel: command,
+								force,
+							},
+						})
+					);
+				const getTab = () => useSessionStore.getState().sessions[0].aiTabs[0];
+				const userRows = () =>
+					getTab()
+						.logs.filter((entry) => entry.source === 'user')
+						.map((entry) => entry.text);
+				const receipt = window.maestro.process.sendRemoteCommandReceipt;
+
+				await act(async () => {
+					const first = send('First');
+					const second = send('Second', force);
+					expect(window.maestro.agents.get).toHaveBeenCalledTimes(2);
+					firstConfig.resolve(config);
+					await vi.waitFor(() => expect(spawn).toHaveBeenCalledTimes(1));
+					expect(userRows()).toEqual(['First']);
+
+					if (starts) {
+						firstSpawn.resolve(started);
+						await first;
+					}
+					const firstStartTime = getTab().thinkingStartTime;
+					secondConfig.resolve(config);
+					await second;
+
+					if (!starts) {
+						firstSpawn.reject(new Error('First spawn refused'));
+						await first;
+					}
+					if (force) {
+						expect(spawn).toHaveBeenCalledTimes(2);
+						expect(userRows()).toEqual(['First', 'Second']);
+						expect(getTab()).toMatchObject({ state: 'busy', thinkingStartTime: firstStartTime });
+						expect(receipt).toHaveBeenCalledWith(
+							'Second',
+							false,
+							'remote-spawn-error:Second spawn refused'
+						);
+						return;
+					}
+					expect(spawn).toHaveBeenCalledTimes(1);
+					expect(userRows()).toEqual(['First']);
+					expect(receipt).toHaveBeenCalledWith('Second', false, 'tab-busy');
+					expect(requestTabAutoNameForMessage).toHaveBeenCalledTimes(1);
+					if (starts) {
+						expect(getTab()).toMatchObject({ state: 'busy', thinkingStartTime: firstStartTime });
+						expect(receipt).toHaveBeenCalledWith('First', true, undefined);
+						return;
+					}
+					expect(getTab().state).toBe('idle');
+					expect(useSessionStore.getState().sessions[0].state).toBe('idle');
+					expect(receipt).toHaveBeenCalledWith(
+						'First',
+						false,
+						'remote-spawn-error:First spawn refused'
+					);
+
+					spawn.mockResolvedValue(started);
+					sessionsRef.current = useSessionStore.getState().sessions;
+					await send('Retry');
+					expect(spawn).toHaveBeenCalledTimes(2);
+					expect(userRows()).toEqual(['First', 'Retry']);
+					expect(receipt).toHaveBeenCalledWith('Retry', true, undefined);
+				});
+			}
+		);
+
 		it.each(['image prompt', 'agent config'])(
 			'keeps the tab busy when a concurrent turn starts before the %s lookup fails',
 			async (lookup) => {
