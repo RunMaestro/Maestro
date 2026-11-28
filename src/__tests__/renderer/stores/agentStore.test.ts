@@ -3211,6 +3211,45 @@ describe('agentStore', () => {
 			consoleSpy.mockRestore();
 		});
 
+		it('releases the active tab it dispatched to when an item with no tabId is refused', async () => {
+			mockSpawn.mockResolvedValueOnce({ success: false, pid: 0, error: 'remote not found' });
+			const consoleSpy = vi.spyOn(logger, 'error').mockImplementation(() => {});
+			const session = createMockSession({
+				id: 'session-1',
+				state: 'busy',
+				aiTabs: [
+					{
+						id: 'tab-1',
+						agentSessionId: null,
+						name: null,
+						starred: false,
+						logs: [],
+						inputValue: '',
+						stagedImages: [],
+						createdAt: Date.now(),
+						state: 'busy',
+					},
+				],
+				activeTabId: 'tab-1',
+			});
+			useSessionStore.getState().setSessions([session]);
+			const item = createQueuedItem({ tabId: undefined, text: 'No tab' });
+
+			await expect(
+				useAgentStore.getState().processQueuedItem('session-1', item, defaultDeps)
+			).rejects.toThrow('remote not found');
+
+			const updated = useSessionStore.getState().sessions[0];
+			expect(updated.aiTabs[0].state).toBe('idle');
+			expect(updated.aiTabs[0].logs).toEqual([
+				expect.objectContaining({
+					source: 'error',
+					text: expect.stringContaining('remote not found'),
+				}),
+			]);
+			consoleSpy.mockRestore();
+		});
+
 		it('targets the queued item tab, not whatever tab is currently active, when spawn throws', async () => {
 			mockSpawn.mockRejectedValueOnce(new Error('Spawn failed'));
 			const consoleSpy = vi.spyOn(logger, 'error').mockImplementation(() => {});

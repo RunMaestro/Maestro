@@ -1165,6 +1165,9 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 			const isTransientCollision =
 				isSpawnCollision && noteSpawnCollision(item.id) < SPAWN_COLLISION_MAX_ATTEMPTS;
 			if (!isTransientCollision) clearSpawnCollision(item.id);
+			// An item with no tabId was dispatched to the active tab. Recover THAT
+			// tab: releasing an undefined tab left it Thinking with nothing running.
+			const recoveryItem = item.tabId ? item : { ...item, tabId: targetTab.id };
 			const errorLogEntry: LogEntry = {
 				id: generateId(),
 				timestamp: Date.now(),
@@ -1176,7 +1179,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 					if (s.id !== sessionId) return s;
 					let recovered = applyQueuedItemDispatchFailure(
 						s,
-						isTransientCollision ? item : { ...item, paused: true },
+						isTransientCollision ? recoveryItem : { ...recoveryItem, paused: true },
 						{ collision: isTransientCollision || liveCommandOwner }
 					);
 					if (commandSynopsisWritten && recovered.pendingAICommandForSynopsis === item.command) {
@@ -1187,7 +1190,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 					}
 					if (isTransientCollision) return recovered;
 
-					const resolvedTabId = item.tabId ?? s.activeTabId;
+					const resolvedTabId = recoveryItem.tabId;
 					const targetTabExists = recovered.aiTabs?.some((tab) => tab.id === resolvedTabId);
 					if (!targetTabExists) {
 						logger.error(
