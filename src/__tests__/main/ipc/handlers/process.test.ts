@@ -3178,9 +3178,11 @@ describe('process IPC handlers', () => {
 			};
 
 			it('ignores transport settings owned by a different default harness', async () => {
-				persist([{ id: 'codex-agent', toolType: 'claude-code', codexTransport: 'app-server' }]);
+				// A stored `exec` opt-out on a Claude Code agent does not reach a Codex
+				// tab of it: the turn runs on the Codex default (app-server).
+				persist([{ id: 'codex-agent', toolType: 'claude-code', codexTransport: 'exec' }]);
 				const spawnCall = await spawnCodex();
-				expect(spawnCall.codexTransport).toBe('exec');
+				expect(spawnCall.codexTransport).toBe('app-server');
 			});
 
 			it('passes app-server when the persisted agent opted in', async () => {
