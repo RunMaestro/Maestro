@@ -7,6 +7,7 @@ import {
 	validateMemoryCommandSelection,
 	isMemoryCommandDraft,
 	MEMORY_COMMAND_MAX_BYTES,
+	type MemoryCommandFileSelection,
 } from '../../shared/memoryCommandDraft';
 import { resolveBackgroundFlag } from '../../shared/focusPlacement';
 
@@ -24,7 +25,7 @@ export function registerMemoryCommandCommands(program: Command): void {
 		try {
 			const options = command.opts();
 			let fileValue: unknown;
-			const source =
+			const source: MemoryCommandFileSelection | undefined =
 				action === 'select' && !options.file
 					? {
 							sourceAgentId: options.agent,
@@ -36,9 +37,34 @@ export function registerMemoryCommandCommands(program: Command): void {
 				action === 'select' &&
 				(source
 					? !source.sourceAgentId || !source.relativePath || !source.generatorAgentId
-					: options.agent || options.memory || options.generator)
+					: options.agent ||
+						options.memory ||
+						options.generator ||
+						options.snapshot ||
+						options.start !== undefined ||
+						options.end !== undefined)
 			)
 				throw new Error('MemoryCommandInvalid');
+			if (source) {
+				if (options.snapshot) {
+					const snapshot = resolveCliPath(options.snapshot);
+					if ((await stat(snapshot)).size > MEMORY_COMMAND_MAX_BYTES)
+						throw new Error('MemoryCommandInvalid');
+					source.textSnapshot = await readFile(snapshot, 'utf8');
+					if (Buffer.byteLength(source.textSnapshot) > MEMORY_COMMAND_MAX_BYTES)
+						throw new Error('MemoryCommandInvalid');
+				}
+				if (options.start !== undefined || options.end !== undefined) {
+					if (!/^\d+$/.test(options.start ?? '') || !/^\d+$/.test(options.end ?? ''))
+						throw new Error('MemoryCommandInvalid');
+					const start = Number(options.start);
+					const end = Number(options.end);
+					if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || end <= start)
+						throw new Error('MemoryCommandInvalid');
+					source.selection = { start, end };
+				}
+			}
+
 			if ((action === 'select' && !source) || action === 'save') {
 				const file = resolveCliPath(options.file);
 				// Bound the JSON envelope too; validation separately bounds the UTF-8 snapshot.
@@ -88,6 +114,9 @@ export function registerMemoryCommandCommands(program: Command): void {
 		.option('--agent <id>', 'Source agent ID')
 		.option('--memory <name>', 'Memory Viewer entry name relative to the agent memory root')
 		.option('--generator <id>', 'Configured Codex drafting agent ID')
+		.option('--snapshot <path>', 'Use this explicit UTF-8 snapshot of the bound memory entry')
+		.option('--start <offset>', 'Start of the selected excerpt in UTF-16 code units')
+		.option('--end <offset>', 'Exclusive end of the selected excerpt in UTF-16 code units')
 		.option('--file <path>', 'Explicit selection JSON file, instead of agent/memory/generator')
 		.option('--viewer <id>', 'Workflow owner namespace (reuse for subsequent verbs)', 'cli')
 		.option('--json', 'Output JSON')

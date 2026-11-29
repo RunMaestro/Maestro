@@ -10,6 +10,7 @@ const execFileAsync = promisify(execFile);
 
 export interface ExecOptions {
 	input?: string; // Content to write to stdin
+	signal?: AbortSignal;
 	/** Timeout in milliseconds. If the process exceeds this, it is killed and an error is returned. */
 	timeout?: number;
 	/**
@@ -95,6 +96,7 @@ export function needsWindowsShell(command: string): boolean {
  */
 const EXEC_OPTIONS_FIELD_NAMES: Record<keyof ExecOptions, true> = {
 	input: true,
+	signal: true,
 	timeout: true,
 	env: true,
 };
@@ -123,6 +125,7 @@ function resolveExecOptions(options: ExecOptions | NodeJS.ProcessEnv | undefined
 	env: NodeJS.ProcessEnv | undefined;
 	input: string | undefined;
 	timeout: number | undefined;
+	signal?: AbortSignal;
 } {
 	if (!options) {
 		return { env: undefined, input: undefined, timeout: undefined };
@@ -138,7 +141,7 @@ function resolveExecOptions(options: ExecOptions | NodeJS.ProcessEnv | undefined
 		('env' in opts && opts.env !== null && typeof opts.env === 'object');
 
 	if (isExecOptions) {
-		return { env: opts.env, input: opts.input, timeout: opts.timeout };
+		return { env: opts.env, input: opts.input, timeout: opts.timeout, signal: opts.signal };
 	}
 	// Legacy signature: the whole object is the env to use.
 	return { env: options as NodeJS.ProcessEnv, input: undefined, timeout: undefined };
@@ -162,11 +165,11 @@ export async function execFileNoThrow(
 	cwd?: string,
 	options?: ExecOptions | NodeJS.ProcessEnv
 ): Promise<ExecResult> {
-	const { env, input, timeout } = resolveExecOptions(options);
+	const { env, input, timeout, signal } = resolveExecOptions(options);
 
 	// If input is provided, use spawn instead of execFile to write to stdin
 	if (input !== undefined) {
-		return execFileWithInput(command, args, cwd, input, timeout, env);
+		return execFileWithInput(command, args, cwd, input, timeout, env, signal);
 	}
 
 	try {
@@ -181,6 +184,7 @@ export async function execFileNoThrow(
 			maxBuffer: EXEC_MAX_BUFFER,
 			shell: useShell,
 			timeout,
+			signal,
 		});
 
 		return {
@@ -381,8 +385,10 @@ async function execFileWithInput(
 	cwd: string | undefined,
 	input: string,
 	timeout?: number,
-	env?: NodeJS.ProcessEnv
+	env?: NodeJS.ProcessEnv,
+	signal?: AbortSignal
 ): Promise<ExecResult> {
+	if (signal?.aborted) return { stdout: '', stderr: '', exitCode: 'ABORT_ERR' };
 	return new Promise((resolve) => {
 		const useShell = isWindows() && needsWindowsShell(command);
 
@@ -395,7 +401,15 @@ async function execFileWithInput(
 
 		let stdout = '';
 		let stderr = '';
-		let killed = false;
+		let stoppedBy: 'ETIMEDOUT' | 'ABORT_ERR' | undefined;
+		const stop = (reason: 'ETIMEDOUT' | 'ABORT_ERR') => {
+			if (stoppedBy) return;
+			stoppedBy = reason;
+			if (child.pid) killProcessTreeNow(child.pid, { label: `exec:${command}` });
+			else child.kill();
+		};
+		const abort = () => stop('ABORT_ERR');
+		signal?.addEventListener('abort', abort, { once: true });
 		let settled = false;
 		let stdinError: NodeJS.ErrnoException | undefined;
 		let timer: ReturnType<typeof setTimeout> | undefined;
@@ -403,20 +417,20 @@ async function execFileWithInput(
 			if (settled) return;
 			settled = true;
 			clearTimeout(timer);
+			signal?.removeEventListener('abort', abort);
 			resolve(result);
 		};
-		const timeoutResult = (): ExecResult => ({
+		const stopResult = (): ExecResult => ({
 			stdout,
-			stderr: `${stderr}\nETIMEDOUT: process timed out after ${timeout}ms`,
-			exitCode: 'ETIMEDOUT',
+			stderr:
+				stoppedBy === 'ETIMEDOUT'
+					? `${stderr}\nETIMEDOUT: process timed out after ${timeout}ms`
+					: stderr,
+			exitCode: stoppedBy!,
 		});
 
 		if (timeout && timeout > 0) {
-			timer = setTimeout(() => {
-				killed = true;
-				if (child.pid) killProcessTreeNow(child.pid, { label: `exec:${command}` });
-				else child.kill();
-			}, timeout);
+			timer = setTimeout(() => stop('ETIMEDOUT'), timeout);
 		}
 
 		child.stdout?.on('data', (data) => {
@@ -428,12 +442,12 @@ async function execFileWithInput(
 		// A cancelled run resolves on exit, not close: a descendant that inherited
 		// the pipes must not hold the operation open after the tree is terminated.
 		child.on('exit', () => {
-			if (killed) settle(timeoutResult());
+			if (stoppedBy) settle(stopResult());
 		});
 		child.on('close', (code) => {
 			settle(
-				killed
-					? timeoutResult()
+				stoppedBy
+					? stopResult()
 					: {
 							stdout,
 							stderr: stdinError ? `${stderr}${stderr ? '\n' : ''}${stdinError.message}` : stderr,

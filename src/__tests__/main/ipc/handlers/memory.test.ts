@@ -204,14 +204,6 @@ describe('memory IPC selected provider scope', () => {
 			await expect(call('read', ['note.md'], session.id)).resolves.toEqual({
 				success: true,
 				content: `account-${index} marker`,
-				sourceRef: {
-					provider: 'grok',
-					kind: 'translated-knowledge',
-					sourceAgentId: session.id,
-					location: { kind: 'local' },
-					binding: expect.stringMatching(/^[0-9a-f]{64}$/),
-					relativePath: 'note.md',
-				},
 			});
 		}
 		await expect(call('write', ['note.md', 'updated-a'], sessions[0].id)).resolves.toEqual({
@@ -228,6 +220,23 @@ describe('memory IPC selected provider scope', () => {
 		});
 	});
 
+	it('preserves ordinary Claude reads through a previously readable symlink', async () => {
+		vi.mocked(execGitReadOnly).mockResolvedValue({ exitCode: 1, stdout: '', stderr: '' });
+		const session = sessions[0];
+		session.toolType = 'claude-code';
+		const account = path.join(root, 'claude');
+		session.customEnvVars = { CLAUDE_CONFIG_DIR: account };
+		const directory = resolveClaudeMemoryPath(project, account);
+		await fs.mkdir(directory, { recursive: true });
+		const target = path.join(root, 'shared-note.md');
+		await fs.writeFile(target, 'Previously readable note');
+		await fs.symlink(target, path.join(directory, 'note.md'));
+		await expect(call('read', ['note.md'], session.id)).resolves.toEqual({
+			success: true,
+			content: 'Previously readable note',
+		});
+	});
+
 	it('resolves Claude native memory from each selected account and preserves unsupported reference providers', async () => {
 		vi.mocked(execGitReadOnly).mockResolvedValue({ exitCode: 1, stdout: '', stderr: '' });
 		for (const [index, session] of sessions.entries()) {
@@ -240,14 +249,6 @@ describe('memory IPC selected provider scope', () => {
 			await expect(call('read', ['note.md'], session.id)).resolves.toEqual({
 				success: true,
 				content: `claude-${index}`,
-				sourceRef: {
-					provider: 'claude-code',
-					kind: 'claude-project',
-					sourceAgentId: session.id,
-					location: { kind: 'local' },
-					binding: expect.stringMatching(/^[0-9a-f]{64}$/),
-					relativePath: 'note.md',
-				},
 			});
 		}
 		for (const provider of ['antigravity'] as const) {

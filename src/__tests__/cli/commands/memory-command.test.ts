@@ -92,6 +92,41 @@ describe('registered memory-command CLI verbs', () => {
 		);
 		expect(readFile).not.toHaveBeenCalled();
 	});
+	it('sends a bounded editable snapshot and UTF-16 excerpt with the host-resolved entry', async () => {
+		const textSnapshot = 'Skip 😀Compare reports.';
+		vi.mocked(readFile).mockResolvedValueOnce(textSnapshot);
+		await run([
+			'select',
+			'--agent',
+			'claude-source',
+			'--memory',
+			'review.md',
+			'--generator',
+			'codex-generator',
+			'--snapshot',
+			'local-draft.md',
+			'--start',
+			'5',
+			'--end',
+			'23',
+		]);
+		expect(sendSimpleCommand).toHaveBeenCalledWith(
+			{
+				type: 'memory_command',
+				action: 'select',
+				viewerId: 'cli',
+				source: {
+					sourceAgentId: 'claude-source',
+					relativePath: 'review.md',
+					generatorAgentId: 'codex-generator',
+					textSnapshot,
+					selection: { start: 5, end: 23 },
+				},
+			},
+			'memory_command_result'
+		);
+	});
+
 	it.each([
 		{ args: ['--agent', 'claude-source'] },
 		{ args: ['--file', 'snapshot.json', '--generator', 'codex-generator'] },

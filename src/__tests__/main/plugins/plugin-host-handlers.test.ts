@@ -43,7 +43,6 @@ import { MAESTRO_PUBLISHER_KEYS } from '../../../shared/plugins/publisher-keys';
 import { RELAY_PUBLISHER_KEY } from '../../../shared/plugins/relay-identity';
 import relayRelease from '../../shared/plugins/fixtures/relay-release-question.json';
 import { MemoryCommandDraftService } from '../../../main/plugins/memory-command-draft';
-import { createPluginHeadlessAgentRunner } from '../../../main/plugins/plugin-headless-agent-runner';
 import type { SessionInfo } from '../../../shared/types';
 import type { MemoryCommandSelection } from '../../../shared/memoryCommandDraft';
 import type { AgentSendProgressEvent } from '../../../shared/plugins/rpc-protocol';
@@ -3516,7 +3515,6 @@ describe('request-bound memory command draft RPCs', () => {
 	let invalidateRuns: (pluginId: string) => void;
 	let deps: HostHandlerDeps;
 	let spawn: ReturnType<typeof vi.fn>;
-	let issueRunToken: ReturnType<typeof vi.fn>;
 	let preview: ReturnType<typeof vi.fn>;
 
 	beforeEach(async () => {
@@ -3572,29 +3570,22 @@ describe('request-bound memory command draft RPCs', () => {
 			response: JSON.stringify({ draft }),
 			agentSessionId: 'must-not-bind',
 		}));
-		issueRunToken = vi.fn();
 		preview = vi.fn();
-		const run = createPluginHeadlessAgentRunner({
-			getAgent: () =>
-				({
-					id: 'generator',
-					toolType: 'codex',
-					cwd: '/synthetic-project',
-					customModel: 'stored',
-					customEffort: 'high',
-					customEnvVars: {},
-				}) as SessionInfo,
-			detectAgent: async () => ({ available: true, path: '/selected/codex' }),
-			getGlobalEnvVars: () => ({ GLOBAL: 'kept' }),
-			getAgentConfig: () => ({ customEnvVars: { CODEX_HOME: '/provider-home' } }),
-			hasPluginTools: () => true,
-			spawn,
-			prepareSystemPrompt: async () => 'system',
-			issueRunToken,
-			revokeRunToken: vi.fn(),
-			cliScriptPath: () => '/cli.js',
-			audit: vi.fn(),
-		});
+		const run: NonNullable<HostHandlerDeps['sendAgent']> = async (
+			agentId,
+			prompt,
+			sessionId,
+			signal,
+			_origin,
+			onProgress,
+			_receipt,
+			_tools,
+			_lease,
+			turn
+		) => {
+			await turn?.authorizeDraftStart?.();
+			return spawn(agentId, prompt, sessionId, { signal, onProgress });
+		};
 		deps = makeDeps({
 			broker: brokerFor(() => grants),
 			isPluginTrusted: () => trusted,
@@ -3636,22 +3627,11 @@ describe('request-bound memory command draft RPCs', () => {
 		expect(result).toEqual({ success: true, response: JSON.stringify({ draft }), sessionId: null });
 		expect(service.getStatus(owner, id).status).toBe('ready');
 		expect(spawn).toHaveBeenCalledWith(
-			'codex',
-			'/synthetic-project',
-			expect.any(String),
+			'generator',
+			expect.stringContaining('😀chosen'),
 			undefined,
-			expect.objectContaining({
-				readOnlyMode: true,
-				customModel: 'stored',
-				customEffort: 'high',
-				customEnvVars: {},
-				globalEnvVars: { GLOBAL: 'kept' },
-				pluginRunProofFile: undefined,
-				mcpCliScriptPath: undefined,
-				signal: expect.any(AbortSignal),
-			})
+			expect.objectContaining({ signal: expect.any(AbortSignal), onProgress: undefined })
 		);
-		expect(issueRunToken).not.toHaveBeenCalled();
 		expect(remember).not.toHaveBeenCalled();
 		await expect(
 			handlers['commands.openDraft']!(owner.pluginId, {
@@ -3802,32 +3782,21 @@ describe('request-bound memory command draft RPCs', () => {
 		}
 	);
 
-	it('drops commentary and summaries, then aborts progress on grant loss', async () => {
+	it('rejects revocation during provider preflight and forwards no progress callback', async () => {
 		const id = await selected();
 		const onProgress = vi.fn();
-		spawn.mockImplementationOnce(async (_type, _cwd, _prompt, _session, opts) => {
-			opts.onProgress({ type: 'commentary', text: selection.textSnapshot, at: 'private' });
-			opts.onProgress({
-				type: 'tool',
-				tool: 'read_file',
-				summary: selection.textSnapshot,
-				status: 'started',
-				at: 'private',
-			});
+		deps.sendAgent = async (...args) => {
+			expect(args[5]).toBeUndefined();
 			grants = [];
-			opts.onProgress({ type: 'tool', tool: 'read_file', status: 'completed', at: 'private' });
-			expect(opts.signal.aborted).toBe(true);
-			return { success: true, response: JSON.stringify({ draft }) };
+			await args[9]?.authorizeDraftStart?.();
+			return spawn();
+		};
+		const result = await buildHostCallHandlers(deps)['agents.send']!(owner.pluginId, params(id), {
+			onProgress,
 		});
-		await buildHostCallHandlers(deps)['agents.send']!(owner.pluginId, params(id), { onProgress });
-		expect(onProgress).toHaveBeenCalledTimes(1);
-		expect(onProgress.mock.calls[0][0]).toEqual({
-			type: 'tool',
-			tool: 'read_file',
-			status: 'started',
-			at: expect.any(String),
-		});
-		expect(JSON.stringify(onProgress.mock.calls)).not.toContain('PRIVATE');
+		expect(result).toMatchObject({ success: false });
+		expect(spawn).not.toHaveBeenCalled();
+		expect(onProgress).not.toHaveBeenCalled();
 		expect(service.getStatus(owner, id).status).toBe('error');
 	});
 
@@ -3836,7 +3805,7 @@ describe('request-bound memory command draft RPCs', () => {
 		async (reason) => {
 			const id = await selected();
 			const handlers = buildHostCallHandlers(deps);
-			spawn.mockImplementationOnce(async (_type, _cwd, _prompt, _session, opts) => {
+			spawn.mockImplementationOnce(async (_id, _prompt, _session, opts) => {
 				if (reason === 'cancel') {
 					expect(
 						await handlers['agents.cancel']!(owner.pluginId, {

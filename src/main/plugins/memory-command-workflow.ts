@@ -5,7 +5,7 @@ import {
 	type MemoryCommandDraftOwner,
 } from './memory-command-draft';
 import { readMemoryCommandSource } from '../agents/memory-command-source';
-import { redactSecrets } from '../../shared/redactSecrets';
+import type { MemoryTarget } from '../../shared/agentMemory';
 import { generateUUID } from '../../shared/uuid';
 import type { MemoryCommandCliRequest } from '../../shared/memoryCommandDraft';
 import {
@@ -118,6 +118,25 @@ export function registerMemoryCommandWorkflow(deps: MemoryCommandWorkflowDeps) {
 	handle('availability', (_client, generatorId) => ({
 		status: typeof generatorId === 'string' ? deps.availability(generatorId) : 'permission-denied',
 	}));
+	handle('readSource', async (_client, value, filename) => {
+		const target = value as Partial<MemoryTarget> | null;
+		if (
+			!target ||
+			typeof target.agentId !== 'string' ||
+			typeof target.toolType !== 'string' ||
+			typeof target.projectPath !== 'string' ||
+			typeof filename !== 'string'
+		)
+			throw new Error('MemoryCommandInvalid');
+		const source = await deps.getSource(target.agentId, target as MemoryTarget);
+		if (!source || source.sourceAgentId !== target.agentId)
+			throw new Error('MemoryCommandUnavailable');
+		return {
+			success: true,
+			...(await readMemoryCommandSource(source, filename, MEMORY_COMMAND_MAX_BYTES)),
+		};
+	});
+
 	const generate = async (binding: MemoryCommandDraftOwner, requestId: string) => {
 		service.getStatus(binding, requestId); // Ownership before any dispatch/replay handling.
 		if (dispatching.has(requestId)) throw new Error('MemoryCommandInvalid');
@@ -183,24 +202,25 @@ export function registerMemoryCommandWorkflow(deps: MemoryCommandWorkflowDeps) {
 		fields: unknown,
 		senderWebContentsId: number | undefined
 	): Promise<MemoryCommandSaveResult> => {
-		if (
-			!isMemoryCommandDraft(fields) ||
-			Object.values(fields).some((field) => redactSecrets(field, { oneTimeCodes: true }).redacted)
-		)
-			throw new Error('MemoryCommandInvalid');
+		if (!isMemoryCommandDraft(fields)) throw new Error('MemoryCommandInvalid');
 		const draft = { ...fields };
 		let commands: CustomAICommand[] = [];
 		let collision = false;
-		const saved = await service.save(binding, requestId, () => {
-			const current = deps.getCommands();
-			const command = createCustomAICommand(draft, current);
-			if (!command) {
-				collision = true;
-				return false;
-			}
-			commands = [...current, command];
-			return deps.saveCommands(commands, senderWebContentsId);
-		});
+		const saved = await service.save(
+			binding,
+			requestId,
+			() => {
+				const current = deps.getCommands();
+				const command = createCustomAICommand(draft, current);
+				if (!command) {
+					collision = true;
+					return false;
+				}
+				commands = [...current, command];
+				return deps.saveCommands(commands, senderWebContentsId);
+			},
+			draft
+		);
 		return saved
 			? { requestId, status: 'saved', commands }
 			: { requestId, status: collision ? 'collision' : 'retry' };
@@ -248,8 +268,10 @@ export function registerMemoryCommandWorkflow(deps: MemoryCommandWorkflowDeps) {
 						requestId: generateUUID(),
 						status: 'selected',
 						sourceRef,
-						textSnapshot: content,
-						dirty: false,
+						textSnapshot: request.source.textSnapshot ?? content,
+						dirty:
+							request.source.textSnapshot !== undefined && request.source.textSnapshot !== content,
+						selection: request.source.selection,
 						generator,
 					};
 				}

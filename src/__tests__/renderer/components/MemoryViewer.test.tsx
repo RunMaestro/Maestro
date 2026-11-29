@@ -223,6 +223,10 @@ const memoryApi = {
 	getPath: vi.fn(async () => ({ success: true, path: '/memory' })),
 };
 
+const readForCommand = vi.fn((...args: Parameters<typeof memoryApi.read>) =>
+	memoryApi.read(...args)
+);
+
 function renderViewer(
 	onClose = vi.fn(),
 	sessionOverrides: Parameters<typeof createMockSession>[0] = {}
@@ -258,7 +262,7 @@ describe('MemoryViewer', () => {
 		];
 		(window as unknown as { maestro: Record<string, unknown> }).maestro = {
 			...(window as unknown as { maestro: Record<string, unknown> }).maestro,
-			memory: memoryApi,
+			memory: { ...memoryApi, readForCommand },
 		};
 	});
 
@@ -382,6 +386,8 @@ describe('MemoryViewer', () => {
 			}));
 			renderCodex();
 			await screen.findByTestId('memory-preview');
+			expect(readForCommand).not.toHaveBeenCalled();
+			expect(memoryApi.read).toHaveBeenCalled();
 			expect(screen.queryByLabelText('Codex generator')).toBeNull();
 			expect(screen.queryByText(/command plugin/i)).toBeNull();
 			expect(screen.queryByRole('button', { name: /command draft/i })).toBeNull();
@@ -832,7 +838,8 @@ describe('MemoryViewer', () => {
 				sourceRef: { ...sourceRef, sourceAgentId: 'other', relativePath: 'memory_summary.md' },
 			});
 			const { ref } = renderCodex();
-			await screen.findByText(/source identity mismatch/);
+			await screen.findByTestId('memory-preview');
+			expect(memoryApi.read).toHaveBeenCalledTimes(2);
 			expect(() => ref.current!.getSnapshot()).toThrow();
 			expect(screen.queryByText('wrong source')).toBeNull();
 		});

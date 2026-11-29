@@ -120,14 +120,24 @@ export interface MemoryCommandFileSelection {
 	sourceAgentId: string;
 	relativePath: string;
 	generatorAgentId: string;
+	textSnapshot?: string;
+	selection?: MemoryCommandSnapshot['selection'];
 }
 
 export function isMemoryCommandFileSelection(value: unknown): value is MemoryCommandFileSelection {
 	return (
-		fields(value, ['sourceAgentId', 'relativePath', 'generatorAgentId']) &&
+		fields(
+			value,
+			['sourceAgentId', 'relativePath', 'generatorAgentId'],
+			['textSnapshot', 'selection']
+		) &&
 		boundedString(value.sourceAgentId) &&
 		boundedString(value.relativePath) &&
-		boundedString(value.generatorAgentId)
+		boundedString(value.generatorAgentId) &&
+		(value.textSnapshot === undefined ||
+			(typeof value.textSnapshot === 'string' &&
+				value.textSnapshot.length <= MEMORY_COMMAND_MAX_BYTES &&
+				new TextEncoder().encode(value.textSnapshot).byteLength <= MEMORY_COMMAND_MAX_BYTES))
 	);
 }
 

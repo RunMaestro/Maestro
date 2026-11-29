@@ -18,22 +18,12 @@ import {
 } from '../../memory-manager';
 import { resolveMemoryLayout } from '../../memory-location';
 import type { MemoryTarget } from '../../../shared/agentMemory';
-import {
-	createMemoryCommandSourceResolver,
-	readMemoryCommandSource,
-} from '../../agents/memory-command-source';
-import { getSessionsStore } from '../../stores/getters';
 import { logger } from '../../utils/logger';
 import { redactSecrets } from '../../../shared/redactSecrets';
 
 const LOG_CONTEXT = '[IPC:Memory]';
 
 export function registerMemoryHandlers(): void {
-	const getSession = (id: string) =>
-		getSessionsStore()
-			.get('sessions', [])
-			.find((session) => session.id === id);
-	const resolveSource = createMemoryCommandSourceResolver(getSession, resolveMemoryLayout);
 	ipcMain.handle('memory:list', async (_event, target: MemoryTarget) => {
 		try {
 			const result = await listMemoryEntries(await resolveMemoryLayout(target));
@@ -47,12 +37,6 @@ export function registerMemoryHandlers(): void {
 
 	ipcMain.handle('memory:read', async (_event, target: MemoryTarget, filename: string) => {
 		try {
-			if (target.agentId && (target.toolType === 'codex' || getSession(target.agentId))) {
-				return {
-					success: true,
-					...(await readMemoryCommandSource(await resolveSource(target.agentId, target), filename)),
-				};
-			}
 			const content = await readMemoryEntry(await resolveMemoryLayout(target), filename);
 			return { success: true, content };
 		} catch (error) {

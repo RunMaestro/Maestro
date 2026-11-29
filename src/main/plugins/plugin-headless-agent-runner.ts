@@ -1,3 +1,4 @@
+import { memoryDraftGenerator, runMemoryDraftCodex } from './memory-command-codex';
 import { acquireProviderSessionWriter } from '../utils/provider-session-writer';
 import { isAutoModel } from '../../shared/autoModel';
 /** One host-owned, headless provider turn, shared by plugin send and CLI send. */
@@ -107,20 +108,59 @@ export function createPluginHeadlessAgentRunner(
 		const deadlineAt = Date.now() + HEADLESS_RUN_TIMEOUT_MS;
 		const agent = deps.getAgent(agentId);
 		if (!agent) throw new Error(`agents.send: no agent "${agentId}"`);
-		const draft = turn?.mode === 'draft';
-		if (
-			draft &&
-			(agent.toolType !== 'codex' ||
+		const config = deps.getAgentConfig?.(agent.toolType);
+		if (turn?.mode === 'draft') {
+			const generator = memoryDraftGenerator(agent, config);
+			if (
+				!generator ||
 				providerSessionId !== undefined ||
 				receiptToolId !== undefined ||
 				requirePluginTools ||
-				turn?.originalAttachment)
-		) {
-			return { success: false, response: null, sessionId: null, error: 'MemoryCommandInvalid' };
+				turn.originalAttachment ||
+				!turn.authorizeDraftStart
+			)
+				return { success: false, response: null, sessionId: null, error: 'MemoryCommandInvalid' };
+			const detection = await deps.detectAgent('codex');
+			if (!detection.available || !detection.path || detection.customPath || signal?.aborted)
+				return {
+					success: false,
+					response: null,
+					sessionId: null,
+					error: 'MemoryCommandRuntimeUnavailable',
+				};
+			const releaseActivity = trackHeadlessAgentActivity(agent.id);
+			try {
+				const result = await runMemoryDraftCodex(
+					detection.path,
+					generator,
+					prompt,
+					deadlineAt,
+					signal,
+					async () => {
+						await turn.authorizeDraftStart!();
+						const live = memoryDraftGenerator(
+							deps.getAgent(agentId),
+							deps.getAgentConfig?.('codex')
+						);
+						return (
+							live?.apiKey === generator.apiKey &&
+							live.model === generator.model &&
+							live.effort === generator.effort
+						);
+					}
+				);
+				return {
+					success: result.success,
+					response: result.response ?? null,
+					sessionId: null,
+					...(result.error ? { error: result.error } : {}),
+				};
+			} finally {
+				releaseActivity();
+			}
 		}
 		const local = !agent.sessionSshRemoteConfig?.enabled;
 		const attachment = turn?.originalAttachment;
-		const config = deps.getAgentConfig?.(agent.toolType);
 		if (attachment) {
 			attachment.check();
 			// Only the local standard harness is proven to share this filesystem.
@@ -241,7 +281,7 @@ export function createPluginHeadlessAgentRunner(
 				remainingMs + HEADLESS_RUN_CLEANUP_MARGIN_MS
 			);
 			runToken =
-				!draft && local && deps.hasPluginTools() && !signal?.aborted && remainingMs > 0
+				local && deps.hasPluginTools() && !signal?.aborted && remainingMs > 0
 					? deps.issueRunToken(agent.id, completionTtlMs, receiptToolId, origin !== 'user')
 					: undefined;
 			pluginRunProofFile = runToken
@@ -295,10 +335,9 @@ export function createPluginHeadlessAgentRunner(
 				maestroPPath: agent.maestroPPath,
 				querySource: origin === 'relay' ? 'auto' : origin,
 				pluginRunProofFile,
-				mcpCliScriptPath: draft ? undefined : deps.cliScriptPath(),
+				mcpCliScriptPath: deps.cliScriptPath(),
 				timeoutMs: Math.max(1, deadlineAt - Date.now()),
 				idle: deps.idleProfile ?? HEADLESS_IDLE_PROFILE,
-				...(draft ? { readOnlyMode: true } : {}),
 				signal,
 				onProcessStarted: (pid) => {
 					if (pid && !signal?.aborted && !settled && !releaseActivity) {
@@ -333,7 +372,7 @@ export function createPluginHeadlessAgentRunner(
 			return {
 				success,
 				response: success ? result.response! : null,
-				sessionId: draft ? null : (result.agentSessionId ?? null),
+				sessionId: result.agentSessionId ?? null,
 				usageStats: result.usageStats,
 				...(attachmentReceipt ? { originalAttachments: [attachmentReceipt] as const } : {}),
 				...(receiptToolId && runToken ? { toolReceipts: deps.getRunReceipts!(runToken) } : {}),

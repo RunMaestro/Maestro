@@ -482,7 +482,7 @@ describe('host-bound memory command draft requests', () => {
 			service.complete(owner.pluginId, id, new AbortController(), draft)
 		).rejects.toThrow('MemoryCommandInvalid');
 		const mutable = { ...draft };
-		expect(await service.complete(owner.pluginId, id, controller, mutable)).toBe(true);
+		expect(await service.complete(owner.pluginId, id, controller, mutable)).toEqual(mutable);
 		mutable.prompt = 'forged';
 		expect(service.getStatus(owner, id).status).toBe('ready');
 		expect(JSON.stringify([...retained().values()])).not.toContain(chosen);
@@ -757,7 +757,7 @@ describe('memory command source path identity', () => {
 			text: chosen,
 		});
 		const { controller } = await service.start(owner.pluginId, id, generator.agentId);
-		expect(await service.complete(owner.pluginId, id, controller, draft)).toBe(true);
+		expect(await service.complete(owner.pluginId, id, controller, draft)).toEqual(draft);
 		await service.preview(owner.pluginId, id, draft);
 		expect(await service.getPreview(owner, id)).toEqual(draft);
 		const persist = vi.fn(() => true);

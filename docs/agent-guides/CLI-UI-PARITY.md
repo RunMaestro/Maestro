@@ -583,7 +583,10 @@ No real host dialog is exercised by the fixture composition tests.
 `memory-command select --agent <source-id> --memory <entry.md> --generator <codex-id>`
 or `memory-command select --file <selection.json>`, followed by `generate <request-id>`,
 `status <request-id>`, `cancel <request-id>`, `preview <request-id> --background`
-and `save <request-id> --file <edited-draft.json>`
+and `save <request-id> --file <edited-draft.json>` use the common host workflow.
+The agent/memory/generator form accepts `--start` and `--end` together for a
+UTF-16 excerpt and `--snapshot <file>` to use an explicit local edit. The host
+still resolves and revalidates the underlying entry. These verbs
 use the same host draft service, plugin/RPC and headless runner as the Memory
 Viewer. The `memory_command` message is restricted to authenticated local CLI
 connections. `--viewer` separates workflows within that boot's CLI principal;

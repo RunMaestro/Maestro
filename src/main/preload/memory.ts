@@ -64,9 +64,17 @@ export function createMemoryApi() {
 		): Promise<{
 			success: boolean;
 			content?: string;
-			sourceRef?: MemoryCommandSourceRef;
 			error?: string;
 		}> => ipcRenderer.invoke('memory:read', target, filename),
+
+		readForCommand: (
+			target: MemoryTarget,
+			filename: string
+		): Promise<{
+			success: true;
+			content: string;
+			sourceRef: MemoryCommandSourceRef;
+		}> => ipcRenderer.invoke('memory:command:readSource', target, filename),
 
 		write: (
 			target: MemoryTarget,

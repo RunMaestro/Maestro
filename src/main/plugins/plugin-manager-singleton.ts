@@ -33,6 +33,8 @@ export interface HeadlessAgentReply {
 }
 export interface HeadlessTurnSettings {
 	mode?: 'draft';
+	/** Recheck the owned source and plugin authorization after provider capability preflight. */
+	authorizeDraftStart?: () => Promise<void>;
 	originalAttachment?: import('./plugin-media-tools').OriginalAttachmentLease;
 }
 

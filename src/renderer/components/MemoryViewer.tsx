@@ -552,18 +552,21 @@ function MemoryViewerBody(
 			setOriginalContent('');
 			setHasUnsavedChanges(false);
 			try {
-				const result = await window.maestro.memory.read(target, name);
+				const api = window.maestro.memory;
+				const draftRead =
+					useSettingsStore.getState().encoreFeatures.plugins && target.agentId
+						? await api.readForCommand?.(target, name).catch(() => undefined)
+						: undefined;
+				const ref = draftRead?.sourceRef;
+				const matches =
+					ref?.sourceAgentId === target.agentId &&
+					ref?.provider === target.toolType &&
+					ref?.relativePath === name;
+				const result =
+					(draftRead && (!ref || matches) ? draftRead : undefined) ??
+					(await api.read(target, name));
 				if (!alive.current || version !== readVersion.current) return;
-				if (
-					result.sourceRef &&
-					(result.sourceRef.sourceAgentId !== target.agentId ||
-						result.sourceRef.provider !== target.toolType ||
-						result.sourceRef.relativePath !== name)
-				) {
-					setActionError('Codex memory source identity mismatch');
-					return;
-				}
-				setSourceRef(result.sourceRef ?? null);
+				setSourceRef(matches ? (ref ?? null) : null);
 				if (!result.success) {
 					setActionError(result.error || `Failed to read ${name}`);
 					return;

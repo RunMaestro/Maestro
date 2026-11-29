@@ -271,6 +271,13 @@ added the `net:connect` capability and the `net.connect` / `net.send` /
 power / background capabilities. Plugins declare the
 `maestro.minHostApi` matching the lowest version whose surface they use.
 
+Memory command drafting applies the unattended prompt classifier to the full
+host-composed provider input immediately before the isolated launcher. Drafts
+use the version-gated local Codex text invocation and repeat host authorization
+before handing off stdin. Native Viewer reads retain their ordinary contract.
+The draft-specific read is a separate native IPC and applies stricter source
+containment. See [the memory command example](examples/plugins/memory-command-draft/README.md).
+
 ## Key invariants and gotchas (read before editing)
 
 1. **Encore gate everywhere.** Any new `plugins:*` channel must throw `'PluginsDisabled'` outside `withIpcErrorLogging` when the flag is off, and any manager method that exposes plugin data must return empty when disabled. The one deliberate exception is `plugins:first-party-set-enabled` (first-party tiles are independent of the community subsystem); do not add a second.

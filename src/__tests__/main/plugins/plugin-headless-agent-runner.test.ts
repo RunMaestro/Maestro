@@ -246,11 +246,19 @@ describe('plugin headless agent runner', () => {
 		{ toolType: 'codex', session: 'foreign-session' },
 		{ toolType: 'codex', receipt: 'some/tool' },
 		{ toolType: 'codex', tools: true },
+		{ toolType: 'codex', remote: true },
 	])('rejects incompatible draft runtime before spawn or token issuance: %j', async (input) => {
 		const spawn = vi.fn();
 		const issueRunToken = vi.fn();
 		const run = createPluginHeadlessAgentRunner({
-			getAgent: () => ({ ...agent, toolType: input.toolType }) as SessionInfo,
+			getAgent: () =>
+				({
+					...agent,
+					toolType: input.toolType,
+					...(input.remote
+						? { sessionSshRemoteConfig: { enabled: true, remoteId: 'remote-fixture' } }
+						: {}),
+				}) as SessionInfo,
 			detectAgent: async () => ({ available: true }),
 			hasPluginTools: () => true,
 			spawn,

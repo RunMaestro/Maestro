@@ -1734,7 +1734,6 @@ export function buildHostCallHandlers(deps: HostHandlerDeps): HostCallHandlers {
 				if (!drafts) throw new Error('MemoryCommandUnavailable');
 				if (assertDraftAllowed(pluginId, requestId, 'selected') !== agentId)
 					throw new Error('MemoryCommandInvalid');
-				assertLowOrMediumRisk(prompt);
 				return underGuard(
 					deps.actionGuard,
 					pluginId,
@@ -1751,41 +1750,24 @@ export function buildHostCallHandlers(deps: HostHandlerDeps): HostCallHandlers {
 						activeRuns.set(pluginId, runs);
 						try {
 							assertDraftAllowed(pluginId, requestId, 'generating');
-							const onProgress = (event: AgentSendProgressEvent): void => {
-								if (controller.signal.aborted) return;
-								try {
-									assertDraftAllowed(pluginId, requestId, 'generating');
-									drafts.checkRunning(pluginId, requestId, controller);
-								} catch {
-									drafts.failRun(pluginId, requestId, controller);
-									controller.abort();
-									return;
-								}
-								// Provider commentary and summaries may repeat private source text.
-								if (
-									event.type === 'tool' &&
-									/^[a-zA-Z0-9_.:/-]{1,128}$/.test(event.tool) &&
-									['started', 'completed', 'failed'].includes(event.status)
-								) {
-									context?.onProgress({
-										type: 'tool',
-										tool: event.tool,
-										status: event.status,
-										at: new Date().toISOString(),
-									});
-								}
-							};
+							assertLowOrMediumRisk(draftPrompt);
 							const result = await sendAgent(
 								agentId,
 								draftPrompt,
 								undefined,
 								controller.signal,
 								'auto',
-								onProgress,
+								undefined,
 								undefined,
 								false,
 								undefined,
-								{ mode: 'draft' }
+								{
+									mode: 'draft',
+									authorizeDraftStart: async () => {
+										await drafts.checkRunning(pluginId, requestId, controller);
+										assertDraftAllowed(pluginId, requestId, 'generating');
+									},
+								}
 							);
 							if (controller.signal.aborted)
 								return {
@@ -1797,10 +1779,14 @@ export function buildHostCallHandlers(deps: HostHandlerDeps): HostCallHandlers {
 							assertDraftAllowed(pluginId, requestId, 'generating');
 							if (!result.success) throw new Error('MemoryCommandFailed');
 							const draft = parseMemoryCommandDraftResponse(result.response);
-							if (!(await drafts.complete(pluginId, requestId, controller, draft)))
-								throw new Error('MemoryCommandUnavailable');
+							const preview = await drafts.complete(pluginId, requestId, controller, draft);
+							if (!preview) throw new Error('MemoryCommandUnavailable');
 							assertDraftAllowed(pluginId, requestId, 'ready');
-							return { success: true, response: JSON.stringify({ draft }), sessionId: null };
+							return {
+								success: true,
+								response: JSON.stringify({ draft: preview }),
+								sessionId: null,
+							};
 						} catch {
 							drafts.failRun(pluginId, requestId, controller);
 							return {

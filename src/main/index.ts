@@ -317,7 +317,7 @@ import { setupAgentRunCapture } from './agent-run/setup-capture-listener';
 import { setAgentRunSink } from './agent-run/broadcast';
 import { configureSshReachability, forgetHostPeer, noteHostConnection } from './ssh-reachability';
 import { HOSTED_AGENTS_SETTING, readLiftedTo } from '../shared/maestro-lib/agents/lift-pointer';
-import { readLeftOnHost } from '../shared/maestro-lib/agents/lift-return-record';
+import { memoryDraftGenerator } from './plugins/memory-command-codex';
 import { sshRemoteManager } from './ssh-remote-manager';
 import { startAgentRunStoreWatcher } from './agent-run/store-watcher';
 import { setupAgentRunRecovery } from './agent-run/setup-recovery';
@@ -3088,6 +3088,16 @@ app
 			capture: capturePrimitive,
 		});
 
+		const getMemoryGenerator = (agentId: string) => {
+			const session = (getLiveSessions() as SessionInfo[]).find(
+				(candidate) => candidate.id === agentId
+			);
+			const generator = memoryDraftGenerator(session, getAgentConfigForAgent('codex'));
+			return generator
+				? { agentId, provider: 'codex' as const, model: generator.model, effort: generator.effort }
+				: undefined;
+		};
+
 		const memoryCommandWorkflow = registerMemoryCommandWorkflow({
 			getHost: () => mainWindow?.webContents,
 			getCommands: () =>
@@ -3100,24 +3110,9 @@ app
 				(id) => (sessionsStore.get('sessions', []) as SessionInfo[]).find((s) => s.id === id),
 				resolveMemoryLayout
 			),
-			getGenerator: (id) => {
-				const session = (sessionsStore.get('sessions', []) as SessionInfo[]).find(
-					(s) => s.id === id
-				);
-				if (
-					session?.toolType !== 'codex' ||
-					readLiftedTo(session.liftedTo) ||
-					readLeftOnHost(session)
-				)
-					return undefined;
-				return {
-					agentId: id,
-					provider: 'codex',
-					model: session.customModel ?? '',
-					effort: session.customEffort ?? '',
-				};
-			},
+			getGenerator: getMemoryGenerator,
 			availability: (agentId) => {
+				if (!getMemoryGenerator(agentId)) return 'permission-denied';
 				const record = pluginManager
 					?.getActiveRecords()
 					.find((r) => r.id === MEMORY_COMMAND_PLUGIN);
