@@ -70,7 +70,8 @@ import {
 	mergeCustomAICommands,
 	type CustomAICommandMutation,
 } from '../../../shared/customAICommands';
-import { getPrompt } from '../../prompt-manager';
+import { getPrompt, type CommitCommandPromptBaseline } from '../../prompt-manager';
+import { generateUUID } from '../../../shared/uuid';
 import type {
 	ConfirmQueueItem,
 	ReleaseQueueItem,
@@ -320,12 +321,12 @@ export interface PersistenceHandlers {
 	releaseQueueItem: ReleaseQueueItem;
 	/** Shared settings writer, including confirmation and peer/web broadcasts. */
 	setSetting: (key: string, value: any, senderWebContentsId?: number) => Promise<boolean>;
-	/** Record an intended prompt sync before the prompt file can change. */
-	prepareCommitCommandPromptSync: (intent: CommitPromptSyncIntent, changed: boolean) => boolean;
-	getPendingCommitCommandPromptSync: () => CommitPromptSyncIntent | undefined;
-	/** Apply and consume the recorded sync in one settings write. */
+	/** Snapshot the explicit-edit revision and the effective previous command text. */
+	commitCommandPromptBaseline: (fallback: string) => CommitCommandPromptBaseline;
+	canSyncCommitCommandPrompt: (baseline: CommitCommandPromptBaseline) => boolean;
+	/** Apply the committed prompt and advance the settings revision in one write. */
 	syncCommitCommandPrompt: (
-		digest: string,
+		baseline: CommitCommandPromptBaseline,
 		prompt: string,
 		senderWebContentsId?: number
 	) => Promise<boolean>;
@@ -341,20 +342,21 @@ export interface PersistenceHandlers {
 	noteSessionActivated: (sessionId: string) => void;
 }
 
+// Keep the existing private settings slot for the revision. The receipt lives with the prompt.
 const COMMIT_PROMPT_SYNC_KEY = 'commitCommandPromptSync';
-type CommitPromptSyncIntent = { id: string; operation: 'save' | 'reset'; digest: string };
-type CommitPromptSync = CommitPromptSyncIntent & { baseline: string };
-
 function isCommitPromptSyncKey(key: string): boolean {
 	return key === COMMIT_PROMPT_SYNC_KEY || key.startsWith(`${COMMIT_PROMPT_SYNC_KEY}.`);
 }
 
-function commitCommandBaseline(commands: unknown): string {
-	const prompts = Array.isArray(commands)
+function storedCommitPrompts(commands: unknown): string[] {
+	return Array.isArray(commands)
 		? commands
 				.filter((command) => command?.id === 'commit' && typeof command.prompt === 'string')
 				.map((command) => command.prompt)
 		: [];
+}
+
+function commitPromptDigest(prompts: string[]): string {
 	return createHash('sha256').update(canonicalJson(prompts)).digest('hex');
 }
 
@@ -715,7 +717,7 @@ export function registerPersistenceHandlers(
 		key: string,
 		value: any,
 		senderWebContentsId?: number,
-		clearCommitPromptSync = false
+		commitPromptRevision?: string
 	): Promise<boolean> => {
 		if (isCommitPromptSyncKey(key)) return false;
 		if (key.startsWith('mediaModelDirectory.')) return false;
@@ -748,9 +750,9 @@ export function registerPersistenceHandlers(
 			// runs it first, so this write is the opt-in it means and the other switch's old `true`
 			// does not come back with it.
 			if (isHostingSwitchKey(key)) migrateFederationHostingDefaultOff(settingsStore);
-			if (clearCommitPromptSync) {
+			if (commitPromptRevision) {
 				// Conf writes this object as one settings snapshot.
-				settingsStore.set({ [key]: toPersist, [COMMIT_PROMPT_SYNC_KEY]: null });
+				settingsStore.set({ [key]: toPersist, [COMMIT_PROMPT_SYNC_KEY]: commitPromptRevision });
 			} else settingsStore.set(key, toPersist);
 		} catch (err) {
 			// ENOSPC / ENFILE errors are transient disk issues - log and return false
@@ -821,48 +823,52 @@ export function registerPersistenceHandlers(
 
 		return true;
 	};
-	const readCommitPromptSync = () =>
-		settingsStore.get(COMMIT_PROMPT_SYNC_KEY) as CommitPromptSync | null | undefined;
-	const getPendingCommitCommandPromptSync = () => {
-		const pending = readCommitPromptSync();
-		return pending &&
-			pending.baseline === commitCommandBaseline(settingsStore.get('customAICommands'))
-			? pending
-			: undefined;
+	const readCommitPromptRevision = () => {
+		const revision = settingsStore.get(COMMIT_PROMPT_SYNC_KEY);
+		return typeof revision === 'string' ? revision : null;
 	};
-	const prepareCommitCommandPromptSync: PersistenceHandlers['prepareCommitCommandPromptSync'] = (
-		intent,
-		changed
+	const commitCommandPromptBaseline: PersistenceHandlers['commitCommandPromptBaseline'] = (
+		fallback
 	) => {
-		if (!changed) return readCommitPromptSync()?.digest === intent.digest;
-		settingsStore.set(COMMIT_PROMPT_SYNC_KEY, {
-			...intent,
-			baseline: commitCommandBaseline(settingsStore.get('customAICommands')),
-		});
-		return true;
+		const prompts = storedCommitPrompts(settingsStore.get('customAICommands'));
+		return {
+			revision: readCommitPromptRevision(),
+			digest: commitPromptDigest(prompts.length ? prompts : [fallback]),
+			allowMissing: prompts.length === 0,
+		};
 	};
+	const matchesCommitPromptBaseline = (baseline: CommitCommandPromptBaseline, current: unknown) => {
+		if (!baseline || baseline.revision !== readCommitPromptRevision()) return false;
+		const prompts = storedCommitPrompts(current);
+		// Ordinary saves may materialize the previously effective default without editing /commit.
+		return (
+			(!prompts.length && baseline.allowMissing === true) ||
+			commitPromptDigest(prompts) === baseline.digest
+		);
+	};
+	const canSyncCommitCommandPrompt: PersistenceHandlers['canSyncCommitCommandPrompt'] = (
+		baseline
+	) => matchesCommitPromptBaseline(baseline, settingsStore.get('customAICommands'));
 	const syncCommitCommandPrompt: PersistenceHandlers['syncCommitCommandPrompt'] = async (
-		digest,
+		baseline,
 		prompt,
 		senderWebContentsId
 	) => {
-		const pending = readCommitPromptSync();
-		if (pending?.digest !== digest) return true;
 		const current = settingsStore.get('customAICommands');
+		if (!matchesCommitPromptBaseline(baseline, current)) return true;
+		const revision = generateUUID();
 		if (
-			pending.baseline !== commitCommandBaseline(current) ||
 			!Array.isArray(current) ||
 			!current.some((command) => command?.id === 'commit' && command.prompt !== prompt)
 		) {
-			settingsStore.set(COMMIT_PROMPT_SYNC_KEY, null);
+			settingsStore.set(COMMIT_PROMPT_SYNC_KEY, revision);
 			return true;
 		}
-		// Preserve direct edits to the command's other fields and all neighboring rows.
 		return setSetting(
 			'customAICommands',
 			current.map((command) => (command?.id === 'commit' ? { ...command, prompt } : command)),
 			senderWebContentsId,
-			true
+			revision
 		);
 	};
 	ipcMain.handle('settings:set', (event, key: string, value: any) => {
@@ -908,12 +914,7 @@ export function registerPersistenceHandlers(
 				)
 			: [...commands, { id, command, description, prompt, isBuiltIn: false }];
 		// An intentional edit of /commit supersedes an unfinished prompt sync, even with identical text.
-		return setSetting(
-			key,
-			next,
-			event?.sender?.id,
-			id === 'commit' && Boolean(readCommitPromptSync())
-		);
+		return setSetting(key, next, event?.sender?.id, id === 'commit' ? generateUUID() : undefined);
 	});
 
 	ipcMain.handle('settings:getAll', async () => {
@@ -1691,8 +1692,8 @@ export function registerPersistenceHandlers(
 		confirmQueueItem,
 		releaseQueueItem,
 		setSetting,
-		prepareCommitCommandPromptSync,
-		getPendingCommitCommandPromptSync,
+		commitCommandPromptBaseline,
+		canSyncCommitCommandPrompt,
 		syncCommitCommandPrompt,
 	};
 }

@@ -17,6 +17,9 @@ import {
 	getPromptsPath,
 	listPromptFiles,
 	getBundledDefault,
+	getCommittedCommitPromptSync,
+	type CommitCommandPromptSync,
+	type PrepareCommitPromptSync,
 	type CorePrompt,
 } from '../../prompt-manager';
 import { logger } from '../../utils/logger';
@@ -37,16 +40,18 @@ function mutationDigest(operation: 'save' | 'reset', id: string, content: string
 export function registerPromptsHandlers(
 	persistence: Pick<
 		PersistenceHandlers,
-		| 'prepareCommitCommandPromptSync'
-		| 'getPendingCommitCommandPromptSync'
-		| 'syncCommitCommandPrompt'
+		'commitCommandPromptBaseline' | 'canSyncCommitCommandPrompt' | 'syncCommitCommandPrompt'
 	>
 ): void {
 	const writes = createKeyedWriteQueue();
-	const reconcile = async (digest: string, prompt: string, senderWebContentsId?: number) => {
+	const reconcile = async (
+		intent: CommitCommandPromptSync,
+		prompt: string,
+		senderWebContentsId?: number
+	) => {
 		if (
 			prompt !== getPrompt(COMMIT_PROMPT_ID) ||
-			!(await persistence.syncCommitCommandPrompt(digest, prompt, senderWebContentsId))
+			!(await persistence.syncCommitCommandPrompt(intent.baseline, prompt, senderWebContentsId))
 		) {
 			throw new Error(
 				'The prompt was updated, but the /commit setting could not be saved. Retry to synchronize it.'
@@ -54,9 +59,10 @@ export function registerPromptsHandlers(
 		}
 	};
 	const getRetryTarget = (prompts: CorePrompt[]) => {
-		const pending = persistence.getPendingCommitCommandPromptSync();
+		const pending = getCommittedCommitPromptSync();
 		const target = pending && prompts.find((prompt) => prompt.id === pending.id);
-		if (!pending || !target) return undefined;
+		if (!pending || !target || !persistence.canSyncCommitCommandPrompt(pending.baseline))
+			return undefined;
 		const prompt = getPrompt(COMMIT_PROMPT_ID);
 		if (pending.digest !== mutationDigest(pending.operation, target.id, target.content, prompt))
 			return undefined;
@@ -79,26 +85,36 @@ export function registerPromptsHandlers(
 					'The pending /commit update changed. Reopen Maestro Prompts to refresh it.'
 				);
 			}
-			await reconcile(retry.digest, retry.prompt, senderWebContentsId);
+			await reconcile(retry, retry.prompt, senderWebContentsId);
 			return retry.target.content;
 		});
 	const mutatePrompt = <T>(
 		id: string,
 		operation: 'save' | 'reset',
 		senderWebContentsId: number | undefined,
-		mutate: (beforeWrite: (content: string) => void) => Promise<T>
+		mutate: (beforeWrite: PrepareCommitPromptSync) => Promise<T>
 	): Promise<T> =>
 		// Compare within one queue because different prompt IDs may affect the same resolved text.
 		writes.enqueue(COMMIT_PROMPT_ID, async () => {
-			let pending: { digest: string; prompt: string } | undefined;
-			const result = await mutate((content) => {
+			let pending: { intent: CommitCommandPromptSync; prompt: string } | undefined;
+			const result = await mutate((content, committed) => {
 				const prompt = getPrompt(COMMIT_PROMPT_ID, { id, content });
 				const digest = mutationDigest(operation, id, content, prompt);
-				const changed = id === COMMIT_PROMPT_ID || prompt !== getPrompt(COMMIT_PROMPT_ID);
-				if (persistence.prepareCommitCommandPromptSync({ id, operation, digest }, changed))
-					pending = { digest, prompt };
+				const previous = getPrompt(COMMIT_PROMPT_ID);
+				if (id !== COMMIT_PROMPT_ID && prompt === previous) {
+					if (committed?.digest === digest) pending = { intent: committed, prompt };
+					return undefined;
+				}
+				const intent = {
+					id,
+					operation,
+					digest,
+					baseline: persistence.commitCommandPromptBaseline(previous),
+				};
+				pending = { intent, prompt };
+				return intent;
 			});
-			if (pending) await reconcile(pending.digest, pending.prompt, senderWebContentsId);
+			if (pending) await reconcile(pending.intent, pending.prompt, senderWebContentsId);
 			return result;
 		});
 

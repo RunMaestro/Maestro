@@ -38,6 +38,8 @@ import { quarantineCorruptStore } from './stores/corrupt-store-recovery';
 import { CORE_PROMPTS } from '../shared/promptDefinitions';
 import { parseStoreJson } from '../shared/maestro-lib/store/corrupt-store';
 import { resolvePromptDirectives } from '../shared/maestro-lib/prompts/load';
+import { atomicWriteFile } from './utils/atomic-json-store';
+import { assertSerializedJsonIsSafe } from '../shared/jsonUtils';
 
 const LOG_CONTEXT = '[PromptManager]';
 
@@ -75,7 +77,24 @@ interface StoredPrompt {
 
 interface StoredData {
 	prompts: Record<string, StoredPrompt>;
+	commitCommandPromptSync?: CommitCommandPromptSync;
 }
+
+export type CommitCommandPromptBaseline = {
+	revision: string | null;
+	digest: string;
+	allowMissing: boolean;
+};
+export type CommitCommandPromptSync = {
+	id: string;
+	operation: 'save' | 'reset';
+	digest: string;
+	baseline: CommitCommandPromptBaseline;
+};
+export type PrepareCommitPromptSync = (
+	content: string,
+	committed: CommitCommandPromptSync | undefined
+) => CommitCommandPromptSync | undefined;
 
 // ============================================================================
 // State
@@ -90,6 +109,11 @@ interface CacheEntry {
 
 const promptCache = new Map<string, CacheEntry>();
 let initialized = false;
+let committedCommitPromptSync: CommitCommandPromptSync | undefined;
+
+export function getCommittedCommitPromptSync(): CommitCommandPromptSync | undefined {
+	return committedCommitPromptSync;
+}
 
 function hashContent(content: string): string {
 	return crypto.createHash('sha256').update(content, 'utf-8').digest('hex');
@@ -188,7 +212,10 @@ async function loadUserCustomizations(): Promise<StoredData | null> {
 }
 
 async function saveUserCustomizations(data: StoredData): Promise<void> {
-	await fs.writeFile(getCustomizationsPath(), JSON.stringify(data, null, 2), 'utf-8');
+	const file = getCustomizationsPath();
+	const content = JSON.stringify(data, null, 2);
+	assertSerializedJsonIsSafe(content, file);
+	await atomicWriteFile(file, content, { mode: 0o600, durable: true });
 }
 
 // ============================================================================
@@ -266,6 +293,7 @@ export async function initializePrompts(): Promise<void> {
 		}
 	}
 
+	committedCommitPromptSync = workingCustomizations.commitCommandPromptSync;
 	initialized = true;
 	logger.info(
 		`Successfully loaded ${promptCache.size} prompts (${customizedCount} customized, ${driftedCount} drifted)`,
@@ -321,12 +349,12 @@ export function getAllPrompts(): CorePrompt[] {
 
 /**
  * Save user's edit to a prompt. Updates both disk and in-memory cache immediately.
- * The optional beforeWrite callback can persist related intent before this change becomes durable.
+ * The optional callback supplies a /commit receipt to publish with this prompt edit.
  */
 export async function savePrompt(
 	id: string,
 	content: string,
-	beforeWrite?: (content: string) => void
+	beforeWrite?: PrepareCommitPromptSync
 ): Promise<void> {
 	const def = CORE_PROMPTS.find((p) => p.id === id);
 	if (!def) {
@@ -340,8 +368,9 @@ export async function savePrompt(
 	const bundledHash = cached?.bundledHash ?? hashContent(await readBundledContent(def.filename));
 
 	await withWriteLock(async () => {
-		const customizations = (await loadUserCustomizations()) || { prompts: {} };
-		beforeWrite?.(content);
+		const customizations: StoredData = (await loadUserCustomizations()) ?? { prompts: {} };
+		const intent = beforeWrite?.(content, customizations.commitCommandPromptSync);
+		if (intent) customizations.commitCommandPromptSync = intent;
 		customizations.prompts[id] = {
 			content,
 			isModified: true,
@@ -349,10 +378,9 @@ export async function savePrompt(
 			originalHash: bundledHash,
 		};
 		await saveUserCustomizations(customizations);
+		committedCommitPromptSync = customizations.commitCommandPromptSync;
+		promptCache.set(id, { content, isModified: true, bundledHash, originalHash: bundledHash });
 	});
-
-	// Update in-memory cache immediately
-	promptCache.set(id, { content, isModified: true, bundledHash, originalHash: bundledHash });
 
 	logger.info(`Saved and applied customization for ${id}`, LOG_CONTEXT);
 }
@@ -363,7 +391,7 @@ export async function savePrompt(
  */
 export async function resetPrompt(
 	id: string,
-	beforeWrite?: (content: string) => void
+	beforeWrite?: PrepareCommitPromptSync
 ): Promise<string> {
 	const def = CORE_PROMPTS.find((p) => p.id === id);
 	if (!def) {
@@ -375,20 +403,23 @@ export async function resetPrompt(
 
 	// Only remove customization after confirming bundled file is readable
 	await withWriteLock(async () => {
-		const customizations = await loadUserCustomizations();
-		beforeWrite?.(bundledContent);
-		if (customizations?.prompts?.[id]) {
+		const customizations: StoredData = (await loadUserCustomizations()) ?? { prompts: {} };
+		const intent = beforeWrite?.(bundledContent, customizations.commitCommandPromptSync);
+		if (intent) customizations.commitCommandPromptSync = intent;
+		const hadCustomization = Boolean(customizations.prompts?.[id]);
+		if (hadCustomization) {
 			delete customizations.prompts[id];
+		}
+		if (hadCustomization || intent) {
 			await saveUserCustomizations(customizations);
 		}
-	});
-
-	// Update in-memory cache immediately
-	promptCache.set(id, {
-		content: bundledContent,
-		isModified: false,
-		bundledHash: hashContent(bundledContent),
-		originalHash: undefined,
+		committedCommitPromptSync = customizations.commitCommandPromptSync;
+		promptCache.set(id, {
+			content: bundledContent,
+			isModified: false,
+			bundledHash: hashContent(bundledContent),
+			originalHash: undefined,
+		});
 	});
 
 	logger.info(`Reset and applied bundled default for ${id}`, LOG_CONTEXT);

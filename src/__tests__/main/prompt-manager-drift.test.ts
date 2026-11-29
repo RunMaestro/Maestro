@@ -19,12 +19,15 @@ vi.mock('electron', () => ({
 	},
 }));
 
-vi.mock('fs/promises', () => ({
-	default: {
+vi.mock('fs/promises', () => {
+	const methods = {
 		readFile: vi.fn(),
 		writeFile: vi.fn(),
-	},
-}));
+		rename: vi.fn(),
+		unlink: vi.fn(),
+	};
+	return { ...methods, default: methods };
+});
 
 vi.mock('fs', () => ({
 	default: {
@@ -56,10 +59,12 @@ async function withMockedFs(opts: {
 	const fs = fsModule.default as unknown as {
 		readFile: ReturnType<typeof vi.fn>;
 		writeFile: ReturnType<typeof vi.fn>;
+		rename: ReturnType<typeof vi.fn>;
 	};
 	fs.readFile.mockReset();
 	fs.writeFile.mockReset();
 	fs.writeFile.mockResolvedValue(undefined);
+	fs.rename.mockReset().mockResolvedValue(undefined);
 	fs.readFile.mockImplementation(async (filePath: string) => {
 		if (filePath === customizationsPath) {
 			if (opts.storedCustomizations === null) {
@@ -103,7 +108,7 @@ describe('prompt-manager drift detection', () => {
 				await import('../../main/prompt-manager');
 			await initializePrompts();
 			const id = '_maestro-cli';
-			const update = (beforeWrite: (text: string) => void) =>
+			const update = (beforeWrite: NonNullable<Parameters<typeof savePrompt>[2]>) =>
 				action === 'save'
 					? savePrompt(id, 'Edited include', beforeWrite)
 					: resetPrompt(id, beforeWrite);
@@ -117,7 +122,7 @@ describe('prompt-manager drift detection', () => {
 			).rejects.toThrow('Intent could not be saved');
 			expect(fs.writeFile).not.toHaveBeenCalled();
 			expect(getPrompt('commit-command')).toBe('Previous include');
-			await update(() => {});
+			await update(() => undefined);
 			expect(getPrompt('commit-command')).toBe(effective);
 		}
 	);
@@ -205,10 +210,11 @@ describe('prompt-manager drift detection', () => {
 
 		// Backfill writes the current bundled hash so future drift can be detected.
 		expect(fs.writeFile).toHaveBeenCalledWith(
-			customizationsPath,
+			expect.stringMatching(/core-prompts-customizations\.json\..+\.tmp$/),
 			expect.stringContaining(hash(currentDefault)),
-			'utf-8'
+			expect.objectContaining({ encoding: 'utf-8', mode: 0o600, flush: true })
 		);
+		expect(fs.rename).toHaveBeenCalledWith(expect.any(String), customizationsPath);
 	});
 
 	it('reports hasDefaultDrifted = false for unmodified prompts', async () => {
