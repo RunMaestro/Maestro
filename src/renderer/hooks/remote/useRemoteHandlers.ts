@@ -647,11 +647,11 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 					reportDelivery(false, 'DispatchTargetUnavailable');
 					return;
 				}
-				// The pinned tab is read again: it may have closed while capabilities were
-				// resolved above, and the queue would otherwise fall back to another tab.
-				const pinnedTab = writeTabId
-					? comingHomeSession.aiTabs.find((tab) => tab.id === writeTabId)
-					: undefined;
+				// Closing the pinned tab invalidates this send even if its ID is restored.
+				const pinnedTab =
+					writeTabId && !targetLifetime.removed
+						? comingHomeSession.aiTabs.find((tab) => tab.id === writeTabId)
+						: undefined;
 				const queued = pinnedTab
 					? enqueuePromptForTab({
 							sessionId,
@@ -679,8 +679,7 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 			// Cross-agent @mentions, resolved the way the composer does it
 			// (useInputProcessing): a remote prompt is the same message a user would
 			// have typed, so a mention in it must consult the target agent too.
-			// The target tab is idle here (the busy guard above), so the consult
-			// fires now; a prompt that should wait goes through `dispatch --queue`,
+			// A prompt that should wait goes through `dispatch --queue`,
 			// which stamps the intent on the queued item instead. A routing the
 			// caller picked (`dispatch --routing`) wins over the wording, as the
 			// strip's does.
@@ -705,11 +704,18 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 					reportDelivery(false, 'no-target-tab-for-mention');
 					return;
 				}
-				if (targetLifetime.removed) {
+				const liveTab = useSessionStore
+					.getState()
+					.sessions.find((s) => s.id === sessionId)
+					?.aiTabs.find((tab) => tab.id === writeTabId);
+				if (targetLifetime.removed || !liveTab) {
 					reportDelivery(false, 'dispatch-target-changed');
 					return;
 				}
-				if (pendingRemoteStarts.has(`${sessionId}-ai-${writeTabId}`)) {
+				if (
+					pendingRemoteStarts.has(`${sessionId}-ai-${writeTabId}`) ||
+					(liveTab.state === 'busy' && !force)
+				) {
 					reportDelivery(false, 'tab-busy');
 					return;
 				}
@@ -842,11 +848,11 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 					}
 
 					targetSessionId = processId;
+					pendingStartId = processId;
+					pendingRemoteStarts.add(processId);
 					const startedAt = userLogEntry.timestamp;
 					if (currentTab.state !== 'busy') {
 						busyOwner = { tabId: currentTab.id, boundaryId: userLogEntry.id, startedAt };
-						pendingStartId = processId;
-						pendingRemoteStarts.add(processId);
 					}
 					const updatedAiTabs = s.aiTabs.map((tab) =>
 						tab === currentTab
