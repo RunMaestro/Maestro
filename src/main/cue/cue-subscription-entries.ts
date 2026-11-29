@@ -15,6 +15,7 @@
 import { composeCueSubscriptionId } from '../../shared/cue/subscription-id';
 import { cueTurnSettingsOf } from '../../shared/cue/turn-settings';
 import type { CueGraphSession } from '../../shared/cue/contracts';
+import type { CueFailureStreak } from '../../shared/cue/failure-streak';
 import type { CueSubscriptionInfo } from '../web-server/types';
 import type { CueSubscriptionTriggerStat } from './cue-db';
 
@@ -60,11 +61,17 @@ export function formatCueSchedule(sub: {
  * (the CLI reading cue.yaml itself) passes none and every row reads "never
  * triggered". Keyed by session and raw name: `pipeline_id` is NULL whenever
  * usage stats are off.
+ *
+ * `failureStreaks` are the engine's consecutive-failure streaks
+ * (`getFailureStreaks()`), keyed the same way: the agent that RAN the
+ * subscription and its base name, so each fan-out target reports its own
+ * health. A reader without the engine passes none and every row reads "ok".
  */
 export function toCueSubscriptionInfos(
 	graph: CueGraphSession[],
 	sessionId?: string,
-	triggerStats: readonly CueSubscriptionTriggerStat[] = []
+	triggerStats: readonly CueSubscriptionTriggerStat[] = [],
+	failureStreaks: readonly CueFailureStreak[] = []
 ): CueSubscriptionInfo[] {
 	const filtered =
 		typeof sessionId === 'string' && sessionId.length > 0
@@ -74,10 +81,15 @@ export function toCueSubscriptionInfos(
 	for (const stat of triggerStats) {
 		statsByKey.set(`${stat.sessionId}\u0000${stat.subscriptionName}`, stat);
 	}
+	const streaksByKey = new Map<string, CueFailureStreak>();
+	for (const streak of failureStreaks) {
+		streaksByKey.set(`${streak.sessionId}\u0000${streak.subscriptionName}`, streak);
+	}
 	const subs: CueSubscriptionInfo[] = [];
 	for (const session of filtered) {
 		for (const sub of session.subscriptions) {
 			const stat = statsByKey.get(`${session.sessionId}\u0000${sub.name}`);
+			const streak = streaksByKey.get(`${session.sessionId}\u0000${sub.name}`);
 			subs.push({
 				// No stable per-subscription id in YAML; compose one from
 				// session + pipeline + name. Names are unique within a
@@ -100,6 +112,19 @@ export function toCueSubscriptionInfos(
 				triggerCount: stat?.triggerCount ?? 0,
 				lastTriggered: stat?.lastTriggered,
 				...cueTurnSettingsOf(sub),
+				health: streak?.failing ? 'failing' : 'ok',
+				...(streak
+					? {
+							failureStreak: {
+								consecutiveFailures: streak.consecutiveFailures,
+								firstFailedAt: streak.firstFailedAt,
+								lastFailedAt: streak.lastFailedAt,
+								lastStatus: streak.lastStatus,
+								lastError: streak.lastError,
+								alertThreshold: streak.alertThreshold,
+							},
+						}
+					: {}),
 			});
 		}
 	}

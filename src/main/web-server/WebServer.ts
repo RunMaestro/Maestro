@@ -77,7 +77,12 @@ import {
 	WsRoute,
 } from './routes';
 import { MEDIA_PATH_PARAM_MAX_LENGTH } from './routes/mediaRoutes';
-import { IMMUTABLE_ASSET_CACHE_CONTROL, isContentHashedAsset } from './asset-cache-policy';
+import {
+	ERROR_RESPONSE_CACHE_CONTROL,
+	IMMUTABLE_ASSET_CACHE_CONTROL,
+	isContentHashedAsset,
+	mayCacheAssetResponse,
+} from './asset-cache-policy';
 import { webLoginPreHandler } from './auth/web-login-hook';
 import { registerLiteRoutes, type RemoteHostStatus } from './routes/liteRoutes';
 import { FileRoutes } from './routes/fileRoutes';
@@ -1268,6 +1273,14 @@ export class WebServer {
 		// bundle (copied there by its vite publicDir), so webAssetsPath points at
 		// that bundle root. The bundle's own JS/CSS assets are served separately
 		// at /<token>/desktop/assets/ (see below).
+		//
+		// Both fastifyStatic roots below MUST stay outside app.asar: the
+		// package.json `asarUnpack` entry `dist/web-desktop/**/*` ships them as
+		// real files. fastifyStatic streams with fs.open, and Electron answers an
+		// fs.open inside app.asar by copying the file to a temp file in $TMPDIR
+		// and caching that path for the life of the process. macOS purges
+		// untouched $TMPDIR files after a few days, so every asset then 500s
+		// with ENOENT until restart (issue #2155).
 		if (this.webAssetsPath) {
 			const iconsPath = path.join(this.webAssetsPath, 'icons');
 			if (existsSync(iconsPath)) {
@@ -1286,19 +1299,34 @@ export class WebServer {
 		if (this.webDesktopPath) {
 			const wdAssets = path.join(this.webDesktopPath, 'assets');
 			if (existsSync(wdAssets)) {
-				await this.server.register(fastifyStatic, {
-					root: wdAssets,
-					prefix: `/${this.securityToken}/desktop/assets/`,
-					decorateReply: false,
-					// Runs after the plugin's own headers (200, 206 and 304 alike), so
-					// this replaces its default `max-age=0` for hashed files only.
-					// See asset-cache-policy.ts for why revalidating them broke boot
-					// over a Cloudflare quick tunnel.
-					setHeaders: (reply, filePath) => {
-						if (isContentHashedAsset(wdAssets, filePath)) {
-							reply.header('Cache-Control', IMMUTABLE_ASSET_CACHE_CONTROL);
+				const prefix = `/${this.securityToken}/desktop/assets/`;
+				// Encapsulated so the onSend hook below sees only this mount.
+				await this.server.register(async (scope) => {
+					// setHeaders runs before the file opens, so a failed open still
+					// carries the immutable header into its error response (#2158).
+					scope.addHook('onSend', async (_request, reply, payload) => {
+						if (
+							!mayCacheAssetResponse(reply.statusCode) &&
+							reply.getHeader('Cache-Control') === IMMUTABLE_ASSET_CACHE_CONTROL
+						) {
+							reply.header('Cache-Control', ERROR_RESPONSE_CACHE_CONTROL);
 						}
-					},
+						return payload;
+					});
+					await scope.register(fastifyStatic, {
+						root: wdAssets,
+						prefix,
+						decorateReply: false,
+						// Runs after the plugin's own headers (200, 206 and 304 alike), so
+						// this replaces its default `max-age=0` for hashed files only.
+						// See asset-cache-policy.ts for why revalidating them broke boot
+						// over a Cloudflare quick tunnel.
+						setHeaders: (reply, filePath) => {
+							if (isContentHashedAsset(wdAssets, filePath)) {
+								reply.header('Cache-Control', IMMUTABLE_ASSET_CACHE_CONTROL);
+							}
+						},
+					});
 				});
 			}
 		}

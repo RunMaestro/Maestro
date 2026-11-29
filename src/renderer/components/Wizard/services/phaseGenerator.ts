@@ -14,6 +14,9 @@ import {
 	type TemplateContext,
 } from '../../../utils/templateVariables';
 import { createGenericErrorMessage } from './wizardErrorDetection';
+import type { AdditionalDirectory } from '../../../../shared/types';
+import { formatAdditionalDirectoriesForPrompt } from '../../../../shared/additionalDirectories';
+import { resolveWizardReadableDirectories, wizardReadableDirectories } from './wizardPrompts';
 
 let cachedPhaseGenDocPrompt: string | null = null;
 let phaseGeneratorPromptsLoaded = false;
@@ -68,6 +71,8 @@ export interface GenerationConfig extends Pick<
 	claudeTokenSource?: ClaudeTokenSourceFields;
 	/** Native protocol selection for document-generation turns. */
 	harnessControlMode?: import('../../../../shared/maestro-lib/providers/native-control').HarnessControlMode;
+	/** Extra folders granted on the Directory screen ("Add Different Folder") */
+	additionalDirectories?: AdditionalDirectory[];
 }
 
 /**
@@ -366,7 +371,8 @@ export const wizardDebugLogger = new WizardDebugLogger();
  * - Name files as Phase-XX-Description.md
  */
 export function generateDocumentGenerationPrompt(config: GenerationConfig): string {
-	const { projectName, directoryPath, conversationHistory, subfolder } = config;
+	const { projectName, directoryPath, conversationHistory, subfolder, additionalDirectories } =
+		config;
 	const projectDisplay = projectName || 'this project';
 
 	// Build conversation summary
@@ -403,6 +409,14 @@ export function generateDocumentGenerationPrompt(config: GenerationConfig): stri
 
 	// Substitute any remaining template variables using the central function
 	prompt = substituteTemplateVariables(prompt, templateContext);
+
+	// The plan was discussed against these folders; keep them readable here too.
+	const additionalDirsSection = formatAdditionalDirectoriesForPrompt(
+		wizardReadableDirectories(additionalDirectories)
+	);
+	if (additionalDirsSection) {
+		prompt += `\n\n${additionalDirsSection}\n`;
+	}
 
 	return prompt;
 }
@@ -710,8 +724,19 @@ class PhaseGenerator {
 				argsCount: agent.args?.length || 0,
 			});
 
+			// Resolve the extra folders once, so the prompt and the native grant
+			// flags name the same paths.
+			const runConfig: GenerationConfig = {
+				...config,
+				additionalDirectories: await resolveWizardReadableDirectories(
+					config.additionalDirectories,
+					config.sshRemoteConfig
+				),
+			};
+			signal.throwIfAborted();
+
 			// Generate the prompt
-			const prompt = generateDocumentGenerationPrompt(config);
+			const prompt = generateDocumentGenerationPrompt(runConfig);
 			wizardDebugLogger.log('info', 'Document generation prompt created', {
 				promptLength: prompt.length,
 				promptPreview: prompt.slice(0, 200),
@@ -721,7 +746,7 @@ class PhaseGenerator {
 
 			// Spawn the agent and wait for completion
 			wizardDebugLogger.log('info', 'Starting agent run');
-			const result = await this.runAgent(agent, config, prompt, signal, callbacks);
+			const result = await this.runAgent(agent, runConfig, prompt, signal, callbacks);
 			signal.throwIfAborted();
 
 			if (!result.success) {
@@ -1313,6 +1338,9 @@ class PhaseGenerator {
 					...(isGrok ? { permissionMode: 'full' as const } : {}),
 					// Pass SSH configuration for remote execution
 					sessionSshRemoteConfig: config.sshRemoteConfig,
+					// Native read grants for the Directory screen's extra folders,
+					// already resolved by generateDocuments.
+					sessionAdditionalDirectories: config.additionalDirectories,
 					...getClaudeTokenSourceFields(config.claudeTokenSource),
 					harnessControlMode: config.harnessControlMode,
 				})

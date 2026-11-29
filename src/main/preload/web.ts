@@ -16,6 +16,7 @@ import type {
 import type { BatchRunConfig } from '../../shared/types';
 import type { LiveModeSetResult, LiveModeStateEvent, LiveModeStatus } from '../../shared/liveMode';
 import type { AutoRunRemoteControl, AutoRunRemoteResult } from '../../shared/autoRunRemote';
+import type { GoalLoopStats } from '../../shared/goalDriven/types';
 
 /**
  * Auto Run state for broadcasting
@@ -43,6 +44,7 @@ export interface AutoRunState {
 	goalIteration?: number;
 	// Delegated work the run is waiting on (both modes)
 	pendingDelegations?: import('../../shared/autoRunDelegation').AutoRunPendingDelegation[];
+	goalLoops?: GoalLoopStats;
 }
 
 /**

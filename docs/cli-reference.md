@@ -1704,13 +1704,14 @@ Director's Notes: unified history and AI synopsis
 
 Show unified history across all agents
 
-| Option                | Description                                          | Default |
-| --------------------- | ---------------------------------------------------- | ------- |
-| `-d, --days <n>`      | Lookback period in days (default: from app settings) | -       |
-| `-f, --format <type>` | Output format: json, markdown, text (default: text)  | -       |
-| `--filter <type>`     | Filter by entry type: auto, user, cue, agent         | -       |
-| `-l, --limit <n>`     | Maximum entries to show (default: 100)               | -       |
-| `--json`              | Output as JSON (shorthand for --format json)         | -       |
+| Option                | Description                                                                           | Default |
+| --------------------- | ------------------------------------------------------------------------------------- | ------- |
+| `-d, --days <n>`      | Lookback period in days (default: from app settings)                                  | -       |
+| `-f, --format <type>` | Output format: json, markdown, text (default: text)                                   | -       |
+| `--filter <type>`     | Filter by entry type: auto, user, cue, agent                                          | -       |
+| `-l, --limit <n>`     | Maximum entries to show (default: 100)                                                | -       |
+| `-s, --search <text>` | Only entries whose summary, response, tab name, agent name, or sender match &lt;text> | -       |
+| `--json`              | Output as JSON (shorthand for --format json)                                          | -       |
 
 ## `maestro-cli director-notes synopsis`
 
@@ -2610,6 +2611,17 @@ Get the active typography preset, or reset every font and size to one (default |
 | Option   | Description                    | Default |
 | -------- | ------------------------------ | ------- |
 | `--json` | Output as JSON (for scripting) | -       |
+
+## `maestro-cli display heading [level]`
+
+Get or set the font and size of a markdown heading level (h1-h6). Omit the level to list all six. Pass "default" to --font or --size to clear one field, or --reset to clear the level (or every level when none is named).
+
+| Option            | Description                                                              | Default |
+| ----------------- | ------------------------------------------------------------------------ | ------- |
+| `--font <family>` | Font family for this level ("default" keeps the surrounding text font)   | -       |
+| `--size <px>`     | Size in px before zoom ("default" keeps the stylesheet size)             | -       |
+| `--reset`         | Restore the default style (one level, or all six when no level is named) | -       |
+| `--json`          | Output as JSON (for scripting)                                           | -       |
 
 ## `maestro-cli display fonts`
 

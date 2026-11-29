@@ -124,6 +124,8 @@ describe('cue list', () => {
 			sessionName: 'One',
 			enabled: true,
 			triggerCount: 0,
+			// No engine streaks on the cue.yaml path: every row reads healthy.
+			health: 'ok',
 		});
 		expect(subs[1]).toMatchObject({ pattern: 'src/**' });
 		// --json stays parseable: the note is for people only.
@@ -195,5 +197,112 @@ describe('cue list', () => {
 			expect(withMaestroClient).toHaveBeenCalledTimes(1);
 			expect(JSON.parse(printed())).toHaveLength(2);
 		});
+	});
+});
+
+/** `cue list` must say when a subscription is failing, in text and JSON. */
+const failureSubscriptions = [
+	{
+		id: 'agent-1::Ops::sms-poll',
+		name: 'sms-poll',
+		eventType: 'time.heartbeat',
+		sessionId: 'agent-1',
+		sessionName: 'Pedsidian',
+		enabled: true,
+		triggerCount: 134,
+		health: 'failing',
+		failureStreak: {
+			consecutiveFailures: 134,
+			firstFailedAt: '2026-11-17T03:32:35.000Z',
+			lastFailedAt: '2026-11-17T10:32:35.000Z',
+			lastStatus: 'failed',
+			lastError: 'No, exit',
+			alertThreshold: 3,
+		},
+	},
+	{
+		id: 'agent-1::Ops::flaky',
+		name: 'flaky',
+		eventType: 'time.heartbeat',
+		sessionId: 'agent-1',
+		sessionName: 'Pedsidian',
+		enabled: true,
+		triggerCount: 4,
+		health: 'ok',
+		failureStreak: {
+			consecutiveFailures: 1,
+			firstFailedAt: '2026-11-17T10:00:00.000Z',
+			lastFailedAt: '2026-11-17T10:00:00.000Z',
+			lastStatus: 'timeout',
+			alertThreshold: 3,
+		},
+	},
+	{
+		id: 'agent-1::Ops::fine',
+		name: 'fine',
+		eventType: 'time.heartbeat',
+		sessionId: 'agent-1',
+		sessionName: 'Pedsidian',
+		enabled: true,
+		triggerCount: 9,
+		health: 'ok',
+	},
+];
+
+describe('cue list failure health', () => {
+	let consoleSpy: MockInstance;
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+		vi.mocked(withMaestroClient).mockImplementation(async (fn) =>
+			fn({
+				sendCommand: vi
+					.fn()
+					.mockResolvedValue({ type: 'cue_subscriptions', subscriptions: failureSubscriptions }),
+			} as any)
+		);
+	});
+
+	it('passes health and failureStreak through to --json', async () => {
+		await cueList({ json: true });
+		const printed = JSON.parse(consoleSpy.mock.calls[0][0] as string);
+		expect(printed[0]).toMatchObject({
+			name: 'sms-poll',
+			health: 'failing',
+			failureStreak: { consecutiveFailures: 134, lastError: 'No, exit' },
+		});
+		expect(printed[2]).toMatchObject({ name: 'fine', health: 'ok' });
+	});
+
+	it('marks a failing subscription in text output and describes its streak', async () => {
+		await cueList({});
+		const text = consoleSpy.mock.calls[0][0] as string;
+		expect(text).toContain('  ✓  sms-poll  [FAILING]');
+		expect(text).toContain('failing: 134 failed runs in a row - last error: No, exit');
+	});
+
+	it('keeps the disabled mark on a failing subscription', async () => {
+		vi.mocked(withMaestroClient).mockImplementation(async (fn) =>
+			fn({
+				sendCommand: vi.fn().mockResolvedValue({
+					type: 'cue_subscriptions',
+					subscriptions: [{ ...failureSubscriptions[0], enabled: false }],
+				}),
+			} as any)
+		);
+		await cueList({});
+		const text = consoleSpy.mock.calls[0][0] as string;
+		expect(text).toContain('  ✗  sms-poll  [FAILING]');
+	});
+
+	it('shows a streak below the threshold without calling it failing', async () => {
+		await cueList({});
+		const text = consoleSpy.mock.calls[0][0] as string;
+		expect(text).toContain('  ✓  flaky\n');
+		expect(text).toContain('failures: 1 failed run in a row');
+		expect(text).toContain('  ✓  fine\n');
 	});
 });
