@@ -250,11 +250,15 @@ export function createRendererVoiceBridge(
 		async executeCommand(agentSessionId, tabId, prompt, force) {
 			return requestRemoteCommandReceipt(
 				requireWindow('send a prompt', agentSessionId),
-				// Positional: (sessionId, command, inputMode, tabId, force, images,
-				// background, consultChain) before the receipt channel. The absent
-				// consult chain must keep its slot or the receipt becomes the chain.
 				// Only the HUD's explicit opt-in bypasses the busy guard.
-				[agentSessionId, prompt, 'ai', tabId, force === true, undefined, false, undefined],
+				{
+					sessionId: agentSessionId,
+					command: prompt,
+					inputMode: 'ai',
+					tabId,
+					force: force === true,
+					background: false,
+				},
 				{ outcomeTimeoutMs: COMMAND_OUTCOME_TIMEOUT_MS }
 			);
 		},

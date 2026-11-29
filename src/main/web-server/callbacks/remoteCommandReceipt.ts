@@ -8,6 +8,8 @@ import {
 	parseRemoteCommandReceipt,
 	type RemoteCommandReceipt,
 } from '../../../shared/remoteCommandReceipt';
+import type { ConsultChain } from '../../../shared/consultBudget';
+import type { MentionRouting } from '../../../shared/crossAgentContext';
 
 /**
  * Main's half of the remote command receipt. The contract, and why it is a
@@ -49,6 +51,53 @@ function ensureClaimHandler(): void {
 	});
 }
 
+/**
+ * One `remote:executeCommand` send, by name.
+ *
+ * The channel itself is positional, and a sender that counts slots by hand
+ * breaks silently whenever the channel grows one: a voice send that predated
+ * `mentionRouting` put its receipt channel in that slot, so the renderer ran
+ * the prompt without claiming it and main reported "renderer-timeout" beside
+ * the reply. Senders build this object; `remoteExecuteCommandArgs()` is the
+ * only place that knows the order, which `onRemoteCommand` in
+ * `src/main/preload/process/commandRemote.ts` decodes.
+ */
+export interface RemoteExecuteCommand {
+	sessionId: string;
+	command: string;
+	inputMode?: 'ai' | 'terminal';
+	tabId?: string;
+	/** Send past the busy guard. */
+	force?: boolean;
+	images?: string[];
+	/** Leave the user's view where it is. */
+	background?: boolean;
+	consultChain?: ConsultChain;
+	mentionRouting?: MentionRouting;
+	/** A Pianola dispatch to confirm; the preload reads it only beside a receipt channel. */
+	pianolaDispatchId?: string;
+}
+
+/** The positional arguments of `remote:executeCommand`, receipt channel last. */
+export function remoteExecuteCommandArgs(
+	request: RemoteExecuteCommand,
+	receiptChannel: string
+): unknown[] {
+	return [
+		request.sessionId,
+		request.command,
+		request.inputMode,
+		request.tabId,
+		request.force,
+		request.images,
+		request.background,
+		request.consultChain,
+		request.mentionRouting,
+		...(request.pianolaDispatchId ? [request.pianolaDispatchId] : []),
+		receiptChannel,
+	];
+}
+
 export interface RemoteCommandReceiptOptions {
 	/**
 	 * How long to wait for the outcome once the renderer has claimed the
@@ -64,13 +113,12 @@ export interface RemoteCommandReceiptOptions {
 /**
  * Send `remote:executeCommand` to a window and resolve with its receipt.
  *
- * `args` are the channel's positional arguments without the receipt channel,
- * which is appended last. Never rejects. The caller must have already
- * confirmed the window's webContents.
+ * Never rejects. The caller must have already confirmed the window's
+ * webContents.
  */
 export function requestRemoteCommandReceipt(
 	win: BrowserWindow,
-	args: unknown[],
+	request: RemoteExecuteCommand,
 	options: RemoteCommandReceiptOptions
 ): Promise<RemoteCommandReceipt> {
 	const { outcomeTimeoutMs, claimTimeoutMs = REMOTE_COMMAND_CLAIM_TIMEOUT_MS } = options;
@@ -103,7 +151,7 @@ export function requestRemoteCommandReceipt(
 		});
 		ipcMain.on(receiptChannel, onOutcome);
 		try {
-			owner.send('remote:executeCommand', ...args, receiptChannel);
+			owner.send('remote:executeCommand', ...remoteExecuteCommandArgs(request, receiptChannel));
 		} catch {
 			finish(UNCLAIMED_REMOTE_COMMAND_RECEIPT);
 		}

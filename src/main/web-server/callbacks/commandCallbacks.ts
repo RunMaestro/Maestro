@@ -133,7 +133,7 @@ export function registerCommandCallbacks(
 			// claims the command never runs it, so that failure is true too.
 			const receipt = await requestRemoteCommandReceipt(
 				targetWindow,
-				[
+				{
 					sessionId,
 					command,
 					inputMode,
@@ -143,8 +143,8 @@ export function registerCommandCallbacks(
 					background,
 					consultChain,
 					mentionRouting,
-					...(pianolaDispatchId ? [pianolaDispatchId] : []),
-				],
+					pianolaDispatchId,
+				},
 				{ outcomeTimeoutMs: REMOTE_COMMAND_OUTCOME_TIMEOUT_MS }
 			);
 			if (!receipt.accepted) {

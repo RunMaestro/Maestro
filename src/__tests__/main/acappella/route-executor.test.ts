@@ -1141,24 +1141,25 @@ describe('createRendererVoiceBridge', () => {
 		expect(options.args).toEqual(['agent-1', 'do the thing']);
 	});
 
-	it('keeps the absent consult chain slot before the prompt delivery receipt', async () => {
+	// Named, never positional: a hand-counted slot list missed `mentionRouting`,
+	// so the receipt channel landed in it and every voice send that ran was
+	// reported as "not delivered (renderer-timeout)".
+	it('sends the prompt by name and leaves the slot order to the receipt module', async () => {
 		vi.mocked(requestRemoteCommandReceipt).mockResolvedValue({ accepted: true });
 		const bridge = createRendererVoiceBridge(() => win);
 
 		await bridge.executeCommand('agent-1', 'tab-1', 'do the thing');
 
-		const [target, args] = vi.mocked(requestRemoteCommandReceipt).mock.calls[0];
+		const [target, request] = vi.mocked(requestRemoteCommandReceipt).mock.calls[0];
 		expect(target).toBe(win);
-		expect(args).toEqual([
-			'agent-1',
-			'do the thing',
-			'ai',
-			'tab-1',
-			false,
-			undefined,
-			false,
-			undefined,
-		]);
+		expect(request).toEqual({
+			sessionId: 'agent-1',
+			command: 'do the thing',
+			inputMode: 'ai',
+			tabId: 'tab-1',
+			force: false,
+			background: false,
+		});
 	});
 
 	// A voice session holds the turn open for the reply, so it waits for the

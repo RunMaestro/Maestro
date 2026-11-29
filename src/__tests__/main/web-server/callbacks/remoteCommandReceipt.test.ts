@@ -29,13 +29,19 @@ const ipc = vi.hoisted(() => {
 
 vi.mock('electron', () => ({ ipcMain: ipc.ipcMain }));
 
-import { requestRemoteCommandReceipt } from '../../../../main/web-server/callbacks/remoteCommandReceipt';
+import {
+	remoteExecuteCommandArgs,
+	requestRemoteCommandReceipt,
+	type RemoteExecuteCommand,
+} from '../../../../main/web-server/callbacks/remoteCommandReceipt';
 import {
 	REMOTE_COMMAND_CLAIM_CHANNEL,
 	REMOTE_COMMAND_CLAIM_TIMEOUT_MS,
 } from '../../../../shared/remoteCommandReceipt';
 
 const OUTCOME_TIMEOUT_MS = 4000;
+
+const REQUEST: RemoteExecuteCommand = { sessionId: 'agent-1', command: 'do it', inputMode: 'ai' };
 
 function makeWindow() {
 	const webContents = { send: vi.fn() };
@@ -70,22 +76,87 @@ describe('requestRemoteCommandReceipt', () => {
 	it('sends the command with the receipt channel as its last argument', () => {
 		const { win, webContents } = makeWindow();
 
-		void requestRemoteCommandReceipt(win, ['agent-1', 'do it', 'ai'], {
+		void requestRemoteCommandReceipt(win, REQUEST, {
 			outcomeTimeoutMs: OUTCOME_TIMEOUT_MS,
 		});
 
 		expect(webContents.send).toHaveBeenCalledWith(
 			'remote:executeCommand',
+			...remoteExecuteCommandArgs(REQUEST, receiptChannelOf(webContents))
+		);
+		expect(receiptChannelOf(webContents)).toContain('remote:executeCommand:response:');
+	});
+});
+
+/**
+ * The slot order `onRemoteCommand` in `src/main/preload/process/commandRemote.ts`
+ * decodes: (sessionId, command, inputMode, tabId, force, images, background,
+ * consultChain, mentionRouting, [pianolaDispatchId,] receiptChannel). A
+ * receipt channel in any other slot is never claimed, and the sender reports
+ * a prompt that ran as "not delivered (renderer-timeout)".
+ */
+describe('remoteExecuteCommandArgs', () => {
+	it('puts the receipt channel in the slot after mentionRouting, every field absent', () => {
+		const args = remoteExecuteCommandArgs({ sessionId: 'agent-1', command: 'do it' }, 'rc');
+
+		expect(args).toHaveLength(10);
+		expect(args[9]).toBe('rc');
+	});
+
+	it('places every named field in its slot', () => {
+		const consultChain = { chainId: 'c', depth: 1 } as never;
+		const mentionRouting = 'parallel' as never;
+		const args = remoteExecuteCommandArgs(
+			{
+				sessionId: 'agent-1',
+				command: 'do it',
+				inputMode: 'ai',
+				tabId: 'tab-1',
+				force: true,
+				images: ['img'],
+				background: true,
+				consultChain,
+				mentionRouting,
+			},
+			'rc'
+		);
+
+		expect(args).toEqual([
 			'agent-1',
 			'do it',
 			'ai',
-			expect.stringContaining('remote:executeCommand:response:')
+			'tab-1',
+			true,
+			['img'],
+			true,
+			consultChain,
+			mentionRouting,
+			'rc',
+		]);
+	});
+
+	it('puts a Pianola dispatch id before the receipt channel', () => {
+		const args = remoteExecuteCommandArgs(
+			{ sessionId: 'agent-1', command: 'do it', pianolaDispatchId: 'pd-1' },
+			'rc'
 		);
+
+		expect(args.slice(9)).toEqual(['pd-1', 'rc']);
+	});
+});
+
+describe('requestRemoteCommandReceipt (claim and outcome)', () => {
+	beforeEach(() => {
+		vi.useFakeTimers();
+	});
+
+	afterEach(() => {
+		vi.useRealTimers();
 	});
 
 	it('resolves with the outcome the renderer reports after claiming', async () => {
 		const { win, webContents } = makeWindow();
-		const pending = requestRemoteCommandReceipt(win, ['agent-1', 'do it'], {
+		const pending = requestRemoteCommandReceipt(win, REQUEST, {
 			outcomeTimeoutMs: OUTCOME_TIMEOUT_MS,
 		});
 		const channel = receiptChannelOf(webContents);
@@ -101,7 +172,7 @@ describe('requestRemoteCommandReceipt', () => {
 	// prompt that went on to run was reported as not delivered.
 	it('waits past the claim window for the outcome of a claimed command', async () => {
 		const { win, webContents } = makeWindow();
-		const pending = requestRemoteCommandReceipt(win, ['agent-1', 'do it'], {
+		const pending = requestRemoteCommandReceipt(win, REQUEST, {
 			outcomeTimeoutMs: 60_000,
 		});
 		const channel = receiptChannelOf(webContents);
@@ -115,7 +186,7 @@ describe('requestRemoteCommandReceipt', () => {
 
 	it('reports a claimed command whose outcome is slow as accepted and pending', async () => {
 		const { win, webContents } = makeWindow();
-		const pending = requestRemoteCommandReceipt(win, ['agent-1', 'do it'], {
+		const pending = requestRemoteCommandReceipt(win, REQUEST, {
 			outcomeTimeoutMs: OUTCOME_TIMEOUT_MS,
 		});
 
@@ -127,7 +198,7 @@ describe('requestRemoteCommandReceipt', () => {
 
 	it('reports a command no renderer claimed as not delivered', async () => {
 		const { win } = makeWindow();
-		const pending = requestRemoteCommandReceipt(win, ['agent-1', 'do it'], {
+		const pending = requestRemoteCommandReceipt(win, REQUEST, {
 			outcomeTimeoutMs: OUTCOME_TIMEOUT_MS,
 		});
 
@@ -144,7 +215,7 @@ describe('requestRemoteCommandReceipt', () => {
 	// claim window is told to drop the command when it finally picks it up.
 	it('refuses a claim that arrives after the claim window closed', async () => {
 		const { win, webContents } = makeWindow();
-		const pending = requestRemoteCommandReceipt(win, ['agent-1', 'do it'], {
+		const pending = requestRemoteCommandReceipt(win, REQUEST, {
 			outcomeTimeoutMs: OUTCOME_TIMEOUT_MS,
 		});
 		const channel = receiptChannelOf(webContents);
@@ -157,7 +228,7 @@ describe('requestRemoteCommandReceipt', () => {
 
 	it('lets a command be claimed once', () => {
 		const { win, webContents } = makeWindow();
-		void requestRemoteCommandReceipt(win, ['agent-1', 'do it'], {
+		void requestRemoteCommandReceipt(win, REQUEST, {
 			outcomeTimeoutMs: OUTCOME_TIMEOUT_MS,
 		});
 		const channel = receiptChannelOf(webContents);
@@ -168,7 +239,7 @@ describe('requestRemoteCommandReceipt', () => {
 
 	it('refuses a claim from a renderer the command was not sent to', async () => {
 		const { win, webContents } = makeWindow();
-		const pending = requestRemoteCommandReceipt(win, ['agent-1', 'do it'], {
+		const pending = requestRemoteCommandReceipt(win, REQUEST, {
 			outcomeTimeoutMs: OUTCOME_TIMEOUT_MS,
 		});
 		const channel = receiptChannelOf(webContents);
@@ -184,7 +255,7 @@ describe('requestRemoteCommandReceipt', () => {
 
 	it('ignores an outcome from another renderer', async () => {
 		const { win, webContents } = makeWindow();
-		const pending = requestRemoteCommandReceipt(win, ['agent-1', 'do it'], {
+		const pending = requestRemoteCommandReceipt(win, REQUEST, {
 			outcomeTimeoutMs: OUTCOME_TIMEOUT_MS,
 		});
 		const channel = receiptChannelOf(webContents);
@@ -198,7 +269,7 @@ describe('requestRemoteCommandReceipt', () => {
 
 	it('reads a malformed outcome as a failure', async () => {
 		const { win, webContents } = makeWindow();
-		const pending = requestRemoteCommandReceipt(win, ['agent-1', 'do it'], {
+		const pending = requestRemoteCommandReceipt(win, REQUEST, {
 			outcomeTimeoutMs: OUTCOME_TIMEOUT_MS,
 		});
 		const channel = receiptChannelOf(webContents);
@@ -215,7 +286,7 @@ describe('requestRemoteCommandReceipt', () => {
 			throw new Error('Object has been destroyed');
 		});
 
-		const receipt = await requestRemoteCommandReceipt(win, ['agent-1', 'do it'], {
+		const receipt = await requestRemoteCommandReceipt(win, REQUEST, {
 			outcomeTimeoutMs: OUTCOME_TIMEOUT_MS,
 		});
 
@@ -228,7 +299,7 @@ describe('requestRemoteCommandReceipt', () => {
 
 	it('stops listening once the receipt is settled', async () => {
 		const { win, webContents } = makeWindow();
-		const pending = requestRemoteCommandReceipt(win, ['agent-1', 'do it'], {
+		const pending = requestRemoteCommandReceipt(win, REQUEST, {
 			outcomeTimeoutMs: OUTCOME_TIMEOUT_MS,
 		});
 		const channel = receiptChannelOf(webContents);
@@ -242,8 +313,8 @@ describe('requestRemoteCommandReceipt', () => {
 
 	it('registers the claim handler once across requests', () => {
 		const { win } = makeWindow();
-		void requestRemoteCommandReceipt(win, ['a'], { outcomeTimeoutMs: OUTCOME_TIMEOUT_MS });
-		void requestRemoteCommandReceipt(win, ['b'], { outcomeTimeoutMs: OUTCOME_TIMEOUT_MS });
+		void requestRemoteCommandReceipt(win, REQUEST, { outcomeTimeoutMs: OUTCOME_TIMEOUT_MS });
+		void requestRemoteCommandReceipt(win, REQUEST, { outcomeTimeoutMs: OUTCOME_TIMEOUT_MS });
 
 		expect(ipc.handlers.size).toBe(1);
 	});
