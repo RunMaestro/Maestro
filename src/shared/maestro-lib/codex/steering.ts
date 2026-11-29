@@ -69,7 +69,7 @@ export async function steerCodexAppServerTurn(
 	handle: CodexAppServerProcessHandle,
 	request: { id: string; text: string },
 	onVerdict: (verdict: SteeringResultFrame) => void,
-	options: { timeoutMs?: number } = {}
+	options: { timeoutMs?: number; onVerdictScheduled?: () => void } = {}
 ): Promise<SteeringResultFrame> {
 	const { id, text } = request;
 	const frame = (
@@ -159,6 +159,9 @@ export async function steerCodexAppServerTurn(
 	delivered = true;
 	// An echo seen while the request was in flight is reported on the next tick,
 	// so the caller has `delivered` in hand before the verdict that settles it.
-	if (seen()) setTimeout(settle, 0);
+	if (seen()) {
+		options.onVerdictScheduled?.();
+		setTimeout(settle, 0);
+	}
 	return frame('delivered');
 }

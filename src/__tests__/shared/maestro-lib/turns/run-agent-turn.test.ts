@@ -93,7 +93,7 @@ import {
 import { createMockAITab } from '../../../helpers/mockTab';
 import { buildWorktreeSession } from '../../../../renderer/utils/worktreeSession';
 
-let scratch: { dir: string; cleanup: () => void };
+let scratch: { dir: string; cleanup: () => Promise<void> };
 
 beforeAll(() => {
 	const root = path.resolve(__dirname, '../../../../../tmp');
@@ -101,13 +101,15 @@ beforeAll(() => {
 	const dir = fs.mkdtempSync(path.join(root, 'maestro-run-agent-turn-'));
 	scratch = {
 		dir,
+		// Async rm with retries so Windows retry backoffs never block the event loop
+		// while recently finished child processes release their cwd directory handle.
 		cleanup: () =>
-			fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }),
+			fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 }),
 	};
 });
 
-afterAll(() => {
-	scratch.cleanup();
+afterAll(async () => {
+	await scratch.cleanup();
 });
 
 beforeEach(() => {
@@ -2425,9 +2427,9 @@ describe('runAgentTurn: a refused effort', () => {
 	});
 });
 
-/** Poll until `done`, for a removal that happens after the turn settles. */
-async function waitUntil(done: () => boolean): Promise<void> {
-	const deadline = Date.now() + 2000;
+/** Poll until `done`, for a removal or child teardown that happens after the turn settles. */
+async function waitUntil(done: () => boolean, timeoutMs = 2000): Promise<void> {
+	const deadline = Date.now() + timeoutMs;
 	while (!done() && Date.now() < deadline) {
 		await new Promise((resolve) => setTimeout(resolve, 20));
 	}
@@ -2646,6 +2648,38 @@ describe('runAgentTurn: Grok native headless records', () => {
 });
 
 describe('Codex app-server transport', () => {
+	const isProcessAlive = (pid: number): boolean => {
+		try {
+			process.kill(pid, 0);
+			return true;
+		} catch (error) {
+			return (error as NodeJS.ErrnoException).code === 'EPERM';
+		}
+	};
+
+	const spawnedRuns: AgentTurnRun[] = [];
+	const startTracked = async (
+		turn: AssembledTurn,
+		overrides: Partial<RunAgentTurnOptions> = {}
+	) => {
+		const run = await start(turn, overrides);
+		spawnedRuns.push(run);
+		return run;
+	};
+
+	afterEach(async () => {
+		const runs = spawnedRuns.splice(0);
+		for (const run of runs) {
+			const pid = run.pid;
+			if (!pid) continue;
+			await waitUntil(() => !isProcessAlive(pid), 2000);
+			if (isProcessAlive(pid)) {
+				run.terminate();
+				await waitUntil(() => !isProcessAlive(pid), 5000);
+			}
+		}
+	});
+
 	const DUAL_CODEX_SCRIPT = `
 const args = process.argv.slice(2);
 const mode = process.env.FAKE_CODEX_MODE || 'ok';
@@ -2655,6 +2689,7 @@ if (args[0] === 'app-server') {
 		process.exit(2);
 	}
 	const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+	const sendAndExit = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n', () => process.exit(0));
 	let buf = '';
 	const threadId = 'codex-thread-1';
 	const turnId = 'codex-turn-1';
@@ -2679,7 +2714,7 @@ if (args[0] === 'app-server') {
 				send({ method: 'item/completed', params: { threadId, turnId, item: { id: 'r1', type: 'reasoning', summary: ['Inspecting'] } } });
 				if (mode !== 'hold-for-steer') {
 					send({ method: 'item/completed', params: { threadId, turnId, item: { id: 'm1', type: 'agentMessage', text: 'from-app-server' } } });
-					send({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'completed' } } });
+					sendAndExit({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'completed' } } });
 				}
 			} else if (msg.method === 'turn/steer') {
 				const text = msg.params.input[0].text;
@@ -2687,7 +2722,7 @@ if (args[0] === 'app-server') {
 				setTimeout(() => {
 					send({ method: 'item/completed', params: { threadId, turnId, item: { id: 'u1', type: 'userMessage', content: [{ type: 'text', text }] } } });
 					send({ method: 'item/completed', params: { threadId, turnId, item: { id: 'm1', type: 'agentMessage', text: 'steered:' + text } } });
-					send({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'completed' } } });
+					sendAndExit({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'completed' } } });
 				}, 10);
 			}
 		}
@@ -2752,7 +2787,7 @@ if (args[0] === 'app-server') {
 	it('runs on codex app-server when configured, streams reasoning, and supports live steering', async () => {
 		const turn = assembleDualCodex({ mode: 'hold-for-steer' });
 		const verdicts: Array<{ id: string; verdict: string }> = [];
-		const run = await start(turn, {
+		const run = await startTracked(turn, {
 			codexTransport: 'app-server',
 			onSteeringVerdict: (v) => verdicts.push({ id: v.id, verdict: v.verdict }),
 		});
@@ -2779,11 +2814,11 @@ if (args[0] === 'app-server') {
 	});
 
 	it('uses codex exec when codexTransport is exec or querySource is non-user', async () => {
-		const execRun = await start(assembleDualCodex(), { codexTransport: 'exec' });
+		const execRun = await startTracked(assembleDualCodex(), { codexTransport: 'exec' });
 		expect(execRun.steer).toBeUndefined();
 		expect((await execRun.result).answerText).toBe('from-exec');
 
-		const autoRun = await start(assembleDualCodex({ querySource: 'auto-run' }), {
+		const autoRun = await startTracked(assembleDualCodex({ querySource: 'auto-run' }), {
 			codexTransport: 'app-server',
 		});
 		expect(autoRun.steer).toBeUndefined();
@@ -2792,7 +2827,7 @@ if (args[0] === 'app-server') {
 
 	it('falls back to codex exec when codex app-server fails setup', async () => {
 		const turn = assembleDualCodex({ mode: 'fail-app-server' });
-		const run = await start(turn, { codexTransport: 'app-server' });
+		const run = await startTracked(turn, { codexTransport: 'app-server' });
 		const events = await collect(run);
 		const completed = await run.result;
 		expect(completed.outcome).toBe('completed');
@@ -2824,7 +2859,7 @@ if (args[0] === 'app-server') {
 		const jsPath = path.join(scratch.dir, `ssh-dual-codex-${++sequence}.cjs`);
 		fs.writeFileSync(jsPath, DUAL_CODEX_SCRIPT, 'utf8');
 
-		const run = await start(turn, {
+		const run = await startTracked(turn, {
 			codexTransport: 'app-server',
 			sshStore: { getSshRemotes: () => [remote] },
 			deps: {

@@ -10,7 +10,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const remoteSignals = vi.hoisted(() => [] as Array<{ pidFile: string; mode: string }>);
 vi.mock('../../../../shared/maestro-lib/control/ssh-remote-signal', async (importOriginal) => ({
@@ -450,13 +450,15 @@ function createControlledHarness() {
 			for (const raw of data.split('\n')) {
 				const trimmed = raw.trim();
 				if (!trimmed) continue;
+				let parsed: Record<string, unknown>;
 				try {
-					const parsed = JSON.parse(trimmed) as Record<string, unknown>;
-					sentMessages.push(parsed);
-					onClientMessage?.(parsed);
+					parsed = JSON.parse(trimmed) as Record<string, unknown>;
 				} catch {
 					// non-JSON preamble
+					continue;
 				}
+				sentMessages.push(parsed);
+				onClientMessage?.(parsed);
 			}
 			return true;
 		}),
@@ -514,6 +516,10 @@ function createControlledHarness() {
 		}
 	};
 
+	const emitStderr = (text: string) => {
+		capturedHandlers?.onStderr?.(text);
+	};
+
 	const exitChild = (exit: Partial<TurnExit> = {}) => {
 		child.exitCode = exit.exitCode ?? 0;
 		child.signalCode = exit.signal ?? null;
@@ -544,6 +550,7 @@ function createControlledHarness() {
 		},
 		startTurnImpl,
 		emitLines,
+		emitStderr,
 		exitChild,
 	};
 }
@@ -563,6 +570,10 @@ describe('startCodexAppServerTurn', () => {
 		fs.writeFileSync(scriptPath, FAKE_SERVER_SCRIPT, 'utf8');
 	});
 
+	beforeEach(() => {
+		remoteSignals.length = 0;
+	});
+
 	afterEach(async () => {
 		const active = spawnedTurns.splice(0);
 		for (const run of active) {
@@ -574,8 +585,8 @@ describe('startCodexAppServerTurn', () => {
 		await Promise.allSettled(active.map((run) => run.handle.done));
 	});
 
-	afterAll(() => {
-		fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+	afterAll(async () => {
+		await fs.promises.rm(tmpDir, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 });
 	});
 
 	it('runs a plain turn, defaults summary to auto, and emits reasoning, tool, usage, and answer', async () => {
@@ -1274,86 +1285,262 @@ describe('startCodexAppServerTurn', () => {
 		harness.exitChild({ exitCode: 0 });
 	});
 
-	it('caps pre-commit held bytes: falls back in setup and fails without replay or committing held lines in starting', async () => {
-		// Case 1: overflow during `setup` -> falls back to codex exec cleanly.
-		const setupHarness = createControlledHarness();
-		const setupFallback = vi.fn();
-		const setupEvents: ParsedEvent[] = [];
-		setupHarness.setOnClientMessage((msg) => {
+	it('terminates the recorded remote agent when an SSH turn disconnects cleanly without turn/completed', async () => {
+		const harness = createControlledHarness();
+		harness.setOnClientMessage((msg) => {
 			if (msg.method === 'initialize') {
-				setupHarness.emitLines([{ id: msg.id, result: { userAgent: 'codex-ctrl/1.0' } }]);
+				harness.emitLines([{ id: msg.id, result: { userAgent: 'codex-ctrl/1.0' } }]);
 			} else if (msg.method === 'thread/start') {
-				setupHarness.emitLines([
+				harness.emitLines([
 					{
 						id: msg.id,
-						result: {
-							thread: { id: 't-' + 'x'.repeat(300) },
-							sandbox: { type: 'dangerFullAccess' },
-						},
+						result: { thread: { id: 't-ssh' }, sandbox: { type: 'dangerFullAccess' } },
+					},
+				]);
+			} else if (msg.method === 'turn/start') {
+				harness.emitLines([
+					{ id: msg.id, result: { turn: { id: 'turn-ssh', status: 'inProgress' } } },
+					{
+						method: 'turn/started',
+						params: { threadId: 't-ssh', turn: { id: 'turn-ssh', status: 'inProgress' } },
 					},
 				]);
 			}
 		});
-		const setupRun = startCodexAppServerTurnRaw(
-			{ command: 'codex', args: ['app-server'], cwd: tmpDir, env: {} },
+
+		const run = startCodexAppServerTurnRaw(
+			{ command: 'ssh', args: ['box'], cwd: tmpDir, env: {} },
 			{
 				sessionId: 'agent-1-ai-tab-1',
 				invocation: DEFAULT_INVOCATION,
 				prompt: 'Hello',
-				heldLinesByteLimit: 128,
-				fallback: makeFakeFallback('exec-after-overflow', setupFallback),
-				startTurnImpl: setupHarness.startTurnImpl,
-			},
-			{ onEvent: (e) => setupEvents.push(e) }
+				stopGraceMs: 5_000,
+				remote: {
+					sshCommand: 'ssh',
+					sshArgs: ['box'],
+					pidFile: '/tmp/maestro-ssh-drop.pid',
+					sessionId: 'agent-1-ai-tab-1',
+				},
+				fallback: makeFakeFallback('should-not-run'),
+				startTurnImpl: harness.startTurnImpl,
+			}
 		);
-		const setupCompleted = await setupRun.completed;
-		expect(setupFallback).toHaveBeenCalledTimes(1);
-		expect(setupCompleted.answerText).toBe('exec-after-overflow');
-		expect(setupEvents).toEqual([]);
-		setupHarness.exitChild({ exitCode: 0 });
 
-		// Case 2: overflow during `starting` (after turn/start sent) -> fails WITHOUT replay and WITHOUT committing held lines.
-		const startingHarness = createControlledHarness();
-		const startingFallback = vi.fn();
-		const startingEvents: ParsedEvent[] = [];
-		startingHarness.setOnClientMessage((msg) => {
+		await vi.waitFor(() => {
+			expect(harness.sentMessages.some((m) => m.method === 'turn/start')).toBe(true);
+		});
+
+		// Local ssh exits with 255 and stdio closes cleanly (within watchdog grace),
+		// so onForceClose never fires. Remote Codex must still be terminated before settling.
+		harness.exitChild({ exitCode: 255 });
+		const completed = await run.completed;
+		expect(completed.outcome).toBe('crashed');
+		expect(remoteSignals).toEqual([{ pidFile: '/tmp/maestro-ssh-drop.pid', mode: 'terminate' }]);
+	});
+
+	it('does not hang on transport loss when a second same-text steer arrives while the first claims the echo', async () => {
+		const harness = createControlledHarness();
+		const steerReplyQueue: Array<() => void> = [];
+		const verdicts: SteeringResultFrame[] = [];
+		harness.setOnClientMessage((msg) => {
 			if (msg.method === 'initialize') {
-				startingHarness.emitLines([{ id: msg.id, result: { userAgent: 'codex-ctrl/1.0' } }]);
+				harness.emitLines([{ id: msg.id, result: { userAgent: 'codex-ctrl/1.0' } }]);
 			} else if (msg.method === 'thread/start') {
-				startingHarness.emitLines([
-					{ id: msg.id, result: { thread: { id: 't-ok' }, sandbox: { type: 'dangerFullAccess' } } },
-				]);
-			} else if (msg.method === 'turn/start') {
-				// Emit an oversized item before turn/started or turn/start response commits the turn.
-				startingHarness.emitLines([
+				harness.emitLines([
 					{
-						method: 'item/completed',
-						params: {
-							threadId: 't-ok',
-							item: { id: 'm-big', type: 'agentMessage', text: 'A'.repeat(400) },
-						},
+						id: msg.id,
+						result: { thread: { id: 't-dup' }, sandbox: { type: 'dangerFullAccess' } },
 					},
 				]);
+			} else if (msg.method === 'turn/start') {
+				harness.emitLines([
+					{ id: msg.id, result: { turn: { id: 'turn-dup', status: 'inProgress' } } },
+					{
+						method: 'turn/started',
+						params: { threadId: 't-dup', turn: { id: 'turn-dup', status: 'inProgress' } },
+					},
+				]);
+			} else if (msg.method === 'turn/steer') {
+				steerReplyQueue.push(() => {
+					harness.emitLines([{ id: msg.id, result: { turnId: 'turn-dup' } }]);
+				});
 			}
 		});
-		const startingRun = startCodexAppServerTurnRaw(
-			{ command: 'codex', args: ['app-server'], cwd: tmpDir, env: {} },
+
+		const run = startCodexAppServerTurnRaw(
+			{ command: 'ssh', args: ['box'], cwd: tmpDir, env: {} },
 			{
 				sessionId: 'agent-1-ai-tab-1',
 				invocation: DEFAULT_INVOCATION,
-				prompt: 'Do not replay',
-				heldLinesByteLimit: 128,
-				fallback: makeFakeFallback('should-not-run', startingFallback),
-				startTurnImpl: startingHarness.startTurnImpl,
+				prompt: 'Hello',
+				fallback: makeFakeFallback('should-not-run'),
+				startTurnImpl: harness.startTurnImpl,
 			},
-			{ onEvent: (e) => startingEvents.push(e) }
+			{
+				onSteeringVerdict: (v) => verdicts.push(v),
+			}
 		);
-		const startingCompleted = await startingRun.completed;
-		expect(startingFallback).not.toHaveBeenCalled();
-		expect(startingCompleted.outcome).toBe('crashed');
-		expect(startingCompleted.error?.message).toContain('exceeded pre-commit output limit');
-		expect(startingEvents).toEqual([]);
-		startingHarness.exitChild({ exitCode: 1 });
+
+		await vi.waitFor(() => {
+			expect(harness.sentMessages.some((m) => m.method === 'turn/start')).toBe(true);
+		});
+
+		// Steer A is delivered and stays subscribed waiting for its echo.
+		const steerAPromise = run.steer('same pivot', 'st-dup-1');
+		await vi.waitFor(() => expect(steerReplyQueue).toHaveLength(1));
+		steerReplyQueue.shift()!();
+		expect(await steerAPromise).toEqual({
+			type: 'steering',
+			id: 'st-dup-1',
+			verdict: 'delivered',
+		});
+
+		// Steer B has the same text. While B's RPC is in flight, A's echo arrives and is
+		// claimed by A's helper in steering.ts. B must NOT think it owns that echo.
+		const steerBPromise = run.steer('same pivot', 'st-dup-2');
+		await vi.waitFor(() => expect(steerReplyQueue).toHaveLength(1));
+		harness.emitLines([
+			{
+				method: 'item/completed',
+				params: {
+					threadId: 't-dup',
+					turnId: 'turn-dup',
+					item: {
+						id: 'u-shared-1',
+						type: 'userMessage',
+						content: [{ type: 'text', text: 'same pivot' }],
+					},
+				},
+			},
+		]);
+		steerReplyQueue.shift()!();
+		expect(await steerBPromise).toEqual({
+			type: 'steering',
+			id: 'st-dup-2',
+			verdict: 'delivered',
+		});
+
+		// SSH disconnects before turn/completed: A already settled absorbed, B stays unconfirmed,
+		// and completed MUST settle without hanging on a phantom deferred verdict for B.
+		harness.exitChild({ exitCode: 255 });
+		const completed = await run.completed;
+		expect(completed.outcome).toBe('crashed');
+		expect(verdicts).toEqual([{ type: 'steering', id: 'st-dup-1', verdict: 'absorbed' }]);
+	});
+
+	it('caps pre-commit held bytes: falls back in setup preserving stderr and fails without replay or committing held lines in starting', async () => {
+		const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+		try {
+			// Case 1: overflow during `setup` -> falls back to codex exec cleanly and preserves setup stderr in warning.
+			const setupHarness = createControlledHarness();
+			const setupFallback = vi.fn();
+			const setupEvents: ParsedEvent[] = [];
+			setupHarness.setOnClientMessage((msg) => {
+				if (msg.method === 'initialize') {
+					setupHarness.emitStderr('setup diagnostic before overflow\n');
+					setupHarness.emitLines([{ id: msg.id, result: { userAgent: 'codex-ctrl/1.0' } }]);
+				} else if (msg.method === 'thread/start') {
+					setupHarness.emitLines([
+						{
+							id: msg.id,
+							result: {
+								thread: { id: 't-' + 'x'.repeat(300) },
+								sandbox: { type: 'dangerFullAccess' },
+							},
+						},
+					]);
+				}
+			});
+			const setupRun = startCodexAppServerTurnRaw(
+				{ command: 'codex', args: ['app-server'], cwd: tmpDir, env: {} },
+				{
+					sessionId: 'agent-1-ai-tab-1',
+					invocation: DEFAULT_INVOCATION,
+					prompt: 'Hello',
+					heldLinesByteLimit: 128,
+					fallback: makeFakeFallback('exec-after-overflow', setupFallback),
+					startTurnImpl: setupHarness.startTurnImpl,
+				},
+				{ onEvent: (e) => setupEvents.push(e) }
+			);
+			const setupCompleted = await setupRun.completed;
+			expect(setupFallback).toHaveBeenCalledTimes(1);
+			expect(setupCompleted.answerText).toBe('exec-after-overflow');
+			expect(setupEvents).toEqual([]);
+			expect(warnSpy).toHaveBeenCalledWith(
+				'Codex app-server setup failed; falling back to codex exec',
+				'[CodexAppServerTurn]',
+				expect.objectContaining({
+					stderr: expect.stringContaining('setup diagnostic before overflow'),
+				})
+			);
+			setupHarness.exitChild({ exitCode: 0 });
+
+			// Case 2: overflow during `starting` (after turn/start sent) across several small lines that
+			// each fit individually under the limit but exceed it in aggregate -> fails WITHOUT replay
+			// and WITHOUT committing held lines.
+			const startingHarness = createControlledHarness();
+			const startingFallback = vi.fn();
+			const startingEvents: ParsedEvent[] = [];
+			startingHarness.setOnClientMessage((msg) => {
+				if (msg.method === 'initialize') {
+					startingHarness.emitLines([{ id: msg.id, result: { userAgent: 'codex-ctrl/1.0' } }]);
+				} else if (msg.method === 'thread/start') {
+					startingHarness.emitLines([
+						{
+							id: msg.id,
+							result: { thread: { id: 't-ok' }, sandbox: { type: 'dangerFullAccess' } },
+						},
+					]);
+				} else if (msg.method === 'turn/start') {
+					// Emit several lines before turn/started or turn/start response commits the turn;
+					// each translated line is ~90 bytes (< 220 limit) while their aggregate exceeds 220.
+					startingHarness.emitLines([
+						{
+							method: 'item/completed',
+							params: {
+								threadId: 't-ok',
+								item: { id: 'm-1', type: 'agentMessage', text: 'chunk-one-padding' },
+							},
+						},
+						{
+							method: 'item/completed',
+							params: {
+								threadId: 't-ok',
+								item: { id: 'm-2', type: 'agentMessage', text: 'chunk-two-padding' },
+							},
+						},
+						{
+							method: 'item/completed',
+							params: {
+								threadId: 't-ok',
+								item: { id: 'm-3', type: 'agentMessage', text: 'chunk-three-padding' },
+							},
+						},
+					]);
+				}
+			});
+			const startingRun = startCodexAppServerTurnRaw(
+				{ command: 'codex', args: ['app-server'], cwd: tmpDir, env: {} },
+				{
+					sessionId: 'agent-1-ai-tab-1',
+					invocation: DEFAULT_INVOCATION,
+					prompt: 'Do not replay',
+					heldLinesByteLimit: 220,
+					fallback: makeFakeFallback('should-not-run', startingFallback),
+					startTurnImpl: startingHarness.startTurnImpl,
+				},
+				{ onEvent: (e) => startingEvents.push(e) }
+			);
+			const startingCompleted = await startingRun.completed;
+			expect(startingFallback).not.toHaveBeenCalled();
+			expect(startingCompleted.outcome).toBe('crashed');
+			expect(startingCompleted.error?.message).toContain('exceeded pre-commit output limit');
+			expect(startingEvents).toEqual([]);
+			startingHarness.exitChild({ exitCode: 1 });
+		} finally {
+			warnSpy.mockRestore();
+		}
 	});
 
 	it('truncates huge provider RPC error messages in diagnostic warnings while preserving errorName and rpcCode', async () => {

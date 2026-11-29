@@ -23,11 +23,7 @@
  */
 
 import type { AgentError } from '../../types';
-import {
-	STEERING_TURN_FINISHED_DETAIL,
-	steeringTextMatches,
-	type SteeringResultFrame,
-} from '../../chatSteering';
+import { STEERING_TURN_FINISHED_DETAIL, type SteeringResultFrame } from '../../chatSteering';
 import { isWindows } from '../../platformDetection';
 import { logger } from '../host';
 import { armStdioCloseWatchdog } from '../control/stdio-close-watchdog';
@@ -195,10 +191,8 @@ export function startCodexAppServerTurn(
 	const turnEndListeners = new Set<() => void>();
 	/** Steers whose `turn/steer` RPC is still awaiting a reply or transport close. */
 	const inFlightSteerRpcs = new Set<object>();
-	/** Steers whose matching echo arrived during `turn/steer` and whose `absorbed` verdict is deferred via `setTimeout(settle, 0)`. */
+	/** Steers whose matching echo arrived during `turn/steer` and whose `absorbed` verdict was scheduled via `setTimeout(settle, 0)` by `steerCodexAppServerTurn`. */
 	const deferredAbsorbedSteers = new Set<object>();
-	/** `userMessage` item IDs already matched to an in-flight steer (mirrors `steering.ts` `claimedItems`). */
-	const claimedEchoItemIds = new Set<string>();
 	const steerDrainWaiters = new Set<() => void>();
 
 	const notifyIfSteersDrained = (): void => {
@@ -241,8 +235,13 @@ export function startCodexAppServerTurn(
 		return child.exitCode === null && (child.signalCode === null || child.signalCode === undefined);
 	};
 
+	let remoteTerminateSent = false;
 	const signalRemote = (mode: RemoteSignalMode): void => {
 		if (!options.remote) return;
+		if (mode === 'terminate') {
+			if (remoteTerminateSent) return;
+			remoteTerminateSent = true;
+		}
 		signalRemoteAgent(options.remote, mode);
 	};
 
@@ -329,8 +328,8 @@ export function startCodexAppServerTurn(
 				);
 				heldLines = [];
 				heldBytes = 0;
-				heldStderr = '';
 				if (phase === 'setup') {
+					// Preserve `heldStderr` so `fallBack()` logs any setup diagnostic before clearing it.
 					if (!cancelled) fallBack(overflow);
 				} else {
 					handleRunError(overflow, { commitHeld: false });
@@ -693,6 +692,12 @@ export function startCodexAppServerTurn(
 			spawnError: exit.spawnError,
 			stdinError: exit.stdinError,
 		};
+		// When an SSH turn disconnects cleanly before `turn/completed`, `close` cancels the
+		// stdio watchdog before `onForceClose` runs. Because SSH runs with RequestTTY=no,
+		// the remote Codex process can outlive the local ssh client; stop it before settling.
+		if (missingTerminal) {
+			signalRemote('terminate');
+		}
 		afterSteersDrain(() =>
 			settleOutcome(exitSnapshot, spawnFailure ?? missingTerminalError, missingTerminal)
 		);
@@ -901,52 +906,39 @@ export function startCodexAppServerTurn(
 		}
 		const token = {};
 		inFlightSteerRpcs.add(token);
-		const targetTurnId = translator.activeTurnId;
 		let verdictDelivered = false;
-		let sawMatchingEcho = false;
-		const offMatch = translator.onUserMessage((message) => {
-			if (
-				sawMatchingEcho ||
-				!targetTurnId ||
-				message.turnId !== targetTurnId ||
-				claimedEchoItemIds.has(message.itemId)
-			) {
-				return;
-			}
-			if (steeringTextMatches(message.text, text)) {
-				claimedEchoItemIds.add(message.itemId);
-				sawMatchingEcho = true;
-			}
-		});
 		let frame: SteeringResultFrame;
 		try {
-			frame = await steerCodexAppServerTurn(processHandle, { id, text }, (verdict) => {
-				verdictDelivered = true;
-				try {
-					handlers.onSteeringVerdict?.(verdict);
-				} finally {
-					inFlightSteerRpcs.delete(token);
-					deferredAbsorbedSteers.delete(token);
-					notifyIfSteersDrained();
+			frame = await steerCodexAppServerTurn(
+				processHandle,
+				{ id, text },
+				(verdict) => {
+					verdictDelivered = true;
+					try {
+						handlers.onSteeringVerdict?.(verdict);
+					} finally {
+						inFlightSteerRpcs.delete(token);
+						deferredAbsorbedSteers.delete(token);
+						notifyIfSteersDrained();
+					}
+				},
+				{
+					// Defer settlement only when `steerCodexAppServerTurn` itself scheduled a
+					// next-tick verdict (using its own `claimedItems` set as the single source
+					// of echo ownership). Already-delivered steers with no scheduled verdict do
+					// not block settlement on transport loss so runtime pauses them unconfirmed.
+					onVerdictScheduled: () => {
+						if (!verdictDelivered) deferredAbsorbedSteers.add(token);
+					},
 				}
-			});
+			);
 		} catch (error) {
-			offMatch();
 			inFlightSteerRpcs.delete(token);
 			deferredAbsorbedSteers.delete(token);
 			notifyIfSteersDrained();
 			throw error;
 		}
-		offMatch();
 		inFlightSteerRpcs.delete(token);
-		// If a matching echo arrived while `turn/steer` was in flight, `steerCodexAppServerTurn`
-		// scheduled `setTimeout(settle, 0)` for the `absorbed` verdict; wait for it to fire
-		// before settling `completed`. Already-delivered steers with NO echo do NOT hold
-		// settlement on transport loss (so runtime pauses them as unconfirmed instead of
-		// marking them dropped), while `endTurn()` emits `dropped` synchronously on `turn/completed`.
-		if (frame.verdict === 'delivered' && !verdictDelivered && sawMatchingEcho) {
-			deferredAbsorbedSteers.add(token);
-		}
 		notifyIfSteersDrained();
 		return frame;
 	};
