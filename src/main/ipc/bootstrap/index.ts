@@ -396,8 +396,8 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 	// Register BMAD handlers (no dependencies needed)
 	registerBmadHandlers();
 
-	// Register Core Prompts handlers (no dependencies needed)
-	registerPromptsHandlers();
+	// Keep the saved /commit row in sync with Maestro Prompts.
+	registerPromptsHandlers(persistenceHandlers.syncCommitCommandPrompt);
 
 	// Register agent Memory handlers (Claude Code per project, Codex per account)
 	registerMemoryHandlers();

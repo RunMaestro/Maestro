@@ -319,6 +319,8 @@ export interface PersistenceHandlers {
 	releaseQueueItem: ReleaseQueueItem;
 	/** Shared settings writer, including confirmation and peer/web broadcasts. */
 	setSetting: (key: string, value: any, senderWebContentsId?: number) => Promise<boolean>;
+	/** Update the existing built-in row after an explicit Maestro Prompts edit or reset. */
+	syncCommitCommandPrompt: (prompt: string, senderWebContentsId?: number) => Promise<boolean>;
 	/**
 	 * Record that a session was activated through a path OTHER than this module's
 	 * debounced flush - specifically the plugin focus verbs in index.ts, which
@@ -783,6 +785,23 @@ export function registerPersistenceHandlers(
 		}
 
 		return true;
+	};
+	const syncCommitCommandPrompt: PersistenceHandlers['syncCommitCommandPrompt'] = async (
+		prompt,
+		senderWebContentsId
+	) => {
+		const current = settingsStore.get('customAICommands');
+		if (
+			!Array.isArray(current) ||
+			!current.some((command) => command?.id === 'commit' && command.prompt !== prompt)
+		)
+			return true;
+		// Preserve direct edits to the command's other fields and all neighboring rows.
+		return setSetting(
+			'customAICommands',
+			current.map((command) => (command?.id === 'commit' ? { ...command, prompt } : command)),
+			senderWebContentsId
+		);
 	};
 	ipcMain.handle('settings:set', (event, key: string, value: any) => {
 		if (key !== 'customAICommands') return setSetting(key, value, event?.sender?.id);
@@ -1597,5 +1616,11 @@ export function registerPersistenceHandlers(
 		}
 	});
 
-	return { noteSessionActivated, confirmQueueItem, releaseQueueItem, setSetting };
+	return {
+		noteSessionActivated,
+		confirmQueueItem,
+		releaseQueueItem,
+		setSetting,
+		syncCommitCommandPrompt,
+	};
 }

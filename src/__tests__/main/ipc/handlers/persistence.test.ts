@@ -2,6 +2,7 @@ import * as systemPromptDelivery from '../../../../main/utils/system-prompt-deli
 import type { PianolaQueueItem } from '../../../../shared/pianola/pianola-dispatch';
 import { registerProcessHandlers } from '../../../../main/ipc/handlers/process';
 import * as promptManager from '../../../../main/prompt-manager';
+import { registerPromptsHandlers } from '../../../../main/ipc/handlers/prompts';
 import { registerCrossAgentHandlers } from '../../../../main/ipc/handlers/cross-agent';
 import { cancelCrossAgentRequestsForSource } from '../../../../main/cross-agent/cross-agent-router';
 import {
@@ -5047,6 +5048,90 @@ describe('persistence IPC handlers', () => {
 	});
 
 	describe('settings:set', () => {
+		it.each(['save', 'reset'] as const)(
+			'keeps Maestro Prompts %s through subsequent ordinary command editor operations',
+			async (action) => {
+				const cwd = mkdtempSync(path.join(os.tmpdir(), 'maestro-commit-prompt-settings-'));
+				let canonical = 'P1';
+				const initialized = vi.spyOn(promptManager, 'arePromptsInitialized').mockReturnValue(true);
+				const read = vi.spyOn(promptManager, 'getPrompt').mockImplementation(() => canonical);
+				const save = vi.spyOn(promptManager, 'savePrompt').mockImplementation(async (_, text) => {
+					canonical = text;
+				});
+				const reset = vi.spyOn(promptManager, 'resetPrompt').mockImplementation(async () => {
+					canonical = 'P2 bundled';
+					return canonical;
+				});
+				try {
+					const disk = new Conf<{ customAICommands: CustomAICommand[] }>({ cwd });
+					const settings = registerPersistenceHandlers({
+						...deps,
+						settingsStore: disk as unknown as Store<MaestroSettings>,
+					});
+					registerPromptsHandlers(settings.syncCommitCommandPrompt);
+					const write = handlers.get('settings:set')!;
+					const editCommit = (prompt: string) =>
+						write({}, 'customAICommands', {
+							action: 'edit',
+							command: { id: 'commit', command: '/commit', description: 'Commit changes', prompt },
+						});
+					const ordinary = {
+						id: 'ordinary',
+						command: '/review',
+						description: 'Review',
+						prompt: 'Review prompt',
+					};
+					expect(await editCommit('P1')).toBe(true);
+					expect(disk.get('customAICommands')[0].prompt).toBe('P1');
+					const result = await handlers.get(`prompts:${action}`)!(
+						{ sender: { id: 42 } },
+						'commit-command',
+						'P2 saved'
+					);
+					expect(result.success).toBe(true);
+					const expected = action === 'save' ? 'P2 saved' : 'P2 bundled';
+					expect(canonical).toBe(expected);
+					const readCommands = async () => {
+						const snapshot = await handlers.get('settings:getAll')!({});
+						return mergeCustomAICommands(snapshot.customAICommands, canonical);
+					};
+
+					for (const mutation of [
+						{ action: 'create', command: ordinary },
+						{ action: 'edit', command: { ...ordinary, prompt: 'Updated review' } },
+						{ action: 'delete', id: ordinary.id },
+					]) {
+						expect(await write({}, 'customAICommands', mutation)).toBe(true);
+						expect((await readCommands()).find(({ id }) => id === 'commit')).toMatchObject({
+							prompt: expected,
+							description: 'Commit changes',
+							isBuiltIn: true,
+						});
+					}
+
+					expect(await editCommit('Direct edit')).toBe(true);
+					expect(await write({}, 'customAICommands', { action: 'create', command: ordinary })).toBe(
+						true
+					);
+					expect((await readCommands()).find(({ id }) => id === 'commit')?.prompt).toBe(
+						'Direct edit'
+					);
+					expect(await write({}, 'customAICommands', { action: 'delete', id: ordinary.id })).toBe(
+						true
+					);
+					expect(await write({}, 'customAICommands', { action: 'delete', id: 'commit' })).toBe(
+						false
+					);
+				} finally {
+					initialized.mockRestore();
+					read.mockRestore();
+					save.mockRestore();
+					reset.mockRestore();
+					rmSync(cwd, { recursive: true, force: true });
+				}
+			}
+		);
+
 		it.each(['create', 'edit', 'delete'] as const)(
 			'keeps the confirmed CLI command when an earlier desktop %s arrives later',
 			async (action) => {

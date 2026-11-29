@@ -19,10 +19,24 @@ import {
 } from '../../prompt-manager';
 import { logger } from '../../utils/logger';
 import { computerHistoryDir } from '../../../shared/computer-history/paths';
+import type { PersistenceHandlers } from './persistence';
 
 const LOG_CONTEXT = '[IPC:Prompts]';
 
-export function registerPromptsHandlers(): void {
+export function registerPromptsHandlers(
+	syncCommitCommandPrompt: PersistenceHandlers['syncCommitCommandPrompt']
+): void {
+	const syncCommitCommand = async (id: string, senderWebContentsId?: number): Promise<void> => {
+		if (
+			id === 'commit-command' &&
+			!(await syncCommitCommandPrompt(getPrompt(id), senderWebContentsId))
+		) {
+			throw new Error(
+				'The prompt was updated, but the /commit setting could not be saved. Retry to synchronize it.'
+			);
+		}
+	};
+
 	// Get a single prompt by ID
 	ipcMain.handle('prompts:get', async (_, id: string) => {
 		try {
@@ -66,12 +80,13 @@ export function registerPromptsHandlers(): void {
 	});
 
 	// Save user's edit to a prompt (immediate effect)
-	ipcMain.handle('prompts:save', async (_, id: string, content: string) => {
+	ipcMain.handle('prompts:save', async (event, id: string, content: string) => {
 		try {
 			if (!arePromptsInitialized()) {
 				return { success: false, error: 'Prompts not yet initialized' };
 			}
 			await savePrompt(id, content);
+			await syncCommitCommand(id, event?.sender?.id);
 			return { success: true };
 		} catch (error) {
 			logger.error(`Failed to save prompt ${id}: ${error}`, LOG_CONTEXT);
@@ -80,12 +95,13 @@ export function registerPromptsHandlers(): void {
 	});
 
 	// Reset a prompt to bundled default (immediate effect)
-	ipcMain.handle('prompts:reset', async (_, id: string) => {
+	ipcMain.handle('prompts:reset', async (event, id: string) => {
 		try {
 			if (!arePromptsInitialized()) {
 				return { success: false, error: 'Prompts not yet initialized' };
 			}
 			const content = await resetPrompt(id);
+			await syncCommitCommand(id, event?.sender?.id);
 			return { success: true, content };
 		} catch (error) {
 			logger.error(`Failed to reset prompt ${id}: ${error}`, LOG_CONTEXT);

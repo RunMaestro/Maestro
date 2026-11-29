@@ -298,7 +298,7 @@ export function registerAllHandlers(deps: HandlerDependencies): void {
 		safeSend: createSafeSend(() => BrowserWindow.getAllWindows()),
 		sessionsStore: deps.sessionsStore,
 	});
-	registerPersistenceHandlers({
+	const persistenceHandlers = registerPersistenceHandlers({
 		settingsStore: deps.settingsStore,
 		sessionsStore: deps.sessionsStore,
 		groupsStore: deps.groupsStore,
@@ -425,8 +425,8 @@ export function registerAllHandlers(deps: HandlerDependencies): void {
 		sessionsStore: deps.sessionsStore,
 		getMainWindow: deps.getMainWindow,
 	});
-	// Register Core Prompts handlers (no dependencies needed)
-	registerPromptsHandlers();
+	// Keep the saved /commit row in sync with Maestro Prompts.
+	registerPromptsHandlers(persistenceHandlers.syncCommitCommandPrompt);
 	// Register agent Memory handlers (Claude Code per project, Codex per account)
 	registerMemoryHandlers();
 	// Register tab lifecycle handlers (renderer -> main tab-close notification)
