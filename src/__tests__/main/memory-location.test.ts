@@ -19,7 +19,10 @@ vi.mock('../../main/utils/remote-git', () => ({
 	execGitReadOnly: vi.fn(async () => ({ exitCode: 1, stdout: '', stderr: '' })),
 }));
 
-import { createCodexMemorySourceResolver, readCodexMemory } from '../../main/agents/codex-memory';
+import {
+	createMemoryCommandSourceResolver,
+	readMemoryCommandSource,
+} from '../../main/agents/memory-command-source';
 import type { SessionInfo } from '../../shared/types';
 import { resolveMemoryLayout } from '../../main/memory-location';
 import { encodeClaudeProjectPath } from '../../shared/pathUtils';
@@ -57,15 +60,15 @@ describe('resolveMemoryLayout', () => {
 			const layout = await resolveMemoryLayout({ projectPath, toolType: 'codex', agentId: 'a1' });
 			expect(layout.directoryPath).toBe(path.join(codexHome, 'memories'));
 			expect(layout.scope).toBe('account');
-			const resolveSource = createCodexMemorySourceResolver(
+			const resolveSource = createMemoryCommandSourceResolver(
 				(id) => sessions.find((s) => s.id === id) as unknown as SessionInfo,
 				resolveMemoryLayout
 			);
 			const source = await resolveSource('a1');
-			expect(source.codexHome).toBe(codexHome);
+			expect(source).toMatchObject({ codexHome });
 			fs.mkdirSync(layout.directoryPath, { recursive: true });
 			fs.writeFileSync(path.join(layout.directoryPath, 'memory_summary.md'), 'Account B memory');
-			expect(await readCodexMemory(source, 'memory_summary.md')).toMatchObject({
+			expect(await readMemoryCommandSource(source, 'memory_summary.md')).toMatchObject({
 				content: 'Account B memory',
 				sourceRef: {
 					sourceAgentId: 'a1',
@@ -91,11 +94,18 @@ describe('resolveMemoryLayout', () => {
 		const layout = await resolveMemoryLayout({ projectPath, toolType: 'codex', agentId: 'a1' });
 		expect(layout.directoryPath).toBe(path.join(managed, 'memory'));
 		expect(layout.nested).toBe(false);
-		const resolveSource = createCodexMemorySourceResolver(
+		const resolveSource = createMemoryCommandSourceResolver(
 			(id) => sessions.find((s) => s.id === id) as unknown as SessionInfo,
 			resolveMemoryLayout
 		);
-		await expect(resolveSource('a1')).rejects.toThrow('Codex account memory required');
+		fs.mkdirSync(layout.directoryPath, { recursive: true });
+		fs.writeFileSync(path.join(layout.directoryPath, 'memory.md'), 'Bound project knowledge');
+		await expect(
+			readMemoryCommandSource(await resolveSource('a1'), 'memory.md')
+		).resolves.toMatchObject({
+			content: 'Bound project knowledge',
+			sourceRef: { provider: 'codex', kind: 'translated-knowledge' },
+		});
 	});
 
 	it('refuses a project path that is not the agent root', async () => {

@@ -4,10 +4,14 @@ import {
 	type MemoryCommandDraftDeps,
 	type MemoryCommandDraftOwner,
 } from './memory-command-draft';
+import { readMemoryCommandSource } from '../agents/memory-command-source';
+import { redactSecrets } from '../../shared/redactSecrets';
 import { generateUUID } from '../../shared/uuid';
 import type { MemoryCommandCliRequest } from '../../shared/memoryCommandDraft';
 import {
 	isMemoryCommandDraft,
+	isMemoryCommandFileSelection,
+	MEMORY_COMMAND_MAX_BYTES,
 	type MemoryCommandDraft,
 	type MemoryCommandSaveResult,
 } from '../../shared/memoryCommandDraft';
@@ -179,7 +183,11 @@ export function registerMemoryCommandWorkflow(deps: MemoryCommandWorkflowDeps) {
 		fields: unknown,
 		senderWebContentsId: number | undefined
 	): Promise<MemoryCommandSaveResult> => {
-		if (!isMemoryCommandDraft(fields)) throw new Error('MemoryCommandInvalid');
+		if (
+			!isMemoryCommandDraft(fields) ||
+			Object.values(fields).some((field) => redactSecrets(field, { oneTimeCodes: true }).redacted)
+		)
+			throw new Error('MemoryCommandInvalid');
 		const draft = { ...fields };
 		let commands: CustomAICommand[] = [];
 		let collision = false;
@@ -215,8 +223,38 @@ export function registerMemoryCommandWorkflow(deps: MemoryCommandWorkflowDeps) {
 			observeHost(host);
 			clients.set(cliClientId, host);
 			const binding = owner(cliClientId, request.viewerId);
-			if (request.action === 'select')
-				return { success: true, ...(await service.register(binding, request.selection)) };
+			if (request.action === 'select') {
+				let selection = request.selection;
+				if (request.source !== undefined) {
+					if (selection !== undefined || !isMemoryCommandFileSelection(request.source))
+						throw new Error('MemoryCommandInvalid');
+					const { sourceAgentId, relativePath, generatorAgentId } = request.source;
+					const generator = deps.getGenerator(generatorAgentId);
+					if (
+						generator?.agentId !== generatorAgentId ||
+						generator.provider !== 'codex' ||
+						deps.availability(generatorAgentId) !== 'available'
+					)
+						throw new Error('MemoryCommandDenied');
+					const source = await deps.getSource(sourceAgentId);
+					if (!source || source.sourceAgentId !== sourceAgentId)
+						throw new Error('MemoryCommandUnavailable');
+					const { sourceRef, content } = await readMemoryCommandSource(
+						source,
+						relativePath,
+						MEMORY_COMMAND_MAX_BYTES
+					);
+					selection = {
+						requestId: generateUUID(),
+						status: 'selected',
+						sourceRef,
+						textSnapshot: content,
+						dirty: false,
+						generator,
+					};
+				}
+				return { success: true, ...(await service.register(binding, selection)) };
+			}
 			const requestId = requestIdOf(request.draftRequestId);
 			if (request.action === 'generate') {
 				const pending = await generate(binding, requestId);

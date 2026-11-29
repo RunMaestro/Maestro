@@ -34,7 +34,12 @@ export async function handleMemoryCommand(
 			throw new Error('MemoryCommandInvalid');
 		let request: MemoryCommandCliRequest;
 		if (action === 'select')
-			request = { action, viewerId: message.viewerId, selection: message.selection };
+			request = {
+				action,
+				viewerId: message.viewerId,
+				selection: message.selection,
+				...(message.source !== undefined ? { source: message.source } : {}),
+			};
 		else {
 			if (
 				typeof message.draftRequestId !== 'string' ||

@@ -3184,6 +3184,7 @@ Some text with [x] in it that's not a checkbox
 					undefined,
 					undefined,
 					false,
+					undefined,
 					{ mode: 'draft' }
 				);
 				await waitForSpawnCall();

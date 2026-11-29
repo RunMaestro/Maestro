@@ -12,7 +12,7 @@ import type {
  * registered in src/main/ipc/handlers/memory.ts.
  */
 
-import type { CodexMemorySourceRef } from '../../shared/codexMemory';
+import type { MemoryCommandSourceRef } from '../../shared/memoryCommandDraft';
 import { ipcRenderer } from 'electron';
 import type { MemoryListResponse, MemorySearchMatch, MemoryTarget } from '../../shared/agentMemory';
 
@@ -64,7 +64,7 @@ export function createMemoryApi() {
 		): Promise<{
 			success: boolean;
 			content?: string;
-			sourceRef?: CodexMemorySourceRef;
+			sourceRef?: MemoryCommandSourceRef;
 			error?: string;
 		}> => ipcRenderer.invoke('memory:read', target, filename),
 

@@ -1670,13 +1670,17 @@ export function buildHostCallHandlers(deps: HostHandlerDeps): HostCallHandlers {
 			}
 			const opts = p.opts === undefined ? {} : asObject(p.opts);
 			const draftMode = opts.mode === 'draft';
-			assertClosedSchema(
-				'agents.send opts',
-				opts,
-				draftMode
-					? { mode: true, requestId: true }
-					: { sessionId: true, originalAttachments: true, conversationId: true, messageId: true }
-			);
+			if (draftMode) {
+				if (Object.keys(opts).some((key) => key !== 'mode' && key !== 'requestId'))
+					throw new Error('MemoryCommandInvalid');
+			} else {
+				assertClosedSchema('agents.send opts', opts, {
+					sessionId: true,
+					originalAttachments: true,
+					conversationId: true,
+					messageId: true,
+				});
+			}
 			const hasConversation = opts.conversationId !== undefined || opts.messageId !== undefined;
 			if (hasConversation && (!isOpaqueId(opts.conversationId) || !isOpaqueId(opts.messageId)))
 				throw new Error(
@@ -1737,7 +1741,11 @@ export function buildHostCallHandlers(deps: HostHandlerDeps): HostCallHandlers {
 					'agents:dispatch',
 					`agent:${agentId}`,
 					async () => {
-						const { controller } = await drafts.start(pluginId, requestId, agentId);
+						const { controller, prompt: draftPrompt } = await drafts.start(
+							pluginId,
+							requestId,
+							agentId
+						);
 						const runs = activeRuns.get(pluginId) ?? new Set<AbortController>();
 						runs.add(controller);
 						activeRuns.set(pluginId, runs);
@@ -1769,13 +1777,14 @@ export function buildHostCallHandlers(deps: HostHandlerDeps): HostCallHandlers {
 							};
 							const result = await sendAgent(
 								agentId,
-								prompt,
+								draftPrompt,
 								undefined,
 								controller.signal,
 								'auto',
 								onProgress,
 								undefined,
 								false,
+								undefined,
 								{ mode: 'draft' }
 							);
 							if (controller.signal.aborted)

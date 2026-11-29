@@ -13,6 +13,8 @@
 import os from 'os';
 import path from 'path';
 import { MEMORY_INDEX_FILE, type MemoryTarget } from '../shared/agentMemory';
+import { readLiftedTo } from '../shared/maestro-lib/agents/lift-pointer';
+import { readLeftOnHost } from '../shared/maestro-lib/agents/lift-return-record';
 import { getProviderProfileConfig } from '../shared/providerProfiles';
 import {
 	discoverClaudeMemoryPath,
@@ -33,6 +35,10 @@ export async function resolveMemoryLayout(target: MemoryTarget): Promise<MemoryL
 		: [];
 	const session = agentId ? sessions.find((s) => s?.id === agentId) : undefined;
 	if (session) {
+		if (session.toolType && session.toolType !== toolType)
+			throw new Error('Memory provider does not match the selected local agent');
+		if (readLiftedTo(session.liftedTo) || readLeftOnHost({ leftOnHost: session.leftOnHost }))
+			throw new Error('This agent is owned by another host');
 		const sshConfig = session.sessionSshRemoteConfig as { enabled?: boolean } | undefined;
 		if (sshConfig?.enabled || session.sshRemoteId) {
 			// The store is on the remote host; reading the same path here would show
@@ -71,6 +77,7 @@ export async function resolveMemoryLayout(target: MemoryTarget): Promise<MemoryL
 	});
 	return {
 		...layout,
+		accountDir,
 		directoryPath: await discoverClaudeMemoryPath(projectPath, accountDir, memoryProjectRoot),
 	};
 }

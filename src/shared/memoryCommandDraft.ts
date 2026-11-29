@@ -1,9 +1,21 @@
 import type { CodexMemorySourceRef } from './codexMemory';
 import type { CustomAICommand } from './customAICommands';
 
+export type MemoryCommandSourceRef =
+	| CodexMemorySourceRef
+	| {
+			sourceAgentId: string;
+			provider: string;
+			location: { kind: 'local' };
+			kind: 'claude-project' | 'translated-knowledge';
+			/** Host-derived identity of the selected account/project and contained entry. */
+			binding: string;
+			relativePath: string;
+	  };
+
 /** Transient host UI input. Main-process authorization is still required before generation. */
 export interface MemoryCommandSnapshot {
-	sourceRef: CodexMemorySourceRef;
+	sourceRef: MemoryCommandSourceRef;
 	textSnapshot: string;
 	dirty: boolean;
 	selection?: { start: number; end: number };
@@ -54,7 +66,7 @@ export type MemoryCommandSaveResult =
 
 export interface SelectedMemoryCommandSnapshot {
 	requestId: string;
-	sourceRef: CodexMemorySourceRef;
+	sourceRef: MemoryCommandSourceRef;
 	text: string;
 	dirty: boolean;
 	generatorAgentId: string;
@@ -79,29 +91,55 @@ function boundedString(value: unknown, max = 4096): value is string {
 	return typeof value === 'string' && value.trim().length > 0 && value.length <= max;
 }
 
+function isMemoryCommandSourceRef(ref: unknown): ref is MemoryCommandSourceRef {
+	const common = ['sourceAgentId', 'provider', 'location', 'relativePath'];
+	if (fields(ref, [...common, 'codexHome', 'memoryRoot'])) {
+		if (ref.provider !== 'codex' || !boundedString(ref.codexHome) || !boundedString(ref.memoryRoot))
+			return false;
+	} else if (
+		!fields(ref, [...common, 'kind', 'binding']) ||
+		!(
+			ref.kind === 'translated-knowledge' ||
+			(ref.kind === 'claude-project' && ref.provider === 'claude-code')
+		) ||
+		typeof ref.binding !== 'string' ||
+		!/^[0-9a-f]{64}$/.test(ref.binding)
+	) {
+		return false;
+	}
+	return (
+		boundedString(ref.sourceAgentId) &&
+		boundedString(ref.provider) &&
+		boundedString(ref.relativePath) &&
+		fields(ref.location, ['kind']) &&
+		ref.location.kind === 'local'
+	);
+}
+
+export interface MemoryCommandFileSelection {
+	sourceAgentId: string;
+	relativePath: string;
+	generatorAgentId: string;
+}
+
+export function isMemoryCommandFileSelection(value: unknown): value is MemoryCommandFileSelection {
+	return (
+		fields(value, ['sourceAgentId', 'relativePath', 'generatorAgentId']) &&
+		boundedString(value.sourceAgentId) &&
+		boundedString(value.relativePath) &&
+		boundedString(value.generatorAgentId)
+	);
+}
+
 /** The renderer and main validate the same text and UTF-16 offsets before copying or slicing. */
 export function validateMemoryCommandSnapshot(snapshot: MemoryCommandSnapshot): void {
 	if (
 		!fields(snapshot, ['sourceRef', 'textSnapshot', 'dirty'], ['selection']) ||
-		!fields(snapshot.sourceRef, [
-			'sourceAgentId',
-			'provider',
-			'location',
-			'codexHome',
-			'memoryRoot',
-			'relativePath',
-		]) ||
-		snapshot.sourceRef.provider !== 'codex' ||
-		!boundedString(snapshot.sourceRef.sourceAgentId) ||
-		!fields(snapshot.sourceRef.location, ['kind']) ||
-		snapshot.sourceRef.location.kind !== 'local' ||
-		!boundedString(snapshot.sourceRef.codexHome) ||
-		!boundedString(snapshot.sourceRef.memoryRoot) ||
-		!boundedString(snapshot.sourceRef.relativePath) ||
+		!isMemoryCommandSourceRef(snapshot.sourceRef) ||
 		typeof snapshot.dirty !== 'boolean' ||
 		typeof snapshot.textSnapshot !== 'string'
 	) {
-		throw new Error('Invalid Codex memory snapshot');
+		throw new Error('Invalid memory snapshot');
 	}
 	if (
 		snapshot.textSnapshot.length > MEMORY_COMMAND_MAX_BYTES ||
@@ -194,7 +232,7 @@ export function parseMemoryCommandDraftResponse(response: unknown): MemoryComman
 
 /** Local CLI secret authenticates the host; viewerId separates concurrent CLI workflows. */
 export type MemoryCommandCliRequest =
-	| { action: 'select'; viewerId: string; selection: unknown }
+	| { action: 'select'; viewerId: string; selection: unknown; source?: unknown }
 	| {
 			action: 'generate' | 'status' | 'cancel' | 'preview';
 			viewerId: string;

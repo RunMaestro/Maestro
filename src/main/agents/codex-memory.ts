@@ -1,8 +1,7 @@
 import * as fs from 'fs/promises';
 import * as path from 'path';
-import type { MemoryTarget } from '../../shared/agentMemory';
-import type { MemoryLayout } from '../memory-manager';
-import { normalizeRootRelativePath } from '../../shared/pathContainment';
+import { readMemoryFile } from '../memory-manager';
+import { hasGitMetadataSegment, normalizeRootRelativePath } from '../../shared/pathContainment';
 import { isPathWithin, foldPathCase } from '../utils/real-path-containment';
 
 import type { CodexMemorySourceRef } from '../../shared/codexMemory';
@@ -12,24 +11,6 @@ export interface CodexMemorySource {
 	sourceAgentId: string;
 	codexHome: string;
 	remoteId?: string | null;
-}
-
-/** Resolve the same account, SSH and translated-memory rules as the Memory Viewer. */
-export function createCodexMemorySourceResolver(
-	getSession: (id: string) => { toolType: string; projectRoot?: string; cwd: string } | undefined,
-	resolveLayout: (target: MemoryTarget) => Promise<MemoryLayout>
-) {
-	return async (sourceAgentId: string): Promise<CodexMemorySource> => {
-		const session = typeof sourceAgentId === 'string' && getSession(sourceAgentId);
-		if (!session || session.toolType !== 'codex') throw new Error('Codex source agent not found');
-		const layout = await resolveLayout({
-			agentId: sourceAgentId,
-			toolType: 'codex',
-			projectPath: session.projectRoot || session.cwd,
-		});
-		if (layout.scope !== 'account') throw new Error('Codex account memory required');
-		return { sourceAgentId, codexHome: path.dirname(layout.directoryPath) };
-	};
 }
 
 function sourceHome(source: CodexMemorySource): string {
@@ -61,6 +42,7 @@ function validateRelative(relativePath: string): void {
 	if (
 		!relativePath ||
 		normalizeRootRelativePath(relativePath) !== relativePath ||
+		relativePath.split('/').some((segment) => segment.startsWith('.')) ||
 		!relativePath.toLowerCase().endsWith('.md')
 	)
 		throw new Error('Unsafe Codex memory path');
@@ -71,7 +53,10 @@ async function resolveFile(source: CodexMemorySource, relativePath: string) {
 	const home = sourceHome(source);
 	const root = await resolveRoot(home);
 	const resolved = await fs.realpath(path.join(root, relativePath));
-	if (!isPathWithin(foldPathCase(resolved), foldPathCase(root)))
+	if (
+		!isPathWithin(foldPathCase(resolved), foldPathCase(root)) ||
+		hasGitMetadataSegment(path.relative(root, resolved))
+	)
 		throw new Error('Codex memory path escapes root');
 	if (!(await fs.stat(resolved)).isFile()) throw new Error('Codex memory is not a file');
 	return { resolved, sourceRef: ref(source, home, root, relativePath) };
@@ -82,7 +67,11 @@ export async function resolveCodexMemorySourceRef(source: CodexMemorySource, rel
 	return (await resolveFile(source, relativePath)).sourceRef;
 }
 
-export async function readCodexMemory(source: CodexMemorySource, relativePath: string) {
+export async function readCodexMemory(
+	source: CodexMemorySource,
+	relativePath: string,
+	maxBytes?: number
+) {
 	const { resolved, sourceRef } = await resolveFile(source, relativePath);
-	return { content: await fs.readFile(resolved, 'utf8'), sourceRef };
+	return { content: await readMemoryFile(resolved, maxBytes), sourceRef };
 }

@@ -540,7 +540,7 @@ export function describeCapability(capability: PluginCapability): string {
  * `ui:contribute` / `ui:panel` / `ui:render-unsafe`; 1.3.0 added `tools` +
  * `keybindings`; 1.2.0 added `transcripts:read`.
  */
-export const HOST_API_VERSION = '1.31.0';
+export const HOST_API_VERSION = '1.32.0';
 
 /** Result of checking a plugin's declared host-API requirement. */
 export interface HostApiCompatibility {
@@ -1660,11 +1660,20 @@ export interface OriginalAttachmentReceipt {
 export type AgentSendOptions =
 	| {
 			sessionId?: string;
+			conversationId?: string;
+			messageId?: string;
 			originalAttachments?: readonly [OriginalAttachmentRef];
 			mode?: never;
 			requestId?: never;
 	  }
-	| { mode: 'draft'; requestId: string; sessionId?: never; originalAttachments?: never };
+	| {
+			mode: 'draft';
+			requestId: string;
+			sessionId?: never;
+			conversationId?: never;
+			messageId?: never;
+			originalAttachments?: never;
+	  };
 
 export interface MemoryCommandDraft {
 	command: string;
@@ -1672,16 +1681,27 @@ export interface MemoryCommandDraft {
 	prompt: string;
 }
 
+export type MemoryCommandSourceRef =
+	| {
+			sourceAgentId: string;
+			provider: 'codex';
+			location: { kind: 'local' };
+			codexHome: string;
+			memoryRoot: string;
+			relativePath: string;
+	  }
+	| {
+			sourceAgentId: string;
+			provider: string;
+			location: { kind: 'local' };
+			kind: 'claude-project' | 'translated-knowledge';
+			binding: string;
+			relativePath: string;
+	  };
+
 export interface SelectedMemoryCommandSnapshot {
 	requestId: string;
-	sourceRef: {
-		sourceAgentId: string;
-		provider: 'codex';
-		location: { kind: 'local' };
-		codexHome: string;
-		memoryRoot: string;
-		relativePath: string;
-	};
+	sourceRef: MemoryCommandSourceRef;
 	text: string;
 	dirty: boolean;
 	generatorAgentId: string;

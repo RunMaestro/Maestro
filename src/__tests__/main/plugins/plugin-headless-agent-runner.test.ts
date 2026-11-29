@@ -270,6 +270,7 @@ describe('plugin headless agent runner', () => {
 				undefined,
 				input.receipt,
 				input.tools,
+				undefined,
 				{ mode: 'draft' }
 			)
 		).toMatchObject({ success: false, error: 'MemoryCommandInvalid' });

@@ -65,6 +65,40 @@ describe('registered memory-command CLI verbs', () => {
 			'memory_command_result'
 		);
 	});
+	it('selects a saved entry by distinct source and generator IDs without reading a local snapshot file', async () => {
+		expect(
+			await run([
+				'select',
+				'--agent',
+				'claude-source',
+				'--memory',
+				'release.md',
+				'--generator',
+				'codex-generator',
+			])
+		).toMatchObject({ success: true, status: 'selected' });
+		expect(sendSimpleCommand).toHaveBeenCalledExactlyOnceWith(
+			{
+				type: 'memory_command',
+				action: 'select',
+				viewerId: 'cli',
+				source: {
+					sourceAgentId: 'claude-source',
+					relativePath: 'release.md',
+					generatorAgentId: 'codex-generator',
+				},
+			},
+			'memory_command_result'
+		);
+		expect(readFile).not.toHaveBeenCalled();
+	});
+	it.each([
+		{ args: ['--agent', 'claude-source'] },
+		{ args: ['--file', 'snapshot.json', '--generator', 'codex-generator'] },
+	])('rejects incomplete or mixed source options ($args)', async ({ args }) => {
+		expect(await run(['select', ...args])).toMatchObject({ success: false });
+		expect(sendSimpleCommand).not.toHaveBeenCalled();
+	});
 	it.each(['generate', 'status', 'cancel', 'preview'])(
 		'routes %s with the same owner and draft ID',
 		async (action) => {

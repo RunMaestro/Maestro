@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs/promises';
 import * as path from 'path';
-import { readCodexMemory, createCodexMemorySourceResolver } from '../../main/agents/codex-memory';
+import { readCodexMemory } from '../../main/agents/codex-memory';
+import { createMemoryCommandSourceResolver } from '../../main/agents/memory-command-source';
 import { memoryLayoutFor } from '../../main/memory-manager';
 import type { SessionInfo } from '../../shared/types';
 
@@ -22,12 +23,12 @@ afterEach(async () => {
 });
 
 describe('Codex memory sources', () => {
-	it('uses the canonical viewer resolver and rejects translated project stores', async () => {
+	it('uses the canonical viewer resolver and rejects unbound project stores for Codex', async () => {
 		const session = { id: 'source', toolType: 'codex', cwd: fixture } as SessionInfo;
 		const resolveLayout = vi.fn(async () =>
 			memoryLayoutFor('codex', { projectPath: fixture, accountDir: fixture })
 		);
-		const resolveSource = createCodexMemorySourceResolver(() => session, resolveLayout);
+		const resolveSource = createMemoryCommandSourceResolver(() => session, resolveLayout);
 		expect(await resolveSource('source')).toEqual({ sourceAgentId: 'source', codexHome: fixture });
 		expect(resolveLayout).toHaveBeenCalledWith({
 			agentId: 'source',
@@ -37,11 +38,11 @@ describe('Codex memory sources', () => {
 		resolveLayout.mockResolvedValueOnce(
 			memoryLayoutFor('claude-code', { projectPath: fixture, accountDir: fixture })
 		);
-		await expect(resolveSource('source')).rejects.toThrow('Codex account memory required');
+		await expect(resolveSource('source')).rejects.toThrow('Memory source unavailable');
 		resolveLayout.mockRejectedValueOnce(new Error('SSH remote'));
 		await expect(resolveSource('source')).rejects.toThrow('SSH remote');
 		await expect(
-			createCodexMemorySourceResolver(() => undefined, resolveLayout)('missing')
+			createMemoryCommandSourceResolver(() => undefined, resolveLayout)('missing')
 		).rejects.toThrow('source agent not found');
 	});
 	it('reads nested markdown under a symlinked root, preserving bytes and identity', async () => {
@@ -93,6 +94,7 @@ describe('Codex memory sources', () => {
 		const source = { sourceAgentId: 'a', codexHome: home };
 		for (const unsafe of [
 			'../outside.md',
+			'.git/private.md',
 			'C:outside.md',
 			'nested/../outside.md',
 			'.. /outside.md',

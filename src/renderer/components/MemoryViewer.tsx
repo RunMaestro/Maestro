@@ -34,7 +34,7 @@ import {
 	useAgentModelEffortOptions,
 	resolveModelEffort,
 } from '../hooks/agent/useAgentModelEffortOptions';
-import type { CodexMemorySourceRef } from '../../shared/codexMemory';
+import type { MemoryCommandSourceRef } from '../../shared/memoryCommandDraft';
 import type { Session, Theme } from '../types';
 import { formatSize, formatRelativeTime, formatNumber } from '../utils/formatters';
 import { estimateTokenCount } from '../../shared/formatters';
@@ -187,17 +187,23 @@ function MemoryViewerBody(
 		() => ({ projectPath, toolType, agentId }),
 		[projectPath, toolType, agentId]
 	);
-	const isCodex = toolType === 'codex';
+	const isDraftSource =
+		!!agentId &&
+		(toolType === 'codex' ||
+			toolType === 'claude-code' ||
+			!!activeSession?.providerTranslationKnowledgeDirectory);
 	const pluginsEnabled = useSettingsStore((state) => state.encoreFeatures.plugins === true);
 	const sourceAgentId = activeSession?.id;
-	const [sourceRef, setSourceRef] = useState<CodexMemorySourceRef | null>(null);
+	const [sourceRef, setSourceRef] = useState<MemoryCommandSourceRef | null>(null);
 	const sessions = useSessionStore((state) => state.sessions);
-	const [generatorId, setGeneratorId] = useState(activeSession?.id ?? '');
+	const [generatorId, setGeneratorId] = useState(
+		toolType === 'codex' ? (activeSession?.id ?? '') : ''
+	);
 	const generator =
 		sessions.find((session) => session.id === generatorId) ??
 		(activeSession?.id === generatorId ? activeSession : undefined);
 	const generatorOptions = useAgentModelEffortOptions(
-		isCodex && pluginsEnabled ? 'codex' : undefined
+		isDraftSource && pluginsEnabled ? 'codex' : undefined
 	);
 	const generatorSettings = resolveModelEffort(undefined, generator, generatorOptions);
 	const [commandSelection, setCommandSelection] = useState<MemoryCommandSelection | null>(null);
@@ -234,7 +240,7 @@ function MemoryViewerBody(
 		}
 	}, [pluginsEnabled, discardDraft]);
 	useEffect(() => {
-		if (!isCodex || !pluginsEnabled) return;
+		if (!isDraftSource || !pluginsEnabled) return;
 		let disposed = false;
 		const refresh = () => {
 			void window.maestro.memory
@@ -252,9 +258,9 @@ function MemoryViewerBody(
 			disposed = true;
 			off?.();
 		};
-	}, [isCodex, pluginsEnabled, generatorId]);
+	}, [isDraftSource, pluginsEnabled, generatorId]);
 	useEffect(() => {
-		if (!isCodex || !pluginsEnabled) return;
+		if (!isDraftSource || !pluginsEnabled) return;
 		const off = window.maestro.memory.onCommandDraft?.((value) => {
 			if (
 				value.viewerId !== activeDraftViewer.current ||
@@ -275,7 +281,7 @@ function MemoryViewerBody(
 			off?.();
 			discardDraft();
 		};
-	}, [isCodex, pluginsEnabled, viewerId, discardDraft]);
+	}, [isDraftSource, pluginsEnabled, viewerId, discardDraft]);
 	const generateDraft = async () => {
 		if (!pluginsEnabled || !commandSelection || draftActive.current) return;
 		const version = ++draftVersion.current;
@@ -515,8 +521,8 @@ function MemoryViewerBody(
 	}, [successMessage]);
 
 	const getSnapshot = (): MemoryCommandSnapshot => {
-		if (!isCodex || !sourceRef || !selectedName || loading || actionError || loadError) {
-			throw new Error('No loaded Codex memory source');
+		if (!isDraftSource || !sourceRef || !selectedName || loading || actionError || loadError) {
+			throw new Error('No loaded memory source');
 		}
 		const snapshot =
 			viewMode === 'edit'
@@ -551,6 +557,7 @@ function MemoryViewerBody(
 				if (
 					result.sourceRef &&
 					(result.sourceRef.sourceAgentId !== target.agentId ||
+						result.sourceRef.provider !== target.toolType ||
 						result.sourceRef.relativePath !== name)
 				) {
 					setActionError('Codex memory source identity mismatch');
@@ -1110,14 +1117,14 @@ function MemoryViewerBody(
 				</div>
 			</div>
 
-			{isCodex && (
+			{isDraftSource && (
 				<div className="px-6 py-2 text-xs" style={{ color: theme.colors.textDim }}>
-					Codex memory · Source agent: {sourceAgentId} · {directoryPath}
+					Source provider: {toolType} · Source agent: {sourceAgentId} · {directoryPath}
 					{sourceRef && <span> · {sourceRef.relativePath}</span>}
 				</div>
 			)}
 
-			{isCodex && pluginsEnabled && (
+			{isDraftSource && pluginsEnabled && (
 				<div
 					className="px-6 py-2 flex flex-wrap items-center gap-3 text-xs"
 					style={{ color: theme.colors.textMain }}
@@ -1133,6 +1140,9 @@ function MemoryViewerBody(
 							}}
 							style={{ backgroundColor: theme.colors.bgSidebar }}
 						>
+							<option value="" disabled>
+								Choose an agent
+							</option>
 							{[
 								...(activeSession ? [activeSession] : []),
 								...sessions.filter((session) => session.id !== activeSession?.id),

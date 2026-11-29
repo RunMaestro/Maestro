@@ -21,7 +21,6 @@ import { dispatchCrossAgentMentionsForMessage } from '../../../renderer/services
 import { agentModeFields, resetStores } from '../../helpers';
 import { useSessionTranscriptSync } from '../../../renderer/hooks/session/useSessionTranscriptSync';
 import { requestTabAutoNameForMessage } from '../../../renderer/services/tabAutoNaming';
-import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import {
 	buildQueuedMessageItem,
 	getQueuedCommandSpawnSelection,
@@ -2272,6 +2271,7 @@ describe('agentStore', () => {
 
 		describe('Grok queued slash refusal', () => {
 			const getConfig = vi.fn();
+			const originalSettings = window.maestro.settings;
 			const remoteConfig = {
 				id: 'remote-grok',
 				enabled: true,
@@ -2303,7 +2303,7 @@ describe('agentStore', () => {
 			afterEach(() => {
 				vi.unstubAllGlobals();
 				Reflect.deleteProperty(window.maestro.agents, 'getConfig');
-				Reflect.deleteProperty(window.maestro, 'settings');
+				window.maestro.settings = originalSettings;
 				Reflect.deleteProperty(window.maestro, 'sshRemote');
 				Reflect.deleteProperty(window.maestro.process, 'getActiveProcesses');
 				Reflect.deleteProperty(window.maestro.agents, 'discoverSlashCommands');

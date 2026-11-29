@@ -18,13 +18,28 @@ export function registerMemoryCommandCommands(program: Command): void {
 		'plugins',
 		readEncoreFlagsForHelp()
 	).description(
-		'Draft, preview and explicitly save a global command from Codex memory (JSON output)'
+		'Draft, preview and explicitly save a global command from selected agent memory (JSON output)'
 	);
 	const run = async (action: string, command: Command, draftRequestId?: string) => {
 		try {
 			const options = command.opts();
 			let fileValue: unknown;
-			if (action === 'select' || action === 'save') {
+			const source =
+				action === 'select' && !options.file
+					? {
+							sourceAgentId: options.agent,
+							relativePath: options.memory,
+							generatorAgentId: options.generator,
+						}
+					: undefined;
+			if (
+				action === 'select' &&
+				(source
+					? !source.sourceAgentId || !source.relativePath || !source.generatorAgentId
+					: options.agent || options.memory || options.generator)
+			)
+				throw new Error('MemoryCommandInvalid');
+			if ((action === 'select' && !source) || action === 'save') {
 				const file = resolveCliPath(options.file);
 				// Bound the JSON envelope too; validation separately bounds the UTF-8 snapshot.
 				if ((await stat(file)).size > MEMORY_COMMAND_MAX_BYTES * 8)
@@ -41,7 +56,11 @@ export function registerMemoryCommandCommands(program: Command): void {
 					type: 'memory_command',
 					action,
 					viewerId: options.viewer,
-					...(action === 'select' ? { selection: fileValue } : { draftRequestId }),
+					...(source
+						? { source }
+						: action === 'select'
+							? { selection: fileValue }
+							: { draftRequestId }),
 					...(action === 'save' ? { draft: fileValue } : {}),
 					...(action === 'preview'
 						? {
@@ -65,8 +84,11 @@ export function registerMemoryCommandCommands(program: Command): void {
 	};
 	memory
 		.command('select')
-		.description('Register a MemoryCommandSelection JSON file without starting a generator')
-		.requiredOption('--file <path>', 'Explicit selection JSON file')
+		.description('Select a saved memory entry or a snapshot JSON file without starting generation')
+		.option('--agent <id>', 'Source agent ID')
+		.option('--memory <name>', 'Memory Viewer entry name relative to the agent memory root')
+		.option('--generator <id>', 'Configured Codex drafting agent ID')
+		.option('--file <path>', 'Explicit selection JSON file, instead of agent/memory/generator')
 		.option('--viewer <id>', 'Workflow owner namespace (reuse for subsequent verbs)', 'cli')
 		.option('--json', 'Output JSON')
 		.action((_options, command: Command) => run('select', command));

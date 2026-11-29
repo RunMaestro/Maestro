@@ -3,7 +3,7 @@
 	"name": "Memory command draft",
 	"version": "0.1.0",
 	"tier": 1,
-	"maestro": { "minHostApi": "1.31.0" },
+	"maestro": { "minHostApi": "1.32.0" },
 	"entry": "main.js",
 	"category": "automation",
 	"description": "Draft a global command from an explicitly selected Codex memory snapshot.",

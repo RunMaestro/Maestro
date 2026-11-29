@@ -176,17 +176,20 @@ Close Maestro Lite only; host work continues
 
 ## `maestro-cli memory-command`
 
-Draft, preview and explicitly save a global command from Codex memory (JSON output)
+Draft, preview and explicitly save a global command from selected agent memory (JSON output)
 
 ## `maestro-cli memory-command select`
 
-Register a MemoryCommandSelection JSON file without starting a generator
+Select a saved memory entry or a snapshot JSON file without starting generation
 
-| Option          | Description                                           | Default |
-| --------------- | ----------------------------------------------------- | ------- |
-| `--file <path>` | Explicit selection JSON file                          | -       |
-| `--viewer <id>` | Workflow owner namespace (reuse for subsequent verbs) | `"cli"` |
-| `--json`        | Output JSON                                           | -       |
+| Option             | Description                                                     | Default |
+| ------------------ | --------------------------------------------------------------- | ------- |
+| `--agent <id>`     | Source agent ID                                                 | -       |
+| `--memory <name>`  | Memory Viewer entry name relative to the agent memory root      | -       |
+| `--generator <id>` | Configured Codex drafting agent ID                              | -       |
+| `--file <path>`    | Explicit selection JSON file, instead of agent/memory/generator | -       |
+| `--viewer <id>`    | Workflow owner namespace (reuse for subsequent verbs)           | `"cli"` |
+| `--json`           | Output JSON                                                     | -       |
 
 ## `maestro-cli memory-command generate <request-id>`
 

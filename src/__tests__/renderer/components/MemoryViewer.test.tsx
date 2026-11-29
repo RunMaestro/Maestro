@@ -51,6 +51,7 @@ vi.mock('../../../renderer/services/memoryCommandDraft', async (importOriginal) 
 let actualSelect: typeof selectMemoryCommandDraft;
 
 import type { MemoryViewerHandle } from '../../../renderer/components/MemoryViewer';
+import type { MemoryCommandSourceRef } from '../../../shared/memoryCommandDraft';
 import type { CodexMemorySourceRef } from '../../../main/agents/codex-memory';
 import { MemoryViewer } from '../../../renderer/components/MemoryViewer';
 import { mockTheme } from '../../helpers/mockTheme';
@@ -171,18 +172,28 @@ const memoryApi = {
 		},
 		layout,
 	})),
-	read: vi.fn(async (_target: unknown, name: string) => ({
-		success: true,
-		content: files.find((f) => f.name === name)?.body ?? '',
-		sourceRef:
-			(_target as { toolType?: string }).toolType === 'codex'
-				? {
-						...sourceRef,
-						sourceAgentId: (_target as { agentId: string }).agentId,
-						relativePath: name,
-					}
-				: undefined,
-	})),
+	read: vi.fn(
+		async (
+			_target: unknown,
+			name: string
+		): Promise<{
+			success: boolean;
+			content?: string;
+			error?: string;
+			sourceRef?: MemoryCommandSourceRef;
+		}> => ({
+			success: true,
+			content: files.find((f) => f.name === name)?.body ?? '',
+			sourceRef:
+				(_target as { toolType?: string }).toolType === 'codex'
+					? {
+							...sourceRef,
+							sourceAgentId: (_target as { agentId: string }).agentId,
+							relativePath: name,
+						}
+					: undefined,
+		})
+	),
 	// Mirrors searchMemoryEntries: name OR body, first matching line as snippet.
 	search: vi.fn(async (_target: unknown, query: string) => {
 		const needle = query.toLowerCase();
@@ -296,6 +307,75 @@ describe('MemoryViewer', () => {
 			layout = CODEX_LAYOUT;
 			protectedNames = new Set(['memory_summary.md']);
 		});
+		it.each([
+			{ provider: 'claude-code', kind: 'claude-project' },
+			{ provider: 'grok', kind: 'translated-knowledge' },
+		] as const)(
+			'previews $kind using an explicitly chosen Codex agent before saving',
+			async ({ provider, kind }) => {
+				const generator = createMockSession({ id: 'draft-generator', toolType: 'codex' });
+				useSessionStore.setState({ sessions: [generator] });
+				layout = CLAUDE_LAYOUT;
+				files = [
+					{ name: 'MEMORY.md', body: 'Compare the candidate and baseline before each release.' },
+				];
+				const projectRef: MemoryCommandSourceRef = {
+					sourceAgentId: 'project-source',
+					provider,
+					kind,
+					location: { kind: 'local' },
+					binding: 'a'.repeat(64),
+					relativePath: 'MEMORY.md',
+				};
+				memoryApi.read.mockResolvedValueOnce({
+					success: true,
+					content: files[0].body,
+					sourceRef: projectRef,
+				});
+				memoryApi.commandAvailability.mockResolvedValue({ status: 'available' });
+				memoryApi.generateCommand.mockImplementation(async (viewerId: string) => {
+					draftListener?.({
+						viewerId,
+						requestId: 'project-preview',
+						draft: {
+							command: 'release-review',
+							description: 'Check a release',
+							prompt: 'Compare candidate and baseline.',
+						},
+					});
+					return { requestId: 'project-preview', status: 'preview' };
+				});
+				renderViewer(vi.fn(), {
+					id: 'project-source',
+					toolType: provider,
+					...(provider === 'grok'
+						? { providerTranslationKnowledgeDirectory: '/test/project/knowledge' }
+						: {}),
+				});
+				await screen.findByTestId('memory-preview');
+				const prepare = screen.getByRole('button', { name: 'Prepare command draft' });
+				expect(prepare).toBeDisabled();
+				fireEvent.change(screen.getByLabelText('Codex generator'), {
+					target: { value: generator.id },
+				});
+				await waitFor(() => expect(prepare).not.toBeDisabled());
+				fireEvent.click(prepare);
+				expect(memoryApi.generateCommand).not.toHaveBeenCalled();
+				fireEvent.click(screen.getByRole('button', { name: 'Generate command' }));
+				await screen.findByText('Validated command draft: release-review · Not saved');
+				expect(memoryApi.generateCommand).toHaveBeenCalledExactlyOnceWith(
+					expect.any(String),
+					expect.objectContaining({
+						sourceRef: projectRef,
+						textSnapshot: files[0].body,
+						generator: expect.objectContaining({ agentId: generator.id, provider: 'codex' }),
+					})
+				);
+				expect(memoryApi.saveCommand).not.toHaveBeenCalled();
+				expect(memoryApi.write).not.toHaveBeenCalled();
+			}
+		);
+
 		it('hides draft controls and avoids draft subscriptions when plugins are disabled', async () => {
 			useSettingsStore.setState((state) => ({
 				encoreFeatures: { ...state.encoreFeatures, plugins: false },
@@ -727,7 +807,7 @@ describe('MemoryViewer', () => {
 				const { ref } = renderCodex();
 				await screen.findByText('Codex has not written any memories on this account yet.');
 				expect(memoryApi.read).not.toHaveBeenCalled();
-				expect(() => ref.current!.getSnapshot()).toThrow('No loaded Codex memory source');
+				expect(() => ref.current!.getSnapshot()).toThrow('No loaded memory source');
 				expect(screen.getByText('Create first memory')).toBeInTheDocument();
 			}
 		);

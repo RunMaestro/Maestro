@@ -36,11 +36,20 @@ export type AgentSendProgressEvent =
 export type AgentSendOptions =
 	| {
 			sessionId?: string;
+			conversationId?: string;
+			messageId?: string;
 			originalAttachments?: readonly [import('./media-tools').OriginalAttachmentRef];
 			mode?: never;
 			requestId?: never;
 	  }
-	| { mode: 'draft'; requestId: string; sessionId?: never; originalAttachments?: never };
+	| {
+			mode: 'draft';
+			requestId: string;
+			sessionId?: never;
+			conversationId?: never;
+			messageId?: never;
+			originalAttachments?: never;
+	  };
 
 /**
  * The host API surface as ONE data-driven table: method -> { capability }. The

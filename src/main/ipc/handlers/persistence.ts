@@ -666,7 +666,11 @@ export function registerPersistenceHandlers(
 		const value = isHostingSwitchKey(key)
 			? readHostingSwitches(settingsStore)[key]
 			: settingsStore.get(key);
-		logger.debug(`Settings read: ${key}`, 'Settings', { key, value });
+		logger.debug(
+			`Settings read: ${key}`,
+			'Settings',
+			key === 'customAICommands' ? { key } : { key, value }
+		);
 		return value;
 	});
 
@@ -716,7 +720,11 @@ export function registerPersistenceHandlers(
 			);
 			return false;
 		}
-		logger.info(`Settings updated: ${key}`, 'Settings', { key, value: toPersist });
+		logger.info(
+			`Settings updated: ${key}`,
+			'Settings',
+			key === 'customAICommands' ? { key } : { key, value: toPersist }
+		);
 
 		// Settings are global: cascade this change to every OTHER window so all
 		// windows stay in unison (e.g. a theme switch applies everywhere at once).
