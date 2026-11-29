@@ -2550,7 +2550,7 @@ describe('QuickActionsModal', () => {
 	});
 
 	describe('Group Chat room gating', () => {
-		it('withholds edit last queued and clear terminal while a room is open', () => {
+		it("routes edit last queued to the room and withholds the agent's clear terminal", () => {
 			const session = createMockSession({
 				inputMode: 'terminal',
 				activeTerminalTabId: 'term-1',
@@ -2567,7 +2567,9 @@ describe('QuickActionsModal', () => {
 			});
 			render(<QuickActionsModal {...props} />);
 
-			expect(screen.queryByText('Edit Last Queued Message')).not.toBeInTheDocument();
+			// The room's own entry: it speaks of the room's queue, never the agent's.
+			expect(screen.getByText('Edit Last Queued Message')).toBeInTheDocument();
+			expect(screen.getByText('Nothing is queued in this room')).toBeInTheDocument();
 			expect(screen.queryByText('Clear Terminal History')).not.toBeInTheDocument();
 		});
 

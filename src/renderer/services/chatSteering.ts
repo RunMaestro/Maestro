@@ -204,17 +204,6 @@ export function settlePendingSteers(
 	return next;
 }
 
-function notifyDelivered(sessionId: string, tabId: string, name: string): void {
-	notifyToast({
-		flashWhenToastsOff: true,
-		color: 'green',
-		title: 'Sent to the running turn',
-		message: `${name} has your message. If it never takes it, it goes back in the queue.`,
-		sessionId,
-		tabId,
-	});
-}
-
 function notifyRefused(
 	sessionId: string,
 	tabId: string,
@@ -377,7 +366,7 @@ export async function steerQueuedItem(
 					p.steerId === provisionalId ? { ...p, steerId } : p
 				),
 			}));
-			notifyDelivered(sessionId, target.tabId, name);
+			// No toast: the steer bubble in the transcript already shows it was sent.
 			const early = earlyVerdicts.get(`${processKey}:${steerId}`);
 			if (early) {
 				earlyVerdicts.delete(`${processKey}:${steerId}`);
@@ -466,7 +455,7 @@ async function runHostSteer(
 	const name = agentLabel(session);
 	switch (result.outcome) {
 		case 'delivered':
-			notifyDelivered(session.id, tabId, name);
+			// No toast: the steer bubble in the transcript already shows it was sent.
 			break;
 		case 'refused':
 			notifyRefused(session.id, tabId, name, result);
@@ -617,7 +606,7 @@ export function applySteeringVerdict(processKey: string, verdict: SteeringResult
 
 	switch (verdict.verdict) {
 		case 'absorbed':
-			// The running turn changed course. The success toast already went out.
+			// The running turn changed course. The bubble's header says so; no toast.
 			updateSessionWith(sessionId, (s) => settlePendingSteers(s, ids, 'absorbed'));
 			return;
 		case 'queued':

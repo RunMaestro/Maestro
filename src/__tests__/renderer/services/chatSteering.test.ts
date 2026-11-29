@@ -318,14 +318,14 @@ describe('steerQueuedItem', () => {
 				} as Session,
 			],
 		});
-		steer.mockResolvedValue({ type: 'steering', id: 'steer-1', verdict: 'delivered' });
+		steer.mockResolvedValue({ type: 'steering', id: 'steer-1', verdict: 'refused' });
 
 		await steerQueuedItem('sess-1', 'item-a');
 
 		expect(notifyToast).toHaveBeenCalledWith(
 			expect.objectContaining({
 				flashWhenToastsOff: true,
-				message: expect.stringMatching(/^Codex has your message/),
+				message: expect.stringMatching(/^Codex could not take the message/),
 			})
 		);
 	});
@@ -399,10 +399,9 @@ describe('steerQueuedItemOrExplain', () => {
 		const result = await steerQueuedItemOrExplain('sess-1', 'item-a');
 
 		expect(result).toEqual({ outcome: 'delivered', verdict: 'delivered' });
-		expect(notifyToast).toHaveBeenCalledTimes(1);
-		expect(notifyToast).toHaveBeenCalledWith(
-			expect.objectContaining({ flashWhenToastsOff: true, title: 'Sent to the running turn' })
-		);
+		// The steer bubble in the transcript is the confirmation: no toast, no flash.
+		expect(notifyToast).not.toHaveBeenCalled();
+		expect(notifyCenterFlash).not.toHaveBeenCalled();
 	});
 });
 
@@ -840,7 +839,7 @@ describe('steering a hosted agent', () => {
 		useSettingsStore.setState({ federationHostedAgents: false });
 	});
 
-	it('steers a host queue card on the host and toasts as a local steer does', async () => {
+	it('steers a host queue card on the host and stays quiet as a local steer does', async () => {
 		useSessionStore.setState({ sessions: [hostedSession([item({ hostQueued: true })])] });
 		act$.mockResolvedValue({
 			ok: true,
@@ -858,13 +857,7 @@ describe('steering a hosted agent', () => {
 		// Nothing types here, and nothing is parked here: the host owns the queue.
 		expect(steer).not.toHaveBeenCalled();
 		expect(pendingSteerCount()).toBe(0);
-		expect(notifyToast).toHaveBeenCalledWith(
-			expect.objectContaining({
-				flashWhenToastsOff: true,
-				color: 'green',
-				title: 'Sent to the running turn',
-			})
-		);
+		expect(notifyToast).not.toHaveBeenCalled();
 	});
 
 	it("reports the host's refusal with the local refusal toast", async () => {
@@ -950,11 +943,12 @@ describe('steering a hosted agent', () => {
 
 	// M4: a headless host runs the steer itself (runtime/steering.ts), over the socket of the TUI
 	// turn it spawned. The same socket answer gives the same result and the same toasts in every mode.
+	// A delivered steer raises none: the steer bubble in the transcript is the confirmation.
 	describe.each([
-		['delivered', { verdict: 'delivered' }],
-		['refused: a dialog owns the keyboard', { verdict: 'refused', refusal: 'blocking-dialog' }],
-		['unknown: the socket went quiet', { verdict: 'unknown' }],
-	] as const)('a socket that answers %s', (_label, verdict) => {
+		['delivered', { verdict: 'delivered' }, 0],
+		['refused: a dialog owns the keyboard', { verdict: 'refused', refusal: 'blocking-dialog' }, 1],
+		['unknown: the socket went quiet', { verdict: 'unknown' }, 1],
+	] as const)('a socket that answers %s', (_label, verdict, toastCount) => {
 		async function desktopSteer(mode: 'local' | 'ssh') {
 			vi.clearAllMocks();
 			resetPendingSteersForTests();
@@ -1011,7 +1005,7 @@ describe('steering a hosted agent', () => {
 			const local = await desktopSteer('local');
 			const outcome = mode === 'hosted' ? await hostedSteer() : await desktopSteer(mode);
 			expect(outcome).toEqual(local);
-			expect(outcome.toasts).toHaveLength(1);
+			expect(outcome.toasts).toHaveLength(toastCount);
 		});
 	});
 });
