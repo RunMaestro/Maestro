@@ -35,6 +35,7 @@ export interface MemoryCommandWorkflowDeps extends Omit<
 	'isAllowed' | 'retainPreview'
 > {
 	getHost: () => WebContents | undefined;
+	pluginsEnabled: () => boolean;
 	getAuthority: NonNullable<MemoryCommandDraftDeps['getAuthority']>;
 	onAuthorizationChange?: (listener: (pluginId: string) => void) => void;
 	/** Active contribution, sandbox, feature, signature, exact grants and unattended consent. */
@@ -345,7 +346,7 @@ export function registerMemoryCommandWorkflow(deps: MemoryCommandWorkflowDeps) {
 				nameDiagnostic = draftCommandNameDiagnostic(draft.command);
 				if (nameDiagnostic) return false;
 				const current = deps.getCommands();
-				const command = createCustomAICommand(draft, current);
+				const command = createCustomAICommand(draft, current, `custom-${generateUUID()}`);
 				if (!command) {
 					collision = true;
 					return false;
@@ -380,12 +381,19 @@ export function registerMemoryCommandWorkflow(deps: MemoryCommandWorkflowDeps) {
 		service,
 		/** Only the local CLI-secret WebSocket handler may call this entry. */
 		cli: async (request: MemoryCommandCliRequest, preflightDeadlineAt?: number) => {
+			const binding = owner(cliClientId, request.viewerId);
+			if (!deps.pluginsEnabled() || (request.action === 'status' && request.receiptOnly)) {
+				if (request.action !== 'status') throw new Error('MemoryCommandDenied');
+				return {
+					success: true,
+					...service.getSavedStatus(binding, requestIdOf(request.draftRequestId)),
+				};
+			}
 			const host = deps.getHost();
 			if (!host || host.isDestroyed()) throw new Error('MemoryCommandUnavailable');
 			// Reuse Electron lifecycle observation without accepting an IPC identity from the CLI.
 			observeHost(host);
 			clients.set(cliClientId, host);
-			const binding = owner(cliClientId, request.viewerId);
 			const now = Date.now();
 			const deadlineAt = Math.min(
 				preflightDeadlineAt ?? Infinity,

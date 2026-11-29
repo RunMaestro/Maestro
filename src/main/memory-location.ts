@@ -25,7 +25,7 @@ import { assertTranslationTarget } from '../shared/maestro-lib/translation/resou
 import { resolveAgentAccountDir } from './agents/provider-account-dirs';
 import { memoryLayoutFor, type MemoryLayout } from './memory-manager';
 import { isInitialized } from './stores/instances';
-import { getSessionsStore } from './stores/getters';
+import { getLiveSessions, getSessionsStore } from './stores/getters';
 import { execGitReadOnly } from './utils/remote-git';
 
 function memorySessions() {
@@ -67,7 +67,7 @@ function memoryLocationInputs(target: MemoryTarget, sessions = memorySessions())
 }
 
 export function memoryLocationIdentity(agentId: string): string {
-	const sessions = memorySessions();
+	const sessions = isInitialized() ? getLiveSessions() : [];
 	const session = sessions.find((candidate) => candidate?.id === agentId);
 	const projectPath = session?.projectRoot || session?.cwd;
 	if (typeof session?.toolType !== 'string' || typeof projectPath !== 'string')

@@ -616,6 +616,9 @@ is missing, the CLI looks up that draft ID once. An unknown outcome includes
 the draft ID and viewer for a later `status` lookup. Reconciliation never
 resends Save. Renderer cleanup and plugin authorization changes invalidate
 older route confirmations.
+With Plugins off, `memory-command status` can still retrieve a confirmed Save
+receipt for the same local CLI owner, viewer, and draft ID. Active draft status
+and all other memory command verbs require Plugins to be on.
 See [the example workflow](../../examples/plugins/memory-command-draft/README.md).
 
 ## Open gaps

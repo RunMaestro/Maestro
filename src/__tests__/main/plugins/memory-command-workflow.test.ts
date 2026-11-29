@@ -41,7 +41,7 @@ vi.mock('../../../shared/maestro-lib/client/discovery', async (original) => ({
 }));
 vi.mock('../../../cli/services/storage', async (original) => ({
 	...(await original<typeof import('../../../cli/services/storage')>()),
-	readSettingValue: () => ({ plugins: true }),
+	readSettingValue: () => ({ plugins: pluginsEnabled }),
 }));
 vi.mock('../../../shared/plugins/plugin-dispatch-gate', async (load) => {
 	const actual = await load<typeof import('../../../shared/plugins/plugin-dispatch-gate')>();
@@ -106,6 +106,7 @@ let authorizationChanged: (pluginId: string) => void;
 let beforeOpenDraft: (() => void) | undefined;
 let sourceAuthority: string;
 let generatorAuthority: string;
+let pluginsEnabled: boolean;
 async function call(verb: string, ...args: unknown[]): Promise<any> {
 	if (verb === 'generate' && args.length === 2) {
 		const availability = await call('availability', 'generator');
@@ -117,6 +118,7 @@ async function call(verb: string, ...args: unknown[]): Promise<any> {
 beforeEach(async () => {
 	channels.clear();
 	beforeOpenDraft = undefined;
+	pluginsEnabled = true;
 	sourceAuthority = 'local-source';
 	generatorAuthority = 'local-generator';
 	classifyDraft.mockReset();
@@ -157,6 +159,7 @@ beforeEach(async () => {
 	getSource = vi.fn(async () => ({ sourceAgentId: 'source', codexHome: '/synthetic/home' }));
 	workflow = registerMemoryCommandWorkflow({
 		getHost: () => host,
+		pluginsEnabled: () => pluginsEnabled,
 		getAuthority: () => JSON.stringify([sourceAuthority, generatorAuthority]),
 		onAuthorizationChange: (listener) => {
 			authorizationChanged = listener;
@@ -434,6 +437,70 @@ describe('memory command workflow source package and authenticated host', () => 
 			isBuiltIn: true,
 		});
 	});
+
+	it('commits distinct same-millisecond drafts that both resolve after settings hydration', async () => {
+		const clock = vi.spyOn(Date, 'now').mockReturnValue(1_900_000_000_000);
+		try {
+			const first = await call('generate', 'first', selection);
+			const second = await call('generate', 'second', selection);
+			// The settings writer commits synchronously before returning its receipt.
+			const results = await Promise.all([
+				call('save', 'first', first.requestId, {
+					...draft,
+					command: '/follow-up',
+					prompt: 'First prompt',
+				}),
+				call('save', 'second', second.requestId, {
+					...draft,
+					command: '/follow_up',
+					prompt: 'Second prompt',
+				}),
+			]);
+			expect(results.map((result) => result.status)).toEqual(['saved', 'saved']);
+			const hydrated = mergeCustomAICommands(
+				JSON.parse(JSON.stringify(commands)),
+				'built-in prompt'
+			);
+			const firstCommand = resolveSlashCommand('/follow-up next', hydrated);
+			const secondCommand = resolveSlashCommand('/follow_up next', hydrated);
+			expect(firstCommand).toMatchObject({ prompt: 'First prompt', args: 'next' });
+			expect(secondCommand).toMatchObject({ prompt: 'Second prompt', args: 'next' });
+			expect(new Set(hydrated.map(({ id }) => id)).size).toBe(hydrated.length);
+			expect(hydrated.find(({ command }) => command === '/old')?.id).toBe('old');
+			expect(saveCommands).toHaveBeenCalledTimes(2);
+		} finally {
+			clock.mockRestore();
+		}
+	});
+
+	it.each(['source', 'generator'] as const)(
+		'withholds the result from the sandbox when %s authority changes as completion returns',
+		async (authority) => {
+			const complete = workflow.service.complete.bind(workflow.service);
+			let completed = false;
+			const completion = vi
+				.spyOn(workflow.service, 'complete')
+				.mockImplementationOnce(async (...args) => {
+					const result = await complete(...args);
+					completed = result !== false;
+					if (authority === 'source') sourceAuthority = 'changed-source';
+					else generatorAuthority = 'changed-generator';
+					return result;
+				});
+			beforeOpenDraft = vi.fn();
+			try {
+				expect(await call('generate', 'viewer', selection)).toMatchObject({
+					status: 'error',
+					diagnostic: 'MemoryCommandPreflightDenied',
+				});
+				expect(completed).toBe(true);
+				expect(beforeOpenDraft).not.toHaveBeenCalled();
+				expect(host.send).not.toHaveBeenCalled();
+			} finally {
+				completion.mockRestore();
+			}
+		}
+	);
 
 	it.each([
 		['release checklist', 'MemoryCommandInvalidName'],
@@ -771,6 +838,50 @@ describe('local CLI memory command parity', () => {
 		expect(send).not.toHaveBeenCalled();
 	});
 
+	it('allows only the owned confirmed receipt on the CLI transport while Plugins is off', async () => {
+		const confirmed = await cliPreview();
+		expect((await cli('save', { ...confirmed, draft })).status).toBe('saved');
+		const active = await cliPreview();
+		const { route: approved } = await cli('availability', { generatorId: 'generator' });
+		const selected = await cli('select', {
+			selection,
+			routeReceipt: approved.receipt,
+			viewerId: 'selected-viewer',
+		});
+		const selectedRequest = {
+			draftRequestId: selected.draftRequestId,
+			viewerId: 'selected-viewer',
+		};
+		expect(selected.status).toBe('selected');
+		expect((await cli('status', { ...active, receiptOnly: true })).success).toBe(false);
+		pluginsEnabled = false;
+		expect(await cli('status', confirmed)).toEqual({
+			type: 'memory_command_result',
+			success: true,
+			status: 'saved',
+			draftRequestId: confirmed.draftRequestId,
+			requestId: id,
+		});
+		for (const [action, fields] of [
+			['status', active],
+			['status', { ...active, receiptOnly: false }],
+			['status', { ...confirmed, viewerId: 'foreign' }],
+			['availability', { generatorId: 'generator' }],
+			['select', { selection, routeReceipt: approved.receipt, viewerId: 'new-selection' }],
+			['generate', selectedRequest],
+			['preview', active],
+			['cancel', selectedRequest],
+			['save', { ...active, draft }],
+		] as const)
+			expect(await cli(action, fields)).toMatchObject({ success: false });
+		expect((await cli('status', confirmed, false)).error).toBe('MemoryCommandDenied');
+		expect((await cli('status', confirmed, true, '192.0.2.2')).error).toBe('MemoryCommandDenied');
+		expect(saveCommands).toHaveBeenCalledOnce();
+		pluginsEnabled = true;
+		expect((await cli('status', selectedRequest)).status).toBe('selected');
+		expect((await cli('status', active)).status).toBe('preview');
+	});
+
 	it.each(['availability', 'select'] as const)(
 		'ends a hanging CLI %s within one host budget',
 		async (verb) => {
@@ -1051,6 +1162,7 @@ describe('local CLI memory command parity', () => {
 		'lost acknowledgement',
 		'lost acknowledgement after reload',
 		'lost acknowledgement after revoke',
+		'lost acknowledgement after plugins off',
 		'expired preflight',
 	] as const)(
 		'reconciles %s through the real CLI client and authenticated loopback handshake',
@@ -1095,6 +1207,10 @@ describe('local CLI memory command parity', () => {
 									if (mode.endsWith('revoke')) {
 										availability.mockReturnValue('permission-denied');
 										authorizationChanged(MEMORY_COMMAND_PLUGIN);
+									}
+									if (mode.endsWith('plugins off')) {
+										pluginsEnabled = false;
+										workflow.service.cleanupPlugin(MEMORY_COMMAND_PLUGIN);
 									}
 									socket.close();
 								} else if (socket.readyState === WebSocket.OPEN)
@@ -1203,6 +1319,12 @@ describe('local CLI memory command parity', () => {
 							expect.objectContaining({ success: true, status: 'saved' }),
 						]);
 						expect(result).toEqual({ success: true, status: 'saved', draftRequestId });
+						if (mode.endsWith('plugins off'))
+							expect(await run('status', draftRequestId, '--viewer', 'fixture')).toEqual({
+								success: true,
+								status: 'saved',
+								draftRequestId,
+							});
 						expect(await run('status', draftRequestId, '--viewer', 'other-viewer')).toMatchObject({
 							success: false,
 						});

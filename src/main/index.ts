@@ -3108,6 +3108,7 @@ app
 
 		const memoryCommandWorkflow = registerMemoryCommandWorkflow({
 			getHost: () => mainWindow?.webContents,
+			pluginsEnabled: () => resolveEncoreFeatures(store.get('encoreFeatures')).plugins,
 			onAuthorizationChange: (listener) => authStore.onPluginAuthorizationChange(listener),
 			getAuthority: (source, generator) =>
 				canonicalJson([
@@ -3120,10 +3121,7 @@ app
 				if (!writeSettingInPersistence) throw new Error('MemoryCommandUnavailable');
 				return writeSettingInPersistence('customAICommands', commands, senderWebContentsId);
 			},
-			getSource: createMemoryCommandSourceResolver(
-				(id) => (sessionsStore.get('sessions', []) as SessionInfo[]).find((s) => s.id === id),
-				resolveMemoryLayout
-			),
+			getSource: createMemoryCommandSourceResolver(draftAgent, resolveMemoryLayout),
 			getGenerator: getMemoryGenerator,
 			generatorAvailability: async (agentId, signal) => {
 				const route = await getDraftRoute(agentId, signal);

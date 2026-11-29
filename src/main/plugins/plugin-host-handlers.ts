@@ -1813,6 +1813,7 @@ export function buildHostCallHandlers(deps: HostHandlerDeps): HostCallHandlers {
 								);
 								if (!preview) throw new Error('MemoryCommandUnavailable');
 								assertDraftAllowed(pluginId, requestId, 'ready');
+								drafts.assertLiveAuthority(pluginId, requestId, 'ready');
 								return {
 									success: true,
 									response: JSON.stringify({ draft: preview }),

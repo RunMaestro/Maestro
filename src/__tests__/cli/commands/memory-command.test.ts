@@ -385,9 +385,9 @@ it('preserves the stopped desktop JSON code and exit status', async () => {
 	});
 });
 it.each([
+	['availability', '--generator', 'generator'],
 	['select', '--file', 'selection.json'],
 	['generate', 'request'],
-	['status', 'request'],
 	['cancel', 'request'],
 	['preview', 'request', '--editor'],
 	['save', 'request', '--file', 'draft.json'],
@@ -412,4 +412,30 @@ it.each([
 	});
 	expect(readFile).not.toHaveBeenCalled();
 	expect(sendSimpleCommand).not.toHaveBeenCalled();
+});
+
+it('uses receipt-only status while the hidden Plugins command family is off', async () => {
+	vi.mocked(readSettingValue).mockReturnValue({ plugins: false });
+	vi.mocked(sendSimpleCommand).mockResolvedValue({
+		success: true,
+		status: 'saved',
+		draftRequestId: 'draft-id',
+	});
+	expect(await run(['status', 'draft-id', '--viewer', 'work'])).toEqual({
+		success: true,
+		status: 'saved',
+		draftRequestId: 'draft-id',
+	});
+	expect(sendSimpleCommand).toHaveBeenCalledExactlyOnceWith(
+		{
+			type: 'memory_command',
+			action: 'status',
+			viewerId: 'work',
+			draftRequestId: 'draft-id',
+			preflightDeadlineAt: expect.any(Number),
+			receiptOnly: true,
+		},
+		'memory_command_result',
+		MEMORY_COMMAND_CLI_REPLY_MS
+	);
 });

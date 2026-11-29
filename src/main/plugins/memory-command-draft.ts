@@ -372,6 +372,11 @@ export class MemoryCommandDraftService {
 		return this.status(this.hostOwned(owner, requestId));
 	}
 
+	getSavedStatus(owner: MemoryCommandDraftOwner, requestId: string) {
+		if (!this.hasSavedReceipt(owner, requestId)) throw new Error('MemoryCommandInvalid');
+		return { requestId, status: 'saved' as const };
+	}
+
 	private hasSavedReceipt(owner: MemoryCommandDraftOwner, requestId: string): boolean {
 		const receipt = this.savedReceipts.get(requestId);
 		if (!receipt) return false;

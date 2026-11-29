@@ -31,10 +31,11 @@ export function draftCommandNameDiagnostic(name: string) {
 	return undefined;
 }
 
-/** The global create form and host draft save share spelling, IDs and collision rules. */
+/** The global create form and host draft save share spelling and name collision rules. */
 export function createCustomAICommand(
 	fields: Pick<CustomAICommand, 'command' | 'description' | 'prompt'>,
-	commands: readonly CustomAICommand[]
+	commands: readonly CustomAICommand[],
+	preferredId?: string
 ): CustomAICommand | undefined {
 	const command = normalizeCommandName(fields.command);
 	if (commands.some((entry) => entry.command === command)) return undefined;
@@ -42,8 +43,13 @@ export function createCustomAICommand(
 		.slice(1)
 		.toLowerCase()
 		.replace(/[^a-z0-9]/g, '-');
+	let id = preferredId ?? `custom-${slug}-${Date.now()}`;
+	if (preferredId) {
+		for (let suffix = 2; commands.some((entry) => entry.id === id); suffix++)
+			id = `${preferredId}-${suffix}`;
+	}
 	return {
-		id: `custom-${slug}-${Date.now()}`,
+		id,
 		command,
 		description: fields.description,
 		prompt: fields.prompt,

@@ -1,4 +1,9 @@
-import { encoreCommand, readEncoreFlagsForHelp } from '../utils/encore-gate';
+import {
+	allowWhileEncoreOff,
+	encoreCommand,
+	isEncoreEnabled,
+	readEncoreFlagsForHelp,
+} from '../utils/encore-gate';
 import type { Command } from 'commander';
 import { readFile, stat } from 'fs/promises';
 import {
@@ -23,7 +28,13 @@ import { resolveBackgroundFlag } from '../../shared/focusPlacement';
 
 async function reconcileSave(draftRequestId: string, viewerId: string) {
 	const result = await sendSimpleCommand(
-		{ type: 'memory_command', action: 'status', viewerId, draftRequestId },
+		{
+			type: 'memory_command',
+			action: 'status',
+			viewerId,
+			draftRequestId,
+			...(!readEncoreFlagsForHelp().plugins ? { receiptOnly: true } : {}),
+		},
 		'memory_command_result',
 		MEMORY_COMMAND_CLI_STATUS_MS
 	).catch(() => undefined);
@@ -130,6 +141,7 @@ export function registerMemoryCommandCommands(program: Command): void {
 					preflightDeadlineAt: Date.now() + MEMORY_COMMAND_CLI_PREFLIGHT_MS,
 					...(action === 'availability' ? { generatorId: options.generator } : {}),
 					action,
+					...(action === 'status' && !isEncoreEnabled('plugins') ? { receiptOnly: true } : {}),
 					viewerId: action === 'availability' ? 'cli' : options.viewer,
 					...(action === 'select' ? { routeReceipt: options.routeReceipt } : {}),
 					...(action === 'availability'
@@ -222,6 +234,7 @@ export function registerMemoryCommandCommands(program: Command): void {
 			)
 			.option('--viewer <id>', 'Workflow owner namespace used by select', 'cli')
 			.option('--json', 'Output JSON');
+		if (action === 'status') allowWhileEncoreOff(verb);
 		if (action === 'preview')
 			verb
 				.option('--editor', 'Stage the existing command editor; --focus opens Settings')

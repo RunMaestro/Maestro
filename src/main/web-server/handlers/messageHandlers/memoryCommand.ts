@@ -54,24 +54,32 @@ export async function handleMemoryCommand(
 				!/^[a-f0-9-]{36}$/.test(message.draftRequestId)
 			)
 				throw new Error('MemoryCommandInvalid');
-			request =
-				action === 'save'
-					? {
-							action,
-							viewerId: message.viewerId,
-							draftRequestId: message.draftRequestId,
-							draft: message.draft,
-						}
-					: {
-							action: action as Exclude<
-								MemoryCommandCliRequest['action'],
-								'availability' | 'select' | 'save'
-							>,
-							viewerId: message.viewerId,
-							draftRequestId: message.draftRequestId,
-							background: readBackgroundField(message),
-							editor: message.editor === true,
-						};
+			if (action === 'status') {
+				request = {
+					action,
+					viewerId: message.viewerId,
+					draftRequestId: message.draftRequestId,
+					receiptOnly: message.receiptOnly === true,
+				};
+			} else
+				request =
+					action === 'save'
+						? {
+								action,
+								viewerId: message.viewerId,
+								draftRequestId: message.draftRequestId,
+								draft: message.draft,
+							}
+						: {
+								action: action as Exclude<
+									MemoryCommandCliRequest['action'],
+									'availability' | 'select' | 'save' | 'status'
+								>,
+								viewerId: message.viewerId,
+								draftRequestId: message.draftRequestId,
+								background: readBackgroundField(message),
+								editor: message.editor === true,
+							};
 		}
 		const workflow = getMemoryCommandCli();
 		if (!workflow) throw new Error('MemoryCommandUnavailable');

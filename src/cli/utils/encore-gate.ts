@@ -70,8 +70,8 @@ const ungated = new WeakSet<Command>();
 
 /**
  * Let one verb under a gated command run while the feature is off. Reserved for
- * verbs that only take a footprint away, such as stopping a runner the user
- * started before switching the feature off.
+ * verbs that stop prior work or retrieve an already confirmed receipt while
+ * the host continues to enforce the feature gate on active operations.
  */
 export function allowWhileEncoreOff(command: Command): Command {
 	ungated.add(command);

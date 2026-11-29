@@ -311,10 +311,11 @@ export type MemoryCommandCliRequest =
 			routeReceipt?: unknown;
 	  }
 	| {
-			action: 'generate' | 'status' | 'cancel' | 'preview';
+			action: 'generate' | 'cancel' | 'preview';
 			viewerId: string;
 			draftRequestId: string;
 			background?: boolean;
 			editor?: boolean;
 	  }
+	| { action: 'status'; viewerId: string; draftRequestId: string; receiptOnly?: boolean }
 	| { action: 'save'; viewerId: string; draftRequestId: string; draft: unknown };

@@ -6,12 +6,15 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { filterLiveAgents } from '../../shared/agentVisibility';
 
 let sessions: Array<Record<string, unknown>> = [];
+let encoreFeatures: { pianola: boolean };
 
 vi.mock('../../main/stores/instances', () => ({ isInitialized: () => true }));
 vi.mock('../../main/stores/getters', () => ({
 	getSessionsStore: () => ({ get: () => sessions }),
+	getLiveSessions: () => filterLiveAgents(sessions, encoreFeatures),
 	getSettingsStore: () => ({ get: (_key: string, fallback?: unknown) => fallback }),
 	getAgentConfigsStore: () => ({ get: (_key: string, fallback?: unknown) => fallback }),
 }));
@@ -25,6 +28,7 @@ import {
 } from '../../main/agents/memory-command-source';
 import type { SessionInfo } from '../../shared/types';
 import { memoryLocationIdentity, resolveMemoryLayout } from '../../main/memory-location';
+import { getLiveSessions } from '../../main/stores/getters';
 import { encodeClaudeProjectPath } from '../../shared/pathUtils';
 
 let tempDir: string;
@@ -33,10 +37,41 @@ describe('resolveMemoryLayout', () => {
 	beforeEach(() => {
 		tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'maestro-memory-location-'));
 		sessions = [];
+		encoreFeatures = { pianola: true };
 	});
 
 	afterEach(() => {
 		fs.rmSync(tempDir, { recursive: true, force: true });
+	});
+
+	it('rejects a dormant Pianola as a draft source and preserves the ordinary viewer layout', async () => {
+		const projectPath = path.join(tempDir, 'project');
+		const account = path.join(tempDir, 'pianola-fixture');
+		const target = { agentId: 'pianola-source', toolType: 'codex', projectPath };
+		sessions = [
+			{
+				id: target.agentId,
+				isPianola: true,
+				toolType: target.toolType,
+				projectRoot: projectPath,
+				customEnvVars: { CODEX_HOME: account },
+			},
+		];
+		const draftSource = createMemoryCommandSourceResolver(
+			(id) =>
+				getLiveSessions().find((session) => session.id === id) as unknown as
+					| SessionInfo
+					| undefined,
+			resolveMemoryLayout
+		);
+		expect(await draftSource(target.agentId)).toMatchObject({ codexHome: account });
+		expect(memoryLocationIdentity(target.agentId)).toEqual(expect.any(String));
+		encoreFeatures.pianola = false;
+		await expect(draftSource(target.agentId)).rejects.toThrow('Memory source agent not found');
+		expect(() => memoryLocationIdentity(target.agentId)).toThrow('MemoryCommandPreflightDenied');
+		expect(await resolveMemoryLayout(target)).toMatchObject({
+			directoryPath: path.join(account, 'memories'),
+		});
 	});
 
 	it('reads the same app-owned account and workspace inputs synchronously and rejects an ownership change', async () => {
