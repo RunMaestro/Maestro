@@ -1,4 +1,4 @@
-import { mergeCustomAICommands } from '../../shared/customAICommands';
+import { mergeCustomAICommands, type CustomAICommandMutation } from '../../shared/customAICommands';
 /**
  * settingsStore - Zustand store for all persistent application settings
  *
@@ -551,7 +551,7 @@ export interface SettingsStoreActions
 	setEnableBetaUpdates: (value: boolean) => void;
 	setCrashReportingEnabled: (value: boolean) => void;
 	setLogViewerSelectedLevels: (value: string[]) => void;
-	setCustomAICommands: (value: CustomAICommand[]) => Promise<boolean>;
+	mutateCustomAICommand: (mutation: CustomAICommandMutation) => Promise<boolean>;
 	setUngroupedCollapsed: (value: boolean) => void;
 	setShowHiddenGroups: (value: boolean) => void;
 	setGroupChatsExpanded: (value: boolean) => void;
@@ -1169,10 +1169,15 @@ export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 			window.maestro.settings.set('logViewerSelectedLevels', value);
 		},
 
-		setCustomAICommands: async (value) => {
-			const saved = await window.maestro.settings.set('customAICommands', value);
-			if (saved === true) set({ customAICommands: value });
-			return saved === true;
+		mutateCustomAICommand: async (mutation) => {
+			const saved = await window.maestro.settings.set('customAICommands', mutation);
+			if (saved !== true) return false;
+			// The host applied this operation to its current list, which may include a CLI save.
+			const commands = await window.maestro.settings.get('customAICommands').catch(() => undefined);
+			if (Array.isArray(commands)) {
+				set({ customAICommands: mergeCustomAICommands(commands, getCommitCommandPrompt()) });
+			} else await loadAllSettings();
+			return true;
 		},
 
 		setUngroupedCollapsed: (value) => {
@@ -3002,7 +3007,7 @@ export function getSettingsActions() {
 		setLogViewerSelectedLevels: state.setLogViewerSelectedLevels,
 		setShortcuts: state.setShortcuts,
 		setTabShortcuts: state.setTabShortcuts,
-		setCustomAICommands: state.setCustomAICommands,
+		mutateCustomAICommand: state.mutateCustomAICommand,
 		setTotalActiveTimeMs: state.setTotalActiveTimeMs,
 		addTotalActiveTimeMs: state.addTotalActiveTimeMs,
 		unlockDelegationMilestone: state.unlockDelegationMilestone,

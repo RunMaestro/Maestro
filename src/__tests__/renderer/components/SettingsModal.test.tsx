@@ -255,7 +255,7 @@ vi.mock('../../../renderer/hooks/settings/useSettings', () => {
 		setCrashReportingEnabled: mockSetCrashReportingEnabled,
 		// AI Commands
 		customAICommands: [],
-		setCustomAICommands: mockSetCustomAICommands,
+		mutateCustomAICommand: mockSetCustomAICommands,
 		// Encore features
 		encoreFeatures: { directorNotes: false, usageStats: true, symphony: true },
 		setEncoreFeatures: mockSetEncoreFeatures,
@@ -1891,7 +1891,7 @@ describe('SettingsModal', () => {
 			expect(panel.stagedMemoryCommandDraft).toBeUndefined();
 			expect(panel.onReviewMemoryCommandDraft).toBeUndefined();
 			expect(panel.saveMemoryCommandDraft).toBeUndefined();
-			expect(panel.setCustomAICommands).toBe(mockSetCustomAICommands);
+			expect(panel.mutateCustomAICommand).toBe(mockSetCustomAICommands);
 		});
 
 		it('should render AICommandsPanel component', async () => {

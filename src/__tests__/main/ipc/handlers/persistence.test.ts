@@ -65,6 +65,8 @@ import {
 } from '../../../../main/pianola/pianola-new-tab-dispatch';
 import { createPianolaFsStore } from '../../../../shared/pianola/fs-store';
 import { generateUUID } from '../../../../shared/uuid';
+import { mergeCustomAICommands, type CustomAICommand } from '../../../../shared/customAICommands';
+import { resolveSlashCommand } from '../../../../shared/maestro-lib/turns/prompt';
 import type { QueuedItem } from '../../../../renderer/types';
 /**
  * Tests for the persistence IPC handlers
@@ -5045,6 +5047,117 @@ describe('persistence IPC handlers', () => {
 	});
 
 	describe('settings:set', () => {
+		it.each(['create', 'edit', 'delete'] as const)(
+			'keeps the confirmed CLI command when an earlier desktop %s arrives later',
+			async (action) => {
+				const original = {
+					id: 'existing',
+					command: '/existing',
+					description: 'Existing',
+					prompt: 'Existing prompt',
+				};
+				const draft = {
+					...original,
+					id: 'cli-draft',
+					command: '/cli-draft',
+					prompt: 'Draft prompt',
+				};
+				const desktop = { ...original, id: 'desktop', command: '/desktop' };
+				const edited = { ...original, prompt: 'Edited prompt' };
+				const cwd = mkdtempSync(path.join(os.tmpdir(), 'maestro-command-settings-'));
+				const prompt = vi.spyOn(promptManager, 'getPrompt').mockReturnValue('Commit prompt');
+				try {
+					const disk = new Conf<{ customAICommands: CustomAICommand[] }>({ cwd });
+					disk.set('customAICommands', [original]);
+					const { setSetting } = registerPersistenceHandlers({
+						...deps,
+						settingsStore: disk as unknown as Store<MaestroSettings>,
+					});
+					const snapshot = await handlers.get('settings:get')!({}, 'customAICommands');
+					expect(snapshot).toEqual([original]);
+					const change =
+						action === 'delete'
+							? { action, id: original.id }
+							: { action, command: action === 'edit' ? edited : desktop };
+					const writeFromDesktop = () =>
+						handlers.get('settings:set')!({ sender: { id: 42 } }, 'customAICommands', change);
+
+					// The memory-command host uses this same writer and waits for its confirmation.
+					expect(await setSetting('customAICommands', [...snapshot, draft])).toBe(true);
+					expect(await writeFromDesktop()).toBe(true);
+					const loaded = mergeCustomAICommands(
+						await handlers.get('settings:get')!({}, 'customAICommands'),
+						'Commit prompt'
+					);
+					expect(resolveSlashCommand('/cli-draft later', loaded)).toMatchObject({
+						prompt: 'Draft prompt',
+						args: 'later',
+					});
+					expect(loaded.filter(({ id }) => id !== 'commit' && id !== draft.id)).toEqual(
+						action === 'delete'
+							? []
+							: action === 'edit'
+								? [edited]
+								: [original, { ...desktop, isBuiltIn: false }]
+					);
+
+					const write = handlers.get('settings:set')!;
+					expect(await write({}, 'customAICommands', snapshot)).toBe(false);
+					expect(await write({}, 'customAICommands', { action: 'delete', id: 'commit' })).toBe(
+						false
+					);
+					expect(await write({}, 'customAICommands', { action: 'delete', id: draft.id })).toBe(
+						true
+					);
+					expect(disk.get('customAICommands')).not.toContainEqual(draft);
+				} finally {
+					prompt.mockRestore();
+					rmSync(cwd, { recursive: true, force: true });
+				}
+			}
+		);
+
+		it('does not replace the confirmed command list with a stale desktop array', async () => {
+			const cwd = mkdtempSync(path.join(os.tmpdir(), 'maestro-command-settings-'));
+			try {
+				const disk = new Conf<{ customAICommands: CustomAICommand[] }>({ cwd });
+				const existing = { id: 'old', command: '/old', description: 'Old', prompt: 'Old prompt' };
+				const draft = { id: 'saved', command: '/draft', description: 'Draft', prompt: 'Draft' };
+				disk.set('customAICommands', [existing]);
+				const { setSetting } = registerPersistenceHandlers({
+					...deps,
+					settingsStore: disk as unknown as Store<MaestroSettings>,
+				});
+				const stale = [{ ...existing, prompt: 'Edited before Save' }];
+				expect(await setSetting('customAICommands', [existing, draft])).toBe(true);
+				const applied = await handlers.get('settings:set')!({}, 'customAICommands', stale);
+				expect(disk.get('customAICommands')).toContainEqual(draft);
+				expect(applied).toBe(false);
+			} finally {
+				rmSync(cwd, { recursive: true, force: true });
+			}
+		});
+
+		it('refuses a late desktop name collision without changing the confirmed draft', async () => {
+			const command = { id: 'saved', command: '/review', description: 'Review', prompt: 'Saved' };
+			const prompt = vi.spyOn(promptManager, 'getPrompt').mockReturnValue('Commit prompt');
+			try {
+				expect(await persistence.setSetting('customAICommands', [command])).toBe(true);
+				mockSettingsStore.get.mockReturnValue([command]);
+				expect(
+					await handlers.get('settings:set')!({}, 'customAICommands', {
+						action: 'create',
+						command: { ...command, id: 'desktop', prompt: 'Desktop' },
+					})
+				).toBe(false);
+				expect(mockSettingsStore.set).toHaveBeenCalledExactlyOnceWith('customAICommands', [
+					command,
+				]);
+			} finally {
+				prompt.mockRestore();
+			}
+		});
+
 		it('exposes the same confirmed writer to request-bound host saves', async () => {
 			const { setSetting } = registerPersistenceHandlers({
 				settingsStore: mockSettingsStore as unknown as Store<MaestroSettings>,
@@ -5411,8 +5524,7 @@ describe('persistence IPC handlers', () => {
 			mockWebServer.getWebClientCount.mockReturnValue(2);
 			const customCommands = [{ name: 'test', prompt: 'test prompt' }];
 
-			const handler = handlers.get('settings:set');
-			await handler!({} as any, 'customAICommands', customCommands);
+			await persistence.setSetting('customAICommands', customCommands);
 
 			expect(mockWebServer.broadcastCustomCommands).toHaveBeenCalledWith(customCommands);
 		});
@@ -5420,8 +5532,7 @@ describe('persistence IPC handlers', () => {
 		it('should not broadcast custom commands when no web clients connected', async () => {
 			mockWebServer.getWebClientCount.mockReturnValue(0);
 
-			const handler = handlers.get('settings:set');
-			await handler!({} as any, 'customAICommands', []);
+			await persistence.setSetting('customAICommands', []);
 
 			expect(mockWebServer.broadcastCustomCommands).not.toHaveBeenCalled();
 		});

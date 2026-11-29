@@ -210,7 +210,7 @@ export const SettingsModal = memo(function SettingsModal(props: SettingsModalPro
 		setIdleNotificationCommand,
 		// AI Commands
 		customAICommands,
-		setCustomAICommands,
+		mutateCustomAICommand,
 		speckitEnabled,
 		setSpeckitEnabled,
 		openspecEnabled,
@@ -655,7 +655,7 @@ export const SettingsModal = memo(function SettingsModal(props: SettingsModalPro
 									<AICommandsPanel
 										theme={theme}
 										customAICommands={customAICommands}
-										setCustomAICommands={setCustomAICommands}
+										mutateCustomAICommand={mutateCustomAICommand}
 										getCustomAICommands={() => useSettingsStore.getState().customAICommands}
 										memoryCommandDraft={
 											pluginsEnabled ? (memoryCommandEditor?.preview ?? undefined) : undefined

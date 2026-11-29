@@ -723,7 +723,12 @@ describe('useInputProcessing', () => {
 						isBuiltIn: false,
 					};
 					vi.mocked(window.maestro.settings.set).mockResolvedValueOnce(true);
-					expect(await useSettingsStore.getState().setCustomAICommands([saved])).toBe(true);
+					vi.mocked(window.maestro.settings.get).mockResolvedValueOnce([saved]);
+					expect(
+						await useSettingsStore
+							.getState()
+							.mutateCustomAICommand({ action: 'create', command: saved })
+					).toBe(true);
 					const session = createMockSession({
 						toolType: 'codex',
 						state,

@@ -6,14 +6,13 @@
  * 1. Load settings on mount
  * 2. Reload settings on system resume from sleep
  * 3. Apply font size to document root element
- *
- * The UseSettingsReturn interface is unchanged - zero consumer changes needed.
  */
 
 import { useEffect } from 'react';
 import { useStoreWithEqualityFn } from 'zustand/traditional';
 import { shallow } from 'zustand/shallow';
 import type { BrowserConfirmPolicy } from '../../../shared/coworkingBrowser';
+import type { CustomAICommandMutation } from '../../../shared/customAICommands';
 import type {
 	ThemeId,
 	ThemeColors,
@@ -265,7 +264,7 @@ export interface UseSettingsReturn {
 
 	// Custom AI Commands
 	customAICommands: CustomAICommand[];
-	setCustomAICommands: (value: CustomAICommand[]) => Promise<boolean>;
+	mutateCustomAICommand: (mutation: CustomAICommandMutation) => Promise<boolean>;
 
 	// Standalone active time (migrated from globalStats.totalActiveTimeMs)
 	totalActiveTimeMs: number;

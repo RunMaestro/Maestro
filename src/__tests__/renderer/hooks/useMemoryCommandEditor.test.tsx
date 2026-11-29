@@ -143,7 +143,7 @@ describe('CLI preview in the existing command editor', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={commands}
-					setCustomAICommands={vi.fn()}
+					mutateCustomAICommand={vi.fn()}
 					memoryCommandDraft={editor.preview ?? undefined}
 					stagedMemoryCommandDraft={editor.staged ?? undefined}
 					onReviewMemoryCommandDraft={editor.activate}

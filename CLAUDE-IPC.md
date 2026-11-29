@@ -9,6 +9,7 @@ The `window.maestro` API exposes the following namespaces:
 ## Core APIs
 
 - `settings` - Get/set app settings
+- The command editor uses `settings:set` with the `customAICommands` key and a single create, edit, or delete operation. Main applies it to the current list before persisting and notifying peers.
 - `sessions` / `groups` - Agent and group persistence
 - `process` - Spawn, write, kill, resize, runCommand/cancelCommand (one-off commands); getHeadlessActivity/onHeadlessActivity (transient host process counts by target agent, versioned snapshots)
 - `fs` - ~20 methods: readDir, readDirTree, listTreeRemote, readFile / cancelReadFile, downloadRemoteFile, writeFile, writeImageFile, mkdir, stat, rename, delete / deleteMany, copyPath, compressFolder, directorySize, countItems, startDragOut

@@ -85,7 +85,7 @@ const mockDiscoverSlashCommands = vi.fn().mockResolvedValue(null);
 const mockGetActiveProcesses = vi.fn().mockResolvedValue([]);
 
 (window as any).maestro = {
-	settings: { set: vi.fn().mockResolvedValue(true) },
+	settings: { set: vi.fn().mockResolvedValue(true), get: vi.fn() },
 	process: {
 		spawn: mockSpawn,
 		kill: mockKill,
@@ -2889,7 +2889,12 @@ describe('agentStore', () => {
 					prompt: editedPrompt,
 					isBuiltIn: false,
 				};
-				expect(await useSettingsStore.getState().setCustomAICommands([old, saved])).toBe(true);
+				vi.mocked(window.maestro.settings.get).mockResolvedValueOnce([old, saved]);
+				expect(
+					await useSettingsStore
+						.getState()
+						.mutateCustomAICommand({ action: 'create', command: saved })
+				).toBe(true);
 				expect(mockSpawn).not.toHaveBeenCalled();
 				const session = createMockSession({
 					id: 'session-1',
@@ -2925,7 +2930,11 @@ describe('agentStore', () => {
 				expect(log.text).toBe(expandedPrompt);
 				expect(log.aiCommand?.command).toBe(saved.command);
 				expect(preview.draft.prompt).toBe('Generated prompt');
-				expect(useSettingsStore.getState().customAICommands).toEqual([old, saved]);
+				expect(useSettingsStore.getState().customAICommands).toEqual([
+					expect.objectContaining({ id: 'commit', isBuiltIn: true }),
+					old,
+					saved,
+				]);
 				resetStores(useSettingsStore);
 			}
 		);

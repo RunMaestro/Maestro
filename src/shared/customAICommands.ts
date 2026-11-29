@@ -7,6 +7,11 @@ export interface CustomAICommand {
 	isBuiltIn?: boolean;
 }
 
+/** A command editor action applies to one ID in the host's current list. */
+export type CustomAICommandMutation =
+	| { action: 'create' | 'edit'; command: Omit<CustomAICommand, 'isBuiltIn'> }
+	| { action: 'delete'; id: string };
+
 const RETIRED_SYNOPSIS_COMMAND = '/synopsis';
 
 function normalizeCommandName(name: string): string {

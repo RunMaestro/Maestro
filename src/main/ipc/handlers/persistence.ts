@@ -65,6 +65,11 @@ import { nativeCurrentTurns } from '../../pianola/current-turn';
 import type { SessionTranscriptPatch } from '../../../shared/sessionTranscript';
 import { mergeSessionPersistenceChanges } from '../../../shared/sessionPersistenceMerge';
 import { canonicalJson } from '../../../shared/canonicalJson';
+import {
+	mergeCustomAICommands,
+	type CustomAICommandMutation,
+} from '../../../shared/customAICommands';
+import { getPrompt } from '../../prompt-manager';
 import type {
 	ConfirmQueueItem,
 	ReleaseQueueItem,
@@ -779,9 +784,50 @@ export function registerPersistenceHandlers(
 
 		return true;
 	};
-	ipcMain.handle('settings:set', (event, key: string, value: any) =>
-		setSetting(key, value, event?.sender?.id)
-	);
+	ipcMain.handle('settings:set', (event, key: string, value: any) => {
+		if (key !== 'customAICommands') return setSetting(key, value, event?.sender?.id);
+
+		const mutation = value as CustomAICommandMutation | undefined;
+		if (
+			!mutation ||
+			typeof mutation !== 'object' ||
+			!['create', 'edit', 'delete'].includes(mutation.action)
+		)
+			return false;
+		// The desktop submits one deliberate operation. Read and commit in the same
+		// main-process turn, as the Memory draft save does through setSetting.
+		const commands = mergeCustomAICommands(
+			settingsStore.get('customAICommands'),
+			getPrompt('commit-command')
+		);
+		if (mutation.action === 'delete') {
+			const target = commands.find(({ id }) => id === mutation.id);
+			if (!target || target.isBuiltIn) return false;
+			return setSetting(
+				key,
+				commands.filter(({ id }) => id !== target.id),
+				event?.sender?.id
+			);
+		}
+		const fields = mutation.command;
+		if (
+			!fields ||
+			![fields.id, fields.command, fields.description, fields.prompt].every(
+				(field) => typeof field === 'string' && field.trim()
+			)
+		)
+			return false;
+		const { id, command, description, prompt } = fields;
+		const target = commands.find((entry) => entry.id === id);
+		if ((mutation.action === 'edit') !== Boolean(target)) return false;
+		if (commands.some((entry) => entry.id !== id && entry.command === command)) return false;
+		const next = target
+			? commands.map((entry) =>
+					entry.id === id ? { ...entry, command, description, prompt } : entry
+				)
+			: [...commands, { id, command, description, prompt, isBuiltIn: false }];
+		return setSetting(key, next, event?.sender?.id);
+	});
 
 	ipcMain.handle('settings:getAll', async () => {
 		// The Federation switches as the gate reads them; see `settings:get`.

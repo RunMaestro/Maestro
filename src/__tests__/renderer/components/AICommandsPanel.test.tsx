@@ -104,7 +104,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={[]}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -117,7 +117,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={[]}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -133,7 +133,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={[]}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -145,7 +145,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={[]}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -163,7 +163,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={commands}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -180,7 +180,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={commands}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -194,7 +194,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={[]}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -209,7 +209,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={[]}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -231,7 +231,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={[]}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -250,7 +250,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={[]}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -267,7 +267,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={[]}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -281,7 +281,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={[]}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -296,7 +296,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={[]}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -322,7 +322,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={[]}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -338,7 +338,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={[]}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -362,7 +362,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={[]}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -384,7 +384,7 @@ describe('AICommandsPanel', () => {
 			// Should add slash prefix
 			expect(mockSetCustomAICommands).toHaveBeenCalled();
 			const callArg = mockSetCustomAICommands.mock.calls[0][0];
-			expect(callArg[0].command).toBe('/mycommand');
+			expect(callArg.command.command).toBe('/mycommand');
 		});
 
 		it('should keep slash prefix if already present', () => {
@@ -392,7 +392,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={[]}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -412,7 +412,7 @@ describe('AICommandsPanel', () => {
 			fireEvent.click(screen.getByRole('button', { name: /Create/i }));
 
 			const callArg = mockSetCustomAICommands.mock.calls[0][0];
-			expect(callArg[0].command).toBe('/mycommand');
+			expect(callArg.command.command).toBe('/mycommand');
 		});
 
 		it('should generate unique ID for new command', () => {
@@ -420,7 +420,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={[]}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -439,8 +439,8 @@ describe('AICommandsPanel', () => {
 			fireEvent.click(screen.getByRole('button', { name: /Create/i }));
 
 			const callArg = mockSetCustomAICommands.mock.calls[0][0];
-			expect(callArg[0].id).toMatch(/^custom-test-cmd-\d+$/);
-			expect(callArg[0].isBuiltIn).toBe(false);
+			expect(callArg.command.id).toMatch(/^custom-test-cmd-\d+$/);
+			expect(callArg.command.isBuiltIn).toBe(false);
 		});
 
 		it('should not create duplicate commands', () => {
@@ -450,7 +450,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={existingCommands}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -469,7 +469,7 @@ describe('AICommandsPanel', () => {
 
 			fireEvent.click(screen.getByRole('button', { name: /Create/i }));
 
-			// Should not call setCustomAICommands for duplicate
+			// Should not call mutateCustomAICommand for duplicate
 			expect(mockSetCustomAICommands).not.toHaveBeenCalled();
 		});
 
@@ -478,7 +478,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={[]}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -507,7 +507,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={existingCommands}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -524,9 +524,7 @@ describe('AICommandsPanel', () => {
 			fireEvent.click(screen.getByRole('button', { name: /Create/i }));
 
 			const callArg = mockSetCustomAICommands.mock.calls[0][0];
-			expect(callArg).toHaveLength(2);
-			expect(callArg[0].command).toBe('/existing');
-			expect(callArg[1].command).toBe('/newcmd');
+			expect(callArg).toMatchObject({ action: 'create', command: { command: '/newcmd' } });
 		});
 
 		it('should sanitize command ID (replace non-alphanumeric with dashes)', () => {
@@ -534,7 +532,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={[]}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -555,7 +553,7 @@ describe('AICommandsPanel', () => {
 			const callArg = mockSetCustomAICommands.mock.calls[0][0];
 			// ID generation: command.slice(1).toLowerCase().replace(/[^a-z0-9]/g, '-')
 			// /test@command#123! => test@command#123! => test-command-123-
-			expect(callArg[0].id).toMatch(/^custom-test-command-123--\d+$/);
+			expect(callArg.command.id).toMatch(/^custom-test-command-123--\d+$/);
 		});
 	});
 
@@ -574,7 +572,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={commands}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -609,7 +607,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={commands}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -631,8 +629,8 @@ describe('AICommandsPanel', () => {
 
 			expect(mockSetCustomAICommands).toHaveBeenCalled();
 			const callArg = mockSetCustomAICommands.mock.calls[0][0];
-			expect(callArg[0].command).toBe('/updated');
-			expect(callArg[0].description).toBe('Updated desc');
+			expect(callArg.command.command).toBe('/updated');
+			expect(callArg.command.description).toBe('Updated desc');
 		});
 
 		it('should add slash prefix when saving edit without slash', () => {
@@ -642,7 +640,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={commands}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -657,7 +655,7 @@ describe('AICommandsPanel', () => {
 			fireEvent.click(screen.getByRole('button', { name: /Save/i }));
 
 			const callArg = mockSetCustomAICommands.mock.calls[0][0];
-			expect(callArg[0].command).toBe('/noslash');
+			expect(callArg.command.command).toBe('/noslash');
 		});
 
 		it('should cancel edit and restore original values', () => {
@@ -669,7 +667,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={commands}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -711,7 +709,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={commands}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -728,8 +726,10 @@ describe('AICommandsPanel', () => {
 			fireEvent.click(screen.getByRole('button', { name: /Save/i }));
 
 			const callArg = mockSetCustomAICommands.mock.calls[0][0];
-			expect(callArg[0].command).toBe('/updated-first');
-			expect(callArg[1].command).toBe('/second'); // Unchanged
+			expect(callArg).toMatchObject({
+				action: 'edit',
+				command: { id: 'cmd-1', command: '/updated-first' },
+			});
 		});
 
 		it('should not save edit if editingCommand is null', () => {
@@ -739,7 +739,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={commands}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -755,7 +755,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={commands}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -779,7 +779,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={commands}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -790,7 +790,7 @@ describe('AICommandsPanel', () => {
 
 			expect(mockSetCustomAICommands).toHaveBeenCalled();
 			const callArg = mockSetCustomAICommands.mock.calls[0][0];
-			expect(callArg).toHaveLength(0);
+			expect(callArg).toEqual({ action: 'delete', id: commands[0].id });
 		});
 
 		it('should not delete built-in command', () => {
@@ -800,7 +800,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={commands}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -822,7 +822,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={commands}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -834,9 +834,7 @@ describe('AICommandsPanel', () => {
 			fireEvent.click(deleteButtons[0]); // Now only the expanded command's delete button is visible
 
 			const callArg = mockSetCustomAICommands.mock.calls[0][0];
-			expect(callArg).toHaveLength(2);
-			expect(callArg[0].command).toBe('/first');
-			expect(callArg[1].command).toBe('/third');
+			expect(callArg).toEqual({ action: 'delete', id: 'cmd-2' });
 		});
 
 		it('should handle delete of non-existent command gracefully', () => {
@@ -846,7 +844,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={commands}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -856,7 +854,7 @@ describe('AICommandsPanel', () => {
 			// This tests the handleDelete function's guard clause
 			fireEvent.click(screen.getByTitle('Delete command'));
 
-			// Should have been called with filtered array
+			// Should have been called with the selected ID
 			expect(mockSetCustomAICommands).toHaveBeenCalledTimes(1);
 		});
 	});
@@ -869,7 +867,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={commands}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -885,7 +883,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={commands}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -906,7 +904,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={commands}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -938,7 +936,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={commands}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -960,7 +958,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={commands}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -975,7 +973,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={commands}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -992,7 +990,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={commands}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -1008,7 +1006,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={[]}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -1025,7 +1023,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={[]}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -1042,7 +1040,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={[]}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -1061,7 +1059,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={commands}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -1083,7 +1081,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={commands}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -1105,7 +1103,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={commands}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -1127,7 +1125,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={[]}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -1149,7 +1147,7 @@ describe('AICommandsPanel', () => {
 			// Command should be sanitized in ID generation (non-alphanumeric replaced with dashes)
 			// /test<script>alert("xss")</script> => test-script-alert--xss----script-
 			const callArg = mockSetCustomAICommands.mock.calls[0][0];
-			expect(callArg[0].id).toMatch(/^custom-test-script-alert--xss----script--\d+$/);
+			expect(callArg.command.id).toMatch(/^custom-test-script-alert--xss----script--\d+$/);
 		});
 
 		it('should handle unicode in command description', () => {
@@ -1159,7 +1157,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={commands}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -1174,7 +1172,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={commands}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -1191,7 +1189,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={[]}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -1207,7 +1205,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={commands}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -1220,7 +1218,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={[]}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -1245,7 +1243,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={[]}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -1291,7 +1289,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={lightTheme}
 					customAICommands={commands}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -1306,7 +1304,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={[]}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -1325,7 +1323,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={commands}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -1344,7 +1342,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={[]}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -1359,7 +1357,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={[]}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -1379,7 +1377,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={commands}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -1400,7 +1398,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={[]}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -1419,7 +1417,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={commands}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -1439,7 +1437,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={[]}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -1478,7 +1476,7 @@ describe('AICommandsPanel', () => {
 					<AICommandsPanel
 						theme={mockTheme}
 						customAICommands={[idLessCommand]}
-						setCustomAICommands={mockSetCustomAICommands}
+						mutateCustomAICommand={mockSetCustomAICommands}
 					/>
 				)
 			).not.toThrow();
@@ -1491,7 +1489,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={[idLessCommand]}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -1505,7 +1503,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={[idLessCommand, createMockCommand({ command: '/ok' })]}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -1540,7 +1538,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={filterCommands}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -1558,7 +1556,7 @@ describe('AICommandsPanel', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={[]}
-					setCustomAICommands={mockSetCustomAICommands}
+					mutateCustomAICommand={mockSetCustomAICommands}
 				/>
 			);
 
@@ -1689,7 +1687,7 @@ describe('memory command preview and confirmed persistence', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={[]}
-					setCustomAICommands={settingsSave}
+					mutateCustomAICommand={settingsSave}
 					memoryCommandDraft={draft}
 					saveMemoryCommandDraft={hostSave}
 				/>
@@ -1714,7 +1712,7 @@ describe('memory command preview and confirmed persistence', () => {
 		const props = {
 			theme: mockTheme,
 			customAICommands: [],
-			setCustomAICommands: vi.fn(() => true),
+			mutateCustomAICommand: vi.fn(() => true),
 		};
 		const { rerender } = render(
 			<AICommandsPanel
@@ -1738,7 +1736,7 @@ describe('memory command preview and confirmed persistence', () => {
 		expect(screen.getByDisplayValue('/normal-unsaved')).toBeInTheDocument();
 		expect(screen.getByDisplayValue('Normal unsaved description')).toBeInTheDocument();
 		expect(complete).not.toHaveBeenCalled();
-		expect(props.setCustomAICommands).not.toHaveBeenCalled();
+		expect(props.mutateCustomAICommand).not.toHaveBeenCalled();
 	});
 
 	it('keeps a normal edit when an independent active draft is cleared', () => {
@@ -1746,7 +1744,7 @@ describe('memory command preview and confirmed persistence', () => {
 		const props = {
 			theme: mockTheme,
 			customAICommands: commands,
-			setCustomAICommands: vi.fn(() => true),
+			mutateCustomAICommand: vi.fn(() => true),
 		};
 		const { rerender } = render(<AICommandsPanel {...props} memoryCommandDraft={draft} />);
 		expandCommand('/normal');
@@ -1772,7 +1770,7 @@ describe('memory command preview and confirmed persistence', () => {
 			<AICommandsPanel
 				theme={mockTheme}
 				customAICommands={[]}
-				setCustomAICommands={settingsSave}
+				mutateCustomAICommand={settingsSave}
 				memoryCommandDraft={draft}
 				saveMemoryCommandDraft={hostSave}
 				onDraftComplete={complete}
@@ -1815,7 +1813,7 @@ describe('memory command preview and confirmed persistence', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={[]}
-					setCustomAICommands={settingsSave}
+					mutateCustomAICommand={settingsSave}
 					memoryCommandDraft={draft}
 					saveMemoryCommandDraft={hostSave}
 					onDraftComplete={complete}
@@ -1848,7 +1846,7 @@ describe('memory command preview and confirmed persistence', () => {
 				theme={mockTheme}
 				customAICommands={[old]}
 				getCustomAICommands={() => commands}
-				setCustomAICommands={save}
+				mutateCustomAICommand={save}
 				memoryCommandDraft={draft}
 				onDraftComplete={complete}
 			/>
@@ -1866,16 +1864,15 @@ describe('memory command preview and confirmed persistence', () => {
 		fireEvent.click(create);
 		fireEvent.click(create);
 		expect(save).toHaveBeenCalledOnce();
-		expect(save.mock.calls[0][0]).toEqual([
-			old,
-			added,
-			expect.objectContaining({
+		expect(save.mock.calls[0][0]).toEqual({
+			action: 'create',
+			command: expect.objectContaining({
 				command: '/edited',
 				description: 'Edited description',
 				prompt: 'Edited prompt',
 				isBuiltIn: false,
 			}),
-		]);
+		});
 		expect(complete).not.toHaveBeenCalled();
 		expect(screen.getByDisplayValue('Edited prompt')).toBeInTheDocument();
 		await act(async () => finish(true));
@@ -1898,7 +1895,7 @@ describe('memory command preview and confirmed persistence', () => {
 				<AICommandsPanel
 					theme={mockTheme}
 					customAICommands={[]}
-					setCustomAICommands={save}
+					mutateCustomAICommand={save}
 					memoryCommandDraft={draft}
 					onDraftComplete={complete}
 				/>
@@ -1919,7 +1916,7 @@ describe('memory command preview and confirmed persistence', () => {
 			<AICommandsPanel
 				theme={mockTheme}
 				customAICommands={[]}
-				setCustomAICommands={save}
+				mutateCustomAICommand={save}
 				memoryCommandDraft={draft}
 				onDraftComplete={complete}
 			/>
@@ -1936,7 +1933,7 @@ describe('memory command preview and confirmed persistence', () => {
 				theme={mockTheme}
 				customAICommands={[]}
 				getCustomAICommands={() => [existing]}
-				setCustomAICommands={save}
+				mutateCustomAICommand={save}
 				memoryCommandDraft={draft}
 			/>
 		);
@@ -1953,7 +1950,7 @@ describe('memory command preview and confirmed persistence', () => {
 			<AICommandsPanel
 				theme={mockTheme}
 				customAICommands={[first, second]}
-				setCustomAICommands={save}
+				mutateCustomAICommand={save}
 			/>
 		);
 		expandCommand('/first');

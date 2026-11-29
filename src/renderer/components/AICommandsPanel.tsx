@@ -16,7 +16,7 @@ import {
 	type MemoryCommandPreview,
 	type MemoryCommandDraft,
 } from '../../shared/memoryCommandDraft';
-import { createCustomAICommand } from '../../shared/customAICommands';
+import { createCustomAICommand, type CustomAICommandMutation } from '../../shared/customAICommands';
 import type { Theme, CustomAICommand } from '../types';
 import { TEMPLATE_VARIABLES_GENERAL } from '../utils/templateVariables';
 import { useAvailableTemplateVariables } from '../hooks/input/useAvailableTemplateVariables';
@@ -34,7 +34,7 @@ import {
 interface AICommandsPanelProps {
 	theme: Theme;
 	customAICommands: CustomAICommand[];
-	setCustomAICommands: (commands: CustomAICommand[]) => Promise<boolean> | boolean;
+	mutateCustomAICommand: (mutation: CustomAICommandMutation) => Promise<boolean> | boolean;
 	getCustomAICommands?: () => CustomAICommand[];
 	/** Active draft changes only after explicit adoption; keep the normal form mounted. */
 	memoryCommandDraft?: MemoryCommandPreview;
@@ -92,7 +92,7 @@ const scoreCommand = (cmd: CustomAICommand, query: string): number | null => {
 export function AICommandsPanel({
 	theme,
 	customAICommands,
-	setCustomAICommands,
+	mutateCustomAICommand,
 	getCustomAICommands,
 	memoryCommandDraft,
 	stagedMemoryCommandDraft,
@@ -149,9 +149,8 @@ export function AICommandsPanel({
 	latestCommands.current = customAICommands;
 	const currentCommands = () => getCustomAICommands?.() ?? latestCommands.current;
 	const persist = async (
-		commands: CustomAICommand[],
+		write: () => Promise<boolean> | boolean,
 		complete: () => void,
-		write = () => setCustomAICommands(commands),
 		isCurrent = () => true
 	) => {
 		if (saving.current) return;
@@ -274,17 +273,10 @@ export function AICommandsPanel({
 			setSaveError('This command no longer exists.');
 			return;
 		}
-		const updated = commands.map((cmd) =>
-			cmd.id === editingCommand.id
-				? {
-						...cmd,
-						command,
-						description: editingCommand.description,
-						prompt: editingCommand.prompt,
-					}
-				: cmd
+		void persist(
+			() => mutateCustomAICommand({ action: 'edit', command: { ...editingCommand, command } }),
+			() => setEditingCommand(null)
 		);
-		void persist(updated, () => setEditingCommand(null));
 	};
 
 	const handleCreate = () => {
@@ -305,12 +297,6 @@ export function AICommandsPanel({
 		}
 
 		void persist(
-			[...commands, newCmd],
-			() => {
-				setNewCommand({ id: '', command: '/', description: '', prompt: '' });
-				setIsCreating(false);
-				onDraftComplete?.('saved');
-			},
 			memoryCommandDraft && saveMemoryCommandDraft
 				? () =>
 						saveMemoryCommandDraft({
@@ -318,7 +304,12 @@ export function AICommandsPanel({
 							description: newCmd.description,
 							prompt: newCmd.prompt,
 						})
-				: undefined,
+				: () => mutateCustomAICommand({ action: 'create', command: newCmd }),
+			() => {
+				setNewCommand({ id: '', command: '/', description: '', prompt: '' });
+				setIsCreating(false);
+				onDraftComplete?.('saved');
+			},
 			() => currentDraftId.current === memoryCommandDraft?.requestId
 		);
 	};
@@ -327,9 +318,9 @@ export function AICommandsPanel({
 		if (saving.current) return;
 		const commands = currentCommands();
 		const cmd = commands.find((c) => c.id === id);
-		if (cmd?.isBuiltIn) return; // Can't delete built-in commands
+		if (!cmd || cmd.isBuiltIn) return;
 		void persist(
-			commands.filter((c) => c.id !== id),
+			() => mutateCustomAICommand({ action: 'delete', id }),
 			() => {}
 		);
 	};

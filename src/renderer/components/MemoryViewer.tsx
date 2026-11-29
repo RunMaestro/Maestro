@@ -1322,7 +1322,7 @@ function MemoryViewerBody(
 								theme={theme}
 								customAICommands={customAICommands}
 								getCustomAICommands={() => useSettingsStore.getState().customAICommands}
-								setCustomAICommands={useSettingsStore.getState().setCustomAICommands}
+								mutateCustomAICommand={useSettingsStore.getState().mutateCustomAICommand}
 								memoryCommandDraft={validatedDraft}
 								saveMemoryCommandDraft={async (draft) => {
 									const target = activeDraftViewer.current;
