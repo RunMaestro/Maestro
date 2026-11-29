@@ -24,6 +24,8 @@ import {
 } from '../../../main/plugins/plugin-host-handlers';
 import { ActionGuard } from '../../../main/plugins/action-guard';
 import { PermissionBroker } from '../../../main/plugins/permission-broker';
+import { PluginSandboxHost } from '../../../main/plugins/plugin-sandbox-host';
+import type { HostResponse } from '../../../shared/plugins/rpc-protocol';
 import { validatePluginManifest } from '../../../shared/plugins/plugin-manifest';
 import { isRemoteMethodAllowed } from '../../../main/web-server/handlers/bridgeDenyList';
 import {
@@ -41,7 +43,10 @@ vi.mock('../../../shared/maestro-lib/client/discovery', async (original) => ({
 }));
 vi.mock('../../../cli/services/storage', async (original) => ({
 	...(await original<typeof import('../../../cli/services/storage')>()),
-	readSettingValue: () => ({ plugins: pluginsEnabled }),
+	readSettingValue: () => {
+		if (cliSettingsReadFails) throw new Error('Fixture settings read failed');
+		return { plugins: pluginsEnabled };
+	},
 }));
 vi.mock('../../../shared/plugins/plugin-dispatch-gate', async (load) => {
 	const actual = await load<typeof import('../../../shared/plugins/plugin-dispatch-gate')>();
@@ -52,9 +57,13 @@ vi.mock('../../../shared/plugins/plugin-dispatch-gate', async (load) => {
 	};
 });
 
-const channels = vi.hoisted(() => new Map<string, (...args: any[]) => Promise<any>>());
+const { channels, forkSandbox } = vi.hoisted(() => ({
+	channels: new Map<string, (...args: any[]) => Promise<any>>(),
+	forkSandbox: vi.fn(),
+}));
 vi.mock('electron', () => ({
 	ipcMain: { handle: (channel: string, fn: any) => channels.set(channel, fn) },
+	utilityProcess: { fork: forkSandbox },
 }));
 vi.mock('../../../main/agents/codex-memory', () => ({
 	resolveCodexMemorySourceRef: async () => ({
@@ -107,6 +116,11 @@ let beforeOpenDraft: (() => void) | undefined;
 let sourceAuthority: string;
 let generatorAuthority: string;
 let pluginsEnabled: boolean;
+let cliSettingsReadFails: boolean;
+let sendThroughSandbox: ((params: unknown) => Promise<unknown>) | undefined;
+let hostHandlers: ReturnType<typeof buildHostCallHandlers>;
+let broker: PermissionBroker;
+let dispatchGranted: boolean;
 async function call(verb: string, ...args: unknown[]): Promise<any> {
 	if (verb === 'generate' && args.length === 2) {
 		const availability = await call('availability', 'generator');
@@ -119,6 +133,9 @@ beforeEach(async () => {
 	channels.clear();
 	beforeOpenDraft = undefined;
 	pluginsEnabled = true;
+	cliSettingsReadFails = false;
+	sendThroughSandbox = undefined;
+	dispatchGranted = true;
 	sourceAuthority = 'local-source';
 	generatorAuthority = 'local-generator';
 	classifyDraft.mockReset();
@@ -178,9 +195,12 @@ beforeEach(async () => {
 		{ capability: 'commands:preview' as const },
 		{ capability: 'agents:dispatch' as const, scope: 'generator' },
 	];
+	broker = new PermissionBroker({
+		getGrants: () => (dispatchGranted ? grants : grants.slice(0, 2)),
+	});
 	// Only the draft slice is exercised; unrelated host services remain inaccessible.
 	const deps = {
-		broker: new PermissionBroker({ getGrants: () => grants }),
+		broker,
 		actionGuard: new ActionGuard(),
 		memoryCommandDraft: workflow.service,
 		previewMemoryCommandDraft: workflow.preview,
@@ -188,9 +208,9 @@ beforeEach(async () => {
 		dispatchUnattendedAllowed: () => true,
 		sendAgent: send,
 	} as unknown as HostHandlerDeps;
-	const handlers = buildHostCallHandlers(deps);
+	hostHandlers = buildHostCallHandlers(deps);
 	const rpc = (method: string, params: unknown) =>
-		handlers[method as keyof typeof handlers]!(
+		hostHandlers[method as keyof typeof hostHandlers]!(
 			MEMORY_COMMAND_PLUGIN,
 			JSON.parse(JSON.stringify(params))
 		);
@@ -212,8 +232,10 @@ beforeEach(async () => {
 			getSelectedSnapshot: (requestId: string) => rpc('memory.getSelectedSnapshot', { requestId }),
 		},
 		agents: {
-			send: (agentId: string, prompt: string, opts: unknown) =>
-				rpc('agents.send', { agentId, prompt, opts }),
+			send: (agentId: string, prompt: string, opts: unknown) => {
+				const params = { agentId, prompt, opts };
+				return sendThroughSandbox ? sendThroughSandbox(params) : rpc('agents.send', params);
+			},
 		},
 	});
 });
@@ -498,6 +520,62 @@ describe('memory command workflow source package and authenticated host', () => 
 				expect(host.send).not.toHaveBeenCalled();
 			} finally {
 				completion.mockRestore();
+			}
+		}
+	);
+
+	it.each(['current', 'source', 'generator', 'grant', 'sandbox exit'] as const)(
+		'checks %s at the real draft agents.send postMessage boundary',
+		async (authority) => {
+			const worker = Object.assign(new EventEmitter(), {
+				postMessage: vi.fn((message: HostResponse) => worker.emit('posted', message)),
+			});
+			forkSandbox.mockReturnValueOnce(worker);
+			const sendHandler = hostHandlers['agents.send']!;
+			const realHandler = vi.fn<typeof sendHandler>(async (...args) => {
+				const result = await sendHandler(...args);
+				expect(result).toMatchObject({ success: true, response: JSON.stringify({ draft }) });
+				if (authority === 'source') sourceAuthority = 'changed-source';
+				if (authority === 'generator') generatorAuthority = 'changed-generator';
+				if (authority === 'grant') dispatchGranted = false;
+				if (authority === 'sandbox exit') worker.emit('exit', 0);
+				return result;
+			});
+			const sandbox = new PluginSandboxHost({ broker, handlers: { 'agents.send': realHandler } });
+			const requestId = 152;
+			sandbox.start(MEMORY_COMMAND_PLUGIN, 'examples/plugins/memory-command-draft', 'main.js');
+			worker.postMessage.mockClear();
+			sendThroughSandbox = async (params) => {
+				const pending = once(worker, 'posted');
+				worker.emit('message', { id: requestId, method: 'agents.send', params });
+				const [response]: [HostResponse] = (await pending) as [HostResponse];
+				if (!response.ok) throw new Error(response.error);
+				return response.result;
+			};
+			beforeOpenDraft = vi.fn();
+			const result = await call('generate', 'viewer', selection);
+			expect(realHandler).toHaveBeenCalledTimes(1);
+			if (authority === 'current') {
+				expect(result.status).toBe('preview');
+				expect(beforeOpenDraft).toHaveBeenCalledTimes(1);
+				expect(worker.postMessage).toHaveBeenCalledExactlyOnceWith({
+					id: requestId,
+					ok: true,
+					result: { success: true, response: JSON.stringify({ draft }), sessionId: null },
+				});
+			} else {
+				const configurationChanged = authority === 'source' || authority === 'generator';
+				expect(result).toMatchObject({
+					status: 'error',
+					...(configurationChanged ? { diagnostic: 'MemoryCommandPreflightDenied' } : {}),
+				});
+				expect(beforeOpenDraft).not.toHaveBeenCalled();
+				expect(host.send).not.toHaveBeenCalled();
+				expect(worker.postMessage).toHaveBeenCalledExactlyOnceWith({
+					id: requestId,
+					ok: false,
+					error: configurationChanged ? 'MemoryCommandPreflightDenied' : 'MemoryCommandDenied',
+				});
 			}
 		}
 	);
@@ -1163,6 +1241,7 @@ describe('local CLI memory command parity', () => {
 		'lost acknowledgement after reload',
 		'lost acknowledgement after revoke',
 		'lost acknowledgement after plugins off',
+		'lost acknowledgement after unreadable settings',
 		'expired preflight',
 	] as const)(
 		'reconciles %s through the real CLI client and authenticated loopback handshake',
@@ -1189,6 +1268,7 @@ describe('local CLI memory command parity', () => {
 			const oldExitCode = process.exitCode;
 			const log = vi.spyOn(console, 'log').mockImplementation(() => {});
 			const actions: string[] = [];
+			const receiptOnlyStatusIds: string[] = [];
 			const droppedSaveReplies: unknown[] = [];
 			const authenticated: boolean[] = [];
 			server.on('connection', (socket, upgrade) => {
@@ -1197,6 +1277,8 @@ describe('local CLI memory command parity', () => {
 				socket.on('message', (value) => {
 					const message = JSON.parse(value.toString());
 					actions.push(message.action);
+					if (message.action === 'status' && message.receiptOnly === true)
+						receiptOnlyStatusIds.push(message.draftRequestId);
 					void handleMemoryCommand(
 						{
 							send: (_client, result) => {
@@ -1212,6 +1294,7 @@ describe('local CLI memory command parity', () => {
 										pluginsEnabled = false;
 										workflow.service.cleanupPlugin(MEMORY_COMMAND_PLUGIN);
 									}
+									if (mode.endsWith('unreadable settings')) cliSettingsReadFails = true;
 									socket.close();
 								} else if (socket.readyState === WebSocket.OPEN)
 									socket.send(JSON.stringify(result));
@@ -1253,6 +1336,10 @@ describe('local CLI memory command parity', () => {
 					)
 				);
 				expect((await run('preview', draftRequestId, '--viewer', 'fixture')).success).toBe(true);
+				const activeDraft = mode.endsWith('unreadable settings')
+					? await cli('select', { selection, viewerId: 'active-fixture' })
+					: undefined;
+				if (activeDraft) expect(activeDraft).toMatchObject({ success: true, status: 'selected' });
 				if (mode === 'pending write') {
 					for (const [command, diagnostic] of [
 						['release checklist', 'MemoryCommandInvalidName'],
@@ -1319,7 +1406,7 @@ describe('local CLI memory command parity', () => {
 							expect.objectContaining({ success: true, status: 'saved' }),
 						]);
 						expect(result).toEqual({ success: true, status: 'saved', draftRequestId });
-						if (mode.endsWith('plugins off'))
+						if (mode.endsWith('plugins off') || mode.endsWith('unreadable settings'))
 							expect(await run('status', draftRequestId, '--viewer', 'fixture')).toEqual({
 								success: true,
 								status: 'saved',
@@ -1328,6 +1415,28 @@ describe('local CLI memory command parity', () => {
 						expect(await run('status', draftRequestId, '--viewer', 'other-viewer')).toMatchObject({
 							success: false,
 						});
+						if (activeDraft) {
+							expect(
+								await run('status', activeDraft.draftRequestId, '--viewer', 'active-fixture')
+							).toMatchObject({ success: false });
+							expect(receiptOnlyStatusIds).toEqual([
+								draftRequestId,
+								draftRequestId,
+								draftRequestId,
+								activeDraft.draftRequestId,
+							]);
+							const sentBeforePreview = actions.length;
+							await expect(
+								run('preview', activeDraft.draftRequestId, '--viewer', 'active-fixture')
+							).rejects.toThrow('Fixture settings read failed');
+							expect(actions).toHaveLength(sentBeforePreview);
+							expect(
+								await cli('status', {
+									draftRequestId: activeDraft.draftRequestId,
+									viewerId: 'active-fixture',
+								})
+							).toMatchObject({ success: true, status: 'selected' });
+						}
 					} else {
 						expect(result).toMatchObject({ success: false, diagnostic: 'MemoryCommandDeadline' });
 						release();

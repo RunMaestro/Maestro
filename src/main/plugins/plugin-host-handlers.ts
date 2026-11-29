@@ -1812,8 +1812,21 @@ export function buildHostCallHandlers(deps: HostHandlerDeps): HostCallHandlers {
 									lifetime
 								);
 								if (!preview) throw new Error('MemoryCommandUnavailable');
-								assertDraftAllowed(pluginId, requestId, 'ready');
-								drafts.assertLiveAuthority(pluginId, requestId, 'ready');
+								const assertDraftResponseAllowed = () => {
+									assertDraftAllowed(pluginId, requestId, 'ready');
+									drafts.assertLiveAuthority(pluginId, requestId, 'ready');
+								};
+								assertDraftResponseAllowed();
+								context?.setResponseGuard?.(() => {
+									try {
+										assertDraftResponseAllowed();
+									} catch (error) {
+										const code = error instanceof Error ? error.message : undefined;
+										const diagnostic = isMemoryCommandDiagnostic(code) ? code : undefined;
+										drafts.failRun(pluginId, requestId, controller, diagnostic);
+										throw new Error(diagnostic ?? 'MemoryCommandDenied');
+									}
+								});
 								return {
 									success: true,
 									response: JSON.stringify({ draft: preview }),

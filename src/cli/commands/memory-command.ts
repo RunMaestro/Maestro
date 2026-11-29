@@ -1,9 +1,4 @@
-import {
-	allowWhileEncoreOff,
-	encoreCommand,
-	isEncoreEnabled,
-	readEncoreFlagsForHelp,
-} from '../utils/encore-gate';
+import { allowWhileEncoreOff, encoreCommand, readEncoreFlagsForHelp } from '../utils/encore-gate';
 import type { Command } from 'commander';
 import { readFile, stat } from 'fs/promises';
 import {
@@ -141,7 +136,9 @@ export function registerMemoryCommandCommands(program: Command): void {
 					preflightDeadlineAt: Date.now() + MEMORY_COMMAND_CLI_PREFLIGHT_MS,
 					...(action === 'availability' ? { generatorId: options.generator } : {}),
 					action,
-					...(action === 'status' && !isEncoreEnabled('plugins') ? { receiptOnly: true } : {}),
+					...(action === 'status' && !readEncoreFlagsForHelp().plugins
+						? { receiptOnly: true }
+						: {}),
 					viewerId: action === 'availability' ? 'cli' : options.viewer,
 					...(action === 'select' ? { routeReceipt: options.routeReceipt } : {}),
 					...(action === 'availability'

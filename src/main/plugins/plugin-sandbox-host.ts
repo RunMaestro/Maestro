@@ -939,6 +939,19 @@ export class PluginSandboxHost {
 					throw new PluginAuthorityError('PLUGIN_DENIED');
 				responseGuard?.();
 			}
+			if (
+				responseGuard &&
+				method === 'agents.send' &&
+				(request.params as { opts?: { mode?: unknown } } | undefined)?.opts?.mode === 'draft'
+			) {
+				if (
+					record.stopping ||
+					this.running.get(pluginId) !== record ||
+					!this.deps.broker.authorize(pluginId, method, request.params, { audit: false }).allowed
+				)
+					throw new Error('MemoryCommandDenied');
+				responseGuard();
+			}
 			respond({ ok: true, result });
 		} catch (err) {
 			respond({

@@ -124,8 +124,9 @@ authorization requires a fresh route confirmation.
 The running host retains up to 64 text-free confirmed CLI Save receipts for
 ten minutes. They survive renderer cleanup and revocation for the same
 authenticated CLI identity and viewer. They expire on host restart.
-With Plugins off, `memory-command status` can still read an owned confirmed
-receipt. Active drafts and other verbs remain gated.
+With Plugins off or local Encore settings unreadable, `memory-command status`
+can still read an owned confirmed receipt. Active drafts and other verbs remain
+gated.
 
 ```bash
 maestro-cli memory-command availability --generator <codex-agent-id> --json
