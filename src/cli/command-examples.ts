@@ -108,6 +108,9 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 		'maestro-cli stats-project-tokens --provider claude-code --project /srv/app --json',
 	],
 	'group-chat steer': ['maestro-cli group-chat steer <chat> "Focus on the failing test"'],
+	'group-chat edit': [
+		'maestro-cli group-chat edit <chat> --item <queued-id> "Also cover the Windows path"',
+	],
 	'steer-auto-run send': [
 		'maestro-cli steer-auto-run send "Keep the public API unchanged" --agent <agent-id>',
 	],
@@ -427,6 +430,10 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	'display size': ['maestro-cli display size chat 15'],
 	'display zoom': ['maestro-cli display zoom 125%'],
 	'display preset': ['maestro-cli display preset default'],
+	'display heading': [
+		'maestro-cli display heading h1 --size 28',
+		'maestro-cli display heading --reset',
+	],
 	'display fonts': ['maestro-cli display fonts --json'],
 	'settings list': ['maestro-cli settings list --category appearance --defaults'],
 	'settings get': ['maestro-cli settings get encoreFeatures.directorNotes --verbose'],

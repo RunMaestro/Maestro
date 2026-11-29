@@ -13,7 +13,7 @@ import type { SshRemoteSettingsStore } from '../../launch/ssh-remote-resolver';
 import { getAgentDefinition } from '../../providers/definitions';
 import type { AgentConfig } from '../../providers/definitions';
 import { getAgentCapabilities } from '../../providers/capabilities';
-import { prepareGroupChatSpawn, type GroupChatSpawnDeps } from '../spawn';
+import { groupChatNativeTurn, prepareGroupChatSpawn, type GroupChatSpawnDeps } from '../spawn';
 import type { GroupChatSpawn } from '../types';
 
 // Keep the real SSH wrapper/builder without running local binary discovery.
@@ -284,6 +284,168 @@ describe('prepareGroupChatSpawn', () => {
 
 			expect(steeringSocketPath).not.toHaveBeenCalled();
 			expect(JSON.stringify(prepared)).not.toContain(STEERING_SOCKET_ENV_VAR);
+		});
+	});
+
+	describe('a steerable transport for a round turn', () => {
+		const nativeTurn = { permissionMode: 'readonly' as const, modelId: 'opus', effort: 'high' };
+		const ssh = { enabled: true, remoteId: 'r1' };
+		/** Everything the remote host receives: the ssh args and the script on stdin. */
+		const launchText = (p: { args: string[]; sshStdinScript?: string }): string =>
+			`${p.args.join(' ')}\n${p.sshStdinScript ?? ''}`;
+		const remoteInteractive: GroupChatSpawnDeps['resolveClaudeSpawnMode'] = () => ({
+			mode: 'interactive',
+			reason: 'auto',
+			maestroPBinPath: null,
+			remote: true,
+		});
+
+		it('runs a Claude API turn on the native adapter, keeping its CLI args as the fallback', async () => {
+			const prepared = await prepareGroupChatSpawn(
+				spawnOf({ nativeTurn }),
+				depsOf({ nativeControl: true })
+			);
+
+			expect(prepared.native).toEqual(nativeTurn);
+			expect(prepared.args).toEqual(['--print', '--', 'the prompt']);
+			expect(prepared.steeringUnavailable).toBeUndefined();
+		});
+
+		it('leaves a maestro-p turn on maestro-p, whose socket takes the steer', async () => {
+			const prepared = await prepareGroupChatSpawn(
+				spawnOf({ nativeTurn, tokenMode: 'interactive' }),
+				depsOf({
+					nativeControl: true,
+					steeringSocketPath: () => '/tmp/s.sock',
+					resolveClaudeSpawnMode: () => ({
+						mode: 'interactive',
+						reason: 'auto',
+						maestroPBinPath: '/app/maestro-p.js',
+					}),
+				})
+			);
+
+			expect(prepared.native).toBeUndefined();
+			expect(prepared.customEnvVars).toMatchObject({ [STEERING_SOCKET_ENV_VAR]: '/tmp/s.sock' });
+		});
+
+		it('names the reason when the host runs no native adapter', async () => {
+			const prepared = await prepareGroupChatSpawn(spawnOf({ nativeTurn }), depsOf());
+
+			expect(prepared.native).toBeUndefined();
+			expect(prepared.steeringUnavailable).toMatch(/does not run Claude Code's native control/);
+		});
+
+		it('names the reason for a native-only provider on an SSH remote, and stays on its CLI', async () => {
+			const prepared = await prepareGroupChatSpawn(
+				spawnOf({ nativeTurn, sshRemoteConfig: ssh }),
+				depsOf({ nativeControl: true, sshStore: storeOf([remote]) })
+			);
+
+			expect(prepared.native).toBeUndefined();
+			expect(prepared.steeringUnavailable).toMatch(/runs on an SSH remote/);
+		});
+
+		it('names the reason for a provider with no steerable transport, but not for Codex', async () => {
+			const opencode = await prepareGroupChatSpawn(
+				spawnOf({ nativeTurn, providerId: 'opencode' }),
+				depsOf({ nativeControl: true })
+			);
+			const codex = await prepareGroupChatSpawn(
+				spawnOf({ nativeTurn, providerId: 'codex' }),
+				depsOf({ nativeControl: true })
+			);
+
+			expect(opencode.native).toBeUndefined();
+			expect(opencode.steeringUnavailable).toMatch(/OpenCode has no transport/);
+			expect(codex.native).toBeUndefined();
+			expect(codex.steeringUnavailable).toBeUndefined();
+		});
+
+		it('leaves a consult (no round turn) on its CLI transport without a reason', async () => {
+			const prepared = await prepareGroupChatSpawn(spawnOf(), depsOf({ nativeControl: true }));
+
+			expect(prepared.native).toBeUndefined();
+			expect(prepared.steeringUnavailable).toBeUndefined();
+		});
+
+		it('opens the remote relay for a maestro-p turn whose remote maestro-p serves it', async () => {
+			const prepared = await prepareGroupChatSpawn(
+				spawnOf({ nativeTurn, tokenMode: 'interactive', sshRemoteConfig: ssh }),
+				depsOf({
+					sshStore: storeOf([remote]),
+					resolveClaudeSpawnMode: remoteInteractive,
+					remoteSteering: {
+						canSteer: (id) => id === 'r1',
+						socketFor: (processId) => `~/.maestro/steer/${processId}.sock`,
+					},
+				})
+			);
+
+			expect(prepared.remoteSteering).toMatchObject({
+				remote: expect.objectContaining({ id: 'r1' }),
+				command: 'maestro-p',
+				socket: '~/.maestro/steer/group-chat-p1.sock',
+			});
+			expect(launchText(prepared)).toContain(STEERING_SOCKET_ENV_VAR);
+			expect(prepared.steeringUnavailable).toBeUndefined();
+		});
+
+		it('names an outdated remote maestro-p instead of opening a relay it cannot serve', async () => {
+			const prepared = await prepareGroupChatSpawn(
+				spawnOf({ nativeTurn, tokenMode: 'interactive', sshRemoteConfig: ssh }),
+				depsOf({
+					sshStore: storeOf([remote]),
+					resolveClaudeSpawnMode: remoteInteractive,
+					remoteSteering: { canSteer: () => false, socketFor: () => '~/s.sock' },
+				})
+			);
+
+			expect(prepared.remoteSteering).toBeUndefined();
+			expect(launchText(prepared)).not.toContain(STEERING_SOCKET_ENV_VAR);
+			expect(prepared.steeringUnavailable).toMatch(/maestro-p on Box predates steering/);
+		});
+
+		it('names a remote relay this host cannot reach (a headless host steers locally only)', async () => {
+			const prepared = await prepareGroupChatSpawn(
+				spawnOf({ nativeTurn, tokenMode: 'interactive', sshRemoteConfig: ssh }),
+				depsOf({ sshStore: storeOf([remote]), resolveClaudeSpawnMode: remoteInteractive })
+			);
+
+			expect(prepared.remoteSteering).toBeUndefined();
+			expect(prepared.steeringUnavailable).toMatch(/cannot reach the steering relay .* on Box/);
+		});
+
+		it('hands back the planned remote launch, for a host that opens a second one beside it', async () => {
+			const prepared = await prepareGroupChatSpawn(
+				spawnOf({ providerId: 'codex', remoteCommand: 'codex', sshRemoteConfig: ssh }),
+				depsOf({ sshStore: storeOf([remote]) })
+			);
+
+			expect(prepared.remoteTurn).toMatchObject({
+				remote: expect.objectContaining({ id: 'r1' }),
+				remoteCommand: 'codex',
+				args: ['--print', '--', 'the prompt'],
+				cwd: '/work',
+				prompt: 'the prompt',
+				env: expect.objectContaining({ MAESTRO_QUERY_SOURCE: 'user' }),
+			});
+		});
+	});
+
+	describe('groupChatNativeTurn', () => {
+		it('carries the model and effort the CLI args resolved, and the access', () => {
+			expect(
+				groupChatNativeTurn(claude(), { modelId: 'sonnet', effort: 'low' }, {}, 'full')
+			).toEqual({ permissionMode: 'full', modelId: 'sonnet', effort: 'low' });
+		});
+
+		it('builds Pi RPC launch args from the same overrides', () => {
+			const pi = { ...getAgentDefinition('pi')!, available: true } as AgentConfig;
+			const turn = groupChatNativeTurn(pi, {}, {}, 'readonly');
+
+			expect(turn.permissionMode).toBe('readonly');
+			expect(turn.nativeRpcArgs).toEqual(expect.arrayContaining(['--mode', 'rpc']));
 		});
 	});
 

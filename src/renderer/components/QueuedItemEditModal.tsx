@@ -51,6 +51,13 @@ interface QueuedItemEditModalProps {
 	 * hosted agent's host answers it, a local or SSH agent's queue at once).
 	 */
 	onSave: (patch: QueuedItemEditPatch) => Promise<ModalSaveOutcome>;
+	/**
+	 * Offer this message's model and effort. Off for a group chat message: the room's
+	 * moderator decides who runs it, so the agent under the room has no say.
+	 */
+	showTurnSettings?: boolean;
+	/** Offer adding images (button and paste). Off where the receiver cannot read them. */
+	allowImages?: boolean;
 }
 
 /**
@@ -67,6 +74,8 @@ export function QueuedItemEditModal({
 	sessionId,
 	onClose,
 	onSave,
+	showTurnSettings = true,
+	allowImages = true,
 }: QueuedItemEditModalProps) {
 	const session = useSessionStore((s) =>
 		sessionId ? selectSessionById(sessionId)(s) : (selectActiveSession(s) ?? undefined)
@@ -218,6 +227,7 @@ export function QueuedItemEditModal({
 	};
 
 	const handlePaste = (e: React.ClipboardEvent) => {
+		if (!allowImages) return;
 		const imageFiles = Array.from(e.clipboardData.items)
 			.filter((it) => it.type.startsWith('image/'))
 			.map((it) => it.getAsFile())
@@ -364,18 +374,20 @@ export function QueuedItemEditModal({
 					    styling and menu behaviour cannot drift. The pills render nothing
 					    when the provider offers neither, which leaves the button alone. */}
 					<div className="flex items-center gap-2 mt-3">
-						<button
-							type="button"
-							onClick={() => fileInputRef.current?.click()}
-							className="flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs font-medium hover:opacity-80 transition-opacity"
-							style={{ backgroundColor: theme.colors.bgActivity, color: theme.colors.textDim }}
-						>
-							<ImagePlus className="w-4 h-4" />
-							Add image
-						</button>
+						{allowImages && (
+							<button
+								type="button"
+								onClick={() => fileInputRef.current?.click()}
+								className="flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs font-medium hover:opacity-80 transition-opacity"
+								style={{ backgroundColor: theme.colors.bgActivity, color: theme.colors.textDim }}
+							>
+								<ImagePlus className="w-4 h-4" />
+								Add image
+							</button>
+						)}
 						<div className="flex items-center gap-2 ml-auto">
 							<ModelEffortPills
-								isVisible={nativeAgent?.toolType !== 'grok'}
+								isVisible={showTurnSettings && nativeAgent?.toolType !== 'grok'}
 								theme={theme}
 								menuAlign="end"
 								currentModel={turnSettings.model ?? providerOptions.defaultModel}
@@ -395,7 +407,7 @@ export function QueuedItemEditModal({
 							/>
 						</div>
 					</div>
-					{nativeAgent?.toolType === 'grok' && (
+					{showTurnSettings && nativeAgent?.toolType === 'grok' && (
 						<div className="grid grid-cols-2 gap-3 mt-3">
 							{(['model', 'effort'] as const).map((key) => {
 								const options = key === 'model' ? providerOptions.models : providerOptions.efforts;

@@ -47,6 +47,8 @@ export type StarredItem =
 			agentName: string;
 			parentSessionId: string;
 			tabId: string;
+			/** The tab holds a reply the user has not seen (drawn as the agent-row red dot). */
+			hasUnread: boolean;
 	  }
 	| {
 			kind: 'closed';
@@ -109,6 +111,7 @@ export function useStarredItems(deps: UseStarredItemsDeps): UseStarredItemsRetur
 						canonicalJson([
 							t.id,
 							t.starred ?? false,
+							t.hasUnread ?? false,
 							t.tabProvider ?? null,
 							t.pendingTranslation ?? null,
 							t.agentSessionId ?? null,
@@ -214,6 +217,7 @@ export function useStarredItems(deps: UseStarredItemsDeps): UseStarredItemsRetur
 					agentName: s.name,
 					parentSessionId: s.id,
 					tabId: t.id,
+					hasUnread: !!t.hasUnread,
 				});
 			}
 		}

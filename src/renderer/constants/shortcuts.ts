@@ -314,7 +314,7 @@ export const DEFAULT_SHORTCUTS = {
 	},
 	searchAllTabs: {
 		id: 'searchAllTabs',
-		label: 'Search Messages (All Agent Tabs)',
+		label: "Search Messages (This Agent's Tabs)",
 		keys: ['Alt', 'Meta', 'f'],
 	},
 	editClipboardImage: {

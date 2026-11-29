@@ -1110,6 +1110,7 @@ describe('the Cue answers a host gives the CLI', () => {
 					sessionName: 'One',
 					enabled: true,
 					triggerCount: 0,
+					health: 'ok',
 				},
 			],
 		});

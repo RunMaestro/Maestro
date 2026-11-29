@@ -33,6 +33,8 @@ import {
 } from '../../utils/groupChatAutoRunRegistry';
 import { archiveGroupChat, stopGroupChatWork } from '../../services/remoteGroupChat';
 import { steerGroupChatQueuedItem } from '../../services/groupChatSteering';
+import { saveGroupChatQueuedItemEdit } from '../../services/editQueuedMessage';
+import type { ModalSaveOutcome, QueuedItemEditPatch } from '../../types';
 import { logger } from '../../utils/logger';
 
 // ---------------------------------------------------------------------------
@@ -105,6 +107,10 @@ export interface GroupChatHandlersReturn {
 	handleReorderGroupChatQueueItems: (fromIndex: number, toIndex: number) => void;
 	handleResumeGroupChatQueue: () => void;
 	handleSteerGroupChatQueueItem: (itemId: string) => void;
+	handleEditGroupChatQueueItem: (
+		itemId: string,
+		patch: QueuedItemEditPatch
+	) => Promise<ModalSaveOutcome>;
 
 	// Modal openers
 	handleNewGroupChat: () => void;
@@ -865,6 +871,16 @@ export function useGroupChatHandlers(): GroupChatHandlersReturn {
 		await window.maestro.groupChat.queueResume(activeGroupChatId);
 	}, []);
 
+	/** Edit a queued message's text and images (the pencil, and Edit Last Queued Message). */
+	const handleEditGroupChatQueueItem = useCallback(
+		async (itemId: string, patch: QueuedItemEditPatch): Promise<ModalSaveOutcome> => {
+			const { activeGroupChatId } = useGroupChatStore.getState();
+			if (!activeGroupChatId) return { saved: false, reason: 'No group chat is open.' };
+			return saveGroupChatQueuedItemEdit(activeGroupChatId, itemId, patch);
+		},
+		[]
+	);
+
 	/** Steer a queued message into the round that is running instead of waiting for it to end. */
 	const handleSteerGroupChatQueueItem = useCallback(async (itemId: string) => {
 		const { activeGroupChatId } = useGroupChatStore.getState();
@@ -989,6 +1005,7 @@ export function useGroupChatHandlers(): GroupChatHandlersReturn {
 		handleReorderGroupChatQueueItems,
 		handleResumeGroupChatQueue,
 		handleSteerGroupChatQueueItem,
+		handleEditGroupChatQueueItem,
 
 		// Modal openers
 		handleNewGroupChat,

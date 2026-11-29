@@ -21,6 +21,7 @@ import {
 	CUE_SCHEDULE_DAYS,
 	DEFAULT_CUE_SETTINGS,
 	cueInjectionThresholdProblem,
+	resolveFailureAlertThreshold,
 } from '../../../shared/cue';
 import { parseCueAutoRunWorktree } from '../../../shared/cue/autorun-worktree';
 import { asTierLevel } from '../../../shared/modelTiers';
@@ -609,6 +610,11 @@ export function normalizeSettings(rawSettings: Record<string, unknown> | undefin
 			rawSettings.susfactor_threshold <= 1
 				? rawSettings.susfactor_threshold
 				: DEFAULT_CUE_SETTINGS.susfactor_threshold,
+		// Same defensive fallback: a negative or fractional count would make the
+		// failure alert fire never or on a run count that cannot occur.
+		failure_alert_threshold: resolveFailureAlertThreshold(
+			rawSettings as Partial<CueSettings> | undefined
+		),
 	};
 }
 

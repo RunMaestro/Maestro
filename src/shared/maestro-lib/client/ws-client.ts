@@ -145,7 +145,9 @@ import type {
 	Unsubscribe,
 	WsMaestroClientOptions,
 	HostCapability,
+	GroupChatSteerRequest,
 } from './types';
+import { parseGroupChatSteerResult, type GroupChatSteerResult } from '../../groupChatSteering';
 import {
 	normalizeOriginHost,
 	normalizeTurnOverrides,
@@ -606,6 +608,8 @@ class WsMaestroClient implements MaestroClient {
 		get: (chatId: string) => this.groupChatsGet(chatId),
 		create: (input: GroupChatCreateInput) => this.groupChatsCreate(input),
 		send: (chatId: string, message: string) => this.groupChatsSend(chatId, message),
+		steer: (chatId: string, request: GroupChatSteerRequest) =>
+			this.groupChatsSteer(chatId, request),
 		stop: (chatId: string) => this.groupChatsStop(chatId),
 		workflow: (chatId: string, action: GroupChatWorkflowAction) =>
 			this.groupChatsWorkflow(chatId, action),
@@ -2864,6 +2868,33 @@ class WsMaestroClient implements MaestroClient {
 			method,
 			'rejected',
 			'The desktop did not take the message: the chat is still working, or it no longer exists.'
+		);
+	}
+
+	/** `steer_group_chat`, which the desktop and a headless host both answer. */
+	private async groupChatsSteer(
+		chatId: string,
+		request: GroupChatSteerRequest
+	): Promise<ClientResult<GroupChatSteerResult>> {
+		const method: ClientMethod = 'groupChats.steer';
+		const sent = await this.send(
+			method,
+			{
+				type: 'steer_group_chat',
+				chatId,
+				...(request.itemId ? { itemId: request.itemId } : { message: request.message ?? '' }),
+				...(request.readOnly === true ? { readOnly: true } : {}),
+			},
+			'steer_group_chat_result',
+			{ timeoutMs: QUEUE_STEER_ROUND_TRIP_TIMEOUT_MS }
+		);
+		if (!sent.ok) return sent;
+		const result = parseGroupChatSteerResult((sent.value as Reply & { result?: unknown }).result);
+		if (result) return ok(result);
+		return this.fail(
+			method,
+			'rejected',
+			asString(sent.value.error) ?? 'The host answered the steer with no outcome.'
 		);
 	}
 

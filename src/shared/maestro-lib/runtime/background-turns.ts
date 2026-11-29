@@ -67,9 +67,18 @@ import type { BinaryProbe } from '../turns/provider-binary';
 import { resolveProviderAgent } from '../turns/provider-agent';
 import {
 	noteEffortRefusal,
+	noteSteeringLine,
 	primeClaudeResume,
 	readClaudeResumeBaseline,
 } from '../turns/run-agent-turn';
+import { randomUUID } from 'crypto';
+import {
+	STEERING_REPLY_TIMEOUT_MS,
+	STEERING_SOCKET_ENV_VAR,
+	STEERING_TURN_FINISHED_DETAIL,
+	type SteeringResultFrame,
+} from '../../chatSteering';
+import { steerOverSocket, steeringSocketPathFor } from '../../chatSteeringSocket';
 import type { ProcessRegistry } from './processes';
 import type { RuntimeTurnOptions } from './turns';
 import { createSshRemoteStore } from './ssh-store';
@@ -87,6 +96,8 @@ export interface BackgroundTurnDeps {
 	/** Start one buffered turn. A test replaces it with a recorded provider. */
 	runTurn(spec: TurnProcessSpec, options: RunTurnOptions, handlers: TurnHandlers): RunningTurn;
 	probeBinary?: BinaryProbe;
+	/** Type a steer into a turn's socket. A test replaces it. Default: `steerOverSocket()`. */
+	sendSteer(socketPath: string, text: string, id: string): Promise<SteeringResultFrame>;
 }
 
 export interface BackgroundTurnsOptions {
@@ -109,6 +120,8 @@ interface TurnHooks {
 	onSessionId?(sessionId: string): Promise<void> | void;
 	/** What the turn cost. Reported once, before the end. */
 	onUsage?(usage: UsageStats): void;
+	/** A verdict maestro-p printed for a steer typed into this turn (its stdout line). */
+	onSteeringVerdict?(verdict: SteeringResultFrame): void;
 	/** The turn is over and everything above has been reported. The registry waits for this. */
 	onEnd(completed: CompletedTurn): Promise<void> | void;
 }
@@ -120,6 +133,8 @@ export interface GroupChatRunnerHandlers {
 	onOutput(processId: string, chunk: string): void;
 	onSessionId(processId: string, sessionId: string): Promise<void>;
 	onUsage(processId: string, usage: UsageStats): void;
+	/** A steer typed into this turn was settled by the turn (absorbed, queued, dropped). */
+	onSteeringVerdict?(processId: string, verdict: SteeringResultFrame): void;
 	onEnd(processId: string, completed: CompletedTurn): Promise<void>;
 }
 
@@ -145,6 +160,11 @@ export interface BackgroundTurns {
 	 * what those reports write to waits here first.
 	 */
 	whenSettled(match: (processId: string) => boolean): Promise<void>;
+	/**
+	 * Type `text` into a running turn (group chat steering): a local maestro-p turn through its
+	 * steering socket. Any other turn is refused, with the reason its launch recorded. Never rejects.
+	 */
+	steer(processId: string, text: string): Promise<SteeringResultFrame>;
 }
 
 const errorText = (error: unknown): string =>
@@ -152,11 +172,19 @@ const errorText = (error: unknown): string =>
 
 export function createBackgroundTurns(options: BackgroundTurnsOptions): BackgroundTurns {
 	const { paths, registry } = options;
-	const deps: BackgroundTurnDeps = { runTurn, ...options.deps };
+	const deps: BackgroundTurnDeps = {
+		runTurn,
+		sendSteer: (socketPath, text, id) =>
+			steerOverSocket({ socketPath, text, id, timeoutMs: STEERING_REPLY_TIMEOUT_MS }),
+		...options.deps,
+	};
 	const sshStore = createSshRemoteStore(paths);
 
 	/** Turns running, by their full process id: what Stop reaches, through the guarded stops. */
-	const running = new Map<string, { turn: RunningTurn; stops: GuardedTurnStops }>();
+	const running = new Map<
+		string,
+		{ turn: RunningTurn; stops: GuardedTurnStops; steering: TurnSteering }
+	>();
 	// Stop must also reach a turn waiting for system delivery or SSH preparation.
 	const preparing = new Map<string, AbortController>();
 	// A turn stays in the process registry until `done` settles, which is after its end has been
@@ -182,6 +210,8 @@ export function createBackgroundTurns(options: BackgroundTurnsOptions): Backgrou
 		windowsSpawnConfig: (agentId, ssh) =>
 			getWindowsSpawnConfig(agentId, ssh ?? undefined, { customShellPath: readCustomShellPath() }),
 		beginTurn: options.beginTurn,
+		// A fresh socket per spawn: a steer meant for a turn that just ended can never reach the next.
+		steeringSocketPath: (processId) => steeringSocketPathFor(`${processId}:${randomUUID()}`),
 	});
 
 	/**
@@ -321,6 +351,7 @@ export function createBackgroundTurns(options: BackgroundTurnsOptions): Backgrou
 		});
 		preparationFiles.push(...plan.tempFiles);
 		if (delivered.tempFile) plan.tempFiles.push(delivered.tempFile);
+		const steering = turnSteeringOf(prepared);
 		const claudeResume = readClaudeResumeBaseline({
 			providerId: prepared.providerId,
 			// An SSH spawn's arguments hold no resume flag of their own (the remote command does), so
@@ -352,6 +383,10 @@ export function createBackgroundTurns(options: BackgroundTurnsOptions): Backgrou
 						hooks.onActivity?.();
 					},
 					onEvent: () => hooks.onActivity?.(),
+					// maestro-p prints each steer's later verdict as its own stdout line.
+					...(steering.socketPath && hooks.onSteeringVerdict
+						? { onLine: (line: string) => noteSteeringLine(line, hooks.onSteeringVerdict!) }
+						: {}),
 				}
 			);
 		} catch (error) {
@@ -389,7 +424,7 @@ export function createBackgroundTurns(options: BackgroundTurnsOptions): Backgrou
 		}
 
 		const processId = prepared.processId;
-		running.set(processId, { turn, stops });
+		running.set(processId, { turn, stops, steering });
 		const done = ended.then(async (completed) => {
 			running.delete(processId);
 			try {
@@ -432,6 +467,7 @@ export function createBackgroundTurns(options: BackgroundTurnsOptions): Backgrou
 					onOutput: (chunk) => handlers.onOutput(processId, chunk),
 					onSessionId: (sessionId) => handlers.onSessionId(processId, sessionId),
 					onUsage: (usage) => handlers.onUsage(processId, usage),
+					onSteeringVerdict: (verdict) => handlers.onSteeringVerdict?.(processId, verdict),
 					onEnd: (completed) => handlers.onEnd(processId, completed),
 				});
 			},
@@ -485,5 +521,63 @@ export function createBackgroundTurns(options: BackgroundTurnsOptions): Backgrou
 		whenSettled: async (match) => {
 			await Promise.all([...registered].filter(([id]) => match(id)).map(([, done]) => done));
 		},
+
+		steer: async (processId, text) => {
+			const id = randomUUID();
+			const entry = running.get(processId);
+			if (!entry) {
+				return {
+					type: 'steering',
+					id,
+					verdict: 'refused',
+					refusal: 'not-running',
+					detail: STEERING_TURN_FINISHED_DETAIL,
+				};
+			}
+			const { socketPath, unavailable } = entry.steering;
+			if (!socketPath) {
+				return {
+					type: 'steering',
+					id,
+					verdict: 'refused',
+					refusal: 'not-running',
+					detail: `this turn is not steerable - ${unavailable ?? 'no steering channel is open for it'}`,
+				};
+			}
+			try {
+				return await deps.sendSteer(socketPath, text, id);
+			} catch (error) {
+				// The text may have been typed before the failure, so nobody knows.
+				return { type: 'steering', id, verdict: 'unknown', detail: errorText(error) };
+			}
+		},
 	};
+}
+
+/** How a steer reaches one running turn, or why none can. */
+interface TurnSteering {
+	/** The maestro-p socket this turn listens on (a local TUI turn). */
+	socketPath?: string;
+	/** Why the turn opens no channel, worded to follow "not steerable - ". */
+	unavailable?: string;
+}
+
+/**
+ * What the launch plan decided about steering this turn. A local maestro-p turn carries its socket
+ * in the env the plan built; every other turn carries the plan's reason. This host runs Codex on
+ * `codex exec` only, which takes no steer.
+ */
+function turnSteeringOf(prepared: {
+	providerId: string;
+	customEnvVars?: Record<string, string>;
+	steeringUnavailable?: string;
+}): TurnSteering {
+	const socketPath = prepared.customEnvVars?.[STEERING_SOCKET_ENV_VAR];
+	if (socketPath) return { socketPath };
+	const unavailable =
+		prepared.steeringUnavailable ??
+		(prepared.providerId === 'codex'
+			? 'this host runs Codex turns on codex exec, which takes no steer'
+			: undefined);
+	return unavailable ? { unavailable } : {};
 }

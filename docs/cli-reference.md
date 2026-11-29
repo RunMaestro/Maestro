@@ -1147,6 +1147,20 @@ Type a message into the round running in a group chat instead of waiting for it 
 maestro-cli group-chat steer <chat> "Focus on the failing test"
 ```
 
+## `maestro-cli group-chat edit <chat> [message]`
+
+Replace the text of a message waiting in a group chat queue (keeps its images)
+
+| Option                  | Description                                    | Default |
+| ----------------------- | ---------------------------------------------- | ------- |
+| `--item <queued-id>`    | The queued message to edit (ids are in status) | -       |
+| `--message-file <path>` | Read the new text from a file                  | -       |
+| `--json`                | Output as JSON (for scripting)                 | -       |
+
+```bash
+maestro-cli group-chat edit <chat> --item <queued-id> "Also cover the Windows path"
+```
+
 ## `maestro-cli group-chat status <chat>`
 
 Show a group chat's state, participants, and latest messages
@@ -2325,13 +2339,14 @@ Director's Notes: unified history and AI synopsis
 
 Show unified history across all agents
 
-| Option                | Description                                          | Default |
-| --------------------- | ---------------------------------------------------- | ------- |
-| `-d, --days <n>`      | Lookback period in days (default: from app settings) | -       |
-| `-f, --format <type>` | Output format: json, markdown, text (default: text)  | -       |
-| `--filter <type>`     | Filter by entry type: auto, user, cue, agent         | -       |
-| `-l, --limit <n>`     | Maximum entries to show (default: 100)               | -       |
-| `--json`              | Output as JSON (shorthand for --format json)         | -       |
+| Option                | Description                                                                           | Default |
+| --------------------- | ------------------------------------------------------------------------------------- | ------- |
+| `-d, --days <n>`      | Lookback period in days (default: from app settings)                                  | -       |
+| `-f, --format <type>` | Output format: json, markdown, text (default: text)                                   | -       |
+| `--filter <type>`     | Filter by entry type: auto, user, cue, agent                                          | -       |
+| `-l, --limit <n>`     | Maximum entries to show (default: 100)                                                | -       |
+| `-s, --search <text>` | Only entries whose summary, response, tab name, agent name, or sender match &lt;text> | -       |
+| `--json`              | Output as JSON (shorthand for --format json)                                          | -       |
 
 ```bash
 maestro-cli director-notes history --days 7 --filter agent --limit 50
@@ -3734,6 +3749,22 @@ Get the active typography preset, or reset every font and size to one (default |
 maestro-cli display preset default
 ```
 
+## `maestro-cli display heading [level]`
+
+Get or set the font and size of a markdown heading level (h1-h6). Omit the level to list all six. Pass "default" to --font or --size to clear one field, or --reset to clear the level (or every level when none is named).
+
+| Option            | Description                                                              | Default |
+| ----------------- | ------------------------------------------------------------------------ | ------- |
+| `--font <family>` | Font family for this level ("default" keeps the surrounding text font)   | -       |
+| `--size <px>`     | Size in px before zoom ("default" keeps the stylesheet size)             | -       |
+| `--reset`         | Restore the default style (one level, or all six when no level is named) | -       |
+| `--json`          | Output as JSON (for scripting)                                           | -       |
+
+```bash
+maestro-cli display heading h1 --size 28
+maestro-cli display heading --reset
+```
+
 ## `maestro-cli display fonts`
 
 List the fonts bundled with Maestro (guaranteed available on any machine)
@@ -4636,6 +4667,7 @@ Configure or reconcile an owner-authorized agent/group selection through the des
 | `--exclude <ids>`          | Comma-separated excluded agent IDs                                      | -       |
 | `--future-local-agents`    | Include future local agents (requires --id or --request-owner-approval) | -       |
 | `--request-owner-approval` | Request one native owner confirmation for this exact configuration      | -       |
+| `--enable`                 | Request an enabled new scope (requires --request-owner-approval)        | -       |
 | `--json`                   | Output as JSON                                                          | -       |
 
 ```bash

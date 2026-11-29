@@ -157,7 +157,8 @@ describe('QueuedItemEditModal model + effort override', () => {
 		toolType: string,
 		item: Partial<QueuedItem> = {},
 		sessionOverrides: Partial<Session> = {},
-		status: AgentDiscoveryResult['status'] = 'discovered'
+		status: AgentDiscoveryResult['status'] = 'discovered',
+		modalProps: { showTurnSettings?: boolean; allowImages?: boolean } = {}
 	): { onSave: ReturnType<typeof vi.fn> } {
 		mockAgentsApi(status);
 		useSessionStore.setState({
@@ -189,6 +190,7 @@ describe('QueuedItemEditModal model + effort override', () => {
 					sessionId="agent-1"
 					onClose={vi.fn()}
 					onSave={onSave}
+					{...modalProps}
 				/>
 			</LayerStackProvider>
 		);
@@ -290,6 +292,23 @@ describe('QueuedItemEditModal model + effort override', () => {
 		expect(onSave).toHaveBeenCalledWith(
 			expect.objectContaining({ turnSettings: { model: undefined, effort: 'think' } })
 		);
+	});
+
+	it('hides the turn pills and Add image for a group chat message', async () => {
+		const { onSave } = renderWithSession('claude-code', {}, {}, 'discovered', {
+			showTurnSettings: false,
+			allowImages: false,
+		});
+		// Give the provider probe the chance to draw pills it must not draw.
+		await act(async () => {});
+
+		expect(screen.queryByTitle('Change model')).not.toBeInTheDocument();
+		expect(screen.queryByRole('button', { name: /Add image/ })).not.toBeInTheDocument();
+		fireEvent.keyDown(screen.getByPlaceholderText('Message to send…'), {
+			key: 'Enter',
+			metaKey: true,
+		});
+		expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ text: 'a queued message' }));
 	});
 
 	it('keeps Add image and the turn pills on one row, pills right-justified', async () => {

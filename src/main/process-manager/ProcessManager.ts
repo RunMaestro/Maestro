@@ -102,6 +102,8 @@ export class ProcessManager extends EventEmitter {
 	private localCommandRunner: LocalCommandRunner;
 	private sshCommandRunner: SshCommandRunner;
 	private readonly harnessControls = new HarnessControlRegistry();
+	/** Why a running turn takes no steer, by session id, when its spawn knew (see `steer`). */
+	private readonly steeringUnavailable = new Map<string, string>();
 	private readonly isCoworkingEnabled: () => boolean;
 
 	constructor(
@@ -116,6 +118,9 @@ export class ProcessManager extends EventEmitter {
 	) {
 		super();
 		this.on('exit', (sessionId: string) => this.harnessControls.forget(sessionId));
+		this.on('exit', (sessionId: string) => {
+			if (!this.processes.has(sessionId)) this.steeringUnavailable.delete(sessionId);
+		});
 		// A launch receipt leaves with its process. A newer process already holding
 		// the session id keeps its own receipt.
 		this.on('exit', (sessionId: string) => {
@@ -459,6 +464,9 @@ export class ProcessManager extends EventEmitter {
 		// fingerprint, unlike OpenCode serve), so it takes the coworking env like
 		// any CLI spawn and is routed after the injection.
 		let result: SpawnResult;
+		if (config.steeringUnavailable)
+			this.steeringUnavailable.set(config.sessionId, config.steeringUnavailable);
+		else this.steeringUnavailable.delete(config.sessionId);
 		if (wantsGrokAcp(configWithCoworkingSession)) {
 			result = this.grokAcpSpawner.spawn(configWithCoworkingSession);
 		} else if (configWithCoworkingSession.harnessControlMode === 'native') {
@@ -599,6 +607,13 @@ export class ProcessManager extends EventEmitter {
 
 	private fallbackToCli(config: ProcessConfig): SpawnResult {
 		this.harnessControls.forget(config.sessionId);
+		// A turn that asked for its native adapter and did not get one says so to a steer.
+		if (config.harnessControlMode === 'native' && !this.steeringUnavailable.has(config.sessionId)) {
+			this.steeringUnavailable.set(
+				config.sessionId,
+				'its native control transport could not start, so it runs on the CLI, which takes no steer'
+			);
+		}
 		const result = this.childProcessSpawner.spawn(config);
 		if (result.success && config.toolType === 'codex')
 			this.emit('codex-transport', config.sessionId, 'exec');
@@ -728,6 +743,17 @@ export class ProcessManager extends EventEmitter {
 				text,
 				id,
 			});
+		}
+		// The spawn already knew this turn opened no channel, and why: say that, not "no channel".
+		const unavailable = this.steeringUnavailable.get(sessionId);
+		if (unavailable) {
+			return {
+				type: 'steering',
+				id,
+				verdict: 'refused',
+				refusal: 'not-running',
+				detail: `this turn is not steerable - ${unavailable}`,
+			};
 		}
 		return sendSteeringRequest({ processKey: sessionId, text, id });
 	}

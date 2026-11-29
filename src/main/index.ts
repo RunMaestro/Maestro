@@ -196,6 +196,7 @@ import {
 } from './cue/cue-run-router';
 import { setSusFactorNotifier } from './cue/cue-susfactor';
 import { emitCueNotifyToast } from './cue/cue-notify-bridge';
+import { failureStreakToast } from './cue/cue-failure-streak';
 import { logger } from './utils/logger';
 import { openExternalUrl } from './utils/open-local-path';
 import { tunnelManager } from './tunnel-manager';
@@ -1185,6 +1186,10 @@ const createWebServer = createWebServerFactory({
 		return cueEngine.getActivityLog();
 	},
 	getCueSubscriptionTriggerStats,
+	getCueFailureStreaks: () => {
+		if (!cueEngine) return [];
+		return cueEngine.getFailureStreaks();
+	},
 	addGroupChatParticipant: async (chatId, agentId) => {
 		try {
 			const { participant, alreadyMember } = await addParticipantByAgentId(chatId, agentId);
@@ -1994,6 +1999,11 @@ app
 						if (delivered) cueBlockToastAt.set(key, Date.now());
 					}
 				}
+				// A subscription failing N runs in a row. The engine emits this at
+				// most twice per streak, so no coalescing is needed here. Same
+				// always-mounted channel, so it lands with the Cue modal closed.
+				const streakToast = failureStreakToast(payload);
+				if (streakToast) emitCueNotifyToast(mainWindow, streakToast);
 				// Push activity updates to renderer (and web-desktop bridge clients)
 				if (data) {
 					safeSend('cue:activityUpdate', data);

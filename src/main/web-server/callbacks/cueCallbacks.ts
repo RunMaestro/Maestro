@@ -15,6 +15,7 @@ export function registerCueCallbacks(
 		| 'getCueActivityLog'
 		| 'triggerCueSubscription'
 		| 'getCueSubscriptionTriggerStats'
+		| 'getCueFailureStreaks'
 	>
 ): void {
 	// Get Cue subscriptions - calls engine directly in the main process.
@@ -33,11 +34,13 @@ export function registerCueCallbacks(
 		// The mapping (ids, schedules, which agent a row is listed under) lives
 		// in `toCueSubscriptionInfos`, which the headless host and the CLI's
 		// cue.yaml read share. Per-subscription counts come from the event
-		// journal, since the engine keeps last-triggered only per session.
+		// journal, since the engine keeps last-triggered only per session, and
+		// health from the engine's consecutive-failure streaks.
 		return toCueSubscriptionInfos(
 			deps.getCueGraphData(),
 			sessionId,
-			deps.getCueSubscriptionTriggerStats?.() ?? []
+			deps.getCueSubscriptionTriggerStats?.() ?? [],
+			deps.getCueFailureStreaks?.() ?? []
 		);
 	});
 

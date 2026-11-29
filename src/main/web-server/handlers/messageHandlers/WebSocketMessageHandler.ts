@@ -254,6 +254,7 @@ import {
 	handleGetGroupChatState,
 	handleSendGroupChatMessage,
 	handleSteerGroupChat,
+	handleEditGroupChatQueuedItem,
 	handleStopGroupChat,
 	handleGroupChatWorkflow,
 	handleArchiveGroupChat,
@@ -903,6 +904,10 @@ export class WebSocketMessageHandler {
 
 			case 'steer_group_chat':
 				handleSteerGroupChat(this.ctx, client, message);
+				break;
+
+			case 'edit_group_chat_queued_item':
+				handleEditGroupChatQueuedItem(this.ctx, client, message);
 				break;
 
 			case 'stop_group_chat':

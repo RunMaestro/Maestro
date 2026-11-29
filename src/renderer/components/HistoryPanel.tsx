@@ -57,7 +57,7 @@ import { notifyCenterFlash } from '../stores/centerFlashStore';
 import { useSessionStore } from '../stores/sessionStore';
 import { logger } from '../utils/logger';
 import { RIGHT_PANEL_COMPACT_THRESHOLD } from '../constants/rightPanel';
-import { visibleHistoryEntryTypes } from '../../shared/history';
+import { createHistorySearchMatcher, visibleHistoryEntryTypes } from '../../shared/history';
 import { EscCloseButton } from './ui/EscCloseButton';
 import { SemanticMatchLine, SemanticSearchToggle } from './SemanticSearch';
 import { useSemanticSearch, useSemanticSearchReady } from '../hooks/localModels';
@@ -542,6 +542,7 @@ export const HistoryPanel = React.memo(
 		// In semantic mode the list is the search's hits instead of the loaded
 		// window, in score order. The type, host and sender filters still apply;
 		// the text match does not, since the hits were already chosen by meaning.
+		const searchMatcher = useMemo(() => createHistorySearchMatcher(searchFilter), [searchFilter]);
 		const allFilteredEntries = useMemo(() => {
 			return (semanticActive ? semanticEntries : historyEntries).filter((entry) => {
 				if (!entry || !entry.type) return false;
@@ -557,36 +558,7 @@ export const HistoryPanel = React.memo(
 					if (entryUser !== selectedUser) return false;
 				}
 
-				if (searchFilter && !semanticActive) {
-					const searchLower = searchFilter.toLowerCase();
-					const summaryMatch = entry.summary?.toLowerCase().includes(searchLower);
-					const responseMatch = entry.fullResponse?.toLowerCase().includes(searchLower);
-					const sessionIdMatch = entry.agentSessionId?.toLowerCase().includes(searchLower);
-					const sessionNameMatch = entry.sessionName?.toLowerCase().includes(searchLower);
-					const hostnameMatch = entry.hostname?.toLowerCase().includes(searchLower);
-					// Both halves of the sender pill are searchable: the pill draws
-					// the display name, so typing what is on screen has to find the
-					// row, while the username is what the filter and the CLI speak.
-					const userMatch =
-						entry.userName?.toLowerCase().includes(searchLower) ||
-						entry.userDisplayName?.toLowerCase().includes(searchLower);
-					// The trigger name is the most prominent text on a Cue row
-					// (and the whole label on a collapsed one), so a user who
-					// types it expects that row back. Without this, the name is
-					// only findable when it happens to appear in the run's own
-					// output excerpt.
-					const cueTriggerMatch = entry.cueTriggerName?.toLowerCase().includes(searchLower);
-					if (
-						!summaryMatch &&
-						!responseMatch &&
-						!sessionIdMatch &&
-						!sessionNameMatch &&
-						!hostnameMatch &&
-						!userMatch &&
-						!cueTriggerMatch
-					)
-						return false;
-				}
+				if (!semanticActive && searchMatcher && !searchMatcher(entry)) return false;
 
 				return true;
 			});
@@ -595,7 +567,7 @@ export const HistoryPanel = React.memo(
 			semanticEntries,
 			semanticActive,
 			activeFilters,
-			searchFilter,
+			searchMatcher,
 			selectedHost,
 			selectedUser,
 		]);

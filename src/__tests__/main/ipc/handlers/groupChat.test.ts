@@ -255,6 +255,8 @@ describe('groupChat IPC handlers', () => {
 				'groupChat:queueReorder',
 				'groupChat:queueResume',
 				'groupChat:queueSteer',
+				'groupChat:steerNew',
+				'groupChat:queueEdit',
 				'groupChat:workflowAction',
 				'groupChat:stopModerator',
 				'groupChat:stopAll',
@@ -1865,6 +1867,42 @@ describe('groupChat IPC handlers', () => {
 			await channel.steer('proc-1', 'typed');
 			expect(pmSteer).toHaveBeenCalledWith('proc-1', 'typed');
 
+			const queue = (await handlers.get('groupChat:getQueue')!({} as never, chatId)) as {
+				items: unknown[];
+			};
+			expect(queue.items).toHaveLength(0);
+		});
+
+		it('edits a queued item through groupChat:queueEdit', async () => {
+			const chatId = freshChatId('edit');
+			await queueWhileBusy(chatId, 'edit-item', 'first draft');
+
+			const result = (await handlers.get('groupChat:queueEdit')!({} as never, chatId, 'edit-item', {
+				text: 'second draft',
+			})) as { outcome: string; state: { items: Array<{ text: string }> } };
+
+			expect(result.outcome).toBe('saved');
+			expect(result.state.items[0].text).toBe('second draft');
+		});
+
+		it('steers new text through groupChat:steerNew without queueing it', async () => {
+			const chatId = freshChatId('new');
+			(mockProcessManager as Record<string, unknown>).steer = vi.fn();
+			vi.mocked(groupChatRouter.steerRunningRound).mockResolvedValue({
+				outcome: 'delivered',
+				verdict: 'delivered',
+				targets: ['Moderator'],
+			});
+			groupChatEmitters.emitStateChange?.(chatId, 'moderator-thinking');
+
+			const result = await handlers.get('groupChat:steerNew')!({} as never, chatId, 'typed', true);
+
+			expect(result).toMatchObject({ outcome: 'delivered' });
+			expect(groupChatRouter.steerRunningRound).toHaveBeenCalledWith(
+				chatId,
+				{ text: 'typed', readOnly: true },
+				expect.objectContaining({ steer: expect.any(Function) })
+			);
 			const queue = (await handlers.get('groupChat:getQueue')!({} as never, chatId)) as {
 				items: unknown[];
 			};

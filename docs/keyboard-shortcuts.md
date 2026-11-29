@@ -196,6 +196,8 @@ A group chat has no tab strip, so the tab-cycle chord switches the right panel i
 
 Team Chat / Moderator Only switches how much of the room you read. Moderator Only hides the delegations the moderator sends to agents and the replies they send back, in both the transcript and the History tab, leaving just your own conversation with the moderator. Nothing stops or is deleted: the agents keep working and every message is still logged, so switching back shows the full record.
 
+The composer and queue chords work in a room as they do in an AI tab. **Steer Running Turn** (`Opt+Cmd+Enter` / `Alt+Ctrl+Enter`) types your draft into the round in progress, or, with an empty draft, the newest queued message. A draft the round cannot take is queued instead. **Edit Last Queued Message** (`Cmd+Shift+E` / `Ctrl+Shift+E`) opens the newest message in the room's queue. **Forced Parallel Send** has no room equivalent: the moderator takes one message at a time.
+
 | Action                       | macOS                          | Windows/Linux                    |
 | ---------------------------- | ------------------------------ | -------------------------------- |
 | Team Chat / Moderator Only   | `Opt+Cmd+Shift+G`              | `Alt+Ctrl+Shift+G`               |
@@ -462,26 +464,26 @@ Use `@` in AI chat and Group Chat rooms to reference files or mention agents:
 
 ## Navigation & Search
 
-| Action                           | macOS                              | Windows/Linux                      |
-| -------------------------------- | ---------------------------------- | ---------------------------------- |
-| Navigate Agents                  | `Up/Down Arrow` while in sidebar   | `Up/Down Arrow` while in sidebar   |
-| Select Agent                     | `Enter` while in sidebar           | `Enter` while in sidebar           |
-| Filter Agents (in Left Panel)    | `Cmd+F`                            | `Ctrl+F`                           |
-| Navigate Files                   | `Up/Down Arrow` while in file tree | `Up/Down Arrow` while in file tree |
-| Preview Fonts (Settings)         | `Up/Down Arrow` on a font picker   | `Up/Down Arrow` on a font picker   |
-| Extend File Selection            | `Shift+Up/Down Arrow` in file tree | `Shift+Up/Down Arrow` in file tree |
-| Multi-select Files               | `Cmd+Click` / `Shift+Click`        | `Ctrl+Click` / `Shift+Click`       |
-| Filter Files (in Files tab)      | `Cmd+F`                            | `Ctrl+F`                           |
-| Filter History (in History tab)  | `Cmd+F`                            | `Ctrl+F`                           |
-| Jump to Entry Session (History)  | `Cmd+Enter` on selected entry      | `Ctrl+Enter` on selected entry     |
-| Search Output (in Main Window)   | `Cmd+F`                            | `Ctrl+F`                           |
-| Search Messages (All Agent Tabs) | `Opt+Cmd+F`                        | `Alt+Ctrl+F`                       |
-| Search System Logs               | `Cmd+F`                            | `Ctrl+F`                           |
-| Search Director's Notes          | `Cmd+F`                            | `Ctrl+F`                           |
-| Open File Preview                | `Enter` on selected file           | `Enter` on selected file           |
-| Navigate Queued Messages         | `Up/Down Arrow` in Execution Queue | `Up/Down Arrow` in Execution Queue |
-| Queued Message Actions           | `Enter` in Execution Queue         | `Enter` in Execution Queue         |
-| Close Preview/Filter/Modal       | `Esc`                              | `Esc`                              |
+| Action                              | macOS                              | Windows/Linux                      |
+| ----------------------------------- | ---------------------------------- | ---------------------------------- |
+| Navigate Agents                     | `Up/Down Arrow` while in sidebar   | `Up/Down Arrow` while in sidebar   |
+| Select Agent                        | `Enter` while in sidebar           | `Enter` while in sidebar           |
+| Filter Agents (in Left Panel)       | `Cmd+F`                            | `Ctrl+F`                           |
+| Navigate Files                      | `Up/Down Arrow` while in file tree | `Up/Down Arrow` while in file tree |
+| Preview Fonts (Settings)            | `Up/Down Arrow` on a font picker   | `Up/Down Arrow` on a font picker   |
+| Extend File Selection               | `Shift+Up/Down Arrow` in file tree | `Shift+Up/Down Arrow` in file tree |
+| Multi-select Files                  | `Cmd+Click` / `Shift+Click`        | `Ctrl+Click` / `Shift+Click`       |
+| Filter Files (in Files tab)         | `Cmd+F`                            | `Ctrl+F`                           |
+| Filter History (in History tab)     | `Cmd+F`                            | `Ctrl+F`                           |
+| Jump to Entry Session (History)     | `Cmd+Enter` on selected entry      | `Ctrl+Enter` on selected entry     |
+| Search Output (in Main Window)      | `Cmd+F`                            | `Ctrl+F`                           |
+| Search Messages (This Agent's Tabs) | `Opt+Cmd+F`                        | `Alt+Ctrl+F`                       |
+| Search System Logs                  | `Cmd+F`                            | `Ctrl+F`                           |
+| Search Director's Notes             | `Cmd+F`                            | `Ctrl+F`                           |
+| Open File Preview                   | `Enter` on selected file           | `Enter` on selected file           |
+| Navigate Queued Messages            | `Up/Down Arrow` in Execution Queue | `Up/Down Arrow` in Execution Queue |
+| Queued Message Actions              | `Enter` in Execution Queue         | `Enter` in Execution Queue         |
+| Close Preview/Filter/Modal          | `Esc`                              | `Esc`                              |
 
 ### Searching Message History
 
@@ -497,7 +499,7 @@ The Find bar highlights matches inline; `Enter` and `Shift+Enter` step through
 them. Cross-tab search opens a modal listing hits grouped by tab. Choosing one
 switches to that tab, scrolls to the message, flashes it, and seeds that tab's
 Find bar with the same query positioned on the match you picked. It is also in
-the command palette as "Search: Messages (All Agent Tabs)".
+the command palette as "Search: Messages (This Agent's Tabs)".
 
 When [Semantic search](./local-models#semantic-search) has a source, cross-tab
 search and the History filter box (`Cmd+F` / `Ctrl+F` in the History tab) gain
@@ -920,7 +922,7 @@ When a default binding has to move to free a combo for a new action, Maestro mig
 
 | Action                    | Was              | Now            | Freed for                             |
 | ------------------------- | ---------------- | -------------- | ------------------------------------- |
-| Focus Active Tab          | `Opt+Cmd+F`      | `Opt+Cmd+Up`   | Search Messages (All Agent Tabs)      |
+| Focus Active Tab          | `Opt+Cmd+F`      | `Opt+Cmd+Up`   | Search Messages (This Agent's Tabs)   |
 | Move Agent to Group       | `Cmd+Shift+M`    | `Opt+Cmd+M`    | Open Memory Viewer                    |
 | Auto Run Expanded Preview | `Cmd+Shift+E`    | `Cmd+Shift+3`  | Edit Last Queued Message              |
 | Next Unread / Draft Tab   | `Cmd+Shift+Down` | `Opt+Cmd+Down` | Reserved by the OS (select-to-bottom) |

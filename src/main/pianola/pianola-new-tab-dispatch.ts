@@ -1,3 +1,5 @@
+import { getPrompt } from '../prompt-manager';
+import { resolveImageOnlyPrompt } from '../../shared/maestro-lib/turns/prompt';
 import type { ManagedQueueRoutingProgress } from '../../shared/crossAgentTypes';
 import { generateUUID } from '../../shared/uuid';
 import { readAgentRuns } from '../../cli/services/agent-run-store';
@@ -6,6 +8,7 @@ import { nativeCurrentTurns } from './current-turn';
 import { isTerminalAgentRunStatus, type AgentRun } from '../../shared/agent-run';
 import { forgetQueueConsultRelease } from './pianola-queue-routing';
 import { getDispatchCallbackRegistry, type DispatchCallbackRegistry } from '../dispatch-callbacks';
+import { sameCurrentTurnCursor } from '../../shared/currentTurn';
 import { canonicalJson } from '../../shared/canonicalJson';
 import { isPianolaScopeId, resolvePianolaScopeOwnership } from '../../shared/pianola/pianola-scope';
 /** Native new-tab adapter. A prepared tab cannot spawn before durable enrollment. */
@@ -371,7 +374,7 @@ export class PianolaNewTabDispatch {
 			 * start capture; renderer success without capture remains unknown, while a final
 			 * pre-transport guard failure is rejected.
 			 */
-			release: async (receipt, admissionGuard) => {
+			release: async (receipt, admissionGuard, handover) => {
 				const request = this.requests.get(receipt.dispatchId);
 				if (!request || !receipt.targetTabId) throw new Error('DispatchIntentUnavailable');
 				const identity = this.identities.get(receipt.dispatchId);
@@ -379,9 +382,14 @@ export class PianolaNewTabDispatch {
 				 * Recheck admission and the pinned target creation/provider identity. Throw before transport
 				 * if the tab was replaced or rebound.
 				 */
-				const guard = () => {
+				const images =
+					'targetTabId' in request ? (request as PianolaExistingTabRequest).images : undefined;
+				let handoverPrompt = request.prompt;
+				let handoverBoundary: string | undefined;
+				let handoverNotStarted = false;
+				const guard = (boundaryId?: string) => {
 					admissionGuard();
-					if (identity) {
+					if (identity || handover) {
 						const tab = deps
 							.snapshot()
 							.tabs.find(
@@ -389,25 +397,67 @@ export class PianolaNewTabDispatch {
 							);
 						if (
 							!tab ||
-							tab.createdAt !== identity.createdAt ||
-							tab.agentSessionId !== identity.agentSessionId
+							(identity &&
+								(tab.createdAt !== identity.createdAt ||
+									tab.agentSessionId !== identity.agentSessionId)) ||
+							(handover &&
+								!boundaryId &&
+								(tab.cursorAvailable || !sameCurrentTurnCursor(tab.historicalHandover, handover)))
 						)
 							throw new Error('DispatchTargetIdentityChanged');
+					}
+					if (handover) {
+						nativeCurrentTurns.assertHandoverDispatch(handover, boundaryId, handoverPrompt, images);
+						handoverBoundary = boundaryId;
 					}
 				};
 				pianolaNewTabSpawns.arm(
 					receipt.targetAgentId,
 					receipt.targetTabId,
-					guard,
+					(boundaryId) => {
+						if (handover && !boundaryId) throw new Error('DispatchHandoverBoundaryMissing');
+						guard(boundaryId);
+					},
 					(runId) => {
+						if (handover && !runId) return;
 						this.startedRuns.set(receipt.dispatchId, runId);
 						void this.admission
 							.reconcile(receipt.dispatchId, 'accepted', runId)
 							.catch(deps.onReconcileError);
 					},
-					request.dispatchId
+					request.dispatchId,
+					handover
+						? {
+								captured: (runId) => {
+									const turn = nativeCurrentTurns.readProcessTurn(
+										`${receipt.targetAgentId}-ai-${receipt.targetTabId}`,
+										receipt.targetTabId
+									);
+									return (
+										!!turn &&
+										turn.cursor.runId === runId &&
+										turn.cursor.turnId === handoverBoundary &&
+										turn.cursor.generation === handover.generation &&
+										turn.cursor.sourceGeneration === handover.sourceGeneration &&
+										turn.cursor.createdAt === handover.createdAt &&
+										turn.cursor.provider === handover.provider &&
+										turn.cursor.agentSessionId === handover.agentSessionId
+									);
+								},
+								notStarted: () => {
+									handoverNotStarted = true;
+									void this.admission
+										.reconcile(receipt.dispatchId, 'rejected')
+										.catch(deps.onReconcileError);
+								},
+							}
+						: undefined
 				);
 				try {
+					if (handover)
+						handoverPrompt = resolveImageOnlyPrompt(request.prompt, !!images?.length, () =>
+							getPrompt('image-only-default')
+						);
 					guard();
 				} catch {
 					// The final guard failed before invoking any renderer transport.
@@ -428,11 +478,8 @@ export class PianolaNewTabDispatch {
 						true,
 						request.dispatchId
 					);
-					return this.startedRuns.has(receipt.dispatchId)
-						? 'accepted'
-						: accepted
-							? 'unknown'
-							: 'rejected';
+					if (this.startedRuns.has(receipt.dispatchId)) return 'accepted';
+					return accepted && !handoverNotStarted ? 'unknown' : 'rejected';
 				}
 				const result = await deps.newTab(
 					request.targetAgentId,
@@ -535,13 +582,13 @@ export class PianolaNewTabDispatch {
 						createdAt: tab.createdAt,
 						agentSessionId: tab.agentSessionId,
 					});
-				// No renderer prepare: this exact tab must already exist and have an idle baseline.
+				// No renderer prepare: this exact tab must already exist and have an idle baseline or a native handover fence.
 				await this.admission.bind(client, request.dispatchId, request.targetTabId);
-				await this.admission.enroll(client, request.dispatchId);
+				const { handover } = await this.admission.enroll(client, request.dispatchId, true);
 				if (!this.callbacks.has(request.dispatchId))
 					this.callbacks.set(request.dispatchId, armCallback(request.targetTabId));
 				this.requests.set(request.dispatchId, request);
-				receipt = await this.admission.release(client, request.dispatchId);
+				receipt = await this.admission.release(client, request.dispatchId, handover);
 				const runId = this.startedRuns.get(request.dispatchId);
 				if (runId) receipt = await this.admission.reconcile(request.dispatchId, 'accepted', runId);
 			} catch (error) {

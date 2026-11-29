@@ -1,4 +1,5 @@
 import type { AutoRunPendingDelegation } from './autoRunDelegation';
+import type { GoalLoopStats } from './goalDriven/types';
 
 /**
  * The Auto Run state that crosses a process boundary.
@@ -59,8 +60,10 @@ export interface AutoRunBroadcastState {
 	goalProgress?: number;
 	/** One-line rationale accompanying the latest goal progress report */
 	goalRationale?: string;
-	/** 1-based iteration number the goal loop is on */
+	/** Goal loops finished so far (0 while the first loop runs) */
 	goalIteration?: number;
+	/** Per-loop momentum readout (last gain, flat streak, average loop time) */
+	goalLoops?: GoalLoopStats;
 
 	// --- Delegation (both modes) ---
 	/** Work the run handed to other agents and is waiting on before its next turn */

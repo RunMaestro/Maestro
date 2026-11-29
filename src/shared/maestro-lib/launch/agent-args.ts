@@ -216,7 +216,7 @@ export type BuildAgentArgsOptions = {
 	forceBatchMode?: boolean;
 };
 
-type AgentConfigOverrides = {
+export type AgentConfigOverrides = {
 	agentConfigValues?: Record<string, any>;
 	sessionCustomModel?: string;
 	sessionCustomEffort?: string;

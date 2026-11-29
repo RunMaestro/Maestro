@@ -1848,7 +1848,7 @@ describe('QuickActionsModal', () => {
 
 			// Read labels off the dedicated attribute rather than parsing textContent:
 			// the old heuristic broke as soon as one label was a prefix of another
-			// ("Search: Messages (This Tab)" vs "Search: Messages (All Agent Tabs)").
+			// ("Search: Messages (This Tab)" vs "Search: Messages (This Agent's Tabs)").
 			const labels = Array.from(document.querySelectorAll<HTMLElement>('[data-action-label]')).map(
 				(el) => el.getAttribute('data-action-label') || ''
 			);
@@ -2550,7 +2550,7 @@ describe('QuickActionsModal', () => {
 	});
 
 	describe('Group Chat room gating', () => {
-		it('withholds edit last queued and clear terminal while a room is open', () => {
+		it('routes edit last queued to the room and withholds clear terminal while a room is open', () => {
 			const session = createMockSession({
 				inputMode: 'terminal',
 				activeTerminalTabId: 'term-1',
@@ -2567,7 +2567,9 @@ describe('QuickActionsModal', () => {
 			});
 			render(<QuickActionsModal {...props} />);
 
-			expect(screen.queryByText('Edit Last Queued Message')).not.toBeInTheDocument();
+			// The room's own queue: the entry acts on it, not on the agent beneath.
+			expect(screen.getByText('Edit Last Queued Message')).toBeInTheDocument();
+			expect(screen.getByText('Nothing is queued in this room')).toBeInTheDocument();
 			expect(screen.queryByText('Clear Terminal History')).not.toBeInTheDocument();
 		});
 

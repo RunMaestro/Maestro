@@ -31,6 +31,7 @@ vi.mock('../../../main/utils/sentry', () => ({
 
 import {
 	addToQueue,
+	editQueuedItem,
 	getDrainRunCountForTests,
 	getQueue,
 	installGroupChatQueue,
@@ -461,6 +462,50 @@ describe('T9 (F6): editing the queue during a send never drops the wrong message
 		release();
 		await settle();
 		expect((await getQueue(CHAT_ID)).items).toHaveLength(0);
+	});
+});
+
+describe('editing a queued message', () => {
+	it('saves the new text, keeps the order, and broadcasts it', async () => {
+		const h = install();
+		h.idle = false;
+		await addToQueue(CHAT_ID, item('a'));
+		await addToQueue(CHAT_ID, item('b'));
+		h.broadcasts.length = 0;
+
+		const result = await editQueuedItem(CHAT_ID, 'b', { text: 'edited' });
+
+		expect(result.outcome).toBe('saved');
+		expect((await getQueue(CHAT_ID)).items.map((i) => [i.id, i.text])).toEqual([
+			['a', 'msg-a'],
+			['b', 'edited'],
+		]);
+		expect(h.broadcasts.at(-1)?.state.items[1].text).toBe('edited');
+	});
+
+	it('refuses the item that is currently sending and changes nothing', async () => {
+		let release!: () => void;
+		const gate = new Promise<void>((r) => {
+			release = r;
+		});
+		const h = install({ send: () => gate });
+		h.idle = false;
+		await addToQueue(CHAT_ID, item('a', 'in flight'));
+		h.idle = true;
+		onModeratorStateChanged(CHAT_ID, true);
+		await waitForClaim();
+
+		const result = await editQueuedItem(CHAT_ID, 'a', { text: 'too late' });
+
+		expect(result.outcome).toBe('sending');
+		expect((await getQueue(CHAT_ID)).items[0].text).toBe('in flight');
+		release();
+		await settle();
+	});
+
+	it('reports an item that already left the queue', async () => {
+		install();
+		expect((await editQueuedItem(CHAT_ID, 'gone', { text: 'x' })).outcome).toBe('not-found');
 	});
 });
 

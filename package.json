@@ -128,7 +128,8 @@
 			"node_modules/@node-llama-cpp/**/*",
 			"node_modules/smart-whisper/build/**/*",
 			"node_modules/onnxruntime-node/bin/**/*",
-			"node_modules/@github/copilot-sdk-*/**/*"
+			"node_modules/@github/copilot-sdk-*/**/*",
+			"dist/web-desktop/**/*"
 		],
 		"mac": {
 			"category": "public.app-category.developer-tools",

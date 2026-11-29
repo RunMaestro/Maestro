@@ -73,6 +73,17 @@ vi.mock('../../../shared/maestro-lib/launch/ssh-path', () => ({
 	resolveSshPath: async () => 'ssh',
 }));
 
+// The Codex app-server launch over SSH is its own module's job; here only its use.
+const mockBuildCodexAppServerSshLaunch = vi.fn();
+vi.mock('../../../main/codex-app-server/ssh-launch', () => ({
+	buildCodexAppServerSshLaunch: (...args: unknown[]) => mockBuildCodexAppServerSshLaunch(...args),
+}));
+const mockCanSteer = vi.fn();
+vi.mock('../../../main/agents/remoteMaestroPCache', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../main/agents/remoteMaestroPCache')>()),
+	getRemoteMaestroPCanSteer: (...args: unknown[]) => mockCanSteer(...args),
+}));
+
 import * as os from 'os';
 import * as path from 'node:path';
 import { getAgentDefinition } from '../../../shared/maestro-lib/providers/definitions';
@@ -630,6 +641,231 @@ describe('spawnGroupChatAgent', () => {
 			});
 			const wrapConfig = mockWrapSpawnWithSsh.mock.calls[0][0] as { prompt: string };
 			expect(wrapConfig.prompt).toBe(embedSystemPromptInPrompt('SYS', 'hello'));
+		});
+	});
+
+	describe('a steerable transport for a round turn', () => {
+		const apiDecision = { mode: 'api', reason: 'auto', maestroPBinPath: null };
+		const nativeTurn = { permissionMode: 'readonly' as const, modelId: 'opus', effort: 'high' };
+		const agentFor = (id: string, supportsAppendSystemPrompt = false) =>
+			({
+				...makeAgent(),
+				id,
+				capabilities: { supportsAppendSystemPrompt },
+			}) as unknown as AgentConfig;
+		const remote = { id: 'r1', name: 'Box', host: 'box', port: 22, username: 'me', enabled: true };
+
+		beforeEach(() => mockResolve.mockReturnValue(apiDecision));
+		afterEach(() => {
+			vi.mocked(getSshRemoteConfig).mockReturnValue({ config: null, source: 'session' } as never);
+		});
+
+		it('runs a Claude API turn on the native adapter, handing it the system prompt the flag carried', async () => {
+			await spawnGroupChatAgent({
+				sessionId: 'group-chat-c-moderator-1',
+				agentId: 'claude-code',
+				agent: agentFor('claude-code', true),
+				command: '/usr/local/bin/claude',
+				args: ['--print'],
+				cwd: '/tmp/work',
+				prompt: 'hello',
+				appendSystemPrompt: 'SYS',
+				tokenMode: 'api',
+				nativeTurn,
+				processManager,
+			});
+
+			const spawned = spawnSpy.mock.calls[0][0] as ProcessConfig;
+			expect(spawned).toMatchObject({
+				harnessControlMode: 'native',
+				permissionMode: 'readonly',
+				modelId: 'opus',
+				effort: 'high',
+				appendSystemPrompt: 'SYS',
+				prompt: 'hello',
+			});
+			// The CLI args stay intact for the adapter's fallback.
+			expect(spawned.args).toEqual(['--print', '--append-system-prompt', 'SYS']);
+			expect(spawned.steeringUnavailable).toBeUndefined();
+		});
+
+		it('does not hand over a system prompt already embedded in the prompt', async () => {
+			await spawnGroupChatAgent({
+				sessionId: 's',
+				agentId: 'hermes',
+				agent: agentFor('hermes'),
+				args: [],
+				cwd: '/tmp/work',
+				prompt: 'hello',
+				appendSystemPrompt: 'SYS',
+				nativeTurn,
+				processManager,
+			});
+
+			const spawned = spawnSpy.mock.calls[0][0] as ProcessConfig;
+			expect(spawned.harnessControlMode).toBe('native');
+			expect(spawned.appendSystemPrompt).toBeUndefined();
+			expect(spawned.prompt).toBe(embedSystemPromptInPrompt('SYS', 'hello'));
+		});
+
+		it('runs Pi on its RPC adapter with the RPC launch args', async () => {
+			await spawnGroupChatAgent({
+				sessionId: 's',
+				agentId: 'pi',
+				agent: agentFor('pi'),
+				args: [],
+				cwd: '/tmp/work',
+				prompt: 'hello',
+				nativeTurn: { ...nativeTurn, nativeRpcArgs: ['--mode', 'rpc'] },
+				processManager,
+			});
+
+			expect(spawnSpy.mock.calls[0][0]).toMatchObject({
+				harnessControlMode: 'native',
+				nativeRpcProtocol: 'pi-rpc',
+				nativeRpcArgs: ['--mode', 'rpc'],
+			});
+		});
+
+		it('leaves a consult (no round turn) on its CLI transport', async () => {
+			await spawnGroupChatAgent({
+				sessionId: 's',
+				agentId: 'claude-code',
+				agent: agentFor('claude-code', true),
+				args: ['--print'],
+				cwd: '/tmp/work',
+				prompt: 'hello',
+				processManager,
+			});
+
+			expect((spawnSpy.mock.calls[0][0] as ProcessConfig).harnessControlMode).toBeUndefined();
+		});
+
+		it('names why a Codex turn app-server cannot carry runs unsteerable on exec', async () => {
+			await spawnGroupChatAgent({
+				sessionId: 's',
+				agentId: 'codex',
+				agent: agentFor('codex'),
+				args: ['exec', '--json', '--made-up-flag'],
+				cwd: '/tmp/work',
+				prompt: 'hello',
+				nativeTurn,
+				processManager,
+			});
+
+			const spawned = spawnSpy.mock.calls[0][0] as ProcessConfig;
+			expect(spawned.harnessControlMode).toBeUndefined();
+			expect(spawned.steeringUnavailable).toMatch(/unsupported argument: --made-up-flag/);
+		});
+
+		it('names no reason for a Codex turn app-server carries', async () => {
+			await spawnGroupChatAgent({
+				sessionId: 's',
+				agentId: 'codex',
+				agent: agentFor('codex'),
+				args: ['exec', '--json'],
+				cwd: '/tmp/work',
+				prompt: 'hello',
+				nativeTurn,
+				processManager,
+			});
+
+			expect((spawnSpy.mock.calls[0][0] as ProcessConfig).steeringUnavailable).toBeUndefined();
+		});
+
+		it('launches codex app-server on the remote beside the exec wrapper for a Codex SSH turn', async () => {
+			vi.mocked(getSshRemoteConfig).mockReturnValue({ config: remote, source: 'session' } as never);
+			mockWrapSpawnWithSsh.mockResolvedValue({
+				command: 'ssh',
+				args: ['box'],
+				cwd: '/home',
+				prompt: undefined,
+				customEnvVars: undefined,
+				sshRemoteUsed: remote,
+				sshStdinScript: 'exec codex exec',
+			});
+			const launch = {
+				command: 'ssh',
+				args: ['box'],
+				stdinScript: 'exec codex app-server',
+				remoteCommandLine: 'codex app-server',
+				execArgs: ['exec', '--json'],
+				cwd: '/remote/proj',
+				prompt: 'hello',
+			};
+			mockBuildCodexAppServerSshLaunch.mockResolvedValue(launch);
+
+			await spawnGroupChatAgent({
+				sessionId: 's',
+				agentId: 'codex',
+				agent: agentFor('codex'),
+				remoteCommand: 'codex',
+				args: ['exec', '--json'],
+				cwd: '/remote/proj',
+				prompt: 'hello',
+				nativeTurn,
+				sshRemoteConfig: { enabled: true, remoteId: 'r1' },
+				sshStore: { getSshRemotes: () => [remote] } as never,
+				processManager,
+			});
+
+			expect(mockBuildCodexAppServerSshLaunch).toHaveBeenCalledWith(
+				expect.objectContaining({ id: 'r1' }),
+				expect.objectContaining({
+					remoteCommand: 'codex',
+					execArgs: ['exec', '--json'],
+					cwd: '/remote/proj',
+					prompt: 'hello',
+				})
+			);
+			const spawned = spawnSpy.mock.calls[0][0] as ProcessConfig;
+			expect(spawned.codexAppServerSsh).toBe(launch);
+			expect(spawned.steeringUnavailable).toBeUndefined();
+		});
+
+		it('records the remote relay of a maestro-p turn on an SSH remote whose maestro-p serves it', async () => {
+			vi.mocked(getSshRemoteConfig).mockReturnValue({ config: remote, source: 'session' } as never);
+			mockResolve.mockReturnValue({
+				mode: 'interactive',
+				reason: 'auto',
+				maestroPBinPath: null,
+				remote: true,
+			});
+			mockCanSteer.mockReturnValue(true);
+			mockWrapSpawnWithSsh.mockResolvedValue({
+				command: 'ssh',
+				args: ['box'],
+				cwd: '/home',
+				prompt: undefined,
+				customEnvVars: undefined,
+				sshRemoteUsed: remote,
+			});
+
+			await spawnGroupChatAgent({
+				sessionId: 'group-chat-c-participant-P-1',
+				agentId: 'claude-code',
+				agent: agentFor('claude-code', true),
+				args: ['--print'],
+				cwd: '/remote/proj',
+				prompt: 'hello',
+				tokenMode: 'interactive',
+				nativeTurn,
+				sshRemoteConfig: { enabled: true, remoteId: 'r1' },
+				sshStore: { getSshRemotes: () => [remote] } as never,
+				processManager,
+			});
+
+			expect(mockCanSteer).toHaveBeenCalledWith('r1');
+			const spawned = spawnSpy.mock.calls[0][0] as ProcessConfig;
+			expect(spawned.harnessControlMode).toBeUndefined();
+			expect(spawned.remoteSteering).toMatchObject({
+				remote: expect.objectContaining({ id: 'r1' }),
+				command: 'maestro-p',
+				socket: expect.stringContaining('~/.maestro/steer/'),
+			});
+			const wrapEnv = (mockWrapSpawnWithSsh.mock.calls[0][0] as { customEnvVars: object })
+				.customEnvVars;
+			expect(wrapEnv).toHaveProperty('MAESTRO_P_STEERING_SOCKET', spawned.remoteSteering!.socket);
 		});
 	});
 

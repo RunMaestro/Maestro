@@ -20,6 +20,7 @@ import type { QueueSteerResult } from '../../shared/chatSteering';
 import type { RemoteAskerContext } from '../../shared/crossAgentTypes';
 import type { InterruptTurnResult } from '../../shared/turnInterrupt';
 import type { GroupChatSteerResult } from '../../shared/groupChatSteering';
+import type { GroupChatQueueEditOutcome } from '../../shared/groupChatQueueModel';
 import type {
 	DesktopTabEntry,
 	DesktopSessionsSnapshot,
@@ -62,6 +63,7 @@ import type { HarnessControlMode } from '../../shared/maestro-lib/providers/nati
 import type { RemoteGroupChatMessage, RemoteGroupChatState } from '../../shared/groupChatRemote';
 import type { ToastClickAction } from '../../shared/toastClickAction';
 import type { CueTurnSettings } from '../../shared/cue/turn-settings';
+import type { CueFailureStreak, CueSubscriptionHealth } from '../../shared/cue/failure-streak';
 import type { GroupAppearance, GroupUpdateRequest } from '../../shared/groupAppearance';
 import type {
 	GroupSettingsUpdateRequest,
@@ -1747,6 +1749,12 @@ export type SteerGroupChatCallback = (
 	chatId: string,
 	request: SteerGroupChatRequest
 ) => Promise<GroupChatSteerResult>;
+/** Edit the text of one queued message (`edit_group_chat_queued_item`). */
+export type EditGroupChatQueuedItemCallback = (
+	chatId: string,
+	itemId: string,
+	text: string
+) => Promise<{ outcome: GroupChatQueueEditOutcome }>;
 export type GetGroupChatsCallback = () => Promise<GroupChatState[]>;
 /** Read, approve, or cancel a chat's staged workflow run (`group_chat_workflow`). */
 export type GroupChatWorkflowCallback = (
@@ -1813,7 +1821,24 @@ export interface CueSubscriptionInfo {
 	tier?: CueTurnSettings['tier'];
 	model?: string;
 	effort?: CueTurnSettings['effort'];
+	/** `failing` once the subscription failed `failure_alert_threshold` runs in
+	 *  a row on this agent; back to `ok` when a run succeeds. */
+	health: CueSubscriptionHealth;
+	/** The current run of consecutive failures, present from the first failure
+	 *  (so a streak still below the threshold is visible too). */
+	failureStreak?: CueSubscriptionFailureStreakInfo;
 }
+
+/** `cue list` view of a {@link CueFailureStreak}. */
+export type CueSubscriptionFailureStreakInfo = Pick<
+	CueFailureStreak,
+	| 'consecutiveFailures'
+	| 'firstFailedAt'
+	| 'lastFailedAt'
+	| 'lastStatus'
+	| 'lastError'
+	| 'alertThreshold'
+>;
 
 /** Web-specific Cue activity log entry (simplified from engine types) */
 export interface CueActivityEntry {

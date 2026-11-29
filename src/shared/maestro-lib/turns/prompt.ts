@@ -32,6 +32,15 @@ export function appendNudgeMessage(text: string, nudgeMessage?: string): string 
 	return nudgeMessage ? `${text}${PROMPT_LAYER_SEPARATOR}${nudgeMessage}` : text;
 }
 
+/** Resolve the visible message text before adding any agent-only context. */
+export function resolveImageOnlyPrompt<T>(
+	text: string,
+	hasImages: boolean,
+	getDefault: () => T
+): string | T {
+	return hasImages && !text.trim() ? getDefault() : text;
+}
+
 export interface MessagePromptInput {
 	/** The typed text, with the nudge already appended (`appendNudgeMessage`). */
 	text: string;
@@ -59,7 +68,7 @@ export interface MessagePromptInput {
  * 3. A read-only turn gets the plan instruction behind.
  */
 export function buildMessagePrompt(input: MessagePromptInput): string {
-	let prompt = input.hasImages && !input.text.trim() ? input.imageOnlyDefault : input.text;
+	let prompt = resolveImageOnlyPrompt(input.text, input.hasImages, () => input.imageOnlyDefault);
 	if (input.agentContext) prompt = `${input.agentContext}${PROMPT_LAYER_SEPARATOR}${prompt}`;
 	prompt = prependNewSessionMessageOnFirstTurn(
 		prompt,

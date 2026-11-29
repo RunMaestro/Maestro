@@ -5223,22 +5223,32 @@ describe('useMainKeyboardHandler - editLastQueuedMessage', () => {
 		expect(mockRecordShortcutUsage).toHaveBeenCalledWith('editLastQueuedMessage');
 	});
 
-	it('does not open queued message or count as used inside a group chat room', () => {
+	it("opens the room's newest queued message inside a group chat room, never the agent's", () => {
 		const item = queued();
 		useSessionStore.setState({
 			sessions: [session({ executionQueue: [item] })],
 			activeSessionId: 'agent-1',
 		} as any);
+		useGroupChatStore.setState({
+			activeGroupChatId: 'chat-1',
+			groupChatQueues: {
+				'chat-1': { items: [{ id: 'room-item', timestamp: 1, text: 'hi' }], paused: false },
+			},
+		} as any);
 
 		const mockRecordShortcutUsage = vi.fn().mockReturnValue({ newLevel: null });
-		press({
-			activeSession: session({ executionQueue: [item] }),
-			activeGroupChatId: 'chat-1',
-			recordShortcutUsage: mockRecordShortcutUsage,
-		});
+		try {
+			press({
+				activeSession: session({ executionQueue: [item] }),
+				activeGroupChatId: 'chat-1',
+				recordShortcutUsage: mockRecordShortcutUsage,
+			});
 
-		expect(useUIStore.getState().editingQueuedItemId).toBeNull();
-		expect(mockRecordShortcutUsage).not.toHaveBeenCalled();
+			expect(useUIStore.getState().editingQueuedItemId).toBe('room-item');
+			expect(mockRecordShortcutUsage).toHaveBeenCalled();
+		} finally {
+			useGroupChatStore.setState({ activeGroupChatId: null, groupChatQueues: {} } as any);
+		}
 	});
 });
 
@@ -5632,8 +5642,9 @@ describe('useMainKeyboardHandler - steerSend', () => {
 		}
 	});
 
-	it('does nothing while a group chat is on screen', () => {
-		expect(press({ activeGroupChatId: 'group-chat-1' })).toBe(0);
+	it('asks the room composer to steer while a group chat is on screen', () => {
+		// The room composer answers the event; its own chord stops at the composer.
+		expect(press({ activeGroupChatId: 'group-chat-1' })).toBe(1);
 	});
 });
 

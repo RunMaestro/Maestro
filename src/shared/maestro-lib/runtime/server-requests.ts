@@ -15,6 +15,7 @@ import { inspectTabProvider } from '../../desktopTabs';
  */
 
 import { parseConsultChain } from '../../consultBudget';
+import { HEADLESS_GROUP_CHAT_NO_QUEUE_DETAIL } from '../../groupChatSteering';
 import { isGroupChatWorkflowAction } from '../../group-chat-workflow-types';
 import type { AgentRecord } from '../store/records';
 import {
@@ -1081,6 +1082,30 @@ export function createRequestHandler(
 						str(message.chatId) ?? '',
 						typeof message.message === 'string' ? message.message : ''
 					)
+				);
+			// Steer into the running round: the shared engine answers, refusals included.
+			case 'steer_group_chat': {
+				const chatId = str(message.chatId) ?? '';
+				const result = await client.groupChats.steer(chatId, {
+					...(str(message.itemId) ? { itemId: str(message.itemId) } : {}),
+					...(typeof message.message === 'string' ? { message: message.message } : {}),
+					...(message.readOnly === true ? { readOnly: true } : {}),
+				});
+				return result.ok
+					? {
+							type: 'steer_group_chat_result',
+							success: result.value.outcome === 'delivered' || result.value.outcome === 'settled',
+							chatId,
+							result: result.value,
+						}
+					: refusal('steer_group_chat_result', errorText(result), { chatId });
+			}
+			// No queue on this host, so no queued message to edit: say why rather than answer nothing.
+			case 'edit_group_chat_queued_item':
+				return refusal(
+					'edit_group_chat_queued_item_result',
+					`This host cannot edit a queued group chat message: ${HEADLESS_GROUP_CHAT_NO_QUEUE_DETAIL}`,
+					{ chatId: str(message.chatId) ?? '' }
 				);
 			case 'stop_group_chat':
 				return outcome(

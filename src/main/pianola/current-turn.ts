@@ -33,9 +33,11 @@ type State = {
 	observedRisk: PianolaRisk;
 	reason?: string;
 	freshBoundaryId?: string;
+	runStartedRevision?: number;
 	/** Metadata only, retained before an authenticated queued submission. */
 	queuedSubmission?: { boundaryId: string; rowRevision: number; base: CurrentTurnRead };
 	pendingAnnouncement?: string;
+	handoverSubmission?: { base: CurrentTurnCursor; boundaryId: string; rowRevision: number };
 };
 
 /** One bounded current-turn projection per native tab; no fleet transcript hashing on census.
@@ -228,6 +230,37 @@ export class NativeCurrentTurns {
 			this.states.delete(key);
 			this.states.set(key, state);
 		}
+		const submitted =
+			patch.upserts.length === 1 ? (patch.upserts[0] as CurrentTurnMessage) : undefined;
+		const continuousHandover =
+			!initial &&
+			!replaced &&
+			!patch.snapshot &&
+			!meta.closed &&
+			!patch.removedIds.length &&
+			meta.sequence === state.sequence + 1 &&
+			this.canStartHandover(state);
+		if (
+			continuousHandover &&
+			submitted?.source === 'user' &&
+			!state.rows.has(submitted.id) &&
+			patch.orderIds.at(-1) === submitted.id
+		) {
+			state.handoverSubmission = {
+				base: { ...state.cursor },
+				boundaryId: submitted.id,
+				rowRevision: this.revision + 1,
+			};
+		} else if (
+			!continuousHandover ||
+			patch.upserts.length ||
+			patch.orderIds.length ||
+			(!patch.runtime && !patch.clearRuntimeFields?.length)
+		) {
+			// The owner may publish runtime separately while spawn is pending.
+			// Only a contiguous runtime-only patch can carry the row proof forward.
+			delete state.handoverSubmission;
+		}
 		if (meta.sequence !== state.sequence + 1) state.reason = 'commit-gap';
 		state.sequence = meta.sequence;
 		state.cursor.revision = ++this.revision;
@@ -246,6 +279,11 @@ export class NativeCurrentTurns {
 			if (state.cursor.agentSessionId) state.reason = 'provider-session-reset';
 			state.cursor.agentSessionId = null;
 		}
+		if (
+			state.handoverSubmission &&
+			state.cursor.agentSessionId !== state.handoverSubmission.base.agentSessionId
+		)
+			delete state.handoverSubmission;
 		// A snapshot during a captured turn is a replacement, not proof that dropped risk never existed.
 		if (patch.snapshot && (state.cursor.runId || state.enrollment))
 			state.reason = 'transcript-reset';
@@ -458,6 +496,7 @@ export class NativeCurrentTurns {
 		const state = this.states.get(this.key(native.agentId, native.tabId));
 		if (!state) return;
 		delete state.queuedSubmission;
+		delete state.handoverSubmission;
 		const boundary = boundaryId && state.rows.get(boundaryId);
 		const valid =
 			boundary &&
@@ -477,6 +516,7 @@ export class NativeCurrentTurns {
 			turnId: boundaryId ?? null,
 		};
 		state.reason = valid ? undefined : 'missing-native-boundary';
+		state.runStartedRevision = valid ? state.cursor.revision : undefined;
 		if (valid) {
 			state.observedRisk = 'low';
 			state.freshBoundaryId = undefined;
@@ -589,6 +629,44 @@ export class NativeCurrentTurns {
 		return true;
 	}
 
+	private canStartHandover(state: State): boolean {
+		return (
+			!state.pendingAnnouncement &&
+			(state.reason === 'missing-native-boundary' || state.reason === 'native-spawn-unbound')
+		);
+	}
+
+	/** A handover dispatch can add precisely its own authenticated user row to
+	 * the unchanged, incomplete native observation. This never makes it readable. */
+	assertHandoverDispatch(
+		cursor: CurrentTurnCursor,
+		boundaryId: string | undefined,
+		text: string,
+		images: string[] | undefined
+	): void {
+		const state = this.states.get(this.key(cursor.agentId, cursor.tabId));
+		if (!state || !this.canStartHandover(state)) throw new Error('DispatchHandoverUnavailable');
+		if (!boundaryId && canonicalJson(state.cursor) === canonicalJson(cursor)) return;
+		const proof = state.handoverSubmission;
+		const row = boundaryId && state.rows.get(boundaryId);
+		if (
+			!proof ||
+			proof.boundaryId !== boundaryId ||
+			canonicalJson(proof.base) !== canonicalJson(cursor) ||
+			canonicalJson(state.cursor) !==
+				canonicalJson({ ...cursor, revision: state.cursor.revision }) ||
+			state.rowRevisions.get(proof.boundaryId) !== proof.rowRevision ||
+			state.orderMutationRevision > cursor.revision ||
+			state.freshBoundaryId !== boundaryId ||
+			state.order.at(-1) !== boundaryId ||
+			!row ||
+			row.source !== 'user' ||
+			row.text !== text ||
+			canonicalJson(row.images ?? []) !== canonicalJson(images ?? [])
+		)
+			throw new Error('DispatchHandoverBoundaryChanged');
+	}
+
 	/**
 	 * Read a bound native turn or return an explicit unknown, reset, gap or incomplete result.
 	 * Delta reads include only changed rows with their order evidence; returned messages are
@@ -632,6 +710,9 @@ export class NativeCurrentTurns {
 			cursor,
 			status,
 			reason,
+			// A pending reply row makes the read incomplete before the final
+			// spawn fence checks the still-bound, unchanged native prefix.
+			runStartedRevision: state?.runStartedRevision,
 			...(status === 'incomplete' && state?.enrollment && { enrollment: { ...state.enrollment } }),
 			messages: [],
 		});
@@ -684,6 +765,7 @@ export class NativeCurrentTurns {
 			version: 1,
 			cursor,
 			status: 'complete',
+			runStartedRevision: state.runStartedRevision,
 			observedRisk: state.observedRisk,
 			...(state.enrollment && { enrollment: { ...state.enrollment } }),
 			entryCount: state.order.length,

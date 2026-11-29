@@ -6,6 +6,7 @@ import {
 	handleComposerFindKey,
 	handleComposerPickerKey,
 	handleComposerSendKey,
+	handleComposerSteerKey,
 	PICKER_KEYS,
 	yieldKeyToIme,
 } from '../../../renderer/hooks/input/composerKeyDown';
@@ -327,6 +328,51 @@ describe('handleComposerPickerKey', () => {
 			handleComposerPickerKey(isolated.event, { ...picker().options, isolateFromWindowKeys: true });
 			expect(isolated.stopPropagation).toHaveBeenCalled();
 		}
+	});
+});
+
+describe('handleComposerSteerKey', () => {
+	const steerKeys = ['Alt', 'Enter'];
+
+	function press(init: KeyInit, isolateFromWindowKeys = false) {
+		const steer = vi.fn();
+		const k = keyEvent(init);
+		const handled = handleComposerSteerKey(k.event, { steerKeys, steer, isolateFromWindowKeys });
+		return { ...k, handled, steer };
+	}
+
+	it('steers on the bound chord and claims it', () => {
+		const { handled, steer, preventDefault, stopPropagation } = press({
+			key: 'Enter',
+			altKey: true,
+		});
+		expect(handled).toBe(true);
+		expect(steer).toHaveBeenCalledTimes(1);
+		expect(preventDefault).toHaveBeenCalled();
+		expect(stopPropagation).not.toHaveBeenCalled();
+	});
+
+	it('keeps the chord from the window handlers in an isolated composer', () => {
+		expect(press({ key: 'Enter', altKey: true }, true).stopPropagation).toHaveBeenCalled();
+	});
+
+	it('leaves any other key, and an unbound chord, to the send rules', () => {
+		expect(press({ key: 'Enter', metaKey: true }).handled).toBe(false);
+		const steer = vi.fn();
+		const { event } = keyEvent({ key: 'Enter', altKey: true });
+		expect(handleComposerSteerKey(event, { steerKeys: [], steer })).toBe(false);
+		expect(steer).not.toHaveBeenCalled();
+	});
+
+	it('claims the chord mid-composition without steering the half-composed text', () => {
+		const { handled, steer, preventDefault } = press({
+			key: 'Enter',
+			altKey: true,
+			...CHROMIUM_COMPOSING,
+		});
+		expect(handled).toBe(true);
+		expect(steer).not.toHaveBeenCalled();
+		expect(preventDefault).not.toHaveBeenCalled();
 	});
 });
 

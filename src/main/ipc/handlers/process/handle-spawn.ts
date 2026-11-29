@@ -2366,7 +2366,8 @@ function reportSpawnRefusal(
 ): void {
 	const win = deps.getMainWindow();
 	if (win && isWebContentsAvailable(win)) {
-		win.webContents.send('process:data', sessionId, `\r\n[Maestro] ${message}\r\n`);
+		// The diagnostic has no live process. Stdout would mark the tab busy.
+		win.webContents.send('process:stderr', sessionId, `\r\n[Maestro] ${message}\r\n`);
 	}
 }
 

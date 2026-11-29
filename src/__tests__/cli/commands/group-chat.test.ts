@@ -24,6 +24,7 @@ import {
 	groupChatSend,
 	groupChatStart,
 	groupChatSteer,
+	groupChatEdit,
 	groupChatStatus,
 	groupChatStop,
 	groupChatWorkflow,
@@ -367,6 +368,77 @@ describe('group-chat commands', () => {
 			await expect(groupChatSteer('abc123', undefined, {})).rejects.toThrow('process.exit');
 			await expect(groupChatSteer('abc123', '   ', {})).rejects.toThrow('process.exit');
 			await expect(groupChatSteer('abc123', 'go', { item: 'item-1' })).rejects.toThrow(
+				'process.exit'
+			);
+			expect(withMaestroClient).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('edit', () => {
+		const chats = { type: 'group_chats_list', chats: [chat('abc123', 'Release')] };
+		const reply = (outcome: string) => ({
+			type: 'edit_group_chat_queued_item_result',
+			success: outcome === 'saved',
+			chatId: 'abc123',
+			itemId: 'item-1',
+			outcome,
+		});
+
+		it('replaces the text of a queued message in the resolved chat', async () => {
+			const { sent } = mockBridge({
+				get_group_chats: chats,
+				edit_group_chat_queued_item: reply('saved'),
+			});
+
+			await groupChatEdit('release', 'new text', { item: 'item-1' });
+
+			expect(sent[1]).toEqual({
+				type: 'edit_group_chat_queued_item',
+				chatId: 'abc123',
+				itemId: 'item-1',
+				message: 'new text',
+			});
+			expect(logSpy).toHaveBeenCalledWith('Edited queued message item-1 in abc123');
+			expect(exitSpy).not.toHaveBeenCalled();
+		});
+
+		it('reports a refusal in words and exits non-zero', async () => {
+			mockBridge({
+				get_group_chats: chats,
+				edit_group_chat_queued_item: reply('sending'),
+			});
+
+			await expect(groupChatEdit('abc123', 'x', { item: 'item-1', json: true })).rejects.toThrow(
+				'process.exit'
+			);
+			expect(JSON.parse(logSpy.mock.calls[0][0])).toMatchObject({
+				success: false,
+				outcome: 'sending',
+				error: expect.stringMatching(/on its way/),
+			});
+		});
+
+		it("prints a host's refusal reason instead of a missing answer", async () => {
+			mockBridge({
+				get_group_chats: chats,
+				edit_group_chat_queued_item: {
+					type: 'edit_group_chat_queued_item_result',
+					success: false,
+					error: 'This host cannot edit a queued group chat message',
+				},
+			});
+
+			await expect(groupChatEdit('abc123', 'x', { item: 'item-1' })).rejects.toThrow(
+				'process.exit'
+			);
+			expect(errorSpy).toHaveBeenCalledWith(
+				expect.stringContaining('Error: This host cannot edit a queued group chat message')
+			);
+		});
+
+		it('needs --item and the new text before contacting the app', async () => {
+			await expect(groupChatEdit('abc123', 'x', {})).rejects.toThrow('process.exit');
+			await expect(groupChatEdit('abc123', undefined, { item: 'item-1' })).rejects.toThrow(
 				'process.exit'
 			);
 			expect(withMaestroClient).not.toHaveBeenCalled();

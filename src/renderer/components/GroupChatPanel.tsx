@@ -8,7 +8,16 @@
 
 import { useCallback, useEffect, useRef } from 'react';
 import type { GroupChatQueueState } from '../../shared/group-chat-types';
-import type { Theme, GroupChat, GroupChatMessage, GroupChatState, Group, Shortcut } from '../types';
+import type {
+	Theme,
+	GroupChat,
+	GroupChatMessage,
+	GroupChatState,
+	Group,
+	Shortcut,
+	QueuedItemEditPatch,
+	ModalSaveOutcome,
+} from '../types';
 import { GroupChatHeader } from './GroupChatHeader';
 import { GroupChatMessages, type GroupChatMessagesHandle } from './GroupChatMessages';
 import { GroupChatInput } from './GroupChatInput';
@@ -61,6 +70,8 @@ interface GroupChatPanelProps {
 	onResumeQueue?: () => void;
 	/** Steer a queued message into the round that is running. */
 	onSteerQueuedItem?: (itemId: string) => void;
+	/** Edit a queued message's text and images. */
+	onEditQueuedItem?: (itemId: string, patch: QueuedItemEditPatch) => Promise<ModalSaveOutcome>;
 	onRemoveQueuedItem?: (itemId: string) => void;
 	onReorderQueuedItems?: (fromIndex: number, toIndex: number) => void;
 	// Markdown toggle (Cmd+E)
@@ -117,6 +128,7 @@ export function GroupChatPanel({
 	queueState,
 	onResumeQueue,
 	onSteerQueuedItem,
+	onEditQueuedItem,
 	onRemoveQueuedItem,
 	onReorderQueuedItems,
 	markdownEditMode,
@@ -273,6 +285,7 @@ export function GroupChatPanel({
 				queueState={queueState}
 				onResumeQueue={onResumeQueue}
 				onSteerQueuedItem={onSteerQueuedItem}
+				onEditQueuedItem={onEditQueuedItem}
 				onRemoveQueuedItem={onRemoveQueuedItem}
 				onReorderQueuedItems={onReorderQueuedItems}
 				enterToSendAI={enterToSendAI}

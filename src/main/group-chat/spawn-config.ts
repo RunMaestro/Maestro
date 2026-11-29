@@ -44,5 +44,6 @@ export function toSpawnGroupChatAgentConfig(
 		isResume: spawn.isResume,
 		ownerAgentId: spawn.ownerAgentId,
 		launchFeature: spawn.launchFeature,
+		nativeTurn: spawn.nativeTurn,
 	};
 }

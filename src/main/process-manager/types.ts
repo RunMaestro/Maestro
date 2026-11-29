@@ -226,6 +226,12 @@ export interface ProcessConfig {
 	codexAppServerSsh?: CodexAppServerSshLaunch;
 	/** Steering channel of a Claude TUI turn on an SSH remote; see RemoteSteeringChannel. */
 	remoteSteering?: RemoteSteeringChannel;
+	/**
+	 * Why a steer cannot reach this turn, when the spawn knows (no transport that takes one
+	 * here). `steer()` refuses with it instead of the bare "no channel" answer. Only read when
+	 * the turn opened no channel.
+	 */
+	steeringUnavailable?: string;
 }
 
 /**

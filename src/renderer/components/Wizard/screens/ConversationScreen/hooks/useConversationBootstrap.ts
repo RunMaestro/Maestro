@@ -55,6 +55,7 @@ export function useConversationBootstrap({
 					sessionCustomEnvVars: state.customEnvVars,
 					existingDocs: existingDocs.length > 0 ? existingDocs : undefined,
 					sshRemoteConfig: state.sessionSshRemoteConfig,
+					additionalDirectories: state.additionalDirectories,
 					claudeTokenSource: getClaudeTokenSourceFields(state),
 					harnessControlMode: state.harnessControlMode,
 				});

@@ -21,6 +21,8 @@ import {
 import { DEFAULT_TAB_DEFAULTS } from '../../agents/rules';
 import { writeCliServerInfoTo } from '../../client/discovery';
 import { requestHostStatus, requestHostStop } from '../../client/host-control';
+import { BridgeConnection } from '../../client/bridge-connection';
+import { HEADLESS_GROUP_CHAT_NO_QUEUE_DETAIL } from '../../../groupChatSteering';
 import type { ClientResult, MaestroClient, MaestroEvent } from '../../client/types';
 import { createWsMaestroClient } from '../../client/ws-client';
 import { foldGroupChat, emptyGroupChat } from '../../groupchat/chat';
@@ -240,6 +242,51 @@ describe('group chats and consults over the wire', () => {
 		await watch.idle();
 		expect((await requestHostStatus(dir)).work.rounds).toBe(0);
 		expect(value(await client.groupChats.get(chatId)).state).toBe('idle');
+	});
+
+	it('steers a running round over the wire, and names why a turn or a queued item cannot take it', async () => {
+		script = (call) =>
+			call.role === 'participant' ? { text: 'working', hold: true } : ROUND(call);
+		const watch = watchChat();
+		const { chatId } = value(
+			await client.groupChats.create({ name: 'Steer', participantIds: ['a1', 'a2'] })
+		);
+		await vi.waitFor(() => expect(provider.callsFor('participant')).toHaveLength(2), {
+			timeout: 10_000,
+		});
+
+		// Two participants work, so the steer must name one; the shared engine says so.
+		expect(value(await client.groupChats.steer(chatId, { message: 'use tabs' }))).toMatchObject({
+			outcome: 'not-steerable',
+			blockedReason: 'ambiguous-target',
+		});
+		// Alpha runs `claude --print` here, which opens no channel: the refusal says why.
+		const refused = value(await client.groupChats.steer(chatId, { message: '@Alpha use tabs' }));
+		expect(refused).toMatchObject({ outcome: 'refused' });
+		expect(refused.detail).toMatch(/not steerable - /);
+		expect(value(await client.groupChats.steer(chatId, { itemId: 'q-1' }))).toEqual({
+			outcome: 'unavailable',
+			detail: HEADLESS_GROUP_CHAT_NO_QUEUE_DETAIL,
+		});
+
+		// The CLI's own connection, as `group-chat edit` sends it: a refusal with the reason.
+		const connection = new BridgeConnection({ userDataDir: dir });
+		await connection.connect();
+		try {
+			const edit = await connection.sendCommand(
+				{ type: 'edit_group_chat_queued_item', chatId, itemId: 'q-1', message: 'x' },
+				'edit_group_chat_queued_item_result'
+			);
+			expect(edit).toMatchObject({
+				success: false,
+				error: expect.stringContaining('keeps no group chat queue'),
+			});
+		} finally {
+			connection.disconnect();
+		}
+
+		value(await client.groupChats.stop(chatId));
+		await watch.idle();
 	});
 
 	it('reads, approves, and runs a staged workflow over the wire', async () => {

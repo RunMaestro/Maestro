@@ -29,6 +29,8 @@ export interface CurrentTurnRead {
 	enrollment?: CurrentTurnCursor;
 	reason?: string;
 	entryCount?: number;
+	/** Host revision assigned when the verified native run began. */
+	runStartedRevision?: number;
 	/** Host-derived monotone maximum for this native turn, including overwritten rows. */
 	observedRisk?: PianolaRisk;
 	lastEntry?: {

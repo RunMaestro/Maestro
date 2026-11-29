@@ -7,10 +7,12 @@
  */
 
 import type { ToolType, LogEntry, ProcessConfig } from '../../../types';
+import type { AdditionalDirectory } from '../../../../shared/types';
 import { getAgentDisplayName } from '../../../../shared/agentMetadata';
 import type { WizardMessage } from '../WizardContext';
 import {
 	generateSystemPrompt,
+	resolveWizardReadableDirectories,
 	parseStructuredOutput,
 	formatUserMessage,
 	isReadyToProceed,
@@ -64,6 +66,8 @@ export interface ConversationConfig extends Pick<
 	claudeTokenSource?: ClaudeTokenSourceFields;
 	/** Native protocol selection for this conversation's turns. */
 	harnessControlMode?: HarnessControlMode;
+	/** Extra folders granted on the Directory screen ("Add Different Folder") */
+	additionalDirectories?: AdditionalDirectory[];
 }
 
 /**
@@ -124,6 +128,8 @@ interface ConversationSession extends Pick<
 	projectName: string;
 	/** Per-run model override, or undefined for the agent's configured model */
 	model?: string;
+	/** Extra folders the wizard may read, already reduced to read-only grants */
+	additionalDirectories?: AdditionalDirectory[];
 	/** Whether the agent process is active */
 	isActive: boolean;
 	/** Includes asynchronous configuration lookup before a process exists. */
@@ -208,10 +214,18 @@ class ConversationManager {
 		}
 
 		const sessionId = generateWizardSessionId();
+		const additionalDirectories = await resolveWizardReadableDirectories(
+			config.additionalDirectories,
+			config.sshRemoteConfig
+		);
+		if (generation !== this.conversationGeneration) {
+			throw new Error('Wizard conversation setup was superseded.');
+		}
 		const systemPrompt = generateSystemPrompt({
 			agentName: config.projectName,
 			agentPath: config.directoryPath,
 			existingDocs: config.existingDocs,
+			additionalDirectories,
 		});
 
 		this.session = {
@@ -225,6 +239,7 @@ class ConversationManager {
 			sessionCustomEnvVars:
 				config.sessionCustomEnvVars === undefined ? undefined : { ...config.sessionCustomEnvVars },
 			sessionCustomEffort: config.sessionCustomEffort,
+			additionalDirectories,
 			isActive: true,
 			systemPrompt,
 			outputBuffer: '',
@@ -820,6 +835,9 @@ class ConversationManager {
 						: {}),
 					// Pass SSH configuration for remote execution
 					sessionSshRemoteConfig: session.sshRemoteConfig,
+					// The wizard's process id names no agent, so the folders granted on the
+					// Directory screen travel inline (native grants such as --add-dir).
+					sessionAdditionalDirectories: session.additionalDirectories,
 					// The wizard's process id names no agent, so the TUI pick travels inline.
 					harnessControlMode: session.harnessControlMode,
 					...getClaudeTokenSourceFields(session.claudeTokenSource),

@@ -66,6 +66,7 @@ export function useBatchBroadcast({ dispatch }: UseBatchBroadcastDeps): UseBatch
 				goalIteration: state.goalIteration,
 				// Delegated work the run is waiting on (both modes).
 				pendingDelegations: state.pendingDelegations,
+				goalLoops: state.goalLoops,
 				// Mirror fields - what a web-desktop client needs to draw the same
 				// Auto Run card the owning client draws. Auto Run is renderer-owned
 				// in-memory state, so this broadcast is the only way a second client
@@ -177,6 +178,10 @@ export function useBatchBroadcast({ dispatch }: UseBatchBroadcastDeps): UseBatch
 									goalIteration:
 										newStateForSession.goalIteration !== prevSessionState.goalIteration
 											? newStateForSession.goalIteration
+											: undefined,
+									goalLoops:
+										newStateForSession.goalLoops !== prevSessionState.goalLoops
+											? newStateForSession.goalLoops
 											: undefined,
 									goalExitReason:
 										newStateForSession.goalExitReason !== prevSessionState.goalExitReason

@@ -15,11 +15,24 @@
  * probe warm-up; and the turn clock.
  */
 
-import { STEERING_SOCKET_ENV_VAR } from '../../chatSteering';
+import { STEERING_SOCKET_ENV_VAR, type RemoteSteeringChannel } from '../../chatSteering';
 import { isWindows } from '../../platformDetection';
 import type { ClaudeTokenMode } from '../../claudeTokenMode';
+import { getAgentDisplayName } from '../../agentMetadata';
+import type { SshRemoteConfig } from '../../types';
 import { logger } from '../host';
-import { getContextWindowValue } from '../launch/agent-args';
+import {
+	applyAgentConfigOverrides,
+	getContextWindowValue,
+	type AgentConfigOverrides,
+	type AgentConfigResolution,
+} from '../launch/agent-args';
+import {
+	buildNativeRpcBaseArgs,
+	nativeRpcProtocol,
+	supportsNativeSteering,
+	type NativeRpcProtocol,
+} from '../providers/native-control';
 import type { AgentLaunchInput } from '../launch/launch-plan';
 import {
 	resolvePromptDelivery,
@@ -39,9 +52,13 @@ import {
 	type SshRemoteResolveResult,
 } from '../launch/ssh-remote-resolver';
 import { promptExceedsArgvLimit } from '../launch/prompt-delivery';
-import { sshUnresolvedRemoteMessage, wrapSpawnWithSsh } from '../launch/ssh-spawn-wrapper';
+import {
+	sshUnresolvedRemoteMessage,
+	withQuerySource,
+	wrapSpawnWithSsh,
+} from '../launch/ssh-spawn-wrapper';
 import type { WindowsSpawnConfig } from './windows-spawn';
-import type { GroupChatSpawn } from './types';
+import type { GroupChatNativeTurn, GroupChatSpawn } from './types';
 
 const LOG_CONTEXT = '[GroupChatSpawn]';
 
@@ -69,6 +86,64 @@ export interface GroupChatSpawnDeps {
 	 * leaves it out and the turn opens no channel.
 	 */
 	steeringSocketPath?(processId: string): string;
+	/**
+	 * The host runs the native control adapters (the SDK and RPC spawners) a `nativeTurn` asks
+	 * for. A host without them leaves it out and every turn stays on its CLI transport.
+	 */
+	nativeControl?: boolean;
+	/**
+	 * Steering a maestro-p turn on an SSH remote through the relay its maestro-p serves: whether
+	 * the probed remote's maestro-p advertised it (`undefined` when never probed), and a fresh
+	 * socket for one turn. A host that cannot steer remote turns leaves it out.
+	 */
+	remoteSteering?: {
+		canSteer(remoteId: string): boolean | undefined;
+		socketFor(processId: string): string;
+	};
+}
+
+/**
+ * The settings a native control adapter needs for one group chat turn, read from the same
+ * resolution that built its CLI args so both transports run the same model, effort and access.
+ * Pi/OMP also get their RPC launch args, built from the same overrides.
+ */
+export function groupChatNativeTurn(
+	agent: GroupChatSpawn['agent'],
+	resolution: Pick<AgentConfigResolution, 'modelId' | 'effort'>,
+	overrides: AgentConfigOverrides,
+	permissionMode: GroupChatNativeTurn['permissionMode']
+): GroupChatNativeTurn {
+	const rpcBaseArgs = buildNativeRpcBaseArgs(agent, permissionMode);
+	return {
+		permissionMode,
+		...(resolution.modelId ? { modelId: resolution.modelId } : {}),
+		...(resolution.effort ? { effort: resolution.effort } : {}),
+		...(rpcBaseArgs
+			? {
+					nativeRpcArgs: applyAgentConfigOverrides(agent, rpcBaseArgs, {
+						...overrides,
+						readOnlyMode: permissionMode === 'readonly',
+					}).args,
+				}
+			: {}),
+	};
+}
+
+/**
+ * A turn's SSH launch as planned, for a host that opens a second launch on the same remote
+ * beside the wrapper's script (the Codex app-server launch, which takes `turn/steer`).
+ */
+export interface GroupChatRemoteTurn {
+	remote: SshRemoteConfig;
+	/** The agent's binary on the remote. */
+	remoteCommand: string;
+	/** The headless args the wrapper's script runs. */
+	args: string[];
+	/** The turn's working directory on the remote. */
+	cwd: string;
+	/** The env the wrapper's script exports. */
+	env: Record<string, string>;
+	prompt?: string;
 }
 
 /** The process a turn starts, in the fields both hosts read. */
@@ -96,6 +171,20 @@ export interface PreparedGroupChatSpawn {
 	sendPromptViaStdinRaw?: boolean;
 	sshStdinScript?: string;
 	sshRemoteCommand?: string;
+	/**
+	 * Run on the provider's native control adapter, which takes a steer mid-turn. Set only for a
+	 * `nativeTurn` the host can carry; the CLI args stay as the adapter's fallback.
+	 */
+	native?: GroupChatNativeTurn & { nativeRpcProtocol?: NativeRpcProtocol };
+	/** The steering relay of a maestro-p turn on an SSH remote. */
+	remoteSteering?: RemoteSteeringChannel;
+	/** The SSH launch as planned, when the turn runs on a remote. */
+	remoteTurn?: GroupChatRemoteTurn;
+	/**
+	 * Why a steer cannot reach this turn, when the plan already knows (no transport for the
+	 * provider here, an outdated remote maestro-p). Worded to follow "not steerable: ".
+	 */
+	steeringUnavailable?: string;
 }
 
 /**
@@ -256,6 +345,38 @@ export async function prepareGroupChatSpawn(
 		}
 	}
 
+	// A round turn asks for a transport the user can steer. maestro-p already is one (the socket
+	// above, or the remote relay below); otherwise the provider's native adapter is, where it
+	// has one that takes a steer and the host runs it. The token source is never changed: a
+	// Claude API turn moves from `claude --print` to the Agent SDK, which bills the same way.
+	const providerName = getAgentDisplayName(providerId);
+	let native: PreparedGroupChatSpawn['native'];
+	let steeringUnavailable: string | undefined;
+	if (spawn.nativeTurn && claudeDecision.mode !== 'interactive') {
+		if (!supportsNativeSteering(providerId)) {
+			// Codex steers through app-server, which the host routes itself.
+			if (providerId !== 'codex') {
+				steeringUnavailable = `${providerName} has no transport that takes a message mid-turn`;
+			}
+		} else if (!deps.nativeControl) {
+			steeringUnavailable = `this host does not run ${providerName}'s native control transport`;
+		} else if (sshRemoteConfig?.enabled) {
+			steeringUnavailable =
+				`${providerName} takes a steer only on its native control transport, which runs on ` +
+				'this computer only, and this agent runs on an SSH remote';
+		} else if (fileDelivery || spawn.promptBlocks !== undefined) {
+			steeringUnavailable = `${providerName}'s native control transport cannot carry this turn's prompt`;
+		} else {
+			const rpcProtocol = nativeRpcProtocol(providerId);
+			native = {
+				...spawn.nativeTurn,
+				...(rpcProtocol ? { nativeRpcProtocol: rpcProtocol } : {}),
+			};
+		}
+	}
+	let remoteSteering: RemoteSteeringChannel | undefined;
+	let remoteTurn: GroupChatRemoteTurn | undefined;
+
 	// Apply SSH wrapping if configured
 	if (sshRemoteConfig?.enabled && !sshStore) {
 		throw new Error(
@@ -283,6 +404,42 @@ export async function prepareGroupChatSpawn(
 			);
 		}
 		const remoteArgs = fileArgs ?? args;
+		// Steering a remote maestro-p turn: the same rule a tab spawn follows (a TUI turn gets a
+		// channel when its maestro-p serves the relay), with the socket on the REMOTE.
+		if (remoteInteractive && remote && !deps.remoteSteering) {
+			steeringUnavailable = `this host cannot reach the steering relay of the maestro-p on ${remote.name}`;
+		} else if (remoteInteractive && remote && deps.remoteSteering) {
+			const canSteer = deps.remoteSteering.canSteer(remote.id);
+			if (canSteer === true) {
+				remoteSteering = {
+					remote: structuredClone(remote),
+					command: remoteInteractive.command,
+					socket: deps.remoteSteering.socketFor(processId),
+				};
+			} else {
+				steeringUnavailable =
+					canSteer === false
+						? `the maestro-p on ${remote.name} predates steering - update it there to steer its turns`
+						: `Maestro could not confirm that the maestro-p on ${remote.name} takes a steer`;
+			}
+		}
+		const remoteEnvVars: Record<string, string> = {
+			...(customEnvVars ?? {}),
+			...(remoteInteractive?.env ?? {}),
+			...(remoteSteering ? { [STEERING_SOCKET_ENV_VAR]: remoteSteering.socket } : {}),
+		};
+		// The turn expands its socket's `~/` with the HOME it runs under; the relay must too.
+		if (remoteSteering && remoteEnvVars.HOME) remoteSteering.env = { HOME: remoteEnvVars.HOME };
+		if (remote) {
+			remoteTurn = {
+				remote: structuredClone(remote),
+				remoteCommand,
+				args: [...remoteArgs],
+				cwd,
+				env: withQuerySource(remoteEnvVars, undefined),
+				...(spawnPrompt !== undefined ? { prompt: spawnPrompt } : {}),
+			};
+		}
 		const sshWrapped = await wrapSpawnWithSsh(
 			{
 				command: baseCommand,
@@ -290,9 +447,7 @@ export async function prepareGroupChatSpawn(
 				cwd,
 				prompt: spawnPrompt,
 				...(fileDelivery ? { promptArtifact: fileDelivery.artifact } : {}),
-				customEnvVars: remoteInteractive
-					? { ...(customEnvVars ?? {}), ...remoteInteractive.env }
-					: customEnvVars,
+				customEnvVars: remoteInteractive || remoteSteering ? remoteEnvVars : customEnvVars,
 				promptArgs: agent.promptArgs,
 				noPromptSeparator: agent.noPromptSeparator,
 				agentBinaryName: remoteInteractive ? remoteInteractive.command : remoteCommand,
@@ -386,6 +541,10 @@ export async function prepareGroupChatSpawn(
 		sendPromptViaStdinRaw,
 		sshStdinScript: spawnSshStdinScript,
 		sshRemoteCommand: spawnSshRemoteCommand,
+		...(native ? { native } : {}),
+		...(remoteSteering ? { remoteSteering } : {}),
+		...(remoteTurn ? { remoteTurn } : {}),
+		...(steeringUnavailable ? { steeringUnavailable } : {}),
 	};
 }
 

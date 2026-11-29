@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { useGroupChatStore } from '../../../../../renderer/stores/groupChatStore';
 import {
 	AGENT_MODES,
 	createMockSession,
@@ -956,7 +957,7 @@ describe('QuickActions command builders', () => {
 		expect(debugCommandIds).toContain('debugAgentProbe');
 	});
 
-	it('offers a rollback command that opens Check for Updates on its rollback list', () => {
+	it('offers one Check for Updates or Rollback command', () => {
 		const close = vi.fn();
 		const setUpdateCheckModalOpen = vi.fn();
 		const commands = buildSupportCommands({
@@ -977,10 +978,11 @@ describe('QuickActions command builders', () => {
 			shortcuts: {},
 		} as Parameters<typeof buildSupportCommands>[0]);
 
-		const rollback = commands.find((c) => c.id === 'updateRollback');
-		expect(rollback?.label).toBe('Roll Back to an Earlier Version');
-		rollback!.action();
-		expect(setUpdateCheckModalOpen).toHaveBeenCalledWith(true, 'rollback');
+		expect(commands.find((c) => c.id === 'updateRollback')).toBeUndefined();
+		const updates = commands.find((c) => c.id === 'updateCheck');
+		expect(updates?.label).toBe('Check for Updates or Rollback');
+		updates!.action();
+		expect(setUpdateCheckModalOpen).toHaveBeenCalledWith(true);
 		expect(close).toHaveBeenCalledWith(false);
 	});
 
@@ -1370,7 +1372,7 @@ describe('agent-switch window scoping', () => {
 		).toBeUndefined();
 	});
 
-	it('withholds editLastQueuedMessage while a group chat owns the view', () => {
+	it("offers Edit Last Queued Message and Steer Running Turn for the room's queue in a group chat", () => {
 		const session = createMockSession({
 			id: 's1',
 			executionQueue: [{ id: 'q1', type: 'message', text: 'hello' }] as any,
@@ -1395,11 +1397,28 @@ describe('agent-switch window scoping', () => {
 		};
 
 		expect(buildFeatureCommands(args).find((a) => a.id === 'editLastQueuedMessage')).toBeDefined();
-		expect(
-			buildFeatureCommands({ ...args, activeGroupChatId: 'chat-1' }).find(
-				(a) => a.id === 'editLastQueuedMessage'
-			)
-		).toBeUndefined();
+
+		useGroupChatStore.setState({
+			groupChatQueues: {
+				'chat-1': {
+					items: [
+						{ id: 'r1', timestamp: 1, text: 'a' },
+						{ id: 'r2', timestamp: 2, text: 'b' },
+					],
+					paused: false,
+				},
+			},
+		} as never);
+		try {
+			const room = buildFeatureCommands({ ...args, activeGroupChatId: 'chat-1' });
+			// Counts the ROOM's queue, not the one item queued on the agent under it.
+			expect(room.find((a) => a.id === 'editLastQueuedMessage')?.subtext).toBe(
+				'Edit the newest of 2 queued messages in this room'
+			);
+			expect(room.find((a) => a.id === 'steerSend')).toBeDefined();
+		} finally {
+			useGroupChatStore.setState({ groupChatQueues: {} } as never);
+		}
 	});
 
 	it('lists Queue Held for an AI-mode agent and withholds it over a group chat', () => {

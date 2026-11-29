@@ -352,3 +352,91 @@ describe('ProcessManager.steer on Codex', () => {
 		});
 	});
 });
+
+describe('ProcessManager.steer on a turn whose spawn knew it has no channel', () => {
+	let pm: ProcessManager;
+
+	beforeEach(() => {
+		captured.socketSteers.length = 0;
+		captured.child.length = 0;
+		pm = new ProcessManager(undefined, { appVersion: '9.9.9' });
+	});
+
+	/** Spawn on the CLI stub, then register the process the stub does not. */
+	function spawnTurn(sessionId: string, extra: Partial<ProcessConfig> = {}): void {
+		pm.spawn({
+			sessionId,
+			toolType: 'opencode',
+			cwd: os.tmpdir(),
+			command: 'opencode',
+			args: [],
+			prompt: 'hi',
+			...extra,
+		});
+		captured.appServerProcesses!.set(sessionId, {
+			sessionId,
+			toolType: 'opencode',
+		} as unknown as ManagedProcess);
+	}
+
+	it('refuses with the reason the spawn recorded, without dialing a socket', async () => {
+		spawnTurn('group-chat-c-participant-P-1', {
+			steeringUnavailable: 'OpenCode has no transport that takes a message mid-turn',
+		});
+
+		const result = await pm.steer('group-chat-c-participant-P-1', 'use tabs');
+
+		expect(result).toMatchObject({
+			verdict: 'refused',
+			refusal: 'not-running',
+			detail:
+				'this turn is not steerable - OpenCode has no transport that takes a message mid-turn',
+		});
+		expect(captured.socketSteers).toEqual([]);
+	});
+
+	it('forgets the reason when the next spawn of the same id names none', async () => {
+		spawnTurn('group-chat-c-moderator-1', { steeringUnavailable: 'no transport' });
+		spawnTurn('group-chat-c-moderator-1');
+
+		await pm.steer('group-chat-c-moderator-1', 'use tabs');
+
+		expect(captured.socketSteers).toHaveLength(1);
+	});
+
+	it('forgets the reason once the turn exits', async () => {
+		spawnTurn('group-chat-c-moderator-2', { steeringUnavailable: 'no transport' });
+		captured.appServerProcesses!.delete('group-chat-c-moderator-2');
+		pm.emit('exit', 'group-chat-c-moderator-2', 0);
+		captured.appServerProcesses!.set('group-chat-c-moderator-2', {
+			sessionId: 'group-chat-c-moderator-2',
+			toolType: 'opencode',
+		} as unknown as ManagedProcess);
+
+		await pm.steer('group-chat-c-moderator-2', 'use tabs');
+
+		expect(captured.socketSteers).toHaveLength(1);
+	});
+
+	it('names a native adapter that fell back to the CLI', async () => {
+		const config = {
+			sessionId: 'group-chat-c-moderator-3',
+			toolType: 'claude-code',
+			cwd: os.tmpdir(),
+			command: 'claude',
+			args: [],
+			prompt: 'hi',
+			harnessControlMode: 'native',
+		} as ProcessConfig;
+		(pm as unknown as { fallbackToCli(c: ProcessConfig): SpawnResult }).fallbackToCli(config);
+		captured.appServerProcesses!.set(config.sessionId, {
+			sessionId: config.sessionId,
+			toolType: 'claude-code',
+		} as unknown as ManagedProcess);
+
+		const result = await pm.steer(config.sessionId, 'use tabs');
+
+		expect(result.detail).toMatch(/native control transport could not start/);
+		expect(captured.socketSteers).toEqual([]);
+	});
+});

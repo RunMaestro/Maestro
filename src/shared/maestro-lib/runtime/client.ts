@@ -309,6 +309,9 @@ export function createRuntimeClient(deps: RuntimeClientDeps): MaestroClient {
 				Promise.resolve(gate('groupChats.create', true) ?? deps.groupChats.create(input)),
 			send: (chatId, message) =>
 				Promise.resolve(gate('groupChats.send', true) ?? deps.groupChats.send(chatId, message)),
+			// A steer types into a running turn and writes the chat's log, as a send does.
+			steer: (chatId, request) =>
+				Promise.resolve(gate('groupChats.steer', true) ?? deps.groupChats.steer(chatId, request)),
 			// Stopping only reduces what runs, so it stays available when fenced.
 			stop: (chatId) => guarded('groupChats.stop', () => deps.groupChats.stop(chatId)),
 			// Reading the run is always allowed; approving sends a message and cancelling writes the run.

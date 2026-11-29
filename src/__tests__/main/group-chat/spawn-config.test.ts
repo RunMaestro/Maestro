@@ -21,6 +21,7 @@ describe('toSpawnGroupChatAgentConfig', () => {
 		debugLabel: 'label',
 		maxWaitSeconds: 600,
 		acceptWorkspaceTrust: true,
+		nativeTurn: { permissionMode: 'readonly', modelId: 'm' },
 	};
 
 	it('carries every field of the library spawn across, renaming the two ids', () => {
@@ -49,6 +50,7 @@ describe('toSpawnGroupChatAgentConfig', () => {
 			debugLabel: 'label',
 			maxWaitSeconds: 600,
 			acceptWorkspaceTrust: true,
+			nativeTurn: { permissionMode: 'readonly', modelId: 'm' },
 		});
 	});
 

@@ -146,6 +146,12 @@ export function createGroupChatApi() {
 		/** Steer a queued message into the running round. Resolves a GroupChatSteerResult. */
 		queueSteer: (id: string, itemId: string): Promise<GroupChatSteerResult> =>
 			ipcRenderer.invoke('groupChat:queueSteer', id, itemId),
+		/** Steer new text into the running round. Queues nothing; resolves a GroupChatSteerResult. */
+		steerNew: (id: string, text: string, readOnly?: boolean): Promise<GroupChatSteerResult> =>
+			ipcRenderer.invoke('groupChat:steerNew', id, text, readOnly),
+		/** Edit one queued message. Resolves `{ state, outcome }`. */
+		queueEdit: (id: string, itemId: string, patch: { text: string; images?: string[] }) =>
+			ipcRenderer.invoke('groupChat:queueEdit', id, itemId, patch),
 		onQueueState: (callback: (groupChatId: string, state: unknown) => void) => {
 			const handler = (_e: unknown, groupChatId: string, state: unknown) =>
 				callback(groupChatId, state);

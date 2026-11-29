@@ -313,6 +313,43 @@ describe('program-loop target registration', () => {
 });
 
 describe('scope acknowledgement', () => {
+	it('forwards an enabled proposal through native approval and preserves a host refusal', async () => {
+		sendCommand.mockResolvedValueOnce({
+			ok: true,
+			result: {
+				targets: [],
+				migration: {
+					status: 'NeedsConfiguration',
+					reason: 'Migration cursor unavailable: fixture/tab',
+				},
+			},
+		});
+		await pianolaSuperviseScope({
+			manager: 'manager',
+			label: 'Scope',
+			agents: 'agent',
+			enable: true,
+			requestOwnerApproval: true,
+			json: true,
+		});
+		expect(sendCommand).toHaveBeenLastCalledWith(
+			expect.objectContaining({
+				args: [expect.objectContaining({ enabled: true }), { requestOwnerApproval: true }],
+			}),
+			'bridge.response',
+			70_000
+		);
+		expect(JSON.parse(String(logSpy.mock.calls.at(-1)![0]))).toMatchObject({
+			success: false,
+			migration: {
+				status: 'NeedsConfiguration',
+				reason: 'Migration cursor unavailable: fixture/tab',
+			},
+		});
+		expect(process.exitCode).toBe(1);
+		process.exitCode = 0;
+	});
+
 	it('reports Unknown on transport timeout and never retries a possible commit', async () => {
 		sendCommand.mockRejectedValueOnce(new CommandTimeoutError('bridge.response'));
 		const before = sendCommand.mock.calls.length;

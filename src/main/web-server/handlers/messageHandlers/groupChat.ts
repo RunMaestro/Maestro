@@ -236,6 +236,52 @@ export function handleSteerGroupChat(
 }
 
 /**
+ * Handle edit_group_chat_queued_item - change the text of one queued message,
+ * the same edit the pencil on a queued card makes. The outcome is always sent
+ * back: a refusal (in flight, gone, empty) is an answer, not a failure.
+ */
+export function handleEditGroupChatQueuedItem(
+	ctx: MessageHandlerContext,
+	client: WebClient,
+	message: WebClientMessage
+): void {
+	const reply = { requestId: message.requestId };
+	const { chatId, itemId } = message;
+	const text = message.message;
+	if (!chatId || typeof chatId !== 'string') {
+		ctx.sendError(client, 'Missing chatId', reply);
+		return;
+	}
+	if (!itemId || typeof itemId !== 'string') {
+		ctx.sendError(client, 'Missing itemId', reply);
+		return;
+	}
+	if (typeof text !== 'string') {
+		ctx.sendError(client, 'Missing message', reply);
+		return;
+	}
+	if (!ctx.callbacks.editGroupChatQueuedItem) {
+		ctx.sendError(client, 'Group chat queue editing not configured', reply);
+		return;
+	}
+	ctx.callbacks
+		.editGroupChatQueuedItem(chatId, itemId, text)
+		.then(({ outcome }) => {
+			ctx.send(client, {
+				type: 'edit_group_chat_queued_item_result',
+				success: outcome === 'saved',
+				chatId,
+				itemId,
+				outcome,
+				requestId: message.requestId,
+			});
+		})
+		.catch((error) => {
+			ctx.sendError(client, `Failed to edit the queued message: ${error.message}`, reply);
+		});
+}
+
+/**
  * Handle group_chat_workflow message - read, approve, or cancel a chat's staged
  * workflow run. Answered by MAIN, the same function the Stage Strip calls. A
  * refusal (no plan waiting, nothing to cancel) is an answer, not an error.

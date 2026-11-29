@@ -59,7 +59,11 @@ import { notifyToast } from '../../stores/notificationStore';
 import { describeGlobalHotkeyStatus, globalHotkeyLabel } from '../../../shared/global-hotkeys';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 import { logger } from '../../utils/logger';
-import type { TypographySurface } from '../../../shared/typography';
+import type {
+	HeadingLevel,
+	HeadingTypography,
+	TypographySurface,
+} from '../../../shared/typography';
 import type { TypographyPresetId } from '../../../shared/typographyPresets';
 import type { TypographySnapshot } from '../../../shared/typographySnapshot';
 import {
@@ -131,6 +135,10 @@ export interface UseSettingsReturn {
 	setSurfaceFontFamily: (surface: TypographySurface, value: string) => void;
 	setSurfaceFontSize: (surface: TypographySurface, value: number) => void;
 	setFontZoom: (value: number) => void;
+	headingTypography: HeadingTypography;
+	setHeadingFontFamily: (level: HeadingLevel, value: string) => void;
+	setHeadingFontSize: (level: HeadingLevel, value: number) => void;
+	resetHeadingTypography: (level?: HeadingLevel) => void;
 	resetTypography: (id: TypographyPresetId) => void;
 	typographySnapshot: TypographySnapshot | null;
 	saveTypographySnapshot: () => void;

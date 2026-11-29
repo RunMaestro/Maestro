@@ -49,7 +49,12 @@ import {
 import { createGroupChatOperations } from '../groupchat/chat-ops';
 import { runGroupChatWorkflowAction } from '../groupchat/workflow/actions';
 import { groupChatAutoRunSummary } from '../groupchat/autorun-summary';
-import { readLog } from '../groupchat/log';
+import { appendToLog, readLog } from '../groupchat/log';
+import {
+	GROUP_CHAT_STEER_BLOCKED_DETAILS,
+	HEADLESS_GROUP_CHAT_NO_QUEUE_DETAIL,
+	groupChatSteerBlockedReason,
+} from '../../groupChatSteering';
 import { createGroupChatEngine, findSessionForParticipantName } from '../groupchat/router';
 import { toGroupChatSessionInfo, type MentionableSession } from '../groupchat/session-info';
 import { filterLiveAgents } from '../../agentVisibility';
@@ -307,12 +312,45 @@ export function createRuntimeGroupChats(options: RuntimeGroupChatsOptions): Runt
 		onOutput: (processId, chunk) => engine.liveOutput(processId, chunk),
 		onSessionId: (processId, sessionId) => engine.sessionAnnounced(processId, sessionId),
 		onUsage: (processId, usage) => engine.usageReported(processId, usage),
-		onEnd: (processId, completed) => {
+		// A steer the turn never took is gone: this host has no queue to put it back in, so the
+		// room says so and the user sends it again.
+		onSteeringVerdict: (processId, verdict) => {
+			const returned = engine.steeringVerdict(processId, verdict);
+			if (returned) {
+				void postSystemLine(
+					returned.groupChatId,
+					`↩️ The turn ended before it took your steered message, so it never reached the room. Send it again: ${returned.text}`
+				);
+			}
+		},
+		onEnd: async (processId, completed) => {
+			// Nobody knows whether these were seen, so they are not sent again for the user.
+			for (const steer of engine.unsettledSteersOnExit(processId)) {
+				await postSystemLine(
+					steer.groupChatId,
+					`⚠️ A turn ended without saying whether it took your steered message. Check the room before sending it again: ${steer.text}`
+				);
+			}
 			const providerId = participantProviders.get(processId);
 			participantProviders.delete(processId);
 			return engine.turnEnded(turnEndOf(processId, completed, providerId), launcher);
 		},
 	});
+
+	/** A system line in a room's log, told to clients as any line is. Never rejects. */
+	async function postSystemLine(chatId: string, content: string): Promise<void> {
+		try {
+			const chat = await store.loadGroupChat(chatId);
+			if (!chat) return;
+			await appendToLog(chat.logPath, 'system', content);
+			sink.message(chatId, { timestamp: new Date(now()).toISOString(), from: 'system', content });
+		} catch (error) {
+			logger.warn(`Posting a steer notice to ${chatId} failed: ${errorText(error)}`, LOG_CONTEXT);
+		}
+	}
+
+	/** Chats a steer is being handed to right now: one at a time, as the desktop's send latch. */
+	const steering = new Set<string>();
 	const launcher: GroupChatLauncher = {
 		runner: {
 			start: async (spawn) => {
@@ -579,6 +617,51 @@ export function createRuntimeGroupChats(options: RuntimeGroupChatsOptions): Runt
 				return ok(undefined);
 			} catch (error) {
 				return fail(method, isMissingChat(error) ? 'not-found' : 'failed', errorText(error));
+			}
+		},
+
+		steer: async (chatId, request) => {
+			const method: ClientMethod = 'groupChats.steer';
+			const hasItem = typeof request.itemId === 'string' && request.itemId.length > 0;
+			const text = request.message?.trim() ?? '';
+			if (hasItem === text.length > 0) {
+				return fail(method, 'invalid', 'Pass a queued item id or a message, not both.');
+			}
+			if (!(await store.loadGroupChat(chatId).catch(() => null))) {
+				return fail(method, 'not-found', `No group chat ${chatId}.`);
+			}
+			// A send is refused while a round runs here (B22), so nothing ever waits in a queue.
+			if (hasItem)
+				return ok({ outcome: 'unavailable', detail: HEADLESS_GROUP_CHAT_NO_QUEUE_DETAIL });
+			const blocked = groupChatSteerBlockedReason({ busy: stateOf(chatId) !== 'idle', text });
+			if (blocked) {
+				return ok({
+					outcome: 'not-steerable',
+					blockedReason: blocked,
+					detail: GROUP_CHAT_STEER_BLOCKED_DETAILS[blocked],
+				});
+			}
+			if (steering.has(chatId)) {
+				return ok({
+					outcome: 'not-steerable',
+					blockedReason: 'steer-in-flight',
+					detail: GROUP_CHAT_STEER_BLOCKED_DETAILS['steer-in-flight'],
+				});
+			}
+			steering.add(chatId);
+			try {
+				// The shared engine picks the turn, types it, and records it in the room.
+				return ok(
+					await engine.steerRunningRound(
+						chatId,
+						{ text, readOnly: request.readOnly === true },
+						(processId, typed) => background.steer(processId, typed)
+					)
+				);
+			} catch (error) {
+				return fail(method, isMissingChat(error) ? 'not-found' : 'failed', errorText(error));
+			} finally {
+				steering.delete(chatId);
 			}
 		},
 

@@ -1049,15 +1049,19 @@ export function markTabRunningTurn(tab: AITab, item: QueuedItem, session: Sessio
  * has to settle that state itself, or the tab blinks forever with nothing behind
  * it (see `cancelRetry` - a cancelled auto-retry whose resend never spawned).
  *
- * A tab the user closed mid-turn lives on in `orphanedThinkingTabs` purely so the
- * pill keeps counting it, so settling one retires the orphan outright.
+ * Keep a closed tab as an idle queue target while it still has queued work.
+ * Once its queue is empty, settling the turn retires the orphan.
  */
 export function settleTabThinkingState(session: Session, tabId: string): Session {
-	const aiTabs = session.aiTabs.map((tab) =>
-		tab.id === tabId ? { ...tab, state: 'idle' as const, thinkingStartTime: undefined } : tab
-	);
-	const orphans = session.orphanedThinkingTabs?.filter((tab) => tab.id !== tabId);
-	const stillThinking = aiTabs.some((tab) => tab.state === 'busy') || !!orphans?.length;
+	const settle = (tab: AITab): AITab =>
+		tab.id === tabId ? { ...tab, state: 'idle', thinkingStartTime: undefined } : tab;
+	const aiTabs = session.aiTabs.map(settle);
+	const hasQueuedWork = session.executionQueue?.some((item) => item.tabId === tabId);
+	const orphans = session.orphanedThinkingTabs
+		?.filter((tab) => tab.id !== tabId || hasQueuedWork)
+		.map(settle);
+	const stillThinking =
+		aiTabs.some((tab) => tab.state === 'busy') || !!orphans?.some((tab) => tab.state === 'busy');
 
 	return {
 		...session,
@@ -1086,7 +1090,7 @@ export function settleTabThinkingState(session: Session, tabId: string): Session
 export function settleAgentStateFromTabs(session: Session): Session {
 	const running = [
 		...(session.aiTabs?.filter((tab) => tab.state === 'busy') ?? []),
-		...(session.orphanedThinkingTabs ?? []),
+		...(session.orphanedThinkingTabs?.filter((tab) => tab.state === 'busy') ?? []),
 	];
 	const stillThinking = running.length > 0;
 	const starts = running.flatMap((tab) => tab.thinkingStartTime ?? []);

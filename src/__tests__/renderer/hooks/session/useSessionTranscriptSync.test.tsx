@@ -1,3 +1,4 @@
+import { NativeCurrentTurns } from '../../../../main/pianola/current-turn';
 import { buildNewAgentRecord } from '../../../../shared/newAgentRecord';
 import * as permissionRegistry from '../../../../main/permission-relay/registry';
 import { act, renderHook } from '@testing-library/react';
@@ -8,7 +9,7 @@ import { useAgentDataListener } from '../../../../renderer/hooks/agent/internal/
 import { useAgentStderrListener } from '../../../../renderer/hooks/agent/internal/useAgentStderrListener';
 import { useAgentToolExecutionListener } from '../../../../renderer/hooks/agent/internal/useAgentToolExecutionListener';
 import { useAgentUserInputListener } from '../../../../renderer/hooks/agent/internal/useAgentUserInputListener';
-import { useSessionStore } from '../../../../renderer/stores/sessionStore';
+import { updateAiTab, useSessionStore } from '../../../../renderer/stores/sessionStore';
 import { createMockSession } from '../../../helpers/mockSession';
 import { createMockAITab } from '../../../helpers/mockTab';
 import type { LogEntry, TerminalTab } from '../../../../renderer/types';
@@ -88,6 +89,53 @@ beforeEach(() => {
 });
 
 describe('owning host transcript identities', () => {
+	it('publishes an independent runtime update without revoking the native user boundary', async () => {
+		const native = new NativeCurrentTurns();
+		native.setEnabled(true);
+		vi.mocked(window.maestro.sessions.publishTranscript).mockImplementation(async (patch) => {
+			published.push(structuredClone(patch));
+			native.commit(patch);
+			return true;
+		});
+		const binding = {
+			agentId: 'host',
+			tabId: 'tab',
+			createdAt: 1,
+			provider: 'codex',
+			agentSessionId: null,
+			open: true,
+		};
+		renderHook(() => useSessionTranscriptSync(ready));
+		await act(async () =>
+			useSessionStore.setState({
+				sessions: [
+					createMockSession({
+						id: 'host',
+						toolType: 'codex',
+						aiTabs: [createMockAITab({ id: 'tab', createdAt: 1, logs: [] })],
+					}),
+				],
+			})
+		);
+		const before = native.read(binding);
+		expect(before).toMatchObject({ status: 'incomplete', reason: 'missing-native-boundary' });
+		const user: LogEntry = { id: 'submitted', source: 'user', text: 'Start', timestamp: 2 };
+		act(() => updateAiTab('host', 'tab', (tab) => ({ ...tab, logs: [user], state: 'busy' })));
+		act(() => updateAiTab('host', 'tab', (tab) => ({ ...tab, statusMessage: 'Preparing' })));
+		const [rowPatch, runtimePatch] = published.filter((patch) => patch.tabId === 'tab').slice(-2);
+		expect(rowPatch).toMatchObject({ upserts: [user], orderIds: ['submitted'] });
+		expect(runtimePatch).toMatchObject({
+			upserts: [],
+			removedIds: [],
+			orderIds: [],
+			observation: { sequence: rowPatch.observation!.sequence + 1 },
+			runtime: { statusMessage: 'Preparing' },
+		});
+		expect(() =>
+			native.assertHandoverDispatch(before.cursor, user.id, user.text, undefined)
+		).not.toThrow();
+	});
+
 	// Parity R29: a desktop host's turn end reaches a Federation client before this window's exit
 	// listener flushes the output batch. A read begun at that end must still hold the reply, or the
 	// client drops its live copy of the reply for a blank.

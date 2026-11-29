@@ -4,7 +4,8 @@
  * Two surfaces offer it (the Cmd+Shift+E shortcut and the command palette's
  * "Edit Last Queued Message" entry) and both route here, so they cannot drift
  * on which item they pick, which tab they land on, or what they say when there
- * is nothing to edit.
+ * is nothing to edit. In a group chat it edits the room's queue, which is drawn
+ * above the room composer and opens the same modal.
  *
  * Everything is read from the stores at call time rather than from a render
  * snapshot: the pencil on a queued row reads live props, so a stale snapshot is
@@ -17,6 +18,10 @@ import { useGroupChatStore } from '../stores/groupChatStore';
 import { useUIStore } from '../stores/uiStore';
 import { notifyCenterFlash } from '../stores/centerFlashStore';
 import { aiTabFocusFields, setActiveTab } from '../utils/tabHelpers';
+import type { GroupChatQueuedItem } from '../../shared/group-chat-types';
+import { groupChatQueueEditRefusal } from '../../shared/groupChatQueueModel';
+import { ipcErrorMessage } from '../../shared/serializeError';
+import type { ModalSaveOutcome, QueuedItemEditPatch } from '../types';
 
 /**
  * Open the edit modal on the newest queued message, reporting why not when
@@ -24,8 +29,9 @@ import { aiTabFocusFields, setActiveTab } from '../utils/tabHelpers';
  * is what the keyboard path uses to decide whether the shortcut counts as used.
  */
 export function requestEditLastQueuedMessage(): boolean {
-	if (useGroupChatStore.getState().activeGroupChatId) {
-		return false;
+	const { activeGroupChatId, groupChatQueues } = useGroupChatStore.getState();
+	if (activeGroupChatId) {
+		return requestEditLastGroupChatQueuedMessage(groupChatQueues[activeGroupChatId]?.items ?? []);
 	}
 
 	const session = selectActiveSession(useSessionStore.getState()) ?? undefined;
@@ -77,4 +83,45 @@ export function requestEditLastQueuedMessage(): boolean {
 	}
 	useUIStore.getState().setEditingQueuedItemId(target.id);
 	return true;
+}
+
+/**
+ * The room's half of {@link requestEditLastQueuedMessage}: the newest message
+ * that can still change. One already on its way to the moderator cannot.
+ */
+function requestEditLastGroupChatQueuedMessage(items: readonly GroupChatQueuedItem[]): boolean {
+	const target = [...items].reverse().find((item) => !item.sending);
+	if (!target) {
+		notifyCenterFlash({
+			message:
+				items.length > 0 ? 'The queued message is already being sent' : 'Nothing queued to edit',
+			color: 'yellow',
+		});
+		return false;
+	}
+	useUIStore.getState().setEditingQueuedItemId(target.id);
+	return true;
+}
+
+/**
+ * Save the edit modal of a group chat queued message. MAIN owns the room's queue,
+ * so the answer comes from there; the modal stays open with the reason when the
+ * message can no longer change (already sending, already sent).
+ */
+export async function saveGroupChatQueuedItemEdit(
+	groupChatId: string,
+	itemId: string,
+	patch: Pick<QueuedItemEditPatch, 'text' | 'images'>
+): Promise<ModalSaveOutcome> {
+	try {
+		const { outcome } = await window.maestro.groupChat.queueEdit(groupChatId, itemId, {
+			text: patch.text,
+			images: patch.images,
+		});
+		return outcome === 'saved'
+			? { saved: true }
+			: { saved: false, reason: groupChatQueueEditRefusal(outcome) };
+	} catch (error) {
+		return { saved: false, reason: ipcErrorMessage(error, 'The edit did not reach the app.') };
+	}
 }

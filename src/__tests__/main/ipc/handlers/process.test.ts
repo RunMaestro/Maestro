@@ -1795,7 +1795,7 @@ describe('process IPC handlers', () => {
 				});
 				expect(mockProcessManager.spawn).not.toHaveBeenCalled();
 				expect(deps.getMainWindow()!.webContents.send).toHaveBeenCalledWith(
-					'process:data',
+					'process:stderr',
 					'agent-gw-ai-tab-1',
 					expect.stringContaining(`gateway (${gatewayUrl}) is a loopback address`)
 				);
@@ -2048,7 +2048,7 @@ describe('process IPC handlers', () => {
 				expect(result).toEqual({ success: false, pid: 0 });
 				expect(mockProcessManager.spawn).not.toHaveBeenCalled();
 				expect(deps.getMainWindow()!.webContents.send).toHaveBeenCalledWith(
-					'process:data',
+					'process:stderr',
 					'agent-gw-ai-tab-1',
 					expect.stringContaining('Maestro token proxy, which could not start')
 				);
@@ -2230,7 +2230,7 @@ describe('process IPC handlers', () => {
 					expect(result).toEqual({ success: false, pid: 0 });
 					expect(mockProcessManager.spawn).not.toHaveBeenCalled();
 					expect(deps.getMainWindow()!.webContents.send).toHaveBeenCalledWith(
-						'process:data',
+						'process:stderr',
 						BATCH,
 						expect.stringContaining('does not serve "qwen3:latest"')
 					);
@@ -2347,7 +2347,7 @@ describe('process IPC handlers', () => {
 					expect(result).toEqual({ success: false, pid: 0 });
 					expect(mockProcessManager.spawn).not.toHaveBeenCalled();
 					expect(deps.getMainWindow()!.webContents.send).toHaveBeenCalledWith(
-						'process:data',
+						'process:stderr',
 						'agent-ro-ai-tab-1',
 						expect.stringContaining(text)
 					);
@@ -2366,7 +2366,7 @@ describe('process IPC handlers', () => {
 				expect(result).toEqual({ success: false, pid: 0 });
 				expect(mockProcessManager.spawn).not.toHaveBeenCalled();
 				expect(deps.getMainWindow()!.webContents.send).toHaveBeenCalledWith(
-					'process:data',
+					'process:stderr',
 					'agent-ro-ai-tab-1',
 					expect.stringContaining('the engine is not installed')
 				);
@@ -2416,7 +2416,7 @@ describe('process IPC handlers', () => {
 				expect(runOnDeps.modelServer).not.toHaveBeenCalled();
 				expect(mockProcessManager.spawn).not.toHaveBeenCalled();
 				expect(deps.getMainWindow()!.webContents.send).toHaveBeenCalledWith(
-					'process:data',
+					'process:stderr',
 					'agent-ro-ai-tab-1',
 					expect.stringContaining('loopback address')
 				);
@@ -5644,7 +5644,7 @@ describe('process IPC handlers', () => {
 				webContents: { send: ReturnType<typeof vi.fn> };
 			};
 			expect(window.webContents.send).toHaveBeenCalledWith(
-				'process:data',
+				'process:stderr',
 				'session-1',
 				expect.stringContaining('"remote-1" no longer exists')
 			);
@@ -5676,7 +5676,7 @@ describe('process IPC handlers', () => {
 				webContents: { send: ReturnType<typeof vi.fn> };
 			};
 			expect(window.webContents.send).toHaveBeenCalledWith(
-				'process:data',
+				'process:stderr',
 				'session-1',
 				expect.stringContaining('is disabled')
 			);
@@ -5714,7 +5714,7 @@ describe('process IPC handlers', () => {
 				webContents: { send: ReturnType<typeof vi.fn> };
 			};
 			expect(window.webContents.send).toHaveBeenCalledWith(
-				'process:data',
+				'process:stderr',
 				'session-1',
 				expect.stringContaining(`configured remote "${mockSshRemote.id}" could not be resolved`)
 			);
@@ -7694,7 +7694,7 @@ describe('process IPC handlers', () => {
 				webContents: { send: ReturnType<typeof vi.fn> };
 			};
 			expect(window.webContents.send).toHaveBeenCalledWith(
-				'process:data',
+				'process:stderr',
 				'session-1-ai-tab1',
 				expect.stringMatching(
 					/Standard permission mode is not available for Grok over SSH \(acp-remote-route\).*Nothing was started\./

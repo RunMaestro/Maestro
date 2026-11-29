@@ -41,8 +41,12 @@ import { isWindows } from '../../platformDetection';
  * crosses the SSH boundary, so a blank here can only ever produce `export FOO=''`
  * on the remote - never a meaningful override of a Maestro layer - and a
  * set-but-empty variable is what crashes an agent that reads it as a path.
+ *
+ * Exported for a host that opens a second launch beside the wrapper's script on the
+ * same remote (the Codex app-server launch of a group chat turn), so both export
+ * the same env.
  */
-function withQuerySource(
+export function withQuerySource(
 	customEnvVars: Record<string, string> | undefined,
 	querySource: QuerySource | undefined
 ): Record<string, string> {

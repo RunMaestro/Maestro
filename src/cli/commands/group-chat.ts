@@ -15,6 +15,10 @@ import { formatError } from '../output/formatter';
 import { failCommand, failFromError } from '../services/session-command';
 import { QUEUE_STEER_ROUND_TRIP_TIMEOUT_MS } from '../../shared/chatSteering';
 import type { GroupChatSteerResult } from '../../shared/groupChatSteering';
+import {
+	groupChatQueueEditRefusal,
+	type GroupChatQueueEditOutcome,
+} from '../../shared/groupChatQueueModel';
 import { groupChatModeratorRefusal } from '../../shared/group-chat-types';
 import { hasCapability } from '../../shared/maestro-lib/providers/capabilities';
 import type {
@@ -45,6 +49,11 @@ interface SteerOptions extends JsonOption {
 	messageFile?: string;
 	item?: string;
 	readOnly?: boolean;
+}
+
+interface EditOptions extends JsonOption {
+	messageFile?: string;
+	item?: string;
 }
 
 interface StatusOptions extends JsonOption {
@@ -253,7 +262,10 @@ export async function groupChatSteer(
 			return { chatId: id, reply: res };
 		});
 		const error = bridgeError(reply);
-		if (error || !reply.result) failCommand(error ?? 'The desktop did not answer', options.json);
+		// A host that cannot steer at all answers with its reason instead of a result.
+		if (error || !reply.result) {
+			failCommand(error ?? reply.error ?? 'The desktop did not answer', options.json);
+		}
 		const result = reply.result;
 		const taken = result.outcome === 'delivered' || result.outcome === 'settled';
 
@@ -267,6 +279,59 @@ export async function groupChatSteer(
 		if (!taken) exitWith(ExitCode.GeneralError);
 	} catch (error) {
 		failCommand(error instanceof Error ? error.message : String(error), options.json);
+	}
+}
+
+/**
+ * `maestro-cli group-chat edit <chat> --item <id> [message]` - replace the text of
+ * a message waiting in a chat's queue (ids are in `status`), the edit the pencil
+ * on a queued card makes. Its images are kept. Read it back with `status`.
+ */
+export async function groupChatEdit(
+	chatRef: string,
+	inline: string | undefined,
+	options: EditOptions
+): Promise<void> {
+	if (!options.item)
+		failCommand('Pass --item <queued-id> (ids are in group-chat status)', options.json);
+	const message = readMessage(inline, options.messageFile, options.json);
+	if (message === undefined)
+		failCommand('Pass the new text inline or with --message-file', options.json);
+
+	try {
+		const { chatId, reply } = await withMaestroClient(async (client) => {
+			const id = resolveChatRef(chatRef, await listChats(client));
+			const res = await client.sendCommand<BridgeReply & { outcome?: GroupChatQueueEditOutcome }>(
+				{ type: 'edit_group_chat_queued_item', chatId: id, itemId: options.item, message },
+				'edit_group_chat_queued_item_result'
+			);
+			return { chatId: id, reply: res };
+		});
+		const error = bridgeError(reply);
+		// A headless host has no queue and answers with its reason instead of an outcome.
+		if (error || !reply.outcome) {
+			failCommand(error ?? reply.error ?? 'The desktop did not answer', options.json);
+		}
+		const outcome = reply.outcome;
+		const refusal = outcome === 'saved' ? undefined : groupChatQueueEditRefusal(outcome);
+		if (options.json) {
+			console.log(
+				JSON.stringify({
+					success: !refusal,
+					chatId,
+					itemId: options.item,
+					outcome,
+					...(refusal ? { error: refusal } : {}),
+				})
+			);
+		} else if (refusal) {
+			console.error(`Error: ${refusal}`);
+		} else {
+			console.log(`Edited queued message ${options.item} in ${chatId}`);
+		}
+		if (refusal) process.exit(1);
+	} catch (error) {
+		failFromError(error, options.json);
 	}
 }
 
