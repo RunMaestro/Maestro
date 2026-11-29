@@ -28,6 +28,11 @@ export interface MemoryCommandSelection extends MemoryCommandSnapshot {
 }
 
 export const MEMORY_COMMAND_MAX_BYTES = 128 * 1024;
+// One budget for the entire CLI host preflight. Leave room for the reply on
+// the existing command transport before attempting a separate status lookup.
+export const MEMORY_COMMAND_CLI_PREFLIGHT_MS = 8_000;
+export const MEMORY_COMMAND_CLI_REPLY_MS = MEMORY_COMMAND_CLI_PREFLIGHT_MS + 2_000;
+export const MEMORY_COMMAND_CLI_STATUS_MS = 1_000;
 
 export interface MemoryCommandDraft {
 	command: string;
@@ -66,6 +71,7 @@ export const MEMORY_COMMAND_DIAGNOSTICS = {
 		'Use a separate draft API key. The configured Codex or provider key stays on its original route.',
 	MemoryCommandModelRequired: 'Set an OpenAI model ID in the draft credential entry.',
 	MemoryCommandDeadline: 'Memory drafting timed out. Retry with a fresh selection.',
+	MemoryCommandSaveUnknown: 'Maestro could not confirm whether the command was saved.',
 	MemoryCommandGeneratorChanged:
 		'The draft route changed. Review the generator settings and select the source again.',
 	MemoryCommandRiskDenied:

@@ -15,6 +15,7 @@ import {
 	isMemoryCommandDraft,
 	isMemoryCommandFileSelection,
 	isMemoryCommandDiagnostic,
+	MEMORY_COMMAND_CLI_PREFLIGHT_MS,
 	MEMORY_COMMAND_MAX_BYTES,
 	validateMemoryCommandSelection,
 	type MemoryCommandDraft,
@@ -30,6 +31,7 @@ export interface MemoryCommandWorkflowDeps extends Omit<
 	'isAllowed' | 'retainPreview'
 > {
 	getHost: () => WebContents | undefined;
+	onAuthorizationChange?: (listener: (pluginId: string) => void) => void;
 	/** Active contribution, sandbox, feature, signature, exact grants and unattended consent. */
 	availability: (
 		generatorAgentId: string
@@ -54,10 +56,11 @@ export function registerMemoryCommandWorkflow(deps: MemoryCommandWorkflowDeps) {
 	// Commands reconnect between verbs; socket close must not discard their requests.
 	const cliClientId = `cli-${generateUUID()}`;
 	const routeSecret = randomBytes(32);
+	let routeEpoch = 0;
 	// Boot-local, opaque receipt for exactly the route read in the availability call.
 	const routeReceipt = (client: string, agentId: string, binding: string) =>
 		createHmac('sha256', routeSecret)
-			.update(canonicalJson([client, agentId, binding]))
+			.update(canonicalJson([routeEpoch, client, agentId, binding]))
 			.digest('hex');
 	const matchesReceipt =
 		(client: string, agentId: string, receipt: unknown) => (binding: string | undefined) =>
@@ -78,6 +81,9 @@ export function registerMemoryCommandWorkflow(deps: MemoryCommandWorkflowDeps) {
 		return owner(client, viewerId);
 	};
 	const service = new MemoryCommandDraftService({
+		onPluginCleanup: (id) => {
+			if (id === MEMORY_COMMAND_PLUGIN) routeEpoch++;
+		},
 		retainPreview: (binding) => binding.hostClientId === cliClientId,
 		getSource: deps.getSource,
 		getGenerator: deps.getGenerator,
@@ -92,12 +98,16 @@ export function registerMemoryCommandWorkflow(deps: MemoryCommandWorkflowDeps) {
 			);
 		},
 	});
+	deps.onAuthorizationChange?.((id) => {
+		if (id === MEMORY_COMMAND_PLUGIN) service.cleanupPlugin(id);
+	});
 	const observeHost = (host: WebContents): string => {
 		const id = String(host.id);
 		clients.set(id, host);
 		if (!observed.has(host)) {
 			observed.add(host);
 			const cleanup = () => {
+				routeEpoch++;
 				service.cleanupClient(id);
 				service.cleanupClient(cliClientId);
 				clients.delete(id);
@@ -142,10 +152,11 @@ export function registerMemoryCommandWorkflow(deps: MemoryCommandWorkflowDeps) {
 	};
 	const availability = async (
 		client: string,
-		generatorId: unknown
+		generatorId: unknown,
+		budget = AbortSignal.timeout(CODEX_STARTUP_TIMEOUT_MS)
 	): Promise<MemoryCommandAvailability> => {
 		if (typeof generatorId !== 'string') return { status: 'permission-denied' };
-		const budget = AbortSignal.timeout(CODEX_STARTUP_TIMEOUT_MS);
+		const epoch = routeEpoch;
 		const generator = await untilMemoryDraftStops(budget, () =>
 			deps.generatorAvailability(generatorId, budget)
 		).catch(() => ({
@@ -155,6 +166,8 @@ export function registerMemoryCommandWorkflow(deps: MemoryCommandWorkflowDeps) {
 		}));
 		if ('diagnostic' in generator)
 			return { status: 'generator-unavailable', diagnostic: generator.diagnostic };
+		if (epoch !== routeEpoch)
+			return { status: 'generator-unavailable', diagnostic: 'MemoryCommandGeneratorChanged' };
 		const status = deps.availability(generatorId);
 		const { route } = generator;
 		return {
@@ -170,10 +183,14 @@ export function registerMemoryCommandWorkflow(deps: MemoryCommandWorkflowDeps) {
 				: {}),
 		};
 	};
-	handle('availability', availability);
-	const confirmRoute = async (client: string, generatorId: string, receipt: unknown) => {
+	handle('availability', (client, id) => availability(client, id));
+	const confirmRoute = async (
+		client: string,
+		generatorId: string,
+		receipt: unknown,
+		budget: AbortSignal
+	) => {
 		if (deps.availability(generatorId) !== 'available') throw new Error('MemoryCommandDenied');
-		const budget = AbortSignal.timeout(CODEX_STARTUP_TIMEOUT_MS);
 		if (typeof receipt !== 'string' || !/^[a-f0-9]{64}$/.test(receipt))
 			throw new Error('MemoryCommandGeneratorChanged');
 		const generator = await untilMemoryDraftStops(budget, async () =>
@@ -210,11 +227,15 @@ export function registerMemoryCommandWorkflow(deps: MemoryCommandWorkflowDeps) {
 		};
 	});
 
-	const generate = async (binding: MemoryCommandDraftOwner, requestId: string) => {
+	const generate = async (
+		binding: MemoryCommandDraftOwner,
+		requestId: string,
+		budget?: AbortSignal
+	) => {
 		service.getStatus(binding, requestId); // Ownership before any dispatch/replay handling.
 		if (dispatching.has(requestId)) throw new Error('MemoryCommandInvalid');
 		try {
-			await service.get(binding.pluginId, requestId); // Live checks; no caller-supplied text.
+			await service.get(binding.pluginId, requestId, budget); // Live checks; no caller-supplied text.
 		} catch (error) {
 			const { diagnostic } = service.getStatus(binding, requestId);
 			if (diagnostic) throw new Error(diagnostic);
@@ -302,7 +323,8 @@ export function registerMemoryCommandWorkflow(deps: MemoryCommandWorkflowDeps) {
 		binding: MemoryCommandDraftOwner,
 		requestId: string,
 		fields: unknown,
-		senderWebContentsId: number | undefined
+		senderWebContentsId: number | undefined,
+		cliPreflight?: { signal: AbortSignal; deadlineAt: number; writeStarted: boolean }
 	): Promise<MemoryCommandSaveResult> => {
 		if (!isMemoryCommandDraft(fields)) throw new Error('MemoryCommandInvalid');
 		const draft = { ...fields };
@@ -311,7 +333,7 @@ export function registerMemoryCommandWorkflow(deps: MemoryCommandWorkflowDeps) {
 		const saved = await service.save(
 			binding,
 			requestId,
-			() => {
+			async () => {
 				const current = deps.getCommands();
 				const command = createCustomAICommand(draft, current);
 				if (!command) {
@@ -319,9 +341,17 @@ export function registerMemoryCommandWorkflow(deps: MemoryCommandWorkflowDeps) {
 					return false;
 				}
 				commands = [...current, command];
-				return deps.saveCommands(commands, senderWebContentsId);
+				if (cliPreflight) cliPreflight.writeStarted = true;
+				try {
+					return await deps.saveCommands(commands, senderWebContentsId);
+				} catch (error) {
+					if (cliPreflight) throw new Error('MemoryCommandSaveUnknown');
+					throw error;
+				}
 			},
-			draft
+			draft,
+			cliPreflight?.signal,
+			cliPreflight?.deadlineAt
 		);
 		return saved
 			? { requestId, status: 'saved', commands }
@@ -338,15 +368,24 @@ export function registerMemoryCommandWorkflow(deps: MemoryCommandWorkflowDeps) {
 	return {
 		service,
 		/** Only the local CLI-secret WebSocket handler may call this entry. */
-		cli: async (request: MemoryCommandCliRequest) => {
+		cli: async (request: MemoryCommandCliRequest, preflightDeadlineAt?: number) => {
 			const host = deps.getHost();
 			if (!host || host.isDestroyed()) throw new Error('MemoryCommandUnavailable');
 			// Reuse Electron lifecycle observation without accepting an IPC identity from the CLI.
 			observeHost(host);
 			clients.set(cliClientId, host);
 			const binding = owner(cliClientId, request.viewerId);
+			const now = Date.now();
+			const deadlineAt = Math.min(
+				preflightDeadlineAt ?? Infinity,
+				now + MEMORY_COMMAND_CLI_PREFLIGHT_MS
+			);
+			const remaining = deadlineAt - now;
+			if (remaining <= 0 && request.action !== 'status' && request.action !== 'cancel')
+				throw new Error('MemoryCommandDeadline');
+			const budget = AbortSignal.timeout(Math.max(0, remaining));
 			if (request.action === 'availability') {
-				const status = await availability(cliClientId, request.generatorId);
+				const status = await availability(cliClientId, request.generatorId, budget);
 				return { success: status.status === 'available', ...status };
 			}
 			if (request.action === 'select') {
@@ -355,15 +394,22 @@ export function registerMemoryCommandWorkflow(deps: MemoryCommandWorkflowDeps) {
 					if (selection !== undefined || !isMemoryCommandFileSelection(request.source))
 						throw new Error('MemoryCommandInvalid');
 					const { sourceAgentId, relativePath, generatorAgentId } = request.source;
-					const generator = await confirmRoute(cliClientId, generatorAgentId, request.routeReceipt);
-					const source = await deps.getSource(sourceAgentId);
-					if (!source || source.sourceAgentId !== sourceAgentId)
-						throw new Error('MemoryCommandUnavailable');
-					const { sourceRef, content } = await readMemoryCommandSource(
-						source,
-						relativePath,
-						MEMORY_COMMAND_MAX_BYTES
+					const generator = await confirmRoute(
+						cliClientId,
+						generatorAgentId,
+						request.routeReceipt,
+						budget
 					);
+					const { sourceRef, content } = await untilMemoryDraftStops(budget, async () => {
+						const source = await deps.getSource(sourceAgentId);
+						budget.throwIfAborted();
+						if (!source || source.sourceAgentId !== sourceAgentId)
+							throw new Error('MemoryCommandUnavailable');
+						return readMemoryCommandSource(source, relativePath, MEMORY_COMMAND_MAX_BYTES);
+					}).catch((error) => {
+						if (budget.aborted) throw new Error('MemoryCommandDeadline');
+						throw error;
+					});
 					selection = {
 						requestId: generateUUID(),
 						status: 'selected',
@@ -384,23 +430,43 @@ export function registerMemoryCommandWorkflow(deps: MemoryCommandWorkflowDeps) {
 				const receipt = await service.register(
 					binding,
 					selection,
-					matchesReceipt(cliClientId, selection.generator.agentId, request.routeReceipt)
+					matchesReceipt(cliClientId, selection.generator.agentId, request.routeReceipt),
+					budget
 				);
 				return { success: true, ...receipt };
 			}
 			const requestId = requestIdOf(request.draftRequestId);
 			if (request.action === 'generate') {
-				const pending = await generate(binding, requestId);
+				const pending = await generate(binding, requestId, budget);
 				void pending.run(); // The existing runner owns timeout/abort; status is polled separately.
 				return { success: true, ...service.getStatus(binding, requestId) };
 			}
 			if (request.action === 'cancel') service.cancelForHost(binding, requestId);
 			if (request.action === 'save') {
-				const result = await save(binding, requestId, request.draft, undefined);
+				const preflight = { signal: budget, deadlineAt, writeStarted: false };
+				const result = await untilMemoryDraftStops(budget, () =>
+					save(binding, requestId, request.draft, undefined, preflight)
+				).catch((error) => {
+					if (!budget.aborted) throw error;
+					if (error instanceof Error && error.message === 'MemoryCommandSaveUnknown') throw error;
+					let status: ReturnType<typeof service.getStatus>;
+					try {
+						status = service.getStatus(binding, requestId);
+					} catch {
+						throw new Error(
+							preflight.writeStarted ? 'MemoryCommandSaveUnknown' : 'MemoryCommandDeadline'
+						);
+					}
+					// An admitted write retains its own lifecycle and receipt.
+					if (status.status === 'saved' || status.status === 'saving') return status;
+					if (preflight.writeStarted) throw new Error('MemoryCommandSaveUnknown');
+					if (status.diagnostic) throw new Error(status.diagnostic);
+					throw new Error('MemoryCommandDeadline');
+				});
 				return { success: result.status === 'saved', ...result };
 			}
 			if (request.action === 'preview') {
-				const draft = await service.getPreview(binding, requestId);
+				const draft = await service.getPreview(binding, requestId, budget);
 				if (request.editor) {
 					if (editor && editor.requestId !== requestId) {
 						let status: string | undefined;

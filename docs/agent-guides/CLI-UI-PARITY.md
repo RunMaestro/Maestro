@@ -609,6 +609,13 @@ writer. CLI Save reads only the three edited fields from an explicit JSON file;
 there is no direct settings-file writer, settings-set workaround, or file dialog.
 `status` confirms `saved`; `collision`/`retry` exit nonzero without consuming the
 preview. Cancel/revoke and foreign owners cannot bypass the live save checks.
+CLI preflight shares one eight-second budget from command submission through
+the host checks. The ten-second command reply limit leaves time for the host
+response. An admitted save can finish after the reply window. If its receipt
+is missing, the CLI looks up that draft ID once. An unknown outcome includes
+the draft ID and viewer for a later `status` lookup. Reconciliation never
+resends Save. Renderer cleanup and plugin authorization changes invalidate
+older route confirmations.
 See [the example workflow](../../examples/plugins/memory-command-draft/README.md).
 
 ## Open gaps

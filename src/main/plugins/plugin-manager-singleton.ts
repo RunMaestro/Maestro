@@ -153,7 +153,8 @@ export function isPluginsFeatureEnabled(): boolean {
 // Same live host workflow as Electron IPC; never a second request store or runner.
 let memoryCommandCli:
 	| ((
-			request: import('../../shared/memoryCommandDraft').MemoryCommandCliRequest
+			request: import('../../shared/memoryCommandDraft').MemoryCommandCliRequest,
+			preflightDeadlineAt?: number
 	  ) => Promise<Record<string, unknown>>)
 	| null = null;
 export function setMemoryCommandCli(handler: typeof memoryCommandCli): void {

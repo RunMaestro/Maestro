@@ -2,7 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Command } from 'commander';
 import { registerMemoryCommandCommands } from '../../../cli/commands/memory-command';
 import { sendSimpleCommand } from '../../../cli/services/session-command';
+import { CommandTimeoutError } from '../../../cli/services/maestro-client';
 import { readFile, stat } from 'fs/promises';
+import {
+	MEMORY_COMMAND_CLI_REPLY_MS,
+	MEMORY_COMMAND_CLI_STATUS_MS,
+} from '../../../shared/memoryCommandDraft';
 
 vi.mock('../../../cli/services/session-command', async (original) => ({
 	...(await original<typeof import('../../../cli/services/session-command')>()),
@@ -83,11 +88,13 @@ describe('registered memory-command CLI verbs', () => {
 		expect(sendSimpleCommand).toHaveBeenCalledExactlyOnceWith(
 			{
 				type: 'memory_command',
+				preflightDeadlineAt: expect.any(Number),
 				action: 'availability',
 				viewerId: 'cli',
 				generatorId: 'codex-generator',
 			},
-			'memory_command_result'
+			'memory_command_result',
+			MEMORY_COMMAND_CLI_REPLY_MS
 		);
 		expect(readFile).not.toHaveBeenCalled();
 	});
@@ -96,8 +103,16 @@ describe('registered memory-command CLI verbs', () => {
 			await run(['select', '--file', './selection.json', '--viewer', 'work', '--json'])
 		).toEqual({ success: true, draftRequestId: 'draft-id', status: 'selected' });
 		expect(sendSimpleCommand).toHaveBeenCalledExactlyOnceWith(
-			{ type: 'memory_command', action: 'select', viewerId: 'work', selection, routeReceipt },
-			'memory_command_result'
+			{
+				type: 'memory_command',
+				preflightDeadlineAt: expect.any(Number),
+				action: 'select',
+				viewerId: 'work',
+				selection,
+				routeReceipt,
+			},
+			'memory_command_result',
+			MEMORY_COMMAND_CLI_REPLY_MS
 		);
 	});
 	it('selects a saved entry by distinct source and generator IDs without reading a local snapshot file', async () => {
@@ -115,6 +130,7 @@ describe('registered memory-command CLI verbs', () => {
 		expect(sendSimpleCommand).toHaveBeenCalledExactlyOnceWith(
 			{
 				type: 'memory_command',
+				preflightDeadlineAt: expect.any(Number),
 				action: 'select',
 				routeReceipt,
 				viewerId: 'cli',
@@ -124,7 +140,8 @@ describe('registered memory-command CLI verbs', () => {
 					generatorAgentId: 'codex-generator',
 				},
 			},
-			'memory_command_result'
+			'memory_command_result',
+			MEMORY_COMMAND_CLI_REPLY_MS
 		);
 		expect(readFile).not.toHaveBeenCalled();
 	});
@@ -149,6 +166,7 @@ describe('registered memory-command CLI verbs', () => {
 		expect(sendSimpleCommand).toHaveBeenCalledWith(
 			{
 				type: 'memory_command',
+				preflightDeadlineAt: expect.any(Number),
 				action: 'select',
 				routeReceipt,
 				viewerId: 'cli',
@@ -160,7 +178,8 @@ describe('registered memory-command CLI verbs', () => {
 					selection: { start: 5, end: 23 },
 				},
 			},
-			'memory_command_result'
+			'memory_command_result',
+			MEMORY_COMMAND_CLI_REPLY_MS
 		);
 	});
 
@@ -178,12 +197,14 @@ describe('registered memory-command CLI verbs', () => {
 			expect(sendSimpleCommand).toHaveBeenCalledExactlyOnceWith(
 				{
 					type: 'memory_command',
+					preflightDeadlineAt: expect.any(Number),
 					action,
 					viewerId: 'work',
 					draftRequestId: 'request-id',
 					...(action === 'preview' ? { background: true } : {}),
 				},
-				'memory_command_result'
+				'memory_command_result',
+				MEMORY_COMMAND_CLI_REPLY_MS
 			);
 		}
 	);
@@ -194,7 +215,8 @@ describe('registered memory-command CLI verbs', () => {
 		await run(['preview', 'request-id', flag]);
 		expect(sendSimpleCommand).toHaveBeenCalledWith(
 			expect.objectContaining({ background }),
-			'memory_command_result'
+			'memory_command_result',
+			MEMORY_COMMAND_CLI_REPLY_MS
 		);
 	});
 	it('saves edited fields through the registered verb and requires a confirmed saved result', async () => {
@@ -211,12 +233,14 @@ describe('registered memory-command CLI verbs', () => {
 		expect(sendSimpleCommand).toHaveBeenCalledExactlyOnceWith(
 			{
 				type: 'memory_command',
+				preflightDeadlineAt: expect.any(Number),
 				action: 'save',
 				viewerId: 'work',
 				draftRequestId: 'draft-id',
 				draft,
 			},
-			'memory_command_result'
+			'memory_command_result',
+			MEMORY_COMMAND_CLI_REPLY_MS
 		);
 		expect(process.exitCode).toBe(previousExitCode);
 	});
@@ -232,6 +256,51 @@ describe('registered memory-command CLI verbs', () => {
 				status,
 			});
 			expect(process.exitCode).toBe(1);
+		}
+	);
+	it.each(['same draft', 'foreign draft', 'unreachable'] as const)(
+		'reconciles a transport timeout once with status for %s',
+		async (response) => {
+			vi.mocked(readFile).mockResolvedValue(
+				JSON.stringify({
+					command: 'edited',
+					description: 'Edited',
+					prompt: 'Edited prompt',
+				})
+			);
+			vi.mocked(sendSimpleCommand).mockRejectedValueOnce(
+				new CommandTimeoutError('memory_command_result')
+			);
+			if (response === 'unreachable')
+				vi.mocked(sendSimpleCommand).mockRejectedValueOnce(new Error('no connection'));
+			else
+				vi.mocked(sendSimpleCommand).mockResolvedValueOnce({
+					success: true,
+					status: 'saved',
+					draftRequestId: response === 'same draft' ? 'draft-id' : 'other-id',
+				});
+			const result = await run(['save', 'draft-id', '--file', 'draft.json', '--viewer', 'work']);
+			expect(result).toMatchObject(
+				response === 'same draft'
+					? { success: true, status: 'saved', draftRequestId: 'draft-id' }
+					: {
+							success: false,
+							outcome: 'unknown',
+							draftRequestId: 'draft-id',
+							reconcile: { viewerId: 'work' },
+						}
+			);
+			expect(sendSimpleCommand).toHaveBeenCalledTimes(2);
+			expect(sendSimpleCommand).toHaveBeenLastCalledWith(
+				{
+					type: 'memory_command',
+					action: 'status',
+					viewerId: 'work',
+					draftRequestId: 'draft-id',
+				},
+				'memory_command_result',
+				MEMORY_COMMAND_CLI_STATUS_MS
+			);
 		}
 	);
 	it.each(['invalid', 'extra', 'oversized'])(
@@ -261,13 +330,15 @@ describe('registered memory-command CLI verbs', () => {
 			expect(sendSimpleCommand).toHaveBeenCalledExactlyOnceWith(
 				{
 					type: 'memory_command',
+					preflightDeadlineAt: expect.any(Number),
 					action: 'preview',
 					viewerId: 'cli',
 					draftRequestId: 'draft-id',
 					editor: true,
 					background,
 				},
-				'memory_command_result'
+				'memory_command_result',
+				MEMORY_COMMAND_CLI_REPLY_MS
 			);
 			expect(readFile).not.toHaveBeenCalled();
 		}

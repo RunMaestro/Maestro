@@ -1,17 +1,50 @@
 import { encoreCommand, readEncoreFlagsForHelp } from '../utils/encore-gate';
 import type { Command } from 'commander';
 import { readFile, stat } from 'fs/promises';
-import { sendSimpleCommand, exitIfMaestroNotRunning } from '../services/session-command';
+import {
+	sendSimpleCommand,
+	exitIfMaestroNotRunning,
+	type SimpleResult,
+} from '../services/session-command';
+import { CommandTimeoutError, ConnectionClosedError } from '../services/maestro-client';
 import { resolveCliPath } from '../utils/parse';
 import {
 	validateMemoryCommandSelection,
 	isMemoryCommandDraft,
 	MEMORY_COMMAND_MAX_BYTES,
+	MEMORY_COMMAND_CLI_PREFLIGHT_MS,
+	MEMORY_COMMAND_CLI_REPLY_MS,
+	MEMORY_COMMAND_CLI_STATUS_MS,
 	MEMORY_COMMAND_DIAGNOSTICS,
 	isMemoryCommandDiagnostic,
 	type MemoryCommandFileSelection,
 } from '../../shared/memoryCommandDraft';
 import { resolveBackgroundFlag } from '../../shared/focusPlacement';
+
+async function reconcileSave(draftRequestId: string, viewerId: string) {
+	const result = await sendSimpleCommand(
+		{ type: 'memory_command', action: 'status', viewerId, draftRequestId },
+		'memory_command_result',
+		MEMORY_COMMAND_CLI_STATUS_MS
+	).catch(() => undefined);
+	const matches = result?.success === true && result.draftRequestId === draftRequestId;
+	const status = matches ? result.status : undefined;
+	if (status === 'saved') return { success: true, draftRequestId, status };
+	if (
+		status === 'cancelled' ||
+		(status === 'error' && result?.diagnostic !== 'MemoryCommandSaveUnknown')
+	)
+		return { success: false, draftRequestId, status };
+	return {
+		success: false,
+		draftRequestId,
+		...(status === 'saving' || status === 'preview' || status === 'error' ? { status } : {}),
+		outcome: 'unknown',
+		reconcile: { action: 'status', viewerId, draftRequestId },
+		message:
+			'Save outcome unknown. Check memory-command status with the same draft ID and --viewer before taking further action.',
+	};
+}
 
 /** Every verb uses the authenticated desktop workflow; no source/settings writes or local runner. */
 export function registerMemoryCommandCommands(program: Command): void {
@@ -94,6 +127,7 @@ export function registerMemoryCommandCommands(program: Command): void {
 			const result = await sendSimpleCommand(
 				{
 					type: 'memory_command',
+					preflightDeadlineAt: Date.now() + MEMORY_COMMAND_CLI_PREFLIGHT_MS,
 					...(action === 'availability' ? { generatorId: options.generator } : {}),
 					action,
 					viewerId: action === 'availability' ? 'cli' : options.viewer,
@@ -113,8 +147,30 @@ export function registerMemoryCommandCommands(program: Command): void {
 							}
 						: {}),
 				},
-				'memory_command_result'
-			);
+				'memory_command_result',
+				MEMORY_COMMAND_CLI_REPLY_MS
+			).catch((error: unknown): SimpleResult => {
+				if (
+					action === 'save' &&
+					(error instanceof CommandTimeoutError || error instanceof ConnectionClosedError)
+				)
+					return { success: false, outcome: 'unknown' };
+				throw error;
+			});
+			if (
+				action === 'save' &&
+				draftRequestId &&
+				(result.outcome === 'unknown' ||
+					result.type === 'error' ||
+					result.status === 'saving' ||
+					(result.status === 'saved' && result.draftRequestId !== draftRequestId) ||
+					result.diagnostic === 'MemoryCommandSaveUnknown')
+			) {
+				const receipt = await reconcileSave(draftRequestId, options.viewer);
+				console.log(JSON.stringify(receipt, null, 2));
+				if (!receipt.success) process.exitCode = 1;
+				return;
+			}
 			// Do not print the transport correlation ID as a draft request ID.
 			const { requestId: _correlation, type: _type, ...payload } = result;
 			const diagnostic = isMemoryCommandDiagnostic(payload.diagnostic)

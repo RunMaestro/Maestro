@@ -3107,6 +3107,7 @@ app
 
 		const memoryCommandWorkflow = registerMemoryCommandWorkflow({
 			getHost: () => mainWindow?.webContents,
+			onAuthorizationChange: (listener) => authStore.onPluginAuthorizationChange(listener),
 			getCommands: () =>
 				mergeCustomAICommands(store.get('customAICommands', []), getPrompt('commit-command')),
 			saveCommands: (commands, senderWebContentsId) => {

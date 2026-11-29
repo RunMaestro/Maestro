@@ -75,7 +75,10 @@ export async function handleMemoryCommand(
 		}
 		const workflow = getMemoryCommandCli();
 		if (!workflow) throw new Error('MemoryCommandUnavailable');
-		const result = await workflow(request);
+		const deadline = message.preflightDeadlineAt;
+		if (deadline !== undefined && (typeof deadline !== 'number' || !Number.isSafeInteger(deadline)))
+			throw new Error('MemoryCommandInvalid');
+		const result = await workflow(request, deadline);
 		// Draft ID must not overwrite the transport correlation ID.
 		const { requestId: draftRequestId, ...payload } = result;
 		respond({ ...payload, draftRequestId });

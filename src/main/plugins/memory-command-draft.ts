@@ -33,6 +33,7 @@ export interface MemoryCommandDraftBinding extends MemoryCommandDraftOwner {
 }
 
 export interface MemoryCommandDraftDeps {
+	onPluginCleanup?: (pluginId: string) => void;
 	/** CLI previews are retrieved after reconnect; desktop previews are delivered immediately. */
 	retainPreview?: (owner: Readonly<MemoryCommandDraftOwner>) => boolean;
 	/** Resolve session/provider/global environment just as the existing memory IPC does. */
@@ -212,7 +213,6 @@ export class MemoryCommandDraftService {
 		let latestSource: MemoryCommandSource | undefined;
 		this.current(request, states);
 		try {
-			await this.authorize(request, states, signal);
 			latestSource = await this.deps.getSource(active.sourceRef.sourceAgentId);
 		} catch {
 			if (
@@ -226,12 +226,13 @@ export class MemoryCommandDraftService {
 		// A competing start/preview is a replay, not a failed live permission check.
 		this.current(request, states);
 		try {
-			this.authorizeOwner(request, active);
 			if (
 				canonicalJson(resolved) !== canonicalJson(active.sourceRef) ||
 				memoryCommandSourceIdentity(latestSource) !== sourceIdentity
 			)
 				throw new Error('MemoryCommandUnavailable');
+			// The route can rotate while the last containment check is waiting.
+			await this.authorize(request, states, signal);
 		} catch {
 			if (
 				this.requests.get(request.requestId) === request &&
@@ -269,7 +270,8 @@ export class MemoryCommandDraftService {
 	async register(
 		owner: MemoryCommandDraftOwner,
 		value: unknown,
-		confirmBinding?: (binding: string | undefined) => boolean
+		confirmBinding?: (binding: string | undefined) => boolean,
+		budget = AbortSignal.timeout(CODEX_STARTUP_TIMEOUT_MS)
 	): Promise<MemoryCommandDraftStatus> {
 		try {
 			validateMemoryCommandSelection(value);
@@ -310,7 +312,6 @@ export class MemoryCommandDraftService {
 			},
 		};
 		this.requests.set(request.requestId, request); // Reserve capacity across async validation.
-		const budget = AbortSignal.timeout(CODEX_STARTUP_TIMEOUT_MS);
 		try {
 			await untilMemoryDraftStops(budget, async () => {
 				const generator = await this.generator(request, budget).catch((error) => {
@@ -329,6 +330,7 @@ export class MemoryCommandDraftService {
 				active.generatorBinding = generator.binding;
 				await this.check(request, ['selected'], budget);
 			});
+			budget.throwIfAborted();
 		} catch (error) {
 			if (request.active) this.finish(request, 'error');
 			if (budget.aborted) throw new Error('MemoryCommandDeadline');
@@ -352,12 +354,16 @@ export class MemoryCommandDraftService {
 	}
 
 	/** Revalidate the owned selection before giving the plugin the authorized generator ID. */
-	async get(pluginId: string, requestId: string): Promise<SelectedMemoryCommandSnapshot> {
+	async get(
+		pluginId: string,
+		requestId: string,
+		budget = AbortSignal.timeout(CODEX_STARTUP_TIMEOUT_MS)
+	): Promise<SelectedMemoryCommandSnapshot> {
 		const request = this.owned(pluginId, requestId);
 		if (!request.active?.registered) throw new Error('MemoryCommandInvalid');
-		const budget = AbortSignal.timeout(CODEX_STARTUP_TIMEOUT_MS);
 		try {
 			await untilMemoryDraftStops(budget, () => this.check(request, ['selected'], budget));
+			budget.throwIfAborted();
 		} catch (error) {
 			if (budget.aborted && request.status === 'selected' && request.active) {
 				request.diagnostic = 'MemoryCommandDeadline';
@@ -507,9 +513,12 @@ export class MemoryCommandDraftService {
 	}
 
 	/** Bound authorization before delivery or the persistence commit point. */
-	private async authorizePreview(request: Request, state: 'ready' | 'preview'): Promise<void> {
+	private async authorizePreview(
+		request: Request,
+		state: 'ready' | 'preview',
+		budget: AbortSignal
+	): Promise<void> {
 		const active = this.current(request, [state]);
-		const budget = AbortSignal.timeout(CODEX_STARTUP_TIMEOUT_MS);
 		const signal = active.controller ? AbortSignal.any([budget, active.controller.signal]) : budget;
 		try {
 			await untilMemoryDraftStops(signal, () => this.check(request, [state], signal));
@@ -527,7 +536,7 @@ export class MemoryCommandDraftService {
 	/** Atomically claim the exact validated draft once; the host routes it to this owner only. */
 	async preview(pluginId: string, requestId: string, draft: unknown) {
 		const request = this.owned(pluginId, requestId);
-		await this.authorizePreview(request, 'ready');
+		await this.authorizePreview(request, 'ready', AbortSignal.timeout(CODEX_STARTUP_TIMEOUT_MS));
 		this.current(request, ['ready']);
 		if (
 			!isMemoryCommandDraft(draft) ||
@@ -542,9 +551,13 @@ export class MemoryCommandDraftService {
 	}
 
 	/** Re-read only the owner's validated preview, with the same live gates as delivery. */
-	async getPreview(owner: MemoryCommandDraftOwner, requestId: string): Promise<MemoryCommandDraft> {
+	async getPreview(
+		owner: MemoryCommandDraftOwner,
+		requestId: string,
+		budget = AbortSignal.timeout(CODEX_STARTUP_TIMEOUT_MS)
+	): Promise<MemoryCommandDraft> {
 		const request = this.hostOwned(owner, requestId);
-		await this.authorizePreview(request, 'preview');
+		await this.authorizePreview(request, 'preview', budget);
 		const active = this.current(request, ['preview']);
 		if (!active.draft) throw new Error('MemoryCommandUnavailable');
 		active.previewObserved = true;
@@ -556,14 +569,16 @@ export class MemoryCommandDraftService {
 		owner: MemoryCommandDraftOwner,
 		requestId: string,
 		persist: () => boolean | Promise<boolean>,
-		editedDraft?: MemoryCommandDraft
+		editedDraft?: MemoryCommandDraft,
+		budget = AbortSignal.timeout(CODEX_STARTUP_TIMEOUT_MS),
+		deadlineAt?: number
 	): Promise<boolean> {
 		const request = this.hostOwned(owner, requestId);
 		const active = this.current(request, ['preview']);
 		if (active.savePending) throw new Error('MemoryCommandInvalid');
 		active.savePending = true;
 		try {
-			await this.authorizePreview(request, 'preview');
+			await this.authorizePreview(request, 'preview', budget);
 			this.current(request, ['preview']);
 			this.authorizeOwner(request, active);
 			if (
@@ -576,6 +591,8 @@ export class MemoryCommandDraftService {
 			if (this.deps.retainPreview?.(owner) && !active.previewObserved)
 				throw new Error('MemoryCommandInvalid');
 			// No await between the last live check, claiming the write, and invoking persistence.
+			if (budget.aborted || (deadlineAt !== undefined && Date.now() >= deadlineAt))
+				throw new Error('MemoryCommandDeadline');
 			request.status = 'saving';
 			if ((await persist()) !== true) return false;
 			this.saved(owner, requestId);
@@ -657,6 +674,7 @@ export class MemoryCommandDraftService {
 	}
 
 	cleanupPlugin(pluginId: string): void {
+		this.deps.onPluginCleanup?.(pluginId);
 		this.cleanup((request) => request.owner.pluginId === pluginId);
 	}
 

@@ -116,6 +116,11 @@ The matching CLI and running desktop build expose `memory-command availability`,
 `generate`, `status`, `cancel`, `preview`, and `save`. They require the per-boot local
 CLI secret and the same active plugin, trust, exact generator grants and
 unattended consent as the Viewer. Browser connections cannot use this entry.
+Preflight uses one eight-second budget within the ten-second CLI reply window.
+If a Save was admitted and its receipt is missing, the CLI checks the same
+draft ID. An unknown result includes the viewer and ID for a later `status`
+lookup. The CLI never resends Save. A renderer reload or a change to the plugin's
+authorization requires a fresh route confirmation.
 
 ```bash
 maestro-cli memory-command availability --generator <codex-agent-id> --json
