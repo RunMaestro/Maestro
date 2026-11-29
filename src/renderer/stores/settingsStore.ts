@@ -146,10 +146,16 @@ export async function loadSettingsStorePrompts(force = false): Promise<void> {
 
 	// Migrate legacy AI Commands override before finalizing the prompt value.
 	// On first load: the store was created with an empty prompt from module-load time.
-	// On refresh (force=true): the user edited/reset the prompt in Settings.
+	// A refresh may follow a change to any prompt. Use the persisted command when present.
+	const commitPrompt = force
+		? (mergeCustomAICommands(
+				await window.maestro.settings.get('customAICommands'),
+				cachedCommitCommandPrompt
+			).find((command) => command.id === 'commit')?.prompt ?? cachedCommitCommandPrompt)
+		: cachedCommitCommandPrompt;
 	const currentCommands = useSettingsStore.getState().customAICommands;
 	const commitCmd = currentCommands.find((c) => c.id === 'commit');
-	if (commitCmd && commitCmd.prompt !== cachedCommitCommandPrompt) {
+	if (commitCmd && commitCmd.prompt !== commitPrompt) {
 		if (commitCmd.prompt && !force) {
 			// User has a non-empty custom prompt from AI Commands (old way) - migrate it
 			const saveResult = await window.maestro.prompts.save('commit-command', commitCmd.prompt);
@@ -160,7 +166,7 @@ export async function loadSettingsStorePrompts(force = false): Promise<void> {
 			// First load (empty) or refresh - update store with loaded prompt
 			useSettingsStore.setState({
 				customAICommands: currentCommands.map((c) =>
-					c.id === 'commit' ? { ...c, prompt: cachedCommitCommandPrompt } : c
+					c.id === 'commit' ? { ...c, prompt: commitPrompt } : c
 				),
 			});
 		}

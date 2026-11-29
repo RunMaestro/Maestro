@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
 import {
 	useSettingsStore,
 	loadAllSettings,
+	loadSettingsStorePrompts,
 	selectIsLeaderboardRegistered,
 	clampAutoRunMaxTaskDurationMin,
 	sanitizeLoadedAutoRunMaxTaskDurationMin,
@@ -3799,6 +3800,31 @@ describe('settingsStore', () => {
 });
 
 describe('confirmed command persistence', () => {
+	it.each(['Direct edit', 'Updated included prompt', undefined])(
+		'uses the saved /commit row on a prompt refresh, with canonical text as the fallback (%s)',
+		async (savedPrompt) => {
+			const commit = DEFAULT_AI_COMMANDS.find((command: { id: string }) => command.id === 'commit');
+			const before = useSettingsStore.getState().customAICommands;
+			useSettingsStore.setState({ customAICommands: [{ ...commit, prompt: 'Previous prompt' }] });
+			vi.mocked(window.maestro.prompts.get).mockResolvedValueOnce({
+				success: true,
+				content: 'Resolved canonical prompt',
+			});
+			vi.mocked(window.maestro.settings.get).mockResolvedValueOnce(
+				savedPrompt === undefined ? [] : [{ ...commit, prompt: savedPrompt }]
+			);
+			try {
+				await loadSettingsStorePrompts(true);
+				expect(useSettingsStore.getState().customAICommands[0].prompt).toBe(
+					savedPrompt ?? 'Resolved canonical prompt'
+				);
+			} finally {
+				await loadSettingsStorePrompts(true);
+				useSettingsStore.setState({ customAICommands: before });
+			}
+		}
+	);
+
 	it.each([false, true])('commits only after the IPC result %s', async (result) => {
 		const before = useSettingsStore.getState().customAICommands;
 		let finish!: (saved: boolean) => void;
