@@ -6,6 +6,7 @@
  */
 
 import { app, ipcMain } from 'electron';
+import { createHash } from 'node:crypto';
 import {
 	getPrompt,
 	getAllPrompts,
@@ -16,41 +17,88 @@ import {
 	getPromptsPath,
 	listPromptFiles,
 	getBundledDefault,
+	type CorePrompt,
 } from '../../prompt-manager';
 import { logger } from '../../utils/logger';
 import { computerHistoryDir } from '../../../shared/computer-history/paths';
 import { createKeyedWriteQueue } from '../../../shared/keyedWriteQueue';
+import { canonicalJson } from '../../../shared/canonicalJson';
 import type { PersistenceHandlers } from './persistence';
 
 const LOG_CONTEXT = '[IPC:Prompts]';
 const COMMIT_PROMPT_ID = 'commit-command';
 
+function mutationDigest(operation: 'save' | 'reset', id: string, content: string, prompt: string) {
+	return createHash('sha256')
+		.update(canonicalJson([operation, id, content, prompt]))
+		.digest('hex');
+}
+
 export function registerPromptsHandlers(
-	syncCommitCommandPrompt: PersistenceHandlers['syncCommitCommandPrompt']
+	persistence: Pick<
+		PersistenceHandlers,
+		| 'prepareCommitCommandPromptSync'
+		| 'getPendingCommitCommandPromptSync'
+		| 'syncCommitCommandPrompt'
+	>
 ): void {
 	const writes = createKeyedWriteQueue();
-	let pendingCommitSync: { id: string; prompt: string } | undefined;
+	const reconcile = async (digest: string, prompt: string, senderWebContentsId?: number) => {
+		if (
+			prompt !== getPrompt(COMMIT_PROMPT_ID) ||
+			!(await persistence.syncCommitCommandPrompt(digest, prompt, senderWebContentsId))
+		) {
+			throw new Error(
+				'The prompt was updated, but the /commit setting could not be saved. Retry to synchronize it.'
+			);
+		}
+	};
+	const getRetryTarget = (prompts: CorePrompt[]) => {
+		const pending = persistence.getPendingCommitCommandPromptSync();
+		const target = pending && prompts.find((prompt) => prompt.id === pending.id);
+		if (!pending || !target) return undefined;
+		const prompt = getPrompt(COMMIT_PROMPT_ID);
+		if (pending.digest !== mutationDigest(pending.operation, target.id, target.content, prompt))
+			return undefined;
+		return { ...pending, target, prompt };
+	};
+	const retryCommitSync = (
+		id: string,
+		operation: 'save' | 'reset',
+		senderWebContentsId: number | undefined,
+		content?: string
+	) =>
+		writes.enqueue(COMMIT_PROMPT_ID, async () => {
+			const retry = getRetryTarget(getAllPrompts());
+			if (
+				retry?.id !== id ||
+				retry.operation !== operation ||
+				(operation === 'save' && retry.target.content !== content)
+			) {
+				throw new Error(
+					'The pending /commit update changed. Reopen Maestro Prompts to refresh it.'
+				);
+			}
+			await reconcile(retry.digest, retry.prompt, senderWebContentsId);
+			return retry.target.content;
+		});
 	const mutatePrompt = <T>(
 		id: string,
+		operation: 'save' | 'reset',
 		senderWebContentsId: number | undefined,
-		mutate: () => Promise<T>
+		mutate: (beforeWrite: (content: string) => void) => Promise<T>
 	): Promise<T> =>
 		// Compare within one queue because different prompt IDs may affect the same resolved text.
 		writes.enqueue(COMMIT_PROMPT_ID, async () => {
-			const before = getPrompt(COMMIT_PROMPT_ID);
-			const result = await mutate();
-			const prompt = getPrompt(COMMIT_PROMPT_ID);
-			const retry = pendingCommitSync?.id === id && pendingCommitSync.prompt === prompt;
-			if (id === COMMIT_PROMPT_ID || prompt !== before || retry) {
-				// The prompt itself has already been written, so a retry may resolve to the same text.
-				pendingCommitSync = { id, prompt };
-				if (!(await syncCommitCommandPrompt(prompt, senderWebContentsId))) {
-					throw new Error(
-						'The prompt was updated, but the /commit setting could not be saved. Retry to synchronize it.'
-					);
-				}
-				pendingCommitSync = undefined;
-			}
+			let pending: { digest: string; prompt: string } | undefined;
+			const result = await mutate((content) => {
+				const prompt = getPrompt(COMMIT_PROMPT_ID, { id, content });
+				const digest = mutationDigest(operation, id, content, prompt);
+				const changed = id === COMMIT_PROMPT_ID || prompt !== getPrompt(COMMIT_PROMPT_ID);
+				if (persistence.prepareCommitCommandPromptSync({ id, operation, digest }, changed))
+					pending = { digest, prompt };
+			});
+			if (pending) await reconcile(pending.digest, pending.prompt, senderWebContentsId);
 			return result;
 		});
 
@@ -75,6 +123,15 @@ export function registerPromptsHandlers(
 				return { success: false, error: 'Prompts not yet initialized' };
 			}
 			const prompts = getAllPrompts();
+			const retry = getRetryTarget(prompts);
+			if (retry) {
+				return {
+					success: true,
+					prompts: prompts.map((prompt) =>
+						prompt === retry.target ? { ...prompt, pendingCommitSync: retry.operation } : prompt
+					),
+				};
+			}
 			return { success: true, prompts };
 		} catch (error) {
 			logger.error(`Failed to get all prompts: ${error}`, LOG_CONTEXT);
@@ -97,26 +154,38 @@ export function registerPromptsHandlers(
 	});
 
 	// Save user's edit to a prompt (immediate effect)
-	ipcMain.handle('prompts:save', async (event, id: string, content: string) => {
-		try {
-			if (!arePromptsInitialized()) {
-				return { success: false, error: 'Prompts not yet initialized' };
+	ipcMain.handle(
+		'prompts:save',
+		async (event, id: string, content: string, retryOnly?: boolean) => {
+			try {
+				if (!arePromptsInitialized()) {
+					return { success: false, error: 'Prompts not yet initialized' };
+				}
+				if (retryOnly === true) await retryCommitSync(id, 'save', event?.sender?.id, content);
+				else
+					await mutatePrompt(id, 'save', event?.sender?.id, (beforeWrite) =>
+						savePrompt(id, content, beforeWrite)
+					);
+				return { success: true };
+			} catch (error) {
+				logger.error(`Failed to save prompt ${id}: ${error}`, LOG_CONTEXT);
+				return { success: false, error: String(error) };
 			}
-			await mutatePrompt(id, event?.sender?.id, () => savePrompt(id, content));
-			return { success: true };
-		} catch (error) {
-			logger.error(`Failed to save prompt ${id}: ${error}`, LOG_CONTEXT);
-			return { success: false, error: String(error) };
 		}
-	});
+	);
 
 	// Reset a prompt to bundled default (immediate effect)
-	ipcMain.handle('prompts:reset', async (event, id: string) => {
+	ipcMain.handle('prompts:reset', async (event, id: string, retryOnly?: boolean) => {
 		try {
 			if (!arePromptsInitialized()) {
 				return { success: false, error: 'Prompts not yet initialized' };
 			}
-			const content = await mutatePrompt(id, event?.sender?.id, () => resetPrompt(id));
+			const content =
+				retryOnly === true
+					? await retryCommitSync(id, 'reset', event?.sender?.id)
+					: await mutatePrompt(id, 'reset', event?.sender?.id, (beforeWrite) =>
+							resetPrompt(id, beforeWrite)
+						);
 			return { success: true, content };
 		} catch (error) {
 			logger.error(`Failed to reset prompt ${id}: ${error}`, LOG_CONTEXT);

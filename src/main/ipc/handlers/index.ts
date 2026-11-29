@@ -426,7 +426,7 @@ export function registerAllHandlers(deps: HandlerDependencies): void {
 		getMainWindow: deps.getMainWindow,
 	});
 	// Keep the saved /commit row in sync with Maestro Prompts.
-	registerPromptsHandlers(persistenceHandlers.syncCommitCommandPrompt);
+	registerPromptsHandlers(persistenceHandlers);
 	// Register agent Memory handlers (Claude Code per project, Codex per account)
 	registerMemoryHandlers();
 	// Register tab lifecycle handlers (renderer -> main tab-close notification)

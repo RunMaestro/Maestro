@@ -276,8 +276,9 @@ export async function initializePrompts(): Promise<void> {
 /**
  * Get a prompt by ID. Resolves {{INCLUDE:name}} (full inline) and {{REF:name}}
  * (pointer-style stub) directives in the content.
+ * A replacement previews a proposed edit through the same resolver without changing the cache.
  */
-export function getPrompt(id: string): string {
+export function getPrompt(id: string, replacement?: { id: string; content: string }): string {
 	if (!initialized) {
 		throw new Error('Prompts not initialized. Call initializePrompts() first.');
 	}
@@ -287,7 +288,11 @@ export function getPrompt(id: string): string {
 		throw new Error(`Unknown prompt ID: ${id}`);
 	}
 
-	return resolveDirectives(id, cached.content);
+	return resolveDirectives(
+		id,
+		replacement?.id === id ? replacement.content : cached.content,
+		replacement
+	);
 }
 
 /**
@@ -316,8 +321,13 @@ export function getAllPrompts(): CorePrompt[] {
 
 /**
  * Save user's edit to a prompt. Updates both disk and in-memory cache immediately.
+ * The optional beforeWrite callback can persist related intent before this change becomes durable.
  */
-export async function savePrompt(id: string, content: string): Promise<void> {
+export async function savePrompt(
+	id: string,
+	content: string,
+	beforeWrite?: (content: string) => void
+): Promise<void> {
 	const def = CORE_PROMPTS.find((p) => p.id === id);
 	if (!def) {
 		throw new Error(`Unknown prompt ID: ${id}`);
@@ -331,6 +341,7 @@ export async function savePrompt(id: string, content: string): Promise<void> {
 
 	await withWriteLock(async () => {
 		const customizations = (await loadUserCustomizations()) || { prompts: {} };
+		beforeWrite?.(content);
 		customizations.prompts[id] = {
 			content,
 			isModified: true,
@@ -348,9 +359,12 @@ export async function savePrompt(id: string, content: string): Promise<void> {
 
 /**
  * Reset a prompt to bundled default. Updates both disk and in-memory cache immediately.
- * Returns the bundled content for UI confirmation.
+ * Supplies the bundled replacement to beforeWrite even on a repeat reset, then returns that content.
  */
-export async function resetPrompt(id: string): Promise<string> {
+export async function resetPrompt(
+	id: string,
+	beforeWrite?: (content: string) => void
+): Promise<string> {
 	const def = CORE_PROMPTS.find((p) => p.id === id);
 	if (!def) {
 		throw new Error(`Unknown prompt ID: ${id}`);
@@ -362,6 +376,7 @@ export async function resetPrompt(id: string): Promise<string> {
 	// Only remove customization after confirming bundled file is readable
 	await withWriteLock(async () => {
 		const customizations = await loadUserCustomizations();
+		beforeWrite?.(bundledContent);
 		if (customizations?.prompts?.[id]) {
 			delete customizations.prompts[id];
 			await saveUserCustomizations(customizations);
@@ -460,10 +475,15 @@ export async function listPromptFiles(): Promise<
  * exactly as the desktop does; this supplies the cache-aware reads. An include
  * reads the in-memory cache first (customization-aware), then the bundled file.
  */
-function resolveDirectives(id: string, content: string): string {
+function resolveDirectives(
+	id: string,
+	content: string,
+	replacement?: { id: string; content: string }
+): string {
 	return resolvePromptDirectives(id, content, {
 		bundledPromptsDir: getBundledPromptsPath(),
 		readPrompt: (name) => {
+			if (replacement?.id === name) return replacement.content;
 			const cached = promptCache.get(name);
 			if (cached) return cached.content;
 			try {

@@ -5396,12 +5396,20 @@ interface MaestroAPI {
 				content: string;
 				isModified: boolean;
 				hasDefaultDrifted: boolean;
+				pendingCommitSync?: 'save' | 'reset';
 			}>;
 			error?: string;
 		}>;
 		getAllIds: () => Promise<{ success: boolean; ids?: string[]; error?: string }>;
-		save: (id: string, content: string) => Promise<{ success: boolean; error?: string }>;
-		reset: (id: string) => Promise<{ success: boolean; content?: string; error?: string }>;
+		save: (
+			id: string,
+			content: string,
+			retryOnly?: boolean
+		) => Promise<{ success: boolean; error?: string }>;
+		reset: (
+			id: string,
+			retryOnly?: boolean
+		) => Promise<{ success: boolean; content?: string; error?: string }>;
 		getBundledDefault: (
 			id: string
 		) => Promise<{ success: boolean; content?: string; error?: string }>;

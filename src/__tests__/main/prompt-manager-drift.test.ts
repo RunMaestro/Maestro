@@ -81,6 +81,47 @@ describe('prompt-manager drift detection', () => {
 		vi.resetModules();
 	});
 
+	it.each(['save', 'reset'] as const)(
+		'previews a nested include before %s can write it',
+		async (action) => {
+			const fs = await withMockedFs({
+				bundledContents: {
+					'commit-command': '{{INCLUDE:maestro-system-prompt}}',
+					'maestro-system-prompt': '{{INCLUDE:_maestro-cli}}',
+					'_maestro-cli': 'Bundled include',
+				},
+				bundledFallback: 'Bundled prompt',
+				storedCustomizations: {
+					'_maestro-cli': {
+						content: 'Previous include',
+						isModified: true,
+						originalHash: hash('Bundled include'),
+					},
+				},
+			});
+			const { initializePrompts, getPrompt, savePrompt, resetPrompt } =
+				await import('../../main/prompt-manager');
+			await initializePrompts();
+			const id = '_maestro-cli';
+			const update = (beforeWrite: (text: string) => void) =>
+				action === 'save'
+					? savePrompt(id, 'Edited include', beforeWrite)
+					: resetPrompt(id, beforeWrite);
+			const effective = action === 'save' ? 'Edited include' : 'Bundled include';
+			await expect(
+				update((content) => {
+					expect(getPrompt('commit-command')).toBe('Previous include');
+					expect(getPrompt('commit-command', { id, content })).toBe(effective);
+					throw new Error('Intent could not be saved');
+				})
+			).rejects.toThrow('Intent could not be saved');
+			expect(fs.writeFile).not.toHaveBeenCalled();
+			expect(getPrompt('commit-command')).toBe('Previous include');
+			await update(() => {});
+			expect(getPrompt('commit-command')).toBe(effective);
+		}
+	);
+
 	it('flags hasDefaultDrifted when the bundled default changes after a save', async () => {
 		// User saved against an old bundled version (originalHash matches OLD content);
 		// current bundled default has shifted.

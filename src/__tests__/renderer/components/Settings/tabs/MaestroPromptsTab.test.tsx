@@ -170,6 +170,44 @@ function setupWindowMaestro() {
 }
 
 describe('MaestroPromptsTab selection precedence', () => {
+	it.each(['save', 'reset'] as const)(
+		'can retry a confirmed prompt %s with no unsaved edits',
+		async (action) => {
+			const prompt = {
+				...PROMPTS[1],
+				isModified: action === 'save',
+				hasDefaultDrifted: false,
+				pendingCommitSync: action,
+			};
+			vi.mocked(window.maestro.prompts.getAll).mockResolvedValueOnce({
+				success: true,
+				prompts: [prompt],
+			});
+			vi.mocked(window.maestro.prompts.reset).mockResolvedValueOnce({
+				success: true,
+				content: prompt.content,
+			});
+			const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+			try {
+				render(<MaestroPromptsTab theme={mockTheme} />);
+				const name = action === 'save' ? 'Retry Save' : 'Retry Reset';
+				fireEvent.click(await screen.findByRole('button', { name }));
+				await waitFor(() => {
+					if (action === 'save')
+						expect(window.maestro.prompts.save).toHaveBeenCalledWith(
+							prompt.id,
+							prompt.content,
+							true
+						);
+					else expect(window.maestro.prompts.reset).toHaveBeenCalledWith(prompt.id, true);
+					expect(screen.queryByRole('button', { name })).not.toBeInTheDocument();
+				});
+			} finally {
+				confirm.mockRestore();
+			}
+		}
+	);
+
 	beforeEach(() => {
 		mockSetLastSelectedPromptId.mockReset();
 		mockLastSelectedPromptId = null;

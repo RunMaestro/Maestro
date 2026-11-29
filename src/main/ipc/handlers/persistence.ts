@@ -65,6 +65,7 @@ import { nativeCurrentTurns } from '../../pianola/current-turn';
 import type { SessionTranscriptPatch } from '../../../shared/sessionTranscript';
 import { mergeSessionPersistenceChanges } from '../../../shared/sessionPersistenceMerge';
 import { canonicalJson } from '../../../shared/canonicalJson';
+import { createHash } from 'node:crypto';
 import {
 	mergeCustomAICommands,
 	type CustomAICommandMutation,
@@ -319,8 +320,15 @@ export interface PersistenceHandlers {
 	releaseQueueItem: ReleaseQueueItem;
 	/** Shared settings writer, including confirmation and peer/web broadcasts. */
 	setSetting: (key: string, value: any, senderWebContentsId?: number) => Promise<boolean>;
-	/** Update the existing built-in row after an explicit Maestro Prompts edit or reset. */
-	syncCommitCommandPrompt: (prompt: string, senderWebContentsId?: number) => Promise<boolean>;
+	/** Record an intended prompt sync before the prompt file can change. */
+	prepareCommitCommandPromptSync: (intent: CommitPromptSyncIntent, changed: boolean) => boolean;
+	getPendingCommitCommandPromptSync: () => CommitPromptSyncIntent | undefined;
+	/** Apply and consume the recorded sync in one settings write. */
+	syncCommitCommandPrompt: (
+		digest: string,
+		prompt: string,
+		senderWebContentsId?: number
+	) => Promise<boolean>;
 	/**
 	 * Record that a session was activated through a path OTHER than this module's
 	 * debounced flush - specifically the plugin focus verbs in index.ts, which
@@ -331,6 +339,23 @@ export interface PersistenceHandlers {
 	 * stuck on B. Call this AFTER emitting so both paths share one last-emitted id.
 	 */
 	noteSessionActivated: (sessionId: string) => void;
+}
+
+const COMMIT_PROMPT_SYNC_KEY = 'commitCommandPromptSync';
+type CommitPromptSyncIntent = { id: string; operation: 'save' | 'reset'; digest: string };
+type CommitPromptSync = CommitPromptSyncIntent & { baseline: string };
+
+function isCommitPromptSyncKey(key: string): boolean {
+	return key === COMMIT_PROMPT_SYNC_KEY || key.startsWith(`${COMMIT_PROMPT_SYNC_KEY}.`);
+}
+
+function commitCommandBaseline(commands: unknown): string {
+	const prompts = Array.isArray(commands)
+		? commands
+				.filter((command) => command?.id === 'commit' && typeof command.prompt === 'string')
+				.map((command) => command.prompt)
+		: [];
+	return createHash('sha256').update(canonicalJson(prompts)).digest('hex');
 }
 
 /**
@@ -668,6 +693,7 @@ export function registerPersistenceHandlers(
 
 	// Settings management
 	ipcMain.handle('settings:get', async (_, key: string) => {
+		if (isCommitPromptSyncKey(key)) return undefined;
 		// The two Federation switches read as the gate reads them (off until the default-off
 		// migration ran), so no window acts on a hosting value the gate does not.
 		const value = isHostingSwitchKey(key)
@@ -685,7 +711,13 @@ export function registerPersistenceHandlers(
 		getMediaToolStatus(await resolveMediaRuntime(settingsStore.get('mediaModelDirectory')))
 	);
 
-	const setSetting: PersistenceHandlers['setSetting'] = async (key, value, senderWebContentsId) => {
+	const setSetting = async (
+		key: string,
+		value: any,
+		senderWebContentsId?: number,
+		clearCommitPromptSync = false
+	): Promise<boolean> => {
+		if (isCommitPromptSyncKey(key)) return false;
 		if (key.startsWith('mediaModelDirectory.')) return false;
 		if (key === 'mediaModelDirectory') {
 			try {
@@ -716,7 +748,10 @@ export function registerPersistenceHandlers(
 			// runs it first, so this write is the opt-in it means and the other switch's old `true`
 			// does not come back with it.
 			if (isHostingSwitchKey(key)) migrateFederationHostingDefaultOff(settingsStore);
-			settingsStore.set(key, toPersist);
+			if (clearCommitPromptSync) {
+				// Conf writes this object as one settings snapshot.
+				settingsStore.set({ [key]: toPersist, [COMMIT_PROMPT_SYNC_KEY]: null });
+			} else settingsStore.set(key, toPersist);
 		} catch (err) {
 			// ENOSPC / ENFILE errors are transient disk issues - log and return false
 			// so the renderer doesn't see an unhandled rejection.
@@ -786,21 +821,48 @@ export function registerPersistenceHandlers(
 
 		return true;
 	};
+	const readCommitPromptSync = () =>
+		settingsStore.get(COMMIT_PROMPT_SYNC_KEY) as CommitPromptSync | null | undefined;
+	const getPendingCommitCommandPromptSync = () => {
+		const pending = readCommitPromptSync();
+		return pending &&
+			pending.baseline === commitCommandBaseline(settingsStore.get('customAICommands'))
+			? pending
+			: undefined;
+	};
+	const prepareCommitCommandPromptSync: PersistenceHandlers['prepareCommitCommandPromptSync'] = (
+		intent,
+		changed
+	) => {
+		if (!changed) return readCommitPromptSync()?.digest === intent.digest;
+		settingsStore.set(COMMIT_PROMPT_SYNC_KEY, {
+			...intent,
+			baseline: commitCommandBaseline(settingsStore.get('customAICommands')),
+		});
+		return true;
+	};
 	const syncCommitCommandPrompt: PersistenceHandlers['syncCommitCommandPrompt'] = async (
+		digest,
 		prompt,
 		senderWebContentsId
 	) => {
+		const pending = readCommitPromptSync();
+		if (pending?.digest !== digest) return true;
 		const current = settingsStore.get('customAICommands');
 		if (
+			pending.baseline !== commitCommandBaseline(current) ||
 			!Array.isArray(current) ||
 			!current.some((command) => command?.id === 'commit' && command.prompt !== prompt)
-		)
+		) {
+			settingsStore.set(COMMIT_PROMPT_SYNC_KEY, null);
 			return true;
+		}
 		// Preserve direct edits to the command's other fields and all neighboring rows.
 		return setSetting(
 			'customAICommands',
 			current.map((command) => (command?.id === 'commit' ? { ...command, prompt } : command)),
-			senderWebContentsId
+			senderWebContentsId,
+			true
 		);
 	};
 	ipcMain.handle('settings:set', (event, key: string, value: any) => {
@@ -845,12 +907,20 @@ export function registerPersistenceHandlers(
 					entry.id === id ? { ...entry, command, description, prompt } : entry
 				)
 			: [...commands, { id, command, description, prompt, isBuiltIn: false }];
-		return setSetting(key, next, event?.sender?.id);
+		// An intentional edit of /commit supersedes an unfinished prompt sync, even with identical text.
+		return setSetting(
+			key,
+			next,
+			event?.sender?.id,
+			id === 'commit' && Boolean(readCommitPromptSync())
+		);
 	});
 
 	ipcMain.handle('settings:getAll', async () => {
 		// The Federation switches as the gate reads them; see `settings:get`.
-		const settings = withFederationHostingDefaultOff(settingsStore.store);
+		const { [COMMIT_PROMPT_SYNC_KEY]: _pending, ...settings } = withFederationHostingDefaultOff(
+			settingsStore.store
+		);
 		logger.debug('All settings retrieved', 'Settings', { count: Object.keys(settings).length });
 		return settings;
 	});
@@ -1621,6 +1691,8 @@ export function registerPersistenceHandlers(
 		confirmQueueItem,
 		releaseQueueItem,
 		setSetting,
+		prepareCommitCommandPromptSync,
+		getPendingCommitCommandPromptSync,
 		syncCommitCommandPrompt,
 	};
 }

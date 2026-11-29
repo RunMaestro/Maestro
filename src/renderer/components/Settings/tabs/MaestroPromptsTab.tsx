@@ -76,6 +76,7 @@ interface CorePrompt {
 	content: string;
 	isModified: boolean;
 	hasDefaultDrifted: boolean;
+	pendingCommitSync?: 'save' | 'reset';
 }
 
 interface MaestroPromptsTabProps {
@@ -881,30 +882,35 @@ export function MaestroPromptsTab({
 		});
 	}, []);
 
+	const retrySave = selectedPrompt?.pendingCommitSync === 'save' && !hasUnsavedChanges;
+	const retryReset =
+		selectedPrompt?.pendingCommitSync === 'reset' &&
+		!selectedPrompt.isModified &&
+		!hasUnsavedChanges;
 	const handleSave = useCallback(async () => {
-		if (!selectedPrompt || !hasUnsavedChanges) return;
+		if (!selectedPrompt || (!hasUnsavedChanges && !retrySave)) return;
 
 		setIsSaving(true);
 		setError(null);
 		try {
-			const result = await window.maestro.prompts.save(selectedPrompt.id, editedContent);
+			const result = retrySave
+				? await window.maestro.prompts.save(selectedPrompt.id, editedContent, true)
+				: await window.maestro.prompts.save(selectedPrompt.id, editedContent);
 			if (result.success) {
 				// Refresh all renderer prompt caches so the edit takes effect immediately
 				await refreshRendererPrompts();
 				// Saving re-baselines against the current bundled hash, so any prior
 				// drift indicator clears immediately.
+				const updated = {
+					content: editedContent,
+					isModified: retrySave ? selectedPrompt.isModified : true,
+					hasDefaultDrifted: retrySave && selectedPrompt.hasDefaultDrifted,
+					pendingCommitSync: undefined,
+				};
 				setPrompts((prev) =>
-					prev.map((p) =>
-						p.id === selectedPrompt.id
-							? { ...p, content: editedContent, isModified: true, hasDefaultDrifted: false }
-							: p
-					)
+					prev.map((p) => (p.id === selectedPrompt.id ? { ...p, ...updated } : p))
 				);
-				setSelectedPrompt((prev) =>
-					prev
-						? { ...prev, content: editedContent, isModified: true, hasDefaultDrifted: false }
-						: null
-				);
+				setSelectedPrompt((prev) => (prev ? { ...prev, ...updated } : null));
 				setComparisonView(null);
 				setHasUnsavedChanges(false);
 				setSuccessMessage('Changes saved');
@@ -923,35 +929,38 @@ export function MaestroPromptsTab({
 		} finally {
 			setIsSaving(false);
 		}
-	}, [selectedPrompt, editedContent, hasUnsavedChanges]);
+	}, [selectedPrompt, editedContent, hasUnsavedChanges, retrySave]);
 
 	const handleReset = useCallback(async () => {
 		if (!selectedPrompt) return;
 
-		const confirmed = window.confirm(
-			`Reset "${selectedPrompt.id}" to the bundled default? Your customization will be lost.`
-		);
-		if (!confirmed) return;
+		if (
+			!retryReset &&
+			!window.confirm(
+				`Reset "${selectedPrompt.id}" to the bundled default? Your customization will be lost.`
+			)
+		)
+			return;
 
 		setIsResetting(true);
 		setError(null);
 		try {
-			const result = await window.maestro.prompts.reset(selectedPrompt.id);
+			const result = retryReset
+				? await window.maestro.prompts.reset(selectedPrompt.id, true)
+				: await window.maestro.prompts.reset(selectedPrompt.id);
 			if (result.success && result.content) {
 				// Refresh all renderer prompt caches so the reset takes effect immediately
 				await refreshRendererPrompts();
+				const updated = {
+					content: result.content,
+					isModified: false,
+					hasDefaultDrifted: false,
+					pendingCommitSync: undefined,
+				};
 				setPrompts((prev) =>
-					prev.map((p) =>
-						p.id === selectedPrompt.id
-							? { ...p, content: result.content!, isModified: false, hasDefaultDrifted: false }
-							: p
-					)
+					prev.map((p) => (p.id === selectedPrompt.id ? { ...p, ...updated } : p))
 				);
-				setSelectedPrompt((prev) =>
-					prev
-						? { ...prev, content: result.content!, isModified: false, hasDefaultDrifted: false }
-						: null
-				);
+				setSelectedPrompt((prev) => (prev ? { ...prev, ...updated } : null));
 				setEditedContent(result.content);
 				setComparisonView(null);
 				setHasUnsavedChanges(false);
@@ -971,7 +980,7 @@ export function MaestroPromptsTab({
 		} finally {
 			setIsResetting(false);
 		}
-	}, [selectedPrompt]);
+	}, [selectedPrompt, retryReset]);
 
 	const canDiffAgainstDefault = !!selectedPrompt?.isModified || hasUnsavedChanges;
 	const diffButtonTitle =
@@ -1331,15 +1340,15 @@ export function MaestroPromptsTab({
 				successMessage={successMessage}
 				errorMessage={error}
 				primaryAction={{
-					label: isSaving ? 'Saving...' : 'Save',
+					label: isSaving ? 'Saving...' : retrySave ? 'Retry Save' : 'Save',
 					loading: isSaving,
-					disabled: !hasUnsavedChanges || isSelectedPluginPrompt,
+					disabled: (!hasUnsavedChanges && !retrySave) || isSelectedPluginPrompt,
 					onClick: handleSave,
 				}}
 				secondaryAction={{
-					label: isResetting ? 'Resetting...' : 'Reset to Default',
+					label: isResetting ? 'Resetting...' : retryReset ? 'Retry Reset' : 'Reset to Default',
 					loading: isResetting,
-					disabled: !selectedPrompt?.isModified && !hasUnsavedChanges,
+					disabled: !selectedPrompt?.isModified && !hasUnsavedChanges && !retryReset,
 					onClick: handleReset,
 				}}
 				openInFinderPath={promptsPath}
