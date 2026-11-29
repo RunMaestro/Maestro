@@ -13,12 +13,20 @@ import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const remoteSignals = vi.hoisted(() => [] as Array<{ pidFile: string; mode: string }>);
+const remoteSignalCallbacks = vi.hoisted(
+	() => [] as Array<((exitCode: number | null) => void) | undefined>
+);
 vi.mock('../../../../shared/maestro-lib/control/ssh-remote-signal', async (importOriginal) => ({
 	...(await importOriginal<
 		typeof import('../../../../shared/maestro-lib/control/ssh-remote-signal')
 	>()),
-	signalRemoteAgent: (target: { pidFile: string }, mode: string) => {
+	signalRemoteAgent: (
+		target: { pidFile: string },
+		mode: string,
+		onExit?: (exitCode: number | null) => void
+	) => {
 		remoteSignals.push({ pidFile: target.pidFile, mode });
+		remoteSignalCallbacks.push(onExit);
 		return true;
 	},
 }));
@@ -572,6 +580,7 @@ describe('startCodexAppServerTurn', () => {
 
 	beforeEach(() => {
 		remoteSignals.length = 0;
+		remoteSignalCallbacks.length = 0;
 	});
 
 	afterEach(async () => {
@@ -586,8 +595,9 @@ describe('startCodexAppServerTurn', () => {
 	});
 
 	afterAll(async () => {
-		await fs.promises.rm(tmpDir, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 });
-	});
+		// 12 retries at 100ms linear backoff = 7.8s max, well within the 15s hook timeout.
+		await fs.promises.rm(tmpDir, { recursive: true, force: true, maxRetries: 12, retryDelay: 100 });
+	}, 15_000);
 
 	it('runs a plain turn, defaults summary to auto, and emits reasoning, tool, usage, and answer', async () => {
 		const logFile = path.join(tmpDir, `log-${++seq}.jsonl`);
@@ -1336,6 +1346,71 @@ describe('startCodexAppServerTurn', () => {
 		const completed = await run.completed;
 		expect(completed.outcome).toBe('crashed');
 		expect(remoteSignals).toEqual([{ pidFile: '/tmp/maestro-ssh-drop.pid', mode: 'terminate' }]);
+	});
+
+	it('coalesces in-flight remote terminate, retries after failure, and suppresses after confirmation', async () => {
+		const harness = createControlledHarness();
+		harness.setOnClientMessage((msg) => {
+			if (msg.method === 'initialize') {
+				harness.emitLines([{ id: msg.id, result: { userAgent: 'codex-ctrl/1.0' } }]);
+			} else if (msg.method === 'thread/start') {
+				harness.emitLines([
+					{
+						id: msg.id,
+						result: { thread: { id: 't-retry' }, sandbox: { type: 'dangerFullAccess' } },
+					},
+				]);
+			} else if (msg.method === 'turn/start') {
+				harness.emitLines([
+					{ id: msg.id, result: { turn: { id: 'turn-retry', status: 'inProgress' } } },
+					{
+						method: 'turn/started',
+						params: { threadId: 't-retry', turn: { id: 'turn-retry', status: 'inProgress' } },
+					},
+				]);
+			}
+		});
+
+		const run = startCodexAppServerTurnRaw(
+			{ command: 'ssh', args: ['box'], cwd: tmpDir, env: {} },
+			{
+				sessionId: 'agent-1-ai-tab-1',
+				invocation: DEFAULT_INVOCATION,
+				prompt: 'Hello',
+				remote: {
+					sshCommand: 'ssh',
+					sshArgs: ['box'],
+					pidFile: '/tmp/maestro-ssh-retry.pid',
+					sessionId: 'agent-1-ai-tab-1',
+				},
+				fallback: makeFakeFallback('should-not-run'),
+				startTurnImpl: harness.startTurnImpl,
+			}
+		);
+
+		await vi.waitFor(() => {
+			expect(harness.sentMessages.some((m) => m.method === 'turn/start')).toBe(true);
+		});
+
+		// First terminate starts remote cleanup; concurrent terminateNow coalesces while in flight.
+		run.terminate();
+		run.terminateNow();
+		expect(remoteSignals).toHaveLength(1);
+		expect(remoteSignalCallbacks[0]).toBeTypeOf('function');
+
+		// First SSH cleanup fails (exit 255) -> subsequent terminateNow must retry.
+		remoteSignalCallbacks[0]!(255);
+		run.terminateNow();
+		expect(remoteSignals).toHaveLength(2);
+		expect(remoteSignalCallbacks[1]).toBeTypeOf('function');
+
+		// Retry succeeds (exit 0) -> further terminateNow calls are suppressed.
+		remoteSignalCallbacks[1]!(0);
+		run.terminateNow();
+		expect(remoteSignals).toHaveLength(2);
+
+		harness.exitChild({ exitCode: 0 });
+		await run.completed;
 	});
 
 	it('does not hang on transport loss when a second same-text steer arrives while the first claims the echo', async () => {

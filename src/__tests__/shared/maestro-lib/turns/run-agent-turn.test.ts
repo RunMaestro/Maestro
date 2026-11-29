@@ -103,14 +103,15 @@ beforeAll(() => {
 		dir,
 		// Async rm with retries so Windows retry backoffs never block the event loop
 		// while recently finished child processes release their cwd directory handle.
+		// 12 retries at 100ms linear backoff = 7.8s max, well within the 15s hook timeout.
 		cleanup: () =>
-			fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 }),
+			fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 12, retryDelay: 100 }),
 	};
 });
 
 afterAll(async () => {
 	await scratch.cleanup();
-});
+}, 15_000);
 
 beforeEach(() => {
 	remoteSignals.length = 0;
@@ -2657,24 +2658,37 @@ describe('Codex app-server transport', () => {
 		}
 	};
 
-	const spawnedRuns: AgentTurnRun[] = [];
+	const spawnedRuns: Array<{ run: AgentTurnRun; settled: boolean }> = [];
 	const startTracked = async (
 		turn: AssembledTurn,
 		overrides: Partial<RunAgentTurnOptions> = {}
 	) => {
 		const run = await start(turn, overrides);
-		spawnedRuns.push(run);
+		const entry = { run, settled: false };
+		void run.result.finally(() => {
+			entry.settled = true;
+		});
+		spawnedRuns.push(entry);
 		return run;
 	};
 
 	afterEach(async () => {
-		const runs = spawnedRuns.splice(0);
-		for (const run of runs) {
-			const pid = run.pid;
+		const entries = spawnedRuns.splice(0);
+		for (const entry of entries) {
+			// If a test failed mid-flight (including after falling back to `codex exec` when
+			// `run.pid` already exited), terminate whichever process is currently active.
+			if (!entry.settled) {
+				entry.run.terminate();
+				await Promise.race([
+					entry.run.result.catch(() => {}),
+					new Promise((resolve) => setTimeout(resolve, 5000)),
+				]);
+			}
+			const pid = entry.run.pid;
 			if (!pid) continue;
 			await waitUntil(() => !isProcessAlive(pid), 2000);
 			if (isProcessAlive(pid)) {
-				run.terminate();
+				entry.run.terminate();
 				await waitUntil(() => !isProcessAlive(pid), 5000);
 			}
 		}

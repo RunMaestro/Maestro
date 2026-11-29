@@ -235,12 +235,21 @@ export function startCodexAppServerTurn(
 		return child.exitCode === null && (child.signalCode === null || child.signalCode === undefined);
 	};
 
-	let remoteTerminateSent = false;
+	// Coalesce concurrent remote `terminate` attempts while one is in flight, allow retries
+	// if a cleanup SSH fails (non-zero or spawn error), and suppress further calls once confirmed.
+	let remoteTerminateState: 'idle' | 'in-flight' | 'confirmed' = 'idle';
 	const signalRemote = (mode: RemoteSignalMode): void => {
 		if (!options.remote) return;
 		if (mode === 'terminate') {
-			if (remoteTerminateSent) return;
-			remoteTerminateSent = true;
+			if (remoteTerminateState !== 'idle') return;
+			remoteTerminateState = 'in-flight';
+			const started = signalRemoteAgent(options.remote, mode, (exitCode) => {
+				remoteTerminateState = exitCode === 0 ? 'confirmed' : 'idle';
+			});
+			if (!started) {
+				remoteTerminateState = 'idle';
+			}
+			return;
 		}
 		signalRemoteAgent(options.remote, mode);
 	};
