@@ -23,9 +23,12 @@ import type { GroupChatEvent, GroupChatRecord } from '../../groupchat/chat';
 import * as groupChatStorage from '../../groupchat/storage';
 import type { GroupChatTurnMetrics } from '../../groupchat/turn-metrics';
 import type { UsageStats } from '../../../types';
+import type { SteeringResultFrame } from '../../../chatSteering';
 import type { GroupChatRunnerHandlers } from '../background-turns';
 import { RUNTIME_LOCK_FILE_NAME } from '../data-dir-lock';
 import * as runtimeGroupChats from '../group-chats';
+import * as groupChatPreparation from '../../groupchat/spawn';
+import { HEADLESS_GROUP_CHAT_NO_QUEUE_DETAIL } from '../../../groupChatSteering';
 import { createMaestroRuntime, type MaestroRuntime, type RuntimeDeps } from '../index';
 
 // Mutable module faces for factory spies; the engine, queues, storage and runtime stay real.
@@ -35,6 +38,12 @@ vi.mock('../../groupchat/storage', async (importOriginal) => ({
 vi.mock('../group-chats', async (importOriginal) => ({
 	...(await importOriginal<typeof import('../group-chats')>()),
 }));
+vi.mock('../../groupchat/spawn', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../groupchat/spawn')>()),
+}));
+
+/** The steering socket seam (`BackgroundTurnDeps.sendSteer`). */
+type SendSteer = (socketPath: string, text: string, id: string) => Promise<SteeringResultFrame>;
 
 const T0 = Date.parse('2026-10-04T12:00:00Z');
 const BUNDLED_PROMPTS = path.resolve(__dirname, '../../../../prompts');
@@ -85,6 +94,8 @@ describe('runtime group chats', () => {
 	let open: MaestroRuntime[];
 	let provider: FakeGroupChatProvider;
 	let binaryExists: boolean;
+	/** The steering socket seam: what a steer typed into a turn's socket answers. */
+	let sendSteer: ReturnType<typeof vi.fn<SendSteer>>;
 
 	function deps(): Partial<RuntimeDeps> {
 		let id = 0;
@@ -101,7 +112,11 @@ describe('runtime group chats', () => {
 			watchDirectory: () => ({ close: () => undefined }),
 			probeBinary: async (binaryName) =>
 				binaryExists ? { exists: true, path: `/fake/bin/${binaryName}` } : { exists: false },
-			background: { runTurn: provider.runTurn },
+			background: {
+				runTurn: provider.runTurn,
+				sendSteer: (socketPath: string, text: string, id: string) =>
+					sendSteer(socketPath, text, id),
+			},
 		};
 	}
 
@@ -187,6 +202,7 @@ describe('runtime group chats', () => {
 		work = fs.mkdtempSync(path.join(os.tmpdir(), 'maestro-runtime-gc-work-'));
 		open = [];
 		binaryExists = true;
+		sendSteer = vi.fn<SendSteer>();
 	});
 	afterEach(async () => {
 		for (const runtime of open) await runtime.connection.close();
@@ -558,6 +574,110 @@ describe('runtime group chats', () => {
 					);
 				},
 				{ timeout: 10_000, interval: 20 }
+			);
+		});
+	});
+
+	describe('steering the running round', () => {
+		const HOLD_MODERATOR: FakeScript = (call) =>
+			call.role === 'moderator' ? { text: 'thinking', hold: true } : ROUND(call);
+
+		/** Every turn's launch plan opens maestro-p's socket, as a local TUI turn's does. */
+		function withSockets() {
+			const original = groupChatPreparation.prepareGroupChatSpawn;
+			vi.spyOn(groupChatPreparation, 'prepareGroupChatSpawn').mockImplementation(
+				async (spawn, prep) => {
+					const prepared = await original(spawn, prep);
+					return {
+						...prepared,
+						customEnvVars: {
+							...prepared.customEnvVars,
+							MAESTRO_P_STEERING_SOCKET: `/tmp/${prepared.processId}.sock`,
+						},
+					};
+				}
+			);
+		}
+
+		async function workingChat(runtime: MaestroRuntime) {
+			const chatId = await startChat(runtime);
+			await vi.waitFor(() => expect(provider.callsFor('moderator').length).toBeGreaterThan(0), {
+				timeout: 10_000,
+			});
+			await vi.waitFor(async () =>
+				expect((await readChat(runtime, chatId)).state).not.toBe('idle')
+			);
+			return chatId;
+		}
+
+		it('types new text into the running moderator turn and records it in the room', async () => {
+			withSockets();
+			sendSteer.mockImplementation(async (_socket: string, _text: string, id: string) => ({
+				type: 'steering',
+				id,
+				verdict: 'delivered',
+			}));
+			const runtime = await start(HOLD_MODERATOR);
+			const chat = watch(runtime);
+			const chatId = await workingChat(runtime);
+
+			const result = value(await runtime.groupChats.steer(chatId, { message: ' use tabs ' }));
+
+			expect(result).toMatchObject({ outcome: 'delivered', targets: ['Moderator'] });
+			expect(sendSteer).toHaveBeenCalledWith(
+				expect.stringContaining('-moderator-'),
+				'use tabs',
+				expect.any(String)
+			);
+			await vi.waitFor(() => expect(chat.lines()).toContain('user: use tabs'));
+
+			// The turn ends without saying what it did with it: the room says so (no queue to hold it in).
+			value(await runtime.groupChats.stop(chatId));
+			await vi.waitFor(
+				() =>
+					expect(chat.lines().some((line) => /ended without saying.*use tabs/.test(line))).toBe(
+						true
+					),
+				{ timeout: 10_000 }
+			);
+		});
+
+		it('refuses a turn with no steering channel, naming why', async () => {
+			const runtime = await start(HOLD_MODERATOR);
+			const chatId = await workingChat(runtime);
+
+			const result = value(await runtime.groupChats.steer(chatId, { message: 'use tabs' }));
+
+			expect(result.outcome).toBe('refused');
+			expect(result.detail).toMatch(/not steerable - this host does not run Claude Code/);
+			expect(sendSteer).not.toHaveBeenCalled();
+			value(await runtime.groupChats.stop(chatId));
+		});
+
+		it('refuses a queued item, because this host keeps no queue', async () => {
+			const runtime = await start(HOLD_MODERATOR);
+			const chatId = await workingChat(runtime);
+
+			expect(value(await runtime.groupChats.steer(chatId, { itemId: 'q-1' }))).toEqual({
+				outcome: 'unavailable',
+				detail: HEADLESS_GROUP_CHAT_NO_QUEUE_DETAIL,
+			});
+			value(await runtime.groupChats.stop(chatId));
+		});
+
+		it('gives the desktop reasons for an idle room and a command, and checks its input', async () => {
+			const runtime = await start();
+			const chat = watch(runtime);
+			const chatId = await startChat(runtime);
+			await chat.idle();
+
+			expect(value(await runtime.groupChats.steer(chatId, { message: 'x' }))).toMatchObject({
+				outcome: 'not-steerable',
+				blockedReason: 'room-idle',
+			});
+			expect(errorOf(await runtime.groupChats.steer(chatId, {})).code).toBe('invalid');
+			expect(errorOf(await runtime.groupChats.steer('nope', { message: 'x' })).code).toBe(
+				'not-found'
 			);
 		});
 	});

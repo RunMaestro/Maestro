@@ -406,6 +406,16 @@ describe('prepareGroupChatSpawn', () => {
 			expect(prepared.steeringUnavailable).toMatch(/maestro-p on Box predates steering/);
 		});
 
+		it('names a remote relay this host cannot reach (a headless host steers locally only)', async () => {
+			const prepared = await prepareGroupChatSpawn(
+				spawnOf({ nativeTurn, tokenMode: 'interactive', sshRemoteConfig: ssh }),
+				depsOf({ sshStore: storeOf([remote]), resolveClaudeSpawnMode: remoteInteractive })
+			);
+
+			expect(prepared.remoteSteering).toBeUndefined();
+			expect(prepared.steeringUnavailable).toMatch(/cannot reach the steering relay .* on Box/);
+		});
+
 		it('hands back the planned remote launch, for a host that opens a second one beside it', async () => {
 			const prepared = await prepareGroupChatSpawn(
 				spawnOf({ providerId: 'codex', remoteCommand: 'codex', sshRemoteConfig: ssh }),

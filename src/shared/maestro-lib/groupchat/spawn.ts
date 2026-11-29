@@ -406,7 +406,9 @@ export async function prepareGroupChatSpawn(
 		const remoteArgs = fileArgs ?? args;
 		// Steering a remote maestro-p turn: the same rule a tab spawn follows (a TUI turn gets a
 		// channel when its maestro-p serves the relay), with the socket on the REMOTE.
-		if (remoteInteractive && remote && deps.remoteSteering) {
+		if (remoteInteractive && remote && !deps.remoteSteering) {
+			steeringUnavailable = `this host cannot reach the steering relay of the maestro-p on ${remote.name}`;
+		} else if (remoteInteractive && remote && deps.remoteSteering) {
 			const canSteer = deps.remoteSteering.canSteer(remote.id);
 			if (canSteer === true) {
 				remoteSteering = {

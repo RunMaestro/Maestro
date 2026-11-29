@@ -262,7 +262,10 @@ export async function groupChatSteer(
 			return { chatId: id, reply: res };
 		});
 		const error = bridgeError(reply);
-		if (error || !reply.result) fail(error ?? 'The desktop did not answer', options.json);
+		// A host that cannot steer at all answers with its reason instead of a result.
+		if (error || !reply.result) {
+			fail(error ?? reply.error ?? 'The desktop did not answer', options.json);
+		}
 		const result = reply.result;
 		const taken = result.outcome === 'delivered' || result.outcome === 'settled';
 
@@ -303,7 +306,10 @@ export async function groupChatEdit(
 			return { chatId: id, reply: res };
 		});
 		const error = bridgeError(reply);
-		if (error || !reply.outcome) fail(error ?? 'The desktop did not answer', options.json);
+		// A headless host has no queue and answers with its reason instead of an outcome.
+		if (error || !reply.outcome) {
+			fail(error ?? reply.error ?? 'The desktop did not answer', options.json);
+		}
 		const outcome = reply.outcome;
 		const refusal = outcome === 'saved' ? undefined : groupChatQueueEditRefusal(outcome);
 		if (options.json) {

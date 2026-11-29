@@ -237,7 +237,10 @@ export interface AgentTurnRun {
 }
 
 /** A stdout line that is maestro-p's steering verdict, handed on; any other line is skipped cheaply. */
-function noteSteeringLine(line: string, onVerdict: (verdict: SteeringResultFrame) => void): void {
+export function noteSteeringLine(
+	line: string,
+	onVerdict: (verdict: SteeringResultFrame) => void
+): void {
 	if (!line.includes('"steering"')) return;
 	const verdict = parseSteeringResult(line);
 	if (verdict) onVerdict(verdict);

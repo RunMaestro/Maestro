@@ -117,6 +117,109 @@ describe('background turns', () => {
 		fs.rmSync(dir, { recursive: true, force: true });
 	});
 
+	describe('steering a running group chat turn', () => {
+		const SOCKET = '/tmp/maestro-steer-test.sock';
+		const verdictLine = JSON.stringify({ type: 'steering', id: 's-1', verdict: 'absorbed' });
+
+		/** A turn whose launch plan opened maestro-p's socket (a local TUI turn), held running. */
+		async function startSteerable(sendSteer = vi.fn()) {
+			const original = groupChatPreparation.prepareGroupChatSpawn;
+			const prepare = vi
+				.spyOn(groupChatPreparation, 'prepareGroupChatSpawn')
+				.mockImplementation(async (spawn, deps) => {
+					const prepared = await original(spawn, deps);
+					return {
+						...prepared,
+						customEnvVars: { ...prepared.customEnvVars, MAESTRO_P_STEERING_SOCKET: SOCKET },
+					};
+				});
+			const provider = createFakeGroupChatProvider(dir, () => ({ text: 'working', hold: true }));
+			let lineHandler: ((line: string) => void) | undefined;
+			const background = createBackgroundTurns({
+				paths: paths(),
+				registry,
+				host: {},
+				beginTurn,
+				deps: {
+					runTurn: (spec, options, turnHandlers) => {
+						lineHandler = turnHandlers.onLine;
+						return provider.runTurn(spec, options, turnHandlers);
+					},
+					sendSteer,
+				},
+			});
+			const verdicts: unknown[] = [];
+			await background
+				.groupChatRunner({
+					...handlers,
+					onSteeringVerdict: (_id, verdict) => void verdicts.push(verdict),
+				})
+				.start(spawnOf());
+			prepare.mockRestore();
+			return { background, verdicts, line: (text: string) => lineHandler?.(text) };
+		}
+
+		it('types into the socket the launch opened, and hands the later verdict on', async () => {
+			const sendSteer = vi
+				.fn()
+				.mockResolvedValue({ type: 'steering', id: 's-1', verdict: 'delivered' });
+			const { background, verdicts, line } = await startSteerable(sendSteer);
+
+			const frame = await background.steer(PARTICIPANT, 'use tabs');
+
+			expect(frame.verdict).toBe('delivered');
+			expect(sendSteer).toHaveBeenCalledWith(SOCKET, 'use tabs', expect.any(String));
+			line(verdictLine);
+			line('{"type":"assistant"}');
+			expect(verdicts).toEqual([{ type: 'steering', id: 's-1', verdict: 'absorbed' }]);
+		});
+
+		it('answers unknown when the socket call fails, since the text may have been typed', async () => {
+			const { background } = await startSteerable(vi.fn().mockRejectedValue(new Error('boom')));
+
+			expect(await background.steer(PARTICIPANT, 'x')).toMatchObject({
+				verdict: 'unknown',
+				detail: 'boom',
+			});
+		});
+
+		it('refuses a turn that opened no channel, with the reason its launch recorded', async () => {
+			const { background } = turns(() => ({ text: 'working', hold: true }));
+			await background
+				.groupChatRunner(handlers)
+				.start(spawnOf({ nativeTurn: { permissionMode: 'full' } }));
+
+			expect(await background.steer(PARTICIPANT, 'x')).toMatchObject({
+				verdict: 'refused',
+				refusal: 'not-running',
+				detail: expect.stringMatching(/not steerable - this host does not run Claude Code/),
+			});
+		});
+
+		it('names codex exec for a Codex turn', async () => {
+			const { background } = turns(() => ({ text: 'working', hold: true }));
+			const codex = {
+				...getAgentDefinition('codex')!,
+				available: true,
+				path: '/fake/bin/codex',
+				capabilities: getAgentCapabilities('codex'),
+			} as AgentConfig;
+			await background
+				.groupChatRunner(handlers)
+				.start(spawnOf({ providerId: 'codex', agent: codex, args: ['exec', '--json'] }));
+
+			expect((await background.steer(PARTICIPANT, 'x')).detail).toMatch(/codex exec/);
+		});
+
+		it('says the turn has finished when nothing runs under that id', async () => {
+			const { background } = turns();
+			expect(await background.steer(PARTICIPANT, 'x')).toMatchObject({
+				verdict: 'refused',
+				refusal: 'not-running',
+			});
+		});
+	});
+
 	describe('a group chat turn', () => {
 		it('reports the session id, then usage, then the end, in that order', async () => {
 			const { background } = turns(() => ({ text: 'Done.', sessionId: 'sess-1' }));

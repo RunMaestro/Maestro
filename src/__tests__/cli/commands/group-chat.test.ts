@@ -415,6 +415,24 @@ describe('group-chat commands', () => {
 			});
 		});
 
+		it("prints a host's refusal reason instead of a missing answer", async () => {
+			mockBridge({
+				get_group_chats: chats,
+				edit_group_chat_queued_item: {
+					type: 'edit_group_chat_queued_item_result',
+					success: false,
+					error: 'This host cannot edit a queued group chat message',
+				},
+			});
+
+			await expect(groupChatEdit('abc123', 'x', { item: 'item-1' })).rejects.toThrow(
+				'process.exit'
+			);
+			expect(errorSpy).toHaveBeenCalledWith(
+				'Error: This host cannot edit a queued group chat message'
+			);
+		});
+
 		it('needs --item and the new text before contacting the app', async () => {
 			await expect(groupChatEdit('abc123', 'x', {})).rejects.toThrow('process.exit');
 			await expect(groupChatEdit('abc123', undefined, { item: 'item-1' })).rejects.toThrow(

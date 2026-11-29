@@ -3145,6 +3145,31 @@ describe('createWsMaestroClient', () => {
 			});
 		});
 
+		it('steers new text or a queued item, and reads a host refusal as rejected', async () => {
+			await connect();
+			const result = { outcome: 'delivered', verdict: 'delivered', targets: ['Moderator'] };
+			bridge.typed.set('steer_group_chat', reply('steer_group_chat_result', { result }));
+			expect(await client.groupChats.steer(CHAT, { message: 'use tabs', readOnly: true })).toEqual({
+				ok: true,
+				value: result,
+			});
+			expect(await client.groupChats.steer(CHAT, { itemId: 'q-1' })).toMatchObject({ ok: true });
+			expect(bridge.sent('steer_group_chat')).toEqual([
+				expect.objectContaining({ chatId: CHAT, message: 'use tabs', readOnly: true }),
+				expect.objectContaining({ chatId: CHAT, itemId: 'q-1' }),
+			]);
+
+			bridge.typed.set('steer_group_chat', () => ({
+				type: 'steer_group_chat_result',
+				success: false,
+				error: 'The chat is gone.',
+			}));
+			expect(await client.groupChats.steer(CHAT, { message: 'x' })).toMatchObject({
+				ok: false,
+				error: { code: 'rejected', method: 'groupChats.steer', message: 'The chat is gone.' },
+			});
+		});
+
 		it('stops a chat', async () => {
 			await connect();
 			bridge.typed.set('stop_group_chat', reply('stop_group_chat_result'));

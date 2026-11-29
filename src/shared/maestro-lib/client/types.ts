@@ -31,6 +31,7 @@ import type {
 } from '../../types';
 import type { CodexTransport } from '../../codexTransport';
 import type { QueueSteerResult } from '../../chatSteering';
+import type { GroupChatSteerResult } from '../../groupChatSteering';
 import type { SteeringCommandInput, SteeringCommandResult } from '../../autoRunSteeringCommands';
 import type { ProjectTokenUsage, ProjectTokenUsageProject } from '../../projectTokenUsage';
 import type { HarnessControlMode } from '../providers/native-control';
@@ -131,6 +132,7 @@ export type ClientMethod =
 	| 'groupChats.get'
 	| 'groupChats.create'
 	| 'groupChats.send'
+	| 'groupChats.steer'
 	| 'groupChats.stop'
 	| 'groupChats.workflow'
 	| 'groupChats.rename'
@@ -965,6 +967,16 @@ export type AutoRunOutcome =
  * a participant starting or finishing). A participant's reply lands as one
  * line when its turn ends: the bridge carries no partial text for a chat.
  */
+/** What `GroupChatsApi.steer` types into a running round. */
+export interface GroupChatSteerRequest {
+	/** A message already in the chat's queue. */
+	itemId?: string;
+	/** New text. */
+	message?: string;
+	/** Only into a read-only round (new text only). */
+	readOnly?: boolean;
+}
+
 export interface GroupChatsApi {
 	/** Every chat, without its lines. */
 	list(): Promise<ClientResult<GroupChatRecord[]>>;
@@ -982,6 +994,16 @@ export interface GroupChatsApi {
 	 * message is not queued.
 	 */
 	send(chatId: string, message: string): Promise<ClientResult<void>>;
+	/**
+	 * Type a message into the round running now instead of waiting for it to end: new text
+	 * (`message`), or a message already in the chat's queue (`itemId`), never both. The turn that
+	 * takes it is the shared engine's pick (`pickGroupChatSteerTarget`). Every refusal is an
+	 * outcome in the result, not an error: a host with no queue answers `itemId` `unavailable`.
+	 */
+	steer(
+		chatId: string,
+		request: GroupChatSteerRequest
+	): Promise<ClientResult<GroupChatSteerResult>>;
 	/** GC-3. Stop the moderator, every participant, and any Auto Run the chat started. */
 	stop(chatId: string): Promise<ClientResult<void>>;
 	/**
