@@ -263,6 +263,22 @@ describe('GroupChat Preload API', () => {
 			await expect(api.queueSteer('gc-123', 'item-1')).resolves.toEqual(result);
 			expect(mockInvoke).toHaveBeenCalledWith('groupChat:queueSteer', 'gc-123', 'item-1');
 		});
+
+		it('should invoke groupChat:steerNew with the chat, text and read-only flag', async () => {
+			mockInvoke.mockResolvedValue({ outcome: 'delivered' });
+
+			await api.steerNew('gc-123', 'use tabs', true);
+			expect(mockInvoke).toHaveBeenCalledWith('groupChat:steerNew', 'gc-123', 'use tabs', true);
+		});
+
+		it('should invoke groupChat:queueEdit with the chat, item and patch', async () => {
+			mockInvoke.mockResolvedValue({ outcome: 'saved' });
+
+			await api.queueEdit('gc-123', 'item-1', { text: 'new' });
+			expect(mockInvoke).toHaveBeenCalledWith('groupChat:queueEdit', 'gc-123', 'item-1', {
+				text: 'new',
+			});
+		});
 	});
 
 	describe('Participant operations', () => {

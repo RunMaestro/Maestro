@@ -87,6 +87,10 @@ interface QueuedItemsListProps {
 	// Edit a queued message's prompt text and attached images. Only wired for
 	// message items (commands have no image attachments).
 	onEditQueuedItem?: (itemId: string, patch: QueuedItemEditPatch) => Promise<ModalSaveOutcome>;
+	// What the edit modal offers beyond the text: the message's model/effort, and
+	// adding images. Both default on; a group chat turns the first off.
+	editTurnSettings?: boolean;
+	editImages?: boolean;
 	// Fold a queued message into the message drawn directly above it.
 	onMergeQueuedItem?: (itemId: string) => void;
 	onReorderItems?: (fromIndex: number, toIndex: number) => void;
@@ -135,6 +139,8 @@ export const QueuedItemsList = memo(
 		onRemoveQueuedItem,
 		onTogglePauseQueuedItem,
 		onEditQueuedItem,
+		editTurnSettings,
+		editImages,
 		onMergeQueuedItem,
 		onReorderItems,
 		activeTabId,
@@ -560,6 +566,8 @@ export const QueuedItemsList = memo(
 						theme={theme}
 						onClose={() => setEditItemId(null)}
 						onSave={(patch) => onEditQueuedItem(editItem.id, patch)}
+						showTurnSettings={editTurnSettings}
+						allowImages={editImages}
 					/>
 				)}
 			</>

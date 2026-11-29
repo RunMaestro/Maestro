@@ -507,14 +507,16 @@ export async function steerHostedSentMessage(
 }
 
 /**
- * Window event that runs Steer Running Turn. The composer owns the behavior (it
- * holds the draft and `processInput`, see `runSteerSend` in useInputKeyDown), so
- * the window keyboard handler and the command palette ask for it by name rather
- * than each deciding what an empty draft means.
+ * Window event that runs Steer Running Turn. The composer of the surface on
+ * screen owns the behavior (it holds the draft): `runSteerSend` in
+ * useInputKeyDown for an AI tab, and `GroupChatInput`'s for a group chat, each
+ * answering only while its surface is the one shown. So the window keyboard
+ * handler and the command palette ask for it by name rather than each deciding
+ * what an empty draft means.
  */
 export const STEER_SEND_EVENT = 'maestro:steerSend';
 
-/** Ask the composer to run Steer Running Turn on the active tab. */
+/** Ask the composer on screen (an AI tab's, or the group chat's) to run Steer Running Turn. */
 export function requestSteerSend(): void {
 	window.dispatchEvent(new CustomEvent(STEER_SEND_EVENT));
 }

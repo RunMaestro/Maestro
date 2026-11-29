@@ -1166,9 +1166,10 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				// Same split as forcedParallelSend above: the composer answers the chord
 				// itself while the caret is in it, and everywhere else the chord still
 				// has to work, because the queued message it steers is drawn in the
-				// transcript. A group chat has no running turn of this agent on screen.
+				// transcript. In a group chat the room composer answers it (its own
+				// chord stops at the composer, and the event reaches it from here).
 				const cameFromComposer = !!ctx.inputRef?.current && e.target === ctx.inputRef.current;
-				if (!cameFromComposer && !ctx.activeGroupChatId) {
+				if (!cameFromComposer) {
 					e.preventDefault();
 					requestSteerSend();
 				}
@@ -1231,10 +1232,10 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				if (useSettingsStore.getState().autoRunDisabled) return;
 				ctx.rightPanelRef?.current?.toggleAutoRunExpanded();
 				trackShortcut('toggleAutoRunExpanded');
-			} else if (ctx.isShortcut(e, 'editLastQueuedMessage') && !ctx.activeGroupChatId) {
-				// Open the edit modal on the newest queued message. The picking rules
-				// and the "nothing to edit" reporting live in the service so this and
-				// the palette's "Edit Last Queued Message" entry cannot disagree.
+			} else if (ctx.isShortcut(e, 'editLastQueuedMessage')) {
+				// Open the edit modal on the newest queued message, the room's in a
+				// group chat. The picking rules and the "nothing to edit" reporting live
+				// in the service so this and the palette entry cannot disagree.
 				e.preventDefault();
 				if (requestEditLastQueuedMessage()) trackShortcut('editLastQueuedMessage');
 			} else if (ctx.isShortcut(e, 'jumpToTerminal')) {

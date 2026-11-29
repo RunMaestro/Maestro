@@ -25,6 +25,8 @@ import type {
 	GroupChatState,
 	Group,
 	QueuedItem,
+	QueuedItemEditPatch,
+	ModalSaveOutcome,
 	Shortcut,
 } from '../types';
 import { QueuedItemsList } from './QueuedItemsList';
@@ -45,6 +47,10 @@ import { useDraftPersistence } from '../hooks/input/useDraftPersistence';
 import { groupChatOutputSearchKey } from '../utils/outputSearch';
 import type { SteerEligibility } from '../utils/executionQueue';
 import { groupChatSteerBlockedReason } from '../../shared/groupChatSteering';
+import { STEER_SEND_EVENT } from '../services/chatSteering';
+import { steerGroupChatDraft, steerNewestGroupChatQueuedItem } from '../services/groupChatSteering';
+import { useEventListener } from '../hooks/utils/useEventListener';
+import { trackShortcutUsage } from '../utils/shortcutTracking';
 import {
 	isProviderImageMediaType,
 	PROVIDER_IMAGE_MEDIA_TYPE_NAMES,
@@ -112,6 +118,8 @@ interface GroupChatInputProps {
 	onResumeQueue?: () => void;
 	/** Steer a queued message into the round that is running. */
 	onSteerQueuedItem?: (itemId: string) => void;
+	/** Edit a queued message's text and images (the pencil, and Edit Last Queued Message). */
+	onEditQueuedItem?: (itemId: string, patch: QueuedItemEditPatch) => Promise<ModalSaveOutcome>;
 	onRemoveQueuedItem?: (itemId: string) => void;
 	onReorderQueuedItems?: (fromIndex: number, toIndex: number) => void;
 	// Input send behavior (synced with global settings)
@@ -149,6 +157,7 @@ export const GroupChatInput = React.memo(function GroupChatInput({
 	queueState,
 	onResumeQueue,
 	onSteerQueuedItem,
+	onEditQueuedItem,
 	onRemoveQueuedItem,
 	onReorderQueuedItems,
 	enterToSendAI: enterToSendAIProp,
@@ -263,6 +272,17 @@ export const GroupChatInput = React.memo(function GroupChatInput({
 		setMessage((current) => (current === draftMessage ? current : draftMessage));
 	}, [draftMessage, groupChatId, cancelDraft]);
 
+	const messageRef = useRef(message);
+	messageRef.current = message;
+
+	/** Empty the composer once its text has gone somewhere (sent, queued, steered). */
+	const clearDraft = useCallback(() => {
+		cancelDraft();
+		setMessage('');
+		setStagedImages([]);
+		onDraftChange?.('', groupChatId);
+	}, [cancelDraft, setStagedImages, onDraftChange, groupChatId]);
+
 	const handleSend = useCallback(() => {
 		// Allow sending even when busy - messages will be queued in App.tsx
 		if (!message.trim()) return;
@@ -285,19 +305,14 @@ export const GroupChatInput = React.memo(function GroupChatInput({
 		}
 
 		onSend(message.trim(), stagedImages.length > 0 ? stagedImages : undefined, readOnlyMode);
-		cancelDraft();
-		setMessage('');
-		setStagedImages([]);
-		onDraftChange?.('', groupChatId);
+		clearDraft();
 	}, [
 		message,
 		onSend,
 		readOnlyMode,
-		cancelDraft,
-		onDraftChange,
+		clearDraft,
 		groupChatId,
 		stagedImages,
-		setStagedImages,
 		moderatorAgentId,
 		effectiveModeratorId,
 		agentLoading,
@@ -312,6 +327,52 @@ export const GroupChatInput = React.memo(function GroupChatInput({
 		},
 		[persistDraft, groupChatId]
 	);
+
+	/**
+	 * Steer Running Turn in this room, from the chord in this composer or from
+	 * anywhere else in the room (the window handler and the palette, through
+	 * {@link STEER_SEND_EVENT}). With a draft, type it into the running round; with
+	 * an empty one, steer the newest queued message. Staged images count as a
+	 * draft, as in a tab: a steer must never pick an older message while the user
+	 * is looking at one they have not sent.
+	 */
+	const runSteerSend = useCallback(() => {
+		trackShortcutUsage('steerSend');
+		if (!message.trim() && stagedImages.length === 0) {
+			void steerNewestGroupChatQueuedItem(groupChatId);
+			return;
+		}
+		void steerGroupChatDraft({
+			groupChatId,
+			text: message,
+			images: stagedImages,
+			readOnly: readOnlyMode,
+			sendNormally: handleSend,
+			takeDraft: clearDraft,
+			queue: (text) => onSend(text, undefined, readOnlyMode),
+			restoreDraft: (text) => {
+				// Never over what the user typed meanwhile.
+				if (messageRef.current.trim()) return;
+				setMessage(text);
+				persistDraft(text, groupChatId);
+			},
+		});
+	}, [
+		message,
+		stagedImages,
+		groupChatId,
+		readOnlyMode,
+		handleSend,
+		clearDraft,
+		onSend,
+		persistDraft,
+	]);
+
+	// The window handler and the palette ask by name. The AI composer ignores the
+	// event while a room is on screen, so only the room shown answers it.
+	useEventListener(STEER_SEND_EVENT, () => {
+		if (useGroupChatStore.getState().activeGroupChatId === groupChatId) runSteerSend();
+	});
 
 	const handlePasteWrapped = useCallback(
 		(e: React.ClipboardEvent<HTMLTextAreaElement>) => {
@@ -483,6 +544,9 @@ export const GroupChatInput = React.memo(function GroupChatInput({
 						onOpenLightbox={onOpenLightbox}
 						getSteerContext={onSteerQueuedItem ? getSteerContext : undefined}
 						onSteerQueuedItem={onSteerQueuedItem}
+						onEditQueuedItem={onEditQueuedItem}
+						editTurnSettings={false}
+						editImages={capabilities.imageAttach}
 					/>
 				)}
 			</>
@@ -500,6 +564,8 @@ export const GroupChatInput = React.memo(function GroupChatInput({
 			onOpenLightbox,
 			onSteerQueuedItem,
 			getSteerContext,
+			onEditQueuedItem,
+			capabilities.imageAttach,
 		]
 	);
 
@@ -539,6 +605,7 @@ export const GroupChatInput = React.memo(function GroupChatInput({
 			sheetExtras={readOnlySheetRow}
 			aboveComposer={aboveComposer}
 			onSubmit={handleSend}
+			onSteer={runSteerSend}
 			onBlur={flushDraft}
 		/>
 	);

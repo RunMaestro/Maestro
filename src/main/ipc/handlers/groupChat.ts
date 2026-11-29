@@ -42,6 +42,7 @@ import { mentionMatches, type GroupChatHistoryEntry } from '../../../shared/grou
 import { appendToLog, readLog, saveImage, GroupChatMessage } from '../../group-chat/group-chat-log';
 import {
 	addToQueue,
+	editQueuedItem,
 	getQueue,
 	installGroupChatQueue,
 	onModeratorStateChanged,
@@ -49,10 +50,12 @@ import {
 	removeFromQueue,
 	reorderQueue,
 	resumeQueueFor,
+	steerNewMessage,
 	steerQueuedItem,
 	submitMessage,
 } from '../../group-chat/group-chat-queue';
 import type { GroupChatQueuedItem } from '../../../shared/group-chat-types';
+import type { GroupChatQueueItemPatch } from '../../../shared/groupChatQueueModel';
 import { moderatorImagesRefusal } from '../../../shared/maestro-lib/groupchat/image-gate';
 import type { SteeringResultFrame } from '../../../shared/chatSteering';
 
@@ -806,6 +809,27 @@ export function registerGroupChatHandlers(deps: GroupChatHandlerDependencies): v
 		'groupChat:queueSteer',
 		withIpcErrorLogging(handlerOpts('queueSteer'), async (id: string, itemId: string) =>
 			steerQueuedItem(id, itemId)
+		)
+	);
+
+	// Steer NEW text (the room composer's draft) into the running round. Nothing is
+	// queued here on any outcome; the composer decides what a refusal does with it.
+	ipcMain.handle(
+		'groupChat:steerNew',
+		withIpcErrorLogging(
+			handlerOpts('steerNew'),
+			async (id: string, text: string, readOnly?: boolean) =>
+				steerNewMessage(id, text, readOnly === true)
+		)
+	);
+
+	// Edit one queued message's text and images (the pencil on a queued card).
+	ipcMain.handle(
+		'groupChat:queueEdit',
+		withIpcErrorLogging(
+			handlerOpts('queueEdit'),
+			async (id: string, itemId: string, patch: GroupChatQueueItemPatch) =>
+				editQueuedItem(id, itemId, patch)
 		)
 	);
 

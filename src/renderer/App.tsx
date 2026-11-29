@@ -1341,6 +1341,7 @@ function MaestroConsoleInner() {
 		handleReorderGroupChatQueueItems,
 		handleResumeGroupChatQueue,
 		handleSteerGroupChatQueueItem,
+		handleEditGroupChatQueueItem,
 		handleStopAll: handleGroupChatStopAll,
 		handleNewGroupChat,
 		handleEditGroupChat,
@@ -3526,6 +3527,7 @@ function MaestroConsoleInner() {
 									onRemoveQueuedItem={handleRemoveGroupChatQueueItem}
 									onResumeQueue={handleResumeGroupChatQueue}
 									onSteerQueuedItem={handleSteerGroupChatQueueItem}
+									onEditQueuedItem={handleEditGroupChatQueueItem}
 									onReorderQueuedItems={handleReorderGroupChatQueueItems}
 									markdownEditMode={chatRawTextMode}
 									onToggleMarkdownEditMode={handleToggleGroupChatMarkdownMode}

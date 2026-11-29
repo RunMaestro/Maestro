@@ -13,6 +13,10 @@ import type { RemoteGroupChatState } from '../../shared/groupChatRemote';
 import { exitIfMaestroNotRunning } from '../services/session-command';
 import { QUEUE_STEER_ROUND_TRIP_TIMEOUT_MS } from '../../shared/chatSteering';
 import type { GroupChatSteerResult } from '../../shared/groupChatSteering';
+import {
+	groupChatQueueEditRefusal,
+	type GroupChatQueueEditOutcome,
+} from '../../shared/groupChatQueueModel';
 import { groupChatModeratorRefusal } from '../../shared/group-chat-types';
 import { hasCapability } from '../../shared/maestro-lib/providers/capabilities';
 import type {
@@ -43,6 +47,11 @@ interface SteerOptions extends JsonOption {
 	messageFile?: string;
 	item?: string;
 	readOnly?: boolean;
+}
+
+interface EditOptions extends JsonOption {
+	messageFile?: string;
+	item?: string;
 }
 
 interface StatusOptions extends JsonOption {
@@ -266,6 +275,55 @@ export async function groupChatSteer(
 		}
 		if (!taken) process.exit(1);
 	} catch (error) {
+		fail(error instanceof Error ? error.message : String(error), options.json);
+	}
+}
+
+/**
+ * `maestro-cli group-chat edit <chat> --item <id> [message]` - replace the text of
+ * a message waiting in a chat's queue (ids are in `status`), the edit the pencil
+ * on a queued card makes. Its images are kept. Read it back with `status`.
+ */
+export async function groupChatEdit(
+	chatRef: string,
+	inline: string | undefined,
+	options: EditOptions
+): Promise<void> {
+	if (!options.item) fail('Pass --item <queued-id> (ids are in group-chat status)', options.json);
+	const message = readMessage(inline, options.messageFile, options.json);
+	if (message === undefined) fail('Pass the new text inline or with --message-file', options.json);
+
+	try {
+		const { chatId, reply } = await withMaestroClient(async (client) => {
+			const id = resolveChatRef(chatRef, await listChats(client));
+			const res = await client.sendCommand<BridgeReply & { outcome?: GroupChatQueueEditOutcome }>(
+				{ type: 'edit_group_chat_queued_item', chatId: id, itemId: options.item, message },
+				'edit_group_chat_queued_item_result'
+			);
+			return { chatId: id, reply: res };
+		});
+		const error = bridgeError(reply);
+		if (error || !reply.outcome) fail(error ?? 'The desktop did not answer', options.json);
+		const outcome = reply.outcome;
+		const refusal = outcome === 'saved' ? undefined : groupChatQueueEditRefusal(outcome);
+		if (options.json) {
+			console.log(
+				JSON.stringify({
+					success: !refusal,
+					chatId,
+					itemId: options.item,
+					outcome,
+					...(refusal ? { error: refusal } : {}),
+				})
+			);
+		} else if (refusal) {
+			console.error(`Error: ${refusal}`);
+		} else {
+			console.log(`Edited queued message ${options.item} in ${chatId}`);
+		}
+		if (refusal) process.exit(1);
+	} catch (error) {
+		exitIfMaestroNotRunning(error, { json: options.json });
 		fail(error instanceof Error ? error.message : String(error), options.json);
 	}
 }

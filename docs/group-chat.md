@@ -202,8 +202,16 @@ steers only into a read-only round. A message held after a send that may not
 have arrived stays held until you press **Resume**. When a steer is refused, the
 message stays queued and a notice says why.
 
+**Steer Running Turn** (`Opt+Cmd+Enter`, or Quick Actions) steers the draft in
+the room composer, or the newest queued message when the draft is empty. A draft
+the round cannot take is queued instead. **Edit Last Queued Message**
+(`Cmd+Shift+E`) opens the newest queued message for editing, as the pencil on its
+card does.
+
 From the CLI, `maestro-cli group-chat steer <chat> "<message>"` steers new text,
 and `--item <id>` steers a queued message (the ids are in `group-chat status`).
+`maestro-cli group-chat edit <chat> --item <id> "<text>"` replaces a queued
+message's text.
 
 ## Staged Workflows
 

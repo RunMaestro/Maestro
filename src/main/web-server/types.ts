@@ -20,6 +20,7 @@ import type { QueueSteerResult } from '../../shared/chatSteering';
 import type { RemoteAskerContext } from '../../shared/crossAgentTypes';
 import type { InterruptTurnResult } from '../../shared/turnInterrupt';
 import type { GroupChatSteerResult } from '../../shared/groupChatSteering';
+import type { GroupChatQueueEditOutcome } from '../../shared/groupChatQueueModel';
 import type { DesktopTabEntry, DesktopSessionsSnapshot } from '../../shared/desktopTabs';
 import type { SnoozeCommandRequest, SnoozeCommandResult } from '../../shared/snoozeCommands';
 import type {
@@ -1681,6 +1682,12 @@ export type SteerGroupChatCallback = (
 	chatId: string,
 	request: SteerGroupChatRequest
 ) => Promise<GroupChatSteerResult>;
+/** Edit the text of one queued message (`edit_group_chat_queued_item`). */
+export type EditGroupChatQueuedItemCallback = (
+	chatId: string,
+	itemId: string,
+	text: string
+) => Promise<{ outcome: GroupChatQueueEditOutcome }>;
 export type GetGroupChatsCallback = () => Promise<GroupChatState[]>;
 /** Read, approve, or cancel a chat's staged workflow run (`group_chat_workflow`). */
 export type GroupChatWorkflowCallback = (

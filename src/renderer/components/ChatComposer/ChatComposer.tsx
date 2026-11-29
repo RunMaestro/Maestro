@@ -47,6 +47,7 @@ import {
 	handleComposerFindKey,
 	handleComposerPickerKey,
 	handleComposerSendKey,
+	handleComposerSteerKey,
 } from '../../hooks/input/composerKeyDown';
 import { KEYSTROKE_TEXTAREA_MAX_HEIGHT } from '../../utils/textareaSizing';
 import type { Theme, Session, Group, Shortcut } from '../../types';
@@ -98,6 +99,11 @@ export interface ChatComposerProps {
 
 	// Submit
 	onSubmit?: () => void;
+	/**
+	 * Steer Running Turn (the `steerSend` chord) from inside this composer. Absent:
+	 * the chord is not answered here and the Enter rules see it.
+	 */
+	onSteer?: () => void;
 	sendTitle?: string;
 	sendTone?: 'accent' | 'warning';
 	sendDisabled?: boolean;
@@ -151,6 +157,7 @@ export const ChatComposer = React.memo(function ChatComposer({
 	onBlur,
 	mentionRoster,
 	onSubmit,
+	onSteer,
 	sendTitle,
 	sendTone,
 	sendDisabled,
@@ -322,6 +329,16 @@ export const ChatComposer = React.memo(function ChatComposer({
 			) {
 				return;
 			}
+			if (
+				onSteer &&
+				handleComposerSteerKey(e, {
+					steerKeys: useSettingsStore.getState().shortcuts.steerSend?.keys,
+					steer: onSteer,
+					isolateFromWindowKeys,
+				})
+			) {
+				return;
+			}
 			handleComposerSendKey(e, {
 				enterToSend,
 				send: handleSend,
@@ -330,6 +347,7 @@ export const ChatComposer = React.memo(function ChatComposer({
 			});
 		},
 		[
+			onSteer,
 			resolveSearchKey,
 			isolateFromWindowKeys,
 			atMentionOpen,

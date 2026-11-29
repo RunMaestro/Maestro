@@ -3862,6 +3862,19 @@ interface MaestroAPI {
 			id: string,
 			itemId: string
 		) => Promise<import('../shared/groupChatSteering').GroupChatSteerResult>;
+		steerNew: (
+			id: string,
+			text: string,
+			readOnly?: boolean
+		) => Promise<import('../shared/groupChatSteering').GroupChatSteerResult>;
+		queueEdit: (
+			id: string,
+			itemId: string,
+			patch: import('../shared/groupChatQueueModel').GroupChatQueueItemPatch
+		) => Promise<{
+			state: import('../shared/group-chat-types').GroupChatQueueState;
+			outcome: import('../shared/groupChatQueueModel').GroupChatQueueEditOutcome;
+		}>;
 		onQueueState: (
 			callback: (
 				groupChatId: string,

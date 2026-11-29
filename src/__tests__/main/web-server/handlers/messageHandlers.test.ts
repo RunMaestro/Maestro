@@ -314,6 +314,7 @@ function createMockCallbacks(): MessageHandlerCallbacks {
 			verdict: 'delivered',
 			targets: ['Moderator'],
 		}),
+		editGroupChatQueuedItem: vi.fn().mockResolvedValue({ outcome: 'saved' }),
 		groupChatWorkflow: vi.fn().mockResolvedValue({ ok: true, run: null }),
 		tabContextOp: vi.fn().mockResolvedValue({ success: true }),
 		createGist: vi.fn().mockResolvedValue({ success: true, gistUrl: 'https://gist.example' }),
@@ -3298,6 +3299,62 @@ describe('WebSocketMessageHandler', () => {
 
 				expect(lastResponse()).toMatchObject({ type: 'error', requestId: 'req-w3' });
 				expect(callbacks.groupChatWorkflow).not.toHaveBeenCalled();
+			});
+		});
+
+		describe('edit_group_chat_queued_item', () => {
+			it('edits the queued message and answers with the outcome', async () => {
+				const edit = callbacks.editGroupChatQueuedItem as any;
+				handler.handleMessage(client, {
+					type: 'edit_group_chat_queued_item',
+					chatId: 'chat-1',
+					itemId: 'item-1',
+					message: 'new text',
+					requestId: 'req-e1',
+				});
+
+				await vi.waitFor(() => {
+					expect(lastResponse()).toMatchObject({
+						type: 'edit_group_chat_queued_item_result',
+						success: true,
+						chatId: 'chat-1',
+						itemId: 'item-1',
+						outcome: 'saved',
+						requestId: 'req-e1',
+					});
+				});
+				expect(edit).toHaveBeenCalledWith('chat-1', 'item-1', 'new text');
+			});
+
+			it('answers a refusal as a result, not an error', async () => {
+				(callbacks.editGroupChatQueuedItem as any).mockResolvedValue({ outcome: 'sending' });
+				handler.handleMessage(client, {
+					type: 'edit_group_chat_queued_item',
+					chatId: 'chat-1',
+					itemId: 'item-1',
+					message: 'x',
+					requestId: 'req-e2',
+				});
+
+				await vi.waitFor(() => {
+					expect(lastResponse()).toMatchObject({
+						type: 'edit_group_chat_queued_item_result',
+						success: false,
+						outcome: 'sending',
+					});
+				});
+			});
+
+			it('refuses a request with no item id', () => {
+				handler.handleMessage(client, {
+					type: 'edit_group_chat_queued_item',
+					chatId: 'chat-1',
+					message: 'x',
+					requestId: 'req-e3',
+				});
+
+				expect(lastResponse()).toMatchObject({ type: 'error', requestId: 'req-e3' });
+				expect(callbacks.editGroupChatQueuedItem).not.toHaveBeenCalled();
 			});
 		});
 

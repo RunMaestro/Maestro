@@ -179,6 +179,8 @@ A group chat has no tab strip, so the tab-cycle chord switches the right panel i
 
 Team Chat / Moderator Only switches how much of the room you read. Moderator Only hides the delegations the moderator sends to agents and the replies they send back, in both the transcript and the History tab, leaving just your own conversation with the moderator. Nothing stops or is deleted: the agents keep working and every message is still logged, so switching back shows the full record.
 
+The composer and queue chords work in a room as they do in an AI tab. **Steer Running Turn** (`Opt+Cmd+Enter` / `Alt+Ctrl+Enter`) types your draft into the round in progress, or, with an empty draft, the newest queued message. A draft the round cannot take is queued instead. **Edit Last Queued Message** (`Cmd+Shift+E` / `Ctrl+Shift+E`) opens the newest message in the room's queue. **Forced Parallel Send** has no room equivalent: the moderator takes one message at a time.
+
 | Action                       | macOS                          | Windows/Linux                    |
 | ---------------------------- | ------------------------------ | -------------------------------- |
 | Team Chat / Moderator Only   | `Opt+Cmd+Shift+G`              | `Alt+Ctrl+Shift+G`               |

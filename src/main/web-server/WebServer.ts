@@ -219,6 +219,7 @@ import type {
 	SendGroupChatMessageCallback,
 	SteerGroupChatCallback,
 	SteerGroupChatRequest,
+	EditGroupChatQueuedItemCallback,
 	GroupChatWorkflowCallback,
 	GroupChatMessage,
 	GroupChatState,
@@ -1100,6 +1101,10 @@ export class WebServer {
 		this.callbackRegistry.setSteerGroupChatCallback(callback);
 	}
 
+	setEditGroupChatQueuedItemCallback(callback: EditGroupChatQueuedItemCallback): void {
+		this.callbackRegistry.setEditGroupChatQueuedItemCallback(callback);
+	}
+
 	setGroupChatWorkflowCallback(callback: GroupChatWorkflowCallback): void {
 		this.callbackRegistry.setGroupChatWorkflowCallback(callback);
 	}
@@ -1753,6 +1758,8 @@ export class WebServer {
 				this.callbackRegistry.sendGroupChatMessage(chatId, message),
 			steerGroupChat: async (chatId: string, request: SteerGroupChatRequest) =>
 				this.callbackRegistry.steerGroupChat(chatId, request),
+			editGroupChatQueuedItem: async (chatId: string, itemId: string, text: string) =>
+				this.callbackRegistry.editGroupChatQueuedItem(chatId, itemId, text),
 			groupChatWorkflow: async (chatId: string, action: GroupChatWorkflowAction) =>
 				this.callbackRegistry.groupChatWorkflow(chatId, action),
 			tabContextOp: async (request: TabContextOpRequest) =>

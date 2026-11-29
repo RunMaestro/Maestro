@@ -70,6 +70,7 @@ import {
 	groupChatSend,
 	groupChatStart,
 	groupChatSteer,
+	groupChatEdit,
 	groupChatStatus,
 	groupChatStop,
 	groupChatArchive,
@@ -1148,6 +1149,14 @@ groupChat
 	.option('--read-only', 'Only steer new text when the running round is read-only')
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(groupChatSteer);
+
+groupChat
+	.command('edit <chat> [message]')
+	.description('Replace the text of a message waiting in a group chat queue (keeps its images)')
+	.option('--item <queued-id>', 'The queued message to edit (ids are in status)')
+	.option('--message-file <path>', 'Read the new text from a file')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(groupChatEdit);
 
 groupChat
 	.command('status <chat>')

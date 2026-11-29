@@ -808,6 +808,16 @@ Type a message into the round running in a group chat instead of waiting for it 
 | `--read-only`           | Only steer new text when the running round is read-only       | -       |
 | `--json`                | Output as JSON (for scripting)                                | -       |
 
+## `maestro-cli group-chat edit <chat> [message]`
+
+Replace the text of a message waiting in a group chat queue (keeps its images)
+
+| Option                  | Description                                    | Default |
+| ----------------------- | ---------------------------------------------- | ------- |
+| `--item <queued-id>`    | The queued message to edit (ids are in status) | -       |
+| `--message-file <path>` | Read the new text from a file                  | -       |
+| `--json`                | Output as JSON (for scripting)                 | -       |
+
 ## `maestro-cli group-chat status <chat>`
 
 Show a group chat's state, participants, and latest messages

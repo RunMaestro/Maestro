@@ -16,6 +16,7 @@ import type {
 
 import type { QueueSteerResult } from '../../../../shared/chatSteering';
 import type { GroupChatSteerResult } from '../../../../shared/groupChatSteering';
+import type { GroupChatQueueEditOutcome } from '../../../../shared/groupChatQueueModel';
 import type {
 	WebClient,
 	AutoRunDocument,
@@ -464,6 +465,11 @@ export interface MessageHandlerCallbacks {
 		chatId: string,
 		request: SteerGroupChatRequest
 	) => Promise<GroupChatSteerResult>;
+	editGroupChatQueuedItem?: (
+		chatId: string,
+		itemId: string,
+		text: string
+	) => Promise<{ outcome: GroupChatQueueEditOutcome }>;
 	groupChatWorkflow?: (
 		chatId: string,
 		action: GroupChatWorkflowAction

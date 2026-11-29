@@ -34,6 +34,8 @@ vi.mock('../../../renderer/stores/centerFlashStore', async () => {
 	};
 });
 import { groupChatOutputSearchKey } from '../../../renderer/utils/outputSearch';
+import { STEER_SEND_EVENT } from '../../../renderer/services/chatSteering';
+import { LayerStackProvider } from '../../../renderer/contexts/LayerStackContext';
 import type { Session, Group, GroupChatParticipant } from '../../../renderer/types';
 import { createMockSession as baseCreateMockSession } from '../../helpers/mockSession';
 import { resetStores } from '../../helpers/resetStores';
@@ -1940,6 +1942,101 @@ describe('GroupChatInput', () => {
 
 				expect(steerButton()).not.toBeInTheDocument();
 			});
+		});
+	});
+
+	describe('Steer Running Turn and Edit Last Queued Message', () => {
+		const ROOM = 'test-group-chat';
+		const queueSteer = vi.fn();
+		const steerNew = vi.fn();
+		let previousShortcuts: ReturnType<typeof useSettingsStore.getState>['shortcuts'];
+
+		beforeEach(() => {
+			queueSteer.mockReset().mockResolvedValue({ outcome: 'delivered', targets: ['Moderator'] });
+			steerNew.mockReset().mockResolvedValue({ outcome: 'delivered', targets: ['Moderator'] });
+			(window.maestro as unknown as { groupChat: object }).groupChat = {
+				...(window.maestro as unknown as { groupChat?: object }).groupChat,
+				queueSteer,
+				steerNew,
+			};
+			previousShortcuts = useSettingsStore.getState().shortcuts;
+			useSettingsStore.setState({
+				shortcuts: {
+					...previousShortcuts,
+					steerSend: { id: 'steerSend', label: 'Steer Running Turn', keys: ['Alt', 'Enter'] },
+				},
+			});
+			useGroupChatStore.setState({
+				activeGroupChatId: ROOM,
+				groupChatState: 'moderator-thinking',
+				groupChatQueues: {
+					[ROOM]: { items: [{ id: 'q-1', timestamp: 1, text: 'queued one' }], paused: false },
+				},
+			} as never);
+		});
+
+		afterEach(() => {
+			useSettingsStore.setState({ shortcuts: previousShortcuts });
+		});
+
+		const renderRoom = (overrides: Parameters<typeof createDefaultProps>[0] = {}) => {
+			const onSend = vi.fn();
+			render(
+				<LayerStackProvider>
+					<GroupChatInput
+						{...createDefaultProps({
+							state: 'moderator-thinking',
+							onSend,
+							queueState: useGroupChatStore.getState().groupChatQueues[ROOM],
+							...overrides,
+						})}
+					/>
+				</LayerStackProvider>
+			);
+			return { onSend, textarea: screen.getByRole('textbox') as HTMLTextAreaElement };
+		};
+
+		it('steers the draft from the chord in the composer, instead of sending it', async () => {
+			const { onSend, textarea } = renderRoom();
+			typeInTextarea(textarea, 'use tabs');
+
+			fireEvent.keyDown(textarea, { key: 'Enter', altKey: true });
+
+			await waitFor(() => expect(steerNew).toHaveBeenCalledWith(ROOM, 'use tabs', false));
+			expect(onSend).not.toHaveBeenCalled();
+			expect(textarea.value).toBe('');
+		});
+
+		it('steers the newest queued message when asked from elsewhere in the room with no draft', async () => {
+			renderRoom();
+
+			act(() => {
+				window.dispatchEvent(new CustomEvent(STEER_SEND_EVENT));
+			});
+
+			await waitFor(() => expect(queueSteer).toHaveBeenCalledWith(ROOM, 'q-1'));
+		});
+
+		it('ignores the request while another surface is on screen', () => {
+			renderRoom();
+			useGroupChatStore.setState({ activeGroupChatId: null } as never);
+
+			act(() => {
+				window.dispatchEvent(new CustomEvent(STEER_SEND_EVENT));
+			});
+
+			expect(queueSteer).not.toHaveBeenCalled();
+			expect(steerNew).not.toHaveBeenCalled();
+		});
+
+		it('offers the pencil on a queued message and opens the edit modal without turn settings', () => {
+			const onEditQueuedItem = vi.fn().mockResolvedValue({ saved: true });
+			renderRoom({ onEditQueuedItem });
+
+			fireEvent.click(screen.getByTitle('Edit message and images'));
+
+			expect(useUIStore.getState().editingQueuedItemId).toBe('q-1');
+			expect(screen.getByDisplayValue('queued one')).toBeInTheDocument();
 		});
 	});
 });

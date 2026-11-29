@@ -164,6 +164,7 @@ import type {
 	SendGroupChatMessageCallback,
 	SteerGroupChatCallback,
 	SteerGroupChatRequest,
+	EditGroupChatQueuedItemCallback,
 	GroupChatWorkflowCallback,
 	GroupChatState,
 	TabContextOpCallback,
@@ -343,6 +344,7 @@ export interface WebServerCallbacks {
 	addGroupChatParticipant: AddGroupChatParticipantCallback | null;
 	sendGroupChatMessage: SendGroupChatMessageCallback | null;
 	steerGroupChat: SteerGroupChatCallback | null;
+	editGroupChatQueuedItem: EditGroupChatQueuedItemCallback | null;
 	groupChatWorkflow: GroupChatWorkflowCallback | null;
 	tabContextOp: TabContextOpCallback | null;
 	createGist: CreateGistCallback | null;
@@ -468,6 +470,7 @@ export class CallbackRegistry {
 		addGroupChatParticipant: null,
 		sendGroupChatMessage: null,
 		steerGroupChat: null,
+		editGroupChatQueuedItem: null,
 		groupChatWorkflow: null,
 		tabContextOp: null,
 		createGist: null,
@@ -1263,6 +1266,17 @@ export class CallbackRegistry {
 		return this.callbacks.steerGroupChat(chatId, request);
 	}
 
+	async editGroupChatQueuedItem(
+		chatId: string,
+		itemId: string,
+		text: string
+	): ReturnType<EditGroupChatQueuedItemCallback> {
+		if (!this.callbacks.editGroupChatQueuedItem) {
+			throw new Error('Group chat queue editing is not configured');
+		}
+		return this.callbacks.editGroupChatQueuedItem(chatId, itemId, text);
+	}
+
 	async groupChatWorkflow(
 		chatId: string,
 		action: GroupChatWorkflowAction
@@ -1817,6 +1831,10 @@ export class CallbackRegistry {
 
 	setSteerGroupChatCallback(callback: SteerGroupChatCallback): void {
 		this.callbacks.steerGroupChat = callback;
+	}
+
+	setEditGroupChatQueuedItemCallback(callback: EditGroupChatQueuedItemCallback): void {
+		this.callbacks.editGroupChatQueuedItem = callback;
 	}
 
 	setGroupChatWorkflowCallback(callback: GroupChatWorkflowCallback): void {

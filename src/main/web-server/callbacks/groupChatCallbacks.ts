@@ -4,7 +4,11 @@ import type { WebServer } from '../WebServer';
 import type { WebServerFactoryDependencies } from '../web-server-factory';
 import { logger } from '../../utils/logger';
 import { isWebContentsAvailable } from '../../utils/safe-send';
-import { steerNewMessage, steerQueuedItem } from '../../group-chat/group-chat-queue';
+import {
+	editQueuedItem,
+	steerNewMessage,
+	steerQueuedItem,
+} from '../../group-chat/group-chat-queue';
 import { runDesktopGroupChatWorkflowAction } from '../../group-chat/group-chat-workflow';
 import { requestFromRenderer } from './remoteRequest';
 
@@ -276,6 +280,13 @@ export function registerGroupChatCallbacks(
 			? steerQueuedItem(chatId, request.itemId)
 			: steerNewMessage(chatId, request.message ?? '', request.readOnly)
 	);
+
+	// Edit a queued message's text. Answered by MAIN directly, like steering: the
+	// queue lives here, so the CLI reaches the function the pencil on a card does.
+	server.setEditGroupChatQueuedItemCallback(async (chatId, itemId, text) => {
+		const { outcome } = await editQueuedItem(chatId, itemId, { text });
+		return { outcome };
+	});
 
 	// A chat's staged workflow run. Answered by MAIN directly, as steering is: the
 	// engine holds the run, so the CLI reaches the function the Stage Strip calls.

@@ -27,6 +27,7 @@ import type { GroupChatQueuedItem, GroupChatQueueState } from '../../shared/grou
 import {
 	canDrain,
 	completeItem,
+	editItem,
 	emptyQueueState,
 	enqueueMessage,
 	failItem,
@@ -40,6 +41,8 @@ import {
 	reorderItem,
 	resumeQueue,
 	unmarkSending,
+	type GroupChatQueueEditOutcome,
+	type GroupChatQueueItemPatch,
 } from '../../shared/groupChatQueueModel';
 import {
 	GROUP_CHAT_STEER_BLOCKED_DETAILS,
@@ -295,6 +298,24 @@ export async function removeFromQueue(
 	// gone changed nothing either, but there is nothing to tell the user.
 	const refused = !changed && state.items.some((entry) => entry.id === itemId);
 	return { state, refused };
+}
+
+/**
+ * Edit one queued message's text (and images). The pencil on a queued card,
+ * Edit Last Queued Message, and `maestro-cli group-chat edit` all land here.
+ */
+export async function editQueuedItem(
+	groupChatId: string,
+	itemId: string,
+	patch: GroupChatQueueItemPatch
+): Promise<{ state: GroupChatQueueState; outcome: GroupChatQueueEditOutcome }> {
+	let outcome: GroupChatQueueEditOutcome = 'not-found';
+	const { state } = await mutate(groupChatId, (current) => {
+		const edited = editItem(current, itemId, patch);
+		outcome = edited.outcome;
+		return edited.state;
+	});
+	return { state, outcome };
 }
 
 export async function reorderQueue(

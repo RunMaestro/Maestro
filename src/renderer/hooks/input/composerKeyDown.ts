@@ -4,10 +4,10 @@
  * Shared by the AI composer (`useInputKeyDown`) and the Group Chat composer
  * (`GroupChatInput`): Cmd+F to Find, the `@` picker's Up / Down / Tab / Enter /
  * Escape, Tab on a partial `@agent` reference with the picker closed, Enter or
- * Cmd+Enter to send, and Escape to leave the composer. Each function handles one
+ * Cmd+Enter to send, Steer Running Turn, and Escape to leave the composer. Each function handles one
  * branch and returns true when it consumed the key, so a surface calls them in
  * its own order around the branches only it has (the AI composer's command
- * ladder, slash commands, shell completion, category cycling, steer and Forced
+ * ladder, slash commands, shell completion, category cycling, and Forced
  * Parallel Send). They know nothing about sessions, tabs or rooms: every value
  * a surface owns arrives as an argument, read by the caller at call time, so a
  * keystroke never subscribes a component to a store.
@@ -37,6 +37,7 @@ import type React from 'react';
 import { useUIStore } from '../../stores/uiStore';
 import { OUTPUT_SEARCH_INPUT_SELECTOR } from '../ui/useOutputSearchLayer';
 import { isImeComposing } from '../../utils/ime';
+import { eventMatchesShortcutKeys } from '../../utils/shortcutMatch';
 import { getAtMentionTrigger } from '../../../shared/maestro-lib/mentions/trigger';
 import {
 	isWindowsDrivePath,
@@ -339,6 +340,36 @@ export function handleComposerSendKey(
 		return false;
 	}
 	return false;
+}
+
+export interface ComposerSteerKeyOptions extends WindowIsolation {
+	/** The Steer Running Turn binding, read at call time (`shortcuts.steerSend.keys`). */
+	steerKeys: string[] | undefined;
+	/** What this surface does for the chord (its draft, or its newest queued message). */
+	steer: () => void;
+}
+
+/**
+ * The Steer Running Turn chord. Checked ahead of the Enter rules, because its
+ * default chord contains Enter and they would read it as a plain send; matched
+ * by binding rather than by key, so a rebind to any other key still works.
+ *
+ * Mid-composition the keystroke belongs to the IME, which confirms a candidate
+ * with Enter: the chord is claimed and does nothing, because steering a
+ * half-composed text cannot be taken back and falling through would send it.
+ */
+export function handleComposerSteerKey(
+	e: React.KeyboardEvent,
+	options: ComposerSteerKeyOptions
+): boolean {
+	if (!eventMatchesShortcutKeys(e, options.steerKeys)) return false;
+	if (isImeComposing(e)) {
+		yieldToIme(e, options);
+		return true;
+	}
+	consume(e, options);
+	options.steer();
+	return true;
 }
 
 /**

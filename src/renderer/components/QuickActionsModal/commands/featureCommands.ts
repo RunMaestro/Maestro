@@ -205,7 +205,38 @@ export function buildFeatureCommands({
 		});
 	}
 
-	if (activeSession && !activeGroupChatId) {
+	if (activeGroupChatId) {
+		// The room's own queue, drawn above its composer. Same two entries and the same
+		// services as a tab's: each routes to the room while one is on screen.
+		const roomQueue = useGroupChatStore.getState().groupChatQueues[activeGroupChatId]?.items ?? [];
+		commands.push(
+			{
+				id: 'editLastQueuedMessage',
+				label: 'Edit Last Queued Message',
+				subtext:
+					roomQueue.length > 0
+						? `Edit the newest of ${roomQueue.length} queued message${
+								roomQueue.length === 1 ? '' : 's'
+							} in this room`
+						: 'Nothing is queued in this room',
+				shortcut: shortcuts.editLastQueuedMessage,
+				action: () => {
+					setQuickActionOpen(false);
+					requestEditLastQueuedMessage();
+				},
+			},
+			{
+				id: 'steerSend',
+				label: 'Steer Running Turn',
+				subtext: 'Send the draft, or the newest queued message, into the round in progress',
+				shortcut: shortcuts.steerSend,
+				action: () => {
+					setQuickActionOpen(false);
+					requestSteerSend();
+				},
+			}
+		);
+	} else if (activeSession) {
 		// Listed even with an empty queue, and deliberately not hidden: a command a
 		// user goes hunting for by name has to be findable, and the service says
 		// which empty it hit ("Nothing queued to edit" vs "Only commands are
@@ -231,8 +262,7 @@ export function buildFeatureCommands({
 		// Listed for every AI-mode agent rather than only a steerable one, for the
 		// same reason as the entry above: the service says why a steer cannot run
 		// (wrong transport, nothing queued), which a hidden entry never could.
-		// Not offered over a group chat, which covers the agent this would act on.
-		if (activeSession.inputMode === 'ai' && !useGroupChatStore.getState().activeGroupChatId) {
+		if (activeSession.inputMode === 'ai') {
 			commands.push({
 				id: 'steerSend',
 				label: 'Steer Running Turn',
