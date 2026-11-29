@@ -745,7 +745,7 @@ async function deliverDispatch(
 						code: 'DISPATCH_UNKNOWN',
 						error: dispatched.admission
 							? 'Delivery is unknown; reconcile with the same dispatch ID. Do not send a new dispatch.'
-							: 'Delivery is unknown. No durable admission was confirmed.',
+							: 'Delivery is unknown. No durable admission was confirmed. Check the target tab before sending again.',
 					}
 				: {}),
 			agentId,
@@ -772,7 +772,8 @@ async function deliverDispatch(
 				agentId,
 				code: 'DISPATCH_UNKNOWN',
 				tabId: options.tab ?? null,
-				error: 'The host acknowledgment was lost. No durable admission was confirmed.',
+				error:
+					'The host acknowledgment was lost. No durable admission was confirmed. Check the target tab before sending again.',
 			};
 		return mapDispatchError(error, agentId);
 	}

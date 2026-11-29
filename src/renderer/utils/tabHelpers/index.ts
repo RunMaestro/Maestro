@@ -1090,7 +1090,7 @@ export function settleTabThinkingState(session: Session, tabId: string): Session
 export function settleAgentStateFromTabs(session: Session): Session {
 	const running = [
 		...(session.aiTabs?.filter((tab) => tab.state === 'busy') ?? []),
-		...(session.orphanedThinkingTabs ?? []),
+		...(session.orphanedThinkingTabs?.filter((tab) => tab.state === 'busy') ?? []),
 	];
 	const stillThinking = running.length > 0;
 	const starts = running.flatMap((tab) => tab.thinkingStartTime ?? []);

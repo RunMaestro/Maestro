@@ -269,7 +269,8 @@ describe('dispatch command', () => {
 			code: 'DISPATCH_UNKNOWN',
 			tabId: 'target',
 			dispatchId,
-			error: 'The host acknowledgment was lost. No durable admission was confirmed.',
+			error:
+				'The host acknowledgment was lost. No durable admission was confirmed. Check the target tab before sending again.',
 		});
 		expect(sendCommand).toHaveBeenCalledOnce();
 	});
