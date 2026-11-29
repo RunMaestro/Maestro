@@ -1,3 +1,4 @@
+import { sameCurrentTurnCursor, type CurrentTurnCursor } from '../../shared/currentTurn';
 import type {
 	CrossAgentResponseChunk,
 	ManagedQueueRoutingProgress,
@@ -91,8 +92,43 @@ export interface PianolaDispatchAdmissionDeps {
 	/** Adapter must hold exact tab/queue item and call guard at the actual send/drain. */
 	release(
 		receipt: PianolaDispatchReceipt,
-		guard: () => void
+		guard: () => void,
+		handover?: CurrentTurnCursor
 	): Promise<Exclude<PianolaDispatchOutcome, 'not-started'>>;
+}
+
+/** Keep the historical threshold separate from the exact cursor admitted for this send. */
+interface HandoverDispatchBinding {
+	baseline: CurrentTurnCursor;
+	cursor: CurrentTurnCursor;
+	enrollmentRevision?: number;
+}
+
+function handoverDispatchCursor(
+	baseline: CurrentTurnCursor,
+	tab: PianolaScopeSnapshot['tabs'][number]
+): CurrentTurnCursor | undefined {
+	const current = tab.historicalHandover;
+	if (
+		!current ||
+		current.agentId !== baseline.agentId ||
+		current.tabId !== baseline.tabId ||
+		current.createdAt !== baseline.createdAt ||
+		current.provider !== baseline.provider ||
+		current.agentSessionId !== baseline.agentSessionId ||
+		current.agentSessionId !== (tab.agentSessionId ?? null)
+	)
+		return;
+	// A restarted host has to publish a fresh incomplete observation of this binding.
+	// Within one host, only the same publisher and captured run may advance its revision.
+	const continuous =
+		current.generation === baseline.generation
+			? current.sourceGeneration === baseline.sourceGeneration &&
+				current.runId === baseline.runId &&
+				current.turnId === baseline.turnId &&
+				current.revision >= baseline.revision
+			: current.runId === null && current.turnId === null;
+	return continuous ? current : undefined;
 }
 
 const hash = (value: unknown) => createHash('sha256').update(canonicalJson(value)).digest('hex');
@@ -271,25 +307,32 @@ export class PianolaDispatchAdmissionService {
 		});
 	}
 
-	enroll(client: Client, dispatchId: string): Promise<PianolaDispatchReceipt> {
+	enroll(
+		client: Client,
+		dispatchId: string,
+		allowHandover = false
+	): Promise<PianolaDispatchReceipt & { handover?: HandoverDispatchBinding }> {
 		return this.queue.enqueue('admissions', async () => {
 			const record = this.record(client, dispatchId);
 			if (record.queuePrepare) throw new Error('DispatchQueueDrainUnavailable');
-			if (record.phase !== 'bound') {
+			if (record.phase !== 'bound' && !(allowHandover && record.phase === 'enrolled')) {
 				if (record.phase === 'prepared') throw new Error('DispatchNotBound');
 				return this.receipt(record);
 			}
-			await this.deps.store.withScopeCheckpointLockAsync(record.scopeId, async (write) => {
-				// Capture the baseline and authority AFTER any lock wait.
-				if (canonicalJson(this.record(client, dispatchId)) !== canonicalJson(record))
-					throw new Error('DispatchIntentMismatch');
-				const auth = await this.authorize(client, record.targetAgentId, record.targetTabId);
-				this.checkPolicy(record, auth);
-				if (canonicalJson(this.record(client, dispatchId)) !== canonicalJson(record))
-					throw new Error('DispatchIntentMismatch');
-				this.enrollRecord(record, auth, write);
-			});
-			return this.receipt(record);
+			const handover = await this.deps.store.withScopeCheckpointLockAsync(
+				record.scopeId,
+				async (write) => {
+					// Capture the baseline and authority AFTER any lock wait.
+					if (canonicalJson(this.record(client, dispatchId)) !== canonicalJson(record))
+						throw new Error('DispatchIntentMismatch');
+					const auth = await this.authorize(client, record.targetAgentId, record.targetTabId);
+					this.checkPolicy(record, auth);
+					if (canonicalJson(this.record(client, dispatchId)) !== canonicalJson(record))
+						throw new Error('DispatchIntentMismatch');
+					return this.enrollRecord(record, auth, write, allowHandover);
+				}
+			);
+			return { ...this.receipt(record), ...(handover && { handover }) };
 		});
 	}
 
@@ -300,12 +343,13 @@ export class PianolaDispatchAdmissionService {
 	private enrollRecord(
 		record: PianolaDispatchAdmission,
 		auth: Awaited<ReturnType<PianolaDispatchAdmissionService['authorizeOwner']>>,
-		write = this.deps.store.writeScopeCheckpoint
+		write = this.deps.store.writeScopeCheckpoint,
+		allowHandover = false
 	) {
 		const tab = auth.snapshot.tabs.find(
 			(t) => t.agentId === record.targetAgentId && t.tabId === record.targetTabId
 		)!;
-		if (!tab.cursorAvailable || tab.busy) throw new Error('DispatchBaselineUnavailable');
+		if (tab.busy) throw new Error('DispatchBaselineUnavailable');
 		const configurationFingerprint = pianolaScopeConfigurationFingerprint(auth.scope);
 		let checkpoint = this.deps.store.readScopeCheckpoint(record.scopeId);
 		// Never silently re-arm a suspended or reconfigured existing scope.
@@ -329,6 +373,15 @@ export class PianolaDispatchAdmissionService {
 			auth.snapshot.owners
 		);
 		const saved = checkpoint.tabs.find((t) => t.agentId === tab.agentId && t.tabId === tab.tabId);
+		let handover: HandoverDispatchBinding | undefined;
+		if (!tab.cursorAvailable) {
+			const baseline = saved?.handover;
+			if (!allowHandover || record.queueItemId !== undefined || !baseline || saved.unresolvedIntent)
+				throw new Error('DispatchBaselineUnavailable');
+			const cursor = handoverDispatchCursor(baseline, tab);
+			if (!cursor) throw new Error('DispatchBaselineUnavailable');
+			handover = { baseline, cursor, enrollmentRevision: checkpoint.enrollmentRevision };
+		}
 		if (saved && (saved.status !== 'active' || saved.bindingFingerprint !== bindingFingerprint))
 			throw new Error('PianolaEnrollmentUnavailable');
 		if (!saved)
@@ -350,6 +403,7 @@ export class PianolaDispatchAdmissionService {
 		record.supervision = saved ? 'already-covered' : 'enrolled';
 		record.phase = 'enrolled';
 		this.deps.store.writeDispatchAdmission(record);
+		return handover;
 	}
 
 	/** Reject a release if the scope or policy changed since admission. */
@@ -362,7 +416,11 @@ export class PianolaDispatchAdmissionService {
 			throw new Error('PianolaPolicyChanged');
 	}
 
-	release(client: Client, dispatchId: string): Promise<PianolaDispatchReceipt> {
+	release(
+		client: Client,
+		dispatchId: string,
+		handover?: HandoverDispatchBinding
+	): Promise<PianolaDispatchReceipt> {
 		return this.queue.enqueue('admissions', async () => {
 			const record = this.record(client, dispatchId);
 			if (record.queuePrepare) throw new Error('DispatchQueueDrainUnavailable');
@@ -375,6 +433,16 @@ export class PianolaDispatchAdmissionService {
 				record.targetAgentId,
 				auth.snapshot.owners
 			);
+			const target = auth.snapshot.tabs.find(
+				(tab) => tab.agentId === record.targetAgentId && tab.tabId === record.targetTabId
+			)!;
+			if (
+				handover
+					? target.cursorAvailable ||
+						!sameCurrentTurnCursor(target.historicalHandover, handover.cursor)
+					: !target.cursorAvailable
+			)
+				throw new Error('DispatchBaselineUnavailable');
 			/**
 			 * Require the enrolled tab and armed checkpoint to retain their configuration and binding.
 			 * Recheck target readiness immediately before releasing this admission.
@@ -390,7 +458,11 @@ export class PianolaDispatchAdmissionService {
 					checkpoint.configurationFingerprint !==
 						pianolaScopeConfigurationFingerprint(auth.scope) ||
 					saved?.status !== 'active' ||
-					saved.bindingFingerprint !== binding
+					saved.bindingFingerprint !== binding ||
+					(handover &&
+						(saved.unresolvedIntent ||
+							checkpoint.enrollmentRevision !== handover.enrollmentRevision ||
+							!sameCurrentTurnCursor(saved.handover, handover.baseline)))
 				)
 					throw new Error('PianolaEnrollmentUnavailable');
 				this.deps.assertTargetReady(this.receipt(record), binding);
@@ -400,7 +472,7 @@ export class PianolaDispatchAdmissionService {
 			record.phase = 'released';
 			record.outcome = 'unknown';
 			this.deps.store.writeDispatchAdmission(record);
-			const outcome = await this.deps.release(this.receipt(record), guard);
+			const outcome = await this.deps.release(this.receipt(record), guard, handover?.cursor);
 			return this.settle(record, outcome);
 		});
 	}

@@ -743,8 +743,9 @@ async function deliverDispatch(
 				? {
 						unknown: true,
 						code: 'DISPATCH_UNKNOWN',
-						error:
-							'Delivery is unknown; reconcile with the same dispatch ID. Do not send a new dispatch.',
+						error: dispatched.admission
+							? 'Delivery is unknown; reconcile with the same dispatch ID. Do not send a new dispatch.'
+							: 'Delivery is unknown. No durable admission was confirmed. Check the target tab before sending again.',
 					}
 				: {}),
 			agentId,
@@ -770,8 +771,9 @@ async function deliverDispatch(
 				dispatchId: dispatchId,
 				agentId,
 				code: 'DISPATCH_UNKNOWN',
+				tabId: options.tab ?? null,
 				error:
-					'The host acknowledgment was lost. Reconcile with the same dispatch ID; do not send a new dispatch.',
+					'The host acknowledgment was lost. No durable admission was confirmed. Check the target tab before sending again.',
 			};
 		return mapDispatchError(error, agentId);
 	}
@@ -916,8 +918,8 @@ function peerFailureResponse(error: PeerResolveError): DispatchResponse {
  * (`desktopDown`). What only this machine's desktop can resolve is refused before anything is
  * sent, naming which of the two cases it is: a completion callback names a LOCAL agent the host
  * cannot wake, a routing steers consults of LOCAL @mentions, and the caller's hand-off marker
- * belongs in a LOCAL transcript. Nothing is queued or replayed here: a lost acknowledgement is
- * `DISPATCH_UNKNOWN`, reconciled with the same `--dispatch-id`, as it is locally.
+ * belongs in a LOCAL transcript. A lost acknowledgement is `DISPATCH_UNKNOWN`.
+ * Only a durable admission receipt identifies an attempt that can be reconciled.
  */
 async function runPeerDispatch(
 	target: PeerTarget,

@@ -4590,7 +4590,7 @@ describe('process IPC handlers', () => {
 				webContents: { send: ReturnType<typeof vi.fn> };
 			};
 			expect(window.webContents.send).toHaveBeenCalledWith(
-				'process:data',
+				'process:stderr',
 				'session-1',
 				expect.stringContaining('"remote-1" no longer exists')
 			);
@@ -4622,7 +4622,7 @@ describe('process IPC handlers', () => {
 				webContents: { send: ReturnType<typeof vi.fn> };
 			};
 			expect(window.webContents.send).toHaveBeenCalledWith(
-				'process:data',
+				'process:stderr',
 				'session-1',
 				expect.stringContaining('is disabled')
 			);
@@ -4660,7 +4660,7 @@ describe('process IPC handlers', () => {
 				webContents: { send: ReturnType<typeof vi.fn> };
 			};
 			expect(window.webContents.send).toHaveBeenCalledWith(
-				'process:data',
+				'process:stderr',
 				'session-1',
 				expect.stringContaining(`configured remote "${mockSshRemote.id}" could not be resolved`)
 			);
@@ -6640,7 +6640,7 @@ describe('process IPC handlers', () => {
 				webContents: { send: ReturnType<typeof vi.fn> };
 			};
 			expect(window.webContents.send).toHaveBeenCalledWith(
-				'process:data',
+				'process:stderr',
 				'session-1-ai-tab1',
 				expect.stringMatching(
 					/Standard permission mode is not available for Grok over SSH \(acp-remote-route\).*Nothing was started\./

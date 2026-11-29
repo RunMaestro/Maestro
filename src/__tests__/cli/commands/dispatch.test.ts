@@ -255,6 +255,26 @@ describe('dispatch command', () => {
 		});
 	});
 
+	it('reports a lost ordinary reply without giving replay instructions', async () => {
+		vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');
+		const dispatchId = '22222222-2222-4222-8222-222222222222';
+		const sendCommand = vi.fn().mockRejectedValue(new Error('WebSocket request timed out'));
+		vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+			action({ sendCommand } as never)
+		);
+
+		expect(await runDispatch('agent-abc', 'Hello', { tab: 'target', dispatchId })).toMatchObject({
+			success: false,
+			unknown: true,
+			code: 'DISPATCH_UNKNOWN',
+			tabId: 'target',
+			dispatchId,
+			error:
+				'The host acknowledgment was lost. No durable admission was confirmed. Check the target tab before sending again.',
+		});
+		expect(sendCommand).toHaveBeenCalledOnce();
+	});
+
 	describe('--new-tab flow', () => {
 		it('preserves the dispatch ID on a transport timeout and never retries', async () => {
 			vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');

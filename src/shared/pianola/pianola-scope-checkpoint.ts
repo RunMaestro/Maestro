@@ -62,11 +62,15 @@ export interface PianolaScopeCheckpointTab {
 	dispatchEnrollmentId?: string;
 	coverage?: PianolaScopeTabCoverage;
 	emptyEnrollment?: import('../currentTurn').CurrentTurnCursor;
+	/** An incomplete native turn at handover. Only a verified later run can open it. */
+	handover?: import('../currentTurn').CurrentTurnCursor;
 	baseline: PianolaScopeCursor | null;
 	/** Only a live stream at enrollment may complete within the baseline entry. */
 	baselineBusy?: boolean;
 	/** Native busy enrollment permits only a host-proven prose change. */
 	nativeStreamingBaseline?: boolean;
+	/** Native relay questions from the baseline run are historical. */
+	historicalNativeQuestions?: boolean;
 	lastSeen: PianolaScopeCursor | null;
 	state: WatchState;
 	/** Earliest retry iteration; event volume must not spend retry budgets. */
@@ -204,10 +208,16 @@ export function validatePianolaScopeCheckpoint(
 				(typeof tab.dispatchEnrollmentId !== 'string' ||
 					!isPianolaScopeId(tab.dispatchEnrollmentId))) ||
 			(tab.emptyEnrollment !== undefined && !isCurrentTurnCursor(tab.emptyEnrollment)) ||
+			(tab.handover !== undefined &&
+				(!isCurrentTurnCursor(tab.handover) ||
+					tab.handover.agentId !== tab.agentId ||
+					tab.handover.tabId !== tab.tabId)) ||
 			!isPianolaScopeCursor(tab.baseline) ||
 			(tab.baselineBusy !== undefined && typeof tab.baselineBusy !== 'boolean') ||
 			(tab.nativeStreamingBaseline !== undefined &&
 				typeof tab.nativeStreamingBaseline !== 'boolean') ||
+			(tab.historicalNativeQuestions !== undefined &&
+				typeof tab.historicalNativeQuestions !== 'boolean') ||
 			!isPianolaScopeCursor(tab.lastSeen) ||
 			!state(tab.state) ||
 			(tab.nextWatchAt !== undefined && !nonnegativeInteger(tab.nextWatchAt)) ||

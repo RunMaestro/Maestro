@@ -1,5 +1,8 @@
 const hostPaths = vi.hoisted(() => ({ userData: '' }));
-vi.mock('electron', () => ({ app: { getPath: () => hostPaths.userData } }));
+vi.mock('electron', async () => ({
+	app: { getPath: () => hostPaths.userData },
+	ipcMain: new (await import('node:events')).EventEmitter(),
+}));
 
 const bridgeRead = vi.hoisted(() => ({ invokeAsBridge: vi.fn() }));
 vi.mock('../../../../main/web-server/handlers/bridgeHandlers', async (importOriginal) => ({
@@ -45,6 +48,9 @@ import { RELAY_PUBLISHER_KEY } from '../../../../shared/plugins/relay-identity';
 
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach, afterAll } from 'vitest';
 import { WebSocket } from 'ws';
+import { ipcMain } from 'electron';
+import { registerCommandCallbacks } from '../../../../main/web-server/callbacks/commandCallbacks';
+import type { WebServer } from '../../../../main/web-server/WebServer';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -3847,9 +3853,11 @@ describe('WebSocketMessageHandler', () => {
 			return JSON.parse(String(calls[calls.length - 1][0]));
 		};
 
+		const enqueueCallback = vi.fn().mockResolvedValue({ success: true });
 		beforeEach(() => {
+			enqueueCallback.mockClear();
 			initDispatchCallbacks({
-				enqueue: vi.fn().mockResolvedValue({ success: true }),
+				enqueue: enqueueCallback,
 				openTab: vi.fn().mockResolvedValue({ success: true }),
 			});
 		});
@@ -3927,6 +3935,72 @@ describe('WebSocketMessageHandler', () => {
 			const response = lastSend();
 			expect(response.success).toBe(false);
 			expect(response.callbackId).toBeUndefined();
+		});
+
+		it('drops a timed-out callback before a late nonstart and a later independent turn', async () => {
+			vi.useFakeTimers();
+			try {
+				let responseChannel = '';
+				const webContents = {
+					isDestroyed: () => false,
+					send: (_channel: string, ...args: string[]) => {
+						responseChannel = args.at(-1)!;
+					},
+				};
+				const server = new Proxy(
+					{},
+					{
+						get: (_target, property) =>
+							property === 'setExecuteCommandCallback'
+								? (executeCommand: MessageHandlerCallbacks['executeCommand']) => {
+										callbacks.executeCommand = executeCommand;
+									}
+								: vi.fn(),
+					}
+				) as WebServer;
+				registerCommandCallbacks(server, {
+					getMainWindow: () => ({ isDestroyed: () => false, webContents }) as never,
+					getProcessManager: () => undefined,
+					sessionsStore: { get: (_name: string, fallback: unknown) => fallback } as never,
+				});
+				handler.setCallbacks(callbacks);
+				const registry = getDispatchCallbackRegistry()!;
+				handler.handleMessage(client, {
+					type: 'send_command',
+					sessionId: 'session-1',
+					command: 'late nonstart',
+					inputMode: 'ai',
+					tabId: 'tab-7',
+					notifyOnComplete: 'caller-1',
+				});
+				expect(registry.hasArmedFor('session-1', 'tab-7')).toBe(true);
+				expect(responseChannel).toContain('remote:executeCommand:response:');
+				await vi.advanceTimersByTimeAsync(3000);
+				expect(lastSend()).toMatchObject({
+					type: 'command_result',
+					success: false,
+					code: 'DISPATCH_REFUSED',
+				});
+				await vi.advanceTimersByTimeAsync(400);
+				expect(
+					ipcMain.emit(
+						responseChannel,
+						{ sender: webContents },
+						{
+							accepted: false,
+							reason: 'remote-spawn-error:Native refusal',
+						}
+					)
+				).toBe(false);
+				const processId = 'session-1-ai-tab-7';
+				registry.noteSpawn(processId);
+				registry.noteExit(processId, 0);
+				expect(enqueueCallback).not.toHaveBeenCalled();
+				expect(registry.hasArmedFor('session-1', 'tab-7')).toBe(false);
+				expect(lastSend().callbackId).toBeUndefined();
+			} finally {
+				vi.useRealTimers();
+			}
 		});
 
 		it('refuses a second callback on the same tab', async () => {

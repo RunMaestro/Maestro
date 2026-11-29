@@ -3244,6 +3244,7 @@ Configure or reconcile an owner-authorized agent/group selection through the des
 | `--exclude <ids>`          | Comma-separated excluded agent IDs                                      | -       |
 | `--future-local-agents`    | Include future local agents (requires --id or --request-owner-approval) | -       |
 | `--request-owner-approval` | Request one native owner confirmation for this exact configuration      | -       |
+| `--enable`                 | Request an enabled new scope (requires --request-owner-approval)        | -       |
 | `--json`                   | Output as JSON                                                          | -       |
 
 ## `maestro-cli pianola supervise watch <tabId>`

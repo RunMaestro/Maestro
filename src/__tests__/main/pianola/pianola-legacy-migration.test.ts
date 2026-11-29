@@ -25,6 +25,7 @@ import { PianolaSupervisor } from '../../../main/pianola/pianola-supervisor';
 import { migratePianolaLegacyWatches } from '../../../main/pianola/pianola-legacy-migration';
 import { HostCallerRuns, hostCallerRuns } from '../../../main/agent-run/caller-identity';
 import { runWatchIteration, initialWatchState } from '../../../shared/pianola/pianola-watcher';
+import type { CurrentTurnCursor } from '../../../shared/currentTurn';
 import type { PianolaMessage } from '../../../shared/pianola/types';
 import { CALLER_RUN_PROOF_FILE_ENV_VAR } from '../../../shared/agentDelegation';
 import { resolvePianolaScopeOwnership } from '../../../shared/pianola/pianola-scope';
@@ -173,6 +174,201 @@ afterEach(() => {
 	vi.unstubAllEnvs();
 	vi.restoreAllMocks();
 	fs.rmSync(directory, { recursive: true, force: true });
+});
+
+describe('native handover across scope lifecycle changes', () => {
+	function restoredTab() {
+		const target = snapshot.tabs[0];
+		snapshot.tabs = [target];
+		const cursor: CurrentTurnCursor = {
+			generation: 'host',
+			sourceGeneration: 'renderer',
+			agentId: target.agentId,
+			tabId: target.tabId,
+			createdAt: target.createdAt,
+			provider: 'claude-code',
+			agentSessionId: null,
+			runId: null,
+			turnId: null,
+			revision: 10,
+		};
+		Object.assign(target, { cursorAvailable: false, cursor: null, historicalHandover: cursor });
+		let messages: PianolaMessage[] = [];
+		function turn(revision: number, provider = 'claude-code', relay = false) {
+			const native = {
+				...cursor,
+				provider,
+				revision,
+				runId: `run-${revision}`,
+				turnId: `user-${revision}`,
+			};
+			messages = [
+				{
+					id: native.turnId,
+					source: 'user',
+					role: 'user',
+					content: 'Inspect naming',
+					timestamp: '2026-11-04T10:00:00.000Z',
+				},
+			];
+			if (!relay)
+				messages.push({
+					id: `ask-${revision}`,
+					source: 'ai',
+					role: 'assistant',
+					content: 'Should I name it count or total?',
+					timestamp: messages[0].timestamp,
+				});
+			const lastEntry = messages.at(-1)!;
+			Object.assign(target, {
+				cursorAvailable: true,
+				cursor: {
+					id: lastEntry.id,
+					count: messages.length,
+					textLength: lastEntry.content.length,
+					native,
+				},
+				runStartedRevision: revision,
+				historicalHandover: undefined,
+				busy: relay,
+				nativeQuestion: relay
+					? {
+							requestId: `relay-${revision}`,
+							cursor: native,
+							processId: `${target.agentId}-ai-${target.tabId}`,
+							question: 'Should I name it count or total?',
+							options: ['count', 'total'],
+							observedRisk: 'low',
+							createdAt: snapshot.capturedAt,
+						}
+					: undefined,
+			});
+		}
+		store.writeRules([
+			{
+				id: 'fixture-naming',
+				scope: 'global',
+				enabled: true,
+				priority: 1,
+				match: { kinds: ['question'], maxRisk: 'low' },
+				action: 'auto_answer',
+				answer: 'count',
+				createdAt: 1,
+				updatedAt: 1,
+			},
+		]);
+		const dispatch = vi.fn<PianolaScopeCycleDeps['dispatch']>(async (_target, answer, guard) => {
+			admitPianolaScopeReply(guard, answer, snapshot, store);
+			return { status: 'accepted' };
+		});
+		const cycle = () => {
+			snapshot.capturedAt++;
+			return runPianolaScopeCycle(
+				scopeId,
+				{
+					store,
+					dispatch,
+					readSnapshot: async () => structuredClone(snapshot),
+					readTranscript: async () => ({
+						agentId: target.agentId,
+						tabId: target.tabId,
+						messages,
+						currentTurn: {
+							version: 1,
+							cursor: target.cursor!.native!,
+							status: 'complete',
+							observedRisk: 'low',
+							messages: [],
+						},
+					}),
+					watch: {
+						readRules: store.readRules,
+						recordDecision: store.appendDecision,
+						now: () => new Date().toISOString(),
+						genId: () => 'fixture-decision',
+						log: vi.fn(),
+					},
+				},
+				{ dryRun: false }
+			);
+		};
+		return { target, turn, cycle, dispatch };
+	}
+
+	it.each(['pause', 'close', 'ownership', 'provider'] as const)(
+		'baselines intervening work after observed %s before accepting another run',
+		async (change) => {
+			const f = restoredTab();
+			expect(await migrate(scope(), () => true)).toMatchObject({ status: 'migrated' });
+			if (change === 'pause') f.target.paused = true;
+			if (change === 'close') snapshot.tabs = [];
+			if (change === 'ownership') store.upsertSupervisorTarget(legacy('new-owner'));
+			if (change !== 'provider') {
+				await f.cycle();
+				expect(store.readScopeCheckpoint(scopeId)?.tabs[0].handover).toBeUndefined();
+			}
+			f.target.paused = false;
+			snapshot.tabs = [f.target];
+			if (change === 'ownership')
+				store.writeSupervisorTargets(
+					store.readSupervisorTargets().filter((entry) => entry.id !== 'new-owner')
+				);
+			const provider = change === 'provider' ? 'codex' : 'claude-code';
+			f.turn(20, provider);
+			await f.cycle();
+			expect(f.dispatch).not.toHaveBeenCalled();
+			expect(store.readScopeCheckpoint(scopeId)?.tabs[0]).toMatchObject({
+				baseline: f.target.cursor,
+			});
+			f.turn(30, provider);
+			await f.cycle();
+			expect(f.dispatch).toHaveBeenCalledOnce();
+		}
+	);
+
+	it.each([false, true])(
+		'retains the first post-takeover turn unless the scope pauses again: %s',
+		async (pausedAgain) => {
+			const f = restoredTab();
+			expect(await migrate({ ...scope(), enabled: false }, () => true)).toMatchObject({
+				status: 'registered',
+			});
+			await f.cycle();
+			expect(store.readScopeCheckpoint(scopeId)?.status).toBe('suspended');
+			store.upsertSupervisorTarget(scope());
+			expect(await migrate(scope(), () => true)).toMatchObject({ status: 'migrated' });
+			if (pausedAgain) {
+				const target = store.readSupervisorTargets().find((entry) => entry.id === scopeId)!;
+				store.upsertSupervisorTarget({ ...target, enabled: false });
+				await f.cycle();
+				f.turn(20);
+				store.upsertSupervisorTarget(target);
+			} else f.turn(20);
+			await f.cycle();
+			expect(f.dispatch).toHaveBeenCalledTimes(pausedAgain ? 0 : 1);
+			if (pausedAgain) {
+				f.turn(30);
+				await f.cycle();
+				expect(f.dispatch).toHaveBeenCalledOnce();
+			}
+		}
+	);
+
+	it('ignores a Claude relay question from the baseline run and accepts one from a later run', async () => {
+		const f = restoredTab();
+		f.turn(20, 'claude-code', true);
+		expect(await migrate(scope(), () => true)).toMatchObject({ status: 'migrated' });
+		await f.cycle();
+		expect(f.dispatch).not.toHaveBeenCalled();
+		expect(store.readDecisions()).toEqual([]);
+		f.turn(30, 'claude-code', true);
+		await f.cycle();
+		expect(f.dispatch).toHaveBeenCalledExactlyOnceWith(
+			expect.anything(),
+			'count',
+			expect.objectContaining({ messageId: 'relay-30' })
+		);
+	});
 });
 
 describe('atomic legacy handover', () => {
@@ -325,11 +521,13 @@ describe('atomic legacy handover', () => {
 				{ targetPaused: false, tabPaused: true, overlappingPaused: false },
 				{ targetPaused: false, tabPaused: false, overlappingPaused: true },
 				{ targetPaused: true, tabPaused: true, overlappingPaused: true },
-			].map((pauses) => ({ createdAt, ...pauses }))
+			].flatMap((pauses) =>
+				(['host', 'unavailable'] as const).map((fence) => ({ createdAt, ...pauses, fence }))
+			)
 		)
 	)(
 		'checks potential ownership before busy-question handover: %j',
-		async ({ createdAt, targetPaused, tabPaused, overlappingPaused }) => {
+		async ({ createdAt, targetPaused, tabPaused, overlappingPaused, fence }) => {
 			const callerRuns = new HostCallerRuns();
 			vi.spyOn(hostCallerRuns, 'issue').mockImplementation(callerRuns.issue.bind(callerRuns));
 			const overlappingId = '22222222-2222-4222-8222-222222222222';
@@ -394,41 +592,60 @@ describe('atomic legacy handover', () => {
 					{ dryRun: false }
 				);
 			supervisor.reconcile();
-			expect(supervisor.canFenceLegacyWatch('legacy')).toBe(process.platform !== 'win32');
+			const hostCanFence = process.platform !== 'win32';
+			expect(supervisor.canFenceLegacyWatch('legacy')).toBe(hostCanFence);
 			const client = { cliAuthenticated: true };
 			const proofPath = spawned.find((child) => child.args.includes('watch'))!.opts.env![
 				CALLER_RUN_PROOF_FILE_ENV_VAR
 			]!;
-			if (process.platform === 'win32') {
-				expect(proofPath).toBe('');
-				expect(await migrate(target)).toMatchObject({ status: 'NeedsConfiguration' });
-				expect(dispatch).not.toHaveBeenCalled();
-				return;
-			}
-			callerRuns.bind(client, fs.readFileSync(proofPath, 'utf8'));
-			expect(callerRuns.resolve(client)).toBeDefined();
+			expect(Boolean(proofPath)).toBe(hostCanFence);
+			if (proofPath) callerRuns.bind(client, fs.readFileSync(proofPath, 'utf8'));
+			expect(Boolean(callerRuns.resolve(client))).toBe(hostCanFence);
+
+			// Exercise the actual platform fence and the unavailable fence on every platform.
+			const canFence = vi.fn((id: string) =>
+				fence === 'host' ? supervisor.canFenceLegacyWatch(id) : false
+			);
+			const canTransfer = fence === 'host' && hostCanFence;
 			await cycle(overlappingId);
 			const before = activeStore.readSupervisorTargets();
+			const legacyBefore = before.find((entry) => entry.id === 'legacy');
 			const overlappingCheckpoint = activeStore.readScopeCheckpoint(overlappingId);
-			const result = await migrate(target);
-			if (createdAt === 0) {
+			const result = await migrate(target, canFence);
+			const transferred = !targetPaused && canTransfer && createdAt !== 0 && !overlappingPaused;
+			if (targetPaused) {
+				expect(result).toMatchObject({ status: 'registered', watchIds: [] });
+				expect(canFence).not.toHaveBeenCalled();
+				expect(
+					activeStore.readSupervisorTargets().find((entry) => entry.id === scopeId)
+				).toMatchObject({
+					enabled: false,
+				});
+			} else if (!transferred) {
+				const reason = !canTransfer
+					? 'host-verified send fence'
+					: createdAt === 0
+						? overlappingId
+						: 'without the selected scope';
 				expect(result).toMatchObject({
 					status: 'NeedsConfiguration',
-					reason: expect.stringContaining(overlappingId),
+					reason: expect.stringContaining(reason),
 				});
+				expect(canFence).toHaveBeenCalledExactlyOnceWith('legacy');
 				expect(activeStore.readSupervisorTargets()).toEqual(before);
 				expect(activeStore.readScopeCheckpoint(scopeId)).toBeNull();
 				expect(activeStore.readScopeCheckpoint(overlappingId)).toEqual(overlappingCheckpoint);
-				expect(ownership('old')).toEqual({ kind: 'explicit-watch' });
-				expect(callerRuns.resolve(client)).toBeDefined();
-				expect(supervisor.canFenceLegacyWatch('legacy')).toBe(true);
 			} else {
-				expect(result.status).toBe('migrated');
-				expect(callerRuns.resolve(client)).toBeUndefined();
-				expect(store.readSupervisorTargets().find((entry) => entry.id === scopeId)?.enabled).toBe(
-					!targetPaused
-				);
+				expect(result).toMatchObject({ status: 'migrated', watchIds: ['legacy'] });
+				expect(
+					activeStore.readSupervisorTargets().find((entry) => entry.id === scopeId)?.enabled
+				).toBe(true);
 			}
+			if (!transferred)
+				expect(activeStore.readSupervisorTargets().find((entry) => entry.id === 'legacy')).toEqual(
+					legacyBefore
+				);
+			expect(Boolean(callerRuns.resolve(client))).toBe(hostCanFence && !transferred);
 			// Resume the actual persisted scopes and tab before idle and restart.
 			await activeStore.updateSupervisorTargetsAsync((targets) =>
 				targets.map((entry) => (entry.kind === 'watch-scope' ? { ...entry, enabled: true } : entry))
@@ -436,13 +653,27 @@ describe('atomic legacy handover', () => {
 			snapshot.tabs[0].paused = false;
 			supervisor.reconcile();
 			expect(ownership('old')).toEqual(
-				createdAt === 0 ? { kind: 'explicit-watch' } : { kind: 'scope', scopeId }
+				transferred ? { kind: 'scope', scopeId } : { kind: 'explicit-watch' }
 			);
+			if (targetPaused && (!canTransfer || createdAt === 0)) {
+				const resumedTargets = activeStore.readSupervisorTargets();
+				const resumedCheckpoint = activeStore.readScopeCheckpoint(scopeId);
+				const competingCheckpoint = activeStore.readScopeCheckpoint(overlappingId);
+				expect(await migrate({ ...target, enabled: true }, canFence)).toMatchObject({
+					status: 'NeedsConfiguration',
+					reason: expect.stringContaining(canTransfer ? overlappingId : 'host-verified send fence'),
+				});
+				expect(canFence).toHaveBeenCalledExactlyOnceWith('legacy');
+				expect(activeStore.readSupervisorTargets()).toEqual(resumedTargets);
+				expect(activeStore.readScopeCheckpoint(scopeId)).toEqual(resumedCheckpoint);
+				expect(activeStore.readScopeCheckpoint(overlappingId)).toEqual(competingCheckpoint);
+				expect(ownership('old')).toEqual({ kind: 'explicit-watch' });
+			}
 			await cycle(overlappingId);
-			if (createdAt !== 0) await cycle(scopeId);
+			if (transferred || targetPaused) await cycle(scopeId);
 			snapshot.tabs[0].busy = false;
 			await cycle(overlappingId);
-			if (createdAt !== 0) await cycle(scopeId);
+			if (transferred || targetPaused) await cycle(scopeId);
 			// Reopen real storage and restart the supervisor while the same old question remains.
 			supervisor.stopAll();
 			activeStore = createPianolaFsStore({
@@ -452,7 +683,7 @@ describe('atomic legacy handover', () => {
 			});
 			supervisor.reconcile();
 			await cycle(overlappingId);
-			if (createdAt !== 0) await cycle(scopeId);
+			if (transferred || targetPaused) await cycle(scopeId);
 			expect(dispatch).not.toHaveBeenCalled();
 			expect(activeStore.readDecisions()).toEqual([]);
 			callerRuns.stop();
@@ -659,6 +890,7 @@ describe('atomic legacy handover', () => {
 		await migrate(scope(), () => true);
 		expect(store.readSupervisorTargets().find((t) => t.id === scopeId)?.enabled).toBe(false);
 		expect(ownership('new')).toMatchObject({ kind: 'excluded', reason: 'disabled scope' });
+		expect(ownership('old')).toEqual({ kind: 'explicit-watch' });
 		await store.updateSupervisorTargetsAsync((targets) =>
 			targets.map((t) => (t.id === scopeId ? { ...t, enabled: true } : t))
 		);
@@ -675,6 +907,8 @@ describe('atomic legacy handover', () => {
 				excludedAgentIds: [],
 			},
 		});
+		expect(ownership('old')).toEqual({ kind: 'explicit-watch' });
+		expect(await migrate(scope(), () => true)).toMatchObject({ status: 'migrated' });
 		expect(ownership('old')).toEqual({ kind: 'scope', scopeId });
 	});
 });

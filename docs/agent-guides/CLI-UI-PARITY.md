@@ -562,6 +562,11 @@ lock, including the existing enrollment revision to reject changed and restored 
 Cancellation, timeout, revocation, changed configuration or an unknown native
 census cannot publish the operation. JSON returns the committed target and migration
 result, or `NeedsConfiguration`, `Denied` or `Unknown`; failures exit nonzero.
+Use `--enable` with owner approval to start a new scope and transfer eligible
+active tab watches in the same operation. Saving a paused scope keeps the
+existing watches active. After resuming that scope, reconcile its exact
+selection to transfer them.
+
 No real host dialog is exercised by the fixture composition tests.
 | SSH outage dialog: which remotes are down, "Check Now" | `ssh-remote-status`, `ssh-remote-status --check <remote-id>` (Dismiss is per-window view state). The dialog also covers a hosted agent's host that stopped answering: `ssh-remote-status` prints `HOST UNREACHABLE` for it, and `--check`, like Check Now, probes ssh and then reconnects the host |
 | System Log Viewer: read (level and context filters), Clear | `logs [--level] [--context] [--since] [--limit] [--json]`, `logs --clear` |
