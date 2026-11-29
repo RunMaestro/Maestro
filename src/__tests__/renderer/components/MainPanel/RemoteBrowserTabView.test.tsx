@@ -91,6 +91,96 @@ describe('remote browser text input', () => {
 		expect(relayAction).toHaveBeenCalledTimes(1);
 	});
 
+	it('retains a pending request and reports rejection across subsequent frames', async () => {
+		let reject!: (error: Error) => void;
+		const relayAction = vi.fn().mockImplementation(
+			() =>
+				new Promise((_resolve, fail) => {
+					reject = fail;
+				})
+		);
+		window.maestro.browserSession.relayAction = relayAction;
+		const onUpdateTab = vi.fn();
+		render(
+			<RemoteBrowserTabView
+				tab={{ ...tab, requestedUrl: 'https://docs.runmaestro.ai/cue' }}
+				theme={mockTheme}
+				onUpdateTab={onUpdateTab}
+			/>
+		);
+		await act(() => vi.advanceTimersByTimeAsync(500));
+		expect(relayAction).toHaveBeenCalledTimes(1);
+		expect(onUpdateTab).not.toHaveBeenCalled();
+		await act(async () => reject(new Error('Navigation refused')));
+		await act(() => vi.advanceTimersByTimeAsync(500));
+		expect(screen.getByRole('alert')).toHaveTextContent('Navigation refused');
+		expect(onUpdateTab).toHaveBeenCalledExactlyOnceWith(tab.id, { requestedUrl: undefined });
+		expect(relayAction).toHaveBeenCalledTimes(1);
+	});
+
+	it('does not clear a newer request when the previous navigation settles', async () => {
+		let finish!: () => void;
+		let finishNext!: () => void;
+		window.maestro.browserSession.relayAction = vi
+			.fn()
+			.mockImplementationOnce(
+				() =>
+					new Promise<void>((resolve) => {
+						finish = resolve;
+					})
+			)
+			.mockImplementationOnce(
+				() =>
+					new Promise<void>((resolve) => {
+						finishNext = resolve;
+					})
+			);
+		const onUpdateTab = vi.fn();
+		const { rerender } = render(
+			<RemoteBrowserTabView
+				tab={{ ...tab, requestedUrl: 'https://docs.runmaestro.ai/cue' }}
+				theme={mockTheme}
+				onUpdateTab={onUpdateTab}
+			/>
+		);
+		await act(() => vi.advanceTimersByTimeAsync(0));
+		rerender(
+			<RemoteBrowserTabView
+				tab={{ ...tab, requestedUrl: 'https://docs.runmaestro.ai/playbooks' }}
+				theme={mockTheme}
+				onUpdateTab={onUpdateTab}
+			/>
+		);
+		await act(async () => finish());
+		expect(onUpdateTab).not.toHaveBeenCalled();
+		await act(async () => finishNext());
+		expect(onUpdateTab).toHaveBeenCalledExactlyOnceWith(tab.id, { requestedUrl: undefined });
+	});
+
+	it('reports a full queue without silently dropping the request', async () => {
+		relayInput.mockImplementation(() => new Promise(() => {}));
+		const onUpdateTab = vi.fn();
+		const { rerender } = render(
+			<RemoteBrowserTabView tab={tab} theme={mockTheme} onUpdateTab={onUpdateTab} />
+		);
+		await act(() => vi.advanceTimersByTimeAsync(0));
+		const keyboard = screen.getByLabelText('Host browser keyboard input');
+		for (let i = 0; i < 128; i++)
+			fireEvent.paste(keyboard, { clipboardData: { getData: () => 'x' } });
+		rerender(
+			<RemoteBrowserTabView
+				tab={{ ...tab, requestedUrl: 'https://docs.runmaestro.ai/cue' }}
+				theme={mockTheme}
+				onUpdateTab={onUpdateTab}
+			/>
+		);
+		await act(() => vi.advanceTimersByTimeAsync(0));
+		expect(screen.getByRole('alert')).toHaveTextContent(
+			'Remote browser input is waiting for the host'
+		);
+		expect(onUpdateTab).toHaveBeenCalledWith(tab.id, { requestedUrl: undefined });
+	});
+
 	it('sends complete Unicode pastes in ordered bounded chunks before subsequent typing', async () => {
 		let finishFirst!: () => void;
 		relayInput.mockReturnValueOnce(

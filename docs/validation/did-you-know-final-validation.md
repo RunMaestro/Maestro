@@ -315,3 +315,41 @@ Validation with the committed dependency lockfile and Node.js 22.19.0:
 Logs and reports are in `tmp/readiness-nov25/`. Full-suite and live-provider
 checks remain outside the contribution playbook's validation scope. Fork CI
 approval and merging into `rc` still require the maintainer.
+
+## November 28, 2026 review fixes and RC rebase
+
+Rebased onto `rc` at `a88f954c20fd1256a0127d36a42cbde7739c00fd`.
+Resolved conflicts in the keyboard and hamburger menu tests, UI surface opener
+tests, and surface registry. Both upstream mode-parity/update coverage and the
+discovery entries remain. `git range-diff` confirmed no other changes to the
+existing contribution commits.
+
+All four new bot findings were confirmed and fixed:
+
+- The gallery now takes focus using the shared focus hook, contains focus and
+  wraps Tab/Shift+Tab only while it is the top blocking layer, and releases focus
+  for reading and spotlight modes.
+- Playbook Exchange checks for an active agent and Auto Run folder before closing
+  the tip. Missing prerequisites produce an actionable toast and keep the card open.
+- A synchronous modal-store subscription counts manual tip openings toward the
+  launch tip, including an open and close within one React batch. The pending
+  automatic opening cannot replace or reopen that tip.
+- Remote docs requests remain pending until the relay settles. Rejections,
+  including a full input queue, remain visible across successful frame polls.
+  In-flight requests are deduplicated, older completions cannot clear newer URLs,
+  and obsolete navigation failures cannot overwrite the current request's result.
+
+Validation: **3,090 tests across 56 files passed**, with no failures, skipped
+tests, or collection failures. The remote-browser suite was rerun after the final
+stale-result guard: all six tests passed. TypeScript, full ESLint, docs path and
+reference checks, main/preload, renderer, and web-desktop builds passed.
+The runnable 56-file manifest remains in `did-you-know-regression.md`.
+
+Federation decision: these changes affect client presentation and existing relay
+request handling. They add no agent/tab settings or wire protocol fields.
+Exchange uses the same active-agent prerequisites as its existing modal host.
+
+No live-app smoke test was rerun in this pass; the November 25 Electron interaction
+results above are historical evidence, not a test of this revision. The full
+local suite and live-provider scenarios remain outside the contribution playbook's
+scope. Maintainer-approved CI and visual/editorial sign-off remain merge gates.

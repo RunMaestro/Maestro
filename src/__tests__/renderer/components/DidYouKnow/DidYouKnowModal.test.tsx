@@ -18,6 +18,7 @@ import { formatShortcutKeys } from '../../../../renderer/utils/shortcutFormatter
 import { resetStore } from '../../../helpers';
 import { MODAL_PRIORITIES } from '../../../../renderer/constants/modalPriorities';
 import { useSessionStore } from '../../../../renderer/stores/sessionStore';
+import { useNotificationStore } from '../../../../renderer/stores/notificationStore';
 import { createMockSession } from '../../../helpers/mockSession';
 import { mockTheme } from '../../../helpers/mockTheme';
 
@@ -39,6 +40,73 @@ describe('DidYouKnowModal', () => {
 		cleanup();
 		vi.restoreAllMocks();
 	});
+
+	it('takes focus from the composer, wraps Tab, and releases focus in reading mode', () => {
+		const composer = document.createElement('textarea');
+		document.body.append(composer);
+		composer.focus();
+		const { unmount } = render(<DidYouKnowModal theme={mockTheme} isOpen onClose={vi.fn()} />, {
+			wrapper: LayerStackProvider,
+		});
+		const dialog = screen.getByRole('dialog');
+		expect(dialog).toHaveFocus();
+		composer.focus();
+		expect(dialog).toHaveFocus();
+		fireEvent.keyDown(dialog, { key: 'Tab', shiftKey: true });
+		const last = document.activeElement!;
+		expect(dialog.contains(last)).toBe(true);
+		expect(last).not.toBe(dialog);
+		fireEvent.keyDown(last, { key: 'Tab' });
+		const first = document.activeElement!;
+		expect(first).not.toBe(last);
+		fireEvent.keyDown(first, { key: 'Tab', shiftKey: true });
+		expect(last).toHaveFocus();
+		fireEvent.click(screen.getByRole('button', { name: 'Read more' }));
+		composer.focus();
+		expect(composer).toHaveFocus();
+		fireEvent.click(screen.getByRole('button', { name: 'Back to tips' }));
+		expect(dialog).toHaveFocus();
+		unmount();
+		composer.remove();
+	});
+
+	it.each(['missing-agent', 'missing-folder', 'ready'] as const)(
+		'checks Exchange prerequisites: %s',
+		(state) => {
+			useNotificationStore.setState({ toasts: [] });
+			useSessionStore.setState({
+				sessions:
+					state === 'missing-agent'
+						? []
+						: [
+								createMockSession({
+									id: 'exchange',
+									autoRunFolderPath: state === 'ready' ? '/playbooks' : undefined,
+								}),
+							],
+				activeSessionId: 'exchange',
+			});
+			const onClose = vi.fn();
+			render(
+				<DidYouKnowModal
+					theme={mockTheme}
+					isOpen
+					startTipId="playbook-exchange"
+					onClose={onClose}
+				/>,
+				{ wrapper: LayerStackProvider }
+			);
+			fireEvent.click(screen.getByRole('button', { name: 'Open Playbook Marketplace' }));
+			expect(useModalStore.getState().isOpen('marketplace')).toBe(state === 'ready');
+			if (state === 'ready') expect(onClose).toHaveBeenCalledOnce();
+			else {
+				expect(onClose).not.toHaveBeenCalled();
+				expect(useNotificationStore.getState().toasts.at(-1)?.message).toMatch(
+					state === 'missing-agent' ? /Select or create an agent/ : /Configure an Auto Run folder/
+				);
+			}
+		}
+	);
 
 	it('shows a newly requested tip while already open and leaves reading mode', () => {
 		const props = { theme: mockTheme, isOpen: true, onClose: vi.fn() };

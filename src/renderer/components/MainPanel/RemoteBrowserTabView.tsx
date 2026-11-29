@@ -44,6 +44,12 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 		updateRef.current = onUpdateTab;
 		const [frame, setFrame] = useState<BrowserRelayFrame | null>(null);
 		const [error, setError] = useState<string | null>(null);
+		// Frame polling must not erase a failed navigation before the user sees it.
+		const [navigationError, setNavigationError] = useState<string | null>(null);
+		const requestedNavigation = useRef<string>();
+		const navigationGeneration = useRef(0);
+		const latestRequestedUrl = useRef(tab.requestedUrl);
+		latestRequestedUrl.current = tab.requestedUrl;
 		const [bridgeConnected, setBridgeConnected] = useState(true);
 		useEffect(() => {
 			const listener = (event: Event) => {
@@ -105,20 +111,44 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 			[enqueue]
 		);
 		const navigate = useCallback(
-			(url: string) => {
+			(url: string, onSettled?: () => void) => {
 				const target = resolveBrowserTabNavigationTarget(url);
 				if (target.kind === 'error') throw new Error(target.message);
 				setAddress(target.url);
-				void action({ kind: 'navigate', url: target.url }).catch(() => {});
+				setNavigationError(null);
+				const generation = ++navigationGeneration.current;
+				void action({ kind: 'navigate', url: target.url })
+					.catch((err: unknown) => {
+						if (alive.current && generation === navigationGeneration.current)
+							setNavigationError(err instanceof Error ? err.message : String(err));
+					})
+					.finally(onSettled);
 				return target.url;
 			},
 			[action]
 		);
 
 		useEffect(() => {
-			if (!tab.requestedUrl || !frame || !lease.current || !alive.current) return;
-			navigate(tab.requestedUrl);
-			updateRef.current(tab.id, { requestedUrl: undefined });
+			const url = tab.requestedUrl;
+			if (!url) {
+				requestedNavigation.current = undefined;
+				return;
+			}
+			if (!frame || !lease.current || !alive.current || requestedNavigation.current === url) return;
+			requestedNavigation.current = url;
+			const requestLease = lease.current;
+			const settled = () => {
+				// A newer tip may have requested another URL while this was in flight.
+				if (alive.current && lease.current === requestLease && latestRequestedUrl.current === url) {
+					updateRef.current(tab.id, { requestedUrl: undefined });
+				}
+			};
+			try {
+				navigate(url, settled);
+			} catch (err) {
+				setNavigationError(err instanceof Error ? err.message : String(err));
+				settled();
+			}
 		}, [tab.id, tab.requestedUrl, frame, navigate]);
 
 		useImperativeHandle(
@@ -238,6 +268,8 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 				stopped = true;
 				alive.current = false;
 				lease.current = null;
+				requestedNavigation.current = undefined;
+				navigationGeneration.current++;
 				observer.disconnect();
 				if (timer) window.clearTimeout(timer);
 				host.removeEventListener('wheel', preventLocalScroll);
@@ -447,9 +479,9 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 						{clearArmed ? 'Confirm clear' : 'Clear'}
 					</button>
 				</div>
-				{error && (
+				{(navigationError || error) && (
 					<div role="alert" className="px-3 py-2 text-sm" style={{ color: theme.colors.error }}>
-						{error}
+						{navigationError || error}
 					</div>
 				)}
 				{findOpen && (

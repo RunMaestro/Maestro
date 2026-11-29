@@ -198,21 +198,26 @@ export function useAppInitialization(): AppInitializationReturn {
 	// Only the desktop lifecycle owner shows the automatic tip once per launch.
 	const didYouKnowShownRef = useRef(false);
 	useEffect(() => {
+		// Subscribe synchronously: even an open/close in the same React batch
+		// counts as this launch's tip and must cancel the pending auto-opening.
+		if (useModalStore.getState().isOpen('didYouKnow')) didYouKnowShownRef.current = true;
+		return useModalStore.subscribe((state) => {
+			if (state.isOpen('didYouKnow')) didYouKnowShownRef.current = true;
+		});
+	}, []);
+	useEffect(() => {
 		if (!settingsLoaded || !sessionsLoaded || !initialFileTreeReady) return;
 		if (!isLifecycleOwner || !didYouKnowEnabled || didYouKnowShownRef.current) return;
 		if (wizardState.isOpen || onboardingSeriesActive || didYouKnowBlocked) return;
 
-		didYouKnowShownRef.current = true;
-		let opened = false;
 		const timeout = setTimeout(() => {
-			opened = true;
+			if (didYouKnowShownRef.current) return;
+			didYouKnowShownRef.current = true;
 			useModalStore.getState().openModal('didYouKnow');
 		}, 1200);
 
 		return () => {
 			clearTimeout(timeout);
-			// Defer if interrupted during the delay, including StrictMode's effect replay.
-			if (!opened) didYouKnowShownRef.current = false;
 		};
 	}, [
 		settingsLoaded,

@@ -10,6 +10,9 @@ import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { useResizableModal } from '../../hooks/ui/useResizableModal';
 import { ResizeHandles } from '../ui/ResizeHandles';
 import { useIsTopLayer } from '../../hooks/ui/useIsTopLayer';
+import { useFocusOnMount } from '../../hooks/utils/useFocusAfterRender';
+import { selectActiveSession, useSessionStore } from '../../stores/sessionStore';
+import { notifyToast } from '../../stores/notificationStore';
 import { useEventListener } from '../../hooks/utils/useEventListener';
 import { isEditingTextTarget } from '../../utils/editableTarget';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
@@ -189,6 +192,16 @@ function DidYouKnowModalContent({ theme, startTipId, onClose }: DidYouKnowModalP
 	});
 
 	const isTopLayer = useIsTopLayer(MODAL_PRIORITIES.DID_YOU_KNOW);
+	useFocusOnMount(cardRef, 0, isTopLayer && !passive);
+	useEventListener(
+		'focusin',
+		(event) => {
+			if (event.target instanceof Node && !cardRef.current?.contains(event.target)) {
+				cardRef.current?.focus();
+			}
+		},
+		{ enabled: isTopLayer && !passive }
+	);
 	const surface = tip?.surface ? resolveUiSurface(tip.surface) : null;
 	const enabledFeatures = resolveEncoreFeatures(encoreFeatures);
 	const needsEncore = tip?.encore && !enabledFeatures[tip.encore];
@@ -198,6 +211,21 @@ function DidYouKnowModalContent({ theme, startTipId, onClose }: DidYouKnowModalP
 		(!surface.encore || enabledFeatures[surface.encore] || surface.encore === tip?.encore);
 	const openSurface = () => {
 		if (!tip || !canOpenSurface) return;
+		if (surface.modal === 'marketplace') {
+			const session = selectActiveSession(useSessionStore.getState());
+			if (!session?.autoRunFolderPath) {
+				notifyToast({
+					color: 'theme',
+					title: 'Playbook Exchange unavailable',
+					message: session
+						? 'Configure an Auto Run folder for the selected agent to open Playbook Exchange.'
+						: 'Select or create an agent and configure its Auto Run folder to open Playbook Exchange.',
+					skipOsNotification: true,
+					skipCustomNotification: true,
+				});
+				return;
+			}
+		}
 		if (tip.encore) {
 			const { encoreFeatures: currentFeatures, setEncoreFeatures } = useSettingsStore.getState();
 			if (!resolveEncoreFeatures(currentFeatures)[tip.encore]) {
@@ -212,6 +240,24 @@ function DidYouKnowModalContent({ theme, startTipId, onClose }: DidYouKnowModalP
 		'keydown',
 		(event) => {
 			const e = event as KeyboardEvent;
+			if (!passive && e.key === 'Tab' && !e.defaultPrevented) {
+				const controls = Array.from(
+					cardRef.current?.querySelectorAll<HTMLElement>(
+						'button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex="0"]'
+					) ?? []
+				).filter((element) => !element.closest('[aria-hidden="true"], [inert]'));
+				const first = controls[0];
+				const last = controls.at(-1);
+				if (
+					!first ||
+					(e.shiftKey ? document.activeElement === first : document.activeElement === last) ||
+					document.activeElement === cardRef.current
+				) {
+					e.preventDefault();
+					(e.shiftKey ? last : first)?.focus();
+				}
+				return;
+			}
 			if (
 				(passive && (!(e.target instanceof Node) || !cardRef.current?.contains(e.target))) ||
 				e.defaultPrevented ||
@@ -278,7 +324,8 @@ function DidYouKnowModalContent({ theme, startTipId, onClose }: DidYouKnowModalP
 				role="dialog"
 				aria-modal={!passive}
 				aria-label="Did You Know"
-				className="dyk-dialog rounded-xl shadow-2xl"
+				tabIndex={-1}
+				className="dyk-dialog rounded-xl shadow-2xl outline-none"
 				data-resizing={resize.isResizing}
 				style={{
 					...resize.style,

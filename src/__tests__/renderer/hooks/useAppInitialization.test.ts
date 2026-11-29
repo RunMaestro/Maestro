@@ -422,6 +422,19 @@ describe('useAppInitialization', () => {
 			mockSessionState.initialFileTreeReady = true;
 		});
 
+		it.each([false, true])('does not replace or reopen a manual tip (closed=%s)', async (close) => {
+			renderHook(() => useAppInitialization());
+			await act(() => vi.advanceTimersByTimeAsync(600));
+			act(() => {
+				useModalStore.getState().openModal('didYouKnow', { startTipId: 'auto-run' });
+				if (close) useModalStore.getState().closeModal('didYouKnow');
+			});
+			await act(() => vi.advanceTimersByTimeAsync(2000));
+			expect(useModalStore.getState().isOpen('didYouKnow')).toBe(!close);
+			if (!close)
+				expect(useModalStore.getState().getData('didYouKnow')).toEqual({ startTipId: 'auto-run' });
+		});
+
 		it('does not auto-open in secondary windows or web desktop clients', async () => {
 			mockIsLifecycleOwner = false;
 			renderHook(() => useAppInitialization());
