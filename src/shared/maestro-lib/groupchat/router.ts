@@ -54,6 +54,7 @@ import {
 import { getClaudeTokenMode } from '../../claudeTokenMode';
 import type { UsageStats } from '../../types';
 import { buildAgentArgs, applyAgentConfigOverrides } from '../launch/agent-args';
+import { groupChatNativeTurn } from './spawn';
 import { isAgentOwnWorkingDirectory } from '../launch/interactive-mode';
 import { resolveAgentBinary } from '../launch/agent-binary';
 import type { AgentConfig } from '../providers/definitions';
@@ -1510,13 +1511,14 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 					cwd: os.homedir(),
 					readOnlyMode: true,
 				});
-				const configResolution = applyAgentConfigOverrides(agent, baseArgs, {
+				const configOverrides = {
 					agentConfigValues,
 					sessionCustomModel: chat.moderatorConfig?.customModel,
 					sessionCustomArgs: chat.moderatorConfig?.customArgs,
 					sessionCustomEnvVars: chat.moderatorConfig?.customEnvVars,
 					readOnlyMode: true,
-				});
+				};
+				const configResolution = applyAgentConfigOverrides(agent, baseArgs, configOverrides);
 
 				// For Gemini CLI: only disable workspace sandbox when read-only mode is
 				// CLI-enforced. Without hard read-only enforcement, removing the sandbox
@@ -1572,6 +1574,7 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 						maestroPPath: chat.moderatorConfig?.maestroPPath,
 						readOnlyMode: true,
 						debugLabel: 'moderator',
+						nativeTurn: groupChatNativeTurn(agent, configResolution, configOverrides, 'readonly'),
 						// Match maestro-p's idle budget to the moderator supervising timeout
 						// so a still-working moderator isn't killed at maestro-p's 300s default.
 						maxWaitSeconds: Math.ceil(MODERATOR_RESPONSE_TIMEOUT_MS / 1000),
@@ -2466,13 +2469,14 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 					permissionMode: readOnly ? 'readonly' : 'full',
 					agentSessionId: participant.agentSessionId,
 				});
-				const configResolution = applyAgentConfigOverrides(agent, baseArgs, {
+				const configOverrides = {
 					agentConfigValues,
 					sessionCustomModel: matchingSession?.customModel,
 					sessionCustomArgs: matchingSession?.customArgs,
 					sessionCustomEnvVars: matchingSession?.customEnvVars,
 					readOnlyMode: readOnly ?? false,
-				});
+				};
+				const configResolution = applyAgentConfigOverrides(agent, baseArgs, configOverrides);
 
 				try {
 					// Emit participant state change to show this participant is working
@@ -2516,6 +2520,12 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 						maestroPPath: matchingSession?.maestroPPath,
 						readOnlyMode: readOnly ?? false, // Propagate read-only mode from caller
 						debugLabel: `participant: ${participantName}`,
+						nativeTurn: groupChatNativeTurn(
+							agent,
+							configResolution,
+							configOverrides,
+							readOnly ? 'readonly' : 'full'
+						),
 						// A participant runs in its own agent's cwd (the home-dir fallback is not),
 						// so a TUI participant may accept claude's folder-trust prompt there (#1872).
 						acceptWorkspaceTrust: isAgentOwnWorkingDirectory(cwd, matchingSession),
@@ -2970,13 +2980,14 @@ Review the agent responses above. Either:
 			cwd: os.homedir(),
 			readOnlyMode: true,
 		});
-		const configResolution = applyAgentConfigOverrides(agent, baseArgs, {
+		const configOverrides = {
 			agentConfigValues,
 			sessionCustomModel: chat.moderatorConfig?.customModel,
 			sessionCustomArgs: chat.moderatorConfig?.customArgs,
 			sessionCustomEnvVars: chat.moderatorConfig?.customEnvVars,
 			readOnlyMode: true,
-		});
+		};
+		const configResolution = applyAgentConfigOverrides(agent, baseArgs, configOverrides);
 
 		// For Gemini CLI: only disable workspace sandbox when read-only mode is
 		// CLI-enforced (same rationale as moderator spawn above)
@@ -3021,6 +3032,7 @@ Review the agent responses above. Either:
 				maestroPPath: chat.moderatorConfig?.maestroPPath,
 				readOnlyMode: true,
 				debugLabel: 'synthesis moderator',
+				nativeTurn: groupChatNativeTurn(agent, configResolution, configOverrides, 'readonly'),
 				// Match maestro-p's idle budget to the moderator supervising timeout
 				// so a still-working synthesis turn isn't killed at maestro-p's 300s default.
 				maxWaitSeconds: Math.ceil(MODERATOR_RESPONSE_TIMEOUT_MS / 1000),
@@ -3161,13 +3173,14 @@ Review the agent responses above. Either:
 			// No agentSessionId - we're starting fresh after session recovery
 		});
 
-		const configResolution = applyAgentConfigOverrides(agent, baseArgs, {
+		const configOverrides = {
 			agentConfigValues,
 			sessionCustomModel: matchingSession?.customModel,
 			sessionCustomArgs: matchingSession?.customArgs,
 			sessionCustomEnvVars: matchingSession?.customEnvVars,
 			readOnlyMode: readOnly ?? false,
-		});
+		};
+		const configResolution = applyAgentConfigOverrides(agent, baseArgs, configOverrides);
 
 		// Emit participant state change to show this participant is working
 		events.participantState(groupChatId, participantName, 'working');
@@ -3196,6 +3209,12 @@ Review the agent responses above. Either:
 			maestroPPath: matchingSession?.maestroPPath,
 			readOnlyMode: readOnly ?? false,
 			debugLabel: `recovery of ${participantName}`,
+			nativeTurn: groupChatNativeTurn(
+				agent,
+				configResolution,
+				configOverrides,
+				readOnly ? 'readonly' : 'full'
+			),
 			// A participant runs in its own agent's cwd (the home-dir fallback is not),
 			// so a TUI participant may accept claude's folder-trust prompt there (#1872).
 			acceptWorkspaceTrust: isAgentOwnWorkingDirectory(cwd, matchingSession),

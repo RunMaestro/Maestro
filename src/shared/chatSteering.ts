@@ -52,6 +52,8 @@
 // Only the Enter acts. That is why `inject()` may type first and verify the echo
 // before deciding to submit.
 
+import type { SshRemoteConfig } from './types';
+
 /**
  * Env var naming the unix socket (Windows: named pipe) maestro-p listens on for
  * control frames. Absent means steering is unavailable for that run, which is
@@ -143,6 +145,26 @@ export const REMOTE_STEERING_SOCKET_DIR = '~/.maestro/steer';
  */
 export function remoteSteeringSocketSpec(digest: string): string {
 	return `${REMOTE_STEERING_SOCKET_DIR}/maestro-steer-${digest}.sock`;
+}
+
+/**
+ * How to reach the steering channel of a turn on an SSH remote, recorded on the
+ * process by the spawn that opened it. Present only when the remote's maestro-p
+ * advertised the steering relay, so its absence means "no channel" exactly as a
+ * missing local socket does.
+ */
+export interface RemoteSteeringChannel {
+	/** The remote the turn runs on, as the spawn resolved it. */
+	remote: SshRemoteConfig;
+	/** The maestro-p command the spawn ran there. */
+	command: string;
+	/** Home-relative socket path on the remote (`remoteSteeringSocketFor` in main). */
+	socket: string;
+	/**
+	 * Environment the relay needs to find that socket: the turn's own `HOME` when
+	 * its env set one, so the relay expands `~/` to the same folder the turn did.
+	 */
+	env?: Record<string, string>;
 }
 
 /**

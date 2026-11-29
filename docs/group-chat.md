@@ -189,9 +189,14 @@ without waiting for the round to end. A steer goes to exactly one turn:
 A steered message is recorded in the chat as yours, headed **Steered to** with
 the turn that took it, so the moderator's summary and every later turn see it.
 If the turn ends before it takes the message, the message goes back to the
-front of the queue. Steering needs the same thing it needs in a direct chat: a
-turn on the Claude Code TUI token source or the Codex app-server transport, on
-the local machine. A message with images, or one that starts with `/` or `!`
+front of the queue. Every round turn runs on a transport that takes a steer when
+its provider has one, without changing the token source: a Claude Code turn on
+the API token source runs on the Claude Agent SDK, one on the TUI token source
+runs on maestro-p (locally, or on an SSH remote whose maestro-p is current), a
+Codex turn runs on `codex app-server` (locally or over SSH), and Copilot-CLI,
+Hermes, Pi, and Oh My Pi run on their native adapters. The native adapters run on
+this computer only, so those providers are not steerable on an SSH remote. A
+message with images, or one that starts with `/` or `!`
 (including `!autorun` and `!commit`), is not steerable, and a read-only message
 steers only into a read-only round. A message held after a send that may not
 have arrived stays held until you press **Resume**. When a steer is refused, the

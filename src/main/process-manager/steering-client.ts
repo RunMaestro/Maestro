@@ -32,7 +32,7 @@ import {
 	isSshConnectionFailure,
 	sshFailedBeforeSession,
 } from '../../shared/sshConnection';
-import type { SshRemoteConfig } from '../../shared/types';
+import type { RemoteSteeringChannel } from '../../shared/chatSteering';
 import { logger } from '../utils/logger';
 import { buildSshCommand, execSshCommand } from '../utils/ssh-command-builder';
 
@@ -56,25 +56,9 @@ export function remoteSteeringSocketFor(processKey: string): string {
 	return remoteSteeringSocketSpec(`${steeringSocketDigest(processKey)}-${token}`);
 }
 
-/**
- * How to reach the steering channel of a turn on an SSH remote, recorded on the
- * process by the spawn that opened it. Present only when the remote's maestro-p
- * advertised the steering relay, so its absence means "no channel" exactly as a
- * missing local socket does.
- */
-export interface RemoteSteeringChannel {
-	/** The remote the turn runs on, as the spawn resolved it. */
-	remote: SshRemoteConfig;
-	/** The maestro-p command the spawn ran there. */
-	command: string;
-	/** Home-relative socket path on the remote ({@link remoteSteeringSocketFor}). */
-	socket: string;
-	/**
-	 * Environment the relay needs to find that socket: the turn's own `HOME` when
-	 * its env set one, so the relay expands `~/` to the same folder the turn did.
-	 */
-	env?: Record<string, string>;
-}
+// The channel record lives in shared/chatSteering.ts so the group chat spawn plan
+// (maestro-lib) can open one the same way this module reaches it.
+export type { RemoteSteeringChannel } from '../../shared/chatSteering';
 
 // The socket reply budget lives in shared/chatSteering.ts so the CLI and the
 // web-server round trip can size their own waits from it.

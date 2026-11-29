@@ -14,6 +14,7 @@ import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import { createGroupChatEngine } from '../router';
+import { getAgentDefinition } from '../../providers/definitions';
 import { createGroupChatStore, type GroupChatStore } from '../storage';
 import { createGroupChatTurnMetrics } from '../turn-metrics';
 import { readLog } from '../log';
@@ -223,6 +224,68 @@ describe('group chat engine', () => {
 			expect(synthesis).toHaveLength(1);
 			expect(synthesis[0].appendSystemPrompt).toBe('MODERATOR SECTIONS');
 			expect(forModerator).toHaveBeenCalledWith({ isSsh: false });
+		});
+	});
+
+	// Every round turn asks for a transport Steer can reach; the spawn plan decides whether the
+	// provider and host have one. The moderator and synthesis are read-only, a participant is not.
+	describe('the steerable transport a round turn asks for', () => {
+		it('asks for one on the moderator, each participant, the synthesis and a recovery', async () => {
+			const chat = await chatWith('Alice');
+			await h.engine.routeUserMessage(chat.id, 'Review the plan', h.launcher);
+			expect(moderatorSpawns().at(-1)?.nativeTurn).toEqual({ permissionMode: 'readonly' });
+
+			const [alice] = await delegateTo(chat.id, 'Alice');
+			const participant = h.spawns.find((s) => s.processId === alice);
+			expect(participant?.nativeTurn).toEqual({ permissionMode: 'full' });
+
+			h.spawns.length = 0;
+			await h.engine.turnEnded(
+				{
+					processId: alice,
+					rawOutput: 'Error: No conversation found with session ID: 1234',
+					text: '',
+				},
+				h.launcher
+			);
+			const recovery = h.spawns.at(-1)!;
+			expect(recovery.processId).toMatch(/-recovery-/);
+			expect(recovery.nativeTurn).toEqual({ permissionMode: 'full' });
+
+			h.spawns.length = 0;
+			await h.engine.turnEnded(
+				{ processId: recovery.processId, text: 'Done.', exitCode: 0 },
+				h.launcher
+			);
+			const synthesis = moderatorSpawns();
+			expect(synthesis).toHaveLength(1);
+			expect(synthesis[0].nativeTurn).toEqual({ permissionMode: 'readonly' });
+		});
+
+		it('carries the model the CLI args resolved', async () => {
+			// The real definition: its model option is what turns `customModel` into a model id.
+			h.launcher.resolveAgent = async (providerId) =>
+				({
+					...getAgentDefinition(providerId)!,
+					available: true,
+					path: '/usr/local/bin/claude',
+					capabilities: {},
+				}) as never;
+			h.sessions.push({
+				id: 'agent-alice',
+				name: 'Alice',
+				toolType: 'claude-code',
+				cwd: dir,
+				customModel: 'claude-opus-4-1',
+			});
+			const chat = await chatWith('Alice');
+
+			const [alice] = await delegateTo(chat.id, 'Alice');
+
+			expect(h.spawns.find((s) => s.processId === alice)?.nativeTurn).toMatchObject({
+				permissionMode: 'full',
+				modelId: 'claude-opus-4-1',
+			});
 		});
 	});
 
@@ -1344,6 +1407,22 @@ describe('group chat engine', () => {
 				expect(h.engine.steeringVerdict(moderator, frame('steer-1', 'delivered'))).toBeNull();
 				expect(h.engine.steeringVerdict(moderator, frame('other', 'dropped'))).toBeNull();
 				expect(h.engine.unsettledSteersOnExit(moderator)).toHaveLength(1);
+			});
+
+			it('settles a native adapter steer at once: recorded, nothing left to return on exit', async () => {
+				// A native adapter (Claude SDK, Hermes, Copilot, Pi) answers with its final verdict.
+				const chat = await chatWith('Alice');
+				const moderator = await startModeratorTurn(chat.id);
+
+				const result = await h.engine.steerRunningRound(
+					chat.id,
+					{ text: 'use tabs' },
+					steerAnswering('queued')
+				);
+
+				expect(result).toMatchObject({ outcome: 'settled', verdict: 'queued' });
+				expect((await userLines(chat.logPath)).at(-1)?.content).toBe('use tabs');
+				expect(h.engine.unsettledSteersOnExit(moderator)).toEqual([]);
 			});
 
 			it("returns a turn's unsettled steers when it exits, once", async () => {

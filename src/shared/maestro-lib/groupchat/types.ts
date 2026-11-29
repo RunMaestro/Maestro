@@ -244,6 +244,25 @@ export interface GroupChatSpawn {
 	 */
 	ownerAgentId?: string;
 	launchFeature?: HostedLaunchFeature;
+	/**
+	 * Set by a group chat round turn (moderator, participant, synthesis, recovery): the turn
+	 * asks for a transport the user can steer mid-turn, and these are the settings a native
+	 * control adapter reads in place of the CLI args. Absent (a consult): the CLI transport.
+	 * Built by `groupChatNativeTurn`; `prepareGroupChatSpawn` decides whether it is used.
+	 */
+	nativeTurn?: GroupChatNativeTurn;
+}
+
+/** The turn settings a native control adapter (SDK or RPC) reads instead of CLI args. */
+export interface GroupChatNativeTurn {
+	/** `readonly` for the moderator and a read-only round, `full` otherwise (batch: no relay). */
+	permissionMode: 'readonly' | 'full';
+	/** The model the CLI args select (`applyAgentConfigOverrides`). */
+	modelId?: string;
+	/** The effort the CLI args select. */
+	effort?: string;
+	/** Pi/OMP: the RPC launch args, built from the same overrides as the CLI args. */
+	nativeRpcArgs?: string[];
 }
 
 /** Starts and stops the processes a round is made of. */

@@ -23,7 +23,10 @@ import type { AgentLaunchInput } from '../../shared/maestro-lib/launch/launch-pl
 import { argsResumeSession, resumeIdFromArgs } from '../../shared/maestro-lib/run/pipe-spawn';
 import { prepareGroupChatSpawn } from '../../shared/maestro-lib/groupchat/spawn';
 import { applySystemPromptDelivery } from '../utils/system-prompt-delivery';
-import { steeringSocketPathFor } from '../process-manager/steering-client';
+import { remoteSteeringSocketFor, steeringSocketPathFor } from '../process-manager/steering-client';
+import { getRemoteMaestroPCanSteer } from '../agents/remoteMaestroPCache';
+import { parseCodexAppServerInvocation, wantsCodexAppServer } from '../codex-app-server/invocation';
+import { buildCodexAppServerSshLaunch } from '../codex-app-server/ssh-launch';
 import type { ProcessConfig } from '../process-manager/types';
 import type { GroupChatSpawn } from '../../shared/maestro-lib/groupchat/types';
 import { checkHostedAgentLaunch } from '../utils/hosted-launch-guard';
@@ -100,6 +103,8 @@ export interface SpawnGroupChatAgentConfig extends Pick<
 	/** The agent record this process runs as, and why: see `GroupChatSpawn.ownerAgentId`. */
 	ownerAgentId?: GroupChatSpawn['ownerAgentId'];
 	launchFeature?: GroupChatSpawn['launchFeature'];
+	/** A round turn's request for a steerable transport: see `GroupChatSpawn.nativeTurn`. */
+	nativeTurn?: GroupChatSpawn['nativeTurn'];
 }
 
 export interface SpawnGroupChatAgentResult {
@@ -244,6 +249,7 @@ export async function spawnGroupChatAgent(
 			maxWaitSeconds: config.maxWaitSeconds,
 			acceptWorkspaceTrust: config.acceptWorkspaceTrust,
 			isResume,
+			nativeTurn: config.nativeTurn,
 		},
 		{
 			sshStore: sshStore ?? null,
@@ -252,6 +258,8 @@ export async function spawnGroupChatAgent(
 			windowsSpawnConfig: getWindowsSpawnConfig,
 			beginTurn: beginGroupChatTurn,
 			steeringSocketPath: steeringSocketPathFor,
+			nativeControl: true,
+			remoteSteering: { canSteer: getRemoteMaestroPCanSteer, socketFor: remoteSteeringSocketFor },
 		}
 	).catch((error: unknown) => {
 		if (config.agent.promptFile || promptBlocks !== undefined) {
@@ -291,7 +299,62 @@ export async function spawnGroupChatAgent(
 			sendPromptViaStdinRaw: promptArtifact ? false : prepared.sendPromptViaStdinRaw,
 			sshStdinScript: prepared.sshStdinScript,
 			sshRemoteCommand: prepared.sshRemoteCommand,
+			...steerableTransport(prepared, config, delivered.delivery),
 		};
+	// A Codex turn on an SSH remote steers through `codex app-server` there, launched beside
+	// the exec wrapper exactly as a tab's SSH turn is (the wrapper stays as the fallback).
+	if (prepared.remoteTurn && wantsCodexAppServer(spawnConfig)) {
+		const { remote, remoteCommand, args, cwd, env, prompt } = prepared.remoteTurn;
+		const launch = await buildCodexAppServerSshLaunch(remote, {
+			remoteCommand,
+			execArgs: args,
+			cwd,
+			env,
+			prompt,
+		});
+		if (launch) spawnConfig.codexAppServerSsh = launch;
+	}
+	// Codex: name the reason when app-server cannot carry the turn, so a steer says why.
+	if (spawnConfig.toolType === 'codex' && !spawnConfig.steeringUnavailable) {
+		const invocation = wantsCodexAppServer(spawnConfig)
+			? parseCodexAppServerInvocation(spawnConfig)
+			: ({ ok: false, reason: 'this turn runs on codex exec' } as const);
+		if (!invocation.ok) {
+			spawnConfig.steeringUnavailable = `Codex app-server cannot carry this turn (${invocation.reason}), so it runs on codex exec, which takes no steer`;
+		}
+	}
 	config.beforeSpawn?.();
 	return processManager.spawn(spawnConfig);
+}
+
+/**
+ * The transport fields that make a prepared turn steerable: the native control adapter (with
+ * the system prompt it applies itself, since it ignores the `--append-system-prompt` arg), the
+ * remote maestro-p relay, and why there is none when the plan knows.
+ */
+function steerableTransport(
+	prepared: Awaited<ReturnType<typeof prepareGroupChatSpawn>>,
+	config: SpawnGroupChatAgentConfig,
+	delivery: string | undefined
+): Partial<ProcessConfig> {
+	const { native } = prepared;
+	return {
+		...(native
+			? {
+					harnessControlMode: 'native' as const,
+					permissionMode: native.permissionMode,
+					...(native.modelId ? { modelId: native.modelId } : {}),
+					...(native.effort ? { effort: native.effort } : {}),
+					...(native.nativeRpcProtocol
+						? { nativeRpcProtocol: native.nativeRpcProtocol, nativeRpcArgs: native.nativeRpcArgs }
+						: {}),
+					// Placed as an arg (flag or Windows temp file): the adapter needs it handed over.
+					...(config.appendSystemPrompt && (delivery === 'cli-arg' || delivery === 'file')
+						? { appendSystemPrompt: config.appendSystemPrompt }
+						: {}),
+				}
+			: {}),
+		...(prepared.remoteSteering ? { remoteSteering: prepared.remoteSteering } : {}),
+		...(prepared.steeringUnavailable ? { steeringUnavailable: prepared.steeringUnavailable } : {}),
+	};
 }
