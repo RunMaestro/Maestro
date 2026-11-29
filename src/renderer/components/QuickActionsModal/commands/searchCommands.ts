@@ -61,7 +61,7 @@ export function buildSearchCommands({
 			? [
 					{
 						id: 'searchAllTabs',
-						label: 'Search: Messages (All Agent Tabs)',
+						label: "Search: Messages (This Agent's Tabs)",
 						subtext: 'Search every open tab in this agent and jump to the hit',
 						shortcut: searchAllTabsShortcut,
 						action: () => {

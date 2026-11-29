@@ -218,7 +218,7 @@ export const SearchPopover = memo(function SearchPopover({
 								onClick={() => closeAndDo(onSearchAllTabs)}
 							>
 								<Layers className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
-								Search Messages (all agent tabs)
+								Search Messages (this agent's tabs)
 								{searchAllTabsKeys && <ShortcutHint theme={theme} keys={searchAllTabsKeys} />}
 							</button>
 						)}

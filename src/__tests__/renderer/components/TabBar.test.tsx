@@ -1146,7 +1146,7 @@ describe('TabBar', () => {
 			);
 
 			fireEvent.click(screen.getByTitle(/^Search…/));
-			fireEvent.click(screen.getByText('Search Messages (all agent tabs)'));
+			fireEvent.click(screen.getByText("Search Messages (this agent's tabs)"));
 			expect(mockOnOpenCrossTabSearch).toHaveBeenCalled();
 		});
 
@@ -1164,7 +1164,7 @@ describe('TabBar', () => {
 			);
 
 			fireEvent.click(screen.getByTitle(/^Search…/));
-			expect(screen.queryByText('Search Messages (all agent tabs)')).not.toBeInTheDocument();
+			expect(screen.queryByText("Search Messages (this agent's tabs)")).not.toBeInTheDocument();
 		});
 	});
 

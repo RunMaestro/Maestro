@@ -118,7 +118,7 @@ export function CrossTabSearchModal({
 	const inputRef = useRef<HTMLInputElement>(null);
 	const selectedRowRef = useRef<HTMLButtonElement>(null);
 
-	useModalLayer(MODAL_PRIORITIES.CROSS_TAB_SEARCH, 'Search Messages (All Agent Tabs)', onClose);
+	useModalLayer(MODAL_PRIORITIES.CROSS_TAB_SEARCH, "Search Messages (This Agent's Tabs)", onClose);
 	// Phone: full-screen, and the header sheds its chord hint and chip label so
 	// the close button stays on screen (it used to be pushed off the right edge,
 	// leaving no way out of the modal short of reloading the page).
@@ -198,7 +198,7 @@ export function CrossTabSearchModal({
 			<div
 				role="dialog"
 				aria-modal="true"
-				aria-label="Search Messages (All Agent Tabs)"
+				aria-label="Search Messages (This Agent's Tabs)"
 				tabIndex={-1}
 				className={
 					phone

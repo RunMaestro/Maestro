@@ -1848,7 +1848,7 @@ describe('QuickActionsModal', () => {
 
 			// Read labels off the dedicated attribute rather than parsing textContent:
 			// the old heuristic broke as soon as one label was a prefix of another
-			// ("Search: Messages (This Tab)" vs "Search: Messages (All Agent Tabs)").
+			// ("Search: Messages (This Tab)" vs "Search: Messages (This Agent's Tabs)").
 			const labels = Array.from(document.querySelectorAll<HTMLElement>('[data-action-label]')).map(
 				(el) => el.getAttribute('data-action-label') || ''
 			);
