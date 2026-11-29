@@ -1,3 +1,9 @@
+import { untilMemoryDraftStops } from './memory-command-deadline';
+import { CODEX_STARTUP_TIMEOUT_MS } from '../../shared/plugins/headless-agent-timeouts';
+import {
+	isMemoryCommandDiagnostic,
+	type MemoryCommandDiagnostic,
+} from '../../shared/memoryCommandDraft';
 import type { RelayConversations, RelaySendOptions } from './relay-conversations';
 import { PLUGIN_PRIMITIVE_METHODS, type PluginPrimitives } from './plugin-primitives';
 import { PluginAuthorityError } from './plugin-authority';
@@ -1740,60 +1746,82 @@ export function buildHostCallHandlers(deps: HostHandlerDeps): HostCallHandlers {
 					'agents:dispatch',
 					`agent:${agentId}`,
 					async () => {
+						const deadline = AbortSignal.timeout(CODEX_STARTUP_TIMEOUT_MS);
 						const { controller, prompt: draftPrompt } = await drafts.start(
 							pluginId,
 							requestId,
-							agentId
+							agentId,
+							deadline
 						);
+						const lifetime = AbortSignal.any([deadline, controller.signal]);
+						let diagnostic: MemoryCommandDiagnostic | undefined;
 						const runs = activeRuns.get(pluginId) ?? new Set<AbortController>();
 						runs.add(controller);
 						activeRuns.set(pluginId, runs);
 						try {
 							assertDraftAllowed(pluginId, requestId, 'generating');
-							assertLowOrMediumRisk(draftPrompt);
-							const result = await sendAgent(
-								agentId,
-								draftPrompt,
-								undefined,
-								controller.signal,
-								'auto',
-								undefined,
-								undefined,
-								false,
-								undefined,
-								{
-									mode: 'draft',
-									authorizeDraftStart: async () => {
-										await drafts.checkRunning(pluginId, requestId, controller);
-										assertDraftAllowed(pluginId, requestId, 'generating');
-									},
+							try {
+								assertLowOrMediumRisk(draftPrompt);
+							} catch (error) {
+								diagnostic = 'MemoryCommandRiskDenied';
+								throw error;
+							}
+							return await untilMemoryDraftStops(lifetime, async () => {
+								const result = await sendAgent(
+									agentId,
+									draftPrompt,
+									undefined,
+									lifetime,
+									'auto',
+									undefined,
+									undefined,
+									false,
+									undefined,
+									{
+										mode: 'draft',
+										authorizeDraftStart: async (binding) => {
+											await drafts.checkRunning(pluginId, requestId, controller, binding, lifetime);
+											assertDraftAllowed(pluginId, requestId, 'generating');
+										},
+									}
+								);
+								if (controller.signal.aborted)
+									return {
+										success: false,
+										response: null,
+										sessionId: null,
+										error: 'MemoryCommandCancelled',
+									};
+								assertDraftAllowed(pluginId, requestId, 'generating');
+								if (!result.success) {
+									if (isMemoryCommandDiagnostic(result.error)) diagnostic = result.error;
+									throw new Error('MemoryCommandFailed');
 								}
-							);
-							if (controller.signal.aborted)
+								const draft = parseMemoryCommandDraftResponse(result.response);
+								const preview = await drafts.complete(
+									pluginId,
+									requestId,
+									controller,
+									draft,
+									lifetime
+								);
+								if (!preview) throw new Error('MemoryCommandUnavailable');
+								assertDraftAllowed(pluginId, requestId, 'ready');
 								return {
-									success: false,
-									response: null,
+									success: true,
+									response: JSON.stringify({ draft: preview }),
 									sessionId: null,
-									error: 'MemoryCommandCancelled',
 								};
-							assertDraftAllowed(pluginId, requestId, 'generating');
-							if (!result.success) throw new Error('MemoryCommandFailed');
-							const draft = parseMemoryCommandDraftResponse(result.response);
-							const preview = await drafts.complete(pluginId, requestId, controller, draft);
-							if (!preview) throw new Error('MemoryCommandUnavailable');
-							assertDraftAllowed(pluginId, requestId, 'ready');
-							return {
-								success: true,
-								response: JSON.stringify({ draft: preview }),
-								sessionId: null,
-							};
+							});
 						} catch {
-							drafts.failRun(pluginId, requestId, controller);
+							if (deadline.aborted) diagnostic = 'MemoryCommandDeadline';
+							const cancelled = controller.signal.reason?.message === 'MemoryCommandCancelled';
+							drafts.failRun(pluginId, requestId, controller, diagnostic);
 							return {
 								success: false,
 								response: null,
 								sessionId: null,
-								error: 'MemoryCommandFailed',
+								error: diagnostic ?? (cancelled ? 'MemoryCommandCancelled' : 'MemoryCommandFailed'),
 							};
 						} finally {
 							runs.delete(controller);

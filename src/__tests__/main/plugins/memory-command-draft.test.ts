@@ -145,6 +145,34 @@ describe('host-bound memory command draft requests', () => {
 		});
 	});
 
+	it('invalidates a selection when its authorized generator route changes before start', async () => {
+		getGenerator.mockReturnValue({ ...generator, binding: 'first-route' });
+		const id = await register();
+		getGenerator.mockReturnValue({ ...generator, binding: 'replacement-route' });
+		await expect(service.start(owner.pluginId, id, generator.agentId)).rejects.toThrow(
+			'MemoryCommandUnavailable'
+		);
+		expect(service.getStatus(owner, id)).toEqual({
+			requestId: id,
+			status: 'error',
+			diagnostic: 'MemoryCommandGeneratorChanged',
+		});
+		expect(JSON.stringify([...retained().values()])).not.toContain(chosen);
+	});
+
+	it('refuses a transport route other than the bound route at handoff', async () => {
+		getGenerator.mockReturnValue({ ...generator, binding: 'first-route' });
+		const { id, controller } = await running();
+		await expect(
+			service.checkRunning(owner.pluginId, id, controller, 'replacement-route')
+		).rejects.toThrow('MemoryCommandGeneratorChanged');
+		service.failRun(owner.pluginId, id, controller, 'MemoryCommandPreflightDenied');
+		expect(service.getStatus(owner, id)).toMatchObject({
+			status: 'error',
+			diagnostic: 'MemoryCommandGeneratorChanged',
+		});
+	});
+
 	it.each([
 		[
 			'unknown top-level field',
@@ -469,6 +497,7 @@ describe('host-bound memory command draft requests', () => {
 		);
 		const resolver = vi.spyOn(codexMemory, 'resolveCodexMemorySourceRef');
 		const pending = service.register(owner, selection);
+		await vi.waitFor(() => expect(release).toBeTypeOf('function'));
 		service.closeViewer(owner.hostClientId, owner.viewerId);
 		release({ sourceAgentId: 'source', codexHome: fixture });
 		await expect(pending).rejects.toThrow('MemoryCommandUnavailable');

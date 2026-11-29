@@ -273,8 +273,9 @@ power / background capabilities. Plugins declare the
 
 Memory command drafting applies the unattended prompt classifier to the full
 host-composed provider input immediately before the isolated launcher. Drafts
-use the version-gated local Codex text invocation and repeat host authorization
-before handing off stdin. Native Viewer reads retain their ordinary contract.
+use the explicit, separate OpenAI Responses credential and fixed destination. The
+host repeats authorization before the bounded tool-free request. Native Viewer
+reads retain their ordinary contract.
 The draft-specific read is a separate native IPC and applies stricter source
 containment. See [the memory command example](examples/plugins/memory-command-draft/README.md).
 

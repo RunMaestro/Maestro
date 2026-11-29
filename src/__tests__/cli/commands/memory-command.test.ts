@@ -56,6 +56,28 @@ async function run(args: string[]) {
 }
 
 describe('registered memory-command CLI verbs', () => {
+	it('reports the host diagnosis for an ordinary login without requiring a source', async () => {
+		vi.mocked(sendSimpleCommand).mockResolvedValueOnce({
+			success: false,
+			status: 'generator-unavailable',
+			diagnostic: 'MemoryCommandSeparateApiRequired',
+		});
+		expect(await run(['availability', '--generator', 'codex-generator', '--json'])).toMatchObject({
+			success: false,
+			diagnostic: 'MemoryCommandSeparateApiRequired',
+			message: expect.stringContaining('maestro.memory-draft.openai'),
+		});
+		expect(sendSimpleCommand).toHaveBeenCalledExactlyOnceWith(
+			{
+				type: 'memory_command',
+				action: 'availability',
+				viewerId: 'cli',
+				generatorId: 'codex-generator',
+			},
+			'memory_command_result'
+		);
+		expect(readFile).not.toHaveBeenCalled();
+	});
 	it('selects an explicit bounded file with a shared DTO before transport, without starting a provider', async () => {
 		expect(
 			await run(['select', '--file', './selection.json', '--viewer', 'work', '--json'])

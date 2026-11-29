@@ -1,3 +1,7 @@
+import {
+	MEMORY_COMMAND_DIAGNOSTICS,
+	type MemoryCommandAvailability,
+} from '../../shared/memoryCommandDraft';
 /**
  * MemoryViewer - full-panel overlay for browsing/editing an agent's persistent memory.
  *
@@ -30,10 +34,6 @@ import {
 	saveMemoryCommandDraft,
 } from '../services/memoryCommandDraft';
 import { useSessionStore } from '../stores/sessionStore';
-import {
-	useAgentModelEffortOptions,
-	resolveModelEffort,
-} from '../hooks/agent/useAgentModelEffortOptions';
 import type { MemoryCommandSourceRef } from '../../shared/memoryCommandDraft';
 import type { Session, Theme } from '../types';
 import { formatSize, formatRelativeTime, formatNumber } from '../utils/formatters';
@@ -202,14 +202,12 @@ function MemoryViewerBody(
 	const generator =
 		sessions.find((session) => session.id === generatorId) ??
 		(activeSession?.id === generatorId ? activeSession : undefined);
-	const generatorOptions = useAgentModelEffortOptions(
-		isDraftSource && pluginsEnabled ? 'codex' : undefined
-	);
-	const generatorSettings = resolveModelEffort(undefined, generator, generatorOptions);
 	const [commandSelection, setCommandSelection] = useState<MemoryCommandSelection | null>(null);
 	const [draftError, setDraftError] = useState<string | null>(null);
 	const [viewerId] = useState(generateId);
-	const [draftAvailability, setDraftAvailability] = useState('plugin-unavailable');
+	const [draftAvailability, setDraftAvailability] = useState<MemoryCommandAvailability>({
+		status: 'plugin-unavailable',
+	});
 	const [generating, setGenerating] = useState(false);
 	const [validatedDraft, setValidatedDraft] = useState<MemoryCommandPreview | null>(null);
 	const customAICommands = useSettingsStore((state) => state.customAICommands);
@@ -236,27 +234,32 @@ function MemoryViewerBody(
 		if (!pluginsEnabled) {
 			discardDraft();
 			setDraftError(null);
-			setDraftAvailability('plugin-unavailable');
+			setDraftAvailability({ status: 'plugin-unavailable' });
 		}
 	}, [pluginsEnabled, discardDraft]);
 	useEffect(() => {
 		if (!isDraftSource || !pluginsEnabled) return;
 		let disposed = false;
+		let check = 0;
 		const refresh = () => {
+			const version = ++check;
 			void window.maestro.memory
 				.commandAvailability?.(generatorId)
 				.then((result) => {
-					if (!disposed) setDraftAvailability(result.status);
+					if (!disposed && version === check) setDraftAvailability(result);
 				})
 				.catch(() => {
-					if (!disposed) setDraftAvailability('plugin-unavailable');
+					if (!disposed && version === check)
+						setDraftAvailability({ status: 'plugin-unavailable' });
 				});
 		};
 		refresh();
 		const off = window.maestro.plugins?.onChanged?.(refresh);
+		window.addEventListener('focus', refresh);
 		return () => {
 			disposed = true;
 			off?.();
+			window.removeEventListener('focus', refresh);
 		};
 	}, [isDraftSource, pluginsEnabled, generatorId]);
 	useEffect(() => {
@@ -296,7 +299,11 @@ function MemoryViewerBody(
 			if (result.status !== 'preview') {
 				setValidatedDraft(null);
 				setDraftError(
-					result.status === 'cancelled' ? 'Command draft cancelled' : 'Command draft failed'
+					result.diagnostic
+						? MEMORY_COMMAND_DIAGNOSTICS[result.diagnostic]
+						: result.status === 'cancelled'
+							? 'Command draft cancelled'
+							: 'Command draft failed'
 				);
 			}
 		} catch {
@@ -1139,6 +1146,7 @@ function MemoryViewerBody(
 							value={generatorId}
 							onChange={(event) => {
 								discardDraft();
+								setDraftAvailability({ status: 'plugin-unavailable' });
 								setGeneratorId(event.target.value);
 							}}
 							style={{ backgroundColor: theme.colors.bgSidebar }}
@@ -1158,11 +1166,12 @@ function MemoryViewerBody(
 								))}
 						</select>
 					</label>
-					<span>
-						Model: {generatorSettings.model || 'Provider default'} · Effort:{' '}
-						{generatorSettings.effort || 'Provider default'} ·{' '}
-						{generatorOptions.loaded ? 'Configured defaults' : 'Loading defaults'}
-					</span>
+					{draftAvailability.route && (
+						<span>
+							Separate OpenAI API · {draftAvailability.route.model} ·{' '}
+							{draftAvailability.route.endpoint}
+						</span>
+					)}
 					<HeaderActionButton
 						theme={theme}
 						disabled={
@@ -1171,8 +1180,7 @@ function MemoryViewerBody(
 							loading ||
 							!!actionError ||
 							!!loadError ||
-							generator?.toolType !== 'codex' ||
-							!generatorOptions.loaded
+							generator?.toolType !== 'codex'
 						}
 						onClick={() => {
 							try {
@@ -1181,7 +1189,8 @@ function MemoryViewerBody(
 									selectMemoryCommandDraft(getSnapshot(), {
 										agentId: generator!.id,
 										provider: 'codex',
-										...generatorSettings,
+										model: draftAvailability.route?.model ?? '',
+										effort: '',
 									})
 								);
 								setDraftError(null);
@@ -1199,15 +1208,16 @@ function MemoryViewerBody(
 						<div role="status">
 							Snapshot selected: {commandSelection.sourceRef.relativePath} · Source:{' '}
 							{commandSelection.sourceRef.sourceAgentId} · Generator:{' '}
-							{commandSelection.generator.agentId} · Model:{' '}
-							{commandSelection.generator.model || 'Provider default'} · Effort:{' '}
-							{commandSelection.generator.effort || 'Provider default'} ·{' '}
+							{commandSelection.generator.agentId} ·{' '}
+							{draftAvailability.route ? `Model: ${draftAvailability.route.model} · ` : ''}
 							{commandSelection.selection ? 'Selected text' : 'Whole file'} ·{' '}
 							{commandSelection.dirty ? 'Local changes' : 'Loaded source'}
 							<HeaderActionButton
 								theme={theme}
 								onClick={generateDraft}
-								disabled={draftAvailability !== 'available' || generating || !!validatedDraft}
+								disabled={
+									draftAvailability.status !== 'available' || generating || !!validatedDraft
+								}
 							>
 								{generating ? 'Generating command…' : 'Generate command'}
 							</HeaderActionButton>
@@ -1216,11 +1226,13 @@ function MemoryViewerBody(
 							</HeaderActionButton>
 						</div>
 					)}
-					{draftAvailability !== 'available' && (
+					{draftAvailability.status !== 'available' && (
 						<div role="status">
-							{draftAvailability === 'permission-denied'
-								? 'Memory command plugin needs trusted signing and generator permissions'
-								: 'Memory command plugin unavailable'}
+							{draftAvailability.diagnostic
+								? MEMORY_COMMAND_DIAGNOSTICS[draftAvailability.diagnostic]
+								: draftAvailability.status === 'permission-denied'
+									? 'Memory command plugin needs trusted signing and generator permissions'
+									: 'Memory command plugin unavailable'}
 						</div>
 					)}
 					{validatedDraft && (

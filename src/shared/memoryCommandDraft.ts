@@ -47,8 +47,58 @@ export interface MemoryCommandEditorPreview extends MemoryCommandPreview {
 	background: boolean;
 }
 
+export const MEMORY_COMMAND_DIAGNOSTICS = {
+	MemoryCommandChooseCodex: 'Choose a local Codex agent for memory drafting.',
+	MemoryCommandLocalOnly: 'SSH and Federation agents cannot generate memory drafts.',
+	MemoryCommandSeparateApiRequired:
+		'The Codex login cannot generate isolated drafts. Create the separate OpenAI API entry in the OS credential store (service maestro.memory-draft.openai, account is the selected agent ID), or create the command directly.',
+	MemoryCommandCredentialStore:
+		'Unlock or enable the OS credential store for the separate memory draft route.',
+	MemoryCommandCredentialFormat:
+		'Repair the draft credential entry. It must contain a JSON object with endpoint, apiKey and model.',
+	MemoryCommandPreflightDenied:
+		'The selected source or its permissions changed before sending. Select the source again.',
+	MemoryCommandEndpointRequired:
+		'Set the draft credential entry endpoint to https://api.openai.com/v1/responses.',
+	MemoryCommandApiKeyRequired:
+		'Set a dedicated OpenAI platform API key in the draft credential entry.',
+	MemoryCommandSeparateApiKeyRequired:
+		'Use a separate draft API key. The configured Codex or provider key stays on its original route.',
+	MemoryCommandModelRequired: 'Set an OpenAI model ID in the draft credential entry.',
+	MemoryCommandDeadline: 'Memory drafting timed out. Retry with a fresh selection.',
+	MemoryCommandGeneratorChanged:
+		'The draft route changed. Review the generator settings and select the source again.',
+	MemoryCommandRiskDenied:
+		'The unattended dispatch policy refused the draft input. Choose a different excerpt or create the command directly.',
+	MemoryCommandInputTooLarge: 'The composed draft input is too large. Select a shorter excerpt.',
+	MemoryCommandOutputTooLarge: 'The provider response exceeded the draft output limit.',
+	MemoryCommandApiAuthorization:
+		'OpenAI refused the draft API credential or model access. Check the dedicated key and its project permissions.',
+	MemoryCommandApiLimit:
+		'OpenAI rate-limited the draft request. Check the dedicated API project limits.',
+	MemoryCommandApiRejected: 'OpenAI rejected the draft request. Check the configured draft model.',
+	MemoryCommandApiOutput: 'OpenAI returned no usable text draft.',
+	MemoryCommandApiTransport: 'The draft request could not reach the selected OpenAI endpoint.',
+} as const;
+
+export type MemoryCommandDiagnostic = keyof typeof MEMORY_COMMAND_DIAGNOSTICS;
+
+export function isMemoryCommandDiagnostic(value: unknown): value is MemoryCommandDiagnostic {
+	return (
+		typeof value === 'string' &&
+		Object.prototype.hasOwnProperty.call(MEMORY_COMMAND_DIAGNOSTICS, value)
+	);
+}
+
+export interface MemoryCommandAvailability {
+	status: 'available' | 'plugin-unavailable' | 'permission-denied' | 'generator-unavailable';
+	diagnostic?: MemoryCommandDiagnostic;
+	route?: { endpoint: string; model: string };
+}
+
 export interface MemoryCommandDraftStatus {
 	requestId: string;
+	diagnostic?: MemoryCommandDiagnostic;
 	status:
 		| 'selected'
 		| 'generating'
@@ -242,6 +292,7 @@ export function parseMemoryCommandDraftResponse(response: unknown): MemoryComman
 
 /** Local CLI secret authenticates the host; viewerId separates concurrent CLI workflows. */
 export type MemoryCommandCliRequest =
+	| { action: 'availability'; viewerId: string; generatorId: unknown }
 	| { action: 'select'; viewerId: string; selection: unknown; source?: unknown }
 	| {
 			action: 'generate' | 'status' | 'cancel' | 'preview';

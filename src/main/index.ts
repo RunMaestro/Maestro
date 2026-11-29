@@ -29,7 +29,10 @@ import {
 	pluginToolRunIdentity,
 } from './plugins/plugin-tool-run-identity';
 import { hostCallerRuns } from './agent-run/caller-identity';
-import { HEADLESS_RUN_COMPLETION_TIMEOUT_MS } from '../shared/plugins/headless-agent-timeouts';
+import {
+	CODEX_STARTUP_TIMEOUT_MS,
+	HEADLESS_RUN_CLEANUP_MARGIN_MS,
+} from '../shared/plugins/headless-agent-timeouts';
 import {
 	registerMemoryCommandWorkflow,
 	MEMORY_COMMAND_PLUGIN,
@@ -317,7 +320,7 @@ import { setupAgentRunCapture } from './agent-run/setup-capture-listener';
 import { setAgentRunSink } from './agent-run/broadcast';
 import { configureSshReachability, forgetHostPeer, noteHostConnection } from './ssh-reachability';
 import { HOSTED_AGENTS_SETTING, readLiftedTo } from '../shared/maestro-lib/agents/lift-pointer';
-import { memoryDraftGenerator } from './plugins/memory-command-codex';
+import { memoryDraftGenerator, memoryDraftRouteBinding } from './plugins/memory-command-openai';
 import { sshRemoteManager } from './ssh-remote-manager';
 import { startAgentRunStoreWatcher } from './agent-run/store-watcher';
 import { setupAgentRunRecovery } from './agent-run/setup-recovery';
@@ -3088,14 +3091,18 @@ app
 			capture: capturePrimitive,
 		});
 
-		const getMemoryGenerator = (agentId: string) => {
-			const session = (getLiveSessions() as SessionInfo[]).find(
-				(candidate) => candidate.id === agentId
+		const getDraftRoute = (agentId: string, signal?: AbortSignal) =>
+			memoryDraftGenerator(
+				(getLiveSessions() as SessionInfo[]).find((candidate) => candidate.id === agentId),
+				getAgentConfigForAgent('codex'),
+				undefined,
+				signal
 			);
-			const generator = memoryDraftGenerator(session, getAgentConfigForAgent('codex'));
-			return generator
-				? { agentId, provider: 'codex' as const, model: generator.model, effort: generator.effort }
-				: undefined;
+		const getMemoryGenerator = async (agentId: string, signal?: AbortSignal) => {
+			const generator = await getDraftRoute(agentId, signal);
+			if ('diagnostic' in generator) return undefined;
+			const binding = memoryDraftRouteBinding(generator);
+			return { agentId, provider: 'codex' as const, model: generator.model, effort: '', binding };
 		};
 
 		const memoryCommandWorkflow = registerMemoryCommandWorkflow({
@@ -3111,8 +3118,13 @@ app
 				resolveMemoryLayout
 			),
 			getGenerator: getMemoryGenerator,
+			generatorAvailability: async (agentId, signal) => {
+				const route = await getDraftRoute(agentId, signal);
+				return 'diagnostic' in route
+					? { diagnostic: route.diagnostic }
+					: { route: { endpoint: route.endpoint, model: route.model } };
+			},
 			availability: (agentId) => {
-				if (!getMemoryGenerator(agentId)) return 'permission-denied';
 				const record = pluginManager
 					?.getActiveRecords()
 					.find((r) => r.id === MEMORY_COMMAND_PLUGIN);
@@ -3153,7 +3165,7 @@ app
 							MEMORY_COMMAND_PLUGIN,
 							MEMORY_COMMAND_ACTION,
 							{ requestId },
-							{ timeoutMs: HEADLESS_RUN_COMPLETION_TIMEOUT_MS }
+							{ timeoutMs: CODEX_STARTUP_TIMEOUT_MS + HEADLESS_RUN_CLEANUP_MARGIN_MS }
 						)
 					: Promise.reject(new Error('MemoryCommandUnavailable')),
 		});

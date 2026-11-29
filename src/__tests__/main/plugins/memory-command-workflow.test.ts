@@ -73,6 +73,7 @@ const draft = {
 let host: WebContents & EventEmitter;
 let event: IpcMainInvokeEvent;
 let availability: ReturnType<typeof vi.fn>;
+let generatorAvailability: ReturnType<typeof vi.fn>;
 let send: ReturnType<typeof vi.fn>;
 let invoke: ReturnType<typeof vi.fn>;
 let getSource: ReturnType<typeof vi.fn>;
@@ -95,6 +96,7 @@ beforeEach(async () => {
 	}) as unknown as typeof host;
 	event = { sender: host, senderFrame: host.mainFrame } as IpcMainInvokeEvent;
 	availability = vi.fn(() => 'available' as const);
+	generatorAvailability = vi.fn(async () => ({}));
 	commands = [{ id: 'old', command: '/old', description: 'Old', prompt: 'Old prompt' }];
 	saveCommands = vi.fn(async (value: CustomAICommand[]) => {
 		commands = value;
@@ -111,6 +113,7 @@ beforeEach(async () => {
 	workflow = registerMemoryCommandWorkflow({
 		getHost: () => host,
 		availability,
+		generatorAvailability,
 		invoke,
 		getCommands: () =>
 			mergeDefaults ? mergeCustomAICommands(commands, 'effective prompt') : commands,
@@ -554,6 +557,25 @@ describe('local CLI memory command parity', () => {
 		);
 		return respond.mock.calls[0][1];
 	}
+
+	it('shares actionable generator diagnostics with native IPC and never looks up memory', async () => {
+		generatorAvailability.mockResolvedValue({ diagnostic: 'MemoryCommandSeparateApiRequired' });
+		expect(await cli('availability', { generatorId: 'generator' }, false)).toMatchObject({
+			error: 'MemoryCommandDenied',
+		});
+		expect(generatorAvailability).not.toHaveBeenCalled();
+		const status = {
+			status: 'generator-unavailable',
+			diagnostic: 'MemoryCommandSeparateApiRequired',
+		};
+		expect(await cli('availability', { generatorId: 'generator' })).toMatchObject({
+			success: false,
+			...status,
+		});
+		expect(await call('availability', 'generator')).toEqual(status);
+		expect(getSource).not.toHaveBeenCalled();
+		expect(send).not.toHaveBeenCalled();
+	});
 
 	it('reads a selected Claude project entry on the host, drafts with Codex, and requires an observed preview before explicit save', async () => {
 		const root = await mkdtemp(path.join(process.cwd(), '.memory-command-claude-'));

@@ -62,19 +62,6 @@ function invocation(
 	return { command: config.cliPath, args, input, contentType, ...(env ? { env } : {}) };
 }
 
-/** Fixed base argv for an isolated, fresh Codex JSONL text turn. */
-export const CODEX_MEMORY_EXEC_ARGS = [
-	'exec',
-	'--json',
-	'--sandbox',
-	'read-only',
-	'--skip-git-repo-check',
-	'--ephemeral',
-	'--ignore-rules',
-	'-c',
-	'mcp_servers={}',
-] as const;
-
 const BUILDERS: Record<MemoryCliProvider, Builder> = {
 	'claude-code': (config, input) =>
 		invocation(
@@ -100,7 +87,18 @@ const BUILDERS: Record<MemoryCliProvider, Builder> = {
 	codex: (config, input) =>
 		invocation(
 			config,
-			[...CODEX_MEMORY_EXEC_ARGS, ...modelArgs(config, '-m')],
+			[
+				'exec',
+				'--json',
+				'--sandbox',
+				'read-only',
+				'--skip-git-repo-check',
+				'--ephemeral',
+				'--ignore-rules',
+				'-c',
+				'mcp_servers={}',
+				...modelArgs(config, '-m'),
+			],
 			combinedPrompt(input)
 		),
 	antigravity: (config, input) => {

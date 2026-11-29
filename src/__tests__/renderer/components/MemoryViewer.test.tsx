@@ -26,19 +26,6 @@ vi.mock('../../../renderer/components/FilePreview/markdownEditor', async () => {
 	return markdownEditorModuleMock();
 });
 
-vi.mock('../../../renderer/hooks/agent/useAgentModelEffortOptions', async (importOriginal) => ({
-	...(await importOriginal<
-		typeof import('../../../renderer/hooks/agent/useAgentModelEffortOptions')
-	>()),
-	useAgentModelEffortOptions: () => ({
-		defaultModel: 'synthetic-model',
-		defaultEffort: 'medium',
-		loaded: true,
-		models: [],
-		efforts: [],
-	}),
-}));
-
 import { selectMemoryCommandDraft } from '../../../renderer/services/memoryCommandDraft';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
@@ -51,7 +38,10 @@ vi.mock('../../../renderer/services/memoryCommandDraft', async (importOriginal) 
 let actualSelect: typeof selectMemoryCommandDraft;
 
 import type { MemoryViewerHandle } from '../../../renderer/components/MemoryViewer';
-import type { MemoryCommandSourceRef } from '../../../shared/memoryCommandDraft';
+import type {
+	MemoryCommandAvailability,
+	MemoryCommandSourceRef,
+} from '../../../shared/memoryCommandDraft';
 import type { CodexMemorySourceRef } from '../../../main/agents/codex-memory';
 import { MemoryViewer } from '../../../renderer/components/MemoryViewer';
 import { mockTheme } from '../../helpers/mockTheme';
@@ -140,7 +130,11 @@ let draftListener:
 	  }) => void)
 	| undefined;
 const memoryApi = {
-	commandAvailability: vi.fn(async () => ({ status: 'plugin-unavailable' })),
+	commandAvailability: vi.fn(
+		async (): Promise<MemoryCommandAvailability> => ({
+			status: 'plugin-unavailable',
+		})
+	),
 	generateCommand: vi.fn(),
 	saveCommand: vi.fn(),
 	closeCommandViewer: vi.fn(async () => {}),
@@ -469,10 +463,10 @@ describe('MemoryViewer', () => {
 					dirty: true,
 					selection: { start: 6, end: 8 },
 				}),
-				{ agentId: other.id, provider: 'codex', model: 'chosen-model', effort: 'high' }
+				{ agentId: other.id, provider: 'codex', model: '', effort: '' }
 			);
 			expect(screen.getByText(/Snapshot selected:/)).toHaveTextContent(
-				'Source: codex-source · Generator: generator-2 · Model: chosen-model · Effort: high · Selected text · Local changes'
+				'Source: codex-source · Generator: generator-2 · Selected text · Local changes'
 			);
 			expect(screen.getByRole('button', { name: 'Generate command' })).toBeDisabled();
 			expect(files[0].body).toBe('# Synthetic summary\r\n😀 text');
@@ -724,6 +718,31 @@ describe('MemoryViewer', () => {
 			);
 			fireEvent.click(screen.getByRole('button', { name: 'Prepare command draft' }));
 			expect(screen.getByRole('button', { name: 'Generate command' })).toBeDisabled();
+			expect(memoryApi.generateCommand).not.toHaveBeenCalled();
+		});
+		it('diagnoses an ordinary login and only enables generation for the separate displayed route', async () => {
+			memoryApi.commandAvailability.mockResolvedValue({
+				status: 'generator-unavailable',
+				diagnostic: 'MemoryCommandSeparateApiRequired',
+			});
+			const { unmount } = renderCodex();
+			await screen.findByTestId('memory-preview');
+			await screen.findByText(/service maestro\.memory-draft\.openai/);
+			fireEvent.click(screen.getByRole('button', { name: 'Prepare command draft' }));
+			expect(screen.getByRole('button', { name: 'Generate command' })).toBeDisabled();
+			expect(memoryApi.generateCommand).not.toHaveBeenCalled();
+			unmount();
+			memoryApi.commandAvailability.mockResolvedValue({
+				status: 'available',
+				route: { endpoint: 'https://api.openai.com/v1/responses', model: 'draft-model' },
+			});
+			renderCodex();
+			await screen.findByTestId('memory-preview');
+			await screen.findByText(
+				'Separate OpenAI API · draft-model · https://api.openai.com/v1/responses'
+			);
+			fireEvent.click(screen.getByRole('button', { name: 'Prepare command draft' }));
+			expect(screen.getByRole('button', { name: 'Generate command' })).toBeEnabled();
 			expect(memoryApi.generateCommand).not.toHaveBeenCalled();
 		});
 		it('shows native source identity and retains current RC memory controls', async () => {

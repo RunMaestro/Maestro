@@ -7,6 +7,8 @@ import {
 	validateMemoryCommandSelection,
 	isMemoryCommandDraft,
 	MEMORY_COMMAND_MAX_BYTES,
+	MEMORY_COMMAND_DIAGNOSTICS,
+	isMemoryCommandDiagnostic,
 	type MemoryCommandFileSelection,
 } from '../../shared/memoryCommandDraft';
 import { resolveBackgroundFlag } from '../../shared/focusPlacement';
@@ -80,13 +82,16 @@ export function registerMemoryCommandCommands(program: Command): void {
 			const result = await sendSimpleCommand(
 				{
 					type: 'memory_command',
+					...(action === 'availability' ? { generatorId: options.generator } : {}),
 					action,
-					viewerId: options.viewer,
-					...(source
-						? { source }
-						: action === 'select'
-							? { selection: fileValue }
-							: { draftRequestId }),
+					viewerId: action === 'availability' ? 'cli' : options.viewer,
+					...(action === 'availability'
+						? {}
+						: source
+							? { source }
+							: action === 'select'
+								? { selection: fileValue }
+								: { draftRequestId }),
 					...(action === 'save' ? { draft: fileValue } : {}),
 					...(action === 'preview'
 						? {
@@ -99,7 +104,10 @@ export function registerMemoryCommandCommands(program: Command): void {
 			);
 			// Do not print the transport correlation ID as a draft request ID.
 			const { requestId: _correlation, type: _type, ...payload } = result;
-			console.log(JSON.stringify(payload, null, 2));
+			const diagnostic = isMemoryCommandDiagnostic(payload.diagnostic)
+				? { message: MEMORY_COMMAND_DIAGNOSTICS[payload.diagnostic] }
+				: {};
+			console.log(JSON.stringify({ ...payload, ...diagnostic }, null, 2));
 			if (!result.success || (action === 'save' && result.status !== 'saved')) process.exitCode = 1;
 		} catch (error) {
 			exitIfMaestroNotRunning(error, { json: true });
@@ -108,6 +116,15 @@ export function registerMemoryCommandCommands(program: Command): void {
 			process.exitCode = 1;
 		}
 	};
+	memory
+		.command('availability')
+		.description(
+			'Check the selected agent’s separate API draft route without reading memory or contacting OpenAI'
+		)
+		.requiredOption('--generator <id>', 'Configured Codex drafting agent ID')
+		.option('--json', 'Output JSON')
+		.action((_options, command: Command) => run('availability', command));
+
 	memory
 		.command('select')
 		.description('Select a saved memory entry or a snapshot JSON file without starting generation')

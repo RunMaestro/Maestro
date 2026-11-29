@@ -1,5 +1,6 @@
 import type {
 	MemoryCommandSelection,
+	MemoryCommandAvailability,
 	MemoryCommandDraft,
 	MemoryCommandDraftStatus,
 	MemoryCommandSaveResult,
@@ -18,9 +19,7 @@ import type { MemoryListResponse, MemorySearchMatch, MemoryTarget } from '../../
 
 export function createMemoryApi() {
 	return {
-		commandAvailability: (
-			generatorId: string
-		): Promise<{ status: 'available' | 'plugin-unavailable' | 'permission-denied' }> =>
+		commandAvailability: (generatorId: string): Promise<MemoryCommandAvailability> =>
 			ipcRenderer.invoke('memory:command:availability', generatorId),
 		generateCommand: (
 			viewerId: string,

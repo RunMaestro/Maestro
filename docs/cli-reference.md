@@ -178,6 +178,15 @@ Close Maestro Lite only; host work continues
 
 Draft, preview and explicitly save a global command from selected agent memory (JSON output)
 
+## `maestro-cli memory-command availability`
+
+Check the selected agent’s separate API draft route without reading memory or contacting OpenAI
+
+| Option             | Description                        | Default |
+| ------------------ | ---------------------------------- | ------- |
+| `--generator <id>` | Configured Codex drafting agent ID | -       |
+| `--json`           | Output JSON                        | -       |
+
 ## `maestro-cli memory-command select`
 
 Select a saved memory entry or a snapshot JSON file without starting generation

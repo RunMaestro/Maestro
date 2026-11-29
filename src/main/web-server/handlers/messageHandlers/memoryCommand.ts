@@ -27,13 +27,17 @@ export async function handleMemoryCommand(
 	try {
 		const action = message.action;
 		if (
-			!['select', 'generate', 'status', 'cancel', 'preview', 'save'].includes(String(action)) ||
+			!['availability', 'select', 'generate', 'status', 'cancel', 'preview', 'save'].includes(
+				String(action)
+			) ||
 			typeof message.viewerId !== 'string' ||
 			!/^[a-zA-Z0-9-]{1,128}$/.test(message.viewerId)
 		)
 			throw new Error('MemoryCommandInvalid');
 		let request: MemoryCommandCliRequest;
-		if (action === 'select')
+		if (action === 'availability')
+			request = { action, viewerId: message.viewerId, generatorId: message.generatorId };
+		else if (action === 'select')
 			request = {
 				action,
 				viewerId: message.viewerId,
@@ -55,7 +59,10 @@ export async function handleMemoryCommand(
 							draft: message.draft,
 						}
 					: {
-							action: action as Exclude<MemoryCommandCliRequest['action'], 'select' | 'save'>,
+							action: action as Exclude<
+								MemoryCommandCliRequest['action'],
+								'availability' | 'select' | 'save'
+							>,
 							viewerId: message.viewerId,
 							draftRequestId: message.draftRequestId,
 							background: readBackgroundField(message),

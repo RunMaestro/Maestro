@@ -3511,6 +3511,7 @@ describe('request-bound memory command draft RPCs', () => {
 	let grants: PermissionGrant[];
 	let trusted: boolean;
 	let sourceAllowed: boolean;
+	let hangSource: (() => Promise<void>) | undefined;
 	let cleanup: (pluginId: string) => Promise<void>;
 	let invalidateRuns: (pluginId: string) => void;
 	let deps: HostHandlerDeps;
@@ -3556,9 +3557,12 @@ describe('request-bound memory command draft RPCs', () => {
 		];
 		trusted = true;
 		sourceAllowed = true;
+		hangSource = undefined;
 		service = new MemoryCommandDraftService({
-			getSource: (id) =>
-				id === 'source' ? { sourceAgentId: id, codexHome: memoryHome } : undefined,
+			getSource: async (id) => {
+				await hangSource?.();
+				return id === 'source' ? { sourceAgentId: id, codexHome: memoryHome } : undefined;
+			},
 			getGenerator: (id) =>
 				id === 'generator'
 					? { agentId: id, provider: 'codex', model: 'stored', effort: 'high' }
@@ -3779,6 +3783,52 @@ describe('request-bound memory command draft RPCs', () => {
 			});
 			expect(service.getStatus(owner, id).status).toBe('error');
 			expect(preview).not.toHaveBeenCalled();
+		}
+	);
+
+	it.each(['initial source validation', 'handoff source validation'])(
+		'releases the ActionGuard on deadline during %s and blocks late handoff',
+		async (stage) => {
+			const id = await selected();
+			deps.actionGuard = new ActionGuard({
+				limits: { high: { windowMs: 1000, maxPerWindow: 10, maxConcurrent: 1 } },
+			});
+			const deadline = new AbortController();
+			const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
+			let resolve!: () => void;
+			const hang = () =>
+				new Promise<void>((done) => {
+					resolve = done;
+				});
+			if (stage === 'initial source validation') hangSource = hang;
+			else {
+				deps.sendAgent = async (...args) => {
+					hangSource = hang;
+					await args[9]?.authorizeDraftStart?.();
+					if (!args[3]?.aborted) return spawn();
+					throw new Error('aborted');
+				};
+			}
+			try {
+				const pending = buildHostCallHandlers(deps)['agents.send']!(owner.pluginId, params(id));
+				const observed = pending.catch((error: Error) => ({ error: error.message }));
+				await vi.waitFor(() => expect(resolve).toBeTypeOf('function'));
+				expect(deps.actionGuard.begin(owner.pluginId, 'agents:dispatch').ok).toBe(false);
+				deadline.abort();
+				await expect(observed).resolves.toMatchObject({ error: 'MemoryCommandDeadline' });
+				expect(service.getStatus(owner, id)).toMatchObject({
+					status: 'error',
+					diagnostic: 'MemoryCommandDeadline',
+				});
+				const next = deps.actionGuard.begin(owner.pluginId, 'agents:dispatch');
+				expect(next.ok).toBe(true);
+				if (next.ok) next.release();
+				resolve();
+				await Promise.resolve();
+				expect(spawn).not.toHaveBeenCalled();
+			} finally {
+				timeout.mockRestore();
+			}
 		}
 	);
 

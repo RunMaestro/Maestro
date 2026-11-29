@@ -29,7 +29,7 @@ draft before saving it. Saved commands are available from Maestro's slash
 command picker. Settings > AI Commands also supports direct creation without
 a memory source. The host
 passes only an opaque request ID to `generate`. This command fetches only that
-request's released text, drafts through the selected existing Codex agent, and
+request's released text, drafts through the separate API route bound to the selected agent ID, and
 returns the host-validated fields through `commands.openDraft`. It never saves a
 command. Before the explicit save commit point, host cancellation, viewer closure,
 replacement, permission revocation and plugin shutdown invalidate the request;
@@ -41,38 +41,50 @@ and subscriptions. Turning it off cancels active and staged drafts through the s
 host path; turning it on does not restore them. Reading agent memory and managing
 ordinary global commands remain available.
 
-The host uses the existing awaited sandbox command handler transport (`invokeTool`)
-so failures and its existing timeout are observable. This adds no contributed tool,
-provider, agent or spawn path. Status/errors contain no source or generated text;
-the validated draft goes only to its authenticated owner or the native editor
-explicitly requested by that owner. The existing global command form and CLI Save
-share the host request checks and normal settings persistence. Native Codex
-sandbox/network behavior requires separate runtime acceptance.
+The plugin invokes the existing awaited sandbox command handler. The host adds
+a separate, bounded Responses API request for drafting. Status receipts contain
+fixed diagnostics. The existing global command form and CLI Save share the host
+request checks and normal settings persistence.
 
 ## Generator support
 
-Draft generation requires the standard local Codex CLI **0.172.0 on Linux** and
-an explicit OpenAI API key in the selected agent's effective custom environment
-(`CODEX_API_KEY` or `OPENAI_API_KEY`). Provider-level custom environment is used
-when the agent has no session override. The isolated launch sends the key to the
-CLI as `CODEX_API_KEY`. It uses the standard OpenAI model provider. Configured
-model and reasoning effort are the only optional provider settings.
+A regular signed-in Maestro Codex agent can supply memory. Its existing ChatGPT
+login, API key, provider, and endpoint do not authorize generation for this
+feature. Codex `exec` can load workspace-managed configuration with ChatGPT auth
+and its supported CLI interface does not establish a zero-tool profile that
+retains that configuration. The app-server's thread options also do not
+establish that profile. This feature leaves that account and its policies alone.
+[Codex exec 0.172.0](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/exec/src/lib.rs)
+and [Codex tool planning](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/core/src/tools/spec_plan.rs).
 
-The CLI version probe receives neither the memory nor the key. The host starts
-the provider only after a live authorization check, with the approved draft
-input on stdin. The process uses a fresh temporary workspace and Codex home.
-Codex runs ephemerally and read-only with fixed arguments that disable hooks,
-plugins, MCP servers, shell execution, subagents, web search and other tool
-features. The host refuses SSH, Federation, custom launchers, other CLI versions,
-and local system configuration under `/etc/codex`. ChatGPT sign-in can load
-workspace-managed cloud config, so subscription and keyring logins are outside
-this isolated path. A local launch still sends the selected, filtered input to the
-OpenAI model service.
+The optional generation route is a separate OpenAI API account or project
+explicitly selected for drafts. In the OS credential manager, use service
+`maestro.memory-draft.openai` and the agent ID as the account. The credential
+value is a JSON object with `endpoint` set to
+`https://api.openai.com/v1/responses`, `apiKey` set to a dedicated OpenAI
+platform key, and `model` set to its Responses-compatible model ID. Keep the
+credential out of the agent's environment and Codex configuration. Use the
+Viewer's availability message or `memory-command availability --generator <id>`
+to check the local entry before selecting a memory. Availability validates the
+local configuration and permissions without contacting OpenAI. Credential,
+project, and model access are checked on the explicit generation request. A
+supported async OS keyring is required. Provision this separate route only
+where its own account and API policies permit it.
 
-The unattended Dispatch risk ceiling applies to the exact host-composed input.
-A refusal ends the request before the provider starts. Even a harmless workflow
-can trip the classifier based on its wording. The existing direct command editor
-remains available for manual authoring.
+| Generator configuration                                                                  | Result                                                                                                 |
+| ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| Default or additional ChatGPT/Codex account, with no draft credential entry              | Refused with instructions for the separate route or direct command authoring                           |
+| Normal API key, including a key for a customized provider or endpoint                    | Refused without a separate entry. A known reused routing key in that entry is rejected                 |
+| Separate entry with the fixed OpenAI HTTPS destination, dedicated key and explicit model | Eligible after local agent, plugin trust and consent checks. The UI displays the destination and model |
+| Alternate draft endpoint or incomplete entry                                             | Refused with a field-specific diagnostic                                                               |
+| SSH or Federation generator                                                              | Refused before credential lookup                                                                       |
+
+Generation sends a bounded, tool-free Responses request with redirects refused,
+`store: false`, and a fixed deadline. No Codex process, configuration, session
+file, or workspace is used. `store: false` requests stateless Responses behavior
+and does not make a guarantee about service-side retention. The unattended
+Dispatch risk ceiling applies to the exact host-composed input. A refusal ends
+the request before any model call.
 
 ## Sources
 
@@ -92,7 +104,7 @@ record by agent and filename.
 
 ## Local CLI workflow
 
-The matching CLI and running desktop build expose `memory-command select`,
+The matching CLI and running desktop build expose `memory-command availability`, `select`,
 `generate`, `status`, `cancel`, `preview`, and `save`. They require the per-boot local
 CLI secret and the same active plugin, trust, exact generator grants and
 unattended consent as the Viewer. Browser connections cannot use this entry.
@@ -196,6 +208,10 @@ preview, check the result against the expected content before saving.
 
 ## Acceptance limits
 
-The source package includes coverage for the real plugin module, authenticated CLI handler, request lifecycle, editor integration and shared settings writer. The local Linux transport regression runs a fixture process with the actual stdin and argv launch path.
-They do not establish a native Electron/Codex/WebSocket run. Native sandbox enforcement, MCP/network isolation and a generator's actual
-model/effort/completion still require an authorized isolated runtime acceptance.
+Tests exercise host authorization, the Viewer, the authenticated CLI handler,
+preview and explicit save. The separate API transport uses synthetic credentials
+and a loopback HTTP server, with the production destination asserted before the
+fixture redirects the request locally. Tests verify no native detector or child
+process starts and no late handoff follows a cancelled preflight. A real OpenAI
+response, OS credential provisioning on each desktop platform, and end-to-end
+Electron acceptance remain to be verified.

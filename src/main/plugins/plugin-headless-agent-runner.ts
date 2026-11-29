@@ -1,4 +1,10 @@
-import { memoryDraftGenerator, runMemoryDraftCodex } from './memory-command-codex';
+import {
+	memoryDraftFailure,
+	memoryDraftGenerator,
+	memoryDraftRouteBinding,
+	runMemoryDraftOpenAI,
+} from './memory-command-openai';
+import { untilMemoryDraftStops } from './memory-command-deadline';
 import { acquireProviderSessionWriter } from '../utils/provider-session-writer';
 import { isAutoModel } from '../../shared/autoModel';
 /** One host-owned, headless provider turn, shared by plugin send and CLI send. */
@@ -23,6 +29,7 @@ import { checkCustomPath } from '../agents/path-prober';
 
 import {
 	HEADLESS_RUN_TIMEOUT_MS,
+	CODEX_STARTUP_TIMEOUT_MS,
 	HEADLESS_IDLE_PROFILE,
 	type HeadlessIdleProfile,
 	HEADLESS_RUN_COMPLETION_TIMEOUT_MS,
@@ -37,6 +44,7 @@ export interface PluginHeadlessRunnerDeps {
 	) => Promise<{ available: boolean; path?: string; customPath?: string }>;
 	getAgentConfig?: (type: SessionInfo['toolType']) => Record<string, unknown>;
 	getGlobalEnvVars?: () => Record<string, string>;
+	readDraftRoute?: (agentId: string, signal?: AbortSignal) => unknown;
 	hasPluginTools: () => boolean;
 	spawn: (
 		type: SessionInfo['toolType'],
@@ -110,9 +118,7 @@ export function createPluginHeadlessAgentRunner(
 		if (!agent) throw new Error(`agents.send: no agent "${agentId}"`);
 		const config = deps.getAgentConfig?.(agent.toolType);
 		if (turn?.mode === 'draft') {
-			const generator = memoryDraftGenerator(agent, config);
 			if (
-				!generator ||
 				providerSessionId !== undefined ||
 				receiptToolId !== undefined ||
 				requirePluginTools ||
@@ -120,41 +126,28 @@ export function createPluginHeadlessAgentRunner(
 				!turn.authorizeDraftStart
 			)
 				return { success: false, response: null, sessionId: null, error: 'MemoryCommandInvalid' };
-			const detection = await deps.detectAgent('codex');
-			if (!detection.available || !detection.path || detection.customPath || signal?.aborted)
-				return {
-					success: false,
-					response: null,
-					sessionId: null,
-					error: 'MemoryCommandRuntimeUnavailable',
-				};
+
+			const deadline = AbortSignal.timeout(CODEX_STARTUP_TIMEOUT_MS);
+			const lifetime = signal ? AbortSignal.any([signal, deadline]) : deadline;
 			const releaseActivity = trackHeadlessAgentActivity(agent.id);
 			try {
-				const result = await runMemoryDraftCodex(
-					detection.path,
-					generator,
-					prompt,
-					deadlineAt,
-					signal,
-					async () => {
-						await turn.authorizeDraftStart!();
-						const live = memoryDraftGenerator(
-							deps.getAgent(agentId),
-							deps.getAgentConfig?.('codex')
-						);
-						return (
-							live?.apiKey === generator.apiKey &&
-							live.model === generator.model &&
-							live.effort === generator.effort
-						);
-					}
+				return await untilMemoryDraftStops(lifetime, async () => {
+					const generator = await memoryDraftGenerator(
+						agent,
+						config,
+						deps.readDraftRoute,
+						lifetime
+					);
+					lifetime.throwIfAborted();
+					if ('diagnostic' in generator) return memoryDraftFailure(generator.diagnostic);
+					await turn.authorizeDraftStart!(memoryDraftRouteBinding(generator));
+					lifetime.throwIfAborted();
+					return runMemoryDraftOpenAI(generator, prompt, lifetime);
+				});
+			} catch {
+				return memoryDraftFailure(
+					lifetime.aborted ? 'MemoryCommandDeadline' : 'MemoryCommandPreflightDenied'
 				);
-				return {
-					success: result.success,
-					response: result.response ?? null,
-					sessionId: null,
-					...(result.error ? { error: result.error } : {}),
-				};
 			} finally {
 				releaseActivity();
 			}
