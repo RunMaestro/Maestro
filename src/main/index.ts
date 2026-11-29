@@ -38,7 +38,7 @@ import {
 	MEMORY_COMMAND_PLUGIN,
 	MEMORY_COMMAND_ACTION,
 } from './plugins/memory-command-workflow';
-import { resolveMemoryLayout } from './memory-location';
+import { memoryLocationIdentity, resolveMemoryLayout } from './memory-location';
 import { createMemoryCommandSourceResolver } from './agents/memory-command-source';
 import {
 	app,
@@ -320,7 +320,11 @@ import { setupAgentRunCapture } from './agent-run/setup-capture-listener';
 import { setAgentRunSink } from './agent-run/broadcast';
 import { configureSshReachability, forgetHostPeer, noteHostConnection } from './ssh-reachability';
 import { HOSTED_AGENTS_SETTING, readLiftedTo } from '../shared/maestro-lib/agents/lift-pointer';
-import { memoryDraftGenerator, memoryDraftRouteBinding } from './plugins/memory-command-openai';
+import {
+	memoryDraftGenerator,
+	memoryDraftGeneratorIdentity,
+	memoryDraftRouteBinding,
+} from './plugins/memory-command-openai';
 import { sshRemoteManager } from './ssh-remote-manager';
 import { startAgentRunStoreWatcher } from './agent-run/store-watcher';
 import { setupAgentRunRecovery } from './agent-run/setup-recovery';
@@ -3091,13 +3095,10 @@ app
 			capture: capturePrimitive,
 		});
 
+		const draftAgent = (agentId: string) =>
+			(getLiveSessions() as SessionInfo[]).find((candidate) => candidate.id === agentId);
 		const getDraftRoute = (agentId: string, signal?: AbortSignal) =>
-			memoryDraftGenerator(
-				(getLiveSessions() as SessionInfo[]).find((candidate) => candidate.id === agentId),
-				getAgentConfigForAgent('codex'),
-				undefined,
-				signal
-			);
+			memoryDraftGenerator(draftAgent(agentId), getAgentConfigForAgent('codex'), undefined, signal);
 		const getMemoryGenerator = async (agentId: string, signal?: AbortSignal) => {
 			const generator = await getDraftRoute(agentId, signal);
 			if ('diagnostic' in generator) return undefined;
@@ -3108,6 +3109,11 @@ app
 		const memoryCommandWorkflow = registerMemoryCommandWorkflow({
 			getHost: () => mainWindow?.webContents,
 			onAuthorizationChange: (listener) => authStore.onPluginAuthorizationChange(listener),
+			getAuthority: (source, generator) =>
+				canonicalJson([
+					memoryLocationIdentity(source),
+					memoryDraftGeneratorIdentity(draftAgent(generator), getAgentConfigForAgent('codex')),
+				]),
 			getCommands: () =>
 				mergeCustomAICommands(store.get('customAICommands', []), getPrompt('commit-command')),
 			saveCommands: (commands, senderWebContentsId) => {

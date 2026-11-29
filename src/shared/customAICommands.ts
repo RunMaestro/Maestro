@@ -7,12 +7,36 @@ export interface CustomAICommand {
 	isBuiltIn?: boolean;
 }
 
+const RETIRED_SYNOPSIS_COMMAND = '/synopsis';
+
+function normalizeCommandName(name: string): string {
+	return name.startsWith('/') ? name : `/${name}`;
+}
+
+/** The first token the desktop composer resolves as a prompt command. */
+export function composerPromptCommandName(text: string): string {
+	return text.trim().split(/\s/, 1)[0];
+}
+
+/** Drafts must survive the invocation and settings-load rules on all agents. */
+export function draftCommandNameDiagnostic(name: string) {
+	const command = normalizeCommandName(name);
+	if (command === '/' || composerPromptCommandName(command) !== command)
+		return 'MemoryCommandInvalidName' as const;
+	if (
+		command === RETIRED_SYNOPSIS_COMMAND ||
+		AGENT_IDS.some((agent) => parseMaestroBuiltinCommand(command, agent))
+	)
+		return 'MemoryCommandReservedName' as const;
+	return undefined;
+}
+
 /** The global create form and host draft save share spelling, IDs and collision rules. */
 export function createCustomAICommand(
 	fields: Pick<CustomAICommand, 'command' | 'description' | 'prompt'>,
 	commands: readonly CustomAICommand[]
 ): CustomAICommand | undefined {
-	const command = fields.command.startsWith('/') ? fields.command : `/${fields.command}`;
+	const command = normalizeCommandName(fields.command);
 	if (commands.some((entry) => entry.command === command)) return undefined;
 	const slug = command
 		.slice(1)
@@ -58,7 +82,7 @@ export function mergeCustomAICommands(
 				onMalformed?.();
 				continue;
 			}
-			if (value.command === '/synopsis' || value.id === 'synopsis') continue;
+			if (value.command === RETIRED_SYNOPSIS_COMMAND || value.id === 'synopsis') continue;
 			const command = {
 				...value,
 				description: typeof value.description === 'string' ? value.description : '',
@@ -68,3 +92,5 @@ export function mergeCustomAICommands(
 		}
 	return Array.from(commands.values());
 }
+import { AGENT_IDS } from './agentIds';
+import { parseMaestroBuiltinCommand } from './maestroBuiltinCommands';

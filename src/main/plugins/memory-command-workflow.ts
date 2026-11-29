@@ -21,7 +21,11 @@ import {
 	type MemoryCommandDraft,
 	type MemoryCommandSaveResult,
 } from '../../shared/memoryCommandDraft';
-import { createCustomAICommand, type CustomAICommand } from '../../shared/customAICommands';
+import {
+	createCustomAICommand,
+	draftCommandNameDiagnostic,
+	type CustomAICommand,
+} from '../../shared/customAICommands';
 
 export const MEMORY_COMMAND_PLUGIN = 'example.memory-command-draft';
 export const MEMORY_COMMAND_ACTION = 'generate';
@@ -31,6 +35,7 @@ export interface MemoryCommandWorkflowDeps extends Omit<
 	'isAllowed' | 'retainPreview'
 > {
 	getHost: () => WebContents | undefined;
+	getAuthority: NonNullable<MemoryCommandDraftDeps['getAuthority']>;
 	onAuthorizationChange?: (listener: (pluginId: string) => void) => void;
 	/** Active contribution, sandbox, feature, signature, exact grants and unattended consent. */
 	availability: (
@@ -85,7 +90,9 @@ export function registerMemoryCommandWorkflow(deps: MemoryCommandWorkflowDeps) {
 			if (id === MEMORY_COMMAND_PLUGIN) routeEpoch++;
 		},
 		retainPreview: (binding) => binding.hostClientId === cliClientId,
+		retainSavedReceipt: (binding) => binding.hostClientId === cliClientId,
 		getSource: deps.getSource,
+		getAuthority: deps.getAuthority,
 		getGenerator: deps.getGenerator,
 		isAllowed: (binding) => {
 			const host = clients.get(binding.hostClientId);
@@ -330,10 +337,13 @@ export function registerMemoryCommandWorkflow(deps: MemoryCommandWorkflowDeps) {
 		const draft = { ...fields };
 		let commands: CustomAICommand[] = [];
 		let collision = false;
+		let nameDiagnostic: ReturnType<typeof draftCommandNameDiagnostic>;
 		const saved = await service.save(
 			binding,
 			requestId,
 			async () => {
+				nameDiagnostic = draftCommandNameDiagnostic(draft.command);
+				if (nameDiagnostic) return false;
 				const current = deps.getCommands();
 				const command = createCustomAICommand(draft, current);
 				if (!command) {
@@ -353,6 +363,7 @@ export function registerMemoryCommandWorkflow(deps: MemoryCommandWorkflowDeps) {
 			cliPreflight?.signal,
 			cliPreflight?.deadlineAt
 		);
+		if (nameDiagnostic) return { requestId, status: 'invalid-name', diagnostic: nameDiagnostic };
 		return saved
 			? { requestId, status: 'saved', commands }
 			: { requestId, status: collision ? 'collision' : 'retry' };
@@ -467,6 +478,7 @@ export function registerMemoryCommandWorkflow(deps: MemoryCommandWorkflowDeps) {
 			}
 			if (request.action === 'preview') {
 				const draft = await service.getPreview(binding, requestId, budget);
+				service.assertLiveAuthority(binding.pluginId, requestId, 'preview');
 				if (request.editor) {
 					if (editor && editor.requestId !== requestId) {
 						let status: string | undefined;

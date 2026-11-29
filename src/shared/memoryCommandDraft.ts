@@ -62,7 +62,7 @@ export const MEMORY_COMMAND_DIAGNOSTICS = {
 	MemoryCommandCredentialFormat:
 		'Repair the draft credential entry. It must contain a JSON object with endpoint, apiKey and model.',
 	MemoryCommandPreflightDenied:
-		'The selected source or its permissions changed before sending. Select the source again.',
+		'The selected source, generator settings or permissions changed. Select the source again.',
 	MemoryCommandEndpointRequired:
 		'Set the draft credential entry endpoint to https://api.openai.com/v1/responses.',
 	MemoryCommandApiKeyRequired:
@@ -72,6 +72,8 @@ export const MEMORY_COMMAND_DIAGNOSTICS = {
 	MemoryCommandModelRequired: 'Set an OpenAI model ID in the draft credential entry.',
 	MemoryCommandDeadline: 'Memory drafting timed out. Retry with a fresh selection.',
 	MemoryCommandSaveUnknown: 'Maestro could not confirm whether the command was saved.',
+	MemoryCommandInvalidName: 'Use one command name without spaces, such as /release-checklist.',
+	MemoryCommandReservedName: 'Maestro reserves this command name. Choose another name.',
 	MemoryCommandGeneratorChanged:
 		'The draft route changed. Review the generator settings and select the source again.',
 	MemoryCommandRiskDenied:
@@ -118,6 +120,11 @@ export interface MemoryCommandDraftStatus {
 
 export type MemoryCommandSaveResult =
 	| { requestId: string; status: 'saved'; commands: CustomAICommand[] }
+	| {
+			requestId: string;
+			status: 'invalid-name';
+			diagnostic: 'MemoryCommandInvalidName' | 'MemoryCommandReservedName';
+	  }
 	| { requestId: string; status: 'retry' | 'collision' };
 
 export interface SelectedMemoryCommandSnapshot {

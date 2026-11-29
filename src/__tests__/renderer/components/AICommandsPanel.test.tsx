@@ -1677,6 +1677,31 @@ describe('memory command preview and confirmed persistence', () => {
 		requestId: 'synthetic-request',
 		draft: { command: '/draft', description: 'Draft description', prompt: 'Synthetic prompt' },
 	};
+	it.each([
+		['/release checklist', 'MemoryCommandInvalidName', 'Use one command name without spaces'],
+		['/wizard', 'MemoryCommandReservedName', 'Maestro reserves this command name'],
+	])(
+		'shows the actionable host rejection %s with the draft still editable',
+		async (name, code, message) => {
+			const hostSave = vi.fn().mockRejectedValue(new Error(code));
+			const settingsSave = vi.fn();
+			render(
+				<AICommandsPanel
+					theme={mockTheme}
+					customAICommands={[]}
+					setCustomAICommands={settingsSave}
+					memoryCommandDraft={draft}
+					saveMemoryCommandDraft={hostSave}
+				/>
+			);
+			fireEvent.change(screen.getByDisplayValue('/draft'), { target: { value: name } });
+			fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+			expect(await screen.findByRole('alert')).toHaveTextContent(message);
+			expect(screen.getByDisplayValue(name)).toBeInTheDocument();
+			expect(screen.getByDisplayValue('Synthetic prompt')).toBeInTheDocument();
+			expect(settingsSave).not.toHaveBeenCalled();
+		}
+	);
 	it('ignores a late draft save completion after feature cleanup and preserves a subsequent normal form', async () => {
 		let finish!: (value: boolean) => void;
 		const hostSave = vi.fn(

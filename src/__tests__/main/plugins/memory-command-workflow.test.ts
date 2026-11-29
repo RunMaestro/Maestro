@@ -31,6 +31,7 @@ import {
 	type MemoryCommandSelection,
 } from '../../../shared/memoryCommandDraft';
 import type { CustomAICommand } from '../../../shared/customAICommands';
+import { resolveSlashCommand } from '../../../shared/maestro-lib/turns/prompt';
 
 const { classifyDraft } = vi.hoisted(() => ({ classifyDraft: vi.fn() }));
 vi.mock('../../../shared/maestro-lib/client/discovery', async (original) => ({
@@ -103,6 +104,8 @@ let mergeDefaults = false;
 let saveCommands: ReturnType<typeof vi.fn>;
 let authorizationChanged: (pluginId: string) => void;
 let beforeOpenDraft: (() => void) | undefined;
+let sourceAuthority: string;
+let generatorAuthority: string;
 async function call(verb: string, ...args: unknown[]): Promise<any> {
 	if (verb === 'generate' && args.length === 2) {
 		const availability = await call('availability', 'generator');
@@ -114,6 +117,8 @@ async function call(verb: string, ...args: unknown[]): Promise<any> {
 beforeEach(async () => {
 	channels.clear();
 	beforeOpenDraft = undefined;
+	sourceAuthority = 'local-source';
+	generatorAuthority = 'local-generator';
 	classifyDraft.mockReset();
 	mergeDefaults = false;
 	host = Object.assign(new EventEmitter(), {
@@ -152,6 +157,7 @@ beforeEach(async () => {
 	getSource = vi.fn(async () => ({ sourceAgentId: 'source', codexHome: '/synthetic/home' }));
 	workflow = registerMemoryCommandWorkflow({
 		getHost: () => host,
+		getAuthority: () => JSON.stringify([sourceAuthority, generatorAuthority]),
 		onAuthorizationChange: (listener) => {
 			authorizationChanged = listener;
 		},
@@ -428,6 +434,36 @@ describe('memory command workflow source package and authenticated host', () => 
 			isBuiltIn: true,
 		});
 	});
+
+	it.each([
+		['release checklist', 'MemoryCommandInvalidName'],
+		['release\tchecklist', 'MemoryCommandInvalidName'],
+		['/wizard', 'MemoryCommandReservedName'],
+		['/history', 'MemoryCommandReservedName'],
+		['skills', 'MemoryCommandReservedName'],
+		['/btw', 'MemoryCommandReservedName'],
+		['/synopsis', 'MemoryCommandReservedName'],
+	] as const)(
+		'keeps an editable native preview when Save rejects %s',
+		async (command, diagnostic) => {
+			const { requestId } = await call('generate', 'viewer', selection);
+			expect(await call('save', 'viewer', requestId, { ...draft, command })).toEqual({
+				requestId,
+				status: 'invalid-name',
+				diagnostic,
+			});
+			expect(saveCommands).not.toHaveBeenCalled();
+			expect((await call('status', 'viewer', requestId)).status).toBe('preview');
+			expect(
+				(await call('save', 'viewer', requestId, { ...draft, command: 'release-checklist' })).status
+			).toBe('saved');
+			expect(resolveSlashCommand('/release-checklist candidate-a', commands)).toMatchObject({
+				command: '/release-checklist',
+				args: 'candidate-a',
+				prompt: draft.prompt,
+			});
+		}
+	);
 	it('saves edited fields once through global persistence and reports saved without cancellation', async () => {
 		const { requestId } = await call('generate', 'viewer', selection);
 		expect(saveCommands).not.toHaveBeenCalled();
@@ -817,60 +853,84 @@ describe('local CLI memory command parity', () => {
 		}
 	);
 
-	it.each(['provider handoff', 'openDraft', 'CLI preview', 'save'] as const)(
-		'catches credential rotation during the final asynchronous source check before %s',
-		async (stage) => {
-			const selected = await cli('select', { selection });
-			const args = { draftRequestId: selected.draftRequestId };
-			let release!: (value: unknown) => void;
-			const source = await getSource('source');
-			const stallFinalSourceCheck = () => {
-				getSource.mockResolvedValueOnce(source).mockImplementationOnce(
-					() =>
-						new Promise((resolve) => {
-							release = resolve;
-						})
-				);
-			};
-			const transport = vi.fn();
-			if (stage === 'provider handoff') {
-				send.mockImplementationOnce(async (...runnerArgs) => {
-					stallFinalSourceCheck();
-					await runnerArgs[9].authorizeDraftStart(route.binding);
-					transport();
-					return { success: true, response: JSON.stringify({ draft }), sessionId: null };
+	it.each(
+		(['provider handoff', 'openDraft', 'CLI preview', 'save'] as const).flatMap((stage) =>
+			(
+				[
+					'credential during source lookup',
+					'source during keyring lookup',
+					'generator during keyring lookup',
+				] as const
+			).map((change) => [stage, change] as const)
+		)
+	)('blocks %s when the authority changes (%s)', async (stage, change) => {
+		const selected = await cli('select', { selection });
+		const args = { draftRequestId: selected.draftRequestId };
+		let release!: (value: unknown) => void;
+		const source = await getSource('source');
+		const generator = getGenerator.getMockImplementation()!();
+		const stallFinalCheck = () => {
+			const wait = () =>
+				new Promise((resolve) => {
+					release = resolve;
 				});
-			} else if (stage === 'openDraft') beforeOpenDraft = stallFinalSourceCheck;
-			await cli('generate', args);
-			let pending: Promise<unknown> | undefined;
-			if (stage === 'CLI preview' || stage === 'save') {
-				await vi.waitFor(async () => expect((await cli('status', args)).status).toBe('preview'));
-				if (stage === 'save') expect((await cli('preview', args)).success).toBe(true);
-				stallFinalSourceCheck();
-				pending =
-					stage === 'save'
-						? cli('save', { ...args, draft })
-						: cli('preview', { ...args, editor: true });
-			}
-			await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+			if (change === 'credential during source lookup')
+				getSource.mockResolvedValueOnce(source).mockImplementationOnce(wait);
+			else
+				getGenerator
+					.mockResolvedValueOnce(generator)
+					.mockResolvedValueOnce(generator)
+					.mockImplementationOnce(wait);
+		};
+		const transport = vi.fn();
+		if (stage === 'provider handoff') {
+			send.mockImplementationOnce(async (...runnerArgs) => {
+				stallFinalCheck();
+				const verify = await runnerArgs[9].authorizeDraftStart(route.binding);
+				verify();
+				transport();
+				return { success: true, response: JSON.stringify({ draft }), sessionId: null };
+			});
+		} else if (stage === 'openDraft') beforeOpenDraft = stallFinalCheck;
+		await cli('generate', args);
+		let pending: Promise<unknown> | undefined;
+		if (stage === 'CLI preview' || stage === 'save') {
+			await vi.waitFor(async () => expect((await cli('status', args)).status).toBe('preview'));
+			if (stage === 'save') expect((await cli('preview', args)).success).toBe(true);
+			stallFinalCheck();
+			pending =
+				stage === 'save'
+					? cli('save', { ...args, draft })
+					: cli('preview', { ...args, editor: true });
+		}
+		await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+		if (change === 'credential during source lookup') {
 			route = { ...route, binding: 'rotated-during-source-check' };
 			release(source);
-			if (pending)
-				expect(await pending).toMatchObject({
-					success: false,
-					diagnostic: 'MemoryCommandGeneratorChanged',
-				});
-			await vi.waitFor(async () =>
-				expect(await cli('status', args)).toMatchObject({
-					status: 'error',
-					diagnostic: 'MemoryCommandGeneratorChanged',
-				})
-			);
-			expect(transport).not.toHaveBeenCalled();
-			expect(host.send).not.toHaveBeenCalled();
-			expect(saveCommands).not.toHaveBeenCalled();
+		} else {
+			if (change === 'source during keyring lookup') sourceAuthority = 'new-account';
+			else generatorAuthority = 'new-admission-settings';
+			release(generator);
 		}
-	);
+		const diagnostic =
+			change === 'credential during source lookup'
+				? 'MemoryCommandGeneratorChanged'
+				: 'MemoryCommandPreflightDenied';
+		if (pending)
+			expect(await pending).toMatchObject({
+				success: false,
+				diagnostic,
+			});
+		await vi.waitFor(async () =>
+			expect(await cli('status', args)).toMatchObject({
+				status: 'error',
+				diagnostic,
+			})
+		);
+		expect(transport).not.toHaveBeenCalled();
+		expect(host.send).not.toHaveBeenCalled();
+		expect(saveCommands).not.toHaveBeenCalled();
+	});
 
 	it('requires the displayed CLI receipt and rejects replacement credentials before reading a file', async () => {
 		const source = {
@@ -986,7 +1046,13 @@ describe('local CLI memory command parity', () => {
 		}
 	});
 
-	it.each(['pending write', 'lost acknowledgement', 'expired preflight'] as const)(
+	it.each([
+		'pending write',
+		'lost acknowledgement',
+		'lost acknowledgement after reload',
+		'lost acknowledgement after revoke',
+		'expired preflight',
+	] as const)(
 		'reconciles %s through the real CLI client and authenticated loopback handshake',
 		async (mode) => {
 			const { handleMemoryCommand } =
@@ -1011,6 +1077,7 @@ describe('local CLI memory command parity', () => {
 			const oldExitCode = process.exitCode;
 			const log = vi.spyOn(console, 'log').mockImplementation(() => {});
 			const actions: string[] = [];
+			const droppedSaveReplies: unknown[] = [];
 			const authenticated: boolean[] = [];
 			server.on('connection', (socket, upgrade) => {
 				const cliAuthenticated = upgrade.headers[CLI_SECRET_HEADER] === secret;
@@ -1021,8 +1088,17 @@ describe('local CLI memory command parity', () => {
 					void handleMemoryCommand(
 						{
 							send: (_client, result) => {
-								if (mode === 'lost acknowledgement' && message.action === 'save') socket.close();
-								else if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(result));
+								if (mode.startsWith('lost acknowledgement') && message.action === 'save') {
+									droppedSaveReplies.push(result);
+									if (mode.endsWith('reload'))
+										host.emit('did-start-navigation', {}, '', false, true);
+									if (mode.endsWith('revoke')) {
+										availability.mockReturnValue('permission-denied');
+										authorizationChanged(MEMORY_COMMAND_PLUGIN);
+									}
+									socket.close();
+								} else if (socket.readyState === WebSocket.OPEN)
+									socket.send(JSON.stringify(result));
 							},
 						} as Parameters<typeof handleMemoryCommand>[0],
 						{
@@ -1061,6 +1137,25 @@ describe('local CLI memory command parity', () => {
 					)
 				);
 				expect((await run('preview', draftRequestId, '--viewer', 'fixture')).success).toBe(true);
+				if (mode === 'pending write') {
+					for (const [command, diagnostic] of [
+						['release checklist', 'MemoryCommandInvalidName'],
+						['/wizard', 'MemoryCommandReservedName'],
+					]) {
+						await writeFile(draftFile, JSON.stringify({ ...draft, command }));
+						expect(
+							await run('save', draftRequestId, '--file', draftFile, '--viewer', 'fixture')
+						).toMatchObject({
+							success: false,
+							status: 'invalid-name',
+							diagnostic,
+							message: expect.any(String),
+						});
+					}
+					expect(saveCommands).not.toHaveBeenCalled();
+					await writeFile(draftFile, JSON.stringify(draft));
+					actions.length = 0;
+				}
 				const deadline = new AbortController();
 				const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(deadline.signal);
 				try {
@@ -1086,7 +1181,7 @@ describe('local CLI memory command parity', () => {
 					const [remaining] = timeout.mock.calls[0];
 					expect(remaining).toBeGreaterThan(0);
 					expect(remaining).toBeLessThanOrEqual(MEMORY_COMMAND_CLI_PREFLIGHT_MS);
-					if (mode === 'lost acknowledgement') release();
+					if (mode.startsWith('lost acknowledgement')) release();
 					else deadline.abort();
 					const result = await saved;
 					if (mode === 'pending write') {
@@ -1103,8 +1198,14 @@ describe('local CLI memory command parity', () => {
 								'saved'
 							)
 						);
-					} else if (mode === 'lost acknowledgement') {
+					} else if (mode.startsWith('lost acknowledgement')) {
+						expect(droppedSaveReplies).toEqual([
+							expect.objectContaining({ success: true, status: 'saved' }),
+						]);
 						expect(result).toEqual({ success: true, status: 'saved', draftRequestId });
+						expect(await run('status', draftRequestId, '--viewer', 'other-viewer')).toMatchObject({
+							success: false,
+						});
 					} else {
 						expect(result).toMatchObject({ success: false, diagnostic: 'MemoryCommandDeadline' });
 						release();

@@ -11,7 +11,11 @@ import {
 	ChevronRight,
 	Variable,
 } from 'lucide-react';
-import type { MemoryCommandPreview, MemoryCommandDraft } from '../../shared/memoryCommandDraft';
+import {
+	MEMORY_COMMAND_DIAGNOSTICS,
+	type MemoryCommandPreview,
+	type MemoryCommandDraft,
+} from '../../shared/memoryCommandDraft';
 import { createCustomAICommand } from '../../shared/customAICommands';
 import type { Theme, CustomAICommand } from '../types';
 import { TEMPLATE_VARIABLES_GENERAL } from '../utils/templateVariables';
@@ -161,11 +165,14 @@ export function AICommandsPanel({
 			if (result !== true) throw new Error('Persistence failed');
 			if (isCurrent()) complete();
 		} catch (error) {
+			const code = error instanceof Error ? error.message : undefined;
 			if (isCurrent())
 				setSaveError(
-					error instanceof Error && error.message === 'MemoryCommandCollision'
+					code === 'MemoryCommandCollision'
 						? 'A command with this name already exists. Choose another name.'
-						: 'Could not save command. Your changes are still available; try again.'
+						: code === 'MemoryCommandInvalidName' || code === 'MemoryCommandReservedName'
+							? MEMORY_COMMAND_DIAGNOSTICS[code]
+							: 'Could not save command. Your changes are still available; try again.'
 				);
 		} finally {
 			saving.current = false;

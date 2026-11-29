@@ -4,6 +4,8 @@ import * as path from 'path';
 import * as codexMemory from '../../../main/agents/codex-memory';
 import {
 	MemoryCommandDraftService,
+	MEMORY_COMMAND_SAVED_RECEIPT_LIMIT,
+	MEMORY_COMMAND_SAVED_RECEIPT_TTL_MS,
 	type MemoryCommandDraftOwner,
 } from '../../../main/plugins/memory-command-draft';
 import type { MemoryCommandSelection } from '../../../shared/memoryCommandDraft';
@@ -744,6 +746,43 @@ describe('host-bound memory command draft requests', () => {
 		expect(() => service.getStatus(owner, ids[1])).toThrow('MemoryCommandInvalid');
 		expect(service.getStatus(owner, ids[2]).status).toBe('cancelled');
 		expect(JSON.stringify([...retained().values()])).not.toContain(chosen);
+	});
+
+	it('retains only bounded text-free CLI save receipts across cleanup, for the same owner and host lifetime', async () => {
+		const deps = { getSource, getGenerator, isAllowed: allowed, retainSavedReceipt: () => true };
+		service = new MemoryCommandDraftService(deps);
+		const now = Date.now();
+		const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+		const ids: string[] = [];
+		for (let i = 0; i <= MEMORY_COMMAND_SAVED_RECEIPT_LIMIT; i++) {
+			const { id, controller } = await running();
+			await service.complete(owner.pluginId, id, controller, draft);
+			await service.preview(owner.pluginId, id, draft);
+			expect(await service.save(owner, id, () => true)).toBe(true);
+			ids.push(id);
+		}
+		const receiptId = ids.at(-1)!;
+		service.cleanupPlugin(owner.pluginId);
+		service.cleanupClient(owner.hostClientId);
+		expect(retained().size).toBe(0);
+		const receipts = (service as unknown as { savedReceipts: Map<string, unknown> }).savedReceipts;
+		expect(receipts.size).toBe(MEMORY_COMMAND_SAVED_RECEIPT_LIMIT);
+		expect(receipts.get(receiptId)).toEqual({
+			owner,
+			expiresAt: now + MEMORY_COMMAND_SAVED_RECEIPT_TTL_MS,
+		});
+		expect(() => service.getStatus(owner, ids[0])).toThrow('MemoryCommandInvalid');
+		expect(service.getStatus(owner, receiptId)).toEqual({ requestId: receiptId, status: 'saved' });
+		for (const foreign of [
+			{ ...owner, viewerId: 'elsewhere' },
+			{ ...owner, hostClientId: 'different-host' },
+		])
+			expect(() => service.getStatus(foreign, receiptId)).toThrow('MemoryCommandInvalid');
+		expect(() => new MemoryCommandDraftService(deps).getStatus(owner, receiptId)).toThrow(
+			'MemoryCommandInvalid'
+		);
+		clock.mockReturnValue(now + MEMORY_COMMAND_SAVED_RECEIPT_TTL_MS);
+		expect(() => service.getStatus(owner, receiptId)).toThrow('MemoryCommandInvalid');
 	});
 });
 

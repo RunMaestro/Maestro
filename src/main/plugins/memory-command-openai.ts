@@ -31,13 +31,10 @@ async function readMemoryDraftRoute(agentId: string, signal?: AbortSignal): Prom
 	}
 }
 
-/** The draft route is a separate, per-agent opt-in. Ordinary Codex auth and routing are never read. */
-export async function memoryDraftGenerator(
+function draftAgentPolicy(
 	agent: SessionInfo | undefined,
-	config?: Record<string, unknown>,
-	readRoute: (agentId: string, signal?: AbortSignal) => unknown = readMemoryDraftRoute,
-	signal?: AbortSignal
-): Promise<MemoryDraftGenerator> {
+	config?: Record<string, unknown>
+): { diagnostic: MemoryCommandDiagnostic } | { agentId: string; ordinaryKeys: (string | null)[] } {
 	if (agent?.toolType !== 'codex') return { diagnostic: 'MemoryCommandChooseCodex' };
 	if (
 		agent.sessionSshRemoteConfig?.enabled ||
@@ -48,7 +45,38 @@ export async function memoryDraftGenerator(
 		config?.runOn
 	)
 		return { diagnostic: 'MemoryCommandLocalOnly' };
-	const value = await readRoute(agent.id, signal);
+	const providerEnv = config?.customEnvVars as Record<string, unknown> | undefined;
+	return {
+		agentId: agent.id,
+		ordinaryKeys: [
+			agent.customEnvVars?.CODEX_API_KEY,
+			agent.customEnvVars?.OPENAI_API_KEY,
+			providerEnv?.CODEX_API_KEY,
+			providerEnv?.OPENAI_API_KEY,
+		].map((value) => (typeof value === 'string' ? value : null)),
+	};
+}
+
+/** Local admission inputs only. The keyring and its route have their own async check. */
+export function memoryDraftGeneratorIdentity(
+	agent: SessionInfo | undefined,
+	config?: Record<string, unknown>
+): string {
+	const policy = draftAgentPolicy(agent, config);
+	if ('diagnostic' in policy) throw new Error(policy.diagnostic);
+	return createHash('sha256').update(canonicalJson(policy)).digest('hex');
+}
+
+/** The draft route is a separate, per-agent opt-in. Ordinary Codex auth and routing are never read. */
+export async function memoryDraftGenerator(
+	agent: SessionInfo | undefined,
+	config?: Record<string, unknown>,
+	readRoute: (agentId: string, signal?: AbortSignal) => unknown = readMemoryDraftRoute,
+	signal?: AbortSignal
+): Promise<MemoryDraftGenerator> {
+	const policy = draftAgentPolicy(agent, config);
+	if ('diagnostic' in policy) return policy;
+	const value = await readRoute(policy.agentId, signal);
 	if (value === null) return { diagnostic: 'MemoryCommandCredentialStore' };
 	if (value === false) return { diagnostic: 'MemoryCommandCredentialFormat' };
 	if (!value || typeof value !== 'object' || Array.isArray(value))
@@ -56,19 +84,10 @@ export async function memoryDraftGenerator(
 	const { endpoint, apiKey, model } = value as Record<string, unknown>;
 	if (Object.keys(value).some((key) => !['endpoint', 'apiKey', 'model'].includes(key)))
 		return { diagnostic: 'MemoryCommandCredentialFormat' };
-	const env = agent.customEnvVars;
 	if (endpoint !== ENDPOINT) return { diagnostic: 'MemoryCommandEndpointRequired' };
 	if (typeof apiKey !== 'string' || !/^sk-[A-Za-z0-9_-]{3,4093}$/.test(apiKey))
 		return { diagnostic: 'MemoryCommandApiKeyRequired' };
-	const providerEnv = config?.customEnvVars as Record<string, unknown> | undefined;
-	if (
-		[
-			env?.CODEX_API_KEY,
-			env?.OPENAI_API_KEY,
-			providerEnv?.CODEX_API_KEY,
-			providerEnv?.OPENAI_API_KEY,
-		].includes(apiKey)
-	)
+	if (policy.ordinaryKeys.includes(apiKey))
 		return { diagnostic: 'MemoryCommandSeparateApiKeyRequired' };
 	if (typeof model !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/.test(model))
 		return { diagnostic: 'MemoryCommandModelRequired' };

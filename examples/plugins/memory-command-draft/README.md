@@ -121,6 +121,9 @@ If a Save was admitted and its receipt is missing, the CLI checks the same
 draft ID. An unknown result includes the viewer and ID for a later `status`
 lookup. The CLI never resends Save. A renderer reload or a change to the plugin's
 authorization requires a fresh route confirmation.
+The running host retains up to 64 text-free confirmed CLI Save receipts for
+ten minutes. They survive renderer cleanup and revocation for the same
+authenticated CLI identity and viewer. They expire on host restart.
 
 ```bash
 maestro-cli memory-command availability --generator <codex-agent-id> --json
@@ -148,6 +151,17 @@ saving. Use `--start <offset> --end <offset>` for a range in the selected text
 entry. Add `--snapshot <local-edit.md>` to supply an explicit UTF-8 editor snapshot
 while retaining the stored entry's host binding. This works for Claude and
 translated knowledge without a previously exported source reference.
+
+After asynchronous source and keyring checks, the host rechecks the app-owned
+account, workspace, generator configuration, ownership and grants synchronously.
+External files, symlink targets and the OS keyring can change independently
+after they are observed. These checks do not form a transaction across those
+systems. The text remains the explicitly selected snapshot.
+
+Drafts can be edited before saving. Use a single command name such as
+`/release-checklist`. The Viewer and CLI report invalid names and names that
+Maestro reserves for its built-in commands. A rejected name leaves the draft
+available for correction.
 
 The host replaces recognizable absolute paths, URLs, and email addresses with
 placeholders in the selected input and generated preview. Recognizable

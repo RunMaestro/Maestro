@@ -24,7 +24,7 @@ import {
 	readMemoryCommandSource,
 } from '../../main/agents/memory-command-source';
 import type { SessionInfo } from '../../shared/types';
-import { resolveMemoryLayout } from '../../main/memory-location';
+import { memoryLocationIdentity, resolveMemoryLayout } from '../../main/memory-location';
 import { encodeClaudeProjectPath } from '../../shared/pathUtils';
 
 let tempDir: string;
@@ -37,6 +37,32 @@ describe('resolveMemoryLayout', () => {
 
 	afterEach(() => {
 		fs.rmSync(tempDir, { recursive: true, force: true });
+	});
+
+	it('reads the same app-owned account and workspace inputs synchronously and rejects an ownership change', async () => {
+		const projectPath = path.join(tempDir, 'project');
+		const initial = {
+			id: 'source',
+			toolType: 'codex',
+			projectRoot: projectPath,
+			customEnvVars: { CODEX_HOME: path.join(tempDir, 'first-account') },
+		};
+		sessions = [initial];
+		const first = memoryLocationIdentity('source');
+		sessions = [{ ...initial }];
+		expect(memoryLocationIdentity('source')).toBe(first);
+		const secondHome = path.join(tempDir, 'second-account');
+		sessions = [{ ...initial, customEnvVars: { CODEX_HOME: secondHome } }];
+		expect(memoryLocationIdentity('source')).not.toBe(first);
+		expect(
+			await resolveMemoryLayout({ projectPath, toolType: 'codex', agentId: 'source' })
+		).toMatchObject({
+			directoryPath: path.join(secondHome, 'memories'),
+		});
+		sessions = [{ ...initial, sessionSshRemoteConfig: { enabled: true } }];
+		expect(() => memoryLocationIdentity('source')).toThrow(/SSH remote/);
+		sessions = [];
+		expect(() => memoryLocationIdentity('source')).toThrow('MemoryCommandPreflightDenied');
 	});
 
 	it.each(['direct', 'alias'])(

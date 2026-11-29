@@ -40,6 +40,7 @@ import { getAiCommandEntry } from '../../stores/aiCommandStore';
 import { askSideQuestion } from '../../services/sideQuestion';
 import { parseSideQuestion } from '../../../shared/sideQuestion';
 import { parseMaestroBuiltinCommand } from '../../../shared/maestroBuiltinCommands';
+import { composerPromptCommandName } from '../../../shared/customAICommands';
 import { gitService } from '../../services/git';
 import {
 	queuedMentionFields,
@@ -215,7 +216,7 @@ export function composerSendNamesTab(
 	if (!command.startsWith('/')) return true;
 	if (parseMaestroBuiltinCommand(command, session.toolType)) return false;
 	if (session.toolType === 'grok') return false;
-	const baseCommand = command.split(/\s/, 1)[0];
+	const baseCommand = composerPromptCommandName(command);
 	return !findPromptCommand(baseCommand, customAICommands, session);
 }
 
@@ -894,11 +895,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				// Check for custom AI commands (only in AI mode)
 				if (!isTerminalMode) {
 					// Match the command name; the canonical queue builder retains its arguments.
-					const firstWhitespaceIndex = commandText.search(/\s/);
-					const baseCommand =
-						firstWhitespaceIndex === -1
-							? commandText
-							: commandText.substring(0, firstWhitespaceIndex);
+					const baseCommand = composerPromptCommandName(commandText);
 
 					// Check custom AI commands first, then agent-discovered commands with prompts
 					const matchingCustomCommand = findPromptCommand(

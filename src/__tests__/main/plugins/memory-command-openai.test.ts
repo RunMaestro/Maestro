@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import {
 	memoryDraftGenerator,
+	memoryDraftGeneratorIdentity,
 	memoryDraftRouteBinding,
 	runMemoryDraftOpenAI,
 } from '../../../main/plugins/memory-command-openai';
@@ -249,7 +250,7 @@ describe('bounded tool-free Responses transport', () => {
 
 describe('host draft runner admission', () => {
 	function compose(
-		authorizeDraftStart: (binding?: string) => Promise<void>,
+		authorizeDraftStart: (binding?: string) => Promise<void | (() => void)>,
 		readDraftRoute: (agentId: string, signal?: AbortSignal) => unknown = () => route
 	) {
 		const detectAgent = vi.fn(() => new Promise<never>(() => {}));
@@ -272,7 +273,8 @@ describe('host draft runner admission', () => {
 			run: (signal?: AbortSignal) =>
 				runner(agent.id, input, undefined, signal, 'auto', undefined, undefined, false, undefined, {
 					mode: 'draft',
-					authorizeDraftStart,
+					authorizeDraftStart: async (binding) =>
+						(await authorizeDraftStart(binding)) ?? (() => {}),
 				}),
 		};
 	}
@@ -283,6 +285,31 @@ describe('host draft runner admission', () => {
 		expect(await runner.run()).toMatchObject({ success: true });
 		expect(runner.detectAgent).not.toHaveBeenCalled();
 		expect(runner.spawn).not.toHaveBeenCalled();
+	});
+	it('runs the synchronous host guard after awaiting route authorization and before transport', async () => {
+		const fetch = vi.fn();
+		vi.stubGlobal('fetch', fetch);
+		const verify = vi.fn(() => {
+			throw new Error('MemoryCommandPreflightDenied');
+		});
+		const runner = compose(async () => verify);
+		expect(await runner.run()).toMatchObject({ error: 'MemoryCommandPreflightDenied' });
+		expect(verify).toHaveBeenCalledOnce();
+		expect(fetch).not.toHaveBeenCalled();
+	});
+
+	it('tracks ordinary key admission changes and rejects a remotely moved generator synchronously', () => {
+		const initial = memoryDraftGeneratorIdentity(agent);
+		expect(memoryDraftGeneratorIdentity({ ...agent })).toBe(initial);
+		expect(
+			memoryDraftGeneratorIdentity(agent, { customEnvVars: { CODEX_API_KEY: 'sk-fixture' } })
+		).not.toBe(initial);
+		expect(() =>
+			memoryDraftGeneratorIdentity({
+				...agent,
+				sessionSshRemoteConfig: { enabled: true, remoteId: 'elsewhere' },
+			})
+		).toThrow('MemoryCommandLocalOnly');
 	});
 	it('releases a hanging source preflight on cancellation and never sends late', async () => {
 		let finish!: () => void;

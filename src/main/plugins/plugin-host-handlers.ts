@@ -1650,6 +1650,7 @@ export function buildHostCallHandlers(deps: HostHandlerDeps): HostCallHandlers {
 				try {
 					assertBrokerAllowed(deps, pluginId, 'commands.openDraft', p);
 					assertDraftAllowed(pluginId, requestId, 'preview');
+					drafts.assertLiveAuthority(pluginId, requestId, 'preview');
 					deps.previewMemoryCommandDraft!({ requestId, ...preview });
 				} catch {
 					// Routing failure is terminal, with no free-form draft text in the RPC error.
@@ -1760,6 +1761,7 @@ export function buildHostCallHandlers(deps: HostHandlerDeps): HostCallHandlers {
 						activeRuns.set(pluginId, runs);
 						try {
 							assertDraftAllowed(pluginId, requestId, 'generating');
+							drafts.assertLiveAuthority(pluginId, requestId, 'generating');
 							try {
 								assertLowOrMediumRisk(draftPrompt);
 							} catch (error) {
@@ -1782,6 +1784,10 @@ export function buildHostCallHandlers(deps: HostHandlerDeps): HostCallHandlers {
 										authorizeDraftStart: async (binding) => {
 											await drafts.checkRunning(pluginId, requestId, controller, binding, lifetime);
 											assertDraftAllowed(pluginId, requestId, 'generating');
+											return () => {
+												assertDraftAllowed(pluginId, requestId, 'generating');
+												drafts.assertLiveAuthority(pluginId, requestId, 'generating');
+											};
 										},
 									}
 								);

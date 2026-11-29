@@ -140,8 +140,9 @@ export function createPluginHeadlessAgentRunner(
 					);
 					lifetime.throwIfAborted();
 					if ('diagnostic' in generator) return memoryDraftFailure(generator.diagnostic);
-					await turn.authorizeDraftStart!(memoryDraftRouteBinding(generator));
+					const assertLive = await turn.authorizeDraftStart!(memoryDraftRouteBinding(generator));
 					lifetime.throwIfAborted();
+					assertLive();
 					return runMemoryDraftOpenAI(generator, prompt, lifetime);
 				});
 			} catch {

@@ -46,6 +46,7 @@ export async function saveMemoryCommandDraft(
 	const result = await window.maestro.memory.saveCommand(viewerId, requestId, draft);
 	if (result.requestId !== requestId) return false;
 	if (result.status === 'collision') throw new Error('MemoryCommandCollision');
+	if (result.status === 'invalid-name') throw new Error(result.diagnostic);
 	if (result.status !== 'saved') return false;
 	useSettingsStore.setState({ customAICommands: result.commands });
 	return true;

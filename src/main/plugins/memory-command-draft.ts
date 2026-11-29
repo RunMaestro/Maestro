@@ -34,8 +34,12 @@ export interface MemoryCommandDraftBinding extends MemoryCommandDraftOwner {
 
 export interface MemoryCommandDraftDeps {
 	onPluginCleanup?: (pluginId: string) => void;
+	/** App-owned source and generator admission identity, read without asynchronous I/O. */
+	getAuthority?: (sourceAgentId: string, generatorAgentId: string) => string;
 	/** CLI previews are retrieved after reconnect; desktop previews are delivered immediately. */
 	retainPreview?: (owner: Readonly<MemoryCommandDraftOwner>) => boolean;
+	/** CLI status reconciliation outlives renderer/plugin cleanup for confirmed writes. */
+	retainSavedReceipt?: (owner: Readonly<MemoryCommandDraftOwner>) => boolean;
 	/** Resolve session/provider/global environment just as the existing memory IPC does. */
 	getSource: (
 		sourceAgentId: string,
@@ -92,6 +96,7 @@ interface Request {
 	active?: {
 		sourceRef: MemoryCommandSourceRef;
 		generatorBinding?: string;
+		authority?: string;
 		text?: string;
 		registered: boolean;
 		savePending?: boolean;
@@ -101,9 +106,16 @@ interface Request {
 	};
 }
 
+export const MEMORY_COMMAND_SAVED_RECEIPT_TTL_MS = 10 * 60_000;
+export const MEMORY_COMMAND_SAVED_RECEIPT_LIMIT = 64;
+
 /** Process-local state only. No runner, persistent store, timer, events or logging. */
 export class MemoryCommandDraftService {
 	private readonly requests = new Map<string, Request>();
+	private readonly savedReceipts = new Map<
+		string,
+		{ owner: MemoryCommandDraftOwner; expiresAt: number }
+	>();
 
 	constructor(private readonly deps: MemoryCommandDraftDeps) {}
 
@@ -184,6 +196,16 @@ export class MemoryCommandDraftService {
 			})
 		)
 			throw new Error('MemoryCommandDenied');
+		try {
+			if (
+				this.deps.getAuthority?.(active.sourceRef.sourceAgentId, request.generatorAgentId) !==
+				active.authority
+			)
+				throw new Error('MemoryCommandPreflightDenied');
+		} catch {
+			request.diagnostic = 'MemoryCommandPreflightDenied';
+			throw new Error(request.diagnostic);
+		}
 	}
 
 	/** Recheck after asynchronous source resolution and before exposing text or changing state. */
@@ -254,7 +276,9 @@ export class MemoryCommandDraftService {
 		delete request.active;
 		request.status = status;
 		this.requests.delete(request.requestId);
-		this.requests.set(request.requestId, request);
+		// CLI saved receipts have their own identity-only retention and expiry.
+		if (status !== 'saved' || !this.savedReceipts.has(request.requestId))
+			this.requests.set(request.requestId, request);
 		const terminal = [...this.requests.values()].filter(
 			(entry) => entry.owner.pluginId === request.owner.pluginId && !entry.active
 		);
@@ -303,6 +327,7 @@ export class MemoryCommandDraftService {
 			status: 'selected',
 			active: {
 				sourceRef: { ...value.sourceRef, location: { ...value.sourceRef.location } },
+				authority: this.deps.getAuthority?.(value.sourceRef.sourceAgentId, value.generator.agentId),
 
 				text:
 					selection && selection.start !== selection.end
@@ -343,7 +368,24 @@ export class MemoryCommandDraftService {
 
 	/** Text-free host status remains usable after revoke so the UI can explain cancellation. */
 	getStatus(owner: MemoryCommandDraftOwner, requestId: string): MemoryCommandDraftStatus {
+		if (this.hasSavedReceipt(owner, requestId)) return { requestId, status: 'saved' };
 		return this.status(this.hostOwned(owner, requestId));
+	}
+
+	private hasSavedReceipt(owner: MemoryCommandDraftOwner, requestId: string): boolean {
+		const receipt = this.savedReceipts.get(requestId);
+		if (!receipt) return false;
+		if (receipt.expiresAt <= Date.now()) {
+			this.savedReceipts.delete(requestId);
+			return false;
+		}
+		if (
+			receipt.owner.hostClientId !== owner.hostClientId ||
+			receipt.owner.viewerId !== owner.viewerId ||
+			receipt.owner.pluginId !== owner.pluginId
+		)
+			throw new Error('MemoryCommandInvalid');
+		return true;
 	}
 
 	/** Owner-checked metadata for the handler's exact-agent authorization, never source text. */
@@ -351,6 +393,12 @@ export class MemoryCommandDraftService {
 		const request = this.owned(pluginId, requestId);
 		if (state) this.current(request, [state]);
 		return request.generatorAgentId;
+	}
+
+	/** Synchronous app authority check at a host delivery boundary. */
+	assertLiveAuthority(pluginId: string, requestId: string, state: Status): void {
+		const request = this.owned(pluginId, requestId);
+		this.authorizeOwner(request, this.current(request, [state]));
 	}
 
 	/** Revalidate the owned selection before giving the plugin the authorized generator ID. */
@@ -371,7 +419,7 @@ export class MemoryCommandDraftService {
 			}
 			throw error;
 		}
-		this.current(request, ['selected']);
+		this.authorizeOwner(request, this.current(request, ['selected']));
 		return { generatorAgentId: request.generatorAgentId };
 	}
 
@@ -488,7 +536,7 @@ export class MemoryCommandDraftService {
 		try {
 			await this.check(request, ['generating'], signal);
 			signal?.throwIfAborted();
-			this.current(request, ['generating']);
+			this.authorizeOwner(request, this.current(request, ['generating']));
 		} catch {
 			return false;
 		}
@@ -537,7 +585,7 @@ export class MemoryCommandDraftService {
 	async preview(pluginId: string, requestId: string, draft: unknown) {
 		const request = this.owned(pluginId, requestId);
 		await this.authorizePreview(request, 'ready', AbortSignal.timeout(CODEX_STARTUP_TIMEOUT_MS));
-		this.current(request, ['ready']);
+		this.authorizeOwner(request, this.current(request, ['ready']));
 		if (
 			!isMemoryCommandDraft(draft) ||
 			canonicalJson(draft) !== canonicalJson(request.active!.draft)
@@ -559,6 +607,7 @@ export class MemoryCommandDraftService {
 		const request = this.hostOwned(owner, requestId);
 		await this.authorizePreview(request, 'preview', budget);
 		const active = this.current(request, ['preview']);
+		this.authorizeOwner(request, active);
 		if (!active.draft) throw new Error('MemoryCommandUnavailable');
 		active.previewObserved = true;
 		return { ...active.draft };
@@ -612,6 +661,19 @@ export class MemoryCommandDraftService {
 	private saved(owner: MemoryCommandDraftOwner, requestId: string): void {
 		const request = this.hostOwned(owner, requestId);
 		this.current(request, ['saving']);
+		const keepReceipt = this.deps.retainSavedReceipt?.(request.owner);
+		if (keepReceipt) {
+			const now = Date.now();
+			for (const [id, receipt] of this.savedReceipts) {
+				if (receipt.expiresAt <= now) this.savedReceipts.delete(id);
+			}
+			this.savedReceipts.set(requestId, {
+				owner: { ...request.owner },
+				expiresAt: now + MEMORY_COMMAND_SAVED_RECEIPT_TTL_MS,
+			});
+			if (this.savedReceipts.size > MEMORY_COMMAND_SAVED_RECEIPT_LIMIT)
+				this.savedReceipts.delete(this.savedReceipts.keys().next().value!);
+		}
 		this.finish(request, 'saved');
 	}
 
@@ -622,6 +684,7 @@ export class MemoryCommandDraftService {
 
 	/** Host cancellation must work even when plugin grants have already been revoked. */
 	cancelForHost(owner: MemoryCommandDraftOwner, requestId: string): boolean {
+		if (this.hasSavedReceipt(owner, requestId)) return false;
 		return this.cancelRequest(this.hostOwned(owner, requestId));
 	}
 
