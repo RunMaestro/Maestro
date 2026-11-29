@@ -79,6 +79,9 @@ export interface UseRemoteHandlersDeps {
 	sshRemoteConfigs: Array<{ id: string; name: string }>;
 }
 
+// The direct-command receipt is a handover. Managed admission still needs native proof.
+const REMOTE_SPAWN_ACK_GRACE_MS = 1500;
+
 // A native start can outlive the listener that reserved it.
 const pendingRemoteStarts = new Set<string>();
 
@@ -229,8 +232,8 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 				pianolaDispatchId,
 			} = customEvent.detail;
 
-			// Direct AI dispatch confirms native start. Queue paths confirm handover.
-			// Neither waits for the provider's turn to finish.
+			// Receipts confirm handover to native launch or to the queue.
+			// Managed admissions confirm the exact native start separately.
 			let receiptSent = false;
 			const reportDelivery = (
 				accepted: boolean,
@@ -741,6 +744,7 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 
 			let busyOwner: { tabId: string; boundaryId: string; startedAt: number } | undefined;
 			let pendingStartId: string | undefined;
+			let handoverTimer: ReturnType<typeof setTimeout> | undefined;
 			let targetSessionId: string | undefined;
 			try {
 				// Managed sends read the same host prompt as the spawn guard. Resolve it
@@ -920,8 +924,8 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 					});
 				}
 
-				// The receipt confirms the native outcome, even if the caller's wait expires first.
 				if (disposed || targetLifetime.removed) throw new Error('DispatchTargetUnavailable');
+				handoverTimer = setTimeout(() => reportDelivery(true), REMOTE_SPAWN_ACK_GRACE_MS);
 				const spawnResult = await window.maestro.process.spawn({
 					sessionId: targetSessionId,
 					transcriptBoundaryId: userLogEntry.id,
@@ -1023,6 +1027,7 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 						: settled;
 				});
 			} finally {
+				clearTimeout(handoverTimer);
 				if (pendingStartId) pendingRemoteStarts.delete(pendingStartId);
 			}
 		};

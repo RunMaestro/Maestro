@@ -98,7 +98,9 @@ import {
 	type UseRemoteHandlersDeps,
 } from '../../../renderer/hooks/remote/useRemoteHandlers';
 import { agentAlreadyRunningMessage } from '../../../shared/processErrors';
-import { restoreOrphanedTab } from '../../../renderer/utils/tabHelpers';
+import { enqueuePromptForTab } from '../../../renderer/services/queuedPrompt';
+import { applyQueuedItemDispatch } from '../../../renderer/utils/executionQueue';
+import { closeTab, restoreOrphanedTab } from '../../../renderer/utils/tabHelpers';
 import {
 	planCrossAgentMentions,
 	dispatchCrossAgentMentions,
@@ -2314,6 +2316,40 @@ describe('useRemoteHandlers', () => {
 			}
 		);
 
+		it('preserves a queued message for a closed tab after its pending remote start fails', async () => {
+			const session = createMockSession();
+			session.aiTabs.push({ ...session.aiTabs[0], id: 'sibling', logs: [], state: 'idle' });
+			useSessionStore.setState({ sessions: [session] });
+			renderHook(() => useRemoteHandlers(createMockDeps({ sessionsRef: { current: [session] } })));
+			const start =
+				Promise.withResolvers<Awaited<ReturnType<typeof window.maestro.process.spawn>>>();
+			const spawn = vi.mocked(window.maestro.process.spawn);
+			spawn.mockReturnValueOnce(start.promise);
+			await act(async () => {
+				const pending = getRemoteCommandHandler()(
+					new CustomEvent('maestro:remoteCommand', {
+						detail: { sessionId: session.id, tabId: 'tab-1', command: 'Pending', inputMode: 'ai' },
+					})
+				);
+				await vi.waitFor(() => expect(spawn).toHaveBeenCalledOnce());
+				const item = enqueuePromptForTab({ sessionId: session.id, tabId: 'tab-1', text: 'Queued' });
+				expect(item?.tabId).toBe('tab-1');
+				const queued = useSessionStore.getState().sessions[0];
+				const closed = closeTab(queued, 'tab-1')!.session;
+				expect(closed.orphanedThinkingTabs?.[0].state).toBe('busy');
+				useSessionStore.setState({ sessions: [closed] });
+				start.resolve({ success: false, pid: 0 });
+				await pending;
+				const settled = useSessionStore.getState().sessions[0];
+				expect(settled.state).toBe('idle');
+				expect(settled.orphanedThinkingTabs).toMatchObject([{ id: 'tab-1', state: 'idle' }]);
+				expect(settled.executionQueue).toEqual([item]);
+				const draining = applyQueuedItemDispatch(settled, settled.executionQueue[0]);
+				expect(draining.aiTabs[0]).toMatchObject({ id: 'sibling', state: 'idle', logs: [] });
+				expect(draining.orphanedThinkingTabs).toMatchObject([{ id: 'tab-1', state: 'busy' }]);
+			});
+		});
+
 		it('disposes pending target subscriptions and invalidates preparation on unmount', async () => {
 			const session = createMockSession();
 			useSessionStore.setState({ sessions: [session] });
@@ -3342,7 +3378,7 @@ describe('useRemoteHandlers', () => {
 		});
 
 		it.each([true, false])(
-			'replies exactly once with the delayed native result (%s)',
+			'preserves the handover receipt across a slow native result (%s)',
 			async (success) => {
 				vi.useFakeTimers();
 				try {
@@ -3360,20 +3396,14 @@ describe('useRemoteHandlers', () => {
 							},
 						})
 					);
-					await act(async () => vi.advanceTimersByTimeAsync(2200));
+					await act(async () => vi.advanceTimersByTimeAsync(3400));
 					expect(window.maestro.process.spawn).toHaveBeenCalledOnce();
-					expect(receipts()).toHaveLength(0);
+					expect(receipts()).toEqual([[RECEIPT_CHANNEL, true, undefined]]);
 					native.resolve({ success, pid: success ? 123 : 0 });
 					await act(async () => {
 						await pending;
 					});
-					expect(receipts()).toEqual([
-						[
-							RECEIPT_CHANNEL,
-							success,
-							success ? undefined : 'remote-spawn-error:Agent spawn was refused',
-						],
-					]);
+					expect(receipts()).toEqual([[RECEIPT_CHANNEL, true, undefined]]);
 					expect(useSessionStore.getState().sessions[0].aiTabs[0].state).toBe(
 						success ? 'busy' : 'idle'
 					);

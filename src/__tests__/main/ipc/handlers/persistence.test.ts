@@ -6729,6 +6729,7 @@ describe('persistence IPC handlers', () => {
 					vi.spyOn(appStores, 'getSettingsStore').mockReturnValue({
 						get: () => ({ pianola: true }),
 					} as never);
+				let delayedRuleStart: Promise<void> | undefined;
 				const dispatch = vi.fn<PianolaScopeCycleDeps['dispatch']>(
 					async (_target, answer, guard) => {
 						return deliverPianolaScopeDecision(
@@ -6749,19 +6750,28 @@ describe('persistence IPC handlers', () => {
 								) => {
 									const { currentTurn } = readCurrentTurn();
 									const replyId = 'fixture-reply';
-									publish(
-										[{ id: replyId, source: 'user', text, timestamp: 13 }],
-										[...currentTurn.messages.map((row) => row.id), replyId]
-									);
-									const processId = `${agentId}-ai-${tabId}`;
-									const spawnGuard = pianolaNewTabSpawns.claim(
-										processId,
-										dispatchId,
-										undefined,
-										replyId
-									);
-									spawnGuard();
-									pianolaNewTabSpawns.started(processId, undefined, dispatchId);
+									const start = () => {
+										publish(
+											[{ id: replyId, source: 'user', text, timestamp: 13 }],
+											[...currentTurn.messages.map((row) => row.id), replyId]
+										);
+										const processId = `${agentId}-ai-${tabId}`;
+										const spawnGuard = pianolaNewTabSpawns.claim(
+											processId,
+											dispatchId,
+											undefined,
+											replyId
+										);
+										spawnGuard();
+										pianolaNewTabSpawns.started(processId, undefined, dispatchId);
+									};
+									if (adapter === 'legacy-incomplete') {
+										// Renderer hands over before the 3s host receipt deadline. Native
+										// preflight reaches the actual armed guard after that deadline.
+										delayedRuleStart = new Promise<void>((resolve) =>
+											setTimeout(resolve, 3400)
+										).then(start);
+									} else start();
 									return true;
 								},
 							},
@@ -6972,6 +6982,11 @@ describe('persistence IPC handlers', () => {
 					};
 					if (adapter !== 'plugin') {
 						await captureFirstQuestion();
+						if (adapter === 'legacy-incomplete') {
+							expect(delayedRuleStart).toBeDefined();
+							expect(store.readDecisions()[0].lifecycle?.delivery).toBe('accepted');
+							await delayedRuleStart;
+						}
 						await cycle();
 						expect(store.readDecisions()).toHaveLength(1);
 						if (migrating) expect(store.readDecisions()[0]).toMatchObject({ dispatched: true });

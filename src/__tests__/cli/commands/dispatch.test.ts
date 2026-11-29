@@ -255,16 +255,10 @@ describe('dispatch command', () => {
 		});
 	});
 
-	it('keeps an untracked native timeout unknown and points to the addressed tab before retry', async () => {
+	it('reports a lost ordinary reply without giving replay instructions', async () => {
 		vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');
 		const dispatchId = '22222222-2222-4222-8222-222222222222';
-		const sendCommand = vi.fn().mockResolvedValue({
-			success: false,
-			unknown: true,
-			dispatchId,
-			tabId: 'target',
-			code: 'DISPATCH_UNKNOWN',
-		});
+		const sendCommand = vi.fn().mockRejectedValue(new Error('WebSocket request timed out'));
 		vi.mocked(withMaestroClient).mockImplementation(async (action) =>
 			action({ sendCommand } as never)
 		);
@@ -275,7 +269,7 @@ describe('dispatch command', () => {
 			code: 'DISPATCH_UNKNOWN',
 			tabId: 'target',
 			dispatchId,
-			error: 'Delivery is unknown. Check the target tab before retrying.',
+			error: 'The host acknowledgment was lost. No durable admission was confirmed.',
 		});
 		expect(sendCommand).toHaveBeenCalledOnce();
 	});
