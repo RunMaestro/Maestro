@@ -21,6 +21,7 @@ import type {
 import type { DesktopSetupHostAnswer, DesktopSetupHostOptions } from '../federation/setup-host';
 import type { ComeHomeReport } from '../../shared/federationComeHome';
 import type { DesktopStopHostAnswer, DesktopStopHostOptions } from '../federation/stop-host';
+import type { DesktopHostStatusAnswer } from '../federation/host-status';
 import {
 	FEDERATION_WINDOW_REQUEST_CHANNEL,
 	type FederationWindowReply,
@@ -178,6 +179,12 @@ export function createFederationApi() {
 			options?: DesktopSetupHostOptions
 		): Promise<DesktopSetupHostAnswer> =>
 			ipcRenderer.invoke('federation:setupHost', remoteId, options ?? {}),
+		/**
+		 * Edit Agent > SSH > Hosted agent: whether the SSH remote's Maestro is installed, running,
+		 * and new enough for hosted agents. The same check as `maestro-cli remote-host status`.
+		 */
+		hostStatus: (remoteId: string): Promise<DesktopHostStatusAnswer> =>
+			ipcRenderer.invoke('federation:hostStatus', remoteId),
 		/**
 		 * Settings > SSH Hosts Stop Host (and, with `uninstall`, Remove Host): disable the boot service
 		 * and stop the host on an SSH remote, and for Remove Host take away Maestro's install there.

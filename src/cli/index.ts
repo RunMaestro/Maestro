@@ -2526,6 +2526,10 @@ program
 	.option('--effort <level>', 'Effort/reasoning level override')
 	.option('--context-window <size>', 'Context window size in tokens')
 	.option('--provider-path <path>', 'Custom provider path')
+	.option(
+		'--codex-transport <transport>',
+		'Codex transport: app-server (default, streams reasoning and enables steering) | exec (Codex only)'
+	)
 	.option('--ssh-remote <id-or-name>', 'SSH remote (ID or name) for remote execution')
 	.option(
 		'--ssh-cwd <path>',
@@ -2732,7 +2736,7 @@ program
 	.option('--maestro-p-path <path>', 'Override the maestro-p binary path (empty string clears)')
 	.option(
 		'--codex-transport <transport>',
-		'Codex transport: exec | app-server (experimental, enables steering; Codex only)'
+		'Codex transport: app-server (default, streams reasoning and enables steering) | exec (Codex only)'
 	)
 	.option('--bookmark <bool>', 'Bookmark the agent in the Left Bar (true/false)')
 	.option(

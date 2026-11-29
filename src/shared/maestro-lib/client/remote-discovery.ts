@@ -22,7 +22,6 @@
 
 import { buildSshConnectionArgs, describeSshConnectionError } from '../../sshConnection';
 import type { HostEndpoint } from './discovery';
-import { compareVersions } from '../../pathUtils';
 import { redactSecrets } from '../../redactSecrets';
 import type { SshRemoteConfig } from '../../types';
 import { execFileNoThrow, type ExecResult } from '../launch/exec-file';
@@ -432,15 +431,6 @@ export async function startRemoteHost(
 	);
 }
 
-/** How a remote's Maestro version compares with this one. */
-export type RemoteVersionSkew = 'none' | 'remote-older' | 'remote-newer' | 'unknown';
-
-/**
- * Compare a remote's version with this side's. Case is folded first, because builds stamp `-RC`
- * where manifests write `-rc`. `unknown` when either side did not report one.
- */
-export function remoteVersionSkew(local?: string, remote?: string): RemoteVersionSkew {
-	if (!local || !remote) return 'unknown';
-	const order = compareVersions(remote.toLowerCase(), local.toLowerCase());
-	return order === 0 ? 'none' : order < 0 ? 'remote-older' : 'remote-newer';
-}
+// The version comparison lives in the browser-safe status module, so the renderer can read a
+// status report without pulling this module's ssh and child_process imports in.
+export { remoteVersionSkew, type RemoteVersionSkew } from './remote-host-status';

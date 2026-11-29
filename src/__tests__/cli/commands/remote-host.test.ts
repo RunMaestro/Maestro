@@ -4,6 +4,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { MIN_HOSTED_AGENT_HOST_VERSION } from '../../../shared/maestro-lib/client/remote-host-status';
 
 vi.mock('../../../cli/services/storage', () => ({
 	readSshRemotes: vi.fn(() => []),
@@ -152,6 +153,9 @@ describe('maestro-cli remote-host', () => {
 				pid: 812,
 				port: 41234,
 				skew: 'none',
+				// LOCAL (0.17.2) predates hosted agents.
+				hostedAgents: 'too-old',
+				minHostVersion: MIN_HOSTED_AGENT_HOST_VERSION,
 				service: { kind: 'none' },
 			});
 			expect(process.exitCode).toBeUndefined();
@@ -171,6 +175,17 @@ describe('maestro-cli remote-host', () => {
 			expect(json().skew).toBe('remote-older');
 			await remoteHostStatus('r1', {}, LOCAL, depsWith([running('0.18.0')]));
 			expect(everything()).toContain('newer than this CLI');
+		});
+
+		it('judges hosted agent support against the minimum host version', async () => {
+			await remoteHostStatus('r1', { json: true }, LOCAL, depsWith([running('0.16.0')]));
+			expect(json()).toMatchObject({ hostedAgents: 'too-old' });
+			await remoteHostStatus('r1', {}, LOCAL, depsWith([running('0.16.0')]));
+			expect(everything()).toContain(`older than ${MIN_HOSTED_AGENT_HOST_VERSION}`);
+			await remoteHostStatus('r1', { json: true }, LOCAL, depsWith([running('1.1.3-RC')]));
+			expect(json()).toMatchObject({ hostedAgents: 'supported' });
+			await remoteHostStatus('r1', { json: true }, LOCAL, depsWith([notInstalled]));
+			expect(json()).toMatchObject({ hostedAgents: 'not-installed' });
 		});
 
 		it('reports a stopped host with exit 3 and the skew of the remote CLI', async () => {
@@ -357,11 +372,14 @@ describe('maestro-cli remote-host', () => {
 				launcher: 'app-bundle',
 				running: false,
 				skew: 'unknown',
+				hostedAgents: 'version-unknown',
+				minHostVersion: MIN_HOSTED_AGENT_HOST_VERSION,
 			};
 			const text = formatRemoteHostStatus(report);
 			expect(text).toContain('Maestro.app bundle');
 			expect(text).toContain('maestro-cli remote-host start r1-abcdef');
 			expect(text).toContain('Version skew: unknown');
+			expect(text).toContain('Hosted agents: The remote');
 		});
 	});
 
@@ -547,7 +565,7 @@ describe('maestro-cli remote-host', () => {
 			expect(everything()).toContain('Host: stopped (pid 812)');
 			// Automatic Federation would start it again: the remote's switch goes off, and says so.
 			expect(deps.writeRemotes).toHaveBeenCalledWith([remoteOf({ federation: false })]);
-			expect(everything()).toContain('Federation is now off for Build box');
+			expect(everything()).toContain('Hosted agents are now off for Build box');
 			expect(everything()).toContain(
 				'Service: disabled, so the host does not come back after a reboot'
 			);

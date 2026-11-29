@@ -216,9 +216,10 @@ const AGENT_FIELDS: readonly AgentFieldSpec[] = [
 	nullable('maestroPMode', 'maestroPMode', 'Token source mode', (value) =>
 		value === 'interactive' || value === 'dynamic' ? value : undefined
 	),
-	// `exec` is the default and is stored unset, so it reads as unset on both sides.
+	// Both transports are meaningful: `app-server` is the default when unset,
+	// while an explicit `exec` opts out and must sync to and from the host.
 	nullable('codexTransport', 'codexTransport', 'Codex transport', (value) =>
-		isCodexTransport(value) && value !== 'exec' ? value : undefined
+		isCodexTransport(value) ? value : undefined
 	),
 	nullable('harnessControlMode', 'harnessControlMode', 'Harness control mode', (value) =>
 		isHarnessControlMode(value) && value !== 'current' ? value : undefined

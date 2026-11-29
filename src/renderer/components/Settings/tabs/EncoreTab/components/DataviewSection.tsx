@@ -1,7 +1,8 @@
-import { AlertTriangle, Code2, FolderLock, X } from 'lucide-react';
+import { AlertTriangle, Code2, FolderLock, FolderPlus, X } from 'lucide-react';
 import { useSettingsStore } from '../../../../../stores/settingsStore';
 import { notifyToast } from '../../../../../stores/notificationStore';
-import { untrustDataviewRoot } from '../../../../../services/dataviewTrust';
+import { trustDataviewRoot, untrustDataviewRoot } from '../../../../../services/dataviewTrust';
+import { pickDirectory } from '../../../../../services/pathPicker';
 import { ipcErrorMessage } from '../../../../../utils/ipcErrorMessage';
 import type { Theme } from '../../../../../types';
 import { SettingsSectionHeading } from '../../../SettingsSectionHeading';
@@ -15,14 +16,31 @@ interface DataviewSectionProps {
 /**
  * Dataview's settings, shown in its Extensions tile: the DataviewJS switch and
  * the vault roots whose scripts run without asking (D3). DQL needs no setting;
- * it runs whenever the tile is on. Removing a vault goes through main's trust
- * service (`untrustDataviewRoot()`), the same one `maestro-cli dataview untrust`
- * reaches, so it also ends that vault's "Run once" grants.
+ * it runs whenever the tile is on. Adding and removing a vault go through main's
+ * trust service (`trustDataviewRoot()`, `untrustDataviewRoot()`), the same one
+ * `maestro-cli dataview trust` / `untrust` reach, so a root is normalized the same
+ * way and removing one also ends that vault's "Run once" grants.
  */
 export function DataviewSection({ theme }: DataviewSectionProps) {
 	const dataviewJsEnabled = useSettingsStore((s) => s.dataviewJsEnabled);
 	const setDataviewJsEnabled = useSettingsStore((s) => s.setDataviewJsEnabled);
 	const trustedRoots = useSettingsStore((s) => s.dataviewJsTrustedRoots);
+
+	// Vault roots are paths on this machine (the trust list is app-wide), so the
+	// picker browses the local disk: no SSH remote is passed.
+	const addVault = async () => {
+		const root = await pickDirectory({ title: 'Trust a Vault' });
+		if (!root) return;
+		try {
+			await trustDataviewRoot(root);
+		} catch (error: unknown) {
+			notifyToast({
+				color: 'red',
+				title: 'Dataview',
+				message: `Could not trust ${root}: ${ipcErrorMessage(error)}`,
+			});
+		}
+	};
 
 	const stopTrusting = (root: string) => {
 		untrustDataviewRoot(root).catch((error: unknown) => {
@@ -72,7 +90,7 @@ export function DataviewSection({ theme }: DataviewSectionProps) {
 			<div data-setting-id="encore-dataview-trusted-roots">
 				<SettingsSectionHeading
 					icon={FolderLock}
-					description="Vaults whose DataviewJS scripts run without asking. Choose Always trust this vault on a block, or run maestro-cli dataview trust <root>, to add one."
+					description="Vaults whose DataviewJS scripts run without asking. Add one here, choose Always trust this vault on a block, or run maestro-cli dataview trust <root>."
 				>
 					Trusted Vaults
 				</SettingsSectionHeading>
@@ -107,6 +125,16 @@ export function DataviewSection({ theme }: DataviewSectionProps) {
 							))}
 						</div>
 					)}
+					<button
+						type="button"
+						onClick={() => void addVault()}
+						className="mt-2 flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium hover:bg-white/10 transition-colors"
+						style={{ color: theme.colors.accent, border: `1px solid ${theme.colors.border}` }}
+						title="Pick a vault folder whose DataviewJS scripts run without asking"
+					>
+						<FolderPlus className="w-3.5 h-3.5" />
+						Add vault…
+					</button>
 				</SectionCard>
 			</div>
 		</div>

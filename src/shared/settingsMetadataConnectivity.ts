@@ -210,14 +210,14 @@ export const CONNECTIVITY_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 	},
 	federationHostedAgents: {
 		description:
-			'Federation, off by default: on, Maestro connects to each SSH remote to find its Maestro host and runs hosted agents there; off, it opens no connection to a remote on its own.',
+			'Hosted agents, off by default: on, Maestro connects to each SSH remote to find its Maestro host and runs hosted agents there; off, it opens no connection to a remote on its own.',
 		type: 'boolean',
 		default: false,
 		category: 'ssh',
 	},
 	federationAutoMove: {
 		description:
-			'Federation, off by default: on, Maestro installs, upgrades, and starts the Maestro host on a remote by itself and moves SSH agents onto it; off, it changes nothing on a remote unless you use Move to Host or Start Host.',
+			'Automatic hosting, off by default: on, Maestro installs, upgrades, and starts the Maestro host on a remote by itself and moves SSH agents onto it; off, it changes nothing on a remote unless you use Move to Host or Start Host.',
 		type: 'boolean',
 		default: false,
 		category: 'ssh',

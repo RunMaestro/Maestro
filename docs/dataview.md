@@ -54,7 +54,7 @@ Dataview renders in File Preview (both the rich and the fast renderer) and in th
    - **Run once** runs that block for this app session. Editing the script asks again.
    - **Always trust this vault** adds the vault to **Trusted Vaults**, and every DataviewJS block in it runs from then on.
 
-Remove a vault from **Trusted Vaults** in the same settings, or with `maestro-cli dataview untrust`. Turning the feature off stops every index and watcher, and Dataview blocks render as plain code again.
+To trust a vault before you open one of its notes, choose **Add vault…** under **Trusted Vaults** and pick its folder, or run `maestro-cli dataview trust <root>`. Remove a vault from **Trusted Vaults** in the same settings, or with `maestro-cli dataview untrust`. Turning the feature off stops every index and watcher, and Dataview blocks render as plain code again.
 
 ## How the vault is chosen
 

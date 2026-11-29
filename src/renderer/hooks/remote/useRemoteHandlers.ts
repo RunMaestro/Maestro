@@ -100,6 +100,7 @@ function managedDispatchTargetAvailable(
 // The same values are compared at reservation and passed to the native spawn.
 function remoteLaunchSettings(session: Session) {
 	return {
+		codexTransport: session.codexTransport,
 		cwd: session.cwd,
 		sessionCustomPath: session.customPath,
 		sessionCustomArgs: session.customArgs,

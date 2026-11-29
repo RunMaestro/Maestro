@@ -7,6 +7,11 @@ import * as path from 'path';
 import { withMaestroClient } from '../services/maestro-client';
 import { formatError, formatSuccess } from '../output/formatter';
 import { AGENT_IDS } from '../../shared/agentIds';
+import {
+	CODEX_TRANSPORTS,
+	isCodexTransport,
+	type CodexTransport,
+} from '../../shared/codexTransport';
 import { parseCliBool, resolveAgentCwdArg } from '../utils/parse';
 import { resolveBackgroundFlag } from '../../shared/focusPlacement';
 import { exitIfMaestroNotRunning } from '../services/session-command';
@@ -35,6 +40,7 @@ interface CreateAgentOptions {
 	effort?: string;
 	contextWindow?: string;
 	providerPath?: string;
+	codexTransport?: string;
 	sshRemote?: string;
 	sshCwd?: string;
 	syncHistoryToRemote?: string;
@@ -110,6 +116,33 @@ export async function createAgent(name: string, options: CreateAgentOptions): Pr
 			}
 			process.exit(1);
 		}
+	}
+
+	// Validate --codex-transport (Codex only; normalized to 'app-server' | 'exec')
+	let codexTransport: CodexTransport | undefined;
+	if (options.codexTransport !== undefined) {
+		if (options.type !== 'codex') {
+			const msg = `--codex-transport only applies to Codex agents; "${name}" is a ${options.type} agent.`;
+			if (options.json) {
+				console.log(JSON.stringify({ success: false, error: msg }));
+			} else {
+				console.error(formatError(msg));
+			}
+			process.exit(1);
+			return;
+		}
+		const normalized = options.codexTransport.trim().toLowerCase();
+		if (!isCodexTransport(normalized)) {
+			const msg = `--codex-transport expects ${CODEX_TRANSPORTS.join(' or ')}, got "${options.codexTransport}"`;
+			if (options.json) {
+				console.log(JSON.stringify({ success: false, error: msg }));
+			} else {
+				console.error(formatError(msg));
+			}
+			process.exit(1);
+			return;
+		}
+		codexTransport = normalized;
 	}
 
 	// Parse --sync-history-to-remote (maps to sessionSshRemoteConfig.syncHistory,
@@ -201,6 +234,7 @@ export async function createAgent(name: string, options: CreateAgentOptions): Pr
 		payload.contextWindowSource = 'user-edited';
 	}
 	if (options.providerPath) payload.customProviderPath = options.providerPath;
+	if (codexTransport) payload.codexTransport = codexTransport;
 	if (sessionSshRemoteConfig) payload.sessionSshRemoteConfig = sessionSshRemoteConfig;
 	if (options.autoRunFolder) payload.autoRunFolderPath = path.resolve(options.autoRunFolder);
 

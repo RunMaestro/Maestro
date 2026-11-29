@@ -423,6 +423,8 @@ Send a message to an agent and get a JSON response
 | `--no-system-prompt`               | Skip the Maestro system prompt (agent identity, git branch, history path, conductor profile). Default is to include it for parity with the desktop app.                                                                      | -       |
 | `--no-history`                     | Do not write a History entry for this turn (written by default, desktop app running or not)                                                                                                                                  | -       |
 | `--no-synopsis`                    | Skip the synopsis turn; the History entry carries the response instead                                                                                                                                                       | -       |
+| `--model <id>`                     | peer:agent only: the model for this one turn, your own choice (the host tab and other conductors keep theirs)                                                                                                                | -       |
+| `--effort <level>`                 | peer:agent only: the effort for this one turn, your own choice                                                                                                                                                               | -       |
 
 ## `maestro-cli dispatch <agent-id> <message>`
 
@@ -454,10 +456,12 @@ Ask another agent a question and print its answer (background consult - never to
 | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
 | `--from <agent-id>`   | Your own agent id. Names the consult on the target, keeps continuity across repeat asks, forwards your working directory so it can read your project, and lets Stop cancel the consult. Defaults to the agent this runs under inside Maestro | -       |
 | `--with-context`      | Forward your current transcript as context. Off by default: ask sends a self-contained question in a fresh context                                                                                                                           | -       |
+| `--btw`               | Ask a side question (`/btw`) instead: answered from a throwaway fork of the agent's tab conversation, runs even while that tab is busy, and is never written to it. Claude Code agents only; the answer also shows on that tab's /btw card   | -       |
+| `--tab <tab-id>`      | With --btw: the AI tab whose conversation to fork (default: its active tab)                                                                                                                                                                  | -       |
 | `--timeout <seconds>` | How long to wait for the answer (default 600, min 10, max 3600)                                                                                                                                                                              | -       |
 | `--json`              | Output the answer as JSON                                                                                                                                                                                                                    | -       |
 
-`ask` is a background consult: it prints an answer without touching the target agent's open conversation. `dispatch` hands over work and returns a tab ID; with `--new-tab`, background tabs are hidden unless `--visible` is passed. Ask a self-contained question, or pass `--with-context` to include your transcript. The consult is recorded in the target's history. Pass `--btw` to ask a side question (`/btw`) instead: it is answered from a throwaway fork of the agent's tab conversation (`--tab <tab-id>` picks the tab, default its active tab), runs even while that tab is busy, and is never written to it. Claude Code agents only.
+`ask` is a background consult: it prints an answer without touching the target agent's open conversation. `dispatch` hands over work and returns a tab ID; with `--new-tab`, background tabs are hidden unless `--visible` is passed. Ask a self-contained question, or pass `--with-context` to include your transcript. The consult is recorded in the target's history.
 
 ```bash
 maestro-cli ask "Substrate PedTome" "How does your authentication gate work?" --from "$MY_AGENT_ID"
@@ -719,7 +723,7 @@ List open desktop AI tabs and their tab/session IDs
 | `--include-hidden` | Also list hidden tabs (consults) the tab bar does not show                                             | -       |
 | `--hidden`         | List only hidden tabs (consults and other tabs the tab bar does not show)                              | -       |
 | `--all`            | List every tab, visible, hidden, and orphaned (no tab-strip slot), with a visibility field             | -       |
-| `--type <kind>`    | Which tabs: ai (default), file, browser, terminal, or all. Non-AI tabs are listed under "tabs" in JSON | `ai`    |
+| `--type <kind>`    | Which tabs: ai (default), file, browser, terminal, or all. Non-AI tabs are listed under "tabs" in JSON | `"ai"`  |
 | `--json`           | Output as JSON (for scripting)                                                                         | -       |
 
 ## `maestro-cli session show <tab-id>`
@@ -830,14 +834,6 @@ Stop a group chat's moderator and participants
 | -------- | ------------------------------ | ------- |
 | `--json` | Output as JSON (for scripting) | -       |
 
-## `maestro-cli group-chat add <chat> <agent>`
-
-Add an agent (ID, ID prefix, or name) to a group chat without an @mention; linked by ID
-
-| Option   | Description                    | Default |
-| -------- | ------------------------------ | ------- |
-| `--json` | Output as JSON (for scripting) | -       |
-
 ## `maestro-cli group-chat workflow <chat>`
 
 Show a group chat's staged workflow run; --approve starts its plan, --cancel ends it
@@ -847,6 +843,14 @@ Show a group chat's staged workflow run; --approve starts its plan, --cancel end
 | `--approve` | Approve the plan waiting for approval (sends the moderator "go") | -       |
 | `--cancel`  | Cancel the workflow that is running or waiting for approval      | -       |
 | `--json`    | Output as JSON (for scripting)                                   | -       |
+
+## `maestro-cli group-chat add <chat> <agent>`
+
+Add an agent (ID, ID prefix, or name) to a group chat without an @mention; linked by ID
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
 
 ## `maestro-cli group-chat archive <chat>`
 
@@ -1496,8 +1500,6 @@ Create a scheduled task (or --list / --cancel / --reschedule / --pause)
 | `--resume <name>`               | Re-enable a paused task                                                                                                                                                      | -       |
 | `-a, --agent <id-or-name>`      | Target agent (required when creating; scopes other modes)                                                                                                                    | -       |
 | `-p, --prompt <text>`           | Prompt to send when the task fires. With --auto-run: extra instructions for the run                                                                                          | -       |
-| `--tab <tab-id>`                | Deliver the prompt into this existing AI tab of --agent (waits behind a busy turn, marks the tab unread, never moves the view; a closed tab falls back to a new tab + toast) | -       |
-| `--here`                        | Like --tab, for the AI tab this command runs from (an agent scheduling its own follow-up); --agent defaults to that agent                                                    | -       |
 | `--auto-run <documents...>`     | Launch an Auto Run of these .md documents (inside the agent's Auto Run folder) instead of sending a prompt. Kept on a failed launch                                          | -       |
 | `--reset-on-completion`         | With --auto-run: uncheck every task when the run finishes                                                                                                                    | -       |
 | `--loop`                        | With --auto-run: re-run the documents once every task is checked off                                                                                                         | -       |
@@ -1512,6 +1514,8 @@ Create a scheduled task (or --list / --cancel / --reschedule / --pause)
 | `--worktree-path <path>`        | With --auto-run: run in the worktree already on disk at this path                                                                                                            | -       |
 | `--base-branch <ref>`           | With a worktree flag: ref a new branch is cut from, and the pull request target                                                                                              | -       |
 | `--create-pr`                   | With a worktree flag: open a pull request when the run finishes                                                                                                              | -       |
+| `--tab <tab-id>`                | Deliver the prompt into this existing AI tab of --agent (waits behind a busy turn, marks the tab unread, never moves the view; a closed tab falls back to a new tab + toast) | -       |
+| `--here`                        | Like --tab, for the AI tab this command runs from (an agent scheduling its own follow-up); --agent defaults to that agent                                                    | -       |
 | `--notify`                      | Show a toast notification when the task fires                                                                                                                                | -       |
 | `--sticky`                      | Make the notify toast sticky (requires --notify)                                                                                                                             | -       |
 | `-m, --message <text>`          | Body for the notify toast (defaults to label/prompt)                                                                                                                         | -       |
@@ -1809,7 +1813,7 @@ Copy this maestro-cli to the remote (with Node.js and SQLite for the remote's pl
 | --------------------- | ------------------------------------------------------------------------------------------- | ------- |
 | `--start`             | Start the host on the remote once the CLI is in place                                       | -       |
 | `--force`             | Install even over a maestro-cli that Maestro did not install there                          | -       |
-| `--restart`           | Replace a running host on an older version: stop it, upgrade, start                         | -       |
+| `--restart`           | Replace a running host on an older version: stop it, upgrade, start it                      | -       |
 | `--no-service`        | Do not register the host with the remote service manager (systemd user unit, launchd agent) | -       |
 | `--timeout <seconds>` | Give up on the install after this many seconds (default 600)                                | -       |
 | `--json`              | Output as JSON (for scripting)                                                              | -       |
@@ -1921,6 +1925,24 @@ Force the desktop to reconnect to a peer and reload its agent list
 | -------- | ------------------------------ | ------- |
 | `--json` | Output as JSON (for scripting) | -       |
 
+## `maestro-cli federation conflicts`
+
+List hosted agents' settings that this machine and the host both changed (exit 1 while any wait)
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+## `maestro-cli federation resolve <agent> <field>`
+
+Settle one settings conflict of a hosted agent (peer:agent): take the host's value, keep this machine's, or send a merged text
+
+| Option           | Description                                          | Default |
+| ---------------- | ---------------------------------------------------- | ------- |
+| `--take <side>`  | host or local                                        | -       |
+| `--value <text>` | A merged text to use instead (free-text fields only) | -       |
+| `--json`         | Output as JSON (for scripting)                       | -       |
+
 ## `maestro-cli install-command <provider>`
 
 Print the command that installs a provider CLI (e.g. codex) on this platform, for an agent whose CLI is missing
@@ -1956,27 +1978,28 @@ Print the full command reference (Markdown, or --format json)
 
 Create a new agent in the Maestro desktop app
 
-| Option                            | Description                                                                                                                        | Default         |
-| --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | --------------- |
-| `-d, --cwd <path>`                | Working directory for the agent                                                                                                    | -               |
-| `-t, --type <type>`               | Agent type (claude-code, codex, gemini-cli, antigravity, qwen3-coder, opencode, factory-droid, hermes, pi, copilot-cli, omp, grok) | `"claude-code"` |
-| `-g, --group <id>`                | Group ID to assign the agent to                                                                                                    | -               |
-| `--nudge <message>`               | Nudge message appended to every user message                                                                                       | -               |
-| `--new-session-message <message>` | Message prefixed to first message in new sessions                                                                                  | -               |
-| `--custom-path <path>`            | Custom binary path for the agent                                                                                                   | -               |
-| `--custom-args <args>`            | Custom CLI arguments for the agent                                                                                                 | -               |
-| `--env <KEY=VALUE>`               | Environment variable (repeatable)                                                                                                  | `[]`            |
-| `--model <model>`                 | Model override (e.g., sonnet, opus)                                                                                                | -               |
-| `--effort <level>`                | Effort/reasoning level override                                                                                                    | -               |
-| `--context-window <size>`         | Context window size in tokens                                                                                                      | -               |
-| `--provider-path <path>`          | Custom provider path                                                                                                               | -               |
-| `--ssh-remote <id-or-name>`       | SSH remote (ID or name) for remote execution                                                                                       | -               |
-| `--ssh-cwd <path>`                | Working directory on the SSH remote (the agent runs there; defaults to --cwd)                                                      | -               |
-| `--sync-history-to-remote <bool>` | Sync history entries to .maestro/history/ on the remote host (true/false; requires --ssh-remote)                                   | -               |
-| `--auto-run-folder <path>`        | Path to the agent Auto Run / playbooks folder (overrides the default &lt;cwd>/.maestro/playbooks)                                  | -               |
-| `--background`                    | Create the agent without selecting it (Left Bar selection stays put)                                                               | -               |
-| `--focus`                         | Select the new agent after creating it (default)                                                                                   | -               |
-| `--json`                          | Output as JSON (for scripting)                                                                                                     | -               |
+| Option                            | Description                                                                                                                              | Default         |
+| --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | --------------- |
+| `-d, --cwd <path>`                | Working directory for the agent                                                                                                          | -               |
+| `-t, --type <type>`               | Agent type (claude-code, codex, gemini-cli, antigravity, qwen3-coder, opencode, kilo, factory-droid, hermes, pi, copilot-cli, omp, grok) | `"claude-code"` |
+| `-g, --group <id>`                | Group ID to assign the agent to                                                                                                          | -               |
+| `--nudge <message>`               | Nudge message appended to every user message                                                                                             | -               |
+| `--new-session-message <message>` | Message prefixed to first message in new sessions                                                                                        | -               |
+| `--custom-path <path>`            | Custom binary path for the agent                                                                                                         | -               |
+| `--custom-args <args>`            | Custom CLI arguments for the agent                                                                                                       | -               |
+| `--env <KEY=VALUE>`               | Environment variable (repeatable)                                                                                                        | `[]`            |
+| `--model <model>`                 | Model override (e.g., sonnet, opus)                                                                                                      | -               |
+| `--effort <level>`                | Effort/reasoning level override                                                                                                          | -               |
+| `--context-window <size>`         | Context window size in tokens                                                                                                            | -               |
+| `--provider-path <path>`          | Custom provider path                                                                                                                     | -               |
+| `--codex-transport <transport>`   | Codex transport: app-server (default, streams reasoning and enables steering) \| exec (Codex only)                                       | -               |
+| `--ssh-remote <id-or-name>`       | SSH remote (ID or name) for remote execution                                                                                             | -               |
+| `--ssh-cwd <path>`                | Working directory on the SSH remote (the agent runs there; defaults to --cwd)                                                            | -               |
+| `--sync-history-to-remote <bool>` | Sync history entries to .maestro/history/ on the remote host (true/false; requires --ssh-remote)                                         | -               |
+| `--auto-run-folder <path>`        | Path to the agent Auto Run / playbooks folder (overrides the default &lt;cwd>/.maestro/playbooks)                                        | -               |
+| `--background`                    | Create the agent without selecting it (Left Bar selection stays put)                                                                     | -               |
+| `--focus`                         | Select the new agent after creating it (default)                                                                                         | -               |
+| `--json`                          | Output as JSON (for scripting)                                                                                                           | -               |
 
 ## `maestro-cli duplicate-agent <agent>`
 
@@ -2057,11 +2080,12 @@ Create a new agent in a git worktree branched off an existing parent agent
 
 ## `maestro-cli remove-agent <agent-id>`
 
-Remove an agent from the Maestro desktop app
+Remove an agent from the Maestro desktop app, or, given peer:agent, from that peer's host
 
-| Option   | Description                    | Default |
-| -------- | ------------------------------ | ------- |
-| `--json` | Output as JSON (for scripting) | -       |
+| Option    | Description                                                                 | Default |
+| --------- | --------------------------------------------------------------------------- | ------- |
+| `--force` | Remove it even while it runs a turn (the turn stops and its answer is lost) | -       |
+| `--json`  | Output as JSON (for scripting)                                              | -       |
 
 ## `maestro-cli update-agent <agent-id>`
 
@@ -2085,7 +2109,7 @@ Update an existing agent's group, working directory, and per-agent settings
 | `--context-window <size>`          | Context window size in tokens (0 or "none" clears)                                                                                  | -       |
 | `--token-source <mode>`            | Claude token source: api \| tui \| dynamic (Claude Code agents only)                                                                | -       |
 | `--maestro-p-path <path>`          | Override the maestro-p binary path (empty string clears)                                                                            | -       |
-| `--codex-transport <transport>`    | Codex transport: exec \| app-server (experimental, enables steering; Codex only)                                                    | -       |
+| `--codex-transport <transport>`    | Codex transport: app-server (default, streams reasoning and enables steering) \| exec (Codex only)                                  | -       |
 | `--bookmark <bool>`                | Bookmark the agent in the Left Bar (true/false)                                                                                     | -       |
 | `--provider <type>`                | Switch to another provider; tabs keep their transcripts and start fresh conversations there                                         | -       |
 | `--convert`                        | With --provider: also convert owned conversations and selected project knowledge (opt-in; implied by the translation options below) | -       |
@@ -2500,10 +2524,6 @@ Update an existing SSH remote configuration
 
 Only supplied fields change. `--env` and `--ssh-option` merge with existing values; use `--clear-env` or `--clear-ssh-options` to start from empty. `--disable-*` keeps a value but stops passing it to SSH; `--enable-*` restores it. Clearing also removes disabled entries. JSON output includes `sshOptions`, disabled entries, and `resolvedSshOptions` (the effective options including defaults).
 
-Federation is opportunistic: every remote takes part unless `--federation off` opts it out, and only the opt-out is stored. A remote with Federation off is never probed for a `maestro-cli host`. `list ssh-remotes --json` and `update-ssh-remote --json` report `federation`.
-
-`--keep-turns on` lets a turn on this remote outlive a lost link: the agent keeps running on the remote and Maestro reattaches to its output when the link is back. It is off by default, and only `on` is stored. The JSON output reports `keepTurnsOnDisconnect`. See [SSH Remote Execution](/ssh-remote-execution).
-
 ## `maestro-cli remove-ssh-remote <remote-id>`
 
 Remove an SSH remote configuration
@@ -2522,18 +2542,9 @@ Test an SSH remote connection and report what the remote answered
 | `--timeout <seconds>`   | Give up after this many seconds                      | `60`    |
 | `--json`                | Output as JSON (for scripting)                       | -       |
 
-`test-ssh-remote` uses the same connection options as agent spawning and prints the remote hostname, so tunnel and `ProxyCommand` errors can be caught during setup. It also works while the desktop is closed.
-
 ## `maestro-cli ssh-remote-status`
 
 List SSH remotes the running app holds as unreachable, or re-check one (the dialog's "Check Now")
-
-When a remote stops answering, the desktop shows one "Can't reach ... over SSH"
-dialog for it and probes it every 30 seconds until it returns. This reads that
-state from the running app. `--check` probes the remote now; when the host
-answers, the dialog closes in every window. Exits 2 when the checked remote is
-still unreachable. Needs the desktop running; use `test-ssh-remote` when it is
-not.
 
 | Option                | Description                                               | Default |
 | --------------------- | --------------------------------------------------------- | ------- |
@@ -2543,10 +2554,6 @@ not.
 ## `maestro-cli logs`
 
 Show the running app's system log (the System Log Viewer), or clear it
-
-Reads the same in-memory buffer the System Log Viewer shows. `--level` is a
-floor (`warn` shows warnings and errors). `--clear` is the viewer's Clear
-button. Needs the desktop running.
 
 | Option                | Description                                          | Default |
 | --------------------- | ---------------------------------------------------- | ------- |
@@ -2561,17 +2568,12 @@ button. Needs the desktop running.
 
 Show whether the installed Claude Code passed the TUI canary (one real maestro-p turn the app runs after every Claude Code update); --run runs it now
 
-Claude Code updates itself while Maestro runs, and a release can change the
-TUI that agents on the interactive token source drive. After every Claude Code
-(or Maestro) version change, the running app runs one small maestro-p turn with
-the flags real agents use and raises a toast when it fails. This reads the last
-result, including what Claude Code showed on a failure. Exits 2 when the last
-result is a failure. Needs the desktop running.
-
 | Option   | Description                                         | Default |
 | -------- | --------------------------------------------------- | ------- |
 | `--run`  | Run the canary now; exits 2 if Claude Code fails it | -       |
 | `--json` | Output as JSON (for scripting)                      | -       |
+
+`test-ssh-remote` uses the same connection options as agent spawning and prints the remote hostname, so tunnel and `ProxyCommand` errors can be caught during setup. It also works while the desktop is closed.
 
 ## `maestro-cli display`
 
@@ -3634,8 +3636,8 @@ Show one window of a table's or view's rows, paged with LIMIT/OFFSET and optiona
 
 | Option            | Description                                                                                                                            | Default |
 | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------- | ------- |
-| `--offset <n>`    | Rows to skip                                                                                                                           | `0`     |
-| `--limit <n>`     | Rows to show (at most 1000)                                                                                                            | `50`    |
+| `--offset <n>`    | Rows to skip                                                                                                                           | `"0"`   |
+| `--limit <n>`     | Rows to show (at most 1000)                                                                                                            | `"50"`  |
 | `--sort <column>` | Sort by this column (server side, ties broken by rowid or primary key)                                                                 | -       |
 | `--desc`          | Sort descending (needs --sort)                                                                                                         | -       |
 | `--filter <expr>` | Filter rows in SQLite, in the viewer's filter language (e.g. "status = active and price > 100", or a bare word to search every column) | -       |
@@ -3674,8 +3676,8 @@ Run one read-only statement (SELECT, WITH, VALUES, EXPLAIN, or a read PRAGMA) th
 | `--param-number <name=value>` | Bind a parameter as a number (repeatable)                                                                                                                                                                                                                                                                                                                        | `[]`    |
 | `--param-null <name>`         | Bind a parameter as NULL (repeatable)                                                                                                                                                                                                                                                                                                                            | `[]`    |
 | `--plan`                      | Show the statement's EXPLAIN QUERY PLAN as a tree instead of its rows (full scans, index searches, temporary sorts); nothing is read from the tables                                                                                                                                                                                                             | -       |
-| `--offset <n>`                | Result rows to skip (not with --plan or --output)                                                                                                                                                                                                                                                                                                                | `0`     |
-| `--limit <n>`                 | Rows to show (at most 1000; not with --plan or --output)                                                                                                                                                                                                                                                                                                         | `50`    |
+| `--offset <n>`                | Result rows to skip (not with --plan or --output)                                                                                                                                                                                                                                                                                                                | `"0"`   |
+| `--limit <n>`                 | Rows to show (at most 1000; not with --plan or --output)                                                                                                                                                                                                                                                                                                         | `"50"`  |
 | `--output <file>`             | Write EVERY row to this file instead, whole (Query mode's Export): CSV, or JSON Lines for a .jsonl / .ndjson name; the app writes it                                                                                                                                                                                                                             | -       |
 | `--format <format>`           | Export format: csv or jsonl (default: from the --output name)                                                                                                                                                                                                                                                                                                    | -       |
 | `--enable-editing`            | Lift the read-only assertion for this one run, as the viewer's Enable editing does in Query mode: a statement that changes the database (INSERT, UPDATE, DELETE, CREATE, DROP, ALTER, ...) runs once in a transaction of its own, the session's first change backing the file up beside itself first. ATTACH, DETACH, VACUUM INTO, and BEGIN/COMMIT stay refused | -       |
@@ -3698,7 +3700,7 @@ List every write made to a database through Maestro, newest first, as the viewer
 
 | Option        | Description                               | Default |
 | ------------- | ----------------------------------------- | ------- |
-| `--limit <n>` | Writes to show, newest first              | `20`    |
+| `--limit <n>` | Writes to show, newest first              | `"20"`  |
 | `--clear`     | Forget the database's whole statement log | -       |
 | `--json`      | Output as JSON (for scripting)            | -       |
 
@@ -3761,7 +3763,7 @@ Run several statements in ONE transaction, the way the viewer's Begin transactio
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------------- | ------- |
 | `--commit`         | Commit at the end, when every statement ran                                                                                     | -       |
 | `--rollback`       | Roll back at the end: see what the statements do, keep nothing                                                                  | -       |
-| `--limit <n>`      | Rows to show per statement that returns rows (at most 1000)                                                                     | `50`    |
+| `--limit <n>`      | Rows to show per statement that returns rows (at most 1000)                                                                     | `"50"`  |
 | `--enable-editing` | Unlock editing for this one call (the tab's "Enable editing"); the session's first change backs the file up beside itself first | -       |
 | `--json`           | Output as JSON (for scripting)                                                                                                  | -       |
 

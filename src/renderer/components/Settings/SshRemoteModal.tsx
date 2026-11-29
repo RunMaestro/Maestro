@@ -833,8 +833,8 @@ export function SshRemoteModal({
 
 				<SwitchRow
 					theme={theme}
-					label="Federation"
-					description="Look for a Maestro host on this remote and mirror its agents, so they keep working while this machine sleeps. Off: Maestro never probes this remote for a host."
+					label="Hosted agents"
+					description="Agents can run on a Maestro host on this remote and keep working while this machine sleeps. Off: Maestro never probes this remote for a host."
 					checked={federation}
 					onChange={setFederation}
 					testId="ssh-remote-federation-toggle"

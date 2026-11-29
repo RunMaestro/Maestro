@@ -1514,26 +1514,29 @@ describe('useRemoteHandlers', () => {
 	// ========================================================================
 
 	describe('handleRemoteCommand - AI mode edge cases', () => {
-		it('supports codex agent type for AI mode', async () => {
-			const session = createMockSession({ inputMode: 'ai', toolType: 'codex' as any });
-			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' } as any);
-			const deps = createMockDeps({ sessionsRef: { current: [session] } });
+		it.each(['exec', 'app-server', undefined] as const)(
+			'passes the Codex transport preference %s to the bound native spawn',
+			async (codexTransport) => {
+				const session = createMockSession({ inputMode: 'ai', toolType: 'codex', codexTransport });
+				useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' } as any);
+				const deps = createMockDeps({ sessionsRef: { current: [session] } });
 
-			renderHook(() => useRemoteHandlers(deps));
-			const handler = getRemoteCommandHandler();
+				renderHook(() => useRemoteHandlers(deps));
+				const handler = getRemoteCommandHandler();
 
-			await act(async () => {
-				await handler(
-					new CustomEvent('maestro:remoteCommand', {
-						detail: { sessionId: 'session-1', command: 'help me', inputMode: 'ai' },
-					})
+				await act(async () => {
+					await handler(
+						new CustomEvent('maestro:remoteCommand', {
+							detail: { sessionId: 'session-1', command: 'help me', inputMode: 'ai' },
+						})
+					);
+				});
+
+				expect(window.maestro.process.spawn).toHaveBeenCalledWith(
+					expect.objectContaining({ prompt: 'help me', toolType: 'codex', codexTransport })
 				);
-			});
-
-			expect(window.maestro.process.spawn).toHaveBeenCalledWith(
-				expect.objectContaining({ prompt: 'help me', toolType: 'codex' })
-			);
-		});
+			}
+		);
 
 		it('supports opencode agent type for AI mode', async () => {
 			const session = createMockSession({ inputMode: 'ai', toolType: 'opencode' as any });
@@ -2555,8 +2558,12 @@ describe('useRemoteHandlers', () => {
 			['additional directories revoked', 'dispatch-target-changed'],
 			['custom executable changed', 'dispatch-target-changed'],
 			['custom arguments changed', 'dispatch-target-changed'],
+			['Codex transport changed', 'dispatch-target-changed'],
 		])('refuses an initially selected tab %s during preparation', async (change, reason) => {
-			const session = createMockSession();
+			const session =
+				change === 'Codex transport changed'
+					? createMockSession({ toolType: 'codex', codexTransport: 'exec' })
+					: createMockSession();
 			session.additionalDirectories = [{ path: 'fixture-directory', read: true, write: true }];
 			session.customPath = 'fixture-provider';
 			session.customArgs = '--fixture-flag';
@@ -2577,6 +2584,7 @@ describe('useRemoteHandlers', () => {
 			if (change === 'additional directories revoked') latest.additionalDirectories = [];
 			if (change === 'custom executable changed') latest.customPath = 'new-provider';
 			if (change === 'custom arguments changed') latest.customArgs = '';
+			if (change === 'Codex transport changed') latest.codexTransport = 'app-server';
 
 			await act(async () => {
 				const pending = getRemoteCommandHandler()(

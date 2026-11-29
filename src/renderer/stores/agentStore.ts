@@ -859,6 +859,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 					sessionCustomEffort: turnEffort,
 					sessionCustomContextWindow: session.customContextWindow,
 					sessionSshRemoteConfig: session.sessionSshRemoteConfig,
+					codexTransport: session.codexTransport,
 				});
 				// A spawn refused before it starts (an SSH remote that does not
 				// resolve) has no process, so no exit will ever settle this tab: it
@@ -960,6 +961,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 						sessionCustomEffort: turnEffort,
 						sessionCustomContextWindow: session.customContextWindow,
 						sessionSshRemoteConfig: session.sessionSshRemoteConfig,
+						codexTransport: session.codexTransport,
 					});
 					if (result?.success === false) {
 						throw new Error(
@@ -1088,6 +1090,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 						sessionCustomEffort: turnEffort,
 						sessionCustomContextWindow: session.customContextWindow,
 						sessionSshRemoteConfig: session.sessionSshRemoteConfig,
+						codexTransport: session.codexTransport,
 					});
 					if (result?.success === false) {
 						throw new Error(
