@@ -160,7 +160,12 @@ export class MemoryCommandDraftService {
 	}
 
 	private async authorize(request: Request, states: Status[], signal?: AbortSignal): Promise<void> {
-		const generator = await this.generator(request, signal);
+		const generator = await this.generator(request, signal).catch((error) => {
+			// A configured route may disappear as well as rotate.
+			if (!signal?.aborted && this.current(request, states).generatorBinding)
+				request.diagnostic = 'MemoryCommandGeneratorChanged';
+			throw error;
+		});
 		const active = this.current(request, states);
 		if (active.generatorBinding !== generator.binding) {
 			request.diagnostic = 'MemoryCommandGeneratorChanged';
@@ -263,7 +268,8 @@ export class MemoryCommandDraftService {
 	/** Replace the viewer's cancellable request; an authorized write may finish independently. */
 	async register(
 		owner: MemoryCommandDraftOwner,
-		value: unknown
+		value: unknown,
+		confirmBinding?: (binding: string | undefined) => boolean
 	): Promise<MemoryCommandDraftStatus> {
 		try {
 			validateMemoryCommandSelection(value);
@@ -307,13 +313,26 @@ export class MemoryCommandDraftService {
 		const budget = AbortSignal.timeout(CODEX_STARTUP_TIMEOUT_MS);
 		try {
 			await untilMemoryDraftStops(budget, async () => {
-				const generator = await this.generator(request, budget);
+				const generator = await this.generator(request, budget).catch((error) => {
+					if (confirmBinding && !budget.aborted) {
+						this.current(request, ['selected']);
+						request.diagnostic = 'MemoryCommandGeneratorChanged';
+					}
+					throw error;
+				});
 				budget.throwIfAborted();
-				this.current(request, ['selected']).generatorBinding = generator.binding;
+				const active = this.current(request, ['selected']);
+				if (confirmBinding && !confirmBinding(generator.binding)) {
+					request.diagnostic = 'MemoryCommandGeneratorChanged';
+					throw new Error(request.diagnostic);
+				}
+				active.generatorBinding = generator.binding;
 				await this.check(request, ['selected'], budget);
 			});
 		} catch (error) {
 			if (request.active) this.finish(request, 'error');
+			if (budget.aborted) throw new Error('MemoryCommandDeadline');
+			if (request.diagnostic) throw new Error(request.diagnostic);
 			throw error;
 		}
 		this.current(request, ['selected']).registered = true;
@@ -487,10 +506,28 @@ export class MemoryCommandDraftService {
 		return { ...privateDraft };
 	}
 
+	/** Bound authorization before delivery or the persistence commit point. */
+	private async authorizePreview(request: Request, state: 'ready' | 'preview'): Promise<void> {
+		const active = this.current(request, [state]);
+		const budget = AbortSignal.timeout(CODEX_STARTUP_TIMEOUT_MS);
+		const signal = active.controller ? AbortSignal.any([budget, active.controller.signal]) : budget;
+		try {
+			await untilMemoryDraftStops(signal, () => this.check(request, [state], signal));
+			signal.throwIfAborted();
+		} catch (error) {
+			if (budget.aborted && request.active === active && request.status === state) {
+				request.diagnostic = 'MemoryCommandDeadline';
+				this.finish(request, 'error');
+			}
+			if (request.diagnostic) throw new Error(request.diagnostic);
+			throw error;
+		}
+	}
+
 	/** Atomically claim the exact validated draft once; the host routes it to this owner only. */
 	async preview(pluginId: string, requestId: string, draft: unknown) {
 		const request = this.owned(pluginId, requestId);
-		await this.check(request, ['ready']);
+		await this.authorizePreview(request, 'ready');
 		this.current(request, ['ready']);
 		if (
 			!isMemoryCommandDraft(draft) ||
@@ -507,7 +544,7 @@ export class MemoryCommandDraftService {
 	/** Re-read only the owner's validated preview, with the same live gates as delivery. */
 	async getPreview(owner: MemoryCommandDraftOwner, requestId: string): Promise<MemoryCommandDraft> {
 		const request = this.hostOwned(owner, requestId);
-		await this.check(request, ['preview']);
+		await this.authorizePreview(request, 'preview');
 		const active = this.current(request, ['preview']);
 		if (!active.draft) throw new Error('MemoryCommandUnavailable');
 		active.previewObserved = true;
@@ -526,7 +563,7 @@ export class MemoryCommandDraftService {
 		if (active.savePending) throw new Error('MemoryCommandInvalid');
 		active.savePending = true;
 		try {
-			await this.check(request, ['preview']);
+			await this.authorizePreview(request, 'preview');
 			this.current(request, ['preview']);
 			this.authorizeOwner(request, active);
 			if (

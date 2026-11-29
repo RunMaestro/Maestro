@@ -216,6 +216,8 @@ function MemoryViewerBody(
 		sessions.find((session) => session.id === generatorId) ??
 		(activeSession?.id === generatorId ? activeSession : undefined);
 	const [commandSelection, setCommandSelection] = useState<MemoryCommandSelection | null>(null);
+	const [preparedRoute, setPreparedRoute] = useState<MemoryCommandAvailability['route']>();
+	const [routeCheck, setRouteCheck] = useState(0);
 	const [draftError, setDraftError] = useState<string | null>(null);
 	const [viewerId] = useState(generateId);
 	const [draftAvailability, setDraftAvailability] = useState<MemoryCommandAvailability>({
@@ -236,6 +238,7 @@ function MemoryViewerBody(
 		setGenerating(false);
 		setValidatedDraft(null);
 		setCommandSelection(null);
+		setPreparedRoute(undefined);
 		const target = activeDraftViewer.current;
 		activeDraftViewer.current = null;
 		if (target)
@@ -254,12 +257,18 @@ function MemoryViewerBody(
 		if (!isDraftSource || !pluginsEnabled) return;
 		let disposed = false;
 		let check = 0;
+		let lastReceipt: string | undefined;
 		const refresh = () => {
 			const version = ++check;
 			void window.maestro.memory
 				.commandAvailability?.(generatorId)
 				.then((result) => {
-					if (!disposed && version === check) setDraftAvailability(result);
+					if (disposed || version !== check) return;
+					const receipt = result.route?.receipt;
+					if (receipt && lastReceipt && receipt !== lastReceipt)
+						setDraftError(MEMORY_COMMAND_DIAGNOSTICS.MemoryCommandGeneratorChanged);
+					if (receipt) lastReceipt = receipt;
+					setDraftAvailability(result);
 				})
 				.catch(() => {
 					if (!disposed && version === check)
@@ -274,7 +283,7 @@ function MemoryViewerBody(
 			off?.();
 			window.removeEventListener('focus', refresh);
 		};
-	}, [isDraftSource, pluginsEnabled, generatorId]);
+	}, [isDraftSource, pluginsEnabled, generatorId, routeCheck]);
 	useEffect(() => {
 		if (!isDraftSource || !pluginsEnabled) return;
 		const off = window.maestro.memory.onCommandDraft?.((value) => {
@@ -299,7 +308,14 @@ function MemoryViewerBody(
 		};
 	}, [isDraftSource, pluginsEnabled, viewerId, discardDraft]);
 	const generateDraft = async () => {
-		if (!pluginsEnabled || !commandSelection || draftActive.current) return;
+		if (
+			!pluginsEnabled ||
+			!commandSelection ||
+			!preparedRoute ||
+			preparedRoute.receipt !== draftAvailability.route?.receipt ||
+			draftActive.current
+		)
+			return;
 		const version = ++draftVersion.current;
 		const requestViewer = `${viewerId}-${version}`;
 		activeDraftViewer.current = requestViewer;
@@ -307,9 +323,18 @@ function MemoryViewerBody(
 		setGenerating(true);
 		setDraftError(null);
 		try {
-			const result = await window.maestro.memory.generateCommand(requestViewer, commandSelection);
+			const result = await window.maestro.memory.generateCommand(
+				requestViewer,
+				commandSelection,
+				preparedRoute.receipt
+			);
 			if (version !== draftVersion.current) return;
 			if (result.status !== 'preview') {
+				if (result.diagnostic === 'MemoryCommandGeneratorChanged') {
+					discardDraft();
+					setDraftAvailability({ status: 'plugin-unavailable' });
+					setRouteCheck((count) => count + 1);
+				}
 				setValidatedDraft(null);
 				setDraftError(
 					result.diagnostic
@@ -608,6 +633,7 @@ function MemoryViewerBody(
 					}
 				)
 			);
+			setPreparedRoute(draftAvailability.route);
 		} catch (error) {
 			if (alive.current && version === draftVersion.current) {
 				setDraftError(error instanceof Error ? error.message : 'Cannot capture memory snapshot');
@@ -1256,14 +1282,18 @@ function MemoryViewerBody(
 							Snapshot selected: {commandSelection.sourceRef.relativePath} · Source:{' '}
 							{commandSelection.sourceRef.sourceAgentId} · Generator:{' '}
 							{commandSelection.generator.agentId} ·{' '}
-							{draftAvailability.route ? `Model: ${draftAvailability.route.model} · ` : ''}
+							{preparedRoute ? `${preparedRoute.model} · ${preparedRoute.endpoint} · ` : ''}
 							{commandSelection.selection ? 'Selected text' : 'Whole file'} ·{' '}
 							{commandSelection.dirty ? 'Local changes' : 'Loaded source'}
 							<HeaderActionButton
 								theme={theme}
 								onClick={generateDraft}
 								disabled={
-									draftAvailability.status !== 'available' || generating || !!validatedDraft
+									!preparedRoute ||
+									draftAvailability.status !== 'available' ||
+									draftAvailability.route?.receipt !== preparedRoute.receipt ||
+									generating ||
+									!!validatedDraft
 								}
 							>
 								{generating ? 'Generating command…' : 'Generate command'}

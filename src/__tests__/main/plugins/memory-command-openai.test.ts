@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import {
 	memoryDraftGenerator,
+	memoryDraftRouteBinding,
 	runMemoryDraftOpenAI,
 } from '../../../main/plugins/memory-command-openai';
 import { createPluginHeadlessAgentRunner } from '../../../main/plugins/plugin-headless-agent-runner';
@@ -96,6 +97,13 @@ describe('bounded tool-free Responses transport', () => {
 		if ('diagnostic' in value) throw new Error(value.diagnostic);
 		return value;
 	}
+	it('changes the host route identity on model changes and on credential-only rotations', async () => {
+		const original = await configured();
+		const binding = memoryDraftRouteBinding(original);
+		expect(memoryDraftRouteBinding({ ...original })).toBe(binding);
+		expect(memoryDraftRouteBinding({ ...original, model: 'next-model' })).not.toBe(binding);
+		expect(memoryDraftRouteBinding({ ...original, apiKey: 'sk-next-fixture' })).not.toBe(binding);
+	});
 	it('delivers one tool-free request with the dedicated credential through real HTTP to a loopback fixture', async () => {
 		let captured: unknown;
 		const server = createServer(async (req, res) => {
@@ -134,6 +142,39 @@ describe('bounded tool-free Responses transport', () => {
 				},
 			});
 		} finally {
+			server.closeAllConnections();
+			await new Promise<void>((resolve, reject) =>
+				server.close((error) => (error ? reject(error) : resolve()))
+			);
+		}
+	});
+	it('aborts a stalled loopback body using the caller signal after headers arrive', async () => {
+		const server = createServer((_req, res) => {
+			res.writeHead(200, { 'Content-Type': 'application/json' });
+			res.write('{');
+		});
+		server.listen(0, '127.0.0.1');
+		await once(server, 'listening');
+		const { port } = server.address() as { port: number };
+		const nativeFetch = globalThis.fetch;
+		let headers!: () => void;
+		const receivedHeaders = new Promise<void>((resolve) => {
+			headers = resolve;
+		});
+		vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+			expect(url).toBe(endpoint);
+			const response = await nativeFetch(`http://127.0.0.1:${port}/v1/responses`, init);
+			headers();
+			return response;
+		});
+		const controller = new AbortController();
+		try {
+			const pending = runMemoryDraftOpenAI(await configured(), input, controller.signal);
+			await receivedHeaders;
+			controller.abort();
+			expect(await pending).toMatchObject({ error: 'MemoryCommandDeadline' });
+		} finally {
+			controller.abort();
 			server.closeAllConnections();
 			await new Promise<void>((resolve, reject) =>
 				server.close((error) => (error ? reject(error) : resolve()))

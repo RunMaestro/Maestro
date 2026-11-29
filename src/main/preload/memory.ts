@@ -10,7 +10,7 @@ import type {
  * Preload API for agent memory (Claude Code per project, Codex per account).
  *
  * Exposes the window.maestro.memory namespace. Backed by IPC handlers
- * registered in src/main/ipc/handlers/memory.ts.
+ * registered in src/main/ipc/handlers/memory.ts and the native draft workflow.
  */
 
 import type { MemoryCommandSourceRef } from '../../shared/memoryCommandDraft';
@@ -23,9 +23,10 @@ export function createMemoryApi() {
 			ipcRenderer.invoke('memory:command:availability', generatorId),
 		generateCommand: (
 			viewerId: string,
-			selection: MemoryCommandSelection
+			selection: MemoryCommandSelection,
+			routeReceipt: string
 		): Promise<MemoryCommandDraftStatus> =>
-			ipcRenderer.invoke('memory:command:generate', viewerId, selection),
+			ipcRenderer.invoke('memory:command:generate', viewerId, selection, routeReceipt),
 		commandStatus: (viewerId: string, requestId: string): Promise<MemoryCommandDraftStatus> =>
 			ipcRenderer.invoke('memory:command:status', viewerId, requestId),
 		cancelCommand: (viewerId: string, requestId: string): Promise<boolean> =>

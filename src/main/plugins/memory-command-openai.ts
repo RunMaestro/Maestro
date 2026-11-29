@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { fetchWithTimeout, isFetchTimeoutError } from '../utils/fetchWithTimeout';
 import { canonicalJson } from '../../shared/canonicalJson';
 import { createAsyncKeyringEntry } from '../utils/keyring';
 import type { SessionInfo } from '../../shared/types';
@@ -109,7 +110,7 @@ export async function runMemoryDraftOpenAI(
 
 	let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
 	try {
-		const response = await fetch(config.endpoint, {
+		const response = await fetchWithTimeout(config.endpoint, {
 			method: 'POST',
 			redirect: 'error',
 			credentials: 'omit',
@@ -118,6 +119,7 @@ export async function runMemoryDraftOpenAI(
 			signal,
 		});
 		reader = response.body?.getReader();
+		signal.throwIfAborted();
 		if (!response.ok)
 			return memoryDraftFailure(
 				response.status === 401 || response.status === 403
@@ -139,6 +141,7 @@ export async function runMemoryDraftOpenAI(
 			if (bytes > MAX_RESPONSE_BYTES) return memoryDraftFailure('MemoryCommandOutputTooLarge');
 			output += decoder.decode(part.value, { stream: true });
 		}
+		signal.throwIfAborted();
 		const parsed = JSON.parse(output + decoder.decode());
 		if (parsed?.status !== 'completed' || !Array.isArray(parsed.output))
 			return memoryDraftFailure('MemoryCommandApiOutput');
@@ -156,9 +159,9 @@ export async function runMemoryDraftOpenAI(
 		)
 			return memoryDraftFailure('MemoryCommandApiOutput');
 		return { success: true, response: messages[0].content[0].text, sessionId: null };
-	} catch {
+	} catch (error) {
 		return memoryDraftFailure(
-			signal.aborted
+			signal.aborted || isFetchTimeoutError(error)
 				? 'MemoryCommandDeadline'
 				: reader
 					? 'MemoryCommandApiOutput'

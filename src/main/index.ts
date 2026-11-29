@@ -3122,7 +3122,13 @@ app
 				const route = await getDraftRoute(agentId, signal);
 				return 'diagnostic' in route
 					? { diagnostic: route.diagnostic }
-					: { route: { endpoint: route.endpoint, model: route.model } };
+					: {
+							route: {
+								endpoint: route.endpoint,
+								model: route.model,
+								binding: memoryDraftRouteBinding(route),
+							},
+						};
 			},
 			availability: (agentId) => {
 				const record = pluginManager

@@ -26,6 +26,18 @@ export function registerMemoryCommandCommands(program: Command): void {
 	const run = async (action: string, command: Command, draftRequestId?: string) => {
 		try {
 			const options = command.opts();
+			if (action === 'select' && !/^[a-f0-9]{64}$/.test(options.routeReceipt ?? '')) {
+				console.log(
+					JSON.stringify({
+						success: false,
+						diagnostic: 'MemoryCommandGeneratorChanged',
+						message:
+							'Review memory-command availability and pass its route.receipt with --route-receipt.',
+					})
+				);
+				process.exitCode = 1;
+				return;
+			}
 			let fileValue: unknown;
 			const source: MemoryCommandFileSelection | undefined =
 				action === 'select' && !options.file
@@ -85,6 +97,7 @@ export function registerMemoryCommandCommands(program: Command): void {
 					...(action === 'availability' ? { generatorId: options.generator } : {}),
 					action,
 					viewerId: action === 'availability' ? 'cli' : options.viewer,
+					...(action === 'select' ? { routeReceipt: options.routeReceipt } : {}),
 					...(action === 'availability'
 						? {}
 						: source
@@ -128,6 +141,7 @@ export function registerMemoryCommandCommands(program: Command): void {
 	memory
 		.command('select')
 		.description('Select a saved memory entry or a snapshot JSON file without starting generation')
+		.option('--route-receipt <receipt>', 'Required confirmation from memory-command availability')
 		.option('--agent <id>', 'Source agent ID')
 		.option('--memory <name>', 'Memory Viewer entry name relative to the agent memory root')
 		.option('--generator <id>', 'Configured Codex drafting agent ID')

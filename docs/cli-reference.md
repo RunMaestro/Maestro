@@ -191,17 +191,18 @@ Check the selected agent’s separate API draft route without reading memory or 
 
 Select a saved memory entry or a snapshot JSON file without starting generation
 
-| Option              | Description                                                     | Default |
-| ------------------- | --------------------------------------------------------------- | ------- |
-| `--agent <id>`      | Source agent ID                                                 | -       |
-| `--memory <name>`   | Memory Viewer entry name relative to the agent memory root      | -       |
-| `--generator <id>`  | Configured Codex drafting agent ID                              | -       |
-| `--snapshot <path>` | Use this explicit UTF-8 snapshot of the bound memory entry      | -       |
-| `--start <offset>`  | Start of the selected excerpt in UTF-16 code units              | -       |
-| `--end <offset>`    | Exclusive end of the selected excerpt in UTF-16 code units      | -       |
-| `--file <path>`     | Explicit selection JSON file, instead of agent/memory/generator | -       |
-| `--viewer <id>`     | Workflow owner namespace (reuse for subsequent verbs)           | `"cli"` |
-| `--json`            | Output JSON                                                     | -       |
+| Option                      | Description                                                     | Default |
+| --------------------------- | --------------------------------------------------------------- | ------- |
+| `--agent <id>`              | Source agent ID                                                 | -       |
+| `--memory <name>`           | Memory Viewer entry name relative to the agent memory root      | -       |
+| `--generator <id>`          | Configured Codex drafting agent ID                              | -       |
+| `--route-receipt <receipt>` | Required confirmation from memory-command availability          | -       |
+| `--snapshot <path>`         | Use this explicit UTF-8 snapshot of the bound memory entry      | -       |
+| `--start <offset>`          | Start of the selected excerpt in UTF-16 code units              | -       |
+| `--end <offset>`            | Exclusive end of the selected excerpt in UTF-16 code units      | -       |
+| `--file <path>`             | Explicit selection JSON file, instead of agent/memory/generator | -       |
+| `--viewer <id>`             | Workflow owner namespace (reuse for subsequent verbs)           | `"cli"` |
+| `--json`                    | Output JSON                                                     | -       |
 
 ## `maestro-cli memory-command generate <request-id>`
 

@@ -93,7 +93,7 @@ export function isMemoryCommandDiagnostic(value: unknown): value is MemoryComman
 export interface MemoryCommandAvailability {
 	status: 'available' | 'plugin-unavailable' | 'permission-denied' | 'generator-unavailable';
 	diagnostic?: MemoryCommandDiagnostic;
-	route?: { endpoint: string; model: string };
+	route?: { endpoint: string; model: string; receipt: string };
 }
 
 export interface MemoryCommandDraftStatus {
@@ -290,7 +290,13 @@ export function parseMemoryCommandDraftResponse(response: unknown): MemoryComman
 /** Local CLI secret authenticates the host; viewerId separates concurrent CLI workflows. */
 export type MemoryCommandCliRequest =
 	| { action: 'availability'; viewerId: string; generatorId: unknown }
-	| { action: 'select'; viewerId: string; selection: unknown; source?: unknown }
+	| {
+			action: 'select';
+			viewerId: string;
+			selection: unknown;
+			source?: unknown;
+			routeReceipt?: unknown;
+	  }
 	| {
 			action: 'generate' | 'status' | 'cancel' | 'preview';
 			viewerId: string;

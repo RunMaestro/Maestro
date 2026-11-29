@@ -129,6 +129,11 @@ let draftListener:
 			draft: { command: string; description: string; prompt: string };
 	  }) => void)
 	| undefined;
+const approvedRoute = {
+	endpoint: 'https://api.openai.com/v1/responses',
+	model: 'draft-model',
+	receipt: 'a'.repeat(64),
+};
 const memoryApi = {
 	commandAvailability: vi.fn(
 		async (): Promise<MemoryCommandAvailability> => ({
@@ -330,7 +335,10 @@ describe('MemoryViewer', () => {
 					content: files[0].body,
 					sourceRef: projectRef,
 				});
-				memoryApi.commandAvailability.mockResolvedValue({ status: 'available' });
+				memoryApi.commandAvailability.mockResolvedValue({
+					status: 'available',
+					route: approvedRoute,
+				});
 				memoryApi.generateCommand.mockImplementation(async (viewerId: string) => {
 					draftListener?.({
 						viewerId,
@@ -356,7 +364,7 @@ describe('MemoryViewer', () => {
 				fireEvent.change(screen.getByLabelText('Codex generator'), {
 					target: { value: generator.id },
 				});
-				await waitFor(() => expect(prepare).not.toBeDisabled());
+				await screen.findByText(/Separate OpenAI API · draft-model/);
 				fireEvent.click(prepare);
 				expect(memoryApi.generateCommand).not.toHaveBeenCalled();
 				fireEvent.click(screen.getByRole('button', { name: 'Generate command' }));
@@ -367,7 +375,8 @@ describe('MemoryViewer', () => {
 						sourceRef: projectRef,
 						textSnapshot: files[0].body,
 						generator: expect.objectContaining({ agentId: generator.id, provider: 'codex' }),
-					})
+					}),
+					approvedRoute.receipt
 				);
 				expect(memoryApi.saveCommand).not.toHaveBeenCalled();
 				expect(memoryApi.write).not.toHaveBeenCalled();
@@ -403,7 +412,10 @@ describe('MemoryViewer', () => {
 				togglePlugins(false);
 				files = [files[0]];
 				const baseline = files[0].body;
-				memoryApi.commandAvailability.mockResolvedValue({ status: 'available' });
+				memoryApi.commandAvailability.mockResolvedValue({
+					status: 'available',
+					route: approvedRoute,
+				});
 				renderCodex();
 				await screen.findByTestId('memory-preview');
 				expect(readForCommand).not.toHaveBeenCalled();
@@ -483,7 +495,10 @@ describe('MemoryViewer', () => {
 		});
 
 		it('cancels an active preview when plugins are disabled and allows a fresh draft when enabled', async () => {
-			memoryApi.commandAvailability.mockResolvedValue({ status: 'available' });
+			memoryApi.commandAvailability.mockResolvedValue({
+				status: 'available',
+				route: approvedRoute,
+			});
 			memoryApi.generateCommand.mockImplementation(async (viewerId) => {
 				draftListener?.({
 					viewerId,
@@ -580,7 +595,10 @@ describe('MemoryViewer', () => {
 			expect(screen.queryByText(/Snapshot selected:/)).toBeNull();
 		});
 		it('generates only on the explicit click, receives the host draft and never saves', async () => {
-			memoryApi.commandAvailability.mockResolvedValue({ status: 'available' });
+			memoryApi.commandAvailability.mockResolvedValue({
+				status: 'available',
+				route: approvedRoute,
+			});
 			memoryApi.generateCommand.mockImplementation(async (viewerId: string) => {
 				draftListener?.({
 					viewerId,
@@ -603,7 +621,8 @@ describe('MemoryViewer', () => {
 				expect.objectContaining({
 					textSnapshot: files[0].body,
 					generator: expect.objectContaining({ agentId: session.id }),
-				})
+				}),
+				approvedRoute.receipt
 			);
 			expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
 			expect(memoryApi.write).not.toHaveBeenCalled();
@@ -624,7 +643,10 @@ describe('MemoryViewer', () => {
 			};
 			useSettingsStore.setState({ customAICommands: [old] });
 			vi.mocked(window.maestro.settings.set).mockClear().mockResolvedValue(true);
-			memoryApi.commandAvailability.mockResolvedValue({ status: 'available' });
+			memoryApi.commandAvailability.mockResolvedValue({
+				status: 'available',
+				route: approvedRoute,
+			});
 			let event: Parameters<NonNullable<typeof draftListener>>[0];
 			memoryApi.generateCommand.mockImplementation(async (viewerId: string) => {
 				event = {
@@ -674,7 +696,10 @@ describe('MemoryViewer', () => {
 			'keeps the preview after host save %s without a settings write',
 			async (failure) => {
 				useSettingsStore.setState({ customAICommands: [] });
-				memoryApi.commandAvailability.mockResolvedValue({ status: 'available' });
+				memoryApi.commandAvailability.mockResolvedValue({
+					status: 'available',
+					route: approvedRoute,
+				});
 				memoryApi.generateCommand.mockImplementation(async (viewerId: string) => {
 					draftListener?.({
 						viewerId,
@@ -720,7 +745,10 @@ describe('MemoryViewer', () => {
 						finish = resolve;
 					})
 			);
-			memoryApi.commandAvailability.mockResolvedValue({ status: 'available' });
+			memoryApi.commandAvailability.mockResolvedValue({
+				status: 'available',
+				route: approvedRoute,
+			});
 			let sequence = 0;
 			memoryApi.generateCommand.mockImplementation(async (viewerId: string) => {
 				const requestId = `host-${++sequence}`;
@@ -769,7 +797,10 @@ describe('MemoryViewer', () => {
 			]);
 		});
 		it('discards late replies after cancellation and ignores a different request viewer', async () => {
-			memoryApi.commandAvailability.mockResolvedValue({ status: 'available' });
+			memoryApi.commandAvailability.mockResolvedValue({
+				status: 'available',
+				route: approvedRoute,
+			});
 			let finish!: (value: unknown) => void;
 			memoryApi.generateCommand.mockImplementation(
 				() =>
@@ -825,7 +856,7 @@ describe('MemoryViewer', () => {
 			unmount();
 			memoryApi.commandAvailability.mockResolvedValue({
 				status: 'available',
-				route: { endpoint: 'https://api.openai.com/v1/responses', model: 'draft-model' },
+				route: approvedRoute,
 			});
 			renderCodex();
 			await screen.findByTestId('memory-preview');
@@ -835,6 +866,51 @@ describe('MemoryViewer', () => {
 			fireEvent.click(screen.getByRole('button', { name: 'Prepare command draft' }));
 			expect(screen.getByRole('button', { name: 'Generate command' })).toBeEnabled();
 			expect(memoryApi.generateCommand).not.toHaveBeenCalled();
+		});
+		it('keeps the receipt from Prepare and asks for a new confirmation after host drift', async () => {
+			memoryApi.commandAvailability.mockResolvedValue({
+				status: 'available',
+				route: approvedRoute,
+			});
+			memoryApi.generateCommand.mockResolvedValueOnce({
+				requestId: 'first',
+				status: 'error',
+				diagnostic: 'MemoryCommandGeneratorChanged',
+			});
+			renderCodex();
+			await screen.findByText(/Separate OpenAI API · draft-model/);
+			fireEvent.click(screen.getByRole('button', { name: 'Prepare command draft' }));
+			const nextRoute = { ...approvedRoute, model: 'next-model', receipt: 'b'.repeat(64) };
+			memoryApi.commandAvailability.mockResolvedValue({ status: 'available', route: nextRoute });
+			expect(screen.getByText(/Snapshot selected:/)).toHaveTextContent(approvedRoute.model);
+			fireEvent.click(screen.getByRole('button', { name: 'Generate command' }));
+			await screen.findByText(/The draft route changed/);
+			expect(memoryApi.generateCommand.mock.calls[0][2]).toBe(approvedRoute.receipt);
+			expect(screen.queryByRole('button', { name: 'Generate command' })).toBeNull();
+			expect(memoryApi.generateCommand).toHaveBeenCalledTimes(1);
+			await screen.findByText(/Separate OpenAI API · next-model/);
+			fireEvent.click(screen.getByRole('button', { name: 'Prepare command draft' }));
+			memoryApi.generateCommand.mockResolvedValueOnce({ requestId: 'next', status: 'preview' });
+			fireEvent.click(screen.getByRole('button', { name: 'Generate command' }));
+			expect(memoryApi.generateCommand.mock.calls[1][2]).toBe(nextRoute.receipt);
+		});
+		it('shows a refreshed credential change even when destination and model are unchanged', async () => {
+			memoryApi.commandAvailability.mockResolvedValue({
+				status: 'available',
+				route: approvedRoute,
+			});
+			renderCodex();
+			await screen.findByText(/Separate OpenAI API · draft-model/);
+			fireEvent.click(screen.getByRole('button', { name: 'Prepare command draft' }));
+			const nextRoute = { ...approvedRoute, receipt: 'b'.repeat(64) };
+			memoryApi.commandAvailability.mockResolvedValue({ status: 'available', route: nextRoute });
+			fireEvent.focus(window);
+			await screen.findByText(/The draft route changed/);
+			const generate = screen.getByRole('button', { name: 'Generate command' });
+			expect(generate).toBeDisabled();
+			expect(memoryApi.generateCommand).not.toHaveBeenCalled();
+			fireEvent.click(screen.getByRole('button', { name: 'Prepare command draft' }));
+			expect(screen.getByRole('button', { name: 'Generate command' })).toBeEnabled();
 		});
 		it('shows native source identity and retains current RC memory controls', async () => {
 			const { ref } = renderCodex();

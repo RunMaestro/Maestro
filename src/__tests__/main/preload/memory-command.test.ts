@@ -12,6 +12,14 @@ describe('memory command preload transport', () => {
 		const api = createMemoryApi();
 		await api.commandAvailability('generator');
 		expect(ipcRenderer.invoke).toHaveBeenLastCalledWith('memory:command:availability', 'generator');
+		const selection = {} as Parameters<typeof api.generateCommand>[1];
+		await api.generateCommand('viewer', selection, 'route-receipt');
+		expect(ipcRenderer.invoke).toHaveBeenLastCalledWith(
+			'memory:command:generate',
+			'viewer',
+			selection,
+			'route-receipt'
+		);
 		await api.commandStatus('viewer', 'request');
 		expect(ipcRenderer.invoke).toHaveBeenLastCalledWith(
 			'memory:command:status',

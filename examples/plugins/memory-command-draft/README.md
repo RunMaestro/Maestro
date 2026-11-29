@@ -63,13 +63,20 @@ explicitly selected for drafts. In the OS credential manager, use service
 `maestro.memory-draft.openai` and the agent ID as the account. The credential
 value is a JSON object with `endpoint` set to
 `https://api.openai.com/v1/responses`, `apiKey` set to a dedicated OpenAI
-platform key, and `model` set to its Responses-compatible model ID. Keep the
-credential out of the agent's environment and Codex configuration. Use the
+platform key, and `model` set to its Responses-compatible model ID. You choose
+the dedicated project-scoped API credential and its project. A different key
+identity alone does not establish a separate API project. Keep the credential
+out of the agent's environment and Codex configuration. Maestro validates the
+local format and binds your selection to the displayed destination and model
+and to the current credential identity. It does not search regular auth files
+or global secrets. Use the
 Viewer's availability message or `memory-command availability --generator <id>`
 to check the local entry before selecting a memory. Availability validates the
-local configuration and permissions without contacting OpenAI. Credential,
-project, and model access are checked on the explicit generation request. A
-supported async OS keyring is required. Provision this separate route only
+local configuration and permissions without contacting OpenAI. OpenAI
+authenticates the key and enforces model access on the explicit generation
+request. Maestro does not verify which API project owns the credential. A
+supported async OS keyring is required. A changed model or credential requires
+a fresh route review and explicit selection. Provision this separate route only
 where its own account and API policies permit it.
 
 | Generator configuration                                                                  | Result                                                                                                 |
@@ -111,7 +118,9 @@ CLI secret and the same active plugin, trust, exact generator grants and
 unattended consent as the Viewer. Browser connections cannot use this entry.
 
 ```bash
-maestro-cli memory-command select --agent <source-agent-id> --memory review.md --generator <codex-agent-id> --viewer draft-work --json
+maestro-cli memory-command availability --generator <codex-agent-id> --json
+# Review the destination and model before using route.receipt as shown below.
+maestro-cli memory-command select --agent <source-agent-id> --memory review.md --generator <codex-agent-id> --route-receipt <receipt> --viewer draft-work --json
 maestro-cli memory-command generate <draftRequestId> --viewer draft-work --json
 maestro-cli memory-command status <draftRequestId> --viewer draft-work --json
 maestro-cli memory-command preview <draftRequestId> --viewer draft-work --background --json
@@ -137,7 +146,7 @@ translated knowledge without a previously exported source reference.
 
 The host replaces recognizable absolute paths, URLs, and email addresses with
 placeholders in the selected input and generated preview. Recognizable
-credentials are removed before release to the plugin and rejected in drafts.
+credentials are removed from the host-composed provider input and rejected in drafts.
 An edited draft with recognizable private literals is refused on save. Review
 arbitrary names, labels, and other context in the preview manually.
 The generator choice controls where the selected text is processed. Select only

@@ -3512,6 +3512,7 @@ describe('request-bound memory command draft RPCs', () => {
 	let trusted: boolean;
 	let sourceAllowed: boolean;
 	let hangSource: (() => Promise<void>) | undefined;
+	let hangGenerator: (() => Promise<void>) | undefined;
 	let cleanup: (pluginId: string) => Promise<void>;
 	let invalidateRuns: (pluginId: string) => void;
 	let deps: HostHandlerDeps;
@@ -3558,15 +3559,18 @@ describe('request-bound memory command draft RPCs', () => {
 		trusted = true;
 		sourceAllowed = true;
 		hangSource = undefined;
+		hangGenerator = undefined;
 		service = new MemoryCommandDraftService({
 			getSource: async (id) => {
 				await hangSource?.();
 				return id === 'source' ? { sourceAgentId: id, codexHome: memoryHome } : undefined;
 			},
-			getGenerator: (id) =>
-				id === 'generator'
+			getGenerator: async (id) => {
+				await hangGenerator?.();
+				return id === 'generator'
 					? { agentId: id, provider: 'codex', model: 'stored', effort: 'high' }
-					: undefined,
+					: undefined;
+			},
 			isAllowed: () => sourceAllowed,
 		});
 		spawn = vi.fn(async () => ({
@@ -3617,6 +3621,41 @@ describe('request-bound memory command draft RPCs', () => {
 			opts: { mode: 'draft', requestId, ...extra },
 		};
 	}
+
+	it.each(['deadline', 'cancel'] as const)(
+		'stops commands.openDraft during hanging credential I/O on %s',
+		async (stop) => {
+			const id = await selected();
+			const handlers = buildHostCallHandlers(deps);
+			await handlers['agents.send']!(owner.pluginId, params(id));
+			const budget = new AbortController();
+			const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(budget.signal);
+			let release!: () => void;
+			hangGenerator = () =>
+				new Promise((resolve) => {
+					release = resolve;
+				});
+			try {
+				const pending = handlers['commands.openDraft']!(owner.pluginId, {
+					requestId: id,
+					draft,
+				}).catch((error: Error) => error.message);
+				await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+				if (stop === 'cancel') service.cancelForHost(owner, id);
+				else budget.abort();
+				expect(await pending).toBe(
+					stop === 'cancel' ? 'MemoryCommandCancelled' : 'MemoryCommandDeadline'
+				);
+				hangGenerator = undefined;
+				release();
+				expect(service.getStatus(owner, id).status).toBe(stop === 'cancel' ? 'cancelled' : 'error');
+				expect(preview).not.toHaveBeenCalled();
+				expect(deps.settingsSet).not.toHaveBeenCalled();
+			} finally {
+				timeout.mockRestore();
+			}
+		}
+	);
 
 	it('sends a released selection through the existing runner and accepts exactly its validated preview', async () => {
 		const id = await selected();

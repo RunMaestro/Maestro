@@ -1,6 +1,9 @@
 import { getMemoryCommandCli } from '../../../plugins/plugin-manager-singleton';
 import { readBackgroundField } from '../../../../shared/focusPlacement';
-import type { MemoryCommandCliRequest } from '../../../../shared/memoryCommandDraft';
+import {
+	isMemoryCommandDiagnostic,
+	type MemoryCommandCliRequest,
+} from '../../../../shared/memoryCommandDraft';
 import type { MessageHandlerContext, WebClient, WebClientMessage } from './types';
 
 /** Native-only IPC remains closed to browsers. This entry requires the boot CLI secret. */
@@ -42,6 +45,7 @@ export async function handleMemoryCommand(
 				action,
 				viewerId: message.viewerId,
 				selection: message.selection,
+				routeReceipt: message.routeReceipt,
 				...(message.source !== undefined ? { source: message.source } : {}),
 			};
 		else {
@@ -75,7 +79,15 @@ export async function handleMemoryCommand(
 		// Draft ID must not overwrite the transport correlation ID.
 		const { requestId: draftRequestId, ...payload } = result;
 		respond({ ...payload, draftRequestId });
-	} catch {
-		respond({ success: false, error: 'MemoryCommandUnavailable' });
+	} catch (error) {
+		const diagnostic =
+			error instanceof Error && isMemoryCommandDiagnostic(error.message)
+				? error.message
+				: undefined;
+		respond({
+			success: false,
+			error: 'MemoryCommandUnavailable',
+			...(diagnostic ? { diagnostic } : {}),
+		});
 	}
 }

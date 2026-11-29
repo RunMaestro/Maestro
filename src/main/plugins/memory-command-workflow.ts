@@ -14,7 +14,9 @@ import type { MemoryCommandCliRequest } from '../../shared/memoryCommandDraft';
 import {
 	isMemoryCommandDraft,
 	isMemoryCommandFileSelection,
+	isMemoryCommandDiagnostic,
 	MEMORY_COMMAND_MAX_BYTES,
+	validateMemoryCommandSelection,
 	type MemoryCommandDraft,
 	type MemoryCommandSaveResult,
 } from '../../shared/memoryCommandDraft';
@@ -32,10 +34,13 @@ export interface MemoryCommandWorkflowDeps extends Omit<
 	availability: (
 		generatorAgentId: string
 	) => 'available' | 'plugin-unavailable' | 'permission-denied';
-	generatorAvailability?: (
+	generatorAvailability: (
 		agentId: string,
 		signal: AbortSignal
-	) => Promise<Pick<MemoryCommandAvailability, 'diagnostic' | 'route'>>;
+	) => Promise<
+		| { diagnostic: NonNullable<MemoryCommandAvailability['diagnostic']> }
+		| { route: { endpoint: string; model: string; binding: string } }
+	>;
 	invoke: (requestId: string) => Promise<unknown>;
 	getCommands: () => CustomAICommand[];
 	saveCommands: (commands: CustomAICommand[], senderWebContentsId?: number) => Promise<boolean>;
@@ -48,6 +53,17 @@ export function registerMemoryCommandWorkflow(deps: MemoryCommandWorkflowDeps) {
 	// All local CLI processes holding this boot's secret share one host principal.
 	// Commands reconnect between verbs; socket close must not discard their requests.
 	const cliClientId = `cli-${generateUUID()}`;
+	const routeSecret = randomBytes(32);
+	// Boot-local, opaque receipt for exactly the route read in the availability call.
+	const routeReceipt = (client: string, agentId: string, binding: string) =>
+		createHmac('sha256', routeSecret)
+			.update(canonicalJson([client, agentId, binding]))
+			.digest('hex');
+	const matchesReceipt =
+		(client: string, agentId: string, receipt: unknown) => (binding: string | undefined) =>
+			!!binding &&
+			typeof receipt === 'string' &&
+			routeReceipt(client, agentId, binding) === receipt;
 	const dispatching = new Set<string>();
 	// The native form receives an opaque alias, never authority to choose a CLI owner.
 	let editor:
@@ -117,26 +133,64 @@ export function registerMemoryCommandWorkflow(deps: MemoryCommandWorkflowDeps) {
 		ipcMain.handle(`memory:command:${verb}`, async (event, ...args) => {
 			try {
 				return await action(authenticate(event), ...args);
-			} catch {
+			} catch (error) {
+				if (error instanceof Error && isMemoryCommandDiagnostic(error.message))
+					throw new Error(error.message);
 				throw new Error('MemoryCommandUnavailable');
 			}
 		});
 	};
-	const availability = async (generatorId: unknown): Promise<MemoryCommandAvailability> => {
+	const availability = async (
+		client: string,
+		generatorId: unknown
+	): Promise<MemoryCommandAvailability> => {
 		if (typeof generatorId !== 'string') return { status: 'permission-denied' };
 		const budget = AbortSignal.timeout(CODEX_STARTUP_TIMEOUT_MS);
-		const generator = await untilMemoryDraftStops(budget, async () =>
-			deps.generatorAvailability?.(generatorId, budget)
-		).catch(() => ({ diagnostic: 'MemoryCommandDeadline' as const }));
-		if (generator?.diagnostic)
+		const generator = await untilMemoryDraftStops(budget, () =>
+			deps.generatorAvailability(generatorId, budget)
+		).catch(() => ({
+			diagnostic: budget.aborted
+				? ('MemoryCommandDeadline' as const)
+				: ('MemoryCommandCredentialStore' as const),
+		}));
+		if ('diagnostic' in generator)
 			return { status: 'generator-unavailable', diagnostic: generator.diagnostic };
 		const status = deps.availability(generatorId);
+		const { route } = generator;
 		return {
 			status,
-			...(status === 'available' && generator?.route ? { route: generator.route } : {}),
+			...(status === 'available'
+				? {
+						route: {
+							endpoint: route.endpoint,
+							model: route.model,
+							receipt: routeReceipt(client, generatorId, route.binding),
+						},
+					}
+				: {}),
 		};
 	};
-	handle('availability', (_client, generatorId) => availability(generatorId));
+	handle('availability', availability);
+	const confirmRoute = async (client: string, generatorId: string, receipt: unknown) => {
+		if (deps.availability(generatorId) !== 'available') throw new Error('MemoryCommandDenied');
+		const budget = AbortSignal.timeout(CODEX_STARTUP_TIMEOUT_MS);
+		if (typeof receipt !== 'string' || !/^[a-f0-9]{64}$/.test(receipt))
+			throw new Error('MemoryCommandGeneratorChanged');
+		const generator = await untilMemoryDraftStops(budget, async () =>
+			deps.getGenerator(generatorId, budget)
+		).catch(() => {
+			throw new Error(budget.aborted ? 'MemoryCommandDeadline' : 'MemoryCommandGeneratorChanged');
+		});
+		if (!generator || !matchesReceipt(client, generatorId, receipt)(generator.binding))
+			throw new Error('MemoryCommandGeneratorChanged');
+		if (
+			generator.agentId !== generatorId ||
+			generator.provider !== 'codex' ||
+			deps.availability(generatorId) !== 'available'
+		)
+			throw new Error('MemoryCommandDenied');
+		return generator;
+	};
 	handle('readSource', async (_client, value, filename) => {
 		const target = value as Partial<MemoryTarget> | null;
 		if (
@@ -159,7 +213,13 @@ export function registerMemoryCommandWorkflow(deps: MemoryCommandWorkflowDeps) {
 	const generate = async (binding: MemoryCommandDraftOwner, requestId: string) => {
 		service.getStatus(binding, requestId); // Ownership before any dispatch/replay handling.
 		if (dispatching.has(requestId)) throw new Error('MemoryCommandInvalid');
-		await service.get(binding.pluginId, requestId); // Live checks; no caller-supplied text.
+		try {
+			await service.get(binding.pluginId, requestId); // Live checks; no caller-supplied text.
+		} catch (error) {
+			const { diagnostic } = service.getStatus(binding, requestId);
+			if (diagnostic) throw new Error(diagnostic);
+			throw error;
+		}
 		if (dispatching.has(requestId)) throw new Error('MemoryCommandInvalid');
 		dispatching.add(requestId);
 		const run = async () => {
@@ -181,11 +241,34 @@ export function registerMemoryCommandWorkflow(deps: MemoryCommandWorkflowDeps) {
 		};
 		return { run };
 	};
-	handle('generate', async (client, viewerId, selection) => {
+	handle('generate', async (client, viewerId, selection, receipt) => {
 		const binding = owner(client, viewerId);
-		const status = await service.register(binding, selection);
-		await (await generate(binding, status.requestId)).run();
-		return service.getStatus(binding, status.requestId);
+		validateMemoryCommandSelection(selection);
+		const generatorId = selection.generator.agentId;
+		if (deps.availability(generatorId) !== 'available') throw new Error('MemoryCommandDenied');
+		let requestId: string | undefined;
+		try {
+			const status = await service.register(
+				binding,
+				selection,
+				matchesReceipt(client, generatorId, receipt)
+			);
+			requestId = status.requestId;
+			await (await generate(binding, requestId)).run();
+			return service.getStatus(binding, requestId);
+		} catch (error) {
+			if (requestId) {
+				const status = service.getStatus(binding, requestId);
+				if (status.diagnostic) return status;
+			}
+			if (error instanceof Error && isMemoryCommandDiagnostic(error.message))
+				return {
+					requestId: requestId ?? selection.requestId,
+					status: 'error',
+					diagnostic: error.message,
+				};
+			throw error;
+		}
 	});
 	const requestIdOf = (value: unknown): string => {
 		if (typeof value !== 'string') throw new Error('MemoryCommandInvalid');
@@ -263,7 +346,7 @@ export function registerMemoryCommandWorkflow(deps: MemoryCommandWorkflowDeps) {
 			clients.set(cliClientId, host);
 			const binding = owner(cliClientId, request.viewerId);
 			if (request.action === 'availability') {
-				const status = await availability(request.generatorId);
+				const status = await availability(cliClientId, request.generatorId);
 				return { success: status.status === 'available', ...status };
 			}
 			if (request.action === 'select') {
@@ -272,18 +355,7 @@ export function registerMemoryCommandWorkflow(deps: MemoryCommandWorkflowDeps) {
 					if (selection !== undefined || !isMemoryCommandFileSelection(request.source))
 						throw new Error('MemoryCommandInvalid');
 					const { sourceAgentId, relativePath, generatorAgentId } = request.source;
-					const route = await availability(generatorAgentId);
-					if (route.status !== 'available') return { success: false, ...route };
-					const deadline = AbortSignal.timeout(CODEX_STARTUP_TIMEOUT_MS);
-					const generator = await untilMemoryDraftStops(deadline, async () =>
-						deps.getGenerator(generatorAgentId, deadline)
-					);
-					if (
-						generator?.agentId !== generatorAgentId ||
-						generator.provider !== 'codex' ||
-						deps.availability(generatorAgentId) !== 'available'
-					)
-						throw new Error('MemoryCommandDenied');
+					const generator = await confirmRoute(cliClientId, generatorAgentId, request.routeReceipt);
 					const source = await deps.getSource(sourceAgentId);
 					if (!source || source.sourceAgentId !== sourceAgentId)
 						throw new Error('MemoryCommandUnavailable');
@@ -308,7 +380,12 @@ export function registerMemoryCommandWorkflow(deps: MemoryCommandWorkflowDeps) {
 						},
 					};
 				}
-				const receipt = await service.register(binding, selection);
+				validateMemoryCommandSelection(selection);
+				const receipt = await service.register(
+					binding,
+					selection,
+					matchesReceipt(cliClientId, selection.generator.agentId, request.routeReceipt)
+				);
 				return { success: true, ...receipt };
 			}
 			const requestId = requestIdOf(request.draftRequestId);
@@ -376,3 +453,5 @@ export function registerMemoryCommandWorkflow(deps: MemoryCommandWorkflowDeps) {
 		},
 	};
 }
+import { createHmac, randomBytes } from 'node:crypto';
+import { canonicalJson } from '../../shared/canonicalJson';

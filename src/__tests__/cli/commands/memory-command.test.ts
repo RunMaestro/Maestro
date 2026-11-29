@@ -48,14 +48,27 @@ afterEach(() => {
 	process.exitCode = previousExitCode;
 	vi.restoreAllMocks();
 });
-async function run(args: string[]) {
+const routeReceipt = 'a'.repeat(64);
+async function run(args: string[], confirmRoute = true) {
 	const program = new Command().exitOverride();
 	registerMemoryCommandCommands(program);
-	await program.parseAsync(['memory-command', ...args], { from: 'user' });
+	const confirmation =
+		args[0] === 'select' && confirmRoute ? ['--route-receipt', routeReceipt] : [];
+	await program.parseAsync(['memory-command', ...args, ...confirmation], { from: 'user' });
 	return JSON.parse(String(log.mock.calls.at(-1)?.[0]));
 }
 
 describe('registered memory-command CLI verbs', () => {
+	it('requires explicit confirmation of a displayed route before select', async () => {
+		expect(await run(['select', '--file', 'selection.json'], false)).toMatchObject({
+			success: false,
+			diagnostic: 'MemoryCommandGeneratorChanged',
+			message: expect.stringContaining('--route-receipt'),
+		});
+		expect(process.exitCode).toBe(1);
+		expect(readFile).not.toHaveBeenCalled();
+		expect(sendSimpleCommand).not.toHaveBeenCalled();
+	});
 	it('reports the host diagnosis for an ordinary login without requiring a source', async () => {
 		vi.mocked(sendSimpleCommand).mockResolvedValueOnce({
 			success: false,
@@ -83,7 +96,7 @@ describe('registered memory-command CLI verbs', () => {
 			await run(['select', '--file', './selection.json', '--viewer', 'work', '--json'])
 		).toEqual({ success: true, draftRequestId: 'draft-id', status: 'selected' });
 		expect(sendSimpleCommand).toHaveBeenCalledExactlyOnceWith(
-			{ type: 'memory_command', action: 'select', viewerId: 'work', selection },
+			{ type: 'memory_command', action: 'select', viewerId: 'work', selection, routeReceipt },
 			'memory_command_result'
 		);
 	});
@@ -103,6 +116,7 @@ describe('registered memory-command CLI verbs', () => {
 			{
 				type: 'memory_command',
 				action: 'select',
+				routeReceipt,
 				viewerId: 'cli',
 				source: {
 					sourceAgentId: 'claude-source',
@@ -136,6 +150,7 @@ describe('registered memory-command CLI verbs', () => {
 			{
 				type: 'memory_command',
 				action: 'select',
+				routeReceipt,
 				viewerId: 'cli',
 				source: {
 					sourceAgentId: 'claude-source',
