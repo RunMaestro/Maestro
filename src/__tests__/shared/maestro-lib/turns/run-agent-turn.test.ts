@@ -99,7 +99,11 @@ beforeAll(() => {
 	const root = path.resolve(__dirname, '../../../../../tmp');
 	fs.mkdirSync(root, { recursive: true });
 	const dir = fs.mkdtempSync(path.join(root, 'maestro-run-agent-turn-'));
-	scratch = { dir, cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
+	scratch = {
+		dir,
+		cleanup: () =>
+			fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }),
+	};
 });
 
 afterAll(() => {
@@ -2655,6 +2659,7 @@ if (args[0] === 'app-server') {
 	const threadId = 'codex-thread-1';
 	const turnId = 'codex-turn-1';
 	process.stdin.setEncoding('utf8');
+	process.stdin.on('end', () => process.exit(0));
 	process.stdin.on('data', (chunk) => {
 		buf += chunk;
 		let nl;

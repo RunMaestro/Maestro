@@ -23,7 +23,11 @@
  */
 
 import type { AgentError } from '../../types';
-import { STEERING_TURN_FINISHED_DETAIL, type SteeringResultFrame } from '../../chatSteering';
+import {
+	STEERING_TURN_FINISHED_DETAIL,
+	steeringTextMatches,
+	type SteeringResultFrame,
+} from '../../chatSteering';
 import { isWindows } from '../../platformDetection';
 import { logger } from '../host';
 import { armStdioCloseWatchdog } from '../control/stdio-close-watchdog';
@@ -73,10 +77,42 @@ export const CODEX_APP_SERVER_REQUEST_TIMEOUT_MS = 60_000;
 /** Cap on stderr buffered while holding output during setup. */
 const SETUP_STDERR_LIMIT = 16 * 1024;
 
+/** Aggregate byte cap on translated lines held during setup/starting before commit. */
+export const CODEX_APP_SERVER_HELD_LINES_BYTE_LIMIT = 1024 * 1024;
+
+/** Cap on raw provider error message text included in diagnostic warnings/errors. */
+const DIAGNOSTIC_ERROR_PREVIEW_LIMIT = 500;
+
 type TurnPhase = 'setup' | 'starting' | 'committed' | 'ended';
 
 function softStopStage(): 'interrupt' | 'terminate' {
 	return isWindows() ? 'terminate' : 'interrupt';
+}
+
+function truncatePreview(text: string, limit = DIAGNOSTIC_ERROR_PREVIEW_LIMIT): string {
+	return text.length > limit ? `${text.slice(0, limit)}...` : text;
+}
+
+/** Bounded diagnostic fields for logging a Codex app-server error without dumping huge payloads. */
+function formatCodexErrorForLog(error: unknown): {
+	errorName?: string;
+	rpcCode?: number;
+	error: string;
+} {
+	if (error instanceof CodexRpcRequestError) {
+		return {
+			errorName: error.name,
+			rpcCode: error.code,
+			error: truncatePreview(`${error.method} failed: ${error.message}`),
+		};
+	}
+	if (error instanceof Error) {
+		return {
+			errorName: error.name,
+			error: truncatePreview(`${error.name}: ${error.message}`),
+		};
+	}
+	return { error: truncatePreview(String(error)) };
 }
 
 /** A started fallback `codex exec` turn and its guarded stop controls. */
@@ -100,9 +136,13 @@ export interface CodexAppServerTurnOptions {
 	stopGraceMs?: number;
 	requestTimeoutMs?: number;
 	exitGraceMs?: number;
+	/** Aggregate byte budget for lines held before the turn commits. Default: 1 MiB. */
+	heldLinesByteLimit?: number;
 	clientVersion?: string;
 	signal?: AbortSignal;
 	outcome?: ResolveTurnOutcomeOptions;
+	/** Test seam replacing `startTurn` to control process I/O and chunk boundaries deterministically. */
+	startTurnImpl?: typeof startTurn;
 }
 
 export interface CodexAppServerTurnHandlers {
@@ -133,7 +173,9 @@ export function startCodexAppServerTurn(
 	const stopGraceMs = options.stopGraceMs ?? INTERACTIVE_STOP_GRACE_MS;
 	const requestTimeoutMs = options.requestTimeoutMs ?? CODEX_APP_SERVER_REQUEST_TIMEOUT_MS;
 	const exitGraceMs = options.exitGraceMs ?? stopGraceMs;
+	const heldLinesByteLimit = options.heldLinesByteLimit ?? CODEX_APP_SERVER_HELD_LINES_BYTE_LIMIT;
 	const clientVersion = options.clientVersion ?? '0.0.0';
+	const launchTurn = options.startTurnImpl ?? startTurn;
 
 	const translator = new CodexAppServerEventTranslator();
 	const capture = new TurnCapture('codex', parser);
@@ -144,25 +186,30 @@ export function startCodexAppServerTurn(
 	let settled = false;
 	let turnEnded = false;
 	let heldLines: CodexExecLine[] = [];
+	let heldBytes = 0;
 	let heldStderr = '';
 	let stderrText = '';
 	let droppedOutputBytes = 0;
 	let exitGraceTimer: ReturnType<typeof setTimeout> | undefined;
 	let fallbackTurn: CodexAppServerFallbackTurn | undefined;
 	const turnEndListeners = new Set<() => void>();
-	/** In-flight or delivered steers whose final verdict (`absorbed` / `dropped`) has not fired yet. */
-	const activeSteers = new Set<object>();
+	/** Steers whose `turn/steer` RPC is still awaiting a reply or transport close. */
+	const inFlightSteerRpcs = new Set<object>();
+	/** Steers whose matching echo arrived during `turn/steer` and whose `absorbed` verdict is deferred via `setTimeout(settle, 0)`. */
+	const deferredAbsorbedSteers = new Set<object>();
+	/** `userMessage` item IDs already matched to an in-flight steer (mirrors `steering.ts` `claimedItems`). */
+	const claimedEchoItemIds = new Set<string>();
 	const steerDrainWaiters = new Set<() => void>();
 
-	const releaseSteer = (token: object): void => {
-		if (!activeSteers.delete(token) || activeSteers.size > 0) return;
+	const notifyIfSteersDrained = (): void => {
+		if (inFlightSteerRpcs.size > 0 || deferredAbsorbedSteers.size > 0) return;
 		const waiters = [...steerDrainWaiters];
 		steerDrainWaiters.clear();
 		for (const resolve of waiters) resolve();
 	};
 
 	const afterSteersDrain = (finish: () => void): void => {
-		if (activeSteers.size === 0) {
+		if (inFlightSteerRpcs.size === 0 && deferredAbsorbedSteers.size === 0) {
 			finish();
 			return;
 		}
@@ -273,10 +320,32 @@ export function startCodexAppServerTurn(
 		}
 	};
 
+	const holdLines = (lines: CodexExecLine[]): void => {
+		for (const line of lines) {
+			const bytes = Buffer.byteLength(JSON.stringify(line), 'utf8');
+			if (heldBytes + bytes > heldLinesByteLimit) {
+				const overflow = new Error(
+					`Codex app-server exceeded pre-commit output limit (${heldLinesByteLimit} bytes)`
+				);
+				heldLines = [];
+				heldBytes = 0;
+				heldStderr = '';
+				if (phase === 'setup') {
+					if (!cancelled) fallBack(overflow);
+				} else {
+					handleRunError(overflow, { commitHeld: false });
+				}
+				return;
+			}
+			heldLines.push(line);
+			heldBytes += bytes;
+		}
+	};
+
 	const forward = (lines: CodexExecLine[]): void => {
 		if (lines.length === 0) return;
 		if (holding()) {
-			heldLines.push(...lines);
+			holdLines(lines);
 			return;
 		}
 		if (settled) return;
@@ -288,6 +357,7 @@ export function startCodexAppServerTurn(
 		const lines = heldLines;
 		const stderr = heldStderr;
 		heldLines = [];
+		heldBytes = 0;
 		heldStderr = '';
 		if (stderr) appendStderr(stderr);
 		forward(lines);
@@ -347,6 +417,7 @@ export function startCodexAppServerTurn(
 	): void => {
 		if (settled) return;
 		settled = true;
+		turnEndListeners.clear();
 		detachAbort();
 		const { outcome, error } = resolveTurnOutcome(
 			{
@@ -401,11 +472,12 @@ export function startCodexAppServerTurn(
 		if (!holding() || settled || ending) return;
 		logger.warn('Codex app-server setup failed; falling back to codex exec', LOG_CONTEXT, {
 			sessionId: options.sessionId,
-			error: String(error),
+			...formatCodexErrorForLog(error),
 			stderr: heldStderr.slice(-2000) || undefined,
 		});
 		phase = 'ended';
 		heldLines = [];
+		heldBytes = 0;
 		heldStderr = '';
 		rpc.close('falling back to codex exec');
 		clearExitGrace();
@@ -455,16 +527,26 @@ export function startCodexAppServerTurn(
 		}
 	};
 
-	const handleRunError = (error: unknown): void => {
+	const handleRunError = (error: unknown, runErrorOptions: { commitHeld?: boolean } = {}): void => {
 		if (settled || ending || cancelled || fallbackTurn) return;
+		const diagnostic = formatCodexErrorForLog(error);
 		logger.warn('Codex app-server turn failed', LOG_CONTEXT, {
 			sessionId: options.sessionId,
-			error: String(error),
+			...diagnostic,
 		});
-		flushIfStarting();
+		if (runErrorOptions.commitHeld !== false) {
+			flushIfStarting();
+		} else {
+			heldLines = [];
+			heldBytes = 0;
+			heldStderr = '';
+		}
 		ending = true;
 		phase = 'ended';
-		notifyTurnEnded();
+		// Do NOT call notifyTurnEnded() here: on a protocol/transport failure without
+		// `turn/completed`, an already-delivered steer may have been taken by Codex and
+		// must stay paused as unconfirmed rather than being marked `dropped`.
+		rpc.close('app-server turn failed');
 		const exitSnapshot: TurnExit = {
 			exitCode: 1,
 			signal: null,
@@ -475,14 +557,21 @@ export function startCodexAppServerTurn(
 		};
 		const agentError: AgentError = {
 			type: 'agent_crashed',
-			message: `Codex app-server error: ${error instanceof Error ? error.message : String(error)}`,
+			message: `Codex app-server error: ${truncatePreview(error instanceof Error ? error.message : String(error))}`,
 			recoverable: true,
 			agentId: 'codex',
 			sessionId: options.sessionId,
 			timestamp: Date.now(),
 		};
 		releaseChild();
-		afterSteersDrain(() => settleOutcome(exitSnapshot, agentError));
+		afterSteersDrain(() =>
+			settleOutcome(exitSnapshot, agentError, {
+				status: 'failed',
+				kind: 'protocol',
+				dispatchState: 'unknown',
+				reason: diagnostic.error,
+			})
+		);
 	};
 
 	const answerServerRequest = (request: CodexAppServerRequest): void => {
@@ -545,7 +634,10 @@ export function startCodexAppServerTurn(
 
 	const handleChildExit = (exit: TurnExit): void => {
 		clearExitGrace();
-		notifyTurnEnded();
+		// Do NOT call notifyTurnEnded() here: an unsolicited process exit or SSH
+		// disconnect has no confirmed `turn/completed`, so any already-delivered steer
+		// without an echo must remain unconfirmed (paused) rather than marked `dropped`.
+		// Closing RPC settles any still-in-flight `turn/steer` call as `unknown`.
 		rpc.close('app-server exited');
 		if (settled || ending || fallbackTurn) return;
 
@@ -634,7 +726,8 @@ export function startCodexAppServerTurn(
 					: threadParams
 			);
 			if (cancelled || phase !== 'setup') return;
-			heldLines.push(...translator.translateResponse(threadMethod, threadResult));
+			holdLines(translator.translateResponse(threadMethod, threadResult));
+			if (phase !== 'setup') return;
 			if (!translator.threadId) {
 				throw new Error(`${threadMethod} returned no thread id`);
 			}
@@ -736,7 +829,7 @@ export function startCodexAppServerTurn(
 
 	// Never let `startTurn` close stdin via `spec.stdin`: the JSON-RPC stream owns it.
 	const { stdin: _unusedStdin, ...spawnSpec } = spec;
-	const turn = startTurn(
+	const turn = launchTurn(
 		spawnSpec,
 		{
 			onLine: handleLine,
@@ -761,7 +854,18 @@ export function startCodexAppServerTurn(
 		}
 	);
 	turnRef.current = turn;
-	armStdioCloseWatchdog(turn.child, { graceMs: stopGraceMs });
+	armStdioCloseWatchdog(turn.child, {
+		graceMs: stopGraceMs,
+		onForceClose: () => {
+			logger.warn('Codex app-server stdio still open after exit, forcing close', LOG_CONTEXT, {
+				sessionId: options.sessionId,
+				pid: turn.child.pid,
+			});
+			// For SSH the open stdio usually means the remote Codex server is still running
+			// behind an SSH ControlMaster; stop it before the turn settles.
+			signalRemote('terminate');
+		},
+	});
 
 	if (options.sshStdinScript) {
 		try {
@@ -796,8 +900,24 @@ export function startCodexAppServerTurn(
 			};
 		}
 		const token = {};
-		activeSteers.add(token);
+		inFlightSteerRpcs.add(token);
+		const targetTurnId = translator.activeTurnId;
 		let verdictDelivered = false;
+		let sawMatchingEcho = false;
+		const offMatch = translator.onUserMessage((message) => {
+			if (
+				sawMatchingEcho ||
+				!targetTurnId ||
+				message.turnId !== targetTurnId ||
+				claimedEchoItemIds.has(message.itemId)
+			) {
+				return;
+			}
+			if (steeringTextMatches(message.text, text)) {
+				claimedEchoItemIds.add(message.itemId);
+				sawMatchingEcho = true;
+			}
+		});
 		let frame: SteeringResultFrame;
 		try {
 			frame = await steerCodexAppServerTurn(processHandle, { id, text }, (verdict) => {
@@ -805,16 +925,29 @@ export function startCodexAppServerTurn(
 				try {
 					handlers.onSteeringVerdict?.(verdict);
 				} finally {
-					releaseSteer(token);
+					inFlightSteerRpcs.delete(token);
+					deferredAbsorbedSteers.delete(token);
+					notifyIfSteersDrained();
 				}
 			});
 		} catch (error) {
-			releaseSteer(token);
+			offMatch();
+			inFlightSteerRpcs.delete(token);
+			deferredAbsorbedSteers.delete(token);
+			notifyIfSteersDrained();
 			throw error;
 		}
-		if (frame.verdict !== 'delivered' || verdictDelivered) {
-			releaseSteer(token);
+		offMatch();
+		inFlightSteerRpcs.delete(token);
+		// If a matching echo arrived while `turn/steer` was in flight, `steerCodexAppServerTurn`
+		// scheduled `setTimeout(settle, 0)` for the `absorbed` verdict; wait for it to fire
+		// before settling `completed`. Already-delivered steers with NO echo do NOT hold
+		// settlement on transport loss (so runtime pauses them as unconfirmed instead of
+		// marking them dropped), while `endTurn()` emits `dropped` synchronously on `turn/completed`.
+		if (frame.verdict === 'delivered' && !verdictDelivered && sawMatchingEcho) {
+			deferredAbsorbedSteers.add(token);
 		}
+		notifyIfSteersDrained();
 		return frame;
 	};
 
