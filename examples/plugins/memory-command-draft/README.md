@@ -27,10 +27,11 @@ In the agent's Memory Viewer, select an entry eligible for drafting, choose the 
 and prepare a snapshot. Click **Generate command**, then review and edit the
 draft before saving it. Saved commands are available from Maestro's slash
 command picker. Settings > AI Commands also supports direct creation without
-a memory source. The host
-passes only an opaque request ID to `generate`. This command fetches only that
-request's released text, drafts through the separate API route bound to the selected agent ID, and
-returns the host-validated fields through `commands.openDraft`. It never saves a
+a memory source. The host passes only an opaque request ID to `generate`.
+The example asks `memory.getSelectedSnapshot` for the authorized generator ID.
+The host keeps the selected text and source paths and passes its own composed
+input to the separate API route. The example returns the host-validated fields
+through `commands.openDraft`. It never saves a
 command. Before the explicit save commit point, host cancellation, viewer closure,
 replacement, permission revocation and plugin shutdown invalidate the request;
 late output cannot revive it. An already authorized settings write retains its

@@ -146,6 +146,19 @@ function newEntryPath(filename: string, layout: MemoryLayoutInfo | null): string
 	return layout?.newEntryDir ? `${layout.newEntryDir}/${filename}` : filename;
 }
 
+function matchesMemorySource(
+	ref: MemoryCommandSourceRef | undefined,
+	target: MemoryTarget,
+	name: string
+): ref is MemoryCommandSourceRef {
+	return (
+		!!ref &&
+		ref.sourceAgentId === target.agentId &&
+		ref.provider === target.toolType &&
+		ref.relativePath === name
+	);
+}
+
 /**
  * The entry to land on after `deleted` disappears: the one below it, else the
  * one above. Keeps a Backspace-through cleanup pass moving in one direction
@@ -527,8 +540,8 @@ function MemoryViewerBody(
 		return () => clearTimeout(t);
 	}, [successMessage]);
 
-	const getSnapshot = (): MemoryCommandSnapshot => {
-		if (!isDraftSource || !sourceRef || !selectedName || loading || actionError || loadError) {
+	const captureSnapshot = (): Omit<MemoryCommandSnapshot, 'sourceRef'> => {
+		if (!isDraftSource || !selectedName || loading || actionError || loadError) {
 			throw new Error('No loaded memory source');
 		}
 		const snapshot =
@@ -537,7 +550,6 @@ function MemoryViewerBody(
 				: { text: editedContent, selection: { start: 0, end: 0 } };
 		if (!snapshot) throw new Error('Memory editor is unavailable');
 		return {
-			sourceRef: { ...sourceRef, location: { ...sourceRef.location } },
 			textSnapshot: snapshot.text,
 			dirty: snapshot.text !== originalContent,
 			...(snapshot.selection.start !== snapshot.selection.end
@@ -545,7 +557,63 @@ function MemoryViewerBody(
 				: {}),
 		};
 	};
+	const getSnapshot = (): MemoryCommandSnapshot => {
+		if (!sourceRef) throw new Error('No loaded memory source');
+		return {
+			...captureSnapshot(),
+			sourceRef: { ...sourceRef, location: { ...sourceRef.location } },
+		};
+	};
 	React.useImperativeHandle(ref, () => ({ getSnapshot }));
+
+	const prepareCommandDraft = async () => {
+		if (!pluginsEnabled || !selectedName || generator?.toolType !== 'codex') return;
+		discardDraft();
+		setDraftError(null);
+		const version = draftVersion.current;
+		try {
+			const snapshot = captureSnapshot();
+			let bound = sourceRef;
+			if (!bound) {
+				// The file may have opened with plugins off. Bind the displayed baseline
+				// without reloading the editor or replacing the explicitly captured excerpt.
+				const result = await window.maestro.memory
+					.readForCommand?.(target, selectedName)
+					.catch(() => undefined);
+				if (
+					version !== draftVersion.current ||
+					!alive.current ||
+					!useSettingsStore.getState().encoreFeatures.plugins
+				)
+					return;
+				if (
+					!result?.success ||
+					!matchesMemorySource(result.sourceRef, target, selectedName) ||
+					result.content !== originalContent
+				)
+					throw new Error(
+						'The displayed memory could not be verified for drafting. Preserve any unsaved edits before reopening the memory.'
+					);
+				bound = result.sourceRef;
+				setSourceRef(bound);
+			}
+			setCommandSelection(
+				selectMemoryCommandDraft(
+					{ ...snapshot, sourceRef: bound },
+					{
+						agentId: generator.id,
+						provider: 'codex',
+						model: draftAvailability.route?.model ?? '',
+						effort: '',
+					}
+				)
+			);
+		} catch (error) {
+			if (alive.current && version === draftVersion.current) {
+				setDraftError(error instanceof Error ? error.message : 'Cannot capture memory snapshot');
+			}
+		}
+	};
 
 	const loadEntry = useCallback(
 		async (name: string) => {
@@ -565,15 +633,12 @@ function MemoryViewerBody(
 						? await api.readForCommand?.(target, name).catch(() => undefined)
 						: undefined;
 				const ref = draftRead?.sourceRef;
-				const matches =
-					ref?.sourceAgentId === target.agentId &&
-					ref?.provider === target.toolType &&
-					ref?.relativePath === name;
+				const matches = matchesMemorySource(ref, target, name);
 				const result =
 					(draftRead && (!ref || matches) ? draftRead : undefined) ??
 					(await api.read(target, name));
 				if (!alive.current || version !== readVersion.current) return;
-				setSourceRef(matches ? (ref ?? null) : null);
+				setSourceRef(matches ? ref : null);
 				if (!result.success) {
 					setActionError(result.error || `Failed to read ${name}`);
 					return;
@@ -1176,31 +1241,13 @@ function MemoryViewerBody(
 						theme={theme}
 						disabled={
 							generating ||
-							!sourceRef ||
+							!selectedName ||
 							loading ||
 							!!actionError ||
 							!!loadError ||
 							generator?.toolType !== 'codex'
 						}
-						onClick={() => {
-							try {
-								discardDraft();
-								setCommandSelection(
-									selectMemoryCommandDraft(getSnapshot(), {
-										agentId: generator!.id,
-										provider: 'codex',
-										model: draftAvailability.route?.model ?? '',
-										effort: '',
-									})
-								);
-								setDraftError(null);
-							} catch (error) {
-								setCommandSelection(null);
-								setDraftError(
-									error instanceof Error ? error.message : 'Cannot capture memory snapshot'
-								);
-							}
-						}}
+						onClick={prepareCommandDraft}
 					>
 						Prepare command draft
 					</HeaderActionButton>

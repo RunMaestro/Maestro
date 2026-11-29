@@ -391,6 +391,97 @@ describe('MemoryViewer', () => {
 			expect(memoryApi.generateCommand).not.toHaveBeenCalled();
 		});
 
+		it.each([false, true])(
+			'preserves unsaved edits through plugin enablement and checks the baseline on Prepare (changed: %s)',
+			async (changed) => {
+				const togglePlugins = (enabled: boolean) =>
+					act(() =>
+						useSettingsStore.setState((state) => ({
+							encoreFeatures: { ...state.encoreFeatures, plugins: enabled },
+						}))
+					);
+				togglePlugins(false);
+				files = [files[0]];
+				const baseline = files[0].body;
+				memoryApi.commandAvailability.mockResolvedValue({ status: 'available' });
+				renderCodex();
+				await screen.findByTestId('memory-preview');
+				expect(readForCommand).not.toHaveBeenCalled();
+				fireEvent.click(screen.getByTestId('memory-view-mode-edit'));
+				const editor = document.querySelector('textarea')!;
+				const unsaved = 'Local 😀 revision';
+				fireEvent.change(editor, { target: { value: unsaved } });
+				editor.setSelectionRange(6, 8);
+				if (changed) files[0].body = 'New on-disk baseline';
+				togglePlugins(true);
+				expect(readForCommand).not.toHaveBeenCalled();
+				fireEvent.click(screen.getByRole('button', { name: 'Prepare command draft' }));
+				if (changed) {
+					await screen.findByText(/displayed memory could not be verified/);
+					expect(selectMemoryCommandDraft).not.toHaveBeenCalled();
+					expect(screen.queryByRole('button', { name: 'Generate command' })).toBeNull();
+				} else {
+					await screen.findByText(/Snapshot selected:/);
+					expect(selectMemoryCommandDraft).toHaveBeenCalledExactlyOnceWith(
+						{
+							sourceRef: { ...sourceRef, relativePath: files[0].name },
+							textSnapshot: unsaved,
+							dirty: true,
+							selection: { start: 6, end: 8 },
+						},
+						expect.objectContaining({ agentId: session.id })
+					);
+					expect(files[0].body).toBe(baseline);
+				}
+				expect(editor).toHaveValue(unsaved);
+				expect(editor.selectionStart).toBe(6);
+				expect(editor.selectionEnd).toBe(8);
+				expect(memoryApi.list).toHaveBeenCalledTimes(1);
+				expect(readForCommand).toHaveBeenCalledExactlyOnceWith(
+					expect.objectContaining({
+						agentId: session.id,
+					}),
+					files[0].name
+				);
+				expect(memoryApi.generateCommand).not.toHaveBeenCalled();
+			}
+		);
+
+		it('ignores a Prepare binding that resolves after leaving the open memory', async () => {
+			useSettingsStore.setState((state) => ({
+				encoreFeatures: { ...state.encoreFeatures, plugins: false },
+			}));
+			renderCodex();
+			await screen.findByTestId('memory-preview');
+			await act(async () =>
+				useSettingsStore.setState((state) => ({
+					encoreFeatures: { ...state.encoreFeatures, plugins: true },
+				}))
+			);
+			let finish!: (value: Awaited<ReturnType<typeof readForCommand>>) => void;
+			const oldEntry = files[0];
+			readForCommand.mockImplementationOnce(
+				() =>
+					new Promise((resolve) => {
+						finish = resolve;
+					})
+			);
+			fireEvent.click(screen.getByRole('button', { name: 'Prepare command draft' }));
+			expect(finish).toBeTypeOf('function');
+			fireEvent.click(document.querySelector('[data-item-id="rollout_summaries/example.md"]')!);
+			await screen.findByText('Native rollout');
+			await act(async () =>
+				finish({
+					success: true,
+					content: oldEntry.body,
+					sourceRef: { ...sourceRef, relativePath: oldEntry.name },
+				})
+			);
+			expect(selectMemoryCommandDraft).not.toHaveBeenCalled();
+			expect(screen.queryByText(/Snapshot selected:/)).toBeNull();
+			expect(memoryApi.generateCommand).not.toHaveBeenCalled();
+		});
+
 		it('cancels an active preview when plugins are disabled and allows a fresh draft when enabled', async () => {
 			memoryApi.commandAvailability.mockResolvedValue({ status: 'available' });
 			memoryApi.generateCommand.mockImplementation(async (viewerId) => {

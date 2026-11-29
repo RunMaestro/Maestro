@@ -93,7 +93,7 @@ function retained() {
 }
 
 describe('host-bound memory command draft requests', () => {
-	it('issues main IDs, releases only the exact UTF-16 selection and never rereads or writes text', async () => {
+	it('issues main IDs and gives only the exact UTF-16 selection to the host prompt without rereading or writing', async () => {
 		const read = vi.mocked(fs.readFile).mockClear();
 		const write = vi.mocked(fs.writeFile).mockClear();
 		const before = structuredClone(selection);
@@ -101,14 +101,13 @@ describe('host-bound memory command draft requests', () => {
 		expect(id).toMatch(/^[a-f0-9-]{36}$/);
 		expect(id).not.toBe(selection.requestId);
 		expect(await service.get(owner.pluginId, id)).toEqual({
-			requestId: id,
-			sourceRef: before.sourceRef,
-			text: chosen,
-			dirty: true,
 			generatorAgentId: generator.agentId,
 		});
 		expect(service.getStatus(owner, id)).toEqual({ requestId: id, status: 'selected' });
 		expect(JSON.stringify([...retained().values()])).not.toContain(prefix);
+		const { prompt } = await service.start(owner.pluginId, id, generator.agentId);
+		expect(prompt.endsWith(JSON.stringify(chosen))).toBe(true);
+		expect(prompt).not.toContain(prefix.trim());
 		expect(read).not.toHaveBeenCalled();
 		expect(write).not.toHaveBeenCalled();
 		expect(selection).toEqual(before);
@@ -117,12 +116,13 @@ describe('host-bound memory command draft requests', () => {
 	});
 
 	it.each([undefined, { start: 0, end: 0 }, { start: prefix.length, end: prefix.length }])(
-		'releases the whole dirty snapshot for an absent or empty selection %j',
+		'uses the whole dirty snapshot in the host prompt for an absent or empty selection %j',
 		async (range) => {
 			selection.selection = range;
 			selection.textSnapshot = original + '\r\nUNSAVED';
 			const id = await register();
-			expect((await service.get(owner.pluginId, id)).text).toBe(selection.textSnapshot);
+			const { prompt } = await service.start(owner.pluginId, id, generator.agentId);
+			expect(prompt.endsWith(JSON.stringify(selection.textSnapshot))).toBe(true);
 		}
 	);
 
@@ -131,13 +131,17 @@ describe('host-bound memory command draft requests', () => {
 		selection.textSnapshot = 'changed';
 		selection.sourceRef.memoryRoot = '/forged';
 		selection.generator.agentId = 'other';
-		const snapshot = await service.get(owner.pluginId, id);
-		snapshot.sourceRef.codexHome = '/changed';
-		expect((await service.get(owner.pluginId, id)).text).toBe(chosen);
+		const metadata = await service.get(owner.pluginId, id);
+		metadata.generatorAgentId = 'changed';
+		expect(await service.get(owner.pluginId, id)).toEqual({ generatorAgentId: generator.agentId });
 		getGenerator.mockReturnValue({ ...generator, model: 'changed-stored-model' });
-		expect((await service.start(owner.pluginId, id, generator.agentId)).generator.model).toBe(
-			'changed-stored-model'
+		const { generator: stored, prompt } = await service.start(
+			owner.pluginId,
+			id,
+			generator.agentId
 		);
+		expect(stored.model).toBe('changed-stored-model');
+		expect(prompt.endsWith(JSON.stringify(chosen))).toBe(true);
 		expect(allowed).toHaveBeenCalledWith({
 			...owner,
 			sourceAgentId: 'source',
@@ -245,7 +249,8 @@ describe('host-bound memory command draft requests', () => {
 			textSnapshot: 'é'.repeat(65536),
 			selection: { start: 0, end: 1 },
 		});
-		expect((await service.get(owner.pluginId, accepted.requestId)).text).toBe('é');
+		const { prompt } = await service.start(owner.pluginId, accepted.requestId, generator.agentId);
+		expect(prompt.endsWith(JSON.stringify('é'))).toBe(true);
 	});
 
 	it.each([
@@ -781,11 +786,9 @@ describe('memory command source path identity', () => {
 		const read = vi.mocked(fs.readFile).mockClear();
 		const id = await register();
 		await expect(service.get('foreign-plugin', id)).rejects.toThrow('MemoryCommandInvalid');
-		expect(await service.get(owner.pluginId, id)).toMatchObject({
-			sourceRef: selection.sourceRef,
-			text: chosen,
-		});
-		const { controller } = await service.start(owner.pluginId, id, generator.agentId);
+		expect(await service.get(owner.pluginId, id)).toEqual({ generatorAgentId: generator.agentId });
+		const { controller, prompt } = await service.start(owner.pluginId, id, generator.agentId);
+		expect(prompt.endsWith(JSON.stringify(chosen))).toBe(true);
 		expect(await service.complete(owner.pluginId, id, controller, draft)).toEqual(draft);
 		await service.preview(owner.pluginId, id, draft);
 		expect(await service.getPreview(owner, id)).toEqual(draft);

@@ -44,7 +44,7 @@ export type PluginCapability =
 	| 'media:tools' // fixed Discord voice media profiles, opaque jobs only
 	| 'net:fetch' // HTTP(S) fetch to a host scope
 	| 'net:connect' // hold an outbound persistent websocket to a host scope (Discord/Slack gateway)
-	| 'memory:selected' // read only an explicitly released, owned memory selection
+	| 'memory:selected' // reference an explicitly released selection for a host-owned draft
 	| 'commands:preview' // request a host-owned global command preview
 	| 'agents:read' // list/read agents and their state
 	| 'agents:dispatch' // send a prompt to an agent
@@ -665,7 +665,7 @@ export function describeCapability(capability: PluginCapability): string {
 		case 'net:connect':
 			return 'Hold an open, two-way network connection to a host (for example a chat gateway). Data can flow in and out continuously while the plugin runs.';
 		case 'memory:selected':
-			return 'Read only the memory text explicitly selected for one host-owned command draft';
+			return 'Use an explicitly selected memory for a host-owned command draft';
 		case 'commands:preview':
 			return 'Open an editable global command preview (saving requires an explicit host action)';
 		case 'agents:read':

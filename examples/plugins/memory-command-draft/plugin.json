@@ -6,11 +6,11 @@
 	"maestro": { "minHostApi": "1.32.0" },
 	"entry": "main.js",
 	"category": "automation",
-	"description": "Draft a global command from an explicitly selected Codex memory snapshot.",
+	"description": "Draft a global command from an explicitly selected agent memory snapshot.",
 	"permissions": [
 		{
 			"capability": "memory:selected",
-			"reason": "Read only the snapshot released for this draft request."
+			"reason": "Use the host-authorized generator for this selected memory."
 		},
 		{
 			"capability": "commands:preview",

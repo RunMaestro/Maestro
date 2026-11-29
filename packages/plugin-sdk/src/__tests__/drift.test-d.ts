@@ -130,19 +130,13 @@ import type {
 } from '../../../../src/shared/plugins/media-tools';
 expectTypeOf<OriginalAttachmentRef>().toEqualTypeOf<SrcOriginalAttachmentRef>();
 expectTypeOf<OriginalAttachmentReceipt>().toEqualTypeOf<SrcOriginalAttachmentReceipt>();
-import type {
-	AgentSendOptions,
-	SelectedMemoryCommandSnapshot,
-	MemoryCommandDraft,
-	MemoryCommandSourceRef,
-} from '../index';
+import type { AgentSendOptions, SelectedMemoryCommandSnapshot, MemoryCommandDraft } from '../index';
 import type { AgentSendOptions as SrcAgentSendOptions } from '../../../../src/shared/plugins/rpc-protocol';
 import type {
 	SelectedMemoryCommandSnapshot as SrcSelectedMemoryCommandSnapshot,
 	MemoryCommandDraft as SrcMemoryCommandDraft,
-	MemoryCommandSourceRef as SrcMemoryCommandSourceRef,
 } from '../../../../src/shared/memoryCommandDraft';
 expectTypeOf<AgentSendOptions>().toEqualTypeOf<SrcAgentSendOptions>();
 expectTypeOf<SelectedMemoryCommandSnapshot>().toEqualTypeOf<SrcSelectedMemoryCommandSnapshot>();
+expectTypeOf<keyof SelectedMemoryCommandSnapshot>().toEqualTypeOf<'generatorAgentId'>();
 expectTypeOf<MemoryCommandDraft>().toEqualTypeOf<SrcMemoryCommandDraft>();
-expectTypeOf<MemoryCommandSourceRef>().toEqualTypeOf<SrcMemoryCommandSourceRef>();

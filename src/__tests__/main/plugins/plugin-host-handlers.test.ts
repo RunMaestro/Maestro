@@ -3624,8 +3624,7 @@ describe('request-bound memory command draft RPCs', () => {
 		const snapshot = await handlers['memory.getSelectedSnapshot']!(owner.pluginId, {
 			requestId: id,
 		});
-		expect(snapshot).toMatchObject({ text: '😀chosen', generatorAgentId: 'generator' });
-		expect(JSON.stringify(snapshot)).not.toContain('PRIVATE');
+		expect(snapshot).toEqual({ generatorAgentId: 'generator' });
 		const remember = vi.spyOn(deps.providerSessions!, 'remember');
 		const result = await handlers['agents.send']!(owner.pluginId, params(id));
 		expect(result).toEqual({ success: true, response: JSON.stringify({ draft }), sessionId: null });

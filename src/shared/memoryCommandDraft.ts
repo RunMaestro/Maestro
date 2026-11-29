@@ -115,10 +115,7 @@ export type MemoryCommandSaveResult =
 	| { requestId: string; status: 'retry' | 'collision' };
 
 export interface SelectedMemoryCommandSnapshot {
-	requestId: string;
-	sourceRef: MemoryCommandSourceRef;
-	text: string;
-	dirty: boolean;
+	/** The host-authorized generator. Source metadata and text stay in the host. */
 	generatorAgentId: string;
 }
 

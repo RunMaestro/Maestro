@@ -277,7 +277,9 @@ use the explicit, separate OpenAI Responses credential and fixed destination. Th
 host repeats authorization before the bounded tool-free request. Native Viewer
 reads retain their ordinary contract.
 The draft-specific read is a separate native IPC and applies stricter source
-containment. See [the memory command example](examples/plugins/memory-command-draft/README.md).
+containment. The plugin's `memory.getSelectedSnapshot(requestId)` call returns
+only the authorized generator agent ID. The host keeps the selection text and
+source identifiers. See [the memory command example](examples/plugins/memory-command-draft/README.md).
 
 ## Key invariants and gotchas (read before editing)
 

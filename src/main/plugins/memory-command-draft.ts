@@ -92,7 +92,6 @@ interface Request {
 		sourceRef: MemoryCommandSourceRef;
 		generatorBinding?: string;
 		text?: string;
-		dirty: boolean;
 		registered: boolean;
 		savePending?: boolean;
 		previewObserved?: boolean;
@@ -301,7 +300,6 @@ export class MemoryCommandDraftService {
 					selection && selection.start !== selection.end
 						? value.textSnapshot.slice(selection.start, selection.end)
 						: value.textSnapshot,
-				dirty: value.dirty,
 				registered: false,
 			},
 		};
@@ -334,7 +332,7 @@ export class MemoryCommandDraftService {
 		return request.generatorAgentId;
 	}
 
-	/** Plugin can fetch only its own explicitly released selection before generation starts. */
+	/** Revalidate the owned selection before giving the plugin the authorized generator ID. */
 	async get(pluginId: string, requestId: string): Promise<SelectedMemoryCommandSnapshot> {
 		const request = this.owned(pluginId, requestId);
 		if (!request.active?.registered) throw new Error('MemoryCommandInvalid');
@@ -348,14 +346,8 @@ export class MemoryCommandDraftService {
 			}
 			throw error;
 		}
-		const active = this.current(request, ['selected']);
-		return {
-			requestId,
-			sourceRef: { ...active.sourceRef, location: { ...active.sourceRef.location } },
-			text: draftingText(active.text!),
-			dirty: active.dirty,
-			generatorAgentId: request.generatorAgentId,
-		};
+		this.current(request, ['selected']);
+		return { generatorAgentId: request.generatorAgentId };
 	}
 
 	/** Return this controller to the existing runner and its cleanup set; no second controller or timer. */

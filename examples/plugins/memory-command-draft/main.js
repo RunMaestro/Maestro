@@ -7,9 +7,9 @@ module.exports = {
 			try {
 				if (!args || typeof args.requestId !== 'string' || Object.keys(args).length !== 1)
 					throw new Error('MemoryCommandInvalid');
-				const snapshot = await maestro.memory.getSelectedSnapshot(args.requestId);
+				const { generatorAgentId } = await maestro.memory.getSelectedSnapshot(args.requestId);
 				const result = await maestro.agents.send(
-					snapshot.generatorAgentId,
+					generatorAgentId,
 					'Draft a reusable slash command from the selected memory.',
 					{ mode: 'draft', requestId: args.requestId }
 				);
