@@ -155,4 +155,9 @@ done
 # Drop them before anything else runs; git rediscovers the repository from the cwd.
 unset $(git rev-parse --local-env-vars)
 
+# Preflight: on macOS the real-watcher suites need fseventsd to deliver events in
+# seconds. A stalled service fails ~10 suites after a 13-minute run and reads as
+# a regression; name the cause up front instead. See the script for details.
+node scripts/check-fsevents-latency.mjs || exit 1
+
 npm run validate:push
