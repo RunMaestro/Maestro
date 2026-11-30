@@ -11,6 +11,7 @@
 // Keep an example short and real: placeholders in angle brackets, one line each.
 
 import type { Command } from 'commander';
+import { formatStdinPipeExamples } from './services/stdin';
 
 export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	'list models': ['maestro-cli list models'],
@@ -557,7 +558,7 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	'voice voices set': ['maestro-cli voice voices set <voice-id>'],
 	'voice voices preview': ['maestro-cli voice voices preview <voice-id> --text "Build finished."'],
 	'voice credentials list': ['maestro-cli voice credentials list'],
-	'voice credentials set': ['pbpaste | maestro-cli voice credentials set openai'],
+	'voice credentials set': formatStdinPipeExamples('voice credentials set openai'),
 	'voice credentials test': ['maestro-cli voice credentials test openai'],
 	'voice credentials clear': ['maestro-cli voice credentials clear openai'],
 	'voice devices list': ['maestro-cli voice devices list --json'],
@@ -569,7 +570,7 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	'voice devices discovery': ['maestro-cli voice devices discovery on'],
 	'voice devices test-connection': ['maestro-cli voice devices test-connection'],
 	'voice devices turn-credential status': ['maestro-cli voice devices turn-credential status'],
-	'voice devices turn-credential set': ['pbpaste | maestro-cli voice devices turn-credential set'],
+	'voice devices turn-credential set': formatStdinPipeExamples('voice devices turn-credential set'),
 	'voice devices turn-credential clear': ['maestro-cli voice devices turn-credential clear'],
 	'voice wake-phrase list': ['maestro-cli voice wake-phrase list'],
 	'voice wake-phrase set': ['maestro-cli voice wake-phrase set <agent-id> "hey scout"'],
@@ -679,7 +680,7 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	's1 set keep-inputs': ['maestro-cli s1 set keep-inputs on'],
 	's1 set agents': ['maestro-cli s1 set agents off'],
 	's1 set budget': ['maestro-cli s1 set budget 2 --per-agent 0.5'],
-	's1 key set': ['pbpaste | maestro-cli s1 key set --engine jev-cloud'],
+	's1 key set': formatStdinPipeExamples('s1 key set --engine jev-cloud'),
 	's1 key clear': ['maestro-cli s1 key clear --engine jev-cloud'],
 	's1 test': ['maestro-cli s1 test --json'],
 	's1 ledger': ['maestro-cli s1 ledger --task model-routing --since 2h --limit 20'],

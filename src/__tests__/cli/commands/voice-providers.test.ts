@@ -27,7 +27,8 @@ vi.mock('../../../cli/services/storage', async (importOriginal) => ({
 	writeLocalModelAssignments: vi.fn(),
 }));
 
-vi.mock('../../../cli/services/stdin', () => ({
+vi.mock('../../../cli/services/stdin', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../cli/services/stdin')>()),
 	isStdinTerminal: vi.fn(() => false),
 	readStdinText: vi.fn(() => 'sk-test-key\n'),
 }));

@@ -47,7 +47,7 @@ import { OFF_ASSIGNMENT, withLocalModelAssignment } from '../../shared/local-mod
 import { ExitCode, exitWith } from '../exit-codes';
 import { formatSuccess, formatWarning } from '../output/formatter';
 import { failCommand, resolveAgentOrFail } from '../services/session-command';
-import { isStdinTerminal, readStdinText } from '../services/stdin';
+import { isStdinTerminal, readStdinText, stdinSecretHint } from '../services/stdin';
 import {
 	deleteSettingValue,
 	getSessionById,
@@ -329,11 +329,7 @@ function requireService(service: string, json: boolean | undefined): VoiceCreden
  */
 function readKeyFromStdin(verb: string, json: boolean | undefined): string {
 	if (isStdinTerminal()) {
-		failCommand(
-			`Pipe the key on standard input, for example: pbpaste | maestro-cli voice credentials ${verb}`,
-			json,
-			ExitCode.InvalidUsage
-		);
+		failCommand(stdinSecretHint('key', `voice credentials ${verb}`), json, ExitCode.InvalidUsage);
 	}
 	let text: string;
 	try {

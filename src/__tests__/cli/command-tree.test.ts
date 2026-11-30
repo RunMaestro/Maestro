@@ -273,4 +273,17 @@ describe('maestro-cli reference', () => {
 			expect(section).toContain(example);
 		}
 	});
+
+	it('includes macOS, Windows, and Linux examples for stdin-secret commands', () => {
+		for (const cmd of [
+			'voice credentials set',
+			'voice devices turn-credential set',
+			's1 key set',
+		]) {
+			const examples = examplesFor(cmd).join('\n');
+			expect(examples).toContain('pbpaste | maestro-cli');
+			expect(examples).toContain('Get-Clipboard | maestro-cli');
+			expect(examples).toContain('wl-paste | maestro-cli');
+		}
+	});
 });
