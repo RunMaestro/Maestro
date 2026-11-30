@@ -1015,8 +1015,12 @@ function verifyCommand(opts) {
 			`all ${expected.length} files attached${missing.length ? `; missing ${missing.join(', ')}` : ''}`
 		);
 		if (extra.length) results.push(`ℹ️ extra files: ${extra.join(', ')}`);
+		// Installers and archives are tens of MB, so under 1 MB means a cut-off
+		// upload. Manifests and reports (`latest*.yml`, `windows-signature.json`)
+		// are a few hundred bytes by nature; for them only empty is wrong.
+		const isManifest = (name) => /\.(ya?ml|json)$/.test(name);
 		const tiny = release.assets.filter((a) =>
-			a.name.endsWith('.yml') ? a.size === 0 : a.size < 1_000_000
+			isManifest(a.name) ? a.size === 0 : a.size < 1_000_000
 		);
 		check(
 			tiny.length === 0,
