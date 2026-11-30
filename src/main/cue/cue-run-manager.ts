@@ -244,7 +244,7 @@ export interface CueRunManager {
 	getActiveRunMap(): Map<string, ActiveRun>;
 	getQueueStatus(): Map<string, number>;
 	clearQueue(sessionId: string, preserveStartup?: boolean): void;
-	reset(): void;
+	reset(options?: { preservePersisted?: boolean }): void;
 }
 
 export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
@@ -1097,7 +1097,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 			}
 		},
 
-		reset(): void {
+		reset(options?: { preservePersisted?: boolean }): void {
 			for (const runId of activeRuns.keys()) {
 				deps.onAllowSleep?.(`cue:run:${runId}`);
 			}
@@ -1105,9 +1105,11 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 			activeRunCount.clear();
 			activeRootKeys.clear();
 			eventQueue.clear();
-			// Reset tears down everything - persisted copies too. Any re-enqueue
-			// after reset() will generate fresh persist IDs.
-			deps.queuePersistence?.clearAll();
+			if (!options?.preservePersisted) {
+				// Reset tears down everything - persisted copies too. Any re-enqueue
+				// after reset() will generate fresh persist IDs.
+				deps.queuePersistence?.clearAll();
+			}
 		},
 	};
 }

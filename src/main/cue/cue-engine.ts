@@ -812,8 +812,8 @@ export class CueEngine {
 				'warn',
 				`[CUE] Stopping: ${result.reason}. This engine had been running without the lease.`
 			);
-			this.stop();
-			// `stop()` clears both; Cue is still switched on, so report why it is
+			this.stopInternal({ preserveSharedQueue: true });
+			// `stopInternal()` clears both; Cue is still switched on, so report why it is
 			// idle and keep polling, the same as a lost renewal does.
 			this.leaseBlockedReason = result.reason;
 			this.scheduleLeaseRetry();
@@ -849,7 +849,7 @@ export class CueEngine {
 			'warn',
 			'[CUE] Another Maestro process took over the Cue engine lease; stopping this engine so subscriptions do not fire twice.'
 		);
-		this.stop();
+		this.stopInternal({ preserveSharedQueue: true });
 		// Cue is still switched on, so keep watching: when that process quits this
 		// one takes the engine back rather than staying idle until a restart.
 		this.leaseBlockedReason = 'Another Maestro process took over the Cue engine lease';
@@ -859,6 +859,10 @@ export class CueEngine {
 
 	/** Disable the engine, clearing all timers and watchers */
 	stop(): void {
+		this.stopInternal();
+	}
+
+	private stopInternal(options?: { preserveSharedQueue?: boolean }): void {
 		// Before the `enabled` guard: an engine locked out of the lease never
 		// became enabled, but it IS sitting in the retry loop, and a stop must not
 		// leave something that starts it again after the user switched Cue off.
@@ -874,7 +878,9 @@ export class CueEngine {
 		// subscriptions again for the new engine cycle.
 		this.sessionRuntimeService.clearAllStartupKeys();
 
-		this.runManager.reset();
+		// When stopping because a peer took over the lease, leave the shared
+		// cue_event_queue table intact so we do not delete the new owner's queued work.
+		this.runManager.reset({ preservePersisted: options?.preserveSharedQueue });
 		this.fanInTracker.reset();
 		// The next start() re-seeds from cue_events, so nothing is lost.
 		this.failureStreaks.clear();
@@ -882,7 +888,9 @@ export class CueEngine {
 		// Stop heartbeat and close database via the recovery service.
 		this.heartbeat.stop();
 		this.recoveryService.shutdown();
-		this.deps.engineLease?.release();
+		if (!options?.preserveSharedQueue) {
+			this.deps.engineLease?.release();
+		}
 		this.leaseAcquired = false;
 		this.metrics.reset();
 

@@ -72,6 +72,7 @@ vi.mock('../../../main/cue/cue-task-scanner', async () => {
 const mockInitCueDb = vi.fn();
 const mockCloseCueDb = vi.fn();
 const mockPruneCueEvents = vi.fn();
+const mockClearPersistedQueue = vi.fn();
 const mockGetCueFailureStreakRecords = vi.fn<(orphanedMessage: string) => CueFailureStreakRecord[]>(
 	() => []
 );
@@ -90,7 +91,7 @@ vi.mock('../../../main/cue/cue-db', () => ({
 	persistQueuedEvent: vi.fn(),
 	removeQueuedEvent: vi.fn(),
 	getQueuedEvents: vi.fn(() => []),
-	clearPersistedQueue: vi.fn(),
+	clearPersistedQueue: () => mockClearPersistedQueue(),
 	safePersistQueuedEvent: vi.fn(),
 	safeRemoveQueuedEvent: vi.fn(),
 	clearGitHubSeenForSubscription: vi.fn(),
@@ -4357,16 +4358,19 @@ describe('CueEngine', () => {
 			engine.stop();
 		});
 
-		it('stops the engine when a peer has taken the lease over', () => {
+		it('stops the engine when a peer has taken the lease over without clearing the shared queue', () => {
 			const lease = createLease({ renew: vi.fn(() => false) });
 			const deps = createMockDeps({ engineLease: lease });
 			const engine = new CueEngine(deps);
 			engine.start();
+			mockClearPersistedQueue.mockClear();
 
 			vi.advanceTimersByTime(30_000);
 
 			expect(engine.isEnabled()).toBe(false);
 			expect(deps.onLog).toHaveBeenCalledWith('warn', expect.stringContaining('took over'));
+			expect(mockClearPersistedQueue).not.toHaveBeenCalled();
+			expect(lease.release).not.toHaveBeenCalled();
 		});
 
 		it('keeps running when a renewal write fails transiently', () => {
