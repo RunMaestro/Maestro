@@ -345,14 +345,23 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 				return;
 			}
 			localRefreshRunning = true;
+			// A pass that rejects must not drop the queued one: the queued change may be
+			// the one that matters. The first failure is kept and rethrown after the loop,
+			// so it still reaches the event listener.
+			let failure: { error: unknown } | undefined;
 			try {
 				do {
 					localRefreshQueued = false;
-					await refreshAutoRunData();
+					try {
+						await refreshAutoRunData();
+					} catch (error) {
+						if (!failure) failure = { error };
+					}
 				} while (localRefreshQueued && !disposed);
 			} finally {
 				localRefreshRunning = false;
 			}
+			if (failure) throw failure.error;
 		};
 
 		(async () => {

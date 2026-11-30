@@ -822,9 +822,19 @@ export async function loadFileTreeRemoteBatched(
 	let deepListings = 0;
 	let deepDirsScanned = 0;
 	let deepFilesFound = 0;
+	// Files `.maestro` may still list. Expanded folders under `.maestro` draw on the
+	// same allowance as Phase 1, so opening one cannot list past the budget.
+	let maestroAllowance = maestroBudget - maestroFilesFound;
 	for (const relPath of deepFolders) {
 		if (deepListings >= MAX_REMOTE_DEEP_FOLDER_LISTINGS) break;
 		if (!isDepthCappedFolder(finalTree, relPath, maxDepth)) continue;
+		const inMaestro = relPath === '.maestro' || relPath.startsWith('.maestro/');
+		const maxFiles = inMaestro && Number.isFinite(maestroBudget) ? maestroAllowance : undefined;
+		if (maxFiles !== undefined && maxFiles <= 0) {
+			// The allowance is spent: leave the folder empty and report the tree incomplete.
+			maestroTruncated = true;
+			continue;
+		}
 		deepListings++;
 		try {
 			const listing = await window.maestro.fs.listTreeRemote(
@@ -833,10 +843,8 @@ export async function loadFileTreeRemoteBatched(
 				{
 					maxDepth: 1,
 					// `.maestro` is never subject to ignore patterns, at any depth.
-					ignorePatterns:
-						relPath === '.maestro' || relPath.startsWith('.maestro/')
-							? []
-							: effectiveIgnorePatterns,
+					ignorePatterns: inMaestro ? [] : effectiveIgnorePatterns,
+					maxFiles,
 				}
 			);
 			if (signal?.aborted) throw new FileTreeAbortError();
@@ -847,6 +855,10 @@ export async function loadFileTreeRemoteBatched(
 			);
 			deepDirsScanned += listing.directories.length;
 			deepFilesFound += listing.files.length;
+			if (inMaestro) {
+				maestroAllowance -= listing.files.length;
+				if (listing.truncated) maestroTruncated = true;
+			}
 		} catch (err) {
 			if (err instanceof FileTreeAbortError) throw err;
 			// Unreadable or since-deleted folder: leave it empty, keep the tree.

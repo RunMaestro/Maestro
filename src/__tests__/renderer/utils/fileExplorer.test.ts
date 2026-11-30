@@ -16,7 +16,6 @@ import {
 	FileTreeNode,
 } from '../../../renderer/utils/fileExplorer';
 import { matchGlobPattern, shouldIgnore } from '../../../shared/globUtils';
-import { MAESTRO_DIR_MIN_ENTRY_BUDGET } from '../../../shared/fileTreeBudget';
 
 /**
  * Test helper: calls loadFileTree and unwraps the `.tree` field so existing
@@ -619,7 +618,7 @@ describe('fileExplorer utils', () => {
 				expect(calls[2][0]).toBe('/project/src');
 			});
 
-			it('fully loads .maestro contents even when entry cap is exceeded', async () => {
+			it('stops .maestro at the entry cap, like the rest of the tree', async () => {
 				vi.mocked(window.maestro.fs.readDir)
 					.mockResolvedValueOnce([
 						{ name: '.maestro', isFile: false, isDirectory: true },
@@ -636,7 +635,7 @@ describe('fileExplorer utils', () => {
 
 				const result = await loadFileTreeRaw('/project', 5, 0, SSH, undefined, undefined, 2);
 
-				expect(result.tree.find((n) => n.name === '.maestro')?.children).toHaveLength(4);
+				expect(result.tree.find((n) => n.name === '.maestro')?.children).toHaveLength(2);
 				expect(result.tree.filter((n) => n.type === 'file')).toHaveLength(2);
 				expect(result.truncated).toBe(true);
 			});
@@ -663,33 +662,31 @@ describe('fileExplorer utils', () => {
 
 				expect(window.maestro.fs.readDir).toHaveBeenCalledWith('/project/src', 'remote-1');
 				expect(result.tree.find((n) => n.name === 'src')?.children).toHaveLength(2);
-				expect(result.tree.find((n) => n.name === '.maestro')?.children).toHaveLength(5);
+				expect(result.tree.find((n) => n.name === '.maestro')?.children).toHaveLength(3);
 			});
 
-			it('stops a .maestro full of scratch files at its own budget', async () => {
+			it('stops a .maestro full of scratch files at the entry cap', async () => {
 				vi.mocked(window.maestro.fs.readDir)
 					.mockResolvedValueOnce([
 						{ name: '.maestro', isFile: false, isDirectory: true },
 						{ name: 'a.txt', isFile: true, isDirectory: false },
 					])
 					.mockResolvedValueOnce(
-						Array.from({ length: MAESTRO_DIR_MIN_ENTRY_BUDGET + 5 }, (_, i) => ({
+						Array.from({ length: 7 }, (_, i) => ({
 							name: `scratch-${i}.txt`,
 							isFile: true,
 							isDirectory: false,
 						}))
 					);
 
-				const result = await loadFileTreeRaw('/project', 5, 0, SSH, undefined, undefined, 2);
+				const result = await loadFileTreeRaw('/project', 5, 0, SSH, undefined, undefined, 5);
 
-				expect(result.tree.find((n) => n.name === '.maestro')?.children).toHaveLength(
-					MAESTRO_DIR_MIN_ENTRY_BUDGET
-				);
+				expect(result.tree.find((n) => n.name === '.maestro')?.children).toHaveLength(5);
 				expect(result.tree.find((n) => n.name === 'a.txt')).toBeDefined();
 				expect(result.truncated).toBe(true);
 			});
 
-			it('propagates the .maestro budget through nested .maestro descendants', async () => {
+			it('shares the .maestro budget with nested .maestro descendants', async () => {
 				vi.mocked(window.maestro.fs.readDir)
 					.mockResolvedValueOnce([{ name: '.maestro', isFile: false, isDirectory: true }])
 					.mockResolvedValueOnce([{ name: 'playbooks', isFile: false, isDirectory: true }])
@@ -702,7 +699,7 @@ describe('fileExplorer utils', () => {
 				const result = await loadFileTreeRaw('/project', 5, 0, SSH, undefined, undefined, 1);
 
 				const maestro = result.tree.find((n) => n.name === '.maestro');
-				expect(maestro?.children?.find((n) => n.name === 'playbooks')?.children).toHaveLength(3);
+				expect(maestro?.children?.find((n) => n.name === 'playbooks')?.children).toHaveLength(1);
 			});
 		});
 	});
@@ -835,11 +832,11 @@ describe('fileExplorer utils', () => {
 				onPhase,
 			});
 
-			// Phase 1: .maestro at the dedicated path, on its own budget, no ignores.
+			// Phase 1: .maestro at the dedicated path, on the same file cap as the rest, no ignores.
 			expect(listTreeMock).toHaveBeenNthCalledWith(1, '/project/.maestro', 'remote-1', {
 				maxDepth: 5,
 				ignorePatterns: [],
-				maxFiles: MAESTRO_DIR_MIN_ENTRY_BUDGET,
+				maxFiles: 1000,
 			});
 			// Phase 2: rest of tree, with file cap and .maestro pruned.
 			expect(listTreeMock).toHaveBeenNthCalledWith(2, '/project', 'remote-1', {
@@ -881,6 +878,64 @@ describe('fileExplorer utils', () => {
 
 			expect(result.tree.find((n) => n.name === '.maestro')).toBeUndefined();
 			expect(result.tree.find((n) => n.name === 'src')).toBeDefined();
+		});
+
+		it('bounds an expanded .maestro folder to the .maestro files left after Phase 1', async () => {
+			const listTreeMock = window.maestro.fs.listTreeRemote as ReturnType<typeof vi.fn>;
+			listTreeMock
+				.mockResolvedValueOnce({
+					directories: ['scratch'],
+					files: Array.from({ length: 990 }, (_, i) => `f${i}.md`),
+					truncated: false,
+				})
+				.mockResolvedValueOnce({ directories: [], files: [], truncated: false })
+				.mockResolvedValueOnce({ directories: [], files: ['x.md'], truncated: false });
+
+			const result = await loadFileTreeRemoteBatched('/project', {
+				maxDepth: 2,
+				maxEntries: 1000,
+				ignorePatterns: [],
+				honorGitignore: false,
+				sshRemoteId: 'remote-1',
+				expandedPaths: ['.maestro/scratch'],
+			});
+
+			// Ten files of the .maestro budget are still free, so the listing gets exactly those.
+			expect(listTreeMock).toHaveBeenCalledTimes(3);
+			expect(listTreeMock).toHaveBeenNthCalledWith(3, '/project/.maestro/scratch', 'remote-1', {
+				maxDepth: 1,
+				ignorePatterns: [],
+				maxFiles: 10,
+			});
+			expect(findTreeNode(result.tree, '.maestro/scratch')?.children).toEqual([
+				{ name: 'x.md', type: 'file' },
+			]);
+			expect(result.truncated).toBe(false);
+		});
+
+		it('skips an expanded .maestro folder once the .maestro budget is spent, and reports truncation', async () => {
+			const listTreeMock = window.maestro.fs.listTreeRemote as ReturnType<typeof vi.fn>;
+			listTreeMock
+				.mockResolvedValueOnce({
+					directories: ['scratch'],
+					files: Array.from({ length: 1000 }, (_, i) => `f${i}.md`),
+					truncated: false,
+				})
+				.mockResolvedValueOnce({ directories: [], files: [], truncated: false });
+
+			const result = await loadFileTreeRemoteBatched('/project', {
+				maxDepth: 2,
+				maxEntries: 1000,
+				ignorePatterns: [],
+				honorGitignore: false,
+				sshRemoteId: 'remote-1',
+				expandedPaths: ['.maestro/scratch'],
+			});
+
+			// No third listing: the expanded folder stays empty and the result says so.
+			expect(listTreeMock).toHaveBeenCalledTimes(2);
+			expect(findTreeNode(result.tree, '.maestro/scratch')?.children).toEqual([]);
+			expect(result.truncated).toBe(true);
 		});
 
 		it('propagates the truncated flag from the rest phase', async () => {

@@ -10,17 +10,16 @@
  * 1.5 million entries, every three-minute Files panel refresh walked all of it
  * and sent it to the renderer as one tree, and the renderer died at its V8
  * heap limit.
+ *
+ * The budget is the entry cap itself, so "Load more" raises `.maestro` along
+ * with the rest of the tree.
  */
 
-/** Fewest files `.maestro` may load, however low the entry cap is set. */
-export const MAESTRO_DIR_MIN_ENTRY_BUDGET = 10_000;
-
 /**
- * How many files the `.maestro` subtree may load under an entry cap: at least
- * {@link MAESTRO_DIR_MIN_ENTRY_BUDGET}, more when the user raised the cap, and
- * unlimited when there is no cap at all (`Load all`, or a non-positive cap).
+ * How many files the `.maestro` subtree may load under an entry cap: the cap
+ * itself, and unlimited when there is no cap (`Load all`, or a non-positive cap).
  */
 export function maestroDirEntryBudget(maxEntries: number): number {
 	if (!(maxEntries > 0) || !Number.isFinite(maxEntries)) return Number.POSITIVE_INFINITY;
-	return Math.max(maxEntries, MAESTRO_DIR_MIN_ENTRY_BUDGET);
+	return maxEntries;
 }

@@ -1062,6 +1062,65 @@ describe('useAutoRunDocumentLoader', () => {
 			expect(mockReadDoc).toHaveBeenCalledTimes(AUTO_RUN_DOC_READ_CONCURRENCY);
 		});
 
+		it('runs the queued pass when the pass in flight rejects, then surfaces the failure', async () => {
+			let fileChangedCallback: ((data: any) => unknown) | null = null;
+			mockOnFileChanged.mockImplementation((cb) => {
+				fileChangedCallback = cb;
+				return vi.fn();
+			});
+			const pendingLists: Array<{
+				resolve: (value: unknown) => void;
+				reject: (error: unknown) => void;
+			}> = [];
+			mockListDocs.mockImplementation(
+				() =>
+					new Promise((resolve, reject) => {
+						pendingLists.push({ resolve, reject });
+					})
+			);
+			mockReadDoc.mockResolvedValue({ success: true, content: '' });
+
+			const session = createMockSession({ id: 'session-1', autoRunFolderPath: '/docs' });
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+
+			renderHook(() => useAutoRunDocumentLoader());
+
+			await waitFor(() => expect(pendingLists).toHaveLength(1));
+			await act(async () => {
+				pendingLists[0].resolve({ success: true, files: ['doc'], tree: [] });
+			});
+			await waitFor(() => expect(fileChangedCallback).not.toBeNull());
+
+			// The first change starts a pass that stays pending; the second queues behind it.
+			let firstEvent: Promise<unknown> | undefined;
+			await act(async () => {
+				firstEvent = Promise.resolve(
+					fileChangedCallback!({ folderPath: '/docs', filename: 'a', eventType: 'change' })
+				).then(
+					() => null,
+					(error: unknown) => error
+				);
+			});
+			await act(async () => {
+				fileChangedCallback!({ folderPath: '/docs', filename: 'b', eventType: 'change' });
+			});
+			expect(mockListDocs).toHaveBeenCalledTimes(2);
+
+			// The pass in flight fails. The queued change still gets its refresh.
+			await act(async () => {
+				pendingLists[1].reject(new Error('listDocs failed'));
+			});
+			await waitFor(() => expect(mockListDocs).toHaveBeenCalledTimes(3));
+			await act(async () => {
+				pendingLists[2].resolve({ success: true, files: ['doc', 'b'], tree: [] });
+			});
+
+			// The failure still reaches the caller that started the pass.
+			const failure = await firstEvent;
+			expect(failure).toBeInstanceOf(Error);
+			expect((failure as Error).message).toBe('listDocs failed');
+		});
+
 		it('drops the trailing pass when the watcher is torn down mid-refresh', async () => {
 			let fileChangedCallback: ((data: any) => void) | null = null;
 			mockOnFileChanged.mockImplementation((cb) => {
