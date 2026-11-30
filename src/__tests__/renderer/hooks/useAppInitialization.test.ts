@@ -479,6 +479,7 @@ describe('useAppInitialization', () => {
 
 		it.each<ModalId>([
 			'wizardResume',
+			'windowsWarning',
 			'tour',
 			'quitConfirm',
 			'agentError',

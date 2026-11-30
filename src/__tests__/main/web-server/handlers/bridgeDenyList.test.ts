@@ -15,6 +15,9 @@ import {
 } from '../../../../main/web-server/handlers/bridgeDenyList';
 
 describe('remote method inventory', () => {
+	it('allows remote clients to record seen discovery tips', () => {
+		expect(isRemoteMethodAllowed('settings:markDidYouKnowTipSeen')).toBe(true);
+	});
 	it.each(['updates:rollback', 'webLogin:createUser', 'promptLinks:create'])(
 		'refuses %s',
 		(channel) => {

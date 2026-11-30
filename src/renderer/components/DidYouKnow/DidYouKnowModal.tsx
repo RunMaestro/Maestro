@@ -14,6 +14,7 @@ import { useFocusOnMount } from '../../hooks/utils/useFocusAfterRender';
 import { selectActiveSession, useSessionStore } from '../../stores/sessionStore';
 import { notifyToast } from '../../stores/notificationStore';
 import { useEventListener } from '../../hooks/utils/useEventListener';
+import { isImeComposing } from '../../utils/ime';
 import { isEditingTextTarget } from '../../utils/editableTarget';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
 import { useSettingsStore } from '../../stores/settingsStore';
@@ -261,7 +262,7 @@ function DidYouKnowModalContent({ theme, startTipId, onClose }: DidYouKnowModalP
 			if (
 				(passive && (!(e.target instanceof Node) || !cardRef.current?.contains(e.target))) ||
 				e.defaultPrevented ||
-				e.isComposing ||
+				isImeComposing(e) ||
 				e.metaKey ||
 				e.ctrlKey ||
 				e.altKey ||

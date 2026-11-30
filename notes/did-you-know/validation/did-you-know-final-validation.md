@@ -353,3 +353,24 @@ No live-app smoke test was rerun in this pass; the November 25 Electron interact
 results above are historical evidence, not a test of this revision. The full
 local suite and live-provider scenarios remain outside the contribution playbook's
 scope. Maintainer-approved CI and visual/editorial sign-off remain merge gates.
+
+## November 30 maintainer review fixes
+
+Addressed all six requests from the November 29 review: completed the SettingsModal
+mock, used the canonical IME guard, blocked startup discovery on the Windows warning,
+tracked remote navigation by request sequence, moved all six working notes outside
+published `docs/`, and made seen-tip additions synchronous and atomic in main.
+The reset remains a separate operation; late replies cannot overwrite a newer reset.
+
+Focused verification covered 1,223 tests in 16 files. The initial run found one
+remaining assertion against the replaced whole-list setter; after updating it to
+assert atomic IPC calls, all 27 tests in that file passed. The other 1,196 tests
+passed in the initial run. Coverage includes A/B/A navigation, IME keyCode 229,
+Windows warning deferral, cross-window additions, and late replies after reset.
+Type checking, ESLint, docs checks, and main/preload, renderer, and web-desktop
+builds passed. The regression manifest now explicitly includes the two CI failures.
+
+No live-app smoke test was performed in this pass. Maintainer RC testing and the
+new-head CI/review gate remain required before merge. Discovery history is an
+app-global setting, not an agent/tab Federation field; the new atomic settings
+operation is also exposed through the existing web-desktop bridge allowlist.

@@ -15,6 +15,7 @@
  */
 
 import { create } from 'zustand';
+import { markTipSeen } from '../../shared/didYouKnow';
 import type { BrowserConfirmPolicy } from '../../shared/coworkingBrowser';
 import { isWindowsPlatform } from '../utils/platformUtils';
 import { isWebDesktop } from '../utils/runtimeContext';
@@ -578,6 +579,7 @@ export interface SettingsStoreActions
 	setTourCompleted: (value: boolean) => void;
 	setDidYouKnowEnabled: (value: boolean) => void;
 	setDidYouKnowSeenTipIds: (value: string[]) => void;
+	markDidYouKnowTipSeen: (id: string) => void;
 	setDidYouKnowSeed: (value: number) => void;
 	setFirstAutoRunCompleted: (value: boolean) => void;
 	setLeaderboardRegistration: (value: LeaderboardRegistration | null) => void;
@@ -779,6 +781,7 @@ let pianolaAutoWatchAppliedRevision = 0;
 export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 	/** Monotonic counter to discard stale async completions in setPersistentWebLink */
 	let persistentWebLinkRequestSeq = 0;
+	let didYouKnowRequestSeq = 0;
 
 	return {
 		// ============================================================================
@@ -1234,8 +1237,26 @@ export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 		},
 
 		setDidYouKnowSeenTipIds: (value) => {
+			didYouKnowRequestSeq++;
 			set({ didYouKnowSeenTipIds: value });
 			window.maestro.settings.set('didYouKnowSeenTipIds', value);
+		},
+
+		markDidYouKnowTipSeen: (id) => {
+			const current = get().didYouKnowSeenTipIds;
+			const next = markTipSeen(current, id);
+			if (next === current) return;
+			set({ didYouKnowSeenTipIds: next });
+			const sequence = ++didYouKnowRequestSeq;
+			void window.maestro.settings
+				.markDidYouKnowTipSeen(id)
+				.then((saved) => {
+					// A reset or a newer observation supersedes an older IPC reply.
+					if (sequence === didYouKnowRequestSeq && Array.isArray(saved)) {
+						set({ didYouKnowSeenTipIds: saved });
+					}
+				})
+				.catch((error) => logger.error('Failed to record discovery tip', undefined, error));
 		},
 
 		setDidYouKnowSeed: (value) => {

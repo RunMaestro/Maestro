@@ -52,24 +52,21 @@ describe('DidYouKnowModal discovery behavior', () => {
 	});
 
 	it('records each displayed tip exactly once across Strict Mode replay and revisits', () => {
-		const setSeen = vi.spyOn(useSettingsStore.getState(), 'setDidYouKnowSeenTipIds');
+		const setSeen = vi.mocked(window.maestro.settings.markDidYouKnowTipSeen);
 		render(
 			<StrictMode>
 				<DidYouKnowModal theme={mockTheme} isOpen onClose={vi.fn()} />
 			</StrictMode>,
 			{ wrapper: LayerStackProvider }
 		);
-		expect(setSeen).toHaveBeenCalledExactlyOnceWith([order[0].id]);
+		expect(setSeen).toHaveBeenCalledExactlyOnceWith(order[0].id);
 		const next = screen.getByRole('button', { name: 'Next tip' });
 		fireEvent.click(next);
 		expect(screen.getByRole('heading', { name: order[1].title })).toBeInTheDocument();
-		expect(setSeen).toHaveBeenNthCalledWith(2, [order[0].id, order[1].id]);
+		expect(setSeen).toHaveBeenNthCalledWith(2, order[1].id);
 		fireEvent.click(next);
 		expect(screen.getByRole('heading', { name: order[2].title })).toBeInTheDocument();
-		expect(setSeen).toHaveBeenNthCalledWith(
-			3,
-			order.slice(0, 3).map((tip) => tip.id)
-		);
+		expect(setSeen).toHaveBeenNthCalledWith(3, order[2].id);
 		fireEvent.click(screen.getByRole('button', { name: 'Previous tip' }));
 		fireEvent.click(next);
 		expect(setSeen).toHaveBeenCalledTimes(3);

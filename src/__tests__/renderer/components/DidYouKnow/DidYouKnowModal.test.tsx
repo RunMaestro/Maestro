@@ -41,6 +41,20 @@ describe('DidYouKnowModal', () => {
 		vi.restoreAllMocks();
 	});
 
+	it.each([{ isComposing: true }, { keyCode: 229 }])(
+		'does not open a surface while confirming IME text: %o',
+		(composition) => {
+			const onClose = vi.fn();
+			render(
+				<DidYouKnowModal theme={mockTheme} isOpen startTipId="maestro-cue" onClose={onClose} />,
+				{ wrapper: LayerStackProvider }
+			);
+			fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Enter', ...composition });
+			expect(onClose).not.toHaveBeenCalled();
+			expect(useModalStore.getState().isOpen('cueModal')).toBe(false);
+		}
+	);
+
 	it('takes focus from the composer, wraps Tab, and releases focus in reading mode', () => {
 		const composer = document.createElement('textarea');
 		document.body.append(composer);

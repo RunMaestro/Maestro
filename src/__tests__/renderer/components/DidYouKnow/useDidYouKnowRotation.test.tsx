@@ -258,11 +258,7 @@ describe('useDidYouKnowRotation', () => {
 		expect(result.current.index).toBe(2);
 		expect(result.current.total).toBe(order.length);
 		expect(result.current.canGoBack).toBe(false);
-		expect(window.maestro.settings.set).toHaveBeenCalledWith('didYouKnowSeenTipIds', [
-			order[0].id,
-			'retired-tip',
-			order[1].id,
-		]);
+		expect(window.maestro.settings.markDidYouKnowTipSeen).toHaveBeenCalledWith(order[1].id);
 	});
 
 	it('bounds Back to the session and replays forward history before picking another tip', () => {
@@ -317,11 +313,7 @@ describe('useDidYouKnowRotation', () => {
 					.mocked(window.maestro.settings.set)
 					.mock.calls.filter(([key]) => key === 'didYouKnowSeed')
 			).toEqual([['didYouKnowSeed', seed]]);
-			expect(
-				vi
-					.mocked(window.maestro.settings.set)
-					.mock.calls.filter(([key]) => key === 'didYouKnowSeenTipIds')
-			).toHaveLength(1);
+			expect(vi.mocked(window.maestro.settings.markDidYouKnowTipSeen).mock.calls).toHaveLength(1);
 			expect(result.current.tip).toEqual(buildTipOrder(seed)[0]);
 		}
 	);

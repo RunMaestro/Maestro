@@ -22,7 +22,7 @@ export function useDidYouKnowRotation({ startTipId }: { startTipId?: string }) {
 	const seenIds = useSettingsStore((s) => s.didYouKnowSeenTipIds);
 	const storedSeed = useSettingsStore((s) => s.didYouKnowSeed);
 	const setSeed = useSettingsStore((s) => s.setDidYouKnowSeed);
-	const setSeenIds = useSettingsStore((s) => s.setDidYouKnowSeenTipIds);
+	const markSeen = useSettingsStore((s) => s.markDidYouKnowTipSeen);
 	const setEnabled = useSettingsStore((s) => s.setDidYouKnowEnabled);
 	const [initialSeed] = useState(() => storedSeed || Math.floor(Math.random() * 2 ** 32));
 	const seedPersisted = useRef(false);
@@ -56,25 +56,6 @@ export function useDidYouKnowRotation({ startTipId }: { startTipId?: string }) {
 			setSeed(initialSeed);
 		}
 	}, [storedSeed, initialSeed, setSeed]);
-
-	const markSeen = useCallback(
-		(id: string) => {
-			// Read the latest value so consecutive calls cannot overwrite each other,
-			// and Strict Mode's effect replay does not write the same tip twice.
-			const latestSeenIds = useSettingsStore.getState().didYouKnowSeenTipIds;
-			// Keep the most recently displayed id last so a completed rotation
-			// continues across launches without adding another persisted setting.
-			if (!latestSeenIds.includes(id)) {
-				setSeenIds([...latestSeenIds, id]);
-			} else if (
-				latestSeenIds.at(-1) !== id &&
-				order.every((entry) => latestSeenIds.includes(entry.id))
-			) {
-				setSeenIds([...latestSeenIds.filter((seenId) => seenId !== id), id]);
-			}
-		},
-		[setSeenIds, order]
-	);
 
 	// React to reset membership, not every reorder from another open window.
 	const currentTipSeen = seenIds.includes(currentId);

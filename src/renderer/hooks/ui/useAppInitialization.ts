@@ -189,6 +189,7 @@ export function useAppInitialization(): AppInitializationReturn {
 	const didYouKnowBlocked = useModalStore(
 		(s) =>
 			s.isOpen('wizardResume') ||
+			s.isOpen('windowsWarning') ||
 			s.isOpen('tour') ||
 			s.isOpen('quitConfirm') ||
 			s.isOpen('agentError') ||

@@ -47,6 +47,7 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 		// Frame polling must not erase a failed navigation before the user sees it.
 		const [navigationError, setNavigationError] = useState<string | null>(null);
 		const requestedNavigation = useRef<string>();
+		const requestedNavigationSequence = useRef(0);
 		const navigationGeneration = useRef(0);
 		const latestRequestedUrl = useRef(tab.requestedUrl);
 		latestRequestedUrl.current = tab.requestedUrl;
@@ -136,10 +137,16 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 			}
 			if (!frame || !lease.current || !alive.current || requestedNavigation.current === url) return;
 			requestedNavigation.current = url;
+			const sequence = ++requestedNavigationSequence.current;
 			const requestLease = lease.current;
 			const settled = () => {
 				// A newer tip may have requested another URL while this was in flight.
-				if (alive.current && lease.current === requestLease && latestRequestedUrl.current === url) {
+				if (
+					alive.current &&
+					lease.current === requestLease &&
+					requestedNavigationSequence.current === sequence &&
+					latestRequestedUrl.current === url
+				) {
 					updateRef.current(tab.id, { requestedUrl: undefined });
 				}
 			};

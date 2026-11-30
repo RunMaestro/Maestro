@@ -105,12 +105,17 @@ The full repository test suite was not run, as required by the playbook.
 - `src/__tests__/shared/settingsMetadata.test.ts`
 - `src/__tests__/shared/shuffle.test.ts`
 
-## Current unit test manifest (November 14)
+## Current unit test manifest (November 30)
 
 Run from the repository root with Node.js 22:
 
 ```bash
 node node_modules/vitest/vitest.mjs run \
+  src/__tests__/renderer/components/SettingsModal.test.tsx \
+  src/__tests__/renderer/imeEnterGuard.test.ts \
+  src/__tests__/main/ipc/handlers/persistence.test.ts \
+  src/__tests__/main/preload/settings.test.ts \
+  src/__tests__/main/web-server/handlers/bridgeDenyList.test.ts \
   src/__tests__/main/web-server/routes/authRoutes.test.ts \
   src/__tests__/renderer/components/AppModals-selfSourced.test.tsx \
   src/__tests__/renderer/components/AppStandaloneModals.test.tsx \

@@ -355,3 +355,13 @@ export function getTipById(
 ): DidYouKnowTip | undefined {
 	return tips.find((tip) => tip.id === id);
 }
+
+/** Add one observation without replacing another window's history. */
+export function markTipSeen(seenIds: string[], id: string): string[] {
+	if (!getTipById(id)) return seenIds;
+	if (!seenIds.includes(id)) return [...seenIds, id];
+	if (seenIds.at(-1) !== id && DID_YOU_KNOW_TIPS.every((tip) => seenIds.includes(tip.id))) {
+		return [...seenIds.filter((seenId) => seenId !== id), id];
+	}
+	return seenIds;
+}

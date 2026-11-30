@@ -188,6 +188,33 @@ function resetStore() {
 }
 
 describe('settingsStore', () => {
+	it('accepts merged seen tips without overwriting a newer reset', async () => {
+		let finish!: (ids: string[]) => void;
+		vi.mocked(window.maestro.settings.markDidYouKnowTipSeen).mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					finish = resolve;
+				})
+		);
+		useSettingsStore.setState({ didYouKnowSeenTipIds: [] });
+		useSettingsStore.getState().markDidYouKnowTipSeen('maestro-cue');
+		expect(useSettingsStore.getState().didYouKnowSeenTipIds).toEqual(['maestro-cue']);
+		finish(['auto-run', 'maestro-cue']);
+		await Promise.resolve();
+		expect(useSettingsStore.getState().didYouKnowSeenTipIds).toEqual(['auto-run', 'maestro-cue']);
+		vi.mocked(window.maestro.settings.markDidYouKnowTipSeen).mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					finish = resolve;
+				})
+		);
+		useSettingsStore.getState().markDidYouKnowTipSeen('group-chat');
+		useSettingsStore.getState().setDidYouKnowSeenTipIds([]);
+		finish(['auto-run', 'maestro-cue', 'group-chat']);
+		await Promise.resolve();
+		expect(useSettingsStore.getState().didYouKnowSeenTipIds).toEqual([]);
+	});
+
 	it.each([
 		['notificationCenterEnabled', 'setNotificationCenterEnabled'],
 		['notificationCenterLarge', 'setNotificationCenterLarge'],
