@@ -113,7 +113,7 @@ import { logger } from './utils/logger';
 import { tunnelManager } from './tunnel-manager';
 import { powerManager } from './power-manager';
 import { getHistoryManager } from './history-manager';
-import { initDispatchCallbacks } from './dispatch-callbacks';
+import { initDispatchCallbacks, selectDispatchTargetOutput } from './dispatch-callbacks';
 import { MAX_ENTRIES_PER_SESSION } from '../shared/history';
 import { DEFAULT_CUE_HISTORY_RETENTION_DAYS } from '../shared/cue/retention';
 import { resolveCueTurnSettings } from '../shared/cue/turn-settings';
@@ -1149,16 +1149,12 @@ app
 					...(result.reason ? { reason: result.reason } : {}),
 				};
 			},
-			getTargetOutput: async (agentId, since) => {
-				// Best-effort: the newest history entry the target wrote after the
-				// dispatch was armed. History is per agent (entries carry no tabId),
-				// so the timestamp floor is the correlation we have - the tab handle
-				// in the callback prompt is how the caller reads the real transcript.
+			getTargetOutput: async (agentId, since, scope) => {
+				// Best-effort: the newest history entry the dispatched TAB wrote after
+				// the dispatch was armed. History is per agent, so an unscoped pick
+				// returned another tab's turn (#2220).
 				const entries = await getHistoryManager().getEntries(agentId);
-				const candidate = entries
-					.filter((entry) => entry.timestamp >= since)
-					.sort((a, b) => b.timestamp - a.timestamp)[0];
-				return candidate?.fullResponse || candidate?.summary || undefined;
+				return selectDispatchTargetOutput(entries, since, scope);
 			},
 			logger: {
 				info: (msg, context) => logger.info(msg, context ?? 'DispatchCallback'),
