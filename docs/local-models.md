@@ -1027,7 +1027,7 @@ Under the Model field, while a source model is chosen, Maestro says what the lau
 
 A turn's pill names where it ran, in place of the model: `gpt-oss 20B (MXFP4) · Maestro`, `qwen3:latest · Ollama`.
 
-Before sending, the composer's model pill and the phone options sheet show the effective **Model source** model and source. A source model overrides named provider model choices; change it in **Edit Agent > Models**. Selecting **Auto** shows Auto instead, because routing can choose a different target for the turn.
+Before sending, the composer's model pill and the phone options sheet show the effective **Model source** model and source. Their model lists carry the same source models as the Model field, each source under its name after the provider's own: picking one sets the agent's model source, exactly as Edit Agent does, and picking a provider model runs the agent on its provider again. They offer no sources for an agent on an SSH remote; set one there in **Edit Agent > Models**, which warns about a loopback source. Selecting **Auto** shows Auto instead, because routing can choose a different target for the turn.
 
 The [Usage Dashboard](./usage-dashboard#models)'s **Models** tab has a **Model Source Agents** card: one tile per agent whose turns ran on a model source, with **Turns**, **Tokens in**, **Tokens out** and **p50 turn**. `maestro-cli stats models` prints the same numbers under **Agents (model source turns)**.
 

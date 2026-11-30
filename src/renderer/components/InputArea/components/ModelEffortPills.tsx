@@ -10,6 +10,12 @@ import { ResizeHandles } from '../../ui/ResizeHandles';
 import { useResizableModal } from '../../../hooks/ui/useResizableModal';
 import { elevatedSurfaceStyle } from '../../../utils/elevatedSurface';
 import { isImeComposing } from '../../../utils/ime';
+import { getAgentDisplayName } from '../../../../shared/agentMetadata';
+import {
+	useModelSourceMenu,
+	type ModelSourceMenu,
+	type ModelSourceMenuBinding,
+} from '../../shared/ModelSourceDetails';
 
 interface ModelEffortPillsProps {
 	isVisible: boolean;
@@ -28,6 +34,15 @@ interface ModelEffortPillsProps {
 	currentModel?: string;
 	/** Effective model source (model and source), when they override the provider model. */
 	runOn?: string;
+	/**
+	 * The agent's model source, for a menu that lists every Local Models source
+	 * model (Ollama, LM Studio, the Maestro server) under the provider's own and
+	 * sets the agent's model source on a pick, as Edit Agent > Models does.
+	 * Picking a provider model while a source is in force sets it back to the
+	 * provider. Omit it (the queued-message editor) and the menu names the
+	 * source and points at Edit Agent instead.
+	 */
+	modelSources?: ModelSourceMenuBinding;
 	currentEffort?: string;
 	availableModels: string[];
 	availableEfforts: string[];
@@ -72,6 +87,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 	shortcutKeys,
 	currentModel,
 	runOn,
+	modelSources,
 	currentEffort,
 	availableModels,
 	availableEfforts,
@@ -109,9 +125,27 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 		return null;
 	}
 
+	// A provider model (listed, typed or the default) runs the agent on its
+	// provider again, the way the Model field in Edit Agent does.
+	const chooseProviderModel = (model: string) => {
+		onModelChange?.(model);
+		if (modelSources?.value.type === 'source') modelSources.onChange({ type: 'provider' });
+		setModelMenuOpen(false);
+	};
+	const listProps: ModelMenuListProps = {
+		theme,
+		models: filteredModels,
+		currentModel,
+		autoModelTitle,
+		onProviderModel: chooseProviderModel,
+	};
+	// Source pills say where the model runs; with no way to change it here, the
+	// tooltip and the menu point at Edit Agent.
+	const sourceFixedHere = runOn && !modelSources;
+
 	return (
 		<>
-			{(runOn || (onModelChange && availableModels.length > 0)) && (
+			{(runOn || (onModelChange && (availableModels.length > 0 || modelSources))) && (
 				<div className="relative min-w-0 max-w-full" ref={modelMenuRef} data-tour="model-selector">
 					<button
 						onClick={() => {
@@ -127,11 +161,13 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 							border: `1px solid ${theme.colors.accent}25`,
 						}}
 						title={
-							runOn
+							sourceFixedHere
 								? `Model source: ${runOn}. This source overrides named provider models. Change the model source in Edit Agent > Models.`
-								: isAutoModel(currentModel) && autoModelTitle
-									? `${autoModelTitle} Click to change${shortcutSuffix(shortcutKeys)}`
-									: `Change model${shortcutSuffix(shortcutKeys)}`
+								: runOn
+									? `Model source: ${runOn}. Click to change${shortcutSuffix(shortcutKeys)}`
+									: isAutoModel(currentModel) && autoModelTitle
+										? `${autoModelTitle} Click to change${shortcutSuffix(shortcutKeys)}`
+										: `Change model${shortcutSuffix(shortcutKeys)}`
 						}
 					>
 						<Sparkles className="w-3 h-3 shrink-0" />
@@ -172,7 +208,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 									)
 								}
 							/>
-							{runOn && (
+							{sourceFixedHere && (
 								<p className="px-3 py-2 text-xs" style={{ color: theme.colors.textDim }}>
 									Model source: {runOn}. This source overrides named provider models. Change the
 									model source in Edit Agent &gt; Models.
@@ -194,28 +230,15 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 								/>
 							</div>
 							<div className="flex-1 min-h-0 overflow-auto scrollbar-thin">
-								{filteredModels.map((model) => (
-									<button
-										key={model || '__default__'}
-										onClick={() => {
-											onModelChange(model);
-											setModelMenuOpen(false);
-										}}
-										title={isAutoModel(model) ? autoModelTitle : undefined}
-										className="w-full text-left px-3 py-1.5 text-xs font-mono whitespace-nowrap hover:bg-white/10 transition-colors"
-										style={{
-											color: model === currentModel ? theme.colors.accent : theme.colors.textMain,
-											backgroundColor:
-												model === currentModel ? 'rgba(255,255,255,0.05)' : undefined,
-										}}
-									>
-										{model ? modelChoiceLabel(model) : '(default)'}
-									</button>
-								))}
-								{filteredModels.length === 0 && (
-									<div className="px-3 py-2 text-xs" style={{ color: theme.colors.textDim }}>
-										No matching models
-									</div>
+								{modelSources ? (
+									<ModelMenuListWithSources
+										{...listProps}
+										binding={modelSources}
+										query={modelFilter}
+										onSourcePicked={() => setModelMenuOpen(false)}
+									/>
+								) : (
+									<ModelMenuList {...listProps} />
 								)}
 							</div>
 							{/*
@@ -261,9 +284,8 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 										if (!next) {
 											return;
 										}
-										onModelChange(next);
 										setTypedModel('');
-										setModelMenuOpen(false);
+										chooseProviderModel(next);
 									}}
 									placeholder="Or type a model ID"
 									aria-label="Use a model ID that is not listed"
@@ -335,3 +357,130 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 		</>
 	);
 });
+
+interface ModelMenuListProps {
+	theme: Theme;
+	/** The provider's models left after the filter, `''` for the agent default. */
+	models: readonly string[];
+	currentModel?: string;
+	autoModelTitle?: string;
+	onProviderModel: (model: string) => void;
+	/** The source models under the provider's, when the menu lists them. */
+	sourceMenu?: ModelSourceMenu & { providerLabel: string; onPicked: () => void };
+}
+
+/**
+ * The model menu's rows: the provider's models, then each source's under its
+ * name. The provider's are headed by the provider's name only while a source
+ * group follows them, the way the Model field in Edit Agent draws them.
+ */
+function ModelMenuList({
+	theme,
+	models,
+	currentModel,
+	autoModelTitle,
+	onProviderModel,
+	sourceMenu,
+}: ModelMenuListProps) {
+	const selectedSpec = sourceMenu?.selectedSpec ?? null;
+	const groups = sourceMenu?.groups ?? [];
+	const header = (label: string) => (
+		<div
+			className="px-3 pt-2 pb-1 text-2xs font-bold uppercase tracking-wide"
+			style={{ color: theme.colors.textDim }}
+		>
+			{label}
+		</div>
+	);
+	const row = (
+		key: string,
+		label: string,
+		chosen: boolean,
+		onClick: () => void,
+		extra?: { title?: string; testId?: string; value?: string }
+	) => (
+		<button
+			key={key}
+			onClick={onClick}
+			title={extra?.title}
+			data-testid={extra?.testId}
+			data-value={extra?.value}
+			className="w-full text-left px-3 py-1.5 text-xs font-mono whitespace-nowrap hover:bg-white/10 transition-colors"
+			style={{
+				color: chosen ? theme.colors.accent : theme.colors.textMain,
+				backgroundColor: chosen ? 'rgba(255,255,255,0.05)' : undefined,
+			}}
+		>
+			{label}
+		</button>
+	);
+	return (
+		<>
+			{sourceMenu && groups.length > 0 && models.length > 0 && header(sourceMenu.providerLabel)}
+			{models.map((model) =>
+				row(
+					model || '__default__',
+					model ? modelChoiceLabel(model) : '(default)',
+					model === currentModel && !selectedSpec,
+					() => onProviderModel(model),
+					{ title: isAutoModel(model) ? autoModelTitle : undefined }
+				)
+			)}
+			{sourceMenu &&
+				groups.map((group) => (
+					<div key={group.label} data-testid="model-source-group">
+						{header(group.label)}
+						{group.options.map((option) =>
+							row(
+								option.value,
+								option.label,
+								option.value === selectedSpec,
+								() => {
+									sourceMenu.onSelect(option.value);
+									sourceMenu.onPicked();
+								},
+								{ testId: 'model-source-option', value: option.value }
+							)
+						)}
+					</div>
+				))}
+			{sourceMenu?.loading && (
+				<div className="px-3 py-2 text-xs" style={{ color: theme.colors.textDim }}>
+					Listing model sources...
+				</div>
+			)}
+			{models.length === 0 && groups.length === 0 && !sourceMenu?.loading && (
+				<div className="px-3 py-2 text-xs" style={{ color: theme.colors.textDim }}>
+					No matching models
+				</div>
+			)}
+		</>
+	);
+}
+
+/**
+ * {@link ModelMenuList} with the agent's source models. Its own component so the
+ * sources are asked for their models only while the menu is open.
+ */
+function ModelMenuListWithSources({
+	binding,
+	query,
+	onSourcePicked,
+	...props
+}: Omit<ModelMenuListProps, 'sourceMenu'> & {
+	binding: ModelSourceMenuBinding;
+	query: string;
+	onSourcePicked: () => void;
+}) {
+	const menu = useModelSourceMenu(binding, query);
+	return (
+		<ModelMenuList
+			{...props}
+			sourceMenu={{
+				...menu,
+				providerLabel: getAgentDisplayName(binding.toolType),
+				onPicked: onSourcePicked,
+			}}
+		/>
+	);
+}

@@ -10,6 +10,15 @@ import { render, screen, fireEvent } from '@testing-library/react';
 import { ComposerOptionsSheet } from '../../../../renderer/components/InputArea/components/ComposerOptionsSheet';
 import { AGENT_CAPABILITIES } from '../../../../shared/maestro-lib/providers/capabilities';
 import { mockTheme } from '../../../helpers/mockTheme';
+import { useModelSourceMenu } from '../../../../renderer/components/shared/ModelSourceDetails';
+
+// The sources' listings come over IPC; the sheet's own rows are what is tested here.
+vi.mock('../../../../renderer/components/shared/ModelSourceDetails', async (importActual) => ({
+	...(await importActual<
+		typeof import('../../../../renderer/components/shared/ModelSourceDetails')
+	>()),
+	useModelSourceMenu: vi.fn(),
+}));
 
 function renderSheet(overrides: Partial<React.ComponentProps<typeof ComposerOptionsSheet>> = {}) {
 	const props: React.ComponentProps<typeof ComposerOptionsSheet> = {
@@ -286,5 +295,60 @@ describe('ComposerOptionsSheet', () => {
 		const extra = screen.getByTestId('extra-row');
 		const model = screen.getByTestId('composer-options-model');
 		expect(model.compareDocumentPosition(extra) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+	});
+
+	describe('model sources', () => {
+		const DEEPSEEK_SPEC = 'ollama:deepseek-v4.1-flash:cloud';
+		const onSelect = vi.fn();
+		function mockMenu(selectedSpec: string | null = null) {
+			vi.mocked(useModelSourceMenu).mockReturnValue({
+				groups: [
+					{
+						label: 'Ollama',
+						options: [{ value: DEEPSEEK_SPEC, label: 'deepseek-v4.1-flash:cloud' }],
+					},
+				],
+				selectedSpec,
+				onSelect,
+				loading: false,
+			});
+		}
+
+		it('lists source models in the open Model section and picks one', () => {
+			mockMenu();
+			const modelSources = {
+				toolType: 'codex',
+				value: { type: 'provider' } as const,
+				onChange: vi.fn(),
+			};
+			renderSheet({ modelSources });
+			expect(useModelSourceMenu).not.toHaveBeenCalled();
+
+			fireEvent.click(screen.getByTestId('composer-options-model'));
+			expect(screen.getByText('Ollama')).toBeInTheDocument();
+			fireEvent.click(screen.getByText('deepseek-v4.1-flash:cloud'));
+
+			expect(onSelect).toHaveBeenCalledWith(DEEPSEEK_SPEC);
+		});
+
+		it('runs on the provider again when a provider model is picked off a source', () => {
+			mockMenu(DEEPSEEK_SPEC);
+			const modelSources = {
+				toolType: 'codex',
+				value: { type: 'source', endpointId: 'ollama', model: 'x' } as const,
+				onChange: vi.fn(),
+			};
+			const { onModelChange } = renderSheet({
+				modelSources,
+				runOn: 'deepseek-v4.1-flash:cloud · Ollama',
+			});
+
+			fireEvent.click(screen.getByTestId('composer-options-model'));
+			expect(screen.queryByText(/Change the model source in Edit Agent/)).not.toBeInTheDocument();
+			fireEvent.click(screen.getByText('gpt-5-mini'));
+
+			expect(onModelChange).toHaveBeenCalledWith('gpt-5-mini');
+			expect(modelSources.onChange).toHaveBeenCalledWith({ type: 'provider' });
+		});
 	});
 });

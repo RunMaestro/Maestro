@@ -33,6 +33,7 @@ import {
 	PhoneSheetSection,
 	PhoneSheetSwitchRow,
 } from '../../ui/PhoneSheetRows';
+import { useModelSourceMenu, type ModelSourceMenuBinding } from '../../shared/ModelSourceDetails';
 
 export type PermissionMode = 'full' | 'standard' | 'readonly';
 
@@ -55,6 +56,8 @@ interface ComposerOptionsSheetProps {
 	currentModel?: string;
 	/** Effective model source (model and source), when they override the provider model. */
 	runOn?: string;
+	/** The agent's model source, when the Model section lists and picks source models. */
+	modelSources?: ModelSourceMenuBinding;
 	availableModels: string[];
 	/** What the Auto row says for this agent. Auto itself is in `availableModels`. */
 	autoModelTitle?: string;
@@ -92,6 +95,7 @@ export const ComposerOptionsSheet = memo(function ComposerOptionsSheet({
 	onThinkingModeChange,
 	currentModel,
 	runOn,
+	modelSources,
 	availableModels,
 	autoModelTitle,
 	onModelChange,
@@ -111,6 +115,12 @@ export const ComposerOptionsSheet = memo(function ComposerOptionsSheet({
 
 	// A leading '' is the "(default)" entry - the agent's own configured model.
 	const modelOptions = availableModels.includes('') ? availableModels : ['', ...availableModels];
+	const onSource = modelSources?.value.type === 'source';
+	// A provider model runs the agent on its provider again, as in Edit Agent.
+	const chooseProviderModel = (model: string) => {
+		onModelChange?.(model);
+		if (onSource) modelSources?.onChange({ type: 'provider' });
+	};
 
 	return (
 		<PhoneBottomSheet
@@ -210,7 +220,7 @@ export const ComposerOptionsSheet = memo(function ComposerOptionsSheet({
 				</PhoneSheetSection>
 			)}
 
-			{(runOn || (onModelChange && availableModels.length > 0)) && (
+			{(runOn || (onModelChange && (availableModels.length > 0 || modelSources))) && (
 				<PhoneSheetSection
 					icon={Sparkles}
 					label="Model"
@@ -221,7 +231,7 @@ export const ComposerOptionsSheet = memo(function ComposerOptionsSheet({
 					theme={theme}
 					testId="composer-options-model"
 				>
-					{runOn && (
+					{runOn && !modelSources && (
 						<p className="px-4 py-2 text-xs" style={{ color: theme.colors.textDim }}>
 							Model source: {runOn}. This source overrides named provider models. Change the model
 							source in Edit Agent &gt; Models.
@@ -233,12 +243,15 @@ export const ComposerOptionsSheet = memo(function ComposerOptionsSheet({
 								key={model || '__default__'}
 								label={model ? modelChoiceLabel(model) : '(default)'}
 								description={isAutoModel(model) ? autoModelTitle : undefined}
-								selected={model === currentModel}
+								selected={model === currentModel && !onSource}
 								accent={theme.colors.accent}
-								onSelect={() => onModelChange(model)}
+								onSelect={() => chooseProviderModel(model)}
 								theme={theme}
 							/>
 						))}
+					{onModelChange && modelSources && expanded === 'model' && (
+						<SheetSourceModelRows theme={theme} binding={modelSources} />
+					)}
 				</PhoneSheetSection>
 			)}
 
@@ -246,3 +259,48 @@ export const ComposerOptionsSheet = memo(function ComposerOptionsSheet({
 		</PhoneBottomSheet>
 	);
 });
+
+/**
+ * The agent's source models under the provider's, each source under its name.
+ * Its own component so the sources are asked for their models only while the
+ * Model section is open.
+ */
+function SheetSourceModelRows({
+	theme,
+	binding,
+}: {
+	theme: Theme;
+	binding: ModelSourceMenuBinding;
+}) {
+	const { groups, selectedSpec, onSelect, loading } = useModelSourceMenu(binding, '');
+	return (
+		<>
+			{groups.map((group) => (
+				<div key={group.label} data-testid="model-source-group">
+					<p
+						className="pl-11 pr-4 pt-3 pb-1 text-2xs font-bold uppercase tracking-wide"
+						style={{ color: theme.colors.textDim }}
+					>
+						{group.label}
+					</p>
+					{group.options.map((option) => (
+						<PhoneSheetOptionRow
+							key={option.value}
+							label={option.label}
+							selected={option.value === selectedSpec}
+							accent={theme.colors.accent}
+							onSelect={() => onSelect(option.value)}
+							theme={theme}
+							testId="model-source-option"
+						/>
+					))}
+				</div>
+			))}
+			{loading && (
+				<p className="pl-11 pr-4 py-2 text-xs" style={{ color: theme.colors.textDim }}>
+					Listing model sources...
+				</p>
+			)}
+		</>
+	);
+}

@@ -3,17 +3,20 @@
  * `useModelSourceChoices` (the source groups the Model field lists after the
  * provider's models, and what picking one hands up), `ModelSourceDetails` (the
  * lines under the Model field that say what the launch will do with a source
- * model, its context size and its Test button), `modelSourceGroups` and
- * `describeRunOnStatus`.
+ * model, its context size and its Test button), `modelSourceGroups`,
+ * `filterModelSourceGroups`, `useModelSourceMenu` (the composer's model menu)
+ * and `describeRunOnStatus`.
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import {
 	ModelSourceDetails,
 	describeRunOnStatus,
+	filterModelSourceGroups,
 	modelSourceGroups,
 	useModelSourceChoices,
+	useModelSourceMenu,
 	type ModelSourceDetailsProps,
 	type ModelSourceState,
 } from '../../../../renderer/components/shared/ModelSourceDetails';
@@ -662,5 +665,72 @@ describe('describeRunOnStatus', () => {
 		expect(
 			describeRunOnStatus({ kind: 'refused', code: 'run-on-loopback-on-remote', message: 'No.' })
 		).toEqual({ tone: 'warning', text: 'No.' });
+	});
+});
+
+describe('filterModelSourceGroups', () => {
+	const GROUPS = [
+		{
+			label: 'Ollama',
+			options: [
+				{ value: 'ep-ollama:deepseek-v4.1-flash:cloud', label: 'deepseek-v4.1-flash:cloud' },
+				{ value: 'ep-ollama:qwen3:latest', label: 'qwen3:latest' },
+			],
+		},
+		{ label: 'LM Studio', options: [{ value: 'ep-lms:gemma', label: 'gemma' }] },
+	];
+
+	it('keeps every group for an empty or blank filter', () => {
+		expect(filterModelSourceGroups(GROUPS, '')).toBe(GROUPS);
+		expect(filterModelSourceGroups(GROUPS, '   ')).toBe(GROUPS);
+	});
+
+	it('keeps the matching models, any case, and drops a group left empty', () => {
+		expect(filterModelSourceGroups(GROUPS, ' DEEP ')).toEqual([
+			{ label: 'Ollama', options: [GROUPS[0].options[0]] },
+		]);
+	});
+
+	it("keeps a whole group whose source's name matches", () => {
+		expect(filterModelSourceGroups(GROUPS, 'olla')).toEqual([GROUPS[0]]);
+	});
+});
+
+describe('useModelSourceMenu', () => {
+	it("lists the binding's sources, filtered, and writes a pick through it", async () => {
+		const onChange = vi.fn();
+		const { result } = renderHook(() =>
+			useModelSourceMenu(
+				{ toolType: 'claude-code', value: { type: 'provider' }, onChange },
+				'qwen3:'
+			)
+		);
+		await waitFor(() =>
+			expect(result.current.groups.map((group) => group.label)).toEqual(['Ollama'])
+		);
+		expect(result.current.selectedSpec).toBeNull();
+
+		act(() => result.current.onSelect(`${OLLAMA.id}:qwen3:latest`));
+
+		expect(onChange).toHaveBeenCalledWith(
+			expect.objectContaining({ type: 'source', endpointId: OLLAMA.id, model: 'qwen3:latest' })
+		);
+	});
+
+	it('names the source model in force', async () => {
+		const { result } = renderHook(() =>
+			useModelSourceMenu({ toolType: 'claude-code', value: QWEN, onChange: vi.fn() }, '')
+		);
+
+		await waitFor(() => expect(result.current.selectedSpec).toBe(`${OLLAMA.id}:qwen3:latest`));
+	});
+
+	it('lists nothing for a provider with no verified recipe', () => {
+		const { result } = renderHook(() =>
+			useModelSourceMenu({ toolType: 'grok', value: { type: 'provider' }, onChange: vi.fn() }, '')
+		);
+
+		expect(result.current.groups).toEqual([]);
+		expect(result.current.selectedSpec).toBeNull();
 	});
 });

@@ -28,6 +28,7 @@ import { nextPermissionMode } from '../../../utils/tabHelpers';
 import { ImageAttachInput, type ComposerCapabilities } from '../../ChatComposer';
 import { ComposerOptionsSheet, type PermissionMode } from './ComposerOptionsSheet';
 import { ModelEffortPills } from './ModelEffortPills';
+import type { ModelSourceMenuBinding } from '../../shared/ModelSourceDetails';
 import { isWebDesktop } from '../../../utils/runtimeContext';
 
 /**
@@ -114,6 +115,8 @@ export interface ToolbarControlsProps {
 	currentModel?: string;
 	/** Where the model runs when the agent has a model source: the model pill shows it instead. */
 	runOn?: string;
+	/** The agent's model source, when the model menu may list and pick source models. */
+	modelSources?: ModelSourceMenuBinding;
 	/** Tooltip for the Auto model choice, when `availableModels` offers it. */
 	autoModelTitle?: string;
 	currentEffort?: string;
@@ -178,6 +181,7 @@ export const ToolbarControls = memo(function ToolbarControls({
 	onToggleTabShowThinking,
 	currentModel,
 	runOn,
+	modelSources,
 	autoModelTitle,
 	currentEffort,
 	availableModels = NO_OPTIONS,
@@ -418,6 +422,7 @@ export const ToolbarControls = memo(function ToolbarControls({
 						onThinkingModeChange={onToggleTabShowThinking ? onThinkingModeChange : undefined}
 						currentModel={currentModel}
 						runOn={runOn}
+						modelSources={capabilities.modelEffort ? modelSources : undefined}
 						availableModels={availableModels}
 						autoModelTitle={autoModelTitle}
 						onModelChange={capabilities.modelEffort ? onModelChange : undefined}
@@ -499,6 +504,7 @@ export const ToolbarControls = memo(function ToolbarControls({
 					shortcutKeys={modelEffortKeys}
 					currentModel={currentModel}
 					runOn={runOn}
+					modelSources={modelSources}
 					currentEffort={currentEffort}
 					availableModels={availableModels}
 					availableEfforts={availableEfforts}

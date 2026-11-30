@@ -1,10 +1,15 @@
 import { renderHook } from '@testing-library/react';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useComposerModelChoices } from '../../../../../renderer/components/InputArea/hooks/useComposerModelChoices';
 import { useSettingsStore } from '../../../../../renderer/stores/settingsStore';
 import { projectTabProvider } from '../../../../../renderer/utils/providerTabSessions';
 import type { RunOnTarget } from '../../../../../shared/local-models/run-on';
 import { createInputAreaSession } from '../_fixtures';
+import { pickAgentModelSource } from '../../../../../renderer/services/agentModelSource';
+
+vi.mock('../../../../../renderer/services/agentModelSource', () => ({
+	pickAgentModelSource: vi.fn(),
+}));
 
 const OLLAMA = {
 	id: 'ollama',
@@ -106,6 +111,74 @@ describe('useComposerModelChoices', () => {
 			const { result } = renderHook(() => useComposerModelChoices(agent, ['opus[1m]'], 'auto'));
 
 			expect(result.current.runOn).toBeUndefined();
+		});
+	});
+
+	describe('the model sources the menu lists', () => {
+		const DEEPSEEK = {
+			type: 'source',
+			endpointId: 'ollama',
+			model: 'deepseek-v4.1-flash:cloud',
+		} as const;
+
+		function choicesFor(session = createInputAreaSession(), tabRunOn?: RunOnTarget) {
+			if (tabRunOn) session.aiTabs[0].runOn = tabRunOn;
+			const { agent } = projectTabProvider(session, session.aiTabs[0]);
+			return renderHook(() =>
+				useComposerModelChoices(agent, ['opus'], 'opus', { session, tabId: 'tab-1' })
+			).result.current;
+		}
+
+		it("binds the agent's model source, as Edit Agent > Models does", () => {
+			const { modelSources } = choicesFor(createInputAreaSession({ runOn: DEEPSEEK }));
+
+			expect(modelSources?.toolType).toBe('claude-code');
+			expect(modelSources?.value).toEqual(DEEPSEEK);
+		});
+
+		it('reads an agent with no target as running on its provider', () => {
+			expect(choicesFor().modelSources?.value).toEqual({ type: 'provider' });
+		});
+
+		it('shows the target in force on the tab, a saved tab target included', () => {
+			const { modelSources } = choicesFor(createInputAreaSession({ runOn: DEEPSEEK }), {
+				type: 'provider',
+			});
+
+			expect(modelSources?.value).toEqual({ type: 'provider' });
+		});
+
+		it("writes a pick to the agent, from the composer's tab", () => {
+			choicesFor().modelSources?.onChange(DEEPSEEK);
+
+			expect(pickAgentModelSource).toHaveBeenCalledWith('session-1', 'tab-1', DEEPSEEK);
+		});
+
+		it('offers none without the stored agent to write to', () => {
+			const { result } = renderHook(() =>
+				useComposerModelChoices(createInputAreaSession(), ['opus'], 'opus')
+			);
+
+			expect(result.current.modelSources).toBeUndefined();
+		});
+
+		it('offers none for a provider with no verified recipe', () => {
+			expect(choicesFor(createInputAreaSession({ toolType: 'grok' })).modelSources).toBeUndefined();
+		});
+
+		it('offers none for an agent on an SSH remote', () => {
+			const session = createInputAreaSession({
+				sessionSshRemoteConfig: { enabled: true, remoteId: 'box' },
+			} as never);
+
+			expect(choicesFor(session).modelSources).toBeUndefined();
+		});
+
+		it("offers none for a tab pinned to a provider other than the agent's", () => {
+			const session = createInputAreaSession();
+			session.aiTabs[0].tabProvider = 'codex';
+
+			expect(choicesFor(session).modelSources).toBeUndefined();
 		});
 	});
 });

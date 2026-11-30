@@ -254,7 +254,8 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 	const modelChoices = useComposerModelChoices(
 		composerProvider.agent,
 		availableModels,
-		currentModel
+		currentModel,
+		{ session, tabId: activeTab?.id }
 	);
 	const toolbarBinding = useAiTabToolbarBinding(session.id, activeTab);
 
@@ -549,6 +550,7 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 		onToggleTabShowThinking,
 		currentModel,
 		runOn: modelChoices.runOn,
+		modelSources: modelChoices.modelSources,
 		autoModelTitle: modelChoices.autoModelTitle,
 		currentEffort,
 		availableModels: modelChoices.modelOptions,

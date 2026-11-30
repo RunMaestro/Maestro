@@ -56,7 +56,7 @@ import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
 import { getAgentDisplayName, getPermissionModeTooltip } from '../../../shared/agentMetadata';
 import { formatCountNoun } from '../../../shared/formatters';
 import { isModelConfigOption } from '../AgentSettings/agentSettingsTabs';
-import type { ModelSourceChoices } from './ModelSourceDetails';
+import { filterModelSourceGroups, type ModelSourceChoices } from './ModelSourceDetails';
 import { FederationFieldBadge } from '../HostedAgentSettings/FederationFieldBadge';
 import type { FederationFieldId } from '../../../shared/maestro-lib/agents/lift-settings-sync';
 
@@ -197,18 +197,10 @@ function ModelTextInput({
 	// The source groups, narrowed by the same filter. A group with nothing left
 	// is dropped, header and all.
 	const sourceGroups = sources?.groups ?? NO_SOURCE_GROUPS;
-	const filteredSourceGroups = useMemo(() => {
-		if (!filterText) return sourceGroups;
-		const lower = filterText.toLowerCase();
-		return sourceGroups
-			.map((group) => ({
-				...group,
-				options: group.options.filter(
-					(o) => o.label.toLowerCase().includes(lower) || group.label.toLowerCase().includes(lower)
-				),
-			}))
-			.filter((group) => group.options.length > 0);
-	}, [sourceGroups, filterText]);
+	const filteredSourceGroups = useMemo(
+		() => filterModelSourceGroups(sourceGroups, filterText),
+		[sourceGroups, filterText]
+	);
 	const sourceModelCount = sourceGroups.reduce((sum, group) => sum + group.options.length, 0);
 	// What the count line says: the models the sources list (an unlisted current
 	// target is not one of them) and how many places list any, the provider

@@ -260,6 +260,76 @@ export function useModelSourceChoices(
 	};
 }
 
+/**
+ * The source groups narrowed by a model filter: an option stays when its label
+ * or its group's label holds the query, and a group with nothing left is
+ * dropped, header and all. The Model field and the composer's model menu both
+ * filter with it, so typing "olla" finds every Ollama model on either.
+ */
+export function filterModelSourceGroups(
+	groups: readonly ModelSourceGroup[],
+	query: string
+): readonly ModelSourceGroup[] {
+	const lower = query.trim().toLowerCase();
+	if (!lower) return groups;
+	return groups
+		.map((group) => ({
+			...group,
+			options: group.options.filter(
+				(option) =>
+					option.label.toLowerCase().includes(lower) || group.label.toLowerCase().includes(lower)
+			),
+		}))
+		.filter((group) => group.options.length > 0);
+}
+
+/**
+ * A quick model picker's hold on a model source (the composer's model pill and
+ * its phone sheet): the provider whose recipe decides what is offered, the
+ * target in force, and where a pick is written.
+ */
+export interface ModelSourceMenuBinding extends Pick<ModelSourceBinding, 'value' | 'onChange'> {
+	toolType: string;
+}
+
+/** What a quick model picker draws under the provider's models. */
+export interface ModelSourceMenu {
+	/** The source groups left after the filter. */
+	groups: readonly ModelSourceGroup[];
+	/** The spec of the source model in force, or null while the provider's model is. */
+	selectedSpec: string | null;
+	/** Run on the source model a spec names. */
+	onSelect: (spec: string) => void;
+	/** Some source has not answered yet. */
+	loading: boolean;
+}
+
+/**
+ * The source models a quick model picker lists, filtered by `query`. It reads
+ * the same listings and writes the same target as the Model field
+ * ({@link useModelSourceChoices}), so a pick in the composer and a pick in
+ * Edit Agent mean the same thing. Mount it only while the menu is open: it
+ * asks every enabled source for its models when it mounts.
+ */
+export function useModelSourceMenu(
+	binding: ModelSourceMenuBinding,
+	query: string
+): ModelSourceMenu {
+	const { choices, loading } = useModelSourceChoices(binding.toolType, binding);
+	const groups = useMemo(
+		() => filterModelSourceGroups(choices?.groups ?? [], query),
+		[choices?.groups, query]
+	);
+	return {
+		groups,
+		selectedSpec: choices?.selected?.spec ?? null,
+		onSelect: choices?.onSelect ?? noSelect,
+		loading,
+	};
+}
+
+function noSelect(): void {}
+
 /** The name a person knows a target's source by. */
 function sourceName(
 	target: RunOnSourceTarget,
