@@ -188,6 +188,43 @@ function resetStore() {
 }
 
 describe('settingsStore', () => {
+	it('retries failed observations and preserves them across other successful writes', async () => {
+		const mark = vi.mocked(window.maestro.settings.markDidYouKnowTipSeen);
+		useSettingsStore.getState().setDidYouKnowSeenTipIds([]);
+		mark.mockRejectedValueOnce(new Error('offline'));
+		useSettingsStore.getState().markDidYouKnowTipSeen('maestro-cue');
+		await vi.waitFor(() => expect(mark).toHaveBeenCalledTimes(1));
+		await Promise.resolve();
+		mark.mockRejectedValueOnce(new Error('still offline')).mockResolvedValueOnce(['auto-run']);
+		useSettingsStore.getState().markDidYouKnowTipSeen('auto-run');
+		await vi.waitFor(() => expect(mark).toHaveBeenCalledTimes(3));
+		await Promise.resolve();
+		expect(useSettingsStore.getState().didYouKnowSeenTipIds).toEqual(['auto-run', 'maestro-cue']);
+		mark.mockResolvedValueOnce(['auto-run', 'maestro-cue']);
+		useSettingsStore.getState().markDidYouKnowTipSeen('maestro-cue');
+		await vi.waitFor(() => expect(mark).toHaveBeenCalledTimes(4));
+		await Promise.resolve();
+		expect(mark).toHaveBeenLastCalledWith('maestro-cue');
+		useSettingsStore.getState().setDidYouKnowSeenTipIds([]);
+	});
+
+	it('forgets failed observations on reset instead of retrying them later', async () => {
+		const mark = vi.mocked(window.maestro.settings.markDidYouKnowTipSeen);
+		useSettingsStore.getState().setDidYouKnowSeenTipIds([]);
+		mark.mockRejectedValueOnce(new Error('offline'));
+		useSettingsStore.getState().markDidYouKnowTipSeen('maestro-cue');
+		await vi.waitFor(() => expect(mark).toHaveBeenCalledTimes(1));
+		await Promise.resolve();
+		useSettingsStore.getState().setDidYouKnowSeenTipIds([]);
+		mark.mockResolvedValueOnce(['auto-run']);
+		useSettingsStore.getState().markDidYouKnowTipSeen('auto-run');
+		await vi.waitFor(() =>
+			expect(useSettingsStore.getState().didYouKnowSeenTipIds).toEqual(['auto-run'])
+		);
+		expect(mark).toHaveBeenCalledTimes(2);
+		useSettingsStore.getState().setDidYouKnowSeenTipIds([]);
+	});
+
 	it('accepts merged seen tips without overwriting a newer reset', async () => {
 		let finish!: (ids: string[]) => void;
 		vi.mocked(window.maestro.settings.markDidYouKnowTipSeen).mockImplementationOnce(

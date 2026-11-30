@@ -782,6 +782,7 @@ export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 	/** Monotonic counter to discard stale async completions in setPersistentWebLink */
 	let persistentWebLinkRequestSeq = 0;
 	let didYouKnowRequestSeq = 0;
+	const pendingDidYouKnow = new Map<string, { inFlight: boolean }>();
 
 	return {
 		// ============================================================================
@@ -1238,6 +1239,7 @@ export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 
 		setDidYouKnowSeenTipIds: (value) => {
 			didYouKnowRequestSeq++;
+			pendingDidYouKnow.clear();
 			set({ didYouKnowSeenTipIds: value });
 			window.maestro.settings.set('didYouKnowSeenTipIds', value);
 		},
@@ -1245,18 +1247,32 @@ export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 		markDidYouKnowTipSeen: (id) => {
 			const current = get().didYouKnowSeenTipIds;
 			const next = markTipSeen(current, id);
-			if (next === current) return;
-			set({ didYouKnowSeenTipIds: next });
-			const sequence = ++didYouKnowRequestSeq;
-			void window.maestro.settings
-				.markDidYouKnowTipSeen(id)
-				.then((saved) => {
-					// A reset or a newer observation supersedes an older IPC reply.
-					if (sequence === didYouKnowRequestSeq && Array.isArray(saved)) {
-						set({ didYouKnowSeenTipIds: saved });
-					}
-				})
-				.catch((error) => logger.error('Failed to record discovery tip', undefined, error));
+			if (next !== current) {
+				if (!pendingDidYouKnow.has(id)) pendingDidYouKnow.set(id, { inFlight: false });
+				set({ didYouKnowSeenTipIds: next });
+			}
+			// A later observation also retries earlier failures; in-flight writes
+			// are deduplicated, including Strict Mode's effect replay.
+			for (const [tipId, pending] of pendingDidYouKnow) {
+				if (pending.inFlight) continue;
+				pending.inFlight = true;
+				const sequence = ++didYouKnowRequestSeq;
+				void window.maestro.settings
+					.markDidYouKnowTipSeen(tipId)
+					.then((saved) => {
+						if (pendingDidYouKnow.get(tipId) !== pending) return;
+						pendingDidYouKnow.delete(tipId);
+						if (sequence === didYouKnowRequestSeq && Array.isArray(saved)) {
+							// A successful write must not erase another failed observation.
+							const merged = [...pendingDidYouKnow.keys()].reduce(markTipSeen, saved);
+							set({ didYouKnowSeenTipIds: merged });
+						}
+					})
+					.catch((error) => {
+						pending.inFlight = false;
+						logger.error('Failed to record discovery tip', undefined, error);
+					});
+			}
 		},
 
 		setDidYouKnowSeed: (value) => {

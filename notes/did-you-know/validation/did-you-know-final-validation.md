@@ -374,3 +374,19 @@ No live-app smoke test was performed in this pass. Maintainer RC testing and the
 new-head CI/review gate remain required before merge. Discovery history is an
 app-global setting, not an agent/tab Federation field; the new atomic settings
 operation is also exposed through the existing web-desktop bridge allowlist.
+
+### Follow-up verification and retry recovery
+
+The expanded discovery runs passed 3,774 distinct tests across 61 files. CodeRabbit
+then identified a valid persistence-failure case: optimistic entries prevented
+retry and could be lost when another write succeeded. Pending observations now
+retry on later calls, survive other successful replies, and are discarded on
+reset. All 460 store/discovery tests pass with two new recovery regressions.
+
+The full local shard 2/2 executed 38,567 tests: 38,489 passed, 15 failed, and 63
+were skipped. All 15 failures cleared on a focused rerun with inherited
+`MAESTRO_*` variables removed and short relative temporary socket paths. That
+rerun passed 117 tests; its one absolute-path assertion was rerun separately
+with an absolute workspace temporary directory and passed. These are combined
+rerun results, not a claim that the original full shard passed unchanged.
+No unrelated production or test code was changed for those environment failures.
