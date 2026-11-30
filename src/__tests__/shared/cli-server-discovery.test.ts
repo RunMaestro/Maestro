@@ -183,6 +183,20 @@ describe('cli-server-discovery', () => {
 			writeCliServerInfo(sampleInfo);
 			expect(readCliServerInfo()).toEqual(sampleInfo);
 		});
+
+		it('preserves cliSecret when writing and reading', () => {
+			writeCliServerInfo({ ...sampleInfo, cliSecret: 'per-boot-secret' });
+			expect(readCliServerInfo()?.cliSecret).toBe('per-boot-secret');
+		});
+
+		it.skipIf(process.platform === 'win32')(
+			'writes the discovery file with owner-only permissions (0600) on POSIX',
+			() => {
+				writeCliServerInfo(sampleInfo);
+				const mode = fs.statSync(discoveryFile).mode & 0o777;
+				expect(mode).toBe(0o600);
+			}
+		);
 	});
 
 	describe('readCliServerInfo', () => {
