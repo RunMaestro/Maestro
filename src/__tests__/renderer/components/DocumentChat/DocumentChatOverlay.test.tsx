@@ -10,7 +10,10 @@ import React from 'react';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, cleanup, fireEvent, waitFor, act } from '@testing-library/react';
 import { DocumentChatMessages } from '../../../../renderer/components/DocumentChat/DocumentChatMessages';
-import { DocumentChatOverlay } from '../../../../renderer/components/DocumentChat';
+import {
+	DocumentChatOverlay,
+	DOCUMENT_CHAT_BUTTON_CLEARANCE_PX,
+} from '../../../../renderer/components/DocumentChat';
 import { useSessionStore } from '../../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
 import { useVoiceSessionStore } from '../../../../renderer/stores/voiceSessionStore';
@@ -194,13 +197,19 @@ describe('DocumentChatOverlay', () => {
 		expect(screen.getByTestId('document-chat-status')).toHaveTextContent('Working…');
 	});
 
+	it('exports a clearance that covers the button inset, its size, and a gap', () => {
+		// 16px inset + 42px button + 12px gap: the host reserves this strip so the
+		// button never sits on the preview's last row or footer.
+		expect(DOCUMENT_CHAT_BUTTON_CLEARANCE_PX).toBe(70);
+	});
+
 	it('anchors the panel above the visible bottom-left icon within the preview', () => {
 		render(<Harness />);
-		expect(screen.getByTestId('document-chat-button')).toHaveClass(
-			'absolute',
-			'bottom-4',
-			'left-4'
-		);
+		expect(screen.getByTestId('document-chat-button')).toHaveClass('absolute');
+		expect(screen.getByTestId('document-chat-button')).toHaveStyle({
+			bottom: '16px',
+			left: '16px',
+		});
 		expect(screen.getByTestId('document-chat-button')).not.toHaveClass('hidden');
 		expect(screen.getByTestId('document-chat-panel')).toHaveClass(
 			'absolute',

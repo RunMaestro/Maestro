@@ -58,7 +58,7 @@ import { REMARK_GFM_PLUGINS, createMarkdownComponents } from '../../utils/markdo
 import { remarkMaestroMarkers } from '../Markdown/remarkMaestroMarkers';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { startDocumentVoice } from '../../services/documentVoice';
-import { DocumentChatOverlay } from '../DocumentChat';
+import { DocumentChatOverlay, DOCUMENT_CHAT_BUTTON_CLEARANCE_PX } from '../DocumentChat';
 import { useTocOverlay } from '../../hooks/ui/useTocOverlay';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 import { useSurfaceTypography } from '../../hooks/ui/useSurfaceTypography';
@@ -2256,7 +2256,16 @@ export const FilePreview = React.memo(
 			<div
 				ref={containerRef}
 				className="relative flex flex-col h-full outline-none"
-				style={{ backgroundColor: theme.colors.bgMain }}
+				style={{
+					backgroundColor: theme.colors.bgMain,
+					// While the round chat button shows, the whole preview ends above it:
+					// every renderer (tables with their own scroller and pinned footer,
+					// scrolling documents, the editor) and the Review tray stop short of
+					// a strip in the preview's own color, so the button and the ToC
+					// button in the opposite corner sit in margin, never on content.
+					paddingBottom: canChatAboutThisFile ? DOCUMENT_CHAT_BUTTON_CLEARANCE_PX : undefined,
+				}}
+				data-testid="file-preview"
 				tabIndex={0}
 				onKeyDown={handleKeyDown}
 			>
@@ -2412,17 +2421,20 @@ export const FilePreview = React.memo(
 					// content box edge to edge. The CSV / JSONL tables keep the
 					// padding but scroll themselves, so the column stacks the find
 					// bar over them instead of scrolling. Every other view is a
-					// document that scrolls inside this padded column. Its bottom
-					// padding (`pb-24`) lets the last lines scroll clear of the
-					// round controls floating in the bottom corners (the ToC
-					// button is ~56px tall from the edge), so they never sit on
-					// top of the text.
+					// document that scrolls inside this padded column. When the
+					// chat button shows, the outer container already reserves a
+					// strip for the round controls in the bottom corners, so the
+					// column keeps the table pane's `pb-6`; otherwise its `pb-24`
+					// lets the last lines scroll clear of them (the ToC button is
+					// ~56px tall from the edge).
 					className={
 						isDataViewer
 							? 'flex-1 min-h-0 overflow-hidden'
 							: isTablePane
 								? 'flex-1 min-h-0 flex flex-col overflow-hidden px-6 pt-3 pb-6'
-								: 'flex-1 min-h-0 overflow-y-auto px-6 pt-3 pb-24 scrollbar-thin'
+								: `flex-1 min-h-0 overflow-y-auto px-6 pt-3 ${
+										canChatAboutThisFile ? 'pb-6' : 'pb-24'
+									} scrollbar-thin`
 					}
 					style={
 						{

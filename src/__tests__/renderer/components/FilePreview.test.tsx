@@ -3,6 +3,7 @@ import * as path from 'node:path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
 import { FilePreview } from '../../../renderer/components/FilePreview';
+import { DOCUMENT_CHAT_BUTTON_CLEARANCE_PX } from '../../../renderer/components/DocumentChat';
 import { notifyToast } from '../../../renderer/stores/notificationStore';
 
 vi.mock('../../../renderer/stores/notificationStore', async () => {
@@ -1522,6 +1523,36 @@ describe('FilePreview', () => {
 			expect(mockChatClickOutside.enabled).toBe(false);
 			fireEvent.mouseDown(screen.getByTestId('markdown-content'));
 			expect(screen.getByTestId('document-chat-panel')).toBeInTheDocument();
+		});
+
+		describe('bottom clearance for the chat button', () => {
+			const clearance = `${DOCUMENT_CHAT_BUTTON_CLEARANCE_PX}px`;
+
+			it.each([
+				['markdown', { name: 'doc.md', content: '# Document', path: '/test/doc.md' }],
+				['CSV', { name: 'data.csv', content: 'Name,Age\nAlice,30', path: '/test/data.csv' }],
+				['code', { name: 'main.ts', content: 'const a = 1;', path: '/test/main.ts' }],
+				['JSON', { name: 'data.json', content: '{"a":1}', path: '/test/data.json' }],
+			])('reserves the strip below a %s preview while the button shows', (_kind, file) => {
+				render(<FilePreview {...defaultProps} file={file} />);
+				expect(screen.getByTestId('document-chat-button')).toBeInTheDocument();
+				expect(screen.getByTestId('file-preview')).toHaveStyle({ paddingBottom: clearance });
+			});
+
+			it('reserves nothing when the file has no chat button', () => {
+				render(
+					<FilePreview
+						{...defaultProps}
+						file={{
+							name: 'image.png',
+							content: 'data:image/png;base64,abc',
+							path: '/test/image.png',
+						}}
+					/>
+				);
+				expect(screen.queryByTestId('document-chat-button')).not.toBeInTheDocument();
+				expect(screen.getByTestId('file-preview').style.paddingBottom).toBe('');
+			});
 		});
 
 		it('closes the embedded chat on Escape before closing the document', () => {

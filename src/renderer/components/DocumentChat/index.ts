@@ -8,7 +8,7 @@
  * on the other side of the same preview.
  */
 
-export { DocumentChatOverlay } from './DocumentChatOverlay';
+export { DocumentChatOverlay, DOCUMENT_CHAT_BUTTON_CLEARANCE_PX } from './DocumentChatOverlay';
 export type { DocumentChatOverlayProps } from './DocumentChatOverlay';
 export {
 	DOCUMENT_CHAT_MODES,

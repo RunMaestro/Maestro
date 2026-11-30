@@ -20,6 +20,18 @@ import { ResizeHandles } from '../ui/ResizeHandles';
 import { useResizableModal } from '../../hooks/ui/useResizableModal';
 import { useElementWidth, useElementHeight } from '../../hooks/ui/useElementWidth';
 
+/** Distance of the round chat button from the preview's bottom and left edges. */
+export const DOCUMENT_CHAT_BUTTON_INSET_PX = 16;
+/** Rendered size of the round chat button: `p-2.5` around a `w-5` icon, plus a 1px border. */
+export const DOCUMENT_CHAT_BUTTON_SIZE_PX = 42;
+/**
+ * Height the host preview reserves at its bottom while the chat button shows,
+ * so the last row, footer, or status line of every renderer ends above the
+ * button instead of under it: the inset, the button, and a 12px gap.
+ */
+export const DOCUMENT_CHAT_BUTTON_CLEARANCE_PX =
+	DOCUMENT_CHAT_BUTTON_INSET_PX + DOCUMENT_CHAT_BUTTON_SIZE_PX + 12;
+
 export interface DocumentChatOverlayProps {
 	theme: Theme;
 	/** Absolute path of the document, as the owning agent sees it. */
@@ -88,8 +100,10 @@ export const DocumentChatOverlay = React.memo(function DocumentChatOverlay({
 				onClick={() => (open ? close() : onOpenChange(true))}
 				aria-label={buttonTitle}
 				aria-expanded={open}
-				className="absolute bottom-4 left-4 p-2.5 rounded-full shadow-lg transition-all duration-200 hover:scale-105 z-10"
+				className="absolute p-2.5 rounded-full shadow-lg transition-all duration-200 hover:scale-105 z-10"
 				style={{
+					bottom: DOCUMENT_CHAT_BUTTON_INSET_PX,
+					left: DOCUMENT_CHAT_BUTTON_INSET_PX,
 					backgroundColor: open ? theme.colors.accent : theme.colors.bgSidebar,
 					color: open ? theme.colors.accentForeground : theme.colors.textMain,
 					border: `1px solid ${theme.colors.border}`,
