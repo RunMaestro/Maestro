@@ -60,7 +60,7 @@ describe('release verify: Windows signature report', () => {
 	});
 
 	it('accepts the report PowerShell writes with a UTF-8 byte order mark', () => {
-		expect(windowsSignatureProblem(`﻿${JSON.stringify(validReport())}`, VERSION)).toBeNull();
+		expect(windowsSignatureProblem(`\uFEFF${JSON.stringify(validReport())}`, VERSION)).toBeNull();
 	});
 
 	it('fails an empty file', () => {

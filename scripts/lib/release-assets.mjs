@@ -50,7 +50,7 @@ export function signedWindowsExecutables(version) {
 export function windowsSignatureProblem(text, version) {
 	let report;
 	try {
-		report = JSON.parse(text.replace(/^﻿/, ''));
+		report = JSON.parse(text.replace(/^\uFEFF/, ''));
 	} catch {
 		return 'is not valid JSON';
 	}
