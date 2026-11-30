@@ -243,6 +243,16 @@ describe('cli-server-discovery', () => {
 			expect(readCliServerInfo()).toEqual(sampleInfo);
 		});
 
+		it('skips deletion when the lock cannot be acquired', () => {
+			writeCliServerInfo(ownInfo());
+			fs.writeFileSync(
+				`${discoveryFile}.lock`,
+				JSON.stringify({ pid: process.pid, instanceId: 'stuck', acquiredAt: Date.now() })
+			);
+			deleteCliServerInfo();
+			expect(readCliServerInfo()?.pid).toBe(process.pid);
+		});
+
 		it('removes an unreadable file, which points nowhere anyway', () => {
 			writeRaw('garbage');
 			deleteCliServerInfo();

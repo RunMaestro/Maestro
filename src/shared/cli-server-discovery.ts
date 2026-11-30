@@ -85,16 +85,18 @@ const DISCOVERY_FILE_MODE = 0o600;
 /**
  * Run `fn` under the discovery file's cross-process lock. The lock only orders
  * this file's writers against each other (two app processes pointed at one data
- * directory, e.g. `dev:prod-data` next to a running production app); a lock
- * that cannot be taken in time falls through to running `fn` unlocked, which is
- * still safe from torn reads because every write is an atomic rename.
+ * directory, e.g. `dev:prod-data` next to a running production app); when
+ * `fallbackUnlocked` is true (writes), a lock timeout falls through to running
+ * `fn` unlocked, which is still safe from torn reads because every write is an
+ * atomic rename. Deletion passes `fallbackUnlocked = false` so an unlocked
+ * read-check-unlink cannot delete a peer's newer file.
  */
-function withDiscoveryLock(fn: () => void): void {
+function withDiscoveryLock(fn: () => void, fallbackUnlocked = true): void {
 	try {
 		withFileLockSync(getDiscoveryLockPath(), fn);
 	} catch (error) {
 		if (!(error instanceof FileLockTimeoutError)) throw error;
-		fn();
+		if (fallbackUnlocked) fn();
 	}
 }
 
@@ -159,7 +161,7 @@ export function deleteCliServerInfo(): void {
 			} catch {
 				// File may not exist, ignore
 			}
-		});
+		}, false);
 	} catch {
 		// Shutdown path: never let discovery cleanup throw.
 	}
