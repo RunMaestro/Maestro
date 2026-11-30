@@ -296,7 +296,7 @@ describe('CLI native SDK ownership', () => {
 				undefined,
 				{
 					harnessControlMode: 'native',
-					agentConfigValues: { effort: 'minimal' },
+					agentConfigValues: { reasoningEffort: 'minimal' },
 				},
 				'grok'
 			)
@@ -306,6 +306,8 @@ describe('CLI native SDK ownership', () => {
 			'agent',
 			'--always-approve',
 			'stdio',
+			'--reasoning-effort',
+			'minimal',
 		]);
 	});
 
