@@ -165,7 +165,8 @@ Grep-verified 2026-11-05 (`npm run docs:verify` re-checks every path). This is t
 - **Which agent this client is looking at:** `persistActiveSessionId()` / `readPersistedActiveSessionId()` in `src/renderer/utils/activeSessionPersistence.ts`.
 - **Telling the other clients an agent appeared or went away:** `sessions:lifecycleSync`, emitted by `sessions:setMany` / `sessions:setAll` in `src/main/ipc/handlers/persistence.ts` and applied by `useSessionLifecycleSync` (`src/renderer/hooks/session/useSessionLifecycleSync.ts`).
 - **Session mutation:** `updateSessionWith(sessionId, updater)` for a whole agent, plus one single-tab updater per tab type in `src/renderer/stores/sessionStore.ts`.
-- **Moving an agent to another directory:** `withWorkingDirectory(session, dir)`, `workingDirectoryChangeBlocker(session)`, `isSameDirectory(a, b)`, `rebasePathOntoRoot()` in `src/renderer/utils/agentWorkingDirectory.ts`.
+- **Moving an agent to another directory:** `withWorkingDirectory(session, dir)`, `workingDirectoryChangeBlocker(session)`, `rebasePathOntoRoot()` in `src/renderer/utils/agentWorkingDirectory.ts`, with `isSameDirectory(a, b)` in `src/shared/sameDirectory.ts`.
+- **Which directory the Files panel shows (working dir or an Additional Directory):** `resolveFileTreeRoot()`, `fileTreeRootOptions()`, `isBrowsingAdditionalDirectory()` in `src/shared/fileTreeRoot.ts`; switch it with `withFileTreeRoot()` and give cwd-relative consumers `workingDirectoryFileTree()`, both in `src/renderer/utils/fileTreeRoot.ts`.
 - **Whether a PR is being opened right now:** `usePRCreationActive(worktreePath)` / `startPRCreation(target)` in `src/renderer/stores/prCreationStore.ts`, settled by `usePRCreationNotifier`.
 - **Ending a turn with no process exit:** `settleTabThinkingState(session, tabId)` in `src/renderer/utils/tabHelpers`.
 - **Leaving inline wizard mode:** `flattenWizardIntoTab(tab, { summary? })` in `src/renderer/utils/tabHelpers/index.ts`.

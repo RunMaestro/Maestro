@@ -106,8 +106,8 @@ and the placement flags apply.
 
 ### Verbs that accept the flag and ignore it
 
-`refresh-files` renders no notice and moves no selection: the Files panel it
-refreshes is only drawn for the agent already on screen. It still accepts
+`refresh-files` and `files-root` render no notice and move no selection: the
+Files panel they touch is only drawn for the agent already on screen. It still accepts
 `--background`, and `ALREADY_QUIET_VERBS` in `shared/focusPlacement.ts` is where
 that is recorded.
 
@@ -269,6 +269,7 @@ Notification center history uses the live desktop `notificationStore` over a req
 | Side question about a tab (`/btw <question>`)                                                                             | `ask <agent> "<question>" --btw [--tab <tab-id>]`                                                |
 | Open a file / URL / terminal tab                                                                                          | `open-file`, `open-browser`, `open-terminal`                                                     |
 | Click a folder link (reveal it in the Files panel)                                                                        | `open-file <folder>` (both ride `revealPathInFileTree`)                                          |
+| Files panel `⋯` switcher: browse an Additional Directory, or Main                                                         | `files-root <dir>`, `files-root --main`; read: `files-root [--json]`                             |
 | Open a modal or dashboard                                                                                                 | `open <surface> [--tab]` (registry in `src/shared/uiSurfaces.ts`)                                |
 | Auto Run: start, stop, resume, skip, abort                                                                                | `auto-run`, `stop-auto-run`, `resume-auto-run`, ...                                              |
 | Settings, theme, Encore features                                                                                          | `settings`, `theme`, `set-theme`, `encore`                                                       |

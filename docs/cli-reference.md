@@ -695,6 +695,17 @@ Refresh the file tree in the Maestro desktop app (never moves the view)
 | `--background`     | Accepted and ignored: this refresh never moves the view or shows a notice | -       |
 | `--json`           | Output as JSON (for scripting)                                            | -       |
 
+## `maestro-cli files-root [directory]`
+
+Show or set which directory an agent's Files panel lists: its working directory or one of its Additional Directories (view only; never moves the view)
+
+| Option             | Description                                                              | Default |
+| ------------------ | ------------------------------------------------------------------------ | ------- |
+| `-a, --agent <id>` | Target agent by ID (defaults to active)                                  | -       |
+| `--main`           | Show the working directory again                                         | -       |
+| `--background`     | Accepted and ignored: this switch never moves the view or shows a notice | -       |
+| `--json`           | Output as JSON (for scripting)                                           | -       |
+
 ## `maestro-cli refresh-auto-run`
 
 Refresh Auto Run documents in the Maestro desktop app

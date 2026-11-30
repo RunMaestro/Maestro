@@ -31,7 +31,8 @@ import type { EditAgentModalProps } from './types';
 import { SUPPORTED_AGENTS, NEW_SESSION_MESSAGE_MAX_LENGTH } from './types';
 import { logger } from '../../utils/logger';
 import { isAbsolutePath } from '../../../shared/formatters';
-import { isSameDirectory, workingDirectoryChangeBlocker } from '../../utils/agentWorkingDirectory';
+import { workingDirectoryChangeBlocker } from '../../utils/agentWorkingDirectory';
+import { isSameDirectory } from '../../../shared/sameDirectory';
 import { withBlankEnvVarRow } from '../../../shared/envVarCatalog';
 
 /**
