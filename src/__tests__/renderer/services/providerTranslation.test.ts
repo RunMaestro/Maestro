@@ -8,7 +8,12 @@ import {
 	prepareProviderTranslationForSend,
 	requestProviderTranslation,
 	resumeDeferredProviderTranslations,
+	translationHoldOf,
+	translationReviewDestination,
 } from '../../../renderer/services/providerTranslation';
+import { registerSessionPersistenceFlush } from '../../../renderer/services/sessionPersistenceFlush';
+import { TranslationSendHeldError } from '../../../shared/maestro-lib/translation/send';
+import type { QueuedItem } from '../../../renderer/types';
 import type {
 	TranslationPlan,
 	TranslationReport,
@@ -739,4 +744,127 @@ describe('Grok provider translation client', () => {
 			});
 		}
 	);
+});
+
+describe('a held send', () => {
+	const hold = { provider: 'codex' as const, reason: 'Review context translation first.' };
+	const heldItem: QueuedItem = {
+		id: 'held',
+		timestamp: 0,
+		tabId: 'tab',
+		type: 'message',
+		text: 'send me',
+		paused: true,
+		translationHold: hold,
+	};
+	/** The live agent mid-dispatch: the tab marked busy, the message out of the queue. */
+	function dispatching() {
+		const original = useSessionStore.getState().sessions[0];
+		const session = {
+			...original,
+			toolType: 'codex' as const,
+			state: 'busy' as const,
+			thinkingStartTime: 1796062504684,
+			executionQueue: [],
+			aiTabs: original.aiTabs.map((tab) => ({
+				...tab,
+				agentSessionId: null,
+				providerSessions: { 'claude-code': { agentSessionId: 'source-final' } },
+				state: 'busy' as const,
+				thinkingStartTime: 1796062504684,
+			})),
+			orphanedThinkingTabs: [createMockAITab({ id: 'orphan', agentSessionId: 'orphan-source' })],
+		};
+		useSessionStore.setState({ sessions: [session] });
+		translateProvider.mockResolvedValue({ success: true, plan: { ...plan, tabId: 'tab' } });
+		return session;
+	}
+
+	it('plans through the tracked persistence, never a raw write of the busy dispatch', async () => {
+		dispatching();
+		const flush = vi.fn().mockResolvedValue(undefined);
+		registerSessionPersistenceFlush(flush);
+		try {
+			await requestProviderTranslation({ ...request, tabId: 'tab', action: 'plan' });
+		} finally {
+			registerSessionPersistenceFlush(null);
+		}
+		// A raw write put the busy tab and the emptied queue on disk behind the persistence
+		// baseline, so the release after the hold never reached disk.
+		expect(window.maestro.sessions.setMany).not.toHaveBeenCalled();
+		expect(flush).toHaveBeenCalledTimes(1);
+		const [flushed] = flush.mock.calls[0][0];
+		expect(flushed.providerTranslationTabInventory.map((tab: { id: string }) => tab.id)).toEqual(
+			expect.arrayContaining(['tab', 'orphan'])
+		);
+	});
+
+	it('without the tracked persistence, writes only the persisted form', async () => {
+		dispatching();
+		await requestProviderTranslation({ ...request, tabId: 'tab', action: 'plan' });
+		const [[written]] = vi.mocked(window.maestro.sessions.setMany).mock.calls[0];
+		expect(written.aiTabs[0].state).toBe('idle');
+		expect(written.aiTabs[0].thinkingStartTime).toBeUndefined();
+		expect(written.orphanedThinkingTabs).toBeUndefined();
+		// Main still sees the parked tab's native identity through the inventory.
+		expect(
+			written.providerTranslationTabInventory?.find((tab: { id: string }) => tab.id === 'orphan')
+		).toMatchObject({ agentSessionId: 'orphan-source' });
+	});
+
+	it('names the hold only for a refusal that needs review', () => {
+		expect(translationHoldOf(new TranslationSendHeldError(hold.reason), 'codex')).toEqual(hold);
+		// A deferred refusal resumes on its own; any other failure is not a translation hold.
+		expect(translationHoldOf(new TranslationSendHeldError('wait', true), 'codex')).toBeUndefined();
+		expect(translationHoldOf(new Error('spawn refused'), 'codex')).toBeUndefined();
+	});
+
+	it("reviews toward the held message's provider, else the tab's own", () => {
+		const session = dispatching();
+		expect(translationReviewDestination(session as any, 'tab')).toBe('codex');
+		expect(
+			translationReviewDestination(
+				{
+					...session,
+					executionQueue: [{ ...heldItem, translationHold: { ...hold, provider: 'grok' } }],
+				} as any,
+				'tab'
+			)
+		).toBe('grok');
+		expect(() => translationReviewDestination(session as any, 'missing')).toThrow(
+			'Translation tab not found'
+		);
+	});
+
+	it('a committed review of the tab sends the messages it held', async () => {
+		const original = useSessionStore.getState().sessions[0];
+		const other: QueuedItem = { ...heldItem, id: 'other-tab', tabId: 'other' };
+		const session = { ...original, executionQueue: [heldItem, other] };
+		useSessionStore.setState({ sessions: [session] });
+		const scopedPlan = { ...plan, tabId: 'tab', status: 'ready' as const };
+		vi.mocked(window.maestro.sessions.getAll).mockResolvedValue([session] as any);
+		translateProvider.mockResolvedValue({
+			success: true,
+			plan: scopedPlan,
+			result: {
+				success: true,
+				state: 'committed',
+				plan: scopedPlan,
+				mappings: [
+					{
+						tabId: 'tab',
+						sourceSessionId: 'source-final',
+						destinationSessionId: 'translated-tab',
+						artifacts: [],
+						lineage: {},
+					},
+				],
+			},
+		});
+		await requestProviderTranslation({ ...request, tabId: 'tab', planId: scopedPlan.id });
+		const [released, untouched] = useSessionStore.getState().sessions[0].executionQueue;
+		expect(released).toMatchObject({ id: 'held', paused: false });
+		expect(released).not.toHaveProperty('translationHold');
+		expect(untouched).toEqual(other);
+	});
 });

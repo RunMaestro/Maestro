@@ -408,6 +408,10 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 		'maestro-cli tab continuity active --agent <agent-id>',
 		'maestro-cli tab continuity <tab-id> --json',
 	],
+	'tab translate': [
+		'maestro-cli tab translate <tab-id>',
+		'maestro-cli tab translate <tab-id> --apply --migration-plan <plan-id> --accept-translation-limitations',
+	],
 	'tab merge': ['maestro-cli tab merge <tab-id> --into <agent-id> --background'],
 	'tab transfer': ['maestro-cli tab transfer <tab-id> --to <agent-id> --background'],
 

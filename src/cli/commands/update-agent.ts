@@ -1,5 +1,4 @@
 import type { TranslationReport } from '../../shared/maestro-lib/translation/types';
-import { formatTranslationRecordCounts } from '../../shared/maestro-lib/translation/context-window';
 // Update agent command - mutate fields on an existing agent in the Maestro
 // desktop app (group assignment, working directory, and SSH execution config).
 //
@@ -74,6 +73,7 @@ import {
 import { failCommand, failFromError } from '../services/session-command';
 import { resolveAgentCwdArg, resolveCliPath } from '../utils/parse';
 import { errorFrameMessage } from '../services/session-command';
+import { printTranslationReport } from '../services/translation-report';
 import {
 	PeerResolveError,
 	hostCallError,
@@ -855,29 +855,7 @@ export async function updateAgent(agentId: string, options: UpdateAgentOptions):
 						`${bridgeError}. Provider translation requires a matching desktop build; no legacy provider switch was attempted.`
 					);
 				if (options.json) console.log(JSON.stringify({ ...report, agentId: sessionId }));
-				else {
-					if (report.plan) {
-						console.log(
-							`Provider migration: ${report.plan.source.provider} -> ${report.plan.destination.provider}; ${report.result?.state ?? report.plan.status}; ${report.plan.verification}`
-						);
-						console.log(
-							`  ${report.plan.tabs.length} conversations; ${report.plan.counts.records} records; ${report.plan.counts.artifacts} artifacts`
-						);
-						console.log(`  Translated now: ${report.plan.tabs.length}`);
-						for (const tab of report.plan.tabs)
-							console.log(`  ${tab.tabId}: ${formatTranslationRecordCounts(tab)}`);
-						console.log(`  Translated on next use: ${report.plan.deferredTabs?.length ?? 0}`);
-						for (const tab of report.plan.deferredTabs ?? []) console.log(`  ${tab.id}`);
-						for (const limitation of report.plan.limitations.filter((l) => l.severity !== 'info'))
-							console.log(`  [${limitation.severity}] ${limitation.code}: ${limitation.message}`);
-						const notes = report.plan.limitations.filter((l) => l.severity === 'info');
-						if (notes.length) {
-							console.log('Notes:');
-							for (const note of notes) console.log(`  ${note.code}: ${note.message}`);
-						}
-					}
-					if (report.error) console.error(formatError(report.error));
-				}
+				else printTranslationReport(report);
 				if (!report.success) exitWith(ExitCode.GeneralError);
 				return;
 			}

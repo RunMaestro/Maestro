@@ -25,6 +25,7 @@ import {
 	findQueuedMergeTarget,
 	mergeQueuedItemIntoPrevious,
 	applyReplayDispatch,
+	releaseTranslationHolds,
 } from '../../../renderer/utils/executionQueue';
 import { mergeSessionPersistenceChanges } from '../../../shared/sessionPersistenceMerge';
 import type { AITab, QueuedItem, Session } from '../../../renderer/types';
@@ -768,6 +769,23 @@ describe('applyQueuedItemDispatchFailure', () => {
 		expect(next.aiTabs[0].logs.map((l) => l.id)).toEqual(['log-old']);
 		// Head of the queue, so it keeps its place ahead of everything behind it.
 		expect(next.executionQueue.map((i) => i.id)).toEqual(['q1', 'q2']);
+	});
+
+	it('stamps a translation review hold on the held item, and any other failure clears it', () => {
+		const hold = { provider: 'codex' as const, reason: 'Review context translation first.' };
+		const held = applyQueuedItemDispatchFailure(sessionWithCard(), failed, {
+			collision: false,
+			translationHold: hold,
+		});
+		expect(held.executionQueue[0]).toMatchObject({ id: 'q1', paused: true, translationHold: hold });
+		// The tab is released either way: a held send leaves nothing running.
+		expect(held.aiTabs[0].state).toBe('idle');
+		expect(held.aiTabs[0].thinkingStartTime).toBeUndefined();
+
+		const later = applyQueuedItemDispatchFailure(sessionWithCard(), held.executionQueue[0], {
+			collision: false,
+		});
+		expect(later.executionQueue[0]).not.toHaveProperty('translationHold');
 	});
 
 	it.each([false, true])(
@@ -1604,5 +1622,33 @@ describe('host queue drain candidate selection', () => {
 		expect(nextQueueDrainItem([earlier, held])).toBe(earlier);
 		expect(nextQueueDrainItem([{ ...earlier, waitingForConnection: true }, held])).toBeUndefined();
 		expect(nextQueueDrainItem([{ ...earlier, awaitingConsult: 'consult' }, held])).toBeUndefined();
+	});
+});
+
+describe('releaseTranslationHolds', () => {
+	const hold = { provider: 'codex' as const, reason: 'Review context translation first.' };
+	const heldOn = (id: string, tabId: string, provider = hold.provider): QueuedItem => ({
+		...tabItem(id, tabId),
+		paused: true,
+		translationHold: { ...hold, provider },
+	});
+
+	it('runs the messages a committed translation held, on its tabs and provider only', () => {
+		const queue = [
+			heldOn('a', 'tab-1'),
+			heldOn('b', 'tab-2'),
+			heldOn('c', 'tab-1', 'claude-code'),
+			{ ...tabItem('d', 'tab-1'), paused: true },
+		];
+		const released = releaseTranslationHolds(queue, new Set(['tab-1']), 'codex');
+		expect(released[0]).not.toHaveProperty('translationHold');
+		expect(released[0].paused).toBe(false);
+		// Another tab, another provider, and the user's own hold are untouched.
+		expect(released.slice(1)).toEqual(queue.slice(1));
+	});
+
+	it('returns the same queue when nothing on those tabs is held', () => {
+		const queue = [tabItem('a', 'tab-1')];
+		expect(releaseTranslationHolds(queue, new Set(['tab-1']), 'codex')).toBe(queue);
 	});
 });

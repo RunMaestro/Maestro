@@ -1,5 +1,8 @@
 import { getAgentCommands } from '../utils/agentCommands';
-import { prepareProviderTranslationForSend } from '../services/providerTranslation';
+import {
+	prepareProviderTranslationForSend,
+	translationHoldOf,
+} from '../services/providerTranslation';
 import { TranslationSendHeldError } from '../../shared/maestro-lib/translation/send';
 import {
 	projectTabProvider,
@@ -548,7 +551,10 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 			const targetRunning =
 				deferred && (await probeSessionAiProcesses(sessionId, translationTabId)).targetTabActive;
 			updateSessionWith(sessionId, (s) => {
-				const recovered = applyQueuedItemDispatchFailure(s, item, { collision: targetRunning });
+				const recovered = applyQueuedItemDispatchFailure(s, item, {
+					collision: targetRunning,
+					translationHold: translationHoldOf(error, provider),
+				});
 				return deferred
 					? {
 							...recovered,

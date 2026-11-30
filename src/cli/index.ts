@@ -425,6 +425,7 @@ import {
 	tabPinsShow,
 	tabCompact,
 	tabContinuity,
+	tabTranslate,
 	tabMerge,
 	tabTransfer,
 } from './commands/tab';
@@ -3670,6 +3671,22 @@ tabTargetOptions(tab.command('continuity [tab-id]'))
 		'Preview what a continuation of a tab must keep (default: the active tab): its constraints, pending work, verified results and failures with sources, what is unknown, and signals (repeated calls, readiness). Read only: starts no turn and changes nothing'
 	)
 	.action((tabId, options) => tabContinuity(tabId, options));
+
+tabTargetOptions(tab.command('translate [tab-id]'))
+	.description(
+		"Review a tab's context translation (default: the active tab): why its sends are held, and the plan. --apply commits it and its held messages send, as Review Translation on a held queued card does"
+	)
+	.option('--apply', 'Commit the translation (default: plan only, nothing changes)')
+	.option(
+		'--accept-translation-limitations',
+		'With --apply: accept the warnings the plan lists (the review checkbox)'
+	)
+	.option('--migration-plan <id>', 'With --apply: the reviewed plan id the plan printed')
+	.option(
+		'--provider <type>',
+		"Translate to this provider (default: what the held message runs on, else the tab's provider)"
+	)
+	.action((tabId, options) => tabTranslate(tabId, options));
 
 tabTargetOptions(tab.command('merge [tab-id]'))
 	.description(

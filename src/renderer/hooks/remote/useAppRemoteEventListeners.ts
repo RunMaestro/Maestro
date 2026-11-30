@@ -1,6 +1,7 @@
 import {
 	requestProviderTranslation,
 	switchProviderWithoutConversion,
+	translationReviewDestination,
 } from '../../services/providerTranslation';
 /**
  * useAppRemoteEventListeners.ts
@@ -1985,11 +1986,27 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				});
 				return;
 			}
+			const tabId = typeof patchObj.tabId === 'string' ? patchObj.tabId : undefined;
+			// One tab's review (`maestro-cli tab translate`) targets what its held message runs on,
+			// as the card's Review Translation button does; an agent-wide one, the agent's move.
+			let destination: ToolType;
+			try {
+				destination =
+					requestedToolType ??
+					(tabId
+						? translationReviewDestination(session, tabId)
+						: (session.providerMigration?.destination ?? session.toolType));
+			} catch (error) {
+				window.maestro.process.sendRemoteUpdateSessionConfigResponse(responseChannel, {
+					success: false,
+					error: error instanceof Error ? error.message : String(error),
+				});
+				return;
+			}
 			const report = await requestProviderTranslation({
 				agentId: sessionId,
-				tabId: typeof patchObj.tabId === 'string' ? patchObj.tabId : undefined,
-				destination:
-					requestedToolType ?? session.providerMigration?.destination ?? session.toolType,
+				tabId,
+				destination,
 				action: action as 'plan' | 'apply' | 'status' | 'recover' | 'rollback',
 				acceptLimitations: patchObj.acceptTranslationLimitations === true,
 				projectResourcesIntoRepo: patchObj.projectResourcesIntoRepo === true,

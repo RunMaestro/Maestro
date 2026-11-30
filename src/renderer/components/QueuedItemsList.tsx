@@ -12,6 +12,7 @@ import {
 	Pencil,
 	ImageIcon,
 	Merge,
+	Languages,
 } from 'lucide-react';
 import type { Theme, QueuedItem, ModalSaveOutcome, QueuedItemEditPatch } from '../types';
 import type {
@@ -121,6 +122,9 @@ interface QueuedItemsListProps {
 	onOpenLightbox?: (image: string, contextImages?: string[], source?: 'staged' | 'history') => void;
 	// Why every item waits, shown under the separator (an agent still moved onto a host).
 	waitingNote?: string;
+	// Open the context translation review a held item waits on (`QueuedItem.translationHold`).
+	// The card's button is the toast-free way to it.
+	onReviewTranslation?: (item: QueuedItem) => void;
 }
 
 /**
@@ -153,6 +157,7 @@ export const QueuedItemsList = memo(
 		shortcutEnabled = true,
 		onOpenLightbox,
 		waitingNote,
+		onReviewTranslation,
 	}: QueuedItemsListProps) => {
 		// Filter to only show items for the active tab if activeTabId is provided
 		const filteredQueue = activeTabId
@@ -445,6 +450,11 @@ export const QueuedItemsList = memo(
 									}
 									onMergeUp={canMergeUp ? () => setMergeConfirmId(item.id) : undefined}
 									onRequestRemove={() => setQueueRemoveConfirmId(item.id)}
+									onReviewTranslation={
+										onReviewTranslation && item.translationHold
+											? () => onReviewTranslation(item)
+											: undefined
+									}
 								/>
 							</React.Fragment>
 						);
@@ -622,6 +632,8 @@ interface QueuedItemRowProps {
 	onMergeUp?: () => void;
 	onRequestRemove: () => void;
 	onOpenLightbox?: (image: string, contextImages?: string[], source?: 'staged' | 'history') => void;
+	/** Open the translation review this item is held on. Absent when it is not held on one. */
+	onReviewTranslation?: () => void;
 }
 
 function QueuedItemRow({
@@ -653,6 +665,7 @@ function QueuedItemRow({
 	onMergeUp,
 	onRequestRemove,
 	onOpenLightbox,
+	onReviewTranslation,
 }: QueuedItemRowProps) {
 	// Whether the inline thumbnail strip for attached images is expanded. Queued
 	// cards are compact, so images stay collapsed behind a click-to-expand toggle.
@@ -674,6 +687,7 @@ function QueuedItemRow({
 	const isWaitingForConnection = !!item.waitingForConnection;
 	const isAwaitingConsult = !!item.awaitingConsult;
 	const isHeldForRetry = useIsHeldRetryItem(item.id);
+	const translationHold = item.translationHold;
 	const displayText = isCommand ? (item.command ?? '') : (item.text ?? '');
 	// A dispatch callback that reached a busy tab waits here like any message, but
 	// it is the same `[Maestro dispatch callback]` text the transcript draws as a
@@ -726,10 +740,22 @@ function QueuedItemRow({
 				{/* Drag handle - only show when draggable */}
 				{canDrag && <QueueDragHandle theme={theme} visible={showDragReady || showGrabbed} />}
 
-				{(isPaused || isWaitingForConnection || isAwaitingConsult || isHeldForRetry) && (
+				{(isPaused ||
+					isWaitingForConnection ||
+					isAwaitingConsult ||
+					isHeldForRetry ||
+					translationHold) && (
 					<div className={`flex items-center gap-1.5 ${canDrag ? 'pl-4 mb-1.5' : 'mb-1.5'}`}>
 						{isHeldForRetry && <HeldForRetryBadge theme={theme} />}
 						{isPaused && <MiniBadge label="HELD" theme={theme} color={theme.colors.warning} />}
+						{translationHold && (
+							<MiniBadge
+								label="NEEDS TRANSLATION REVIEW"
+								theme={theme}
+								color={theme.colors.warning}
+								title={translationHold.reason}
+							/>
+						)}
 						{isWaitingForConnection && (
 							<MiniBadge
 								label="WAITING FOR CONNECTION"
@@ -746,6 +772,16 @@ function QueuedItemRow({
 								title="This turn finishes once the agent it consulted replies"
 							/>
 						)}
+					</div>
+				)}
+				{/* Why it is held, in words: with toasts off, this card is the only place it shows. */}
+				{translationHold && (
+					<div
+						className={`text-xs mb-1.5 select-text ${canDrag ? 'pl-4' : ''}`}
+						style={{ color: theme.colors.textDim }}
+						data-testid="queued-translation-hold-reason"
+					>
+						{translationHold.reason}
 					</div>
 				)}
 
@@ -880,6 +916,21 @@ function QueuedItemRow({
 					className={`mt-auto pt-2 grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 ${canDrag ? 'pl-4' : ''}`}
 				>
 					<div className="flex items-center gap-2 min-w-0">
+						{onReviewTranslation && (
+							<button
+								onClick={onReviewTranslation}
+								className="flex items-center gap-1 px-2 py-1 rounded text-xs font-medium whitespace-nowrap transition-opacity hover:opacity-80"
+								style={{
+									backgroundColor: theme.colors.warning + '33',
+									color: theme.colors.warning,
+								}}
+								title={`${translationHold?.reason ?? ''} Opens the review; accepting it sends this message.`.trim()}
+								data-testid="queued-review-translation"
+							>
+								<Languages className="w-3.5 h-3.5" />
+								Review Translation
+							</button>
+						)}
 						{showForceSendButton && (
 							<button
 								onClick={onForceSend}

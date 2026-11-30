@@ -1,5 +1,8 @@
 import { getAgentCommands } from '../../utils/agentCommands';
-import { prepareProviderTranslationForSend } from '../../services/providerTranslation';
+import {
+	prepareProviderTranslationForSend,
+	translationHoldOf,
+} from '../../services/providerTranslation';
 import { TranslationSendHeldError } from '../../../shared/maestro-lib/translation/send';
 import { applyQueuedItemDispatchFailure } from '../../utils/executionQueue';
 import { pendingTranslationSource } from '../../../shared/maestro-lib/translation/send';
@@ -2215,7 +2218,13 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 										),
 									},
 									directQueuedItem,
-									{ collision: targetRunning }
+									{
+										collision: targetRunning,
+										translationHold: translationHoldOf(
+											error,
+											directQueuedItem.turnSettings!.provider!
+										),
+									}
 								);
 								return error.deferred
 									? {

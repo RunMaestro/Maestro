@@ -19,8 +19,10 @@ import type {
 	LogEntry,
 	QueuedItem,
 	QueuedItemEditPatch,
+	QueuedTranslationHold,
 	Session,
 	SessionState,
+	ToolType,
 } from '../types';
 import { generateId } from './ids';
 import { isAutoModel } from '../../shared/autoModel';
@@ -361,11 +363,15 @@ export function recoverQueuedItem(item: QueuedItem, existing?: QueuedItem): Queu
  * again the same way on the next tick, so the item comes back `paused`: still
  * there, still editable, still one click from Force Send, but not spinning the
  * queue against a wall.
+ *
+ * `translationHold` says the failure was a context translation that needs the
+ * user's review. The restored item carries it (the card's Review Translation
+ * button, `queue list`); any other failure clears a hold an earlier attempt left.
  */
 export function applyQueuedItemDispatchFailure(
 	session: Session,
 	item: QueuedItem,
-	opts: { collision: boolean }
+	opts: { collision: boolean; translationHold?: QueuedTranslationHold }
 ): Session {
 	const released = stripQueuedItemCard(
 		opts.collision ? session : applyQueuedItemRelease(session, item.tabId),
@@ -379,12 +385,37 @@ export function applyQueuedItemDispatchFailure(
 		? dropConsultHold(released.executionQueue ?? [], item.tabId)
 		: (released.executionQueue ?? []);
 	const existing = queue.find((queued) => queued.id === item.id);
-	const restored = recoverQueuedItem(opts.collision ? item : { ...item, paused: true }, existing);
+	const held = withTranslationHold(item, opts.translationHold);
+	const restored = recoverQueuedItem(opts.collision ? held : { ...held, paused: true }, existing);
 	const executionQueue = existing
 		? queue.map((i) => (i.id === item.id ? restored : i))
 		: [restored, ...queue];
 
 	return { ...released, executionQueue };
+}
+
+/** `item` with `hold` as its translation hold, or with none. */
+function withTranslationHold(item: QueuedItem, hold?: QueuedTranslationHold): QueuedItem {
+	const { translationHold: _previous, ...rest } = item;
+	return hold ? { ...rest, translationHold: hold } : rest;
+}
+
+/**
+ * The queue once a context translation to `provider` committed for `tabIds`: the
+ * messages that translation held run again. The review was the user's go-ahead,
+ * so each comes back un-paused and the queue drains it.
+ */
+export function releaseTranslationHolds(
+	queue: QueuedItem[],
+	tabIds: ReadonlySet<string>,
+	provider: ToolType
+): QueuedItem[] {
+	if (!queue.some((item) => item.translationHold && tabIds.has(item.tabId))) return queue;
+	return queue.map((item) =>
+		item.translationHold?.provider === provider && tabIds.has(item.tabId)
+			? { ...withTranslationHold(item), paused: false }
+			: item
+	);
 }
 
 /**

@@ -61,6 +61,11 @@ import {
 	type TabContextOpResult,
 } from '../../shared/tabContextOps';
 import { formatError, formatSuccess } from '../output/formatter';
+import { printTranslationReport } from '../services/translation-report';
+import type { TranslationReport } from '../../shared/maestro-lib/translation/types';
+import { limitationsNeedingAcceptance } from '../../shared/maestro-lib/translation/limitations';
+import type { QueuedItemSnapshot } from '../../shared/queueSnapshot';
+import { AGENT_IDS } from '../../shared/agentIds';
 import { AUTO_MODEL, isAutoModel } from '../../shared/autoModel';
 import { asThinkingMode, nextThinkingMode, type ThinkingMode } from '../../shared/types';
 import type { DesktopTabEntry } from '../../shared/desktopTabs';
@@ -1046,6 +1051,114 @@ export async function tabCompact(
 		result.reductionPercent !== undefined ? ` (${result.reductionPercent}% smaller)` : '';
 	console.log(formatSuccess(`Compacted tab ${entry.tabId} into a new tab${reduction}`));
 	if (result.newTabId) console.log(`  Tab: ${result.newTabId}`);
+}
+
+interface TabTranslateOptions extends TabMutateOptions {
+	apply?: boolean;
+	acceptTranslationLimitations?: boolean;
+	migrationPlan?: string;
+	provider?: string;
+}
+
+const TRANSLATE_PROVIDERS: ReadonlySet<string> = new Set(
+	AGENT_IDS.filter((id) => id !== 'terminal')
+);
+
+/**
+ * `maestro-cli tab translate [tab-id]` - one tab's context translation review: the review the
+ * Review Translation button on a held queued card (and the review toast) opens in Edit Agent.
+ * Without `--apply` it plans and prints why the tab's sends are held; `--apply` commits the
+ * translation, which releases the held messages to send. Same bridge operation as
+ * `update-agent --provider`, scoped to the tab.
+ */
+export async function tabTranslate(
+	tabId: string | undefined,
+	options: TabTranslateOptions
+): Promise<void> {
+	const provider = options.provider?.trim().toLowerCase();
+	if (provider !== undefined && !TRANSLATE_PROVIDERS.has(provider))
+		failCommand(
+			`Invalid provider "${options.provider}". Must be one of: ${[...TRANSLATE_PROVIDERS].join(', ')}`,
+			options.json
+		);
+	const migrationPlan = options.migrationPlan?.trim();
+	if (options.migrationPlan !== undefined && !migrationPlan)
+		failCommand('--migration-plan must be a nonempty reviewed plan ID.', options.json);
+	if (!options.apply && (options.acceptTranslationLimitations || migrationPlan))
+		failCommand(
+			'--accept-translation-limitations and --migration-plan only apply with --apply.',
+			options.json
+		);
+	const entry = await resolveContextTab(tabId, options.agent, options.json);
+
+	let report: TranslationReport;
+	let held: QueuedItemSnapshot[];
+	try {
+		({ report, held } = await withMaestroClient(async (client) => {
+			const report = await client.sendCommand<TranslationReport>(
+				{
+					type: 'provider_translation',
+					sessionId: entry.agentId,
+					configPatch: {
+						tabId: entry.tabId,
+						migrationAction: options.apply ? 'apply' : 'plan',
+						...(provider && { toolType: provider }),
+						acceptTranslationLimitations: options.acceptTranslationLimitations === true,
+						...(migrationPlan && { migrationPlanId: migrationPlan }),
+					},
+				},
+				'provider_translation_result',
+				120000
+			);
+			// Read after the review: a committed one has already released its messages.
+			const queue = await client.sendCommand<{
+				queues?: Array<{ sessionId: string; items?: QueuedItemSnapshot[] }>;
+			}>({ type: 'list_queue', sessionId: entry.agentId }, 'list_queue_result');
+			return {
+				report,
+				held: (queue.queues ?? [])
+					.flatMap((q) => q.items ?? [])
+					.filter((item) => item.tabId === entry.tabId && item.translationHold),
+			};
+		}));
+	} catch (error) {
+		exitIfMaestroNotRunning(error, { json: options.json });
+		return failFromError(error, options.json);
+	}
+	const bridgeError = errorFrameMessage(report);
+	if (bridgeError)
+		return failCommand(
+			`${bridgeError}. Reviewing a tab's translation needs a matching desktop build.`,
+			options.json
+		);
+
+	if (options.json) {
+		console.log(
+			JSON.stringify({ ...report, agentId: entry.agentId, tabId: entry.tabId, heldMessages: held })
+		);
+	} else {
+		if (held.length === 0) console.log('No message on this tab is held for a translation review.');
+		else {
+			console.log(`Held for a translation review: ${held.length}`);
+			for (const item of held) console.log(`  ${item.id}: ${item.translationHold?.reason}`);
+		}
+		printTranslationReport(report);
+		if (
+			!options.apply &&
+			report.success &&
+			report.plan &&
+			(report.plan.status === 'ready' || report.plan.status === 'deferred')
+		) {
+			const accept =
+				limitationsNeedingAcceptance(report.plan.limitations).length > 0
+					? ' --accept-translation-limitations'
+					: '';
+			console.log(
+				`To apply: maestro-cli tab translate ${entry.tabId} --apply --migration-plan ${report.plan.id}${accept}`
+			);
+		}
+	}
+	if (!report.success) exitWith(ExitCode.GeneralError);
 }
 
 /**

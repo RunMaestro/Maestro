@@ -13,12 +13,18 @@ import {
 	translationSessionTabs,
 	migrationHoldsTurns,
 } from '../../shared/maestro-lib/translation/session';
-import { switchAgentProvider } from '../../shared/maestro-lib/agents/providerSwap';
+import {
+	resolveTabProvider,
+	switchAgentProvider,
+} from '../../shared/maestro-lib/agents/providerSwap';
 import type {
 	TranslationReport,
 	TranslationRequest,
 } from '../../shared/maestro-lib/translation/types';
-import type { Session, ToolType } from '../types';
+import type { QueuedTranslationHold, Session, ToolType } from '../types';
+import { releaseTranslationHolds } from '../utils/executionQueue';
+import { prepareSessionForPersistence } from '../hooks/utils/useDebouncedPersistence';
+import { flushSessionPersistenceNow, hasSessionPersistenceFlush } from './sessionPersistenceFlush';
 
 const pending = new Map<string, Promise<TranslationReport>>();
 
@@ -46,7 +52,16 @@ async function waitForSourceIdle(agentId: string): Promise<void> {
 	}
 }
 
-/** Inventory retains native ownership of closed tabs without persisting their private transcript twice. */
+/**
+ * Inventory retains native ownership of closed tabs without persisting their private transcript twice.
+ *
+ * Main plans from the stored agent, so the inventory must be on disk before it is asked. It goes
+ * through the tracked persistence (`flushSessionPersistenceNow`), never a raw `sessions.setMany`:
+ * a send calls this while its dispatch has the tab marked busy and the message out of the queue.
+ * A raw write put that runtime state on disk behind the persistence baseline, and the release
+ * that followed a held send then read as "unchanged" in the three-way merge: the stored agent
+ * kept the tab busy with an empty queue, and the held message was gone from disk.
+ */
 async function snapshotAgent(agentId: string): Promise<void> {
 	const session = useSessionStore.getState().sessions.find((s) => s.id === agentId);
 	if (!session) throw new Error('Agent not found');
@@ -57,20 +72,37 @@ async function snapshotAgent(agentId: string): Promise<void> {
 		pendingTranslation: tab.pendingTranslation,
 	}));
 	updateSessionWith(agentId, (s) => ({ ...s, providerTranslationTabInventory: inventory }));
-	await window.maestro.sessions.setMany(
-		[
-			{
-				...session,
-				aiTabs: session.aiTabs.map((tab) => ({ ...tab, translatingFrom: undefined })),
-				orphanedThinkingTabs: session.orphanedThinkingTabs?.map((tab) => ({
-					...tab,
-					translatingFrom: undefined,
-				})),
-				providerTranslationTabInventory: inventory,
-			} as any,
-		],
-		[]
-	);
+	const sessions = useSessionStore.getState().sessions;
+	if (hasSessionPersistenceFlush()) {
+		await flushSessionPersistenceNow(sessions);
+		return;
+	}
+	// No App persistence yet (startup, headless): write the persisted form, runtime state stripped.
+	const current = sessions.find((s) => s.id === agentId);
+	if (current) await window.maestro.sessions.setMany([prepareSessionForPersistence(current)], []);
+}
+
+/** The hold a refused send leaves on its message, or none (`QueuedItem.translationHold`). */
+export function translationHoldOf(
+	error: unknown,
+	provider: ToolType
+): QueuedTranslationHold | undefined {
+	return error instanceof TranslationSendHeldError && !error.deferred
+		? { provider, reason: error.message }
+		: undefined;
+}
+
+/**
+ * The provider a review of one tab's translation targets: the provider its held message runs
+ * on, or else the tab's own. Edit Agent's review and `maestro-cli tab translate` both ask it.
+ */
+export function translationReviewDestination(session: Session, tabId: string): ToolType {
+	const held = session.executionQueue?.find(
+		(item) => item.tabId === tabId && item.translationHold
+	)?.translationHold;
+	if (held) return held.provider;
+	const [tab] = translationSessionTabs(session, tabId);
+	return resolveTabProvider(tab, session) as ToolType;
 }
 
 async function applyReport(agentId: string, report: TranslationReport): Promise<void> {
@@ -91,8 +123,19 @@ async function applyReport(agentId: string, report: TranslationReport): Promise<
 			report.plan!.deferredTabs
 		);
 		const updated = recordTranslationCommit(committed, report);
+		// The review was the go-ahead for the messages this translation held.
+		const translatedTabs = new Set([
+			...(report.plan!.tabId ? [report.plan!.tabId] : []),
+			...report.plan!.tabs.map((tab) => tab.tabId),
+			...result.mappings.map((mapping) => mapping.tabId),
+		]);
 		return {
 			...updated,
+			executionQueue: releaseTranslationHolds(
+				updated.executionQueue ?? [],
+				translatedTabs,
+				report.plan!.destination.provider as ToolType
+			),
 			customEnvVars: stored?.customEnvVars,
 			providerOverrides: stored?.providerOverrides ?? updated.providerOverrides,
 			providerTranslationTabInventory: stored?.providerTranslationTabInventory,

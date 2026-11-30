@@ -10,7 +10,8 @@ import React, {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { Loader2 } from 'lucide-react';
-import type { LogEntry } from '../../types';
+import type { LogEntry, QueuedItem } from '../../types';
+import { dispatchToastClickAction } from '../../services/toastClickActions';
 import type { TerminalOutputProps } from './types';
 import { useAnsiConverter } from '../../hooks/ui/useAnsiConverter';
 import { getActiveTab, isAwaitingComeHome } from '../../utils/tabHelpers';
@@ -131,6 +132,21 @@ export const TerminalOutput = memo(
 			session.id,
 			session.liftedTo,
 			isAwaitingComeHome(session, hostingOn)
+		);
+		// A message held on a context translation review opens that review from its card, the
+		// same navigation the review toast's click runs (toasts can be off).
+		const sessionId = session.id;
+		const handleReviewTranslation = useCallback(
+			(item: QueuedItem) => {
+				if (!item.translationHold) return;
+				dispatchToastClickAction({
+					kind: 'review-translation',
+					sessionId,
+					tabId: item.tabId,
+					provider: item.translationHold.provider,
+				});
+			},
+			[sessionId]
 		);
 		const globalBionifyReadingMode = useSettingsStore((s) => s.bionifyReadingMode);
 		const globalBionifyIntensity = useSettingsStore((s) => s.bionifyIntensity);
@@ -881,6 +897,7 @@ export const TerminalOutput = memo(
 								activeTabId={activeTabId || undefined}
 								onOpenLightbox={setLightboxImage}
 								waitingNote={comeHomeWait}
+								onReviewTranslation={handleReviewTranslation}
 							/>
 						)}
 					</div>

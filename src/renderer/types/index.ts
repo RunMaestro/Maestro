@@ -650,6 +650,14 @@ export interface MentionHandoff {
 	};
 }
 
+/** A queued message waiting on a context translation review (`QueuedItem.translationHold`). */
+export interface QueuedTranslationHold {
+	/** The provider the message runs on, which the tab's context must be translated to. */
+	provider: ToolType;
+	/** The refusal `prepareTabForSend` gave, shown on the card and printed by the CLI. */
+	reason: string;
+}
+
 export interface QueuedItem {
 	id: string; // Unique item ID
 	/** Increases only when a failed dispatch restores this ID. Older removals must not erase it. */
@@ -689,6 +697,14 @@ export interface QueuedItem {
 	// Held/paused: kept in the queue (preserving order) but skipped by every
 	// dispatch path until the user resumes it. See utils/executionQueue.ts.
 	paused?: boolean;
+	/**
+	 * Why this item is held: its tab's context must be translated to `provider` and that
+	 * translation needs the user's review first (`prepareTabForSend`). The card draws a Review
+	 * Translation button and `maestro-cli queue list` reports it, so the hold never depends on a
+	 * toast. Set and cleared only by `applyQueuedItemDispatchFailure`; a committed translation for
+	 * the tab releases it (`releaseTranslationHolds`).
+	 */
+	translationHold?: QueuedTranslationHold;
 	/**
 	 * Waits in a hosted agent's HOST queue (`projectHostedSession()`): drawn as a queued card here,
 	 * never run here. Remove and Hold / Resume act on the host.

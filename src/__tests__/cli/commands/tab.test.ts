@@ -40,6 +40,7 @@ import {
 	tabReopen,
 	tabCompact,
 	tabContinuity,
+	tabTranslate,
 	tabMerge,
 	tabTransfer,
 	tabPinsList,
@@ -1031,5 +1032,127 @@ describe('tab commands', () => {
 				error: 'Tab tab-aaaa has no pinned messages',
 			});
 		});
+	});
+});
+
+describe('tab translate', () => {
+	const HELD = {
+		id: 'q-held',
+		timestamp: 1,
+		tabId: 'tab-cccc',
+		type: 'message',
+		paused: true,
+		translationHold: {
+			provider: 'codex',
+			reason: 'Review context translation before sending this message.',
+		},
+	};
+	const PLAN = {
+		id: 'plan-1',
+		tabId: 'tab-cccc',
+		status: 'ready',
+		verification: 'unverified',
+		source: { provider: 'claude-code' },
+		destination: { provider: 'codex' },
+		limitations: [
+			{ code: 'lossy', severity: 'warning', message: 'Some tool calls are summarized.' },
+		],
+		tabs: [{ tabId: 'tab-cccc', records: 2, newRecords: 2 }],
+		counts: { records: 2, artifacts: 0, bytes: 10 },
+	};
+	let consoleSpy: MockInstance;
+	let processExitSpy: MockInstance;
+
+	/** Answers the tab lookup, the translation and the queue read; records what was sent. */
+	function mockTranslate(report: Record<string, unknown>, queueItems: unknown[] = [HELD]) {
+		const sent: Array<Record<string, unknown>> = [];
+		vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+			action({
+				sendCommand: vi.fn().mockImplementation((payload: Record<string, unknown>) => {
+					if (payload.type === 'list_desktop_sessions')
+						return Promise.resolve({ sessions: SESSIONS });
+					sent.push(payload);
+					if (payload.type === 'list_queue')
+						return Promise.resolve({
+							success: true,
+							queues: [{ sessionId: 'agent-1', items: queueItems }],
+						});
+					return Promise.resolve(report);
+				}),
+			} as never)
+		);
+		return sent;
+	}
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		vi.mocked(resolveAgentId).mockImplementation((id: string) => id);
+		vi.mocked(readActiveAgentId).mockReturnValue(null);
+		consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		processExitSpy = vi.spyOn(process, 'exit').mockImplementation(() => {
+			throw new Error('__exit__');
+		});
+	});
+
+	const printed = () => consoleSpy.mock.calls.map((call) => String(call[0])).join('\n');
+
+	it('plans the tab review by default, says why its sends are held, and how to apply', async () => {
+		const sent = mockTranslate({ success: true, plan: PLAN });
+		await tabTranslate('tab-cc', {});
+		expect(sent[0]).toEqual({
+			type: 'provider_translation',
+			sessionId: 'agent-1',
+			configPatch: {
+				tabId: 'tab-cccc',
+				migrationAction: 'plan',
+				acceptTranslationLimitations: false,
+			},
+		});
+		expect(printed()).toContain('Held for a translation review: 1');
+		expect(printed()).toContain(`q-held: ${HELD.translationHold.reason}`);
+		expect(printed()).toContain(
+			'To apply: maestro-cli tab translate tab-cccc --apply --migration-plan plan-1 --accept-translation-limitations'
+		);
+		expect(processExitSpy).not.toHaveBeenCalled();
+	});
+
+	it('--apply sends the reviewed plan and acceptance, and reports the released queue', async () => {
+		const sent = mockTranslate({ success: true, plan: PLAN, result: { state: 'committed' } }, []);
+		await tabTranslate('tab-cccc', {
+			apply: true,
+			acceptTranslationLimitations: true,
+			migrationPlan: 'plan-1',
+			provider: 'Codex',
+			json: true,
+		});
+		expect(sent[0].configPatch).toEqual({
+			tabId: 'tab-cccc',
+			migrationAction: 'apply',
+			toolType: 'codex',
+			acceptTranslationLimitations: true,
+			migrationPlanId: 'plan-1',
+		});
+		expect(JSON.parse(String(consoleSpy.mock.calls.at(-1)?.[0]))).toMatchObject({
+			success: true,
+			agentId: 'agent-1',
+			tabId: 'tab-cccc',
+			heldMessages: [],
+		});
+	});
+
+	it('exits non-zero when the desktop refuses the review', async () => {
+		mockTranslate({ success: false, error: 'Translation tab not found: tab-cccc' });
+		await expect(tabTranslate('tab-cccc', {})).rejects.toThrow('__exit__');
+		expect(processExitSpy).toHaveBeenCalledWith(1);
+	});
+
+	it('refuses acceptance or a plan id without --apply, sending nothing', async () => {
+		const sent = mockTranslate({ success: true, plan: PLAN });
+		await expect(tabTranslate('tab-cccc', { acceptTranslationLimitations: true })).rejects.toThrow(
+			'__exit__'
+		);
+		await expect(tabTranslate('tab-cccc', { provider: 'nope' })).rejects.toThrow('__exit__');
+		expect(sent).toHaveLength(0);
 	});
 });

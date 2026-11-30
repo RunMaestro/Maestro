@@ -3532,6 +3532,24 @@ maestro-cli tab continuity active --agent <agent-id>
 maestro-cli tab continuity <tab-id> --json
 ```
 
+## `maestro-cli tab translate [tab-id]`
+
+Review a tab's context translation (default: the active tab): why its sends are held, and the plan. --apply commits it and its held messages send, as Review Translation on a held queued card does
+
+| Option                             | Description                                                                                  | Default |
+| ---------------------------------- | -------------------------------------------------------------------------------------------- | ------- |
+| `-a, --agent <id>`                 | Whose active tab, when &lt;tab-id> is "active"                                               | -       |
+| `--json`                           | Output as JSON (for scripting)                                                               | -       |
+| `--apply`                          | Commit the translation (default: plan only, nothing changes)                                 | -       |
+| `--accept-translation-limitations` | With --apply: accept the warnings the plan lists (the review checkbox)                       | -       |
+| `--migration-plan <id>`            | With --apply: the reviewed plan id the plan printed                                          | -       |
+| `--provider <type>`                | Translate to this provider (default: what the held message runs on, else the tab's provider) | -       |
+
+```bash
+maestro-cli tab translate <tab-id>
+maestro-cli tab translate <tab-id> --apply --migration-plan <plan-id> --accept-translation-limitations
+```
+
 ## `maestro-cli tab merge [tab-id]`
 
 Context: Merge Into - send a tab's transcript, verbatim, into another agent's tab (default: the active tab)
