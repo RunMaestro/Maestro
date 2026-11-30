@@ -24,7 +24,7 @@ import {
 	lastDaysSeries,
 } from '../../../../renderer/components/UsageDashboard/SummaryCards';
 import type { StatsAggregation } from '../../../../renderer/hooks/stats/useStats';
-import type { Session } from '../../../../renderer/types';
+import type { Group, Session } from '../../../../renderer/types';
 import type { DelegationTotals } from '../../../../shared/delegation';
 import { THEMES } from '../../../../shared/themes';
 import { emptyPromptCadence } from '../../../../shared/promptCadence';
@@ -649,6 +649,42 @@ describe('SummaryCards - active agents in range', () => {
 	it('omits the active count when no sessions are supplied', () => {
 		render(<SummaryCards data={mockData} theme={theme} />);
 		expect(screen.queryByTestId('agent-active-count')).not.toBeInTheDocument();
+	});
+});
+
+describe('SummaryCards - shown vs hidden agents', () => {
+	const groups = [
+		{ id: 'g-parked', name: 'Parked', emoji: '', collapsed: false, hidden: true },
+		{ id: 'g-child', name: 'Child', emoji: '', collapsed: false, parentGroupId: 'g-parked' },
+		{ id: 'g-open', name: 'Open', emoji: '', collapsed: false },
+	] as Group[];
+	const sessions = [
+		{ id: 'a', toolType: 'claude-code', groupId: 'g-parked', aiTabs: [], filePreviewTabs: [] },
+		// A child of a hidden group is hidden too.
+		{ id: 'b', toolType: 'codex', groupId: 'g-child', aiTabs: [], filePreviewTabs: [] },
+		{ id: 'c', toolType: 'claude-code', groupId: 'g-open', aiTabs: [], filePreviewTabs: [] },
+		// Ungrouped agents are always shown.
+		{ id: 'd', toolType: 'claude-code', aiTabs: [], filePreviewTabs: [] },
+		// Terminal agents are excluded, matching the card's agent count.
+		{ id: 'e', toolType: 'terminal', groupId: 'g-parked', aiTabs: [], filePreviewTabs: [] },
+	] as unknown as Session[];
+
+	it('counts agents in hidden groups (incl. nested) as hidden, the rest as shown', () => {
+		render(<SummaryCards data={mockData} theme={theme} sessions={sessions} groups={groups} />);
+		const line = screen.getByTestId('agent-visibility-count');
+		expect(line).toHaveTextContent('2 shown · 2 hidden');
+		expect(line).toHaveAttribute('title', '2 shown in the Left Bar, 2 in hidden groups');
+	});
+
+	it('reports every agent as shown when no group is hidden', () => {
+		const visible = groups.map((g) => ({ ...g, hidden: false }));
+		render(<SummaryCards data={mockData} theme={theme} sessions={sessions} groups={visible} />);
+		expect(screen.getByTestId('agent-visibility-count')).toHaveTextContent('4 shown · 0 hidden');
+	});
+
+	it('omits the split when groups are not supplied', () => {
+		render(<SummaryCards data={mockData} theme={theme} sessions={sessions} />);
+		expect(screen.queryByTestId('agent-visibility-count')).not.toBeInTheDocument();
 	});
 });
 

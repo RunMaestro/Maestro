@@ -28,7 +28,7 @@ import {
 	Coins,
 	Split,
 } from 'lucide-react';
-import type { Theme, Session } from '../../types';
+import type { Group, Theme, Session } from '../../types';
 import type { StatsAggregation } from '../../hooks/stats/useStats';
 import {
 	formatCalendarDay,
@@ -41,6 +41,7 @@ import { getAgentDisplayName } from '../../../shared/agentMetadata';
 import { aggregateRangeUsage } from '../../../shared/usageStats';
 import { countTabStrip } from '../../../shared/tabStripMembership';
 import { countActiveAgents } from '../../../shared/statsActiveAgents';
+import { collectHiddenGroupIds, passesHiddenGroupFilter } from '../../utils/sidebarMembership';
 import { Sparkline } from '../widgets';
 import { DelegationSplitBar } from './DelegationSplitBar';
 import { rankProvidersByCount } from './chartUtils';
@@ -101,6 +102,13 @@ interface SummaryCardsProps {
 	columns?: number;
 	/** Sessions array for accurate agent count (filters terminal sessions) */
 	sessions?: Session[];
+	/**
+	 * Groups, for the Agents card's shown / hidden split. An agent in a hidden
+	 * group (or a group whose parent is hidden) counts as hidden, the same rule
+	 * the Left Bar and `maestro-cli list agents` (`groupHidden`) use. Omit to
+	 * leave the split off.
+	 */
+	groups?: Group[];
 	/**
 	 * Interactive vs delegated split for the same range, merged across the
 	 * stats DB and the Cue DB. Omit (or pass null) to hide the ratio card - it
@@ -446,6 +454,7 @@ export const SummaryCards = memo(function SummaryCards({
 	theme,
 	columns = 3,
 	sessions,
+	groups,
 	delegation = null,
 	cueRetentionDays = null,
 	colorBlindMode = false,
@@ -510,6 +519,22 @@ export const SummaryCards = memo(function SummaryCards({
 		return { busy, idle, error };
 	}, [sessions]);
 
+	// Shown vs hidden agents: hidden means parked in a hidden group, regardless
+	// of the Left Bar's "Show Hidden" toggle. Excludes terminal sessions to
+	// match `agentCount`.
+	const visibilityCounts = useMemo(() => {
+		if (!sessions || !groups) return null;
+		const hiddenGroupIds = collectHiddenGroupIds(groups);
+		let shown = 0;
+		let hidden = 0;
+		for (const s of sessions) {
+			if (s.toolType === 'terminal') continue;
+			if (passesHiddenGroupFilter(s, hiddenGroupIds)) shown++;
+			else hidden++;
+		}
+		return { shown, hidden };
+	}, [sessions, groups]);
+
 	// How many of the agents that exist now did something inside the selected
 	// range. A different question from the status dots beside it: those are
 	// live state right now, this one moves with the range picker.
@@ -540,6 +565,10 @@ export const SummaryCards = memo(function SummaryCards({
 			data-testid="agent-status-breakdown"
 			aria-label={`${statusCounts.busy} busy, ${statusCounts.idle} idle, ${statusCounts.error} errors${
 				activeAgentCount !== null ? `, ${activeAgentCount} active in range` : ''
+			}${
+				visibilityCounts
+					? `, ${visibilityCounts.shown} shown, ${visibilityCounts.hidden} hidden`
+					: ''
 			}`}
 		>
 			<span className="flex items-center gap-1" title={`${statusCounts.busy} busy`}>
@@ -577,6 +606,21 @@ export const SummaryCards = memo(function SummaryCards({
 						data-testid="agent-active-count"
 					>
 						{formatNumber(activeAgentCount)} active in range
+					</span>
+				</>
+			)}
+			{visibilityCounts && (
+				<>
+					<span style={{ opacity: 0.4 }} aria-hidden="true">
+						|
+					</span>
+					<span
+						className="tabular-nums"
+						title={`${visibilityCounts.shown} shown in the Left Bar, ${visibilityCounts.hidden} in hidden groups`}
+						data-testid="agent-visibility-count"
+					>
+						{formatNumber(visibilityCounts.shown)} shown · {formatNumber(visibilityCounts.hidden)}{' '}
+						hidden
 					</span>
 				</>
 			)}

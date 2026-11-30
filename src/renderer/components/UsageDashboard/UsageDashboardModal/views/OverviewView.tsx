@@ -24,6 +24,7 @@ export function OverviewView({
 	theme,
 	colorBlindMode,
 	sessions,
+	groups,
 	layout,
 	cueSourceTotals,
 	delegationTotals,
@@ -118,6 +119,7 @@ export function OverviewView({
 						theme={theme}
 						columns={layout.summaryCardsCols}
 						sessions={sessions}
+						groups={groups}
 						delegation={delegationTotals}
 						cueRetentionDays={cueRetentionDays}
 						colorBlindMode={colorBlindMode}
