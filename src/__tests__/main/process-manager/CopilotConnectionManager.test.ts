@@ -7,6 +7,8 @@ const state = vi.hoisted(() => ({
 	stops: 0,
 	disconnects: 0,
 	sessions: [] as string[],
+	created: [] as Array<Record<string, unknown>>,
+	resumed: [] as Array<Record<string, unknown>>,
 	startGate: null as Promise<void> | null,
 	stopGate: null as Promise<void> | null,
 }));
@@ -25,12 +27,14 @@ vi.mock('@github/copilot-sdk', () => {
 		async start() {
 			if (state.startGate) await state.startGate;
 		}
-		async createSession() {
+		async createSession(sessionConfig: Record<string, unknown>) {
+			state.created.push(sessionConfig);
 			const id = `session-${state.sessions.length + 1}`;
 			state.sessions.push(id);
 			return new FakeSession(id);
 		}
-		async resumeSession(id: string) {
+		async resumeSession(id: string, sessionConfig: Record<string, unknown>) {
+			state.resumed.push(sessionConfig);
 			return new FakeSession(id);
 		}
 		async forceStop() {
@@ -73,6 +77,31 @@ describe('CopilotConnectionManager', () => {
 		state.stops = 0;
 		state.disconnects = 0;
 		state.sessions = [];
+		state.created = [];
+		state.resumed = [];
+	});
+
+	// Maestro always answers a directory-trust question "Yes" (folder-trust.ts).
+	it('trusts the working directory when it creates a session, except a read-only one', async () => {
+		const manager = new CopilotConnectionManager();
+		const lease = await manager.acquire(config({ permissionMode: 'standard' }), handlers());
+		manager.release(lease);
+		const readOnly = await manager.acquire(
+			config({ tabId: 'tab-ro', permissionMode: 'readonly' }),
+			handlers()
+		);
+		manager.release(readOnly);
+		const resumed = await manager.acquire(
+			config({ tabId: 'tab-resume', agentSessionId: 'existing' }),
+			handlers()
+		);
+		manager.release(resumed);
+
+		expect(state.created[0].trustWorkingDirectory).toBe('user');
+		expect(state.created[1]).not.toHaveProperty('trustWorkingDirectory');
+		// The SDK takes no trust option on resume; the "user" grant already covers it.
+		expect(state.resumed[0]).not.toHaveProperty('trustWorkingDirectory');
+		await manager.closeAll();
 	});
 
 	it('retains one runtime across 100 sequential turns and closes it once', async () => {

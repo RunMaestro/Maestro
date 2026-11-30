@@ -110,7 +110,7 @@ export default defineConfig({
 				test: {
 					name: 'jsdom',
 					environment: 'jsdom',
-					setupFiles: ['./src/__tests__/setup.ts'],
+					setupFiles: ['./src/__tests__/setup.ts', './src/__tests__/setup-folder-trust.ts'],
 					// NOTE: stays on the forks pool. threads is ~19% faster here but
 					// intermittently SEGFAULTS the run (native addons loaded from
 					// multiple worker threads in one process are not context-aware).
@@ -123,6 +123,7 @@ export default defineConfig({
 				test: {
 					name: 'node',
 					environment: 'node',
+					setupFiles: ['./src/__tests__/setup-folder-trust.ts'],
 					// include matches .ts only, so .tsx files can never land here.
 					include: ['src/**/*.{test,spec}.ts'],
 					exclude: [...sharedExclude, ...jsdomOnlyTs],

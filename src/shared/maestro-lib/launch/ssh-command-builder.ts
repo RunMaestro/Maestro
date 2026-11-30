@@ -22,6 +22,7 @@ import { buildSshOptionArgs } from '../../sshOptions';
 import { parseDataUrl, buildImagePromptPrefix } from './image-refs';
 import { stripBlankEnvVars } from '../../agentEnvironment';
 import type { PromptDelivery, PromptFileDestination } from './prompt-delivery';
+import { buildRemoteFolderTrustLine, folderTrustEnv } from './folder-trust';
 
 /** Select in the supported remote Linux namespace, never the local temp/home directory. */
 export function newRemotePromptFileDestination(
@@ -434,10 +435,12 @@ export async function buildSshCommandWithStdin(
 		scriptLines.push(`cd ${shellEscapeRemotePath(remoteOptions.cwd)} || exit 1`);
 	}
 
-	// Merge environment variables
+	// Merge environment variables. Last, the env that pre-answers the provider's
+	// folder-trust question (Gemini CLI, Copilot CLI): see folder-trust.ts.
 	const mergedEnv: Record<string, string> = {
 		...(config.remoteEnv || {}),
 		...(remoteOptions.env || {}),
+		...folderTrustEnv([], remoteOptions.command, remoteOptions.args),
 	};
 
 	// Export environment variables
@@ -446,6 +449,11 @@ export async function buildSshCommandWithStdin(
 			scriptLines.push(`export ${key}=${shellEscape(value)}`);
 		}
 	}
+
+	// Trust the remote cwd for a provider whose folder trust lives in a file
+	// (Qwen Code, Antigravity). After the `cd` and the exports, so it sees both.
+	const folderTrustLine = buildRemoteFolderTrustLine(remoteOptions.command, remoteOptions.args);
+	if (folderTrustLine) scriptLines.push(folderTrustLine);
 
 	if (artifact) {
 		const bytes = Buffer.from(artifact.content, 'utf8');

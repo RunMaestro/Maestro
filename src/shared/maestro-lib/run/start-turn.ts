@@ -21,6 +21,7 @@ import { logger } from '../host';
 import { quoteCommandForCmdShell, windowsShellReason } from '../launch/windows-command';
 import { escapeCmdArgs } from '../launch/windows-shell-escape';
 import { isWindows } from '../../platformDetection';
+import { ensureFolderTrust, folderTrustEnv } from '../launch/folder-trust';
 
 /**
  * A sensible cap on one buffered stdout line, for a caller that wants one.
@@ -347,6 +348,21 @@ export function startTurn(
 			artifactFd = undefined;
 		}
 	};
+	// Every local agent spawn passes here, so this is where every provider gets
+	// its folder trusted: a trust file (Qwen Code, Antigravity) or an env var
+	// (Gemini CLI, Copilot CLI). See folder-trust.ts.
+	const trustNames = [options.agentId, options.label];
+	const env: NodeJS.ProcessEnv = {
+		...spec.env,
+		...folderTrustEnv(trustNames, spec.command, spec.args),
+	};
+	ensureFolderTrust({
+		names: trustNames,
+		command: spec.command,
+		args: spec.args,
+		cwd: spec.cwd,
+		env,
+	});
 	const hasStdin = spec.stdin !== undefined && spec.stdin !== '';
 	const stdinMode = hasStdin ? 'pipe' : (options.emptyStdin ?? 'pipe');
 
@@ -389,7 +405,7 @@ export function startTurn(
 		try {
 			child = spawn(spec.command, spec.args, {
 				cwd: spec.cwd,
-				env: spec.env,
+				env,
 				shell: spec.shell ?? false,
 				stdio: [stdinMode, 'pipe', 'pipe'],
 				// On POSIX `detached` makes the child a session and group leader. It is
