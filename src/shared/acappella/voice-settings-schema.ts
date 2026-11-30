@@ -415,19 +415,19 @@ export const VOICE_SETTING_MASK = '***';
 
 /**
  * `value`, as read at `path` under `acappella`, with every secret inside it
- * masked. A read of the secret field itself is returned as it is: naming the
- * field is asking for it. An empty secret is not masked, so "not set" stays
- * visible.
+ * masked, including a direct read of the secret field itself (legacy
+ * plaintext TURN credentials live there and must never be printed). An empty
+ * secret is not masked, so "not set" stays visible.
  */
 export function redactVoiceSettings(path: string, value: unknown): unknown {
-	if (isSensitiveVoiceSetting(path) || !isRecord(value)) return value;
+	if (isSensitiveVoiceSetting(path)) {
+		return typeof value === 'string' && value ? VOICE_SETTING_MASK : value;
+	}
+	if (!isRecord(value)) return value;
 	const redacted: Record<string, unknown> = {};
 	for (const [key, entry] of Object.entries(value)) {
 		const childPath = path ? `${path}.${key}` : key;
-		redacted[key] =
-			isSensitiveVoiceSetting(childPath) && typeof entry === 'string' && entry
-				? VOICE_SETTING_MASK
-				: redactVoiceSettings(childPath, entry);
+		redacted[key] = redactVoiceSettings(childPath, entry);
 	}
 	return redacted;
 }

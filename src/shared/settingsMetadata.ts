@@ -218,10 +218,9 @@ export function getSettingDefaultAtPath(key: string): unknown {
 }
 
 /**
- * `value`, as read at `key`, with the secrets a field table marks masked. The
- * value comes back untouched for a key with no table, and for a read of the
- * secret field itself: naming a secret's own path is asking for it, as it is
- * for any other sensitive setting.
+ * `value`, as read at `key`, with the secrets a field table marks masked at
+ * any depth, including a direct read of the secret field itself. The value
+ * comes back untouched for a key with no table.
  */
 export function redactNestedSettingSecrets(key: string, value: unknown): unknown {
 	const { topKey, path } = splitSettingKey(key);

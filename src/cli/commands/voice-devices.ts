@@ -17,7 +17,7 @@ import { formatRelativeTime } from '../../shared/formatters';
 import { ExitCode, exitWith } from '../exit-codes';
 import { formatSuccess } from '../output/formatter';
 import { failCommand } from '../services/session-command';
-import { isStdinTerminal, readStdinText } from '../services/stdin';
+import { isStdinTerminal, readStdinText, stdinSecretHint } from '../services/stdin';
 import { sendVoiceControl } from '../services/voice-control';
 import { canPrompt, confirmOnTerminal } from '../utils/confirm';
 import { parseCliBool } from '../utils/parse';
@@ -215,7 +215,7 @@ export async function voiceDevicesTestConnection(options: JsonOption): Promise<v
 function readTurnCredentialFromStdin(json: boolean | undefined): string {
 	if (isStdinTerminal()) {
 		failCommand(
-			'Pipe the credential on standard input, for example: pbpaste | maestro-cli voice devices turn-credential set',
+			stdinSecretHint('credential', 'voice devices turn-credential set'),
 			json,
 			ExitCode.InvalidUsage
 		);

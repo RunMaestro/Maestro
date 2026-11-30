@@ -307,7 +307,10 @@ function KeyRow({ theme, engine, info, systemOne, disabled }: KeyRowProps) {
 				// writes (see bridgeDenyList.ts). Say where the key is set instead.
 				<p className="text-xs opacity-70" data-testid="system-one-key-host-only">
 					Keys are stored on the computer running Maestro: set this one in its Settings, or there
-					with <code>pbpaste | maestro-cli s1 key set</code>.
+					with <code>pbpaste | maestro-cli s1 key set</code> (macOS),{' '}
+					<code>Get-Clipboard | maestro-cli s1 key set</code> (Windows PowerShell), or{' '}
+					<code>wl-paste | maestro-cli s1 key set</code> (Linux; or{' '}
+					<code>xclip -selection clipboard -o</code>).
 				</p>
 			) : (
 				<KeyEditor

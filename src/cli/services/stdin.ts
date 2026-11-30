@@ -60,3 +60,34 @@ export function readStdinIfReady(
 		stdin.on('error', onError);
 	});
 }
+
+/**
+ * Cross-platform clipboard-pipe examples for a CLI command that reads a secret
+ * from standard input (`maestro-cli <commandPath>`).
+ */
+export function formatStdinPipeExamples(commandPath: string): string[] {
+	return [
+		`pbpaste | maestro-cli ${commandPath}`,
+		`Get-Clipboard | maestro-cli ${commandPath}`,
+		`wl-paste | maestro-cli ${commandPath}`,
+	];
+}
+
+/**
+ * One-line cross-platform clipboard-pipe hint for `maestro-cli <commandPath>`.
+ */
+export function formatStdinPipeHint(commandPath: string): string {
+	return (
+		`pbpaste | maestro-cli ${commandPath} (macOS), ` +
+		`Get-Clipboard | maestro-cli ${commandPath} (Windows PowerShell), or ` +
+		`wl-paste | maestro-cli ${commandPath} (Linux; or xclip -selection clipboard -o)`
+	);
+}
+
+/**
+ * Error message shown when a secret-reading command is invoked on a TTY
+ * instead of receiving the value on standard input.
+ */
+export function stdinSecretHint(noun: string, commandPath: string): string {
+	return `Pipe the ${noun} on standard input, for example: ${formatStdinPipeHint(commandPath)}`;
+}

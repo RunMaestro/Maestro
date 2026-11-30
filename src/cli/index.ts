@@ -82,6 +82,7 @@ import { doctor } from './commands/doctor';
 import { completions } from './commands/completions';
 import { reference } from './commands/reference';
 import { applyCommandExamples } from './command-examples';
+import { formatStdinPipeHint } from './services/stdin';
 import { autoRun } from './commands/auto-run';
 import { cueTrigger } from './commands/cue-trigger';
 import { cueList } from './commands/cue-list';
@@ -5512,7 +5513,7 @@ const systemOneKey = systemOne
 systemOneKey
 	.command('set')
 	.description(
-		'Store a key read from standard input, never from an argument: pbpaste | maestro-cli s1 key set (requires the desktop app)'
+		`Store a key read from standard input, never from an argument (requires the desktop app). For example: ${formatStdinPipeHint('s1 key set')}`
 	)
 	.option('--engine <engine>', 'jev-cloud | openjev (default: the engine in force)')
 	.option('--json', 'Output as JSON (for scripting)')

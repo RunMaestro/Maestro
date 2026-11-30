@@ -31,7 +31,7 @@
 // cannot answer as it is set up (no key, no URL, no model); `off` is not a
 // failure. `test` exits non-zero when the engine gave no answer.
 
-import { isStdinTerminal, readStdinText } from '../services/stdin';
+import { isStdinTerminal, readStdinText, stdinSecretHint } from '../services/stdin';
 import { ExitCode, exitWith } from '../exit-codes';
 import {
 	formatSuccess,
@@ -400,11 +400,7 @@ function keyEngine(options: KeyOptions): SystemOneRemoteEngineId | undefined {
  */
 function readKeyFromStdin(json: boolean | undefined): string {
 	if (isStdinTerminal()) {
-		failCommand(
-			'Pipe the key on standard input, for example: pbpaste | maestro-cli s1 key set',
-			json,
-			ExitCode.InvalidUsage
-		);
+		failCommand(stdinSecretHint('key', 's1 key set'), json, ExitCode.InvalidUsage);
 	}
 	let text: string;
 	try {
