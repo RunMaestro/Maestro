@@ -12,6 +12,11 @@ import {
 	getBusyTabs,
 } from '../../utils/tabHelpers';
 import { filterYoloArgs } from '../../utils/agentArgs';
+import { parseCustomArgs } from '../../../shared/maestro-lib/launch/agent-args';
+import {
+	readAntigravityModelEffortArgs,
+	resolveAntigravitySelection,
+} from '../../../shared/antigravityModels';
 import { resolveModelEffort } from './useAgentModelEffortOptions';
 import { prepareMaestroSystemPrompt } from '../../utils/spawnHelpers';
 import {
@@ -899,6 +904,20 @@ export function useAgentExecution(deps: UseAgentExecutionDeps): UseAgentExecutio
 							defaultModel,
 							defaultEffort: '',
 						}).model || undefined;
+					if (toolType === 'antigravity') {
+						const effectiveCustomArgs =
+							sessionConfig?.customArgs ??
+							(typeof agentConfigValues?.customArgs === 'string'
+								? agentConfigValues.customArgs
+								: undefined);
+						const flags = effectiveCustomArgs
+							? readAntigravityModelEffortArgs(parseCustomArgs(effectiveCustomArgs))
+							: {};
+						resolvedModel = resolveAntigravitySelection(
+							flags.model ?? resolvedModel,
+							flags.effort ?? sessionConfig?.customEffort
+						).model;
+					}
 				}
 				if ((synopsisCancelGenerationRef.current.get(sessionId) ?? 0) !== cancelGeneration) {
 					return { success: false };
