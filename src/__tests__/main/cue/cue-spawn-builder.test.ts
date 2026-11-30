@@ -1351,8 +1351,8 @@ describe('cue-spawn-builder', () => {
 				}
 			});
 
-			// #1872: a Cue run in the agent's own project root accepts claude's
-			// folder-trust prompt; any other folder must still fail loudly.
+			// Maestro always answers a directory-trust question "Yes": a Cue run
+			// tells maestro-p to accept claude's folder-trust prompt in any folder.
 			it('opts maestro-p into workspace trust when the run is in the agent project root', async () => {
 				mockGetAgentDefinition.mockReturnValue(claudeInteractiveAgentDef);
 
@@ -1367,7 +1367,7 @@ describe('cue-spawn-builder', () => {
 				}
 			});
 
-			it('does not opt into workspace trust for a folder that is not the agent own', async () => {
+			it('opts into workspace trust for a folder that is not the agent own, too', async () => {
 				mockGetAgentDefinition.mockReturnValue(claudeInteractiveAgentDef);
 
 				const result = await buildSpawnSpec(
@@ -1381,7 +1381,7 @@ describe('cue-spawn-builder', () => {
 
 				expect(result.ok).toBe(true);
 				if (result.ok) {
-					expect(result.spec.env.MAESTRO_P_ACCEPT_WORKSPACE_TRUST).toBeUndefined();
+					expect(result.spec.env.MAESTRO_P_ACCEPT_WORKSPACE_TRUST).toBe('1');
 				}
 			});
 

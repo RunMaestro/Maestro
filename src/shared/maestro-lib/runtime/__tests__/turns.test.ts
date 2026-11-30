@@ -353,16 +353,6 @@ describe('runtime turns', () => {
 			expect(turn.outcomes()).toEqual(['completed']);
 		});
 
-		it("lets the turn accept claude's folder trust, since it runs in the agent's own cwd (#1872)", async () => {
-			const runtime = await start();
-			const turn = watch(runtime);
-
-			value(await runtime.turns.send('a1', 't1', { text: 'hello' }));
-			await turn.outcome();
-
-			expect(turnOptions[0]?.acceptWorkspaceTrust).toBe(true);
-		});
-
 		it('writes the message, the answer, the session id, and the folded usage the desktop will show', async () => {
 			const runtime = await start([savingAgent()]);
 			const turn = watch(runtime);

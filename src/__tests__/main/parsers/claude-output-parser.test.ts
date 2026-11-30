@@ -1760,7 +1760,7 @@ describe('ClaudeOutputParser failed results (is_error: true)', () => {
 		['first_byte_timeout', /never began the turn/, 'network_error'],
 		['prompt_truncated', /dropped part of the prompt/, 'unknown'],
 		['workspace_untrusted', /not been trusted to work in this folder/, 'unknown'],
-		['add_dir_untrusted', /asked to add a directory this agent does not grant/, 'unknown'],
+		['add_dir_untrusted', /asked to add a directory and stopped/, 'unknown'],
 		['startup_dialog_blocked', /startup prompt Maestro does not know how to answer/, 'unknown'],
 	])(
 		'names the maestro-p failure %s instead of the generic subtype text (#1860)',

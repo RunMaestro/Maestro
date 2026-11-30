@@ -95,6 +95,7 @@ import {
 	type GrokAcpNegotiation,
 	type GrokRouteRequirements,
 	type GrokRouteSnapshot,
+	grokNativeStateFor,
 } from '../grok/route';
 import {
 	runTurn,
@@ -187,11 +188,6 @@ export interface RunAgentTurnOptions {
 	 */
 	claudeSpawnDeps?: ClaudeSpawnCoreDeps;
 	maestroPBinPath?: string | null;
-	/**
-	 * The turn runs in the agent's own working directory, so a TUI turn may accept claude's
-	 * folder-trust prompt there (#1872). Leave unset for any other folder.
-	 */
-	acceptWorkspaceTrust?: boolean;
 	/**
 	 * Open maestro-p's steering channel at this socket (`steeringSocketPathFor()`), as a desktop
 	 * spawn does (`STEERING_SOCKET_ENV_VAR`). Taken only by a TUI turn on this machine: the socket
@@ -647,7 +643,7 @@ export async function runAgentTurn(
 			host: 'unobserved',
 			configGeneration: 'unobserved',
 			target: plan.target.kind,
-			native: { qualified: false },
+			native: { state: grokNativeStateFor(null) },
 		});
 		if (!preliminary.ok)
 			return abandon('grok-route-refused', `${preliminary.message} Nothing was started.`);
@@ -666,7 +662,6 @@ export async function runAgentTurn(
 					decision: claudeDecision,
 					interactiveModeArgs: provider.interactiveModeArgs,
 					remoteClaudeBin: claudeDecision.claudeRealBinPath,
-					acceptWorkspaceTrust: options.acceptWorkspaceTrust,
 				})
 			: null;
 		const wrap = deps.wrapSpawnWithSsh ?? wrapSpawnWithSsh;
@@ -799,7 +794,6 @@ export async function runAgentTurn(
 				command: plan.command,
 				args: localPlan.args,
 				customEnvVars: {},
-				acceptWorkspaceTrust: options.acceptWorkspaceTrust,
 			});
 			// What maestro-p adds (MAESTRO_CLAUDE_BIN and friends) goes over the planned
 			// environment, which already holds the user's variables.
@@ -888,7 +882,7 @@ export async function runAgentTurn(
 				scope,
 			}),
 			target: scope.host.kind === 'local' ? 'local' : 'remote',
-			native: { qualified: false },
+			native: { state: grokNativeStateFor(null) },
 		};
 		const negotiation = beginGrokAcpNegotiation(grokAcp.requirements, snapshot);
 		if (!negotiation.ok)

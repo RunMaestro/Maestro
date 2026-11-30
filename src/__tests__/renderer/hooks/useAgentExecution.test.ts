@@ -799,6 +799,82 @@ describe('useAgentExecution', () => {
 		expect(mockProcess.spawn).toHaveBeenCalledTimes(2);
 	});
 
+	it('retries a refused Antigravity synopsis when the model is set through customArgs', async () => {
+		const session = createMockSession({ toolType: 'antigravity' });
+		const sessionsRef = { current: [session] };
+		vi.mocked(window.maestro.agents.get).mockResolvedValue({
+			id: 'antigravity',
+			command: 'agy',
+			args: [],
+			configOptions: [
+				{
+					key: 'model',
+					type: 'select',
+					label: 'Model',
+					default: '',
+				},
+			],
+		} as Awaited<ReturnType<typeof window.maestro.agents.get>>);
+		vi.mocked(window.maestro.agents.getConfig).mockResolvedValue({
+			model: 'gemini-4-neon',
+		});
+
+		const { result } = renderHook(() =>
+			useAgentExecution({
+				activeSessionId: session.id,
+				sessionsRef,
+				setSessions: vi.fn(),
+				processQueuedItemRef: { current: null },
+				setFlashNotification: vi.fn(),
+				setSuccessFlashNotification: vi.fn(),
+			})
+		);
+
+		const spawnPromise = result.current.spawnBackgroundSynopsis(
+			session.id,
+			session.cwd,
+			'resume-agy-custom-args',
+			'Summarize session',
+			'antigravity',
+			{ customArgs: '--model gpt-oss-120b', customEffort: 'medium' }
+		);
+
+		await waitFor(() => {
+			expect(mockProcess.spawn).toHaveBeenCalledTimes(1);
+		});
+		const firstSpawn = mockProcess.spawn.mock.calls[0][0];
+		expect(firstSpawn.sessionCustomModel).toBe('gpt-oss-120b');
+		expect(firstSpawn.sessionCustomEffort).toBe('low');
+		expect(firstSpawn.sessionCustomArgs).toBe('--model gpt-oss-120b');
+
+		const rejectionError = {
+			agentId: 'antigravity',
+			message:
+				'error: invalid model selection (--model "gpt-oss-120b" --effort "low"): gpt-oss-120b has no "low" effort (available: medium)',
+		};
+		act(() => {
+			observeEffortRejection(firstSpawn.sessionId as string, rejectionError);
+			onAgentErrorHandler?.(firstSpawn.sessionId as string, rejectionError);
+			onExitHandler?.(firstSpawn.sessionId as string, 1);
+		});
+
+		await waitFor(() => {
+			expect(mockProcess.spawn).toHaveBeenCalledTimes(2);
+		});
+		const retrySpawn = mockProcess.spawn.mock.calls[1][0];
+		expect(retrySpawn.sessionCustomModel).toBe('gpt-oss-120b');
+		expect(retrySpawn.sessionCustomEffort).toBe('medium');
+
+		act(() => {
+			onDataHandler?.(retrySpawn.sessionId as string, '**Summary:** Done');
+			onExitHandler?.(retrySpawn.sessionId as string, 0);
+		});
+
+		const resultData = await spawnPromise;
+		expect(resultData.success).toBe(true);
+		expect(mockProcess.spawn).toHaveBeenCalledTimes(2);
+	});
+
 	it('still arms and retries a refused Codex synopsis once', async () => {
 		const session = createMockSession({ toolType: 'codex' });
 		const sessionsRef = { current: [session] };

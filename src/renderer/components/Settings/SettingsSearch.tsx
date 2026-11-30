@@ -542,11 +542,12 @@ function SearchResultPanel({
 				/>
 			</div>
 			{/* Body is a delegation root: the section's own DOM is never touched. The
-			    left gutter holds the jump button, clear of every control. */}
+			    left gutter holds the jump button, clear of every control. pt-3 is the
+			    one gap under the header; index.css drops a section's own top spacing. */}
 			<div
 				ref={bodyRef}
 				data-settings-search-section=""
-				className="pl-7 pr-3 pb-3 select-text"
+				className="pl-7 pr-3 pt-3 pb-3 select-text"
 				style={{ backgroundColor: theme.colors.bgSidebar }}
 				onMouseOver={(e) => {
 					// The gutter is the body itself: keep the button while the pointer
@@ -559,13 +560,7 @@ function SearchResultPanel({
 				}}
 				onKeyDown={handleBodyKeyDown}
 			>
-				{mounted ? (
-					sectionNode
-				) : (
-					<div className="pt-3">
-						<SkeletonBox theme={theme} className="h-10 w-full" />
-					</div>
-				)}
+				{mounted ? sectionNode : <SkeletonBox theme={theme} className="h-10 w-full" />}
 			</div>
 			{jumpSetting && (
 				<GhostIconButton

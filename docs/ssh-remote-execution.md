@@ -271,7 +271,7 @@ If a remote host goes down, or the tunnel to it breaks, Maestro tracks the outag
 
 Remotes that are down while you work elsewhere stay quiet. Background work on them, such as git status, the file tree, or Cue runs, records the outage without interrupting you. The dialog shows ssh's own error and lists the agents on that remote.
 
-Maestro tests the connection again before it records an outage, so one dropped connection does not count. While the remote is down, Maestro checks it every 30 seconds. When the remote answers, the dialog closes, and if you saw the dialog, a "SSH connection restored" toast appears. **Check Now** runs the check at once. **Dismiss** hides the dialog until the next outage.
+Maestro tests the connection twice, a few seconds apart, before it records an outage, so one dropped connection or a short network blip does not count. While the remote is down, Maestro checks it every 30 seconds. When the remote answers, the dialog closes. The recovery is written to the System Log, not raised as a toast. **Check Now** runs the check at once. **Dismiss** hides the dialog until the next outage.
 
 From the CLI, `maestro-cli ssh-remote-status` lists the remotes that are down. `maestro-cli ssh-remote-status --check <remote-id>` does the same as **Check Now**.
 

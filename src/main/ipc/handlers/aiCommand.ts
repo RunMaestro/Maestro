@@ -232,8 +232,6 @@ export function registerAiCommandHandlers(deps: AiCommandHandlerDependencies): v
 							sessionCustomModel: utility.usesMappedProvider ? utility.modelId : config.customModel,
 							sessionCustomEffort: utility.usesMappedProvider ? undefined : config.customEffort,
 							claudeTokenSource: utility.changesProvider ? undefined : config.claudeTokenSource,
-							// `cwd` is the requesting agent's own directory (resolveCommandCwd).
-							acceptWorkspaceTrust: true,
 							agentConfigValues,
 							ownerAgentId: config.ownerAgentId,
 							launchFeature: 'ai-command',

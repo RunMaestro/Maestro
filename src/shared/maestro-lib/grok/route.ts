@@ -52,8 +52,12 @@ export interface GrokRouteSnapshot {
 	host: string;
 	configGeneration: string;
 	target: 'local' | 'remote';
-	/** Version-scoped evidence that the native headless route applies to this executable. */
-	native: { qualified: boolean };
+	/**
+	 * Whether the native headless route is known to work for this executable. A list of
+	 * known-good versions goes stale as Grok ships, so an unlisted version is not refused:
+	 * it is `unverified` and attempted. Only a version known to be broken is `rejected`.
+	 */
+	native: { state: GrokNativeState };
 	/** Negotiated `initialize` facts from an admitted discovery; absent when not negotiated. */
 	acp?: {
 		protocolVersion: number;
@@ -80,6 +84,40 @@ export interface GrokRouteRequirements {
 	resume?: boolean;
 	/** User-supplied native argv. It has no meaning on the ACP route. */
 	customArgs?: boolean;
+}
+
+export type GrokNativeState = 'verified' | 'unverified' | 'rejected';
+
+/**
+ * Versions whose native headless route is known to break. Keep this list short: it
+ * refuses a version outright, so add an entry only with a captured failure.
+ */
+export const GROK_NATIVE_REJECTED_VERSIONS: readonly string[] = Object.freeze([]);
+
+/** Versions observed to run the native headless route end to end (informational). */
+export const GROK_NATIVE_VERIFIED_VERSIONS: readonly string[] = Object.freeze(['1.0.92', '2.0.1']);
+
+/**
+ * Parse the version from `grok --version`, e.g. "grok 2.0.1 (b06756fd6256, public 1.0.92)
+ * [unified]". Prefers the public release label, which is what users recognise, and
+ * falls back to the build number. Returns null when no version is present.
+ */
+export function parseGrokVersion(output: string): string | null {
+	const pub = output.match(/public\s+(\d+(?:\.\d+)+)/);
+	if (pub) return pub[1];
+	const first = output.match(/\b(\d+(?:\.\d+)+)\b/);
+	return first ? first[1] : null;
+}
+
+/**
+ * Classify an executable's native-headless support from its reported version. An
+ * unknown or unparseable version is `unverified`, never refused.
+ */
+export function grokNativeStateFor(version: string | null): GrokNativeState {
+	if (!version) return 'unverified';
+	if (GROK_NATIVE_REJECTED_VERSIONS.includes(version)) return 'rejected';
+	if (GROK_NATIVE_VERIFIED_VERSIONS.includes(version)) return 'verified';
+	return 'unverified';
 }
 
 export type GrokRouteGap =
@@ -168,7 +206,7 @@ function gapsFor(
 	if (req.questions && req.consent !== 'interactive') gaps.push('question-port');
 	if (route === 'native-headless') {
 		// Native headless resolves permission prompts internally and has no reply channel.
-		if (!snapshot.native.qualified) gaps.push('native-unqualified');
+		if (snapshot.native.state === 'rejected') gaps.push('native-unqualified');
 		if (roundTrip) gaps.push('permission-round-trip');
 		if (req.questions) gaps.push('ask-back');
 		if (req.nativeCommand) gaps.push('native-command');
