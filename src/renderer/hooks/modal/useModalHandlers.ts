@@ -844,19 +844,19 @@ export function useModalHandlers(
 
 	// Restore focus when LogViewer closes to ensure global hotkeys work
 	useEffect(() => {
-		if (!logViewerOpen) {
-			const timer = setTimeout(() => {
-				if (inputRef.current) {
-					inputRef.current.focus();
-				} else if (terminalOutputRef.current) {
-					terminalOutputRef.current.focus();
-				} else {
-					(document.activeElement as HTMLElement)?.blur();
-					document.body.focus();
-				}
-			}, 50);
-			return () => clearTimeout(timer);
-		}
+		if (logViewerOpen) return;
+		const timer = setTimeout(() => {
+			if (inputRef.current) {
+				inputRef.current.focus();
+			} else if (terminalOutputRef.current) {
+				terminalOutputRef.current.focus();
+			} else {
+				(document.activeElement as HTMLElement)?.blur();
+				document.body.focus();
+			}
+		}, 50);
+		// An unmount inside the 50 ms window must not reach for a torn-down document.
+		return () => clearTimeout(timer);
 	}, [logViewerOpen, inputRef, terminalOutputRef]);
 
 	// Reset shortcuts search when modal closes
