@@ -231,6 +231,7 @@ import {
 } from '../../../shared/maestro-lib/providers/capabilities';
 import {
 	GROK_ACP_PORT_SUPPORT,
+	grokNativeStateFor,
 	isGrokRouteDecisionCurrent,
 	selectGrokRoute,
 	type GrokRouteSnapshot,
@@ -764,9 +765,10 @@ describe('Agent Completeness', () => {
 			expect(def?.batchModeArgs).toEqual(def?.yoloModeArgs);
 		});
 
-		// The route selector over the finalized registry. `native.qualified`
-		// is derived from the recorded qualified versions, never forced, so a version only
-		// becomes native-routable when evidence names it.
+		// The route selector over the finalized registry. The native route is tolerant:
+		// an unlisted or unknown binary is attempted (`unverified`), and only a version
+		// recorded as broken is refused (`rejected`). A version list can go stale between
+		// Grok releases, so refusing every unlisted version would block working installs.
 		describe('route selection over the finalized registry', () => {
 			const caps = getAgentCapabilities('grok');
 			const versions = [
@@ -787,11 +789,7 @@ describe('Agent Completeness', () => {
 				host: 'host-a',
 				configGeneration: 'gen-1',
 				target: 'local',
-				native: {
-					qualified:
-						version !== null &&
-						(GROK_CAPABILITY_EVIDENCE.qualifiedVersions as readonly string[]).includes(version),
-				},
+				native: { state: grokNativeStateFor(version) },
 				...overrides,
 			});
 			const negotiated = (version: string) => ({
@@ -802,10 +800,21 @@ describe('Agent Completeness', () => {
 				commands: true,
 			});
 
-			it.each(versions)('refuses the native headless route for binary %s', (version) => {
+			it.each(versions)(
+				'attempts the native headless route for binary %s (not refused)',
+				(version) => {
+					const result = selectGrokRoute(
+						{ permissionMode: 'readonly', consent: 'none' },
+						snapshotFor(version)
+					);
+					expect(result.ok).toBe(true);
+				}
+			);
+
+			it('refuses the native headless route only for a version recorded as broken', () => {
 				const result = selectGrokRoute(
 					{ permissionMode: 'readonly', consent: 'none' },
-					snapshotFor(version)
+					{ ...snapshotFor('9.9.9'), native: { state: 'rejected' } }
 				);
 				expect(result.ok).toBe(false);
 				if (result.ok) return;
