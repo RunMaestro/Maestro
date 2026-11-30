@@ -240,6 +240,52 @@ describe('CLI native SDK ownership', () => {
 		);
 	});
 
+	it('allows saved Antigravity minimal effort and rejects unsupported values', async () => {
+		rpcRequestMock.mockClear();
+		rpcRequestMock.mockImplementation(async (method: string) => {
+			if (method === 'start') {
+				rpcNotification.current({ method: 'text', params: { text: 'AGY_DONE' } });
+				rpcNotification.current({ method: 'complete', params: { code: 0 } });
+			}
+			return {};
+		});
+		const allowed = await spawnNativeSdkAgent(
+			'antigravity',
+			process.cwd(),
+			'test',
+			undefined,
+			{
+				harnessControlMode: 'native',
+				customModel: 'gemini-4-neon',
+				agentConfigValues: { effort: 'minimal' },
+			},
+			'agy'
+		);
+		expect(allowed.success).toBe(true);
+		expect(rpcRequestMock).toHaveBeenCalledWith(
+			'start',
+			expect.objectContaining({
+				model: 'gemini-4-neon',
+				effort: 'minimal',
+			})
+		);
+
+		const refused = await spawnNativeSdkAgent(
+			'antigravity',
+			process.cwd(),
+			'test',
+			undefined,
+			{
+				harnessControlMode: 'native',
+				customModel: 'gemini-4-neon',
+				agentConfigValues: { effort: 'turbo' },
+			},
+			'agy'
+		);
+		expect(refused.success).toBe(false);
+		expect(refused.error).toContain("Native SDK does not support effort 'turbo'");
+	});
+
 	it('allows Grok agent-level minimal effort through ACP without rejecting on NATIVE_SDK_EFFORTS', async () => {
 		const { startTurn } = await import('../../../shared/maestro-lib/run/start-turn');
 		await expect(
