@@ -7,9 +7,11 @@ import {
 
 describe('grokWizard helpers', () => {
 	describe('GROK_WIZARD_DISCOVERY_ARGS', () => {
-		it('caps turns, auto-approves, and bans subagents without plan mode', () => {
+		it('caps turns, denies shell, auto-approves, and bans subagents without plan mode', () => {
 			expect(GROK_WIZARD_DISCOVERY_ARGS).toEqual([
 				'--always-approve',
+				'--deny',
+				'Bash(*)',
 				'--max-turns',
 				'8',
 				'--no-subagents',
