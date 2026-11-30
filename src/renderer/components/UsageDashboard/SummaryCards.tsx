@@ -39,7 +39,7 @@ import {
 } from '../../../shared/formatters';
 import { getAgentDisplayName } from '../../../shared/agentMetadata';
 import { aggregateRangeUsage } from '../../../shared/usageStats';
-import { countTabStrip } from '../../../shared/tabStripMembership';
+import { countTabStrip, countUnreadStripTabs } from '../../../shared/tabStripMembership';
 import { countActiveAgents } from '../../../shared/statsActiveAgents';
 import { Sparkline } from '../widgets';
 import { DelegationSplitBar } from './DelegationSplitBar';
@@ -481,15 +481,18 @@ export const SummaryCards = memo(function SummaryCards({
 	// `maestro-cli session list --type all`, so the two numbers agree (#2008).
 	const openTabs = useMemo(() => {
 		const byType = { ai: 0, file: 0, browser: 0, terminal: 0 };
+		let unread = 0;
 		for (const s of sessions ?? []) {
 			const counts = countTabStrip(s);
 			byType.ai += counts.ai.visible;
 			byType.file += counts.file.visible;
 			byType.browser += counts.browser.visible;
 			byType.terminal += counts.terminal.visible;
+			unread += countUnreadStripTabs(s);
 		}
 		return {
 			byType,
+			unread,
 			total: byType.ai + byType.file + byType.browser + byType.terminal,
 		};
 	}, [sessions]);
@@ -530,6 +533,14 @@ export const SummaryCards = memo(function SummaryCards({
 			{formatNumber(openTabs.byType.ai)} AI · {formatNumber(openTabs.byType.file)} file ·{' '}
 			{formatNumber(openTabs.byType.browser)} browser · {formatNumber(openTabs.byType.terminal)}{' '}
 			terminal
+			<div
+				className="mt-0.5 tabular-nums"
+				style={openTabs.unread > 0 ? { color: theme.colors.accent } : undefined}
+				title="AI tabs with replies you have not read yet"
+				data-testid="open-tab-unread"
+			>
+				{formatNumber(openTabs.unread)} unread
+			</div>
 		</div>
 	) : undefined;
 
