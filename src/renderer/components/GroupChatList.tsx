@@ -135,7 +135,11 @@ function GroupChatContextMenu({
 				className="w-full text-left px-3 py-1.5 text-xs hover:bg-white/5 transition-colors flex items-center gap-2"
 				style={{ color: theme.colors.textMain }}
 			>
-				{isUnread ? <MailOpen className="w-3.5 h-3.5" /> : <Mail className="w-3.5 h-3.5" />}
+				{isUnread ? (
+					<MailOpen className="w-3.5 h-3.5" style={iconStyle} />
+				) : (
+					<Mail className="w-3.5 h-3.5" style={iconStyle} />
+				)}
 				{isUnread ? 'Mark as Read' : 'Mark as Unread'}
 				{toggleUnreadKeys && <ShortcutHint keys={toggleUnreadKeys} theme={theme} />}
 			</button>
