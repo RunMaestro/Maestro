@@ -10,6 +10,7 @@ import {
 	configureSshReachability,
 	getUnreachableSshRemotes,
 	noteSshExit,
+	SSH_OUTAGE_CONFIRM_DELAY_MS,
 	SSH_RECOVERY_PROBE_INTERVAL_MS,
 	type SshProbeOutcome,
 } from '../../main/ssh-reachability';
@@ -32,14 +33,17 @@ const DOWN: SshProbeOutcome = {
 };
 const UP: SshProbeOutcome = { exitCode: 0, stderr: '' };
 
-/** Let the single-flight probe promise settle. */
-const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
+/** Let the single-flight probe promise settle (no timers advance). */
+const flush = () => vi.advanceTimersByTimeAsync(0);
+/** Let a suspect remote's confirming probe run too. */
+const settle = () => vi.advanceTimersByTimeAsync(SSH_OUTAGE_CONFIRM_DELAY_MS);
 
 describe('ssh-reachability', () => {
 	let probe: ReturnType<typeof vi.fn<(remote: SshRemoteConfig) => Promise<SshProbeOutcome>>>;
 	let emitted: SshReachabilityEvent[];
 
 	beforeEach(() => {
+		vi.useFakeTimers();
 		emitted = [];
 		probe = vi.fn<(remote: SshRemoteConfig) => Promise<SshProbeOutcome>>().mockResolvedValue(DOWN);
 		configureSshReachability({
@@ -61,11 +65,11 @@ describe('ssh-reachability', () => {
 		expect(probe).not.toHaveBeenCalled();
 	});
 
-	it('confirms an exit 255 with a probe, then emits one unreachable event naming the remote', async () => {
+	it('confirms an exit 255 with two failed probes, then emits one unreachable event naming the remote', async () => {
 		noteSshExit(remote, 255);
-		await flush();
+		await settle();
 
-		expect(probe).toHaveBeenCalledTimes(1);
+		expect(probe).toHaveBeenCalledTimes(2);
 		expect(emitted).toHaveLength(1);
 		expect(emitted[0]).toMatchObject({
 			remoteId: 'r1',
@@ -75,6 +79,43 @@ describe('ssh-reachability', () => {
 				'Unable to connect to "pedtome" over SSH. tailcat Ping: context deadline exceeded; Connection closed by UNKNOWN port 65535',
 		});
 		expect(getUnreachableSshRemotes()).toHaveLength(1);
+	});
+
+	it('does not mark a remote unreachable on one failed probe before the confirming one runs', async () => {
+		noteSshExit(remote, 255);
+		await flush();
+
+		expect(probe).toHaveBeenCalledTimes(1);
+		expect(emitted).toEqual([]);
+		expect(getUnreachableSshRemotes()).toEqual([]);
+
+		await vi.advanceTimersByTimeAsync(SSH_OUTAGE_CONFIRM_DELAY_MS - 1);
+		expect(probe).toHaveBeenCalledTimes(1);
+		expect(emitted).toEqual([]);
+	});
+
+	it('stays quiet when only the first probe fails (a transient blip)', async () => {
+		probe.mockResolvedValueOnce(DOWN).mockResolvedValueOnce(UP);
+		noteSshExit(remote, 255);
+		await settle();
+
+		expect(probe).toHaveBeenCalledTimes(2);
+		expect(emitted).toEqual([]);
+		expect(getUnreachableSshRemotes()).toEqual([]);
+	});
+
+	it('drops the confirmation when the remote is deleted during the wait', async () => {
+		noteSshExit(remote, 255);
+		await flush();
+		configureSshReachability({
+			resolveRemote: () => undefined,
+			probe,
+			emit: (event) => emitted.push(event),
+		});
+		await settle();
+
+		expect(probe).toHaveBeenCalledTimes(1);
+		expect(emitted).toEqual([]);
 	});
 
 	it('emits nothing when the confirming probe gets through (a transient drop)', async () => {
@@ -92,11 +133,14 @@ describe('ssh-reachability', () => {
 		noteSshExit('r1', 255);
 		noteSshExit(remote, 255);
 		await flush();
-		expect(probe).toHaveBeenCalledTimes(1);
+		// A failure arriving while the outage is being confirmed joins it.
+		noteSshExit(remote, 255);
+		await settle();
+		expect(probe).toHaveBeenCalledTimes(2);
 
 		noteSshExit(remote, 255);
 		await flush();
-		expect(probe).toHaveBeenCalledTimes(1);
+		expect(probe).toHaveBeenCalledTimes(2);
 		expect(emitted).toHaveLength(1);
 	});
 
@@ -122,7 +166,7 @@ describe('ssh-reachability', () => {
 
 	it('announces recovery once when any later ssh run gets through', async () => {
 		noteSshExit(remote, 255);
-		await flush();
+		await settle();
 
 		// A remote command that ran and failed still proves ssh connected.
 		noteSshExit(remote, 1);
@@ -134,25 +178,30 @@ describe('ssh-reachability', () => {
 	});
 
 	it('re-probes an unreachable remote on an interval and announces the host coming back', async () => {
-		vi.useFakeTimers();
 		noteSshExit(remote, 255);
-		await vi.advanceTimersByTimeAsync(0);
+		await settle();
+		expect(emitted).toHaveLength(1);
+
+		// A re-probe of a remote already down is a single probe; a failure keeps it down.
+		await vi.advanceTimersByTimeAsync(SSH_RECOVERY_PROBE_INTERVAL_MS);
+		expect(probe).toHaveBeenCalledTimes(3);
 		expect(emitted).toHaveLength(1);
 
 		probe.mockResolvedValue(UP);
 		await vi.advanceTimersByTimeAsync(SSH_RECOVERY_PROBE_INTERVAL_MS);
 
-		expect(probe).toHaveBeenCalledTimes(2);
+		expect(probe).toHaveBeenCalledTimes(4);
 		expect(emitted.map((e) => e.reachable)).toEqual([false, true]);
 
 		// Recovered: the interval is gone.
 		await vi.advanceTimersByTimeAsync(SSH_RECOVERY_PROBE_INTERVAL_MS * 3);
-		expect(probe).toHaveBeenCalledTimes(2);
+		expect(probe).toHaveBeenCalledTimes(4);
 	});
 
-	it('checkSshRemote answers directly and counts a probe that throws as unreachable', async () => {
+	it('checkSshRemote answers from one probe and counts a probe that throws as unreachable', async () => {
 		probe.mockRejectedValue(new Error('spawn ssh ENOENT'));
 		await expect(checkSshRemote('r1')).resolves.toBe(false);
+		expect(probe).toHaveBeenCalledTimes(1);
 		expect(getUnreachableSshRemotes()[0].message).toContain('spawn ssh ENOENT');
 
 		probe.mockResolvedValue(UP);
@@ -162,7 +211,7 @@ describe('ssh-reachability', () => {
 
 	it('drops a remote that was deleted, without announcing a recovery', async () => {
 		noteSshExit(remote, 255);
-		await flush();
+		await settle();
 		configureSshReachability({
 			resolveRemote: () => undefined,
 			probe,
