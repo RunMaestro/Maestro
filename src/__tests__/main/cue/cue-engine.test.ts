@@ -73,6 +73,7 @@ const mockInitCueDb = vi.fn();
 const mockCloseCueDb = vi.fn();
 const mockPruneCueEvents = vi.fn();
 const mockClearPersistedQueue = vi.fn();
+const mockUpdateHeartbeat = vi.fn();
 const mockGetCueFailureStreakRecords = vi.fn<(orphanedMessage: string) => CueFailureStreakRecord[]>(
 	() => []
 );
@@ -80,6 +81,7 @@ vi.mock('../../../main/cue/cue-db', () => ({
 	initCueDb: (...args: unknown[]) => mockInitCueDb(...args),
 	closeCueDb: () => mockCloseCueDb(),
 	pruneCueEvents: (...args: unknown[]) => mockPruneCueEvents(...args),
+	updateHeartbeat: () => mockUpdateHeartbeat(),
 	getCueFailureStreakRecords: (orphanedMessage: string) =>
 		mockGetCueFailureStreakRecords(orphanedMessage),
 	failOrphanedRunningEvents: () => 0,
@@ -4364,6 +4366,7 @@ describe('CueEngine', () => {
 			const engine = new CueEngine(deps);
 			engine.start();
 			mockClearPersistedQueue.mockClear();
+			mockUpdateHeartbeat.mockClear();
 
 			vi.advanceTimersByTime(30_000);
 
@@ -4371,6 +4374,38 @@ describe('CueEngine', () => {
 			expect(deps.onLog).toHaveBeenCalledWith('warn', expect.stringContaining('took over'));
 			expect(mockClearPersistedQueue).not.toHaveBeenCalled();
 			expect(lease.release).not.toHaveBeenCalled();
+			expect(mockUpdateHeartbeat).not.toHaveBeenCalled();
+		});
+
+		it('keeps the takeover retry armed when the database fails to open on retry', () => {
+			const acquire = vi
+				.fn<CueEngineLease['acquire']>()
+				.mockReturnValueOnce({
+					ok: false as const,
+					holder: null,
+					reason: 'held elsewhere',
+				})
+				.mockReturnValue({ ok: true });
+			mockInitCueDb
+				.mockImplementationOnce(() => {
+					throw new Error('DB busy');
+				})
+				.mockImplementation(() => {});
+			const lease = createLease({ acquire });
+			const engine = new CueEngine(createMockDeps({ engineLease: lease }));
+
+			engine.start();
+			expect(engine.isEnabled()).toBe(false);
+
+			// First retry acquires the lease, hits DB failure, and releases it.
+			vi.advanceTimersByTime(30_000);
+			expect(engine.isEnabled()).toBe(false);
+			expect(lease.release).toHaveBeenCalledTimes(1);
+
+			// Next retry succeeds once the DB recovers.
+			vi.advanceTimersByTime(30_000);
+			expect(engine.isEnabled()).toBe(true);
+			engine.stop();
 		});
 
 		it('keeps running when a renewal write fails transiently', () => {

@@ -581,8 +581,8 @@ export class CueEngine {
 			onLog: meteredOnLog,
 		});
 		this.heartbeat = createCueHeartbeat({
+			onBeforeTick: () => this.renewEngineLease(),
 			onTick: () => {
-				if (!this.renewEngineLease()) return;
 				this.cleanupService.onTick();
 			},
 			// Route heartbeat-failure notifications through the metered log
@@ -636,13 +636,12 @@ export class CueEngine {
 			this.scheduleLeaseRetry();
 			return;
 		}
-		this.clearLeaseRetry();
-
 		const initResult = this.recoveryService.init();
 		if (!initResult.ok) {
 			this.deps.engineLease?.release();
 			return;
 		}
+		this.clearLeaseRetry();
 
 		// Rehydrate the activity log from sqlite so the Cue Modal shows recent
 		// runs after an app restart instead of starting blank. Must run after
