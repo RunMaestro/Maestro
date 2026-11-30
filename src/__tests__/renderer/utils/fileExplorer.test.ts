@@ -16,6 +16,7 @@ import {
 	FileTreeNode,
 } from '../../../renderer/utils/fileExplorer';
 import { matchGlobPattern, shouldIgnore } from '../../../shared/globUtils';
+import { MAESTRO_DIR_MIN_ENTRY_BUDGET } from '../../../shared/fileTreeBudget';
 
 /**
  * Test helper: calls loadFileTree and unwraps the `.tree` field so existing
@@ -665,7 +666,30 @@ describe('fileExplorer utils', () => {
 				expect(result.tree.find((n) => n.name === '.maestro')?.children).toHaveLength(5);
 			});
 
-			it('propagates unlimited budget through nested .maestro descendants', async () => {
+			it('stops a .maestro full of scratch files at its own budget', async () => {
+				vi.mocked(window.maestro.fs.readDir)
+					.mockResolvedValueOnce([
+						{ name: '.maestro', isFile: false, isDirectory: true },
+						{ name: 'a.txt', isFile: true, isDirectory: false },
+					])
+					.mockResolvedValueOnce(
+						Array.from({ length: MAESTRO_DIR_MIN_ENTRY_BUDGET + 5 }, (_, i) => ({
+							name: `scratch-${i}.txt`,
+							isFile: true,
+							isDirectory: false,
+						}))
+					);
+
+				const result = await loadFileTreeRaw('/project', 5, 0, SSH, undefined, undefined, 2);
+
+				expect(result.tree.find((n) => n.name === '.maestro')?.children).toHaveLength(
+					MAESTRO_DIR_MIN_ENTRY_BUDGET
+				);
+				expect(result.tree.find((n) => n.name === 'a.txt')).toBeDefined();
+				expect(result.truncated).toBe(true);
+			});
+
+			it('propagates the .maestro budget through nested .maestro descendants', async () => {
 				vi.mocked(window.maestro.fs.readDir)
 					.mockResolvedValueOnce([{ name: '.maestro', isFile: false, isDirectory: true }])
 					.mockResolvedValueOnce([{ name: 'playbooks', isFile: false, isDirectory: true }])
@@ -786,7 +810,7 @@ describe('fileExplorer utils', () => {
 			window.maestro.fs.listTreeRemote = vi.fn();
 		});
 
-		it('issues separate find calls for .maestro (unlimited) and the rest of the tree (capped)', async () => {
+		it('issues separate find calls for .maestro (own budget) and the rest of the tree (capped)', async () => {
 			const listTreeMock = window.maestro.fs.listTreeRemote as ReturnType<typeof vi.fn>;
 			// First call: .maestro phase. Second call: rest phase.
 			listTreeMock
@@ -811,11 +835,11 @@ describe('fileExplorer utils', () => {
 				onPhase,
 			});
 
-			// Phase 1: .maestro at the dedicated path, unlimited budget, no ignores.
+			// Phase 1: .maestro at the dedicated path, on its own budget, no ignores.
 			expect(listTreeMock).toHaveBeenNthCalledWith(1, '/project/.maestro', 'remote-1', {
 				maxDepth: 5,
 				ignorePatterns: [],
-				maxFiles: undefined,
+				maxFiles: MAESTRO_DIR_MIN_ENTRY_BUDGET,
 			});
 			// Phase 2: rest of tree, with file cap and .maestro pruned.
 			expect(listTreeMock).toHaveBeenNthCalledWith(2, '/project', 'remote-1', {
@@ -878,6 +902,48 @@ describe('fileExplorer utils', () => {
 			});
 
 			expect(result.truncated).toBe(true);
+		});
+
+		it('flags the result truncated when .maestro hit its own budget', async () => {
+			const listTreeMock = window.maestro.fs.listTreeRemote as ReturnType<typeof vi.fn>;
+			listTreeMock
+				.mockResolvedValueOnce({
+					directories: ['scratch'],
+					files: ['scratch/a.txt'],
+					truncated: true,
+				})
+				.mockResolvedValueOnce({ directories: ['src'], files: ['src/a.ts'], truncated: false });
+
+			const result = await loadFileTreeRemoteBatched('/project', {
+				maxDepth: 5,
+				maxEntries: 1000,
+				ignorePatterns: [],
+				honorGitignore: false,
+				sshRemoteId: 'remote-1',
+			});
+
+			expect(result.truncated).toBe(true);
+		});
+
+		it('lists .maestro without a file cap when the user loads everything', async () => {
+			const listTreeMock = window.maestro.fs.listTreeRemote as ReturnType<typeof vi.fn>;
+			listTreeMock
+				.mockResolvedValueOnce({ directories: [], files: [], truncated: false })
+				.mockResolvedValueOnce({ directories: [], files: [], truncated: false });
+
+			await loadFileTreeRemoteBatched('/project', {
+				maxDepth: 5,
+				maxEntries: Number.POSITIVE_INFINITY,
+				ignorePatterns: [],
+				honorGitignore: false,
+				sshRemoteId: 'remote-1',
+			});
+
+			expect(listTreeMock).toHaveBeenNthCalledWith(1, '/project/.maestro', 'remote-1', {
+				maxDepth: 5,
+				ignorePatterns: [],
+				maxFiles: undefined,
+			});
 		});
 
 		it('lists an expanded folder the depth cap cut off and grafts its contents in', async () => {

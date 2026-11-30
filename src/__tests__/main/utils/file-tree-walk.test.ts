@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import path from 'path';
 import { walkLocalFileTree } from '../../../main/utils/file-tree-walk';
+import { MAESTRO_DIR_MIN_ENTRY_BUDGET } from '../../../shared/fileTreeBudget';
 
 vi.mock('fs/promises', () => ({
 	default: {
@@ -393,7 +394,7 @@ describe('walkLocalFileTree', () => {
 			expect(result.tree.find((n) => n.name === '.maestro')?.children).toHaveLength(5);
 		});
 
-		it('propagates the unlimited budget through nested .maestro descendants', async () => {
+		it('propagates the .maestro budget through nested .maestro descendants', async () => {
 			mockTree({
 				'/project': [{ name: '.maestro', kind: 'dir' }],
 				'/project/.maestro': [{ name: 'playbooks', kind: 'dir' }],
@@ -408,6 +409,81 @@ describe('walkLocalFileTree', () => {
 
 			const maestro = result.tree.find((n) => n.name === '.maestro');
 			expect(maestro?.children?.find((n) => n.name === 'playbooks')?.children).toHaveLength(3);
+		});
+
+		/** A `.maestro` holding `count` files directly, plus one `src` file beside it. */
+		const largeMaestro = (count: number) =>
+			mockTree({
+				'/project': [
+					{ name: '.maestro', kind: 'dir' },
+					{ name: 'src', kind: 'dir' },
+				],
+				'/project/.maestro': Array.from({ length: count }, (_, i) => ({
+					name: `scratch-${i}.txt`,
+					kind: 'file' as const,
+				})),
+				'/project/src': [{ name: 'index.ts', kind: 'file' }],
+			});
+
+		it('stops a .maestro full of scratch files at its own budget', async () => {
+			// A project's `.maestro` once held 1.5 million entries. Loading all of
+			// them on every Files panel refresh ran the renderer out of heap.
+			largeMaestro(MAESTRO_DIR_MIN_ENTRY_BUDGET + 5);
+
+			const result = await walkLocalFileTree('/project', { maxDepth: 5, maxEntries: 2 });
+
+			expect(result.tree.find((n) => n.name === '.maestro')?.children).toHaveLength(
+				MAESTRO_DIR_MIN_ENTRY_BUDGET
+			);
+			expect(result.tree.find((n) => n.name === 'src')?.children).toHaveLength(1);
+			expect(result.truncated).toBe(true);
+		});
+
+		it('does not descend into .maestro folders once its budget is spent', async () => {
+			mockTree({
+				'/project': [{ name: '.maestro', kind: 'dir' }],
+				'/project/.maestro': [
+					{ name: 'a-full', kind: 'dir' },
+					{ name: 'b-never-read', kind: 'dir' },
+				],
+				'/project/.maestro/a-full': Array.from(
+					{ length: MAESTRO_DIR_MIN_ENTRY_BUDGET },
+					(_, i) => ({ name: `f${i}.txt`, kind: 'file' as const })
+				),
+				'/project/.maestro/b-never-read': [{ name: 'x.txt', kind: 'file' }],
+			});
+
+			const result = await walkLocalFileTree('/project', { maxDepth: 5, maxEntries: 2 });
+
+			expect(scannedPaths()).not.toContain('/project/.maestro/b-never-read');
+			const maestro = result.tree.find((n) => n.name === '.maestro');
+			expect(maestro?.children?.find((n) => n.name === 'b-never-read')?.children).toEqual([]);
+			expect(result.truncated).toBe(true);
+		});
+
+		it('raises the .maestro budget along with a cap above the floor', async () => {
+			largeMaestro(MAESTRO_DIR_MIN_ENTRY_BUDGET + 5);
+
+			const result = await walkLocalFileTree('/project', {
+				maxDepth: 5,
+				maxEntries: MAESTRO_DIR_MIN_ENTRY_BUDGET + 5,
+			});
+
+			expect(result.tree.find((n) => n.name === '.maestro')?.children).toHaveLength(
+				MAESTRO_DIR_MIN_ENTRY_BUDGET + 5
+			);
+			expect(result.truncated).toBe(false);
+		});
+
+		it('loads all of .maestro when there is no cap (Load all)', async () => {
+			largeMaestro(MAESTRO_DIR_MIN_ENTRY_BUDGET + 5);
+
+			const result = await walkLocalFileTree('/project', { maxDepth: 5 });
+
+			expect(result.tree.find((n) => n.name === '.maestro')?.children).toHaveLength(
+				MAESTRO_DIR_MIN_ENTRY_BUDGET + 5
+			);
+			expect(result.truncated).toBe(false);
 		});
 	});
 });

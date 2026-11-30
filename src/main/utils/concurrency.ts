@@ -7,7 +7,13 @@
  * connections (where K is the number of SSH calls per session) and silently loses
  * results once it crosses that threshold. Capping concurrency well below 10 keeps
  * the burst safe across providers.
+ *
+ * `mapWithConcurrency` itself lives in `src/shared/concurrency.ts` so the
+ * renderer can use it; it is re-exported here so main-process callers keep this
+ * import.
  */
+
+export { mapWithConcurrency } from '../../shared/concurrency';
 
 /**
  * Cap on parallel per-session SSH reads when listing remote sessions. Must stay
@@ -45,29 +51,3 @@ export const LOCAL_SESSION_PARSE_CONCURRENCY = 4;
  * the main process, and past ~16 the threadpool serializes anyway.
  */
 export const LOCAL_FILE_DELETE_CONCURRENCY = 16;
-
-/**
- * Map `items` with a bounded concurrency.
- *
- * Spawns up to `limit` workers that pull from a shared cursor; results are
- * placed back into the original index positions so the output matches the
- * input ordering even when individual tasks finish out of order.
- */
-export async function mapWithConcurrency<T, R>(
-	items: T[],
-	limit: number,
-	fn: (item: T, index: number) => Promise<R>
-): Promise<R[]> {
-	const results: R[] = new Array(items.length);
-	let cursor = 0;
-	const workerCount = Math.min(Math.max(1, limit), items.length);
-	const workers = Array.from({ length: workerCount }, async () => {
-		while (true) {
-			const index = cursor++;
-			if (index >= items.length) return;
-			results[index] = await fn(items[index], index);
-		}
-	});
-	await Promise.all(workers);
-	return results;
-}

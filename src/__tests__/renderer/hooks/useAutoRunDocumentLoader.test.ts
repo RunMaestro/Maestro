@@ -22,7 +22,10 @@ import { createMockSession as baseCreateMockSession } from '../../helpers/mockSe
 // Now import the hook and stores
 // ============================================================================
 
-import { useAutoRunDocumentLoader } from '../../../renderer/hooks/batch/useAutoRunDocumentLoader';
+import {
+	AUTO_RUN_DOC_READ_CONCURRENCY,
+	useAutoRunDocumentLoader,
+} from '../../../renderer/hooks/batch/useAutoRunDocumentLoader';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useBatchStore } from '../../../renderer/stores/batchStore';
 
@@ -244,6 +247,28 @@ describe('useAutoRunDocumentLoader', () => {
 			expect(mockReadDoc).toHaveBeenCalledWith('/docs', 'beta.md', undefined);
 			expect(counts.get('alpha')).toEqual({ completed: 1, total: 2 });
 			expect(counts.get('beta')).toEqual({ completed: 1, total: 1 });
+		});
+
+		it('keeps at most AUTO_RUN_DOC_READ_CONCURRENCY reads in flight across a large folder', async () => {
+			let inFlight = 0;
+			let peak = 0;
+			mockReadDoc.mockImplementation(async () => {
+				inFlight++;
+				peak = Math.max(peak, inFlight);
+				await new Promise((resolve) => setTimeout(resolve, 0));
+				inFlight--;
+				return { success: true, content: '- [x] Done\n- [ ] Pending' };
+			});
+			const documents = Array.from({ length: 200 }, (_, i) => `doc-${i}`);
+
+			const { result } = renderHook(() => useAutoRunDocumentLoader());
+
+			const counts = await act(async () => result.current.loadTaskCounts('/docs', documents));
+
+			expect(mockReadDoc).toHaveBeenCalledTimes(200);
+			expect(counts.size).toBe(200);
+			expect(counts.get('doc-199')).toEqual({ completed: 1, total: 2 });
+			expect(peak).toBe(AUTO_RUN_DOC_READ_CONCURRENCY);
 		});
 
 		it('appends .md extension when calling readDoc', async () => {
@@ -952,6 +977,130 @@ describe('useAutoRunDocumentLoader', () => {
 			await waitFor(() => {
 				expect(useBatchStore.getState().documentList).toEqual(updatedFiles);
 			});
+		});
+
+		it('coalesces a burst of change events into one refresh plus one trailing pass', async () => {
+			let fileChangedCallback: ((data: any) => void) | null = null;
+			mockOnFileChanged.mockImplementation((cb) => {
+				fileChangedCallback = cb;
+				return vi.fn();
+			});
+			const pendingLists: Array<(value: unknown) => void> = [];
+			mockListDocs.mockImplementation(
+				() =>
+					new Promise((resolve) => {
+						pendingLists.push(resolve);
+					})
+			);
+			mockReadDoc.mockResolvedValue({ success: true, content: '' });
+
+			const session = createMockSession({ id: 'session-1', autoRunFolderPath: '/docs' });
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+
+			renderHook(() => useAutoRunDocumentLoader());
+
+			await waitFor(() => expect(pendingLists).toHaveLength(1));
+			await act(async () => {
+				pendingLists[0]({ success: true, files: ['doc'], tree: [] });
+			});
+			await waitFor(() => expect(fileChangedCallback).not.toBeNull());
+
+			// A checkout that lands 50 markdown files in the folder reaches the
+			// renderer as 50 events from one watcher flush.
+			await act(async () => {
+				for (let i = 0; i < 50; i++) {
+					fileChangedCallback!({ folderPath: '/docs', filename: `doc-${i}`, eventType: 'rename' });
+				}
+			});
+			expect(mockListDocs).toHaveBeenCalledTimes(2);
+
+			// The running pass may have walked past a file that changed after it
+			// started, so exactly one more pass follows it.
+			await act(async () => {
+				pendingLists[1]({ success: true, files: ['doc'], tree: [] });
+			});
+			await waitFor(() => expect(mockListDocs).toHaveBeenCalledTimes(3));
+			await act(async () => {
+				pendingLists[2]({ success: true, files: ['doc'], tree: [] });
+			});
+			await act(async () => {
+				await new Promise((resolve) => setTimeout(resolve, 0));
+			});
+			expect(mockListDocs).toHaveBeenCalledTimes(3);
+		});
+
+		it('stops reading documents for an agent the user switched away from', async () => {
+			const pendingReads: Array<(value: unknown) => void> = [];
+			mockReadDoc.mockImplementation(
+				() =>
+					new Promise((resolve) => {
+						pendingReads.push(resolve);
+					})
+			);
+			const files = Array.from({ length: 100 }, (_, i) => `doc-${i}`);
+			mockListDocs.mockResolvedValue({ success: true, files, tree: [] });
+
+			const big = createMockSession({ id: 'big', autoRunFolderPath: '/big-folder' });
+			const other = createMockSession({ id: 'other' });
+			useSessionStore.setState({ sessions: [big, other], activeSessionId: 'big' });
+
+			renderHook(() => useAutoRunDocumentLoader());
+
+			await waitFor(() => expect(mockReadDoc).toHaveBeenCalledTimes(AUTO_RUN_DOC_READ_CONCURRENCY));
+
+			await act(async () => {
+				useSessionStore.setState({ activeSessionId: 'other' });
+			});
+			await act(async () => {
+				for (const resolve of pendingReads) resolve({ success: true, content: '- [ ] task' });
+			});
+			await act(async () => {
+				await new Promise((resolve) => setTimeout(resolve, 0));
+			});
+
+			// Only the reads already in flight ran; none of the other 84 started.
+			expect(mockReadDoc).toHaveBeenCalledTimes(AUTO_RUN_DOC_READ_CONCURRENCY);
+		});
+
+		it('drops the trailing pass when the watcher is torn down mid-refresh', async () => {
+			let fileChangedCallback: ((data: any) => void) | null = null;
+			mockOnFileChanged.mockImplementation((cb) => {
+				fileChangedCallback = cb;
+				return vi.fn();
+			});
+			const pendingLists: Array<(value: unknown) => void> = [];
+			mockListDocs.mockImplementation(
+				() =>
+					new Promise((resolve) => {
+						pendingLists.push(resolve);
+					})
+			);
+
+			const session = createMockSession({ id: 'session-1', autoRunFolderPath: '/docs' });
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+
+			const { unmount } = renderHook(() => useAutoRunDocumentLoader());
+
+			await waitFor(() => expect(pendingLists).toHaveLength(1));
+			await act(async () => {
+				pendingLists[0]({ success: true, files: [], tree: [] });
+			});
+			await waitFor(() => expect(fileChangedCallback).not.toBeNull());
+
+			await act(async () => {
+				fileChangedCallback!({ folderPath: '/docs', filename: 'a', eventType: 'change' });
+				fileChangedCallback!({ folderPath: '/docs', filename: 'b', eventType: 'change' });
+			});
+			expect(mockListDocs).toHaveBeenCalledTimes(2);
+
+			unmount();
+			await act(async () => {
+				pendingLists[1]({ success: true, files: [], tree: [] });
+			});
+			await act(async () => {
+				await new Promise((resolve) => setTimeout(resolve, 0));
+			});
+			expect(mockListDocs).toHaveBeenCalledTimes(2);
 		});
 
 		it('ignores file change events for a different folder', async () => {

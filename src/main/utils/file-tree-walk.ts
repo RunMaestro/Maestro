@@ -17,16 +17,21 @@
  * The traversal rules match the renderer's former implementation exactly:
  * ignore patterns, an optional root `.gitignore`, a depth cap, a soft entry cap
  * that folders are exempt from, and an always-visible `.maestro` subtree that
- * is loaded in full regardless of the cap.
+ * is read first and spends an entry budget of its own (see
+ * `src/shared/fileTreeBudget.ts`).
  */
 
 import fs from 'fs/promises';
 import path from 'path';
 import { shouldIgnore, parseGitignoreContent, LOCAL_IGNORE_DEFAULTS } from '../../shared/globUtils';
+import { maestroDirEntryBudget } from '../../shared/fileTreeBudget';
 import { resolveDirentType } from './dirent-utils';
 import { logger } from './logger';
 
-/** Directories that are always loaded, whatever the ignore patterns or entry cap say. */
+/**
+ * Directories that are always loaded whatever the ignore patterns say, ahead of
+ * their siblings, against an entry budget separate from the rest of the tree.
+ */
 const ALWAYS_VISIBLE_FILES = new Set(['.maestro']);
 
 /** A node in the local file tree. Structurally identical to the renderer's `FileTreeNode`. */
@@ -42,7 +47,8 @@ export interface WalkLocalFileTreeOptions {
 	maxDepth: number;
 	/**
 	 * Soft cap on file entries. Folders never count against it, and files inside
-	 * an always-visible subtree are exempt. Non-finite means unlimited.
+	 * an always-visible subtree count against a budget of their own, derived from
+	 * this cap by `maestroDirEntryBudget()`. Non-finite means unlimited.
 	 */
 	maxEntries?: number;
 	/** Ignore patterns. When omitted, {@link LOCAL_IGNORE_DEFAULTS} applies. */
@@ -77,9 +83,19 @@ interface WalkState {
 	expandedPaths: Set<string>;
 	maxEntries: number;
 	budgetUsed: number;
+	/** Budget for files inside an always-visible subtree, counted apart from the rest. */
+	alwaysVisibleMaxEntries: number;
+	alwaysVisibleBudgetUsed: number;
 	filesFound: number;
 	directoriesScanned: number;
 	truncated: boolean;
+}
+
+/** Whether the subtree a file belongs to can still take one more file. */
+function hasEntryBudget(state: WalkState, inAlwaysVisible: boolean): boolean {
+	return inAlwaysVisible
+		? state.alwaysVisibleBudgetUsed < state.alwaysVisibleMaxEntries
+		: state.budgetUsed < state.maxEntries;
 }
 
 /**
@@ -117,6 +133,8 @@ export async function walkLocalFileTree(
 		expandedPaths: new Set(options.expandedPaths ?? []),
 		maxEntries,
 		budgetUsed: 0,
+		alwaysVisibleMaxEntries: maestroDirEntryBudget(maxEntries),
+		alwaysVisibleBudgetUsed: 0,
 		filesFound: 0,
 		directoriesScanned: 0,
 		truncated: false,
@@ -135,16 +153,17 @@ export async function walkLocalFileTree(
 /**
  * @param relPath `/`-joined path from the scan root, matched against the
  *   expanded folders. Empty for the root itself.
- * @param unlimitedBudget When true this subtree and its descendants ignore the
- *   entry cap. Set for always-visible directories like `.maestro`, whose
- *   contents drive Cue and Auto Run and must never be truncated away.
+ * @param inAlwaysVisible When true this subtree and its descendants spend the
+ *   always-visible budget instead of the main one. Set for directories like
+ *   `.maestro`, whose contents drive Cue and Auto Run and must not lose their
+ *   place to bulk content elsewhere in the project.
  */
 async function walkDirectory(
 	dirPath: string,
 	relPath: string,
 	depth: number,
 	state: WalkState,
-	unlimitedBudget: boolean
+	inAlwaysVisible: boolean
 ): Promise<LocalTreeNode[]> {
 	if (depth >= state.maxDepth && !state.expandedPaths.has(relPath)) return [];
 
@@ -188,19 +207,19 @@ async function walkDirectory(
 		// Symlinks are classified by their target, so a linked directory is walked
 		// rather than dropped.
 		const resolved = await resolveDirentType(entry, fullPath);
-		const childUnlimited =
-			unlimitedBudget || (resolved.isDirectory && ALWAYS_VISIBLE_FILES.has(entry.name));
+		const childInAlwaysVisible =
+			inAlwaysVisible || (resolved.isDirectory && ALWAYS_VISIBLE_FILES.has(entry.name));
 
 		if (resolved.isDirectory) {
 			let children: LocalTreeNode[] = [];
-			if (childUnlimited || state.budgetUsed < state.maxEntries) {
+			if (hasEntryBudget(state, childInAlwaysVisible)) {
 				try {
 					children = await walkDirectory(
 						fullPath,
 						relPath ? `${relPath}/${name}` : name,
 						depth + 1,
 						state,
-						childUnlimited
+						childInAlwaysVisible
 					);
 				} catch {
 					// Unreadable subdirectory (permissions, broken mount): keep the
@@ -213,11 +232,12 @@ async function walkDirectory(
 			}
 			tree.push({ name, type: 'folder', children });
 		} else if (resolved.isFile || resolved.isBrokenSymlink) {
-			if (!childUnlimited && state.budgetUsed >= state.maxEntries) {
+			if (!hasEntryBudget(state, inAlwaysVisible)) {
 				state.truncated = true;
 				continue;
 			}
-			if (!childUnlimited) state.budgetUsed++;
+			if (inAlwaysVisible) state.alwaysVisibleBudgetUsed++;
+			else state.budgetUsed++;
 			state.filesFound++;
 			tree.push({ name, type: 'file' });
 		}

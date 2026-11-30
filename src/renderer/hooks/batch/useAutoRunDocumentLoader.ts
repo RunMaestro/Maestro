@@ -13,6 +13,7 @@
 import { useEffect, useCallback, useRef } from 'react';
 import { useSessionStore, selectActiveSession } from '../../stores/sessionStore';
 import { useBatchStore } from '../../stores/batchStore';
+import { mapWithConcurrency } from '../../../shared/concurrency';
 import { countMarkdownTasks } from './batchUtils';
 
 // ============================================================================
@@ -33,6 +34,15 @@ export interface UseAutoRunDocumentLoaderReturn {
 // of the loader effect's initial pass.
 const REMOTE_POLL_INTERVAL_MS = 20000;
 
+/**
+ * Most document reads one task-count pass keeps in flight. Each read is a
+ * main-process handler that loads the whole file into a string, and an
+ * unbounded `Promise.all` over a folder holding thousands of documents started
+ * all of them at the same moment. libuv's threadpool serializes past a handful
+ * of reads anyway, so the cap costs nothing on a small folder.
+ */
+export const AUTO_RUN_DOC_READ_CONCURRENCY = 16;
+
 // ============================================================================
 // Hook implementation
 // ============================================================================
@@ -52,7 +62,8 @@ export async function readTaskCountsAndContent(
 	folderPath: string,
 	documents: string[],
 	sshRemoteId: string | undefined,
-	captureContentFor?: string
+	captureContentFor?: string,
+	isCancelled?: () => boolean
 ): Promise<{
 	counts: Map<string, { completed: number; total: number }>;
 	capturedContent: string | undefined;
@@ -62,31 +73,28 @@ export async function readTaskCountsAndContent(
 	let capturedContent: string | undefined;
 	const captureInList = !!captureContentFor && documents.includes(captureContentFor);
 
-	await Promise.all(
-		documents.map(async (docPath) => {
-			try {
-				const result = await window.maestro.autorun.readDoc(
-					folderPath,
-					docPath + '.md',
-					sshRemoteId
-				);
-				if (result.success && result.content) {
-					const taskCount = countMarkdownTasks(result.content);
-					if (taskCount.total > 0) {
-						counts.set(docPath, {
-							completed: taskCount.checked,
-							total: taskCount.total,
-						});
-					}
-					if (captureContentFor && captureContentFor === docPath) {
-						capturedContent = result.content;
-					}
+	await mapWithConcurrency(documents, AUTO_RUN_DOC_READ_CONCURRENCY, async (docPath) => {
+		// A pass nobody is waiting for (the user switched agents, or the watcher
+		// was torn down) stops issuing reads. Its caller discards the result.
+		if (isCancelled?.()) return;
+		try {
+			const result = await window.maestro.autorun.readDoc(folderPath, docPath + '.md', sshRemoteId);
+			if (result.success && result.content) {
+				const taskCount = countMarkdownTasks(result.content);
+				if (taskCount.total > 0) {
+					counts.set(docPath, {
+						completed: taskCount.checked,
+						total: taskCount.total,
+					});
 				}
-			} catch {
-				// Ignore errors for individual documents
+				if (captureContentFor && captureContentFor === docPath) {
+					capturedContent = result.content;
+				}
 			}
-		})
-	);
+		} catch {
+			// Ignore errors for individual documents
+		}
+	});
 
 	return { counts, capturedContent, captureInList };
 }
@@ -194,7 +202,8 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 							folderPath,
 							files,
 							sshRemoteId,
-							selectedFile
+							selectedFile,
+							() => currentLoadSequence !== loadSequenceRef.current
 						);
 						if (currentLoadSequence !== loadSequenceRef.current) return;
 						setAutoRunDocumentTaskCounts(counts);
@@ -296,7 +305,8 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 				folderPath,
 				files,
 				sshRemoteId,
-				currentSelected
+				currentSelected,
+				() => disposed
 			);
 			if (disposed) return;
 			setAutoRunDocumentTaskCounts(counts);
@@ -316,6 +326,32 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 					nextContent = contentResult.content || '';
 				}
 				applySelectedContent(sessionId, nextContent);
+			}
+		};
+
+		// One local refresh at a time. The main-process watcher sends one event per
+		// changed document, so a checkout or `tar -x` that lands hundreds of markdown
+		// files in the folder arrives here as hundreds of events in the same tick.
+		// A refresh per event started that many full passes at once, each a
+		// recursive `listDocs` walk followed by a read of every document, and the
+		// main process ran out of V8 heap serving them. Events that arrive while a
+		// pass runs collapse into one trailing pass, because the running pass may
+		// already have walked past the file that changed.
+		let localRefreshRunning = false;
+		let localRefreshQueued = false;
+		const requestLocalRefresh = async () => {
+			if (localRefreshRunning) {
+				localRefreshQueued = true;
+				return;
+			}
+			localRefreshRunning = true;
+			try {
+				do {
+					localRefreshQueued = false;
+					await refreshAutoRunData();
+				} while (localRefreshQueued && !disposed);
+			} finally {
+				localRefreshRunning = false;
 			}
 		};
 
@@ -352,7 +388,7 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 				if (disposed) return;
 				if (data.folderPath !== folderPath) return;
 
-				await refreshAutoRunData();
+				await requestLocalRefresh();
 			});
 		})();
 
