@@ -202,16 +202,20 @@ export function createCueEngineLease(options: CueEngineLeaseOptions): CueEngineL
 		// both. That is one of the two cases this lease exists to prevent.
 		if (liveness === 'alive' && holder.startToken !== undefined) return { verdict: 'live' };
 
-		// Unverifiable: no start token (Windows, older records) or an inconclusive
-		// probe. Owning the data directory rules out any other app instance, which
-		// is the strongest evidence available here.
+		// Pid exists without a start token (Windows, older records): dev skips the
+		// single-instance lock too, so ownsDataDirectory() cannot distinguish a
+		// live dev engine from a recycled pid. Fall back to the heartbeat TTL even
+		// when we own the data directory: a live engine renews every heartbeat,
+		// and a crashed one expires within one TTL.
+		if (liveness === 'alive') {
+			const expired = Date.now() - holder.heartbeatAt > leaseTtlMs;
+			return { verdict: expired ? 'stale' : 'live' };
+		}
+
+		// Inconclusive probe (liveness === 'unknown'): owning the data directory
+		// rules out another production instance; otherwise only a clock can reclaim.
 		if (options.ownsDataDirectory?.()) return { verdict: 'stale' };
-		// An inconclusive probe may never reclaim; only a clock can.
-		if (liveness === 'unknown') return { verdict: 'live' };
-		// Pid exists but we cannot prove it is the same process: fall back to the
-		// lease clock. A running engine renews every heartbeat.
-		const expired = Date.now() - holder.heartbeatAt > leaseTtlMs;
-		return { verdict: expired ? 'stale' : 'live' };
+		return { verdict: 'live' };
 	}
 
 	function acquire(): CueEngineLeaseResult {

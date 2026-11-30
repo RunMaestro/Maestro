@@ -135,13 +135,33 @@ describe('cue-engine-lease', () => {
 			expect(readRecord(lockPath).instanceId).not.toBe('previous-cycle');
 		});
 
-		it('reclaims an UNVERIFIABLE holder when this process owns the data directory', () => {
+		// On Windows, records have no startToken. Production holds the
+		// single-instance lock while `dev:prod-data` skips it, so a live holder
+		// without a token must not be reclaimed while its heartbeat is fresh, and
+		// a crashed holder whose pid was recycled is reclaimed once the TTL expires.
+		it('does NOT reclaim a live holder without a start token while its heartbeat is fresh, even when owning the data directory', () => {
 			const other = otherProcess();
-			// No start token: all we know is that some process has that pid. Holding
-			// the single-instance lock rules out another app instance, so it decides.
-			writeHolder({ pid: other.pid! });
-			const lease = createCueEngineLease({ lockPath, ownsDataDirectory: () => true });
+			writeHolder({ pid: other.pid!, heartbeatAt: Date.now() - 1_000 });
+			const lease = createCueEngineLease({
+				lockPath,
+				leaseTtlMs: 60_000,
+				ownsDataDirectory: () => true,
+			});
+			const result = lease.acquire();
+			expect(result.ok).toBe(false);
+			expect(readRecord(lockPath).pid).toBe(other.pid);
+		});
+
+		it('reclaims a holder without a start token once its heartbeat is stale, even when owning the data directory', () => {
+			const other = otherProcess();
+			writeHolder({ pid: other.pid!, heartbeatAt: Date.now() - 120_000 });
+			const lease = createCueEngineLease({
+				lockPath,
+				leaseTtlMs: 60_000,
+				ownsDataDirectory: () => true,
+			});
 			expect(lease.acquire()).toEqual({ ok: true });
+			expect(readRecord(lockPath).pid).toBe(process.pid);
 		});
 
 		// Dev skips `requestSingleInstanceLock()` entirely (`setupDeepLinkHandling`
