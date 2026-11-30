@@ -225,7 +225,7 @@ const rows: Row[] = [
 					[
 						'memory-command',
 						action,
-						...(action === 'select' ? [] : ['request-id']),
+						...(action === 'select' ? ['--route-receipt', 'a'.repeat(64)] : ['request-id']),
 						...(['select', 'save'].includes(action)
 							? ['--file', path.join(dataDir, `${action}.json`)]
 							: []),
