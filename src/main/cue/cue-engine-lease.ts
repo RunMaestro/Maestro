@@ -89,8 +89,9 @@ export interface CueEngineLeaseOptions {
 	version?: string;
 	/**
 	 * True when this process holds Electron's single-instance lock for the data
-	 * directory (`app.hasSingleInstanceLock()`). No other app instance can then
-	 * be using the directory, so any existing lease is stale by construction.
+	 * directory (`app.hasSingleInstanceLock()`). Used when `probeProcess()`
+	 * returns `'unknown'` (inconclusive); a verified live holder or a live PID
+	 * without a start token is never overridden by this flag.
 	 */
 	ownsDataDirectory?: () => boolean;
 	/** Heartbeat age past which an UNVERIFIABLE holder counts as dead. */
@@ -159,7 +160,9 @@ function tryCreate(lockPath: string, record: CueEngineLeaseRecord): boolean {
 
 function describeHolder(holder: CueEngineLeaseRecord): string {
 	const version = holder.version ? ` v${holder.version}` : '';
-	return `pid ${holder.pid}${version}, last heartbeat ${new Date(holder.heartbeatAt).toISOString()}`;
+	const date = new Date(holder.heartbeatAt);
+	const heartbeat = Number.isNaN(date.getTime()) ? String(holder.heartbeatAt) : date.toISOString();
+	return `pid ${holder.pid}${version}, last heartbeat ${heartbeat}`;
 }
 
 export function createCueEngineLease(options: CueEngineLeaseOptions): CueEngineLease {
@@ -247,6 +250,7 @@ export function createCueEngineLease(options: CueEngineLeaseOptions): CueEngineL
 				};
 			}
 			const reclaimed = verdict === 'stale' && reclaimStaleLock(lockPath, holder, ino);
+			if (reclaimed && attempt === 0) continue;
 			if (Date.now() >= deadline) {
 				return {
 					ok: false,

@@ -88,9 +88,9 @@ A `github.pull_request` event for a chained subscription, traced from trigger to
 
 `cue-engine-lease.ts`. Two processes on one data directory (two `npm run dev` windows, which skip the single-instance lock, or `dev:prod-data` beside production) used to each run an engine: every subscription fired twice, and each engine's heartbeat hid the other's sleep gaps. The lease file records `{ pid, startToken, instanceId, acquiredAt, heartbeatAt, version }`.
 
-- It is reclaimed only from a holder that cannot be running an engine: proven dead (ESRCH or a recycled pid, via `probeProcess()` in `src/shared/processIdentity.ts`), this same process, or any holder when we hold Electron's single-instance lock (`app.hasSingleInstanceLock()`, which is per data directory). A verified live holder is **never** reclaimed on heartbeat age, so a long sleep cannot hand the lease away. Only an unverifiable holder (no start token: Windows) falls back to `CUE_ENGINE_LEASE_TTL_MS`.
+- It is reclaimed only from a holder that cannot be running an engine: proven dead (ESRCH or a recycled pid, via `probeProcess()` in `src/shared/processIdentity.ts`), this same process, or an inconclusive (`'unknown'`) probe when we hold Electron's single-instance lock (`app.hasSingleInstanceLock()`). A verified live holder is **never** reclaimed on heartbeat age, so a long sleep cannot hand the lease away. A live PID without a start token (Windows) falls back to `CUE_ENGINE_LEASE_TTL_MS` regardless of the Electron lock. A young incomplete lease file can time out acquisition without proving a peer is live (retried via `scheduleLeaseRetry()`).
 - Renewed on every heartbeat tick and at the top of `reconcileAfterWake()`. A renewal that finds another `instanceId` stops this engine, because the peer is the engine now.
-- An I/O error on the lease file itself logs and starts anyway (pre-lease behavior); only a live peer blocks a start.
+- An I/O error on the lease file itself logs and starts anyway (pre-lease behavior); only a live peer or timed-out incomplete lease blocks a start (and schedules `scheduleLeaseRetry()`).
 
 ## Session lifecycle and ownership
 

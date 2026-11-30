@@ -206,6 +206,28 @@ describe('cue-engine-lease', () => {
 			fs.utimesSync(lockPath, old, old);
 			expect(createCueEngineLease({ lockPath }).acquire()).toEqual({ ok: true });
 		});
+
+		it('does not throw when a live holder has an out-of-range heartbeatAt', () => {
+			const other = otherProcess();
+			writeHolder({ pid: other.pid!, heartbeatAt: 8640000000000001 });
+			const result = createCueEngineLease({ lockPath }).acquire();
+			expect(result.ok).toBe(false);
+			if (!result.ok) {
+				expect(result.reason).toContain(`pid ${other.pid}`);
+			}
+		});
+
+		it('with acquireTimeoutMs=0 returns immediately on a partial lease but still reclaims a stale one', () => {
+			fs.writeFileSync(lockPath, '');
+			const partial = createCueEngineLease({ lockPath, acquireTimeoutMs: 0 }).acquire();
+			expect(partial.ok).toBe(false);
+
+			const old = (Date.now() - 60_000) / 1000;
+			fs.utimesSync(lockPath, old, old);
+			expect(createCueEngineLease({ lockPath, acquireTimeoutMs: 0 }).acquire()).toEqual({
+				ok: true,
+			});
+		});
 	});
 
 	describe('renew', () => {

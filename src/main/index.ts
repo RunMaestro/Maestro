@@ -1655,13 +1655,16 @@ app
 			getCueHistoryRetentionDays: () =>
 				store.get('cueHistoryRetentionDays', DEFAULT_CUE_HISTORY_RETENTION_DAYS),
 			// One engine per data directory. The lease lives beside cue.db;
-			// holding Electron's single-instance lock (production) proves no other
-			// app instance shares this directory, so a leftover lease is reclaimed
-			// without needing to verify its pid.
+			// `ownsDataDirectory` is only consulted when `probeProcess` is
+			// inconclusive (`'unknown'`), since `dev:prod-data` shares the
+			// directory without holding Electron's single-instance lock.
+			// `acquireTimeoutMs: 0` avoids blocking the main thread with sleepSync
+			// on a partial lease; CueEngine.scheduleLeaseRetry() retries instead.
 			engineLease: createCueEngineLease({
 				lockPath: path.join(app.getPath('userData'), 'cue-engine.lock'),
 				version: app.getVersion(),
 				ownsDataDirectory: () => app.hasSingleInstanceLock(),
+				acquireTimeoutMs: 0,
 			}),
 		});
 
