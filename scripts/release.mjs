@@ -55,6 +55,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+	WINDOWS_SIGNATURE_ASSET,
+	truncatedAssetNames,
+	windowsSignatureProblem,
+} from './lib/release-assets.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const REPO = process.env.MAESTRO_RELEASE_REPO || 'RunMaestro/Maestro';
@@ -1009,19 +1014,37 @@ function verifyCommand(opts) {
 		const expected = expectedAssets(version);
 		const names = new Set(release.assets.map((a) => a.name));
 		const missing = expected.filter((n) => !names.has(n));
-		const extra = [...names].filter((n) => !expected.includes(n));
+		const extra = [...names].filter((n) => !expected.includes(n) && n !== WINDOWS_SIGNATURE_ASSET);
 		check(
 			missing.length === 0,
 			`all ${expected.length} files attached${missing.length ? `; missing ${missing.join(', ')}` : ''}`
 		);
 		if (extra.length) results.push(`ℹ️ extra files: ${extra.join(', ')}`);
-		const tiny = release.assets.filter((a) =>
-			a.name.endsWith('.yml') ? a.size === 0 : a.size < 1_000_000
-		);
+		const tiny = truncatedAssetNames(release.assets);
 		check(
 			tiny.length === 0,
-			`no empty or truncated files${tiny.length ? `: ${tiny.map((a) => a.name).join(', ')}` : ''}`
+			`no empty or truncated files${tiny.length ? `: ${tiny.join(', ')}` : ''}`
 		);
+
+		// Only signed builds carry the report, so its absence is not a failure.
+		if (names.has(WINDOWS_SIGNATURE_ASSET)) {
+			const report = gh(
+				'release',
+				'download',
+				tag,
+				'-R',
+				REPO,
+				'-p',
+				WINDOWS_SIGNATURE_ASSET,
+				'-O',
+				'-'
+			);
+			const problem = windowsSignatureProblem(report, version);
+			check(
+				problem === null,
+				`${WINDOWS_SIGNATURE_ASSET} ${problem ?? 'shows every Windows executable signed (Valid)'}`
+			);
+		}
 
 		if (names.has('latest-mac.yml')) {
 			const manifest = gh(
