@@ -53,8 +53,10 @@ export interface SteeredTurn {
 	provider: string;
 	/** The turn runs read-only: only then may a read-only message be typed into it. */
 	readOnly: boolean;
-	/** The socket the turn listens on (`AgentTurnRun.steeringSocket`). None: not steerable. */
+	/** The socket the turn listens on (`AgentTurnRun.steeringSocket`). None: no socket channel. */
 	socketPath?: string;
+	/** In-process steering channel (e.g. Codex `app-server` `turn/steer`). */
+	steer?: (text: string, id: string) => Promise<SteeringResultFrame>;
 }
 
 /** What the runtime tells the steer about one turn it started. */
@@ -118,7 +120,7 @@ export function runtimeSteerBlockedReason(
 	turn: SteeredTurn | undefined
 ): RuntimeSteerBlockedReason | null {
 	if (!turn) return 'tab-not-working';
-	if (!turn.socketPath) {
+	if (!turn.socketPath && !turn.steer) {
 		// The turn took no input channel: what the desktop names for that provider's transport.
 		if (turn.provider === 'grok') return 'grok-no-input-op';
 		if (turn.provider === 'codex') return 'codex-exec';
@@ -130,7 +132,10 @@ export function runtimeSteerBlockedReason(
 	// Held on purpose, by the person or by an unconfirmed steer (typing it again doubles it).
 	if (item.paused) return 'paused';
 	// A leading `/` or `!` is a command to Claude's TUI, not the message the person queued.
-	if (startsWithTuiCommandPrefix(item.text)) return 'tui-command-prefix';
+	// Codex receives `turn/steer` as plain input, so it is unaffected.
+	if (turn.provider === 'claude-code' && startsWithTuiCommandPrefix(item.text)) {
+		return 'tui-command-prefix';
+	}
 	// The text runs with the running turn's access: a read-only message never gains access.
 	if (item.readOnly && !turn.readOnly) return 'read-only';
 	// A running turn cannot take an attachment: typing the text alone would lose the images.
@@ -293,7 +298,7 @@ export function createRuntimeSteering<T extends SteerableItem>(
 		}
 		const running = turns.get(key(agentId, item.tabId));
 		const blocked = runtimeSteerBlockedReason(item, running?.turn);
-		if (blocked || !running?.turn.socketPath) {
+		if (blocked || (!running?.turn.socketPath && !running?.turn.steer)) {
 			return {
 				outcome: 'not-steerable',
 				blockedReason: blocked ?? 'tab-not-working',
@@ -301,7 +306,7 @@ export function createRuntimeSteering<T extends SteerableItem>(
 			};
 		}
 		const { token } = running;
-		const socketPath = running.turn.socketPath;
+		const { socketPath, steer: steerDirect } = running.turn;
 
 		// Off the queue BEFORE it is typed: a turn that ends during the wait must not run it again.
 		if (!queue.remove(itemId)) {
@@ -316,7 +321,9 @@ export function createRuntimeSteering<T extends SteerableItem>(
 		let frame: SteeringResultFrame;
 		const steerId = options.newId();
 		try {
-			frame = await send(socketPath, item.text.trim(), steerId);
+			frame = steerDirect
+				? await steerDirect(item.text.trim(), steerId)
+				: await send(socketPath!, item.text.trim(), steerId);
 		} catch (error) {
 			// The socket client never rejects; anything here may have followed a write.
 			frame = {

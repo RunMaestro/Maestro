@@ -79,6 +79,7 @@ import type { SessionImageStore } from '../store/session-images';
 import { transcriptOf, type LogEntryRecord } from '../store/transcript';
 import { agentIdCanReadImages } from '../providers/capabilities';
 import { getAgentDisplayName } from '../../agentMetadata';
+import { isCodexTransport } from '../../codexTransport';
 import { steeringSocketPathFor } from '../../chatSteeringSocket';
 import type { BinaryDetectionResult } from '../launch/path-prober';
 import { createOutputParser } from '../parsers/parser-factory';
@@ -679,6 +680,7 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 				: {}),
 			sshStore,
 			claudeTokenSource: getClaudeTokenSourceFields(record as ClaudeTokenSourceFields),
+			codexTransport: isCodexTransport(record.codexTransport) ? record.codexTransport : undefined,
 			maestroPBinPath: host.maestroPBinPath ?? null,
 		});
 		if (!started.ok) throw new Error(started.message);
@@ -687,6 +689,7 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 			provider,
 			readOnly: turn.readOnly,
 			...(run.steeringSocket ? { socketPath: run.steeringSocket } : {}),
+			...(run.steer ? { steer: run.steer } : {}),
 		});
 		steered.turn = steeredTurn;
 		void run.result.then(
@@ -1324,9 +1327,10 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 					}) ?? null;
 				return ok(mergedIntoId ? { merged: true, mergedIntoId } : { merged: false });
 			},
-			// The queued card's Steer: typed into the Claude TUI turn running on the message's tab, as
-			// a desktop types it (`steering.ts`). A turn with no input channel (`claude --print`,
-			// `codex exec`) answers `not-steerable`, and the message stays queued.
+			// The queued card's Steer: handed to the running turn (Claude TUI over maestro-p's
+			// socket, or Codex `app-server` via `turn/steer`), as a desktop does (`steering.ts`).
+			// A turn with no input channel (`claude --print`, `codex exec`) answers
+			// `not-steerable`, and the message stays queued.
 			steer: async (agentId, itemId) => {
 				if (!repository.getAgent(agentId)) {
 					return fail('turns.queue.steer', 'not-found', `No agent ${agentId}.`);

@@ -48,6 +48,7 @@ import { matchesNativeSessionBinding, type NativeSessionBinding } from '../agent
 import { grokLaunchArgsProblem } from '../launch/agent-args';
 import { readClaudeTurnBaseline, type ClaudeCostState } from '../../claudeCostTracker';
 import { getClaudeTokenMode, type ClaudeTokenSourceFields } from '../../claudeTokenMode';
+import type { CodexTransport } from '../../codexTransport';
 import {
 	describeEffortRejection,
 	noteEffortRejection,
@@ -103,7 +104,18 @@ import {
 	type CompletedTurn,
 	type RunningTurn,
 } from '../run/run-to-completion';
-import { turnProcessSpecFromPlan, type TurnProcessSpec } from '../run/start-turn';
+import {
+	applyWindowsShellRules,
+	turnProcessSpecFromPlan,
+	type TurnProcessSpec,
+} from '../run/start-turn';
+import { startCodexAppServerTurn, type CodexAppServerRunningTurn } from '../codex/app-server-turn';
+import {
+	parseCodexExecArgs,
+	wantsCodexAppServer,
+	type CodexAppServerInvocation,
+} from '../codex/invocation';
+import { buildCodexAppServerSshLaunch } from '../codex/ssh-launch';
 import type { ResolveTurnOutcomeOptions } from '../streaming/turn-outcome';
 import { writeSystemPromptFile } from './args';
 import type { AssembledTurn } from './assemble';
@@ -156,6 +168,12 @@ export interface RunAgentTurnDeps {
 	tempDir?: string;
 	/** Test seam for writing an attached image where a file-reading provider reads it. */
 	writeImageTempFile?: typeof writeImageTempFile;
+	/** Test seam for building a Codex app-server SSH launch. */
+	buildCodexAppServerSshLaunch?: typeof buildCodexAppServerSshLaunch;
+	/** Test seam for Codex app-server JSON-RPC request timeout. */
+	codexAppServerRequestTimeoutMs?: number;
+	/** Test seam for Codex app-server exit grace timer. */
+	codexAppServerExitGraceMs?: number;
 }
 
 export interface RunAgentTurnOptions {
@@ -182,6 +200,10 @@ export interface RunAgentTurnOptions {
 	sshStore?: SshRemoteSettingsStore;
 	/** The agent's Claude token source (API, TUI, Dynamic). Unconfigured is API, as on the CLI. */
 	claudeTokenSource?: ClaudeTokenSourceFields;
+	/** The agent's Codex transport (`app-server` | `exec`). Resolved via `resolveCodexTransport`. */
+	codexTransport?: CodexTransport;
+	/** Client version reported in Codex `initialize` `clientInfo.version`. */
+	clientVersion?: string;
 	/**
 	 * The collaborators for the Claude token source decision. Default: the standalone set, with
 	 * `maestroPBinPath` as the maestro-p script (none: Claude runs `--print`).
@@ -230,6 +252,8 @@ export interface AgentTurnRun {
 	stopRequested(): boolean;
 	/** The steering socket the turn opened (`RunAgentTurnOptions.steeringSocketPath`). None: not steerable. */
 	steeringSocket?: string;
+	/** In-process steering channel (e.g. Codex `app-server` `turn/steer`). None: not steerable via callback. */
+	steer?: (text: string, id: string) => Promise<SteeringResultFrame>;
 }
 
 /** A stdout line that is maestro-p's steering verdict, handed on; any other line is skipped cheaply. */
@@ -473,6 +497,14 @@ export async function runAgentTurn(
 		return refuse(
 			'standard-mode-unsupported',
 			'Standard permission mode is not available for Claude Code from here. ' +
+				'Switch this tab to Full Access or Read-Only.'
+		);
+	}
+
+	if (providerId === 'codex' && turn.permissionMode === 'standard') {
+		return refuse(
+			'standard-mode-unsupported',
+			'Standard permission mode is not available for Codex from here. ' +
 				'Switch this tab to Full Access or Read-Only.'
 		);
 	}
@@ -914,6 +946,84 @@ export async function runAgentTurn(
 		grokAcp = { ...grokAcp, negotiation, snapshot };
 	}
 
+	// Codex app-server routing: interactive user chat turns without images run on
+	// `codex app-server` (locally or over SSH) when configured, with automatic
+	// fallback to the already-planned `codex exec` spec on setup or turn/start refusal.
+	let codexAppServer:
+		| {
+				invocation: CodexAppServerInvocation;
+				prompt: string;
+				appServerSpec: TurnProcessSpec;
+				sshStdinScript?: string;
+				remote?: RemoteAgentTarget;
+		  }
+		| undefined;
+	if (
+		providerId === 'codex' &&
+		!hasImages &&
+		!deliversImages &&
+		wantsCodexAppServer({
+			toolType: providerId,
+			codexTransport: options.codexTransport,
+			querySource: launch.querySource,
+		})
+	) {
+		const codexPrompt =
+			plan.target.kind === 'local' ? (plan.deliveredPrompt ?? launch.prompt) : launch.prompt;
+		if (codexPrompt) {
+			const parsed = parseCodexExecArgs(nativeArgs, plan.cwd);
+			if (parsed.ok) {
+				if (plan.target.kind === 'remote') {
+					const buildSsh = deps.buildCodexAppServerSshLaunch ?? buildCodexAppServerSshLaunch;
+					const sshLaunch = await buildSsh(plan.target.remote, {
+						remoteCommand: plan.command,
+						execArgs: nativeArgs,
+						cwd: launch.cwd,
+						env: plan.envVars ?? {},
+						prompt: codexPrompt,
+						images: turn.entry.images,
+					});
+					if (sshLaunch) {
+						const recordedSsh = recordRemoteAgent({
+							command: sshLaunch.command,
+							args: sshLaunch.args,
+							sshStdinScript: sshLaunch.stdinScript,
+							sessionId: options.sessionId,
+						});
+						codexAppServer = {
+							invocation: parsed.invocation,
+							prompt: codexPrompt,
+							appServerSpec: {
+								command: sshLaunch.command,
+								args: sshLaunch.args,
+								cwd: spec.cwd,
+								env: { ...(deps.env ?? process.env) },
+							},
+							sshStdinScript: recordedSsh.sshStdinScript,
+							remote: recordedSsh.remote,
+						};
+					}
+				} else if (plan.env !== undefined) {
+					codexAppServer = {
+						invocation: parsed.invocation,
+						prompt: codexPrompt,
+						appServerSpec: applyWindowsShellRules({
+							command: plan.command,
+							args: ['app-server', ...parsed.invocation.configArgs],
+							cwd: plan.cwd,
+							env: plan.env,
+						}),
+					};
+				}
+			} else {
+				logger.info('Codex turn not carried by app-server; using codex exec', LOG_CONTEXT, {
+					sessionId: options.sessionId,
+					reason: parsed.reason,
+				});
+			}
+		}
+	}
+
 	const claudeResume = readClaudeResumeBaseline({
 		providerId,
 		resumeSessionId: turn.resumeSessionId,
@@ -927,7 +1037,27 @@ export async function runAgentTurn(
 	let running: RunningTurn;
 	// Set only for a routed Grok turn: protocol cancel first, then the driver's stop ladder.
 	let acpCancel: (() => void) | undefined;
+	// Set only for a Codex app-server turn: manages its own stop, remote signal, fallback, and steering.
+	let codexAppServerTurn: CodexAppServerRunningTurn | undefined;
 	let spawnAttempted = false;
+	const startExecTurn = () =>
+		runTurn(
+			spec,
+			{
+				agentId: providerId,
+				sessionId: options.sessionId,
+				stopGraceMs,
+				signal: options.signal,
+				outcome: options.outcome,
+			},
+			{
+				onEvent: (event) => stream.push(event),
+				// maestro-p prints each steer's later verdict as its own stdout line.
+				...(steeringSocket && options.onSteeringVerdict
+					? { onLine: (line: string) => noteSteeringLine(line, options.onSteeringVerdict!) }
+					: {}),
+			}
+		);
 	try {
 		if (providerId === 'grok') {
 			// Local observation stays synchronous right up to spawn. Remote checks must
@@ -978,24 +1108,40 @@ export async function runAgentTurn(
 			);
 			running = acp;
 			acpCancel = () => acp.cancel();
-		} else {
-			running = runTurn(
-				spec,
+		} else if (codexAppServer) {
+			codexAppServerTurn = startCodexAppServerTurn(
+				codexAppServer.appServerSpec,
 				{
-					agentId: providerId,
 					sessionId: options.sessionId,
+					invocation: codexAppServer.invocation,
+					prompt: codexAppServer.prompt,
+					sshStdinScript: codexAppServer.sshStdinScript,
+					remote: codexAppServer.remote,
 					stopGraceMs,
+					requestTimeoutMs: deps.codexAppServerRequestTimeoutMs,
+					exitGraceMs: deps.codexAppServerExitGraceMs,
+					clientVersion: options.clientVersion,
 					signal: options.signal,
 					outcome: options.outcome,
+					fallback: () => {
+						const execRunning = startExecTurn();
+						const execStops = guardTurn(execRunning.handle, {
+							sessionId: options.sessionId,
+							graceMs: stopGraceMs,
+							remote,
+							signal: options.signal,
+						});
+						return { running: execRunning, ...execStops };
+					},
 				},
 				{
 					onEvent: (event) => stream.push(event),
-					// maestro-p prints each steer's later verdict as its own stdout line.
-					...(steeringSocket && options.onSteeringVerdict
-						? { onLine: (line: string) => noteSteeringLine(line, options.onSteeringVerdict!) }
-						: {}),
+					onSteeringVerdict: options.onSteeringVerdict,
 				}
 			);
+			running = codexAppServerTurn;
+		} else {
+			running = startExecTurn();
 		}
 	} catch (error) {
 		if (!spawnAttempted) {
@@ -1010,24 +1156,30 @@ export async function runAgentTurn(
 	}
 	// Before the first line is read, which is on a later tick.
 	primeClaudeResume(running.handle.parser, claudeResume);
-	const stops = acpCancel
+	const stops = codexAppServerTurn
 		? {
-				interrupt: acpCancel,
-				terminate: () => {
-					acpCancel!();
-					running.handle.terminate();
-				},
-				terminateNow: () => {
-					acpCancel!();
-					running.handle.terminateNow();
-				},
+				interrupt: () => codexAppServerTurn.interrupt(),
+				terminate: () => codexAppServerTurn.terminate(),
+				terminateNow: () => codexAppServerTurn.terminateNow(),
 			}
-		: guardTurn(running.handle, {
-				sessionId: options.sessionId,
-				graceMs: stopGraceMs,
-				remote,
-				signal: options.signal,
-			});
+		: acpCancel
+			? {
+					interrupt: acpCancel,
+					terminate: () => {
+						acpCancel!();
+						running.handle.terminate();
+					},
+					terminateNow: () => {
+						acpCancel!();
+						running.handle.terminateNow();
+					},
+				}
+			: guardTurn(running.handle, {
+					sessionId: options.sessionId,
+					graceMs: stopGraceMs,
+					remote,
+					signal: options.signal,
+				});
 
 	const result = running.completed.then((completed) => {
 		stream.close();
@@ -1054,8 +1206,10 @@ export async function runAgentTurn(
 		interrupt: stops.interrupt,
 		terminate: stops.terminate,
 		terminateNow: stops.terminateNow,
-		stopRequested: () => running.handle.stopRequested(),
+		stopRequested: () =>
+			codexAppServerTurn ? codexAppServerTurn.stopRequested() : running.handle.stopRequested(),
 		...(steeringSocket ? { steeringSocket } : {}),
+		...(codexAppServerTurn ? { steer: codexAppServerTurn.steer } : {}),
 	};
 	if (nativeLaunchReceipt)
 		Object.defineProperty(run, 'nativeLaunchReceipt', {
