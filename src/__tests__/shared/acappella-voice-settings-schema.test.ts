@@ -235,8 +235,9 @@ describe('redactVoiceSettings', () => {
 		});
 	});
 
-	it('returns the secret for a read of its own path, which is asking for it', () => {
-		expect(redactVoiceSettings('ice.turn.credential', 'hunter2')).toBe('hunter2');
+	it('masks the secret even on a direct read of its own path, while keeping empty visible', () => {
+		expect(redactVoiceSettings('ice.turn.credential', 'hunter2')).toBe(VOICE_SETTING_MASK);
+		expect(redactVoiceSettings('ice.turn.credential', '')).toBe('');
 	});
 
 	it('leaves an empty secret visible as empty, and does not edit what it was given', () => {

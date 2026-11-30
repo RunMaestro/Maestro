@@ -158,6 +158,31 @@ describe('settings commands on the A Cappella blob', () => {
 		expect(printed()).toContain('turn:relay.test:3478');
 	});
 
+	it('refuses a direct leaf read of acappella.ice.turn.credential and masks legacy credential on reset --json', () => {
+		vi.mocked(readSettingValue).mockReturnValue('hunter2');
+		expect(() => settingsGet('acappella.ice.turn.credential', {})).toThrow('exit:1');
+		expect(printed()).not.toContain('hunter2');
+		expect(errors()).toContain('not an A Cappella setting');
+
+		logSpy.mockClear();
+		errorSpy.mockClear();
+		vi.mocked(readSettingValue).mockReturnValue({
+			enabled: true,
+			url: 'turn:relay.test:3478',
+			credential: 'hunter2',
+		});
+		settingsReset('acappella.ice.turn', { json: true });
+		expect(printed()).not.toContain('hunter2');
+		expect(JSON.parse(String(logSpy.mock.calls[0][0]))).toMatchObject({
+			key: 'acappella.ice.turn',
+			oldValue: {
+				enabled: true,
+				url: 'turn:relay.test:3478',
+				credential: '***',
+			},
+		});
+	});
+
 	it('refuses settings set for acappella.ice.turn.credential and points to voice devices turn-credential', async () => {
 		await expect(settingsSet('acappella.ice.turn.credential', 'hunter2', {})).rejects.toThrow(
 			'exit:1'
