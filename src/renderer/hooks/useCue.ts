@@ -58,8 +58,12 @@ export function useCue(options?: UseCueOptions): UseCueReturn {
 	const [loading, setLoading] = useState(true);
 	const [error, setError] = useState<string | null>(null);
 	const mountedRef = useRef(true);
+	// Monotonic token bumped on disable() so an older in-flight refresh()
+	// cannot restore a stale leaseBlockedReason after Cue was switched off.
+	const leaseEpochRef = useRef(0);
 
 	const refresh = useCallback(async () => {
+		const epoch = leaseEpochRef.current;
 		try {
 			setError(null);
 			// NOTE: these reads bypass the cueService wrapper deliberately.
@@ -81,6 +85,13 @@ export function useCue(options?: UseCueOptions): UseCueReturn {
 				window.maestro.cue.getLeaseBlockedReason(),
 			]);
 			if (!mountedRef.current) return;
+			if (epoch === leaseEpochRef.current) {
+				if (blocked.status === 'fulfilled') {
+					setLeaseBlockedReason(blocked.value);
+				} else {
+					setLeaseBlockedReason(null);
+				}
+			}
 			if (core.status === 'rejected') throw core.reason;
 			const [statusData, runsData, logData, queueData, eventCountData] = core.value;
 			setSessions(statusData);
@@ -88,9 +99,7 @@ export function useCue(options?: UseCueOptions): UseCueReturn {
 			setActivityLog(logData);
 			setQueueStatus(queueData);
 			setEventCount(eventCountData);
-			if (blocked.status === 'fulfilled') {
-				setLeaseBlockedReason(blocked.value);
-			} else {
+			if (blocked.status === 'rejected') {
 				const reason = blocked.reason;
 				setError(reason instanceof Error ? reason.message : 'Failed to fetch Cue lease status');
 			}
@@ -111,6 +120,10 @@ export function useCue(options?: UseCueOptions): UseCueReturn {
 
 	const disable = useCallback(async () => {
 		await cueService.disable();
+		leaseEpochRef.current += 1;
+		if (mountedRef.current) {
+			setLeaseBlockedReason(null);
+		}
 		await refresh();
 	}, [refresh]);
 
