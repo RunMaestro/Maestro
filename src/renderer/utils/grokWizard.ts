@@ -14,9 +14,9 @@
  * bans subagents so silent tool loops cannot freeze the UI (Grok emits no
  * tool events on streaming-json). `--always-approve` avoids headless
  * permission hangs. `--deny Bash(*)` keeps shell commands out of the turn, the
- * same rule the grok definition applies to read-only and standard runs, so text
- * fetched from a page cannot run a command. A deny rule resolves by policy with no
- * prompt, so it does not cancel the turn.
+ * same rule the grok definition applies to read-only runs, so text fetched from a
+ * page cannot run a command. A deny rule resolves by policy with no prompt, so it
+ * does not cancel the turn.
  */
 export const GROK_WIZARD_DISCOVERY_ARGS: readonly string[] = [
 	'--always-approve',
