@@ -102,7 +102,6 @@ import {
 
 // Agent detector import
 import { AgentDetector } from '../../agents';
-import { isAgentOwnWorkingDirectory } from '../../agents/claudeSpawnCore';
 import { groomContext, GroomingAgentError } from '../../utils/context-groomer';
 import { createSshRemoteStoreAdapter } from '../../utils/ssh-remote-resolver';
 import { getSessionsStore, getSettingsStore } from '../../stores';
@@ -178,19 +177,6 @@ export function resolveParticipantClaudeTokenSource(
 	const match = findParticipantSourceSession(participant);
 	// StoredSession keeps these fields behind its index signature.
 	return match ? getClaudeTokenSourceFields(match as ClaudeTokenSourceFields) : undefined;
-}
-
-/**
- * Whether a participant's context summary may accept claude's folder-trust
- * prompt: only when it runs in the source agent's own directory (#1872), the
- * same rule the router applies to the participant's turns. The summary can be
- * the first TUI spawn there, and the prompt defaults to "No, exit".
- */
-export function resolveParticipantWorkspaceTrust(
-	participant: ParticipantRef,
-	cwd: string
-): boolean {
-	return isAgentOwnWorkingDirectory(cwd, findParticipantSourceSession(participant));
 }
 
 /** A participant's name, or its record (which may carry the source agent's GUID). */
@@ -1138,7 +1124,6 @@ Respond with ONLY the summary text, no additional commentary.`;
 							sessionCustomEffort: cheapSummary.effort,
 							sessionSshRemoteConfig: participantSshRemoteConfig,
 							claudeTokenSource: resolveParticipantClaudeTokenSource(participant),
-							acceptWorkspaceTrust: resolveParticipantWorkspaceTrust(participant, effectiveCwd),
 							sshStore: participantSshRemoteConfig?.enabled
 								? createSshRemoteStoreAdapter(getSettingsStore())
 								: undefined,

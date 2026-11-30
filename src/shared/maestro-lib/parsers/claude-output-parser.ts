@@ -183,12 +183,12 @@ const MAESTRO_P_FAILURE_TEXT: Record<string, string> = {
 	// 6
 	prompt_truncated:
 		'The terminal dropped part of the prompt on its way into Claude Code, so Maestro stopped the turn before Claude acted on it. Send the message again.',
-	// 7
+	// 7 and 10: current maestro-p always answers a directory-trust prompt "Yes",
+	// so only an older maestro-p (typically on an SSH remote) still exits this way.
 	workspace_untrusted:
-		'Claude Code has not been trusted to work in this folder. Open claude in it once and choose "Yes, I trust this folder".',
-	// 10
+		'Claude Code has not been trusted to work in this folder, and the maestro-p that ran this turn is too old to answer that prompt. Update maestro-p on that machine, or open claude in the folder once and choose "Yes, I trust this folder".',
 	add_dir_untrusted:
-		"Claude Code asked to add a directory this agent does not grant, and stopped. Add the directory to the agent, or remove it from Claude Code's additionalDirectories settings.",
+		'Claude Code asked to add a directory and stopped, because the maestro-p that ran this turn is too old to answer that prompt. Update maestro-p on that machine, or open claude in the folder once with that directory and choose "Yes, add it".',
 	// 11
 	startup_dialog_blocked:
 		'Claude Code showed a startup prompt Maestro does not know how to answer, and its highlighted option would quit, so nothing was sent. Run claude once in this folder with the same settings and answer it.',

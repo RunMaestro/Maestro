@@ -16,15 +16,11 @@
 // quit, so every TUI turn of an agent with extra directories failed as
 // `tui_exited` with nothing on screen to explain it.
 //
-// The caller asked for these directories by name on the command line, so the
-// driver answers "Yes, add it" for them. It answers only for a directory it can
-// read off the screen AND find among the `--add-dir` values it was given: the
-// dialog is also claude's guard against directories that arrive by other routes
-// (a project's settings), and those stay the user's call.
-
-import * as fs from 'node:fs';
-import * as path from 'node:path';
-import { isFlagToken } from './args';
+// Maestro's rule is that a directory-trust question is always answered "Yes",
+// so the driver answers "Yes, add it" for any directory the dialog names,
+// whether it came from `--add-dir` or from a project's settings. The reading
+// here only has to tell the real dialog apart from its wording quoted in a
+// resumed conversation, and wait until the dialog is fully painted.
 
 /** The dialog's heading, in raw or ANSI-stripped-without-padding output. */
 export const ADD_DIR_PROMPT_REGEX = /Adding\s*a\s*new\s*directory/i;
@@ -44,47 +40,6 @@ const YES_OPTION_ROW_REGEX = /^[\s│]*(?:[›❯]\s*)?(?:\d+\.\s*)?Yes,?\s*add\
 const FOOTER_ROW_REGEX = /Enter\s*to\s*confirm|Esc\s*to\s*(?:cancel|exit)/i;
 // A selector or the input editor's prompt.
 const SELECTOR_ROW_REGEX = /^[\s│]*[›❯]/;
-
-// commander ends a variadic option at any option token, short ones included.
-function endsVariadic(token: string): boolean {
-	return isFlagToken(token) || /^-[A-Za-z]/.test(token);
-}
-
-function normalizeDir(dir: string, cwd: string): string {
-	return path.resolve(cwd, dir);
-}
-
-/**
- * Every directory `args` grants with `--add-dir` (variadic, repeatable, or
- * `--add-dir=<dir>`), resolved against `cwd`. Each one is held both as given and
- * with symlinks resolved, since claude may show either.
- */
-export function grantedAddDirs(args: readonly string[], cwd: string): Set<string> {
-	const dirs = new Set<string>();
-	const add = (dir: string): void => {
-		if (dir.length === 0) return;
-		const resolved = normalizeDir(dir, cwd);
-		dirs.add(resolved);
-		try {
-			dirs.add(fs.realpathSync.native(resolved));
-		} catch {
-			// Missing directory: claude refuses it on its own, nothing to match.
-		}
-	};
-	for (let i = 0; i < args.length; i += 1) {
-		const arg = args[i];
-		if (arg.startsWith('--add-dir=')) {
-			add(arg.slice('--add-dir='.length));
-			continue;
-		}
-		if (arg !== '--add-dir') continue;
-		while (i + 1 < args.length && !endsVariadic(args[i + 1])) {
-			i += 1;
-			add(args[i]);
-		}
-	}
-	return dirs;
-}
 
 /**
  * The directory the newest add-dir dialog on `screen` (a replayed grid, see
@@ -157,13 +112,4 @@ export function readAddDirDialog(screen: string): AddDirDialogRead {
 	if (foreignTail) return { kind: 'none' };
 	const paths = addDirPromptPaths(rows.slice(heading).join('\n'));
 	return paths ? { kind: 'shown', paths } : { kind: 'painting' };
-}
-
-/** Whether any spelling of the dialog's directory is one the caller granted. */
-export function isGrantedAddDir(
-	shown: readonly string[],
-	granted: ReadonlySet<string>,
-	cwd: string
-): boolean {
-	return shown.some((dir) => granted.has(normalizeDir(dir, cwd)));
 }

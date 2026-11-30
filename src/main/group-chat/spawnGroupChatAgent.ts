@@ -94,12 +94,6 @@ export interface SpawnGroupChatAgentConfig extends Pick<
 	isResume?: boolean;
 	/** Provider session identity before SSH wrapping hides the original resume arguments. */
 	agentSessionId?: ProcessConfig['agentSessionId'];
-	/**
-	 * `cwd` is the agent's own working directory, so maestro-p may accept
-	 * claude's folder-trust prompt there (#1872). Leave unset for any other
-	 * folder (the moderator's, a synthesis scratch dir).
-	 */
-	acceptWorkspaceTrust?: boolean;
 	/** The agent record this process runs as, and why: see `GroupChatSpawn.ownerAgentId`. */
 	ownerAgentId?: GroupChatSpawn['ownerAgentId'];
 	launchFeature?: GroupChatSpawn['launchFeature'];
@@ -247,7 +241,6 @@ export async function spawnGroupChatAgent(
 			readOnlyMode: config.readOnlyMode,
 			debugLabel: config.debugLabel,
 			maxWaitSeconds: config.maxWaitSeconds,
-			acceptWorkspaceTrust: config.acceptWorkspaceTrust,
 			isResume,
 			nativeTurn: config.nativeTurn,
 		},

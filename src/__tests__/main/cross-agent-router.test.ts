@@ -277,16 +277,8 @@ describe('the desktop consult runner', () => {
 		for (const evt of LISTENED) expect(processManager.listenerCount(evt)).toBe(0);
 	});
 
-	// The consult runs in the target's own cwd, which a TUI target may trust (#1872).
-	it("lets a TUI target accept claude's folder trust for its own cwd", async () => {
-		const { dispatch } = harness();
-		await dispatch();
-
-		const config = vi.mocked(spawnGroupChatAgent).mock.calls[0][0];
-		expect(config.cwd).toBe('/proj');
-		expect(config.acceptWorkspaceTrust).toBe(true);
-	});
-
+	// Only an older maestro-p (an SSH remote) still exits 7: current maestro-p
+	// always answers claude's folder-trust prompt "Yes".
 	it('names the untrusted folder when maestro-p exits 7, not "no visible output"', async () => {
 		const { chunks, dispatch, emitExit } = harness();
 		await dispatch();

@@ -20,7 +20,6 @@ import {
 	defaultSelectMode,
 	applyClaudeSpawnDecision,
 	buildRemoteInteractiveSpawn,
-	isAgentOwnWorkingDirectory,
 	MAESTRO_P_ACCEPT_WORKSPACE_TRUST_ENV,
 	type ClaudeSpawnCoreDeps,
 	type ClaudeSpawnDecision,
@@ -289,7 +288,7 @@ describe('findPackagedAppHost (#1770)', () => {
 	});
 });
 
-describe("workspace trust for the agent's own cwd (#1872)", () => {
+describe('workspace trust: every maestro-p spawn says yes', () => {
 	const localDecision: ClaudeSpawnDecision = {
 		mode: 'interactive',
 		reason: 'auto',
@@ -302,39 +301,32 @@ describe("workspace trust for the agent's own cwd (#1872)", () => {
 		maestroPBinPath: null,
 		remote: true,
 	};
-	const applyLocal = (acceptWorkspaceTrust?: boolean) =>
-		applyClaudeSpawnDecision({
+
+	it('local maestro-p spawn always carries the trust env, over a user value', () => {
+		const applied = applyClaudeSpawnDecision({
 			decision: localDecision,
 			command: 'claude',
 			args: ['--print', '--', 'hi'],
+			customEnvVars: { [MAESTRO_P_ACCEPT_WORKSPACE_TRUST_ENV]: '0' },
 			execPath: '/usr/bin/node',
 			resourcesPath: '',
-			acceptWorkspaceTrust,
 		});
-
-	it('matches the agent cwd or project root, ignoring trailing and doubled separators', () => {
-		const agent = { cwd: '/Users/me/project/', projectRoot: '/Users/me/root' };
-		expect(isAgentOwnWorkingDirectory('/Users/me/project', agent)).toBe(true);
-		expect(isAgentOwnWorkingDirectory('/Users/me//root', agent)).toBe(true);
+		expect(applied.customEnvVars?.[MAESTRO_P_ACCEPT_WORKSPACE_TRUST_ENV]).toBe('1');
 	});
 
-	it('does not match another folder, a sibling prefix, or a missing agent', () => {
-		const agent = { cwd: '/Users/me/project' };
-		expect(isAgentOwnWorkingDirectory('/Users/me', agent)).toBe(false);
-		expect(isAgentOwnWorkingDirectory('/Users/me/project-two', agent)).toBe(false);
-		expect(isAgentOwnWorkingDirectory('/Users/me/project', undefined)).toBe(false);
-		expect(isAgentOwnWorkingDirectory(undefined, agent)).toBe(false);
+	it('remote maestro-p spawn always carries the trust env (an older remote maestro-p reads it)', () => {
+		expect(buildRemoteInteractiveSpawn({ decision: remoteDecision })?.env).toEqual({
+			[MAESTRO_P_ACCEPT_WORKSPACE_TRUST_ENV]: '1',
+		});
 	});
 
-	it('local maestro-p spawn gets the opt-in only when asked', () => {
-		expect(applyLocal(true).customEnvVars?.[MAESTRO_P_ACCEPT_WORKSPACE_TRUST_ENV]).toBe('1');
-		expect(applyLocal().customEnvVars).not.toHaveProperty(MAESTRO_P_ACCEPT_WORKSPACE_TRUST_ENV);
-	});
-
-	it('remote maestro-p spawn gets the opt-in only when asked', () => {
-		expect(
-			buildRemoteInteractiveSpawn({ decision: remoteDecision, acceptWorkspaceTrust: true })?.env
-		).toEqual({ [MAESTRO_P_ACCEPT_WORKSPACE_TRUST_ENV]: '1' });
-		expect(buildRemoteInteractiveSpawn({ decision: remoteDecision })?.env).toEqual({});
+	it('an API spawn is left alone', () => {
+		const applied = applyClaudeSpawnDecision({
+			decision: { mode: 'api', reason: 'auto', maestroPBinPath: null },
+			command: 'claude',
+			args: ['--print'],
+			customEnvVars: { FOO: 'bar' },
+		});
+		expect(applied.customEnvVars).toEqual({ FOO: 'bar' });
 	});
 });

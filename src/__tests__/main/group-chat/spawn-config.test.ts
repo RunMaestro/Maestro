@@ -20,7 +20,6 @@ describe('toSpawnGroupChatAgentConfig', () => {
 		readOnlyMode: true,
 		debugLabel: 'label',
 		maxWaitSeconds: 600,
-		acceptWorkspaceTrust: true,
 		nativeTurn: { permissionMode: 'readonly', modelId: 'm' },
 	};
 
@@ -49,7 +48,6 @@ describe('toSpawnGroupChatAgentConfig', () => {
 			readOnlyMode: true,
 			debugLabel: 'label',
 			maxWaitSeconds: 600,
-			acceptWorkspaceTrust: true,
 			nativeTurn: { permissionMode: 'readonly', modelId: 'm' },
 		});
 	});
