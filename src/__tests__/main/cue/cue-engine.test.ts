@@ -4207,8 +4207,11 @@ describe('CueEngine', () => {
 			engine.stop();
 			const callsAtStop = acquire.mock.calls.length;
 
+			// Even if the peer releases the lease later, the engine must stay off.
+			acquire.mockReturnValue({ ok: true });
 			vi.advanceTimersByTime(120_000);
 			expect(acquire).toHaveBeenCalledTimes(callsAtStop);
+			expect(engine.isEnabled()).toBe(false);
 		});
 
 		it('takes the engine back after a peer that took it over goes away', () => {
