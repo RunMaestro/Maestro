@@ -7,9 +7,9 @@
  * pid can only be shown with actual processes.
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { spawn, type ChildProcess } from 'child_process';
-import * as fs from 'fs';
+import fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import {
@@ -196,15 +196,10 @@ describe('cue-engine-lease', () => {
 			});
 		});
 
-		it('backs off from a peer that is mid-create, then reclaims it once clearly abandoned', () => {
-			fs.writeFileSync(lockPath, '');
-			const waited = createCueEngineLease({ lockPath, acquireTimeoutMs: 100 }).acquire();
-			expect(waited.ok).toBe(false);
-			if (!waited.ok) expect(waited.reason).toContain('Timed out');
-
-			const old = (Date.now() - 60_000) / 1000;
-			fs.utimesSync(lockPath, old, old);
+		it('reclaims an unparseable/corrupt lease file immediately', () => {
+			fs.writeFileSync(lockPath, '{"pid":');
 			expect(createCueEngineLease({ lockPath }).acquire()).toEqual({ ok: true });
+			expect(readRecord(lockPath).pid).toBe(process.pid);
 		});
 
 		it('does not throw when a live holder has an out-of-range heartbeatAt', () => {
@@ -217,16 +212,36 @@ describe('cue-engine-lease', () => {
 			}
 		});
 
-		it('with acquireTimeoutMs=0 returns immediately on a partial lease but still reclaims a stale one', () => {
-			fs.writeFileSync(lockPath, '');
-			const partial = createCueEngineLease({ lockPath, acquireTimeoutMs: 0 }).acquire();
-			expect(partial.ok).toBe(false);
-
-			const old = (Date.now() - 60_000) / 1000;
-			fs.utimesSync(lockPath, old, old);
-			expect(createCueEngineLease({ lockPath, acquireTimeoutMs: 0 }).acquire()).toEqual({
-				ok: true,
+		it('falls back to O_CREAT|O_EXCL when hard links are unsupported', () => {
+			const err = Object.assign(new Error('not supported'), { code: 'ENOTSUP' });
+			const spy = vi.spyOn(fs, 'linkSync').mockImplementationOnce(() => {
+				throw err;
 			});
+			try {
+				expect(createCueEngineLease({ lockPath }).acquire()).toEqual({ ok: true });
+				expect(readRecord(lockPath).pid).toBe(process.pid);
+			} finally {
+				spy.mockRestore();
+			}
+		});
+
+		it('returns a retryable timed-out result when the guard lock is held', () => {
+			const other = otherProcess();
+			fs.writeFileSync(
+				`${lockPath}.guard`,
+				JSON.stringify({
+					pid: other.pid!,
+					startToken: readProcessStartToken(other.pid!) ?? undefined,
+					instanceId: 'guard-holder',
+					acquiredAt: Date.now(),
+				})
+			);
+			const result = createCueEngineLease({ lockPath }).acquire();
+			expect(result.ok).toBe(false);
+			if (!result.ok) {
+				expect(result.reason).toContain('Timed out');
+				expect(result.holder).toBeNull();
+			}
 		});
 	});
 
@@ -329,6 +344,178 @@ describe('cue-engine-lease', () => {
 		it('is a no-op when not held', () => {
 			expect(() => createCueEngineLease({ lockPath }).release()).not.toThrow();
 		});
+
+		it('skips unlink without throwing when the guard lock times out', () => {
+			const lease = createCueEngineLease({ lockPath });
+			lease.acquire();
+			const other = otherProcess();
+			fs.writeFileSync(
+				`${lockPath}.guard`,
+				JSON.stringify({
+					pid: other.pid!,
+					startToken: readProcessStartToken(other.pid!) ?? undefined,
+					instanceId: 'guard-holder',
+					acquiredAt: Date.now(),
+				})
+			);
+			expect(() => lease.release()).not.toThrow();
+			expect(fs.existsSync(lockPath)).toBe(true);
+		});
+	});
+
+	describe('race conditions', () => {
+		it('paused writer mid-publish loses to a peer and leaves no temp file', () => {
+			const peer = otherProcess();
+			const peerRecord: CueEngineLeaseRecord = {
+				pid: peer.pid!,
+				startToken: readProcessStartToken(peer.pid!) ?? undefined,
+				instanceId: 'peer-winner',
+				acquiredAt: Date.now(),
+				heartbeatAt: Date.now(),
+			};
+			const realLinkSync = fs.linkSync;
+			const spy = vi.spyOn(fs, 'linkSync').mockImplementationOnce((existing, newPath) => {
+				// Simulate a peer winning right before our linkSync executes.
+				fs.writeFileSync(lockPath, JSON.stringify(peerRecord));
+				return realLinkSync(existing, newPath);
+			});
+
+			try {
+				const result = createCueEngineLease({ lockPath }).acquire();
+				expect(result.ok).toBe(false);
+				if (!result.ok) {
+					expect(result.holder?.instanceId).toBe('peer-winner');
+				}
+				expect(readRecord(lockPath).instanceId).toBe('peer-winner');
+				expect(fs.readdirSync(dir).filter((f) => f.endsWith('.tmp'))).toEqual([]);
+			} finally {
+				spy.mockRestore();
+			}
+		});
+
+		it('recheck under guard blocks reclaim when a tokenless holder renews in between', async () => {
+			const holder = otherProcess();
+			writeHolder({
+				pid: holder.pid!,
+				instanceId: 'tokenless-holder',
+				heartbeatAt: Date.now() - 120_000,
+			});
+
+			const lockBundle = bundleForChildProcess('shared/crossProcessLock.ts', dir, 'lock-renew');
+			const guardPath = `${lockPath}.guard`;
+			const readyFile = path.join(dir, 'renew-guard-held');
+			const child = spawn(
+				process.execPath,
+				[
+					'-e',
+					`
+const fs = require('fs');
+const { withFileLockSync, atomicWriteFileSync } = require(${JSON.stringify(lockBundle)});
+withFileLockSync(${JSON.stringify(guardPath)}, () => {
+	fs.writeFileSync(${JSON.stringify(readyFile)}, 'ready');
+	const end = Date.now() + 80;
+	while (Date.now() < end) {}
+	atomicWriteFileSync(${JSON.stringify(lockPath)}, JSON.stringify({
+		pid: ${holder.pid!},
+		instanceId: 'tokenless-holder',
+		acquiredAt: Date.now() - 120_000,
+		heartbeatAt: Date.now(),
+	}));
+});
+`,
+				],
+				{ stdio: 'ignore' }
+			);
+			children.push(child);
+
+			while (!fs.existsSync(readyFile)) {
+				await new Promise((resolve) => setTimeout(resolve, 10));
+			}
+
+			// Contender tries to acquire while holder is renewing under the guard:
+			// it must see the fresh heartbeat once the guard is released and refuse.
+			const result = createCueEngineLease({ lockPath, leaseTtlMs: 60_000 }).acquire();
+			expect(result.ok).toBe(false);
+			expect(readRecord(lockPath).instanceId).toBe('tokenless-holder');
+			await new Promise((resolve) => child.once('exit', resolve));
+		}, 15_000);
+
+		it('peer acquiring between release read and unlink is not deleted', async () => {
+			const lease = createCueEngineLease({ lockPath });
+			lease.acquire();
+
+			const lockBundle = bundleForChildProcess('shared/crossProcessLock.ts', dir, 'lock');
+			const guardPath = `${lockPath}.guard`;
+			const readyFile = path.join(dir, 'guard-held');
+			const child = spawn(
+				process.execPath,
+				[
+					'-e',
+					`
+const fs = require('fs');
+const { withFileLockSync, atomicWriteFileSync } = require(${JSON.stringify(lockBundle)});
+withFileLockSync(${JSON.stringify(guardPath)}, () => {
+	atomicWriteFileSync(${JSON.stringify(lockPath)}, JSON.stringify({
+		pid: process.pid,
+		instanceId: 'peer-takeover',
+		acquiredAt: Date.now(),
+		heartbeatAt: Date.now(),
+	}));
+	fs.writeFileSync(${JSON.stringify(readyFile)}, 'ready');
+	const end = Date.now() + 100;
+	while (Date.now() < end) {}
+});
+`,
+				],
+				{ stdio: 'ignore' }
+			);
+			children.push(child);
+
+			// Wait until the child holds the guard and has replaced lockPath.
+			while (!fs.existsSync(readyFile)) {
+				await new Promise((resolve) => setTimeout(resolve, 10));
+			}
+
+			// A's release waits for the guard, re-reads lockPath, sees peer-takeover, and leaves it alone.
+			lease.release();
+			await new Promise((resolve) => child.once('exit', resolve));
+
+			expect(fs.existsSync(lockPath)).toBe(true);
+			expect(readRecord(lockPath).instanceId).toBe('peer-takeover');
+		}, 15_000);
+
+		it('lets at most one contender win when multiple processes race to reclaim a dead lease', async () => {
+			const exited = spawn(process.execPath, ['-e', ''], { stdio: 'ignore' });
+			await new Promise((resolve) => exited.once('exit', resolve));
+			writeHolder({ pid: exited.pid!, instanceId: 'dead-holder' });
+
+			const bundle = bundleForChildProcess('main/cue/cue-engine-lease.ts', dir, 'lease-reclaim');
+			const results = await runChildren(
+				`
+const { createCueEngineLease } = require(${JSON.stringify(bundle)});
+const result = createCueEngineLease({ lockPath: ${JSON.stringify(lockPath)} }).acquire();
+process.stdout.write(result.ok ? 'won' : 'lost');
+const fs = require('fs');
+fs.writeFileSync(${JSON.stringify(dir)} + '/reclaim-reported-' + process.env.CHILD_INDEX, '');
+if (result.ok) {
+	const timer = setInterval(() => {
+		const reported = fs.readdirSync(${JSON.stringify(dir)}).filter((f) => f.startsWith('reclaim-reported-'));
+		if (reported.length >= 6) clearInterval(timer);
+	}, 20);
+}
+`,
+				6,
+				{ dir }
+			);
+
+			for (const result of results) {
+				expect(result.stderr).toBe('');
+				expect(result.code).toBe(0);
+			}
+			expect(results.filter((r) => r.stdout === 'won')).toHaveLength(1);
+			expect(results.filter((r) => r.stdout === 'lost')).toHaveLength(5);
+			expect(readRecord(lockPath).instanceId).not.toBe('dead-holder');
+		}, 30_000);
 	});
 
 	describe('across processes', () => {
@@ -337,7 +524,7 @@ describe('cue-engine-lease', () => {
 			const results = await runChildren(
 				`
 const { createCueEngineLease } = require(${JSON.stringify(bundle)});
-const result = createCueEngineLease({ lockPath: ${JSON.stringify(lockPath)}, acquireTimeoutMs: 5000 }).acquire();
+const result = createCueEngineLease({ lockPath: ${JSON.stringify(lockPath)} }).acquire();
 process.stdout.write(result.ok ? 'won' : 'lost');
 const fs = require('fs');
 fs.writeFileSync(${JSON.stringify(dir)} + '/reported-' + process.env.CHILD_INDEX, '');

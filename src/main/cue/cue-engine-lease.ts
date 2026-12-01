@@ -13,14 +13,15 @@
  * The lease is a small JSON file next to `cue.db`:
  * `{ pid, startToken, instanceId, acquiredAt, heartbeatAt, version }`.
  *
- * - **Acquire** creates it with `O_CREAT | O_EXCL`. A file that exists but is
- *   not yet parseable is a peer mid-create (a concurrent start), so we back off
- *   with jitter and look again rather than treat it as stale.
+ * - **Acquire** writes the full record to a unique sibling temp file and
+ *   publishes it with `fs.linkSync` (no-replace on POSIX and NTFS, falling back
+ *   to `O_CREAT | O_EXCL` on filesystems without hard links), so a lease file
+ *   is either absent or complete.
  * - **Reclaim** only from a holder that cannot be running an engine: its
  *   process is proven dead (ESRCH, or the pid was recycled - see
  *   `processIdentity.ts`), it is this same process (a leftover from an earlier
  *   engine cycle), or this process holds Electron's single-instance lock for the
- *   data directory, which rules out any other app instance on it. Only where
+ *   data directory when `probeProcess()` returns `'unknown'`. Only where
  *   the holder's identity cannot be verified (no start token, i.e. Windows) does
  *   an expired `heartbeatAt` count as death. A live, verified holder is never
  *   reclaimed on age alone, so a laptop waking from a long sleep does not lose
@@ -29,28 +30,29 @@
  *   `heartbeatAt`. If the file no longer names us, a peer reclaimed it and is
  *   now the engine, so renew reports the loss and the engine stops.
  * - **Release** removes the file only while it still names us.
+ * - **Guard** serializes acquire's create/verdict/reclaim, `renew()`, and
+ *   `release()` under a short sibling lock (`${lockPath}.guard`, 500ms timeout)
+ *   so no two check-then-act steps can interleave.
  *
  * ## Known limits
  *
- * `renew()` and `release()` are check-then-write: they read the file, confirm it
- * still names us, then write or unlink. A reclaim renames the file ASIDE rather
- * than replacing it in place, so the path is briefly free and a peer's O_EXCL
- * create can land between our read and our write. Reaching that window needs a
- * holder that was reclaimed while we still believed we held the lease, and a
- * VERIFIED live holder can no longer be reclaimed at all (see `holderVerdict`),
- * so in practice it is limited to the Windows path, where no start token exists
- * and an expired `heartbeatAt` is the only evidence of death. The cost if it
- * happens is one duplicated heartbeat window, not two permanent engines: the
- * loser's next renew reads a record naming someone else and stops.
+ * The guard (`${lockPath}.guard`) is itself a file lock (`withFileLockSync`),
+ * so its own crash recovery depends on `staleMs` (10s default). Because the
+ * guard is only held for a few synchronous file operations (milliseconds),
+ * age-based guard reclaim only fires after a process crash or freeze while
+ * holding the guard. On Windows without a `startToken`, an engine paused past
+ * `leaseTtlMs` can still be reclaimed by a peer and discover the loss on its
+ * next `renew()`, at most one heartbeat window later.
  */
 
 import * as crypto from 'crypto';
-import * as fs from 'fs';
+import fs from 'fs';
 import {
 	atomicWriteFileSync,
 	backoffDelayMs,
-	reclaimStaleLock,
+	FileLockTimeoutError,
 	sleepSync,
+	withFileLockSync,
 } from '../../shared/crossProcessLock';
 import {
 	currentProcessIdentity,
@@ -96,8 +98,6 @@ export interface CueEngineLeaseOptions {
 	ownsDataDirectory?: () => boolean;
 	/** Heartbeat age past which an UNVERIFIABLE holder counts as dead. */
 	leaseTtlMs?: number;
-	/** How long to wait out a peer that is mid-create. */
-	acquireTimeoutMs?: number;
 }
 
 /**
@@ -105,9 +105,12 @@ export interface CueEngineLeaseOptions {
  * `cue-heartbeat.ts` so this module stays free of the database dependency.
  */
 export const CUE_ENGINE_LEASE_TTL_MS = 90_000;
-const DEFAULT_ACQUIRE_TIMEOUT_MS = 1_500;
-/** An unparseable lease younger than this is a peer between open and write. */
-const PARTIAL_LEASE_GRACE_MS = 5_000;
+const GUARD_TIMEOUT_MS = 500;
+const TRANSIENT_FS_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+const UNLINK_RETRIES = 4;
+const UNSUPPORTED_LINK_CODES = new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS']);
+
+let tempSequence = 0;
 
 /**
  * `null` means no usable record: the file is absent, or it exists and is not yet
@@ -142,7 +145,7 @@ function readLease(lockPath: string): CueEngineLeaseRecord | null {
 	}
 }
 
-function tryCreate(lockPath: string, record: CueEngineLeaseRecord): boolean {
+function tryCreateWx(lockPath: string, contents: string): boolean {
 	let fd: number;
 	try {
 		fd = fs.openSync(lockPath, 'wx');
@@ -151,11 +154,54 @@ function tryCreate(lockPath: string, record: CueEngineLeaseRecord): boolean {
 		throw err;
 	}
 	try {
-		fs.writeSync(fd, JSON.stringify(record));
+		fs.writeSync(fd, contents);
 	} finally {
 		fs.closeSync(fd);
 	}
 	return true;
+}
+
+/**
+ * Publish a complete lease record without replacing an existing file.
+ * Writes to a unique sibling temp file and hard-links it to `lockPath`
+ * (atomic no-replace on POSIX and NTFS); falls back to `wx` on filesystems
+ * without hard links (safe while holding the guard lock).
+ */
+function tryPublishLease(lockPath: string, record: CueEngineLeaseRecord): boolean {
+	const contents = JSON.stringify(record);
+	const tmpPath = `${lockPath}.${process.pid}.${++tempSequence}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+	fs.writeFileSync(tmpPath, contents, { encoding: 'utf-8' });
+	try {
+		fs.linkSync(tmpPath, lockPath);
+		return true;
+	} catch (err) {
+		const code = (err as NodeJS.ErrnoException).code;
+		if (code === 'EEXIST') return false;
+		if (code && UNSUPPORTED_LINK_CODES.has(code)) {
+			return tryCreateWx(lockPath, contents);
+		}
+		throw err;
+	} finally {
+		try {
+			fs.unlinkSync(tmpPath);
+		} catch {
+			// Best effort temp cleanup.
+		}
+	}
+}
+
+function unlinkWithRetry(filePath: string): void {
+	for (let attempt = 0; ; attempt++) {
+		try {
+			fs.unlinkSync(filePath);
+			return;
+		} catch (err) {
+			const code = (err as NodeJS.ErrnoException).code;
+			if (code === 'ENOENT') return;
+			if (!code || !TRANSIENT_FS_CODES.has(code) || attempt >= UNLINK_RETRIES) throw err;
+			sleepSync(backoffDelayMs(attempt, 10, 100));
+		}
+	}
 }
 
 function describeHolder(holder: CueEngineLeaseRecord): string {
@@ -168,34 +214,19 @@ function describeHolder(holder: CueEngineLeaseRecord): string {
 export function createCueEngineLease(options: CueEngineLeaseOptions): CueEngineLease {
 	const { lockPath, version } = options;
 	const leaseTtlMs = options.leaseTtlMs ?? CUE_ENGINE_LEASE_TTL_MS;
-	const acquireTimeoutMs = options.acquireTimeoutMs ?? DEFAULT_ACQUIRE_TIMEOUT_MS;
+	const guardPath = `${lockPath}.guard`;
 	let held: CueEngineLeaseRecord | null = null;
 
 	/**
-	 * Whether `holder` cannot be running an engine. `null` = the file exists but
-	 * is unparseable; `'wait'` while it may still be a peer mid-create.
-	 *
-	 * `ino` is carried out with the verdict rather than stashed beside it: the
-	 * reclaim needs to know WHICH file was judged, and a value the caller has to
-	 * remember to read separately is one refactor away from going stale.
+	 * Whether `holder` cannot be running an engine. `null` means the file exists
+	 * but is unparseable (corrupt/abandoned, since complete records are always
+	 * published atomically).
 	 */
-	function holderVerdict(holder: CueEngineLeaseRecord | null): {
-		verdict: 'stale' | 'live' | 'wait';
-		ino?: number;
-	} {
-		if (holder === null) {
-			let stat: fs.Stats;
-			try {
-				stat = fs.statSync(lockPath);
-			} catch {
-				return { verdict: 'wait' }; // Vanished between create and stat; retry.
-			}
-			const expired = Date.now() - stat.mtimeMs > PARTIAL_LEASE_GRACE_MS;
-			return { verdict: expired ? 'stale' : 'wait', ino: stat.ino };
-		}
-		if (isCurrentProcess(holder)) return { verdict: 'stale' };
+	function holderVerdict(holder: CueEngineLeaseRecord | null): 'stale' | 'live' {
+		if (holder === null) return 'stale';
+		if (isCurrentProcess(holder)) return 'stale';
 		const liveness = probeProcess(holder);
-		if (liveness === 'dead') return { verdict: 'stale' };
+		if (liveness === 'dead') return 'stale';
 
 		// A holder we can PROVE is running is never reclaimed, not even while we
 		// hold the single-instance lock. Dev skips that lock entirely
@@ -203,7 +234,7 @@ export function createCueEngineLease(options: CueEngineLeaseOptions): CueEngineL
 		// `dev:prod-data` production holds it while dev holds the lease, and
 		// letting the lock win there would judge a live dev engine stale and run
 		// both. That is one of the two cases this lease exists to prevent.
-		if (liveness === 'alive' && holder.startToken !== undefined) return { verdict: 'live' };
+		if (liveness === 'alive' && holder.startToken !== undefined) return 'live';
 
 		// Pid exists without a start token (Windows, older records): dev skips the
 		// single-instance lock too, so ownsDataDirectory() cannot distinguish a
@@ -211,93 +242,111 @@ export function createCueEngineLease(options: CueEngineLeaseOptions): CueEngineL
 		// when we own the data directory: a live engine renews every heartbeat,
 		// and a crashed one expires within one TTL.
 		if (liveness === 'alive') {
-			const expired = Date.now() - holder.heartbeatAt > leaseTtlMs;
-			return { verdict: expired ? 'stale' : 'live' };
+			return Date.now() - holder.heartbeatAt > leaseTtlMs ? 'stale' : 'live';
 		}
 
 		// Inconclusive probe (liveness === 'unknown'): owning the data directory
 		// rules out another production instance; otherwise only a clock can reclaim.
-		if (options.ownsDataDirectory?.()) return { verdict: 'stale' };
-		return { verdict: 'live' };
+		if (options.ownsDataDirectory?.()) return 'stale';
+		return 'live';
 	}
 
 	function acquire(): CueEngineLeaseResult {
-		if (held && readLease(lockPath)?.instanceId === held.instanceId) return { ok: true };
-		held = null;
+		try {
+			return withFileLockSync(
+				guardPath,
+				() => {
+					if (held && readLease(lockPath)?.instanceId === held.instanceId) {
+						return { ok: true };
+					}
+					held = null;
 
-		const now = Date.now();
-		const record: CueEngineLeaseRecord = {
-			...currentProcessIdentity(),
-			instanceId: crypto.randomUUID(),
-			acquiredAt: now,
-			heartbeatAt: now,
-			...(version ? { version } : {}),
-		};
-		const deadline = now + acquireTimeoutMs;
-		let holder: CueEngineLeaseRecord | null = null;
-		for (let attempt = 0; ; attempt++) {
-			if (tryCreate(lockPath, record)) {
-				held = record;
-				return { ok: true };
-			}
-			holder = readLease(lockPath);
-			const { verdict, ino } = holderVerdict(holder);
-			if (verdict === 'live' && holder) {
+					const now = Date.now();
+					const record: CueEngineLeaseRecord = {
+						...currentProcessIdentity(),
+						instanceId: crypto.randomUUID(),
+						acquiredAt: now,
+						heartbeatAt: now,
+						...(version ? { version } : {}),
+					};
+
+					if (tryPublishLease(lockPath, record)) {
+						held = record;
+						return { ok: true };
+					}
+
+					const holder = readLease(lockPath);
+					if (holder === null && !fs.existsSync(lockPath)) {
+						if (tryPublishLease(lockPath, record)) {
+							held = record;
+							return { ok: true };
+						}
+					}
+
+					const currentHolder = holder ?? readLease(lockPath);
+					if (holderVerdict(currentHolder) === 'live' && currentHolder) {
+						return {
+							ok: false,
+							holder: currentHolder,
+							reason: `Cue engine lease is held by another Maestro process (${describeHolder(currentHolder)})`,
+						};
+					}
+
+					// Stale or corrupt record: replace atomically while holding the guard
+					// so the path is never vacant for a third contender.
+					atomicWriteFileSync(lockPath, JSON.stringify(record));
+					held = record;
+					return { ok: true };
+				},
+				{ timeoutMs: GUARD_TIMEOUT_MS }
+			);
+		} catch (err) {
+			if (err instanceof FileLockTimeoutError) {
 				return {
 					ok: false,
-					holder,
-					reason: `Cue engine lease is held by another Maestro process (${describeHolder(holder)})`,
-				};
-			}
-			const reclaimed = verdict === 'stale' && reclaimStaleLock(lockPath, holder, ino);
-			if (reclaimed && attempt === 0) continue;
-			if (Date.now() >= deadline) {
-				return {
-					ok: false,
-					holder,
+					holder: null,
 					reason: 'Timed out acquiring the Cue engine lease (another process is starting Cue)',
 				};
 			}
-			if (!reclaimed) sleepSync(Math.min(backoffDelayMs(attempt, 10, 200), deadline - Date.now()));
+			throw err;
 		}
 	}
 
 	function renew(): boolean {
 		if (!held) return false;
-		const onDisk = readLease(lockPath);
-		if (onDisk === null) {
-			if (!fs.existsSync(lockPath)) {
-				// Deleted out from under us (user cleanup). Re-take it only if nobody
-				// else got there first.
-				const refreshed = { ...held, heartbeatAt: Date.now() };
-				if (tryCreate(lockPath, refreshed)) {
-					held = refreshed;
-					return true;
+		const mine = held;
+		return withFileLockSync(
+			guardPath,
+			() => {
+				const onDisk = readLease(lockPath);
+				if (onDisk === null) {
+					if (!fs.existsSync(lockPath)) {
+						// Deleted out from under us (user cleanup). Re-take it only if
+						// nobody else got there first.
+						const refreshed = { ...mine, heartbeatAt: Date.now() };
+						if (tryPublishLease(lockPath, refreshed)) {
+							held = refreshed;
+							return true;
+						}
+						held = null;
+						return false;
+					}
+					// Present but unparseable: keep `held` and throw so the caller logs
+					// and retries on the next tick without overwriting.
+					throw new Error(`Cue engine lease at ${lockPath} is present but unreadable`);
 				}
-				held = null;
-				return false;
-			}
-			// Present but unparseable: a peer between its create and its write, or a
-			// torn file. That proves nothing about who holds the lease, so keep
-			// `held` and write nothing over it. The next tick reads a settled file,
-			// and if a peer really did take over we stop then.
-			throw new Error(`Cue engine lease at ${lockPath} is present but unreadable`);
-		}
-		// Only a PARSED record naming someone else means the lease is lost.
-		if (onDisk.instanceId !== held.instanceId) {
-			held = null;
-			return false;
-		}
-		const refreshed = { ...held, heartbeatAt: Date.now() };
-		// Check-then-write: the read above and this write are not one atomic step.
-		// A reclaim renames the file ASIDE, so the path is briefly free and a
-		// peer's O_EXCL create can land in the gap, leaving us to overwrite a lease
-		// that is now theirs. A verified live holder can no longer be reclaimed
-		// (see `holderVerdict`), so in practice the window needs an UNVERIFIABLE
-		// holder, which means the Windows TTL path. See Known limits at the top.
-		atomicWriteFileSync(lockPath, JSON.stringify(refreshed));
-		held = refreshed;
-		return true;
+				// Only a PARSED record naming someone else means the lease is lost.
+				if (onDisk.instanceId !== mine.instanceId) {
+					held = null;
+					return false;
+				}
+				const refreshed = { ...mine, heartbeatAt: Date.now() };
+				atomicWriteFileSync(lockPath, JSON.stringify(refreshed));
+				held = refreshed;
+				return true;
+			},
+			{ timeoutMs: GUARD_TIMEOUT_MS }
+		);
 	}
 
 	function release(): void {
@@ -305,10 +354,16 @@ export function createCueEngineLease(options: CueEngineLeaseOptions): CueEngineL
 		held = null;
 		if (!mine) return;
 		try {
-			if (readLease(lockPath)?.instanceId !== mine.instanceId) return;
-			fs.unlinkSync(lockPath);
+			withFileLockSync(
+				guardPath,
+				() => {
+					if (readLease(lockPath)?.instanceId !== mine.instanceId) return;
+					unlinkWithRetry(lockPath);
+				},
+				{ timeoutMs: GUARD_TIMEOUT_MS }
+			);
 		} catch {
-			// Best effort: a leftover lease is reclaimed by the next start.
+			// Best effort (including guard timeout): a leftover lease is reclaimed by the next start.
 		}
 	}
 
