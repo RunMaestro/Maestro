@@ -150,6 +150,23 @@ export function countOpenTabs(session: object): number {
 }
 
 /**
+ * Unread tabs the strip draws a chip for. Only AI tabs carry `hasUnread`; a
+ * hidden or orphaned tab is left out because no chip exists to clear it, the
+ * same rule `hasUnreadVisibleTab()` applies to every unread mark.
+ */
+export function countUnreadStripTabs(record: object): number {
+	const session = record as TabStripSessionLike;
+	const slots = tabStripSlotKeys(session);
+	let unread = 0;
+	for (const tab of asArray(session.aiTabs)) {
+		if (!tab || typeof tab !== 'object') continue;
+		if ((tab as { hasUnread?: unknown }).hasUnread !== true) continue;
+		if (tabStripVisibility('ai', tab as TabLike, slots) === 'visible') unread++;
+	}
+	return unread;
+}
+
+/**
  * The record without its orphaned tabs, and how many were dropped. The record
  * is the same reference when it has none.
  *

@@ -334,6 +334,8 @@ export interface SessionInfo {
 	autoRunFolderPath?: string;
 	/** Extra directories granted beyond the working directory (prompt-level grants). */
 	additionalDirectories?: AdditionalDirectory[];
+	/** The Additional Directory the Files panel is browsing (see src/shared/fileTreeRoot.ts). */
+	fileTreeRoot?: string;
 	/**
 	 * Per-agent worktree settings (Worktree Directory, watcher, setup script).
 	 * Set on parent agents from the Git menu's Configure Worktrees dialog.

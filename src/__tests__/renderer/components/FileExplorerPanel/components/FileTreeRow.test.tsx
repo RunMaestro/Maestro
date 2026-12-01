@@ -55,6 +55,8 @@ const getHighlight = (container: HTMLElement) =>
 const session = {
 	id: 'sess-1',
 	fullPath: '/project',
+	cwd: '/project',
+	projectRoot: '/project',
 	fileExplorerExpanded: [],
 	activeFileTabId: null,
 	filePreviewTabs: [],

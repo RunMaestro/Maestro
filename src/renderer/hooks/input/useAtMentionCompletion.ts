@@ -4,6 +4,7 @@ import type { FileNode } from '../../types/fileTree';
 import type { AutoRunTreeNode } from '../batch/useAutoRunHandlers';
 import { fuzzyMatchWithScore, isSubsequence } from '../../utils/search';
 import { useSessionStore, selectActiveSession } from '../../stores/sessionStore';
+import { workingDirectoryFileTree } from '../../utils/fileTreeRoot';
 
 export interface AtMentionSuggestion {
 	value: string; // Full path to insert
@@ -52,15 +53,23 @@ interface MentionCandidate {
 export function useAtMentionCompletion(session?: Session | null): UseAtMentionCompletionReturn {
 	const injected = session !== undefined;
 
-	const storeFileTree = useSessionStore((s) =>
-		injected ? undefined : selectActiveSession(s)?.fileTree
-	);
+	// @mentions are relative to the working directory: while the Files panel
+	// browses an additional directory, its tree does not describe the cwd.
+	const storeFileTree = useSessionStore((s) => {
+		if (injected) return undefined;
+		const active = selectActiveSession(s);
+		return active ? workingDirectoryFileTree(active) : undefined;
+	});
 	const storeCwd = useSessionStore((s) => (injected ? undefined : selectActiveSession(s)?.cwd));
 	const storeAutoRunFolderPath = useSessionStore((s) =>
 		injected ? undefined : selectActiveSession(s)?.autoRunFolderPath
 	);
 
-	const fileTree = injected ? session?.fileTree : storeFileTree;
+	const fileTree = injected
+		? session
+			? workingDirectoryFileTree(session)
+			: undefined
+		: storeFileTree;
 	const sessionCwd = injected ? session?.cwd : storeCwd;
 	const autoRunFolderPath = injected ? session?.autoRunFolderPath : storeAutoRunFolderPath;
 

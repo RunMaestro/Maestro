@@ -29,6 +29,8 @@ import { safeClipboardWrite } from '../../utils/clipboard';
 import { flashCopiedToClipboard } from '../../utils/flashCopiedToClipboard';
 import { formatShortcutKeys, formatKey, formatAltKeyName } from '../../utils/shortcutFormatter';
 import { dragHasOsFiles } from '../../utils/osFileDrop';
+import { withFileTreeRoot } from '../../utils/fileTreeRoot';
+import { isBrowsingAdditionalDirectory, resolveFileTreeRoot } from '../../../shared/fileTreeRoot';
 
 import type { FileExplorerPanelProps } from './types';
 import { isMediaFile } from '../../../shared/mediaTypes';
@@ -47,6 +49,7 @@ import { MoveConflictModal } from './components/MoveConflictModal';
 import { FileTreeRow } from './components/FileTreeRow';
 import { EscCloseButton } from '../ui/EscCloseButton';
 import { FileTreeContextMenu } from './components/FileTreeContextMenu';
+import { FileTreeRootBanner, FileTreeRootSwitcher } from './components/FileTreeRootSwitcher';
 
 // Hooks
 import { useFileTreeFlatten } from './hooks/useFileTreeFlatten';
@@ -140,7 +143,19 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 	// useGitStatusPolling. The legacy session.changedFiles field is never
 	// populated, so consume the context directly here (#611).
 	const { getFileDetails } = useGitDetail();
-	const fileChanges = getFileDetails(session.id)?.fileChanges;
+	// The directory the panel lists: the working directory, or an additional
+	// directory picked from the switcher beside the path.
+	const treeRoot = resolveFileTreeRoot(session);
+	// Git status describes the working directory's repo. Its paths would mark
+	// the wrong files in an additional directory, so none are shown there.
+	const browsingAdditional = isBrowsingAdditionalDirectory(session);
+	const fileChanges = browsingAdditional ? undefined : getFileDetails(session.id)?.fileChanges;
+	const handleSelectRoot = useCallback(
+		(root: string | null) => {
+			setSessions((prev) => prev.map((s) => (s.id === session.id ? withFileTreeRoot(s, root) : s)));
+		},
+		[session.id, setSessions]
+	);
 	const changeMap = useMemo(() => buildFileChangeMap(fileChanges), [fileChanges]);
 	const changedAncestors = useMemo(() => buildChangedAncestors(changeMap.keys()), [changeMap]);
 
@@ -611,7 +626,7 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 					<button
 						onClick={() =>
 							void openFolderInFileManager(
-								{ path: session.fullPath || session.projectRoot, sshRemoteId },
+								{ path: treeRoot, sshRemoteId },
 								{ sessionId: session.id }
 							)
 						}
@@ -736,14 +751,15 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 						className="flex-shrink-0 cursor-pointer opacity-30 hover:opacity-70 transition-opacity"
 						style={{ color: theme.colors.accent }}
 						onClick={async () => {
-							if (await safeClipboardWrite(session.projectRoot)) {
-								flashCopiedToClipboard(session.projectRoot, 'Path Copied');
+							if (await safeClipboardWrite(treeRoot)) {
+								flashCopiedToClipboard(treeRoot, 'Path Copied');
 							}
 						}}
 						title="Copy path to clipboard"
 					>
 						<Copy className="w-3 h-3" />
 					</span>
+					<FileTreeRootSwitcher session={session} theme={theme} onSelectRoot={handleSelectRoot} />
 					<span
 						className="opacity-50 min-w-0 overflow-hidden whitespace-nowrap cursor-pointer"
 						style={{
@@ -751,16 +767,17 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 							textOverflow: 'ellipsis',
 							textAlign: 'center',
 						}}
-						title={session.projectRoot}
+						title={treeRoot}
 						onDoubleClick={async () => {
-							if (await safeClipboardWrite(session.projectRoot)) {
-								flashCopiedToClipboard(session.projectRoot, 'Path Copied');
+							if (await safeClipboardWrite(treeRoot)) {
+								flashCopiedToClipboard(treeRoot, 'Path Copied');
 							}
 						}}
 					>
-						<bdi>{session.projectRoot}</bdi>
+						<bdi>{treeRoot}</bdi>
 					</span>
 				</div>
+				<FileTreeRootBanner session={session} theme={theme} onSelectRoot={handleSelectRoot} />
 			</div>
 
 			{/* File tree content */}

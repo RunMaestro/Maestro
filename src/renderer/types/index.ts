@@ -1556,6 +1556,13 @@ export interface Session {
 	// working directory. Prompt-level grants: rendered into the Maestro system
 	// prompt as {{ADDITIONAL_DIRECTORIES}}, not enforced by a sandbox.
 	additionalDirectories?: AdditionalDirectory[];
+	/**
+	 * The Additional Directory the Files panel is browsing, or undefined for the
+	 * working directory. View state only: the agent still runs in `cwd`. Honored
+	 * only while it is still one of `additionalDirectories`; resolve it with
+	 * `resolveFileTreeRoot()` (src/shared/fileTreeRoot.ts), never read it raw.
+	 */
+	fileTreeRoot?: string;
 	createdAt: number; // Timestamp when the session was created
 	aiLogs: LogEntry[];
 	// DEPRECATED: Legacy shell output logs - terminal tabs use xterm.js with direct PTY streaming

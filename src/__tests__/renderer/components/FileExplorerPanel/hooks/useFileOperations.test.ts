@@ -29,6 +29,8 @@ const folderNode: FileNode = {
 const session = {
 	id: 'sess-1',
 	fullPath: '/project',
+	cwd: '/project',
+	projectRoot: '/project',
 	fileTree: [folderNode, fileNode] as FileNode[],
 } as any;
 

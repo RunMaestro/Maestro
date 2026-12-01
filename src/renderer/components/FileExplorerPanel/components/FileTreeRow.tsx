@@ -11,6 +11,7 @@ import { FILE_TREE_SINGLE_MIME, FILE_TREE_MULTI_MIME } from '../types';
 import { parentDirOf } from '../utils/pathHelpers';
 import { openFileInMaestroBrowser } from '../../../services/fileActions';
 import { INDENT_STEP, connectorArmWidth, guideLeft, rowPaddingLeft } from '../utils/treeLines';
+import { resolveFileTreeRoot } from '../../../../shared/fileTreeRoot';
 
 interface VirtualRow {
 	index: number;
@@ -123,8 +124,11 @@ export const FileTreeRow = memo(function FileTreeRow({
 	handleFileClick,
 	onOpenBrowserTabAt,
 }: FileTreeRowProps) {
+	// Tree paths are relative to the directory the Files panel shows, which
+	// may be an additional directory rather than the working directory.
+	const treeRoot = resolveFileTreeRoot(session);
 	const { node, path: fullPath, depth, globalIndex, isLastChild, ancestorGuideMask } = item;
-	const absolutePath = `${session.fullPath}/${fullPath}`;
+	const absolutePath = `${treeRoot}/${fullPath}`;
 	const isFolder = node.type === 'folder';
 	// Match against the full relative path - `path.includes(node.name)` used
 	// to false-match files with identical leaf names. (#611)

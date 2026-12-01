@@ -20,6 +20,8 @@ vi.mock('../../../../../renderer/utils/runtimeContext', () => ({
 const session = {
 	id: 'sess-1',
 	fullPath: '/project',
+	cwd: '/project',
+	projectRoot: '/project',
 	fileTree: [
 		{ name: 'src', type: 'folder', children: [{ name: 'a.ts', type: 'file' }] },
 		{ name: 'notes.md', type: 'file' },

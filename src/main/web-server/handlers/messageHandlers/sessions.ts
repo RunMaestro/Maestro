@@ -479,6 +479,10 @@ export function handleUpdateSessionSsh(
  * (starred / hasUnread / saveToHistory / readOnlyMode / showThinking /
  * customModel / customEffort / enterToSend - the composer chips). The
  * renderer owns both allowlists and type-checks the tab values.
+ *
+ * A `configPatch.fileTreeRoot` (string or null) switches which directory the
+ * agent's Files panel lists (`maestro-cli files-root`); the renderer accepts
+ * only one of the agent's Additional Directories.
  */
 export function handleUpdateSessionConfig(
 	ctx: MessageHandlerContext,
