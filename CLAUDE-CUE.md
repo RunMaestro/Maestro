@@ -82,15 +82,16 @@ A `github.pull_request` event for a chained subscription, traced from trigger to
 7. `recoveryService.detectSleepAndReconcile()` - see [Sleep/wake](#sleepwake-reconciliation).
 8. `heartbeat.start()` - 30s interval writes `cue_heartbeat.last_seen` (`HEARTBEAT_INTERVAL_MS`, `cue-heartbeat.ts`).
 
-`stop()` reverses everything: clears heartbeat timer, tears down trigger sources, stops active runs, releases the engine lease, but **does not clear the persisted queue** - it survives across stops so the next `start()` can replay.
+`stop()` reverses everything: clears heartbeat timer, tears down trigger sources, stops active runs (via `runManager.reset()`, which calls `queuePersistence.clearAll()`), and releases the engine lease. When stopping because the engine lost the lease (`stopInternal({ preserveSharedQueue: true })`), it skips `clearAll()` so the new owner's shared `cue_event_queue` rows survive.
 
 ### Cross-process engine lease
 
 `cue-engine-lease.ts`. Two processes on one data directory (two `npm run dev` windows, which skip the single-instance lock, or `dev:prod-data` beside production) used to each run an engine: every subscription fired twice, and each engine's heartbeat hid the other's sleep gaps. The lease file records `{ pid, startToken, instanceId, acquiredAt, heartbeatAt, version }`.
 
-- It is reclaimed only from a holder that cannot be running an engine: proven dead (ESRCH or a recycled pid, via `probeProcess()` in `src/shared/processIdentity.ts`), this same process, or an inconclusive (`'unknown'`) probe when we hold Electron's single-instance lock (`app.hasSingleInstanceLock()`). A verified live holder is **never** reclaimed on heartbeat age, so a long sleep cannot hand the lease away. A live PID without a start token (Windows) falls back to `CUE_ENGINE_LEASE_TTL_MS` regardless of the Electron lock. A young incomplete lease file can time out acquisition without proving a peer is live (retried via `scheduleLeaseRetry()`).
+- Complete records are published via a unique sibling temp file and `fs.linkSync` (no-replace on POSIX and NTFS, with `wx` fallback where hard links are unavailable), and `acquire()`, `renew()`, and `release()` are serialized under a short sibling guard lock (`${lockPath}.guard`, 500ms timeout).
+- It is reclaimed only from a holder that cannot be running an engine: proven dead (ESRCH or a recycled pid, via `probeProcess()` in `src/shared/processIdentity.ts`), this same process, an unparseable/corrupt record, or an inconclusive (`'unknown'`) probe when we hold Electron's single-instance lock (`app.hasSingleInstanceLock()`). A verified live holder is **never** reclaimed on heartbeat age, so a long sleep cannot hand the lease away. A live PID without a start token (Windows) falls back to `CUE_ENGINE_LEASE_TTL_MS` regardless of the Electron lock.
 - Renewed on every heartbeat tick and at the top of `reconcileAfterWake()`. A renewal that finds another `instanceId` stops this engine, because the peer is the engine now.
-- An I/O error on the lease file itself logs and starts anyway (pre-lease behavior); only a live peer or timed-out incomplete lease blocks a start (and schedules `scheduleLeaseRetry()`).
+- An I/O error on the lease file itself logs and starts anyway (pre-lease behavior); only a live peer or guard-lock timeout blocks a start (and schedules `scheduleLeaseRetry()`).
 
 ## Session lifecycle and ownership
 
