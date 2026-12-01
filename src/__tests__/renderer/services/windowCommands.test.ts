@@ -67,10 +67,11 @@ describe('runRemoteWindowCommand', () => {
 	// ids handed back must already be on disk.
 	it('saves pending edits before it answers with the live roster', async () => {
 		const order: string[] = [];
-		registerSessionPersistenceFlush(async () => {
+		const flush = vi.fn(async () => {
 			await Promise.resolve();
 			order.push('saved');
 		});
+		registerSessionPersistenceFlush(flush);
 		try {
 			useSessionStore.setState({ sessions: [createMockSession({ id: 'a', name: 'Lead' })] });
 			const result = await runRemoteWindowCommand({ action: 'agent-roster' }, makeCtx());
@@ -78,6 +79,9 @@ describe('runRemoteWindowCommand', () => {
 
 			expect(result).toEqual({ success: true, agents: [{ id: 'a', name: 'Lead' }] });
 			expect(order).toEqual(['saved', 'answered']);
+			// The store's own list: an agent added a moment ago may not have reached
+			// the persistence hook through a render yet.
+			expect(flush).toHaveBeenCalledWith(useSessionStore.getState().sessions);
 		} finally {
 			registerSessionPersistenceFlush(null);
 		}

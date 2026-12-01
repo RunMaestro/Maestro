@@ -2802,7 +2802,8 @@ describe('web-server/web-server-factory', () => {
 			const server = createWebServer() as any;
 			const callback = server.setCreateSessionCallback.mock.calls[0][0];
 
-			void callback('name', 'claude-code', '/cwd', null, {});
+			// No reply is sent here, so the create ends unconfirmed a minute on.
+			callback('name', 'claude-code', '/cwd', null, {}).catch(() => {});
 
 			expect(mockWebContents.send).toHaveBeenCalledWith(
 				'remote:createSession',
@@ -2822,7 +2823,9 @@ describe('web-server/web-server-factory', () => {
 			const server = createWebServerFactory(deps)() as any;
 			const callback = server.setCreateSessionCallback.mock.calls[0][0];
 
-			void callback('name', 'claude-code', '/cwd', null, { newAgentId: 'client-chosen' });
+			callback('name', 'claude-code', '/cwd', null, { newAgentId: 'client-chosen' }).catch(
+				() => {}
+			);
 
 			const request = (mockWebContents.send as ReturnType<typeof vi.fn>).mock.calls.find(
 				(call) => call[0] === 'remote:createSession'
@@ -2910,7 +2913,7 @@ describe('web-server/web-server-factory', () => {
 			const server = createWebServer() as any;
 			const callback = server.setCreateSessionCallback.mock.calls[0][0];
 
-			void callback('name', 'claude-code', '/cwd', null, {}, true);
+			callback('name', 'claude-code', '/cwd', null, {}, true).catch(() => {});
 
 			expect(mockWebContents.send).toHaveBeenCalledWith(
 				'remote:createSession',

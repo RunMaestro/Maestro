@@ -92,8 +92,10 @@ export async function runRemoteWindowCommand(
 	ctx: WindowCommandContext
 ): Promise<WindowCommandResult> {
 	if (request.action === 'agent-roster') {
-		// A following send reads the host store. Drain pending edits before returning live IDs.
-		await flushSessionPersistenceNow();
+		// A following send reads the saved roster, so save before the live ids go
+		// back. The store's own list is handed over: an agent added a moment ago
+		// may not have reached the persistence hook through a render yet.
+		await flushSessionPersistenceNow(useSessionStore.getState().sessions);
 		return {
 			success: true,
 			agents: getLiveSessionsSnapshot().map(({ id, name }) => ({ id, name })),

@@ -10,6 +10,8 @@ import { renderHook, waitFor } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { useAppRemoteEventListeners } from '../../../../renderer/hooks/remote/useAppRemoteEventListeners';
 import type { Session } from '../../../../renderer/types';
+import { selectSessionById, useSessionStore } from '../../../../renderer/stores/sessionStore';
+import { spawnWorktreeAgentAndDispatch } from '../../../../renderer/utils/worktreeSpawn';
 
 vi.mock('../../../../renderer/stores/sessionStore', () => ({
 	useSessionStore: Object.assign(vi.fn(), { getState: vi.fn(() => ({})) }),
@@ -32,12 +34,13 @@ vi.mock('../../../../renderer/utils/browserTabPersistence', () => ({
 vi.mock('../../../../renderer/utils/ids', () => ({ generateId: () => 'new-id' }));
 
 const ack = vi.fn();
+const worktreeAck = vi.fn();
 
-function setup() {
+function setup(sessions: Session[] = []) {
 	const setSessions = vi.fn();
 	renderHook(() =>
 		useAppRemoteEventListeners({
-			sessionsRef: { current: [] },
+			sessionsRef: { current: sessions },
 			setActiveSessionId: vi.fn(),
 			setSessions,
 			setGroups: vi.fn(),
@@ -79,8 +82,99 @@ beforeEach(() => {
 		agents: { get: vi.fn(async (id: string) => ({ id })) },
 		stats: { recordSessionCreated: vi.fn() },
 		sessions: { setMany: vi.fn(async () => undefined) },
-		process: { sendRemoteCreateSessionResponse: ack },
+		process: {
+			sendRemoteCreateSessionResponse: ack,
+			sendRemoteCreateWorktreeSessionResponse: worktreeAck,
+		},
 	};
+});
+
+// `create-worktree` reaches the same hook. The shared spawn helper adds the child
+// to the store and returns its id; nothing saved it before the id went back.
+describe('maestro:createWorktreeSession', () => {
+	const parent = { id: 'parent', name: 'Lead', cwd: '/repo' } as Session;
+	const child = {
+		id: 'child',
+		name: 'feature/x',
+		cwd: '/repo-wt',
+		parentSessionId: 'parent',
+	} as Session;
+
+	/** The store holds `before`; the spawn adds the child and answers with its id. */
+	function spawnAddsChild(before: Session[]) {
+		let sessions = before;
+		vi.mocked(useSessionStore.getState).mockImplementation(() => ({ sessions }) as never);
+		vi.mocked(selectSessionById).mockImplementation(
+			((id: string) => (state: { sessions: Session[] }) =>
+				state.sessions.find((s) => s.id === id)) as never
+		);
+		vi.mocked(spawnWorktreeAgentAndDispatch).mockImplementation(async () => {
+			if (!sessions.includes(child)) sessions = [...sessions, child];
+			return child.id;
+		});
+	}
+
+	async function createWorktree() {
+		setup([parent]);
+		window.dispatchEvent(
+			new CustomEvent('maestro:createWorktreeSession', {
+				detail: {
+					parentSessionId: 'parent',
+					config: { branchName: 'feature/x' },
+					responseChannel: 'wt',
+					background: true,
+				},
+			})
+		);
+		await waitFor(() => expect(worktreeAck).toHaveBeenCalled());
+	}
+
+	it('saves a new worktree agent before it hands back its id', async () => {
+		spawnAddsChild([parent]);
+		const order: string[] = [];
+		vi.mocked(window.maestro.sessions.setMany).mockImplementation(async () => {
+			order.push('saved');
+			return true;
+		});
+		worktreeAck.mockImplementation(() => order.push('answered'));
+
+		await createWorktree();
+
+		expect(window.maestro.sessions.setMany).toHaveBeenCalledWith([child], []);
+		expect(order).toEqual(['saved', 'answered']);
+		expect(worktreeAck).toHaveBeenCalledWith('wt', { success: true, sessionId: 'child' });
+	});
+
+	// The worktree and the agent exist and a retry reuses them, so the answer
+	// names the agent to check instead of calling the create done.
+	it.each(['refused', 'rejected'])(
+		'does not report success when the save is %s',
+		async (failure) => {
+			spawnAddsChild([parent]);
+			const save = vi.mocked(window.maestro.sessions.setMany);
+			if (failure === 'refused') save.mockResolvedValueOnce(false);
+			else save.mockRejectedValueOnce(new Error('write failed'));
+
+			await createWorktree();
+
+			expect(worktreeAck).toHaveBeenCalledWith('wt', {
+				success: false,
+				error:
+					failure === 'refused'
+						? 'Worktree agent child was created but is not saved yet. Check that ID before retrying.'
+						: 'write failed',
+			});
+		}
+	);
+
+	it('does not save again a child an earlier run left in the worktree', async () => {
+		spawnAddsChild([parent, child]);
+
+		await createWorktree();
+
+		expect(window.maestro.sessions.setMany).not.toHaveBeenCalled();
+		expect(worktreeAck).toHaveBeenCalledWith('wt', { success: true, sessionId: 'child' });
+	});
 });
 
 /** Dispatch one create and wait for its answer. */

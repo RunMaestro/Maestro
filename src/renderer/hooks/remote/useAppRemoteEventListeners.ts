@@ -1169,6 +1169,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				},
 			};
 
+			const knownIds = new Set(useSessionStore.getState().sessions.map((s) => s.id));
 			const newSessionId = await spawnWorktreeAgentAndDispatch(parentForSpawn, spawnConfig);
 			if (!newSessionId) {
 				// spawnWorktreeAgentAndDispatch already surfaced a toast describing why.
@@ -1177,6 +1178,23 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 					error: 'Failed to create worktree agent',
 				});
 				return;
+			}
+
+			// Save a new child before its id is handed back, as `create-agent` does: the
+			// caller's next command reads the saved roster. The helper is shared with
+			// Auto Run, which starts its run in this window and leaves the save to the
+			// debounce, so the save is made here. A child reused from an earlier run is
+			// saved already. The worktree and the agent exist either way, and a retry
+			// reuses them, so a refused save answers with the id to check.
+			if (!knownIds.has(newSessionId)) {
+				const child = selectSessionById(newSessionId)(useSessionStore.getState());
+				if (!child || (await window.maestro.sessions.setMany([child], [])) === false) {
+					window.maestro.process.sendRemoteCreateWorktreeSessionResponse(responseChannel, {
+						success: false,
+						error: `Worktree agent ${newSessionId} was created but is not saved yet. Check that ID before retrying.`,
+					});
+					return;
+				}
 			}
 
 			// spawnWorktreeAgentAndDispatch does not select the child on its own
