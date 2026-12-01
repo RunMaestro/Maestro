@@ -504,9 +504,10 @@ const DIRECTORY_SIZE_CACHE_MS = 2_000;
 const DIRECTORY_SIZE_MAX_DEPTH = 10;
 
 /**
- * The most files the Files panel's size walk counts, in every mode. A remote
+ * The most files the Files panel's size walk counts on an SSH remote. A remote
  * walk lists every file over SSH, so a huge tree would send megabytes of
- * paths; past the cap the footer shows the count as "N+".
+ * paths; past the cap the footer shows the count as "N+". A local walk has
+ * nothing to send and runs off the main thread, so it counts every file.
  */
 export const DIRECTORY_SIZE_MAX_FILES = 50_000;
 
@@ -1153,11 +1154,11 @@ export function registerFilesystemHandlers(deps: FilesystemHandlerDependencies =
 		}
 	});
 
-	// Local directory totals: walked on a worker thread and remembered, under the
-	// same depth and file cap as the remote walk. Scoped to the registration
-	// rather than the module so a re-registration starts clean.
+	// Local directory totals: walked on a worker thread and remembered, to the
+	// same depth as the remote walk. Scoped to the registration rather than the
+	// module so a re-registration starts clean.
 	const readLocalDirectorySize = createDirectorySizeReader({
-		limits: { maxDepth: DIRECTORY_SIZE_MAX_DEPTH, maxFiles: DIRECTORY_SIZE_MAX_FILES },
+		limits: { maxDepth: DIRECTORY_SIZE_MAX_DEPTH },
 	});
 
 	// In-flight and just-settled remote directory-size walks, keyed by request.

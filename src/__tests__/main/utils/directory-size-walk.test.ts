@@ -13,7 +13,7 @@ import {
 } from '../../../main/utils/directory-size-walk';
 
 /** The Files panel's rule, as `fs:directorySize` passes it. */
-const LIMITS: DirectorySizeLimits = { maxDepth: 10, maxFiles: 50_000 };
+const LIMITS: DirectorySizeLimits = { maxDepth: 10 };
 
 let root: string;
 
@@ -70,16 +70,34 @@ describe('walkDirectorySize', () => {
 		});
 	});
 
-	it('stops counting files at the cap, says so, and still counts folders', () => {
-		for (let i = 0; i < 5; i++) writeFile(`f${i}.txt`, 1);
-		writeFile('src/index.ts', 1);
+	// The remote walk stops at 50,000 files because it lists every path over SSH.
+	// A local walk has nothing to send: a capped count is a wrong number.
+	it('counts every file, past the remote walk cap', () => {
+		const names = Array.from({ length: 50_005 }, (_, i) => ({
+			name: `f${i}.txt`,
+			isFile: () => true,
+			isDirectory: () => false,
+			isSymbolicLink: () => false,
+		}));
+		const realReaddirSync = fs.readdirSync;
+		vi.spyOn(fs, 'readdirSync').mockImplementation(((target: fs.PathLike, options?: unknown) =>
+			String(target) === root
+				? names
+				: (realReaddirSync as (p: fs.PathLike, o?: unknown) => unknown)(
+						target,
+						options
+					)) as typeof fs.readdirSync);
+		const realStatSync = fs.statSync;
+		vi.spyOn(fs, 'statSync').mockImplementation(((target: fs.PathLike, options?: unknown) =>
+			String(target) === root
+				? (realStatSync as (p: fs.PathLike, o?: unknown) => fs.Stats)(target, options)
+				: ({ size: 2 } as fs.Stats)) as typeof fs.statSync);
 
-		const result = walkDirectorySize(root, [], { ...LIMITS, maxFiles: 3 });
-		expect(result).toEqual({
-			totalSize: 3,
-			fileCount: 3,
-			folderCount: 1,
-			fileCountCapped: true,
+		expect(walkDirectorySize(root, [], LIMITS)).toEqual({
+			totalSize: 100_010,
+			fileCount: 50_005,
+			folderCount: 0,
+			fileCountCapped: false,
 		});
 	});
 

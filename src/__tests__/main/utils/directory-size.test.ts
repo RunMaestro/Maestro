@@ -37,7 +37,7 @@ import type {
 } from '../../../main/utils/directory-size-walk';
 import { captureException } from '../../../main/utils/sentry';
 
-const LIMITS: DirectorySizeLimits = { maxDepth: 10, maxFiles: 50_000 };
+const LIMITS: DirectorySizeLimits = { maxDepth: 10 };
 
 const totals = (fileCount: number): DirectorySizeResult => ({
 	totalSize: fileCount * 10,

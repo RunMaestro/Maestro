@@ -2123,7 +2123,10 @@ describe('filesystem handlers', () => {
 				expect(results.hosted).toEqual(results.local);
 			});
 
-			it('stops counting a huge tree at the same cap in every mode, and says so', async () => {
+			// A remote walk lists every path over SSH, so it stops at the cap and the
+			// footer reads "N+". A local walk has nothing to send and runs off the main
+			// thread, so it counts the whole tree.
+			it('stops counting a huge remote tree at the cap and says so, and counts a local one in full', async () => {
 				const handler = registeredHandlers.get('fs:directorySize');
 				const total = DIRECTORY_SIZE_MAX_FILES + 5;
 				const names = Array.from({ length: total }, (_, i) => `f${i}.txt`);
@@ -2164,13 +2167,18 @@ describe('filesystem handlers', () => {
 					);
 				}
 				expect(results.local).toEqual({
+					totalSize: total,
+					fileCount: total,
+					folderCount: 0,
+					fileCountCapped: false,
+				});
+				expect(results.ssh).toEqual({
 					totalSize: DIRECTORY_SIZE_MAX_FILES,
 					fileCount: DIRECTORY_SIZE_MAX_FILES,
 					folderCount: 0,
 					fileCountCapped: true,
 				});
-				expect(results.ssh).toEqual(results.local);
-				expect(results.hosted).toEqual(results.local);
+				expect(results.hosted).toEqual(results.ssh);
 				expect(listTreeRemote).toHaveBeenCalledWith(
 					'/srv/huge',
 					expect.objectContaining({ maxFiles: DIRECTORY_SIZE_MAX_FILES }),

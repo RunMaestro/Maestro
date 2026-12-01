@@ -21,7 +21,11 @@ export interface DirectorySizeResult {
 	totalSize: number;
 	fileCount: number;
 	folderCount: number;
-	/** The walk stopped counting files at its cap: the count and size are at least these. */
+	/**
+	 * The walk stopped counting files at a cap: the count and size are at least
+	 * these. Only the SSH branch caps. A local walk counts every file, so it is
+	 * always false here.
+	 */
 	fileCountCapped: boolean;
 }
 
@@ -29,8 +33,6 @@ export interface DirectorySizeResult {
 export interface DirectorySizeLimits {
 	/** A folder this many levels below the root is counted but not read. */
 	maxDepth: number;
-	/** Files past this many are not counted, and the result says so. */
-	maxFiles: number;
 }
 
 /**
@@ -52,7 +54,10 @@ function statOrNull(target: string): fs.Stats | null {
 }
 
 /**
- * Count everything under `root` that `ignorePatterns` does not name.
+ * Count everything under `root` that `ignorePatterns` does not name, down to
+ * `maxDepth`. There is no file cap: the walk is off the main thread and the
+ * reader remembers the answer, so a large directory costs time, not a wrong
+ * number.
  *
  * A symlink counts as its target, as the Files panel tree draws it and as the
  * remote walk (`find -L`) counts it; `maxDepth` ends a link loop, as it does in
@@ -100,10 +105,6 @@ export function walkDirectorySize(
 			const isLink = entry.isSymbolicLink();
 
 			if (entry.isFile()) {
-				if (totals.fileCount >= limits.maxFiles) {
-					totals.fileCountCapped = true;
-					continue;
-				}
 				totals.fileCount++;
 				// A file we cannot stat (permissions, a race with a delete)
 				// contributes nothing rather than failing the whole walk.
@@ -121,10 +122,6 @@ export function walkDirectorySize(
 					pending.push({ dir: child, depth: depth + 1 });
 				}
 			} else if (stats?.isFile()) {
-				if (totals.fileCount >= limits.maxFiles) {
-					totals.fileCountCapped = true;
-					continue;
-				}
 				totals.fileCount++;
 				totals.totalSize += stats.size;
 			}
