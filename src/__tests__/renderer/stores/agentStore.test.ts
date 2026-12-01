@@ -1487,8 +1487,17 @@ describe('agentStore', () => {
 				false
 			);
 			const updated = useSessionStore.getState().sessions[0];
+			// The held item names its review, so it is reachable without the toast.
 			expect(updated.executionQueue).toEqual([
-				{ ...item, paused: true, dispatchRecoveryGeneration: 1 },
+				{
+					...item,
+					paused: true,
+					dispatchRecoveryGeneration: 1,
+					translationHold: {
+						provider: 'codex',
+						reason: 'Review context translation before sending this message.',
+					},
+				},
 			]);
 			expect(updated.executionQueue[0].turnSettings).toBe(settings);
 			expect(updated.aiTabs[0].agentSessionId).toBeNull();
