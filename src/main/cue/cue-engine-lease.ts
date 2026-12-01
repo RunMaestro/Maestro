@@ -31,18 +31,31 @@
  *   now the engine, so renew reports the loss and the engine stops.
  * - **Release** removes the file only while it still names us.
  * - **Guard** serializes acquire's create/verdict/reclaim, `renew()`, and
- *   `release()` under a short sibling lock (`${lockPath}.guard`, 500ms timeout)
- *   so no two check-then-act steps can interleave.
+ *   `release()` under a short sibling lock (`${lockPath}.guard`) so no two
+ *   check-then-act steps can interleave. `acquire()` and `renew()` use a 500ms
+ *   guard timeout; `release()` uses 2,000ms because it runs only on stop/quit
+ *   and leaving a live process's lease behind at runtime blocks other instances.
  *
  * ## Known limits
  *
- * The guard (`${lockPath}.guard`) is itself a file lock (`withFileLockSync`),
- * so its own crash recovery depends on `staleMs` (10s default). Because the
- * guard is only held for a few synchronous file operations (milliseconds),
- * age-based guard reclaim only fires after a process crash or freeze while
- * holding the guard. On Windows without a `startToken`, an engine paused past
- * `leaseTtlMs` can still be reclaimed by a peer and discover the loss on its
- * next `renew()`, at most one heartbeat window later.
+ * - **Guard crash recovery:** `${lockPath}.guard` is itself a file lock
+ *   (`withFileLockSync`), so its crash recovery depends on `staleMs` (10s
+ *   default). Because the guard is only held for a few synchronous file
+ *   operations (milliseconds), age-based guard reclaim only fires after a
+ *   process crash or freeze while holding the guard.
+ * - **Bounded main-thread wait:** `acquire()`, `renew()`, and `release()` are
+ *   synchronous and wait on the guard with `sleepSync`: up to 500ms for
+ *   `acquire()`/`renew()` (650ms with Windows `atomicWriteFileSync` rename
+ *   retries) and up to 2,000ms for `release()` (2,150ms with Windows
+ *   `unlinkWithRetry` retries).
+ * - **Release on guard timeout:** if `release()` still times out on the guard
+ *   after 2,000ms when Cue is switched off at runtime (while the process stays
+ *   alive), it skips the unlink so it never throws; the lease remains on disk
+ *   naming this live process and blocks other instances until this process
+ *   exits.
+ * - **Windows TTL:** on Windows without a `startToken`, an engine paused past
+ *   `leaseTtlMs` can still be reclaimed by a peer and discover the loss on its
+ *   next `renew()`, at most one heartbeat window later.
  */
 
 import * as crypto from 'crypto';
@@ -106,6 +119,7 @@ export interface CueEngineLeaseOptions {
  */
 export const CUE_ENGINE_LEASE_TTL_MS = 90_000;
 const GUARD_TIMEOUT_MS = 500;
+const RELEASE_GUARD_TIMEOUT_MS = 2_000;
 const TRANSIENT_FS_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
 const UNLINK_RETRIES = 4;
 const UNSUPPORTED_LINK_CODES = new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS']);
@@ -360,7 +374,7 @@ export function createCueEngineLease(options: CueEngineLeaseOptions): CueEngineL
 					if (readLease(lockPath)?.instanceId !== mine.instanceId) return;
 					unlinkWithRetry(lockPath);
 				},
-				{ timeoutMs: GUARD_TIMEOUT_MS }
+				{ timeoutMs: RELEASE_GUARD_TIMEOUT_MS }
 			);
 		} catch {
 			// Best effort (including guard timeout): a leftover lease is reclaimed by the next start.

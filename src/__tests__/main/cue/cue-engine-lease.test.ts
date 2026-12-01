@@ -361,6 +361,44 @@ describe('cue-engine-lease', () => {
 			expect(() => lease.release()).not.toThrow();
 			expect(fs.existsSync(lockPath)).toBe(true);
 		});
+
+		it('waits past acquire guard timeout (500ms) and still unlinks when guard clears within 2000ms', async () => {
+			const lease = createCueEngineLease({ lockPath });
+			lease.acquire();
+
+			const lockBundle = bundleForChildProcess(
+				'shared/crossProcessLock.ts',
+				dir,
+				'lock-release-wait'
+			);
+			const guardPath = `${lockPath}.guard`;
+			const readyFile = path.join(dir, 'release-guard-held');
+			const child = spawn(
+				process.execPath,
+				[
+					'-e',
+					`
+const fs = require('fs');
+const { withFileLockSync } = require(${JSON.stringify(lockBundle)});
+withFileLockSync(${JSON.stringify(guardPath)}, () => {
+	fs.writeFileSync(${JSON.stringify(readyFile)}, 'ready');
+	const end = Date.now() + 700;
+	while (Date.now() < end) {}
+});
+`,
+				],
+				{ stdio: 'ignore' }
+			);
+			children.push(child);
+
+			while (!fs.existsSync(readyFile)) {
+				await new Promise((resolve) => setTimeout(resolve, 10));
+			}
+
+			lease.release();
+			await new Promise((resolve) => child.once('exit', resolve));
+			expect(fs.existsSync(lockPath)).toBe(false);
+		}, 15_000);
 	});
 
 	describe('race conditions', () => {
