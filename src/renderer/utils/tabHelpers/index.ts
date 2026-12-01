@@ -841,6 +841,33 @@ export function getActiveTab(session: Pick<Session, 'aiTabs' | 'activeTabId'>): 
 	return session.aiTabs.find((tab) => !isAiTabHidden(tab)) ?? session.aiTabs[0];
 }
 
+/** Keep this client's selection valid after replacing or merging its tab inventory. */
+export function getValidTabSelection(session: Session) {
+	const terminalMode = session.inputMode === 'terminal';
+	const activeFileTabId =
+		!terminalMode && session.filePreviewTabs?.some((tab) => tab.id === session.activeFileTabId)
+			? session.activeFileTabId
+			: null;
+	const activeBrowserTabId =
+		!terminalMode &&
+		!activeFileTabId &&
+		session.browserTabs?.some((tab) => tab.id === session.activeBrowserTabId)
+			? session.activeBrowserTabId
+			: null;
+	const activeTerminalTabId = session.terminalTabs?.some(
+		(tab) => tab.id === session.activeTerminalTabId
+	)
+		? session.activeTerminalTabId
+		: null;
+	return {
+		activeTabId: getActiveTab(session)?.id ?? '',
+		activeFileTabId,
+		activeBrowserTabId,
+		activeTerminalTabId,
+		inputMode: terminalMode && !activeTerminalTabId ? ('ai' as const) : session.inputMode,
+	};
+}
+
 /**
  * Where a dequeued execution-queue item should run.
  *

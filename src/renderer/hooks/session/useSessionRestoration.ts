@@ -31,7 +31,11 @@ import { isEphemeralBrowserTab, rehydrateBrowserTab } from '../../utils/browserT
 import { applyLiveAiTurns } from '../../utils/liveTurnReattach';
 import { fetchLiveAiTurns } from '../../services/process';
 import { useOwnedSessionGate } from '../agent/internal/useOwnedSessionGate';
-import { ensureAgentHasVisibleTab, getRepairedUnifiedTabOrder } from '../../utils/tabHelpers';
+import {
+	ensureAgentHasVisibleTab,
+	getRepairedUnifiedTabOrder,
+	getValidTabSelection,
+} from '../../utils/tabHelpers';
 import {
 	collectLeafTabRefs,
 	normalizeTabGroups,
@@ -899,13 +903,6 @@ export function useSessionRestoration(): SessionRestorationReturn {
 				: (correctedSession.browserTabs || [])
 						.filter((tab) => !isEphemeralBrowserTab(tab))
 						.map((tab) => rehydrateBrowserTab(tab, correctedSession.id));
-			const validAiTabIds = new Set(resetAiTabs.map((tab) => tab.id));
-			const validBrowserTabIds = new Set(resetBrowserTabs.map((tab) => tab.id));
-			const validTerminalTabIds = new Set(resetTerminalTabs.map((tab) => tab.id));
-
-			const restoredActiveTabId = validAiTabIds.has(correctedSession.activeTabId)
-				? correctedSession.activeTabId
-				: resetAiTabs[0]?.id || correctedSession.activeTabId;
 			// Media no longer gets a file preview tab - it opens in the floating
 			// player instead - so drop any left behind by an older build. Without
 			// this they come back as a permanent "Binary File" card the user has to
@@ -914,46 +911,14 @@ export function useSessionRestoration(): SessionRestorationReturn {
 			const restoredFilePreviewTabs = (correctedSession.filePreviewTabs || []).filter(
 				(tab) => !isMediaStreamUrl(tab.content)
 			);
-			const validFileTabIds = new Set(restoredFilePreviewTabs.map((tab) => tab.id));
-
-			let restoredActiveFileTabId =
-				correctedSession.activeFileTabId && validFileTabIds.has(correctedSession.activeFileTabId)
-					? correctedSession.activeFileTabId
-					: null;
-			let restoredActiveBrowserTabId =
-				correctedSession.activeBrowserTabId &&
-				validBrowserTabIds.has(correctedSession.activeBrowserTabId)
-					? correctedSession.activeBrowserTabId
-					: null;
-			const restoredActiveTerminalTabId =
-				correctedSession.activeTerminalTabId &&
-				validTerminalTabIds.has(correctedSession.activeTerminalTabId)
-					? correctedSession.activeTerminalTabId
-					: null;
-			let restoredInputMode = correctedSession.inputMode;
-
-			if (restoredInputMode === 'terminal') {
-				restoredActiveFileTabId = null;
-				restoredActiveBrowserTabId = null;
-				if (!restoredActiveTerminalTabId) {
-					restoredInputMode = 'ai';
-				}
-			} else if (restoredActiveFileTabId) {
-				restoredActiveBrowserTabId = null;
-			}
-
 			const restoredSession = {
 				...correctedSession,
 				aiTabs: resetAiTabs,
-				activeTabId: restoredActiveTabId,
 				filePreviewTabs: restoredFilePreviewTabs,
-				activeFileTabId: restoredActiveFileTabId,
 				browserTabs: resetBrowserTabs,
-				activeBrowserTabId: restoredActiveBrowserTabId,
 				terminalTabs: resetTerminalTabs,
-				activeTerminalTabId: restoredActiveTerminalTabId,
-				inputMode: restoredInputMode,
 			};
+			Object.assign(restoredSession, getValidTabSelection(restoredSession));
 			const repairedUnifiedTabOrder = getRepairedUnifiedTabOrder(restoredSession);
 
 			// Auto-Resume On Limit: a limit pause is the one error state persistence
@@ -1138,18 +1103,28 @@ export function useSessionRestoration(): SessionRestorationReturn {
 									(tab) => tab.wizardState?.isActive && !hostTabs.has(tab.id)
 								),
 							];
+							// The host owns the shared strip. Keep a local editor with unsaved work
+							// even when its tab was closed on the desktop during the disconnect.
+							const editors = new Map(
+								current.filePreviewTabs
+									.filter((tab) => tab.editContent !== undefined)
+									.map((tab) => [tab.id, tab])
+							);
+							const filePreviewTabs = (merged.filePreviewTabs ?? []).map((tab) => {
+								const editor = editors.get(tab.id);
+								editors.delete(tab.id);
+								return editor ?? tab;
+							});
 							const updated = {
 								...merged,
 								// These are live client workflows, not persisted host metadata.
 								wizardState: current.wizardState,
-								filePreviewTabs: current.filePreviewTabs,
+								filePreviewTabs: [...filePreviewTabs, ...editors.values()],
 								filePreviewHistory: current.filePreviewHistory,
 								filePreviewHistoryIndex: current.filePreviewHistoryIndex,
 								fileTree: current.fileTree,
 								fileExplorerExpanded: current.fileExplorerExpanded,
 								fileExplorerScrollPos: current.fileExplorerScrollPos,
-								tabGroups: current.tabGroups,
-								unifiedTabOrder: current.unifiedTabOrder,
 								unifiedClosedTabHistory: current.unifiedClosedTabHistory,
 								closedTabHistory: current.closedTabHistory,
 								autoRunSelectedFile: current.autoRunSelectedFile,
@@ -1178,8 +1153,7 @@ export function useSessionRestoration(): SessionRestorationReturn {
 								}),
 								deferredContent: host.deferredContent,
 							};
-							if (!updated.aiTabs.some((tab) => tab.id === updated.activeTabId))
-								updated.activeTabId = updated.aiTabs[0]?.id ?? '';
+							Object.assign(updated, getValidTabSelection(updated));
 							updated.unifiedTabOrder = getRepairedUnifiedTabOrder(updated);
 							return [normalizeTabGroups(updated)];
 						});

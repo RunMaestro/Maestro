@@ -2522,8 +2522,19 @@ describe('Session & Group loading effect', () => {
 			}))
 		);
 		for (let cycle = 1; cycle <= 2; cycle++) {
+			const openedOnDesktop = {
+				...editor,
+				id: 'host-file',
+				editMode: false,
+				editContent: undefined,
+			};
 			mockGetBootstrap.mockResolvedValueOnce([
-				{ ...original, name: 'Host revision ' + cycle },
+				{
+					...original,
+					name: 'Host revision ' + cycle,
+					filePreviewTabs: [openedOnDesktop],
+					unifiedTabOrder: [{ type: 'file', id: 'host-file' }, ...original.unifiedTabOrder],
+				},
 				createMockSession({ id: 'added' }),
 			]);
 			mockGroupsGetAll.mockResolvedValueOnce([
@@ -2554,7 +2565,9 @@ describe('Session & Group loading effect', () => {
 			});
 			expect(current.activeTabId).toBe('local-wizard');
 			expect(current.aiTabs[0].inputValue).toBe('unsent question');
-			expect(current.filePreviewTabs[0]).toBe(editor);
+			expect(current.filePreviewTabs.find((tab) => tab.id === 'edit')).toBe(editor);
+			expect(current.filePreviewTabs.map((tab) => tab.id)).toContain('host-file');
+			expect(current.unifiedTabOrder[0]).toEqual({ type: 'file', id: 'host-file' });
 			expect(current.activeFileTabId).toBe('edit');
 			expect(current.autoRunContent).toBe('unfinished document');
 			expect(state.sessionsLoaded).toBe(true);

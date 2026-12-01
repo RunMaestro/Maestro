@@ -32,6 +32,7 @@ import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { useUIStore } from '../../../renderer/stores/uiStore';
 import {
 	getActiveTab,
+	getValidTabSelection,
 	createTab,
 	closeTab,
 	reopenClosedTab,
@@ -173,6 +174,104 @@ describe('tabHelpers', () => {
 
 			const result = getActiveTab(session);
 			expect(result).toBe(tab1);
+		});
+	});
+
+	// A client's focus is its own, but the tabs it points at are shared: a peer
+	// can close any of them, and a reconnect replaces the whole inventory.
+	describe('getValidTabSelection', () => {
+		const tabs = () => ({
+			aiTabs: [createMockTab({ id: 'ai-1' }), createMockTab({ id: 'ai-2' })],
+			filePreviewTabs: [createMockFileTab({ id: 'file-1' })],
+			browserTabs: [{ id: 'web-1' }] as any,
+			terminalTabs: [{ id: 'term-1' }] as any,
+		});
+
+		it('keeps a selection whose tabs are all still there', () => {
+			const session = createMockSession({
+				...tabs(),
+				activeTabId: 'ai-2',
+				activeFileTabId: 'file-1',
+				activeTerminalTabId: 'term-1',
+				inputMode: 'ai',
+			});
+
+			expect(getValidTabSelection(session)).toEqual({
+				activeTabId: 'ai-2',
+				activeFileTabId: 'file-1',
+				activeBrowserTabId: null,
+				activeTerminalTabId: 'term-1',
+				inputMode: 'ai',
+			});
+		});
+
+		it('moves to another AI tab when the selected one is gone', () => {
+			const session = createMockSession({ ...tabs(), activeTabId: 'closed-by-a-peer' });
+
+			expect(getValidTabSelection(session).activeTabId).toBe('ai-1');
+		});
+
+		it('drops a file, browser or terminal selection whose tab is gone', () => {
+			const session = createMockSession({
+				...tabs(),
+				activeTabId: 'ai-1',
+				activeFileTabId: 'gone',
+				activeBrowserTabId: 'gone',
+				activeTerminalTabId: 'gone',
+				inputMode: 'ai',
+			});
+
+			expect(getValidTabSelection(session)).toMatchObject({
+				activeFileTabId: null,
+				activeBrowserTabId: null,
+				activeTerminalTabId: null,
+			});
+		});
+
+		it('shows a browser tab only when no file tab is selected', () => {
+			const withFile = createMockSession({
+				...tabs(),
+				activeFileTabId: 'file-1',
+				activeBrowserTabId: 'web-1',
+			});
+			const withoutFile = createMockSession({
+				...tabs(),
+				activeFileTabId: null,
+				activeBrowserTabId: 'web-1',
+			});
+
+			expect(getValidTabSelection(withFile).activeBrowserTabId).toBeNull();
+			expect(getValidTabSelection(withoutFile).activeBrowserTabId).toBe('web-1');
+		});
+
+		it('leaves terminal mode when its terminal is gone', () => {
+			const session = createMockSession({
+				...tabs(),
+				inputMode: 'terminal',
+				activeTerminalTabId: 'gone',
+			});
+
+			expect(getValidTabSelection(session)).toMatchObject({
+				inputMode: 'ai',
+				activeTerminalTabId: null,
+			});
+		});
+
+		it('keeps terminal mode, with no file or browser tab in front, while its terminal is there', () => {
+			const session = createMockSession({
+				...tabs(),
+				inputMode: 'terminal',
+				activeTerminalTabId: 'term-1',
+				activeFileTabId: 'file-1',
+				activeBrowserTabId: 'web-1',
+			});
+
+			expect(getValidTabSelection(session)).toMatchObject({
+				inputMode: 'terminal',
+				activeTerminalTabId: 'term-1',
+				activeFileTabId: null,
+				activeBrowserTabId: null,
+			});
 		});
 	});
 
