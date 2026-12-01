@@ -407,6 +407,48 @@ describe('maestro:remoteUpdateSessionConfig with a tabId', () => {
 		expect(updated.aiTabs[1].enterToSend).toBeUndefined();
 	});
 
+	it("sets a tab's own model source through the validated tab write", async () => {
+		const sessions = [twoTabSession()];
+		setup(sessions);
+		const target = { type: 'source', endpointId: 'ollama', model: 'qwen3:latest' };
+
+		dispatchPatch('session-1', { tabId: 'tab-2', runOn: target });
+		await flush();
+
+		expect(selectTabProvider).toHaveBeenCalledWith('session-1', 'tab-2', { runOn: target });
+		expect(setMany).toHaveBeenCalled();
+		expect(ack).toHaveBeenCalledWith('ch', { success: true });
+	});
+
+	it("drops a tab's model source on null, so it follows the agent again", async () => {
+		setup([twoTabSession()]);
+
+		dispatchPatch('session-1', { tabId: 'tab-2', runOn: null });
+		await flush();
+
+		expect(selectTabProvider).toHaveBeenCalledWith('session-1', 'tab-2', { runOn: null });
+		expect(ack).toHaveBeenCalledWith('ch', { success: true });
+	});
+
+	it('answers a refused tab model source by name, storing nothing', async () => {
+		const { setSessions } = setup([twoTabSession()]);
+		selectTabProvider.mockRejectedValueOnce(
+			new Error('Model sources are not available for SSH tabs.')
+		);
+
+		dispatchPatch('session-1', {
+			tabId: 'tab-2',
+			runOn: { type: 'source', endpointId: 'ollama', model: 'x' },
+		});
+		await flush();
+
+		expect(setSessions).not.toHaveBeenCalled();
+		expect(ack).toHaveBeenCalledWith('ch', {
+			success: false,
+			error: 'Model sources are not available for SSH tabs.',
+		});
+	});
+
 	it('rejects a wrongly-typed tab value instead of persisting it', async () => {
 		const { setSessions } = setup([twoTabSession()]);
 

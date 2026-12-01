@@ -5,10 +5,10 @@ import { useSettingsStore } from '../../../../../renderer/stores/settingsStore';
 import { projectTabProvider } from '../../../../../renderer/utils/providerTabSessions';
 import type { RunOnTarget } from '../../../../../shared/local-models/run-on';
 import { createInputAreaSession } from '../_fixtures';
-import { pickAgentModelSource } from '../../../../../renderer/services/agentModelSource';
+import { pickTabModelSource } from '../../../../../renderer/services/tabModelSource';
 
-vi.mock('../../../../../renderer/services/agentModelSource', () => ({
-	pickAgentModelSource: vi.fn(),
+vi.mock('../../../../../renderer/services/tabModelSource', () => ({
+	pickTabModelSource: vi.fn(),
 }));
 
 const OLLAMA = {
@@ -129,7 +129,7 @@ describe('useComposerModelChoices', () => {
 			).result.current;
 		}
 
-		it("binds the agent's model source, as Edit Agent > Models does", () => {
+		it("binds the model source in force on the tab, the agent's when the tab has none", () => {
 			const { modelSources } = choicesFor(createInputAreaSession({ runOn: DEEPSEEK }));
 
 			expect(modelSources?.toolType).toBe('claude-code');
@@ -148,10 +148,19 @@ describe('useComposerModelChoices', () => {
 			expect(modelSources?.value).toEqual({ type: 'provider' });
 		});
 
-		it("writes a pick to the agent, from the composer's tab", () => {
+		it("writes a pick to the composer's tab, not the agent", () => {
 			choicesFor().modelSources?.onChange(DEEPSEEK);
 
-			expect(pickAgentModelSource).toHaveBeenCalledWith('session-1', 'tab-1', DEEPSEEK);
+			expect(pickTabModelSource).toHaveBeenCalledWith('session-1', 'tab-1', DEEPSEEK);
+		});
+
+		it('offers none without a tab to write to', () => {
+			const session = createInputAreaSession();
+			const { result } = renderHook(() =>
+				useComposerModelChoices(session, ['opus'], 'opus', { session })
+			);
+
+			expect(result.current.modelSources).toBeUndefined();
 		});
 
 		it('offers none without the stored agent to write to', () => {
@@ -169,6 +178,14 @@ describe('useComposerModelChoices', () => {
 		it('offers none for an agent on an SSH remote', () => {
 			const session = createInputAreaSession({
 				sessionSshRemoteConfig: { enabled: true, remoteId: 'box' },
+			} as never);
+
+			expect(choicesFor(session).modelSources).toBeUndefined();
+		});
+
+		it('offers none for a hosted agent, whose turns run on its host', () => {
+			const session = createInputAreaSession({
+				liftedTo: { peer: 'box', agentId: 'host-agent', at: 1 },
 			} as never);
 
 			expect(choicesFor(session).modelSources).toBeUndefined();

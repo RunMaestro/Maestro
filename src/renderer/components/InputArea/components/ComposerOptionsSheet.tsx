@@ -56,7 +56,7 @@ interface ComposerOptionsSheetProps {
 	currentModel?: string;
 	/** Effective model source (model and source), when they override the provider model. */
 	runOn?: string;
-	/** The agent's model source, when the Model section lists and picks source models. */
+	/** The tab's model source, when the Model section lists and picks source models. */
 	modelSources?: ModelSourceMenuBinding;
 	availableModels: string[];
 	/** What the Auto row says for this agent. Auto itself is in `availableModels`. */
@@ -116,7 +116,7 @@ export const ComposerOptionsSheet = memo(function ComposerOptionsSheet({
 	// A leading '' is the "(default)" entry - the agent's own configured model.
 	const modelOptions = availableModels.includes('') ? availableModels : ['', ...availableModels];
 	const onSource = modelSources?.value.type === 'source';
-	// A provider model runs the agent on its provider again, as in Edit Agent.
+	// A provider model runs the tab on its provider again, so no source hides it.
 	const chooseProviderModel = (model: string) => {
 		onModelChange?.(model);
 		if (onSource) modelSources?.onChange({ type: 'provider' });

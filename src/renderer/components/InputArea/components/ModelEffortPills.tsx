@@ -35,11 +35,11 @@ interface ModelEffortPillsProps {
 	/** Effective model source (model and source), when they override the provider model. */
 	runOn?: string;
 	/**
-	 * The agent's model source, for a menu that lists every Local Models source
-	 * model (Ollama, LM Studio, the Maestro server) under the provider's own and
-	 * sets the agent's model source on a pick, as Edit Agent > Models does.
-	 * Picking a provider model while a source is in force sets it back to the
-	 * provider. Omit it (the queued-message editor) and the menu names the
+	 * The model source in force on this tab, for a menu that lists every Local
+	 * Models source model (Ollama, LM Studio, the Maestro server) under the
+	 * provider's own, as Edit Agent > Models does, and writes a pick where the
+	 * binding says (the composer: this tab's own target). Picking a provider
+	 * model while a source is in force runs the tab on its provider again. Omit it (the queued-message editor) and the menu names the
 	 * source and points at Edit Agent instead.
 	 */
 	modelSources?: ModelSourceMenuBinding;
@@ -125,8 +125,8 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 		return null;
 	}
 
-	// A provider model (listed, typed or the default) runs the agent on its
-	// provider again, the way the Model field in Edit Agent does.
+	// A provider model (listed, typed or the default) runs the tab on its
+	// provider again: picking it must not leave a source in force that hides it.
 	const chooseProviderModel = (model: string) => {
 		onModelChange?.(model);
 		if (modelSources?.value.type === 'source') modelSources.onChange({ type: 'provider' });

@@ -1,4 +1,4 @@
-import { inspectTabProvider } from '../../../shared/desktopTabs';
+import { inspectTabProvider, tabModelSourceSpec } from '../../../shared/desktopTabs';
 import { sameCurrentTurnCursor } from '../../../shared/currentTurn';
 import { getPendingQuestionsSnapshot } from '../../permission-relay/registry';
 import { nativeCurrentTurns } from '../../pianola/current-turn';
@@ -245,6 +245,7 @@ export function registerSessionCallbacks(
 					// agent's model/effort or the global enter-to-send setting.
 					model: typeof tab.customModel === 'string' ? tab.customModel : null,
 					effort: typeof tab.customEffort === 'string' ? tab.customEffort : null,
+					modelSource: tabModelSourceSpec(tab.runOn),
 					enterToSend: typeof tab.enterToSend === 'boolean' ? tab.enterToSend : null,
 					supervision: {
 						cwd: s.cwd,

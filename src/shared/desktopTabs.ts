@@ -20,7 +20,7 @@ import {
 } from './maestro-lib/agents/providerSwap';
 import type { TranslationReport } from './maestro-lib/translation/types';
 import { isValidAgentId } from './agentIds';
-import type { RunOnTarget } from './local-models/run-on';
+import { formatRunOnSpec, parseRunOnTarget, type RunOnTarget } from './local-models/run-on';
 import type { StripTabType, TabStripVisibility } from './tabStripMembership';
 
 /** Safe inspection fields. Never expose environment values or parked native slots. */
@@ -52,6 +52,17 @@ export function inspectTabProvider(
 		effectiveEffort: tab.customEffort ?? projected?.customEffort ?? null,
 		runOn: projected?.runOn ?? { type: 'provider' },
 	};
+}
+
+/**
+ * A tab's OWN model source as one word (`provider` or `<source id>:<model>`),
+ * or null when it has none and follows its agent's. A stored value that cannot
+ * be read is reported as null too: the launch refuses it, so nothing runs on it.
+ */
+export function tabModelSourceSpec(runOn: unknown): string | null {
+	if (runOn === undefined || runOn === null) return null;
+	const parsed = parseRunOnTarget(runOn);
+	return parsed.ok ? formatRunOnSpec(parsed.target) : null;
 }
 
 export type TabConfigResult = TranslationReport & { tab?: TabProviderInspection };
@@ -104,6 +115,11 @@ export interface DesktopTabEntry extends TabProviderInspection {
 	model: string | null;
 	/** Per-tab effort/reasoning override, or null to inherit the agent's effort. */
 	effort: string | null;
+	/**
+	 * The tab's own model source (`tabModelSourceSpec`): `provider`, `<source id>:<model>`,
+	 * or null to follow the agent's. Optional: absent means an older desktop.
+	 */
+	modelSource?: string | null;
 	/** Per-tab send-key override, or null to inherit the `enterToSendAI` setting. */
 	enterToSend: boolean | null;
 	/** Metadata for consumers that need to resolve project ownership and a baseline.

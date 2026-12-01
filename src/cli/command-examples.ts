@@ -397,6 +397,11 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	'tab thinking': ['maestro-cli tab thinking <tab-id> sticky'],
 	'tab read-only': ['maestro-cli tab read-only <tab-id> true'],
 	'tab model': ['maestro-cli tab model <tab-id> opus', 'maestro-cli tab model <tab-id> inherit'],
+	'tab model-source': [
+		'maestro-cli tab model-source <tab-id> <source-id>:qwen3:latest',
+		'maestro-cli tab model-source <tab-id> provider',
+		'maestro-cli tab model-source <tab-id> inherit',
+	],
 	'tab effort': ['maestro-cli tab effort <tab-id> high'],
 	'tab enter-to-send': ['maestro-cli tab enter-to-send <tab-id> false'],
 	'tab move': ['maestro-cli tab move <tab-id> first'],

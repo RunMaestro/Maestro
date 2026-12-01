@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { inspectTabProvider } from '../../shared/desktopTabs';
+import { inspectTabProvider, tabModelSourceSpec } from '../../shared/desktopTabs';
 import { createMockSession } from '../helpers/mockSession';
 import { createMockAITab } from '../helpers/mockTab';
 
@@ -39,5 +39,20 @@ describe('tab provider inspection', () => {
 			tabProvider: null,
 			turnProvider: null,
 		});
+	});
+});
+
+describe('tabModelSourceSpec', () => {
+	it("names a tab's own target as one word", () => {
+		expect(tabModelSourceSpec({ type: 'provider' })).toBe('provider');
+		expect(
+			tabModelSourceSpec({ type: 'source', endpointId: 'ollama', model: 'qwen3:latest' })
+		).toBe('ollama:qwen3:latest');
+	});
+
+	it('is null for a tab that follows its agent, and for a target that cannot be read', () => {
+		expect(tabModelSourceSpec(undefined)).toBeNull();
+		expect(tabModelSourceSpec(null)).toBeNull();
+		expect(tabModelSourceSpec({ type: 'source' })).toBeNull();
 	});
 });

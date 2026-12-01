@@ -69,6 +69,8 @@ import { AGENT_IDS } from '../../shared/agentIds';
 import { AUTO_MODEL, isAutoModel } from '../../shared/autoModel';
 import { asThinkingMode, nextThinkingMode, type ThinkingMode } from '../../shared/types';
 import type { DesktopTabEntry } from '../../shared/desktopTabs';
+import { formatRunOnSpec } from '../../shared/local-models/run-on';
+import { readRunOnFlags, reportedRunOnFlagContext } from '../services/run-on';
 import { resolveBackgroundFlag } from '../../shared/focusPlacement';
 import { formatRelativeTime } from '../../shared/formatters';
 import type { ClosedTabCommandRequest, ClosedTabSummary } from '../../shared/closedTabCommands';
@@ -585,6 +587,70 @@ export async function tabEffort(
 	);
 }
 
+interface TabModelSourceOptions extends TabMutateOptions {
+	/** Context size for a source model, as typed. Default: where the picker starts it. */
+	context?: string;
+}
+
+/**
+ * Set one tab's own model source, the composer model menu's source rows: a
+ * source model (`<source id>:<model>`), `provider` to run the tab on its
+ * provider's own models even while the agent runs on a source, or `null`
+ * (`inherit`) to follow the agent's target again. The agent and its other tabs
+ * are left alone; `update-agent --model-source` is the agent-wide verb.
+ *
+ * The spec is read the way `update-agent --model-source` reads it
+ * (`readRunOnFlags`, against the tab's provider and its current target), and the
+ * desktop validates it again in `setTabSettings()` before it is stored.
+ */
+export async function tabModelSource(
+	tabId: string,
+	spec: string | null,
+	options: TabModelSourceOptions
+): Promise<void> {
+	let entry: DesktopTabEntry;
+	try {
+		entry = await resolveTabEntry(tabId, options.agent);
+	} catch (error) {
+		return failFromError(error, options.json);
+	}
+	if (spec === null) {
+		if (options.context !== undefined) {
+			return failCommand('--context sets the size of a source model, not "inherit".', options.json);
+		}
+		return writeTabPatch(
+			entry,
+			{ runOn: null },
+			`Tab ${entry.tabId} now follows its agent's model source`,
+			options
+		);
+	}
+	const flags = { modelSource: spec, modelSourceContext: options.context };
+	const edit = readRunOnFlags(
+		flags,
+		{ toolType: entry.provider ?? entry.toolType, runOn: entry.runOn },
+		await reportedRunOnFlagContext(flags)
+	);
+	if (edit.kind === 'refused') {
+		return failCommand(
+			edit.error
+				.replace(/^--model-source-context\b/, '--context')
+				.replace(/^--model-source\b/, 'model source'),
+			options.json
+		);
+	}
+	if (edit.kind === 'unchanged') return failCommand('Name a model source.', options.json);
+	const target = edit.target ?? { type: 'provider' as const };
+	await writeTabPatch(
+		entry,
+		{ runOn: target },
+		target.type === 'provider'
+			? `Tab ${entry.tabId} now runs on its provider's own models`
+			: `Tab ${entry.tabId} now runs on ${formatRunOnSpec(target)} (${target.contextTokens ?? 'default'} tokens of context)`,
+		options
+	);
+}
+
 /**
  * Override the send key for one tab, or `null` to inherit the global
  * `enterToSendAI` setting. `false` is not the same as inheriting: it pins the
@@ -644,6 +710,7 @@ export async function tabShow(tabId: string, options: TabMutateOptions): Promise
 	row('Session', entry.agentSessionId ?? '(none yet)');
 	row('Model', inherited(entry.model));
 	row('Effort', inherited(entry.effort));
+	row('Model source', inherited(entry.modelSource));
 	row('Thinking', entry.thinking ?? 'off');
 	row('Read-only', String(entry.readOnly ?? false));
 	row('Save to History', String(entry.saveToHistory ?? false));

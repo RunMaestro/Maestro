@@ -16,6 +16,15 @@ vi.mock('../../../cli/services/storage', () => ({
 	getSessionById: vi.fn(),
 	readHarnessTierDefaults: vi.fn(() => ({})),
 	readLiveSessions: vi.fn(() => []),
+	readLocalModelEndpoints: vi.fn(() => [
+		{
+			id: 'ollama',
+			name: 'Ollama',
+			kind: 'ollama',
+			baseUrl: 'http://127.0.0.1:11434',
+			enabled: true,
+		},
+	]),
 }));
 vi.mock('../../../cli/output/formatter', () => ({
 	formatError: vi.fn((msg) => `Error: ${msg}`),
@@ -33,6 +42,7 @@ import {
 	tabThinking,
 	tabReadOnly,
 	tabModel,
+	tabModelSource,
 	tabEffort,
 	tabEnterToSend,
 	tabShow,
@@ -358,6 +368,52 @@ describe('tab commands', () => {
 		const getModel = mockTab({ success: true });
 		await tabModel('tab-cccc', 'auto', {});
 		expect(getModel().configPatch).toEqual({ tabId: 'tab-cccc', customModel: 'auto' });
+	});
+
+	describe('tab model-source', () => {
+		it('names a source model for the tab alone, with the context it was given', async () => {
+			const getPayload = mockTab({ success: true });
+			await tabModelSource('tab-cccc', 'ollama:qwen3:latest', { context: '65536' });
+			expect(getPayload().type).toBe('update_session_config');
+			expect(getPayload().configPatch).toEqual({
+				tabId: 'tab-cccc',
+				runOn: {
+					type: 'source',
+					endpointId: 'ollama',
+					model: 'qwen3:latest',
+					contextTokens: 65536,
+				},
+			});
+		});
+
+		it("pins the tab to its provider's own models", async () => {
+			const getPayload = mockTab({ success: true });
+			await tabModelSource('tab-cccc', 'provider', {});
+			expect(getPayload().configPatch).toEqual({ tabId: 'tab-cccc', runOn: { type: 'provider' } });
+		});
+
+		it("sends null for inherit, so the tab follows its agent's model source", async () => {
+			const getPayload = mockTab({ success: true });
+			await tabModelSource('tab-cccc', null, {});
+			expect(getPayload().configPatch).toEqual({ tabId: 'tab-cccc', runOn: null });
+		});
+
+		it('refuses a source that is not saved, sending nothing', async () => {
+			const getPayload = mockTab({ success: true });
+			await expect(tabModelSource('tab-cccc', 'gone:model', { context: '65536' })).rejects.toThrow(
+				'__exit__'
+			);
+			expect(formatError).toHaveBeenCalledWith(expect.stringMatching(/^model source: .*"gone"/));
+			expect(getPayload().configPatch).toBeUndefined();
+		});
+
+		it('refuses --context with inherit', async () => {
+			mockTab({ success: true });
+			await expect(tabModelSource('tab-cccc', null, { context: '65536' })).rejects.toThrow(
+				'__exit__'
+			);
+			expect(formatError).toHaveBeenCalledWith(expect.stringContaining('--context'));
+		});
 	});
 
 	it('"active" targets the agent named by --agent', async () => {

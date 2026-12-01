@@ -115,7 +115,7 @@ export interface ToolbarControlsProps {
 	currentModel?: string;
 	/** Where the model runs when the agent has a model source: the model pill shows it instead. */
 	runOn?: string;
-	/** The agent's model source, when the model menu may list and pick source models. */
+	/** The tab's model source, when the model menu may list and pick source models. */
 	modelSources?: ModelSourceMenuBinding;
 	/** Tooltip for the Auto model choice, when `availableModels` offers it. */
 	autoModelTitle?: string;

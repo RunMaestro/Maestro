@@ -3346,6 +3346,22 @@ maestro-cli tab model <tab-id> opus
 maestro-cli tab model <tab-id> inherit
 ```
 
+## `maestro-cli tab model-source <tab-id> <source>`
+
+Run this tab on a model source: <source id>:<model> (Ollama, LM Studio, the Maestro server), "provider" for its provider's own models, or "inherit" to follow the agent's model source
+
+| Option               | Description                                                           | Default |
+| -------------------- | --------------------------------------------------------------------- | ------- |
+| `-a, --agent <id>`   | Whose active tab, when &lt;tab-id> is "active"                        | -       |
+| `--json`             | Output as JSON (for scripting)                                        | -       |
+| `--context <tokens>` | Context size for a source model (default: where the picker starts it) | -       |
+
+```bash
+maestro-cli tab model-source <tab-id> <source-id>:qwen3:latest
+maestro-cli tab model-source <tab-id> provider
+maestro-cli tab model-source <tab-id> inherit
+```
+
 ## `maestro-cli tab effort <tab-id> <level>`
 
 Override the effort/reasoning level for this tab ("inherit" clears it)

@@ -413,6 +413,7 @@ import {
 	tabThinking,
 	tabReadOnly,
 	tabModel,
+	tabModelSource,
 	tabEffort,
 	tabEnterToSend,
 	tabShow,
@@ -3580,6 +3581,18 @@ tabTargetOptions(tab.command('model <tab-id> <model>'))
 	)
 	.action((tabId, model, options) =>
 		tabModel(tabId, isInheritValue(model) ? null : model, options)
+	);
+
+tabTargetOptions(tab.command('model-source <tab-id> <source>'))
+	.description(
+		'Run this tab on a model source: <source id>:<model> (Ollama, LM Studio, the Maestro server), "provider" for its provider\'s own models, or "inherit" to follow the agent\'s model source'
+	)
+	.option(
+		'--context <tokens>',
+		'Context size for a source model (default: where the picker starts it)'
+	)
+	.action((tabId, source, options) =>
+		tabModelSource(tabId, isInheritValue(source) ? null : source, options)
 	);
 
 tabTargetOptions(tab.command('effort <tab-id> <level>'))

@@ -2166,7 +2166,14 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				tabPatch[key] = value;
 			}
 
-			if (Object.keys(tabPatch).length === 0) {
+			// A tab's own model source (`maestro-cli tab model-source`, the composer's quick
+			// picker): not a plain field, so it is not in the allowlist above. It goes
+			// through the validated `setTabSettings()` below with the model and effort.
+			// `null` drops it so the tab follows the agent's target again.
+			const tabRunOn = 'runOn' in patchObj ? patchObj.runOn : undefined;
+			const setsTabRunOn = 'runOn' in patchObj;
+
+			if (Object.keys(tabPatch).length === 0 && !setsTabRunOn) {
 				window.maestro.process.sendRemoteUpdateSessionConfigResponse(responseChannel, {
 					success: false,
 					error: 'No editable tab fields in patch',
@@ -2182,9 +2189,10 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				return;
 			}
 
-			if ('customModel' in tabPatch || 'customEffort' in tabPatch) {
+			if ('customModel' in tabPatch || 'customEffort' in tabPatch || setsTabRunOn) {
 				try {
 					await useTabStore.getState().setTabSettings(sessionId, targetTabId, {
+						...(setsTabRunOn ? { runOn: tabRunOn ?? null } : {}),
 						...('customModel' in tabPatch
 							? { model: (tabPatch.customModel as string | undefined) ?? null }
 							: {}),
