@@ -1223,6 +1223,9 @@ export class CueEngine {
 	 * `clearQueue` / `clearFanInState` find nothing to delete.
 	 */
 	private finishDrain(): void {
+		// Report drops still inside a coalescing window before metrics reset and
+		// the process exits, as stop() does.
+		this.overflowCoalescer.flush();
 		this.enabled = false;
 		this.startReason = null;
 		if (this.lockHeartbeat) {

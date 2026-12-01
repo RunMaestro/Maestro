@@ -115,6 +115,31 @@ describe('ignoreUnderRoot options', () => {
 		).toBe(false);
 	});
 
+	it('skips a wanted file under a tagged folder when filtering by extension', () => {
+		fs.mkdirSync(path.join(root, 'target', 'doc'), { recursive: true });
+		const ignored = ignoreUnderRoot(root, {
+			skipTaggedCacheDirs: true,
+			onlyFileExtensions: ['.md'],
+		});
+		// With stats a `.md` used to pass the extension check and skip the tag check.
+		expect(ignored(path.join(root, 'target', 'doc', 'README.md'), file)).toBe(true);
+		expect(ignored(path.join(root, 'src', 'README.md'), file)).toBe(false);
+		expect(ignored(path.join(root, 'src', 'app.py'), file)).toBe(true);
+	});
+
+	it('keeps a tagged folder named in keepTaggedDirNames, at any depth', () => {
+		const ignored = ignoreUnderRoot(root, {
+			skipTaggedCacheDirs: true,
+			keepTaggedDirNames: ['TARGET'],
+		});
+		expect(ignored(path.join(root, 'target'), dir)).toBe(false);
+		expect(ignored(path.join(root, 'target', 'debug', 'gen.py'))).toBe(false);
+		// Other tagged folders are still skipped.
+		fs.mkdirSync(path.join(root, 'cache'));
+		fs.writeFileSync(path.join(root, 'cache', 'CACHEDIR.TAG'), 'Signature: x');
+		expect(ignored(path.join(root, 'cache', 'x.py'))).toBe(true);
+	});
+
 	it('re-checks an untagged folder once its answer expires', () => {
 		vi.useFakeTimers({ toFake: ['Date'] });
 		const ignored = ignoreUnderRoot(root, { skipTaggedCacheDirs: true });

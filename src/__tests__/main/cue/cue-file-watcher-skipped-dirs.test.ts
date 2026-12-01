@@ -103,6 +103,17 @@ describe('cue-file-watcher skipped folders (real filesystem)', () => {
 	);
 
 	it(
+		'keeps a tagged folder named after ** in the glob',
+		async () => {
+			expect(await initialAdds(root, '**/target/**/*.py')).toEqual([
+				'target/debug/build/gen.py',
+				'target/doc/page.py',
+			]);
+		},
+		TEST_TIMEOUT_MS
+	);
+
+	it(
 		'fires for a change in the project but not for one inside a cache folder',
 		async () => {
 			const events: CueEvent[] = [];

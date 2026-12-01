@@ -3,11 +3,12 @@
  * glob's static folder and prunes the folders a file.changed watcher skips.
  */
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { scanTaskFilesNow } from '../../../main/cue/cue-task-scanner';
+import { createCueTaskScanner, scanTaskFilesNow } from '../../../main/cue/cue-task-scanner';
+import type { CueEvent } from '../../../main/cue/cue-types';
 
 const TASK = '- [ ] do it\n';
 
@@ -58,6 +59,43 @@ describe('scanTaskFilesNow on a real tree', () => {
 	it('returns nothing when the static folder does not exist yet', () => {
 		expect(scanned('missing/**/*.md')).toEqual([]);
 	});
+
+	it('walks a folder whose name only starts with ..', () => {
+		write('..notes/n.md');
+		expect(scanned('..notes/*.md')).toEqual(['..notes/n.md']);
+	});
+
+	it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+		'hostile: a folder that cannot be listed for one poll keeps its hashes',
+		async () => {
+			const locked = path.join(root, 'tasks', 'sub');
+			write('tasks/sub/x.md');
+			const events: CueEvent[] = [];
+			vi.useFakeTimers({ toFake: ['setTimeout', 'setInterval'] });
+			const stop = createCueTaskScanner({
+				watchGlob: 'tasks/**/*.md',
+				pollMinutes: 1,
+				projectRoot: root,
+				onEvent: (e) => events.push(e),
+				onLog: () => {},
+				triggerName: 'perm',
+			});
+			try {
+				await vi.advanceTimersByTimeAsync(2_000); // seeds both files
+				fs.chmodSync(locked, 0o000);
+				await vi.advanceTimersByTimeAsync(60_000); // sub/ unreadable
+				fs.chmodSync(locked, 0o755);
+				fs.writeFileSync(path.join(locked, 'x.md'), `${TASK}- [ ] another\n`);
+				await vi.advanceTimersByTimeAsync(60_000);
+				// Had its hash been dropped, this change would be seeded in silence.
+				expect(events.map((e) => path.basename(String(e.payload.path)))).toEqual(['x.md']);
+			} finally {
+				stop();
+				fs.chmodSync(locked, 0o755);
+				vi.useRealTimers();
+			}
+		}
+	);
 
 	it('throws when the project root itself cannot be read', () => {
 		expect(() => scanTaskFilesNow(path.join(root, 'nope'), '**/*.md')).toThrow();

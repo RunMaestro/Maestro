@@ -375,7 +375,7 @@ settings:
 
 **Range:** 0-10000. **Default:** 512 (generous buffer; absorbs bursty triggers without overflow toasts).
 
-- Events beyond the queue limit are **dropped** (and surfaced as a "Cue queue overflow" toast). A burst of drops shows one toast for the first drop and then one summary every 5 seconds with the number dropped, per subscription
+- Events beyond the queue limit are **dropped** (and surfaced as a "Cue queue overflow" toast). A burst of drops shows one toast for the first drop, then at most one more toast per 5 seconds per subscription. That toast gives the number dropped when it stands for more than one drop; a window with a single further drop shows it like the first
 - Set to `0` to disable queuing - events that can't run immediately are discarded
 - The current queue depth is visible in the Cue Modal's sessions table
 

@@ -1306,8 +1306,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 					}
 				}
 
-				deps.onLog(
-					'cue',
+				logBurst(
 					draining
 						? `[CUE] Event deferred for "${sessionName}" (engine draining, ${queue.length} in queue)`
 						: `[CUE] Event queued for "${sessionName}" (${queue.length}/${queueSize} in queue, ${currentCount}/${maxConcurrent} concurrent)`
@@ -1473,6 +1472,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 		},
 
 		discardInMemory(): void {
+			burstLog.flush();
 			for (const [runId, run] of activeRuns) {
 				cancelLaunch(runId, run);
 				deps.onAllowSleep?.(`cue:run:${runId}`);

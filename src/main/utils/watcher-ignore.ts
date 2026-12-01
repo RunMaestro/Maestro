@@ -89,6 +89,12 @@ export interface WatchIgnoreOptions {
 	 * {@link TAGGED_CACHE_DIR_RECHECK_MS}).
 	 */
 	skipTaggedCacheDirs?: boolean;
+	/**
+	 * Tagged folders with one of these names are kept even with
+	 * `skipTaggedCacheDirs` on: a glob that names `target` asked for it.
+	 * Compared case-insensitively.
+	 */
+	keepTaggedDirNames?: readonly string[];
 }
 
 /** The file that marks a directory as a cache (https://bford.info/cachedir/). */
@@ -143,6 +149,7 @@ export function ignoreUnderRoot(
 	const extensions = options.onlyFileExtensions;
 	const skipDotfiles = options.skipDotfiles ?? true;
 	const skipTaggedCacheDirs = options.skipTaggedCacheDirs ?? false;
+	const keepTagged = new Set((options.keepTaggedDirNames ?? []).map((name) => name.toLowerCase()));
 	// Folder -> `true` (tagged, forever) or the time an untagged answer expires.
 	const tagCache = new Map<string, true | number>();
 	const isTagged = (dir: string): boolean => {
@@ -169,7 +176,9 @@ export function ignoreUnderRoot(
 		}
 		if (extensions && stats?.isFile()) {
 			const lower = testPath.toLowerCase();
-			return !extensions.some((ext) => lower.endsWith(ext));
+			if (!extensions.some((ext) => lower.endsWith(ext))) return true;
+			// A wanted extension still falls through: a `.md` file inside a
+			// tagged folder is skipped like the rest of that folder.
 		}
 		if (skipTaggedCacheDirs) {
 			// Each folder from the root's child down to the path's parent, plus the
@@ -179,6 +188,7 @@ export function ignoreUnderRoot(
 			let dir = root;
 			for (let i = 0; i < last; i++) {
 				dir = path.join(dir, segments[i]);
+				if (keepTagged.has(segments[i].toLowerCase())) continue;
 				if (isTagged(dir)) return true;
 			}
 		}

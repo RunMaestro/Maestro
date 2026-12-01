@@ -1911,6 +1911,36 @@ describe('createCueRunManager', () => {
 			}
 		});
 
+		it('discardInMemory reports drops still inside a coalescing window', () => {
+			vi.useFakeTimers();
+			try {
+				const deps = createDeps({
+					onCueRun: vi.fn(() => new Promise(() => {})),
+					getSessionSettings: vi.fn(() => ({
+						...defaultSettings,
+						max_concurrent: 1,
+						queue_size: 1,
+					})),
+				});
+				const manager = createCueRunManager(deps);
+				manager.execute('session-1', 'p0', createEvent(), 'sub-0'); // running
+				manager.execute('session-1', 'p1', createEvent(), 'sub-1'); // queued
+				for (let i = 0; i < 10; i++) manager.execute('session-1', 'p', createEvent(), 'storm');
+				const dropLines = () =>
+					(deps.onLog as ReturnType<typeof vi.fn>).mock.calls
+						.map((c) => String(c[1]))
+						.filter((m) => m.includes('dropping oldest event'));
+				expect(dropLines()).toHaveLength(1);
+				// Drain ends with no time passing: the summary must not be lost.
+				manager.discardInMemory();
+				expect(dropLines()).toHaveLength(2);
+				expect(dropLines()[1]).toContain('(9 more in the last 5s)');
+				expect(vi.getTimerCount()).toBe(0);
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
 		it('does NOT invoke onQueueOverflow when capacity is available', () => {
 			const onQueueOverflow = vi.fn();
 			const deps = createDeps({

@@ -103,17 +103,27 @@ const DIRECTORY_STATS = { isFile: () => false };
  * Throws when the project root cannot be read. A static folder that does not
  * exist yet, or that lies outside the project, matches nothing.
  */
-function listMatchingFiles(projectRoot: string, watchGlob: string): string[] {
+interface MatchingFiles {
+	files: string[];
+	/**
+	 * Root-relative folders that could not be listed (a permission error, a
+	 * folder swapped out mid-walk). What lies below them is unknown, not gone.
+	 */
+	unreadableDirs: string[];
+}
+
+function listMatchingFiles(projectRoot: string, watchGlob: string): MatchingFiles {
 	const rootAbs = path.resolve(projectRoot);
 	const isMatch = picomatch(watchGlob);
 	const ignored = cueGlobIgnored(watchGlob, rootAbs);
 	const base = staticWatchBase(watchGlob);
 	const startAbs = base ? path.resolve(rootAbs, ...base.split('/')) : rootAbs;
-	const results: string[] = [];
+	const results: MatchingFiles = { files: [], unreadableDirs: [] };
 
-	// A glob such as `../other/*.md` must not walk outside the project.
+	// A glob such as `../other/*.md` must not walk outside the project. Only a
+	// leading `..` SEGMENT escapes; a folder named `..notes` is inside.
 	const fromRoot = path.relative(rootAbs, startAbs);
-	if (fromRoot.startsWith('..') || path.isAbsolute(fromRoot)) {
+	if (fromRoot === '..' || fromRoot.startsWith(`..${path.sep}`) || path.isAbsolute(fromRoot)) {
 		fs.readdirSync(rootAbs);
 		return results;
 	}
@@ -124,6 +134,10 @@ function listMatchingFiles(projectRoot: string, watchGlob: string): string[] {
 			entries = fs.readdirSync(dir, { withFileTypes: true });
 		} catch (err) {
 			if (dir === rootAbs) throw err;
+			// A static folder that does not exist yet holds nothing to remember.
+			if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+				results.unreadableDirs.push(path.relative(rootAbs, dir));
+			}
 			return;
 		}
 		for (const entry of entries) {
@@ -134,7 +148,7 @@ function listMatchingFiles(projectRoot: string, watchGlob: string): string[] {
 				walk(fullPath);
 			} else if (entry.isFile()) {
 				const relPath = path.relative(rootAbs, fullPath);
-				if (isMatch(relPath)) results.push(relPath);
+				if (isMatch(relPath)) results.files.push(relPath);
 			}
 		}
 	};
@@ -164,7 +178,7 @@ export interface ScannedTaskFile {
 export function scanTaskFilesNow(projectRoot: string, watchGlob: string): ScannedTaskFile[] {
 	const results: ScannedTaskFile[] = [];
 
-	for (const relPath of listMatchingFiles(projectRoot, watchGlob)) {
+	for (const relPath of listMatchingFiles(projectRoot, watchGlob).files) {
 		const absPath = path.resolve(projectRoot, relPath);
 		let content: string;
 		try {
@@ -209,12 +223,18 @@ export function createCueTaskScanner(config: CueTaskScannerConfig): () => void {
 		if (!isActive()) return;
 
 		try {
-			const matchedFiles = listMatchingFiles(projectRoot, watchGlob);
+			const { files: matchedFiles, unreadableDirs } = listMatchingFiles(projectRoot, watchGlob);
 
 			// Forget files that no longer match so the hash map cannot only grow.
+			// A file under a folder that could not be listed this time keeps its
+			// hash: after a transient error, its next change must still compare
+			// against the old content and fire, not be seeded again in silence.
 			const present = new Set(matchedFiles);
+			const unknownPrefixes = unreadableDirs.map((dir) => dir + path.sep);
 			for (const relPath of fileHashes.keys()) {
-				if (!present.has(relPath)) fileHashes.delete(relPath);
+				if (present.has(relPath)) continue;
+				if (unknownPrefixes.some((prefix) => relPath.startsWith(prefix))) continue;
+				fileHashes.delete(relPath);
 			}
 
 			for (const relPath of matchedFiles) {

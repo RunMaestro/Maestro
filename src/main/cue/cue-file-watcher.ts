@@ -66,8 +66,8 @@ export const CUE_WATCH_SKIPPED_DIR_NAMES: readonly string[] = [...LOCAL_IGNORE_D
  * - tagged cache folders (`CACHEDIR.TAG`: Cargo's `target/` and registry, pip,
  *   pytest), see `isTaggedCacheDir`.
  *
- * A glob that names a folder keeps it (`node_modules/foo/*.js`,
- * `.git/HEAD`), and the static folder and its ancestors are never skipped
+ * A glob that names a folder keeps it, tagged or not, at any depth
+ * (`node_modules/foo/*.js`, `.git/HEAD`, `**\/target/**\/*.py`), and the static folder and its ancestors are never skipped
  * (`target/doc/**\/*.html` still watches). Dotfiles are left to the glob itself.
  */
 export function cueGlobIgnored(
@@ -85,6 +85,8 @@ export function cueGlobIgnored(
 		skipDirNames: CUE_WATCH_SKIPPED_DIR_NAMES.filter((name) => !named.has(name.toLowerCase())),
 		skipDotfiles: false,
 		skipTaggedCacheDirs: true,
+		// `**/target/**/*.py` names `target`, so a tagged `target` is kept.
+		keepTaggedDirNames: [...named],
 	};
 	const baseAbs = path.resolve(rootAbs, ...staticWatchBase(watchGlob).split('/').filter(Boolean));
 	// Below the static folder only what lies under it decides, so a glob rooted
