@@ -147,24 +147,34 @@ describe('maestro:createWorktreeSession', () => {
 		expect(worktreeAck).toHaveBeenCalledWith('wt', { success: true, sessionId: 'child' });
 	});
 
-	// The worktree and the agent exist and a retry reuses them, so the answer
-	// names the agent to check instead of calling the create done.
-	it.each(['refused', 'rejected'])(
-		'does not report success when the save is %s',
+	// The worktree and the agent exist and a retry reuses them, so every way the
+	// save can fail gets the one answer that names the agent to check. A bare
+	// error message would leave the caller with no id.
+	it.each(['is refused', 'throws', 'cannot start because the tracked flush throws'])(
+		'answers "created but not saved", with the id, when the save %s',
 		async (failure) => {
 			spawnAddsChild([parent]);
 			const save = vi.mocked(window.maestro.sessions.setMany);
-			if (failure === 'refused') save.mockResolvedValueOnce(false);
-			else save.mockRejectedValueOnce(new Error('write failed'));
+			if (failure === 'is refused') save.mockResolvedValueOnce(false);
+			if (failure === 'throws') save.mockRejectedValueOnce(new Error('write failed'));
+			registerSessionPersistenceFlush(
+				failure.includes('flush')
+					? async () => {
+							throw new Error('flush failed');
+						}
+					: null
+			);
+			try {
+				await createWorktree();
+			} finally {
+				registerSessionPersistenceFlush(null);
+			}
 
-			await createWorktree();
-
+			expect(worktreeAck).toHaveBeenCalledTimes(1);
 			expect(worktreeAck).toHaveBeenCalledWith('wt', {
 				success: false,
 				error:
-					failure === 'refused'
-						? 'Worktree agent child was created but is not saved yet. Check that ID before retrying.'
-						: 'write failed',
+					'Worktree agent child was created but is not saved yet. Check that ID before retrying.',
 			});
 		}
 	);

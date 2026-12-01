@@ -1194,10 +1194,20 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			// a child with no stored record is written.
 			//
 			// The worktree and the agent exist either way, and a retry reuses them,
-			// so a refused save answers with the id to check.
-			await flushSessionPersistenceNow(useSessionStore.getState().sessions);
-			const child = selectSessionById(newSessionId)(useSessionStore.getState());
-			if (!child || (await window.maestro.sessions.setMany([child], [], [child])) === false) {
+			// so a save that is refused, or that throws, answers with the id to check.
+			// A throw is unexpected, so it is reported as well.
+			let saved = false;
+			try {
+				await flushSessionPersistenceNow(useSessionStore.getState().sessions);
+				const child = selectSessionById(newSessionId)(useSessionStore.getState());
+				saved = !!child && (await window.maestro.sessions.setMany([child], [], [child])) !== false;
+			} catch (saveError) {
+				captureException(saveError, {
+					extra: { event: 'maestro:createWorktreeSession', newSessionId },
+				});
+				logger.error('[Remote] Failed to save new worktree agent:', undefined, saveError);
+			}
+			if (!saved) {
 				window.maestro.process.sendRemoteCreateWorktreeSessionResponse(responseChannel, {
 					success: false,
 					error: `Worktree agent ${newSessionId} was created but is not saved yet. Check that ID before retrying.`,
