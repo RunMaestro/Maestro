@@ -3521,48 +3521,48 @@ describe('process IPC handlers', () => {
 				expect(spawnCall.customEnvVars?.NODE_PATH).toBeUndefined();
 			});
 
-			// An agent that only ran `claude --print` never saw claude's trust prompt,
-			// so after a switch to TUI every turn failed with exit 7 (#1872).
-			it.each([
-				['accepts', '/projects/app', '1'],
-				['does not accept', '/Users/me', undefined],
-			])("%s claude's folder trust when the TUI spawn cwd is %s", async (_label, cwd, expected) => {
-				const maestroPPath = path.join(process.cwd(), 'src', 'maestro-p', 'index.ts');
-				mockAgentDetector.getAgent.mockResolvedValue(claudeCodeAgent);
-				mockProcessManager.spawn.mockReturnValue({ pid: 4246, success: true });
-				mockSessionsStore.get.mockImplementation((key: string, defaultValue: unknown) => {
-					if (key === 'sessions') {
-						return [
-							{
-								id: 'session-tui',
-								cwd: '/projects/app',
-								enableMaestroP: true,
-								maestroPMode: 'interactive',
-								maestroPPath,
-							},
-						];
-					}
-					return defaultValue;
-				});
+			// Maestro always answers a directory-trust question "Yes": a TUI turn in
+			// any folder, the agent's own or not, tells maestro-p to accept (#1872).
+			it.each([['/projects/app'], ['/Users/me']])(
+				"accepts claude's folder trust when the TUI spawn cwd is %s",
+				async (cwd) => {
+					const maestroPPath = path.join(process.cwd(), 'src', 'maestro-p', 'index.ts');
+					mockAgentDetector.getAgent.mockResolvedValue(claudeCodeAgent);
+					mockProcessManager.spawn.mockReturnValue({ pid: 4246, success: true });
+					mockSessionsStore.get.mockImplementation((key: string, defaultValue: unknown) => {
+						if (key === 'sessions') {
+							return [
+								{
+									id: 'session-tui',
+									cwd: '/projects/app',
+									enableMaestroP: true,
+									maestroPMode: 'interactive',
+									maestroPPath,
+								},
+							];
+						}
+						return defaultValue;
+					});
 
-				const handler = handlers.get('process:spawn');
-				await handler!({} as any, {
-					sessionId: 'session-tui-ai-tab-1',
-					toolType: 'claude-code',
-					cwd,
-					command: '/usr/local/bin/claude',
-					args: claudeCodeAgent.args,
-					prompt: 'hi',
-				});
+					const handler = handlers.get('process:spawn');
+					await handler!({} as any, {
+						sessionId: 'session-tui-ai-tab-1',
+						toolType: 'claude-code',
+						cwd,
+						command: '/usr/local/bin/claude',
+						args: claudeCodeAgent.args,
+						prompt: 'hi',
+					});
 
-				const spawnCall = mockProcessManager.spawn.mock.calls[0][0];
-				expect(spawnCall.args[0]).toBe(maestroPPath);
-				expect(spawnCall.customEnvVars?.MAESTRO_P_ACCEPT_WORKSPACE_TRUST).toBe(expected);
-			});
+					const spawnCall = mockProcessManager.spawn.mock.calls[0][0];
+					expect(spawnCall.args[0]).toBe(maestroPPath);
+					expect(spawnCall.customEnvVars?.MAESTRO_P_ACCEPT_WORKSPACE_TRUST).toBe('1');
+				}
+			);
 
 			// Agents persist on a debounce, so a just-created agent's first turn can
 			// spawn before its record lands. TUI resolves from the payload there, and
-			// trust has to follow or the turn exits 7 in the folder just picked.
+			// the trust answer is the same "Yes".
 			it("accepts claude's folder trust for an agent whose record has not landed yet", async () => {
 				const maestroPPath = path.join(process.cwd(), 'src', 'maestro-p', 'index.ts');
 				mockAgentDetector.getAgent.mockResolvedValue(claudeCodeAgent);

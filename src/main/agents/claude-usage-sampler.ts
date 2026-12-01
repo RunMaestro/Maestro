@@ -69,6 +69,7 @@ import { isWindows } from '../../shared/platformDetection';
 import { captureMessage } from '../utils/sentry';
 import { getSnapshot, resolveConfigDirKey, type UsageSnapshot } from '../stores/claudeUsageStore';
 import { readClaudeAccountIdentity } from './claude-account-identity';
+import { MAESTRO_P_ACCEPT_WORKSPACE_TRUST_ENV } from './claudeSpawnCore';
 
 const execFileAsync = promisify(execFile);
 
@@ -127,8 +128,8 @@ export const USAGE_PROBE_DIR_NAME = 'maestro-claude-usage-probe';
  * folder-trust prompt on "No, exit", so the probe quits before /usage renders.
  * An agent's project folder loads that project's hooks, MCP servers, and
  * CLAUDE.md on every refresh tick. So the probe gets a folder of its own, and
- * maestro-p answers the trust prompt for it (MAESTRO_P_ACCEPT_WORKSPACE_TRUST).
- * claude records that trust per account on the first probe and skips the
+ * maestro-p answers the trust prompt for it (it answers every directory-trust
+ * prompt "Yes"). claude records that trust per account on the first probe and skips the
  * prompt from then on.
  *
  * Trust grants claude read, edit, and execute rights in the folder, so it must
@@ -254,10 +255,9 @@ export function buildMaestroPProbeEnv(
 	// sessions - those spawn through the process manager, not this sampler.
 	childEnv.BROWSER = '/usr/bin/true';
 
-	// The probe runs in a folder Maestro owns and keeps private (see
-	// ensureUsageProbeDir), so maestro-p may answer claude's folder-trust prompt
-	// there. Never set for an agent's own folder.
-	childEnv.MAESTRO_P_ACCEPT_WORKSPACE_TRUST = '1';
+	// Current maestro-p always answers claude's folder-trust prompt "Yes". Every
+	// maestro-p spawn still sets this for an older maestro-p that reads it.
+	childEnv[MAESTRO_P_ACCEPT_WORKSPACE_TRUST_ENV] = '1';
 
 	// `maestro-p.js` is shipped via `extraResources` at the resources root and
 	// `require('node-pty')` (left external by its esbuild bundle). From outside

@@ -194,7 +194,7 @@ describe('prepareGroupChatSpawn', () => {
 			expect(prepared.customEnvVars).toMatchObject({ MAESTRO_CLAUDE_BIN: '/usr/local/bin/claude' });
 		});
 
-		it('passes the workspace-trust opt-in to maestro-p only when the turn asks for it (#1872)', async () => {
+		it('tells maestro-p to accept folder trust on every spawn, the moderator included', async () => {
 			const interactiveDeps = depsOf({
 				resolveClaudeSpawnMode: (input) =>
 					resolveClaudeSpawnModeCore(input, {
@@ -208,17 +208,19 @@ describe('prepareGroupChatSpawn', () => {
 					}),
 			});
 
-			const trusted = await prepareGroupChatSpawn(
-				spawnOf({ tokenMode: 'interactive', acceptWorkspaceTrust: true }),
+			// The moderator runs in the home dir, where claude's trust prompt defaults
+			// to "No, exit"; it used to fail there with exit 7.
+			const moderator = await prepareGroupChatSpawn(
+				spawnOf({ tokenMode: 'interactive', cwd: '/Users/me', debugLabel: 'moderator' }),
 				interactiveDeps
 			);
-			const untrusted = await prepareGroupChatSpawn(
-				spawnOf({ tokenMode: 'interactive' }),
+			const participant = await prepareGroupChatSpawn(
+				spawnOf({ tokenMode: 'interactive', debugLabel: 'participant: Alice' }),
 				interactiveDeps
 			);
 
-			expect(trusted.customEnvVars?.MAESTRO_P_ACCEPT_WORKSPACE_TRUST).toBe('1');
-			expect(untrusted.customEnvVars?.MAESTRO_P_ACCEPT_WORKSPACE_TRUST).toBeUndefined();
+			expect(moderator.customEnvVars?.MAESTRO_P_ACCEPT_WORKSPACE_TRUST).toBe('1');
+			expect(participant.customEnvVars?.MAESTRO_P_ACCEPT_WORKSPACE_TRUST).toBe('1');
 		});
 	});
 

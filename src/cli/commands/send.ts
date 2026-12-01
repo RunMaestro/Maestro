@@ -677,8 +677,6 @@ export async function send(
 					...(nativeControl
 						? { harnessControlMode: 'native' as const, nativeSessionId: agent.id }
 						: {}),
-					// The turn runs in the agent's own cwd (#1872).
-					acceptWorkspaceTrust: true,
 				});
 				return autoTurn ? { ...spawned, auto: autoTurnReport(autoTurn) } : spawned;
 			},

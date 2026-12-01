@@ -60,8 +60,21 @@ const GIT_REPOSITORY_ENV_VARS = [
 // that agent's shell (a pre-push hook, an agent running the tests) inherits
 // them, and code under test that reads them then behaves as if it were the
 // host's spawn: `MAESTRO_CLAUDE_BIN` made a turn look like it ran under
-// maestro-p and broke run-agent-turn's API-fallback case.
-const HOST_AGENT_ENV_VARS = ['MAESTRO_CLAUDE_BIN'];
+// maestro-p and broke run-agent-turn's API-fallback case. The caller identity
+// (`MAESTRO_CALLER_*`) made `ask` attach the agent's own caller fields and broke
+// peer-targets' "no local caller fields" case; `MAESTRO_USER_DATA` would point a
+// suite at the user's live data directory.
+const HOST_AGENT_ENV_VARS = [
+	'MAESTRO_CLAUDE_BIN',
+	'MAESTRO_CALLER_AGENT_ID',
+	'MAESTRO_CALLER_TAB_ID',
+	'MAESTRO_CALLER_AUTORUN_ID',
+	'MAESTRO_CALLER_RUN_PROOF_FILE',
+	'MAESTRO_CONSULT_CHAIN',
+	'MAESTRO_CONSULT_DEPTH',
+	'MAESTRO_QUERY_SOURCE',
+	'MAESTRO_USER_DATA',
+];
 for (const name of [...GIT_REPOSITORY_ENV_VARS, ...HOST_AGENT_ENV_VARS]) {
 	delete process.env[name];
 }
@@ -97,7 +110,7 @@ export default defineConfig({
 				test: {
 					name: 'jsdom',
 					environment: 'jsdom',
-					setupFiles: ['./src/__tests__/setup.ts'],
+					setupFiles: ['./src/__tests__/setup.ts', './src/__tests__/setup-folder-trust.ts'],
 					// NOTE: stays on the forks pool. threads is ~19% faster here but
 					// intermittently SEGFAULTS the run (native addons loaded from
 					// multiple worker threads in one process are not context-aware).
@@ -110,6 +123,7 @@ export default defineConfig({
 				test: {
 					name: 'node',
 					environment: 'node',
+					setupFiles: ['./src/__tests__/setup-folder-trust.ts'],
 					// include matches .ts only, so .tsx files can never land here.
 					include: ['src/**/*.{test,spec}.ts'],
 					exclude: [...sharedExclude, ...jsdomOnlyTs],

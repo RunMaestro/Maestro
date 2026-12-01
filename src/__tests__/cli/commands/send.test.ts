@@ -535,7 +535,6 @@ describe('send command', () => {
 				readOnlyMode: undefined,
 				signal: expect.any(AbortSignal),
 				consultChain: TARGET_CHAIN,
-				acceptWorkspaceTrust: true,
 			}
 		);
 
@@ -589,7 +588,6 @@ describe('send command', () => {
 				readOnlyMode: undefined,
 				signal: expect.any(AbortSignal),
 				consultChain: TARGET_CHAIN,
-				acceptWorkspaceTrust: true,
 			}
 		);
 
@@ -662,7 +660,6 @@ describe('send command', () => {
 				readOnlyMode: undefined,
 				signal: expect.any(AbortSignal),
 				consultChain: TARGET_CHAIN,
-				acceptWorkspaceTrust: true,
 			}
 		);
 	});
@@ -686,7 +683,6 @@ describe('send command', () => {
 			signal: expect.any(AbortSignal),
 			readOnlyMode: undefined,
 			consultChain: TARGET_CHAIN,
-			acceptWorkspaceTrust: true,
 		});
 	});
 
@@ -711,7 +707,6 @@ describe('send command', () => {
 				readOnlyMode: true,
 				signal: expect.any(AbortSignal),
 				consultChain: TARGET_CHAIN,
-				acceptWorkspaceTrust: true,
 			}
 		);
 	});

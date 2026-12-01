@@ -246,27 +246,26 @@ describe('groomContext', () => {
 			expect(args[args.indexOf('--max-wait') + 1]).toBe('60');
 		});
 
-		// AI command mode can be the first TUI spawn in an agent's folder, and
-		// claude's trust prompt there defaults to "No, exit" (#1872).
-		it.each([
-			['accepts', true, '1'],
-			['does not accept', undefined, undefined],
-		])("%s claude's folder trust when the caller opts in: %s", async (_label, opt, expected) => {
-			await groomContext(
-				{
-					projectRoot: '/project',
-					agentType: 'claude-code',
-					prompt: 'summarize',
-					claudeTokenSource: { enableMaestroP: true, maestroPMode: 'interactive', maestroPPath },
-					acceptWorkspaceTrust: opt,
-				},
-				mockPM,
-				createMockAgentDetector(tuiAgent())
-			);
+		// AI command mode can be the first TUI spawn in a folder, and claude's
+		// trust prompt can default to "No, exit" there. Maestro always says yes.
+		it.each([['/project'], ['/Users/me']])(
+			"accepts claude's folder trust on a TUI spawn in %s",
+			async (projectRoot) => {
+				await groomContext(
+					{
+						projectRoot,
+						agentType: 'claude-code',
+						prompt: 'summarize',
+						claudeTokenSource: { enableMaestroP: true, maestroPMode: 'interactive', maestroPPath },
+					},
+					mockPM,
+					createMockAgentDetector(tuiAgent())
+				);
 
-			const env = mockPM._lastSpawnConfig!.customEnvVars as Record<string, string> | undefined;
-			expect(env?.MAESTRO_P_ACCEPT_WORKSPACE_TRUST).toBe(expected);
-		});
+				const env = mockPM._lastSpawnConfig!.customEnvVars as Record<string, string> | undefined;
+				expect(env?.MAESTRO_P_ACCEPT_WORKSPACE_TRUST).toBe('1');
+			}
+		);
 
 		it('stays on claude --print when the agent is set to API', async () => {
 			await groomContext(

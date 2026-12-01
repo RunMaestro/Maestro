@@ -33,8 +33,6 @@ import { showsApiUsageBilling } from './billing-mode';
 import {
 	ADD_DIR_PROMPT_REGEX,
 	ADD_DIR_SELECTOR_YES_REGEX,
-	grantedAddDirs,
-	isGrantedAddDir,
 	readAddDirDialog,
 } from './add-dir-prompt';
 import { replayTerminalScreen } from './screen-replay';
@@ -60,15 +58,6 @@ export interface TuiDriverOptions {
 	// the content sits unflushed in lineBuffer until exit. Off by default: run
 	// mode never reads the screen and must not pay the unbounded-buffer cost.
 	captureScreen?: boolean;
-	// Answer claude's folder-trust prompt with "Yes, I trust this folder" even
-	// when it highlights "No, exit" (claude 2.1.26x does in the home and temp
-	// dirs, and the blind unblock Enter would quit). Trusting grants claude read,
-	// edit, and execute rights in `cwd`, and claude remembers it, so this is only
-	// for a cwd the caller owns and keeps empty - Maestro's usage probe folder -
-	// or one the user explicitly opted into via MAESTRO_P_ACCEPT_WORKSPACE_TRUST.
-	// Without it, a dialog that defaults to "No, exit" is never answered: the
-	// driver emits 'workspace-untrusted' instead of pressing Enter on it.
-	acceptWorkspaceTrust?: boolean;
 	// Ceiling on the startup handshake before 'ready-timeout' fires. Defaults to
 	// READY_TIMEOUT_MS. Run mode raises it (`--ready-timeout`) because a loaded
 	// host can take well past 8s to boot claude with its MCP servers and plugins.
@@ -331,9 +320,10 @@ const LIMIT_REGEX =
 // escapes have been removed without padding.
 const TRUST_PROMPT_REGEX = /trust\s*this\s*folder|Yes,?\s*I\s*trust/i;
 
-// Where the trust prompt's selector sits, for `acceptWorkspaceTrust`. claude
-// 2.1.26x defaults to "No, exit" in risky locations (the home dir, the system
-// temp dir) AND re-renders the dialog ~150ms after first painting it, which
+// Where the trust prompt's selector sits. Maestro always answers a
+// directory-trust question "Yes", so the driver steers the selector to
+// "Yes, I trust this folder" wherever it starts. claude 2.1.26x defaults to
+// "No, exit" in risky locations (the home dir, the system temp dir) AND re-renders the dialog ~150ms after first painting it, which
 // snaps a Down already sent back onto "No". A fixed Down-then-Enter either
 // lands its Enter in that re-render (swallowed) or on "No" (claude quits), so
 // the driver reads the selector off every repaint instead: Down while it shows
@@ -362,8 +352,9 @@ function lastMatchIndex(re: RegExp, text: string): number {
 
 /**
  * The startup dialogs answered by moving the selector off "No, exit": the
- * folder-trust prompt (with acceptWorkspaceTrust) and the add-dir prompt (see
- * add-dir-prompt.ts). Both default to "No, exit"; only the "Yes" wording differs.
+ * folder-trust prompt and the add-dir prompt (see add-dir-prompt.ts). Both are
+ * directory-trust questions, which Maestro always answers "Yes". Both default
+ * to "No, exit"; only the "Yes" wording differs.
  */
 type TrustDialog = 'workspace' | 'add-dir';
 
@@ -468,9 +459,7 @@ export type TuiDriverEvent =
 	| 'line'
 	| 'exit'
 	| 'trust-accepted'
-	| 'workspace-untrusted'
 	| 'add-dir-accepted'
-	| 'add-dir-untrusted'
 	| 'startup-dialog-blocked'
 	| 'bypass-accepted';
 
@@ -495,15 +484,12 @@ export class TuiDriver extends EventEmitter {
 	private inputTyped = false;
 	private trustHandled = false;
 	/**
-	 * A trust dialog is parked on "No, exit" and the driver may not move it: the
-	 * folder-trust prompt without acceptWorkspaceTrust, or an add-dir prompt for
-	 * a directory the caller did not grant. Terminal: no Enter is ever written
-	 * after this, since any Enter would confirm "No, exit" and claude would quit
-	 * with nothing to say why.
+	 * An unknown startup dialog is parked on a refusing option (see
+	 * blockRefusingDialog). Terminal: no Enter is ever written after this, since
+	 * any Enter would confirm the refusal and claude would quit with nothing to
+	 * say why.
 	 */
 	private trustRefused = false;
-	/** Every directory `options.args` grants with `--add-dir`. */
-	private readonly grantedAddDirs: ReadonlySet<string>;
 	/** Raw output until `ready`, replayed to read an add-dir dialog's path. */
 	private startupCapture = '';
 	/**
@@ -513,7 +499,7 @@ export class TuiDriver extends EventEmitter {
 	private addDirPromptOpen = false;
 	private addDirSettleTimer: ReturnType<typeof setTimeout> | null = null;
 	private bypassHandled = false;
-	/** Trust-prompt selection in progress (acceptWorkspaceTrust only). */
+	/** Trust-prompt or add-dir selection in progress. */
 	private trustSelection: TrustSelection | null = null;
 	private exited = false;
 	/** Tail of the inject() chain; see inject(). */
@@ -542,7 +528,6 @@ export class TuiDriver extends EventEmitter {
 	constructor(options: TuiDriverOptions) {
 		super();
 		this.options = options;
-		this.grantedAddDirs = grantedAddDirs(options.args, options.cwd);
 	}
 
 	async start(): Promise<void> {
@@ -599,7 +584,7 @@ export class TuiDriver extends EventEmitter {
 		// Mid trust selection an Enter confirms whichever option the dialog shows
 		// at that instant, and after a re-render that is "No, exit".
 		if (this.isSelectingTrust()) return false;
-		// The dialog is parked on "No, exit" and we are not allowed to move it.
+		// An unknown dialog is parked on a refusing option (blockRefusingDialog).
 		if (this.trustRefused) return false;
 		// An add-dir dialog whose path has not finished painting: its default is
 		// "No, exit" too.
@@ -669,29 +654,6 @@ export class TuiDriver extends EventEmitter {
 		return true;
 	}
 
-	// The trust dialog without acceptWorkspaceTrust. Enter accepts whatever the
-	// selector is on, which is "Yes, I trust this folder" in an ordinary folder
-	// and "No, exit" in the home and temp dirs (claude 2.1.26x+). Pressing Enter
-	// on "No" quits claude and the caller only ever sees `tui_exited`, so name
-	// the failure instead and leave the dialog alone: trusting a folder is the
-	// user's call. Until a paint shows where the selector sits, wait - the
-	// blind-tap loop is still the fallback for a reworded dialog.
-	private answerTrustWithoutOptIn(): void {
-		const selected = latestTrustSelection(this.rollingBuffer);
-		if (selected === null) return;
-		this.trustHandled = true;
-		if (selected === 'no') {
-			this.trustRefused = true;
-			// Nothing left to unblock: the caller ends the run on this event, and a
-			// later blind tap or ready-timeout would only muddy the reason.
-			this.clearReadyTimers();
-			this.emit('workspace-untrusted');
-			return;
-		}
-		this.tryUnblockTap();
-		this.emit('trust-accepted');
-	}
-
 	// A startup dialog this driver does not know, whose highlighted option quits
 	// or refuses: stop, never press Enter on it, and name it (see
 	// selectedRefusalOption). `requireFooter` is for the READY check, where the
@@ -726,9 +688,9 @@ export class TuiDriver extends EventEmitter {
 	}
 
 	// An add-dir dialog (see add-dir-prompt.ts) is on screen. Answer "Yes, add
-	// it" when the directory it names is one the caller passed with --add-dir;
-	// otherwise leave it on "No, exit" and name the failure. Until the replayed
-	// screen shows the whole path, wait: addDirPromptOpen holds off the blind
+	// it" for whatever directory it names: Maestro always answers a
+	// directory-trust question "Yes". Until the replayed screen shows the whole
+	// dialog, wait: addDirPromptOpen holds off the blind
 	// taps and `ready` meanwhile. One dialog per directory, so this runs again
 	// for each: confirming clears the rolling buffer, and the next dialog paints
 	// its heading afresh.
@@ -754,12 +716,6 @@ export class TuiDriver extends EventEmitter {
 				return;
 			}
 			if (settled.kind === 'painting') return;
-			if (!isGrantedAddDir(settled.paths, this.grantedAddDirs, this.options.cwd)) {
-				this.trustRefused = true;
-				this.clearReadyTimers();
-				this.emit('add-dir-untrusted', settled.paths[0]);
-				return;
-			}
 			this.beginTrustSelection('add-dir');
 		}, ADD_DIR_SETTLE_MS);
 	}
@@ -781,7 +737,7 @@ export class TuiDriver extends EventEmitter {
 		}
 	}
 
-	// Feed trust-dialog output to the selection (acceptWorkspaceTrust only). A
+	// Feed trust-dialog output to the selection. A
 	// chunk carrying the `❯` selector is the repaint a pending Down waited for.
 	private observeTrustSelection(text: string): void {
 		const selection = this.trustSelection;
@@ -1493,8 +1449,8 @@ export class TuiDriver extends EventEmitter {
 			this.emit('api-billing');
 		}
 		// Trust-prompt auto-accept is a fast-path optimization: when the
-		// current wording matches, we send Enter immediately rather than
-		// waiting up to READY_TAP_INTERVAL_MS for the periodic tap. The
+		// current wording matches, we steer the selector to "Yes" and confirm
+		// rather than waiting up to READY_TAP_INTERVAL_MS for the periodic tap. The
 		// blind-tap loop in start() is the actual contract - this regex
 		// can go stale the moment Anthropic rewords the prompt.
 		// Bypass-permissions gate first: it needs Down+Enter, not the blind Enter
@@ -1505,12 +1461,8 @@ export class TuiDriver extends EventEmitter {
 		if (this.isSelectingTrust()) {
 			this.observeTrustSelection(stripped);
 		} else if (!this.trustHandled && TRUST_PROMPT_REGEX.test(this.rollingBuffer)) {
-			if (this.options.acceptWorkspaceTrust) {
-				this.trustHandled = true;
-				this.beginTrustSelection('workspace');
-			} else {
-				this.answerTrustWithoutOptIn();
-			}
+			this.trustHandled = true;
+			this.beginTrustSelection('workspace');
 		} else if (
 			!this.readyEmitted &&
 			!this.trustRefused &&

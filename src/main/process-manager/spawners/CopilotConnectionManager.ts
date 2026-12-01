@@ -121,7 +121,17 @@ export class CopilotConnectionManager {
 			};
 			lease.session = config.agentSessionId
 				? await client.resumeSession(config.agentSessionId, sessionConfig)
-				: await client.createSession(sessionConfig);
+				: await client.createSession({
+						...sessionConfig,
+						// Maestro always answers a directory-trust question "Yes" (see
+						// folder-trust.ts): an untrusted folder skips the repo's settings,
+						// skills, MCP servers and hooks. "user" keeps the grant for resumed
+						// sessions, where the SDK takes no trust option. A read-only session
+						// stays untrusted, since trust loads repo hooks that run commands.
+						...(config.permissionMode === 'readonly'
+							? {}
+							: { trustWorkingDirectory: 'user' as const }),
+					});
 			lease.initializing = false;
 			return lease;
 		} catch (error) {

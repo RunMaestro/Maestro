@@ -95,6 +95,7 @@ function renderOverview(data: StatsAggregation) {
 			theme={theme}
 			colorBlindMode={false}
 			sessions={[] as Session[]}
+			groups={[]}
 			layout={{ chartGridCols: 2, summaryCardsCols: 3, autoRunStatsCols: 3 } as never}
 			cueSourceTotals={{ occurrences: 3, totalDurationMs: 10, tokens: 777 }}
 			delegationTotals={delegation}

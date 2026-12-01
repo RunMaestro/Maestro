@@ -1,5 +1,5 @@
 import { query, type CanUseTool } from '@anthropic-ai/claude-agent-sdk';
-import { antigravitySdkSelection } from '../../shared/antigravityModels';
+import { ANTIGRAVITY_EFFORTS, antigravitySdkSelection } from '../../shared/antigravityModels';
 import {
 	CopilotClient,
 	RuntimeConnection,
@@ -79,6 +79,13 @@ function stringEnvironment(env: NodeJS.ProcessEnv): Record<string, string> {
 	);
 }
 const NATIVE_SDK_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
+const PROVIDER_NATIVE_EFFORTS: Partial<Record<ToolType, ReadonlySet<string>>> = {
+	antigravity: new Set<string>(ANTIGRAVITY_EFFORTS),
+};
+
+function supportedNativeEfforts(toolType: ToolType): ReadonlySet<string> {
+	return PROVIDER_NATIVE_EFFORTS[toolType] ?? NATIVE_SDK_EFFORTS;
+}
 function prepareNativeLaunch(
 	toolType: ToolType,
 	cwd: string,
@@ -115,7 +122,11 @@ function prepareNativeLaunch(
 		querySource: options.querySource,
 		requiredSecrets: options.requiredSecrets,
 	});
-	if (!supportsAcpNativeControl(toolType) && effort && !NATIVE_SDK_EFFORTS.has(effort)) {
+	if (
+		!supportsAcpNativeControl(toolType) &&
+		effort &&
+		!supportedNativeEfforts(toolType).has(effort)
+	) {
 		return { error: `Native SDK does not support effort '${effort}'` };
 	}
 	if (!result.ok) return { error: result.error };

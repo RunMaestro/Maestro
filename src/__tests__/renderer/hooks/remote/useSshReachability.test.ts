@@ -1,10 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderHook, waitFor } from '@testing-library/react';
 
-vi.mock('../../../../renderer/contexts/WindowContext', () => ({
-	useIsLifecycleOwner: () => true,
-}));
-
 const notifyToast = vi.fn();
 vi.mock('../../../../renderer/stores/notificationStore', async (importOriginal) => ({
 	...(await importOriginal<object>()),
@@ -89,14 +85,14 @@ describe('useSshReachability', () => {
 		expect(useSshOutageStore.getState().outages).toEqual({});
 	});
 
-	it('announces the recovery of an outage the user saw', () => {
+	it('clears an outage the user saw without a recovery toast', () => {
 		renderHook(() => useSshReachability());
 		push(down);
 		useSshOutageStore.getState().surface('r1');
+		expect(useSshOutageStore.getState().outages.r1).toBeDefined();
 		push(up);
-		expect(notifyToast).toHaveBeenCalledWith(
-			expect.objectContaining({ type: 'success', title: 'SSH connection restored' })
-		);
+		expect(notifyToast).not.toHaveBeenCalled();
+		expect(useSshOutageStore.getState().outages).toEqual({});
 	});
 
 	it('drops a cleared outage (the remote was deleted) without a recovery toast', () => {
@@ -108,34 +104,14 @@ describe('useSshReachability', () => {
 		expect(useSshOutageStore.getState().outages).toEqual({});
 	});
 
-	it('announces a host coming back through the same toast, naming the host (ssh worked throughout)', () => {
+	it('clears a host outage the user saw without a recovery toast (ssh worked throughout)', () => {
 		renderHook(() => useSshReachability());
 		push({ ...down, cause: 'host', message: 'The Maestro host on "pedtome" stopped answering.' });
 		useSshOutageStore.getState().surface('r1');
 		push({ ...up, cause: 'host' });
-		expect(notifyToast).toHaveBeenCalledWith({
-			type: 'success',
-			title: 'Host connection restored',
-			message: 'The Maestro host on "pedtome" is reachable again.',
-		});
+		expect(notifyToast).not.toHaveBeenCalled();
 		// The dialog closes with it.
 		expect(useSshOutageStore.getState().outages).toEqual({});
-	});
-
-	it('words the SSH and the host recovery from one place, the same shape for both', () => {
-		renderHook(() => useSshReachability());
-		for (const cause of [undefined, 'host'] as const) {
-			notifyToast.mockReset();
-			push({ ...down, ...(cause ? { cause } : {}) });
-			useSshOutageStore.getState().surface('r1');
-			push({ ...up, ...(cause ? { cause } : {}) });
-			expect(notifyToast).toHaveBeenCalledTimes(1);
-			expect(Object.keys(notifyToast.mock.calls[0][0]).sort()).toEqual([
-				'message',
-				'title',
-				'type',
-			]);
-		}
 	});
 
 	it('drops every host outage, with no toast, when the Federation mirror resets; an SSH outage stays', () => {

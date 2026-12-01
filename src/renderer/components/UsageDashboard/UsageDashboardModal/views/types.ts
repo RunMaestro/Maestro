@@ -1,6 +1,6 @@
 import type { KeyboardEvent } from 'react';
 import type { StatsAggregation, StatsTimeRange } from '../../../../../shared/stats-types';
-import type { Session, Theme } from '../../../../types';
+import type { Group, Session, Theme } from '../../../../types';
 import type { CueSourceTotals } from '../../SourceDistributionChart';
 import type { DelegationDay, DelegationTotals } from '../../../../../shared/delegation';
 import type { SectionId } from '../sections';
@@ -24,6 +24,8 @@ export interface StatsViewProps extends DashboardViewBaseProps {
 
 export interface OverviewViewProps extends StatsViewProps {
 	sessions: Session[];
+	/** For the Agents card's shown / hidden split (hidden-group rule). */
+	groups: Group[];
 	layout: UsageDashboardLayout;
 	cueSourceTotals: CueSourceTotals | null;
 	/** Interactive vs autonomous split for the SELECTED range. */

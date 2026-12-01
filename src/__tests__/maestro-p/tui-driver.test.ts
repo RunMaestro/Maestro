@@ -256,7 +256,16 @@ describe('TuiDriver', () => {
 	});
 
 	describe("'trust-accepted' event (b')", () => {
-		it('auto-sends Enter and emits trust-accepted when the trust prompt arrives', async () => {
+		// Maestro always answers a directory-trust question "Yes". Where claude
+		// already highlights "Yes" the driver confirms it once the selection holds.
+		beforeEach(() => {
+			vi.useFakeTimers();
+		});
+		afterEach(() => {
+			vi.useRealTimers();
+		});
+
+		it('confirms "Yes" and emits trust-accepted when the trust prompt arrives', async () => {
 			const driver = await makeDriver();
 			const trustHandler = vi.fn();
 			driver.on('trust-accepted', trustHandler);
@@ -266,6 +275,8 @@ describe('TuiDriver', () => {
 			feed(
 				'Accessingworkspace:\n\nQuicksafetycheck:Isthisaprojectyoucreatedoroneyoutrust?\n\n❯1.Yes,Itrustthisfolder\n2.No,exit\n'
 			);
+			expect(mockPtyProcess.write).not.toHaveBeenCalled();
+			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
 			expect(trustHandler).toHaveBeenCalledTimes(1);
 			expect(mockPtyProcess.write).toHaveBeenCalledWith('\r');
 		});
@@ -275,6 +286,7 @@ describe('TuiDriver', () => {
 			const trustHandler = vi.fn();
 			driver.on('trust-accepted', trustHandler);
 			feed('❯ 1. Yes, I trust this folder\n  2. No, exit\n');
+			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
 			expect(trustHandler).toHaveBeenCalledTimes(1);
 			expect(mockPtyProcess.write).toHaveBeenCalledWith('\r');
 		});
@@ -287,8 +299,10 @@ describe('TuiDriver', () => {
 			// now would confirm whichever option the selector turns out to be on.
 			feed('Quick safety check: Is this a project you created or one you trust?\n');
 			feed('  1. Yes, I trust this folder\n');
+			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
 			expect(mockPtyProcess.write).not.toHaveBeenCalled();
 			feed('❯ 1. Yes, I trust this folder\n  2. No, exit\n');
+			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
 			expect(trustHandler).toHaveBeenCalledTimes(1);
 			expect(mockPtyProcess.write).toHaveBeenCalledWith('\r');
 		});
@@ -299,6 +313,7 @@ describe('TuiDriver', () => {
 			driver.on('trust-accepted', trustHandler);
 			feed('❯1.Yes,Itrustthisfolder\n');
 			feed('❯1.Yes,Itrustthisfolder\n');
+			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
 			expect(trustHandler).toHaveBeenCalledTimes(1);
 			// Only one Enter written, even with the redraw.
 			expect(mockPtyProcess.write).toHaveBeenCalledTimes(1);
@@ -310,21 +325,22 @@ describe('TuiDriver', () => {
 			driver.on('trust-accepted', trustHandler);
 			feed('Building trust between modules...\n');
 			feed('I trust the linter to catch this.\n');
+			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
 			expect(trustHandler).not.toHaveBeenCalled();
 		});
 
-		it('does NOT block the ready handshake - both can fire from one feed', async () => {
+		it('lets the ready handshake through once the trust prompt is answered', async () => {
 			const driver = await makeDriver();
 			const trustHandler = vi.fn();
 			const readyHandler = vi.fn();
 			driver.on('trust-accepted', trustHandler);
 			driver.on('ready', readyHandler);
-			// Trust prompt followed (in the same rolling buffer window) by
-			// the real input indicator. Real captures often coalesce many
-			// redraws across short windows, so both regexes should match.
 			feed('❯1.Yes,Itrustthisfolder\n');
-			feed('\r❯ Try "edit <filepath>"\n');
+			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
 			expect(trustHandler).toHaveBeenCalledTimes(1);
+			// The dialog's own `❯` did not count as the input prompt.
+			expect(readyHandler).not.toHaveBeenCalled();
+			feed('\r❯ Try "edit <filepath>"\n');
 			expect(readyHandler).toHaveBeenCalledTimes(1);
 		});
 	});
@@ -386,9 +402,10 @@ describe('TuiDriver', () => {
 		});
 	});
 
-	describe('acceptWorkspaceTrust (usage probe folder)', () => {
-		// claude 2.1.26x defaults the trust prompt to "No, exit" in the temp dir and
-		// re-renders it shortly after painting, snapping a sent Down back to "No".
+	describe('trust prompt defaulting to "No, exit" (home and temp dirs)', () => {
+		// claude 2.1.26x defaults the trust prompt to "No, exit" in the home and
+		// temp dirs and re-renders it shortly after painting, snapping a sent Down
+		// back to "No". Maestro answers "Yes" there too, with no opt-in.
 		const PROMPT_ON_NO =
 			'Quicksafetycheck:Isthisaprojectyoucreatedoroneyoutrust?\n❯No,exit\nYes,Itrustthisfolder\n';
 		const REPAINT_ON_YES = 'No, exit\r❯Yes, I trust this folder\r\n';
@@ -402,20 +419,8 @@ describe('TuiDriver', () => {
 			vi.useRealTimers();
 		});
 
-		async function makeTrustingDriver(): Promise<TuiDriver> {
-			const driver = new TuiDriver({
-				binPath: 'claude',
-				args: [],
-				cwd: '/tmp/maestro-claude-usage-probe',
-				env: {},
-				acceptWorkspaceTrust: true,
-			});
-			await driver.start();
-			return driver;
-		}
-
 		it('moves off "No, exit" and confirms "Yes" once the selection holds', async () => {
-			const driver = await makeTrustingDriver();
+			const driver = await makeDriver();
 			const trustHandler = vi.fn();
 			driver.on('trust-accepted', trustHandler);
 
@@ -431,7 +436,7 @@ describe('TuiDriver', () => {
 		});
 
 		it('selects "Yes" again when a re-render snaps the selector back to "No"', async () => {
-			await makeTrustingDriver();
+			await makeDriver();
 			feed(PROMPT_ON_NO);
 			feed(REPAINT_ON_YES);
 			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS - 100);
@@ -447,7 +452,7 @@ describe('TuiDriver', () => {
 		});
 
 		it('never presses Enter while the selector stays on "No", blind taps included', async () => {
-			await makeTrustingDriver();
+			await makeDriver();
 			feed(PROMPT_ON_NO);
 			// No repaint ever arrives: Downs retry up to the cap, and nothing confirms.
 			vi.advanceTimersByTime(
@@ -458,7 +463,7 @@ describe('TuiDriver', () => {
 		});
 
 		it("does not fire ready on the dialog's own ❯ selector", async () => {
-			const driver = await makeTrustingDriver();
+			const driver = await makeDriver();
 			const readyHandler = vi.fn();
 			driver.on('ready', readyHandler);
 
@@ -470,66 +475,19 @@ describe('TuiDriver', () => {
 			feed('\r❯ Try "edit <filepath>"\n');
 			expect(readyHandler).toHaveBeenCalledTimes(1);
 		});
-	});
 
-	describe('\'workspace-untrusted\' event (trust prompt on "No, exit", no opt-in)', () => {
-		// The home dir and the system temp dir: claude highlights "No, exit".
-		const PROMPT_ON_NO =
-			'Quicksafetycheck:Isthisaprojectyoucreatedoroneyoutrust?\n1.Yes,Itrustthisfolder\n❯2.No,exit\n';
-		const writes = () => mockPtyProcess.write.mock.calls.map((call) => call[0]);
-
-		beforeEach(() => {
-			vi.useFakeTimers();
-		});
-		afterEach(() => {
-			vi.useRealTimers();
-		});
-
-		it('emits workspace-untrusted instead of pressing Enter on "No, exit"', async () => {
+		it('answers "Yes" with "Yes" listed first and "No, exit" highlighted', async () => {
 			const driver = await makeDriver();
-			const untrusted = vi.fn();
 			const trustHandler = vi.fn();
-			driver.on('workspace-untrusted', untrusted);
 			driver.on('trust-accepted', trustHandler);
-			feed(PROMPT_ON_NO);
-			expect(untrusted).toHaveBeenCalledTimes(1);
-			expect(trustHandler).not.toHaveBeenCalled();
-			expect(writes()).toEqual([]);
-		});
-
-		it('never presses Enter afterwards, and neither ready nor ready-timeout fires', async () => {
-			const driver = await makeDriver();
-			const untrusted = vi.fn();
-			const readyHandler = vi.fn();
-			const readyTimeout = vi.fn();
-			driver.on('workspace-untrusted', untrusted);
-			driver.on('ready', readyHandler);
-			driver.on('ready-timeout', readyTimeout);
-			feed('Quick safety check\n  1. Yes, I trust this folder\n❯ 2. No, exit\n');
-			// A redraw of the same dialog is not a second event.
-			feed('❯ 2. No, exit\n');
-			await vi.advanceTimersByTimeAsync(READY_TIMEOUT_MS * 2);
-			expect(untrusted).toHaveBeenCalledTimes(1);
-			// The dialog's own `❯ ` is not claude's input prompt.
-			expect(readyHandler).not.toHaveBeenCalled();
-			expect(readyTimeout).not.toHaveBeenCalled();
-			expect(writes()).toEqual([]);
-		});
-
-		it('is not raised when acceptWorkspaceTrust is set', async () => {
-			const driver = new TuiDriver({
-				binPath: 'claude',
-				args: [],
-				cwd: '/tmp',
-				env: {},
-				acceptWorkspaceTrust: true,
-			});
-			await driver.start();
-			const untrusted = vi.fn();
-			driver.on('workspace-untrusted', untrusted);
-			feed(PROMPT_ON_NO);
-			expect(untrusted).not.toHaveBeenCalled();
+			feed(
+				'Quicksafetycheck:Isthisaprojectyoucreatedoroneyoutrust?\n1.Yes,Itrustthisfolder\n❯2.No,exit\n'
+			);
 			expect(writes()).toEqual(['\x1b[B']);
+			feed('❯ 1. Yes, I trust this folder\r\n  2. No, exit\r\n');
+			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
+			expect(writes()).toEqual(['\x1b[B', '\r']);
+			expect(trustHandler).toHaveBeenCalledTimes(1);
 		});
 	});
 
@@ -625,7 +583,7 @@ describe('TuiDriver', () => {
 		});
 	});
 
-	describe('add-dir prompt (claude 2.1.326+, one dialog per --add-dir directory)', () => {
+	describe('add-dir prompt (claude 2.1.326+, one dialog per added directory)', () => {
 		// As claude paints it: heading, blank, path, blank, body, "No, exit" selected.
 		const dialog = (dir: string) =>
 			`Adding a new directory:\r\n\r\n${dir}\r\n\r\nThis session hasn't worked here before. Is this a directory you created or one you trust?\r\n\r\n❯ No, exit\r\n  Yes, add it\r\n`;
@@ -645,7 +603,7 @@ describe('TuiDriver', () => {
 			return driver;
 		}
 
-		it('answers "Yes, add it" for each granted directory in turn', async () => {
+		it('answers "Yes, add it" for each directory in turn', async () => {
 			const driver = await makeAddDirDriver(['--add-dir', '/work/a', '--add-dir', '/work/b']);
 			const accepted = vi.fn();
 			const readyHandler = vi.fn();
@@ -675,19 +633,20 @@ describe('TuiDriver', () => {
 			expect(readyHandler).toHaveBeenCalledTimes(1);
 		});
 
-		it('refuses a directory it was not given, and never presses Enter on it', async () => {
+		it('also answers "Yes, add it" for a directory not passed with --add-dir', async () => {
+			// Maestro always answers a directory-trust question "Yes": a directory
+			// from a project's settings gets the same answer as an --add-dir one.
 			const driver = await makeAddDirDriver(['--add-dir', '/work/a']);
-			const untrusted = vi.fn();
-			const readyTimeout = vi.fn();
-			driver.on('add-dir-untrusted', untrusted);
-			driver.on('ready-timeout', readyTimeout);
+			const accepted = vi.fn();
+			driver.on('add-dir-accepted', accepted);
 
 			feed(dialog('/work/a-sibling'));
-			await vi.advanceTimersByTimeAsync(READY_TIMEOUT_MS * 2);
-			expect(untrusted).toHaveBeenCalledTimes(1);
-			expect(untrusted).toHaveBeenCalledWith('/work/a-sibling');
-			expect(readyTimeout).not.toHaveBeenCalled();
-			expect(writes()).toEqual([]);
+			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS);
+			expect(writes()).toEqual(['\x1b[B']);
+			feed(REPAINT_ON_YES);
+			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
+			expect(writes()).toEqual(['\x1b[B', '\r']);
+			expect(accepted).toHaveBeenCalledTimes(1);
 		});
 
 		it('reports the dialog as it was drawn when claude quits on it', async () => {
@@ -716,9 +675,9 @@ describe('TuiDriver', () => {
 			// turn as add_dir_untrusted, because --resume repaints the conversation on
 			// the startup screen before the input editor.
 			const driver = await makeAddDirDriver(['--resume', 'abc']);
-			const untrusted = vi.fn();
+			const accepted = vi.fn();
 			const readyHandler = vi.fn();
-			driver.on('add-dir-untrusted', untrusted);
+			driver.on('add-dir-accepted', accepted);
 			driver.on('ready', readyHandler);
 
 			feed(
@@ -727,16 +686,16 @@ describe('TuiDriver', () => {
 			feed('\r\n────────\r\n❯ \r\n────────\r\n');
 			await vi.advanceTimersByTimeAsync(READY_TIMEOUT_MS * 2);
 
-			expect(untrusted).not.toHaveBeenCalled();
+			expect(accepted).not.toHaveBeenCalled();
 			expect(readyHandler).toHaveBeenCalledTimes(1);
 			expect(writes()).toEqual([]);
 		});
 
 		it('starts a resumed conversation that quotes the whole dialog, editor in a later chunk', async () => {
 			const driver = await makeAddDirDriver(['--resume', 'abc']);
-			const untrusted = vi.fn();
+			const accepted = vi.fn();
 			const readyHandler = vi.fn();
-			driver.on('add-dir-untrusted', untrusted);
+			driver.on('add-dir-accepted', accepted);
 			driver.on('ready', readyHandler);
 
 			feed(dialog('/work/elsewhere'));
@@ -745,7 +704,7 @@ describe('TuiDriver', () => {
 			feed('\r\n────────\r\n❯ \r\n────────\r\n');
 			await vi.advanceTimersByTimeAsync(READY_TIMEOUT_MS * 2);
 
-			expect(untrusted).not.toHaveBeenCalled();
+			expect(accepted).not.toHaveBeenCalled();
 			expect(readyHandler).toHaveBeenCalledTimes(1);
 			expect(writes()).toEqual([]);
 		});
@@ -787,21 +746,6 @@ describe('TuiDriver', () => {
 			await vi.advanceTimersByTimeAsync(READY_TAP_INTERVAL_MS * 5);
 			expect(mockPtyProcess.write).toHaveBeenCalledTimes(1);
 			expect(driver).toBeDefined();
-		});
-
-		it('counts the trust-regex fast-path Enter toward the tap budget', async () => {
-			await makeDriver();
-			// Trust prompt arrives immediately - fast-path writes Enter (tap 1/3).
-			feed('❯1.Yes,Itrustthisfolder\n');
-			expect(mockPtyProcess.write).toHaveBeenCalledTimes(1);
-			// Interval still has 2 taps remaining if ready still doesn't match.
-			await vi.advanceTimersByTimeAsync(READY_TAP_INTERVAL_MS);
-			expect(mockPtyProcess.write).toHaveBeenCalledTimes(2);
-			await vi.advanceTimersByTimeAsync(READY_TAP_INTERVAL_MS);
-			expect(mockPtyProcess.write).toHaveBeenCalledTimes(3);
-			// Total budget exhausted.
-			await vi.advanceTimersByTimeAsync(READY_TAP_INTERVAL_MS * 5);
-			expect(mockPtyProcess.write).toHaveBeenCalledTimes(READY_MAX_TAPS);
 		});
 
 		it("emits 'ready-timeout' after READY_TIMEOUT_MS if ready never matches", async () => {

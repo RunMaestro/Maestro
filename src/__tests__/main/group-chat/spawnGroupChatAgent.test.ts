@@ -187,13 +187,16 @@ describe('spawnGroupChatAgent', () => {
 		expect(spawned.args).not.toContain('--max-wait');
 	});
 
-	// #1872: the router opts in only when the participant runs in its own agent cwd.
+	// Maestro always answers a directory-trust question "Yes". The moderator and
+	// synthesis spawns run outside any agent's own folder (often the home dir,
+	// where claude's trust prompt defaults to "No, exit") and used to exit 7.
 	it.each([
-		[true, '1'],
-		[undefined, undefined],
+		['moderator', '/Users/me'],
+		['synthesis', '/Users/me'],
+		['participant: Alice', '/projects/alice'],
 	])(
-		'acceptWorkspaceTrust=%s sets MAESTRO_P_ACCEPT_WORKSPACE_TRUST=%s on the maestro-p spawn',
-		async (acceptWorkspaceTrust, expected) => {
+		'the %s maestro-p spawn in %s carries MAESTRO_P_ACCEPT_WORKSPACE_TRUST=1',
+		async (debugLabel, cwd) => {
 			mockResolve.mockReturnValue({
 				mode: 'interactive',
 				reason: 'auto',
@@ -207,14 +210,14 @@ describe('spawnGroupChatAgent', () => {
 				agent: makeAgent(),
 				command: '/usr/local/bin/claude',
 				args: ['--print', '--', 'hello'],
-				cwd: '/tmp/work',
+				cwd,
 				tokenMode: 'interactive',
-				acceptWorkspaceTrust,
+				debugLabel,
 				processManager,
 			});
 
 			const spawned = spawnSpy.mock.calls[0][0] as { customEnvVars?: Record<string, string> };
-			expect(spawned.customEnvVars?.MAESTRO_P_ACCEPT_WORKSPACE_TRUST).toBe(expected);
+			expect(spawned.customEnvVars?.MAESTRO_P_ACCEPT_WORKSPACE_TRUST).toBe('1');
 		}
 	);
 

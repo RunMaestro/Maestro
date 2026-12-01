@@ -1814,6 +1814,32 @@ html.motion-paused .progress-bar-animated::after {
 }
 
 /*
+ * Settings search card body (SettingsSearch.tsx): its pt-3 is the one gap
+ * between the card header and a section's first visible row. A section brings
+ * top spacing meant for its home tab (pt-4 under a feature tile's sub-tab
+ * strip, a border-t divider, a space-y margin above the first control the
+ * filter left visible; Tailwind 3 space-y skips only [hidden], not
+ * [data-search-hidden]). Drop it here so no card shows a doubled gap. The
+ * padding reset skips a bordered root, whose padding is its own inset.
+ */
+[data-settings-search-section] > :not([data-search-hidden]):not(:not([data-search-hidden]) ~ *),
+[data-settings-search-section]
+	> *
+	> :not([data-search-hidden]):not(:not([data-search-hidden]) ~ *) {
+	margin-top: 0;
+}
+[data-settings-search-section]
+	> :not([data-search-hidden]):not(:not([data-search-hidden]) ~ *):not([class*='border']) {
+	padding-top: 0;
+}
+[data-settings-search-section]
+	> *
+	> [class~='border-t']:not([data-search-hidden]):not(:not([data-search-hidden]) ~ *) {
+	border-top-width: 0;
+	padding-top: 0;
+}
+
+/*
  * Left sidebar on narrow viewports: only the OPEN state floats as a drawer.
  * Closed state stays inline at its natural 64px width so the collapsed-mode
  * status-dot strip is always visible.

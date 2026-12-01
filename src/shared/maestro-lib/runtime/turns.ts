@@ -86,8 +86,8 @@ import type { SessionImageStore } from '../store/session-images';
 import { transcriptOf, type LogEntryRecord } from '../store/transcript';
 import { agentIdCanReadImages } from '../providers/capabilities';
 import { getAgentDisplayName } from '../../agentMetadata';
+import { isCodexTransport, type CodexTransport } from '../../codexTransport';
 import { steeringSocketPathFor } from '../../chatSteeringSocket';
-import { isAgentOwnWorkingDirectory } from '../launch/interactive-mode';
 import type { BinaryDetectionResult } from '../launch/path-prober';
 import { createOutputParser } from '../parsers/parser-factory';
 import type { MaestroPaths } from '../paths/resolve';
@@ -303,6 +303,12 @@ function fail<T = never>(
 
 function errorText(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
+}
+
+/** The stored Codex transport of an agent record, which carries it only as an untyped field. */
+function codexTransportOf(agent: object): CodexTransport | undefined {
+	const value = (agent as { codexTransport?: unknown }).codexTransport;
+	return isCodexTransport(value) ? value : undefined;
 }
 
 /**
@@ -746,10 +752,9 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 				: {}),
 			sshStore,
 			claudeTokenSource: getClaudeTokenSourceFields(projected.agent as ClaudeTokenSourceFields),
+			// Read from the projection, which clears the transport for a tab on a foreign provider.
+			codexTransport: codexTransportOf(projected.agent),
 			maestroPBinPath: host.maestroPBinPath ?? null,
-			// A chat turn runs in the agent's own cwd, so a TUI turn may accept claude's
-			// folder-trust prompt there (#1872).
-			acceptWorkspaceTrust: isAgentOwnWorkingDirectory(turn.launch.cwd, agent),
 		});
 		if (!started.ok) throw new Error(started.message);
 		const run = started.run;
@@ -757,6 +762,7 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 			provider,
 			readOnly: turn.readOnly,
 			...(run.steeringSocket ? { socketPath: run.steeringSocket } : {}),
+			...(run.steer ? { steer: run.steer } : {}),
 		});
 		steered.turn = steeredTurn;
 		void run.result.then(
@@ -1413,9 +1419,10 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 					}) ?? null;
 				return ok(mergedIntoId ? { merged: true, mergedIntoId } : { merged: false });
 			},
-			// The queued card's Steer: typed into the Claude TUI turn running on the message's tab, as
-			// a desktop types it (`steering.ts`). A turn with no input channel (`claude --print`,
-			// `codex exec`) answers `not-steerable`, and the message stays queued.
+			// The queued card's Steer: handed to the running turn (Claude TUI over maestro-p's
+			// socket, or Codex `app-server` via `turn/steer`), as a desktop does (`steering.ts`).
+			// A turn with no input channel (`claude --print`, `codex exec`) answers
+			// `not-steerable`, and the message stays queued.
 			steer: async (agentId, itemId) => {
 				if (!repository.getAgent(agentId)) {
 					return fail('turns.queue.steer', 'not-found', `No agent ${agentId}.`);

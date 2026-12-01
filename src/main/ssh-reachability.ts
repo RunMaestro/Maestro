@@ -13,11 +13,13 @@
  * exits 255 only for its OWN failures (host down, tunnel dead, auth refused),
  * so a 255 makes the remote SUSPECT, not down: a tunnelled transport such as a
  * tailcat `ProxyCommand` drops the odd connection under a burst, and a modal
- * for that would be noise. A suspect remote gets one probe (single-flight). If
- * the probe also fails, the remote is UNREACHABLE: one event goes out, the
- * renderer shows one dialog for it, and a background re-probe watches for the
- * host to come back. Any later ssh run that gets through, or a probe that
- * succeeds, marks it reachable and announces the recovery.
+ * for that would be noise. A suspect remote gets a probe (single-flight), and a
+ * failed probe gets a second one `SSH_OUTAGE_CONFIRM_DELAY_MS` later, so a
+ * Tailscale route change or relay hop that drops a few seconds of traffic never
+ * reaches the user. If both fail, the remote is UNREACHABLE: one event goes out,
+ * the renderer shows one dialog for it, and a background re-probe watches for
+ * the host to come back. Any later ssh run that gets through, or a probe that
+ * succeeds, marks it reachable and emits the recovery (logged, not toasted).
  *
  * A remote that also hosts Federation agents is dialed by Federation too (its
  * port forward, discovery, re-probes). On a tunnelled transport those dials
@@ -64,6 +66,22 @@ const SSH_TIMEOUT_EXIT_CODE = 'ETIMEDOUT';
 
 /** How often an unreachable remote is probed to detect that it came back. */
 export const SSH_RECOVERY_PROBE_INTERVAL_MS = SSH_RECOVERY_PROBE_INTERVAL_SECONDS * 1000;
+
+/**
+ * How long a suspect remote whose first probe failed waits before the probe
+ * that confirms the outage. Long enough for a tunnel to re-route, short enough
+ * that a real outage still surfaces promptly.
+ */
+export const SSH_OUTAGE_CONFIRM_DELAY_MS = 5_000;
+
+export interface CheckSshRemoteOptions {
+	/**
+	 * Re-probe once after `SSH_OUTAGE_CONFIRM_DELAY_MS` before declaring a
+	 * reachable remote down. Background suspicion (`noteSshExit`) sets it; a
+	 * user's explicit "Check Now" answers from one probe.
+	 */
+	confirmOutage?: boolean;
+}
 
 /** The result of one probe: what ssh exited with, and what it said. */
 export interface SshProbeOutcome {
@@ -151,6 +169,25 @@ function labelFor(remote: Pick<SshRemoteConfig, 'name' | 'host'>): string {
 	return remote.name?.trim() || remote.host;
 }
 
+async function runProbe(
+	current: SshReachabilityDeps,
+	remote: SshRemoteConfig
+): Promise<SshProbeOutcome> {
+	try {
+		return await current.probe(remote);
+	} catch (err) {
+		return { exitCode: 'EPROBE', stderr: err instanceof Error ? err.message : String(err) };
+	}
+}
+
+function waitMs(ms: number): Promise<void> {
+	return new Promise((resolve) => {
+		const timer = setTimeout(resolve, ms);
+		// Never keep the process alive just to confirm an outage.
+		timer.unref?.();
+	});
+}
+
 /**
  * Record how an ssh run to `remote` ended.
  *
@@ -181,7 +218,7 @@ export function noteSshExit(
 			);
 			return;
 		}
-		void checkSshRemote(remoteId);
+		void checkSshRemote(remoteId, { confirmOutage: true });
 		return;
 	}
 	if (typeof exitCode === 'number') markReachable(remoteId);
@@ -193,25 +230,38 @@ export function noteSshExit(
  * when the remote is reachable.
  *
  * This is what the dialog's "Check Now" and `maestro-cli` call, so it also
- * works for a remote nobody has reported as failing yet.
+ * works for a remote nobody has reported as failing yet. Those calls answer
+ * from one probe; background suspicion passes `confirmOutage`.
  */
-export function checkSshRemote(remoteId: string): Promise<boolean> {
+export function checkSshRemote(
+	remoteId: string,
+	options: CheckSshRemoteOptions = {}
+): Promise<boolean> {
 	const running = probesInFlight.get(remoteId);
 	if (running) return running;
 
 	const run = (async () => {
-		const current = deps;
-		const remote = current?.resolveRemote(remoteId);
+		let current = deps;
+		let remote = current?.resolveRemote(remoteId);
 		if (!current || !remote) {
 			// A deleted remote can no longer be down.
 			clearUnreachable(remoteId, false);
 			return false;
 		}
-		let outcome: SshProbeOutcome;
-		try {
-			outcome = await current.probe(remote);
-		} catch (err) {
-			outcome = { exitCode: 'EPROBE', stderr: err instanceof Error ? err.message : String(err) };
+		let outcome = await runProbe(current, remote);
+		if (probeFailed(outcome) && options.confirmOutage && !unreachable.has(remoteId)) {
+			logger.debug(`SSH probe failed, confirming: ${labelFor(remote)}`, LOG_CONTEXT, {
+				exitCode: outcome.exitCode,
+			});
+			await waitMs(SSH_OUTAGE_CONFIRM_DELAY_MS);
+			// The remote may have been edited or deleted during the wait.
+			current = deps;
+			remote = current?.resolveRemote(remoteId);
+			if (!current || !remote) {
+				clearUnreachable(remoteId, false);
+				return false;
+			}
+			outcome = await runProbe(current, remote);
 		}
 		if (probeFailed(outcome)) {
 			markUnreachable(remote, outcome.stderr);

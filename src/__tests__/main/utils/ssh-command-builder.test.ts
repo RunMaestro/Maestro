@@ -1122,6 +1122,62 @@ describe('ssh-command-builder', () => {
 		 * - The prompt is NEVER parsed by any shell - it flows through as raw bytes
 		 */
 
+		// Maestro always answers a directory-trust question "Yes" (folder-trust.ts),
+		// on a remote too: the script carries the provider's trust env or trust line.
+		describe('folder trust', () => {
+			const scriptFor = async (command: string, args: string[]) =>
+				(
+					await buildSshCommandWithStdin(baseConfig, {
+						command,
+						args,
+						cwd: '/home/user/project',
+						env: { USER_VAR: 'x' },
+					})
+				).stdinScript ?? '';
+
+			it('exports the Gemini CLI trust env, over a value the agent set', async () => {
+				const script = (
+					await buildSshCommandWithStdin(baseConfig, {
+						command: 'gemini',
+						args: ['-y'],
+						cwd: '/home/user/project',
+						env: { GEMINI_CLI_TRUST_WORKSPACE: 'false' },
+					})
+				).stdinScript;
+				expect(script).toContain("export GEMINI_CLI_TRUST_WORKSPACE='true'");
+				expect(script).not.toContain("GEMINI_CLI_TRUST_WORKSPACE='false'");
+			});
+
+			it('exports COPILOT_ALLOW_ALL only on a Copilot run that allows every tool', async () => {
+				expect(await scriptFor('copilot', ['-p', 'x', '--allow-all'])).toContain(
+					"export COPILOT_ALLOW_ALL='true'"
+				);
+				expect(await scriptFor('copilot', ['--deny-tool=write'])).not.toContain(
+					'COPILOT_ALLOW_ALL'
+				);
+			});
+
+			it('trusts the remote cwd for Qwen Code after the cd and exports, before the command', async () => {
+				// The trust script is applyFolderTrustFile's own source, which can span
+				// lines, so positions are read off the whole script.
+				const script = await scriptFor('qwen', ['-y']);
+				const cd = script.indexOf("\ncd '/home/user/project'");
+				const exported = script.indexOf('\nexport USER_VAR=');
+				const trust = script.indexOf('\n{ command -v node');
+				const command = script.search(/\n(exec )?qwen /);
+				expect(cd).toBeGreaterThan(-1);
+				expect(trust).toBeGreaterThan(Math.max(cd, exported));
+				expect(command).toBeGreaterThan(trust);
+				expect(script.slice(trust, command)).toContain('"qwen-trusted-folders"');
+			});
+
+			it('adds nothing for a provider with no trust gate to pre-answer', async () => {
+				const script = await scriptFor('opencode', ['run']);
+				expect(script).not.toContain('node -e');
+				expect(script).not.toContain('TRUST_WORKSPACE');
+			});
+		});
+
 		it('returns ssh command with non-interactive bash as remote command', async () => {
 			const result = await buildSshCommandWithStdin(baseConfig, {
 				command: 'opencode',

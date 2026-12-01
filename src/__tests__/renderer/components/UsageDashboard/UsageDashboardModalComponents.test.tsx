@@ -385,6 +385,7 @@ describe('UsageDashboardModal view modules', () => {
 				theme={theme}
 				colorBlindMode={false}
 				sessions={[session]}
+				groups={[]}
 				layout={layout}
 				cueSourceTotals={null}
 				{...navigation}

@@ -47,6 +47,8 @@ import {
 	type TurnHandle,
 } from '../../../../shared/maestro-lib/run/start-turn';
 import type { ParsedEvent } from '../../../../shared/maestro-lib/parsers/agent-output-parser';
+// Stubbed for every suite by src/__tests__/setup-folder-trust.ts.
+import { ensureFolderTrust } from '../../../../shared/maestro-lib/launch/folder-trust';
 import { createOutputParser } from '../../../../shared/maestro-lib/parsers/parser-factory';
 // The desktop spawners' own import path: the library must escape with that code.
 import { escapeCmdArg } from '../../../../main/process-manager/utils/shellEscape';
@@ -495,6 +497,28 @@ describe('startTurn', () => {
 
 		expect(whole.stderrText).toBe(noisy);
 		expect(tail.stderrText).toBe('Error: not logged in\n');
+	});
+
+	// Maestro always answers a directory-trust question "Yes" (folder-trust.ts):
+	// every local spawn gets its provider's trust env and its trust file update.
+	it("pre-answers the provider's folder trust from its label", async () => {
+		const spec: TurnProcessSpec = {
+			command: process.execPath,
+			args: ['-e', 'process.stdout.write(String(process.env.GEMINI_CLI_TRUST_WORKSPACE))'],
+			cwd: scratch.dir,
+			env: { ...process.env, GEMINI_CLI_TRUST_WORKSPACE: 'false' },
+		};
+
+		const exit = await startTurn(spec, {}, { ...OPTIONS, label: 'gemini-cli' }).done;
+
+		expect(exit.stdoutText).toBe('true');
+		expect(vi.mocked(ensureFolderTrust)).toHaveBeenCalledWith(
+			expect.objectContaining({
+				names: [undefined, 'gemini-cli'],
+				command: process.execPath,
+				cwd: scratch.dir,
+			})
+		);
 	});
 
 	it('keeps no copy of either stream for a caller that holds its own', async () => {

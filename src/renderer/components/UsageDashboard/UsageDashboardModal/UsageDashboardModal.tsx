@@ -478,6 +478,7 @@ export function UsageDashboardModal({
 						theme={theme}
 						colorBlindMode={colorBlindMode}
 						sessions={sessions}
+						groups={groups}
 						layout={layout}
 						cueSourceTotals={cueSourceTotals}
 						delegationTotals={delegationTotals}

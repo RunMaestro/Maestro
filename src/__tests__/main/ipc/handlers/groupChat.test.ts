@@ -14,7 +14,6 @@ import {
 	groupChatEmitters,
 	isExpectedGroomingFailure,
 	resolveParticipantSshRemoteConfig,
-	resolveParticipantWorkspaceTrust,
 } from '../../../../main/ipc/handlers/groupChat';
 import {
 	resetGroupChatQueueForTests,
@@ -1651,13 +1650,11 @@ describe('groupChat IPC handlers', () => {
 		});
 
 		it.each([
-			{ mappedAgentId: undefined, cwd: '/proj', agentType: 'claude-code', trusted: true },
-			{ mappedAgentId: undefined, cwd: '/elsewhere', agentType: 'claude-code', trusted: false },
-			{ mappedAgentId: 'codex', cwd: '/proj', agentType: 'codex', trusted: true },
-			{ mappedAgentId: 'codex', cwd: '/elsewhere', agentType: 'codex', trusted: false },
+			{ mappedAgentId: undefined, agentType: 'claude-code' },
+			{ mappedAgentId: 'codex', agentType: 'codex' },
 		])(
-			'bounds folder trust to the participant directory with $mappedAgentId at $cwd',
-			async ({ mappedAgentId, cwd, agentType, trusted }) => {
+			'runs the summary on the Agent model provider with $mappedAgentId',
+			async ({ mappedAgentId, agentType }) => {
 				mockStoredSessions.push({ id: 'backend', name: 'Backend', cwd: '/proj' });
 				// Summaries follow the Agent model by default.
 				mockSettingsValues.set('modelMap', {
@@ -1665,10 +1662,15 @@ describe('groupChat IPC handlers', () => {
 					housekeeping: { type: 'provider' },
 				});
 
-				await handlers.get('groupChat:resetParticipantContext')!({} as any, 'gc-1', 'Backend', cwd);
+				await handlers.get('groupChat:resetParticipantContext')!(
+					{} as any,
+					'gc-1',
+					'Backend',
+					'/proj'
+				);
 
 				expect(groomContext).toHaveBeenCalledWith(
-					expect.objectContaining({ agentType, acceptWorkspaceTrust: trusted }),
+					expect.objectContaining({ agentType }),
 					mockProcessManager,
 					mockAgentDetector
 				);
@@ -2171,29 +2173,5 @@ describe('resolveParticipantSshRemoteConfig', () => {
 			enabled: true,
 			remoteId: 'remote-1',
 		});
-	});
-});
-
-describe('resolveParticipantWorkspaceTrust', () => {
-	// The reset summary can be the first TUI spawn in the participant's folder,
-	// where claude's trust prompt defaults to "No, exit" (#1872).
-	beforeEach(() => {
-		mockStoredSessions.length = 0;
-	});
-
-	it("accepts trust in the source agent's own directory", () => {
-		mockStoredSessions.push({ id: 's1', name: 'Backend', cwd: '/projects/api' });
-
-		expect(resolveParticipantWorkspaceTrust('Backend', '/projects/api')).toBe(true);
-	});
-
-	it('refuses trust in any other directory', () => {
-		mockStoredSessions.push({ id: 's1', name: 'Backend', cwd: '/projects/api' });
-
-		expect(resolveParticipantWorkspaceTrust('Backend', '/Users/me')).toBe(false);
-	});
-
-	it('refuses trust when the source agent is gone', () => {
-		expect(resolveParticipantWorkspaceTrust('Backend', '/projects/api')).toBe(false);
 	});
 });

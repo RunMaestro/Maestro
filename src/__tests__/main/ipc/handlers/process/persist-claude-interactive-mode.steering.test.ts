@@ -28,7 +28,6 @@ function context(overrides: Partial<ClaudeSpawnContext>): ClaudeSpawnContext {
 		resolvedConfigDirKey: 'default',
 		claudeDecisionRealBinPath: undefined,
 		claudeResolvedRemote: true,
-		acceptWorkspaceTrust: false,
 		...overrides,
 	};
 }
