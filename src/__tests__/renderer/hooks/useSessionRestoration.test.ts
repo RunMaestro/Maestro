@@ -2575,6 +2575,74 @@ describe('Session & Group loading effect', () => {
 		}
 	});
 
+	// A preview over the persistence limit is saved with `content: ''`, and
+	// nothing reloads it on a web client until the file changes.
+	it('keeps the bytes of a preview this client had loaded when the host copy has none', async () => {
+		runtime.web = true;
+		const original = createMockSession({ id: 'kept' });
+		mockGetBootstrap.mockResolvedValueOnce([original]);
+		(window.maestro as any).process = { getActiveProcesses: vi.fn().mockResolvedValue([]) };
+		renderHook(() => useSessionRestoration());
+		await vi.waitFor(() => expect(useSessionStore.getState().sessionsLoaded).toBe(true));
+		const big = {
+			id: 'big',
+			path: '/big.log',
+			name: 'big',
+			content: 'loaded bytes',
+			lastModified: 5,
+		};
+		const moved = {
+			id: 'moved',
+			path: '/old.md',
+			name: 'old',
+			content: 'old file',
+			lastModified: 5,
+		};
+		const small = { id: 'small', path: '/a.md', name: 'a', content: 'stale', lastModified: 5 };
+		act(() =>
+			updateSessionWith('kept', (session) => ({
+				...session,
+				filePreviewTabs: [big, moved, small] as any,
+				activeFileTabId: 'big',
+			}))
+		);
+		mockGetBootstrap.mockResolvedValueOnce([
+			{
+				...original,
+				filePreviewTabs: [
+					// Saved without its bytes, with a newer modification time.
+					{ ...big, content: '', lastModified: 9 },
+					// The same tab now shows another file: the old bytes are not its bytes.
+					{ ...moved, path: '/new.md', content: '', lastModified: 9 },
+					// Saved with its bytes: the host copy is the newer one.
+					{ ...small, content: 'fresh', lastModified: 9 },
+				],
+			},
+		]);
+		mockGroupsGetAll.mockResolvedValueOnce([]);
+		const work: Promise<void>[] = [];
+		await act(async () => {
+			window.dispatchEvent(
+				new CustomEvent(WEB_BRIDGE_RECONCILE_EVENT, {
+					detail: {
+						authoritative: true,
+						signal: new AbortController().signal,
+						waitUntil: (promise: Promise<void>) => work.push(promise),
+					},
+				})
+			);
+			await Promise.all(work);
+		});
+
+		const tabs = new Map(
+			useSessionStore.getState().sessions[0].filePreviewTabs.map((tab) => [tab.id, tab])
+		);
+		// Its own modification time too, so the newer file still reloads on select.
+		expect(tabs.get('big')).toMatchObject({ content: 'loaded bytes', lastModified: 5 });
+		expect(tabs.get('moved')).toMatchObject({ path: '/new.md', content: '', lastModified: 9 });
+		expect(tabs.get('small')).toMatchObject({ content: 'fresh', lastModified: 9 });
+	});
+
 	it('skips a host session removed locally while recovered additions restore', async () => {
 		runtime.web = true;
 		const kept = createMockSession({ id: 'kept' });

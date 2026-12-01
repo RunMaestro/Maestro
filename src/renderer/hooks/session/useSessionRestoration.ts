@@ -1104,6 +1104,7 @@ export function useSessionRestoration(): SessionRestorationReturn {
 							];
 							// The host owns the shared strip. Keep a local editor with unsaved work
 							// even when its tab was closed on the desktop during the disconnect.
+							const loaded = new Map(current.filePreviewTabs.map((tab) => [tab.id, tab]));
 							const editors = new Map(
 								current.filePreviewTabs
 									.filter((tab) => tab.editContent !== undefined)
@@ -1112,7 +1113,15 @@ export function useSessionRestoration(): SessionRestorationReturn {
 							const filePreviewTabs = (merged.filePreviewTabs ?? []).map((tab) => {
 								const editor = editors.get(tab.id);
 								editors.delete(tab.id);
-								return editor ?? tab;
+								if (editor) return editor;
+								// A preview over the persistence limit is saved without its bytes, and
+								// nothing reloads it here until the file changes. Keep the bytes this
+								// client already loaded for the same file, with the modification time
+								// they were read at, so a newer file still reloads.
+								const mine = loaded.get(tab.id);
+								return mine && mine.path === tab.path && tab.content === '' && mine.content !== ''
+									? { ...tab, content: mine.content, lastModified: mine.lastModified }
+									: tab;
 							});
 							const updated = {
 								...merged,
