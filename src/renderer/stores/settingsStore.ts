@@ -16,6 +16,7 @@ import { mergeCustomAICommands, type CustomAICommandMutation } from '../../share
  */
 
 import { create } from 'zustand';
+import { shallow } from 'zustand/shallow';
 import type { BrowserConfirmPolicy } from '../../shared/coworkingBrowser';
 import { isWindowsPlatform } from '../utils/platformUtils';
 import { isWebDesktop } from '../utils/runtimeContext';
@@ -2325,12 +2326,21 @@ export async function loadAllSettings(): Promise<void> {
 			allSettings['customAICommands'] !== undefined &&
 			Array.isArray(allSettings['customAICommands'])
 		) {
+			const previousCommit = (beforeRead.customAICommands as CustomAICommand[]).find(
+				({ id }) => id === 'commit'
+			);
+			// A prompt refresh uses row identity to detect intervening edits. An
+			// ordinary reload of the same /commit row should keep that identity.
 			patch.customAICommands = mergeCustomAICommands(
 				allSettings['customAICommands'],
 				getCommitCommandPrompt(),
 				() => {
 					logger.warn('Skipping malformed customAICommands entry (missing id, command or prompt)');
 				}
+			).map((command) =>
+				previousCommit?.id === command.id && shallow(previousCommit, command)
+					? previousCommit
+					: command
 			);
 		}
 

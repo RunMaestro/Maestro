@@ -373,7 +373,7 @@ export function MaestroPromptsTab({
 	const [prompts, setPrompts] = useState<CorePrompt[]>([]);
 	const [selectedPrompt, setSelectedPrompt] = useState<CorePrompt | null>(null);
 	const [editedContent, setEditedContent] = useState('');
-	const editor = useRef({ selection: 0, revision: 0, text: '' });
+	const editor = useRef({ promptId: '', selection: 0, revision: 0, text: '' });
 	const mutationPending = useRef(false);
 	const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
 	const [isSaving, setIsSaving] = useState(false);
@@ -768,6 +768,7 @@ export function MaestroPromptsTab({
 						findById(PROMPT_IDS.MAESTRO_SYSTEM_PROMPT) ||
 						result.prompts[0];
 					if (target) {
+						editor.current.promptId = target.id;
 						editor.current.text = target.content;
 						setSelectedPrompt(target);
 						setEditedContent(target.content);
@@ -843,6 +844,7 @@ export function MaestroPromptsTab({
 	const openPrompt = useCallback(
 		(prompt: CorePrompt) => {
 			editor.current = {
+				promptId: prompt.id,
 				selection: editor.current.selection + 1,
 				revision: 0,
 				text: prompt.content,
@@ -911,12 +913,14 @@ export function MaestroPromptsTab({
 				prev.map((prompt) => (prompt.id === id ? { ...prompt, ...updated } : prompt))
 			);
 			const current = editor.current;
-			if (current.selection !== submitted.selection) {
+			if (current.promptId !== id) {
 				setSuccessMessage(`${message} (${id})`);
 				return;
 			}
 			setSelectedPrompt((prev) => (prev?.id === id ? { ...prev, ...updated } : prev));
-			if (current.revision === submitted.revision) {
+			// A reopened prompt starts from the old baseline at revision zero.
+			const expectedRevision = current.selection === submitted.selection ? submitted.revision : 0;
+			if (current.revision === expectedRevision) {
 				editor.current = { ...current, text: updated.content };
 				setEditedContent(updated.content);
 				setComparisonView(null);
