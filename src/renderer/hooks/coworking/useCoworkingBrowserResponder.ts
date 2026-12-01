@@ -353,6 +353,7 @@ async function pickElement(
 		sessionId,
 		browserTabId: handle.getTabId(),
 		note: op.note,
+		targetTabId: op.aiTabId,
 	};
 	// A chip (`pickId`) or a queued message (`queueItemId`); either way the block
 	// it carries and the AI tab it went to come back the same.
@@ -362,9 +363,11 @@ async function pickElement(
 	if (!landed) {
 		return {
 			ok: false,
-			content: op.queue
-				? `This agent has no AI tab to queue the ${what} into.`
-				: `This agent has no AI tab to add the ${what} to.`,
+			content: op.aiTabId
+				? `This agent has no visible AI tab ${op.aiTabId} to ${op.queue ? 'queue' : 'add'} the ${what} ${op.queue ? 'into' : 'to'}.`
+				: op.queue
+					? `This agent has no AI tab to queue the ${what} into.`
+					: `This agent has no AI tab to add the ${what} to.`,
 		};
 	}
 	const meta = handle.getMeta();

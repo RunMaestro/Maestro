@@ -101,6 +101,24 @@ describe('pickBrowserElement (browser-pick)', () => {
 		expect(result.browserId).toBe('browser:1');
 	});
 
+	it('carries the AI tab the pick goes to, and leaves a blank one off the op', async () => {
+		await pickBrowserElement(
+			{ sessionId: 's1', tab: 'uuid-a', selector: 'h1', aiTabId: 'ai-2' },
+			{ registry, run }
+		);
+		await pickBrowserElement(
+			{ sessionId: 's1', tab: 'uuid-a', selector: 'h1', aiTabId: '' },
+			{ registry, run }
+		);
+		expect(run.mock.calls[0][2]).toEqual({
+			kind: 'pick',
+			selector: 'h1',
+			background: false,
+			aiTabId: 'ai-2',
+		});
+		expect(run.mock.calls[1][2]).not.toHaveProperty('aiTabId');
+	});
+
 	describe('queue', () => {
 		it('asks the renderer to queue the pick and names the queued message, not a chip', async () => {
 			run.mockResolvedValueOnce({

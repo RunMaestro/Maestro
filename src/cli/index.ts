@@ -1340,6 +1340,10 @@ program
 	.option('--rect <x,y,w,h>', 'Pick a region: x,y,width,height in viewport CSS px')
 	.option('--note <text>', 'Note added under the pick, as typed in the pick card')
 	.option('-a, --agent <id>', 'Agent that owns the tab (defaults to active)')
+	.option(
+		'--ai-tab <tab-id>',
+		"AI tab the pick goes to (exact or unique prefix; default: the agent's active AI tab)"
+	)
 	.option('--background', 'Add it without switching the view to the AI tab')
 	.option('--focus', 'Switch to the AI tab the pick lands in (default)')
 	.option('--queue', 'Queue it as its own message instead of a chip')
@@ -1355,6 +1359,10 @@ program
 		"List the Design Mode chips waiting in an agent's composer, edit one's note, or remove one"
 	)
 	.option('-a, --agent <id>', 'Agent whose composer holds the chips (defaults to active)')
+	.option(
+		'--ai-tab <tab-id>',
+		"AI tab whose chips to act on (exact or unique prefix; default: the agent's active AI tab)"
+	)
 	.option('--edit <pickId>', "Replace this chip's note (with --note)")
 	.option('--note <text>', 'The new note for --edit (an empty string clears it)')
 	.option('--remove <pickId>', 'Remove this chip (id from the list, or from browser-pick)')

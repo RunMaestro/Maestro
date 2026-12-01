@@ -822,6 +822,8 @@ export type PickBrowserElementRequest = BrowserPickTarget & {
 	background?: boolean;
 	/** True queues the pick as its own message instead of staging a chip. */
 	queue?: boolean;
+	/** The AI tab the pick goes to; left out, the agent's composer target. */
+	aiTabId?: string;
 };
 export interface PickBrowserElementResult {
 	success: boolean;

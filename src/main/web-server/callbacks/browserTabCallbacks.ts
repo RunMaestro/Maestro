@@ -84,6 +84,7 @@ export async function pickBrowserElement(
 		...(request.note ? { note: request.note } : {}),
 		background: request.background === true,
 		...(request.queue === true ? { queue: true } : {}),
+		...(request.aiTabId ? { aiTabId: request.aiTabId } : {}),
 	};
 	// The resolver rejects with the renderer's message when the op fails (tab
 	// not live, no element matches the selector, no part of the region is on

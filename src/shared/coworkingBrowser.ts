@@ -108,6 +108,11 @@ export type BrowserPickOp = BrowserPickTarget & {
 	 * never touched, so `background` has nothing left to decide.
 	 */
 	queue?: boolean;
+	/**
+	 * The AI tab the chip or the queued message goes to (CLI `--ai-tab`, the
+	 * pick card's "To"). Left out, the agent's composer target.
+	 */
+	aiTabId?: string;
 };
 
 /**

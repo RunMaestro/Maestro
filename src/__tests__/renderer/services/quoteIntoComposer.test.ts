@@ -7,6 +7,7 @@ vi.mock('../../../renderer/stores/notificationStore', async (importOriginal) => 
 import {
 	insertIntoAgentComposer,
 	quoteIntoAgentComposer,
+	resolveComposerTarget,
 	stageDesignPickOnAgent,
 } from '../../../renderer/services/quoteIntoComposer';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
@@ -295,6 +296,28 @@ describe('stageDesignPickOnAgent', () => {
 		expect(useUIStore.getState().focusRequest).toEqual({ tab: { type: 'ai', id: 'tab-b' } });
 	});
 
+	it('stages on the tab named by tabId, not the active one', () => {
+		seed();
+
+		expect(stageDesignPickOnAgent('agent-1', chip('p1'), { tabId: 'tab-b' })).toBe('tab-b');
+
+		expect(tab('tab-b')?.stagedDesignPicks).toEqual([chip('p1')]);
+		expect(tab('tab-a')?.stagedDesignPicks).toBeUndefined();
+		expect(useSessionStore.getState().sessions[0].activeTabId).toBe('tab-b');
+		expect(useUIStore.getState().focusRequest).toEqual({ tab: { type: 'ai', id: 'tab-b' } });
+	});
+
+	it('refuses a tabId that is not a visible AI tab of the agent', () => {
+		seed();
+
+		expect(
+			stageDesignPickOnAgent('agent-1', chip('p1'), { tabId: 'closed', reveal: false })
+		).toBeNull();
+		expect(tab('tab-a')?.stagedDesignPicks).toBeUndefined();
+		expect(tab('tab-b')?.stagedDesignPicks).toBeUndefined();
+		expect(notifyToast).toHaveBeenCalledTimes(1);
+	});
+
 	it('in the background, stages the chip and moves nothing', () => {
 		seed();
 		useComposerInputStore.setState({ aiValue: 'typing elsewhere', aiValueTabId: 'other-tab' });
@@ -337,5 +360,48 @@ describe('stageDesignPickOnAgent', () => {
 			expect.objectContaining({ message: 'Pick the region again.' })
 		);
 		expect(useUIStore.getState().focusRequest).toBeNull();
+	});
+});
+
+describe('resolveComposerTarget', () => {
+	const group = {
+		activeGroupId: 'g1',
+		tabGroups: [
+			{
+				id: 'g1',
+				layout: {
+					kind: 'split',
+					id: 'root',
+					children: [
+						{ kind: 'leaf', id: 'l1', tab: { type: 'file', id: 'file-1' } },
+						{ kind: 'leaf', id: 'l2', tab: { type: 'ai', id: 'tab-b' } },
+					],
+				},
+			},
+		],
+	};
+
+	function current(): Session {
+		return useSessionStore.getState().sessions[0];
+	}
+
+	it('uses a named tab as is, and says whether it is a pane of the group on screen', () => {
+		seed(group as unknown as Partial<Session>);
+
+		expect(resolveComposerTarget(current())).toEqual({ tabId: 'tab-b', inGroup: true });
+		expect(resolveComposerTarget(current(), 'tab-b')).toEqual({ tabId: 'tab-b', inGroup: true });
+		expect(resolveComposerTarget(current(), 'tab-a')).toEqual({ tabId: 'tab-a', inGroup: false });
+	});
+
+	it('never swaps a named tab that is gone or hidden for another one', () => {
+		seed({
+			aiTabs: [
+				{ id: 'tab-a', inputValue: '', commandMode: 'off' },
+				{ id: 'consult', inputValue: '', commandMode: 'off', hidden: true },
+			],
+		} as unknown as Partial<Session>);
+
+		expect(resolveComposerTarget(current(), 'closed')).toBeNull();
+		expect(resolveComposerTarget(current(), 'consult')).toBeNull();
 	});
 });

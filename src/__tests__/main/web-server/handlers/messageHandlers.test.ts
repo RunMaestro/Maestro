@@ -2270,6 +2270,43 @@ describe('WebSocketMessageHandler', () => {
 			});
 		});
 
+		it('should forward a trimmed AI tab, and drop a blank or non-string one', async () => {
+			handler.handleMessage(client, {
+				type: 'pick_browser_element',
+				sessionId: 'session-1',
+				tab: 'tab-uuid',
+				selector: 'button',
+				aiTabId: ' ai-2 ',
+			});
+			await vi.waitFor(() => {
+				expect(callbacks.pickBrowserElement).toHaveBeenCalledWith({
+					sessionId: 'session-1',
+					tab: 'tab-uuid',
+					selector: 'button',
+					note: undefined,
+					background: false,
+					aiTabId: 'ai-2',
+				});
+			});
+
+			for (const aiTabId of ['   ', 42]) {
+				(callbacks.pickBrowserElement as any).mockClear();
+				handler.handleMessage(client, {
+					type: 'pick_browser_element',
+					sessionId: 'session-1',
+					tab: 'tab-uuid',
+					selector: 'button',
+					aiTabId,
+				});
+				await vi.waitFor(() => {
+					expect(callbacks.pickBrowserElement).toHaveBeenCalledTimes(1);
+				});
+				expect((callbacks.pickBrowserElement as any).mock.calls[0][0]).not.toHaveProperty(
+					'aiTabId'
+				);
+			}
+		});
+
 		it('should forward a queue request and answer with the queued message id', async () => {
 			(callbacks.pickBrowserElement as any).mockResolvedValueOnce({
 				success: true,

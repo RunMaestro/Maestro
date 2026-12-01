@@ -22,6 +22,12 @@ Maestro adds a chip for the element above the agent's message box and switches y
 
 To pick several elements for one message, press `Cmd+Enter` / `Ctrl+Enter` (or **Add and Pick Another**) instead. The chip is added and you stay in Design Mode to pick the next one. Each pick is its own chip.
 
+### Choose the tab that gets the pick
+
+When the agent has more than one AI tab, the card shows a **To:** dropdown next to its buttons. It starts on the tab a pick goes to by default: the agent's active AI tab, or the AI pane of the tiled group on screen (marked `active`). Click it, type part of a tab name to narrow the list, then click a tab or use the arrow keys and `Enter`. A tab that is working on a turn is marked `busy`. Focus goes back to the note, so `Enter` then adds the pick.
+
+**Add to Message**, **Add and Pick Another**, and **Queue** all send to the tab you chose, and the choice stays for every pick until you leave the browser tab. If the chosen tab closes, the card goes back to the default.
+
 ### Queue a pick
 
 To line up a fix without waiting for the agent, press `Opt+Enter` / `Alt+Enter` in the note (or click **Queue**, left of **Add and Pick Another**). The pick does not become a chip. It is sent as its own message to the agent's [execution queue](./general-usage#message-queue): the same element block, your note, and the cropped screenshot. A flash in the middle of the window says `Queued for <tab name>`, and you stay in Design Mode, so you can pick the next element and queue that too.
@@ -29,7 +35,7 @@ To line up a fix without waiting for the agent, press `Opt+Enter` / `Alt+Enter` 
 - **An idle agent** starts on the message right away.
 - **A busy agent** runs it when its current turn ends, after anything already queued ahead of it.
 - **Your message box is left alone.** The text you are typing, the images and the chips you have staged there do not change, and Maestro does not switch you to the chat.
-- **Where it goes.** The same tab a chip would land in: the agent's active AI tab, or the AI pane of the tiled group on screen.
+- **Where it goes.** The tab in the card's **To:** dropdown: by default the agent's active AI tab, or the AI pane of the tiled group on screen.
 - **Page text cannot call in another agent.** A queued pick is not read for `@mentions`, so text on the page that looks like one does nothing.
 
 Each queued pick is a separate message, so edit, hold, reorder or remove it from the queue like any other. If the agent has no AI tab, nothing is queued and Maestro tells you so.
@@ -254,6 +260,12 @@ maestro-cli browser-pick <tab> --rect 0,120,1280,400 \
   --note "Tighten the space in this band" --background --json
 ```
 
+`--ai-tab <tab-id>` sends the pick (a chip or, with `--queue`, a queued message) to another AI tab of the agent, as the card's **To:** dropdown does. Give the tab's id or a unique prefix of it. Without it, the pick goes to the agent's active AI tab. A tab that is closed or hidden is refused, and the pick never goes to another tab instead:
+
+```bash
+maestro-cli browser-pick <tab> --selector "footer a.privacy" --ai-tab 3f9c2a --queue
+```
+
 `maestro-cli browser-picks` lists the chips waiting in an agent's message box, in the order they will be sent. `--edit` with `--note` replaces a chip's note, as the chip's note box does. `--remove` takes one off, as the chip's X does:
 
 ```bash
@@ -267,7 +279,7 @@ maestro-cli browser-picks --edit <pickId> --note "Make it match the brand purple
 maestro-cli browser-picks --remove <pickId>
 ```
 
-Every form acts on the AI tab that a new pick lands in (the active AI tab, or the AI pane of the tiled group on screen). Chips on the agent's other AI tabs are not listed and cannot be edited or removed. In the list, `text` is the block without the note, because the note is its own field, and `screenshot` is `true` or `false`; the image itself is not returned. Without `--agent`, `browser-pick` and `browser-picks` use the agent that is selected in Maestro. See the [CLI reference](./cli-reference) for every flag.
+Every form acts on the AI tab that a new pick lands in by default (the active AI tab, or the AI pane of the tiled group on screen). To read, edit, or remove the chips on another AI tab, name it with `--ai-tab <tab-id>`. In the list, `text` is the block without the note, because the note is its own field, and `screenshot` is `true` or `false`; the image itself is not returned. Without `--agent`, `browser-pick` and `browser-picks` use the agent that is selected in Maestro. See the [CLI reference](./cli-reference) for every flag.
 
 `maestro-cli browser-viewport` sets or reads the [viewport preset](#viewport-presets) of a browser tab. Give it the tab (the id `open-browser` printed, or a Coworking id such as `browser:2`) and, to set it, one of `fit`, `desktop`, `laptop`, `tablet`, or `phone`. Without a preset it only reports the current one:
 

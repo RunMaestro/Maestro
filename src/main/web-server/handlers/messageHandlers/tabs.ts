@@ -685,6 +685,9 @@ export function handlePickBrowserElement(
 	// Like `background`, only a literal `true` opts in: a pick that is not
 	// clearly a queue request stages a chip, the form that never sends anything.
 	const queue = message.queue === true;
+	// The AI tab the pick goes to (`--ai-tab`); blank or absent means the
+	// agent's composer target. The renderer checks it against the live tabs.
+	const aiTabId = typeof message.aiTabId === 'string' ? message.aiTabId.trim() : '';
 	// Selectors and notes can carry page or user text - log lengths only.
 	const selectorLength = typeof message.selector === 'string' ? message.selector.trim().length : 0;
 	logger.info(
@@ -734,6 +737,7 @@ export function handlePickBrowserElement(
 			note,
 			background,
 			...(queue ? { queue } : {}),
+			...(aiTabId ? { aiTabId } : {}),
 		})
 		.then((result) => reply(result))
 		.catch((error) => {

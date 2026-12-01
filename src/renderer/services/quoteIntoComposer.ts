@@ -17,6 +17,7 @@ import { aiTabFocusFields } from '../utils/tabFocusFields';
 import { notifyToast } from '../stores/notificationStore';
 import { collectLeafTabRefs, findLeafByTabRef, focusPaneInSession } from '../utils/panelLayout';
 import { jumpToAgent } from './agentNavigation';
+import { visibleAiTabs } from '../utils/unifiedTabOrderUtils';
 import type { AITab, Session, StagedDesignPick } from '../types';
 
 /**
@@ -25,20 +26,30 @@ import type { AITab, Session, StagedDesignPick } from '../types';
  * active AI tab when it is one of them) and the layout stays as it is; leaving
  * the group to show a standalone tab would undo the split the user built to
  * read the file beside the chat.
+ *
+ * `tabId` names the tab outright (a Design Mode pick card's "To" choice,
+ * `browser-pick --ai-tab`): it is used when it is one of the agent's visible
+ * AI tabs and null otherwise, never swapped for another tab. It stays in the
+ * group on screen when it is one of the group's panes.
  */
 export function resolveComposerTarget(
-	session: Session
+	session: Session,
+	tabId?: string
 ): { tabId: string; inGroup: boolean } | null {
 	const group = session.activeGroupId
 		? session.tabGroups?.find((g) => g.id === session.activeGroupId)
 		: undefined;
-	if (group) {
-		const aiPanes = collectLeafTabRefs(group.layout)
-			.filter((ref) => ref.type === 'ai')
-			.map((ref) => ref.id);
-		const tabId = aiPanes.includes(session.activeTabId) ? session.activeTabId : aiPanes[0];
-		if (tabId) return { tabId, inGroup: true };
+	const aiPanes = group
+		? collectLeafTabRefs(group.layout)
+				.filter((ref) => ref.type === 'ai')
+				.map((ref) => ref.id)
+		: [];
+	if (tabId) {
+		if (!visibleAiTabs(session.aiTabs).some((tab) => tab.id === tabId)) return null;
+		return { tabId, inGroup: aiPanes.includes(tabId) };
 	}
+	const paneTabId = aiPanes.includes(session.activeTabId) ? session.activeTabId : aiPanes[0];
+	if (paneTabId) return { tabId: paneTabId, inGroup: true };
 	return session.activeTabId ? { tabId: session.activeTabId, inGroup: false } : null;
 }
 
@@ -49,14 +60,18 @@ export interface ComposerTargetTab {
 }
 
 /**
- * The AI tab a delivery to `sessionId` lands in ({@link resolveComposerTarget}),
- * or null when the agent is gone or has no AI tab. It says nothing about a
- * miss: each caller tells the user in its own words (a quote, a chip, a queued
- * pick), so the three cannot disagree on which tab a pick goes to.
+ * The AI tab a delivery to `sessionId` lands in ({@link resolveComposerTarget},
+ * or `tabId` when the caller names one), or null when the agent is gone, has no
+ * AI tab, or has no visible tab `tabId`. It says nothing about a miss: each
+ * caller tells the user in its own words (a quote, a chip, a queued pick), so
+ * the three cannot disagree on which tab a pick goes to.
  */
-export function resolveComposerTargetTab(sessionId: string): ComposerTargetTab | null {
+export function resolveComposerTargetTab(
+	sessionId: string,
+	tabId?: string
+): ComposerTargetTab | null {
 	const session = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
-	const target = session ? resolveComposerTarget(session) : null;
+	const target = session ? resolveComposerTarget(session, tabId) : null;
 	const tab = target ? session?.aiTabs.find((t) => t.id === target.tabId) : undefined;
 	return target && tab ? { tab, inGroup: target.inGroup } : null;
 }
@@ -67,9 +82,10 @@ export function resolveComposerTargetTab(sessionId: string): ComposerTargetTab |
  */
 function findComposerTargetTab(
 	sessionId: string,
-	missingTabMessage: string
+	missingTabMessage: string,
+	tabId?: string
 ): ComposerTargetTab | null {
-	const target = resolveComposerTargetTab(sessionId);
+	const target = resolveComposerTargetTab(sessionId, tabId);
 	if (!target) {
 		notifyToast({ color: 'yellow', title: 'Nothing to Quote Into', message: missingTabMessage });
 	}
@@ -202,11 +218,14 @@ export interface DesignPickStageOptions {
 	reveal?: boolean;
 	/** Toast copy when the agent has no AI tab to take the chip. */
 	missingTabMessage?: string;
+	/** The AI tab to stage on, instead of the agent's composer target. */
+	tabId?: string;
 }
 
 /**
  * Stage a Design Mode pick as a chip on `sessionId`'s composer target (the AI
- * tab {@link resolveComposerTarget} picks), after any chips already there, and
+ * tab {@link resolveComposerTarget} picks, or `options.tabId`), after any chips
+ * already there, and
  * by default land the user in that composer. The draft text is left as it is:
  * the chip is expanded into the message when it is sent.
  *
@@ -220,7 +239,8 @@ export function stageDesignPickOnAgent(
 ): string | null {
 	const target = findComposerTargetTab(
 		sessionId,
-		options.missingTabMessage ?? 'This agent has no AI tab. Open one, then pick again.'
+		options.missingTabMessage ?? 'This agent has no AI tab. Open one, then pick again.',
+		options.tabId
 	);
 	if (!target) return null;
 	const { tab, inGroup } = target;
