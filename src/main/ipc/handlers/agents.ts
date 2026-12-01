@@ -69,6 +69,12 @@ import {
 	type CodexResetCreditsReadResult,
 } from '../../agents/codex-reset-credits';
 import type { CodexResetCreditConsumeResult } from '../../../shared/codexResetCredits';
+import {
+	consumeClaudeResetGrant,
+	fetchClaudeResetGrants,
+	type ClaudeResetGrantsReadResult,
+} from '../../agents/claude-reset-grants';
+import type { ClaudeResetGrantConsumeResult } from '../../../shared/claudeResetGrants';
 import type { KnownAuthDirs } from '../../../shared/authPaths';
 import { rememberableEnvVarKeys, type KnownEnvVarKeys } from '../../../shared/envVarCatalog';
 
@@ -1845,6 +1851,55 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 							logger.warn('Post-reset Codex usage re-sample failed', LOG_CONTEXT, { error });
 						});
 					}
+				}
+				return result;
+			}
+		)
+	);
+
+	// READ primitive for Claude reset grants: every grant one account holds
+	// (ids, labels, lapse dates). The count alone rides the usage snapshot when
+	// the sample came from the OAuth endpoint.
+	ipcMain.handle(
+		'agents:getClaudeResetGrants',
+		withIpcErrorLogging(
+			handlerOpts('getClaudeResetGrants'),
+			async (configDir: string): Promise<ClaudeResetGrantsReadResult> => {
+				return fetchClaudeResetGrants(resolveConfigDirKey({ CLAUDE_CONFIG_DIR: configDir }));
+			}
+		)
+	);
+
+	// WRITE primitive: claim one Claude reset grant. Irreversible and finite,
+	// so only ever reached from an explicit user click. Re-samples afterwards so
+	// the bars reflect the reset (the renderer keeps re-sampling on a backoff
+	// while the endpoint catches up).
+	ipcMain.handle(
+		'agents:consumeClaudeResetGrant',
+		withIpcErrorLogging(
+			handlerOpts('consumeClaudeResetGrant'),
+			async (
+				configDir: string,
+				grantId: string,
+				idempotencyKey?: string
+			): Promise<ClaudeResetGrantConsumeResult> => {
+				const result = await consumeClaudeResetGrant({
+					configDirKey: resolveConfigDirKey({ CLAUDE_CONFIG_DIR: configDir }),
+					grantId,
+					idempotencyKey,
+				});
+				const agentDetector = getAgentDetector();
+				if (result.ok && agentDetector && sessionsStore && settingsStore) {
+					// Best-effort: a stale bar is not a failed reset.
+					await runStartupUsageSampling({
+						sessionsStore,
+						agentConfigsStore,
+						settingsStore: settingsStore as unknown as Store<MaestroSettings>,
+						agentDetector,
+						mode: 'manual',
+					}).catch((error) => {
+						logger.warn('Post-reset Claude usage re-sample failed', LOG_CONTEXT, { error });
+					});
 				}
 				return result;
 			}

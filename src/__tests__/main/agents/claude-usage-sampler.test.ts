@@ -24,14 +24,19 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 // vi.hoisted(), the factory closes over a `mockExecFile` that hasn't been
 // initialized yet, and the first `import` from the source module crashes
 // with "Cannot access 'mockExecFile' before initialization".
-const { mockExecFile, captureMessageMock, readAccountIdentityMock, getSnapshotMock } = vi.hoisted(
-	() => ({
-		mockExecFile: vi.fn(),
-		captureMessageMock: vi.fn(),
-		readAccountIdentityMock: vi.fn(),
-		getSnapshotMock: vi.fn(),
-	})
-);
+const {
+	mockExecFile,
+	captureMessageMock,
+	readAccountIdentityMock,
+	getSnapshotMock,
+	fetchOAuthUsageMock,
+} = vi.hoisted(() => ({
+	mockExecFile: vi.fn(),
+	captureMessageMock: vi.fn(),
+	readAccountIdentityMock: vi.fn(),
+	getSnapshotMock: vi.fn(),
+	fetchOAuthUsageMock: vi.fn(),
+}));
 
 vi.mock('child_process', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('child_process')>();
@@ -81,6 +86,12 @@ vi.mock('../../../main/utils/sentry', () => ({
 // the account identity has its own test file.
 vi.mock('../../../main/agents/claude-account-identity', () => ({
 	readClaudeAccountIdentity: readAccountIdentityMock,
+}));
+
+// The OAuth usage read is the sampler's first choice; it has its own test file.
+// Unavailable by default so every probe-path assertion below still holds.
+vi.mock('../../../main/agents/claude-oauth-usage', () => ({
+	fetchClaudeOAuthUsage: fetchOAuthUsageMock,
 }));
 
 // Only `getSnapshot` is stubbed: the sampler consults the cache to keep the last
@@ -168,6 +179,8 @@ describe('claude-usage-sampler', () => {
 		readAccountIdentityMock.mockResolvedValue(null);
 		getSnapshotMock.mockReset();
 		getSnapshotMock.mockReturnValue(null);
+		fetchOAuthUsageMock.mockReset();
+		fetchOAuthUsageMock.mockResolvedValue({ ok: false, reason: 'missing' });
 		// Restore env to a known baseline; some tests intentionally drop
 		// CLAUDE_CONFIG_DIR from `process.env` to verify the ~/.claude fallback.
 		for (const key of Object.keys(process.env)) {
@@ -318,6 +331,90 @@ describe('claude-usage-sampler', () => {
 		});
 	});
 
+	describe('OAuth usage endpoint first', () => {
+		const apiUsage = {
+			session: { percent: 12, resetsAt: '2026-05-15T17:00:00.000Z' },
+			weekAllModels: { percent: 19, resetsAt: '2026-05-22T12:00:00.000Z' },
+			weekSonnetOnly: { percent: 3, resetsAt: '2026-05-22T12:00:00.000Z', label: 'Fable' },
+			resetGrants: {
+				eligible: true,
+				atLimit: false,
+				grants: [
+					{
+						id: 'full-reset-2611',
+						label: 'One full limit reset',
+						resetsTotal: 1,
+						resetsLeft: 1,
+						clears: ['seven_day'],
+						paused: false,
+						usableNow: true,
+						useRequiresLimit: false,
+						percentUsed: { seven_day: 19 },
+						givesBackWeekly: false,
+					},
+				],
+			},
+		};
+
+		it('uses the API reading and never spawns the probe when it succeeds', async () => {
+			fetchOAuthUsageMock.mockResolvedValue({ ok: true, usage: apiUsage });
+			readAccountIdentityMock.mockResolvedValue({ email: 'a@b.com', accountUuid: 'u-1' });
+
+			const snap = await sampleUsage({ binPath: '/bin/maestro-p.js' });
+
+			expect(mockExecFile).not.toHaveBeenCalled();
+			expect(snap).toEqual({
+				sampledAt: new Date(FROZEN_NOW).toISOString(),
+				configDirKey: canonKey(path.join(os.homedir(), '.claude')),
+				source: 'api',
+				authState: 'authenticated',
+				accountEmail: 'a@b.com',
+				accountUuid: 'u-1',
+				session: apiUsage.session,
+				weekAllModels: apiUsage.weekAllModels,
+				weekSonnetOnly: apiUsage.weekSonnetOnly,
+				resetGrants: { available: 1, usableNow: 1 },
+			});
+		});
+
+		it('falls back to the probe when the API read is unavailable', async () => {
+			fetchOAuthUsageMock.mockResolvedValue({ ok: false, reason: 'expired' });
+			primeSuccess(wireEnvelope());
+
+			const snap = await sampleUsage({ binPath: '/bin/maestro-p.js' });
+
+			expect(mockExecFile).toHaveBeenCalledTimes(1);
+			expect(snap?.source).toBe('probe');
+			expect(snap?.weekAllModels.percent).toBe(73);
+		});
+
+		it.each(['CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'])(
+			'skips the API read when the env supplies %s',
+			async (key) => {
+				// The stored sign-in may be a different account than the one the
+				// agent's own credential uses, so only the probe can be trusted.
+				fetchOAuthUsageMock.mockResolvedValue({ ok: true, usage: apiUsage });
+				primeSuccess(wireEnvelope());
+
+				const snap = await sampleUsage({
+					binPath: '/bin/maestro-p.js',
+					customEnvVars: { [key]: 'secret' },
+				});
+
+				expect(fetchOAuthUsageMock).not.toHaveBeenCalled();
+				expect(snap?.source).toBe('probe');
+			}
+		);
+
+		it('reads the API for the explicit config dir', async () => {
+			fetchOAuthUsageMock.mockResolvedValue({ ok: true, usage: apiUsage });
+
+			await sampleUsage({ binPath: '/bin/maestro-p.js', configDir: '/Users/test/.claude-work' });
+
+			expect(fetchOAuthUsageMock).toHaveBeenCalledWith(canonKey('/Users/test/.claude-work'));
+		});
+	});
+
 	describe('happy path', () => {
 		it('returns a snapshot with the wire fields mapped to camelCase', async () => {
 			primeSuccess(wireEnvelope());
@@ -327,6 +424,7 @@ describe('claude-usage-sampler', () => {
 			expect(snap).toEqual({
 				sampledAt: new Date(FROZEN_NOW).toISOString(),
 				configDirKey: canonKey(path.join(os.homedir(), '.claude')),
+				source: 'probe',
 				authState: 'authenticated',
 				session: { percent: 42, resetsAt: '2026-05-15T17:00:00.000Z' },
 				weekAllModels: { percent: 73, resetsAt: '2026-05-22T12:00:00.000Z' },

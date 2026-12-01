@@ -1934,6 +1934,8 @@ interface MaestroAPI {
 					session?: { percent: number; resetsAt?: string };
 					weekAllModels: { percent: number; resetsAt?: string };
 					weekSonnetOnly: { percent: number; resetsAt?: string; label?: string };
+					resetGrants?: import('../shared/claudeResetGrants').ClaudeResetGrantCounts;
+					source?: 'api' | 'probe';
 				}
 			>
 		>;
@@ -1975,6 +1977,18 @@ interface MaestroAPI {
 			creditId: string,
 			idempotencyKey?: string
 		) => Promise<import('../shared/codexResetCredits').CodexResetCreditConsumeResult>;
+		/** READ: the reset grants one Claude account holds. */
+		getClaudeResetGrants: (configDir: string) => Promise<{
+			ok: boolean;
+			detail?: import('../shared/claudeResetGrants').ClaudeResetGrantsDetail;
+			error?: string;
+		}>;
+		/** WRITE: claim one Claude reset grant. Irreversible; pass a stable key to make a retry safe. */
+		consumeClaudeResetGrant: (
+			configDir: string,
+			grantId: string,
+			idempotencyKey?: string
+		) => Promise<import('../shared/claudeResetGrants').ClaudeResetGrantConsumeResult>;
 		refreshClaudeUsageSnapshots: () => Promise<{ refreshed: number }>;
 		refreshCodexUsageSnapshots: () => Promise<{ refreshed: number }>;
 	};

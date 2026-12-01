@@ -428,6 +428,15 @@ pipeline` reaches the graph but cannot name what it shows. Pure view state
     `agents:detect` or `agents:reprobe` to report detected provider binaries.
     Agents can check `command -v <binary>` (or `where <binary>` on Windows) in
     their own shell.
+16. **List and redeem usage resets** (Usage Dashboard quota rows, **Usage
+    resets** block, **Reset now**). Neither the Codex reset credits
+    (`agents:getCodexResetCredits` / `agents:consumeCodexResetCredit`) nor the
+    Claude reset grants (`agents:getClaudeResetGrants` /
+    `agents:consumeClaudeResetGrant`) have a `maestro-cli` verb. The main-process
+    primitives take a plain account dir, so a verb is a thin WS route over
+    `codex-reset-credits.ts` / `claude-reset-grants.ts`. It must keep the
+    renderer's guards: one claim at a time per account, and a confirmation (an
+    explicit `--yes`) because a reset is finite and cannot be undone.
 
 ### Audit backlog (2026-09-27)
 
