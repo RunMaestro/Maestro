@@ -17,6 +17,7 @@
 import type { StoredSession } from './types';
 import type { SessionRuntimeSnapshot } from '../../shared/sessionTranscript';
 import { unloadedFileTreeState } from '../../shared/fileTreeCache';
+import { canonicalJson } from '../../shared/canonicalJson';
 import {
 	MAX_PERSISTED_AI_COMMAND_HISTORY,
 	MAX_PERSISTED_SESSION_LOGS,
@@ -166,7 +167,10 @@ export function readDeferredContent(
  * rows this browser loaded and then removed (a message it deleted; the merge
  * after this one decides that removal exactly as before). The one row only a
  * browser records is a `!command` card it ran itself (`services/shellCommand.ts`),
- * so its cards are kept, unless they predate every row the host holds.
+ * so its cards are kept, with two limits. A card older than every row the host
+ * holds is a leftover and is dropped. And a card the host has too is taken from
+ * the browser only when the browser changed it since its last save: a copy it
+ * merely loaded must not put a card the host has finished back to running.
  */
 export function keepHostTabLogs(
 	incoming: StoredSession,
@@ -178,14 +182,18 @@ export function keepHostTabLogs(
 		const hostLogs = findStoredAiTab(stored, tab.id)?.logs;
 		if (!hostLogs) return tab;
 		const sent = new Set((tab.logs ?? []).map((log) => log.id));
-		const seen = new Set(
-			((baseline && findStoredAiTab(baseline, tab.id)?.logs) ?? []).map((log) => log.id)
+		const seen = new Map(
+			((baseline && findStoredAiTab(baseline, tab.id)?.logs) ?? []).map((log) => [log.id, log])
 		);
+		const held = new Set(hostLogs.map((log) => log.id));
 		// Not hostLogs[0]: a transcript a stale phone already scrambled is out of order.
 		const oldest = hostLogs.length ? Math.min(...hostLogs.map((log) => log.timestamp ?? 0)) : 0;
-		const commands = (tab.logs ?? []).filter(
-			(log) => log.shellCommand && (log.timestamp ?? 0) >= oldest
-		);
+		const commands = (tab.logs ?? []).filter((log) => {
+			if (!log.shellCommand || (log.timestamp ?? 0) < oldest) return false;
+			if (!held.has(log.id)) return true;
+			const before = seen.get(log.id);
+			return !!before && canonicalJson(before) !== canonicalJson(log);
+		});
 		return {
 			...tab,
 			logs: mergeDeferredLogs(

@@ -6512,6 +6512,66 @@ describe('persistence IPC handlers', () => {
 			}
 		);
 
+		describe.each(['sessions:setAll', 'sessions:setMany'])(
+			'%s and a !command card both sides hold',
+			(channel) => {
+				const row = (id: string, timestamp: number) => ({
+					id,
+					timestamp,
+					source: 'stdout',
+					text: id,
+				});
+				const card = (status: string) => ({
+					...row('card', 200),
+					shellCommand: { command: 'make', status },
+				});
+				const save = async (host: unknown[], seen: unknown[], sent: unknown[]) => {
+					const withLogs = (logs: unknown[]) => ({ ...baseSession, aiTabs: [{ id: 't1', logs }] });
+					mockSessionsStore.get.mockReturnValue([withLogs(host)]);
+					const handler = handlers.get(channel)!;
+					const result =
+						channel === 'sessions:setAll'
+							? await handler({ type: 'bridge' } as any, [withLogs(sent)], [withLogs(seen)])
+							: await handler({ type: 'bridge' } as any, [withLogs(sent)], [], [withLogs(seen)]);
+					expect(result).toBe(true);
+					const saved = mockSessionsStore.set.mock.calls.at(-1)![1] as ReturnType<
+						typeof withLogs
+					>[];
+					return saved[0].aiTabs[0].logs;
+				};
+
+				// The browser loaded the card while it ran, the host finished it, and the
+				// browser's next save still carried the copy it loaded.
+				it('keeps the host copy when this browser did not change the card', async () => {
+					const logs = await save(
+						[row('h1', 100), card('done')],
+						[row('h1', 100), card('running')],
+						[row('h1', 100), card('running')]
+					);
+					expect(logs).toEqual([row('h1', 100), card('done')]);
+				});
+
+				it('keeps the host copy of a card this browser never saved', async () => {
+					const logs = await save(
+						[row('h1', 100), card('done')],
+						[row('h1', 100)],
+						[row('h1', 100), card('running')]
+					);
+					expect(logs).toEqual([row('h1', 100), card('done')]);
+				});
+
+				// Its own card, run to the end since its last save.
+				it('takes the change this browser made to the card', async () => {
+					const logs = await save(
+						[row('h1', 100), card('running')],
+						[row('h1', 100), card('running')],
+						[row('h1', 100), card('done')]
+					);
+					expect(logs).toEqual([row('h1', 100), card('done')]);
+				});
+			}
+		);
+
 		it.each(['sessions:setAll', 'sessions:setMany'])(
 			'%s keeps the host transcript when a phone saves a stale copy',
 			async (channel) => {
