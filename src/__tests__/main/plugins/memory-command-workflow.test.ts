@@ -724,11 +724,15 @@ describe('memory command workflow source package and authenticated host', () => 
 		'{}',
 		'{"draft":{"command":"x","description":"x","prompt":"x","extra":1}}',
 		'x'.repeat(128 * 1024 + 1),
+		JSON.stringify({ draft: { ...draft, description: 'x'.repeat(4088) + ' at /etc' } }),
 	])(
 		'rejects malformed or oversized provider response %# without text in status/events',
 		async (response) => {
 			send.mockResolvedValue({ success: true, response, sessionId: null });
-			expect((await call('generate', 'viewer', selection)).status).toBe('error');
+			expect(await call('generate', 'viewer', selection)).toMatchObject({
+				status: 'error',
+				diagnostic: 'MemoryCommandApiOutput',
+			});
 			expect(host.send).not.toHaveBeenCalled();
 		}
 	);
@@ -896,6 +900,82 @@ describe('local CLI memory command parity', () => {
 		);
 		return respond.mock.calls[0][1];
 	}
+
+	it.each([
+		['file', 'same'],
+		['snapshot', 'same'],
+		['snapshot', 'independent'],
+		['snapshot', 'invalid'],
+		['snapshot', 'revoked'],
+	] as const)('orders a delayed %s selection against a %s viewer action', async (form, action) => {
+		const root = await mkdtemp(path.join(process.cwd(), '.memory-select-order-'));
+		const resume = Promise.withResolvers<void>();
+		try {
+			const prior = await cliPreview();
+			const routeReceipt = (await cli('availability', { generatorId: 'generator' })).route.receipt;
+			const layout = memoryLayoutFor('claude-code', { projectPath: root, accountDir: root });
+			await mkdir(layout.directoryPath, { recursive: true });
+			await writeFile(path.join(layout.directoryPath, 'file.md'), 'Reusable fixture steps');
+			const normal = getSource.getMockImplementation()!;
+			const resolve = (agentId: string) =>
+				agentId === 'file-source'
+					? createMemoryCommandSourceResolver(
+							() => ({ toolType: 'claude-code', cwd: root }),
+							async () => ({ ...layout, accountDir: root })
+						)(agentId)
+					: normal(agentId);
+			const paused = Promise.withResolvers<void>();
+			getSource.mockImplementation(resolve).mockImplementationOnce(async (agentId: string) => {
+				paused.resolve();
+				await resume.promise;
+				return resolve(agentId);
+			});
+			const older = cli('select', {
+				routeReceipt,
+				...(form === 'file'
+					? {
+							source: {
+								sourceAgentId: 'file-source',
+								relativePath: 'file.md',
+								generatorAgentId: 'generator',
+							},
+						}
+					: { selection }),
+			});
+			await paused.promise;
+			try {
+				if (action === 'revoked') {
+					availability.mockReturnValue('permission-denied');
+					authorizationChanged(MEMORY_COMMAND_PLUGIN);
+				} else {
+					const viewerId = action === 'independent' ? 'other' : 'cli';
+					const latest = await cli('select', {
+						selection,
+						viewerId,
+						routeReceipt: action === 'invalid' ? 'a'.repeat(64) : routeReceipt,
+					});
+					if (action === 'invalid') {
+						expect(latest.success).toBe(false);
+						expect((await cli('preview', prior)).success).toBe(true);
+					} else {
+						expect(latest.status).toBe('selected');
+						resume.resolve();
+						expect((await older).success).toBe(action === 'independent');
+						expect(
+							(await cli('status', { draftRequestId: latest.draftRequestId, viewerId })).status
+						).toBe('selected');
+					}
+				}
+			} finally {
+				resume.resolve();
+				expect((await older).success).toBe(action === 'independent');
+			}
+			if (action === 'invalid') expect((await cli('preview', prior)).success).toBe(true);
+		} finally {
+			resume.resolve();
+			await rm(root, { recursive: true, force: true });
+		}
+	});
 
 	it('shares actionable generator diagnostics with native IPC and never looks up memory', async () => {
 		generatorAvailability.mockResolvedValue({ diagnostic: 'MemoryCommandSeparateApiRequired' });
@@ -1625,6 +1705,16 @@ describe('local CLI memory command parity', () => {
 		expect((await cli('preview', args)).success).toBe(true);
 		return args;
 	}
+
+	it('returns an owned saved receipt without a live main window', async () => {
+		const saved = await cliPreview('saved');
+		const active = await cliPreview('active');
+		expect((await cli('save', { ...saved, draft })).status).toBe('saved');
+		vi.spyOn(host, 'isDestroyed').mockReturnValue(true);
+		expect(await cli('status', saved)).toMatchObject({ success: true, status: 'saved' });
+		expect((await cli('status', active)).success).toBe(false);
+		expect((await cli('status', { ...saved, viewerId: 'other' })).success).toBe(false);
+	});
 
 	describe.each(['IPC', 'CLI'] as const)('effective global commands through %s', (transport) => {
 		it.each([

@@ -78,9 +78,9 @@ export async function memoryDraftGenerator(
 	if ('diagnostic' in policy) return policy;
 	const value = await readRoute(policy.agentId, signal);
 	if (value === null) return { diagnostic: 'MemoryCommandCredentialStore' };
-	if (value === false) return { diagnostic: 'MemoryCommandCredentialFormat' };
-	if (!value || typeof value !== 'object' || Array.isArray(value))
-		return { diagnostic: 'MemoryCommandSeparateApiRequired' };
+	if (value === undefined) return { diagnostic: 'MemoryCommandSeparateApiRequired' };
+	if (typeof value !== 'object' || Array.isArray(value))
+		return { diagnostic: 'MemoryCommandCredentialFormat' };
 	const { endpoint, apiKey, model } = value as Record<string, unknown>;
 	if (Object.keys(value).some((key) => !['endpoint', 'apiKey', 'model'].includes(key)))
 		return { diagnostic: 'MemoryCommandCredentialFormat' };
@@ -128,6 +128,7 @@ export async function runMemoryDraftOpenAI(
 		return memoryDraftFailure('MemoryCommandInputTooLarge');
 
 	let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+	let parsingOutput = false;
 	try {
 		const response = await fetchWithTimeout(config.endpoint, {
 			method: 'POST',
@@ -161,6 +162,7 @@ export async function runMemoryDraftOpenAI(
 			output += decoder.decode(part.value, { stream: true });
 		}
 		signal.throwIfAborted();
+		parsingOutput = true;
 		const parsed = JSON.parse(output + decoder.decode());
 		if (parsed?.status !== 'completed' || !Array.isArray(parsed.output))
 			return memoryDraftFailure('MemoryCommandApiOutput');
@@ -182,7 +184,7 @@ export async function runMemoryDraftOpenAI(
 		return memoryDraftFailure(
 			signal.aborted || isFetchTimeoutError(error)
 				? 'MemoryCommandDeadline'
-				: reader
+				: parsingOutput
 					? 'MemoryCommandApiOutput'
 					: 'MemoryCommandApiTransport'
 		);

@@ -1833,8 +1833,10 @@ export function buildHostCallHandlers(deps: HostHandlerDeps): HostCallHandlers {
 									sessionId: null,
 								};
 							});
-						} catch {
+						} catch (error) {
 							if (deadline.aborted) diagnostic = 'MemoryCommandDeadline';
+							else if (error instanceof Error && isMemoryCommandDiagnostic(error.message))
+								diagnostic ??= error.message;
 							const cancelled = controller.signal.reason?.message === 'MemoryCommandCancelled';
 							drafts.failRun(pluginId, requestId, controller, diagnostic);
 							return {

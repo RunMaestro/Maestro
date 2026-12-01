@@ -214,6 +214,64 @@ describe('MaestroPromptsTab selection precedence', () => {
 		setupWindowMaestro();
 	});
 
+	it.each([
+		['Save', 'switch'],
+		['Reset to Default', 'switch'],
+		['Retry Save', 'switch'],
+		['Retry Reset', 'switch'],
+		['Save', 'edit'],
+		['Reset to Default', 'edit'],
+		['Retry Save', 'edit'],
+		['Retry Reset', 'edit'],
+	] as const)('keeps new input after a delayed %s (%s)', async (action, transition) => {
+		const isSave = action.endsWith('Save');
+		const retry = action.startsWith('Retry');
+		const a = {
+			...PROMPTS[1],
+			isModified: !retry || isSave,
+			hasDefaultDrifted: false,
+			pendingCommitSync: retry ? (isSave ? ('save' as const) : ('reset' as const)) : undefined,
+		};
+		const b = { ...PROMPTS[2], hasDefaultDrifted: false };
+		vi.mocked(window.maestro.prompts.getAll).mockResolvedValueOnce({
+			success: true,
+			prompts: [a, b],
+		});
+		const response = Promise.withResolvers<{ success: true; content: string }>();
+		const request = isSave ? window.maestro.prompts.save : window.maestro.prompts.reset;
+		vi.mocked(request).mockReturnValueOnce(response.promise);
+		const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+		try {
+			render(<MaestroPromptsTab theme={mockTheme} />);
+			const submitted = action === 'Save' ? 'Submitted edit' : a.content;
+			const input = await screen.findByDisplayValue(a.content);
+			if (action === 'Save') fireEvent.change(input, { target: { value: submitted } });
+			fireEvent.click(screen.getByRole('button', { name: action }));
+			expect(request).toHaveBeenCalledOnce();
+			if (transition === 'switch')
+				fireEvent.click(screen.getByRole('button', { name: /wizard-system/ }));
+			fireEvent.change(screen.getByDisplayValue(transition === 'switch' ? b.content : submitted), {
+				target: { value: 'New uncommitted text' },
+			});
+			await act(async () => response.resolve({ success: true, content: 'Reset result for A' }));
+			expect(screen.getByDisplayValue('New uncommitted text')).toBeInTheDocument();
+			expect(
+				screen.getByRole('heading', {
+					name: transition === 'switch' ? /^wizard-system/ : /^maestro-system-prompt/,
+				})
+			).toBeInTheDocument();
+			expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled();
+			if (transition === 'switch') {
+				fireEvent.click(screen.getByRole('button', { name: /maestro-system-prompt/ }));
+				expect(
+					screen.getByDisplayValue(isSave ? submitted : 'Reset result for A')
+				).toBeInTheDocument();
+			}
+		} finally {
+			confirm.mockRestore();
+		}
+	});
+
 	it('defaults to maestro-system-prompt when nothing else is specified', async () => {
 		render(<MaestroPromptsTab theme={mockTheme} />);
 		await waitFor(() => {

@@ -12,7 +12,12 @@
 import { useEffect } from 'react';
 import { useStoreWithEqualityFn } from 'zustand/traditional';
 import { shallow } from 'zustand/shallow';
-import { loadAllSettings, useSettingsStore, type SettingsStore } from '../../stores/settingsStore';
+import {
+	loadAllSettings,
+	loadSettingsStorePrompts,
+	useSettingsStore,
+	type SettingsStore,
+} from '../../stores/settingsStore';
 import { applyTypographyVars } from '../../utils/applyTypographyVars';
 import { logger } from '../../utils/logger';
 
@@ -81,9 +86,13 @@ export function useReloadSettingsOnExternalChange(): void {
 		if (!window.maestro?.settings?.onExternalChange) {
 			return;
 		}
-		const cleanup = window.maestro.settings.onExternalChange(() => {
+		const cleanup = window.maestro.settings.onExternalChange((refreshCommitPrompt) => {
 			logger.info('[Settings] External settings change detected, reloading');
-			loadAllSettings();
+			void loadAllSettings()
+				.then(() => {
+					if (refreshCommitPrompt) return loadSettingsStorePrompts(true);
+				})
+				.catch((error) => logger.warn(String(error), 'Settings'));
 		});
 		return cleanup;
 	}, []);

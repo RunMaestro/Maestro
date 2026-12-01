@@ -383,7 +383,7 @@ interface MaestroAPI {
 		set: (key: string, value: unknown) => Promise<boolean>;
 		getAll: () => Promise<Record<string, unknown>>;
 		getMediaStatus?: () => Promise<import('../shared/plugins/media-tools').MediaToolStatus>;
-		onExternalChange: (handler: () => void) => () => void;
+		onExternalChange: (handler: (refreshCommitPrompt?: boolean) => void) => () => void;
 	};
 	sessions: {
 		getAll: () => Promise<any[]>;

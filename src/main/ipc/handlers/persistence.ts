@@ -168,11 +168,15 @@ export function undoRefusedSessionsSave<T extends { id: string }>(
  * and snapping the caret to the end. Peer windows still have to hear about it,
  * so route that here - immediately, and only to windows that did not write.
  */
-function notifyPeerWindows(senderWebContentsId: number | undefined): void {
+function notifyPeerWindows(
+	senderWebContentsId: number | undefined,
+	refreshCommitPrompt = false
+): void {
 	for (const win of BrowserWindow.getAllWindows()) {
 		if (!isWebContentsAvailable(win)) continue;
 		if (win.webContents.id === senderWebContentsId) continue;
-		win.webContents.send('settings:externalChange');
+		if (refreshCommitPrompt) win.webContents.send('settings:externalChange', true);
+		else win.webContents.send('settings:externalChange');
 	}
 }
 
@@ -717,7 +721,8 @@ export function registerPersistenceHandlers(
 		key: string,
 		value: any,
 		senderWebContentsId?: number,
-		commitPromptRevision?: string
+		commitPromptRevision?: string,
+		refreshCommitPrompt = false
 	): Promise<boolean> => {
 		if (isCommitPromptSyncKey(key)) return false;
 		if (key.startsWith('mediaModelDirectory.')) return false;
@@ -775,7 +780,7 @@ export function registerPersistenceHandlers(
 		// This is the deterministic in-app path; the settings file watcher handles
 		// external (maestro-cli) edits. The sender is skipped deliberately - see
 		// notifyPeerWindows.
-		notifyPeerWindows(senderWebContentsId);
+		notifyPeerWindows(senderWebContentsId, refreshCommitPrompt);
 
 		// Pointing at a different gh binary invalidates every cached gh fact:
 		// detection, resolved path, and auth status were all reached against the
@@ -862,13 +867,15 @@ export function registerPersistenceHandlers(
 			!current.some((command) => command?.id === 'commit' && command.prompt !== prompt)
 		) {
 			settingsStore.set(COMMIT_PROMPT_SYNC_KEY, revision);
+			notifyPeerWindows(senderWebContentsId, true);
 			return true;
 		}
 		return setSetting(
 			'customAICommands',
 			current.map((command) => (command?.id === 'commit' ? { ...command, prompt } : command)),
 			senderWebContentsId,
-			revision
+			revision,
+			true
 		);
 	};
 	ipcMain.handle('settings:set', (event, key: string, value: any) => {

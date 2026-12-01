@@ -310,6 +310,23 @@ describe('MemoryViewer', () => {
 			layout = CODEX_LAYOUT;
 			protectedNames = new Set(['memory_summary.md']);
 		});
+		it('refreshes availability on focus and ignores the earlier response after focus', async () => {
+			const { act, fireEvent } = await import('@testing-library/react');
+			const previous = Promise.withResolvers<MemoryCommandAvailability>();
+			memoryApi.commandAvailability.mockReturnValueOnce(previous.promise).mockResolvedValueOnce({
+				status: 'available',
+				route: { ...approvedRoute, model: 'focus-model' },
+			});
+			const { unmount } = renderCodex();
+			await waitFor(() => expect(memoryApi.commandAvailability).toHaveBeenCalledOnce());
+			fireEvent(window, new Event('focus'));
+			expect(await screen.findByText(/focus-model/)).toBeInTheDocument();
+			await act(async () => previous.resolve({ status: 'plugin-unavailable' }));
+			expect(screen.getByText(/focus-model/)).toBeInTheDocument();
+			unmount();
+			fireEvent(window, new Event('focus'));
+			expect(memoryApi.commandAvailability).toHaveBeenCalledTimes(2);
+		});
 		it.each([
 			{ provider: 'claude-code', kind: 'claude-project' },
 			{ provider: 'grok', kind: 'translated-knowledge' },
@@ -801,13 +818,11 @@ describe('MemoryViewer', () => {
 				status: 'available',
 				route: approvedRoute,
 			});
-			let finish!: (value: unknown) => void;
-			memoryApi.generateCommand.mockImplementation(
-				() =>
-					new Promise((resolve) => {
-						finish = resolve;
-					})
-			);
+			const cancelled = Promise.withResolvers<unknown>();
+			const replacement = Promise.withResolvers<unknown>();
+			memoryApi.generateCommand
+				.mockReturnValueOnce(cancelled.promise)
+				.mockReturnValueOnce(replacement.promise);
 			renderCodex();
 			await screen.findByTestId('memory-preview');
 			fireEvent.click(screen.getByRole('button', { name: 'Prepare command draft' }));
@@ -826,10 +841,40 @@ describe('MemoryViewer', () => {
 				});
 			});
 			expect(screen.queryByText(/Validated command draft:/)).toBeNull();
-			await act(async () => {
-				finish({ requestId: 'host-id', status: 'error' });
-			});
+			await act(async () => cancelled.resolve({ requestId: 'late', status: 'error' }));
+			expect(screen.getByRole('button', { name: 'Generating command…' })).toBeDisabled();
+			expect(screen.queryByText('Command draft failed')).toBeNull();
+			await act(async () => replacement.resolve({ requestId: 'host-id', status: 'error' }));
 			await screen.findByText('Command draft failed');
+		});
+		it('closes the native preview when a plugin change revokes its generator grant', async () => {
+			vi.mocked(window.maestro.plugins.onChanged).mockClear();
+			memoryApi.commandAvailability.mockResolvedValue({
+				status: 'available',
+				route: approvedRoute,
+			});
+			memoryApi.generateCommand.mockImplementationOnce(async (viewerId: string) => {
+				draftListener?.({
+					viewerId,
+					requestId: 'host-preview',
+					draft: { command: '/synthetic', description: 'Synthetic', prompt: 'Synthetic prompt' },
+				});
+				return { requestId: 'host-preview', status: 'preview' };
+			});
+			renderCodex();
+			await screen.findByText(/Separate OpenAI API/);
+			fireEvent.click(screen.getByRole('button', { name: 'Prepare command draft' }));
+			fireEvent.click(screen.getByRole('button', { name: 'Generate command' }));
+			await screen.findByDisplayValue('Synthetic prompt');
+			memoryApi.commandAvailability.mockResolvedValue({ status: 'permission-denied' });
+			await act(async () => {
+				vi.mocked(window.maestro.plugins.onChanged).mock.calls.forEach(([refresh]) => refresh());
+			});
+			expect(screen.queryByDisplayValue('Synthetic prompt')).toBeNull();
+			expect(memoryApi.closeCommandViewer).toHaveBeenCalledWith(
+				memoryApi.generateCommand.mock.calls[0][0]
+			);
+			expect(memoryApi.saveCommand).not.toHaveBeenCalled();
 		});
 		it('shows permission denial as an actionable disabled generation state', async () => {
 			memoryApi.commandAvailability.mockResolvedValue({ status: 'permission-denied' });
@@ -1372,6 +1417,40 @@ describe('MemoryViewer', () => {
 			);
 		});
 	});
+
+	it.each(['admits B', 'excludes B', 'is replaced by a newer click'] as const)(
+		'handles a pending click while the filter %s',
+		async (filter) => {
+			const { act, fireEvent } = await import('@testing-library/react');
+			files = [
+				{ name: 'MEMORY.md', body: 'shared A fixture' },
+				{ name: 'second.md', body: 'shared B fixture' },
+			];
+			renderViewer();
+			expect(await screen.findByText('shared A fixture')).toBeInTheDocument();
+			await typeFilter('shared');
+			const delayed = Promise.withResolvers<Awaited<ReturnType<typeof memoryApi.read>>>();
+			memoryApi.read.mockClear().mockReturnValueOnce(delayed.promise);
+			fireEvent.click(screen.getByRole('button', { name: /second.md/ }));
+			await waitFor(() =>
+				expect(memoryApi.read).toHaveBeenCalledWith(expect.anything(), 'second.md')
+			);
+			expect(memoryApi.read).toHaveBeenCalledTimes(1);
+			if (filter === 'excludes B') {
+				await typeFilter('A fixture');
+			} else if (filter === 'is replaced by a newer click') {
+				fireEvent.click(screen.getByRole('button', { name: /MEMORY.md/ }));
+			}
+			if (filter !== 'admits B')
+				await waitFor(() =>
+					expect(screen.getByTestId('memory-preview')).toHaveTextContent('shared A fixture')
+				);
+			await act(async () => delayed.resolve({ success: true, content: 'Delayed B body' }));
+			if (filter !== 'admits B')
+				expect(screen.queryByText('Delayed B body')).not.toBeInTheDocument();
+			else expect(await screen.findByText('Delayed B body')).toBeInTheDocument();
+		}
+	);
 
 	describe('filter focus shortcuts', () => {
 		function filterBox(): HTMLElement {

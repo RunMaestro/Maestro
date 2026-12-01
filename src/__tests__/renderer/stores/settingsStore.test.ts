@@ -3800,6 +3800,67 @@ describe('settingsStore', () => {
 });
 
 describe('confirmed command persistence', () => {
+	it.each(['late prompt', 'late settings', 'newer invalid', 'direct edit'] as const)(
+		'keeps the correct /commit after a forced refresh with %s',
+		async (ordering) => {
+			const commit = { id: 'commit', command: '/commit', description: 'Commit', prompt: 'Initial' };
+			const original = useSettingsStore.getState().customAICommands;
+			const delayed = Promise.withResolvers<{ success: boolean; content?: string }>();
+			const settings = Promise.withResolvers<unknown>();
+			const readingSettings = Promise.withResolvers<void>();
+			useSettingsStore.setState({ customAICommands: [commit] });
+			try {
+				if (ordering === 'late prompt') {
+					vi.mocked(window.maestro.prompts.get).mockReturnValueOnce(delayed.promise);
+				} else {
+					vi.mocked(window.maestro.prompts.get).mockResolvedValueOnce({
+						success: true,
+						content: 'Stale canonical',
+					});
+					vi.mocked(window.maestro.settings.get).mockImplementationOnce(() => {
+						readingSettings.resolve();
+						return settings.promise;
+					});
+				}
+				const old = loadSettingsStorePrompts(true);
+				if (ordering !== 'late prompt') await readingSettings.promise;
+				if (ordering === 'direct edit') {
+					useSettingsStore.setState({
+						customAICommands: [{ ...commit, prompt: 'Direct override' }],
+					});
+				} else if (ordering === 'newer invalid') {
+					vi.mocked(window.maestro.prompts.get).mockResolvedValueOnce({ success: true });
+					await expect(loadSettingsStorePrompts(true)).rejects.toThrow('Invalid content');
+				} else {
+					vi.mocked(window.maestro.prompts.get).mockResolvedValueOnce({
+						success: true,
+						content: 'New canonical',
+					});
+					vi.mocked(window.maestro.settings.get).mockResolvedValueOnce([]);
+					await loadSettingsStorePrompts(true);
+				}
+				delayed.resolve({ success: true, content: 'Stale canonical' });
+				settings.resolve([{ ...commit, prompt: 'Stale stored command' }]);
+				await old;
+				const expected =
+					ordering === 'direct edit'
+						? 'Direct override'
+						: ordering === 'newer invalid'
+							? 'Initial'
+							: 'New canonical';
+				expect(useSettingsStore.getState().customAICommands[0].prompt).toBe(expected);
+				if (expected === 'New canonical') {
+					vi.mocked(window.maestro.settings.getAll).mockResolvedValueOnce({ customAICommands: [] });
+					await loadAllSettings();
+					expect(useSettingsStore.getState().customAICommands[0].prompt).toBe(expected);
+				}
+			} finally {
+				await loadSettingsStorePrompts(true);
+				useSettingsStore.setState({ customAICommands: original });
+			}
+		}
+	);
+
 	it.each(['Direct edit', 'Updated included prompt', undefined])(
 		'uses the saved /commit row on a prompt refresh, with canonical text as the fallback (%s)',
 		async (savedPrompt) => {

@@ -5067,6 +5067,15 @@ describe('persistence IPC handlers', () => {
 			{ action: 'save', target: 'included', materialize: 'editor' },
 			{ action: 'save', target: 'included', materialize: 'cli' },
 			{ action: 'save', target: 'included', materialize: 'direct' },
+			{ action: 'save', target: 'included', peerOnly: true },
+			{
+				action: 'save',
+				target: 'included',
+				retry: true,
+				reopen: true,
+				retryOnly: true,
+				equivalent: true,
+			},
 			{
 				action: 'save',
 				target: 'included',
@@ -5084,7 +5093,7 @@ describe('persistence IPC handlers', () => {
 				interrupt: 'before write',
 			},
 		])(
-			'keeps the correct /commit after $action on $target (retry $retry, reopen $reopen, retry only $retryOnly, direct edit $directEdit, new prompt $newPrompt, materialize $materialize, interrupt $interrupt)',
+			'keeps the correct /commit after $action on $target (retry $retry, reopen $reopen, retry only $retryOnly, direct edit $directEdit, new prompt $newPrompt, materialize $materialize, interrupt $interrupt, peer $peerOnly, equivalent $equivalent)',
 			async ({
 				action,
 				target,
@@ -5095,6 +5104,8 @@ describe('persistence IPC handlers', () => {
 				newPrompt,
 				materialize,
 				interrupt,
+				peerOnly,
+				equivalent,
 			}) => {
 				const cwd = mkdtempSync(path.join(os.tmpdir(), 'maestro-commit-prompt-settings-'));
 				const promptFile = path.join(cwd, 'core-prompts-customizations.json');
@@ -5102,6 +5113,7 @@ describe('persistence IPC handlers', () => {
 					['commit-command', '{{INCLUDE:included}}{{INCLUDE:second}}'],
 					['included', 'P1'],
 					['second', ''],
+					['replacement', 'P2 saved'],
 					['independent', 'Unrelated prompt'],
 				]);
 				const readReceipt = (): promptManager.CommitCommandPromptSync | undefined =>
@@ -5183,7 +5195,7 @@ describe('persistence IPC handlers', () => {
 						prompt: 'Review prompt',
 					};
 					const existing = target === 'independent' ? 'Existing direct edit' : 'P1';
-					if (materialize) expect(disk.get('customAICommands')).toBeUndefined();
+					if (materialize || peerOnly) expect(disk.get('customAICommands')).toBeUndefined();
 					else {
 						expect(await editCommit(existing)).toBe(true);
 						expect(disk.get('customAICommands')[0].prompt).toBe(existing);
@@ -5202,7 +5214,13 @@ describe('persistence IPC handlers', () => {
 							throw new Error('Synthetic settings write failure');
 						});
 						try {
-							expect(await mutatePrompt(action, target)).toMatchObject({
+							expect(
+								await mutatePrompt(
+									action,
+									target,
+									equivalent ? '{{INCLUDE:replacement}}' : undefined
+								)
+							).toMatchObject({
 								success: false,
 								error: expect.stringContaining('/commit setting could not be saved'),
 							});
@@ -5263,7 +5281,29 @@ describe('persistence IPC handlers', () => {
 							beforePromptWrite = undefined;
 						}
 					}
+					if (equivalent) {
+						const failWrite = vi.spyOn(disk, 'set').mockImplementationOnce(() => {
+							throw new Error('Second synthetic settings failure');
+						});
+						try {
+							expect(await mutatePrompt('save', target)).toMatchObject({ success: false });
+						} finally {
+							failWrite.mockRestore();
+						}
+						reopenStore();
+						expect(prompts.get(target)).toBe('P2 saved');
+						expect(await availableRetry()).toBe('save');
+					}
 					const promptBytes = retryOnly ? readFileSync(promptFile, 'utf8') : undefined;
+					const peerSend = vi.fn();
+					if (peerOnly) {
+						vi.mocked(BrowserWindow.getAllWindows).mockReturnValueOnce([
+							{
+								isDestroyed: () => false,
+								webContents: { id: 43, isDestroyed: () => false, send: peerSend },
+							},
+						] as never);
+					}
 					const paused = Promise.withResolvers<void>();
 					const resume = Promise.withResolvers<void>();
 					if (materialize)
@@ -5307,6 +5347,10 @@ describe('persistence IPC handlers', () => {
 					}
 					const result = await operation;
 					expect(result.success).toBe(true);
+					if (peerOnly) {
+						expect(disk.get('customAICommands')).toBeUndefined();
+						expect(peerSend).toHaveBeenCalledWith('settings:externalChange', true);
+					}
 					if (materialize === 'editor' || materialize === 'cli') {
 						expect(disk.get('customAICommands')).toContainEqual(
 							expect.objectContaining({ id: 'parallel', command: '/parallel' })
@@ -5339,7 +5383,7 @@ describe('persistence IPC handlers', () => {
 										? 'P3 saved'
 										: expected,
 							description:
-								materialize === 'editor' || materialize === 'cli'
+								materialize === 'editor' || materialize === 'cli' || peerOnly
 									? 'Commit outstanding changes and push up'
 									: 'Commit changes',
 							isBuiltIn: true,

@@ -52,6 +52,7 @@ beforeEach(() => {
 			return off;
 		}),
 		closeCommandViewer: close,
+		commandStatus: vi.fn(async (_viewerId, requestId) => ({ status: 'preview', requestId })),
 		saveCommand: save,
 	} as typeof window.maestro.memory;
 });
@@ -61,6 +62,26 @@ afterEach(() => {
 });
 
 describe('CLI preview in the existing command editor', () => {
+	it('closes a revoked preview without retiring a later replacement', async () => {
+		let changed: (() => void) | undefined;
+		vi.spyOn(window.maestro.plugins, 'onChanged').mockImplementation((callback) => {
+			changed = callback;
+			return () => {};
+		});
+		const revoked = Promise.withResolvers<never>();
+		vi.spyOn(window.maestro.memory, 'commandStatus').mockReturnValueOnce(revoked.promise);
+		const { result } = renderHook(() => useMemoryCommandEditor(true));
+		act(() => deliver(preview));
+		act(() => result.current.activate(preview.requestId));
+		act(() => changed?.());
+		const later = { ...preview, requestId: 'later-request', viewerId: 'later-viewer' };
+		act(() => deliver(later));
+		await act(async () => revoked.reject(new Error('MemoryCommandUnavailable')));
+		expect(result.current.preview).toBeNull();
+		expect(result.current.staged).toEqual(later);
+		expect(close).toHaveBeenCalledExactlyOnceWith(preview.viewerId);
+	});
+
 	it('keeps an already open Settings section on background and foreground delivery', () => {
 		useModalStore.getState().openModal('settings', { tab: 'general' });
 		const { result } = renderHook(() => useMemoryCommandEditor(true));
@@ -117,10 +138,15 @@ describe('CLI preview in the existing command editor', () => {
 					status: status === 'foreign' ? 'saved' : status,
 					commands: [{ id: 'bad', ...draft }],
 				});
-			const pending = result.current.save(draft);
+			const edited = { ...draft, prompt: 'Unsaved revision' };
+			act(() => result.current.updateDraft(preview.requestId, edited));
+			const settingsWrite = vi.mocked(window.maestro.settings.set);
+			settingsWrite.mockClear();
+			const pending = result.current.save(edited);
 			if (status === 'collision' || status === 'failure') await expect(pending).rejects.toThrow();
 			else expect(await pending).toBe(false);
-			expect(result.current.preview).toEqual(preview);
+			expect(result.current.preview).toEqual({ ...preview, draft: edited });
+			expect(settingsWrite).not.toHaveBeenCalled();
 			expect(useSettingsStore.getState().customAICommands).toEqual([]);
 			expect(close).not.toHaveBeenCalled();
 		}

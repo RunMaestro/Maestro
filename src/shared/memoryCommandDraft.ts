@@ -289,14 +289,14 @@ export function parseMemoryCommandDraftResponse(response: unknown): MemoryComman
 		response.length > MEMORY_COMMAND_MAX_BYTES ||
 		new TextEncoder().encode(response).byteLength > MEMORY_COMMAND_MAX_BYTES
 	)
-		throw new Error('MemoryCommandInvalid');
+		throw new Error('MemoryCommandApiOutput');
 	try {
 		const parsed: unknown = JSON.parse(response);
 		if (!fields(parsed, ['draft']) || !isMemoryCommandDraft(parsed.draft))
 			throw new Error('MemoryCommandInvalid');
 		return { ...parsed.draft };
 	} catch {
-		throw new Error('MemoryCommandInvalid');
+		throw new Error('MemoryCommandApiOutput');
 	}
 }
 

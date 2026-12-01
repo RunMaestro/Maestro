@@ -102,8 +102,17 @@ export function registerPromptsHandlers(
 				const digest = mutationDigest(operation, id, content, prompt);
 				const previous = getPrompt(COMMIT_PROMPT_ID);
 				if (id !== COMMIT_PROMPT_ID && prompt === previous) {
-					if (committed?.digest === digest) pending = { intent: committed, prompt };
-					return undefined;
+					if (committed?.id !== id || !persistence.canSyncCommitCommandPrompt(committed.baseline))
+						return undefined;
+					const raw = getAllPrompts().find((entry) => entry.id === id)?.content;
+					if (
+						raw === undefined ||
+						committed.digest !== mutationDigest(committed.operation, id, raw, previous)
+					)
+						return undefined;
+					const intent = { id, operation, digest, baseline: committed.baseline };
+					pending = { intent, prompt };
+					return digest === committed.digest ? undefined : intent;
 				}
 				const intent = {
 					id,

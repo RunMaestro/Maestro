@@ -102,7 +102,7 @@ export function AICommandsPanel({
 	onMemoryCommandDraftChange,
 }: AICommandsPanelProps) {
 	const templateVariables = useAvailableTemplateVariables(TEMPLATE_VARIABLES_GENERAL);
-	const [editingCommand, setEditingCommand] = useState<EditingCommand | null>(null);
+	const [editingCommand, setEditingCommandState] = useState<EditingCommand | null>(null);
 	const [filter, setFilter] = useState('');
 	const [isCreating, setIsCreating] = useState(!!memoryCommandDraft);
 	const [variablesExpanded, setVariablesExpanded] = useState(false);
@@ -114,7 +114,14 @@ export function AICommandsPanel({
 		prompt: memoryCommandDraft?.draft.prompt ?? '',
 	});
 
+	const saving = useRef(false);
+	const saveMatchesForm = useRef<() => boolean>(() => true);
+	const isFormLocked = () => saving.current && saveMatchesForm.current();
+	const setEditingCommand = (value: EditingCommand | null) => {
+		if (!isFormLocked()) setEditingCommandState(value);
+	};
 	const setNewCommand = (value: EditingCommand) => {
+		if (isFormLocked()) return;
 		setNewCommandState(value);
 		if (memoryCommandDraft)
 			onMemoryCommandDraftChange?.(memoryCommandDraft.requestId, {
@@ -124,11 +131,11 @@ export function AICommandsPanel({
 			});
 	};
 
-	const saving = useRef(false);
 	const [isSaving, setIsSaving] = useState(false);
 	const [saveError, setSaveError] = useState<string | null>(null);
 	const currentDraftId = useRef(memoryCommandDraft?.requestId);
 	currentDraftId.current = memoryCommandDraft?.requestId;
+	const formLocked = isSaving && saveMatchesForm.current();
 	const appliedDraftId = useRef(memoryCommandDraft?.requestId);
 	useEffect(() => {
 		const requestId = memoryCommandDraft?.requestId;
@@ -155,6 +162,7 @@ export function AICommandsPanel({
 	) => {
 		if (saving.current) return;
 		saving.current = true;
+		saveMatchesForm.current = isCurrent;
 		setIsSaving(true);
 		setSaveError(null);
 		try {
@@ -275,7 +283,7 @@ export function AICommandsPanel({
 		}
 		void persist(
 			() => mutateCustomAICommand({ action: 'edit', command: { ...editingCommand, command } }),
-			() => setEditingCommand(null)
+			() => setEditingCommandState(null)
 		);
 	};
 
@@ -306,7 +314,7 @@ export function AICommandsPanel({
 						})
 				: () => mutateCustomAICommand({ action: 'create', command: newCmd }),
 			() => {
-				setNewCommand({ id: '', command: '/', description: '', prompt: '' });
+				setNewCommandState({ id: '', command: '/', description: '', prompt: '' });
 				setIsCreating(false);
 				onDraftComplete?.('saved');
 			},
@@ -440,7 +448,10 @@ export function AICommandsPanel({
 			<div className="flex items-center justify-between gap-2">
 				{!isCreating ? (
 					<button
-						onClick={() => setIsCreating(true)}
+						onClick={() => {
+							if (!isFormLocked()) setIsCreating(true);
+						}}
+						disabled={formLocked}
 						className="flex items-center gap-2 px-4 py-2 rounded text-sm font-medium transition-all"
 						style={{
 							backgroundColor: theme.colors.accent,
@@ -482,6 +493,7 @@ export function AICommandsPanel({
 							<label className="block text-xs font-medium opacity-70 mb-1">Command</label>
 							<input
 								type="text"
+								disabled={formLocked}
 								value={newCommand.command}
 								onChange={(e) => setNewCommand({ ...newCommand, command: e.target.value })}
 								placeholder="/mycommand"
@@ -493,6 +505,7 @@ export function AICommandsPanel({
 							<label className="block text-xs font-medium opacity-70 mb-1">Description</label>
 							<input
 								type="text"
+								disabled={formLocked}
 								value={newCommand.description}
 								onChange={(e) => setNewCommand({ ...newCommand, description: e.target.value })}
 								placeholder="Short description for autocomplete"
@@ -505,6 +518,7 @@ export function AICommandsPanel({
 						<label className="block text-xs font-medium opacity-70 mb-1">Prompt</label>
 						<textarea
 							ref={newCommandTextareaRef}
+							disabled={formLocked}
 							value={newCommand.prompt}
 							onChange={handleNewAutocompleteChange}
 							onKeyDown={(e) => {
@@ -633,6 +647,7 @@ export function AICommandsPanel({
 										<label className="block text-xs font-medium opacity-70 mb-1">Command</label>
 										<input
 											type="text"
+											disabled={formLocked}
 											value={editingCommand.command}
 											onChange={(e) =>
 												setEditingCommand({ ...editingCommand, command: e.target.value })
@@ -645,6 +660,7 @@ export function AICommandsPanel({
 										<label className="block text-xs font-medium opacity-70 mb-1">Description</label>
 										<input
 											type="text"
+											disabled={formLocked}
 											value={editingCommand.description}
 											onChange={(e) =>
 												setEditingCommand({ ...editingCommand, description: e.target.value })
@@ -657,6 +673,7 @@ export function AICommandsPanel({
 								<div className="relative">
 									<textarea
 										ref={editCommandTextareaRef}
+										disabled={formLocked}
 										value={editingCommand.prompt}
 										onChange={handleEditAutocompleteChange}
 										onKeyDown={(e) => {
@@ -759,6 +776,7 @@ export function AICommandsPanel({
 												}
 												className="flex items-center gap-1 px-2 py-1 rounded text-xs font-medium transition-all hover:bg-white/10"
 												style={{ color: theme.colors.textDim }}
+												disabled={formLocked}
 												title="Edit command"
 											>
 												<Edit2 className="w-3 h-3" />
@@ -823,7 +841,10 @@ export function AICommandsPanel({
 						No custom AI commands configured
 					</p>
 					<button
-						onClick={() => setIsCreating(true)}
+						onClick={() => {
+							if (!isFormLocked()) setIsCreating(true);
+						}}
+						disabled={formLocked}
 						className="mt-2 text-xs font-medium"
 						style={{ color: theme.colors.accent }}
 					>

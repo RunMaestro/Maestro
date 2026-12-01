@@ -56,6 +56,8 @@ describe('explicit memory draft provider matrix', () => {
 			'MemoryCommandCredentialFormat',
 		],
 		['keyring unavailable', {}, null, 'MemoryCommandCredentialStore'],
+		['keyring array', {}, [], 'MemoryCommandCredentialFormat'],
+		['keyring string', {}, 'synthetic', 'MemoryCommandCredentialFormat'],
 	] as const)('diagnoses %s without implicit routing', async (_label, env, entry, diagnostic) => {
 		expect(await memoryDraftGenerator({ ...agent, customEnvVars: env }, {}, () => entry)).toEqual({
 			diagnostic,
@@ -243,6 +245,26 @@ describe('bounded tool-free Responses transport', () => {
 		);
 		expect(await runMemoryDraftOpenAI(await configured(), input, signal())).toMatchObject({
 			error: 'MemoryCommandApiOutput',
+			response: null,
+		});
+	});
+
+	it('reports a response-body read failure as a transport diagnostic', async () => {
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(
+				async () =>
+					new Response(
+						new ReadableStream({
+							start(controller) {
+								controller.error(new Error('Synthetic stream failure'));
+							},
+						})
+					)
+			)
+		);
+		expect(await runMemoryDraftOpenAI(await configured(), input, signal())).toMatchObject({
+			error: 'MemoryCommandApiTransport',
 			response: null,
 		});
 	});

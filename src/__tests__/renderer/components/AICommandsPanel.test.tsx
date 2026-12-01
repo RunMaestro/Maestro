@@ -1675,6 +1675,40 @@ describe('memory command preview and confirmed persistence', () => {
 		requestId: 'synthetic-request',
 		draft: { command: '/draft', description: 'Draft description', prompt: 'Synthetic prompt' },
 	};
+	it.each(['memory draft', 'ordinary edit'] as const)(
+		'locks inputs and other forms while saving a %s',
+		async (kind) => {
+			const finish = Promise.withResolvers<boolean>();
+			const save = vi.fn(() => finish.promise);
+			const other = createMockCommand({ id: 'other', command: '/other' });
+			const first = createMockCommand({ id: 'one', command: '/one', prompt: 'Ordinary prompt' });
+			render(
+				<AICommandsPanel
+					theme={mockTheme}
+					customAICommands={[first, other]}
+					mutateCustomAICommand={save}
+					memoryCommandDraft={kind === 'memory draft' ? draft : undefined}
+					saveMemoryCommandDraft={save}
+				/>
+			);
+			if (kind === 'ordinary edit') {
+				fireEvent.click(screen.getByRole('button', { name: /\/one/ }));
+				fireEvent.click(screen.getByTitle('Edit command'));
+			}
+			const original = kind === 'ordinary edit' ? 'Ordinary prompt' : draft.draft.prompt;
+			fireEvent.click(
+				screen.getByRole('button', { name: kind === 'ordinary edit' ? 'Save' : 'Create' })
+			);
+			const input = screen.getByDisplayValue(original);
+			expect(input).toBeDisabled();
+			fireEvent.change(input, { target: { value: 'Blocked pending input' } });
+			fireEvent.click(screen.getByRole('button', { name: /\/other/ }));
+			expect(screen.getByTitle('Edit command')).toBeDisabled();
+			expect(input).toHaveValue(original);
+			await act(async () => finish.resolve(true));
+			expect(screen.queryByDisplayValue(original)).not.toBeInTheDocument();
+		}
+	);
 	it.each([
 		['/release checklist', 'MemoryCommandInvalidName', 'Use one command name without spaces'],
 		['/wizard', 'MemoryCommandReservedName', 'Maestro reserves this command name'],

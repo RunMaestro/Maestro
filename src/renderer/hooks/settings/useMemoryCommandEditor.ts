@@ -61,9 +61,32 @@ export function useMemoryCommandEditor(settingsOpen: boolean) {
 			if (!value.background && !open.current)
 				useModalStore.getState().openModal('settings', { tab: 'aicommands' });
 		});
+		const offPlugins = window.maestro.plugins?.onChanged?.(() => {
+			for (const target of [current.current, pending.current]) {
+				if (!target) continue;
+				void window.maestro.memory
+					.commandStatus?.(target.viewerId, target.requestId)
+					.then(({ status }) => {
+						if (!subscribed) return;
+						if (status === 'saved') complete('saved', target.requestId);
+						if (status === 'cancelled' || status === 'error')
+							complete('cancelled', target.requestId);
+					})
+					.catch((error: unknown) => {
+						// The host removes request state when the exact grant is revoked.
+						if (
+							subscribed &&
+							error instanceof Error &&
+							error.message.includes('MemoryCommandUnavailable')
+						)
+							complete('cancelled', target.requestId);
+					});
+			}
+		});
 		return () => {
 			subscribed = false;
 			off?.();
+			offPlugins?.();
 			if (current.current) complete('cancelled', current.current.requestId);
 			if (pending.current) complete('cancelled', pending.current.requestId);
 		};

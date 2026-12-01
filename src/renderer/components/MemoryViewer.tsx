@@ -234,7 +234,7 @@ function MemoryViewerBody(
 	const discardDraft = useCallback(() => {
 		previewRequestId.current = null;
 		draftActive.current = false;
-		draftVersion.current++;
+		const discardVersion = ++draftVersion.current;
 		setGenerating(false);
 		setValidatedDraft(null);
 		setCommandSelection(null);
@@ -243,7 +243,12 @@ function MemoryViewerBody(
 		activeDraftViewer.current = null;
 		if (target)
 			void window.maestro.memory.closeCommandViewer?.(target).catch(() => {
-				setDraftError('Could not cancel command draft');
+				if (
+					alive.current &&
+					draftVersion.current === discardVersion &&
+					useSettingsStore.getState().encoreFeatures.plugins
+				)
+					setDraftError('Could not cancel command draft');
 			});
 	}, []);
 	useEffect(() => {
@@ -253,6 +258,10 @@ function MemoryViewerBody(
 			setDraftAvailability({ status: 'plugin-unavailable' });
 		}
 	}, [pluginsEnabled, discardDraft]);
+	const refreshDraftAvailability = useRef<(() => void) | null>(null);
+	useEventListener('focus', () => refreshDraftAvailability.current?.(), {
+		enabled: isDraftSource && pluginsEnabled,
+	});
 	useEffect(() => {
 		if (!isDraftSource || !pluginsEnabled) return;
 		let disposed = false;
@@ -264,6 +273,11 @@ function MemoryViewerBody(
 				.commandAvailability?.(generatorId)
 				.then((result) => {
 					if (disposed || version !== check) return;
+					if (
+						(result.status === 'permission-denied' || result.status === 'plugin-unavailable') &&
+						activeDraftViewer.current
+					)
+						discardDraft();
 					const receipt = result.route?.receipt;
 					if (receipt && lastReceipt && receipt !== lastReceipt)
 						setDraftError(MEMORY_COMMAND_DIAGNOSTICS.MemoryCommandGeneratorChanged);
@@ -275,15 +289,15 @@ function MemoryViewerBody(
 						setDraftAvailability({ status: 'plugin-unavailable' });
 				});
 		};
+		refreshDraftAvailability.current = refresh;
 		refresh();
 		const off = window.maestro.plugins?.onChanged?.(refresh);
-		window.addEventListener('focus', refresh);
 		return () => {
 			disposed = true;
 			off?.();
-			window.removeEventListener('focus', refresh);
+			refreshDraftAvailability.current = null;
 		};
-	}, [isDraftSource, pluginsEnabled, generatorId, routeCheck]);
+	}, [isDraftSource, pluginsEnabled, generatorId, routeCheck, discardDraft]);
 	useEffect(() => {
 		if (!isDraftSource || !pluginsEnabled) return;
 		const off = window.maestro.memory.onCommandDraft?.((value) => {
@@ -359,6 +373,7 @@ function MemoryViewerBody(
 
 	const alive = useRef(true);
 	const readVersion = useRef(0);
+	const pendingEntry = useRef<string | null>(null);
 	useEffect(() => {
 		alive.current = true;
 		return () => {
@@ -389,6 +404,7 @@ function MemoryViewerBody(
 
 	const [isSaving, setIsSaving] = useState(false);
 	const [isDeleting, setIsDeleting] = useState(false);
+	const [searchError, setSearchError] = useState<string | null>(null);
 	const [actionError, setActionError] = useState<string | null>(null);
 	const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
@@ -647,6 +663,7 @@ function MemoryViewerBody(
 			setDraftError(null);
 			if (!projectPath) return;
 			const version = ++readVersion.current;
+			pendingEntry.current = name;
 			setSelectedName(null);
 			setSourceRef(null);
 			setEditedContent('');
@@ -675,6 +692,8 @@ function MemoryViewerBody(
 				setActionError(null);
 			} catch (err) {
 				if (alive.current && version === readVersion.current) setActionError(String(err));
+			} finally {
+				if (version === readVersion.current) pendingEntry.current = null;
 			}
 		},
 		[projectPath, target, discardDraft]
@@ -740,6 +759,7 @@ function MemoryViewerBody(
 	// is debounced and re-runs whenever the file set changes under it.
 	useEffect(() => {
 		const query = debouncedFilter.trim();
+		setSearchError(null);
 		if (!query || !projectPath) {
 			setMatches(null);
 			return;
@@ -750,14 +770,14 @@ function MemoryViewerBody(
 				const result = await window.maestro.memory.search(target, query);
 				if (cancelled) return;
 				if (!result.success) {
-					setActionError(result.error || 'Failed to search memory');
+					setSearchError(result.error || 'Failed to search memory');
 					return;
 				}
 				setMatches(new Map((result.matches || []).map((m) => [m.name, m.snippet])));
 			} catch (err) {
 				// Report it rather than leaving the list silently unfiltered - the
 				// user typed a query and is owed an answer either way.
-				if (!cancelled) setActionError(String(err));
+				if (!cancelled) setSearchError(String(err));
 			}
 		})();
 		return () => {
@@ -785,9 +805,14 @@ function MemoryViewerBody(
 	// the user off a file they have changed.
 	useEffect(() => {
 		if (!matches || hasUnsavedChanges) return;
-		if (selectedName && matches.has(selectedName)) return;
+		const targetName = pendingEntry.current ?? selectedName;
+		if (targetName && filteredEntries.some(({ name }) => name === targetName)) return;
 		const first = filteredEntries[0];
 		if (first) void loadEntry(first.name);
+		else if (pendingEntry.current) {
+			readVersion.current++;
+			pendingEntry.current = null;
+		}
 	}, [matches, filteredEntries, selectedName, hasUnsavedChanges, loadEntry]);
 
 	// Recomputed whenever the file set changes: every create, delete, and save
@@ -1277,6 +1302,7 @@ function MemoryViewerBody(
 					>
 						Prepare command draft
 					</HeaderActionButton>
+					{viewMode === 'preview' && <span>Switch to Edit to select an excerpt.</span>}
 					{commandSelection && (
 						<div role="status">
 							Snapshot selected: {commandSelection.sourceRef.relativePath} · Source:{' '}
@@ -1408,6 +1434,7 @@ function MemoryViewerBody(
 
 			{/* Body */}
 			<div className="flex-1 flex flex-col min-h-0 p-4">
+				{searchError && <p role="alert">{searchError}</p>}
 				{actionError && !selectedName && (
 					<div role="alert" style={{ color: theme.colors.error }}>
 						{actionError}

@@ -3799,11 +3799,9 @@ app
 				// feature is off must not silently revoke it for when it comes back.
 				const stored = getSessionsStore().get('sessions', []);
 				const allIds = idsOf(Array.isArray(stored) ? stored : []);
-				const currentScope = new Set(
-					parseAllowlistScope(
-						authStore.readGrants(pluginId).find((g) => g.capability === 'agents:dispatch')?.scope
-					) ?? []
-				);
+				const granted = authStore.readGrants(pluginId);
+				const dispatchGrant = granted.find((g) => g.capability === 'agents:dispatch');
+				const currentScope = new Set(parseAllowlistScope(dispatchGrant?.scope) ?? []);
 				const keepsDormant = (id: string): boolean =>
 					allIds.has(id) && !existing.has(id) && currentScope.has(id);
 				const seen = new Set<string>();
@@ -3814,6 +3812,12 @@ app
 					seen.add(raw);
 					members.push(raw);
 				}
+				if (
+					dispatchGrant &&
+					members.length === currentScope.size &&
+					members.every((id) => currentScope.has(id))
+				)
+					return { requested, granted };
 				// Fails when the plugin holds no agents:dispatch grant yet (not
 				// consented) - the user must approve the capability at the consent
 				// window before its scope can be edited here.

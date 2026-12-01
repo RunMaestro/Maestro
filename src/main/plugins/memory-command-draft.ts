@@ -295,7 +295,8 @@ export class MemoryCommandDraftService {
 		owner: MemoryCommandDraftOwner,
 		value: unknown,
 		confirmBinding?: (binding: string | undefined) => boolean,
-		budget = AbortSignal.timeout(CODEX_STARTUP_TIMEOUT_MS)
+		budget = AbortSignal.timeout(CODEX_STARTUP_TIMEOUT_MS),
+		assertCurrent?: () => void
 	): Promise<MemoryCommandDraftStatus> {
 		try {
 			validateMemoryCommandSelection(value);
@@ -308,15 +309,13 @@ export class MemoryCommandDraftService {
 			)
 		)
 			throw new Error('MemoryCommandInvalid');
-		for (const entry of this.requests.values()) {
-			if (
-				entry.active &&
-				entry.owner.hostClientId === owner.hostClientId &&
-				entry.owner.viewerId === owner.viewerId
-			)
-				this.cancelRequest(entry);
-		}
-		if ([...this.requests.values()].filter((entry) => entry.active).length >= 32) {
+		const sameViewer = (entry: Request) =>
+			entry.owner.hostClientId === owner.hostClientId && entry.owner.viewerId === owner.viewerId;
+		if (
+			[...this.requests.values()].filter(
+				(entry) => entry.active && !(entry.active.registered && sameViewer(entry))
+			).length >= 32
+		) {
 			throw new Error('MemoryCommandBusy');
 		}
 		const selection = value.selection;
@@ -356,13 +355,23 @@ export class MemoryCommandDraftService {
 				await this.check(request, ['selected'], budget);
 			});
 			budget.throwIfAborted();
+			assertCurrent?.();
+			const active = this.current(request, ['selected']);
+			this.authorizeOwner(request, active);
+			if (confirmBinding && !confirmBinding(active.generatorBinding)) {
+				throw new Error('MemoryCommandGeneratorChanged');
+			}
+			for (const entry of this.requests.values()) {
+				if (entry === request) break;
+				if (sameViewer(entry)) this.cancelRequest(entry);
+			}
+			active.registered = true;
 		} catch (error) {
 			if (request.active) this.finish(request, 'error');
 			if (budget.aborted) throw new Error('MemoryCommandDeadline');
 			if (request.diagnostic) throw new Error(request.diagnostic);
 			throw error;
 		}
-		this.current(request, ['selected']).registered = true;
 		return this.status(request);
 	}
 
@@ -556,7 +565,11 @@ export class MemoryCommandDraftService {
 			description: replacePrivateDraftLocators(draft.description),
 			prompt: replacePrivateDraftLocators(draft.prompt),
 		};
-		if (replacePrivateDraftLocators(draft.command) !== draft.command) {
+		if (
+			!isMemoryCommandDraft(privateDraft) ||
+			replacePrivateDraftLocators(draft.command) !== draft.command
+		) {
+			request.diagnostic = 'MemoryCommandApiOutput';
 			this.finish(request, 'error');
 			throw new Error('MemoryCommandInvalid');
 		}

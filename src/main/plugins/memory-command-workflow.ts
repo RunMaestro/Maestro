@@ -74,6 +74,7 @@ export function registerMemoryCommandWorkflow(deps: MemoryCommandWorkflowDeps) {
 			typeof receipt === 'string' &&
 			routeReceipt(client, agentId, binding) === receipt;
 	const dispatching = new Set<string>();
+	const cliSelections = new Map<string, object>();
 	// The native form receives an opaque alias, never authority to choose a CLI owner.
 	let editor:
 		| { viewerId: string; client: string; owner: MemoryCommandDraftOwner; requestId: string }
@@ -390,7 +391,15 @@ export function registerMemoryCommandWorkflow(deps: MemoryCommandWorkflowDeps) {
 				};
 			}
 			const host = deps.getHost();
-			if (!host || host.isDestroyed()) throw new Error('MemoryCommandUnavailable');
+			if (!host || host.isDestroyed()) {
+				if (request.action === 'status') {
+					return {
+						success: true,
+						...service.getSavedStatus(binding, requestIdOf(request.draftRequestId)),
+					};
+				}
+				throw new Error('MemoryCommandUnavailable');
+			}
 			// Reuse Electron lifecycle observation without accepting an IPC identity from the CLI.
 			observeHost(host);
 			clients.set(cliClientId, host);
@@ -408,51 +417,64 @@ export function registerMemoryCommandWorkflow(deps: MemoryCommandWorkflowDeps) {
 				return { success: status.status === 'available', ...status };
 			}
 			if (request.action === 'select') {
-				let selection = request.selection;
-				if (request.source !== undefined) {
-					if (selection !== undefined || !isMemoryCommandFileSelection(request.source))
-						throw new Error('MemoryCommandInvalid');
-					const { sourceAgentId, relativePath, generatorAgentId } = request.source;
-					const generator = await confirmRoute(
-						cliClientId,
-						generatorAgentId,
-						request.routeReceipt,
-						budget
+				const token = {};
+				cliSelections.set(binding.viewerId, token);
+				const assertCurrent = () => {
+					if (cliSelections.get(binding.viewerId) !== token)
+						throw new Error('MemoryCommandCancelled');
+				};
+				try {
+					let selection = request.selection;
+					if (request.source !== undefined) {
+						if (selection !== undefined || !isMemoryCommandFileSelection(request.source))
+							throw new Error('MemoryCommandInvalid');
+						const { sourceAgentId, relativePath, generatorAgentId } = request.source;
+						const generator = await confirmRoute(
+							cliClientId,
+							generatorAgentId,
+							request.routeReceipt,
+							budget
+						);
+						const { sourceRef, content } = await untilMemoryDraftStops(budget, async () => {
+							const source = await deps.getSource(sourceAgentId);
+							budget.throwIfAborted();
+							if (!source || source.sourceAgentId !== sourceAgentId)
+								throw new Error('MemoryCommandUnavailable');
+							return readMemoryCommandSource(source, relativePath, MEMORY_COMMAND_MAX_BYTES);
+						}).catch((error) => {
+							if (budget.aborted) throw new Error('MemoryCommandDeadline');
+							throw error;
+						});
+						selection = {
+							requestId: generateUUID(),
+							status: 'selected',
+							sourceRef,
+							textSnapshot: request.source.textSnapshot ?? content,
+							dirty:
+								request.source.textSnapshot !== undefined &&
+								request.source.textSnapshot !== content,
+							selection: request.source.selection,
+							generator: {
+								agentId: generator.agentId,
+								provider: generator.provider,
+								model: generator.model,
+								effort: generator.effort,
+							},
+						};
+					}
+					validateMemoryCommandSelection(selection);
+					assertCurrent();
+					const receipt = await service.register(
+						binding,
+						selection,
+						matchesReceipt(cliClientId, selection.generator.agentId, request.routeReceipt),
+						budget,
+						assertCurrent
 					);
-					const { sourceRef, content } = await untilMemoryDraftStops(budget, async () => {
-						const source = await deps.getSource(sourceAgentId);
-						budget.throwIfAborted();
-						if (!source || source.sourceAgentId !== sourceAgentId)
-							throw new Error('MemoryCommandUnavailable');
-						return readMemoryCommandSource(source, relativePath, MEMORY_COMMAND_MAX_BYTES);
-					}).catch((error) => {
-						if (budget.aborted) throw new Error('MemoryCommandDeadline');
-						throw error;
-					});
-					selection = {
-						requestId: generateUUID(),
-						status: 'selected',
-						sourceRef,
-						textSnapshot: request.source.textSnapshot ?? content,
-						dirty:
-							request.source.textSnapshot !== undefined && request.source.textSnapshot !== content,
-						selection: request.source.selection,
-						generator: {
-							agentId: generator.agentId,
-							provider: generator.provider,
-							model: generator.model,
-							effort: generator.effort,
-						},
-					};
+					return { success: true, ...receipt };
+				} finally {
+					if (cliSelections.get(binding.viewerId) === token) cliSelections.delete(binding.viewerId);
 				}
-				validateMemoryCommandSelection(selection);
-				const receipt = await service.register(
-					binding,
-					selection,
-					matchesReceipt(cliClientId, selection.generator.agentId, request.routeReceipt),
-					budget
-				);
-				return { success: true, ...receipt };
 			}
 			const requestId = requestIdOf(request.draftRequestId);
 			if (request.action === 'generate') {

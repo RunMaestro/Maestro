@@ -134,47 +134,54 @@ import { normalizeUnlockedMilestone } from '../../shared/delegation';
 
 let cachedCommitCommandPrompt: string = '';
 let settingsStorePromptsLoaded = false;
+let commitPromptRefresh = 0;
 
 export async function loadSettingsStorePrompts(force = false): Promise<void> {
 	if (settingsStorePromptsLoaded && !force) return;
 
-	const result = await window.maestro.prompts.get('commit-command');
-	if (!result.success) {
-		throw new Error(`Failed to load commit-command prompt: ${result.error}`);
-	}
-	cachedCommitCommandPrompt = result.content!;
+	const refresh = ++commitPromptRefresh;
+	const getSelectedCommit = () =>
+		useSettingsStore.getState().customAICommands.find(({ id }) => id === 'commit');
+	const observedCommit = getSelectedCommit();
 
-	// Migrate legacy AI Commands override before finalizing the prompt value.
-	// On first load: the store was created with an empty prompt from module-load time.
-	// A refresh may follow a change to any prompt. Use the persisted command when present.
-	const commitPrompt = force
-		? (mergeCustomAICommands(
-				await window.maestro.settings.get('customAICommands'),
-				cachedCommitCommandPrompt
-			).find((command) => command.id === 'commit')?.prompt ?? cachedCommitCommandPrompt)
-		: cachedCommitCommandPrompt;
-	const currentCommands = useSettingsStore.getState().customAICommands;
-	const commitCmd = currentCommands.find((c) => c.id === 'commit');
-	if (commitCmd && commitCmd.prompt !== commitPrompt) {
-		if (commitCmd.prompt && !force) {
-			// User has a non-empty custom prompt from AI Commands (old way) - migrate it
-			const saveResult = await window.maestro.prompts.save('commit-command', commitCmd.prompt);
-			if (saveResult.success) {
-				cachedCommitCommandPrompt = commitCmd.prompt;
-			}
-		} else {
-			// First load (empty) or refresh - update store with loaded prompt
-			useSettingsStore.setState({
-				customAICommands: currentCommands.map((c) =>
-					c.id === 'commit' ? { ...c, prompt: commitPrompt } : c
-				),
-			});
+	try {
+		const result = await window.maestro.prompts.get('commit-command');
+		if (refresh !== commitPromptRefresh) return;
+		if (!result.success || typeof result.content !== 'string') {
+			throw new Error(`Failed to load commit-command prompt: ${result.error ?? 'Invalid content'}`);
 		}
-	}
+		let canonical = result.content;
+		const persisted = force ? await window.maestro.settings.get('customAICommands') : undefined;
+		if (refresh !== commitPromptRefresh) return;
+		const effective = force
+			? (mergeCustomAICommands(persisted, canonical).find(({ id }) => id === 'commit')?.prompt ??
+				canonical)
+			: canonical;
+		if (
+			observedCommit &&
+			observedCommit === getSelectedCommit() &&
+			observedCommit.prompt !== effective
+		) {
+			if (observedCommit.prompt && !force) {
+				// Migrate the legacy AI Commands override at startup.
+				const saved = await window.maestro.prompts.save('commit-command', observedCommit.prompt);
+				if (refresh !== commitPromptRefresh) return;
+				if (saved.success) canonical = observedCommit.prompt;
+			} else {
+				useSettingsStore.setState(({ customAICommands }) => ({
+					customAICommands: customAICommands.map((command) =>
+						command === observedCommit ? { ...command, prompt: effective } : command
+					),
+				}));
+			}
+		}
 
-	// Finalize after migration so DEFAULT_AI_COMMANDS reflects the final prompt value
-	DEFAULT_AI_COMMANDS = mergeCustomAICommands([], cachedCommitCommandPrompt);
-	settingsStorePromptsLoaded = true;
+		cachedCommitCommandPrompt = canonical;
+		DEFAULT_AI_COMMANDS = mergeCustomAICommands([], canonical);
+		settingsStorePromptsLoaded = true;
+	} catch (error) {
+		if (refresh === commitPromptRefresh) throw error;
+	}
 }
 
 function getCommitCommandPrompt(): string {

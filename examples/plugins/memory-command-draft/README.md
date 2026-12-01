@@ -129,21 +129,38 @@ can still read an owned confirmed receipt. Active drafts and other verbs remain
 gated.
 
 ```bash
-maestro-cli memory-command availability --generator <codex-agent-id> --json
-# Review the destination and model before using route.receipt as shown below.
-maestro-cli memory-command select --agent <source-agent-id> --memory review.md --generator <codex-agent-id> --route-receipt <receipt> --viewer draft-work --json
-maestro-cli memory-command generate <draftRequestId> --viewer draft-work --json
-maestro-cli memory-command status <draftRequestId> --viewer draft-work --json
-maestro-cli memory-command preview <draftRequestId> --viewer draft-work --background --json
-# Optional editable delivery; background stages it under Settings > AI Commands.
-maestro-cli memory-command preview <draftRequestId> --viewer draft-work --editor --background --json
-# Only when asked to show the editor:
-maestro-cli memory-command preview <draftRequestId> --viewer draft-work --editor --focus --json
-# Or edit a JSON draft and explicitly save through the same host request:
-maestro-cli memory-command preview <draftRequestId> --viewer draft-work --json | jq '.draft' > ./edited-draft.json
-maestro-cli memory-command save <draftRequestId> --viewer draft-work --file ./edited-draft.json --json
-maestro-cli memory-command status <draftRequestId> --viewer draft-work --json
-maestro-cli memory-command cancel <draftRequestId> --viewer draft-work --json
+read -r -p 'Codex generator agent ID: ' generator_id
+read -r -p 'Memory source agent ID: ' source_agent_id
+maestro-cli memory-command availability --generator "$generator_id" --json
+read -r -p 'After reviewing the destination and model, paste route.receipt: ' route_receipt
+maestro-cli memory-command select --agent "$source_agent_id" --memory review.md --generator "$generator_id" --route-receipt "$route_receipt" --viewer draft-work --json
+read -r -p 'Paste draftRequestId: ' draft_request_id
+maestro-cli memory-command generate "$draft_request_id" --viewer draft-work --json
+maestro-cli memory-command status "$draft_request_id" --viewer draft-work --json
+maestro-cli memory-command preview "$draft_request_id" --viewer draft-work --background --json
+# Optional editable delivery. Background stages it under Settings > AI Commands.
+maestro-cli memory-command preview "$draft_request_id" --viewer draft-work --editor --background --json
+# Use --focus to bring the editor forward when requested.
+```
+
+To review outside Maestro, export the preview and open `edited-draft.json` in your
+editor. Read and edit the command name, description, and prompt before saving.
+
+```bash
+maestro-cli memory-command preview "$draft_request_id" --viewer draft-work --json | jq -e '.draft | objects' > ./edited-draft.json
+```
+
+When you are ready to save the reviewed command, run:
+
+```bash
+maestro-cli memory-command save "$draft_request_id" --viewer draft-work --file ./edited-draft.json --json
+maestro-cli memory-command status "$draft_request_id" --viewer draft-work --json
+```
+
+To discard an unsaved draft, run:
+
+```bash
+maestro-cli memory-command cancel "$draft_request_id" --viewer draft-work --json
 ```
 
 For the saved-entry form, use the relative entry name shown in the source

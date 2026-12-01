@@ -73,4 +73,32 @@ describe('useWindowSettingsSync', () => {
 
 		await waitFor(() => expect(document.documentElement.style.fontSize).toBe('20px'));
 	});
+
+	it('refreshes the default /commit after a prompt change with no persisted command row', async () => {
+		const previous = useSettingsStore.getState().customAICommands;
+		let notify: ((refreshCommitPrompt?: boolean) => void) | undefined;
+		vi.mocked(window.maestro.settings.onExternalChange).mockImplementation((handler) => {
+			notify = handler;
+			return () => {};
+		});
+		useSettingsStore.setState({
+			customAICommands: [
+				{ id: 'commit', command: '/commit', description: 'Commit', prompt: 'Old default' },
+			],
+		});
+		try {
+			renderHook(() => useWindowSettingsSync());
+			await waitFor(() => expect(useSettingsStore.getState().settingsLoaded).toBe(true));
+			vi.mocked(window.maestro.prompts.get).mockResolvedValueOnce({
+				success: true,
+				content: 'New default',
+			});
+			act(() => notify?.(true));
+			await waitFor(() =>
+				expect(useSettingsStore.getState().customAICommands[0].prompt).toBe('New default')
+			);
+		} finally {
+			useSettingsStore.setState({ customAICommands: previous });
+		}
+	});
 });

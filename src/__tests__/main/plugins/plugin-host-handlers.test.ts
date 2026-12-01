@@ -3931,6 +3931,7 @@ describe('request-bound memory command draft RPCs', () => {
 	it.each([
 		'timeout',
 		'throw',
+		'transport',
 		'malformed',
 		'oversize',
 		'extra-field',
@@ -3941,6 +3942,7 @@ describe('request-bound memory command draft RPCs', () => {
 		const id = await selected();
 		spawn.mockImplementationOnce(async () => {
 			if (failure === 'throw') throw new Error(selection.textSnapshot);
+			if (failure === 'transport') throw new Error('MemoryCommandApiTransport');
 			const responses: Record<string, string> = {
 				malformed: 'PRIVATE LEFT',
 				oversize: ' '.repeat(128 * 1024) + JSON.stringify({ draft }),
@@ -3959,7 +3961,12 @@ describe('request-bound memory command draft RPCs', () => {
 			success: false,
 			response: null,
 			sessionId: null,
-			error: 'MemoryCommandFailed',
+			error:
+				failure === 'transport'
+					? 'MemoryCommandApiTransport'
+					: failure === 'timeout' || failure === 'throw'
+						? 'MemoryCommandFailed'
+						: 'MemoryCommandApiOutput',
 		});
 		expect(service.getStatus(owner, id).status).toBe('error');
 		expect(preview).not.toHaveBeenCalled();
