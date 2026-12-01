@@ -1,6 +1,13 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import fs from 'fs';
+import os from 'os';
 import path from 'path';
-import { ignoreDotfilesUnder, ignoreUnderRoot } from '../../../main/utils/watcher-ignore';
+import {
+	TAGGED_CACHE_DIR_RECHECK_MS,
+	ignoreDotfilesUnder,
+	ignoreUnderRoot,
+	isTaggedCacheDir,
+} from '../../../main/utils/watcher-ignore';
 
 describe('ignoreDotfilesUnder', () => {
 	// The default Auto Run folder sits inside a dot-directory; the bare dotfile
@@ -55,5 +62,67 @@ describe('ignoreUnderRoot', () => {
 		expect(ignored(path.join(root, '.git', 'HEAD'), file)).toBe(true);
 		expect(ignored(root, dir)).toBe(false);
 		expect(ignored(path.join(path.sep, 'elsewhere', 'node_modules'))).toBe(false);
+	});
+});
+
+describe('ignoreUnderRoot options', () => {
+	const file = { isFile: () => true };
+	const dir = { isFile: () => false };
+	let root: string;
+
+	beforeEach(() => {
+		root = fs.mkdtempSync(path.join(os.tmpdir(), 'watch-ignore-'));
+		fs.mkdirSync(path.join(root, 'target', 'debug'), { recursive: true });
+		fs.writeFileSync(path.join(root, 'target', 'CACHEDIR.TAG'), 'Signature: x');
+		fs.mkdirSync(path.join(root, 'src'));
+	});
+
+	afterEach(() => {
+		vi.useRealTimers();
+		fs.rmSync(root, { recursive: true, force: true });
+	});
+
+	it('keeps dotfiles when skipDotfiles is off', () => {
+		const ignored = ignoreUnderRoot(root, { skipDotfiles: false });
+		expect(ignored(path.join(root, '.github', 'ci.yml'), file)).toBe(false);
+	});
+
+	it('resolves a relative path against the root, not the process cwd', () => {
+		const ignored = ignoreUnderRoot(root, { skipDirNames: ['node_modules'] });
+		expect(ignored(path.join('node_modules', 'x.js'))).toBe(true);
+		expect(ignored(path.join('src', 'x.js'))).toBe(false);
+	});
+
+	it('detects a tagged cache folder', () => {
+		expect(isTaggedCacheDir(path.join(root, 'target'))).toBe(true);
+		expect(isTaggedCacheDir(path.join(root, 'src'))).toBe(false);
+		expect(isTaggedCacheDir(path.join(root, 'missing'))).toBe(false);
+	});
+
+	it('skips a tagged folder and everything below it, even without stats', () => {
+		const ignored = ignoreUnderRoot(root, { skipTaggedCacheDirs: true });
+		expect(ignored(path.join(root, 'target'), dir)).toBe(true);
+		// FSEvents reports deep files with no stats and no walk of their folders.
+		expect(ignored(path.join(root, 'target', 'debug', 'gen.py'))).toBe(true);
+		expect(ignored(path.join(root, 'src', 'app.py'), file)).toBe(false);
+		expect(ignored(path.join(root, 'src'), dir)).toBe(false);
+		// The root is never ignored, tagged or not.
+		expect(
+			ignoreUnderRoot(path.join(root, 'target'), { skipTaggedCacheDirs: true })(
+				path.join(root, 'target', 'debug'),
+				dir
+			)
+		).toBe(false);
+	});
+
+	it('re-checks an untagged folder once its answer expires', () => {
+		vi.useFakeTimers({ toFake: ['Date'] });
+		const ignored = ignoreUnderRoot(root, { skipTaggedCacheDirs: true });
+		expect(ignored(path.join(root, 'src'), dir)).toBe(false);
+		// Cargo creates the folder a moment before it writes the tag.
+		fs.writeFileSync(path.join(root, 'src', 'CACHEDIR.TAG'), 'Signature: x');
+		expect(ignored(path.join(root, 'src'), dir)).toBe(false);
+		vi.advanceTimersByTime(TAGGED_CACHE_DIR_RECHECK_MS + 1);
+		expect(ignored(path.join(root, 'src'), dir)).toBe(true);
 	});
 });

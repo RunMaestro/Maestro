@@ -653,6 +653,55 @@ describe('autorun IPC handlers', () => {
 			// Only the root was read: neither skipped tree was opened.
 			expect(vi.mocked(fs.readdir)).toHaveBeenCalledTimes(1);
 		});
+
+		it('skips a folder tagged as a cache, but not a tagged root', async () => {
+			// A CARGO_HOME inside a playbooks folder put 95k crate READMEs in the
+			// scan; Cargo tags its registry and target folders with CACHEDIR.TAG.
+			vi.mocked(fs.stat).mockResolvedValue({
+				isDirectory: () => true,
+				isFile: () => false,
+			} as any);
+			vi.mocked(fs.readdir)
+				.mockResolvedValueOnce([
+					{
+						name: 'registry',
+						isDirectory: () => true,
+						isFile: () => false,
+						isSymbolicLink: () => false,
+					},
+					{
+						name: 'CACHEDIR.TAG',
+						isDirectory: () => false,
+						isFile: () => true,
+						isSymbolicLink: () => false,
+					},
+					{
+						name: 'plan.md',
+						isDirectory: () => false,
+						isFile: () => true,
+						isSymbolicLink: () => false,
+					},
+				] as any)
+				.mockResolvedValueOnce([
+					{
+						name: 'CACHEDIR.TAG',
+						isDirectory: () => false,
+						isFile: () => true,
+						isSymbolicLink: () => false,
+					},
+					{
+						name: 'README.md',
+						isDirectory: () => false,
+						isFile: () => true,
+						isSymbolicLink: () => false,
+					},
+				] as any);
+
+			const handler = handlers.get('autorun:listDocs');
+			const result = await handler!({} as any, '/test/folder');
+
+			expect(result.files).toEqual(['plan']);
+		});
 	});
 
 	describe('autorun:listDocs SSH', () => {
@@ -851,6 +900,42 @@ describe('autorun IPC handlers', () => {
 
 			expect(result.success).toBe(true);
 			expect(result.hasDocuments).toBe(true);
+		});
+
+		it('does not count documents inside a tagged cache folder', async () => {
+			vi.mocked(fs.stat).mockResolvedValue({
+				isDirectory: () => true,
+				isFile: () => false,
+			} as any);
+			vi.mocked(fs.readdir)
+				.mockResolvedValueOnce([
+					{
+						name: 'cargo-home',
+						isDirectory: () => true,
+						isFile: () => false,
+						isSymbolicLink: () => false,
+					},
+				] as any)
+				.mockResolvedValueOnce([
+					{
+						name: 'CACHEDIR.TAG',
+						isDirectory: () => false,
+						isFile: () => true,
+						isSymbolicLink: () => false,
+					},
+					{
+						name: 'README.md',
+						isDirectory: () => false,
+						isFile: () => true,
+						isSymbolicLink: () => false,
+					},
+				] as any);
+
+			const handler = handlers.get('autorun:hasDocuments');
+			const result = await handler!({} as any, '/test/folder');
+
+			expect(result.success).toBe(true);
+			expect(result.hasDocuments).toBe(false);
 		});
 
 		it('should skip dotfiles and dot directories', async () => {

@@ -11,7 +11,8 @@ import * as chokidar from 'chokidar';
 import picomatch from 'picomatch';
 import { isMacOS, isWindows } from '../../shared/platformDetection';
 import { createCueEvent, type CueEvent } from './cue-types';
-import { SHALLOW_WATCH_OPTIONS } from '../utils/watcher-ignore';
+import { LOCAL_IGNORE_DEFAULTS } from '../../shared/globUtils';
+import { SHALLOW_WATCH_OPTIONS, ignoreUnderRoot } from '../utils/watcher-ignore';
 
 export interface CueFileWatcherConfig {
 	watchGlob: string;
@@ -43,6 +44,66 @@ export function staticWatchBase(watchGlob: string): string {
 	const base = scan.isGlob ? scan.base : path.posix.dirname(watchGlob);
 	const trimmed = base.replace(/^\.\/+/, '').replace(/\/+$/, '');
 	return trimmed === '.' ? '' : trimmed;
+}
+
+/**
+ * Folder names a `file.changed` glob watcher never walks into unless the glob
+ * names them: the Files panel's dependency and cache trees, plus `.git`, which
+ * every commit, fetch and status rewrites.
+ */
+export const CUE_WATCH_SKIPPED_DIR_NAMES: readonly string[] = [...LOCAL_IGNORE_DEFAULTS, '.git'];
+
+/**
+ * chokidar `ignored` matcher for a `file.changed` glob watcher.
+ *
+ * chokidar walks, stats and watches every folder a glob could match before it
+ * filters a single event, so `**\/*.py` over a Rust and Python project also
+ * walked its `target/` (907k files) and `node_modules`, and every rebuild
+ * there fired a debounce timer per file. A storm of those timers, each ending
+ * in a queue overflow log and a telemetry write, held the main thread until
+ * the process ran out of memory. Skipped:
+ * - folders named in {@link CUE_WATCH_SKIPPED_DIR_NAMES}, at any depth;
+ * - tagged cache folders (`CACHEDIR.TAG`: Cargo's `target/` and registry, pip,
+ *   pytest), see `isTaggedCacheDir`.
+ *
+ * A glob that names a folder keeps it (`node_modules/foo/*.js`,
+ * `.git/HEAD`), and the static folder and its ancestors are never skipped
+ * (`target/doc/**\/*.html` still watches). Dotfiles are left to the glob itself.
+ */
+export function cueGlobIgnored(
+	watchGlob: string,
+	projectRoot: string
+): (testPath: string, stats?: { isFile(): boolean }) => boolean {
+	const rootAbs = path.resolve(projectRoot);
+	const named = new Set(
+		watchGlob
+			.split(/[/\\{},]/)
+			.filter(Boolean)
+			.map((token) => token.toLowerCase())
+	);
+	const options = {
+		skipDirNames: CUE_WATCH_SKIPPED_DIR_NAMES.filter((name) => !named.has(name.toLowerCase())),
+		skipDotfiles: false,
+		skipTaggedCacheDirs: true,
+	};
+	const baseAbs = path.resolve(rootAbs, ...staticWatchBase(watchGlob).split('/').filter(Boolean));
+	// Below the static folder only what lies under it decides, so a glob rooted
+	// inside a tagged folder still watches. Anything else answers from the root.
+	const ignoredUnderBase = ignoreUnderRoot(baseAbs, options);
+	const ignoredUnderRoot =
+		baseAbs === rootAbs ? ignoredUnderBase : ignoreUnderRoot(rootAbs, options);
+	const isUnder = (from: string, to: string): boolean => {
+		const rel = path.relative(from, to);
+		return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+	};
+	return (testPath, stats) => {
+		const absPath = path.resolve(rootAbs, testPath);
+		// The static folder itself or one of its ancestors: never skipped.
+		if (isUnder(absPath, baseAbs)) return false;
+		return isUnder(baseAbs, absPath)
+			? ignoredUnderBase(absPath, stats)
+			: ignoredUnderRoot(absPath, stats);
+	};
 }
 
 /**
@@ -214,6 +275,7 @@ export function createCueFileWatcher(config: CueFileWatcherConfig): () => void {
 		currentGlob = glob;
 		const globWatcher = chokidar.watch(glob, {
 			cwd: projectRoot,
+			ignored: cueGlobIgnored(glob, projectRoot),
 			ignoreInitial,
 			persistent: true,
 			...pollingOptions(),
