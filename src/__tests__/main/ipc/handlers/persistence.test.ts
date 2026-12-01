@@ -6560,6 +6560,35 @@ describe('persistence IPC handlers', () => {
 					expect(logs).toEqual([row('h1', 100), card('done')]);
 				});
 
+				// The browser saved the card, then the host removed it. The browser's next
+				// save still carries its copy, changed or not.
+				it.each(['running', 'done'])(
+					'does not bring back a card the host removed (browser copy now %s)',
+					async (status) => {
+						const logs = await save(
+							[row('h1', 100)],
+							[row('h1', 100), card('running')],
+							[row('h1', 100), card(status)]
+						);
+						expect(logs).toEqual([row('h1', 100)]);
+					}
+				);
+
+				// The card was the tab's only row, so there is no host row to date it by.
+				it('does not bring back a removed card when the host holds no row at all', async () => {
+					const logs = await save([], [card('running')], [card('running')]);
+					expect(logs).toEqual([]);
+				});
+
+				it('keeps a card that is new to both sides', async () => {
+					const logs = await save(
+						[row('h1', 100)],
+						[row('h1', 100)],
+						[row('h1', 100), card('done')]
+					);
+					expect(logs).toEqual([row('h1', 100), card('done')]);
+				});
+
 				// Its own card, run to the end since its last save.
 				it('takes the change this browser made to the card', async () => {
 					const logs = await save(

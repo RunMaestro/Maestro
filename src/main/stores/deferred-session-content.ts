@@ -167,10 +167,12 @@ export function readDeferredContent(
  * rows this browser loaded and then removed (a message it deleted; the merge
  * after this one decides that removal exactly as before). The one row only a
  * browser records is a `!command` card it ran itself (`services/shellCommand.ts`),
- * so its cards are kept, with two limits. A card older than every row the host
- * holds is a leftover and is dropped. And a card the host has too is taken from
- * the browser only when the browser changed it since its last save: a copy it
- * merely loaded must not put a card the host has finished back to running.
+ * so its cards are kept, with three limits. A card older than every row the
+ * host holds is a leftover and is dropped. A card the host has too is taken
+ * from the browser only when the browser changed it since its last save: a copy
+ * it merely loaded must not put a card the host has finished back to running.
+ * And a card this browser last saved that the host no longer has was removed on
+ * the host, and stays removed, as any other row does.
  */
 export function keepHostTabLogs(
 	incoming: StoredSession,
@@ -190,8 +192,10 @@ export function keepHostTabLogs(
 		const oldest = hostLogs.length ? Math.min(...hostLogs.map((log) => log.timestamp ?? 0)) : 0;
 		const commands = (tab.logs ?? []).filter((log) => {
 			if (!log.shellCommand || (log.timestamp ?? 0) < oldest) return false;
-			if (!held.has(log.id)) return true;
 			const before = seen.get(log.id);
+			// New to both sides: this browser's own new card. Saved by this browser
+			// before and gone from the host since: the host removed it.
+			if (!held.has(log.id)) return !before;
 			return !!before && canonicalJson(before) !== canonicalJson(log);
 		});
 		return {

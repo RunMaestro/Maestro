@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+	keepHostTabLogs,
 	mergeDeferredSessionContent,
 	projectWebSession,
 	readDeferredContent,
@@ -142,5 +143,80 @@ describe('mergeDeferredSessionContent', () => {
 		expect(() => mergeDeferredSessionContent(projectWebSession(storedAgent()), undefined)).toThrow(
 			/invalid deferred content/
 		);
+	});
+});
+
+// The rules a browser's `!command` cards follow, at the function itself. The
+// save handlers run a three-way merge after it, which hides a wrong answer here
+// whenever the browser sent a baseline; these do not go through that merge.
+describe('keepHostTabLogs', () => {
+	const row = (id: string, timestamp: number) => ({ id, timestamp, source: 'stdout', text: id });
+	const card = (status: string, id = 'card') => ({
+		...row(id, 200),
+		shellCommand: { command: 'make', status },
+	});
+	const withLogs = (logs: unknown[]) =>
+		({ id: 'a', aiTabs: [{ id: 't1', logs }] }) as StoredSession;
+	const keep = (host: unknown[], seen: unknown[], sent: unknown[]) =>
+		(keepHostTabLogs(withLogs(sent), withLogs(host), withLogs(seen)) as any).aiTabs[0].logs;
+
+	it('keeps a card that is new to both sides', () => {
+		expect(keep([row('h1', 100)], [row('h1', 100)], [row('h1', 100), card('done')])).toEqual([
+			row('h1', 100),
+			card('done'),
+		]);
+	});
+
+	it.each(['running', 'done'])(
+		'leaves out a card this browser saved and the host has since removed (copy now %s)',
+		(status) => {
+			expect(
+				keep([row('h1', 100)], [row('h1', 100), card('running')], [row('h1', 100), card(status)])
+			).toEqual([row('h1', 100)]);
+		}
+	);
+
+	// The card was the tab's only row, so no host row is left to date it by.
+	it('leaves out a removed card when the host holds no row at all', () => {
+		expect(keep([], [card('running')], [card('running')])).toEqual([]);
+	});
+
+	it('keeps the host copy of a card this browser did not change', () => {
+		expect(
+			keep(
+				[row('h1', 100), card('done')],
+				[row('h1', 100), card('running')],
+				[row('h1', 100), card('running')]
+			)
+		).toEqual([row('h1', 100), card('done')]);
+	});
+
+	it('takes the change this browser made to a card the host has too', () => {
+		expect(
+			keep(
+				[row('h1', 100), card('running')],
+				[row('h1', 100), card('running')],
+				[row('h1', 100), card('done')]
+			)
+		).toEqual([row('h1', 100), card('done')]);
+	});
+
+	it('leaves out a card older than every row the host holds', () => {
+		const old = { ...card('done', 'old'), timestamp: 40 };
+		expect(keep([row('h1', 100)], [row('h1', 100)], [old, row('h1', 100)])).toEqual([
+			row('h1', 100),
+		]);
+	});
+
+	it('keeps host rows this browser never saw, and drops rows only the browser has', () => {
+		expect(
+			keep([row('h1', 100), row('h2', 300)], [row('h1', 100)], [row('stale', 50), row('h1', 100)])
+		).toEqual([row('h1', 100), row('h2', 300)]);
+	});
+
+	it('lets a browser remove a row it had loaded', () => {
+		expect(
+			keep([row('h1', 100), row('h2', 300)], [row('h1', 100), row('h2', 300)], [row('h2', 300)])
+		).toEqual([row('h2', 300)]);
 	});
 });
