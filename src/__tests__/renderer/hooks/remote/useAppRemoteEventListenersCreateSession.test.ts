@@ -12,6 +12,7 @@ import { useAppRemoteEventListeners } from '../../../../renderer/hooks/remote/us
 import type { Session } from '../../../../renderer/types';
 import { selectSessionById, useSessionStore } from '../../../../renderer/stores/sessionStore';
 import { spawnWorktreeAgentAndDispatch } from '../../../../renderer/utils/worktreeSpawn';
+import { registerSessionPersistenceFlush } from '../../../../renderer/services/sessionPersistenceFlush';
 
 vi.mock('../../../../renderer/stores/sessionStore', () => ({
 	useSessionStore: Object.assign(vi.fn(), { getState: vi.fn(() => ({})) }),
@@ -114,8 +115,9 @@ describe('maestro:createWorktreeSession', () => {
 		});
 	}
 
-	async function createWorktree() {
-		setup([parent]);
+	/** Ask once. `mount: false` asks the hook an earlier call mounted, as a retry does. */
+	async function createWorktree({ mount = true } = {}) {
+		if (mount) setup([parent]);
 		window.dispatchEvent(
 			new CustomEvent('maestro:createWorktreeSession', {
 				detail: {
@@ -167,13 +169,55 @@ describe('maestro:createWorktreeSession', () => {
 		}
 	);
 
-	it('does not save again a child an earlier run left in the worktree', async () => {
+	// Being in the store does not make a child saved: the first request below
+	// leaves it there with its save refused, and the retry reuses it.
+	it('saves again on the retry after a refused save, and only then reports success', async () => {
+		spawnAddsChild([parent]);
+		const save = vi.mocked(window.maestro.sessions.setMany);
+		save.mockResolvedValueOnce(false);
+		await createWorktree();
+		expect(worktreeAck).toHaveBeenLastCalledWith('wt', expect.objectContaining({ success: false }));
+
+		worktreeAck.mockClear();
+		save.mockResolvedValueOnce(true);
+		await createWorktree({ mount: false });
+
+		expect(save).toHaveBeenCalledTimes(2);
+		expect(save).toHaveBeenLastCalledWith([child], []);
+		expect(worktreeAck).toHaveBeenCalledWith('wt', { success: true, sessionId: 'child' });
+	});
+
+	it('confirms the save of a child an earlier run left in the worktree', async () => {
 		spawnAddsChild([parent, child]);
 
 		await createWorktree();
 
-		expect(window.maestro.sessions.setMany).not.toHaveBeenCalled();
+		expect(window.maestro.sessions.setMany).toHaveBeenCalledWith([child], []);
 		expect(worktreeAck).toHaveBeenCalledWith('wt', { success: true, sessionId: 'child' });
+	});
+
+	// The tracked flush first, so the direct save that confirms the child writes
+	// what the persistence hook already holds as its baseline.
+	it('flushes tracked changes before the save that confirms the child', async () => {
+		spawnAddsChild([parent]);
+		const order: string[] = [];
+		const flush = vi.fn(async () => {
+			order.push('flushed');
+		});
+		registerSessionPersistenceFlush(flush);
+		try {
+			vi.mocked(window.maestro.sessions.setMany).mockImplementation(async () => {
+				order.push('saved');
+				return true;
+			});
+
+			await createWorktree();
+
+			expect(order).toEqual(['flushed', 'saved']);
+			expect(flush).toHaveBeenCalledWith([parent, child]);
+		} finally {
+			registerSessionPersistenceFlush(null);
+		}
 	});
 });
 

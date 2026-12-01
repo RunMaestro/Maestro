@@ -94,12 +94,12 @@ export async function runRemoteWindowCommand(
 	if (request.action === 'agent-roster') {
 		// A following send reads the saved roster, so save before the live ids go
 		// back. The store's own list is handed over: an agent added a moment ago
-		// may not have reached the persistence hook through a render yet.
+		// may not have reached the persistence hook through a render yet. The
+		// answer is the roster as it stood when that save began: an agent added
+		// while the save was in flight is not in it, and so is not named unsaved.
+		const agents = getLiveSessionsSnapshot().map(({ id, name }) => ({ id, name }));
 		await flushSessionPersistenceNow(useSessionStore.getState().sessions);
-		return {
-			success: true,
-			agents: getLiveSessionsSnapshot().map(({ id, name }) => ({ id, name })),
-		};
+		return { success: true, agents };
 	}
 	if (ctx.windows.length === 0) {
 		return { success: false, error: 'Multi-window is not available in this Maestro client' };

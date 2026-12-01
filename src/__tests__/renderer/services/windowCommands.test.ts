@@ -87,6 +87,27 @@ describe('runRemoteWindowCommand', () => {
 		}
 	});
 
+	// Every id in the answer has to be saved, so an agent that appears while the
+	// save is in flight waits for the next ask.
+	it('leaves out an agent added while the save was in flight', async () => {
+		const lead = createMockSession({ id: 'a', name: 'Lead' });
+		registerSessionPersistenceFlush(async () => {
+			useSessionStore.setState({
+				sessions: [lead, createMockSession({ id: 'late', name: 'Late' })],
+			});
+		});
+		try {
+			useSessionStore.setState({ sessions: [lead] });
+
+			await expect(runRemoteWindowCommand({ action: 'agent-roster' }, makeCtx())).resolves.toEqual({
+				success: true,
+				agents: [{ id: 'a', name: 'Lead' }],
+			});
+		} finally {
+			registerSessionPersistenceFlush(null);
+		}
+	});
+
 	// A client with no multi-window support still knows its agents.
 	it('answers the live roster with no windows to move between', async () => {
 		useSessionStore.setState({ sessions: [createMockSession({ id: 'a', name: 'Lead' })] });
