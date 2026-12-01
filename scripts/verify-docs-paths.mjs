@@ -30,7 +30,7 @@ export const MAX_INDEX_LINE = 320;
 /** `- **Title:** ...` entries, as [title, line]. */
 function entryLines(text) {
 	return text
-		.split('\n')
+		.split(/\r?\n/)
 		.map((line) => [line.match(/^- \*\*(.+?):\*\*/)?.[1], line])
 		.filter(([title]) => title);
 }
@@ -83,7 +83,7 @@ export function verifyDocs(root) {
 	}
 	// The index runs to the next top-level section.
 	const rest = texts[INDEX_DOC].slice(indexStart);
-	const sectionEnd = rest.search(/\n## /);
+	const sectionEnd = rest.search(/\r?\n## /);
 	const index = entryLines(sectionEnd === -1 ? rest : rest.slice(0, sectionEnd));
 	const canon = entryLines(texts[CANON_DOC]);
 
