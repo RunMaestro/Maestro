@@ -410,6 +410,8 @@ export interface SessionInfo {
 	autoRunFolderPath?: string;
 	/** Extra directories granted beyond the working directory (prompt-level grants). */
 	additionalDirectories?: AdditionalDirectory[];
+	/** The Additional Directory the Files panel is browsing (see src/shared/fileTreeRoot.ts). */
+	fileTreeRoot?: string;
 	/**
 	 * Peer Agents: the stored sources of the agents this one may reach on its
 	 * own (explicit rows, the group grant, the worktree family grant). The roster

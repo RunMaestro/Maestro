@@ -28,6 +28,8 @@ import { logger } from '../../utils/logger';
 import { useFileExplorerStore } from '../../stores/fileExplorerStore';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import { useSessionStore, selectActiveSession } from '../../stores/sessionStore';
+import { resolveFileTreeRoot } from '../../../shared/fileTreeRoot';
+import { CLEARED_FILE_TREE_STATE } from '../../utils/fileTreeRoot';
 import {
 	DEFAULT_SSH_REDUCE_ENTRY_CAP_FRACTION,
 	FILE_EXPLORER_MIN_ENTRIES,
@@ -62,6 +64,8 @@ function fileTreeActiveSessionEquality(a: Session | null, b: Session | null): bo
 		a.id === b.id &&
 		a.cwd === b.cwd &&
 		a.projectRoot === b.projectRoot &&
+		a.fileTreeRoot === b.fileTreeRoot &&
+		a.additionalDirectories === b.additionalDirectories &&
 		a.fileTree === b.fileTree &&
 		a.fileTreeStats === b.fileTreeStats &&
 		a.fileTreeLoading === b.fileTreeLoading &&
@@ -549,9 +553,9 @@ export function useFileTreeManagement(
 			// Extract SSH context for remote file operations (with ignore patterns)
 			const sshContext = getSshContext(session, sshContextOptions);
 
-			// Use projectRoot for file tree (consistent with Files tab header)
-			// This ensures the file tree always shows the agent's working directory, not wherever cd'd to
-			const treeRoot = session.projectRoot || session.cwd;
+			// The directory the Files panel shows: the working directory, or the
+			// additional directory it is browsing. Never wherever the shell cd'd to.
+			const treeRoot = resolveFileTreeRoot(session);
 
 			// An explicit override (e.g. "Load all") bypasses SSH scaling - the user
 			// has opted into a larger scan and we shouldn't second-guess them.
@@ -714,9 +718,9 @@ export function useFileTreeManagement(
 			const session = sessionsRef.current.find((s) => s.id === sessionId);
 			if (!session) return;
 
-			// Use projectRoot for file tree (consistent with Files tab header)
-			// Git operations use the appropriate directory based on terminal mode
-			const treeRoot = session.projectRoot || session.cwd;
+			// The tree follows the Files panel root; git operations use the
+			// appropriate directory based on terminal mode.
+			const treeRoot = resolveFileTreeRoot(session);
 			const gitRoot =
 				session.inputMode === 'terminal' ? session.shellCwd || session.cwd : session.cwd;
 
@@ -882,12 +886,12 @@ export function useFileTreeManagement(
 			// Extract SSH context for remote file operations (with ignore patterns)
 			const sshContext = getSshContext(session, sshContextOptions);
 
-			// Use projectRoot for file tree (consistent with Files tab header)
-			const treeRoot = session.projectRoot || session.cwd;
+			// The directory the Files panel shows (see resolveFileTreeRoot)
+			const treeRoot = resolveFileTreeRoot(session);
 			// An agent can be moved to another directory while this scan runs
 			// (withWorkingDirectory). The result then describes a folder the agent
 			// no longer lives in, so every write below checks the root still holds.
-			const stillAtRoot = (s: Session) => (s.projectRoot || s.cwd) === treeRoot;
+			const stillAtRoot = (s: Session) => resolveFileTreeRoot(s) === treeRoot;
 
 			// Capture session.id for use in async callbacks to avoid stale closure.
 			// activeSessionId may change if the user switches sessions while loading,
@@ -1163,6 +1167,26 @@ export function useFileTreeManagement(
 		if (opensCappedFolder) void refreshFileTree(session.id, { skipStats: true });
 	}, [activeSession, effectiveMaxDepth, refreshFileTree]);
 
+	// The Files panel root can move without anyone calling withFileTreeRoot():
+	// remove the Additional Directory the panel is browsing and the root falls
+	// back to the working directory (resolveFileTreeRoot). The loaded tree still
+	// describes the old directory then, so clear it and let the auto-loader scan
+	// the new root. A switch that already cleared the tree is left alone.
+	const lastTreeRootRef = useRef(new Map<string, string>());
+	const activeTreeRoot = activeSession ? resolveFileTreeRoot(activeSession) : undefined;
+	useEffect(() => {
+		const session = activeSession;
+		if (!session || activeTreeRoot === undefined) return;
+		const previous = lastTreeRootRef.current.get(session.id);
+		lastTreeRootRef.current.set(session.id, activeTreeRoot);
+		if (previous === undefined || previous === activeTreeRoot) return;
+		const holdsOldTree = (session.fileTree?.length ?? 0) > 0 || session.fileTreeStats !== undefined;
+		if (!holdsOldTree) return;
+		setSessions((prev) =>
+			prev.map((s) => (s.id === session.id ? { ...s, ...CLEARED_FILE_TREE_STATE } : s))
+		);
+	}, [activeSession, activeTreeRoot, setSessions]);
+
 	// Cleanup retry timers on unmount
 	useEffect(() => {
 		return () => {
@@ -1217,7 +1241,7 @@ export function useFileTreeManagement(
 		const sessionId = session.id;
 
 		const sshContext = getSshContext(session, sshContextOptions);
-		const treeRoot = session.projectRoot || session.cwd;
+		const treeRoot = resolveFileTreeRoot(session);
 
 		// Fetch stats only (don't re-fetch tree)
 		const statsIgnore = fileTreeStatsIgnore(sshContext, localOptions);

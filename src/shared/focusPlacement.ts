@@ -260,6 +260,8 @@ export function readSwitchToAgentField(message: { switchToAgent?: unknown }): bo
  */
 export const ALREADY_QUIET_VERBS = [
 	'refresh-files',
+	// Switching which directory the Files panel lists changes that panel only.
+	'files-root',
 	// The four snooze verbs that render nothing and select nothing. `wake`
 	// restores a tab WITHOUT focusing it (unlike the Snoozed Tabs list, which
 	// jumps to it), so it belongs here rather than in the table above.

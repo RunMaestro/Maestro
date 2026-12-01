@@ -1188,6 +1188,51 @@ describe('useFileTreeManagement', () => {
 		expect(moved.fileTreeLoading).toBe(false);
 	});
 
+	it('loads the browsed additional directory instead of the working directory', async () => {
+		vi.mocked(loadFileTree).mockResolvedValue(asResult([{ name: 'shared.txt', type: 'file' }]));
+		const state = createSessionsState([
+			createMockSession({
+				fileTree: [],
+				cwd: '/projects/app',
+				projectRoot: '/projects/app',
+				additionalDirectories: [{ path: '/projects/shared', read: true, write: false }],
+				fileTreeRoot: '/projects/shared',
+			}),
+		]);
+		renderHook(() => useFileTreeManagement(createDeps(state)));
+
+		await waitFor(() => {
+			expect(loadFileTree).toHaveBeenCalled();
+		});
+		expect(vi.mocked(loadFileTree).mock.calls[0][0]).toBe('/projects/shared');
+	});
+
+	it('clears the tree when the browsed additional directory is no longer granted', async () => {
+		vi.mocked(loadFileTree).mockResolvedValue(asResult([{ name: 'app.txt', type: 'file' }]));
+		const state = createSessionsState([
+			createMockSession({
+				fileTree: [{ name: 'shared.txt', type: 'file' }],
+				fileTreeStats: { fileCount: 1, folderCount: 0, totalSize: 1 },
+				cwd: '/projects/app',
+				projectRoot: '/projects/app',
+				additionalDirectories: [{ path: '/projects/shared', read: true, write: false }],
+				fileTreeRoot: '/projects/shared',
+			}),
+		]);
+		const { rerender } = renderHook(() => useFileTreeManagement(createDeps(state)));
+
+		// Remove the grant: the panel root falls back to the working directory,
+		// so the tree still holding /projects/shared must go.
+		await act(async () => {
+			state.setSessions((prev) => prev.map((s) => ({ ...s, additionalDirectories: undefined })));
+		});
+		rerender();
+
+		await waitFor(() => {
+			expect(state.getSessions()[0].fileTree).not.toEqual([{ name: 'shared.txt', type: 'file' }]);
+		});
+	});
+
 	it('does not schedule a retry on the new directory when the old scan fails after a move', async () => {
 		let rejectLoad: (reason: Error) => void = () => {};
 		const pending = new Promise<ReturnType<typeof asResult>>((_resolve, reject) => {

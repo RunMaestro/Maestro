@@ -486,6 +486,27 @@ describe('SummaryCards', () => {
 			);
 		});
 
+		it('counts unread AI tabs the strip draws, not hidden consults', () => {
+			const sessions = [
+				{
+					id: 's1',
+					toolType: 'claude-code',
+					aiTabs: [
+						{ id: 'tab1', hasUnread: true },
+						{ id: 'tab2' },
+						{ id: 'consult', hidden: true, hasUnread: true },
+					],
+				},
+				{
+					id: 's2',
+					toolType: 'codex',
+					aiTabs: [{ id: 'tab3', hasUnread: true }],
+				},
+			] as unknown as Session[];
+			render(<SummaryCards data={mockData} theme={theme} sessions={sessions} />);
+			expect(screen.getByTestId('open-tab-unread')).toHaveTextContent('2 unread');
+		});
+
 		it('leaves out a tab with no slot in the strip (#2008)', () => {
 			const sessions = [
 				{

@@ -99,7 +99,8 @@ import { RemotePathStatus } from './RemotePathStatus';
 import { SUPPORTED_AGENTS, type EditAgentModalProps } from './types';
 import { logger } from '../../utils/logger';
 import { isAbsolutePath } from '../../../shared/formatters';
-import { isSameDirectory, workingDirectoryChangeBlocker } from '../../utils/agentWorkingDirectory';
+import { workingDirectoryChangeBlocker } from '../../utils/agentWorkingDirectory';
+import { isSameDirectory } from '../../../shared/sameDirectory';
 import { isImeComposing } from '../../utils/ime';
 import {
 	isCodexTransport,

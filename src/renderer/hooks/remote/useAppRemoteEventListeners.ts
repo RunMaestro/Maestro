@@ -15,6 +15,7 @@ import {
 import React from 'react';
 import { useEventListener } from '../utils/useEventListener';
 import { generateId } from '../../utils/ids';
+import { withFileTreeRoot } from '../../utils/fileTreeRoot';
 import { useSessionStore, selectSessionById } from '../../stores/sessionStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { buildNewAgentRecord, newAgentClaudeInteractive } from '../../../shared/newAgentRecord';
@@ -2107,6 +2108,51 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				return;
 			}
 			setSessions((prev: Session[]) => prev.map((s) => (s.id === sessionId ? applyReturn(s) : s)));
+			window.maestro.process.sendRemoteUpdateSessionConfigResponse(responseChannel, {
+				success: true,
+			});
+			return;
+		}
+
+		// Which directory the Files panel shows (`maestro-cli files-root`). Applied
+		// with the same withFileTreeRoot() the panel's switcher calls, which clears
+		// the old directory's tree and rejects a path that is not one of the
+		// agent's Additional Directories. `null` returns to the working directory.
+		if ('fileTreeRoot' in patchObj) {
+			const requested = patchObj.fileTreeRoot;
+			if (requested !== null && typeof requested !== 'string') {
+				window.maestro.process.sendRemoteUpdateSessionConfigResponse(responseChannel, {
+					success: false,
+					error: "Invalid value for 'fileTreeRoot'",
+				});
+				return;
+			}
+			let switched: Session;
+			try {
+				switched = withFileTreeRoot(session, requested);
+			} catch (err) {
+				window.maestro.process.sendRemoteUpdateSessionConfigResponse(responseChannel, {
+					success: false,
+					error: err instanceof Error ? err.message : String(err),
+				});
+				return;
+			}
+			// Re-applied to the live session rather than writing the snapshot back,
+			// so a concurrent edit to the agent is not overwritten. A grant removed
+			// in between leaves the session as it is instead of throwing mid-update.
+			const applyRoot = (s: Session): Session => {
+				try {
+					return withFileTreeRoot(s, requested);
+				} catch {
+					return s;
+				}
+			};
+			setSessions((prev: Session[]) => prev.map((s) => (s.id === sessionId ? applyRoot(s) : s)));
+			try {
+				await window.maestro.sessions.setMany([switched as any], []);
+			} catch (persistErr) {
+				logger.error('[Remote] Failed to persist Files panel root:', undefined, persistErr);
+			}
 			window.maestro.process.sendRemoteUpdateSessionConfigResponse(responseChannel, {
 				success: true,
 			});

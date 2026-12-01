@@ -1723,6 +1723,13 @@ export interface Session {
 	// "Worktree family": the agent's worktree parent and sibling worktree children
 	// are peers at this access. Absent means the checkbox is off.
 	worktreePeerAccess?: PeerAccess;
+	/**
+	 * The Additional Directory the Files panel is browsing, or undefined for the
+	 * working directory. View state only: the agent still runs in `cwd`. Honored
+	 * only while it is still one of `additionalDirectories`; resolve it with
+	 * `resolveFileTreeRoot()` (src/shared/fileTreeRoot.ts), never read it raw.
+	 */
+	fileTreeRoot?: string;
 	createdAt: number; // Timestamp when the session was created
 	aiLogs: LogEntry[];
 	// DEPRECATED: Legacy shell output logs - terminal tabs use xterm.js with direct PTY streaming

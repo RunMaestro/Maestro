@@ -16,8 +16,8 @@ import {
 	workingDirectoryChangeBlocker,
 } from '../../shared/agentWorkingDirectory';
 import { relocateAgentPaths } from '../../shared/maestro-lib/agents/rules';
+import { CLEARED_FILE_TREE_STATE } from './fileTreeRoot';
 import type { Session } from '../types';
-import { unloadedFileTreeState } from './fileExplorer';
 
 /**
  * Return `session` relocated to `newDir`, with every path field moved together
@@ -33,14 +33,12 @@ export function withWorkingDirectory(session: Session, newDir: string): Session 
 
 	return {
 		...moved,
-		// A load that was in flight for the old root must not be allowed to land.
-		// The auto-loader skips a session while `fileTreeLoading` is set, so the
-		// reset clears it and a fresh load starts. The loader itself refuses to
-		// write a scan whose root no longer matches the session, which covers the
-		// old request finishing before that fresh load begins.
-		...unloadedFileTreeState(),
-		fileExplorerExpanded: [],
-		fileExplorerScrollPos: 0,
+		// Clears the old root's tree, including a load still in flight (see
+		// CLEARED_FILE_TREE_STATE), so a fresh load starts from the new root.
+		...CLEARED_FILE_TREE_STATE,
+		// A relocated agent starts back on its own working directory in the Files
+		// panel rather than on whichever additional directory it was browsing.
+		fileTreeRoot: undefined,
 	};
 }
 
