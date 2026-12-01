@@ -375,7 +375,7 @@ settings:
 
 **Range:** 0-10000. **Default:** 512 (generous buffer; absorbs bursty triggers without overflow toasts).
 
-- Events beyond the queue limit are **dropped** (and surfaced as a "Cue queue overflow" toast)
+- Events beyond the queue limit are **dropped** (and surfaced as a "Cue queue overflow" toast). A burst of drops shows one toast for the first drop and then one summary every 5 seconds with the number dropped, per subscription
 - Set to `0` to disable queuing - events that can't run immediately are discarded
 - The current queue depth is visible in the Cue Modal's sessions table
 

@@ -1877,6 +1877,40 @@ describe('createCueRunManager', () => {
 			);
 		});
 
+		it('hostile: a trigger storm still reports every drop but logs each line once per window', () => {
+			vi.useFakeTimers();
+			try {
+				const onQueueOverflow = vi.fn();
+				const deps = createDeps({
+					onCueRun: vi.fn(() => new Promise(() => {})),
+					getSessionSettings: vi.fn(() => ({
+						...defaultSettings,
+						max_concurrent: 1,
+						queue_size: 1,
+					})),
+					onQueueOverflow,
+				});
+				const manager = createCueRunManager(deps);
+				manager.execute('session-1', 'p0', createEvent(), 'sub-0'); // running
+				manager.execute('session-1', 'p1', createEvent(), 'sub-1'); // queued
+				for (let i = 0; i < 1000; i++) {
+					manager.execute('session-1', 'p', createEvent(), 'storm');
+				}
+				// The engine coalesces the hook; the run manager must not lose drops.
+				expect(onQueueOverflow).toHaveBeenCalledTimes(1000);
+				const dropLines = () =>
+					(deps.onLog as ReturnType<typeof vi.fn>).mock.calls
+						.map((c) => String(c[1]))
+						.filter((m) => m.includes('dropping oldest event'));
+				expect(dropLines()).toHaveLength(1);
+				vi.advanceTimersByTime(5_000);
+				expect(dropLines()).toHaveLength(2);
+				expect(dropLines()[1]).toContain('(999 more in the last 5s)');
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
 		it('does NOT invoke onQueueOverflow when capacity is available', () => {
 			const onQueueOverflow = vi.fn();
 			const deps = createDeps({
