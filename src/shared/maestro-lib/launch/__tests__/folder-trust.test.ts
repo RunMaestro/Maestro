@@ -25,7 +25,8 @@ let root: string;
 let cwd: string;
 
 beforeEach(() => {
-	root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maestro-folder-trust-')));
+	// Native realpath expands Windows 8.3 short names (e.g. RUNNER~1) so root matches realpathSync.native in applyFolderTrustFile.
+	root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'maestro-folder-trust-')));
 	cwd = path.join(root, 'project');
 	fs.mkdirSync(cwd);
 	resetFolderTrustCacheForTests();

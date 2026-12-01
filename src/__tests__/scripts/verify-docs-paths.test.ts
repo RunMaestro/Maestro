@@ -111,6 +111,24 @@ describe('verify-docs-paths', () => {
 		expect(verifyDocs(sandbox).findings).toEqual([]);
 	});
 
+	it('measures CRLF lines without the trailing carriage return at the 320/321 boundary', () => {
+		const exact = INDEX_LINE.padEnd(MAX_INDEX_LINE, 'x');
+		const over = `${exact}x`;
+		expect(exact.length).toBe(MAX_INDEX_LINE);
+		expect(over.length).toBe(MAX_INDEX_LINE + 1);
+
+		const canon = ['# Canonical Utilities', '', CANON_LINE, ''].join('\r\n');
+		plant(sandbox, CANON_DOC, canon);
+
+		plant(sandbox, INDEX_DOC, indexDoc([exact]).replace(/\n/g, '\r\n'));
+		expect(verifyDocs(sandbox).findings).toEqual([]);
+
+		plant(sandbox, INDEX_DOC, indexDoc([over]).replace(/\n/g, '\r\n'));
+		const { findings } = verifyDocs(sandbox);
+		expect(findings).toHaveLength(1);
+		expect(findings[0]).toContain(`${MAX_INDEX_LINE + 1} chars (max ${MAX_INDEX_LINE})`);
+	});
+
 	it('reports an index line with no full entry, and a full entry with no index line', () => {
 		write(
 			[INDEX_LINE, '- **Only in the index:** `a()` in `src/shared/formatters.ts`'],

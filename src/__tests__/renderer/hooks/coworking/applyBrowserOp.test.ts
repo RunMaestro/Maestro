@@ -588,6 +588,30 @@ describe('resolveAndRun', () => {
 			});
 		});
 
+		it('sends the pick to the AI tab --ai-tab names, and says which tab is missing', async () => {
+			const res = await applyBrowserOp(
+				handleWith(capture),
+				{ kind: 'pick', selector: 'h1', queue: true, aiTabId: 'ai-2' },
+				'sess-A'
+			);
+			expect(vi.mocked(queueDesignPick).mock.calls[0][0]).toMatchObject({ targetTabId: 'ai-2' });
+			expect(res).toMatchObject({ ok: true });
+
+			vi.mocked(deliverDesignPick).mockResolvedValueOnce(null as never);
+			const missing = await applyBrowserOp(
+				handleWith(capture),
+				{ kind: 'pick', selector: 'h1', aiTabId: 'closed' },
+				'sess-A'
+			);
+			expect(vi.mocked(deliverDesignPick).mock.calls[0][0]).toMatchObject({
+				targetTabId: 'closed',
+			});
+			expect(missing).toEqual({
+				ok: false,
+				content: 'This agent has no visible AI tab closed to add the element to.',
+			});
+		});
+
 		it('queues nothing for a selector that misses or is invalid', async () => {
 			for (const [inspected, content] of [
 				['not-found', 'No element matches selector: .x'],

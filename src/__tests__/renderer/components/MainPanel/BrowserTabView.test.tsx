@@ -23,6 +23,7 @@ import { createMockSession } from '../../../helpers/mockSession';
 import { useSessionStore } from '../../../../renderer/stores/sessionStore';
 import { recordJourney } from '../../../../renderer/services/userJourney';
 import { resetStore } from '../../../helpers';
+import type { DesignPickTargets } from '../../../../renderer/services/designModePick';
 
 // Default to desktop (Electron) behavior; individual tests flip this to true to
 // exercise the web-desktop browser bundle branch.
@@ -1567,6 +1568,7 @@ describe('BrowserTabView', () => {
 				isCurrent?: boolean;
 				tab?: BrowserTab;
 				onDesignQueue?: ReturnType<typeof vi.fn>;
+				designTargets?: DesignPickTargets;
 			} = {}
 		) {
 			const ref = React.createRef<BrowserTabViewHandle>();
@@ -1579,6 +1581,7 @@ describe('BrowserTabView', () => {
 					onUpdateTab={onUpdateTab}
 					onDesignPick={onDesignPick}
 					onDesignQueue={props.onDesignQueue}
+					designTargets={props.designTargets}
 					isActive={isActive}
 					isCurrent={isCurrent}
 				/>
@@ -2118,6 +2121,134 @@ describe('BrowserTabView', () => {
 
 				// The pick is in the queue whether or not the layer is still there.
 				expect(useCenterFlashStore.getState().active?.message).toBe('Queued for Fix header');
+			});
+		});
+
+		describe('To (the AI tab a pick goes to)', () => {
+			const TARGETS: DesignPickTargets = {
+				tabs: [
+					{ id: 'ai-1', name: 'Fix header', busy: false },
+					{ id: 'ai-2', name: 'Pricing page', busy: true },
+					{ id: 'ai-3', name: 'Footer links', busy: false },
+				],
+				defaultTabId: 'ai-1',
+			};
+
+			async function openCard(options: {
+				designTargets?: DesignPickTargets;
+				onDesignQueue?: ReturnType<typeof vi.fn>;
+			}) {
+				const onDesignPick = vi.fn().mockResolvedValue(true);
+				await setupReady(onDesignPick, options);
+				const layer = await arm();
+				await act(async () => {
+					fireEvent.keyDown(layer, { key: 'Enter' });
+				});
+				const note = await screen.findByTestId('browser-tab-design-mode-note');
+				return { note, onDesignPick };
+			}
+
+			function trigger() {
+				return screen.getByTestId('browser-tab-design-mode-target') as HTMLButtonElement;
+			}
+
+			async function choose(filter: string) {
+				fireEvent.click(trigger());
+				const menu = await screen.findByTestId('browser-tab-design-mode-target-menu');
+				const input = within(menu).getByRole('textbox');
+				fireEvent.change(input, { target: { value: filter } });
+				fireEvent.keyDown(input, { key: 'Enter' });
+				return { menu, input };
+			}
+
+			it('shows no dropdown for an agent with a single AI tab', async () => {
+				await openCard({
+					designTargets: { tabs: [TARGETS.tabs[0]], defaultTabId: 'ai-1' },
+				});
+				expect(screen.queryByTestId('browser-tab-design-mode-target')).toBeNull();
+			});
+
+			it('starts on the default tab and sends no tab until the user chooses one', async () => {
+				const { note, onDesignPick } = await openCard({ designTargets: TARGETS });
+
+				expect(trigger().textContent).toContain('Fix header');
+				await act(async () => {
+					fireEvent.keyDown(note, { key: 'Enter' });
+				});
+
+				expect(onDesignPick).toHaveBeenCalledTimes(1);
+				expect(onDesignPick.mock.calls[0][0].targetTabId).toBeUndefined();
+			});
+
+			it('filters the tabs by name, marks the active and busy ones, and sends the chosen tab', async () => {
+				const { note, onDesignPick } = await openCard({ designTargets: TARGETS });
+
+				fireEvent.click(trigger());
+				const menu = await screen.findByTestId('browser-tab-design-mode-target-menu');
+				const rows = within(menu).getAllByTestId('browser-tab-design-mode-target-option');
+				expect(rows.map((row) => row.textContent)).toEqual([
+					'Fix headeractive',
+					'Pricing pagebusy',
+					'Footer links',
+				]);
+				const input = within(menu).getByRole('textbox');
+				expect(document.activeElement).toBe(input);
+				fireEvent.change(input, { target: { value: 'pric' } });
+				expect(within(menu).getAllByTestId('browser-tab-design-mode-target-option')).toHaveLength(
+					1
+				);
+				fireEvent.keyDown(input, { key: 'Enter' });
+
+				expect(screen.queryByTestId('browser-tab-design-mode-target-menu')).toBeNull();
+				expect(trigger().textContent).toContain('Pricing page');
+				// Focus goes back to the note: Enter now adds the pick, it does not reopen the menu.
+				expect(document.activeElement).toBe(note);
+				// The Enter that chose the tab never reached the card.
+				expect(onDesignPick).not.toHaveBeenCalled();
+
+				await act(async () => {
+					fireEvent.keyDown(note, { key: 'Enter' });
+				});
+				expect(onDesignPick.mock.calls[0][0]).toMatchObject({ targetTabId: 'ai-2', reveal: true });
+			});
+
+			it('keeps the choice for the next pick, and Queue sends it too', async () => {
+				const onDesignQueue = vi.fn().mockResolvedValue({ tabName: 'Footer links' });
+				const { note } = await openCard({ designTargets: TARGETS, onDesignQueue });
+				await choose('foot');
+
+				await act(async () => {
+					fireEvent.keyDown(note, { key: 'Enter', altKey: true });
+				});
+				expect(onDesignQueue.mock.calls[0][0]).toMatchObject({ targetTabId: 'ai-3' });
+
+				// The next card, after Queue went back to picking, starts on the same tab.
+				await waitFor(() =>
+					expect(screen.queryByTestId('browser-tab-design-mode-card')).toBeNull()
+				);
+				await act(async () => {
+					fireEvent.keyDown(screen.getByTestId('browser-tab-design-mode-layer'), { key: 'Enter' });
+				});
+				await screen.findByTestId('browser-tab-design-mode-card');
+				expect(trigger().textContent).toContain('Footer links');
+				dismissCenterFlash();
+			});
+
+			it('Escape in the menu clears the filter, then closes the menu and leaves the card open', async () => {
+				await openCard({ designTargets: TARGETS });
+				fireEvent.click(trigger());
+				const menu = await screen.findByTestId('browser-tab-design-mode-target-menu');
+				const input = within(menu).getByRole('textbox') as HTMLInputElement;
+				fireEvent.change(input, { target: { value: 'zzz' } });
+				expect(within(menu).getByText('No matches')).toBeTruthy();
+
+				fireEvent.keyDown(input, { key: 'Escape' });
+				expect(input.value).toBe('');
+				fireEvent.keyDown(input, { key: 'Escape' });
+
+				expect(screen.queryByTestId('browser-tab-design-mode-target-menu')).toBeNull();
+				expect(screen.getByTestId('browser-tab-design-mode-card')).toBeTruthy();
+				expect(document.activeElement).toBe(screen.getByTestId('browser-tab-design-mode-note'));
 			});
 		});
 

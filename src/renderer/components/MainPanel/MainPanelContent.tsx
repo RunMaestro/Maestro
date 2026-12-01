@@ -39,7 +39,11 @@ import { useTabStore } from '../../stores/tabStore';
 import { useLayerStack } from '../../contexts/LayerStackContext';
 import { outputSearchKeyFor } from '../../utils/outputSearch';
 import type { BrowserTab } from '../../../shared/browserPage';
-import { deliverDesignPick, queueDesignPick } from '../../services/designModePick';
+import {
+	deliverDesignPick,
+	designPickTargets,
+	queueDesignPick,
+} from '../../services/designModePick';
 import type {
 	Session,
 	Theme,
@@ -535,6 +539,11 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 	// page state survives switching away. All mounted tabs render through the persistent
 	// overlay block below (mirroring the terminal keep-alive overlay).
 	const mountedBrowserTabIds = useBrowserTabMounting(activeSession);
+	// The AI tabs a Design Mode pick card can send a pick to (its "To" dropdown).
+	const browserDesignTargets = React.useMemo(
+		() => designPickTargets(activeSession),
+		[activeSession]
+	);
 
 	// Self-heal tiled groups when a member tab is closed. Closing a tab removes it
 	// from aiTabs/filePreviewTabs/etc. but the per-kind close paths don't touch group
@@ -1355,6 +1364,7 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 									browserTabId: tabId,
 								})
 							}
+							designTargets={browserDesignTargets}
 						/>
 					</div>
 				);
