@@ -206,6 +206,24 @@ describe('createGpuWakeRecovery', () => {
 		expect(capturePage).toHaveBeenCalledTimes(1);
 	});
 
+	it('probes on a display wake that came with no system resume', async () => {
+		capturePage.mockResolvedValue(flatImage());
+		const recovery = build();
+		recovery.onDisplayWake();
+		await vi.advanceTimersByTimeAsync(PROBE_DELAY_MS);
+		expect(capturePage).toHaveBeenCalledWith(PROBE_RECT);
+		expect(killProcess).toHaveBeenCalledTimes(1);
+	});
+
+	it('collapses a system resume and its display wake into one probe', async () => {
+		capturePage.mockResolvedValue(paintedImage());
+		const recovery = build();
+		recovery.onResume();
+		recovery.onDisplayWake();
+		await vi.advanceTimersByTimeAsync(PROBE_DELAY_MS);
+		expect(capturePage).toHaveBeenCalledTimes(1);
+	});
+
 	it('probes again after a restart and logs the outcome', async () => {
 		capturePage.mockResolvedValueOnce(flatImage()).mockResolvedValueOnce(paintedImage());
 		const recovery = build();

@@ -34,6 +34,7 @@ import {
 	powerMonitor,
 	protocol,
 	safeStorage,
+	systemPreferences,
 	ipcMain,
 	dialog,
 	type OpenExternalOptions,
@@ -4123,6 +4124,20 @@ app
 		// Probe the window after each wake and restart the GPU process if it is
 		// showing nothing. Renderer state survives; no reload is involved.
 		const gpuWakeRecovery = createGpuWakeRecovery({ getMainWindow: () => mainWindow });
+
+		// The display can sleep and wake on its own while the system stays up
+		// (an idle laptop on power). That mutes the GPU process the same way and
+		// never fires `powerMonitor` `resume` (reproduced 2026-10-26), so the
+		// screens-did-wake notification is a second trigger for the same probe.
+		if (isMacOS()) {
+			systemPreferences.subscribeWorkspaceNotification(
+				'NSWorkspaceScreensDidWakeNotification',
+				() => {
+					logger.debug('Displays woke; probing the window', 'PowerMonitor');
+					gpuWakeRecovery.onDisplayWake();
+				}
+			);
+		}
 
 		// The main process is the only place that can measure a sleep gap: the
 		// renderer is frozen through the whole suspend and its Page Visibility

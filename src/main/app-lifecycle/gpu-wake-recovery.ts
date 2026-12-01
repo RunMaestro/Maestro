@@ -8,7 +8,11 @@
  * drawn into that window looked like a hang. Restarting the GPU process alone
  * repainted the window with every tab and transcript intact and no page reload.
  *
- * After each resume this module waits for the compositor to settle, probes the
+ * A display that sleeps and wakes while the system stays up does the same thing
+ * without a `powerMonitor` `resume` (reproduced 2026-10-26), so a display wake
+ * triggers the same probe.
+ *
+ * After each wake this module waits for the compositor to settle, probes the
  * primary window with a small `capturePage`, and restarts the GPU process only
  * when the probe times out, errors, or comes back as a single flat color. A
  * healthy machine pays one cheap capture per wake and nothing else.
@@ -66,6 +70,8 @@ export interface GpuWakeRecoveryResult {
 export interface GpuWakeRecovery {
 	/** Call from `powerMonitor` `resume`. No-op off macOS; idempotent while a probe is pending. */
 	onResume: () => void;
+	/** Call when the displays wake without a system resume. Same probe, same guards. */
+	onDisplayWake: () => void;
 	/** Probe now and restart the GPU process if the window is blank. */
 	recoverNow: () => Promise<GpuWakeRecoveryResult>;
 	dispose: () => void;
@@ -163,7 +169,7 @@ export function createGpuWakeRecovery(deps: GpuWakeRecoveryDeps): GpuWakeRecover
 		return inFlight;
 	};
 
-	const onResume = () => {
+	const scheduleProbe = () => {
 		if (!isAffectedPlatform()) return;
 		if (pendingProbe) return;
 		pendingProbe = setTimeout(() => {
@@ -179,5 +185,5 @@ export function createGpuWakeRecovery(deps: GpuWakeRecoveryDeps): GpuWakeRecover
 		pendingVerify = null;
 	};
 
-	return { onResume, recoverNow, dispose };
+	return { onResume: scheduleProbe, onDisplayWake: scheduleProbe, recoverNow, dispose };
 }
