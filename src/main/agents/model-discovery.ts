@@ -26,6 +26,7 @@ import { stripAnsi } from '../utils/stripAnsi';
 import type { SshRemoteConfig } from '../../shared/types';
 import { parseJsonWithBom } from '../../shared/jsonUtils';
 import { parseAntigravityModelList } from '../../shared/antigravityModels';
+import { parseCodexModelsCache } from '../../shared/modelTiers';
 import {
 	MODELS_REFRESHED_CHANNEL,
 	type ModelsRefreshedPayload,
@@ -179,6 +180,29 @@ async function discoverClaudeModelsRemote(sshRemote: SshRemoteConfig): Promise<s
 }
 
 /**
+ * Codex's models on an SSH remote.
+ *
+ * Codex has no `models` subcommand: `codex models` reads `models` as a prompt
+ * and, with no terminal on stdin, exits with an error, so the generic probe
+ * always came back empty and the composer offered no models for a remote
+ * Codex agent. Local discovery reads the catalogue the CLI keeps in
+ * `$CODEX_HOME/models_cache.json`; this reads the REMOTE's copy and parses it
+ * by the same rules. Empty when the file is missing or unreadable.
+ */
+async function discoverCodexModelsRemote(sshRemote: SshRemoteConfig): Promise<string[]> {
+	const files = await readRemoteTextFiles(
+		sshRemote,
+		['"${CODEX_HOME:-$HOME/.codex}"/models_cache.json'],
+		'remote Codex model catalog'
+	);
+	for (const { text } of files) {
+		const catalog = parseCodexModelsCache(text);
+		if (catalog) return catalog.map((model) => model.id);
+	}
+	return [];
+}
+
+/**
  * Discover available models for an agent on a remote SSH host.
  * Uses the agent's `models` subcommand over SSH, supplemented by models
  * from remote opencode.json config files for OpenCode agents.
@@ -208,6 +232,18 @@ export async function discoverModelsRemote(
 			LOG_CONTEXT
 		);
 		remoteModelCache.set(cacheKey, { models, timestamp: Date.now() });
+		return models;
+	}
+
+	if (agentId === 'codex') {
+		const models = await discoverCodexModelsRemote(sshRemote);
+		logger.info(
+			`Discovered ${models.length} models for Codex on remote ${sshRemote.host}`,
+			LOG_CONTEXT
+		);
+		// An empty read is usually a transient ssh failure or a catalogue Codex
+		// has not written yet; caching it would hide the list for the whole TTL.
+		if (models.length > 0) remoteModelCache.set(cacheKey, { models, timestamp: Date.now() });
 		return models;
 	}
 

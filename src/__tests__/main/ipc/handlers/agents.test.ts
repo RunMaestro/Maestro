@@ -2678,6 +2678,76 @@ describe('agents IPC handlers', () => {
 				expect(mockAgentDetector.discoverModels).not.toHaveBeenCalled();
 			});
 
+			it('lists Codex models on SSH from the remote models_cache.json, never `codex models`', async () => {
+				mockSettingsStore.get.mockReturnValue([
+					{ id: 'remote-codex', host: 'arrows.example.com', user: 'dev', enabled: true },
+				]);
+				vi.mocked(buildSshCommand).mockResolvedValue({
+					command: 'ssh',
+					args: ['-o', 'BatchMode=yes', 'dev@arrows.example.com', 'sh -c ...'],
+				});
+				vi.mocked(execFileNoThrow).mockResolvedValue({
+					exitCode: 0,
+					stdout: [
+						'___MAESTRO_REMOTE_FILE_START___ /config/.codex/models_cache.json',
+						JSON.stringify({
+							models: [
+								{ slug: 'gpt-6.2-sol', visibility: 'list' },
+								{ slug: 'internal-only', visibility: 'hide' },
+								{ slug: 'gpt-6.1-terra', visibility: 'list' },
+							],
+						}),
+						'___MAESTRO_REMOTE_FILE_END___',
+						'',
+					].join('\n'),
+					stderr: '',
+				});
+
+				const handler = handlers.get('agents:getModels');
+				const result = await handler!({} as any, 'codex', false, 'remote-codex');
+
+				expect(buildSshCommand).toHaveBeenCalledTimes(1);
+				const remoteOptions = vi.mocked(buildSshCommand).mock.calls[0][1];
+				expect(remoteOptions).toMatchObject({ command: 'sh' });
+				expect(remoteOptions.args?.[1]).toContain(
+					'"${CODEX_HOME:-$HOME/.codex}"/models_cache.json'
+				);
+				expect(result).toEqual(['gpt-6.2-sol', 'gpt-6.1-terra']);
+				expect(mockAgentDetector.discoverModels).not.toHaveBeenCalled();
+			});
+
+			it('does not cache an empty Codex list when the SSH remote cannot be read', async () => {
+				mockSettingsStore.get.mockReturnValue([
+					{ id: 'remote-codex-flaky', host: 'flaky.example.com', user: 'dev', enabled: true },
+				]);
+				vi.mocked(buildSshCommand).mockResolvedValue({
+					command: 'ssh',
+					args: ['dev@flaky.example.com', 'sh -c ...'],
+				});
+				vi.mocked(execFileNoThrow).mockResolvedValueOnce({
+					exitCode: 255,
+					stdout: '',
+					stderr: 'ssh: connect to host flaky.example.com: Connection refused',
+				});
+
+				const handler = handlers.get('agents:getModels');
+				expect(await handler!({} as any, 'codex', false, 'remote-codex-flaky')).toEqual([]);
+
+				vi.mocked(execFileNoThrow).mockResolvedValueOnce({
+					exitCode: 0,
+					stdout: [
+						'___MAESTRO_REMOTE_FILE_START___ /home/dev/.codex/models_cache.json',
+						JSON.stringify({ models: [{ slug: 'gpt-6.2-sol' }] }),
+						'___MAESTRO_REMOTE_FILE_END___',
+						'',
+					].join('\n'),
+					stderr: '',
+				});
+				expect(await handler!({} as any, 'codex', false, 'remote-codex-flaky')).toEqual([
+					'gpt-6.2-sol',
+				]);
+			});
+
 			it('still offers the Claude Code aliases when the SSH remote cannot be read', async () => {
 				mockSettingsStore.get.mockReturnValue([
 					{ id: 'remote-claude-down', host: 'down.example.com', user: 'dev', enabled: true },

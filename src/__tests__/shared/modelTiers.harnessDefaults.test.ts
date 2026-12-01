@@ -30,6 +30,7 @@ import {
 	codexCatalogModels,
 	formatTierTargetSpec,
 	harnessTierRows,
+	parseCodexModelsCache,
 	parseTierTargetEdit,
 	parseTierTargetSpec,
 	staleTierModels,
@@ -131,6 +132,19 @@ describe('the Codex catalogue as captured', () => {
 				{ slug: 'b', description: '  ', priority: Number.NaN },
 			])
 		).toEqual([{ id: 'b' }]);
+	});
+
+	it('parses the text of a models_cache.json, a BOM included, as the same catalogue', () => {
+		const text = fs.readFileSync(path.join(FIXTURES, 'codex-models-cache.json'), 'utf8');
+		expect(parseCodexModelsCache(text)).toEqual(CODEX);
+		expect(parseCodexModelsCache(`\uFEFF${text}`)).toEqual(CODEX);
+	});
+
+	it('answers null for text with no models array, never an empty catalogue', () => {
+		expect(parseCodexModelsCache('not json')).toBeNull();
+		expect(parseCodexModelsCache('{}')).toBeNull();
+		expect(parseCodexModelsCache('null')).toBeNull();
+		expect(parseCodexModelsCache('{"models":[]}')).toEqual([]);
 	});
 });
 

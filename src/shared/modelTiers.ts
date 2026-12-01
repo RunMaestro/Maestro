@@ -56,6 +56,7 @@ import { asTierLevel, TIER_LEVELS, type EffortLevel, type ModelTier } from './ti
 import { getEffortRejection, type EffortRejection } from './effortRejection';
 import { ownModel } from './autoModel';
 import { splitAntigravityModelEffort } from './antigravityModels';
+import { parseJsonWithBom } from './jsonUtils';
 
 // The vocabulary itself (`low | medium | high`) lives in `tierLevels.ts`, a leaf
 // with no imports, and is re-exported here so every caller keeps one import.
@@ -188,6 +189,22 @@ export interface HarnessCatalogModel {
 	description?: string;
 	/** The catalogue's own order, lowest first. */
 	priority?: number;
+}
+
+/**
+ * The text of a Codex `models_cache.json`, wherever it was read (this machine
+ * or an SSH remote), as a catalogue. `null` when the text is not JSON or has
+ * no `models` array, so a caller can tell "no catalogue" from "an empty one".
+ */
+export function parseCodexModelsCache(text: string): HarnessCatalogModel[] | null {
+	try {
+		const cache = parseJsonWithBom<{ models?: unknown }>(text);
+		return Array.isArray(cache?.models)
+			? codexCatalogModels(cache.models as CodexCatalogModel[])
+			: null;
+	} catch {
+		return null;
+	}
 }
 
 /**

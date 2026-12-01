@@ -41,9 +41,8 @@ import {
 import { isWindows } from '../../shared/platformDetection';
 import { parseJsonWithBom } from '../../shared/jsonUtils';
 import {
-	codexCatalogModels,
+	parseCodexModelsCache,
 	staleTierModels,
-	type CodexCatalogModel,
 	type HarnessCatalogModel,
 } from '../../shared/modelTiers';
 import { capabilitySnapshots } from './capability-snapshot';
@@ -236,15 +235,17 @@ async function fetchCopilotModelsFromApi(): Promise<string[] | null> {
  * when the file is missing or unreadable: a fresh install has not written it.
  */
 function readCodexModelCatalog(): HarnessCatalogModel[] | null {
+	let cacheContent: string;
 	try {
 		const codexHome = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
-		const cacheContent = fs.readFileSync(path.join(codexHome, 'models_cache.json'), 'utf8');
-		const cache = parseJsonWithBom<{ models?: CodexCatalogModel[] }>(cacheContent);
-		return Array.isArray(cache.models) ? codexCatalogModels(cache.models) : null;
+		cacheContent = fs.readFileSync(path.join(codexHome, 'models_cache.json'), 'utf8');
 	} catch {
 		logger.debug('Could not read Codex models_cache.json for model discovery', LOG_CONTEXT);
 		return null;
 	}
+	const catalog = parseCodexModelsCache(cacheContent);
+	if (!catalog) logger.debug('Codex models_cache.json lists no models array', LOG_CONTEXT);
+	return catalog;
 }
 
 // ============ Claude Code model discovery ============
