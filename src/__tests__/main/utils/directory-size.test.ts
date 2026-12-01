@@ -13,6 +13,19 @@ import path from 'path';
 
 vi.mock('../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
 
+// The real writer, with a gate a test can hold one write behind.
+const writeGate = vi.hoisted(() => ({ holds: [] as Promise<void>[] }));
+vi.mock('../../../main/utils/atomic-json-store', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('../../../main/utils/atomic-json-store')>();
+	return {
+		...actual,
+		atomicWriteJson: vi.fn(async (file: string, data: unknown) => {
+			await writeGate.holds.shift();
+			return actual.atomicWriteJson(file, data);
+		}),
+	};
+});
+
 // Stand-in worker threads: the default walk's tests answer or end them by hand.
 const workers = vi.hoisted(() => [] as any[]);
 vi.mock('worker_threads', async () => {
@@ -83,6 +96,7 @@ function readerWithControlledWalks() {
 beforeEach(() => {
 	vi.clearAllMocks();
 	workers.length = 0;
+	writeGate.holds.length = 0;
 	tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'maestro-directory-size-reader-'));
 	cacheFile = path.join(tmp, 'directory-size-cache.json');
 	now = 1_000_000;
@@ -210,6 +224,77 @@ describe('createDirectorySizeReader', () => {
 		await after.started(2);
 		after.walks[1].finish(totals(2), 50);
 		expect(await quickAgain).toEqual(totals(2));
+	});
+
+	// Two slow walks finishing back to back start two writes. If the first write
+	// lands last, its older snapshot is what stays on disk.
+	it('keeps both directories in the cache file when the first of two saves lands last', async () => {
+		let releaseFirstWrite!: () => void;
+		writeGate.holds.push(new Promise<void>((resolve) => (releaseFirstWrite = resolve)));
+		const { read, walks, started } = readerWithControlledWalks();
+
+		const first = read('/volume-a', []);
+		const second = read('/volume-b', []);
+		await started(2);
+		walks.find((w) => w.dirPath === '/volume-a')!.finish(totals(1), 4_000);
+		await first;
+		walks.find((w) => w.dirPath === '/volume-b')!.finish(totals(2), 4_000);
+		await second;
+		releaseFirstWrite();
+
+		await vi.waitFor(() => {
+			const saved = JSON.parse(fs.readFileSync(cacheFile, 'utf-8'));
+			expect(Object.keys(saved.entries).sort()).toEqual(['/volume-a\u0000', '/volume-b\u0000']);
+		});
+	});
+
+	// A one-second walk answers for ten seconds. Asking for another directory in
+	// that time must not throw its totals away.
+	it('keeps totals inside their reuse window when another directory is asked for', async () => {
+		const { read, walk, walks, started } = readerWithControlledWalks();
+
+		const a = read('/a', []);
+		await started(1);
+		walks[0].finish(totals(1), 1_000);
+		await a;
+
+		now += 2_500;
+		const b = read('/b', []);
+		await started(2);
+		walks[1].finish(totals(2), 5);
+		await b;
+
+		expect(await read('/a', [])).toEqual(totals(1));
+		expect(walk).toHaveBeenCalledTimes(2);
+	});
+
+	// Slow totals are kept past their reuse window, but not without limit: memory
+	// holds as many as the cache file does, newest first.
+	it('holds no more slow directories than the cache file keeps', async () => {
+		const { read, walk, walks, started } = readerWithControlledWalks();
+
+		for (let i = 0; i < 65; i++) {
+			const answer = read(`/volume-${i}`, []);
+			await started(i + 1);
+			walks[i].finish(totals(i), 4_000);
+			await answer;
+		}
+		// A new directory is what prunes. The oldest slow one is the one let go.
+		const fresh = read('/fresh', []);
+		await started(66);
+		walks[65].finish(totals(0), 5);
+		await fresh;
+
+		now += 3_600_000;
+		// Still held: answered at once from its last totals, refreshed behind them.
+		expect(await read('/volume-64', [])).toEqual(totals(64));
+		await started(67);
+		// Let go: nothing to answer with until its new walk finishes.
+		const oldest = read('/volume-0', []);
+		await started(68);
+		walks[67].finish(totals(100), 5);
+		expect(await oldest).toEqual(totals(100));
+		expect(walk).toHaveBeenCalledTimes(68);
 	});
 
 	it('hands every walk the limits it was built with', async () => {

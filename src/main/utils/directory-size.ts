@@ -130,6 +130,10 @@ function isCachedTotals(value: unknown): value is CachedTotals {
 const isSlow = (totals: CachedTotals | undefined): boolean =>
 	!!totals && totals.walkMs >= DIRECTORY_SIZE_SLOW_WALK_MS;
 
+/** How long these totals answer without a new walk: ten times the walk, two seconds at the least. */
+const reuseMs = (totals: CachedTotals): number =>
+	Math.max(DIRECTORY_SIZE_REUSE_MS, totals.walkMs * DIRECTORY_SIZE_REWALK_FACTOR);
+
 /**
  * Build the reader `fs:directorySize` answers local requests with. One reader
  * owns one cache, so a re-registration of the handlers starts clean.
@@ -168,15 +172,27 @@ export function createDirectorySizeReader(
 			}
 		})());
 
-	const save = (): void => {
-		const slowest = [...entries]
+	/** The slow directories, newest first. */
+	const slowEntries = () =>
+		[...entries]
 			.filter(([, entry]) => isSlow(entry.totals))
-			.sort(([, a], [, b]) => b.totals!.settledAt - a.totals!.settledAt)
-			.slice(0, DIRECTORY_SIZE_PERSISTED_ENTRIES)
-			.map(([key, entry]) => [key, entry.totals!] as const);
-		const file: CacheFile = { version: 1, entries: Object.fromEntries(slowest) };
-		atomicWriteJson(cacheFile(), file).catch((error) => {
-			void captureException(error, { operation: 'fs:directorySize:saveCache' });
+			.sort(([, a], [, b]) => b.totals!.settledAt - a.totals!.settledAt);
+
+	// One write at a time, each reading the totals when its turn comes. Two
+	// writes started together could finish out of order, and the older snapshot
+	// would be the one left on disk.
+	let saving: Promise<void> = Promise.resolve();
+	const save = (): void => {
+		saving = saving.then(async () => {
+			const slowest = slowEntries()
+				.slice(0, DIRECTORY_SIZE_PERSISTED_ENTRIES)
+				.map(([key, entry]) => [key, entry.totals!] as const);
+			const file: CacheFile = { version: 1, entries: Object.fromEntries(slowest) };
+			try {
+				await atomicWriteJson(cacheFile(), file);
+			} catch (error) {
+				void captureException(error, { operation: 'fs:directorySize:saveCache' });
+			}
 		});
 	};
 
@@ -214,24 +230,22 @@ export function createDirectorySizeReader(
 		let entry = entries.get(key);
 		if (!entry) {
 			// Prune while we are here so a long-lived session cannot accumulate one
-			// entry per directory the user ever opened. Slow directories stay: their
-			// totals are the ones worth keeping.
+			// entry per directory the user ever opened. Totals still inside their
+			// reuse window stay. So do slow directories, whose totals are the ones
+			// worth keeping, up to as many as the cache file holds.
 			for (const [otherKey, other] of entries) {
-				const expired = !other.totals || now - other.totals.settledAt >= DIRECTORY_SIZE_REUSE_MS;
+				const expired = !other.totals || now - other.totals.settledAt >= reuseMs(other.totals);
 				if (!other.running && !isSlow(other.totals) && expired) entries.delete(otherKey);
+			}
+			for (const [otherKey, other] of slowEntries().slice(DIRECTORY_SIZE_PERSISTED_ENTRIES)) {
+				if (!other.running) entries.delete(otherKey);
 			}
 			entry = {};
 			entries.set(key, entry);
 		}
 
 		const { totals } = entry;
-		if (
-			totals &&
-			now - totals.settledAt <
-				Math.max(DIRECTORY_SIZE_REUSE_MS, totals.walkMs * DIRECTORY_SIZE_REWALK_FACTOR)
-		) {
-			return totals.result;
-		}
+		if (totals && now - totals.settledAt < reuseMs(totals)) return totals.result;
 
 		const running = entry.running ?? start(entry, dirPath, ignorePatterns);
 		return totals && isSlow(totals) ? totals.result : running;
