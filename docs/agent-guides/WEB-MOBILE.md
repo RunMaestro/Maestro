@@ -216,6 +216,17 @@ These rules keep the clients in sync:
   authoritative. Remote writes cannot replace host-owned transcripts or run
   state, and client-local navigation and drafts never become another client
   or the host renderer's view.
+- **A browser save does not write conversation history.** The desktop records
+  every turn itself (prompt via `process:user-input`, reply via
+  `process:data`), so for each AI tab the host already has,
+  `keepHostTabLogs()` (`src/main/stores/deferred-session-content.ts`) keeps
+  the host's rows on both save paths. A browser can still remove a row it
+  loaded (a deleted message), and its own `!command` cards are kept, since no
+  other client records them. Any other row is dropped: a phone that slept
+  kept rows the host had since trimmed, saved them as new, and the tab ended
+  on that stale tail. Two copies of a transcript merge
+  through `mergeDeferredLogs()`, which matches rows by id and returns them in
+  time order; never append one copy to the other.
   Authoritative recovery advances a shared session reconciliation generation:
   lifecycle and transcript tasks already queued or awaiting a read cannot
   mutate the recovered inventory, and fresh events do not wait on the retired

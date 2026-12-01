@@ -21,10 +21,14 @@ import {
 	MAX_PERSISTED_AI_COMMAND_HISTORY,
 	MAX_PERSISTED_SESSION_LOGS,
 	mergeDeferredItems,
+	mergeDeferredLogs,
 	type DeferredSessionContent,
 } from '../../shared/deferredSessionContent';
 
-type StoredAiTab = { id: string; logs: { id?: string; timestamp?: number }[] };
+type StoredAiTab = {
+	id: string;
+	logs: { id?: string; timestamp?: number; shellCommand?: unknown }[];
+};
 
 /** What `sessions:getDeferredContent` returns for one agent. */
 export interface DeferredContentPayload {
@@ -154,6 +158,45 @@ export function readDeferredContent(
 }
 
 /**
+ * A browser save does not write conversation history. The owning desktop
+ * renderer records every turn itself: the prompt through `process:user-input`,
+ * the reply through `process:data`. A phone that slept still holds rows the host
+ * has since trimmed, and saving them put stale rows into the transcript. So each
+ * tab the host already has keeps the host's rows, minus the
+ * rows this browser loaded and then removed (a message it deleted; the merge
+ * after this one decides that removal exactly as before). The one row only a
+ * browser records is a `!command` card it ran itself (`services/shellCommand.ts`),
+ * so its cards are kept, unless they predate every row the host holds.
+ */
+export function keepHostTabLogs(
+	incoming: StoredSession,
+	stored: StoredSession | undefined,
+	baseline: StoredSession | undefined
+): StoredSession {
+	if (!stored) return incoming;
+	return mapStoredAiTabs(incoming, (tab) => {
+		const hostLogs = findStoredAiTab(stored, tab.id)?.logs;
+		if (!hostLogs) return tab;
+		const sent = new Set((tab.logs ?? []).map((log) => log.id));
+		const seen = new Set(
+			((baseline && findStoredAiTab(baseline, tab.id)?.logs) ?? []).map((log) => log.id)
+		);
+		// Not hostLogs[0]: a transcript a stale phone already scrambled is out of order.
+		const oldest = hostLogs.length ? Math.min(...hostLogs.map((log) => log.timestamp ?? 0)) : 0;
+		const commands = (tab.logs ?? []).filter(
+			(log) => log.shellCommand && (log.timestamp ?? 0) >= oldest
+		);
+		return {
+			...tab,
+			logs: mergeDeferredLogs(
+				hostLogs.filter((log) => sent.has(log.id) || !seen.has(log.id)),
+				commands
+			),
+		};
+	});
+}
+
+/**
  * Fold a browser write back into the full stored record.
  *
  * A record without a marker is complete and passes through untouched. For a
@@ -188,12 +231,7 @@ export function mergeDeferredSessionContent(
 		}
 		return {
 			...tab,
-			logs: mergeDeferredItems(
-				previousTab.logs,
-				tab.logs,
-				(log) => log.id,
-				MAX_PERSISTED_SESSION_LOGS
-			),
+			logs: mergeDeferredLogs(previousTab.logs, tab.logs, MAX_PERSISTED_SESSION_LOGS),
 		};
 	});
 	const { deferredContent: _deferredContent, ...complete } = merged;

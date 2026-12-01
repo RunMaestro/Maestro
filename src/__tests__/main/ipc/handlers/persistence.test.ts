@@ -6512,6 +6512,51 @@ describe('persistence IPC handlers', () => {
 			}
 		);
 
+		it.each(['sessions:setAll', 'sessions:setMany'])(
+			'%s keeps the host transcript when a phone saves a stale copy',
+			async (channel) => {
+				const row = (id: string, timestamp: number, extra: Record<string, unknown> = {}) => ({
+					id,
+					timestamp,
+					source: 'stdout',
+					text: id,
+					...extra,
+				});
+				const card = row('card', 250, { shellCommand: { command: 'ls', status: 'done' } });
+				const stored = {
+					...baseSession,
+					aiTabs: [{ id: 't1', logs: [row('h1', 100), row('h2', 200), row('h3', 300)] }],
+				};
+				const baseline = structuredClone(stored);
+				const incoming = {
+					...stored,
+					aiTabs: [
+						{
+							id: 't1',
+							// h1 deleted on the phone, h2 edited, a stale row and an old card it
+							// kept while asleep, and a `!command` card it just ran.
+							logs: [
+								row('stale', 50),
+								row('old-card', 40, { shellCommand: { command: 'pwd', status: 'done' } }),
+								{ ...row('h2', 200), text: 'phone copy' },
+								card,
+								row('h3', 300),
+							],
+						},
+					],
+				};
+				mockSessionsStore.get.mockReturnValue([stored]);
+				const handler = handlers.get(channel)!;
+				const result =
+					channel === 'sessions:setAll'
+						? await handler({ type: 'bridge' } as any, [incoming], [baseline])
+						: await handler({ type: 'bridge' } as any, [incoming], [], [baseline]);
+				expect(result).toBe(true);
+				const saved = mockSessionsStore.set.mock.calls.at(-1)![1] as (typeof stored)[];
+				expect(saved[0].aiTabs[0].logs).toEqual([row('h2', 200), card, row('h3', 300)]);
+			}
+		);
+
 		it('notifies Pianola of added and removed agents only after a durable write', async () => {
 			const onSessionsPersisted = vi.fn(() => {
 				expect(mockFlushSessionWrites).toHaveBeenCalledOnce();

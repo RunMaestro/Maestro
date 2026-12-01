@@ -81,6 +81,7 @@ import { closedTabHistoryContext, projectClosedTabHistory } from '../../../share
 import {
 	MAX_PERSISTED_AI_COMMAND_HISTORY,
 	mergeDeferredItems,
+	mergeDeferredLogs,
 } from '../../../shared/deferredSessionContent';
 
 const CONNECTION_RECONCILE_RETRY_MS = 1000;
@@ -438,9 +439,7 @@ export function useSessionRestoration(): SessionRestorationReturn {
 								item.id === tabId
 									? {
 											...item,
-											logs: recovering
-												? logs
-												: mergeDeferredItems(logs, item.logs, (log) => log.id),
+											logs: recovering ? logs : mergeDeferredLogs(logs, item.logs),
 										}
 									: item
 							);

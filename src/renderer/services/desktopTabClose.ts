@@ -1,4 +1,4 @@
-import { mergeDeferredItems } from '../../shared/deferredSessionContent';
+import { mergeDeferredLogs } from '../../shared/deferredSessionContent';
 import { createKeyedWriteQueue } from '../../shared/keyedWriteQueue';
 import { useComposerInputStore } from '../stores/composerInputStore';
 import { notifyToast } from '../stores/notificationStore';
@@ -140,7 +140,7 @@ export function reopenDesktopTabIfNeeded(session: Session): boolean {
 							return {
 								...entry.tab,
 								...tab,
-								logs: mergeDeferredItems(entry.tab.logs, tab.logs, (log) => log.id),
+								logs: mergeDeferredLogs(entry.tab.logs, tab.logs),
 								inputValue:
 									(editedComposerTabs.has(tab.id) || liveDraft !== firstSeen?.inputValue
 										? liveDraft
