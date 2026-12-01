@@ -13,9 +13,14 @@
  * triggers the same probe.
  *
  * After each wake this module waits for the compositor to settle, probes the
- * primary window with a small `capturePage`, and restarts the GPU process only
+ * primary window with one `capturePage`, and restarts the GPU process only
  * when the probe times out, errors, or comes back as a single flat color. A
- * healthy machine pays one cheap capture per wake and nothing else.
+ * healthy machine pays one capture per wake and nothing else.
+ *
+ * The probe reads the whole window, never a corner of it: a corner can be
+ * legitimately flat (a collapsed Left Bar, a full-window overlay), and that
+ * would restart a healthy GPU process on every wake. A painted window always
+ * holds some text or a border, so the whole of it is never one color.
  */
 
 import { app } from 'electron';
@@ -38,12 +43,6 @@ export const PROBE_TIMEOUT_MS = 2000;
  * UnknownVizError while the new process was still coming up), so 5 s.
  */
 export const VERIFY_DELAY_MS = 5000;
-
-/**
- * The probe rect in DIPs. Maestro's top-left corner always carries the wordmark
- * and the Left Bar header, so a flat capture there means nothing was painted.
- */
-export const PROBE_RECT = { x: 0, y: 0, width: 240, height: 160 };
 
 export type ProbeVerdict = 'healthy' | 'blank' | 'empty' | 'timeout' | 'error';
 
@@ -94,7 +93,7 @@ async function probeWindow(win: BrowserWindow): Promise<ProbeVerdict> {
 		timer = setTimeout(() => resolve('timeout'), PROBE_TIMEOUT_MS);
 	});
 	try {
-		const result = await Promise.race([win.webContents.capturePage(PROBE_RECT), timeout]);
+		const result = await Promise.race([win.webContents.capturePage(), timeout]);
 		if (result === 'timeout') return 'timeout';
 		const image = result as NativeImage;
 		if (image.isEmpty()) return 'empty';
@@ -128,7 +127,14 @@ export function createGpuWakeRecovery(deps: GpuWakeRecoveryDeps): GpuWakeRecover
 			return false;
 		}
 		for (const metric of gpuProcesses) {
-			killProcess(metric.pid);
+			try {
+				killProcess(metric.pid);
+			} catch (err) {
+				// The process can exit on its own between the metrics read and the
+				// kill (ESRCH). Chromium starts a new one either way, so the
+				// follow-up probe still has to run and say whether the window is back.
+				logger.warn(`Could not kill GPU process ${metric.pid}: ${err}`, LOG_CONTEXT);
+			}
 		}
 		logger.warn('Restarted the GPU process to repaint a blank window after wake', LOG_CONTEXT, {
 			pids: gpuProcesses.map((metric) => metric.pid),
@@ -156,7 +162,7 @@ export function createGpuWakeRecovery(deps: GpuWakeRecoveryDeps): GpuWakeRecover
 			}
 			const verdict = await probeWindow(win);
 			if (!needsRestart(verdict)) {
-				logger.debug(`Window probe after wake: ${verdict}`, LOG_CONTEXT);
+				logger.info(`Window probe after wake: ${verdict}`, LOG_CONTEXT);
 				return { verdict, restarted: false };
 			}
 			logger.warn(`Window probe after wake came back ${verdict}`, LOG_CONTEXT);

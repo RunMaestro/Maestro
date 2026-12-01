@@ -28,7 +28,6 @@ import {
 	createGpuWakeRecovery,
 	isFlatBitmap,
 	PROBE_DELAY_MS,
-	PROBE_RECT,
 	PROBE_TIMEOUT_MS,
 	VERIFY_DELAY_MS,
 } from '../../../main/app-lifecycle/gpu-wake-recovery';
@@ -123,14 +122,14 @@ describe('createGpuWakeRecovery', () => {
 		expect(killProcess).not.toHaveBeenCalled();
 	});
 
-	it('waits for the compositor to settle, then probes the corner of the window', async () => {
+	it('waits for the compositor to settle, then probes the whole window', async () => {
 		capturePage.mockResolvedValue(paintedImage());
 		const recovery = build();
 		recovery.onResume();
 		await vi.advanceTimersByTimeAsync(PROBE_DELAY_MS - 1);
 		expect(capturePage).not.toHaveBeenCalled();
 		await vi.advanceTimersByTimeAsync(1);
-		expect(capturePage).toHaveBeenCalledWith(PROBE_RECT);
+		expect(capturePage).toHaveBeenCalledWith();
 	});
 
 	it('leaves a healthy window alone', async () => {
@@ -196,6 +195,21 @@ describe('createGpuWakeRecovery', () => {
 		);
 	});
 
+	it('still checks the window when the GPU process is gone before the kill', async () => {
+		capturePage.mockResolvedValueOnce(flatImage()).mockResolvedValueOnce(paintedImage());
+		killProcess.mockImplementation(() => {
+			throw Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' });
+		});
+		const recovery = build();
+		await expect(recovery.recoverNow()).resolves.toEqual({ verdict: 'blank', restarted: true });
+		await vi.advanceTimersByTimeAsync(VERIFY_DELAY_MS);
+		expect(capturePage).toHaveBeenCalledTimes(2);
+		expect(mockLogger.info).toHaveBeenCalledWith(
+			'Window probe after GPU restart: healthy',
+			'GpuWakeRecovery'
+		);
+	});
+
 	it('collapses several resume events into one probe', async () => {
 		capturePage.mockResolvedValue(paintedImage());
 		const recovery = build();
@@ -211,7 +225,7 @@ describe('createGpuWakeRecovery', () => {
 		const recovery = build();
 		recovery.onDisplayWake();
 		await vi.advanceTimersByTimeAsync(PROBE_DELAY_MS);
-		expect(capturePage).toHaveBeenCalledWith(PROBE_RECT);
+		expect(capturePage).toHaveBeenCalledWith();
 		expect(killProcess).toHaveBeenCalledTimes(1);
 	});
 
