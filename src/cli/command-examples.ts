@@ -262,6 +262,11 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	],
 	'read-terminal': ['maestro-cli read-terminal --tab "Dev server" --tail 50'],
 	'refresh-files': ['maestro-cli refresh-files --agent <agent-id>'],
+	'files-root': [
+		'maestro-cli files-root --agent <agent-id>',
+		'maestro-cli files-root ~/Projects/shared-lib --agent <agent-id>',
+		'maestro-cli files-root --main --agent <agent-id>',
+	],
 	'refresh-auto-run': ['maestro-cli refresh-auto-run --agent <agent-id>'],
 
 	// Auto Run

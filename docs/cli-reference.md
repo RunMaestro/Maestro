@@ -1478,6 +1478,12 @@ Show or set which directory an agent's Files panel lists: its working directory 
 | `--background`     | Accepted and ignored: this switch never moves the view or shows a notice | -       |
 | `--json`           | Output as JSON (for scripting)                                           | -       |
 
+```bash
+maestro-cli files-root --agent <agent-id>
+maestro-cli files-root ~/Projects/shared-lib --agent <agent-id>
+maestro-cli files-root --main --agent <agent-id>
+```
+
 ## `maestro-cli refresh-auto-run`
 
 Refresh Auto Run documents in the Maestro desktop app
