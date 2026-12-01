@@ -15,7 +15,7 @@ import { mockTheme } from '../../../../helpers/mockTheme';
 // Stub TanStack Virtual so the test environment returns predictable virtual
 // items regardless of layout state.
 vi.mock('@tanstack/react-virtual', () => ({
-	useVirtualizer: (opts: { count: number; estimateSize: () => number }) => {
+	useVirtualizer: (opts: { count: number; estimateSize: () => number; paddingEnd?: number }) => {
 		const items = Array.from({ length: opts.count }, (_, index) => ({
 			index,
 			key: index,
@@ -23,7 +23,7 @@ vi.mock('@tanstack/react-virtual', () => ({
 			size: opts.estimateSize(),
 		}));
 		return {
-			getTotalSize: () => opts.count * opts.estimateSize(),
+			getTotalSize: () => opts.count * opts.estimateSize() + (opts.paddingEnd ?? 0),
 			getVirtualItems: () => items,
 			scrollToIndex: vi.fn(),
 			measure: vi.fn(),
@@ -35,6 +35,7 @@ import {
 	TextPreviewFast,
 	type TextPreviewFastHandle,
 } from '../../../../../renderer/components/FilePreview/textFast';
+import { FLOATING_CONTROLS_CLEARANCE_PX } from '../../../../../renderer/components/FilePreview/shared/floatingControls';
 
 function renderPreview(opts: { content: string; language?: string; fontScale?: number }) {
 	const containerRef = { current: null } as React.MutableRefObject<HTMLDivElement | null>;
@@ -143,6 +144,16 @@ describe('TextPreviewFast', () => {
 			const { container } = renderPreview({ content: 'x', fontScale: 1.5 });
 			expect(container.querySelector('style')!.textContent).toContain('font-size: 19.5px');
 			expect(pageEl(container).style.height).toBe('2496px');
+		});
+	});
+
+	describe('floating-controls clearance', () => {
+		it('sizes the scroll content past the last page so it scrolls clear of the controls', () => {
+			const { container } = renderPreview({ content: 'x' });
+			const sizer = (container.querySelector('[data-virtual-page="0"]') as HTMLElement)
+				.parentElement as HTMLElement;
+			// One 1664px page plus the clearance.
+			expect(sizer.style.height).toBe(`${1664 + FLOATING_CONTROLS_CLEARANCE_PX}px`);
 		});
 	});
 

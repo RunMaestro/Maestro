@@ -27,6 +27,11 @@ export interface DesignPickCommandRequest {
 	action: DesignPickCommandAction;
 	/** Agent whose composer holds the chips. Every verb names one. */
 	sessionId: string;
+	/**
+	 * The AI tab whose chips to act on (`--ai-tab`). Left out, the agent's
+	 * composer target: the tab a pick lands in by default.
+	 */
+	tabId?: string;
 	/** `note` / `remove`: the chip, by the id `list` or `browser-pick --json` reported. */
 	pickId?: string;
 	/** `note`: the chip's new note. Empty clears it. */
@@ -88,17 +93,19 @@ export function parseDesignPickCommandRequest(
 	}
 	const sessionId = typeof message.sessionId === 'string' ? message.sessionId.trim() : '';
 	if (!sessionId) return { ok: false, error: `browser-picks ${action} requires an agent` };
+	const tabId = typeof message.tabId === 'string' ? message.tabId.trim() : '';
+	const target = { sessionId, ...(tabId ? { tabId } : {}) };
 
 	if (action === 'remove' || action === 'note') {
 		const pickId = typeof message.pickId === 'string' ? message.pickId.trim() : '';
 		if (!pickId) return { ok: false, error: `browser-picks ${action} requires a chip id` };
-		if (action === 'remove') return { ok: true, request: { action, sessionId, pickId } };
+		if (action === 'remove') return { ok: true, request: { action, ...target, pickId } };
 		if (typeof message.note !== 'string') {
 			return { ok: false, error: 'browser-picks note requires the note text (empty clears it)' };
 		}
-		return { ok: true, request: { action, sessionId, pickId, note: message.note } };
+		return { ok: true, request: { action, ...target, pickId, note: message.note } };
 	}
-	return { ok: true, request: { action, sessionId } };
+	return { ok: true, request: { action, ...target } };
 }
 
 /**

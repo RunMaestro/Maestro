@@ -14,6 +14,13 @@ vi.mock('../../../cli/services/maestro-client', () => ({
 vi.mock('../../../cli/services/storage', () => ({
 	resolveAgentId: vi.fn((id: string) => `resolved-${id}`),
 	readActiveAgentId: vi.fn((): string | null => 'active-session'),
+	// Stored tabs of every agent: `ai-full-id`. A prefix resolves to it; an
+	// unknown id resolves to nothing; `ai` is ambiguous.
+	resolveStoredAiTabId: vi.fn((_agentId: string, tabId: string): string | null => {
+		if (tabId === 'ai')
+			throw new Error('Ambiguous tab identifier "ai" - matches ai-full-, ai-other');
+		return 'ai-full-id'.startsWith(tabId) ? 'ai-full-id' : null;
+	}),
 }));
 
 import { browserPicks } from '../../../cli/commands/open-browser';
@@ -126,6 +133,26 @@ describe('browser-picks command', () => {
 			expect(sent[0].message.sessionId).toBe('resolved-agent-7');
 		});
 
+		it('reads another AI tab with --ai-tab, resolving a stored prefix', async () => {
+			const sent = stubDesktop({ success: true, aiTabId: 'ai-full-id', picks: [] });
+
+			await browserPicks({ aiTab: 'ai-full' });
+
+			expect(sent[0].message).toMatchObject({
+				type: 'design_pick_command',
+				action: 'list',
+				tabId: 'ai-full-id',
+			});
+		});
+
+		it('sends no tab without --ai-tab: the desktop uses the composer target', async () => {
+			const sent = stubDesktop({ success: true, aiTabId: 'ai-1', picks: [] });
+
+			await browserPicks({});
+
+			expect(sent[0].message).not.toHaveProperty('tabId');
+		});
+
 		it('says so when the composer has no chips', async () => {
 			stubDesktop({ success: true, aiTabId: 'ai-1', picks: [] });
 
@@ -165,6 +192,18 @@ describe('browser-picks command', () => {
 				'Removed Design Mode chip pick-1 (button.cta "Sign up") from the composer of tab ai-1',
 			]);
 			expect(exitSpy).not.toHaveBeenCalled();
+		});
+
+		it('removes from the tab --ai-tab names', async () => {
+			const sent = stubDesktop({ success: true, aiTabId: 'ai-full-id', removed: signUp });
+
+			await browserPicks({ remove: 'pick-1', aiTab: 'ai-full-id' });
+
+			expect(sent[0].message).toMatchObject({
+				action: 'remove',
+				pickId: 'pick-1',
+				tabId: 'ai-full-id',
+			});
 		});
 
 		it('prints the removed chip as JSON', async () => {

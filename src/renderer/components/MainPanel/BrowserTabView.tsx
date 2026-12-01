@@ -33,6 +33,7 @@ import { useDesignModePanelCollapse } from '../../hooks/ui/useDesignModePanelCol
 import { useElementSize } from '../../hooks/ui/useElementWidth';
 import { shortcutSuffix } from '../ui/ShortcutHint';
 import type { Theme } from '../../types';
+import type { DesignPickTargets } from '../../services/designModePick';
 import {
 	DEFAULT_BROWSER_TAB_TITLE,
 	DEFAULT_BROWSER_TAB_URL,
@@ -120,12 +121,13 @@ interface BrowserTabViewProps {
 	/**
 	 * Hands a Design Mode pick to the agent: an element the user clicked or a
 	 * region they dragged out, with its cropped screenshot (null when there is
-	 * none). `reveal` false means the user keeps picking. Resolves false when it
-	 * could not be delivered. The Design Mode toggle is only offered when this is
-	 * provided.
+	 * none). `reveal` false means the user keeps picking. `targetTabId` is the
+	 * AI tab chosen in the pick card, or undefined for the agent's default.
+	 * Resolves false when it could not be delivered. The Design Mode toggle is
+	 * only offered when this is provided.
 	 */
 	onDesignPick?: (
-		capture: DesignPickCapture & { note: string; reveal: boolean }
+		capture: DesignPickCapture & { note: string; reveal: boolean; targetTabId?: string }
 	) => Promise<boolean>;
 	/**
 	 * Queues a pick (an element or a region) as its own message for the agent
@@ -134,8 +136,10 @@ interface BrowserTabViewProps {
 	 * pick card offers Queue only when this is provided.
 	 */
 	onDesignQueue?: (
-		capture: DesignPickCapture & { note: string }
+		capture: DesignPickCapture & { note: string; targetTabId?: string }
 	) => Promise<{ tabName: string } | null>;
+	/** The AI tabs the pick card's "To" dropdown offers (see BrowserDesignModeLayer). */
+	designTargets?: DesignPickTargets;
 }
 
 export interface BrowserTabViewHandle {
@@ -343,7 +347,16 @@ function syncWebviewLayout(webview: ElectronWebviewElement | null, box: BrowserV
 
 const NativeBrowserTabView = React.memo(
 	forwardRef<BrowserTabViewHandle, BrowserTabViewProps>(function BrowserTabView(
-		{ tab, theme, onUpdateTab, isActive = true, isCurrent = isActive, onDesignPick, onDesignQueue },
+		{
+			tab,
+			theme,
+			onUpdateTab,
+			isActive = true,
+			isCurrent = isActive,
+			onDesignPick,
+			onDesignQueue,
+			designTargets,
+		},
 		ref
 	) {
 		const webviewRef = useRef<ElectronWebviewElement | null>(null);
@@ -487,10 +500,15 @@ const NativeBrowserTabView = React.memo(
 		// pick reveals the chat, which takes this tab off screen; the picker
 		// re-arms when the tab is shown again.
 		const handleDesignDeliver = useCallback(
-			async (capture: DesignPickCapture, note: string, keepPicking: boolean) => {
+			async (
+				capture: DesignPickCapture,
+				note: string,
+				keepPicking: boolean,
+				targetTabId?: string
+			) => {
 				const deliver = onDesignPickRef.current;
 				if (!deliver) return false;
-				return deliver({ ...capture, note, reveal: !keepPicking });
+				return deliver({ ...capture, note, reveal: !keepPicking, targetTabId });
 			},
 			[]
 		);
@@ -498,8 +516,8 @@ const NativeBrowserTabView = React.memo(
 		const onDesignQueueRef = useRef(onDesignQueue);
 		onDesignQueueRef.current = onDesignQueue;
 		const handleDesignQueue = useCallback(
-			async (capture: DesignPickCapture, note: string) =>
-				(await onDesignQueueRef.current?.({ ...capture, note })) ?? null,
+			async (capture: DesignPickCapture, note: string, targetTabId?: string) =>
+				(await onDesignQueueRef.current?.({ ...capture, note, targetTabId })) ?? null,
 			[]
 		);
 		// Design Mode: while armed, BrowserDesignModeLayer covers the webview and
@@ -1566,6 +1584,7 @@ const NativeBrowserTabView = React.memo(
 									onExit={exitDesignMode}
 									onDeliver={handleDesignDeliver}
 									onQueue={onDesignQueue ? handleDesignQueue : undefined}
+									targets={designTargets}
 								/>
 							) : null}
 						</div>

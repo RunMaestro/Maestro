@@ -1369,28 +1369,30 @@ maestro-cli close-browser <tab-id>
 
 Add an element or a region of a browser tab to the agent's message, as Design Mode does (tab: id from open-browser, or browser:N)
 
-| Option                 | Description                                           | Default |
-| ---------------------- | ----------------------------------------------------- | ------- |
-| `-s, --selector <css>` | CSS selector of the element (the first match is used) | -       |
-| `--rect <x,y,w,h>`     | Pick a region: x,y,width,height in viewport CSS px    | -       |
-| `--note <text>`        | Note added under the pick, as typed in the pick card  | -       |
-| `-a, --agent <id>`     | Agent that owns the tab (defaults to active)          | -       |
-| `--background`         | Add it without switching the view to the AI tab       | -       |
-| `--focus`              | Switch to the AI tab the pick lands in (default)      | -       |
-| `--queue`              | Queue it as its own message instead of a chip         | -       |
-| `--json`               | Output as JSON (for scripting)                        | -       |
+| Option                 | Description                                                                          | Default |
+| ---------------------- | ------------------------------------------------------------------------------------ | ------- |
+| `-s, --selector <css>` | CSS selector of the element (the first match is used)                                | -       |
+| `--rect <x,y,w,h>`     | Pick a region: x,y,width,height in viewport CSS px                                   | -       |
+| `--note <text>`        | Note added under the pick, as typed in the pick card                                 | -       |
+| `-a, --agent <id>`     | Agent that owns the tab (defaults to active)                                         | -       |
+| `--ai-tab <tab-id>`    | AI tab the pick goes to (exact or unique prefix; default: the agent's active AI tab) | -       |
+| `--background`         | Add it without switching the view to the AI tab                                      | -       |
+| `--focus`              | Switch to the AI tab the pick lands in (default)                                     | -       |
+| `--queue`              | Queue it as its own message instead of a chip                                        | -       |
+| `--json`               | Output as JSON (for scripting)                                                       | -       |
 
 ## `maestro-cli browser-picks`
 
 List the Design Mode chips waiting in an agent's composer, edit one's note, or remove one
 
-| Option              | Description                                               | Default |
-| ------------------- | --------------------------------------------------------- | ------- |
-| `-a, --agent <id>`  | Agent whose composer holds the chips (defaults to active) | -       |
-| `--edit <pickId>`   | Replace this chip's note (with --note)                    | -       |
-| `--note <text>`     | The new note for --edit (an empty string clears it)       | -       |
-| `--remove <pickId>` | Remove this chip (id from the list, or from browser-pick) | -       |
-| `--json`            | Output as JSON (for scripting)                            | -       |
+| Option              | Description                                                                               | Default |
+| ------------------- | ----------------------------------------------------------------------------------------- | ------- |
+| `-a, --agent <id>`  | Agent whose composer holds the chips (defaults to active)                                 | -       |
+| `--ai-tab <tab-id>` | AI tab whose chips to act on (exact or unique prefix; default: the agent's active AI tab) | -       |
+| `--edit <pickId>`   | Replace this chip's note (with --note)                                                    | -       |
+| `--note <text>`     | The new note for --edit (an empty string clears it)                                       | -       |
+| `--remove <pickId>` | Remove this chip (id from the list, or from browser-pick)                                 | -       |
+| `--json`            | Output as JSON (for scripting)                                                            | -       |
 
 ## `maestro-cli browser-viewport <tab> [preset]`
 

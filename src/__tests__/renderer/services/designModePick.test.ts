@@ -13,6 +13,7 @@ vi.mock('../../../renderer/stores/notificationStore', async (importOriginal) => 
 
 import {
 	deliverDesignPick,
+	designPickTargets,
 	queueDesignPick,
 	runRemoteDesignPickCommand,
 } from '../../../renderer/services/designModePick';
@@ -354,6 +355,56 @@ describe('deliverDesignPick', () => {
 		expect(chips()).toHaveLength(1);
 	});
 
+	it('stages on the tab the pick card chose, and lands the user there', async () => {
+		seed(
+			{},
+			{
+				aiTabs: [createMockAITab({ id: TAB_ID }), createMockAITab({ id: 'tab-2' })],
+				activeTabId: TAB_ID,
+			}
+		);
+
+		const result = await deliverDesignPick({
+			sessionId: SESSION_ID,
+			browserTabId: BROWSER_TAB_ID,
+			pick,
+			screenshot: SHOT,
+			targetTabId: 'tab-2',
+		});
+
+		expect(result?.aiTabId).toBe('tab-2');
+		expect(session().aiTabs[0].stagedDesignPicks ?? []).toEqual([]);
+		expect(session().aiTabs[1].stagedDesignPicks).toHaveLength(1);
+		expect(session().activeTabId).toBe('tab-2');
+		expect(useUIStore.getState().focusRequest).toEqual({ tab: { type: 'ai', id: 'tab-2' } });
+	});
+
+	it('refuses a chosen tab that is gone or hidden, never staging on another tab', async () => {
+		seed(
+			{},
+			{
+				aiTabs: [createMockAITab({ id: TAB_ID }), createMockAITab({ id: 'consult', hidden: true })],
+			}
+		);
+
+		for (const targetTabId of ['closed', 'consult']) {
+			expect(
+				await deliverDesignPick({
+					sessionId: SESSION_ID,
+					browserTabId: BROWSER_TAB_ID,
+					pick,
+					screenshot: SHOT,
+					targetTabId,
+				})
+			).toBeNull();
+		}
+
+		expect(session().aiTabs.every((tab) => !tab.stagedDesignPicks?.length)).toBe(true);
+		expect(notifyToast).toHaveBeenCalledWith(
+			expect.objectContaining({ message: expect.stringContaining('Choose another tab') })
+		);
+	});
+
 	it('refuses, with a toast, when the agent has no AI tab', async () => {
 		seed({}, { aiTabs: [], activeTabId: '' });
 		const result = await deliverDesignPick({
@@ -539,6 +590,40 @@ describe('queueDesignPick', () => {
 		// The name belongs to the tab it went to, for "Queued for <tab>".
 		expect(result?.tabName).toBe('Second');
 		expect(queue()[0].tabId).toBe('tab-2');
+	});
+
+	it('goes to the tab the pick card chose instead of the composer target', async () => {
+		seed(
+			{},
+			{
+				aiTabs: [
+					createMockAITab({ id: TAB_ID, name: 'First' }),
+					createMockAITab({ id: 'tab-2', name: 'Second' }),
+				],
+				activeTabId: TAB_ID,
+			}
+		);
+
+		const result = await queueDesignPick({ ...delivery, targetTabId: 'tab-2' });
+
+		expect(result).toMatchObject({ aiTabId: 'tab-2', tabName: 'Second' });
+		expect(queue()[0].tabId).toBe('tab-2');
+		// Queueing never moves the view, chosen tab or not.
+		expect(session().activeTabId).toBe(TAB_ID);
+	});
+
+	it('queues nothing when the chosen tab is gone', async () => {
+		seed();
+
+		expect(await queueDesignPick({ ...delivery, targetTabId: 'closed' })).toBeNull();
+
+		expect(queue()).toEqual([]);
+		expect(notifyToast).toHaveBeenCalledWith(
+			expect.objectContaining({
+				title: 'Nothing to Queue Into',
+				message: expect.stringContaining('Choose another tab'),
+			})
+		);
 	});
 
 	it('names an unnamed tab the way the queue does: by its provider session id', async () => {
@@ -883,6 +968,30 @@ describe('runRemoteDesignPickCommand (browser-picks)', () => {
 		expect(session().aiTabs[1].stagedDesignPicks?.map((c) => c.id)).toEqual(['elsewhere']);
 	});
 
+	it('acts on the tab --ai-tab names, and refuses one that is not there', () => {
+		const other = createMockAITab({
+			id: 'tab-2',
+			stagedDesignPicks: [createMockDesignPick({ id: 'elsewhere' })],
+		});
+		seed({}, { aiTabs: [createMockAITab({ id: TAB_ID }), other] });
+
+		expect(
+			runRemoteDesignPickCommand({ action: 'list', sessionId: SESSION_ID, tabId: 'tab-2' })
+		).toMatchObject({ success: true, aiTabId: 'tab-2', picks: [{ id: 'elsewhere' }] });
+		expect(
+			runRemoteDesignPickCommand({
+				action: 'remove',
+				sessionId: SESSION_ID,
+				tabId: 'tab-2',
+				pickId: 'elsewhere',
+			})
+		).toMatchObject({ success: true, removed: { id: 'elsewhere' } });
+		expect(session().aiTabs[1].stagedDesignPicks).toEqual([]);
+		expect(
+			runRemoteDesignPickCommand({ action: 'list', sessionId: SESSION_ID, tabId: 'closed' })
+		).toMatchObject({ success: false, error: expect.stringContaining('no visible AI tab closed') });
+	});
+
 	it('refuses an agent that is gone or has no AI tab', () => {
 		seed({}, { activeTabId: '' });
 
@@ -894,5 +1003,40 @@ describe('runRemoteDesignPickCommand (browser-picks)', () => {
 			success: false,
 			error: expect.stringContaining('has no AI tab'),
 		});
+	});
+});
+
+describe('designPickTargets', () => {
+	it('lists the visible AI tabs in tab-strip order, with busy state and the default target', () => {
+		seed(
+			{},
+			{
+				aiTabs: [
+					createMockAITab({ id: 'a', name: 'Alpha' }),
+					createMockAITab({ id: 'b', name: 'Beta', state: 'busy' }),
+					createMockAITab({ id: 'consult', name: 'Consult', hidden: true }),
+				],
+				activeTabId: 'a',
+				unifiedTabOrder: [
+					{ type: 'ai', id: 'b' },
+					{ type: 'browser', id: BROWSER_TAB_ID },
+					{ type: 'ai', id: 'a' },
+				],
+			}
+		);
+
+		expect(designPickTargets(session())).toEqual({
+			tabs: [
+				{ id: 'b', name: 'Beta', busy: true },
+				{ id: 'a', name: 'Alpha', busy: false },
+			],
+			defaultTabId: 'a',
+		});
+	});
+
+	it('has no default when the agent has no AI tab', () => {
+		seed({}, { aiTabs: [], activeTabId: '' });
+
+		expect(designPickTargets(session())).toEqual({ tabs: [], defaultTabId: null });
 	});
 });

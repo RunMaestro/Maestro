@@ -6,7 +6,7 @@
 // research should always pass it, then `close-browser <tab-id>` when done.
 
 import { withMaestroClient, resolveSessionId } from '../services/maestro-client';
-import { resolveAgentId } from '../services/storage';
+import { resolveAgentId, resolveStoredAiTabId } from '../services/storage';
 import { failCommand, resolveAgentOrActive } from '../services/session-command';
 import { resolveBackgroundFlag } from '../../shared/focusPlacement';
 import { ExitCode, exitWith, exitCodeForError } from '../exit-codes';
@@ -180,6 +180,8 @@ interface BrowserPickOptions {
 	rect?: string;
 	note?: string;
 	agent?: string;
+	/** The AI tab the pick goes to (exact id or unique prefix); default the composer target. */
+	aiTab?: string;
 	background?: boolean;
 	focus?: boolean;
 	queue?: boolean;
@@ -206,6 +208,18 @@ interface BrowserPickResult {
 const BROWSER_PICK_CLI_TIMEOUT_MS = BROWSER_PICK_TIMEOUT_MS + 5_000;
 
 /**
+ * `--ai-tab`: an AI tab of `sessionId` by exact id or unique prefix among its
+ * stored tabs. A tab the store does not know yet (opened a moment ago) goes
+ * through as typed; the desktop checks it against the live tabs and says so
+ * when there is no such tab. Throws on an ambiguous prefix.
+ */
+function resolveAiTabOption(sessionId: string, aiTab: string | undefined): string | undefined {
+	const ref = aiTab?.trim();
+	if (!ref) return undefined;
+	return resolveStoredAiTabId(sessionId, ref) ?? ref;
+}
+
+/**
  * Design Mode by selector or by region: describe the first element matching
  * `--selector` in a browser tab (selector path, trimmed HTML, computed styles,
  * cropped screenshot), or list the outermost elements in the `--rect` box with
@@ -227,6 +241,10 @@ const BROWSER_PICK_CLI_TIMEOUT_MS = BROWSER_PICK_TIMEOUT_MS + 5_000;
  * runs it after its turn) and no chip is staged. The composer and the view stay
  * as they are, so the caller gets the queue item's id for `queue remove`
  * instead of a chip id, and the same block.
+ *
+ * `--ai-tab` is the pick card's "To" dropdown: the AI tab the chip or the
+ * queued message goes to. Left out, it is the agent's composer target (its
+ * active AI tab, or the AI pane of the tiled group on screen).
  */
 export async function browserPick(tab: string, options: BrowserPickOptions): Promise<void> {
 	const fail = (error: string): never => {
@@ -261,10 +279,12 @@ export async function browserPick(tab: string, options: BrowserPickOptions): Pro
 		target.rect !== undefined ? `region ${formatBrowserPickRect(target.rect)}` : target.selector;
 
 	let sessionId = '';
+	let aiTabId: string | undefined;
 	try {
 		// The agent the user has selected, not the first stored one: a pick lands
 		// in a composer and can switch the view, so the wrong agent is visible harm.
 		sessionId = resolveAgentOrActive(options.agent, 'whose tab you mean');
+		aiTabId = resolveAiTabOption(sessionId, options.aiTab);
 	} catch (error) {
 		return fail(error instanceof Error ? error.message : String(error));
 	}
@@ -281,6 +301,7 @@ export async function browserPick(tab: string, options: BrowserPickOptions): Pro
 					tab: tabRef,
 					...target,
 					...(options.note ? { note: options.note } : {}),
+					...(aiTabId ? { aiTabId } : {}),
 					background,
 					...(options.queue ? { queue: true } : {}),
 				},
@@ -341,6 +362,8 @@ export async function browserPick(tab: string, options: BrowserPickOptions): Pro
 
 interface BrowserPicksOptions {
 	agent?: string;
+	/** The AI tab whose chips to act on (exact id or unique prefix); default the composer target. */
+	aiTab?: string;
 	remove?: string;
 	edit?: string;
 	note?: string;
@@ -363,7 +386,9 @@ function describeDesignPick(pick: DesignPickSummary): string {
  * tab (the tab a pick lands in) in the order they are sent, each with the
  * block it adds to the message; `--edit <pickId> --note <text>` replaces a
  * chip's note, as the chip's note box does (an empty note clears it);
- * `--remove <pickId>` takes one off, as the chip's X does.
+ * `--remove <pickId>` takes one off, as the chip's X does. `--ai-tab` reads
+ * another AI tab's chips: one a pick card's "To" or `browser-pick --ai-tab`
+ * sent them to.
  */
 export async function browserPicks(options: BrowserPicksOptions): Promise<void> {
 	const { json } = options;
@@ -386,18 +411,21 @@ export async function browserPicks(options: BrowserPicksOptions): Promise<void> 
 	}
 
 	let sessionId: string;
+	let tabId: string | undefined;
 	try {
 		// The agent on screen, like `browser-pick`: the chips belong to a composer.
 		sessionId = resolveAgentOrActive(options.agent, 'whose composer you mean');
+		tabId = resolveAiTabOption(sessionId, options.aiTab);
 	} catch (error) {
 		return failCommand(error instanceof Error ? error.message : String(error), json);
 	}
 
+	const target = { sessionId, ...(tabId ? { tabId } : {}) };
 	const request: DesignPickCommandRequest = removeId
-		? { action: 'remove', sessionId, pickId: removeId }
+		? { action: 'remove', ...target, pickId: removeId }
 		: editId
-			? { action: 'note', sessionId, pickId: editId, note: options.note ?? '' }
-			: { action: 'list', sessionId };
+			? { action: 'note', ...target, pickId: editId, note: options.note ?? '' }
+			: { action: 'list', ...target };
 	let result: DesignPickCommandResult;
 	try {
 		result = await withMaestroClient((client) =>

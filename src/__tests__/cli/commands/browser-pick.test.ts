@@ -13,6 +13,13 @@ vi.mock('../../../cli/services/maestro-client', () => ({
 vi.mock('../../../cli/services/storage', () => ({
 	resolveAgentId: vi.fn((id: string) => `resolved-${id}`),
 	readActiveAgentId: vi.fn((): string | null => 'active-session'),
+	// Stored tabs of every agent: `ai-full-id`. A prefix resolves to it; an
+	// unknown id resolves to nothing; `ai` is ambiguous.
+	resolveStoredAiTabId: vi.fn((_agentId: string, tabId: string): string | null => {
+		if (tabId === 'ai')
+			throw new Error('Ambiguous tab identifier "ai" - matches ai-full-, ai-other');
+		return 'ai-full-id'.startsWith(tabId) ? 'ai-full-id' : null;
+	}),
 }));
 
 import { browserPick } from '../../../cli/commands/open-browser';
@@ -445,6 +452,48 @@ describe('browser-pick command', () => {
 			error: 'No element matches selector: .nope',
 		});
 		expect(exitSpy).toHaveBeenCalledWith(1);
+	});
+
+	describe('--ai-tab', () => {
+		it('sends the AI tab, resolving a unique prefix of a stored tab', async () => {
+			const sent = stubDesktop({ success: true, aiTabId: 'ai-full-id' });
+
+			await browserPick('browser:2', { selector: 'h1', aiTab: ' ai-full ' });
+
+			expect(sent[0].message.aiTabId).toBe('ai-full-id');
+			expect(logSpy.mock.calls[0][0]).toBe(
+				'Added h1 from browser:2 to the composer of tab ai-full-id'
+			);
+		});
+
+		it('passes a tab the store does not know yet as typed, for the desktop to check', async () => {
+			const sent = stubDesktop({ success: false, error: 'This agent has no visible AI tab new' });
+
+			await browserPick('browser:2', { selector: 'h1', aiTab: 'new', queue: true, json: true });
+
+			expect(sent[0].message).toMatchObject({ aiTabId: 'new', queue: true });
+			expect(exitSpy).toHaveBeenCalledWith(1);
+		});
+
+		it('refuses an ambiguous prefix without calling the desktop', async () => {
+			const sent = stubDesktop({ success: true });
+
+			await browserPick('browser:2', { selector: 'h1', aiTab: 'ai' });
+
+			expect(sent).toHaveLength(0);
+			expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('Ambiguous tab identifier'));
+			expect(exitSpy).toHaveBeenCalledWith(1);
+		});
+
+		it('sends no AI tab when the flag is left out or blank', async () => {
+			const sent = stubDesktop({ success: true, aiTabId: 'ai-1' });
+
+			await browserPick('browser:2', { selector: 'h1' });
+			await browserPick('browser:2', { selector: 'h1', aiTab: '  ' });
+
+			expect(sent[0].message).not.toHaveProperty('aiTabId');
+			expect(sent[1].message).not.toHaveProperty('aiTabId');
+		});
 	});
 
 	it('defaults to the active agent, and refuses when none is recorded', async () => {
