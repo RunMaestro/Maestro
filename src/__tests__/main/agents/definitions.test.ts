@@ -373,8 +373,51 @@ describe('agent-definitions', () => {
 			const summaryOption = codex?.configOptions?.find((opt) => opt.key === 'reasoningSummary');
 			expect(summaryOption?.type).toBe('select');
 			expect(codex?.configOptions?.filter((opt) => opt.key === 'reasoningSummary')).toHaveLength(1);
-			expect(summaryOption?.default).toBe('');
-			expect((summaryOption as any)?.options).toEqual(['', 'auto', 'concise', 'detailed', 'none']);
+			expect(summaryOption?.default).toBe('auto');
+			expect((summaryOption as any)?.options).toEqual([
+				'auto',
+				'concise',
+				'detailed',
+				'none',
+				'inherit',
+			]);
+			expect((summaryOption as any)?.optionLabels).toEqual({
+				auto: 'Auto (recommended)',
+				concise: 'Concise',
+				detailed: 'Detailed',
+				none: 'None',
+				inherit: 'Codex config (exec turns only)',
+			});
+		});
+
+		describe('codex reasoningSummary argBuilder', () => {
+			const build = (value: unknown) => {
+				const option = getAgentDefinition('codex')?.configOptions?.find(
+					(opt) => opt.key === 'reasoningSummary'
+				);
+				return option?.argBuilder?.(value as string);
+			};
+
+			// '' is the old default and is stored on many agents; it means auto now.
+			it.each([
+				['', 'auto'],
+				[undefined, 'auto'],
+				['auto', 'auto'],
+				['concise', 'concise'],
+				['detailed', 'detailed'],
+				['none', 'none'],
+			])('builds the flag for %j as %s', (value, sent) => {
+				expect(build(value)).toEqual(['-c', `model_reasoning_summary="${sent}"`]);
+			});
+
+			// inherit leaves Codex's config in charge; anything off the allowlist is
+			// never interpolated, so a hostile stored value cannot inject a flag.
+			it.each(['inherit', 'auto" --foo', 'AUTO', ' auto ', 'garbage'])(
+				'sends nothing for %j',
+				(value) => {
+					expect(build(value)).toEqual([]);
+				}
+			);
 		});
 
 		it('should have configOptions for opencode', () => {
