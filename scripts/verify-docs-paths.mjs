@@ -29,8 +29,11 @@ export const MAX_INDEX_LINE = 320;
 
 /** `- **Title:** ...` entries, as [title, line]. */
 function entryLines(text) {
+	// A Windows checkout with autocrlf ends every line in a carriage return. Left
+	// on, it counts toward MAX_INDEX_LINE, and a line exactly at the limit fails
+	// on Windows alone.
 	return text
-		.split('\n')
+		.split(/\r?\n/)
 		.map((line) => [line.match(/^- \*\*(.+?):\*\*/)?.[1], line])
 		.filter(([title]) => title);
 }

@@ -25,7 +25,10 @@ let root: string;
 let cwd: string;
 
 beforeEach(() => {
-	root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maestro-folder-trust-')));
+	// The native form, as the code under test resolves it. On a Windows runner the
+	// temp folder is an 8.3 short path (`RUNNER~1`) that only the native call
+	// expands, and a folder is trusted under both spellings when they differ.
+	root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'maestro-folder-trust-')));
 	cwd = path.join(root, 'project');
 	fs.mkdirSync(cwd);
 	resetFolderTrustCacheForTests();

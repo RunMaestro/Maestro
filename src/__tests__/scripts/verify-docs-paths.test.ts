@@ -96,6 +96,18 @@ describe('verify-docs-paths', () => {
 		expect(findings[0]).toContain(`max ${MAX_INDEX_LINE}`);
 	});
 
+	// A Windows checkout with autocrlf ends every line in a carriage return. A
+	// line exactly at the limit read as one over it there, and only there.
+	it('measures an index line without the carriage return of a CRLF checkout', () => {
+		const atLimit = `${INDEX_LINE} ${'x'.repeat(MAX_INDEX_LINE)}`.slice(0, MAX_INDEX_LINE);
+		expect(atLimit).toHaveLength(MAX_INDEX_LINE);
+		plant(sandbox, 'src/shared/formatters.ts');
+		plant(sandbox, INDEX_DOC, indexDoc([atLimit]).replace(/\n/g, '\r\n'));
+		plant(sandbox, CANON_DOC, ['# Canonical Utilities', '', CANON_LINE, ''].join('\r\n'));
+
+		expect(verifyDocs(sandbox).findings).toEqual([]);
+	});
+
 	it('leaves a long entry in the full-rationale file alone', () => {
 		write([INDEX_LINE], [`${CANON_LINE} ${'A long reasoned paragraph. '.repeat(40)}`]);
 
