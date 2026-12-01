@@ -30,12 +30,14 @@ vi.mock('react-virtuoso', () => ({
 			data: Array<{ id: number; html: string }>;
 			itemContent: (index: number, item: { id: number; html: string }) => React.ReactNode;
 			style?: React.CSSProperties;
+			components?: { Footer?: React.ComponentType };
 		},
 		ref: React.Ref<{ scrollToIndex: (arg: unknown) => void }>
 	) {
 		React.useImperativeHandle(ref, () => ({
 			scrollToIndex: scrollToIndexSpy,
 		}));
+		const Footer = props.components?.Footer;
 		return (
 			<div data-testid="mock-virtuoso" style={props.style}>
 				{props.data.map((item, idx) => (
@@ -43,6 +45,11 @@ vi.mock('react-virtuoso', () => ({
 						{props.itemContent(idx, item)}
 					</div>
 				))}
+				{Footer && (
+					<div data-testid="mock-virtuoso-footer">
+						<Footer />
+					</div>
+				)}
 			</div>
 		);
 	}),
@@ -52,6 +59,7 @@ import {
 	MarkdownPreviewFast,
 	type MarkdownPreviewFastHandle,
 } from '../../../../../renderer/components/FilePreview/markdownFast';
+import { FLOATING_CONTROLS_CLEARANCE_PX } from '../../../../../renderer/components/FilePreview/shared/floatingControls';
 
 type FileClickHandler = (filePath: string, opts?: { openInNewTab?: boolean }) => void;
 type ExternalClickHandler = (href: string, opts?: { ctrlKey?: boolean }) => void;
@@ -235,6 +243,12 @@ describe('MarkdownPreviewFast', () => {
 			const { container } = renderPreview({ content: '# A\n\n# B\n\n# C' });
 			const blocks = container.querySelectorAll('.markdown-fast-block');
 			expect(blocks.length).toBe(3);
+		});
+
+		it('ends the scroller with room to scroll the last block clear of the floating controls', () => {
+			renderPreview({ content: '# A\n\nlast line' });
+			const spacer = screen.getByTestId('mock-virtuoso-footer').firstElementChild as HTMLElement;
+			expect(spacer.style.height).toBe(`${FLOATING_CONTROLS_CLEARANCE_PX}px`);
 		});
 
 		it('embeds the generated prose CSS', () => {

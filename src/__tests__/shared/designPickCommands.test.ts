@@ -35,6 +35,28 @@ describe('parseDesignPickCommandRequest', () => {
 		).toEqual({ ok: true, request: { action: 'list', sessionId: 'agent-1' } });
 	});
 
+	it('carries a trimmed AI tab on every verb, and drops a blank or non-string one', () => {
+		expect(
+			parseDesignPickCommandRequest({ action: 'list', sessionId: 'agent-1', tabId: ' tab-2 ' })
+		).toEqual({ ok: true, request: { action: 'list', sessionId: 'agent-1', tabId: 'tab-2' } });
+		expect(
+			parseDesignPickCommandRequest({
+				action: 'remove',
+				sessionId: 'agent-1',
+				pickId: 'p',
+				tabId: 'tab-2',
+			})
+		).toEqual({
+			ok: true,
+			request: { action: 'remove', sessionId: 'agent-1', pickId: 'p', tabId: 'tab-2' },
+		});
+		for (const tabId of ['  ', 42, null]) {
+			expect(
+				parseDesignPickCommandRequest({ action: 'list', sessionId: 'agent-1', tabId })
+			).toEqual({ ok: true, request: { action: 'list', sessionId: 'agent-1' } });
+		}
+	});
+
 	it('reads a remove, which needs a chip id', () => {
 		expect(
 			parseDesignPickCommandRequest({ action: 'remove', sessionId: 'agent-1', pickId: ' pick-1 ' })

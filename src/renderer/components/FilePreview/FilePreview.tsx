@@ -111,6 +111,7 @@ import { FilePreviewToc } from './FilePreviewToc';
 import { computeTocWidth } from '../Toc';
 import { HeadingPalette } from './HeadingPalette';
 import { findActiveHeadingSlug, scrollToHeadingSlug } from './shared/headings';
+import { FLOATING_CONTROLS_CLEARANCE_PX } from './shared/floatingControls';
 import { FontScaleControl } from '../ui/FontScaleControl';
 import { useFontScale } from '../../hooks/ui/useFontScale';
 import { isTextInputTarget } from '../../utils/messageScrollNavigation';
@@ -682,6 +683,22 @@ export const FilePreview = React.memo(
 			!isBinary &&
 			!markdownEditMode &&
 			(isCsv || isJsonl || (isJson && searchMode === 'jq'));
+
+		// The editor and the Fast / Giant tiers scroll themselves at height 100%.
+		// The content column hands them its full height and they carry the
+		// floating-controls clearance inside their own scroller (see
+		// FLOATING_CONTROLS_CLEARANCE_PX). Mirrors the render branch order below:
+		// HTML render and Mermaid come before the tier branches and stay Rich.
+		const previewOwnsScroller =
+			!isImage &&
+			!isParquet &&
+			!isBinary &&
+			!isTablePane &&
+			((isEditableText && markdownEditMode) ||
+				(!markdownEditMode &&
+					!(isHtml && htmlRenderMode) &&
+					!isMermaid &&
+					(previewTier === 'fast' || previewTier === 'giant')));
 
 		// Whether the active preview shows line numbers; gates the regex / line
 		// search chip (left of the Cmd+F input). True for the code editor and the
@@ -2421,23 +2438,28 @@ export const FilePreview = React.memo(
 					// content box edge to edge. The CSV / JSONL tables keep the
 					// padding but scroll themselves, so the column stacks the find
 					// bar over them instead of scrolling. Every other view is a
-					// document that scrolls inside this padded column. When the
-					// chat button shows, the outer container already reserves a
-					// strip for the round controls in the bottom corners, so the
-					// column keeps the table pane's `pb-6`; otherwise its `pb-24`
-					// lets the last lines scroll clear of them (the ToC button is
-					// ~56px tall from the edge).
+					// document in this padded column. A Rich document scrolls the
+					// column itself, so its bottom padding lets the last lines
+					// scroll clear of the round controls floating in the bottom
+					// corners (when the chat button shows, the outer container
+					// already reserves a strip above it). A tier that owns its
+					// scroller fills the column to the bottom edge instead and
+					// carries that clearance inside its own scroller: padding the
+					// column would cut its scroller short and leave a dead band
+					// under the text.
 					className={
 						isDataViewer
 							? 'flex-1 min-h-0 overflow-hidden'
 							: isTablePane
 								? 'flex-1 min-h-0 flex flex-col overflow-hidden px-6 pt-3 pb-6'
-								: `flex-1 min-h-0 overflow-y-auto px-6 pt-3 ${
-										canChatAboutThisFile ? 'pb-6' : 'pb-24'
-									} scrollbar-thin`
+								: 'flex-1 min-h-0 overflow-y-auto px-6 pt-3 scrollbar-thin'
 					}
 					style={
 						{
+							...(!isParquet &&
+								!isTablePane && {
+									paddingBottom: previewOwnsScroller ? 0 : FLOATING_CONTROLS_CLEARANCE_PX,
+								}),
 							overscrollBehavior: 'contain',
 							'--fp-font-scale': String(fontScale),
 							// The prose tiers (rich markdown, markdown Fast, text Fast) set no
