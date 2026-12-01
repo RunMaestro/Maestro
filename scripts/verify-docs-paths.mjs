@@ -31,9 +31,11 @@ export const MAX_INDEX_LINE = 320;
 function entryLines(text) {
 	// A Windows checkout with autocrlf ends every line in a carriage return. Left
 	// on, it counts toward MAX_INDEX_LINE, and a line exactly at the limit fails
-	// on Windows alone.
+	// on Windows alone. Stripped per line, not in the split: the index is sliced
+	// at the next section's "\n", which leaves the last line's "\r" with no "\n".
 	return text
-		.split(/\r?\n/)
+		.split('\n')
+		.map((line) => line.replace(/\r$/, ''))
 		.map((line) => [line.match(/^- \*\*(.+?):\*\*/)?.[1], line])
 		.filter(([title]) => title);
 }

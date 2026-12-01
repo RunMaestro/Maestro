@@ -108,6 +108,29 @@ describe('verify-docs-paths', () => {
 		expect(verifyDocs(sandbox).findings).toEqual([]);
 	});
 
+	// The index is sliced at the next section's "\n", which leaves the last line's
+	// carriage return behind with no newline after it.
+	it('measures the last index line the same when the next section follows it directly', () => {
+		const atLimit = `${INDEX_LINE} ${'x'.repeat(MAX_INDEX_LINE)}`.slice(0, MAX_INDEX_LINE);
+		plant(sandbox, 'src/shared/formatters.ts');
+		plant(
+			sandbox,
+			INDEX_DOC,
+			[
+				'# CLAUDE.md',
+				'',
+				`${INDEX_HEADING} (do NOT add new copies)`,
+				'',
+				atLimit,
+				'## Next Section',
+				'',
+			].join('\r\n')
+		);
+		plant(sandbox, CANON_DOC, ['# Canonical Utilities', '', CANON_LINE, ''].join('\r\n'));
+
+		expect(verifyDocs(sandbox).findings).toEqual([]);
+	});
+
 	it('leaves a long entry in the full-rationale file alone', () => {
 		write([INDEX_LINE], [`${CANON_LINE} ${'A long reasoned paragraph. '.repeat(40)}`]);
 
