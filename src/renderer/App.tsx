@@ -2969,9 +2969,6 @@ function MaestroConsoleInner() {
 		// Execution queue browser (Cmd+Shift+X)
 		handleOpenQueueBrowser,
 
-		// Auto Run state for keyboard handler
-		activeBatchRunState,
-
 		// Bulk tab close handlers
 		handleCloseAllTabs,
 		handleCloseOtherTabs,

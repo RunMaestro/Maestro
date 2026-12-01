@@ -1209,34 +1209,27 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				}
 				trackShortcut('jumpToBottom');
 			} else if (ctx.isShortcut(e, 'toggleMarkdownMode')) {
-				// Toggle markdown raw mode for AI message history
-				// Skip when in AutoRun panel (it has its own Cmd+E handler for edit/preview toggle)
-				// Skip when Auto Run is running (editing is locked)
-				// Note: FilePreview handles its own Cmd+E with stopPropagation when focused,
-				// so if the event reaches here, the user isn't interacting with a file tab.
-				// Check both state-based detection AND DOM-based detection for robustness
-				// Who actually holds focus decides this, not the panel-selection state.
+				// Toggle markdown raw mode for AI message history.
 				//
-				// Two defects lived in these three lines. `?.closest(...) !== null`
-				// evaluated to `undefined !== null`, i.e. TRUE, whenever nothing was
-				// focused - so a moment with no `document.activeElement` silently
-				// claimed the caret was in Auto Run and swallowed the toggle. And
-				// `activeFocus`/`activeRightTab` are a proxy: they describe which
-				// panel was last selected, not where the caret is, so they can still
-				// read 'right'/'autorun' while the user is reading the chat.
+				// The Auto Run panel and FilePreview answer Cmd+E themselves and stop
+				// it while focus is inside them, so an event that gets here belongs to
+				// the chat. The one check left is DOM containment, as a guard for an
+				// Auto Run surface that does not stop the event: only the element
+				// that holds focus can say the user is in Auto Run.
 				//
-				// DOM containment answers the real question, so it wins whenever
-				// there is a genuine focus target. The state pair is consulted only
-				// when nothing meaningful is focused and it is the sole signal left.
+				// Two guards used to sit here and both killed the chord in plain chat:
+				// - A running Auto Run (no worktree) skipped the toggle. That lock is
+				//   for the Auto Run DOCUMENT editor; the chat transcript has nothing
+				//   to do with it, so Cmd+E went dead for the length of every run.
+				// - With nothing focused, `activeFocus`/`activeRightTab` stood in for
+				//   focus and read 'right'/'autorun' from a selection the user had
+				//   long left. The Auto Run panel's own handler needs focus inside the
+				//   panel, so in that state nobody answered the key at all.
 				const activeElement = document.activeElement;
-				const hasRealFocus = activeElement instanceof Element && activeElement !== document.body;
-				const isInAutoRunPanel = hasRealFocus
-					? activeElement.closest('[data-tour="autorun-panel"]') !== null
-					: ctx.activeFocus === 'right' && ctx.activeRightTab === 'autorun';
-				// Check if Auto Run is running and editing is locked (running without worktree)
-				const isAutoRunLocked =
-					ctx.activeBatchRunState?.isRunning && !ctx.activeBatchRunState?.worktreeActive;
-				if (!isInAutoRunPanel && !isAutoRunLocked) {
+				const isInAutoRunPanel =
+					activeElement instanceof Element &&
+					activeElement.closest('[data-tour="autorun-panel"]') !== null;
+				if (!isInAutoRunPanel) {
 					e.preventDefault();
 					// Toggle chat raw text mode (not file preview edit mode)
 					ctx.setChatRawTextMode(!ctx.chatRawTextMode);

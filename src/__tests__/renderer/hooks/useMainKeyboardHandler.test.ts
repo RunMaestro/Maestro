@@ -3199,7 +3199,10 @@ describe('useMainKeyboardHandler', () => {
 			expect(mockSetChatRawTextMode).toHaveBeenCalledWith(false);
 		});
 
-		it('should NOT toggle when in AutoRun panel', () => {
+		// With nothing focused, the Auto Run panel's own Cmd+E handler (on its
+		// container) cannot fire, so a last-selected Auto Run tab must not make the
+		// window handler stand down too: that left the chord answering to nobody.
+		it('toggles when nothing is focused even if the right panel was last on Auto Run', () => {
 			const { result } = renderHook(() => useMainKeyboardHandler());
 			const mockSetChatRawTextMode = vi.fn();
 
@@ -3228,10 +3231,12 @@ describe('useMainKeyboardHandler', () => {
 				);
 			});
 
-			expect(mockSetChatRawTextMode).not.toHaveBeenCalled();
+			expect(mockSetChatRawTextMode).toHaveBeenCalledWith(true);
 		});
 
-		it('should NOT toggle when Auto Run is locked (running without worktree)', () => {
+		// The Auto Run lock guards the Auto Run DOCUMENT editor. The chat transcript
+		// has nothing to do with it, so a running playbook must not kill Cmd+E there.
+		it('toggles while Auto Run is running without a worktree', () => {
 			const { result } = renderHook(() => useMainKeyboardHandler());
 			const mockSetChatRawTextMode = vi.fn();
 
@@ -3260,7 +3265,7 @@ describe('useMainKeyboardHandler', () => {
 				);
 			});
 
-			expect(mockSetChatRawTextMode).not.toHaveBeenCalled();
+			expect(mockSetChatRawTextMode).toHaveBeenCalledWith(true);
 		});
 
 		it('should toggle even when a modal layer is open (Cmd+E passes through modals)', () => {
