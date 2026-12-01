@@ -62,9 +62,8 @@ import * as crypto from 'crypto';
 import fs from 'fs';
 import {
 	atomicWriteFileSync,
-	backoffDelayMs,
 	FileLockTimeoutError,
-	sleepSync,
+	unlinkWithRetry,
 	withFileLockSync,
 } from '../../shared/crossProcessLock';
 import {
@@ -120,8 +119,6 @@ export interface CueEngineLeaseOptions {
 export const CUE_ENGINE_LEASE_TTL_MS = 90_000;
 const GUARD_TIMEOUT_MS = 500;
 const RELEASE_GUARD_TIMEOUT_MS = 2_000;
-const TRANSIENT_FS_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
-const UNLINK_RETRIES = 4;
 const UNSUPPORTED_LINK_CODES = new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS']);
 
 let tempSequence = 0;
@@ -200,20 +197,6 @@ function tryPublishLease(lockPath: string, record: CueEngineLeaseRecord): boolea
 			fs.unlinkSync(tmpPath);
 		} catch {
 			// Best effort temp cleanup.
-		}
-	}
-}
-
-function unlinkWithRetry(filePath: string): void {
-	for (let attempt = 0; ; attempt++) {
-		try {
-			fs.unlinkSync(filePath);
-			return;
-		} catch (err) {
-			const code = (err as NodeJS.ErrnoException).code;
-			if (code === 'ENOENT') return;
-			if (!code || !TRANSIENT_FS_CODES.has(code) || attempt >= UNLINK_RETRIES) throw err;
-			sleepSync(backoffDelayMs(attempt, 10, 100));
 		}
 	}
 }

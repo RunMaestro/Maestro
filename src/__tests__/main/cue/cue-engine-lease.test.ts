@@ -243,6 +243,27 @@ describe('cue-engine-lease', () => {
 				expect(result.holder).toBeNull();
 			}
 		});
+
+		it('retries when the guard lock hits transient EPERM (Windows delete-pending) and succeeds', () => {
+			const guardPath = `${lockPath}.guard`;
+			const realOpenSync = fs.openSync;
+			let transientLeft = 3;
+			const spy = vi.spyOn(fs, 'openSync').mockImplementation((p, flags, mode) => {
+				if (p === guardPath && flags === 'wx' && transientLeft > 0) {
+					transientLeft--;
+					throw Object.assign(new Error('delete-pending'), { code: 'EPERM' });
+				}
+				return realOpenSync(p, flags, mode);
+			});
+
+			try {
+				expect(createCueEngineLease({ lockPath }).acquire()).toEqual({ ok: true });
+				expect(transientLeft).toBe(0);
+				expect(readRecord(lockPath).pid).toBe(process.pid);
+			} finally {
+				spy.mockRestore();
+			}
+		});
 	});
 
 	describe('renew', () => {
@@ -530,15 +551,24 @@ withFileLockSync(${JSON.stringify(guardPath)}, () => {
 			const bundle = bundleForChildProcess('main/cue/cue-engine-lease.ts', dir, 'lease-reclaim');
 			const results = await runChildren(
 				`
-const { createCueEngineLease } = require(${JSON.stringify(bundle)});
-const result = createCueEngineLease({ lockPath: ${JSON.stringify(lockPath)} }).acquire();
-process.stdout.write(result.ok ? 'won' : 'lost');
 const fs = require('fs');
-fs.writeFileSync(${JSON.stringify(dir)} + '/reclaim-reported-' + process.env.CHILD_INDEX, '');
-if (result.ok) {
+const { createCueEngineLease } = require(${JSON.stringify(bundle)});
+let won = false;
+try {
+	const result = createCueEngineLease({ lockPath: ${JSON.stringify(lockPath)} }).acquire();
+	won = result.ok;
+	process.stdout.write(result.ok ? 'won' : 'lost');
+} catch (err) {
+	console.error(err && err.stack ? err.stack : err);
+	process.exitCode = 1;
+} finally {
+	fs.writeFileSync(${JSON.stringify(dir)} + '/reclaim-reported-' + process.env.CHILD_INDEX, '');
+}
+if (won) {
+	const waitStart = Date.now();
 	const timer = setInterval(() => {
 		const reported = fs.readdirSync(${JSON.stringify(dir)}).filter((f) => f.startsWith('reclaim-reported-'));
-		if (reported.length >= 6) clearInterval(timer);
+		if (reported.length >= 6 || Date.now() - waitStart >= 10_000) clearInterval(timer);
 	}, 20);
 }
 `,
@@ -561,17 +591,26 @@ if (result.ok) {
 			const bundle = bundleForChildProcess('main/cue/cue-engine-lease.ts', dir, 'lease');
 			const results = await runChildren(
 				`
-const { createCueEngineLease } = require(${JSON.stringify(bundle)});
-const result = createCueEngineLease({ lockPath: ${JSON.stringify(lockPath)} }).acquire();
-process.stdout.write(result.ok ? 'won' : 'lost');
 const fs = require('fs');
-fs.writeFileSync(${JSON.stringify(dir)} + '/reported-' + process.env.CHILD_INDEX, '');
-// The winner stays alive until every child has reported, so a slow starter
-// sees a live holder rather than a dead one it could reclaim.
-if (result.ok) {
+const { createCueEngineLease } = require(${JSON.stringify(bundle)});
+let won = false;
+try {
+	const result = createCueEngineLease({ lockPath: ${JSON.stringify(lockPath)} }).acquire();
+	won = result.ok;
+	process.stdout.write(result.ok ? 'won' : 'lost');
+} catch (err) {
+	console.error(err && err.stack ? err.stack : err);
+	process.exitCode = 1;
+} finally {
+	fs.writeFileSync(${JSON.stringify(dir)} + '/reported-' + process.env.CHILD_INDEX, '');
+}
+// The winner stays alive until every child has reported (bounded at 10s), so
+// a slow starter sees a live holder rather than a dead one it could reclaim.
+if (won) {
+	const waitStart = Date.now();
 	const timer = setInterval(() => {
 		const reported = fs.readdirSync(${JSON.stringify(dir)}).filter((f) => f.startsWith('reported-'));
-		if (reported.length >= 8) clearInterval(timer);
+		if (reported.length >= 8 || Date.now() - waitStart >= 10_000) clearInterval(timer);
 	}, 20);
 }
 `,

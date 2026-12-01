@@ -30,7 +30,7 @@
  */
 
 import * as crypto from 'crypto';
-import * as fs from 'fs';
+import fs from 'fs';
 import * as path from 'path';
 import { probeProcess, currentProcessIdentity, type ProcessIdentity } from './processIdentity';
 
@@ -57,9 +57,27 @@ export function backoffDelayMs(
 	return Math.max(1, Math.floor(random() * ceiling));
 }
 
-/** Errors a rename can hit transiently on Windows (AV scanners, open readers). */
-const TRANSIENT_RENAME_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
-const RENAME_RETRIES = 4;
+/** Errors rename/open/unlink can hit transiently on Windows (AV scanners, delete-pending). */
+const TRANSIENT_FS_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+const FS_OP_RETRIES = 4;
+
+/**
+ * Unlink `filePath` with brief jittered retries for transient Windows errors
+ * (`EPERM`, `EBUSY`, `EACCES`). No-op if `filePath` is already gone (`ENOENT`).
+ */
+export function unlinkWithRetry(filePath: string): void {
+	for (let attempt = 0; ; attempt++) {
+		try {
+			fs.unlinkSync(filePath);
+			return;
+		} catch (err) {
+			const code = (err as NodeJS.ErrnoException).code;
+			if (code === 'ENOENT') return;
+			if (!code || !TRANSIENT_FS_CODES.has(code) || attempt >= FS_OP_RETRIES) throw err;
+			sleepSync(backoffDelayMs(attempt, 10, 100));
+		}
+	}
+}
 
 function uniqueTempPath(filePath: string): string {
 	return `${filePath}.${process.pid}.${++tempSequence}.${crypto.randomBytes(4).toString('hex')}.tmp`;
@@ -85,7 +103,7 @@ export function atomicWriteFileSync(
 				return;
 			} catch (err) {
 				const code = (err as NodeJS.ErrnoException).code;
-				if (!code || !TRANSIENT_RENAME_CODES.has(code) || attempt >= RENAME_RETRIES) throw err;
+				if (!code || !TRANSIENT_FS_CODES.has(code) || attempt >= FS_OP_RETRIES) throw err;
 				sleepSync(backoffDelayMs(attempt, 10, 100));
 			}
 		}
@@ -233,12 +251,17 @@ function isLockStale(lockPath: string, holder: LockHolder | null, staleMs: numbe
 	return now - holder.acquiredAt > staleMs;
 }
 
-function tryCreateLock(lockPath: string, holder: LockHolder): boolean {
+function tryCreateLock(
+	lockPath: string,
+	holder: LockHolder
+): { ok: true } | { ok: false; transientError?: unknown } {
 	let fd: number;
 	try {
 		fd = fs.openSync(lockPath, 'wx');
 	} catch (err) {
-		if ((err as NodeJS.ErrnoException).code === 'EEXIST') return false;
+		const code = (err as NodeJS.ErrnoException).code;
+		if (code === 'EEXIST') return { ok: false };
+		if (code && TRANSIENT_FS_CODES.has(code)) return { ok: false, transientError: err };
 		throw err;
 	}
 	try {
@@ -246,7 +269,7 @@ function tryCreateLock(lockPath: string, holder: LockHolder): boolean {
 	} finally {
 		fs.closeSync(fd);
 	}
-	return true;
+	return { ok: true };
 }
 
 function releaseLock(lockPath: string, instanceId: string): void {
@@ -254,9 +277,9 @@ function releaseLock(lockPath: string, instanceId: string): void {
 	// reclaimed it, the file now belongs to that peer.
 	if (readLockHolder(lockPath)?.instanceId !== instanceId) return;
 	try {
-		fs.unlinkSync(lockPath);
+		unlinkWithRetry(lockPath);
 	} catch {
-		// ignore - already gone
+		// ignore - already gone or retries exhausted
 	}
 }
 
@@ -288,9 +311,12 @@ export function withFileLockSync<T>(
 
 	const deadline = Date.now() + timeoutMs;
 	let lastHolder: LockHolder | null = null;
+	let lastTransientError: unknown = null;
 	for (let attempt = 0; ; attempt++) {
 		holder.acquiredAt = Date.now();
-		if (tryCreateLock(lockPath, holder)) break;
+		const created = tryCreateLock(lockPath, holder);
+		if (created.ok) break;
+		lastTransientError = created.transientError ?? null;
 
 		lastHolder = readLockHolder(lockPath);
 		// Pin WHICH file we judged, so an unparseable lock cannot be confused with
@@ -299,7 +325,12 @@ export function withFileLockSync<T>(
 		const reclaimed =
 			isLockStale(lockPath, lastHolder, staleMs) &&
 			reclaimStaleLock(lockPath, lastHolder, judgedIno);
-		if (Date.now() >= deadline) throw new FileLockTimeoutError(lockPath, lastHolder);
+		if (Date.now() >= deadline) {
+			if (lastTransientError && lastHolder === null && !fs.existsSync(lockPath)) {
+				throw lastTransientError;
+			}
+			throw new FileLockTimeoutError(lockPath, lastHolder);
+		}
 		// After a reclaim the path is free, so retry without waiting.
 		if (!reclaimed) {
 			const delay = backoffDelayMs(attempt, LOCK_BACKOFF_BASE_MS, LOCK_BACKOFF_CAP_MS);

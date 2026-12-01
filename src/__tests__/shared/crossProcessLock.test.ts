@@ -8,7 +8,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { spawn } from 'child_process';
-import * as fs from 'fs';
+import fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import {
@@ -188,6 +188,59 @@ describe('crossProcessLock', () => {
 				fs.writeFileSync(lockPath, JSON.stringify(peer));
 			});
 			expect(readLockHolder(lockPath)?.instanceId).toBe(peer.instanceId);
+		});
+
+		it('retries transient EPERM (delete-pending) on openSync and succeeds once it clears', () => {
+			const lockPath = path.join(dir, 'x.lock');
+			const realOpenSync = fs.openSync;
+			let transientLeft = 3;
+			vi.spyOn(fs, 'openSync').mockImplementation((p, flags, mode) => {
+				if (p === lockPath && flags === 'wx' && transientLeft > 0) {
+					transientLeft--;
+					throw Object.assign(new Error('delete-pending'), { code: 'EPERM' });
+				}
+				return realOpenSync(p, flags, mode);
+			});
+
+			expect(withFileLockSync(lockPath, () => 'acquired', { timeoutMs: 500 })).toBe('acquired');
+			expect(transientLeft).toBe(0);
+			expect(fs.existsSync(lockPath)).toBe(false);
+		});
+
+		it('throws the real EPERM if transient openSync errors persist past timeoutMs', () => {
+			const lockPath = path.join(dir, 'x.lock');
+			const realOpenSync = fs.openSync;
+			vi.spyOn(fs, 'openSync').mockImplementation((p, flags, mode) => {
+				if (p === lockPath && flags === 'wx') {
+					throw Object.assign(new Error('permission denied'), { code: 'EPERM' });
+				}
+				return realOpenSync(p, flags, mode);
+			});
+
+			let error: unknown;
+			try {
+				withFileLockSync(lockPath, vi.fn(), { timeoutMs: 60 });
+			} catch (err) {
+				error = err;
+			}
+			expect((error as NodeJS.ErrnoException)?.code).toBe('EPERM');
+		});
+
+		it('retries transient EBUSY/EPERM on unlinkSync when releasing the lock', () => {
+			const lockPath = path.join(dir, 'x.lock');
+			const realUnlinkSync = fs.unlinkSync;
+			let transientLeft = 2;
+			vi.spyOn(fs, 'unlinkSync').mockImplementation((p) => {
+				if (p === lockPath && transientLeft > 0) {
+					transientLeft--;
+					throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+				}
+				return realUnlinkSync(p);
+			});
+
+			expect(withFileLockSync(lockPath, () => 'done')).toBe('done');
+			expect(transientLeft).toBe(0);
+			expect(fs.existsSync(lockPath)).toBe(false);
 		});
 	});
 
