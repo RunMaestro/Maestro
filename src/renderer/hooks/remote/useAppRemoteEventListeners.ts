@@ -1187,15 +1187,17 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			//
 			// Every returned child is confirmed, not only one this request created: a
 			// child whose first save was refused is in the store on the retry and
-			// would otherwise pass for saved. The tracked flush goes first, so the
-			// direct save that confirms it writes what the persistence hook already
-			// holds as its baseline (identical for a child saved long ago).
+			// would otherwise pass for saved. The tracked flush goes first, then a
+			// direct save with the child as its own baseline. That baseline says this
+			// window changed nothing, so a child already stored keeps every stored
+			// field (a rename another window saved a moment ago included), and only
+			// a child with no stored record is written.
 			//
 			// The worktree and the agent exist either way, and a retry reuses them,
 			// so a refused save answers with the id to check.
 			await flushSessionPersistenceNow(useSessionStore.getState().sessions);
 			const child = selectSessionById(newSessionId)(useSessionStore.getState());
-			if (!child || (await window.maestro.sessions.setMany([child], [])) === false) {
+			if (!child || (await window.maestro.sessions.setMany([child], [], [child])) === false) {
 				window.maestro.process.sendRemoteCreateWorktreeSessionResponse(responseChannel, {
 					success: false,
 					error: `Worktree agent ${newSessionId} was created but is not saved yet. Check that ID before retrying.`,

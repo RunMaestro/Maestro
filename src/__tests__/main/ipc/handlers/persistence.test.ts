@@ -6512,6 +6512,49 @@ describe('persistence IPC handlers', () => {
 			}
 		);
 
+		// `create-worktree` confirms the child it returns with a save whose baseline
+		// is that same record: "this window changed nothing". The reply waits on
+		// this contract, so it is pinned here at the handler.
+		describe('a save whose baseline is the record itself', () => {
+			const child = { ...baseSession, id: 'child', name: 'feature/x' };
+
+			it('writes a record that is not stored yet', async () => {
+				mockSessionsStore.get.mockReturnValue([baseSession]);
+
+				const result = await handlers.get('sessions:setMany')!({}, [child], [], [child]);
+
+				expect(result).toBe(true);
+				const saved = mockSessionsStore.set.mock.calls.at(-1)![1] as (typeof child)[];
+				expect(saved.map((session) => session.id)).toEqual(['s1', 'child']);
+			});
+
+			// Another window renamed the child a moment ago. This window still holds
+			// the older name, and its confirmation must not put it back.
+			it('keeps every stored field of a record that is stored already', async () => {
+				const renamedElsewhere = { ...child, name: 'Renamed in another window' };
+				mockSessionsStore.get.mockReturnValue([baseSession, renamedElsewhere]);
+
+				const result = await handlers.get('sessions:setMany')!({}, [child], [], [child]);
+
+				expect(result).toBe(true);
+				const saved = mockSessionsStore.set.mock.calls.at(-1)![1] as (typeof child)[];
+				expect(saved.find((session) => session.id === 'child')!.name).toBe(
+					'Renamed in another window'
+				);
+			});
+
+			// The same save with no baseline replaces the stored record whole.
+			it('differs from a save with no baseline, which takes the incoming record', async () => {
+				const renamedElsewhere = { ...child, name: 'Renamed in another window' };
+				mockSessionsStore.get.mockReturnValue([baseSession, renamedElsewhere]);
+
+				await handlers.get('sessions:setMany')!({}, [child], []);
+
+				const saved = mockSessionsStore.set.mock.calls.at(-1)![1] as (typeof child)[];
+				expect(saved.find((session) => session.id === 'child')!.name).toBe('feature/x');
+			});
+		});
+
 		describe.each(['sessions:setAll', 'sessions:setMany'])(
 			'%s and a !command card both sides hold',
 			(channel) => {

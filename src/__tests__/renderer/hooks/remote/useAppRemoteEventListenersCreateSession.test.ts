@@ -142,7 +142,7 @@ describe('maestro:createWorktreeSession', () => {
 
 		await createWorktree();
 
-		expect(window.maestro.sessions.setMany).toHaveBeenCalledWith([child], []);
+		expect(window.maestro.sessions.setMany).toHaveBeenCalledWith([child], [], [child]);
 		expect(order).toEqual(['saved', 'answered']);
 		expect(worktreeAck).toHaveBeenCalledWith('wt', { success: true, sessionId: 'child' });
 	});
@@ -183,16 +183,19 @@ describe('maestro:createWorktreeSession', () => {
 		await createWorktree({ mount: false });
 
 		expect(save).toHaveBeenCalledTimes(2);
-		expect(save).toHaveBeenLastCalledWith([child], []);
+		expect(save).toHaveBeenLastCalledWith([child], [], [child]);
 		expect(worktreeAck).toHaveBeenCalledWith('wt', { success: true, sessionId: 'child' });
 	});
 
-	it('confirms the save of a child an earlier run left in the worktree', async () => {
+	// The child is its own baseline: "this window changed nothing". With no
+	// baseline the save would replace the stored record whole, and a rename
+	// another window saved a moment ago would be lost to this window's older copy.
+	it('confirms a child an earlier run left in the worktree without changing what is stored', async () => {
 		spawnAddsChild([parent, child]);
 
 		await createWorktree();
 
-		expect(window.maestro.sessions.setMany).toHaveBeenCalledWith([child], []);
+		expect(window.maestro.sessions.setMany).toHaveBeenCalledWith([child], [], [child]);
 		expect(worktreeAck).toHaveBeenCalledWith('wt', { success: true, sessionId: 'child' });
 	});
 
