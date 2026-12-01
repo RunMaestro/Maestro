@@ -156,6 +156,13 @@ export const CORE_PROMPTS: PromptDefinition[] = [
 		description: 'Maestro system context prompt',
 		category: 'system',
 	},
+	{
+		id: 'ssh-remote-system',
+		filename: 'ssh-remote-system.md',
+		description:
+			'Section appended to every SSH-remote agent system prompt: its shell cannot reach this Maestro, and a maestro-cli on the remote host drives a different install',
+		category: 'system',
+	},
 	// Pianola (autonomous manager agent)
 	{
 		id: 'pianola-system',
@@ -489,6 +496,7 @@ export const PROMPT_IDS = {
 	COPILOT_PREAMBLE: 'copilot-preamble',
 	// System
 	MAESTRO_SYSTEM_PROMPT: 'maestro-system-prompt',
+	SSH_REMOTE_SYSTEM: 'ssh-remote-system',
 	// Pianola
 	PIANOLA_SYSTEM: 'pianola-system',
 	// Computer History
@@ -534,6 +542,7 @@ export const QUICK_ACTION_PROMPTS: { id: PromptId; label: string }[] = [
 	{ id: 'pianola-system', label: 'Pianola Manager System Prompt' },
 	{ id: 'computer-history-system', label: 'Computer History System Prompt Section' },
 	{ id: 'maestro-run-system', label: 'MaestroRun System Prompt Section' },
+	{ id: 'ssh-remote-system', label: 'SSH Remote System Prompt Section' },
 	{ id: 'autorun-default', label: 'Auto Run Default' },
 	{ id: 'commit-command', label: 'Commit Command' },
 	{ id: 'ai-command', label: 'AI Command Mode' },

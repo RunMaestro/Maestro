@@ -399,6 +399,7 @@ describe('the plugin sections of the system prompt', () => {
 		write(path.join(prompts, 'concerto-system.md'), 'CONCERTO');
 		write(path.join(prompts, 'computer-history-system.md'), 'HISTORY {{COMPUTER_HISTORY_DIR}}');
 		write(path.join(prompts, 'maestro-run-system.md'), 'RUN {{MAESTRO_RUN_PATH}}');
+		write(path.join(prompts, 'ssh-remote-system.md'), 'SSH');
 	});
 
 	const enable = (flags: Record<string, boolean>, extra: Record<string, unknown> = {}) =>
@@ -431,11 +432,11 @@ describe('the plugin sections of the system prompt', () => {
 		expect(context.computerHistoryDir).toBe(path.join(dir, 'computer-history'));
 	});
 
-	it('drops localOnly sections and local paths for an SSH agent', async () => {
+	it('drops localOnly sections and local paths for an SSH agent, and adds the SSH section', async () => {
 		enable({ concerto: true, computerHistory: true, maestroRun: true });
 		recordMaestroRun(true);
 		const context = await sectionsOf(makeAgent(ssh));
-		expect(context.prompts.pluginSections).toEqual(['CONCERTO']);
+		expect(context.prompts.pluginSections).toEqual(['CONCERTO', 'SSH']);
 		expect(context.computerHistoryDir).toBeUndefined();
 		expect(context.maestroRunPath).toBeUndefined();
 	});

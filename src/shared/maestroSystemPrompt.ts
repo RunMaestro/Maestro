@@ -4,7 +4,8 @@
  * Every Maestro-spawned agent gets the same system prompt: the
  * `maestro-system-prompt` template, then any role sections (the Pianola manager
  * instructions), then one section per enabled first-party plugin that declares
- * a `systemPromptSection` (see `FirstPartyPluginDefinition`). Three builders
+ * a `systemPromptSection` (see `FirstPartyPluginDefinition`), then, for an
+ * SSH-remote agent, the `ssh-remote-system` section. Three builders
  * resolve the inputs in their own process and hand them here:
  *
  * - renderer: `prepareMaestroSystemPrompt` (src/renderer/utils/spawnHelpers.ts)
@@ -19,16 +20,34 @@
 
 import { resolveEncoreFeatures } from './encoreFeatureDefaults';
 import { FIRST_PARTY_PLUGIN_DEFINITIONS, type FirstPartyEncoreFlag } from './plugins/first-party';
+import { PROMPT_IDS } from './promptDefinitions';
 import { substituteTemplateVariables, type TemplateContext } from './templateVariables';
 
 /** Separator placed between the base prompt and each appended section. */
 export const MAESTRO_SYSTEM_PROMPT_SECTION_SEPARATOR = '\n\n---\n\n';
 
-/** A plugin section to load: which plugin asked, and the core prompt holding its text. */
+/**
+ * A section to load: which plugin asked (`CORE_SECTION_OWNER` for one Maestro adds
+ * itself), and the core prompt holding its text.
+ */
 export interface SystemPromptSectionRef {
 	pluginId: string;
 	promptId: string;
 }
+
+/** The `pluginId` of a section Maestro itself adds, not a plugin. */
+export const CORE_SECTION_OWNER = 'maestro';
+
+/**
+ * Every SSH-remote agent's last section. Its shell runs on the remote host, where
+ * the `maestro-cli` paths in the prompt do not exist and a `maestro-cli` on PATH
+ * belongs to another Maestro install: driving that one launched an Auto Run on a
+ * look-alike agent the user could not see.
+ */
+export const SSH_REMOTE_SECTION_REF: SystemPromptSectionRef = {
+	pluginId: CORE_SECTION_OWNER,
+	promptId: PROMPT_IDS.SSH_REMOTE_SYSTEM,
+};
 
 /**
  * The plugin sections every agent spawned right now should carry.
@@ -47,6 +66,10 @@ export interface SystemPromptSectionRef {
  *
  * `sectionsOnly` marks a spawn with no Maestro agent behind it (the Group Chat
  * moderator): `agentOnly` sections are dropped for it.
+ *
+ * An SSH-remote agent also gets `SSH_REMOTE_SECTION_REF`, last, so it reads as the
+ * final word over every `maestro-cli` instruction before it. A sections-only spawn
+ * does not: it is no agent the user could look for.
  */
 export function systemPromptSectionsFor(
 	encoreFeatures: unknown,
@@ -63,6 +86,7 @@ export function systemPromptSectionsFor(
 		if (section.requiresReady && !opts.readyFlags?.includes(def.encoreFlag)) continue;
 		refs.push({ pluginId: def.id, promptId: section.promptId });
 	}
+	if (opts.isSsh && !opts.sectionsOnly) refs.push(SSH_REMOTE_SECTION_REF);
 	return refs;
 }
 
