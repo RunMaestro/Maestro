@@ -5,6 +5,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ipcMain, type BrowserWindow, type WebContents } from 'electron';
+import { AGENT_CREATION_REPLY_MS } from '../../../shared/agentConstants';
 import { nativeCurrentTurns } from '../../../main/pianola/current-turn';
 import { AgentRunCaptureService } from '../../../main/agent-run/capture-service';
 
@@ -2809,10 +2810,96 @@ describe('web-server/web-server-factory', () => {
 				'claude-code',
 				'/cwd',
 				null,
-				{},
+				{ newAgentId: expect.any(String) },
 				expect.any(String),
 				false
 			);
+		});
+
+		// The host picks the new agent's id before the renderer is asked, so a
+		// reply that never comes can still name the agent to look for.
+		it('setCreateSessionCallback picks the new agent id, over one the client sent', () => {
+			const server = createWebServerFactory(deps)() as any;
+			const callback = server.setCreateSessionCallback.mock.calls[0][0];
+
+			void callback('name', 'claude-code', '/cwd', null, { newAgentId: 'client-chosen' });
+
+			const request = (mockWebContents.send as ReturnType<typeof vi.fn>).mock.calls.find(
+				(call) => call[0] === 'remote:createSession'
+			);
+			const sentId = request?.[5].newAgentId;
+			expect(sentId).toEqual(expect.any(String));
+			expect(sentId).not.toBe('client-chosen');
+			expect(request?.[6]).toBe(`remote:createSession:response:${sentId}`);
+		});
+
+		it('setCreateSessionCallback answers with what the renderer reports', async () => {
+			const server = createWebServerFactory(deps)() as any;
+			const callback = server.setCreateSessionCallback.mock.calls[0][0];
+
+			const result = callback('name', 'claude-code', '/cwd', null, {});
+			const request = (mockWebContents.send as ReturnType<typeof vi.fn>).mock.calls.find(
+				(call) => call[0] === 'remote:createSession'
+			);
+			const respond = vi
+				.mocked(ipcMain.once)
+				.mock.calls.find((call) => call[0] === request?.[6])?.[1];
+			respond?.({} as never, { sessionId: request?.[5].newAgentId });
+
+			await expect(result).resolves.toEqual({ sessionId: request?.[5].newAgentId });
+		});
+
+		// A large roster can take longer to save than an ordinary bridge request
+		// waits. Ten seconds used to report a failure for an agent that was then
+		// created anyway, and a retry made a second one.
+		it('setCreateSessionCallback waits a minute, then says the creation is unconfirmed and names the id', async () => {
+			vi.useFakeTimers();
+			try {
+				const server = createWebServerFactory(deps)() as any;
+				const callback = server.setCreateSessionCallback.mock.calls[0][0];
+				const settled = vi.fn();
+				const result = callback('name', 'claude-code', '/cwd', null, {});
+				result.then(settled, settled);
+				const request = (mockWebContents.send as ReturnType<typeof vi.fn>).mock.calls.find(
+					(call) => call[0] === 'remote:createSession'
+				);
+
+				await vi.advanceTimersByTimeAsync(AGENT_CREATION_REPLY_MS - 1);
+				expect(settled).not.toHaveBeenCalled();
+
+				await vi.advanceTimersByTimeAsync(1);
+				await expect(result).rejects.toThrow(
+					`Creation of agent ${request?.[5].newAgentId} is unconfirmed. Check that ID before retrying.`
+				);
+				expect(ipcMain.removeListener).toHaveBeenCalledWith(request?.[6], expect.any(Function));
+			} finally {
+				vi.clearAllTimers();
+				vi.useRealTimers();
+			}
+		});
+
+		it('setCreateWorktreeSessionCallback waits a minute, then says the creation is unconfirmed and names the branch', async () => {
+			vi.useFakeTimers();
+			try {
+				const server = createWebServerFactory(deps)() as any;
+				const callback = server.setCreateWorktreeSessionCallback.mock.calls[0][0];
+				const settled = vi.fn();
+				const result = callback('parent-1', { branchName: 'feature/x' });
+				result.then(settled, settled);
+
+				await vi.advanceTimersByTimeAsync(AGENT_CREATION_REPLY_MS - 1);
+				expect(settled).not.toHaveBeenCalled();
+
+				await vi.advanceTimersByTimeAsync(1);
+				await expect(result).resolves.toEqual({
+					success: false,
+					error:
+						'Creation of worktree feature/x is unconfirmed. Check that branch before retrying.',
+				});
+			} finally {
+				vi.clearAllTimers();
+				vi.useRealTimers();
+			}
 		});
 
 		// Issue #1496: the renderer gates its Left Bar switch on this last
@@ -2831,7 +2918,7 @@ describe('web-server/web-server-factory', () => {
 				'claude-code',
 				'/cwd',
 				null,
-				{},
+				{ newAgentId: expect.any(String) },
 				expect.any(String),
 				true
 			);

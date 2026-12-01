@@ -135,6 +135,27 @@ describe('tab commands', () => {
 		expect(p.prompt).toBe('hello');
 	});
 
+	it('opens a tab on an agent that is only in the desktop roster', async () => {
+		vi.mocked(resolveAgentId)
+			.mockImplementationOnce(() => {
+				throw Object.assign(new Error('Agent not found: fresh'), { code: 'AGENT_NOT_FOUND' });
+			})
+			.mockReturnValueOnce('fresh-id');
+		const sendCommand = vi
+			.fn()
+			.mockResolvedValueOnce({ success: true, agents: [{ id: 'fresh-id', name: 'fresh' }] })
+			.mockResolvedValueOnce({ success: true, tabId: 'new-tab' });
+		vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+			action({ sendCommand } as never)
+		);
+		await tabNew({ agent: 'fresh', background: true, json: true });
+		expect(resolveAgentId).toHaveBeenCalledWith('fresh', [{ id: 'fresh-id', name: 'fresh' }]);
+		expect(sendCommand).toHaveBeenLastCalledWith(
+			expect.objectContaining({ type: 'new_tab', sessionId: 'fresh-id' }),
+			'new_tab_result'
+		);
+	});
+
 	describe('tab new placement', () => {
 		// `tab new --prompt` and `dispatch --new-tab` send the SAME
 		// new_ai_tab_with_prompt message and disagree about the default: tab new

@@ -12,6 +12,7 @@
 import type { WindowContextValue, WindowMoveResult } from '../contexts/WindowContext';
 import { useSessionStore } from '../stores/sessionStore';
 import { getLiveSessionsSnapshot } from '../hooks/session/useLiveSessions';
+import { flushSessionPersistenceNow } from './sessionPersistenceFlush';
 import {
 	NEW_WINDOW_TARGET,
 	type WindowCommandRequest,
@@ -90,6 +91,14 @@ export async function runRemoteWindowCommand(
 	request: WindowCommandRequest,
 	ctx: WindowCommandContext
 ): Promise<WindowCommandResult> {
+	if (request.action === 'agent-roster') {
+		// A following send reads the host store. Drain pending edits before returning live IDs.
+		await flushSessionPersistenceNow();
+		return {
+			success: true,
+			agents: getLiveSessionsSnapshot().map(({ id, name }) => ({ id, name })),
+		};
+	}
 	if (ctx.windows.length === 0) {
 		return { success: false, error: 'Multi-window is not available in this Maestro client' };
 	}

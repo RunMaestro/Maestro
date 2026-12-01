@@ -1,5 +1,6 @@
 import type { TranslationReport } from '../../../shared/maestro-lib/translation/types';
 import { randomUUID } from 'crypto';
+import { AGENT_CREATION_REPLY_MS } from '../../../shared/agentConstants';
 import { ipcMain } from 'electron';
 import type { WebServer } from '../WebServer';
 import type { WebServerFactoryDependencies } from '../web-server-factory';
@@ -26,8 +27,9 @@ export function registerSessionCrudCallbacks(
 			return null;
 		}
 
-		return new Promise((resolve) => {
-			const responseChannel = `remote:createSession:response:${randomUUID()}`;
+		return new Promise((resolve, reject) => {
+			const newAgentId = randomUUID();
+			const responseChannel = `remote:createSession:response:${newAgentId}`;
 			let resolved = false;
 
 			const handleResponse = (_event: Electron.IpcMainEvent, result: any) => {
@@ -50,7 +52,7 @@ export function registerSessionCrudCallbacks(
 				toolType,
 				cwd,
 				groupId,
-				config,
+				{ ...config, newAgentId },
 				responseChannel,
 				background === true
 			);
@@ -60,8 +62,12 @@ export function registerSessionCrudCallbacks(
 				resolved = true;
 				ipcMain.removeListener(responseChannel, handleResponse);
 				logger.warn(`createSession callback timed out`, 'WebServer');
-				resolve(null);
-			}, 10000);
+				reject(
+					new Error(
+						`Creation of agent ${newAgentId} is unconfirmed. Check that ID before retrying.`
+					)
+				);
+			}, AGENT_CREATION_REPLY_MS);
 		});
 	});
 
@@ -110,8 +116,11 @@ export function registerSessionCrudCallbacks(
 						`createWorktreeSession callback timed out for parent ${parentSessionId}`,
 						'WebServer'
 					);
-					resolve({ success: false, error: 'Timeout' });
-				}, 30000);
+					resolve({
+						success: false,
+						error: `Creation of worktree ${config.branchName} is unconfirmed. Check that branch before retrying.`,
+					});
+				}, AGENT_CREATION_REPLY_MS);
 			});
 		}
 	);

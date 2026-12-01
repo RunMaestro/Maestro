@@ -1524,7 +1524,12 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			}
 
 			const currentDefaults = useSettingsStore.getState();
-			const newId = generateId();
+			// The host names the agent before it asks (`sessionCrudCallbacks.ts`), so a
+			// reply it never receives can still say which agent to look for.
+			const newId =
+				typeof config?.newAgentId === 'string' && config.newAgentId
+					? config.newAgentId
+					: generateId();
 
 			// Probe git repo state for the cwd so the header badge shows the branch
 			// instead of "LOCAL". Mirrors the GUI's useSessionCrud flow. For SSH
@@ -1623,7 +1628,19 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				claudeInteractive: newAgentClaudeInteractive(toolType),
 			};
 
-			setSessions((prev: Session[]) => [...prev, newSession]);
+			// Save before the agent is shown or its id handed back. A CLI caller runs
+			// `create-agent` and then `send` or `list agents` at once, and those read
+			// the saved roster (issue #1013). A save that is refused or throws answers
+			// as a failed create: an id handed back for an agent that was never saved
+			// reads as AGENT_NOT_FOUND on the very next command.
+			if ((await window.maestro.sessions.setMany([newSession], [])) === false) {
+				window.maestro.process.sendRemoteCreateSessionResponse(responseChannel, null);
+				return;
+			}
+			// The save's own lifecycle broadcast can deliver the agent first.
+			setSessions((prev: Session[]) =>
+				prev.some((session) => session.id === newId) ? prev : [...prev, newSession]
+			);
 			// A background create leaves the Left Bar selection where it is. The
 			// agent still exists, is listed, and is addressable by the id handed
 			// back - it just does not take the window from whoever is working.
@@ -1638,24 +1655,11 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				isRemote: false,
 			});
 
-			// Persist the new agent to disk synchronously before responding. The
-			// renderer's debounced persistence path (useDebouncedPersistence) is
-			// driven by React render cycles and a 2s timer, so a CLI consumer that
-			// runs `create-agent` and then immediately `list agents` / `send` would
-			// otherwise hit the disk-backed CLI storage layer before the in-memory
-			// session has been flushed - surfacing as `AGENT_NOT_FOUND` (issue #1013).
-			// `setMany` is incremental and idempotent: the debounced flush that
-			// follows simply rewrites the same row.
-			try {
-				await window.maestro.sessions.setMany([newSession], []);
-			} catch (persistErr) {
-				logger.error('[Remote] Failed to persist new CLI-created session:', undefined, persistErr);
-			}
-
 			window.maestro.process.sendRemoteCreateSessionResponse(responseChannel, {
 				sessionId: newId,
 			});
 		} catch (error) {
+			captureException(error, { extra: { event: 'maestro:remoteCreateSession' } });
 			logger.error('[Remote] Failed to create session:', undefined, error);
 			window.maestro.process.sendRemoteCreateSessionResponse(responseChannel, null);
 		}

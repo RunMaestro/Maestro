@@ -83,7 +83,101 @@ beforeEach(() => {
 	};
 });
 
+/** Dispatch one create and wait for its answer. */
+async function createWorker(config?: Record<string, unknown>) {
+	const { setSessions } = setup();
+	window.dispatchEvent(
+		new CustomEvent('maestro:remoteCreateSession', {
+			detail: {
+				name: 'Worker',
+				toolType: 'codex',
+				cwd: '/p',
+				config,
+				responseChannel: 'ch',
+				background: true,
+			},
+		})
+	);
+	await waitFor(() => expect(ack).toHaveBeenCalled());
+	return { setSessions: setSessions as Mock };
+}
+
 describe('maestro:remoteCreateSession', () => {
+	// The host names the agent before it asks, so a reply it never receives can
+	// still say which agent to look for.
+	it('creates the agent under the id the host chose', async () => {
+		const { setSessions } = await createWorker({ newAgentId: 'host-chosen' });
+
+		expect(ack).toHaveBeenCalledWith('ch', { sessionId: 'host-chosen' });
+		expect(window.maestro.sessions.setMany).toHaveBeenCalledWith(
+			[expect.objectContaining({ id: 'host-chosen' })],
+			[]
+		);
+		const updater = setSessions.mock.calls[0][0] as (prev: Session[]) => Session[];
+		expect(updater([])[0].id).toBe('host-chosen');
+	});
+
+	it.each([undefined, '', 7, { id: 'x' }])(
+		'makes its own id when the host sent %j',
+		async (newAgentId) => {
+			await createWorker({ newAgentId });
+			expect(ack).toHaveBeenCalledWith('ch', { sessionId: 'new-id' });
+		}
+	);
+
+	it('saves the agent before it shows it or hands back its id', async () => {
+		const order: string[] = [];
+		vi.mocked(window.maestro.sessions.setMany).mockImplementation(async () => {
+			order.push('saved');
+			return true;
+		});
+		ack.mockImplementation(() => order.push('answered'));
+		const { setSessions } = setup();
+		setSessions.mockImplementation(() => order.push('shown'));
+		window.dispatchEvent(
+			new CustomEvent('maestro:remoteCreateSession', {
+				detail: { name: 'Worker', toolType: 'codex', cwd: '/p', responseChannel: 'ch' },
+			})
+		);
+
+		await waitFor(() => expect(ack).toHaveBeenCalled());
+		expect(order).toEqual(['saved', 'shown', 'answered']);
+	});
+
+	// The save's own lifecycle broadcast can add the agent to the list first.
+	it('does not list the agent twice when the save already delivered it', async () => {
+		const { setSessions } = await createWorker();
+
+		const updater = setSessions.mock.calls[0][0] as (prev: Session[]) => Session[];
+		const delivered = [{ id: 'new-id' } as Session];
+		expect(updater(delivered)).toBe(delivered);
+	});
+
+	it.each(['refused', 'rejected'])(
+		'does not publish an agent when the save is %s',
+		async (failure) => {
+			const { setSessions } = setup();
+			const save = vi.mocked(window.maestro.sessions.setMany);
+			if (failure === 'refused') save.mockResolvedValueOnce(false);
+			else save.mockRejectedValueOnce(new Error('write failed'));
+			window.dispatchEvent(
+				new CustomEvent('maestro:remoteCreateSession', {
+					detail: {
+						name: 'Worker',
+						toolType: 'codex',
+						cwd: '/p',
+						responseChannel: 'ch',
+						background: true,
+					},
+				})
+			);
+			await waitFor(() => expect(ack).toHaveBeenCalled());
+			expect(ack).toHaveBeenCalledWith('ch', null);
+			expect(setSessions).not.toHaveBeenCalled();
+			expect(window.maestro.stats.recordSessionCreated).not.toHaveBeenCalled();
+		}
+	);
+
 	it('stores the duplicate fields and stamps the fresh Claude mode', async () => {
 		const agent = await create('claude-code', {
 			additionalDirectories: [{ path: '/shared', read: true, write: false }],
