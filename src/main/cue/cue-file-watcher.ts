@@ -84,7 +84,7 @@ export function cueGlobIgnored(
 	const options = {
 		skipDirNames: CUE_WATCH_SKIPPED_DIR_NAMES.filter((name) => !named.has(name.toLowerCase())),
 		skipDotfiles: false,
-		skipTaggedCacheDirs: true,
+		skipCacheTaggedDirs: true,
 		// `**/target/**/*.py` names `target`, so a tagged `target` is kept.
 		keepTaggedDirNames: [...named],
 	};

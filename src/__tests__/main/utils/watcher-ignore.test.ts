@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, afterAll, vi } from 'vitest';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -100,7 +100,7 @@ describe('ignoreUnderRoot options', () => {
 	});
 
 	it('skips a tagged folder and everything below it, even without stats', () => {
-		const ignored = ignoreUnderRoot(root, { skipTaggedCacheDirs: true });
+		const ignored = ignoreUnderRoot(root, { skipCacheTaggedDirs: true });
 		expect(ignored(path.join(root, 'target'), dir)).toBe(true);
 		// FSEvents reports deep files with no stats and no walk of their folders.
 		expect(ignored(path.join(root, 'target', 'debug', 'gen.py'))).toBe(true);
@@ -108,7 +108,7 @@ describe('ignoreUnderRoot options', () => {
 		expect(ignored(path.join(root, 'src'), dir)).toBe(false);
 		// The root is never ignored, tagged or not.
 		expect(
-			ignoreUnderRoot(path.join(root, 'target'), { skipTaggedCacheDirs: true })(
+			ignoreUnderRoot(path.join(root, 'target'), { skipCacheTaggedDirs: true })(
 				path.join(root, 'target', 'debug'),
 				dir
 			)
@@ -118,7 +118,7 @@ describe('ignoreUnderRoot options', () => {
 	it('skips a wanted file under a tagged folder when filtering by extension', () => {
 		fs.mkdirSync(path.join(root, 'target', 'doc'), { recursive: true });
 		const ignored = ignoreUnderRoot(root, {
-			skipTaggedCacheDirs: true,
+			skipCacheTaggedDirs: true,
 			onlyFileExtensions: ['.md'],
 		});
 		// With stats a `.md` used to pass the extension check and skip the tag check.
@@ -129,10 +129,11 @@ describe('ignoreUnderRoot options', () => {
 
 	it('keeps a tagged folder named in keepTaggedDirNames, at any depth', () => {
 		const ignored = ignoreUnderRoot(root, {
-			skipTaggedCacheDirs: true,
+			skipCacheTaggedDirs: true,
 			keepTaggedDirNames: ['TARGET'],
 		});
 		expect(ignored(path.join(root, 'target'), dir)).toBe(false);
+		expect(ignored(path.join(root, 'target'))).toBe(false);
 		expect(ignored(path.join(root, 'target', 'debug', 'gen.py'))).toBe(false);
 		// Other tagged folders are still skipped.
 		fs.mkdirSync(path.join(root, 'cache'));
@@ -142,12 +143,48 @@ describe('ignoreUnderRoot options', () => {
 
 	it('re-checks an untagged folder once its answer expires', () => {
 		vi.useFakeTimers({ toFake: ['Date'] });
-		const ignored = ignoreUnderRoot(root, { skipTaggedCacheDirs: true });
+		const ignored = ignoreUnderRoot(root, { skipCacheTaggedDirs: true });
 		expect(ignored(path.join(root, 'src'), dir)).toBe(false);
 		// Cargo creates the folder a moment before it writes the tag.
 		fs.writeFileSync(path.join(root, 'src', 'CACHEDIR.TAG'), 'Signature: x');
 		expect(ignored(path.join(root, 'src'), dir)).toBe(false);
 		vi.advanceTimersByTime(TAGGED_CACHE_DIR_RECHECK_MS + 1);
 		expect(ignored(path.join(root, 'src'), dir)).toBe(true);
+	});
+});
+
+describe('ignoreUnderRoot skipCacheTaggedDirs', () => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'maestro-cachedir-'));
+	const tagged = path.join(root, 'Working', 'target');
+	const plain = path.join(root, 'Working', 'logs');
+	fs.mkdirSync(tagged, { recursive: true });
+	fs.mkdirSync(plain, { recursive: true });
+	fs.writeFileSync(
+		path.join(tagged, 'CACHEDIR.TAG'),
+		'Signature: 8a477f597d28d172789f06886806bc55\n'
+	);
+	fs.writeFileSync(
+		path.join(root, 'CACHEDIR.TAG'),
+		'Signature: 8a477f597d28d172789f06886806bc55\n'
+	);
+	afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
+
+	const dir = { isFile: () => false, isDirectory: () => true };
+	const file = { isFile: () => true, isDirectory: () => false };
+
+	it('skips a folder holding a CACHEDIR.TAG, stat or not', () => {
+		const ignored = ignoreUnderRoot(root, { skipCacheTaggedDirs: true });
+		expect(ignored(tagged, dir)).toBe(true);
+		expect(ignored(tagged)).toBe(true);
+		expect(ignored(plain, dir)).toBe(false);
+		expect(ignored(path.join(plain, 'run.md'), file)).toBe(false);
+	});
+
+	it('never ignores the root, even when the root itself is tagged', () => {
+		expect(ignoreUnderRoot(root, { skipCacheTaggedDirs: true })(root, dir)).toBe(false);
+	});
+
+	it('is off unless asked for', () => {
+		expect(ignoreUnderRoot(root)(tagged, dir)).toBe(false);
 	});
 });

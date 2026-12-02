@@ -59,7 +59,7 @@ const AGENT_CONFIG_METADATA: Record<string, { description: string; type: string 
 	},
 	reasoningSummary: {
 		description:
-			'Codex reasoning summary mode (auto, concise, detailed, none); empty inherits the provider default.',
+			'Codex reasoning summary mode: auto (default), concise, detailed, none, or inherit (send no flag: exec turns use the Codex config, app-server turns still request auto). A stored empty value means auto.',
 		type: 'string',
 	},
 };

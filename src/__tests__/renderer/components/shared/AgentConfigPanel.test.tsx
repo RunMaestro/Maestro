@@ -9,7 +9,7 @@ import { useState, useCallback } from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import { AgentConfigPanel } from '../../../../renderer/components/shared/AgentConfigPanel';
-import type { AgentConfig, AgentCapabilities } from '../../../../renderer/types';
+import type { AgentConfig, AgentCapabilities, AgentConfigOption } from '../../../../renderer/types';
 
 import { createMockTheme } from '../../../helpers/mockTheme';
 import { installLocalStorageMock } from '../../../helpers/mockLocalStorage';
@@ -993,6 +993,47 @@ describe('AgentConfigPanel - Codex Transport selector', () => {
 		const appServer = screen.getByText('codex app-server').closest('button');
 		expect(appServer?.className).toContain('ring-2');
 		expect(screen.queryByText(/so its turns use codex exec/)).not.toBeInTheDocument();
+	});
+});
+
+describe('AgentConfigPanel - Codex Reasoning Summary labels', () => {
+	// The option as IPC delivers it: data props only, argBuilder dropped.
+	const summaryOption = () => {
+		const option = getAgentDefinition('codex')?.configOptions?.find(
+			(opt) => opt.key === 'reasoningSummary'
+		);
+		if (!option) throw new Error('codex reasoningSummary option missing');
+		const { argBuilder: _argBuilder, ...data } = option as typeof option & {
+			argBuilder?: unknown;
+		};
+		return data as AgentConfigOption;
+	};
+	const codexAgent = () =>
+		createMockAgent({ id: 'codex', name: 'Codex', configOptions: [summaryOption()] });
+
+	it('shows readable labels and selects Auto by default', () => {
+		render(<AgentConfigPanel {...createDefaultProps({ agent: codexAgent() })} />);
+
+		const select = screen.getByRole('combobox', { name: 'Reasoning Summary' }) as HTMLSelectElement;
+		expect(Array.from(select.options).map((o) => [o.value, o.textContent])).toEqual([
+			['auto', 'Auto (recommended)'],
+			['concise', 'Concise'],
+			['detailed', 'Detailed'],
+			['none', 'None'],
+			['inherit', 'Codex config (exec turns only)'],
+		]);
+		expect(select.value).toBe('auto');
+	});
+
+	it('shows a stored legacy empty value as Auto, which is what it sends', () => {
+		render(
+			<AgentConfigPanel
+				{...createDefaultProps({ agent: codexAgent(), agentConfig: { reasoningSummary: '' } })}
+			/>
+		);
+
+		const select = screen.getByRole('combobox', { name: 'Reasoning Summary' }) as HTMLSelectElement;
+		expect(select.value).toBe('auto');
 	});
 });
 

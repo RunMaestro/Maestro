@@ -13,6 +13,7 @@
 
 import fs from 'fs';
 import path from 'path';
+import { CACHEDIR_TAG_FILE } from '../../shared/cacheDirTag';
 
 /**
  * chokidar options for a watcher that only needs the top level or two of a
@@ -88,17 +89,14 @@ export interface WatchIgnoreOptions {
 	 * passing the matcher. Answers are cached per folder (see
 	 * {@link TAGGED_CACHE_DIR_RECHECK_MS}).
 	 */
-	skipTaggedCacheDirs?: boolean;
+	skipCacheTaggedDirs?: boolean;
 	/**
 	 * Tagged folders with one of these names are kept even with
-	 * `skipTaggedCacheDirs` on: a glob that names `target` asked for it.
+	 * `skipCacheTaggedDirs` on: a glob that names `target` asked for it.
 	 * Compared case-insensitively.
 	 */
 	keepTaggedDirNames?: readonly string[];
 }
-
-/** The file that marks a directory as a cache (https://bford.info/cachedir/). */
-export const CACHE_DIR_TAG_FILE = 'CACHEDIR.TAG';
 
 /**
  * Whether `dir` is a tagged cache directory: one holding a `CACHEDIR.TAG` file.
@@ -112,7 +110,7 @@ export const CACHE_DIR_TAG_FILE = 'CACHEDIR.TAG';
  */
 export function isTaggedCacheDir(dir: string): boolean {
 	try {
-		return fs.statSync(path.join(dir, CACHE_DIR_TAG_FILE)).isFile();
+		return fs.statSync(path.join(dir, CACHEDIR_TAG_FILE)).isFile();
 	} catch {
 		return false;
 	}
@@ -126,7 +124,7 @@ export function isTaggedCacheDir(dir: string): boolean {
 export const TAGGED_CACHE_DIR_RECHECK_MS = 10_000;
 
 /** The `stats` chokidar passes once it has stat'ed a path; absent on the first check. */
-type WatchStats = { isFile(): boolean };
+type WatchStats = { isFile(): boolean; isDirectory?(): boolean };
 
 /**
  * chokidar `ignored` matcher scoped to what lies BELOW `root` (see
@@ -148,7 +146,7 @@ export function ignoreUnderRoot(
 	const skipDirs = new Set((options.skipDirNames ?? []).map((name) => name.toLowerCase()));
 	const extensions = options.onlyFileExtensions;
 	const skipDotfiles = options.skipDotfiles ?? true;
-	const skipTaggedCacheDirs = options.skipTaggedCacheDirs ?? false;
+	const skipCacheTaggedDirs = options.skipCacheTaggedDirs ?? false;
 	const keepTagged = new Set((options.keepTaggedDirNames ?? []).map((name) => name.toLowerCase()));
 	// Folder -> `true` (tagged, forever) or the time an untagged answer expires.
 	const tagCache = new Map<string, true | number>();
@@ -180,7 +178,7 @@ export function ignoreUnderRoot(
 			// A wanted extension still falls through: a `.md` file inside a
 			// tagged folder is skipped like the rest of that folder.
 		}
-		if (skipTaggedCacheDirs) {
+		if (skipCacheTaggedDirs) {
 			// Each folder from the root's child down to the path's parent, plus the
 			// path itself once chokidar has stat'ed it as a directory.
 			const segments = rel.split(path.sep);
@@ -190,6 +188,11 @@ export function ignoreUnderRoot(
 				dir = path.join(dir, segments[i]);
 				if (keepTagged.has(segments[i].toLowerCase())) continue;
 				if (isTagged(dir)) return true;
+			}
+			// Check an unstat'ed path itself too, but do not cache it: it may be a
+			// file, and the cache should only hold answers for known directories.
+			if (!stats && !keepTagged.has(path.basename(absPath).toLowerCase())) {
+				return isTaggedCacheDir(absPath);
 			}
 		}
 		return false;
