@@ -17,13 +17,10 @@ import { mockTheme } from '../../../helpers/mockTheme';
  * band at the bottom of the pane. Rich documents scroll the column itself and
  * keep the padding; self-scrolling tiers get the full height.
  */
-vi.mock('../../../../renderer/components/FilePreview/markdownEditor', () => ({
-	MarkdownEditor: React.forwardRef<unknown, { value: string; onChange: (v: string) => void }>(
-		({ value, onChange }, _ref) => (
-			<textarea value={value} onChange={(e) => onChange(e.target.value)} />
-		)
-	),
-}));
+vi.mock('../../../../renderer/components/FilePreview/markdownEditor', async () => {
+	const { markdownEditorModuleMock } = await import('../../../helpers/mockMarkdownEditor');
+	return markdownEditorModuleMock();
+});
 
 vi.mock('../../../../renderer/components/ParquetViewer', () => ({
 	ParquetViewer: React.forwardRef<unknown, { filePath: string }>(
