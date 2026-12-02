@@ -11,7 +11,9 @@
  * that builds a recursive watch tree.
  */
 
+import { existsSync } from 'fs';
 import path from 'path';
+import { CACHEDIR_TAG_FILE } from '../../shared/cacheDirTag';
 
 /**
  * chokidar options for a watcher that only needs the top level or two of a
@@ -69,6 +71,12 @@ export interface WatchIgnoreOptions {
 	 */
 	skipDirNames?: readonly string[];
 	/**
+	 * Skip any folder below the root that holds a `CACHEDIR.TAG` (cargo
+	 * `target/`, a `CARGO_HOME`, other tagged build caches). Costs one
+	 * synchronous existence check per folder chokidar is about to walk.
+	 */
+	skipCacheTaggedDirs?: boolean;
+	/**
 	 * When set, a FILE whose name ends in none of these (lowercase, with the
 	 * dot: `.md`) is ignored. Directories are still walked, so a matching file
 	 * deeper down is still seen.
@@ -77,7 +85,7 @@ export interface WatchIgnoreOptions {
 }
 
 /** The `stats` chokidar passes once it has stat'ed a path; absent on the first check. */
-type WatchStats = { isFile(): boolean };
+type WatchStats = { isFile(): boolean; isDirectory?(): boolean };
 
 /**
  * chokidar `ignored` matcher scoped to what lies BELOW `root` (see
@@ -112,6 +120,10 @@ export function ignoreUnderRoot(
 		if (extensions && stats?.isFile()) {
 			const lower = testPath.toLowerCase();
 			return !extensions.some((ext) => lower.endsWith(ext));
+		}
+		// Unstat'ed paths are checked too: for a file the lookup simply misses.
+		if (options.skipCacheTaggedDirs && !stats?.isFile()) {
+			return existsSync(path.join(testPath, CACHEDIR_TAG_FILE));
 		}
 		return false;
 	};

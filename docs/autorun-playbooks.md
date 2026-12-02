@@ -456,6 +456,16 @@ If the file changes on disk while you have unsaved edits (an agent, a sync tool,
 
 **Note**: Switching documents discards unsaved changes. Save before switching if you want to preserve your edits.
 
+## What the Document List Skips
+
+The Auto Run panel lists every `.md` file under your Auto Run folder, including subfolders, except in places that never hold a playbook:
+
+- Hidden files and folders (names starting with `.`).
+- Dependency trees: `node_modules` and `__pycache__`.
+- Any folder that contains a `CACHEDIR.TAG` file. Build tools put this marker in the cache and output folders they create, such as Cargo's `target/` and a `CARGO_HOME`. An agent that builds code inside its `Working/` scratch folder can leave over a million files there, and without the marker every one of them would be walked and watched on each load.
+
+The same rules apply over SSH and in `maestro-cli`. The marker in your Auto Run folder itself is ignored, so the folder you picked is always listed.
+
 ## Image Support
 
 Paste images directly into your documents. Images are saved to an `images/` subfolder with relative paths for portability.
