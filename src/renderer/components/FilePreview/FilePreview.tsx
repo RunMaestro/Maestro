@@ -1726,6 +1726,17 @@ export const FilePreview = React.memo(
 			setShowTocOverlay(false);
 		}, [file?.path]); // Run on mount and when navigating to a different file
 
+		// Data viewers (Parquet, SQLite) own their own filter boxes and do not use
+		// the text find bar. Close any open text search when switching into one so
+		// Escape reaches the viewer or overlay instead of closing a hidden bar.
+		useEffect(() => {
+			if (!isDataViewer || !searchOpen) return;
+			setSearchOpen(false);
+			setSearchQuery('');
+			setSearchMode('text');
+			setJqError(null);
+		}, [isDataViewer, searchOpen, setSearchOpen, setSearchQuery]);
+
 		// Helper to handle escape key - shows confirmation modal if there are unsaved changes
 		// In tab mode: Escape only closes internal UI (search, TOC), not the tab itself
 		// Tabs close via Cmd+W or clicking the close button, not Escape
@@ -2408,7 +2419,7 @@ export const FilePreview = React.memo(
 						</div>
 					)}
 					{/* Floating Search */}
-					{searchOpen && (
+					{searchOpen && !isDataViewer && (
 						<div className="sticky top-0 z-10 shrink-0 pb-4" ref={jqHelpRef}>
 							<div className="relative">
 								<div className="flex items-center gap-2">

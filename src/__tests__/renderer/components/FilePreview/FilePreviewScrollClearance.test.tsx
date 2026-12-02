@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, fireEvent } from '@testing-library/react';
 import { FilePreview } from '../../../../renderer/components/FilePreview';
 import { LayerStackProvider } from '../../../../renderer/contexts/LayerStackContext';
 import { FLOATING_CONTROLS_CLEARANCE_PX } from '../../../../renderer/components/FilePreview/shared/floatingControls';
@@ -112,4 +112,63 @@ describe('FilePreview floating-controls clearance', () => {
 		expect(column.className).toContain('overflow-hidden');
 		expect(column.style.paddingBottom).toBe('');
 	});
+
+	it.each([
+		{
+			label: 'SQLite',
+			name: 'app.db',
+			content: buildSqlitePreviewMarker('/test/app.db'),
+			stubTestId: 'sqlite-viewer-stub',
+		},
+		{
+			label: 'Parquet',
+			name: 'events.parquet',
+			content: buildParquetPreviewMarker('/test/events.parquet'),
+			stubTestId: 'parquet-viewer-stub',
+		},
+	])(
+		'closes and hides an open find bar when switching from text to $label, and keeps it closed on switch back',
+		({ name, content, stubTestId }) => {
+			const onClose = vi.fn();
+			const buildTree = (file: { name: string; content: string; path: string }) => (
+				<LayerStackProvider>
+					<FilePreview
+						file={file}
+						onClose={onClose}
+						theme={mockTheme}
+						markdownEditMode={false}
+						setMarkdownEditMode={vi.fn()}
+						shortcuts={{}}
+					/>
+				</LayerStackProvider>
+			);
+
+			const textFile = {
+				name: 'notes.md',
+				content: '# Title\n\nSome text.\n',
+				path: '/test/notes.md',
+			};
+			const { container, rerender } = render(buildTree(textFile));
+
+			// Open the find bar on the text file.
+			fireEvent.keyDown(container.firstElementChild as HTMLElement, {
+				key: 'f',
+				ctrlKey: true,
+			});
+			expect(screen.getByPlaceholderText(/search in file/i)).toBeInTheDocument();
+
+			// Switch to the data viewer in the same preview instance.
+			rerender(buildTree({ name, content, path: `/test/${name}` }));
+			expect(screen.getByTestId(stubTestId)).toBeInTheDocument();
+			expect(screen.queryByPlaceholderText(/search in file/i)).not.toBeInTheDocument();
+
+			// Escape must not be swallowed by a hidden find bar; in overlay mode it closes the preview.
+			fireEvent.keyDown(container.firstElementChild as HTMLElement, { key: 'Escape' });
+			expect(onClose).toHaveBeenCalledTimes(1);
+
+			// Switching back to a text file keeps the find bar closed.
+			rerender(buildTree(textFile));
+			expect(screen.queryByPlaceholderText(/search in file/i)).not.toBeInTheDocument();
+		}
+	);
 });
