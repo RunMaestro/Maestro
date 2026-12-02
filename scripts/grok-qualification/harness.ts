@@ -8260,7 +8260,6 @@ const runInputLeg: SessionLegRunner = async (spec, s, r) => {
 					host: 'local',
 					configGeneration: 'qualify-e03',
 					target: 'local',
-					native: { qualified: true },
 				}
 			);
 			const missing = route.ok ? [] : [...route.missing];

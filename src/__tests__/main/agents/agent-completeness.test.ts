@@ -231,7 +231,6 @@ import {
 } from '../../../shared/maestro-lib/providers/capabilities';
 import {
 	GROK_ACP_PORT_SUPPORT,
-	grokNativeStateFor,
 	isGrokRouteDecisionCurrent,
 	selectGrokRoute,
 	type GrokRouteSnapshot,
@@ -765,10 +764,9 @@ describe('Agent Completeness', () => {
 			expect(def?.batchModeArgs).toEqual(def?.yoloModeArgs);
 		});
 
-		// The route selector over the finalized registry. The native route is tolerant:
-		// an unlisted or unknown binary is attempted (`unverified`), and only a version
-		// recorded as broken is refused (`rejected`). A version list can go stale between
-		// Grok releases, so refusing every unlisted version would block working installs.
+		// The route selector over the finalized registry. The native headless route has no
+		// version gate: an unlisted binary is attempted, and only the permission and consent
+		// gaps refuse it. A version list goes stale between Grok releases.
 		describe('route selection over the finalized registry', () => {
 			const caps = getAgentCapabilities('grok');
 			const versions = [
@@ -789,7 +787,6 @@ describe('Agent Completeness', () => {
 				host: 'host-a',
 				configGeneration: 'gen-1',
 				target: 'local',
-				native: { state: grokNativeStateFor(version) },
 				...overrides,
 			});
 			const negotiated = (version: string) => ({
@@ -800,26 +797,24 @@ describe('Agent Completeness', () => {
 				commands: true,
 			});
 
-			it.each(versions)(
-				'attempts the native headless route for binary %s (not refused)',
-				(version) => {
-					const result = selectGrokRoute(
-						{ permissionMode: 'readonly', consent: 'none' },
-						snapshotFor(version)
-					);
-					expect(result.ok).toBe(true);
-				}
-			);
-
-			it('refuses the native headless route only for a version recorded as broken', () => {
+			it.each(versions)('attempts the native headless route for binary %s', (version) => {
 				const result = selectGrokRoute(
 					{ permissionMode: 'readonly', consent: 'none' },
-					{ ...snapshotFor('9.9.9'), native: { state: 'rejected' } }
+					snapshotFor(version)
+				);
+				expect(result.ok).toBe(true);
+				expect(result.route).toBe('native-headless');
+			});
+
+			it('refuses a native Standard request for its permission round trip only', () => {
+				const result = selectGrokRoute(
+					{ requested: 'native-headless', permissionMode: 'standard', consent: 'interactive' },
+					snapshotFor(GROK_CAPABILITY_EVIDENCE.candidateVersion)
 				);
 				expect(result.ok).toBe(false);
 				if (result.ok) return;
 				expect(result.route).toBe('native-headless');
-				expect(result.missing).toContain('native-unqualified');
+				expect(result.missing).toEqual(['permission-round-trip']);
 			});
 
 			it('binds ACP to the version the process negotiated, never an older binary', () => {
