@@ -96,16 +96,18 @@ describe('FilterableSelect', () => {
 		expect(document.activeElement).toBe(trigger);
 	});
 
-	it('leaves Enter, Escape, and the arrows to an IME while it composes', () => {
-		const { open, onChange } = setup();
+	it('leaves Enter, Escape, and the arrows to an IME while it composes without reaching the host', () => {
+		const { open, onChange, hostKeyDown } = setup();
 		const { input } = open();
 
 		fireEvent.keyDown(input, { key: 'ArrowDown', isComposing: true });
 		fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
 		fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 });
 		fireEvent.keyDown(input, { key: 'Escape', isComposing: true });
+		fireEvent.keyDown(input, { key: 'Escape', keyCode: 229 });
 
 		expect(onChange).not.toHaveBeenCalled();
+		expect(hostKeyDown).not.toHaveBeenCalled();
 		expect(screen.getByTestId('select-menu')).toBeTruthy();
 		expect(document.activeElement).toBe(input);
 

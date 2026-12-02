@@ -43,6 +43,7 @@ import { substituteTemplateVariables, type TemplateContext } from '../../shared/
 import { buildCueTemplateContext } from './cue-template-context-builder';
 import { runMaestroCliSend } from './cue-cli-executor';
 import type { CueTurnSettings } from '../../shared/cue/turn-settings';
+import { CUE_DROP_COALESCE_WINDOW_MS, createCueDropCoalescer } from './cue-drop-coalescer';
 
 /** Cap on persisted error_message length - enough to carry an agent error
  *  envelope / stderr tail without bloating the journal DB. */
@@ -363,6 +364,18 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 	// no-self-overlap rule explicit and independent of the slot count, while
 	// still letting DIFFERENT subscriptions run in parallel up to max_concurrent.
 	const activeRootKeys = new Set<string>();
+
+	// Per-event queue lines repeat once per trigger during a storm, so each
+	// report kind is logged once per agent and then summarized per window.
+	const burstLog = createCueDropCoalescer<string>((message, count) =>
+		deps.onLog(
+			'cue',
+			count > 1
+				? `${message} (${count} more in the last ${CUE_DROP_COALESCE_WINDOW_MS / 1000}s)`
+				: message
+		)
+	);
+	const logBurst = (key: string, message: string) => burstLog.record(key, message);
 
 	/** Set by the drain (see `setDraining`): queue everything, start nothing. */
 	let draining = false;
@@ -1213,8 +1226,8 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 				// self-overlap guard (a slot was free) so the wait isn't
 				// mistaken for a concurrency-limit backlog.
 				if (!draining && sameRootActive && currentCount < maxConcurrent) {
-					deps.onLog(
-						'cue',
+					logBurst(
+						`${sessionId}:serializing:${subscriptionName}`,
 						`[CUE] "${subscriptionName}" already running - serializing re-trigger (slot free, same-subscription overlap blocked)`
 					);
 				}
@@ -1231,8 +1244,8 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 						queuedAt: queuedAtOverride ?? Date.now(),
 						outcome: 'incoming-rejected',
 					});
-					deps.onLog(
-						'cue',
+					logBurst(
+						`${sessionId}:queue-disabled`,
 						`[CUE] Queue disabled for "${sessionName}" (queue_size=${queueSize}), dropping incoming event`
 					);
 					return false;
@@ -1256,8 +1269,8 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 							queuedAt: queuedAtOverride ?? Date.now(),
 							outcome: 'incoming-rejected',
 						});
-						deps.onLog(
-							'cue',
+						logBurst(
+							`${sessionId}:durable-rejected`,
 							`[CUE] Queue full for "${sessionName}" and durable admission prevents eviction, dropping incoming event`
 						);
 						return false;
@@ -1273,7 +1286,10 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 					// persistence and in-memory stay in lockstep.
 					if (dropped.persistId) deps.queuePersistence?.remove(dropped.persistId);
 					queue.shift();
-					deps.onLog('cue', `[CUE] Queue full for "${sessionName}", dropping oldest event`);
+					logBurst(
+						`${sessionId}:oldest-evicted`,
+						`[CUE] Queue full for "${sessionName}", dropping oldest event`
+					);
 				}
 
 				const persistId = deps.queuePersistence ? crypto.randomUUID() : undefined;
@@ -1318,8 +1334,8 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 					}
 				}
 
-				deps.onLog(
-					'cue',
+				logBurst(
+					`${sessionId}:${draining ? 'deferred' : 'queued'}`,
 					draining
 						? `[CUE] Event deferred for "${sessionName}" (engine draining, ${queue.length} in queue)`
 						: `[CUE] Event queued for "${sessionName}" (${queue.length}/${queueSize} in queue, ${currentCount}/${maxConcurrent} concurrent)`
@@ -1533,6 +1549,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 		},
 
 		discardInMemory(): void {
+			burstLog.flush();
 			for (const [runId, run] of activeRuns) {
 				cancelLaunch(runId, run);
 				deps.onAllowSleep?.(`cue:run:${runId}`);
@@ -1638,6 +1655,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 		},
 
 		reset(): void {
+			burstLog.flush();
 			// A run forgotten here must not start a process afterwards either.
 			for (const [runId, run] of activeRuns) {
 				cancelLaunch(runId, run);

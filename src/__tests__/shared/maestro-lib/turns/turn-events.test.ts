@@ -63,6 +63,25 @@ describe('createTurnEventMapper', () => {
 		]);
 	});
 
+	it('says labeled Codex commentary as thinking that is also answer text, as the desktop does', () => {
+		const { out } = run(
+			[
+				{
+					type: 'text',
+					text: 'Checking the scanner.',
+					isPartial: true,
+					responsePhase: 'commentary',
+				},
+				{ type: 'result', text: 'Fixed.', responsePhase: 'final' },
+			],
+			{ agentId: 'codex' }
+		);
+		expect(out).toEqual([
+			{ kind: 'thinking', text: 'Checking the scanner.', answer: true },
+			{ kind: 'text', text: 'Fixed.' },
+		]);
+	});
+
 	it('says no thinking for Copilot, whose deltas the desktop never shows as thinking', () => {
 		const { out } = run(
 			[

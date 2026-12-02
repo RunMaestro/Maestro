@@ -8,6 +8,7 @@ import { createIpcHandler, createHandler, CreateHandlerOptions } from '../../uti
 import { resolveDirentType } from '../../utils/dirent-utils';
 import { WINDOWS_LOCKED_SYSTEM_FILES, ignoreUnderRoot } from '../../utils/watcher-ignore';
 import { LOCAL_IGNORE_DEFAULTS } from '../../../shared/globUtils';
+import { isCacheTaggedListing, withoutCacheTaggedPaths } from '../../../shared/cacheDirTag';
 import { SshRemoteConfig, PlaybookStatus } from '../../../shared/types';
 import { MaestroSettings } from './persistence';
 import { createSafeSend } from '../../utils/safe-send';
@@ -184,6 +185,11 @@ async function scanDirectory(
 
 	const entries = await fs.readdir(dirPath, { withFileTypes: true });
 	const nodes: TreeNode[] = [];
+	// A build or cache folder (cargo `target/`, a `CARGO_HOME`) holds no playbook
+	// and can hold a million files; stop at its CACHEDIR.TAG. Never the root.
+	if (relativePath && isCacheTaggedListing(entries.map((entry) => entry.name))) {
+		return nodes;
+	}
 
 	// Resolve symlinks so symlinked folders/files are classified by target type.
 	// Broken symlinks are skipped (they can't contribute .md files).
@@ -325,7 +331,11 @@ async function scanDirectoryRemote(
 		return [];
 	}
 
-	const markdownPaths = result.data.files.filter((file) => file.toLowerCase().endsWith('.md'));
+	// The `find` cannot prune a folder by what it contains, so tagged cache
+	// folders are dropped here, matching the local scan.
+	const markdownPaths = withoutCacheTaggedPaths(result.data.files).filter((file) =>
+		file.toLowerCase().endsWith('.md')
+	);
 	return buildTreeFromMarkdownPaths(markdownPaths);
 }
 
@@ -366,7 +376,8 @@ function validatePathWithinFolder(filePath: string, folderPath: string): boolean
  */
 async function checkForMarkdownFiles(
 	dirPath: string,
-	visitedRealPaths: Set<string> = new Set()
+	visitedRealPaths: Set<string> = new Set(),
+	isRoot = true
 ): Promise<boolean> {
 	const realPath =
 		typeof (fs as any).realpath === 'function'
@@ -378,6 +389,9 @@ async function checkForMarkdownFiles(
 	visitedRealPaths.add(realPath);
 
 	const entries = await fs.readdir(dirPath, { withFileTypes: true });
+	if (!isRoot && isCacheTaggedListing(entries.map((entry) => entry.name))) {
+		return false;
+	}
 
 	for (const entry of entries) {
 		// Skip hidden files/folders and dependency trees
@@ -395,7 +409,7 @@ async function checkForMarkdownFiles(
 
 		if (resolved.isDirectory) {
 			// Recursively check subdirectory (follows symlinked folders)
-			const hasFiles = await checkForMarkdownFiles(fullPath, visitedRealPaths);
+			const hasFiles = await checkForMarkdownFiles(fullPath, visitedRealPaths, false);
 			if (hasFiles) {
 				return true;
 			}
@@ -1057,10 +1071,11 @@ export function registerAutorunHandlers(
 					const watcher = chokidar.watch(folderPath, {
 						ignored: [
 							// Below the root only (it usually sits inside `.maestro`): dotfiles,
-							// dependency trees, and any file that is not `.md`, which the
+							// dependency trees, tagged cache folders, and any file that is not `.md`, which the
 							// handlers below would discard anyway. See ignoreUnderRoot.
 							ignoreUnderRoot(folderPath, {
 								skipDirNames: LOCAL_IGNORE_DEFAULTS,
+								skipCacheTaggedDirs: true,
 								onlyFileExtensions: ['.md'],
 							}),
 							WINDOWS_LOCKED_SYSTEM_FILES,

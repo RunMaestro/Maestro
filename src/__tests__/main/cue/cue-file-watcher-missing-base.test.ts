@@ -249,6 +249,12 @@ describe('staticWatchBase', () => {
 		['**/*.md', ''],
 		['{a,b}/*.md', ''],
 		['src/**/*.ts', 'src'],
+		['!docs/**/*.md', ''],
+		['!docs/readme.md', ''],
+		['!!docs/**/*.md', 'docs'],
+		['!!docs/readme.md', 'docs'],
+		['!!!docs/**/*.md', ''],
+		['!(docs)/**/*.md', ''],
 	])('%s -> %j', (glob, base) => {
 		expect(staticWatchBase(glob)).toBe(base);
 	});

@@ -16,6 +16,8 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 import { countMarkdownTasks } from '../../markdownTaskScan';
+import { isCacheTaggedListing } from '../../cacheDirTag';
+import { LOCAL_IGNORE_DEFAULTS } from '../../globUtils';
 import { PLAYBOOKS_DIR } from '../../maestro-paths';
 import { validateAutoRunDocument, type AutoRunIssue } from './validate';
 
@@ -61,6 +63,7 @@ export type AutoRunListing =
 
 const MARKDOWN_EXT = '.md';
 const BACKUP_SUFFIX = '.backup.md';
+const SKIPPED_DIR_NAMES = new Set(LOCAL_IGNORE_DEFAULTS.map((name) => name.toLowerCase()));
 
 function isDocumentFile(name: string): boolean {
 	const lower = name.toLowerCase();
@@ -73,9 +76,14 @@ function collect(dir: string, prefix: string, seen: Set<string>, out: AutoRunDoc
 	if (seen.has(real)) return;
 	seen.add(real);
 
-	const entries = fs
-		.readdirSync(dir, { withFileTypes: true })
-		.filter((entry) => !entry.name.startsWith('.'))
+	const listing = fs.readdirSync(dir, { withFileTypes: true });
+	// Same scope as the desktop scan: a tagged build or cache folder (cargo
+	// `target/`, a `CARGO_HOME`) and dependency trees hold no playbook. Never the root.
+	if (prefix && isCacheTaggedListing(listing.map((entry) => entry.name))) return;
+	const entries = listing
+		.filter(
+			(entry) => !entry.name.startsWith('.') && !SKIPPED_DIR_NAMES.has(entry.name.toLowerCase())
+		)
 		.sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
 
 	for (const entry of entries) {

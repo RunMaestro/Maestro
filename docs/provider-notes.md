@@ -163,14 +163,14 @@ For [SSH remote agents](/ssh-remote-execution), maestro-p must be installed on t
 
 ### App Server Transport
 
-Maestro runs a Codex agent's turns through `codex app-server` by default. It keeps a live connection to the running turn, which streams the model's reasoning into the Thinking display and makes the **Steer** button available on a queued message: Maestro hands the message to the turn already in progress, and Codex folds it into its work instead of waiting for the turn to end.
+Maestro runs a Codex agent's turns through `codex app-server` by default. It keeps a live connection to the running turn, which streams the model's reasoning summary and its progress notes ("I'll check the scanner first", "the cause is confirmed") into the Thinking display, and makes the **Steer** button available on a queued message: Maestro hands the message to the turn already in progress, and Codex folds it into its work instead of waiting for the turn to end.
 
 To run an agent through `codex exec` instead:
 
 - **Agent settings:** set **Codex Transport** to **codex exec** in the New Agent or Edit Agent dialog.
 - **CLI:** `maestro-cli update-agent <agent-id> --codex-transport exec` (use `app-server` to switch back).
 
-`codex exec` never shows reasoning and cannot be steered. Prompts with attached images and Auto Run, Maestro Cue, and `maestro-cli` batch runs use `codex exec` on either setting. [SSH remote](/ssh-remote-execution) agents run the app server on the remote host.
+`codex exec` never shows reasoning or progress notes, and cannot be steered. The notes follow the tab's Thinking setting like any other thinking text; the reply is always the turn's final answer, and a turn stopped before its answer keeps the notes as its reply. Prompts with attached images and Auto Run, Maestro Cue, and `maestro-cli` batch runs use `codex exec` on either setting. [SSH remote](/ssh-remote-execution) agents run the app server on the remote host.
 
 If the app server cannot start (an older Codex build, or a handshake error), Maestro runs the turn on `codex exec` automatically. Conversations carry over in both directions, because both transports share the same Codex session.
 

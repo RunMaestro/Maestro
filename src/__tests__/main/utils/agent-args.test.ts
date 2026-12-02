@@ -1256,7 +1256,14 @@ describe('applyAgentConfigOverrides', () => {
 				applyAgentConfigOverrides(getAgentDefinition('codex'), ['exec', '--json'], {
 					agentConfigValues: { reasoningEffort: 'high' },
 				}).args
-			).toEqual(['exec', '--json', '-c', 'model_reasoning_effort="high"']);
+			).toEqual([
+				'exec',
+				'--json',
+				'-c',
+				'model_reasoning_effort="high"',
+				'-c',
+				'model_reasoning_summary="auto"',
+			]);
 			expect(
 				applyAgentConfigOverrides(getAgentDefinition('antigravity'), [], {
 					agentConfigValues: { model: 'ordinary-model', effort: 'high' },
@@ -1278,8 +1285,30 @@ describe('applyAgentConfigOverrides', () => {
 		const baseArgs = ['exec', '--json'];
 		const codex = () => getAgentDefinition('codex');
 
-		it('inherits the Codex reasoning summary default until explicitly configured', () => {
-			expect(applyAgentConfigOverrides(codex(), baseArgs, {}).args).toEqual(baseArgs);
+		it('requests auto reasoning summaries until explicitly configured', () => {
+			expect(applyAgentConfigOverrides(codex(), baseArgs, {}).args).toEqual([
+				...baseArgs,
+				'-c',
+				'model_reasoning_summary="auto"',
+			]);
+		});
+
+		// A stored value wins over the option default, and the old default '' is
+		// stored on many agents; it must resolve to auto, not to no flag.
+		it('resolves a stored legacy empty reasoning summary to auto', () => {
+			expect(
+				applyAgentConfigOverrides(codex(), baseArgs, {
+					agentConfigValues: { reasoningSummary: '' },
+				}).args
+			).toEqual([...baseArgs, '-c', 'model_reasoning_summary="auto"']);
+		});
+
+		it('sends no reasoning summary flag for inherit', () => {
+			expect(
+				applyAgentConfigOverrides(codex(), baseArgs, {
+					agentConfigValues: { reasoningSummary: 'inherit' },
+				}).args
+			).toEqual(baseArgs);
 		});
 
 		it.each(['auto', 'concise', 'detailed', 'none'])(
@@ -1295,7 +1324,7 @@ describe('applyAgentConfigOverrides', () => {
 
 		// Codex refuses to load its config on an unknown variant, so a bad stored
 		// value must drop the flag rather than break every spawn.
-		it.each(['', 'invalid', ' auto ', null, 42])(
+		it.each(['invalid', ' auto ', 'auto" --foo', null, 42])(
 			'drops unsupported stored reasoning summary %s',
 			(reasoningSummary) => {
 				expect(

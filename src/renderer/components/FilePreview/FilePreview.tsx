@@ -691,7 +691,7 @@ export const FilePreview = React.memo(
 		// HTML render and Mermaid come before the tier branches and stay Rich.
 		const previewOwnsScroller =
 			!isImage &&
-			!isParquet &&
+			!isDataViewer &&
 			!isBinary &&
 			!isTablePane &&
 			((isEditableText && markdownEditMode) ||
@@ -1779,6 +1779,17 @@ export const FilePreview = React.memo(
 			openRequestedDocumentChat();
 		}, [openRequestedDocumentChat]);
 
+		// Data viewers (Parquet, SQLite) own their own filter boxes and do not use
+		// the text find bar. Close any open text search when switching into one so
+		// Escape reaches the viewer or overlay instead of closing a hidden bar.
+		useEffect(() => {
+			if (!isDataViewer || !searchOpen) return;
+			setSearchOpen(false);
+			setSearchQuery('');
+			setSearchMode('text');
+			setJqError(null);
+		}, [isDataViewer, searchOpen, setSearchOpen, setSearchQuery]);
+
 		// Helper to handle escape key - shows confirmation modal if there are unsaved changes
 		// In tab mode: Escape only closes internal UI (search, TOC), not the tab itself
 		// Tabs close via Cmd+W or clicking the close button, not Escape
@@ -2433,9 +2444,9 @@ export const FilePreview = React.memo(
 				<div
 					ref={contentRef}
 					onContextMenu={handlePreviewContextMenu}
-					// The parquet viewer is a full-height application pane with its
-					// own virtualized scroller and a pinned footer, so it takes the
-					// content box edge to edge. The CSV / JSONL tables keep the
+					// Data viewers (Parquet, SQLite) are full-height application panes
+					// with their own virtualized scrollers and pinned footers, so they
+					// take the content box edge to edge. The CSV / JSONL tables keep the
 					// padding but scroll themselves, so the column stacks the find
 					// bar over them instead of scrolling. Every other view is a
 					// document in this padded column. A Rich document scrolls the
@@ -2456,7 +2467,7 @@ export const FilePreview = React.memo(
 					}
 					style={
 						{
-							...(!isParquet &&
+							...(!isDataViewer &&
 								!isTablePane && {
 									paddingBottom: previewOwnsScroller ? 0 : FLOATING_CONTROLS_CLEARANCE_PX,
 								}),
@@ -2500,7 +2511,7 @@ export const FilePreview = React.memo(
 						</div>
 					)}
 					{/* Floating Search */}
-					{searchOpen && (
+					{searchOpen && !isDataViewer && (
 						<div className="sticky top-0 z-10 shrink-0 pb-4" ref={jqHelpRef}>
 							<div className="relative">
 								<div className="flex items-center gap-2">
