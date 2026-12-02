@@ -986,7 +986,11 @@ export class StdoutHandler {
 			// One rule with a Federation host's turn mapper (`partialTextRoute()`): which partials
 			// are a thinking chunk, and which are answer text. Reasoning is internal thinking, never
 			// in the final response text: only message content goes into streamedText.
-			const route = partialTextRoute(managedProcess.toolType, event.isReasoning);
+			const route = partialTextRoute(
+				managedProcess.toolType,
+				event.isReasoning,
+				event.responsePhase
+			);
 			if (route.thinking) {
 				// Flagged when it is also answer text, so a Federation client draws a cut turn's
 				// streamed answer as its reply, as this desktop does (R58).
