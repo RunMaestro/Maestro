@@ -148,7 +148,8 @@ function listMatchingFiles(projectRoot: string, watchGlob: string): MatchingFile
 				walk(fullPath);
 			} else if (entry.isFile()) {
 				const relPath = path.relative(rootAbs, fullPath);
-				if (isMatch(relPath)) results.files.push(relPath);
+				// Globs use forward slashes; keep native paths for reads and hash tracking.
+				if (isMatch(relPath.split(path.sep).join('/'))) results.files.push(relPath);
 			}
 		}
 	};
