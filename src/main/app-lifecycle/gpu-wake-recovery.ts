@@ -21,9 +21,19 @@
  * legitimately flat (a collapsed Left Bar, a full-window overlay), and that
  * would restart a healthy GPU process on every wake. A painted window always
  * holds some text or a border, so the whole of it is never one color.
+ *
+ * Two guards keep the cure from being worse than the bug. On 2026-12-01 a
+ * closed lid bounced the Mac through six short wakes in 13 minutes; each one
+ * probed, timed out, and killed the GPU process, and on the sixth Chromium
+ * logged "GPU process isn't usable. Goodbye." and exited the whole app.
+ *   1. Nothing is probed until a person is at the machine (screen unlocked,
+ *      recent input). A wake nobody is watching costs nothing, and a suspend
+ *      cancels the wait.
+ *   2. Restarts are budgeted well under what Chromium was seen to tolerate.
+ *      Past the budget the window is left as it is and the log says so.
  */
 
-import { app } from 'electron';
+import { app, powerMonitor } from 'electron';
 import type { BrowserWindow, NativeImage } from 'electron';
 import { logger } from '../utils/logger';
 import { isWebContentsAvailable } from '../utils/safe-send';
@@ -44,6 +54,20 @@ export const PROBE_TIMEOUT_MS = 2000;
  */
 export const VERIFY_DELAY_MS = 5000;
 
+/** How often to look for a person after a wake, until one shows up or the system suspends. */
+export const PRESENCE_POLL_MS = 2000;
+
+/** Input within this many seconds, on an unlocked screen, counts as a person being there. */
+export const PRESENCE_IDLE_SECONDS = 10;
+
+/**
+ * At most this many GPU restarts per rolling window. Chromium ended the app on
+ * the sixth kill in 13 minutes; its exact thresholds were not looked up, so
+ * the budget sits far below what was observed.
+ */
+export const MAX_RESTARTS_PER_WINDOW = 2;
+export const RESTART_WINDOW_MS = 60 * 60 * 1000;
+
 export type ProbeVerdict = 'healthy' | 'blank' | 'empty' | 'timeout' | 'error';
 
 export interface ProcessMetricLike {
@@ -59,6 +83,10 @@ export interface GpuWakeRecoveryDeps {
 	killProcess?: (pid: number) => void;
 	/** Defaults to `isMacOS()`. Injected so tests can run on any OS. */
 	isAffectedPlatform?: () => boolean;
+	/** Defaults to `powerMonitor.getSystemIdleState(PRESENCE_IDLE_SECONDS)`. */
+	getIdleState?: () => string;
+	/** Defaults to `Date.now`. */
+	now?: () => number;
 }
 
 export interface GpuWakeRecoveryResult {
@@ -69,6 +97,8 @@ export interface GpuWakeRecoveryResult {
 export interface GpuWakeRecovery {
 	/** Call from `powerMonitor` `resume`. No-op off macOS; idempotent while a probe is pending. */
 	onResume: () => void;
+	/** Call from `powerMonitor` `suspend`. Drops a probe that is still waiting for a person. */
+	onSuspend: () => void;
 	/** Call when the displays wake without a system resume. Same probe, same guards. */
 	onDisplayWake: () => void;
 	/** Probe now and restart the GPU process if the window is blank. */
@@ -115,6 +145,18 @@ export function createGpuWakeRecovery(deps: GpuWakeRecoveryDeps): GpuWakeRecover
 	const getAppMetrics = deps.getAppMetrics ?? (() => app.getAppMetrics());
 	const killProcess = deps.killProcess ?? ((pid: number) => process.kill(pid, 'SIGKILL'));
 	const isAffectedPlatform = deps.isAffectedPlatform ?? isMacOS;
+	const getIdleState =
+		deps.getIdleState ?? (() => powerMonitor.getSystemIdleState(PRESENCE_IDLE_SECONDS));
+	const now = deps.now ?? Date.now;
+
+	/** When each recent restart happened, oldest first. */
+	let restartTimes: number[] = [];
+
+	const restartBudgetLeft = (): boolean => {
+		const cutoff = now() - RESTART_WINDOW_MS;
+		restartTimes = restartTimes.filter((time) => time > cutoff);
+		return restartTimes.length < MAX_RESTARTS_PER_WINDOW;
+	};
 
 	let pendingProbe: NodeJS.Timeout | null = null;
 	let pendingVerify: NodeJS.Timeout | null = null;
@@ -126,6 +168,7 @@ export function createGpuWakeRecovery(deps: GpuWakeRecoveryDeps): GpuWakeRecover
 			logger.warn('No GPU process found to restart', LOG_CONTEXT);
 			return false;
 		}
+		restartTimes.push(now());
 		for (const metric of gpuProcesses) {
 			try {
 				killProcess(metric.pid);
@@ -166,6 +209,13 @@ export function createGpuWakeRecovery(deps: GpuWakeRecoveryDeps): GpuWakeRecover
 				return { verdict, restarted: false };
 			}
 			logger.warn(`Window probe after wake came back ${verdict}`, LOG_CONTEXT);
+			if (!restartBudgetLeft()) {
+				logger.warn(
+					`Leaving the GPU process alone: ${restartTimes.length} restarts in the last hour, and more could make Chromium exit the app`,
+					LOG_CONTEXT
+				);
+				return { verdict, restarted: false };
+			}
 			const restarted = restartGpuProcess();
 			if (restarted) scheduleVerification(win);
 			return { verdict, restarted };
@@ -175,21 +225,41 @@ export function createGpuWakeRecovery(deps: GpuWakeRecoveryDeps): GpuWakeRecover
 		return inFlight;
 	};
 
+	/** Probe once a person is there; until then look again every PRESENCE_POLL_MS. */
+	const probeWhenPresent = () => {
+		pendingProbe = null;
+		// 'locked' and 'idle' both mean nobody is looking at the window. Anything
+		// else ('active', or 'unknown' where the OS cannot say) goes ahead.
+		const state = getIdleState();
+		if (state === 'locked' || state === 'idle') {
+			pendingProbe = setTimeout(probeWhenPresent, PRESENCE_POLL_MS);
+			return;
+		}
+		void recoverNow();
+	};
+
 	const scheduleProbe = () => {
 		if (!isAffectedPlatform()) return;
 		if (pendingProbe) return;
-		pendingProbe = setTimeout(() => {
-			pendingProbe = null;
-			void recoverNow();
-		}, PROBE_DELAY_MS);
+		pendingProbe = setTimeout(probeWhenPresent, PROBE_DELAY_MS);
+	};
+
+	const cancelPendingProbe = () => {
+		if (pendingProbe) clearTimeout(pendingProbe);
+		pendingProbe = null;
 	};
 
 	const dispose = () => {
-		if (pendingProbe) clearTimeout(pendingProbe);
+		cancelPendingProbe();
 		if (pendingVerify) clearTimeout(pendingVerify);
-		pendingProbe = null;
 		pendingVerify = null;
 	};
 
-	return { onResume: scheduleProbe, onDisplayWake: scheduleProbe, recoverNow, dispose };
+	return {
+		onResume: scheduleProbe,
+		onSuspend: cancelPendingProbe,
+		onDisplayWake: scheduleProbe,
+		recoverNow,
+		dispose,
+	};
 }

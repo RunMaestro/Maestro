@@ -18,6 +18,7 @@ const { mockLogger, mockGetAppMetrics } = vi.hoisted(() => ({
 
 vi.mock('electron', () => ({
 	app: { getAppMetrics: mockGetAppMetrics },
+	powerMonitor: { getSystemIdleState: vi.fn(() => 'active') },
 }));
 
 vi.mock('../../../main/utils/logger', () => ({
@@ -27,8 +28,11 @@ vi.mock('../../../main/utils/logger', () => ({
 import {
 	createGpuWakeRecovery,
 	isFlatBitmap,
+	MAX_RESTARTS_PER_WINDOW,
+	PRESENCE_POLL_MS,
 	PROBE_DELAY_MS,
 	PROBE_TIMEOUT_MS,
+	RESTART_WINDOW_MS,
 	VERIFY_DELAY_MS,
 } from '../../../main/app-lifecycle/gpu-wake-recovery';
 
@@ -110,6 +114,7 @@ describe('createGpuWakeRecovery', () => {
 			getAppMetrics: mockGetAppMetrics,
 			killProcess,
 			isAffectedPlatform: () => true,
+			getIdleState: () => 'active',
 			...overrides,
 		});
 	}
@@ -236,6 +241,60 @@ describe('createGpuWakeRecovery', () => {
 		recovery.onDisplayWake();
 		await vi.advanceTimersByTimeAsync(PROBE_DELAY_MS);
 		expect(capturePage).toHaveBeenCalledTimes(1);
+	});
+
+	it('waits for a person before probing, however long the screen stays locked', async () => {
+		capturePage.mockResolvedValue(flatImage());
+		let state = 'locked';
+		const recovery = build({ getIdleState: () => state });
+		recovery.onResume();
+		await vi.advanceTimersByTimeAsync(PROBE_DELAY_MS + PRESENCE_POLL_MS * 30);
+		expect(capturePage).not.toHaveBeenCalled();
+		expect(killProcess).not.toHaveBeenCalled();
+		state = 'active';
+		await vi.advanceTimersByTimeAsync(PRESENCE_POLL_MS);
+		expect(capturePage).toHaveBeenCalledTimes(1);
+		expect(killProcess).toHaveBeenCalledTimes(1);
+	});
+
+	it('does not probe an unlocked machine nobody is using', async () => {
+		capturePage.mockResolvedValue(flatImage());
+		const recovery = build({ getIdleState: () => 'idle' });
+		recovery.onDisplayWake();
+		await vi.advanceTimersByTimeAsync(PROBE_DELAY_MS + PRESENCE_POLL_MS * 5);
+		expect(capturePage).not.toHaveBeenCalled();
+	});
+
+	it('kills nothing across lid-closed wakes that suspend again before anyone is there', async () => {
+		capturePage.mockResolvedValue(flatImage());
+		const recovery = build({ getIdleState: () => 'locked' });
+		for (let wake = 0; wake < 6; wake++) {
+			recovery.onResume();
+			await vi.advanceTimersByTimeAsync(10_000);
+			recovery.onSuspend();
+			await vi.advanceTimersByTimeAsync(60_000);
+		}
+		expect(capturePage).not.toHaveBeenCalled();
+		expect(killProcess).not.toHaveBeenCalled();
+	});
+
+	it('stops restarting once the budget for the window is spent', async () => {
+		capturePage.mockResolvedValue(flatImage());
+		let clock = 1_000_000;
+		const recovery = build({ now: () => clock });
+		for (let i = 0; i < MAX_RESTARTS_PER_WINDOW; i++) {
+			await expect(recovery.recoverNow()).resolves.toEqual({ verdict: 'blank', restarted: true });
+			clock += 60_000;
+		}
+		await expect(recovery.recoverNow()).resolves.toEqual({ verdict: 'blank', restarted: false });
+		expect(killProcess).toHaveBeenCalledTimes(MAX_RESTARTS_PER_WINDOW);
+		expect(mockLogger.warn).toHaveBeenCalledWith(
+			expect.stringContaining('Leaving the GPU process alone'),
+			'GpuWakeRecovery'
+		);
+
+		clock += RESTART_WINDOW_MS;
+		await expect(recovery.recoverNow()).resolves.toEqual({ verdict: 'blank', restarted: true });
 	});
 
 	it('probes again after a restart and logs the outcome', async () => {

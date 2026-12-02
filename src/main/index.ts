@@ -4146,6 +4146,7 @@ app
 		powerMonitor.on('suspend', () => {
 			logger.info('System suspending', 'PowerMonitor');
 			noteSystemSuspend();
+			gpuWakeRecovery.onSuspend();
 		});
 
 		// Listen for system resume (after sleep/suspend) and notify renderer
