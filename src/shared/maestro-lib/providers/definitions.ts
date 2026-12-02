@@ -96,6 +96,8 @@ interface SelectConfigOption extends BaseConfigOption {
 	default: string;
 	options?: string[]; // Static options (or fallback for dynamic). Optional when dynamic is true.
 	dynamic?: boolean; // If true, options are fetched at runtime via discoverConfigOptions()
+	/** Display text per option value; a value without an entry shows as itself. */
+	optionLabels?: Record<string, string>;
 	argBuilder?: (value: string) => string[];
 }
 
@@ -248,6 +250,12 @@ function plainPathImagePrompt(imagePaths: string[]): string {
 
 /** Values Codex accepts for `model_reasoning_summary`. */
 const CODEX_REASONING_SUMMARIES = ['auto', 'concise', 'detailed', 'none'];
+
+/**
+ * Reasoning Summary choice that sends no flag. Exec turns then use Codex's own
+ * config; app-server turns still request auto (the turn/start fallback).
+ */
+const CODEX_REASONING_SUMMARY_INHERIT = 'inherit';
 
 /**
  * Session-only agy settings (`--settings`) that deny every mutating action:
@@ -440,17 +448,29 @@ export const AGENT_DEFINITIONS: AgentDefinition[] = [
 				type: 'select',
 				label: 'Reasoning Summary',
 				description:
-					'Request readable Codex reasoning summaries for the Thinking display. Default follows the Codex CLI and model; some providers do not support summaries.',
-				options: ['', ...CODEX_REASONING_SUMMARIES],
-				// Empty inherits Codex's config instead of forcing summaries on providers
-				// that may not support them. Choose auto to request Thinking content.
-				default: '',
+					'Readable reasoning summaries for the Thinking display. Auto requests them. If your provider rejects summaries (some custom or non-OpenAI providers do), choose None.',
+				options: [...CODEX_REASONING_SUMMARIES, CODEX_REASONING_SUMMARY_INHERIT],
+				optionLabels: {
+					auto: 'Auto (recommended)',
+					concise: 'Concise',
+					detailed: 'Detailed',
+					none: 'None',
+					[CODEX_REASONING_SUMMARY_INHERIT]: 'Codex config (exec turns only)',
+				},
+				// Codex's own model default is "none", which leaves Thinking at one line.
+				default: 'auto',
 				// Stored values reach here unvalidated (CLI `settings agent set`, hand
-				// edits), and anything outside the enum makes Codex refuse the config.
-				argBuilder: (value: string) =>
-					CODEX_REASONING_SUMMARIES.includes(value)
-						? ['-c', `model_reasoning_summary="${value}"`]
-						: [],
+				// edits), and anything outside the enum makes Codex refuse the config,
+				// so only allowlisted values are ever interpolated. A stored '' is the
+				// old default (the config save writes the whole merged object, so it is
+				// on disk widely) and means auto; 'inherit' and anything unknown send
+				// nothing.
+				argBuilder: (value: string | undefined) => {
+					const summary = value === '' || value === undefined ? 'auto' : value;
+					return CODEX_REASONING_SUMMARIES.includes(summary)
+						? ['-c', `model_reasoning_summary="${summary}"`]
+						: [];
+				},
 			},
 		],
 	},

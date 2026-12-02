@@ -1607,15 +1607,15 @@ maestro-cli settings agent reset codex model
 
 **Common agent config keys:**
 
-| Key                | Type   | Description                                                                                                       |
-| ------------------ | ------ | ----------------------------------------------------------------------------------------------------------------- |
-| `customPath`       | string | Custom path to the agent CLI binary                                                                               |
-| `customArgs`       | string | Additional CLI arguments                                                                                          |
-| `customEnvVars`    | object | Extra environment variables                                                                                       |
-| `model`            | string | Model override (e.g., `gpt-5.3-codex`, `o3`)                                                                      |
-| `contextWindow`    | number | Context window size in tokens                                                                                     |
-| `reasoningEffort`  | string | Reasoning effort level (`low`, `medium`, `high`)                                                                  |
-| `reasoningSummary` | string | Codex only: reasoning shown in Thinking (`auto`, `concise`, `detailed`, `none`); empty inherits the Codex default |
+| Key                | Type   | Description                                                                                                                                                                                                                                                                                                           |
+| ------------------ | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `customPath`       | string | Custom path to the agent CLI binary                                                                                                                                                                                                                                                                                   |
+| `customArgs`       | string | Additional CLI arguments                                                                                                                                                                                                                                                                                              |
+| `customEnvVars`    | object | Extra environment variables                                                                                                                                                                                                                                                                                           |
+| `model`            | string | Model override (e.g., `gpt-5.3-codex`, `o3`)                                                                                                                                                                                                                                                                          |
+| `contextWindow`    | number | Context window size in tokens                                                                                                                                                                                                                                                                                         |
+| `reasoningEffort`  | string | Reasoning effort level (`low`, `medium`, `high`)                                                                                                                                                                                                                                                                      |
+| `reasoningSummary` | string | Codex only: reasoning shown in Thinking. `auto` (the default), `concise`, `detailed`, `none`, or `inherit` to send no flag (exec turns use the Codex config, app-server turns still request `auto`); a stored empty value means `auto`. Some custom or non-OpenAI providers reject summaries, so set `none` for those |
 
 Codex configuration notices, such as an ignored setting, appear as `Codex warning:`
 diagnostics in the desktop transcript even with Thinking off. Headless CLI runs
