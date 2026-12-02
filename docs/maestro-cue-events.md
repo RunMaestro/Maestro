@@ -252,7 +252,7 @@ Fires when files matching a glob pattern are created, modified, or deleted.
 - Debounces by 5 seconds per file - rapid saves to the same file produce a single event
 - The glob is evaluated relative to the project root
 - Standard glob syntax: `*` matches within a directory, `**` matches across directories
-- `node_modules`, `__pycache__`, `.git` and any folder holding a `CACHEDIR.TAG` (a Cargo `target/` or registry, pip, pytest and mypy caches) are not watched, unless the glob names the folder, as in `node_modules/my-dep/**/*.js` or `target/doc/**/*.html`
+- `node_modules`, `__pycache__`, `.git`, `.next` and any folder holding a `CACHEDIR.TAG` (a Cargo `target/` or registry, pip, pytest and mypy caches) are not watched, unless the glob names the folder, as in `node_modules/my-dep/**/*.js` or `target/doc/**/*.html`
 - If the OS file-watch limit is used up (`EMFILE` or `ENOSPC`, common on busy Linux and Docker hosts), the subscription switches to polling every second and logs a warning. To restore native watching, raise `fs.inotify.max_user_instances` (`EMFILE`) or `fs.inotify.max_user_watches` (`ENOSPC`) on the host
 
 **Example:**
@@ -370,10 +370,10 @@ Watches markdown files for unchecked task items (`- [ ]`) and fires when pending
 
 **Behavior:**
 
-- Scans files matching the glob pattern at the configured interval, starting from the glob's fixed folder (`docs/` for `docs/**/*.md`)
-- Skips the same folders as `file.changed`, plus `.next`
-- Fires when unchecked tasks (`- [ ]`) are found
-- Only fires when the task list changes (new tasks appear or existing ones are modified)
+- Scans files matching the glob pattern at the configured interval, starting from the glob's fixed folder (`docs/` for `docs/**/*.md`). Negated patterns start at the project root
+- Skips the same folders as `file.changed`, including `.next`, unless the glob explicitly names them
+- Seeds existing files without firing during the first successful scan
+- After startup, new or returning files with unchecked tasks (`- [ ]`) trigger. Existing files trigger when their contents change and still contain unchecked tasks
 - The full task list is formatted and available via `{{CUE_TASK_LIST}}`
 - File content (truncated to 10K characters) is available via `{{CUE_TASK_CONTENT}}`
 

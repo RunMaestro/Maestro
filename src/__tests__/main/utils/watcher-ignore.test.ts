@@ -78,6 +78,7 @@ describe('ignoreUnderRoot options', () => {
 	});
 
 	afterEach(() => {
+		vi.restoreAllMocks();
 		vi.useRealTimers();
 		fs.rmSync(root, { recursive: true, force: true });
 	});
@@ -150,6 +151,34 @@ describe('ignoreUnderRoot options', () => {
 		expect(ignored(path.join(root, 'src'), dir)).toBe(false);
 		vi.advanceTimersByTime(TAGGED_CACHE_DIR_RECHECK_MS + 1);
 		expect(ignored(path.join(root, 'src'), dir)).toBe(true);
+	});
+
+	it.each([false, true])('evicts old directory answers under churn (tagged: %s)', (tagged) => {
+		vi.useFakeTimers({ toFake: ['Date'] });
+		const first = path.join(root, 'first');
+		let firstTagged = tagged;
+		vi.spyOn(fs, 'statSync').mockImplementation(((file: fs.PathLike) => ({
+			isFile: () => String(file) === path.join(first, 'CACHEDIR.TAG') && firstTagged,
+		})) as typeof fs.statSync);
+		const ignored = ignoreUnderRoot(root, { skipCacheTaggedDirs: true });
+		expect(ignored(first, dir)).toBe(tagged);
+		for (let i = 0; i < 5_000; i++) ignored(path.join(root, `run-${i}`), dir);
+		firstTagged = !tagged;
+		expect(ignored(first, dir)).toBe(!tagged);
+	});
+
+	it('keeps a frequently used directory cached during directory churn', () => {
+		vi.useFakeTimers({ toFake: ['Date'] });
+		const stat = vi.spyOn(fs, 'statSync').mockReturnValue({ isFile: () => false } as fs.Stats);
+		const hot = path.join(root, 'hot');
+		const ignored = ignoreUnderRoot(root, { skipCacheTaggedDirs: true });
+		for (let i = 0; i < 5_000; i++) {
+			ignored(hot, dir);
+			ignored(path.join(root, `run-${i}`), dir);
+		}
+		expect(
+			stat.mock.calls.filter(([file]) => String(file) === path.join(hot, 'CACHEDIR.TAG'))
+		).toHaveLength(1);
 	});
 });
 

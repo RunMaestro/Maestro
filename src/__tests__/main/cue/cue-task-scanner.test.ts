@@ -311,6 +311,42 @@ describe('cue-task-scanner', () => {
 			cleanup();
 		});
 
+		it.each([false, true])(
+			'retains hashes across a nested ENOENT (changed: %s)',
+			async (changed) => {
+				let missing = false;
+				mockReaddirSync.mockImplementation((dir: string) => {
+					if (String(dir).endsWith('sub')) {
+						if (missing) throw Object.assign(new Error('folder replaced'), { code: 'ENOENT' });
+						return [{ name: 'x.md', isDirectory: () => false, isFile: () => true }];
+					}
+					return [{ name: 'sub', isDirectory: () => true, isFile: () => false }];
+				});
+				mockReadFileSync.mockReturnValue('- [ ] initial\n');
+				const onEvent = vi.fn();
+				const stop = createCueTaskScanner({
+					watchGlob: 'tasks/**/*.md',
+					pollMinutes: 1,
+					projectRoot: '/project',
+					onEvent,
+					onLog: vi.fn(),
+					triggerName: 'transient',
+				});
+				try {
+					await vi.advanceTimersByTimeAsync(2_000);
+					missing = true;
+					await vi.advanceTimersByTimeAsync(60_000);
+					missing = false;
+					if (changed) mockReadFileSync.mockReturnValue('- [ ] initial\n- [ ] changed\n');
+					await vi.advanceTimersByTimeAsync(60_000);
+					expect(onEvent).toHaveBeenCalledTimes(changed ? 1 : 0);
+					if (changed) expect(onEvent.mock.calls[0][0].payload.filename).toBe('x.md');
+				} finally {
+					stop();
+				}
+			}
+		);
+
 		it('does not fire when content unchanged', async () => {
 			const onEvent = vi.fn();
 

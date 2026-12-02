@@ -344,7 +344,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 	const activeRootKeys = new Set<string>();
 
 	// Per-event queue lines repeat once per trigger during a storm, so each
-	// distinct line is logged once and then summarized per window.
+	// report kind is logged once per agent and then summarized per window.
 	const burstLog = createCueDropCoalescer<string>((message, count) =>
 		deps.onLog(
 			'cue',
@@ -353,7 +353,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 				: message
 		)
 	);
-	const logBurst = (message: string) => burstLog.record(message, message);
+	const logBurst = (key: string, message: string) => burstLog.record(key, message);
 
 	/** Set by the drain (see `setDraining`): queue everything, start nothing. */
 	let draining = false;
@@ -1205,6 +1205,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 				// mistaken for a concurrency-limit backlog.
 				if (!draining && sameRootActive && currentCount < maxConcurrent) {
 					logBurst(
+						`${sessionId}:serializing:${subscriptionName}`,
 						`[CUE] "${subscriptionName}" already running - serializing re-trigger (slot free, same-subscription overlap blocked)`
 					);
 				}
@@ -1222,6 +1223,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 						outcome: 'incoming-rejected',
 					});
 					logBurst(
+						`${sessionId}:queue-disabled`,
 						`[CUE] Queue disabled for "${sessionName}" (queue_size=${queueSize}), dropping incoming event`
 					);
 					return false;
@@ -1246,6 +1248,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 							outcome: 'incoming-rejected',
 						});
 						logBurst(
+							`${sessionId}:durable-rejected`,
 							`[CUE] Queue full for "${sessionName}" and durable admission prevents eviction, dropping incoming event`
 						);
 						return false;
@@ -1261,7 +1264,10 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 					// persistence and in-memory stay in lockstep.
 					if (dropped.persistId) deps.queuePersistence?.remove(dropped.persistId);
 					queue.shift();
-					logBurst(`[CUE] Queue full for "${sessionName}", dropping oldest event`);
+					logBurst(
+						`${sessionId}:oldest-evicted`,
+						`[CUE] Queue full for "${sessionName}", dropping oldest event`
+					);
 				}
 
 				const persistId = deps.queuePersistence ? crypto.randomUUID() : undefined;
@@ -1307,6 +1313,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 				}
 
 				logBurst(
+					`${sessionId}:${draining ? 'deferred' : 'queued'}`,
 					draining
 						? `[CUE] Event deferred for "${sessionName}" (engine draining, ${queue.length} in queue)`
 						: `[CUE] Event queued for "${sessionName}" (${queue.length}/${queueSize} in queue, ${currentCount}/${maxConcurrent} concurrent)`

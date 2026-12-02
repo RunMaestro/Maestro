@@ -84,9 +84,6 @@ export function buildTaskPendingPayload(
 	};
 }
 
-/** Folders the scanner never enters, on top of what {@link cueGlobIgnored} skips. */
-const TASK_SCAN_SKIPPED_DIR_NAMES = new Set(['.next']);
-
 const DIRECTORY_STATS = { isFile: () => false };
 
 /**
@@ -135,7 +132,7 @@ function listMatchingFiles(projectRoot: string, watchGlob: string): MatchingFile
 		} catch (err) {
 			if (dir === rootAbs) throw err;
 			// A static folder that does not exist yet holds nothing to remember.
-			if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+			if (dir !== startAbs || (err as NodeJS.ErrnoException).code !== 'ENOENT') {
 				results.unreadableDirs.push(path.relative(rootAbs, dir));
 			}
 			return;
@@ -143,7 +140,6 @@ function listMatchingFiles(projectRoot: string, watchGlob: string): MatchingFile
 		for (const entry of entries) {
 			const fullPath = path.join(dir, entry.name);
 			if (entry.isDirectory()) {
-				if (TASK_SCAN_SKIPPED_DIR_NAMES.has(entry.name)) continue;
 				if (ignored(fullPath, DIRECTORY_STATS)) continue;
 				walk(fullPath);
 			} else if (entry.isFile()) {
@@ -211,6 +207,7 @@ export function createCueTaskScanner(config: CueTaskScannerConfig): () => void {
 
 	// Track content hashes per file to only trigger on changes
 	const fileHashes = new Map<string, string>();
+	let initialScanComplete = false;
 
 	function hashContent(content: string): string {
 		return crypto.createHash('sha256').update(content).digest('hex');
@@ -228,8 +225,8 @@ export function createCueTaskScanner(config: CueTaskScannerConfig): () => void {
 
 			// Forget files that no longer match so the hash map cannot only grow.
 			// A file under a folder that could not be listed this time keeps its
-			// hash: after a transient error, its next change must still compare
-			// against the old content and fire, not be seeded again in silence.
+			// hash: after a transient error, unchanged files must stay quiet and
+			// changed files must still compare against their previous contents.
 			const present = new Set(matchedFiles);
 			const unknownPrefixes = unreadableDirs.map((dir) => dir + path.sep);
 			for (const relPath of fileHashes.keys()) {
@@ -260,8 +257,9 @@ export function createCueTaskScanner(config: CueTaskScannerConfig): () => void {
 
 				fileHashes.set(relPath, hash);
 
-				// On first scan, seed the hash but don't fire events
-				if (prevHash === undefined) {
+				// Seed only at startup. New or returning files after that must fire
+				// when they have pending tasks, even if their old hash was pruned.
+				if (!initialScanComplete) {
 					onLog('info', `[CUE] "${triggerName}" seeded task file: ${relPath}`);
 					continue;
 				}
@@ -280,6 +278,7 @@ export function createCueTaskScanner(config: CueTaskScannerConfig): () => void {
 
 				onEvent(event);
 			}
+			initialScanComplete = true;
 		} catch (err) {
 			const message = err instanceof Error ? err.message : String(err);
 			onLog('error', `[CUE] Task scan error for "${triggerName}": ${message}`);

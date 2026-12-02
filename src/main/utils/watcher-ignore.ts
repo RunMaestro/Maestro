@@ -119,9 +119,12 @@ export function isTaggedCacheDir(dir: string): boolean {
 /**
  * How long a folder found WITHOUT a `CACHEDIR.TAG` is trusted before it is
  * stat'ed again. Cargo creates `target/` a moment before it writes the tag, so
- * a negative answer must expire; a positive one never does.
+ * a negative answer must expire; a positive one lasts until cache eviction.
  */
 export const TAGGED_CACHE_DIR_RECHECK_MS = 10_000;
+
+/** Bound memory when a long-lived watcher sees repeatedly replaced folders. */
+const TAGGED_CACHE_DIR_MAX_ENTRIES = 4_096;
 
 /** The `stats` chokidar passes once it has stat'ed a path; absent on the first check. */
 type WatchStats = { isFile(): boolean; isDirectory?(): boolean };
@@ -148,14 +151,23 @@ export function ignoreUnderRoot(
 	const skipDotfiles = options.skipDotfiles ?? true;
 	const skipCacheTaggedDirs = options.skipCacheTaggedDirs ?? false;
 	const keepTagged = new Set((options.keepTaggedDirNames ?? []).map((name) => name.toLowerCase()));
-	// Folder -> `true` (tagged, forever) or the time an untagged answer expires.
+	// Folder -> `true` (tagged) or the time an untagged answer expires.
+	// Insertion order tracks recent use so directory churn cannot grow memory.
 	const tagCache = new Map<string, true | number>();
 	const isTagged = (dir: string): boolean => {
 		const cached = tagCache.get(dir);
+		tagCache.delete(dir);
 		const now = Date.now();
-		if (cached === true || (cached !== undefined && cached > now)) return cached === true;
+		if (cached === true || (cached !== undefined && cached > now)) {
+			tagCache.set(dir, cached);
+			return cached === true;
+		}
 		const tagged = isTaggedCacheDir(dir);
 		tagCache.set(dir, tagged ? true : now + TAGGED_CACHE_DIR_RECHECK_MS);
+		if (tagCache.size > TAGGED_CACHE_DIR_MAX_ENTRIES) {
+			const oldest = tagCache.keys().next().value;
+			if (oldest !== undefined) tagCache.delete(oldest);
+		}
 		return tagged;
 	};
 	return (testPath, stats) => {

@@ -1993,6 +1993,35 @@ describe('createCueRunManager', () => {
 	});
 
 	describe('drain gate', () => {
+		it.each([false, true])('coalesces changing queue counts (draining: %s)', (draining) => {
+			const sessionIds = ['session-1', 'session-2'];
+			const deps = createDeps({
+				getSessions: vi.fn(() => sessionIds.map((id) => ({ id, name: 'Same Name' }))),
+				onCueRun: vi.fn(() => new Promise(() => {})),
+				getSessionSettings: vi.fn(() => ({ ...defaultSettings, queue_size: 2_000 })),
+			});
+			const manager = createCueRunManager(deps);
+			manager.setDraining(draining);
+			for (const sessionId of sessionIds) {
+				if (!draining) manager.execute(sessionId, 'p', createEvent(), 'running');
+				for (let i = 0; i < 1_000; i++) manager.execute(sessionId, 'p', createEvent(), 'queued');
+				expect(manager.getQueueStatus().get(sessionId)).toBe(1_000);
+			}
+			const messageKind = draining ? 'Event deferred' : 'Event queued';
+			const lines = () =>
+				(deps.onLog as ReturnType<typeof vi.fn>).mock.calls
+					.map((call) => String(call[1]))
+					.filter((message) => message.includes(messageKind));
+			expect(lines()).toHaveLength(2);
+			vi.advanceTimersByTime(5_000);
+			expect(lines()).toHaveLength(4);
+			for (const summary of lines().slice(2)) {
+				expect(summary).toContain(draining ? '1000 in queue' : '1000/2000 in queue');
+				expect(summary).toContain('(999 more in the last 5s)');
+			}
+			manager.discardInMemory();
+		});
+
 		function persistenceSpy() {
 			return {
 				persist: vi.fn(),

@@ -40,6 +40,8 @@ describe('scanTaskFilesNow on a real tree', () => {
 	});
 
 	afterEach(() => {
+		vi.restoreAllMocks();
+		vi.useRealTimers();
 		fs.rmSync(root, { recursive: true, force: true });
 	});
 
@@ -55,6 +57,48 @@ describe('scanTaskFilesNow on a real tree', () => {
 	it('only walks below the static folder of the glob', () => {
 		expect(scanned('tasks/**/*.md')).toEqual(['tasks/a.md']);
 	});
+
+	it('scans outside the excluded folder for a negated glob', () => {
+		expect(scanned('!docs/**/*.md')).toEqual(['tasks/a.md']);
+	});
+
+	it('keeps .next when the glob names it after a wildcard', () => {
+		write('app/.next/nested.md');
+		expect(scanned('**/.next/*.md')).toEqual(['.next/cache.md', 'app/.next/nested.md']);
+	});
+
+	it.each(['tasks/**/*.md', '!docs/**/*.md'])(
+		'fires for new and returning task files after startup with %s',
+		async (watchGlob) => {
+			vi.useFakeTimers({ toFake: ['setTimeout', 'setInterval'] });
+			const onEvent = vi.fn();
+			const stop = createCueTaskScanner({
+				watchGlob,
+				pollMinutes: 1,
+				projectRoot: root,
+				onEvent,
+				onLog: vi.fn(),
+				triggerName: 'returning',
+			});
+			try {
+				await vi.advanceTimersByTimeAsync(2_000);
+				expect(onEvent).not.toHaveBeenCalled();
+				fs.unlinkSync(path.join(root, 'tasks/a.md'));
+				await vi.advanceTimersByTimeAsync(60_000);
+				write('tasks/a.md', `${TASK}- [ ] returned\n`);
+				write('tasks/new.md');
+				await vi.advanceTimersByTimeAsync(60_000);
+				expect(onEvent.mock.calls.map(([event]) => event.payload.filename).sort()).toEqual([
+					'a.md',
+					'new.md',
+				]);
+				await vi.advanceTimersByTimeAsync(60_000);
+				expect(onEvent).toHaveBeenCalledTimes(2);
+			} finally {
+				stop();
+			}
+		}
+	);
 
 	it('returns nothing when the static folder does not exist yet', () => {
 		expect(scanned('missing/**/*.md')).toEqual([]);

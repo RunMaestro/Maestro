@@ -66,6 +66,7 @@ describe('cue-file-watcher skipped folders (real filesystem)', () => {
 		writeFile(root, 'node_modules/dep/setup.py');
 		writeFile(root, '__pycache__/cached.py');
 		writeFile(root, '.git/hooks/hook.py');
+		writeFile(root, '.next/cache.py');
 		// Cargo tags its build tree, and its registry wherever CARGO_HOME points.
 		writeFile(root, 'target/CACHEDIR.TAG', 'Signature: 8a477f597d28d172789f06886806bc55');
 		writeFile(root, 'target/debug/build/gen.py');
@@ -112,6 +113,20 @@ describe('cue-file-watcher skipped folders (real filesystem)', () => {
 		},
 		TEST_TIMEOUT_MS
 	);
+
+	it('keeps .next when the glob names it after **', async () => {
+		writeFile(root, 'app/.next/nested.py');
+		expect(await initialAdds(root, '**/.next/*.py')).toEqual([
+			'.next/cache.py',
+			'app/.next/nested.py',
+		]);
+	});
+
+	it('prunes .next for a broad watcher glob', () => {
+		expect(cueGlobIgnored('**/*.py', root)(path.join(root, '.next'), { isFile: () => false })).toBe(
+			true
+		);
+	});
 
 	it(
 		'fires for a change in the project but not for one inside a cache folder',

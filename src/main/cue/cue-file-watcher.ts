@@ -37,21 +37,27 @@ export interface CueFileWatcherConfig {
  * and in POSIX form (`inbox/*.txt` -> `inbox`, `a/b/*.md` -> `a/b`). Empty
  * when the glob starts with a magic segment (`**\/*.md`, `{a,b}/*.md`): the
  * glob is then rooted at the project root, which always exists. A literal
- * path (`docs/readme.md`) is rooted at its parent folder.
+ * path (`docs/readme.md`) is rooted at its parent folder. Negated patterns
+ * start at the project root because their matches lie outside the pattern.
  */
 export function staticWatchBase(watchGlob: string): string {
 	const scan = picomatch.scan(watchGlob);
-	const base = scan.isGlob ? scan.base : path.posix.dirname(watchGlob);
+	if (scan.negated && picomatch.parse(watchGlob).negated) return '';
+	const base = scan.isGlob ? scan.base : path.posix.dirname(scan.base);
 	const trimmed = base.replace(/^\.\/+/, '').replace(/\/+$/, '');
 	return trimmed === '.' ? '' : trimmed;
 }
 
 /**
  * Folder names a `file.changed` glob watcher never walks into unless the glob
- * names them: the Files panel's dependency and cache trees, plus `.git`, which
- * every commit, fetch and status rewrites.
+ * names them: the Files panel's dependency and cache trees, `.next` build
+ * output, and `.git`, which every commit, fetch and status rewrites.
  */
-export const CUE_WATCH_SKIPPED_DIR_NAMES: readonly string[] = [...LOCAL_IGNORE_DEFAULTS, '.git'];
+export const CUE_WATCH_SKIPPED_DIR_NAMES: readonly string[] = [
+	...LOCAL_IGNORE_DEFAULTS,
+	'.git',
+	'.next',
+];
 
 /**
  * chokidar `ignored` matcher for a `file.changed` glob watcher.
