@@ -76,6 +76,7 @@ interface CorePrompt {
 	content: string;
 	isModified: boolean;
 	hasDefaultDrifted: boolean;
+	pendingCommitSync?: 'save' | 'reset';
 }
 
 interface MaestroPromptsTabProps {
@@ -372,6 +373,8 @@ export function MaestroPromptsTab({
 	const [prompts, setPrompts] = useState<CorePrompt[]>([]);
 	const [selectedPrompt, setSelectedPrompt] = useState<CorePrompt | null>(null);
 	const [editedContent, setEditedContent] = useState('');
+	const editor = useRef({ promptId: '', selection: 0, revision: 0, text: '' });
+	const mutationPending = useRef(false);
 	const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
 	const [isSaving, setIsSaving] = useState(false);
 	const [isResetting, setIsResetting] = useState(false);
@@ -459,6 +462,7 @@ export function MaestroPromptsTab({
 	const autocomplete = useEditorTemplateAutocomplete({
 		editorRef: editorRef as React.RefObject<MarkdownEditorHandle>,
 		onChange: (newValue: string) => {
+			editor.current = { ...editor.current, revision: editor.current.revision + 1, text: newValue };
 			setEditedContent(newValue);
 			setHasUnsavedChanges(newValue !== selectedPrompt?.content);
 		},
@@ -764,6 +768,8 @@ export function MaestroPromptsTab({
 						findById(PROMPT_IDS.MAESTRO_SYSTEM_PROMPT) ||
 						result.prompts[0];
 					if (target) {
+						editor.current.promptId = target.id;
+						editor.current.text = target.content;
 						setSelectedPrompt(target);
 						setEditedContent(target.content);
 					}
@@ -837,6 +843,12 @@ export function MaestroPromptsTab({
 
 	const openPrompt = useCallback(
 		(prompt: CorePrompt) => {
+			editor.current = {
+				promptId: prompt.id,
+				selection: editor.current.selection + 1,
+				revision: 0,
+				text: prompt.content,
+			};
 			setSelectedPrompt(prompt);
 			setEditedContent(prompt.content);
 			setHasUnsavedChanges(false);
@@ -856,7 +868,7 @@ export function MaestroPromptsTab({
 			}
 			openPrompt(prompt);
 		},
-		[prompts, hasUnsavedChanges, openPrompt]
+		[allPrompts, hasUnsavedChanges, openPrompt]
 	);
 
 	// A filter that hides the current selection moves to the top hit, so typing
@@ -881,97 +893,141 @@ export function MaestroPromptsTab({
 		});
 	}, []);
 
+	const retrySave = selectedPrompt?.pendingCommitSync === 'save' && !hasUnsavedChanges;
+	const retryReset =
+		selectedPrompt?.pendingCommitSync === 'reset' &&
+		!selectedPrompt.isModified &&
+		!hasUnsavedChanges;
+	// The confirmation updates the list even when the editor has since moved on.
+	const applyPromptResult = useCallback(
+		(
+			id: string,
+			submitted: typeof editor.current,
+			updated: Pick<
+				CorePrompt,
+				'content' | 'isModified' | 'hasDefaultDrifted' | 'pendingCommitSync'
+			>,
+			message: string
+		) => {
+			setPrompts((prev) =>
+				prev.map((prompt) => (prompt.id === id ? { ...prompt, ...updated } : prompt))
+			);
+			const current = editor.current;
+			if (current.promptId !== id) {
+				setSuccessMessage(`${message} (${id})`);
+				return;
+			}
+			setSelectedPrompt((prev) => (prev?.id === id ? { ...prev, ...updated } : prev));
+			// A reopened prompt starts from the old baseline at revision zero.
+			const expectedRevision = current.selection === submitted.selection ? submitted.revision : 0;
+			if (current.revision === expectedRevision) {
+				editor.current = { ...current, text: updated.content };
+				setEditedContent(updated.content);
+				setComparisonView(null);
+			}
+			setHasUnsavedChanges(editor.current.text !== updated.content);
+			setSuccessMessage(message);
+		},
+		[]
+	);
+
 	const handleSave = useCallback(async () => {
-		if (!selectedPrompt || !hasUnsavedChanges) return;
+		if (!selectedPrompt || mutationPending.current || (!hasUnsavedChanges && !retrySave)) return;
+		const submitted = editor.current;
+		mutationPending.current = true;
 
 		setIsSaving(true);
 		setError(null);
 		try {
-			const result = await window.maestro.prompts.save(selectedPrompt.id, editedContent);
+			const result = retrySave
+				? await window.maestro.prompts.save(selectedPrompt.id, editedContent, true)
+				: await window.maestro.prompts.save(selectedPrompt.id, editedContent);
 			if (result.success) {
-				// Refresh all renderer prompt caches so the edit takes effect immediately
-				await refreshRendererPrompts();
 				// Saving re-baselines against the current bundled hash, so any prior
 				// drift indicator clears immediately.
-				setPrompts((prev) =>
-					prev.map((p) =>
-						p.id === selectedPrompt.id
-							? { ...p, content: editedContent, isModified: true, hasDefaultDrifted: false }
-							: p
-					)
-				);
-				setSelectedPrompt((prev) =>
-					prev
-						? { ...prev, content: editedContent, isModified: true, hasDefaultDrifted: false }
-						: null
-				);
-				setComparisonView(null);
-				setHasUnsavedChanges(false);
-				setSuccessMessage('Changes saved');
+				const updated = {
+					content: editedContent,
+					isModified: retrySave ? selectedPrompt.isModified : true,
+					hasDefaultDrifted: retrySave && selectedPrompt.hasDefaultDrifted,
+					pendingCommitSync: undefined,
+				};
+				applyPromptResult(selectedPrompt.id, submitted, updated, 'Changes saved');
+				await refreshRendererPrompts();
 			} else {
 				const msg = result.error || 'Failed to save prompt';
 				captureMessage(`MaestroPromptsTab save failed: ${msg}`, {
 					extra: { promptId: selectedPrompt.id, error: result.error },
 				});
-				setError(msg);
+				setError(
+					editor.current.selection === submitted.selection ? msg : `${selectedPrompt.id}: ${msg}`
+				);
 			}
 		} catch (err) {
 			captureException(err instanceof Error ? err : new Error(String(err)), {
 				extra: { context: 'MaestroPromptsTab.savePrompt', promptId: selectedPrompt.id },
 			});
-			setError(String(err));
+			setError(
+				editor.current.selection === submitted.selection
+					? String(err)
+					: `${selectedPrompt.id}: ${String(err)}`
+			);
 		} finally {
+			mutationPending.current = false;
 			setIsSaving(false);
 		}
-	}, [selectedPrompt, editedContent, hasUnsavedChanges]);
+	}, [selectedPrompt, editedContent, hasUnsavedChanges, retrySave, applyPromptResult]);
 
 	const handleReset = useCallback(async () => {
-		if (!selectedPrompt) return;
+		if (!selectedPrompt || mutationPending.current) return;
 
-		const confirmed = window.confirm(
-			`Reset "${selectedPrompt.id}" to the bundled default? Your customization will be lost.`
-		);
-		if (!confirmed) return;
+		if (
+			!retryReset &&
+			!window.confirm(
+				`Reset "${selectedPrompt.id}" to the bundled default? Your customization will be lost.`
+			)
+		)
+			return;
 
+		const submitted = editor.current;
+		mutationPending.current = true;
 		setIsResetting(true);
 		setError(null);
 		try {
-			const result = await window.maestro.prompts.reset(selectedPrompt.id);
-			if (result.success && result.content) {
-				// Refresh all renderer prompt caches so the reset takes effect immediately
+			const result = retryReset
+				? await window.maestro.prompts.reset(selectedPrompt.id, true)
+				: await window.maestro.prompts.reset(selectedPrompt.id);
+			if (result.success && typeof result.content === 'string') {
+				const updated = {
+					content: result.content,
+					isModified: false,
+					hasDefaultDrifted: false,
+					pendingCommitSync: undefined,
+				};
+				applyPromptResult(selectedPrompt.id, submitted, updated, 'Reset to default');
 				await refreshRendererPrompts();
-				setPrompts((prev) =>
-					prev.map((p) =>
-						p.id === selectedPrompt.id
-							? { ...p, content: result.content!, isModified: false, hasDefaultDrifted: false }
-							: p
-					)
-				);
-				setSelectedPrompt((prev) =>
-					prev
-						? { ...prev, content: result.content!, isModified: false, hasDefaultDrifted: false }
-						: null
-				);
-				setEditedContent(result.content);
-				setComparisonView(null);
-				setHasUnsavedChanges(false);
-				setSuccessMessage('Reset to default');
 			} else {
 				const msg = result.error || 'Failed to reset prompt';
 				captureMessage(`MaestroPromptsTab reset failed: ${msg}`, {
 					extra: { promptId: selectedPrompt.id, error: result.error },
 				});
-				setError(msg);
+				setError(
+					editor.current.selection === submitted.selection ? msg : `${selectedPrompt.id}: ${msg}`
+				);
 			}
 		} catch (err) {
 			captureException(err instanceof Error ? err : new Error(String(err)), {
 				extra: { context: 'MaestroPromptsTab.resetPrompt', promptId: selectedPrompt.id },
 			});
-			setError(String(err));
+			setError(
+				editor.current.selection === submitted.selection
+					? String(err)
+					: `${selectedPrompt.id}: ${String(err)}`
+			);
 		} finally {
+			mutationPending.current = false;
 			setIsResetting(false);
 		}
-	}, [selectedPrompt]);
+	}, [selectedPrompt, retryReset, applyPromptResult]);
 
 	const canDiffAgainstDefault = !!selectedPrompt?.isModified || hasUnsavedChanges;
 	const diffButtonTitle =
@@ -1331,15 +1387,15 @@ export function MaestroPromptsTab({
 				successMessage={successMessage}
 				errorMessage={error}
 				primaryAction={{
-					label: isSaving ? 'Saving...' : 'Save',
+					label: isSaving ? 'Saving...' : retrySave ? 'Retry Save' : 'Save',
 					loading: isSaving,
-					disabled: !hasUnsavedChanges || isSelectedPluginPrompt,
+					disabled: (!hasUnsavedChanges && !retrySave) || isSelectedPluginPrompt || isResetting,
 					onClick: handleSave,
 				}}
 				secondaryAction={{
-					label: isResetting ? 'Resetting...' : 'Reset to Default',
+					label: isResetting ? 'Resetting...' : retryReset ? 'Retry Reset' : 'Reset to Default',
 					loading: isResetting,
-					disabled: !selectedPrompt?.isModified && !hasUnsavedChanges,
+					disabled: isSaving || (!selectedPrompt?.isModified && !hasUnsavedChanges && !retryReset),
 					onClick: handleReset,
 				}}
 				openInFinderPath={promptsPath}

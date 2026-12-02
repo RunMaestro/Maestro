@@ -13,6 +13,7 @@ export {
 	withBridgeConnection as withMaestroClient,
 	UnsupportedCommandError,
 	CommandTimeoutError,
+	ConnectionClosedError,
 } from '../../shared/maestro-lib/client/bridge-connection';
 export {
 	MAESTRO_NOT_RUNNING_CODE,

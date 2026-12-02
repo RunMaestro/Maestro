@@ -7,6 +7,7 @@ import {
 	setSessionLifecycleRecipientFilter,
 } from './ipc/handlers/persistence';
 import { transcriptMessagesToLogEntries, stripSynopsisTurns } from '../shared/transcriptMessages';
+import { mergeCustomAICommands } from '../shared/customAICommands';
 import { canonicalJson } from '../shared/canonicalJson';
 import { realpathSync, lstatSync } from 'fs';
 import { PluginAuthorityError } from './plugins/plugin-authority';
@@ -28,6 +29,17 @@ import {
 	pluginToolRunIdentity,
 } from './plugins/plugin-tool-run-identity';
 import { hostCallerRuns } from './agent-run/caller-identity';
+import {
+	CODEX_STARTUP_TIMEOUT_MS,
+	HEADLESS_RUN_CLEANUP_MARGIN_MS,
+} from '../shared/plugins/headless-agent-timeouts';
+import {
+	registerMemoryCommandWorkflow,
+	MEMORY_COMMAND_PLUGIN,
+	MEMORY_COMMAND_ACTION,
+} from './plugins/memory-command-workflow';
+import { memoryLocationIdentity, resolveMemoryLayout } from './memory-location';
+import { createMemoryCommandSourceResolver } from './agents/memory-command-source';
 import {
 	app,
 	BrowserWindow,
@@ -111,6 +123,7 @@ import {
 	setActivePluginManager,
 	stopActivePluginManager,
 	setHeadlessAgentRunner,
+	setMemoryCommandCli,
 	type HeadlessAgentRunner,
 } from './plugins/plugin-manager-singleton';
 import { PluginSchedulerHost } from './plugins/plugin-scheduler-host';
@@ -307,6 +320,11 @@ import { setupAgentRunCapture } from './agent-run/setup-capture-listener';
 import { setAgentRunSink } from './agent-run/broadcast';
 import { configureSshReachability, forgetHostPeer, noteHostConnection } from './ssh-reachability';
 import { HOSTED_AGENTS_SETTING, readLiftedTo } from '../shared/maestro-lib/agents/lift-pointer';
+import {
+	memoryDraftGenerator,
+	memoryDraftGeneratorIdentity,
+	memoryDraftRouteBinding,
+} from './plugins/memory-command-openai';
 import { sshRemoteManager } from './ssh-remote-manager';
 import { startAgentRunStoreWatcher } from './agent-run/store-watcher';
 import { setupAgentRunRecovery } from './agent-run/setup-recovery';
@@ -668,6 +686,9 @@ let confirmQueueItemInPersistence: ConfirmQueueItem | null = null;
 // focus verbs record into the persistence layer's `session.activated` dedupe so
 // the two emit paths never desync. Null before IPC setup / when unavailable.
 let noteSessionActivatedInPersistence: ((sessionId: string) => void) | null = null;
+let writeSettingInPersistence:
+	| import('./ipc/handlers/persistence').PersistenceHandlers['setSetting']
+	| undefined;
 let usageRefreshScheduler: UsageRefreshScheduler | null = null;
 let claudeTuiCanary: ClaudeTuiCanary | null = null;
 let interactiveReplayController: InteractiveReplayController<ProcessSpawnConfig> | null = null;
@@ -2851,6 +2872,7 @@ app
 		let serviceReconcileQueued = false;
 		let serviceReconcile: (() => void) | undefined;
 		let pluginResourceCleanup: ((pluginId: string) => Promise<void>) | undefined;
+		let pluginAgentRunCleanup: ((pluginId: string) => void) | undefined;
 		const groupingRegistry = new PluginGroupingRegistry(() => {
 			try {
 				mainWindow?.webContents.send('plugins:groupings-changed');
@@ -3073,6 +3095,92 @@ app
 			capture: capturePrimitive,
 		});
 
+		const draftAgent = (agentId: string) =>
+			(getLiveSessions() as SessionInfo[]).find((candidate) => candidate.id === agentId);
+		const getDraftRoute = (agentId: string, signal?: AbortSignal) =>
+			memoryDraftGenerator(draftAgent(agentId), getAgentConfigForAgent('codex'), undefined, signal);
+		const getMemoryGenerator = async (agentId: string, signal?: AbortSignal) => {
+			const generator = await getDraftRoute(agentId, signal);
+			if ('diagnostic' in generator) return undefined;
+			const binding = memoryDraftRouteBinding(generator);
+			return { agentId, provider: 'codex' as const, model: generator.model, effort: '', binding };
+		};
+
+		const memoryCommandWorkflow = registerMemoryCommandWorkflow({
+			getHost: () => mainWindow?.webContents,
+			pluginsEnabled: () => resolveEncoreFeatures(store.get('encoreFeatures')).plugins,
+			onAuthorizationChange: (listener) => authStore.onPluginAuthorizationChange(listener),
+			getAuthority: (source, generator) =>
+				canonicalJson([
+					memoryLocationIdentity(source),
+					memoryDraftGeneratorIdentity(draftAgent(generator), getAgentConfigForAgent('codex')),
+				]),
+			getCommands: () =>
+				mergeCustomAICommands(store.get('customAICommands', []), getPrompt('commit-command')),
+			saveCommands: (commands, senderWebContentsId) => {
+				if (!writeSettingInPersistence) throw new Error('MemoryCommandUnavailable');
+				return writeSettingInPersistence('customAICommands', commands, senderWebContentsId);
+			},
+			getSource: createMemoryCommandSourceResolver(draftAgent, resolveMemoryLayout),
+			getGenerator: getMemoryGenerator,
+			generatorAvailability: async (agentId, signal) => {
+				const route = await getDraftRoute(agentId, signal);
+				return 'diagnostic' in route
+					? { diagnostic: route.diagnostic }
+					: {
+							route: {
+								endpoint: route.endpoint,
+								model: route.model,
+								binding: memoryDraftRouteBinding(route),
+							},
+						};
+			},
+			availability: (agentId) => {
+				const record = pluginManager
+					?.getActiveRecords()
+					.find((r) => r.id === MEMORY_COMMAND_PLUGIN);
+				if (
+					!record ||
+					!pluginSandboxHost?.isRunning(MEMORY_COMMAND_PLUGIN) ||
+					!pluginManager
+						?.getContributions()
+						.commands.some(
+							(c) => c.pluginId === MEMORY_COMMAND_PLUGIN && c.localId === MEMORY_COMMAND_ACTION
+						)
+				)
+					return 'plugin-unavailable';
+				if (
+					record.signature?.status !== 'trusted' ||
+					!pluginBroker.authorize(
+						MEMORY_COMMAND_PLUGIN,
+						'memory.getSelectedSnapshot',
+						{},
+						{ audit: false }
+					).allowed ||
+					!pluginBroker.authorize(MEMORY_COMMAND_PLUGIN, 'commands.openDraft', {}, { audit: false })
+						.allowed ||
+					!pluginBroker.authorize(
+						MEMORY_COMMAND_PLUGIN,
+						'agents.send',
+						{ agentId },
+						{ audit: false }
+					).allowed ||
+					!isPermittedUnattended(grantsOf(MEMORY_COMMAND_PLUGIN), 'agents:dispatch', agentId)
+				)
+					return 'permission-denied';
+				return 'available';
+			},
+			invoke: (requestId) =>
+				pluginSandboxHost
+					? pluginSandboxHost.invokeTool(
+							MEMORY_COMMAND_PLUGIN,
+							MEMORY_COMMAND_ACTION,
+							{ requestId },
+							{ timeoutMs: CODEX_STARTUP_TIMEOUT_MS + HEADLESS_RUN_CLEANUP_MARGIN_MS }
+						)
+					: Promise.reject(new Error('MemoryCommandUnavailable')),
+		});
+		setMemoryCommandCli(memoryCommandWorkflow.cli);
 		const sandboxHost = new PluginSandboxHost({
 			toolIdentity,
 			prepareToolPluginActive: async (id) => {
@@ -3087,6 +3195,8 @@ app
 			broker: pluginBroker,
 			handlers: buildHostCallHandlers({
 				primitives: pluginPrimitives,
+				memoryCommandDraft: memoryCommandWorkflow.service,
+				previewMemoryCommandDraft: memoryCommandWorkflow.preview,
 				serviceManifest: (id) =>
 					pluginManager
 						?.getActiveRecords()
@@ -3191,6 +3301,9 @@ app
 				powerReleaseSleep: (reason) => powerManager.removeBlockReason(reason),
 				registerResourceCleanup: (cleanup) => {
 					pluginResourceCleanup = cleanup;
+				},
+				registerAgentRunCleanup: (cleanup) => {
+					pluginAgentRunCleanup = cleanup;
 				},
 				backgroundRegister: async (pluginId, service) =>
 					backgroundSupervisor.register(pluginId, service),
@@ -3608,6 +3721,8 @@ app
 			});
 			closeConsentWindow();
 			if (outcome.ok) {
+				// Re-consent can narrow grants while an earlier headless request is active.
+				pluginAgentRunCleanup?.(pluginId);
 				logger.info(
 					`[Plugins] consent minted for "${pluginId}": ${outcome.grants.map((g) => g.capability).join(', ') || '(none)'}`,
 					'[Plugins]'
@@ -3627,7 +3742,7 @@ app
 			// silent. Surface why, and leave the plugin disabled (no setEnabled here).
 			const reasonMsg =
 				outcome.reason === 'conflict'
-					? `an untrusted plugin can't combine transcripts:read with net:fetch or process:spawn (only a trusted, signed plugin can).`
+					? `an untrusted plugin can't combine transcript or selected-memory access with network or process capabilities (only a trusted, signed plugin can).`
 					: outcome.reason === 'bad-nonce'
 						? `the consent request expired or was superseded - try again.`
 						: `consent was rejected (${outcome.reason}).`;
@@ -3684,11 +3799,9 @@ app
 				// feature is off must not silently revoke it for when it comes back.
 				const stored = getSessionsStore().get('sessions', []);
 				const allIds = idsOf(Array.isArray(stored) ? stored : []);
-				const currentScope = new Set(
-					parseAllowlistScope(
-						authStore.readGrants(pluginId).find((g) => g.capability === 'agents:dispatch')?.scope
-					) ?? []
-				);
+				const granted = authStore.readGrants(pluginId);
+				const dispatchGrant = granted.find((g) => g.capability === 'agents:dispatch');
+				const currentScope = new Set(parseAllowlistScope(dispatchGrant?.scope) ?? []);
 				const keepsDormant = (id: string): boolean =>
 					allIds.has(id) && !existing.has(id) && currentScope.has(id);
 				const seen = new Set<string>();
@@ -3699,12 +3812,20 @@ app
 					seen.add(raw);
 					members.push(raw);
 				}
+				if (
+					dispatchGrant &&
+					members.length === currentScope.size &&
+					members.every((id) => currentScope.has(id))
+				)
+					return { requested, granted };
 				// Fails when the plugin holds no agents:dispatch grant yet (not
 				// consented) - the user must approve the capability at the consent
 				// window before its scope can be edited here.
 				if (!authStore.setAllowlistScope(pluginId, 'agents:dispatch', members)) {
 					throw new Error('DispatchNotGranted');
 				}
+				// Invalidate requests immediately when the exact-agent grant changes.
+				pluginAgentRunCleanup?.(pluginId);
 				logger.info(
 					`[Plugins] agents:dispatch allowlist for "${pluginId}" set to ${members.length} agent(s): ${members.join(', ') || '(none)'}`,
 					'[PluginAudit]'
@@ -3855,6 +3976,9 @@ app
 			},
 			setNoteSessionActivated: (fn) => {
 				noteSessionActivatedInPersistence = fn;
+			},
+			setSettingsWriter: (writer) => {
+				writeSettingInPersistence = writer;
 			},
 			app,
 			settingsStore: store,

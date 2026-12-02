@@ -1,3 +1,9 @@
+import { untilMemoryDraftStops } from './memory-command-deadline';
+import { CODEX_STARTUP_TIMEOUT_MS } from '../../shared/plugins/headless-agent-timeouts';
+import {
+	isMemoryCommandDiagnostic,
+	type MemoryCommandDiagnostic,
+} from '../../shared/memoryCommandDraft';
 import type { RelayConversations, RelaySendOptions } from './relay-conversations';
 import { PLUGIN_PRIMITIVE_METHODS, type PluginPrimitives } from './plugin-primitives';
 import { PluginAuthorityError } from './plugin-authority';
@@ -33,6 +39,13 @@ import type { AgentSendProgressEvent, HostMethod } from '../../shared/plugins/rp
 import type { ActionGuard } from './action-guard';
 import type { PluginKvStore } from './plugin-kv-store';
 import type { PluginAgentSessionBindings } from './plugin-agent-session-bindings';
+import type { HeadlessAgentRunner } from './plugin-manager-singleton';
+import type { MemoryCommandDraftService } from './memory-command-draft';
+import {
+	MEMORY_COMMAND_MAX_BYTES,
+	parseMemoryCommandDraftResponse,
+	type MemoryCommandDraftStatus,
+} from '../../shared/memoryCommandDraft';
 import type { EgressGuard } from './net-egress-guard';
 import type { PluginBackgroundHealth } from './plugin-background-supervisor';
 import type { SpawnBinaryEntry } from './spawn-binary-registry';
@@ -311,6 +324,8 @@ export interface HostHandlerDeps {
 	 * so the sandbox can release wake locks and close fs watchers when a plugin
 	 * stops, crashes, or is uninstalled. Invoked once during handler construction. */
 	registerResourceCleanup?: (cleanup: (pluginId: string) => Promise<void>) => void;
+	/** Invalidate agent requests on partial grant changes without tearing down unrelated services. */
+	registerAgentRunCleanup?: (cleanup: (pluginId: string) => void) => void;
 	backgroundRegister?: (
 		pluginId: string,
 		service: PluginBackgroundService
@@ -330,7 +345,13 @@ export interface HostHandlerDeps {
 	 * calling; the sink resolves the agent id to a live session at call time. */
 	dispatch?: (agentId: string, prompt: string) => Promise<unknown>;
 	/** Headless, resumable provider turn. The host returns the provider session id. */
-	sendAgent?: import('./plugin-manager-singleton').HeadlessAgentRunner;
+	sendAgent?: HeadlessAgentRunner;
+	/** The same host-owned register used by native selection and cancellation. */
+	memoryCommandDraft?: MemoryCommandDraftService;
+	/** Routes an accepted preview to its authenticated owner; no settings write. */
+	previewMemoryCommandDraft?: (
+		preview: { requestId: string } & Awaited<ReturnType<MemoryCommandDraftService['preview']>>
+	) => void;
 	/** Host-owned tab naming turn; resolves provider, cwd and auth by agent id. */
 	generateTitle?: (
 		agentId: string,
@@ -1566,6 +1587,80 @@ export function buildHostCallHandlers(deps: HostHandlerDeps): HostCallHandlers {
 			);
 		};
 	}
+	const drafts = deps.memoryCommandDraft;
+	const cleanupAgentRuns = (pluginId: string): void => {
+		drafts?.cleanupPlugin(pluginId);
+		for (const controller of pluginRunControllers.get(pluginId) ?? []) controller.abort();
+		pluginRunControllers.delete(pluginId);
+	};
+	deps.registerAgentRunCleanup?.(cleanupAgentRuns);
+	// These checks are repeated after awaits and on progress, including silent provider completion.
+	const assertDraftAllowed = (
+		pluginId: string,
+		requestId: string,
+		state?: MemoryCommandDraftStatus['status']
+	): string => {
+		if (!drafts) throw new Error('MemoryCommandUnavailable');
+		const agentId = drafts.getGeneratorAgentId(pluginId, requestId, state);
+		assertBrokerAllowed(
+			deps,
+			pluginId,
+			'memory.getSelectedSnapshot',
+			{ requestId },
+			{ audit: false }
+		);
+		assertBrokerAllowed(deps, pluginId, 'agents.send', { agentId }, { audit: false });
+		if (!deps.dispatchUnattendedAllowed?.(pluginId, agentId))
+			throw new Error('MemoryCommandDenied');
+		assertTrustedActVerb(deps, pluginId);
+		return agentId;
+	};
+	const draftRequestId = (params: Record<string, unknown>): string => {
+		if (typeof params.requestId !== 'string' || !/^[a-f0-9-]{36}$/.test(params.requestId))
+			throw new Error('MemoryCommandInvalid');
+		return params.requestId;
+	};
+	if (drafts) {
+		handlers['memory.getSelectedSnapshot'] = async (pluginId, params) => {
+			const p = asObject(params);
+			assertClosedSchema('memory.getSelectedSnapshot', p, { requestId: true });
+			const requestId = draftRequestId(p);
+			assertDraftAllowed(pluginId, requestId, 'selected');
+			const snapshot = await drafts.get(pluginId, requestId);
+			assertDraftAllowed(pluginId, requestId, 'selected');
+			return snapshot;
+		};
+		handlers['agents.cancel'] = async (pluginId, params) => {
+			const p = asObject(params);
+			assertClosedSchema('agents.cancel', p, { agentId: true, requestId: true });
+			const requestId = draftRequestId(p);
+			if (typeof p.agentId !== 'string' || !p.agentId.trim())
+				throw new Error('MemoryCommandInvalid');
+			assertBrokerAllowed(deps, pluginId, 'agents.cancel', p);
+			return { cancelled: drafts.cancel(pluginId, requestId, p.agentId) };
+		};
+		if (deps.previewMemoryCommandDraft) {
+			handlers['commands.openDraft'] = async (pluginId, params) => {
+				const p = asObject(params);
+				assertClosedSchema('commands.openDraft', p, { requestId: true, draft: true });
+				const requestId = draftRequestId(p);
+				assertBrokerAllowed(deps, pluginId, 'commands.openDraft', p);
+				assertDraftAllowed(pluginId, requestId, 'ready');
+				const preview = await drafts.preview(pluginId, requestId, p.draft);
+				try {
+					assertBrokerAllowed(deps, pluginId, 'commands.openDraft', p);
+					assertDraftAllowed(pluginId, requestId, 'preview');
+					drafts.assertLiveAuthority(pluginId, requestId, 'preview');
+					deps.previewMemoryCommandDraft!({ requestId, ...preview });
+				} catch {
+					// Routing failure is terminal, with no free-form draft text in the RPC error.
+					drafts.fail(preview.owner, requestId);
+					throw new Error('MemoryCommandUnavailable');
+				}
+				return { accepted: true };
+			};
+		}
+	}
 	if (deps.sendAgent) {
 		const sendAgent = deps.sendAgent;
 		const activeRuns = pluginRunControllers;
@@ -1581,12 +1676,18 @@ export function buildHostCallHandlers(deps: HostHandlerDeps): HostCallHandlers {
 				throw new Error('agents.send: opts must be an object');
 			}
 			const opts = p.opts === undefined ? {} : asObject(p.opts);
-			assertClosedSchema('agents.send opts', opts, {
-				sessionId: true,
-				originalAttachments: true,
-				conversationId: true,
-				messageId: true,
-			});
+			const draftMode = opts.mode === 'draft';
+			if (draftMode) {
+				if (Object.keys(opts).some((key) => key !== 'mode' && key !== 'requestId'))
+					throw new Error('MemoryCommandInvalid');
+			} else {
+				assertClosedSchema('agents.send opts', opts, {
+					sessionId: true,
+					originalAttachments: true,
+					conversationId: true,
+					messageId: true,
+				});
+			}
 			const hasConversation = opts.conversationId !== undefined || opts.messageId !== undefined;
 			if (hasConversation && (!isOpaqueId(opts.conversationId) || !isOpaqueId(opts.messageId)))
 				throw new Error(
@@ -1624,7 +1725,8 @@ export function buildHostCallHandlers(deps: HostHandlerDeps): HostCallHandlers {
 			if (
 				typeof prompt !== 'string' ||
 				!prompt.trim() ||
-				prompt.length > MAX_DISPATCH_PROMPT_CHARS
+				prompt.length > (draftMode ? MEMORY_COMMAND_MAX_BYTES * 2 : MAX_DISPATCH_PROMPT_CHARS) ||
+				(draftMode && new TextEncoder().encode(prompt).byteLength > MEMORY_COMMAND_MAX_BYTES * 2)
 			) {
 				throw new Error('agents.send: invalid prompt');
 			}
@@ -1633,6 +1735,122 @@ export function buildHostCallHandlers(deps: HostHandlerDeps): HostCallHandlers {
 				(typeof opts.sessionId !== 'string' || !/^[^\x00-\x1f\x7f]{1,256}$/.test(opts.sessionId))
 			) {
 				throw new Error('agents.send: invalid provider sessionId');
+			}
+			if (draftMode) {
+				const requestId = draftRequestId(opts);
+				if (!drafts) throw new Error('MemoryCommandUnavailable');
+				if (assertDraftAllowed(pluginId, requestId, 'selected') !== agentId)
+					throw new Error('MemoryCommandInvalid');
+				return underGuard(
+					deps.actionGuard,
+					pluginId,
+					'agents:dispatch',
+					`agent:${agentId}`,
+					async () => {
+						const deadline = AbortSignal.timeout(CODEX_STARTUP_TIMEOUT_MS);
+						const { controller, prompt: draftPrompt } = await drafts.start(
+							pluginId,
+							requestId,
+							agentId,
+							deadline
+						);
+						const lifetime = AbortSignal.any([deadline, controller.signal]);
+						let diagnostic: MemoryCommandDiagnostic | undefined;
+						const runs = activeRuns.get(pluginId) ?? new Set<AbortController>();
+						runs.add(controller);
+						activeRuns.set(pluginId, runs);
+						try {
+							assertDraftAllowed(pluginId, requestId, 'generating');
+							drafts.assertLiveAuthority(pluginId, requestId, 'generating');
+							try {
+								assertLowOrMediumRisk(draftPrompt);
+							} catch (error) {
+								diagnostic = 'MemoryCommandRiskDenied';
+								throw error;
+							}
+							return await untilMemoryDraftStops(lifetime, async () => {
+								const result = await sendAgent(
+									agentId,
+									draftPrompt,
+									undefined,
+									lifetime,
+									'auto',
+									undefined,
+									undefined,
+									false,
+									undefined,
+									{
+										mode: 'draft',
+										authorizeDraftStart: async (binding) => {
+											await drafts.checkRunning(pluginId, requestId, controller, binding, lifetime);
+											assertDraftAllowed(pluginId, requestId, 'generating');
+											return () => {
+												assertDraftAllowed(pluginId, requestId, 'generating');
+												drafts.assertLiveAuthority(pluginId, requestId, 'generating');
+											};
+										},
+									}
+								);
+								if (controller.signal.aborted)
+									return {
+										success: false,
+										response: null,
+										sessionId: null,
+										error: 'MemoryCommandCancelled',
+									};
+								assertDraftAllowed(pluginId, requestId, 'generating');
+								if (!result.success) {
+									if (isMemoryCommandDiagnostic(result.error)) diagnostic = result.error;
+									throw new Error('MemoryCommandFailed');
+								}
+								const draft = parseMemoryCommandDraftResponse(result.response);
+								const preview = await drafts.complete(
+									pluginId,
+									requestId,
+									controller,
+									draft,
+									lifetime
+								);
+								if (!preview) throw new Error('MemoryCommandUnavailable');
+								const assertDraftResponseAllowed = () => {
+									assertDraftAllowed(pluginId, requestId, 'ready');
+									drafts.assertLiveAuthority(pluginId, requestId, 'ready');
+								};
+								assertDraftResponseAllowed();
+								context?.setResponseGuard?.(() => {
+									try {
+										assertDraftResponseAllowed();
+									} catch (error) {
+										const code = error instanceof Error ? error.message : undefined;
+										const diagnostic = isMemoryCommandDiagnostic(code) ? code : undefined;
+										drafts.failRun(pluginId, requestId, controller, diagnostic);
+										throw new Error(diagnostic ?? 'MemoryCommandDenied');
+									}
+								});
+								return {
+									success: true,
+									response: JSON.stringify({ draft: preview }),
+									sessionId: null,
+								};
+							});
+						} catch (error) {
+							if (deadline.aborted) diagnostic = 'MemoryCommandDeadline';
+							else if (error instanceof Error && isMemoryCommandDiagnostic(error.message))
+								diagnostic ??= error.message;
+							const cancelled = controller.signal.reason?.message === 'MemoryCommandCancelled';
+							drafts.failRun(pluginId, requestId, controller, diagnostic);
+							return {
+								success: false,
+								response: null,
+								sessionId: null,
+								error: diagnostic ?? (cancelled ? 'MemoryCommandCancelled' : 'MemoryCommandFailed'),
+							};
+						} finally {
+							runs.delete(controller);
+							if (runs.size === 0 && activeRuns.get(pluginId) === runs) activeRuns.delete(pluginId);
+						}
+					}
+				);
 			}
 			assertBrokerAllowed(deps, pluginId, 'agents.send', p);
 			if (!deps.dispatchUnattendedAllowed?.(pluginId, agentId)) {
@@ -2326,14 +2544,13 @@ export function buildHostCallHandlers(deps: HostHandlerDeps): HostCallHandlers {
 	 * Return the rejecting media/service drain barrier; mutation acknowledgments must await it.
 	 */
 	const cleanupPluginResources = (pluginId: string): Promise<void> => {
+		cleanupAgentRuns(pluginId);
 		const drain = Promise.all([
 			services.cleanupPlugin(pluginId),
 			deps.primitives?.cleanupPlugin(pluginId),
 			mediaTools.cleanupPlugin(pluginId),
 		]).then(() => {});
 		void drain.catch(() => {});
-		for (const controller of pluginRunControllers.get(pluginId) ?? []) controller.abort();
-		pluginRunControllers.delete(pluginId);
 		for (const [watchId, entry] of fsWatchers) {
 			if (entry.pluginId !== pluginId) continue;
 			try {

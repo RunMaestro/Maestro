@@ -342,6 +342,7 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 	deps.setNoteSessionActivated(persistenceHandlers.noteSessionActivated);
 	deps.setReleaseQueueItem?.(persistenceHandlers.releaseQueueItem);
 	deps.setConfirmQueueItem?.(persistenceHandlers.confirmQueueItem);
+	deps.setSettingsWriter?.(persistenceHandlers.setSetting);
 
 	// System operations - extracted to src/main/ipc/handlers/system.ts
 	registerSystemHandlers({
@@ -395,8 +396,8 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 	// Register BMAD handlers (no dependencies needed)
 	registerBmadHandlers();
 
-	// Register Core Prompts handlers (no dependencies needed)
-	registerPromptsHandlers();
+	// Keep the saved /commit row in sync with Maestro Prompts.
+	registerPromptsHandlers(persistenceHandlers);
 
 	// Register agent Memory handlers (Claude Code per project, Codex per account)
 	registerMemoryHandlers();

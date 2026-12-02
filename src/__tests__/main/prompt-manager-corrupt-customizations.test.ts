@@ -22,11 +22,21 @@ const mocks = vi.hoisted(() => ({
 	logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 	captureMessage: vi.fn(async (..._args: unknown[]) => {}),
 	captureException: vi.fn(async (..._args: unknown[]) => {}),
+	renameOverride: null as (() => Promise<void>) | null,
 }));
 
 vi.mock('electron', () => ({
 	app: { getPath: () => mocks.userData, isPackaged: false },
 }));
+
+vi.mock('fs/promises', async (load) => {
+	const actual = await load<typeof import('fs/promises')>();
+	return {
+		...actual,
+		rename: (...args: Parameters<typeof actual.rename>) =>
+			mocks.renameOverride ? mocks.renameOverride() : actual.rename(...args),
+	};
+});
 
 vi.mock('../../main/utils/logger', () => ({ logger: mocks.logger }));
 
@@ -349,4 +359,47 @@ describe('a BUNDLED prompt that is missing', () => {
 			LOG_CONTEXT
 		);
 	});
+});
+
+describe('commit prompt receipt in the prompt file', () => {
+	it.each(['failed rename', 'before rename'] as const)(
+		'keeps A durable while replacing it is at %s',
+		async (state) => {
+			const manager = await loadPromptManager();
+			await manager.initializePrompts();
+			const a = {
+				id: 'commit-command',
+				operation: 'save' as const,
+				digest: 'synthetic A',
+				baseline: { revision: null, digest: 'synthetic P1', allowMissing: false },
+			};
+			await manager.savePrompt(a.id, 'Synthetic A', () => a);
+			const bytes = fs.readFileSync(customizationsPath(), 'utf8');
+			const paused = Promise.withResolvers<void>();
+			const resume = Promise.withResolvers<void>();
+			mocks.renameOverride = async () => {
+				paused.resolve();
+				if (state === 'before rename') await resume.promise;
+				throw new Error('Synthetic rename failure');
+			};
+			const b = { ...a, digest: 'synthetic B' };
+			const outcome = manager
+				.savePrompt(b.id, 'Synthetic B', () => b)
+				.catch((error: unknown) => error);
+			try {
+				await Promise.race([paused.promise, outcome]);
+				if (state === 'failed rename')
+					expect(await outcome).toEqual(new Error('Synthetic rename failure'));
+				const reopened = await loadPromptManager();
+				await reopened.initializePrompts();
+				expect(reopened.getPrompt(a.id)).toBe('Synthetic A');
+				expect(reopened.getCommittedCommitPromptSync()).toEqual(a);
+				expect(fs.readFileSync(customizationsPath(), 'utf8')).toBe(bytes);
+			} finally {
+				resume.resolve();
+				mocks.renameOverride = null;
+				expect(await outcome).toEqual(new Error('Synthetic rename failure'));
+			}
+		}
+	);
 });

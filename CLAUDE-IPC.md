@@ -9,6 +9,7 @@ The `window.maestro` API exposes the following namespaces:
 ## Core APIs
 
 - `settings` - Get/set app settings
+- The command editor uses `settings:set` with the `customAICommands` key and a single create, edit, or delete operation. Main applies it to the current list before persisting and notifying peers.
 - `sessions` / `groups` - Agent and group persistence
 - `process` - Spawn, write, kill, resize, runCommand/cancelCommand (one-off commands); getHeadlessActivity/onHeadlessActivity (transient host process counts by target agent, versioned snapshots)
 - `fs` - ~20 methods: readDir, readDirTree, listTreeRemote, readFile / cancelReadFile, downloadRemoteFile, writeFile, writeImageFile, mkdir, stat, rename, delete / deleteMany, copyPath, compressFolder, directorySize, countItems, startDragOut
@@ -30,7 +31,8 @@ The `window.maestro` API exposes the following namespaces:
 - `agents` - Detect, get, config, refresh, custom paths, getCapabilities
 - `agentSessions` - Generic provider session storage API (list, read, search, delete)
 - `agentError` - Agent error handling (clearError, retryAfterError)
-- `memory` - Agent memory (Claude per project, Codex per account); every method takes a `MemoryTarget` (`src/shared/agentMemory.ts`): list, read, write, create, delete, search, getPath, plus orphan handling. `search` matches a query against both filenames and file bodies and returns the first matching line per hit, so the Memory Viewer's filter box does not have to pull every file into the renderer.
+- `memory` - Agent memory (Claude per project, Codex per account); ordinary file methods take a `MemoryTarget` (`src/shared/agentMemory.ts`): list, read, write, create, delete, search, getPath, plus orphan handling. `search` matches a query against both filenames and file bodies and returns the first matching line per hit, so the Memory Viewer's filter box does not have to pull every file into the renderer.
+- `memory` draft methods use the typed `createMemoryApi` preload and the `memory:command:*` handlers registered by `registerMemoryCommandWorkflow` from main startup. These handlers accept only the desktop host's main frame. `commandAvailability` returns destination, model and an opaque receipt for that route. `generateCommand` requires that receipt along with the selection. Draft and editor events go to the authorized host client. The browser bridge omits these methods. The local CLI reaches the same workflow through the separate secret-authenticated loopback channel.
 - `claude` - (Deprecated) Claude Code provider sessions - use `agentSessions` instead
 - `context` - Context grooming for cross-provider handoff: getStoredSession, groomContext, cancelGrooming
 - `crossAgent` - `@mention` consults: send, cancel (by source agent), onChunk

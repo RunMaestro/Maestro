@@ -1,3 +1,7 @@
+import {
+	MEMORY_COMMAND_DIAGNOSTICS,
+	type MemoryCommandAvailability,
+} from '../../shared/memoryCommandDraft';
 /**
  * MemoryViewer - full-panel overlay for browsing/editing an agent's persistent memory.
  *
@@ -17,6 +21,20 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Brain, Plus, X, Database, FileText, Clock, Zap, Unlink, Network } from 'lucide-react';
+import type {
+	MemoryCommandSnapshot,
+	MemoryCommandPreview,
+	MemoryCommandSelection,
+} from '../../shared/memoryCommandDraft';
+import { generateId } from '../utils/ids';
+import { AICommandsPanel } from './AICommandsPanel';
+import {
+	selectMemoryCommandDraft,
+	previewMemoryCommandDraft,
+	saveMemoryCommandDraft,
+} from '../services/memoryCommandDraft';
+import { useSessionStore } from '../stores/sessionStore';
+import type { MemoryCommandSourceRef } from '../../shared/memoryCommandDraft';
 import type { Session, Theme } from '../types';
 import { formatSize, formatRelativeTime, formatNumber } from '../utils/formatters';
 import { estimateTokenCount } from '../../shared/formatters';
@@ -67,6 +85,24 @@ interface MemoryViewerProps {
 	onClose: () => void;
 }
 
+/** Captured on demand; rendered-preview selections never imply source offsets. */
+export interface MemoryViewerHandle {
+	getSnapshot(): MemoryCommandSnapshot;
+}
+
+// Each source owns its state and pending reads, even when the same viewer stays open.
+export const MemoryViewer = React.forwardRef<MemoryViewerHandle, MemoryViewerProps>(
+	function MemoryViewer(props, ref) {
+		return (
+			<MemoryViewerContent
+				key={`${props.activeSession?.id}:${props.activeSession?.toolType}:${props.activeSession?.cwd}`}
+				{...props}
+				ref={ref}
+			/>
+		);
+	}
+);
+
 const INDEX_STARTER_CONTENT = `# Memory index
 
 Pointers to individual memory files. One line per entry, under ~150 chars:
@@ -110,6 +146,19 @@ function newEntryPath(filename: string, layout: MemoryLayoutInfo | null): string
 	return layout?.newEntryDir ? `${layout.newEntryDir}/${filename}` : filename;
 }
 
+function matchesMemorySource(
+	ref: MemoryCommandSourceRef | undefined,
+	target: MemoryTarget,
+	name: string
+): ref is MemoryCommandSourceRef {
+	return (
+		!!ref &&
+		ref.sourceAgentId === target.agentId &&
+		ref.provider === target.toolType &&
+		ref.relativePath === name
+	);
+}
+
 /**
  * The entry to land on after `deleted` disappears: the one below it, else the
  * one above. Keeps a Backspace-through cleanup pass moving in one direction
@@ -136,7 +185,12 @@ function suggestNewFilename(existing: Set<string>, layout: MemoryLayoutInfo | nu
 	return candidate;
 }
 
-export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProps): JSX.Element {
+const MemoryViewerContent = React.forwardRef(MemoryViewerBody);
+
+function MemoryViewerBody(
+	{ theme, activeSession, onClose }: MemoryViewerProps,
+	ref: React.ForwardedRef<MemoryViewerHandle>
+): JSX.Element {
 	const projectPath = activeSession?.projectRoot || activeSession?.cwd || '';
 	const toolType = activeSession?.toolType || 'claude-code';
 	const agentId = activeSession?.id;
@@ -146,6 +200,187 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 		() => ({ projectPath, toolType, agentId }),
 		[projectPath, toolType, agentId]
 	);
+	const isDraftSource =
+		!!agentId &&
+		(toolType === 'codex' ||
+			toolType === 'claude-code' ||
+			!!activeSession?.providerTranslationKnowledgeDirectory);
+	const pluginsEnabled = useSettingsStore((state) => state.encoreFeatures.plugins === true);
+	const sourceAgentId = activeSession?.id;
+	const [sourceRef, setSourceRef] = useState<MemoryCommandSourceRef | null>(null);
+	const sessions = useSessionStore((state) => state.sessions);
+	const [generatorId, setGeneratorId] = useState(
+		toolType === 'codex' ? (activeSession?.id ?? '') : ''
+	);
+	const generator =
+		sessions.find((session) => session.id === generatorId) ??
+		(activeSession?.id === generatorId ? activeSession : undefined);
+	const [commandSelection, setCommandSelection] = useState<MemoryCommandSelection | null>(null);
+	const [preparedRoute, setPreparedRoute] = useState<MemoryCommandAvailability['route']>();
+	const [routeCheck, setRouteCheck] = useState(0);
+	const [draftError, setDraftError] = useState<string | null>(null);
+	const [viewerId] = useState(generateId);
+	const [draftAvailability, setDraftAvailability] = useState<MemoryCommandAvailability>({
+		status: 'plugin-unavailable',
+	});
+	const [generating, setGenerating] = useState(false);
+	const [validatedDraft, setValidatedDraft] = useState<MemoryCommandPreview | null>(null);
+	const customAICommands = useSettingsStore((state) => state.customAICommands);
+	const acceptedDraftViewer = useRef<string | null>(null);
+	const previewRequestId = useRef<string | null>(null);
+	const draftActive = useRef(false);
+	const draftVersion = useRef(0);
+	const activeDraftViewer = useRef<string | null>(null);
+	const discardDraft = useCallback(() => {
+		previewRequestId.current = null;
+		draftActive.current = false;
+		const discardVersion = ++draftVersion.current;
+		setGenerating(false);
+		setValidatedDraft(null);
+		setCommandSelection(null);
+		setPreparedRoute(undefined);
+		const target = activeDraftViewer.current;
+		activeDraftViewer.current = null;
+		if (target)
+			void window.maestro.memory.closeCommandViewer?.(target).catch(() => {
+				if (
+					alive.current &&
+					draftVersion.current === discardVersion &&
+					useSettingsStore.getState().encoreFeatures.plugins
+				)
+					setDraftError('Could not cancel command draft');
+			});
+	}, []);
+	useEffect(() => {
+		if (!pluginsEnabled) {
+			discardDraft();
+			setDraftError(null);
+			setDraftAvailability({ status: 'plugin-unavailable' });
+		}
+	}, [pluginsEnabled, discardDraft]);
+	const refreshDraftAvailability = useRef<(() => void) | null>(null);
+	useEventListener('focus', () => refreshDraftAvailability.current?.(), {
+		enabled: isDraftSource && pluginsEnabled,
+	});
+	useEffect(() => {
+		if (!isDraftSource || !pluginsEnabled) return;
+		let disposed = false;
+		let check = 0;
+		let lastReceipt: string | undefined;
+		const refresh = () => {
+			const version = ++check;
+			void window.maestro.memory
+				.commandAvailability?.(generatorId)
+				.then((result) => {
+					if (disposed || version !== check) return;
+					if (
+						(result.status === 'permission-denied' || result.status === 'plugin-unavailable') &&
+						activeDraftViewer.current
+					)
+						discardDraft();
+					const receipt = result.route?.receipt;
+					if (receipt && lastReceipt && receipt !== lastReceipt)
+						setDraftError(MEMORY_COMMAND_DIAGNOSTICS.MemoryCommandGeneratorChanged);
+					if (receipt) lastReceipt = receipt;
+					setDraftAvailability(result);
+				})
+				.catch(() => {
+					if (!disposed && version === check)
+						setDraftAvailability({ status: 'plugin-unavailable' });
+				});
+		};
+		refreshDraftAvailability.current = refresh;
+		refresh();
+		const off = window.maestro.plugins?.onChanged?.(refresh);
+		return () => {
+			disposed = true;
+			off?.();
+			refreshDraftAvailability.current = null;
+		};
+	}, [isDraftSource, pluginsEnabled, generatorId, routeCheck, discardDraft]);
+	useEffect(() => {
+		if (!isDraftSource || !pluginsEnabled) return;
+		const off = window.maestro.memory.onCommandDraft?.((value) => {
+			if (
+				value.viewerId !== activeDraftViewer.current ||
+				!draftActive.current ||
+				acceptedDraftViewer.current === value.viewerId
+			)
+				return;
+			try {
+				const preview = previewMemoryCommandDraft(value.requestId, value.draft);
+				acceptedDraftViewer.current = value.viewerId;
+				previewRequestId.current = preview.requestId;
+				setValidatedDraft(preview);
+			} catch {
+				setDraftError('Invalid command preview');
+			}
+		});
+		return () => {
+			off?.();
+			discardDraft();
+		};
+	}, [isDraftSource, pluginsEnabled, viewerId, discardDraft]);
+	const generateDraft = async () => {
+		if (
+			!pluginsEnabled ||
+			!commandSelection ||
+			!preparedRoute ||
+			preparedRoute.receipt !== draftAvailability.route?.receipt ||
+			draftActive.current
+		)
+			return;
+		const version = ++draftVersion.current;
+		const requestViewer = `${viewerId}-${version}`;
+		activeDraftViewer.current = requestViewer;
+		draftActive.current = true;
+		setGenerating(true);
+		setDraftError(null);
+		try {
+			const result = await window.maestro.memory.generateCommand(
+				requestViewer,
+				commandSelection,
+				preparedRoute.receipt
+			);
+			if (version !== draftVersion.current) return;
+			if (result.status !== 'preview') {
+				if (result.diagnostic === 'MemoryCommandGeneratorChanged') {
+					discardDraft();
+					setDraftAvailability({ status: 'plugin-unavailable' });
+					setRouteCheck((count) => count + 1);
+				}
+				setValidatedDraft(null);
+				setDraftError(
+					result.diagnostic
+						? MEMORY_COMMAND_DIAGNOSTICS[result.diagnostic]
+						: result.status === 'cancelled'
+							? 'Command draft cancelled'
+							: 'Command draft failed'
+				);
+			}
+		} catch {
+			if (version === draftVersion.current) {
+				setValidatedDraft(null);
+				setDraftError('Command draft unavailable; check plugin and generator permissions');
+			}
+		} finally {
+			if (version === draftVersion.current) {
+				draftActive.current = false;
+				setGenerating(false);
+			}
+		}
+	};
+
+	const alive = useRef(true);
+	const readVersion = useRef(0);
+	const pendingEntry = useRef<string | null>(null);
+	useEffect(() => {
+		alive.current = true;
+		return () => {
+			alive.current = false;
+			readVersion.current++;
+		};
+	}, []);
 
 	const [entries, setEntries] = useState<MemoryEntry[]>([]);
 	const [stats, setStats] = useState<MemoryStats>({
@@ -169,6 +404,7 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 
 	const [isSaving, setIsSaving] = useState(false);
 	const [isDeleting, setIsDeleting] = useState(false);
+	const [searchError, setSearchError] = useState<string | null>(null);
 	const [actionError, setActionError] = useState<string | null>(null);
 	const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
@@ -345,11 +581,107 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 		return () => clearTimeout(t);
 	}, [successMessage]);
 
+	const captureSnapshot = (): Omit<MemoryCommandSnapshot, 'sourceRef'> => {
+		if (!isDraftSource || !selectedName || loading || actionError || loadError) {
+			throw new Error('No loaded memory source');
+		}
+		const snapshot =
+			viewMode === 'edit'
+				? editorRef.current?.getSnapshot()
+				: { text: editedContent, selection: { start: 0, end: 0 } };
+		if (!snapshot) throw new Error('Memory editor is unavailable');
+		return {
+			textSnapshot: snapshot.text,
+			dirty: snapshot.text !== originalContent,
+			...(snapshot.selection.start !== snapshot.selection.end
+				? { selection: snapshot.selection }
+				: {}),
+		};
+	};
+	const getSnapshot = (): MemoryCommandSnapshot => {
+		if (!sourceRef) throw new Error('No loaded memory source');
+		return {
+			...captureSnapshot(),
+			sourceRef: { ...sourceRef, location: { ...sourceRef.location } },
+		};
+	};
+	React.useImperativeHandle(ref, () => ({ getSnapshot }));
+
+	const prepareCommandDraft = async () => {
+		if (!pluginsEnabled || !selectedName || generator?.toolType !== 'codex') return;
+		discardDraft();
+		setDraftError(null);
+		const version = draftVersion.current;
+		try {
+			const snapshot = captureSnapshot();
+			let bound = sourceRef;
+			if (!bound) {
+				// The file may have opened with plugins off. Bind the displayed baseline
+				// without reloading the editor or replacing the explicitly captured excerpt.
+				const result = await window.maestro.memory
+					.readForCommand?.(target, selectedName)
+					.catch(() => undefined);
+				if (
+					version !== draftVersion.current ||
+					!alive.current ||
+					!useSettingsStore.getState().encoreFeatures.plugins
+				)
+					return;
+				if (
+					!result?.success ||
+					!matchesMemorySource(result.sourceRef, target, selectedName) ||
+					result.content !== originalContent
+				)
+					throw new Error(
+						'The displayed memory could not be verified for drafting. Preserve any unsaved edits before reopening the memory.'
+					);
+				bound = result.sourceRef;
+				setSourceRef(bound);
+			}
+			setCommandSelection(
+				selectMemoryCommandDraft(
+					{ ...snapshot, sourceRef: bound },
+					{
+						agentId: generator.id,
+						provider: 'codex',
+						model: draftAvailability.route?.model ?? '',
+						effort: '',
+					}
+				)
+			);
+			setPreparedRoute(draftAvailability.route);
+		} catch (error) {
+			if (alive.current && version === draftVersion.current) {
+				setDraftError(error instanceof Error ? error.message : 'Cannot capture memory snapshot');
+			}
+		}
+	};
+
 	const loadEntry = useCallback(
 		async (name: string) => {
+			discardDraft();
+			setDraftError(null);
 			if (!projectPath) return;
+			const version = ++readVersion.current;
+			pendingEntry.current = name;
+			setSelectedName(null);
+			setSourceRef(null);
+			setEditedContent('');
+			setOriginalContent('');
+			setHasUnsavedChanges(false);
 			try {
-				const result = await window.maestro.memory.read(target, name);
+				const api = window.maestro.memory;
+				const draftRead =
+					useSettingsStore.getState().encoreFeatures.plugins && target.agentId
+						? await api.readForCommand?.(target, name).catch(() => undefined)
+						: undefined;
+				const ref = draftRead?.sourceRef;
+				const matches = matchesMemorySource(ref, target, name);
+				const result =
+					(draftRead && (!ref || matches) ? draftRead : undefined) ??
+					(await api.read(target, name));
+				if (!alive.current || version !== readVersion.current) return;
+				setSourceRef(matches ? ref : null);
 				if (!result.success) {
 					setActionError(result.error || `Failed to read ${name}`);
 					return;
@@ -357,13 +689,14 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 				setSelectedName(name);
 				setOriginalContent(result.content ?? '');
 				setEditedContent(result.content ?? '');
-				setHasUnsavedChanges(false);
 				setActionError(null);
 			} catch (err) {
-				setActionError(String(err));
+				if (alive.current && version === readVersion.current) setActionError(String(err));
+			} finally {
+				if (version === readVersion.current) pendingEntry.current = null;
 			}
 		},
-		[projectPath, target]
+		[projectPath, target, discardDraft]
 	);
 
 	const reloadList = useCallback(
@@ -380,15 +713,16 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 					setLoadError(result.error || 'Failed to load memory');
 					return;
 				}
+				if (!alive.current) return;
 				setDirectoryPath(result.directoryPath || null);
 				setLayout(result.layout ?? null);
 				setEntries(result.entries || []);
 				setStats(
-					result.stats || {
-						fileCount: 0,
+					('stats' in result ? result.stats : undefined) || {
+						fileCount: result.entries?.length ?? 0,
 						firstCreatedAt: null,
 						lastModifiedAt: null,
-						totalBytes: 0,
+						totalBytes: result.entries?.reduce((sum, entry) => sum + entry.size, 0) ?? 0,
 					}
 				);
 				setLoadError(null);
@@ -425,6 +759,7 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 	// is debounced and re-runs whenever the file set changes under it.
 	useEffect(() => {
 		const query = debouncedFilter.trim();
+		setSearchError(null);
 		if (!query || !projectPath) {
 			setMatches(null);
 			return;
@@ -435,14 +770,14 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 				const result = await window.maestro.memory.search(target, query);
 				if (cancelled) return;
 				if (!result.success) {
-					setActionError(result.error || 'Failed to search memory');
+					setSearchError(result.error || 'Failed to search memory');
 					return;
 				}
 				setMatches(new Map((result.matches || []).map((m) => [m.name, m.snippet])));
 			} catch (err) {
 				// Report it rather than leaving the list silently unfiltered - the
 				// user typed a query and is owed an answer either way.
-				if (!cancelled) setActionError(String(err));
+				if (!cancelled) setSearchError(String(err));
 			}
 		})();
 		return () => {
@@ -470,9 +805,14 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 	// the user off a file they have changed.
 	useEffect(() => {
 		if (!matches || hasUnsavedChanges) return;
-		if (selectedName && matches.has(selectedName)) return;
+		const targetName = pendingEntry.current ?? selectedName;
+		if (targetName && filteredEntries.some(({ name }) => name === targetName)) return;
 		const first = filteredEntries[0];
 		if (first) void loadEntry(first.name);
+		else if (pendingEntry.current) {
+			readVersion.current++;
+			pendingEntry.current = null;
+		}
 	}, [matches, filteredEntries, selectedName, hasUnsavedChanges, loadEntry]);
 
 	// Recomputed whenever the file set changes: every create, delete, and save
@@ -903,6 +1243,133 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 				</div>
 			</div>
 
+			{isDraftSource && (
+				<div className="px-6 py-2 text-xs" style={{ color: theme.colors.textDim }}>
+					Source provider: {toolType} · Source agent: {sourceAgentId} · {directoryPath}
+					{sourceRef && <span> · {sourceRef.relativePath}</span>}
+				</div>
+			)}
+
+			{isDraftSource && pluginsEnabled && (
+				<div
+					className="px-6 py-2 flex flex-wrap items-center gap-3 text-xs"
+					style={{ color: theme.colors.textMain }}
+				>
+					<label>
+						Codex generator
+						<select
+							aria-label="Codex generator"
+							value={generatorId}
+							onChange={(event) => {
+								discardDraft();
+								setDraftAvailability({ status: 'plugin-unavailable' });
+								setGeneratorId(event.target.value);
+							}}
+							style={{ backgroundColor: theme.colors.bgSidebar }}
+						>
+							<option value="" disabled>
+								Choose an agent
+							</option>
+							{[
+								...(activeSession ? [activeSession] : []),
+								...sessions.filter((session) => session.id !== activeSession?.id),
+							]
+								.filter((session) => session.toolType === 'codex')
+								.map((session) => (
+									<option key={session.id} value={session.id}>
+										{session.name} ({session.id})
+									</option>
+								))}
+						</select>
+					</label>
+					{draftAvailability.route && (
+						<span>
+							Separate OpenAI API · {draftAvailability.route.model} ·{' '}
+							{draftAvailability.route.endpoint}
+						</span>
+					)}
+					<HeaderActionButton
+						theme={theme}
+						disabled={
+							generating ||
+							!selectedName ||
+							loading ||
+							!!actionError ||
+							!!loadError ||
+							generator?.toolType !== 'codex'
+						}
+						onClick={prepareCommandDraft}
+					>
+						Prepare command draft
+					</HeaderActionButton>
+					{viewMode === 'preview' && <span>Switch to Edit to select an excerpt.</span>}
+					{commandSelection && (
+						<div role="status">
+							Snapshot selected: {commandSelection.sourceRef.relativePath} · Source:{' '}
+							{commandSelection.sourceRef.sourceAgentId} · Generator:{' '}
+							{commandSelection.generator.agentId} ·{' '}
+							{preparedRoute ? `${preparedRoute.model} · ${preparedRoute.endpoint} · ` : ''}
+							{commandSelection.selection ? 'Selected text' : 'Whole file'} ·{' '}
+							{commandSelection.dirty ? 'Local changes' : 'Loaded source'}
+							<HeaderActionButton
+								theme={theme}
+								onClick={generateDraft}
+								disabled={
+									!preparedRoute ||
+									draftAvailability.status !== 'available' ||
+									draftAvailability.route?.receipt !== preparedRoute.receipt ||
+									generating ||
+									!!validatedDraft
+								}
+							>
+								{generating ? 'Generating command…' : 'Generate command'}
+							</HeaderActionButton>
+							<HeaderActionButton theme={theme} variant="ghost" onClick={discardDraft}>
+								Discard command draft
+							</HeaderActionButton>
+						</div>
+					)}
+					{draftAvailability.status !== 'available' && (
+						<div role="status">
+							{draftAvailability.diagnostic
+								? MEMORY_COMMAND_DIAGNOSTICS[draftAvailability.diagnostic]
+								: draftAvailability.status === 'permission-denied'
+									? 'Memory command plugin needs trusted signing and generator permissions'
+									: 'Memory command plugin unavailable'}
+						</div>
+					)}
+					{validatedDraft && (
+						<div className="max-h-80 overflow-y-auto" aria-label="Global command preview">
+							<div role="status">
+								Validated command draft: {validatedDraft.draft.command} · Not saved
+							</div>
+							<AICommandsPanel
+								key={validatedDraft.requestId}
+								theme={theme}
+								customAICommands={customAICommands}
+								getCustomAICommands={() => useSettingsStore.getState().customAICommands}
+								mutateCustomAICommand={useSettingsStore.getState().mutateCustomAICommand}
+								memoryCommandDraft={validatedDraft}
+								saveMemoryCommandDraft={async (draft) => {
+									const target = activeDraftViewer.current;
+									if (!target || previewRequestId.current !== validatedDraft.requestId)
+										return false;
+									return saveMemoryCommandDraft(target, validatedDraft.requestId, draft);
+								}}
+								onDraftComplete={(status) => {
+									if (previewRequestId.current !== validatedDraft.requestId) return;
+									// The host has committed this request. Clear local state without sending cancel.
+									if (status === 'saved') activeDraftViewer.current = null;
+									discardDraft();
+									if (status === 'saved') setSuccessMessage('Command saved globally.');
+								}}
+							/>
+						</div>
+					)}
+					{draftError && <div role="alert">{draftError}</div>}
+				</div>
+			)}
+
 			{/* Toolbar: everything the user can act on, in one non-wrapping row.
 			    Filter first because it is what gets reached for most, then the
 			    two things that narrow or re-shape the same list, then the view
@@ -967,6 +1434,12 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 
 			{/* Body */}
 			<div className="flex-1 flex flex-col min-h-0 p-4">
+				{searchError && <p role="alert">{searchError}</p>}
+				{actionError && !selectedName && (
+					<div role="alert" style={{ color: theme.colors.error }}>
+						{actionError}
+					</div>
+				)}
 				{loadError ? (
 					<div
 						className="flex-1 flex items-center justify-center text-sm"

@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
 import {
 	useSettingsStore,
 	loadAllSettings,
+	loadSettingsStorePrompts,
 	selectIsLeaderboardRegistered,
 	clampAutoRunMaxTaskDurationMin,
 	sanitizeLoadedAutoRunMaxTaskDurationMin,
@@ -800,7 +801,8 @@ describe('settingsStore', () => {
 				expect(window.maestro.settings.set).toHaveBeenCalledWith('tabShortcuts', newTabShortcuts);
 			});
 
-			it('setCustomAICommands updates state and persists', () => {
+			it('mutateCustomAICommand reloads the confirmed commands from the host', async () => {
+				vi.mocked(window.maestro.settings.set).mockResolvedValueOnce(true);
 				const commands = [
 					...DEFAULT_AI_COMMANDS,
 					{
@@ -811,9 +813,11 @@ describe('settingsStore', () => {
 						isBuiltIn: false,
 					},
 				];
-				useSettingsStore.getState().setCustomAICommands(commands);
+				const mutation = { action: 'create', command: commands.at(-1)! } as const;
+				vi.mocked(window.maestro.settings.get).mockResolvedValueOnce(commands);
+				expect(await useSettingsStore.getState().mutateCustomAICommand(mutation)).toBe(true);
 				expect(useSettingsStore.getState().customAICommands).toEqual(commands);
-				expect(window.maestro.settings.set).toHaveBeenCalledWith('customAICommands', commands);
+				expect(window.maestro.settings.set).toHaveBeenCalledWith('customAICommands', mutation);
 			});
 		});
 
@@ -3793,4 +3797,140 @@ describe('settingsStore', () => {
 			}
 		});
 	});
+});
+
+describe('confirmed command persistence', () => {
+	it.each(['late prompt', 'late settings', 'newer invalid', 'direct edit'] as const)(
+		'keeps the correct /commit after a forced refresh with %s',
+		async (ordering) => {
+			const commit = { id: 'commit', command: '/commit', description: 'Commit', prompt: 'Initial' };
+			const original = useSettingsStore.getState().customAICommands;
+			const delayed = Promise.withResolvers<{ success: boolean; content?: string }>();
+			const settings = Promise.withResolvers<unknown>();
+			const readingSettings = Promise.withResolvers<void>();
+			useSettingsStore.setState({ customAICommands: [commit] });
+			try {
+				if (ordering === 'late prompt') {
+					vi.mocked(window.maestro.prompts.get).mockReturnValueOnce(delayed.promise);
+				} else {
+					vi.mocked(window.maestro.prompts.get).mockResolvedValueOnce({
+						success: true,
+						content: 'Stale canonical',
+					});
+					vi.mocked(window.maestro.settings.get).mockImplementationOnce(() => {
+						readingSettings.resolve();
+						return settings.promise;
+					});
+				}
+				const old = loadSettingsStorePrompts(true);
+				if (ordering !== 'late prompt') await readingSettings.promise;
+				if (ordering === 'direct edit') {
+					useSettingsStore.setState({
+						customAICommands: [{ ...commit, prompt: 'Direct override' }],
+					});
+				} else if (ordering === 'newer invalid') {
+					vi.mocked(window.maestro.prompts.get).mockResolvedValueOnce({ success: true });
+					await expect(loadSettingsStorePrompts(true)).rejects.toThrow('Invalid content');
+				} else {
+					vi.mocked(window.maestro.prompts.get).mockResolvedValueOnce({
+						success: true,
+						content: 'New canonical',
+					});
+					vi.mocked(window.maestro.settings.get).mockResolvedValueOnce([]);
+					await loadSettingsStorePrompts(true);
+				}
+				delayed.resolve({ success: true, content: 'Stale canonical' });
+				settings.resolve([{ ...commit, prompt: 'Stale stored command' }]);
+				await old;
+				const expected =
+					ordering === 'direct edit'
+						? 'Direct override'
+						: ordering === 'newer invalid'
+							? 'Initial'
+							: 'New canonical';
+				expect(useSettingsStore.getState().customAICommands[0].prompt).toBe(expected);
+				if (expected === 'New canonical') {
+					vi.mocked(window.maestro.settings.getAll).mockResolvedValueOnce({ customAICommands: [] });
+					await loadAllSettings();
+					expect(useSettingsStore.getState().customAICommands[0].prompt).toBe(expected);
+				}
+			} finally {
+				await loadSettingsStorePrompts(true);
+				useSettingsStore.setState({ customAICommands: original });
+			}
+		}
+	);
+
+	it.each(['Direct edit', 'Updated included prompt', undefined])(
+		'uses the saved /commit row on a prompt refresh, with canonical text as the fallback (%s)',
+		async (savedPrompt) => {
+			const commit = DEFAULT_AI_COMMANDS.find((command: { id: string }) => command.id === 'commit');
+			const before = useSettingsStore.getState().customAICommands;
+			useSettingsStore.setState({ customAICommands: [{ ...commit, prompt: 'Previous prompt' }] });
+			vi.mocked(window.maestro.prompts.get).mockResolvedValueOnce({
+				success: true,
+				content: 'Resolved canonical prompt',
+			});
+			vi.mocked(window.maestro.settings.get).mockResolvedValueOnce(
+				savedPrompt === undefined ? [] : [{ ...commit, prompt: savedPrompt }]
+			);
+			try {
+				await loadSettingsStorePrompts(true);
+				expect(useSettingsStore.getState().customAICommands[0].prompt).toBe(
+					savedPrompt ?? 'Resolved canonical prompt'
+				);
+			} finally {
+				await loadSettingsStorePrompts(true);
+				useSettingsStore.setState({ customAICommands: before });
+			}
+		}
+	);
+
+	it.each([false, true])('commits only after the IPC result %s', async (result) => {
+		const before = useSettingsStore.getState().customAICommands;
+		let finish!: (saved: boolean) => void;
+		vi.mocked(window.maestro.settings.set).mockImplementationOnce(
+			() =>
+				new Promise<boolean>((resolve) => {
+					finish = resolve;
+				})
+		);
+		const cliDraft = {
+			id: 'draft',
+			command: '/draft',
+			description: 'Draft',
+			prompt: 'Saved by CLI',
+		};
+		vi.mocked(window.maestro.settings.get).mockResolvedValueOnce([cliDraft]);
+		const pending = useSettingsStore
+			.getState()
+			.mutateCustomAICommand({ action: 'delete', id: 'old' });
+		expect(useSettingsStore.getState().customAICommands).toBe(before);
+		finish(result);
+		expect(await pending).toBe(result);
+		if (!result) expect(useSettingsStore.getState().customAICommands).toBe(before);
+		if (result) expect(useSettingsStore.getState().customAICommands).toContainEqual(cliDraft);
+	});
+	it('preserves current commands on rejection without a rollback of newer state', async () => {
+		vi.mocked(window.maestro.settings.set).mockRejectedValueOnce(new Error('synthetic error'));
+		const before = useSettingsStore.getState().customAICommands;
+		await expect(
+			useSettingsStore.getState().mutateCustomAICommand({ action: 'delete', id: 'old' })
+		).rejects.toThrow('synthetic error');
+		expect(useSettingsStore.getState().customAICommands).toBe(before);
+	});
+});
+
+it('reloads a confirmed global command through the existing settings loader', async () => {
+	const command = {
+		id: 'custom-synthetic',
+		command: '/synthetic',
+		description: 'Synthetic',
+		prompt: 'Synthetic prompt',
+		isBuiltIn: false,
+	};
+	useSettingsStore.setState({ customAICommands: [] });
+	vi.mocked(window.maestro.settings.getAll).mockResolvedValueOnce({ customAICommands: [command] });
+	await loadAllSettings();
+	expect(useSettingsStore.getState().customAICommands).toContainEqual(command);
 });

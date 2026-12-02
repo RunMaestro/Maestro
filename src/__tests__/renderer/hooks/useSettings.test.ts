@@ -739,12 +739,15 @@ describe('useSettings', () => {
 			const newCommands: CustomAICommand[] = [
 				{ id: 'test', command: '/test', description: 'Test', prompt: 'test prompt' },
 			];
-			act(() => {
-				result.current.setCustomAICommands(newCommands);
+			vi.mocked(window.maestro.settings.set).mockResolvedValueOnce(true);
+			vi.mocked(window.maestro.settings.get).mockResolvedValueOnce(newCommands);
+			const mutation = { action: 'create', command: newCommands[0] } as const;
+			await act(async () => {
+				expect(await result.current.mutateCustomAICommand(mutation)).toBe(true);
 			});
 
-			expect(result.current.customAICommands).toEqual(newCommands);
-			expect(window.maestro.settings.set).toHaveBeenCalledWith('customAICommands', newCommands);
+			expect(result.current.customAICommands).toContainEqual(newCommands[0]);
+			expect(window.maestro.settings.set).toHaveBeenCalledWith('customAICommands', mutation);
 		});
 	});
 

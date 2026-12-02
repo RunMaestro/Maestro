@@ -1,10 +1,8 @@
 /**
  * The one adapter over `@napi-rs/keyring`.
  *
- * Two callers need an OS credential entry for completely different reasons - the
- * plugin authorization ledger's freshness anchor and A Cappella's API keys - and
- * both need the same three properties, which is why the loader lives here rather
- * than being written twice:
+ * The plugin authorization ledger, A Cappella and memory drafting share these
+ * requirements for loading the OS credential store:
  *
  *   1. **Lazy.** The native module is `require`d on first use, not at import, so
  *      app startup does not depend on a keyring being present.
@@ -22,7 +20,12 @@ export interface KeyringEntry {
 	deletePassword(): boolean;
 }
 
+export interface AsyncKeyringEntry {
+	getPassword(signal?: AbortSignal): Promise<string | undefined>;
+}
+
 export interface KeyringModule {
+	AsyncEntry?: new (service: string, account: string) => AsyncKeyringEntry;
 	Entry: new (service: string, account: string) => KeyringEntry;
 }
 
@@ -58,6 +61,19 @@ export function createKeyringEntry(
 		const mod = loadModule();
 		if (!mod) return null;
 		return new mod.Entry(service, account);
+	} catch {
+		return null;
+	}
+}
+
+/** Host-side credential read that does not block the desktop event loop. */
+export function createAsyncKeyringEntry(
+	service: string,
+	account: string
+): AsyncKeyringEntry | null {
+	try {
+		const Entry = loadKeyringModule()?.AsyncEntry;
+		return Entry ? new Entry(service, account) : null;
 	} catch {
 		return null;
 	}

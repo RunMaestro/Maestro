@@ -27,7 +27,10 @@
  */
 
 import * as fs from 'fs/promises';
+import { createReadStream } from 'fs';
 import * as path from 'path';
+import { hasGitMetadataSegment, normalizeRootRelativePath } from '../shared/pathContainment';
+import { resolvePathInRealRoot } from './utils/real-path-containment';
 import {
 	resolveClaudeMemoryPath,
 	analyzeMemoryLinks,
@@ -51,6 +54,8 @@ export { MEMORY_INDEX_FILE };
  * prose, so a link check there would report every file as unlinked.
  */
 export interface MemoryLayout extends MemoryLayoutInfo {
+	/** Effective native account, including when autoMemoryDirectory overrides the path. */
+	accountDir?: string;
 	/** Absolute path of the memory root. */
 	directoryPath: string;
 	/** Whether the viewer may delete this entry. */
@@ -172,6 +177,41 @@ async function guardedEntryPath(layout: MemoryLayout, filename: string): Promise
 	const full = resolveEntryPath(layout, filename);
 	if (layout.boundKnowledge) await assertTranslationTarget(full, layout.directoryPath);
 	return full;
+}
+
+/**
+ * Resolve through the viewer's entry guard, then enforce containment for native
+ * project memory too before it can be released to a drafting agent.
+ */
+export async function resolveMemoryEntryForDraft(layout: MemoryLayout, filename: string) {
+	if (normalizeRootRelativePath(filename) !== filename) throw new Error('Unsafe memory filename');
+	await guardedEntryPath(layout, filename);
+	const root = await fs.realpath(layout.directoryPath);
+	const entry = await resolvePathInRealRoot(root, filename);
+	if (
+		entry.kind !== 'inside' ||
+		hasGitMetadataSegment(entry.realRelativePath) ||
+		!(await fs.stat(entry.realPath)).isFile()
+	)
+		throw new Error('Memory entry unavailable');
+	return {
+		root,
+		filename: entry.realPath,
+		read: (maxBytes?: number) => readMemoryFile(entry.realPath, maxBytes),
+	};
+}
+
+/** Read at most one byte beyond the CLI snapshot limit, even if a file grows during the read. */
+export async function readMemoryFile(filename: string, maxBytes?: number): Promise<string> {
+	if (maxBytes === undefined) return fs.readFile(filename, 'utf8');
+	const chunks: Buffer[] = [];
+	let bytes = 0;
+	for await (const chunk of createReadStream(filename, { end: maxBytes })) {
+		bytes += chunk.length;
+		if (bytes > maxBytes) throw new Error('Memory snapshot exceeds the byte limit');
+		chunks.push(chunk);
+	}
+	return Buffer.concat(chunks, bytes).toString('utf8');
 }
 
 /** Every `.md` file under the root, as `/`-separated relative names. */

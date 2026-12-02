@@ -31,8 +31,11 @@ export function createSettingsApi() {
 		/** Read-only host diagnostic; does not execute media tools or require a plugin grant. */
 		getMediaStatus: (): Promise<MediaToolStatus> => ipcRenderer.invoke('settings:mediaStatus'),
 		/** Listen for external settings file changes (e.g., from maestro-cli) */
-		onExternalChange: (handler: () => void) => {
-			const wrappedHandler = () => handler();
+		onExternalChange: (handler: (refreshCommitPrompt?: boolean) => void) => {
+			const wrappedHandler = (_event: unknown, refreshCommitPrompt?: boolean) => {
+				if (refreshCommitPrompt === true) handler(true);
+				else handler();
+			};
 			ipcRenderer.on('settings:externalChange', wrappedHandler);
 			return () => ipcRenderer.removeListener('settings:externalChange', wrappedHandler);
 		},

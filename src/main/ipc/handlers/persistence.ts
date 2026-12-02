@@ -65,6 +65,13 @@ import { nativeCurrentTurns } from '../../pianola/current-turn';
 import type { SessionTranscriptPatch } from '../../../shared/sessionTranscript';
 import { mergeSessionPersistenceChanges } from '../../../shared/sessionPersistenceMerge';
 import { canonicalJson } from '../../../shared/canonicalJson';
+import { createHash } from 'node:crypto';
+import {
+	mergeCustomAICommands,
+	type CustomAICommandMutation,
+} from '../../../shared/customAICommands';
+import { getPrompt, type CommitCommandPromptBaseline } from '../../prompt-manager';
+import { generateUUID } from '../../../shared/uuid';
 import type {
 	ConfirmQueueItem,
 	ReleaseQueueItem,
@@ -161,11 +168,15 @@ export function undoRefusedSessionsSave<T extends { id: string }>(
  * and snapping the caret to the end. Peer windows still have to hear about it,
  * so route that here - immediately, and only to windows that did not write.
  */
-function notifyPeerWindows(senderWebContentsId: number | undefined): void {
+function notifyPeerWindows(
+	senderWebContentsId: number | undefined,
+	refreshCommitPrompt = false
+): void {
 	for (const win of BrowserWindow.getAllWindows()) {
 		if (!isWebContentsAvailable(win)) continue;
 		if (win.webContents.id === senderWebContentsId) continue;
-		win.webContents.send('settings:externalChange');
+		if (refreshCommitPrompt) win.webContents.send('settings:externalChange', true);
+		else win.webContents.send('settings:externalChange');
 	}
 }
 
@@ -306,13 +317,23 @@ export interface PersistenceHandlerDependencies {
 }
 
 /**
- * Handles exposed by {@link registerPersistenceHandlers} for callers that emit
- * `session.activated` outside the debounced `setActiveSessionId` flush.
+ * Shared settings persistence and session-activation receipts for host callers.
  */
 export interface PersistenceHandlers {
 	/** Internal host readback; deliberately has no renderer IPC registration. */
 	confirmQueueItem: ConfirmQueueItem;
 	releaseQueueItem: ReleaseQueueItem;
+	/** Shared settings writer, including confirmation and peer/web broadcasts. */
+	setSetting: (key: string, value: any, senderWebContentsId?: number) => Promise<boolean>;
+	/** Snapshot the explicit-edit revision and the effective previous command text. */
+	commitCommandPromptBaseline: (fallback: string) => CommitCommandPromptBaseline;
+	canSyncCommitCommandPrompt: (baseline: CommitCommandPromptBaseline) => boolean;
+	/** Apply the committed prompt and advance the settings revision in one write. */
+	syncCommitCommandPrompt: (
+		baseline: CommitCommandPromptBaseline,
+		prompt: string,
+		senderWebContentsId?: number
+	) => Promise<boolean>;
 	/**
 	 * Record that a session was activated through a path OTHER than this module's
 	 * debounced flush - specifically the plugin focus verbs in index.ts, which
@@ -323,6 +344,24 @@ export interface PersistenceHandlers {
 	 * stuck on B. Call this AFTER emitting so both paths share one last-emitted id.
 	 */
 	noteSessionActivated: (sessionId: string) => void;
+}
+
+// Keep the existing private settings slot for the revision. The receipt lives with the prompt.
+const COMMIT_PROMPT_SYNC_KEY = 'commitCommandPromptSync';
+function isCommitPromptSyncKey(key: string): boolean {
+	return key === COMMIT_PROMPT_SYNC_KEY || key.startsWith(`${COMMIT_PROMPT_SYNC_KEY}.`);
+}
+
+function storedCommitPrompts(commands: unknown): string[] {
+	return Array.isArray(commands)
+		? commands
+				.filter((command) => command?.id === 'commit' && typeof command.prompt === 'string')
+				.map((command) => command.prompt)
+		: [];
+}
+
+function commitPromptDigest(prompts: string[]): string {
+	return createHash('sha256').update(canonicalJson(prompts)).digest('hex');
 }
 
 /**
@@ -660,12 +699,17 @@ export function registerPersistenceHandlers(
 
 	// Settings management
 	ipcMain.handle('settings:get', async (_, key: string) => {
+		if (isCommitPromptSyncKey(key)) return undefined;
 		// The two Federation switches read as the gate reads them (off until the default-off
 		// migration ran), so no window acts on a hosting value the gate does not.
 		const value = isHostingSwitchKey(key)
 			? readHostingSwitches(settingsStore)[key]
 			: settingsStore.get(key);
-		logger.debug(`Settings read: ${key}`, 'Settings', { key, value });
+		logger.debug(
+			`Settings read: ${key}`,
+			'Settings',
+			key === 'customAICommands' ? { key } : { key, value }
+		);
 		return value;
 	});
 
@@ -673,7 +717,14 @@ export function registerPersistenceHandlers(
 		getMediaToolStatus(await resolveMediaRuntime(settingsStore.get('mediaModelDirectory')))
 	);
 
-	ipcMain.handle('settings:set', async (event, key: string, value: any) => {
+	const setSetting = async (
+		key: string,
+		value: any,
+		senderWebContentsId?: number,
+		commitPromptRevision?: string,
+		refreshCommitPrompt = false
+	): Promise<boolean> => {
+		if (isCommitPromptSyncKey(key)) return false;
 		if (key.startsWith('mediaModelDirectory.')) return false;
 		if (key === 'mediaModelDirectory') {
 			try {
@@ -704,7 +755,10 @@ export function registerPersistenceHandlers(
 			// runs it first, so this write is the opt-in it means and the other switch's old `true`
 			// does not come back with it.
 			if (isHostingSwitchKey(key)) migrateFederationHostingDefaultOff(settingsStore);
-			settingsStore.set(key, toPersist);
+			if (commitPromptRevision) {
+				// Conf writes this object as one settings snapshot.
+				settingsStore.set({ [key]: toPersist, [COMMIT_PROMPT_SYNC_KEY]: commitPromptRevision });
+			} else settingsStore.set(key, toPersist);
 		} catch (err) {
 			// ENOSPC / ENFILE errors are transient disk issues - log and return false
 			// so the renderer doesn't see an unhandled rejection.
@@ -715,14 +769,18 @@ export function registerPersistenceHandlers(
 			);
 			return false;
 		}
-		logger.info(`Settings updated: ${key}`, 'Settings', { key, value: toPersist });
+		logger.info(
+			`Settings updated: ${key}`,
+			'Settings',
+			key === 'customAICommands' ? { key } : { key, value: toPersist }
+		);
 
 		// Settings are global: cascade this change to every OTHER window so all
 		// windows stay in unison (e.g. a theme switch applies everywhere at once).
 		// This is the deterministic in-app path; the settings file watcher handles
 		// external (maestro-cli) edits. The sender is skipped deliberately - see
 		// notifyPeerWindows.
-		notifyPeerWindows(event?.sender?.id);
+		notifyPeerWindows(senderWebContentsId, refreshCommitPrompt);
 
 		// Pointing at a different gh binary invalidates every cached gh fact:
 		// detection, resolved path, and auth status were all reached against the
@@ -769,11 +827,108 @@ export function registerPersistenceHandlers(
 		}
 
 		return true;
+	};
+	const readCommitPromptRevision = () => {
+		const revision = settingsStore.get(COMMIT_PROMPT_SYNC_KEY);
+		return typeof revision === 'string' ? revision : null;
+	};
+	const commitCommandPromptBaseline: PersistenceHandlers['commitCommandPromptBaseline'] = (
+		fallback
+	) => {
+		const prompts = storedCommitPrompts(settingsStore.get('customAICommands'));
+		return {
+			revision: readCommitPromptRevision(),
+			digest: commitPromptDigest(prompts.length ? prompts : [fallback]),
+			allowMissing: prompts.length === 0,
+		};
+	};
+	const matchesCommitPromptBaseline = (baseline: CommitCommandPromptBaseline, current: unknown) => {
+		if (!baseline || baseline.revision !== readCommitPromptRevision()) return false;
+		const prompts = storedCommitPrompts(current);
+		// Ordinary saves may materialize the previously effective default without editing /commit.
+		return (
+			(!prompts.length && baseline.allowMissing === true) ||
+			commitPromptDigest(prompts) === baseline.digest
+		);
+	};
+	const canSyncCommitCommandPrompt: PersistenceHandlers['canSyncCommitCommandPrompt'] = (
+		baseline
+	) => matchesCommitPromptBaseline(baseline, settingsStore.get('customAICommands'));
+	const syncCommitCommandPrompt: PersistenceHandlers['syncCommitCommandPrompt'] = async (
+		baseline,
+		prompt,
+		senderWebContentsId
+	) => {
+		const current = settingsStore.get('customAICommands');
+		if (!matchesCommitPromptBaseline(baseline, current)) return true;
+		const revision = generateUUID();
+		if (
+			!Array.isArray(current) ||
+			!current.some((command) => command?.id === 'commit' && command.prompt !== prompt)
+		) {
+			settingsStore.set(COMMIT_PROMPT_SYNC_KEY, revision);
+			notifyPeerWindows(senderWebContentsId, true);
+			return true;
+		}
+		return setSetting(
+			'customAICommands',
+			current.map((command) => (command?.id === 'commit' ? { ...command, prompt } : command)),
+			senderWebContentsId,
+			revision,
+			true
+		);
+	};
+	ipcMain.handle('settings:set', (event, key: string, value: any) => {
+		if (key !== 'customAICommands') return setSetting(key, value, event?.sender?.id);
+
+		const mutation = value as CustomAICommandMutation | undefined;
+		if (
+			!mutation ||
+			typeof mutation !== 'object' ||
+			!['create', 'edit', 'delete'].includes(mutation.action)
+		)
+			return false;
+		// The desktop submits one deliberate operation. Read and commit in the same
+		// main-process turn, as the Memory draft save does through setSetting.
+		const commands = mergeCustomAICommands(
+			settingsStore.get('customAICommands'),
+			getPrompt('commit-command')
+		);
+		if (mutation.action === 'delete') {
+			const target = commands.find(({ id }) => id === mutation.id);
+			if (!target || target.isBuiltIn) return false;
+			return setSetting(
+				key,
+				commands.filter(({ id }) => id !== target.id),
+				event?.sender?.id
+			);
+		}
+		const fields = mutation.command;
+		if (
+			!fields ||
+			![fields.id, fields.command, fields.description, fields.prompt].every(
+				(field) => typeof field === 'string' && field.trim()
+			)
+		)
+			return false;
+		const { id, command, description, prompt } = fields;
+		const target = commands.find((entry) => entry.id === id);
+		if ((mutation.action === 'edit') !== Boolean(target)) return false;
+		if (commands.some((entry) => entry.id !== id && entry.command === command)) return false;
+		const next = target
+			? commands.map((entry) =>
+					entry.id === id ? { ...entry, command, description, prompt } : entry
+				)
+			: [...commands, { id, command, description, prompt, isBuiltIn: false }];
+		// An intentional edit of /commit supersedes an unfinished prompt sync, even with identical text.
+		return setSetting(key, next, event?.sender?.id, id === 'commit' ? generateUUID() : undefined);
 	});
 
 	ipcMain.handle('settings:getAll', async () => {
 		// The Federation switches as the gate reads them; see `settings:get`.
-		const settings = withFederationHostingDefaultOff(settingsStore.store);
+		const { [COMMIT_PROMPT_SYNC_KEY]: _pending, ...settings } = withFederationHostingDefaultOff(
+			settingsStore.store
+		);
 		logger.debug('All settings retrieved', 'Settings', { count: Object.keys(settings).length });
 		return settings;
 	});
@@ -1539,5 +1694,13 @@ export function registerPersistenceHandlers(
 		}
 	});
 
-	return { noteSessionActivated, confirmQueueItem, releaseQueueItem };
+	return {
+		noteSessionActivated,
+		confirmQueueItem,
+		releaseQueueItem,
+		setSetting,
+		commitCommandPromptBaseline,
+		canSyncCommitCommandPrompt,
+		syncCommitCommandPrompt,
+	};
 }

@@ -19,12 +19,15 @@ vi.mock('electron', () => ({
 	},
 }));
 
-vi.mock('fs/promises', () => ({
-	default: {
+vi.mock('fs/promises', () => {
+	const methods = {
 		readFile: vi.fn(),
 		writeFile: vi.fn(),
-	},
-}));
+		rename: vi.fn(),
+		unlink: vi.fn(),
+	};
+	return { ...methods, default: methods };
+});
 
 vi.mock('fs', () => ({
 	default: {
@@ -56,10 +59,12 @@ async function withMockedFs(opts: {
 	const fs = fsModule.default as unknown as {
 		readFile: ReturnType<typeof vi.fn>;
 		writeFile: ReturnType<typeof vi.fn>;
+		rename: ReturnType<typeof vi.fn>;
 	};
 	fs.readFile.mockReset();
 	fs.writeFile.mockReset();
 	fs.writeFile.mockResolvedValue(undefined);
+	fs.rename.mockReset().mockResolvedValue(undefined);
 	fs.readFile.mockImplementation(async (filePath: string) => {
 		if (filePath === customizationsPath) {
 			if (opts.storedCustomizations === null) {
@@ -80,6 +85,47 @@ describe('prompt-manager drift detection', () => {
 	beforeEach(() => {
 		vi.resetModules();
 	});
+
+	it.each(['save', 'reset'] as const)(
+		'previews a nested include before %s can write it',
+		async (action) => {
+			const fs = await withMockedFs({
+				bundledContents: {
+					'commit-command': '{{INCLUDE:maestro-system-prompt}}',
+					'maestro-system-prompt': '{{INCLUDE:_maestro-cli}}',
+					'_maestro-cli': 'Bundled include',
+				},
+				bundledFallback: 'Bundled prompt',
+				storedCustomizations: {
+					'_maestro-cli': {
+						content: 'Previous include',
+						isModified: true,
+						originalHash: hash('Bundled include'),
+					},
+				},
+			});
+			const { initializePrompts, getPrompt, savePrompt, resetPrompt } =
+				await import('../../main/prompt-manager');
+			await initializePrompts();
+			const id = '_maestro-cli';
+			const update = (beforeWrite: NonNullable<Parameters<typeof savePrompt>[2]>) =>
+				action === 'save'
+					? savePrompt(id, 'Edited include', beforeWrite)
+					: resetPrompt(id, beforeWrite);
+			const effective = action === 'save' ? 'Edited include' : 'Bundled include';
+			await expect(
+				update((content) => {
+					expect(getPrompt('commit-command')).toBe('Previous include');
+					expect(getPrompt('commit-command', { id, content })).toBe(effective);
+					throw new Error('Intent could not be saved');
+				})
+			).rejects.toThrow('Intent could not be saved');
+			expect(fs.writeFile).not.toHaveBeenCalled();
+			expect(getPrompt('commit-command')).toBe('Previous include');
+			await update(() => undefined);
+			expect(getPrompt('commit-command')).toBe(effective);
+		}
+	);
 
 	it('flags hasDefaultDrifted when the bundled default changes after a save', async () => {
 		// User saved against an old bundled version (originalHash matches OLD content);
@@ -164,10 +210,11 @@ describe('prompt-manager drift detection', () => {
 
 		// Backfill writes the current bundled hash so future drift can be detected.
 		expect(fs.writeFile).toHaveBeenCalledWith(
-			customizationsPath,
+			expect.stringMatching(/core-prompts-customizations\.json\..+\.tmp$/),
 			expect.stringContaining(hash(currentDefault)),
-			'utf-8'
+			expect.objectContaining({ encoding: 'utf-8', mode: 0o600, flush: true })
 		);
+		expect(fs.rename).toHaveBeenCalledWith(expect.any(String), customizationsPath);
 	});
 
 	it('reports hasDefaultDrifted = false for unmodified prompts', async () => {

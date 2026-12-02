@@ -1,3 +1,4 @@
+import { mergeCustomAICommands, type CustomAICommandMutation } from '../../shared/customAICommands';
 /**
  * settingsStore - Zustand store for all persistent application settings
  *
@@ -15,6 +16,7 @@
  */
 
 import { create } from 'zustand';
+import { shallow } from 'zustand/shallow';
 import type { BrowserConfirmPolicy } from '../../shared/coworkingBrowser';
 import { isWindowsPlatform } from '../utils/platformUtils';
 import { isWebDesktop } from '../utils/runtimeContext';
@@ -133,49 +135,54 @@ import { normalizeUnlockedMilestone } from '../../shared/delegation';
 
 let cachedCommitCommandPrompt: string = '';
 let settingsStorePromptsLoaded = false;
+let commitPromptRefresh = 0;
 
 export async function loadSettingsStorePrompts(force = false): Promise<void> {
 	if (settingsStorePromptsLoaded && !force) return;
 
-	const result = await window.maestro.prompts.get('commit-command');
-	if (!result.success) {
-		throw new Error(`Failed to load commit-command prompt: ${result.error}`);
-	}
-	cachedCommitCommandPrompt = result.content!;
+	const refresh = ++commitPromptRefresh;
+	const getSelectedCommit = () =>
+		useSettingsStore.getState().customAICommands.find(({ id }) => id === 'commit');
+	const observedCommit = getSelectedCommit();
 
-	// Migrate legacy AI Commands override before finalizing the prompt value.
-	// On first load: the store was created with an empty prompt from module-load time.
-	// On refresh (force=true): the user edited/reset the prompt in Settings.
-	const currentCommands = useSettingsStore.getState().customAICommands;
-	const commitCmd = currentCommands.find((c) => c.id === 'commit');
-	if (commitCmd && commitCmd.prompt !== cachedCommitCommandPrompt) {
-		if (commitCmd.prompt && !force) {
-			// User has a non-empty custom prompt from AI Commands (old way) - migrate it
-			const saveResult = await window.maestro.prompts.save('commit-command', commitCmd.prompt);
-			if (saveResult.success) {
-				cachedCommitCommandPrompt = commitCmd.prompt;
-			}
-		} else {
-			// First load (empty) or refresh - update store with loaded prompt
-			useSettingsStore.setState({
-				customAICommands: currentCommands.map((c) =>
-					c.id === 'commit' ? { ...c, prompt: cachedCommitCommandPrompt } : c
-				),
-			});
+	try {
+		const result = await window.maestro.prompts.get('commit-command');
+		if (refresh !== commitPromptRefresh) return;
+		if (!result.success || typeof result.content !== 'string') {
+			throw new Error(`Failed to load commit-command prompt: ${result.error ?? 'Invalid content'}`);
 		}
-	}
+		let canonical = result.content;
+		const persisted = force ? await window.maestro.settings.get('customAICommands') : undefined;
+		if (refresh !== commitPromptRefresh) return;
+		const effective = force
+			? (mergeCustomAICommands(persisted, canonical).find(({ id }) => id === 'commit')?.prompt ??
+				canonical)
+			: canonical;
+		if (
+			observedCommit &&
+			observedCommit === getSelectedCommit() &&
+			observedCommit.prompt !== effective
+		) {
+			if (observedCommit.prompt && !force) {
+				// Migrate the legacy AI Commands override at startup.
+				const saved = await window.maestro.prompts.save('commit-command', observedCommit.prompt);
+				if (refresh !== commitPromptRefresh) return;
+				if (saved.success) canonical = observedCommit.prompt;
+			} else {
+				useSettingsStore.setState(({ customAICommands }) => ({
+					customAICommands: customAICommands.map((command) =>
+						command === observedCommit ? { ...command, prompt: effective } : command
+					),
+				}));
+			}
+		}
 
-	// Finalize after migration so DEFAULT_AI_COMMANDS reflects the final prompt value
-	DEFAULT_AI_COMMANDS = [
-		{
-			id: 'commit',
-			command: '/commit',
-			description: 'Commit outstanding changes and push up',
-			prompt: cachedCommitCommandPrompt,
-			isBuiltIn: true,
-		},
-	];
-	settingsStorePromptsLoaded = true;
+		cachedCommitCommandPrompt = canonical;
+		DEFAULT_AI_COMMANDS = mergeCustomAICommands([], canonical);
+		settingsStorePromptsLoaded = true;
+	} catch (error) {
+		if (refresh === commitPromptRefresh) throw error;
+	}
 }
 
 function getCommitCommandPrompt(): string {
@@ -289,15 +296,7 @@ const DEFAULT_DIRECTOR_NOTES_SETTINGS: DirectorNotesSettings = {
 };
 
 // Uses `let` so the binding updates after loadSettingsStorePrompts() populates the cache
-let DEFAULT_AI_COMMANDS: CustomAICommand[] = [
-	{
-		id: 'commit',
-		command: '/commit',
-		description: 'Commit outstanding changes and push up',
-		prompt: getCommitCommandPrompt(),
-		isBuiltIn: true,
-	},
-];
+let DEFAULT_AI_COMMANDS: CustomAICommand[] = mergeCustomAICommands([], getCommitCommandPrompt());
 
 // ============================================================================
 // Helper Functions
@@ -566,7 +565,7 @@ export interface SettingsStoreActions
 	setEnableBetaUpdates: (value: boolean) => void;
 	setCrashReportingEnabled: (value: boolean) => void;
 	setLogViewerSelectedLevels: (value: string[]) => void;
-	setCustomAICommands: (value: CustomAICommand[]) => void;
+	mutateCustomAICommand: (mutation: CustomAICommandMutation) => Promise<boolean>;
 	setUngroupedCollapsed: (value: boolean) => void;
 	setShowHiddenGroups: (value: boolean) => void;
 	setGroupChatsExpanded: (value: boolean) => void;
@@ -1184,9 +1183,15 @@ export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 			window.maestro.settings.set('logViewerSelectedLevels', value);
 		},
 
-		setCustomAICommands: (value) => {
-			set({ customAICommands: value });
-			window.maestro.settings.set('customAICommands', value);
+		mutateCustomAICommand: async (mutation) => {
+			const saved = await window.maestro.settings.set('customAICommands', mutation);
+			if (saved !== true) return false;
+			// The host applied this operation to its current list, which may include a CLI save.
+			const commands = await window.maestro.settings.get('customAICommands').catch(() => undefined);
+			if (Array.isArray(commands)) {
+				set({ customAICommands: mergeCustomAICommands(commands, getCommitCommandPrompt()) });
+			} else await loadAllSettings();
+			return true;
 		},
 
 		setUngroupedCollapsed: (value) => {
@@ -2321,47 +2326,22 @@ export async function loadAllSettings(): Promise<void> {
 			allSettings['customAICommands'] !== undefined &&
 			Array.isArray(allSettings['customAICommands'])
 		) {
-			const commandsById = new Map<string, CustomAICommand>();
-			DEFAULT_AI_COMMANDS.forEach((cmd) => commandsById.set(cmd.id, cmd));
-			(allSettings['customAICommands'] as CustomAICommand[]).forEach((cmd: CustomAICommand) => {
-				// The persisted array is whatever is on disk, not necessarily CustomAICommand[]:
-				// electron-store hands back hand-edited / sync-mangled / legacy-schema entries
-				// unchanged. Every consumer keys off `id` (edit, save, reset, delete, React keys),
-				// so an entry without one is unusable and would otherwise be stored under the
-				// Map key `undefined` and rendered anyway. Skip it instead of crashing later.
-				// `id`, `command` and `prompt` are all load-bearing: consumers key off
-				// `id` (edit, save, reset, delete, React keys), and the panel calls
-				// `command.startsWith('/')` and `prompt.substring(...)` directly, so a
-				// missing one is a crash rather than a cosmetic gap. `description` is
-				// only rendered, so default it instead of discarding a command the
-				// user may still want.
-				if (
-					!cmd ||
-					typeof cmd !== 'object' ||
-					typeof cmd.id !== 'string' ||
-					!cmd.id ||
-					typeof cmd.command !== 'string' ||
-					typeof cmd.prompt !== 'string'
-				) {
+			const previousCommit = (beforeRead.customAICommands as CustomAICommand[]).find(
+				({ id }) => id === 'commit'
+			);
+			// A prompt refresh uses row identity to detect intervening edits. An
+			// ordinary reload of the same /commit row should keep that identity.
+			patch.customAICommands = mergeCustomAICommands(
+				allSettings['customAICommands'],
+				getCommitCommandPrompt(),
+				() => {
 					logger.warn('Skipping malformed customAICommands entry (missing id, command or prompt)');
-					return;
 				}
-				if (typeof cmd.description !== 'string') {
-					cmd = { ...cmd, description: '' };
-				}
-				// Migration: Skip old /synopsis command
-				if (cmd.command === '/synopsis' || cmd.id === 'synopsis') {
-					return;
-				}
-				// For built-in commands, merge to allow user edits but preserve isBuiltIn flag
-				if (commandsById.has(cmd.id)) {
-					const existing = commandsById.get(cmd.id)!;
-					commandsById.set(cmd.id, { ...cmd, isBuiltIn: existing.isBuiltIn });
-				} else {
-					commandsById.set(cmd.id, cmd);
-				}
-			});
-			patch.customAICommands = Array.from(commandsById.values());
+			).map((command) =>
+				previousCommit?.id === command.id && shallow(previousCommit, command)
+					? previousCommit
+					: command
+			);
 		}
 
 		// --- Stats objects (merge with defaults to pick up new fields) ---
@@ -3050,7 +3030,7 @@ export function getSettingsActions() {
 		setLogViewerSelectedLevels: state.setLogViewerSelectedLevels,
 		setShortcuts: state.setShortcuts,
 		setTabShortcuts: state.setTabShortcuts,
-		setCustomAICommands: state.setCustomAICommands,
+		mutateCustomAICommand: state.mutateCustomAICommand,
 		setTotalActiveTimeMs: state.setTotalActiveTimeMs,
 		addTotalActiveTimeMs: state.addTotalActiveTimeMs,
 		unlockDelegationMilestone: state.unlockDelegationMilestone,

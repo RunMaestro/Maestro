@@ -123,13 +123,15 @@ describe('memory IPC selected provider scope', () => {
 		}
 	);
 
-	it.each(['wrong project', 'configured SSH', 'observed SSH'])(
+	it.each(['wrong project', 'configured SSH', 'observed SSH', 'hosted pointer'])(
 		'rejects %s even with bound knowledge',
 		async (scope) => {
 			sessions[0].providerTranslationKnowledgeDirectory = path.join(project, 'knowledge-a');
 			if (scope === 'configured SSH')
 				sessions[0].sessionSshRemoteConfig = { enabled: true, remoteId: 'remote-a' };
 			if (scope === 'observed SSH') sessions[0].sshRemoteId = 'remote-a';
+			if (scope === 'hosted pointer')
+				sessions[0].liftedTo = { peer: 'remote-a', agentId: 'there', at: 1 };
 			const read = vi.spyOn(fs, 'readFile');
 			const write = vi.spyOn(fs, 'writeFile');
 			for (const [operation, args] of operations) {
@@ -140,7 +142,9 @@ describe('memory IPC selected provider scope', () => {
 					error:
 						scope === 'wrong project'
 							? 'Error: Memory scope does not match the selected local agent'
-							: 'Error: This agent runs on an SSH remote, and its memory lives on that host',
+							: scope === 'hosted pointer'
+								? 'Error: This agent is owned by another host'
+								: 'Error: This agent runs on an SSH remote, and its memory lives on that host',
 				});
 			}
 			expect(read).not.toHaveBeenCalled();
@@ -205,7 +209,7 @@ describe('memory IPC selected provider scope', () => {
 		await expect(call('write', ['note.md', 'updated-a'], sessions[0].id)).resolves.toEqual({
 			success: true,
 		});
-		await expect(call('read', ['note.md'], sessions[1].id)).resolves.toEqual({
+		await expect(call('read', ['note.md'], sessions[1].id)).resolves.toMatchObject({
 			success: true,
 			content: 'account-1 marker',
 		});
@@ -213,6 +217,23 @@ describe('memory IPC selected provider scope', () => {
 		await expect(call('write', ['note.md', 'escaped'], sessions[0].id)).resolves.toEqual({
 			success: false,
 			error: 'Error: Unsafe translation target',
+		});
+	});
+
+	it('preserves ordinary Claude reads through a previously readable symlink', async () => {
+		vi.mocked(execGitReadOnly).mockResolvedValue({ exitCode: 1, stdout: '', stderr: '' });
+		const session = sessions[0];
+		session.toolType = 'claude-code';
+		const account = path.join(root, 'claude');
+		session.customEnvVars = { CLAUDE_CONFIG_DIR: account };
+		const directory = resolveClaudeMemoryPath(project, account);
+		await fs.mkdir(directory, { recursive: true });
+		const target = path.join(root, 'shared-note.md');
+		await fs.writeFile(target, 'Previously readable note');
+		await fs.symlink(target, path.join(directory, 'note.md'));
+		await expect(call('read', ['note.md'], session.id)).resolves.toEqual({
+			success: true,
+			content: 'Previously readable note',
 		});
 	});
 

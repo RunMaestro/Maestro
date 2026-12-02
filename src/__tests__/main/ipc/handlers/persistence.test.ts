@@ -2,6 +2,7 @@ import * as systemPromptDelivery from '../../../../main/utils/system-prompt-deli
 import type { PianolaQueueItem } from '../../../../shared/pianola/pianola-dispatch';
 import { registerProcessHandlers } from '../../../../main/ipc/handlers/process';
 import * as promptManager from '../../../../main/prompt-manager';
+import { registerPromptsHandlers } from '../../../../main/ipc/handlers/prompts';
 import { registerCrossAgentHandlers } from '../../../../main/ipc/handlers/cross-agent';
 import { cancelCrossAgentRequestsForSource } from '../../../../main/cross-agent/cross-agent-router';
 import {
@@ -65,6 +66,9 @@ import {
 } from '../../../../main/pianola/pianola-new-tab-dispatch';
 import { createPianolaFsStore } from '../../../../shared/pianola/fs-store';
 import { generateUUID } from '../../../../shared/uuid';
+import { mergeCustomAICommands, type CustomAICommand } from '../../../../shared/customAICommands';
+import { resolveSlashCommand } from '../../../../shared/maestro-lib/turns/prompt';
+import { resolvePromptDirectives } from '../../../../shared/maestro-lib/prompts/load';
 import type { QueuedItem } from '../../../../renderer/types';
 /**
  * Tests for the persistence IPC handlers
@@ -5045,6 +5049,535 @@ describe('persistence IPC handlers', () => {
 	});
 
 	describe('settings:set', () => {
+		it.each([
+			{ action: 'save', target: 'commit-command' },
+			{ action: 'reset', target: 'commit-command' },
+			{ action: 'save', target: 'included' },
+			{ action: 'reset', target: 'included' },
+			{ action: 'save', target: 'independent' },
+			{ action: 'reset', target: 'independent' },
+			{ action: 'save', target: 'included', retry: true },
+			{ action: 'reset', target: 'included', retry: true },
+			{ action: 'save', target: 'included', retry: true, reopen: true },
+			{ action: 'reset', target: 'included', retry: true, reopen: true },
+			{ action: 'save', target: 'included', retry: true, reopen: true, retryOnly: true },
+			{ action: 'reset', target: 'included', retry: true, reopen: true, retryOnly: true },
+			{ action: 'save', target: 'included', retry: true, reopen: true, directEdit: true },
+			{ action: 'save', target: 'included', retry: true, reopen: true, newPrompt: true },
+			{ action: 'save', target: 'included', materialize: 'editor' },
+			{ action: 'save', target: 'included', materialize: 'cli' },
+			{ action: 'save', target: 'included', materialize: 'direct' },
+			{ action: 'save', target: 'included', peerOnly: true },
+			{
+				action: 'save',
+				target: 'included',
+				retry: true,
+				reopen: true,
+				retryOnly: true,
+				equivalent: true,
+			},
+			{
+				action: 'save',
+				target: 'included',
+				retry: true,
+				reopen: true,
+				retryOnly: true,
+				interrupt: 'write failure',
+			},
+			{
+				action: 'save',
+				target: 'included',
+				retry: true,
+				reopen: true,
+				retryOnly: true,
+				interrupt: 'before write',
+			},
+		])(
+			'keeps the correct /commit after $action on $target (retry $retry, reopen $reopen, retry only $retryOnly, direct edit $directEdit, new prompt $newPrompt, materialize $materialize, interrupt $interrupt, peer $peerOnly, equivalent $equivalent)',
+			async ({
+				action,
+				target,
+				retry,
+				reopen,
+				retryOnly,
+				directEdit,
+				newPrompt,
+				materialize,
+				interrupt,
+				peerOnly,
+				equivalent,
+			}) => {
+				const cwd = mkdtempSync(path.join(os.tmpdir(), 'maestro-commit-prompt-settings-'));
+				const promptFile = path.join(cwd, 'core-prompts-customizations.json');
+				let prompts = new Map<string, string>([
+					['commit-command', '{{INCLUDE:included}}{{INCLUDE:second}}'],
+					['included', 'P1'],
+					['second', ''],
+					['replacement', 'P2 saved'],
+					['independent', 'Unrelated prompt'],
+				]);
+				const readReceipt = (): promptManager.CommitCommandPromptSync | undefined =>
+					existsSync(promptFile) ? JSON.parse(readFileSync(promptFile, 'utf8')).receipt : undefined;
+				let beforePromptWrite: (() => Promise<void>) | undefined;
+				const writePrompt = async (
+					id: string,
+					text: string,
+					beforeWrite?: promptManager.PrepareCommitPromptSync
+				) => {
+					const committed = readReceipt();
+					const receipt = beforeWrite?.(text, committed) ?? committed;
+					await beforePromptWrite?.();
+					const next = new Map(prompts).set(id, text);
+					writeFileSync(promptFile, JSON.stringify({ prompts: [...next], receipt }));
+					prompts = next;
+				};
+				const committed = vi
+					.spyOn(promptManager, 'getCommittedCommitPromptSync')
+					.mockImplementation(readReceipt);
+				const initialized = vi.spyOn(promptManager, 'arePromptsInitialized').mockReturnValue(true);
+				const list = vi.spyOn(promptManager, 'getAllPrompts').mockImplementation(() =>
+					Array.from(prompts, ([id, content]) => ({
+						id,
+						content,
+						filename: `${id}.md`,
+						description: id,
+						category: 'fixture',
+						isModified: true,
+						hasDefaultDrifted: false,
+					}))
+				);
+				const read = vi.spyOn(promptManager, 'getPrompt').mockImplementation((id, replacement) =>
+					resolvePromptDirectives(
+						id,
+						replacement?.id === id ? replacement.content : prompts.get(id)!,
+						{
+							bundledPromptsDir: cwd,
+							readPrompt: (name) =>
+								replacement?.id === name ? replacement.content : (prompts.get(name) ?? null),
+						}
+					)
+				);
+				const save = vi
+					.spyOn(promptManager, 'savePrompt')
+					.mockImplementation(async (id, text, beforeWrite) => {
+						await writePrompt(id, text, beforeWrite);
+					});
+				const reset = vi
+					.spyOn(promptManager, 'resetPrompt')
+					.mockImplementation(async (id, beforeWrite) => {
+						await writePrompt(id, 'P2 bundled', beforeWrite);
+						return 'P2 bundled';
+					});
+				try {
+					const open = () => {
+						const disk = new Conf<{ customAICommands: CustomAICommand[] }>({ cwd });
+						const persistence = registerPersistenceHandlers({
+							...deps,
+							settingsStore: disk as unknown as Store<MaestroSettings>,
+						});
+						registerPromptsHandlers(persistence);
+						return { disk, persistence };
+					};
+					let { disk, persistence: settings } = open();
+					const reopenStore = () => {
+						({ disk, persistence: settings } = open());
+					};
+					const write = (...args: unknown[]) => handlers.get('settings:set')!(...args);
+					const editCommit = (prompt: string) =>
+						write({}, 'customAICommands', {
+							action: 'edit',
+							command: { id: 'commit', command: '/commit', description: 'Commit changes', prompt },
+						});
+					const ordinary = {
+						id: 'ordinary',
+						command: '/review',
+						description: 'Review',
+						prompt: 'Review prompt',
+					};
+					const existing = target === 'independent' ? 'Existing direct edit' : 'P1';
+					if (materialize || peerOnly) expect(disk.get('customAICommands')).toBeUndefined();
+					else {
+						expect(await editCommit(existing)).toBe(true);
+						expect(disk.get('customAICommands')[0].prompt).toBe(existing);
+					}
+					const mutatePrompt = (operation: string, id: string, text = 'P2 saved', only = false) =>
+						operation === 'save'
+							? handlers.get('prompts:save')!({ sender: { id: 42 } }, id, text, only)
+							: handlers.get('prompts:reset')!({ sender: { id: 42 } }, id, only);
+					const availableRetry = async () =>
+						(await handlers.get('prompts:getAll')!({})).prompts.find(
+							(prompt: { id: string }) => prompt.id === target
+						)?.pendingCommitSync;
+					const expected = action === 'save' ? 'P2 saved' : 'P2 bundled';
+					if (retry) {
+						const failWrite = vi.spyOn(disk, 'set').mockImplementationOnce(() => {
+							throw new Error('Synthetic settings write failure');
+						});
+						try {
+							expect(
+								await mutatePrompt(
+									action,
+									target,
+									equivalent ? '{{INCLUDE:replacement}}' : undefined
+								)
+							).toMatchObject({
+								success: false,
+								error: expect.stringContaining('/commit setting could not be saved'),
+							});
+						} finally {
+							failWrite.mockRestore();
+						}
+						expect(promptManager.getPrompt('commit-command')).toBe(expected);
+						if (reopen) {
+							prompts = new Map(JSON.parse(readFileSync(promptFile, 'utf8')).prompts);
+							reopenStore();
+							expect(await availableRetry()).toBe(action);
+						}
+						expect((await mutatePrompt('save', 'independent')).success).toBe(true);
+						expect(disk.get('customAICommands')[0].prompt).toBe(existing);
+						expect(
+							await write({}, 'customAICommands', { action: 'create', command: ordinary })
+						).toBe(true);
+						expect(await write({}, 'customAICommands', { action: 'delete', id: ordinary.id })).toBe(
+							true
+						);
+						if (directEdit) {
+							// Even an intentional edit back to the old text supersedes the pending retry.
+							expect(await editCommit('P1')).toBe(true);
+							reopenStore();
+							expect(await availableRetry()).toBeUndefined();
+							expect(await mutatePrompt(action, target, undefined, true)).toMatchObject({
+								success: false,
+								error: expect.stringContaining('pending /commit update changed'),
+							});
+						}
+					}
+					if (interrupt) {
+						const paused = Promise.withResolvers<void>();
+						const resume = Promise.withResolvers<void>();
+						const bytes = readFileSync(promptFile, 'utf8');
+						beforePromptWrite = async () => {
+							paused.resolve();
+							if (interrupt === 'before write') await resume.promise;
+							throw new Error('Synthetic B prompt write failure');
+						};
+						const updateB = mutatePrompt('save', 'second', 'B');
+						await paused.promise;
+						try {
+							if (interrupt === 'write failure')
+								expect(await updateB).toMatchObject({ success: false });
+							expect(readFileSync(promptFile, 'utf8')).toBe(bytes);
+							prompts = new Map(JSON.parse(bytes).prompts);
+							reopenStore();
+							expect(await availableRetry()).toBe('save');
+							expect(
+								(await handlers.get('prompts:getAll')!({})).prompts.find(
+									(entry: { id: string }) => entry.id === 'second'
+								)?.pendingCommitSync
+							).toBeUndefined();
+						} finally {
+							resume.resolve();
+							expect(await updateB).toMatchObject({ success: false });
+							beforePromptWrite = undefined;
+						}
+					}
+					if (equivalent) {
+						const failWrite = vi.spyOn(disk, 'set').mockImplementationOnce(() => {
+							throw new Error('Second synthetic settings failure');
+						});
+						try {
+							expect(await mutatePrompt('save', target)).toMatchObject({ success: false });
+						} finally {
+							failWrite.mockRestore();
+						}
+						reopenStore();
+						expect(prompts.get(target)).toBe('P2 saved');
+						expect(await availableRetry()).toBe('save');
+					}
+					const promptBytes = retryOnly ? readFileSync(promptFile, 'utf8') : undefined;
+					const peerSend = vi.fn();
+					if (peerOnly) {
+						vi.mocked(BrowserWindow.getAllWindows).mockReturnValueOnce([
+							{
+								isDestroyed: () => false,
+								webContents: { id: 43, isDestroyed: () => false, send: peerSend },
+							},
+						] as never);
+					}
+					const paused = Promise.withResolvers<void>();
+					const resume = Promise.withResolvers<void>();
+					if (materialize)
+						beforePromptWrite = async () => {
+							paused.resolve();
+							await resume.promise;
+						};
+					const operation = mutatePrompt(
+						action,
+						target,
+						newPrompt ? 'P3 saved' : undefined,
+						retryOnly
+					);
+					if (materialize) {
+						await paused.promise;
+						try {
+							if (materialize === 'direct') expect(await editCommit('P1')).toBe(true);
+							else if (materialize === 'editor') {
+								expect(
+									await write({}, 'customAICommands', {
+										action: 'create',
+										command: { ...ordinary, id: 'parallel', command: '/parallel' },
+									})
+								).toBe(true);
+							} else {
+								expect(
+									await settings.setSetting('customAICommands', [
+										...mergeCustomAICommands(
+											disk.get('customAICommands'),
+											promptManager.getPrompt('commit-command')
+										),
+										{ ...ordinary, id: 'parallel', command: '/parallel' },
+									])
+								).toBe(true);
+							}
+							reopenStore();
+							expect(disk.get('customAICommands')[0].prompt).toBe('P1');
+						} finally {
+							resume.resolve();
+						}
+					}
+					const result = await operation;
+					expect(result.success).toBe(true);
+					if (peerOnly) {
+						expect(disk.get('customAICommands')).toBeUndefined();
+						expect(peerSend).toHaveBeenCalledWith('settings:externalChange', true);
+					}
+					if (materialize === 'editor' || materialize === 'cli') {
+						expect(disk.get('customAICommands')).toContainEqual(
+							expect.objectContaining({ id: 'parallel', command: '/parallel' })
+						);
+					}
+					if (retryOnly) expect(readFileSync(promptFile, 'utf8')).toBe(promptBytes);
+					expect(await availableRetry()).toBeUndefined();
+					expect(promptManager.getPrompt('commit-command')).toBe(
+						target === 'independent' ? 'P1' : newPrompt ? 'P3 saved' : expected
+					);
+					const readCommands = async () => {
+						const snapshot = await handlers.get('settings:getAll')!({});
+						return mergeCustomAICommands(
+							snapshot.customAICommands,
+							promptManager.getPrompt('commit-command')
+						);
+					};
+
+					for (const mutation of [
+						{ action: 'create', command: ordinary },
+						{ action: 'edit', command: { ...ordinary, prompt: 'Updated review' } },
+						{ action: 'delete', id: ordinary.id },
+					]) {
+						expect(await write({}, 'customAICommands', mutation)).toBe(true);
+						expect((await readCommands()).find(({ id }) => id === 'commit')).toMatchObject({
+							prompt:
+								target === 'independent' || directEdit || materialize === 'direct'
+									? existing
+									: newPrompt
+										? 'P3 saved'
+										: expected,
+							description:
+								materialize === 'editor' || materialize === 'cli' || peerOnly
+									? 'Commit outstanding changes and push up'
+									: 'Commit changes',
+							isBuiltIn: true,
+						});
+					}
+
+					expect(await editCommit('Direct edit')).toBe(true);
+					expect(await write({}, 'customAICommands', { action: 'create', command: ordinary })).toBe(
+						true
+					);
+					expect((await readCommands()).find(({ id }) => id === 'commit')?.prompt).toBe(
+						'Direct edit'
+					);
+					expect(await write({}, 'customAICommands', { action: 'delete', id: ordinary.id })).toBe(
+						true
+					);
+					expect(await write({}, 'customAICommands', { action: 'delete', id: 'commit' })).toBe(
+						false
+					);
+				} finally {
+					initialized.mockRestore();
+					committed.mockRestore();
+					list.mockRestore();
+					read.mockRestore();
+					save.mockRestore();
+					reset.mockRestore();
+					rmSync(cwd, { recursive: true, force: true });
+				}
+			}
+		);
+
+		it.each(['create', 'edit', 'delete'] as const)(
+			'keeps the confirmed CLI command when an earlier desktop %s arrives later',
+			async (action) => {
+				const original = {
+					id: 'existing',
+					command: '/existing',
+					description: 'Existing',
+					prompt: 'Existing prompt',
+				};
+				const draft = {
+					...original,
+					id: 'cli-draft',
+					command: '/cli-draft',
+					prompt: 'Draft prompt',
+				};
+				const desktop = { ...original, id: 'desktop', command: '/desktop' };
+				const edited = { ...original, prompt: 'Edited prompt' };
+				const cwd = mkdtempSync(path.join(os.tmpdir(), 'maestro-command-settings-'));
+				const prompt = vi.spyOn(promptManager, 'getPrompt').mockReturnValue('Commit prompt');
+				try {
+					const disk = new Conf<{ customAICommands: CustomAICommand[] }>({ cwd });
+					disk.set('customAICommands', [original]);
+					const { setSetting } = registerPersistenceHandlers({
+						...deps,
+						settingsStore: disk as unknown as Store<MaestroSettings>,
+					});
+					const snapshot = await handlers.get('settings:get')!({}, 'customAICommands');
+					expect(snapshot).toEqual([original]);
+					const change =
+						action === 'delete'
+							? { action, id: original.id }
+							: { action, command: action === 'edit' ? edited : desktop };
+					const writeFromDesktop = () =>
+						handlers.get('settings:set')!({ sender: { id: 42 } }, 'customAICommands', change);
+
+					// The memory-command host uses this same writer and waits for its confirmation.
+					expect(await setSetting('customAICommands', [...snapshot, draft])).toBe(true);
+					expect(await writeFromDesktop()).toBe(true);
+					const loaded = mergeCustomAICommands(
+						await handlers.get('settings:get')!({}, 'customAICommands'),
+						'Commit prompt'
+					);
+					expect(resolveSlashCommand('/cli-draft later', loaded)).toMatchObject({
+						prompt: 'Draft prompt',
+						args: 'later',
+					});
+					expect(loaded.filter(({ id }) => id !== 'commit' && id !== draft.id)).toEqual(
+						action === 'delete'
+							? []
+							: action === 'edit'
+								? [edited]
+								: [original, { ...desktop, isBuiltIn: false }]
+					);
+
+					const write = handlers.get('settings:set')!;
+					expect(await write({}, 'customAICommands', snapshot)).toBe(false);
+					expect(await write({}, 'customAICommands', { action: 'delete', id: 'commit' })).toBe(
+						false
+					);
+					expect(await write({}, 'customAICommands', { action: 'delete', id: draft.id })).toBe(
+						true
+					);
+					expect(disk.get('customAICommands')).not.toContainEqual(draft);
+				} finally {
+					prompt.mockRestore();
+					rmSync(cwd, { recursive: true, force: true });
+				}
+			}
+		);
+
+		it('does not replace the confirmed command list with a stale desktop array', async () => {
+			const cwd = mkdtempSync(path.join(os.tmpdir(), 'maestro-command-settings-'));
+			try {
+				const disk = new Conf<{ customAICommands: CustomAICommand[] }>({ cwd });
+				const existing = { id: 'old', command: '/old', description: 'Old', prompt: 'Old prompt' };
+				const draft = { id: 'saved', command: '/draft', description: 'Draft', prompt: 'Draft' };
+				disk.set('customAICommands', [existing]);
+				const { setSetting } = registerPersistenceHandlers({
+					...deps,
+					settingsStore: disk as unknown as Store<MaestroSettings>,
+				});
+				const stale = [{ ...existing, prompt: 'Edited before Save' }];
+				expect(await setSetting('customAICommands', [existing, draft])).toBe(true);
+				const applied = await handlers.get('settings:set')!({}, 'customAICommands', stale);
+				expect(disk.get('customAICommands')).toContainEqual(draft);
+				expect(applied).toBe(false);
+			} finally {
+				rmSync(cwd, { recursive: true, force: true });
+			}
+		});
+
+		it('refuses a late desktop name collision without changing the confirmed draft', async () => {
+			const command = { id: 'saved', command: '/review', description: 'Review', prompt: 'Saved' };
+			const prompt = vi.spyOn(promptManager, 'getPrompt').mockReturnValue('Commit prompt');
+			try {
+				expect(await persistence.setSetting('customAICommands', [command])).toBe(true);
+				mockSettingsStore.get.mockReturnValue([command]);
+				expect(
+					await handlers.get('settings:set')!({}, 'customAICommands', {
+						action: 'create',
+						command: { ...command, id: 'desktop', prompt: 'Desktop' },
+					})
+				).toBe(false);
+				expect(mockSettingsStore.set).toHaveBeenCalledExactlyOnceWith('customAICommands', [
+					command,
+				]);
+			} finally {
+				prompt.mockRestore();
+			}
+		});
+
+		it('exposes the same confirmed writer to request-bound host saves', async () => {
+			const { setSetting } = registerPersistenceHandlers({
+				settingsStore: mockSettingsStore as unknown as Store<MaestroSettings>,
+				sessionsStore: mockSessionsStore as unknown as Store<SessionsData>,
+				groupsStore: mockGroupsStore as unknown as Store<GroupsData>,
+				getWebServer: getWebServerFn,
+				flushSessionWrites: mockFlushSessionWrites,
+			});
+			mockWebServer.getWebClientCount.mockReturnValue(1);
+			const commands = [
+				{
+					id: 'synthetic',
+					command: '/synthetic',
+					description: 'Synthetic',
+					prompt: 'Synthetic prompt',
+				},
+			];
+			expect(await setSetting('customAICommands', commands, 42)).toBe(true);
+			expect(mockSettingsStore.set).toHaveBeenCalledExactlyOnceWith('customAICommands', commands);
+			expect(mockWebServer.broadcastCustomCommands).toHaveBeenCalledExactlyOnceWith(commands);
+			mockSettingsStore.set.mockImplementationOnce(() => {
+				throw new Error('synthetic disk failure');
+			});
+			expect(await setSetting('customAICommands', commands, 42)).toBe(false);
+			expect(mockWebServer.broadcastCustomCommands).toHaveBeenCalledOnce();
+		});
+		it('notifies every desktop window and web peer after an external CLI command save', async () => {
+			const { setSetting } = registerPersistenceHandlers({
+				settingsStore: mockSettingsStore as unknown as Store<MaestroSettings>,
+				sessionsStore: mockSessionsStore as unknown as Store<SessionsData>,
+				groupsStore: mockGroupsStore as unknown as Store<GroupsData>,
+				getWebServer: getWebServerFn,
+				flushSessionWrites: mockFlushSessionWrites,
+			});
+			const host = {
+				isDestroyed: () => false,
+				webContents: { id: 42, send: vi.fn(), isDestroyed: () => false },
+			};
+			vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([host] as any);
+			mockWebServer.getWebClientCount.mockReturnValue(1);
+			const commands = [
+				{
+					id: 'synthetic',
+					command: '/synthetic',
+					description: 'Synthetic',
+					prompt: 'Synthetic prompt',
+				},
+			];
+			expect(await setSetting('customAICommands', commands)).toBe(true);
+			expect(host.webContents.send).toHaveBeenCalledExactlyOnceWith('settings:externalChange');
+			expect(mockWebServer.broadcastCustomCommands).toHaveBeenCalledExactlyOnceWith(commands);
+		});
 		it.each(['mediaModelDirectory.child', 'mediaModelDirectory.child.deep'])(
 			'rejects nested media key %s without overwriting the directory',
 			async (key) => {
@@ -5359,8 +5892,7 @@ describe('persistence IPC handlers', () => {
 			mockWebServer.getWebClientCount.mockReturnValue(2);
 			const customCommands = [{ name: 'test', prompt: 'test prompt' }];
 
-			const handler = handlers.get('settings:set');
-			await handler!({} as any, 'customAICommands', customCommands);
+			await persistence.setSetting('customAICommands', customCommands);
 
 			expect(mockWebServer.broadcastCustomCommands).toHaveBeenCalledWith(customCommands);
 		});
@@ -5368,8 +5900,7 @@ describe('persistence IPC handlers', () => {
 		it('should not broadcast custom commands when no web clients connected', async () => {
 			mockWebServer.getWebClientCount.mockReturnValue(0);
 
-			const handler = handlers.get('settings:set');
-			await handler!({} as any, 'customAICommands', []);
+			await persistence.setSetting('customAICommands', []);
 
 			expect(mockWebServer.broadcastCustomCommands).not.toHaveBeenCalled();
 		});

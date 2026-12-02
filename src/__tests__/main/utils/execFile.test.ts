@@ -380,6 +380,24 @@ describe('execFile.ts', () => {
 				);
 			});
 
+			it('keeps an env-only variable named "signal" as a legacy environment', async () => {
+				mockExecFile.mockImplementation(
+					(_cmd: string, _args: readonly string[], _options: any, callback?: any) => {
+						callback?.(null, 'output', '');
+						return {} as any;
+					}
+				);
+				const { execFileNoThrow } = await import('../../../main/utils/execFile');
+				const env = { signal: 'value' };
+				await execFileNoThrow('mycmd', [], '/cwd', env);
+				expect(mockExecFile).toHaveBeenCalledWith(
+					'mycmd',
+					[],
+					expect.objectContaining({ env }),
+					expect.any(Function)
+				);
+			});
+
 			it('still recognizes the structured ExecOptions form when env is a real object', async () => {
 				mockExecFile.mockImplementation(
 					(_cmd: string, _args: readonly string[], _options: any, callback?: any) => {

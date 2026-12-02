@@ -23,6 +23,7 @@ export interface CorePromptData {
 	 * for unmodified prompts.
 	 */
 	hasDefaultDrifted: boolean;
+	pendingCommitSync?: 'save' | 'reset';
 }
 
 export interface PromptFileEntry {
@@ -52,12 +53,23 @@ export function createPromptsApi() {
 			ipcRenderer.invoke('prompts:getAllIds'),
 
 		// Save user's edit (immediate effect)
-		save: (id: string, content: string): Promise<{ success: boolean; error?: string }> =>
-			ipcRenderer.invoke('prompts:save', id, content),
+		save: (
+			id: string,
+			content: string,
+			retryOnly = false
+		): Promise<{ success: boolean; error?: string }> =>
+			retryOnly
+				? ipcRenderer.invoke('prompts:save', id, content, true)
+				: ipcRenderer.invoke('prompts:save', id, content),
 
 		// Reset to bundled default (immediate effect)
-		reset: (id: string): Promise<{ success: boolean; content?: string; error?: string }> =>
-			ipcRenderer.invoke('prompts:reset', id),
+		reset: (
+			id: string,
+			retryOnly = false
+		): Promise<{ success: boolean; content?: string; error?: string }> =>
+			retryOnly
+				? ipcRenderer.invoke('prompts:reset', id, true)
+				: ipcRenderer.invoke('prompts:reset', id),
 
 		// Fetch the current bundled (un-customized) content - used to surface the
 		// shipped default after drift is detected.

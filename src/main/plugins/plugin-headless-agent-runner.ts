@@ -1,3 +1,10 @@
+import {
+	memoryDraftFailure,
+	memoryDraftGenerator,
+	memoryDraftRouteBinding,
+	runMemoryDraftOpenAI,
+} from './memory-command-openai';
+import { untilMemoryDraftStops } from './memory-command-deadline';
 import { acquireProviderSessionWriter } from '../utils/provider-session-writer';
 import { isAutoModel } from '../../shared/autoModel';
 /** One host-owned, headless provider turn, shared by plugin send and CLI send. */
@@ -22,6 +29,7 @@ import { checkCustomPath } from '../agents/path-prober';
 
 import {
 	HEADLESS_RUN_TIMEOUT_MS,
+	CODEX_STARTUP_TIMEOUT_MS,
 	HEADLESS_IDLE_PROFILE,
 	type HeadlessIdleProfile,
 	HEADLESS_RUN_COMPLETION_TIMEOUT_MS,
@@ -36,6 +44,7 @@ export interface PluginHeadlessRunnerDeps {
 	) => Promise<{ available: boolean; path?: string; customPath?: string }>;
 	getAgentConfig?: (type: SessionInfo['toolType']) => Record<string, unknown>;
 	getGlobalEnvVars?: () => Record<string, string>;
+	readDraftRoute?: (agentId: string, signal?: AbortSignal) => unknown;
 	hasPluginTools: () => boolean;
 	spawn: (
 		type: SessionInfo['toolType'],
@@ -107,9 +116,45 @@ export function createPluginHeadlessAgentRunner(
 		const deadlineAt = Date.now() + HEADLESS_RUN_TIMEOUT_MS;
 		const agent = deps.getAgent(agentId);
 		if (!agent) throw new Error(`agents.send: no agent "${agentId}"`);
+		const config = deps.getAgentConfig?.(agent.toolType);
+		if (turn?.mode === 'draft') {
+			if (
+				providerSessionId !== undefined ||
+				receiptToolId !== undefined ||
+				requirePluginTools ||
+				turn.originalAttachment ||
+				!turn.authorizeDraftStart
+			)
+				return { success: false, response: null, sessionId: null, error: 'MemoryCommandInvalid' };
+
+			const deadline = AbortSignal.timeout(CODEX_STARTUP_TIMEOUT_MS);
+			const lifetime = signal ? AbortSignal.any([signal, deadline]) : deadline;
+			const releaseActivity = trackHeadlessAgentActivity(agent.id);
+			try {
+				return await untilMemoryDraftStops(lifetime, async () => {
+					const generator = await memoryDraftGenerator(
+						agent,
+						config,
+						deps.readDraftRoute,
+						lifetime
+					);
+					lifetime.throwIfAborted();
+					if ('diagnostic' in generator) return memoryDraftFailure(generator.diagnostic);
+					const assertLive = await turn.authorizeDraftStart!(memoryDraftRouteBinding(generator));
+					lifetime.throwIfAborted();
+					assertLive();
+					return runMemoryDraftOpenAI(generator, prompt, lifetime);
+				});
+			} catch {
+				return memoryDraftFailure(
+					lifetime.aborted ? 'MemoryCommandDeadline' : 'MemoryCommandPreflightDenied'
+				);
+			} finally {
+				releaseActivity();
+			}
+		}
 		const local = !agent.sessionSshRemoteConfig?.enabled;
 		const attachment = turn?.originalAttachment;
-		const config = deps.getAgentConfig?.(agent.toolType);
 		if (attachment) {
 			attachment.check();
 			// Only the local standard harness is proven to share this filesystem.
