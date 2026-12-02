@@ -38,8 +38,8 @@ export const GROK_DIRECTORY_GRANT_SUPPORT = {
  * here means the production builder and consumers exist and the behavior was
  * observed on an earlier binary or pinned by deterministic suites, never that
  * the feature is certified. The version difference is not expressed by the
- * public boolean: the route selector refuses an unqualified or unbound version
- * (`selectGrokRoute`, `native.qualified`), managed hosts refuse every Grok
+ * public boolean: the route selector refuses an ACP turn whose version is unbound
+ * (`selectGrokRoute`), managed hosts refuse every Grok
  * effect, and readiness stays false while Grok is in BETA_AGENTS. A capability
  * whose production path refuses, or that rests on nothing but a provisional
  * claim, is false in AGENT_CAPABILITIES.grok and listed under `withheld`.

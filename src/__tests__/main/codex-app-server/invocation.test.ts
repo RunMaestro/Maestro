@@ -5,6 +5,7 @@ import {
 	codexThreadPolicyMismatch,
 	wantsCodexAppServer,
 } from '../../../main/codex-app-server/invocation';
+import { getAgentDefinition } from '../../../shared/maestro-lib/providers/definitions';
 import type { CodexAppServerSshLaunch } from '../../../main/codex-app-server/ssh-launch';
 import type { ProcessConfig } from '../../../main/process-manager/types';
 
@@ -69,6 +70,16 @@ describe('parseCodexAppServerInvocation', () => {
 				],
 			},
 		});
+	});
+
+	it('reads the default reasoning summary flag the Codex definition builds', () => {
+		const summaryArgs =
+			getAgentDefinition('codex')
+				?.configOptions?.find((opt) => opt.key === 'reasoningSummary')
+				?.argBuilder?.('') ?? [];
+		expect(summaryArgs).toEqual(['-c', 'model_reasoning_summary="auto"']);
+		const result = parseCodexAppServerInvocation(config([...EXEC, ...summaryArgs]));
+		expect(result.ok && result.invocation.summary).toBe('auto');
 	});
 
 	it('lets the bypass flag win over --sandbox, as exec does', () => {

@@ -1,4 +1,6 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, afterAll } from 'vitest';
+import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { ignoreDotfilesUnder, ignoreUnderRoot } from '../../../main/utils/watcher-ignore';
 
@@ -55,5 +57,41 @@ describe('ignoreUnderRoot', () => {
 		expect(ignored(path.join(root, '.git', 'HEAD'), file)).toBe(true);
 		expect(ignored(root, dir)).toBe(false);
 		expect(ignored(path.join(path.sep, 'elsewhere', 'node_modules'))).toBe(false);
+	});
+});
+
+describe('ignoreUnderRoot skipCacheTaggedDirs', () => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'maestro-cachedir-'));
+	const tagged = path.join(root, 'Working', 'target');
+	const plain = path.join(root, 'Working', 'logs');
+	fs.mkdirSync(tagged, { recursive: true });
+	fs.mkdirSync(plain, { recursive: true });
+	fs.writeFileSync(
+		path.join(tagged, 'CACHEDIR.TAG'),
+		'Signature: 8a477f597d28d172789f06886806bc55\n'
+	);
+	fs.writeFileSync(
+		path.join(root, 'CACHEDIR.TAG'),
+		'Signature: 8a477f597d28d172789f06886806bc55\n'
+	);
+	afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
+
+	const dir = { isFile: () => false, isDirectory: () => true };
+	const file = { isFile: () => true, isDirectory: () => false };
+
+	it('skips a folder holding a CACHEDIR.TAG, stat or not', () => {
+		const ignored = ignoreUnderRoot(root, { skipCacheTaggedDirs: true });
+		expect(ignored(tagged, dir)).toBe(true);
+		expect(ignored(tagged)).toBe(true);
+		expect(ignored(plain, dir)).toBe(false);
+		expect(ignored(path.join(plain, 'run.md'), file)).toBe(false);
+	});
+
+	it('never ignores the root, even when the root itself is tagged', () => {
+		expect(ignoreUnderRoot(root, { skipCacheTaggedDirs: true })(root, dir)).toBe(false);
+	});
+
+	it('is off unless asked for', () => {
+		expect(ignoreUnderRoot(root)(tagged, dir)).toBe(false);
 	});
 });

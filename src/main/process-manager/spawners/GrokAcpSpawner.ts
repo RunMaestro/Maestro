@@ -88,7 +88,6 @@ import {
 	type GrokAcpNegotiation,
 	type GrokRouteRefusal,
 	type GrokRouteSnapshot,
-	grokNativeStateFor,
 } from '../../../shared/maestro-lib/grok/route';
 import {
 	grokQuestionGapMessage,
@@ -354,7 +353,6 @@ export class GrokAcpSpawner {
 			host: scope.host.identity,
 			configGeneration: grokAcpDesktopConfigGeneration(config, env),
 			target: config.sshRemoteId || scope.host.kind !== 'local' ? 'remote' : 'local',
-			native: { state: grokNativeStateFor(null) },
 		};
 		if (nativeCommand !== undefined) {
 			const problem = grokNativeCommandSpawnProblem(config, nativeCommand, {
