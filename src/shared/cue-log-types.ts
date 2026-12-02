@@ -71,6 +71,12 @@ export type CueLogPayload =
 			sessionName: string;
 			subscriptionName: string;
 			queuedAt: number;
+			/**
+			 * How many drops this report stands for. Absent means one. A burst is
+			 * reported as its first drop, then one summary per window carrying the
+			 * rest (see `createCueDropCoalescer`).
+			 */
+			droppedCount?: number;
 	  }
 	| { type: 'queueRestored'; sessionId: string; count: number }
 	| {

@@ -307,6 +307,36 @@ describe('useCue', () => {
 			}
 		);
 
+		it('names the count when the main process summarizes a burst of overflows', async () => {
+			let activityCallback: ((p: unknown) => void) | null = null;
+			mockOnActivityUpdate.mockImplementation((cb: (p: unknown) => void) => {
+				activityCallback = cb;
+				return mockUnsubscribe;
+			});
+			const notificationStore = await import('../../../renderer/stores/notificationStore');
+			const notifySpy = vi.spyOn(notificationStore, 'notifyToast').mockReturnValue(undefined);
+
+			await renderAndSettle();
+			act(() => {
+				activityCallback?.({
+					type: 'queueOverflow',
+					outcome: 'oldest-evicted',
+					sessionId: 's-1',
+					sessionName: 'Sess A',
+					subscriptionName: 'sub-x',
+					queuedAt: 1_700_000_000_000,
+					droppedCount: 4200,
+				});
+			});
+
+			expect(notifySpy).toHaveBeenCalledWith(
+				expect.objectContaining({
+					message: expect.stringContaining('4200 more "sub-x" events'),
+				})
+			);
+			notifySpy.mockRestore();
+		});
+
 		// Regression for 42ac8333e: an earlier version of the toast title
 		// appended the raw `payload.queuedAt` ISO-8601 string in square
 		// brackets so that back-to-back drops produced distinct titles

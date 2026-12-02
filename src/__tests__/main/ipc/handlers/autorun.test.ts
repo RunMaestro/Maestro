@@ -902,6 +902,42 @@ describe('autorun IPC handlers', () => {
 			expect(result.hasDocuments).toBe(true);
 		});
 
+		it('does not count documents inside a tagged cache folder', async () => {
+			vi.mocked(fs.stat).mockResolvedValue({
+				isDirectory: () => true,
+				isFile: () => false,
+			} as any);
+			vi.mocked(fs.readdir)
+				.mockResolvedValueOnce([
+					{
+						name: 'cargo-home',
+						isDirectory: () => true,
+						isFile: () => false,
+						isSymbolicLink: () => false,
+					},
+				] as any)
+				.mockResolvedValueOnce([
+					{
+						name: 'CACHEDIR.TAG',
+						isDirectory: () => false,
+						isFile: () => true,
+						isSymbolicLink: () => false,
+					},
+					{
+						name: 'README.md',
+						isDirectory: () => false,
+						isFile: () => true,
+						isSymbolicLink: () => false,
+					},
+				] as any);
+
+			const handler = handlers.get('autorun:hasDocuments');
+			const result = await handler!({} as any, '/test/folder');
+
+			expect(result.success).toBe(true);
+			expect(result.hasDocuments).toBe(false);
+		});
+
 		it('should skip dotfiles and dot directories', async () => {
 			vi.mocked(fs.stat).mockResolvedValue({
 				isDirectory: () => true,
