@@ -55,6 +55,7 @@ describe('cue-file-watcher', () => {
 
 		expect(chokidar.watch).toHaveBeenCalledWith('src/**/*.ts', {
 			cwd: '/projects/test',
+			ignored: expect.any(Function),
 			ignoreInitial: true,
 			persistent: true,
 		});
@@ -371,6 +372,7 @@ describe('cue-file-watcher', () => {
 				expect(chokidar.watch).toHaveBeenCalledTimes(4);
 				expect(chokidar.watch).toHaveBeenCalledWith('.maestro/slack-monitor/events/*.json', {
 					cwd: '/config/agent',
+					ignored: expect.any(Function),
 					ignoreInitial: true,
 					persistent: true,
 					usePolling: true,

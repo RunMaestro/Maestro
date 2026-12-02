@@ -720,6 +720,74 @@ describe('StdoutHandler', () => {
 			expect(bufferManager.emitDataBuffered.mock.calls).toEqual([[sessionId, 'Hello!']]);
 		});
 
+		it('streams labeled Codex commentary to thinking, as answer text the final answer replaces', () => {
+			// The app-server transport labels Codex's progress narration `commentary`. Before
+			// this, a normal turn never showed it: it only fed the fallback answer.
+			const { handler, emitter, sessionId, proc, bufferManager } = createTestContext({
+				isStreamJsonMode: true,
+				toolType: 'codex',
+				outputParser: new CodexOutputParser(),
+			});
+			const thinking = vi.fn();
+			emitter.on('thinking-chunk', thinking);
+			sendJsonLine(handler, sessionId, {
+				type: 'item.completed',
+				item: { id: 'r1', type: 'reasoning', text: '**Checking the scanner**' },
+			});
+			sendJsonLine(handler, sessionId, {
+				type: 'item.completed',
+				item: {
+					id: 'm1',
+					type: 'agent_message',
+					text: 'The cause is confirmed: Windows paths use backslashes.',
+					phase: 'commentary',
+				},
+			});
+			sendJsonLine(handler, sessionId, {
+				type: 'item.completed',
+				item: { id: 'm2', type: 'agent_message', text: 'Fixed.', phase: 'final_answer' },
+			});
+			sendJsonLine(handler, sessionId, {
+				type: 'turn.completed',
+				usage: { input_tokens: 1, cached_input_tokens: 0, output_tokens: 1 },
+			});
+
+			// The reasoning chunk carries the parser's own separator; what matters here is
+			// that the commentary arrives as a thinking chunk flagged as answer text.
+			expect(thinking.mock.calls.map(([, text, answer]) => [String(text).trim(), answer])).toEqual([
+				['**Checking the scanner**', undefined],
+				['The cause is confirmed: Windows paths use backslashes.', true],
+			]);
+			// The reply is the final answer alone, never the narration glued to it.
+			expect(bufferManager.emitDataBuffered.mock.calls).toEqual([[sessionId, 'Fixed.']]);
+			expect(proc.streamedText).toBe('Fixed.');
+		});
+
+		it('keeps unlabeled Codex messages (codex exec) out of thinking, as before', () => {
+			const { handler, emitter, sessionId, bufferManager } = createTestContext({
+				isStreamJsonMode: true,
+				toolType: 'codex',
+				outputParser: new CodexOutputParser(),
+			});
+			const thinking = vi.fn();
+			emitter.on('thinking-chunk', thinking);
+			sendJsonLine(handler, sessionId, {
+				type: 'item.completed',
+				item: { id: 'm1', type: 'agent_message', text: 'I will list the folder.' },
+			});
+			sendJsonLine(handler, sessionId, {
+				type: 'item.completed',
+				item: { id: 'm2', type: 'agent_message', text: 'done' },
+			});
+			sendJsonLine(handler, sessionId, {
+				type: 'turn.completed',
+				usage: { input_tokens: 1, cached_input_tokens: 0, output_tokens: 1 },
+			});
+
+			expect(thinking).not.toHaveBeenCalled();
+			expect(bufferManager.emitDataBuffered.mock.calls).toEqual([[sessionId, 'done']]);
+		});
+
 		it('should not emit Copilot reasoning summaries as thinking chunks or final text', () => {
 			const parser = new CopilotOutputParser();
 			const { handler, emitter, sessionId, proc } = createTestContext({

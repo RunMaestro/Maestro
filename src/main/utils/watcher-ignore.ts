@@ -11,7 +11,9 @@
  * that builds a recursive watch tree.
  */
 
+import fs from 'fs';
 import path from 'path';
+import { CACHEDIR_TAG_FILE } from '../../shared/cacheDirTag';
 
 /**
  * chokidar options for a watcher that only needs the top level or two of a
@@ -74,10 +76,58 @@ export interface WatchIgnoreOptions {
 	 * deeper down is still seen.
 	 */
 	onlyFileExtensions?: readonly string[];
+	/**
+	 * Skip dotfiles and dot-directories below the root. Defaults to true; a
+	 * watcher whose user-written glob may name a dot-directory turns it off.
+	 */
+	skipDotfiles?: boolean;
+	/**
+	 * Skip any directory that holds a `CACHEDIR.TAG` file (see
+	 * {@link isTaggedCacheDir}), and everything below it. Every folder between
+	 * the root and the path is checked, because a recursive FSEvents stream
+	 * reports a file deep inside a skipped tree without its folders ever
+	 * passing the matcher. Answers are cached per folder (see
+	 * {@link TAGGED_CACHE_DIR_RECHECK_MS}).
+	 */
+	skipCacheTaggedDirs?: boolean;
+	/**
+	 * Tagged folders with one of these names are kept even with
+	 * `skipCacheTaggedDirs` on: a glob that names `target` asked for it.
+	 * Compared case-insensitively.
+	 */
+	keepTaggedDirNames?: readonly string[];
 }
 
+/**
+ * Whether `dir` is a tagged cache directory: one holding a `CACHEDIR.TAG` file.
+ *
+ * Build tools tag the trees nobody should walk or back up: Cargo writes it into
+ * `target/` and into its registry and git checkouts (wherever `CARGO_HOME`
+ * points), and pip, pytest, mypy and others do the same for their caches.
+ * Skipping by tag rather than by folder name also catches a cache under a name
+ * no list would know, such as a `CARGO_HOME` set to `./cargo-home` inside an
+ * Auto Run folder, which put 95k vendored crate `README.md` files in one scan.
+ */
+export function isTaggedCacheDir(dir: string): boolean {
+	try {
+		return fs.statSync(path.join(dir, CACHEDIR_TAG_FILE)).isFile();
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * How long a folder found WITHOUT a `CACHEDIR.TAG` is trusted before it is
+ * stat'ed again. Cargo creates `target/` a moment before it writes the tag, so
+ * a negative answer must expire; a positive one lasts until cache eviction.
+ */
+export const TAGGED_CACHE_DIR_RECHECK_MS = 10_000;
+
+/** Bound memory when a long-lived watcher sees repeatedly replaced folders. */
+const TAGGED_CACHE_DIR_MAX_ENTRIES = 4_096;
+
 /** The `stats` chokidar passes once it has stat'ed a path; absent on the first check. */
-type WatchStats = { isFile(): boolean };
+type WatchStats = { isFile(): boolean; isDirectory?(): boolean };
 
 /**
  * chokidar `ignored` matcher scoped to what lies BELOW `root` (see
@@ -98,12 +148,37 @@ export function ignoreUnderRoot(
 ): (testPath: string, stats?: WatchStats) => boolean {
 	const skipDirs = new Set((options.skipDirNames ?? []).map((name) => name.toLowerCase()));
 	const extensions = options.onlyFileExtensions;
+	const skipDotfiles = options.skipDotfiles ?? true;
+	const skipCacheTaggedDirs = options.skipCacheTaggedDirs ?? false;
+	const keepTagged = new Set((options.keepTaggedDirNames ?? []).map((name) => name.toLowerCase()));
+	// Folder -> `true` (tagged) or the time an untagged answer expires.
+	// Insertion order tracks recent use so directory churn cannot grow memory.
+	const tagCache = new Map<string, true | number>();
+	const isTagged = (dir: string): boolean => {
+		const cached = tagCache.get(dir);
+		tagCache.delete(dir);
+		const now = Date.now();
+		if (cached === true || (cached !== undefined && cached > now)) {
+			tagCache.set(dir, cached);
+			return cached === true;
+		}
+		const tagged = isTaggedCacheDir(dir);
+		tagCache.set(dir, tagged ? true : now + TAGGED_CACHE_DIR_RECHECK_MS);
+		if (tagCache.size > TAGGED_CACHE_DIR_MAX_ENTRIES) {
+			const oldest = tagCache.keys().next().value;
+			if (oldest !== undefined) tagCache.delete(oldest);
+		}
+		return tagged;
+	};
 	return (testPath, stats) => {
-		const rel = path.relative(root, testPath);
+		// chokidar hands over absolute paths, but resolve against the root so a
+		// relative one is never read against the process working directory.
+		const absPath = path.resolve(root, testPath);
+		const rel = path.relative(root, absPath);
 		if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
 			return false;
 		}
-		if (DOTFILE_SEGMENT.test(rel)) return true;
+		if (skipDotfiles && DOTFILE_SEGMENT.test(rel)) return true;
 		if (skipDirs.size > 0) {
 			for (const segment of rel.split(/[/\\]/)) {
 				if (skipDirs.has(segment.toLowerCase())) return true;
@@ -111,7 +186,26 @@ export function ignoreUnderRoot(
 		}
 		if (extensions && stats?.isFile()) {
 			const lower = testPath.toLowerCase();
-			return !extensions.some((ext) => lower.endsWith(ext));
+			if (!extensions.some((ext) => lower.endsWith(ext))) return true;
+			// A wanted extension still falls through: a `.md` file inside a
+			// tagged folder is skipped like the rest of that folder.
+		}
+		if (skipCacheTaggedDirs) {
+			// Each folder from the root's child down to the path's parent, plus the
+			// path itself once chokidar has stat'ed it as a directory.
+			const segments = rel.split(path.sep);
+			const last = stats && !stats.isFile() ? segments.length : segments.length - 1;
+			let dir = root;
+			for (let i = 0; i < last; i++) {
+				dir = path.join(dir, segments[i]);
+				if (keepTagged.has(segments[i].toLowerCase())) continue;
+				if (isTagged(dir)) return true;
+			}
+			// Check an unstat'ed path itself too, but do not cache it: it may be a
+			// file, and the cache should only hold answers for known directories.
+			if (!stats && !keepTagged.has(path.basename(absPath).toLowerCase())) {
+				return isTaggedCacheDir(absPath);
+			}
 		}
 		return false;
 	};

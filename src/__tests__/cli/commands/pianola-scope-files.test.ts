@@ -198,8 +198,9 @@ describe('scope file wakeups', () => {
 		files.refresh();
 		expect(signal).toHaveBeenCalled();
 		signal.mockClear();
-		fs.writeFileSync(path.join(directory, 'maestro-pianola-rules.json'), '{"rules":[]}');
-		await vi.waitFor(() => expect(signal).toHaveBeenCalled(), WATCH_EVENT_WAIT);
+		await expectWakeAfter(signal, () => {
+			fs.writeFileSync(path.join(directory, 'maestro-pianola-rules.json'), '{"rules":[]}');
+		});
 	});
 
 	it('suppresses receipt-proven own compaction while still detecting foreign writes', async () => {

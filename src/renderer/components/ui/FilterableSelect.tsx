@@ -245,8 +245,12 @@ function FilterableSelectMenu({
 	// passes the key here.
 	const onFilterKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
 		// An IME owns its keys while composing: Enter confirms a candidate and
-		// Escape cancels it, so neither may pick, close, or move the highlight.
-		if (isImeComposing(event)) return;
+		// Escape cancels it, so neither may pick, close, or move the highlight,
+		// and neither may bubble out of the portal to a host card.
+		if (isImeComposing(event)) {
+			event.stopPropagation();
+			return;
+		}
 		if (event.key === 'Escape') {
 			event.preventDefault();
 			event.stopPropagation();
