@@ -1,9 +1,10 @@
 /**
  * Claude Usage Sampler
  *
- * Wraps a `maestro-p --status` spawn into a swallow-everything async function
- * that returns a `UsageSnapshot` (the camelCase store shape) or `null` on any
- * failure. The mode selector consults the snapshot whenever the per-agent
+ * Reads Anthropic's OAuth usage endpoint first (`claude-oauth-usage.ts`), and
+ * falls back to a `maestro-p --status` spawn when that read is unavailable.
+ * Either way it is a swallow-everything async function that returns a
+ * `UsageSnapshot` (the camelCase store shape) or `null` on any failure. The mode selector consults the snapshot whenever the per-agent
  * Batch Mode toggle is on; the snapshot store caches it per canonical
  * `CLAUDE_CONFIG_DIR` key.
  *
@@ -70,6 +71,9 @@ import { captureMessage } from '../utils/sentry';
 import { getSnapshot, resolveConfigDirKey, type UsageSnapshot } from '../stores/claudeUsageStore';
 import { readClaudeAccountIdentity } from './claude-account-identity';
 import { MAESTRO_P_ACCEPT_WORKSPACE_TRUST_ENV } from './claudeSpawnCore';
+import { fetchClaudeOAuthUsage, type ClaudeOAuthUsage } from './claude-oauth-usage';
+import { countClaudeResetGrants } from '../../shared/claudeResetGrants';
+import { isBlankEnvValue } from '../../shared/agentEnvironment';
 
 const execFileAsync = promisify(execFile);
 
@@ -191,6 +195,18 @@ export async function sampleUsage(opts: SampleUsageOptions): Promise<UsageSnapsh
 	// home-directory key - one broken account would then mute the other's reports
 	// and name the wrong directory in the breadcrumb.
 	const configDirKey = resolveConfigDirKey(childEnv);
+
+	// First choice: Anthropic's OAuth usage endpoint, using the sign-in Claude
+	// Code stored for this dir. Sub-second, no TUI, and it carries the reset
+	// grants. Any failure (no stored sign-in, expired token, older store
+	// format, endpoint change) falls through to the probe below, which works
+	// on every Claude Code version and renews an expired token as it runs.
+	// Skipped when the agent's env supplies its own credential: the stored
+	// sign-in could then be a different account than the one the agent uses.
+	if (!hasEnvCredential(childEnv)) {
+		const api = await fetchClaudeOAuthUsage(configDirKey);
+		if (api.ok) return toApiSnapshot(configDirKey, api.usage);
+	}
 
 	// Start claude in the private probe folder, where maestro-p answers the
 	// folder-trust prompt (see buildMaestroPProbeEnv). See ensureUsageProbeDir
@@ -331,6 +347,7 @@ async function parseStatusOutput(
 	return {
 		sampledAt: new Date().toISOString(),
 		configDirKey,
+		source: 'probe',
 		authState: parsed.auth_state ?? 'authenticated',
 		...(identity?.email ? { accountEmail: identity.email } : {}),
 		...(identity?.accountUuid ? { accountUuid: identity.accountUuid } : {}),
@@ -340,6 +357,41 @@ async function parseStatusOutput(
 		weekSonnetOnly: parsed.week_sonnet_only.unread
 			? keepLastSecondaryWeekReading(configDirKey, parsed.week_sonnet_only)
 			: toStoreSecondaryWeek(parsed.week_sonnet_only),
+	};
+}
+
+/** Env vars that make Claude Code use a credential other than its stored sign-in. */
+const ENV_CREDENTIAL_KEYS = [
+	'CLAUDE_CODE_OAUTH_TOKEN',
+	'ANTHROPIC_API_KEY',
+	'ANTHROPIC_AUTH_TOKEN',
+];
+
+function hasEnvCredential(env: NodeJS.ProcessEnv): boolean {
+	return ENV_CREDENTIAL_KEYS.some((key) => {
+		const value = env[key];
+		return value !== undefined && !isBlankEnvValue(value);
+	});
+}
+
+/** An OAuth usage reading as a store snapshot, stamped with the dir's identity. */
+async function toApiSnapshot(
+	configDirKey: string,
+	usage: ClaudeOAuthUsage
+): Promise<UsageSnapshot> {
+	const identity = await readClaudeAccountIdentity(configDirKey);
+	return {
+		sampledAt: new Date().toISOString(),
+		configDirKey,
+		source: 'api',
+		authState: 'authenticated',
+		...(identity?.email ? { accountEmail: identity.email } : {}),
+		...(identity?.accountUuid ? { accountUuid: identity.accountUuid } : {}),
+		...(identity?.organizationName ? { organizationName: identity.organizationName } : {}),
+		...(usage.session ? { session: usage.session } : {}),
+		weekAllModels: usage.weekAllModels,
+		weekSonnetOnly: usage.weekSonnetOnly,
+		...(usage.resetGrants ? { resetGrants: countClaudeResetGrants(usage.resetGrants) } : {}),
 	};
 }
 

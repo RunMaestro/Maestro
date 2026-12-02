@@ -679,6 +679,15 @@ pipeline` reaches the graph but cannot name what it shows. Pure view state
     messages, where the desktop persists `executionQueue`. Closing it needs a
     write of each agent's waiting items through the repository, and a
     Federation decision for the field.
+11. **List and redeem usage resets** (Usage Dashboard quota rows, **Usage
+    resets** block, **Reset now**). Neither the Codex reset credits
+    (`agents:getCodexResetCredits` / `agents:consumeCodexResetCredit`) nor the
+    Claude reset grants (`agents:getClaudeResetGrants` /
+    `agents:consumeClaudeResetGrant`) have a `maestro-cli` verb. The main-process
+    primitives take a plain account dir, so a verb is a thin WS route over
+    `codex-reset-credits.ts` / `claude-reset-grants.ts`. It must keep the
+    renderer's guards: one claim at a time per account, and a confirmation (an
+    explicit `--yes`) because a reset is finite and cannot be undone.
 
 ### Federation: remaining gaps
 
