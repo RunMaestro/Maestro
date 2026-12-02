@@ -1,9 +1,11 @@
 import React from 'react';
 import { describe, it, expect, vi } from 'vitest';
-import { render } from '@testing-library/react';
+import { render, screen } from '@testing-library/react';
 import { FilePreview } from '../../../../renderer/components/FilePreview';
 import { LayerStackProvider } from '../../../../renderer/contexts/LayerStackContext';
 import { FLOATING_CONTROLS_CLEARANCE_PX } from '../../../../renderer/components/FilePreview/shared/floatingControls';
+import { buildParquetPreviewMarker } from '../../../../shared/parquet/preview';
+import { buildSqlitePreviewMarker } from '../../../../shared/sqlite/preview';
 import { mockTheme } from '../../../helpers/mockTheme';
 
 /**
@@ -23,17 +25,34 @@ vi.mock('../../../../renderer/components/FilePreview/markdownEditor', () => ({
 	),
 }));
 
+vi.mock('../../../../renderer/components/ParquetViewer', () => ({
+	ParquetViewer: React.forwardRef<unknown, { filePath: string }>(
+		function ParquetViewerStub(_props, _ref) {
+			return <div data-testid="parquet-viewer-stub" />;
+		}
+	),
+}));
+
+vi.mock('../../../../renderer/components/SqliteViewer', () => ({
+	SqliteViewer: React.forwardRef<unknown, { filePath: string }>(
+		function SqliteViewerStub(_props, _ref) {
+			return <div data-testid="sqlite-viewer-stub" />;
+		}
+	),
+}));
+
 const renderPreview = (opts: {
 	tier?: 'rich' | 'fast' | 'giant';
 	editMode?: boolean;
 	name?: string;
+	content?: string;
 }) =>
 	render(
 		<LayerStackProvider>
 			<FilePreview
 				file={{
 					name: opts.name ?? 'notes.md',
-					content: '# Title\n\nSome text.\n',
+					content: opts.content ?? '# Title\n\nSome text.\n',
 					path: `/test/${opts.name ?? 'notes.md'}`,
 				}}
 				onClose={vi.fn()}
@@ -75,5 +94,25 @@ describe('FilePreview floating-controls clearance', () => {
 		expect(contentColumn(container).style.paddingBottom).toBe(
 			`${FLOATING_CONTROLS_CLEARANCE_PX}px`
 		);
+	});
+
+	it('omits bottom padding on the content column for a SQLite data viewer', () => {
+		renderPreview({
+			name: 'app.db',
+			content: buildSqlitePreviewMarker('/test/app.db'),
+		});
+		const column = screen.getByTestId('sqlite-viewer-stub').parentElement as HTMLElement;
+		expect(column.className).toContain('overflow-hidden');
+		expect(column.style.paddingBottom).toBe('');
+	});
+
+	it('omits bottom padding on the content column for a Parquet data viewer', () => {
+		renderPreview({
+			name: 'events.parquet',
+			content: buildParquetPreviewMarker('/test/events.parquet'),
+		});
+		const column = screen.getByTestId('parquet-viewer-stub').parentElement as HTMLElement;
+		expect(column.className).toContain('overflow-hidden');
+		expect(column.style.paddingBottom).toBe('');
 	});
 });
