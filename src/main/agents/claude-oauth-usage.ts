@@ -66,8 +66,11 @@ export async function fetchClaudeOAuthUsage(
 	timeoutMs = CLAUDE_OAUTH_USAGE_DEFAULT_TIMEOUT_MS,
 	explicitConfigDir?: boolean
 ): Promise<ClaudeOAuthUsageResult> {
+	const startedAt = Date.now();
 	const credentials = await readClaudeOAuthCredentials(configDirKey, undefined, explicitConfigDir);
 	if (!credentials.ok) return { ok: false, reason: credentials.reason };
+	const remainingMs = timeoutMs - (Date.now() - startedAt);
+	if (remainingMs <= 0) return { ok: false, reason: 'network' };
 
 	try {
 		return await fetchWithBodyTimeout(
@@ -91,7 +94,7 @@ export async function fetchClaudeOAuthUsage(
 				return usage ? { ok: true, usage } : { ok: false, reason: 'malformed' };
 			},
 			{ headers: claudeOAuthHeaders(credentials.accessToken) },
-			timeoutMs
+			remainingMs
 		);
 	} catch {
 		return { ok: false, reason: 'network' };

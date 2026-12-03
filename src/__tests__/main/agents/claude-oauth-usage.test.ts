@@ -110,6 +110,7 @@ describe('fetchClaudeOAuthUsage', () => {
 
 	afterEach(() => {
 		global.fetch = originalFetch;
+		vi.useRealTimers();
 	});
 
 	it('reports why when no usable sign-in is stored, without a request', async () => {
@@ -167,5 +168,36 @@ describe('fetchClaudeOAuthUsage', () => {
 			ok: false,
 			reason: 'network',
 		});
+	});
+
+	it('returns network without sending an HTTP request when credential read exhausts the budget', async () => {
+		vi.useFakeTimers();
+		readCredentialsMock.mockImplementation(async () => {
+			vi.advanceTimersByTime(1_000);
+			return { ok: true, accessToken: 'tok' };
+		});
+
+		await expect(fetchClaudeOAuthUsage('/k', 1_000)).resolves.toEqual({
+			ok: false,
+			reason: 'network',
+		});
+		expect(fetchMock).not.toHaveBeenCalled();
+	});
+
+	it('gives the HTTP request only the budget remaining after the credential read', async () => {
+		vi.useFakeTimers();
+		readCredentialsMock.mockImplementation(async () => {
+			vi.advanceTimersByTime(400);
+			return { ok: true, accessToken: 'tok' };
+		});
+		fetchMock.mockImplementation((_url: string, init?: RequestInit) => {
+			return new Promise((_resolve, reject) => {
+				init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+			});
+		});
+
+		const pending = fetchClaudeOAuthUsage('/k', 1_000);
+		await vi.advanceTimersByTimeAsync(600);
+		await expect(pending).resolves.toEqual({ ok: false, reason: 'network' });
 	});
 });
