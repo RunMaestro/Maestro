@@ -166,6 +166,7 @@ import { DEMO_MODE, DEMO_DATA_PATH, resolveSharedDataPath } from './constants';
 // initAutoUpdater is now used by window-manager.ts (Phase 4 refactoring)
 import { checkWslEnvironment } from './utils/wslDetector';
 import { setupDeepLinkHandling, flushPendingDeepLink } from './deep-links';
+import { startMainRuntimeDiagnostics } from './utils/main-runtime-diagnostics';
 // Extracted modules (Phase 1 refactoring)
 import { wireProcessListeners } from './process-listeners-wiring';
 // Phase 2 refactoring - dependency injection
@@ -879,10 +880,21 @@ function restoreWindows() {
 setupGlobalErrorHandlers();
 
 // Set up deep link protocol handling (must be before app.whenReady for requestSingleInstanceLock)
-const gotSingleInstanceLock = setupDeepLinkHandling(() => mainWindow);
+const recordMainRuntime = isMacOS() && process.env.MAESTRO_MAIN_RUNTIME_DIAGNOSTICS === '1';
+const gotSingleInstanceLock = setupDeepLinkHandling(() => mainWindow, {
+	requireSingleInstance: recordMainRuntime,
+});
 if (!gotSingleInstanceLock) {
 	app.quit();
 	process.exit(0);
+}
+
+if (recordMainRuntime) {
+	void startMainRuntimeDiagnostics(app.getPath('userData'), app.getVersion(), () => {
+		return powerManager.getStatus().reasons;
+	})
+		.then((stop) => app.once('will-quit', () => void stop()))
+		.catch(() => logger.warn('Could not start local main runtime diagnostics', 'Startup'));
 }
 
 app
