@@ -15,6 +15,39 @@ import { getAutoRunStateTracker } from '../autorun/autorun-state-tracker';
 import { DispatchCallbackRegistry } from './dispatch-callback-registry';
 import { renderCallbackPrompt } from './dispatch-callback-prompt';
 import type { DispatchCallbackFire } from './types';
+import type { HistoryEntry } from '../../shared/types';
+
+/**
+ * Which History entries may stand in for a dispatch's result. History is per
+ * agent, so without a scope the newest entry can belong to an unrelated turn
+ * in another tab (#2220).
+ */
+export interface DispatchTargetOutputScope {
+	/** The tab the prompt was dispatched to. */
+	tabId: string;
+	/**
+	 * The callback waited for an Auto Run batch. Its summary is an `AUTO` entry
+	 * that carries no tab id; one batch runs per agent, so the type scopes it.
+	 */
+	autoRun: boolean;
+}
+
+/**
+ * Pick the History entry that reports this dispatch: the newest one written at
+ * or after `since` by the dispatched tab (or, for an awaited Auto Run, the
+ * batch summary). Returns undefined rather than borrow another tab's turn.
+ */
+export function selectDispatchTargetOutput(
+	entries: readonly HistoryEntry[],
+	since: number,
+	scope: DispatchTargetOutputScope
+): string | undefined {
+	const candidate = entries
+		.filter((entry) => entry.timestamp >= since)
+		.filter((entry) => (scope.autoRun ? entry.type === 'AUTO' : entry.tabId === scope.tabId))
+		.sort((a, b) => b.timestamp - a.timestamp)[0];
+	return candidate?.fullResponse || candidate?.summary || undefined;
+}
 
 export interface DispatchCallbackServiceDeps {
 	/**
@@ -32,7 +65,8 @@ export interface DispatchCallbackServiceDeps {
 	 */
 	getTargetOutput?: (
 		agentId: string,
-		since: number
+		since: number,
+		scope: DispatchTargetOutputScope
 	) => Promise<string | undefined> | string | undefined;
 	/** Display name lookup for {{DISPATCH_TARGET_NAME}} at fire time. */
 	logger?: {
@@ -111,7 +145,10 @@ async function deliverCallback(
 	let output: string | undefined = fire.awaitedAutoRun ? undefined : captured;
 	if (output === undefined) {
 		try {
-			output = await deps.getTargetOutput?.(entry.targetAgentId, entry.createdAt);
+			output = await deps.getTargetOutput?.(entry.targetAgentId, entry.createdAt, {
+				tabId: entry.targetTabId,
+				autoRun: fire.awaitedAutoRun === true,
+			});
 		} catch (error) {
 			deps.logger?.warn(
 				`Failed to read target output for ${entry.callbackId}: ${String(error)}`,
