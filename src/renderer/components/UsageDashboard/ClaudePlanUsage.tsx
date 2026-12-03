@@ -116,6 +116,7 @@ const CLAUDE_PLAN_CONFIG: PlanUsageConfig<ClaudeUsageSnapshot, SharedSiblings> =
 			configDirKey={accountKey}
 			accountLabel={displayName}
 			snapshotCounts={snapshot.resetGrants}
+			snapshotSampledAt={snapshot.sampledAt}
 			theme={theme}
 			testIdPrefix={`${testIdPrefix}-${shortName}`}
 		/>

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { readCredentialsMock, fetchMock } = vi.hoisted(() => ({
 	readCredentialsMock: vi.fn(),
@@ -9,7 +9,6 @@ vi.mock('../../../main/agents/claude-oauth', async (importOriginal) => ({
 	...(await importOriginal<typeof import('../../../main/agents/claude-oauth')>()),
 	readClaudeOAuthCredentials: readCredentialsMock,
 }));
-vi.mock('../../../main/utils/fetchWithTimeout', () => ({ fetchWithTimeout: fetchMock }));
 
 import {
 	fetchClaudeOAuthUsage,
@@ -101,9 +100,17 @@ describe('parseClaudeOAuthUsage', () => {
 });
 
 describe('fetchClaudeOAuthUsage', () => {
+	const originalFetch = global.fetch;
+
 	beforeEach(() => {
 		readCredentialsMock.mockReset();
 		fetchMock.mockReset();
+		global.fetch = fetchMock as unknown as typeof fetch;
+	});
+
+	afterEach(() => {
+		global.fetch = originalFetch;
+		vi.useRealTimers();
 	});
 
 	it('reports why when no usable sign-in is stored, without a request', async () => {
@@ -147,5 +154,60 @@ describe('fetchClaudeOAuthUsage', () => {
 		readCredentialsMock.mockResolvedValue({ ok: true, accessToken: 'tok' });
 		fetchMock.mockResolvedValue(jsonResponse(200, { unrelated: true }));
 		await expect(fetchClaudeOAuthUsage('/k')).resolves.toEqual({ ok: false, reason: 'malformed' });
+	});
+
+	it('aborts and returns network when the response body never finishes arriving', async () => {
+		readCredentialsMock.mockResolvedValue({ ok: true, accessToken: 'tok' });
+		fetchMock.mockResolvedValue({
+			ok: true,
+			status: 200,
+			json: () => new Promise(() => {}),
+		} as Response);
+
+		await expect(fetchClaudeOAuthUsage('/k', 15)).resolves.toEqual({
+			ok: false,
+			reason: 'network',
+		});
+	});
+
+	it('returns network without sending an HTTP request when credential read exhausts the budget', async () => {
+		vi.useFakeTimers();
+		readCredentialsMock.mockImplementation(async () => {
+			vi.advanceTimersByTime(1_000);
+			return { ok: true, accessToken: 'tok' };
+		});
+
+		await expect(fetchClaudeOAuthUsage('/k', 1_000)).resolves.toEqual({
+			ok: false,
+			reason: 'network',
+		});
+		expect(fetchMock).not.toHaveBeenCalled();
+	});
+
+	it('returns network without sending an HTTP request when credential read stalls past the budget', async () => {
+		vi.useFakeTimers();
+		readCredentialsMock.mockImplementation(() => new Promise(() => {}));
+
+		const pending = fetchClaudeOAuthUsage('/k', 1_000);
+		await vi.advanceTimersByTimeAsync(1_000);
+		await expect(pending).resolves.toEqual({ ok: false, reason: 'network' });
+		expect(fetchMock).not.toHaveBeenCalled();
+	});
+
+	it('gives the HTTP request only the budget remaining after the credential read', async () => {
+		vi.useFakeTimers();
+		readCredentialsMock.mockImplementation(async () => {
+			vi.advanceTimersByTime(400);
+			return { ok: true, accessToken: 'tok' };
+		});
+		fetchMock.mockImplementation((_url: string, init?: RequestInit) => {
+			return new Promise((_resolve, reject) => {
+				init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+			});
+		});
+
+		const pending = fetchClaudeOAuthUsage('/k', 1_000);
+		await vi.advanceTimersByTimeAsync(600);
+		await expect(pending).resolves.toEqual({ ok: false, reason: 'network' });
 	});
 });

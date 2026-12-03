@@ -49,6 +49,10 @@ export interface ClaudeResetGrantsEntry {
 	error?: string;
 	/** Epoch ms of the last successful read. */
 	fetchedAt?: number;
+	/** `snapshot.sampledAt` stamp this entry was loaded for (string equality, clock-independent). */
+	loadedForSampleAt?: string;
+	/** Consecutive failed reads for `loadedForSampleAt` (resets on success or new sample). */
+	consecutiveFailures?: number;
 }
 
 interface ClaudeResetGrantsState {
@@ -59,7 +63,7 @@ interface ClaudeResetGrantsState {
 	redeeming: Record<string, boolean>;
 
 	/** READ one account's grants into the store. Resolves even on failure. */
-	load: (configDirKey: string) => Promise<void>;
+	load: (configDirKey: string, sampleAt?: string) => Promise<void>;
 	/**
 	 * WRITE: claim a grant for one account. Omit `grantId` to spend the grant
 	 * the server names next (or the soonest to lapse). Never throws.
@@ -79,31 +83,56 @@ const initial = {
 	redeeming: {} as Record<string, boolean>,
 };
 
+function buildFailureEntry(
+	prev: ClaudeResetGrantsEntry | undefined,
+	sampleAt: string | undefined,
+	error?: string
+): ClaudeResetGrantsEntry {
+	const isNewSample = sampleAt !== undefined && sampleAt !== prev?.loadedForSampleAt;
+	return {
+		// Keep what we last knew: a transient failure must not make an
+		// account look like it owns nothing.
+		detail: prev?.detail ?? EMPTY_DETAIL,
+		error: error ?? 'Could not reach Claude to read reset grants.',
+		fetchedAt: prev?.fetchedAt,
+		loadedForSampleAt: sampleAt ?? prev?.loadedForSampleAt,
+		consecutiveFailures: isNewSample ? 1 : (prev?.consecutiveFailures ?? 0) + 1,
+	};
+}
+
 export const useClaudeResetGrantsStore = create<ClaudeResetGrantsState>((set, get) => ({
 	...initial,
 
-	load: async (configDirKey) => {
+	load: async (configDirKey, sampleAt) => {
 		if (get().loading[configDirKey]) return;
 		set((s) => ({ loading: { ...s.loading, [configDirKey]: true } }));
 		try {
 			const result = await window.maestro.agents.getClaudeResetGrants(configDirKey);
+			set((s) => {
+				const prev = s.entries[configDirKey];
+				return {
+					entries: {
+						...s.entries,
+						[configDirKey]:
+							result.ok && result.detail
+								? {
+										detail: result.detail,
+										fetchedAt: Date.now(),
+										loadedForSampleAt: sampleAt ?? prev?.loadedForSampleAt,
+										consecutiveFailures: 0,
+									}
+								: buildFailureEntry(prev, sampleAt, result.error),
+					},
+				};
+			});
+		} catch (error) {
+			logger.warn('Failed to read Claude reset grants', LOG_CONTEXT, { configDirKey, error });
 			set((s) => ({
 				entries: {
 					...s.entries,
-					[configDirKey]:
-						result.ok && result.detail
-							? { detail: result.detail, fetchedAt: Date.now() }
-							: {
-									// Keep what we last knew: a transient failure must not make an
-									// account look like it owns nothing.
-									detail: s.entries[configDirKey]?.detail ?? EMPTY_DETAIL,
-									error: result.error,
-									fetchedAt: s.entries[configDirKey]?.fetchedAt,
-								},
+					[configDirKey]: buildFailureEntry(s.entries[configDirKey], sampleAt),
 				},
 			}));
-		} catch (error) {
-			logger.warn('Failed to read Claude reset grants', LOG_CONTEXT, { configDirKey, error });
 		} finally {
 			set((s) => ({ loading: { ...s.loading, [configDirKey]: false } }));
 		}

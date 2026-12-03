@@ -42,6 +42,7 @@ import {
 	forgetSnapshots as forgetClaudeUsageSnapshots,
 	getAllSnapshots as getAllClaudeUsageSnapshots,
 	getRetainedSnapshots as getRetainedClaudeUsageSnapshots,
+	getStoredExplicitConfigDir,
 	resolveConfigDirKey,
 } from '../../stores/claudeUsageStore';
 import { getLimitResetAt } from '../../agents/limitResetEstimator';
@@ -1865,7 +1866,8 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 		withIpcErrorLogging(
 			handlerOpts('getClaudeResetGrants'),
 			async (configDir: string): Promise<ClaudeResetGrantsReadResult> => {
-				return fetchClaudeResetGrants(resolveConfigDirKey({ CLAUDE_CONFIG_DIR: configDir }));
+				const configDirKey = resolveConfigDirKey({ CLAUDE_CONFIG_DIR: configDir });
+				return fetchClaudeResetGrants(configDirKey, getStoredExplicitConfigDir(configDirKey));
 			}
 		)
 	);
@@ -1883,10 +1885,12 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 				grantId: string,
 				idempotencyKey?: string
 			): Promise<ClaudeResetGrantConsumeResult> => {
+				const configDirKey = resolveConfigDirKey({ CLAUDE_CONFIG_DIR: configDir });
 				const result = await consumeClaudeResetGrant({
-					configDirKey: resolveConfigDirKey({ CLAUDE_CONFIG_DIR: configDir }),
+					configDirKey,
 					grantId,
 					idempotencyKey,
+					explicitConfigDir: getStoredExplicitConfigDir(configDirKey),
 				});
 				const agentDetector = getAgentDetector();
 				if (result.ok && agentDetector && sessionsStore && settingsStore) {

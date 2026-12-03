@@ -46,13 +46,17 @@ export function createPostResetResampler({
 	sample,
 	logContext,
 }: PostResetResamplerOptions): PostResetResampler {
-	/** Pending follow-up per account, so a new spend replaces the old chain. */
-	const timers = new Map<string, ReturnType<typeof setTimeout>>();
+	/**
+	 * Active chain per account, keyed by accountKey. Holding the token across
+	 * the async `sample()` await lets `schedule()` or `cancelAll()` invalidate
+	 * an in-flight chain before it schedules its next attempt.
+	 */
+	const chains = new Map<string, { token: symbol; timer?: ReturnType<typeof setTimeout> }>();
 
 	const schedule = (accountKey: string, peakBefore: number | undefined) => {
-		const existing = timers.get(accountKey);
-		if (existing) clearTimeout(existing);
-		timers.delete(accountKey);
+		const existing = chains.get(accountKey);
+		if (existing?.timer) clearTimeout(existing.timer);
+		chains.delete(accountKey);
 
 		const watchForDrop = peakBefore !== undefined && peakBefore > 0;
 		const caughtUp = () => {
@@ -62,23 +66,43 @@ export function createPostResetResampler({
 		};
 		if (caughtUp()) return;
 
+		const token = Symbol(accountKey);
+		chains.set(accountKey, { token });
+		const isActive = () => chains.get(accountKey)?.token === token;
+
 		const attempts = watchForDrop
 			? POST_RESET_RESAMPLE_DELAYS_MS
 			: POST_RESET_RESAMPLE_DELAYS_MS.slice(0, 1);
 
 		const run = (index: number) => {
-			if (index >= attempts.length) return;
+			if (!isActive() || index >= attempts.length) {
+				if (isActive()) chains.delete(accountKey);
+				return;
+			}
 			const timer = setTimeout(() => {
-				timers.delete(accountKey);
+				const current = chains.get(accountKey);
+				if (!current || current.token !== token) return;
+				current.timer = undefined;
 				void sample()
 					.then(() => {
-						if (!caughtUp()) run(index + 1);
+						if (!isActive()) return;
+						if (caughtUp()) {
+							chains.delete(accountKey);
+							return;
+						}
+						run(index + 1);
 					})
 					.catch((error) => {
+						if (isActive()) chains.delete(accountKey);
 						logger.warn('Post-reset usage re-sample failed', logContext, { accountKey, error });
 					});
 			}, attempts[index]);
-			timers.set(accountKey, timer);
+			const entry = chains.get(accountKey);
+			if (entry && entry.token === token) {
+				entry.timer = timer;
+			} else {
+				clearTimeout(timer);
+			}
 		};
 		run(0);
 	};
@@ -87,8 +111,10 @@ export function createPostResetResampler({
 		peakPercent,
 		schedule,
 		cancelAll: () => {
-			for (const timer of timers.values()) clearTimeout(timer);
-			timers.clear();
+			for (const chain of chains.values()) {
+				if (chain.timer) clearTimeout(chain.timer);
+			}
+			chains.clear();
 		},
 	};
 }

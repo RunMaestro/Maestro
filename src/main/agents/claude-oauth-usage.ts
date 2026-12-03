@@ -20,7 +20,7 @@ import {
 	parseClaudeResetGrants,
 	type ClaudeResetGrantsDetail,
 } from '../../shared/claudeResetGrants';
-import { fetchWithTimeout } from '../utils/fetchWithTimeout';
+import { fetchWithBodyTimeout } from '../utils/fetchWithTimeout';
 import {
 	CLAUDE_API_BASE_URL,
 	claudeOAuthHeaders,
@@ -29,7 +29,7 @@ import {
 } from './claude-oauth';
 
 const USAGE_ENDPOINT = `${CLAUDE_API_BASE_URL}/api/oauth/usage?cedar_ember=1&skip_spend=1`;
-const DEFAULT_TIMEOUT_MS = 10_000;
+export const CLAUDE_OAUTH_USAGE_DEFAULT_TIMEOUT_MS = 10_000;
 
 export interface ClaudeOAuthUsageWindow {
 	percent: number;
@@ -63,37 +63,43 @@ export type ClaudeOAuthUsageResult =
 
 export async function fetchClaudeOAuthUsage(
 	configDirKey: string,
-	timeoutMs = DEFAULT_TIMEOUT_MS
+	timeoutMs = CLAUDE_OAUTH_USAGE_DEFAULT_TIMEOUT_MS,
+	explicitConfigDir?: boolean
 ): Promise<ClaudeOAuthUsageResult> {
-	const credentials = await readClaudeOAuthCredentials(configDirKey);
+	const startedAt = Date.now();
+	const credentials = await readCredentialsWithinBudget(configDirKey, explicitConfigDir, timeoutMs);
+	if (credentials === 'timeout') return { ok: false, reason: 'network' };
 	if (!credentials.ok) return { ok: false, reason: credentials.reason };
+	const remainingMs = timeoutMs - (Date.now() - startedAt);
+	if (remainingMs <= 0) return { ok: false, reason: 'network' };
 
-	let response: Response;
 	try {
-		response = await fetchWithTimeout(
+		return await fetchWithBodyTimeout(
 			USAGE_ENDPOINT,
+			async (response) => {
+				if (!response.ok) {
+					return {
+						ok: false,
+						reason: response.status === 401 || response.status === 403 ? 'rejected' : 'http',
+						status: response.status,
+					};
+				}
+
+				let body: unknown;
+				try {
+					body = await response.json();
+				} catch {
+					return { ok: false, reason: 'malformed' };
+				}
+				const usage = parseClaudeOAuthUsage(body);
+				return usage ? { ok: true, usage } : { ok: false, reason: 'malformed' };
+			},
 			{ headers: claudeOAuthHeaders(credentials.accessToken) },
-			timeoutMs
+			remainingMs
 		);
 	} catch {
 		return { ok: false, reason: 'network' };
 	}
-	if (!response.ok) {
-		return {
-			ok: false,
-			reason: response.status === 401 || response.status === 403 ? 'rejected' : 'http',
-			status: response.status,
-		};
-	}
-
-	let body: unknown;
-	try {
-		body = await response.json();
-	} catch {
-		return { ok: false, reason: 'malformed' };
-	}
-	const usage = parseClaudeOAuthUsage(body);
-	return usage ? { ok: true, usage } : { ok: false, reason: 'malformed' };
 }
 
 /**
@@ -160,4 +166,23 @@ function readModelWeek(b: Record<string, unknown>): ClaudeOAuthUsage['weekSonnet
 
 function clampPercent(value: number): number {
 	return Math.min(100, Math.max(0, Math.round(value)));
+}
+
+async function readCredentialsWithinBudget(
+	configDirKey: string,
+	explicitConfigDir: boolean | undefined,
+	timeoutMs: number
+): Promise<Awaited<ReturnType<typeof readClaudeOAuthCredentials>> | 'timeout'> {
+	if (timeoutMs <= 0) return 'timeout';
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		return await Promise.race([
+			readClaudeOAuthCredentials(configDirKey, undefined, explicitConfigDir, timeoutMs),
+			new Promise<'timeout'>((resolve) => {
+				timer = setTimeout(() => resolve('timeout'), timeoutMs);
+			}),
+		]);
+	} finally {
+		if (timer !== undefined) clearTimeout(timer);
+	}
 }

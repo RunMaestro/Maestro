@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { readCredentialsMock, readIdentityMock, fetchUsageMock, fetchMock, captureMessageMock } =
 	vi.hoisted(() => ({
@@ -19,7 +19,6 @@ vi.mock('../../../main/agents/claude-account-identity', () => ({
 vi.mock('../../../main/agents/claude-oauth-usage', () => ({
 	fetchClaudeOAuthUsage: fetchUsageMock,
 }));
-vi.mock('../../../main/utils/fetchWithTimeout', () => ({ fetchWithTimeout: fetchMock }));
 vi.mock('../../../main/utils/sentry', () => ({ captureMessage: captureMessageMock }));
 vi.mock('../../../main/utils/logger', () => ({
 	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
@@ -41,12 +40,20 @@ function jsonResponse(body: unknown, status = 200): Response {
 }
 
 describe('claude-reset-grants', () => {
+	const originalFetch = global.fetch;
+
 	beforeEach(() => {
 		readCredentialsMock.mockReset().mockResolvedValue({ ok: true, accessToken: 'tok' });
 		readIdentityMock.mockReset().mockResolvedValue({ organizationUuid: ORG });
 		fetchUsageMock.mockReset();
 		fetchMock.mockReset();
 		captureMessageMock.mockReset().mockResolvedValue(undefined);
+		global.fetch = fetchMock as unknown as typeof fetch;
+	});
+
+	afterEach(() => {
+		global.fetch = originalFetch;
+		vi.useRealTimers();
 	});
 
 	describe('fetchClaudeResetGrants (READ)', () => {
@@ -56,8 +63,14 @@ describe('claude-reset-grants', () => {
 
 			const result = await fetchClaudeResetGrants(CONFIG_DIR);
 
-			expect(fetchUsageMock).toHaveBeenCalledWith(CONFIG_DIR);
+			expect(fetchUsageMock).toHaveBeenCalledWith(CONFIG_DIR, undefined, undefined);
 			expect(result).toEqual({ ok: true, detail: resetGrants });
+		});
+
+		it('forwards explicitConfigDir to the usage read', async () => {
+			fetchUsageMock.mockResolvedValue({ ok: true, usage: { resetGrants: undefined } });
+			await fetchClaudeResetGrants(CONFIG_DIR, true);
+			expect(fetchUsageMock).toHaveBeenCalledWith(CONFIG_DIR, undefined, true);
 		});
 
 		it('reads an absent block as an ineligible empty list', async () => {
@@ -209,6 +222,31 @@ describe('claude-reset-grants', () => {
 
 			expect(result).toMatchObject({ ok: false, result: 'error' });
 			expect(result.message).toContain('unreadable');
+		});
+
+		it('fails cleanly when the HTTP 200 body is JSON null', async () => {
+			fetchMock.mockResolvedValue(jsonResponse(null, 200));
+
+			const result = await consumeClaudeResetGrant({ configDirKey: CONFIG_DIR, grantId: 'g-1' });
+
+			expect(result).toMatchObject({ ok: false, result: 'error' });
+			expect(result.message).toContain('unreadable');
+		});
+
+		it('returns the undecided-spend error when the claim body stalls past CLAIM_TIMEOUT_MS', async () => {
+			vi.useFakeTimers();
+			fetchMock.mockResolvedValue({
+				ok: true,
+				status: 200,
+				json: () => new Promise(() => {}),
+			} as Response);
+
+			const pending = consumeClaudeResetGrant({ configDirKey: CONFIG_DIR, grantId: 'g-1' });
+			await vi.advanceTimersByTimeAsync(15_000);
+			const result = await pending;
+
+			expect(result).toMatchObject({ ok: false, result: 'error' });
+			expect(result.message).toContain('may or may not');
 		});
 	});
 });

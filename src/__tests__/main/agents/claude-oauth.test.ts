@@ -34,10 +34,21 @@ const VALID = {
 };
 
 describe('claudeKeychainServices', () => {
-	it('tries the unsuffixed name first for the default dir', () => {
+	it('tries the unsuffixed name first for the default dir when explicitConfigDir is unknown', () => {
 		const services = claudeKeychainServices('/Users/test/.claude', '/Users/test');
 		expect(services[0]).toBe('Claude Code-credentials');
 		expect(services[1]).toMatch(/^Claude Code-credentials-[0-9a-f]{8}$/);
+	});
+
+	it('picks only the hashed service for ~/.claude when CLAUDE_CONFIG_DIR was set', () => {
+		const services = claudeKeychainServices('/Users/test/.claude', '/Users/test', true);
+		expect(services).toHaveLength(1);
+		expect(services[0]).toMatch(/^Claude Code-credentials-[0-9a-f]{8}$/);
+	});
+
+	it('picks only the unsuffixed service for ~/.claude when CLAUDE_CONFIG_DIR was unset', () => {
+		const services = claudeKeychainServices('/Users/test/.claude', '/Users/test', false);
+		expect(services).toEqual(['Claude Code-credentials']);
 	});
 
 	it('uses only the hashed name for any other dir', () => {
@@ -58,6 +69,54 @@ describe('readClaudeOAuthCredentials', () => {
 
 	afterEach(async () => {
 		await fs.rm(TEST_ROOT, { recursive: true, force: true });
+	});
+
+	it('reads only the hashed Keychain service for ~/.claude when explicitConfigDir is true', async () => {
+		isMacOSMock.mockReturnValue(true);
+		execFileNoThrowMock.mockImplementation(async (_cmd: string, args: string[]) => {
+			const serviceIdx = args.indexOf('-s');
+			const service = serviceIdx >= 0 ? args[serviceIdx + 1] : '';
+			if (service === 'Claude Code-credentials') {
+				return {
+					exitCode: 0,
+					stdout: stored({ ...VALID, accessToken: 'wrong-unsuffixed-token' }),
+					stderr: '',
+				};
+			}
+			return {
+				exitCode: 0,
+				stdout: stored({ ...VALID, accessToken: 'right-hashed-token' }),
+				stderr: '',
+			};
+		});
+
+		const homeDefaultDir = path.join((await import('os')).default.homedir(), '.claude');
+		await expect(readClaudeOAuthCredentials(homeDefaultDir, NOW, true)).resolves.toEqual({
+			ok: true,
+			accessToken: 'right-hashed-token',
+		});
+		expect(execFileNoThrowMock).toHaveBeenCalledTimes(1);
+		const args = execFileNoThrowMock.mock.calls[0][1] as string[];
+		const service = args[args.indexOf('-s') + 1];
+		expect(service).toMatch(/^Claude Code-credentials-[0-9a-f]{8}$/);
+	});
+
+	it('reads only the unsuffixed Keychain service for ~/.claude when explicitConfigDir is false', async () => {
+		isMacOSMock.mockReturnValue(true);
+		execFileNoThrowMock.mockResolvedValue({
+			exitCode: 0,
+			stdout: stored({ ...VALID, accessToken: 'unsuffixed-token' }),
+			stderr: '',
+		});
+
+		const homeDefaultDir = path.join((await import('os')).default.homedir(), '.claude');
+		await expect(readClaudeOAuthCredentials(homeDefaultDir, NOW, false)).resolves.toEqual({
+			ok: true,
+			accessToken: 'unsuffixed-token',
+		});
+		expect(execFileNoThrowMock).toHaveBeenCalledTimes(1);
+		const args = execFileNoThrowMock.mock.calls[0][1] as string[];
+		expect(args[args.indexOf('-s') + 1]).toBe('Claude Code-credentials');
 	});
 
 	it('reads the Keychain on macOS', async () => {

@@ -209,7 +209,10 @@ import {
 	type InteractiveReplayController,
 } from './agents/claude-interactive-replay';
 import { sampleUsage as sampleClaudeUsage } from './agents/claude-usage-sampler';
-import { setSnapshot as setClaudeUsageSnapshot } from './stores/claudeUsageStore';
+import {
+	getStoredExplicitConfigDir,
+	setSnapshot as setClaudeUsageSnapshot,
+} from './stores/claudeUsageStore';
 import { rememberQuotaAccounts } from './stores/quotaAccountsStore';
 import { getMaestroPBinPath, runStartupUsageSampling } from './agents/claude-usage-startup';
 import { UsageRefreshScheduler } from './agents/usage-refresh-scheduler';
@@ -1068,9 +1071,11 @@ app
 				// dashboard reflects the post-fallback quota state.
 				const binPath = getMaestroPBinPath();
 				if (!binPath) return;
+				const explicitConfigDir = getStoredExplicitConfigDir(configDirKey);
 				const snapshot = await sampleClaudeUsage({
 					binPath,
-					configDir: configDirKey,
+					...(explicitConfigDir === true ? { configDir: configDirKey } : { configDirKey }),
+					explicitConfigDir,
 				});
 				if (snapshot) {
 					setClaudeUsageSnapshot(snapshot);

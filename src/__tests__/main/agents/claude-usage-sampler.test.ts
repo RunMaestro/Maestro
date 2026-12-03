@@ -91,6 +91,7 @@ vi.mock('../../../main/agents/claude-account-identity', () => ({
 // The OAuth usage read is the sampler's first choice; it has its own test file.
 // Unavailable by default so every probe-path assertion below still holds.
 vi.mock('../../../main/agents/claude-oauth-usage', () => ({
+	CLAUDE_OAUTH_USAGE_DEFAULT_TIMEOUT_MS: 10_000,
 	fetchClaudeOAuthUsage: fetchOAuthUsageMock,
 }));
 
@@ -367,6 +368,7 @@ describe('claude-usage-sampler', () => {
 				sampledAt: new Date(FROZEN_NOW).toISOString(),
 				configDirKey: canonKey(path.join(os.homedir(), '.claude')),
 				source: 'api',
+				explicitConfigDir: false,
 				authState: 'authenticated',
 				accountEmail: 'a@b.com',
 				accountUuid: 'u-1',
@@ -411,7 +413,82 @@ describe('claude-usage-sampler', () => {
 
 			await sampleUsage({ binPath: '/bin/maestro-p.js', configDir: '/Users/test/.claude-work' });
 
-			expect(fetchOAuthUsageMock).toHaveBeenCalledWith(canonKey('/Users/test/.claude-work'));
+			expect(fetchOAuthUsageMock).toHaveBeenCalledWith(
+				canonKey('/Users/test/.claude-work'),
+				expect.any(Number),
+				true
+			);
+		});
+
+		it('gives the probe only the remaining budget after the OAuth read fails', async () => {
+			fetchOAuthUsageMock.mockImplementation(async () => {
+				vi.advanceTimersByTime(400);
+				return { ok: false, reason: 'network' };
+			});
+			primeSuccess(wireEnvelope());
+
+			const snap = await sampleUsage({ binPath: '/bin/maestro-p.js', timeoutMs: 1_000 });
+
+			expect(fetchOAuthUsageMock).toHaveBeenCalledWith(expect.any(String), 1_000, false);
+			expect(snap?.source).toBe('probe');
+			expect(mockExecFile.mock.calls[0][2]).toMatchObject({ timeout: 600 });
+		});
+
+		it('caps the OAuth read at its own default and skips the probe when the budget is exhausted', async () => {
+			fetchOAuthUsageMock.mockImplementation(async () => {
+				vi.advanceTimersByTime(10_000);
+				return { ok: false, reason: 'network' };
+			});
+
+			const snap = await sampleUsage({ binPath: '/bin/maestro-p.js', timeoutMs: 10_000 });
+
+			expect(fetchOAuthUsageMock).toHaveBeenCalledWith(expect.any(String), 10_000, false);
+			expect(mockExecFile).not.toHaveBeenCalled();
+			expect(snap).toBeNull();
+		});
+
+		it('keeps explicitConfigDir: false and omits CLAUDE_CONFIG_DIR when sampling default dir by configDirKey', async () => {
+			const defaultDir = canonKey(path.join(os.homedir(), '.claude'));
+			fetchOAuthUsageMock.mockResolvedValue({ ok: false, reason: 'missing' });
+			primeSuccess(wireEnvelope());
+
+			const snap = await sampleUsage({
+				binPath: '/bin/maestro-p.js',
+				configDirKey: defaultDir,
+				explicitConfigDir: false,
+			});
+
+			expect(fetchOAuthUsageMock).toHaveBeenCalledWith(defaultDir, expect.any(Number), false);
+			expect(mockExecFile.mock.calls[0][2]?.env?.CLAUDE_CONFIG_DIR).toBeUndefined();
+			expect(snap?.explicitConfigDir).toBe(false);
+		});
+
+		it('keeps explicitConfigDir unset and omits CLAUDE_CONFIG_DIR when mode is unknown', async () => {
+			const defaultDir = canonKey(path.join(os.homedir(), '.claude'));
+			fetchOAuthUsageMock.mockResolvedValue({ ok: true, usage: apiUsage });
+
+			const snap = await sampleUsage({
+				binPath: '/bin/maestro-p.js',
+				configDirKey: defaultDir,
+				explicitConfigDir: undefined,
+			});
+
+			expect(fetchOAuthUsageMock).toHaveBeenCalledWith(defaultDir, expect.any(Number), undefined);
+			expect(snap).not.toHaveProperty('explicitConfigDir');
+		});
+
+		it('passes explicitConfigDir: true for an explicit CLAUDE_CONFIG_DIR=~/.claude agent', async () => {
+			const defaultDir = canonKey(path.join(os.homedir(), '.claude'));
+			fetchOAuthUsageMock.mockResolvedValue({ ok: true, usage: apiUsage });
+
+			const snap = await sampleUsage({
+				binPath: '/bin/maestro-p.js',
+				configDir: defaultDir,
+				explicitConfigDir: true,
+			});
+
+			expect(fetchOAuthUsageMock).toHaveBeenCalledWith(defaultDir, expect.any(Number), true);
+			expect(snap?.explicitConfigDir).toBe(true);
 		});
 	});
 
@@ -425,6 +502,7 @@ describe('claude-usage-sampler', () => {
 				sampledAt: new Date(FROZEN_NOW).toISOString(),
 				configDirKey: canonKey(path.join(os.homedir(), '.claude')),
 				source: 'probe',
+				explicitConfigDir: false,
 				authState: 'authenticated',
 				session: { percent: 42, resetsAt: '2026-05-15T17:00:00.000Z' },
 				weekAllModels: { percent: 73, resetsAt: '2026-05-22T12:00:00.000Z' },

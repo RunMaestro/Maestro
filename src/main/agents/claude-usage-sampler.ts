@@ -70,7 +70,11 @@ import { isWindows } from '../../shared/platformDetection';
 import { captureMessage } from '../utils/sentry';
 import { getSnapshot, resolveConfigDirKey, type UsageSnapshot } from '../stores/claudeUsageStore';
 import { readClaudeAccountIdentity } from './claude-account-identity';
-import { fetchClaudeOAuthUsage, type ClaudeOAuthUsage } from './claude-oauth-usage';
+import {
+	CLAUDE_OAUTH_USAGE_DEFAULT_TIMEOUT_MS,
+	fetchClaudeOAuthUsage,
+	type ClaudeOAuthUsage,
+} from './claude-oauth-usage';
 import { countClaudeResetGrants } from '../../shared/claudeResetGrants';
 import { isBlankEnvValue } from '../../shared/agentEnvironment';
 
@@ -90,6 +94,18 @@ export interface SampleUsageOptions {
 	 * `customEnvVars.CLAUDE_CONFIG_DIR` smuggled in via the env block.
 	 */
 	configDir?: string;
+	/**
+	 * Canonical config-dir key to sample without injecting `CLAUDE_CONFIG_DIR`
+	 * into the child env (used for remembered default `~/.claude` accounts and
+	 * default-login replays).
+	 */
+	configDirKey?: string;
+	/**
+	 * Whether `CLAUDE_CONFIG_DIR` was explicitly set by the agent. Preserved
+	 * separately from the resolved directory so default-login accounts never
+	 * flip to `true` or fall back to hashed-only Keychain lookup.
+	 */
+	explicitConfigDir?: boolean;
 	/**
 	 * Per-spawn env overrides layered onto `process.env`. The caller is
 	 * responsible for setting `MAESTRO_CLAUDE_BIN` here when the real claude
@@ -172,9 +188,16 @@ export async function ensureUsageProbeDir(baseDir = os.tmpdir()): Promise<string
  */
 export async function sampleUsage(opts: SampleUsageOptions): Promise<UsageSnapshot | null> {
 	const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+	const deadlineMs = Date.now() + timeoutMs;
 	const childEnv: NodeJS.ProcessEnv = { ...process.env, ...(opts.customEnvVars ?? {}) };
 	if (opts.configDir !== undefined) {
 		childEnv.CLAUDE_CONFIG_DIR = opts.configDir;
+	} else if (
+		(opts.explicitConfigDir === false ||
+			(opts.configDirKey !== undefined && opts.explicitConfigDir !== true)) &&
+		opts.customEnvVars?.CLAUDE_CONFIG_DIR === undefined
+	) {
+		delete childEnv.CLAUDE_CONFIG_DIR;
 	}
 
 	// `process.execPath` is the Electron binary in a packaged app. Running it
@@ -204,7 +227,15 @@ export async function sampleUsage(opts: SampleUsageOptions): Promise<UsageSnapsh
 	// `opts.configDir` alone collapses two such accounts onto the same
 	// home-directory key - one broken account would then mute the other's reports
 	// and name the wrong directory in the breadcrumb.
-	const configDirKey = resolveConfigDirKey(childEnv);
+	const hasExplicitEnv =
+		opts.configDir !== undefined ||
+		(childEnv.CLAUDE_CONFIG_DIR !== undefined && !isBlankEnvValue(childEnv.CLAUDE_CONFIG_DIR));
+	const explicitConfigDir: boolean | undefined =
+		'explicitConfigDir' in opts ? opts.explicitConfigDir : hasExplicitEnv;
+	const configDirKey =
+		opts.configDirKey && opts.configDir === undefined && !hasExplicitEnv
+			? opts.configDirKey
+			: resolveConfigDirKey(childEnv);
 
 	// First choice: Anthropic's OAuth usage endpoint, using the sign-in Claude
 	// Code stored for this dir. Sub-second, no TUI, and it carries the reset
@@ -214,8 +245,14 @@ export async function sampleUsage(opts: SampleUsageOptions): Promise<UsageSnapsh
 	// Skipped when the agent's env supplies its own credential: the stored
 	// sign-in could then be a different account than the one the agent uses.
 	if (!hasEnvCredential(childEnv)) {
-		const api = await fetchClaudeOAuthUsage(configDirKey);
-		if (api.ok) return toApiSnapshot(configDirKey, api.usage);
+		const apiRemainingMs = deadlineMs - Date.now();
+		if (apiRemainingMs <= 0) {
+			void reportFailure('spawn', opts, configDirKey, 'timeout');
+			return null;
+		}
+		const apiBudgetMs = Math.min(apiRemainingMs, CLAUDE_OAUTH_USAGE_DEFAULT_TIMEOUT_MS);
+		const api = await fetchClaudeOAuthUsage(configDirKey, apiBudgetMs, explicitConfigDir);
+		if (api.ok) return toApiSnapshot(configDirKey, api.usage, explicitConfigDir);
 	}
 
 	// Start claude in the private probe folder, and let maestro-p answer the
@@ -250,6 +287,12 @@ export async function sampleUsage(opts: SampleUsageOptions): Promise<UsageSnapsh
 			: asarModules;
 	}
 
+	const probeRemainingMs = deadlineMs - Date.now();
+	if (probeRemainingMs <= 0) {
+		void reportFailure('spawn', opts, configDirKey, 'timeout');
+		return null;
+	}
+
 	let stdout: string;
 	try {
 		const result = await execFileAsync(process.execPath, [opts.binPath, '--status'], {
@@ -257,7 +300,7 @@ export async function sampleUsage(opts: SampleUsageOptions): Promise<UsageSnapsh
 			env: childEnv,
 			encoding: 'utf8',
 			maxBuffer: MAX_BUFFER_BYTES,
-			timeout: timeoutMs,
+			timeout: probeRemainingMs,
 		});
 		stdout = result.stdout;
 	} catch (err) {
@@ -307,6 +350,7 @@ export async function sampleUsage(opts: SampleUsageOptions): Promise<UsageSnapsh
 		sampledAt: new Date().toISOString(),
 		configDirKey,
 		source: 'probe',
+		...(explicitConfigDir !== undefined ? { explicitConfigDir } : {}),
 		authState: parsed.auth_state ?? 'authenticated',
 		...(identity?.email ? { accountEmail: identity.email } : {}),
 		...(identity?.accountUuid ? { accountUuid: identity.accountUuid } : {}),
@@ -336,13 +380,15 @@ function hasEnvCredential(env: NodeJS.ProcessEnv): boolean {
 /** An OAuth usage reading as a store snapshot, stamped with the dir's identity. */
 async function toApiSnapshot(
 	configDirKey: string,
-	usage: ClaudeOAuthUsage
+	usage: ClaudeOAuthUsage,
+	explicitConfigDir: boolean | undefined
 ): Promise<UsageSnapshot> {
 	const identity = await readClaudeAccountIdentity(configDirKey);
 	return {
 		sampledAt: new Date().toISOString(),
 		configDirKey,
 		source: 'api',
+		...(explicitConfigDir !== undefined ? { explicitConfigDir } : {}),
 		authState: 'authenticated',
 		...(identity?.email ? { accountEmail: identity.email } : {}),
 		...(identity?.accountUuid ? { accountUuid: identity.accountUuid } : {}),

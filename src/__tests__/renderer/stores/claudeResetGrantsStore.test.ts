@@ -52,6 +52,8 @@ let consumeGrant: ReturnType<typeof vi.fn>;
 
 describe('claudeResetGrantsStore', () => {
 	beforeEach(() => {
+		vi.useFakeTimers({ toFake: ['Date'] });
+		vi.setSystemTime(new Date('2026-12-01T12:00:00Z'));
 		useClaudeResetGrantsStore.getState().__resetForTests();
 		getGrants = vi.fn().mockResolvedValue({ ok: true, detail: detail([grant()]) });
 		consumeGrant = vi.fn().mockResolvedValue({ ok: true, result: 'reset', cleared: ['seven_day'] });
@@ -210,6 +212,50 @@ describe('claudeResetGrantsStore', () => {
 			await vi.runAllTimersAsync();
 
 			expect(useClaudeUsageStore.getState().sample).not.toHaveBeenCalled();
+		});
+
+		it('reloads grants and keeps the undecided-spend message when the claim times out', async () => {
+			consumeGrant.mockResolvedValue({
+				ok: false,
+				result: 'error',
+				cleared: [],
+				message: 'The reset request failed. It may or may not have been spent.',
+			});
+
+			const result = await useClaudeResetGrantsStore.getState().redeem(CONFIG_DIR, 'g-1');
+
+			expect(result).toMatchObject({ ok: false, result: 'error', attempted: true });
+			expect(result.message).toContain('may or may not');
+			expect(getGrants).toHaveBeenCalledWith(CONFIG_DIR);
+		});
+	});
+
+	describe('load tracking', () => {
+		it('records loadedForSampleAt and resets consecutiveFailures on success', async () => {
+			getGrants.mockResolvedValueOnce({ ok: false, error: 'network' });
+			await useClaudeResetGrantsStore.getState().load(CONFIG_DIR, '2026-12-01T12:00:00Z');
+			expect(useClaudeResetGrantsStore.getState().entries[CONFIG_DIR]).toMatchObject({
+				error: 'network',
+				loadedForSampleAt: '2026-12-01T12:00:00Z',
+				consecutiveFailures: 1,
+			});
+
+			getGrants.mockResolvedValueOnce({ ok: true, detail: detail([grant()]) });
+			await useClaudeResetGrantsStore.getState().load(CONFIG_DIR, '2026-12-01T12:05:00Z');
+			expect(useClaudeResetGrantsStore.getState().entries[CONFIG_DIR]).toMatchObject({
+				loadedForSampleAt: '2026-12-01T12:05:00Z',
+				consecutiveFailures: 0,
+			});
+		});
+
+		it('records a failure entry when getClaudeResetGrants rejects', async () => {
+			getGrants.mockRejectedValueOnce(new Error('ipc down'));
+			await useClaudeResetGrantsStore.getState().load(CONFIG_DIR, '2026-12-01T12:00:00Z');
+			expect(useClaudeResetGrantsStore.getState().entries[CONFIG_DIR]).toMatchObject({
+				error: 'Could not reach Claude to read reset grants.',
+				loadedForSampleAt: '2026-12-01T12:00:00Z',
+				consecutiveFailures: 1,
+			});
 		});
 	});
 });
