@@ -10,7 +10,11 @@ vi.mock('../../../main/utils/heap-guard', () => ({
 	sampleHeap: () => ({ heapUsedMB: 128, heapLimitMB: 4096, rssMB: 256, fraction: 0.03125 }),
 }));
 
-describe('main runtime diagnostics', () => {
+// The feature only runs on macOS (gated in src/main/index.ts). The suite fakes
+// setInterval but waits on real file I/O, and on Windows a rename over a file the
+// polling read holds open fails with EPERM, so a tick is lost and the sample
+// count lands one short. Skip it where the feature never runs.
+describe.skipIf(process.platform === 'win32')('main runtime diagnostics', () => {
 	let profile: string;
 	let directory: string;
 	let stop: (() => Promise<void>) | undefined;

@@ -219,6 +219,31 @@ describe('useAgentConfiguration', () => {
 			expect(result.current.detectedAgents).toEqual([]);
 			consoleSpy.mockRestore();
 		});
+
+		it("drops the previous host's agents when detection on a new SSH remote fails", async () => {
+			mockDetect.mockImplementation((remoteId?: string) =>
+				remoteId === 'remote-1'
+					? Promise.reject(new Error('Host unreachable'))
+					: Promise.resolve([agentClaude, agentCodex])
+			);
+			const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+			const { result } = renderHook(() => useAgentConfiguration({ enabled: true }));
+			await waitFor(() => {
+				expect(result.current.detectedAgents).toHaveLength(2);
+			});
+
+			act(() => {
+				result.current.setSshRemoteConfig({ enabled: true, remoteId: 'remote-1' } as any);
+			});
+
+			await waitFor(() => {
+				expect(mockDetect).toHaveBeenCalledWith('remote-1');
+				expect(result.current.isDetecting).toBe(false);
+			});
+			expect(result.current.detectedAgents).toEqual([]);
+			consoleSpy.mockRestore();
+		});
 	});
 
 	describe('config expansion', () => {

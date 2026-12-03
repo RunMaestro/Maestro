@@ -495,6 +495,51 @@ describe('GroupChatModal', () => {
 			);
 		});
 
+		it("does not save the replaced moderator's custom path and args under the new provider", async () => {
+			detectByHost({
+				local: [createMockAgent({ id: 'codex', name: 'Codex' })],
+				'remote-1': [createMockAgent({ id: 'claude-code', name: 'Claude Code' })],
+			});
+			const onSave = vi.fn();
+			const groupChat = createMockGroupChat({
+				moderatorAgentId: 'codex',
+				moderatorConfig: {
+					customPath: '/opt/codex/bin/codex',
+					customArgs: '--codex-only-flag',
+					sshRemoteConfig: { enabled: true, remoteId: 'remote-1' },
+				},
+			});
+
+			render(
+				<GroupChatModal
+					mode="edit"
+					theme={createMockTheme()}
+					isOpen={true}
+					groupChat={groupChat}
+					onClose={vi.fn()}
+					onSave={onSave}
+				/>
+			);
+
+			await waitFor(
+				() => {
+					expect(screen.getByRole('combobox', { name: /select moderator/i })).toHaveValue(
+						'claude-code'
+					);
+				},
+				{ timeout: 3000 }
+			);
+
+			fireEvent.click(screen.getByRole('button', { name: /^save$/i }));
+			expect(onSave).toHaveBeenCalledTimes(1);
+			const savedConfig = onSave.mock.calls[0][3];
+			expect(savedConfig?.customPath).toBeFalsy();
+			expect(savedConfig?.customArgs).toBeFalsy();
+			expect(savedConfig).toEqual(
+				expect.objectContaining({ sshRemoteConfig: { enabled: true, remoteId: 'remote-1' } })
+			);
+		});
+
 		it('blocks Save when the chosen remote has no moderator', async () => {
 			detectByHost({
 				local: [createMockAgent({ id: 'codex', name: 'Codex' })],

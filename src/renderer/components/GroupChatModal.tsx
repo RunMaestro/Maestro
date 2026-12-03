@@ -147,10 +147,16 @@ export function GroupChatModal(props: GroupChatModalProps): JSX.Element | null {
 			AGENT_AUTOSELECT_ORDER.find(isSupportedAndDetected) ??
 			AGENT_TILES.find((tile) => tile.supported && isSupportedAndDetected(tile.id))?.id;
 
-		if (preferred) {
-			ac.setSelectedAgent(preferred);
+		const next = preferred ?? ac.detectedAgents[0].id;
+		if (next === original) {
+			// The chat's own moderator: keep the custom path, args and model the
+			// edit form loaded for it.
+			ac.setSelectedAgent(next);
 		} else {
-			ac.setSelectedAgent(ac.detectedAgents[0].id);
+			// A different provider replaces one the chosen host lacks. Reset the
+			// per-provider config so the old provider's settings are never saved
+			// under the new one.
+			ac.handleAgentChange(next);
 		}
 	}, [
 		mode,
@@ -159,6 +165,7 @@ export function GroupChatModal(props: GroupChatModalProps): JSX.Element | null {
 		ac.detectedAgents,
 		ac.selectedAgent,
 		ac.setSelectedAgent,
+		ac.handleAgentChange,
 	]);
 
 	// Reset local state when modal closes

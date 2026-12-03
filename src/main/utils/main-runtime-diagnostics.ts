@@ -1,5 +1,6 @@
 import { mkdir, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { serializeError } from '../../shared/serializeError';
 import { summarizeWorkReasons } from '../../shared/sentryContext';
 import { sampleHeap } from './heap-guard';
 import { logger } from './logger';
@@ -61,10 +62,14 @@ export async function startMainRuntimeDiagnostics(
 	function tick() {
 		if (pending) return;
 		pending = save()
-			.catch(() => {
+			.catch((error: unknown) => {
 				if (warned) return;
 				warned = true;
-				logger.warn('Could not save local main runtime diagnostics', 'MainRuntimeDiagnostics');
+				logger.warn(
+					'Could not save local main runtime diagnostics',
+					'MainRuntimeDiagnostics',
+					serializeError(error)
+				);
 			})
 			.finally(() => {
 				pending = undefined;

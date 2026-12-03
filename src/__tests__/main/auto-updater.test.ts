@@ -125,6 +125,25 @@ describe('main/auto-updater', () => {
 			expect(callOrder).toEqual(['onBeforeQuitAndInstall', 'quitAndInstall']);
 		});
 
+		it('puts the platform in the log message, not the data argument the debug package drops', async () => {
+			const { initAutoUpdater, __setAutoUpdaterForTesting } =
+				await import('../../main/auto-updater');
+			const { logger } = await import('../../main/utils/logger');
+			__setAutoUpdaterForTesting(
+				mockAutoUpdater as unknown as Parameters<typeof __setAutoUpdaterForTesting>[0]
+			);
+			initAutoUpdater({} as Parameters<typeof initAutoUpdater>[0]);
+
+			await ipcHandlers.get('updates:install')!();
+
+			const installCall = vi
+				.mocked(logger.info)
+				.mock.calls.find(([message]) => String(message).startsWith('Installing update'));
+			expect(installCall).toBeTruthy();
+			expect(installCall![0]).toContain(process.platform);
+			expect(installCall).toHaveLength(2);
+		});
+
 		it('still calls quitAndInstall when no onBeforeQuitAndInstall is provided', async () => {
 			const { initAutoUpdater, __setAutoUpdaterForTesting } =
 				await import('../../main/auto-updater');

@@ -1025,6 +1025,49 @@ describe('useAutoRunDocumentLoader', () => {
 			expect(mockListDocs.mock.calls.length - callCountBefore).toBe(2);
 		});
 
+		it('still runs the queued trailing refresh when the in-flight one fails', async () => {
+			let fileChangedCallback: ((data: any) => Promise<void>) | null = null;
+			mockOnFileChanged.mockImplementation((cb) => {
+				fileChangedCallback = cb;
+				return vi.fn();
+			});
+
+			mockListDocs.mockResolvedValue({ success: true, files: ['doc-a'], tree: [] });
+			mockReadDoc.mockResolvedValue({ success: true, content: '' });
+
+			const session = createMockSession({
+				id: 'session-1',
+				autoRunFolderPath: '/failing/folder',
+			});
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+
+			renderHook(() => useAutoRunDocumentLoader());
+
+			await waitFor(() => {
+				expect(fileChangedCallback).not.toBeNull();
+			});
+
+			const callCountBefore = mockListDocs.mock.calls.length;
+			mockListDocs.mockRejectedValueOnce(new Error('listing failed'));
+
+			let firstEventError: unknown;
+			await act(async () => {
+				const first = fileChangedCallback!({
+					folderPath: '/failing/folder',
+					filename: 'doc-1',
+				}).catch((err: unknown) => {
+					firstEventError = err;
+				});
+				// Lands while the first refresh is in flight, so it is queued.
+				const second = fileChangedCallback!({ folderPath: '/failing/folder', filename: 'doc-2' });
+				await Promise.all([first, second]);
+			});
+
+			// The failed pass plus the queued trailing pass, and the failure still surfaces.
+			expect(mockListDocs.mock.calls.length - callCountBefore).toBe(2);
+			expect(firstEventError).toBeInstanceOf(Error);
+		});
+
 		it('reloads selected file content when changed file matches autoRunSelectedFile', async () => {
 			let fileChangedCallback: ((data: any) => void) | null = null;
 			mockOnFileChanged.mockImplementation((cb) => {

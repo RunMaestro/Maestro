@@ -309,11 +309,15 @@ function setupIpcHandlers(): void {
 	// Install update (quit and install)
 	ipcMain.handle('updates:install', () => {
 		const appImage = isLinux() && Boolean(process.env.APPIMAGE);
-		logger.info('Installing update - quitting and restarting app', 'AutoUpdater', {
-			platform: process.platform,
-			linuxPackage: isLinux() ? linuxPackageType() : undefined,
-			version: currentStatus.info?.version,
-		});
+		// The fields go in the message, not the data argument: the debug package's
+		// log sanitizer drops `data`, and a support trace is often the only place
+		// these values reach us (file logging is off by default).
+		const linuxPackage = isLinux() ? ` (${linuxPackageType()})` : '';
+		const version = currentStatus.info?.version ?? 'unknown';
+		logger.info(
+			`Installing update ${version} - quitting and restarting app on ${process.platform}${linuxPackage}`,
+			'AutoUpdater'
+		);
 		// Bypass the busy-agent quit confirmation gate. The user already opted in
 		// via the update modal, and on Windows quitAndInstall spawns the NSIS
 		// installer bound to our PID - if before-quit preventDefaults the quit, the

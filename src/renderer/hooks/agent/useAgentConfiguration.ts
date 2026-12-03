@@ -241,6 +241,9 @@ export function useAgentConfiguration(
 			}
 		} catch (error) {
 			logger.error('Failed to detect agents:', undefined, error);
+			// Drop the previous host's list: offering providers detected on a
+			// different machine would let the user pick one this host lacks.
+			if (latestDetectRequestRef.current === requestId) setDetectedAgents([]);
 		} finally {
 			if (latestDetectRequestRef.current === requestId) {
 				setIsDetecting(false);

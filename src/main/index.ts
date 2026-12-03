@@ -28,6 +28,7 @@ import { createAgentConfigLookup } from './agents/agent-config-lookup';
 import { shouldDropSentryEvent } from '../shared/sentryFilters';
 import { sentryUserForInstallation } from '../shared/sentryContext';
 import { v8OomFingerprint } from '../shared/sentryGrouping';
+import { serializeError } from '../shared/serializeError';
 import { getBuildProvenance } from './utils/build-provenance';
 import {
 	initGlobalHotkey,
@@ -894,7 +895,13 @@ if (recordMainRuntime) {
 		return powerManager.getStatus().reasons;
 	})
 		.then((stop) => app.once('will-quit', () => void stop()))
-		.catch(() => logger.warn('Could not start local main runtime diagnostics', 'Startup'));
+		.catch((error: unknown) =>
+			logger.warn(
+				'Could not start local main runtime diagnostics',
+				'Startup',
+				serializeError(error)
+			)
+		);
 }
 
 app

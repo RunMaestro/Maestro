@@ -359,14 +359,27 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 					return;
 				}
 				isRefreshing = true;
+				// A failed pass must not swallow the refresh queued behind it: the
+				// document list would stay stale until some later file event. Keep
+				// draining, then surface the first failure once the queue is empty.
+				let firstError: unknown;
+				let failed = false;
 				try {
 					do {
 						refreshQueued = false;
-						await refreshAutoRunData();
+						try {
+							await refreshAutoRunData();
+						} catch (err) {
+							if (!failed) {
+								failed = true;
+								firstError = err;
+							}
+						}
 					} while (refreshQueued && !disposed);
 				} finally {
 					isRefreshing = false;
 				}
+				if (failed) throw firstError;
 			};
 			unsubscribe = window.maestro.autorun.onFileChanged(async (data) => {
 				if (disposed) return;

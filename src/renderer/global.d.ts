@@ -3297,19 +3297,7 @@ interface MaestroAPI {
 		create: (
 			name: string,
 			moderatorAgentId: string,
-			moderatorConfig?: {
-				customPath?: string;
-				customArgs?: string;
-				customEnvVars?: Record<string, string>;
-				enableMaestroP?: boolean;
-				maestroPMode?: 'interactive' | 'dynamic';
-				maestroPPath?: string;
-				sshRemoteConfig?: {
-					enabled: boolean;
-					remoteId: string | null;
-					workingDirOverride?: string;
-				};
-			},
+			moderatorConfig?: import('../shared/group-chat-types').ModeratorConfig,
 			requireIdleParticipants?: boolean
 		) => Promise<GroupChatData>;
 		list: () => Promise<Array<GroupChatData>>;
@@ -3321,14 +3309,7 @@ interface MaestroAPI {
 			updates: {
 				name?: string;
 				moderatorAgentId?: string;
-				moderatorConfig?: {
-					customPath?: string;
-					customArgs?: string;
-					customEnvVars?: Record<string, string>;
-					enableMaestroP?: boolean;
-					maestroPMode?: 'interactive' | 'dynamic';
-					maestroPPath?: string;
-				};
+				moderatorConfig?: import('../shared/group-chat-types').ModeratorConfig;
 				requireIdleParticipants?: boolean;
 			}
 		) => Promise<GroupChatData>;

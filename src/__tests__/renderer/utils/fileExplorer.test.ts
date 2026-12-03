@@ -15,7 +15,11 @@ import {
 	FileTreeAbortError,
 	FileTreeNode,
 } from '../../../renderer/utils/fileExplorer';
-import { matchGlobPattern, shouldIgnore } from '../../../shared/globUtils';
+import {
+	ALWAYS_VISIBLE_MAX_ENTRIES,
+	matchGlobPattern,
+	shouldIgnore,
+} from '../../../shared/globUtils';
 
 /**
  * Test helper: calls loadFileTree and unwraps the `.tree` field so existing
@@ -786,7 +790,7 @@ describe('fileExplorer utils', () => {
 			window.maestro.fs.listTreeRemote = vi.fn();
 		});
 
-		it('issues separate find calls for .maestro (unlimited) and the rest of the tree (capped)', async () => {
+		it('issues separate find calls for .maestro (hard ceiling) and the rest of the tree (user cap)', async () => {
 			const listTreeMock = window.maestro.fs.listTreeRemote as ReturnType<typeof vi.fn>;
 			// First call: .maestro phase. Second call: rest phase.
 			listTreeMock
@@ -811,11 +815,12 @@ describe('fileExplorer utils', () => {
 				onPhase,
 			});
 
-			// Phase 1: .maestro at the dedicated path, unlimited budget, no ignores.
+			// Phase 1: .maestro at the dedicated path, exempt from the user cap but
+			// bounded by the hard always-visible ceiling, no ignores.
 			expect(listTreeMock).toHaveBeenNthCalledWith(1, '/project/.maestro', 'remote-1', {
 				maxDepth: 5,
 				ignorePatterns: [],
-				maxFiles: undefined,
+				maxFiles: ALWAYS_VISIBLE_MAX_ENTRIES,
 			});
 			// Phase 2: rest of tree, with file cap and .maestro pruned.
 			expect(listTreeMock).toHaveBeenNthCalledWith(2, '/project', 'remote-1', {
@@ -877,6 +882,51 @@ describe('fileExplorer utils', () => {
 				sshRemoteId: 'remote-1',
 			});
 
+			expect(result.truncated).toBe(true);
+		});
+
+		it('reports truncation when the .maestro listing hits its ceiling', async () => {
+			const listTreeMock = window.maestro.fs.listTreeRemote as ReturnType<typeof vi.fn>;
+			listTreeMock
+				.mockResolvedValueOnce({
+					directories: ['playbooks'],
+					files: ['playbooks/a.md'],
+					truncated: true,
+				})
+				.mockResolvedValueOnce({ directories: [], files: ['README.md'], truncated: false });
+
+			const result = await loadFileTreeRemoteBatched('/project', {
+				maxDepth: 5,
+				maxEntries: 1000,
+				ignorePatterns: [],
+				honorGitignore: false,
+				sshRemoteId: 'remote-1',
+			});
+
+			expect(result.truncated).toBe(true);
+		});
+
+		it('caps an expanded .maestro folder listing and reports its truncation', async () => {
+			const listTreeMock = window.maestro.fs.listTreeRemote as ReturnType<typeof vi.fn>;
+			listTreeMock
+				.mockResolvedValueOnce({ directories: ['p'], files: [], truncated: false })
+				.mockResolvedValueOnce({ directories: [], files: [], truncated: false })
+				.mockResolvedValueOnce({ directories: [], files: ['x.md'], truncated: true });
+
+			const result = await loadFileTreeRemoteBatched('/project', {
+				maxDepth: 1,
+				maxEntries: 1000,
+				ignorePatterns: ['node_modules'],
+				honorGitignore: false,
+				sshRemoteId: 'remote-1',
+				expandedPaths: ['.maestro/p'],
+			});
+
+			expect(listTreeMock).toHaveBeenNthCalledWith(3, '/project/.maestro/p', 'remote-1', {
+				maxDepth: 1,
+				ignorePatterns: [],
+				maxFiles: ALWAYS_VISIBLE_MAX_ENTRIES,
+			});
 			expect(result.truncated).toBe(true);
 		});
 

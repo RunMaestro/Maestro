@@ -760,6 +760,7 @@ export async function loadFileTreeRemoteBatched(
 	let maestroChildren: FileTreeNode[] = [];
 	let maestroDirsScanned = 0;
 	let maestroFilesFound = 0;
+	let maestroTruncated = false;
 	try {
 		const maestroResult = await window.maestro.fs.listTreeRemote(
 			`${rootPath}/.maestro`,
@@ -767,13 +768,16 @@ export async function loadFileTreeRemoteBatched(
 			{
 				maxDepth,
 				ignorePatterns: [],
-				maxFiles: undefined,
+				// Exempt from the user's entry cap, but never unbounded: a `.maestro`
+				// holding thousands of Auto Run documents must not stall the tree.
+				maxFiles: ALWAYS_VISIBLE_MAX_ENTRIES,
 			}
 		);
 		if (signal?.aborted) throw new FileTreeAbortError();
 		maestroChildren = buildTreeFromPaths(maestroResult.directories, maestroResult.files);
 		maestroDirsScanned = maestroResult.directories.length;
 		maestroFilesFound = maestroResult.files.length;
+		maestroTruncated = maestroResult.truncated;
 		partial.maestro = maestroChildren;
 		onPhase?.('maestro', partial);
 	} catch (err) {
@@ -814,24 +818,26 @@ export async function loadFileTreeRemoteBatched(
 	let deepListings = 0;
 	let deepDirsScanned = 0;
 	let deepFilesFound = 0;
+	let deepTruncated = false;
 	for (const relPath of deepFolders) {
 		if (deepListings >= MAX_REMOTE_DEEP_FOLDER_LISTINGS) break;
 		if (!isDepthCappedFolder(finalTree, relPath, maxDepth)) continue;
 		deepListings++;
+		const inMaestro = relPath === '.maestro' || relPath.startsWith('.maestro/');
 		try {
 			const listing = await window.maestro.fs.listTreeRemote(
 				`${rootPath}/${relPath}`,
 				sshRemoteId,
 				{
 					maxDepth: 1,
-					// `.maestro` is never subject to ignore patterns, at any depth.
-					ignorePatterns:
-						relPath === '.maestro' || relPath.startsWith('.maestro/')
-							? []
-							: effectiveIgnorePatterns,
+					// `.maestro` is never subject to ignore patterns, at any depth,
+					// but it keeps the same hard ceiling as its top-level listing.
+					ignorePatterns: inMaestro ? [] : effectiveIgnorePatterns,
+					maxFiles: inMaestro ? ALWAYS_VISIBLE_MAX_ENTRIES : undefined,
 				}
 			);
 			if (signal?.aborted) throw new FileTreeAbortError();
+			if (listing.truncated) deepTruncated = true;
 			finalTree = withFolderChildren(
 				finalTree,
 				relPath.split('/'),
@@ -856,7 +862,11 @@ export async function loadFileTreeRemoteBatched(
 		});
 	}
 
-	return { tree: finalTree, truncated: restResult.truncated, filesFound: totalFiles };
+	return {
+		tree: finalTree,
+		truncated: restResult.truncated || maestroTruncated || deepTruncated,
+		filesFound: totalFiles,
+	};
 }
 
 export interface FlatTreeNode extends FileTreeNode {
