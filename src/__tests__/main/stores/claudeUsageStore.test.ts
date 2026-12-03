@@ -399,7 +399,7 @@ describe('claudeUsageStore', () => {
 			const defaultKey = resolveConfigDirKey({});
 			const expiredAt = new Date(Date.now() - SNAPSHOT_TTL_MS - 60_000).toISOString();
 			setSnapshot({
-				...makeSnapshot(defaultKey),
+				...makeSnapshot({ configDirKey: defaultKey }),
 				sampledAt: expiredAt,
 				explicitConfigDir: true,
 			});

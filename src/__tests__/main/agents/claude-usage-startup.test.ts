@@ -1053,7 +1053,7 @@ describe('claude-usage-startup → runStartupUsageSampling', () => {
 			});
 
 			it('keeps default-login mode (no configDir) when refreshing a remembered ~/.claude account', async () => {
-				const defaultKey = path.join('/Users/test', '.claude');
+				const defaultKey = canonKey(path.join('/Users/test', '.claude'));
 				setSnapshot(makeSnapshot({ configDirKey: defaultKey, explicitConfigDir: false }));
 				sampleUsageMock.mockResolvedValue(
 					makeSnapshot({ configDirKey: defaultKey, explicitConfigDir: false })
@@ -1078,7 +1078,7 @@ describe('claude-usage-startup → runStartupUsageSampling', () => {
 			});
 
 			it('strips inherited agent-level CLAUDE_CONFIG_DIR for a remembered default account', async () => {
-				const defaultKey = path.join('/Users/test', '.claude');
+				const defaultKey = canonKey(path.join('/Users/test', '.claude'));
 				setSnapshot(makeSnapshot({ configDirKey: defaultKey, explicitConfigDir: false }));
 				sampleUsageMock.mockResolvedValue(
 					makeSnapshot({ configDirKey: defaultKey, explicitConfigDir: false })
@@ -1114,7 +1114,7 @@ describe('claude-usage-startup → runStartupUsageSampling', () => {
 			});
 
 			it('keeps explicitConfigDir unset for a remembered ~/.claude account with no stored mode', async () => {
-				const defaultKey = path.join('/Users/test', '.claude');
+				const defaultKey = canonKey(path.join('/Users/test', '.claude'));
 				rememberQuotaAccounts('claude-code', [defaultKey]);
 				sampleUsageMock.mockResolvedValue(makeSnapshot({ configDirKey: defaultKey }));
 				const restore = stubAccountDirs([]);
