@@ -23,6 +23,7 @@ import type {
 	ClaudeResetGrantCounts,
 } from '../../../../shared/claudeResetGrants';
 import {
+	countClaudeResetGrants,
 	describeClaudeGrantSpend,
 	listedClaudeResetGrants,
 } from '../../../../shared/claudeResetGrants';
@@ -32,6 +33,9 @@ import { useModalStore } from '../../../stores/modalStore';
 import { notifyToast } from '../../../stores/notificationStore';
 import { ResetCreditsSection, type ResetCreditRow } from './ResetCreditsSection';
 
+const MAX_FAILED_READ_ATTEMPTS = 3;
+const RETRY_BACKOFF_MS = [2_000, 5_000] as const;
+
 interface ClaudeResetGrantsProps {
 	/** Canonical CLAUDE_CONFIG_DIR this list belongs to. */
 	configDirKey: string;
@@ -39,6 +43,8 @@ interface ClaudeResetGrantsProps {
 	accountLabel: string;
 	/** Counts from the usage snapshot, available before the list is read. */
 	snapshotCounts: ClaudeResetGrantCounts | undefined;
+	/** `snapshot.sampledAt` stamp used to reload details when a new sample lands. */
+	snapshotSampledAt?: string;
 	theme: Theme;
 	testIdPrefix: string;
 }
@@ -61,6 +67,7 @@ export const ClaudeResetGrants = memo(function ClaudeResetGrants({
 	configDirKey,
 	accountLabel,
 	snapshotCounts,
+	snapshotSampledAt,
 	theme,
 	testIdPrefix,
 }: ClaudeResetGrantsProps) {
@@ -75,10 +82,23 @@ export const ClaudeResetGrants = memo(function ClaudeResetGrants({
 	const hasAnything = snapshotAvailable > 0 || grants.length > 0;
 
 	useEffect(() => {
-		if (snapshotAvailable > 0 && !entry && !loading) {
-			void load(configDirKey);
+		if (snapshotAvailable <= 0 || loading) return;
+		const isNewSample =
+			snapshotSampledAt !== undefined && entry?.loadedForSampleAt !== snapshotSampledAt;
+		if (!entry || isNewSample) {
+			void load(configDirKey, snapshotSampledAt);
+			return;
 		}
-	}, [snapshotAvailable, entry, loading, load, configDirKey]);
+		const failures = entry.consecutiveFailures ?? 0;
+		if (entry.error && failures < MAX_FAILED_READ_ATTEMPTS) {
+			const delayMs =
+				RETRY_BACKOFF_MS[Math.min(failures - 1, RETRY_BACKOFF_MS.length - 1)] ?? 2_000;
+			const timer = setTimeout(() => {
+				void load(configDirKey, snapshotSampledAt);
+			}, delayMs);
+			return () => clearTimeout(timer);
+		}
+	}, [snapshotAvailable, snapshotSampledAt, entry, loading, load, configDirKey]);
 
 	// Lapse dates render at day resolution; a per-minute tick only keeps a
 	// dashboard left open past midnight from calling a lapsed grant live.
@@ -128,12 +148,9 @@ export const ClaudeResetGrants = memo(function ClaudeResetGrants({
 
 	if (!hasAnything) return null;
 
-	const available = entry ? grants.reduce((sum, g) => sum + g.resetsLeft, 0) : snapshotAvailable;
-	const usableNow = entry
-		? grants
-				.filter((g) => describeClaudeGrantSpend(g, now, entry.detail.cooldownUntil).canSpend)
-				.reduce((sum, g) => sum + g.resetsLeft, 0)
-		: (snapshotCounts?.usableNow ?? available);
+	const counts = entry ? countClaudeResetGrants(entry.detail, now) : undefined;
+	const available = counts ? counts.available : snapshotAvailable;
+	const usableNow = counts ? counts.usableNow : (snapshotCounts?.usableNow ?? available);
 
 	const rows: ResetCreditRow[] = grants.map((grant) => {
 		const spend = describeClaudeGrantSpend(grant, now, entry?.detail.cooldownUntil);
