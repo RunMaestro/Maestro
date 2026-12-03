@@ -89,10 +89,13 @@ export function claudeKeychainServices(
 export async function readClaudeOAuthCredentials(
 	configDirKey: string,
 	now = Date.now(),
-	explicitConfigDir?: boolean
+	explicitConfigDir?: boolean,
+	timeoutMs?: number
 ): Promise<ClaudeOAuthCredentials> {
+	const deadlineMs = timeoutMs !== undefined ? Date.now() + timeoutMs : undefined;
 	const stored =
-		(await readFromKeychain(configDirKey, explicitConfigDir)) ?? (await readFromFile(configDirKey));
+		(await readFromKeychain(configDirKey, explicitConfigDir, deadlineMs)) ??
+		(await readFromFile(configDirKey));
 	if (!stored || typeof stored.accessToken !== 'string' || stored.accessToken === '') {
 		return { ok: false, reason: 'missing' };
 	}
@@ -122,15 +125,22 @@ export function claudeOAuthHeaders(
 
 async function readFromKeychain(
 	configDirKey: string,
-	explicitConfigDir?: boolean
+	explicitConfigDir?: boolean,
+	deadlineMs?: number
 ): Promise<StoredClaudeOAuth | null> {
 	if (!isMacOS()) return null;
 	const account = process.env.USER || safeUsername();
 	for (const service of claudeKeychainServices(configDirKey, os.homedir(), explicitConfigDir)) {
+		let stepTimeout = KEYCHAIN_TIMEOUT_MS;
+		if (deadlineMs !== undefined) {
+			const remaining = deadlineMs - Date.now();
+			if (remaining <= 0) return null;
+			stepTimeout = Math.min(KEYCHAIN_TIMEOUT_MS, remaining);
+		}
 		const args = ['find-generic-password', '-s', service, '-w'];
 		if (account) args.splice(1, 0, '-a', account);
 		const result = await execFileNoThrow('security', args, undefined, {
-			timeout: KEYCHAIN_TIMEOUT_MS,
+			timeout: stepTimeout,
 		});
 		if (result.exitCode !== 0) continue;
 		const oauth = parseStoredOAuth(result.stdout.trim());

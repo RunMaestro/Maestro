@@ -184,6 +184,16 @@ describe('fetchClaudeOAuthUsage', () => {
 		expect(fetchMock).not.toHaveBeenCalled();
 	});
 
+	it('returns network without sending an HTTP request when credential read stalls past the budget', async () => {
+		vi.useFakeTimers();
+		readCredentialsMock.mockImplementation(() => new Promise(() => {}));
+
+		const pending = fetchClaudeOAuthUsage('/k', 1_000);
+		await vi.advanceTimersByTimeAsync(1_000);
+		await expect(pending).resolves.toEqual({ ok: false, reason: 'network' });
+		expect(fetchMock).not.toHaveBeenCalled();
+	});
+
 	it('gives the HTTP request only the budget remaining after the credential read', async () => {
 		vi.useFakeTimers();
 		readCredentialsMock.mockImplementation(async () => {

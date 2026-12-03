@@ -67,7 +67,8 @@ export async function fetchClaudeOAuthUsage(
 	explicitConfigDir?: boolean
 ): Promise<ClaudeOAuthUsageResult> {
 	const startedAt = Date.now();
-	const credentials = await readClaudeOAuthCredentials(configDirKey, undefined, explicitConfigDir);
+	const credentials = await readCredentialsWithinBudget(configDirKey, explicitConfigDir, timeoutMs);
+	if (credentials === 'timeout') return { ok: false, reason: 'network' };
 	if (!credentials.ok) return { ok: false, reason: credentials.reason };
 	const remainingMs = timeoutMs - (Date.now() - startedAt);
 	if (remainingMs <= 0) return { ok: false, reason: 'network' };
@@ -165,4 +166,23 @@ function readModelWeek(b: Record<string, unknown>): ClaudeOAuthUsage['weekSonnet
 
 function clampPercent(value: number): number {
 	return Math.min(100, Math.max(0, Math.round(value)));
+}
+
+async function readCredentialsWithinBudget(
+	configDirKey: string,
+	explicitConfigDir: boolean | undefined,
+	timeoutMs: number
+): Promise<Awaited<ReturnType<typeof readClaudeOAuthCredentials>> | 'timeout'> {
+	if (timeoutMs <= 0) return 'timeout';
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		return await Promise.race([
+			readClaudeOAuthCredentials(configDirKey, undefined, explicitConfigDir, timeoutMs),
+			new Promise<'timeout'>((resolve) => {
+				timer = setTimeout(() => resolve('timeout'), timeoutMs);
+			}),
+		]);
+	} finally {
+		if (timer !== undefined) clearTimeout(timer);
+	}
 }
