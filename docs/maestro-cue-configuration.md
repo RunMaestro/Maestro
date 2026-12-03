@@ -73,6 +73,7 @@ settings:
   timeout_minutes: number # Default: 30. Max run duration before timeout
   timeout_on_fail: string # Default: 'break'. What to do on timeout: 'break' or 'continue'
   max_concurrent: number # Default: 1. Simultaneous runs (1-10)
+  max_concurrent_commands: number # Optional. Separate limit for "command" actions (1-10). Unset or 0: commands share max_concurrent
   queue_size: number # Default: 512. Max queued events (0-10000; 0 disables buffering)
   failure_alert_threshold: number # Default: 3. Failed runs in a row before a subscription reads as failing (0 turns it off)
   owner_agent_id: string # Optional. Pin this cue.yaml to a single agent (id or name). See "Sharing a workspace".
@@ -398,6 +399,18 @@ settings:
   max_concurrent: 3 # Allow up to 3 parallel runs
 ```
 
+### max_concurrent_commands
+
+**Default:** unset | **Type:** integer, 1-10 (`0` means unset)
+
+Optional separate limit for `action: command` subscriptions (shell and CLI). When set, command runs are counted in their own lane up to this value, and `max_concurrent` applies only to agent prompt runs. When unset, commands share the `max_concurrent` slots. See [Concurrency Control](./maestro-cue-advanced#max_concurrent_commands).
+
+```yaml
+settings:
+  max_concurrent: 1 # One agent prompt at a time
+  max_concurrent_commands: 6 # Up to 6 commands, never blocked by a prompt
+```
+
 ### queue_size
 
 **Default:** `512` | **Type:** integer, 0-10000
@@ -444,6 +457,7 @@ The engine validates your YAML on every load. Common validation errors:
 | `"watch" is required`                      | `file.changed` and `task.pending` events need a glob pattern                                        |
 | `"source_session" is required`             | `agent.completed` events need the name of the source agent                                          |
 | `"max_concurrent" must be between 1-10`    | Keep concurrent runs within the allowed range                                                       |
+| `"max_concurrent_commands" must be 0-10`   | Use an integer from 1 to 10, or `0` / remove the key to share `max_concurrent`                      |
 | `"queue_size" must be between 0-10000`     | Keep queue size within the allowed range                                                            |
 | `"failure_alert_threshold" must be 0-1000` | Use a whole number of failed runs; `0` turns the alert off                                          |
 | `filter key must be string/number/bool`    | Filter values only accept primitive types                                                           |
