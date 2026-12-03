@@ -209,22 +209,33 @@ function parseGrant(entry: unknown): ClaudeResetGrant | null {
 
 /** Inventory counts for the usage snapshot. */
 export function countClaudeResetGrants(
-	detail: ClaudeResetGrantsDetail | undefined
+	detail: ClaudeResetGrantsDetail | undefined,
+	nowMs = Date.now()
 ): ClaudeResetGrantCounts {
 	if (!detail?.eligible) return { available: 0, usableNow: 0 };
 	let available = 0;
 	let usableNow = 0;
 	for (const grant of detail.grants) {
-		if (grant.paused) continue;
+		if (grant.paused || isExpiredGrant(grant, nowMs)) continue;
 		available += grant.resetsLeft;
-		if (isClaimableGrant(grant)) usableNow += grant.resetsLeft;
+		if (isClaimableGrant(grant, nowMs, detail.cooldownUntil)) usableNow += grant.resetsLeft;
 	}
 	return { available, usableNow };
 }
 
 /** Whether a claim for this grant would be accepted right now. */
-export function isClaimableGrant(grant: ClaudeResetGrant): boolean {
-	return grant.resetsLeft > 0 && !grant.paused && grant.usableNow;
+export function isClaimableGrant(
+	grant: ClaudeResetGrant,
+	nowMs = Date.now(),
+	cooldownUntil?: string
+): boolean {
+	return (
+		grant.resetsLeft > 0 &&
+		!grant.paused &&
+		grant.usableNow &&
+		!isExpiredGrant(grant, nowMs) &&
+		!isCoolingDown(cooldownUntil, nowMs)
+	);
 }
 
 /** Grants with resets left, soonest-to-lapse first so the perishable one goes first. */
@@ -241,10 +252,23 @@ export function listedClaudeResetGrants(
  * claimable grant.
  */
 export function nextClaudeGrantToSpend(
-	detail: ClaudeResetGrantsDetail | undefined
+	detail: ClaudeResetGrantsDetail | undefined,
+	nowMs = Date.now()
 ): ClaudeResetGrant | undefined {
-	const claimable = listedClaudeResetGrants(detail).filter(isClaimableGrant);
+	const claimable = listedClaudeResetGrants(detail).filter((g) =>
+		isClaimableGrant(g, nowMs, detail?.cooldownUntil)
+	);
 	return claimable.find((g) => g.id === detail?.nextGrantId) ?? claimable[0];
+}
+
+function isExpiredGrant(grant: ClaudeResetGrant, nowMs: number): boolean {
+	const endsMs = parseIsoMs(grant.endsAt);
+	return endsMs !== null && endsMs <= nowMs;
+}
+
+function isCoolingDown(cooldownUntil: string | undefined, nowMs: number): boolean {
+	const cooldownMs = parseIsoMs(cooldownUntil);
+	return cooldownMs !== null && cooldownMs > nowMs;
 }
 
 function compareByEnd(a: ClaudeResetGrant, b: ClaudeResetGrant): number {
@@ -279,15 +303,21 @@ export function describeClaudeGrantSpend(
 	nowMs: number,
 	cooldownUntil?: string
 ): ClaudeGrantSpendDescription {
-	const cooldownMs = parseIsoMs(cooldownUntil);
-	if (cooldownMs !== null && cooldownMs > nowMs) {
+	if (isCoolingDown(cooldownUntil, nowMs)) {
 		return {
 			verdict: 'unavailable',
 			canSpend: false,
 			reason: 'Resets are cooling down on this account. Try again later.',
 		};
 	}
-	if (!isClaimableGrant(grant)) {
+	if (isExpiredGrant(grant, nowMs)) {
+		return {
+			verdict: 'unavailable',
+			canSpend: false,
+			reason: 'This reset has expired.',
+		};
+	}
+	if (!isClaimableGrant(grant, nowMs, cooldownUntil)) {
 		return {
 			verdict: 'unavailable',
 			canSpend: false,
@@ -296,17 +326,23 @@ export function describeClaudeGrantSpend(
 				: 'This reset cannot be used right now.',
 		};
 	}
-	const readings = grant.clears
-		.map((window) => grant.percentUsed[window])
-		.filter((p): p is number => typeof p === 'number');
-	if (readings.length === 0) {
+	const rawReadings = grant.clears.map((window) => grant.percentUsed[window]);
+	const numericReadings = rawReadings.filter((p): p is number => typeof p === 'number');
+	if (numericReadings.some((p) => p > 0)) {
+		return {
+			verdict: 'effective',
+			canSpend: true,
+			reason: 'Redeeming clears this account’s usage limit immediately.',
+		};
+	}
+	if (rawReadings.length === 0 || numericReadings.length < rawReadings.length) {
 		return {
 			verdict: 'unknown',
 			canSpend: true,
 			reason: 'Cannot tell how much of the limit this reset would give back.',
 		};
 	}
-	if (readings.every((p) => p <= 0) && !grant.givesBackWeekly) {
+	if (!grant.givesBackWeekly) {
 		return {
 			verdict: 'wasteful',
 			canSpend: true,
