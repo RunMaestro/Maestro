@@ -48,7 +48,7 @@ import { isMaestroPBinaryPath } from './claudeSpawnCore';
 import { sampleUsage } from './claude-usage-sampler';
 import {
 	getAllSnapshots,
-	getRetainedSnapshots,
+	getStoredExplicitConfigDir,
 	resolveConfigDirKey,
 	setSnapshot,
 } from '../stores/claudeUsageStore';
@@ -395,8 +395,6 @@ export async function runStartupUsageSampling(deps: StartupUsageSamplingDeps): P
 	// a leftover dir on disk, this only runs when the user pressed Refresh, and
 	// the sampler points BROWSER at a no-op besides.
 	if (mode === 'manual') {
-		const retainedSnapshots = getRetainedSnapshots();
-		const defaultConfigDirKey = resolveConfigDirKey({});
 		const knownKeys = new Set([
 			...Object.keys(getAllSnapshots()),
 			...getRememberedQuotaAccountKeys('claude-code'),
@@ -422,14 +420,16 @@ export async function runStartupUsageSampling(deps: StartupUsageSamplingDeps): P
 					if (!(await isReadableDir(configDirKey))) continue;
 					configDir = configDirKey;
 				}
-				const storedExplicit = retainedSnapshots[configDirKey]?.explicitConfigDir;
-				const isDefaultDir = configDirKey === defaultConfigDirKey;
-				const explicitConfigDir = storedExplicit ?? (isDefaultDir ? undefined : true);
+				const explicitConfigDir = getStoredExplicitConfigDir(configDirKey);
+				const targetEnvVars = { ...agentLevelEnvVars };
+				if (explicitConfigDir !== true) {
+					delete targetEnvVars.CLAUDE_CONFIG_DIR;
+				}
 				targetsByKey.set(configDirKey, {
 					...(explicitConfigDir === true ? { configDir } : {}),
 					configDirKey,
 					explicitConfigDir,
-					customEnvVars: { ...agentLevelEnvVars },
+					customEnvVars: targetEnvVars,
 				});
 			}
 		}

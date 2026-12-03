@@ -210,8 +210,7 @@ import {
 } from './agents/claude-interactive-replay';
 import { sampleUsage as sampleClaudeUsage } from './agents/claude-usage-sampler';
 import {
-	getSnapshot as getClaudeUsageSnapshot,
-	resolveConfigDirKey as resolveClaudeConfigDirKey,
+	getStoredExplicitConfigDir,
 	setSnapshot as setClaudeUsageSnapshot,
 } from './stores/claudeUsageStore';
 import { rememberQuotaAccounts } from './stores/quotaAccountsStore';
@@ -1072,9 +1071,7 @@ app
 				// dashboard reflects the post-fallback quota state.
 				const binPath = getMaestroPBinPath();
 				if (!binPath) return;
-				const storedExplicit = getClaudeUsageSnapshot(configDirKey)?.explicitConfigDir;
-				const isDefaultDir = configDirKey === resolveClaudeConfigDirKey({});
-				const explicitConfigDir = storedExplicit ?? (isDefaultDir ? undefined : true);
+				const explicitConfigDir = getStoredExplicitConfigDir(configDirKey);
 				const snapshot = await sampleClaudeUsage({
 					binPath,
 					...(explicitConfigDir === true ? { configDir: configDirKey } : { configDirKey }),

@@ -193,7 +193,8 @@ export async function sampleUsage(opts: SampleUsageOptions): Promise<UsageSnapsh
 	if (opts.configDir !== undefined) {
 		childEnv.CLAUDE_CONFIG_DIR = opts.configDir;
 	} else if (
-		opts.explicitConfigDir === false &&
+		(opts.explicitConfigDir === false ||
+			(opts.configDirKey !== undefined && opts.explicitConfigDir !== true)) &&
 		opts.customEnvVars?.CLAUDE_CONFIG_DIR === undefined
 	) {
 		delete childEnv.CLAUDE_CONFIG_DIR;
