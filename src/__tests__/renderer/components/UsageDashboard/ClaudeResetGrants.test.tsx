@@ -197,4 +197,49 @@ describe('ClaudeResetGrants', () => {
 		});
 		expect(getClaudeResetGrantsMock).toHaveBeenCalledTimes(4);
 	});
+
+	it('reloads and clears cached grants when a newer sample reports zero available', async () => {
+		getClaudeResetGrantsMock
+			.mockResolvedValueOnce({
+				ok: true,
+				detail: makeDetail([makeGrant({ usableNow: true })]),
+			})
+			.mockResolvedValueOnce({
+				ok: true,
+				detail: makeDetail([]),
+			});
+
+		const { rerender } = render(
+			<ClaudeResetGrants
+				configDirKey={CONFIG_DIR}
+				accountLabel="default"
+				snapshotCounts={{ available: 1, usableNow: 1 }}
+				snapshotSampledAt="2026-12-01T12:00:00Z"
+				theme={theme}
+				testIdPrefix="claude-plan-default"
+			/>
+		);
+
+		await act(async () => {
+			await Promise.resolve();
+		});
+		expect(screen.getByRole('button', { name: /reset/i })).not.toBeDisabled();
+
+		rerender(
+			<ClaudeResetGrants
+				configDirKey={CONFIG_DIR}
+				accountLabel="default"
+				snapshotCounts={{ available: 0, usableNow: 0 }}
+				snapshotSampledAt="2026-12-01T12:05:00Z"
+				theme={theme}
+				testIdPrefix="claude-plan-default"
+			/>
+		);
+
+		await act(async () => {
+			await Promise.resolve();
+		});
+		expect(getClaudeResetGrantsMock).toHaveBeenCalledTimes(2);
+		expect(screen.queryByRole('button', { name: /reset/i })).toBeNull();
+	});
 });

@@ -82,13 +82,15 @@ export const ClaudeResetGrants = memo(function ClaudeResetGrants({
 	const hasAnything = snapshotAvailable > 0 || grants.length > 0;
 
 	useEffect(() => {
-		if (snapshotAvailable <= 0 || loading) return;
+		if (loading) return;
+		if (snapshotAvailable <= 0 && !entry) return;
 		const isNewSample =
 			snapshotSampledAt !== undefined && entry?.loadedForSampleAt !== snapshotSampledAt;
 		if (!entry || isNewSample) {
 			void load(configDirKey, snapshotSampledAt);
 			return;
 		}
+		if (snapshotAvailable <= 0) return;
 		const failures = entry.consecutiveFailures ?? 0;
 		if (entry.error && failures < MAX_FAILED_READ_ATTEMPTS) {
 			const delayMs =
