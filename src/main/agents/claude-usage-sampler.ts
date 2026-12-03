@@ -95,6 +95,18 @@ export interface SampleUsageOptions {
 	 */
 	configDir?: string;
 	/**
+	 * Canonical config-dir key to sample without injecting `CLAUDE_CONFIG_DIR`
+	 * into the child env (used for remembered default `~/.claude` accounts and
+	 * default-login replays).
+	 */
+	configDirKey?: string;
+	/**
+	 * Whether `CLAUDE_CONFIG_DIR` was explicitly set by the agent. Preserved
+	 * separately from the resolved directory so default-login accounts never
+	 * flip to `true` or fall back to hashed-only Keychain lookup.
+	 */
+	explicitConfigDir?: boolean;
+	/**
 	 * Per-spawn env overrides layered onto `process.env`. The caller is
 	 * responsible for setting `MAESTRO_CLAUDE_BIN` here when the real claude
 	 * binary is not on PATH.
@@ -180,6 +192,11 @@ export async function sampleUsage(opts: SampleUsageOptions): Promise<UsageSnapsh
 	const childEnv: NodeJS.ProcessEnv = { ...process.env, ...(opts.customEnvVars ?? {}) };
 	if (opts.configDir !== undefined) {
 		childEnv.CLAUDE_CONFIG_DIR = opts.configDir;
+	} else if (
+		opts.explicitConfigDir === false &&
+		opts.customEnvVars?.CLAUDE_CONFIG_DIR === undefined
+	) {
+		delete childEnv.CLAUDE_CONFIG_DIR;
 	}
 
 	// `process.execPath` is the Electron binary in a packaged app. Running it
@@ -209,9 +226,15 @@ export async function sampleUsage(opts: SampleUsageOptions): Promise<UsageSnapsh
 	// `opts.configDir` alone collapses two such accounts onto the same
 	// home-directory key - one broken account would then mute the other's reports
 	// and name the wrong directory in the breadcrumb.
-	const configDirKey = resolveConfigDirKey(childEnv);
-	const explicitConfigDir =
-		childEnv.CLAUDE_CONFIG_DIR !== undefined && !isBlankEnvValue(childEnv.CLAUDE_CONFIG_DIR);
+	const hasExplicitEnv =
+		opts.configDir !== undefined ||
+		(childEnv.CLAUDE_CONFIG_DIR !== undefined && !isBlankEnvValue(childEnv.CLAUDE_CONFIG_DIR));
+	const explicitConfigDir: boolean | undefined =
+		'explicitConfigDir' in opts ? opts.explicitConfigDir : hasExplicitEnv;
+	const configDirKey =
+		opts.configDirKey && opts.configDir === undefined && !hasExplicitEnv
+			? opts.configDirKey
+			: resolveConfigDirKey(childEnv);
 
 	// First choice: Anthropic's OAuth usage endpoint, using the sign-in Claude
 	// Code stored for this dir. Sub-second, no TUI, and it carries the reset
@@ -326,7 +349,7 @@ export async function sampleUsage(opts: SampleUsageOptions): Promise<UsageSnapsh
 		sampledAt: new Date().toISOString(),
 		configDirKey,
 		source: 'probe',
-		explicitConfigDir,
+		...(explicitConfigDir !== undefined ? { explicitConfigDir } : {}),
 		authState: parsed.auth_state ?? 'authenticated',
 		...(identity?.email ? { accountEmail: identity.email } : {}),
 		...(identity?.accountUuid ? { accountUuid: identity.accountUuid } : {}),
@@ -357,14 +380,14 @@ function hasEnvCredential(env: NodeJS.ProcessEnv): boolean {
 async function toApiSnapshot(
 	configDirKey: string,
 	usage: ClaudeOAuthUsage,
-	explicitConfigDir: boolean
+	explicitConfigDir: boolean | undefined
 ): Promise<UsageSnapshot> {
 	const identity = await readClaudeAccountIdentity(configDirKey);
 	return {
 		sampledAt: new Date().toISOString(),
 		configDirKey,
 		source: 'api',
-		explicitConfigDir,
+		...(explicitConfigDir !== undefined ? { explicitConfigDir } : {}),
 		authState: 'authenticated',
 		...(identity?.email ? { accountEmail: identity.email } : {}),
 		...(identity?.accountUuid ? { accountUuid: identity.accountUuid } : {}),

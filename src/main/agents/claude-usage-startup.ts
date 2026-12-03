@@ -46,7 +46,12 @@ import type { MaestroSettings } from '../ipc/handlers/persistence';
 import { logger } from '../utils/logger';
 import { isMaestroPBinaryPath } from './claudeSpawnCore';
 import { sampleUsage } from './claude-usage-sampler';
-import { getAllSnapshots, resolveConfigDirKey, setSnapshot } from '../stores/claudeUsageStore';
+import {
+	getAllSnapshots,
+	getRetainedSnapshots,
+	resolveConfigDirKey,
+	setSnapshot,
+} from '../stores/claudeUsageStore';
 import { getRememberedQuotaAccountKeys, rememberQuotaAccounts } from '../stores/quotaAccountsStore';
 import {
 	effectiveAgentCustomEnvVars,
@@ -95,8 +100,9 @@ export interface StartupUsageSamplingDeps {
 }
 
 interface SamplingTarget {
-	configDir: string;
+	configDir?: string;
 	configDirKey: string;
+	explicitConfigDir?: boolean;
 	customEnvVars: Record<string, string>;
 }
 
@@ -287,6 +293,7 @@ function buildTarget(
 	return {
 		configDir: explicitConfigDir,
 		configDirKey,
+		explicitConfigDir: true,
 		customEnvVars,
 	};
 }
@@ -388,6 +395,8 @@ export async function runStartupUsageSampling(deps: StartupUsageSamplingDeps): P
 	// a leftover dir on disk, this only runs when the user pressed Refresh, and
 	// the sampler points BROWSER at a no-op besides.
 	if (mode === 'manual') {
+		const retainedSnapshots = getRetainedSnapshots();
+		const defaultConfigDirKey = resolveConfigDirKey({});
 		const knownKeys = new Set([
 			...Object.keys(getAllSnapshots()),
 			...getRememberedQuotaAccountKeys('claude-code'),
@@ -413,9 +422,13 @@ export async function runStartupUsageSampling(deps: StartupUsageSamplingDeps): P
 					if (!(await isReadableDir(configDirKey))) continue;
 					configDir = configDirKey;
 				}
+				const storedExplicit = retainedSnapshots[configDirKey]?.explicitConfigDir;
+				const isDefaultDir = configDirKey === defaultConfigDirKey;
+				const explicitConfigDir = storedExplicit ?? (isDefaultDir ? undefined : true);
 				targetsByKey.set(configDirKey, {
-					configDir,
+					...(explicitConfigDir === true ? { configDir } : {}),
 					configDirKey,
+					explicitConfigDir,
 					customEnvVars: { ...agentLevelEnvVars },
 				});
 			}
@@ -457,7 +470,10 @@ export async function runStartupUsageSampling(deps: StartupUsageSamplingDeps): P
 
 			const snapshot = await sampleUsage({
 				binPath,
-				configDir: target.configDir,
+				...(target.configDir !== undefined
+					? { configDir: target.configDir }
+					: { configDirKey: target.configDirKey }),
+				...('explicitConfigDir' in target ? { explicitConfigDir: target.explicitConfigDir } : {}),
 				customEnvVars: sampleEnv,
 			});
 

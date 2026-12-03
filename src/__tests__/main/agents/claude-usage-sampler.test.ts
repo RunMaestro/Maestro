@@ -446,6 +446,50 @@ describe('claude-usage-sampler', () => {
 			expect(mockExecFile).not.toHaveBeenCalled();
 			expect(snap).toBeNull();
 		});
+
+		it('keeps explicitConfigDir: false and omits CLAUDE_CONFIG_DIR when sampling default dir by configDirKey', async () => {
+			const defaultDir = canonKey(path.join(os.homedir(), '.claude'));
+			fetchOAuthUsageMock.mockResolvedValue({ ok: false, reason: 'missing' });
+			primeSuccess(wireEnvelope());
+
+			const snap = await sampleUsage({
+				binPath: '/bin/maestro-p.js',
+				configDirKey: defaultDir,
+				explicitConfigDir: false,
+			});
+
+			expect(fetchOAuthUsageMock).toHaveBeenCalledWith(defaultDir, expect.any(Number), false);
+			expect(mockExecFile.mock.calls[0][2]?.env?.CLAUDE_CONFIG_DIR).toBeUndefined();
+			expect(snap?.explicitConfigDir).toBe(false);
+		});
+
+		it('keeps explicitConfigDir unset and omits CLAUDE_CONFIG_DIR when mode is unknown', async () => {
+			const defaultDir = canonKey(path.join(os.homedir(), '.claude'));
+			fetchOAuthUsageMock.mockResolvedValue({ ok: true, usage: apiUsage });
+
+			const snap = await sampleUsage({
+				binPath: '/bin/maestro-p.js',
+				configDirKey: defaultDir,
+				explicitConfigDir: undefined,
+			});
+
+			expect(fetchOAuthUsageMock).toHaveBeenCalledWith(defaultDir, expect.any(Number), undefined);
+			expect(snap).not.toHaveProperty('explicitConfigDir');
+		});
+
+		it('passes explicitConfigDir: true for an explicit CLAUDE_CONFIG_DIR=~/.claude agent', async () => {
+			const defaultDir = canonKey(path.join(os.homedir(), '.claude'));
+			fetchOAuthUsageMock.mockResolvedValue({ ok: true, usage: apiUsage });
+
+			const snap = await sampleUsage({
+				binPath: '/bin/maestro-p.js',
+				configDir: defaultDir,
+				explicitConfigDir: true,
+			});
+
+			expect(fetchOAuthUsageMock).toHaveBeenCalledWith(defaultDir, expect.any(Number), true);
+			expect(snap?.explicitConfigDir).toBe(true);
+		});
 	});
 
 	describe('happy path', () => {

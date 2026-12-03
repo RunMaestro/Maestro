@@ -1052,6 +1052,31 @@ describe('claude-usage-startup → runStartupUsageSampling', () => {
 				);
 			});
 
+			it('keeps default-login mode (no configDir) when refreshing a remembered ~/.claude account', async () => {
+				const defaultKey = path.join('/Users/test', '.claude');
+				setSnapshot(makeSnapshot({ configDirKey: defaultKey, explicitConfigDir: false }));
+				sampleUsageMock.mockResolvedValue(
+					makeSnapshot({ configDirKey: defaultKey, explicitConfigDir: false })
+				);
+				const restore = stubAccountDirs([]);
+				const stat = vi
+					.spyOn(fs.promises, 'stat')
+					.mockResolvedValue({ isDirectory: () => true } as never);
+
+				try {
+					await runStartupUsageSampling(sshOnlyDeps());
+				} finally {
+					stat.mockRestore();
+					restore();
+				}
+
+				expect(sampleUsageMock).toHaveBeenCalledTimes(1);
+				const call = sampleUsageMock.mock.calls[0][0];
+				expect(call.configDir).toBeUndefined();
+				expect(call.configDirKey).toBe(defaultKey);
+				expect(call.explicitConfigDir).toBe(false);
+			});
+
 			it('does not re-sample a remembered account whose dir is gone', async () => {
 				rememberQuotaAccounts('claude-code', [remoteKey]);
 				const restore = stubAccountDirs([]);
