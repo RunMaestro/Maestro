@@ -173,6 +173,7 @@ describe('isClaimableGrant', () => {
 });
 
 describe('listedClaudeResetGrants / nextClaudeGrantToSpend', () => {
+	const SELECTION_NOW = Date.parse('2026-12-01T12:00:00Z');
 	const late = grant({ id: 'late', endsAt: '2027-02-01T00:00:00Z' });
 	const soon = grant({ id: 'soon', endsAt: '2026-12-10T00:00:00Z' });
 	const forever = grant({ id: 'forever' });
@@ -187,15 +188,20 @@ describe('listedClaudeResetGrants / nextClaudeGrantToSpend', () => {
 	});
 
 	it('spends the server-named grant when it is claimable', () => {
-		expect(nextClaudeGrantToSpend(detail([soon, late], { nextGrantId: 'late' }))?.id).toBe('late');
+		expect(
+			nextClaudeGrantToSpend(detail([soon, late], { nextGrantId: 'late' }), SELECTION_NOW)?.id
+		).toBe('late');
 	});
 
-	it('falls back to the soonest-to-lapse claimable grant', () => {
+	it('falls back to the soonest-to-lapse claimable grant regardless of wall-clock date', () => {
 		const blocked = grant({ id: 'blocked', usableNow: false, endsAt: '2026-12-02T00:00:00Z' });
 		expect(
-			nextClaudeGrantToSpend(detail([late, blocked, soon], { nextGrantId: 'blocked' }))?.id
+			nextClaudeGrantToSpend(
+				detail([late, blocked, soon], { nextGrantId: 'blocked' }),
+				SELECTION_NOW
+			)?.id
 		).toBe('soon');
-		expect(nextClaudeGrantToSpend(undefined)).toBeUndefined();
+		expect(nextClaudeGrantToSpend(undefined, SELECTION_NOW)).toBeUndefined();
 	});
 });
 

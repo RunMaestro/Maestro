@@ -52,6 +52,8 @@ let consumeGrant: ReturnType<typeof vi.fn>;
 
 describe('claudeResetGrantsStore', () => {
 	beforeEach(() => {
+		vi.useFakeTimers({ toFake: ['Date'] });
+		vi.setSystemTime(new Date('2026-12-01T12:00:00Z'));
 		useClaudeResetGrantsStore.getState().__resetForTests();
 		getGrants = vi.fn().mockResolvedValue({ ok: true, detail: detail([grant()]) });
 		consumeGrant = vi.fn().mockResolvedValue({ ok: true, result: 'reset', cleared: ['seven_day'] });
