@@ -987,6 +987,44 @@ describe('useAutoRunDocumentLoader', () => {
 			expect(mockListDocs.mock.calls.length).toBe(callCountBefore);
 		});
 
+		it('coalesces a burst of file change events into one trailing refresh (#2208)', async () => {
+			let fileChangedCallback: ((data: any) => Promise<void>) | null = null;
+			mockOnFileChanged.mockImplementation((cb) => {
+				fileChangedCallback = cb;
+				return vi.fn();
+			});
+
+			mockListDocs.mockResolvedValue({ success: true, files: ['doc-a'], tree: [] });
+			mockReadDoc.mockResolvedValue({ success: true, content: '' });
+
+			const session = createMockSession({
+				id: 'session-1',
+				autoRunFolderPath: '/burst/folder',
+			});
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+
+			renderHook(() => useAutoRunDocumentLoader());
+
+			await waitFor(() => {
+				expect(fileChangedCallback).not.toBeNull();
+			});
+
+			const callCountBefore = mockListDocs.mock.calls.length;
+
+			// The watcher flushes one event per file. Fire 200 at once, as a copy
+			// of 200 documents would.
+			await act(async () => {
+				await Promise.all(
+					Array.from({ length: 200 }, (_, i) =>
+						fileChangedCallback!({ folderPath: '/burst/folder', filename: `doc-${i}` })
+					)
+				);
+			});
+
+			// One refresh for the first event, one trailing refresh for the rest.
+			expect(mockListDocs.mock.calls.length - callCountBefore).toBe(2);
+		});
+
 		it('reloads selected file content when changed file matches autoRunSelectedFile', async () => {
 			let fileChangedCallback: ((data: any) => void) | null = null;
 			mockOnFileChanged.mockImplementation((cb) => {

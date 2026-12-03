@@ -276,6 +276,7 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 		let unsubscribe = () => {};
 		let remotePollTimeout: ReturnType<typeof setTimeout> | null = null;
 		let isRefreshing = false;
+		let refreshQueued = false;
 
 		const refreshAutoRunData = async () => {
 			const listResult = await window.maestro.autorun.listDocs(folderPath, sshRemoteId);
@@ -347,12 +348,31 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 				return;
 			}
 
-			// Local sessions use file change events.
+			// Local sessions use file change events. The watcher sends one event
+			// per changed file, so a copy or extract of hundreds of documents
+			// arrives as hundreds of events. Each refresh lists the folder and
+			// re-reads every document, so run at most one at a time and fold every
+			// event that lands meanwhile into a single trailing refresh (#2208).
+			const refreshCoalesced = async () => {
+				if (isRefreshing) {
+					refreshQueued = true;
+					return;
+				}
+				isRefreshing = true;
+				try {
+					do {
+						refreshQueued = false;
+						await refreshAutoRunData();
+					} while (refreshQueued && !disposed);
+				} finally {
+					isRefreshing = false;
+				}
+			};
 			unsubscribe = window.maestro.autorun.onFileChanged(async (data) => {
 				if (disposed) return;
 				if (data.folderPath !== folderPath) return;
 
-				await refreshAutoRunData();
+				await refreshCoalesced();
 			});
 		})();
 

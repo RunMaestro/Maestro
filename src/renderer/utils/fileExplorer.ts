@@ -4,7 +4,12 @@ import {
 } from '../../shared/treeUtils';
 import { isImageFile } from '../../shared/gitUtils';
 import { isMediaFile } from '../../shared/mediaTypes';
-import { shouldIgnore, parseGitignoreContent, LOCAL_IGNORE_DEFAULTS } from '../../shared/globUtils';
+import {
+	shouldIgnore,
+	parseGitignoreContent,
+	LOCAL_IGNORE_DEFAULTS,
+	ALWAYS_VISIBLE_MAX_ENTRIES,
+} from '../../shared/globUtils';
 import { logger } from './logger';
 
 /**
@@ -159,6 +164,8 @@ interface LoadingState {
 	 * sibling directories of their budget.
 	 */
 	budgetUsed: number;
+	/** Files loaded from always-visible subtrees, bounded by ALWAYS_VISIBLE_MAX_ENTRIES. */
+	alwaysVisibleUsed: number;
 	/** True once we've hit the entry cap and started skipping further files. */
 	truncated: boolean;
 	/** Optional abort signal - when aborted, the recursion stops issuing new readDir calls. */
@@ -267,7 +274,8 @@ function withFolderChildren(
  * processed before other entries at every level and walked with an unlimited
  * budget - their files do not count toward `maxEntries`. This guarantees that
  * project-critical content survives even on SSH remotes where the cap has
- * been reduced.
+ * been reduced. They still stop at the hard `ALWAYS_VISIBLE_MAX_ENTRIES`
+ * ceiling, so a runaway `.maestro` cannot flood the renderer.
  *
  * @param dirPath - The directory path to load
  * @param maxDepth - Maximum recursion depth (default: 5)
@@ -359,6 +367,7 @@ export async function loadFileTree(
 		isRemote,
 		maxEntries: maxEntries > 0 ? maxEntries : Number.POSITIVE_INFINITY,
 		budgetUsed: 0,
+		alwaysVisibleUsed: 0,
 		truncated: false,
 		signal,
 	};
@@ -390,7 +399,8 @@ async function fetchRemoteGitignorePatterns(
  *
  * @param unlimitedBudget When true, the entry cap is bypassed for this subtree
  *   and its descendants. Used to fully load always-visible directories like
- *   `.maestro` even when the SSH-reduced cap has been reached elsewhere.
+ *   `.maestro` even when the SSH-reduced cap has been reached elsewhere. The
+ *   subtree still stops at the hard ALWAYS_VISIBLE_MAX_ENTRIES ceiling.
  */
 async function loadFileTreeRecursive(
 	dirPath: string,
@@ -454,6 +464,9 @@ async function loadFileTreeRecursive(
 			// e.g. all of `.maestro/playbooks/**` survives the cap.
 			const childUnlimited =
 				unlimitedBudget || (entry.isDirectory && ALWAYS_VISIBLE_FILES.has(entry.name));
+			const hasBudget = childUnlimited
+				? state.alwaysVisibleUsed < ALWAYS_VISIBLE_MAX_ENTRIES
+				: state.budgetUsed < state.maxEntries;
 
 			if (entry.isDirectory) {
 				if (state.signal?.aborted) throw new FileTreeAbortError();
@@ -461,7 +474,7 @@ async function loadFileTreeRecursive(
 				// subdirectory (permissions, spaces in name over SSH, broken
 				// symlinks, etc.) doesn't kill the entire tree walk.
 				let children: FileTreeNode[] = [];
-				if (childUnlimited || state.budgetUsed < state.maxEntries) {
+				if (hasBudget) {
 					try {
 						children = await loadFileTreeRecursive(
 							`${dirPath}/${entry.name}`,
@@ -487,13 +500,14 @@ async function loadFileTreeRecursive(
 					children,
 				});
 			} else if (entry.isFile) {
-				if (!unlimitedBudget && state.budgetUsed >= state.maxEntries) {
+				if (!hasBudget) {
 					state.truncated = true;
 					// Stop adding files at this level; siblings in deeper dirs
 					// also short-circuit via the directory guard above.
 					continue;
 				}
-				if (!unlimitedBudget) state.budgetUsed++;
+				if (unlimitedBudget) state.alwaysVisibleUsed++;
+				else state.budgetUsed++;
 				state.filesFound++;
 				tree.push({
 					name: entry.name,
