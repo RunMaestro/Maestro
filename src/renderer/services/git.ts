@@ -130,10 +130,11 @@ export const gitService = {
 	async createCheckpoint(
 		cwd: string,
 		options?: CreateCheckpointOptions,
-		sshRemoteId?: string
+		sshRemoteId?: string,
+		remoteCwd?: string
 	): Promise<CheckpointResult> {
 		return createIpcMethod({
-			call: () => window.maestro.git.checkpointCreate(cwd, options, sshRemoteId),
+			call: () => window.maestro.git.checkpointCreate(cwd, options, sshRemoteId, remoteCwd),
 			errorContext: 'Git createCheckpoint',
 			defaultValue: { success: false, error: 'Failed to create checkpoint' },
 		});
@@ -143,10 +144,11 @@ export const gitService = {
 	async listCheckpoints(
 		cwd: string,
 		options?: { allWorktrees?: boolean },
-		sshRemoteId?: string
+		sshRemoteId?: string,
+		remoteCwd?: string
 	): Promise<CheckpointListResult> {
 		return createIpcMethod({
-			call: () => window.maestro.git.checkpointList(cwd, options, sshRemoteId),
+			call: () => window.maestro.git.checkpointList(cwd, options, sshRemoteId, remoteCwd),
 			errorContext: 'Git listCheckpoints',
 			defaultValue: { success: false, checkpoints: [], error: 'Failed to list checkpoints' },
 		});
@@ -159,10 +161,11 @@ export const gitService = {
 	async restoreCheckpoint(
 		cwd: string,
 		checkpointId: string,
-		sshRemoteId?: string
+		sshRemoteId?: string,
+		remoteCwd?: string
 	): Promise<RestoreCheckpointResult> {
 		return createIpcMethod({
-			call: () => window.maestro.git.checkpointRestore(cwd, checkpointId, sshRemoteId),
+			call: () => window.maestro.git.checkpointRestore(cwd, checkpointId, sshRemoteId, remoteCwd),
 			errorContext: 'Git restoreCheckpoint',
 			defaultValue: { success: false, error: 'Failed to restore checkpoint' },
 		});
@@ -172,10 +175,11 @@ export const gitService = {
 	async deleteCheckpoint(
 		cwd: string,
 		checkpointId: string,
-		sshRemoteId?: string
+		sshRemoteId?: string,
+		remoteCwd?: string
 	): Promise<DeleteCheckpointResult> {
 		return createIpcMethod({
-			call: () => window.maestro.git.checkpointDelete(cwd, checkpointId, sshRemoteId),
+			call: () => window.maestro.git.checkpointDelete(cwd, checkpointId, sshRemoteId, remoteCwd),
 			errorContext: 'Git deleteCheckpoint',
 			defaultValue: { success: false, error: 'Failed to delete checkpoint' },
 		});

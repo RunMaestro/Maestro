@@ -386,6 +386,12 @@ export interface CheckpointsModalData {
 	sessionId: string;
 	cwd: string;
 	sshRemoteId?: string;
+	/**
+	 * The working directory on the SSH host, when it differs from `cwd` (a
+	 * per-agent working-dir override). Without it the handlers fall back to
+	 * `cwd` and snapshot the wrong remote tree.
+	 */
+	remoteCwd?: string;
 	/** Current branch, shown in the header so the target tree is unambiguous. */
 	branch?: string;
 }

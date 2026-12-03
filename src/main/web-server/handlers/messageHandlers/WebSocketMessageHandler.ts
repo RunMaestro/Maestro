@@ -335,6 +335,9 @@ export class WebSocketMessageHandler {
 	 * anticipate, so this only catches the ones they don't. That still matters:
 	 * an uncaught rejection here would leave the CLI blocked on a reply that
 	 * never arrives until its own timeout fires, with nothing said about why.
+	 * The failure goes out as the handler's own typed `*_result` frame carrying
+	 * the request id: the CLI matches replies on type and id, so a generic
+	 * `error` frame would be ignored and the command would still time out.
 	 */
 	private runCheckpointHandler(
 		handler: (
@@ -346,13 +349,22 @@ export class WebSocketMessageHandler {
 		message: WebClientMessage
 	): void {
 		void handler(this.ctx, client, message).catch((error: unknown) => {
-			this.reportHandlerError(
-				client,
-				error,
-				String(message.type),
-				{ sessionId: message.sessionId, requestId: message.requestId },
-				'Checkpoint operation failed'
-			);
+			const err = error instanceof Error ? error : new Error(String(error));
+			captureException(err, {
+				extra: {
+					area: 'web-server',
+					handler: String(message.type),
+					sessionId: message.sessionId,
+					requestId: message.requestId,
+				},
+			});
+			this.send(client, {
+				type: `${String(message.type)}_result`,
+				success: false,
+				error: `Checkpoint operation failed: ${err.message}`,
+				...(message.type === 'worktree_checkpoint_list' ? { checkpoints: [] } : {}),
+				requestId: message.requestId,
+			});
 		});
 	}
 

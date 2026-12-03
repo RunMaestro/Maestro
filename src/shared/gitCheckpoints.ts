@@ -30,6 +30,8 @@
  * leaves previously-untracked files present but untracked, exactly as they were.
  */
 
+import { normalizeWorktreePath } from './worktreePaths';
+
 /** Ref namespace all checkpoints live under. */
 export const CHECKPOINT_REF_PREFIX = 'refs/maestro/checkpoints';
 
@@ -123,10 +125,17 @@ export interface RestoreCheckpointResult {
 	success: boolean;
 	/**
 	 * The safety checkpoint taken immediately before the restore overwrote
-	 * anything, so the restore itself can be undone. Absent only when the
-	 * caller explicitly opted out.
+	 * anything, so the restore itself can be undone. Always present on success.
 	 */
 	safetyCheckpoint?: GitCheckpoint;
+	/**
+	 * Nested git repositories created after the checkpoint and left in place,
+	 * worktree-relative. A checkpoint records a nested repository only as a
+	 * gitlink, never its files or history, so deleting one is the single step
+	 * a safety checkpoint could not undo. The restore keeps them and names
+	 * them here so the caller can tell the user the tree is not an exact match.
+	 */
+	keptNestedRepositories?: string[];
 	error?: string;
 }
 
@@ -204,6 +213,17 @@ export interface CheckpointCommitMessageInput {
  * sidecar would be a second source of truth to keep in sync, and it would go
  * stale the instant someone deleted the ref with plain git.
  */
+/**
+ * Keep a free-form trailer value on one line. A worktree path may legally
+ * contain a newline, and a raw one would split the trailer block: the path
+ * would read back truncated, and the text after it would parse as a trailer of
+ * its own (an injected `Maestro-Checkpoint-Includes-Ignored: true` would make a
+ * restore run `clean -x` for a snapshot that never held the ignored files).
+ */
+export function singleLineTrailerValue(value: string): string {
+	return value.replace(/[\r\n]+/g, ' ');
+}
+
 export function formatCheckpointCommitMessage(input: CheckpointCommitMessageInput): string {
 	const t = CHECKPOINT_TRAILERS;
 	const lines = [
@@ -211,8 +231,8 @@ export function formatCheckpointCommitMessage(input: CheckpointCommitMessageInpu
 		`${t.id}: ${input.id}`,
 		`${t.indexTree}: ${input.indexTreeSha}`,
 		`${t.head}: ${input.headSha ?? ''}`,
-		`${t.branch}: ${input.branch ?? ''}`,
-		`${t.worktree}: ${input.worktreePath}`,
+		`${t.branch}: ${singleLineTrailerValue(input.branch ?? '')}`,
+		`${t.worktree}: ${singleLineTrailerValue(input.worktreePath)}`,
 		`${t.includesIgnored}: ${input.includesIgnored ? 'true' : 'false'}`,
 		`${t.origin}: ${input.origin}`,
 		`${t.created}: ${input.createdAt}`,
@@ -327,21 +347,14 @@ export function filterCheckpointsForWorktree(
 	checkpoints: GitCheckpoint[],
 	worktreePath: string
 ): GitCheckpoint[] {
-	const target = normalizeWorktreePath(worktreePath);
+	// Case is preserved on purpose. Both sides come from `git rev-parse
+	// --show-toplevel`, which spells a path the same way every time, and a
+	// case-sensitive filesystem can hold `/repo/App` and `/repo/app` as two
+	// worktrees: folding case would offer one tree's checkpoints for restore
+	// over the other. The target goes through `singleLineTrailerValue` because
+	// that is how the stored side was written.
+	const target = normalizeWorktreePath(singleLineTrailerValue(worktreePath));
 	return checkpoints.filter((c) => normalizeWorktreePath(c.worktreePath) === target);
-}
-
-/**
- * Compare worktree paths without caring about a trailing separator or the
- * case-insensitivity of Windows and macOS filesystems. `git rev-parse
- * --show-toplevel` and a session's stored `cwd` routinely differ on exactly
- * those, and a mismatch here hides every checkpoint the user just took.
- */
-export function normalizeWorktreePath(p: string): string {
-	return p
-		.replace(/[\\/]+$/, '')
-		.replace(/\\/g, '/')
-		.toLowerCase();
 }
 
 /** Human-readable one-liner for CLI list output and UI subtitles. */

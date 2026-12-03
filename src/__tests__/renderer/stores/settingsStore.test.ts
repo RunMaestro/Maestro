@@ -2307,6 +2307,33 @@ describe('settingsStore', () => {
 			expect(useSettingsStore.getState().webInterfaceAutoStart).toBe(false);
 		});
 
+		it('ignores non-boolean persisted Auto Run checkpoint flags', async () => {
+			// A truthy "false" would switch checkpoints on, and a non-boolean
+			// includeIgnored would read as on in the UI while createCheckpoint
+			// (which takes only a literal true) skipped the ignored files.
+			vi.mocked(window.maestro.settings.getAll).mockResolvedValue({
+				autoRunCheckpointsEnabled: 'false' as any,
+				autoRunCheckpointsIncludeIgnored: 1 as any,
+			});
+
+			await loadAllSettings();
+
+			expect(useSettingsStore.getState().autoRunCheckpointsEnabled).toBe(false);
+			expect(useSettingsStore.getState().autoRunCheckpointsIncludeIgnored).toBe(false);
+		});
+
+		it('loads boolean persisted Auto Run checkpoint flags', async () => {
+			vi.mocked(window.maestro.settings.getAll).mockResolvedValue({
+				autoRunCheckpointsEnabled: true,
+				autoRunCheckpointsIncludeIgnored: true,
+			});
+
+			await loadAllSettings();
+
+			expect(useSettingsStore.getState().autoRunCheckpointsEnabled).toBe(true);
+			expect(useSettingsStore.getState().autoRunCheckpointsIncludeIgnored).toBe(true);
+		});
+
 		it('migrates the pre-rename "default" icon theme id to flat', async () => {
 			useSettingsStore.setState({ fileExplorerIconTheme: 'rich' });
 			vi.mocked(window.maestro.settings.getAll).mockResolvedValue({

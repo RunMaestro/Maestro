@@ -425,15 +425,6 @@ export async function getCheckpoint(
 	return checkpoints.find((c) => c.id === id) ?? null;
 }
 
-export interface RestoreCheckpointOptions {
-	/**
-	 * Skip the automatic safety checkpoint. Only for a caller that has already
-	 * taken one - the point of restoring is that it is reversible, and the
-	 * safety snapshot is the entire reason it is.
-	 */
-	skipSafetyCheckpoint?: boolean;
-}
-
 /**
  * Restore the working tree to a checkpoint.
  *
@@ -441,11 +432,14 @@ export interface RestoreCheckpointOptions {
  * restores a TREE. Rewinding the branch too would turn "undo the last six hours
  * of edits" into "throw away six hours of commits", which is a different and
  * far more destructive operation than the one the user asked for.
+ *
+ * A safety checkpoint is ALWAYS taken first and there is no way to skip it:
+ * every restore is undoable, with no internal exception for a caller to grow
+ * into later.
  */
 export async function restoreCheckpoint(
 	target: CheckpointTarget,
-	id: string,
-	options: RestoreCheckpointOptions = {}
+	id: string
 ): Promise<RestoreCheckpointResult> {
 	if (!isValidCheckpointId(id)) {
 		return { success: false, error: `Invalid checkpoint id: ${id}` };
@@ -458,24 +452,21 @@ export async function restoreCheckpoint(
 
 	// Taken BEFORE anything is overwritten. If this fails the restore does not
 	// proceed: an irreversible restore is not the feature that was asked for.
-	let safetyCheckpoint: GitCheckpoint | undefined;
-	if (!options.skipSafetyCheckpoint) {
-		const safety = await createCheckpoint(target, {
-			label: `Before restoring "${checkpoint.label}"`,
-			// Match the checkpoint being restored. Restoring an ignored-inclusive
-			// checkpoint runs `clean -fdx` below, so the safety snapshot has to hold
-			// the ignored files that step is about to delete.
-			includeIgnored: checkpoint.includesIgnored,
-			origin: 'pre-restore',
-		});
-		if (!safety.success || !safety.checkpoint) {
-			return {
-				success: false,
-				error: `Could not take a safety checkpoint before restoring: ${safety.error ?? 'unknown error'}`,
-			};
-		}
-		safetyCheckpoint = safety.checkpoint;
+	const safety = await createCheckpoint(target, {
+		label: `Before restoring "${checkpoint.label}"`,
+		// Match the checkpoint being restored. Restoring an ignored-inclusive
+		// checkpoint runs `clean -fdx` below, so the safety snapshot has to hold
+		// the ignored files that step is about to delete.
+		includeIgnored: checkpoint.includesIgnored,
+		origin: 'pre-restore',
+	});
+	if (!safety.success || !safety.checkpoint) {
+		return {
+			success: false,
+			error: `Could not take a safety checkpoint before restoring: ${safety.error ?? 'unknown error'}`,
+		};
 	}
+	const safetyCheckpoint: GitCheckpoint = safety.checkpoint;
 
 	// `git clean` below is cwd-relative, so the whole restore runs from the
 	// worktree root. Restoring from a subdirectory would leave every file added
@@ -501,10 +492,26 @@ export async function restoreCheckpoint(
 	// Remove files created since the checkpoint. `-x` ONLY when the checkpoint
 	// captured ignored files - otherwise this would delete the .env and build
 	// output the snapshot never contained and cannot put back.
-	const cleanArgs = ['clean', '-fd', ...(checkpoint.includesIgnored ? ['-x'] : [])];
-	const clean = await run(root, cleanArgs);
+	const ignoredFlag = checkpoint.includesIgnored ? ['-x'] : [];
+	const clean = await run(root, ['clean', '-fd', ...ignoredFlag]);
 	if (clean.exitCode !== 0) {
 		return { success: false, safetyCheckpoint, error: failureText(clean, 'git clean failed') };
+	}
+
+	// A nested repository created after the checkpoint survives `clean -fd`:
+	// removing one takes a second `-f`. That is deliberately NOT passed. The
+	// safety checkpoint above recorded the nested repository only as a gitlink,
+	// so deleting it would destroy its files and history with nothing left to
+	// restore them from. List what a double-force clean WOULD remove (after the
+	// clean above, that is exactly the nested repositories) and report them, so
+	// the result never claims an exact match it did not achieve.
+	const nested = await run(root, ['clean', '-n', '-ffd', ...ignoredFlag]);
+	const keptNestedRepositories = nested.exitCode === 0 ? parseCleanDryRun(nested.stdout) : [];
+	if (keptNestedRepositories.length > 0) {
+		logger.warn('Restore left nested repositories in place', LOG_CONTEXT, {
+			checkpointId: id,
+			keptNestedRepositories,
+		});
 	}
 
 	// Rewind the staging area. Without this every file that was untracked at
@@ -524,7 +531,21 @@ export async function restoreCheckpoint(
 		safetyCheckpointId: safetyCheckpoint?.id,
 	});
 
-	return { success: true, safetyCheckpoint };
+	return {
+		success: true,
+		safetyCheckpoint,
+		...(keptNestedRepositories.length > 0 ? { keptNestedRepositories } : {}),
+	};
+}
+
+/** Paths from `git clean -n` output (`Would remove <path>`), trailing slash dropped. */
+function parseCleanDryRun(stdout: string): string[] {
+	const prefix = 'Would remove ';
+	return stdout
+		.split('\n')
+		.filter((line) => line.startsWith(prefix))
+		.map((line) => line.slice(prefix.length).replace(/\/$/, ''))
+		.filter((path) => path.length > 0);
 }
 
 /**

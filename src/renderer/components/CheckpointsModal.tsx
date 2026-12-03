@@ -46,7 +46,7 @@ export interface CheckpointsModalProps {
 }
 
 export function CheckpointsModal({ theme, data, onClose }: CheckpointsModalProps) {
-	const { sessionId, cwd, sshRemoteId, branch } = data;
+	const { sessionId, cwd, sshRemoteId, remoteCwd, branch } = data;
 	const { refreshGitStatus } = useGitDetail();
 
 	// Reachable by right-clicking any Left Bar row, so the target is often not
@@ -70,11 +70,11 @@ export function CheckpointsModal({ theme, data, onClose }: CheckpointsModalProps
 	 * anything held locally drifts from the repo.
 	 */
 	const reload = useCallback(async () => {
-		const result = await gitService.listCheckpoints(cwd, undefined, sshRemoteId);
+		const result = await gitService.listCheckpoints(cwd, undefined, sshRemoteId, remoteCwd);
 		setCheckpoints(result.checkpoints);
 		setError(result.success ? null : (result.error ?? 'Failed to list checkpoints'));
 		setLoading(false);
-	}, [cwd, sshRemoteId]);
+	}, [cwd, sshRemoteId, remoteCwd]);
 
 	useEffect(() => {
 		void reload();
@@ -94,7 +94,8 @@ export function CheckpointsModal({ theme, data, onClose }: CheckpointsModalProps
 		const result = await gitService.createCheckpoint(
 			cwd,
 			{ label: label.trim() || undefined, includeIgnored },
-			sshRemoteId
+			sshRemoteId,
+			remoteCwd
 		);
 		setBusy(null);
 		if (!result.success || !result.checkpoint) {
@@ -108,7 +109,7 @@ export function CheckpointsModal({ theme, data, onClose }: CheckpointsModalProps
 			title: 'Checkpoint created',
 			message: result.checkpoint.label,
 		});
-	}, [cwd, label, includeIgnored, sshRemoteId, reload]);
+	}, [cwd, label, includeIgnored, sshRemoteId, remoteCwd, reload]);
 
 	const handleRestore = useCallback(
 		(checkpoint: GitCheckpoint) => {
@@ -123,7 +124,12 @@ export function CheckpointsModal({ theme, data, onClose }: CheckpointsModalProps
 					void (async () => {
 						setBusy(checkpoint.id);
 						setError(null);
-						const result = await gitService.restoreCheckpoint(cwd, checkpoint.id, sshRemoteId);
+						const result = await gitService.restoreCheckpoint(
+							cwd,
+							checkpoint.id,
+							sshRemoteId,
+							remoteCwd
+						);
 						setBusy(null);
 						if (!result.success) {
 							setError(result.error || 'Failed to restore checkpoint');
@@ -133,18 +139,23 @@ export function CheckpointsModal({ theme, data, onClose }: CheckpointsModalProps
 						// The tree just changed underneath every git-derived widget in
 						// the app; without this the file badges keep showing the old diff.
 						await refreshGitStatus();
+						const kept = result.keptNestedRepositories ?? [];
+						const base = result.safetyCheckpoint
+							? `Restored "${checkpoint.label}". The previous state was saved as "${result.safetyCheckpoint.label}".`
+							: `Restored "${checkpoint.label}".`;
 						notifyToast({
-							color: 'green',
+							color: kept.length > 0 ? 'yellow' : 'green',
 							title: 'Checkpoint restored',
-							message: result.safetyCheckpoint
-								? `Restored "${checkpoint.label}". The previous state was saved as "${result.safetyCheckpoint.label}".`
-								: `Restored "${checkpoint.label}".`,
+							message:
+								kept.length > 0
+									? `${base} Nested git repositories created since were left in place: ${kept.join(', ')}.`
+									: base,
 						});
 					})();
 				},
 			});
 		},
-		[cwd, sshRemoteId, reload, refreshGitStatus]
+		[cwd, sshRemoteId, remoteCwd, reload, refreshGitStatus]
 	);
 
 	const handleDelete = useCallback(
@@ -156,7 +167,12 @@ export function CheckpointsModal({ theme, data, onClose }: CheckpointsModalProps
 				onConfirm: () => {
 					void (async () => {
 						setBusy(checkpoint.id);
-						const result = await gitService.deleteCheckpoint(cwd, checkpoint.id, sshRemoteId);
+						const result = await gitService.deleteCheckpoint(
+							cwd,
+							checkpoint.id,
+							sshRemoteId,
+							remoteCwd
+						);
 						setBusy(null);
 						if (!result.success) {
 							setError(result.error || 'Failed to delete checkpoint');
@@ -167,7 +183,7 @@ export function CheckpointsModal({ theme, data, onClose }: CheckpointsModalProps
 				},
 			});
 		},
-		[cwd, sshRemoteId, reload]
+		[cwd, sshRemoteId, remoteCwd, reload]
 	);
 
 	return (
@@ -235,7 +251,7 @@ export function CheckpointsModal({ theme, data, onClose }: CheckpointsModalProps
 				</label>
 				{branch && (
 					<div
-						className="flex items-center gap-1.5 text-[11px]"
+						className="flex items-center gap-1.5 text-xs-plus"
 						style={{ color: theme.colors.textDim }}
 					>
 						<GitBranch className="w-3 h-3" />
@@ -303,7 +319,7 @@ export function CheckpointsModal({ theme, data, onClose }: CheckpointsModalProps
 								{checkpoint.label}
 							</div>
 							<div
-								className="flex items-center gap-2 text-[11px] mt-0.5"
+								className="flex items-center gap-2 text-xs-plus mt-0.5"
 								style={{ color: theme.colors.textDim }}
 							>
 								<span>{formatRelativeTime(checkpoint.createdAt)}</span>

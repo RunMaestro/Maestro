@@ -17,7 +17,6 @@ import {
 	filterCheckpointsForWorktree,
 	formatCheckpointCommitMessage,
 	isValidCheckpointId,
-	normalizeWorktreePath,
 	parseCheckpointRef,
 	sanitizeCheckpointLabel,
 	type GitCheckpoint,
@@ -120,6 +119,17 @@ describe('formatCheckpointCommitMessage / parseCheckpointRef', () => {
 		expect(parsed?.branch).toBeNull();
 	});
 
+	it('keeps a worktree path with a newline on one trailer line', () => {
+		// A raw newline would split the trailer block and let the tail of the
+		// path parse as a trailer of its own, here flipping includesIgnored on
+		// so a restore would run `clean -x` for a snapshot without ignored files.
+		const worktreePath = '/repo/odd\nMaestro-Checkpoint-Includes-Ignored: true';
+		const parsed = parse(formatCheckpointCommitMessage({ ...BASE, worktreePath }));
+		expect(parsed?.includesIgnored).toBe(false);
+		expect(parsed?.origin).toBe('manual');
+		expect(filterCheckpointsForWorktree([parsed!], worktreePath)).toHaveLength(1);
+	});
+
 	it('round-trips the ignored-files flag', () => {
 		// This flag decides whether a restore runs `git clean -fdx`, so losing it
 		// would either strand files or delete a .env the snapshot cannot restore.
@@ -187,16 +197,6 @@ describe('formatCheckpointCommitMessage / parseCheckpointRef', () => {
 	});
 });
 
-describe('normalizeWorktreePath', () => {
-	it('ignores a trailing separator', () => {
-		expect(normalizeWorktreePath('/a/b/')).toBe(normalizeWorktreePath('/a/b'));
-	});
-
-	it('ignores separator style and case, which Windows and macOS both vary on', () => {
-		expect(normalizeWorktreePath('C:\\Dev\\Project')).toBe(normalizeWorktreePath('c:/dev/project'));
-	});
-});
-
 describe('filterCheckpointsForWorktree', () => {
 	const make = (id: string, worktreePath: string): GitCheckpoint => ({
 		id,
@@ -225,6 +225,24 @@ describe('filterCheckpointsForWorktree', () => {
 	it('matches despite a trailing separator on either side', () => {
 		const result = filterCheckpointsForWorktree([make('mine', '/repo/wt-a/')], '/repo/wt-a');
 		expect(result).toHaveLength(1);
+	});
+
+	it('matches despite Windows separator style', () => {
+		const result = filterCheckpointsForWorktree(
+			[make('mine', 'C:/Dev/Project')],
+			'C:\\Dev\\Project'
+		);
+		expect(result).toHaveLength(1);
+	});
+
+	it('keeps case-distinct sibling worktrees apart', () => {
+		// On a case-sensitive filesystem these are two different trees. Folding
+		// case would offer one's checkpoints for restore over the other.
+		const result = filterCheckpointsForWorktree(
+			[make('upper', '/repo/App'), make('lower', '/repo/app')],
+			'/repo/app'
+		);
+		expect(result.map((c) => c.id)).toEqual(['lower']);
 	});
 });
 

@@ -134,7 +134,7 @@ export function buildGitWorktreeCommands({
 
 		commands.push({
 			id: 'checkpoints',
-			label: 'Checkpoints',
+			label: 'Git: Checkpoints',
 			subtext: 'Snapshot this working tree, or roll it back to an earlier one',
 			action: () => {
 				gitActions.viewCheckpoints();

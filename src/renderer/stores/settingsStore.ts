@@ -2844,13 +2844,15 @@ export async function loadAllSettings(): Promise<void> {
 		if (allSettings['dotfilesToggleHidden'] !== undefined)
 			patch.dotfilesToggleHidden = allSettings['dotfilesToggleHidden'] as boolean;
 
-		if (allSettings['autoRunCheckpointsEnabled'] !== undefined)
-			patch.autoRunCheckpointsEnabled = allSettings['autoRunCheckpointsEnabled'] as boolean;
+		// Booleans only: a hand-edited `"false"` is truthy and would switch
+		// checkpoints on, and a non-boolean includeIgnored would show as on in the
+		// UI while `createCheckpoint` (which takes only a literal `true`) skipped
+		// the ignored files. Anything else keeps the default.
+		if (typeof allSettings['autoRunCheckpointsEnabled'] === 'boolean')
+			patch.autoRunCheckpointsEnabled = allSettings['autoRunCheckpointsEnabled'];
 
-		if (allSettings['autoRunCheckpointsIncludeIgnored'] !== undefined)
-			patch.autoRunCheckpointsIncludeIgnored = allSettings[
-				'autoRunCheckpointsIncludeIgnored'
-			] as boolean;
+		if (typeof allSettings['autoRunCheckpointsIncludeIgnored'] === 'boolean')
+			patch.autoRunCheckpointsIncludeIgnored = allSettings['autoRunCheckpointsIncludeIgnored'];
 
 		if (allSettings['autoRunInactivityTimeoutMin'] !== undefined)
 			patch.autoRunInactivityTimeoutMin = allSettings['autoRunInactivityTimeoutMin'] as number;

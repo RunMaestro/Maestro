@@ -15,7 +15,14 @@
 // ref-backed rather than a copy of the tree.
 
 import { withMaestroClient, resolveTargetSessionId } from '../services/maestro-client';
-import { describeCheckpointOrigin, type GitCheckpoint } from '../../shared/gitCheckpoints';
+import {
+	describeCheckpointOrigin,
+	type CheckpointListResult,
+	type CheckpointResult,
+	type DeleteCheckpointResult,
+	type GitCheckpoint,
+	type RestoreCheckpointResult,
+} from '../../shared/gitCheckpoints';
 
 interface CheckpointOptions {
 	agent?: string;
@@ -55,11 +62,7 @@ export async function worktreeCheckpointCreate(options: CheckpointOptions): Prom
 
 	try {
 		const result = await withMaestroClient((client) =>
-			client.sendCommand<{
-				success: boolean;
-				checkpoint?: GitCheckpoint;
-				error?: string;
-			}>(
+			client.sendCommand<CheckpointResult>(
 				{
 					type: 'worktree_checkpoint_create',
 					sessionId,
@@ -94,11 +97,7 @@ export async function worktreeCheckpointList(options: CheckpointOptions): Promis
 
 	try {
 		const result = await withMaestroClient((client) =>
-			client.sendCommand<{
-				success: boolean;
-				checkpoints?: GitCheckpoint[];
-				error?: string;
-			}>(
+			client.sendCommand<CheckpointListResult>(
 				{
 					type: 'worktree_checkpoint_list',
 					sessionId,
@@ -112,7 +111,12 @@ export async function worktreeCheckpointList(options: CheckpointOptions): Promis
 			return fail(json, result.error || 'Failed to list checkpoints');
 		}
 
-		const checkpoints = result.checkpoints ?? [];
+		// The contract says `checkpoints` is always present on success. A reply
+		// without it is a transport regression, not an empty list.
+		if (!Array.isArray(result.checkpoints)) {
+			return fail(json, 'Malformed reply from Maestro: no checkpoint list');
+		}
+		const checkpoints = result.checkpoints;
 		if (json) {
 			console.log(JSON.stringify({ success: true, checkpoints }));
 			return;
@@ -144,11 +148,7 @@ export async function worktreeCheckpointRestore(
 
 	try {
 		const result = await withMaestroClient((client) =>
-			client.sendCommand<{
-				success: boolean;
-				safetyCheckpoint?: GitCheckpoint;
-				error?: string;
-			}>(
+			client.sendCommand<RestoreCheckpointResult>(
 				{
 					type: 'worktree_checkpoint_restore',
 					sessionId,
@@ -164,7 +164,11 @@ export async function worktreeCheckpointRestore(
 
 		if (json) {
 			console.log(
-				JSON.stringify({ success: true, safetyCheckpoint: result.safetyCheckpoint ?? null })
+				JSON.stringify({
+					success: true,
+					safetyCheckpoint: result.safetyCheckpoint ?? null,
+					keptNestedRepositories: result.keptNestedRepositories ?? [],
+				})
 			);
 		} else {
 			console.log(`Restored checkpoint ${checkpointId.trim()}`);
@@ -175,6 +179,12 @@ export async function worktreeCheckpointRestore(
 				console.log(`  Previous state saved as ${result.safetyCheckpoint.id}`);
 				console.log(
 					`  Undo with: maestro-cli worktree checkpoint restore ${result.safetyCheckpoint.id}`
+				);
+			}
+			const kept = result.keptNestedRepositories ?? [];
+			if (kept.length > 0) {
+				console.log(
+					`  Left in place (nested git repositories created after the checkpoint): ${kept.join(', ')}`
 				);
 			}
 		}
@@ -195,7 +205,7 @@ export async function worktreeCheckpointDelete(
 
 	try {
 		const result = await withMaestroClient((client) =>
-			client.sendCommand<{ success: boolean; error?: string }>(
+			client.sendCommand<DeleteCheckpointResult>(
 				{
 					type: 'worktree_checkpoint_delete',
 					sessionId,

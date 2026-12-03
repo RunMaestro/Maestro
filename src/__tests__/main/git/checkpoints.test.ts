@@ -289,6 +289,38 @@ describe('restoreCheckpoint', () => {
 		expect(read('tracked.txt')).toBe('work I did not mean to discard\n');
 	});
 
+	it('keeps a nested repository created after the checkpoint, and says so', async () => {
+		// The checkpoint (and the safety checkpoint) can only record a nested
+		// repository as a gitlink, never its files or history, so deleting it
+		// would be the one restore step nothing could undo. It stays, and the
+		// result names it rather than claiming an exact match.
+		const created = await createCheckpoint({ cwd: repo });
+		const nested = path.join(repo, 'nested-lib');
+		fs.mkdirSync(nested, { recursive: true });
+		// A cloned repo, so it has a commit checked out: git refuses to record an
+		// embedded repository with none, and the safety checkpoint needs to.
+		const nestedGit = (...args: string[]) => execFileSync('git', args, { cwd: nested });
+		nestedGit('init', '-q', '.');
+		fs.writeFileSync(path.join(nested, 'own.txt'), 'nested work\n');
+		nestedGit('add', '.');
+		nestedGit('-c', 'user.email=t@example.com', '-c', 'user.name=T', 'commit', '-qm', 'nested');
+		write('stray.txt', 'plain untracked file\n');
+
+		const result = await restoreCheckpoint({ cwd: repo }, created.checkpoint!.id);
+
+		expect(result.success).toBe(true);
+		expect(exists('stray.txt')).toBe(false);
+		expect(exists('nested-lib/own.txt')).toBe(true);
+		expect(result.keptNestedRepositories).toEqual(['nested-lib']);
+	});
+
+	it('reports no kept nested repositories for an ordinary restore', async () => {
+		const created = await createCheckpoint({ cwd: repo });
+		write('stray.txt', 'plain untracked file\n');
+		const result = await restoreCheckpoint({ cwd: repo }, created.checkpoint!.id);
+		expect(result.keptNestedRepositories).toBeUndefined();
+	});
+
 	it('does not delete ignored files when the checkpoint did not capture them', async () => {
 		// The dangerous case. `git clean -fdx` here would wipe a .env and
 		// node_modules the snapshot never held and cannot put back.

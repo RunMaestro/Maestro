@@ -105,6 +105,17 @@ export function resolveGitSshRemoteId(session: Session): string | undefined {
 	);
 }
 
+/**
+ * Resolve the working directory on the SSH host for an agent, when it has one
+ * of its own (a per-agent working-dir override). `undefined` for a local agent
+ * and for a remote one with no override: the main-process git handlers then
+ * fall back to `cwd`.
+ */
+export function resolveGitRemoteCwd(session: Session): string | undefined {
+	if (!resolveGitSshRemoteId(session)) return undefined;
+	return session.remoteCwd || session.sessionSshRemoteConfig?.workingDirOverride || undefined;
+}
+
 export function useGitAgentActions(session: Session | null | undefined): GitAgentActions {
 	const { getBranchInfo } = useGitBranch();
 	const { getFileDetails, refreshGitStatus } = useGitDetail();
@@ -134,6 +145,7 @@ export function useGitAgentActions(session: Session | null | undefined): GitAgen
 			sessionId: session.id,
 			cwd: resolveGitCwd(session),
 			sshRemoteId: resolveGitSshRemoteId(session),
+			remoteCwd: resolveGitRemoteCwd(session),
 		};
 	}, [
 		session?.id,
@@ -141,8 +153,10 @@ export function useGitAgentActions(session: Session | null | undefined): GitAgen
 		session?.shellCwd,
 		session?.cwd,
 		session?.sshRemoteId,
+		session?.remoteCwd,
 		session?.sessionSshRemoteConfig?.enabled,
 		session?.sessionSshRemoteConfig?.remoteId,
+		session?.sessionSshRemoteConfig?.workingDirOverride,
 	]);
 
 	const branch = branchInfo?.branch || session?.worktreeBranch || undefined;
@@ -231,6 +245,7 @@ export function useGitAgentActions(session: Session | null | undefined): GitAgen
 			sessionId: target.sessionId,
 			cwd: target.cwd,
 			sshRemoteId: target.sshRemoteId,
+			remoteCwd: target.remoteCwd,
 			branch,
 		});
 	}, [target, branch]);

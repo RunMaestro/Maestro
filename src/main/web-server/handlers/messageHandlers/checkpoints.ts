@@ -179,6 +179,7 @@ export async function handleCheckpointRestore(
 		type: 'worktree_checkpoint_restore_result',
 		success: result.success,
 		safetyCheckpoint: result.safetyCheckpoint,
+		keptNestedRepositories: result.keptNestedRepositories,
 		error: result.error,
 		requestId: message.requestId,
 	});

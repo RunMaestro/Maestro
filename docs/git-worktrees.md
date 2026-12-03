@@ -52,7 +52,7 @@ maestro-cli worktree checkpoint delete <checkpoint-id> -a my-agent
 
 ### Auto Run checkpoints
 
-**Settings -> General -> Auto Run Checkpoints** can take a checkpoint at every Auto Run task boundary, so a long playbook can be rewound to any completed step. It is off by default: a snapshot per task is cheap but not free, and the payoff only shows up on a run left unattended for hours.
+**Settings -> General -> Auto Run Checkpoints** can take a checkpoint after every Auto Run pass that completes a task, so a long playbook can be rewound to the end of any pass. Tasks ticked in the same pass share one checkpoint. It is off by default: a snapshot per pass is cheap but not free, and the payoff only shows up on a run left unattended for hours.
 
 ## Git Log Viewer
 

@@ -226,7 +226,7 @@ export const GENERAL_SETTINGS: SearchableSetting[] = [
 		tabLabel: 'General',
 		label: 'Auto Run Checkpoints',
 		description:
-			'Snapshot the working tree at each Auto Run task boundary so a long playbook can be rewound to any completed step. Off by default. Ref-backed git snapshots, not copies of your files',
+			'Snapshot the working tree after each Auto Run pass that completes a task, so a long playbook can be rewound to the end of any pass. Off by default. Ref-backed git snapshots, not copies of your files',
 		keywords: [
 			'autorun',
 			'auto run',

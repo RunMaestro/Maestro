@@ -49,14 +49,14 @@ export function AutoRunCheckpointsSection({
 				</div>
 				<div className="text-xs opacity-70 mt-0.5 mb-2">
 					{autoRunCheckpointsEnabled
-						? 'A checkpoint is taken after each completed task. Useful for runs left unattended for hours.'
+						? 'A checkpoint is taken after each Auto Run pass that completes a task. Tasks ticked in the same pass share one checkpoint. Useful for runs left unattended for hours.'
 						: 'Off. Take checkpoints by hand from the branch pill, or turn this on for long unattended runs.'}
 				</div>
 
 				<ToggleButtonGroup
 					options={[
 						{ value: 'off' as const, label: 'Off' },
-						{ value: 'on' as const, label: 'Every Task' },
+						{ value: 'on' as const, label: 'Every Pass' },
 					]}
 					value={autoRunCheckpointsEnabled ? 'on' : 'off'}
 					onChange={(value) => setAutoRunCheckpointsEnabled(value === 'on')}
@@ -84,7 +84,7 @@ export function AutoRunCheckpointsSection({
 								    is named here rather than left to be discovered. */}
 								<span>
 									In a repo that ignores large build output or dependencies, this snapshots all of
-									it on every task. Turn it on when ignored files are real state (a .env, a local
+									it on every pass. Turn it on when ignored files are real state (a .env, a local
 									database), not derivable output.
 								</span>
 							</div>
