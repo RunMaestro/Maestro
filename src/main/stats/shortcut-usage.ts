@@ -1,14 +1,21 @@
 /**
  * Shortcut Usage Stats Operations
  *
- * Tracks the count of keyboard shortcut firings per local-time day for the
- * Usage Dashboard. The renderer increments via UPSERT every time a shortcut
- * fires, and the dashboard queries an ascending date series for charting.
+ * Tracks keyboard shortcut firings per local-time day for the Usage Dashboard,
+ * in two tables written together:
+ * - `shortcut_usage_daily`: the day's total, every firing.
+ * - `shortcut_usage_by_id` (v14): the day's count per shortcut id, for firings
+ *   that name the shortcut. Older rows predate it, so its totals can be lower
+ *   than the daily table's for the same range.
  */
 
 import type Database from 'better-sqlite3';
-import type { ShortcutUsageDay, StatsTimeRange } from '../../shared/stats-types';
-import { getTimeRangeStart, LOG_CONTEXT, StatementCache } from './utils';
+import type {
+	ShortcutUsageByShortcut,
+	ShortcutUsageDay,
+	StatsTimeRange,
+} from '../../shared/stats-types';
+import { LOG_CONTEXT, StatementCache, rangeStartYmd, toLocalYmd } from './utils';
 import { logger } from '../utils/logger';
 
 const stmtCache = new StatementCache();
@@ -17,6 +24,12 @@ const UPSERT_SQL = `
   INSERT INTO shortcut_usage_daily (date, count)
   VALUES (?, 1)
   ON CONFLICT(date) DO UPDATE SET count = count + 1
+`;
+
+const UPSERT_BY_ID_SQL = `
+  INSERT INTO shortcut_usage_by_id (date, shortcut_id, count)
+  VALUES (?, ?, 1)
+  ON CONFLICT(date, shortcut_id) DO UPDATE SET count = count + 1
 `;
 
 const SELECT_RANGE_SQL = `
@@ -32,39 +45,32 @@ const SELECT_TOTAL_SQL = `
   WHERE date >= ?
 `;
 
-/**
- * Convert a Unix timestamp (ms) to a YYYY-MM-DD bucket using the local
- * timezone - matches the convention used by other byDay aggregations.
- */
-function toLocalYmd(timestamp: number): string {
-	const d = new Date(timestamp);
-	const yyyy = d.getFullYear();
-	const mm = String(d.getMonth() + 1).padStart(2, '0');
-	const dd = String(d.getDate()).padStart(2, '0');
-	return `${yyyy}-${mm}-${dd}`;
-}
+const SELECT_BY_SHORTCUT_SQL = `
+  SELECT shortcut_id, SUM(count) as count
+  FROM shortcut_usage_by_id
+  WHERE date >= ?
+  GROUP BY shortcut_id
+  ORDER BY count DESC, shortcut_id ASC
+`;
 
 /**
- * Convert a StatsTimeRange to its YYYY-MM-DD lower bound. The all-time range
- * resolves to '0000-01-01' so the SELECT picks up every row.
- */
-function rangeStartYmd(range: StatsTimeRange): string {
-	if (range === 'all') {
-		return '0000-01-01';
-	}
-	return toLocalYmd(getTimeRangeStart(range));
-}
-
-/**
- * Increment the daily counter for the date containing `firedAt`.
+ * Increment the daily counter for the date containing `firedAt`, and the
+ * per-shortcut counter when `shortcutId` is given.
  *
  * Returns the YYYY-MM-DD bucket that was incremented. Bucketing happens in
  * JS rather than SQL so the date string is unambiguous to callers and tests.
  */
-export function incrementShortcutUsage(db: Database.Database, firedAt: number): string {
+export function incrementShortcutUsage(
+	db: Database.Database,
+	firedAt: number,
+	shortcutId?: string
+): string {
 	const date = toLocalYmd(firedAt);
-	const stmt = stmtCache.get(db, UPSERT_SQL);
-	stmt.run(date);
+	const id = typeof shortcutId === 'string' ? shortcutId.trim() : '';
+	db.transaction(() => {
+		stmtCache.get(db, UPSERT_SQL).run(date);
+		if (id) stmtCache.get(db, UPSERT_BY_ID_SQL).run(date, id);
+	})();
 	return date;
 }
 
@@ -90,6 +96,22 @@ export function getShortcutUsageTotal(db: Database.Database, range: StatsTimeRan
 	const stmt = stmtCache.get(db, SELECT_TOTAL_SQL);
 	const row = stmt.get(startDate) as { total: number } | undefined;
 	return row?.total ?? 0;
+}
+
+/**
+ * Firings per shortcut id within a time range, most used first. Only firings
+ * recorded since v14 carry an id.
+ */
+export function getShortcutUsageByShortcut(
+	db: Database.Database,
+	range: StatsTimeRange
+): ShortcutUsageByShortcut[] {
+	const startDate = rangeStartYmd(range);
+	const rows = stmtCache.get(db, SELECT_BY_SHORTCUT_SQL).all(startDate) as Array<{
+		shortcut_id: string;
+		count: number;
+	}>;
+	return rows.map((row) => ({ shortcutId: row.shortcut_id, count: row.count }));
 }
 
 /**

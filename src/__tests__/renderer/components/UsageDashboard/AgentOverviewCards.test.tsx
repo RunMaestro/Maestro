@@ -5,8 +5,10 @@
  * - Renders one card per non-terminal session
  * - Status dot color reflects session state (idle/busy/error/other)
  * - Worktree children show the WT badge, dashed border, and branch row
- * - Query count comes from bySessionByDay when present, falls back to byAgent
- * - Sparklines render with per-session counts (accent color for worktrees)
+ * - Query count comes from the agent's own bySessionByDay rows only (no
+ *   provider-total fallback)
+ * - Sparklines cover the last 7 calendar days, zero-filled
+ * - The default sort is Queries
  * - Empty / terminal-only session arrays render nothing
  * - Staggered card-enter animation delays are applied
  * - The fuzzy agent filter narrows cards live and clears from the ESC pill
@@ -63,24 +65,24 @@ const buildSession = (overrides: Partial<Session>): Session =>
 		...overrides,
 	}) as Session;
 
-const buildData = (overrides: Partial<StatsAggregation> = {}): StatsAggregation => ({
-	totalQueries: 0,
-	totalDuration: 0,
-	avgDuration: 0,
-	byAgent: {},
-	bySource: { user: 0, auto: 0 },
-	byLocation: { local: 0, remote: 0 },
-	byDay: [],
-	byHour: [],
-	totalSessions: 0,
-	sessionsByAgent: {},
-	sessionsByDay: [],
-	avgSessionDuration: 0,
-	byAgentByDay: {},
-	bySessionByDay: {},
-	bySessionSource: {},
-	...overrides,
-});
+const buildData = (overrides: Partial<StatsAggregation> = {}): StatsAggregation =>
+	({
+		totalQueries: 0,
+		totalDuration: 0,
+		avgDuration: 0,
+		byAgent: {},
+		bySource: { user: 0, auto: 0 },
+		byLocation: { local: 0, remote: 0 },
+		byDay: [],
+		byHour: [],
+		totalSessions: 0,
+		byAgentByDay: {},
+		bySessionByDay: {},
+		bySessionSource: {},
+		bySessionLastQuery: {},
+		window: { startYmd: '2024-12-15', endYmd: '2024-12-21' },
+		...overrides,
+	}) as StatsAggregation;
 
 describe('AgentOverviewCards', () => {
 	beforeEach(() => {
@@ -180,7 +182,9 @@ describe('AgentOverviewCards', () => {
 			screen.getByText(name).closest('[data-testid="agent-card"]') as HTMLElement;
 
 		const worktreeCard = cardByName('Worktree One');
-		expect(worktreeCard.querySelector('[data-testid="agent-card-wt-badge"]')).not.toBeNull();
+		expect(
+			worktreeCard.querySelector('[data-testid="agent-card-wt-badge"]')?.getAttribute('title')
+		).toBe('Git worktree');
 		expect(worktreeCard.querySelector('[data-testid="agent-card-branch"]')?.textContent).toBe(
 			'feature/awesome'
 		);
@@ -212,7 +216,8 @@ describe('AgentOverviewCards', () => {
 		expect(screen.getByTestId('agent-card-query-count').textContent).toBe('20');
 	});
 
-	it('falls back to byAgent[toolType] when bySessionByDay has no entry', () => {
+	it('shows 0, not the provider total, for the only agent of a provider with no rows', () => {
+		// The provider's 42 queries belong to other (possibly deleted) agents.
 		const sessions: Session[] = [buildSession({ id: 's1', name: 'Alpha' })];
 		const data = buildData({
 			byAgent: { 'claude-code': { count: 42, duration: 0 } },
@@ -220,7 +225,34 @@ describe('AgentOverviewCards', () => {
 
 		render(<AgentOverviewCards sessions={sessions} data={data} theme={theme} />);
 
-		expect(screen.getByTestId('agent-card-query-count').textContent).toBe('42');
+		expect(screen.getByTestId('agent-card-query-count').textContent).toBe('0');
+	});
+
+	it('keeps the count when a group filter leaves one agent of a provider', () => {
+		const sessions: Session[] = [
+			buildSession({ id: 's1', name: 'Alpha', groupId: 'g1' }),
+			buildSession({ id: 's2', name: 'Beta', groupId: 'g2' }),
+		];
+		const data = buildData({
+			byAgent: { 'claude-code': { count: 42, duration: 0 } },
+			bySessionByDay: { s2: [{ date: '2024-12-21', count: 42, duration: 0 }] },
+		});
+
+		render(
+			<AgentOverviewCards
+				sessions={sessions}
+				data={data}
+				theme={theme}
+				groups={[
+					{ id: 'g1', name: 'One' },
+					{ id: 'g2', name: 'Two' },
+				]}
+			/>
+		);
+		fireEvent.click(screen.getByLabelText('Filter agents by group'));
+		fireEvent.click(screen.getByRole('option', { name: 'One' }));
+
+		expect(screen.getByTestId('agent-card-query-count').textContent).toBe('0');
 	});
 
 	it('shows 0 instead of duplicating the provider total when multiple sessions share a provider', () => {
@@ -269,132 +301,20 @@ describe('AgentOverviewCards', () => {
 		expect(card.querySelector('[data-testid="sparkline-empty"]')).not.toBeNull();
 	});
 
-	describe('Drill-down filter highlight', () => {
-		it('does not highlight any card when activeFilterKey is null', () => {
-			const sessions: Session[] = [
-				buildSession({ id: 's1', name: 'Alpha', toolType: 'claude-code' }),
-				buildSession({ id: 's2', name: 'Beta', toolType: 'codex' }),
-			];
-
-			render(
-				<AgentOverviewCards
-					sessions={sessions}
-					data={buildData()}
-					theme={theme}
-					activeFilterKey={null}
-				/>
-			);
-
-			const cards = screen.getAllByTestId('agent-card');
-			cards.forEach((card) => {
-				expect(card.dataset.selected).toBeUndefined();
-				expect(card.style.border).not.toContain('2px');
-			});
+	it('zero-fills the sparkline over the last 7 calendar days', () => {
+		// One active day 30 days before the window end: outside the 7-day window,
+		// so the sparkline is flat even though the count covers it.
+		const sessions: Session[] = [buildSession({ id: 's1', name: 'Alpha' })];
+		const data = buildData({
+			bySessionByDay: { s1: [{ date: '2024-11-21', count: 5, duration: 0 }] },
+			window: { startYmd: '2024-11-01', endYmd: '2024-12-21' },
 		});
 
-		it('highlights only the parent card whose toolType matches a provider key', () => {
-			const sessions: Session[] = [
-				buildSession({ id: 's1', name: 'Claude', toolType: 'claude-code' }),
-				buildSession({ id: 's2', name: 'Codex', toolType: 'codex' }),
-				buildSession({
-					id: 's3',
-					name: 'Claude WT',
-					toolType: 'claude-code',
-					parentSessionId: 's1',
-					worktreeBranch: 'feature/x',
-				}),
-			];
+		render(<AgentOverviewCards sessions={sessions} data={data} theme={theme} />);
 
-			render(
-				<AgentOverviewCards
-					sessions={sessions}
-					data={buildData()}
-					theme={theme}
-					activeFilterKey="claude-code"
-				/>
-			);
-
-			const cardByName = (name: string) =>
-				screen.getByText(name).closest('[data-testid="agent-card"]') as HTMLElement;
-
-			// Parent claude-code card should be selected
-			const parent = cardByName('Claude');
-			expect(parent.dataset.selected).toBe('true');
-			expect(parent.style.border).toBe(`2px solid ${hexToRgb(theme.colors.accent)}`);
-			// codex card should not be selected
-			expect(cardByName('Codex').dataset.selected).toBeUndefined();
-			// Worktree of claude-code should NOT match the bare provider key
-			const worktree = cardByName('Claude WT');
-			expect(worktree.dataset.selected).toBeUndefined();
-			expect(worktree.style.border).toContain('dashed');
-		});
-
-		it('highlights only worktree cards when filter key has __worktree suffix', () => {
-			const sessions: Session[] = [
-				buildSession({ id: 'p1', name: 'Claude Parent', toolType: 'claude-code' }),
-				buildSession({
-					id: 'wt1',
-					name: 'Claude WT',
-					toolType: 'claude-code',
-					parentSessionId: 'p1',
-					worktreeBranch: 'feature/x',
-				}),
-			];
-
-			render(
-				<AgentOverviewCards
-					sessions={sessions}
-					data={buildData()}
-					theme={theme}
-					activeFilterKey="claude-code__worktree"
-				/>
-			);
-
-			const cards = screen.getAllByTestId('agent-card');
-			// Parent should NOT be highlighted by the worktree key
-			expect(cards[0].dataset.selected).toBeUndefined();
-			// Worktree card should be highlighted
-			expect(cards[1].dataset.selected).toBe('true');
-			expect(cards[1].style.border).toBe(`2px solid ${hexToRgb(theme.colors.accent)}`);
-		});
-
-		it('highlights a single card when filter key matches the session id', () => {
-			const sessions: Session[] = [
-				buildSession({ id: 's1', name: 'Alpha', toolType: 'claude-code' }),
-				buildSession({ id: 's2', name: 'Beta', toolType: 'claude-code' }),
-			];
-
-			render(
-				<AgentOverviewCards
-					sessions={sessions}
-					data={buildData()}
-					theme={theme}
-					activeFilterKey="s2"
-				/>
-			);
-
-			const cards = screen.getAllByTestId('agent-card');
-			expect(cards[0].dataset.selected).toBeUndefined();
-			expect(cards[1].dataset.selected).toBe('true');
-		});
-
-		it('highlights nothing when the filter key does not match any session', () => {
-			const sessions: Session[] = [
-				buildSession({ id: 's1', name: 'Alpha', toolType: 'claude-code' }),
-			];
-
-			render(
-				<AgentOverviewCards
-					sessions={sessions}
-					data={buildData()}
-					theme={theme}
-					activeFilterKey="opencode"
-				/>
-			);
-
-			const cards = screen.getAllByTestId('agent-card');
-			expect(cards[0].dataset.selected).toBeUndefined();
-		});
+		const card = screen.getByTestId('agent-card');
+		expect(card.querySelector('[data-testid="sparkline-empty"]')).not.toBeNull();
+		expect(screen.getByTestId('agent-card-query-count').textContent).toBe('5');
 	});
 
 	describe('Created / age', () => {
@@ -442,6 +362,57 @@ describe('AgentOverviewCards', () => {
 		});
 	});
 
+	describe('Recent / last query', () => {
+		it('sorts cards by last query descending and sinks agents with none', () => {
+			const now = Date.now();
+			const sessions: Session[] = [
+				buildSession({ id: 's1', name: 'Stale', createdAt: now }),
+				buildSession({ id: 's2', name: 'Fresh', createdAt: now }),
+				buildSession({ id: 's3', name: 'Never', createdAt: now }),
+			];
+			const data = buildData({
+				bySessionLastQuery: { s1: now - 86_400_000, s2: now - 60_000 },
+			});
+
+			render(<AgentOverviewCards sessions={sessions} data={data} theme={theme} />);
+
+			fireEvent.click(screen.getByTestId('agent-overview-sort-recent'));
+
+			const cards = screen.getAllByTestId('agent-card');
+			expect(cards[0].textContent).toContain('Fresh');
+			expect(cards[1].textContent).toContain('Stale');
+			expect(cards[2].textContent).toContain('Never');
+		});
+
+		it('swaps the corner badge from age to last query and highlights it', () => {
+			const now = Date.now();
+			const sessions: Session[] = [
+				buildSession({ id: 's1', name: 'Alpha', createdAt: now - 3 * 86_400_000 }),
+			];
+			const data = buildData({ bySessionLastQuery: { s1: now - 5 * 60_000 } });
+
+			render(<AgentOverviewCards sessions={sessions} data={data} theme={theme} />);
+			expect(screen.getByTestId('agent-card-age').textContent).toBe('3d');
+
+			fireEvent.click(screen.getByTestId('agent-overview-sort-recent'));
+
+			const age = screen.getByTestId('agent-card-age') as HTMLElement;
+			expect(age.textContent).toBe('5m');
+			expect(age.dataset.highlighted).toBe('true');
+		});
+
+		it('drops the corner badge when the agent has no query in range', () => {
+			const sessions: Session[] = [
+				buildSession({ id: 's1', name: 'Alpha', createdAt: Date.now() - 86_400_000 }),
+			];
+
+			render(<AgentOverviewCards sessions={sessions} data={buildData()} theme={theme} />);
+			fireEvent.click(screen.getByTestId('agent-overview-sort-recent'));
+
+			expect(screen.queryByTestId('agent-card-age')).toBeNull();
+		});
+	});
+
 	describe('Auto % column', () => {
 		it('renders the auto-source share for each session from bySessionSource', () => {
 			const sessions: Session[] = [
@@ -466,12 +437,12 @@ describe('AgentOverviewCards', () => {
 			expect(pctIn('Beta').textContent).toBe('20%');
 		});
 
-		it('shows an em-dash when the session has no recorded queries', () => {
+		it('shows a hyphen placeholder when the session has no recorded queries', () => {
 			const sessions: Session[] = [buildSession({ id: 's1', name: 'Alpha' })];
 
 			render(<AgentOverviewCards sessions={sessions} data={buildData()} theme={theme} />);
 
-			expect(screen.getByTestId('agent-card-auto-pct').textContent).toBe('—');
+			expect(screen.getByTestId('agent-card-auto-pct').textContent).toBe('-');
 		});
 
 		it('sorts cards by auto % descending and sinks no-data sessions to the bottom', () => {
@@ -499,12 +470,31 @@ describe('AgentOverviewCards', () => {
 	});
 
 	describe('Sort highlight', () => {
-		it('does not highlight any stat under the default Name sort', () => {
+		it('defaults to the Queries sort and highlights the query count', () => {
+			const sessions: Session[] = [
+				buildSession({ id: 's1', name: 'Alpha' }),
+				buildSession({ id: 's2', name: 'Beta' }),
+			];
+			const data = buildData({
+				bySessionByDay: { s2: [{ date: '2024-12-21', count: 3, duration: 0 }] },
+			});
+
+			render(<AgentOverviewCards sessions={sessions} data={data} theme={theme} />);
+
+			const names = screen.getAllByTestId('agent-card').map((c) => c.textContent);
+			expect(names[0]).toContain('Beta');
+			expect(
+				(screen.getAllByTestId('agent-card-query-count')[0] as HTMLElement).dataset.highlighted
+			).toBe('true');
+		});
+
+		it('does not highlight any stat under the Name sort', () => {
 			const sessions: Session[] = [
 				buildSession({ id: 's1', name: 'Alpha', createdAt: Date.now() - 60_000 }),
 			];
 
 			render(<AgentOverviewCards sessions={sessions} data={buildData()} theme={theme} />);
+			fireEvent.click(screen.getByTestId('agent-overview-sort-name'));
 
 			expect(
 				(screen.getByTestId('agent-card-query-count') as HTMLElement).dataset.highlighted
@@ -644,12 +634,13 @@ describe('AgentOverviewCards', () => {
 			expect(names[0]).toContain('acappella');
 		});
 
-		it('ranks the best match first under the default Name sort', () => {
+		it('ranks the best match first under the Name sort', () => {
 			const sessions: Session[] = [
 				buildSession({ id: 's1', name: 'Backups' }),
 				buildSession({ id: 's2', name: 'Bug Bounty' }),
 			];
 			render(<AgentOverviewCards sessions={sessions} data={buildData()} theme={theme} />);
+			fireEvent.click(screen.getByTestId('agent-overview-sort-name'));
 
 			// Alphabetically Backups leads; "bug" is a prefix match on Bug Bounty.
 			typeFilter('bug');
@@ -700,8 +691,8 @@ describe('AgentOverviewCards', () => {
 		});
 
 		it('leaves query counts untouched by the filter', () => {
-			// Two claude-code sessions with no per-session breakdown: the provider
-			// fallback must stay suppressed even when the filter shows just one.
+			// Two claude-code sessions with no per-session breakdown: neither borrows
+			// the provider total, even when the filter shows just one.
 			const sessions: Session[] = [
 				buildSession({ id: 's1', name: 'Alpha' }),
 				buildSession({ id: 's2', name: 'Beta' }),
@@ -869,9 +860,8 @@ describe('AgentOverviewCards', () => {
 			expect(screen.queryByText('Beta')).not.toBeInTheDocument();
 		});
 
-		it('does not count the provider-total fallback as activity', () => {
-			// Beta is the only codex agent, so its CARD borrows the provider total.
-			// That must not promote it to "active" - it ran nothing itself.
+		it('does not count another agent of the same provider as activity', () => {
+			// Beta is the only codex agent; the codex total is not its own work.
 			render(<AgentOverviewCards sessions={SESSIONS} data={DATA} theme={theme} />);
 			fireEvent.click(toggle());
 
@@ -1152,18 +1142,18 @@ describe('AgentOverviewCards', () => {
 		it('ships a column floor wide enough to hold an ordinary agent name', () => {
 			renderGrid();
 
-			expect(columns()).toBe('repeat(auto-fill, minmax(260px, 1fr))');
+			expect(columns()).toBe('repeat(auto-fill, minmax(min(260px, 100%), 1fr))');
 		});
 
 		it('widens the tiles on + and narrows them on -', () => {
 			renderGrid();
 
 			fireEvent.keyDown(window, { key: '+' });
-			expect(columns()).toBe('repeat(auto-fill, minmax(286px, 1fr))');
+			expect(columns()).toBe('repeat(auto-fill, minmax(min(286px, 100%), 1fr))');
 
 			fireEvent.keyDown(window, { key: '-' });
 			fireEvent.keyDown(window, { key: '-' });
-			expect(columns()).toBe('repeat(auto-fill, minmax(234px, 1fr))');
+			expect(columns()).toBe('repeat(auto-fill, minmax(min(234px, 100%), 1fr))');
 		});
 
 		it('leaves the tiles alone when the key carries a modifier', () => {
@@ -1171,7 +1161,7 @@ describe('AgentOverviewCards', () => {
 			renderGrid();
 
 			fireEvent.keyDown(window, { key: '+', metaKey: true });
-			expect(columns()).toBe('repeat(auto-fill, minmax(260px, 1fr))');
+			expect(columns()).toBe('repeat(auto-fill, minmax(min(260px, 100%), 1fr))');
 		});
 
 		it('remembers the size across a remount, and 0 puts it back', () => {
@@ -1181,10 +1171,10 @@ describe('AgentOverviewCards', () => {
 			unmount();
 
 			renderGrid();
-			expect(columns()).toBe('repeat(auto-fill, minmax(286px, 1fr))');
+			expect(columns()).toBe('repeat(auto-fill, minmax(min(286px, 100%), 1fr))');
 
 			fireEvent.keyDown(window, { key: '0' });
-			expect(columns()).toBe('repeat(auto-fill, minmax(260px, 1fr))');
+			expect(columns()).toBe('repeat(auto-fill, minmax(min(260px, 100%), 1fr))');
 		});
 
 		it('zooms from the control beside the sort pills as well', () => {
@@ -1192,11 +1182,69 @@ describe('AgentOverviewCards', () => {
 
 			fireEvent.click(screen.getByRole('button', { name: 'Increase tile size' }));
 
-			expect(columns()).toBe('repeat(auto-fill, minmax(286px, 1fr))');
+			expect(columns()).toBe('repeat(auto-fill, minmax(min(286px, 100%), 1fr))');
 			// A tile width has no meaningful percentage, so the control shows only
 			// the two buttons; `0` is still the way back.
 			expect(screen.queryByRole('button', { name: 'Reset tile size' })).toBeNull();
 			expect(screen.getByTestId('agent-overview-tile-zoom')).not.toHaveTextContent('%');
 		});
+	});
+});
+
+// The toolbar's two selects, filter box and active-only switch add up to ~780px
+// of fixed width. On a 390px phone they ran off the right edge and took the
+// whole tab into a horizontal scroll; on desktop they already fit, and giving
+// them a shrinkable basis there would rearrange a toolbar nobody asked to move.
+vi.mock('../../../../renderer/hooks/ui/useViewportBreakpoint', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../../renderer/hooks/ui/useViewportBreakpoint')>()),
+	usePhoneLayout: vi.fn(() => false),
+}));
+import { usePhoneLayout } from '../../../../renderer/hooks/ui/useViewportBreakpoint';
+
+describe('AgentOverviewCards toolbar width', () => {
+	beforeEach(() => {
+		installLocalStorageMock();
+		vi.mocked(usePhoneLayout).mockReturnValue(false);
+	});
+
+	/** The filter cluster: the selects, the search box and the active-only switch. */
+	function filterCluster(): HTMLElement {
+		const input = screen.getByTestId('agent-overview-filter-input');
+		const cluster = input.closest('div')?.parentElement;
+		if (!cluster) throw new Error('filter cluster not found');
+		return cluster;
+	}
+
+	it('keeps the desktop toolbar on one unwrapped row at its fixed widths', () => {
+		render(
+			<AgentOverviewCards
+				sessions={[buildSession({ id: 's1', name: 'Alpha' })]}
+				data={buildData()}
+				theme={theme}
+			/>
+		);
+
+		expect(filterCluster()).not.toHaveClass('flex-wrap');
+		// A fixed width, not a shrinkable basis - the desktop row already fits.
+		expect(screen.getByTestId('agent-overview-filter-input').parentElement).toHaveStyle({
+			width: '260px',
+		});
+	});
+
+	it('lets the toolbar pack and wrap on a phone', () => {
+		vi.mocked(usePhoneLayout).mockReturnValue(true);
+		render(
+			<AgentOverviewCards
+				sessions={[buildSession({ id: 's1', name: 'Alpha' })]}
+				data={buildData()}
+				theme={theme}
+			/>
+		);
+
+		expect(filterCluster()).toHaveClass('flex-wrap');
+		// Shrinkable, and capped at the desktop width so it cannot grow past it.
+		const search = screen.getByTestId('agent-overview-filter-input').parentElement;
+		expect(search).toHaveStyle({ minWidth: '0', maxWidth: '260px' });
+		expect(search?.style.flex).toBe('1 1 180px');
 	});
 });

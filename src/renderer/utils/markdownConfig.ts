@@ -37,6 +37,8 @@ import { createMarkdownLink } from '../components/Markdown/components/MarkdownLi
 import { createPrismCodeBlock } from '../components/Markdown/components/PrismCodeBlock';
 import { InlineCode } from '../components/Markdown/components/InlineCode';
 import { CopyablePre } from '../components/CodeFence/CodeCopyButton';
+import { isWebUrl } from '../../shared/urlRoutingHint';
+import { HEADING_DEFAULT_SCALE, headingFontCss } from '../../shared/typography';
 
 // ============================================================================
 // Types
@@ -156,12 +158,12 @@ export function generateProseStyles(options: ProseStylesOptions): string {
     ${compactSpacing ? `${s} > *:first-child { margin-top: 0 !important; }` : ''}
     ${compactSpacing ? `${s} > *:last-child { margin-bottom: 0 !important; }` : ''}
     ${compactSpacing ? `${s} * { margin-top: 0; margin-bottom: 0; }` : ''}
-    ${s} h1 { color: ${h1Color}; font-size: 2em; font-weight: bold; margin: ${headingMargin} !important; line-height: 1.4; }
-    ${s} h2 { color: ${h2Color}; font-size: 1.5em; font-weight: bold; margin: ${headingMargin} !important; line-height: 1.4; }
-    ${s} h3 { color: ${h3Color}; font-size: 1.17em; font-weight: bold; margin: ${headingMarginSmall} !important; line-height: 1.4; }
-    ${s} h4 { color: ${h4Color}; font-size: 1em; font-weight: bold; margin: ${headingMarginSmall} !important; line-height: 1.4; }
-    ${s} h5 { color: ${h5Color}; font-size: 0.83em; font-weight: bold; margin: ${headingMarginSmall} !important; line-height: 1.4; }
-    ${s} h6 { color: ${h6Color}; font-size: 0.67em; font-weight: bold; margin: ${headingMarginSmall} !important; line-height: 1.4; }
+    ${s} h1 { color: ${h1Color}; ${headingFontCss('h1', '2em')} font-weight: bold; margin: ${headingMargin} !important; line-height: 1.4; }
+    ${s} h2 { color: ${h2Color}; ${headingFontCss('h2', '1.5em')} font-weight: bold; margin: ${headingMargin} !important; line-height: 1.4; }
+    ${s} h3 { color: ${h3Color}; ${headingFontCss('h3', '1.17em')} font-weight: bold; margin: ${headingMarginSmall} !important; line-height: 1.4; }
+    ${s} h4 { color: ${h4Color}; ${headingFontCss('h4', '1em')} font-weight: bold; margin: ${headingMarginSmall} !important; line-height: 1.4; }
+    ${s} h5 { color: ${h5Color}; ${headingFontCss('h5', '0.83em')} font-weight: bold; margin: ${headingMarginSmall} !important; line-height: 1.4; }
+    ${s} h6 { color: ${h6Color}; ${headingFontCss('h6', '0.67em')} font-weight: bold; margin: ${headingMarginSmall} !important; line-height: 1.4; }
     ${s} p { color: ${colors.textMain}; margin: ${paragraphMargin} !important; line-height: 1.4; }
     ${compactSpacing ? `${s} p + p { margin-top: 0.5em !important; }` : ''}
     ${compactSpacing ? `${s} p:empty { display: none; }` : ''}
@@ -598,9 +600,9 @@ export function generateInlineWizardPreviewProseStyles(
 	const checkHeight = isStreaming ? '8px' : '9px';
 
 	return `
-    ${s} h1 { color: ${c.textMain}; font-size: ${heading1Size}; font-weight: bold; margin: ${headingMargin}; }
-    ${s} h2 { color: ${c.textMain}; font-size: ${heading2Size}; font-weight: bold; margin: ${headingMargin}; }
-    ${s} h3 { color: ${c.textMain}; font-size: ${heading3Size}; font-weight: bold; margin: ${headingMargin}; }
+    ${s} h1 { color: ${c.textMain}; ${headingFontCss('h1', heading1Size)} font-weight: bold; margin: ${headingMargin}; }
+    ${s} h2 { color: ${c.textMain}; ${headingFontCss('h2', heading2Size)} font-weight: bold; margin: ${headingMargin}; }
+    ${s} h3 { color: ${c.textMain}; ${headingFontCss('h3', heading3Size)} font-weight: bold; margin: ${headingMargin}; }
     ${s} p { color: ${c.textMain}; margin: ${paragraphMargin}; }
     ${s} ul, ${s} ol { color: ${c.textMain}; margin: ${listMargin}; padding-left: 1.5em; }
     ${s} ul { list-style-type: disc; }
@@ -651,95 +653,6 @@ export function generateInlineWizardPreviewProseStyles(
     }
     ${getBionifyReadingModeStyles(bionifySelector, theme)}
   `;
-}
-
-/**
- * Shared markdown component overrides for wizard chat bubbles
- * (ConversationScreen + WizardMessageBubble).
- */
-export function createWizardBubbleMarkdownComponents(theme: Theme): Partial<Components> {
-	return {
-		p: ({ children }: any) => React.createElement('p', { className: 'mb-2 last:mb-0' }, children),
-		ul: ({ children }: any) =>
-			React.createElement('ul', { className: 'list-disc ml-4 mb-2' }, children),
-		ol: ({ children }: any) =>
-			React.createElement('ol', { className: 'list-decimal ml-4 mb-2' }, children),
-		li: ({ children }: any) => React.createElement('li', { className: 'mb-1' }, children),
-		strong: ({ children }: any) =>
-			React.createElement('strong', { className: 'font-semibold' }, children),
-		em: ({ children }: any) => React.createElement('em', { className: 'italic' }, children),
-		code: ({ children, className }: any) => {
-			const isInline = !className;
-			if (isInline) {
-				const hexColor = extractHexColor(children);
-				return React.createElement(
-					'code',
-					{
-						className: 'px-1 py-0.5 rounded text-xs font-mono',
-						style: { backgroundColor: `${theme.colors.bgMain}80`, ...INLINE_CODE_CLICK_STYLE },
-						...INLINE_CODE_CLICK_PROPS,
-						...buildInlineCodeHandlers(children),
-					},
-					hexColor
-						? React.createElement('span', {
-								style: {
-									display: 'inline-block',
-									width: '0.75em',
-									height: '0.75em',
-									backgroundColor: hexColor,
-									borderRadius: '2px',
-									marginRight: '0.35em',
-									verticalAlign: 'middle',
-									border: '1px solid rgba(128, 128, 128, 0.3)',
-								},
-							})
-						: null,
-					children
-				);
-			}
-			return React.createElement('code', { className }, children);
-		},
-		pre: ({ children }: any) =>
-			React.createElement(
-				CopyablePre,
-				{
-					theme,
-					className: 'p-2 rounded text-xs font-mono overflow-x-auto mb-2',
-					style: { backgroundColor: theme.colors.bgMain },
-				},
-				children
-			),
-		a: ({ href, children }: any) =>
-			React.createElement(
-				'button',
-				{
-					type: 'button',
-					className: 'underline',
-					style: { color: theme.colors.accent },
-					onClick: (e: React.MouseEvent) => {
-						if (href && /^https?:\/\/|^mailto:/.test(href)) {
-							openUrl(href, { ctrlKey: e.metaKey || e.ctrlKey });
-						}
-					},
-				},
-				children
-			),
-		h1: ({ children }: any) =>
-			React.createElement('h1', { className: 'text-lg font-bold mb-2' }, children),
-		h2: ({ children }: any) =>
-			React.createElement('h2', { className: 'text-base font-bold mb-2' }, children),
-		h3: ({ children }: any) =>
-			React.createElement('h3', { className: 'text-sm font-bold mb-1' }, children),
-		blockquote: ({ children }: any) =>
-			React.createElement(
-				'blockquote',
-				{
-					className: 'border-l-2 pl-2 mb-2 italic',
-					style: { borderColor: theme.colors.border },
-				},
-				children
-			),
-	};
 }
 
 /**
@@ -837,7 +750,7 @@ export function createReleaseNotesMarkdownComponents(theme: Theme): Partial<Comp
 					href,
 					onClick: (e: React.MouseEvent) => {
 						e.preventDefault();
-						if (href && /^https?:\/\/|^mailto:/.test(href)) {
+						if (href && (isWebUrl(href) || /^mailto:/.test(href))) {
 							openUrl(href, { ctrlKey: e.metaKey || e.ctrlKey });
 						}
 					},
@@ -884,12 +797,12 @@ export function generateTerminalProseStyles(theme: Theme, scopeSelector: string)
     ${s} > *:first-child { margin-top: 0 !important; }
     ${s} > *:last-child { margin-bottom: 0 !important; }
     ${s} * { margin-top: 0; margin-bottom: 0; }
-    ${s} h1 { color: ${c.accent}; font-size: 2em; font-weight: bold; margin: 0.25em 0 !important; line-height: 1.4; }
-    ${s} h2 { color: ${c.success}; font-size: 1.75em; font-weight: bold; margin: 0.25em 0 !important; line-height: 1.4; }
-    ${s} h3 { color: ${c.warning}; font-size: 1.5em; font-weight: bold; margin: 0.25em 0 !important; line-height: 1.4; }
-    ${s} h4 { color: ${c.textMain}; font-size: 1.35em; font-weight: bold; margin: 0.2em 0 !important; line-height: 1.4; }
-    ${s} h5 { color: ${c.textMain}; font-size: 1.2em; font-weight: bold; margin: 0.2em 0 !important; line-height: 1.4; }
-    ${s} h6 { color: ${c.textDim}; font-size: 1.1em; font-weight: bold; margin: 0.2em 0 !important; line-height: 1.4; }
+    ${s} h1 { color: ${c.accent}; ${headingFontCss('h1', `${HEADING_DEFAULT_SCALE.h1}em`)} font-weight: bold; margin: 0.25em 0 !important; line-height: 1.4; }
+    ${s} h2 { color: ${c.success}; ${headingFontCss('h2', `${HEADING_DEFAULT_SCALE.h2}em`)} font-weight: bold; margin: 0.25em 0 !important; line-height: 1.4; }
+    ${s} h3 { color: ${c.warning}; ${headingFontCss('h3', `${HEADING_DEFAULT_SCALE.h3}em`)} font-weight: bold; margin: 0.25em 0 !important; line-height: 1.4; }
+    ${s} h4 { color: ${c.textMain}; ${headingFontCss('h4', `${HEADING_DEFAULT_SCALE.h4}em`)} font-weight: bold; margin: 0.2em 0 !important; line-height: 1.4; }
+    ${s} h5 { color: ${c.textMain}; ${headingFontCss('h5', `${HEADING_DEFAULT_SCALE.h5}em`)} font-weight: bold; margin: 0.2em 0 !important; line-height: 1.4; }
+    ${s} h6 { color: ${c.textDim}; ${headingFontCss('h6', `${HEADING_DEFAULT_SCALE.h6}em`)} font-weight: bold; margin: 0.2em 0 !important; line-height: 1.4; }
     ${s} p { color: ${c.textMain}; margin: 0 !important; line-height: 1.4; }
     ${s} p + p { margin-top: 0.5em !important; }
     ${s} p:empty { display: none; }

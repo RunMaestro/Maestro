@@ -32,19 +32,20 @@ import * as crypto from 'crypto';
 import { logger } from '../utils/logger';
 import { getImageMimeType } from '../../shared/gitUtils';
 import {
-	IMAGE_REF_PREFIX,
 	MAX_THUMB_DIMENSION,
+	SESSION_IMAGE_REF_PREFIX,
 	THUMB_HEIGHT_PARAM,
 	THUMB_WIDTH_PARAM,
+	isSessionImageRef,
+	sessionImageRefBasename,
 } from '../../shared/sessionImageRefs';
+import { parseBase64DataUrl } from '../../shared/dataUrl';
 
 const IMAGE_DIR_NAME = 'session-images';
-export { IMAGE_REF_PREFIX };
-
-// Only lowercase-hex sha256 basenames with a known image extension are ever
-// served or resolved. Guards the protocol handler against path traversal and
-// keeps `resolveToFilePath` from touching anything but our own files.
-const REF_BASENAME_RE = /^[0-9a-f]{64}\.(png|jpe?g|gif|webp|bmp|svg)$/;
+// The reference grammar is shared with the renderer (which rewrites refs to
+// the web server's image route) and the web server route itself, so all three
+// agree on what a reference looks like. See src/shared/sessionImageRefs.ts.
+export const IMAGE_REF_PREFIX = SESSION_IMAGE_REF_PREFIX;
 
 /**
  * mediaType (e.g. 'image/png') -> file extension. Mirrors the split('/')[1]
@@ -92,7 +93,7 @@ export function getImageDir(): string {
 
 /** True if `value` is a `maestro-image://` reference produced by this store. */
 export function isImageRef(value: string): boolean {
-	return typeof value === 'string' && value.startsWith(IMAGE_REF_PREFIX);
+	return isSessionImageRef(value);
 }
 
 /** True if `value` is an inline base64 image data URL. */
@@ -100,21 +101,10 @@ export function isInlineImageDataUrl(value: string): boolean {
 	return typeof value === 'string' && value.startsWith('data:image/');
 }
 
-// Matches only the `data:<media type>;base64,` header. The payload is taken by
-// slicing, NOT by a `(.+)` capture group: a pasted Retina screenshot is a
-// multi-megabyte base64 string, and making the regex engine scan and capture
-// the whole payload cost 1.6s of blocked main thread across one 62s field
-// trace (the relocation pass re-parses every image on every persistence flush).
-// `slice` hands back a V8 SlicedString - no copy, no scan.
-const DATA_URL_HEADER_RE = /^data:(image\/[^;]+);base64,/;
-
-/** Parse a data URL into its media type and base64 payload, or null. */
+/** Parse an inline image data URL into its media type and base64 payload, or null. */
 function parseDataUrl(dataUrl: string): { mediaType: string; base64: string } | null {
-	const match = DATA_URL_HEADER_RE.exec(dataUrl);
-	if (!match) return null;
-	const base64 = dataUrl.slice(match[0].length);
-	if (!base64) return null;
-	return { mediaType: match[1], base64 };
+	const parsed = parseBase64DataUrl(dataUrl);
+	return parsed && parsed.mediaType.startsWith('image/') ? parsed : null;
 }
 
 /**
@@ -123,10 +113,15 @@ function parseDataUrl(dataUrl: string): { mediaType: string; base64: string } | 
  * ignored here - it selects a rendition, not a different source file.
  */
 export function resolveToFilePath(ref: string): string | null {
-	if (!isImageRef(ref)) return null;
-	const withoutQuery = stripRefQuery(ref);
-	const basename = withoutQuery.slice(IMAGE_REF_PREFIX.length);
-	if (!REF_BASENAME_RE.test(basename)) return null;
+	// The query selects a RENDITION, not a different source file, so it comes off
+	// before the ref is validated - a thumbnail URL must resolve to the same file
+	// its bare ref does. Validation is then `sessionImageRefBasename`, the shared
+	// grammar the web route and the renderer also use: only a lowercase-hex
+	// sha256 with a known image extension ever resolves, which is what guards the
+	// protocol handler against path traversal. Stripping first cannot widen that:
+	// a traversal attempt with a query appended still fails the basename test.
+	const basename = sessionImageRefBasename(stripRefQuery(ref));
+	if (!basename) return null;
 	return path.join(getImageDir(), basename);
 }
 
@@ -249,8 +244,11 @@ export function resolveToDataUrlSync(value: string): string | null {
  * otherwise), so it is cheap to run on every persistence flush - a scan over
  * already-relocated sessions does no writes and allocates nothing new.
  *
- * Walks `aiTabs[].logs[].images`, `aiTabs[].stagedImages`, and
- * `executionQueue[].images` - the three fields that carry pasted images.
+ * Walks `aiTabs[].logs[].images`, `aiTabs[].stagedImages`,
+ * `aiTabs[].stagedDesignPicks[].screenshot`, and `executionQueue[].images` -
+ * the four fields that carry pasted or captured images. A Design Mode chip
+ * owns its screenshot (it is never copied into `stagedImages`), which is why
+ * the chips get a walk of their own.
  *
  * @returns the (possibly new) sessions array plus the number of images relocated.
  */
@@ -259,6 +257,16 @@ export async function relocateSessionImages<T>(
 ): Promise<{ sessions: T[]; relocated: number }> {
 	let relocated = 0;
 
+	// Store one value if it is an inline image data URL and return its ref.
+	// Anything else (a ref, null, a non-image string) comes back unchanged, so
+	// callers detect a no-op by comparing against what they passed in.
+	const relocateValue = async (value: unknown): Promise<unknown> => {
+		if (typeof value !== 'string' || !isInlineImageDataUrl(value)) return value;
+		const ref = await storeInlineImage(value);
+		if (ref !== value) relocated++;
+		return ref;
+	};
+
 	// Replace inline data URLs in a string[] with refs. Returns the same array
 	// reference when nothing changed so callers can detect no-ops.
 	const relocateArray = async (images: unknown): Promise<string[] | undefined> => {
@@ -266,19 +274,29 @@ export async function relocateSessionImages<T>(
 		let changed = false;
 		const next: string[] = new Array(images.length);
 		for (let i = 0; i < images.length; i++) {
-			const img = images[i];
-			if (typeof img === 'string' && isInlineImageDataUrl(img)) {
-				const ref = await storeInlineImage(img);
-				next[i] = ref;
-				if (ref !== img) {
-					changed = true;
-					relocated++;
-				}
-			} else {
-				next[i] = img as string;
-			}
+			next[i] = (await relocateValue(images[i])) as string;
+			if (next[i] !== images[i]) changed = true;
 		}
 		return changed ? next : (images as string[]);
+	};
+
+	// Replace each chip's inline `screenshot` with a ref. Same contract as
+	// relocateArray: the original array (and every untouched chip) comes back by
+	// reference when nothing changed.
+	const relocateDesignPicks = async (picks: unknown): Promise<unknown> => {
+		if (!Array.isArray(picks) || picks.length === 0) return picks;
+		let changed = false;
+		const next = await Promise.all(
+			picks.map(async (pick: unknown) => {
+				if (!pick || typeof pick !== 'object') return pick;
+				const chip = pick as Record<string, unknown>;
+				const screenshot = await relocateValue(chip.screenshot);
+				if (screenshot === chip.screenshot) return pick;
+				changed = true;
+				return { ...chip, screenshot };
+			})
+		);
+		return changed ? next : picks;
 	};
 
 	const nextSessions = await Promise.all(
@@ -287,7 +305,8 @@ export async function relocateSessionImages<T>(
 			let sessionChanged = false;
 			const patch: Record<string, unknown> = {};
 
-			// aiTabs[].logs[].images + aiTabs[].stagedImages
+			// aiTabs[].logs[].images + aiTabs[].stagedImages +
+			// aiTabs[].stagedDesignPicks[].screenshot
 			const aiTabs = session.aiTabs as Array<Record<string, unknown>> | undefined;
 			if (Array.isArray(aiTabs)) {
 				let tabsChanged = false;
@@ -318,6 +337,12 @@ export async function relocateSessionImages<T>(
 						const nextStaged = await relocateArray(tab.stagedImages);
 						if (nextStaged !== tab.stagedImages) {
 							tabPatch.stagedImages = nextStaged;
+							tabChanged = true;
+						}
+
+						const nextPicks = await relocateDesignPicks(tab.stagedDesignPicks);
+						if (nextPicks !== tab.stagedDesignPicks) {
+							tabPatch.stagedDesignPicks = nextPicks;
 							tabChanged = true;
 						}
 

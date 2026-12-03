@@ -40,6 +40,9 @@ subscriptions:
     output_prompt_file: string # Optional. Path to a .md file for the output prompt
     label: string # Optional. Human-readable label displayed in the Cue dashboard
     agent_id: string # Optional. UUID of the target agent
+    tier: string # Optional. Model tier for the run: low | medium | high. Not with model
+    model: string # Optional. Exact model id for the run. Not with tier
+    effort: string # Optional. Effort for the run: low | medium | high
 
     # Event-specific fields
     interval_minutes: number # Required for time.heartbeat
@@ -71,6 +74,7 @@ settings:
   timeout_on_fail: string # Default: 'break'. What to do on timeout: 'break' or 'continue'
   max_concurrent: number # Default: 1. Simultaneous runs (1-10)
   queue_size: number # Default: 512. Max queued events (0-10000; 0 disables buffering)
+  failure_alert_threshold: number # Default: 3. Failed runs in a row before a subscription reads as failing (0 turns it off)
   owner_agent_id: string # Optional. Pin this cue.yaml to a single agent (id or name). See "Sharing a workspace".
 ```
 
@@ -156,6 +160,9 @@ Either `prompt` or `prompt_file` must be provided. If both are present, `prompt_
 | `action`                   | string            | `prompt` | Action to dispatch when the event fires: `prompt` (run the agent), `notify` (surface a toast through the owning agent - clicking it jumps there), or `command` (shell/cli call)                                                           |
 | `notify`                   | object            | -        | Notify payload when `action: notify`. Fields: `message` (string, required), `sticky` (boolean), `level` (`info` \| `success` \| `warning` \| `error`). The toast renders through the owning agent; clicking it jumps there                |
 | `command`                  | object            | -        | Command spec when `action: command`. Fields include `mode` (`shell` \| `cli`), `shell`/`cli` invocation, and related options (see [Command Nodes](./maestro-cue-advanced))                                                                |
+| `tier`                     | string            | -        | Model tier for the run: `low`, `medium`, or `high`, mapped per provider. Not with `model`. See [Model and Effort](#model-and-effort)                                                                                                      |
+| `model`                    | string            | -        | Exact model id for the run, passed to the agent as-is. Not with `tier`                                                                                                                                                                    |
+| `effort`                   | string            | -        | Effort for the run: `low`, `medium`, or `high`, mapped to the provider's own effort ladder                                                                                                                                                |
 
 ### Prompt Field
 
@@ -208,6 +215,46 @@ subscriptions:
 <Note>
 The output prompt only fires when the main run completes successfully. If the main run times out or fails, the output phase is skipped.
 </Note>
+
+### Model and Effort
+
+By default a subscription runs on the agent's own configured model and effort. Set `tier` (or an exact `model`) and `effort` to give one pipeline step a different model without changing the agent:
+
+```yaml
+subscriptions:
+  - name: triage-issues
+    event: github.issue
+    tier: low # cheap, fast model for sorting
+    effort: low
+    prompt: Label and prioritize {{CUE_GH_URL}}.
+
+  - name: nightly-architecture-review
+    event: time.scheduled
+    schedule_times: ['02:00']
+    tier: high # the provider's top model
+    effort: high
+    prompt_file: .maestro/prompts/architecture-review.md
+```
+
+`tier` and `effort` use one vocabulary for every provider. Maestro maps each level to that provider's own models and effort ladder, using the same tables as Auto Run's `MAESTRO:MODEL` markers:
+
+| Provider      | `tier` low / medium / high            | `effort` low / medium / high |
+| ------------- | ------------------------------------- | ---------------------------- |
+| Claude Code   | haiku / sonnet / opus                 | low / high / max             |
+| Factory Droid | Claude Haiku / Sonnet / Opus model id | low / medium / high          |
+| Codex         | not mapped: use `model`               | low / medium / xhigh         |
+| Copilot-CLI   | not mapped: use `model`               | low / medium / xhigh         |
+| OpenCode      | not mapped: use `model`               | not supported                |
+
+Rules:
+
+- Set `tier` or `model`, never both. Use `model` for a provider with no tier table, or for a model a tier cannot name.
+- If the provider cannot honor a `tier` or `effort`, the run still happens on the agent's own value, and the Cue log records a warning.
+- A fan-out subscription applies one setting to every target. In the Pipeline Graph, agents with different settings get their own subscription each.
+- An `output_prompt` follow-up runs on the same model as its main run.
+- `tier`, `model`, and `effort` apply only to agent runs. The validator rejects them on `action: command` and `action: notify`.
+
+In the Pipeline Graph, set these with the **Model** and **Effort** selectors on an agent node. The Scheduled Tasks form has the same two selectors. From the CLI, `maestro-cli cue model <subscription>` shows or changes them on any subscription, and `maestro-cli cue schedule` accepts `--tier`, `--model`, and `--effort` when it creates a task.
 
 ### Pipelines
 
@@ -364,6 +411,23 @@ settings:
   queue_size: 1024 # Buffer up to 1024 events
 ```
 
+### failure_alert_threshold
+
+**Default:** `3` | **Type:** integer, 0-1000
+
+How many runs of one subscription must fail (or time out) in a row before Maestro tells you. When a subscription reaches this count on an agent:
+
+- A red toast names the subscription and the agent. It stays until you dismiss it.
+- The Cue dashboard shows that agent as **Failing** (red) and lists the failing subscriptions, and the agent's Cue icon in the Left Bar turns red.
+- `maestro-cli cue list` marks the subscription `[FAILING]`, and `cue list --json` reports `"health": "failing"` with a `failureStreak` object.
+
+One more toast fires if the streak reaches ten times the threshold. After that Maestro stays quiet until a run of that subscription succeeds, which clears the state and shows a short recovery toast. A run you stop by hand neither counts as a failure nor clears the streak. Set `0` to turn the alert off; failures are still counted in `cue list --json`.
+
+```yaml
+settings:
+  failure_alert_threshold: 5 # Tell me after 5 failed runs in a row
+```
+
 ## Validation
 
 The engine validates your YAML on every load. Common validation errors:
@@ -381,6 +445,7 @@ The engine validates your YAML on every load. Common validation errors:
 | `"source_session" is required`             | `agent.completed` events need the name of the source agent                                          |
 | `"max_concurrent" must be between 1-10`    | Keep concurrent runs within the allowed range                                                       |
 | `"queue_size" must be between 0-10000`     | Keep queue size within the allowed range                                                            |
+| `"failure_alert_threshold" must be 0-1000` | Use a whole number of failed runs; `0` turns the alert off                                          |
 | `filter key must be string/number/bool`    | Filter values only accept primitive types                                                           |
 
 The inline YAML editor in the Cue Modal shows validation errors in real-time as you type. A green **Valid YAML** indicator at the bottom confirms your config parses correctly.

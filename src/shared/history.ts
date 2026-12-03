@@ -17,7 +17,72 @@
  * ~1 KB, and a torn write costs exactly ONE line, which the reader skips.
  */
 
-import type { HistoryEntry } from './types';
+import type { HistoryEntry, HistoryEntryType } from './types';
+import { truncateAtWordBoundary } from './formatters';
+import { escapeRegExp } from './stringUtils';
+
+/**
+ * Every history entry type, in the order filter UIs display them.
+ *
+ * This is the ONE list. Filter toggles, persistence validators, IPC payload
+ * guards, and the CLI's `--filter` validation all iterate it rather than
+ * re-declaring `['USER', 'AUTO', ...]` locally, so adding a member can't leave
+ * a surface silently dropping entries it doesn't recognize.
+ */
+export const ALL_HISTORY_ENTRY_TYPES: readonly HistoryEntryType[] = [
+	'USER',
+	'AGENT',
+	'AUTO',
+	'CUE',
+] as const;
+
+/** Type guard: is `value` a known history entry type? */
+export function isHistoryEntryType(value: unknown): value is HistoryEntryType {
+	return typeof value === 'string' && ALL_HISTORY_ENTRY_TYPES.includes(value as HistoryEntryType);
+}
+
+/**
+ * The entry types a history view should offer as filters. `CUE` only exists as
+ * a concept when the Cue Encore Feature is on, so it's dropped otherwise.
+ */
+export function visibleHistoryEntryTypes(maestroCueEnabled: boolean): HistoryEntryType[] {
+	return ALL_HISTORY_ENTRY_TYPES.filter((t) => maestroCueEnabled || t !== 'CUE');
+}
+
+/**
+ * Resolve an entry's effective type, re-mapping legacy cross-agent consults.
+ *
+ * Consults (cross-agent `@mention` proxied messages) were originally written
+ * with `type: 'AUTO'` because no better member existed, which made them render
+ * as Auto Run tasks and inflated every Auto Run count. They are now written as
+ * `AGENT`; this coerces the entries already on disk so no history file has to be
+ * rewritten.
+ *
+ * `sourceAgentName` is the discriminator: it is set ONLY by the consult writer
+ * (`recordConsultHistory`), so an `AUTO` entry carrying one is unambiguously a
+ * consult. Applied at both read chokepoints - `HistoryManager.getEntries` (app)
+ * and `readSessionHistory` (CLI) - so every consumer sees the corrected type.
+ */
+export function normalizeHistoryEntryType(entry: HistoryEntry): HistoryEntryType {
+	if (entry.type === 'AUTO' && entry.sourceAgentName) return 'AGENT';
+	return entry.type;
+}
+
+/**
+ * Apply {@link normalizeHistoryEntryType} across a freshly-read entry list.
+ * Returns the SAME array when nothing needed re-mapping so the common path
+ * allocates nothing.
+ */
+export function normalizeHistoryEntries(entries: HistoryEntry[]): HistoryEntry[] {
+	let changed = false;
+	const next = entries.map((entry) => {
+		const type = normalizeHistoryEntryType(entry);
+		if (type === entry.type) return entry;
+		changed = true;
+		return { ...entry, type };
+	});
+	return changed ? next : entries;
+}
 
 /**
  * Current history file format version. Increment when making breaking changes
@@ -29,8 +94,140 @@ export const HISTORY_VERSION = 1;
  * Default maximum number of history entries stored per session.
  * Used as fallback when maxLogBuffer setting is not available.
  * The actual limit is controlled by the maxLogBuffer user setting.
+ *
+ * This is also the `maxLogBuffer` default itself: the renderer store and the
+ * settings metadata both read it, so the value a fresh install shows in
+ * Settings is the value every writer falls back to.
  */
-export const MAX_ENTRIES_PER_SESSION = 5000;
+export const MAX_ENTRIES_PER_SESSION = 10000;
+
+/**
+ * Most characters of a history summary a list row will lay out. The row clamps
+ * to three lines, so this is far more than it can show.
+ *
+ * The cap exists because a summary is not always short: a failed PR push once
+ * wrote its whole 4.4 MB pre-push log into `summary`, and a list row that
+ * reached it (a Director's Notes search moved it into view) froze the renderer
+ * laying out 72,000 lines behind a three-line clamp.
+ */
+export const MAX_HISTORY_SUMMARY_PREVIEW_CHARS = 1000;
+
+/**
+ * The part of a summary a list row renders. Returns the input unchanged when it
+ * fits, so the common case allocates nothing.
+ */
+export function historySummaryPreview(summary: string): string {
+	if (summary.length <= MAX_HISTORY_SUMMARY_PREVIEW_CHARS) return summary;
+	return `${summary.slice(0, MAX_HISTORY_SUMMARY_PREVIEW_CHARS)}…`;
+}
+
+/**
+ * The predicate every history search runs: the History panel, Director's Notes
+ * (in the main process, over the whole lookback window, not one loaded page),
+ * and `maestro-cli director-notes history --search`.
+ *
+ * It matches every field a row SHOWS or a user would type from one: the tab name
+ * (`sessionName`) is the bold pill on every row, so leaving it out made a search
+ * for words in that pill come back empty. Case-insensitive substring match.
+ *
+ * Returns null for a blank query, meaning "no search", so callers skip the scan
+ * outright. The regex is compiled once per search, not once per entry, and
+ * `test()` with the `i` flag never allocates a lowercased copy of a 250 KB
+ * `fullResponse`.
+ */
+export function createHistorySearchMatcher(
+	query: string | null | undefined
+): ((entry: HistoryEntry & { agentName?: string }) => boolean) | null {
+	const trimmed = query?.trim();
+	if (!trimmed) return null;
+	const pattern = new RegExp(escapeRegExp(trimmed), 'i');
+	return (entry) =>
+		[
+			entry.summary,
+			entry.fullResponse,
+			entry.sessionName,
+			entry.agentName,
+			entry.agentSessionId,
+			entry.hostname,
+			// Both halves of the sender pill: the pill draws the display name, the
+			// filter and the CLI speak the username.
+			entry.userName,
+			entry.userDisplayName,
+			// The trigger name is the whole label on a collapsed Cue row.
+			entry.cueTriggerName,
+		].some((field) => typeof field === 'string' && pattern.test(field));
+}
+
+/** Longest one-line summary a producer should write from free-form text. */
+export const MAX_HISTORY_SUMMARY_LINE_CHARS = 200;
+
+/**
+ * Reduce free-form text (an error, a command's output) to the one line a
+ * history `summary` should carry. Keep the full text in `fullResponse`.
+ */
+export function historySummaryLine(
+	text: string,
+	maxLength: number = MAX_HISTORY_SUMMARY_LINE_CHARS
+): string {
+	const firstLine = text.trimStart().split('\n', 1)[0].trimEnd();
+	return truncateAtWordBoundary(firstLine, maxLength);
+}
+
+/**
+ * Most characters a stored `summary` may hold. Real summaries run to a few
+ * thousand; anything past this is a producer dumping a log into a one-line field.
+ */
+export const MAX_HISTORY_SUMMARY_STORED_CHARS = 10_000;
+
+/** Most characters a stored `fullResponse` may hold (real ones top out near 25 KB). */
+export const MAX_HISTORY_FULL_RESPONSE_STORED_CHARS = 250_000;
+
+/** Room kept under the cap for the truncation notice, so a clamped value is itself within the cap. */
+const TRUNCATION_NOTICE_RESERVE = 48;
+
+function clampStoredText(text: string, max: number): string {
+	// Within the cap (a value clamped before included): leave it alone, so a
+	// second clamp never rewrites the first one's removed-character count.
+	if (text.length <= max) return text;
+	let end = max - TRUNCATION_NOTICE_RESERVE;
+	// Do not cut a surrogate pair in half.
+	const code = text.charCodeAt(end - 1);
+	if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+	return `${text.slice(0, end)}\n[truncated ${text.length - end} characters]`;
+}
+
+/**
+ * The entry as it may be stored. Returns the SAME object when nothing is over
+ * a cap, so the common case allocates nothing.
+ *
+ * Every write funnels through {@link serializeHistoryEntryLine}, so this is the
+ * one guard that covers the app, the CLI, and a rotation rewriting old lines
+ * (which also heals an oversized entry already on disk the next time its file
+ * is rotated). A failed PR push once put its 4.7 MB pre-push log in both fields
+ * and froze the History list for minutes.
+ */
+export function clampHistoryEntry(entry: HistoryEntry): HistoryEntry {
+	const summaryOver =
+		typeof entry.summary === 'string' && entry.summary.length > MAX_HISTORY_SUMMARY_STORED_CHARS;
+	const responseOver =
+		typeof entry.fullResponse === 'string' &&
+		entry.fullResponse.length > MAX_HISTORY_FULL_RESPONSE_STORED_CHARS;
+	if (!summaryOver && !responseOver) return entry;
+	return {
+		...entry,
+		...(summaryOver
+			? { summary: clampStoredText(entry.summary, MAX_HISTORY_SUMMARY_STORED_CHARS) }
+			: {}),
+		...(responseOver
+			? {
+					fullResponse: clampStoredText(
+						entry.fullResponse as string,
+						MAX_HISTORY_FULL_RESPONSE_STORED_CHARS
+					),
+				}
+			: {}),
+	};
+}
 
 /**
  * Session ID used for history entries that don't have an associated session.
@@ -44,9 +241,9 @@ export const ORPHANED_SESSION_ID = '_orphaned';
  * Every writer (main process, Cue, CLI) MUST run the setting through this so a
  * single writer can't quietly trim a file the others are allowed to grow: the
  * trim is destructive, so the smallest cap in play wins on disk. A busy Auto
- * Run agent hit exactly this - its Cue writes used the 5,000 fallback and
- * truncated a history the user had raised to 25,000, leaving only the last
- * few days visible.
+ * Run agent hit exactly this - its Cue writes used the built-in fallback (then
+ * 5,000) and truncated a history the user had raised to 25,000, leaving only
+ * the last few days visible.
  *
  * @param value - Raw setting value (may be undefined, a string, or garbage)
  * @returns A positive integer cap, or MAX_ENTRIES_PER_SESSION when unusable
@@ -57,6 +254,24 @@ export function resolveHistoryEntryLimit(value: unknown): number {
 		return MAX_ENTRIES_PER_SESSION;
 	}
 	return Math.floor(parsed);
+}
+
+/**
+ * Single bucket of the activity graph: counts of each entry type within the
+ * bucket's time slice. This is the freshly-computed shape - `agent` is
+ * always populated by every producer (director-notes handlers, the history
+ * bucket cache, which discards pre-agent-series cache entries via
+ * HISTORY_BUCKET_CACHE_VERSION). The renderer's read-side type
+ * (`PrecomputedGraphBucket` in ActivityGraph.tsx) relaxes `agent` to
+ * optional to defend against older cached data - do not weaken this
+ * canonical shape to match that; extend it instead, the way
+ * PrecomputedGraphBucket does.
+ */
+export interface GraphBucket {
+	auto: number;
+	user: number;
+	cue: number;
+	agent: number;
 }
 
 /**
@@ -167,7 +382,7 @@ export const HISTORY_LEGACY_JSON_EXT = '.json';
  * recover from a torn write by dropping a single line.
  */
 export function serializeHistoryEntryLine(entry: HistoryEntry): string {
-	return `${JSON.stringify(entry)}\n`;
+	return `${JSON.stringify(clampHistoryEntry(entry))}\n`;
 }
 
 /** Result of parsing a JSONL history file. */

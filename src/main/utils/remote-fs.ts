@@ -12,10 +12,12 @@
 import { spawn } from 'child_process';
 import { SshRemoteConfig } from '../../shared/types';
 import { execFileNoThrow, ExecResult } from './execFile';
-import { shellEscape, shellEscapeForDoubleQuotes } from './shell-escape';
+import { shellEscape, shellEscapeRemotePath } from './shell-escape';
 import { sshRemoteManager } from '../ssh-remote-manager';
 import { logger } from './logger';
 import { resolveSshPath } from './cliDetection';
+import { describeSshUnreachable, isSshConnectionFailure } from '../../shared/sshConnection';
+import { noteSshExit } from '../ssh-reachability';
 
 /**
  * File or directory entry returned from readDir operations.
@@ -213,6 +215,19 @@ function getBackoffDelay(attempt: number, baseDelay: number, maxDelay: number): 
 }
 
 /**
+ * When ssh itself failed (exit 255: host down, tunnel dead, auth refused),
+ * replace its raw stderr with one message that says so and names the remote.
+ * Every remote file operation reports `stderr` as its error, so without this a
+ * save to an unreachable host failed with `Connection closed by UNKNOWN port
+ * 65535` or, after a caller's own mapping, a misleading "Permission denied".
+ */
+function withConnectionFailureMessage(result: ExecResult, config: SshRemoteConfig): ExecResult {
+	noteSshExit(config, result.exitCode);
+	if (!isSshConnectionFailure(result.exitCode)) return result;
+	return { ...result, stderr: describeSshUnreachable(config, result.stderr) };
+}
+
+/**
  * Execute a command on a remote host via SSH with automatic retry for transient errors.
  *
  * Implements exponential backoff with jitter for recoverable SSH errors like
@@ -253,6 +268,7 @@ async function execRemoteCommand(
 
 			// Success - return immediately
 			if (result.exitCode === 0) {
+				noteSshExit(config, 0);
 				return result;
 			}
 
@@ -269,34 +285,14 @@ async function execRemoteCommand(
 			}
 
 			// Non-recoverable error or max retries reached - return the result
-			return result;
+			return withConnectionFailureMessage(result, config);
 		}
 
 		// Should never reach here, but return last result as fallback
-		return lastResult!;
+		return withConnectionFailureMessage(lastResult!, config);
 	} finally {
 		limiter.release();
 	}
-}
-
-function shellEscapeRemotePath(filePath: string): string {
-	if (filePath === '~') {
-		return '"$HOME"';
-	}
-
-	if (filePath.startsWith('~/')) {
-		return `"$HOME/${shellEscapeForDoubleQuotes(filePath.slice(2))}"`;
-	}
-
-	if (filePath === '$HOME') {
-		return '"$HOME"';
-	}
-
-	if (filePath.startsWith('$HOME/')) {
-		return `"$HOME/${shellEscapeForDoubleQuotes(filePath.slice('$HOME/'.length))}"`;
-	}
-
-	return shellEscape(filePath);
 }
 
 /**
@@ -864,6 +860,7 @@ export async function readFileRemoteAbortable(
 					resolve({ success: false, error: 'Aborted' });
 					return;
 				}
+				noteSshExit(sshRemote, code);
 				if (code !== 0) {
 					const err = stderr || `Failed to read file: ${filePath}`;
 					resolve({
@@ -1548,10 +1545,15 @@ export async function listTreeRemote(
 		return { success: false, error: `Directory not found or not accessible: ${rootPath}` };
 	}
 
+	// A root with no subdirectories prints the separator as the FIRST line, with
+	// no newline before it. Prefix one so the separator is always found;
+	// otherwise every file lands in the directory section and the file list is
+	// empty (a flat Auto Run playbook folder showed no documents over SSH).
+	const output = `\n${result.stdout}`;
 	const sepLine = `\n${SEP}\n`;
-	const sepIdx = result.stdout.indexOf(sepLine);
-	const dirSection = sepIdx >= 0 ? result.stdout.slice(0, sepIdx) : result.stdout;
-	const fileSection = sepIdx >= 0 ? result.stdout.slice(sepIdx + sepLine.length) : '';
+	const sepIdx = output.indexOf(sepLine);
+	const dirSection = sepIdx >= 0 ? output.slice(0, sepIdx) : output;
+	const fileSection = sepIdx >= 0 ? output.slice(sepIdx + sepLine.length) : '';
 
 	const stripPrefix = (line: string): string => (line.startsWith('./') ? line.slice(2) : line);
 

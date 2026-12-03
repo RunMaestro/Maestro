@@ -1,4 +1,5 @@
 import {
+	Bell,
 	Wand2,
 	Plus,
 	Settings,
@@ -16,14 +17,23 @@ import {
 	Command,
 	Zap,
 	UserRoundCog,
+	Music2,
+	LogOut,
+	Link2,
 } from 'lucide-react';
 import type { Theme } from '../../types';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { getModalActions } from '../../stores/modalStore';
 import { buildMaestroUrl } from '../../utils/buildMaestroUrl';
+import { openUiSurface } from '../../utils/openUiSurface';
 import { openUrl } from '../../utils/openUrl';
 import { useModalStore } from '../../stores/modalStore';
+import { isWebDesktop } from '../../utils/runtimeContext';
+import { currentWebLoginUser, signOutWebLogin } from '../../services/webLoginSession';
+import { openPromptLinks, promptLinksAvailable } from '../../services/promptLinks';
+import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
+import { ShortcutHint } from '../ui/ShortcutHint';
 
 interface HamburgerMenuContentProps {
 	theme: Theme;
@@ -42,6 +52,15 @@ export function HamburgerMenuContent({
 }: HamburgerMenuContentProps) {
 	const shortcuts = useSettingsStore((s) => s.shortcuts);
 	const encoreFeatures = useSettingsStore((s) => s.encoreFeatures);
+	// A phone has no keyboard and no room for a guided tour's anchored
+	// callouts, so the two entries that exist only for those are not offered.
+	// (The chord badges beside every other row are hidden by CSS via
+	// data-shortcut-hint.)
+	const phone = usePhoneLayout();
+	// Only a browser that actually signed in has somewhere to sign out to. On
+	// the desktop there is no session and no login page, so the row is absent
+	// rather than disabled.
+	const webLoginUser = isWebDesktop() ? currentWebLoginUser() : null;
 	const {
 		setShortcutsHelpOpen,
 		setSettingsModalOpen,
@@ -51,6 +70,8 @@ export function HamburgerMenuContent({
 		setSymphonyModalOpen,
 		setDirectorNotesOpen,
 		setCueModalOpen,
+		setPianolaModalOpen,
+		setConcertoStageOpen,
 		setUpdateCheckModalOpen,
 		setAboutModalOpen,
 		setQuickActionOpen,
@@ -77,6 +98,7 @@ export function HamburgerMenuContent({
 					</div>
 					<span
 						className="text-xs font-mono px-1.5 py-0.5 rounded"
+						data-shortcut-hint=""
 						style={{ backgroundColor: theme.colors.bgActivity, color: theme.colors.textDim }}
 					>
 						{shortcuts.newInstance ? formatShortcutKeys(shortcuts.newInstance.keys) : '⌘N'}
@@ -102,6 +124,7 @@ export function HamburgerMenuContent({
 					</div>
 					<span
 						className="text-xs font-mono px-1.5 py-0.5 rounded"
+						data-shortcut-hint=""
 						style={{ backgroundColor: theme.colors.bgActivity, color: theme.colors.textDim }}
 					>
 						{shortcuts.openWizard ? formatShortcutKeys(shortcuts.openWizard.keys) : '⇧⌘N'}
@@ -126,12 +149,31 @@ export function HamburgerMenuContent({
 				</div>
 				<span
 					className="text-xs font-mono px-1.5 py-0.5 rounded"
+					data-shortcut-hint=""
 					style={{ backgroundColor: theme.colors.bgActivity, color: theme.colors.textDim }}
 				>
 					{shortcuts.quickAction ? formatShortcutKeys(shortcuts.quickAction.keys) : '⌘K'}
 				</span>
 			</button>
-			{startTour && (
+			<button
+				onClick={() => {
+					openUiSurface('notification-center');
+					setMenuOpen(false);
+				}}
+				className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+			>
+				<Bell className="w-5 h-5" style={{ color: theme.colors.accent }} />
+				<div className="flex-1">
+					<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
+						Notification Center
+					</div>
+					<div className="text-xs" style={{ color: theme.colors.textDim }}>
+						Unread notifications and history
+					</div>
+				</div>
+				<ShortcutHint keys={shortcuts.openNotificationCenter?.keys ?? []} theme={theme} />
+			</button>
+			{startTour && !phone && (
 				<button
 					onClick={() => {
 						startTour();
@@ -150,30 +192,32 @@ export function HamburgerMenuContent({
 					</div>
 				</button>
 			)}
-			<div className="my-1 border-t" style={{ borderColor: theme.colors.border }} />
-			<button
-				onClick={() => {
-					setShortcutsHelpOpen(true);
-					setMenuOpen(false);
-				}}
-				className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
-			>
-				<Keyboard className="w-5 h-5" style={{ color: theme.colors.accent }} />
-				<div className="flex-1">
-					<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-						Keyboard Shortcuts
-					</div>
-					<div className="text-xs" style={{ color: theme.colors.textDim }}>
-						View all available shortcuts
-					</div>
-				</div>
-				<span
-					className="text-xs font-mono px-1.5 py-0.5 rounded"
-					style={{ backgroundColor: theme.colors.bgActivity, color: theme.colors.textDim }}
+			{!phone && (
+				<button
+					onClick={() => {
+						setShortcutsHelpOpen(true);
+						setMenuOpen(false);
+					}}
+					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
 				>
-					{formatShortcutKeys(shortcuts.help.keys)}
-				</span>
-			</button>
+					<Keyboard className="w-5 h-5" style={{ color: theme.colors.accent }} />
+					<div className="flex-1">
+						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
+							Keyboard Shortcuts
+						</div>
+						<div className="text-xs" style={{ color: theme.colors.textDim }}>
+							View all available shortcuts
+						</div>
+					</div>
+					<span
+						className="text-xs font-mono px-1.5 py-0.5 rounded"
+						data-shortcut-hint=""
+						style={{ backgroundColor: theme.colors.bgActivity, color: theme.colors.textDim }}
+					>
+						{formatShortcutKeys(shortcuts.help.keys)}
+					</span>
+				</button>
+			)}
 			<button
 				onClick={() => {
 					setSettingsModalOpen(true);
@@ -192,6 +236,7 @@ export function HamburgerMenuContent({
 				</div>
 				<span
 					className="text-xs font-mono px-1.5 py-0.5 rounded"
+					data-shortcut-hint=""
 					style={{ backgroundColor: theme.colors.bgActivity, color: theme.colors.textDim }}
 				>
 					{formatShortcutKeys(shortcuts.settings.keys)}
@@ -215,6 +260,7 @@ export function HamburgerMenuContent({
 				</div>
 				<span
 					className="text-xs font-mono px-1.5 py-0.5 rounded"
+					data-shortcut-hint=""
 					style={{ backgroundColor: theme.colors.bgActivity, color: theme.colors.textDim }}
 				>
 					{formatShortcutKeys(shortcuts.systemLogs.keys)}
@@ -238,6 +284,7 @@ export function HamburgerMenuContent({
 				</div>
 				<span
 					className="text-xs font-mono px-1.5 py-0.5 rounded"
+					data-shortcut-hint=""
 					style={{ backgroundColor: theme.colors.bgActivity, color: theme.colors.textDim }}
 				>
 					{formatShortcutKeys(shortcuts.processMonitor.keys)}
@@ -268,29 +315,34 @@ export function HamburgerMenuContent({
 					</span>
 				) : null}
 			</button>
-			{encoreFeatures.usageStats && (
+			<div className="my-1 border-t" style={{ borderColor: theme.colors.border }} />
+			{/* Features, in alphabetical order. Keep new entries sorted by label. */}
+			{encoreFeatures.concerto && (
 				<button
 					onClick={() => {
-						setUsageDashboardOpen(true);
+						setConcertoStageOpen(true);
 						setMenuOpen(false);
 					}}
 					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
 				>
-					<BarChart3 className="w-5 h-5" style={{ color: theme.colors.accent }} />
+					<Music2 className="w-5 h-5" style={{ color: theme.colors.accent }} />
 					<div className="flex-1">
 						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-							Usage Dashboard
+							Concerto
 						</div>
 						<div className="text-xs" style={{ color: theme.colors.textDim }}>
-							View usage analytics
+							Agent-composed interactive views
 						</div>
 					</div>
-					<span
-						className="text-xs font-mono px-1.5 py-0.5 rounded"
-						style={{ backgroundColor: theme.colors.bgActivity, color: theme.colors.textDim }}
-					>
-						{formatShortcutKeys(shortcuts.usageDashboard.keys)}
-					</span>
+					{shortcuts.toggleConcerto && (
+						<span
+							className="text-xs font-mono px-1.5 py-0.5 rounded"
+							data-shortcut-hint=""
+							style={{ backgroundColor: theme.colors.bgActivity, color: theme.colors.textDim }}
+						>
+							{formatShortcutKeys(shortcuts.toggleConcerto.keys)}
+						</span>
+					)}
 				</button>
 			)}
 			{encoreFeatures.directorNotes && (
@@ -313,9 +365,38 @@ export function HamburgerMenuContent({
 					{shortcuts.directorNotes && (
 						<span
 							className="text-xs font-mono px-1.5 py-0.5 rounded"
+							data-shortcut-hint=""
 							style={{ backgroundColor: theme.colors.bgActivity, color: theme.colors.textDim }}
 						>
 							{formatShortcutKeys(shortcuts.directorNotes.keys)}
+						</span>
+					)}
+				</button>
+			)}
+			{encoreFeatures.maestroCue && (
+				<button
+					onClick={() => {
+						setCueModalOpen(true);
+						setMenuOpen(false);
+					}}
+					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+				>
+					<Zap className="w-5 h-5" style={{ color: theme.colors.accent }} />
+					<div className="flex-1">
+						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
+							Maestro Cue
+						</div>
+						<div className="text-xs" style={{ color: theme.colors.textDim }}>
+							Event-driven automation
+						</div>
+					</div>
+					{shortcuts.openCue && (
+						<span
+							className="text-xs font-mono px-1.5 py-0.5 rounded"
+							data-shortcut-hint=""
+							style={{ backgroundColor: theme.colors.bgActivity, color: theme.colors.textDim }}
+						>
+							{formatShortcutKeys(shortcuts.openCue.keys)}
 						</span>
 					)}
 				</button>
@@ -339,37 +420,84 @@ export function HamburgerMenuContent({
 					</div>
 					<span
 						className="text-xs font-mono px-1.5 py-0.5 rounded"
+						data-shortcut-hint=""
 						style={{ backgroundColor: theme.colors.bgActivity, color: theme.colors.textDim }}
 					>
 						{shortcuts.openSymphony ? formatShortcutKeys(shortcuts.openSymphony.keys) : '⌥⌘Y'}
 					</span>
 				</button>
 			)}
-			{encoreFeatures.maestroCue && (
+			{encoreFeatures.pianola && (
 				<button
 					onClick={() => {
-						setCueModalOpen(true);
+						setPianolaModalOpen(true);
 						setMenuOpen(false);
 					}}
 					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
 				>
-					<Zap className="w-5 h-5" style={{ color: theme.colors.accent }} />
+					<Music className="w-5 h-5" style={{ color: theme.colors.accent }} />
 					<div className="flex-1">
 						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-							Maestro Cue
+							Pianola
 						</div>
 						<div className="text-xs" style={{ color: theme.colors.textDim }}>
-							Event-driven automation
+							Autonomous manager
 						</div>
 					</div>
-					{shortcuts.openCue && (
+				</button>
+			)}
+			{promptLinksAvailable(encoreFeatures.promptLinks) && (
+				<button
+					onClick={() => {
+						openPromptLinks();
+						setMenuOpen(false);
+					}}
+					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+				>
+					<Link2 className="w-5 h-5" style={{ color: theme.colors.accent }} />
+					<div className="flex-1">
+						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
+							Prompt Links
+						</div>
+						<div className="text-xs" style={{ color: theme.colors.textDim }}>
+							Links that send a prompt to an agent
+						</div>
+					</div>
+					{shortcuts.openPromptLinks && (
 						<span
 							className="text-xs font-mono px-1.5 py-0.5 rounded"
+							data-shortcut-hint=""
 							style={{ backgroundColor: theme.colors.bgActivity, color: theme.colors.textDim }}
 						>
-							{formatShortcutKeys(shortcuts.openCue.keys)}
+							{formatShortcutKeys(shortcuts.openPromptLinks.keys)}
 						</span>
 					)}
+				</button>
+			)}
+			{encoreFeatures.usageStats && (
+				<button
+					onClick={() => {
+						setUsageDashboardOpen(true);
+						setMenuOpen(false);
+					}}
+					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+				>
+					<BarChart3 className="w-5 h-5" style={{ color: theme.colors.accent }} />
+					<div className="flex-1">
+						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
+							Usage Dashboard
+						</div>
+						<div className="text-xs" style={{ color: theme.colors.textDim }}>
+							View usage analytics
+						</div>
+					</div>
+					<span
+						className="text-xs font-mono px-1.5 py-0.5 rounded"
+						data-shortcut-hint=""
+						style={{ backgroundColor: theme.colors.bgActivity, color: theme.colors.textDim }}
+					>
+						{formatShortcutKeys(shortcuts.usageDashboard.keys)}
+					</span>
 				</button>
 			)}
 			<div className="my-1 border-t" style={{ borderColor: theme.colors.border }} />
@@ -409,23 +537,28 @@ export function HamburgerMenuContent({
 				</div>
 				<ExternalLink className="w-4 h-4" style={{ color: theme.colors.textDim }} />
 			</button>
-			<button
-				onClick={() => {
-					setUpdateCheckModalOpen(true);
-					setMenuOpen(false);
-				}}
-				className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
-			>
-				<Download className="w-5 h-5" style={{ color: theme.colors.accent }} />
-				<div className="flex-1">
-					<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-						Check for Updates
+			{/* Check for Updates assumes the user is running the Electron binary
+			    directly - it would dump a misleading dialog when the renderer is
+			    served through the web-desktop bridge. Hide it in that context. */}
+			{!isWebDesktop() && (
+				<button
+					onClick={() => {
+						setUpdateCheckModalOpen(true);
+						setMenuOpen(false);
+					}}
+					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+				>
+					<Download className="w-5 h-5" style={{ color: theme.colors.accent }} />
+					<div className="flex-1">
+						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
+							Check for Updates or Rollback
+						</div>
+						<div className="text-xs" style={{ color: theme.colors.textDim }}>
+							Get the latest version, or go back to an earlier one
+						</div>
 					</div>
-					<div className="text-xs" style={{ color: theme.colors.textDim }}>
-						Get the latest version
-					</div>
-				</div>
-			</button>
+				</button>
+			)}
 			<button
 				onClick={() => {
 					setAboutModalOpen(true);
@@ -443,6 +576,26 @@ export function HamburgerMenuContent({
 					</div>
 				</div>
 			</button>
+			{webLoginUser && (
+				<button
+					data-testid="hamburger-sign-out"
+					onClick={() => {
+						setMenuOpen(false);
+						void signOutWebLogin();
+					}}
+					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+				>
+					<LogOut className="w-5 h-5" style={{ color: theme.colors.accent }} />
+					<div className="flex-1">
+						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
+							Sign out ({webLoginUser.displayName})
+						</div>
+						<div className="text-xs" style={{ color: theme.colors.textDim }}>
+							End this browser&apos;s Web Login session
+						</div>
+					</div>
+				</button>
+			)}
 		</div>
 	);
 }

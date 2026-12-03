@@ -29,7 +29,7 @@ import type {
 } from '../../shared/providerAccountSwitch';
 import { getProviderProfileConfig } from '../../shared/providerProfiles';
 import { readClaudeAccountIdentity } from './claude-account-identity';
-import { extractEmailFromJwt } from './codex-usage-sampler';
+import { extractEmailFromJwt } from './codex-auth';
 
 async function readable(filePath: string): Promise<boolean> {
 	try {
@@ -64,13 +64,17 @@ async function readCodexIdentity(accountKey: string): Promise<ProviderAccountIde
 	} catch {
 		return { accountKey, signedIn: false };
 	}
+	// Same test the Codex usage sampler applies: a login is usable only when the
+	// file parses and carries an access token. A malformed or token-less file is
+	// signed out, so the switcher never offers an account that cannot run.
+	let auth: { tokens?: { id_token?: string; access_token?: string } };
 	try {
-		const auth = JSON.parse(raw) as { tokens?: { id_token?: string } };
-		return { accountKey, email: extractEmailFromJwt(auth.tokens?.id_token), signedIn: true };
+		auth = JSON.parse(raw) as typeof auth;
 	} catch {
-		// A file is there, so a login was attempted; the email is cosmetic.
-		return { accountKey, signedIn: true };
+		return { accountKey, signedIn: false };
 	}
+	const signedIn = typeof auth.tokens?.access_token === 'string' && auth.tokens.access_token !== '';
+	return { accountKey, email: extractEmailFromJwt(auth.tokens?.id_token), signedIn };
 }
 
 /** Identity of each account directory. Never throws: an unreadable dir is "not signed in". */
@@ -126,8 +130,10 @@ async function findCodexTranscript(root: string, sessionId: string): Promise<str
  * Make `sessionId` resumable from `toAccountKey`.
  *
  * Copies rather than moves: the source account keeps its history, and a user
- * who switches back resumes the same conversation from either side. A copy that
- * already exists is never overwritten.
+ * who switches back resumes the same conversation from either side. When the
+ * destination already holds a copy, the newer file wins: a switch back to an
+ * account must pick up the turns made on the other one, and an older copy that
+ * is already up to date is left alone.
  */
 export async function carryProviderSession(
 	req: CarryProviderSessionRequest
@@ -152,7 +158,15 @@ export async function carryProviderSession(
 	}
 
 	if (!source) return 'missing';
-	if (await readable(target)) return 'present';
+	if (await readable(target)) {
+		const [sourceStat, targetStat] = await Promise.all([
+			fs.promises.stat(source),
+			fs.promises.stat(target),
+		]);
+		if (sourceStat.mtimeMs <= targetStat.mtimeMs) return 'present';
+		await fs.promises.copyFile(source, target);
+		return 'copied';
+	}
 	await fs.promises.mkdir(path.dirname(target), { recursive: true });
 	await fs.promises.copyFile(source, target, fs.constants.COPYFILE_EXCL);
 	return 'copied';

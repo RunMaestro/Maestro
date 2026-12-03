@@ -292,3 +292,75 @@ describe('maestro:remoteUpdateSessionConfig with a tabId', () => {
 		});
 	});
 });
+
+describe('maestro:remoteUpdateSessionConfig fileTreeRoot (maestro-cli files-root)', () => {
+	const withDirs = (overrides: Partial<Session> = {}) =>
+		createMockSession({
+			id: 'session-1',
+			cwd: '/work/app',
+			projectRoot: '/work/app',
+			additionalDirectories: [
+				{ path: '/work/shared', read: true, write: false },
+				{ path: '/work/off', read: false, write: false },
+			],
+			fileTree: [{ name: 'old.ts', type: 'file' }],
+			fileTreeStats: { fileCount: 1, folderCount: 0, totalSize: 1 },
+			...overrides,
+		});
+
+	it('points the Files panel at an additional directory and clears the old tree', async () => {
+		const sessions = [withDirs()];
+		const { setSessions } = setup(sessions);
+
+		dispatchPatch('session-1', { fileTreeRoot: '/work/shared/' });
+		await flush();
+
+		const [updated] = applyUpdate(setSessions, sessions);
+		expect(updated.fileTreeRoot).toBe('/work/shared');
+		expect(updated.fileTree).toEqual([]);
+		expect(updated.fileTreeStats).toBeUndefined();
+		expect(setMany).toHaveBeenCalledWith(
+			[expect.objectContaining({ id: 'session-1', fileTreeRoot: '/work/shared' })],
+			[]
+		);
+		expect(ack).toHaveBeenCalledWith('ch', { success: true });
+	});
+
+	it('returns to the working directory on null', async () => {
+		const sessions = [withDirs({ fileTreeRoot: '/work/shared' })];
+		const { setSessions } = setup(sessions);
+
+		dispatchPatch('session-1', { fileTreeRoot: null });
+		await flush();
+
+		expect(applyUpdate(setSessions, sessions)[0].fileTreeRoot).toBeUndefined();
+		expect(ack).toHaveBeenCalledWith('ch', { success: true });
+	});
+
+	it('rejects a path that is not a reachable additional directory', async () => {
+		const sessions = [withDirs()];
+		const { setSessions } = setup(sessions);
+
+		dispatchPatch('session-1', { fileTreeRoot: '/work/off' });
+		await flush();
+
+		expect(setSessions).not.toHaveBeenCalled();
+		expect(setMany).not.toHaveBeenCalled();
+		expect(ack).toHaveBeenCalledWith('ch', {
+			success: false,
+			error: 'Not an additional directory of this agent: /work/off',
+		});
+	});
+
+	it('rejects a value that is neither a string nor null', async () => {
+		setup([withDirs()]);
+
+		dispatchPatch('session-1', { fileTreeRoot: 42 });
+		await flush();
+
+		expect(ack).toHaveBeenCalledWith('ch', {
+			success: false,
+			error: "Invalid value for 'fileTreeRoot'",
+		});
+	});
+});

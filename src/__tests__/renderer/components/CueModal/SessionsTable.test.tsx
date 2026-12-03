@@ -85,6 +85,63 @@ describe('SessionsTable', () => {
 		expect(screen.getByText(/No sessions have a cue config file/)).toBeInTheDocument();
 	});
 
+	// Right-clicking one agent opens a table of EVERY Cue-enabled agent, so the
+	// row the user asked for has to be marked or the menu item is a promise the
+	// modal does not keep.
+	describe('focused row', () => {
+		it('marks the right-clicked agent row', () => {
+			render(
+				<SessionsTable
+					{...makeProps({
+						sessions: [makeSession('s1', 'Agent-1'), makeSession('s2', 'Agent-2')],
+						focusSessionId: 's2',
+					})}
+				/>
+			);
+
+			const focused = screen.getByTestId('cue-session-row-focused');
+			expect(focused).toHaveTextContent('Agent-2');
+			expect(focused).not.toHaveTextContent('Agent-1');
+		});
+
+		it('marks exactly one row', () => {
+			render(
+				<SessionsTable
+					{...makeProps({
+						sessions: [makeSession('s1'), makeSession('s2'), makeSession('s3')],
+						focusSessionId: 's2',
+					})}
+				/>
+			);
+
+			expect(screen.getAllByTestId('cue-session-row-focused')).toHaveLength(1);
+		});
+
+		// The global entry points (hotkey, command palette, Settings) open the
+		// dashboard with no agent in hand and must look exactly as before.
+		it('marks nothing when opened without an agent', () => {
+			render(
+				<SessionsTable {...makeProps({ sessions: [makeSession('s1'), makeSession('s2')] })} />
+			);
+
+			expect(screen.queryByTestId('cue-session-row-focused')).not.toBeInTheDocument();
+		});
+
+		it('scrolls the focused row into view', () => {
+			const scrollIntoView = vi.fn();
+			// jsdom does not implement scrollIntoView.
+			Element.prototype.scrollIntoView = scrollIntoView;
+
+			render(
+				<SessionsTable
+					{...makeProps({ sessions: [makeSession('s1'), makeSession('s2')], focusSessionId: 's2' })}
+				/>
+			);
+
+			expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' });
+		});
+	});
+
 	it('renders session name and agent type columns', () => {
 		const session = makeSession('s1', 'MyAgent');
 		render(<SessionsTable {...makeProps({ sessions: [session] })} />);
@@ -267,5 +324,56 @@ describe('SessionsTable', () => {
 		render(<SessionsTable {...makeProps({ sessions })} />);
 		expect(screen.getByText('AgentOne')).toBeInTheDocument();
 		expect(screen.getByText('AgentTwo')).toBeInTheDocument();
+	});
+
+	// A subscription can fail every run while the row still reads Active.
+	describe('failing subscriptions', () => {
+		const failingStreak = (subscriptionName: string, consecutiveFailures: number) => ({
+			sessionId: 's1',
+			sessionName: 'Agent-1',
+			subscriptionName,
+			consecutiveFailures,
+			firstFailedAt: '2026-11-17T03:00:00.000Z',
+			lastFailedAt: '2026-11-17T10:00:00.000Z',
+			lastStatus: 'failed' as const,
+			lastError: 'No, exit',
+			alertThreshold: 3,
+			failing: true,
+		});
+
+		it('shows the agent as Failing, red, naming each failing subscription', () => {
+			const session = {
+				...makeSession('s1', 'Agent-1'),
+				failingSubscriptions: [failingStreak('sms-poll', 134), failingStreak('digest', 3)],
+			};
+			render(<SessionsTable {...makeProps({ sessions: [session] })} />);
+
+			const cell = screen.getByTestId('cue-session-failing');
+			expect(cell).toHaveTextContent('Failing: sms-poll (134×), digest (3×)');
+			expect(cell.getAttribute('title')).toBe(
+				'sms-poll: 134 failed runs in a row - last error: No, exit\ndigest: 3 failed runs in a row - last error: No, exit'
+			);
+			expect(screen.getByTestId('cue-status-dot-failing')).toHaveStyle({
+				backgroundColor: theme.colors.error,
+			});
+			expect(screen.queryByText('Active')).toBeNull();
+		});
+
+		it('shows Active again once no subscription is failing', () => {
+			render(<SessionsTable {...makeProps({ sessions: [makeSession('s1', 'Agent-1')] })} />);
+			expect(screen.getByText('Active')).toBeInTheDocument();
+			expect(screen.queryByTestId('cue-session-failing')).toBeNull();
+			expect(screen.getByTestId('cue-status-dot-active')).toBeInTheDocument();
+		});
+
+		it('keeps a paused agent Paused even with a leftover streak', () => {
+			const session = {
+				...makeSession('s1', 'Agent-1', false),
+				failingSubscriptions: [failingStreak('sms-poll', 5)],
+			};
+			render(<SessionsTable {...makeProps({ sessions: [session] })} />);
+			expect(screen.getByText('Paused')).toBeInTheDocument();
+			expect(screen.queryByTestId('cue-session-failing')).toBeNull();
+		});
 	});
 });

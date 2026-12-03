@@ -84,11 +84,17 @@ function blockerFor(session: Session, providerEnv: Record<string, string>): stri
  * its process keeps the account it was spawned with anyway. A tab waiting on a
  * scheduled auto-retry is not running anything - that is exactly the moment a
  * spent quota sends the user here.
+ *
+ * The agent itself can be busy with no tab marked busy: a CLI-driven playbook
+ * or dispatch runs outside any tab. That is still a live process on the
+ * transcript, so the agent-level state counts too.
  */
 function runningTurn(session: Session): boolean {
-	return session.aiTabs.some(
-		(tab) => tab.state === 'busy' && getRetryEntry(session.id, tab.id)?.status !== 'scheduled'
-	);
+	const retrying = (tab: Session['aiTabs'][number]) =>
+		getRetryEntry(session.id, tab.id)?.status === 'scheduled';
+	if (session.aiTabs.some((tab) => tab.state === 'busy' && !retrying(tab))) return true;
+	// Agent busy with no tab busy: work driven from the CLI, outside any tab.
+	return session.state === 'busy' && !session.aiTabs.some((tab) => tab.state === 'busy');
 }
 
 /** Everything the Switch Account modal needs that is not already in a store. */
@@ -150,15 +156,24 @@ export async function switchAgentAccount(
 		const sessionIds = new Set(
 			session.aiTabs.map((tab) => tab.agentSessionId).filter((id): id is string => !!id)
 		);
-		for (const providerSessionId of sessionIds) {
-			const result = await window.maestro.agents.carryProviderSession({
-				toolType: session.toolType,
-				fromAccountKey,
-				toAccountKey: target,
-				sessionId: providerSessionId,
-				cwd: session.cwd,
-			});
-			if (result === 'missing') missingConversations += 1;
+		try {
+			for (const providerSessionId of sessionIds) {
+				const result = await window.maestro.agents.carryProviderSession({
+					toolType: session.toolType,
+					fromAccountKey,
+					toAccountKey: target,
+					sessionId: providerSessionId,
+					cwd: session.cwd,
+				});
+				if (result === 'missing') missingConversations += 1;
+			}
+		} catch (err) {
+			// Reported as a result, not thrown: the caller must always get back to
+			// its own state (the modal clears its switching lock on every path).
+			return {
+				ok: false,
+				error: `Could not carry the conversation to the new account: ${err instanceof Error ? err.message : String(err)}`,
+			};
 		}
 	}
 
@@ -172,10 +187,11 @@ export async function switchAgentAccount(
 	});
 
 	updateSessionWith(sessionId, (s) => {
-		// A live value wins its key outright: a parked copy of the same var would
-		// be unreachable state that re-enabling could resurrect over the switch.
+		// The new account decides its key outright, including the default account,
+		// which has no value to write. A parked copy of the same var would be
+		// unreachable state that re-enabling could resurrect over the switch.
 		let parked = s.customEnvVarsDisabled;
-		if (parked && config.envVar in parked && config.envVar in nextEnv) {
+		if (parked && config.envVar in parked) {
 			parked = { ...parked };
 			delete parked[config.envVar];
 		}

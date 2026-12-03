@@ -1,8 +1,14 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { FeedbackChatView } from '../../../renderer/components/FeedbackChatView';
+import {
+	useFeedbackDraftStore,
+	type FeedbackDraft,
+} from '../../../renderer/stores/feedbackDraftStore';
 import type { Theme, Session } from '../../../renderer/types';
+import { FeedbackConversationManager } from '../../../renderer/services/feedbackConversation';
 import type { FeedbackAccount } from '../../../shared/feedbackAccounts';
+import { feedbackReportFingerprint } from '../../../shared/feedback';
 
 // The real login dialog spawns a PTY; here it is a stub that signs in on click.
 vi.mock('../../../renderer/components/GitHubLoginModal', () => ({
@@ -132,6 +138,54 @@ describe('FeedbackChatView', () => {
 		expect(picker.value).toBe(WORK.key);
 	});
 
+	it('attaches a pasted clipboard image as a screenshot, and leaves text pastes alone', async () => {
+		window.maestro.feedback.checkGhAuth.mockResolvedValue({ authenticated: true });
+		window.maestro.feedback.listAccounts.mockResolvedValue({
+			accounts: [WORK],
+			lastWorkingKey: null,
+		});
+		window.maestro.feedback.getConversationPrompt.mockResolvedValue({
+			prompt: 'system prompt',
+			environment: '- Maestro version: 1.0.0',
+		});
+
+		render(
+			<FeedbackChatView
+				theme={theme}
+				sessions={sessions}
+				onCancel={vi.fn()}
+				onSubmitSuccess={vi.fn()}
+			/>
+		);
+
+		const input = await screen.findByPlaceholderText('Describe your issue or idea...');
+
+		// A plain text paste is not intercepted.
+		const textPaste = fireEvent.paste(input, {
+			clipboardData: { items: [{ kind: 'string', type: 'text/plain', getAsFile: () => null }] },
+		});
+		expect(textPaste).toBe(true);
+
+		// Chromium hands clipboard bitmap data over as a File named "image.png".
+		const bitmap = new File([new Uint8Array([137, 80, 78, 71])], 'image.png', {
+			type: 'image/png',
+		});
+		const imagePaste = fireEvent.paste(input, {
+			clipboardData: {
+				items: [
+					{ kind: 'string', type: 'text/plain', getAsFile: () => null },
+					{ kind: 'file', type: 'image/png', getAsFile: () => bitmap },
+				],
+			},
+		});
+		// The image is the paste, so the default text insertion is suppressed.
+		expect(imagePaste).toBe(false);
+
+		const thumbnail = await screen.findByRole('img');
+		expect(thumbnail.getAttribute('alt')).toMatch(/^screenshot-\d{8}-\d{6}\.png$/);
+		expect(thumbnail.getAttribute('src')).toMatch(/^data:image\/png;base64,/);
+	});
+
 	it('falls through to the next account when the first turn fails, and remembers the one that worked', async () => {
 		const OTHER = account({
 			key: 'claude-code::/home/me/.claude-home',
@@ -201,6 +255,48 @@ describe('FeedbackChatView', () => {
 		expect((screen.getByTestId('feedback-account-picker') as HTMLSelectElement).value).toBe(
 			OTHER.key
 		);
+	});
+
+	it('keeps the account picker usable while a turn is running', async () => {
+		const OTHER = account({
+			key: 'claude-code::/home/me/.claude-home',
+			label: 'Claude Code - home',
+			env: { CLAUDE_CONFIG_DIR: '/home/me/.claude-home' },
+		});
+		window.maestro.feedback.checkGhAuth.mockResolvedValue({ authenticated: true });
+		window.maestro.feedback.listAccounts.mockResolvedValue({
+			accounts: [WORK, OTHER],
+			lastWorkingKey: null,
+		});
+		window.maestro.agents.get.mockResolvedValue({
+			id: 'claude-code',
+			available: true,
+			command: 'claude',
+			args: [],
+		});
+		// The turn never exits, so the chat stays mid-turn for the whole test.
+		window.maestro.process.spawn.mockResolvedValue({ pid: 1, success: true });
+
+		render(
+			<FeedbackChatView
+				theme={theme}
+				sessions={sessions}
+				onCancel={vi.fn()}
+				onSubmitSuccess={vi.fn()}
+			/>
+		);
+
+		const input = await screen.findByPlaceholderText('Describe your issue or idea...');
+		fireEvent.change(input, { target: { value: 'The player gets stuck' } });
+		await act(async () => {
+			fireEvent.keyDown(input, { key: 'Enter' });
+		});
+		await waitFor(() => expect(window.maestro.process.spawn).toHaveBeenCalled());
+
+		const picker = screen.getByTestId('feedback-account-picker') as HTMLSelectElement;
+		expect(picker.disabled).toBe(false);
+		fireEvent.change(picker, { target: { value: OTHER.key } });
+		expect(picker.value).toBe(OTHER.key);
 	});
 
 	it('shows loading spinner during GH auth check', () => {
@@ -433,6 +529,162 @@ describe('FeedbackChatView', () => {
 		expect(window.maestro.feedback.submitConversation).toHaveBeenCalledTimes(2);
 	});
 
+	it('lets the user submit early with what has been gathered, and keeps the account row last', async () => {
+		window.maestro.feedback.checkGhAuth.mockResolvedValue({ authenticated: true });
+		window.maestro.feedback.listAccounts.mockResolvedValue({
+			accounts: [WORK],
+			lastWorkingKey: null,
+		});
+		window.maestro.feedback.searchIssues.mockResolvedValue({ issues: [] });
+		window.maestro.feedback.submitConversation.mockResolvedValue({
+			success: true,
+			issueUrl: 'https://github.com/x/y/issues/9',
+		});
+		window.maestro.agents.get.mockResolvedValue({
+			id: 'claude-code',
+			available: true,
+			command: 'claude',
+			args: [],
+		});
+		let onExit: ((sid: string, code: number) => void) | undefined;
+		let onData: ((sid: string, data: string) => void) | undefined;
+		window.maestro.process.onExit.mockImplementation((cb: typeof onExit) => {
+			onExit = cb;
+			return () => {};
+		});
+		(window.maestro.process as unknown as { onData: unknown }).onData = vi.fn(
+			(cb: typeof onData) => {
+				onData = cb;
+				return () => {};
+			}
+		);
+		// The agent is nowhere near ready and has filled nothing in.
+		window.maestro.process.spawn.mockImplementation((config: { sessionId: string }) => {
+			queueMicrotask(() => {
+				onData?.(
+					config.sessionId,
+					JSON.stringify({
+						confidence: 30,
+						ready: false,
+						message: 'Which agent was it?',
+						category: 'bug_report',
+						summary: '',
+						structured: {},
+					})
+				);
+				onExit?.(config.sessionId, 0);
+			});
+			return Promise.resolve({ pid: 1, success: true });
+		});
+
+		render(
+			<FeedbackChatView
+				theme={theme}
+				sessions={sessions}
+				onCancel={vi.fn()}
+				onSubmitSuccess={vi.fn()}
+			/>
+		);
+		const input = await screen.findByPlaceholderText('Describe your issue or idea...');
+		// Nothing said yet: nothing to file.
+		expect(screen.queryByTestId('feedback-submit')).toBeNull();
+
+		// The account row sits below the composer, at the very bottom.
+		const runningAs = screen.getByTestId('feedback-running-as');
+		expect(
+			input.compareDocumentPosition(runningAs) & Node.DOCUMENT_POSITION_FOLLOWING
+		).toBeTruthy();
+
+		fireEvent.change(input, { target: { value: 'Auto Run did not resume after the limit reset' } });
+		await act(async () => {
+			fireEvent.keyDown(input, { key: 'Enter' });
+		});
+		await screen.findByText('Which agent was it?');
+
+		const submit = screen.getByTestId('feedback-submit');
+		expect(submit.textContent).toContain('Submit now');
+		fireEvent.click(submit);
+
+		expect(await screen.findByText('Feedback Submitted')).toBeTruthy();
+		const payload = window.maestro.feedback.submitConversation.mock.calls[0][0];
+		expect(payload.category).toBe('bug_report');
+		expect(payload.summary).toBe('Auto Run did not resume after the limit reset');
+		expect(payload.actualBehavior).toBe('Auto Run did not resume after the limit reset');
+		expect(payload.expectedBehavior).toMatch(/submitted before the interview finished/i);
+		expect(payload.additionalContext).toContain('understanding 30%');
+	});
+
+	it('shows what was left out of a filed issue, and sends the reviewed fingerprint', async () => {
+		window.maestro.feedback.checkGhAuth.mockResolvedValue({ authenticated: true });
+		window.maestro.feedback.listAccounts.mockResolvedValue({
+			accounts: [WORK],
+			lastWorkingKey: null,
+		});
+		window.maestro.feedback.searchIssues.mockResolvedValue({ issues: [] });
+		window.maestro.feedback.submitConversation.mockResolvedValue({
+			success: true,
+			issueUrl: 'https://github.com/x/y/issues/11',
+			warnings: ['Screenshot "shot.png" could not be uploaded, so the issue was filed without it.'],
+		});
+		window.maestro.agents.get.mockResolvedValue({
+			id: 'claude-code',
+			available: true,
+			command: 'claude',
+			args: [],
+		});
+		let onExit: ((sid: string, code: number) => void) | undefined;
+		let onData: ((sid: string, data: string) => void) | undefined;
+		window.maestro.process.onExit.mockImplementation((cb: typeof onExit) => {
+			onExit = cb;
+			return () => {};
+		});
+		(window.maestro.process as unknown as { onData: unknown }).onData = vi.fn(
+			(cb: typeof onData) => {
+				onData = cb;
+				return () => {};
+			}
+		);
+		window.maestro.process.spawn.mockImplementation((config: { sessionId: string }) => {
+			queueMicrotask(() => {
+				onData?.(
+					config.sessionId,
+					JSON.stringify({
+						confidence: 90,
+						ready: true,
+						message: 'One moment',
+						category: 'bug_report',
+						summary: 'Player stuck',
+						structured: { expectedBehavior: 'It moves', actualBehavior: 'It stays' },
+					})
+				);
+				onExit?.(config.sessionId, 0);
+			});
+			return Promise.resolve({ pid: 1, success: true });
+		});
+
+		render(
+			<FeedbackChatView
+				theme={theme}
+				sessions={sessions}
+				onCancel={vi.fn()}
+				onSubmitSuccess={vi.fn()}
+			/>
+		);
+		const input = await screen.findByPlaceholderText('Describe your issue or idea...');
+		fireEvent.change(input, { target: { value: 'The player gets stuck' } });
+		await act(async () => {
+			fireEvent.keyDown(input, { key: 'Enter' });
+		});
+		fireEvent.click(await screen.findByTestId('feedback-submit'));
+
+		expect(await screen.findByText('Feedback Submitted')).toBeTruthy();
+		expect(screen.getByTestId('feedback-submit-warnings').textContent).toContain('shot.png');
+
+		const payload = window.maestro.feedback.submitConversation.mock.calls[0][0];
+		expect(typeof payload.reviewedFingerprint).toBe('string');
+		expect(payload.reviewedFingerprint).toBe(feedbackReportFingerprint(payload));
+	});
+
 	it('calls onCancel when Close button is clicked on GH error', async () => {
 		const onCancel = vi.fn();
 		window.maestro.feedback.checkGhAuth.mockResolvedValue({
@@ -510,5 +762,260 @@ describe('FeedbackChatView', () => {
 		expect(closeButton).toBeTruthy();
 		closeButton.click();
 		expect(onCancel).toHaveBeenCalledOnce();
+	});
+
+	it('hydrates the chat from a resumed draft (messages + attachments)', async () => {
+		const draft: FeedbackDraft = {
+			id: 'draft-1',
+			suggestedName: 'Crash on save',
+			category: 'bug_report',
+			summary: 'Crash on save',
+			confidence: 60,
+			agentType: 'claude-code',
+			messages: [{ role: 'user', content: 'Steps to reproduce the crash', timestamp: 1000 }],
+			attachments: [
+				{ id: 'a1', name: 'crash.png', dataUrl: 'data:image/png;base64,abc123', sizeBytes: 10 },
+			],
+			inputDraft: 'one more thing',
+			includeDebugPackage: false,
+			createdAt: 1000,
+			updatedAt: 1000,
+		};
+		useFeedbackDraftStore.setState({ drafts: [draft], activeDraftId: null, resumeDraftId: null });
+
+		window.maestro.feedback.checkGhAuth.mockResolvedValue({ authenticated: true });
+		window.maestro.feedback.listAccounts.mockResolvedValue({
+			accounts: [WORK, DEFAULT],
+			lastWorkingKey: null,
+		});
+		window.maestro.feedback.getConversationPrompt.mockResolvedValue({
+			prompt: 'system prompt',
+			environment: '- Maestro version: 1.0.0',
+		});
+
+		render(
+			<FeedbackChatView
+				theme={theme}
+				sessions={sessions}
+				onCancel={vi.fn()}
+				onSubmitSuccess={vi.fn()}
+				resumeDraftId="draft-1"
+			/>
+		);
+
+		await waitFor(() => {
+			expect(screen.getByText('Steps to reproduce the crash')).toBeTruthy();
+		});
+		expect(screen.getByAltText('crash.png')).toBeTruthy();
+	});
+
+	it('saves the current conversation as a draft when Save draft is clicked', async () => {
+		const draft: FeedbackDraft = {
+			id: 'draft-1',
+			suggestedName: 'Crash on save',
+			category: 'bug_report',
+			summary: 'Crash on save',
+			confidence: 60,
+			agentType: 'claude-code',
+			messages: [{ role: 'user', content: 'Steps to reproduce the crash', timestamp: 1000 }],
+			attachments: [
+				{ id: 'a1', name: 'crash.png', dataUrl: 'data:image/png;base64,abc123', sizeBytes: 10 },
+			],
+			inputDraft: '',
+			includeDebugPackage: false,
+			createdAt: 1000,
+			updatedAt: 1000,
+		};
+		useFeedbackDraftStore.setState({ drafts: [draft], activeDraftId: null, resumeDraftId: null });
+
+		window.maestro.feedback.checkGhAuth.mockResolvedValue({ authenticated: true });
+		window.maestro.feedback.listAccounts.mockResolvedValue({
+			accounts: [WORK, DEFAULT],
+			lastWorkingKey: null,
+		});
+		window.maestro.feedback.getConversationPrompt.mockResolvedValue({
+			prompt: 'system prompt',
+			environment: '- Maestro version: 1.0.0',
+		});
+
+		render(
+			<FeedbackChatView
+				theme={theme}
+				sessions={sessions}
+				onCancel={vi.fn()}
+				onSubmitSuccess={vi.fn()}
+				resumeDraftId="draft-1"
+			/>
+		);
+
+		const saveButton = await screen.findByText('Save draft');
+		saveButton.click();
+
+		await waitFor(() => {
+			expect(window.maestro.feedback.drafts.save).toHaveBeenCalled();
+		});
+		const payload = window.maestro.feedback.drafts.save.mock.calls[0][0];
+		expect(payload.messages[0].content).toBe('Steps to reproduce the crash');
+		expect(payload.attachments[0].name).toBe('crash.png');
+	});
+
+	it('falls back to an available provider when the resumed draft provider is gone', async () => {
+		const draft: FeedbackDraft = {
+			id: 'draft-codex',
+			suggestedName: 'Codex draft',
+			category: 'bug_report',
+			summary: '',
+			confidence: 0,
+			agentType: 'codex',
+			messages: [],
+			attachments: [],
+			inputDraft: 'half-written report',
+			includeDebugPackage: false,
+			createdAt: 1000,
+			updatedAt: 1000,
+		};
+		useFeedbackDraftStore.setState({ drafts: [draft], activeDraftId: null, resumeDraftId: null });
+
+		window.maestro.feedback.checkGhAuth.mockResolvedValue({ authenticated: true });
+		// The only codex account cannot run, so the saved provider is gone.
+		window.maestro.feedback.listAccounts.mockResolvedValue({
+			accounts: [
+				WORK,
+				account({ key: 'codex::/home/me/.codex', toolType: 'codex', status: 'not-installed' }),
+			],
+			lastWorkingKey: null,
+		});
+		window.maestro.feedback.getConversationPrompt.mockResolvedValue({
+			prompt: 'system prompt',
+			environment: '- Maestro version: 1.0.0',
+		});
+
+		const startSpy = vi.spyOn(FeedbackConversationManager.prototype, 'start');
+
+		render(
+			<FeedbackChatView
+				theme={theme}
+				sessions={sessions}
+				onCancel={vi.fn()}
+				onSubmitSuccess={vi.fn()}
+				resumeDraftId="draft-codex"
+			/>
+		);
+
+		await waitFor(() => {
+			expect(startSpy).toHaveBeenCalled();
+		});
+		// The saved provider ('codex') is no longer available, so the editor must
+		// start the conversation with the detected fallback instead of throwing.
+		expect(startSpy.mock.calls[0][0].agentType).toBe('claude-code');
+		startSpy.mockRestore();
+	});
+
+	it('resumes a draft on an account for its saved provider when one can run', async () => {
+		const draft: FeedbackDraft = {
+			id: 'draft-codex-ok',
+			suggestedName: 'Codex draft',
+			category: 'bug_report',
+			summary: '',
+			confidence: 0,
+			agentType: 'codex',
+			messages: [],
+			attachments: [],
+			inputDraft: 'half-written report',
+			includeDebugPackage: false,
+			createdAt: 1000,
+			updatedAt: 1000,
+		};
+		useFeedbackDraftStore.setState({ drafts: [draft], activeDraftId: null, resumeDraftId: null });
+
+		window.maestro.feedback.checkGhAuth.mockResolvedValue({ authenticated: true });
+		const codex = account({ key: 'codex::/home/me/.codex', toolType: 'codex' });
+		window.maestro.feedback.listAccounts.mockResolvedValue({
+			accounts: [WORK, codex],
+			lastWorkingKey: null,
+		});
+		window.maestro.feedback.getConversationPrompt.mockResolvedValue({
+			prompt: 'system prompt',
+			environment: '- Maestro version: 1.0.0',
+		});
+
+		const startSpy = vi.spyOn(FeedbackConversationManager.prototype, 'start');
+
+		render(
+			<FeedbackChatView
+				theme={theme}
+				sessions={sessions}
+				onCancel={vi.fn()}
+				onSubmitSuccess={vi.fn()}
+				resumeDraftId="draft-codex-ok"
+			/>
+		);
+
+		await waitFor(() => {
+			expect(startSpy).toHaveBeenCalled();
+		});
+		// The first usable account is a Claude one, but the draft was a Codex chat.
+		expect(startSpy.mock.calls[0][0].agentType).toBe('codex');
+		expect(startSpy.mock.calls[0][0].account).toMatchObject({ key: codex.key });
+		startSpy.mockRestore();
+	});
+
+	it('keeps a resumed submit-ready draft submittable by rehydrating lastResponse', async () => {
+		const draft: FeedbackDraft = {
+			id: 'ready-1',
+			suggestedName: 'Ready report',
+			category: 'bug_report',
+			summary: 'Crash on save',
+			confidence: 90,
+			agentType: 'claude-code',
+			messages: [
+				{ role: 'user', content: 'It crashes', timestamp: 1000 },
+				{ role: 'assistant', content: 'Got it', timestamp: 1001 },
+			],
+			attachments: [],
+			inputDraft: '',
+			includeDebugPackage: false,
+			createdAt: 1000,
+			updatedAt: 1000,
+			lastResponse: {
+				confidence: 90,
+				ready: true,
+				message: 'Got it',
+				category: 'bug_report',
+				summary: 'Crash on save',
+				structured: {
+					expectedBehavior: 'no crash',
+					actualBehavior: 'crash',
+					reproductionSteps: 'save',
+					additionalContext: '',
+				},
+			},
+		};
+		useFeedbackDraftStore.setState({ drafts: [draft], activeDraftId: null, resumeDraftId: null });
+
+		window.maestro.feedback.checkGhAuth.mockResolvedValue({ authenticated: true });
+		window.maestro.feedback.listAccounts.mockResolvedValue({
+			accounts: [WORK, DEFAULT],
+			lastWorkingKey: null,
+		});
+		window.maestro.feedback.getConversationPrompt.mockResolvedValue({
+			prompt: 'system prompt',
+			environment: '- Maestro version: 1.0.0',
+		});
+		window.maestro.feedback.searchIssues.mockResolvedValue({ issues: [] });
+
+		render(
+			<FeedbackChatView
+				theme={theme}
+				sessions={sessions}
+				onCancel={vi.fn()}
+				onSubmitSuccess={vi.fn()}
+				resumeDraftId="ready-1"
+			/>
+		);
+
+		// Submit button is gated on isReady, which must be restored from the
+		// persisted ready response without sending another message.
+		expect(await screen.findByText('Submit Feedback')).toBeTruthy();
 	});
 });

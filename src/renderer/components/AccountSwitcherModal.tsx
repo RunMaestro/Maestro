@@ -28,11 +28,11 @@ import {
 	loadAgentAccountContext,
 	switchAgentAccount,
 	type AgentAccountContext,
+	type SwitchAgentAccountResult,
 } from '../services/agentAccountSwitch';
 import {
 	buildSwitchableAccounts,
-	claudeSnapshotWindows,
-	codexSnapshotWindows,
+	quotaWindowsByAccountKey,
 	recommendedAccount,
 	type AccountQuotaWindow,
 	type SwitchableAccount,
@@ -40,6 +40,7 @@ import {
 import { getProviderProfileConfig } from '../../shared/providerProfiles';
 import { getAgentDisplayName } from '../../shared/agentMetadata';
 import { formatDurationHuman } from '../../shared/formatters';
+import { isSampleExpired } from './UsageDashboard/quota/quotaFormatting';
 
 export interface AccountSwitcherModalProps {
 	theme: Theme;
@@ -47,23 +48,29 @@ export interface AccountSwitcherModalProps {
 	onClose: () => void;
 }
 
+interface QuotaByAccount {
+	/** Windows per account key, shown for every account that has a sample. */
+	windows: Record<string, AccountQuotaWindow[]>;
+	/**
+	 * Account keys whose sample is too old to guide a decision. Their rows still
+	 * show the last reading, but they are never suggested: the account may have
+	 * spent its quota again since that reading was taken.
+	 */
+	staleKeys: Set<string>;
+}
+
 /** Quota windows per account key, from whichever snapshot store serves the provider. */
-function useQuotaByAccountKey(toolType: string): Record<string, AccountQuotaWindow[]> {
+function useQuotaByAccount(toolType: string, now: number): QuotaByAccount {
 	const claude = useClaudeUsageStore((s) => s.snapshots);
 	const codex = useCodexUsageStore((s) => s.snapshots);
 	return useMemo(() => {
-		const result: Record<string, AccountQuotaWindow[]> = {};
-		if (toolType === 'claude-code') {
-			for (const [key, snapshot] of Object.entries(claude)) {
-				result[key.replace(/\/+$/, '')] = claudeSnapshotWindows(snapshot);
-			}
-		} else if (toolType === 'codex') {
-			for (const [key, snapshot] of Object.entries(codex)) {
-				result[key.replace(/\/+$/, '')] = codexSnapshotWindows(snapshot);
-			}
+		const staleKeys = new Set<string>();
+		const sampled = toolType === 'claude-code' ? claude : toolType === 'codex' ? codex : {};
+		for (const [key, snapshot] of Object.entries(sampled)) {
+			if (isSampleExpired(snapshot.sampledAt, now)) staleKeys.add(key.replace(/\/+$/, ''));
 		}
-		return result;
-	}, [toolType, claude, codex]);
+		return { windows: quotaWindowsByAccountKey(toolType, { claude, codex }), staleKeys };
+	}, [toolType, claude, codex, now]);
 }
 
 function windowSummary(windows: AccountQuotaWindow[]): string {
@@ -76,7 +83,7 @@ export function AccountSwitcherModal({ theme, session, onClose }: AccountSwitche
 	const [switchingKey, setSwitchingKey] = useState<string | null>(null);
 	const [refreshing, setRefreshing] = useState(false);
 	const [now, setNow] = useState(() => Date.now());
-	const quotaByAccountKey = useQuotaByAccountKey(session.toolType);
+	const quota = useQuotaByAccount(session.toolType, now);
 	const providerName = getAgentDisplayName(session.toolType);
 
 	useEffect(() => {
@@ -113,21 +120,30 @@ export function AccountSwitcherModal({ theme, session, onClose }: AccountSwitche
 				? buildSwitchableAccounts({
 						toolType: session.toolType,
 						identities: context.identities,
-						quotaByAccountKey,
+						quotaByAccountKey: quota.windows,
 						currentAccountKey: context.currentAccountKey,
 						now,
 					})
 				: [],
-		[context, session.toolType, quotaByAccountKey, now]
+		[context, session.toolType, quota.windows, now]
 	);
-	const suggested = recommendedAccount(accounts);
+	const suggested = recommendedAccount(
+		accounts.filter((account) => !quota.staleKeys.has(account.accountKey))
+	);
 
 	const handleSwitch = useCallback(
 		async (account: SwitchableAccount) => {
 			if (account.isCurrent || !account.signedIn || switchingKey) return;
 			setSwitchingKey(account.accountKey);
-			const result = await switchAgentAccount(session.id, account.accountKey);
-			setSwitchingKey(null);
+			let result: SwitchAgentAccountResult;
+			try {
+				result = await switchAgentAccount(session.id, account.accountKey);
+			} catch (err) {
+				result = { ok: false, error: err instanceof Error ? err.message : String(err) };
+			} finally {
+				// Every path clears the lock, or every row stays disabled until the modal is reopened.
+				setSwitchingKey(null);
+			}
 			if (!result.ok) {
 				notifyToast({ color: 'red', title: 'Could not switch account', message: result.error });
 				return;

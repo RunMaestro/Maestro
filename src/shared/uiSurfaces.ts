@@ -22,7 +22,13 @@ export interface UiSurfaceTab {
 }
 
 /** Encore Feature flag that must be on for a surface to exist. */
-export type UiSurfaceEncoreFlag = 'directorNotes' | 'usageStats' | 'symphony' | 'maestroCue';
+export type UiSurfaceEncoreFlag =
+	| 'directorNotes'
+	| 'usageStats'
+	| 'symphony'
+	| 'maestroCue'
+	| 'concerto'
+	| 'promptLinks';
 
 export interface UiSurface {
 	/** CLI name (kebab-case), and the wire value on the `open_modal` message. */
@@ -58,6 +64,38 @@ export const CUE_MODAL_TABS: UiSurfaceTab[] = [
 
 export const UI_SURFACES: UiSurface[] = [
 	{
+		id: 'notification-center',
+		shortcutId: 'openNotificationCenter',
+		label: 'Notification Center',
+		aliases: ['inbox'],
+		modal: 'notificationCenter',
+		description: 'Persistent notification history and unread entries.',
+		commandPalette: 'Open Notification Center',
+		click: 'the bell in the Main Panel header',
+	},
+	{
+		id: 'prompt-links',
+		label: 'Prompt Links',
+		aliases: ['prompt-link', 'run-links'],
+		modal: 'promptLinks',
+		description: 'Create, copy, and revoke maestro://run links that send a prompt to an agent.',
+		shortcutId: 'openPromptLinks',
+		commandPalette: 'Prompt Links',
+		click: 'Prompt Links in the Left Bar hamburger menu, or Create Prompt Link in an AI tab menu',
+		encore: 'promptLinks',
+	},
+	{
+		id: 'concerto',
+		label: 'Concerto',
+		aliases: ['concerto-stage', 'stage', 'movement'],
+		modal: 'concertoStage',
+		description: 'The Concerto stage: agent-composed interactive views in one resizable window.',
+		shortcutId: 'toggleConcerto',
+		commandPalette: 'Show Concerto Stage',
+		click: 'Concerto in the Left Bar hamburger menu',
+		encore: 'concerto',
+	},
+	{
 		id: 'cue',
 		label: 'Maestro Cue',
 		aliases: ['maestro-cue', 'cue-modal'],
@@ -76,6 +114,7 @@ export const UI_SURFACES: UiSurface[] = [
 		description: 'Application settings, themes, shortcuts, and Maestro Prompts.',
 		tabs: [
 			{ id: 'general', label: 'General' },
+			{ id: 'display', label: 'Display' },
 			{ id: 'shortcuts', label: 'Shortcuts' },
 			{ id: 'theme', label: 'Theme' },
 			{ id: 'notifications', label: 'Notifications' },
@@ -96,10 +135,14 @@ export const UI_SURFACES: UiSurface[] = [
 			{ id: 'overview', label: 'Overview' },
 			{ id: 'agent-overview', label: 'Agent Overview' },
 			{ id: 'agents', label: 'Agents' },
+			{ id: 'groups', label: 'Groups' },
+			{ id: 'tokens', label: 'Tokens' },
 			{ id: 'activity', label: 'Activity' },
 			{ id: 'autorun', label: 'Auto Run' },
 			{ id: 'cue', label: 'Cue' },
 			{ id: 'shortcuts', label: 'Shortcuts' },
+			{ id: 'anthropic-usage', label: 'Anthropic Usage' },
+			{ id: 'codex-usage', label: 'OpenAI Usage' },
 		],
 		shortcutId: 'usageDashboard',
 		commandPalette: 'Usage Dashboard',
@@ -175,7 +218,8 @@ export const UI_SURFACES: UiSurface[] = [
 		label: 'Memory Viewer',
 		aliases: ['memory'],
 		modal: 'memoryViewer',
-		description: "The active agent's CLAUDE.md / AGENTS.md memory files.",
+		description:
+			"The active agent's persistent memory files (Claude Code per project, Codex per account).",
 		shortcutId: 'openMemoryViewer',
 		commandPalette: 'Memory',
 	},
@@ -241,6 +285,15 @@ export const UI_SURFACES: UiSurface[] = [
 		description: 'Report a bug or suggest a feature; files a GitHub issue via gh.',
 		commandPalette: 'Send Feedback',
 		click: 'the Feedback button at the bottom of the Left Bar',
+	},
+	{
+		id: 'updates',
+		label: 'Check for Updates or Rollback',
+		aliases: ['update', 'update-check', 'rollback'],
+		modal: 'updateCheck',
+		description: 'Install a newer release, or roll back to an earlier one.',
+		commandPalette: 'Check for Updates or Rollback',
+		click: 'the Maestro menu → Check for Updates or Rollback',
 	},
 	{
 		id: 'about',

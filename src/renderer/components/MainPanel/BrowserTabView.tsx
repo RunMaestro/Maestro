@@ -3,6 +3,8 @@ import React, {
 	useCallback,
 	useEffect,
 	useImperativeHandle,
+	useLayoutEffect,
+	useMemo,
 	useRef,
 	useState,
 } from 'react';
@@ -12,19 +14,48 @@ import {
 	ChevronDown,
 	ChevronUp,
 	ExternalLink,
+	Eye,
+	EyeOff,
 	Globe,
+	MousePointerClick,
 	RotateCw,
+	Trash2,
+	VenetianMask,
 	X,
 } from 'lucide-react';
 import { Spinner } from '../ui/Spinner';
+import { BrowserDesignModeLayer } from './BrowserDesignModeLayer';
+import { BrowserViewportControl } from './BrowserViewportControl';
+import { useSettingsStore } from '../../stores/settingsStore';
+import { useDesignModePanelCollapse } from '../../hooks/ui/useDesignModePanelCollapse';
+import { useElementSize } from '../../hooks/ui/useElementWidth';
+import { shortcutSuffix } from '../ui/ShortcutHint';
 import type { BrowserTab, Theme } from '../../types';
 import {
 	DEFAULT_BROWSER_TAB_TITLE,
 	DEFAULT_BROWSER_TAB_URL,
 	getBrowserTabTitle,
+	isHttpBrowserTabUrl,
 	resolveBrowserTabNavigationTarget,
 	toWebviewSrc,
 } from '../../utils/browserTabPersistence';
+import { isWebDesktop } from '../../utils/runtimeContext';
+import { computeBrowserViewportBox, type BrowserViewportBox } from '../../utils/browserViewport';
+import {
+	DEFAULT_BROWSER_VIEWPORT_PRESET,
+	type BrowserViewportPreset,
+} from '../../../shared/browserViewport';
+import {
+	captureDesignPick,
+	captureDesignRegion,
+	designModeGuestCall,
+	type DesignModeCapture,
+	type DesignModeGuestAccess,
+	type DesignModeMiss,
+	type DesignModeRect,
+	type DesignModeRegionCapture,
+	type DesignPickCapture,
+} from '../../utils/designModePicker';
 
 type ElectronWebviewElement = HTMLElement & {
 	src: string;
@@ -38,6 +69,7 @@ type ElectronWebviewElement = HTMLElement & {
 	getTitle: () => string;
 	isLoading: () => boolean;
 	getWebContentsId?: () => number;
+	getZoomFactor?: () => number;
 	executeJavaScript: (code: string) => Promise<unknown>;
 	insertCSS?: (css: string) => Promise<string>;
 	findInPage: (
@@ -45,6 +77,7 @@ type ElectronWebviewElement = HTMLElement & {
 		options?: { forward?: boolean; findNext?: boolean; matchCase?: boolean }
 	) => number;
 	stopFindInPage: (action: 'clearSelection' | 'keepSelection' | 'activateSelection') => void;
+	capturePage?: (rect?: DesignModeRect) => Promise<{ toDataURL: () => string }>;
 };
 
 interface BrowserTabViewProps {
@@ -61,6 +94,32 @@ interface BrowserTabViewProps {
 	 * which otherwise strands keystrokes in the webview.
 	 */
 	isActive?: boolean;
+	/**
+	 * Whether this is the tab the user is looking at, even while a dialog is open
+	 * over it. `isActive` is this AND no dialog. Design Mode's side-bar collapse
+	 * keys on it, so opening the command palette over the page does not bring the
+	 * bars back and take them away again. Defaults to `isActive`.
+	 */
+	isCurrent?: boolean;
+	/**
+	 * Hands a Design Mode pick to the agent: an element the user clicked or a
+	 * region they dragged out, with its cropped screenshot (null when there is
+	 * none). `reveal` false means the user keeps picking. Resolves false when it
+	 * could not be delivered. The Design Mode toggle is only offered when this is
+	 * provided.
+	 */
+	onDesignPick?: (
+		capture: DesignPickCapture & { note: string; reveal: boolean }
+	) => Promise<boolean>;
+	/**
+	 * Queues a pick (an element or a region) as its own message for the agent
+	 * instead of adding it to the draft, and the user keeps picking. Resolves the
+	 * name of the tab it was queued on, or null when it could not be queued. The
+	 * pick card offers Queue only when this is provided.
+	 */
+	onDesignQueue?: (
+		capture: DesignPickCapture & { note: string }
+	) => Promise<{ tabName: string } | null>;
 }
 
 export interface BrowserTabViewHandle {
@@ -81,6 +140,111 @@ export interface BrowserTabViewHandle {
 	goForward(): void;
 	/** Move focus into the webview guest content (so arrow keys scroll the page). */
 	focusWebview(): void;
+	/** Extract the page's rendered text or HTML in the requested format. Like
+	 *  getContent but format-aware; waits briefly for dom-ready. */
+	extract(format: 'text' | 'innerText' | 'html'): Promise<string>;
+	/** Current url + title of the loaded page (best-effort: webview-fresh with a
+	 *  fallback to the last-known tab metadata). */
+	getMeta(): { url: string; title: string };
+	/** Navigate the tab to a url/search target. Returns the resolved url; throws
+	 *  on an invalid target. Used by the coworking browser_navigate tool. */
+	navigate(url: string): string;
+	/** Reload the current page. */
+	reload(): void;
+	/** Stop the in-flight load. */
+	stop(): void;
+	/** Run JavaScript in the guest page and resolve its result. Used by the
+	 *  coworking browser_click / browser_type / browser_eval tools. */
+	executeJavaScript(code: string): Promise<unknown>;
+	/** Capture a PNG screenshot of the tab as a data URL, or of `rect` (guest
+	 *  DIPs, see designPickCropRect) within it. Throws when capture is
+	 *  unavailable (e.g. webview not ready). */
+	capturePage(rect?: DesignModeRect): Promise<string>;
+	/** Turn Design Mode on or off (toolbar button, shortcut, palette). Turning it
+	 *  on is a no-op on a tab that cannot offer it (blank page, web build);
+	 *  turning it off always works. */
+	toggleDesignMode(): void;
+	/** The width this tab shows its page at ('fit' fills the tab). Reads the
+	 *  preset a `setViewportPreset` just chose, before the tab store hands it back. */
+	getViewportPreset(): BrowserViewportPreset;
+	/** Show the page at a preset's width (toolbar control, palette, CLI): laid
+	 *  out at that CSS width and scaled down to fit the tab. 'fit' fills the tab. */
+	setViewportPreset(preset: BrowserViewportPreset): void;
+	/** Describe the first element matching `selector` and crop its screenshot,
+	 *  the same payload a click in Design Mode builds (`maestro-cli browser-pick`). */
+	inspectElement(selector: string): Promise<DesignModeCapture | DesignModeMiss | null>;
+	/** List the elements in `rect` (guest CSS px from the viewport's top-left)
+	 *  and crop its screenshot, the same payload a drag in Design Mode builds
+	 *  (`maestro-cli browser-pick --rect`). Null when none of it is on screen. */
+	inspectRegion(rect: DesignModeRect): Promise<DesignModeRegionCapture | null>;
+}
+
+/** Promise-based delay (ES2024 Promise.withResolvers, ambient-typed for the
+ *  project's ES2020 lib). Used to poll for dom-ready without busy-waiting. */
+function delay(ms: number): Promise<void> {
+	const { promise, resolve } = Promise.withResolvers<void>();
+	setTimeout(resolve, ms);
+	return promise;
+}
+
+/** Poll until the guest webview reports it has stopped loading, or the deadline
+ *  passes. An unreachable isLoading() is treated as "not loading" so a read is
+ *  best-effort rather than hanging. */
+async function waitNotLoading(webview: ElectronWebviewElement, deadline: number): Promise<void> {
+	while (Date.now() < deadline) {
+		let loading = false;
+		try {
+			loading = webview.isLoading();
+		} catch {
+			loading = false;
+		}
+		if (!loading) return;
+		await delay(50);
+	}
+}
+
+/** Wait for the guest to be dom-ready AND to have finished loading before an
+ *  extract, so a read right after a navigation returns the loaded page rather
+ *  than a mid-load or pre-navigation snapshot. A short lead delay lets a just
+ *  issued navigation flip isLoading before we sample it, and a post-load settle
+ *  lets content that renders right after stop-loading (SPAs) appear. Bounded so
+ *  a page that never goes network-idle still resolves. */
+async function waitForReadyToRead(
+	webview: ElectronWebviewElement,
+	isDomReadyRef: React.MutableRefObject<boolean>,
+	maxMs = 10000
+): Promise<void> {
+	const deadline = Date.now() + maxMs;
+	await delay(150);
+	while (!isDomReadyRef.current && Date.now() < deadline) {
+		await delay(50);
+	}
+	await waitNotLoading(webview, deadline);
+	await delay(300);
+	await waitNotLoading(webview, deadline);
+}
+
+/** Extract page text/HTML from the guest webview. Returns "" if unreachable or
+ *  the injected script throws. Electron's executeJavaScript queues until the
+ *  page is ready, so this is safe to call mid-navigation. */
+async function extractFromWebview(
+	webview: ElectronWebviewElement,
+	isDomReadyRef: React.MutableRefObject<boolean>,
+	format: 'text' | 'innerText' | 'html'
+): Promise<string> {
+	await waitForReadyToRead(webview, isDomReadyRef);
+	const expr =
+		format === 'html'
+			? '(document.documentElement && document.documentElement.outerHTML) || ""'
+			: format === 'innerText'
+				? '(document.documentElement && document.documentElement.innerText) || ""'
+				: '(document.body && document.body.innerText) || ""';
+	try {
+		const result = await webview.executeJavaScript(expr);
+		return typeof result === 'string' ? result : '';
+	} catch {
+		return '';
+	}
 }
 
 /**
@@ -114,13 +278,43 @@ function applyBlankGuestBackground(webview: ElectronWebviewElement | null, color
 	void webview.insertCSS(css).catch(() => {});
 }
 
-function syncWebviewLayout(webview: ElectronWebviewElement | null) {
+/**
+ * Size the webview inside its stage. With no `box` the page fills the stage. With
+ * one, the webview is the preset's CSS size, which is the viewport the page lays
+ * itself out for, and a transform scales it down to the stage from its top-left
+ * corner (the stage is the scaled box, so nothing else needs to move).
+ *
+ * This is CSS rather than `webContents.enableDeviceEmulation()` on purpose: the
+ * emulation is a main-process call on the guest (a webContentsId round trip for
+ * every resize) with a second copy of the size, while the stage already holds
+ * the box the overlay needs. The guest still renders at the preset width, so
+ * screenshots stay sharp, and Chromium hit-tests pointer events through a
+ * transformed guest, so input needs no mapping of ours. If a platform ever maps
+ * input wrongly through the transform, switch to emulation.
+ */
+function syncWebviewLayout(webview: ElectronWebviewElement | null, box: BrowserViewportBox | null) {
 	if (!webview) return;
 
 	webview.style.display = 'flex';
-	webview.style.width = '100%';
-	webview.style.height = '100%';
-	webview.style.flex = '1 1 auto';
+	if (box) {
+		webview.style.position = 'absolute';
+		webview.style.top = '0';
+		webview.style.left = '0';
+		webview.style.width = `${box.width}px`;
+		webview.style.height = `${box.height}px`;
+		webview.style.flex = '0 0 auto';
+		webview.style.transformOrigin = '0 0';
+		webview.style.transform = box.scale === 1 ? '' : `scale(${box.scale})`;
+	} else {
+		webview.style.position = '';
+		webview.style.top = '';
+		webview.style.left = '';
+		webview.style.width = '100%';
+		webview.style.height = '100%';
+		webview.style.flex = '1 1 auto';
+		webview.style.transformOrigin = '';
+		webview.style.transform = '';
+	}
 
 	const shadowHost = (webview as HTMLElement & { shadowRoot?: ShadowRoot | null }).shadowRoot;
 	const guestElement = shadowHost?.querySelector<HTMLElement>('object, embed, iframe, webview');
@@ -133,13 +327,26 @@ function syncWebviewLayout(webview: ElectronWebviewElement | null) {
 
 export const BrowserTabView = React.memo(
 	forwardRef<BrowserTabViewHandle, BrowserTabViewProps>(function BrowserTabView(
-		{ tab, theme, onUpdateTab, isActive = true },
+		{ tab, theme, onUpdateTab, isActive = true, isCurrent = isActive, onDesignPick, onDesignQueue },
 		ref
 	) {
 		const webviewRef = useRef<ElectronWebviewElement | null>(null);
 		const hostRef = useRef<HTMLDivElement | null>(null);
 		const isDomReadyRef = useRef(false);
 		const latestTabRef = useRef(tab);
+		// The <webview> src is set ONCE at mount and never re-driven from React
+		// afterward. Both navigation paths (address-bar `navigateToAddress` and the
+		// coworking `navigate()` handle) assign `webview.src` imperatively with a
+		// `!==` guard, while `did-navigate` writes the live URL into `tab.url` only
+		// for the address bar / persistence. Binding `<webview src={tab.url}>` to
+		// that mutated value made React re-assign the src attribute on every
+		// navigation event, and re-assigning a <webview>'s src reloads it, so a
+		// redirecting/canonicalizing site (e.g. google.com to www.google.com/)
+		// refreshed forever. Capturing the initial url in a ref breaks the loop.
+		// Must go through toWebviewSrc: Electron parses the webview's src attribute
+		// with `new URL()` while attaching, and an unparseable value throws
+		// mid-commit and crashes the renderer (MAESTRO-QX/QY/QZ).
+		const initialSrcRef = useRef(toWebviewSrc(tab.url));
 		const isAddressFocusedRef = useRef(false);
 		// Track whether the user explicitly clicked into the webview host area.
 		// Used to distinguish intentional focus (user click) from programmatic
@@ -153,6 +360,119 @@ export const BrowserTabView = React.memo(
 		const [findMatches, setFindMatches] = useState({ active: 0, total: 0 });
 		const findInputRef = useRef<HTMLInputElement | null>(null);
 		const findRequestIdRef = useRef(0);
+		// Two-step confirm for the destructive clear-browsing-data action: first
+		// click arms the button (auto-disarms after 4s), second click clears.
+		const [clearArmed, setClearArmed] = useState(false);
+		const clearDisarmTimerRef = useRef<number | null>(null);
+
+		useEffect(() => {
+			return () => {
+				if (clearDisarmTimerRef.current !== null) {
+					window.clearTimeout(clearDisarmTimerRef.current);
+				}
+			};
+		}, []);
+
+		// In the web-desktop browser bundle the Electron <webview> element is inert
+		// (no goBack/executeJavaScript host APIs), so it would render a dead pane.
+		// Render a placeholder that links out to the page in a real browser tab
+		// instead. All the webview-driven effects below no-op because webviewRef
+		// stays null when the guest element is never mounted.
+		const webDesktop = isWebDesktop();
+		// Design Mode needs a live page to pick from: not the blank tab, and not
+		// the web build, whose <webview> is inert. This guard only hides the
+		// overlay; it never turns Design Mode off, so a load that passes through
+		// the blank URL (or a page the address bar cannot show) keeps it on.
+		// Read by the imperative toggle, whose handle is built once.
+		const designModeAvailableRef = useRef(false);
+		const designModeAvailable =
+			!!onDesignPick && !webDesktop && tab.url !== DEFAULT_BROWSER_TAB_URL;
+		designModeAvailableRef.current = designModeAvailable;
+		// Design Mode is per-tab state on the tab itself (`tab.designMode`), so it
+		// survives page loads, tab switches, keep-alive remounts and restarts.
+		// Read by the setter and the imperative toggle through a ref.
+		const designMode = tab.designMode === true;
+		const designModeRef = useRef(designMode);
+		designModeRef.current = designMode;
+		// Written through onUpdateTab, which lands in the store's single-tab
+		// browser updater (updateBrowserTab). The ref moves ahead of the store
+		// round trip, so a second toggle in the same tick flips the new value.
+		const setDesignMode = useCallback((on: boolean) => {
+			if (designModeRef.current === on) return;
+			designModeRef.current = on;
+			onUpdateTabRef.current(latestTabRef.current.id, { designMode: on });
+		}, []);
+		// Viewport preset: the width this tab shows its page at, so a page that
+		// picks its layout by width (a laptop with both side bars open can land on
+		// the phone layout) can be seen at the width the user cares about. 'fit', the
+		// default, fills the tab. Any other preset lays the page out at that CSS
+		// width and scales it down to the tab; the stage in the JSX below is the box
+		// that scaled page fills, and the Design Mode layer is sized to it. Per-tab
+		// state on the tab itself, like Design Mode, written through onUpdateTab.
+		const viewportPreset = tab.viewportPreset ?? DEFAULT_BROWSER_VIEWPORT_PRESET;
+		const viewportPresetRef = useRef(viewportPreset);
+		viewportPresetRef.current = viewportPreset;
+		const setViewportPreset = useCallback((preset: BrowserViewportPreset) => {
+			if (viewportPresetRef.current === preset) return;
+			// The ref moves ahead of the store round trip, so a read right after
+			// this write (the handle, the CLI) already sees the new preset.
+			viewportPresetRef.current = preset;
+			onUpdateTabRef.current(latestTabRef.current.id, { viewportPreset: preset });
+		}, []);
+		// The tab's size is watched only while a preset needs it.
+		const hostSize = useElementSize(
+			hostRef,
+			viewportPreset !== DEFAULT_BROWSER_VIEWPORT_PRESET && !webDesktop
+		);
+		const viewportBox = useMemo(
+			() => computeBrowserViewportBox(viewportPreset, hostSize),
+			[viewportPreset, hostSize]
+		);
+		// The webview listeners below are set up once per tab and read it from here.
+		const viewportBoxRef = useRef(viewportBox);
+		viewportBoxRef.current = viewportBox;
+		useLayoutEffect(() => {
+			syncWebviewLayout(webviewRef.current, viewportBox);
+		}, [viewportBox]);
+		// The overlay is up only while this tab is the active surface. A hidden or
+		// covered tab keeps the flag but draws no picker, so it swallows nothing,
+		// and showing the tab again re-arms it: a fresh layer that takes focus and
+		// probes from the center.
+		const designModeArmed = designMode && designModeAvailable && isActive;
+		// The side bars fold while Design Mode is up in a tab the user is looking at.
+		// Keyed on isCurrent, not isActive: a dialog un-arms the overlay, but the
+		// page must not reflow behind it (see useDesignModePanelCollapse).
+		useDesignModePanelCollapse(designMode && designModeAvailable && isCurrent);
+		const exitDesignMode = useCallback(() => setDesignMode(false), [setDesignMode]);
+		const onDesignPickRef = useRef(onDesignPick);
+		onDesignPickRef.current = onDesignPick;
+		// Design Mode stays on after a pick either way. Without keepPicking the
+		// pick reveals the chat, which takes this tab off screen; the picker
+		// re-arms when the tab is shown again.
+		const handleDesignDeliver = useCallback(
+			async (capture: DesignPickCapture, note: string, keepPicking: boolean) => {
+				const deliver = onDesignPickRef.current;
+				if (!deliver) return false;
+				return deliver({ ...capture, note, reveal: !keepPicking });
+			},
+			[]
+		);
+		// Queueing never leaves Design Mode: the user is lining up more picks.
+		const onDesignQueueRef = useRef(onDesignQueue);
+		onDesignQueueRef.current = onDesignQueue;
+		const handleDesignQueue = useCallback(
+			async (capture: DesignPickCapture, note: string) =>
+				(await onDesignQueueRef.current?.({ ...capture, note })) ?? null,
+			[]
+		);
+		// Design Mode: while armed, BrowserDesignModeLayer covers the webview and
+		// does the picking (see the trust model in utils/designModePicker.ts).
+		const designModeShortcut = useSettingsStore(
+			(s) => s.tabShortcuts.toggleBrowserDesignMode?.keys
+		);
+		// Bumped on every finished page load, so the Design Mode overlay re-probes
+		// the new document instead of keeping the old page's outline.
+		const [pageLoadCount, setPageLoadCount] = useState(0);
 
 		useEffect(() => {
 			latestTabRef.current = tab;
@@ -179,29 +499,93 @@ export const BrowserTabView = React.memo(
 			onUpdateTabRef.current = onUpdateTab;
 		}, [onUpdateTab]);
 
+		// Capture the guest frame (or a rect of it). Shared by the Coworking
+		// screenshot tool and Design Mode crops; built once, reads only refs.
+		const captureGuestRef = useRef(async (rect?: DesignModeRect): Promise<string> => {
+			const webview = webviewRef.current;
+			if (!webview || !webview.capturePage) {
+				throw new Error('Screenshot is not available for this tab');
+			}
+			// Electron can only capture a PAINTING webview; a kept-alive-but-hidden
+			// tab (host visibility:hidden) throws UnknownVizError. If this tab is not
+			// on the visible compositor, momentarily force it to paint behind an
+			// opaque cover so the capture succeeds without the user ever seeing it -
+			// capturePage returns the guest's own frame, not the cover. We trigger
+			// only on visibility:hidden (the active-agent kept-alive mount); the
+			// off-screen background host paints already and needs no cover.
+			const host = hostRef.current;
+			const hidden = !!host && getComputedStyle(host).visibility === 'hidden';
+			const priorVisibility = host ? host.style.visibility : '';
+			let cover: HTMLDivElement | null = null;
+			if (host && hidden) {
+				cover = document.createElement('div');
+				cover.style.cssText = `position:absolute;inset:0;z-index:2147483647;background:${
+					blankBackgroundRef.current || '#000'
+				};`;
+				host.appendChild(cover);
+				host.style.visibility = 'visible';
+				// Give the compositor a beat to produce a frame for the now-visible guest.
+				await delay(180);
+			}
+			try {
+				let dataUrl = (
+					await (rect ? webview.capturePage(rect) : webview.capturePage())
+				).toDataURL();
+				if (dataUrl.length < 64 && hidden) {
+					await delay(160);
+					dataUrl = (await (rect ? webview.capturePage(rect) : webview.capturePage())).toDataURL();
+				}
+				return dataUrl;
+			} finally {
+				if (host && hidden) {
+					host.style.visibility = priorVisibility;
+					cover?.remove();
+				}
+			}
+		});
+
+		// What Design Mode needs from this webview. Throws when the guest is gone,
+		// which the layer reports as "nothing to pick there".
+		const designAccessRef = useRef<DesignModeGuestAccess>({
+			run: (request) => {
+				const webview = webviewRef.current;
+				if (!webview) return Promise.reject(new Error('Browser webview is not available'));
+				return webview.executeJavaScript(designModeGuestCall(request));
+			},
+			zoom: () => {
+				try {
+					return webviewRef.current?.getZoomFactor?.() ?? 1;
+				} catch {
+					return 1;
+				}
+			},
+			capture: (rect) => captureGuestRef.current(rect),
+			// Holding Space lets the user click into the page; picking takes the
+			// keys back. A focused guest shows up as the <webview> itself.
+			focused: () => !!webviewRef.current && document.activeElement === webviewRef.current,
+			blur: () => webviewRef.current?.blur(),
+		});
+
 		useImperativeHandle(
 			ref,
 			(): BrowserTabViewHandle => ({
 				async getContent(): Promise<string> {
 					const webview = webviewRef.current;
 					if (!webview) return '';
-					// Wait up to 2s for dom-ready so extraction works immediately after a
-					// tab activation. If the guest is still navigating, we still attempt -
-					// Electron's executeJavaScript queues until the page is ready.
-					if (!isDomReadyRef.current) {
-						const deadline = Date.now() + 2000;
-						while (!isDomReadyRef.current && Date.now() < deadline) {
-							await new Promise((r) => setTimeout(r, 50));
-						}
-					}
-					try {
-						const result = await webview.executeJavaScript(
-							'(document.body && document.body.innerText) || ""'
-						);
-						return typeof result === 'string' ? result : '';
-					} catch {
-						return '';
-					}
+					return extractFromWebview(webview, isDomReadyRef, 'text');
+				},
+				async extract(format: 'text' | 'innerText' | 'html'): Promise<string> {
+					const webview = webviewRef.current;
+					if (!webview) return '';
+					return extractFromWebview(webview, isDomReadyRef, format);
+				},
+				getMeta(): { url: string; title: string } {
+					const tab = latestTabRef.current;
+					const webview = webviewRef.current;
+					return {
+						url: webview?.getURL?.() || tab.url || '',
+						title: webview?.getTitle?.() || tab.title || '',
+					};
 				},
 				getTabId(): string {
 					return latestTabRef.current.id;
@@ -226,6 +610,66 @@ export const BrowserTabView = React.memo(
 					userClickedRef.current = true;
 					webviewRef.current?.focus();
 				},
+				navigate(rawUrl: string): string {
+					const webview = webviewRef.current;
+					if (!webview) throw new Error('Browser webview is not available');
+					const result = resolveBrowserTabNavigationTarget(rawUrl);
+					if (result.kind === 'error') throw new Error(result.message);
+					if (webview.src !== result.url) {
+						// The old page stays loaded until the new src reaches dom-ready;
+						// mark not-ready so a follow-up read/waitFor extracts the NEW page.
+						isDomReadyRef.current = false;
+						webview.src = result.url;
+					}
+					return result.url;
+				},
+				reload(): void {
+					webviewRef.current?.reload();
+				},
+				stop(): void {
+					webviewRef.current?.stop();
+				},
+				async executeJavaScript(code: string): Promise<unknown> {
+					const webview = webviewRef.current;
+					if (!webview) throw new Error('Browser webview is not available');
+					return webview.executeJavaScript(code);
+				},
+				capturePage(rect?: DesignModeRect): Promise<string> {
+					return captureGuestRef.current(rect);
+				},
+				toggleDesignMode(): void {
+					if (designModeRef.current) setDesignMode(false);
+					else if (designModeAvailableRef.current) setDesignMode(true);
+				},
+				getViewportPreset(): BrowserViewportPreset {
+					return viewportPresetRef.current;
+				},
+				setViewportPreset(preset: BrowserViewportPreset): void {
+					setViewportPreset(preset);
+				},
+				async inspectElement(selector: string) {
+					const webview = webviewRef.current;
+					if (!webview) throw new Error('Browser webview is not available');
+					await waitForReadyToRead(webview, isDomReadyRef);
+					return captureDesignPick(designAccessRef.current, {
+						type: 'describeSelector',
+						selector,
+					});
+				},
+				async inspectRegion(rect: DesignModeRect) {
+					const webview = webviewRef.current;
+					if (!webview) throw new Error('Browser webview is not available');
+					await waitForReadyToRead(webview, isDomReadyRef);
+					// No frame: the box is already guest CSS px, not overlay px. Only
+					// the four numbers go to the page.
+					return captureDesignRegion(designAccessRef.current, {
+						type: 'region',
+						x: rect.x,
+						y: rect.y,
+						width: rect.width,
+						height: rect.height,
+					});
+				},
 			}),
 			[]
 		);
@@ -244,12 +688,13 @@ export const BrowserTabView = React.memo(
 			const onFocusIn = () => {
 				if (!userClickedRef.current) {
 					// Focus was not user-initiated - push it back out, but leave the
-					// find-bar input alone (Cmd+F intentionally focuses it
-					// programmatically, and that is exactly the case this guard
-					// would otherwise mistakenly reject).
+					// find-bar input and the Design Mode layer alone (Cmd+F and the
+					// Design Mode toggle focus them programmatically, and that is
+					// exactly the case this guard would otherwise mistakenly reject).
 					const active = document.activeElement;
 					const isFindInput = active === findInputRef.current;
-					if (active && host.contains(active) && !isFindInput) {
+					const isDesignLayer = !!active?.closest?.('[data-browser-design-mode]');
+					if (active && host.contains(active) && !isFindInput && !isDesignLayer) {
 						(active as HTMLElement).blur();
 					}
 				}
@@ -280,13 +725,34 @@ export const BrowserTabView = React.memo(
 			}
 			webviewRef.current?.blur();
 			userClickedRef.current = false;
+			// Design Mode is not turned off here. The overlay is gated on isActive
+			// (designModeArmed), so it unmounts and swallows nothing while the tab
+			// is hidden or covered, and the flag on the tab re-arms it on return.
 		}, [isActive]);
+
+		// The overlay takes keyboard focus while Design Mode is armed; the guest
+		// must not keep it, or Enter and the arrows would reach the page.
+		useEffect(() => {
+			if (designModeArmed) webviewRef.current?.blur();
+		}, [designModeArmed]);
 
 		useEffect(() => {
 			if (!isAddressFocusedRef.current) {
 				setAddressValue(tab.url);
 			}
 		}, [tab.id, tab.url]);
+
+		// The component instance is reused across tab switches (see the addressValue
+		// reset above), so reset the two-step clear-session confirm too: arming Clear
+		// on tab A then switching to tab B must not leave B pre-armed, where one click
+		// would wipe B's data and skip the guard.
+		useEffect(() => {
+			setClearArmed(false);
+			if (clearDisarmTimerRef.current !== null) {
+				window.clearTimeout(clearDisarmTimerRef.current);
+				clearDisarmTimerRef.current = null;
+			}
+		}, [tab.id]);
 
 		useEffect(() => {
 			const webview = webviewRef.current;
@@ -324,7 +790,13 @@ export const BrowserTabView = React.memo(
 
 			const handleStartLoading = () => updateTabState({ isLoading: true });
 			const handleStopLoading = () => {
-				syncWebviewLayout(webview);
+				// did-stop-loading is a strictly later signal than dom-ready: the guest
+				// has finished loading, so the page is committed and readable. Re-affirm
+				// readiness here because handleNavigationStart clears isDomReadyRef on
+				// every main-frame nav; if dom-ready does not fire again before
+				// stop-loading, readWebviewState would bail and leave the spinner stuck.
+				isDomReadyRef.current = true;
+				syncWebviewLayout(webview, viewportBoxRef.current);
 				updateNavigationState();
 			};
 			const handleNavigate = (event: Event) => {
@@ -345,6 +817,12 @@ export const BrowserTabView = React.memo(
 			};
 			const handleNavigationStart = (event: Event) => {
 				if ((event as Event & { isMainFrame?: boolean }).isMainFrame === false) return;
+				// Any main-frame navigation (link click, redirect, or imperative
+				// navigate) invalidates the loaded page, so mark not-ready; a coworking
+				// read then waits for the NEW document instead of sampling the old one.
+				// handleStopLoading re-affirms readiness on stop-loading so the spinner
+				// never sticks even when dom-ready does not fire again.
+				isDomReadyRef.current = false;
 				const nextUrl =
 					(event as Event & { url?: string }).url ||
 					webview.getURL?.() ||
@@ -356,7 +834,12 @@ export const BrowserTabView = React.memo(
 				setAddressError(null);
 				updateTabState({
 					url: nextUrl,
-					title: getBrowserTabTitle(nextUrl),
+					// Keep the last known page title while the navigation loads (mirrors
+					// handleNavigate). Without the fallback, a cold reload - e.g. when a
+					// grouped browser pane remounts after switching away and back - would
+					// clobber the real page title with the bare URL host, so the tab label
+					// appears to vanish until the page re-fires page-title-updated.
+					title: getBrowserTabTitle(nextUrl, latestTabRef.current.title),
 					isLoading: true,
 					favicon: null,
 				});
@@ -479,7 +962,7 @@ export const BrowserTabView = React.memo(
 
 			const handleDomReady = () => {
 				isDomReadyRef.current = true;
-				syncWebviewLayout(webview);
+				syncWebviewLayout(webview, viewportBoxRef.current);
 				updateNavigationState();
 				setAddressBarHidden(false);
 				injectGuestListeners();
@@ -487,6 +970,8 @@ export const BrowserTabView = React.memo(
 			};
 			// Re-inject guest listeners on navigation (page JS state resets)
 			const handleDidNavigateForInjection = () => injectGuestListeners();
+			// A new document is loaded: Design Mode stays on and re-probes it.
+			const handleFinishLoadForDesignMode = () => setPageLoadCount((count) => count + 1);
 			// Find-in-page result reporting. Chromium fires `found-in-page` with
 			// `requestId`, `activeMatchOrdinal`, and `matches`. Stale results from a
 			// prior query can arrive after a newer findInPage() call; we ignore them
@@ -515,6 +1000,7 @@ export const BrowserTabView = React.memo(
 			webview.addEventListener('did-navigate-in-page', handleNavigate);
 			webview.addEventListener('did-fail-load', handleDidFailLoad);
 			webview.addEventListener('did-finish-load', updateNavigationState);
+			webview.addEventListener('did-finish-load', handleFinishLoadForDesignMode);
 			webview.addEventListener('page-title-updated', handleTitleUpdated);
 			webview.addEventListener('page-favicon-updated', handleFaviconUpdated);
 			webview.addEventListener('dom-ready', handleDomReady);
@@ -523,12 +1009,12 @@ export const BrowserTabView = React.memo(
 			const resizeObserver =
 				typeof ResizeObserver === 'undefined'
 					? null
-					: new ResizeObserver(() => syncWebviewLayout(webview));
+					: new ResizeObserver(() => syncWebviewLayout(webview, viewportBoxRef.current));
 			if (resizeObserver && hostRef.current) {
 				resizeObserver.observe(hostRef.current);
 			}
 
-			syncWebviewLayout(webview);
+			syncWebviewLayout(webview, viewportBoxRef.current);
 
 			return () => {
 				isDomReadyRef.current = false;
@@ -543,6 +1029,7 @@ export const BrowserTabView = React.memo(
 				webview.removeEventListener('did-navigate-in-page', handleNavigate);
 				webview.removeEventListener('did-fail-load', handleDidFailLoad);
 				webview.removeEventListener('did-finish-load', updateNavigationState);
+				webview.removeEventListener('did-finish-load', handleFinishLoadForDesignMode);
 				webview.removeEventListener('page-title-updated', handleTitleUpdated);
 				webview.removeEventListener('page-favicon-updated', handleFaviconUpdated);
 				webview.removeEventListener('dom-ready', handleDomReady);
@@ -697,6 +1184,47 @@ export const BrowserTabView = React.memo(
 			void window.maestro.shell.openExternal(tab.url);
 		}, [tab.url]);
 
+		const handleToggleHiddenFromAgent = useCallback(() => {
+			onUpdateTab(tab.id, { hiddenFromAgent: !tab.hiddenFromAgent });
+		}, [onUpdateTab, tab.id, tab.hiddenFromAgent]);
+
+		const handleClearSessionData = useCallback(() => {
+			const partition = tab.partition;
+			if (!partition) return;
+			if (!clearArmed) {
+				setClearArmed(true);
+				if (clearDisarmTimerRef.current !== null) {
+					window.clearTimeout(clearDisarmTimerRef.current);
+				}
+				clearDisarmTimerRef.current = window.setTimeout(() => setClearArmed(false), 4000);
+				return;
+			}
+			if (clearDisarmTimerRef.current !== null) {
+				window.clearTimeout(clearDisarmTimerRef.current);
+				clearDisarmTimerRef.current = null;
+			}
+			setClearArmed(false);
+			void (async () => {
+				try {
+					// Optional-chain the namespace: older preload bundles / test mocks may
+					// not expose browserSession, and that must degrade to a visible error
+					// instead of an unhandled rejection.
+					const res = await window.maestro.browserSession?.clearSessionData(partition);
+					if (res?.ok) {
+						webviewRef.current?.reload();
+					} else {
+						setAddressError(
+							`Could not clear browsing data: ${res?.error ?? 'not supported by this build'}`
+						);
+					}
+				} catch (err) {
+					setAddressError(
+						`Could not clear browsing data: ${err instanceof Error ? err.message : String(err)}`
+					);
+				}
+			})();
+		}, [clearArmed, tab.partition]);
+
 		return (
 			<div className="flex-1 min-h-0 flex flex-col" data-testid="browser-tab-view">
 				<div
@@ -755,6 +1283,16 @@ export const BrowserTabView = React.memo(
 										borderColor: theme.colors.border,
 									}}
 								>
+									{tab.ephemeral ? (
+										<VenetianMask
+											aria-label="Incognito tab"
+											className="w-4 h-4 shrink-0"
+											style={{ color: theme.colors.textDim }}
+											data-testid="browser-tab-incognito-badge"
+										>
+											<title>Incognito tab - browsing data is kept in memory only</title>
+										</VenetianMask>
+									) : null}
 									{tab.favicon ? (
 										<img alt="" className="w-4 h-4 shrink-0" src={tab.favicon} />
 									) : (
@@ -796,6 +1334,39 @@ export const BrowserTabView = React.memo(
 								) : null}
 							</div>
 						</form>
+						{!webDesktop ? (
+							<BrowserViewportControl
+								theme={theme}
+								value={viewportPreset}
+								onChange={setViewportPreset}
+							/>
+						) : null}
+						{onDesignPick && !webDesktop ? (
+							<button
+								type="button"
+								onClick={() => setDesignMode(!designMode)}
+								// Off is always allowed: a sticky flag must never be stuck on a
+								// tab that cannot show the picker (the blank page).
+								disabled={!designModeAvailable && !designMode}
+								aria-pressed={designMode}
+								aria-label="Design Mode"
+								className="flex items-center justify-center w-8 h-8 rounded transition-colors disabled:opacity-40"
+								style={{
+									color: designMode ? theme.colors.accent : theme.colors.textDim,
+									backgroundColor: designMode
+										? `color-mix(in srgb, ${theme.colors.accent} 16%, transparent)`
+										: undefined,
+								}}
+								title={
+									designMode
+										? 'Exit Design Mode (Esc)'
+										: `Design Mode: pick an element and send it to the agent${shortcutSuffix(designModeShortcut)}`
+								}
+								data-testid="browser-tab-design-mode-toggle"
+							>
+								<MousePointerClick className="w-4 h-4" />
+							</button>
+						) : null}
 						<button
 							type="button"
 							onClick={handleOpenExternal}
@@ -806,6 +1377,40 @@ export const BrowserTabView = React.memo(
 						>
 							<ExternalLink className="w-4 h-4" />
 						</button>
+						<button
+							type="button"
+							onClick={handleToggleHiddenFromAgent}
+							className="flex items-center justify-center w-8 h-8 rounded transition-colors"
+							style={{
+								color: tab.hiddenFromAgent ? theme.colors.warning : theme.colors.textDim,
+							}}
+							title={
+								tab.hiddenFromAgent
+									? 'Hidden from agents - click to expose this tab to coworking agents'
+									: 'Visible to agents - click to hide this tab from coworking agents'
+							}
+							aria-pressed={tab.hiddenFromAgent === true}
+						>
+							{tab.hiddenFromAgent ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+						</button>
+						<button
+							type="button"
+							onClick={handleClearSessionData}
+							disabled={!tab.partition}
+							className="flex items-center justify-center w-8 h-8 rounded transition-colors disabled:opacity-40"
+							style={{
+								color: clearArmed ? theme.colors.error : theme.colors.textDim,
+							}}
+							title={
+								clearArmed
+									? 'Click again to clear ALL browsing data (cookies, storage, logins) for this agent\u2019s browser session'
+									: 'Clear browsing data for this agent\u2019s browser session (cookies, storage, logins - shared by all its tabs)'
+							}
+							aria-pressed={clearArmed}
+							data-testid="browser-tab-clear-session-data"
+						>
+							<Trash2 className="w-4 h-4" />
+						</button>
 					</div>
 				</div>
 
@@ -815,21 +1420,76 @@ export const BrowserTabView = React.memo(
 					style={{ backgroundColor: theme.colors.bgMain }}
 					data-testid="browser-tab-host"
 				>
-					<webview
-						ref={(element) => {
-							webviewRef.current = element as unknown as ElectronWebviewElement | null;
-						}}
-						// The element paints this until the guest produces its first frame,
-						// so a loading or empty tab matches the theme instead of flashing
-						// Chromium's white.
-						style={{ backgroundColor: theme.colors.bgMain }}
-						className="w-full h-full border-0"
-						partition={tab.partition}
-						// Must go through toWebviewSrc: Electron parses this attribute with
-						// `new URL()` while attaching, and an unparseable value throws
-						// mid-commit and crashes the renderer (MAESTRO-QX/QY/QZ).
-						src={toWebviewSrc(tab.url)}
-					/>
+					{webDesktop ? (
+						<div
+							className="flex h-full w-full flex-col items-center justify-center gap-3 px-6 text-center"
+							data-testid="browser-tab-web-placeholder"
+						>
+							<Globe className="w-8 h-8" style={{ color: theme.colors.textDim }} />
+							{/* Only linkify http(s) URLs. Skipping other schemes keeps a
+							    `javascript:`/`data:` href (XSS on click) from ever rendering,
+							    and noreferrer avoids leaking the token-bearing app URL. */}
+							{isHttpBrowserTabUrl(tab.url) ? (
+								<a
+									href={tab.url}
+									target="_blank"
+									rel="noopener noreferrer"
+									className="text-sm underline break-all"
+									style={{ color: theme.colors.accent }}
+								>
+									{tab.url}
+								</a>
+							) : null}
+							<p className="text-sm" style={{ color: theme.colors.textDim }}>
+								Browser tabs are available in the desktop app
+							</p>
+						</div>
+					) : (
+						// The stage is the box the page is shown in. At Fit it is the whole
+						// tab; at a preset it is the scaled page, centered, with the tab's
+						// own background on both sides. The Design Mode layer lives in it,
+						// beside the scaled webview rather than inside any transform, so the
+						// layer is exactly as big as the page looks and its pointer math
+						// (overlay px over viewport px) comes out as the page's scale.
+						<div
+							className="absolute top-0 bottom-0 overflow-hidden"
+							style={
+								viewportBox
+									? {
+											left: viewportBox.frame.left,
+											width: viewportBox.frame.width,
+											boxShadow: `0 0 0 1px ${theme.colors.border}`,
+										}
+									: { left: 0, right: 0 }
+							}
+							data-testid="browser-tab-stage"
+							data-viewport-preset={viewportPreset}
+						>
+							<webview
+								ref={(element) => {
+									webviewRef.current = element as unknown as ElectronWebviewElement | null;
+								}}
+								// The element paints this until the guest produces its first frame,
+								// so a loading or empty tab matches the theme instead of flashing
+								// Chromium's white.
+								style={{ backgroundColor: theme.colors.bgMain }}
+								className="w-full h-full border-0"
+								partition={tab.partition}
+								src={initialSrcRef.current}
+							/>
+							{designModeArmed ? (
+								<BrowserDesignModeLayer
+									theme={theme}
+									access={designAccessRef.current}
+									pageLoadCount={pageLoadCount}
+									layoutKey={viewportPreset}
+									onExit={exitDesignMode}
+									onDeliver={handleDesignDeliver}
+									onQueue={onDesignQueue ? handleDesignQueue : undefined}
+								/>
+							) : null}
+						</div>
+					)}
 					{findOpen ? (
 						<div
 							className="absolute top-2 right-3 z-10 flex items-center gap-1 rounded-md border px-2 py-1 shadow-md"

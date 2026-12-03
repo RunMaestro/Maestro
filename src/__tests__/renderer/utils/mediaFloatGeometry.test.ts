@@ -3,6 +3,7 @@ import {
 	DEFAULT_MEDIA_ASPECT,
 	MEDIA_FLOAT_DEFAULT_WIDTH,
 	MEDIA_FLOAT_EDGE_MARGIN,
+	MEDIA_FLOAT_FRAME_BORDER_X,
 	MEDIA_FLOAT_MIN_WIDTH,
 	MEDIA_FLOAT_TITLE_BAR_HEIGHT,
 	MEDIA_FLOAT_TRANSPORT_FALLBACK_HEIGHT,
@@ -10,10 +11,15 @@ import {
 	initialMediaFloatRect,
 	mediaFloatChromeHeight,
 	mediaFloatHeight,
+	mediaFloatMinWidth,
 	mediaFloatResizeWidth,
 	mediaFloatWidthFor,
 	normalizeMediaAspect,
 	sanitizeMediaFloat,
+	MEDIA_FLOAT_LANE_LIFT_RATIO,
+	mediaFloatFootprint,
+	mediaFloatLaneLift,
+	type MediaFloatBottomLane,
 	type MediaFloatFit,
 } from '../../../renderer/utils/mediaFloatGeometry';
 
@@ -138,6 +144,32 @@ describe('fitMediaFloatRect', () => {
 		);
 	});
 
+	it('never goes narrower than the measured transport needs', () => {
+		// The controls row (prev/next, volume, speed, open externally) can be wider
+		// than the generic floor; a clipped row hides the buttons on its right.
+		const fit = { ...audioFit, minWidth: 430 };
+		expect(fitMediaFloatRect({ top: 0, left: 0, width: 380 }, fit, VIEW).width).toBe(430);
+		expect(fitMediaFloatRect({ top: 0, left: 0, width: 600 }, fit, VIEW).width).toBe(600);
+	});
+
+	it('keeps a tall video at least as wide as its controls', () => {
+		const fit = { ...videoFit, aspect: 9 / 16, minWidth: 460 };
+		const rect = fitMediaFloatRect({ top: 0, left: 0, width: 900 }, fit, {
+			width: 1600,
+			height: 500,
+		});
+		expect(rect.width).toBe(460);
+		expect(rect.height).toBeLessThanOrEqual(500);
+	});
+
+	it('lets a viewport narrower than the controls win', () => {
+		const fit = { ...audioFit, minWidth: 460 };
+		expect(fitMediaFloatRect({ top: 0, left: 0, width: 380 }, fit, VIEW).width).toBe(460);
+		expect(
+			fitMediaFloatRect({ top: 0, left: 0, width: 380 }, fit, { width: 400, height: 900 }).width
+		).toBe(400);
+	});
+
 	it('narrows a tall video instead of running it off the bottom', () => {
 		// A 9:16 clip at a wide width would be taller than the screen. The picture
 		// stays whole, just smaller.
@@ -160,6 +192,23 @@ describe('fitMediaFloatRect', () => {
 		expect(rect.height).toBe(80);
 		expect(rect.left).toBe(0);
 		expect(rect.top).toBe(0);
+	});
+});
+
+describe('mediaFloatMinWidth', () => {
+	it('falls back to the generic floor before the transport is measured', () => {
+		expect(mediaFloatMinWidth(null)).toBe(MEDIA_FLOAT_MIN_WIDTH);
+		expect(mediaFloatMinWidth(undefined)).toBe(MEDIA_FLOAT_MIN_WIDTH);
+		expect(mediaFloatMinWidth(0)).toBe(MEDIA_FLOAT_MIN_WIDTH);
+		expect(mediaFloatMinWidth(Number.NaN)).toBe(MEDIA_FLOAT_MIN_WIDTH);
+	});
+
+	it('adds the frame border to the measured transport, rounded up', () => {
+		expect(mediaFloatMinWidth(420.2)).toBe(421 + MEDIA_FLOAT_FRAME_BORDER_X);
+	});
+
+	it('never drops below the generic floor', () => {
+		expect(mediaFloatMinWidth(120)).toBe(MEDIA_FLOAT_MIN_WIDTH);
 	});
 });
 
@@ -252,5 +301,68 @@ describe('sanitizeMediaFloat', () => {
 		expect(sanitizeMediaFloat(null)).toBeNull();
 		expect(sanitizeMediaFloat({ widths: { audio: 400 } })).toBeNull();
 		expect(sanitizeMediaFloat('nope')).toBeNull();
+	});
+});
+
+describe('mediaFloatFootprint', () => {
+	it("re-expresses a rect in the bottom-right lane's coordinates", () => {
+		expect(mediaFloatFootprint({ top: 700, left: 1100, width: 380, height: 132 }, VIEW)).toEqual({
+			// 900 - 700: how tall a bottom-anchored stack has to be to reach the top
+			// edge of the widget.
+			fromBottom: 200,
+			// 1600 - (1100 + 380)
+			fromRight: 120,
+			width: 380,
+			viewportHeight: 900,
+		});
+	});
+});
+
+describe('mediaFloatLaneLift', () => {
+	const lane: MediaFloatBottomLane = { fromRight: 16, width: 400, gap: 8 };
+
+	it('lifts a toast stack clear of a player parked in the same corner', () => {
+		// The default opening position: this is the case where an arriving toast
+		// painted over the widget and it read as the player closing itself.
+		const rect = initialMediaFloatRect(audioFit, VIEW);
+		const lift = mediaFloatLaneLift(mediaFloatFootprint(rect, VIEW), lane);
+		expect(lift).toBe(MEDIA_FLOAT_EDGE_MARGIN + CHROME + lane.gap);
+		// Clear of the widget's top edge, not merely level with it.
+		expect(lift).toBeGreaterThan(VIEW.height - rect.top);
+	});
+
+	it('does not move for a player in another column', () => {
+		// Dragged to the bottom LEFT: the stack and the widget never touch, so
+		// lifting would displace toasts for nothing.
+		const footprint = mediaFloatFootprint({ top: 750, left: 24, width: 380, height: 132 }, VIEW);
+		expect(mediaFloatLaneLift(footprint, lane)).toBe(0);
+	});
+
+	it('lifts for a player that only clips the edge of the lane', () => {
+		// Widget's right edge lands 400px in from the window edge, one pixel inside
+		// the lane's left boundary.
+		const footprint = mediaFloatFootprint({ top: 750, left: 820, width: 380, height: 132 }, VIEW);
+		expect(footprint.fromRight).toBe(400);
+		expect(mediaFloatLaneLift(footprint, lane)).toBeGreaterThan(0);
+	});
+
+	it('stays put when the player is too high up to clear', () => {
+		// A widget dragged near the top cannot be stepped over - raising the lane
+		// that far would push toasts off the top of the window.
+		const footprint = mediaFloatFootprint({ top: 40, left: 1200, width: 380, height: 132 }, VIEW);
+		expect(footprint.fromBottom).toBeGreaterThan(VIEW.height * MEDIA_FLOAT_LANE_LIFT_RATIO);
+		expect(mediaFloatLaneLift(footprint, lane)).toBe(0);
+	});
+
+	it('treats a viewport-spanning lane as always sharing the column', () => {
+		// The phone stack is pinned to both edges, so no widget position can miss it.
+		const footprint = mediaFloatFootprint({ top: 750, left: 24, width: 380, height: 132 }, VIEW);
+		expect(
+			mediaFloatLaneLift(footprint, { fromRight: 12, width: Number.POSITIVE_INFINITY, gap: 8 })
+		).toBeGreaterThan(0);
+	});
+
+	it('does not move when there is no player on screen', () => {
+		expect(mediaFloatLaneLift(null, lane)).toBe(0);
 	});
 });

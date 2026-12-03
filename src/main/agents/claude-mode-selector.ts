@@ -15,11 +15,14 @@
  * No side effects. No I/O. Inputs are not mutated.
  */
 
+import type { ClaudeResetGrantCounts } from '../../shared/claudeResetGrants';
+
 export const LIMIT_THRESHOLD_PERCENT = 99;
 
 /**
  * A single usage snapshot for one canonical `CLAUDE_CONFIG_DIR` account.
- * Sourced from `maestro-p --status` and persisted in `claudeUsageStore`.
+ * Sourced from Anthropic's OAuth usage endpoint when a stored sign-in allows,
+ * otherwise from `maestro-p --status`, and persisted in `claudeUsageStore`.
  *
  * `authState` distinguishes a real measurement from a "Not logged in" stub.
  * The field is optional purely for back-compat with snapshots persisted
@@ -50,7 +53,11 @@ export interface UsageSnapshot {
 	// `resetsAt` is absent when claude painted a percentage but no "Resets ..."
 	// row for that window (it omits the row for an idle 0% session). Consumers
 	// render the percentage anyway and drop the reset caption.
-	session: { percent: number; resetsAt?: string };
+	//
+	// `session` (the 5-hour window) is absent when the /usage panel painted no
+	// session block, which claude 2.1.317 does for every account. Absent means
+	// "no such window", so it can neither trigger nor hold a fallback.
+	session?: { percent: number; resetsAt?: string };
 	weekAllModels: { percent: number; resetsAt?: string };
 	/**
 	 * The separately-metered premium-model weekly limit. The field name is
@@ -58,6 +65,24 @@ export interface UsageSnapshot {
 	 * to "Fable" - so `label` carries whatever the panel actually called it.
 	 */
 	weekSonnetOnly: { percent: number; resetsAt?: string; label?: string };
+	/**
+	 * Reset-grant inventory, carried free on the OAuth usage read. Absent when
+	 * the sample came from the `/usage` probe, which cannot see grants.
+	 */
+	resetGrants?: ClaudeResetGrantCounts;
+	/**
+	 * Where the reading came from: `api` (Anthropic's OAuth usage endpoint) or
+	 * `probe` (the `maestro-p --status` screen scrape). Absent on snapshots
+	 * persisted before the API path existed, which were all probe readings.
+	 */
+	source?: 'api' | 'probe';
+	/**
+	 * Whether `CLAUDE_CONFIG_DIR` was explicitly set in the spawn env that
+	 * produced this snapshot. On macOS, Claude Code stores its Keychain login
+	 * under the hashed service when `CLAUDE_CONFIG_DIR` is set (even when it
+	 * points at `~/.claude`) and under the unsuffixed service only when unset.
+	 */
+	explicitConfigDir?: boolean;
 }
 
 export interface SelectModeInput {
@@ -80,7 +105,7 @@ export function selectMode(input: SelectModeInput): SelectModeResult {
 		return { mode: 'interactive', reason: 'auto' };
 	}
 
-	const sessionWindow = windowState(snap.session.resetsAt, input.now);
+	const sessionWindow = snap.session ? windowState(snap.session.resetsAt, input.now) : 'unknown';
 	const weekWindow = windowState(snap.weekAllModels.resetsAt, input.now);
 	// An unknown reset time does NOT veto the fallback: the reset time is here
 	// to age out a cached percentage, and the snapshot's own TTL already bounds
@@ -89,7 +114,8 @@ export function selectMode(input: SelectModeInput): SelectModeResult {
 	const sessionWindowOpen = sessionWindow !== 'closed';
 	const weekWindowOpen = weekWindow !== 'closed';
 
-	const sessionOverThreshold = snap.session.percent >= LIMIT_THRESHOLD_PERCENT;
+	const sessionOverThreshold =
+		snap.session !== undefined && snap.session.percent >= LIMIT_THRESHOLD_PERCENT;
 	const weekOverThreshold = snap.weekAllModels.percent >= LIMIT_THRESHOLD_PERCENT;
 
 	const limitTriggered =

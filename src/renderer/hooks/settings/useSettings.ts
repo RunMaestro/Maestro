@@ -13,6 +13,7 @@
 import { useEffect } from 'react';
 import { useStoreWithEqualityFn } from 'zustand/traditional';
 import { shallow } from 'zustand/shallow';
+import type { BrowserConfirmPolicy } from '../../../shared/coworkingBrowser';
 import type {
 	ThemeId,
 	ThemeColors,
@@ -43,13 +44,18 @@ import type {
 	FilePreviewToolbarButton,
 	FilePreviewToolbarVisibility,
 } from '../../stores/settingsStore';
+import type { ModalResizeKey, ModalSize, ModalSizes } from '../../utils/modalSizing';
 import { notifyToast } from '../../stores/notificationStore';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 import { logger } from '../../utils/logger';
-import type { TypographySurface } from '../../../shared/typography';
+import type {
+	HeadingLevel,
+	HeadingTypography,
+	TypographySurface,
+} from '../../../shared/typography';
 import type { TypographyPresetId } from '../../../shared/typographyPresets';
 import type { TypographySnapshot } from '../../../shared/typographySnapshot';
-import { applyTypographyVars } from '../../utils/applyTypographyVars';
+import { applyHeadingTypographyVars, applyTypographyVars } from '../../utils/applyTypographyVars';
 
 export interface UseSettingsReturn {
 	// Loading state
@@ -103,6 +109,10 @@ export interface UseSettingsReturn {
 	setSurfaceFontFamily: (surface: TypographySurface, value: string) => void;
 	setSurfaceFontSize: (surface: TypographySurface, value: number) => void;
 	setFontZoom: (value: number) => void;
+	headingTypography: HeadingTypography;
+	setHeadingFontFamily: (level: HeadingLevel, value: string) => void;
+	setHeadingFontSize: (level: HeadingLevel, value: number) => void;
+	resetHeadingTypography: (level?: HeadingLevel) => void;
 	resetTypography: (id: TypographyPresetId) => void;
 	typographySnapshot: TypographySnapshot | null;
 	saveTypographySnapshot: () => void;
@@ -119,6 +129,12 @@ export interface UseSettingsReturn {
 	// UI settings
 	activeThemeId: ThemeId;
 	setActiveThemeId: (value: ThemeId) => void;
+	themeFollowSystem: boolean;
+	setThemeFollowSystem: (value: boolean) => void;
+	lightThemeId: ThemeId;
+	setLightThemeId: (value: ThemeId) => void;
+	darkThemeId: ThemeId;
+	setDarkThemeId: (value: ThemeId) => void;
 	customThemeColors: ThemeColors;
 	setCustomThemeColors: (value: ThemeColors) => void;
 	customThemeBaseId: ThemeId;
@@ -135,17 +151,26 @@ export interface UseSettingsReturn {
 	// Default thinking toggle (three states: 'off' | 'on' | 'sticky')
 	defaultShowThinking: ThinkingMode;
 	setDefaultShowThinking: (value: ThinkingMode) => void;
+	// Global tool-call visibility toggle (Settings -> General)
+	showToolCalls: boolean;
+	setShowToolCalls: (value: boolean) => void;
 	leftSidebarWidth: number;
 	rightPanelWidth: number;
+	modalSizes: ModalSizes;
 	markdownEditMode: boolean;
 	chatRawTextMode: boolean;
+	groupChatAutoScroll: boolean;
 	bionifyReadingMode: boolean;
 	bionifyIntensity: number;
 	bionifyAlgorithm: string;
 	setLeftSidebarWidth: (value: number) => void;
 	setRightPanelWidth: (value: number) => void;
+	setModalSize: (key: ModalResizeKey, value: ModalSize) => void;
+	resetModalSize: (key: ModalResizeKey) => void;
+	resetModalSizes: () => void;
 	setMarkdownEditMode: (value: boolean) => void;
 	setChatRawTextMode: (value: boolean) => void;
+	setGroupChatAutoScroll: (value: boolean) => void;
 	setBionifyReadingMode: (value: boolean) => void;
 	setBionifyIntensity: (value: number) => void;
 	setBionifyAlgorithm: (value: string) => void;
@@ -178,6 +203,16 @@ export interface UseSettingsReturn {
 	audioFeedbackCommand: string;
 	setAudioFeedbackCommand: (value: string) => void;
 	toastDuration: number;
+	notificationCenterLarge: boolean;
+	setNotificationCenterLarge: (value: boolean) => void;
+	notificationCenterDetails: boolean;
+	setNotificationCenterDetails: (value: boolean) => void;
+	notificationCenterKeyboardNavigation: boolean;
+	setNotificationCenterKeyboardNavigation: (value: boolean) => void;
+	notificationHistoryQueuedReplies: boolean;
+	setNotificationHistoryQueuedReplies: (value: boolean) => void;
+	notificationHistoryAutoRunTasks: boolean;
+	setNotificationHistoryAutoRunTasks: (value: boolean) => void;
 	setToastDuration: (value: number) => void;
 	idleNotificationEnabled: boolean;
 	setIdleNotificationEnabled: (value: boolean) => void;
@@ -187,6 +222,13 @@ export interface UseSettingsReturn {
 	// Update settings
 	checkForUpdatesOnStartup: boolean;
 	setCheckForUpdatesOnStartup: (value: boolean) => void;
+	// Auto-resume paused agents when provider limits/credits become available again
+	autoResumeOnLimit: boolean;
+	setAutoResumeOnLimit: (value: boolean) => void;
+	autoResumeCheckIntervalHours: number;
+	setAutoResumeCheckIntervalHours: (value: number) => void;
+	autoResumeGiveUpDays: number;
+	setAutoResumeGiveUpDays: (value: number) => void;
 	enableBetaUpdates: boolean;
 	setEnableBetaUpdates: (value: boolean) => void;
 
@@ -274,6 +316,8 @@ export interface UseSettingsReturn {
 	isLeaderboardRegistered: boolean;
 
 	// Web Interface settings
+	webInterfaceAutoStart: boolean;
+	setWebInterfaceAutoStart: (value: boolean) => void;
 	webInterfaceUseCustomPort: boolean;
 	setWebInterfaceUseCustomPort: (value: boolean) => void;
 	webInterfaceCustomPort: number;
@@ -312,6 +356,8 @@ export interface UseSettingsReturn {
 	setUseCmd0AsLastTab: (value: boolean) => void;
 	showBrowserTabDomain: boolean;
 	setShowBrowserTabDomain: (value: boolean) => void;
+	tabBarWheelScroll: boolean;
+	setTabBarWheelScroll: (value: boolean) => void;
 	showTabCountBadge: boolean;
 	setShowTabCountBadge: (value: boolean) => void;
 
@@ -378,10 +424,20 @@ export interface UseSettingsReturn {
 	setBrowserTabKeepAlive: (value: 'off' | 'recent' | 'all') => void;
 	browserTabKeepAliveLimit: number;
 	setBrowserTabKeepAliveLimit: (value: number) => void;
+	designModeCollapsePanels: boolean;
+	setDesignModeCollapsePanels: (value: boolean) => void;
 
 	// Automatic tab naming settings
 	automaticTabNamingEnabled: boolean;
 	setAutomaticTabNamingEnabled: (value: boolean) => void;
+	shortenLongTabNames: boolean;
+	setShortenLongTabNames: (value: boolean) => void;
+
+	// Utility agent settings (auxiliary tasks: tab naming, context grooming)
+	utilityAgentId: string | null;
+	setUtilityAgentId: (value: string | null) => void;
+	utilityModelId: string | null;
+	setUtilityModelId: (value: string | null) => void;
 
 	// Where new tabs are inserted in the tab bar (per content type)
 	newTabPlacement: 'end' | 'after-current';
@@ -413,11 +469,27 @@ export interface UseSettingsReturn {
 	symphonyRegistryUrls: string[];
 	setSymphonyRegistryUrls: (value: string[]) => void;
 
+	// Coworking browser interaction (agent ids allowed to use browser tools)
+	coworkingBrowserInteraction: string[];
+	setCoworkingBrowserInteraction: (value: string[]) => void;
+	coworkingBrowserInteractionConfirm: Record<string, BrowserConfirmPolicy>;
+	setCoworkingBrowserInteractionConfirm: (value: Record<string, BrowserConfirmPolicy>) => void;
+	coworkingBackgroundBrowsers: boolean;
+	setCoworkingBackgroundBrowsers: (value: boolean) => void;
+	coworkingBackgroundBrowsersLimit: number;
+	setCoworkingBackgroundBrowsersLimit: (value: number) => void;
+
 	// Forced Parallel Execution
 	forcedParallelExecution: boolean;
 	setForcedParallelExecution: (value: boolean) => void;
 	forcedParallelAcknowledged: boolean;
 	setForcedParallelAcknowledged: (value: boolean) => void;
+	forcedParallelAlways: boolean;
+	setForcedParallelAlways: (value: boolean) => void;
+	crossAgentMentionsWritable: boolean;
+	setCrossAgentMentionsWritable: (value: boolean) => void;
+	crossAgentHandoffsWritable: boolean;
+	setCrossAgentHandoffsWritable: (value: boolean) => void;
 
 	// Director's Notes settings
 	directorNotesSettings: DirectorNotesSettings;
@@ -466,6 +538,8 @@ export interface UseSettingsReturn {
 	setShowStarredSessionsSection: (value: boolean) => void;
 	showLeftPanelGroupMemberCount: boolean;
 	setShowLeftPanelGroupMemberCount: (value: boolean) => void;
+	showLeftPanelCollapsedInitials: boolean;
+	setShowLeftPanelCollapsedInitials: (value: boolean) => void;
 	leftPanelCollapsedPillsPerRow: number;
 	setLeftPanelCollapsedPillsPerRow: (value: number) => void;
 	showLeftPanelLocationPills: boolean;
@@ -486,6 +560,8 @@ export interface UseSettingsReturn {
 	setFileEditWordWrap: (value: boolean) => void;
 	fileEditShowLineNumbers: boolean;
 	setFileEditShowLineNumbers: (value: boolean) => void;
+	fileEditVimMode: boolean;
+	setFileEditVimMode: (value: boolean) => void;
 	filePreviewToolbarVisibility: FilePreviewToolbarVisibility;
 	setFilePreviewToolbarButtonVisibility: (button: FilePreviewToolbarButton, value: boolean) => void;
 
@@ -498,6 +574,8 @@ export interface UseSettingsReturn {
 	setAutoRunDisabled: (value: boolean) => void;
 	autoRunInactivityTimeoutMin: number;
 	setAutoRunInactivityTimeoutMin: (value: number) => void;
+	autoRunMaxTaskDurationMin: number;
+	setAutoRunMaxTaskDurationMin: (value: number) => void;
 
 	// Built-in AI command bundle visibility
 	speckitEnabled: boolean;
@@ -521,13 +599,26 @@ export interface UseSettingsReturn {
 // a fresh selector and recompute every render).
 const selectAllSettings = (s: SettingsStore): SettingsStore => s;
 
-export function useSettings(): UseSettingsReturn {
+/**
+ * Every setting and setter, with NONE of useSettings' lifecycle effects (load on
+ * mount, reload on resume or external change, typography vars, hotkey toasts).
+ *
+ * Use this from a component that may mount many times at once - each Settings
+ * section is its own component so the tab and the search results can both
+ * render it, and calling useSettings there would re-read the settings file once
+ * per section on every mount.
+ */
+export function useSettingsValues(): SettingsStore {
 	// PERF: Subscribe with shallow equality on the top-level state so a `set()` call that
 	// only flips one field doesn't re-render every consumer of useSettings. Critically,
 	// when an action calls `set({ x: value })` where `x === value` already, the resulting
 	// state object has a new reference but identical fields - shallow equality stops the
 	// re-render cascade through MaestroConsoleInner → GitStatusProvider → workspace tree.
-	const store = useStoreWithEqualityFn(useSettingsStore, selectAllSettings, shallow);
+	return useStoreWithEqualityFn(useSettingsStore, selectAllSettings, shallow);
+}
+
+export function useSettings(): UseSettingsReturn {
+	const store = useSettingsValues();
 	const isLeaderboardRegistered = useSettingsStore(selectIsLeaderboardRegistered);
 
 	// Load settings on mount
@@ -607,6 +698,13 @@ export function useSettings(): UseSettingsReturn {
 		store.documentGraphFontSize,
 		store.fontZoom,
 	]);
+
+	// Heading overrides ride the same root element. A separate effect so moving
+	// one heading's size does not re-publish the dozen surface variables.
+	useEffect(() => {
+		if (!store.settingsLoaded) return;
+		applyHeadingTypographyVars(store.headingTypography, store.fontZoom);
+	}, [store.settingsLoaded, store.headingTypography, store.fontZoom]);
 
 	// Surface global-hotkey registration failures (e.g. combo already owned by
 	// another app). Mounted here so the toast fires even when Settings is closed.

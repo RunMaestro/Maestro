@@ -18,6 +18,7 @@ import '@testing-library/jest-dom';
 import { UsageDashboardModal } from '../../../../renderer/components/UsageDashboard/UsageDashboardModal';
 import { SummaryCards } from '../../../../renderer/components/UsageDashboard/SummaryCards';
 import { useUIStore } from '../../../../renderer/stores/uiStore';
+import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
 
 import { mockTheme } from '../../../helpers/mockTheme';
 // Mock lucide-react icons
@@ -69,6 +70,11 @@ vi.mock('lucide-react', () => {
 		Flame: createIcon('flame', '🔥'),
 		CalendarCheck: createIcon('calendar-check', '📆'),
 		PenLine: createIcon('pen-line', '✏️'),
+		Coins: createIcon('coins', '🪙'),
+		// Delegation score card + summary ratio card icons
+		Rocket: createIcon('rocket', '🚀'),
+		Info: createIcon('info', 'ℹ️'),
+		Split: createIcon('split', '🔀'),
 	};
 });
 
@@ -134,10 +140,12 @@ class MockResizeObserver {
 // Mock the maestro API
 const mockStats = {
 	getAggregation: vi.fn(),
+	getDelegationTotals: vi.fn(),
+	getDelegationByDay: vi.fn(),
 	getDatabaseSize: vi.fn(),
 	getAutoRunSessions: vi.fn().mockResolvedValue([]),
 	onStatsUpdate: vi.fn(() => () => {}),
-	exportCsv: vi.fn(),
+	exportUsage: vi.fn(),
 };
 
 const mockDialog = {
@@ -153,6 +161,11 @@ beforeEach(() => {
 	// in this file. Reset it so each test starts on 'overview' instead of inheriting
 	// the tab a prior test navigated to (which can mount the Shortcuts panel).
 	useUIStore.setState({ usageDashboardViewMode: 'overview' });
+	// Pin the Encore flags this file was written against. Cue ships on by
+	// default, which adds a Cue tab and a cueStats fetch these tests do not mock.
+	useSettingsStore.setState((s) => ({
+		encoreFeatures: { ...s.encoreFeatures, usageStats: true, maestroCue: false },
+	}));
 	(window as any).maestro = {
 		stats: mockStats,
 		dialog: mockDialog,
@@ -206,16 +219,21 @@ beforeEach(() => {
 			{ hour: 14, count: 60, duration: 2160000 },
 		],
 		totalSessions: 20,
-		sessionsByAgent: { 'claude-code': 15, opencode: 5 },
-		sessionsByDay: [
-			{ date: '2024-01-01', count: 10 },
-			{ date: '2024-01-02', count: 10 },
-		],
-		avgSessionDuration: 180000,
+		byDayHour: [],
+		window: { startYmd: '2024-01-01', endYmd: '2024-01-02' },
+		earliestQueryAt: null,
+		streak: { current: 0, longest: 2 },
+		byAgentWorktree: {},
 		byAgentByDay: {},
 		bySessionByDay: {},
 		bySessionSource: {},
 	});
+	mockStats.getDelegationTotals.mockResolvedValue({
+		interactive: { count: 0, durationMs: 0 },
+		autoRun: { count: 0, durationMs: 0 },
+		cue: { count: 0, durationMs: 0 },
+	});
+	mockStats.getDelegationByDay.mockResolvedValue([]);
 	mockStats.getDatabaseSize.mockResolvedValue(1024 * 1024); // 1 MB
 });
 
@@ -332,14 +350,16 @@ describe('Usage Dashboard State Transition Animations', () => {
 			bySource: { user: 70, auto: 30 },
 			byLocation: { local: 80, remote: 20 },
 			byDay: [],
+			byDayHour: [],
+			window: { startYmd: '2026-01-01', endYmd: '2026-01-07' },
+			earliestQueryAt: null,
+			streak: { current: 0, longest: 0 },
 			byHour: [],
 			totalSessions: 15,
-			sessionsByAgent: { 'claude-code': 15 },
-			sessionsByDay: [],
-			avgSessionDuration: 240000,
 			byAgentByDay: {},
 			bySessionByDay: {},
 			bySessionSource: {},
+			byAgentWorktree: {},
 		};
 
 		it('applies card-enter class to metric cards', () => {
@@ -355,7 +375,7 @@ describe('Usage Dashboard State Transition Animations', () => {
 			render(<SummaryCards data={mockData} theme={mockTheme} />);
 
 			const cards = screen.getAllByTestId('metric-card');
-			expect(cards.length).toBe(12); // 12 metric cards (was 10)
+			expect(cards.length).toBe(13); // 13 metric cards (no delegation split passed)
 
 			// Verify each card has incrementing animation delay
 			cards.forEach((card, index) => {
@@ -371,11 +391,11 @@ describe('Usage Dashboard State Transition Animations', () => {
 			expect(cards[0]).toHaveStyle({ animationDelay: '0ms' });
 		});
 
-		it('last card has 880ms delay (11 * 80ms)', () => {
+		it('last card has 960ms delay (12 * 80ms)', () => {
 			render(<SummaryCards data={mockData} theme={mockTheme} />);
 
 			const cards = screen.getAllByTestId('metric-card');
-			expect(cards[11]).toHaveStyle({ animationDelay: '880ms' });
+			expect(cards[12]).toHaveStyle({ animationDelay: '960ms' });
 		});
 	});
 
@@ -424,10 +444,16 @@ describe('Usage Dashboard State Transition Animations', () => {
 				expect(sessionStatsSection).toHaveClass('dashboard-section-enter');
 				expect(sessionStatsSection).toHaveStyle({ animationDelay: '0ms' });
 
-				// Agent efficiency is second with 50ms delay
-				const efficiencySection = screen.getByTestId('section-agent-efficiency');
-				expect(efficiencySection).toHaveClass('dashboard-section-enter');
-				expect(efficiencySection).toHaveStyle({ animationDelay: '50ms' });
+				// Agents Over Time follows it with a 15ms delay
+				const countTrendSection = screen.getByTestId('section-agent-count-trend');
+				expect(countTrendSection).toHaveClass('dashboard-section-enter');
+				expect(countTrendSection).toHaveStyle({ animationDelay: '15ms' });
+
+				// Agent Usage comes next with a 50ms delay (Agent Efficiency is gone)
+				expect(screen.queryByTestId('section-agent-efficiency')).not.toBeInTheDocument();
+				const usageSection = screen.getByTestId('section-agent-usage');
+				expect(usageSection).toHaveClass('dashboard-section-enter');
+				expect(usageSection).toHaveStyle({ animationDelay: '50ms' });
 			});
 		});
 
@@ -447,9 +473,12 @@ describe('Usage Dashboard State Transition Animations', () => {
 				expect(heatmap).toHaveClass('dashboard-section-enter');
 				expect(heatmap).toHaveStyle({ animationDelay: '0ms' });
 
+				// Weekday vs Weekend is gone, so Duration Trends is the next step in
+				// the stagger after the heatmap.
+				expect(screen.queryByTestId('section-weekday-comparison')).toBeNull();
 				const trends = screen.getByTestId('section-duration-trends');
 				expect(trends).toHaveClass('dashboard-section-enter');
-				expect(trends).toHaveStyle({ animationDelay: '100ms' });
+				expect(trends).toHaveStyle({ animationDelay: '50ms' });
 			});
 		});
 

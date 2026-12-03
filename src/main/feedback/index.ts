@@ -36,10 +36,18 @@ import {
 import { getSettingsStore } from '../stores/getters';
 import { isInitialized } from '../stores/instances';
 import { generateDebugPackage, type DebugPackageDependencies } from '../debug-package';
+import { captureFeedbackLiveDiagnosis } from './live-state';
+import {
+	formatLiveDiagnosisForIssue,
+	formatLiveDiagnosisForPrompt,
+} from '../../shared/feedbackLiveState';
 import { captureException, captureMessage } from '../utils/sentry';
+import { atomicWriteJson, createKeyedWriteQueue } from '../utils/atomic-json-store';
+import { generateUUID } from '../../shared/uuid';
 import { isMacOS, isWindows } from '../../shared/platformDetection';
 import type { MaestroCliManager } from '../maestro-cli-manager';
 import {
+	feedbackReportFingerprint,
 	isFeedbackCategory,
 	MAX_FEEDBACK_FIELD_LENGTH,
 	MAX_FEEDBACK_SUMMARY_LENGTH as MAX_SUMMARY_LENGTH,
@@ -47,13 +55,19 @@ import {
 	type FeedbackAuthResponse,
 	type FeedbackCategory,
 	type FeedbackConversationSubmitPayload,
+	type FeedbackDraft,
+	type FeedbackDraftAttachment,
+	type FeedbackDraftMessage,
+	type FeedbackDraftResponse,
 	type FeedbackIssueSearchResponse,
 	type FeedbackSubmissionPayload as FeedbackSubmitPayload,
 	type FeedbackSubmitResponse,
+	type SubmittedIssue,
 	type FeedbackGhLoginCommand,
 	GH_LOGIN_ARGS,
 } from '../../shared/feedback';
 import { formatAgentLoginCommand } from '../../shared/agentMetadata';
+import { mediaSubtype, parseBase64DataUrl } from '../../shared/dataUrl';
 
 const LOG_CONTEXT = '[Feedback]';
 // The repo feedback issues are filed on, and how long the up-front write
@@ -61,6 +75,40 @@ const LOG_CONTEXT = '[Feedback]';
 const FEEDBACK_REPO = 'RunMaestro/Maestro';
 const REPO_PROBE_TIMEOUT_MS = 15_000;
 const ATTACHMENTS_REPO = 'maestro-feedback-attachments';
+const MAX_DRAFTS = 30;
+const MAX_DRAFT_ATTACHMENTS = 5;
+const MAX_DRAFT_MESSAGES = 200;
+const MAX_DRAFT_MESSAGE_LENGTH = 20000;
+const DRAFTS_FILE_NAME = 'feedback-drafts.json';
+const SUBMITTED_ISSUES_FILE_NAME = 'feedback-submitted-issues.json';
+const MAX_SUBMITTED_ISSUES = 100;
+
+// The identity of every report this process has filed. Re-submitting any of
+// them (a double click, a late retry) is refused instead of opening a second
+// issue. In memory only: it guards the moment of submission, not history, and a
+// process restart clears it.
+const filedReportFingerprints = new Set<string>();
+// The identity of every report being filed right now. Claimed synchronously
+// before the first await so two submits of the same report cannot both get past
+// the guard while screenshots upload and gh creates the issue, while different
+// reports filing at once keep their own claim. Released by the filing call's
+// finally whether it succeeded, failed, or threw.
+const inFlightReportFingerprints = new Set<string>();
+
+/** Test seam: forget the filed and in-flight reports so a suite can file again. */
+export function resetFeedbackSubmissionGuard(): void {
+	filedReportFingerprints.clear();
+	inFlightReportFingerprints.clear();
+}
+
+/**
+ * A unique temp file for one submission step. Two submissions never share one,
+ * even in the same millisecond, and the name is safe on Windows (no shell
+ * metacharacters, backslashes, or reserved characters).
+ */
+function feedbackTempPath(kind: string, extension: string): string {
+	return path.join(os.tmpdir(), `${kind}-${generateUUID()}${extension}`);
+}
 
 /** How to install gh here, by the package manager this platform ships or favors. */
 function ghNotInstalledMessage(): string {
@@ -218,6 +266,266 @@ function readOptionalField(
 	return { value: sanitized };
 }
 
+/**
+ * Resolve the path to the persisted feedback drafts file (a single
+ * app-global JSON document under userData, mirroring playbooks' storage).
+ */
+function getDraftsFilePath(): string {
+	return path.join(app.getPath('userData'), DRAFTS_FILE_NAME);
+}
+
+// Serialize every read-modify-write cycle against the single drafts file so
+// concurrent autosave + manual saves (and deletes) cannot interleave and
+// clobber each other. Backed by the shared keyed-write-queue utility, with
+// atomicWriteJson giving partial-read-safe writes (mirrors group-chat-storage).
+const draftsWriteQueue = createKeyedWriteQueue();
+const enqueueDraftWrite = <T>(fn: () => Promise<T>): Promise<T> =>
+	draftsWriteQueue.enqueue(DRAFTS_FILE_NAME, fn);
+
+/**
+ * Read all persisted feedback drafts. Returns an empty array when the file is
+ * missing or malformed, matching readPlaybooks() in playbooks.ts.
+ */
+async function readDrafts(): Promise<FeedbackDraft[]> {
+	try {
+		const content = await fs.readFile(getDraftsFilePath(), 'utf-8');
+		const data = JSON.parse(content);
+		return Array.isArray(data.drafts) ? data.drafts : [];
+	} catch {
+		return [];
+	}
+}
+
+/**
+ * Persist the full drafts list. Ensures the parent directory exists for parity
+ * with writePlaybooks(); userData itself already exists at runtime.
+ */
+async function writeDrafts(drafts: FeedbackDraft[]): Promise<void> {
+	const filePath = getDraftsFilePath();
+	await fs.mkdir(path.dirname(filePath), { recursive: true });
+	await atomicWriteJson(filePath, { drafts });
+}
+
+/** Resolve the submitted-issue history file (mirrors getDraftsFilePath). */
+function getSubmittedIssuesFilePath(): string {
+	return path.join(app.getPath('userData'), SUBMITTED_ISSUES_FILE_NAME);
+}
+
+// Serialize read-modify-write cycles against the single history file so a
+// record-on-submit, a delete, and a state refresh cannot interleave and clobber
+// each other (mirrors the drafts write queue above).
+const submittedIssuesWriteQueue = createKeyedWriteQueue();
+const enqueueSubmittedIssuesWrite = <T>(fn: () => Promise<T>): Promise<T> =>
+	submittedIssuesWriteQueue.enqueue(SUBMITTED_ISSUES_FILE_NAME, fn);
+
+async function readSubmittedIssues(): Promise<SubmittedIssue[]> {
+	try {
+		const content = await fs.readFile(getSubmittedIssuesFilePath(), 'utf-8');
+		const data = JSON.parse(content);
+		return Array.isArray(data.issues) ? data.issues : [];
+	} catch {
+		return [];
+	}
+}
+
+async function writeSubmittedIssues(issues: SubmittedIssue[]): Promise<void> {
+	const filePath = getSubmittedIssuesFilePath();
+	await fs.mkdir(path.dirname(filePath), { recursive: true });
+	await atomicWriteJson(filePath, { issues });
+}
+
+/**
+ * Record a freshly-created issue in the submitted-issue history. Best-effort: a
+ * persistence failure must never fail the submit that produced it.
+ */
+async function recordSubmittedIssue(params: {
+	issueUrl: string;
+	title: string;
+	category: FeedbackCategory;
+}): Promise<void> {
+	const match = params.issueUrl.match(/\/issues\/(\d+)/);
+	if (!match) return;
+	const number = Number(match[1]);
+	if (!Number.isFinite(number)) return;
+	try {
+		await enqueueSubmittedIssuesWrite(async () => {
+			const issues = await readSubmittedIssues();
+			const now = Date.now();
+			const idx = issues.findIndex((i) => i.number === number);
+			const entry: SubmittedIssue = {
+				number,
+				url: params.issueUrl,
+				title: params.title,
+				category: params.category,
+				submittedAt: idx >= 0 ? issues[idx].submittedAt : now,
+				state: 'open',
+				lastCheckedAt: now,
+			};
+			if (idx >= 0) issues[idx] = entry;
+			else issues.push(entry);
+			issues.sort((a, b) => b.submittedAt - a.submittedAt);
+			await writeSubmittedIssues(issues.slice(0, MAX_SUBMITTED_ISSUES));
+		});
+	} catch (e) {
+		void captureException(e);
+		logger.warn(`Failed to record submitted issue: ${e}`, LOG_CONTEXT);
+	}
+}
+
+/**
+ * Fetch current open/closed state for the given issue numbers via a single
+ * `gh api graphql` call. Returns null on any gh/network/auth failure so callers
+ * can fall back to cached state.
+ */
+async function fetchIssueStates(numbers: number[]): Promise<Map<number, 'open' | 'closed'> | null> {
+	const unique = Array.from(new Set(numbers.filter((n) => Number.isFinite(n))));
+	if (unique.length === 0) return new Map();
+	const fields = unique.map((n) => `i${n}: issue(number: ${n}) { number state }`).join(' ');
+	const query = `query { repository(owner: "RunMaestro", name: "Maestro") { ${fields} } }`;
+	const result = await execFileNoThrow(
+		await resolveFeedbackGhCommand(),
+		['api', 'graphql', '-f', `query=${query}`],
+		undefined,
+		getExpandedEnv()
+	);
+	if (result.exitCode !== 0) return null;
+	try {
+		const repo = JSON.parse(result.stdout)?.data?.repository;
+		if (!repo || typeof repo !== 'object') return null;
+		const states = new Map<number, 'open' | 'closed'>();
+		for (const value of Object.values(repo)) {
+			const issue = value as { number?: number; state?: string } | null;
+			if (issue && typeof issue.number === 'number' && typeof issue.state === 'string') {
+				states.set(issue.number, issue.state.toUpperCase() === 'CLOSED' ? 'closed' : 'open');
+			}
+		}
+		return states;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Validate + clamp a single draft attachment, dropping anything that is not a
+ * base64 image data URL (reuses the submit handler's attachment filter style).
+ */
+function normalizeDraftAttachments(raw: unknown): FeedbackDraftAttachment[] {
+	if (!Array.isArray(raw)) return [];
+	return raw
+		.filter(
+			(a): a is FeedbackDraftAttachment =>
+				Boolean(a) &&
+				typeof a.id === 'string' &&
+				typeof a.name === 'string' &&
+				typeof a.dataUrl === 'string' &&
+				a.dataUrl.startsWith('data:image/') &&
+				typeof a.sizeBytes === 'number'
+		)
+		.slice(0, MAX_DRAFT_ATTACHMENTS)
+		.map((a) => ({
+			id: a.id,
+			name: sanitizeTextInput(a.name).slice(0, MAX_SUMMARY_LENGTH) || a.name,
+			dataUrl: a.dataUrl,
+			sizeBytes: a.sizeBytes,
+		}));
+}
+
+/**
+ * Validate + clamp a single draft message. Returns null for non-object input.
+ */
+function normalizeDraftMessage(raw: unknown): FeedbackDraftMessage | null {
+	if (!raw || typeof raw !== 'object') return null;
+	const m = raw as Record<string, unknown>;
+	const role: FeedbackDraftMessage['role'] =
+		m.role === 'assistant' ? 'assistant' : m.role === 'system' ? 'system' : 'user';
+	const content = typeof m.content === 'string' ? m.content.slice(0, MAX_DRAFT_MESSAGE_LENGTH) : '';
+	const message: FeedbackDraftMessage = {
+		role,
+		content,
+		timestamp: typeof m.timestamp === 'number' ? m.timestamp : Date.now(),
+	};
+	if (typeof m.confidence === 'number') {
+		message.confidence = m.confidence;
+	}
+	if (isFeedbackCategory(m.category)) {
+		message.category = m.category;
+	}
+	if (typeof m.summary === 'string') {
+		message.summary = m.summary.slice(0, MAX_SUMMARY_LENGTH);
+	}
+	return message;
+}
+
+/**
+ * Validate + clamp the persisted submit-ready response. Returns null when the
+ * payload is absent or malformed so a resumed draft simply behaves as not-ready.
+ */
+function normalizeDraftResponse(raw: unknown): FeedbackDraftResponse | null {
+	if (!raw || typeof raw !== 'object') return null;
+	const r = raw as Record<string, unknown>;
+	const structuredRaw =
+		r.structured && typeof r.structured === 'object'
+			? (r.structured as Record<string, unknown>)
+			: {};
+	const clampField = (value: unknown): string =>
+		typeof value === 'string' ? value.slice(0, MAX_DRAFT_MESSAGE_LENGTH) : '';
+	return {
+		confidence:
+			typeof r.confidence === 'number' ? Math.max(0, Math.min(100, Math.round(r.confidence))) : 0,
+		ready: r.ready === true,
+		message: typeof r.message === 'string' ? r.message.slice(0, MAX_DRAFT_MESSAGE_LENGTH) : '',
+		category: isFeedbackCategory(r.category) ? r.category : 'general_feedback',
+		summary: typeof r.summary === 'string' ? r.summary.slice(0, MAX_SUMMARY_LENGTH) : '',
+		structured: {
+			expectedBehavior: clampField(structuredRaw.expectedBehavior),
+			actualBehavior: clampField(structuredRaw.actualBehavior),
+			reproductionSteps: clampField(structuredRaw.reproductionSteps),
+			additionalContext: clampField(structuredRaw.additionalContext),
+		},
+	};
+}
+
+/**
+ * Sanitize an incoming draft payload into a fully-formed FeedbackDraft,
+ * minting an id when one is not supplied (the renderer normally supplies it).
+ */
+function normalizeDraft(raw: unknown): FeedbackDraft {
+	const d = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+	const now = Date.now();
+	const messages = Array.isArray(d.messages)
+		? (d.messages
+				.map(normalizeDraftMessage)
+				.filter((m): m is FeedbackDraftMessage => m !== null)
+				.slice(-MAX_DRAFT_MESSAGES) as FeedbackDraftMessage[])
+		: [];
+	const confidence =
+		typeof d.confidence === 'number' ? Math.max(0, Math.min(100, Math.round(d.confidence))) : 0;
+	return {
+		id: typeof d.id === 'string' && d.id ? d.id : generateUUID(),
+		suggestedName:
+			typeof d.suggestedName === 'string'
+				? sanitizeTextInput(d.suggestedName).slice(0, MAX_SUMMARY_LENGTH)
+				: '',
+		category: isFeedbackCategory(d.category) ? d.category : 'general_feedback',
+		summary:
+			typeof d.summary === 'string'
+				? sanitizeTextInput(d.summary).slice(0, MAX_SUMMARY_LENGTH)
+				: '',
+		confidence,
+		agentType: typeof d.agentType === 'string' && d.agentType ? d.agentType : 'claude-code',
+		messages,
+		attachments: normalizeDraftAttachments(d.attachments),
+		inputDraft:
+			typeof d.inputDraft === 'string'
+				? sanitizeTextInput(d.inputDraft).slice(0, MAX_DRAFT_MESSAGE_LENGTH)
+				: '',
+		includeDebugPackage: d.includeDebugPackage === true,
+		createdAt: typeof d.createdAt === 'number' ? d.createdAt : now,
+		updatedAt: typeof d.updatedAt === 'number' ? d.updatedAt : now,
+		lastResponse: normalizeDraftResponse(d.lastResponse),
+	};
+}
+
 function getPlatformLabel(platform: NodeJS.Platform): string {
 	switch (platform) {
 		case 'darwin':
@@ -306,15 +614,16 @@ function parseAttachmentDataUrl(attachment: FeedbackAttachmentInput): {
 	base64: string;
 	filename: string;
 } {
-	const match = attachment.dataUrl.match(/^data:image\/([a-zA-Z0-9.+-]+);base64,(.+)$/);
-	if (!match) {
+	const parsed = parseBase64DataUrl(attachment.dataUrl);
+	const subtype = parsed ? mediaSubtype(parsed.mediaType) : null;
+	if (!parsed || !subtype || !/^[a-zA-Z0-9.+-]+$/.test(subtype)) {
 		throw new Error(`Unsupported image data for ${attachment.name}.`);
 	}
 
-	const extension = match[1].replace('jpeg', 'jpg');
+	const extension = subtype.replace('jpeg', 'jpg');
 	const hasExtension = /\.[a-zA-Z0-9]+$/.test(attachment.name);
 	const filename = hasExtension ? attachment.name : `${attachment.name}.${extension}`;
-	return { base64: match[2], filename };
+	return { base64: parsed.base64, filename };
 }
 
 async function ensureAttachmentsRepo(owner: string): Promise<void> {
@@ -355,34 +664,146 @@ async function ensureAttachmentsRepo(owner: string): Promise<void> {
 	}
 }
 
+/** Result of uploading screenshots, with the failures kept instead of thrown. */
+interface AttachmentUploadResult {
+	markdown: string;
+	warnings: string[];
+}
+
+/** A filing caller sets `degrade` to keep going when a screenshot fails. */
+interface UploadAttachmentOptions {
+	degrade?: boolean;
+}
+
+function screenshotWarning(count: number): string {
+	return `${count} screenshot${count === 1 ? '' : 's'} could not be uploaded, so ${count === 1 ? 'it is' : 'they are'} not included in the report.`;
+}
+
+/**
+ * Upload screenshots to the public attachments repo.
+ *
+ * A failure is recorded in `warnings` rather than thrown for a filing caller
+ * (`degrade: true`): earlier screenshots that uploaded keep their links, so a
+ * later failure does not orphan them or lose the whole report. Callers that
+ * need every link (the one-shot prompt) leave `degrade` off and still throw.
+ */
 async function uploadAttachments(
-	attachments: FeedbackAttachmentInput[]
-): Promise<{ markdown: string }> {
+	attachments: FeedbackAttachmentInput[],
+	options?: UploadAttachmentOptions
+): Promise<AttachmentUploadResult> {
 	if (attachments.length === 0) {
-		return { markdown: 'None' };
+		return { markdown: 'None', warnings: [] };
 	}
 
-	const owner = await getGitHubLogin();
-	await ensureAttachmentsRepo(owner);
+	const warnings: string[] = [];
+	let owner: string;
+	try {
+		owner = await getGitHubLogin();
+		await ensureAttachmentsRepo(owner);
+	} catch (error) {
+		if (!options?.degrade) throw error;
+		const reason = error instanceof Error ? error.message : String(error);
+		warnings.push(`${screenshotWarning(attachments.length)} (${reason})`);
+		return {
+			markdown: '_Screenshots were attached in Maestro but could not be uploaded._',
+			warnings,
+		};
+	}
 
 	const uploadedMarkdown: string[] = [];
-	for (let index = 0; index < attachments.length; index += 1) {
-		const attachment = attachments[index];
-		const { base64, filename } = parseAttachmentDataUrl(attachment);
-		const safeFilename = filename.replace(/[^a-zA-Z0-9._-]/g, '-');
-		const repoPath = `feedback/${Date.now()}-${index}-${safeFilename}`;
-		const payloadPath = path.join(
-			os.tmpdir(),
-			`maestro-feedback-upload-${Date.now()}-${index}.json`
-		);
-		await fs.writeFile(
-			payloadPath,
-			JSON.stringify({
-				message: `Add feedback screenshot ${Date.now()}-${index}`,
-				content: base64,
-			}),
-			'utf8'
-		);
+	let failed = 0;
+	for (const attachment of attachments) {
+		try {
+			const { base64, filename } = parseAttachmentDataUrl(attachment);
+			const safeFilename = filename.replace(/[^a-zA-Z0-9._-]/g, '-');
+			const uniqueId = generateUUID();
+			const repoPath = `feedback/${uniqueId}-${safeFilename}`;
+			const payloadPath = feedbackTempPath('maestro-feedback-upload', '.json');
+			try {
+				await fs.writeFile(
+					payloadPath,
+					JSON.stringify({
+						message: `Add feedback screenshot ${uniqueId}`,
+						content: base64,
+					}),
+					'utf8'
+				);
+				const uploadResult = await execFileNoThrow(
+					await resolveFeedbackGhCommand(),
+					[
+						'api',
+						`repos/${owner}/${ATTACHMENTS_REPO}/contents/${repoPath}`,
+						'--method',
+						'PUT',
+						'--input',
+						payloadPath,
+					],
+					undefined,
+					getExpandedEnv()
+				);
+				if (uploadResult.exitCode !== 0) {
+					throw new GhCommandError(
+						uploadResult.stderr,
+						`Failed to upload screenshot ${attachment.name}.`
+					);
+				}
+				const uploadJson = JSON.parse(uploadResult.stdout);
+				const rawUrl =
+					uploadJson.content?.download_url ||
+					`https://raw.githubusercontent.com/${owner}/${ATTACHMENTS_REPO}/main/${repoPath}`;
+				uploadedMarkdown.push(`![${attachment.name}](${rawUrl})`);
+			} finally {
+				await fs.unlink(payloadPath).catch(() => {});
+			}
+		} catch (error) {
+			if (!options?.degrade) throw error;
+			failed += 1;
+			const reason = error instanceof Error ? error.message : String(error);
+			warnings.push(
+				`Screenshot "${attachment.name}" could not be uploaded, so it is not included in the report. (${reason})`
+			);
+		}
+	}
+
+	if (failed > 0) {
+		if (uploadedMarkdown.length === 0) {
+			return {
+				markdown: '_Screenshots were attached in Maestro but could not be uploaded._',
+				warnings,
+			};
+		}
+		return {
+			markdown: `${uploadedMarkdown.join('\n\n')}\n\n_${failed} screenshot${failed === 1 ? '' : 's'} could not be uploaded._`,
+			warnings,
+		};
+	}
+
+	return { markdown: uploadedMarkdown.join('\n\n'), warnings };
+}
+
+/**
+ * Upload a local .zip (debug package or performance trace) to the public
+ * attachments repo and return a markdown link, or '' on failure. Shared by the
+ * support-package and performance-trace paths so the upload logic lives once.
+ */
+async function uploadFeedbackZip(zipPath: string, linkText: string): Promise<string> {
+	const zipData = await fs.readFile(zipPath);
+	const zipBase64 = zipData.toString('base64');
+	const owner = await getGitHubLogin();
+	await ensureAttachmentsRepo(owner);
+	const zipFilename = path.basename(zipPath);
+	const uniqueId = generateUUID();
+	const repoPath = `feedback/${uniqueId}-${zipFilename}`;
+	const payloadPath = feedbackTempPath('maestro-feedback-zip', '.json');
+	await fs.writeFile(
+		payloadPath,
+		JSON.stringify({
+			message: `Add feedback attachment ${uniqueId}`,
+			content: zipBase64,
+		}),
+		'utf8'
+	);
+	try {
 		const uploadResult = await execFileNoThrow(
 			await resolveFeedbackGhCommand(),
 			[
@@ -396,21 +817,17 @@ async function uploadAttachments(
 			undefined,
 			getExpandedEnv()
 		);
-		await fs.unlink(payloadPath).catch(() => {});
 		if (uploadResult.exitCode !== 0) {
-			throw new GhCommandError(
-				uploadResult.stderr,
-				`Failed to upload screenshot ${attachment.name}.`
-			);
+			return '';
 		}
 		const uploadJson = JSON.parse(uploadResult.stdout);
 		const rawUrl =
 			uploadJson.content?.download_url ||
 			`https://raw.githubusercontent.com/${owner}/${ATTACHMENTS_REPO}/main/${repoPath}`;
-		uploadedMarkdown.push(`![${attachment.name}](${rawUrl})`);
+		return `[${linkText}](${rawUrl})`;
+	} finally {
+		await fs.unlink(payloadPath).catch(() => {});
 	}
-
-	return { markdown: uploadedMarkdown.join('\n\n') };
 }
 
 async function composeFeedbackPrompt(
@@ -884,7 +1301,7 @@ export async function subscribeFeedbackIssue(payload: {
 /** Legacy one-shot submit: create a structured GitHub issue directly. */
 export async function submitFeedback(
 	rawPayload: FeedbackSubmitPayload
-): Promise<{ success: boolean; error?: string }> {
+): Promise<FeedbackSubmitResponse> {
 	if (!rawPayload || typeof rawPayload !== 'object') {
 		return { success: false, error: 'Feedback payload is missing.' };
 	}
@@ -967,35 +1384,49 @@ export async function submitFeedback(
 		sshRemoteEnabled: typeof sshRemoteEnabled === 'boolean' ? sshRemoteEnabled : undefined,
 		attachments: normalizedAttachments,
 	};
-	const { markdown } = await uploadAttachments(normalizedAttachments);
+	const { markdown, warnings } = await uploadAttachments(normalizedAttachments, {
+		degrade: true,
+	});
 	await ensureFeedbackLabel();
 	const environment = buildEnvironmentSummary(normalizedPayload);
 
-	const bodyPath = path.join(os.tmpdir(), `maestro-feedback-body-${Date.now()}.md`);
-	await fs.writeFile(bodyPath, buildIssueBody(normalizedPayload, environment, markdown), 'utf8');
-	const issueCreate = await execFileNoThrow(
-		await resolveFeedbackGhCommand(),
-		[
-			'issue',
-			'create',
-			'-R',
-			'RunMaestro/Maestro',
-			'--title',
-			buildIssueTitle(normalizedPayload.category, normalizedPayload.summary),
-			'--body-file',
-			bodyPath,
-			'--label',
-			'Maestro-feedback',
-		],
-		undefined,
-		getExpandedEnv()
-	);
-	await fs.unlink(bodyPath).catch(() => {});
-	if (issueCreate.exitCode !== 0) {
-		return ghFailureResult(issueCreate.stderr, 'Failed to create GitHub issue.');
-	}
+	const bodyPath = feedbackTempPath('maestro-feedback-body', '.md');
+	try {
+		await fs.writeFile(bodyPath, buildIssueBody(normalizedPayload, environment, markdown), 'utf8');
+		const issueCreate = await execFileNoThrow(
+			await resolveFeedbackGhCommand(),
+			[
+				'issue',
+				'create',
+				'-R',
+				'RunMaestro/Maestro',
+				'--title',
+				buildIssueTitle(normalizedPayload.category, normalizedPayload.summary),
+				'--body-file',
+				bodyPath,
+				'--label',
+				'Maestro-feedback',
+			],
+			undefined,
+			getExpandedEnv()
+		);
+		if (issueCreate.exitCode !== 0) {
+			return { ...ghFailureResult(issueCreate.stderr, 'Failed to create GitHub issue.'), warnings };
+		}
 
-	return { success: true };
+		const issueUrl = issueCreate.stdout.trim();
+		if (issueUrl) {
+			await recordSubmittedIssue({
+				issueUrl,
+				title: buildIssueTitle(normalizedPayload.category, normalizedPayload.summary),
+				category: normalizedPayload.category,
+			});
+		}
+
+		return { success: true, ...(warnings.length > 0 ? { warnings } : {}) };
+	} finally {
+		await fs.unlink(bodyPath).catch(() => {});
+	}
 }
 
 /**
@@ -1041,7 +1472,12 @@ export async function buildFeedbackConversationPrompt(
 	}
 
 	const environment = environmentLines.join('\n');
-	const prompt = promptTemplate.replace('{{ENVIRONMENT}}', environment);
+	const liveState = formatLiveDiagnosisForPrompt(await captureFeedbackLiveDiagnosis());
+	let prompt = promptTemplate.replace('{{ENVIRONMENT}}', environment);
+	// A customized prompt may predate the placeholder; the state still belongs in it.
+	prompt = prompt.includes('{{LIVE_STATE}}')
+		? prompt.replace('{{LIVE_STATE}}', liveState)
+		: `${prompt}\n\n## Live App State\n\n${liveState}`;
 
 	// Diagnostics run from the user's home directory rather than the app's
 	// cwd (which is `/` for a Finder-launched .app, where nothing useful
@@ -1115,124 +1551,229 @@ export async function submitFeedbackConversation(
 					a.dataUrl.startsWith('data:image/')
 			)
 		: [];
-	// An upload failure is reported as a result, not thrown: a throw crosses IPC
-	// as "Error invoking remote method ...", burying the gh guidance it carries.
-	let attachmentMarkdown: string;
-	try {
-		({ markdown: attachmentMarkdown } = await uploadAttachments(normalizedAttachments));
-	} catch (error) {
+
+	// Identity of what the user is filing, from the raw payload so it matches the
+	// fingerprint the renderer computed for the same report (the sanitized values
+	// below are for the issue body, not for identity). A report that changed after
+	// review is refused, and so is one this process already filed: both would
+	// otherwise open an issue the user did not agree to, or a duplicate of one
+	// they did.
+	const rawField = (value: unknown) => (typeof value === 'string' ? value : '');
+	const fingerprint = feedbackReportFingerprint({
+		category: payload.category,
+		summary: rawField(payload.summary),
+		expectedBehavior: rawField(payload.expectedBehavior),
+		actualBehavior: rawField(payload.actualBehavior),
+		reproductionSteps: rawField(payload.reproductionSteps),
+		additionalContext: rawField(payload.additionalContext),
+		includeDebugPackage: Boolean(payload.includeDebugPackage),
+		attachments: normalizedAttachments,
+	});
+	if (
+		typeof payload.reviewedFingerprint === 'string' &&
+		payload.reviewedFingerprint !== fingerprint
+	) {
 		return {
 			success: false,
-			error: error instanceof Error ? error.message : 'Failed to upload screenshots.',
-			needsGhLogin: error instanceof GhCommandError && error.needsGhLogin,
+			error: 'The report changed after you reviewed it. Review it again before submitting.',
+		};
+	}
+	if (inFlightReportFingerprints.has(fingerprint)) {
+		return {
+			success: false,
+			error: 'This report is already being filed.',
+		};
+	}
+	if (filedReportFingerprints.has(fingerprint)) {
+		return {
+			success: false,
+			error: 'This report has already been filed. Start a new report to file another issue.',
 		};
 	}
 
-	// Generate and upload debug package if requested
-	let debugPackageMarkdown = '';
-	if (payload.includeDebugPackage && debugPackageDeps) {
+	// Claim it before the first await so a second submit during the uploads and
+	// issue creation is refused instead of filing a duplicate. The finally below
+	// releases only this report's claim unless the issue was created, where it
+	// stays filed.
+	inFlightReportFingerprints.add(fingerprint);
+	try {
+		// An upload failure is reported as a result, not thrown: a throw crosses IPC
+		// as "Error invoking remote method ...", burying the gh guidance it carries.
+		// A failed screenshot degrades to a warning so the rest of the report still
+		// files, and screenshots that did upload keep their links.
+		let attachmentMarkdown: string;
+		const warnings: string[] = [];
 		try {
-			const tmpDir = os.tmpdir();
-			const packageResult = await generateDebugPackage(tmpDir, debugPackageDeps);
-			if (packageResult.success && packageResult.path) {
-				const zipData = await fs.readFile(packageResult.path);
-				const zipBase64 = zipData.toString('base64');
-				const owner = await getGitHubLogin();
-				await ensureAttachmentsRepo(owner);
-				const zipFilename = path.basename(packageResult.path);
-				const repoPath = `feedback/${Date.now()}-${zipFilename}`;
-				const payloadPath = path.join(tmpDir, `maestro-feedback-debug-${Date.now()}.json`);
-				await fs.writeFile(
-					payloadPath,
-					JSON.stringify({
-						message: `Add feedback debug package ${Date.now()}`,
-						content: zipBase64,
-					}),
-					'utf8'
-				);
-				const uploadResult = await execFileNoThrow(
-					await resolveFeedbackGhCommand(),
-					[
-						'api',
-						`repos/${owner}/${ATTACHMENTS_REPO}/contents/${repoPath}`,
-						'--method',
-						'PUT',
-						'--input',
-						payloadPath,
-					],
-					undefined,
-					getExpandedEnv()
-				);
-				await fs.unlink(payloadPath).catch(() => {});
-				await fs.unlink(packageResult.path).catch(() => {});
-				if (uploadResult.exitCode === 0) {
-					const uploadJson = JSON.parse(uploadResult.stdout);
-					const rawUrl =
-						uploadJson.content?.download_url ||
-						`https://raw.githubusercontent.com/${owner}/${ATTACHMENTS_REPO}/main/${repoPath}`;
-					debugPackageMarkdown = `[maestro-debug-package.zip](${rawUrl})`;
-				}
+			const result = await uploadAttachments(normalizedAttachments, { degrade: true });
+			attachmentMarkdown = result.markdown;
+			warnings.push(...result.warnings);
+		} catch (error) {
+			if (error instanceof GhCommandError && error.needsGhLogin) {
+				return {
+					success: false,
+					error: error.message,
+					needsGhLogin: true,
+				};
 			}
-		} catch (e) {
-			void captureException(e);
-			logger.warn(`Failed to generate/upload debug package: ${e}`, LOG_CONTEXT);
-		}
-	}
-
-	// Build issue body
-	const title = buildIssueTitle(payload.category, summaryField.value!);
-	const isBug = payload.category === 'bug_report';
-	const sections = [
-		`## Summary\n${summaryField.value!}`,
-		buildEnvironmentSection(environment),
-		isBug ? `## Steps to Reproduce\n${reproField.value || 'Not provided.'}` : null,
-		`## ${isBug ? 'Expected Behavior' : 'Desired Outcome'}\n${expectedField.value!}`,
-		`## ${isBug ? 'Actual Behavior' : 'Details'}\n${actualField.value!}`,
-		contextField.value ? `## Additional Context\n${contextField.value}` : null,
-		attachmentMarkdown ? `## Screenshots / Recordings\n${attachmentMarkdown}` : null,
-		debugPackageMarkdown ? `## Support Package\n${debugPackageMarkdown}` : null,
-	]
-		.filter(Boolean)
-		.join('\n\n');
-
-	// Ensure label and create issue
-	try {
-		await ensureFeedbackLabel();
-	} catch {
-		// Continue without label
-	}
-
-	const bodyFile = path.join(os.tmpdir(), `maestro-feedback-${Date.now()}.md`);
-	await fs.writeFile(bodyFile, sections, 'utf-8');
-
-	try {
-		const issueCreate = await execFileNoThrow(
-			await resolveFeedbackGhCommand(),
-			[
-				'issue',
-				'create',
-				'-R',
-				'RunMaestro/Maestro',
-				'--title',
-				title,
-				'--body-file',
-				bodyFile,
-				'--label',
-				'Maestro-feedback',
-			],
-			undefined,
-			getExpandedEnv()
-		);
-
-		if (issueCreate.exitCode !== 0) {
-			return ghFailureResult(issueCreate.stderr, 'Failed to create GitHub issue.');
+			warnings.push(
+				'Screenshots could not be uploaded, so they are not included in the report.' +
+					(error instanceof Error ? ` (${error.message})` : '')
+			);
+			attachmentMarkdown =
+				normalizedAttachments.length > 0
+					? '_Screenshots were attached in Maestro but could not be uploaded._'
+					: 'None';
 		}
 
-		// gh issue create prints the issue URL to stdout
-		const issueUrl = issueCreate.stdout.trim();
-		return { success: true, issueUrl: issueUrl || undefined };
+		// Live state as of filing: an anonymized section on the issue, and the Auto
+		// Run counters the support package cannot read on its own (they live only in
+		// the renderer, so a package built here used to ship that section empty).
+		const liveDiagnosis = await captureFeedbackLiveDiagnosis();
+
+		// Generate and upload debug package if requested
+		let debugPackageMarkdown = '';
+		if (payload.includeDebugPackage && debugPackageDeps) {
+			try {
+				const packageResult = await generateDebugPackage(
+					os.tmpdir(),
+					debugPackageDeps,
+					liveDiagnosis.rendererAvailable
+						? { autoRunSnapshots: liveDiagnosis.autoRunSnapshots }
+						: undefined
+				);
+				if (packageResult.success && packageResult.path) {
+					try {
+						debugPackageMarkdown = await uploadFeedbackZip(
+							packageResult.path,
+							'maestro-debug-package.zip'
+						);
+					} finally {
+						await fs.unlink(packageResult.path).catch(() => {});
+					}
+					if (!debugPackageMarkdown) {
+						warnings.push(
+							'The support package could not be uploaded, so it is not included in the report.'
+						);
+					}
+				} else {
+					warnings.push(
+						'The support package could not be built, so it is not included in the report.'
+					);
+				}
+			} catch (e) {
+				void captureException(e);
+				logger.warn(`Failed to generate/upload debug package: ${e}`, LOG_CONTEXT);
+				warnings.push(
+					'The support package could not be built, so it is not included in the report.'
+				);
+			}
+		}
+
+		// Upload performance trace if one was captured from the modal. The temp
+		// zip is kept until the issue is created, so a failed create can be
+		// retried with the same trace. If the user closes instead, the renderer
+		// discards it (it only marks the trace consumed on success).
+		let performanceTraceMarkdown = '';
+		const performanceTracePath =
+			typeof payload.performanceTracePath === 'string' && payload.performanceTracePath
+				? payload.performanceTracePath
+				: null;
+		if (performanceTracePath) {
+			try {
+				performanceTraceMarkdown = await uploadFeedbackZip(
+					performanceTracePath,
+					'maestro-performance-trace.zip'
+				);
+				if (!performanceTraceMarkdown) {
+					warnings.push(
+						'The performance trace could not be uploaded, so it is not included in the report.'
+					);
+				}
+			} catch (e) {
+				void captureException(e);
+				logger.warn(`Failed to upload performance trace: ${e}`, LOG_CONTEXT);
+				warnings.push(
+					'The performance trace could not be uploaded, so it is not included in the report.'
+				);
+			}
+		}
+
+		// Build issue body
+		const liveDiagnosisMarkdown = formatLiveDiagnosisForIssue(liveDiagnosis);
+		const title = buildIssueTitle(payload.category, summaryField.value!);
+		const isBug = payload.category === 'bug_report';
+		const sections = [
+			`## Summary\n${summaryField.value!}`,
+			buildEnvironmentSection(environment),
+			isBug ? `## Steps to Reproduce\n${reproField.value || 'Not provided.'}` : null,
+			`## ${isBug ? 'Expected Behavior' : 'Desired Outcome'}\n${expectedField.value!}`,
+			`## ${isBug ? 'Actual Behavior' : 'Details'}\n${actualField.value!}`,
+			contextField.value ? `## Additional Context\n${contextField.value}` : null,
+			liveDiagnosisMarkdown ? `## Live Diagnosis\n${liveDiagnosisMarkdown}` : null,
+			attachmentMarkdown ? `## Screenshots / Recordings\n${attachmentMarkdown}` : null,
+			debugPackageMarkdown ? `## Support Package\n${debugPackageMarkdown}` : null,
+			performanceTraceMarkdown ? `## Performance Trace\n${performanceTraceMarkdown}` : null,
+		]
+			.filter(Boolean)
+			.join('\n\n');
+
+		// Ensure label and create issue
+		try {
+			await ensureFeedbackLabel();
+		} catch {
+			// Continue without label
+		}
+
+		const bodyFile = feedbackTempPath('maestro-feedback', '.md');
+		await fs.writeFile(bodyFile, sections, 'utf-8');
+
+		try {
+			const issueCreate = await execFileNoThrow(
+				await resolveFeedbackGhCommand(),
+				[
+					'issue',
+					'create',
+					'-R',
+					'RunMaestro/Maestro',
+					'--title',
+					title,
+					'--body-file',
+					bodyFile,
+					'--label',
+					'Maestro-feedback',
+				],
+				undefined,
+				getExpandedEnv()
+			);
+
+			if (issueCreate.exitCode !== 0) {
+				return {
+					...ghFailureResult(issueCreate.stderr, 'Failed to create GitHub issue.'),
+					warnings,
+				};
+			}
+
+			// gh issue create prints the issue URL to stdout
+			const issueUrl = issueCreate.stdout.trim();
+			if (issueUrl) {
+				await recordSubmittedIssue({ issueUrl, title, category: payload.category });
+			}
+			filedReportFingerprints.add(fingerprint);
+			// The issue exists, so the trace has served its purpose. If creation
+			// failed above, it is kept for the retry.
+			if (performanceTracePath) {
+				await fs.unlink(performanceTracePath).catch(() => {});
+			}
+			return {
+				success: true,
+				issueUrl: issueUrl || undefined,
+				...(warnings.length > 0 ? { warnings } : {}),
+			};
+		} finally {
+			await fs.unlink(bodyFile).catch(() => {});
+		}
 	} finally {
-		await fs.unlink(bodyFile).catch(() => {});
+		inFlightReportFingerprints.delete(fingerprint);
 	}
 }
 
@@ -1263,4 +1804,89 @@ export async function composeFeedbackPromptFromText(payload: {
 	const { prompt } = await composeFeedbackPrompt(trimmedFeedback, normalizedAttachments);
 
 	return { prompt };
+}
+
+/** Persisted feedback drafts, most-recently-updated first. */
+export async function listFeedbackDrafts(): Promise<{ drafts: FeedbackDraft[] }> {
+	const drafts = await readDrafts();
+	drafts.sort((a, b) => b.updatedAt - a.updatedAt);
+	return { drafts };
+}
+
+/**
+ * Upsert a draft by id (a new one is minted when missing), then persist the
+ * trimmed, most-recent-first list.
+ */
+export async function saveFeedbackDraft(draft: unknown): Promise<{ draft: FeedbackDraft }> {
+	const incoming = normalizeDraft(draft);
+	return enqueueDraftWrite(async () => {
+		const drafts = await readDrafts();
+		const now = Date.now();
+		const index = drafts.findIndex((d) => d.id === incoming.id);
+		let saved: FeedbackDraft;
+		if (index >= 0) {
+			saved = {
+				...drafts[index],
+				...incoming,
+				createdAt: drafts[index].createdAt,
+				updatedAt: now,
+			};
+			drafts[index] = saved;
+		} else {
+			saved = { ...incoming, createdAt: now, updatedAt: now };
+			drafts.push(saved);
+		}
+		drafts.sort((a, b) => b.updatedAt - a.updatedAt);
+		await writeDrafts(drafts.slice(0, MAX_DRAFTS));
+		return { draft: saved };
+	});
+}
+
+/** Delete a draft by id, then persist the remaining list. */
+export async function deleteFeedbackDraft(id: string): Promise<void> {
+	await enqueueDraftWrite(async () => {
+		const drafts = await readDrafts();
+		await writeDrafts(drafts.filter((d) => d.id !== id));
+	});
+}
+
+/** Submitted-issue history, most-recent-first. */
+export async function listSubmittedIssues(): Promise<{ issues: SubmittedIssue[] }> {
+	const issues = await readSubmittedIssues();
+	issues.sort((a, b) => b.submittedAt - a.submittedAt);
+	return { issues };
+}
+
+/** Delete one history record locally (does not touch GitHub). */
+export async function deleteSubmittedIssue(issueNumber: number): Promise<void> {
+	await enqueueSubmittedIssuesWrite(async () => {
+		const issues = await readSubmittedIssues();
+		await writeSubmittedIssues(issues.filter((i) => i.number !== issueNumber));
+	});
+}
+
+/**
+ * Refresh open/closed state for stored issues via one gh GraphQL call. Falls
+ * back to the cached list unchanged on any gh/network/auth error.
+ */
+export async function refreshSubmittedIssueStates(): Promise<{ issues: SubmittedIssue[] }> {
+	const stored = await readSubmittedIssues();
+	stored.sort((a, b) => b.submittedAt - a.submittedAt);
+	if (stored.length === 0) return { issues: stored };
+
+	const states = await fetchIssueStates(stored.map((i) => i.number));
+	if (!states) return { issues: stored };
+
+	const now = Date.now();
+	const next = stored.map((issue) => {
+		const state = states.get(issue.number);
+		return state ? { ...issue, state, lastCheckedAt: now } : issue;
+	});
+	// Re-read before persisting so a concurrent delete is not clobbered.
+	await enqueueSubmittedIssuesWrite(async () => {
+		const current = await readSubmittedIssues();
+		const byNumber = new Map(next.map((i) => [i.number, i]));
+		await writeSubmittedIssues(current.map((i) => byNumber.get(i.number) ?? i));
+	});
+	return { issues: next };
 }

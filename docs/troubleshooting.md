@@ -14,6 +14,10 @@ Yes. Maestro is a pass-through - it calls your provider (Claude Code, Codex, Ope
 
 The only difference is execution mode. When you run Claude Code directly, it's interactive - you send a message, watch it work, and respond in real-time. Maestro runs in batch mode: it sends a prompt, the provider processes it fully, and returns the response. This enables unattended automation via Auto Run and parallel agent management. Everything else - your tools, permissions, context - remains identical.
 
+**Claude said it was asking me a question, but no prompt appeared and the agent is stuck.**
+
+Claude Code's `AskUserQuestion` ask-back tool is only wired into Maestro when the tab is in Standard permission mode. In Standard mode, Maestro attaches a permission relay that renders the question as an in-app question picker (the same relay that surfaces tool approvals). In Full Access mode the relay is not attached (permission checks are bypassed with `--dangerously-skip-permissions`), so the question never reaches Maestro and the tool call waits forever, leaving the agent busy (yellow). To unstick it, stop the agent; a follow-up message only queues behind the stalled turn (which never completes), so it won't dispatch and can't recover the turn. If you want ask-back questions to work, switch the tab to Standard mode using the permission pill in the input toolbar. The same limitation applies in Read-Only mode. SSH remote agents can't use Standard mode at all: a Standard-mode Claude Code spawn over SSH fails loudly instead of downgrading, so they always run in Full Access or Read-Only and never surface ask-backs.
+
 ---
 
 ## System Logs
@@ -78,14 +82,15 @@ Two of the errors below rarely reach you at all. **Rate Limit Exceeded** and a s
 
 When an AI agent encounters an error, Maestro displays a modal with clear recovery options. Common error types include:
 
-| Error Type                  | Description                        | Recovery Options                               |
-| --------------------------- | ---------------------------------- | ---------------------------------------------- |
-| **Authentication Required** | API key expired or invalid         | Re-authenticate, check API key settings        |
-| **Context Limit Reached**   | Conversation exceeded token limit  | Start new session, compact context             |
-| **Rate Limit Exceeded**     | Too many API requests              | Wait and retry, reduce request frequency       |
-| **Connection Error**        | Network connectivity issue         | Check internet, retry connection               |
-| **Agent Error**             | Agent process crashed unexpectedly | Restart agent, start new session               |
-| **Permission Denied**       | File or operation access denied    | Check permissions, run with appropriate access |
+| Error Type                     | Description                             | Recovery Options                               |
+| ------------------------------ | --------------------------------------- | ---------------------------------------------- |
+| **Authentication Required**    | API key expired or invalid              | Re-authenticate, check API key settings        |
+| **Context Limit Reached**      | Conversation exceeded token limit       | Start new session, compact context             |
+| **Rate Limit Exceeded**        | Too many API requests                   | Wait and retry, reduce request frequency       |
+| **Connection Error**           | Network connectivity issue              | Check internet, retry connection               |
+| **Agent Error**                | Agent process crashed unexpectedly      | Restart agent, start new session               |
+| **Provider CLI Not Installed** | The provider's CLI could not be started | Install it from the dialog, then retry         |
+| **Permission Denied**          | File or operation access denied         | Check permissions, run with appropriate access |
 
 Each error modal shows:
 
@@ -104,6 +109,18 @@ Two details worth knowing:
 - **Agents on an SSH remote log in on that remote.** The embedded terminal is spawned exactly like a terminal tab, so the login runs on the host the agent actually runs on. Codex switches to `codex login --device-auth` there: its default browser login waits for a callback on the remote's localhost, which your browser cannot reach.
 - **Cue pipelines raise the same dialog.** Cue spawns its agents outside the normal streaming path, so a pipeline that fails on expired credentials used to fail silently in the background. Maestro now classifies the failed run and prompts once per provider. It stays quiet after that until a run for that provider succeeds again, so a busy board cannot bury you in dialogs.
 - **You can sign in before anything breaks.** Command K -> **Re-authenticate Provider** opens the same dialog for the current agent's provider, with nothing failed. Useful when you are switching accounts, or when you know a token is about to lapse and would rather not have it expire mid-run.
+
+### Provider CLI Not Installed
+
+For an agent running on this machine, if its provider CLI is missing from your `PATH` (never installed, uninstalled, or installed under a Node.js version that is not active), every message to that agent fails before the provider sees it. Maestro reports this as **Provider CLI Not Installed** instead of a bare "exited with code N", and the error dialog offers **Install <provider>**. That opens a terminal inside Maestro running the install command for your platform (for example `npm install -g @openai/codex` for Codex). Once it exits with code 0, click **Retry** to refresh detection and resend the message that failed.
+
+The same command is available to scripts and agents: `maestro-cli install-command codex` prints it for the current platform (`--platform win32` for another one, `--json` for the docs link too).
+
+Agents running on an SSH remote are excluded from this classification. The binary lives on the remote host, the SSH error bank reports that case, and Maestro does not print a local install command for it.
+
+Providers with no verified one-line install (for example Antigravity or Grok CLI) still report the missing CLI; their message points at the provider's install guide instead of inventing a command.
+
+If the message says the runtime (Node.js) is missing, the CLI is on disk but the Node.js version it was installed under is not on your `PATH`. Restore Node.js to your `PATH` first (for example with `nvm use`), then send the message again. Reinstall the CLI under that Node.js only if it still does not start.
 
 ## Debug Package
 

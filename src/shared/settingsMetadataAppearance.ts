@@ -15,6 +15,25 @@ export const APPEARANCE_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 		default: 'dracula',
 		category: 'appearance',
 	},
+	themeFollowSystem: {
+		description:
+			"Follow the device's light/dark appearance (prefers-color-scheme) instead of activeThemeId. Each client resolves it on its own, so a phone on the web interface follows the phone and the desktop follows the computer.",
+		type: 'boolean',
+		default: false,
+		category: 'appearance',
+	},
+	lightThemeId: {
+		description: 'Theme shown when themeFollowSystem is on and the device is in light appearance.',
+		type: 'string',
+		default: 'github-light',
+		category: 'appearance',
+	},
+	darkThemeId: {
+		description: 'Theme shown when themeFollowSystem is on and the device is in dark appearance.',
+		type: 'string',
+		default: 'dracula',
+		category: 'appearance',
+	},
 	themeGloss: {
 		description:
 			"How much light the app chrome catches: 'off' (flat, the shipped look), 'sheen', 'strong', or 'max'. Adds highlights and shadows only; it changes no theme color, and it has no effect on light themes.",
@@ -100,6 +119,13 @@ export const APPEARANCE_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 			'Font size in px for a file being edited, before zoom. 0 means inherit the interface font size.',
 		type: 'number',
 		default: 0,
+		category: 'appearance',
+	},
+	headingTypography: {
+		description:
+			'Per-level font overrides for rendered markdown headings, keyed h1-h6: { "h1": { "fontFamily": "Georgia", "fontSize": 28 } }. An empty fontFamily keeps the surrounding text font; a fontSize of 0 keeps the default relative size. Sizes are px before zoom. Applies to the AI chat, file previews, Auto Run, and every other rendered markdown view. Use "maestro-cli display heading" to edit one level.',
+		type: 'object',
+		default: {},
 		category: 'appearance',
 	},
 	documentGraphFontFamily: {
@@ -209,6 +235,13 @@ export const APPEARANCE_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 		default: false,
 		category: 'appearance',
 	},
+	tabBarWheelScroll: {
+		description:
+			'Pan an overflowing tab strip horizontally with the mouse wheel while hovering over the tab bar.',
+		type: 'boolean',
+		default: true,
+		category: 'appearance',
+	},
 	autoHideMenuBar: {
 		description: 'Auto-hide the menu bar (press Alt to show). Only applies on Windows/Linux.',
 		type: 'boolean',
@@ -265,6 +298,13 @@ export const APPEARANCE_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 			'Show a member count in parentheses after each group name in the left side bar (e.g. "UNGROUPED AGENTS (24)").',
 		type: 'boolean',
 		default: false,
+		category: 'appearance',
+	},
+	showLeftPanelCollapsedInitials: {
+		description:
+			'When the left side bar is collapsed, label each agent with two letters from its name (e.g. "MR" for "Maestro RC"), tinted with its status color. Turn off to show a plain status dot instead.',
+		type: 'boolean',
+		default: true,
 		category: 'appearance',
 	},
 	leftPanelCollapsedPillsPerRow: {
@@ -327,6 +367,13 @@ export const APPEARANCE_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 		description: 'Show the line-number gutter in the file editor.',
 		type: 'boolean',
 		default: true,
+		category: 'appearance',
+	},
+	fileEditVimMode: {
+		description:
+			'Vim keybindings (normal, insert, and visual modes, plus :commands) in the File Preview code editor. Escape returns to normal mode instead of leaving the editor; Cmd+E / Ctrl+E still switches back to the preview.',
+		type: 'boolean',
+		default: false,
 		category: 'appearance',
 	},
 	filePreviewToolbarVisibility: {

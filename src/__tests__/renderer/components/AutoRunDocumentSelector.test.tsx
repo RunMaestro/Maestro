@@ -11,6 +11,7 @@ import { installLocalStorageMock } from '../../helpers/mockLocalStorage';
 import { LayerStackProvider } from '../../../renderer/contexts/LayerStackContext';
 
 import { mockTheme } from '../../helpers/mockTheme';
+import { getElevatedSurfaceColors } from '../../../renderer/utils/elevatedSurface';
 
 // Wrap render with LayerStackProvider so useModalLayer (used by the doc
 // selector dropdown to own Escape) has the context it expects.
@@ -1084,7 +1085,9 @@ describe('AutoRunDocumentSelector', () => {
 			const docButton = docText.closest('button');
 			const scrollList = docButton?.parentElement;
 			const menu = scrollList?.parentElement;
-			expect(menu).toHaveStyle({ backgroundColor: mockTheme.colors.bgSidebar });
+			expect(menu).toHaveStyle({
+				backgroundColor: getElevatedSurfaceColors(mockTheme.colors).background,
+			});
 		});
 
 		it('applies theme colors to create modal', () => {
@@ -1230,6 +1233,32 @@ describe('AutoRunDocumentSelector', () => {
 			openDropdown();
 			fireEvent.click(screen.getByText('phase-1'));
 
+			expect(folderRow('inner')).toHaveTextContent('0% (2)');
+		});
+
+		it('sizes every badge to the longest label so they line up', () => {
+			render(
+				<AutoRunDocumentSelector
+					{...defaultProps}
+					documents={docs}
+					documentTree={tree}
+					documentTaskCounts={taskCounts}
+				/>
+			);
+			openDropdown();
+			// Expansion persists across mounts, so an earlier test may have left
+			// phase-1 open already; only toggle it when it is collapsed.
+			if (!screen.queryByText('inner')) fireEvent.click(screen.getByText('phase-1'));
+
+			// Each badge carries an invisible copy of the longest label (7 characters,
+			// e.g. "50% (4)") that sets its width, the short "0% (2)" badge included.
+			const sizers = Array.from(document.querySelectorAll('[data-badge-sizer]'));
+			expect(sizers).toHaveLength(4);
+			for (const sizer of sizers) {
+				expect(sizer.textContent).toBe('50% (4)');
+				expect(sizer).toHaveAttribute('aria-hidden', 'true');
+				expect(sizer.parentElement).toHaveTextContent(/^\d+% \(\d+\)50% \(4\)$/);
+			}
 			expect(folderRow('inner')).toHaveTextContent('0% (2)');
 		});
 

@@ -279,13 +279,15 @@ interface SnapshotWindow {
  */
 export function claudeSnapshotWindows(snapshot: {
 	authState?: 'authenticated' | 'unauthenticated';
-	session: SnapshotWindow;
+	/** Absent when the /usage panel painted no 5-hour block (claude 2.1.317 for every account). */
+	session?: SnapshotWindow;
 	weekAllModels: SnapshotWindow;
 	weekSonnetOnly: SnapshotWindow & { label?: string };
 }): AccountQuotaWindow[] {
 	if (snapshot.authState === 'unauthenticated') return [];
-	return [
-		{ label: 'Session', ...snapshot.session },
+	const windows: AccountQuotaWindow[] = [];
+	if (snapshot.session) windows.push({ label: 'Session', ...snapshot.session });
+	windows.push(
 		{ label: 'Weekly', ...snapshot.weekAllModels },
 		{
 			label: snapshot.weekSonnetOnly.label
@@ -293,8 +295,35 @@ export function claudeSnapshotWindows(snapshot: {
 				: 'Weekly premium',
 			percent: snapshot.weekSonnetOnly.percent,
 			resetsAt: snapshot.weekSonnetOnly.resetsAt,
-		},
-	];
+		}
+	);
+	return windows;
+}
+
+/**
+ * Quota windows per account key for one provider, from the snapshot store that
+ * serves it. Keys lose trailing slashes so they match `normalizeKey()`.
+ */
+export function quotaWindowsByAccountKey(
+	toolType: string,
+	stores: {
+		claude: Record<string, Parameters<typeof claudeSnapshotWindows>[0]>;
+		codex: Record<string, Parameters<typeof codexSnapshotWindows>[0]>;
+	}
+): Record<string, AccountQuotaWindow[]> {
+	const windows: Record<string, AccountQuotaWindow[]> = {};
+	const source =
+		toolType === 'claude-code'
+			? Object.entries(stores.claude).map(
+					([key, snap]) => [key, claudeSnapshotWindows(snap)] as const
+				)
+			: toolType === 'codex'
+				? Object.entries(stores.codex).map(
+						([key, snap]) => [key, codexSnapshotWindows(snap)] as const
+					)
+				: [];
+	for (const [key, accountWindows] of source) windows[key.replace(/\/+$/, '')] = accountWindows;
+	return windows;
 }
 
 /** Windows from a Codex quota snapshot. Only an authenticated sample carries usage. */

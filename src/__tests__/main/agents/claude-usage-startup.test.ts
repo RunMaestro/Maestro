@@ -98,6 +98,7 @@ import {
 	__resetForTests as resetUsageStore,
 	type UsageSnapshot,
 } from '../../../main/stores/claudeUsageStore';
+import { canonKey } from '../../helpers/pathExpect';
 import {
 	clearRememberedQuotaAccounts,
 	getRememberedQuotaAccountKeys,
@@ -719,7 +720,7 @@ describe('claude-usage-startup → runStartupUsageSampling', () => {
 			expect(loggerWarnMock).toHaveBeenCalledWith(
 				expect.stringContaining('maestro-p --status sample failed'),
 				expect.any(String),
-				expect.objectContaining({ configDirKey: '/Users/test/.claude-broken' })
+				expect.objectContaining({ configDirKey: canonKey('/Users/test/.claude-broken') })
 			);
 		});
 	});
@@ -1051,6 +1052,90 @@ describe('claude-usage-startup → runStartupUsageSampling', () => {
 				);
 			});
 
+			it('keeps default-login mode (no configDir) when refreshing a remembered ~/.claude account', async () => {
+				const defaultKey = canonKey(path.join('/Users/test', '.claude'));
+				setSnapshot(makeSnapshot({ configDirKey: defaultKey, explicitConfigDir: false }));
+				sampleUsageMock.mockResolvedValue(
+					makeSnapshot({ configDirKey: defaultKey, explicitConfigDir: false })
+				);
+				const restore = stubAccountDirs([]);
+				const stat = vi
+					.spyOn(fs.promises, 'stat')
+					.mockResolvedValue({ isDirectory: () => true } as never);
+
+				try {
+					await runStartupUsageSampling(sshOnlyDeps());
+				} finally {
+					stat.mockRestore();
+					restore();
+				}
+
+				expect(sampleUsageMock).toHaveBeenCalledTimes(1);
+				const call = sampleUsageMock.mock.calls[0][0];
+				expect(call.configDir).toBeUndefined();
+				expect(call.configDirKey).toBe(defaultKey);
+				expect(call.explicitConfigDir).toBe(false);
+			});
+
+			it('strips inherited agent-level CLAUDE_CONFIG_DIR for a remembered default account', async () => {
+				const defaultKey = canonKey(path.join('/Users/test', '.claude'));
+				setSnapshot(makeSnapshot({ configDirKey: defaultKey, explicitConfigDir: false }));
+				sampleUsageMock.mockResolvedValue(
+					makeSnapshot({ configDirKey: defaultKey, explicitConfigDir: false })
+				);
+				const restore = stubAccountDirs([]);
+				const stat = vi
+					.spyOn(fs.promises, 'stat')
+					.mockResolvedValue({ isDirectory: () => true } as never);
+
+				const deps = sshOnlyDeps();
+				(deps.agentConfigsStore as any) = {
+					get: () => ({
+						'claude-code': {
+							customEnvVars: { CLAUDE_CONFIG_DIR: '/Users/test/.claude-other', FOO: 'bar' },
+						},
+					}),
+				};
+
+				try {
+					await runStartupUsageSampling(deps);
+				} finally {
+					stat.mockRestore();
+					restore();
+				}
+
+				expect(sampleUsageMock).toHaveBeenCalledTimes(1);
+				const call = sampleUsageMock.mock.calls[0][0];
+				expect(call.configDir).toBeUndefined();
+				expect(call.configDirKey).toBe(defaultKey);
+				expect(call.explicitConfigDir).toBe(false);
+				expect(call.customEnvVars?.CLAUDE_CONFIG_DIR).toBeUndefined();
+				expect(call.customEnvVars?.FOO).toBe('bar');
+			});
+
+			it('keeps explicitConfigDir unset for a remembered ~/.claude account with no stored mode', async () => {
+				const defaultKey = canonKey(path.join('/Users/test', '.claude'));
+				rememberQuotaAccounts('claude-code', [defaultKey]);
+				sampleUsageMock.mockResolvedValue(makeSnapshot({ configDirKey: defaultKey }));
+				const restore = stubAccountDirs([]);
+				const stat = vi
+					.spyOn(fs.promises, 'stat')
+					.mockResolvedValue({ isDirectory: () => true } as never);
+
+				try {
+					await runStartupUsageSampling(sshOnlyDeps());
+				} finally {
+					stat.mockRestore();
+					restore();
+				}
+
+				expect(sampleUsageMock).toHaveBeenCalledTimes(1);
+				const call = sampleUsageMock.mock.calls[0][0];
+				expect(call.configDir).toBeUndefined();
+				expect(call.configDirKey).toBe(defaultKey);
+				expect(call.explicitConfigDir).toBeUndefined();
+			});
+
 			it('does not re-sample a remembered account whose dir is gone', async () => {
 				rememberQuotaAccounts('claude-code', [remoteKey]);
 				const restore = stubAccountDirs([]);
@@ -1122,9 +1207,11 @@ describe('claude-usage-startup → runStartupUsageSampling', () => {
 				agentDetector: makeDetector(FAKE_AGENT) as never,
 			});
 
+			// Remembered keys are written through `resolveConfigDirKey`, which ends
+			// in `path.resolve`, so a POSIX literal gains a drive letter on Windows.
 			expect(getRememberedQuotaAccountKeys('claude-code')).toEqual([
-				'/Users/test/.claude-a',
-				'/Users/test/.claude-b',
+				path.resolve('/Users/test/.claude-a'),
+				path.resolve('/Users/test/.claude-b'),
 			]);
 		});
 
@@ -1144,8 +1231,8 @@ describe('claude-usage-startup → runStartupUsageSampling', () => {
 			await runStartupUsageSampling(deps('/Users/test/.claude-spare'));
 
 			expect(getRememberedQuotaAccountKeys('claude-code')).toEqual([
-				'/Users/test/.claude-capped',
-				'/Users/test/.claude-spare',
+				path.resolve('/Users/test/.claude-capped'),
+				path.resolve('/Users/test/.claude-spare'),
 			]);
 		});
 	});

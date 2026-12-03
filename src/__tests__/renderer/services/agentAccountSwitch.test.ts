@@ -84,7 +84,11 @@ describe('switchAgentAccount', () => {
 	it('leaves the agent untouched when a carry fails', async () => {
 		seed();
 		vi.mocked(window.maestro.agents.carryProviderSession).mockRejectedValue(new Error('EACCES'));
-		await expect(switchAgentAccount('s1', `${HOME}/.claude-b`)).rejects.toThrow('EACCES');
+		const result = await switchAgentAccount('s1', `${HOME}/.claude-b`);
+		expect(result).toEqual({
+			ok: false,
+			error: 'Could not carry the conversation to the new account: EACCES',
+		});
 		expect(current().customEnvVars?.CLAUDE_CONFIG_DIR).toBe(`${HOME}/.claude-a`);
 	});
 

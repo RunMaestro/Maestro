@@ -73,7 +73,7 @@ describe('readProviderAccountIdentities', () => {
 	it('reads the Codex email out of the id token', async () => {
 		write(
 			path.join(home, '.codex-work', 'auth.json'),
-			JSON.stringify({ tokens: { id_token: jwtWithEmail('c@x.com') } })
+			JSON.stringify({ tokens: { id_token: jwtWithEmail('c@x.com'), access_token: 'tok' } })
 		);
 		const [signedIn, signedOut] = await readProviderAccountIdentities(
 			'codex',
@@ -82,6 +82,21 @@ describe('readProviderAccountIdentities', () => {
 		);
 		expect(signedIn).toMatchObject({ email: 'c@x.com', signedIn: true });
 		expect(signedOut).toMatchObject({ signedIn: false });
+	});
+
+	it('treats a Codex auth file with no access token, or malformed JSON, as signed out', async () => {
+		write(
+			path.join(home, '.codex-work', 'auth.json'),
+			JSON.stringify({ tokens: { id_token: jwtWithEmail('c@x.com') } })
+		);
+		write(path.join(home, '.codex', 'auth.json'), '{not json');
+		const [noToken, malformed] = await readProviderAccountIdentities(
+			'codex',
+			[path.join(home, '.codex-work'), path.join(home, '.codex')],
+			home
+		);
+		expect(noToken).toMatchObject({ signedIn: false });
+		expect(malformed).toMatchObject({ signedIn: false });
 	});
 });
 
@@ -125,6 +140,30 @@ describe('carryProviderSession', () => {
 			'{"line":1}\n'
 		);
 		await expect(carryProviderSession(req)).resolves.toBe('present');
+	});
+
+	it('brings a newer source turn back over an older copy on a switch back', async () => {
+		const relative = path.join(encodeClaudeProjectPath(cwd), 'abc.jsonl');
+		const work = path.join(home, '.claude-work');
+		const main = path.join(home, '.claude');
+		write(path.join(main, 'projects', relative), '{"turn":1}\n');
+		const back = {
+			toolType: 'claude-code',
+			fromAccountKey: work,
+			toAccountKey: main,
+			sessionId: 'abc',
+			cwd,
+		};
+		// Account A holds turn 1; carried to B, then B takes turn 2.
+		await carryProviderSession({ ...back, fromAccountKey: main, toAccountKey: work });
+		write(path.join(work, 'projects', relative), '{"turn":1}\n{"turn":2}\n');
+		const past = new Date(Date.now() - 60_000);
+		fs.utimesSync(path.join(main, 'projects', relative), past, past);
+
+		await expect(carryProviderSession(back)).resolves.toBe('copied');
+		expect(fs.readFileSync(path.join(main, 'projects', relative), 'utf8')).toBe(
+			'{"turn":1}\n{"turn":2}\n'
+		);
 	});
 
 	it('reports missing when the source has no such transcript', async () => {

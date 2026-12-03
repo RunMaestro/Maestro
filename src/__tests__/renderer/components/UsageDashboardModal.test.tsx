@@ -4,11 +4,13 @@
  * data loading states, and CSV export functionality
  */
 
+import { emptyPromptCadence } from '../../../shared/promptCadence';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { logger } from '../../../renderer/utils/logger';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import { UsageDashboardModal } from '../../../renderer/components/UsageDashboard/UsageDashboardModal';
 import { useUIStore } from '../../../renderer/stores/uiStore';
+import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import type { Theme } from '../../../renderer/types';
 
 // Mock lucide-react icons - include all icons used by modal and its child components
@@ -53,14 +55,15 @@ vi.mock('lucide-react', () => {
 		Flame: createIcon('flame', '🔥'),
 		CalendarCheck: createIcon('calendar-check', '📆'),
 		PenLine: createIcon('pen-line', '✏️'),
+		Coins: createIcon('coins', '🪙'),
 		// ChartErrorBoundary icons
 		AlertTriangle: createIcon('alert-triangle', '⚠️'),
 		ChevronDown: createIcon('chevron-down', '▼'),
 		ChevronUp: createIcon('chevron-up', '▲'),
-		// WeekdayComparisonChart icons
+		// Other chart icons
 		Briefcase: createIcon('briefcase', '💼'),
 		Coffee: createIcon('coffee', '☕'),
-		// RealtimeMetricsCard icons
+		// Card icons
 		Cpu: createIcon('cpu', '🖥️'),
 		DollarSign: createIcon('dollar', '💲'),
 		Activity: createIcon('activity', '📈'),
@@ -69,6 +72,10 @@ vi.mock('lucide-react', () => {
 		Sparkles: createIcon('sparkles', '✨'),
 		// AgentOverviewCards agent filter icon
 		Search: createIcon('search', '🔎'),
+		// Delegation score card + summary ratio card icons
+		Rocket: createIcon('rocket', '🚀'),
+		Info: createIcon('info', 'ℹ️'),
+		Split: createIcon('split', '🔀'),
 	};
 });
 
@@ -84,12 +91,17 @@ vi.mock('../../../renderer/contexts/LayerStackContext', () => ({
 	}),
 }));
 
+const mockNotifyToast = vi.hoisted(() => vi.fn());
+vi.mock('../../../renderer/stores/notificationStore', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../renderer/stores/notificationStore')>()),
+	notifyToast: mockNotifyToast,
+}));
+
 // Mock maestro stats API
 const mockGetAggregation = vi.fn();
-const mockExportCsv = vi.fn();
+const mockExportUsage = vi.fn();
 const mockOnStatsUpdate = vi.fn(() => vi.fn()); // Returns unsubscribe function
 const mockGetAutoRunSessions = vi.fn(() => Promise.resolve([]));
-const mockGetAutoRunTasks = vi.fn(() => Promise.resolve([]));
 const mockGetDatabaseSize = vi.fn();
 
 // Mock dialog and fs API
@@ -102,10 +114,18 @@ const mockGetShortcutUsageTotal = vi.fn(() => Promise.resolve(0));
 const mockMaestro = {
 	stats: {
 		getAggregation: mockGetAggregation,
-		exportCsv: mockExportCsv,
+		getDelegationTotals: vi.fn().mockResolvedValue({
+			interactive: { count: 0, durationMs: 0 },
+			autoRun: { count: 0, durationMs: 0 },
+			cue: { count: 0, durationMs: 0 },
+		}),
+		getDelegationByDay: vi.fn().mockResolvedValue([]),
+		exportUsage: mockExportUsage,
 		onStatsUpdate: mockOnStatsUpdate,
 		getAutoRunSessions: mockGetAutoRunSessions,
-		getAutoRunTasks: mockGetAutoRunTasks,
+		getAutoRunTurnsByHour: vi.fn(() => Promise.resolve([])),
+		getSessionLifecycle: vi.fn(() => Promise.resolve([])),
+		getShortcutUsageByShortcut: vi.fn(() => Promise.resolve([])),
 		getDatabaseSize: mockGetDatabaseSize,
 		getShortcutUsageByDay: mockGetShortcutUsageByDay,
 		getShortcutUsageTotal: mockGetShortcutUsageTotal,
@@ -195,18 +215,21 @@ const createSampleData = () => ({
 		{ hour: 14, count: 45, duration: 1080000 },
 		{ hour: 15, count: 50, duration: 1200000 },
 	],
+	byDayHour: [],
+	window: { startYmd: '2024-01-15', endYmd: '2024-01-18' },
+	earliestQueryAt: null,
+	streak: { current: 0, longest: 4 },
 	totalSessions: 25,
-	sessionsByAgent: { 'claude-code': 15, terminal: 10 },
-	sessionsByDay: [
-		{ date: '2024-01-15', count: 5 },
-		{ date: '2024-01-16', count: 7 },
-		{ date: '2024-01-17', count: 6 },
-		{ date: '2024-01-18', count: 7 },
-	],
-	avgSessionDuration: 144000,
 	byAgentByDay: {},
 	bySessionByDay: {},
 	bySessionSource: {},
+	bySessionLastQuery: {},
+	bySessionTokens: {},
+	worktreeQueries: 0,
+	parentQueries: 150,
+	imageAnnotations: 0,
+	byAgentWorktree: {},
+	prompts: emptyPromptCadence(),
 });
 
 describe('UsageDashboardModal', () => {
@@ -220,8 +243,18 @@ describe('UsageDashboardModal', () => {
 		// default 'overview' tab instead of inheriting whatever a prior tab-switching
 		// test left behind.
 		useUIStore.setState({ usageDashboardViewMode: 'overview' });
+		// Pin the Encore flags this file was written against. Cue ships on by
+		// default, which adds a Cue tab and a cueStats fetch these tests do not mock.
+		useSettingsStore.setState((s) => ({
+			encoreFeatures: { ...s.encoreFeatures, usageStats: true, maestroCue: false },
+		}));
 		mockGetAggregation.mockResolvedValue(createSampleData());
-		mockExportCsv.mockResolvedValue('date,count\n2024-01-15,25');
+		mockExportUsage.mockResolvedValue({
+			path: '/path/to/export.json',
+			format: 'json',
+			rowCounts: { 'query-events': 1 },
+			notes: [],
+		});
 		mockSaveFile.mockResolvedValue(null); // User cancels by default
 		mockWriteFile.mockResolvedValue({ success: true });
 		mockGetDatabaseSize.mockResolvedValue(1024 * 1024 * 5); // 5 MB default
@@ -277,18 +310,17 @@ describe('UsageDashboardModal', () => {
 				expect(tabs[1]).toHaveTextContent('Agent Overview');
 				expect(tabs[2]).toHaveTextContent('Agents');
 				expect(tabs[3]).toHaveTextContent('Groups');
-				expect(tabs[4]).toHaveTextContent('Activity');
-				expect(tabs[5]).toHaveTextContent('Auto Run');
-				expect(tabs[6]).toHaveTextContent('Cue');
-				expect(tabs[7]).toHaveTextContent('Shortcuts');
+				expect(tabs[4]).toHaveTextContent('Tokens');
+				expect(tabs[5]).toHaveTextContent('Activity');
+				expect(tabs[6]).toHaveTextContent('Auto Run');
 			});
 		});
 
-		it('renders Export CSV button', async () => {
+		it('renders Export button', async () => {
 			render(<UsageDashboardModal isOpen={true} onClose={onClose} theme={theme} />);
 
 			await waitFor(() => {
-				expect(screen.getByText('Export CSV')).toBeInTheDocument();
+				expect(screen.getByRole('button', { name: 'Export' })).toBeInTheDocument();
 			});
 		});
 
@@ -349,12 +381,13 @@ describe('UsageDashboardModal', () => {
 			render(<UsageDashboardModal isOpen={true} onClose={onClose} theme={theme} />);
 
 			await waitFor(() => {
-				// Default view is overview, so all skeleton components should be present
+				// Default view is overview: the skeleton follows the Overview layout
+				// (cards, Provider Comparison, a trend chart, the Query Source donut).
 				expect(screen.getByTestId('summary-cards-skeleton')).toBeInTheDocument();
 				expect(screen.getByTestId('agent-comparison-skeleton')).toBeInTheDocument();
-				expect(screen.getByTestId('source-distribution-skeleton')).toBeInTheDocument();
-				expect(screen.getByTestId('activity-heatmap-skeleton')).toBeInTheDocument();
 				expect(screen.getByTestId('duration-trends-skeleton')).toBeInTheDocument();
+				expect(screen.getByTestId('source-distribution-skeleton')).toBeInTheDocument();
+				expect(screen.queryByTestId('activity-heatmap-skeleton')).not.toBeInTheDocument();
 			});
 		});
 
@@ -527,20 +560,31 @@ describe('UsageDashboardModal', () => {
 		});
 	});
 
-	describe('CSV Export', () => {
-		it('shows save dialog when export button is clicked', async () => {
-			render(<UsageDashboardModal isOpen={true} onClose={onClose} theme={theme} />);
-
+	describe('Export', () => {
+		const openExportMenu = async () => {
 			await waitFor(() => {
-				expect(screen.getByText('Export CSV')).toBeInTheDocument();
+				expect(screen.getByRole('button', { name: 'Export' })).toBeInTheDocument();
 			});
+			fireEvent.click(screen.getByRole('button', { name: 'Export' }));
+		};
 
-			fireEvent.click(screen.getByText('Export CSV'));
+		it('offers JSON and CSV', async () => {
+			render(<UsageDashboardModal isOpen={true} onClose={onClose} theme={theme} />);
+			await openExportMenu();
+
+			expect(screen.getByRole('menuitem', { name: /JSON/ })).toBeInTheDocument();
+			expect(screen.getByRole('menuitem', { name: /CSV/ })).toBeInTheDocument();
+		});
+
+		it('asks for a zip file when CSV is chosen', async () => {
+			render(<UsageDashboardModal isOpen={true} onClose={onClose} theme={theme} />);
+			await openExportMenu();
+			fireEvent.click(screen.getByRole('menuitem', { name: /CSV/ }));
 
 			await waitFor(() => {
 				expect(mockSaveFile).toHaveBeenCalledWith(
 					expect.objectContaining({
-						filters: [{ name: 'CSV Files', extensions: ['csv'] }],
+						filters: [{ name: 'Zip of CSV files', extensions: ['zip'] }],
 						title: 'Export Usage Data',
 					})
 				);
@@ -551,67 +595,50 @@ describe('UsageDashboardModal', () => {
 			mockSaveFile.mockResolvedValue(null); // User cancels
 
 			render(<UsageDashboardModal isOpen={true} onClose={onClose} theme={theme} />);
-
-			await waitFor(() => {
-				expect(screen.getByText('Export CSV')).toBeInTheDocument();
-			});
-
-			fireEvent.click(screen.getByText('Export CSV'));
+			await openExportMenu();
+			fireEvent.click(screen.getByRole('menuitem', { name: /JSON/ }));
 
 			await waitFor(() => {
 				expect(mockSaveFile).toHaveBeenCalled();
 			});
-
-			// exportCsv should not be called if user cancelled
-			expect(mockExportCsv).not.toHaveBeenCalled();
+			expect(mockExportUsage).not.toHaveBeenCalled();
 		});
 
-		it('exports CSV to selected file location', async () => {
-			const testFilePath = '/path/to/export.csv';
-			const csvContent =
-				'id,sessionId,agentType,source,startTime,duration\n"1","test","claude-code","user","2024-01-15","1000"';
-			mockSaveFile.mockResolvedValue(testFilePath);
-			mockExportCsv.mockResolvedValue(csvContent);
+		it('exports to the selected file location and confirms it', async () => {
+			mockSaveFile.mockResolvedValue('/path/to/export.json');
 
 			render(<UsageDashboardModal isOpen={true} onClose={onClose} theme={theme} />);
+			await openExportMenu();
+			fireEvent.click(screen.getByRole('menuitem', { name: /JSON/ }));
 
 			await waitFor(() => {
-				expect(screen.getByText('Export CSV')).toBeInTheDocument();
+				expect(mockExportUsage).toHaveBeenCalledWith('week', 'json', '/path/to/export.json');
 			});
-
-			fireEvent.click(screen.getByText('Export CSV'));
-
 			await waitFor(() => {
-				expect(mockExportCsv).toHaveBeenCalledWith('week');
-			});
-
-			await waitFor(() => {
-				expect(mockWriteFile).toHaveBeenCalledWith(testFilePath, csvContent);
+				expect(mockNotifyToast).toHaveBeenCalledWith(expect.objectContaining({ color: 'green' }));
 			});
 		});
 
-		it('handles export error gracefully', async () => {
-			const testFilePath = '/path/to/export.csv';
-			mockSaveFile.mockResolvedValue(testFilePath);
-			mockExportCsv.mockRejectedValue(new Error('Export failed'));
+		it('reports an export error instead of failing silently', async () => {
+			mockSaveFile.mockResolvedValue('/path/to/export.json');
+			mockExportUsage.mockRejectedValue(new Error('Export failed'));
 
 			const consoleSpy = vi.spyOn(logger, 'error').mockImplementation(() => {});
 
 			render(<UsageDashboardModal isOpen={true} onClose={onClose} theme={theme} />);
-
-			await waitFor(() => {
-				expect(screen.getByText('Export CSV')).toBeInTheDocument();
-			});
-
-			fireEvent.click(screen.getByText('Export CSV'));
+			await openExportMenu();
+			fireEvent.click(screen.getByRole('menuitem', { name: /JSON/ }));
 
 			await waitFor(() => {
 				expect(consoleSpy).toHaveBeenCalledWith(
-					'Failed to export CSV:',
+					'Failed to export usage data:',
 					undefined,
 					expect.any(Error)
 				);
 			});
+			expect(mockNotifyToast).toHaveBeenCalledWith(
+				expect.objectContaining({ color: 'red', message: 'Export failed' })
+			);
 
 			consoleSpy.mockRestore();
 		});
@@ -654,19 +681,15 @@ describe('UsageDashboardModal', () => {
 			});
 		});
 
-		it('displays top agent label', async () => {
+		it('displays the top provider by display name', async () => {
 			render(<UsageDashboardModal isOpen={true} onClose={onClose} theme={theme} />);
 
 			await waitFor(() => {
-				expect(screen.getByText('Top Agent')).toBeInTheDocument();
-				// claude-code appears in multiple places (summary and chart)
-				const claudeCodeElements = screen.getAllByText('claude-code');
-				expect(claudeCodeElements.length).toBeGreaterThan(0);
+				expect(screen.getByText('Top Provider')).toBeInTheDocument();
+				// Claude Code appears in several places (summary card and charts)
+				expect(screen.getAllByText('Claude Code').length).toBeGreaterThan(0);
 			});
 		});
-
-		// Interactive % card was removed in favor of streak/best-day/active-days/
-		// worktree % cards (see SummaryCards.tsx).
 	});
 
 	describe('Debounced Refresh - No Flickering', () => {
@@ -1470,6 +1493,37 @@ describe('UsageDashboardModal', () => {
 				expect(screen.getAllByText('175').length).toBeGreaterThan(0);
 			});
 		});
+
+		it('reopens instantly from the cached result while it refreshes', async () => {
+			// The app unmounts the dashboard on close, so reopening is a fresh
+			// mount. It must render the last result on its first frame rather than
+			// a skeleton, then swap in the refreshed numbers in place.
+			mockGetAggregation.mockResolvedValueOnce({ ...createSampleData(), totalQueries: 150 });
+			const first = render(<UsageDashboardModal isOpen={true} onClose={onClose} theme={theme} />);
+			await waitFor(() => {
+				expect(screen.getByTestId('usage-dashboard-content')).toBeInTheDocument();
+			});
+			first.unmount();
+
+			let resolveRefresh: (data: ReturnType<typeof createSampleData>) => void = () => {};
+			mockGetAggregation.mockReturnValueOnce(
+				new Promise((resolve) => {
+					resolveRefresh = resolve;
+				})
+			);
+			render(<UsageDashboardModal isOpen={true} onClose={onClose} theme={theme} />);
+
+			expect(screen.queryByTestId('dashboard-skeleton')).not.toBeInTheDocument();
+			expect(screen.getByTestId('usage-dashboard-content')).toBeInTheDocument();
+			expect(screen.getAllByText('150').length).toBeGreaterThan(0);
+
+			await act(async () => {
+				resolveRefresh({ ...createSampleData(), totalQueries: 175 });
+			});
+			await waitFor(() => {
+				expect(screen.getAllByText('175').length).toBeGreaterThan(0);
+			});
+		});
 	});
 
 	describe('Database Size Indicator', () => {
@@ -1636,10 +1690,9 @@ describe('UsageDashboardModal', () => {
 				expect(tabs[0]).toHaveAttribute('id', 'tab-overview');
 
 				// Other tabs should not be selected
-				expect(tabs[1]).toHaveAttribute('aria-selected', 'false');
-				expect(tabs[2]).toHaveAttribute('aria-selected', 'false');
-				expect(tabs[3]).toHaveAttribute('aria-selected', 'false');
-				expect(tabs[4]).toHaveAttribute('aria-selected', 'false');
+				for (const tab of tabs.slice(1)) {
+					expect(tab).toHaveAttribute('aria-selected', 'false');
+				}
 			});
 		});
 
@@ -1763,7 +1816,7 @@ describe('UsageDashboardModal', () => {
 			expect(screen.getByTestId('section-source-distribution')).toHaveAttribute('tabIndex', '0');
 			expect(screen.getByTestId('section-source-distribution')).toHaveAttribute(
 				'aria-label',
-				'Session Type Chart'
+				'Query Source Chart'
 			);
 
 			expect(screen.getByTestId('section-radial-activity')).toHaveAttribute('tabIndex', '0');
@@ -1815,10 +1868,10 @@ describe('UsageDashboardModal', () => {
 			summarySection.focus();
 			fireEvent.keyDown(summarySection, { key: 'ArrowDown' });
 
-			// Should focus Query Duration Percentiles (next section, inserted
-			// between summary cards and provider comparison).
+			// Should focus the Tokens per Second row, which sits directly under
+			// the summary cards on Overview.
 			await waitFor(() => {
-				expect(document.activeElement).toBe(screen.getByTestId('section-query-percentiles'));
+				expect(document.activeElement).toBe(screen.getByTestId('section-token-speed'));
 			});
 		});
 
@@ -1835,9 +1888,9 @@ describe('UsageDashboardModal', () => {
 			percentilesSection.focus();
 			fireEvent.keyDown(percentilesSection, { key: 'ArrowUp' });
 
-			// Should focus summary cards (previous section)
+			// Should focus the Delegation Score card (previous section)
 			await waitFor(() => {
-				expect(document.activeElement).toBe(screen.getByTestId('section-summary-cards'));
+				expect(document.activeElement).toBe(screen.getByTestId('section-delegation-score'));
 			});
 		});
 
@@ -2034,7 +2087,7 @@ describe('UsageDashboardModal', () => {
 			fireEvent.keyDown(summarySection, { key: 'ArrowDown' });
 
 			await waitFor(() => {
-				expect(document.activeElement).toBe(screen.getByTestId('section-query-percentiles'));
+				expect(document.activeElement).toBe(screen.getByTestId('section-token-speed'));
 			});
 
 			// Switch to Agents view by name (its index drifted when "Agent
@@ -2065,13 +2118,13 @@ describe('UsageDashboardModal', () => {
 
 			const heatmapSection = screen.getByTestId('section-activity-heatmap');
 
-			// Focus heatmap and Tab to weekday comparison (the next section in activity view)
+			// Focus heatmap and Tab to duration trends (the next section in activity view)
 			heatmapSection.focus();
 			fireEvent.keyDown(heatmapSection, { key: 'Tab' });
 
 			await waitFor(() => {
-				// Activity sections order: activity-heatmap -> weekday-comparison -> duration-trends
-				expect(document.activeElement).toBe(screen.getByTestId('section-weekday-comparison'));
+				// Activity sections order: activity-heatmap -> duration-trends
+				expect(document.activeElement).toBe(screen.getByTestId('section-duration-trends'));
 			});
 		});
 

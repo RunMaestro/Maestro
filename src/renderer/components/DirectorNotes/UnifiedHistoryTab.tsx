@@ -23,12 +23,13 @@ import {
 	resolveInitialHistoryFilters,
 	savePersistedHistoryFilters,
 } from '../History';
-import type { GraphBucket } from '../History/ActivityGraph';
+import type { PrecomputedGraphBucket } from '../History/ActivityGraph';
 import type { HistoryStats } from '../History';
 import { HistoryDetailModal } from '../HistoryDetailModal';
-import { useListNavigation, useThrottledCallback } from '../../hooks';
+import { useDebouncedValue, useListNavigation, useThrottledCallback } from '../../hooks';
 import { useHistoryPagination } from '../../hooks/history/useHistoryPagination';
 import type { PaginatedPage } from '../../hooks/history/useHistoryPagination';
+import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { notifyCenterFlash } from '../../stores/centerFlashStore';
@@ -37,9 +38,13 @@ import { lookbackHoursToDays, bucketCountForLookback } from './lookback';
 import { logger } from '../../utils/logger';
 import { trackShortcutUsage } from '../../utils/shortcutTracking';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
+import { createHistorySearchMatcher, visibleHistoryEntryTypes } from '../../../shared/history';
 
 /** Page size for progressive loading */
 const PAGE_SIZE = 100;
+
+/** Typing pause before a search query goes to the main process. */
+const SEARCH_DEBOUNCE_MS = 250;
 
 /** Distance from bottom (in px) at which to trigger loading the next page */
 const SCROLL_LOAD_THRESHOLD = 500;
@@ -52,7 +57,7 @@ interface UnifiedHistoryEntry extends HistoryEntry {
 interface UnifiedHistoryTabProps {
 	theme: Theme;
 	/** Navigate to a session tab - receives (sourceSessionId, agentSessionId) */
-	onResumeSession?: (sourceSessionId: string, agentSessionId: string) => void;
+	onResumeSession?: (sourceSessionId: string, agentSessionId: string, sessionName?: string) => void;
 	fileTree?: FileNode[];
 	cwd?: string;
 	projectRoot?: string;
@@ -78,7 +83,7 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 	) {
 		const maestroCueEnabled = useSettingsStore((s) => s.encoreFeatures.maestroCue);
 		const visibleTypes = useMemo<HistoryEntryType[]>(
-			() => (maestroCueEnabled ? ['USER', 'AUTO', 'CUE'] : ['USER', 'AUTO']),
+			() => visibleHistoryEntryTypes(maestroCueEnabled),
 			[maestroCueEnabled]
 		);
 
@@ -102,12 +107,23 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 		const [detailModalEntry, setDetailModalEntry] = useState<HistoryEntry | null>(null);
 		const [historyStats, setHistoryStats] = useState<HistoryStats | null>(null);
 		const [searchExpanded, setSearchExpanded] = useState(false);
+		// Phone: the activity graph gets its own row. Beside the search button and
+		// three filter pills it was squeezed to ~50px, and its two axis labels
+		// ("Sep 5", "Now") printed on top of each other.
+		const phone = usePhoneLayout();
 		const [searchQuery, setSearchQuery] = useState('');
+		// The search runs in the main process over the whole lookback window,
+		// before pagination. Filtering the loaded page here only ever saw the
+		// newest 100 rows, so anything older came back "No entries matching".
+		const debouncedSearch = useDebouncedValue(searchQuery.trim(), SEARCH_DEBOUNCE_MS);
+		const searchMatcher = useMemo(() => createHistorySearchMatcher(searchQuery), [searchQuery]);
 
 		// Pre-computed graph buckets from backend (covers all entries in
 		// the lookback window - server-cached). Independent from the
 		// paginated entry list below.
-		const [graphBuckets, setGraphBuckets] = useState<GraphBucket[] | undefined>(undefined);
+		const [graphBuckets, setGraphBuckets] = useState<PrecomputedGraphBucket[] | undefined>(
+			undefined
+		);
 		const [graphRange, setGraphRange] = useState<{ start: number; end: number } | undefined>(
 			undefined
 		);
@@ -121,7 +137,7 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 		const searchInputRef = useRef<HTMLInputElement>(null);
 
 		// Page loader for the shared pagination hook. Memoized on
-		// `lookbackHours` so changing the lookback resets the window
+		// `lookbackHours` and the search so changing either resets the window
 		// (the hook re-runs its initial load when this identity changes).
 		// Side effect: keeps `historyStats` in sync from the same IPC
 		// response so we don't fan out to a second call.
@@ -132,6 +148,7 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 					filter: activeFilterArray,
 					limit,
 					offset,
+					search: debouncedSearch || undefined,
 				});
 				if (result.stats) {
 					setHistoryStats(result.stats);
@@ -142,7 +159,7 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 					total: result.total,
 				};
 			},
-			[lookbackHours, activeFilterArray]
+			[lookbackHours, activeFilterArray, debouncedSearch]
 		);
 
 		const getEntryId = useCallback((entry: UnifiedHistoryEntry) => entry.id, []);
@@ -219,15 +236,17 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 				let newAuto = 0;
 				let newUser = 0;
 				let newCue = 0;
+				let newAgent = 0;
 				let prepended = 0;
 				for (const entry of uniqueBatch) {
 					if (entry.type === 'AUTO') newAuto++;
 					else if (entry.type === 'USER') newUser++;
 					else if (entry.type === 'CUE') newCue++;
+					else if (entry.type === 'AGENT') newAgent++;
 					if (prependLiveEntry(entry)) prepended++;
 				}
 
-				if (newAuto > 0 || newUser > 0 || newCue > 0) {
+				if (newAuto > 0 || newUser > 0 || newCue > 0 || newAgent > 0) {
 					setHistoryStats((prevStats) => {
 						if (!prevStats) return prevStats;
 						return {
@@ -235,7 +254,8 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 							autoCount: prevStats.autoCount + newAuto,
 							userCount: prevStats.userCount + newUser,
 							cueCount: (prevStats.cueCount ?? 0) + newCue,
-							totalCount: prevStats.totalCount + newAuto + newUser + newCue,
+							agentEntryCount: (prevStats.agentEntryCount ?? 0) + newAgent,
+							totalCount: prevStats.totalCount + newAuto + newUser + newCue + newAgent,
 						};
 					});
 				}
@@ -349,18 +369,13 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 		const filteredEntries = useMemo(() => {
 			return entries.filter((entry) => {
 				if (!activeFilters.has(entry.type)) return false;
-				if (searchQuery) {
-					const search = searchQuery.toLowerCase();
-					if (
-						!entry.summary?.toLowerCase().includes(search) &&
-						!entry.agentName?.toLowerCase().includes(search)
-					) {
-						return false;
-					}
-				}
+				// The server already searched every page it returns. This pass
+				// covers live entries prepended while a search is open, and the
+				// debounce gap while a new query is in flight.
+				if (searchMatcher && !searchMatcher(entry)) return false;
 				return true;
 			});
-		}, [entries, activeFilters, searchQuery]);
+		}, [entries, activeFilters, searchMatcher]);
 
 		// Sync activeFilters when the Cue Encore feature is toggled. Only a
 		// genuine off->on transition auto-enables the CUE filter (new feature
@@ -414,6 +429,11 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 			count: filteredEntries.length,
 			getScrollElement: () => listRef.current,
 			estimateSize,
+			// Key measurements to the ENTRY, not its slot - see the identical note in
+			// HistoryPanel. Without this, filtering leaves each row wearing the
+			// measured height of whatever previously occupied its index, which shows
+			// up as uneven gaps between cards.
+			getItemKey: (index) => filteredEntries[index]?.id ?? index,
 			overscan: 5,
 			gap: 12,
 			initialRect: { width: 300, height: 600 },
@@ -444,7 +464,7 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 							return;
 						}
 						trackShortcutUsage('historyJumpToSession');
-						onResumeSession(entry.sourceSessionId, entry.agentSessionId);
+						onResumeSession(entry.sourceSessionId, entry.agentSessionId, entry.sessionName);
 					}
 				: undefined,
 			initialIndex: -1,
@@ -606,7 +626,7 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 					| UnifiedHistoryEntry
 					| undefined;
 				if (entry) {
-					onResumeSession(entry.sourceSessionId, agentSessionId);
+					onResumeSession(entry.sourceSessionId, agentSessionId, entry.sessionName);
 				}
 			},
 			[onResumeSession, entries]
@@ -617,7 +637,7 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 			(agentSessionId: string) => {
 				if (!onResumeSession || !detailModalEntry) return;
 				const entry = detailModalEntry as UnifiedHistoryEntry;
-				onResumeSession(entry.sourceSessionId, agentSessionId);
+				onResumeSession(entry.sourceSessionId, agentSessionId, entry.sessionName);
 			},
 			[onResumeSession, detailModalEntry]
 		);
@@ -674,7 +694,7 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 							type="text"
 							value={searchQuery}
 							onChange={(e) => setSearchQuery(e.target.value)}
-							placeholder="Filter by summary or agent name..."
+							placeholder="Search summaries, responses, tab and agent names..."
 							className="flex-1 bg-transparent outline-none text-xs"
 							style={{ color: theme.colors.textMain }}
 							autoFocus
@@ -684,7 +704,8 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 								className="text-2xs font-mono whitespace-nowrap flex-shrink-0"
 								style={{ color: theme.colors.textDim }}
 							>
-								{filteredEntries.length}
+								{/* Matches across the whole window, not just the loaded page */}
+								{totalEntries}
 							</span>
 						)}
 						<button
@@ -698,7 +719,7 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 				)}
 
 				{/* Header: Search icon + Filters + Activity Graph */}
-				<div className="flex items-start gap-3 mb-4">
+				<div className={`flex items-start gap-3 mb-4 ${phone ? 'flex-wrap' : ''}`}>
 					<button
 						onClick={openSearch}
 						className="flex-shrink-0 p-1.5 rounded-full transition-colors hover:bg-white/10"
@@ -713,18 +734,21 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 						theme={theme}
 						visibleTypes={visibleTypes}
 					/>
-					<ActivityGraph
-						entries={[]}
-						theme={theme}
-						lookbackHours={lookbackHours}
-						onLookbackChange={handleLookbackChange}
-						precomputedBuckets={graphBuckets}
-						precomputedRange={graphRange}
-						viewportRange={graphViewportRange}
-						alwaysShowViewportLabel
-						onBarClick={handleGraphBarClick}
-						activeFilters={activeFilters}
-					/>
+					{/* On a phone the graph wraps onto its own full-width line. */}
+					<div className={phone ? 'basis-full flex min-w-0' : 'contents'}>
+						<ActivityGraph
+							entries={[]}
+							theme={theme}
+							lookbackHours={lookbackHours}
+							onLookbackChange={handleLookbackChange}
+							precomputedBuckets={graphBuckets}
+							precomputedRange={graphRange}
+							viewportRange={graphViewportRange}
+							alwaysShowViewportLabel
+							onBarClick={handleGraphBarClick}
+							activeFilters={activeFilters}
+						/>
+					</div>
 					{/* Entry count badge - shows window position when jumped, total otherwise */}
 					{!isLoading && totalEntries > 0 && (
 						<span
@@ -732,7 +756,7 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 							style={{ color: theme.colors.textDim }}
 						>
 							{!isAtTop
-								? `${startOffset + 1}–${startOffset + entries.length}/${totalEntries}`
+								? `${startOffset + 1}-${startOffset + entries.length}/${totalEntries}`
 								: entries.length < totalEntries
 									? `${entries.length}/${totalEntries}`
 									: `${totalEntries}`}
@@ -771,7 +795,7 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 					) : filteredEntries.length === 0 ? (
 						<div className="text-center py-8 text-xs" style={{ color: theme.colors.textDim }}>
 							{searchQuery
-								? `No entries matching "${searchQuery}".`
+								? `No entries matching "${searchQuery}" in this lookback window.`
 								: activeFilters.size === 0
 									? 'No entry types selected. Enable a filter above.'
 									: // `filter` is sent to the main process, so `entries` is already

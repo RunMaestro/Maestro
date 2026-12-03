@@ -1,4 +1,5 @@
 import { useRef, useCallback } from 'react';
+import { Wordmark } from './ui/Wordmark';
 import {
 	X,
 	Wand2,
@@ -9,6 +10,7 @@ import {
 	Globe,
 	Check,
 	BookOpen,
+	ShieldCheck,
 } from 'lucide-react';
 import { Spinner } from './ui/Spinner';
 import { GhostIconButton } from './ui/GhostIconButton';
@@ -18,7 +20,7 @@ import { AchievementCard } from './AchievementCard';
 import { formatTokensCompact } from '../utils/formatters';
 import { formatDurationHuman } from '../../shared/formatters';
 import { Modal } from './ui/Modal';
-import { buildMaestroUrl } from '../utils/buildMaestroUrl';
+import { buildMaestroUrl, MAESTRO_PRIVACY_URL } from '../utils/buildMaestroUrl';
 import { openUrl } from '../utils/openUrl';
 import { useGlobalAgentStats } from '../hooks/stats/useGlobalAgentStats';
 import { MaestroFlags } from './ui/MaestroFlags';
@@ -104,6 +106,14 @@ export function AboutModal({
 				>
 					<BookOpen className="w-4 h-4" />
 				</GhostIconButton>
+				<GhostIconButton
+					onClick={() => openUrl(buildMaestroUrl(MAESTRO_PRIVACY_URL))}
+					title="Privacy"
+					ariaLabel="Privacy"
+					color={theme.colors.accent}
+				>
+					<ShieldCheck className="w-4 h-4" />
+				</GhostIconButton>
 			</div>
 			<GhostIconButton onClick={onClose} color={theme.colors.textDim} ariaLabel="Close modal">
 				<X className="w-4 h-4" />
@@ -136,12 +146,7 @@ export function AboutModal({
 					<Wand2 className="w-12 h-12" style={{ color: theme.colors.accent }} />
 					<div>
 						<div className="flex items-baseline gap-2">
-							<h1
-								className="text-2xl font-bold tracking-widest"
-								style={{ color: theme.colors.textMain }}
-							>
-								MAESTRO
-							</h1>
+							<Wordmark as="h1" className="text-2xl" style={{ color: theme.colors.textMain }} />
 							<span className="text-xs font-mono" style={{ color: theme.colors.textDim }}>
 								v{__APP_VERSION__}
 								{__COMMIT_HASH__ && ` (${__COMMIT_HASH__})`}

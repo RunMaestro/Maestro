@@ -31,12 +31,17 @@ import {
 	type FeedbackConversationSubmitPayload,
 	type FeedbackGhLoginCommand,
 	type FeedbackIssueMatch,
+	type FeedbackSubmitResponse,
 } from '../../shared/feedback';
 import {
 	describeFeedbackAccountStatus,
 	isFeedbackAccountUsable,
 	type FeedbackAccountsResponse,
 } from '../../shared/feedbackAccounts';
+import {
+	formatLiveDiagnosisForPrompt,
+	type FeedbackLiveDiagnosis,
+} from '../../shared/feedbackLiveState';
 
 /**
  * Filing uploads screenshots, may build and upload a support package, and runs
@@ -71,11 +76,22 @@ interface SubscribeOptions extends JsonOption {
 }
 
 /** Print a failure in the caller's format and exit with `code`. */
-function fail(message: string, options: JsonOption, code: ExitCode, extra?: object): never {
+function fail(
+	message: string,
+	options: JsonOption,
+	code: ExitCode,
+	extra?: Pick<FeedbackSubmitResponse, 'warnings'>
+): never {
 	if (options.json) {
 		console.log(JSON.stringify({ success: false, error: message, ...extra }));
 	} else {
 		console.error(`Error: ${message}`);
+		const warnings = extra?.warnings;
+		if (Array.isArray(warnings)) {
+			for (const warning of warnings) {
+				console.error(`Warning: ${String(warning)}`);
+			}
+		}
 	}
 	return exitWith(code);
 }
@@ -324,6 +340,29 @@ export async function feedbackAccounts(options: AccountsOptions): Promise<void> 
 	if (!pick) exitWith(ExitCode.GeneralError);
 }
 
+/**
+ * `feedback diagnose` - the live app state the Feedback chat opens with, read
+ * now: agents that are busy, errored, limit-paused, retrying, or running Auto
+ * Run, plus recent warnings and errors (redacted). Read-only.
+ */
+export async function feedbackDiagnose(options: JsonOption): Promise<void> {
+	let result: { success: boolean; error?: string; diagnosis?: FeedbackLiveDiagnosis };
+	try {
+		result = await withMaestroClient((client) =>
+			client.sendCommand({ type: 'feedback_diagnose' }, 'feedback_diagnose_result')
+		);
+	} catch (error) {
+		failFromError(error, options);
+	}
+	if (!result.success || !result.diagnosis)
+		fail(result.error || 'Reading the live app state failed', options, ExitCode.GeneralError);
+	if (options.json) {
+		console.log(JSON.stringify({ success: true, diagnosis: result.diagnosis }));
+		return;
+	}
+	console.log(formatLiveDiagnosisForPrompt(result.diagnosis));
+}
+
 /** `feedback search <query>` - possible duplicates on RunMaestro/Maestro. */
 export async function feedbackSearch(query: string, options: JsonOption): Promise<void> {
 	if (!query.trim()) fail('A search query is required.', options, ExitCode.InvalidUsage);
@@ -398,7 +437,7 @@ export async function feedbackSubmit(options: SubmitOptions): Promise<void> {
 		includeDebugPackage: options.supportPackage === true,
 	};
 
-	let result: { success: boolean; issueUrl?: string; error?: string };
+	let result: FeedbackSubmitResponse;
 	try {
 		result = await withMaestroClient((client) =>
 			client.sendCommand(
@@ -411,13 +450,19 @@ export async function feedbackSubmit(options: SubmitOptions): Promise<void> {
 		failFromError(error, options);
 	}
 	if (!result.success) {
-		fail(result.error || 'Failed to file feedback', options, ExitCode.GeneralError);
+		fail(result.error || 'Failed to file feedback', options, ExitCode.GeneralError, {
+			warnings: result.warnings,
+		});
 	}
 
+	const warnings = result.warnings ?? [];
 	if (options.json) {
-		console.log(JSON.stringify({ success: true, issueUrl: result.issueUrl ?? null }));
+		console.log(JSON.stringify({ success: true, issueUrl: result.issueUrl ?? null, warnings }));
 	} else {
 		console.log(`Feedback filed: ${result.issueUrl ?? '(GitHub did not return a URL)'}`);
+		for (const warning of warnings) {
+			console.log(`Warning: ${warning}`);
+		}
 	}
 }
 
