@@ -46,10 +46,16 @@ import type { MaestroSettings } from '../ipc/handlers/persistence';
 import { logger } from '../utils/logger';
 import { isMaestroPBinaryPath } from './claudeSpawnCore';
 import { sampleUsage } from './claude-usage-sampler';
-import { getAllSnapshots, resolveConfigDirKey, setSnapshot } from '../stores/claudeUsageStore';
+import {
+	getAllSnapshots,
+	getStoredExplicitConfigDir,
+	resolveConfigDirKey,
+	setSnapshot,
+} from '../stores/claudeUsageStore';
 import { getRememberedQuotaAccountKeys, rememberQuotaAccounts } from '../stores/quotaAccountsStore';
 import {
 	effectiveAgentCustomEnvVars,
+	isAccountDirName,
 	resolveAgentBillingCredential,
 } from '../../shared/providerProfiles';
 
@@ -94,16 +100,10 @@ export interface StartupUsageSamplingDeps {
 }
 
 interface SamplingTarget {
-	configDir: string;
+	configDir?: string;
 	configDirKey: string;
+	explicitConfigDir?: boolean;
 	customEnvVars: Record<string, string>;
-}
-
-const ACCOUNT_DIR_EXCLUDE_RE =
-	/(^|[-_.])(backup|bak|old|archive|archived|stage|local|server)([-_.]|$)/i;
-
-function isLikelyClaudeAccountDirName(name: string): boolean {
-	return name === '.claude' || name.startsWith('.claude-');
 }
 
 /**
@@ -130,8 +130,7 @@ export async function discoverClaudeConfigDirs(homeDir = os.homedir()): Promise<
 		// `~/.claude-gmail` at another directory is a normal way to run two
 		// accounts. The `.claude.json` check below follows the link and settles it.
 		if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
-		if (!isLikelyClaudeAccountDirName(entry.name)) continue;
-		if (ACCOUNT_DIR_EXCLUDE_RE.test(entry.name)) continue;
+		if (!isAccountDirName(entry.name, '.claude')) continue;
 
 		const dir = path.join(homeDir, entry.name);
 		try {
@@ -294,6 +293,7 @@ function buildTarget(
 	return {
 		configDir: explicitConfigDir,
 		configDirKey,
+		explicitConfigDir: true,
 		customEnvVars,
 	};
 }
@@ -420,10 +420,16 @@ export async function runStartupUsageSampling(deps: StartupUsageSamplingDeps): P
 					if (!(await isReadableDir(configDirKey))) continue;
 					configDir = configDirKey;
 				}
+				const explicitConfigDir = getStoredExplicitConfigDir(configDirKey);
+				const targetEnvVars = { ...agentLevelEnvVars };
+				if (explicitConfigDir !== true) {
+					delete targetEnvVars.CLAUDE_CONFIG_DIR;
+				}
 				targetsByKey.set(configDirKey, {
-					configDir,
+					...(explicitConfigDir === true ? { configDir } : {}),
 					configDirKey,
-					customEnvVars: { ...agentLevelEnvVars },
+					explicitConfigDir,
+					customEnvVars: targetEnvVars,
 				});
 			}
 		}
@@ -464,7 +470,10 @@ export async function runStartupUsageSampling(deps: StartupUsageSamplingDeps): P
 
 			const snapshot = await sampleUsage({
 				binPath,
-				configDir: target.configDir,
+				...(target.configDir !== undefined
+					? { configDir: target.configDir }
+					: { configDirKey: target.configDirKey }),
+				...('explicitConfigDir' in target ? { explicitConfigDir: target.explicitConfigDir } : {}),
 				customEnvVars: sampleEnv,
 			});
 
@@ -479,7 +488,7 @@ export async function runStartupUsageSampling(deps: StartupUsageSamplingDeps): P
 				setSnapshot(snapshot);
 				logger.info('Stored Claude usage snapshot', LOG_CONTEXT, {
 					configDirKey: snapshot.configDirKey,
-					sessionPercent: snapshot.session.percent,
+					sessionPercent: snapshot.session?.percent,
 					weekAllPercent: snapshot.weekAllModels.percent,
 				});
 			} catch (err) {

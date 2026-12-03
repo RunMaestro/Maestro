@@ -16,6 +16,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as yaml from 'js-yaml';
 import type { CueConfig, CueEvent, CueRunResult } from '../../../main/cue/cue-types';
+import type { CueFailureStreakRecord } from '../../../main/cue/cue-db';
+import { ORPHANED_RUN_MESSAGE } from '../../../main/cue/cue-recovery-service';
 
 // Mock the yaml loader
 const mockLoadCueConfig = vi.fn<(projectRoot: string) => CueConfig | null>();
@@ -70,10 +72,16 @@ vi.mock('../../../main/cue/cue-task-scanner', async () => {
 const mockInitCueDb = vi.fn();
 const mockCloseCueDb = vi.fn();
 const mockPruneCueEvents = vi.fn();
+const mockGetCueFailureStreakRecords = vi.fn<(orphanedMessage: string) => CueFailureStreakRecord[]>(
+	() => []
+);
 vi.mock('../../../main/cue/cue-db', () => ({
 	initCueDb: (...args: unknown[]) => mockInitCueDb(...args),
 	closeCueDb: () => mockCloseCueDb(),
 	pruneCueEvents: (...args: unknown[]) => mockPruneCueEvents(...args),
+	getCueFailureStreakRecords: (orphanedMessage: string) =>
+		mockGetCueFailureStreakRecords(orphanedMessage),
+	failOrphanedRunningEvents: () => 0,
 	isCueDbReady: () => true,
 	recordCueEvent: vi.fn(),
 	updateCueEventStatus: vi.fn(),
@@ -756,7 +764,7 @@ describe('CueEngine', () => {
 			expect(engine.getStatus()).toHaveLength(0);
 		});
 
-		it('sets up a pending yaml watcher after config deletion for re-creation', () => {
+		it('retains the yaml watcher after config deletion for re-creation', () => {
 			const config = createMockConfig({
 				subscriptions: [
 					{
@@ -776,8 +784,9 @@ describe('CueEngine', () => {
 			const initialWatchCalls = mockWatchCueYaml.mock.calls.length;
 			engine.refreshSession('session-1', '/projects/test');
 
-			// A new yaml watcher should be created for watching re-creation
-			expect(mockWatchCueYaml.mock.calls.length).toBe(initialWatchCalls + 1);
+			// Keep the original watcher alive for deletion, re-creation and read retries.
+			expect(mockWatchCueYaml.mock.calls.length).toBe(initialWatchCalls);
+			expect(yamlWatcherCleanup).not.toHaveBeenCalled();
 		});
 
 		it('recovers when config file is re-created after deletion', () => {
@@ -842,19 +851,18 @@ describe('CueEngine', () => {
 					},
 				],
 			});
-			const pendingCleanup = vi.fn();
 			mockLoadCueConfig.mockReturnValueOnce(config).mockReturnValue(null);
-			mockWatchCueYaml.mockReturnValueOnce(yamlWatcherCleanup).mockReturnValue(pendingCleanup);
+			mockWatchCueYaml.mockReturnValue(yamlWatcherCleanup);
 			const deps = createMockDeps();
 			const engine = new CueEngine(deps);
 			engine.start();
 
-			// Delete config - creates pending yaml watcher
+			// Delete config - the original watcher now waits for re-creation
 			engine.refreshSession('session-1', '/projects/test');
 
 			// Stop engine - should clean up pending watcher
 			engine.stop();
-			expect(pendingCleanup).toHaveBeenCalled();
+			expect(yamlWatcherCleanup).toHaveBeenCalledTimes(1);
 		});
 
 		it('cleans up pending yaml watchers on removeSession', () => {
@@ -869,19 +877,18 @@ describe('CueEngine', () => {
 					},
 				],
 			});
-			const pendingCleanup = vi.fn();
 			mockLoadCueConfig.mockReturnValueOnce(config).mockReturnValue(null);
-			mockWatchCueYaml.mockReturnValueOnce(yamlWatcherCleanup).mockReturnValue(pendingCleanup);
+			mockWatchCueYaml.mockReturnValue(yamlWatcherCleanup);
 			const deps = createMockDeps();
 			const engine = new CueEngine(deps);
 			engine.start();
 
-			// Delete config - creates pending yaml watcher
+			// Delete config - the original watcher now waits for re-creation
 			engine.refreshSession('session-1', '/projects/test');
 
 			// Remove session - should clean up pending watcher
 			engine.removeSession('session-1');
-			expect(pendingCleanup).toHaveBeenCalled();
+			expect(yamlWatcherCleanup).toHaveBeenCalledTimes(1);
 		});
 
 		it('triggers refresh via yaml watcher callback on file change', () => {
@@ -2049,7 +2056,7 @@ describe('CueEngine', () => {
 			expect(date.getMinutes()).toBe(0);
 		});
 
-		it('respects days filter — skips non-matching days', () => {
+		it('respects days filter - skips non-matching days', () => {
 			// Monday 2026-03-09 at 10:00
 			vi.setSystemTime(new Date('2026-03-09T10:00:00'));
 			const result = calculateNextScheduledTime(['09:00'], ['wed']);
@@ -2200,7 +2207,7 @@ describe('CueEngine', () => {
 			engine.stop();
 		});
 
-		it('respects schedule_days filter — skips non-matching days', async () => {
+		it('respects schedule_days filter - skips non-matching days', async () => {
 			// Saturday 2026-03-14 at 08:59:00 - interval fires at 09:00
 			vi.setSystemTime(new Date('2026-03-14T08:59:00'));
 
@@ -3259,7 +3266,7 @@ describe('CueEngine', () => {
 				ok: true,
 				config,
 				warnings: [
-					'"missing-file-sub" has prompt_file "missing.md" but the file was not found — subscription will fail on trigger',
+					'"missing-file-sub" has prompt_file "missing.md" but the file was not found - subscription will fail on trigger',
 				],
 			});
 			const deps = createMockDeps();
@@ -3763,6 +3770,351 @@ describe('CueEngine', () => {
 			expect(names).not.toContain('evening');
 
 			engine.stop();
+		});
+	});
+	describe('plugin event emission', () => {
+		const heartbeatConfig = () =>
+			createMockConfig({
+				subscriptions: [
+					{
+						name: 'periodic',
+						event: 'time.heartbeat',
+						enabled: true,
+						prompt: 'Run check',
+						interval_minutes: 5,
+					},
+				],
+			});
+
+		it('emits cue.runStarted then cue.runFinished for a completed run', async () => {
+			mockLoadCueConfig.mockReturnValue(heartbeatConfig());
+			const emitPluginEvent =
+				vi.fn<(event: { topic: string; payload: Record<string, unknown> }) => void>();
+			const engine = new CueEngine(createMockDeps({ emitPluginEvent }));
+			engine.start();
+			await vi.advanceTimersByTimeAsync(10);
+
+			const topics = emitPluginEvent.mock.calls.map((c) => c[0].topic);
+			expect(topics).toContain('cue.runStarted');
+			expect(topics).toContain('cue.runFinished');
+
+			const started = emitPluginEvent.mock.calls.find((c) => c[0].topic === 'cue.runStarted')![0];
+			expect(started.payload).toMatchObject({
+				sessionId: 'session-1',
+				subscriptionName: 'periodic',
+			});
+			expect(started.payload).toHaveProperty('runId');
+
+			const finished = emitPluginEvent.mock.calls.find((c) => c[0].topic === 'cue.runFinished')![0];
+			expect(finished.payload).toMatchObject({
+				sessionId: 'session-1',
+				subscriptionName: 'periodic',
+				status: 'completed',
+			});
+
+			engine.stop();
+		});
+
+		it('emits cue.runFinished with status "stopped" when a run is manually stopped', async () => {
+			mockLoadCueConfig.mockReturnValue(heartbeatConfig());
+			const emitPluginEvent =
+				vi.fn<(event: { topic: string; payload: Record<string, unknown> }) => void>();
+			const engine = new CueEngine(
+				createMockDeps({
+					emitPluginEvent,
+					onCueRun: vi.fn(() => new Promise<CueRunResult>(() => {})),
+				})
+			);
+			engine.start();
+			await vi.advanceTimersByTimeAsync(10);
+
+			const activeRun = engine.getActiveRuns()[0];
+			expect(activeRun).toBeDefined();
+			engine.stopRun(activeRun.runId);
+
+			const finished = emitPluginEvent.mock.calls
+				.map((c) => c[0])
+				.filter((e) => e.topic === 'cue.runFinished');
+			expect(finished).toHaveLength(1);
+			expect(finished[0].payload).toMatchObject({ runId: activeRun.runId, status: 'stopped' });
+
+			engine.stop();
+		});
+
+		it('does not let a throwing plugin bus break the run lifecycle', async () => {
+			mockLoadCueConfig.mockReturnValue(heartbeatConfig());
+			const emitPluginEvent = vi.fn(() => {
+				throw new Error('plugin bus down');
+			});
+			const deps = createMockDeps({ emitPluginEvent });
+			const engine = new CueEngine(deps);
+
+			expect(() => engine.start()).not.toThrow();
+			await vi.advanceTimersByTimeAsync(10);
+
+			// The run still reached a natural completion despite the throwing sink.
+			expect(deps.onCueRun).toHaveBeenCalledTimes(1);
+			expect(engine.getActivityLog()).toHaveLength(1);
+			expect(engine.getActivityLog()[0].status).toBe('completed');
+
+			engine.stop();
+		});
+	});
+
+	describe('failure streak alerts', () => {
+		const triggerConfig = (settings?: Partial<CueConfig['settings']>) =>
+			createMockConfig({
+				subscriptions: [
+					{ name: 'sms-poll', event: 'cli.trigger', enabled: true, prompt: 'Poll SMS' },
+				],
+				...(settings
+					? {
+							settings: {
+								timeout_minutes: 30,
+								timeout_on_fail: 'break',
+								max_concurrent: 1,
+								queue_size: 10,
+								...settings,
+							},
+						}
+					: {}),
+			});
+
+		/** onCueRun that returns the next queued status for each run. */
+		function scriptedRuns(statuses: CueRunResult['status'][]) {
+			return vi.fn(async (request: Parameters<CueEngineDeps['onCueRun']>[0]) => {
+				const status = statuses.shift() ?? 'completed';
+				return {
+					runId: request.runId,
+					sessionId: 'session-1',
+					sessionName: 'Test Session',
+					subscriptionName: request.subscriptionName,
+					event: request.event,
+					status,
+					stdout: '',
+					stderr: status === 'completed' ? '' : 'Claude Code trust prompt: No, exit',
+					exitCode: status === 'completed' ? 0 : 1,
+					durationMs: 10,
+					startedAt: new Date().toISOString(),
+					endedAt: new Date().toISOString(),
+				} satisfies CueRunResult;
+			});
+		}
+
+		async function runTimes(engine: CueEngine, n: number) {
+			for (let i = 0; i < n; i++) {
+				engine.triggerSubscription('sms-poll');
+				await vi.advanceTimersByTimeAsync(10);
+			}
+		}
+
+		function streakPayloads(deps: CueEngineDeps, type: string) {
+			return (deps.onLog as ReturnType<typeof vi.fn>).mock.calls
+				.map((c) => c[2] as { type?: string } | undefined)
+				.filter((p): p is Record<string, unknown> & { type: string } => p?.type === type);
+		}
+
+		it('alerts once when a subscription fails the threshold number of runs in a row', async () => {
+			mockLoadCueConfig.mockReturnValue(triggerConfig());
+			const deps = createMockDeps({ onCueRun: scriptedRuns(Array(5).fill('failed')) });
+			const engine = new CueEngine(deps);
+			engine.start();
+
+			await runTimes(engine, 2);
+			expect(streakPayloads(deps, 'subscriptionFailing')).toHaveLength(0);
+			expect(engine.getStatus()[0].failingSubscriptions).toBeUndefined();
+
+			await runTimes(engine, 3);
+			const alerts = streakPayloads(deps, 'subscriptionFailing');
+			expect(alerts).toHaveLength(1);
+			expect(alerts[0]).toMatchObject({
+				sessionId: 'session-1',
+				sessionName: 'Test Session',
+				subscriptionName: 'sms-poll',
+				consecutiveFailures: 3,
+				threshold: 3,
+				escalated: false,
+				lastError: 'Claude Code trust prompt: No, exit',
+			});
+
+			const failing = engine.getStatus()[0].failingSubscriptions;
+			expect(failing).toHaveLength(1);
+			expect(failing![0]).toMatchObject({ subscriptionName: 'sms-poll', consecutiveFailures: 5 });
+
+			engine.stop();
+		});
+
+		it('escalates once at ten times the threshold and then stays quiet', async () => {
+			mockLoadCueConfig.mockReturnValue(triggerConfig({ failure_alert_threshold: 2 }));
+			const deps = createMockDeps({ onCueRun: scriptedRuns(Array(25).fill('timeout')) });
+			const engine = new CueEngine(deps);
+			engine.start();
+
+			await runTimes(engine, 25);
+			const alerts = streakPayloads(deps, 'subscriptionFailing');
+			expect(alerts.map((a) => [a.consecutiveFailures, a.escalated])).toEqual([
+				[2, false],
+				[20, true],
+			]);
+
+			engine.stop();
+		});
+
+		it('clears the failing state and announces recovery when a run succeeds', async () => {
+			mockLoadCueConfig.mockReturnValue(triggerConfig());
+			const deps = createMockDeps({
+				onCueRun: scriptedRuns(['failed', 'failed', 'failed', 'failed', 'completed', 'failed']),
+			});
+			const engine = new CueEngine(deps);
+			engine.start();
+
+			await runTimes(engine, 4);
+			expect(engine.getStatus()[0].failingSubscriptions).toHaveLength(1);
+
+			await runTimes(engine, 1);
+			expect(engine.getStatus()[0].failingSubscriptions).toBeUndefined();
+			expect(engine.getFailureStreaks()).toEqual([]);
+			const recovered = streakPayloads(deps, 'subscriptionRecovered');
+			expect(recovered).toHaveLength(1);
+			expect(recovered[0]).toMatchObject({ subscriptionName: 'sms-poll', consecutiveFailures: 4 });
+
+			// The next failure starts a fresh streak, below the threshold again.
+			await runTimes(engine, 1);
+			expect(engine.getFailureStreaks()[0]).toMatchObject({
+				consecutiveFailures: 1,
+				failing: false,
+			});
+
+			engine.stop();
+		});
+
+		it('never alerts when failure_alert_threshold is 0, but still counts', async () => {
+			mockLoadCueConfig.mockReturnValue(triggerConfig({ failure_alert_threshold: 0 }));
+			const deps = createMockDeps({ onCueRun: scriptedRuns(Array(4).fill('failed')) });
+			const engine = new CueEngine(deps);
+			engine.start();
+
+			await runTimes(engine, 4);
+			expect(streakPayloads(deps, 'subscriptionFailing')).toHaveLength(0);
+			expect(engine.getStatus()[0].failingSubscriptions).toBeUndefined();
+			expect(engine.getFailureStreaks()[0]).toMatchObject({ consecutiveFailures: 4 });
+
+			engine.stop();
+		});
+
+		it('forgets the streaks of a removed session', async () => {
+			mockLoadCueConfig.mockReturnValue(triggerConfig());
+			const deps = createMockDeps({ onCueRun: scriptedRuns(Array(3).fill('failed')) });
+			const engine = new CueEngine(deps);
+			engine.start();
+			await runTimes(engine, 3);
+			expect(engine.getFailureStreaks()).toHaveLength(1);
+
+			engine.removeSession('session-1');
+			expect(engine.getFailureStreaks()).toEqual([]);
+			engine.stop();
+		});
+
+		/** One open streak as `getCueFailureStreakRecords` returns it. */
+		const storedStreak = (consecutiveFailures: number): CueFailureStreakRecord => ({
+			sessionId: 'session-1',
+			subscriptionName: 'sms-poll',
+			consecutiveFailures,
+			firstFailedAt: Date.UTC(2026, 10, 17, 1),
+			lastFailedAt: Date.UTC(2026, 10, 17, 2),
+			lastStatus: 'failed',
+			lastError: 'Claude Code trust prompt: No, exit',
+		});
+
+		it('restores a failing streak from cue_events on start without announcing it again', async () => {
+			mockLoadCueConfig.mockReturnValue(triggerConfig());
+			mockGetCueFailureStreakRecords.mockReturnValueOnce([storedStreak(5)]);
+			const deps = createMockDeps({ onCueRun: scriptedRuns(['failed', 'completed']) });
+			const engine = new CueEngine(deps);
+			engine.start();
+
+			// Orphaned runs are excluded in SQL by the sweep's message.
+			expect(mockGetCueFailureStreakRecords).toHaveBeenCalledWith(ORPHANED_RUN_MESSAGE);
+			expect(engine.getStatus()[0].failingSubscriptions).toEqual([
+				expect.objectContaining({
+					sessionName: 'Test Session',
+					subscriptionName: 'sms-poll',
+					consecutiveFailures: 5,
+					firstFailedAt: '2026-11-17T01:00:00.000Z',
+					lastError: 'Claude Code trust prompt: No, exit',
+					failing: true,
+				}),
+			]);
+
+			// The user was told before the restart: the next failure is quiet...
+			await runTimes(engine, 1);
+			expect(streakPayloads(deps, 'subscriptionFailing')).toHaveLength(0);
+			// ...but recovery is still announced.
+			await runTimes(engine, 1);
+			expect(streakPayloads(deps, 'subscriptionRecovered')).toEqual([
+				expect.objectContaining({ consecutiveFailures: 6 }),
+			]);
+
+			engine.stop();
+		});
+
+		it('alerts on the live run that takes a restored streak to the threshold', async () => {
+			mockLoadCueConfig.mockReturnValue(triggerConfig());
+			mockGetCueFailureStreakRecords.mockReturnValueOnce([storedStreak(2)]);
+			const deps = createMockDeps({ onCueRun: scriptedRuns(['failed']) });
+			const engine = new CueEngine(deps);
+			engine.start();
+			expect(engine.getFailureStreaks()[0]).toMatchObject({
+				consecutiveFailures: 2,
+				failing: false,
+			});
+
+			await runTimes(engine, 1);
+			expect(streakPayloads(deps, 'subscriptionFailing')).toEqual([
+				expect.objectContaining({ consecutiveFailures: 3, escalated: false }),
+			]);
+
+			engine.stop();
+		});
+
+		it('re-judges existing streaks when failure_alert_threshold changes in cue.yaml', async () => {
+			mockLoadCueConfig.mockReturnValue(triggerConfig());
+			const deps = createMockDeps({ onCueRun: scriptedRuns(Array(3).fill('failed')) });
+			const engine = new CueEngine(deps);
+			engine.start();
+			await runTimes(engine, 3);
+			expect(engine.getStatus()[0].failingSubscriptions).toHaveLength(1);
+
+			// Alert turned off: no longer failing, but the count is kept.
+			mockLoadCueConfig.mockReturnValue(triggerConfig({ failure_alert_threshold: 0 }));
+			engine.refreshSession('session-1', '/projects/test');
+			expect(engine.getStatus()[0].failingSubscriptions).toBeUndefined();
+			expect(engine.getFailureStreaks()[0]).toMatchObject({
+				consecutiveFailures: 3,
+				alertThreshold: 0,
+				failing: false,
+			});
+
+			// Back on at 2: already past it, so it reads failing again at once.
+			mockLoadCueConfig.mockReturnValue(triggerConfig({ failure_alert_threshold: 2 }));
+			engine.refreshSession('session-1', '/projects/test');
+			expect(engine.getStatus()[0].failingSubscriptions).toEqual([
+				expect.objectContaining({ consecutiveFailures: 3, alertThreshold: 2 }),
+			]);
+
+			engine.stop();
+		});
+
+		it('forgets streaks when the engine stops', async () => {
+			mockLoadCueConfig.mockReturnValue(triggerConfig());
+			const deps = createMockDeps({ onCueRun: scriptedRuns(Array(3).fill('failed')) });
+			const engine = new CueEngine(deps);
+			engine.start();
+			await runTimes(engine, 3);
+			expect(engine.getFailureStreaks()).toHaveLength(1);
+
+			engine.stop();
+			expect(engine.getFailureStreaks()).toEqual([]);
 		});
 	});
 });

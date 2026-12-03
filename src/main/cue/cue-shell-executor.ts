@@ -15,8 +15,13 @@ import type { AgentSshRemoteConfig, SessionInfo } from '../../shared/types';
 import { substituteTemplateVariables, type TemplateContext } from '../../shared/templateVariables';
 import { buildCueTemplateContext } from './cue-template-context-builder';
 import { captureException, captureMessage } from '../utils/sentry';
-import { wrapSpawnWithSsh } from '../utils/ssh-spawn-wrapper';
+import {
+	wrapSpawnWithSsh,
+	sshUnresolvedRemoteMessage,
+	type SshSpawnWrapResult,
+} from '../utils/ssh-spawn-wrapper';
 import type { SshRemoteSettingsStore } from '../utils/ssh-remote-resolver';
+import { noteSshExit } from '../ssh-reachability';
 import { getShellPath } from '../runtime/getShellPath';
 import { buildSpawnPath } from '../utils/spawnPath';
 import { killCueProcess, trackCueProcess } from './cue-process-lifecycle';
@@ -105,10 +110,13 @@ export async function executeCueShell(config: CueShellExecutionConfig): Promise<
 	let spawnCwd = projectRoot;
 	let spawnEnv: Record<string, string> = { ...process.env } as Record<string, string>;
 	let useLocalShell = true;
+	/** The remote this run goes through, for the reachability tracker. */
+	let sshRemoteId: string | undefined;
 
 	if (sshRemoteConfig?.enabled && sshStore) {
+		let wrapped: SshSpawnWrapResult;
 		try {
-			const wrapped = await wrapSpawnWithSsh(
+			wrapped = await wrapSpawnWithSsh(
 				{
 					command: 'bash',
 					args: ['-c', substitutedCommand],
@@ -117,21 +125,28 @@ export async function executeCueShell(config: CueShellExecutionConfig): Promise<
 				sshRemoteConfig,
 				sshStore
 			);
-			if (wrapped.sshRemoteUsed) {
-				spawnCommand = wrapped.command;
-				spawnArgs = wrapped.args;
-				spawnCwd = wrapped.cwd;
-				spawnEnv = { ...process.env, ...(wrapped.customEnvVars || {}) } as Record<string, string>;
-				useLocalShell = false;
-				onLog(
-					'cue',
-					`[CUE] Shell run ${runId} executing on SSH remote "${wrapped.sshRemoteUsed.name}"`
-				);
-			}
 		} catch (err) {
 			captureException(err, { operation: 'cue:shell:sshWrap', runId });
 			return failedResult(`SSH wrap error: ${err instanceof Error ? err.message : String(err)}`);
 		}
+		// A missing or disabled remote comes back unwrapped. Running it locally
+		// would execute the user's command on this machine in a cwd that is a
+		// REMOTE path, so fail the run instead.
+		if (!wrapped.sshRemoteUsed) {
+			const message = sshUnresolvedRemoteMessage(sshRemoteConfig);
+			onLog('error', `[CUE] Shell run ${runId} not started: ${message}`);
+			return failedResult(message);
+		}
+		spawnCommand = wrapped.command;
+		spawnArgs = wrapped.args;
+		spawnCwd = wrapped.cwd;
+		spawnEnv = { ...process.env, ...(wrapped.customEnvVars || {}) } as Record<string, string>;
+		useLocalShell = false;
+		sshRemoteId = wrapped.sshRemoteUsed.id;
+		onLog(
+			'cue',
+			`[CUE] Shell run ${runId} executing on SSH remote "${wrapped.sshRemoteUsed.name}"`
+		);
 	}
 
 	// macOS GUI apps inherit a minimal launchd PATH (no `~/.local/bin`,
@@ -235,6 +250,8 @@ export async function executeCueShell(config: CueShellExecutionConfig): Promise<
 		// same instant as the timeout can have its 'close' event re-routed to
 		// the new handler, falsely reporting a timeout.
 		child.on('close', (code) => {
+			// Our own timeout kill says nothing about the host.
+			if (sshRemoteId && !timedOut) noteSshExit(sshRemoteId, code);
 			finish(timedOut ? 'timeout' : code === 0 ? 'completed' : 'failed', code);
 		});
 

@@ -16,7 +16,11 @@ import {
 } from './TerminalSelectionContextMenu';
 import { openUrl } from '../utils/openUrl';
 import { safeClipboardWrite } from '../utils/clipboard';
-import { readLogicalLine } from '../utils/terminalBuffer';
+import { toControlChar } from '../utils/terminalKeys';
+import { isTapGesture, type TouchPoint } from '../utils/touch';
+import { findLogicalLineMatches, readLogicalLine } from '../utils/terminalBuffer';
+import { parseOsc52 } from '../utils/terminalClipboard';
+import { copyTextWithFlash } from '../utils/inlineCodeCopy';
 import { logger } from '../utils/logger';
 import { useEventListener } from '../hooks/utils/useEventListener';
 import {
@@ -24,6 +28,16 @@ import {
 	TERMINAL_SCROLLBACK_SAVE_DELAY_MS,
 	serializeScrollbackWithinCap,
 } from '../../shared/terminalScrollback';
+import { URL_ROUTING_HINT_PREFIX_SOURCE, isWebUrl } from '../../shared/urlRoutingHint';
+import { eventMatchesShortcutKeys } from '../utils/shortcutMatch';
+import { DEFAULT_SHORTCUTS, TAB_SHORTCUTS } from '../constants/shortcuts';
+import {
+	SESSION_JUMP_SLOT_COUNT,
+	sessionJumpShortcut,
+	sessionJumpSlotDigit,
+} from '../utils/sessionJumpSlots';
+import { useSettingsStore } from '../stores/settingsStore';
+import type { Shortcut } from '../../shared/shortcut-types';
 import {
 	createCanvasMeasureAdvance,
 	resolveTerminalFontFamily,
@@ -76,7 +90,29 @@ function getTerminalNavSequence(e: KeyboardEvent): string | null {
 	return null;
 }
 
-export function evaluateCustomKeyEvent(e: KeyboardEvent): XtermKeyAction {
+const SESSION_JUMP_SHORTCUTS: readonly Shortcut[] = Array.from(
+	{ length: SESSION_JUMP_SLOT_COUNT },
+	(_, index) => sessionJumpShortcut(sessionJumpSlotDigit(index)!)
+);
+
+const DEFAULT_BOUND_SHORTCUTS: readonly Shortcut[] = [
+	...Object.values(DEFAULT_SHORTCUTS),
+	...Object.values(TAB_SHORTCUTS),
+	...SESSION_JUMP_SHORTCUTS,
+];
+
+const OPTION_NAV_AND_SCROLL_KEYS = new Set([
+	'ArrowLeft',
+	'ArrowRight',
+	'ArrowUp',
+	'ArrowDown',
+	'Backspace',
+]);
+
+export function evaluateCustomKeyEvent(
+	e: KeyboardEvent,
+	boundShortcuts: readonly Shortcut[] = DEFAULT_BOUND_SHORTCUTS
+): XtermKeyAction {
 	// Terminal navigation shortcuts (word jump, line jump, word delete)
 	// must be checked before the blanket Alt/Meta passthrough rules.
 	const navSeq = getTerminalNavSequence(e);
@@ -94,7 +130,14 @@ export function evaluateCustomKeyEvent(e: KeyboardEvent): XtermKeyAction {
 			if (e.key === 'ArrowUp') return { action: 'scroll', amount: 'top' };
 			if (e.key === 'ArrowDown') return { action: 'scroll', amount: 'bottom' };
 		}
+	} else if (e.altKey && !e.metaKey && !e.ctrlKey && OPTION_NAV_AND_SCROLL_KEYS.has(e.key)) {
+		// Keep keydown/keyup paired for Option+Arrow/Backspace navigation and scroll
+		return 'passthrough';
 	}
+
+	// Let AltGr (Windows/Linux 3rd/4th-level compose, including AltGr+Shift)
+	// reach xterm instead of being treated as a Ctrl+Alt / Ctrl+Shift shortcut.
+	if (e.getModifierState?.('AltGraph')) return 'handle';
 
 	// Let Ctrl+Shift+` through for new-terminal-tab shortcut
 	if (e.ctrlKey && e.shiftKey && e.code === 'Backquote') return 'passthrough';
@@ -102,12 +145,15 @@ export function evaluateCustomKeyEvent(e: KeyboardEvent): XtermKeyAction {
 	if (e.metaKey) return 'passthrough';
 	// Let Ctrl+Shift combos through (cross-platform app shortcuts)
 	if (e.ctrlKey && e.shiftKey) return 'passthrough';
-	// Let Alt key combos through so Maestro shortcuts like Alt+Q (Cue),
-	// Alt+J (jump to terminal), Alt+U (filter unread agents) work.
-	// macOptionIsMeta is not enabled, so Alt doesn't send escape sequences
-	// by default - these events would just produce dead/special characters
-	// that aren't useful in the terminal context.
-	if (e.altKey) return 'passthrough';
+	// Only pass Alt/Option combos through when they match a bound Maestro shortcut
+	// by physical key (e.code), so Option-composed characters on non-US layouts
+	// (e.g. German Option+7 = |, Option+5 = [, Option+L = @) reach xterm.
+	if (e.altKey) {
+		const matchesBoundShortcut = boundShortcuts.some((shortcut) =>
+			eventMatchesShortcutKeys(e, shortcut.keys, { altByCodeOnly: true })
+		);
+		return matchesBoundShortcut ? 'passthrough' : 'handle';
+	}
 	// Let xterm.js handle Escape normally - it sends \x1b through the standard
 	// onData pipeline which writes to the PTY. Previous manual handling (writing
 	// \x1b directly and returning false on keydown) caused xterm's internal key
@@ -199,8 +245,34 @@ export function mapThemeToXterm(theme: Theme): ITheme {
 // Link detection
 // ============================================================================
 
-/** URL regex matching HTTP/HTTPS URLs, trimming trailing punctuation */
-const URL_PATTERN = /https?:\/\/[^\s<>[\]"'{}|\\^`\x00-\x1f]+[^\s<>[\]"'{}|\\^`.,;:!?)\x00-\x1f]/g;
+/**
+ * URL regex matching HTTP/HTTPS URLs, with an optional routing hint
+ * (`maestro+https://`, `system+https://`), trimming trailing punctuation.
+ */
+export const TERMINAL_URL_PATTERN = new RegExp(
+	`(?:${URL_ROUTING_HINT_PREFIX_SOURCE})?` +
+		/https?:\/\/[^\s<>[\]"'{}|\\^`\x00-\x1f]+[^\s<>[\]"'{}|\\^`.,;:!?)\x00-\x1f]/.source,
+	'g'
+);
+
+/**
+ * Open a clicked terminal link (plain-text or OSC 8).
+ *
+ * Left button only: right-click is reserved for the context menu. Cmd counts
+ * as the inversion modifier beside Ctrl, because on macOS Ctrl-click is the
+ * secondary-click gesture and the inversion was unreachable from a terminal.
+ * Anything that is not http(s) (hinted or not) is dropped here: OSC 8 links
+ * arrive with `allowNonHttpProtocols` on so hinted links survive xterm's own
+ * filter, and openUrl's fallback for an unknown scheme is shell.openExternal.
+ */
+export function activateTerminalLink(
+	event: Pick<MouseEvent, 'button' | 'ctrlKey' | 'metaKey'>,
+	text: string
+): void {
+	if (event.button !== 0) return;
+	if (!isWebUrl(text)) return;
+	openUrl(text, { ctrlKey: event.ctrlKey || event.metaKey });
+}
 
 // ============================================================================
 // Types
@@ -248,6 +320,14 @@ export interface XTerminalProps {
 	 *  write the saved copy back in on mount, so history survives an app restart.
 	 *  Read once at mount. Defaults to false. */
 	persistScrollback?: boolean;
+	/** Sticky-Ctrl bridge for the touch key bar. When `isActive()` returns true,
+	 *  the next single character typed into the terminal is converted to its
+	 *  control code (Ctrl-C, etc.) and `onConsume()` clears the armed state. Inert
+	 *  (pure pass-through) when omitted, so the desktop app is unaffected. */
+	stickyCtrl?: {
+		isActive: () => boolean;
+		onConsume: () => void;
+	};
 }
 
 /** Drawn under restored history so it reads as the past, not as fresh output. */
@@ -271,6 +351,7 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 		onCopySelection,
 		onSendSelectionToAgent,
 		persistScrollback = false,
+		stickyCtrl,
 	},
 	ref
 ) {
@@ -341,6 +422,10 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 	onCopySelectionRef.current = onCopySelection;
 	const onSendSelectionToAgentRef = useRef(onSendSelectionToAgent);
 	onSendSelectionToAgentRef.current = onSendSelectionToAgent;
+	// Sticky-Ctrl bridge read through a ref so the onData subscription (registered
+	// once per sessionId) always sees the latest armed state without re-subscribing.
+	const stickyCtrlRef = useRef(stickyCtrl);
+	stickyCtrlRef.current = stickyCtrl;
 
 	const writeToTerminal = useCallback((data: string) => {
 		const pending = pendingWritesRef.current;
@@ -555,7 +640,7 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 			// isActive effect) can drop the subscription before discarding the addon.
 			// Without this, every re-init leaks an EventEmitter slot.
 			const ctxLossDisposable = addon.onContextLoss(() => {
-				logger.warn('[XTerminal] WebGL context lost — recovering renderer');
+				logger.warn('[XTerminal] WebGL context lost - recovering renderer');
 				ctxLossDisposable.dispose();
 				webglCtxLossDisposableRef.current = null;
 				addon.dispose();
@@ -602,10 +687,12 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 			// shows a confirm() dialog and then calls window.open(), which Electron's
 			// setWindowOpenHandler blocks - clicks silently fail.
 			linkHandler: {
+				// Without this xterm drops every OSC 8 URI that is not http(s), which
+				// includes routing-hinted ones (`maestro+https://`). activateTerminalLink
+				// re-applies the http(s)-only rule after stripping the hint.
+				allowNonHttpProtocols: true,
 				activate(event, text) {
-					// Only left-click opens the link; right-click is reserved for the context menu.
-					if (event.button !== 0) return;
-					openUrl(text, { ctrlKey: event.ctrlKey });
+					activateTerminalLink(event, text);
 				},
 				hover(_event, text) {
 					hoveredLinkRef.current = text;
@@ -630,40 +717,46 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 		}
 		term.unicode.activeVersion = '11';
 
-		// Custom link provider: detects URLs, tracks hover for right-click context menu
+		// OSC 52: the program in the PTY asking the terminal to copy text for it.
+		// xterm.js drops the sequence unless something handles it, so "press c to
+		// copy" in a TUI (and the TUI's own drag-select, which copies the same way)
+		// did nothing at all. Write-only: a clipboard QUERY is consumed and never
+		// answered, since the reply would hand the clipboard to whatever asked.
+		// The flash is not just an ack - it is what keeps a program from replacing
+		// the clipboard without the user seeing it happen.
+		const osc52Disposable = term.parser.registerOscHandler(52, (data) => {
+			const request = parseOsc52(data);
+			if (request.kind === 'write') void copyTextWithFlash(request.text);
+			return true;
+		});
+
+		// Custom link provider: detects URLs, tracks hover for right-click context menu.
+		// Scans the whole logical line, so a URL that soft-wraps across rows is one
+		// link from any of its rows instead of being cut at the right edge.
 		const linkProviderDisposable = term.registerLinkProvider({
 			provideLinks(lineNumber, callback) {
-				const line = term.buffer.active.getLine(lineNumber - 1);
-				if (!line) {
-					callback(undefined);
-					return;
-				}
-				const text = line.translateToString();
-				const links: ILink[] = [];
-				let match: RegExpExecArray | null;
-				const re = new RegExp(URL_PATTERN.source, 'g');
-				while ((match = re.exec(text)) !== null) {
-					const url = match[0];
-					const startCol = match.index + 1; // 1-based
-					links.push({
-						range: {
-							start: { x: startCol, y: lineNumber },
-							end: { x: startCol + url.length - 1, y: lineNumber },
-						},
-						text: url,
-						activate(event, linkText) {
-							// Only left-click opens the link; right-click is reserved for the context menu.
-							if (event.button !== 0) return;
-							openUrl(linkText, { ctrlKey: event.ctrlKey });
-						},
-						hover(_event, linkText) {
-							hoveredLinkRef.current = linkText;
-						},
-						leave() {
-							hoveredLinkRef.current = null;
-						},
-					});
-				}
+				const matches = findLogicalLineMatches(
+					term.buffer.active,
+					lineNumber - 1,
+					TERMINAL_URL_PATTERN
+				);
+				const links: ILink[] = matches.map(({ text: url, start, end }) => ({
+					// xterm link ranges are 1-based and inclusive
+					range: {
+						start: { x: start.col + 1, y: start.row + 1 },
+						end: { x: end.col + 1, y: end.row + 1 },
+					},
+					text: url,
+					activate(event, linkText) {
+						activateTerminalLink(event, linkText);
+					},
+					hover(_event, linkText) {
+						hoveredLinkRef.current = linkText;
+					},
+					leave() {
+						hoveredLinkRef.current = null;
+					},
+				}));
 				callback(links.length > 0 ? links : undefined);
 			},
 		});
@@ -717,7 +810,12 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 				}
 			}
 
-			const action = evaluateCustomKeyEvent(e);
+			const { shortcuts, tabShortcuts } = useSettingsStore.getState();
+			const action = evaluateCustomKeyEvent(e, [
+				...Object.values(shortcuts),
+				...Object.values(tabShortcuts),
+				...SESSION_JUMP_SHORTCUTS,
+			]);
 			if (typeof action === 'object' && action.action === 'write') {
 				window.maestro.process.write(sessionId, action.data);
 				return false;
@@ -742,6 +840,16 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 						cancelable: true,
 					})
 				);
+			}
+			if (
+				action === 'handle' &&
+				e.type === 'keydown' &&
+				(e.altKey || e.getModifierState?.('AltGraph'))
+			) {
+				// Prevent handled Option/AltGr compose events from bubbling to window's
+				// useMainKeyboardHandler, where key-first matching could double-fire
+				// (e.g. German Option+5 producing '[' matching a shortcut bound to Alt+[).
+				e.stopPropagation();
 			}
 			return action === 'handle';
 		});
@@ -798,6 +906,30 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 		};
 		termElement.addEventListener('contextmenu', handleContextMenu);
 
+		// Mobile: reliably summon the on-screen keyboard on tap. xterm focuses its
+		// hidden `.xterm-helper-textarea` on mousedown, but the synthesized mouse
+		// events from a touch are unreliable on phones - iOS in particular only shows
+		// the soft keyboard when .focus() runs synchronously inside a user gesture. We
+		// focus the terminal explicitly on touchend for a genuine tap (not a scroll or
+		// selection drag, guarded by the shared tap tolerance) so the keyboard appears
+		// every time. Inert on desktop: touch events never fire from a mouse.
+		let touchStart: TouchPoint | null = null;
+		const handleTouchStart = (e: TouchEvent) => {
+			const touch = e.touches[0];
+			touchStart = touch ? { x: touch.clientX, y: touch.clientY } : null;
+		};
+		const handleTouchEnd = (e: TouchEvent) => {
+			if (!touchStart) return;
+			const touch = e.changedTouches[0];
+			const end: TouchPoint = touch ? { x: touch.clientX, y: touch.clientY } : touchStart;
+			if (isTapGesture(touchStart, end)) {
+				term.focus();
+			}
+			touchStart = null;
+		};
+		termElement.addEventListener('touchstart', handleTouchStart, { passive: true });
+		termElement.addEventListener('touchend', handleTouchEnd, { passive: true });
+
 		const selectionChangeDisposable = term.onSelectionChange(() => {
 			if (selectionCopyTimerRef.current) {
 				clearTimeout(selectionCopyTimerRef.current);
@@ -846,7 +978,10 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 
 		return () => {
 			termElement.removeEventListener('contextmenu', handleContextMenu);
+			termElement.removeEventListener('touchstart', handleTouchStart);
+			termElement.removeEventListener('touchend', handleTouchEnd);
 			selectionChangeDisposable.dispose();
+			osc52Disposable.dispose();
 			linkProviderDisposable.dispose();
 			titleChangeDisposable?.dispose();
 			resizeObserver.disconnect();
@@ -920,10 +1055,19 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 		if (!term) return;
 
 		const disposable = term.onData((data: string) => {
-			window.maestro.process.write(sessionId, data).catch(() => {
+			// Sticky-Ctrl (touch key bar): when armed, fold the next single typed
+			// character into its control code, then disarm. Multi-byte input (paste,
+			// IME) is left untouched by toControlChar and does not consume the arm.
+			let out = data;
+			const sticky = stickyCtrlRef.current;
+			if (sticky?.isActive() && data.length === 1) {
+				out = toControlChar(data);
+				sticky.onConsume();
+			}
+			window.maestro.process.write(sessionId, out).catch(() => {
 				// Write failures are surfaced by the process exit handler
 			});
-			onData?.(data);
+			onData?.(out);
 		});
 
 		return () => disposable.dispose();

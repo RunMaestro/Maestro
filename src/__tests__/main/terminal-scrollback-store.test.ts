@@ -65,11 +65,11 @@ describe('terminal-scrollback-store', () => {
 		await saveTerminalScrollback(KEY_A, 'keep me');
 		await saveTerminalScrollback(KEY_B, 'closed tab');
 		const dir = path.join(userDataDir.current, 'terminal-scrollback');
-		fs.writeFileSync(path.join(dir, `${KEY_A}.ansi.tmp`), 'in-flight write');
-		fs.writeFileSync(path.join(dir, `${KEY_B}.ansi.tmp`), 'crash leftover');
+		fs.writeFileSync(path.join(dir, `${KEY_A}.ansi.123.1.tmp`), 'in-flight write');
+		fs.writeFileSync(path.join(dir, `${KEY_B}.ansi.123.2.tmp`), 'crash leftover');
 
 		await expect(pruneTerminalScrollback([KEY_A])).resolves.toBe(2);
-		expect(scrollbackFiles()).toEqual([`${KEY_A}.ansi`, `${KEY_A}.ansi.tmp`]);
+		expect(scrollbackFiles()).toEqual([`${KEY_A}.ansi`, `${KEY_A}.ansi.123.1.tmp`]);
 		await expect(loadTerminalScrollback(KEY_A)).resolves.toBe('keep me');
 	});
 

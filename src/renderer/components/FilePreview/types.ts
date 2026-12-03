@@ -58,6 +58,20 @@ export interface FilePreviewProps {
 	 * dashboards, but the full webview can.
 	 */
 	onOpenInBrowser?: () => void;
+	/**
+	 * "Send to Agent" on an editor selection: opens the Send-to-Agent modal with
+	 * the passage (path, line range, and the text in a code fence).
+	 * `sourceName` labels it there, e.g. `app.ts:12-30`.
+	 */
+	onSendSelectionToAgent?: (text: string, sourceName: string) => void;
+	/** "Quote in Message" on an editor selection: quotes it into the agent's composer. */
+	onQuoteSelection?: (text: string) => void;
+	/**
+	 * The agent this file tab belongs to. Turns on line review comments
+	 * ("Comment on line" on the right-click menu, the Review tray): the review
+	 * is sent to this agent. Omit to leave the preview without them.
+	 */
+	reviewSessionId?: string;
 	/** SSH remote ID for remote file operations */
 	sshRemoteId?: string;
 	/** Current edit content (used for file tab persistence) - if provided, overrides internal state */
@@ -107,8 +121,9 @@ export interface FilePreviewHandle {
 	focus: () => void;
 }
 
-export interface TocEntry {
-	level: number; // 1-6 for h1-h6
-	text: string;
-	slug: string;
-}
+/**
+ * Re-exported from the shared TOC library so existing File Preview imports keep
+ * working. The canonical definition lives in `components/Toc/types` because
+ * Director's Notes builds entries of the same shape.
+ */
+export type { TocEntry } from '../Toc/types';

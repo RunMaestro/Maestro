@@ -11,7 +11,7 @@
  */
 
 import { useCallback } from 'react';
-import type { QueuedItem, QueuedItemEditPatch, SessionState } from '../../types';
+import type { QueuedItem, QueuedItemEditPatch } from '../../types';
 import { aiTabFocusFields } from '../../utils/tabHelpers';
 import {
 	applyQueuedItemDispatch,
@@ -19,6 +19,7 @@ import {
 	getQueueBusyContext,
 } from '../../utils/executionQueue';
 import { useSessionStore } from '../../stores/sessionStore';
+import { resolveQueuedItemEdit } from '../../services/queuedPrompt';
 import { logger } from '../../utils/logger';
 
 // ============================================================================
@@ -125,12 +126,24 @@ export function useQueueHandlers({
 
 	const handleEditQueueItem = useCallback(
 		(sessionId: string, itemId: string, patch: QueuedItemEditPatch) => {
+			// The mention flags and the slash command are re-derived from the EDITED
+			// text (see resolveQueuedItemEdit): a stale flag consults the wrong agent,
+			// and `/commit` left as a message is sent to the provider as literal text.
 			setSessions((prev) =>
-				prev.map((s) =>
-					s.id === sessionId
-						? { ...s, executionQueue: applyQueuedItemEdit(s.executionQueue, itemId, patch) }
-						: s
-				)
+				prev.map((s) => {
+					if (s.id !== sessionId) return s;
+					const { crossAgent, slashCommand } = resolveQueuedItemEdit(s, itemId, patch);
+					return {
+						...s,
+						executionQueue: applyQueuedItemEdit(
+							s.executionQueue,
+							itemId,
+							patch,
+							crossAgent,
+							slashCommand
+						),
+					};
+				})
 			);
 		},
 		[]
@@ -159,33 +172,12 @@ export function useQueueHandlers({
 				prev.map((s) => (s.id === sessionId ? applyQueuedItemDispatch(s, dispatchItem) : s))
 			);
 
+			// Recovery (release the tab, take the card back, re-queue the prompt) is
+			// owned by `agentStore.processQueuedItem`'s catch, which is the only place
+			// that knows WHY the dispatch failed. This rejection still needs an owner
+			// so it does not surface as an unhandled promise crash report.
 			processQueuedItem(sessionId, dispatchItem).catch((err) => {
-				logger.error('[ForceSend] Dispatch failed, re-queueing item', undefined, err);
-				// Put the item back at the front and release the tab. The agent only
-				// returns to idle if no OTHER tab is still working.
-				setSessions((prev) =>
-					prev.map((s) => {
-						if (s.id !== sessionId) return s;
-						const aiTabs = s.aiTabs.map((tab) =>
-							tab.id === dispatchItem.tabId
-								? { ...tab, state: 'idle' as const, thinkingStartTime: undefined }
-								: tab
-						);
-						const stillWorking = aiTabs.some((tab) => tab.state === 'busy');
-						return {
-							...s,
-							executionQueue: [dispatchItem, ...s.executionQueue],
-							aiTabs,
-							...(stillWorking
-								? {}
-								: {
-										state: 'idle' as SessionState,
-										busySource: undefined,
-										thinkingStartTime: undefined,
-									}),
-						};
-					})
-				);
+				logger.error('[ForceSend] Dispatch failed, item returned to queue', undefined, err);
 			});
 		},
 		[processQueuedItem]

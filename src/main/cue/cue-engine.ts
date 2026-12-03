@@ -41,6 +41,16 @@ import {
 import { getCueRunLiveOutput } from './cue-executor';
 import { scanTaskFilesNow, buildTaskPendingPayload } from './cue-task-scanner';
 import { createCueActivityLog } from './cue-activity-log';
+import {
+	createCueFailureStreakTracker,
+	failureStreakPayload,
+	type CueFailureStreakTracker,
+} from './cue-failure-streak';
+import {
+	resolveFailureAlertThreshold,
+	type CueFailureStreak,
+} from '../../shared/cue/failure-streak';
+import { withoutPerRootCueSettings } from '../../shared/cue/contracts';
 import type { CueActivityLog } from './cue-activity-log';
 import { createCueHeartbeat } from './cue-heartbeat';
 import type { CueHeartbeat } from './cue-heartbeat';
@@ -58,11 +68,20 @@ import { createCueSessionRuntimeService } from './cue-session-runtime-service';
 import type { CueSessionRuntimeService, SessionInitReason } from './cue-session-runtime-service';
 import { createCueSessionRegistry, type CueSessionRegistry } from './cue-session-registry';
 import type { SessionState } from './cue-session-state';
-import { createCueRecoveryService, type CueRecoveryService } from './cue-recovery-service';
+import {
+	createCueRecoveryService,
+	ORPHANED_RUN_MESSAGE,
+	type CueRecoveryService,
+} from './cue-recovery-service';
 import { createCueCleanupService, type CueCleanupService } from './cue-cleanup-service';
 import { createCueMetrics, type CueMetrics, type CueMetricsCollector } from './cue-metrics';
 import { createCueQueuePersistence, type CueQueuePersistence } from './cue-queue-persistence';
-import { countCueEvents, getRecentCueEvents, type CueEventRecord } from './cue-db';
+import {
+	countCueEvents,
+	getCueFailureStreakRecords,
+	getRecentCueEvents,
+	type CueEventRecord,
+} from './cue-db';
 import { loadCueConfigDetailed } from './cue-yaml-loader';
 import { readCueConfigFile, writeCueConfigFile } from './config/cue-config-repository';
 import { removeSubscriptionFromYaml, type SelfDestructResult } from './cue-self-destruct';
@@ -70,11 +89,13 @@ import * as yaml from 'js-yaml';
 import { cueDebugLog } from '../../shared/cueDebug';
 import { captureException } from '../utils/sentry';
 import { recordRunCompleted as recordTelemetryRunCompleted } from './cue-telemetry';
+import type { PluginEvent } from '../../shared/plugins/events';
 import {
 	parseCueSubscriptionId,
 	pipelineKeyForSubscription,
 } from '../../shared/cue/subscription-id';
 import { triggerGroupKey } from '../../shared/cue/trigger-group-key';
+import type { CueTurnSettings } from '../../shared/cue/turn-settings';
 
 const MAX_CHAIN_DEPTH = 10;
 
@@ -91,6 +112,9 @@ export interface CueEngineDeps {
 		action?: CueSubscription['action'];
 		command?: CueCommand;
 		notify?: CueNotifyConfig;
+		/** The subscription's `tier` / `model` / `effort`; the host resolves it
+		 *  against the target agent (see `resolveCueTurnSettings`). */
+		turnSettings?: CueTurnSettings;
 	}) => Promise<CueRunResult>;
 	onStopCueRun?: (runId: string) => boolean;
 	onLog: (level: MainLogLevel, message: string, data?: unknown) => void;
@@ -106,12 +130,43 @@ export interface CueEngineDeps {
 	 */
 	getUsageStatsEnabled?: () => boolean;
 	/**
+	 * Optional metadata-only hook fired once per subscription dispatch with the
+	 * source event TYPE only. Threaded to the dispatch service to surface
+	 * `cue.fired` to subscribed plugins; never carries prompt text.
+	 */
+	onTriggerFired?: (eventType: string) => void;
+	/** Optional metadata-only plugin event sink. Threaded to surface Cue run
+	 * lifecycle (`cue.runStarted` / `cue.runFinished`) to subscribed plugins;
+	 * carries ids/status only, never prompt text or output. */
+	emitPluginEvent?: (event: PluginEvent) => void;
+	/**
 	 * The user's `cueHistoryRetentionDays` setting, forwarded to the recovery
 	 * service so the engine-start prune uses the window the user chose instead
 	 * of a hardcoded one. Read on every start so a change takes effect without
 	 * an app restart. Omit (tests) to prune with the default window.
 	 */
 	getCueHistoryRetentionDays?: () => unknown;
+}
+
+/**
+ * Granularity the Conductor level accrues in. Matches Auto Run's 60s progress
+ * ticker so both unattended sources credit on the same scale.
+ */
+const CONDUCTOR_CREDIT_GRANULARITY_MS = 60000;
+
+/**
+ * Classify a finished run for telemetry and Conductor credit.
+ *
+ * `agent.completed` events came from chain propagation (handoff between
+ * agents). Subscriptions with `action: command` represent a command node
+ * firing. Everything else is a trigger-driven run.
+ */
+function deriveCueTaskKind(
+	result: CueRunResult
+): 'agent_handoff' | 'command_node' | 'trigger_action' {
+	if (result.event.type === 'agent.completed') return 'agent_handoff';
+	if (result.event.payload?.actionKind === 'command') return 'command_node';
+	return 'trigger_action';
 }
 
 export class CueEngine {
@@ -121,6 +176,10 @@ export class CueEngine {
 	 * sessions that arrive after start() (the common case at boot). */
 	private startReason: 'system-boot' | null = null;
 	private activityLog: CueActivityLog = createCueActivityLog();
+	/** Consecutive failed runs per (agent, subscription). See cue-failure-streak.ts. */
+	private failureStreaks: CueFailureStreakTracker = createCueFailureStreakTracker((sessionId) =>
+		this.failureAlertThresholdFor(sessionId)
+	);
 	private registry: CueSessionRegistry;
 	private fanInTracker!: CueFanInTracker;
 	private runManager!: CueRunManager;
@@ -153,6 +212,44 @@ export class CueEngine {
 	 *
 	 * Arrow-function field so `this` is bound when we pass it into subsystem deps.
 	 */
+	/**
+	 * Sub-minute Conductor credit carried between runs. Credit is emitted in
+	 * whole minutes, and this holds the leftover so a long tail of short runs
+	 * still accrues instead of being floored away every time.
+	 */
+	private conductorCreditRemainderMs = 0;
+
+	/**
+	 * Credit unattended AI time toward the Conductor level. Only autonomous AI
+	 * time advances the podium (badge progression + leaderboard, which read the
+	 * same cumulativeTimeMs, so there is no drift). Command nodes are
+	 * deterministic shell steps, not agent reasoning, so they never credit.
+	 *
+	 * Every terminal status credits, not just `completed`: a run that failed,
+	 * timed out, or was stopped still consumed unattended machine time, which is
+	 * exactly what the metric measures.
+	 *
+	 * Credit is emitted in whole minutes to match Auto Run's 60s ticker, but the
+	 * sub-minute remainder carries forward rather than being dropped - flooring
+	 * each run independently meant 60 consecutive 59-second runs credited zero.
+	 */
+	private creditConductorTime(result: CueRunResult): void {
+		if (deriveCueTaskKind(result) === 'command_node') return;
+		if (!(result.durationMs > 0)) return;
+
+		const pending = this.conductorCreditRemainderMs + result.durationMs;
+		const creditMs =
+			Math.floor(pending / CONDUCTOR_CREDIT_GRANULARITY_MS) * CONDUCTOR_CREDIT_GRANULARITY_MS;
+		this.conductorCreditRemainderMs = pending - creditMs;
+
+		if (creditMs > 0) {
+			this.meteredOnLog('debug', '[CUE] Conductor time credit', {
+				type: 'conductorTimeCredit',
+				creditMs,
+			} satisfies CueLogPayload);
+		}
+	}
+
 	private meteredOnLog: CueEngineDeps['onLog'] = (level, message, data) => {
 		this.recordMetricFromPayload(data);
 		// Preserve original arity: omit `data` when it's undefined so vi.fn() mocks
@@ -188,8 +285,27 @@ export class CueEngine {
 			onCueRun: deps.onCueRun,
 			onStopCueRun: deps.onStopCueRun,
 			onLog: meteredOnLog,
+			onRunStarted: (info) =>
+				this.safeEmitPluginEvent({
+					topic: 'cue.runStarted',
+					at: new Date().toISOString(),
+					payload: info,
+				}),
 			onRunCompleted: (sessionId, result, subscriptionName, chainDepth, chainRootId) => {
 				this.pushActivityLog(result);
+				this.recordFailureStreak(result);
+				this.safeEmitPluginEvent({
+					topic: 'cue.runFinished',
+					at: new Date().toISOString(),
+					payload: {
+						runId: result.runId,
+						sessionId: result.sessionId,
+						subscriptionName: result.subscriptionName,
+						status: result.status,
+						pipelineName: result.pipelineName,
+						durationMs: result.durationMs,
+					},
+				});
 				// `time.once` subscriptions are one-shot: rewrite cue.yaml to drop
 				// the sub on terminal status. `stopped` (manual abort) routes
 				// through `onRunStopped` instead and never self-destructs - the
@@ -199,15 +315,7 @@ export class CueEngine {
 				// Telemetry: emit `run_completed` once per natural completion.
 				// task_kind is derived here rather than inside the run manager
 				// so the engine remains the sole authority on telemetry shape.
-				// `agent.completed` events came from chain propagation (handoff
-				// between agents). Subscriptions with `action: command` represent
-				// a command node firing. Everything else is a trigger-driven run.
-				const taskKind: 'agent_handoff' | 'command_node' | 'trigger_action' =
-					result.event.type === 'agent.completed'
-						? 'agent_handoff'
-						: result.event.payload?.actionKind === 'command'
-							? 'command_node'
-							: 'trigger_action';
+				const taskKind = deriveCueTaskKind(result);
 				recordTelemetryRunCompleted({
 					subscriptionName,
 					pipelineName: result.pipelineName,
@@ -217,22 +325,9 @@ export class CueEngine {
 					durationMs: result.durationMs,
 					status: result.status,
 				});
-				// Conductor level credit: only autonomous AI time advances the
-				// podium (badge progression + leaderboard, which read the same
-				// cumulativeTimeMs, so there is no drift). Command nodes are
-				// deterministic shell steps, not agent reasoning, so they never
-				// credit. Each run is floored to whole minutes: a sub-minute agent
-				// run yields 0, matching Auto Run's minute-granularity accrual and
-				// keeping trivial/quick automations off the podium.
-				if (taskKind !== 'command_node' && result.status === 'completed') {
-					const creditMs = Math.floor(result.durationMs / 60000) * 60000;
-					if (creditMs > 0) {
-						this.meteredOnLog('debug', '[CUE] Conductor time credit', {
-							type: 'conductorTimeCredit',
-							creditMs,
-						});
-					}
-				}
+				// Conductor level credit for unattended AI time. Every terminal
+				// status credits - see creditConductorTime().
+				this.creditConductorTime(result);
 				// Carry forwarded outputs from the triggering event through to the
 				// completion notification so downstream agents can access them via
 				// per-source template variables ({{CUE_FORWARDED_<NAME>}}).
@@ -257,6 +352,21 @@ export class CueEngine {
 			},
 			onRunStopped: (result) => {
 				this.pushActivityLog(result);
+				this.safeEmitPluginEvent({
+					topic: 'cue.runFinished',
+					at: new Date().toISOString(),
+					payload: {
+						runId: result.runId,
+						sessionId: result.sessionId,
+						subscriptionName: result.subscriptionName,
+						status: result.status,
+						pipelineName: result.pipelineName,
+						durationMs: result.durationMs,
+					},
+				});
+				// A manually stopped run still burned unattended time up to the
+				// abort, so it credits the same as any other terminal status.
+				this.creditConductorTime(result);
 			},
 			onPreventSleep: deps.onPreventSleep,
 			onAllowSleep: deps.onAllowSleep,
@@ -313,7 +423,8 @@ export class CueEngine {
 				command,
 				chainRootId,
 				parentEventId,
-				notify
+				notify,
+				turnSettings
 			) => {
 				this.runManager.execute(
 					sessionId,
@@ -329,10 +440,12 @@ export class CueEngine {
 					pipelineName,
 					chainRootId,
 					parentEventId,
-					notify
+					notify,
+					turnSettings
 				);
 			},
 			onLog: meteredOnLog,
+			onTriggerFired: deps.onTriggerFired,
 		});
 		this.sessionRuntimeService = createCueSessionRuntimeService({
 			enabled: () => this.enabled,
@@ -413,6 +526,7 @@ export class CueEngine {
 				})),
 			getSessionStates: () => this.registry.snapshot(),
 			getActiveRunCount: (sessionId) => this.runManager.getActiveRunCount(sessionId),
+			getFailureStreaks: (sessionId) => this.failureStreaks.list(sessionId),
 			// Use the partitioned/detailed loader so an inactive session's
 			// dashboard view matches what the runtime will see when the engine
 			// initializes that session. The legacy `loadCueConfig` skips
@@ -509,10 +623,18 @@ export class CueEngine {
 			type: 'engineStarted',
 		} satisfies CueLogPayload);
 
+		// Snapshot what a PREVIOUS run left in the queue before any session
+		// initializes: initSession can enqueue this boot's own app.startup or
+		// initial heartbeat behind a busy slot, and that enqueue persists a row
+		// the restore below would otherwise run a second time.
+		const persistedBeforeBoot = this.queuePersistence.persistedIds();
+
 		const sessions = this.deps.getSessions();
 		for (const session of sessions) {
 			this.sessionRuntimeService.initSession(session, { reason });
 		}
+		// After initSession, so each agent's own failure_alert_threshold is known.
+		this.seedFailureStreaks();
 
 		// Phase 12A - restore persisted queue entries AFTER sessions are
 		// initialized (so registry.get(...) has their configs / timeout). Each
@@ -521,7 +643,7 @@ export class CueEngine {
 		// The prior persistId is discarded via remove() inside the restore
 		// helper's session-missing drop path (if applicable), or is discarded
 		// implicitly on re-enqueue since we never reuse the old id.
-		const restored = this.queuePersistence.restoreAll();
+		const restored = this.queuePersistence.restoreAll(persistedBeforeBoot);
 		for (const [sessionId, entries] of restored) {
 			for (const entry of entries) {
 				// Remove the persisted row immediately - runManager.execute will
@@ -551,13 +673,17 @@ export class CueEngine {
 					// chain root in stats. Roots and rows persisted before
 					// usageStats was enabled come back as undefined.
 					entry.chainRootId,
-					entry.parentEventId
+					entry.parentEventId,
+					undefined, // notify - not persisted
+					entry.turnSettings
 				);
 			}
 		}
 
-		// Detect sleep gap from previous heartbeat
-		this.recoveryService.detectSleepAndReconcile();
+		// Detect the gap since the previous run's last heartbeat. Heartbeat
+		// subscriptions are skipped: each one already fired as its session
+		// initialized above, and a catch-up would run it twice in a row.
+		this.recoveryService.detectSleepAndReconcile({ atEngineStart: true });
 
 		// Start heartbeat writer (30s interval)
 		this.heartbeat.start();
@@ -576,6 +702,8 @@ export class CueEngine {
 
 		this.runManager.reset();
 		this.fanInTracker.reset();
+		// The next start() re-seeds from cue_events, so nothing is lost.
+		this.failureStreaks.clear();
 
 		// Stop heartbeat and close database via the recovery service.
 		this.heartbeat.stop();
@@ -624,6 +752,15 @@ export class CueEngine {
 	/** Teardown all subscriptions for a session */
 	removeSession(sessionId: string): void {
 		this.sessionRuntimeService.removeSession(sessionId);
+		this.failureStreaks.clearSession(sessionId);
+	}
+
+	/**
+	 * Every current consecutive-failure streak, including ones still below the
+	 * alert threshold (`failing: false`). Feeds `cue list`.
+	 */
+	getFailureStreaks(): CueFailureStreak[] {
+		return this.failureStreaks.list();
 	}
 
 	/** Returns status of all sessions with Cue configs */
@@ -930,14 +1067,12 @@ export class CueEngine {
 	 * this state by inspecting the returned `writtenRoots` array.
 	 */
 	saveSettings(settings: import('./cue-types').CueSettings): { writtenRoots: string[] } {
-		// Strip `owner_agent_id` - it is a PER-ROOT field (it pins ownership to an
-		// agent that lives at one specific projectRoot) and must never propagate
-		// across roots. Merging it into every cue.yaml here is exactly how every
-		// single-agent project ended up with a bogus
-		// "settings.owner_agent_id ... does not match any agent" warning: one
-		// root's owner leaked through getSettings() and got broadcast to all.
-		// Each file keeps its OWN existing owner_agent_id via the merge below.
-		const { owner_agent_id: _perRootOwner, ...globalSettings } = settings;
+		// Strip the PER-ROOT fields (`owner_agent_id`, `failure_alert_threshold`):
+		// they must never propagate across roots. Merging `owner_agent_id` into
+		// every cue.yaml here is exactly how every single-agent project ended up
+		// with a bogus "settings.owner_agent_id ... does not match any agent"
+		// warning. Each file keeps its OWN existing values via the merge below.
+		const globalSettings = withoutPerRootCueSettings(settings);
 		// Dedupe by config root so two sessions sharing the same cue.yaml don't
 		// cause a double-write race. Prefer `configRoot` (config-from-ancestor
 		// case) over the session's own projectRoot.
@@ -1276,6 +1411,20 @@ export class CueEngine {
 	}
 
 	/**
+	 * Best-effort plugin event sink. The Cue run lifecycle (start/finish) must
+	 * never be broken by a throwing plugin bus: `onRunStarted` fires before the
+	 * run manager's try/finally, so an exception here would strand the run
+	 * outside cleanup. Emit failures are isolated and reported, never rethrown.
+	 */
+	private safeEmitPluginEvent(event: PluginEvent): void {
+		try {
+			this.deps.emitPluginEvent?.(event);
+		} catch (err) {
+			void captureException(err, { operation: 'cue:pluginEvent', topic: event.topic });
+		}
+	}
+
+	/**
 	 * If `result` finalized a `time.once` subscription, rewrite cue.yaml to drop
 	 * it so the one-shot task does not fire again on a future engine cycle.
 	 *
@@ -1347,6 +1496,64 @@ export class CueEngine {
 			});
 	}
 
+	/** The failure-alert threshold in force for one agent's cue.yaml. */
+	private failureAlertThresholdFor(sessionId: string): number {
+		return resolveFailureAlertThreshold(this.registry.get(sessionId)?.config.settings);
+	}
+
+	/**
+	 * Fold a finished run into its failure streak and announce a transition.
+	 * Never throws: alert bookkeeping must not break chain propagation.
+	 */
+	private recordFailureStreak(result: CueRunResult): void {
+		try {
+			const transition = this.failureStreaks.record(result);
+			if (!transition) return;
+			const payload = failureStreakPayload(transition);
+			if (payload.type === 'subscriptionFailing') {
+				this.meteredOnLog(
+					'error',
+					`[CUE] "${payload.subscriptionName}" on "${payload.sessionName}" failed ${payload.consecutiveFailures} runs in a row`,
+					payload
+				);
+			} else {
+				this.meteredOnLog(
+					'info',
+					`[CUE] "${payload.subscriptionName}" on "${payload.sessionName}" recovered after ${payload.consecutiveFailures} failed runs`,
+					payload
+				);
+			}
+		} catch (err) {
+			captureException(err, { operation: 'cue:failureStreak', runId: result.runId });
+		}
+	}
+
+	/**
+	 * Rebuild failure streaks from `cue_events`, so a subscription that was
+	 * failing before a restart still reads as failing (and is not announced a
+	 * second time). Reads the DB, not the 1000-row activity log, so a busy
+	 * agent cannot push a failing subscription out of the window.
+	 */
+	private seedFailureStreaks(): void {
+		try {
+			const sessionNamesById = new Map(this.deps.getSessions().map((s) => [s.id, s.name]));
+			this.failureStreaks.seed(
+				getCueFailureStreakRecords(ORPHANED_RUN_MESSAGE).map((record) => ({
+					sessionId: record.sessionId,
+					sessionName: sessionNamesById.get(record.sessionId) ?? record.sessionId,
+					subscriptionName: record.subscriptionName,
+					consecutiveFailures: record.consecutiveFailures,
+					firstFailedAt: new Date(record.firstFailedAt).toISOString(),
+					lastFailedAt: new Date(record.lastFailedAt).toISOString(),
+					lastStatus: record.lastStatus,
+					lastError: record.lastError ?? undefined,
+				}))
+			);
+		} catch (err) {
+			captureException(err, { operation: 'cue:failureStreakSeed' });
+		}
+	}
+
 	/**
 	 * Load recent cue_events from sqlite and seed the in-memory activity log.
 	 * stdout/stderr/exitCode are not persisted, so the rehydrated entries show
@@ -1357,7 +1564,7 @@ export class CueEngine {
 	 */
 	private hydrateActivityLogFromDb(): void {
 		try {
-			const records = getRecentCueEvents(0, 500);
+			const records = getRecentCueEvents(0, 1000);
 			if (records.length === 0) return;
 			const sessionNamesById = new Map(this.deps.getSessions().map((s) => [s.id, s.name]));
 			// getRecentCueEvents returns newest-first; reverse so the ring buffer

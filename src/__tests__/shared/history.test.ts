@@ -16,6 +16,19 @@ import {
 	sanitizeSessionId,
 	paginateEntries,
 	sortEntriesByTimestamp,
+	normalizeHistoryEntryType,
+	normalizeHistoryEntries,
+	isHistoryEntryType,
+	visibleHistoryEntryTypes,
+	ALL_HISTORY_ENTRY_TYPES,
+	MAX_HISTORY_SUMMARY_PREVIEW_CHARS,
+	MAX_HISTORY_SUMMARY_LINE_CHARS,
+	historySummaryPreview,
+	createHistorySearchMatcher,
+	historySummaryLine,
+	clampHistoryEntry,
+	MAX_HISTORY_SUMMARY_STORED_CHARS,
+	MAX_HISTORY_FULL_RESPONSE_STORED_CHARS,
 	type HistoryFileData,
 	type MigrationMarker,
 	type PaginationOptions,
@@ -41,8 +54,8 @@ describe('shared/history', () => {
 			expect(HISTORY_VERSION).toBe(1);
 		});
 
-		it('exports MAX_ENTRIES_PER_SESSION as 5000', () => {
-			expect(MAX_ENTRIES_PER_SESSION).toBe(5000);
+		it('exports MAX_ENTRIES_PER_SESSION as 10000', () => {
+			expect(MAX_ENTRIES_PER_SESSION).toBe(10000);
 		});
 
 		it('exports ORPHANED_SESSION_ID as _orphaned', () => {
@@ -377,6 +390,220 @@ describe('shared/history', () => {
 			const result = paginateEntries(entries, { offset: -1 });
 			// slice(-1, 99) would return the last element
 			expect(result.entries.length).toBeLessThanOrEqual(1);
+		});
+	});
+});
+
+describe('history summary helpers', () => {
+	it('historySummaryPreview returns a short summary by reference', () => {
+		const summary = 'Implemented the feature';
+		expect(historySummaryPreview(summary)).toBe(summary);
+	});
+
+	it('historySummaryPreview caps a multi-megabyte summary', () => {
+		const huge = 'log line\n'.repeat(500_000);
+		const preview = historySummaryPreview(huge);
+		expect(preview.length).toBe(MAX_HISTORY_SUMMARY_PREVIEW_CHARS + 1);
+		expect(preview.endsWith('…')).toBe(true);
+		expect(huge.startsWith(preview.slice(0, -1))).toBe(true);
+	});
+
+	it('historySummaryLine keeps only the first non-blank line', () => {
+		expect(historySummaryLine('\n  Failed to push branch: $ prettier\n$ tsc\nerror')).toBe(
+			'Failed to push branch: $ prettier'
+		);
+	});
+
+	it('historySummaryLine truncates a long line at a word boundary', () => {
+		const line = 'word '.repeat(100);
+		const result = historySummaryLine(line);
+		expect(result.length).toBeLessThanOrEqual(MAX_HISTORY_SUMMARY_LINE_CHARS);
+		expect(result.endsWith('word…')).toBe(true);
+	});
+});
+
+// One matcher for the History panel, Director's Notes (main process) and the
+// CLI. Director's Notes once matched only summary + agent name, so a search for
+// a word in the tab-name pill found nothing.
+describe('createHistorySearchMatcher', () => {
+	const base = {
+		id: 'e1',
+		type: 'USER' as const,
+		timestamp: 0,
+		summary: 'Confirmed no desktop exists',
+		projectPath: '/p',
+	};
+
+	it('returns null for a blank query so callers skip the scan', () => {
+		expect(createHistorySearchMatcher('')).toBeNull();
+		expect(createHistorySearchMatcher('   ')).toBeNull();
+		expect(createHistorySearchMatcher(undefined)).toBeNull();
+	});
+
+	it.each([
+		['summary', { summary: 'The Persona seat' }],
+		['fullResponse', { fullResponse: 'long PERSONA text' }],
+		['sessionName', { sessionName: 'Banaco Persona Desktop Setup Check' }],
+		['agentName', { agentName: 'Persona Lab' }],
+		['agentSessionId', { agentSessionId: 'persona-123' }],
+		['hostname', { hostname: 'persona-host' }],
+		['userName', { userName: 'persona' }],
+		['userDisplayName', { userDisplayName: 'Persona Person' }],
+		['cueTriggerName', { cueTriggerName: 'persona-sweep' }],
+	])('matches on %s, case-insensitively', (_field, overrides) => {
+		const matches = createHistorySearchMatcher('  persona ')!;
+		expect(matches({ ...base, ...overrides })).toBe(true);
+	});
+
+	it('rejects an entry with no matching field', () => {
+		expect(createHistorySearchMatcher('persona')!(base)).toBe(false);
+	});
+
+	it('treats regex metacharacters as literal text', () => {
+		const matches = createHistorySearchMatcher('a.b (c)')!;
+		expect(matches({ ...base, summary: 'see a.b (c) here' })).toBe(true);
+		expect(matches({ ...base, summary: 'axb c' })).toBe(false);
+	});
+});
+
+describe('history entry type helpers', () => {
+	const base: HistoryEntry = {
+		id: 'e1',
+		type: 'AUTO',
+		timestamp: 1_700_000_000_000,
+		summary: 'Consulted by Pedsidian: why',
+		projectPath: '/repo',
+	};
+
+	describe('ALL_HISTORY_ENTRY_TYPES', () => {
+		it('is the single list of every entry type', () => {
+			expect([...ALL_HISTORY_ENTRY_TYPES].sort()).toEqual(['AGENT', 'AUTO', 'CUE', 'USER']);
+		});
+	});
+
+	describe('isHistoryEntryType', () => {
+		it('accepts every known type', () => {
+			for (const t of ALL_HISTORY_ENTRY_TYPES) expect(isHistoryEntryType(t)).toBe(true);
+		});
+
+		it('rejects unknown values without throwing', () => {
+			for (const v of ['auto', 'BOGUS', '', null, undefined, 7, {}]) {
+				expect(isHistoryEntryType(v)).toBe(false);
+			}
+		});
+	});
+
+	describe('visibleHistoryEntryTypes', () => {
+		it('drops CUE when the Cue feature is off', () => {
+			expect(visibleHistoryEntryTypes(false)).not.toContain('CUE');
+		});
+
+		it('keeps AGENT regardless of the Cue feature', () => {
+			expect(visibleHistoryEntryTypes(false)).toContain('AGENT');
+			expect(visibleHistoryEntryTypes(true)).toContain('AGENT');
+		});
+	});
+
+	describe('normalizeHistoryEntryType', () => {
+		it('re-maps a legacy consult (AUTO + sourceAgentName) to AGENT', () => {
+			// Consults were written as AUTO before the AGENT type existed, which made
+			// them render as Auto Run tasks and inflated the Auto Run counts.
+			expect(normalizeHistoryEntryType({ ...base, sourceAgentName: 'Pedsidian' })).toBe('AGENT');
+		});
+
+		it('leaves a genuine Auto Run entry alone', () => {
+			expect(normalizeHistoryEntryType(base)).toBe('AUTO');
+		});
+
+		it('leaves USER and CUE entries alone even if somehow attributed', () => {
+			expect(normalizeHistoryEntryType({ ...base, type: 'USER' })).toBe('USER');
+			expect(normalizeHistoryEntryType({ ...base, type: 'CUE', sourceAgentName: 'X' })).toBe('CUE');
+		});
+
+		it('passes through entries already written as AGENT', () => {
+			expect(
+				normalizeHistoryEntryType({ ...base, type: 'AGENT', sourceAgentName: 'Pedsidian' })
+			).toBe('AGENT');
+		});
+	});
+
+	describe('normalizeHistoryEntries', () => {
+		it('re-maps only the legacy consults in a mixed list', () => {
+			const result = normalizeHistoryEntries([
+				base,
+				{ ...base, id: 'e2', sourceAgentName: 'Pedsidian' },
+				{ ...base, id: 'e3', type: 'USER' },
+			]);
+			expect(result.map((e) => e.type)).toEqual(['AUTO', 'AGENT', 'USER']);
+		});
+
+		it('returns the same array reference when nothing needs re-mapping', () => {
+			// Hot path: every read goes through this, so it must not allocate for the
+			// overwhelmingly common case of a file with no legacy consults.
+			const entries = [base, { ...base, id: 'e2', type: 'USER' as const }];
+			expect(normalizeHistoryEntries(entries)).toBe(entries);
+		});
+
+		it('does not mutate the input entries', () => {
+			const entries = [{ ...base, sourceAgentName: 'Pedsidian' }];
+			normalizeHistoryEntries(entries);
+			expect(entries[0].type).toBe('AUTO');
+		});
+
+		it('handles an empty list', () => {
+			expect(normalizeHistoryEntries([])).toEqual([]);
+		});
+	});
+
+	describe('clampHistoryEntry', () => {
+		const entry = {
+			id: 'e1',
+			type: 'AUTO' as const,
+			timestamp: 1,
+			summary: 'short',
+			fullResponse: 'body',
+			projectPath: '/p',
+		};
+
+		it('returns the same object when nothing is over a cap', () => {
+			expect(clampHistoryEntry(entry)).toBe(entry);
+		});
+
+		it('caps an oversized summary and fullResponse and says what was cut', () => {
+			const big = {
+				...entry,
+				summary: 'x'.repeat(MAX_HISTORY_SUMMARY_STORED_CHARS + 500),
+				fullResponse: 'y'.repeat(MAX_HISTORY_FULL_RESPONSE_STORED_CHARS + 500),
+			};
+			const out = clampHistoryEntry(big);
+			expect(out.summary.length).toBeLessThanOrEqual(MAX_HISTORY_SUMMARY_STORED_CHARS);
+			expect(out.summary).toMatch(/\[truncated \d+ characters\]$/);
+			expect(out.fullResponse.length).toBeLessThanOrEqual(MAX_HISTORY_FULL_RESPONSE_STORED_CHARS);
+			expect(big.summary.length).toBe(MAX_HISTORY_SUMMARY_STORED_CHARS + 500);
+		});
+
+		it('is idempotent: clamping a clamped entry leaves it unchanged', () => {
+			const once = clampHistoryEntry({
+				...entry,
+				summary: 'x'.repeat(MAX_HISTORY_SUMMARY_STORED_CHARS + 500),
+			});
+			expect(clampHistoryEntry(once)).toBe(once);
+		});
+
+		it('does not split a surrogate pair at the cut', () => {
+			const s = 'a'.repeat(MAX_HISTORY_SUMMARY_STORED_CHARS - 1) + '\u{1F600}' + 'b'.repeat(50);
+			const out = clampHistoryEntry({ ...entry, summary: s });
+			expect(out.summary).not.toMatch(/[\ud800-\udbff](?![\udc00-\udfff])/);
+		});
+
+		it('is applied by serializeHistoryEntryLine and stays one line', () => {
+			const line = serializeHistoryEntryLine({
+				...entry,
+				summary: 'z\n'.repeat(MAX_HISTORY_SUMMARY_STORED_CHARS),
+			});
+			expect(line.length).toBeLessThan(MAX_HISTORY_SUMMARY_STORED_CHARS * 3);
+			expect(line.endsWith('\n')).toBe(true);
+			expect(line.slice(0, -1)).not.toContain('\n');
 		});
 	});
 });

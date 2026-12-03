@@ -8,6 +8,8 @@ import type Database from 'better-sqlite3';
 import { logger } from '../utils/logger';
 import { PerformanceMetrics } from '../../shared/performance-metrics';
 import type { StatsTimeRange } from '../../shared/stats-types';
+import { toLocalYmd } from '../../shared/localDay';
+import { getTimeRangeStart } from '../../shared/statsTimeRange';
 
 export const LOG_CONTEXT = '[StatsDB]';
 
@@ -36,30 +38,48 @@ export function generateId(): string {
 }
 
 /**
- * Get timestamp for start of time range
+ * Convert a Unix timestamp (ms) to a YYYY-MM-DD bucket using the local
+ * timezone. Shared by every per-day rolled-up counter (shortcut usage,
+ * multi-window usage) so the bucket boundary is identical across them.
+ * Re-exported from `src/shared/localDay.ts`, its canonical home.
  */
-export function getTimeRangeStart(range: StatsTimeRange): number {
-	const now = Date.now();
-	const day = 24 * 60 * 60 * 1000;
+export { toLocalYmd } from '../../shared/localDay';
 
-	switch (range) {
-		case 'day':
-			return now - day;
-		case 'week':
-			return now - 7 * day;
-		case 'month':
-			return now - 30 * day;
-		case 'quarter':
-			return now - 90 * day;
-		case 'year':
-			return now - 365 * day;
-		case 'all':
-			return 0;
-		default:
-			// Exhaustive check - should never reach here
-			return 0;
+/**
+ * Convert a StatsTimeRange to its YYYY-MM-DD lower bound for the daily-bucket
+ * tables. The all-time range resolves to '0000-01-01' so the SELECT picks up
+ * every row.
+ */
+export function rangeStartYmd(range: StatsTimeRange): string {
+	if (range === 'all') {
+		return '0000-01-01';
 	}
+	return toLocalYmd(getTimeRangeStart(range));
 }
+
+/** Minimal view of the settings store the stats gate needs. */
+export interface StatsSettingsStore {
+	get: (key: string) => unknown;
+}
+
+/**
+ * Whether usage-statistics collection is enabled. This is the single
+ * telemetry/analytics gate for every stats writer (IPC handlers and the
+ * main-process multi-window telemetry): nothing is recorded when the user has
+ * turned `statsCollectionEnabled` off. Defaults to enabled when the setting is
+ * unset or no store is provided.
+ */
+export function isStatsCollectionEnabled(settingsStore?: StatsSettingsStore): boolean {
+	if (!settingsStore) return true; // Default to enabled if no settings store
+	// Default to true if not explicitly set to false
+	return settingsStore.get('statsCollectionEnabled') !== false;
+}
+
+/**
+ * Get timestamp for start of time range.
+ * Re-exported from `src/shared/statsTimeRange.ts`, its canonical home.
+ */
+export { getTimeRangeStart } from '../../shared/statsTimeRange';
 
 /**
  * Normalize file paths to use forward slashes consistently across platforms.

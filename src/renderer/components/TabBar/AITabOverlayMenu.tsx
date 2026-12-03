@@ -4,6 +4,7 @@ import {
 	Edit2,
 	Star,
 	Link,
+	Link2,
 	Mail,
 	GitMerge,
 	ArrowRightCircle,
@@ -19,9 +20,9 @@ import {
 import type { AITab, Theme } from '../../types';
 import { buildSessionDeepLink } from '../../../shared/deep-link-urls';
 import { useSettingsStore } from '../../stores/settingsStore';
-import { ShortcutHint } from '../ui/ShortcutHint';
 import { hasThinkingEntries } from '../../utils/contextExtractor';
 import type { CopyContextOptions } from '../../hooks/tabs/useTabExportHandlers';
+import { ShortcutHint } from '../ui/ShortcutHint';
 
 export interface AITabOverlayMenuProps {
 	tab: AITab;
@@ -34,6 +35,8 @@ export interface AITabOverlayMenuProps {
 	// Action handlers
 	onCopySessionId: (e: React.MouseEvent) => void;
 	onCopyDeepLink: (e: React.MouseEvent) => void;
+	/** Present only while Prompt Links is available; absent hides the item. */
+	onCreatePromptLinkClick?: (e: React.MouseEvent) => void;
 	onStarClick: (e: React.MouseEvent) => void;
 	onRenameClick: (e: React.MouseEvent) => void;
 	onMarkUnreadClick: (e: React.MouseEvent) => void;
@@ -80,6 +83,7 @@ export const AITabOverlayMenu = memo(function AITabOverlayMenu({
 	tabIndex,
 	onCopySessionId,
 	onCopyDeepLink,
+	onCreatePromptLinkClick,
 	onStarClick,
 	onRenameClick,
 	onMarkUnreadClick,
@@ -175,6 +179,22 @@ export const AITabOverlayMenu = memo(function AITabOverlayMenu({
 					</button>
 				)}
 
+				{sessionId && onCreatePromptLinkClick && (
+					<button
+						onClick={onCreatePromptLinkClick}
+						data-testid="ai-tab-create-prompt-link"
+						className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
+						style={{ color: theme.colors.textMain }}
+						title="A maestro://run link that opens a new tab in this agent and sends a prompt"
+					>
+						<Link2 className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
+						Create Prompt Link
+						{shortcuts.openPromptLinks && (
+							<ShortcutHint keys={shortcuts.openPromptLinks.keys} theme={theme} />
+						)}
+					</button>
+				)}
+
 				{/* Star button - only show for tabs with established session */}
 				{tab.agentSessionId && (
 					<button
@@ -188,7 +208,7 @@ export const AITabOverlayMenu = memo(function AITabOverlayMenu({
 						/>
 						{tab.starred ? 'Unstar Session' : 'Star Session'}
 						{shortcuts.toggleTabStar && (
-							<ShortcutHint theme={theme} keys={shortcuts.toggleTabStar.keys} />
+							<ShortcutHint keys={shortcuts.toggleTabStar.keys} theme={theme} />
 						)}
 					</button>
 				)}
@@ -202,7 +222,7 @@ export const AITabOverlayMenu = memo(function AITabOverlayMenu({
 					<Edit2 className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
 					Rename Tab
 					{tabShortcuts.renameTab && (
-						<ShortcutHint theme={theme} keys={tabShortcuts.renameTab.keys} />
+						<ShortcutHint keys={tabShortcuts.renameTab.keys} theme={theme} />
 					)}
 				</button>
 
@@ -216,20 +236,8 @@ export const AITabOverlayMenu = memo(function AITabOverlayMenu({
 						<Mail className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
 						Mark as Unread
 						{tabShortcuts.toggleTabUnread && (
-							<ShortcutHint theme={theme} keys={tabShortcuts.toggleTabUnread.keys} />
+							<ShortcutHint keys={tabShortcuts.toggleTabUnread.keys} theme={theme} />
 						)}
-					</button>
-				)}
-
-				{/* Export as HTML - only show if tab has logs */}
-				{(tab.logs?.length ?? 0) >= 1 && onExportHtml && (
-					<button
-						onClick={onExportHtmlClick}
-						className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
-						style={{ color: theme.colors.textMain }}
-					>
-						<Download className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
-						Export as HTML
 					</button>
 				)}
 
@@ -242,6 +250,22 @@ export const AITabOverlayMenu = memo(function AITabOverlayMenu({
 					>
 						<Clock className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
 						Snooze Tab
+						{tabShortcuts.snoozeTab && (
+							<ShortcutHint keys={tabShortcuts.snoozeTab.keys} theme={theme} />
+						)}
+					</button>
+				)}
+
+				{/* Export as HTML - only show if tab has logs. Last in the group: it is
+				    the one item with no shortcut, so the chords stay one block. */}
+				{(tab.logs?.length ?? 0) >= 1 && onExportHtml && (
+					<button
+						onClick={onExportHtmlClick}
+						className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
+						style={{ color: theme.colors.textMain }}
+					>
+						<Download className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
+						Export as HTML
 					</button>
 				)}
 
@@ -338,7 +362,7 @@ export const AITabOverlayMenu = memo(function AITabOverlayMenu({
 						<ChevronsLeft className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
 						Move to First Position
 						{tabShortcuts.moveTabToStart && (
-							<ShortcutHint theme={theme} keys={tabShortcuts.moveTabToStart.keys} />
+							<ShortcutHint keys={tabShortcuts.moveTabToStart.keys} theme={theme} />
 						)}
 					</button>
 				)}
@@ -353,7 +377,7 @@ export const AITabOverlayMenu = memo(function AITabOverlayMenu({
 						<ChevronsRight className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
 						Move to Last Position
 						{tabShortcuts.moveTabToEnd && (
-							<ShortcutHint theme={theme} keys={tabShortcuts.moveTabToEnd.keys} />
+							<ShortcutHint keys={tabShortcuts.moveTabToEnd.keys} theme={theme} />
 						)}
 					</button>
 				)}
@@ -373,7 +397,7 @@ export const AITabOverlayMenu = memo(function AITabOverlayMenu({
 					<X className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
 					Close Tab
 					{tabShortcuts.closeTab && (
-						<ShortcutHint theme={theme} keys={tabShortcuts.closeTab.keys} />
+						<ShortcutHint keys={tabShortcuts.closeTab.keys} theme={theme} />
 					)}
 				</button>
 
@@ -390,7 +414,7 @@ export const AITabOverlayMenu = memo(function AITabOverlayMenu({
 						<X className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
 						Close Other Tabs
 						{tabShortcuts.closeOtherTabs && (
-							<ShortcutHint theme={theme} keys={tabShortcuts.closeOtherTabs.keys} />
+							<ShortcutHint keys={tabShortcuts.closeOtherTabs.keys} theme={theme} />
 						)}
 					</button>
 				)}
@@ -408,7 +432,7 @@ export const AITabOverlayMenu = memo(function AITabOverlayMenu({
 						<ChevronsLeft className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
 						Close Tabs to Left
 						{tabShortcuts.closeTabsLeft && (
-							<ShortcutHint theme={theme} keys={tabShortcuts.closeTabsLeft.keys} />
+							<ShortcutHint keys={tabShortcuts.closeTabsLeft.keys} theme={theme} />
 						)}
 					</button>
 				)}
@@ -426,7 +450,7 @@ export const AITabOverlayMenu = memo(function AITabOverlayMenu({
 						<ChevronsRight className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
 						Close Tabs to Right
 						{tabShortcuts.closeTabsRight && (
-							<ShortcutHint theme={theme} keys={tabShortcuts.closeTabsRight.keys} />
+							<ShortcutHint keys={tabShortcuts.closeTabsRight.keys} theme={theme} />
 						)}
 					</button>
 				)}

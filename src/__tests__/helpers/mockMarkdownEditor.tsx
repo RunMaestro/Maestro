@@ -34,6 +34,13 @@ interface MockEditorProps {
 	readOnly?: boolean;
 	showLineNumbers?: boolean;
 	className?: string;
+	/**
+	 * Surface typography. The real editor hands these to CodeMirror's theme
+	 * compartment; the double puts them on the textarea's inline style so a
+	 * suite can still assert that a surface's font setting reaches the editor.
+	 */
+	fontFamily?: string;
+	baseFontPx?: number;
 }
 
 /**
@@ -42,7 +49,17 @@ interface MockEditorProps {
  */
 export function markdownEditorModuleMock() {
 	const MarkdownEditor = React.forwardRef<unknown, MockEditorProps>(function MockMarkdownEditor(
-		{ value, onChange, onKeyDown, onPaste, placeholder, readOnly, className },
+		{
+			value,
+			onChange,
+			onKeyDown,
+			onPaste,
+			placeholder,
+			readOnly,
+			className,
+			fontFamily,
+			baseFontPx,
+		},
 		ref
 	) {
 		const textareaRef = React.useRef<HTMLTextAreaElement>(null);
@@ -103,6 +120,29 @@ export function markdownEditorModuleMock() {
 				onChange?.(next);
 				el?.setSelectionRange(from + text.length, from + text.length);
 			},
+			replaceRanges(changes: { from: number; to: number; insert: string }[]) {
+				const current = textareaRef.current?.value ?? value;
+				// Apply right to left so earlier offsets stay valid, the way one CM6
+				// transaction maps every change against the original document.
+				const next = [...changes]
+					.sort((a, b) => b.from - a.from)
+					.reduce((text, c) => text.slice(0, c.from) + c.insert + text.slice(c.to), current);
+				onChange?.(next);
+			},
+			getSelectionDetails() {
+				const el = textareaRef.current;
+				if (!el || el.selectionStart === el.selectionEnd) return null;
+				const from = el.selectionStart;
+				const to = el.selectionEnd;
+				const lineAt = (pos: number) => el.value.slice(0, pos).split('\n').length;
+				return {
+					text: el.value.slice(from, to),
+					from,
+					to,
+					startLine: lineAt(from),
+					endLine: lineAt(to),
+				};
+			},
 			setSearchMatches() {
 				// Painted decorations have no jsdom equivalent.
 			},
@@ -118,6 +158,10 @@ export function markdownEditorModuleMock() {
 				placeholder={placeholder}
 				readOnly={readOnly}
 				className={className}
+				style={{
+					...(fontFamily ? { fontFamily } : {}),
+					...(baseFontPx ? { fontSize: `${baseFontPx}px` } : {}),
+				}}
 				onChange={(e) => onChange?.(e.target.value)}
 				onKeyDown={(e) => onKeyDown?.(e.nativeEvent)}
 				onPaste={(e) => onPaste?.(e.nativeEvent as ClipboardEvent)}

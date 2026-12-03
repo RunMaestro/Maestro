@@ -116,6 +116,8 @@ export function buildWorktreeSession(params: BuildWorktreeSessionParams): Sessio
 		activeTerminalTabId: null,
 		unifiedTabOrder: [{ type: 'ai' as const, id: initialTabId }],
 		unifiedClosedTabHistory: [],
+		tabGroups: [],
+		activeGroupId: null,
 		customPath: params.parentSession.customPath,
 		customArgs: params.parentSession.customArgs,
 		customEnvVars: params.parentSession.customEnvVars,
@@ -125,8 +127,38 @@ export function buildWorktreeSession(params: BuildWorktreeSessionParams): Sessio
 		customModel: params.parentSession.customModel,
 		// New model inherits these; legacy does not
 		customContextWindow: isLegacy ? undefined : params.parentSession.customContextWindow,
+		// Provenance travels WITH the value it describes (finding AD1). Copying
+		// the number alone would demote a parent's deliberate budget to unknown
+		// provenance in the worktree, so a provider report would override it there
+		// while still being outranked in the parent - the same agent's gauge,
+		// timeline and compaction threshold disagreeing across a worktree split.
+		contextWindowSource: isLegacy ? undefined : params.parentSession.contextWindowSource,
 		nudgeMessage: isLegacy ? undefined : params.parentSession.nudgeMessage,
 		newSessionMessage: isLegacy ? undefined : params.parentSession.newSessionMessage,
 		autoRunFolderPath: isLegacy ? undefined : params.parentSession.autoRunFolderPath,
 	} as Session;
+}
+
+/**
+ * Record that worktree agents were just added to the Left Bar, in the stats
+ * `session_lifecycle` table. Call it once the agents are in the store, with the
+ * agents that were added.
+ *
+ * Every other creation path (new agent, wizard, CLI, Symphony) records its row;
+ * worktree agents never did, so the Usage Dashboard's "Agents Over Time" could
+ * not see a worktree agent once it was deleted, and undercounted every day it
+ * existed. A repeat row for one id is harmless: the timeline keeps one lifespan
+ * per agent.
+ */
+export function recordWorktreeAgentsCreated(sessions: readonly Session[]): void {
+	for (const session of sessions) {
+		void window.maestro.stats.recordSessionCreated({
+			sessionId: session.id,
+			agentType: session.toolType,
+			projectPath: session.cwd,
+			createdAt: session.createdAt || Date.now(),
+			isRemote: Boolean(session.sessionSshRemoteConfig?.enabled),
+			isWorktree: true,
+		});
+	}
 }

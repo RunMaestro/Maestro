@@ -56,6 +56,8 @@ vi.mock('@xterm/xterm', () => ({
 			mockTerminalInstances.push(this);
 		}
 
+		parser = { registerOscHandler: vi.fn(() => ({ dispose: vi.fn() })) };
+
 		loadAddon = vi.fn();
 		registerLinkProvider = vi.fn(() => ({ dispose: vi.fn() }));
 		attachCustomKeyEventHandler = vi.fn();

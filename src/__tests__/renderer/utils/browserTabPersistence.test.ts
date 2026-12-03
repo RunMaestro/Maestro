@@ -5,8 +5,12 @@ import {
 	getBrowserTabLabel,
 	getBrowserTabPartition,
 	getBrowserTabTitle,
+	getEphemeralBrowserTabPartition,
 	getSafeBrowserTabPartition,
+	isEphemeralBrowserTab,
+	isHttpBrowserTabUrl,
 	normalizeBrowserTabUrl,
+	rehydrateBrowserTab,
 	sanitizeBrowserTabForPersistence,
 	resolveBrowserTabNavigationTarget,
 	toWebviewSrc,
@@ -102,6 +106,28 @@ describe('browserTabPersistence', () => {
 
 		it('uses the default new-tab title for about:blank without a page title', () => {
 			expect(getBrowserTabTitle(DEFAULT_BROWSER_TAB_URL, '')).toBe(DEFAULT_BROWSER_TAB_TITLE);
+		});
+
+		describe('isHttpBrowserTabUrl', () => {
+			it('accepts http and https URLs', () => {
+				expect(isHttpBrowserTabUrl('http://example.com')).toBe(true);
+				expect(isHttpBrowserTabUrl('https://example.com/docs?q=1')).toBe(true);
+			});
+
+			it('rejects dangerous and non-http schemes', () => {
+				// eslint-disable-next-line no-script-url
+				expect(isHttpBrowserTabUrl('javascript:alert(1)')).toBe(false);
+				expect(isHttpBrowserTabUrl('data:text/html,<script>1</script>')).toBe(false);
+				expect(isHttpBrowserTabUrl('file:///etc/passwd')).toBe(false);
+				expect(isHttpBrowserTabUrl(DEFAULT_BROWSER_TAB_URL)).toBe(false);
+			});
+
+			it('rejects empty and unparseable values', () => {
+				expect(isHttpBrowserTabUrl('')).toBe(false);
+				expect(isHttpBrowserTabUrl(null)).toBe(false);
+				expect(isHttpBrowserTabUrl(undefined)).toBe(false);
+				expect(isHttpBrowserTabUrl('not a url')).toBe(false);
+			});
 		});
 
 		describe('getBrowserTabLabel', () => {
@@ -215,6 +241,112 @@ describe('browserTabPersistence', () => {
 				title: DEFAULT_BROWSER_TAB_TITLE,
 				partition: 'persist:maestro-browser-session-session-2',
 				favicon: null,
+			});
+		});
+
+		it('keeps Design Mode across a restart, and only as a literal true', () => {
+			const tab: BrowserTab = {
+				id: 'browser-3',
+				url: 'https://example.com',
+				title: 'Example',
+				createdAt: 1,
+				canGoBack: false,
+				canGoForward: false,
+				isLoading: false,
+			};
+			// Sticky per tab: the user's choice, not guest runtime state.
+			expect(
+				rehydrateBrowserTab(
+					sanitizeBrowserTabForPersistence({ ...tab, designMode: true }, 's1'),
+					's1'
+				).designMode
+			).toBe(true);
+			expect(sanitizeBrowserTabForPersistence(tab, 's1')).not.toHaveProperty('designMode');
+			expect(
+				sanitizeBrowserTabForPersistence({ ...tab, designMode: false }, 's1')
+			).not.toHaveProperty('designMode');
+			// A damaged store value is dropped, not read as truthy.
+			const damaged = { ...tab, designMode: 'false' } as unknown as BrowserTab;
+			expect(sanitizeBrowserTabForPersistence(damaged, 's1')).not.toHaveProperty('designMode');
+		});
+
+		it('keeps a viewport preset across a restart, and only a real one', () => {
+			const tab: BrowserTab = {
+				id: 'browser-4',
+				url: 'https://example.com',
+				title: 'Example',
+				createdAt: 1,
+				canGoBack: false,
+				canGoForward: false,
+				isLoading: false,
+			};
+			// The user's choice for this tab, not guest runtime state.
+			for (const preset of ['desktop', 'laptop', 'tablet', 'phone'] as const) {
+				expect(
+					rehydrateBrowserTab(
+						sanitizeBrowserTabForPersistence({ ...tab, viewportPreset: preset }, 's1'),
+						's1'
+					).viewportPreset
+				).toBe(preset);
+			}
+			// Fit is what an unset preset means, so it is not stored.
+			expect(sanitizeBrowserTabForPersistence(tab, 's1')).not.toHaveProperty('viewportPreset');
+			expect(
+				sanitizeBrowserTabForPersistence({ ...tab, viewportPreset: 'fit' }, 's1')
+			).not.toHaveProperty('viewportPreset');
+			// A damaged store value is dropped rather than shown at a width nobody chose.
+			for (const damaged of ['wide', '390', 390, null, {}, true]) {
+				expect(
+					sanitizeBrowserTabForPersistence(
+						{ ...tab, viewportPreset: damaged } as unknown as BrowserTab,
+						's1'
+					)
+				).not.toHaveProperty('viewportPreset');
+			}
+			// A hand-edited store with the right name in the wrong case is repaired.
+			expect(
+				sanitizeBrowserTabForPersistence(
+					{ ...tab, viewportPreset: 'Tablet' } as unknown as BrowserTab,
+					's1'
+				).viewportPreset
+			).toBe('tablet');
+		});
+
+		describe('ephemeral (incognito) partitions', () => {
+			const baseTab: BrowserTab = {
+				id: 'browser-eph',
+				url: 'https://example.com',
+				title: 'Example',
+				createdAt: 1,
+				canGoBack: false,
+				canGoForward: false,
+				isLoading: false,
+			};
+
+			it('mints partitions that satisfy the main-process clear/attach gates', () => {
+				// Must match EPHEMERAL_BROWSER_TAB_PARTITION_PATTERN in
+				// src/main/ipc/handlers/browser-session.ts (and the will-attach-webview
+				// allowlist): a minted incognito partition that fails those gates would
+				// make ephemeral tabs unattachable/unclearable.
+				const partition = getEphemeralBrowserTabPartition(' My Session/1! ');
+				expect(partition).toMatch(/^maestro-ephemeral-[A-Za-z0-9_-]+-[a-z0-9]{8}$/);
+				// No persist: scheme - Electron must keep the data in memory only.
+				expect(partition.startsWith('persist:')).toBe(false);
+			});
+
+			it('mints a distinct partition per call so incognito tabs never share state', () => {
+				expect(getEphemeralBrowserTabPartition('s')).not.toBe(getEphemeralBrowserTabPartition('s'));
+			});
+
+			it('isEphemeralBrowserTab recognizes the flag OR the partition prefix', () => {
+				expect(isEphemeralBrowserTab({ ...baseTab, ephemeral: true })).toBe(true);
+				expect(
+					isEphemeralBrowserTab({ ...baseTab, partition: 'maestro-ephemeral-s-a1b2c3d4' })
+				).toBe(true);
+				expect(
+					isEphemeralBrowserTab({ ...baseTab, partition: 'persist:maestro-browser-session-s' })
+				).toBe(false);
+				expect(isEphemeralBrowserTab(baseTab)).toBe(false);
 			});
 		});
 	});

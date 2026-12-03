@@ -20,11 +20,10 @@ export interface SimpleResult {
 }
 
 /** Send one command to the desktop and return the typed result. */
-export async function sendSimpleCommand(
-	payload: Record<string, unknown>,
-	responseType: string
-): Promise<SimpleResult> {
-	return withMaestroClient((client) => client.sendCommand<SimpleResult>(payload, responseType));
+export async function sendSimpleCommand<
+	T extends Pick<SimpleResult, 'success' | 'error'> = SimpleResult,
+>(payload: Record<string, unknown>, responseType: string): Promise<T> {
+	return withMaestroClient((client) => client.sendCommand<T>(payload, responseType));
 }
 
 /**
@@ -54,8 +53,19 @@ export function failCommand(message: string, json?: boolean): never {
 /** Report a `{ success }` result: success line, or error + exit(1) on failure. */
 export function reportResult(
 	result: SimpleResult,
-	options: { json?: boolean; successMessage: string; jsonExtra?: Record<string, unknown> }
+	options: {
+		json?: boolean;
+		successMessage: string;
+		jsonExtra?: Record<string, unknown>;
+		/** Commands returning a live snapshot preserve it on success and failure. */
+		jsonResult?: Record<string, unknown>;
+	}
 ): void {
+	if (options.json && options.jsonResult) {
+		console.log(JSON.stringify(options.jsonResult));
+		if (!result.success) process.exit(1);
+		return;
+	}
 	if (result.success) {
 		if (options.json) {
 			console.log(JSON.stringify({ success: true, ...options.jsonExtra }));
@@ -75,6 +85,24 @@ export function resolveAgentOrFail(agentId: string, json?: boolean): string {
 	} catch (error) {
 		return failCommand(error instanceof Error ? error.message : String(error), json);
 	}
+}
+
+/**
+ * The agent a verb acts on: `agentHint` (ID, prefix or name) when given, else
+ * the agent the desktop has selected. Not the first stored agent, which is
+ * what `resolveSessionId` falls back to: use this where acting on an agent the
+ * user is not looking at would do visible harm (a composer, the tab on screen).
+ *
+ * Throws when the hint resolves to nothing, or when there is no hint and the
+ * desktop never recorded a selection; `whose` finishes that message, as in
+ * `whose composer you mean`.
+ */
+export function resolveAgentOrActive(agentHint: string | undefined, whose: string): string {
+	const agentId = agentHint ? resolveAgentId(agentHint) : readActiveAgentId();
+	if (!agentId) {
+		throw new Error(`No active agent recorded. Pass --agent <id> to say ${whose}.`);
+	}
+	return agentId;
 }
 
 /**
@@ -110,12 +138,7 @@ export async function resolveTabEntry(tabId: string, agentHint?: string): Promis
 	const list = await listDesktopTabs();
 
 	if (tabId.trim().toLowerCase() === ACTIVE_TAB_KEYWORD) {
-		const agentId = agentHint ? resolveAgentId(agentHint) : readActiveAgentId();
-		if (!agentId) {
-			throw new Error(
-				'No active agent recorded. Pass --agent <id> to say whose active tab you mean.'
-			);
-		}
+		const agentId = resolveAgentOrActive(agentHint, 'whose active tab you mean');
 		const active = list.find((t) => t.agentId === agentId && t.active);
 		if (active) return active;
 		// An agent whose activeTabId points at a terminal / file tab has no active

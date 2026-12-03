@@ -14,13 +14,21 @@
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { app } from 'electron';
-import { atomicWriteText, createKeyedWriteQueue } from './utils/atomic-json-store';
+import { atomicWriteFile, createKeyedWriteQueue } from './utils/atomic-json-store';
 import {
 	TERMINAL_SCROLLBACK_MAX_CHARS,
 	isValidTerminalScrollbackKey,
 } from '../shared/terminalScrollback';
 
 const FILE_EXTENSION = '.ansi';
+
+/** `<key>.ansi` or its in-flight temp `<key>.ansi.<pid>.<seq>.tmp`. */
+const SCROLLBACK_FILE_PATTERN = /^(.+)\.ansi(?:\.\d+\.\d+\.tmp)?$/;
+
+/** The tab key a file in the scrollback directory belongs to, or null for a stray file. */
+function scrollbackKeyOfFile(name: string): string | null {
+	return SCROLLBACK_FILE_PATTERN.exec(name)?.[1] ?? null;
+}
 
 const writeQueue = createKeyedWriteQueue();
 
@@ -49,7 +57,7 @@ export async function saveTerminalScrollback(key: string, data: string): Promise
 			return true;
 		}
 		await fsp.mkdir(scrollbackDir(), { recursive: true });
-		await atomicWriteText(scrollbackPath(key), data);
+		await atomicWriteFile(scrollbackPath(key), data);
 		return true;
 	});
 }
@@ -83,10 +91,9 @@ export async function pruneTerminalScrollback(keepKeys: readonly string[]): Prom
 	}
 	let removed = 0;
 	for (const name of names) {
-		// `<key>.ansi.tmp` is atomicWriteText's temp file; one for a kept key may
-		// be a write in flight, so it is left alone along with the snapshot.
-		const base = name.endsWith('.tmp') ? name.slice(0, -'.tmp'.length) : name;
-		const key = base.endsWith(FILE_EXTENSION) ? base.slice(0, -FILE_EXTENSION.length) : null;
+		// `<key>.ansi.<pid>.<seq>.tmp` is atomicWriteFile's temp file; one for a
+		// kept key may be a write in flight, so it is left alone with the snapshot.
+		const key = scrollbackKeyOfFile(name);
 		if (key !== null && keep.has(key)) continue;
 		await writeQueue.enqueue(key ?? name, () =>
 			fsp.rm(path.join(scrollbackDir(), name), { force: true })

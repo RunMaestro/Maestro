@@ -31,7 +31,6 @@ import {
 	generateTerminalProseStyles,
 	generateInlineWizardPreviewProseStyles,
 	generateDiffViewStyles,
-	createWizardBubbleMarkdownComponents,
 	createReleaseNotesMarkdownComponents,
 	createMarkdownComponents,
 	REMARK_GFM_PLUGINS,
@@ -191,7 +190,7 @@ describe('generateProseStyles', () => {
 			const css = generateProseStyles({ theme: mockTheme, compactSpacing: true });
 			// Compact heading margin is 0.25em 0
 			expect(css).toContain(
-				`.prose h1 { color: ${mockTheme.colors.textMain}; font-size: 2em; font-weight: bold; margin: 0.25em 0 !important`
+				`.prose h1 { color: ${mockTheme.colors.textMain}; --maestro-heading-h1-scaled-size: calc(var(--maestro-heading-h1-size) * var(--fp-font-scale, 1)); font-size: var(--maestro-heading-h1-scaled-size, 2em); font-family: var(--maestro-heading-h1-font); font-weight: bold; margin: 0.25em 0 !important`
 			);
 		});
 
@@ -707,21 +706,6 @@ describe('shared markdown presets', () => {
 		expect(REMARK_GFM_PLUGINS.length).toBeGreaterThan(0);
 	});
 
-	it('should create wizard bubble markdown components', () => {
-		const components = createWizardBubbleMarkdownComponents(mockTheme);
-		expect(components.p).toBeDefined();
-		expect(components.ul).toBeDefined();
-		expect(components.ol).toBeDefined();
-		expect(components.li).toBeDefined();
-		expect(components.code).toBeDefined();
-		expect(components.pre).toBeDefined();
-		expect(components.a).toBeDefined();
-		expect(components.h1).toBeDefined();
-		expect(components.h2).toBeDefined();
-		expect(components.h3).toBeDefined();
-		expect(components.blockquote).toBeDefined();
-	});
-
 	it('should create release notes markdown components', () => {
 		const components = createReleaseNotesMarkdownComponents(mockTheme);
 		expect(components.h1).toBeDefined();
@@ -862,38 +846,6 @@ describe('createMarkdownComponents link handling', () => {
 });
 
 // ---------------------------------------------------------------------------
-// createWizardBubbleMarkdownComponents - link handling (#1060)
-// ---------------------------------------------------------------------------
-
-describe('createWizardBubbleMarkdownComponents link handling', () => {
-	beforeEach(() => {
-		mockOpenUrl.mockClear();
-	});
-
-	// Under the old `{ ctrlKey: e.ctrlKey }` code a metaKey-only click yielded
-	// ctrlKey:false, so this guard would fail. See bug #1060.
-	it('should translate Cmd-click (metaKey) into ctrlKey:true for openUrl', () => {
-		const components = createWizardBubbleMarkdownComponents(mockTheme);
-		const aComponent = components.a as any;
-
-		const element = aComponent({ href: 'https://example.com', children: 'link' });
-		const clickEvent = { preventDefault: vi.fn(), metaKey: true, ctrlKey: false } as any;
-		element.props.onClick(clickEvent);
-		expect(mockOpenUrl).toHaveBeenCalledWith('https://example.com', { ctrlKey: true });
-	});
-
-	it('should pass ctrlKey:false to openUrl on a plain click', () => {
-		const components = createWizardBubbleMarkdownComponents(mockTheme);
-		const aComponent = components.a as any;
-
-		const element = aComponent({ href: 'https://example.com', children: 'link' });
-		const clickEvent = { preventDefault: vi.fn(), metaKey: false, ctrlKey: false } as any;
-		element.props.onClick(clickEvent);
-		expect(mockOpenUrl).toHaveBeenCalledWith('https://example.com', { ctrlKey: false });
-	});
-});
-
-// ---------------------------------------------------------------------------
 // createReleaseNotesMarkdownComponents - link handling (#1060)
 // ---------------------------------------------------------------------------
 
@@ -951,19 +903,6 @@ describe('hex color swatch in inline code', () => {
 		const code = container.querySelector('code');
 		expect(code!.querySelector('span')).toBeNull();
 		expect(code!.textContent).toBe('console.log');
-	});
-
-	it('should render swatch in wizard bubble inline code', () => {
-		const components = createWizardBubbleMarkdownComponents(mockTheme);
-		const codeComponent = components.code as any;
-		const element = codeComponent({ children: '#8B3FFC' });
-		const children = React.Children.toArray(element.props.children);
-		// swatch (or null filtered) + text
-		const swatch = children.find(
-			(c: any) => c?.type === 'span' && c?.props?.style?.backgroundColor
-		) as React.ReactElement | undefined;
-		expect(swatch).toBeDefined();
-		expect(swatch!.props.style.backgroundColor).toBe('#8B3FFC');
 	});
 
 	it('should render swatch in release notes inline code', () => {
@@ -1126,5 +1065,34 @@ describe('createMarkdownComponents source-line passthrough', () => {
 		expect(render1('p').props.node).toBeUndefined();
 		expect(render1('li').props.node).toBeUndefined();
 		expect(render1('blockquote').props.node).toBeUndefined();
+	});
+});
+
+describe('heading typography variables', () => {
+	// Every prose stylesheet must read the H1-H6 overrides, and keep its own
+	// size as the fallback so nothing moves until the user customizes a level.
+	const sheets: Array<[string, string, string]> = [
+		['document prose', generateProseStyles({ theme: mockTheme }), '2em'],
+		['chat prose', generateTerminalProseStyles(mockTheme, '.terminal-output'), '2em'],
+		[
+			'streaming wizard preview',
+			generateInlineWizardPreviewProseStyles(mockTheme, '.streaming-preview', 'streaming'),
+			'1.75em',
+		],
+	];
+
+	it.each(sheets)('%s reads the H1 variables with its own fallback size', (_name, css, size) => {
+		expect(css).toContain(
+			`font-size: var(--maestro-heading-h1-scaled-size, ${size}); font-family: var(--maestro-heading-h1-font);`
+		);
+	});
+
+	it('document and chat prose cover all six levels', () => {
+		for (const [, css] of sheets.slice(0, 2)) {
+			for (const level of ['h1', 'h2', 'h3', 'h4', 'h5', 'h6']) {
+				expect(css).toContain(`var(--maestro-heading-${level}-scaled-size,`);
+				expect(css).toContain(`var(--maestro-heading-${level}-font)`);
+			}
+		}
 	});
 });

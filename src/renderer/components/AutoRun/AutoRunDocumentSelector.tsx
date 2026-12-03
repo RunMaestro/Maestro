@@ -21,10 +21,18 @@ import { getExplorerFileIcon } from '../../utils/theme';
 import { fuzzyMatchWithScore } from '../../utils/search';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
 import { useResizableModal } from '../../hooks/ui/useResizableModal';
+import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import { useResizableDropdownHeight } from '../../hooks/ui/useResizableDropdownHeight';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { ResizeHandles } from '../ui/ResizeHandles';
-import { aggregateFolderTaskCounts } from './documentTaskAggregation';
+import {
+	aggregateFolderTaskCounts,
+	formatTaskBadgeLabel,
+	toTaskBadgeStats,
+	widestTaskBadgeLabel,
+	type TaskBadgeStats,
+} from './documentTaskAggregation';
+import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
 
 // Module-level cache so the user's expand/collapse choices survive the dropdown
 // closing/reopening and the component remounting (e.g. switching agents) until
@@ -89,6 +97,10 @@ export const AutoRunDocumentSelector = forwardRef<
 	ref
 ) {
 	const [isOpen, setIsOpen] = useState(false);
+	// Phone: the row is the document dropdown alone. The three buttons beside it
+	// squeezed the selected name down to a couple of characters in a 390px
+	// drawer; "Change Folder..." is still in the dropdown's footer.
+	const phone = usePhoneLayout();
 	const [showCreateModal, setShowCreateModal] = useState(false);
 	const [newDocName, setNewDocName] = useState('');
 	const [isCreating, setIsCreating] = useState(false);
@@ -286,34 +298,38 @@ export const AutoRunDocumentSelector = forwardRef<
 		[documentTree, documentTaskCounts]
 	);
 
-	// Turn raw counts into the percentage/total pair the badge renders.
-	const toTaskStats = (counts: DocumentTaskCount | undefined) => {
-		if (!counts || counts.total === 0) return null;
-		return {
-			pct: Math.round((counts.completed / counts.total) * 100),
-			total: counts.total,
-		};
-	};
-
 	// Get percentage and total task count for a document
-	const getTaskStats = (docPath: string): { pct: number; total: number } | null =>
-		toTaskStats(documentTaskCounts?.get(docPath));
+	const getTaskStats = (docPath: string): TaskBadgeStats | null =>
+		toTaskBadgeStats(documentTaskCounts?.get(docPath));
 
 	// Same, for a folder: the sum of every document in its subtree.
-	const getFolderTaskStats = (folderPath: string): { pct: number; total: number } | null =>
-		toTaskStats(folderTaskCounts.get(folderPath));
+	const getFolderTaskStats = (folderPath: string): TaskBadgeStats | null =>
+		toTaskBadgeStats(folderTaskCounts.get(folderPath));
+
+	// Every badge takes the width of the longest label, so their edges line up
+	// down the list.
+	const widestBadgeLabel = useMemo(
+		() => widestTaskBadgeLabel([documentTaskCounts, folderTaskCounts]),
+		[documentTaskCounts, folderTaskCounts]
+	);
 
 	// Pill badge showing "{pct}% ({total})" - rendered next to file entries in
-	// the dropdown list. Green when 100% complete, dim accent otherwise.
-	const renderTaskBadge = (stats: { pct: number; total: number }, extraClass = '') => (
+	// the dropdown list. Green when 100% complete, dim accent otherwise. The
+	// badge is a one-cell grid holding the label and an invisible copy of the
+	// widest label, so the browser sizes every badge to the widest one in
+	// whatever font is active.
+	const renderTaskBadge = (stats: TaskBadgeStats, extraClass = '') => (
 		<span
-			className={`shrink-0 text-xs px-1.5 py-0.5 rounded ${extraClass}`.trim()}
+			className={`shrink-0 inline-grid justify-items-center tabular-nums text-xs px-1.5 py-0.5 rounded ${extraClass}`.trim()}
 			style={{
 				backgroundColor: stats.pct === 100 ? theme.colors.success : theme.colors.accentDim,
 				color: stats.pct === 100 ? '#000' : theme.colors.textDim,
 			}}
 		>
-			{stats.pct}% ({stats.total})
+			<span className="col-start-1 row-start-1">{formatTaskBadgeLabel(stats)}</span>
+			<span className="col-start-1 row-start-1 invisible" aria-hidden="true" data-badge-sizer>
+				{widestBadgeLabel}
+			</span>
 		</span>
 	);
 
@@ -511,10 +527,9 @@ export const AutoRunDocumentSelector = forwardRef<
 						<div
 							ref={dropdownHeight.panelRef}
 							data-testid="autorun-document-dropdown"
-							className="absolute top-full left-0 mt-1 rounded shadow-lg overflow-hidden z-50 flex flex-col"
+							className="absolute top-full left-0 mt-1 rounded overflow-hidden z-50 flex flex-col"
 							style={{
-								backgroundColor: theme.colors.bgSidebar,
-								border: `1px solid ${theme.colors.border}`,
+								...elevatedSurfaceStyle(theme),
 								maxHeight: `${dropdownHeight.maxHeight}px`,
 								minWidth: '100%',
 								width: 'calc(100% + 120px)', // Extend under the +, refresh, and folder buttons
@@ -651,45 +666,49 @@ export const AutoRunDocumentSelector = forwardRef<
 					)}
 				</div>
 
-				{/* Create New Document Button */}
-				<button
-					onClick={() => setShowCreateModal(true)}
-					className="inline-flex h-10 min-w-10 items-center justify-center p-2 rounded transition-colors hover:bg-white/10 shrink-0"
-					style={{
-						color: theme.colors.textDim,
-						border: `1px solid ${theme.colors.border}`,
-					}}
-					title="Create new document"
-				>
-					<Plus className="w-4 h-4" />
-				</button>
+				{!phone && (
+					<>
+						{/* Create New Document Button */}
+						<button
+							onClick={() => setShowCreateModal(true)}
+							className="inline-flex h-10 min-w-10 items-center justify-center p-2 rounded transition-colors hover:bg-white/10 shrink-0"
+							style={{
+								color: theme.colors.textDim,
+								border: `1px solid ${theme.colors.border}`,
+							}}
+							title="Create new document"
+						>
+							<Plus className="w-4 h-4" />
+						</button>
 
-				{/* Refresh Button */}
-				<button
-					onClick={onRefresh}
-					disabled={isLoading}
-					className={`inline-flex h-10 min-w-10 items-center justify-center p-2 rounded transition-colors hover:bg-white/10 shrink-0 ${isLoading ? 'opacity-50 cursor-not-allowed' : ''}`}
-					style={{
-						color: theme.colors.textDim,
-						border: `1px solid ${theme.colors.border}`,
-					}}
-					title="Refresh document list"
-				>
-					<RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} />
-				</button>
+						{/* Refresh Button */}
+						<button
+							onClick={onRefresh}
+							disabled={isLoading}
+							className={`inline-flex h-10 min-w-10 items-center justify-center p-2 rounded transition-colors hover:bg-white/10 shrink-0 ${isLoading ? 'opacity-50 cursor-not-allowed' : ''}`}
+							style={{
+								color: theme.colors.textDim,
+								border: `1px solid ${theme.colors.border}`,
+							}}
+							title="Refresh document list"
+						>
+							<RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} />
+						</button>
 
-				{/* Change Folder Button */}
-				<button
-					onClick={onChangeFolder}
-					className="inline-flex h-10 min-w-10 items-center justify-center p-2 rounded transition-colors hover:bg-white/10 shrink-0"
-					style={{
-						color: theme.colors.textDim,
-						border: `1px solid ${theme.colors.border}`,
-					}}
-					title="Change folder"
-				>
-					<FolderOpen className="w-4 h-4" />
-				</button>
+						{/* Change Folder Button */}
+						<button
+							onClick={onChangeFolder}
+							className="inline-flex h-10 min-w-10 items-center justify-center p-2 rounded transition-colors hover:bg-white/10 shrink-0"
+							style={{
+								color: theme.colors.textDim,
+								border: `1px solid ${theme.colors.border}`,
+							}}
+							title="Change folder"
+						>
+							<FolderOpen className="w-4 h-4" />
+						</button>
+					</>
+				)}
 			</div>
 
 			{/* Create New Document Modal */}

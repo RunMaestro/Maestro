@@ -9,7 +9,7 @@
  * - Runs as the first working account among the user's own agents (with a
  *   picker to override), falling through to the next when a first turn fails
  * - Chat interface with progress bar
- * - Screenshot drag-and-drop
+ * - Screenshot drag-and-drop and clipboard paste
  * - Support package opt-in
  * - GH CLI availability check
  */
@@ -26,8 +26,12 @@ import {
 	PlusCircle,
 	Check,
 	Copy,
+	Save,
+	Gauge,
 	Terminal,
 } from 'lucide-react';
+import { formatSize } from '../../shared/formatters';
+import { useUIStore } from '../stores/uiStore';
 import { Spinner } from './ui/Spinner';
 import { AccountPill, ghAccountLabel } from './ui/AccountPill';
 import { GitHubLoginModal } from './GitHubLoginModal';
@@ -38,13 +42,14 @@ import type { Theme, Session } from '../types';
 import {
 	FeedbackConversationManager,
 	getConfidenceColor,
+	resolveFeedbackSubmission,
 	type FeedbackDiagnostic,
 	type FeedbackMessage,
 	type FeedbackParsedResponse,
 } from '../services/feedbackConversation';
 import { openUrl } from '../utils/openUrl';
 import { captureException } from '../utils/sentry';
-import { useFeedbackDraftStore } from '../stores/feedbackDraftStore';
+import { useFeedbackDraftStore, type FeedbackDraft } from '../stores/feedbackDraftStore';
 import { useAutosizeTextarea } from '../hooks/ui/useAutosizeTextarea';
 import { KEYSTROKE_TEXTAREA_MAX_HEIGHT } from '../utils/textareaSizing';
 import {
@@ -54,10 +59,12 @@ import {
 } from '../../shared/feedbackAccounts';
 import {
 	type FeedbackAuthResponse,
+	feedbackReportFingerprint,
 	MAX_FEEDBACK_ATTACHMENTS as MAX_ATTACHMENTS,
 	MAX_FEEDBACK_ATTACHMENT_BYTES as MAX_ATTACHMENT_BYTES,
 	type FeedbackIssueMatch,
 } from '../../shared/feedback';
+import { fileTimestampSlug } from '../../shared/formatters';
 
 // ============================================================================
 // Constants
@@ -111,6 +118,13 @@ interface FeedbackChatViewProps {
 	onSubmitSuccess: (sessionId: string) => void;
 	/** Called when the view's desired modal width changes */
 	onWidthChange?: (width: number) => void;
+	/** When set, hydrate the view from this persisted draft on mount */
+	resumeDraftId?: string | null;
+	/**
+	 * Minimize the modal (keeping the draft) so the user can reproduce an issue.
+	 * Invoked when a performance-trace recording starts.
+	 */
+	onRequestMinimize?: () => void;
 }
 
 // ============================================================================
@@ -119,7 +133,22 @@ interface FeedbackChatViewProps {
 
 type ExistingIssue = FeedbackIssueMatch;
 
-export function FeedbackChatView({ theme, onCancel, onWidthChange }: FeedbackChatViewProps) {
+export function FeedbackChatView({
+	theme,
+	onCancel,
+	onWidthChange,
+	resumeDraftId,
+	onRequestMinimize,
+}: FeedbackChatViewProps) {
+	// Resolve the draft to resume exactly once, at mount, so initial state can
+	// be seeded synchronously before the auto-start effect picks an agent.
+	const resumeDraftRef = useRef<FeedbackDraft | null>(
+		resumeDraftId
+			? (useFeedbackDraftStore.getState().drafts.find((d) => d.id === resumeDraftId) ?? null)
+			: null
+	);
+	const resumeDraft = resumeDraftRef.current;
+
 	// --- State ---
 	const [step, setStep] = useState<'gh-check' | 'chat' | 'matching' | 'submitting' | 'done'>(
 		'gh-check'
@@ -152,21 +181,49 @@ export function FeedbackChatView({ theme, onCancel, onWidthChange }: FeedbackCha
 	);
 	const [agentsLoaded, setAgentsLoaded] = useState(false);
 	const [agentsDetectError, setAgentsDetectError] = useState<string | null>(null);
-	const [messages, setMessages] = useState<FeedbackMessage[]>([]);
-	const [inputValue, setInputValue] = useState('');
+	const [messages, setMessages] = useState<FeedbackMessage[]>(() => resumeDraft?.messages ?? []);
+	const [inputValue, setInputValue] = useState(() => resumeDraft?.inputDraft ?? '');
 	const [isLoading, setIsLoading] = useState(false);
-	const [confidence, setConfidence] = useState(0);
-	const [isReady, setIsReady] = useState(false);
-	const [lastResponse, setLastResponse] = useState<FeedbackParsedResponse | null>(null);
-	const [attachments, setAttachments] = useState<FeedbackAttachment[]>([]);
+	const [confidence, setConfidence] = useState(() => resumeDraft?.confidence ?? 0);
+	const [isReady, setIsReady] = useState(() => resumeDraft?.lastResponse?.ready ?? false);
+	const [lastResponse, setLastResponse] = useState<FeedbackParsedResponse | null>(
+		() => resumeDraft?.lastResponse ?? null
+	);
+	const [attachments, setAttachments] = useState<FeedbackAttachment[]>(
+		() => resumeDraft?.attachments ?? []
+	);
 	const [isDragging, setIsDragging] = useState(false);
-	const [includeDebugPackage, setIncludeDebugPackage] = useState(false);
+	const [includeDebugPackage, setIncludeDebugPackage] = useState(
+		() => resumeDraft?.includeDebugPackage ?? false
+	);
+	// --- Performance trace capture ---
+	const [isTracing, setIsTracing] = useState(false); // recording in flight
+	const [traceBusy, setTraceBusy] = useState(false); // stopping/bundling
+	const [tracePath, setTracePath] = useState<string | null>(null); // captured temp zip
+	const [traceSizeBytes, setTraceSizeBytes] = useState(0);
+	const [traceError, setTraceError] = useState('');
+	const setProfilingActive = useUIStore((s) => s.setProfilingActive);
 	const [submitError, setSubmitError] = useState('');
+	// Parts of the report the main process had to drop so the issue could still
+	// be filed (a screenshot it could not upload, a support package it could not
+	// build). The issue exists; these say what is missing from it.
+	const [submitWarnings, setSubmitWarnings] = useState<string[]>([]);
+	// Identity of the report the user is looking at when they click Submit. Sent
+	// with the payload so the main process can refuse a report that changed in
+	// between, rather than filing something the user did not review.
+	const reviewedFingerprintRef = useRef<string | null>(null);
 	const [matchingIssues, setMatchingIssues] = useState<ExistingIssue[]>([]);
 	const [searchingIssues, setSearchingIssues] = useState(false);
 	const [subscribingTo, setSubscribingTo] = useState<number | null>(null);
 	const [createdIssueUrl, setCreatedIssueUrl] = useState<string | null>(null);
 	const [copiedUrl, setCopiedUrl] = useState(false);
+	const [isSavingDraft, setIsSavingDraft] = useState(false);
+	const [draftSaved, setDraftSaved] = useState(false);
+	// Subscribe so the live snapshot re-publishes with the freshly minted id
+	// after a save (preventing duplicate drafts) and so the editor can surface
+	// draft-save failures.
+	const activeDraftId = useFeedbackDraftStore((s) => s.activeDraftId);
+	const saveError = useFeedbackDraftStore((s) => s.saveError);
 	// Diagnostics the agent ran on this machine during the current turn. Cleared
 	// at the start of each send so the list always describes the turn in flight.
 	const [diagnostics, setDiagnostics] = useState<FeedbackDiagnostic[]>([]);
@@ -179,6 +236,13 @@ export function FeedbackChatView({ theme, onCancel, onWidthChange }: FeedbackCha
 	const inputRef = useRef<HTMLTextAreaElement>(null);
 	const fileInputRef = useRef<HTMLInputElement>(null);
 	const startedRef = useRef(false);
+	// Mirror trace state into refs so the unmount cleanup (empty-dep effect) can
+	// stop an in-flight recording / drop an unsubmitted temp trace without
+	// re-subscribing. submittedRef flips true once the report is sent, so we
+	// don't discard a trace the submit handler already consumed.
+	const isTracingRef = useRef(false);
+	const tracePathRef = useRef<string | null>(null);
+	const submittedRef = useRef(false);
 	// Set once any turn has been answered. Until then a failed turn falls through
 	// to the next account; after it, a failure is reported rather than silently
 	// moving the conversation to a different account.
@@ -242,7 +306,13 @@ export function FeedbackChatView({ theme, onCancel, onWidthChange }: FeedbackCha
 				if (mounted) {
 					setAccounts(result.accounts);
 					lastWorkingKeyRef.current = result.lastWorkingKey;
-					setActiveAccountKey(result.accounts.find(isFeedbackAccountUsable)?.key ?? null);
+					// A resumed draft keeps its provider when an account for it can
+					// still run; otherwise (or for a fresh chat) the first usable one.
+					const usable = result.accounts.filter(isFeedbackAccountUsable);
+					const resumed = resumeDraft
+						? usable.find((account) => account.toolType === resumeDraft.agentType)
+						: undefined;
+					setActiveAccountKey((resumed ?? usable[0])?.key ?? null);
 					setAgentsLoaded(true);
 				}
 			} catch (error) {
@@ -279,21 +349,46 @@ export function FeedbackChatView({ theme, onCancel, onWidthChange }: FeedbackCha
 		return () => {
 			managerRef.current.cleanup();
 			useFeedbackDraftStore.getState().reset();
+			// Never leave a recording running or a large temp trace behind when the
+			// modal is torn down. If the report was submitted, the main process
+			// already consumed and deleted the trace zip, so skip that path.
+			if (isTracingRef.current) {
+				setProfilingActive(false);
+				void window.maestro.debug
+					.stopProfilingToFile()
+					.then((r) => {
+						if (r?.path) void window.maestro.debug.discardTrace(r.path);
+					})
+					.catch(() => {});
+			}
+			if (tracePathRef.current && !submittedRef.current) {
+				void window.maestro.debug.discardTrace(tracePathRef.current);
+			}
 		};
-	}, []);
+	}, [setProfilingActive]);
+
+	// --- Resume bookkeeping: bind this editor to the resumed draft's id so
+	//     saves upsert (not duplicate), and consume the one-shot resume flag.
+	useEffect(() => {
+		if (!resumeDraft) return;
+		useFeedbackDraftStore.setState({ activeDraftId: resumeDraft.id });
+		useFeedbackDraftStore.getState().clearResume();
+	}, [resumeDraft]);
 
 	// --- Publish draft state so the sidebar Feedback button + close handler
-	//     know whether the user has work in progress. Closing parks a draft
+	//     know whether the user has work worth keeping. Closing parks a draft
 	//     rather than discarding it, so this counts anything the user would be
 	//     annoyed to retype: a sent message, text still sitting in the composer,
-	//     or staged screenshots. Once the issue is submitted (step === 'done')
-	//     there's nothing left to keep.
+	//     or staged screenshots. An in-flight recording or a captured-but-
+	//     unsubmitted trace counts too. Once the issue is submitted
+	//     (step === 'done') there's nothing left to keep.
 	useEffect(() => {
 		const hasSentMessage = messages.some((m) => m.role === 'user');
 		const hasUnsentWork = inputValue.trim().length > 0 || attachments.length > 0;
-		const hasDraft = (hasSentMessage || hasUnsentWork) && step !== 'done';
+		const hasTraceWork = isTracing || tracePath !== null;
+		const hasDraft = (hasSentMessage || hasUnsentWork || hasTraceWork) && step !== 'done';
 		useFeedbackDraftStore.getState().setHasDraft(hasDraft);
-	}, [messages, step, inputValue, attachments]);
+	}, [messages, attachments, inputValue, step, isTracing, tracePath]);
 
 	// --- Background issue search - fires after every agent response ---
 	const runIssueSearch = useCallback(async (query: string) => {
@@ -326,6 +421,34 @@ export function FeedbackChatView({ theme, onCancel, onWidthChange }: FeedbackCha
 			void runIssueSearch(query);
 		}
 	}, [lastResponse, runIssueSearch]);
+
+	// What a submit files right now, at any point in the interview.
+	const submission = useMemo(
+		() => resolveFeedbackSubmission(lastResponse, messages, isReady, confidence),
+		[lastResponse, messages, isReady, confidence]
+	);
+
+	// The exact payload a submit sends, built once so the fingerprint the user
+	// reviewed and the payload that is filed can never describe different reports.
+	const buildSubmitPayload = useCallback(() => {
+		if (!submission) return null;
+		return {
+			category: submission.category,
+			summary: submission.summary,
+			expectedBehavior: submission.structured.expectedBehavior,
+			actualBehavior: submission.structured.actualBehavior,
+			reproductionSteps: submission.structured.reproductionSteps || undefined,
+			additionalContext: submission.structured.additionalContext || undefined,
+			attachments: attachments.map((a) => ({ name: a.name, dataUrl: a.dataUrl })),
+			includeDebugPackage,
+			performanceTracePath: tracePath ?? undefined,
+		};
+	}, [submission, attachments, includeDebugPackage, tracePath]);
+
+	const currentFingerprint = useMemo(() => {
+		const payload = buildSubmitPayload();
+		return payload ? feedbackReportFingerprint(payload) : null;
+	}, [buildSubmitPayload]);
 
 	const usableAccounts = useMemo(() => accounts.filter(isFeedbackAccountUsable), [accounts]);
 	const activeAccount = useMemo(
@@ -477,12 +600,17 @@ export function FeedbackChatView({ theme, onCancel, onWidthChange }: FeedbackCha
 					summary: response.summary,
 				},
 			]);
-		} catch {
+		} catch (error) {
+			captureException(error, { extra: { source: 'FeedbackChatView.sendMessage' } });
+			const detail =
+				error instanceof Error && error.message
+					? error.message
+					: 'Something went wrong. Please try again.';
 			setMessages((prev) => [
 				...prev,
 				{
 					role: 'assistant',
-					content: 'Something went wrong. Please try again.',
+					content: detail,
 					timestamp: Date.now(),
 				},
 			]);
@@ -494,28 +622,37 @@ export function FeedbackChatView({ theme, onCancel, onWidthChange }: FeedbackCha
 
 	// --- Create new issue (skipping or after matching) ---
 	const createNewIssue = useCallback(async () => {
-		if (!lastResponse) return;
+		const payload = buildSubmitPayload();
+		if (!payload) return;
 		setStep('submitting');
 		setSubmitError('');
+		setSubmitWarnings([]);
 		setGhLoginRetry(null);
+
+		// The report the user reviewed when they clicked Submit. Kept across a
+		// gh-login retry so the retried report is the one they agreed to.
+		const reviewedFingerprint = reviewedFingerprintRef.current ?? currentFingerprint;
 
 		try {
 			const result = await window.maestro.feedback.submitConversation({
-				category: lastResponse.category,
-				summary: lastResponse.summary,
-				expectedBehavior: lastResponse.structured.expectedBehavior,
-				actualBehavior: lastResponse.structured.actualBehavior,
-				reproductionSteps: lastResponse.structured.reproductionSteps || undefined,
-				additionalContext: lastResponse.structured.additionalContext || undefined,
-				attachments: attachments.map((a) => ({ name: a.name, dataUrl: a.dataUrl })),
-				includeDebugPackage,
+				...payload,
+				reviewedFingerprint: reviewedFingerprint ?? undefined,
 			});
 
 			if (result.success) {
+				// The main process consumed and deleted the temp trace on success;
+				// mark it so the unmount cleanup doesn't try to discard it again.
+				if (tracePath) submittedRef.current = true;
+				setSubmitWarnings(result.warnings ?? []);
 				setCreatedIssueUrl(result.issueUrl ?? null);
 				setStep('done');
 			} else {
 				setSubmitError(result.error || 'Failed to submit feedback.');
+				setSubmitWarnings(result.warnings ?? []);
+				// The report changed since the review, or was already filed: let the
+				// next click review the report as it stands now. The main process
+				// still refuses a repeat of one it already filed.
+				reviewedFingerprintRef.current = currentFingerprint;
 				// gh refused in a way a fresh login fixes: offer it, then file again.
 				if (result.needsGhLogin) setGhLoginRetry(() => () => void createNewIssueRef.current?.());
 				setStep('chat');
@@ -524,13 +661,18 @@ export function FeedbackChatView({ theme, onCancel, onWidthChange }: FeedbackCha
 			setSubmitError(error instanceof Error ? error.message : 'Submission failed.');
 			setStep('chat');
 		}
-	}, [lastResponse, attachments, includeDebugPackage]);
+	}, [buildSubmitPayload, currentFingerprint, tracePath]);
 	const createNewIssueRef = useRef<typeof createNewIssue | null>(null);
 	createNewIssueRef.current = createNewIssue;
 
-	// --- Submit: always search first, then show matches or create ---
+	// --- Submit: always search first, then show matches or create. Never gated
+	//     on the agent's understanding - "Submit now" files whatever is gathered.
 	const searchAndSubmit = useCallback(async () => {
-		if (!lastResponse || !isReady) return;
+		if (!submission) return;
+		// Freeze what the user is looking at; if the report changes while the
+		// duplicate search runs, the main process refuses it instead of filing a
+		// report they never reviewed.
+		reviewedFingerprintRef.current = currentFingerprint;
 		setSubmitError('');
 		setStep('matching');
 
@@ -546,7 +688,7 @@ export function FeedbackChatView({ theme, onCancel, onWidthChange }: FeedbackCha
 		}
 
 		// Search hasn't run yet (race condition) - run it now
-		const query = lastResponse.summary || lastResponse.structured.expectedBehavior;
+		const query = submission.summary || submission.structured.expectedBehavior;
 		if (query) {
 			await runIssueSearch(query);
 			// After search: if matches were found, the matching UI is already showing them.
@@ -555,7 +697,14 @@ export function FeedbackChatView({ theme, onCancel, onWidthChange }: FeedbackCha
 			// No query available - create directly
 			await createNewIssue();
 		}
-	}, [lastResponse, isReady, matchingIssues, searchingIssues, runIssueSearch, createNewIssue]);
+	}, [
+		submission,
+		matchingIssues,
+		searchingIssues,
+		runIssueSearch,
+		createNewIssue,
+		currentFingerprint,
+	]);
 
 	// --- Auto-proceed from matching step when search completes with no results ---
 	useEffect(() => {
@@ -569,7 +718,7 @@ export function FeedbackChatView({ theme, onCancel, onWidthChange }: FeedbackCha
 	// --- Subscribe to an existing issue ---
 	const subscribeToIssue = useCallback(
 		async (issue: ExistingIssue) => {
-			if (!lastResponse) return;
+			if (!submission) return;
 			setSubscribingTo(issue.number);
 			setSubmitError('');
 			setGhLoginRetry(null);
@@ -579,14 +728,14 @@ export function FeedbackChatView({ theme, onCancel, onWidthChange }: FeedbackCha
 				const comment = [
 					`**Related feedback from Maestro in-app:**`,
 					'',
-					lastResponse.structured.expectedBehavior
-						? `**${lastResponse.category === 'bug_report' ? 'Expected' : 'Desired outcome'}:** ${lastResponse.structured.expectedBehavior}`
+					submission.structured.expectedBehavior
+						? `**${submission.category === 'bug_report' ? 'Expected' : 'Desired outcome'}:** ${submission.structured.expectedBehavior}`
 						: null,
-					lastResponse.structured.actualBehavior
-						? `**${lastResponse.category === 'bug_report' ? 'Actual behavior' : 'Details'}:** ${lastResponse.structured.actualBehavior}`
+					submission.structured.actualBehavior
+						? `**${submission.category === 'bug_report' ? 'Actual behavior' : 'Details'}:** ${submission.structured.actualBehavior}`
 						: null,
-					lastResponse.structured.additionalContext
-						? `**Context:** ${lastResponse.structured.additionalContext}`
+					submission.structured.additionalContext
+						? `**Context:** ${submission.structured.additionalContext}`
 						: null,
 				]
 					.filter(Boolean)
@@ -607,7 +756,7 @@ export function FeedbackChatView({ theme, onCancel, onWidthChange }: FeedbackCha
 				setSubscribingTo(null);
 			}
 		},
-		[lastResponse]
+		[submission]
 	);
 	const subscribeToIssueRef = useRef<typeof subscribeToIssue | null>(null);
 	subscribeToIssueRef.current = subscribeToIssue;
@@ -646,9 +795,103 @@ export function FeedbackChatView({ theme, onCancel, onWidthChange }: FeedbackCha
 		[attachments.length]
 	);
 
+	// Chromium names raw clipboard bitmap data "image.png", so every pasted
+	// screenshot would be listed (and titled in the issue) under the same name.
+	// Those get a timestamped name; a real file copied from Finder or Explorer
+	// keeps its own.
+	const handlePaste = useCallback(
+		(e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+			const images = Array.from(e.clipboardData.items)
+				.filter((item) => item.kind === 'file' && item.type.startsWith('image/'))
+				.map((item) => item.getAsFile())
+				.filter((f): f is File => f != null);
+			if (images.length === 0) return;
+			// The image is the paste; don't let a text flavor riding along with it
+			// (a file name, an image URL) land in the message as well.
+			e.preventDefault();
+			const stamp = fileTimestampSlug();
+			const named = images.map((file, i) => {
+				if (file.name && !/^image\.[a-z0-9]+$/i.test(file.name)) return file;
+				const ext = file.type.split('/')[1]?.split('+')[0] || 'png';
+				const suffix = images.length > 1 ? `-${i + 1}` : '';
+				return new File([file], `screenshot-${stamp}${suffix}.${ext}`, { type: file.type });
+			});
+			void addFiles(named);
+		},
+		[addFiles]
+	);
+
 	const removeAttachment = useCallback((id: string) => {
 		setAttachments((prev) => prev.filter((a) => a.id !== id));
 	}, []);
+
+	// --- Performance trace capture ---
+	// Keep refs in sync so the unmount cleanup can act on the latest values.
+	useEffect(() => {
+		isTracingRef.current = isTracing;
+		tracePathRef.current = tracePath;
+	}, [isTracing, tracePath]);
+
+	// Reconcile with the main-process recording singleton on mount: a recording
+	// may already be running (started here before a minimize, or via Cmd+K), in
+	// which case the control should show "Stop" instead of "Start".
+	useEffect(() => {
+		let mounted = true;
+		(async () => {
+			try {
+				const status = await window.maestro.debug.getProfilingStatus();
+				if (mounted && status.active) setIsTracing(true);
+			} catch {
+				// best-effort reconcile
+			}
+		})();
+		return () => {
+			mounted = false;
+		};
+	}, []);
+
+	const startTrace = useCallback(async () => {
+		setTraceError('');
+		try {
+			await window.maestro.debug.startProfiling();
+			setIsTracing(true);
+			setProfilingActive(true);
+			// Minimize so the user can reproduce the slow behavior; the recording
+			// keeps running in the main process. Reopening reconciles the Stop state.
+			onRequestMinimize?.();
+		} catch (e) {
+			setTraceError(e instanceof Error ? e.message : 'Failed to start recording.');
+		}
+	}, [onRequestMinimize, setProfilingActive]);
+
+	const stopTrace = useCallback(async () => {
+		setTraceBusy(true);
+		setTraceError('');
+		try {
+			const result = await window.maestro.debug.stopProfilingToFile();
+			setIsTracing(false);
+			setProfilingActive(false);
+			if (result.success && result.path) {
+				setTracePath(result.path);
+				setTraceSizeBytes(result.bundleSizeBytes);
+			} else {
+				setTraceError(result.error || 'Failed to capture the trace.');
+			}
+		} catch (e) {
+			setIsTracing(false);
+			setProfilingActive(false);
+			setTraceError(e instanceof Error ? e.message : 'Failed to capture the trace.');
+		} finally {
+			setTraceBusy(false);
+		}
+	}, [setProfilingActive]);
+
+	const removeTrace = useCallback(() => {
+		const path = tracePath;
+		setTracePath(null);
+		setTraceSizeBytes(0);
+		if (path) void window.maestro.debug.discardTrace(path);
+	}, [tracePath]);
 
 	// --- Key handler ---
 	const handleKeyDown = useCallback(
@@ -660,6 +903,67 @@ export function FeedbackChatView({ theme, onCancel, onWidthChange }: FeedbackCha
 		},
 		[sendMessage]
 	);
+
+	// --- Persisted draft helpers ---
+	const serializeDraft = useCallback((): FeedbackDraft => {
+		const firstUserMessage = messages.find((m) => m.role === 'user');
+		const rawName =
+			lastResponse?.summary || firstUserMessage?.content || inputValue || 'Untitled feedback';
+		const suggestedName = rawName.trim().slice(0, 60) || 'Untitled feedback';
+		const now = Date.now();
+		return {
+			id: activeDraftId ?? '',
+			suggestedName,
+			category: lastResponse?.category ?? 'general_feedback',
+			summary: lastResponse?.summary ?? '',
+			confidence,
+			// The provider the chat is running as, so a resume picks an account
+			// for the same provider.
+			agentType: activeAccount?.toolType ?? resumeDraft?.agentType ?? 'claude-code',
+			messages,
+			attachments,
+			inputDraft: inputValue,
+			includeDebugPackage,
+			createdAt: now,
+			updatedAt: now,
+			lastResponse,
+		};
+	}, [
+		messages,
+		attachments,
+		inputValue,
+		lastResponse,
+		confidence,
+		activeAccount,
+		resumeDraft,
+		includeDebugPackage,
+		activeDraftId,
+	]);
+
+	// Keep a live snapshot in the store so FeedbackModal can persist on
+	// minimize/close without reaching into this component's local state.
+	useEffect(() => {
+		const hasContent =
+			messages.some((m) => m.role === 'user') ||
+			attachments.length > 0 ||
+			inputValue.trim().length > 0;
+		useFeedbackDraftStore.getState().setActiveDraft(hasContent ? serializeDraft() : null);
+	}, [serializeDraft, messages, attachments, inputValue]);
+
+	const handleSaveDraft = useCallback(async () => {
+		setIsSavingDraft(true);
+		try {
+			const savedId = await useFeedbackDraftStore.getState().saveDraft(serializeDraft());
+			if (savedId !== null) {
+				setDraftSaved(true);
+				window.setTimeout(() => setDraftSaved(false), 2000);
+			}
+			// On failure the store sets `saveError`, surfaced as a banner below;
+			// do not flash "Saved" for a write that did not persist.
+		} finally {
+			setIsSavingDraft(false);
+		}
+	}, [serializeDraft]);
 
 	// ========================================================================
 	// Render
@@ -936,6 +1240,25 @@ export function FeedbackChatView({ theme, onCancel, onWidthChange }: FeedbackCha
 						</div>
 					)}
 
+					{submitWarnings.length > 0 && (
+						<ul
+							className="text-xs text-left space-y-1 px-3 py-2 rounded-lg border w-full"
+							style={{
+								borderColor: `${theme.colors.warning}40`,
+								backgroundColor: `${theme.colors.warning}10`,
+								color: theme.colors.warning,
+							}}
+							data-testid="feedback-submit-warnings"
+						>
+							{submitWarnings.map((warning) => (
+								<li key={warning} className="flex items-start gap-1.5">
+									<AlertCircle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+									<span>{warning}</span>
+								</li>
+							))}
+						</ul>
+					)}
+
 					<button
 						type="button"
 						onClick={onCancel}
@@ -1131,19 +1454,64 @@ export function FeedbackChatView({ theme, onCancel, onWidthChange }: FeedbackCha
 							</span>
 						)}
 						<div className="flex-1" />
-						{isReady && (
+						<button
+							type="button"
+							onClick={handleSaveDraft}
+							disabled={isSavingDraft || step === 'submitting'}
+							className="flex items-center gap-1.5 px-3 py-1 rounded text-xs font-bold transition-colors hover:opacity-90 disabled:opacity-40 shrink-0 border"
+							style={{
+								backgroundColor: theme.colors.bgMain,
+								color: theme.colors.textDim,
+								borderColor: theme.colors.border,
+							}}
+							title="Save this feedback as a resumable draft"
+						>
+							{isSavingDraft ? <Spinner size={12} /> : <Save className="w-3 h-3" />}
+							{draftSaved ? 'Saved' : 'Save draft'}
+						</button>
+						{/* Submitting is never gated on understanding: once the user has said
+						    anything, "Submit now" files what has been gathered so far, even
+						    while the agent is still mid-turn. */}
+						{submission && (
 							<button
 								type="button"
 								onClick={searchAndSubmit}
-								disabled={isLoading || step === 'submitting'}
-								className="flex items-center gap-1.5 px-3 py-1 rounded text-xs font-bold transition-colors hover:opacity-90 disabled:opacity-40 shrink-0"
-								style={{ backgroundColor: theme.colors.success, color: '#000' }}
+								disabled={step === 'submitting'}
+								data-testid="feedback-submit"
+								className="flex items-center gap-1.5 px-3 py-1 rounded text-xs font-bold transition-colors hover:opacity-90 disabled:opacity-40 shrink-0 border"
+								style={
+									isReady
+										? {
+												backgroundColor: theme.colors.success,
+												borderColor: theme.colors.success,
+												color: '#000',
+											}
+										: {
+												backgroundColor: 'transparent',
+												borderColor: theme.colors.accent,
+												color: theme.colors.accent,
+											}
+								}
+								title={
+									isReady
+										? 'File this as a GitHub issue'
+										: 'File the issue now with what has been gathered so far. You do not have to answer every question.'
+								}
 							>
 								{step === 'submitting' ? <Spinner size={12} /> : <Check className="w-3 h-3" />}
-								Submit Feedback
+								{isReady ? 'Submit Feedback' : 'Submit now'}
 							</button>
 						)}
 					</div>
+					{saveError && (
+						<div
+							className="mt-1.5 text-2xs font-medium"
+							style={{ color: theme.colors.error }}
+							role="alert"
+						>
+							{saveError}
+						</div>
+					)}
 					<div
 						className="h-1.5 rounded-full overflow-hidden"
 						style={{ backgroundColor: theme.colors.border }}
@@ -1156,53 +1524,6 @@ export function FeedbackChatView({ theme, onCancel, onWidthChange }: FeedbackCha
 							}}
 						/>
 					</div>
-					{/* Which account answers, with an override. Built from the user's own
-				    agents, so someone who switches accounts per agent can see and
-				    change which login this chat uses. */}
-					{accounts.length > 0 && (
-						<div
-							className="flex items-center gap-2 mt-2 text-2xs min-w-0"
-							style={{ color: theme.colors.textDim }}
-						>
-							<span className="shrink-0">Running as</span>
-							<select
-								value={activeAccountKey ?? ''}
-								onChange={(e) => selectAccount(e.target.value)}
-								disabled={isLoading || step === 'submitting'}
-								data-testid="feedback-account-picker"
-								aria-label="Account the feedback chat runs as"
-								className="min-w-0 max-w-[60%] px-1.5 py-0.5 rounded border bg-transparent outline-none cursor-pointer disabled:opacity-60"
-								style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
-							>
-								{accounts.map((account) => (
-									<option
-										key={account.key}
-										value={account.key}
-										disabled={!isFeedbackAccountUsable(account)}
-										style={{ backgroundColor: theme.colors.bgSidebar }}
-									>
-										{account.label} -{' '}
-										{failedAccounts.has(account.key)
-											? 'failed'
-											: describeFeedbackAccountStatus(account)}
-										{account.agentNames.length > 0
-											? ` (${account.agentNames.length} agent${account.agentNames.length === 1 ? '' : 's'})`
-											: ''}
-									</option>
-								))}
-							</select>
-							{activeAccount && (
-								<span
-									className="truncate"
-									title={failedAccounts.get(activeAccount.key) ?? activeAccount.statusDetail}
-								>
-									{failedAccounts.has(activeAccount.key)
-										? 'last turn failed'
-										: activeAccount.statusDetail}
-								</span>
-							)}
-						</div>
-					)}
 				</div>
 
 				{/* ── MIDDLE: Scrollable messages ── */}
@@ -1287,7 +1608,7 @@ export function FeedbackChatView({ theme, onCancel, onWidthChange }: FeedbackCha
 							}}
 						>
 							<p className="text-xs font-semibold mb-2" style={{ color: theme.colors.textMain }}>
-								Similar existing issues found — does any of these match?
+								Similar existing issues found - does any of these match?
 							</p>
 							<div className="flex flex-col gap-1.5">
 								{matchingIssues.slice(0, 5).map((issue) => (
@@ -1351,7 +1672,7 @@ export function FeedbackChatView({ theme, onCancel, onWidthChange }: FeedbackCha
 								className="mt-2 text-2xs transition-colors hover:underline"
 								style={{ color: theme.colors.textDim }}
 							>
-								None of these match — I have a new issue
+								None of these match - I have a new issue
 							</button>
 						</div>
 					)}
@@ -1419,7 +1740,7 @@ export function FeedbackChatView({ theme, onCancel, onWidthChange }: FeedbackCha
 								<ImagePlus className="w-4 h-4" style={{ color: theme.colors.textDim }} />
 								<div className="text-left">
 									<p className="text-xs font-semibold" style={{ color: theme.colors.textDim }}>
-										Drag screenshots here or click to browse
+										Drag or paste screenshots here, or click to browse
 									</p>
 									<p className="text-2xs" style={{ color: theme.colors.textDim, opacity: 0.7 }}>
 										PNG, JPG, GIF, or WebP. Up to {MAX_ATTACHMENTS} images, 10 MB each.
@@ -1441,8 +1762,8 @@ export function FeedbackChatView({ theme, onCancel, onWidthChange }: FeedbackCha
 						/>
 					</div>
 
-					{/* Support package + error */}
-					<div className="pb-2 flex items-center gap-3">
+					{/* Support package + performance trace + error */}
+					<div className="pb-2 flex items-center gap-3 flex-wrap">
 						<label
 							className="flex items-center gap-1.5 cursor-pointer select-none shrink-0"
 							title="Attaches diagnostics to the public issue. No conversations, secrets, file paths, project names, username, or computer name are included."
@@ -1459,14 +1780,86 @@ export function FeedbackChatView({ theme, onCancel, onWidthChange }: FeedbackCha
 								Include support package
 							</span>
 						</label>
-						{submitError && (
+
+						{/* Performance trace: record -> reproduce -> stop -> attach */}
+						{tracePath ? (
+							<span
+								className="flex items-center gap-1.5 shrink-0 px-2 py-1 rounded"
+								style={{
+									backgroundColor: `${theme.colors.success}18`,
+									color: theme.colors.textMain,
+								}}
+								title="A performance trace is attached to this report"
+							>
+								<Gauge className="w-3 h-3" style={{ color: theme.colors.success }} />
+								<span className="text-2xs">Performance trace ({formatSize(traceSizeBytes)})</span>
+								<button
+									type="button"
+									onClick={removeTrace}
+									className="p-0.5 rounded hover:opacity-70"
+									aria-label="Remove performance trace"
+									title="Remove performance trace"
+								>
+									<X className="w-3 h-3" style={{ color: theme.colors.textDim }} />
+								</button>
+							</span>
+						) : isTracing ? (
+							<button
+								type="button"
+								onClick={stopTrace}
+								disabled={traceBusy}
+								className="flex items-center gap-1.5 shrink-0 px-2 py-1 rounded border disabled:opacity-50"
+								style={{ borderColor: theme.colors.error, color: theme.colors.error }}
+								title="Stop recording and attach the trace"
+							>
+								{traceBusy ? (
+									<Spinner size={12} />
+								) : (
+									<span
+										className="w-2 h-2 rounded-full animate-pulse"
+										style={{ backgroundColor: theme.colors.error }}
+									/>
+								)}
+								<span className="text-2xs font-semibold">
+									{traceBusy ? 'Saving trace...' : 'Stop recording'}
+								</span>
+							</button>
+						) : (
+							<button
+								type="button"
+								onClick={startTrace}
+								disabled={step === 'submitting'}
+								className="flex items-center gap-1.5 shrink-0 px-2 py-1 rounded border disabled:opacity-40"
+								style={{ borderColor: theme.colors.border, color: theme.colors.textDim }}
+								title="Record a performance trace, then reproduce the slow behavior"
+							>
+								<Gauge className="w-3 h-3" />
+								<span className="text-2xs">Record performance trace</span>
+							</button>
+						)}
+
+						{(traceError || submitError) && (
 							<p
 								className="text-2xs truncate"
 								style={{ color: theme.colors.error }}
-								title={submitError}
+								title={traceError || submitError}
 							>
-								{submitError}
+								{traceError || submitError}
 							</p>
+						)}
+						{submitWarnings.length > 0 && (
+							<ul
+								className="text-2xs space-y-0.5"
+								style={{ color: theme.colors.warning }}
+								data-testid="feedback-submit-warnings"
+							>
+								{submitWarnings.map((warning) => (
+									<li key={warning} className="flex items-start gap-1">
+										<AlertCircle className="w-3 h-3 mt-0.5 shrink-0" />
+										<span>{warning}</span>
+									</li>
+								))}
+							</ul>
 						)}
 						{submitError && ghLoginRetry && (
 							<button
@@ -1483,6 +1876,11 @@ export function FeedbackChatView({ theme, onCancel, onWidthChange }: FeedbackCha
 							</button>
 						)}
 					</div>
+					{isTracing && !traceBusy && (
+						<p className="pb-2 text-2xs" style={{ color: theme.colors.textDim, opacity: 0.8 }}>
+							Recording... reproduce the issue, then reopen this window and click Stop recording.
+						</p>
+					)}
 
 					{/* Text input + send + submit */}
 					<div>
@@ -1495,10 +1893,13 @@ export function FeedbackChatView({ theme, onCancel, onWidthChange }: FeedbackCha
 								value={inputValue}
 								onChange={(e) => setInputValue(e.target.value)}
 								onKeyDown={handleKeyDown}
+								onPaste={handlePaste}
 								placeholder={
 									isReady
 										? 'Add more details, or click Submit...'
-										: 'Describe your issue or idea...'
+										: submission
+											? 'Answer, or click Submit now to file what you have...'
+											: 'Describe your issue or idea...'
 								}
 								disabled={step === 'submitting'}
 								rows={1}
@@ -1519,12 +1920,13 @@ export function FeedbackChatView({ theme, onCancel, onWidthChange }: FeedbackCha
 							>
 								{isLoading ? <Spinner size={16} /> : <Send className="w-4 h-4" />}
 							</button>
-							{/* Submit button - appears when ready */}
+							{/* Submit button - only once the agent has enough; "Submit now" in
+							    the header covers every point before that. */}
 							{isReady && (
 								<button
 									type="button"
 									onClick={searchAndSubmit}
-									disabled={isLoading || step === 'submitting'}
+									disabled={step === 'submitting'}
 									className="flex items-center gap-1 px-2.5 py-1.5 rounded text-xs font-bold transition-colors hover:opacity-90 disabled:opacity-40 shrink-0"
 									style={{ backgroundColor: theme.colors.success, color: '#000' }}
 									title="Submit feedback as GitHub issue"
@@ -1539,6 +1941,59 @@ export function FeedbackChatView({ theme, onCancel, onWidthChange }: FeedbackCha
 							)}
 						</div>
 					</div>
+					{/* Which account answers, with an override. Built from the user's own
+				    agents, so someone who switches accounts per agent can see and
+				    change which login this chat uses. */}
+					{accounts.length > 0 && (
+						<div
+							className="flex items-center gap-2 mt-2 text-2xs min-w-0"
+							data-testid="feedback-running-as"
+							style={{ color: theme.colors.textDim }}
+						>
+							<span className="shrink-0">Running as</span>
+							<select
+								value={activeAccountKey ?? ''}
+								onChange={(e) => selectAccount(e.target.value)}
+								// Stays live while a turn runs: sendTurn snapshots the account
+								// before it spawns, so a pick here applies from the next turn.
+								// Disabling it mid-turn left a pointer cursor on a control that
+								// ignored every click.
+								disabled={step === 'submitting'}
+								title={isLoading ? 'Applies from the next message' : undefined}
+								data-testid="feedback-account-picker"
+								aria-label="Account the feedback chat runs as"
+								className="min-w-0 max-w-[60%] px-1.5 py-0.5 rounded border bg-transparent outline-none cursor-pointer disabled:cursor-not-allowed disabled:opacity-60"
+								style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
+							>
+								{accounts.map((account) => (
+									<option
+										key={account.key}
+										value={account.key}
+										disabled={!isFeedbackAccountUsable(account)}
+										style={{ backgroundColor: theme.colors.bgSidebar }}
+									>
+										{account.label} -{' '}
+										{failedAccounts.has(account.key)
+											? 'failed'
+											: describeFeedbackAccountStatus(account)}
+										{account.agentNames.length > 0
+											? ` (${account.agentNames.length} agent${account.agentNames.length === 1 ? '' : 's'})`
+											: ''}
+									</option>
+								))}
+							</select>
+							{activeAccount && (
+								<span
+									className="truncate"
+									title={failedAccounts.get(activeAccount.key) ?? activeAccount.statusDetail}
+								>
+									{failedAccounts.has(activeAccount.key)
+										? 'last turn failed'
+										: activeAccount.statusDetail}
+								</span>
+							)}
+						</div>
+					)}
 				</div>
 			</div>
 		);
