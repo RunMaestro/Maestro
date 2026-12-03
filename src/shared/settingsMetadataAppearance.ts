@@ -15,6 +15,25 @@ export const APPEARANCE_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 		default: 'dracula',
 		category: 'appearance',
 	},
+	themeFollowSystem: {
+		description:
+			"Follow the device's light/dark appearance (prefers-color-scheme) instead of activeThemeId. Each client resolves it on its own, so a phone on the web interface follows the phone and the desktop follows the computer.",
+		type: 'boolean',
+		default: false,
+		category: 'appearance',
+	},
+	lightThemeId: {
+		description: 'Theme shown when themeFollowSystem is on and the device is in light appearance.',
+		type: 'string',
+		default: 'github-light',
+		category: 'appearance',
+	},
+	darkThemeId: {
+		description: 'Theme shown when themeFollowSystem is on and the device is in dark appearance.',
+		type: 'string',
+		default: 'dracula',
+		category: 'appearance',
+	},
 	themeGloss: {
 		description:
 			"How much light the app chrome catches: 'off' (flat, the shipped look), 'sheen', 'strong', or 'max'. Adds highlights and shadows only; it changes no theme color, and it has no effect on light themes.",
@@ -100,6 +119,13 @@ export const APPEARANCE_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 			'Font size in px for a file being edited, before zoom. 0 means inherit the interface font size.',
 		type: 'number',
 		default: 0,
+		category: 'appearance',
+	},
+	headingTypography: {
+		description:
+			'Per-level font overrides for rendered markdown headings, keyed h1-h6: { "h1": { "fontFamily": "Georgia", "fontSize": 28 } }. An empty fontFamily keeps the surrounding text font; a fontSize of 0 keeps the default relative size. Sizes are px before zoom. Applies to the AI chat, file previews, Auto Run, and every other rendered markdown view. Use "maestro-cli display heading" to edit one level.',
+		type: 'object',
+		default: {},
 		category: 'appearance',
 	},
 	documentGraphFontFamily: {
@@ -248,6 +274,20 @@ export const APPEARANCE_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 		default: false,
 		category: 'appearance',
 	},
+	showAgentTaskListBar: {
+		description:
+			"Dock the agent's current checklist (TodoWrite / update_plan) in a collapsible bar above the composer.",
+		type: 'boolean',
+		default: false,
+		category: 'appearance',
+	},
+	autoExpandAgentTaskListBar: {
+		description:
+			'Open the docked agent task list to its full checklist whenever the agent writes a new one, instead of the one-line summary. Requires showAgentTaskListBar.',
+		type: 'boolean',
+		default: false,
+		category: 'appearance',
+	},
 	showWorktreePill: {
 		description: 'Show the WORKTREE badge next to worktree child agents in the left panel.',
 		type: 'boolean',
@@ -256,6 +296,12 @@ export const APPEARANCE_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 	},
 	showWorktreeBranchName: {
 		description: 'Show the branch name beneath worktree child agents in the left panel.',
+		type: 'boolean',
+		default: false,
+		category: 'appearance',
+	},
+	showWorktreeProvider: {
+		description: 'Show the provider backing each worktree agent in the left panel.',
 		type: 'boolean',
 		default: false,
 		category: 'appearance',
@@ -274,6 +320,13 @@ export const APPEARANCE_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 		default: false,
 		category: 'appearance',
 	},
+	showLeftPanelCollapsedInitials: {
+		description:
+			'When the left side bar is collapsed, label each agent with two letters from its name (e.g. "MR" for "Maestro RC"), tinted with its status color. Turn off to show a plain status dot instead.',
+		type: 'boolean',
+		default: true,
+		category: 'appearance',
+	},
 	leftPanelCollapsedPillsPerRow: {
 		description:
 			'Maximum number of collapsed-group activity pills per row in the left side bar before wrapping to a new row. Range: 5-50.',
@@ -283,7 +336,7 @@ export const APPEARANCE_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 	},
 	showLeftPanelLocationPills: {
 		description:
-			'Show the REMOTE / LOCAL / GIT location pills next to agents in the left side bar.',
+			'Show the GIT pill next to git repository agents in the left side bar. The LOCAL / REMOTE / HOSTED mode pill always shows.',
 		type: 'boolean',
 		default: true,
 		category: 'appearance',
@@ -336,6 +389,13 @@ export const APPEARANCE_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 		default: true,
 		category: 'appearance',
 	},
+	fileEditVimMode: {
+		description:
+			'Vim keybindings (normal, insert, and visual modes, plus :commands) in the File Preview code editor. Escape returns to normal mode instead of leaving the editor; Cmd+E / Ctrl+E still switches back to the preview.',
+		type: 'boolean',
+		default: false,
+		category: 'appearance',
+	},
 	filePreviewToolbarVisibility: {
 		description:
 			'Per-button visibility map for the file preview / edit toolbar. Keys: save, wordWrap, remoteImages, htmlRender, openInBrowser, previewTier, editToggle, editImage, copyContent, publishGist, documentGraph, openInDefault, revealInFolder, copyPath, delete.',
@@ -364,13 +424,6 @@ export const APPEARANCE_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 			'Icon theme for the file explorer sidebar. Options: rich (default, Material Icon Theme style) or flat.',
 		type: 'string',
 		default: 'rich',
-		category: 'appearance',
-	},
-	fileTreeBranchConnectors: {
-		description:
-			"Draw elbow connectors from a folder's guide line into each of its children in the Files pane, and stop the guide at the folder's last child. Off by default, which draws plain full-height indent guides.",
-		type: 'boolean',
-		default: false,
 		category: 'appearance',
 	},
 	toastWidth: {

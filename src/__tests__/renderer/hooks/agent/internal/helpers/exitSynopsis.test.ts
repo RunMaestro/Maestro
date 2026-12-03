@@ -15,7 +15,8 @@ vi.mock('../../../../../../renderer/stores/notificationStore', () => ({
 	notifyToast: vi.fn(),
 }));
 
-vi.mock('../../../../../../shared/synopsis', () => ({
+vi.mock('../../../../../../shared/synopsis', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../../../../shared/synopsis')>()),
 	parseSynopsis: vi.fn(),
 }));
 
@@ -75,6 +76,37 @@ beforeEach(() => {
 });
 
 describe('shouldRunSynopsisOnExit', () => {
+	it("follows the sender's own save to History choice on the turn's user entry", () => {
+		const session = { executionQueue: [], agentSessionId: 'a' };
+		const userEntry = (saveToHistory?: boolean) => ({
+			source: 'user' as const,
+			...(saveToHistory !== undefined && { saveToHistory }),
+		});
+		// A conductor turned History off for this message on a tab that saves.
+		expect(
+			shouldRunSynopsisOnExit(session, {
+				agentSessionId: 'a',
+				saveToHistory: true,
+				logs: [userEntry(), { source: 'ai' as const }, userEntry(false), { source: 'ai' as const }],
+			})
+		).toBe(false);
+		// And on for a tab that does not.
+		expect(
+			shouldRunSynopsisOnExit(session, {
+				agentSessionId: 'a',
+				saveToHistory: false,
+				logs: [userEntry(true), { source: 'ai' as const }],
+			})
+		).toBe(true);
+		// Only the latest user entry counts: an earlier choice does not leak into a plain send.
+		expect(
+			shouldRunSynopsisOnExit(session, {
+				agentSessionId: 'a',
+				saveToHistory: true,
+				logs: [userEntry(false), { source: 'ai' as const }, userEntry()],
+			})
+		).toBe(true);
+	});
 	it('returns false when execution queue is non-empty', () => {
 		expect(
 			shouldRunSynopsisOnExit(
@@ -111,6 +143,35 @@ describe('shouldRunSynopsisOnExit', () => {
 			shouldRunSynopsisOnExit(
 				{ executionQueue: [], agentSessionId: undefined, pendingAICommandForSynopsis: '/c' },
 				{ agentSessionId: null, saveToHistory: true }
+			)
+		).toBe(false);
+	});
+
+	it('ignores work queued for OTHER tabs', () => {
+		// The queue is agent-wide; a synopsis resumes one tab's provider session.
+		// Another tab's queued message must not drop this tab's History entry.
+		const other = { id: 'q1', timestamp: 0, tabId: 'tab-b', type: 'message' as const };
+		const otherHold = {
+			id: 'q2',
+			timestamp: 0,
+			tabId: 'tab-c',
+			type: 'message' as const,
+			awaitingConsult: { pending: [], replies: [] },
+		};
+		expect(
+			shouldRunSynopsisOnExit(
+				{ executionQueue: [other, otherHold] as any, agentSessionId: 'a' },
+				{ id: 'tab-a', agentSessionId: 'a', saveToHistory: true }
+			)
+		).toBe(true);
+	});
+
+	it('still defers when the completed tab has its own queued follow-up', () => {
+		const own = { id: 'q1', timestamp: 0, tabId: 'tab-a', type: 'message' as const };
+		expect(
+			shouldRunSynopsisOnExit(
+				{ executionQueue: [own] as any, agentSessionId: 'a' },
+				{ id: 'tab-a', agentSessionId: 'a', saveToHistory: true }
 			)
 		).toBe(false);
 	});

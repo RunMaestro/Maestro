@@ -1,15 +1,24 @@
 import { renderHook, act } from '@testing-library/react';
 import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { useMainKeyboardHandler } from '../../../renderer/hooks';
+import { useKeyboardShortcutHelpers } from '../../../renderer/hooks/keyboard/useKeyboardShortcutHelpers';
+import { DEFAULT_SHORTCUTS, TAB_SHORTCUTS } from '../../../renderer/constants/shortcuts';
+import type { Shortcut } from '../../../renderer/types';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { FONT_ZOOM_MAX, FONT_ZOOM_MIN } from '../../../shared/typography';
 import { useModalStore } from '../../../renderer/stores/modalStore';
 import { useUIStore } from '../../../renderer/stores/uiStore';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
+import { useThroughputGaugeStore } from '../../../renderer/stores/throughputGaugeStore';
+import { useNotificationStore } from '../../../renderer/stores/notificationStore';
 import { groupChatOutputSearchKey } from '../../../renderer/utils/outputSearch';
 import { useGroupChatStore } from '../../../renderer/stores/groupChatStore';
+import { STEER_SEND_EVENT } from '../../../renderer/services/chatSteering';
+import { OPEN_STAGED_IMAGES_ORGANIZER_EVENT } from '../../../renderer/services/stagedImagesOrganizer';
+import { FORCED_PARALLEL_SEND_EVENT } from '../../../renderer/hooks/input/useInputKeyDown';
 import {
 	clearDesktopAiTabSelections,
+	startDesktopAiTabSelectionSync,
 	consumeDesktopAiTabSelection,
 } from '../../../renderer/utils/desktopTabSelectionSync';
 
@@ -19,8 +28,16 @@ const { mockTileNewTabInSession } = vi.hoisted(() => ({ mockTileNewTabInSession:
 vi.mock('../../../renderer/services/tileNewTabAction', () => ({
 	tileNewTabInSession: (...args: unknown[]) => mockTileNewTabInSession(...args),
 }));
+// Cmd+Shift+K cycles thinking through the shared write (covered in tabThinkingMode.test), which
+// also tells a hosted agent's host. Mocked so the test asserts the wiring.
+const { mockCycleTabThinkingMode } = vi.hoisted(() => ({ mockCycleTabThinkingMode: vi.fn() }));
+vi.mock('../../../renderer/services/tabThinkingMode', () => ({
+	cycleTabThinkingMode: (...args: unknown[]) => mockCycleTabThinkingMode(...args),
+}));
+import { eventMatchesShortcutKeys } from '../../../renderer/utils/shortcutMatch';
 import { publishGitShortcutActions } from '../../../renderer/services/gitShortcutActions';
 import { getSidebarRevealToken } from '../../../renderer/utils/sidebarReveal';
+import { AGENT_MODES, createMockAITab, createModeSession, type AgentMode } from '../../helpers';
 
 /**
  * Creates a minimal mock context with all required handler functions.
@@ -121,9 +138,12 @@ describe('useMainKeyboardHandler', () => {
 	const originalAddEventListener = window.addEventListener;
 	const originalRemoveEventListener = window.removeEventListener;
 
+	let stopSelectionSync: () => void;
+
 	beforeEach(() => {
 		addedListeners = [];
 		clearDesktopAiTabSelections();
+		stopSelectionSync = startDesktopAiTabSelectionSync();
 		// Hoisted module mocks survive across tests in this file, so a "did NOT
 		// fire" assertion would otherwise read calls left by an earlier case.
 		mockTileNewTabInSession.mockClear();
@@ -153,6 +173,7 @@ describe('useMainKeyboardHandler', () => {
 	});
 
 	afterEach(() => {
+		stopSelectionSync();
 		window.addEventListener = originalAddEventListener;
 		window.removeEventListener = originalRemoveEventListener;
 		(window as any).maestro = originalMaestro;
@@ -2106,6 +2127,80 @@ describe('useMainKeyboardHandler', () => {
 				expect(mockSetSessions).toHaveBeenCalled();
 			});
 
+			it('Cmd+Shift+K cycles thinking through the shared write in every mode (mode parity)', () => {
+				// docs/parity/agent-ux-parity.md: the shortcut wrote the tab here only, so a hosted
+				// tab showed 'sticky' while its host ran the turn with thinking off.
+				const calls = AGENT_MODES.map((mode: AgentMode) => {
+					mockCycleTabThinkingMode.mockClear();
+					const { result, unmount } = renderHook(() => useMainKeyboardHandler());
+					const mockSetSessions = vi.fn();
+					result.current.keyboardHandlerRef.current = createUnifiedTabContext({
+						isTabShortcut: (_e: KeyboardEvent, actionId: string) =>
+							actionId === 'toggleShowThinking',
+						setSessions: mockSetSessions,
+						activeSession: {
+							...createModeSession(mode, { id: 'session-1', inputMode: 'ai' }),
+							aiTabs: [createMockAITab({ id: 'ai-tab-1', showThinking: 'on' })],
+							activeTabId: 'ai-tab-1',
+							filePreviewTabs: [],
+							activeFileTabId: null,
+							unifiedTabOrder: ['ai-tab-1'],
+						},
+					});
+					act(() => {
+						window.dispatchEvent(
+							new KeyboardEvent('keydown', {
+								key: 'k',
+								metaKey: true,
+								shiftKey: true,
+								bubbles: true,
+							})
+						);
+					});
+					expect(mockSetSessions).not.toHaveBeenCalled();
+					const seen = [...mockCycleTabThinkingMode.mock.calls];
+					unmount();
+					return seen;
+				});
+				expect(calls[0]).toEqual([['session-1', 'ai-tab-1']]);
+				expect(calls[1]).toEqual(calls[0]);
+				expect(calls[2]).toEqual(calls[0]);
+			});
+
+			it('Cmd+Shift+K in a wizard tab flips the wizard thinking and leaves the tab mode alone', () => {
+				mockCycleTabThinkingMode.mockClear();
+				const { result } = renderHook(() => useMainKeyboardHandler());
+				const mockSetSessions = vi.fn();
+				const tab = createMockAITab({
+					id: 'ai-tab-1',
+					showThinking: 'off',
+					wizardState: { isActive: true, showWizardThinking: false, thinkingContent: 'x' },
+				} as never);
+				const session = {
+					...createModeSession('hosted', { id: 'session-1', inputMode: 'ai' }),
+					aiTabs: [tab],
+					activeTabId: 'ai-tab-1',
+					filePreviewTabs: [],
+					activeFileTabId: null,
+					unifiedTabOrder: ['ai-tab-1'],
+				};
+				result.current.keyboardHandlerRef.current = createUnifiedTabContext({
+					isTabShortcut: (_e: KeyboardEvent, actionId: string) => actionId === 'toggleShowThinking',
+					setSessions: mockSetSessions,
+					activeSession: session,
+				});
+				act(() => {
+					window.dispatchEvent(
+						new KeyboardEvent('keydown', { key: 'k', metaKey: true, shiftKey: true, bubbles: true })
+					);
+				});
+				expect(mockCycleTabThinkingMode).not.toHaveBeenCalled();
+				const [updater] = mockSetSessions.mock.calls[0];
+				const next = updater([session])[0].aiTabs[0];
+				expect(next.showThinking).toBe('off');
+				expect(next.wizardState).toMatchObject({ showWizardThinking: true, thinkingContent: '' });
+			});
+
 			it('Cmd+S does NOT toggle save-to-history when a file tab is active', () => {
 				const { result } = renderHook(() => useMainKeyboardHandler());
 
@@ -2167,6 +2262,62 @@ describe('useMainKeyboardHandler', () => {
 				});
 
 				expect(mockSetSessions).not.toHaveBeenCalled();
+			});
+
+			it('Cmd+Shift+S toggles tab star and counts as used outside a group chat', () => {
+				const { result } = renderHook(() => useMainKeyboardHandler());
+
+				const mockToggleTabStar = vi.fn();
+				const mockRecordShortcutUsage = vi.fn().mockReturnValue({ newLevel: null });
+
+				result.current.keyboardHandlerRef.current = createUnifiedTabContext({
+					isShortcut: (_e: KeyboardEvent, actionId: string) => actionId === 'toggleTabStar',
+					toggleTabStar: mockToggleTabStar,
+					recordShortcutUsage: mockRecordShortcutUsage,
+					activeGroupChatId: null,
+				});
+
+				act(() => {
+					window.dispatchEvent(
+						new KeyboardEvent('keydown', {
+							key: 's',
+							metaKey: true,
+							shiftKey: true,
+							bubbles: true,
+						})
+					);
+				});
+
+				expect(mockToggleTabStar).toHaveBeenCalledTimes(1);
+				expect(mockRecordShortcutUsage).toHaveBeenCalledWith('toggleTabStar');
+			});
+
+			it('Cmd+Shift+S does not toggle tab star or count as used inside a group chat room', () => {
+				const { result } = renderHook(() => useMainKeyboardHandler());
+
+				const mockToggleTabStar = vi.fn();
+				const mockRecordShortcutUsage = vi.fn().mockReturnValue({ newLevel: null });
+
+				result.current.keyboardHandlerRef.current = createUnifiedTabContext({
+					isShortcut: (_e: KeyboardEvent, actionId: string) => actionId === 'toggleTabStar',
+					toggleTabStar: mockToggleTabStar,
+					recordShortcutUsage: mockRecordShortcutUsage,
+					activeGroupChatId: 'chat-1',
+				});
+
+				act(() => {
+					window.dispatchEvent(
+						new KeyboardEvent('keydown', {
+							key: 's',
+							metaKey: true,
+							shiftKey: true,
+							bubbles: true,
+						})
+					);
+				});
+
+				expect(mockToggleTabStar).not.toHaveBeenCalled();
+				expect(mockRecordShortcutUsage).not.toHaveBeenCalled();
 			});
 		});
 
@@ -2531,6 +2682,35 @@ describe('useMainKeyboardHandler', () => {
 				expect(mockClearActiveTerminal).toHaveBeenCalled();
 			});
 
+			it('Cmd+Shift+K does not clear terminal or count as used in a group chat room', () => {
+				const { result } = renderHook(() => useMainKeyboardHandler());
+
+				const mockClearActiveTerminal = vi.fn();
+				const mockRecordShortcutUsage = vi.fn().mockReturnValue({ newLevel: null });
+
+				result.current.keyboardHandlerRef.current = createTerminalTabContext({
+					isShortcut: (_e: KeyboardEvent, actionId: string) => actionId === 'clearTerminal',
+					sessions: [{ id: 'session-1' }],
+					activeGroupChatId: 'chat-1',
+					mainPanelRef: { current: { clearActiveTerminal: mockClearActiveTerminal } },
+					recordShortcutUsage: mockRecordShortcutUsage,
+				});
+
+				act(() => {
+					window.dispatchEvent(
+						new KeyboardEvent('keydown', {
+							key: 'k',
+							metaKey: true,
+							shiftKey: true,
+							bubbles: true,
+						})
+					);
+				});
+
+				expect(mockClearActiveTerminal).not.toHaveBeenCalled();
+				expect(mockRecordShortcutUsage).not.toHaveBeenCalled();
+			});
+
 			it('Cmd+Shift+R opens rename modal for terminal tab', () => {
 				const { result } = renderHook(() => useMainKeyboardHandler());
 
@@ -2823,6 +3003,52 @@ describe('useMainKeyboardHandler', () => {
 						},
 					],
 				},
+				setRenameTabId: vi.fn(),
+				setRenameTabInitialName: vi.fn(),
+				setRenameTabModalOpen: mockSetRenameTabModalOpen,
+			});
+
+			pressRenameShortcut();
+
+			expect(mockSetRenameTabModalOpen).not.toHaveBeenCalled();
+		});
+
+		it('renameTabGroup renames the active group itself, not its focused pane', () => {
+			const { result } = renderHook(() => useMainKeyboardHandler());
+
+			const mockSetRenameTabId = vi.fn();
+			const mockSetRenameTabInitialName = vi.fn();
+			const mockSetRenameTabModalOpen = vi.fn();
+
+			result.current.keyboardHandlerRef.current = createTiledGroupRenameContext({
+				isTabShortcut: (_e: KeyboardEvent, actionId: string) => actionId === 'renameTabGroup',
+				setRenameTabId: mockSetRenameTabId,
+				setRenameTabInitialName: mockSetRenameTabInitialName,
+				setRenameTabModalOpen: mockSetRenameTabModalOpen,
+			});
+
+			pressRenameShortcut();
+
+			expect(mockSetRenameTabId).toHaveBeenCalledWith('group-1');
+			expect(mockSetRenameTabInitialName).toHaveBeenCalledWith('Group: Terminal 1');
+			expect(mockSetRenameTabModalOpen).toHaveBeenCalledWith(true);
+		});
+
+		it('renameTabGroup does nothing when no tab group is active', () => {
+			const { result } = renderHook(() => useMainKeyboardHandler());
+
+			const mockSetRenameTabModalOpen = vi.fn();
+
+			result.current.keyboardHandlerRef.current = createTiledGroupRenameContext({
+				activeSession: {
+					id: 'session-1',
+					inputMode: 'ai',
+					aiTabs: [{ id: 'ai-tab-1', name: 'AI Tab 1', logs: [] }],
+					activeTabId: 'ai-tab-1',
+					terminalTabs: [],
+					tabGroups: [],
+				},
+				isTabShortcut: (_e: KeyboardEvent, actionId: string) => actionId === 'renameTabGroup',
 				setRenameTabId: vi.fn(),
 				setRenameTabInitialName: vi.fn(),
 				setRenameTabModalOpen: mockSetRenameTabModalOpen,
@@ -3461,6 +3687,90 @@ describe('useMainKeyboardHandler', () => {
 		});
 	});
 
+	describe('toggleThroughputGauge shortcut', () => {
+		const pressGaugeChord = () =>
+			act(() => {
+				window.dispatchEvent(
+					new KeyboardEvent('keydown', {
+						key: 'T',
+						code: 'KeyT',
+						altKey: true,
+						metaKey: true,
+						shiftKey: true,
+						bubbles: true,
+					})
+				);
+			});
+
+		beforeEach(() => {
+			useThroughputGaugeStore.setState({ visible: false });
+		});
+
+		it('toggles the gauge on Opt+Cmd+Shift+T while the Encore Feature is on', () => {
+			const { result } = renderHook(() => useMainKeyboardHandler());
+			result.current.keyboardHandlerRef.current = createMockContext({
+				encoreFeatures: { throughputGauge: true },
+				isShortcut: (_e: KeyboardEvent, id: string) => id === 'toggleThroughputGauge',
+				recordShortcutUsage: vi.fn().mockReturnValue({ newLevel: null }),
+			});
+
+			pressGaugeChord();
+			expect(useThroughputGaugeStore.getState().visible).toBe(true);
+			pressGaugeChord();
+			expect(useThroughputGaugeStore.getState().visible).toBe(false);
+		});
+
+		it('does nothing while the Encore Feature is off', () => {
+			const { result } = renderHook(() => useMainKeyboardHandler());
+			result.current.keyboardHandlerRef.current = createMockContext({
+				encoreFeatures: { throughputGauge: false },
+				isShortcut: (_e: KeyboardEvent, id: string) => id === 'toggleThroughputGauge',
+			});
+
+			pressGaugeChord();
+			expect(useThroughputGaugeStore.getState().visible).toBe(false);
+		});
+	});
+
+	describe('openNotificationCenter shortcut', () => {
+		// Unbound by default, so the test binds it through isShortcut.
+		const press = () =>
+			act(() => {
+				window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', bubbles: true }));
+			});
+
+		beforeEach(() => {
+			useNotificationStore.getState().setNotificationCenterOpen(false);
+		});
+
+		afterEach(() => {
+			useSettingsStore.setState({ notificationCenterEnabled: false });
+		});
+
+		it('opens the inbox while the notification center is enabled', () => {
+			useSettingsStore.setState({ notificationCenterEnabled: true });
+			const { result } = renderHook(() => useMainKeyboardHandler());
+			result.current.keyboardHandlerRef.current = createMockContext({
+				isShortcut: (_e: KeyboardEvent, id: string) => id === 'openNotificationCenter',
+				recordShortcutUsage: vi.fn().mockReturnValue({ newLevel: null }),
+			});
+
+			press();
+			expect(useNotificationStore.getState().notificationCenterOpen).toBe(true);
+		});
+
+		it('does nothing while the notification center is disabled', () => {
+			useSettingsStore.setState({ notificationCenterEnabled: false });
+			const { result } = renderHook(() => useMainKeyboardHandler());
+			result.current.keyboardHandlerRef.current = createMockContext({
+				isShortcut: (_e: KeyboardEvent, id: string) => id === 'openNotificationCenter',
+			});
+
+			press();
+			expect(useNotificationStore.getState().notificationCenterOpen).toBe(false);
+		});
+	});
+
 	describe('jumpToTerminal shortcut', () => {
 		it('should navigate to closest terminal tab on Opt+Cmd+J', () => {
 			const { result } = renderHook(() => useMainKeyboardHandler());
@@ -3633,6 +3943,72 @@ describe('useMainKeyboardHandler', () => {
 
 			expect(mockOpenTerminalSearch).toHaveBeenCalledTimes(1);
 			xtermInput.remove();
+		});
+
+		it('should not fire paneCyclePrev on German Option+5 ([ on Digit5) when xterm has focus, while non-editable targets still cycle', () => {
+			const { result } = renderHook(() => useMainKeyboardHandler());
+			const mockCyclePane = vi.fn();
+
+			result.current.keyboardHandlerRef.current = createMockContext({
+				activeSessionId: 'test-session',
+				activeSession: {
+					id: 'test-session',
+					name: 'Test',
+					inputMode: 'terminal',
+					activeTerminalTabId: 'term-1',
+					activeGroupId: 'group-1',
+					tabGroups: [{ id: 'group-1' }],
+				},
+				activeGroupChatId: null,
+				activeFocus: 'main',
+				isShortcut: (e: KeyboardEvent, actionId: string) =>
+					eventMatchesShortcutKeys(
+						e,
+						DEFAULT_SHORTCUTS[actionId as keyof typeof DEFAULT_SHORTCUTS]?.keys
+					),
+				tilingShortcuts: {
+					cyclePane: mockCyclePane,
+				},
+			});
+
+			const xtermInput = document.createElement('textarea');
+			xtermInput.className = 'xterm-helper-textarea';
+			document.body.appendChild(xtermInput);
+			xtermInput.focus();
+
+			act(() => {
+				xtermInput.dispatchEvent(
+					new KeyboardEvent('keydown', {
+						key: '[',
+						code: 'Digit5',
+						altKey: true,
+						bubbles: true,
+						cancelable: true,
+					})
+				);
+			});
+
+			expect(mockCyclePane).not.toHaveBeenCalled();
+			xtermInput.remove();
+
+			// Positive control: with an active tiled group and real matcher, a
+			// non-editable target still cycles the pane on Alt+[.
+			const nonEditable = document.createElement('div');
+			document.body.appendChild(nonEditable);
+			act(() => {
+				nonEditable.dispatchEvent(
+					new KeyboardEvent('keydown', {
+						key: '[',
+						code: 'BracketLeft',
+						altKey: true,
+						bubbles: true,
+						cancelable: true,
+					})
+				);
+			});
+
+			expect(mockCyclePane).toHaveBeenCalledWith('prev');
+			nonEditable.remove();
 		});
 	});
 
@@ -3943,6 +4319,77 @@ describe('useMainKeyboardHandler', () => {
 			// Must NOT re-dispatch - that's what made the older implementation race
 			// with the overlay guard.
 			expect(dispatched.find((e) => e.key === 'l' && e.metaKey)).toBeUndefined();
+		});
+
+		it('routes forwarded Cmd+Shift+C to Design Mode and counts it for mastery', () => {
+			let ipcCallback: ((input: Record<string, unknown>) => void) | null = null;
+			(window as any).maestro = {
+				...(window as any).maestro,
+				app: {
+					...((window as any).maestro?.app ?? {}),
+					onBrowserTabShortcutKey: (cb: (input: Record<string, unknown>) => void) => {
+						ipcCallback = cb;
+						return () => {
+							ipcCallback = null;
+						};
+					},
+				},
+			};
+
+			const { result } = renderHook(() => useMainKeyboardHandler());
+			const toggleBrowserDesignMode = vi.fn();
+			const recordShortcutUsage = vi.fn().mockReturnValue({ newLevel: null });
+			result.current.keyboardHandlerRef.current = createMockContext({
+				activeSession: { id: 's1', activeBrowserTabId: 'b1' },
+				isTabShortcut: (_e: unknown, id: string) => id === 'toggleBrowserDesignMode',
+				mainPanelRef: { current: { toggleBrowserDesignMode } },
+				recordShortcutUsage,
+			});
+
+			act(() => {
+				ipcCallback!({
+					key: 'C',
+					code: 'KeyC',
+					meta: true,
+					control: false,
+					alt: false,
+					shift: true,
+				});
+			});
+
+			expect(toggleBrowserDesignMode).toHaveBeenCalledTimes(1);
+			expect(recordShortcutUsage).toHaveBeenCalledWith('toggleBrowserDesignMode');
+		});
+
+		it('Cmd+Shift+C toggles Design Mode only while a browser tab is showing', () => {
+			const { result } = renderHook(() => useMainKeyboardHandler());
+			const toggleBrowserDesignMode = vi.fn();
+			const recordShortcutUsage = vi.fn().mockReturnValue({ newLevel: null });
+			const press = () =>
+				act(() => {
+					window.dispatchEvent(
+						new KeyboardEvent('keydown', { key: 'C', metaKey: true, shiftKey: true, bubbles: true })
+					);
+				});
+
+			result.current.keyboardHandlerRef.current = createMockContext({
+				activeSession: { id: 's1', activeBrowserTabId: 'b1', inputMode: 'ai' },
+				isTabShortcut: (_e: unknown, id: string) => id === 'toggleBrowserDesignMode',
+				mainPanelRef: { current: { toggleBrowserDesignMode } },
+				recordShortcutUsage,
+			});
+			press();
+			expect(toggleBrowserDesignMode).toHaveBeenCalledTimes(1);
+			expect(recordShortcutUsage).toHaveBeenCalledWith('toggleBrowserDesignMode');
+
+			result.current.keyboardHandlerRef.current = createMockContext({
+				activeSession: { id: 's1', activeBrowserTabId: null, inputMode: 'ai' },
+				isTabShortcut: (_e: unknown, id: string) => id === 'toggleBrowserDesignMode',
+				mainPanelRef: { current: { toggleBrowserDesignMode } },
+				recordShortcutUsage,
+			});
+			press();
+			expect(toggleBrowserDesignMode).toHaveBeenCalledTimes(1);
 		});
 
 		it('routes forwarded Cmd+Left and Cmd+Right to browserBack/browserForward', () => {
@@ -4687,6 +5134,51 @@ describe('useMainKeyboardHandler - editLastQueuedMessage', () => {
 
 		expect(useUIStore.getState().editingQueuedItemId).toBe('q-orphan');
 	});
+
+	it('opens queued message and counts as used outside a group chat', () => {
+		const item = queued();
+		useSessionStore.setState({
+			sessions: [session({ executionQueue: [item] })],
+			activeSessionId: 'agent-1',
+		} as any);
+
+		const mockRecordShortcutUsage = vi.fn().mockReturnValue({ newLevel: null });
+		press({
+			activeSession: session({ executionQueue: [item] }),
+			recordShortcutUsage: mockRecordShortcutUsage,
+		});
+
+		expect(useUIStore.getState().editingQueuedItemId).toBe('q1');
+		expect(mockRecordShortcutUsage).toHaveBeenCalledWith('editLastQueuedMessage');
+	});
+
+	it("opens the room's newest queued message inside a group chat room, never the agent's", () => {
+		const item = queued();
+		useSessionStore.setState({
+			sessions: [session({ executionQueue: [item] })],
+			activeSessionId: 'agent-1',
+		} as any);
+		useGroupChatStore.setState({
+			activeGroupChatId: 'chat-1',
+			groupChatQueues: {
+				'chat-1': { items: [{ id: 'room-item', timestamp: 1, text: 'hi' }], paused: false },
+			},
+		} as any);
+
+		const mockRecordShortcutUsage = vi.fn().mockReturnValue({ newLevel: null });
+		try {
+			press({
+				activeSession: session({ executionQueue: [item] }),
+				activeGroupChatId: 'chat-1',
+				recordShortcutUsage: mockRecordShortcutUsage,
+			});
+
+			expect(useUIStore.getState().editingQueuedItemId).toBe('room-item');
+			expect(mockRecordShortcutUsage).toHaveBeenCalled();
+		} finally {
+			useGroupChatStore.setState({ activeGroupChatId: null, groupChatQueues: {} } as any);
+		}
+	});
 });
 
 describe('useMainKeyboardHandler - openPromptComposer', () => {
@@ -4740,6 +5232,60 @@ describe('useMainKeyboardHandler - openPromptComposer', () => {
 // ============================================================================
 // Group chat Right Bar: Cmd+Shift+[ / Cmd+Shift+]
 // ============================================================================
+
+/**
+ * Inside a room, Toggle Tab Unread flips the room's own Left Bar dot.
+ */
+describe('group chat unread toggle', () => {
+	// Mounts ONE handler and returns a press function, so a second press does
+	// not land on a second live listener (which would toggle twice).
+	const mountToggleUnread = (overrides: Record<string, unknown>) => {
+		const toggleTabUnread = vi.fn();
+		const { result } = renderHook(() => useMainKeyboardHandler());
+		result.current.keyboardHandlerRef.current = createMockContext({
+			isTabShortcut: (_e: KeyboardEvent, actionId: string) => actionId === 'toggleTabUnread',
+			activeSessionId: 'agent-1',
+			activeSession: { id: 'agent-1', name: 'Agent', inputMode: 'ai' },
+			toggleTabUnread,
+			recordShortcutUsage: vi.fn().mockReturnValue({ newLevel: null }),
+			...overrides,
+		});
+		const press = () =>
+			act(() => {
+				window.dispatchEvent(
+					new KeyboardEvent('keydown', {
+						key: 'u',
+						metaKey: true,
+						shiftKey: true,
+						bubbles: true,
+						cancelable: true,
+					})
+				);
+			});
+		return { press, toggleTabUnread };
+	};
+
+	beforeEach(() => {
+		useGroupChatStore.setState({ unreadGroupChatIds: new Set() } as never);
+	});
+
+	it('marks the open room unread, then read again, without touching the agent tab', () => {
+		const { press, toggleTabUnread } = mountToggleUnread({ activeGroupChatId: 'chat-1' });
+		press();
+		expect(useGroupChatStore.getState().unreadGroupChatIds.has('chat-1')).toBe(true);
+		expect(toggleTabUnread).not.toHaveBeenCalled();
+
+		press();
+		expect(useGroupChatStore.getState().unreadGroupChatIds.has('chat-1')).toBe(false);
+	});
+
+	it('leaves the chord to the agent tab when no room is open', () => {
+		const { press, toggleTabUnread } = mountToggleUnread({ activeGroupChatId: null });
+		press();
+		expect(toggleTabUnread).toHaveBeenCalled();
+		expect(useGroupChatStore.getState().unreadGroupChatIds.size).toBe(0);
+	});
+});
 
 /**
  * A group chat has no AI tabs, so the tab-cycling chord is dead there. It walks
@@ -4889,6 +5435,41 @@ describe('useMainKeyboardHandler - destination surface switching', () => {
 		expect(setDirectorNotesOpen).toHaveBeenCalledWith(true);
 	});
 
+	describe('Computer History (a Ctrl+Cmd chord)', () => {
+		const withHistory = { usageStats: true, computerHistory: true };
+
+		afterEach(() => {
+			useModalStore.getState().closeModal('computerHistory');
+		});
+
+		it('opens on Ctrl+Cmd+H', () => {
+			// Both matchers accept the full chord; the folded one is what lets it
+			// through the open-modal guard as a destination shortcut.
+			pressShortcut(
+				'computerHistory',
+				{ key: 'h', metaKey: true, ctrlKey: true },
+				{
+					encoreFeatures: withHistory,
+					isPaneShortcut: (_e: KeyboardEvent, id: string) => id === 'computerHistory',
+				}
+			);
+
+			expect(useModalStore.getState().isOpen('computerHistory')).toBe(true);
+		});
+
+		it('does not open on plain Cmd+H, which the general matcher would accept', () => {
+			// isShortcut folds Ctrl and Cmd into one modifier, so it reports this
+			// binding as matched on a bare Cmd+H (macOS Hide) or Ctrl+H.
+			pressShortcut(
+				'computerHistory',
+				{ key: 'h', metaKey: true },
+				{ encoreFeatures: withHistory, isPaneShortcut: () => false }
+			);
+
+			expect(useModalStore.getState().isOpen('computerHistory')).toBe(false);
+		});
+	});
+
 	it('still opens the Usage Dashboard from an open modal', () => {
 		const setUsageDashboardOpen = vi.fn();
 		pressShortcut(
@@ -4948,5 +5529,507 @@ describe('useMainKeyboardHandler - destination surface switching', () => {
 			activeSession: { id: 'test' },
 		});
 		expect(blockedWithModal).not.toHaveBeenCalled();
+	});
+});
+
+/**
+ * Steer Running Turn from outside the composer. The composer answers the chord
+ * itself while the caret is in it; everywhere else the window handler asks for it
+ * by event, because the queued message it steers is drawn in the transcript.
+ */
+describe('useMainKeyboardHandler - steerSend', () => {
+	function press(ctxOverrides: Record<string, unknown>, target?: HTMLElement): number {
+		const heard = vi.fn();
+		window.addEventListener(STEER_SEND_EVENT, heard);
+		const { result } = renderHook(() => useMainKeyboardHandler());
+		result.current.keyboardHandlerRef.current = createMockContext({
+			isShortcut: (_e: KeyboardEvent, id: string) => id === 'steerSend',
+			...ctxOverrides,
+		});
+		act(() => {
+			(target ?? window).dispatchEvent(
+				new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, altKey: true, bubbles: true })
+			);
+		});
+		window.removeEventListener(STEER_SEND_EVENT, heard);
+		return heard.mock.calls.length;
+	}
+
+	it('asks the composer to steer when the chord is pressed outside it', () => {
+		expect(press({})).toBe(1);
+	});
+
+	it('leaves the chord to the composer when the caret is inside it', () => {
+		// The composer already ran it on its own keydown; firing the event too
+		// would send the draft twice.
+		const textarea = document.createElement('textarea');
+		document.body.appendChild(textarea);
+		try {
+			expect(press({ inputRef: { current: textarea } }, textarea)).toBe(0);
+		} finally {
+			textarea.remove();
+		}
+	});
+
+	it('asks the room composer to steer while a group chat is on screen', () => {
+		// The room composer answers the event; its own chord stops at the composer.
+		expect(press({ activeGroupChatId: 'group-chat-1' })).toBe(1);
+	});
+});
+
+describe('group chat chords that must act on the room', () => {
+	const ROOM_ID = 'room-keys';
+	const aiTab = { id: 'ai-tab-1', name: 'Tab 1', logs: [], readOnlyMode: false };
+	const hiddenSession = {
+		id: 'agent-1',
+		name: 'Agent',
+		inputMode: 'ai',
+		aiTabs: [aiTab],
+		activeTabId: 'ai-tab-1',
+	};
+
+	// Real binding lookup over the shipped maps, with per-test rebinding, so the
+	// handler is exercised against the same matcher App gives it.
+	function matchers(rebound: Record<string, string[]> = {}) {
+		const shortcuts: Record<string, Shortcut> = { ...DEFAULT_SHORTCUTS };
+		const tabShortcuts: Record<string, Shortcut> = { ...TAB_SHORTCUTS };
+		for (const [id, keys] of Object.entries(rebound)) {
+			const target = id in tabShortcuts ? tabShortcuts : shortcuts;
+			target[id] = { ...target[id], keys };
+		}
+		const { result } = renderHook(() => useKeyboardShortcutHelpers({ shortcuts, tabShortcuts }));
+		return { isShortcut: result.current.isShortcut, isTabShortcut: result.current.isTabShortcut };
+	}
+
+	function mountRoom(overrides: Record<string, unknown> = {}) {
+		const { result } = renderHook(() => useMainKeyboardHandler());
+		const setSessions = vi.fn();
+		const handleSetLightboxImage = vi.fn();
+		result.current.keyboardHandlerRef.current = createMockContext({
+			activeSession: hiddenSession,
+			activeGroupChatId: ROOM_ID,
+			setSessions,
+			handleSetLightboxImage,
+			mainPanelRef: { current: { reloadBrowserTab: vi.fn() } },
+			...matchers(),
+			...overrides,
+		});
+		return { setSessions, handleSetLightboxImage };
+	}
+
+	function press(init: KeyboardEventInit) {
+		const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init });
+		act(() => {
+			window.dispatchEvent(event);
+		});
+		return event;
+	}
+
+	beforeEach(() => {
+		useGroupChatStore.setState({ groupChatReadOnlyMode: false });
+	});
+
+	it('toggles the room read-only flag on the default chord and leaves the AI tab alone', () => {
+		const { setSessions } = mountRoom();
+
+		const event = press({ key: 'r', code: 'KeyR', metaKey: true });
+
+		expect(event.defaultPrevented).toBe(true);
+		expect(useGroupChatStore.getState().groupChatReadOnlyMode).toBe(true);
+		expect(setSessions).not.toHaveBeenCalled();
+
+		press({ key: 'r', code: 'KeyR', metaKey: true });
+		expect(useGroupChatStore.getState().groupChatReadOnlyMode).toBe(false);
+	});
+
+	it('follows a rebound read-only chord and ignores the old one', () => {
+		const { setSessions } = mountRoom(matchers({ toggleReadOnlyMode: ['Alt', 'Meta', 'x'] }));
+
+		press({ key: 'r', code: 'KeyR', metaKey: true });
+		expect(useGroupChatStore.getState().groupChatReadOnlyMode).toBe(false);
+
+		press({ key: 'x', code: 'KeyX', metaKey: true, altKey: true });
+		expect(useGroupChatStore.getState().groupChatReadOnlyMode).toBe(true);
+		expect(setSessions).not.toHaveBeenCalled();
+	});
+
+	it('opens the room staged images on the default carousel chord', () => {
+		const images = ['data:image/png;base64,a', 'data:image/png;base64,b'];
+		const { handleSetLightboxImage } = mountRoom({
+			groupChatStagedImages: images,
+			stagedImages: ['data:image/png;base64,ai'],
+		});
+
+		press({ key: 'y', code: 'KeyY', metaKey: true });
+
+		expect(handleSetLightboxImage).toHaveBeenCalledTimes(1);
+		expect(handleSetLightboxImage).toHaveBeenCalledWith(images[0], images, 'staged');
+	});
+
+	it('opens the room staged images on a rebound carousel chord only', () => {
+		const images = ['data:image/png;base64,a'];
+		const { handleSetLightboxImage } = mountRoom({
+			groupChatStagedImages: images,
+			...matchers({ openImageCarousel: ['Alt', 'Meta', 'o'] }),
+		});
+
+		press({ key: 'y', code: 'KeyY', metaKey: true });
+		expect(handleSetLightboxImage).not.toHaveBeenCalled();
+
+		press({ key: 'o', code: 'KeyO', metaKey: true, altKey: true });
+		expect(handleSetLightboxImage).toHaveBeenCalledWith(images[0], images, 'staged');
+	});
+
+	describe('focus input toggle', () => {
+		const CHORD = { key: '.', code: 'Period', metaKey: true };
+		const terminalSession = { ...hiddenSession, inputMode: 'terminal' };
+		let roomInput: HTMLTextAreaElement;
+		let aiInput: HTMLTextAreaElement;
+		let aiOutput: HTMLDivElement;
+
+		beforeEach(() => {
+			vi.useFakeTimers();
+			roomInput = document.createElement('textarea');
+			aiInput = document.createElement('textarea');
+			aiOutput = document.createElement('div');
+			aiOutput.tabIndex = 0;
+			document.body.append(roomInput, aiInput, aiOutput);
+		});
+
+		afterEach(() => {
+			vi.useRealTimers();
+			roomInput.remove();
+			aiInput.remove();
+			aiOutput.remove();
+		});
+
+		function mountFocusRoom(overrides: Record<string, unknown> = {}) {
+			const roomMessages = { scrollToMessage: vi.fn(), focus: vi.fn() };
+			const focusActiveTerminal = vi.fn();
+			mountRoom({
+				activeSession: terminalSession,
+				groupChatInputRef: { current: roomInput },
+				groupChatMessagesRef: { current: roomMessages },
+				inputRef: { current: aiInput },
+				terminalOutputRef: { current: aiOutput },
+				mainPanelRef: { current: { focusActiveTerminal } },
+				...overrides,
+			});
+			return { roomMessages, focusActiveTerminal };
+		}
+
+		it('moves from the room composer to the room transcript, even with a terminal-mode agent underneath', () => {
+			const { roomMessages, focusActiveTerminal } = mountFocusRoom();
+			roomInput.focus();
+
+			press(CHORD);
+			vi.runAllTimers();
+
+			expect(document.activeElement).not.toBe(roomInput);
+			expect(roomMessages.focus).toHaveBeenCalledTimes(1);
+			expect(focusActiveTerminal).not.toHaveBeenCalled();
+			expect(document.activeElement).not.toBe(aiOutput);
+		});
+
+		it('moves from elsewhere in the room to the room composer, not the hidden xterm', () => {
+			const { roomMessages, focusActiveTerminal } = mountFocusRoom();
+
+			press(CHORD);
+			vi.runAllTimers();
+
+			expect(document.activeElement).toBe(roomInput);
+			expect(roomMessages.focus).not.toHaveBeenCalled();
+			expect(focusActiveTerminal).not.toHaveBeenCalled();
+		});
+
+		it('keeps the AI composer and transcript pair in regular chat', () => {
+			mountFocusRoom({ activeGroupChatId: null, activeSession: hiddenSession });
+
+			press(CHORD);
+			vi.runAllTimers();
+			expect(document.activeElement).toBe(aiInput);
+
+			press(CHORD);
+			vi.runAllTimers();
+			expect(document.activeElement).toBe(aiOutput);
+		});
+
+		it('keeps focusing the xterm for a terminal-mode agent in regular chat', () => {
+			const { focusActiveTerminal } = mountFocusRoom({ activeGroupChatId: null });
+
+			press(CHORD);
+
+			expect(focusActiveTerminal).toHaveBeenCalledTimes(1);
+		});
+	});
+
+	describe('forced parallel send', () => {
+		const CHORD = { key: 'Enter', code: 'Enter', metaKey: true, shiftKey: true };
+		let forcedSends: ReturnType<typeof vi.fn>;
+		let previousSetting: boolean;
+
+		beforeEach(() => {
+			previousSetting = useSettingsStore.getState().forcedParallelExecution;
+			useSettingsStore.setState({ forcedParallelExecution: true });
+			forcedSends = vi.fn();
+			window.addEventListener(FORCED_PARALLEL_SEND_EVENT, forcedSends);
+		});
+
+		afterEach(() => {
+			window.removeEventListener(FORCED_PARALLEL_SEND_EVENT, forcedSends);
+			useSettingsStore.setState({ forcedParallelExecution: previousSetting });
+		});
+
+		it('does not reach the hidden agent while a room is open', () => {
+			mountRoom();
+
+			const event = press(CHORD);
+
+			expect(forcedSends).not.toHaveBeenCalled();
+			expect(event.defaultPrevented).toBe(false);
+		});
+
+		it('still fires from outside the composer in regular chat', () => {
+			mountRoom({ activeGroupChatId: null, inputRef: { current: null } });
+
+			const event = press(CHORD);
+
+			expect(forcedSends).toHaveBeenCalledTimes(1);
+			expect(event.defaultPrevented).toBe(true);
+		});
+	});
+
+	describe('image organizer', () => {
+		const ROOM_IMAGES = ['data:image/png;base64,a', 'data:image/png;base64,b'];
+		const AI_IMAGES = ['data:image/png;base64,c', 'data:image/png;base64,d'];
+		const DEFAULT_CHORD = { key: 'Y', code: 'KeyY', metaKey: true, shiftKey: true };
+		let organizerRequests: ReturnType<typeof vi.fn>;
+
+		beforeEach(() => {
+			organizerRequests = vi.fn();
+			window.addEventListener(OPEN_STAGED_IMAGES_ORGANIZER_EVENT, organizerRequests);
+		});
+
+		afterEach(() => {
+			window.removeEventListener(OPEN_STAGED_IMAGES_ORGANIZER_EVENT, organizerRequests);
+		});
+
+		it('opens the organizer for 2+ room images even when the AI tab holds none', () => {
+			const recordShortcutUsage = vi.fn().mockReturnValue({ newLevel: null });
+			mountRoom({ groupChatStagedImages: ROOM_IMAGES, stagedImages: [], recordShortcutUsage });
+
+			const event = press(DEFAULT_CHORD);
+
+			expect(event.defaultPrevented).toBe(true);
+			expect(organizerRequests).toHaveBeenCalledTimes(1);
+			expect(recordShortcutUsage).toHaveBeenCalledWith('openImageOrganizer');
+		});
+
+		it('is an untracked no-op with fewer than 2 room images, whatever the AI tab holds', () => {
+			const recordShortcutUsage = vi.fn().mockReturnValue({ newLevel: null });
+			mountRoom({
+				groupChatStagedImages: [ROOM_IMAGES[0]],
+				stagedImages: AI_IMAGES,
+				recordShortcutUsage,
+			});
+
+			press(DEFAULT_CHORD);
+
+			expect(organizerRequests).not.toHaveBeenCalled();
+			expect(recordShortcutUsage).not.toHaveBeenCalled();
+		});
+
+		it('follows a rebound organizer chord in a room', () => {
+			mountRoom({
+				groupChatStagedImages: ROOM_IMAGES,
+				...matchers({ openImageOrganizer: ['Alt', 'Meta', 'k'] }),
+			});
+
+			press(DEFAULT_CHORD);
+			expect(organizerRequests).not.toHaveBeenCalled();
+
+			press({ key: 'k', code: 'KeyK', metaKey: true, altKey: true });
+			expect(organizerRequests).toHaveBeenCalledTimes(1);
+		});
+
+		it('still reads the AI composer images in regular chat', () => {
+			const recordShortcutUsage = vi.fn().mockReturnValue({ newLevel: null });
+			mountRoom({
+				activeGroupChatId: null,
+				stagedImages: AI_IMAGES,
+				groupChatStagedImages: [],
+				recordShortcutUsage,
+			});
+
+			press(DEFAULT_CHORD);
+			expect(organizerRequests).toHaveBeenCalledTimes(1);
+			expect(recordShortcutUsage).toHaveBeenCalledWith('openImageOrganizer');
+		});
+
+		it('is an untracked no-op in regular chat with fewer than 2 AI images', () => {
+			const recordShortcutUsage = vi.fn().mockReturnValue({ newLevel: null });
+			mountRoom({
+				activeGroupChatId: null,
+				stagedImages: [AI_IMAGES[0]],
+				groupChatStagedImages: ROOM_IMAGES,
+				recordShortcutUsage,
+			});
+
+			press(DEFAULT_CHORD);
+			expect(organizerRequests).not.toHaveBeenCalled();
+			expect(recordShortcutUsage).not.toHaveBeenCalled();
+		});
+	});
+});
+
+/**
+ * docs/parity/agent-ux-parity.md, "Keyboard shortcuts": every shipped chord does the
+ * same thing whether the active agent is local, SSH, or hosted. The handler reads no
+ * mode field; this presses each chord once per mode and compares what it did.
+ */
+describe('useMainKeyboardHandler - mode parity (local, SSH, hosted)', () => {
+	/** Mode fields stripped so a recorded session compares across modes. */
+	const MODE_FIELDS = ['sshRemoteId', 'sessionSshRemoteConfig', 'liftedTo'];
+
+	function modeAgent(mode: AgentMode) {
+		const tab = createMockAITab({ id: 'tab-1', name: 'Tab 1', createdAt: 0 });
+		return createModeSession(mode, {
+			id: 'agent-1',
+			aiTabs: [tab],
+			activeTabId: tab.id,
+			unifiedTabOrder: [{ type: 'ai', id: tab.id }],
+		});
+	}
+
+	function comparable(value: unknown): string {
+		return JSON.stringify(value, (key, v) =>
+			MODE_FIELDS.includes(key) || typeof v === 'function' ? undefined : v
+		);
+	}
+
+	/**
+	 * Presses one chord with `mode` active. Every ctx handler is a recorder, so the
+	 * result is the list of handlers the chord reached (with their arguments), the
+	 * session list a `setSessions` updater produced, and the store state after.
+	 */
+	function pressIn(mode: AgentMode, id: string): string {
+		const agent = modeAgent(mode);
+		const calls: string[] = [];
+		const RETURNS: Record<string, unknown> = {
+			handleSidebarNavigation: false,
+			handleEnterToActivate: false,
+			handleTabNavigation: false,
+			handleEscapeInMain: false,
+			hasActiveSessionCapability: true,
+			recordShortcutUsage: { newLevel: null },
+			handleCloseCurrentTab: { type: 'ai', tabId: 'tab-1' },
+		};
+		const recorder = (name: string) =>
+			vi.fn((...args: unknown[]) => {
+				const shown = args.map((arg) =>
+					typeof arg === 'function' && name === 'setSessions'
+						? comparable((arg as (s: unknown[]) => unknown)([agent]))
+						: comparable(arg)
+				);
+				calls.push(`${name}(${shown.join(', ')})`);
+				return RETURNS[name];
+			});
+		const base = createMockContext({
+			activeSession: agent,
+			sessions: [agent],
+			visibleSessions: [agent],
+			isShortcut: (_e: KeyboardEvent, shortcutId: string) =>
+				shortcutId === id && id in DEFAULT_SHORTCUTS,
+			isTabShortcut: (_e: KeyboardEvent, shortcutId: string) =>
+				shortcutId === id && id in TAB_SHORTCUTS,
+			activeFocus: 'main',
+			activeRightTab: 'files',
+			leftSidebarOpen: true,
+			encoreFeatures: {},
+			stagedImages: [],
+			groupChatStagedImages: [],
+			inputRef: { current: null },
+			logsEndRef: { current: null },
+			mainPanelRef: { current: null },
+			rightPanelRef: { current: null },
+			sidebarContainerRef: { current: null },
+			terminalOutputRef: { current: null },
+			fileTreeFilterInputRef: { current: null },
+		});
+		const ctx = new Proxy(base, {
+			get(target, key: string) {
+				if (
+					key in RETURNS ||
+					/^(handle|set|toggle|navigate|goTo|open|perform|reopen|delete|cycle|flush|on)[A-Z]/.test(
+						key
+					)
+				) {
+					if (!(key in recorders)) recorders[key] = recorder(key);
+					return recorders[key];
+				}
+				return (target as Record<string, unknown>)[key];
+			},
+		});
+		const recorders: Record<string, ReturnType<typeof recorder>> = {};
+
+		const { result, unmount } = renderHook(() => useMainKeyboardHandler());
+		result.current.keyboardHandlerRef.current = ctx as never;
+		const event = new KeyboardEvent('keydown', { key: 'F8', bubbles: true, cancelable: true });
+		act(() => {
+			window.dispatchEvent(event);
+		});
+		unmount();
+
+		const store = useSessionStore.getState();
+		return comparable({
+			prevented: event.defaultPrevented,
+			calls,
+			sessions: store.sessions,
+			activeSessionId: store.activeSessionId,
+			modal: useModalStore.getState(),
+			ui: useUIStore.getState(),
+		});
+	}
+
+	const SHORTCUT_IDS = [...Object.keys(DEFAULT_SHORTCUTS), ...Object.keys(TAB_SHORTCUTS)];
+	let initial: { modal: unknown; ui: unknown; settings: unknown };
+
+	beforeEach(() => {
+		initial = {
+			modal: useModalStore.getState(),
+			ui: useUIStore.getState(),
+			settings: useSettingsStore.getState(),
+		};
+		publishGitShortcutActions({
+			isGitRepo: true,
+			canCreatePR: true,
+			pull: vi.fn(),
+			push: vi.fn(),
+			switchBranch: vi.fn(),
+			createPR: vi.fn(),
+		} as never);
+	});
+
+	afterEach(() => {
+		publishGitShortcutActions(null);
+	});
+
+	function resetStores() {
+		useModalStore.setState(initial.modal as never, true);
+		useUIStore.setState(initial.ui as never, true);
+		useSettingsStore.setState(initial.settings as never, true);
+	}
+
+	it('presses every shipped chord to the same effect in all three modes', () => {
+		expect(SHORTCUT_IDS.length).toBeGreaterThan(50);
+		for (const id of SHORTCUT_IDS) {
+			const outcomes = AGENT_MODES.map((mode) => {
+				resetStores();
+				return pressIn(mode, id);
+			});
+			expect({ id, ssh: outcomes[1] }).toEqual({ id, ssh: outcomes[0] });
+			expect({ id, hosted: outcomes[2] }).toEqual({ id, hosted: outcomes[0] });
+		}
+		resetStores();
 	});
 });

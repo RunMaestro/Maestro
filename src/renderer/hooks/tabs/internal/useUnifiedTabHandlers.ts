@@ -4,6 +4,9 @@ import { selectActiveSession, useSessionStore } from '../../../stores/sessionSto
 import type { Session } from '../../../types';
 import { clearLiveDraft } from '../../../utils/liveDraftStore';
 import { logger } from '../../../utils/logger';
+import { isWebDesktop } from '../../../utils/runtimeContext';
+import { requestDesktopTabCloses } from '../../../services/desktopTabClose';
+import { closeHostedTab } from '../../../services/hostedTurns';
 import {
 	closeBrowserTab as closeBrowserTabHelper,
 	hasActiveWizard,
@@ -16,10 +19,12 @@ import { getTerminalSessionId } from '../../../utils/terminalTabHelpers';
 import type { CloseCurrentTabResult, UnifiedTabHandlersReturn } from './types';
 import {
 	applyUnifiedTabClosures,
+	closeTabGroup,
 	excludePreservedRefs,
 	getRefsExceptActive,
 	getRefsLeftOfActive,
 	getRefsRightOfActive,
+	getTabGroupMemberRefs,
 	getTerminalTabIds,
 	getWizardTabIds,
 } from './unifiedCloseHelpers';
@@ -28,6 +33,7 @@ interface UseUnifiedTabHandlersOptions {
 	handleCloseFileTab: (tabId: string) => void;
 }
 
+/** Manage mixed tab actions, confirming browser AI closes through the desktop owner. */
 export function useUnifiedTabHandlers({
 	handleCloseFileTab,
 }: UseUnifiedTabHandlersOptions): UnifiedTabHandlersReturn {
@@ -56,23 +62,41 @@ export function useUnifiedTabHandlers({
 	const closeRefs = useCallback(
 		(
 			getRefs: (session: Session) => ReturnType<typeof getRefsExceptActive>,
-			wizardWarningLabel: 'close-others' | 'close-left' | 'close-right'
+			wizardWarningLabel: 'close-others' | 'close-left' | 'close-right' | 'close-group',
+			applyClosures: (
+				session: Session,
+				refs: ReturnType<typeof getRefsExceptActive>
+			) => Session = applyUnifiedTabClosures
 		) => {
 			const { sessions, setSessions, activeSessionId } = useSessionStore.getState();
 			const session = sessions.find((s) => s.id === activeSessionId);
 			if (!session) return;
 
-			const refsToClose = getRefs(session);
+			let refsToClose = getRefs(session);
 			if (refsToClose.length === 0) return;
+			if (isWebDesktop()) {
+				void requestDesktopTabCloses(
+					session.id,
+					refsToClose.filter((ref) => ref.type === 'ai').map((ref) => ref.id),
+					endInlineWizard
+				);
+				refsToClose = refsToClose.filter((ref) => ref.type !== 'ai');
+				if (refsToClose.length === 0) return;
+			}
 
 			const terminalTabIds = getTerminalTabIds(refsToClose);
 			refsToClose.filter((ref) => ref.type === 'ai').forEach((ref) => clearLiveDraft(ref.id));
+			// A hosted agent's tabs close on its host too, as one tab's close does, so the host
+			// sync does not bring them back.
+			refsToClose
+				.filter((ref) => ref.type === 'ai')
+				.forEach((ref) => closeHostedTab(session, ref.id));
 			const wizardTabIds = getWizardTabIds(session, refsToClose);
 
 			setSessions((prev: Session[]) =>
 				prev.map((s) => {
 					if (s.id !== activeSessionId) return s;
-					return applyUnifiedTabClosures(s, refsToClose);
+					return applyClosures(s, refsToClose);
 				})
 			);
 
@@ -134,6 +158,20 @@ export function useUnifiedTabHandlers({
 			closeRefs(
 				(session) => excludePreservedRefs(session, getRefsRightOfActive(session, pivotTabId)),
 				'close-right'
+			);
+		},
+		[closeRefs]
+	);
+
+	// Close every tab in a tiled group (the group chip's "Close group", confirmed
+	// upstream). Unlike the bulk closes above nothing is preserved: the user named
+	// this group and confirmed, so drafts in its panes go with it.
+	const handleCloseTabGroup = useCallback(
+		(groupId: string) => {
+			closeRefs(
+				(session) => getTabGroupMemberRefs(session, groupId),
+				'close-group',
+				(session, refs) => closeTabGroup(session, groupId, refs)
 			);
 		},
 		[closeRefs]
@@ -238,6 +276,7 @@ export function useUnifiedTabHandlers({
 		handleCloseOtherTabs,
 		handleCloseTabsLeft,
 		handleCloseTabsRight,
+		handleCloseTabGroup,
 		handleCloseCurrentTab,
 	};
 }

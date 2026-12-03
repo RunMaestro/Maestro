@@ -12,6 +12,22 @@ import {
 	type SnoozeCommandRequest,
 	type SnoozeCommandResult,
 } from '../../../shared/snoozeCommands';
+import {
+	normalizeClosedTabCommandResult,
+	type ClosedTabCommandRequest,
+	type ClosedTabCommandResult,
+} from '../../../shared/closedTabCommands';
+import {
+	normalizeMessagePinCommandResult,
+	type MessagePinCommandRequest,
+	type MessagePinCommandResult,
+} from '../../../shared/messagePinCommands';
+
+/**
+ * How long main waits for the renderer to answer a `tab reopen`. Past the
+ * renderer's own content budget plus a flush, inside the CLI's 10 s deadline.
+ */
+const CLOSED_TAB_REOPEN_REPLY_MS = 9_000;
 
 /**
  * How long a single remote rename may hold its per-tab queue slot without the
@@ -21,6 +37,7 @@ import {
  */
 const RENAME_CONFIRMATION_RELEASE_MS = 60_000;
 
+/** Register remote tab operations against each session's owning desktop window. */
 export function registerTabCallbacks(
 	server: WebServer,
 	deps: Pick<WebServerFactoryDependencies, 'getMainWindow' | 'getWindowForSession'>
@@ -62,7 +79,7 @@ export function registerTabCallbacks(
 		return true;
 	});
 
-	server.setNewTabCallback(async (sessionId: string, background?: boolean) => {
+	server.setNewTabCallback(async (sessionId: string, background?: boolean, tabId?: string) => {
 		logger.info(
 			`[Web→Desktop] New tab callback invoked: session=${sessionId}, background=${background === true}`,
 			'WebServer'
@@ -90,7 +107,8 @@ export function registerTabCallbacks(
 				'remote:newTab',
 				sessionId,
 				responseChannel,
-				background === true
+				background === true,
+				...(tabId ? [tabId] : [])
 			);
 
 			// Timeout after 5 seconds - clean up the listener to prevent memory leak
@@ -119,8 +137,24 @@ export function registerTabCallbacks(
 			logger.warn('webContents is not available for closeTab', 'WebServer');
 			return false;
 		}
-		targetWindow.webContents.send('remote:closeTab', sessionId, tabId);
-		return true;
+		return requestFromRenderer(targetWindow, 'remote:closeTab', {
+			args: [sessionId, tabId],
+			fallback: false,
+			parse: (raw) => raw === true,
+		});
+	});
+
+	server.setReopenTabCallback(async (sessionId: string, tabId: string) => {
+		const targetWindow = resolveSessionWindow(sessionId);
+		if (!isWebContentsAvailable(targetWindow)) return null;
+		return requestFromRenderer<{ tabId: string } | null>(targetWindow, 'remote:reopenTab', {
+			args: [sessionId, tabId],
+			fallback: null,
+			parse: (raw) =>
+				raw && typeof raw === 'object' && 'tabId' in raw && typeof raw.tabId === 'string'
+					? { tabId: raw.tabId }
+					: null,
+		});
 	});
 
 	server.setRenameTabCallback(async (sessionId: string, tabId: string, newName: string) => {
@@ -262,6 +296,39 @@ export function registerTabCallbacks(
 			// command rather than as the renderer never answering.
 			fallback: { success: false, error: 'Maestro did not answer the snooze request' },
 			parse: normalizeSnoozeCommandResult,
+			args: [request],
+		});
+	});
+
+	// Cmd+Shift+T from the CLI. Answered by the agent's owning window, which
+	// holds the live stack. A reopen waits for the tab's content and a tracked
+	// flush before it answers (both bounded renderer-side so the reply fits the
+	// CLI's 10 s request budget), hence the longer deadline than a plain read.
+	server.setClosedTabCommandCallback(async (request: ClosedTabCommandRequest) => {
+		const targetWindow = resolveSessionWindow(request.sessionId);
+		if (!targetWindow || !isWebContentsAvailable(targetWindow)) {
+			logger.warn('No owning window is available for closedTabCommand', 'WebServer');
+			return { success: false, error: 'Maestro window is not available' };
+		}
+		return requestFromRenderer<ClosedTabCommandResult>(targetWindow, 'remote:closedTabCommand', {
+			fallback: { success: false, error: 'Maestro did not answer the closed-tab request' },
+			parse: normalizeClosedTabCommandResult,
+			timeoutMs: request.action === 'reopen' ? CLOSED_TAB_REOPEN_REPLY_MS : undefined,
+			args: [request],
+		});
+	});
+
+	// `maestro-cli tab pins`. Answered by the agent's owning window: the pins
+	// live on its tab, and the pin button and panel change them there too.
+	server.setMessagePinCommandCallback(async (request: MessagePinCommandRequest) => {
+		const targetWindow = resolveSessionWindow(request.sessionId);
+		if (!targetWindow || !isWebContentsAvailable(targetWindow)) {
+			logger.warn('No owning window is available for messagePinCommand', 'WebServer');
+			return { success: false, error: 'Maestro window is not available' };
+		}
+		return requestFromRenderer<MessagePinCommandResult>(targetWindow, 'remote:messagePinCommand', {
+			fallback: { success: false, error: 'Maestro did not answer the pin request' },
+			parse: normalizeMessagePinCommandResult,
 			args: [request],
 		});
 	});

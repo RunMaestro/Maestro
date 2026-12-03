@@ -2,9 +2,16 @@
 // Displays unified history aggregated across all agents
 
 import { readSessions, readHistory, readSettings } from '../services/storage';
+import { isAgentDormant } from '../../shared/agentVisibility';
+import { resolveEncoreFeatures } from '../../shared/encoreFeatureDefaults';
+import { encoreDisabledMessage } from '../utils/encore-gate';
 import { formatError, formatDirectorNotesHistory } from '../output/formatter';
 import type { HistoryEntry, HistoryEntryType } from '../../shared/types';
-import { ALL_HISTORY_ENTRY_TYPES, isHistoryEntryType } from '../../shared/history';
+import {
+	ALL_HISTORY_ENTRY_TYPES,
+	createHistorySearchMatcher,
+	isHistoryEntryType,
+} from '../../shared/history';
 import { formatDurationDecimal } from '../../shared/duration';
 
 type OutputFormat = 'json' | 'markdown' | 'text';
@@ -14,6 +21,7 @@ interface DirectorNotesHistoryOptions {
 	format?: OutputFormat;
 	filter?: string;
 	limit?: string;
+	search?: string;
 	json?: boolean;
 }
 
@@ -33,11 +41,11 @@ function getDefaultLookbackDays(): number {
 	return dnSettings?.defaultLookbackDays ?? 7;
 }
 
+// Resolved against the shipped defaults: Director's Notes ships on, so an
+// install that never saved the flag has it on, not off.
 function checkEncoreFeatureEnabled(): void {
-	const settings = readSettings();
-	const encoreFeatures = settings.encoreFeatures as { directorNotes?: boolean } | undefined;
-	if (!encoreFeatures?.directorNotes) {
-		throw new Error("Director's Notes is not enabled. Enable it in Settings > Encore Features.");
+	if (!resolveEncoreFeatures(readSettings().encoreFeatures).directorNotes) {
+		throw new Error(encoreDisabledMessage('directorNotes'));
 	}
 }
 
@@ -49,6 +57,7 @@ export function directorNotesHistory(options: DirectorNotesHistoryOptions): void
 		const lookbackDays = options.days ? parseInt(options.days, 10) : getDefaultLookbackDays();
 		const limit = options.limit ? parseInt(options.limit, 10) : 100;
 		const typeFilter = options.filter?.toUpperCase() as HistoryEntryType | undefined;
+		const matchesSearch = createHistorySearchMatcher(options.search);
 
 		if (typeFilter && !isHistoryEntryType(typeFilter)) {
 			throw new Error(
@@ -59,10 +68,17 @@ export function directorNotesHistory(options: DirectorNotesHistoryOptions): void
 		const now = Date.now();
 		const cutoffTime = lookbackDays > 0 ? now - lookbackDays * 24 * 60 * 60 * 1000 : 0;
 
-		// Build session name map
+		// Build session name map. A dormant agent (Pianola with its Encore flag
+		// off) contributes nothing: its entries are dropped below.
 		const sessions = readSessions();
+		const encoreFeatures = readSettings().encoreFeatures;
+		const dormantIds = new Set<string>();
 		const sessionNameMap = new Map<string, string>();
 		for (const s of sessions) {
+			if (isAgentDormant(s, encoreFeatures)) {
+				dormantIds.add(s.id);
+				continue;
+			}
 			if (s.id && s.name) {
 				sessionNameMap.set(s.id, s.name);
 			}
@@ -75,12 +91,14 @@ export function directorNotesHistory(options: DirectorNotesHistoryOptions): void
 		let userCount = 0;
 		let cueCount = 0;
 		let agentEntryCount = 0;
+		let relayCount = 0;
 
 		// readHistory with no args returns all entries across all sessions
 		const entries = readHistory();
 
 		for (const entry of entries) {
 			if (cutoffTime > 0 && entry.timestamp < cutoffTime) continue;
+			if (entry.sessionId && dormantIds.has(entry.sessionId)) continue;
 
 			// Track stats before type filter
 			if (entry.sessionId) agentsWithEntries.add(entry.sessionId);
@@ -88,15 +106,19 @@ export function directorNotesHistory(options: DirectorNotesHistoryOptions): void
 			else if (entry.type === 'USER') userCount++;
 			else if (entry.type === 'CUE') cueCount++;
 			else if (entry.type === 'AGENT') agentEntryCount++;
+			else if (entry.type === 'RELAY') relayCount++;
 
 			// Apply type filter
 			if (typeFilter && entry.type !== typeFilter) continue;
 
-			allEntries.push({
+			const unified: UnifiedHistoryEntry = {
 				...entry,
 				sourceSessionId: entry.sessionId || 'unknown',
 				agentName: entry.sessionId ? sessionNameMap.get(entry.sessionId) : undefined,
-			});
+			};
+			// Same matcher the Director's Notes search box runs, before the limit.
+			if (matchesSearch && !matchesSearch(unified)) continue;
+			allEntries.push(unified);
 		}
 
 		// Sort newest first
@@ -111,7 +133,8 @@ export function directorNotesHistory(options: DirectorNotesHistoryOptions): void
 			userCount,
 			cueCount,
 			agentEntryCount,
-			totalCount: autoCount + userCount + cueCount + agentEntryCount,
+			relayCount,
+			totalCount: autoCount + userCount + cueCount + agentEntryCount + relayCount,
 			lookbackDays,
 		};
 
@@ -148,7 +171,7 @@ export function directorNotesHistory(options: DirectorNotesHistoryOptions): void
 				`**Period:** ${lookbackDays > 0 ? `Last ${lookbackDays} day${lookbackDays !== 1 ? 's' : ''}` : 'All time'}`
 			);
 			lines.push(
-				`**Stats:** ${stats.agentCount} agents, ${stats.totalCount} entries (${stats.autoCount} auto, ${stats.userCount} user, ${stats.cueCount} cue, ${stats.agentEntryCount} agent)`
+				`**Stats:** ${stats.agentCount} agents, ${stats.totalCount} entries (${stats.autoCount} auto, ${stats.userCount} user, ${stats.cueCount} cue, ${stats.agentEntryCount} agent, ${stats.relayCount} relay)`
 			);
 			lines.push(`**Showing:** ${limitedEntries.length} of ${allEntries.length} entries`);
 			lines.push('');

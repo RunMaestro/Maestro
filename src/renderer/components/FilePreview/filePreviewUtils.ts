@@ -1,7 +1,9 @@
 import { formatSize } from '../../../shared/formatters';
 import { isImageFile } from '../../../shared/gitUtils';
 import { isParquetPreviewMarker } from '../../../shared/parquet/preview';
+import { isSqlitePreviewMarker } from '../../../shared/sqlite/preview';
 import { getOpenedMediaKind } from '../../utils/mediaItems';
+import type { FileTreeIndices } from '../../utils/fileLinks';
 
 // ─── Image Cache ──────────────────────────────────────────────────────────────
 
@@ -163,8 +165,8 @@ export interface FontScaleTargetView {
 	isMermaid: boolean;
 	/** CSV / TSV table view. */
 	isCsv: boolean;
-	/** Parquet grid, which owns its own row height and column widths. */
-	isParquet: boolean;
+	/** Parquet or SQLite viewer, which owns its own row height and column widths. */
+	isDataViewer: boolean;
 	/** JSONL viewer, including JSON under a jq filter. */
 	isJsonlView: boolean;
 	/** HTML being rendered in the sandboxed iframe (not shown as source). */
@@ -176,7 +178,7 @@ export interface FontScaleTargetView {
  *
  * Only where zoom actually moves type. The views that own their own layout -
  * images, the binary card, rendered HTML inside a sandboxed iframe we cannot
- * style, Mermaid diagrams, and the CSV / JSONL / parquet table viewers - are
+ * style, Mermaid diagrams, and the CSV / JSONL / parquet / SQLite table viewers - are
  * excluded: a
  * control that changes nothing reads as broken, which is exactly why Rich Mode
  * lost its copy of these buttons in Director's Notes.
@@ -187,11 +189,31 @@ export function canScaleFontForView(view: FontScaleTargetView): boolean {
 		!view.isImage &&
 		!view.isBinary &&
 		!view.isCsv &&
-		!view.isParquet &&
+		!view.isDataViewer &&
 		!view.isJsonlView &&
 		!view.isMermaid &&
 		!view.isRenderedHtml
 	);
+}
+
+// ─── Scroll Container ─────────────────────────────────────────────────────────
+
+/**
+ * Marks the element that scrolls a view which owns its own scroller.
+ *
+ * Most views scroll inside the preview's padded content column. The CSV and
+ * JSONL tables cannot: a sticky header pins to its nearest scrolling ancestor,
+ * so the table has to sit directly in the element that scrolls it on BOTH
+ * axes. Those views fill the column and scroll themselves, and tag that
+ * scroller with this attribute so keyboard scrolling, scroll restore, and the
+ * stats-bar collapse follow it.
+ */
+export const PREVIEW_SCROLLER_ATTR = 'data-preview-scroller';
+
+/** The element that actually scrolls the preview: a view's own tagged scroller, else the content column. */
+export function resolvePreviewScroller(content: HTMLElement | null): HTMLElement | null {
+	if (!content) return null;
+	return content.querySelector<HTMLElement>(`[${PREVIEW_SCROLLER_ATTR}]`) ?? content;
 }
 
 // ─── Language Detection ───────────────────────────────────────────────────────
@@ -367,8 +389,8 @@ export const isBinaryExtension = (filename: string): boolean => {
 
 /**
  * Whether a previewed file can go up as a GitHub Gist. A gist body is plain
- * text, so images, playable media, binaries, and the parquet marker (which
- * holds a path rather than the file) are all out, and so is an empty file -
+ * text, so images, playable media, binaries, and the parquet and SQLite
+ * markers (which hold a path rather than the file) are all out, and so is an empty file -
  * publishing one produces a gist with nothing in it.
  *
  * Shared so the FilePreview toolbar button and the file tab's overlay menu
@@ -382,6 +404,9 @@ export function isGistPublishableFile(filename: string, content: string): boolea
 	// Parquet is binary on disk but never arrives as content, so it is checked
 	// off the marker before the binary tests below (which the marker passes).
 	if (isParquetPreviewMarker(content)) return false;
+	// Same for a SQLite database: the marker is ASCII, so the content test
+	// below would pass it, and `.db3` / `.s3db` / `.sl3` are not binary extensions.
+	if (isSqlitePreviewMarker(content)) return false;
 	return !isBinaryExtension(filename) && !isBinaryContent(content);
 }
 
@@ -444,34 +469,28 @@ export { toggleTaskCheckboxAtLine } from '../../utils/markdownTasks';
 export type { TaskToggleResult } from '../../utils/markdownTasks';
 
 /**
- * Normalize a POSIX-style path by resolving `.` and `..` segments.
- * Does not use Node's path module (runs in renderer).
+ * The project root a previewed file sits under, from its absolute path and
+ * `cwd` (its folder relative to that root, as `useFilePreviewHandlers` derives
+ * it). That `cwd` is `''` both for a file at the root and for one outside the
+ * project, so for an empty `cwd` the file tree decides: when the tree lists the
+ * file's own name at its top level, the file's folder is the root.
  */
-function normalizePosixPath(p: string): string {
-	const parts = p.split('/');
-	const resolved: string[] = [];
-	for (const part of parts) {
-		if (part === '.' || part === '') continue;
-		if (part === '..') {
-			resolved.pop();
-		} else {
-			resolved.push(part);
-		}
+export const deriveProjectRoot = (
+	filePath: string,
+	cwd?: string,
+	indices?: FileTreeIndices | null
+): string | undefined => {
+	if (!filePath) return undefined;
+	const slash = Math.max(filePath.lastIndexOf('/'), filePath.lastIndexOf('\\'));
+	const name = filePath.slice(slash + 1);
+	if (!cwd) {
+		return slash > 0 && indices?.allPaths.has(name) ? filePath.slice(0, slash) : undefined;
 	}
-	return (p.startsWith('/') ? '/' : '') + resolved.join('/');
-}
-
-/** Resolve image path relative to markdown file directory */
-export const resolveImagePath = (src: string, markdownFilePath: string): string => {
-	if (src.startsWith('data:') || src.startsWith('http://') || src.startsWith('https://')) {
-		return src;
-	}
-
-	if (src.startsWith('/')) {
-		return src;
-	}
-
-	const markdownDir = markdownFilePath.substring(0, markdownFilePath.lastIndexOf('/'));
-	if (!markdownDir) return normalizePosixPath(src);
-	return normalizePosixPath(`${markdownDir}/${src}`);
+	const tail = `/${cwd}/${name}`;
+	const posixPath = filePath.replace(/\\/g, '/');
+	if (posixPath.endsWith(tail)) return filePath.slice(0, -tail.length);
+	const cwdIndex = posixPath.indexOf(`/${cwd}/`);
+	if (cwdIndex !== -1) return filePath.substring(0, cwdIndex);
+	const segmentIndex = posixPath.indexOf(`/${cwd.split('/')[0]}/`);
+	return segmentIndex !== -1 ? filePath.substring(0, segmentIndex) : undefined;
 };

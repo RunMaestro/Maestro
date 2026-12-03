@@ -70,8 +70,41 @@ export const CLI_BACKGROUND_DEFAULTS = {
 	'open-terminal': false,
 	/** maestro-cli open-browser - focuses today; `--background` already existed. */
 	'open-browser': false,
+	/**
+	 * maestro-cli browser-pick - focuses like a click in Design Mode: the element
+	 * lands in the agent's composer and the view switches to that AI tab.
+	 * `--background` stages it without moving the user. `--queue` sends it as its
+	 * own queued message and never moves the user, so it leaves the flag nothing
+	 * to decide.
+	 */
+	'browser-pick': false,
 	/** maestro-cli tab new [--prompt] - focuses today. */
 	'tab-new': false,
+	/**
+	 * maestro-cli tab reopen - the CLI half of Cmd+Shift+T, so it focuses the
+	 * restored tab the way the shortcut does (and the way `tab new` does).
+	 * `--background` restores it without moving the view.
+	 */
+	'tab-reopen': false,
+	/**
+	 * maestro-cli tab compact - Context: Compact selects the compacted tab it
+	 * creates, as the overlay menu does. `--background` keeps the source tab
+	 * selected and skips the success toast; the new tab still lands beside it.
+	 */
+	'tab-compact': false,
+	/**
+	 * maestro-cli tab merge - Context: Merge Into jumps to the target tab, whose
+	 * composer then sends the merged context. `--background` stays put and leaves
+	 * the context staged on the target tab: it sends when that tab is next opened
+	 * (at once if it is the tab on screen). The reply says which happened.
+	 */
+	'tab-merge': false,
+	/**
+	 * maestro-cli tab transfer - Context: Send to Agent jumps to the new tab in
+	 * the target agent. `--background` adds the tab without selecting it or the
+	 * agent; the context is sent (or queued behind a busy target) either way.
+	 */
+	'tab-transfer': false,
 	/**
 	 * maestro-cli dispatch --new-tab - the one verb that is ALREADY background by
 	 * default, with `--focus` to opt out. Leaving it alone is the same
@@ -89,6 +122,8 @@ export const CLI_BACKGROUND_DEFAULTS = {
 	dispatch: false,
 	/** maestro-cli create-agent - selects the new agent today. */
 	'create-agent': false,
+	/** maestro-cli duplicate-agent - selects the copy, the same as create-agent. */
+	'duplicate-agent': false,
 	/**
 	 * maestro-cli create-worktree - selects the new agent today.
 	 *
@@ -131,6 +166,25 @@ export const CLI_BACKGROUND_DEFAULTS = {
 	snooze: false,
 	/** maestro-cli snooze dismiss - raises the "Snooze dismissed" toast today. */
 	'snooze-dismiss': false,
+	/**
+	 * maestro-cli steer-auto-run send - flashes "Steering note queued".
+	 *
+	 * Nothing is created and no selection moves; the flash is the only thing on
+	 * screen. `--background` suppresses it and nothing else: the note is parked
+	 * for the next task either way.
+	 */
+	'steer-auto-run': false,
+	/**
+	 * maestro-cli diff-review send - NEW verb, so it has no "today" to keep.
+	 *
+	 * The Send Review button jumps to the agent and flashes "Review sent", because
+	 * the human clicking it wants to watch the agent act. A CLI caller is usually
+	 * another agent, so the review is queued (or placed in the composer) without
+	 * moving the view; `--focus` asks for the button's behaviour.
+	 */
+	'diff-review-send': true,
+	/** maestro-cli file-review send - same verb, same reasoning, for a file's review. */
+	'file-review-send': true,
 } as const;
 
 /** A CLI verb whose placement can be negotiated. */
@@ -206,6 +260,8 @@ export function readSwitchToAgentField(message: { switchToAgent?: unknown }): bo
  */
 export const ALREADY_QUIET_VERBS = [
 	'refresh-files',
+	// Switching which directory the Files panel lists changes that panel only.
+	'files-root',
 	// The four snooze verbs that render nothing and select nothing. `wake`
 	// restores a tab WITHOUT focusing it (unlike the Snoozed Tabs list, which
 	// jumps to it), so it belongs here rather than in the table above.
@@ -213,6 +269,26 @@ export const ALREADY_QUIET_VERBS = [
 	'snooze-wake',
 	'snooze-reschedule',
 	'snooze-history',
+	// Reading the notes and taking one back render nothing.
+	'steer-auto-run-list',
+	'steer-auto-run-cancel',
+	// Live on/off moves no view. Every window's LIVE pill follows the switch,
+	// which is the only indicator the pill's own click gives.
+	'live-on',
+	'live-off',
+	// Pending review comments live in renderer memory; an open Git Diff viewer
+	// or file tab redraws its tray, but nothing is selected or announced.
+	'diff-review-list',
+	'diff-review-add',
+	'diff-review-edit',
+	'diff-review-remove',
+	'diff-review-clear',
+	// The same, for the File Preview's line comments.
+	'file-review-list',
+	'file-review-add',
+	'file-review-edit',
+	'file-review-remove',
+	'file-review-clear',
 ] as const;
 
 /** A verb that accepts `--background` purely so the flag is always safe to pass. */

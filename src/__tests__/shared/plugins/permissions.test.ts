@@ -301,6 +301,75 @@ describe('P0 contract capabilities', () => {
 	});
 });
 
+// RC-F05: shell.openExternal on a `file:` URL used to ride the broad grant, so a
+// plugin could launch any app, script or installer on disk. A `file:` target is
+// covered only by a grant whose scope is a `file:` URL that contains it.
+describe('shell:openExternal on a local file', () => {
+	const grant = (scope?: string): PermissionGrant => ({
+		capability: 'shell:openExternal',
+		...(scope ? { scope } : {}),
+		grantedAt: 1,
+	});
+	const allows = (grants: PermissionGrant[], target: string) =>
+		isPermitted(grants, 'shell:openExternal', target);
+
+	it('is not covered by the unscoped grant, which still covers web hosts', () => {
+		expect(allows([grant()], 'docs.example.com')).toBe(true);
+		expect(allows([grant()], 'file:///Applications/Calculator.app')).toBe(false);
+		expect(allows([grant()], 'FILE:///Applications/Calculator.app')).toBe(false);
+	});
+
+	it('is not covered by a host scope, even for the same host', () => {
+		expect(allows([grant('fileserver')], 'file://fileserver/share/setup.exe')).toBe(false);
+		expect(allows([grant('example.com')], 'file:///Users/me/report.pdf')).toBe(false);
+	});
+
+	it('is covered by a file: scope that contains it', () => {
+		const reports = [grant('file:///Users/me/Reports')];
+		expect(allows(reports, 'file:///Users/me/Reports/q3.pdf')).toBe(true);
+		expect(allows(reports, 'file:///Users/me/Reports')).toBe(true);
+		expect(allows([grant('file:///Users/me/Reports/')], 'file:///Users/me/Reports/q3.pdf')).toBe(
+			true
+		);
+		expect(allows([grant('FILE://localhost/Users/me')], 'file:///Users/me/q3.pdf')).toBe(true);
+	});
+
+	it('treats a bare file: scope as every local file', () => {
+		expect(allows([grant('file:')], 'file:///Applications/Calculator.app')).toBe(true);
+		expect(allows([grant('file:///')], 'file:///Users/me/report.pdf')).toBe(true);
+	});
+
+	it('is not covered outside the file: scope, on a separator boundary', () => {
+		const reports = [grant('file:///Users/me/Reports')];
+		expect(allows(reports, 'file:///Applications/Calculator.app')).toBe(false);
+		expect(allows(reports, 'file:///Users/me/Reports2/q3.pdf')).toBe(false);
+		expect(allows(reports, 'file:///Users/me/Reports/..%2F..%2F..%2FApplications/x.app')).toBe(
+			false
+		);
+		expect(allows(reports, 'file:///Users/me/Reports%5Csecret.pdf')).toBe(false);
+		expect(allows(reports, 'file:///Users/me/Reports%5csecret.pdf')).toBe(false);
+	});
+
+	it('is never covered on another host, even by a file: scope naming that host', () => {
+		expect(allows([grant('file:')], 'file://fileserver/share/setup.exe')).toBe(false);
+		expect(allows([grant('file://fileserver/share')], 'file://fileserver/share/setup.exe')).toBe(
+			false
+		);
+	});
+
+	it('is not covered by a file: scope with a malformed escape', () => {
+		expect(allows([grant('file:///Users/%E0%A4%A')], 'file:///Users/me/q3.pdf')).toBe(false);
+		expect(allows([grant('file:///Users/me')], 'file:///Users/me/%E0%A4%A.pdf')).toBe(false);
+	});
+
+	it('leaves web hosts to host scopes: a file: scope covers no host', () => {
+		expect(allows([grant('file:///Users/me')], 'example.com')).toBe(false);
+		expect(allows([grant('file:///Users/me'), grant('example.com')], 'docs.example.com')).toBe(
+			true
+		);
+	});
+});
+
 describe('UI customization capabilities', () => {
 	it('recognizes the new UI capabilities', () => {
 		for (const cap of ['ui:contribute', 'ui:panel', 'ui:hostView', 'ui:render-unsafe'] as const) {
@@ -355,5 +424,124 @@ describe('net:connect capability (persistent outbound websocket)', () => {
 	it('an unscoped grant is the broadest form (covers any host)', () => {
 		expect(isPermitted([grant('net:connect')], 'net:connect', 'gateway.discord.gg')).toBe(true);
 		expect(isPermitted([grant('net:connect')], 'net:connect', 'wss.slack.com')).toBe(true);
+	});
+});
+
+describe('services:call exact provider/service allowlists', () => {
+	const target = 'sh.maestro.transcription/transcription';
+	const other = 'example.media/transcription';
+	const invalidScopes = [
+		undefined,
+		'',
+		' ',
+		',',
+		'*',
+		'transcription',
+		'/transcription',
+		'sh.maestro.transcription/',
+		'sh.maestro.transcription/transcription/extra',
+		'sh.maestro.transcription//transcription',
+		'sh.maestro.transcription\\transcription',
+		'*/transcription',
+		'sh.maestro.transcription/*',
+		'sh.maestro.transcription/transcription?',
+		'sh.maestro.transcription/../transcription',
+		'sh.maestro.transcription/ transcription',
+		'sh.maestro.transcription\n/transcription',
+		'sh.maestro.transcription/transcription\nextra',
+		'sh.maestro.transcription/transcription\0',
+		'https://sh.maestro.transcription/transcription',
+		`${'p'.repeat(129)}/transcription`,
+		`sh.maestro.transcription/${'s'.repeat(65)}`,
+		`${target},sh.maestro.transcription/*`,
+	];
+
+	it('parses comma-separated exact pairs without changing their identity', () => {
+		const parsed = parsePermissions([
+			{ capability: 'services:call', scope: ` ${target}, ${other} ` },
+		]);
+		expect(parsed.errors).toEqual([]);
+		const grants = grantsFromRequests(parsed.requests, 1);
+		expect(grants[0].scope).toBe(`${target}, ${other}`);
+		expect(isPermitted(grants, 'services:call', target)).toBe(true);
+		expect(isPermitted(grants, 'services:call', other)).toBe(true);
+	});
+
+	it.each(invalidScopes)(
+		'rejects malformed/wildcard scope %j at parse and enforcement',
+		(scope) => {
+			const parsed = parsePermissions([{ capability: 'services:call', scope }]);
+			expect(parsed.requests).toEqual([]);
+			expect(parsed.errors).not.toHaveLength(0);
+			const grants: PermissionGrant[] = [{ capability: 'services:call', scope, grantedAt: 1 }];
+			expect(isPermitted(grants, 'services:call', target)).toBe(false);
+			if (scope !== undefined) expect(isPermitted(grants, 'services:call', scope)).toBe(false);
+		}
+	);
+
+	it('denies foreign providers/services, partial matches, missing targets and other capabilities', () => {
+		const grants = grantsFromRequests(
+			parsePermissions([{ capability: 'services:call', scope: target }]).requests,
+			1
+		);
+		for (const denied of [
+			undefined,
+			other,
+			'sh.maestro.transcription/other',
+			'sh.maestro.transcription/transcription-extra',
+			target.toUpperCase(),
+			'sh.maestro.transcription',
+			'transcription',
+			`${target},${other}`,
+		]) {
+			expect(isPermitted(grants, 'services:call', denied)).toBe(false);
+		}
+		expect(isPermitted([], 'services:call', target)).toBe(false);
+		expect(isPermitted(grants, 'services:provide', 'transcription')).toBe(false);
+	});
+
+	it.each(['agents:dispatch', 'process:spawn', 'media:tools', 'services:provide'] as const)(
+		'preserves slash rejection for ordinary allowlist capability %s',
+		(capability) => {
+			const parsed = parsePermissions([{ capability, scope: target }]);
+			expect(parsed.requests).toEqual([]);
+			expect(parsed.errors[0]).toMatch(/forbidden characters/);
+			expect(isValidAllowlistMember(target)).toBe(false);
+		}
+	);
+});
+
+describe('original audio requires explicit host-minted export provenance', () => {
+	it.each([undefined, false, true])(
+		'requires the marker on the exact matching grant (%s)',
+		(originalAudioExport) => {
+			const grants: PermissionGrant[] = [
+				{
+					capability: 'media:tools',
+					scope: 'discord-voice,discord-original-audio',
+					grantedAt: 1,
+					originalAudioExport,
+				},
+			];
+			expect(isPermitted(grants, 'media:tools', 'discord-voice')).toBe(true);
+			expect(isPermitted(grants, 'media:tools', 'discord-original-audio')).toBe(
+				originalAudioExport === true
+			);
+		}
+	);
+	it('cannot combine a marked voice grant with an old unmarked original grant', () => {
+		const grants: PermissionGrant[] = [
+			{
+				capability: 'media:tools',
+				scope: 'discord-voice',
+				grantedAt: 1,
+				originalAudioExport: true,
+			},
+			{ capability: 'media:tools', scope: 'discord-original-audio', grantedAt: 1 },
+		];
+		expect(isPermitted(grants, 'media:tools', 'discord-original-audio')).toBe(false);
+		expect(
+			grantsFromRequests([{ capability: 'media:tools', scope: 'discord-original-audio' }], 1)[0]
+		).not.toHaveProperty('originalAudioExport');
 	});
 });

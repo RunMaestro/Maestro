@@ -86,6 +86,8 @@ export interface NewInstanceModalData {
 	presetGroupId?: string | null;
 	/** When set, seeds the working directory (and a default name from its basename). Ignored if duplicatingSessionId is set - duplicates inherit the source's cwd. */
 	presetWorkingDir?: string | null;
+	/** The SSH remote `presetWorkingDir` is on, so a folder of an SSH or hosted agent seeds an agent on that remote. Ignored when duplicating. */
+	presetSshRemoteId?: string | null;
 }
 
 /** Edit agent modal data */
@@ -134,6 +136,19 @@ export interface SnoozeTabModalData {
 	 * sent. Required rather than optional so a new opener has to answer it.
 	 */
 	canRunWakePrompt: boolean;
+}
+
+/**
+ * Prompt Links modal data. Every field is a prefill for the create form: the
+ * hotkey and the palette open it on the active agent, an AI tab's menu on that
+ * tab's agent with its unsent draft as the prompt. Absent = the form starts
+ * empty on the active agent.
+ */
+export interface PromptLinksModalData {
+	agentId?: string;
+	prompt?: string;
+	/** Open on the create form. Without it the window opens on the newest link. */
+	compose?: boolean;
 }
 
 /**
@@ -191,11 +206,65 @@ export interface AgentErrorModalData {
  */
 export interface ReauthModalData {
 	providerKey: string;
+	/**
+	 * Where the login runs, when it must not be the outage's first blocked
+	 * agent. Set by an ACCOUNT login (Usage Dashboard quota panels): the
+	 * outage is keyed by provider, but a provider can hold several accounts,
+	 * and the blocked agent may be on a different one - or the account may
+	 * have no agent at all.
+	 */
+	host?: ReauthHost;
+}
+
+/**
+ * The fields of an agent the re-auth login reads to decide where it runs and
+ * which account it writes to. A real `Session` satisfies it; an account with
+ * no agent is described by a synthesized one (see `quotaAccountLogin.ts`).
+ */
+export type ReauthHost = Pick<
+	Session,
+	| 'id'
+	| 'name'
+	| 'toolType'
+	| 'cwd'
+	| 'projectRoot'
+	| 'customEnvVars'
+	| 'customPath'
+	| 'sessionSshRemoteConfig'
+	| 'sshRemoteId'
+	| 'remoteCwd'
+>;
+
+/**
+ * Provider CLI install modal data. Addressed by the agent whose turn failed:
+ * the install runs in its working directory, and Retry resends its turn.
+ */
+export interface ProviderInstallModalData {
+	sessionId: string;
+	/** The tab whose turn failed, replayed by Retry. */
+	tabId?: string;
+	/** The classified error message, shown above the install terminal. */
+	reason?: string;
 }
 
 /** Delete agent modal data */
 export interface DeleteAgentModalData {
 	session: Session;
+}
+
+/** Export Agent modal: the agent to export. */
+export interface AgentExportModalData {
+	sessionId: string;
+}
+
+/** Move to Host modal (Federation lift): the SSH agent to lift onto its remote's host. */
+export interface MoveToHostModalData {
+	sessionId: string;
+}
+
+/** Import Agent modal: the Left Bar group the imported agents go in. */
+export interface AgentImportModalData {
+	groupId?: string;
 }
 
 /** Director's Notes modal data */
@@ -267,9 +336,10 @@ export interface GitDiffModalData {
 	 */
 	cwd?: string;
 	/**
-	 * Agent the diff was taken for, used to name it in the header. Optional for
-	 * the same reason as `cwd`: the keyboard shortcut and command palette follow
-	 * the active agent, so there is nothing to disambiguate.
+	 * Agent the diff was taken for: names it in the header and receives a review
+	 * annotated in the viewer. Optional for the same reason as `cwd`: the
+	 * keyboard shortcut and command palette follow the active agent, so there is
+	 * nothing to disambiguate, and the review goes to the active agent.
 	 */
 	sessionId?: string;
 }
@@ -359,9 +429,14 @@ export type ModalId =
 	| 'newInstance'
 	| 'editAgent'
 	| 'deleteAgent'
+	| 'agentExport'
+	| 'agentImport'
+	| 'moveToHost'
+	| 'addHostedAgent'
 	| 'renameInstance'
 	| 'agentError'
 	| 'reauth'
+	| 'providerInstall'
 	// Quick Actions
 	| 'quickAction'
 	| 'tabSwitcher'
@@ -374,6 +449,7 @@ export type ModalId =
 	| 'snoozeTab'
 	| 'modelEffort'
 	| 'snoozedTabs'
+	| 'promptLinks'
 	// Group Management
 	| 'renameGroup'
 	// Session Operations
@@ -440,6 +516,8 @@ export type ModalId =
 	| 'cueYamlEditor'
 	// Pianola (autonomous manager)
 	| 'pianolaModal'
+	// Computer History viewer
+	| 'computerHistory'
 	// Concerto (agent-composed views)
 	| 'concertoStage';
 
@@ -480,6 +558,7 @@ export const DESTINATION_MODALS: ReadonlySet<ModalId> = new Set<ModalId>([
 	'cueModal',
 	'marketplace',
 	'processMonitor',
+	'computerHistory',
 	// Main-panel destinations - these replace the whole center workspace, so an
 	// overlay left open on top of one hides it completely.
 	'logViewer',
@@ -558,6 +637,7 @@ export interface ModalDataMap {
 	renameInstance: RenameInstanceModalData;
 	renameTab: RenameTabModalData;
 	snoozeTab: SnoozeTabModalData;
+	promptLinks: PromptLinksModalData;
 	modelEffort: ModelEffortModalData;
 	terminalStartupCommand: TerminalStartupCommandModalData;
 	renameGroup: RenameGroupModalData;
@@ -566,7 +646,11 @@ export interface ModalDataMap {
 	wizardResume: WizardResumeModalData;
 	agentError: AgentErrorModalData;
 	reauth: ReauthModalData;
+	providerInstall: ProviderInstallModalData;
 	deleteAgent: DeleteAgentModalData;
+	agentExport: AgentExportModalData;
+	agentImport: AgentImportModalData;
+	moveToHost: MoveToHostModalData;
 	/**
 	 * Present when opened from the Left Bar's right-click menu, naming the agent
 	 * to configure. Absent when opened from the header or Settings, where the
@@ -1125,6 +1209,11 @@ export function getModalActions() {
 		openReauthModal: (data: ReauthModalData) => openModal('reauth', data),
 		closeReauthModal: () => closeModal('reauth'),
 
+		// Provider CLI Install Modal
+		openProviderInstallModal: (data: ProviderInstallModalData) =>
+			openModal('providerInstall', data),
+		closeProviderInstallModal: () => closeModal('providerInstall'),
+
 		// Worktree Modals
 		// Opened WITHOUT a target (header pill, Settings): follows the active agent.
 		setWorktreeConfigModalOpen: (open: boolean) =>
@@ -1235,6 +1324,10 @@ export function getModalActions() {
 		// Pianola Modal (autonomous manager: rules + decision log)
 		setPianolaModalOpen: (open: boolean) =>
 			open ? openModal('pianolaModal') : closeModal('pianolaModal'),
+
+		// Computer History viewer (Encore: computerHistory, desktop only)
+		setComputerHistoryOpen: (open: boolean) =>
+			open ? openModal('computerHistory') : closeModal('computerHistory'),
 
 		// Concerto stage. This one flag is the whole truth about whether the stage
 		// is up: the movement store reads it back rather than keeping its own
@@ -1347,6 +1440,7 @@ export function useModalActions() {
 	const cueYamlEditorOpen = useModalStore(selectModalOpen('cueYamlEditor'));
 	const cueYamlEditorData = useModalStore(selectModalData('cueYamlEditor'));
 	const pianolaModalOpen = useModalStore(selectModalOpen('pianolaModal'));
+	const computerHistoryOpen = useModalStore(selectModalOpen('computerHistory'));
 
 	// Get stable actions
 	const actions = getModalActions();
@@ -1359,6 +1453,7 @@ export function useModalActions() {
 		settingsTab: settingsData?.tab,
 		settingsPromptId: settingsData?.promptId,
 		settingsSettingId: settingsData?.settingId,
+		settingsNavigationRequest: settingsData,
 		...actions,
 
 		// New Instance Modal
@@ -1366,6 +1461,7 @@ export function useModalActions() {
 		duplicatingSessionId: newInstanceData?.duplicatingSessionId ?? null,
 		newInstancePresetGroupId: newInstanceData?.presetGroupId ?? null,
 		newInstancePresetWorkingDir: newInstanceData?.presetWorkingDir ?? null,
+		newInstancePresetSshRemoteId: newInstanceData?.presetSshRemoteId ?? null,
 
 		// Edit Agent Modal
 		editAgentModalOpen,
@@ -1561,6 +1657,7 @@ export function useModalActions() {
 
 		// Pianola Modal (autonomous manager)
 		pianolaModalOpen,
+		computerHistoryOpen,
 
 		// Lightbox ref replacements (now stored as data)
 		lightboxIsGroupChat: lightboxData?.isGroupChat ?? false,

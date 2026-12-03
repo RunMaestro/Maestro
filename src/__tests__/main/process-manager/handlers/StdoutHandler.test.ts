@@ -12,7 +12,7 @@
  * - If usageIsCumulative is already false: returns raw stats, stores totals
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest';
 import { EventEmitter } from 'events';
 
 // ── Mocks ──────────────────────────────────────────────────────────────────
@@ -30,7 +30,7 @@ vi.mock('../../../../main/process-manager/utils/bufferUtils', () => ({
 	appendToBuffer: vi.fn((buf: string, data: string) => buf + data),
 }));
 
-vi.mock('../../../../main/parsers/usage-aggregator', () => ({
+vi.mock('../../../../shared/maestro-lib/parsers/usage-aggregator', () => ({
 	aggregateModelUsage: vi.fn(() => ({
 		inputTokens: 100,
 		outputTokens: 50,
@@ -41,7 +41,7 @@ vi.mock('../../../../main/parsers/usage-aggregator', () => ({
 	})),
 }));
 
-vi.mock('../../../../main/parsers/error-patterns', () => ({
+vi.mock('../../../../shared/maestro-lib/parsers/error-patterns', () => ({
 	getErrorPatterns: vi.fn(() => ({})),
 	matchErrorPattern: vi.fn(() => null),
 	matchSshErrorPattern: vi.fn(() => null),
@@ -57,10 +57,16 @@ import {
 	StdoutHandler,
 	pushResolvedOmpContextWindow,
 } from '../../../../main/process-manager/handlers/StdoutHandler';
-import { matchSshErrorPattern } from '../../../../main/parsers/error-patterns';
+import {
+	getErrorPatterns,
+	matchErrorPattern,
+	matchSshErrorPattern,
+} from '../../../../shared/maestro-lib/parsers/error-patterns';
 import { ClaudeOutputParser } from '../../../../main/parsers/claude-output-parser';
+import { CodexOutputParser } from '../../../../main/parsers/codex-output-parser';
 import { CopilotOutputParser } from '../../../../main/parsers/copilot-output-parser';
 import { OmpOutputParser } from '../../../../main/parsers/omp-output-parser';
+import { PiOutputParser } from '../../../../main/parsers/pi-output-parser';
 import type { ManagedProcess } from '../../../../main/process-manager/types';
 import { logger } from '../../../../main/utils/logger';
 import type { AgentOutputParser } from '../../../../main/parsers/agent-output-parser';
@@ -689,6 +695,99 @@ describe('StdoutHandler', () => {
 			expect(toolSpy.mock.calls[0][1].parentToolUseId).toBeUndefined();
 		});
 
+		it('keeps OMP answer deltas out of thinking while preserving reasoning and the final answer', () => {
+			const { handler, emitter, sessionId, proc, bufferManager } = createTestContext({
+				isStreamJsonMode: true,
+				toolType: 'omp',
+				outputParser: new OmpOutputParser(),
+			});
+			const thinking = vi.fn();
+			emitter.on('thinking-chunk', thinking);
+			sendJsonLine(handler, sessionId, {
+				type: 'message_update',
+				assistantMessageEvent: { type: 'thinking_delta', delta: 'Checking the project.' },
+			});
+			sendJsonLine(handler, sessionId, {
+				type: 'message_update',
+				assistantMessageEvent: { type: 'text_delta', delta: 'Hello!' },
+			});
+			sendJsonLine(handler, sessionId, {
+				type: 'agent_end',
+				messages: [{ role: 'assistant', content: [{ type: 'text', text: 'Hello!' }] }],
+			});
+			expect(thinking.mock.calls).toEqual([[sessionId, 'Checking the project.']]);
+			expect(proc.streamedText).toBe('Hello!');
+			expect(bufferManager.emitDataBuffered.mock.calls).toEqual([[sessionId, 'Hello!']]);
+		});
+
+		it('streams labeled Codex commentary to thinking, as answer text the final answer replaces', () => {
+			// The app-server transport labels Codex's progress narration `commentary`. Before
+			// this, a normal turn never showed it: it only fed the fallback answer.
+			const { handler, emitter, sessionId, proc, bufferManager } = createTestContext({
+				isStreamJsonMode: true,
+				toolType: 'codex',
+				outputParser: new CodexOutputParser(),
+			});
+			const thinking = vi.fn();
+			emitter.on('thinking-chunk', thinking);
+			sendJsonLine(handler, sessionId, {
+				type: 'item.completed',
+				item: { id: 'r1', type: 'reasoning', text: '**Checking the scanner**' },
+			});
+			sendJsonLine(handler, sessionId, {
+				type: 'item.completed',
+				item: {
+					id: 'm1',
+					type: 'agent_message',
+					text: 'The cause is confirmed: Windows paths use backslashes.',
+					phase: 'commentary',
+				},
+			});
+			sendJsonLine(handler, sessionId, {
+				type: 'item.completed',
+				item: { id: 'm2', type: 'agent_message', text: 'Fixed.', phase: 'final_answer' },
+			});
+			sendJsonLine(handler, sessionId, {
+				type: 'turn.completed',
+				usage: { input_tokens: 1, cached_input_tokens: 0, output_tokens: 1 },
+			});
+
+			// The reasoning chunk carries the parser's own separator; what matters here is
+			// that the commentary arrives as a thinking chunk flagged as answer text.
+			expect(thinking.mock.calls.map(([, text, answer]) => [String(text).trim(), answer])).toEqual([
+				['**Checking the scanner**', undefined],
+				['The cause is confirmed: Windows paths use backslashes.', true],
+			]);
+			// The reply is the final answer alone, never the narration glued to it.
+			expect(bufferManager.emitDataBuffered.mock.calls).toEqual([[sessionId, 'Fixed.']]);
+			expect(proc.streamedText).toBe('Fixed.');
+		});
+
+		it('keeps unlabeled Codex messages (codex exec) out of thinking, as before', () => {
+			const { handler, emitter, sessionId, bufferManager } = createTestContext({
+				isStreamJsonMode: true,
+				toolType: 'codex',
+				outputParser: new CodexOutputParser(),
+			});
+			const thinking = vi.fn();
+			emitter.on('thinking-chunk', thinking);
+			sendJsonLine(handler, sessionId, {
+				type: 'item.completed',
+				item: { id: 'm1', type: 'agent_message', text: 'I will list the folder.' },
+			});
+			sendJsonLine(handler, sessionId, {
+				type: 'item.completed',
+				item: { id: 'm2', type: 'agent_message', text: 'done' },
+			});
+			sendJsonLine(handler, sessionId, {
+				type: 'turn.completed',
+				usage: { input_tokens: 1, cached_input_tokens: 0, output_tokens: 1 },
+			});
+
+			expect(thinking).not.toHaveBeenCalled();
+			expect(bufferManager.emitDataBuffered.mock.calls).toEqual([[sessionId, 'done']]);
+		});
+
 		it('should not emit Copilot reasoning summaries as thinking chunks or final text', () => {
 			const parser = new CopilotOutputParser();
 			const { handler, emitter, sessionId, proc } = createTestContext({
@@ -1105,7 +1204,268 @@ describe('StdoutHandler', () => {
 		});
 	});
 
+	describe('Codex nonfatal item warnings', () => {
+		const warning = {
+			type: 'item.completed',
+			item: {
+				id: 'warning_1',
+				type: 'error',
+				message: 'Model does not support reasoning summaries; continuing without them.',
+			},
+		};
+
+		it('emits a completed warning on stderr without a thinking subscriber', () => {
+			const { handler, bufferManager, emitter, sessionId, proc } = createTestContext({
+				isStreamJsonMode: true,
+				toolType: 'codex',
+				outputParser: new CodexOutputParser(),
+			});
+			const stderrSpy = vi.fn();
+			const errorSpy = vi.fn();
+			emitter.on('stderr', stderrSpy);
+			emitter.on('agent-error', errorSpy);
+			const emitSpy = vi.spyOn(emitter, 'emit');
+
+			// Show Thinking is a renderer preference. Diagnostics must not depend
+			// on a listener for that optional channel being installed.
+			expect(emitter.listenerCount('thinking-chunk')).toBe(0);
+			sendJsonLine(handler, sessionId, { ...warning, type: 'item.started' });
+			expect(stderrSpy).not.toHaveBeenCalled();
+
+			sendJsonLine(handler, sessionId, warning);
+
+			expect(stderrSpy).toHaveBeenCalledTimes(1);
+			expect(stderrSpy).toHaveBeenCalledWith(sessionId, `Codex warning: ${warning.item.message}\n`);
+			expect(emitSpy).not.toHaveBeenCalledWith(
+				'thinking-chunk',
+				expect.anything(),
+				expect.anything()
+			);
+			expect(bufferManager.emitDataBuffered).not.toHaveBeenCalled();
+			expect(errorSpy).not.toHaveBeenCalled();
+			expect(proc.streamedText).toBe('');
+			expect(proc.errorEmitted).toBe(false);
+			expect(proc.resultEmitted).toBe(false);
+		});
+
+		it('delimits consecutive warning messages before stderr chunks are batched', () => {
+			const { handler, emitter, sessionId } = createTestContext({
+				isStreamJsonMode: true,
+				toolType: 'codex',
+				outputParser: new CodexOutputParser(),
+			});
+			const stderrChunks: string[] = [];
+			emitter.on('stderr', (_sessionId: string, text: string) => stderrChunks.push(text));
+
+			for (const message of ['First notice', 'Second notice']) {
+				sendJsonLine(handler, sessionId, {
+					type: 'item.completed',
+					item: { type: 'error', message },
+				});
+			}
+
+			expect(stderrChunks.join('')).toBe(
+				'Codex warning: First notice\nCodex warning: Second notice\n'
+			);
+		});
+
+		it('keeps warnings separate from reasoning and the final answer through turn completion', () => {
+			const { handler, bufferManager, emitter, sessionId, proc } = createTestContext({
+				isStreamJsonMode: true,
+				toolType: 'codex',
+				outputParser: new CodexOutputParser(),
+			});
+			const stderrSpy = vi.fn();
+			const thinkingSpy = vi.fn();
+			const errorSpy = vi.fn();
+			emitter.on('stderr', stderrSpy);
+			emitter.on('thinking-chunk', thinkingSpy);
+			emitter.on('agent-error', errorSpy);
+
+			sendJsonLine(handler, sessionId, warning);
+			sendJsonLine(handler, sessionId, {
+				type: 'item.completed',
+				item: { id: 'reasoning_1', type: 'reasoning', text: 'Checking the requested file.' },
+			});
+			expect(thinkingSpy).toHaveBeenCalledTimes(1);
+			expect(thinkingSpy).toHaveBeenCalledWith(sessionId, 'Checking the requested file.');
+			expect(proc.streamedText).toBe('');
+
+			sendJsonLine(handler, sessionId, {
+				type: 'item.completed',
+				item: { id: 'answer_1', type: 'agent_message', text: 'The file is valid.' },
+			});
+			sendJsonLine(handler, sessionId, {
+				...warning,
+				item: { ...warning.item, id: 'warning_2' },
+			});
+			expect(proc.streamedText).toBe('The file is valid.');
+			expect(proc.resultEmitted).toBe(false);
+			expect(bufferManager.emitDataBuffered).not.toHaveBeenCalled();
+
+			sendJsonLine(handler, sessionId, {
+				type: 'turn.completed',
+				usage: { input_tokens: 100, output_tokens: 50 },
+			});
+
+			expect(stderrSpy).toHaveBeenCalledTimes(2);
+			expect(thinkingSpy).toHaveBeenCalledTimes(1);
+			expect(bufferManager.emitDataBuffered).toHaveBeenCalledTimes(1);
+			expect(bufferManager.emitDataBuffered).toHaveBeenCalledWith(sessionId, 'The file is valid.');
+			expect(errorSpy).not.toHaveBeenCalled();
+			expect(proc.errorEmitted).toBe(false);
+			expect(proc.resultEmitted).toBe(true);
+		});
+
+		it('does not turn a warning-only completed turn into an assistant answer', () => {
+			const { handler, bufferManager, emitter, sessionId, proc } = createTestContext({
+				isStreamJsonMode: true,
+				toolType: 'codex',
+				outputParser: new CodexOutputParser(),
+			});
+			const stderrSpy = vi.fn();
+			const thinkingSpy = vi.fn();
+			const errorSpy = vi.fn();
+			emitter.on('stderr', stderrSpy);
+			emitter.on('thinking-chunk', thinkingSpy);
+			emitter.on('agent-error', errorSpy);
+
+			sendJsonLine(handler, sessionId, warning);
+			sendJsonLine(handler, sessionId, { type: 'turn.completed' });
+
+			expect(stderrSpy).toHaveBeenCalledWith(sessionId, `Codex warning: ${warning.item.message}\n`);
+			expect(thinkingSpy).not.toHaveBeenCalled();
+			expect(bufferManager.emitDataBuffered).not.toHaveBeenCalled();
+			expect(errorSpy).not.toHaveBeenCalled();
+			expect(proc.streamedText).toBe('');
+			expect(proc.errorEmitted).toBe(false);
+			expect(proc.resultEmitted).toBe(false);
+		});
+
+		it.each([
+			{ type: 'error', message: 'The request could not be completed.' },
+			{ type: 'turn.failed', error: { message: 'The request could not be completed.' } },
+		])('still emits a terminal $type after a nonfatal warning', (terminalError) => {
+			const { handler, bufferManager, emitter, sessionId, proc } = createTestContext({
+				isStreamJsonMode: true,
+				toolType: 'codex',
+				outputParser: new CodexOutputParser(),
+			});
+			const stderrSpy = vi.fn();
+			const errorSpy = vi.fn();
+			emitter.on('stderr', stderrSpy);
+			emitter.on('agent-error', errorSpy);
+
+			sendJsonLine(handler, sessionId, warning);
+			expect(proc.errorEmitted).toBe(false);
+			expect(errorSpy).not.toHaveBeenCalled();
+
+			sendJsonLine(handler, sessionId, terminalError);
+
+			expect(stderrSpy).toHaveBeenCalledTimes(1);
+			expect(errorSpy).toHaveBeenCalledTimes(1);
+			expect(errorSpy).toHaveBeenCalledWith(
+				sessionId,
+				expect.objectContaining({
+					agentId: 'codex',
+					message: 'The request could not be completed.',
+					sessionId,
+				})
+			);
+			expect(proc.errorEmitted).toBe(true);
+			expect(proc.resultEmitted).toBe(false);
+			expect(proc.streamedText).toBe('');
+			expect(bufferManager.emitDataBuffered).not.toHaveBeenCalled();
+		});
+	});
+
 	// ── normalizeUsageToDelta (tested via outputParser path) ───────────────
+
+	describe('per-call usage (Claude Code)', () => {
+		const assistantCall = (content: unknown[]) => ({
+			type: 'assistant',
+			session_id: 'claude-session',
+			message: {
+				id: 'msg_1',
+				model: 'claude-opus-5',
+				role: 'assistant',
+				content,
+				usage: {
+					input_tokens: 2,
+					output_tokens: 300,
+					cache_read_input_tokens: 160000,
+					cache_creation_input_tokens: 1000,
+				},
+			},
+		});
+
+		it('emits call-usage once per API call, ahead of the thinking chunk, and never as usage', () => {
+			const { handler, emitter, sessionId } = createTestContext({
+				isStreamJsonMode: true,
+				toolType: 'claude-code',
+				outputParser: new ClaudeOutputParser(),
+			});
+			const order: string[] = [];
+			const callUsageSpy = vi.fn(() => order.push('call-usage'));
+			const usageSpy = vi.fn();
+			emitter.on('call-usage', callUsageSpy);
+			emitter.on('usage', usageSpy);
+			emitter.on('thinking-chunk', () => order.push('thinking-chunk'));
+
+			// One call written as two rows (a text block, then a tool call), each
+			// repeating the call's usage.
+			sendJsonLine(handler, sessionId, assistantCall([{ type: 'text', text: 'Reading it.' }]));
+			sendJsonLine(
+				handler,
+				sessionId,
+				assistantCall([{ type: 'tool_use', id: 'toolu_1', name: 'Read', input: {} }])
+			);
+
+			expect(callUsageSpy).toHaveBeenCalledTimes(1);
+			expect(callUsageSpy).toHaveBeenCalledWith(sessionId, {
+				inputTokens: 2,
+				outputTokens: 300,
+				cacheReadInputTokens: 160000,
+				cacheCreationInputTokens: 1000,
+			});
+			expect(order[0]).toBe('call-usage');
+			expect(usageSpy).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('chat steering verdicts (maestro-p stdout)', () => {
+		function claudeContext() {
+			const ctx = createTestContext({
+				isStreamJsonMode: true,
+				toolType: 'claude-code',
+				outputParser: new ClaudeOutputParser(),
+			});
+			const verdictSpy = vi.fn();
+			ctx.emitter.on('steering-verdict', verdictSpy);
+			return { ...ctx, verdictSpy };
+		}
+
+		it('forwards a steering frame and keeps it out of the transcript', () => {
+			const { handler, sessionId, verdictSpy, bufferManager } = claudeContext();
+
+			sendJsonLine(handler, sessionId, { type: 'steering', id: 's1', verdict: 'dropped' });
+
+			expect(verdictSpy).toHaveBeenCalledWith(sessionId, {
+				type: 'steering',
+				id: 's1',
+				verdict: 'dropped',
+			});
+			expect(bufferManager.emitDataBuffered).not.toHaveBeenCalled();
+		});
+
+		it('drops a malformed steering frame instead of forwarding it', () => {
+			const { handler, sessionId, verdictSpy } = claudeContext();
+
+			sendJsonLine(handler, sessionId, { type: 'steering', id: 's1', verdict: 'exploded' });
+
+			expect(verdictSpy).not.toHaveBeenCalled();
+		});
+	});
 
 	describe('in-turn API error notices (Claude Code)', () => {
 		// Captured live: Claude Code emitted this mid-turn, retried the call itself,
@@ -1180,7 +1540,9 @@ describe('StdoutHandler', () => {
 			expect(proc.provisionalError?.message).toBe('server_error');
 		});
 
-		it('emits the notice once, ahead of the result, when the turn ends on it', () => {
+		// The renderer reads output that arrives after an error as recovery and
+		// deletes the error card, so the result has to land first.
+		it('emits the notice once, after the result, when the turn ends on it', () => {
 			const { handler, sessionId, proc, errorSpy, bufferManager } = claudeContext();
 
 			sendJsonLine(handler, sessionId, connectionLost);
@@ -1199,8 +1561,56 @@ describe('StdoutHandler', () => {
 			);
 			expect(proc.errorEmitted).toBe(true);
 			expect(proc.provisionalError).toBeUndefined();
-			expect(errorSpy.mock.invocationCallOrder[0]).toBeLessThan(
-				bufferManager.emitDataBuffered.mock.invocationCallOrder[0]
+			expect(bufferManager.emitDataBuffered.mock.invocationCallOrder[0]).toBeLessThan(
+				errorSpy.mock.invocationCallOrder[0]
+			);
+			expect(bufferManager.flushDataBuffer.mock.invocationCallOrder[0]).toBeLessThan(
+				errorSpy.mock.invocationCallOrder[0]
+			);
+		});
+
+		// Captured live from `claude --print` when the transcript outgrew the
+		// context window. The notice's tag is the bare `invalid_request`, so the
+		// turn ended on an `unknown` error reading "invalid_request".
+		it('raises a full context window as token exhaustion, not as its bare tag', async () => {
+			// This file stubs the pattern table out; the classification under test
+			// needs the real one.
+			const real = await vi.importActual<
+				typeof import('../../../../shared/maestro-lib/parsers/error-patterns')
+			>('../../../../shared/maestro-lib/parsers/error-patterns');
+			vi.mocked(getErrorPatterns).mockImplementation(real.getErrorPatterns);
+			vi.mocked(matchErrorPattern).mockImplementation(real.matchErrorPattern);
+			onTestFinished(() => {
+				vi.mocked(getErrorPatterns).mockImplementation(() => ({}));
+				vi.mocked(matchErrorPattern).mockImplementation(() => null);
+			});
+			const { handler, sessionId, errorSpy } = claudeContext();
+
+			sendJsonLine(handler, sessionId, {
+				type: 'assistant',
+				error: 'invalid_request',
+				is_api_error_message: true,
+				message: {
+					model: '<synthetic>',
+					role: 'assistant',
+					stop_reason: 'stop_sequence',
+					content: [{ type: 'text', text: 'Prompt is too long' }],
+				},
+				session_id: 'claude-session',
+			});
+			sendJsonLine(handler, sessionId, {
+				type: 'result',
+				subtype: 'success',
+				is_error: true,
+				terminal_reason: 'blocking_limit',
+				result: 'Prompt is too long',
+				session_id: 'claude-session',
+			});
+
+			expect(errorSpy).toHaveBeenCalledTimes(1);
+			expect(errorSpy).toHaveBeenCalledWith(
+				sessionId,
+				expect.objectContaining({ type: 'token_exhaustion', sessionId })
 			);
 		});
 
@@ -1220,6 +1630,52 @@ describe('StdoutHandler', () => {
 
 			expect(errorSpy).not.toHaveBeenCalled();
 			expect(proc.errorEmitted).toBe(false);
+		});
+
+		// maestro-p's idle watchdog ends a turn with this envelope (exit 3). The
+		// assistant text before it is the turn's last output; emitted after the
+		// error, it read as recovery and erased the error card, so a timed-out
+		// turn looked like it had simply finished.
+		it('emits a failed result envelope after the partial answer it ends', () => {
+			const { handler, sessionId, proc, errorSpy, bufferManager } = claudeContext();
+			proc.streamedText = 'Checking the Wayback Machine for each.';
+
+			sendJsonLine(handler, sessionId, {
+				type: 'result',
+				subtype: 'error_during_execution',
+				session_id: 'claude-session',
+				is_error: true,
+				error: 'timeout',
+			});
+
+			expect(errorSpy).toHaveBeenCalledTimes(1);
+			expect(bufferManager.emitDataBuffered).toHaveBeenCalledWith(
+				sessionId,
+				'Checking the Wayback Machine for each.',
+				proc
+			);
+			expect(bufferManager.emitDataBuffered.mock.invocationCallOrder[0]).toBeLessThan(
+				bufferManager.flushDataBuffer.mock.invocationCallOrder[0]
+			);
+			expect(bufferManager.flushDataBuffer.mock.invocationCallOrder[0]).toBeLessThan(
+				errorSpy.mock.invocationCallOrder[0]
+			);
+			expect(proc.resultEmitted).toBe(true);
+			expect(proc.errorEmitted).toBe(true);
+		});
+
+		it('flushes pending output before a mid-stream error without ending the answer', () => {
+			const { handler, sessionId, proc, errorSpy, bufferManager } = claudeContext();
+			proc.streamedText = 'partial';
+
+			sendJsonLine(handler, sessionId, { type: 'error', message: 'Invalid API key' });
+
+			expect(errorSpy).toHaveBeenCalledTimes(1);
+			expect(bufferManager.emitDataBuffered).not.toHaveBeenCalled();
+			expect(bufferManager.flushDataBuffer.mock.invocationCallOrder[0]).toBeLessThan(
+				errorSpy.mock.invocationCallOrder[0]
+			);
+			expect(proc.resultEmitted).toBe(false);
 		});
 
 		it('emits an ordinary error at once and clears any held notice', () => {
@@ -2516,6 +2972,209 @@ function createMinimalOutputParser(usageReturn: {
 
 // ── Performance: single JSON.parse per NDJSON line ──────────────────────
 
+describe('StdoutHandler - parsed-event', () => {
+	const assistantText = {
+		type: 'assistant',
+		message: {
+			id: 'msg_1',
+			model: 'claude-opus-5',
+			role: 'assistant',
+			content: [{ type: 'text', text: 'Hello.' }],
+		},
+		session_id: 'claude-session',
+	};
+
+	const toolUse = {
+		type: 'assistant',
+		message: {
+			id: 'msg_1',
+			model: 'claude-opus-5',
+			role: 'assistant',
+			content: [{ type: 'tool_use', id: 'toolu_1', name: 'Edit', input: {} }],
+		},
+		session_id: 'claude-session',
+	};
+
+	// The in-turn notice the error branch holds: an assistant line with content.
+	const heldNotice = {
+		type: 'assistant',
+		error: 'server_error',
+		is_api_error_message: true,
+		message: {
+			model: '<synthetic>',
+			role: 'assistant',
+			content: [{ type: 'text', text: 'API Error: Connection lost mid-response.' }],
+		},
+		session_id: 'claude-session',
+	};
+
+	function claudeContext() {
+		return createTestContext({
+			isStreamJsonMode: true,
+			toolType: 'claude-code',
+			outputParser: new ClaudeOutputParser(),
+		});
+	}
+
+	/** Everything emitted under one event name, as argument lists. */
+	function emitsOf(calls: unknown[][], name: string): unknown[][] {
+		return calls.filter((call) => call[0] === name).map((call) => call.slice(1));
+	}
+
+	it('emits nothing while nobody is subscribed', () => {
+		const { handler, sessionId, emitter } = claudeContext();
+		const emitSpy = vi.spyOn(emitter, 'emit');
+
+		sendJsonLine(handler, sessionId, assistantText);
+		sendJsonLine(handler, sessionId, toolUse);
+
+		expect(emitsOf(emitSpy.mock.calls, 'parsed-event')).toEqual([]);
+		// The lines were handled all the same.
+		expect(emitsOf(emitSpy.mock.calls, 'tool-execution')).toHaveLength(1);
+	});
+
+	it('emits each line once, with the event the parser built, while something is subscribed', () => {
+		const { handler, sessionId, emitter } = claudeContext();
+		const seen: Array<{ sessionId: string; raw: unknown; type: string }> = [];
+		emitter.on('parsed-event', (id: string, event: { raw: unknown; type: string }) => {
+			seen.push({ sessionId: id, raw: event.raw, type: event.type });
+		});
+
+		sendJsonLine(handler, sessionId, assistantText);
+		sendJsonLine(handler, sessionId, toolUse);
+
+		expect(seen).toHaveLength(2);
+		expect(seen.map((entry) => entry.sessionId)).toEqual([sessionId, sessionId]);
+		expect(seen[0].raw).toEqual(assistantText);
+		expect(seen[1].raw).toEqual(toolUse);
+	});
+
+	it('stops emitting when the last subscriber leaves', () => {
+		const { handler, sessionId, emitter } = claudeContext();
+		const listener = vi.fn();
+		emitter.on('parsed-event', listener);
+		sendJsonLine(handler, sessionId, assistantText);
+		emitter.off('parsed-event', listener);
+		const emitSpy = vi.spyOn(emitter, 'emit');
+		sendJsonLine(handler, sessionId, toolUse);
+
+		expect(listener).toHaveBeenCalledTimes(1);
+		expect(emitsOf(emitSpy.mock.calls, 'parsed-event')).toEqual([]);
+	});
+
+	it('emits ahead of the early return for a tool call it has already shown', () => {
+		const toolEvent = {
+			type: 'tool_use' as const,
+			toolName: 'run',
+			toolCallId: 'call-1',
+			toolState: { status: 'running' },
+		};
+		const mockParser = {
+			agentId: 'opencode',
+			parseJsonLine: vi.fn(() => toolEvent),
+			parseJsonObject: vi.fn((parsed: unknown) => ({ ...toolEvent, raw: parsed })),
+			isResultMessage: vi.fn(() => false),
+			extractSessionId: vi.fn(() => null),
+			extractUsage: vi.fn(() => null),
+			extractSlashCommands: vi.fn(() => null),
+			detectErrorFromLine: vi.fn(() => null),
+			detectErrorFromParsed: vi.fn(() => null),
+			detectErrorFromExit: vi.fn(() => null),
+		};
+		const { handler, sessionId, emitter } = createTestContext({
+			isStreamJsonMode: true,
+			toolType: 'opencode',
+			outputParser: mockParser as any,
+		});
+		const parsedEvents = vi.fn();
+		const toolExecutions = vi.fn();
+		emitter.on('parsed-event', parsedEvents);
+		emitter.on('tool-execution', toolExecutions);
+
+		sendJsonLine(handler, sessionId, { n: 1 });
+		sendJsonLine(handler, sessionId, { n: 2 });
+
+		// The repeat is not shown a second time, and is still handed on.
+		expect(toolExecutions).toHaveBeenCalledTimes(1);
+		expect(parsedEvents).toHaveBeenCalledTimes(2);
+	});
+
+	it('emits a line the error branch holds back, which never reaches the event handler', () => {
+		const { handler, sessionId, emitter, proc } = claudeContext();
+		const seen: unknown[] = [];
+		emitter.on('parsed-event', (_id: string, event: { raw: unknown }) => seen.push(event.raw));
+
+		sendJsonLine(handler, sessionId, heldNotice);
+
+		expect(proc.provisionalError).toBeDefined();
+		expect(seen).toEqual([heldNotice]);
+	});
+
+	it('emits a failed result once, with the usage it carries', () => {
+		const failedResult = {
+			type: 'result',
+			subtype: 'error_during_execution',
+			is_error: true,
+			result: 'API Error: 500 Internal server error',
+			session_id: 'claude-session',
+			modelUsage: {
+				'claude-opus-5': {
+					inputTokens: 10,
+					outputTokens: 5,
+					cacheReadInputTokens: 0,
+					cacheCreationInputTokens: 0,
+					contextWindow: 200000,
+				},
+			},
+			total_cost_usd: 0.01,
+		};
+		const { handler, sessionId, emitter, proc } = claudeContext();
+		const errors = vi.fn();
+		const seen: Array<{ raw: unknown; usage?: unknown }> = [];
+		emitter.on('agent-error', errors);
+		emitter.on('parsed-event', (_id: string, event: { raw: unknown; usage?: unknown }) =>
+			seen.push(event)
+		);
+
+		sendJsonLine(handler, sessionId, failedResult);
+
+		// The line left through the error branch, and was still handed on once.
+		expect(errors).toHaveBeenCalledTimes(1);
+		expect(proc.errorEmitted).toBe(true);
+		expect(seen).toHaveLength(1);
+		expect(seen[0].raw).toEqual(failedResult);
+		expect(seen[0].usage).toBeDefined();
+	});
+
+	it('emits nothing for a line that is not JSON', () => {
+		const { handler, sessionId, emitter } = claudeContext();
+		const listener = vi.fn();
+		emitter.on('parsed-event', listener);
+
+		handler.handleData(sessionId, 'Loading shell profile...\n');
+
+		expect(listener).not.toHaveBeenCalled();
+	});
+
+	it('goes on handling the line when a subscriber throws', () => {
+		const { handler, sessionId, emitter } = claudeContext();
+		emitter.on('parsed-event', () => {
+			throw new Error('subscriber failed');
+		});
+		const toolExecutions = vi.fn();
+		emitter.on('tool-execution', toolExecutions);
+
+		expect(() => sendJsonLine(handler, sessionId, toolUse)).not.toThrow();
+
+		expect(toolExecutions).toHaveBeenCalledTimes(1);
+		expect(logger.warn).toHaveBeenCalledWith(
+			expect.stringContaining('parsed-event listener threw'),
+			'ProcessManager',
+			expect.objectContaining({ sessionId })
+		);
+	});
+});
+
 describe('StdoutHandler - single JSON parse per line', () => {
 	it('parses JSON exactly once per NDJSON line (output parser path)', () => {
 		// Instrument JSON.parse to count calls
@@ -2610,7 +3269,7 @@ describe('StdoutHandler - single JSON parse per line', () => {
 	});
 
 	describe('Grok thinking-chunk vs streamedText routing', () => {
-		it('emits thinking-chunk only for thought deltas; assistant text goes to streamedText', async () => {
+		it('streams assistant text as it arrives and does not repeat it at end', async () => {
 			const { GrokOutputParser } = await import('../../../../main/parsers/grok-output-parser');
 			const parser = new GrokOutputParser();
 			const { handler, emitter, sessionId, proc, bufferManager } = createTestContext({
@@ -2623,6 +3282,7 @@ describe('StdoutHandler - single JSON parse per line', () => {
 
 			handler.handleData(sessionId, '{"type":"thought","data":"planning..."}\n');
 			handler.handleData(sessionId, '{"type":"text","data":"{\\"confidence\\":40"}\n');
+			expect(bufferManager.emitDataBuffered).toHaveBeenCalledWith(sessionId, '{"confidence":40');
 			handler.handleData(
 				sessionId,
 				'{"type":"text","data":",\\"ready\\":false,\\"message\\":\\"hi\\"}"}\n'
@@ -2635,12 +3295,42 @@ describe('StdoutHandler - single JSON parse per line', () => {
 			// Only reasoning deltas hit thinking-chunk (not assistant JSON fragments)
 			expect(thinkingSpy).toHaveBeenCalledTimes(1);
 			expect(thinkingSpy).toHaveBeenCalledWith(sessionId, 'planning...');
-			// Assistant text accumulates for the final result emit
+			// Assistant text remains available for diagnostics, but each delta is emitted once.
 			expect(proc.streamedText).toBe('{"confidence":40,"ready":false,"message":"hi"}');
-			expect(bufferManager.emitDataBuffered).toHaveBeenCalledWith(
+			expect(bufferManager.emitDataBuffered).toHaveBeenCalledTimes(2);
+			expect(bufferManager.emitDataBuffered).toHaveBeenNthCalledWith(
+				2,
 				sessionId,
-				'{"confidence":40,"ready":false,"message":"hi"}'
+				',"ready":false,"message":"hi"}'
 			);
+		});
+
+		it('emits only reasoningText as Antigravity thinking: the answer stays out of the thinking block', async () => {
+			const { AntigravityOutputParser } =
+				await import('../../../../main/parsers/antigravity-output-parser');
+			const parser = new AntigravityOutputParser({
+				readThinking: () => 'Uppercasing keeps the order.',
+				readToolResult: () => '',
+			});
+			const { handler, emitter, sessionId, proc } = createTestContext({
+				isStreamJsonMode: true,
+				toolType: 'antigravity',
+				outputParser: parser,
+			});
+			const thinkingSpy = vi.fn();
+			emitter.on('thinking-chunk', thinkingSpy);
+
+			handler.handleData(
+				sessionId,
+				'{"event":"step_update","step_update":{"conversation_id":"c-1","step_index":5,"state":"ACTIVE","step_type":"agent_response","text_delta":"Yes, "}}\n'
+			);
+
+			// The answer delta used to be copied into thinking too, so a sticky
+			// thinking block printed every agy answer a second time.
+			expect(thinkingSpy.mock.calls.map((call) => call[1])).toEqual([
+				'Uppercasing keeps the order.\n\n',
+			]);
+			expect(proc.streamedText).toBe('Yes, ');
 		});
 
 		it('still emits thinking-chunk for Factory Droid assistant partials without isReasoning', async () => {
@@ -2661,7 +3351,8 @@ describe('StdoutHandler - single JSON parse per line', () => {
 			);
 
 			// Factory Droid has no isReasoning split; keep live thinking-panel partials
-			expect(thinkingSpy).toHaveBeenCalledWith(sessionId, 'Hello from droid');
+			// Flagged as answer text too (R58).
+			expect(thinkingSpy).toHaveBeenCalledWith(sessionId, 'Hello from droid', true);
 			expect(proc.streamedText).toBe('Hello from droid');
 		});
 	});
@@ -2689,6 +3380,58 @@ describe('StdoutHandler - single JSON parse per line', () => {
 
 			expect(errorSpy).not.toHaveBeenCalled();
 			expect(proc.errorEmitted).toBe(false);
+		});
+
+		// The SSH branch is a separate emit 70 lines below the parser one, and it
+		// was outside this rule: tearing down a remote process is exactly what
+		// writes an SSH pattern to stdout, so a stopped turn surfaced as a crash
+		// and armed recovery. `matchSshErrorPattern` is mocked in this file, so
+		// each case sets its own return value and resets it, per the SSH tests
+		// further down - `clearAllMocks` in `beforeEach` clears calls, not
+		// implementations.
+		const SSH_LINE = 'ssh: connect to host build-box port 22: Connection refused\n';
+		const sshFailure = {
+			type: 'agent_crashed' as const,
+			message: 'SSH connection refused.',
+			recoverable: false,
+		};
+
+		it('does not emit agent-error for an SSH pattern on stdout after interrupt', () => {
+			const mockedMatchSsh = vi.mocked(matchSshErrorPattern);
+			mockedMatchSsh.mockReturnValue(sshFailure);
+
+			const { handler, emitter, sessionId, proc } = createTestContext({
+				isStreamJsonMode: true,
+				sshRemoteId: 'remote-1',
+				interrupted: true,
+			});
+			const errorSpy = vi.fn();
+			emitter.on('agent-error', errorSpy);
+
+			handler.handleData(sessionId, SSH_LINE);
+
+			expect(errorSpy).not.toHaveBeenCalled();
+			expect(proc.errorEmitted).toBe(false);
+
+			mockedMatchSsh.mockReset();
+		});
+
+		it('still emits agent-error for an SSH pattern on stdout when the user did not stop it', () => {
+			const mockedMatchSsh = vi.mocked(matchSshErrorPattern);
+			mockedMatchSsh.mockReturnValue(sshFailure);
+
+			const { handler, emitter, sessionId } = createTestContext({
+				isStreamJsonMode: true,
+				sshRemoteId: 'remote-1',
+			});
+			const errorSpy = vi.fn();
+			emitter.on('agent-error', errorSpy);
+
+			handler.handleData(sessionId, SSH_LINE);
+
+			expect(errorSpy).toHaveBeenCalledTimes(1);
+
+			mockedMatchSsh.mockReset();
 		});
 
 		it('still emits agent-error for a cancelled grok end when the user did not stop it', async () => {
@@ -2735,6 +3478,185 @@ describe('StdoutHandler - single JSON parse per line', () => {
 		});
 	});
 
+	// The real Grok ACP capture feeding the desktop's normalized-event
+	// path; synthetic lineage following the pinned _x.ai subagent variants, never
+	// native evidence.
+	describe('Grok ACP subagents through handleNormalizedEvent (synthetic)', () => {
+		type ToolEvent = {
+			toolName: string;
+			toolCallId?: string;
+			parentToolUseId?: string;
+			state: Record<string, any>;
+		};
+		async function grokCapture() {
+			const { GrokOutputParser } = await import('../../../../main/parsers/grok-output-parser');
+			const { GrokAcpEventAdapter } =
+				await import('../../../../shared/maestro-lib/grok/acp-events');
+			const { subagentToolCallId } =
+				await import('../../../../shared/maestro-lib/turns/turn-events');
+			const ctx = createTestContext({ toolType: 'grok', outputParser: new GrokOutputParser() });
+			const adapter = new GrokAcpEventAdapter({
+				sessionId: 'native',
+				turnId: 'capture',
+				promptId: 'prompt',
+			});
+			const tools: ToolEvent[] = [];
+			ctx.emitter.on('tool-execution', (_id: string, event: ToolEvent) => tools.push(event));
+			const thinking = vi.fn();
+			const usage = vi.fn();
+			ctx.emitter.on('thinking-chunk', thinking);
+			ctx.emitter.on('usage', usage);
+			const feed = (events: ReturnType<typeof adapter.settle>) => {
+				for (const event of events)
+					ctx.handler.handleNormalizedEvent(ctx.sessionId, ctx.proc, event);
+				return events;
+			};
+			const send = (
+				channel: string,
+				update: Record<string, unknown>,
+				method = '_x.ai/session/update'
+			) =>
+				feed(
+					adapter.notification(
+						{ jsonrpc: '2.0', method, params: { sessionId: channel, update } },
+						{ replay: false, turnId: 'capture' }
+					)
+				);
+			const spawn = (child: string, parent = 'native', extra: Record<string, unknown> = {}) =>
+				send(parent, {
+					sessionUpdate: 'subagent_spawned',
+					parent_session_id: parent,
+					parent_prompt_id: 'prompt',
+					child_session_id: child,
+					...extra,
+				});
+			const finish = (child: string, status: string, extra: Record<string, unknown> = {}) =>
+				send('native', {
+					sessionUpdate: 'subagent_finished',
+					child_session_id: child,
+					status,
+					...extra,
+				});
+			const tool = (channel: string, id: string, status: string) =>
+				send(
+					channel,
+					{
+						sessionUpdate: status === 'pending' ? 'tool_call' : 'tool_call_update',
+						toolCallId: id,
+						title: 'Bash',
+						status,
+					},
+					'session/update'
+				);
+			const entries = (child: string) =>
+				tools.filter((t) => t.toolCallId === subagentToolCallId(child));
+			return {
+				...ctx,
+				adapter,
+				tools,
+				thinking,
+				usage,
+				feed,
+				send,
+				spawn,
+				finish,
+				tool,
+				entries,
+				subagentToolCallId,
+			};
+		}
+
+		it('nests each child tool under its own child entry when children overlap', async () => {
+			const g = await grokCapture();
+			g.spawn('child-a', 'native', { model: 'grok-child-a', persona: 'reviewer' });
+			g.spawn('child-b');
+			g.tool('native', 'call_1', 'pending');
+			g.tool('child-a', 'call_1', 'pending');
+			g.tool('child-b', 'call_1', 'pending');
+			g.tool('child-b', 'call_1', 'completed');
+			g.tool('child-a', 'call_1', 'failed');
+			g.send(
+				'child-a',
+				{ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'child prose' } },
+				'session/update'
+			);
+			g.send(
+				'child-b',
+				{ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'child thought' } },
+				'session/update'
+			);
+			g.finish('child-a', 'failed', { error: 'A broke' });
+			g.finish('child-b', 'completed', { output: 'B result' });
+
+			const nested = g.tools.filter((t) => t.toolName === 'Bash');
+			expect(nested.map((t) => [t.toolCallId, t.parentToolUseId, t.state.status])).toEqual([
+				['call_1', undefined, 'running'],
+				[`grok-child-tool:["child-a","call_1"]`, g.subagentToolCallId('child-a'), 'running'],
+				[`grok-child-tool:["child-b","call_1"]`, g.subagentToolCallId('child-b'), 'running'],
+				[`grok-child-tool:["child-b","call_1"]`, g.subagentToolCallId('child-b'), 'completed'],
+				[`grok-child-tool:["child-a","call_1"]`, g.subagentToolCallId('child-a'), 'failed'],
+			]);
+			// One entry per lifecycle report, nested under nothing (no spawning call was reported).
+			expect(g.entries('child-a').map((t) => t.state.status)).toEqual(['running', 'failed']);
+			expect(g.entries('child-b').map((t) => t.state.status)).toEqual(['running', 'completed']);
+			for (const t of g.tools.filter((x) => x.toolName === 'Subagent')) {
+				expect(t.parentToolUseId).toBeUndefined();
+				expect(t.state.unavailable).toEqual(expect.arrayContaining(['parentToolCallId', 'cost']));
+				expect(t.state).not.toHaveProperty('cost');
+			}
+			expect(g.entries('child-a').at(-1)?.state).toMatchObject({
+				output: 'A broke',
+				input: { model: 'grok-child-a', behavior: { persona: 'reviewer' } },
+			});
+			expect(g.entries('child-b').at(-1)?.state.output).toBe('B result');
+			expect(g.entries('child-b').some((t) => t.state.output === 'A broke')).toBe(false);
+			// Child prose and thought are neither the answer nor the parent's thinking.
+			expect(g.thinking).not.toHaveBeenCalled();
+			expect(g.bufferManager.emitDataBuffered).not.toHaveBeenCalled();
+			expect(g.proc.streamedText).toBe('');
+			expect(g.usage).not.toHaveBeenCalled();
+		});
+
+		it('leaves no child entry running once the parent turn is cancelled', async () => {
+			const g = await grokCapture();
+			g.spawn('done');
+			g.spawn('open');
+			g.spawn('grandchild', 'open');
+			g.finish('done', 'completed', { output: 'ok' });
+			g.send('open', {
+				sessionUpdate: 'response_completed',
+				message_id: 'child-response',
+				usage: { input_tokens: 10, output_tokens: 1 },
+			});
+			expect(g.usage).not.toHaveBeenCalled();
+			g.feed(
+				g.adapter.settle({ stopReason: 'cancelled' }, { status: 'cancelled', origin: 'user' })
+			);
+
+			const last = (child: string) => g.entries(child).at(-1);
+			expect(last('open')?.state).toMatchObject({
+				status: 'failed',
+				outcome: 'unknown',
+				lifecycle: 'closed-with-parent',
+			});
+			expect(last('open')?.state.unavailable).toContain('nativeStatus');
+			expect(last('grandchild')).toMatchObject({
+				parentToolUseId: g.subagentToolCallId('open'),
+				state: { status: 'failed', lifecycle: 'closed-with-parent' },
+			});
+			expect(g.entries('done').map((t) => t.state.status)).toEqual(['running', 'completed']);
+			const finals = new Map(g.tools.map((t) => [t.toolCallId, t.state.status]));
+			expect([...finals.values()]).not.toContain('running');
+
+			// After settlement the capture owns no child: nothing more reaches the desktop.
+			const count = g.tools.length;
+			g.tool('open', 'call_late', 'pending');
+			g.finish('open', 'completed');
+			g.spawn('late');
+			expect(g.tools).toHaveLength(count);
+		});
+	});
+
 	describe('Claude thinking-chunk routing', () => {
 		// Regression: claude-code was lumped into the isReasoning gate meant for
 		// Grok/Codex/OpenCode. Claude's ordinary assistant text arrives as partials
@@ -2759,7 +3681,7 @@ describe('StdoutHandler - single JSON parse per line', () => {
 
 			// Live preview streams to the thinking panel...
 			expect(thinkingSpy).toHaveBeenCalledTimes(1);
-			expect(thinkingSpy).toHaveBeenCalledWith(sessionId, 'Here is my answer');
+			expect(thinkingSpy).toHaveBeenCalledWith(sessionId, 'Here is my answer', true);
 			// ...and the same text still accumulates for the final result emit.
 			expect(proc.streamedText).toBe('Here is my answer');
 		});
@@ -2786,7 +3708,11 @@ describe('StdoutHandler - single JSON parse per line', () => {
 		});
 	});
 
-	describe('SSH auth_expired login guidance by agentId', () => {
+	describe('auth_expired recovery guidance by agentId', () => {
+		beforeEach(() => {
+			vi.clearAllMocks();
+		});
+
 		function mockAuthParser(agentId: string, message: string) {
 			return {
 				agentId,
@@ -2809,35 +3735,135 @@ describe('StdoutHandler - single JSON parse per line', () => {
 			};
 		}
 
-		it('uses the grok login command for grok on an SSH remote', () => {
-			const mockParser = mockAuthParser(
-				'grok',
-				'Not authenticated. Please run "grok login" to authenticate.'
-			);
-
-			const { handler, sessionId, emitter } = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'grok',
-				outputParser: mockParser as any,
+		describe.each([
+			{
+				label: 'local',
+				sshRemoteId: undefined,
+				sshRemoteHost: undefined,
+				header: 'Authentication failed.',
+			},
+			{
+				label: 'named SSH remote',
 				sshRemoteId: 'remote-1',
 				sshRemoteHost: 'build-box',
+				header: 'Authentication failed on remote host "build-box".',
+			},
+			{
+				label: 'SSH remote without a display host',
+				sshRemoteId: 'remote-2',
+				sshRemoteHost: undefined,
+				header: 'Authentication failed on the remote host.',
+			},
+		])('Grok on $label', ({ sshRemoteId, sshRemoteHost, header }) => {
+			// These are only Maestro's overrides, never the full inherited environment.
+			// Even an empty/root-only map cannot establish provider-login credentials.
+			it.each<[string, ManagedProcess['maestroEnvVars']]>([
+				['missing credential context', undefined],
+				['empty overrides', {}],
+				['account root only', { GROK_HOME: '/synthetic/grok-account' }],
+				['blank API-key override', { XAI_API_KEY: ' ' }],
+				['API-key fallback', { XAI_API_KEY: 'synthetic-api-key' }],
+				['legacy API-key fallback', { GROK_CODE_XAI_API_KEY: 'synthetic-legacy-key' }],
+				['inline credentials', { GROK_AUTH: '{"apiKey":"synthetic-inline-key"}' }],
+				['model gateway', { GROK_MODELS_BASE_URL: 'https://model.invalid/synthetic-model-key' }],
+				[
+					'chat gateway',
+					{ GROK_CLI_CHAT_PROXY_BASE_URL: 'https://chat.invalid/?key=synthetic-chat-key' },
+				],
+				['xAI gateway', { GROK_XAI_API_BASE_URL: 'https://user:synthetic-pass@api.invalid' }],
+			])('keeps login conditional with %s', (_label, maestroEnvVars) => {
+				const mockParser = mockAuthParser(
+					'grok',
+					'Not authenticated. Please run "grok login" to authenticate.'
+				);
+				const { handler, sessionId, emitter, proc } = createTestContext({
+					isStreamJsonMode: true,
+					toolType: 'grok',
+					outputParser: mockParser as any,
+					maestroEnvVars,
+					sshRemoteId,
+					sshRemoteHost,
+				});
+				const errorSpy = vi.fn();
+				emitter.on('agent-error', errorSpy);
+
+				sendJsonLine(handler, sessionId, { type: 'error', message: 'not authenticated' });
+
+				expect(errorSpy).toHaveBeenCalledTimes(1);
+				const [emittedSessionId, emitted] = errorSpy.mock.calls[0];
+				expect(emittedSessionId).toBe(sessionId);
+				expect(emitted).toMatchObject({
+					type: 'auth_expired',
+					agentId: 'grok',
+					sessionId,
+					recoverable: true,
+				});
+				expect(emitted.sshRemoteId).toBe(sshRemoteId);
+				expect(emitted.message).toBe(
+					`${header} Check the active Grok credentials on the host running the agent. Sign in only if this account uses provider login; API keys, gateway credentials and inline overrides must be corrected at their source.`
+				);
+				expect(emitted.message).not.toMatch(/grok login|claude|SSH into/);
+				expect(proc.errorEmitted).toBe(true);
+				const disclosure = JSON.stringify([
+					errorSpy.mock.calls,
+					vi.mocked(logger.error).mock.calls,
+					vi.mocked(logger.warn).mock.calls,
+					vi.mocked(logger.info).mock.calls,
+					vi.mocked(logger.debug).mock.calls,
+				]);
+				for (const value of Object.values(maestroEnvVars ?? {})) {
+					if (!value.trim()) continue;
+					expect(disclosure).not.toContain(value);
+					expect(disclosure).not.toContain(JSON.stringify(value).slice(1, -1));
+				}
 			});
-
-			const errorSpy = vi.fn();
-			emitter.on('agent-error', errorSpy);
-
-			handler.handleData(
-				sessionId,
-				JSON.stringify({ type: 'error', message: 'not authenticated' }) + '\n'
-			);
-
-			expect(errorSpy).toHaveBeenCalledTimes(1);
-			const emitted = errorSpy.mock.calls[0][1];
-			expect(emitted.message).toBe(
-				'Authentication failed on remote host "build-box". SSH into the remote and run "grok login" to re-authenticate.'
-			);
-			expect(emitted.message).not.toContain('claude login');
 		});
+
+		it.each([
+			{
+				agentId: 'claude-code' as const,
+				sshRemoteId: undefined,
+				sshRemoteHost: undefined,
+				message: 'Authentication failed. Run claude /login to re-authenticate.',
+				expected: 'Authentication failed. Run claude /login to re-authenticate.',
+			},
+			{
+				agentId: 'codex' as const,
+				sshRemoteId: undefined,
+				sshRemoteHost: undefined,
+				message: 'Authentication failed. Run codex login to re-authenticate.',
+				expected: 'Authentication failed. Run codex login to re-authenticate.',
+			},
+			{
+				agentId: 'codex' as const,
+				sshRemoteId: 'remote-1',
+				sshRemoteHost: 'build-box',
+				message: 'Authentication failed.',
+				expected:
+					'Authentication failed on remote host "build-box". SSH into the remote and run "codex login --device-auth" to re-authenticate.',
+			},
+		])(
+			'preserves $agentId login guidance and remote identity ($sshRemoteId)',
+			({ agentId, sshRemoteId, sshRemoteHost, message, expected }) => {
+				const { handler, sessionId, emitter } = createTestContext({
+					isStreamJsonMode: true,
+					toolType: agentId,
+					outputParser: mockAuthParser(agentId, message) as any,
+					sshRemoteId,
+					sshRemoteHost,
+				});
+				const errorSpy = vi.fn();
+				emitter.on('agent-error', errorSpy);
+
+				sendJsonLine(handler, sessionId, { type: 'error', message: 'authentication failed' });
+
+				expect(errorSpy).toHaveBeenCalledExactlyOnceWith(
+					sessionId,
+					expect.objectContaining({ type: 'auth_expired', agentId, sessionId, message: expected })
+				);
+				expect(errorSpy.mock.calls[0][1].sshRemoteId).toBe(sshRemoteId);
+			}
+		);
 
 		it('uses the claude login command even when the pattern message is generic', () => {
 			// Pattern-58 style message: no login command in the text. The
@@ -3018,5 +4044,77 @@ describe('StdoutHandler - single JSON parse per line', () => {
 
 			mockedMatchSsh.mockReset();
 		});
+	});
+});
+
+describe('token speed timed off the live stream', () => {
+	function collectSpeed(emitter: EventEmitter) {
+		const samples: Array<{ agentType: string; durationMs: number; outputTokens: number }> = [];
+		emitter.on('token-speed', (_sessionId: string, agentType: string, sample) => {
+			samples.push({ agentType, durationMs: sample.durationMs, outputTokens: sample.outputTokens });
+		});
+		return samples;
+	}
+
+	it('times a stream-measured provider (pi) call from turn start to message_end', () => {
+		vi.useFakeTimers();
+		try {
+			vi.setSystemTime(new Date(2026, 10, 15, 10, 0, 0));
+			const { handler, emitter, sessionId } = createTestContext({
+				toolType: 'pi',
+				isStreamJsonMode: true,
+				outputParser: new PiOutputParser(),
+			});
+			const samples = collectSpeed(emitter);
+			sendJsonLine(handler, sessionId, { type: 'turn_start' });
+			vi.advanceTimersByTime(3_000);
+			sendJsonLine(handler, sessionId, {
+				type: 'message_end',
+				message: { role: 'assistant', usage: { input: 500, output: 90 } },
+			});
+			expect(samples).toEqual([{ agentType: 'pi', durationMs: 3_000, outputTokens: 90 }]);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('leaves a LOCAL Claude Code process to its transcript (no double count)', () => {
+		const { handler, emitter, sessionId } = createTestContext({
+			toolType: 'claude-code',
+			isStreamJsonMode: true,
+			outputParser: new ClaudeOutputParser(),
+		});
+		const samples = collectSpeed(emitter);
+		sendJsonLine(handler, sessionId, { type: 'system', subtype: 'init', session_id: 's' });
+		sendJsonLine(handler, sessionId, {
+			type: 'assistant',
+			message: { id: 'm1', model: 'claude', usage: { input_tokens: 5, output_tokens: 5 } },
+		});
+		expect(samples).toEqual([]);
+	});
+
+	it('times Claude Code from the stream when it runs on an SSH host', () => {
+		vi.useFakeTimers();
+		try {
+			vi.setSystemTime(new Date(2026, 10, 15, 10, 0, 0));
+			const { handler, emitter, sessionId } = createTestContext({
+				toolType: 'claude-code',
+				isStreamJsonMode: true,
+				outputParser: new ClaudeOutputParser(),
+				sshRemoteId: 'remote-1',
+			});
+			const samples = collectSpeed(emitter);
+			sendJsonLine(handler, sessionId, { type: 'system', subtype: 'init', session_id: 's' });
+			vi.advanceTimersByTime(2_000);
+			sendJsonLine(handler, sessionId, {
+				type: 'assistant',
+				message: { id: 'm1', model: 'claude', usage: { input_tokens: 5, output_tokens: 40 } },
+			});
+			// The keyed call closes at the next mark.
+			sendJsonLine(handler, sessionId, { type: 'user', message: { content: [] } });
+			expect(samples).toEqual([{ agentType: 'claude-code', durationMs: 2_000, outputTokens: 40 }]);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });

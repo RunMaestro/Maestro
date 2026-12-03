@@ -13,6 +13,7 @@
 import { useEffect, useCallback, useRef } from 'react';
 import { useSessionStore, selectActiveSession } from '../../stores/sessionStore';
 import { useBatchStore } from '../../stores/batchStore';
+import { captureException } from '../../utils/sentry';
 import { countMarkdownTasks } from './batchUtils';
 
 // ============================================================================
@@ -93,10 +94,14 @@ export async function readTaskCountsAndContent(
 
 export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 	const loadSequenceRef = useRef(0);
-	// Last (sessionId|folder|sshRemoteId) tuple - lets us distinguish a true
-	// session/folder change (full reload) from a `selectedFile`-only change
-	// (single-file content fetch).
-	const structureKeyRef = useRef<string | null>(null);
+	// (sessionId|folder|sshRemoteId) tuple whose document list has FINISHED
+	// loading - lets us distinguish a true session/folder change (full reload)
+	// from a `selectedFile`-only change (single-file content fetch). It is set
+	// only once the list and its task counts land, never when a load starts: switching to an agent
+	// mid-run makes auto-follow change the selected file while the list is still
+	// loading, which cancels that load, and a key recorded up front sent the
+	// next pass down the single-file branch and left the list empty for good.
+	const loadedStructureKeyRef = useRef<string | null>(null);
 
 	// PERF: Never useSessionStore(selectActiveSession). Streamed logs/tokens would
 	// wake App via this hook. Subscribe only to Auto Run path fields that
@@ -155,7 +160,7 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 		const currentLoadSequence = ++loadSequenceRef.current;
 
 		if (!autoRunFolderPath || !activeSessionId) {
-			structureKeyRef.current = null;
+			loadedStructureKeyRef.current = null;
 			setAutoRunDocumentList([]);
 			setAutoRunDocumentTree([]);
 			setAutoRunDocumentTaskCounts(new Map());
@@ -169,8 +174,7 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 		const sessionId = activeSessionId;
 
 		const structureKey = `${activeSessionId}|${folderPath}|${sshRemoteId ?? ''}`;
-		const structureChanged = structureKeyRef.current !== structureKey;
-		structureKeyRef.current = structureKey;
+		const structureChanged = loadedStructureKeyRef.current !== structureKey;
 
 		const load = async () => {
 			if (structureChanged) {
@@ -195,6 +199,7 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 						);
 						if (currentLoadSequence !== loadSequenceRef.current) return;
 						setAutoRunDocumentTaskCounts(counts);
+						loadedStructureKeyRef.current = structureKey;
 
 						if (selectedFile) {
 							let content: string;
@@ -350,7 +355,14 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 
 				await refreshAutoRunData();
 			});
-		})();
+		})().catch((error) => {
+			// The bridge can lose the acknowledgement after the host accepted
+			// this request. Report the failure without retrying the mutation.
+			console.warn('[AutoRun] Failed to watch folder', error);
+			captureException(error, {
+				extra: { operation: 'useAutoRunDocumentLoader.watchFolder' },
+			});
+		});
 
 		// Cleanup: stop watching when folder changes or unmount
 		return () => {
@@ -359,7 +371,12 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 				clearTimeout(remotePollTimeout);
 				remotePollTimeout = null;
 			}
-			window.maestro.autorun.unwatchFolder(folderPath);
+			void window.maestro.autorun.unwatchFolder(folderPath).catch((error) => {
+				console.warn('[AutoRun] Failed to unwatch folder', error);
+				captureException(error, {
+					extra: { operation: 'useAutoRunDocumentLoader.unwatchFolder' },
+				});
+			});
 			unsubscribe();
 		};
 		// Intentionally NOT depending on autoRunSelectedFile - the watcher reads

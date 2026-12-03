@@ -725,9 +725,13 @@ describe('TabBar', () => {
 				/>
 			);
 
-			const busyDot = container.querySelector('.animate-pulse');
+			// A static halo, not a looping pulse: one infinite animation per busy tab
+			// kept the renderer drawing every frame while the user was idle.
+			const busyDot = container.querySelector('.w-2.h-2.rounded-full.shrink-0') as HTMLElement;
 			expect(busyDot).toBeInTheDocument();
 			expect(busyDot).toHaveStyle({ backgroundColor: mockTheme.colors.warning });
+			expect(busyDot.className).not.toMatch(/animate-/);
+			expect(busyDot.style.boxShadow).toBeTruthy();
 		});
 
 		it('shows unread indicator for inactive tab with unread messages', () => {
@@ -1142,7 +1146,7 @@ describe('TabBar', () => {
 			);
 
 			fireEvent.click(screen.getByTitle(/^Search…/));
-			fireEvent.click(screen.getByText('Search Messages (all agent tabs)'));
+			fireEvent.click(screen.getByText("Search Messages (this agent's tabs)"));
 			expect(mockOnOpenCrossTabSearch).toHaveBeenCalled();
 		});
 
@@ -1160,7 +1164,7 @@ describe('TabBar', () => {
 			);
 
 			fireEvent.click(screen.getByTitle(/^Search…/));
-			expect(screen.queryByText('Search Messages (all agent tabs)')).not.toBeInTheDocument();
+			expect(screen.queryByText("Search Messages (this agent's tabs)")).not.toBeInTheDocument();
 		});
 	});
 
@@ -3685,8 +3689,17 @@ describe('FileTab overlay menu', () => {
 		vi.useRealTimers();
 	});
 
-	it('hides Reveal in Finder/Explorer on file tabs when sshRemote is true', async () => {
+	it('reveals the fetched copy of a file tab on an SSH remote', async () => {
 		vi.useFakeTimers();
+		const mockShowItemInFolder = vi.fn().mockResolvedValue(undefined);
+		const downloadRemoteFile = vi
+			.fn()
+			.mockResolvedValue({ success: true, path: '/tmp/maestro-remote-downloads/k/document.md' });
+		window.maestro = {
+			...window.maestro,
+			shell: { ...window.maestro.shell, showItemInFolder: mockShowItemInFolder },
+			fs: { ...window.maestro.fs, downloadRemoteFile },
+		} as typeof window.maestro;
 
 		render(
 			<TabBar
@@ -3700,7 +3713,7 @@ describe('FileTab overlay menu', () => {
 				activeFileTabId={null}
 				onFileTabSelect={vi.fn()}
 				onFileTabClose={vi.fn()}
-				sshRemote
+				sshRemoteId="r1"
 			/>
 		);
 
@@ -3711,7 +3724,73 @@ describe('FileTab overlay menu', () => {
 			vi.advanceTimersByTime(450);
 		});
 
+		await act(async () => {
+			fireEvent.click(screen.getByText(/Reveal in (Finder|Explorer|File Manager)/));
+		});
+
+		expect(downloadRemoteFile).toHaveBeenCalledWith('/path/to/document.md', 'r1');
+		expect(mockShowItemInFolder).toHaveBeenCalledWith(
+			'/tmp/maestro-remote-downloads/k/document.md'
+		);
+
+		vi.useRealTimers();
+	});
+
+	it('hides path actions on an unsaved Untitled file tab (MAESTRO-17Q)', async () => {
+		vi.useFakeTimers();
+		const mockOpenPath = vi.fn().mockResolvedValue(undefined);
+		window.maestro = {
+			...window.maestro,
+			shell: {
+				...window.maestro.shell,
+				openPath: mockOpenPath,
+			},
+		} as typeof window.maestro;
+
+		const untitledTab: FilePreviewTab = {
+			...fileTab,
+			id: 'file-tab-untitled',
+			path: '',
+			name: 'Untitled',
+			extension: '',
+			content: '',
+			editMode: true,
+		};
+
+		render(
+			<TabBar
+				tabs={defaultTabs}
+				activeTabId="tab-1"
+				theme={mockTheme}
+				onTabSelect={vi.fn()}
+				onTabClose={vi.fn()}
+				onNewTab={vi.fn()}
+				unifiedTabs={[
+					{ type: 'ai' as const, id: 'tab-1', data: aiTab },
+					{ type: 'file' as const, id: 'file-tab-untitled', data: untitledTab },
+				]}
+				activeFileTabId={null}
+				onFileTabSelect={vi.fn()}
+				onFileTabClose={vi.fn()}
+			/>
+		);
+
+		const fileTabElement = screen
+			.getByText('Untitled')
+			.closest('[data-tab-id="file-tab-untitled"]');
+
+		await act(async () => {
+			fireEvent.mouseEnter(fileTabElement!);
+			vi.advanceTimersByTime(450);
+		});
+
+		// The menu is open (Copy File Name has no path to need), but nothing that
+		// would hand an empty path to the OS is offered.
+		expect(screen.getByText('Copy File Name')).toBeInTheDocument();
+		expect(screen.queryByText('Open in Default App')).not.toBeInTheDocument();
+		expect(screen.queryByText('Copy File Path')).not.toBeInTheDocument();
 		expect(screen.queryByText(/Reveal in (Finder|Explorer|File Manager)/)).not.toBeInTheDocument();
+		expect(mockOpenPath).not.toHaveBeenCalled();
 
 		vi.useRealTimers();
 	});

@@ -93,6 +93,46 @@ export function createGroupChatRemoteApi() {
 		},
 
 		/**
+		 * Subscribe to remote archive/unarchive group chat (maestro-cli group-chat archive)
+		 * Uses request-response pattern with a unique responseChannel
+		 */
+		onRemoteArchiveGroupChat: (
+			callback: (chatId: string, archived: boolean, responseChannel: string) => void
+		): (() => void) => {
+			const handler = (_: unknown, chatId: string, archived: boolean, responseChannel: string) =>
+				callback(chatId, archived, responseChannel);
+			ipcRenderer.on('remote:archiveGroupChat', handler);
+			return () => ipcRenderer.removeListener('remote:archiveGroupChat', handler);
+		},
+
+		/**
+		 * Send response for remote archive group chat
+		 */
+		sendRemoteArchiveGroupChatResponse: (responseChannel: string, success: boolean): void => {
+			ipcRenderer.send(responseChannel, success);
+		},
+
+		/**
+		 * Subscribe to remote set/clear of a group chat's unread dot
+		 * (maestro-cli group-chat unread|read). Request-response with a unique responseChannel.
+		 */
+		onRemoteSetGroupChatUnread: (
+			callback: (chatId: string, unread: boolean, responseChannel: string) => void
+		): (() => void) => {
+			const handler = (_: unknown, chatId: string, unread: boolean, responseChannel: string) =>
+				callback(chatId, unread, responseChannel);
+			ipcRenderer.on('remote:setGroupChatUnread', handler);
+			return () => ipcRenderer.removeListener('remote:setGroupChatUnread', handler);
+		},
+
+		/**
+		 * Send response for remote set group chat unread (false when the chat does not exist)
+		 */
+		sendRemoteSetGroupChatUnreadResponse: (responseChannel: string, success: boolean): void => {
+			ipcRenderer.send(responseChannel, success);
+		},
+
+		/**
 		 * Subscribe to remote send group chat message from web interface
 		 * Uses request-response pattern with a unique responseChannel
 		 */

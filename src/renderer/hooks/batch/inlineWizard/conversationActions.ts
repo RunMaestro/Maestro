@@ -132,6 +132,8 @@ export function useInlineWizardConversationActions({
 				sessionCustomArgs: sessionOverrides?.customArgs,
 				sessionCustomEnvVars: sessionOverrides?.customEnvVars,
 				sessionCustomModel: sessionOverrides?.customModel,
+				sessionCustomEffort: sessionOverrides?.customEffort,
+				sessionClaudeTokenSource: sessionOverrides?.claudeTokenSource,
 				conductorProfile,
 			}));
 
@@ -189,6 +191,8 @@ export function useInlineWizardConversationActions({
 						sessionCustomArgs: sessionOverrides?.customArgs,
 						sessionCustomEnvVars: sessionOverrides?.customEnvVars,
 						sessionCustomModel: sessionOverrides?.customModel,
+						sessionCustomEffort: sessionOverrides?.customEffort,
+						sessionClaudeTokenSource: sessionOverrides?.claudeTokenSource,
 						conductorProfile,
 						historyFilePath,
 					});
@@ -315,6 +319,8 @@ export function useInlineWizardConversationActions({
 						sessionCustomArgs: currentState.sessionCustomArgs,
 						sessionCustomEnvVars: currentState.sessionCustomEnvVars,
 						sessionCustomModel: currentState.sessionCustomModel,
+						sessionCustomEffort: currentState.sessionCustomEffort,
+						sessionClaudeTokenSource: currentState.sessionClaudeTokenSource,
 						conductorProfile: currentState.conductorProfile,
 						historyFilePath: currentState.historyFilePath,
 					});
@@ -532,6 +538,8 @@ export function useInlineWizardConversationActions({
 						sessionCustomArgs: currentState.sessionCustomArgs,
 						sessionCustomEnvVars: currentState.sessionCustomEnvVars,
 						sessionCustomModel: currentState.sessionCustomModel,
+						sessionCustomEffort: currentState.sessionCustomEffort,
+						sessionClaudeTokenSource: currentState.sessionClaudeTokenSource,
 						conductorProfile: currentState.conductorProfile,
 						historyFilePath: currentState.historyFilePath,
 					});

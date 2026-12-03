@@ -11,7 +11,8 @@
  * through integration testing and manual testing.
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, afterAll } from 'vitest';
+import * as os from 'os';
 import * as path from 'path';
 import { createZipPackage, PackageContents } from '../../../main/debug-package/packager';
 import { extractZipTo, readZipArchive } from '../../../main/utils/zip-archive';
@@ -22,8 +23,10 @@ import { execFileSync } from 'node:child_process';
 
 const fs = nodeFs;
 
-// Create a temporary directory for test output
-const TEST_OUTPUT_DIR = '/tmp/maestro-debug-package-tests';
+// A unique directory per run: a fixed path is shared by every suite on the
+// machine, so two concurrent runs (another worktree's pre-push) wipe each
+// other's zips mid-test.
+const TEST_OUTPUT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'maestro-debug-package-tests-'));
 
 function extractWithCli(zipPath: string, outputDir: string): void {
 	try {
@@ -71,6 +74,10 @@ describe('Debug Package Packager', () => {
 	afterEach(() => {
 		// Clean up test files
 		cleanupDir(TEST_OUTPUT_DIR);
+	});
+
+	afterAll(() => {
+		fs.rmSync(TEST_OUTPUT_DIR, { recursive: true, force: true });
 	});
 
 	describe('createZipPackage', () => {
@@ -368,6 +375,20 @@ describe('Debug Package Packager', () => {
 			};
 
 			await expect(createZipPackage(invalidPath, contents)).rejects.toThrow();
+		});
+
+		it('should reject when the output file cannot be opened (MAESTRO-18B)', async () => {
+			// The directory exists when the packager checks it, so it is not created,
+			// but the zip cannot be opened inside it. Before the fix the write
+			// stream's ENOENT had no listener: it escaped as an uncaught exception
+			// and the promise never settled.
+			const outputDir = path.join(TEST_OUTPUT_DIR, 'not-a-dir');
+			fs.writeFileSync(outputDir, 'a file where the directory should be');
+			const contents: Partial<PackageContents> = {
+				'system-info.json': {},
+			};
+
+			await expect(createZipPackage(outputDir, contents)).rejects.toThrow(/ENOTDIR|ENOENT/);
 		});
 	});
 });

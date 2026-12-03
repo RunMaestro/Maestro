@@ -1,7 +1,3 @@
-/**
- * TODO: These tests need to be updated to match the current service implementation.
- * The IPC API changed from window.maestro.context.* to a different approach.
- */
 import { describe, it, expect, vi, beforeEach, afterEach, beforeAll } from 'vitest';
 import {
 	ContextGroomingService,
@@ -11,6 +7,7 @@ import {
 	getAgentDisplayName,
 	buildContextTransferPrompt,
 	loadContextGroomerPrompts,
+	groomingIdentityOf,
 } from '../../../renderer/services/contextGroomer';
 import type {
 	MergeRequest,
@@ -21,16 +18,14 @@ import type { LogEntry } from '../../../renderer/types';
 import type { ToolType } from '../../../shared/types';
 
 // Mock window.maestro for IPC calls
-const mockCreateGroomingSession = vi.fn();
-const mockSendGroomingPrompt = vi.fn();
-const mockCleanupGroomingSession = vi.fn();
+const mockGroomContext = vi.fn();
+const mockCancelGrooming = vi.fn();
 
 vi.stubGlobal('window', {
 	maestro: {
 		context: {
-			createGroomingSession: mockCreateGroomingSession,
-			sendGroomingPrompt: mockSendGroomingPrompt,
-			cleanupGroomingSession: mockCleanupGroomingSession,
+			groomContext: mockGroomContext,
+			cancelGrooming: mockCancelGrooming,
 		},
 		prompts: {
 			get: vi.fn((id: string) => {
@@ -81,404 +76,164 @@ function createMockContext(overrides: Partial<ContextSource> = {}): ContextSourc
 	};
 }
 
-// TODO: Skip until IPC API is updated to match implementation
-describe.skip('ContextGroomingService', () => {
+describe('ContextGroomingService', () => {
 	let service: ContextGroomingService;
-	let progressUpdates: GroomingProgress[];
+
+	const request: MergeRequest = {
+		sources: [createMockContext()],
+		targetAgent: 'claude-code',
+		targetProjectRoot: '/test/project',
+	};
+
+	beforeAll(async () => {
+		await loadContextGroomerPrompts();
+	});
 
 	beforeEach(() => {
 		service = new ContextGroomingService();
-		progressUpdates = [];
 		vi.clearAllMocks();
-
-		// Default mock implementations
-		mockCreateGroomingSession.mockResolvedValue('grooming-session-123');
-		mockSendGroomingPrompt.mockResolvedValue(`## Summary
-Implemented feature X with proper error handling.
-
-## Key Decisions
-- Decision 1: Used async/await pattern
-
-## Code Changes
-- \`src/feature.ts\` - Added main implementation
-
-## Current State
-Feature is working with basic functionality.
-
-## Next Steps
-Add tests and documentation.`);
-		mockCleanupGroomingSession.mockResolvedValue(undefined);
+		mockGroomContext.mockResolvedValue('## Summary\nImplemented feature X.');
+		mockCancelGrooming.mockResolvedValue(undefined);
 	});
 
-	afterEach(() => {
-		vi.resetAllMocks();
+	it('grooms through the single-call API and reports completion', async () => {
+		const stages: GroomingProgress['stage'][] = [];
+
+		const result = await service.groomContexts(request, (progress) => stages.push(progress.stage));
+
+		expect(result.success).toBe(true);
+		expect(mockGroomContext).toHaveBeenCalledWith(
+			'/test/project',
+			'claude-code',
+			expect.stringContaining('How do I implement X?'),
+			// Grooming is always a read-only turn.
+			expect.objectContaining({ readOnly: true })
+		);
+		expect(stages.at(-1)).toBe('complete');
 	});
 
-	describe('constructor', () => {
-		it('should create instance with default config', () => {
-			const instance = new ContextGroomingService();
-			expect(instance).toBeInstanceOf(ContextGroomingService);
-		});
+	it('is active only while a grooming call is out', async () => {
+		let finish: (text: string) => void = () => {};
+		mockGroomContext.mockReturnValue(new Promise<string>((resolve) => (finish = resolve)));
 
-		it('should create instance with custom config', () => {
-			const instance = new ContextGroomingService({
-				timeoutMs: 60000,
-				defaultAgentType: 'opencode',
-			});
-			expect(instance).toBeInstanceOf(ContextGroomingService);
-		});
-	});
+		expect(service.isGroomingActive()).toBe(false);
+		const grooming = service.groomContexts(request, () => {});
+		await vi.waitFor(() => expect(mockGroomContext).toHaveBeenCalled());
+		expect(service.isGroomingActive()).toBe(true);
 
-	describe('groomContexts', () => {
-		it('should successfully groom multiple contexts', async () => {
-			const request: MergeRequest = {
-				sources: [createMockContext(), createMockContext({ name: 'Context 2' })],
-				targetAgent: 'claude-code',
-				targetProjectRoot: '/test/project',
-			};
-
-			const result = await service.groomContexts(request, (progress) =>
-				progressUpdates.push(progress)
-			);
-
-			expect(result.success).toBe(true);
-			expect(result.groomedLogs.length).toBeGreaterThan(0);
-			expect(result.error).toBeUndefined();
-		});
-
-		it('should report progress through all stages', async () => {
-			const request: MergeRequest = {
-				sources: [createMockContext()],
-				targetAgent: 'claude-code',
-				targetProjectRoot: '/test/project',
-			};
-
-			await service.groomContexts(request, (progress) => progressUpdates.push(progress));
-
-			// Check that we went through all stages
-			const stages = progressUpdates.map((p) => p.stage);
-			expect(stages).toContain('collecting');
-			expect(stages).toContain('grooming');
-			expect(stages).toContain('creating');
-			expect(stages).toContain('complete');
-
-			// Progress should end at 100%
-			const lastProgress = progressUpdates[progressUpdates.length - 1];
-			expect(lastProgress.progress).toBe(100);
-		});
-
-		it('should call IPC handlers in correct order', async () => {
-			const request: MergeRequest = {
-				sources: [createMockContext()],
-				targetAgent: 'claude-code',
-				targetProjectRoot: '/test/project',
-			};
-
-			await service.groomContexts(request, (progress) => progressUpdates.push(progress));
-
-			// Verify IPC calls were made in order
-			expect(mockCreateGroomingSession).toHaveBeenCalledWith('/test/project', 'claude-code');
-			expect(mockSendGroomingPrompt).toHaveBeenCalled();
-			expect(mockCleanupGroomingSession).toHaveBeenCalledWith('grooming-session-123');
-		});
-
-		it('should use custom grooming prompt when provided', async () => {
-			const customPrompt = 'Custom grooming instructions here';
-			const request: MergeRequest = {
-				sources: [createMockContext()],
-				targetAgent: 'claude-code',
-				targetProjectRoot: '/test/project',
-				groomingPrompt: customPrompt,
-			};
-
-			await service.groomContexts(request, (progress) => progressUpdates.push(progress));
-
-			const sentPrompt = mockSendGroomingPrompt.mock.calls[0][1];
-			expect(sentPrompt).toContain(customPrompt);
-		});
-
-		it('should calculate token savings', async () => {
-			// Create contexts with known token counts
-			const request: MergeRequest = {
-				sources: [
-					createMockContext({
-						usageStats: {
-							inputTokens: 500,
-							outputTokens: 500,
-							cacheReadTokens: 0,
-							cacheCreationTokens: 0,
-							costUsd: 0,
-						},
-					}),
-				],
-				targetAgent: 'claude-code',
-				targetProjectRoot: '/test/project',
-			};
-
-			// Mock a short groomed response to show token savings
-			mockSendGroomingPrompt.mockResolvedValue('## Summary\nShort summary.');
-
-			const result = await service.groomContexts(request, (progress) =>
-				progressUpdates.push(progress)
-			);
-
-			// Original: 1000 tokens, groomed: much less
-			expect(result.tokensSaved).toBeGreaterThan(0);
-		});
-
-		it('should handle IPC errors gracefully', async () => {
-			mockSendGroomingPrompt.mockRejectedValue(new Error('IPC connection failed'));
-
-			const request: MergeRequest = {
-				sources: [createMockContext()],
-				targetAgent: 'claude-code',
-				targetProjectRoot: '/test/project',
-			};
-
-			const result = await service.groomContexts(request, (progress) =>
-				progressUpdates.push(progress)
-			);
-
-			expect(result.success).toBe(false);
-			// Error could be the original IPC error or a wrapped error
-			expect(result.error).toBeDefined();
-			expect(result.groomedLogs).toHaveLength(0);
-		});
-
-		it('should cleanup grooming session on error', async () => {
-			mockSendGroomingPrompt.mockRejectedValue(new Error('Processing failed'));
-
-			const request: MergeRequest = {
-				sources: [createMockContext()],
-				targetAgent: 'claude-code',
-				targetProjectRoot: '/test/project',
-			};
-
-			await service.groomContexts(request, (progress) => progressUpdates.push(progress));
-
-			// Should still attempt cleanup even on error
-			expect(mockCleanupGroomingSession).toHaveBeenCalled();
-		});
-
-		it('should include context metadata in formatted output', async () => {
-			const context = createMockContext({
-				name: 'Feature Branch Work',
-				agentType: 'claude-code',
-				projectRoot: '/my/project',
-			});
-
-			const request: MergeRequest = {
-				sources: [context],
-				targetAgent: 'claude-code',
-				targetProjectRoot: '/my/project',
-			};
-
-			await service.groomContexts(request, (progress) => progressUpdates.push(progress));
-
-			const sentPrompt = mockSendGroomingPrompt.mock.calls[0][1];
-			expect(sentPrompt).toContain('Feature Branch Work');
-			expect(sentPrompt).toContain('claude-code');
-			expect(sentPrompt).toContain('/my/project');
-		});
+		finish('## Summary\nDone.');
+		await grooming;
+		expect(service.isGroomingActive()).toBe(false);
 	});
 
 	describe('cancelGrooming', () => {
-		it('should cleanup active grooming session', async () => {
-			// Start a grooming operation that we'll cancel
-			const request: MergeRequest = {
-				sources: [createMockContext()],
-				targetAgent: 'claude-code',
-				targetProjectRoot: '/test/project',
-			};
-
-			// Don't await - let it run
-			const groomingPromise = service.groomContexts(request, (progress) =>
-				progressUpdates.push(progress)
+		it('stops the grooming turn in the main process', async () => {
+			// The turn runs in the main process, so that is the only place a cancel
+			// can reach it. The call waiting on it then rejects, as it does here.
+			let fail: (error: Error) => void = () => {};
+			mockGroomContext.mockReturnValue(new Promise<string>((_, reject) => (fail = reject)));
+			mockCancelGrooming.mockImplementation(async () =>
+				fail(new Error('Grooming cancelled by user'))
 			);
 
-			// Give it time to create the session
-			await new Promise((resolve) => setTimeout(resolve, 10));
+			const grooming = service.groomContexts(request, () => {});
+			await vi.waitFor(() => expect(mockGroomContext).toHaveBeenCalled());
+			await service.cancelGrooming();
+			const result = await grooming;
 
-			// Cancel while in progress
+			expect(mockCancelGrooming).toHaveBeenCalledTimes(1);
+			expect(result.success).toBe(false);
+			expect(result.error).toContain('Grooming cancelled by user');
+			expect(service.isGroomingActive()).toBe(false);
+		});
+
+		it('cancels nothing when no grooming call is out', async () => {
+			// cancelGrooming stops every grooming turn in the app, so it is only
+			// sent when this service has one to stop.
 			await service.cancelGrooming();
 
-			// Wait for the original promise to complete (may error)
-			await groomingPromise.catch(() => {});
-
-			// Cleanup should have been called
-			expect(mockCleanupGroomingSession).toHaveBeenCalled();
+			expect(mockCancelGrooming).not.toHaveBeenCalled();
 		});
 
-		it('should handle cancel when no session is active', async () => {
-			// Should not throw
-			await expect(service.cancelGrooming()).resolves.not.toThrow();
+		it('does not throw when the cancel itself fails', async () => {
+			mockGroomContext.mockReturnValue(new Promise<string>(() => {}));
+			mockCancelGrooming.mockRejectedValue(new Error('IPC closed'));
+
+			void service.groomContexts(request, () => {});
+			await vi.waitFor(() => expect(mockGroomContext).toHaveBeenCalled());
+
+			await expect(service.cancelGrooming()).resolves.toBeUndefined();
 		});
 	});
 
-	describe('isGroomingActive', () => {
-		it('should return false when no grooming is active', () => {
+	// A Grok merge grooming call is a restricted turn on the
+	// grooming agent's own account and host, and a refusal is a failed result.
+	describe('Grok merge grooming invariants', () => {
+		const grokAgent = {
+			customEnvVars: { GROK_HOME: '/accounts/source-home' },
+			customPath: '/bin/grok-source',
+			customArgs: '--source-arg',
+			sessionSshRemoteConfig: {
+				enabled: true,
+				remoteId: 'remote-source',
+				workingDirOverride: '/remote/source',
+			},
+		};
+
+		const grokRequest = (): MergeRequest => ({
+			sources: [
+				createMockContext({ sessionId: 'grok-source', tabId: 'grok-tab', agentType: 'grok' }),
+			],
+			targetAgent: 'grok',
+			targetProjectRoot: '/work/source',
+			...groomingIdentityOf(grokAgent),
+		});
+
+		it('groomingIdentityOf reads the account, binary and host from the session', () => {
+			expect(groomingIdentityOf(grokAgent)).toEqual(
+				expect.objectContaining({
+					customEnvVars: { GROK_HOME: '/accounts/source-home' },
+					customPath: '/bin/grok-source',
+					customArgs: '--source-arg',
+					sshRemoteConfig: grokAgent.sessionSshRemoteConfig,
+				})
+			);
+		});
+
+		it('passes readOnly, the selected account env and SSH config, and no disableTools', async () => {
+			await service.groomContexts(grokRequest(), () => {});
+
+			expect(mockGroomContext).toHaveBeenCalledTimes(1);
+			const [root, agent, , options] = mockGroomContext.mock.calls[0];
+			expect(root).toBe('/work/source');
+			expect(agent).toBe('grok');
+			expect(options.readOnly).toBe(true);
+			expect(options.customEnvVars).toEqual({ GROK_HOME: '/accounts/source-home' });
+			expect(options.sshRemoteConfig).toEqual(grokAgent.sessionSshRemoteConfig);
+			expect(options.customPath).toBe('/bin/grok-source');
+			expect(options.customArgs).toBe('--source-arg');
+			expect(options).not.toHaveProperty('disableTools');
+			expect(options.cheapTurn).toBeUndefined();
+		});
+
+		it('surfaces a read-only refusal as a failed grooming result with no logs', async () => {
+			mockGroomContext.mockRejectedValueOnce(
+				new Error('grok cannot enforce read-only on this route; grooming refused')
+			);
+			const stages: GroomingProgress[] = [];
+
+			const result = await service.groomContexts(grokRequest(), (p) => stages.push(p));
+
+			expect(result.success).toBe(false);
+			expect(result.groomedLogs).toEqual([]);
+			expect(result.error).toContain('grooming refused');
+			expect(stages.at(-1)?.message).toContain('Grooming failed');
 			expect(service.isGroomingActive()).toBe(false);
 		});
-
-		it('should return false after grooming completes', async () => {
-			const request: MergeRequest = {
-				sources: [createMockContext()],
-				targetAgent: 'claude-code',
-				targetProjectRoot: '/test/project',
-			};
-
-			await service.groomContexts(request, (progress) => progressUpdates.push(progress));
-
-			expect(service.isGroomingActive()).toBe(false);
-		});
 	});
 
-	describe('singleton instance', () => {
-		it('should export a default singleton instance', () => {
-			expect(contextGroomingService).toBeInstanceOf(ContextGroomingService);
-		});
-	});
-});
-
-describe.skip('ContextGroomingService edge cases', () => {
-	let service: ContextGroomingService;
-
-	beforeEach(() => {
-		service = new ContextGroomingService();
-		vi.clearAllMocks();
-
-		mockCreateGroomingSession.mockResolvedValue('grooming-session-456');
-		mockSendGroomingPrompt.mockResolvedValue('## Summary\nGroomed content.');
-		mockCleanupGroomingSession.mockResolvedValue(undefined);
-	});
-
-	it('should handle empty source array', async () => {
-		const request: MergeRequest = {
-			sources: [],
-			targetAgent: 'claude-code',
-			targetProjectRoot: '/test/project',
-		};
-
-		const result = await service.groomContexts(request, () => {});
-
-		expect(result.success).toBe(true);
-		expect(result.groomedLogs.length).toBeGreaterThanOrEqual(0);
-	});
-
-	it('should handle single source context', async () => {
-		const request: MergeRequest = {
-			sources: [createMockContext()],
-			targetAgent: 'claude-code',
-			targetProjectRoot: '/test/project',
-		};
-
-		const result = await service.groomContexts(request, () => {});
-
-		expect(result.success).toBe(true);
-	});
-
-	it('should handle context with empty logs', async () => {
-		const request: MergeRequest = {
-			sources: [createMockContext({ logs: [] })],
-			targetAgent: 'claude-code',
-			targetProjectRoot: '/test/project',
-		};
-
-		const result = await service.groomContexts(request, () => {});
-
-		expect(result.success).toBe(true);
-	});
-
-	it('should handle context with very long logs', async () => {
-		const longText = 'A'.repeat(10000);
-		const request: MergeRequest = {
-			sources: [
-				createMockContext({
-					logs: [createMockLog({ text: longText })],
-				}),
-			],
-			targetAgent: 'claude-code',
-			targetProjectRoot: '/test/project',
-		};
-
-		const result = await service.groomContexts(request, () => {});
-
-		expect(result.success).toBe(true);
-		expect(mockSendGroomingPrompt.mock.calls[0][1]).toContain(longText);
-	});
-
-	it('should handle contexts from different agent types', async () => {
-		const request: MergeRequest = {
-			sources: [
-				createMockContext({ agentType: 'claude-code', name: 'Claude Context' }),
-				createMockContext({ agentType: 'opencode', name: 'OpenCode Context' }),
-			],
-			targetAgent: 'claude-code',
-			targetProjectRoot: '/test/project',
-		};
-
-		const result = await service.groomContexts(request, () => {});
-
-		expect(result.success).toBe(true);
-		const sentPrompt = mockSendGroomingPrompt.mock.calls[0][1];
-		expect(sentPrompt).toContain('claude-code');
-		expect(sentPrompt).toContain('opencode');
-	});
-
-	it('should handle cleanup failure gracefully', async () => {
-		mockCleanupGroomingSession.mockRejectedValue(new Error('Cleanup failed'));
-
-		const request: MergeRequest = {
-			sources: [createMockContext()],
-			targetAgent: 'claude-code',
-			targetProjectRoot: '/test/project',
-		};
-
-		// Should not throw even if cleanup fails
-		const result = await service.groomContexts(request, () => {});
-
-		expect(result.success).toBe(true);
-	});
-
-	it('should handle session creation failure', async () => {
-		mockCreateGroomingSession.mockRejectedValue(new Error('Session creation failed'));
-		mockSendGroomingPrompt.mockRejectedValue(new Error('Context grooming IPC not available'));
-
-		const request: MergeRequest = {
-			sources: [createMockContext()],
-			targetAgent: 'claude-code',
-			targetProjectRoot: '/test/project',
-		};
-
-		const result = await service.groomContexts(request, () => {});
-
-		expect(result.success).toBe(false);
-		expect(result.error).toBeDefined();
-	});
-
-	it('should parse various groomed output formats', async () => {
-		// Test with different output formats
-		const outputs = [
-			'## Summary\nBrief summary here.',
-			'Just plain text without headers.',
-			'## User\nQuestion\n\n## Assistant\nAnswer',
-			'',
-		];
-
-		for (const output of outputs) {
-			mockSendGroomingPrompt.mockResolvedValueOnce(output);
-
-			const request: MergeRequest = {
-				sources: [createMockContext()],
-				targetAgent: 'claude-code',
-				targetProjectRoot: '/test/project',
-			};
-
-			const result = await service.groomContexts(request, () => {});
-
-			// Should handle all formats without throwing
-			expect(result.success).toBe(true);
-		}
+	it('exports a shared instance', () => {
+		expect(contextGroomingService).toBeInstanceOf(ContextGroomingService);
 	});
 });
 
@@ -561,6 +316,59 @@ describe('AGENT_TARGET_NOTES', () => {
 		const notes = AGENT_TARGET_NOTES['codex'];
 		expect(notes).toContain('OpenAI');
 		expect(notes).toContain('reasoning');
+	});
+});
+
+/**
+ * A Grok source or target must carry its own transfer
+ * metadata instead of falling through to the generic note, and that metadata
+ * may only use vocabulary the Grok integration actually has.
+ */
+describe('Grok context-transfer metadata', () => {
+	beforeAll(async () => {
+		await loadContextGroomerPrompts(true);
+	});
+
+	it('lists the Grok brand, model and session artifacts', () => {
+		const artifacts = AGENT_ARTIFACTS.grok;
+		expect(artifacts).toBeDefined();
+		expect(artifacts).toEqual(
+			expect.arrayContaining([
+				'Grok',
+				'Grok CLI',
+				'xAI',
+				'~/.grok/sessions',
+				'--resume',
+				'--prompt-file',
+			])
+		);
+	});
+
+	it('lists no slash commands, since Grok has no fixed catalog to scrub', () => {
+		expect((AGENT_ARTIFACTS.grok ?? []).filter((artifact) => artifact.startsWith('/'))).toEqual([]);
+	});
+
+	it('has its own target note that matches the headless capability block', () => {
+		const notes = AGENT_TARGET_NOTES.grok;
+		expect(notes).toBeDefined();
+		expect(notes).toContain('xAI');
+		expect(notes).toContain('resuming the same session');
+		expect(notes).toContain('no slash commands');
+	});
+
+	it('makes no read-only claim in the target note (A11-F05 stays unqualified)', () => {
+		expect(AGENT_TARGET_NOTES.grok ?? '').not.toMatch(/read-only|readonly/i);
+	});
+
+	it('carries the Grok metadata through a transfer prompt in both directions', () => {
+		const fromGrok = buildContextTransferPrompt('grok', 'claude-code');
+		expect(fromGrok).toContain('"Grok CLI"');
+		expect(fromGrok).toContain('"~/.grok/sessions"');
+		expect(fromGrok).not.toContain('No specific artifacts to remove');
+
+		const toGrok = buildContextTransferPrompt('claude-code', 'grok');
+		expect(toGrok).toContain('Grok CLI is xAI');
+		expect(toGrok).not.toContain('No specific notes for this agent.');
 	});
 });
 

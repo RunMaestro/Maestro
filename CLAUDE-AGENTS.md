@@ -4,52 +4,63 @@ Agent support documentation for the Maestro codebase. For the main guide, see [[
 
 ## Supported Agents
 
-| ID              | Name            | Status     | Notes                                                                                                                                              |
-| --------------- | --------------- | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `claude-code`   | Claude Code     | **Active** | Primary agent, `--print --verbose --output-format stream-json`                                                                                     |
-| `codex`         | Codex           | **Active** | Full support, `--json`, YOLO mode default                                                                                                          |
-| `opencode`      | OpenCode        | **Active** | Multi-provider support (75+ LLMs), stub provider session storage                                                                                   |
-| `factory-droid` | Factory Droid   | **Active** | Factory's AI coding assistant, `-o stream-json`                                                                                                    |
-| `copilot-cli`   | Copilot-CLI     | **Beta**   | `-p/--prompt`, `--output-format json`, `--resume`, `@image` mentions, permission filters, reasoning stream, models.dev model picker                |
-| `grok`          | Grok CLI        | **Beta**   | `-p` headless, `--output-format streaming-json` (JSONL), `--resume`, `--permission-mode plan`, thought/text deltas, models_cache.json model picker |
-| `antigravity`   | Antigravity CLI | **Beta**   | `agy -p`, `--output-format stream-json`, `--conversation <id>`, `--model` / `--effort`, 30m `--print-timeout`                                      |
-| `qwen3-coder`   | Qwen3 Coder     | **Beta**   | Gemini CLI fork, stream-json headless interface, `--resume`                                                                                        |
-| `hermes`        | Hermes          | **Beta**   | Nous Research's coding agent                                                                                                                       |
-| `pi`            | Pi              | **Beta**   | Bring-your-own agent harness                                                                                                                       |
-| `omp`           | Oh My Pi        | **Beta**   | Multi-model coding agent; prompt must be a positional arg, never stdin                                                                             |
-| `terminal`      | Terminal        | Internal   | Hidden from UI, used for shell sessions                                                                                                            |
+| ID              | Name            | Status     | Notes                                                                                                                                                                                                                                     |
+| --------------- | --------------- | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `claude-code`   | Claude Code     | **Active** | Primary agent, `--print --verbose --output-format stream-json`                                                                                                                                                                            |
+| `codex`         | Codex           | **Active** | Full support, `--json`, YOLO mode default                                                                                                                                                                                                 |
+| `opencode`      | OpenCode        | **Beta**   | Multi-provider support (75+ LLMs), SQLite `opencode.db` session storage with JSON fallback                                                                                                                                                |
+| `kilo`          | Kilo            | **Beta**   | Fork of OpenCode: same `run --format json` CLI, JSONL events, and storage layout under `~/.local/share/kilo` / `kilo.db`                                                                                                                  |
+| `factory-droid` | Factory Droid   | **Beta**   | Factory's AI coding assistant, `-o stream-json`                                                                                                                                                                                           |
+| `copilot-cli`   | Copilot-CLI     | **Beta**   | `-p/--prompt`, `--output-format json`, `--resume`, `@image` mentions, permission filters, reasoning stream, models.dev model picker                                                                                                       |
+| `grok`          | Grok CLI        | **Beta**   | Official `@xai-official/grok`; headless `--prompt-file` + `streaming-json` for full-access/read-only, `grok agent stdio` (ACP) for standard permission; no version qualified yet                                                          |
+| `antigravity`   | Antigravity CLI | **Beta**   | `agy -p`, `--output-format stream-json`, `--conversation <id>`, `--model` / `--effort`, 30m `--print-timeout`, `--settings` read-only, `--add-dir`, stdin input, thinking, exit codes, and History from its SQLite stores, images by path |
+| `qwen3-coder`   | Qwen3 Coder     | **Beta**   | Gemini CLI fork, stream-json headless interface, `--resume`                                                                                                                                                                               |
+| `hermes`        | Hermes          | **Beta**   | Nous Research's coding agent                                                                                                                                                                                                              |
+| `pi`            | Pi              | **Beta**   | Bring-your-own agent harness                                                                                                                                                                                                              |
+| `omp`           | Oh My Pi        | **Beta**   | Multi-model coding agent; prompt must be a positional arg, never stdin                                                                                                                                                                    |
+| `terminal`      | Terminal        | Internal   | Hidden from UI, used for shell sessions                                                                                                                                                                                                   |
+| `gemini-cli`    | Gemini CLI      | Hidden     | Back-compat only: `hidden: true` in definitions, picker entry `null`, placeholder capabilities. Superseded by `antigravity`; not pickable                                                                                                 |
+
+## Native control transports
+
+The current CLI/PTY transport remains the default. Qualified providers can opt into native ACP, SDK, HTTP/SSE, or JSON-RPC control per agent; capabilities and steering semantics differ by transport. See [Native Harness Control](docs/agent-guides/NATIVE-HARNESS-CONTROL.md) for the support matrix, ownership rules, runtime requirements, and live-verification status.
 
 ## Agent Capabilities
 
-Each agent declares capabilities that control UI feature availability. See `src/main/agents/capabilities.ts` for the full interface (24 boolean flags + 1 optional). The table below shows key capabilities; see [PROVIDER-SUPPORT.md](PROVIDER-SUPPORT.md) for the complete list.
+Each agent declares capabilities that control UI feature availability. The `AgentCapabilities` interface lives in `src/shared/types.ts` (27 required booleans, the required `tokenSpeedMeasurement`, and 2 optional: `supportsStandardPermissionMode?`, `imageResumeMode?`); `src/main/agents/capabilities.ts` re-exports it alongside the per-agent `AGENT_CAPABILITIES` record. The table below shows key capabilities; see [PROVIDER-SUPPORT.md](PROVIDER-SUPPORT.md) for the complete list.
 
-| Capability                    | Description                              | UI Feature Controlled      |
-| ----------------------------- | ---------------------------------------- | -------------------------- |
-| `supportsResume`              | Can resume previous conversations        | Resume button              |
-| `supportsReadOnlyMode`        | Has plan/read-only mode                  | Read-only toggle           |
-| `supportsJsonOutput`          | Emits structured JSON                    | Output parsing             |
-| `supportsSessionId`           | Emits provider session ID                | Session ID pill            |
-| `supportsImageInput`          | Accepts image attachments                | Attach image button        |
-| `supportsImageInputOnResume`  | Accepts images when resuming             | Attach button on resume    |
-| `supportsSlashCommands`       | Has discoverable commands                | Slash autocomplete         |
-| `supportsSessionStorage`      | Persists browsable provider sessions     | Sessions browser           |
-| `supportsCostTracking`        | Reports token costs                      | Cost widget                |
-| `supportsUsageStats`          | Reports token counts                     | Context window widget      |
-| `supportsBatchMode`           | Runs per-message                         | Batch processing           |
-| `requiresPromptToStart`       | No eager spawn - needs prompt            | Deferred spawn             |
-| `supportsStreaming`           | Streams output                           | Real-time display          |
-| `supportsModelSelection`      | Supports --model flag                    | Model dropdown             |
-| `supportsResultMessages`      | Distinguishes final result               | Message classification     |
-| `supportsThinkingDisplay`     | Emits thinking/reasoning content         | Thinking panel             |
-| `supportsContextMerge`        | Can receive merged context               | Merge option               |
-| `supportsContextExport`       | Can export context                       | Export option              |
-| `supportsWizard`              | Supports inline wizard structured output | Wizard agent selection     |
-| `supportsGroupChatModeration` | Can serve as group chat moderator        | Moderator dropdown         |
-| `usesJsonLineOutput`          | Uses JSONL output in batch mode          | CLI batch parsing strategy |
-| `usesCombinedContextWindow`   | Uses combined input+output context       | Context bar display mode   |
-| `supportsStreamJsonInput`     | Accepts stream-json input via stdin      | Image input method         |
-| `supportsPromptViaStdin`      | CLI reads the prompt from stdin          | Windows prompt delivery    |
-| `imageResumeMode?`            | Image handling on resume (optional)      | Resume image strategy      |
+| Capability                        | Description                                          | UI Feature Controlled                                |
+| --------------------------------- | ---------------------------------------------------- | ---------------------------------------------------- |
+| `supportsResume`                  | Can resume previous conversations                    | Resume button                                        |
+| `supportsReadOnlyMode`            | Has plan/read-only mode                              | Read-only toggle                                     |
+| `supportsStandardPermissionMode?` | Live permission relay works (Claude only)            | `standard` in permission toggle                      |
+| `supportsJsonOutput`              | Emits structured JSON                                | Output parsing                                       |
+| `supportsSessionId`               | Emits provider session ID                            | Session ID pill                                      |
+| `supportsImageInput`              | Accepts image attachments                            | Attach image button                                  |
+| `supportsImageInputOnResume`      | Accepts images when resuming                         | Attach button on resume                              |
+| `supportsSlashCommands`           | Has discoverable commands                            | Slash autocomplete                                   |
+| `supportsSessionStorage`          | Persists browsable provider sessions                 | Sessions browser                                     |
+| `supportsCostTracking`            | Reports token costs                                  | Cost widget                                          |
+| `supportsUsageStats`              | Reports token counts                                 | Context window widget                                |
+| `supportsBatchMode`               | Runs per-message                                     | Batch processing                                     |
+| `requiresPromptToStart`           | No eager spawn - needs prompt                        | Deferred spawn                                       |
+| `supportsStreaming`               | Streams output                                       | Real-time display                                    |
+| `supportsModelSelection`          | Supports --model flag                                | Model dropdown                                       |
+| `supportsResultMessages`          | Distinguishes final result                           | Message classification                               |
+| `supportsThinkingDisplay`         | Emits thinking/reasoning content                     | Thinking panel                                       |
+| `supportsContextMerge`            | Can receive merged context                           | Merge option                                         |
+| `supportsContextExport`           | Can export context                                   | Export option                                        |
+| `supportsWizard`                  | Supports inline wizard structured output             | Wizard agent selection                               |
+| `supportsGroupChatModeration`     | Can serve as group chat moderator                    | Moderator dropdown                                   |
+| `usesJsonLineOutput`              | Uses JSONL output in batch mode                      | CLI batch parsing strategy                           |
+| `usesCombinedContextWindow`       | Uses combined input+output context                   | Context bar display mode                             |
+| `supportsStreamJsonInput`         | Accepts stream-json input via stdin                  | Image input method                                   |
+| `supportsPromptViaStdin`          | CLI reads the prompt from stdin                      | Windows prompt delivery                              |
+| `supportsAppendSystemPrompt`      | Has `--append-system-prompt`                         | System prompt delivery (else embedded in first turn) |
+| `supportsProjectMemory`           | Keeps a browsable memory store on disk               | Memory Viewer                                        |
+| `supportsAdditionalDirectories`   | CLI can grant extra dirs (needs `additionalDirArgs`) | Enforced vs advisory Additional Directories          |
+| `tokenSpeedMeasurement`           | `'transcript'`, `'stream'` or `'none'` (required)    | Token Speed on the Usage Dashboard                   |
+| `imageResumeMode?`                | Image handling on resume (optional)                  | Resume image strategy                                |
 
 ### Accessing Capabilities
 
@@ -68,7 +79,7 @@ Centralized in `src/shared/agentMetadata.ts` (importable from any process):
 - `getAgentLoginCommand(agentId, customPath?)` - the shell command that re-authenticates the provider
 - `getAgentPickerMeta(agentId)` / `PICKABLE_AGENT_IDS` - which providers a user may choose, and how they present
 
-The backing data (`AGENT_DISPLAY_NAMES` record, `BETA_AGENTS` set) is module-private. Use the functions above to access it.
+The backing data (`AGENT_DISPLAY_NAMES` record, `BETA_AGENTS` set) is exported but marked `@internal`. Use the functions above to access it.
 
 ### Provider Pickers: One Registry, Three Surfaces
 
@@ -106,8 +117,9 @@ moderator dropdown does not filter on it, and offers any installed provider.
 - **JSON Output:** `--output-format stream-json`
 - **Resume:** `--resume <session-id>`
 - **Read-only:** `--permission-mode plan`
-- **Standard mode:** permission relay (`--permission-prompt-tool` + `--mcp-config`), also carries `AskUserQuestion` ask-backs; absent in full/read-only/SSH/interactive (TUI wrapper) paths
-- **Session Storage:** `~/.claude/projects/<encoded-path>/`
+- **Full access:** `--dangerously-skip-permissions`
+- **Standard mode:** permission relay (`--permission-prompt-tool` + `--mcp-config`), also carries `AskUserQuestion` ask-backs; absent in full/read-only/interactive (TUI wrapper) paths. Over SSH, standard mode fails the spawn with an error rather than running without the relay (`handle-spawn.ts`)
+- **Session Storage:** `<CLAUDE_CONFIG_DIR or ~/.claude>/projects/<encoded-path>/` (root follows the agent's resolved account dir)
 
 ### Codex
 
@@ -117,16 +129,19 @@ moderator dropdown does not filter on it, and offers any installed provider.
 - **Resume:** `resume <thread_id>` (v0.30.0+)
 - **Read-only:** `--sandbox read-only`
 - **YOLO Mode:** `--dangerously-bypass-approvals-and-sandbox` (enabled by default)
-- **Session Storage:** `~/.codex/sessions/YYYY/MM/DD/*.jsonl`
+- **Session Storage:** `<CODEX_HOME or ~/.codex>/sessions/YYYY/MM/DD/*.jsonl` (root follows the agent's account dir)
+- **Tool Display:** `exec --json` items `command_execution` (the `/bin/zsh -lc '...'` wrapper is unwrapped to the real command; a non-zero exit or `status: failed` is a failed badge), `file_change` (`apply_patch`, one line per file), `mcp_tool_call` (`mcp__server__tool`), `web_search`, and `todo_list` (`update_plan` checklist)
 
 ### OpenCode
 
 - **Binary:** `opencode`
-- **JSON Output:** `--format json`
+- **JSON Output:** `--format json --thinking` (`--thinking` is what makes `run` emit `reasoning` events; it rides `jsonOutputArgs` so read-only runs keep it)
 - **Batch Mode:** `run` subcommand
 - **Resume:** `--session <session-id>`
-- **Read-only:** `--agent plan`
-- **YOLO Mode:** Auto-enabled in batch mode (no flag needed)
+- **Read-only:** `--agent plan` (CLI-enforced)
+- **YOLO Mode:** No flag; `OPENCODE_CONFIG_CONTENT` env var (`"permission":{"*":"allow",...}`, question tool disabled) is set on every spawn, read-only included, so batch mode never blocks on a stdin prompt
+- **Session Storage:** SQLite `opencode.db` (v1.2+) with a fallback to the older `storage/` JSON folder, under `$XDG_DATA_HOME/opencode`, `~/.local/share/opencode`, or `%APPDATA%\opencode`
+- **Server transport:** opt-in `opencode serve` SDK path (`OpencodeServerSpawner`) behind the `encoreFeatures.opencodeServer` Encore gate, off by default, local + interactive + text prompts only; everything else stays on the CLI path
 - **Multi-Provider:** Supports 75+ LLMs including Ollama, LM Studio, llama.cpp
 
 ### Copilot-CLI
@@ -134,9 +149,10 @@ moderator dropdown does not filter on it, and offers any installed provider.
 - **Agent ID:** `copilot-cli`
 - **Binary:** `copilot`
 - **JSON Output:** `--output-format json`
-- **Batch Mode:** `-p, --prompt <text>`
-- **Resume:** `--continue`, `--resume[=session-id]`
+- **Batch Mode:** `-p, --prompt <text>` with `--allow-all` (unattended full permissions)
+- **Resume:** `--resume=<session-id>` (the only form Maestro emits; `--continue` is never used)
 - **Read-only:** CLI-enforced via `--allow-tool=read,url`, `--deny-tool=write,shell,memory,github`, `--no-ask-user`
+- **YOLO Mode:** `--allow-all` (same as batch mode; Copilot treats `--yolo` as an alias)
 - **Thinking Display:** Streams `assistant.reasoning_delta` / `assistant.reasoning` into Maestro's thinking panel
 - **Images:** Prompt-embedded `@/tmp/...` mentions (maps Maestro uploads to Copilot file/image mentions)
 - **Session Storage:** `~/.copilot/session-state/<session-id>/` (local and SSH-remote)
@@ -146,21 +162,83 @@ moderator dropdown does not filter on it, and offers any installed provider.
 
 ### Grok CLI
 
-- **Binary:** `grok`
-- **JSON Output:** `--output-format streaming-json` (JSONL: `thought`, `text`, `end`, `error` events)
-- **Batch Mode:** `-p/--single <prompt>` (headless, no subcommand)
-- **Resume:** `--resume <session-id>` (session ID is a UUIDv7, emitted only on the final `end` event)
-- **Read-only:** `--permission-mode plan` (CLI-enforced)
-- **YOLO Mode:** `--always-approve` (also used for batch mode)
-- **Thinking Display:** Streams `thought` deltas into Maestro's thinking panel
-- **Session Storage:** `~/.grok/sessions/<percent-encoded-cwd>/<session-uuid>/` (local and SSH-remote)
-- **Model Discovery:** Reads `~/.grok/models_cache.json` (grok-4.5 at 500K context, grok-composer-2.5-fast at 200K), with a static fallback list
-- **Reasoning Effort:** `--reasoning-effort` with none, minimal, low, medium, high, xhigh, max (grok-4.5 rejects `none`)
-- **Known Limitations:**
-  - **No tool events on stdout:** tool activity exists only in on-disk session files, so live tool display is unavailable
-  - **No usage or cost in the stream:** context usage and cost widgets stay empty
-  - **Batch-only:** interactive PTY mode is not wired (same posture as Codex)
-  - **No image input**
+Beta, tier-1 qualification pending: no Grok binary is qualified (`GROK_CAPABILITY_EVIDENCE.qualifiedVersions` is empty) and every live case is `not-run`. Full detail, refusals and evidence: the Grok CLI section of [PROVIDER-SUPPORT.md](PROVIDER-SUPPORT.md).
+
+- **Package / binary:** official `@xai-official/grok`, executable `grok` (candidate 1.0.70, unqualified). Not a community `grok-cli` package
+- **Code:** definition and capabilities in `src/shared/maestro-lib/providers/`; parser `src/shared/maestro-lib/parsers/grok-output-parser.ts`; route selector and ACP driver `src/shared/maestro-lib/grok/`; desktop ACP spawner `src/main/process-manager/spawners/GrokAcpSpawner.ts`; history `src/main/storage/grok-session-storage.ts`
+- **Routes:** `selectGrokRoute` picks one route per turn with no fallback. Full-access and read-only turns run headless (`--output-format streaming-json --prompt-file <owned .json>`); standard-permission turns and native commands need ACP (`grok agent stdio`), local only; ask-back questions are not answerable on either route yet and surface as an unavailable notice (P34). A gap is a structured refusal (`GrokRouteGap`)
+- **Permissions:** desktop ACP requests go to the permission relay prompt (only an explicit Allow approves); a headless runtime turn has no consent port and is refused (`consent-port`). Read-only is `--permission-mode plan --deny Bash(*)` (containment unqualified, A11-F05); full access is `--always-approve`
+- **Resume:** `--resume <session-id>` headless; ACP needs an advertised `loadSession`. The session ID (UUIDv7) arrives on the final `end` event headless
+- **Accounts:** `GROK_HOME` (default `~/.grok`) is the state root and profile key, not a billing identity; `GROK_AUTH_PATH` / `GROK_AUTH` select credentials independently, so such profiles are withheld rather than merged
+- **Session Storage:** `$GROK_HOME/sessions/<percent-encoded-cwd>/<session-uuid>/` (`summary.json`, `chat_history.jsonl`, `usage.json`), local and SSH-remote
+- **Models / effort:** `-m` and `--reasoning-effort`, both empty by default (inherit). Options come from an owned local ACP observation (`AgentDetector.discoverGrokOptions`); an SSH remote keeps the configured value only. Context window defaults to 0 (unknown)
+- **Tool Display / usage:** `tool_call` / `tool_call_update` become badges (readable output from ACP `content` blocks; non-zero `exit_code` marks failure). Usage per model call is summed and reported on `end` with `total_cost_usd` (observed on 1.0.41); unknown cost stays unknown
+- **Withheld:** image input (the prompt-file plan refuses image turns; no tool-read fallback), context merge, slash commands, group chat moderation, append system prompt, project memory, additional directories, stdin prompts, steering, interactive PTY mode
+
+### Factory Droid
+
+- **Binary:** `droid`
+- **JSON Output:** `-o stream-json`
+- **Batch Mode:** `exec` subcommand with `--skip-permissions-unsafe`
+- **Resume:** `-s <session-id>` (requires a prompt)
+- **Read-only:** Default for `exec`, no flag needed (CLI-enforced)
+- **YOLO Mode:** `--skip-permissions-unsafe` (same as batch mode)
+- **Session Storage:** `~/.factory/sessions/<encoded-project-path>/<uuid>.jsonl` (plus `<uuid>.settings.json` metadata)
+
+### Antigravity CLI
+
+- **Binary:** `agy`
+- **JSON Output:** `--output-format stream-json`
+- **Batch Mode:** `-p` (headless only; `requiresPromptToStart`)
+- **Resume:** `--conversation <id>` (emitted as `conversation_id` on every event)
+- **Read-only:** CLI-enforced through a session-only `--settings` permission deny list (`ANTIGRAVITY_READ_ONLY_SETTINGS`): shell, file writes and MCP are refused in every permission mode, reads still answer. `noToolsArgs` adds `read_file`/`read_url` for tab naming. `--sandbox` restricts terminal commands only and is not a write fence (verified agy 1.5.16)
+- **Stdin prompt:** `--input-format stream-json` with one `{"event":"user",...}` line (`stdinPromptEncoder`); there is no raw-stdin form
+- **Extra directories:** `--add-dir <path>`, repeatable
+- **YOLO Mode:** `--dangerously-skip-permissions`
+- **History:** `AntigravitySessionStorage` reads `~/.gemini/antigravity-cli/conversation_summaries.db` and `conversations/<id>.db` (SQLite, protobuf steps; local only). The same stores feed lifetime stats (`getGlobalStats`) and Pianola memory history (`historical-inventory.ts`)
+- **Thinking:** the stream reports only `thinking_tokens`; the summary text is read from the conversation store by `antigravity-step-store.ts`
+- **Accounts:** one per machine. State lives in a fixed `~/.gemini/antigravity-cli` and credentials in the OS keyring, so there is no `PROVIDER_PROFILE_CONFIGS` entry
+- **Usage:** `result.usage` is the conversation's running total on a resumed turn, so the parser sums the turn's step usage instead
+- **Known Limitations:** no MCP overlay file, so MCP injection stays unverified; `agy acp` steering is not wired; Auto Run tier models are checked against the account's `agy models` list (an account without Neon or Carbon refuses them)
+
+### Qwen3 Coder
+
+- **Binary:** `qwen` (Gemini CLI fork)
+- **JSON Output:** `--output-format stream-json`
+- **Batch Mode:** `-y` (no subcommand)
+- **Resume:** `--resume <session-id>`
+- **Read-only:** `--approval-mode plan` (`readOnlyCliEnforced: true` in definitions)
+- **YOLO Mode:** `-y`
+- **Working Directory:** `--include-directories <dir>`
+- **Login:** bare `qwen`, then `/auth` (the binary in `AGENT_LOGIN_COMMANDS` must equal the definition's `binaryName`; `definitions.test.ts` enforces that and the read-only parity for every agent)
+
+### Hermes
+
+- **Binary:** `hermes`
+- **Batch Mode:** `chat -Q --yolo`
+- **Prompt:** `-q <prompt>`, or `--query-file -` to read it from stdin
+- **Model:** `-m <model>`
+- **YOLO Mode:** `--yolo`
+- **Known Limitations:** plain-text output only (`supportsJsonOutput: false`, no parser), no resume, no read-only mode, no session storage, no thinking display
+
+### Pi
+
+- **Binary:** `pi`
+- **JSON Output:** `--mode json`
+- **Batch Mode:** `-p` (no `--` prompt separator; `noPromptSeparator: true`)
+- **Resume:** `--session <session-id>`
+- **Read-only:** `--tools read,grep,find,ls` (CLI-enforced)
+- **Known Limitations:** no session storage
+
+### Oh My Pi
+
+- **Binary:** `omp`
+- **JSON Output:** `--mode json`
+- **Batch Mode:** `-p`, prompt as a positional arg after `--` (never stdin)
+- **Resume:** `--resume <session-id>`
+- **Read-only:** `--tools read,grep,glob` (CLI-enforced)
+- **Session Storage:** `~/.omp/agent/sessions/<cwd-slug>/<ISO-timestamp>_<sessionId>.jsonl`, local only (SSH returns no sessions)
+- **Model Discovery:** `omp models --json` across every configured provider
 
 ## Adding New Agents
 
@@ -168,16 +246,37 @@ To add support for a new agent:
 
 1. Add agent ID to `src/shared/agentIds.ts` → `AGENT_IDS` tuple
 2. Add agent definition to `src/main/agents/definitions.ts` → `AGENT_DEFINITIONS`
-3. Define capabilities in `src/main/agents/capabilities.ts` → `AGENT_CAPABILITIES` (24 boolean flags)
+3. Define capabilities in `src/main/agents/capabilities.ts` → `AGENT_CAPABILITIES` (27 required booleans + 2 optional)
 4. Add display name and beta status to `src/shared/agentMetadata.ts` (internal maps, accessed via `getAgentDisplayName()` / `isBetaAgent()`)
 5. Add context window default to `src/shared/agentConstants.ts` → `DEFAULT_CONTEXT_WINDOWS`
 6. **Register it in the pickers**: add an entry to `AGENT_PICKER_META` in `src/shared/agentMetadata.ts`, or `null` to withhold it. This is what makes the provider appear in the New Agent modal, the wizard tile strip, and the Group Chat moderator dropdown
 7. Add a re-auth command to `AGENT_LOGIN_COMMANDS` in `src/shared/agentMetadata.ts`
 8. Draw the tile logo: a `case` in `AgentSelectionScreen/components/AgentLogo.tsx`, plus a glyph in `src/renderer/constants/agentIcons.ts`
 9. Add install locations to `src/main/agents/path-prober.ts` if the binary does not always land on `$PATH`
-10. Sync `AgentCapabilities` interface in renderer: `useAgentCapabilities.ts`, `types/index.ts`, `global.d.ts`
+10. New capability flags go in `AgentCapabilities` and `DEFAULT_CAPABILITIES` in `src/shared/types.ts`; the renderer (`useAgentCapabilities.ts`, `types/index.ts`, `global.d.ts`) imports that shared type, so there is nothing to sync by hand
 11. (If `supportsJsonOutput`) Create output parser in `src/main/parsers/{agent}-output-parser.ts`, register in `src/main/parsers/index.ts`
 12. (If `supportsSessionStorage`) Create session storage extending `BaseSessionStorage` in `src/main/storage/`
 13. (If the agent has an output parser) Add error patterns to `src/shared/agentErrorPatterns.ts` - required, not optional: `agent-completeness.test.ts` fails CI when a registered parser has no patterns. The bank is shared so the renderer wizard classifies through the same patterns; `src/main/parsers/error-patterns.ts` is the main-process face of it
+14. **Declare provider translation support or its explicit limits**: follow [Provider Translation Contract](PROVIDER-SUPPORT.md#provider-translation-contract) for native session import/export, memory discovery, skill/subagent projection, incremental sync, and directional/versioned validation. A History reader or resume flag alone does not qualify a provider for warning-free switching.
+
+Translation registration lives in `src/shared/maestro-lib/translation/adapters.ts` (`createTranslationRegistry`). Implement `TranslationAdapter.extract`/`stage`, declare each direction and version pair, and use `planTranslation`/`applyTranslation`/`recoverTranslation` through the shared host service. Claude Code 2.1.296/2.1.302 ↔ Codex 0.162.1/0.163.0 directions remain unverified. Project knowledge and explicitly selected user resources are the scope; account-global imports and file-write-only certification are excluded. See the [implemented contract](PROVIDER-SUPPORT.md#implemented-entry-points-and-registration).
+
+Keep picker hints and native registration on the renderer-safe declarations in `src/shared/maestro-lib/translation/support.ts`. Edit Agent marks declared destinations with a memory/history preview indicator, reads preflight on selection, and applies migration on Save Changes with activity status. The indicator does not bypass version checks or certify native resume.
+
+Reuse native extraction's tool-link validation: duplicate calls/results, results preceding their calls, missing linkage and invalid message roles block staging. Preserve original evidence and parallel-call ordering instead of repairing history by replay or reordering.
+
+Reuse selected-root validation for native targets and resource links. Persist the staged destination checkpoint before mapping commit; recovery must preserve later native work and settle the previous operation before another migration. Reuse `commitTranslationSession` to reject changed native source IDs across open/closed tabs and the saved inventory while permitting already applied destination mappings.
+
+Apply `assertTranslationTarget` to native transcript reads and rechecks, not only writes. Confine return-trip managed knowledge and owned projections to their project roots, retain link evidence without importing unselected account bodies, and include managed collection limitations in preflight.
+
+Recovery/rollback may mutate only the current operation; historical status is read only. Committed journals cannot be rolled back after another switch. Build import-channel environments with the destination's shared launch resolver and pin the selected account root. Start the channel only for ready plans with no limitations or accepted warnings; certified complete plans need no acceptance flag.
+
+Direct `applyTranslation` retries return the saved committed result or refuse existing staging evidence without writes. Use recovery/rollback for non-planned operations or journals with native mappings/writes; never replay an uncertain import.
+
+The host retains the reviewed `planId` on apply after a fresh fingerprint check. It returns a saved committed result only for the current, settled operation; historical retries and unfinished staging require status or recovery rather than a new import.
+
+Journal creation intent separately from confirmed exclusive ownership; rollback must retain unowned collisions and dangling links. Archive and validate all projection/write/mapping backups on write and reload; direct library rollback validates every backup hash before any target mutation. Validate absent rollback targets against the selected root before restoring backups, and restore missing files only for journaled deletions. Keep migration replies open through the CLI/web bridge, and treat a reply timeout as uncertain completion requiring status inspection.
+
+Resume saved turn deferrals through the shared renderer client, preserving their warning acceptance. Match complete canonical limitations, including tab, artifact, severity and message; changed evidence or legacy code/artifact-only acceptance requires renewed review. Clean deferrals need no acceptance flag; limitations discovered after the source finishes require a new review.
 
 The `agent-completeness.test.ts` CI test will fail if required steps are missed. See [PROVIDER-SUPPORT.md](PROVIDER-SUPPORT.md) for comprehensive integration documentation.

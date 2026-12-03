@@ -23,15 +23,33 @@ import {
 	toClaudeTokenModeSource,
 	type ClaudeTokenMode,
 } from '../../../shared/claudeTokenMode';
+import {
+	CODEX_DEFAULT_TRANSPORT,
+	CODEX_TRANSPORTS,
+	type CodexTransport,
+} from '../../../shared/codexTransport';
 import { readOpenCodeAgentArg, writeOpenCodeAgentArg } from '../../../shared/opencodeAgentArg';
+import {
+	supportsNativeControl,
+	type HarnessControlMode,
+} from '../../../shared/maestro-lib/providers/native-control';
 import { useRemoteMaestroPAvailable } from '../../hooks/agent/useRemoteMaestroPAvailable';
+import { useRemoteAgentDetection } from '../../hooks/agent/useRemoteAgentDetection';
 import { openUrl } from '../../utils/openUrl';
 import { logger } from '../../utils/logger';
 import { useKnownAuthDirs } from '../../hooks/agent/useKnownAuthDirs';
 import { AuthPathValueInput } from './AuthPathValueInput';
 import { EnvVarKeyInput } from './EnvVarKeyInput';
+import {
+	ENV_VARS_ADVANCED_MODE_STORAGE_KEY,
+	EnvVarsDotEnvInput,
+	EnvVarsModeToggle,
+} from './EnvVarsDotEnvInput';
+import { usePersistedToggle } from '../../hooks/ui/usePersistedToggle';
 import { BLANK_ENV_VAR_KEY } from '../../../shared/envVarCatalog';
 import { useKnownEnvVarKeys } from '../../hooks/agent/useKnownEnvVarKeys';
+import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
+import { getAgentDisplayName, getPermissionModeTooltip } from '../../../shared/agentMetadata';
 
 const MAESTRO_P_INSTALL_URL = 'https://runmaestro.ai/maestro-p/';
 
@@ -50,11 +68,41 @@ const CLAUDE_TOKEN_MODE_OPTIONS: { value: ClaudeTokenMode; label: string }[] = [
 	{ value: 'dynamic', label: 'Dynamic' },
 ];
 
+/**
+ * Why a token source cannot run for this agent, shown when it is chosen (and
+ * while a stored choice falls back to claude -p). The options stay in the list
+ * in every mode; only the machine the turns run on decides what works.
+ */
+const CLAUDE_TOKEN_MODE_REFUSALS = {
+	dynamic:
+		'Dynamic is not available for this agent: it switches on the plan-limit usage this computer reads, and this agent runs on another computer, whose account that usage does not describe. Turns use claude -p.',
+	interactive:
+		'TUI Wrapper is not available for this agent: maestro-p was not found on the PATH of the computer this agent runs on. Turns use claude -p.',
+} as const;
+
 const CLAUDE_TOKEN_MODE_HINTS: Record<ClaudeTokenMode, string> = {
-	api: 'Always use claude --print (per-token API credit).',
-	interactive: 'Always drive the maestro-p TUI against your Max plan quota.',
-	dynamic: 'Start on the Max plan TUI, then auto-switch to API when the quota is near exhaustion.',
+	api: 'Run every turn through claude --print. Signed in with a Claude plan, it draws from your plan limits; with an API key set, it bills that key.',
+	interactive:
+		'Run every turn through the Claude TUI via maestro-p. Signed in with a Claude plan, it draws from your plan limits.',
+	dynamic:
+		'Start on the TUI, switch to claude --print near a plan limit. The switch only helps with an API key set: signed in with a plan alone, both draw from the same limits.',
 };
+
+// Codex transport selector (codex only). Labels follow CODEX_TRANSPORTS order,
+// so the default (`exec`) is always the first segment.
+const CODEX_TRANSPORT_LABELS: Record<CodexTransport, string> = {
+	exec: 'codex exec',
+	'app-server': 'codex app-server',
+};
+
+const CODEX_TRANSPORT_OPTIONS: { value: CodexTransport; label: string }[] = CODEX_TRANSPORTS.map(
+	(value) => ({ value, label: CODEX_TRANSPORT_LABELS[value] })
+);
+
+const HARNESS_CONTROL_OPTIONS: { value: HarnessControlMode; label: string }[] = [
+	{ value: 'current', label: 'current (default)' },
+	{ value: 'native', label: 'native control' },
+];
 
 // Built-in environment variables that Maestro sets automatically
 const BUILT_IN_ENV_VARS: { key: string; description: string; value: string }[] = [
@@ -66,27 +114,29 @@ const BUILT_IN_ENV_VARS: { key: string; description: string; value: string }[] =
 	},
 ];
 
-// Separate component for text input with optional model dropdown
+// Separate component for text input with optional discovered options
 // This avoids the browser's native datalist styling issues
 interface ModelTextInputProps {
 	theme: Theme;
-	option: { key: string; default?: string };
+	option: { key: string; label: string; default?: string };
+	disabled?: boolean;
 	value: string;
 	onChange: (value: string) => void;
 	onBlur: (committedValue: string) => void;
-	availableModels: string[];
-	loadingModels: boolean;
+	availableOptions: string[];
+	loadingOptions: boolean;
 	onRefreshModels?: () => void;
 }
 
 function ModelTextInput({
 	theme,
 	option,
+	disabled = false,
 	value,
 	onChange,
 	onBlur,
-	availableModels,
-	loadingModels,
+	availableOptions,
+	loadingOptions,
 	onRefreshModels,
 }: ModelTextInputProps): JSX.Element {
 	const [showDropdown, setShowDropdown] = useState(false);
@@ -105,12 +155,12 @@ function ModelTextInput({
 		committedValueRef.current = value;
 	}, [value]);
 
-	// Filter models based on input
-	const filteredModels = useMemo(() => {
-		if (!filterText) return availableModels;
+	// Filter the supplied options without adding unadvertised effort levels.
+	const filteredOptions = useMemo(() => {
+		if (!filterText) return availableOptions;
 		const lower = filterText.toLowerCase();
-		return availableModels.filter((m) => m.toLowerCase().includes(lower));
-	}, [availableModels, filterText]);
+		return availableOptions.filter((m) => m.toLowerCase().includes(lower));
+	}, [availableOptions, filterText]);
 
 	// Close dropdown when clicking outside
 	useEffect(() => {
@@ -131,7 +181,8 @@ function ModelTextInput({
 	}, [showDropdown, isFiltering]);
 
 	const isModelField = option.key === 'model';
-	const hasModels = availableModels.length > 0;
+	const hasOptions = !disabled && availableOptions.length > 0;
+	const isEffortField = option.key === 'effort' || option.key === 'reasoningEffort';
 
 	// Display value: when filtering, show filter text; otherwise show actual value
 	const displayValue = isFiltering ? filterText : value;
@@ -143,9 +194,11 @@ function ModelTextInput({
 					<input
 						ref={inputRef}
 						type="text"
+						aria-label={option.label}
+						disabled={disabled}
 						value={displayValue}
 						onChange={(e) => {
-							if (isModelField && hasModels) {
+							if (hasOptions) {
 								// When typing with dropdown available, we're in filter mode
 								// Don't update the actual value until selection or explicit blur
 								setFilterText(e.target.value);
@@ -157,7 +210,7 @@ function ModelTextInput({
 							}
 						}}
 						onFocus={() => {
-							if (isModelField && hasModels) {
+							if (hasOptions) {
 								setFilterText(value);
 								setShowDropdown(true);
 							}
@@ -165,6 +218,8 @@ function ModelTextInput({
 						onBlur={() => {
 							// Delay to allow click on dropdown item
 							setTimeout(() => {
+								// A policy or capability may disable the input while blur is queued.
+								if (!inputRef.current || inputRef.current.matches(':disabled')) return;
 								// If a dropdown item was clicked, skip blur logic - the click handler already committed the value
 								if (selectionMadeRef.current) {
 									selectionMadeRef.current = false;
@@ -173,7 +228,7 @@ function ModelTextInput({
 								setShowDropdown(false);
 								if (isFiltering) {
 									// If user was filtering but didn't select, keep the filter text as the value
-									// (they might have typed a custom model name)
+									// (explicit values remain valid inputs when discovery is unavailable)
 									if (filterText !== committedValueRef.current) {
 										onChange(filterText);
 										committedValueRef.current = filterText;
@@ -195,9 +250,10 @@ function ModelTextInput({
 						className="w-full p-2 rounded border bg-transparent outline-none text-xs font-mono pr-8"
 						style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
 					/>
-					{isModelField && hasModels && (
+					{hasOptions && (
 						<button
 							type="button"
+							aria-label={`Show ${option.label.toLowerCase()} options`}
 							onClick={(e) => {
 								e.stopPropagation();
 								setShowDropdown(!showDropdown);
@@ -212,15 +268,14 @@ function ModelTextInput({
 						</button>
 					)}
 					{/* Custom dropdown */}
-					{isModelField && showDropdown && filteredModels.length > 0 && (
+					{hasOptions && showDropdown && filteredOptions.length > 0 && (
 						<div
-							className="absolute z-50 left-0 right-0 top-full mt-1 max-h-48 overflow-y-auto rounded border shadow-lg"
+							className="absolute z-50 left-0 right-0 top-full mt-1 max-h-48 overflow-y-auto rounded"
 							style={{
-								backgroundColor: theme.colors.bgMain,
-								borderColor: theme.colors.border,
+								...elevatedSurfaceStyle(theme),
 							}}
 						>
-							{filteredModels.map((model) => (
+							{filteredOptions.map((model) => (
 								<button
 									key={model}
 									type="button"
@@ -246,7 +301,7 @@ function ModelTextInput({
 						</div>
 					)}
 				</div>
-				{isModelField && value && (
+				{(isModelField || isEffortField) && value && (
 					<button
 						onClick={(e) => {
 							e.stopPropagation();
@@ -260,7 +315,9 @@ function ModelTextInput({
 						}}
 						className="px-2 py-1.5 rounded text-xs whitespace-nowrap"
 						style={{ backgroundColor: theme.colors.bgActivity, color: theme.colors.textDim }}
-						title="Reset to default model"
+						disabled={disabled}
+						aria-label={`Clear ${option.label.toLowerCase()} override`}
+						title={isModelField ? 'Reset to default model' : 'Inherit the selected model default'}
 					>
 						Clear
 					</button>
@@ -272,21 +329,22 @@ function ModelTextInput({
 							onRefreshModels();
 						}}
 						className="p-2 rounded border hover:bg-white/10 transition-colors"
+						disabled={disabled}
 						title="Refresh available models"
 						style={{ borderColor: theme.colors.border, color: theme.colors.textDim }}
 					>
-						<RefreshCw className={`w-3 h-3 ${loadingModels ? 'animate-spin' : ''}`} />
+						<RefreshCw className={`w-3 h-3 ${loadingOptions ? 'animate-spin' : ''}`} />
 					</button>
 				)}
 			</div>
-			{isModelField && loadingModels && (
+			{loadingOptions && (
 				<p className="text-xs mt-1" style={{ color: theme.colors.textDim }}>
-					Loading available models...
+					{isModelField ? 'Loading available models...' : 'Loading effort options...'}
 				</p>
 			)}
-			{isModelField && !loadingModels && hasModels && (
+			{isModelField && !loadingOptions && hasOptions && (
 				<p className="text-xs mt-1" style={{ color: theme.colors.textDim }}>
-					{availableModels.length} model{availableModels.length !== 1 ? 's' : ''} available
+					{availableOptions.length} model{availableOptions.length !== 1 ? 's' : ''} available
 				</p>
 			)}
 		</>
@@ -337,6 +395,15 @@ export interface AgentConfigPanelProps {
 	onEnvVarRemove: (key: string, enabled?: boolean) => void;
 	onEnvVarAdd: () => void;
 	onEnvVarsBlur: () => void;
+	/**
+	 * Replace both records whole. Pass it to get the Basic / Advanced toggle,
+	 * where Advanced edits every variable as `.env` text; omit it and the panel
+	 * is rows only. It exists because the row callbacks above cannot express a
+	 * paste: several of them fired in one tick each rebuild the record from the
+	 * same stale copy, so only the last would survive. `disabledVars` is always
+	 * `{}` for a consumer that does not pass `customEnvVarsDisabled`.
+	 */
+	onEnvVarsReplace?: (vars: Record<string, string>, disabledVars: Record<string, string>) => void;
 	// Agent-specific config options
 	agentConfig: Record<string, any>;
 	/**
@@ -388,13 +455,6 @@ export interface AgentConfigPanelProps {
 	onMaestroPPathBlur?: () => void;
 	/** Auto-detected maestro-p path shown as helper text when `maestroPPath` is empty. */
 	detectedMaestroPPath?: string;
-	/** Last resolved Claude headless-mode state for this session. When provided and Adaptive Mode is on,
-	 *  the panel renders a small pill next to the toggle so the user can see whether the spawner is
-	 *  currently on Time Limits (Max plan) or has fallen back to API Limits. */
-	claudeInteractive?: {
-		mode: 'interactive' | 'api';
-		modeReason: 'auto' | 'limit';
-	};
 	// === Codex usage resets (codex agent only) ===
 	/**
 	 * Spend a rate-limit reset credit automatically when this agent hits a
@@ -404,6 +464,16 @@ export interface AgentConfigPanelProps {
 	 */
 	codexAutoResetOnExhaustion?: boolean;
 	onCodexAutoResetChange?: (value: boolean) => void;
+	/**
+	 * How this agent's chat turns reach Codex. `undefined` means `exec`, the
+	 * default. Rendered beside the Claude Token Source slot (the two are never
+	 * shown together) and only when the handler is supplied.
+	 */
+	codexTransport?: CodexTransport;
+	onCodexTransportChange?: (transport: CodexTransport) => void;
+	/** Optional native protocol mode for providers with a qualified native adapter. */
+	harnessControlMode?: HarnessControlMode;
+	onHarnessControlModeChange?: (mode: HarnessControlMode) => void;
 }
 
 export function AgentConfigPanel({
@@ -423,6 +493,7 @@ export function AgentConfigPanel({
 	onEnvVarRemove,
 	onEnvVarAdd,
 	onEnvVarsBlur,
+	onEnvVarsReplace,
 	agentConfig,
 	configOptionNotes,
 	onConfigChange,
@@ -449,9 +520,12 @@ export function AgentConfigPanel({
 	onMaestroPPathChange,
 	onMaestroPPathBlur,
 	detectedMaestroPPath,
-	claudeInteractive,
 	codexAutoResetOnExhaustion = false,
 	onCodexAutoResetChange,
+	codexTransport = CODEX_DEFAULT_TRANSPORT,
+	onCodexTransportChange,
+	harnessControlMode = 'current',
+	onHarnessControlModeChange,
 }: AgentConfigPanelProps): JSX.Element {
 	const callOnConfigBlurSafely = (key: string, committedValue: any) => {
 		const maybePromise = onConfigBlur(key, committedValue);
@@ -464,7 +538,7 @@ export function AgentConfigPanel({
 	const padding = compact ? 'p-2' : 'p-3';
 	const spacing = compact ? 'space-y-2' : 'space-y-3';
 	// Probe the SSH remote for maestro-p. When it's known-absent the remote can't
-	// run the TUI, so the TUI option is disabled and the agent defaults to API
+	// run the TUI, so choosing it is refused and the agent runs claude -p
 	// (mirrors resolveClaudeSpawnMode, which falls a remote TUI spawn back to api).
 	// undefined = unknown (not SSH, still probing, or unreachable): stay optimistic.
 	const {
@@ -473,6 +547,20 @@ export function AgentConfigPanel({
 		refresh: refreshRemoteMaestroP,
 	} = useRemoteMaestroPAvailable(isSshEnabled ? sshRemoteId : undefined);
 	const remoteMaestroPMissing = isSshEnabled && remoteMaestroPAvailable === false;
+	// Detection runs where the agent runs: this computer for a local agent, the
+	// SSH remote (over SSH) for a remote or hosted one. The Path field and the
+	// Detect button read and act on that one answer in every mode.
+	const remoteDetection = useRemoteAgentDetection(agent.id, isSshEnabled ? sshRemoteId : undefined);
+	const detectedPath = isSshEnabled ? remoteDetection.path : agent.path;
+	const redetectAgent = isSshEnabled
+		? () => {
+				remoteDetection.redetect();
+				refreshRemoteMaestroP();
+			}
+		: onRefreshAgent;
+	const redetectingAgent = isSshEnabled
+		? remoteDetection.detecting || remoteMaestroPProbing
+		: refreshingAgent;
 	const knownAuthDirs = useKnownAuthDirs(!isSshEnabled);
 	// Collapse the stored (enableMaestroP, maestroPMode) pair into the tri-state the
 	// segmented "Claude Token Source" selector renders. Source not API => show the
@@ -484,30 +572,59 @@ export function AgentConfigPanel({
 		{ enableMaestroP, maestroPMode },
 		{ sshEnabled: isSshEnabled, sshMaestroPAvailable: remoteMaestroPAvailable }
 	);
-	// SSH-remote agents only offer TUI / API, never Dynamic: the auto-switch
-	// reads a LOCAL usage snapshot that says nothing about the remote account's
-	// quota, so there's no honest signal to switch on. Drop the Dynamic segment
-	// and, when a stored Dynamic value meets SSH, display (and behave) as API -
-	// mirroring resolveClaudeSpawnMode, which falls a dynamic+SSH spawn back to
-	// api. Also drop TUI when the remote has no maestro-p to run it. The stored
-	// preference is left untouched so disabling SSH restores it.
-	const claudeTokenModeOptions = isSshEnabled
-		? CLAUDE_TOKEN_MODE_OPTIONS.filter(
-				(o) => o.value !== 'dynamic' && !(remoteMaestroPMissing && o.value === 'interactive')
-			)
-		: CLAUDE_TOKEN_MODE_OPTIONS;
-	const displayClaudeTokenMode: ClaudeTokenMode =
-		isSshEnabled &&
-		(claudeTokenMode === 'dynamic' || (remoteMaestroPMissing && claudeTokenMode === 'interactive'))
-			? 'api'
-			: claudeTokenMode;
+	// Every agent is offered the same three sources. A source that cannot run
+	// where this agent runs is refused with its reason when chosen: Dynamic reads
+	// a LOCAL usage snapshot that says nothing about a remote account's quota,
+	// and the TUI needs maestro-p on the remote's PATH. A stored choice that
+	// cannot run displays (and behaves) as claude -p, mirroring
+	// resolveClaudeSpawnMode, and says why; the stored preference is left
+	// untouched so disabling SSH restores it.
+	const claudeTokenModeRefusal = (mode: ClaudeTokenMode): string | null =>
+		isSshEnabled && mode === 'dynamic'
+			? CLAUDE_TOKEN_MODE_REFUSALS.dynamic
+			: remoteMaestroPMissing && mode === 'interactive'
+				? CLAUDE_TOKEN_MODE_REFUSALS.interactive
+				: null;
+	const [refusedClaudeTokenMode, setRefusedClaudeTokenMode] = useState<ClaudeTokenMode | null>(
+		null
+	);
+	const shownClaudeTokenModeRefusal = claudeTokenModeRefusal(
+		refusedClaudeTokenMode ?? claudeTokenMode
+	);
+	const displayClaudeTokenMode: ClaudeTokenMode = claudeTokenModeRefusal(claudeTokenMode)
+		? 'api'
+		: claudeTokenMode;
 	const showMaestroPDetails = displayClaudeTokenMode !== 'api';
+	// The Maestro-P Path field is the same field in every mode. An agent on a
+	// remote runs maestro-p from that computer's PATH (REMOTE_MAESTRO_P_COMMAND),
+	// so an override, a path on this computer, is refused there with its reason.
+	const maestroPPathField = isSshEnabled
+		? {
+				value: '',
+				disabled: true,
+				placeholder: 'maestro-p',
+				hint: 'This agent runs maestro-p from the PATH of the computer it runs on, so it cannot be overridden here.',
+			}
+		: {
+				value: maestroPPath,
+				disabled: false,
+				placeholder: detectedMaestroPPath ?? '/path/to/maestro-p',
+				hint: detectedMaestroPPath
+					? `Auto-detected: ${detectedMaestroPPath}. Override only if you want a different build.`
+					: 'No bundled maestro-p found. Point this at a built copy or rebuild Maestro.',
+			};
 	// Track which built-in env var tooltip is showing
 	const knownEnvVarKeys = useKnownEnvVarKeys();
 	// Set when the user presses "Add Variable", cleared once the new unnamed row
 	// has taken the caret. Not derived from "is this row blank": a blank row can
 	// also arrive from disk, and that one must not steal focus on modal open.
 	const [focusNewEnvVarRow, setFocusNewEnvVarRow] = useState(false);
+	const { value: envVarsAdvancedPreferred, setValue: setEnvVarsAdvanced } = usePersistedToggle(
+		ENV_VARS_ADVANCED_MODE_STORAGE_KEY
+	);
+	// A consumer that cannot take a whole-record replace stays on rows, whatever
+	// the remembered preference says.
+	const envVarsAdvanced = envVarsAdvancedPreferred && Boolean(onEnvVarsReplace);
 	const [showingTooltip, setShowingTooltip] = useState<string | null>(null);
 
 	// Track stable IDs for env var entries to prevent focus loss when keys change
@@ -596,14 +713,22 @@ export function AgentConfigPanel({
 	// that detection reports in expanded form), in which case it won't match
 	// any detected option and we surface it as an explicit "Custom" entry
 	// rather than letting the <select> silently display the first option.
-	const detectedPaths = agent.allPaths ?? [];
-	const activePath = customPath || agent.path || '';
+	// Detection lists every installation where the agent runs (the SSH remote
+	// for a remote or hosted agent), so the chooser shows in every mode.
+	const detectedPaths = isSshEnabled ? remoteDetection.allPaths : (agent.allPaths ?? []);
+	const activePath = customPath || detectedPath || '';
 	const activePathIsDetected = detectedPaths.includes(activePath);
 
 	return (
 		<div className={spacing}>
-			{/* Path input - pre-filled with detected path, editable to override */}
-			{/* When SSH is enabled and no custom path is set, show the remote binary name instead of local path */}
+			{agent.id === 'grok' && (
+				<p className="text-xs" style={{ color: theme.colors.textDim }}>
+					Full Access uses headless streaming. {getPermissionModeTooltip('standard', agent.id)}{' '}
+					{getPermissionModeTooltip('readonly', agent.id)} Select the account through the
+					environment variables below; model and effort discovery follows that selection.
+				</p>
+			)}
+			{/* Path input - pre-filled with the path detected where the agent runs, editable to override */}
 			<div
 				className={`${padding} rounded border`}
 				style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgMain }}
@@ -612,15 +737,15 @@ export function AgentConfigPanel({
 					className="block text-xs font-medium mb-2 flex items-center justify-between"
 					style={{ color: theme.colors.textDim }}
 				>
-					<span>{isSshEnabled ? 'Remote Command' : 'Path'}</span>
-					{onRefreshAgent && !isSshEnabled && (
+					<span>Path</span>
+					{onRefreshAgent && redetectAgent && (
 						<button
-							onClick={onRefreshAgent}
+							onClick={redetectAgent}
 							className="p-1 rounded hover:bg-white/10 transition-colors flex items-center gap-1"
 							title="Re-detect agent path"
 							style={{ color: theme.colors.textDim }}
 						>
-							<RefreshCw className={`w-3 h-3 ${refreshingAgent ? 'animate-spin' : ''}`} />
+							<RefreshCw className={`w-3 h-3 ${redetectingAgent ? 'animate-spin' : ''}`} />
 							<span className="text-xs">Detect</span>
 						</button>
 					)}
@@ -628,14 +753,14 @@ export function AgentConfigPanel({
 				<div className="flex gap-2">
 					<input
 						type="text"
-						// Over SSH the default is the remote binary name, shown as a placeholder so
-						// the field stays editable (an empty customPath means "use the default").
-						// Locally the field pre-fills with the detected path so it can be overridden.
-						value={customPath || (isSshEnabled ? '' : agent.path) || ''}
+						// Pre-fills with the path detected where the agent runs, so it can be
+						// overridden (an empty customPath means "use the detected binary").
+						aria-label="Path"
+						value={customPath || detectedPath || ''}
 						onChange={(e) => onCustomPathChange(e.target.value)}
 						onBlur={() => onCustomPathBlur()}
 						onClick={(e) => e.stopPropagation()}
-						placeholder={isSshEnabled ? agent.binaryName : `/path/to/${agent.binaryName}`}
+						placeholder={`/path/to/${agent.binaryName}`}
 						className="flex-1 p-2 rounded border bg-transparent outline-none text-xs font-mono"
 						style={{
 							borderColor: theme.colors.border,
@@ -645,10 +770,10 @@ export function AgentConfigPanel({
 				</div>
 				{/*
 				 * Multi-install chooser (e.g. nvm-managed codex alongside a
-				 * codex-multi-auth-codex wrapper). Only shown for local agents
-				 * when detection found more than one valid binary.
+				 * codex-multi-auth-codex wrapper). Shown whenever detection found
+				 * more than one valid binary.
 				 */}
-				{!isSshEnabled && detectedPaths.length > 1 && (
+				{detectedPaths.length > 1 && (
 					<div className="mt-2">
 						<label
 							className="block text-xs font-medium mb-1"
@@ -695,20 +820,19 @@ export function AgentConfigPanel({
 					</div>
 				)}
 				<p className="text-xs opacity-50 mt-2">
-					{isSshEnabled
-						? `Remote command/binary for ${agent.binaryName}. Leave empty to use default.`
-						: `Path to the ${agent.binaryName} binary. Edit to override the auto-detected path.`}
+					{`Path to the ${agent.binaryName} binary. Edit to override the auto-detected path.`}
 				</p>
 			</div>
 
 			{/* Claude Token Source selector - Claude Code only. Picks how this agent
-			    spends Claude quota: API (claude --print, per-token), TUI (maestro-p
-			    driving the Claude TUI against the Max plan), or Dynamic (start on the
-			    TUI, fall back to API when the 5-hour or weekly window is near
-			    exhaustion, then snap back once both windows reset). Over SSH only
-			    API / TUI are offered (Dynamic needs a local quota snapshot that
-			    doesn't reflect the remote account) and maestro-p runs on the remote
-			    host's PATH, so the local Maestro-P Path override is hidden. */}
+			    runs a turn: claude --print, the Claude TUI via maestro-p, or Dynamic
+			    (start on the TUI, switch to claude --print when the 5-hour or weekly
+			    window is near its limit, then snap back once both windows reset).
+			    The mode does not pick the bill: signed in with a plan, both draw
+			    from the same plan limits; an API key in the env bills that key. Every
+			    agent is offered the same three sources; one that cannot run where the
+			    agent runs (Dynamic, or the TUI without maestro-p, on a remote) is
+			    refused with its reason when chosen. */}
 			{agent.id === 'claude-code' && onEnableMaestroPChange && (
 				<div
 					className={`${padding} rounded border`}
@@ -718,46 +842,16 @@ export function AgentConfigPanel({
 						<span className="text-xs font-medium" style={{ color: theme.colors.textDim }}>
 							Claude Token Source
 						</span>
-						{isSshEnabled && (
-							<button
-								type="button"
-								onClick={(e) => {
-									e.stopPropagation();
-									refreshRemoteMaestroP();
-								}}
-								disabled={remoteMaestroPProbing}
-								title="Re-check whether maestro-p is installed on the remote host"
-								className="flex items-center gap-1 text-2xs px-1.5 py-0.5 rounded border disabled:opacity-50"
-								style={{ borderColor: theme.colors.border, color: theme.colors.textDim }}
-							>
-								<RefreshCw className={`w-3 h-3 ${remoteMaestroPProbing ? 'animate-spin' : ''}`} />
-								Re-check
-							</button>
-						)}
-						{showMaestroPDetails && claudeInteractive && (
-							<span
-								className="text-2xs font-mono px-1.5 py-0.5 rounded whitespace-nowrap"
-								style={{
-									backgroundColor: theme.colors.bgActivity,
-									color:
-										claudeInteractive.mode === 'interactive'
-											? theme.colors.accent
-											: (theme.colors.warning ?? theme.colors.accent),
-								}}
-								title={
-									claudeInteractive.modeReason === 'limit'
-										? 'Forced fallback: Max plan 5-hour or weekly quota is exhausted.'
-										: 'Selected automatically based on current usage.'
-								}
-							>
-								{claudeInteractive.mode === 'interactive' ? 'Time Limits' : 'API Limits'}
-							</span>
-						)}
 					</div>
 					<ToggleButtonGroup
-						options={claudeTokenModeOptions}
+						options={CLAUDE_TOKEN_MODE_OPTIONS}
 						value={displayClaudeTokenMode}
 						onChange={(mode) => {
+							if (claudeTokenModeRefusal(mode)) {
+								setRefusedClaudeTokenMode(mode);
+								return;
+							}
+							setRefusedClaudeTokenMode(null);
 							const src = toClaudeTokenModeSource(mode);
 							onEnableMaestroPChange(src.enableMaestroP);
 							onMaestroPModeChange?.(src.maestroPMode);
@@ -766,33 +860,33 @@ export function AgentConfigPanel({
 					/>
 					<p className="text-xs opacity-50 mt-2">
 						{CLAUDE_TOKEN_MODE_HINTS[displayClaudeTokenMode]}
-						{isSshEnabled && displayClaudeTokenMode === 'interactive'
-							? ' Runs maestro-p on the remote host (must be on its PATH).'
-							: ''}
 					</p>
-					{remoteMaestroPMissing && (
+					{shownClaudeTokenModeRefusal && (
 						<p
 							className="text-xs mt-2"
+							role="status"
 							style={{ color: theme.colors.warning ?? theme.colors.accent }}
 						>
-							TUI (Max plan) is unavailable: maestro-p was not found on the remote host&apos;s PATH.{' '}
-							<button
-								type="button"
-								onClick={(e) => {
-									e.stopPropagation();
-									openUrl(MAESTRO_P_INSTALL_URL, { ctrlKey: e.ctrlKey || e.metaKey });
-								}}
-								className="underline hover:no-underline"
-								style={{ color: 'inherit' }}
-							>
-								Install maestro-p
-							</button>{' '}
-							there to drive the Claude TUI, or use API.
+							{shownClaudeTokenModeRefusal}
+							{shownClaudeTokenModeRefusal === CLAUDE_TOKEN_MODE_REFUSALS.interactive && (
+								<>
+									{' '}
+									<button
+										type="button"
+										onClick={(e) => {
+											e.stopPropagation();
+											openUrl(MAESTRO_P_INSTALL_URL, { ctrlKey: e.ctrlKey || e.metaKey });
+										}}
+										className="underline hover:no-underline"
+										style={{ color: 'inherit' }}
+									>
+										Install maestro-p
+									</button>
+								</>
+							)}
 						</p>
 					)}
-					{/* Local Maestro-P Path override is local-only: over SSH maestro-p
-					    is resolved as a bare command on the remote PATH, so hide it. */}
-					{showMaestroPDetails && !isSshEnabled && (
+					{showMaestroPDetails && (
 						<div className="mt-3">
 							<label
 								className="block text-xs font-medium mb-2"
@@ -802,29 +896,79 @@ export function AgentConfigPanel({
 							</label>
 							<input
 								type="text"
-								value={maestroPPath}
+								aria-label="Maestro-P Path (optional)"
+								value={maestroPPathField.value}
+								disabled={maestroPPathField.disabled}
 								onChange={(e) => onMaestroPPathChange?.(e.target.value)}
-								onBlur={onMaestroPPathBlur}
+								onBlur={() => onMaestroPPathBlur?.()}
 								onClick={(e) => e.stopPropagation()}
-								placeholder={detectedMaestroPPath ?? '/path/to/maestro-p'}
-								className="w-full p-2 rounded border bg-transparent outline-none text-xs font-mono"
+								placeholder={maestroPPathField.placeholder}
+								className="w-full p-2 rounded border bg-transparent outline-none text-xs font-mono disabled:opacity-50"
 								style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
 							/>
-							<p className="text-xs opacity-50 mt-2">
-								{detectedMaestroPPath
-									? `Auto-detected: ${detectedMaestroPPath}. Override only if you want a different build.`
-									: 'No bundled maestro-p found. Point this at a built copy or rebuild Maestro.'}
-							</p>
+							<p className="text-xs opacity-50 mt-2">{maestroPPathField.hint}</p>
 						</div>
 					)}
 				</div>
 			)}
 
-			{/* OpenCode primary-agent selection.
+			{/* Codex Transport selector - Codex only, in the same slot the Claude
+			    Token Source occupies for Claude. App server is the default preference,
+			    not a guarantee: turns the app-server spawner cannot carry (images,
+			    Auto Run, Cue) still run on codex exec. Gated on the handler so a
+			    surface that does not persist the field shows nothing. */}
+			{agent.id === 'codex' && onCodexTransportChange && (
+				<div
+					className={`${padding} rounded border`}
+					style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgMain }}
+					data-testid="codex-transport-option"
+				>
+					<span className="block text-xs font-medium mb-2" style={{ color: theme.colors.textDim }}>
+						Codex Transport
+					</span>
+					<ToggleButtonGroup
+						options={CODEX_TRANSPORT_OPTIONS}
+						value={codexTransport}
+						onChange={onCodexTransportChange}
+						theme={theme}
+					/>
+					<p className="text-xs opacity-50 mt-2">
+						codex app-server is the default: it streams reasoning and runs interactive chat turns
+						(locally or over SSH) so a queued message can steer a turn that is already running.
+						codex exec is the explicit alternative and never shows reasoning. Image, Auto Run, and
+						Cue turns use codex exec on either setting.
+					</p>
+				</div>
+			)}
+
+			{supportsNativeControl(agent.id) && onHarnessControlModeChange && (
+				<div
+					className={`${padding} rounded border`}
+					style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgMain }}
+					data-testid="harness-control-mode-option"
+				>
+					<span className="block text-xs font-medium mb-2" style={{ color: theme.colors.textDim }}>
+						Control Mode
+					</span>
+					<ToggleButtonGroup
+						options={HARNESS_CONTROL_OPTIONS}
+						value={harnessControlMode}
+						onChange={onHarnessControlModeChange}
+						theme={theme}
+					/>
+					<p className="text-xs opacity-50 mt-2">
+						current is the default and preserves the existing CLI flow. native control opts into a
+						provider protocol with streaming events and native approval prompts where supported.
+						Steering semantics vary by provider. SSH turns are not supported in native mode.
+					</p>
+				</div>
+			)}
+
+			{/* OpenCode primary-agent selection, shared with its forks (Kilo).
 			    Backed by Custom Arguments (`--agent <name>`) rather than a config
 			    option, because Custom Arguments are per-agent while config options
 			    are shared by every agent on the provider. */}
-			{agent.id === 'opencode' && (
+			{(agent.id === 'opencode' || agent.id === 'kilo') && (
 				<div
 					className={`${padding} rounded border`}
 					style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgMain }}
@@ -832,26 +976,27 @@ export function AgentConfigPanel({
 					<label
 						className="block text-xs font-medium mb-2"
 						style={{ color: theme.colors.textDim }}
-						htmlFor="opencode-agent-input"
+						htmlFor={`${agent.id}-agent-input`}
 					>
-						OpenCode Agent (optional)
+						{getAgentDisplayName(agent.id)} Agent (optional)
 					</label>
 					<input
-						id="opencode-agent-input"
+						id={`${agent.id}-agent-input`}
 						type="text"
 						value={readOpenCodeAgentArg(customArgs)}
 						onChange={(e) => onCustomArgsChange(writeOpenCodeAgentArg(customArgs, e.target.value))}
-						onBlur={onCustomArgsBlur}
+						onBlur={() => onCustomArgsBlur()}
 						onClick={(e) => e.stopPropagation()}
 						placeholder="build"
 						className="w-full p-2 rounded border bg-transparent outline-none text-xs font-mono"
 						style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
 					/>
 					<p className="text-xs opacity-50 mt-2">
-						Runs as <span className="font-mono">opencode run --agent &lt;name&gt;</span> so this
-						Maestro agent keeps that OpenCode agent&apos;s persona, model, and instructions. Accepts
-						plugin-provided agents (oh-my-opencode and friends), which OpenCode resolves at run time
-						even when <span className="font-mono">opencode agent list</span> does not show them. The
+						Runs as <span className="font-mono">{agent.command} run --agent &lt;name&gt;</span> so
+						this Maestro agent keeps that {getAgentDisplayName(agent.id)} agent&apos;s persona,
+						model, and instructions. Accepts plugin-provided agents (oh-my-opencode and friends),
+						which are resolved at run time even when{' '}
+						<span className="font-mono">{agent.command} agent list</span> does not show them. The
 						value is stored in Custom Arguments below. Plan mode still forces{' '}
 						<span className="font-mono">--agent plan</span>.
 					</p>
@@ -869,9 +1014,13 @@ export function AgentConfigPanel({
 				<div className="flex gap-2">
 					<input
 						type="text"
+						aria-label="Custom Arguments"
 						value={customArgs}
 						onChange={(e) => onCustomArgsChange(e.target.value)}
-						onBlur={onCustomArgsBlur}
+						// Called with no arguments, never handed the FocusEvent: a parent that
+						// shares one persist function across these blur props (Director's Notes)
+						// would store the event and fail the settings IPC write (MAESTRO-11C).
+						onBlur={() => onCustomArgsBlur()}
 						onClick={(e) => e.stopPropagation()}
 						placeholder="--flag value --another-flag"
 						className="flex-1 p-2 rounded border bg-transparent outline-none text-xs font-mono"
@@ -888,9 +1037,20 @@ export function AgentConfigPanel({
 				className={`${padding} rounded border`}
 				style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgMain }}
 			>
-				<label className="block text-xs font-medium mb-2" style={{ color: theme.colors.textDim }}>
-					Environment Variables (optional)
-				</label>
+				<div className="flex items-center justify-between gap-2 mb-2">
+					<label className="block text-xs font-medium" style={{ color: theme.colors.textDim }}>
+						Environment Variables (optional)
+					</label>
+					{onEnvVarsReplace && (
+						<div onClick={(e) => e.stopPropagation()}>
+							<EnvVarsModeToggle
+								advanced={envVarsAdvanced}
+								onChange={setEnvVarsAdvanced}
+								theme={theme}
+							/>
+						</div>
+					)}
+				</div>
 				<div className="space-y-2">
 					{/* Built-in env vars (read-only, shown when showBuiltInEnvVars is true) */}
 					{showBuiltInEnvVars &&
@@ -921,10 +1081,9 @@ export function AgentConfigPanel({
 										{/* Tooltip */}
 										{showingTooltip === envVar.key && (
 											<div
-												className="absolute left-1/2 bottom-full mb-1 z-50 p-3 rounded shadow-lg text-xs whitespace-normal leading-relaxed"
+												className="absolute left-1/2 bottom-full mb-1 z-50 p-3 rounded text-xs whitespace-normal leading-relaxed"
 												style={{
-													backgroundColor: theme.colors.bgMain,
-													border: `1px solid ${theme.colors.border}`,
+													...elevatedSurfaceStyle(theme),
 													color: theme.colors.textMain,
 													width: '320px',
 													transform: 'translateX(-50%)',
@@ -946,91 +1105,109 @@ export function AgentConfigPanel({
 								</div>
 							</div>
 						))}
-					{/* User-defined env vars */}
-					{envVarRows.map(({ key, value, enabled, id }) => {
-						const off = !enabled;
-						return (
-							<div key={`env-var-${id}`} className="flex gap-2 items-center">
-								{canToggleEnvVars && (
+					{/* User-defined env vars, as `.env` text */}
+					{envVarsAdvanced && onEnvVarsReplace && (
+						<div onClick={(e) => e.stopPropagation()}>
+							<EnvVarsDotEnvInput
+								theme={theme}
+								envVars={customEnvVars}
+								disabledEnvVars={canToggleEnvVars ? customEnvVarsDisabled : undefined}
+								onChange={onEnvVarsReplace}
+								onBlur={onEnvVarsBlur}
+							/>
+						</div>
+					)}
+					{/* User-defined env vars, a row each */}
+					{!envVarsAdvanced &&
+						envVarRows.map(({ key, value, enabled, id }) => {
+							const off = !enabled;
+							return (
+								<div key={`env-var-${id}`} className="flex gap-2 items-center">
+									{canToggleEnvVars && (
+										<GhostIconButton
+											onClick={(e) => {
+												e.stopPropagation();
+												onEnvVarToggle?.(key, off);
+											}}
+											padding="p-2"
+											title={
+												off
+													? `Enable ${key || 'variable'} (currently not passed to this agent)`
+													: `Disable ${key || 'variable'} (keeps the value, stops passing it to this agent)`
+											}
+											color={off ? theme.colors.textDim : theme.colors.accent}
+										>
+											{off ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+										</GhostIconButton>
+									)}
+									<EnvVarKeyInput
+										theme={theme}
+										value={getKeyDisplayValue(key)}
+										onChange={(nextKey) => handleKeyInputChange(key, nextKey)}
+										onBlur={() => handleKeyBlur(key, value, enabled)}
+										toolType={agent.id}
+										knownEnvVarKeys={knownEnvVarKeys}
+										usedKeys={envVarKeys}
+										autoFocus={focusNewEnvVarRow && key === BLANK_ENV_VAR_KEY}
+										onAutoFocused={() => setFocusNewEnvVarRow(false)}
+										className="p-2 rounded border bg-transparent outline-none text-xs font-mono"
+										style={{
+											borderColor: theme.colors.border,
+											color: theme.colors.textMain,
+											opacity: off ? 0.45 : 1,
+											textDecoration: off ? 'line-through' : undefined,
+										}}
+									/>
+									<span
+										className="flex items-center text-xs"
+										style={{ color: theme.colors.textDim }}
+									>
+										=
+									</span>
+									<AuthPathValueInput
+										envVarKey={key}
+										value={value}
+										knownAuthDirs={knownAuthDirs}
+										onChange={(updatedValue) => onEnvVarValueChange(key, updatedValue, enabled)}
+										onBlur={() => onEnvVarsBlur()}
+										className="flex-[2] p-2 rounded border bg-transparent outline-none text-xs font-mono"
+										containerClassName="flex-[2] min-w-0"
+										style={{
+											borderColor: theme.colors.border,
+											color: theme.colors.textMain,
+											opacity: off ? 0.45 : 1,
+											textDecoration: off ? 'line-through' : undefined,
+										}}
+									/>
 									<GhostIconButton
 										onClick={(e) => {
 											e.stopPropagation();
-											onEnvVarToggle?.(key, off);
+											onEnvVarRemove(key, enabled);
 										}}
 										padding="p-2"
-										title={
-											off
-												? `Enable ${key || 'variable'} (currently not passed to this agent)`
-												: `Disable ${key || 'variable'} (keeps the value, stops passing it to this agent)`
-										}
-										color={off ? theme.colors.textDim : theme.colors.accent}
+										title="Remove variable"
+										color={theme.colors.textDim}
 									>
-										{off ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+										<Trash2 className="w-3 h-3" />
 									</GhostIconButton>
-								)}
-								<EnvVarKeyInput
-									theme={theme}
-									value={getKeyDisplayValue(key)}
-									onChange={(nextKey) => handleKeyInputChange(key, nextKey)}
-									onBlur={() => handleKeyBlur(key, value, enabled)}
-									toolType={agent.id}
-									knownEnvVarKeys={knownEnvVarKeys}
-									usedKeys={envVarKeys}
-									autoFocus={focusNewEnvVarRow && key === BLANK_ENV_VAR_KEY}
-									onAutoFocused={() => setFocusNewEnvVarRow(false)}
-									className="p-2 rounded border bg-transparent outline-none text-xs font-mono"
-									style={{
-										borderColor: theme.colors.border,
-										color: theme.colors.textMain,
-										opacity: off ? 0.45 : 1,
-										textDecoration: off ? 'line-through' : undefined,
-									}}
-								/>
-								<span className="flex items-center text-xs" style={{ color: theme.colors.textDim }}>
-									=
-								</span>
-								<AuthPathValueInput
-									envVarKey={key}
-									value={value}
-									knownAuthDirs={knownAuthDirs}
-									onChange={(updatedValue) => onEnvVarValueChange(key, updatedValue, enabled)}
-									onBlur={onEnvVarsBlur}
-									className="flex-[2] p-2 rounded border bg-transparent outline-none text-xs font-mono"
-									containerClassName="flex-[2] min-w-0"
-									style={{
-										borderColor: theme.colors.border,
-										color: theme.colors.textMain,
-										opacity: off ? 0.45 : 1,
-										textDecoration: off ? 'line-through' : undefined,
-									}}
-								/>
-								<GhostIconButton
-									onClick={(e) => {
-										e.stopPropagation();
-										onEnvVarRemove(key, enabled);
-									}}
-									padding="p-2"
-									title="Remove variable"
-									color={theme.colors.textDim}
-								>
-									<Trash2 className="w-3 h-3" />
-								</GhostIconButton>
-							</div>
-						);
-					})}
+								</div>
+							);
+						})}
 					{/* Add new env var button */}
-					<button
-						onClick={(e) => {
-							e.stopPropagation();
-							setFocusNewEnvVarRow(true);
-							onEnvVarAdd();
-						}}
-						className="flex items-center gap-1 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
-						style={{ color: theme.colors.textDim }}
-					>
-						<Plus className="w-3 h-3" />
-						Add Variable
-					</button>
+					{!envVarsAdvanced && (
+						<button
+							onClick={(e) => {
+								e.stopPropagation();
+								setFocusNewEnvVarRow(true);
+								onEnvVarAdd();
+							}}
+							className="flex items-center gap-1 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
+							style={{ color: theme.colors.textDim }}
+						>
+							<Plus className="w-3 h-3" />
+							Add Variable
+						</button>
+					)}
 				</div>
 				<p className="text-xs opacity-50 mt-2">
 					Agent-specific environment variables (overrides global environment variables from
@@ -1041,130 +1218,143 @@ export function AgentConfigPanel({
 			{/* Agent-specific configuration options (contextWindow, model, etc.) */}
 			{agent.configOptions &&
 				agent.configOptions.length > 0 &&
-				agent.configOptions.map((option: AgentConfigOption) => (
-					<div
-						key={option.key}
-						className={`${padding} rounded border`}
-						style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgMain }}
-					>
-						<label
-							className="block text-xs font-medium mb-2"
-							style={{ color: theme.colors.textDim }}
+				agent.configOptions.map((option: AgentConfigOption) => {
+					return (
+						<fieldset
+							key={option.key}
+							disabled={option.key === 'model' && !agent.capabilities?.supportsModelSelection}
+							className={`${padding} min-w-0 rounded border`}
+							style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgMain }}
 						>
-							{option.label}
-						</label>
-						{option.type === 'number' && (
-							<input
-								type="number"
-								value={agentConfig[option.key] ?? option.default}
-								onChange={(e) => {
-									const value = e.target.value === '' ? 0 : parseInt(e.target.value, 10);
-									onConfigChange(option.key, isNaN(value) ? 0 : value);
-								}}
-								onBlur={(e) => {
-									const value = e.target.value === '' ? 0 : parseInt(e.target.value, 10);
-									callOnConfigBlurSafely(option.key, isNaN(value) ? 0 : value);
-								}}
-								onClick={(e) => e.stopPropagation()}
-								placeholder={option.default?.toString() || '0'}
-								min={0}
-								className="w-full p-2 rounded border bg-transparent outline-none text-xs font-mono"
-								style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
-							/>
-						)}
-						{option.type === 'text' && (
-							<ModelTextInput
-								theme={theme}
-								option={option}
-								value={agentConfig[option.key] ?? option.default}
-								onChange={(value) => onConfigChange(option.key, value)}
-								onBlur={(committedValue) => callOnConfigBlurSafely(option.key, committedValue)}
-								availableModels={option.key === 'model' ? availableModels : []}
-								loadingModels={option.key === 'model' ? loadingModels : false}
-								onRefreshModels={
-									option.key === 'model' && agent.capabilities?.supportsModelSelection
-										? onRefreshModels
-										: undefined
-								}
-							/>
-						)}
-						{option.type === 'checkbox' && (
 							<label
-								className="flex items-center gap-2 cursor-pointer"
-								onClick={(e) => e.stopPropagation()}
+								className="block text-xs font-medium mb-2"
+								style={{ color: theme.colors.textDim }}
 							>
-								<input
-									type="checkbox"
-									checked={agentConfig[option.key] ?? option.default}
-									onChange={(e) => {
-										onConfigChange(option.key, e.target.checked);
-										// Immediately persist checkbox changes
-										callOnConfigBlurSafely(option.key, e.target.checked);
-									}}
-									className="w-4 h-4"
-									style={{ accentColor: theme.colors.accent }}
-								/>
-								<span className="text-xs" style={{ color: theme.colors.textMain }}>
-									Enabled
-								</span>
+								{option.label}
 							</label>
-						)}
-						{option.type === 'select' &&
-							(() => {
-								// Dynamic selects get their options from IPC discovery
-								const opts =
-									option.dynamic && dynamicOptions[option.key]?.length
-										? dynamicOptions[option.key]
-										: option.options;
-								if (!opts || opts.length === 0) {
-									if (option.dynamic && loadingDynamicOptions) {
-										return (
-											<p className="text-xs" style={{ color: theme.colors.textDim }}>
-												Loading options...
-											</p>
-										);
+							{option.type === 'number' && (
+								<input
+									type="number"
+									aria-label={option.label}
+									value={agentConfig[option.key] ?? option.default}
+									onChange={(e) => {
+										const value = e.target.value === '' ? 0 : parseInt(e.target.value, 10);
+										onConfigChange(option.key, isNaN(value) ? 0 : value);
+									}}
+									onBlur={(e) => {
+										const value = e.target.value === '' ? 0 : parseInt(e.target.value, 10);
+										callOnConfigBlurSafely(option.key, isNaN(value) ? 0 : value);
+									}}
+									onClick={(e) => e.stopPropagation()}
+									placeholder={option.default?.toString() || '0'}
+									min={0}
+									className="w-full p-2 rounded border bg-transparent outline-none text-xs font-mono"
+									style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
+								/>
+							)}
+							{option.type === 'text' && (
+								<ModelTextInput
+									theme={theme}
+									option={option}
+									value={agentConfig[option.key] ?? option.default}
+									onChange={(value) => onConfigChange(option.key, value)}
+									onBlur={(committedValue) => callOnConfigBlurSafely(option.key, committedValue)}
+									availableOptions={
+										option.key === 'model' ? availableModels : (dynamicOptions[option.key] ?? [])
 									}
-									return null;
-								}
-								return (
-									<select
-										value={agentConfig[option.key] ?? option.default ?? ''}
+									loadingOptions={option.key === 'model' ? loadingModels : loadingDynamicOptions}
+									disabled={option.key === 'model' && !agent.capabilities?.supportsModelSelection}
+									onRefreshModels={
+										option.key === 'model' && agent.capabilities?.supportsModelSelection
+											? onRefreshModels
+											: undefined
+									}
+								/>
+							)}
+							{option.type === 'checkbox' && (
+								<label
+									className="flex items-center gap-2 cursor-pointer"
+									onClick={(e) => e.stopPropagation()}
+								>
+									<input
+										type="checkbox"
+										checked={agentConfig[option.key] ?? option.default}
 										onChange={(e) => {
-											onConfigChange(option.key, e.target.value);
-											callOnConfigBlurSafely(option.key, e.target.value);
+											onConfigChange(option.key, e.target.checked);
+											// Immediately persist checkbox changes
+											callOnConfigBlurSafely(option.key, e.target.checked);
 										}}
-										onClick={(e) => e.stopPropagation()}
-										className="w-full p-2 rounded border bg-transparent outline-none text-xs cursor-pointer"
-										style={{
-											borderColor: theme.colors.border,
-											color: theme.colors.textMain,
-											backgroundColor: theme.colors.bgMain,
-										}}
-									>
-										{opts.map((opt) => (
-											<option
-												key={opt}
-												value={opt}
-												style={{ backgroundColor: theme.colors.bgMain }}
-											>
-												{opt || '(default)'}
-											</option>
-										))}
-									</select>
-								);
-							})()}
-						{configOptionNotes?.[option.key] && (
-							<p
-								className="text-xs mt-2"
-								style={{ color: theme.colors.warning }}
-								data-testid={`config-option-note-${option.key}`}
-							>
-								{configOptionNotes[option.key]}
-							</p>
-						)}
-						<p className="text-xs opacity-50 mt-2">{option.description}</p>
-					</div>
-				))}
+										className="w-4 h-4"
+										style={{ accentColor: theme.colors.accent }}
+									/>
+									<span className="text-xs" style={{ color: theme.colors.textMain }}>
+										Enabled
+									</span>
+								</label>
+							)}
+							{option.type === 'select' &&
+								(() => {
+									// Dynamic selects get their options from IPC discovery
+									const opts =
+										option.dynamic && dynamicOptions[option.key]?.length
+											? dynamicOptions[option.key]
+											: option.options;
+									if (!opts || opts.length === 0) {
+										if (option.dynamic && loadingDynamicOptions) {
+											return (
+												<p className="text-xs" style={{ color: theme.colors.textDim }}>
+													Loading options...
+												</p>
+											);
+										}
+										return null;
+									}
+									return (
+										<select
+											aria-label={option.label}
+											value={agentConfig[option.key] ?? option.default ?? ''}
+											onChange={(e) => {
+												onConfigChange(option.key, e.target.value);
+												callOnConfigBlurSafely(option.key, e.target.value);
+											}}
+											onClick={(e) => e.stopPropagation()}
+											className="w-full p-2 rounded border bg-transparent outline-none text-xs cursor-pointer"
+											style={{
+												borderColor: theme.colors.border,
+												color: theme.colors.textMain,
+												backgroundColor: theme.colors.bgMain,
+											}}
+										>
+											{opts.map((opt) => (
+												<option
+													key={opt}
+													value={opt}
+													style={{ backgroundColor: theme.colors.bgMain }}
+												>
+													{option.optionLabels?.[opt] ?? (opt || '(default)')}
+												</option>
+											))}
+										</select>
+									);
+								})()}
+							{option.key === 'model' && !agent.capabilities?.supportsModelSelection && (
+								<p className="text-xs mt-2" style={{ color: theme.colors.textDim }}>
+									Model selection is unavailable for this provider.
+								</p>
+							)}
+							{configOptionNotes?.[option.key] && (
+								<p
+									className="text-xs mt-2"
+									style={{ color: theme.colors.warning }}
+									data-testid={`config-option-note-${option.key}`}
+								>
+									{configOptionNotes[option.key]}
+								</p>
+							)}
+							<p className="text-xs opacity-50 mt-2">{option.description}</p>
+						</fieldset>
+					);
+				})}
 
 			{/* Automatic usage resets - Codex only, and last, so it sits directly
 			    under Reasoning Effort where the Codex settings end.

@@ -1,15 +1,37 @@
+import { planMentions } from '../../../../shared/maestro-lib/mentions/roster';
+import { readRequestedTabId } from '../../../../shared/maestro-lib/client/types';
 /**
  * Tabs domain WebSocket message handlers.
  *
  * Extracted from WebSocketMessageHandler.ts. Handles: select_tab, new_tab,
  * close_tab, rename_tab, star_tab, reorder_tab, toggle_bookmark,
- * open_file_tab, open_browser_tab, open_terminal_tab, new_ai_tab_with_prompt,
+ * open_file_tab, open_browser_tab, pick_browser_element, browser_viewport,
+ * design_pick_command, open_terminal_tab, new_ai_tab_with_prompt,
  * open_document_graph.
  */
 
+import * as pianolaStore from '../../../pianola/pianola-store-main';
+import {
+	getSettingsStore,
+	getSessionsStore,
+	getGroupsStore,
+	getLiveSessions,
+} from '../../../stores/getters';
+import { storeInlineImage } from '../../../storage/session-image-store';
+import { captureQueuedTurnSettings } from '../../../../shared/queuedTurnSettings';
+import type { AgentRecord } from '../../../../shared/maestro-lib/store/records';
 import path from 'path';
+import { generateUUID } from '../../../../shared/uuid';
+import { dispatchSupervision } from './dispatchSupervision';
+import { PianolaNewTabDispatch } from '../../../pianola/pianola-new-tab-dispatch';
+import { pianolaScopeSnapshotFromDesktop } from '../../../../shared/pianola/pianola-scope-cycle';
+import { createHash } from 'crypto';
+import { canonicalJson } from '../../../../shared/canonicalJson';
+import { captureException } from '../../../utils/sentry';
+
 import { readBackgroundField, readSwitchToAgentField } from '../../../../shared/focusPlacement';
-import type { MediaOpenMode } from '../../../../shared/mediaTypes';
+import { isRemoteMediaUrl, type MediaOpenMode } from '../../../../shared/mediaTypes';
+import { parseMentionRoutingField } from '../../../../shared/crossAgentContext';
 import fs from 'fs/promises';
 import { logger } from '../../../utils/logger';
 import { validateCallbackRequest, armDispatchCallback } from './dispatchCallbacks';
@@ -21,8 +43,103 @@ import {
 	resolveUiSurface,
 	resolveUiSurfaceTab,
 	surfaceTabIds,
+	uiSurfaceRefusal,
+	type UiSurfaceTab,
 } from '../../../../shared/uiSurfaces';
-import { normalizeRenameTabResult } from '../../types';
+import { resolveEncoreFeatures } from '../../../../shared/encoreFeatureDefaults';
+import { parseDesignPickCommandRequest } from '../../../../shared/designPickCommands';
+import { readBrowserPickTarget } from '../../../../shared/coworkingBrowser';
+import {
+	BROWSER_VIEWPORT_PRESETS,
+	parseBrowserViewportPreset,
+} from '../../../../shared/browserViewport';
+import { normalizeRenameTabResult, type BrowserViewportResult } from '../../types';
+
+const newTabAdmissions = new WeakMap<MessageHandlerContext['callbacks'], PianolaNewTabDispatch>();
+/**
+ * Reuse one native admission adapter per callback set. Wire current desktop/store state and
+ * main-process queue release; renderer transport responses alone do not establish a durable
+ * admission or native start.
+ */
+export function newTabAdmission(ctx: MessageHandlerContext): PianolaNewTabDispatch {
+	let adapter = newTabAdmissions.get(ctx.callbacks);
+	if (!adapter) {
+		const store = pianolaStore;
+		adapter = new PianolaNewTabDispatch({
+			store,
+			featureEnabled: () => readEncoreFeatures().pianola,
+			snapshot: () =>
+				pianolaScopeSnapshotFromDesktop({
+					...ctx.callbacks.listDesktopSessions?.(),
+					success: true,
+				}),
+			ruleSetRevision: () => {
+				const result = store.readRulesResult();
+				if (result.malformed) throw new Error('PianolaRulesUnavailable');
+				return createHash('sha256').update(canonicalJson(result.rules)).digest('hex');
+			},
+			executeCommand: (...args) => ctx.callbacks.executeCommand!(...args),
+			enqueueCommand: (...args) => ctx.callbacks.enqueueCommand!(...args),
+			releaseQueueItem: (...args) => {
+				if (!ctx.callbacks.releaseQueueItem)
+					return Promise.reject(new Error('DispatchQueueDrainUnavailable'));
+				return ctx.callbacks.releaseQueueItem(...args);
+			},
+			confirmQueueItem: (request) =>
+				ctx.callbacks.confirmQueueItem?.(request) ??
+				Promise.resolve({ durable: false, reason: 'store-unavailable' }),
+			routingSnapshot: () => ({
+				agents: getLiveSessions() as AgentRecord[],
+				groups: getGroupsStore()
+					.get('groups', [])
+					.map((group) => ({ ...group })),
+			}),
+			queueItem: async (request) => {
+				const sessions = getSessionsStore().get('sessions', []) as AgentRecord[];
+				const session = sessions.find((s) => s.id === request.targetAgentId);
+				const tab = session?.aiTabs?.find((t) => t.id === request.targetTabId);
+				if (!session || !tab) throw new Error('DispatchTargetUnavailable');
+				const mentionPlan = planMentions(
+					request.prompt,
+					sessions,
+					getGroupsStore().get('groups', []),
+					session.id
+				);
+				const routing = request.mentionRouting ?? mentionPlan?.routing;
+				return JSON.parse(
+					canonicalJson({
+						id: request.dispatchId,
+						timestamp: Date.now(),
+						type: 'message',
+						text: request.prompt,
+						tabId: tab.id,
+						tabName: tab.name ?? undefined,
+						readOnlyMode: tab.readOnlyMode === true || tab.permissionMode === 'readonly',
+						turnSettings: captureQueuedTurnSettings(tab, session),
+						...(mentionPlan
+							? {
+									crossAgentMention: true,
+									crossAgentOnly: routing === 'only' || routing === 'consult-first',
+									...(request.mentionRouting ? { mentionRouting: request.mentionRouting } : {}),
+								}
+							: {}),
+						...(request.images?.length
+							? { images: await Promise.all(request.images.map(storeInlineImage)) }
+							: {}),
+						...(request.held ? { paused: true } : {}),
+						pendingAdmissionId: request.dispatchId,
+					})
+				);
+			},
+			newTab: (...args) => ctx.callbacks.newAITabWithPrompt!(...args),
+			onReconcileError: (error) => {
+				void captureException(error, { area: 'pianola', handler: 'new_tab_reconcile' });
+			},
+		});
+		newTabAdmissions.set(ctx.callbacks, adapter);
+	}
+	return adapter;
+}
 
 /**
  * Handle select_tab message - select a tab within a session
@@ -87,8 +204,12 @@ export function handleNewTab(
 		return;
 	}
 
-	ctx.callbacks
-		.newTab(sessionId, background)
+	// A Federation client's id for the tab it already drew (R15), when it sent one.
+	const requestedTabId = readRequestedTabId(message.tabId);
+	(requestedTabId
+		? ctx.callbacks.newTab(sessionId, background, requestedTabId)
+		: ctx.callbacks.newTab(sessionId, background)
+	)
 		.then((result) => {
 			ctx.send(client, {
 				type: 'new_tab_result',
@@ -372,8 +493,12 @@ export function handleOpenFileTab(
 	// intentionally allowed - a paired client already has shell-level access
 	// (execute_command), so confining preview tabs to the worktree gated
 	// nothing the connection token doesn't already gate.
-	const sessionRoot = path.resolve(session.cwd);
-	const resolved = path.resolve(sessionRoot, filePath);
+	//
+	// An http(s) URL is remote media for the floating player
+	// (`maestro-cli open-file <url>`), so it passes through untouched - running it
+	// through path.resolve would glue it onto the agent's cwd.
+	const remoteMedia = isRemoteMediaUrl(filePath);
+	const resolved = remoteMedia ? filePath : path.resolve(path.resolve(session.cwd), filePath);
 
 	if (!ctx.callbacks.openFileTab) {
 		sendErrorResult('File tab opening not configured');
@@ -538,6 +663,202 @@ export function handleCloseBrowserTab(
 }
 
 /**
+ * Handle pick_browser_element message - Design Mode by selector or by region
+ * (`maestro-cli browser-pick`). Describes the first element matching
+ * `selector`, or lists the elements in `rect` (guest CSS px), in a browser tab
+ * and stages it as a chip in the owning agent's composer, the same way a click
+ * or a drag in Design Mode does; with `queue: true` it is queued as its own
+ * message instead, as the pick card's Queue button does. `tab` is the tab id
+ * `open-browser` returned or the tab's Coworking id (`browser:N`).
+ */
+export function handlePickBrowserElement(
+	ctx: MessageHandlerContext,
+	client: WebClient,
+	message: WebClientMessage
+): void {
+	const sessionId = typeof message.sessionId === 'string' ? message.sessionId : '';
+	const tab = typeof message.tab === 'string' ? message.tab.trim() : '';
+	// Exactly one of a selector (an element) or a rect (a region).
+	const target = readBrowserPickTarget({ selector: message.selector, rect: message.rect });
+	const note = typeof message.note === 'string' && message.note.trim() ? message.note : undefined;
+	const background = readBackgroundField(message);
+	// Like `background`, only a literal `true` opts in: a pick that is not
+	// clearly a queue request stages a chip, the form that never sends anything.
+	const queue = message.queue === true;
+	// The AI tab the pick goes to (`--ai-tab`); blank or absent means the
+	// agent's composer target. The renderer checks it against the live tabs.
+	const aiTabId = typeof message.aiTabId === 'string' ? message.aiTabId.trim() : '';
+	// Selectors and notes can carry page or user text - log lengths only.
+	const selectorLength = typeof message.selector === 'string' ? message.selector.trim().length : 0;
+	logger.info(
+		`[Web] Received pick_browser_element message: session=${sessionId}, tab=${tab}, selectorLength=${selectorLength}, rect=${message.rect != null}, queue=${queue}`,
+		LOG_CONTEXT
+	);
+
+	const reply = (result: {
+		success: boolean;
+		error?: string;
+		tabId?: string;
+		browserId?: string;
+		text?: string;
+		screenshot?: boolean;
+		aiTabId?: string;
+		pickId?: string;
+		queueItemId?: string;
+	}) => {
+		ctx.send(client, {
+			type: 'pick_browser_element_result',
+			...result,
+			screenshot: result.screenshot === true,
+			sessionId,
+			background,
+			requestId: message.requestId,
+		});
+	};
+
+	if (!sessionId || !tab) {
+		reply({ success: false, error: 'Missing sessionId or tab' });
+		return;
+	}
+	if (!target.ok) {
+		reply({ success: false, error: target.error });
+		return;
+	}
+	if (!ctx.callbacks.pickBrowserElement) {
+		reply({ success: false, error: 'Browser Design Mode not configured' });
+		return;
+	}
+
+	ctx.callbacks
+		.pickBrowserElement({
+			sessionId,
+			tab,
+			...target.target,
+			note,
+			background,
+			...(queue ? { queue } : {}),
+			...(aiTabId ? { aiTabId } : {}),
+		})
+		.then((result) => reply(result))
+		.catch((error) => {
+			reply({
+				success: false,
+				error: `Failed to pick element: ${error instanceof Error ? error.message : String(error)}`,
+			});
+		});
+}
+
+/**
+ * Handle browser_viewport message - set or read a browser tab's viewport preset
+ * (`maestro-cli browser-viewport`). `tab` is the tab id `open-browser` returned
+ * or the tab's Coworking id (`browser:N`). A `preset` (one of
+ * BROWSER_VIEWPORT_PRESETS) sets it; leaving it out only reads. Either way the
+ * reply names the preset the tab shows now and the one it showed before.
+ */
+export function handleBrowserViewport(
+	ctx: MessageHandlerContext,
+	client: WebClient,
+	message: WebClientMessage
+): void {
+	const sessionId = typeof message.sessionId === 'string' ? message.sessionId : '';
+	const tab = typeof message.tab === 'string' ? message.tab.trim() : '';
+	// A preset that is present but not one of the five is refused, never read as
+	// "no preset": a script that typos `phone` must not get a quiet read back.
+	const presetSent = message.preset !== undefined && message.preset !== null;
+	const preset = presetSent ? parseBrowserViewportPreset(message.preset) : null;
+	logger.info(
+		`[Web] Received browser_viewport message: session=${sessionId}, tab=${tab}, set=${presetSent}`,
+		LOG_CONTEXT
+	);
+
+	const reply = (result: BrowserViewportResult) => {
+		ctx.send(client, {
+			type: 'browser_viewport_result',
+			...result,
+			sessionId,
+			requestId: message.requestId,
+		});
+	};
+
+	if (!sessionId || !tab) {
+		reply({ success: false, error: 'Missing sessionId or tab' });
+		return;
+	}
+	if (presetSent && !preset) {
+		reply({
+			success: false,
+			error: `Unknown viewport preset. Use one of: ${BROWSER_VIEWPORT_PRESETS.join(', ')}`,
+		});
+		return;
+	}
+	if (!ctx.callbacks.browserViewport) {
+		reply({ success: false, error: 'Browser viewport not configured' });
+		return;
+	}
+
+	ctx.callbacks
+		.browserViewport({ sessionId, tab, ...(preset ? { preset } : {}) })
+		.then((result) => reply(result))
+		.catch((error) => {
+			reply({
+				success: false,
+				error: `Failed to ${preset ? 'set' : 'read'} the viewport: ${
+					error instanceof Error ? error.message : String(error)
+				}`,
+			});
+		});
+}
+
+/**
+ * Handle design_pick_command message - the Design Mode chips staged in an
+ * agent's composer (`maestro-cli browser-picks`): list them, edit one's note, or
+ * remove one by id. Nothing is decided here: the chips live in the renderer's
+ * session store, so this validates the request and forwards it. Every outcome
+ * is answered with the request id, because the CLI blocks on it.
+ */
+export function handleDesignPickCommand(
+	ctx: MessageHandlerContext,
+	client: WebClient,
+	message: WebClientMessage
+): void {
+	const sendResult = (payload: Record<string, unknown>) => {
+		ctx.send(client, {
+			type: 'design_pick_command_result',
+			...payload,
+			requestId: message.requestId,
+		});
+	};
+
+	const parsed = parseDesignPickCommandRequest(message as Record<string, unknown>);
+	if (!parsed.ok) {
+		sendResult({ success: false, error: parsed.error });
+		return;
+	}
+	const request = parsed.request;
+	logger.info(
+		`[Web] Received design_pick_command: action=${request.action}, session=${request.sessionId}`,
+		LOG_CONTEXT
+	);
+
+	if (!ctx.callbacks.getSessionDetail?.(request.sessionId)) {
+		sendResult({ success: false, error: `Session not found: ${request.sessionId}` });
+		return;
+	}
+	if (!ctx.callbacks.designPickCommand) {
+		sendResult({ success: false, error: 'Browser Design Mode not configured' });
+		return;
+	}
+
+	ctx.callbacks
+		.designPickCommand(request)
+		.then((result) => sendResult({ ...result }))
+		.catch((error) => {
+			const detail = error instanceof Error ? error.message : String(error);
+			sendResult({ success: false, error: `Design Mode chip ${request.action} failed: ${detail}` });
+		});
+}
+
+/**
  * Handle open_terminal_tab message - open a new terminal tab
  */
 export async function handleOpenTerminalTab(
@@ -550,6 +871,7 @@ export async function handleOpenTerminalTab(
 	const rawShell = message.shell;
 	const rawName = message.name;
 	const rawCommand = message.command;
+	const rawInputRequired = message.inputRequired;
 	const background = readBackgroundField(message);
 	// cwd/shell/name can leak local usernames or project names - log
 	// presence flags only.
@@ -593,6 +915,10 @@ export async function handleOpenTerminalTab(
 	}
 	if (rawCommand !== undefined && typeof rawCommand !== 'string') {
 		sendErrorResult('Invalid command: must be a string');
+		return;
+	}
+	if (rawInputRequired !== undefined && typeof rawInputRequired !== 'boolean') {
+		sendErrorResult('Invalid inputRequired: must be a boolean');
 		return;
 	}
 	const cwd = typeof rawCwd === 'string' ? rawCwd : undefined;
@@ -641,7 +967,17 @@ export async function handleOpenTerminalTab(
 	}
 
 	ctx.callbacks
-		.openTerminalTab(sessionId, { cwd: resolvedCwd, shell, name, command }, { background })
+		.openTerminalTab(
+			sessionId,
+			{
+				cwd: resolvedCwd,
+				shell,
+				name,
+				command,
+				...(rawInputRequired === true && { inputRequired: true }),
+			},
+			{ background }
+		)
 		.then((result) => {
 			ctx.send(client, {
 				type: 'open_terminal_tab_result',
@@ -673,6 +1009,12 @@ export function handleNewAITabWithPrompt(
 	// background=true creates the tab without switching to/focusing it.
 	// `maestro-cli dispatch --new-tab` sets this by default; `--focus` clears it.
 	const background = message.background === true;
+	// hidden=true creates the tab with no chip in the strip: a hand-off another
+	// agent (or Cue) dispatched runs out of sight until the user opens it from a
+	// toast or the delegation pill. `dispatch --new-tab` sets it by default;
+	// `--visible` and `--focus` clear it. Only meaningful in the background - a
+	// focused tab the strip does not draw would strand the user on it.
+	const hidden = background && message.hidden === true;
 	// Prompts can contain user-authored content with secrets or PII -
 	// log length only rather than a raw preview.
 	logger.info(
@@ -706,6 +1048,14 @@ export function handleNewAITabWithPrompt(
 		return;
 	}
 
+	// `dispatch --new-tab --routing`: refuse a routing that is not one before
+	// the tab exists, so a bad flag leaves no orphan tab behind.
+	const routingField = parseMentionRoutingField(message.mentionRouting);
+	if (!routingField.ok) {
+		sendErrorResult(routingField.error);
+		return;
+	}
+
 	// Reject impossible callback requests BEFORE the tab exists. Arming needs
 	// the fresh tab id, but every tab-independent rejection (no registry,
 	// unknown caller, self-target) would otherwise surface only after the tab
@@ -717,8 +1067,79 @@ export function handleNewAITabWithPrompt(
 		return;
 	}
 
+	// Only the host-bound run is authority. Callback recipients confer no management.
+	const dispatchId = typeof message.dispatchId === 'string' ? message.dispatchId : generateUUID();
+	const coverage = dispatchSupervision(ctx, client, sessionId, dispatchId);
+	if (coverage.error) {
+		ctx.send(client, {
+			type: 'new_ai_tab_with_prompt_result',
+			success: false,
+			sessionId,
+			dispatchId,
+			admission: coverage.receipt,
+			error: coverage.error,
+			requestId: message.requestId,
+		});
+		return;
+	}
+	if (coverage.managed) {
+		void newTabAdmission(ctx)
+			.run(
+				client,
+				{
+					dispatchId,
+					targetAgentId: sessionId,
+					prompt,
+					background,
+					hidden,
+					mentionRouting: routingField.routing,
+				},
+				(tabId) => {
+					const armed = armDispatchCallback(ctx, message, {
+						agentId: sessionId,
+						tabId,
+						prompt,
+						isNewTab: true,
+					});
+					if (armed.error) throw new Error(armed.error);
+					return armed.callbackId;
+				}
+			)
+			.then(({ receipt, callbackId }) => {
+				ctx.send(client, {
+					type: 'new_ai_tab_with_prompt_result',
+					success: receipt.outcome === 'accepted',
+					sessionId,
+					tabId: receipt.targetTabId,
+					dispatchId,
+					admission: receipt,
+					...(receipt.outcome === 'unknown' ? { unknown: true } : {}),
+					...(callbackId ? { callbackId } : {}),
+					requestId: message.requestId,
+				});
+				if (receipt.outcome === 'accepted')
+					noteDispatchDelegation(ctx, message, {
+						targetSessionId: sessionId,
+						targetTabId: receipt.targetTabId,
+						prompt,
+						newTab: true,
+					});
+			})
+			.catch((error) =>
+				ctx.send(client, {
+					type: 'new_ai_tab_with_prompt_result',
+					success: false,
+					sessionId,
+					dispatchId,
+					error: error instanceof Error ? error.message : 'PianolaAdmissionUnavailable',
+					requestId: message.requestId,
+				})
+			);
+		return;
+	}
+
 	ctx.callbacks
-		.newAITabWithPrompt(sessionId, prompt, background)
+		.newAITabWithPrompt(sessionId, prompt, background, hidden, routingField.routing)
 		.then((result) => {
 			// Arm the callback only once the fresh tab id is known - that id is
 			// the correlation key. `isNewTab` lets the registry adopt a spawn the
@@ -741,11 +1162,28 @@ export function handleNewAITabWithPrompt(
 				type: 'new_ai_tab_with_prompt_result',
 				success: result.success,
 				sessionId,
+				...(coverage.receipt
+					? {
+							dispatchId,
+							admission: {
+								...coverage.receipt,
+								targetTabId: result.tabId,
+								outcome: result.unknown
+									? 'unknown'
+									: result.success
+										? result.queued
+											? 'queued'
+											: 'accepted'
+										: 'rejected',
+							},
+						}
+					: {}),
 				...(result.tabId ? { tabId: result.tabId } : {}),
 				// `queued` distinguishes "the turn is running now" from "the agent
 				// was mid-turn, so the prompt is waiting its place in the queue" -
 				// both are successes, and an automated caller wants to know which.
 				...(result.queued ? { queued: true } : {}),
+				...(result.unknown ? { unknown: true } : {}),
 				// Carry the renderer's own reason for a refusal. Without it the CLI
 				// can only see a missing tab id and has to guess why.
 				...(result.error ? { error: result.error } : {}),
@@ -1054,6 +1492,21 @@ export function handleOpenDocumentGraph(
 }
 
 /**
+ * The persisted Encore flags, resolved onto their defaults. Lazy so this module
+ * loads in tests that never initialize the settings store; with no store the
+ * defaults apply.
+ */
+function readEncoreFeatures(): ReturnType<typeof resolveEncoreFeatures> {
+	let raw: unknown;
+	try {
+		raw = getSettingsStore().get('encoreFeatures');
+	} catch {
+		raw = undefined;
+	}
+	return resolveEncoreFeatures(raw);
+}
+
+/**
  * Handle open_modal message - open one of the app's modals / dashboards by
  * `UiSurface.id`, optionally on a specific tab. Both the surface and the tab
  * are validated here so the renderer only ever receives ids it can act on.
@@ -1086,8 +1539,10 @@ export function handleOpenModal(
 	}
 
 	let tabId: string | undefined;
+	let resolvedTab: UiSurfaceTab | null = null;
 	if (tabName !== undefined) {
 		const tab = resolveUiSurfaceTab(surface, tabName);
+		resolvedTab = tab;
 		if (!tab) {
 			const valid = surfaceTabIds(surface);
 			sendResult(
@@ -1099,6 +1554,16 @@ export function handleOpenModal(
 			return;
 		}
 		tabId = tab.id;
+	}
+
+	// A surface behind a switched-off Encore Feature does not exist for the user.
+	// Refuse here so the caller gets a clear error; the renderer refuses too, but
+	// silently (no toast advertising the disabled feature), and its answer never
+	// travels back over this one-way send.
+	const refusal = uiSurfaceRefusal(surface, resolvedTab, readEncoreFeatures());
+	if (refusal) {
+		sendResult(false, refusal);
+		return;
 	}
 
 	logger.info(

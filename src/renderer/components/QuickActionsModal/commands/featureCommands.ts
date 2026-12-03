@@ -2,9 +2,12 @@ import type { Session } from '../../../types';
 import type { ActiveTabInfo, QuickAction } from '../types';
 import { editClipboardImage } from '../../ImageAnnotator/editClipboardImage';
 import { requestEditLastQueuedMessage } from '../../../services/editQueuedMessage';
+import { requestSteerSend } from '../../../services/chatSteering';
+import { useGroupChatStore } from '../../../stores/groupChatStore';
 
 interface BuildFeatureCommandsArgs {
 	activeSession: Session | undefined;
+	activeGroupChatId?: string | null;
 	/** Resolved active tab type; AI-context commands only apply when this is 'ai'. */
 	activeTabType?: ActiveTabInfo['activeTabType'];
 	canSummarizeActiveTab?: boolean;
@@ -38,6 +41,8 @@ interface BuildFeatureCommandsArgs {
 	onOpenDirectorNotes?: () => void;
 	onOpenMaestroCue?: () => void;
 	onOpenPianola?: () => void;
+	/** Present only when Computer History can be opened here (Encore on, desktop). */
+	onOpenComputerHistory?: () => void;
 	onConfigureCue?: (session: Session) => void;
 	onOpenLastDocumentGraph?: () => void;
 	onOpenCurrentFileInGraph?: () => void;
@@ -56,9 +61,11 @@ interface BuildFeatureCommandsArgs {
 		openMemoryViewer?: QuickAction['shortcut'];
 		executionQueue?: QuickAction['shortcut'];
 		editLastQueuedMessage?: QuickAction['shortcut'];
+		steerSend?: QuickAction['shortcut'];
 		openSymphony?: QuickAction['shortcut'];
 		directorNotes?: QuickAction['shortcut'];
 		openCue?: QuickAction['shortcut'];
+		computerHistory?: QuickAction['shortcut'];
 		fuzzyFileSearch?: QuickAction['shortcut'];
 		editClipboardImage?: QuickAction['shortcut'];
 	};
@@ -74,6 +81,7 @@ function flash(
 
 export function buildFeatureCommands({
 	activeSession,
+	activeGroupChatId,
 	activeTabType,
 	canSummarizeActiveTab,
 	markdownEditMode,
@@ -99,6 +107,7 @@ export function buildFeatureCommands({
 	onOpenDirectorNotes,
 	onOpenMaestroCue,
 	onOpenPianola,
+	onOpenComputerHistory,
 	onConfigureCue,
 	onOpenLastDocumentGraph,
 	onOpenCurrentFileInGraph,
@@ -196,7 +205,38 @@ export function buildFeatureCommands({
 		});
 	}
 
-	if (activeSession) {
+	if (activeGroupChatId) {
+		// The room's own queue, drawn above its composer. Same two entries and the same
+		// services as a tab's: each routes to the room while one is on screen.
+		const roomQueue = useGroupChatStore.getState().groupChatQueues[activeGroupChatId]?.items ?? [];
+		commands.push(
+			{
+				id: 'editLastQueuedMessage',
+				label: 'Edit Last Queued Message',
+				subtext:
+					roomQueue.length > 0
+						? `Edit the newest of ${roomQueue.length} queued message${
+								roomQueue.length === 1 ? '' : 's'
+							} in this room`
+						: 'Nothing is queued in this room',
+				shortcut: shortcuts.editLastQueuedMessage,
+				action: () => {
+					setQuickActionOpen(false);
+					requestEditLastQueuedMessage();
+				},
+			},
+			{
+				id: 'steerSend',
+				label: 'Steer Running Turn',
+				subtext: 'Send the draft, or the newest queued message, into the round in progress',
+				shortcut: shortcuts.steerSend,
+				action: () => {
+					setQuickActionOpen(false);
+					requestSteerSend();
+				},
+			}
+		);
+	} else if (activeSession) {
 		// Listed even with an empty queue, and deliberately not hidden: a command a
 		// user goes hunting for by name has to be findable, and the service says
 		// which empty it hit ("Nothing queued to edit" vs "Only commands are
@@ -219,6 +259,21 @@ export function buildFeatureCommands({
 				requestEditLastQueuedMessage();
 			},
 		});
+		// Listed for every AI-mode agent rather than only a steerable one, for the
+		// same reason as the entry above: the service says why a steer cannot run
+		// (wrong transport, nothing queued), which a hidden entry never could.
+		if (activeSession.inputMode === 'ai') {
+			commands.push({
+				id: 'steerSend',
+				label: 'Steer Running Turn',
+				subtext: 'Send the draft, or the newest queued message, into the turn in progress',
+				shortcut: shortcuts.steerSend,
+				action: () => {
+					setQuickActionOpen(false);
+					requestSteerSend();
+				},
+			});
+		}
 	}
 
 	if (setUsageDashboardOpen) {
@@ -378,6 +433,19 @@ export function buildFeatureCommands({
 			subtext: 'Autonomous manager: rules and decision log',
 			action: () => {
 				onOpenPianola();
+				setQuickActionOpen(false);
+			},
+		});
+	}
+
+	if (onOpenComputerHistory) {
+		commands.push({
+			id: 'computer-history',
+			label: 'Computer History',
+			shortcut: shortcuts.computerHistory,
+			subtext: 'Browse and search what you saw and typed across apps',
+			action: () => {
+				onOpenComputerHistory();
 				setQuickActionOpen(false);
 			},
 		});

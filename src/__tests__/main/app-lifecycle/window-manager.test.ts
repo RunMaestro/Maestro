@@ -88,6 +88,7 @@ const mockWebContents = {
 	}),
 	setWindowOpenHandler: vi.fn(),
 	reload: vi.fn(),
+	isDestroyed: vi.fn().mockReturnValue(false),
 	session: {
 		setPermissionRequestHandler: vi.fn(),
 	},
@@ -97,6 +98,7 @@ const mockWindowInstance = {
 	loadURL: vi.fn(),
 	loadFile: vi.fn(),
 	maximize: vi.fn(),
+	showInactive: vi.fn(),
 	setFullScreen: vi.fn(),
 	setMinimumSize: vi.fn(),
 	isMaximized: vi.fn().mockReturnValue(false),
@@ -125,6 +127,7 @@ class MockBrowserWindow {
 	loadURL = mockWindowInstance.loadURL;
 	loadFile = mockWindowInstance.loadFile;
 	maximize = mockWindowInstance.maximize;
+	showInactive = mockWindowInstance.showInactive;
 	setFullScreen = mockWindowInstance.setFullScreen;
 	setMinimumSize = mockWindowInstance.setMinimumSize;
 	isMaximized = mockWindowInstance.isMaximized;
@@ -254,6 +257,14 @@ vi.mock('../../../main/maestro-cli-manager', () => ({
 	resolveBundledCliPathSync: vi.fn(() => '/resolved/maestro-cli.js'),
 }));
 
+// Linux window icon resolution (fs + platform) is covered by app-icon.test.ts.
+const { mockResolveLinuxWindowIconPath } = vi.hoisted(() => ({
+	mockResolveLinuxWindowIconPath: vi.fn((): string | undefined => undefined),
+}));
+vi.mock('../../../main/app-lifecycle/app-icon', () => ({
+	resolveLinuxWindowIconPath: mockResolveLinuxWindowIconPath,
+}));
+
 // Mock electron-devtools-installer (for development mode)
 vi.mock('electron-devtools-installer', () => ({
 	default: vi.fn().mockResolvedValue('React DevTools'),
@@ -316,6 +327,7 @@ describe('app-lifecycle/window-manager', () => {
 		mockWindowInstance.isFullScreen.mockReturnValue(false);
 		mockWindowInstance.isMinimized.mockReturnValue(false);
 		mockWindowInstance.isDestroyed.mockReturnValue(false);
+		mockWebContents.isDestroyed.mockReturnValue(false);
 		mockWindowInstance.setMinimumSize.mockClear();
 		mockWindowInstance.getBounds.mockReturnValue({ x: 100, y: 100, width: 1200, height: 800 });
 		mockWebContents.getType.mockReturnValue('window');
@@ -345,6 +357,70 @@ describe('app-lifecycle/window-manager', () => {
 
 			expect(windowManager).toHaveProperty('createWindow');
 			expect(typeof windowManager.createWindow).toBe('function');
+		});
+	});
+
+	describe('demo show-inactive switch', () => {
+		const build = async (showInactive?: boolean) => {
+			const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
+			return createWindowManager({
+				windowStateStore: mockWindowStateStore as unknown as Parameters<
+					typeof createWindowManager
+				>[0]['windowStateStore'],
+				isDevelopment: false,
+				preloadPath: '/path/to/preload.js',
+				rendererProductionUrl: 'app://app/index.html',
+				devServerUrl: 'http://localhost:5173',
+				useNativeTitleBar: false,
+				autoHideMenuBar: false,
+				...(showInactive === undefined ? {} : { showInactive }),
+			});
+		};
+
+		it('creates the window hidden and shows it without activating when set', async () => {
+			(await build(true)).createWindow();
+			expect(lastBrowserWindowOptions?.show).toBe(false);
+			expect(mockWindowInstance.showInactive).toHaveBeenCalledTimes(1);
+		});
+
+		it('shows inactive before a restored maximize, which would otherwise activate it', async () => {
+			mockWindowStateStore.store.isMaximized = true;
+			(await build(true)).createWindow();
+			const showOrder = mockWindowInstance.showInactive.mock.invocationCallOrder[0];
+			const maximizeOrder = mockWindowInstance.maximize.mock.invocationCallOrder[0];
+			expect(showOrder).toBeLessThan(maximizeOrder);
+		});
+
+		it('keeps the default activating show when not set', async () => {
+			(await build()).createWindow();
+			expect(lastBrowserWindowOptions).not.toHaveProperty('show');
+			expect(mockWindowInstance.showInactive).not.toHaveBeenCalled();
+		});
+
+		const restoredWindow = (destroyed = false) => ({
+			focus: vi.fn(),
+			isDestroyed: vi.fn(() => destroyed),
+		});
+		type RestoredWindow = Parameters<Awaited<ReturnType<typeof build>>['focusRestoredWindow']>[0];
+
+		it('does not focus the window a layout restore selected when set', async () => {
+			const win = restoredWindow();
+			(await build(true)).focusRestoredWindow(win as unknown as RestoredWindow);
+			expect(win.focus).not.toHaveBeenCalled();
+		});
+
+		it('focuses the window a layout restore selected when not set', async () => {
+			const win = restoredWindow();
+			(await build()).focusRestoredWindow(win as unknown as RestoredWindow);
+			expect(win.focus).toHaveBeenCalledTimes(1);
+		});
+
+		it('skips a destroyed or missing restored window', async () => {
+			const win = restoredWindow(true);
+			const manager = await build();
+			manager.focusRestoredWindow(win as unknown as RestoredWindow);
+			manager.focusRestoredWindow(undefined);
+			expect(win.focus).not.toHaveBeenCalled();
 		});
 	});
 
@@ -994,6 +1070,159 @@ describe('app-lifecycle/window-manager', () => {
 			expect(redirectEvent.preventDefault).toHaveBeenCalled();
 		});
 
+		describe('DataviewJS guests (D4)', () => {
+			const DATAVIEW_URL = 'dataview-guest://sandbox/guest.html';
+
+			async function createDataviewWindow(serving: boolean) {
+				const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
+				// Same module registry as the window manager, so this wires the check it reads.
+				const guestHost = await import('../../../main/dataview/guest-host');
+				const { dataviewGuestPartition } = await import('../../../shared/dataview/sandboxHost');
+				guestHost.setDataviewJsServingCheck(() => serving);
+				const windowManager = createWindowManager({
+					windowStateStore: mockWindowStateStore as unknown as Parameters<
+						typeof createWindowManager
+					>[0]['windowStateStore'],
+					isDevelopment: false,
+					preloadPath: '/dist/main/preload.js',
+					rendererProductionUrl: 'app://app/index.html',
+					devServerUrl: 'http://localhost:5173',
+					useNativeTitleBar: false,
+					autoHideMenuBar: false,
+				});
+				windowManager.createWindow();
+				return { partition: dataviewGuestPartition('/vault', null) };
+			}
+
+			it('attaches the guest document with forced bridge-only prefs and a hardened per-root session', async () => {
+				const { partition } = await createDataviewWindow(true);
+				const handler = webContentsEventHandlers.get('will-attach-webview');
+				const preventDefault = vi.fn();
+				const webPreferences: Record<string, unknown> = {
+					partition,
+					preload: '/tmp/renderer-supplied.js',
+					nodeIntegration: true,
+					contextIsolation: false,
+					sandbox: false,
+				};
+
+				handler?.({ preventDefault } as any, webPreferences, { src: DATAVIEW_URL } as any);
+
+				expect(preventDefault).not.toHaveBeenCalled();
+				expect(String(webPreferences.preload)).toMatch(/dataview-guest-preload\.js$/);
+				expect(webPreferences.nodeIntegration).toBe(false);
+				expect(webPreferences.nodeIntegrationInSubFrames).toBe(false);
+				expect(webPreferences.contextIsolation).toBe(true);
+				expect(webPreferences.sandbox).toBe(true);
+				expect(webPreferences.webSecurity).toBe(true);
+				expect(webPreferences.webviewTag).toBe(false);
+
+				const ses = mockPanelSessions.get(partition);
+				expect(ses).toBeDefined();
+				expect(ses!.protocol.handle).toHaveBeenCalledWith('dataview-guest', expect.any(Function));
+				expect(ses!.webRequest.onBeforeRequest).toHaveBeenCalled();
+				expect(ses!.setPermissionRequestHandler).toHaveBeenCalled();
+				expect(ses!.setPermissionCheckHandler).toHaveBeenCalled();
+			});
+
+			it('blocks any other document, a malformed partition, and every guest while DataviewJS is off', async () => {
+				const { partition } = await createDataviewWindow(true);
+				const handler = webContentsEventHandlers.get('will-attach-webview');
+				const attempts: Array<[string, string]> = [
+					[partition, 'https://example.com/'],
+					[partition, 'file:///etc/passwd'],
+					[partition, `${DATAVIEW_URL}?x=1`],
+					['dataview-guest:nothex', DATAVIEW_URL],
+				];
+				for (const [attemptPartition, src] of attempts) {
+					const preventDefault = vi.fn();
+					handler?.({ preventDefault } as any, { partition: attemptPartition }, { src } as any);
+					expect(preventDefault, `${attemptPartition} ${src}`).toHaveBeenCalled();
+				}
+				expect(mockPanelSessions.size).toBe(0);
+				expect(mockLogger.warn).toHaveBeenCalledWith(
+					expect.stringContaining('Blocked Dataview guest attachment'),
+					'Window',
+					expect.anything()
+				);
+
+				const guestHost = await import('../../../main/dataview/guest-host');
+				guestHost.setDataviewJsServingCheck(() => false);
+				const preventDefault = vi.fn();
+				handler?.({ preventDefault } as any, { partition }, { src: DATAVIEW_URL } as any);
+				expect(preventDefault).toHaveBeenCalled();
+				expect(mockPanelSessions.size).toBe(0);
+			});
+
+			it('locks an attached guest down and forwards real app shortcuts, with no paste, injection, or menu', async () => {
+				const { partition } = await createDataviewWindow(true);
+				webContentsEventHandlers.get('will-attach-webview')?.(
+					{ preventDefault: vi.fn() } as any,
+					{ partition },
+					{ src: DATAVIEW_URL } as any
+				);
+				const guest = {
+					...mockGuestWebContents,
+					session: mockPanelSessions.get(partition),
+					setWindowOpenHandler: vi.fn(),
+					setAudioMuted: vi.fn(),
+					executeJavaScript: vi.fn(),
+					paste: vi.fn(),
+					on: vi.fn((event: string, handler: (...args: any[]) => void) => {
+						guestWebContentsEventHandlers.set(event, handler);
+					}),
+				};
+
+				webContentsEventHandlers.get('did-attach-webview')?.({} as any, guest as any);
+
+				expect(guest.setWindowOpenHandler.mock.calls[0][0]({ url: 'https://x/' })).toEqual({
+					action: 'deny',
+				});
+				for (const eventName of ['will-navigate', 'will-redirect']) {
+					const event = { preventDefault: vi.fn() };
+					guestWebContentsEventHandlers.get(eventName)?.(event, 'https://example.com/');
+					expect(event.preventDefault, eventName).toHaveBeenCalled();
+				}
+				expect(guest.setAudioMuted).toHaveBeenCalledWith(true);
+				expect(guestWebContentsEventHandlers.has('dom-ready')).toBe(false);
+				expect(guestWebContentsEventHandlers.has('console-message')).toBe(false);
+				expect(guestWebContentsEventHandlers.has('context-menu')).toBe(false);
+				expect(guest.executeJavaScript).not.toHaveBeenCalled();
+
+				const input = (key: string, extra: Record<string, unknown> = {}) => ({
+					type: 'keyDown',
+					key,
+					code: `Key${key.toUpperCase()}`,
+					meta: true,
+					control: false,
+					alt: false,
+					shift: false,
+					...extra,
+				});
+				const beforeInput = guestWebContentsEventHandlers.get('before-input-event')!;
+				const paste = { preventDefault: vi.fn() };
+				beforeInput(paste, input('v'));
+				expect(paste.preventDefault).not.toHaveBeenCalled();
+				expect(guest.paste).not.toHaveBeenCalled();
+
+				const copy = { preventDefault: vi.fn() };
+				beforeInput(copy, input('c'));
+				expect(copy.preventDefault).not.toHaveBeenCalled();
+
+				const appShortcut = { preventDefault: vi.fn() };
+				beforeInput(appShortcut, input('k'));
+				expect(appShortcut.preventDefault).toHaveBeenCalled();
+				expect(mockWebContents.send).toHaveBeenCalledWith('browser-tab:shortcutKey', {
+					key: 'k',
+					code: 'KeyK',
+					meta: true,
+					control: false,
+					alt: false,
+					shift: false,
+				});
+			});
+		});
+
 		it('should maximize window if saved state is maximized', async () => {
 			mockWindowStateStore.store.isMaximized = true;
 
@@ -1638,6 +1867,47 @@ describe('app-lifecycle/window-manager', () => {
 			expect(lastBrowserWindowOptions).toHaveProperty('autoHideMenuBar', true);
 		});
 
+		it('should set the window icon when a Linux icon resolves', async () => {
+			mockResolveLinuxWindowIconPath.mockReturnValueOnce('/opt/Maestro/resources/icon.png');
+			const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
+
+			const windowManager = createWindowManager({
+				windowStateStore: mockWindowStateStore as unknown as Parameters<
+					typeof createWindowManager
+				>[0]['windowStateStore'],
+				isDevelopment: false,
+				preloadPath: '/path/to/preload.js',
+				rendererProductionUrl: 'app://app/index.html',
+				devServerUrl: 'http://localhost:5173',
+				useNativeTitleBar: false,
+				autoHideMenuBar: false,
+			});
+
+			windowManager.createWindow();
+
+			expect(lastBrowserWindowOptions).toHaveProperty('icon', '/opt/Maestro/resources/icon.png');
+		});
+
+		it('should omit the window icon when no Linux icon resolves', async () => {
+			const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
+
+			const windowManager = createWindowManager({
+				windowStateStore: mockWindowStateStore as unknown as Parameters<
+					typeof createWindowManager
+				>[0]['windowStateStore'],
+				isDevelopment: false,
+				preloadPath: '/path/to/preload.js',
+				rendererProductionUrl: 'app://app/index.html',
+				devServerUrl: 'http://localhost:5173',
+				useNativeTitleBar: false,
+				autoHideMenuBar: false,
+			});
+
+			windowManager.createWindow();
+
+			expect(lastBrowserWindowOptions).not.toHaveProperty('icon');
+		});
+
 		it('should allow clipboard permissions and deny all others', async () => {
 			const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
 
@@ -2006,6 +2276,18 @@ describe('app-lifecycle/window-manager', () => {
 		// `'render-process-gone'`. These tests pin the wiring so a future
 		// revert can't silently drop renderer-crash reporting.
 		describe('webContents crash event wiring', () => {
+			// Every exit that is not a clean exit schedules a 1 s reload against the
+			// shared mockWebContents. Under real timers that timer outlives its test
+			// and lands in whichever test runs a second later, which on a slow runner
+			// is one that counts reloads. Faking timers for the whole block makes
+			// useRealTimers discard anything a test left pending.
+			beforeEach(() => {
+				vi.useFakeTimers();
+			});
+			afterEach(() => {
+				vi.useRealTimers();
+			});
+
 			it('registers a render-process-gone listener', async () => {
 				const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
 
@@ -2083,13 +2365,67 @@ describe('app-lifecycle/window-manager', () => {
 				expect(sentryCaptureMessageMock).not.toHaveBeenCalled();
 			});
 
+			describe('renderer console errors', () => {
+				async function fireConsoleError(message: string, sourceId: string) {
+					const { createWindowManager } =
+						await import('../../../main/app-lifecycle/window-manager');
+					const windowManager = createWindowManager({
+						windowStateStore: mockWindowStateStore as unknown as Parameters<
+							typeof createWindowManager
+						>[0]['windowStateStore'],
+						isDevelopment: false,
+						preloadPath: '/path/to/preload.js',
+						rendererProductionUrl: 'app://app/index.html',
+						devServerUrl: 'http://localhost:5173',
+						useNativeTitleBar: false,
+						autoHideMenuBar: false,
+					});
+					windowManager.createWindow();
+					// console-message args: (event, level, message, line, sourceId); 3 = error
+					webContentsEventHandlers.get('console-message')?.({}, 3, message, 424, sourceId);
+				}
+
+				const capturedMessages = () =>
+					(sentryCaptureMessageMock.mock.calls as unknown[][]).map(([m]) => m);
+
+				it('reports an uncaught error from the app renderer', async () => {
+					await fireConsoleError(
+						'Uncaught TypeError: v is not a function',
+						'app://app/assets/index.js'
+					);
+					await vi.waitFor(() =>
+						expect(capturedMessages()).toContain(
+							'Renderer error: Uncaught TypeError: v is not a function'
+						)
+					);
+				});
+
+				// MAESTRO-18D: an agent-written Concerto page threw in its own frame and
+				// the error was filed as a Maestro renderer bug.
+				it('does not report an error thrown inside a Concerto document', async () => {
+					await fireConsoleError(
+						'Uncaught TypeError: v is not a function',
+						'maestro-concerto://render/?surface=movement&id=kb-dash&revision=1'
+					);
+					// An app error after it proves the lazy Sentry import has settled.
+					await fireConsoleError(
+						'Uncaught ReferenceError: x is not defined',
+						'app://app/index.html'
+					);
+					await vi.waitFor(() =>
+						expect(capturedMessages()).toContain(
+							'Renderer error: Uncaught ReferenceError: x is not defined'
+						)
+					);
+					expect(capturedMessages()).not.toContain(
+						'Renderer error: Uncaught TypeError: v is not a function'
+					);
+				});
+			});
+
 			describe('reload after the renderer exits', () => {
 				beforeEach(() => {
-					vi.useFakeTimers();
 					mockWebContents.reload.mockClear();
-				});
-				afterEach(() => {
-					vi.useRealTimers();
 				});
 
 				it('reloads after a crash', async () => {
@@ -2125,6 +2461,72 @@ describe('app-lifecycle/window-manager', () => {
 					vi.advanceTimersByTime(1000);
 					expect(mockWebContents.reload).not.toHaveBeenCalled();
 				});
+
+				// MAESTRO-164/165: a renderer that cannot launch dies on every reload.
+				// The uncapped reload looped forever, one fatal Sentry event per pass.
+				it('stops reloading a renderer that keeps failing to launch', async () => {
+					const { MAX_RENDERER_RELOADS } =
+						await import('../../../main/app-lifecycle/window-crash-handlers');
+					await fireRenderProcessGone('launch-failed', 1002, () => false);
+					const handler = webContentsEventHandlers.get('render-process-gone')!;
+					for (let i = 0; i < 10; i++) {
+						vi.advanceTimersByTime(1000);
+						handler({}, { reason: 'launch-failed', exitCode: 1002 });
+					}
+					vi.advanceTimersByTime(1000);
+					expect(mockWebContents.reload).toHaveBeenCalledTimes(MAX_RENDERER_RELOADS);
+				});
+
+				// Two exits for one death share the queued reload and one budget slot,
+				// so the renderer still gets every reload it is owed afterwards.
+				it('shares one queued reload between exits that arrive before it fires', async () => {
+					const { MAX_RENDERER_RELOADS } =
+						await import('../../../main/app-lifecycle/window-crash-handlers');
+					await fireRenderProcessGone('crashed', 139, () => false);
+					const handler = webContentsEventHandlers.get('render-process-gone')!;
+					handler({}, { reason: 'crashed', exitCode: 139 });
+					vi.advanceTimersByTime(1000);
+					expect(mockWebContents.reload).toHaveBeenCalledTimes(1);
+
+					// An exit after the reload fired schedules a new one.
+					for (let i = 1; i < MAX_RENDERER_RELOADS; i++) {
+						handler({}, { reason: 'crashed', exitCode: 139 });
+						vi.advanceTimersByTime(1000);
+					}
+					expect(mockWebContents.reload).toHaveBeenCalledTimes(MAX_RENDERER_RELOADS);
+
+					// Budget spent: the next exit stops the loop.
+					handler({}, { reason: 'crashed', exitCode: 139 });
+					vi.advanceTimersByTime(1000);
+					expect(mockWebContents.reload).toHaveBeenCalledTimes(MAX_RENDERER_RELOADS);
+				});
+
+				it('does not reload a window destroyed while its reload was pending', async () => {
+					await fireRenderProcessGone('crashed', 139, () => false);
+					mockWindowInstance.isDestroyed.mockReturnValue(true);
+					vi.advanceTimersByTime(1000);
+					expect(mockWebContents.reload).not.toHaveBeenCalled();
+				});
+
+				it('does not reload webContents destroyed while its reload was pending', async () => {
+					await fireRenderProcessGone('crashed', 139, () => false);
+					mockWebContents.isDestroyed.mockReturnValue(true);
+					vi.advanceTimersByTime(1000);
+					expect(mockWebContents.reload).not.toHaveBeenCalled();
+				});
+
+				it('keeps reloading crashes that are spread out in time', async () => {
+					const { MAX_RENDERER_RELOADS, RENDERER_RELOAD_WINDOW_MS } =
+						await import('../../../main/app-lifecycle/window-crash-handlers');
+					await fireRenderProcessGone('crashed', 139, () => false);
+					const handler = webContentsEventHandlers.get('render-process-gone')!;
+					for (let i = 0; i < MAX_RENDERER_RELOADS + 2; i++) {
+						vi.advanceTimersByTime(RENDERER_RELOAD_WINDOW_MS);
+						handler({}, { reason: 'crashed', exitCode: 139 });
+					}
+					vi.advanceTimersByTime(1000);
+					expect(mockWebContents.reload).toHaveBeenCalledTimes(MAX_RENDERER_RELOADS + 3);
+				});
 			});
 
 			it('reports Sentry for a genuine renderer crash', async () => {
@@ -2134,6 +2536,32 @@ describe('app-lifecycle/window-manager', () => {
 						'Renderer process gone: crashed',
 						expect.objectContaining({ level: 'fatal' })
 					)
+				);
+			});
+
+			// MAESTRO-164/165: report a crash loop once, not once per failed launch.
+			it('reports a crash loop once instead of every failed launch', async () => {
+				const { MAX_RENDERER_RELOADS } =
+					await import('../../../main/app-lifecycle/window-crash-handlers');
+				await fireRenderProcessGone('launch-failed', 1002, () => false);
+				// Let the lazily imported Sentry module load before the burst.
+				await vi.waitFor(() => expect(sentryCaptureMessageMock).toHaveBeenCalled());
+				const handler = webContentsEventHandlers.get('render-process-gone')!;
+				// Each relaunch dies again once its reload fires.
+				for (let i = 0; i < 10; i++) {
+					vi.advanceTimersByTime(1000);
+					handler({}, { reason: 'launch-failed', exitCode: 1002 });
+				}
+
+				const messagesFor = (text: string) =>
+					(sentryCaptureMessageMock.mock.calls as unknown[][]).filter(([m]) => m === text);
+				await vi.waitFor(() =>
+					expect(messagesFor('Renderer crash loop, stopped reloading: launch-failed')).toHaveLength(
+						1
+					)
+				);
+				expect(messagesFor('Renderer process gone: launch-failed')).toHaveLength(
+					MAX_RENDERER_RELOADS
 				);
 			});
 		});

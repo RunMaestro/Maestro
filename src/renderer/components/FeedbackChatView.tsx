@@ -9,7 +9,7 @@
  * - Runs as the first working account among the user's own agents (with a
  *   picker to override), falling through to the next when a first turn fails
  * - Chat interface with progress bar
- * - Screenshot drag-and-drop
+ * - Screenshot drag-and-drop and clipboard paste
  * - Support package opt-in
  * - GH CLI availability check
  */
@@ -33,6 +33,7 @@ import {
 import { formatSize } from '../../shared/formatters';
 import { useUIStore } from '../stores/uiStore';
 import { Spinner } from './ui/Spinner';
+import { isImeComposing } from '../utils/ime';
 import { AccountPill, ghAccountLabel } from './ui/AccountPill';
 import { GitHubLoginModal } from './GitHubLoginModal';
 import { safeClipboardWrite } from '../utils/clipboard';
@@ -42,6 +43,7 @@ import type { Theme, Session } from '../types';
 import {
 	FeedbackConversationManager,
 	getConfidenceColor,
+	resolveFeedbackSubmission,
 	type FeedbackDiagnostic,
 	type FeedbackMessage,
 	type FeedbackParsedResponse,
@@ -58,10 +60,12 @@ import {
 } from '../../shared/feedbackAccounts';
 import {
 	type FeedbackAuthResponse,
+	feedbackReportFingerprint,
 	MAX_FEEDBACK_ATTACHMENTS as MAX_ATTACHMENTS,
 	MAX_FEEDBACK_ATTACHMENT_BYTES as MAX_ATTACHMENT_BYTES,
 	type FeedbackIssueMatch,
 } from '../../shared/feedback';
+import { fileTimestampSlug } from '../../shared/formatters';
 
 // ============================================================================
 // Constants
@@ -201,6 +205,14 @@ export function FeedbackChatView({
 	const [traceError, setTraceError] = useState('');
 	const setProfilingActive = useUIStore((s) => s.setProfilingActive);
 	const [submitError, setSubmitError] = useState('');
+	// Parts of the report the main process had to drop so the issue could still
+	// be filed (a screenshot it could not upload, a support package it could not
+	// build). The issue exists; these say what is missing from it.
+	const [submitWarnings, setSubmitWarnings] = useState<string[]>([]);
+	// Identity of the report the user is looking at when they click Submit. Sent
+	// with the payload so the main process can refuse a report that changed in
+	// between, rather than filing something the user did not review.
+	const reviewedFingerprintRef = useRef<string | null>(null);
 	const [matchingIssues, setMatchingIssues] = useState<ExistingIssue[]>([]);
 	const [searchingIssues, setSearchingIssues] = useState(false);
 	const [subscribingTo, setSubscribingTo] = useState<number | null>(null);
@@ -411,6 +423,34 @@ export function FeedbackChatView({
 		}
 	}, [lastResponse, runIssueSearch]);
 
+	// What a submit files right now, at any point in the interview.
+	const submission = useMemo(
+		() => resolveFeedbackSubmission(lastResponse, messages, isReady, confidence),
+		[lastResponse, messages, isReady, confidence]
+	);
+
+	// The exact payload a submit sends, built once so the fingerprint the user
+	// reviewed and the payload that is filed can never describe different reports.
+	const buildSubmitPayload = useCallback(() => {
+		if (!submission) return null;
+		return {
+			category: submission.category,
+			summary: submission.summary,
+			expectedBehavior: submission.structured.expectedBehavior,
+			actualBehavior: submission.structured.actualBehavior,
+			reproductionSteps: submission.structured.reproductionSteps || undefined,
+			additionalContext: submission.structured.additionalContext || undefined,
+			attachments: attachments.map((a) => ({ name: a.name, dataUrl: a.dataUrl })),
+			includeDebugPackage,
+			performanceTracePath: tracePath ?? undefined,
+		};
+	}, [submission, attachments, includeDebugPackage, tracePath]);
+
+	const currentFingerprint = useMemo(() => {
+		const payload = buildSubmitPayload();
+		return payload ? feedbackReportFingerprint(payload) : null;
+	}, [buildSubmitPayload]);
+
 	const usableAccounts = useMemo(() => accounts.filter(isFeedbackAccountUsable), [accounts]);
 	const activeAccount = useMemo(
 		() => accounts.find((account) => account.key === activeAccountKey),
@@ -583,32 +623,37 @@ export function FeedbackChatView({
 
 	// --- Create new issue (skipping or after matching) ---
 	const createNewIssue = useCallback(async () => {
-		if (!lastResponse) return;
+		const payload = buildSubmitPayload();
+		if (!payload) return;
 		setStep('submitting');
 		setSubmitError('');
+		setSubmitWarnings([]);
 		setGhLoginRetry(null);
+
+		// The report the user reviewed when they clicked Submit. Kept across a
+		// gh-login retry so the retried report is the one they agreed to.
+		const reviewedFingerprint = reviewedFingerprintRef.current ?? currentFingerprint;
 
 		try {
 			const result = await window.maestro.feedback.submitConversation({
-				category: lastResponse.category,
-				summary: lastResponse.summary,
-				expectedBehavior: lastResponse.structured.expectedBehavior,
-				actualBehavior: lastResponse.structured.actualBehavior,
-				reproductionSteps: lastResponse.structured.reproductionSteps || undefined,
-				additionalContext: lastResponse.structured.additionalContext || undefined,
-				attachments: attachments.map((a) => ({ name: a.name, dataUrl: a.dataUrl })),
-				includeDebugPackage,
-				performanceTracePath: tracePath ?? undefined,
+				...payload,
+				reviewedFingerprint: reviewedFingerprint ?? undefined,
 			});
 
 			if (result.success) {
 				// The main process consumed and deleted the temp trace on success;
 				// mark it so the unmount cleanup doesn't try to discard it again.
 				if (tracePath) submittedRef.current = true;
+				setSubmitWarnings(result.warnings ?? []);
 				setCreatedIssueUrl(result.issueUrl ?? null);
 				setStep('done');
 			} else {
 				setSubmitError(result.error || 'Failed to submit feedback.');
+				setSubmitWarnings(result.warnings ?? []);
+				// The report changed since the review, or was already filed: let the
+				// next click review the report as it stands now. The main process
+				// still refuses a repeat of one it already filed.
+				reviewedFingerprintRef.current = currentFingerprint;
 				// gh refused in a way a fresh login fixes: offer it, then file again.
 				if (result.needsGhLogin) setGhLoginRetry(() => () => void createNewIssueRef.current?.());
 				setStep('chat');
@@ -617,13 +662,18 @@ export function FeedbackChatView({
 			setSubmitError(error instanceof Error ? error.message : 'Submission failed.');
 			setStep('chat');
 		}
-	}, [lastResponse, attachments, includeDebugPackage, tracePath]);
+	}, [buildSubmitPayload, currentFingerprint, tracePath]);
 	const createNewIssueRef = useRef<typeof createNewIssue | null>(null);
 	createNewIssueRef.current = createNewIssue;
 
-	// --- Submit: always search first, then show matches or create ---
+	// --- Submit: always search first, then show matches or create. Never gated
+	//     on the agent's understanding - "Submit now" files whatever is gathered.
 	const searchAndSubmit = useCallback(async () => {
-		if (!lastResponse || !isReady) return;
+		if (!submission) return;
+		// Freeze what the user is looking at; if the report changes while the
+		// duplicate search runs, the main process refuses it instead of filing a
+		// report they never reviewed.
+		reviewedFingerprintRef.current = currentFingerprint;
 		setSubmitError('');
 		setStep('matching');
 
@@ -639,7 +689,7 @@ export function FeedbackChatView({
 		}
 
 		// Search hasn't run yet (race condition) - run it now
-		const query = lastResponse.summary || lastResponse.structured.expectedBehavior;
+		const query = submission.summary || submission.structured.expectedBehavior;
 		if (query) {
 			await runIssueSearch(query);
 			// After search: if matches were found, the matching UI is already showing them.
@@ -648,7 +698,14 @@ export function FeedbackChatView({
 			// No query available - create directly
 			await createNewIssue();
 		}
-	}, [lastResponse, isReady, matchingIssues, searchingIssues, runIssueSearch, createNewIssue]);
+	}, [
+		submission,
+		matchingIssues,
+		searchingIssues,
+		runIssueSearch,
+		createNewIssue,
+		currentFingerprint,
+	]);
 
 	// --- Auto-proceed from matching step when search completes with no results ---
 	useEffect(() => {
@@ -662,7 +719,7 @@ export function FeedbackChatView({
 	// --- Subscribe to an existing issue ---
 	const subscribeToIssue = useCallback(
 		async (issue: ExistingIssue) => {
-			if (!lastResponse) return;
+			if (!submission) return;
 			setSubscribingTo(issue.number);
 			setSubmitError('');
 			setGhLoginRetry(null);
@@ -672,14 +729,14 @@ export function FeedbackChatView({
 				const comment = [
 					`**Related feedback from Maestro in-app:**`,
 					'',
-					lastResponse.structured.expectedBehavior
-						? `**${lastResponse.category === 'bug_report' ? 'Expected' : 'Desired outcome'}:** ${lastResponse.structured.expectedBehavior}`
+					submission.structured.expectedBehavior
+						? `**${submission.category === 'bug_report' ? 'Expected' : 'Desired outcome'}:** ${submission.structured.expectedBehavior}`
 						: null,
-					lastResponse.structured.actualBehavior
-						? `**${lastResponse.category === 'bug_report' ? 'Actual behavior' : 'Details'}:** ${lastResponse.structured.actualBehavior}`
+					submission.structured.actualBehavior
+						? `**${submission.category === 'bug_report' ? 'Actual behavior' : 'Details'}:** ${submission.structured.actualBehavior}`
 						: null,
-					lastResponse.structured.additionalContext
-						? `**Context:** ${lastResponse.structured.additionalContext}`
+					submission.structured.additionalContext
+						? `**Context:** ${submission.structured.additionalContext}`
 						: null,
 				]
 					.filter(Boolean)
@@ -700,7 +757,7 @@ export function FeedbackChatView({
 				setSubscribingTo(null);
 			}
 		},
-		[lastResponse]
+		[submission]
 	);
 	const subscribeToIssueRef = useRef<typeof subscribeToIssue | null>(null);
 	subscribeToIssueRef.current = subscribeToIssue;
@@ -737,6 +794,32 @@ export function FeedbackChatView({
 			}
 		},
 		[attachments.length]
+	);
+
+	// Chromium names raw clipboard bitmap data "image.png", so every pasted
+	// screenshot would be listed (and titled in the issue) under the same name.
+	// Those get a timestamped name; a real file copied from Finder or Explorer
+	// keeps its own.
+	const handlePaste = useCallback(
+		(e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+			const images = Array.from(e.clipboardData.items)
+				.filter((item) => item.kind === 'file' && item.type.startsWith('image/'))
+				.map((item) => item.getAsFile())
+				.filter((f): f is File => f != null);
+			if (images.length === 0) return;
+			// The image is the paste; don't let a text flavor riding along with it
+			// (a file name, an image URL) land in the message as well.
+			e.preventDefault();
+			const stamp = fileTimestampSlug();
+			const named = images.map((file, i) => {
+				if (file.name && !/^image\.[a-z0-9]+$/i.test(file.name)) return file;
+				const ext = file.type.split('/')[1]?.split('+')[0] || 'png';
+				const suffix = images.length > 1 ? `-${i + 1}` : '';
+				return new File([file], `screenshot-${stamp}${suffix}.${ext}`, { type: file.type });
+			});
+			void addFiles(named);
+		},
+		[addFiles]
 	);
 
 	const removeAttachment = useCallback((id: string) => {
@@ -815,6 +898,7 @@ export function FeedbackChatView({
 	const handleKeyDown = useCallback(
 		(e: React.KeyboardEvent) => {
 			if (e.key === 'Enter' && !e.shiftKey) {
+				if (isImeComposing(e)) return;
 				e.preventDefault();
 				sendMessage();
 			}
@@ -1158,6 +1242,25 @@ export function FeedbackChatView({
 						</div>
 					)}
 
+					{submitWarnings.length > 0 && (
+						<ul
+							className="text-xs text-left space-y-1 px-3 py-2 rounded-lg border w-full"
+							style={{
+								borderColor: `${theme.colors.warning}40`,
+								backgroundColor: `${theme.colors.warning}10`,
+								color: theme.colors.warning,
+							}}
+							data-testid="feedback-submit-warnings"
+						>
+							{submitWarnings.map((warning) => (
+								<li key={warning} className="flex items-start gap-1.5">
+									<AlertCircle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+									<span>{warning}</span>
+								</li>
+							))}
+						</ul>
+					)}
+
 					<button
 						type="button"
 						onClick={onCancel}
@@ -1368,16 +1471,37 @@ export function FeedbackChatView({
 							{isSavingDraft ? <Spinner size={12} /> : <Save className="w-3 h-3" />}
 							{draftSaved ? 'Saved' : 'Save draft'}
 						</button>
-						{isReady && (
+						{/* Submitting is never gated on understanding: once the user has said
+						    anything, "Submit now" files what has been gathered so far, even
+						    while the agent is still mid-turn. */}
+						{submission && (
 							<button
 								type="button"
 								onClick={searchAndSubmit}
-								disabled={isLoading || step === 'submitting'}
-								className="flex items-center gap-1.5 px-3 py-1 rounded text-xs font-bold transition-colors hover:opacity-90 disabled:opacity-40 shrink-0"
-								style={{ backgroundColor: theme.colors.success, color: '#000' }}
+								disabled={step === 'submitting'}
+								data-testid="feedback-submit"
+								className="flex items-center gap-1.5 px-3 py-1 rounded text-xs font-bold transition-colors hover:opacity-90 disabled:opacity-40 shrink-0 border"
+								style={
+									isReady
+										? {
+												backgroundColor: theme.colors.success,
+												borderColor: theme.colors.success,
+												color: '#000',
+											}
+										: {
+												backgroundColor: 'transparent',
+												borderColor: theme.colors.accent,
+												color: theme.colors.accent,
+											}
+								}
+								title={
+									isReady
+										? 'File this as a GitHub issue'
+										: 'File the issue now with what has been gathered so far. You do not have to answer every question.'
+								}
 							>
 								{step === 'submitting' ? <Spinner size={12} /> : <Check className="w-3 h-3" />}
-								Submit Feedback
+								{isReady ? 'Submit Feedback' : 'Submit now'}
 							</button>
 						)}
 					</div>
@@ -1402,53 +1526,6 @@ export function FeedbackChatView({
 							}}
 						/>
 					</div>
-					{/* Which account answers, with an override. Built from the user's own
-				    agents, so someone who switches accounts per agent can see and
-				    change which login this chat uses. */}
-					{accounts.length > 0 && (
-						<div
-							className="flex items-center gap-2 mt-2 text-2xs min-w-0"
-							style={{ color: theme.colors.textDim }}
-						>
-							<span className="shrink-0">Running as</span>
-							<select
-								value={activeAccountKey ?? ''}
-								onChange={(e) => selectAccount(e.target.value)}
-								disabled={isLoading || step === 'submitting'}
-								data-testid="feedback-account-picker"
-								aria-label="Account the feedback chat runs as"
-								className="min-w-0 max-w-[60%] px-1.5 py-0.5 rounded border bg-transparent outline-none cursor-pointer disabled:opacity-60"
-								style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
-							>
-								{accounts.map((account) => (
-									<option
-										key={account.key}
-										value={account.key}
-										disabled={!isFeedbackAccountUsable(account)}
-										style={{ backgroundColor: theme.colors.bgSidebar }}
-									>
-										{account.label} -{' '}
-										{failedAccounts.has(account.key)
-											? 'failed'
-											: describeFeedbackAccountStatus(account)}
-										{account.agentNames.length > 0
-											? ` (${account.agentNames.length} agent${account.agentNames.length === 1 ? '' : 's'})`
-											: ''}
-									</option>
-								))}
-							</select>
-							{activeAccount && (
-								<span
-									className="truncate"
-									title={failedAccounts.get(activeAccount.key) ?? activeAccount.statusDetail}
-								>
-									{failedAccounts.has(activeAccount.key)
-										? 'last turn failed'
-										: activeAccount.statusDetail}
-								</span>
-							)}
-						</div>
-					)}
 				</div>
 
 				{/* ── MIDDLE: Scrollable messages ── */}
@@ -1665,7 +1742,7 @@ export function FeedbackChatView({
 								<ImagePlus className="w-4 h-4" style={{ color: theme.colors.textDim }} />
 								<div className="text-left">
 									<p className="text-xs font-semibold" style={{ color: theme.colors.textDim }}>
-										Drag screenshots here or click to browse
+										Drag or paste screenshots here, or click to browse
 									</p>
 									<p className="text-2xs" style={{ color: theme.colors.textDim, opacity: 0.7 }}>
 										PNG, JPG, GIF, or WebP. Up to {MAX_ATTACHMENTS} images, 10 MB each.
@@ -1772,6 +1849,20 @@ export function FeedbackChatView({
 								{traceError || submitError}
 							</p>
 						)}
+						{submitWarnings.length > 0 && (
+							<ul
+								className="text-2xs space-y-0.5"
+								style={{ color: theme.colors.warning }}
+								data-testid="feedback-submit-warnings"
+							>
+								{submitWarnings.map((warning) => (
+									<li key={warning} className="flex items-start gap-1">
+										<AlertCircle className="w-3 h-3 mt-0.5 shrink-0" />
+										<span>{warning}</span>
+									</li>
+								))}
+							</ul>
+						)}
 						{submitError && ghLoginRetry && (
 							<button
 								type="button"
@@ -1804,10 +1895,13 @@ export function FeedbackChatView({
 								value={inputValue}
 								onChange={(e) => setInputValue(e.target.value)}
 								onKeyDown={handleKeyDown}
+								onPaste={handlePaste}
 								placeholder={
 									isReady
 										? 'Add more details, or click Submit...'
-										: 'Describe your issue or idea...'
+										: submission
+											? 'Answer, or click Submit now to file what you have...'
+											: 'Describe your issue or idea...'
 								}
 								disabled={step === 'submitting'}
 								rows={1}
@@ -1828,12 +1922,13 @@ export function FeedbackChatView({
 							>
 								{isLoading ? <Spinner size={16} /> : <Send className="w-4 h-4" />}
 							</button>
-							{/* Submit button - appears when ready */}
+							{/* Submit button - only once the agent has enough; "Submit now" in
+							    the header covers every point before that. */}
 							{isReady && (
 								<button
 									type="button"
 									onClick={searchAndSubmit}
-									disabled={isLoading || step === 'submitting'}
+									disabled={step === 'submitting'}
 									className="flex items-center gap-1 px-2.5 py-1.5 rounded text-xs font-bold transition-colors hover:opacity-90 disabled:opacity-40 shrink-0"
 									style={{ backgroundColor: theme.colors.success, color: '#000' }}
 									title="Submit feedback as GitHub issue"
@@ -1848,6 +1943,59 @@ export function FeedbackChatView({
 							)}
 						</div>
 					</div>
+					{/* Which account answers, with an override. Built from the user's own
+				    agents, so someone who switches accounts per agent can see and
+				    change which login this chat uses. */}
+					{accounts.length > 0 && (
+						<div
+							className="flex items-center gap-2 mt-2 text-2xs min-w-0"
+							data-testid="feedback-running-as"
+							style={{ color: theme.colors.textDim }}
+						>
+							<span className="shrink-0">Running as</span>
+							<select
+								value={activeAccountKey ?? ''}
+								onChange={(e) => selectAccount(e.target.value)}
+								// Stays live while a turn runs: sendTurn snapshots the account
+								// before it spawns, so a pick here applies from the next turn.
+								// Disabling it mid-turn left a pointer cursor on a control that
+								// ignored every click.
+								disabled={step === 'submitting'}
+								title={isLoading ? 'Applies from the next message' : undefined}
+								data-testid="feedback-account-picker"
+								aria-label="Account the feedback chat runs as"
+								className="min-w-0 max-w-[60%] px-1.5 py-0.5 rounded border bg-transparent outline-none cursor-pointer disabled:cursor-not-allowed disabled:opacity-60"
+								style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
+							>
+								{accounts.map((account) => (
+									<option
+										key={account.key}
+										value={account.key}
+										disabled={!isFeedbackAccountUsable(account)}
+										style={{ backgroundColor: theme.colors.bgSidebar }}
+									>
+										{account.label} -{' '}
+										{failedAccounts.has(account.key)
+											? 'failed'
+											: describeFeedbackAccountStatus(account)}
+										{account.agentNames.length > 0
+											? ` (${account.agentNames.length} agent${account.agentNames.length === 1 ? '' : 's'})`
+											: ''}
+									</option>
+								))}
+							</select>
+							{activeAccount && (
+								<span
+									className="truncate"
+									title={failedAccounts.get(activeAccount.key) ?? activeAccount.statusDetail}
+								>
+									{failedAccounts.has(activeAccount.key)
+										? 'last turn failed'
+										: activeAccount.statusDetail}
+								</span>
+							)}
+						</div>
+					)}
 				</div>
 			</div>
 		);

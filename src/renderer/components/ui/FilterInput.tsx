@@ -33,6 +33,7 @@ import React, { forwardRef, useCallback } from 'react';
 import { Search, X } from 'lucide-react';
 import type { Theme } from '../../types';
 import { GhostIconButton } from './GhostIconButton';
+import { isImeComposing } from '../../utils/ime';
 
 export interface FilterInputProps {
 	theme: Theme;
@@ -46,8 +47,9 @@ export interface FilterInputProps {
 	/** Native tooltip / accessible label for the input. */
 	title?: string;
 	ariaLabel?: string;
-	/** Width of the whole control in px. Defaults to 200. */
-	width?: number;
+	/** Width of the whole control: px, or a CSS length such as `'100%'` to fill
+	 *  its container. Defaults to 200. */
+	width?: number | string;
 	/** Focus the input on mount. */
 	autoFocus?: boolean;
 	className?: string;
@@ -75,7 +77,7 @@ export const FilterInput = forwardRef<HTMLInputElement, FilterInputProps>(functi
 		(e: React.KeyboardEvent<HTMLInputElement>) => {
 			// Escape clears the filter first; only an already-empty box lets the
 			// key through to whatever layer owns the surface.
-			if (e.key === 'Escape' && value) {
+			if (e.key === 'Escape' && value && !isImeComposing(e)) {
 				e.preventDefault();
 				e.stopPropagation();
 				onChange('');

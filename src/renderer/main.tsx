@@ -4,14 +4,22 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import * as Sentry from '@sentry/electron/renderer';
 import { shouldDropSentryEvent } from '../shared/sentryFilters';
+import { isExpectedBridgeError } from '../shared/bridgeError';
+import { sentryUserForInstallation } from '../shared/sentryContext';
 import MaestroConsole from './App';
 import { CadenzaHudRoot } from './cadenzaHud';
+import { QuickChatRoot } from './quickChat/QuickChatRoot';
+import {
+	FLOATING_WIDGET_QUERY_PARAM,
+	FloatingWidgetRoot,
+} from './floatingWidget/FloatingWidgetRoot';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LayerStackProvider } from './contexts/LayerStackContext';
 // ToastProvider removed - notification state now managed by notificationStore (Zustand)
 // ModalProvider removed - modal state now managed by modalStore (Zustand)
 import { WizardProvider } from './components/Wizard';
 import { logger } from './utils/logger';
+import { installMotionPause } from './utils/motionPause';
 import './index.css';
 
 // Initialize Sentry for renderer process
@@ -30,9 +38,21 @@ const initSentry = async () => {
 		// un-provisioned build already has nowhere to send events - this check just makes
 		// that explicit instead of relying on the IPC channel being absent.
 		if (crashReportingEnabled && !isDevelopment && __CRASH_REPORTING_BUILD__) {
+			// The install GUID main generates on first run. It becomes `user.id` so
+			// Sentry counts affected installs (its Users column was always 0); main
+			// sets the same id, this keeps the renderer's own scope in agreement. A
+			// failed read only costs the id, never crash reporting itself.
+			const installationId = await Promise.resolve(
+				window.maestro?.settings?.get('installationId')
+			).catch(() => undefined);
 			Sentry.init({
 				// Set release version for filtering errors by app version
 				release: __APP_VERSION__,
+				initialScope: {
+					user: sentryUserForInstallation(
+						typeof installationId === 'string' ? installationId : undefined
+					),
+				},
 				// Only send errors, not performance data
 				tracesSampleRate: 0,
 				// PERF: drop console breadcrumbs. Sentry's default Breadcrumbs
@@ -68,6 +88,10 @@ initSentry();
 
 // Set up global error handlers for uncaught exceptions in renderer process
 window.addEventListener('error', (event: ErrorEvent) => {
+	if (isExpectedBridgeError(event.error ?? event.message)) {
+		event.preventDefault();
+		return;
+	}
 	logger.error(`Uncaught Error: ${event.message}`, 'UncaughtError', {
 		filename: event.filename,
 		lineno: event.lineno,
@@ -89,6 +113,10 @@ window.addEventListener('error', (event: ErrorEvent) => {
 });
 
 window.addEventListener('unhandledrejection', (event: PromiseRejectionEvent) => {
+	if (isExpectedBridgeError(event.reason)) {
+		event.preventDefault();
+		return;
+	}
 	logger.error(
 		`Unhandled Promise Rejection: ${event.reason?.message || String(event.reason)}`,
 		'UnhandledRejection',
@@ -111,8 +139,40 @@ window.addEventListener('unhandledrejection', (event: PromiseRejectionEvent) => 
 // always-on-top child window with `?cadenzaHud`. Render just the floating
 // cadenza cards - no app chrome, no providers the cards don't need.
 const isCadenzaHud = new URLSearchParams(window.location.search).has('cadenzaHud');
+// Quick Chat mode: the hotkey-summoned floating chat window, loaded with
+// `?quickChat`. Renders only the chat view; the conversation runs in the app
+// window that owns the agent.
+const isQuickChat = new URLSearchParams(window.location.search).has('quickChat');
+// Floating widget mode: a desktop-level widget window (the Throughput Gauge,
+// the media player), loaded with `?floatingWidget=<id>`. Renders only that
+// widget's card; FloatingWidgetRoot refuses an id it does not know.
+const isFloatingWidget = new URLSearchParams(window.location.search).has(
+	FLOATING_WIDGET_QUERY_PARAM
+);
 
-if (isCadenzaHud) {
+if (isFloatingWidget) {
+	document.documentElement.classList.add('floating-widget-window');
+	document.body.classList.add('floating-widget-window');
+	document.getElementById('initial-splash')?.remove();
+	ReactDOM.createRoot(document.getElementById('root')!).render(
+		<React.StrictMode>
+			<ErrorBoundary>
+				<FloatingWidgetRoot />
+			</ErrorBoundary>
+		</React.StrictMode>
+	);
+} else if (isQuickChat) {
+	document.documentElement.classList.add('quick-chat-window');
+	document.body.classList.add('quick-chat-window');
+	document.getElementById('initial-splash')?.remove();
+	ReactDOM.createRoot(document.getElementById('root')!).render(
+		<React.StrictMode>
+			<ErrorBoundary>
+				<QuickChatRoot />
+			</ErrorBoundary>
+		</React.StrictMode>
+	);
+} else if (isCadenzaHud) {
 	document.documentElement.classList.add('cadenza-hud');
 	document.body.classList.add('cadenza-hud');
 	// The static loading splash (index.html) is hidden by the full App on ready,
@@ -126,6 +186,8 @@ if (isCadenzaHud) {
 		</React.StrictMode>
 	);
 } else {
+	// App windows only: floating widgets are meant to be watched unfocused.
+	installMotionPause(window);
 	ReactDOM.createRoot(document.getElementById('root')!).render(
 		<React.StrictMode>
 			<ErrorBoundary>

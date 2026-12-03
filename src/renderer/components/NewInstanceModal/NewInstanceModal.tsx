@@ -1,10 +1,20 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Folder, AlertTriangle } from 'lucide-react';
-import type { AdditionalDirectory, AgentConfig, Session, ToolType } from '../../types';
-import type { SshRemoteConfig, AgentSshRemoteConfig } from '../../../shared/types';
+import type { AdditionalDirectory, AgentConfig, AITab, Session, ToolType } from '../../types';
+import type {
+	SshRemoteConfig,
+	AgentSshRemoteConfig,
+	AgentDiscoveryRequest,
+} from '../../../shared/types';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
+import {
+	pathPickerRemoteId,
+	pickDirectory,
+	UNRESOLVED_REMOTE_MESSAGE,
+	usePathPickerStore,
+} from '../../services/pathPicker';
 import { validateNewSession } from '../../utils/sessionValidation';
-import { isAdaptiveModeDefaultOn, resilienceEnabled } from '../../../shared/agentConstants';
+import { isAdaptiveModeDefaultOn } from '../../../shared/agentConstants';
 import { normalizeAdditionalDirectories } from '../../../shared/additionalDirectories';
 import { getBasename } from '../../../shared/formatters';
 import { FormInput } from '../ui/FormInput';
@@ -15,21 +25,35 @@ import { SshRemoteSelector } from '../shared/SshRemoteSelector';
 import { ThemedSelect } from '../shared/ThemedSelect';
 import { useSessionStore } from '../../stores/sessionStore';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
+import { isImeComposing } from '../../utils/ime';
 import type { AgentDebugInfo, NewInstanceModalProps } from './types';
 import { SUPPORTED_AGENTS, NEW_SESSION_MESSAGE_MAX_LENGTH } from './types';
 import { useRemotePathValidation } from '../../hooks/agent/useRemotePathValidation';
 import { NudgeMessageField } from './NudgeMessageField';
 import { RemotePathStatus } from './RemotePathStatus';
+import type { RemotePathValidationState } from './types';
 import { AgentPickerGrid } from './AgentPickerGrid';
 import {
 	filterToAvailableProviders,
 	providerLocationLabel,
 } from '../../utils/providerAvailability';
 import { logger } from '../../utils/logger';
+import type { CodexTransport } from '../../../shared/codexTransport';
+import type { HarnessControlMode } from '../../../shared/maestro-lib/providers/native-control';
 import { getEffortConfigKey, readEffortFromConfig } from '../../utils/agentEffort';
 import { gitService } from '../../services/git';
 import { withBlankEnvVarRow } from '../../../shared/envVarCatalog';
+import { buildDuplicateAgentInput } from '../../../shared/newAgentRecord';
+import { useAgentModelEffortOptions } from '../../hooks/agent/useAgentModelEffortOptions';
+import { resolveTabPermissionMode } from '../../../shared/agentMetadata';
 
+/** The path-status row for an SSH draft whose remote is not chosen yet. */
+const UNRESOLVED_PATH_STATUS: RemotePathValidationState = {
+	checking: false,
+	valid: false,
+	isDirectory: false,
+	error: UNRESOLVED_REMOTE_MESSAGE,
+};
 export function NewInstanceModal({
 	isOpen,
 	onClose,
@@ -39,8 +63,10 @@ export function NewInstanceModal({
 	sourceSession,
 	presetGroupId,
 	presetWorkingDir,
+	presetSshRemoteId,
 }: NewInstanceModalProps) {
 	const [agents, setAgents] = useState<AgentConfig[]>([]);
+	const [detectedSshRemoteId, setDetectedSshRemoteId] = useState<string | null>();
 	const [selectedAgent, setSelectedAgent] = useState('');
 	const [expandedAgent, setExpandedAgent] = useState<string | null>(null);
 	const [showAllProviders, setShowAllProviders] = useState(false);
@@ -50,6 +76,7 @@ export function NewInstanceModal({
 	const [nudgeMessage, setNudgeMessage] = useState('');
 	const [newSessionMessage, setNewSessionMessage] = useState('');
 	const [loading, setLoading] = useState(true);
+	const [readyDraftSource, setReadyDraftSource] = useState<string | null>();
 	const [refreshingAgent, setRefreshingAgent] = useState<string | null>(null);
 	const [debugInfo, setDebugInfo] = useState<AgentDebugInfo | null>(null);
 	const [homeDir, setHomeDir] = useState<string>('');
@@ -73,6 +100,13 @@ export function NewInstanceModal({
 	// Codex automatic usage resets, per provider. Defaults OFF - unlike the
 	// resilience toggles above, spending a reset credit is irreversible.
 	const [codexAutoResetByAgent, setCodexAutoResetByAgent] = useState<Record<string, boolean>>({});
+	// Codex transport, per provider. Absent means the default (app-server).
+	const [codexTransportByAgent, setCodexTransportByAgent] = useState<
+		Partial<Record<string, CodexTransport>>
+	>({});
+	const [harnessControlModeByAgent, setHarnessControlModeByAgent] = useState<
+		Record<string, HarnessControlMode>
+	>({});
 	const [agentConfigs, setAgentConfigs] = useState<Record<string, Record<string, any>>>({});
 	const [availableModels, setAvailableModels] = useState<Record<string, string[]>>({});
 	const [loadingModels, setLoadingModels] = useState<Record<string, boolean>>({});
@@ -100,6 +134,16 @@ export function NewInstanceModal({
 	const groups = useSessionStore((s) => s.groups);
 
 	const nameInputRef = useRef<HTMLInputElement>(null);
+	const agentLoadSequence = useRef(0);
+	const initialSeedPending = useRef(false);
+	/**
+	 * The open's seeding finished (configs loaded, the draft marked ready). A first load that stops
+	 * early (its SSH remote is offline) leaves this false, so the redetect for the next remote the
+	 * user picks finishes the seeding instead of only refreshing availability.
+	 */
+	const initialSeedDone = useRef(false);
+	/** The duplicate source the open's seeding was started with, for a redetect that finishes it. */
+	const seedSource = useRef<Session | undefined>(undefined);
 
 	// Fetch home directory on mount for tilde expansion
 	useEffect(() => {
@@ -157,6 +201,15 @@ export function NewInstanceModal({
 		return config?.enabled && !!config?.remoteId;
 	}, [selectedAgent, agentSshRemoteConfigs]);
 
+	// An SSH draft with no remote chosen yet (a duplicate of such an agent): its path lives on no
+	// machine Maestro can check, so the status row says so instead of checking this disk.
+	const isSshRemoteUnresolved = useMemo(() => {
+		const config = selectedAgent
+			? agentSshRemoteConfigs[selectedAgent]
+			: agentSshRemoteConfigs['_pending_'];
+		return !!config?.enabled && !config?.remoteId;
+	}, [selectedAgent, agentSshRemoteConfigs]);
+
 	// Get SSH remote host for display (moved up for use in validation)
 	// Also works with pending config when no agent is selected
 	const sshRemoteHost = useMemo(() => {
@@ -169,23 +222,49 @@ export function NewInstanceModal({
 		return remote?.host;
 	}, [isSshEnabled, selectedAgent, agentSshRemoteConfigs, sshRemotes]);
 
-	// Validate remote path when SSH is enabled (debounced)
+	// Validate the path (debounced) where the agent will run: on the SSH remote, or on this
+	// machine (with `~` expanded here, as the agent's spawn cwd is). Edit Agent checks a local
+	// path the same way, so the status row under the field reads the same in every mode.
 	const remotePathValidation = useRemotePathValidation({
 		isSshEnabled: !!isSshEnabled,
-		path: workingDir,
+		validateLocal: !isSshRemoteUnresolved,
+		path: isSshEnabled ? workingDir : expandTilde(workingDir.trim()),
 		sshRemoteId: (agentSshRemoteConfigs[selectedAgent] || agentSshRemoteConfigs['_pending_'])
 			?.remoteId,
 	});
 
 	// Define handlers first before they're used in effects
-	const loadAgents = async (source?: Session, sshRemoteId?: string) => {
+	const loadAgents = async (requestedSource?: Session, sshRemoteId?: string, redetect = false) => {
+		if (!redetect) {
+			initialSeedDone.current = false;
+			seedSource.current = requestedSource;
+		}
+		// A redetect before the seeding finished picks the seeding up where it stopped.
+		const resumingSeed = redetect && !initialSeedDone.current;
+		const source = resumingSeed ? seedSource.current : requestedSource;
+		const sourceSshConfig: AgentSshRemoteConfig | undefined =
+			source?.sessionSshRemoteConfig ??
+			(source?.sshRemoteId ? { enabled: true, remoteId: source.sshRemoteId } : undefined);
+		// A redetect names the remote the user picked (none: this machine); only an open's seeding
+		// falls back to the source's.
+		const selectedSshRemoteId = redetect
+			? sshRemoteId
+			: (sshRemoteId ??
+				(sourceSshConfig?.enabled ? (sourceSshConfig.remoteId ?? undefined) : undefined));
+		const sequence = ++agentLoadSequence.current;
+		if (!redetect) {
+			initialSeedPending.current = true;
+			setReadyDraftSource(undefined);
+		}
 		setLoading(true);
+		setRefreshingAgent(null);
 		setSshConnectionError(null);
 		try {
-			const detectedAgents = await window.maestro.agents.detect(sshRemoteId);
+			const detectedAgents = await window.maestro.agents.detect(selectedSshRemoteId);
+			if (sequence !== agentLoadSequence.current) return;
 
 			// Check if all agents have connection errors (indicates SSH connection failure)
-			if (sshRemoteId) {
+			if (selectedSshRemoteId) {
 				const connectionErrors = detectedAgents
 					.filter((a: AgentConfig) => !a.hidden)
 
@@ -207,12 +286,15 @@ export function NewInstanceModal({
 			}
 
 			setAgents(detectedAgents);
+			setDetectedSshRemoteId(selectedSshRemoteId ?? null);
+			// A host change refreshes availability, not the user's draft selections.
+			if (redetect && !resumingSeed) return;
 
 			// Per-agent config (path, args, env vars) starts empty - each agent gets its own config
 			// No provider-level loading - config is set per-agent during creation
-			// Only reset if NOT duplicating (source session will provide values)
-			// Also preserve SSH configs when re-detecting (sshRemoteId is provided during re-detection)
-			if (!source && !sshRemoteId) {
+			// Only reset if NOT duplicating (source session will provide values).
+			// A remote seeded at open (presetSshRemoteId) keeps its SSH config.
+			if (!source) {
 				setCustomAgentPaths({});
 				setCustomAgentArgs({});
 				setCustomAgentEnvVars({});
@@ -221,7 +303,7 @@ export function NewInstanceModal({
 				setMaestroPPathByAgent({});
 				setRetryAvailabilityByAgent({});
 				setRetryTokenByAgent({});
-				setAgentSshRemoteConfigs({});
+				if (!selectedSshRemoteId) setAgentSshRemoteConfigs({});
 			}
 
 			// Load configurations for all agents (model, contextWindow - these are provider-level)
@@ -232,43 +314,48 @@ export function NewInstanceModal({
 
 			for (const agent of detectedAgents) {
 				const config = await window.maestro.agents.getConfig(agent.id);
-				configs[agent.id] = config;
+				if (sequence !== agentLoadSequence.current) return;
+				configs[agent.id] = { ...config };
 
 				// Extract per-agent settings from the loaded config
 				// Local detection validates and recovers rotating binary paths. SSH paths
 				// belong to the remote host and must not be validated against the local filesystem.
-				const customPath = sshRemoteId ? config.customPath : agent.customPath;
+				const customPath = selectedSshRemoteId ? config.customPath : agent.customPath;
 				if (customPath) {
 					paths[agent.id] = customPath;
 				}
 				if (config.customArgs) {
 					args[agent.id] = config.customArgs;
 				}
-				if (config.customEnvVars && Object.keys(config.customEnvVars).length > 0) {
-					envVars[agent.id] = config.customEnvVars;
+				if (config.customEnvVars) {
+					envVars[agent.id] = { ...config.customEnvVars };
 				}
 			}
 
+			// What a duplicate inherits is decided by the shared carry-over rules,
+			// the same ones `maestro-cli duplicate-agent` uses.
+			const duplicate = source ? buildDuplicateAgentInput(source) : undefined;
+
 			// If duplicating, merge source session config values into loaded configs
-			if (source) {
-				const sourceConfig: Record<string, any> = { ...configs[source.toolType] };
-				if (source.customModel) {
-					sourceConfig.model = source.customModel;
+			if (duplicate) {
+				const sourceConfig: Record<string, any> = { ...configs[duplicate.toolType] };
+				// Preserve inheritance, not a snapshot of today's provider defaults.
+				sourceConfig.model = duplicate.customModel ?? '';
+				if (duplicate.customContextWindow) {
+					sourceConfig.contextWindow = duplicate.customContextWindow;
 				}
-				if (source.customContextWindow) {
-					sourceConfig.contextWindow = source.customContextWindow;
+				if (duplicate.customProviderPath) {
+					sourceConfig.providerPath = duplicate.customProviderPath;
 				}
-				if (source.customProviderPath) {
-					sourceConfig.providerPath = source.customProviderPath;
-				}
-				if (source.customEffort) {
-					// Agents use either `effort` (Claude Code) or `reasoningEffort` (Codex,
-					// Copilot-CLI, Factory Droid). Pick whichever key the source agent
-					// actually defines so the value round-trips through the modal.
-					const sourceAgent = detectedAgents.find((a: AgentConfig) => a.id === source.toolType);
-					sourceConfig[getEffortConfigKey(sourceAgent)] = source.customEffort;
-				}
-				configs[source.toolType] = sourceConfig;
+				// Agents use either `effort` (Claude Code) or `reasoningEffort` (Codex,
+				// Copilot-CLI, Factory Droid). Pick whichever key the source agent
+				// actually defines so the value round-trips through the modal, and
+				// carry an unset effort as unset rather than today's provider default.
+				const sourceAgent = detectedAgents.find((a: AgentConfig) => a.id === duplicate.toolType);
+				delete sourceConfig.effort;
+				delete sourceConfig.reasoningEffort;
+				sourceConfig[getEffortConfigKey(sourceAgent)] = duplicate.customEffort ?? '';
+				configs[duplicate.toolType] = sourceConfig;
 			}
 
 			setAgentConfigs(configs);
@@ -278,9 +365,9 @@ export function NewInstanceModal({
 
 			// Select first available non-hidden agent (or source agent if duplicating)
 			// (hidden agents like 'terminal' should never be auto-selected)
-			if (source) {
-				setSelectedAgent(source.toolType);
-			} else if (!sshRemoteId) {
+			if (duplicate) {
+				setSelectedAgent(duplicate.toolType);
+			} else if (!selectedSshRemoteId) {
 				// Only auto-select on initial load, not on SSH remote re-detection
 				const firstAvailable = detectedAgents.find((a: AgentConfig) => a.available && !a.hidden);
 				if (firstAvailable) {
@@ -289,101 +376,97 @@ export function NewInstanceModal({
 			}
 
 			// Pre-fill form fields AFTER agents are loaded (ensures no race condition)
-			if (source) {
-				// For an SSH agent the field must show the REMOTE directory the agent
-				// actually runs in. A CLI-created agent (`create-agent --ssh-cwd`) keeps
-				// a local placeholder in `cwd` and the real path in the override, so the
-				// override is what the copy should start from. The value on screen is
-				// then the single source for the new agent's cwd AND its override.
-				handleWorkingDirChange(
-					(source.sessionSshRemoteConfig?.enabled &&
-						source.sessionSshRemoteConfig.workingDirOverride) ||
-						source.cwd
-				);
-				// Clone the grants, don't alias them - the rows are edited in place and
-				// would otherwise mutate the source agent's persisted array.
-				setAdditionalDirectories((source.additionalDirectories ?? []).map((d) => ({ ...d })));
-				setInstanceName(`${source.name} (Copy)`);
-				setNudgeMessage(source.nudgeMessage || '');
-				setNewSessionMessage(source.newSessionMessage || '');
+			if (duplicate) {
+				const toolType = duplicate.toolType;
+				// For an SSH agent this is the REMOTE directory it runs in; the value on
+				// screen is then the single source for the copy's cwd AND its override.
+				handleWorkingDirChange(duplicate.cwd);
+				// Already a clone: the rows are edited in place.
+				setAdditionalDirectories(duplicate.additionalDirectories);
+				setInstanceName(duplicate.name);
+				setNudgeMessage(duplicate.nudgeMessage ?? '');
+				setNewSessionMessage(duplicate.newSessionMessage ?? '');
 
 				// Pre-fill custom agent configuration
-				setCustomAgentPaths((prev) => ({
-					...prev,
-					[source.toolType]: source.customPath || '',
-				}));
-				setCustomAgentArgs((prev) => ({
-					...prev,
-					[source.toolType]: source.customArgs || '',
-				}));
-				setCustomAgentEnvVars((prev) => ({
-					...prev,
-					[source.toolType]: source.customEnvVars || {},
-				}));
-				// Mirror the source agent's EXPLICIT Adaptive Mode choice so a duplicate
-				// inherits it. When the source never configured a token source, leave the
-				// entry unset so the duplicate falls through to the same default path as a
-				// fresh agent (see agentEnableMaestroP below) instead of pinning a falsy
-				// default as if it were an explicit "API" choice.
+				setCustomAgentPaths((prev) => ({ ...prev, [toolType]: duplicate.customPath ?? '' }));
+				setCustomAgentArgs((prev) => ({ ...prev, [toolType]: duplicate.customArgs ?? '' }));
+				// Absence inherits the provider env; a map is an override, an empty
+				// one included (it clears an inherited account such as GROK_HOME), so
+				// it is read from the source rather than the normalized duplicate.
+				// onCreate passes the entry through as-is.
+				const sourceEnvVars = source?.customEnvVars;
+				setCustomAgentEnvVars((prev) => {
+					const next = { ...prev };
+					if (sourceEnvVars === undefined) {
+						delete next[toolType];
+					} else {
+						next[toolType] = { ...sourceEnvVars };
+					}
+					return next;
+				});
+				// Only an EXPLICIT Adaptive Mode choice is pinned. Unset stays unset so
+				// submit falls through to the same default path as a fresh agent (see
+				// agentEnableMaestroP below) instead of pinning a falsy default as if it
+				// were an explicit "API" choice.
 				setEnableMaestroPByAgent((prev) => {
 					const next = { ...prev };
-					if (source.enableMaestroP === undefined) {
-						delete next[source.toolType];
+					if (duplicate.enableMaestroP === undefined) {
+						delete next[toolType];
 					} else {
-						next[source.toolType] = source.enableMaestroP;
+						next[toolType] = duplicate.enableMaestroP;
 					}
 					return next;
 				});
 				setMaestroPModeByAgent((prev) => ({
 					...prev,
-					[source.toolType]: source.maestroPMode ?? 'dynamic',
+					[toolType]: duplicate.maestroPMode ?? 'dynamic',
 				}));
-				setMaestroPPathByAgent((prev) => ({
-					...prev,
-					[source.toolType]: source.maestroPPath || '',
-				}));
-				// Mirror the source agent's Agent Resilience toggles (default ON).
+				setMaestroPPathByAgent((prev) => ({ ...prev, [toolType]: duplicate.maestroPPath ?? '' }));
 				setRetryAvailabilityByAgent((prev) => ({
 					...prev,
-					[source.toolType]: resilienceEnabled(source.retryOnAvailabilityErrors),
+					[toolType]: duplicate.retryOnAvailabilityErrors,
 				}));
-				setRetryTokenByAgent((prev) => ({
-					...prev,
-					[source.toolType]: resilienceEnabled(source.retryOnTokenExhaustion),
-				}));
-				// Duplicating an agent carries its automatic-reset preference too, so a
-				// copy does not silently start spending credits the original never did
-				// (and vice versa).
+				setRetryTokenByAgent((prev) => ({ ...prev, [toolType]: duplicate.retryOnTokenExhaustion }));
 				setCodexAutoResetByAgent((prev) => ({
 					...prev,
-					[source.toolType]: source.codexAutoResetOnExhaustion === true,
+					[toolType]: duplicate.codexAutoResetOnExhaustion,
+				}));
+				setCodexTransportByAgent((prev) => ({ ...prev, [toolType]: duplicate.codexTransport }));
+				setHarnessControlModeByAgent((prev) => ({
+					...prev,
+					[toolType]: duplicate.harnessControlMode ?? 'current',
 				}));
 
-				// Pre-fill SSH remote configuration if source session has it
-				if (source.sessionSshRemoteConfig?.enabled && source.sessionSshRemoteConfig?.remoteId) {
-					setAgentSshRemoteConfigs((prev) => ({
-						...prev,
-						[source.toolType]: {
-							enabled: true,
-							remoteId: source.sessionSshRemoteConfig!.remoteId!,
-							workingDirOverride: source.sessionSshRemoteConfig!.workingDirOverride,
-						},
-					}));
-				}
+				// SSH comes from the source's resolved config: a legacy session may only
+				// have an observed SSH ID, and an enabled config whose remote is
+				// unresolved stays remote (Create waits for a remote) rather than
+				// silently running the copy locally. Explicit disablement wins. The
+				// override is the copy's own directory, as in buildDuplicateAgentInput().
+				// Finishing a seeding the user moved to another remote keeps their pick.
+				const draftSshConfig = resumingSeed
+					? { enabled: !!selectedSshRemoteId, remoteId: selectedSshRemoteId ?? null }
+					: sourceSshConfig;
+				setAgentSshRemoteConfigs({
+					[toolType]: draftSshConfig?.enabled
+						? {
+								enabled: true,
+								remoteId: draftSshConfig.remoteId ?? null,
+								workingDirOverride: duplicate.cwd || undefined,
+							}
+						: { enabled: false, remoteId: null },
+				});
 			}
+			initialSeedDone.current = true;
+			setReadyDraftSource(source?.id ?? null);
 		} catch (error) {
 			logger.error('Failed to load agents:', undefined, error);
 		} finally {
-			setLoading(false);
+			if (sequence === agentLoadSequence.current) {
+				initialSeedPending.current = false;
+				setLoading(false);
+			}
 		}
 	};
-
-	const handleSelectFolder = React.useCallback(async () => {
-		const folder = await window.maestro.dialog.selectFolder();
-		if (folder) {
-			handleWorkingDirChange(folder);
-		}
-	}, [handleWorkingDirChange]);
 
 	// Resolve the SSH remote ID currently selected (pending or per-agent).
 	const effectiveSshRemoteId = useMemo(() => {
@@ -393,6 +476,32 @@ export function NewInstanceModal({
 			: agentSshRemoteConfigs['_pending_'];
 		return config?.remoteId || undefined;
 	}, [isSshEnabled, selectedAgent, agentSshRemoteConfigs]);
+
+	// Where Browse looks: this disk (`undefined`), the chosen remote, or `null` for an SSH draft
+	// with no remote resolved yet (a duplicate of such an agent). `isSshEnabled` is false for that
+	// draft, so it cannot route Browse: it would open the native dialog on the wrong machine.
+	const browseRemoteId = useMemo(
+		() =>
+			pathPickerRemoteId({
+				sessionSshRemoteConfig: selectedAgent
+					? agentSshRemoteConfigs[selectedAgent]
+					: agentSshRemoteConfigs['_pending_'],
+			}),
+		[selectedAgent, agentSshRemoteConfigs]
+	);
+
+	// Browse is the same control in every mode: the native dialog for this disk, the remote
+	// folder picker when the agent will run on an SSH remote.
+	const handleSelectFolder = React.useCallback(async () => {
+		const folder = await pickDirectory({
+			sshRemoteId: browseRemoteId,
+			title: 'Select Working Directory',
+			startPath: workingDir.trim() || undefined,
+		});
+		if (folder) {
+			handleWorkingDirChange(folder);
+		}
+	}, [browseRemoteId, workingDir, handleWorkingDirChange]);
 
 	// Debounced git repo detection - checks if the selected working dir is
 	// already a git repo so we can offer to `git init` it if not.
@@ -446,25 +555,96 @@ export function NewInstanceModal({
 		}
 	}, [workingDir, isInitializingRepo, expandTilde, effectiveSshRemoteId]);
 
-	const handleRefreshAgent = React.useCallback(async (agentId: string) => {
-		setRefreshingAgent(agentId);
-		setDebugInfo(null);
-		try {
-			const result = await window.maestro.agents.refresh(agentId);
-			setAgents(result.agents);
-			if (result.debugInfo && !result.debugInfo.available) {
-				setDebugInfo(result.debugInfo);
+	const handleRefreshAgent = React.useCallback(
+		async (agentId: string) => {
+			const sequence = ++agentLoadSequence.current;
+			setRefreshingAgent(agentId);
+			setDebugInfo(null);
+			try {
+				const result = await window.maestro.agents.refresh(agentId, effectiveSshRemoteId);
+				if (sequence !== agentLoadSequence.current) return;
+				setAgents(result.agents);
+				setDetectedSshRemoteId(effectiveSshRemoteId ?? null);
+				if (result.debugInfo && !result.debugInfo.available) {
+					setDebugInfo(result.debugInfo);
+				}
+			} catch (error) {
+				logger.error('Failed to refresh agent:', undefined, error);
+			} finally {
+				if (sequence === agentLoadSequence.current) setRefreshingAgent(null);
 			}
-		} catch (error) {
-			logger.error('Failed to refresh agent:', undefined, error);
-		} finally {
-			setRefreshingAgent(null);
-		}
-	}, []);
+		},
+		[effectiveSshRemoteId]
+	);
+
+	const [grokRefresh, setGrokRefresh] = useState(0);
+	const grokRequest = useMemo<AgentDiscoveryRequest | undefined>(() => {
+		void grokRefresh; // A completed explicit refresh invalidates the shared hook's context.
+		if (
+			!isOpen ||
+			loading ||
+			readyDraftSource !== (sourceSession?.id ?? null) ||
+			expandedAgent !== 'grok' ||
+			selectedAgent !== 'grok'
+		)
+			return;
+		const ssh = agentSshRemoteConfigs.grok;
+		const cwd = ssh?.enabled ? workingDir.trim() : expandTilde(workingDir.trim());
+		return {
+			providerId: 'grok',
+			context: {
+				kind: 'draft',
+				cwd,
+				customPath: customAgentPaths.grok?.trim() || undefined,
+				// Match onCreate: absence inherits, an empty map replaces provider env.
+				customEnvVars: customAgentEnvVars.grok,
+				model: agentConfigs.grok?.model?.trim() || undefined,
+				effort: readEffortFromConfig(agentConfigs.grok),
+				sshRemoteId: ssh?.enabled ? ssh.remoteId || undefined : undefined,
+				sessionSshRemoteConfig: ssh?.enabled
+					? { ...ssh, workingDirOverride: cwd || undefined }
+					: { enabled: false, remoteId: null },
+			},
+		};
+	}, [
+		isOpen,
+		loading,
+		readyDraftSource,
+		sourceSession?.id,
+		expandedAgent,
+		selectedAgent,
+		workingDir,
+		expandTilde,
+		customAgentPaths.grok,
+		customAgentEnvVars.grok,
+		agentConfigs.grok,
+		agentSshRemoteConfigs.grok,
+		grokRefresh,
+	]);
+	const currentGrokRequest = useRef(grokRequest);
+	currentGrokRequest.current = grokRequest;
+	useEffect(() => {
+		currentGrokRequest.current = grokRequest;
+		return () => {
+			currentGrokRequest.current = undefined;
+		};
+	}, [grokRequest]);
+	const grokOptions = useAgentModelEffortOptions(grokRequest?.providerId, grokRequest?.context);
 
 	// Load available models for an agent that supports model selection
 	const loadModelsForAgent = React.useCallback(
 		async (agentId: string, forceRefresh = false) => {
+			if (agentId === 'grok') {
+				if (!forceRefresh || !grokRequest) return;
+				try {
+					await window.maestro.agents.getModels({ ...grokRequest, forceRefresh: true });
+				} catch {
+					// The shared hook exposes unavailable status and retains manual values.
+				} finally {
+					if (currentGrokRequest.current === grokRequest) setGrokRefresh((value) => value + 1);
+				}
+				return;
+			}
 			// Check if agent supports model selection
 			const agent = agents.find((a) => a.id === agentId);
 			if (!agent?.capabilities?.supportsModelSelection) return;
@@ -482,12 +662,13 @@ export function NewInstanceModal({
 				setLoadingModels((prev) => ({ ...prev, [agentId]: false }));
 			}
 		},
-		[agents, availableModels]
+		[agents, availableModels, grokRequest]
 	);
 
 	// Load dynamic config options for an agent (e.g., effort levels, reasoning levels)
 	const loadDynamicOptionsForAgent = React.useCallback(
 		async (agentId: string) => {
+			if (agentId === 'grok') return; // The shared hook owns scoped effort discovery.
 			const agent = agents.find((a) => a.id === agentId);
 			if (!agent?.configOptions) return;
 
@@ -520,7 +701,54 @@ export function NewInstanceModal({
 		[agents, dynamicOptions]
 	);
 
+	// Check if form is valid for submission
+	const isFormValid = useMemo(() => {
+		const hasWarningThatNeedsAck = validation.warning && !directoryWarningAcknowledged;
+		const agent = agents.find((a) => a.id === selectedAgent);
+		// An explicit custom path permits saving a draft; the canonical launch
+		// path must still validate that executable before it can run.
+		const hasCustomPath = customAgentPaths[selectedAgent]?.trim();
+		const isAgentUsable = agent?.available || !!hasCustomPath;
+		// Remote path validation is informational only - don't block creation
+		// Users may want to set up agent for a remote before the path exists
+		return (
+			isOpen &&
+			!loading &&
+			!refreshingAgent &&
+			!sshConnectionError &&
+			readyDraftSource === (sourceSession?.id ?? null) &&
+			detectedSshRemoteId === (effectiveSshRemoteId ?? null) &&
+			selectedAgent &&
+			SUPPORTED_AGENTS.includes(selectedAgent) &&
+			agent &&
+			!agent.hidden &&
+			isAgentUsable &&
+			workingDir.trim() &&
+			instanceName.trim() &&
+			validation.valid &&
+			!hasWarningThatNeedsAck
+		);
+	}, [
+		isOpen,
+		loading,
+		refreshingAgent,
+		sshConnectionError,
+		readyDraftSource,
+		sourceSession?.id,
+		detectedSshRemoteId,
+		effectiveSshRemoteId,
+		selectedAgent,
+		agents,
+		workingDir,
+		instanceName,
+		validation.valid,
+		validation.warning,
+		directoryWarningAcknowledged,
+		customAgentPaths,
+	]);
+
 	const handleCreate = React.useCallback(() => {
+		if (!isFormValid) return;
 		const name = instanceName.trim();
 		if (!name) return; // Name is required
 
@@ -547,10 +775,7 @@ export function NewInstanceModal({
 		// Get per-agent config values
 		const agentCustomPath = customAgentPaths[selectedAgent]?.trim() || undefined;
 		const agentCustomArgs = customAgentArgs[selectedAgent]?.trim() || undefined;
-		const agentCustomEnvVars =
-			customAgentEnvVars[selectedAgent] && Object.keys(customAgentEnvVars[selectedAgent]).length > 0
-				? customAgentEnvVars[selectedAgent]
-				: undefined;
+		const agentCustomEnvVars = customAgentEnvVars[selectedAgent];
 		// Get model from agent config - this will become per-session
 		const agentCustomModel = agentConfigs[selectedAgent]?.model?.trim() || undefined;
 		// Get contextWindow and providerPath from agent config
@@ -611,7 +836,24 @@ export function NewInstanceModal({
 		const agentMaestroPMode = agentEnableMaestroP
 			? (maestroPModeByAgent[selectedAgent] ?? 'dynamic')
 			: undefined;
+		// Copy the source tab's effective choice, including legacy read-only state.
+		// The creation consumer refuses unsupported modes for the selected provider.
+		const permissionMode = sourceSession
+			? resolveTabPermissionMode(
+					sourceSession.aiTabs?.find((tab) => tab.id === sourceSession.activeTabId)
+				)
+			: undefined;
 
+		// Trailing optional arguments: only the ones that are set, so an ordinary
+		// create keeps its argument list.
+		const nativeControl: HarnessControlMode | undefined =
+			harnessControlModeByAgent[selectedAgent] === 'native' ? 'native' : undefined;
+		const trailingArgs: [HarnessControlMode?, AITab['permissionMode']?] =
+			permissionMode !== undefined
+				? [nativeControl, permissionMode]
+				: nativeControl
+					? [nativeControl]
+					: [];
 		onCreate(
 			selectedAgent,
 			effectiveWorkingDir,
@@ -633,7 +875,9 @@ export function NewInstanceModal({
 			retryAvailabilityByAgent[selectedAgent] ?? true,
 			retryTokenByAgent[selectedAgent] ?? true,
 			normalizeAdditionalDirectories(additionalDirectories, homeDir),
-			codexAutoResetByAgent[selectedAgent] ?? false
+			codexAutoResetByAgent[selectedAgent] ?? false,
+			codexTransportByAgent[selectedAgent],
+			...trailingArgs
 		);
 		onClose();
 
@@ -646,7 +890,11 @@ export function NewInstanceModal({
 		// Reset per-agent config for selected agent
 		setCustomAgentPaths((prev) => ({ ...prev, [selectedAgent]: '' }));
 		setCustomAgentArgs((prev) => ({ ...prev, [selectedAgent]: '' }));
-		setCustomAgentEnvVars((prev) => ({ ...prev, [selectedAgent]: {} }));
+		setCustomAgentEnvVars((prev) => {
+			const next = { ...prev };
+			delete next[selectedAgent];
+			return next;
+		});
 		// Clear the explicit override (rather than forcing false) so the agent's
 		// default (on for Claude Code) applies again on the next open.
 		setEnableMaestroPByAgent((prev) => {
@@ -678,6 +926,7 @@ export function NewInstanceModal({
 			return newConfigs;
 		});
 	}, [
+		isFormValid,
 		instanceName,
 		selectedAgent,
 		workingDir,
@@ -699,52 +948,29 @@ export function NewInstanceModal({
 		handleWorkingDirChange,
 		existingSessions,
 		selectedGroupId,
-	]);
-
-	// Check if form is valid for submission
-	const isFormValid = useMemo(() => {
-		const hasWarningThatNeedsAck = validation.warning && !directoryWarningAcknowledged;
-		const agent = agents.find((a) => a.id === selectedAgent);
-		// Agent is considered available if:
-		// 1. It was auto-detected (agent.available), OR
-		// 2. User specified a custom path for it
-		const hasCustomPath = customAgentPaths[selectedAgent]?.trim();
-		const isAgentUsable = agent?.available || !!hasCustomPath;
-		// Remote path validation is informational only - don't block creation
-		// Users may want to set up agent for a remote before the path exists
-		return (
-			selectedAgent &&
-			isAgentUsable &&
-			workingDir.trim() &&
-			instanceName.trim() &&
-			validation.valid &&
-			!hasWarningThatNeedsAck
-		);
-	}, [
-		selectedAgent,
-		agents,
-		workingDir,
-		instanceName,
-		validation.valid,
-		validation.warning,
-		directoryWarningAcknowledged,
-		customAgentPaths,
+		retryAvailabilityByAgent,
+		retryTokenByAgent,
+		codexAutoResetByAgent,
+		harnessControlModeByAgent,
+		codexTransportByAgent,
+		sourceSession,
 	]);
 
 	// Handle keyboard shortcuts via window listener (Modal stops propagation on its backdrop)
 	useEffect(() => {
 		if (!isOpen) return;
 		const handler = (e: KeyboardEvent) => {
-			// Handle Cmd+O for folder picker (disabled when SSH remote is active)
+			// The folder picker sits above this modal and owns the keyboard while it is open.
+			if (usePathPickerStore.getState().request) return;
+			// Handle Cmd+O for folder picker
 			if ((e.key === 'o' || e.key === 'O') && (e.metaKey || e.ctrlKey)) {
 				e.preventDefault();
-				if (!isSshEnabled) {
-					handleSelectFolder();
-				}
+				void handleSelectFolder();
 				return;
 			}
 			// Handle Cmd+Enter or Cmd+S for creating agent
 			if ((e.metaKey || e.ctrlKey) && (e.key === 'Enter' || e.key === 's') && !e.shiftKey) {
+				if (isImeComposing(e)) return;
 				e.preventDefault();
 				if (isFormValid) {
 					handleCreate();
@@ -753,7 +979,7 @@ export function NewInstanceModal({
 		};
 		window.addEventListener('keydown', handler, true);
 		return () => window.removeEventListener('keydown', handler, true);
-	}, [isOpen, handleSelectFolder, handleCreate, isFormValid, isSshEnabled]);
+	}, [isOpen, handleSelectFolder, handleCreate, isFormValid]);
 
 	// Sort agents: supported first, then coming soon at the bottom. Each bucket is
 	// alphabetical by the name the row renders, matching the wizard's tile strip
@@ -799,9 +1025,16 @@ export function NewInstanceModal({
 	// user has typed (issue #827).
 	useEffect(() => {
 		if (isOpen) {
+			// A folder on an SSH remote ("New Agent Here" in an SSH or hosted agent's
+			// Files panel) seeds an agent on that remote, as a local folder seeds a
+			// local one. Set before detection so the providers are probed there.
+			const seedSshRemoteId = !sourceSession && presetSshRemoteId ? presetSshRemoteId : undefined;
+			if (seedSshRemoteId) {
+				setAgentSshRemoteConfigs({ _pending_: { enabled: true, remoteId: seedSshRemoteId } });
+			}
 			// Pass sourceSession to loadAgents to handle pre-fill AFTER agents are loaded
 			// This prevents the race condition where loadAgents would overwrite pre-filled values
-			loadAgents(sourceSession);
+			loadAgents(sourceSession, seedSshRemoteId);
 			// Keep all agents collapsed by default, or expand when duplicating to show custom config
 			if (sourceSession) {
 				setExpandedAgent(sourceSession.toolType);
@@ -821,8 +1054,20 @@ export function NewInstanceModal({
 				handleWorkingDirChange(presetWorkingDir);
 				setInstanceName(getBasename(presetWorkingDir));
 			}
+		} else {
+			setReadyDraftSource(undefined);
 		}
-	}, [isOpen, sourceSession?.id, presetGroupId, presetWorkingDir, handleWorkingDirChange]);
+		return () => {
+			agentLoadSequence.current++;
+		};
+	}, [
+		isOpen,
+		sourceSession?.id,
+		presetGroupId,
+		presetWorkingDir,
+		presetSshRemoteId,
+		handleWorkingDirChange,
+	]);
 
 	// Load SSH remote configurations independently of agent detection
 	// This ensures SSH remotes are available even if agent detection fails
@@ -885,6 +1130,10 @@ export function NewInstanceModal({
 			return;
 		}
 
+		// Initial seeding may reset a previous draft's SSH choice; let that load finish
+		// before re-detecting, otherwise it cancels its own getConfig responses.
+		if (initialSeedPending.current) return;
+
 		// Only re-detect if the SSH remote ID actually changed
 		if (lastSshRemoteIdRef.current === currentSshRemoteId) {
 			return;
@@ -893,8 +1142,8 @@ export function NewInstanceModal({
 		lastSshRemoteIdRef.current = currentSshRemoteId;
 
 		// Re-run agent detection with the new SSH remote ID
-		loadAgents(undefined, currentSshRemoteId ?? undefined);
-	}, [isOpen, currentSshRemoteId]);
+		loadAgents(undefined, currentSshRemoteId ?? undefined, true);
+	}, [isOpen, currentSshRemoteId, loading]);
 
 	if (!isOpen) return null;
 
@@ -980,8 +1229,8 @@ export function NewInstanceModal({
 					maestroPPathByAgent={maestroPPathByAgent}
 					detectedMaestroPPath={detectedMaestroPPath}
 					agentConfigs={agentConfigs}
-					availableModels={availableModels}
-					loadingModels={loadingModels}
+					availableModels={{ ...availableModels, grok: grokOptions.models }}
+					loadingModels={{ ...loadingModels, grok: !!grokRequest && !grokOptions.loaded }}
 					onAgentSelect={(agentId) => setSelectedAgent(agentId)}
 					onAgentExpand={(agentId) => setExpandedAgent(agentId)}
 					onRefreshAgent={handleRefreshAgent}
@@ -1022,24 +1271,24 @@ export function NewInstanceModal({
 					onEnvVarRemove={(agentId, key) => {
 						const currentVars = { ...customAgentEnvVars[agentId] };
 						delete currentVars[key];
-						if (Object.keys(currentVars).length > 0) {
-							setCustomAgentEnvVars((prev) => ({
-								...prev,
-								[agentId]: currentVars,
-							}));
-						} else {
-							setCustomAgentEnvVars((prev) => {
-								const newVars = { ...prev };
-								delete newVars[agentId];
-								return newVars;
-							});
-						}
+						setCustomAgentEnvVars((prev) => ({ ...prev, [agentId]: currentVars }));
 					}}
 					onEnvVarAdd={(agentId) => {
 						setCustomAgentEnvVars((prev) => ({
 							...prev,
 							[agentId]: withBlankEnvVarRow(prev[agentId] ?? {}),
 						}));
+					}}
+					onEnvVarsReplace={(agentId, vars) => {
+						setCustomAgentEnvVars((prev) => {
+							const newVars = { ...prev };
+							if (Object.keys(vars).length > 0) {
+								newVars[agentId] = vars;
+							} else {
+								delete newVars[agentId];
+							}
+							return newVars;
+						});
 					}}
 					onConfigChange={(agentId, key, value) => {
 						setAgentConfigs((prev) => ({
@@ -1050,14 +1299,8 @@ export function NewInstanceModal({
 							},
 						}));
 					}}
-					onConfigBlur={(agentId, key, value) => {
-						const updatedConfig = {
-							...(agentConfigs[agentId] || {}),
-							[key]: value,
-						};
-						void window.maestro.agents.setConfig(agentId, updatedConfig).catch((error) => {
-							logger.error(`Failed to persist config for ${agentId}:`, undefined, error);
-						});
+					onConfigBlur={() => {
+						// Draft edits belong to onCreate, never the provider's shared defaults.
 					}}
 					onRefreshModels={(agentId) => loadModelsForAgent(agentId, true)}
 					onTransferPendingSshConfig={(agentId) => {
@@ -1073,14 +1316,40 @@ export function NewInstanceModal({
 						});
 					}}
 					onLoadModelsForAgent={(agentId) => loadModelsForAgent(agentId)}
-					dynamicOptions={dynamicOptions}
-					loadingDynamicOptions={loadingDynamicOptions}
+					dynamicOptions={{
+						...dynamicOptions,
+						grok: {
+							[getEffortConfigKey(agents.find((a) => a.id === 'grok'))]: grokOptions.efforts,
+						},
+					}}
+					loadingDynamicOptions={{
+						...loadingDynamicOptions,
+						grok: !!grokRequest && !grokOptions.loaded,
+					}}
 					onLoadDynamicOptionsForAgent={loadDynamicOptionsForAgent}
 					codexAutoResetByAgent={codexAutoResetByAgent}
 					onCodexAutoResetChange={(agentId, value) =>
 						setCodexAutoResetByAgent((prev) => ({ ...prev, [agentId]: value }))
 					}
+					codexTransportByAgent={codexTransportByAgent}
+					onCodexTransportChange={(agentId, value) =>
+						setCodexTransportByAgent((prev) => ({ ...prev, [agentId]: value }))
+					}
+					harnessControlModeByAgent={harnessControlModeByAgent}
+					onHarnessControlModeChange={(agentId, value) =>
+						setHarnessControlModeByAgent((prev) => ({ ...prev, [agentId]: value }))
+					}
 				/>
+
+				{expandedAgent === 'grok' && (
+					<p className="text-xs" style={{ color: theme.colors.textDim }}>
+						{grokOptions.modelStatus !== 'discovered' &&
+							'Model discovery unavailable for this configuration; enter a model manually. '}
+						{grokOptions.effortStatus !== 'discovered' &&
+							'Effort discovery unavailable; enter an effort manually. '}
+						Configured values are preserved.
+					</p>
+				)}
 
 				{/* Agent Resilience: auto-retry toggles (default ON). Sits directly
 				    under the agent provider per design. */}
@@ -1104,37 +1373,27 @@ export function NewInstanceModal({
 					label="Working Directory"
 					value={workingDir}
 					onChange={handleWorkingDirChange}
-					placeholder={
-						isSshEnabled
-							? `Enter remote path${sshRemoteHost ? ` on ${sshRemoteHost}` : ''} (e.g., /home/user/project)`
-							: 'Select directory...'
-					}
+					placeholder="Select directory..."
 					error={validation.errorField === 'directory' ? validation.error : undefined}
 					monospace
 					heightClass="p-2"
 					addon={
 						<button
-							onClick={isSshEnabled ? undefined : handleSelectFolder}
-							disabled={isSshEnabled}
-							className={`p-2 rounded border transition-colors ${isSshEnabled ? 'opacity-40 cursor-not-allowed' : 'row-hover'}`}
+							onClick={handleSelectFolder}
+							className="p-2 rounded border transition-colors row-hover"
 							style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
-							title={
-								isSshEnabled
-									? `Folder picker unavailable for SSH remote${sshRemoteHost ? ` (${sshRemoteHost})` : ''}. Enter the remote path manually.`
-									: `Browse folders (${formatShortcutKeys(['Meta', 'o'])})`
-							}
+							title={`Browse folders (${formatShortcutKeys(['Meta', 'o'])})`}
 						>
 							<Folder className="w-5 h-5" />
 						</button>
 					}
 				/>
 
-				{/* Remote path validation status (only shown when SSH is enabled) */}
-				{isSshEnabled && workingDir.trim() && (
+				{/* Path status, drawn the same way for a local and a remote directory */}
+				{workingDir.trim() && (
 					<RemotePathStatus
 						theme={theme}
-						validation={remotePathValidation}
-						remoteHost={sshRemoteHost}
+						validation={isSshRemoteUnresolved ? UNRESOLVED_PATH_STATUS : remotePathValidation}
 					/>
 				)}
 
@@ -1220,7 +1479,7 @@ export function NewInstanceModal({
 					theme={theme}
 					directories={additionalDirectories}
 					onChange={setAdditionalDirectories}
-					disableBrowse={isSshEnabled}
+					sshRemoteId={browseRemoteId}
 					nativelyEnforced={
 						!!agents.find((a) => a.id === selectedAgent)?.capabilities
 							?.supportsAdditionalDirectories

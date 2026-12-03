@@ -621,6 +621,36 @@ describe('SendToAgentModal', () => {
 		});
 	});
 
+	describe('source agent as target', () => {
+		it('lists the source agent and sends the context to it', async () => {
+			const sourceSession = createMockSession({ name: 'Emmett' });
+			renderWithLayerStack(
+				<SendToAgentModal
+					theme={testTheme}
+					isOpen={true}
+					sourceSession={sourceSession}
+					sourceTabId="tab-1"
+					allSessions={[sourceSession]}
+					onClose={mockOnClose}
+					onSend={mockOnSend}
+				/>
+			);
+
+			const row = screen.getByText('Emmett').closest('button')!;
+			expect(row).not.toBeDisabled();
+			expect(screen.getByText('This agent')).toBeInTheDocument();
+
+			fireEvent.click(row);
+			fireEvent.click(screen.getByRole('button', { name: /send to session/i }));
+			await waitFor(() => {
+				expect(mockOnSend).toHaveBeenCalledWith('test-session-1', {
+					groomContext: true,
+					targetSessionId: 'test-session-1',
+				});
+			});
+		});
+	});
+
 	describe('busy target', () => {
 		const renderModal = () =>
 			renderWithLayerStack(
@@ -683,6 +713,22 @@ describe('SendToAgentModal', () => {
 
 			expect(screen.queryByRole('button', { name: /force send to agent/i })).toBeNull();
 			expect(screen.getByRole('button', { name: /send to session/i })).toBeInTheDocument();
+		});
+
+		it('leaves Enter to the input method during an IME composition, and sends on a normal Enter', async () => {
+			renderModal();
+			fireEvent.click(screen.getByText('Codex Session').closest('button')!);
+			const dialog = screen.getByRole('dialog');
+
+			for (const ime of [{ isComposing: true }, { keyCode: 229 }]) {
+				expect(fireEvent.keyDown(dialog, { key: 'Enter', ...ime })).toBe(true);
+			}
+			expect(mockOnSend).not.toHaveBeenCalled();
+
+			expect(fireEvent.keyDown(dialog, { key: 'Enter' })).toBe(false);
+			await waitFor(() => {
+				expect(mockOnSend).toHaveBeenCalledTimes(1);
+			});
 		});
 
 		it('force sends on the Forced Parallel Send chord', async () => {

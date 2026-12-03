@@ -1,3 +1,5 @@
+import type { ManagedQueueRoutingProgress } from '../../shared/crossAgentTypes';
+import type { MentionRouting } from '../../shared/crossAgentContext';
 /**
  * Preload API for cross-agent `@mention` dispatch (Phase 03).
  *
@@ -17,6 +19,27 @@ import type { CrossAgentSendRequest, CrossAgentResponseChunk } from '../../share
  */
 export function createCrossAgentApi() {
 	return {
+		/** Owning desktop queue drain only; the host pins the actual plan. */
+		prepareQueue: (input: {
+			sourceSessionId: string;
+			sourceTabId: string;
+			dispatchId: string;
+		}): Promise<{ generation: string; routing: MentionRouting; targetSessionIds: string[] }> =>
+			ipcRenderer.invoke('cross-agent:prepare-queue', input),
+		onQueueSettled: (
+			handler: (
+				result: ManagedQueueRoutingProgress & {
+					sourceSessionId: string;
+					sourceTabId: string;
+					dispatchId: string;
+				}
+			) => void
+		): (() => void) => {
+			const wrapped = (_event: Electron.IpcRendererEvent, result: Parameters<typeof handler>[0]) =>
+				handler(result);
+			ipcRenderer.on('cross-agent:queue-settled', wrapped);
+			return () => ipcRenderer.removeListener('cross-agent:queue-settled', wrapped);
+		},
 		/**
 		 * Dispatch a cross-agent request. Non-blocking: the target agent's response
 		 * streams back via {@link onChunk}, correlated by the returned `requestId`.
@@ -27,10 +50,11 @@ export function createCrossAgentApi() {
 		/**
 		 * Stop every consult a source agent still has in flight (the Stop button).
 		 * Each one settles with a terminal `canceled` chunk, so the response bubbles
-		 * and the "N agents responding" indicator both close out.
+		 * and the "N agents responding" indicator both close out. `sourceTabId`
+		 * narrows it to the consults one tab's turn started.
 		 */
-		cancel: (sourceSessionId: string): Promise<{ canceled: number }> =>
-			ipcRenderer.invoke('cross-agent:cancel', { sourceSessionId }),
+		cancel: (sourceSessionId: string, sourceTabId?: string): Promise<{ canceled: number }> =>
+			ipcRenderer.invoke('cross-agent:cancel', { sourceSessionId, sourceTabId }),
 
 		/**
 		 * Subscribe to streamed cross-agent response chunks.

@@ -14,6 +14,22 @@
 
 import { expectTypeOf } from 'vitest';
 import type {
+	MaestroServicesApi,
+	TranscriptionInvocation,
+	TranscriptionResult,
+	PluginServiceStatus,
+} from '../index';
+import type {
+	MaestroServicesApi as SrcServicesApi,
+	TranscriptionInvocation as SrcInvocation,
+	TranscriptionResult as SrcResult,
+	PluginServiceStatus as SrcStatus,
+} from '../../../../src/shared/plugins/services';
+expectTypeOf<MaestroServicesApi>().toEqualTypeOf<SrcServicesApi>();
+expectTypeOf<TranscriptionInvocation>().toEqualTypeOf<SrcInvocation>();
+expectTypeOf<TranscriptionResult>().toEqualTypeOf<SrcResult>();
+expectTypeOf<PluginServiceStatus>().toEqualTypeOf<SrcStatus>();
+import type {
 	UiItemContribution,
 	HostViewContribution,
 	HostViewBlocks,
@@ -61,3 +77,56 @@ expectTypeOf<PluginEventPayloads>().toEqualTypeOf<SrcPluginEventPayloads>();
 expectTypeOf<PluginCategory>().toEqualTypeOf<SrcPluginCategory>();
 expectTypeOf<PluginManifest>().toEqualTypeOf<SrcPluginManifest>();
 expectTypeOf<ManifestValidationResult>().toEqualTypeOf<SrcManifestValidationResult>();
+
+import type {
+	MaestroMediaApi,
+	MediaProbe,
+	MediaRunOptions,
+	MediaToolStatus,
+	MediaFailure,
+} from '../index';
+import type {
+	MaestroMediaApi as SrcMediaApi,
+	MediaProbe as SrcMediaProbe,
+	MediaRunOptions as SrcMediaOptions,
+	MediaToolStatus as SrcMediaStatus,
+	MediaFailure as SrcMediaFailure,
+} from '../../../../src/shared/plugins/media-tools';
+expectTypeOf<MaestroMediaApi>().toEqualTypeOf<SrcMediaApi>();
+expectTypeOf<MediaProbe>().toEqualTypeOf<SrcMediaProbe>();
+expectTypeOf<MediaRunOptions>().toEqualTypeOf<SrcMediaOptions>();
+expectTypeOf<MediaToolStatus>().toEqualTypeOf<SrcMediaStatus>();
+expectTypeOf<MediaFailure>().toEqualTypeOf<SrcMediaFailure>();
+
+import type {
+	PluginEndpoint,
+	PluginTlsPart,
+	PluginRecordValue,
+	PluginConsumer,
+	PluginReceipt,
+	PluginJson,
+	PluginPrimitiveErrorCode,
+} from '../index';
+import type {
+	PluginEndpoint as SourceEndpoint,
+	PluginTlsPart as SourceTlsPart,
+	PluginRecordValue as SourceRecord,
+	PluginConsumer as SourceConsumer,
+	PluginReceipt as SourceReceipt,
+	PluginJson as SourceJson,
+	PluginPrimitiveErrorCode as SourceErrorCode,
+} from '../../../../src/shared/plugins/primitives';
+expectTypeOf<PluginEndpoint>().toEqualTypeOf<SourceEndpoint>();
+expectTypeOf<PluginTlsPart>().toEqualTypeOf<SourceTlsPart>();
+expectTypeOf<PluginRecordValue>().toEqualTypeOf<SourceRecord>();
+expectTypeOf<PluginConsumer>().toEqualTypeOf<SourceConsumer>();
+expectTypeOf<PluginReceipt>().toEqualTypeOf<SourceReceipt>();
+expectTypeOf<PluginJson>().toEqualTypeOf<SourceJson>();
+expectTypeOf<PluginPrimitiveErrorCode>().toEqualTypeOf<SourceErrorCode>();
+import type { OriginalAttachmentRef, OriginalAttachmentReceipt } from '../index';
+import type {
+	OriginalAttachmentRef as SrcOriginalAttachmentRef,
+	OriginalAttachmentReceipt as SrcOriginalAttachmentReceipt,
+} from '../../../../src/shared/plugins/media-tools';
+expectTypeOf<OriginalAttachmentRef>().toEqualTypeOf<SrcOriginalAttachmentRef>();
+expectTypeOf<OriginalAttachmentReceipt>().toEqualTypeOf<SrcOriginalAttachmentReceipt>();

@@ -4,7 +4,7 @@
  * Coverage:
  * - createGroupChatApi: Storage, chat log, moderator, participant, history, export operations
  * - Event subscriptions: onMessage, onStateChange, onParticipantsChanged, onModeratorUsage,
- *   onHistoryEntry, onParticipantState, onModeratorSessionIdChanged
+ *   onHistoryEntry, onParticipantState, onModeratorSessionIdChanged, onWorkflowRunChanged
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -236,6 +236,47 @@ describe('GroupChat Preload API', () => {
 
 				expect(mockInvoke).toHaveBeenCalledWith('groupChat:getModeratorSessionId', 'gc-123');
 				expect(result).toBe('mod-session-456');
+			});
+		});
+
+		describe('workflow runs', () => {
+			it.each(['show', 'approve', 'cancel'] as const)(
+				'should route the %s action through groupChat:workflowAction',
+				async (action) => {
+					const response = { ok: true, run: null };
+					mockInvoke.mockResolvedValue(response);
+
+					const result = await api.workflowAction('gc-123', action);
+
+					expect(mockInvoke).toHaveBeenCalledWith('groupChat:workflowAction', 'gc-123', action);
+					expect(result).toBe(response);
+				}
+			);
+		});
+	});
+
+	describe('Queue operations', () => {
+		it('should invoke groupChat:queueSteer with the chat and item ids', async () => {
+			const result = { outcome: 'delivered', targets: ['Moderator'] };
+			mockInvoke.mockResolvedValue(result);
+
+			await expect(api.queueSteer('gc-123', 'item-1')).resolves.toEqual(result);
+			expect(mockInvoke).toHaveBeenCalledWith('groupChat:queueSteer', 'gc-123', 'item-1');
+		});
+
+		it('should invoke groupChat:steerNew with the chat, text and read-only flag', async () => {
+			mockInvoke.mockResolvedValue({ outcome: 'delivered' });
+
+			await api.steerNew('gc-123', 'use tabs', true);
+			expect(mockInvoke).toHaveBeenCalledWith('groupChat:steerNew', 'gc-123', 'use tabs', true);
+		});
+
+		it('should invoke groupChat:queueEdit with the chat, item and patch', async () => {
+			mockInvoke.mockResolvedValue({ outcome: 'saved' });
+
+			await api.queueEdit('gc-123', 'item-1', { text: 'new' });
+			expect(mockInvoke).toHaveBeenCalledWith('groupChat:queueEdit', 'gc-123', 'item-1', {
+				text: 'new',
 			});
 		});
 	});
@@ -737,6 +778,29 @@ describe('GroupChat Preload API', () => {
 
 				expect(mockRemoveListener).toHaveBeenCalledWith(
 					'groupChat:moderatorSessionIdChanged',
+					registeredHandler!
+				);
+			});
+		});
+
+		describe('onWorkflowRunChanged', () => {
+			it('should forward workflow run changes and remove the listener on cleanup', () => {
+				const callback = vi.fn();
+				let registeredHandler: (event: unknown, groupChatId: string, run: unknown) => void;
+				mockOn.mockImplementation((_channel: string, handler: typeof registeredHandler) => {
+					registeredHandler = handler;
+				});
+
+				const cleanup = api.onWorkflowRunChanged(callback);
+				const run = { status: 'running', currentStageIndex: 1 };
+				registeredHandler!({}, 'gc-123', run);
+
+				expect(mockOn).toHaveBeenCalledWith('groupChat:workflowRunChanged', registeredHandler!);
+				expect(callback).toHaveBeenCalledWith('gc-123', run);
+
+				cleanup();
+				expect(mockRemoveListener).toHaveBeenCalledWith(
+					'groupChat:workflowRunChanged',
 					registeredHandler!
 				);
 			});

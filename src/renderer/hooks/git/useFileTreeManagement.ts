@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import {
+	isBridgeTransportReady,
+	isExpectedBridgeError,
+	WEB_BRIDGE_STATE_EVENT,
+} from '../../../shared/bridgeError';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useEventListener } from '../utils/useEventListener';
 import { useStoreWithEqualityFn } from 'zustand/traditional';
 import type { RightPanelHandle } from '../../components/RightPanel';
 import type { Session } from '../../types';
@@ -22,6 +28,8 @@ import { logger } from '../../utils/logger';
 import { useFileExplorerStore } from '../../stores/fileExplorerStore';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import { useSessionStore, selectActiveSession } from '../../stores/sessionStore';
+import { resolveFileTreeRoot } from '../../../shared/fileTreeRoot';
+import { CLEARED_FILE_TREE_STATE } from '../../utils/fileTreeRoot';
 import {
 	DEFAULT_SSH_REDUCE_ENTRY_CAP_FRACTION,
 	FILE_EXPLORER_MIN_ENTRIES,
@@ -56,6 +64,8 @@ function fileTreeActiveSessionEquality(a: Session | null, b: Session | null): bo
 		a.id === b.id &&
 		a.cwd === b.cwd &&
 		a.projectRoot === b.projectRoot &&
+		a.fileTreeRoot === b.fileTreeRoot &&
+		a.additionalDirectories === b.additionalDirectories &&
 		a.fileTree === b.fileTree &&
 		a.fileTreeStats === b.fileTreeStats &&
 		a.fileTreeLoading === b.fileTreeLoading &&
@@ -99,21 +109,7 @@ function getSshContext(session: Session, options?: SshContextOptions): SshContex
 		sshRemoteId = session.sessionSshRemoteConfig.remoteId;
 	}
 
-	logger.debug('getSshContext: session.sshRemoteId', 'FileTreeManagement', {
-		sshRemoteId: session.sshRemoteId,
-	});
-	logger.debug('getSshContext: session.sessionSshRemoteConfig', 'FileTreeManagement', {
-		sessionSshRemoteConfig: session.sessionSshRemoteConfig,
-	});
-	logger.debug('getSshContext: resolved sshRemoteId', 'FileTreeManagement', { sshRemoteId });
-
-	if (!sshRemoteId) {
-		logger.debug(
-			'getSshContext: No SSH remote ID found, returning undefined',
-			'FileTreeManagement'
-		);
-		return undefined;
-	}
+	if (!sshRemoteId) return undefined;
 
 	const context: SshContext = {
 		sshRemoteId,
@@ -121,8 +117,47 @@ function getSshContext(session: Session, options?: SshContextOptions): SshContex
 		ignorePatterns: options?.ignorePatterns,
 		honorGitignore: options?.honorGitignore,
 	};
-	logger.debug('getSshContext: Returning context', 'FileTreeManagement', context);
 	return context;
+}
+
+type FileTreeStats = NonNullable<Session['fileTreeStats']>;
+
+/** The footer's stats from one `fs:directorySize` answer (the same in every mode). */
+function toFileTreeStats(stats: FileTreeStats): FileTreeStats {
+	return {
+		fileCount: stats.fileCount,
+		folderCount: stats.folderCount,
+		totalSize: stats.totalSize,
+		...(stats.fileCountCapped ? { fileCountCapped: true } : {}),
+	};
+}
+
+/** Whether a new answer would draw the same footer (keep the session's identity, #1180). */
+function sameFileTreeStats(cur: FileTreeStats | undefined, next: FileTreeStats): boolean {
+	return (
+		!!cur &&
+		cur.fileCount === next.fileCount &&
+		cur.folderCount === next.folderCount &&
+		cur.totalSize === next.totalSize &&
+		(cur.fileCountCapped === true) === (next.fileCountCapped === true)
+	);
+}
+
+/**
+ * The ignore rule for the Files panel's footer (counts and size): the rule the
+ * agent's own tree is drawn with, the SSH remote's patterns for an agent that
+ * runs on one and this machine's for a local agent. Main applies it the same
+ * way in both, so the footer counts exactly what the tree shows.
+ */
+function fileTreeStatsIgnore(
+	sshContext: SshContext | undefined,
+	localOptions: LocalFileTreeOptions | undefined
+): [ignorePatterns: string[] | undefined, honorGitignore: boolean | undefined] {
+	// No patterns on a remote means none, as the remote tree reads it (never this
+	// machine's defaults).
+	return sshContext
+		? [sshContext.ignorePatterns ?? [], sshContext.honorGitignore]
+		: [localOptions?.ignorePatterns, localOptions?.honorGitignore];
 }
 
 export type { RightPanelHandle } from '../../components/RightPanel';
@@ -168,9 +203,13 @@ export interface UseFileTreeManagementDeps {
 	sshReduceEntryCapFraction?: number;
 }
 
-/**
- * Return type for useFileTreeManagement hook.
- */
+/** Options retained by direct refreshes and coalesced reconnect retries. */
+interface FileTreeRefreshOptions {
+	maxEntriesOverride?: number;
+	skipStats?: boolean;
+}
+
+/** Return type for useFileTreeManagement hook. */
 export interface UseFileTreeManagementReturn {
 	/**
 	 * Refresh file tree for a session and return detected changes. `skipStats`
@@ -179,7 +218,7 @@ export interface UseFileTreeManagementReturn {
 	 */
 	refreshFileTree: (
 		sessionId: string,
-		options?: { maxEntriesOverride?: number; skipStats?: boolean }
+		options?: FileTreeRefreshOptions
 	) => Promise<FileTreeChanges | undefined>;
 	/** Refresh both file tree and git state for a session */
 	refreshGitFileState: (sessionId: string) => Promise<void>;
@@ -208,6 +247,43 @@ export interface UseFileTreeManagementReturn {
 export function useFileTreeManagement(
 	deps: UseFileTreeManagementDeps
 ): UseFileTreeManagementReturn {
+	const pendingTransportRefreshes = useRef(
+		new Map<string, FileTreeRefreshOptions & { initialOnly: boolean }>()
+	);
+	const failedInitialLoads = useRef(new Set<string>());
+	const inFlightRefreshes = useRef(new Map<string, number>());
+	const [initialRecoveryGeneration, setInitialRecoveryGeneration] = useState(0);
+	/** Stats and progressive rows do not complete a failed full-tree load. */
+	const needsInitialLoad = useCallback((session: Session) => {
+		return (
+			!session.fileTreeLoading &&
+			!inFlightRefreshes.current.has(session.id) &&
+			session.fileTreeLoadedCap === undefined &&
+			(failedInitialLoads.current.has(session.id) ||
+				(!session.fileTree?.length && session.fileTreeStats === undefined))
+		);
+	}, []);
+	/** Keep the widest queued load; skip stats only when every request permits it. */
+	const queueTransportRefresh = useCallback(
+		(sessionId: string, options?: FileTreeRefreshOptions, initialOnly = false) => {
+			const pending = pendingTransportRefreshes.current.get(sessionId);
+			const previousCap = pending?.maxEntriesOverride;
+			const requestedCap = options?.maxEntriesOverride;
+			pendingTransportRefreshes.current.set(sessionId, {
+				initialOnly: pending ? pending.initialOnly && initialOnly : initialOnly,
+				maxEntriesOverride:
+					previousCap === undefined
+						? requestedCap
+						: requestedCap === undefined
+							? previousCap
+							: Math.max(previousCap, requestedCap),
+				skipStats: pending
+					? pending.skipStats === true && options?.skipStats === true
+					: options?.skipStats,
+			});
+		},
+		[]
+	);
 	const {
 		sessionsRef,
 		setSessions,
@@ -318,6 +394,9 @@ export function useFileTreeManagement(
 
 	const cancelFileTreeLoad = useCallback(
 		(sessionId: string) => {
+			failedInitialLoads.current.delete(sessionId);
+			if (pendingTransportRefreshes.current.get(sessionId)?.initialOnly)
+				pendingTransportRefreshes.current.delete(sessionId);
 			const controller = loadAbortMapRef.current.get(sessionId);
 			if (!controller) return;
 			controller.abort();
@@ -356,8 +435,8 @@ export function useFileTreeManagement(
 	// repo that is a second scan for no gain. Switching agents is not a request
 	// to stop loading files.
 	//
-	// The manual cancel button stays available on both (SSH-only, in
-	// FileExplorerPanel) - stopping a slow remote walk is the user's call to
+	// The manual cancel button stays available on both, in every mode (the
+	// Files panel's "Stop loading") - stopping a slow walk is the user's call to
 	// make explicitly, not something to infer from them looking elsewhere.
 	useEffect(() => {
 		if (!isWebDesktop()) return;
@@ -460,8 +539,12 @@ export function useFileTreeManagement(
 	const refreshFileTree = useCallback(
 		async (
 			sessionId: string,
-			options?: { maxEntriesOverride?: number; skipStats?: boolean }
+			options?: FileTreeRefreshOptions
 		): Promise<FileTreeChanges | undefined> => {
+			if (!isBridgeTransportReady()) {
+				queueTransportRefresh(sessionId, options);
+				return undefined;
+			}
 			const seq = nextSeq(sessionId);
 			// Use sessionsRef to avoid dependency on sessions state (prevents timer reset on every session change)
 			const session = sessionsRef.current.find((s) => s.id === sessionId);
@@ -470,14 +553,15 @@ export function useFileTreeManagement(
 			// Extract SSH context for remote file operations (with ignore patterns)
 			const sshContext = getSshContext(session, sshContextOptions);
 
-			// Use projectRoot for file tree (consistent with Files tab header)
-			// This ensures the file tree always shows the agent's working directory, not wherever cd'd to
-			const treeRoot = session.projectRoot || session.cwd;
+			// The directory the Files panel shows: the working directory, or the
+			// additional directory it is browsing. Never wherever the shell cd'd to.
+			const treeRoot = resolveFileTreeRoot(session);
 
 			// An explicit override (e.g. "Load all") bypasses SSH scaling - the user
 			// has opted into a larger scan and we shouldn't second-guess them.
 			const maxEntriesForRefresh =
 				options?.maxEntriesOverride ?? resolveMaxEntries(!!sshContext, effectiveMaxEntries);
+			inFlightRefreshes.current.set(sessionId, seq);
 
 			try {
 				// Fire stats independently - update asynchronously without blocking tree refresh.
@@ -486,35 +570,22 @@ export function useFileTreeManagement(
 						.directorySize(
 							treeRoot,
 							sshContext?.sshRemoteId,
-							localOptions?.ignorePatterns,
-							localOptions?.honorGitignore
+							...fileTreeStatsIgnore(sshContext, localOptions)
 						)
 						.then((stats) => {
 							if (isStale(sessionId, seq)) return;
 							setSessions((prev) =>
 								prev.map((s) => {
 									if (s.id !== sessionId) return s;
-									const cur = s.fileTreeStats;
-									if (
-										cur &&
-										cur.fileCount === stats.fileCount &&
-										cur.folderCount === stats.folderCount &&
-										cur.totalSize === stats.totalSize
-									) {
+									if (sameFileTreeStats(s.fileTreeStats, stats)) {
 										return s; // unchanged - preserve identity, skip re-render (#1180)
 									}
-									return {
-										...s,
-										fileTreeStats: {
-											fileCount: stats.fileCount,
-											folderCount: stats.folderCount,
-											totalSize: stats.totalSize,
-										},
-									};
+									return { ...s, fileTreeStats: toFileTreeStats(stats) };
 								})
 							);
 						})
 						.catch((err) => {
+							if (isExpectedBridgeError(err)) return;
 							logger.warn('directorySize failed during refresh (non-fatal)', 'FileTreeManagement', {
 								error: err?.message || 'Unknown error',
 							});
@@ -527,6 +598,7 @@ export function useFileTreeManagement(
 
 				// Discard if a newer load started for this session while we were awaiting
 				if (isStale(sessionId, seq)) return undefined;
+				failedInitialLoads.current.delete(sessionId);
 
 				const oldTree = session.fileTree || [];
 				const changes = compareFileTrees(oldTree, loadResult.tree);
@@ -568,6 +640,10 @@ export function useFileTreeManagement(
 
 				return changes;
 			} catch (error) {
+				if (isExpectedBridgeError(error) && !isBridgeTransportReady()) {
+					queueTransportRefresh(sessionId, options);
+					return undefined;
+				}
 				// Refresh failed - log it but preserve the existing file tree.
 				// A transient SSH failure shouldn't wipe out a working tree.
 				const errorMsg = (error as Error)?.message || 'Unknown error';
@@ -590,9 +666,17 @@ export function useFileTreeManagement(
 					)
 				);
 				return undefined;
+			} finally {
+				if (inFlightRefreshes.current.get(sessionId) === seq) {
+					inFlightRefreshes.current.delete(sessionId);
+					// An initial retry may have become due while this read held the gate.
+					if (failedInitialLoads.current.has(sessionId) && isBridgeTransportReady())
+						setInitialRecoveryGeneration((generation) => generation + 1);
+				}
 			}
 		},
 		[
+			queueTransportRefresh,
 			sessionsRef,
 			setSessions,
 			sshContextOptions,
@@ -605,6 +689,23 @@ export function useFileTreeManagement(
 		]
 	);
 
+	useEventListener(WEB_BRIDGE_STATE_EVENT, () => {
+		if (!isBridgeTransportReady()) return;
+		const pending = [...pendingTransportRefreshes.current];
+		pendingTransportRefreshes.current.clear();
+		for (const [sessionId, { initialOnly, ...options }] of pending) {
+			if (initialOnly) {
+				const session = sessionsRef.current.find((item) => item.id === sessionId);
+				if (sessionId !== activeSessionId || !session || !needsInitialLoad(session)) continue;
+				// Resume through the initial loader so its loading gate, sequence
+				// checks and timed retry remain the single owner of this attempt.
+				setInitialRecoveryGeneration((generation) => generation + 1);
+				continue;
+			}
+			void refreshFileTree(sessionId, options);
+		}
+	});
+
 	/**
 	 * Refresh both file tree and git state for a session.
 	 * Loads file tree, checks git repo status, and fetches branches/tags if applicable.
@@ -612,18 +713,20 @@ export function useFileTreeManagement(
 	 */
 	const refreshGitFileState = useCallback(
 		async (sessionId: string) => {
+			if (!isBridgeTransportReady()) return;
 			const seq = nextSeq(sessionId);
 			const session = sessionsRef.current.find((s) => s.id === sessionId);
 			if (!session) return;
 
-			// Use projectRoot for file tree (consistent with Files tab header)
-			// Git operations use the appropriate directory based on terminal mode
-			const treeRoot = session.projectRoot || session.cwd;
+			// The tree follows the Files panel root; git operations use the
+			// appropriate directory based on terminal mode.
+			const treeRoot = resolveFileTreeRoot(session);
 			const gitRoot =
 				session.inputMode === 'terminal' ? session.shellCwd || session.cwd : session.cwd;
 
 			// Extract SSH context for remote file/git operations (with ignore patterns)
 			const sshContext = getSshContext(session, sshContextOptions);
+			inFlightRefreshes.current.set(sessionId, seq);
 
 			try {
 				// Fire stats independently - update asynchronously without blocking tree/git refresh.
@@ -631,35 +734,22 @@ export function useFileTreeManagement(
 					.directorySize(
 						treeRoot,
 						sshContext?.sshRemoteId,
-						localOptions?.ignorePatterns,
-						localOptions?.honorGitignore
+						...fileTreeStatsIgnore(sshContext, localOptions)
 					)
 					.then((stats) => {
 						if (isStale(sessionId, seq)) return;
 						setSessions((prev) =>
 							prev.map((s) => {
 								if (s.id !== sessionId) return s;
-								const cur = s.fileTreeStats;
-								if (
-									cur &&
-									cur.fileCount === stats.fileCount &&
-									cur.folderCount === stats.folderCount &&
-									cur.totalSize === stats.totalSize
-								) {
+								if (sameFileTreeStats(s.fileTreeStats, stats)) {
 									return s; // unchanged - preserve identity (#1180)
 								}
-								return {
-									...s,
-									fileTreeStats: {
-										fileCount: stats.fileCount,
-										folderCount: stats.folderCount,
-										totalSize: stats.totalSize,
-									},
-								};
+								return { ...s, fileTreeStats: toFileTreeStats(stats) };
 							})
 						);
 					})
 					.catch((err) => {
+						if (isExpectedBridgeError(err)) return;
 						logger.warn(
 							'directorySize failed during git refresh (non-fatal)',
 							'FileTreeManagement',
@@ -699,6 +789,7 @@ export function useFileTreeManagement(
 
 				const treeUnchanged =
 					compareFileTrees(session.fileTree || [], loadResult.tree).totalChanges === 0;
+				failedInitialLoads.current.delete(sessionId);
 				setSessions((prev) =>
 					prev.map((s) =>
 						s.id === sessionId
@@ -723,11 +814,18 @@ export function useFileTreeManagement(
 				await window.maestro.history.reload();
 				rightPanelRef.current?.refreshHistoryPanel();
 			} catch (error) {
+				if (isExpectedBridgeError(error)) return;
 				// Refresh failed - log it but preserve the existing file tree.
 				// A transient SSH failure shouldn't wipe out a working tree.
 				logger.error('Git/file state refresh error', 'FileTreeManagement', {
 					error: (error as Error)?.message || 'Unknown error',
 				});
+			} finally {
+				if (inFlightRefreshes.current.get(sessionId) === seq) {
+					inFlightRefreshes.current.delete(sessionId);
+					if (failedInitialLoads.current.has(sessionId) && isBridgeTransportReady())
+						setInitialRecoveryGeneration((generation) => generation + 1);
+				}
 			}
 		},
 		[
@@ -749,7 +847,7 @@ export function useFileTreeManagement(
 
 	/**
 	 * Load file tree when active session changes.
-	 * Only loads if file tree is empty AND not in error backoff period.
+	 * Loads uninitialized trees or retries interrupted full loads after error backoff.
 	 * Passes SSH context for remote sessions to enable remote operations (Phase 2+).
 	 * Shows streaming progress updates during loading (useful for slow SSH connections).
 	 */
@@ -757,18 +855,17 @@ export function useFileTreeManagement(
 		const session = activeSession;
 		if (!session) return;
 
-		// Only load if file tree is empty, not already loading, and hasn't been loaded yet.
-		// fileTreeStats is set after successful load, so we use it to detect "loaded but empty".
+		// Stats distinguish an already loaded empty directory from an uninitialized tree.
+		// An interrupted initial pass remains pending even if stats or partial rows arrived.
 		// We intentionally do NOT gate on a residual `fileTreeError` here: if an old error was
 		// restored from persistence or left over from a previous failed load, the auto-loader
 		// should get a fresh attempt so the current code path can try (and either clear or
 		// update the error). Otherwise a stale error permanently blocks the panel.
-		const hasLoadedOnce = session.fileTreeStats !== undefined;
-		if (
-			(!session.fileTree || session.fileTree.length === 0) &&
-			!session.fileTreeLoading &&
-			!hasLoadedOnce
-		) {
+		if (needsInitialLoad(session)) {
+			if (!isBridgeTransportReady()) {
+				queueTransportRefresh(session.id, undefined, true);
+				return;
+			}
 			// Check if we're in a retry backoff period
 			if (session.fileTreeRetryAt && Date.now() < session.fileTreeRetryAt) {
 				// Schedule retry when backoff expires (if not already scheduled)
@@ -789,12 +886,12 @@ export function useFileTreeManagement(
 			// Extract SSH context for remote file operations (with ignore patterns)
 			const sshContext = getSshContext(session, sshContextOptions);
 
-			// Use projectRoot for file tree (consistent with Files tab header)
-			const treeRoot = session.projectRoot || session.cwd;
+			// The directory the Files panel shows (see resolveFileTreeRoot)
+			const treeRoot = resolveFileTreeRoot(session);
 			// An agent can be moved to another directory while this scan runs
 			// (withWorkingDirectory). The result then describes a folder the agent
 			// no longer lives in, so every write below checks the root still holds.
-			const stillAtRoot = (s: Session) => (s.projectRoot || s.cwd) === treeRoot;
+			const stillAtRoot = (s: Session) => resolveFileTreeRoot(s) === treeRoot;
 
 			// Capture session.id for use in async callbacks to avoid stale closure.
 			// activeSessionId may change if the user switches sessions while loading,
@@ -921,8 +1018,7 @@ export function useFileTreeManagement(
 				.directorySize(
 					treeRoot,
 					sshContext?.sshRemoteId,
-					localOptions?.ignorePatterns,
-					localOptions?.honorGitignore
+					...fileTreeStatsIgnore(sshContext, localOptions)
 				)
 				.then((stats) => {
 					if (isStale(sessionId, seq)) return;
@@ -931,17 +1027,14 @@ export function useFileTreeManagement(
 							s.id === sessionId && stillAtRoot(s)
 								? {
 										...s,
-										fileTreeStats: {
-											fileCount: stats.fileCount,
-											folderCount: stats.folderCount,
-											totalSize: stats.totalSize,
-										},
+										fileTreeStats: toFileTreeStats(stats),
 									}
 								: s
 						)
 					);
 				})
 				.catch((err) => {
+					if (isExpectedBridgeError(err)) return;
 					logger.warn('directorySize failed (non-fatal)', 'FileTreeManagement', {
 						error: err?.message || 'Unknown error',
 					});
@@ -951,6 +1044,7 @@ export function useFileTreeManagement(
 				.then((loadResult) => {
 					// Discard if a newer load started for this session while we were awaiting
 					if (isStale(sessionId, seq)) return;
+					failedInitialLoads.current.delete(sessionId);
 
 					setSessions((prev) =>
 						prev.map((s) =>
@@ -978,11 +1072,24 @@ export function useFileTreeManagement(
 					// User cancelled - clear loading state but don't surface an error.
 					// cancelFileTreeLoad already cleared loading UI; this just guards against
 					// the race where the load completes before the cancel state-write lands.
-					if (error instanceof FileTreeAbortError) {
+					const expectedBridgeError = isExpectedBridgeError(error);
+					if (error instanceof FileTreeAbortError || expectedBridgeError) {
+						const transportReady = isBridgeTransportReady();
+						if (expectedBridgeError) {
+							failedInitialLoads.current.add(sessionId);
+							if (!transportReady) queueTransportRefresh(sessionId, undefined, true);
+						}
 						setSessions((prev) =>
 							prev.map((s) =>
 								s.id === sessionId
-									? { ...s, fileTreeLoading: false, fileTreeLoadingProgress: undefined }
+									? {
+											...s,
+											fileTreeLoading: false,
+											fileTreeLoadingProgress: undefined,
+											...(expectedBridgeError && transportReady
+												? { fileTreeRetryAt: Date.now() + FILE_TREE_RETRY_DELAY_MS }
+												: {}),
+										}
 									: s
 							)
 						);
@@ -1022,6 +1129,9 @@ export function useFileTreeManagement(
 				});
 		}
 	}, [
+		initialRecoveryGeneration,
+		needsInitialLoad,
+		queueTransportRefresh,
 		activeSession,
 		setSessions,
 		sshContextOptions,
@@ -1057,6 +1167,26 @@ export function useFileTreeManagement(
 		if (opensCappedFolder) void refreshFileTree(session.id, { skipStats: true });
 	}, [activeSession, effectiveMaxDepth, refreshFileTree]);
 
+	// The Files panel root can move without anyone calling withFileTreeRoot():
+	// remove the Additional Directory the panel is browsing and the root falls
+	// back to the working directory (resolveFileTreeRoot). The loaded tree still
+	// describes the old directory then, so clear it and let the auto-loader scan
+	// the new root. A switch that already cleared the tree is left alone.
+	const lastTreeRootRef = useRef(new Map<string, string>());
+	const activeTreeRoot = activeSession ? resolveFileTreeRoot(activeSession) : undefined;
+	useEffect(() => {
+		const session = activeSession;
+		if (!session || activeTreeRoot === undefined) return;
+		const previous = lastTreeRootRef.current.get(session.id);
+		lastTreeRootRef.current.set(session.id, activeTreeRoot);
+		if (previous === undefined || previous === activeTreeRoot) return;
+		const holdsOldTree = (session.fileTree?.length ?? 0) > 0 || session.fileTreeStats !== undefined;
+		if (!holdsOldTree) return;
+		setSessions((prev) =>
+			prev.map((s) => (s.id === session.id ? { ...s, ...CLEARED_FILE_TREE_STATE } : s))
+		);
+	}, [activeSession, activeTreeRoot, setSessions]);
+
 	// Cleanup retry timers on unmount
 	useEffect(() => {
 		return () => {
@@ -1072,7 +1202,7 @@ export function useFileTreeManagement(
 
 	// Re-scan file tree when local ignore patterns or honor-gitignore setting changes
 	// for sessions that have already loaded their tree (the initial-load effect won't re-run
-	// because hasLoadedOnce short-circuits it).
+	// because a completed tree no longer needs an initial load).
 	const prevLocalOptionsRef = useRef(localOptions);
 	useEffect(() => {
 		if (prevLocalOptionsRef.current === localOptions) return;
@@ -1089,7 +1219,10 @@ export function useFileTreeManagement(
 	 * Migration: Fetch stats for sessions that have a file tree but no stats.
 	 * This handles sessions restored from before the stats feature was added (Dec 2025).
 	 * Only fetches stats - doesn't re-fetch the file tree since it's already loaded.
+	 * The newest request wins: an answer for an older rule (the ignore settings
+	 * changed while it ran) is dropped.
 	 */
+	const statsMigrationKeyRef = useRef<string | null>(null);
 	useEffect(() => {
 		const session = activeSession;
 		if (!session) return;
@@ -1102,46 +1235,42 @@ export function useFileTreeManagement(
 			!session.fileTreeError &&
 			!session.fileTreeLoading;
 
-		if (!needsStatsMigration) return;
+		if (!needsStatsMigration || !isBridgeTransportReady()) return;
 
 		// Capture stable session ID for async callback (same stale closure fix as initial load)
 		const sessionId = session.id;
 
-		const sshContext = getSshContext(session);
-		const treeRoot = session.projectRoot || session.cwd;
+		const sshContext = getSshContext(session, sshContextOptions);
+		const treeRoot = resolveFileTreeRoot(session);
 
 		// Fetch stats only (don't re-fetch tree)
+		const statsIgnore = fileTreeStatsIgnore(sshContext, localOptions);
+		const requestKey = JSON.stringify([sessionId, treeRoot, sshContext?.sshRemoteId, statsIgnore]);
+		statsMigrationKeyRef.current = requestKey;
 		window.maestro.fs
-			.directorySize(
-				treeRoot,
-				sshContext?.sshRemoteId,
-				localOptions?.ignorePatterns,
-				localOptions?.honorGitignore
-			)
+			.directorySize(treeRoot, sshContext?.sshRemoteId, ...statsIgnore)
 			.then((stats) => {
+				if (statsMigrationKeyRef.current !== requestKey) return;
 				setSessions((prev) =>
 					prev.map((s) =>
 						s.id === sessionId
 							? {
 									...s,
-									fileTreeStats: {
-										fileCount: stats.fileCount,
-										folderCount: stats.folderCount,
-										totalSize: stats.totalSize,
-									},
+									fileTreeStats: toFileTreeStats(stats),
 								}
 							: s
 					)
 				);
 			})
 			.catch((error) => {
+				if (isExpectedBridgeError(error)) return;
 				// Stats fetch failed - log but don't set error state (tree is still valid)
 				logger.warn('Stats migration failed', 'FileTreeManagement', {
 					error: error?.message || 'Unknown error',
 					sessionId,
 				});
 			});
-	}, [activeSession, setSessions]);
+	}, [activeSession, setSessions, sshContextOptions, localOptions]);
 
 	/**
 	 * Filter file tree based on search query.

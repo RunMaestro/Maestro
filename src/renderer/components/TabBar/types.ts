@@ -138,13 +138,18 @@ export interface TabBarProps {
 	 * chip gates this behind a confirmation dialog before invoking the handler.
 	 */
 	onGroupBreakApart?: (groupId: string) => void;
+	/**
+	 * Close every tab in a tab group. The chip gates this behind a confirmation
+	 * dialog (Enter confirms) before invoking the handler.
+	 */
+	onGroupClose?: (groupId: string) => void;
 
 	// === Accessibility ===
 	/** Whether colorblind-friendly colors should be used for extension badges */
 	colorBlindMode?: boolean;
 
-	/** True when the owning agent is running on an SSH remote - hides local-only OS actions in tab menus */
-	sshRemote?: boolean;
+	/** The SSH remote the agent's files live on; file tab OS actions fetch through it */
+	sshRemoteId?: string;
 
 	// === Optional pinned slot (used by Pianola's manager surface) ===
 	/** Pinned content rendered inside the sticky-left group, before the tab

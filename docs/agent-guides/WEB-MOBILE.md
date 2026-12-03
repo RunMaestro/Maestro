@@ -59,16 +59,119 @@ On failure it renders through the shared `index.html` error surface (`__maestroS
 
 ### The IPC Bridge
 
+The shim opts into `?bridgeChunks=1` on initial and reconnect sockets.
+`services/socket-send.ts` sends large packets as complete `bridge.chunk`
+envelopes (`data`, UTF-16 `offset`/`total`, `final`), with at most 256 KiB of
+unacknowledged envelope data in flight. Native WebSocket continuation frames only produce a browser
+message event after the whole packet arrives, so a progressing large transcript
+otherwise looks dead to the heartbeat. Cumulative `bridge.chunkAck` offsets must
+advance to a sent chunk boundary; duplicates, gaps within a chunk and future offsets
+do not grant credit. The ACK deadline tracks the oldest remaining unacknowledged
+chunk's original send time and retires a stalled connection after 30 seconds.
+Partial progress does not renew that age. The bounded window avoids a round trip
+per chunk while preserving the existing browser read deadline. Small IPC
+replies and pongs can pass between chunks, while events retain their sequence and
+order. The shim validates and reassembles the packet before applying its sequence,
+and drops partial assembly on disconnect. Existing browsers and CLI clients retain
+their native framing. Submitted mutations are never replayed.
+
 The web-desktop build aliases `electron` to `src/web-desktop/electron-shim.ts` in the Vite config. The renderer's preload factories run unchanged under the alias:
 
 - `contextBridge.exposeInMainWorld('maestro', ...)` writes to `window.maestro` in the browser.
 - `ipcRenderer.invoke(channel, ...args)` becomes a `bridge.invoke` WebSocket frame to `/$TOKEN/ws`, resolved by the main process and returned over the same socket.
 - Main -> renderer push events reach browser clients through `safeSend` (`src/main/utils/safe-send.ts`), which fans each event out to the desktop `webContents` AND to the bridge via `broadcastBridgeEvent`. (One deliberate exception is documented in [Deferred: web-server/callbacks/\*.ts](#deferred-web-servercallbacksts).)
-- Every broadcast frame carries a `seq`, and `BroadcastService` keeps the most recent ones. The `connected` frame carries the counter at connect time (`bridgeSeq`), which is where a fresh client's `lastSeq` starts. When the socket drops (mobile browsers suspend it on every app switch and screen lock), the shim reconnects with `?since=<lastSeq>&epoch=<serverRun>`; the server replays the missed frames right after `connected` and the page carries on in place. Only when the gap cannot be replayed (the server restarted, or the gap outran the buffer) does the shim fall back to `window.location.reload()`.
+- Every broadcast frame carries a `seq`, and `BroadcastService` keeps the most recent ones. The `connected` frame carries the counter at connect time (`bridgeSeq`), which is where a fresh client's `lastSeq` starts. When the socket drops, the shim reconnects with `?since=<lastSeq>&epoch=<serverRun>` and applies retained events in place. When the gap cannot be replayed, it reconciles authoritative host state without reloading or remounting the UI; submissions wait for the snapshot and queued events to finish applying.
 - Local audio/video: `fs:readFile` returns a `maestro-media://` stream URL that only the Electron protocol handler can serve. `resolveMediaStreamSrc()` (`src/renderer/utils/mediaStreamSrc.ts`) maps it in web-desktop onto `/<token>/media/stream/<mediaToken>/<hex>`, which `MediaRoutes` (`src/main/web-server/routes/mediaRoutes.ts`) hands to the SAME range-aware handler, so a browser plays and scrubs the file instead of showing "Cannot Play This File". Same shape as `resolveConcertoHtmlSrc()` for Concerto iframes.
 - Clipboard: never call `navigator.clipboard` directly from renderer code. It is undefined over plain HTTP (a plain LAN address), which is how web-desktop is usually reached, so the bare call throws before it copies. Route every copy through `safeClipboardWrite()` in `src/renderer/utils/clipboard.ts`, which owns the browser-vs-host decision and the insecure-context fallback.
 
 This is why the renderer's own Zustand stores, IPC service wrappers, and components all work in the browser with no web-specific fork.
+
+For renderer outage handling, reuse `BridgeTransportError`, `isExpectedBridgeError()`,
+`isBridgeTransportReady()`, and `WEB_BRIDGE_STATE_EVENT` from
+`src/shared/bridgeError.ts`. Recovery preserves pending session intent through
+`rebasePendingSessionChanges()` in
+`src/renderer/hooks/utils/useDebouncedPersistence.ts`. Read **Bridge transport
+errors and readiness** and **Rebasing unsaved session changes during recovery** in
+[CANONICAL-UTILITIES.md](CANONICAL-UTILITIES.md) before extending either path.
+
+### Maestro Lite
+
+`src/main/bootstrap.ts` selects `--lite` before importing the full main process.
+The connection picker and managed SSH tunnel live in `src/main/lite/`; the remote
+view loads this same host-served web-desktop bundle with sandboxing, context
+isolation, no Node integration, and no privileged local preload. Lite does not
+initialize local agents, process management, chat stores, automation, or a host
+server. See [Remote Control](../remote-control.md) for startup and connection setup.
+
+The authenticated `/$TOKEN/api/lite/handshake` reports persistent host identity,
+protocol and workflow-qualification compatibility, owner-renderer readiness, and
+capabilities checked against the live bridge method/event inventory and policy.
+Representative read probes use the real dispatcher with the authenticated
+caller's identity and a three-second deadline; handshake checks never execute
+mutations. Missing operations or denied/invalid reads make that workflow
+unavailable rather than advertising partial readiness.
+SSH forwards only through client loopback and preserves host-key checks; direct
+HTTPS requires Web Login and valid TLS. Profiles pin host identity and isolate
+cookies, navigation, and drafts by connection/host. Disconnecting Lite never
+stops accepted host work; the full host and its owning renderer must stay alive.
+
+The guided device-pairing flow also offers Tailscale or LAN. `src/main/lite/lan.ts`
+owns private IPv4 origin validation and same-subnet interface binding; reuse it
+for direct LAN routes. `pairing/direct-lan.ts` owns persisted host consent and
+multicast discovery on the selected interface. Both direct modes use the existing
+paired-device admission and localhost relay, with no privileged preload in remote
+content. LAN traffic is unencrypted and requires a trusted local network.
+
+Browser tabs use one canonical page in `src/main/browser/browser-pages.ts`.
+Native and remote views are presentations of that page, not independent guests.
+Empty offscreen startup paints are not usable frames. Disconnect releases the
+remote input/capture lease without destroying the page; actual owner-window
+destruction ends its workload. Live bootstrap includes incognito tabs without
+persisting their browsing state to disk.
+
+The bridge has explicit remote method/event inventories in
+`src/main/web-server/handlers/bridgeDenyList.ts`; registering an IPC handler does
+not expose it remotely. Host administration, credentials, and trusted native
+request/reply channels stay private. Bridge reconnect can replay received events,
+not submitted mutations: uncertain submissions require inspecting host state
+before resubmitting. Disconnected diagnostics stay local rather than recursively
+reporting bridge failures through the broken bridge.
+
+Native OS notification click readiness (`notification:ready`) is acknowledged only
+by host Electron renderers. `useSessionSwitchCallbacks` skips that subscription in
+web-desktop and Lite; in-app toast click actions still navigate within the client.
+
+Native Lite's periodic handshake is a health read, not the WebSocket's connection
+state. Network failures and HTTP 502/503/504 retain the current view and drafts;
+the native status follows the live bridge. Failed or timed-out workflow reads
+return HTTP 503 after authorization is rechecked. Missing required API bindings,
+authentication, host identity and compatibility failures still close access. An
+acknowledged session-save rejection does not itself block a later distinct save.
+A lost save acknowledgement fences further saves until authoritative in-place
+recovery completes; reconnect never replays the uncertain mutation.
+
+Opening WebSocket handshakes have deadlines, wake/network events accelerate recovery,
+and sustained failures use capped jittered backoff. Terminal policy closes do not
+retry. Native Lite separately supervises SSH/direct transports and renderer crashes;
+automatic reconnects reuse the validated loopback port to preserve client-origin
+drafts. Last-connection metadata enables startup reattachment without persisting
+device credentials. Explicit disconnect, revocation, changed identity and trust
+failures disable that intent. Authoritative reconciliation has an overall deadline;
+each retry takes a fresh snapshot before applying newer queued events.
+
+New AI composer submissions keep their draft and attachments while
+authoritative process readiness is pending. A failed remote readiness read
+returns before creating user rows or execution-queue entries and raises a
+client-visible refusal; bridge reconciliation does not submit that draft.
+Successful sends clear unchanged persisted text and attachments independently on
+the original agent/tab, even after the user switches away, without touching the
+new composer's draft or pending flush. Changed fields stay intact. The native
+host still owns its local queue and existing process-reconciliation holds.
+
+Settings hydration reads `settings:getAll` and `logger:getLogLevel` remotely but
+skips the native-only `logger:getMaxLogBuffer` call. That channel stays private:
+calling it from web-desktop aborts the settings patch, leaving `showToolCalls`
+disabled even when OMP tool rows have arrived in the canonical transcript.
 
 ### Two Clients, One Sessions Store
 
@@ -81,6 +184,18 @@ the desktop's stale copy was written again (issues #1398 / #1492).
 These rules keep the clients in sync:
 
 - **Browser bootstrap is thin.** `sessions:getBootstrap` returns agent metadata and tab structure without AI tab logs, legacy session logs, or command history. The selected conversation and legacy shell output load through `sessions:getDeferredContent`; later selected tabs and every visible pane in an active tiled group load when opened. A failed pane read does not block the other visible panes. The `deferredContent` marker tells both `sessions:setMany` and `sessions:setAll` to merge any unloaded fields from the main store before saving, including snoozed tabs. A tab closed by another client is dropped from a stale browser write, and a projected agent absent from main cannot be restored by an old browser copy. A failed initial read shows Retry and keeps persistence disabled; a bridge reconnect retries it. Desktop `sessions:getAll` still reads the full tree.
+- **Live content comes from the owning renderer.** Bootstrap requests set
+  `metadataOnly` and return current incognito/browser/terminal inventory without
+  traversing or copying transcript rows. Deferred reads return the selected
+  canonical transcript and its runtime snapshot (including errors and explicit
+  cleared fields) only to their requester: request replies, including late
+  replies, never fan out as `sessions:transcriptSync` events. Snapshot runtime
+  applies only while the captured local turn and browser/terminal inventories
+  are unchanged; newer local state takes precedence. Normal live deltas still
+  apply owner-created row IDs and
+  runtime state on every mirror. Incognito tabs stay out of persisted sessions
+  while surviving client disconnects; only trusted native renderers may publish
+  or answer snapshot requests.
 - **Agent lifecycle is pushed, not polled.** `sessions:setMany` / `sessions:setAll`
   (`src/main/ipc/handlers/persistence.ts`) report what entered and left the store
   on the `sessions:lifecycleSync` channel, and every other client applies the
@@ -91,16 +206,88 @@ These rules keep the clients in sync:
   tombstones a closed id so a peer flush already in flight cannot re-add it -
   the newest 1000, bounded by COUNT rather than age, because a suspended browser
   tab can be away for hours and no agent id is ever reused, so an old tombstone
-  has nothing left to block but a stale write. A client away long enough to
-  outlive its tombstone reloads on reconnect regardless: `BridgeClient` has no
-  replay, so it re-reads the store rather than flushing what it still held.
-  `setAll` merges its opening snapshot into the stored tree and only broadcasts
-  additions: the client may not have heard about agents a peer created, so an
-  absent id is preserved rather than treated as a close. Real closes arrive as
-  explicit `removeIds` through `setMany`. Both handlers share one main-process
-  write queue, so a final-agent backup cannot overlap a peer addition and later
-  overwrite it. The delta is deliberately lifecycle-only - tab contents, read-state and
-  queued messages are still last-writer-wins.
+  has nothing left to block but a stale write. Reconnect replays only a retained
+  event gap from the same server epoch; otherwise the client reconciles the full
+  host inventory in place without remounting the UI. Both save handlers share one
+  main-process write queue. Writes carry their observed baseline and merge
+  changed fields through `src/shared/sessionPersistenceMerge.ts`, preserving
+  peer additions/deletions and reconciling observed tab and queue ordering.
+  An absent agent is not a close: explicit `removeIds` through `setMany` are
+  authoritative. Remote writes cannot replace host-owned transcripts or run
+  state, and client-local navigation and drafts never become another client
+  or the host renderer's view.
+  Authoritative recovery advances a shared session reconciliation generation:
+  lifecycle and transcript tasks already queued or awaiting a read cannot
+  mutate the recovered inventory, and fresh events do not wait on the retired
+  queue. Owner metadata refreshes runtime for every agent and AI tab, including
+  inactive conversations whose turns completed while the client was offline.
+  The host Auto Run inventory removes stopped mirrors, refreshes paused and
+  running mirrors, and leaves locally owned runs intact; newer queued events
+  apply after that inventory. Client drafts and navigation remain local.
+- **Group writes carry their observed baseline.** `groups:setAll(groups, baseline)`
+  merges changed fields on the host, preserves peer additions and untouched
+  fields, and deletes only previously observed groups omitted from the incoming
+  registry.
+  Stale writers cannot resurrect peer deletions. Reads and writes serialize
+  through the same host queue, including the pre-wipe backup, so a recovery read
+  cannot overtake an accepted write. The renderer advances its baseline only
+  after acknowledgement. A missing baseline is a failed save, never a replacement
+  of the registry.
+- **Healthy heartbeats do not imply request completion.** Initial connection and
+  ordinary reads have 30-second deadlines; mutations have 120 seconds. Git
+  operations and recursive directory-size reads have a bounded ten-minute
+  deadline. Expiry rejects the request without automatically retrying it; an
+  expired mutation remains ambiguous. Session/group persistence expiry forces
+  authoritative recovery and fences stale saves.
+- **Failed event application fences client writes.** Synchronous
+  listener exceptions and asynchronous rejections stop dispatch and trigger
+  authoritative in-place recovery. Host metadata, visible conversation content,
+  and live turns refresh while mounted modals, wizard progress, unsaved file edits,
+  drafts, and client navigation remain intact. Read failures retry without a page
+  reload. Events received during the snapshot apply afterward, and recovery waits
+  for asynchronous state application before allowing submissions. Pre-recovery
+  reads and retired-socket events cannot overwrite the recovered state.
+- **Recovery uses live AI-tab inventory, not disk absence.** Private owner
+  metadata includes tabs acknowledged before the persistence debounce flush,
+  without host drafts, attachments or transcript payloads. Missing owners mark
+  cached inventory unavailable; authoritative recovery then retains the current
+  workflow and waits rather than interpreting stale absence as deletion. Active
+  client-only wizard tabs survive reconciliation and subsequent queued tab
+  inventories. Canonical AI and shell rows replace pre-outage rows, including
+  same-ID completions and host removals.
+- **Slow-client output is bounded per connection.** Live broadcasts, replay,
+  snapshots, control frames, and bridge replies share an 8 MiB pending-output
+  allowance. A supported result larger than that allowance is retained once and
+  delivered as native WebSocket text fragments, draining each fragment before
+  sending the next; at most 8 MiB of following messages may queue behind it. This
+  preserves the existing client protocol and Unicode without imposing an 8 MiB
+  result-size limit. An overflowing peer closes with code 1013 and terminates
+  after one second; other clients and host work continue. Reconnect uses replay
+  or authoritative in-place recovery.
+- **A lost save acknowledgement requires authoritative recovery.** Even when
+  the host can replay every missed event, replay does not establish whether an
+  unacknowledged persistence request committed. The bridge reconciles host
+  state in place before allowing new saves, preserves mounted client work and the
+  uncertainty notice, and never resends the uncertain mutation.
+- **Transient host-health failures retain the native view.** An unanswered
+  owning-renderer readiness check or failed required workflow read returns HTTP
+  503 after authorization is rechecked. Native health polling retains the mounted
+  view, drafts and live bridge; identity, authorization and genuine compatibility
+  failures remain fatal.
+- **A delayed renderer is not a dead host.** A watchdog delayed by renderer
+  suspension starts a fresh probe rather than closing a healthy connection. An
+  actual heartbeat timeout retires the socket locally without waiting for its
+  close handshake; the next connection ignores late old-socket events. Heartbeat
+  closures use private code 4000; the host records numeric close codes without
+  credentials or URLs.
+- **Remote clients do not take desktop ownership.** Conversation close/reopen
+  requests and read-only system-prompt paths are explicitly bridged. Native
+  panel persistence, orphaned Auto Run reclamation, and custom/idle notification
+  commands remain desktop-owned. Remote settings omit host CLI installation,
+  storage migration, and command-notification controls; client OS notifications
+  remain available. Notification inbox history, read state and clear operations
+  persist in client-local storage even though the shared preload exposes native
+  methods; host history and trusted native navigation channels remain private.
 - **Which agent a client is looking at is per-client.** Write and read it through
   `src/renderer/utils/activeSessionPersistence.ts`, never
   `window.maestro.sessions.getActiveSessionId()` directly. A browser tab reloads
@@ -110,24 +297,22 @@ These rules keep the clients in sync:
   an origin, so a localStorage-only answer would have each tab overwriting the
   other's), then `localStorage` (the last choice made in this browser, for a
   freshly opened tab), then the shared value (a first visit should land where the
-  desktop is). Writing still reports to the shared store as well, which is what
-  plugin `session.activated` events and the CLI's current-agent answer are built
-  on. The same rule holds LIVE, not just on load: the web-desktop shim
+  desktop is). Browser writes stop at client view storage: only the full native
+  renderer updates the shared focus used by plugins and CLI. Lite additionally
+  keys its view/drafts by its stable client ID. The same rule holds LIVE: the web-desktop shim
   (`src/web-desktop/electron-shim.ts`) does not route the desktop's
   `active_session_changed` packet, and it drops the `activeTabChanged` flag off
   `tabs_changed`, which is an inventory snapshot and never a navigation request.
   With several operators connected, the desktop user switching agents used to
   yank every phone along with it.
-- **One-shot turn side effects run in the desktop renderer only.** Every
-  `safeSend` is fanned out to every browser, and a web-desktop client's
-  `ownsSession` is permit-all, so with three phones on the LAN one finished turn
-  wrote four History rows, four `query_events` rows and spawned four synopses.
-  `useOwnedSideEffectGate()` (`src/renderer/hooks/agent/internal/useOwnedSessionGate.ts`)
-  is false on web-desktop; the exit and error listeners still flip the tab idle
-  there but skip the History entry, synopsis, stats row, git refresh, queue
-  dequeue and spoken notification. A browser's own queued items still send,
-  through `useQueueProcessing`'s idle drain, which is why the exit reducer holds
-  the queue on a non-owning client instead of dequeuing without dispatching.
+- **One-shot turn side effects and queue consumption belong to the host.**
+  `useOwnedSideEffectGate()`
+  (`src/renderer/hooks/agent/internal/useOwnedSessionGate.ts`) is false on
+  web-desktop. Remote clients must not write History/statistics, spawn synopses,
+  dequeue work, or run completion notifications. `useQueueProcessing` also
+  refuses remote consumption: queued work must survive the client disconnecting.
+  Auto Run starts and controls route through `web:startAutoRun` /
+  `web:controlAutoRun` to the owning renderer, not a second client-side loop.
 - **A tab the browser creates is minted by the DESKTOP, and the browser draws it
   from the answer.** `createNewAITab` (`src/renderer/hooks/tabs/internal/useAITabHandlers.ts`)
   calls `window.maestro.web.requestNewTab` rather than `createTab`, because the
@@ -141,6 +326,24 @@ These rules keep the clients in sync:
   client already has. The broadcast can also win the race, so the adopt path
   checks for the id first and then only selects it - an inventory snapshot never
   moves a browser client's tab by itself.
+- **Closing a browser conversation also goes through the desktop.** Single-tab
+  and bulk AI-tab closes call `web.requestCloseTab`, which uses the existing
+  window-owner-aware `closeTab` callback. The browser waits for the desktop's
+  inventory snapshot instead of removing the tab locally: a local-only close
+  leaves the desktop free to save the conversation again, and closing the last
+  tab in both clients would mint two different replacement ids. The callback
+  uses `requestFromRenderer` to wait for the owning renderer to confirm the
+  actual mutation; delivery alone is NOT success. Missing tabs, a reloading
+  renderer, or a timeout leave browser drafts and wizard progress intact.
+  Confirmed closes record browser-local reopen history before cleanup and
+  starred-transcript mirroring. Bulk actions report one combined error.
+- **Browser reopen also belongs to the desktop.** `web.requestReopenTab` restores
+  the browser's selected history entry by its original tab id, so another
+  client's most recent close cannot be reopened by mistake. The browser adopts
+  the returned id through `reopenClosedAiTabById` and retains cached/deferred
+  transcript data. Its history entry is consumed only on success; an inventory
+  snapshot arriving before the reply must not create a duplicate. Close and
+  reopen requests share a per-agent queue in `desktopTabClose.ts`.
 - **Focus the composer INSIDE the tap, never when the round trip answers.** iOS
   raises the on-screen keyboard only for a `focus()` that runs in the user
   gesture's own call stack. Deferred into a `.then()`, the caret moves and the
@@ -180,7 +383,7 @@ An OPTIONAL second factor over the path token. With the flag off nothing below i
 - **Factor 1 is the path token.** It makes the URL unguessable, and it is also the thing a user pastes into a group chat by accident.
 - **Factor 2 is the session cookie.** `maestro_web_session`, issued by `POST /<token>/auth/login`, `Path=/<token>`, `HttpOnly`, `SameSite=Strict`, and `Secure` only when `x-forwarded-proto: https` says a tunnel terminated TLS (the LAN server is plain HTTP, where a `Secure` cookie is silently dropped). Wire shapes: `src/shared/webLogin.ts`. Accounts and sessions: `src/main/web-server/auth/web-user-store.ts` (`web-users.json`, deliberately not a settings key - `settings:getAll` is reachable over the bridge).
 - **`maestro-cli` is admitted by a secret, never by its address.** The CLI reads a per-boot `cliSecret` from `cli-server.json` and sends it as `CLI_SECRET_HEADER` on its WebSocket upgrade (`auth/cli-secret.ts`). Do NOT reintroduce a `127.0.0.1` exemption: the Cloudflare tunnel (`cloudflared tunnel --url http://localhost:<port>`) and any local reverse proxy deliver every REMOTE request over a loopback connection, so an address check would wave the whole internet through the moment Remote Control was on - the exact path a login exists to protect. A browser cannot set a header on an upgrade and a remote caller cannot read the file. `resolveWebRequestAuth()` / `isWebRequestAuthorized()` in `auth/web-login-policy.ts` are the only two questions any enforcement point asks.
-- **Enforcement is one global `preHandler`** (`auth/web-login-hook.ts`, registered in `WebServer.setupMiddleware`), deny-by-default under `/<token>/` so a route added later is covered the moment it exists. The allow-list is the login flow, the PWA/static assets, the HTML index routes (which redirect to the form themselves, since a 401 JSON body has nothing to click) and `/<token>/ws` (which closes with `WEB_LOGIN_WS_CLOSE_CODE` = 4401 in `wsRoute.ts`). `/`, `/health`, `/og.png` and the Concerto routes are never touched.
+- **Enforcement is one global `preHandler`** (`auth/web-login-hook.ts`, registered in `WebServer.setupMiddleware`), deny-by-default under `/<token>/` so a route added later is covered the moment it exists. The allow-list is the login flow, the PWA/static assets, the HTML index routes (which redirect to the form themselves, since a 401 JSON body has nothing to click) and `/<token>/ws` (which closes with `WEB_LOGIN_WS_CLOSE_CODE` = 4401 in `wsRoute.ts`). `/`, `/health`, `/og.png` and the Concerto routes are never touched. Never decide on the raw `request.url`: the router decodes escapes, routes `http://any-host/<token>/...` by its path and reads `*<token>/...` from the second character, so `/%74oken/api/...` ran the gated handler while the raw string sat outside `/<token>`. The hook opens only when BOTH the matched route (`request.routeOptions.url`) and the percent-decoded target are on the allow-list, and fails closed on a target that is not origin-form, a malformed escape, or an encoded slash under the token.
 - **`webLogin:*` is refused over the bridge** (`handlers/bridgeDenyList.ts`, matched by PREFIX). The desktop is the administrator: a browser that could call `webLogin:createUser` could mint itself an account from inside the session the gate constrains, and the same channels read the file holding every password hash.
 - **Acting user.** Every `bridge.invoke` dispatch runs inside `runAsActingUser(client.user, ...)` (`auth/acting-user.ts`), an AsyncLocalStorage context, so main-side code asks `getActingUser()` instead of threading a user through hundreds of handler signatures. `undefined` means "the desktop" - `maestro-cli`, or any client while the gate is off.
 - **The login page is rendered in MAIN** (`auth/login-page.ts`), not shipped in the bundle: the bundle is what the gate protects, so serving the app's JavaScript and then asking it to draw a form would hand the renderer to an unauthenticated browser and only then ask who it is. It paints with the user's active theme.
@@ -249,7 +452,7 @@ It is viewport-driven on purpose, not pointer-driven: space is the constraint, a
 | Left Bar rows (`SessionItem`)                  | Name, provider line, location pills, bookmark, git count, Cue / startup glyphs                                                                                | Name and status dot; AUTO / ERR / unread / wizard state stays                                                                                                                                                                                                                                             |
 | Auto Run toolbar and editor bar, Files toolbar | Icon + label                                                                                                                                                  | Icon only; the label lives on as the tooltip / accessible name                                                                                                                                                                                                                                            |
 | Auto Run document row                          | Dropdown + new / refresh / folder buttons                                                                                                                     | Dropdown only ("Change Folder..." stays in its footer)                                                                                                                                                                                                                                                    |
-| Composer (`InputArea`)                         | Always shown                                                                                                                                                  | Folds behind `PhoneComposerHandle` (default folded, remembered in `phone.composer.collapsed`); tap or swipe reveals it                                                                                                                                                                                    |
+| Composer (`InputArea`, `GroupChatInput`)       | Always shown                                                                                                                                                  | Folds behind `PhoneComposerHandle` (default folded, remembered per surface in `phone.composer.collapsed` and `phone.groupChatComposer.collapsed`); tap or swipe reveals it                                                                                                                                |
 | Composer toolbar (`ToolbarControls`)           | Prompt composer, attach, mic, model + effort pills, History / Access / Thinking / Enter-to-send toggles, and a send + notification-bell column beside the box | Attach, mic, send (centre), and a "..." on one row. The pencil and the bell are dropped, everything else moves into `ComposerOptionsSheet` - a half-screen bottom sheet of expandable sections                                                                                                            |
 | Modals                                         | Escape / close pill                                                                                                                                           | Same, plus a swipe down from the top band closes the top layer (`useLayerSwipeDismiss`)                                                                                                                                                                                                                   |
 | Resizable modals (`data-modal-resize-key`)     | Remembered size, clamped inside a padded overlay, resize grips                                                                                                | Full screen, no grips, no overlay padding (one CSS rule in the "Phone layout" block)                                                                                                                                                                                                                      |
@@ -287,7 +490,7 @@ It is viewport-driven on purpose, not pointer-driven: space is the constraint, a
 - **A fixed pixel width in a layout rule is what overflows a phone**, and it fails in three shapes that all read as one bug (the tab scrolls sideways and the values are unreadable): a `minmax(440px, 1fr)` grid floor produces a 440px track in a 340px column, so floor it at `min(<width>, 100%)`; a `repeat(<n>, 1fr)` with a hard-coded `n` has no responsive rung at all, so use `auto-fit` over a floor; and a row of `w-44` + `whitespace-nowrap` + gaps can add up to more than the screen before the flexible child gets any, so wrap it below `sm`. Measure rather than eyeball: compare the scroll container's `scrollWidth` to its `clientWidth` per tab, then report the outermost element whose `right` exceeds the container's.
 - A metric tile that TRUNCATES its value needs a column rung one step earlier than one that wraps. Two Auto Run tiles in a phone's content column rendered `4h 3...` and `10m ...`, which is the whole point of the tile gone; a wrapping card merely gets taller.
 - A modal that should fill a phone needs nothing: passing a `resizeKey` (or stamping `data-modal-resize-key`) is what the phone stylesheet keys on, for the full-screen size AND for the status-bar / home-indicator padding on the overlay (`:has(> [data-modal-resize-key])`). A bespoke `fixed inset-0` shell no longer has to carry `.modal-overlay` to get the padding - nine of them did not, and each floated with a dead band above and below and its top edge under the iOS status-bar layer that swallows taps. A small dialog that should stay a dialog passes no key.
-- A control whose only pointer path is a double-click gets a single-tap path under `isCoarsePointer()`. A finger cannot double-tap (iOS reserves the gesture and the home-screen web app never dispatches `dblclick`), and a phone has no Enter key, so the surface opens and then answers every tap with nothing. Where a click was inert, the coarse branch accepts on the first click (`SlashCommandPopover`, `ParquetGrid`, `CsvTableRenderer`); where the first click has a job, it accepts on the second tap of the row already picked (`ModelEffortModal`). The mouse path is unchanged. Test it with `setCoarsePointer()` / `restorePointer()` from `src/__tests__/helpers/mockPointer.ts`.
+- A control whose only pointer path is a double-click gets a single-tap path under `isCoarsePointer()`. A finger cannot double-tap (iOS reserves the gesture and the home-screen web app never dispatches `dblclick`), and a phone has no Enter key, so the surface opens and then answers every tap with nothing. Where a click was inert, the coarse branch accepts on the first click (`SlashCommandPopover`, `DataGrid`, `CsvTableRenderer`); where the first click has a job, it accepts on the second tap of the row already picked (`ModelEffortModal`). The mouse path is unchanged. Test it with `setCoarsePointer()` / `restorePointer()` from `src/__tests__/helpers/mockPointer.ts`.
 - There is no 44px tap-target floor. `src/web/index.css` declares one on every button under 767px, but nothing imports that file - the web-desktop bundle loads only `src/renderer/index.css` - so header icons measure 26px and a tab's close x 18px. Grow a small control's hit area with a `::before` that hangs past its edges (`[data-tab-close]`, `.resize-handle`), never with a blanket `min-height`, which would stretch every dense row the codebase sizes by hand.
 - A tab chip is capped at `60vw` and only its label (`data-tab-label`) ellipsizes. Uncapped `whitespace-nowrap` labels made a chip wider than the strip between the two sticky clusters, and the keep-active-visible scroll then left the close x painted under the "+". A new chip type marks its label and its close button (`data-tab-close`) with the attributes; the rules key on those.
 - A surface that pans on drag (a canvas, a graph) opts out of the swipe-to-dismiss safety net with `data-no-swipe-dismiss` on its root.

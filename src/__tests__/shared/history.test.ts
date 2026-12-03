@@ -6,11 +6,13 @@
 
 import { describe, it, expect } from 'vitest';
 import {
+	withOwnHostAsLocal,
 	HISTORY_VERSION,
 	MAX_ENTRIES_PER_SESSION,
 	ORPHANED_SESSION_ID,
 	resolveHistoryEntryLimit,
 	parseHistoryJsonl,
+	parseHistoryFileData,
 	serializeHistoryEntryLine,
 	trimHistoryEntriesToLimit,
 	sanitizeSessionId,
@@ -21,6 +23,19 @@ import {
 	isHistoryEntryType,
 	visibleHistoryEntryTypes,
 	ALL_HISTORY_ENTRY_TYPES,
+	mergeEntriesById,
+	LOCAL_HOST_AGG_KEY,
+	historyLookbackCutoff,
+	filterHistoryEntries,
+	historyOffsetForTimestamp,
+	MAX_HISTORY_SUMMARY_PREVIEW_CHARS,
+	MAX_HISTORY_SUMMARY_LINE_CHARS,
+	historySummaryPreview,
+	createHistorySearchMatcher,
+	historySummaryLine,
+	clampHistoryEntry,
+	MAX_HISTORY_SUMMARY_STORED_CHARS,
+	MAX_HISTORY_FULL_RESPONSE_STORED_CHARS,
 	type HistoryFileData,
 	type MigrationMarker,
 	type PaginationOptions,
@@ -46,8 +61,8 @@ describe('shared/history', () => {
 			expect(HISTORY_VERSION).toBe(1);
 		});
 
-		it('exports MAX_ENTRIES_PER_SESSION as 5000', () => {
-			expect(MAX_ENTRIES_PER_SESSION).toBe(5000);
+		it('exports MAX_ENTRIES_PER_SESSION as 10000', () => {
+			expect(MAX_ENTRIES_PER_SESSION).toBe(10000);
 		});
 
 		it('exports ORPHANED_SESSION_ID as _orphaned', () => {
@@ -386,6 +401,78 @@ describe('shared/history', () => {
 	});
 });
 
+describe('history summary helpers', () => {
+	it('historySummaryPreview returns a short summary by reference', () => {
+		const summary = 'Implemented the feature';
+		expect(historySummaryPreview(summary)).toBe(summary);
+	});
+
+	it('historySummaryPreview caps a multi-megabyte summary', () => {
+		const huge = 'log line\n'.repeat(500_000);
+		const preview = historySummaryPreview(huge);
+		expect(preview.length).toBe(MAX_HISTORY_SUMMARY_PREVIEW_CHARS + 1);
+		expect(preview.endsWith('…')).toBe(true);
+		expect(huge.startsWith(preview.slice(0, -1))).toBe(true);
+	});
+
+	it('historySummaryLine keeps only the first non-blank line', () => {
+		expect(historySummaryLine('\n  Failed to push branch: $ prettier\n$ tsc\nerror')).toBe(
+			'Failed to push branch: $ prettier'
+		);
+	});
+
+	it('historySummaryLine truncates a long line at a word boundary', () => {
+		const line = 'word '.repeat(100);
+		const result = historySummaryLine(line);
+		expect(result.length).toBeLessThanOrEqual(MAX_HISTORY_SUMMARY_LINE_CHARS);
+		expect(result.endsWith('word…')).toBe(true);
+	});
+});
+
+// One matcher for the History panel, Director's Notes (main process) and the
+// CLI. Director's Notes once matched only summary + agent name, so a search for
+// a word in the tab-name pill found nothing.
+describe('createHistorySearchMatcher', () => {
+	const base = {
+		id: 'e1',
+		type: 'USER' as const,
+		timestamp: 0,
+		summary: 'Confirmed no desktop exists',
+		projectPath: '/p',
+	};
+
+	it('returns null for a blank query so callers skip the scan', () => {
+		expect(createHistorySearchMatcher('')).toBeNull();
+		expect(createHistorySearchMatcher('   ')).toBeNull();
+		expect(createHistorySearchMatcher(undefined)).toBeNull();
+	});
+
+	it.each([
+		['summary', { summary: 'The Persona seat' }],
+		['fullResponse', { fullResponse: 'long PERSONA text' }],
+		['sessionName', { sessionName: 'Banaco Persona Desktop Setup Check' }],
+		['agentName', { agentName: 'Persona Lab' }],
+		['agentSessionId', { agentSessionId: 'persona-123' }],
+		['hostname', { hostname: 'persona-host' }],
+		['userName', { userName: 'persona' }],
+		['userDisplayName', { userDisplayName: 'Persona Person' }],
+		['cueTriggerName', { cueTriggerName: 'persona-sweep' }],
+	])('matches on %s, case-insensitively', (_field, overrides) => {
+		const matches = createHistorySearchMatcher('  persona ')!;
+		expect(matches({ ...base, ...overrides })).toBe(true);
+	});
+
+	it('rejects an entry with no matching field', () => {
+		expect(createHistorySearchMatcher('persona')!(base)).toBe(false);
+	});
+
+	it('treats regex metacharacters as literal text', () => {
+		const matches = createHistorySearchMatcher('a.b (c)')!;
+		expect(matches({ ...base, summary: 'see a.b (c) here' })).toBe(true);
+		expect(matches({ ...base, summary: 'axb c' })).toBe(false);
+	});
+});
+
 describe('history entry type helpers', () => {
 	const base: HistoryEntry = {
 		id: 'e1',
@@ -397,7 +484,13 @@ describe('history entry type helpers', () => {
 
 	describe('ALL_HISTORY_ENTRY_TYPES', () => {
 		it('is the single list of every entry type', () => {
-			expect([...ALL_HISTORY_ENTRY_TYPES].sort()).toEqual(['AGENT', 'AUTO', 'CUE', 'USER']);
+			expect([...ALL_HISTORY_ENTRY_TYPES].sort()).toEqual([
+				'AGENT',
+				'AUTO',
+				'CUE',
+				'RELAY',
+				'USER',
+			]);
 		});
 	});
 
@@ -472,6 +565,231 @@ describe('history entry type helpers', () => {
 
 		it('handles an empty list', () => {
 			expect(normalizeHistoryEntries([])).toEqual([]);
+		});
+	});
+
+	describe('clampHistoryEntry', () => {
+		const entry = {
+			id: 'e1',
+			type: 'AUTO' as const,
+			timestamp: 1,
+			summary: 'short',
+			fullResponse: 'body',
+			projectPath: '/p',
+		};
+
+		it('returns the same object when nothing is over a cap', () => {
+			expect(clampHistoryEntry(entry)).toBe(entry);
+		});
+
+		it('caps an oversized summary and fullResponse and says what was cut', () => {
+			const big = {
+				...entry,
+				summary: 'x'.repeat(MAX_HISTORY_SUMMARY_STORED_CHARS + 500),
+				fullResponse: 'y'.repeat(MAX_HISTORY_FULL_RESPONSE_STORED_CHARS + 500),
+			};
+			const out = clampHistoryEntry(big);
+			expect(out.summary.length).toBeLessThanOrEqual(MAX_HISTORY_SUMMARY_STORED_CHARS);
+			expect(out.summary).toMatch(/\[truncated \d+ characters\]$/);
+			expect(out.fullResponse.length).toBeLessThanOrEqual(MAX_HISTORY_FULL_RESPONSE_STORED_CHARS);
+			expect(big.summary.length).toBe(MAX_HISTORY_SUMMARY_STORED_CHARS + 500);
+		});
+
+		it('is idempotent: clamping a clamped entry leaves it unchanged', () => {
+			const once = clampHistoryEntry({
+				...entry,
+				summary: 'x'.repeat(MAX_HISTORY_SUMMARY_STORED_CHARS + 500),
+			});
+			expect(clampHistoryEntry(once)).toBe(once);
+		});
+
+		it('does not split a surrogate pair at the cut', () => {
+			const s = 'a'.repeat(MAX_HISTORY_SUMMARY_STORED_CHARS - 1) + '\u{1F600}' + 'b'.repeat(50);
+			const out = clampHistoryEntry({ ...entry, summary: s });
+			expect(out.summary).not.toMatch(/[\ud800-\udbff](?![\udc00-\udfff])/);
+		});
+
+		it('is applied by serializeHistoryEntryLine and stays one line', () => {
+			const line = serializeHistoryEntryLine({
+				...entry,
+				summary: 'z\n'.repeat(MAX_HISTORY_SUMMARY_STORED_CHARS),
+			});
+			expect(line.length).toBeLessThan(MAX_HISTORY_SUMMARY_STORED_CHARS * 3);
+			expect(line.endsWith('\n')).toBe(true);
+			expect(line.slice(0, -1)).not.toContain('\n');
+		});
+	});
+});
+
+describe('parseHistoryFileData (legacy single-object format)', () => {
+	const doc = { version: 1, sessionId: 's', projectPath: '/p', entries: [{ id: 'a' }] };
+
+	it('parses a well-formed file without marking it recovered', () => {
+		expect(parseHistoryFileData(JSON.stringify(doc))).toEqual({ data: doc, recovered: false });
+	});
+
+	it('strips a leading BOM', () => {
+		expect(parseHistoryFileData(`\uFEFF${JSON.stringify(doc)}`).data).toEqual(doc);
+	});
+
+	it('recovers the first object when a torn write left trailing bytes', () => {
+		const raw = `${JSON.stringify(doc)}{"version":1,"entr`;
+		expect(parseHistoryFileData(raw)).toEqual({ data: doc, recovered: true });
+	});
+
+	it('does not mistake a brace inside a string for the end of the object', () => {
+		const tricky = { ...doc, projectPath: '/p/{weird}"' };
+		const raw = `${JSON.stringify(tricky)}garbage`;
+		expect(parseHistoryFileData(raw).data).toEqual(tricky);
+	});
+
+	it('throws the SyntaxError for bytes it cannot recover', () => {
+		expect(() => parseHistoryFileData('{"version":1,"entr')).toThrow(SyntaxError);
+		expect(() => parseHistoryFileData('not json')).toThrow(SyntaxError);
+	});
+});
+
+describe('History list helpers', () => {
+	const entry = (id: string, timestamp: number, overrides: Partial<HistoryEntry> = {}) =>
+		createMockEntry({ id, timestamp, ...overrides });
+	const ids = (list: HistoryEntry[]) => list.map((e) => e.id);
+
+	describe('withOwnHostAsLocal', () => {
+		it("drops this machine's own name and keeps another machine's", () => {
+			const list = [
+				entry('mine', 2, { hostname: 'laptop' }),
+				entry('theirs', 1, { hostname: 'desk' }),
+				entry('plain', 0),
+			];
+			const seen = withOwnHostAsLocal(list, 'laptop');
+			expect(seen.map((e) => [e.id, e.hostname])).toEqual([
+				['mine', undefined],
+				['theirs', 'desk'],
+				['plain', undefined],
+			]);
+			expect(seen[1]).toBe(list[1]);
+		});
+
+		it('returns the same array when no entry carries the name, or no name is known', () => {
+			const list = [entry('a', 1, { hostname: 'desk' })];
+			expect(withOwnHostAsLocal(list, 'laptop')).toBe(list);
+			expect(withOwnHostAsLocal(list, undefined)).toBe(list);
+		});
+	});
+
+	describe('mergeEntriesById', () => {
+		it('returns the base untouched when nothing comes in', () => {
+			const base = [entry('a', 1), entry('b', 2)];
+			expect(mergeEntriesById(base, [])).toBe(base);
+		});
+
+		it('adds the entries whose ids are new, once each, and sorts newest first', () => {
+			const merged = mergeEntriesById(
+				[entry('a', 1), entry('b', 3)],
+				[entry('a', 9), entry('c', 2), entry('c', 5)]
+			);
+			expect(ids(merged)).toEqual(['b', 'c', 'a']);
+			// The base copy wins over an incoming entry with the same id.
+			expect(merged.find((e) => e.id === 'a')?.timestamp).toBe(1);
+		});
+	});
+
+	describe('LOCAL_HOST_AGG_KEY', () => {
+		it('is the synthetic host key of an entry with no hostname', () => {
+			expect(LOCAL_HOST_AGG_KEY).toBe('__local__');
+		});
+	});
+
+	describe('historyLookbackCutoff', () => {
+		it('is now minus the hours for a positive lookback', () => {
+			expect(historyLookbackCutoff(2, 10_000_000)).toBe(10_000_000 - 2 * 3_600_000);
+			expect(historyLookbackCutoff(0.5, 10_000_000)).toBe(10_000_000 - 1_800_000);
+		});
+
+		it('is 0 (no lookback) for null, undefined, zero, or a negative lookback', () => {
+			expect(historyLookbackCutoff(null, 10_000_000)).toBe(0);
+			expect(historyLookbackCutoff(undefined, 10_000_000)).toBe(0);
+			expect(historyLookbackCutoff(0, 10_000_000)).toBe(0);
+			expect(historyLookbackCutoff(-4, 10_000_000)).toBe(0);
+		});
+
+		it('defaults now to the clock', () => {
+			const before = Date.now();
+			const cutoff = historyLookbackCutoff(1);
+			expect(cutoff).toBeGreaterThanOrEqual(before - 3_600_000);
+			expect(cutoff).toBeLessThanOrEqual(Date.now() - 3_600_000);
+		});
+	});
+
+	describe('filterHistoryEntries', () => {
+		const list = [
+			entry('u1', 100, { type: 'USER', hostname: 'laptop' }),
+			entry('a1', 200, { type: 'AUTO' }),
+			entry('u2', 300, { type: 'USER' }),
+			entry('c1', 400, { type: 'CUE', hostname: 'box.host' }),
+		];
+
+		it('returns the same array when nothing narrows it', () => {
+			expect(filterHistoryEntries(list, {})).toBe(list);
+			expect(filterHistoryEntries(list, { cutoffTime: 0, types: null, hostKey: null })).toBe(list);
+		});
+
+		it('keeps entries at or after the cutoff', () => {
+			expect(ids(filterHistoryEntries(list, { cutoffTime: 200 }))).toEqual(['a1', 'u2', 'c1']);
+		});
+
+		it('keeps only the listed types, and none for an empty list', () => {
+			expect(ids(filterHistoryEntries(list, { types: ['USER', 'CUE'] }))).toEqual([
+				'u1',
+				'u2',
+				'c1',
+			]);
+			expect(filterHistoryEntries(list, { types: [] })).toEqual([]);
+		});
+
+		it('keeps one host, with LOCAL_HOST_AGG_KEY for entries that name none', () => {
+			expect(ids(filterHistoryEntries(list, { hostKey: 'laptop' }))).toEqual(['u1']);
+			expect(ids(filterHistoryEntries(list, { hostKey: LOCAL_HOST_AGG_KEY }))).toEqual([
+				'a1',
+				'u2',
+			]);
+		});
+
+		it('combines every filter', () => {
+			expect(
+				ids(
+					filterHistoryEntries(list, {
+						cutoffTime: 150,
+						types: ['USER', 'AUTO'],
+						hostKey: LOCAL_HOST_AGG_KEY,
+					})
+				)
+			).toEqual(['a1', 'u2']);
+		});
+	});
+
+	describe('historyOffsetForTimestamp', () => {
+		it('is 0 for an empty list', () => {
+			expect(historyOffsetForTimestamp([], 500)).toBe(0);
+		});
+
+		it('is the newest-first index of the first entry at or before the time', () => {
+			// Given out of order: the offset is into the sorted (newest-first) list.
+			const list = [entry('b', 200), entry('d', 400), entry('a', 100), entry('c', 300)];
+			expect(historyOffsetForTimestamp(list, 1000)).toBe(0);
+			expect(historyOffsetForTimestamp(list, 400)).toBe(0);
+			expect(historyOffsetForTimestamp(list, 350)).toBe(1);
+			expect(historyOffsetForTimestamp(list, 100)).toBe(3);
+		});
+
+		it('is the last offset when every entry is newer', () => {
+			expect(historyOffsetForTimestamp([entry('a', 100), entry('b', 200)], 50)).toBe(1);
+		});
+
+		it('does not reorder the caller array', () => {
+			const list = [entry('a', 100), entry('b', 200)];
+			historyOffsetForTimestamp(list, 150);
+			expect(ids(list)).toEqual(['a', 'b']);
 		});
 	});
 });

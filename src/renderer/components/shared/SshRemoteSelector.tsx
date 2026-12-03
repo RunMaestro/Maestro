@@ -14,6 +14,8 @@ import { ChevronDown, Monitor, Cloud, History } from 'lucide-react';
 import type { Theme } from '../../types';
 import type { SshRemoteConfig, AgentSshRemoteConfig } from '../../../shared/types';
 import { formatSshTarget } from '../../../shared/formatters';
+import { isWebDesktop } from '../../utils/runtimeContext';
+import { sharesHistoryInProject, withHistorySharedInProject } from '../../../shared/historySharing';
 
 export interface SshRemoteSelectorProps {
 	theme: Theme;
@@ -89,6 +91,7 @@ function SshRemoteDropdown({
 	sshRemoteConfig?: AgentSshRemoteConfig;
 	onSshRemoteConfigChange: (config: AgentSshRemoteConfig) => void;
 }): JSX.Element {
+	const webDesktop = isWebDesktop();
 	// Get the currently selected remote (if any)
 	const selectedRemoteId =
 		sshRemoteConfig?.enabled && sshRemoteConfig?.remoteId ? sshRemoteConfig.remoteId : null;
@@ -105,25 +108,31 @@ function SshRemoteDropdown({
 					onChange={(e) => {
 						const value = e.target.value;
 						if (value === 'local') {
-							// Run locally. Preserve workingDirOverride and shareHistoryToProjectDir
-							// so toggling the dropdown doesn't silently wipe the
-							// "remote-controlled" flag (which is independent of SSH enablement).
-							onSshRemoteConfigChange({
-								enabled: false,
-								remoteId: null,
-								workingDirOverride: sshRemoteConfig?.workingDirOverride,
-								syncHistory: sshRemoteConfig?.syncHistory,
-								shareHistoryToProjectDir: sshRemoteConfig?.shareHistoryToProjectDir,
-							});
+							// Run locally. Preserve workingDirOverride and History sharing, so
+							// changing where the agent runs never silently wipes the setting;
+							// both of its stored fields carry the one value.
+							onSshRemoteConfigChange(
+								withHistorySharedInProject(
+									{
+										enabled: false,
+										remoteId: null,
+										workingDirOverride: sshRemoteConfig?.workingDirOverride,
+									},
+									sharesHistoryInProject(sshRemoteConfig)
+								)
+							);
 						} else {
-							// Use specific remote. Preserve sibling fields for the same reason.
-							onSshRemoteConfigChange({
-								enabled: true,
-								remoteId: value,
-								workingDirOverride: sshRemoteConfig?.workingDirOverride,
-								syncHistory: sshRemoteConfig?.syncHistory ?? false,
-								shareHistoryToProjectDir: sshRemoteConfig?.shareHistoryToProjectDir,
-							});
+							// Use a specific remote. Preserve the same fields for the same reason.
+							onSshRemoteConfigChange(
+								withHistorySharedInProject(
+									{
+										enabled: true,
+										remoteId: value,
+										workingDirOverride: sshRemoteConfig?.workingDirOverride,
+									},
+									sharesHistoryInProject(sshRemoteConfig)
+								)
+							);
 						}
 					}}
 					onClick={(e) => e.stopPropagation()}
@@ -133,7 +142,7 @@ function SshRemoteDropdown({
 						color: theme.colors.textMain,
 					}}
 				>
-					<option value="local">Local Execution</option>
+					<option value="local">{webDesktop ? 'Connected Maestro host' : 'Local Execution'}</option>
 					{sshRemotes
 						.filter((r) => r.enabled)
 						.map((remote) => (
@@ -167,83 +176,44 @@ function SshRemoteDropdown({
 				) : (
 					<>
 						<Monitor className="w-3 h-3" style={{ color: theme.colors.textDim }} />
-						<span style={{ color: theme.colors.textDim }}>Agent will run locally</span>
+						<span style={{ color: theme.colors.textDim }}>
+							{webDesktop
+								? 'Agent will run on the connected Maestro host'
+								: 'Agent will run locally'}
+						</span>
 					</>
 				)}
 			</div>
 
-			{/* Sync history toggle - shown when an SSH remote is selected */}
-			{selectedRemote && (
-				<label
-					className="flex items-center gap-2 px-2 py-1.5 rounded cursor-pointer transition-colors hover:bg-white/5"
-					style={{ backgroundColor: theme.colors.bgActivity }}
-				>
-					<input
-						type="checkbox"
-						checked={sshRemoteConfig?.syncHistory === true}
-						onChange={(e) => {
-							onSshRemoteConfigChange({
-								...sshRemoteConfig!,
-								syncHistory: e.target.checked,
-							});
-						}}
-						onClick={(e) => e.stopPropagation()}
-						className="accent-current"
-						style={{ accentColor: theme.colors.accent }}
-					/>
-					<History className="w-3 h-3 flex-shrink-0" style={{ color: theme.colors.textDim }} />
-					<div className="flex flex-col">
-						<span className="text-xs font-medium" style={{ color: theme.colors.textMain }}>
-							Sync history to remote
-						</span>
-						<span className="text-2xs" style={{ color: theme.colors.textDim }}>
-							Share history entries via .maestro/history/ on the remote host for cross-machine
-							visibility.
-						</span>
-					</div>
-				</label>
-			)}
-
-			{/* Share-to-project-dir toggle - only meaningful for locally-executed
-			    agents. When SSH execution is enabled, the agent runs on the remote
-			    host, so advertising this machine's local mirror has no audience -
-			    a viewer would SSH into the remote, not here. The flag is still
-			    preserved across dropdown changes (see local/remote branches above)
-			    so toggling SSH doesn't silently wipe it. */}
-			{!selectedRemote && (
-				<label
-					className="flex items-center gap-2 px-2 py-1.5 rounded cursor-pointer transition-colors hover:bg-white/5"
-					style={{ backgroundColor: theme.colors.bgActivity }}
-				>
-					<input
-						type="checkbox"
-						checked={sshRemoteConfig?.shareHistoryToProjectDir === true}
-						onChange={(e) => {
-							onSshRemoteConfigChange({
-								// Preserve whatever SSH enablement/remoteId already exist
-								enabled: sshRemoteConfig?.enabled ?? false,
-								remoteId: sshRemoteConfig?.remoteId ?? null,
-								workingDirOverride: sshRemoteConfig?.workingDirOverride,
-								syncHistory: sshRemoteConfig?.syncHistory,
-								shareHistoryToProjectDir: e.target.checked,
-							});
-						}}
-						onClick={(e) => e.stopPropagation()}
-						className="accent-current"
-						style={{ accentColor: theme.colors.accent }}
-					/>
-					<History className="w-3 h-3 flex-shrink-0" style={{ color: theme.colors.textDim }} />
-					<div className="flex flex-col">
-						<span className="text-xs font-medium" style={{ color: theme.colors.textMain }}>
-							This agent is remote-controlled
-						</span>
-						<span className="text-2xs" style={{ color: theme.colors.textDim }}>
-							Mirror history entries to this project's local .maestro/history/ so another Maestro
-							(SSH'd into this machine) can see what was done here.
-						</span>
-					</div>
-				</label>
-			)}
+			{/* History sharing: one setting with the same words in every mode. It
+			    writes this agent's entries to .maestro/history/ in its project
+			    folder, wherever the agent runs (here, or on the SSH remote), and the
+			    helpers store it in the field each transport reads. */}
+			<label
+				className="flex items-center gap-2 px-2 py-1.5 rounded cursor-pointer transition-colors hover:bg-white/5"
+				style={{ backgroundColor: theme.colors.bgActivity }}
+			>
+				<input
+					type="checkbox"
+					checked={sharesHistoryInProject(sshRemoteConfig)}
+					onChange={(e) => {
+						onSshRemoteConfigChange(withHistorySharedInProject(sshRemoteConfig, e.target.checked));
+					}}
+					onClick={(e) => e.stopPropagation()}
+					className="accent-current"
+					style={{ accentColor: theme.colors.accent }}
+				/>
+				<History className="w-3 h-3 flex-shrink-0" style={{ color: theme.colors.textDim }} />
+				<div className="flex flex-col">
+					<span className="text-xs font-medium" style={{ color: theme.colors.textMain }}>
+						Share history in the project folder
+					</span>
+					<span className="text-2xs" style={{ color: theme.colors.textDim }}>
+						Write history entries to .maestro/history/ in the project folder where this agent runs,
+						so other Maestro instances working on the project can see them.
+					</span>
+				</div>
+			</label>
 
 			{/* No remotes configured hint */}
 			{sshRemotes.filter((r) => r.enabled).length === 0 && (

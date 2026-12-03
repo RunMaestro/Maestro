@@ -6,12 +6,20 @@ import { matchSshErrorPattern } from '../../parsers/error-patterns';
 import { aggregateModelUsage } from '../../parsers/usage-aggregator';
 import { cleanupTempFiles } from '../utils/imageUtils';
 import { settleProvisionalAgentError } from '../utils/provisionalAgentError';
-import type { ManagedProcess, AgentError } from '../types';
+import { emitAgentErrorAfterOutput } from '../utils/agentErrorEmit';
+import { emitParsedEvent } from '../utils/parsedEvent';
+import type { ManagedProcess, AgentError, TurnSettlement } from '../types';
 import type { ParsedEvent } from '../../parsers/agent-output-parser';
 import type { DataBufferManager } from './DataBufferManager';
 import type { SshRemoteConfig } from '../../../shared/types';
 import { captureException } from '../../utils/sentry';
 import { getSshRemoteById } from '../../stores/getters';
+import { noteSshExit } from '../../ssh-reachability';
+import {
+	describeSshUnreachable,
+	isSshConnectionFailure,
+	SSH_CONNECTION_FAILED_EXIT_CODE,
+} from '../../../shared/sshConnection';
 import {
 	waitForCopilotShutdown,
 	readCopilotFinalAnswer,
@@ -19,7 +27,18 @@ import {
 	type CopilotShutdownWaitResult,
 } from '../CopilotShutdownWaiter';
 import { FALLBACK_CONTEXT_WINDOW } from '../../../shared/agentConstants';
+import { getAgentDisplayName } from '../../../shared/agentMetadata';
 import { isSupersededGeneration } from '../generation';
+import { redactAnswerTail, redactSecrets } from '../../../shared/agent-run/redact';
+import {
+	resolveTurnOutcome,
+	type TurnFacts,
+} from '../../../shared/maestro-lib/streaming/turn-outcome';
+import {
+	agentNotInstalledMessage,
+	classifyMissingBinary,
+	type MissingBinaryEvidence,
+} from '../../../shared/agentInstall';
 
 interface ExitHandlerDependencies {
 	processes: Map<string, ManagedProcess>;
@@ -53,7 +72,9 @@ export class ExitHandler {
 	async handleExit(
 		sessionId: string,
 		code: number,
-		exitingProcess?: ManagedProcess
+		exitingProcess?: ManagedProcess,
+		signal?: NodeJS.Signals | null,
+		stdinError?: Error
 	): Promise<void> {
 		const managedProcess = exitingProcess ?? this.processes.get(sessionId);
 		if (!managedProcess) {
@@ -112,6 +133,10 @@ export class ExitHandler {
 		// the final flush, exit), so a guard placed any lower silently lets some of
 		// this process's output land in the successor's turn.
 		if (this.isSuperseded(sessionId, managedProcess)) {
+			if (managedProcess.tempFiles) {
+				cleanupTempFiles(managedProcess.tempFiles);
+				managedProcess.tempFiles = undefined;
+			}
 			logger.warn(
 				'[ProcessManager] Session re-spawned during exit handling, suppressing all exit side effects',
 				'ProcessManager',
@@ -129,7 +154,9 @@ export class ExitHandler {
 		if (managedProcess.interrupted) {
 			managedProcess.provisionalError = undefined;
 		}
-		settleProvisionalAgentError(this.emitter, sessionId, managedProcess);
+		settleProvisionalAgentError(this.emitter, this.bufferManager, sessionId, managedProcess, {
+			flushStreamedText: isStreamJsonMode,
+		});
 
 		// Handle regular batch mode (not stream-json)
 		if (isBatchMode && !isStreamJsonMode && managedProcess.jsonBuffer) {
@@ -169,6 +196,9 @@ export class ExitHandler {
 			// supposed to continue. StdoutHandler does this for mid-stream lines; the
 			// flush is the same event arriving without a trailing newline.
 			if (event) {
+				// The flushed line never went through StdoutHandler, so this is where
+				// it is handed on as a parsed event, like every line before it.
+				emitParsedEvent(this.emitter, sessionId, event);
 				const eventSessionId = outputParser.extractSessionId(event);
 				if (eventSessionId) {
 					managedProcess.agentSessionId = eventSessionId;
@@ -188,21 +218,44 @@ export class ExitHandler {
 			// retry or recovery handling ever fires.
 			// `interrupted` (the user pressed Stop) suppresses this the same way it
 			// does in StdoutHandler: a terminal envelope flushed on the way out of a
-			// deliberate stop is not a turn failure.
-			if (event?.type === 'error' && !managedProcess.errorEmitted && !managedProcess.interrupted) {
-				const agentError = outputParser.detectErrorFromParsed((event.raw as unknown) ?? event);
+			// deliberate stop is not a turn failure. Detection runs on every flushed
+			// envelope, as StdoutHandler runs it on every line, because a failure is
+			// not always typed `error`: Claude Code's failed turn ends on a `result`
+			// flagged `is_error: true`, which would otherwise render as the answer.
+			// A nonfatal `warning` is display-only and never reaches detection.
+			const flushedError =
+				event &&
+				event.type !== 'warning' &&
+				!managedProcess.errorEmitted &&
+				!managedProcess.interrupted
+					? outputParser.detectErrorFromParsed((event.raw as unknown) ?? event)
+					: null;
+			if (event?.type === 'warning') {
+				// Match StdoutHandler when the last diagnostic has no trailing newline.
+				// This is display-only: do not add it to stderrBuffer or the answer.
+				if (event.text) this.emitter.emit('stderr', sessionId, `${event.text}\n`);
+			} else if (event?.type === 'error' || flushedError) {
+				const agentError = flushedError;
 				if (agentError) {
-					managedProcess.errorEmitted = true;
 					agentError.sessionId = sessionId;
 					if (managedProcess.sshRemoteId) {
 						agentError.sshRemoteId = managedProcess.sshRemoteId;
 					}
-					this.emitter.emit('agent-error', sessionId, agentError);
+					emitAgentErrorAfterOutput(
+						this.emitter,
+						this.bufferManager,
+						sessionId,
+						managedProcess,
+						agentError,
+						{ flushStreamedText: true }
+					);
 				}
 			} else if (event && outputParser.isResultMessage(event) && !managedProcess.resultEmitted) {
 				managedProcess.resultEmitted = true;
 				const resultText = event.text || managedProcess.streamedText || '';
 				if (resultText) {
+					// Record the answer so the exit settlement knows one was captured
+					managedProcess.streamedText = resultText;
 					this.bufferManager.emitDataBuffered(sessionId, resultText, managedProcess);
 				}
 			}
@@ -223,138 +276,273 @@ export class ExitHandler {
 			this.bufferManager.emitDataBuffered(sessionId, managedProcess.streamedText, managedProcess);
 		}
 
-		// Check for errors using the parser (if not already emitted)
-		if (outputParser && !managedProcess.errorEmitted) {
-			const agentError = outputParser.detectErrorFromExit(
-				code,
-				managedProcess.stderrBuffer || '',
-				managedProcess.stdoutBuffer || managedProcess.streamedText || ''
-			);
-			if (agentError) {
-				managedProcess.errorEmitted = true;
-				agentError.sessionId = sessionId;
-				if (managedProcess.sshRemoteId) {
-					agentError.sshRemoteId = managedProcess.sshRemoteId;
-				}
-				logger.debug('[ProcessManager] Error detected from exit', 'ProcessManager', {
-					sessionId,
-					exitCode: code,
-					errorType: agentError.type,
-					errorMessage: agentError.message,
-				});
-				this.emitter.emit('agent-error', sessionId, agentError);
-			}
-		}
-
-		// Check for SSH-specific errors at exit (only when running via SSH remote)
-		if (
-			!managedProcess.errorEmitted &&
-			managedProcess.sshRemoteId &&
-			(code !== 0 || managedProcess.stderrBuffer)
-		) {
-			// Only check stderr for SSH errors - NOT stdout.
-			// Stdout contains structured JSONL agent output whose text content (e.g.,
-			// assistant messages quoting shell commands) can false-positive match SSH
-			// error patterns like "command not found". Real SSH transport errors appear
-			// on stderr (shell init failures, connection drops, missing binaries).
-			const stderrToCheck = managedProcess.stderrBuffer || '';
-
-			// Log detailed info before SSH error check to help debug shell parse errors
-			logger.info('[ProcessManager] Checking for SSH errors at exit', 'ProcessManager', {
-				sessionId,
+		// A CLI that never started is not a crash. Classified ahead of the parser,
+		// whose fallback for an unrecognized non-zero exit is the bare
+		// "Agent exited with code N" that gives the user nothing to act on. A
+		// stopped turn is never classified, so a Stop cannot surface as an error.
+		if (!managedProcess.errorEmitted && !managedProcess.interrupted && code !== 0) {
+			const notInstalled = this.notInstalledError(sessionId, managedProcess, {
 				exitCode: code,
-				sshRemoteId: managedProcess.sshRemoteId,
-				stderrLength: stderrToCheck.length,
-				stderrPreview: stderrToCheck.substring(0, 300),
+				stderr: managedProcess.stderrBuffer || '',
+				command: managedProcess.command,
 			});
-
-			const sshError = matchSshErrorPattern(stderrToCheck);
-			if (sshError) {
-				managedProcess.errorEmitted = true;
-				const agentError: AgentError = {
-					type: sshError.type,
-					message: sshError.message,
-					recoverable: sshError.recoverable,
-					agentId: toolType,
+			if (notInstalled) {
+				logger.info('[ProcessManager] Agent CLI could not be started', 'ProcessManager', {
 					sessionId,
-					sshRemoteId: managedProcess.sshRemoteId,
-					timestamp: Date.now(),
-					raw: {
-						exitCode: code,
-						stderr: stderrToCheck,
-					},
-				};
-				// Log at INFO level so it's visible in system logs
-				logger.info('[ProcessManager] SSH error detected at exit', 'ProcessManager', {
-					sessionId,
+					toolType,
 					exitCode: code,
-					errorType: sshError.type,
-					errorMessage: sshError.message,
-					stderrPreview: stderrToCheck.substring(0, 500),
+					command: managedProcess.command,
 				});
-				this.emitter.emit('agent-error', sessionId, agentError);
-			} else if (code !== 0) {
-				// Log SSH failures even if no pattern matched, to help debug
-				logger.warn(
-					'[ProcessManager] SSH command failed without matching error pattern',
-					'ProcessManager',
-					{
-						sessionId,
-						exitCode: code,
-						sshRemoteId: managedProcess.sshRemoteId,
-						stderrPreview: stderrToCheck.substring(0, 500),
-					}
+				emitAgentErrorAfterOutput(
+					this.emitter,
+					this.bufferManager,
+					sessionId,
+					managedProcess,
+					notInstalled
 				);
 			}
 		}
 
-		// omp silent-exit hardening. Oh My Pi can exit cleanly (code 0) right after
-		// startup / TTSR-rule registration having emitted NO `agent_end`, no result,
-		// and no streamed text (observed: the main-turn process went silent while
-		// the paired tab-namer turn completed normally). Every branch above then
-		// no-ops - `detectErrorFromExit` returns null on code 0, and the streamed-
-		// text fallback has nothing to flush - so the tab clears its busy pill to an
-		// empty "done" state with no answer and no error, indistinguishable from
-		// success. That is the reported "started, never went busy, appeared done,
-		// no answer" turn. Surface a recoverable, non-auto-retrying `agent_crashed`
-		// (see NON_RETRYABLE_TYPES) so the turn visibly fails and the user can
-		// resend. Scoped to omp to avoid tripping legitimate empty helper turns of
-		// other agents. User stops are excluded: `kill()` removes the process before
-		// `close` (early return above), and `interrupt()` sets `interrupted`.
-		if (
-			toolType === 'omp' &&
-			isStreamJsonMode &&
-			!managedProcess.resultEmitted &&
-			!managedProcess.errorEmitted &&
-			!managedProcess.interrupted &&
-			!managedProcess.streamedText?.trim() &&
-			!sessionId.endsWith('-terminal') &&
-			!sessionId.includes('-synopsis-') &&
-			!sessionId.startsWith('tab-naming-')
-		) {
-			managedProcess.errorEmitted = true;
-			const agentError: AgentError = {
-				type: 'agent_crashed',
-				message:
-					'Oh My Pi exited without producing a response. The agent process ended early (for example right after startup) before sending any output. Please send your message again.',
-				recoverable: true,
-				agentId: toolType,
-				sessionId,
-				sshRemoteId: managedProcess.sshRemoteId,
-				timestamp: Date.now(),
-				raw: { exitCode: code },
-			};
-			logger.warn(
-				'[ProcessManager] omp exited with no result, error, or output - surfacing recoverable error',
-				'ProcessManager',
-				{ sessionId, exitCode: code }
-			);
-			this.emitter.emit('agent-error', sessionId, agentError);
+		// Turn-completion classification, routed through maestro-lib's shared
+		// resolveTurnOutcome (Plans/maestro-lib-turn-contract.md, section 1)
+		// instead of the three independent checks this block used to run
+		// (detectErrorFromExit, then an SSH-pattern fallback, then omp's
+		// silent-exit override). Skipped entirely once managedProcess.interrupted
+		// is true or an error was already emitted upstream (the terminal-envelope-
+		// flush branch above, or the not-installed check just before this) -
+		// matching the original per-check errorEmitted guards, plus a stricter
+		// rule approved for this migration: a user-requested stop skips this whole
+		// cascade (detectErrorFromExit and the SSH match included, not just the
+		// omp override), so a stopped turn can never surface as a crash.
+		let settlement: TurnSettlement | undefined;
+
+		// Tell the reachability tracker how ssh ended. A Stop kills the local ssh
+		// client, which then exits 255 too, so a stopped turn proves nothing.
+		if (managedProcess.sshRemoteId && !managedProcess.interrupted) {
+			noteSshExit(managedProcess.sshRemoteId, code);
 		}
 
-		// Clean up temp image files if any
-		if (managedProcess.tempImageFiles && managedProcess.tempImageFiles.length > 0) {
-			cleanupTempFiles(managedProcess.tempImageFiles);
+		if (managedProcess.interrupted) {
+			settlement = {
+				outcome: 'interrupted',
+				answerCaptured: Boolean(managedProcess.streamedText?.trim()),
+			};
+		} else if (managedProcess.errorEmitted) {
+			settlement = {
+				outcome: 'crashed',
+				answerCaptured: Boolean(managedProcess.streamedText?.trim()),
+			};
+		} else {
+			// SSH transport-error matching only runs when the provider's own
+			// exit heuristic found nothing - matches the original precedence
+			// (detectErrorFromExit checked first, SSH gated on `!errorEmitted`).
+			// Only stderr is checked, never stdout: stdout carries structured
+			// JSONL agent output whose text (e.g. an assistant message quoting
+			// a shell command) can false-positive match an SSH error pattern
+			// like "command not found". Real SSH transport errors appear on
+			// stderr (shell init failures, connection drops, missing binaries).
+			// `outputParser` can be undefined (e.g. a spawn that failed before
+			// a parser was resolved) - the original code ran the SSH check
+			// independently of whether a parser exists, so `providerError`
+			// stays `null` (nothing found) rather than gating this whole block
+			// on `outputParser`.
+			let sshExplicitError: AgentError | undefined;
+			const parserError = outputParser
+				? outputParser.detectErrorFromExit(
+						code,
+						managedProcess.stderrBuffer || '',
+						managedProcess.stdoutBuffer || managedProcess.streamedText || ''
+					)
+				: null;
+			// ssh that lost its host exits 255, and every parser's last resort calls
+			// a bare non-zero exit a crash ("Agent exited with code 255"). Letting
+			// that win would skip the SSH checks below, so the outage dialog and the
+			// availability retry, which both key on a network_error carrying
+			// sshRemoteId, never fire and every queued message burns as a crash.
+			const isSshTransportCrash =
+				parserError?.type === 'agent_crashed' &&
+				Boolean(managedProcess.sshRemoteId) &&
+				isSshConnectionFailure(code);
+			const providerError = isSshTransportCrash ? null : parserError;
+
+			if (providerError === null && managedProcess.sshRemoteId) {
+				const stderrToCheck = managedProcess.stderrBuffer || '';
+				if (code !== 0 || stderrToCheck) {
+					logger.info('[ProcessManager] Checking for SSH errors at exit', 'ProcessManager', {
+						sessionId,
+						exitCode: code,
+						sshRemoteId: managedProcess.sshRemoteId,
+						stderrLength: stderrToCheck.length,
+						stderrPreview: stderrToCheck.substring(0, 300),
+					});
+
+					const sshError = matchSshErrorPattern(stderrToCheck);
+					if (sshError) {
+						sshExplicitError = {
+							type: sshError.type,
+							message: sshError.message,
+							recoverable: sshError.recoverable,
+							agentId: toolType,
+							sessionId,
+							sshRemoteId: managedProcess.sshRemoteId,
+							timestamp: Date.now(),
+							raw: { exitCode: code, stderr: stderrToCheck },
+						};
+						logger.info('[ProcessManager] SSH error detected at exit', 'ProcessManager', {
+							sessionId,
+							exitCode: code,
+							errorType: sshError.type,
+							errorMessage: sshError.message,
+							stderrPreview: stderrToCheck.substring(0, 500),
+						});
+					} else if (code === SSH_CONNECTION_FAILED_EXIT_CODE) {
+						// ssh itself failed and said so in words no pattern knows: a tunnel
+						// (`tailcat Ping: context deadline exceeded`, `Connection closed by
+						// UNKNOWN port 65535`) or a host that dropped mid-handshake. Without
+						// this the turn just ended, with no error on the tab at all.
+						const remote = getSshRemoteById(managedProcess.sshRemoteId);
+						sshExplicitError = {
+							type: 'network_error',
+							message: describeSshUnreachable(
+								remote ?? { name: '', host: managedProcess.sshRemoteId },
+								stderrToCheck
+							),
+							recoverable: true,
+							agentId: toolType,
+							sessionId,
+							sshRemoteId: managedProcess.sshRemoteId,
+							timestamp: Date.now(),
+							raw: { exitCode: code, stderr: stderrToCheck },
+						};
+						logger.info('[ProcessManager] SSH connection failure at exit', 'ProcessManager', {
+							sessionId,
+							sshRemoteId: managedProcess.sshRemoteId,
+							stderrPreview: stderrToCheck.substring(0, 500),
+						});
+					} else if (code !== 0) {
+						logger.warn(
+							'[ProcessManager] SSH command failed without matching error pattern',
+							'ProcessManager',
+							{
+								sessionId,
+								exitCode: code,
+								sshRemoteId: managedProcess.sshRemoteId,
+								stderrPreview: stderrToCheck.substring(0, 500),
+							}
+						);
+					}
+				}
+			}
+
+			const facts: TurnFacts = {
+				exitCode: code,
+				// The close event's signal. `code` arrives here as `code || 0`, so a
+				// process killed from outside would otherwise look like a clean exit
+				// and its partial text like a finished answer. A stop Maestro asked
+				// for never gets this far: it sets `interrupted` (see above).
+				signal: signal ?? null,
+				interrupted: false, // already gated above; resolver's rule 1 is moot here
+				stderrText: managedProcess.stderrBuffer || '',
+				stdoutText: managedProcess.stdoutBuffer || managedProcess.streamedText || '',
+				explicitError: sshExplicitError,
+				stdinError,
+				capturedAnswerText: managedProcess.streamedText || undefined,
+				resultMessageSeen: Boolean(managedProcess.resultEmitted),
+			};
+
+			// generalizeEmptyAnswerRule stays false: broadening the omp-only
+			// "clean exit with nothing captured is a crash" rule to every
+			// provider is a real, unreviewed behavior change (Open Question 2
+			// in the turn contract) and is explicitly out of scope here.
+			// `providerError` is reused rather than letting the resolver call
+			// `detectErrorFromExit` a second time - it's already computed above
+			// to decide whether the SSH fallback should even run.
+			const result = resolveTurnOutcome(
+				facts,
+				{ detectErrorFromExit: () => providerError },
+				{ providerId: toolType, sessionId },
+				{ generalizeEmptyAnswerRule: false }
+			);
+
+			settlement = {
+				outcome: result.outcome,
+				answerCaptured: Boolean(managedProcess.streamedText?.trim()),
+			};
+
+			if (result.outcome === 'crashed') {
+				let agentError = result.error;
+
+				// resolveTurnOutcome flags omp's silent-clean-exit case as
+				// `crashed` with no `error` payload (the message is provider-
+				// specific, not something a generic resolver should author).
+				// isStreamJsonMode is re-checked here because it isn't part of
+				// TurnFacts - the original omp override required it too.
+				if (!agentError && toolType === 'omp' && isStreamJsonMode) {
+					agentError = {
+						type: 'agent_crashed',
+						message:
+							'Oh My Pi exited without producing a response. The agent process ended early (for example right after startup) before sending any output. Please send your message again.',
+						recoverable: true,
+						agentId: toolType,
+						sessionId,
+						sshRemoteId: managedProcess.sshRemoteId,
+						timestamp: Date.now(),
+						raw: { exitCode: code },
+					};
+					logger.warn(
+						'[ProcessManager] omp exited with no result, error, or output - surfacing recoverable error',
+						'ProcessManager',
+						{ sessionId, exitCode: code }
+					);
+				} else if (!agentError && signal) {
+					// Killed by a signal nobody in Maestro sent. Whatever streamed before
+					// it is a truncated answer, so the turn fails visibly instead of
+					// settling as a finished one. Recoverable: sending again starts a
+					// fresh process.
+					agentError = {
+						type: 'agent_crashed',
+						message: `${getAgentDisplayName(toolType)} was terminated by ${signal} before it finished. Please send your message again.`,
+						recoverable: true,
+						agentId: toolType,
+						sessionId,
+						sshRemoteId: managedProcess.sshRemoteId,
+						timestamp: Date.now(),
+						raw: { exitCode: code, stderr: managedProcess.stderrBuffer || undefined },
+					};
+					logger.warn('[ProcessManager] Agent killed by an unrequested signal', 'ProcessManager', {
+						sessionId,
+						signal,
+						answerCaptured: settlement.answerCaptured,
+					});
+				} else if (agentError) {
+					logger.debug('[ProcessManager] Error detected from exit', 'ProcessManager', {
+						sessionId,
+						exitCode: code,
+						errorType: agentError.type,
+						errorMessage: agentError.message,
+					});
+				}
+
+				if (agentError) {
+					agentError.sessionId = sessionId;
+					if (managedProcess.sshRemoteId) {
+						agentError.sshRemoteId = managedProcess.sshRemoteId;
+					}
+					emitAgentErrorAfterOutput(
+						this.emitter,
+						this.bufferManager,
+						sessionId,
+						managedProcess,
+						agentError
+					);
+				}
+			}
+		}
+
+		// Remove temporary CLI attachments, including Windows prompt files.
+		if (managedProcess.tempFiles && managedProcess.tempFiles.length > 0) {
+			cleanupTempFiles(managedProcess.tempFiles);
+			managedProcess.tempFiles = undefined;
 		}
 
 		// Emit query-complete for batch mode processes. Listeners flush buffered data
@@ -404,7 +592,26 @@ export class ExitHandler {
 		if (this.processes.get(sessionId) === managedProcess) {
 			this.processes.delete(sessionId);
 		}
-		this.emitter.emit('exit', sessionId, code);
+		// A call still open when the process exits (Claude's last assistant
+		// message is closed only by the next mark) is finished here.
+		for (const sample of managedProcess.callTimer?.finish() ?? []) {
+			this.emitter.emit('token-speed', sessionId, managedProcess.toolType, sample);
+		}
+		if (
+			settlement &&
+			(settlement.outcome === 'completed' || settlement.outcome === 'completed-with-warning') &&
+			managedProcess.streamedText?.trim()
+		) {
+			// The renderer can persist its transcript after this event. Consumers
+			// that decide dependency readiness must see the final answer, never an
+			// earlier partial snapshot that happened to look stable for two polls.
+			settlement.answerTail = redactAnswerTail(managedProcess.streamedText);
+			Object.defineProperty(settlement, 'nativeAnswer', {
+				value: redactSecrets(managedProcess.streamedText),
+				enumerable: false,
+			});
+		}
+		this.emitter.emit('exit', sessionId, code, undefined, settlement);
 	}
 
 	/**
@@ -440,6 +647,7 @@ export class ExitHandler {
 		managedProcess: ManagedProcess
 	): Promise<void> {
 		if (managedProcess.toolType !== 'copilot-cli') return;
+		if (managedProcess.skipCopilotShutdownWait) return;
 		const agentSessionId = managedProcess.agentSessionId;
 		if (!agentSessionId) return;
 
@@ -550,6 +758,8 @@ export class ExitHandler {
 			// Emit the result text (only once per process)
 			if (jsonResponse.result && !managedProcess.resultEmitted) {
 				managedProcess.resultEmitted = true;
+				// Record the answer so the exit settlement knows one was captured
+				managedProcess.streamedText = jsonResponse.result;
 				this.emitter.emit('data', sessionId, jsonResponse.result);
 			}
 
@@ -593,6 +803,43 @@ export class ExitHandler {
 	}
 
 	/**
+	 * An `agent_not_installed` error when the evidence says the agent's CLI could
+	 * not be started at all, or null when it ran (and failed some other way).
+	 *
+	 * Local agents only. Over SSH the binary lives on the remote host, where a
+	 * missing CLI is already reported by the SSH error bank - and the install
+	 * command named here would be for the wrong machine. Terminal shells are not
+	 * agents, so a 127 from a command typed into one is the user's business.
+	 */
+	private notInstalledError(
+		sessionId: string,
+		managedProcess: ManagedProcess,
+		evidence: MissingBinaryEvidence
+	): AgentError | null {
+		if (managedProcess.sshRemoteId || managedProcess.isTerminal) return null;
+		if (managedProcess.toolType === 'terminal') return null;
+		const missingBinary = classifyMissingBinary(evidence);
+		if (!missingBinary) return null;
+		return {
+			type: 'agent_not_installed',
+			message: agentNotInstalledMessage(
+				managedProcess.toolType,
+				missingBinary.reason,
+				process.platform,
+				missingBinary.runtime
+			),
+			recoverable: true,
+			agentId: managedProcess.toolType,
+			sessionId,
+			timestamp: Date.now(),
+			raw: {
+				exitCode: evidence.exitCode ?? undefined,
+				stderr: evidence.stderr,
+			},
+		};
+	}
+
+	/**
 	 * Handle process error event (spawn failures, etc.)
 	 */
 	handleError(sessionId: string, error: Error): void {
@@ -603,8 +850,20 @@ export class ExitHandler {
 			error: error.message,
 		});
 
-		// Emit agent error for process spawn failures
-		if (managedProcess && !managedProcess.errorEmitted) {
+		// Emit agent error for process spawn failures. ENOENT means the binary is
+		// not there at all, which the user fixes by installing it - not by
+		// restarting an agent that can never start.
+		const notInstalled = managedProcess
+			? this.notInstalledError(sessionId, managedProcess, {
+					errorCode: (error as NodeJS.ErrnoException).code,
+					stderr: error.message,
+					command: managedProcess.command,
+				})
+			: null;
+		if (managedProcess && !managedProcess.errorEmitted && notInstalled) {
+			managedProcess.errorEmitted = true;
+			this.emitter.emit('agent-error', sessionId, notInstalled);
+		} else if (managedProcess && !managedProcess.errorEmitted) {
 			managedProcess.errorEmitted = true;
 			const agentError: AgentError = {
 				type: 'agent_crashed',
@@ -621,13 +880,17 @@ export class ExitHandler {
 			this.emitter.emit('agent-error', sessionId, agentError);
 		}
 
-		// Clean up temp image files if any
-		if (managedProcess?.tempImageFiles && managedProcess.tempImageFiles.length > 0) {
-			cleanupTempFiles(managedProcess.tempImageFiles);
+		// Remove temporary CLI attachments on process errors as well.
+		if (managedProcess?.tempFiles && managedProcess.tempFiles.length > 0) {
+			cleanupTempFiles(managedProcess.tempFiles);
+			managedProcess.tempFiles = undefined;
 		}
 
 		this.emitter.emit('data', sessionId, `[error] ${error.message}`);
-		this.emitter.emit('exit', sessionId, 1);
+		this.emitter.emit('exit', sessionId, 1, undefined, {
+			outcome: 'crashed',
+			answerCaptured: false,
+		});
 		this.processes.delete(sessionId);
 	}
 }

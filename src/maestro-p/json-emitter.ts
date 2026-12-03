@@ -4,8 +4,8 @@
 // already understands:
 //
 //   { type: 'system',    subtype: 'init', session_id, model, cwd }
-//   { type: 'assistant', message }                          // verbatim from JSONL
-//   { type: 'user',      message }                          // verbatim, tool_result only
+//   { type: 'assistant', message, parent_tool_use_id, session_id } // verbatim from JSONL
+//   { type: 'user',      message, parent_tool_use_id, session_id } // verbatim, tool_result only
 //   { type: 'result',    subtype, session_id, duration_ms, is_error, ... }
 //
 // Plus a single-shot `status` event for --status mode.
@@ -27,6 +27,8 @@
 // the terminal also throw - these are programmer errors that would corrupt
 // the wire protocol if allowed through.
 
+import type { SteeringResultFrame } from '../shared/chatSteering';
+
 export interface EmitInitOptions {
 	sessionId: string;
 	model: string | null;
@@ -42,6 +44,12 @@ export interface EmitResultOptions {
 	usage?: unknown;
 	modelUsage?: unknown;
 	totalCostUsd?: number;
+	/**
+	 * What the TUI last showed, on a failure the screen explains (claude quit, a
+	 * startup dialog, a timeout). Ships as `last_screen`, a maestro-p extension
+	 * to the result envelope; `claude -p` never sends it.
+	 */
+	lastScreen?: string;
 }
 
 // The /usage parser produces this shape and emitStatus() ships it to stdout
@@ -74,11 +82,15 @@ export interface EmitResultOptions {
 // `week_sonnet_only.unread` marks a placeholder: the panel never painted that
 // section readably, so its `percent: 0` is not a measurement. Consumers should
 // prefer an earlier real reading from the same weekly window.
+//
+// `session` (the 5-hour window) is OPTIONAL: claude 2.1.317 stopped painting a
+// "Current session" block on /usage for every account, leaving only the two
+// weekly bars. Absent means "the panel showed no session window", never 0%.
 export interface StatusSnapshot {
 	type: 'status';
 	auth_state?: 'authenticated' | 'unauthenticated';
 	config_dir: string;
-	session: { percent: number; resets_at?: string };
+	session?: { percent: number; resets_at?: string };
 	week_all_models: { percent: number; resets_at?: string };
 	week_sonnet_only: { percent: number; resets_at?: string; label?: string; unread?: true };
 }
@@ -86,6 +98,7 @@ export interface StatusSnapshot {
 export class JsonEmitter {
 	private initEmitted = false;
 	private finalEmitted = false;
+	private sessionId = '';
 
 	emitInit(options: EmitInitOptions): void {
 		if (this.finalEmitted) {
@@ -98,6 +111,7 @@ export class JsonEmitter {
 			return;
 		}
 		this.initEmitted = true;
+		this.sessionId = options.sessionId;
 		this.writeLine({
 			type: 'system',
 			subtype: 'init',
@@ -107,14 +121,41 @@ export class JsonEmitter {
 		});
 	}
 
-	emitAssistantMessage(message: unknown): void {
+	/**
+	 * `parentToolUseId` is the Task call a subagent's message belongs to, and
+	 * null on the main thread, the same as `claude -p` reports it.
+	 */
+	emitAssistantMessage(message: unknown, parentToolUseId: string | null = null): void {
 		this.requireInitOpen('emitAssistantMessage');
-		this.writeLine({ type: 'assistant', message });
+		this.writeLine(this.messageEnvelope('assistant', message, parentToolUseId));
 	}
 
-	emitUserMessage(message: unknown): void {
+	emitUserMessage(message: unknown, parentToolUseId: string | null = null): void {
 		this.requireInitOpen('emitUserMessage');
-		this.writeLine({ type: 'user', message });
+		this.writeLine(this.messageEnvelope('user', message, parentToolUseId));
+	}
+
+	private messageEnvelope(
+		type: 'assistant' | 'user',
+		message: unknown,
+		parentToolUseId: string | null
+	): Record<string, unknown> {
+		return { type, message, parent_tool_use_id: parentToolUseId, session_id: this.sessionId };
+	}
+
+	/**
+	 * Report what became of one chat-steering attempt (see shared/chatSteering.ts).
+	 *
+	 * This is a maestro-p EXTENSION to the stream-json wire format, not something
+	 * `claude --print` emits, and it is safe to add because an unrecognized `type`
+	 * degrades to a harmless `system` event in Maestro's Claude parser rather than
+	 * failing the stream. Subject to the same one-shot final-envelope rule as every
+	 * other event: a verdict arriving after `result` is a wire-format bug, since the
+	 * turn it describes is already reported.
+	 */
+	emitSteering(frame: SteeringResultFrame): void {
+		this.requireInitOpen('emitSteering');
+		this.writeLine(frame);
 	}
 
 	emitResult(options: EmitResultOptions): void {
@@ -139,6 +180,7 @@ export class JsonEmitter {
 		if (options.usage !== undefined) envelope.usage = options.usage;
 		if (options.modelUsage !== undefined) envelope.modelUsage = options.modelUsage;
 		if (options.totalCostUsd !== undefined) envelope.total_cost_usd = options.totalCostUsd;
+		if (options.lastScreen) envelope.last_screen = options.lastScreen;
 		this.writeLine(envelope);
 	}
 

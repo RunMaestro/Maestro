@@ -35,10 +35,18 @@ import {
 	updateScheduledTask,
 	type ScheduledTaskAgent,
 } from '../../cue/cue-scheduled-tasks';
-import { getSessionsStore } from '../../stores';
+import { getLiveSessions, getSessionsStore, getSettingsStore } from '../../stores';
+import {
+	hostVisibleProjectRoot,
+	resolveHostProjectRoot,
+} from '../../../shared/hostVisibleProjectRoot';
 import { loadPipelineLayout, savePipelineLayout } from '../../cue/pipeline-layout-store';
 import { renamePipelineOnDisk, type RenamePipelineResult } from '../../cue/cue-pipeline-rename';
 import { captureException } from '../../utils/sentry';
+import {
+	requireEncoreFeature,
+	type EncoreSettingsReader,
+} from '../../../shared/encoreFeatureDefaults';
 import type { CueEngine } from '../../cue/cue-engine';
 import type {
 	CueGraphSession,
@@ -65,25 +73,34 @@ const handlerOpts = (operation: string): Pick<CreateHandlerOptions, 'context' | 
  * Every agent, in the shape the scheduled-task module wants. Read straight
  * from the sessions store rather than from `CueEngine.getStatus()`: creating a
  * task must work for an agent that has no cue.yaml yet, and `getStatus()` only
- * knows about agents that already have one.
+ * knows about agents that already have one. Live agents only: a dormant
+ * Pianola (flag off) cannot be given a scheduled task.
  */
 function readTaskAgents(): ScheduledTaskAgent[] {
-	const stored = getSessionsStore().get('sessions', []);
-	return stored
-		.filter((session) => session.toolType !== 'terminal')
-		.map((session) => ({
-			id: session.id,
-			name: session.name,
-			projectRoot: session.projectRoot || session.cwd || '',
-		}))
-		.filter((agent) => agent.projectRoot.length > 0);
+	const stored = getLiveSessions();
+	const remotes = getSettingsStore().get('sshRemotes', []);
+	return stored.flatMap((session) => {
+		if (session.toolType === 'terminal') return [];
+		const projectRoot = hostVisibleProjectRoot(session, remotes);
+		return projectRoot ? [{ id: session.id, name: session.name, projectRoot }] : [];
+	});
 }
 
+function filesystemRoot(options: { projectRoot: string; sessionId?: string }): string {
+	return resolveHostProjectRoot(
+		options.projectRoot,
+		getSessionsStore().get('sessions', []),
+		getSettingsStore().get('sshRemotes', []),
+		options.sessionId
+	);
+}
 /**
  * Dependencies required for Cue handler registration
  */
 export interface CueHandlerDependencies {
 	getCueEngine: () => CueEngine | null;
+	/** Read for the `maestroCue` Encore flag: every write refuses while it is off. */
+	settingsStore: EncoreSettingsReader;
 }
 
 /**
@@ -105,6 +122,13 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 		}
 		return engine;
 	};
+
+	// A switched-off Cue has no effect: nothing starts the engine, fires a
+	// subscription, arms a session's triggers, or writes a cue.yaml, prompt,
+	// scheduled task, or layout. `maestro-cli cue` reaches these same channels.
+	// Reads, stop/disable, and session removal stay open.
+	const requireCue = (): void =>
+		requireEncoreFeature(deps.settingsStore, 'maestroCue', 'CueDisabled');
 
 	// Get global Cue settings (merged from engine state)
 	ipcMain.handle(
@@ -178,7 +202,8 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 	ipcMain.handle(
 		'cue:enable',
 		withIpcErrorLogging(handlerOpts('enable'), async (): Promise<void> => {
-			requireEngine().start('system-boot');
+			requireCue();
+			await requireEngine().start('system-boot');
 		})
 	);
 
@@ -240,6 +265,7 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 				prompt?: string;
 				sourceAgentId?: string;
 			}): Promise<boolean> => {
+				requireCue();
 				return requireEngine().triggerSubscription(
 					options.subscriptionName,
 					options.prompt,
@@ -287,7 +313,8 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 		withIpcErrorLogging(
 			handlerOpts('refreshSession'),
 			async (options: { sessionId: string; projectRoot: string }): Promise<void> => {
-				requireEngine().refreshSession(options.sessionId, options.projectRoot);
+				requireCue();
+				await requireEngine().refreshSession(options.sessionId, filesystemRoot(options));
 			}
 		)
 	);
@@ -332,6 +359,7 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 		withIpcErrorLogging(
 			handlerOpts('createScheduledTask'),
 			async (options: { input: ScheduledTaskCreateInput }): Promise<{ names: string[] }> => {
+				requireCue();
 				const agent = readTaskAgents().find((entry) => entry.id === options.input.agentId);
 				if (!agent) throw new Error(`Agent ${options.input.agentId} not found`);
 				const { names } = createScheduledTask(agent, options.input);
@@ -349,7 +377,8 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 				name: string;
 				patch: ScheduledTaskUpdateInput;
 			}): Promise<{ updated: boolean; reason?: string }> => {
-				return updateScheduledTask(options.projectRoot, options.name, options.patch);
+				requireCue();
+				return updateScheduledTask(filesystemRoot(options), options.name, options.patch);
 			}
 		)
 	);
@@ -362,7 +391,8 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 				projectRoot: string;
 				name: string;
 			}): Promise<{ removed: boolean; reason?: string }> => {
-				return cancelScheduledTask(options.projectRoot, options.name);
+				requireCue();
+				return cancelScheduledTask(filesystemRoot(options), options.name);
 			}
 		)
 	);
@@ -372,8 +402,8 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 		'cue:readYaml',
 		withIpcErrorLogging(
 			handlerOpts('readYaml'),
-			async (options: { projectRoot: string }): Promise<string | null> => {
-				const file = readCueConfigFile(options.projectRoot);
+			async (options: { projectRoot: string; sessionId?: string }): Promise<string | null> => {
+				const file = readCueConfigFile(filesystemRoot(options));
 				return file ? file.raw : null;
 			}
 		)
@@ -387,11 +417,14 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 			handlerOpts('writeYaml'),
 			async (options: {
 				projectRoot: string;
+				sessionId?: string;
 				content: string;
 				promptFiles?: Record<string, string>;
 			}): Promise<{ changed: boolean }> => {
+				requireCue();
+				const projectRoot = filesystemRoot(options);
 				cueDebugLog('main:writeYaml:received', {
-					projectRoot: options.projectRoot,
+					projectRoot,
 					yamlBytes: options.content.length,
 					promptFileCount: Object.keys(options.promptFiles ?? {}).length,
 				});
@@ -405,7 +438,7 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 				// pipeline.
 				let existingYaml: string | null = null;
 				try {
-					existingYaml = readCueConfigFile(options.projectRoot)?.raw ?? null;
+					existingYaml = readCueConfigFile(projectRoot)?.raw ?? null;
 				} catch {
 					// Existing file unreadable for some reason → assume changed so the
 					// write proceeds and the engine refreshes (conservative default).
@@ -415,7 +448,7 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 				let promptsChanged = false;
 				const keepPaths = new Set<string>();
 				if (options.promptFiles) {
-					const promptsBase = path.resolve(options.projectRoot, '.maestro/prompts');
+					const promptsBase = path.resolve(projectRoot, '.maestro/prompts');
 					for (const [relativePath, content] of Object.entries(options.promptFiles)) {
 						// Reject obviously malformed keys before path.resolve - empty
 						// strings would resolve to the project root itself, and
@@ -447,7 +480,7 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 								`cue:writeYaml: promptFiles key "${relativePath}" contains "." or ".." segment`
 							);
 						}
-						const target = path.resolve(options.projectRoot, normalizedKey);
+						const target = path.resolve(projectRoot, normalizedKey);
 						// Must resolve strictly INSIDE .maestro/prompts/. The earlier
 						// check allowed `target === promptsBase` which would attempt
 						// to write to the directory path itself.
@@ -466,8 +499,8 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 						// Skip the write when the prompt file already holds identical
 						// content - avoids an mtime bump that would wake the prompt
 						// watcher and trigger a needless reload/re-execution.
-						if (readCuePromptFile(options.projectRoot, normalizedKey) !== content) {
-							writeCuePromptFile(options.projectRoot, normalizedKey, content);
+						if (readCuePromptFile(projectRoot, normalizedKey) !== content) {
+							writeCuePromptFile(projectRoot, normalizedKey, content);
 							promptsChanged = true;
 						}
 						keepPaths.add(normalizedKey);
@@ -522,7 +555,7 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 					parseSucceeded = false;
 					captureException(parseErr, {
 						operation: 'cue:writeYaml.parseForPrune',
-						projectRoot: options.projectRoot,
+						projectRoot,
 					});
 				}
 
@@ -530,14 +563,14 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 				// identical bytes still bumps mtime and wakes the config watcher,
 				// which refreshes the session and re-arms its triggers.
 				if (yamlChanged) {
-					writeCueConfigFile(options.projectRoot, options.content);
+					writeCueConfigFile(projectRoot, options.content);
 				}
 
 				try {
 					const validation = validateCueConfig(parsed);
 					const subs = Array.isArray(parsed?.subscriptions) ? parsed!.subscriptions! : [];
 					cueDebugLog('main:writeYaml:parsed', {
-						projectRoot: options.projectRoot,
+						projectRoot,
 						parseSucceeded,
 						validation,
 						subscriptionCount: subs.length,
@@ -557,7 +590,7 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 					});
 				} catch (err) {
 					cueDebugLog('main:writeYaml:parsed:error', {
-						projectRoot: options.projectRoot,
+						projectRoot,
 						message: err instanceof Error ? err.message : String(err),
 					});
 				}
@@ -569,12 +602,12 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 				// (with valid YAML) will catch up.
 				let prunedCount = 0;
 				if (parseSucceeded) {
-					prunedCount = pruneOrphanedPromptFiles(options.projectRoot, keepPaths).length;
+					prunedCount = pruneOrphanedPromptFiles(projectRoot, keepPaths).length;
 					// If the user saved an empty pipeline state (no prompts left)
 					// collapse `.maestro/prompts/` too so the on-disk footprint
 					// matches the empty UI. Non-empty dirs are left alone.
 					if (keepPaths.size === 0) {
-						removeEmptyPromptsDir(options.projectRoot);
+						removeEmptyPromptsDir(projectRoot);
 					}
 				}
 
@@ -596,15 +629,17 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 		'cue:deleteYaml',
 		withIpcErrorLogging(
 			handlerOpts('deleteYaml'),
-			async (options: { projectRoot: string }): Promise<boolean> => {
-				const deleted = deleteCueConfigFile(options.projectRoot);
+			async (options: { projectRoot: string; sessionId?: string }): Promise<boolean> => {
+				requireCue();
+				const projectRoot = filesystemRoot(options);
+				const deleted = deleteCueConfigFile(projectRoot);
 				// Run prompt cleanup regardless of whether the yaml file was
 				// present - if the user deleted cue.yaml by hand and then
 				// invokes this, we still want orphaned prompts cleaned up.
-				pruneOrphanedPromptFiles(options.projectRoot, []);
-				removeEmptyPromptsDir(options.projectRoot);
+				pruneOrphanedPromptFiles(projectRoot, []);
+				removeEmptyPromptsDir(projectRoot);
 				// Collapse .maestro/ itself if nothing else lives there.
-				removeEmptyMaestroDir(options.projectRoot);
+				removeEmptyMaestroDir(projectRoot);
 				return deleted;
 			}
 		)
@@ -621,6 +656,7 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 		withIpcErrorLogging(
 			handlerOpts('renamePipeline'),
 			async (options: { oldName: string; newName: string }): Promise<RenamePipelineResult> => {
+				requireCue();
 				const roots = requireEngine()
 					.getStatus()
 					.map((s) => s.projectRoot)
@@ -653,6 +689,7 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 		withIpcErrorLogging(
 			handlerOpts('savePipelineLayout'),
 			async (options: { layout: PipelineLayoutState }): Promise<void> => {
+				requireCue();
 				savePipelineLayout(options.layout);
 			}
 		)

@@ -7,6 +7,7 @@
  */
 
 import { ipcRenderer } from 'electron';
+import type { SessionReadOptions } from '../agents/session-storage';
 
 // Helper to log deprecation warnings
 const logDeprecationWarning = (method: string, replacement?: string) => {
@@ -74,9 +75,9 @@ export function createClaudeApi() {
 			logDeprecationWarning('listSessionsPaginated', 'listPaginated');
 			return ipcRenderer.invoke('claude:listSessionsPaginated', projectPath, options);
 		},
-		getProjectStats: (projectPath: string) => {
+		getProjectStats: (projectPath: string, ownerAgentId?: string) => {
 			logDeprecationWarning('getProjectStats');
-			return ipcRenderer.invoke('claude:getProjectStats', projectPath);
+			return ipcRenderer.invoke('claude:getProjectStats', projectPath, ownerAgentId);
 		},
 		getSessionTimestamps: (projectPath: string): Promise<{ timestamps: string[] }> => {
 			logDeprecationWarning('getSessionTimestamps');
@@ -89,6 +90,16 @@ export function createClaudeApi() {
 				totalMessages: number;
 				totalCostUsd: number;
 				totalSizeBytes: number;
+				totalTokens?: number;
+				/** `totalTokens` by kind, over the sessions that recorded one. */
+				tokenSplit?: {
+					inputTokens: number;
+					outputTokens: number;
+					cacheReadTokens: number;
+					cacheCreationTokens: number;
+				};
+				/** Archived tokens counted in `totalTokens` with no record of their kind. */
+				unsplitTokens?: number;
 				oldestTimestamp: string | null;
 				processedCount: number;
 				isComplete: boolean;
@@ -221,13 +232,20 @@ export function createClaudeApi() {
  */
 export function createAgentSessionsApi() {
 	return {
-		list: (agentId: string, projectPath: string, sshRemoteId?: string) =>
-			ipcRenderer.invoke('agentSessions:list', agentId, projectPath, sshRemoteId),
+		list: (agentId: string, projectPath: string, sshRemoteId?: string, ownerAgentId?: string) =>
+			ipcRenderer.invoke(
+				'agentSessions:list',
+				agentId,
+				projectPath,
+				sshRemoteId,
+				...(ownerAgentId === undefined ? [] : [ownerAgentId])
+			),
 
 		listPaginated: (
 			agentId: string,
 			projectPath: string,
-			options?: { cursor?: string; limit?: number },
+			/** `ownerAgentId` is the Maestro agent browsing; its account's pool is listed. */
+			options?: { cursor?: string; limit?: number; ownerAgentId?: string },
 			sshRemoteId?: string
 		) =>
 			ipcRenderer.invoke('agentSessions:listPaginated', agentId, projectPath, options, sshRemoteId),
@@ -236,7 +254,8 @@ export function createAgentSessionsApi() {
 			agentId: string,
 			projectPath: string,
 			sessionId: string,
-			options?: { offset?: number; limit?: number },
+			/** Owner selects the account and SSH host; a conflicting explicit host is rejected. */
+			options?: SessionReadOptions & { ownerAgentId?: string },
 			sshRemoteId?: string
 		) =>
 			ipcRenderer.invoke(
@@ -253,7 +272,8 @@ export function createAgentSessionsApi() {
 			projectPath: string,
 			query: string,
 			searchMode: 'title' | 'user' | 'assistant' | 'all',
-			sshRemoteId?: string
+			sshRemoteId?: string,
+			ownerAgentId?: string
 		) =>
 			ipcRenderer.invoke(
 				'agentSessions:search',
@@ -261,18 +281,34 @@ export function createAgentSessionsApi() {
 				projectPath,
 				query,
 				searchMode,
-				sshRemoteId
+				sshRemoteId,
+				...(ownerAgentId === undefined ? [] : [ownerAgentId])
 			),
 
-		getPath: (agentId: string, projectPath: string, sessionId: string, sshRemoteId?: string) =>
-			ipcRenderer.invoke('agentSessions:getPath', agentId, projectPath, sessionId, sshRemoteId),
+		getPath: (
+			agentId: string,
+			projectPath: string,
+			sessionId: string,
+			sshRemoteId?: string,
+			ownerAgentId?: string
+		) =>
+			ipcRenderer.invoke(
+				'agentSessions:getPath',
+				agentId,
+				projectPath,
+				sessionId,
+				sshRemoteId,
+				...(ownerAgentId === undefined ? [] : [ownerAgentId])
+			),
 
 		deleteMessagePair: (
 			agentId: string,
 			projectPath: string,
 			sessionId: string,
 			userMessageUuid: string,
-			fallbackContent?: string
+			fallbackContent?: string,
+			sshRemoteId?: string,
+			ownerAgentId?: string
 		) =>
 			ipcRenderer.invoke(
 				'agentSessions:deleteMessagePair',
@@ -280,7 +316,9 @@ export function createAgentSessionsApi() {
 				projectPath,
 				sessionId,
 				userMessageUuid,
-				fallbackContent
+				fallbackContent,
+				sshRemoteId,
+				...(ownerAgentId === undefined ? [] : [ownerAgentId])
 			),
 
 		hasStorage: (agentId: string) => ipcRenderer.invoke('agentSessions:hasStorage', agentId),
@@ -319,8 +357,20 @@ export function createAgentSessionsApi() {
 			agentId: string,
 			projectPath: string
 		): Promise<
-			Record<string, { origin?: 'user' | 'auto'; sessionName?: string; starred?: boolean }>
+			Record<
+				string,
+				{
+					origin?: 'user' | 'auto' | 'relay';
+					sessionName?: string;
+					starred?: boolean;
+					pinnedMessages?: unknown;
+				}
+			>
 		> => ipcRenderer.invoke('agentSessions:getOrigins', agentId, projectPath),
+
+		/** Mirror a tab's message pins onto its provider session's origin record. */
+		setSessionPins: (agentId: string, projectPath: string, sessionId: string, pins: unknown[]) =>
+			ipcRenderer.invoke('agentSessions:setSessionPins', agentId, projectPath, sessionId, pins),
 
 		setSessionName: (
 			agentId: string,

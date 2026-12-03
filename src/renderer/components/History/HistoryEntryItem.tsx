@@ -16,10 +16,12 @@ import { stripMarkdown } from '../../utils/textProcessing';
 import { DoubleCheck, getPillColor, getEntryIcon, hasRunOutcome } from './historyConstants';
 import { formatCount, formatTimestamp } from '../../../shared/formatters';
 import { humanizeCueEventType } from '../../../shared/cue/cue-summary';
+import { historySummaryPreview } from '../../../shared/history';
 import { getTokenSourcePill } from '../../../shared/claudeTokenModeLabel';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { CueGroupRuns } from './CueGroupRuns';
 import type { CueGroupExpansionApi } from '../../hooks/history/useExpandedCueGroups';
+import type { ResumeSessionOptions } from '../../hooks/agent/useAgentSessionManagement';
 
 export interface HistoryEntryItemProps {
 	entry: HistoryEntry;
@@ -27,7 +29,12 @@ export interface HistoryEntryItemProps {
 	isSelected: boolean;
 	theme: Theme;
 	onOpenDetailModal: (entry: HistoryEntry, index: number) => void;
-	onOpenSessionAsTab?: (agentSessionId: string, projectPath?: string, sessionName?: string) => void;
+	onOpenSessionAsTab?: (
+		agentSessionId: string,
+		projectPath?: string,
+		sessionName?: string,
+		opts?: ResumeSessionOptions
+	) => boolean | void | Promise<boolean | void>;
 	onOpenAboutModal?: () => void;
 	/** When true, displays the agentName field prominently in the entry header (used in unified history view) */
 	showAgentName?: boolean;
@@ -139,7 +146,17 @@ export const HistoryEntryItem = memo(function HistoryEntryItem({
 								e.stopPropagation();
 								// Hand the label on this pill to the restore: it IS the tab's name,
 								// and nothing downstream can recover it once the tab is closed.
-								onOpenSessionAsTab?.(entry.agentSessionId!, entry.projectPath, entry.sessionName);
+								void onOpenSessionAsTab?.(
+									entry.agentSessionId!,
+									entry.projectPath,
+									entry.sessionName,
+									{
+										targetSessionId: entry.sessionId,
+										nativeSessionBinding: entry.nativeSessionBinding
+											? structuredClone(entry.nativeSessionBinding)
+											: undefined,
+									}
+								);
 							}}
 							className={`flex items-center gap-1 px-2 py-0.5 rounded-full text-2xs font-bold transition-colors hover:opacity-80 min-w-0 flex-shrink ${entry.sessionName ? '' : 'font-mono uppercase'}`}
 							style={{
@@ -229,7 +246,7 @@ export const HistoryEntryItem = memo(function HistoryEntryItem({
 
 					{/* Type Pill */}
 					<span
-						className="flex items-center gap-1 px-2 py-0.5 rounded-full text-2xs font-bold uppercase flex-shrink-0"
+						className={`flex items-center gap-1 px-2 py-0.5 rounded-full text-2xs font-bold flex-shrink-0 ${entry.type === 'RELAY' ? '' : 'uppercase'}`}
 						style={{
 							backgroundColor: colors.bg,
 							color: colors.text,
@@ -247,7 +264,9 @@ export const HistoryEntryItem = memo(function HistoryEntryItem({
 				</span>
 			</div>
 
-			{/* Summary - 3 lines max, strip markdown for list view */}
+			{/* Summary - 3 lines max, strip markdown for list view. The preview cap
+			    runs BEFORE stripMarkdown: a multi-megabyte summary must never reach
+			    the regexes or the layout engine. */}
 			<p
 				className="text-xs leading-relaxed overflow-hidden"
 				style={{
@@ -257,7 +276,9 @@ export const HistoryEntryItem = memo(function HistoryEntryItem({
 					WebkitBoxOrient: 'vertical' as const,
 				}}
 			>
-				{entry.summary ? stripMarkdown(entry.summary) : 'No summary available'}
+				{entry.summary
+					? stripMarkdown(historySummaryPreview(entry.summary))
+					: 'No summary available'}
 			</p>
 
 			{/* CUE metadata subtitle. A grouped row spends the same line on what

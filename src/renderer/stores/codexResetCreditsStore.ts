@@ -23,7 +23,10 @@
  *  3. **A successful redemption invalidates the usage bars.** Main re-samples
  *     before answering, so this pulls both stores afterwards - otherwise the
  *     panel keeps showing the exhausted windows the user just paid to reopen,
- *     which reads as the redemption having failed.
+ *     which reads as the redemption having failed. OpenAI's usage endpoint
+ *     often still reports the pre-reset numbers for a second or two, so when
+ *     that first sample has not caught up, the store re-samples on a short
+ *     backoff until the bars drop (see `POST_RESET_RESAMPLE_DELAYS_MS`).
  */
 
 import { create } from 'zustand';
@@ -40,6 +43,69 @@ import { generateId } from '../utils/ids';
 import { logger } from '../utils/logger';
 
 const LOG_CONTEXT = '[CodexResetCredits]';
+
+/**
+ * Follow-up re-samples after a successful redemption whose immediate sample
+ * still shows the pre-reset usage. Each delay is measured from the previous
+ * attempt; the chain stops as soon as the bars drop.
+ */
+export const POST_RESET_RESAMPLE_DELAYS_MS = [2_000, 5_000, 10_000] as const;
+
+/** Pending follow-up re-sample per account, so a new spend replaces the old chain. */
+const postResetTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+/** Highest percent across the account's windows, or undefined when unknown. */
+function peakUsagePercent(codexHomeKey: string): number | undefined {
+	const snapshot = useCodexUsageStore.getState().snapshots[codexHomeKey];
+	const percents = [snapshot?.session?.percent, snapshot?.weekly?.percent].filter(
+		(p): p is number => typeof p === 'number'
+	);
+	return percents.length ? Math.max(...percents) : undefined;
+}
+
+/**
+ * Re-sample until the account's usage drops below what it was before the
+ * spend, or the backoff runs out. When the pre-spend usage was unknown or
+ * already 0 there is no drop to wait for, so one delayed sample is enough.
+ */
+function schedulePostResetResample(codexHomeKey: string, peakBefore: number | undefined): void {
+	const existing = postResetTimers.get(codexHomeKey);
+	if (existing) clearTimeout(existing);
+	postResetTimers.delete(codexHomeKey);
+
+	const caughtUp = () => {
+		if (peakBefore === undefined || peakBefore <= 0) return false;
+		const now = peakUsagePercent(codexHomeKey);
+		return now !== undefined && now < peakBefore;
+	};
+	if (caughtUp()) return;
+
+	const attempts =
+		peakBefore === undefined || peakBefore <= 0
+			? POST_RESET_RESAMPLE_DELAYS_MS.slice(0, 1)
+			: POST_RESET_RESAMPLE_DELAYS_MS;
+
+	const run = (index: number) => {
+		if (index >= attempts.length) return;
+		const timer = setTimeout(() => {
+			postResetTimers.delete(codexHomeKey);
+			void useCodexUsageStore
+				.getState()
+				.sample()
+				.then(() => {
+					if (!caughtUp()) run(index + 1);
+				})
+				.catch((error) => {
+					logger.warn('Post-reset Codex usage re-sample failed', LOG_CONTEXT, {
+						codexHomeKey,
+						error,
+					});
+				});
+		}, attempts[index]);
+		postResetTimers.set(codexHomeKey, timer);
+	};
+	run(0);
+}
 
 /** What we know about one account's credits, plus how that read went. */
 export interface CodexResetCreditsEntry {
@@ -140,6 +206,7 @@ export const useCodexResetCreditsStore = create<CodexResetCreditsState>((set, ge
 		}
 
 		set((s) => ({ redeeming: { ...s.redeeming, [codexHomeKey]: true } }));
+		const peakBefore = peakUsagePercent(codexHomeKey);
 		// One key per logical spend: a retry of THIS spend reuses it, so a dropped
 		// connection cannot cost a second credit.
 		const idempotencyKey = generateId();
@@ -163,6 +230,7 @@ export const useCodexResetCreditsStore = create<CodexResetCreditsState>((set, ge
 					/* Refresh is cosmetic - never turn a good spend into a reported error. */
 				}
 			);
+			if (result.ok) schedulePostResetResample(codexHomeKey, peakBefore);
 			return { ...result, attempted: true };
 		} catch (error) {
 			logger.error('Codex reset credit redemption threw', LOG_CONTEXT, error);
@@ -177,7 +245,11 @@ export const useCodexResetCreditsStore = create<CodexResetCreditsState>((set, ge
 		}
 	},
 
-	__resetForTests: () => set({ ...initial }),
+	__resetForTests: () => {
+		for (const timer of postResetTimers.values()) clearTimeout(timer);
+		postResetTimers.clear();
+		set({ ...initial });
+	},
 }));
 
 /**

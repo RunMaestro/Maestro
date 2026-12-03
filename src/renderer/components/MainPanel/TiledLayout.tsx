@@ -20,14 +20,16 @@ import {
 	Maximize2,
 	GripHorizontal,
 	AlertCircle,
-	Loader2,
 } from 'lucide-react';
+import { Spinner } from '../ui/Spinner';
+import { activeStatusHalo } from '../../utils/theme';
 
 import { TerminalOutput, type TerminalOutputProps } from '../TerminalOutput';
 import { WizardIndicator } from '../SessionList/WizardIndicator';
 import { hasDraft } from '../../utils/tabHelpers';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useModalStore } from '../../stores/modalStore';
+import { requestBreakApartTabGroup } from '../../services/tabGroupConfirm';
 import { useUIStore } from '../../stores/uiStore';
 import { updateSessionWith, useSessionStore } from '../../stores/sessionStore';
 import {
@@ -47,12 +49,14 @@ import { usePointerDrag } from '../../hooks/utils/usePointerDrag';
 import { safeClipboardWrite } from '../../utils/clipboard';
 import { flashCopiedToClipboard } from '../../utils/flashCopiedToClipboard';
 import { buildSessionDeepLink } from '../../../shared/deep-link-urls';
+import { inlineErrorText } from '../../../shared/failureScreen';
 import { useSurfaceFontFamily } from '../../hooks/ui/useSurfaceTypography';
 import { useThrottledCallback } from '../../hooks/utils/useThrottle';
 import { useTabStore } from '../../stores/tabStore';
 import { useFilePreviewHandlers } from '../../hooks/mainPanel/useFilePreviewHandlers';
 import { outputSearchKeyFor } from '../../utils/outputSearch';
 import type { FileNode } from '../../types/fileTree';
+import { quoteIntoAgentComposer } from '../../services/quoteIntoComposer';
 import type {
 	PaneRects,
 	PanelLayoutNode,
@@ -61,6 +65,8 @@ import type {
 	Theme,
 	UnifiedTabRef,
 } from '../../types';
+import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
+import { useAnchoredMenuPosition } from '../../hooks/ui/useAnchoredMenuPosition';
 
 /**
  * Action handlers a tiled pane's dropdown can invoke, bundled into one prop so a
@@ -116,11 +122,14 @@ export type PaneChatActions = Partial<
 		| 'onDeleteLog'
 		| 'onRemoveQueuedItem'
 		| 'onTogglePauseQueuedItem'
+		| 'onMergeQueuedItem'
 		| 'onEditQueuedItem'
 		| 'onReorderQueuedItem'
 		| 'onForceSendQueuedItem'
 		| 'forcedParallelEnabled'
 		| 'getForceSendContext'
+		| 'getSteerContext'
+		| 'onSteerQueuedItem'
 		| 'onInterrupt'
 		| 'setLightboxImage'
 		| 'setMarkdownEditMode'
@@ -184,6 +193,8 @@ export interface PaneFileActions {
 	onFileClick?: (path: string) => void;
 	onOpenFuzzySearch?: () => void;
 	onShortcutUsed?: (shortcutId: string) => void;
+	/** "Send to Agent" on a file editor selection (opens the Send-to-Agent modal). */
+	onSendTextToAgent?: (text: string, sourceName: string) => void;
 }
 
 /**
@@ -300,11 +311,13 @@ function TiledFilePane({
 	fileTabId,
 	session,
 	theme,
+	isFocused,
 	actions,
 }: {
 	fileTabId: string;
 	session: Session;
 	theme: Theme;
+	isFocused: boolean;
 	actions: PaneFileActions | null;
 }) {
 	const shortcuts = useSettingsStore((s) => s.shortcuts);
@@ -376,6 +389,7 @@ function TiledFilePane({
 					htmlRenderMode={fileTab.htmlRenderMode}
 					onHtmlRenderModeChange={(value) => store.setFileTabHtmlRenderMode(fileTabId, value)}
 					sshRemoteId={filePreviewSshRemoteId}
+					sessionId={session.id}
 					// File/wiki links inside the document, resolved against the same tree
 					// and proximity cwd the single view uses.
 					fileTree={actions?.fileTree}
@@ -383,6 +397,10 @@ function TiledFilePane({
 					onFileClick={actions?.onFileClick}
 					onOpenFuzzySearch={actions?.onOpenFuzzySearch}
 					onShortcutUsed={actions?.onShortcutUsed}
+					onSendSelectionToAgent={actions?.onSendTextToAgent}
+					onQuoteSelection={(text) => quoteIntoAgentComposer(session.id, text)}
+					// Line review comments go to the agent this file tab belongs to.
+					reviewSessionId={session.id}
 					// Scroll + find-query memory, so switching away and back lands where
 					// the user left off instead of jumping to the top with a cleared term.
 					initialScrollTop={fileTab.scrollTop}
@@ -404,6 +422,9 @@ function TiledFilePane({
 					// Transient deep-link scroll target, cleared once consumed.
 					pendingScrollToLine={fileTab.pendingScrollToLine}
 					onPendingScrollToLineConsumed={() => store.clearFileTabPendingScrollToLine(fileTabId)}
+					// Only the focused tile draws the floating font-zoom and ToC buttons, so
+					// background tiles read as plain documents.
+					showFloatingControls={isFocused}
 				/>
 			</React.Suspense>
 		</div>
@@ -555,7 +576,15 @@ function PaneContent({
 	}
 
 	if (tab.type === 'file') {
-		return <TiledFilePane fileTabId={tab.id} session={session} theme={theme} actions={file} />;
+		return (
+			<TiledFilePane
+				fileTabId={tab.id}
+				session={session}
+				theme={theme}
+				isFocused={isFocused}
+				actions={file}
+			/>
+		);
 	}
 
 	// Terminal and browser tabs are kept-alive overlays mounted at the panel level
@@ -576,6 +605,50 @@ function PaneOverlaySlot({ tab }: { tab: UnifiedTabRef }) {
 	const registry = React.useContext(PaneSlotContext);
 	const key = tabRefKey(tab);
 	return <div className="flex-1 min-w-0 min-h-0" ref={(el) => registry?.register(key, el)} />;
+}
+
+/**
+ * The floating shell of a pane's action menu: a click-away backdrop plus the
+ * menu itself, hung off the pane's chevron by `useAnchoredMenuPosition`. The
+ * menu carries the full tab action list, so in a short window it is capped at
+ * the room on screen and scrolls rather than running off the bottom edge.
+ */
+function PaneMenuShell({
+	anchorRef,
+	theme,
+	onClose,
+	children,
+}: {
+	anchorRef: React.RefObject<HTMLElement | null>;
+	theme: Theme;
+	onClose: () => void;
+	children: React.ReactNode;
+}) {
+	const menuRef = React.useRef<HTMLDivElement>(null);
+	const { left, top, maxHeight, ready } = useAnchoredMenuPosition(menuRef, anchorRef, 2);
+	return createPortal(
+		<>
+			{/* Click-away backdrop: any click outside the menu closes it. */}
+			<div className="fixed inset-0 z-[99]" onClick={onClose} onContextMenu={onClose} />
+			<div
+				ref={menuRef}
+				className="fixed z-[100] overflow-y-auto overflow-x-hidden overscroll-contain scrollbar-thin whitespace-nowrap"
+				style={{
+					top,
+					left,
+					maxHeight,
+					opacity: ready ? 1 : 0,
+					...elevatedSurfaceStyle(theme),
+					borderRadius: '8px',
+					minWidth: '12.5rem',
+				}}
+				onClick={(e) => e.stopPropagation()}
+			>
+				{children}
+			</div>
+		</>,
+		document.body
+	);
 }
 
 /** A single row in the pane actions menu. Mirrors the AITab overlay menu styling. */
@@ -638,14 +711,11 @@ function PaneActionsMenu({
 	actions?: PaneTabActions;
 }) {
 	const [open, setOpen] = React.useState(false);
-	const [pos, setPos] = React.useState<{ top: number; left: number } | null>(null);
 	const buttonRef = React.useRef<HTMLButtonElement>(null);
 
 	const toggle = React.useCallback((e: React.MouseEvent) => {
 		e.stopPropagation();
 		e.preventDefault();
-		const rect = buttonRef.current?.getBoundingClientRect();
-		if (rect) setPos({ top: rect.bottom + 2, left: rect.left });
 		setOpen((v) => !v);
 	}, []);
 
@@ -703,18 +773,13 @@ function PaneActionsMenu({
 			e.stopPropagation();
 			close();
 			const groupId = group.id;
-			useModalStore.getState().openModal('confirm', {
-				title: 'Break apart group?',
-				message: `Break apart "${group.name}"? Its panes return to the tab bar as individual tabs. The tabs are not closed, and you can tile them again later.`,
-				destructive: false,
-				onConfirm: () => {
-					// The whole group is going away; drop any zoom so it doesn't linger.
-					useUIStore.getState().setZoomedPaneId(null);
-					updateSessionWith(session.id, (s) => breakApartGroup(s, groupId));
-				},
+			requestBreakApartTabGroup(group, () => {
+				// The whole group is going away; drop any zoom so it doesn't linger.
+				useUIStore.getState().setZoomedPaneId(null);
+				updateSessionWith(session.id, (s) => breakApartGroup(s, groupId));
 			});
 		},
-		[close, group.id, group.name, session.id]
+		[close, group, session.id]
 	);
 
 	const handleCopyDeepLink = React.useCallback(
@@ -767,204 +832,186 @@ function PaneActionsMenu({
 			>
 				<ChevronDown className="w-3 h-3" style={{ color: 'currentColor' }} />
 			</button>
-			{open &&
-				pos &&
-				createPortal(
-					<>
-						{/* Click-away backdrop: any click outside the menu closes it. */}
-						<div className="fixed inset-0 z-[99]" onClick={close} onContextMenu={close} />
-						<div
-							className="fixed z-[100] shadow-xl overflow-hidden whitespace-nowrap"
-							style={{
-								top: pos.top,
-								left: pos.left,
-								backgroundColor: theme.colors.bgSidebar,
-								border: `1px solid ${theme.colors.border}`,
-								borderRadius: '8px',
-								minWidth: '12.5rem',
-							}}
-							onClick={(e) => e.stopPropagation()}
-						>
-							<div className="p-1">
-								{/* --- Identity / naming --- */}
-								{kind === 'ai' && aiTab?.agentSessionId && (
-									<PaneMenuItem
-										icon={Copy}
-										label="Copy Session ID"
-										onClick={handleCopySessionId}
-										theme={theme}
-									/>
-								)}
-								<PaneMenuItem
-									icon={Link}
-									label="Copy Deep Link"
-									onClick={handleCopyDeepLink}
-									theme={theme}
-								/>
-								{kind === 'ai' && actions?.onStar && (
-									<PaneMenuItem
-										icon={Star}
-										label={aiTab?.starred ? 'Unstar Session' : 'Star Session'}
-										onClick={handleStar}
-										theme={theme}
-									/>
-								)}
-								{/* File tabs are named by their filename; the rename modal only commits
+			{open && (
+				<PaneMenuShell anchorRef={buttonRef} theme={theme} onClose={close}>
+					<div className="p-1">
+						{/* --- Identity / naming --- */}
+						{kind === 'ai' && aiTab?.agentSessionId && (
+							<PaneMenuItem
+								icon={Copy}
+								label="Copy Session ID"
+								onClick={handleCopySessionId}
+								theme={theme}
+							/>
+						)}
+						<PaneMenuItem
+							icon={Link}
+							label="Copy Deep Link"
+							onClick={handleCopyDeepLink}
+							theme={theme}
+						/>
+						{kind === 'ai' && actions?.onStar && (
+							<PaneMenuItem
+								icon={Star}
+								label={aiTab?.starred ? 'Unstar Session' : 'Star Session'}
+								onClick={handleStar}
+								theme={theme}
+							/>
+						)}
+						{/* File tabs are named by their filename; the rename modal only commits
 								    ai / terminal / browser tabs, so omit Rename for a file pane. */}
-								{kind !== 'file' && (
-									<PaneMenuItem icon={Pencil} label="Rename" onClick={handleRename} theme={theme} />
-								)}
-								{kind === 'ai' && actions?.onMarkUnread && (
-									<PaneMenuItem
-										icon={Mail}
-										label="Mark as Unread"
-										onClick={wrap(actions.onMarkUnread)!}
-										theme={theme}
-									/>
-								)}
-								{kind === 'ai' && actions?.onExportHtml && (
-									<PaneMenuItem
-										icon={Download}
-										label="Export as HTML"
-										onClick={wrap(actions.onExportHtml)!}
-										theme={theme}
-									/>
-								)}
+						{kind !== 'file' && (
+							<PaneMenuItem icon={Pencil} label="Rename" onClick={handleRename} theme={theme} />
+						)}
+						{kind === 'ai' && actions?.onMarkUnread && (
+							<PaneMenuItem
+								icon={Mail}
+								label="Mark as Unread"
+								onClick={wrap(actions.onMarkUnread)!}
+								theme={theme}
+							/>
+						)}
+						{kind === 'ai' && actions?.onExportHtml && (
+							<PaneMenuItem
+								icon={Download}
+								label="Export as HTML"
+								onClick={wrap(actions.onExportHtml)!}
+								theme={theme}
+							/>
+						)}
 
-								{/* --- Context / buffer actions (per kind) --- */}
-								{kind === 'ai' &&
-									(actions?.onCopyContext ||
-										actions?.onSummarizeAndContinue ||
-										actions?.onMergeWith ||
-										actions?.onSendToAgent ||
-										actions?.onPublishGist) && <PaneMenuDivider theme={theme} />}
-								{kind === 'ai' && actions?.onCopyContext && (
-									<PaneMenuItem
-										icon={Clipboard}
-										label="Context: Copy to Clipboard"
-										onClick={wrap(actions.onCopyContext)!}
-										theme={theme}
-									/>
-								)}
-								{kind === 'ai' && actions?.onSummarizeAndContinue && (
-									<PaneMenuItem
-										icon={Minimize2}
-										label="Context: Compact"
-										onClick={wrap(actions.onSummarizeAndContinue)!}
-										theme={theme}
-									/>
-								)}
-								{kind === 'ai' && actions?.onMergeWith && (
-									<PaneMenuItem
-										icon={GitMerge}
-										label="Context: Merge Into"
-										onClick={wrap(actions.onMergeWith)!}
-										theme={theme}
-									/>
-								)}
-								{kind === 'ai' && actions?.onSendToAgent && (
-									<PaneMenuItem
-										icon={ArrowRightCircle}
-										label="Context: Send to Agent"
-										onClick={wrap(actions.onSendToAgent)!}
-										theme={theme}
-									/>
-								)}
-								{kind === 'ai' && actions?.onPublishGist && (
-									<PaneMenuItem
-										icon={Share2}
-										label="Context: Publish as GitHub Gist"
-										onClick={wrap(actions.onPublishGist)!}
-										theme={theme}
-									/>
-								)}
+						{/* --- Context / buffer actions (per kind) --- */}
+						{kind === 'ai' &&
+							(actions?.onCopyContext ||
+								actions?.onSummarizeAndContinue ||
+								actions?.onMergeWith ||
+								actions?.onSendToAgent ||
+								actions?.onPublishGist) && <PaneMenuDivider theme={theme} />}
+						{kind === 'ai' && actions?.onCopyContext && (
+							<PaneMenuItem
+								icon={Clipboard}
+								label="Context: Copy to Clipboard"
+								onClick={wrap(actions.onCopyContext)!}
+								theme={theme}
+							/>
+						)}
+						{kind === 'ai' && actions?.onSummarizeAndContinue && (
+							<PaneMenuItem
+								icon={Minimize2}
+								label="Context: Compact"
+								onClick={wrap(actions.onSummarizeAndContinue)!}
+								theme={theme}
+							/>
+						)}
+						{kind === 'ai' && actions?.onMergeWith && (
+							<PaneMenuItem
+								icon={GitMerge}
+								label="Context: Merge Into"
+								onClick={wrap(actions.onMergeWith)!}
+								theme={theme}
+							/>
+						)}
+						{kind === 'ai' && actions?.onSendToAgent && (
+							<PaneMenuItem
+								icon={ArrowRightCircle}
+								label="Context: Send to Agent"
+								onClick={wrap(actions.onSendToAgent)!}
+								theme={theme}
+							/>
+						)}
+						{kind === 'ai' && actions?.onPublishGist && (
+							<PaneMenuItem
+								icon={Share2}
+								label="Context: Publish as GitHub Gist"
+								onClick={wrap(actions.onPublishGist)!}
+								theme={theme}
+							/>
+						)}
 
-								{/* Terminal buffer actions */}
-								{kind === 'terminal' &&
-									(actions?.onCopyTerminalBuffer ||
-										actions?.onSendTerminalBufferToAgent ||
-										actions?.onPublishTerminalBufferGist ||
-										actions?.onConfigureTerminalStartup) && <PaneMenuDivider theme={theme} />}
-								{kind === 'terminal' && actions?.onCopyTerminalBuffer && (
-									<PaneMenuItem
-										icon={Clipboard}
-										label="Copy Buffer"
-										onClick={wrap(actions.onCopyTerminalBuffer)!}
-										theme={theme}
-									/>
-								)}
-								{kind === 'terminal' && actions?.onSendTerminalBufferToAgent && (
-									<PaneMenuItem
-										icon={ArrowRightCircle}
-										label="Send Buffer to Agent"
-										onClick={wrap(actions.onSendTerminalBufferToAgent)!}
-										theme={theme}
-									/>
-								)}
-								{kind === 'terminal' && actions?.onPublishTerminalBufferGist && (
-									<PaneMenuItem
-										icon={Share2}
-										label="Publish Buffer as GitHub Gist"
-										onClick={wrap(actions.onPublishTerminalBufferGist)!}
-										theme={theme}
-									/>
-								)}
-								{kind === 'terminal' && actions?.onConfigureTerminalStartup && (
-									<PaneMenuItem
-										icon={Play}
-										label="Configure Startup Command"
-										onClick={wrap(actions.onConfigureTerminalStartup)!}
-										theme={theme}
-									/>
-								)}
+						{/* Terminal buffer actions */}
+						{kind === 'terminal' &&
+							(actions?.onCopyTerminalBuffer ||
+								actions?.onSendTerminalBufferToAgent ||
+								actions?.onPublishTerminalBufferGist ||
+								actions?.onConfigureTerminalStartup) && <PaneMenuDivider theme={theme} />}
+						{kind === 'terminal' && actions?.onCopyTerminalBuffer && (
+							<PaneMenuItem
+								icon={Clipboard}
+								label="Copy Buffer"
+								onClick={wrap(actions.onCopyTerminalBuffer)!}
+								theme={theme}
+							/>
+						)}
+						{kind === 'terminal' && actions?.onSendTerminalBufferToAgent && (
+							<PaneMenuItem
+								icon={ArrowRightCircle}
+								label="Send Buffer to Agent"
+								onClick={wrap(actions.onSendTerminalBufferToAgent)!}
+								theme={theme}
+							/>
+						)}
+						{kind === 'terminal' && actions?.onPublishTerminalBufferGist && (
+							<PaneMenuItem
+								icon={Share2}
+								label="Publish Buffer as GitHub Gist"
+								onClick={wrap(actions.onPublishTerminalBufferGist)!}
+								theme={theme}
+							/>
+						)}
+						{kind === 'terminal' && actions?.onConfigureTerminalStartup && (
+							<PaneMenuItem
+								icon={Play}
+								label="Configure Startup Command"
+								onClick={wrap(actions.onConfigureTerminalStartup)!}
+								theme={theme}
+							/>
+						)}
 
-								{/* Browser content actions */}
-								{kind === 'browser' &&
-									(actions?.onCopyBrowserContent || actions?.onSendBrowserContentToAgent) && (
-										<PaneMenuDivider theme={theme} />
-									)}
-								{kind === 'browser' && actions?.onCopyBrowserContent && (
-									<PaneMenuItem
-										icon={Clipboard}
-										label="Copy Content"
-										onClick={wrap(actions.onCopyBrowserContent)!}
-										theme={theme}
-									/>
-								)}
-								{kind === 'browser' && actions?.onSendBrowserContentToAgent && (
-									<PaneMenuItem
-										icon={ArrowRightCircle}
-										label="Send Content to Agent"
-										onClick={wrap(actions.onSendBrowserContentToAgent)!}
-										theme={theme}
-									/>
-								)}
-
-								{/* --- Layout / group actions (always available) --- */}
+						{/* Browser content actions */}
+						{kind === 'browser' &&
+							(actions?.onCopyBrowserContent || actions?.onSendBrowserContentToAgent) && (
 								<PaneMenuDivider theme={theme} />
-								<PaneMenuItem
-									icon={PanelsTopLeft}
-									label="Move to own tab"
-									onClick={handleMoveToOwnTab}
-									theme={theme}
-								/>
-								<PaneMenuItem
-									icon={Ungroup}
-									label="Break apart group"
-									onClick={handleBreakApart}
-									theme={theme}
-								/>
-								{handleClose && (
-									<>
-										<PaneMenuDivider theme={theme} />
-										<PaneMenuItem icon={X} label="Close Tab" onClick={handleClose} theme={theme} />
-									</>
-								)}
-							</div>
-						</div>
-					</>,
-					document.body
-				)}
+							)}
+						{kind === 'browser' && actions?.onCopyBrowserContent && (
+							<PaneMenuItem
+								icon={Clipboard}
+								label="Copy Content"
+								onClick={wrap(actions.onCopyBrowserContent)!}
+								theme={theme}
+							/>
+						)}
+						{kind === 'browser' && actions?.onSendBrowserContentToAgent && (
+							<PaneMenuItem
+								icon={ArrowRightCircle}
+								label="Send Content to Agent"
+								onClick={wrap(actions.onSendBrowserContentToAgent)!}
+								theme={theme}
+							/>
+						)}
+
+						{/* --- Layout / group actions (always available) --- */}
+						<PaneMenuDivider theme={theme} />
+						<PaneMenuItem
+							icon={PanelsTopLeft}
+							label="Move to own tab"
+							onClick={handleMoveToOwnTab}
+							theme={theme}
+						/>
+						<PaneMenuItem
+							icon={Ungroup}
+							label="Break apart group"
+							onClick={handleBreakApart}
+							theme={theme}
+						/>
+						{handleClose && (
+							<>
+								<PaneMenuDivider theme={theme} />
+								<PaneMenuItem icon={X} label="Close Tab" onClick={handleClose} theme={theme} />
+							</>
+						)}
+					</div>
+				</PaneMenuShell>
+			)}
 		</>
 	);
 }
@@ -992,24 +1039,24 @@ function PaneStatusIndicators({
 	return (
 		<>
 			{aiTab.agentError && (
-				<span title={`Error: ${aiTab.agentError.message}`}>
+				<span title={`Error: ${inlineErrorText(aiTab.agentError.message)}`}>
 					<AlertCircle className="w-3 h-3 shrink-0" style={{ color: theme.colors.error }} />
 				</span>
 			)}
 			{aiTab.state === 'busy' && (
 				<span
-					className="w-2 h-2 rounded-full shrink-0 animate-pulse"
-					style={{ backgroundColor: theme.colors.warning }}
+					className="w-2 h-2 rounded-full shrink-0"
+					style={{
+						backgroundColor: theme.colors.warning,
+						boxShadow: activeStatusHalo(theme.colors.warning),
+					}}
 					title="Thinking"
 				/>
 			)}
 			<WizardIndicator active={isWizard} generatingDocs={!!aiTab.wizardState?.isGeneratingDocs} />
 			{aiTab.isGeneratingName && (
 				<span title="Generating tab name...">
-					<Loader2
-						className="w-3 h-3 shrink-0 animate-spin"
-						style={{ color: theme.colors.textDim }}
-					/>
+					<Spinner size={12} color={theme.colors.textDim} decorative />
 				</span>
 			)}
 			{aiTab.state !== 'busy' && aiTab.hasUnread && (

@@ -4,6 +4,10 @@
 
 All utilities in Maestro organized by category. Each entry lists the file path, function name, signature, purpose, and which process it runs in (Main, Renderer, or Both via `src/shared/`).
 
+Worktree paths: `normalizeWorktreePath(path, posix?)` and `isPathAtOrUnderRoot(path, root)` in `src/shared/worktreePaths.ts` provide shared comparison rules. The renderer's `worktreeDedup.ts` re-exports the normalizer. SSH callers use POSIX normalization, preserving case, literal backslashes, and the root directory while collapsing duplicate and trailing slashes for comparison.
+
+Remote worktree aliases: `resolveWorktreeAliasesRemote(paths, sshRemote)` in `src/main/utils/remote-git.ts` provides the shared main-process probe for saved children and Git registry paths. It reports physical paths, missing candidates, and unresolved aliases independently; `resolveWorktreePathsRemote()` also uses it for configured scans.
+
 ---
 
 ## IDs & UUIDs
@@ -28,7 +32,7 @@ All utilities in Maestro organized by category. Each entry lists the file path, 
 | `isBetaAgent`             | `src/shared/agentMetadata.ts`       | `(agentId: AgentId \| string) => boolean`                                 | Both     | Check if an agent is in beta.                                                                                                                                                                                                                              |
 | `getAgentLoginCommand`    | `src/shared/agentMetadata.ts`       | `(agentId, customPath?) => AgentLoginCommand \| null`                     | Both     | Re-authentication command for an agent. Returns `null` for `terminal` and for unknown ids: never guess a command to run in a shell. Pass the agent's `customPath` so a non-PATH install still works.                                                       |
 | `formatAgentLoginCommand` | `src/shared/agentMetadata.ts`       | `(login, syntax?: LoginShellSyntax) => string`                            | Both     | Render a login command as the single line typed into a shell. Quotes a binary path containing spaces, and in PowerShell prefixes the call operator `&` - without it PowerShell echoes the quoted path instead of running it. `syntax` defaults to `posix`. |
-| `loginShellSyntaxFor`     | `src/shared/agentMetadata.ts`       | `(shellId: string, isWindows: boolean) => LoginShellSyntax`               | Both     | Map a Maestro shell id to its command-line dialect (`posix` \| `powershell` \| `cmd`). Everything is `posix` off Windows; Git Bash and WSL stay `posix` on it. Feed the result to `formatAgentLoginCommand`.                                               |
+| `loginShellSyntaxFor`     | `src/shared/agentMetadata.ts`       | `(shellId: string, isWindows: boolean) => LoginShellSyntax`               | Both     | Map a Maestro shell id to its command-line dialect (`posix` \| `fish` \| `powershell` \| `cmd`). Fish uses `fish`; everything else is `posix` off Windows; Git Bash and WSL stay `posix` on it. Feed the result to `formatAgentLoginCommand`.              |
 | `DEFAULT_CONTEXT_WINDOWS` | `src/shared/agentConstants.ts`      | `Partial<Record<AgentId, number>>`                                        | Both     | Default context window sizes per agent (e.g., claude-code: 200000).                                                                                                                                                                                        |
 | `FALLBACK_CONTEXT_WINDOW` | `src/shared/agentConstants.ts`      | `number` (200000)                                                         | Both     | Fallback when agent has no entry in DEFAULT_CONTEXT_WINDOWS.                                                                                                                                                                                               |
 | `COMBINED_CONTEXT_AGENTS` | `src/shared/agentConstants.ts`      | `ReadonlySet<AgentId>`                                                    | Both     | Agents with combined input+output context windows (currently: codex).                                                                                                                                                                                      |
@@ -39,21 +43,63 @@ All utilities in Maestro organized by category. Each entry lists the file path, 
 
 ## Model & Effort Options (Renderer)
 
-An agent's model list, effort levels, and agent-level defaults are fetched
-through one hook, and the tab > session > agent-default ladder is applied by one
-resolver. Both live in `src/renderer/hooks/agent/useAgentModelEffortOptions.ts`
-and are shared by the composer pills (`ModelEffortPills`) and the keyboard-only
-picker (`ModelEffortModal`), so the two surfaces cannot disagree about what an
-agent offers or what a tab is currently running.
+Model/effort menus and stored provider defaults use
+`src/renderer/hooks/agent/useAgentModelEffortOptions.ts`. The composer, keyboard
+picker and queued-message editor share this hook; `resolveModelEffort` applies
+the tab > session > provider-default ladder for live tab selections.
 
-| Function                     | Signature                                                                        | Purpose                                                                                                                                                                                                                                   |
-| ---------------------------- | -------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `useAgentModelEffortOptions` | `(agentId?: string) => { models, efforts, defaultModel, defaultEffort, loaded }` | Fetches all four with a stale guard. Probes BOTH `effort` and `reasoningEffort` config keys, since agents split between them. `loaded` is false until every lookup settles - an empty list means "still loading" and "not offered" alike. |
-| `resolveModelEffort`         | `(tab, session, { defaultModel, defaultEffort }) => { model, effort }`           | Applies tab override > session override > agent default > empty. Do NOT re-derive this ladder inline - it drifts.                                                                                                                         |
+| Function                     | Signature                                                                                   | Purpose                                                                                                                                                                                                                            |
+| ---------------------------- | ------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `useAgentModelEffortOptions` | `(agentId?: string, context?: AgentDiscoveryRequest['context']) => AgentModelEffortOptions` | Returns `models`, `efforts`, `defaultModel`, `defaultEffort`, `loaded`, `modelStatus` and `effortStatus`. Probes both `effort` and `reasoningEffort`, preferring discovered metadata over the alternate key's configured fallback. |
+| `resolveModelEffort`         | `(tab, session, { defaultModel, defaultEffort }) => { model, effort }`                      | Applies tab override > session override > agent default > empty. Do NOT re-derive this ladder inline - it drifts.                                                                                                                  |
 
-Effort options are agent-scoped, not model-scoped: the underlying CLIs expose a
-single list per agent, and a model with no reasoning budget just ignores the
-flag. Don't invent per-model effort lists without a data source for them.
+The optional context uses the shared `AgentDiscoveryRequest` in
+`src/shared/types.ts`. Memoize it: the hook compares object identity, and a new
+object means a new selection. Existing-agent context uses `kind: 'agent'` with
+`sessionId` and optional current model/effort overrides. Draft and
+`provider-settings` contexts carry the actual cwd, executable override, raw
+optional environment, model/effort selection and both SSH identity fields. The
+host resolves the remaining configuration/account layers; the renderer does not
+build a process environment. Preserve absent env
+versus explicit `{}` replacement and blank/unset values.
+
+Only Grok consumes this context in the hook; other providers retain the legacy
+provider-ID discovery calls. Without Grok context, model/config-option discovery
+is skipped and its statuses settle as `unavailable`; stored defaults still load
+through `getConfig`. A supplied context with no usable workspace is refused by
+the host, possibly retaining a configured fallback. Do not invent a home cwd or
+fall back to another account's catalog.
+
+Grok context changes debounce requests by 300 ms through `useDebouncedValue`,
+but hide the old menus, defaults and statuses on the changing render. Late
+responses cannot repopulate a different selection. `loaded` becomes true only
+after model, effort and default lookups settle for the current provider/context;
+it does not certify discovery. `modelStatus` and `effortStatus` use the shared
+`AgentDiscoveryResult['status']`:
+
+- `discovered`: discovery supplied options for the request.
+- `configured-fallback`: a configured value is retained without a verified catalog.
+- `unavailable`: discovery supplied no usable options; this is not proof that a
+  manually selected value is invalid.
+
+Effort metadata is not universally provider-scoped. Grok requests carry the
+selected model and account/executable/workspace/host context, so a model or
+account change invalidates the old options. Do not invent model-specific levels
+or infer support from a static list. The current Grok host path withholds effort
+metadata (`metadata-unavailable`); native model probes also remain refused until
+process containment is qualified. SSH remote discovery remains unqualified
+(`remote-unqualified`). Typed context and statuses do not establish native capability.
+
+The related `useAgentConfiguration` hook accepts optional draft/provider-settings
+`discoveryContext`, overlays current editor values, and exposes
+`modelDiscoveryStatus`/`dynamicOptionStatuses`. It debounces automatic discovery
+while expanded, invalidates stale menus immediately, and supports explicit
+refresh. Missing cwd is sent as a typed draft for host refusal. Local Group Chat
+and Director Notes have no selected discovery workspace; Group Chat supplies
+context only for an explicit SSH workspace. Keep manual Grok model/effort fields
+available and preserve stored or typed selections when options are absent or
+omit them. See [state guidance](STATE-PATTERNS.md#model-and-effort-discovery-state)
+for queued selections and remaining consumer qualification limits.
 
 ---
 
@@ -74,8 +120,16 @@ Precedence (later wins), mirroring `process:spawnTerminalTab`:
 | ------------------------- | ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `resolveAgentEnvironment` | `(layers: AgentEnvironmentLayers) => ResolvedEnvVar[]` | Merge the three layers, key-sorted. Each entry carries the winning `source` plus `shadowedBy`, the layers it overrode. Empty-string values are kept: `FOO=` is a real override, not an absent one. |
 | `isSecretEnvKey`          | `(key: string) => boolean`                             | Whether a value should be masked until revealed. Matched loosely on purpose - a false positive costs one click, a false negative puts a live key on screen during a screen share.                  |
-| `maskEnvValue`            | `(value: string) => string`                            | Mask a secret, keeping the last four characters so one credential is still tellable from another. Values of 8 characters or fewer are masked whole.                                                |
+| `maskEnvValue`            | `(value: string, key?: string) => string`              | Pass the environment key to mask Grok credential bundles and gateway values wholly. Other secrets retain their last four characters; values of 8 characters or fewer are masked whole.             |
 | `envSourceLabel`          | `(source: EnvVarSource) => string`                     | Human label for a layer: `Global`, `Provider`, `This agent`.                                                                                                                                       |
+
+`isSecretEnvKey` treats `GROK_AUTH`, `GROK_MODELS_BASE_URL`,
+`GROK_CLI_CHAT_PROXY_BASE_URL` and `GROK_XAI_API_BASE_URL` as secrets,
+case-insensitively. Pass the key to `maskEnvValue(value, key)` to replace their
+whole value with eight bullets, including malformed JSON or URLs. Gateway
+credentials can appear in userinfo, queries or arbitrary paths, so masking is
+conservative even for apparently credential-free URLs; never parse a bundle or
+URL to guess which suffix is safe. Omitting the key keeps legacy suffix masking.
 
 **Do NOT re-derive this merge inline.** The precedence has to match the spawner's
 or the UI describes a process nobody is running. Render the result with
@@ -170,6 +224,13 @@ Playbook import and Cue backup inspect/restore only need entry names and bytes. 
 | `stripAnsiCodes(text)`          | `(string) => string` | Remove ANSI escape codes, OSC sequences, iTerm2/VSCode shell integration sequences. Handles SSH edge cases.                                                                                                                                |
 | `safeDecodeURIComponent(value)` | `(string) => string` | Percent-decode, returning the raw input on malformed escapes (`%`, `%ZZ`) instead of throwing `URIError`. Use for ANY untrusted path/href - agent output and Windows/non-ASCII paths routinely carry a bare `%`. Swallows only `URIError`. |
 
+### Markdown to Plain Text (`src/shared/markdown.ts` - Both)
+
+| Function                        | Signature                                              | Purpose                                                                                                                                                                                                                                                                                                                                                                                                     |
+| ------------------------------- | ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `stripMarkdown(text, options?)` | `(string, { tables?: 'drop' \| 'flatten' }) => string` | Markdown to plain text for list rows and previews. Drops table grids outright by default, because raw `\| col \|` pipes render as garbage there; `tables: 'flatten'` keeps their cell text instead.                                                                                                                                                                                                         |
+| `flattenMarkdownTables(text)`   | `(string) => string`                                   | Table rows to their cell text joined by a `·` with a space on each side, separator rows dropped, and an escaped pipe inside a cell kept as a literal pipe. Prefer `stripMarkdown(text, { tables: 'flatten' })`, which runs this after fences, inline code and emphasis are unwrapped; on raw text a row wrapped in them is missed. For when the table IS the whole answer, as in `extractCueOutputExcerpt`. |
+
 ## Font Utilities (`src/shared/fontStack.ts` - Both)
 
 | Export                                           | Signature                                                              | Purpose                                                                                                                                                                                                                                                              |
@@ -245,6 +306,7 @@ because that cost is paid on the main thread on every store write (~40ms on the
 | `formatRelativeTime(dateOrTimestamp)`  | `(Date \| number \| string) => string` | `"just now"`, `"5m ago"`, `"2h ago"`, `"Dec 3"`.                                  |
 | `formatCacheAge(cacheAgeMs)`           | `(number \| null) => string`           | Cache age labels from elapsed milliseconds: `"just now"`, `"5m ago"`, `"2h ago"`. |
 | `formatCalendarDay(isoDay)`            | `(string) => string`                   | A `YYYY-MM-DD` day for display: `"Jul 10, 2026"`. Parsed as LOCAL, not UTC.       |
+| `formatHourOfDay(hour)`                | `(number) => string`                   | Hour 0-23 as a clock label: `"12 AM"`, `"1 PM"`.                                  |
 | `formatElapsedTimeColon(seconds)`      | `(number) => string`                   | Timer style: `"5:12"`, `"1:30:45"`.                                               |
 | `fileTimestampSlug(dateOrTimestamp?)`  | `(Date \| number?) => string`          | `"20260713-142530"` for a generated file name. Local time, sorts chronologically. |
 | `formatCost(cost)`                     | `(number) => string`                   | USD: `"$1.23"`, `"<$0.01"`, `"$0.00"`.                                            |
@@ -525,19 +587,21 @@ multi-GB recording never crosses IPC or lands in the renderer heap.
 | `isMediaStreamUrl(value)`                 | `(string \| null \| undefined) => boolean` | Cheap check for "is this `fs:readFile` result a stream URL".                                         |
 | `MEDIA_PLAYBACK_RATES`                    | `readonly number[]`                        | Speed ladder shown in the transport.                                                                 |
 | `normalizePlaybackRate(value)`            | `(unknown) => number`                      | Clamp a persisted/CLI-supplied rate to 0.25-4, falling back to 1.                                    |
+| `mediaItemId(sessionId, path)`            | `(string, string) => string`               | Queue identity. Same agent + path re-uses the entry, so re-opening resumes.                          |
+| `sanitizeMediaItems(value)`               | `(unknown) => MediaItem[]`                 | Coerce a persisted queue off disk, dropping anything malformed. Main reads it at launch too.         |
 
 ### Media Items (`src/renderer/utils/mediaItems.ts` - Renderer)
 
-| Function                                | Signature                                                    | Purpose                                                                     |
-| --------------------------------------- | ------------------------------------------------------------ | --------------------------------------------------------------------------- |
-| `getOpenedMediaKind(name, content)`     | `(string, string) => MediaKind \| null`                      | The one predicate for "is this opened file playable media".                 |
-| `mediaItemId(sessionId, path)`          | `(string, string) => string`                                 | Queue identity. Same agent + path re-uses the entry, so re-opening resumes. |
-| `stepMediaItem(items, activeId, steps)` | `(MediaItem[], string \| null, number) => MediaItem \| null` | Prev/next target. Open order, no wrapping; null at the ends.                |
-| `pushMediaHistory(history, item, max)`  | `(MediaItem[], MediaItem, number) => MediaItem[]`            | Recently played, newest first, deduped and capped.                          |
-| `trimMediaQueue(items, limit, keepId)`  | `(MediaItem[], number, string \| null) => MediaItem[]`       | Caps the persisted queue, oldest first, never dropping the loaded item.     |
-| `sanitizeMediaItems(value)`             | `(unknown) => MediaItem[]`                                   | Coerce a persisted queue off disk, dropping anything malformed.             |
-| `sanitizeMediaTimes(value, knownIds)`   | `(unknown, Set<string>) => Record<string, number>`           | Same for the seconds maps (positions, durations); drops unqueued IDs.       |
-| `formatMediaTime(seconds)`              | `(number \| undefined) => string`                            | Clock time for a fractional media second; `--:--` when unknown.             |
+`mediaItemId` and `sanitizeMediaItems` live in `src/shared/mediaTypes.ts` (table above); this module re-exports them.
+
+| Function                                | Signature                                                    | Purpose                                                                 |
+| --------------------------------------- | ------------------------------------------------------------ | ----------------------------------------------------------------------- |
+| `getOpenedMediaKind(name, content)`     | `(string, string) => MediaKind \| null`                      | The one predicate for "is this opened file playable media".             |
+| `stepMediaItem(items, activeId, steps)` | `(MediaItem[], string \| null, number) => MediaItem \| null` | Prev/next target. Open order, no wrapping; null at the ends.            |
+| `pushMediaHistory(history, item, max)`  | `(MediaItem[], MediaItem, number) => MediaItem[]`            | Recently played, newest first, deduped and capped.                      |
+| `trimMediaQueue(items, limit, keepId)`  | `(MediaItem[], number, string \| null) => MediaItem[]`       | Caps the persisted queue, oldest first, never dropping the loaded item. |
+| `sanitizeMediaTimes(value, knownIds)`   | `(unknown, Set<string>) => Record<string, number>`           | Same for the seconds maps (positions, durations); drops unqueued IDs.   |
+| `formatMediaTime(seconds)`              | `(number \| undefined) => string`                            | Clock time for a fractional media second; `--:--` when unknown.         |
 
 `openFileUrl(href, onFileClick)` in `src/renderer/utils/openFileUrl.ts` is the one
 handler for a `file://` link clicked in markdown. The file-link plugins emit
@@ -659,21 +723,24 @@ Document ids are always reconciled against the batch store's `documentList`, NOT
 
 ## Model Tiers & Effort (`src/shared/modelTiers.ts` - Both)
 
-One vocabulary (`low | medium | high`) for two independent axes: which model runs the turn (**tier**) and how hard it thinks (**effort**). The levels are ladder POSITIONS, not literal provider values - Claude's ceiling is `max`, Codex's floor is `minimal`.
+One vocabulary (`low | medium | high`) for two independent axes: which model runs the turn (**tier**) and how hard it thinks (**effort**). The levels are ladder POSITIONS, not literal provider values - Claude's ceiling is `max`, Codex's is `xhigh`.
 
-| Function / Constant                   | Signature                                           | Purpose                                                                               |
-| ------------------------------------- | --------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| `TIER_LEVELS`                         | `readonly ['low', 'medium', 'high']`                | The vocabulary. Both axes use it.                                                     |
-| `asTierLevel(value)`                  | `(unknown) => ModelTier \| undefined`               | Narrow an untrusted value to a rung.                                                  |
-| `resolveTierModel(toolType, tier)`    | `(ToolType, ModelTier) => string \| undefined`      | Model for a tier. `undefined` = no mapping, inherit the agent's model **and say so**. |
-| `resolveEffortLevel(toolType, level)` | `(ToolType, EffortLevel) => string \| undefined`    | Provider effort string for a level. `undefined` = provider has no effort knob.        |
-| `supportsTierSelection(toolType)`     | `(ToolType) => boolean`                             | Whether this provider can act on a tier hint at all.                                  |
-| `supportsEffortSelection(toolType)`   | `(ToolType) => boolean`                             | Whether this provider can act on an effort hint at all.                               |
-| `cheapTurnSettings(toolType)`         | `(ToolType) => { model?: string; effort?: string }` | Bottom of both ladders. Used to pin throwaway synopsis turns.                         |
+| Function / Constant                          | Signature                                                                | Purpose                                                                                                                                                                         |
+| -------------------------------------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `TIER_LEVELS`                                | `readonly ['low', 'medium', 'high']`                                     | The vocabulary. Both axes use it.                                                                                                                                               |
+| `asTierLevel(value)`                         | `(unknown) => ModelTier \| undefined`                                    | Narrow an untrusted value to a rung.                                                                                                                                            |
+| `resolveTierModel(toolType, tier)`           | `(ToolType, ModelTier) => string \| undefined`                           | Model for a tier. `undefined` = no mapping, inherit the agent's model **and say so**.                                                                                           |
+| `resolveEffortLevel(toolType, level)`        | `(ToolType, EffortLevel) => string \| undefined`                         | Provider effort string for a level. `undefined` = provider has no effort knob.                                                                                                  |
+| `supportsTierSelection(toolType)`            | `(ToolType) => boolean`                                                  | Whether this provider can act on a tier hint at all.                                                                                                                            |
+| `supportsEffortSelection(toolType)`          | `(ToolType) => boolean`                                                  | Whether this provider can act on an effort hint at all.                                                                                                                         |
+| `cheapTurnSettings(toolType)`                | `(ToolType) => { model?: string; effort?: string }`                      | Bottom of both ladders. Used to pin throwaway synopsis turns.                                                                                                                   |
+| `cheapResumeTurnSettings(toolType, current)` | `(ToolType, { model?, effort? }) => { model?: string; effort?: string }` | `cheapTurnSettings` for a turn that resumes its session: keeps `current.model` when the cheap one has a smaller context window, and inherits `current` where no tier is mapped. |
 
 Tier maps ship only where model IDs are stable (`claude-code` permanent aliases, `factory-droid`). Do NOT add one for a provider that discovers its catalogue at runtime (`codex`, `copilot-cli`, `opencode`): a shipped guess rots into naming a model the user cannot run. `undefined` must never become a silent substitution.
 
 `cheapTurnSettings` is safe only because a synopsis is a LEAF - every caller discards the `agentSessionId` it returns. A future caller that adopts that id has to revisit the pin first, or the tab silently continues on the cheap model.
+
+A synopsis spawn passes `cheapResumeTurnSettings`, not `cheapTurnSettings`: resuming replays the transcript, and one written under a 1M-context model (`opus[1m]`) does not fit the cheap 200k model. The desktop synopsis and the CLI's `requestCliSynopsis()` (`src/cli/services/synopsis.ts`) both call it.
 
 ---
 
@@ -741,7 +808,7 @@ Rendering rule: no surface may display the raw structured output as if it were t
 | Function / Constant                  | Signature                                            | Purpose                                                                                                                                                         |
 | ------------------------------------ | ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `HISTORY_VERSION`                    | `number` (1)                                         | Current history file format version.                                                                                                                            |
-| `MAX_ENTRIES_PER_SESSION`            | `number` (5000)                                      | Max history entries per session file.                                                                                                                           |
+| `MAX_ENTRIES_PER_SESSION`            | `number` (10000)                                     | Default max history entries per session file; the live cap is the `maxLogBuffer` setting.                                                                       |
 | `ORPHANED_SESSION_ID`                | `string` (`'_orphaned'`)                             | Session ID for entries without associated sessions.                                                                                                             |
 | `sanitizeSessionId(sessionId)`       | `(string) => string`                                 | Replace non-safe chars with underscore for filesystem.                                                                                                          |
 | `paginateEntries(entries, options?)` | `<T>(T[], PaginationOptions?) => PaginatedResult<T>` | Apply limit/offset pagination. Default: limit 100, offset 0.                                                                                                    |
@@ -1009,12 +1076,13 @@ the spelled-out platforms.
 
 ### Context Usage (`src/renderer/utils/contextUsage.ts`)
 
-| Function                                                                                | Signature                                       | Purpose                                                                              |
-| --------------------------------------------------------------------------------------- | ----------------------------------------------- | ------------------------------------------------------------------------------------ |
-| `calculateContextTokens(stats, agentId?)`                                               | `(UsageStats, string?) => number`               | Agent-specific context token calculation. Claude: input+cache. OpenAI: input+output. |
-| `estimateContextUsage(stats, agentId?)`                                                 | `(UsageStats, string?) => number \| null`       | Estimate context usage %. Returns null for accumulated multi-tool turns.             |
-| `calculateContextDisplay(usageStats, contextWindow, agentId?, fallbackPercentage?)`     | Returns `{ tokens, percentage, contextWindow }` | Single source of truth for context gauge rendering.                                  |
-| `estimateAccumulatedGrowth(currentUsage, outputTokens, cacheReadTokens, contextWindow)` | `(number, number, number, number) => number`    | Conservative growth estimate during tool-heavy turns. Bounded to 1-3% per turn.      |
+| Function                                                                                | Signature                                       | Purpose                                                                                                                                                        |
+| --------------------------------------------------------------------------------------- | ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `calculateContextTokens(stats, agentId?)`                                               | `(UsageStats, string?) => number`               | Agent-specific context token calculation. Claude: input+cache. OpenAI: input+output.                                                                           |
+| `estimateContextUsage(stats, agentId?)`                                                 | `(UsageStats, string?) => number \| null`       | Estimate context usage %. Returns null for accumulated multi-tool turns.                                                                                       |
+| `calculateContextDisplay(usageStats, contextWindow, agentId?, fallbackPercentage?)`     | Returns `{ tokens, percentage, contextWindow }` | Single source of truth for context gauge rendering.                                                                                                            |
+| `resolveGaugeTokenStats(stats, agentId?)`                                               | Returns the token fields to measure             | Picks the provider occupancy snapshot (`absoluteUsage`) over a turn's summed token spend. Run a stored tab record through it before `calculateContextDisplay`. |
+| `estimateAccumulatedGrowth(currentUsage, outputTokens, cacheReadTokens, contextWindow)` | `(number, number, number, number) => number`    | Conservative growth estimate during tool-heavy turns. Bounded to 1-3% per turn.                                                                                |
 
 ### Context Window Precedence (`src/renderer/utils/contextWindowPrecedence.ts`)
 

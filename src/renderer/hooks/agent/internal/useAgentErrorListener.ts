@@ -9,8 +9,9 @@
  *  3. Per-session errors → an error log entry is appended to the targeted
  *     tab; `session.agentError` + `agentErrorTabId` + `agentErrorPaused`
  *     are stamped; the agentError modal opens. On `session_not_found`
- *     specifically, the stale `agentSessionId` is cleared so the next
- *     spawn starts fresh, and the modal is suppressed.
+ *     specifically, non-Grok sessions clear the stale `agentSessionId` for
+ *     recovery and suppress the modal. Grok preserves its native resume ID
+ *     and surfaces the failure without starting a fresh conversation.
  *
  * If an Auto Run batch is active, this listener pauses it via
  * `pauseBatchOnErrorRef` and records a USER-facing history entry with a
@@ -22,7 +23,7 @@
  */
 
 import { useEffect } from 'react';
-import { updateSessionWith, useSessionStore } from '../../../stores/sessionStore';
+import { updateAiTab, updateSessionWith, useSessionStore } from '../../../stores/sessionStore';
 import { useModalStore } from '../../../stores/modalStore';
 import { useGroupChatStore } from '../../../stores/groupChatStore';
 import { notifyToast } from '../../../stores/notificationStore';
@@ -32,21 +33,36 @@ import {
 	isSynopsisSession,
 } from '../../../utils/sessionIdParser';
 import { getActiveTab } from '../../../utils/tabHelpers';
+import { resolveTurnProvider } from '../../../utils/providerTabSessions';
 import { generateId } from '../../../utils/ids';
 import { logger } from '../../../utils/logger';
 import { removeHiddenProgressLog } from './helpers/exitTabCleanup';
 import { getErrorTitleForType } from './helpers/errorTitles';
 import { isLimitError } from '../../../../shared/types';
+import { inlineErrorText } from '../../../../shared/failureScreen';
+import {
+	classifyAgentErrorMissingBinary,
+	missingRuntimeLabel,
+} from '../../../../shared/agentInstall';
 import { useOwnedSessionGate, useOwnedSideEffectGate } from './useOwnedSessionGate';
 import {
 	scheduleRetryForError,
 	getRetryEntry,
 	failInFlightRetry,
 	persistDispatchSnapshotForAuth,
+	registerAgentErrorSurfacer,
+	noteOutageCutReply,
+	type RaisedErrorRetry,
 } from '../../../stores/retryStore';
 import { scheduleAutoResume } from '../../../stores/autoRunResumeStore';
 import { reportAuthFailure } from '../../../stores/authOutageStore';
+import {
+	isSshRemoteDown,
+	isSshTransportError,
+	useSshOutageStore,
+} from '../../../stores/sshOutageStore';
 import { maybeAutoResetCodexUsage } from '../../../services/codexAutoReset';
+import { isEffortFallbackArmed, observeEffortRejection } from '../../../services/effortRejection';
 import type { AgentError, GroupChatMessage, LogEntry, SessionState } from '../../../types';
 import type { UseAgentListenersDeps, ToolProgressState } from './types';
 
@@ -54,6 +70,7 @@ export interface UseAgentErrorListenerDeps {
 	getBatchStateRef: UseAgentListenersDeps['getBatchStateRef'];
 	pauseBatchOnErrorRef: UseAgentListenersDeps['pauseBatchOnErrorRef'];
 	addHistoryEntryRef: UseAgentListenersDeps['addHistoryEntryRef'];
+	batchedUpdater: UseAgentListenersDeps['batchedUpdater'];
 	activeHiddenToolRef: React.RefObject<
 		Map<string, { toolName: string; toolState?: ToolProgressState }>
 	>;
@@ -66,7 +83,13 @@ export function useAgentErrorListener(deps: UseAgentErrorListenerDeps): void {
 		const getSessions = () => useSessionStore.getState().sessions;
 		const { openModal } = useModalStore.getState();
 
-		const unsubscribe = window.maestro.process.onAgentError((sessionId: string, error) => {
+		// `retry` comes only from `raiseAgentError()` (a hosted turn's error raised here): how the
+		// retry it schedules goes on. A process's own error never carries it.
+		const handleAgentError = (
+			sessionId: string,
+			error: Parameters<Parameters<typeof window.maestro.process.onAgentError>[0]>[1],
+			retry?: RaisedErrorRetry
+		) => {
 			// Window scoping: only the owning window handles the error (and pauses
 			// its batch). Events are broadcast to all windows.
 			if (!ownedGate.current?.(sessionId)) return;
@@ -82,7 +105,25 @@ export function useAgentErrorListener(deps: UseAgentErrorListenerDeps): void {
 				timestamp: error.timestamp,
 				raw: error.raw,
 				parsedJson: error.parsedJson,
+				failureScreen: error.failureScreen,
+				// Lets an ssh failure defer to the one outage dialog for its remote.
+				sshRemoteId: error.sshRemoteId,
 			};
+
+			// A provider refusing the effort level a turn asked for. Noted (and
+			// toasted, once) for every spawn, ahead of all the routing below, so it
+			// is not silent for the synthetic ids this handler otherwise ignores.
+			// When the spawn that hit it is armed to retry itself, nothing else
+			// here may run: parking an Auto Run behind an error banner for a task
+			// that is about to be re-run would stop the run it is trying to save.
+			const effortRejection = observeEffortRejection(sessionId, agentError);
+			if (effortRejection && isEffortFallbackArmed(sessionId)) {
+				logger.info('[onAgentError] Effort rejected; the spawn will retry itself:', undefined, {
+					rawSessionId: sessionId,
+					...effortRejection,
+				});
+				return;
+			}
 
 			// Limit pauses (rate-limit / token-or-credit exhaustion) get auto-resume
 			// bookkeeping seeded here: a zeroed retry counter now, and a best-effort
@@ -178,7 +219,45 @@ export function useAgentErrorListener(deps: UseAgentErrorListenerDeps): void {
 				recoverable: error.recoverable,
 			});
 
-			const isSessionNotFound = agentError.type === 'session_not_found';
+			const errorSession = getSessions().find((s) => s.id === actualSessionId);
+			const errorTab = tabIdFromSession
+				? errorSession?.aiTabs.find((tab) => tab.id === tabIdFromSession)
+				: !isBatchError && errorSession
+					? getActiveTab(errorSession)
+					: undefined;
+			// The error names its provider even when the agent switched mid-turn.
+			// Older events fall back to the originating tab's captured provider.
+			const errorProvider =
+				agentError.agentId || (errorSession && resolveTurnProvider(errorTab, errorSession));
+			// A failed Grok resume must retain its native identity and history. Clearing
+			// the ID here would silently turn the next send into a fresh conversation.
+			const canRecoverMissingSession =
+				agentError.type === 'session_not_found' && errorProvider !== 'grok';
+
+			if (
+				agentError.type === 'session_not_found' &&
+				errorProvider === 'grok' &&
+				errorSession &&
+				errorSession.toolType !== errorProvider
+			) {
+				// The old provider's failure remains in its originating transcript, but
+				// must not pause the incoming provider, its retries or an active Auto Run.
+				if (errorTab) {
+					deps.batchedUpdater.flushNow();
+					const errorLogEntry: LogEntry = {
+						id: generateId(),
+						timestamp: agentError.timestamp,
+						source: 'error',
+						text: agentError.message,
+						agentError,
+					};
+					updateAiTab(actualSessionId, errorTab.id, (tab) => ({
+						...tab,
+						logs: [...tab.logs, errorLogEntry],
+					}));
+				}
+				return;
+			}
 
 			// Agent Resilience: for transient upstream / quota errors, auto-retry
 			// instead of surfacing the blocking error modal. Two paths, both gated
@@ -199,11 +278,17 @@ export function useAgentErrorListener(deps: UseAgentErrorListenerDeps): void {
 			const rawBatchState = deps.getBatchStateRef.current?.(actualSessionId);
 			const batchState = rawBatchState?.mirrored === true ? undefined : rawBatchState;
 			const batchOwnsError = !!(batchState?.isRunning && !batchState.errorPaused);
-			const canAutoRetry = !isSessionNotFound && !!tabIdFromSession;
+			const canAutoRetry =
+				ownsSideEffects && agentError.type !== 'session_not_found' && !!tabIdFromSession;
 			const willAutoRetryInteractive =
 				canAutoRetry &&
 				!batchOwnsError &&
-				scheduleRetryForError(actualSessionId, tabIdFromSession!, agentError);
+				scheduleRetryForError(
+					actualSessionId,
+					tabIdFromSession!,
+					agentError,
+					retry?.freshOutage ? { freshOutage: retry.freshOutage } : undefined
+				);
 			const willAutoRetryBatch =
 				canAutoRetry &&
 				batchOwnsError &&
@@ -214,7 +299,7 @@ export function useAgentErrorListener(deps: UseAgentErrorListenerDeps): void {
 			// (session not found, auth, ...) ended the outage badly. Say so now;
 			// otherwise the exit listener reads the still-in-flight entry as a
 			// clean completion and paints the card green.
-			if (!willAutoRetry && tabIdFromSession) {
+			if (ownsSideEffects && !willAutoRetry && tabIdFromSession) {
 				failInFlightRetry(actualSessionId, tabIdFromSession, agentError.message);
 			}
 
@@ -227,8 +312,13 @@ export function useAgentErrorListener(deps: UseAgentErrorListenerDeps): void {
 				willAutoRetry && tabIdFromSession
 					? getRetryEntry(actualSessionId, tabIdFromSession)
 					: undefined;
-			const isFirstOutageFailure = activeRetry?.attempt === 0;
-			const retryOutageId = activeRetry?.outageId;
+			// A full context window is being compacted and the prompt resent. That
+			// recovery owns its own transcript pill, and the failure it masks is
+			// shown nowhere unless the compaction cannot land (the retry store then
+			// hands this same error back through `registerAgentErrorSurfacer`).
+			const isContextCompaction = !!activeRetry?.compaction;
+			const isFirstOutageFailure = activeRetry?.attempt === 0 && !isContextCompaction;
+			const retryOutageId = isContextCompaction ? undefined : activeRetry?.outageId;
 
 			if (tabIdFromSession) {
 				deps.activeHiddenToolRef.current?.delete(`${actualSessionId}:${tabIdFromSession}`);
@@ -243,6 +333,10 @@ export function useAgentErrorListener(deps: UseAgentErrorListenerDeps): void {
 			const batchHandlesErrorUi = isBatchError && batchOwnsError;
 
 			if (!batchHandlesErrorUi) {
+				// Main sends a failed turn's last output ahead of its error, but the
+				// renderer still holds that output in the batch. Land it first, or the
+				// error card is appended above the text it ends.
+				deps.batchedUpdater.flushNow();
 				updateSessionWith(actualSessionId, (s) => {
 					// If the error is for a tab the user closed mid-thinking, drop the
 					// orphan entry - there's no tab UI to surface the error on, and the
@@ -255,11 +349,15 @@ export function useAgentErrorListener(deps: UseAgentErrorListenerDeps): void {
 							(tab) => tab.id !== tabIdFromSession
 						);
 						const anyAiTabStillBusy = s.aiTabs?.some((tab) => tab.state === 'busy') ?? false;
-						const stillThinking = anyAiTabStillBusy || updatedOrphans.length > 0;
+						const stillThinking =
+							anyAiTabStillBusy || updatedOrphans.some((tab) => tab.state === 'busy');
 						return {
 							...s,
 							orphanedThinkingTabs: updatedOrphans.length > 0 ? updatedOrphans : undefined,
-							state: stillThinking ? s.state : ('idle' as SessionState),
+							state:
+								stillThinking || (s.state === 'error' && s.agentError)
+									? s.state
+									: ('idle' as SessionState),
 							busySource: stillThinking ? s.busySource : undefined,
 							thinkingStartTime: stillThinking ? s.thinkingStartTime : undefined,
 						};
@@ -278,7 +376,7 @@ export function useAgentErrorListener(deps: UseAgentErrorListenerDeps): void {
 					// limit was a direct send (not a queued item the drainer would replay),
 					// stashing it as `recoveryAction.lastUserPrompt` lets Phase 3 re-fire it.
 					const lastUserPrompt =
-						(isSessionNotFound || isLimit) && targetTab
+						(canRecoverMissingSession || isLimit) && targetTab
 							? [...targetTab.logs].reverse().find((l) => l.source === 'user')?.text
 							: undefined;
 
@@ -290,7 +388,7 @@ export function useAgentErrorListener(deps: UseAgentErrorListenerDeps): void {
 					// need parity here. system-source entries (session_not_found
 					// recovery) stay untagged - they aren't real Claude turns.
 					const isInteractive = s.claudeInteractive?.mode === 'interactive';
-					const canOfferRecovery = isSessionNotFound && !!lastUserPrompt && !!targetTab;
+					const canOfferRecovery = canRecoverMissingSession && !!lastUserPrompt && !!targetTab;
 					// Limit pauses keep the normal error log (message + agentError), but
 					// also carry the captured prompt so the auto-resume coordinator can
 					// re-fire a direct send. The `canOfferRecovery` session_not_found flow
@@ -305,13 +403,13 @@ export function useAgentErrorListener(deps: UseAgentErrorListenerDeps): void {
 					const errorLogEntry: LogEntry = {
 						id: generateId(),
 						timestamp: agentError.timestamp,
-						source: isSessionNotFound || willAutoRetry ? 'system' : 'error',
+						source: canRecoverMissingSession || willAutoRetry ? 'system' : 'error',
 						text: canOfferRecovery
 							? 'Session not found, however we can recover it raw or compressed.'
 							: agentError.message,
-						agentError: isSessionNotFound || willAutoRetry ? undefined : agentError,
+						agentError: canRecoverMissingSession || willAutoRetry ? undefined : agentError,
 						...(willAutoRetry && retryOutageId ? { retryOutageId } : {}),
-						...(isInteractive && !isSessionNotFound && !willAutoRetry
+						...(isInteractive && !canRecoverMissingSession && !willAutoRetry
 							? { renderStyle: 'text-stream' as const }
 							: {}),
 						...(canOfferRecovery || stashLimitPrompt
@@ -329,17 +427,18 @@ export function useAgentErrorListener(deps: UseAgentErrorListenerDeps): void {
 											logs: isRetryContinuation
 												? removeHiddenProgressLog(tab.logs, tab.id)
 												: [...removeHiddenProgressLog(tab.logs, tab.id), errorLogEntry],
-											agentError: isSessionNotFound ? undefined : agentError,
-											...(isSessionNotFound ? { agentSessionId: null } : {}),
+											agentError:
+												canRecoverMissingSession || isContextCompaction ? undefined : agentError,
+											...(canRecoverMissingSession ? { agentSessionId: null } : {}),
 										}
 									: tab
 							)
 						: s.aiTabs;
 
-					// session_not_found recovers below; auto-retry keeps the session
+					// Recoverable missing sessions and auto-retry keep the session
 					// out of the blocking `error` state (the countdown chip owns the
 					// UI, and the exit listener idles the tab).
-					if (isSessionNotFound || willAutoRetry) {
+					if (canRecoverMissingSession || willAutoRetry) {
 						return { ...s, aiTabs: updatedAiTabs };
 					}
 
@@ -352,6 +451,19 @@ export function useAgentErrorListener(deps: UseAgentErrorListenerDeps): void {
 						aiTabs: updatedAiTabs,
 					};
 				});
+
+				// A dropped link that cut a reply mid-stream: its card says the text above it is the
+				// cut run, since the resend runs the message again from the start (F-H6-3). Read after
+				// the flush above, so the streamed text is in the tab. Every failure of the outage: a
+				// resend that streamed before it failed cut a reply too (CodeRabbit on #2204).
+				if (retryOutageId) {
+					noteOutageCutReply(
+						retryOutageId,
+						getSessions()
+							.find((s) => s.id === actualSessionId)
+							?.aiTabs.find((tab) => tab.id === tabIdFromSession)?.logs
+					);
+				}
 
 				// Best-effort: estimate when the provider limit window reopens and stamp
 				// it onto the paused error so the auto-resume coordinator (Phase 3) can
@@ -372,13 +484,13 @@ export function useAgentErrorListener(deps: UseAgentErrorListenerDeps): void {
 				// after the synchronous pause above and never awaited: a reset that
 				// succeeds is picked up by the existing retry/auto-resume machinery
 				// on its next probe, and one that fails must not disturb the pause.
-				if (pausedSession) {
+				if (ownsSideEffects && pausedSession) {
 					void maybeAutoResetCodexUsage(pausedSession, agentError).catch(() => {
 						// The service reports its own outcome to the user; a throw here
 						// would only mean the attempt never started.
 					});
 				}
-				if (isLimit && !isSshBacked && window.maestro.agents?.getLimitResetAt) {
+				if (ownsSideEffects && isLimit && !isSshBacked && window.maestro.agents?.getLimitResetAt) {
 					void window.maestro.agents
 						.getLimitResetAt(agentError.agentId)
 						.then((resetAt) => {
@@ -407,7 +519,7 @@ export function useAgentErrorListener(deps: UseAgentErrorListenerDeps): void {
 			}
 
 			// Pause active Auto Run batch and record history when applicable.
-			if (deps.getBatchStateRef.current && deps.pauseBatchOnErrorRef.current) {
+			if (ownsSideEffects && deps.getBatchStateRef.current && deps.pauseBatchOnErrorRef.current) {
 				const batchState = deps.getBatchStateRef.current(actualSessionId);
 				// Mirrored run - the owning client pauses it and writes the history
 				// entry. Doing either here duplicates a persisted record and parks a
@@ -441,6 +553,7 @@ export function useAgentErrorListener(deps: UseAgentErrorListenerDeps): void {
 
 					if (ownsSideEffects && deps.addHistoryEntryRef.current && session) {
 						const errorTitle = getErrorTitleForType(agentError.type);
+						const missingBinaryReason = classifyAgentErrorMissingBinary(agentError);
 						const errorExplanation = [
 							`**Auto Run Error: ${errorTitle}**`,
 							'',
@@ -453,13 +566,17 @@ export function useAgentErrorListener(deps: UseAgentErrorListenerDeps): void {
 								? '- Agent Resilience is retrying this automatically; the run will continue on its own once the provider recovers.'
 								: agentError.type === 'auth_expired'
 									? '- Re-authenticate with the provider (e.g., run `claude login` in terminal)'
-									: agentError.type === 'token_exhaustion'
-										? '- Start a new session to reset the context window'
-										: agentError.type === 'rate_limited'
-											? '- Wait a few minutes before retrying'
-											: agentError.type === 'network_error'
-												? '- Check your internet connection and try again'
-												: '- Review the error message and take appropriate action',
+									: agentError.type === 'agent_not_installed'
+										? missingBinaryReason?.reason === 'runtime-missing'
+											? `- Restore ${missingRuntimeLabel(missingBinaryReason.runtime ?? 'node')} to PATH (follow the steps in the error), then resume`
+											: '- Install the provider CLI (open the error for the install command), then resume'
+										: agentError.type === 'token_exhaustion'
+											? '- Start a new session to reset the context window'
+											: agentError.type === 'rate_limited'
+												? '- Wait a few minutes before retrying'
+												: agentError.type === 'network_error'
+													? '- Check your internet connection and try again'
+													: '- Review the error message and take appropriate action',
 							'',
 							willAutoRetryBatch
 								? 'You can also cancel the auto-retry to resume, skip, or abort manually.'
@@ -485,8 +602,8 @@ export function useAgentErrorListener(deps: UseAgentErrorListenerDeps): void {
 							? `Auto Run: retrying (${errorTitle})`
 							: `Auto Run: ${errorTitle}`,
 						message: willAutoRetryBatch
-							? `${agentError.message} Auto Run will continue automatically.`
-							: agentError.message,
+							? `${inlineErrorText(agentError.message)} Auto Run will continue automatically.`
+							: inlineErrorText(agentError.message),
 						sessionId: actualSessionId,
 					});
 				}
@@ -494,7 +611,7 @@ export function useAgentErrorListener(deps: UseAgentErrorListenerDeps): void {
 
 			const erroredSession = getSessions().find((s) => s.id === actualSessionId);
 
-			if (!isSessionNotFound && !willAutoRetry) {
+			if (!canRecoverMissingSession && !willAutoRetry) {
 				// An expired token is not a per-turn error: it fails every agent on
 				// that provider at once. The outage store groups them, so the tenth
 				// agent to fail joins the prompt already on screen instead of stacking
@@ -513,7 +630,7 @@ export function useAgentErrorListener(deps: UseAgentErrorListenerDeps): void {
 					const authTabId =
 						tabIdFromSession ??
 						(!isBatchError && erroredSession ? getActiveTab(erroredSession)?.id : undefined);
-					if (authTabId) {
+					if (ownsSideEffects && authTabId) {
 						void persistDispatchSnapshotForAuth(actualSessionId, authTabId);
 					}
 					const { opened, providerKey } = reportAuthFailure({
@@ -526,13 +643,33 @@ export function useAgentErrorListener(deps: UseAgentErrorListenerDeps): void {
 					});
 					if (opened && providerKey) openModal('reauth', { providerKey });
 				} else if (!batchHandlesErrorUi) {
-					openModal('agentError', { sessionId: actualSessionId });
+					if (isSshTransportError(agentError)) {
+						// ssh could not reach the host. When the remote is confirmed down,
+						// the one SSH outage dialog speaks for every agent on it; a
+						// per-agent modal on top would say the same thing again. The tab
+						// keeps its error either way.
+						const remoteId = agentError.sshRemoteId;
+						void isSshRemoteDown(remoteId).then((down) => {
+							// A live turn died on it: show the outage even if the user
+							// is looking at another agent.
+							if (down) useSshOutageStore.getState().surface(remoteId);
+							else openModal('agentError', { sessionId: actualSessionId });
+						});
+					} else {
+						openModal('agentError', { sessionId: actualSessionId });
+					}
 				}
 			}
-		});
+		};
+
+		const unsubscribe = window.maestro.process.onAgentError((sessionId, error) =>
+			handleAgentError(sessionId, error)
+		);
+		registerAgentErrorSurfacer(handleAgentError);
 
 		return () => {
 			unsubscribe();
+			registerAgentErrorSurfacer(null);
 		};
 	}, [
 		deps.activeHiddenToolRef,

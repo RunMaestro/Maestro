@@ -115,6 +115,7 @@ vi.mock('../../../renderer/stores/notificationStore', () => ({
 			setAudioFeedback: mockSetAudioFeedback,
 			setOsNotifications: mockSetOsNotifications,
 			setIdleNotification: mockSetIdleNotification,
+			setHistoryEnabled: vi.fn(),
 		}),
 		setState: vi.fn(),
 		subscribe: vi.fn(() => vi.fn()),
@@ -148,8 +149,10 @@ vi.mock('../../../renderer/services/leaderboard', () => ({
 }));
 
 // No WindowProvider in these tests; the hook treats that as the main window.
+let mockIsLifecycleOwner = true;
 vi.mock('../../../renderer/contexts/WindowContext', () => ({
 	useWindowContextOptional: () => null,
+	useIsLifecycleOwner: () => mockIsLifecycleOwner,
 }));
 
 vi.mock('../../../renderer/services/openspec', () => ({
@@ -258,6 +261,7 @@ beforeEach(() => {
 	vi.useRealTimers();
 	vi.clearAllMocks();
 	resetStores();
+	mockIsLifecycleOwner = true;
 	mockCheckGhCli.mockResolvedValue({ installed: false, authenticated: false });
 	mockGetStatus.mockResolvedValue({ platform: 'darwin' });
 	mockSettingsGet.mockResolvedValue(null);
@@ -762,6 +766,27 @@ describe('useAppInitialization', () => {
 			expect(mockSettingsState.setAutoRunStats).toHaveBeenCalled();
 		});
 
+		// A web-desktop client reads as the main window too, and shares the same
+		// leaderboard outbox; a second flush would submit every queued delta twice.
+		it('should not sync or flush outside the lifecycle owner', async () => {
+			vi.useFakeTimers();
+			mockIsLifecycleOwner = false;
+			mockSettingsState.settingsLoaded = true;
+			mockSettingsState.leaderboardRegistration = {
+				authToken: 'token123',
+				email: 'user@example.com',
+			};
+
+			renderHook(() => useAppInitialization());
+
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(3500);
+			});
+
+			expect(mockFlushOutbox).not.toHaveBeenCalled();
+			expect(mockLeaderboardSync).not.toHaveBeenCalled();
+		});
+
 		it('should not sync when no auth token', async () => {
 			vi.useFakeTimers();
 			mockSettingsState.settingsLoaded = true;
@@ -994,12 +1019,28 @@ describe('useAppInitialization', () => {
 			await act(flushPromises);
 
 			expect(mockNotifyToast).toHaveBeenCalledWith({
-				type: 'warning',
-				title: 'Statistics Database',
+				color: 'yellow',
+				title: 'Usage Statistics Reset',
 				message: 'Database was reset due to corruption',
-				duration: 10000,
+				dismissible: true,
 			});
 			expect(mockClearInitializationResult).toHaveBeenCalled();
+		});
+
+		it('leaves the notice to the lifecycle owner so it is shown once', async () => {
+			const { notifyToast: mockNotifyToast } =
+				await import('../../../renderer/stores/notificationStore');
+			mockIsLifecycleOwner = false;
+			mockGetInitializationResult.mockResolvedValue({
+				userMessage: 'Database was reset due to corruption',
+			});
+
+			renderHook(() => useAppInitialization());
+			await act(flushPromises);
+
+			expect(mockGetInitializationResult).not.toHaveBeenCalled();
+			expect(mockNotifyToast).not.toHaveBeenCalled();
+			expect(mockClearInitializationResult).not.toHaveBeenCalled();
 		});
 
 		it('should not show toast when no corruption', async () => {

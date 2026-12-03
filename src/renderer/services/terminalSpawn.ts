@@ -13,7 +13,7 @@
  * callers share it (a caller that HAS a rendered terminal passes its measured
  * cols/rows in, but nothing here goes looking for them):
  *
- *   - `TerminalView`, when a tab it is rendering has no PID yet
+ *   - `TerminalView`, when a tab has not initialized its host PTY yet
  *   - the `open-terminal` remote handler, the moment it creates the tab
  *
  * Callers differ only in how they REPORT failure: the view can write into the
@@ -23,6 +23,7 @@
 import { getTerminalSessionId } from '../utils/terminalTabHelpers';
 import { useSettingsStore } from '../stores/settingsStore';
 import { captureException } from '../utils/sentry';
+import { buildTerminalOwnerEnv } from '../../shared/agentDelegation';
 import type { Session, TerminalTab } from '../types';
 
 /**
@@ -38,8 +39,8 @@ import type { Session, TerminalTab } from '../types';
  * agent, so guarding on the bare id would make two different agents' terminals
  * dedupe each other and the second one would silently never start.
  *
- * This only covers the window before the PID lands in the store. Once it has,
- * `pid !== 0` is the durable guard and survives remounting.
+ * This only covers concurrent calls within this renderer. Successful initialization
+ * is tracked separately from the PID, which ConPTY can report as zero.
  */
 const spawnInFlight = new Set<string>();
 
@@ -64,12 +65,11 @@ export interface SpawnPtyForTabOptions {
 	/** Called with the real PID once the shell is up. */
 	onPid: (tabId: string, pid: number) => void;
 	/**
-	 * Called when the shell could not be started. `isPersistent` means the tab
-	 * carries user intent worth keeping (a startup command, or an SSH session
-	 * whose transport can drop for unrelated reasons) - those become restartable
-	 * exited husks rather than being closed.
+	 * Called when the shell could not be started. The caller keeps the tab as a
+	 * restartable exited tab in every mode (local, remote, hosted): a failed start
+	 * never silently discards a tab and its config.
 	 */
-	onSpawnFailure: (tabId: string, isPersistent: boolean, message: string) => void;
+	onSpawnFailure: (tabId: string, message: string) => void;
 }
 
 /**
@@ -81,16 +81,14 @@ export async function spawnPtyForTab(options: SpawnPtyForTabOptions): Promise<vo
 	const tabId = tab.id;
 	const terminalSessionId = getTerminalSessionId(session.id, tabId);
 
-	if (spawnInFlight.has(terminalSessionId)) return;
+	if (
+		tab.ptyInitialized ||
+		tab.pid !== 0 ||
+		tab.state === 'exited' ||
+		spawnInFlight.has(terminalSessionId)
+	)
+		return;
 	spawnInFlight.add(terminalSessionId);
-
-	// "Persistent" tabs carry user intent to keep running: a configured startup
-	// command, or any tab under an SSH/remote session (whose transport can drop
-	// for reasons unrelated to the user). We never silently discard these on
-	// failure - we keep them as a restartable exited husk instead of closing the
-	// tab and losing its config.
-	const isPersistent =
-		!!tab.startupCommand || !!(session.sessionSshRemoteConfig?.enabled || session.sshRemoteId);
 
 	// Build effective SSH config: prefer explicit sessionSshRemoteConfig, then fall back
 	// to sshRemoteId which is set after an AI agent connects. Without this fallback,
@@ -142,7 +140,9 @@ export async function spawnPtyForTab(options: SpawnPtyForTabOptions): Promise<vo
 			cwd: spawnCwd,
 			shell: defaultShell || undefined,
 			shellArgs,
-			shellEnvVars,
+			// Name the owning agent so `maestro-cli open-file` typed here targets it
+			// without `--agent`. Passed per invocation so it reaches the SSH export too.
+			shellEnvVars: { ...shellEnvVars, ...buildTerminalOwnerEnv(session.id) },
 			cols,
 			rows,
 			toolType: session.toolType,
@@ -154,7 +154,7 @@ export async function spawnPtyForTab(options: SpawnPtyForTabOptions): Promise<vo
 			onPid(tabId, result.pid);
 			// Run the user-configured startup command. The PTY buffers stdin, so the
 			// shell will execute it once initialization (rc files, etc.) finishes.
-			if (tab.startupCommand) {
+			if (tab.startupCommand && !result.attached) {
 				window.maestro.process.write(terminalSessionId, tab.startupCommand + '\n').catch(() => {
 					// Write failures are surfaced by the process exit handler
 				});
@@ -162,7 +162,6 @@ export async function spawnPtyForTab(options: SpawnPtyForTabOptions): Promise<vo
 		} else {
 			onSpawnFailure(
 				tabId,
-				isPersistent,
 				effectiveSshConfig?.enabled
 					? 'SSH terminal could not be started. Check that the SSH remote is enabled and reachable.'
 					: 'The shell process could not be started. Check system PTY availability.'
@@ -172,12 +171,8 @@ export async function spawnPtyForTab(options: SpawnPtyForTabOptions): Promise<vo
 		captureException(err, {
 			extra: { tabId, terminalSessionId, operation: 'spawnTerminalTab' },
 		});
-		// Spawn threw - same persistent-vs-scratch handling as a failed spawn.
-		onSpawnFailure(
-			tabId,
-			isPersistent,
-			err instanceof Error ? err.message : 'An unexpected error occurred.'
-		);
+		// Spawn threw - the same handling as a failed spawn.
+		onSpawnFailure(tabId, err instanceof Error ? err.message : 'An unexpected error occurred.');
 	} finally {
 		spawnInFlight.delete(terminalSessionId);
 	}

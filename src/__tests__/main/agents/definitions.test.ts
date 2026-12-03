@@ -6,6 +6,7 @@
 
 import { describe, it, expect } from 'vitest';
 import {
+	AGENT_CAPABILITIES,
 	AGENT_DEFINITIONS,
 	getAgentDefinition,
 	getAgentIds,
@@ -13,6 +14,8 @@ import {
 	type AgentDefinition,
 	type AgentConfigOption,
 } from '../../../main/agents';
+import { getAgentCapabilities } from '../../../main/agents/capabilities';
+import { getAgentLoginCommand } from '../../../shared/agentMetadata';
 
 describe('agent-definitions', () => {
 	describe('AGENT_DEFINITIONS', () => {
@@ -94,7 +97,7 @@ describe('agent-definitions', () => {
 			const opencode = AGENT_DEFINITIONS.find((def) => def.id === 'opencode');
 			expect(opencode).toBeDefined();
 			expect(opencode?.batchModePrefix).toEqual(['run']);
-			expect(opencode?.jsonOutputArgs).toEqual(['--format', 'json']);
+			expect(opencode?.jsonOutputArgs).toEqual(['--format', 'json', '--thinking']);
 			// noPromptSeparator removed: '--' separator prevents yargs from misinterpreting prompt content (#527)
 			expect(opencode?.noPromptSeparator).toBeUndefined();
 		});
@@ -316,6 +319,28 @@ describe('agent-definitions', () => {
 			expect(promptPrefix).toContain('@/tmp/screenshot-1.png');
 			expect(promptPrefix).toContain('@/tmp/screenshot-2.jpg');
 		});
+
+		// Neither CLI has an attachment flag, but both open an image path named in
+		// the prompt with their file tool (verified live, fresh and resumed). A
+		// leading `@` is literal text to both, so the paths go in bare.
+		it.each(['grok', 'antigravity'])(
+			'should embed %s images as plain paths and accept images on resume',
+			(agentId) => {
+				const agent = getAgentDefinition(agentId);
+				expect(agent?.imageArgs).toBeUndefined();
+				expect(agent?.imagePromptBuilder?.(['/tmp/a.png', '/tmp/b.jpg'])).toBe(
+					'Use these attached images as context:\n/tmp/a.png\n/tmp/b.jpg\n\n'
+				);
+				expect(agent?.imagePromptBuilder?.([])).toBe('');
+				// Grok keeps the legacy builder but withholds the flags: its
+				// prompt-file plan refuses image turns until a host image-bounds producer exists.
+				const advertised = agentId !== 'grok';
+				expect(getAgentCapabilities(agentId)).toMatchObject({
+					supportsImageInput: advertised,
+					supportsImageInputOnResume: advertised,
+				});
+			}
+		);
 	});
 
 	describe('Agent config options', () => {
@@ -332,6 +357,67 @@ describe('agent-definitions', () => {
 			expect(reasoningOption).toBeDefined();
 			expect(reasoningOption?.type).toBe('select');
 			expect((reasoningOption as any)?.dynamic).toBe(true);
+			// The static fallback shown before models_cache.json exists. `minimal`
+			// is refused by every current Codex model with a 400, so offering it
+			// would hand the user a setting that fails every turn.
+			expect((reasoningOption as any)?.options).not.toContain('minimal');
+			expect((reasoningOption as any)?.options).toEqual(
+				expect.arrayContaining(['', 'low', 'medium', 'high', 'xhigh'])
+			);
+			expect(reasoningOption?.argBuilder?.('xhigh')).toEqual([
+				'-c',
+				'model_reasoning_effort="xhigh"',
+			]);
+			expect(reasoningOption?.argBuilder?.('')).toEqual([]);
+
+			const summaryOption = codex?.configOptions?.find((opt) => opt.key === 'reasoningSummary');
+			expect(summaryOption?.type).toBe('select');
+			expect(codex?.configOptions?.filter((opt) => opt.key === 'reasoningSummary')).toHaveLength(1);
+			expect(summaryOption?.default).toBe('auto');
+			expect((summaryOption as any)?.options).toEqual([
+				'auto',
+				'concise',
+				'detailed',
+				'none',
+				'inherit',
+			]);
+			expect((summaryOption as any)?.optionLabels).toEqual({
+				auto: 'Auto (recommended)',
+				concise: 'Concise',
+				detailed: 'Detailed',
+				none: 'None',
+				inherit: 'Codex config (exec turns only)',
+			});
+		});
+
+		describe('codex reasoningSummary argBuilder', () => {
+			const build = (value: unknown) => {
+				const option = getAgentDefinition('codex')?.configOptions?.find(
+					(opt) => opt.key === 'reasoningSummary'
+				);
+				return option?.argBuilder?.(value as string);
+			};
+
+			// '' is the old default and is stored on many agents; it means auto now.
+			it.each([
+				['', 'auto'],
+				[undefined, 'auto'],
+				['auto', 'auto'],
+				['concise', 'concise'],
+				['detailed', 'detailed'],
+				['none', 'none'],
+			])('builds the flag for %j as %s', (value, sent) => {
+				expect(build(value)).toEqual(['-c', `model_reasoning_summary="${sent}"`]);
+			});
+
+			// inherit leaves Codex's config in charge; anything off the allowlist is
+			// never interpolated, so a hostile stored value cannot inject a flag.
+			it.each(['inherit', 'auto" --foo', 'AUTO', ' auto ', 'garbage'])(
+				'sends nothing for %j',
+				(value) => {
+					expect(build(value)).toEqual([]);
+				}
+			);
 		});
 
 		it('should have configOptions for opencode', () => {
@@ -385,44 +471,71 @@ describe('agent-definitions', () => {
 			expect(grok?.readOnlyArgs).toEqual(['--permission-mode', 'plan', '--deny', 'Bash(*)']);
 		});
 
-		it('should define the Grok model option as a dynamic select with static fallback', () => {
+		it('preserves explicit Grok models without inventing a fallback catalog', () => {
 			const grok = getAgentDefinition('grok');
-			expect(grok?.configOptions).toBeDefined();
-
 			const modelOption = grok?.configOptions?.find((opt) => opt.key === 'model');
-			expect(modelOption?.type).toBe('select');
-			expect((modelOption as any)?.dynamic).toBe(true);
-			// Static fallback for fresh installs where ~/.grok/models_cache.json
-			// hasn't been written yet (per `grok models` v0.2.93).
-			expect((modelOption as any)?.options).toEqual(['', 'grok-4.5', 'grok-composer-2.5-fast']);
-			expect(modelOption?.default).toBe('');
-			expect(modelOption?.argBuilder?.('grok-4.5')).toEqual(['-m', 'grok-4.5']);
-			expect(modelOption?.argBuilder?.('')).toEqual([]);
-			expect(modelOption?.argBuilder?.('  ')).toEqual([]);
+			if (modelOption?.type !== 'text') throw new Error('Expected Grok model text option');
+			expect(modelOption).toMatchObject({ type: 'text', default: '' });
+			expect(modelOption).not.toHaveProperty('options');
+			expect(modelOption).not.toHaveProperty('dynamic');
+			expect(modelOption?.argBuilder?.(modelOption.default)).toEqual([]);
+			const selectedModel = ' gateway/custom-model-v2 ';
+			expect(modelOption?.argBuilder?.(selectedModel)).toEqual(['-m', 'gateway/custom-model-v2']);
+			expect(grok?.modelArgs?.(selectedModel)).toEqual(['-m', 'gateway/custom-model-v2']);
 		});
 
-		it('should expose the full Grok reasoning-effort ladder the CLI accepts', () => {
+		it('keeps Grok effort inherited until a value is selected without advertising a universal menu', () => {
 			const grok = getAgentDefinition('grok');
 			const reasoningEffort = grok?.configOptions?.find((opt) => opt.key === 'reasoningEffort');
-			expect(reasoningEffort?.type).toBe('select');
-			// Empirically discovered from grok v0.2.93: passing a bogus value errors
-			// with "Use none, minimal, low, medium, high, xhigh, max, or a model menu
-			// option id".
-			expect((reasoningEffort as any)?.options).toEqual([
-				'',
-				'none',
-				'minimal',
-				'low',
-				'medium',
-				'high',
-				'xhigh',
-				'max',
-			]);
-			expect(reasoningEffort?.default).toBe('');
-			expect(reasoningEffort?.argBuilder?.('xhigh')).toEqual(['--reasoning-effort', 'xhigh']);
-			expect(reasoningEffort?.argBuilder?.('')).toEqual([]);
-			expect(reasoningEffort?.argBuilder?.('  ')).toEqual([]);
+			if (reasoningEffort?.type !== 'text') throw new Error('Expected Grok effort text option');
+			expect(reasoningEffort).toMatchObject({ type: 'text', default: '' });
+			expect(reasoningEffort).not.toHaveProperty('options');
+			expect(reasoningEffort).not.toHaveProperty('dynamic');
+			expect(grok?.configOptions?.filter((opt) => opt.key === 'reasoningEffort')).toHaveLength(1);
+			expect(reasoningEffort?.argBuilder?.(reasoningEffort.default)).toEqual([]);
 		});
+
+		it.each(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])(
+			'emits exactly one Grok reasoning pair for explicit %s without changing its value',
+			(effort) => {
+				const grok = getAgentDefinition('grok');
+				const reasoningEffort = grok?.configOptions?.find((opt) => opt.key === 'reasoningEffort');
+				if (reasoningEffort?.type !== 'text') throw new Error('Expected Grok effort text option');
+				// The scalar builder preserves input. Final composition owns selected-model
+				// validation, including none and refusal memory (agent-args.test.ts).
+				expect(reasoningEffort?.argBuilder?.(effort)).toEqual(['--reasoning-effort', effort]);
+				expect(reasoningEffort?.argBuilder?.(` \t${effort.toUpperCase()}\n `)).toEqual([
+					'--reasoning-effort',
+					effort.toUpperCase(),
+				]);
+			}
+		);
+
+		it.each(['budget:balanced', 'custom-menu/high', 'medium (preferred)'])(
+			'preserves Grok menu ID %s for final validation without translating it to a rung',
+			(menuId) => {
+				const grok = getAgentDefinition('grok');
+				const reasoningEffort = grok?.configOptions?.find((opt) => opt.key === 'reasoningEffort');
+				if (reasoningEffort?.type !== 'text') throw new Error('Expected Grok effort text option');
+				expect(reasoningEffort?.argBuilder?.(` ${menuId} `)).toEqual([
+					'--reasoning-effort',
+					menuId,
+				]);
+			}
+		);
+
+		it.each(['', '   ', '\t\n'])(
+			'keeps blank Grok model and effort %j inherited without emitting empty flags',
+			(value) => {
+				const grok = getAgentDefinition('grok');
+				for (const key of ['model', 'reasoningEffort']) {
+					const option = grok?.configOptions?.find((opt) => opt.key === key);
+					if (option?.type !== 'text') throw new Error(`Expected Grok ${key} text option`);
+					expect(option?.argBuilder?.(value)).toEqual([]);
+				}
+				expect(grok?.modelArgs?.(value)).toEqual([]);
+			}
+		);
 
 		it('should run Copilot batch with --allow-all (no --silent, no per-flag toggles)', () => {
 			const copilot = getAgentDefinition('copilot-cli');
@@ -503,6 +616,40 @@ describe('agent-definitions', () => {
 // ---------------------------------------------------------------------------
 // Additional Directories: per-provider grant mapping
 // ---------------------------------------------------------------------------
+describe('Antigravity read-only and no-tools settings', () => {
+	const agy = () => getAgentDefinition('antigravity')!;
+	const denies = (args: string[] | undefined) => {
+		expect(args?.[0]).toBe('--settings');
+		return JSON.parse(args![1]).permissions.deny as string[];
+	};
+
+	// agy applies deny rules in every permission mode, including the
+	// --dangerously-skip-permissions batch runs use (verified agy 1.5.16).
+	it('read-only denies every mutating action but keeps reads', () => {
+		const rules = denies(agy().readOnlyArgs);
+		expect(rules).toEqual(
+			expect.arrayContaining(['command(*)', 'write_file(*)', 'execute_url(*)', 'mcp(*)'])
+		);
+		expect(rules).not.toContain('read_file(*)');
+		expect(agy().readOnlyCliEnforced).toBe(true);
+		expect(getAgentCapabilities('antigravity').supportsReadOnlyMode).toBe(true);
+		// --sandbox only restricts terminal commands; it is not the fence.
+		expect(agy().readOnlyArgs).not.toContain('--sandbox');
+	});
+
+	it('no-tools denies reads too, and only uses rules agy parses', () => {
+		const rules = denies(agy().noToolsArgs);
+		expect(rules).toEqual(expect.arrayContaining(['read_file(*)', 'read_url(*)']));
+		expect(rules).toEqual(expect.arrayContaining(denies(agy().readOnlyArgs)));
+		// The settings schema pattern; agy ignores rules it cannot parse.
+		for (const rule of rules) {
+			expect(rule).toMatch(
+				/^(command|read_file|write_file|read_url|execute_url|mcp|unsandboxed)\(.*\)$/
+			);
+		}
+	});
+});
+
 describe('additionalDirArgs', () => {
 	const GRANTS = [
 		{ path: '/ref/docs', read: true, write: false }, // read-only
@@ -540,6 +687,17 @@ describe('additionalDirArgs', () => {
 		]);
 	});
 
+	it('antigravity: --add-dir adds a workspace folder, so every granted dir maps', () => {
+		expect(argsFor('antigravity')).toEqual([
+			'--add-dir',
+			'/ref/docs',
+			'--add-dir',
+			'/out/drop',
+			'--add-dir',
+			'/shared/src',
+		]);
+	});
+
 	it('codex: --add-dir adds a WRITABLE sandbox root, so read-only grants do not map', () => {
 		// Codex's flag is narrower than Claude's. Passing a read-only dir here would
 		// hand the sandbox write access the user never granted.
@@ -558,5 +716,33 @@ describe('additionalDirArgs', () => {
 
 	it('opencode has no native mechanism and falls back to the prompt', () => {
 		expect(argsFor('opencode')).toBeUndefined();
+	});
+});
+
+/**
+ * The definition, the capability record, and the login table describe one
+ * binary from three files. They drifted for Qwen: the definition wired
+ * `--approval-mode plan` with `readOnlyCliEnforced: true` while the capability
+ * record said read-only was unsupported (so the composer never offered the
+ * toggle), and the login table named a binary `qwen3-coder` that does not
+ * exist (`binaryName` is `qwen`).
+ */
+describe('definition / capability / login parity', () => {
+	it('advertises read-only mode for every agent whose CLI enforces it', () => {
+		for (const def of AGENT_DEFINITIONS) {
+			if (!def.readOnlyCliEnforced || !def.readOnlyArgs?.length) continue;
+			expect(
+				AGENT_CAPABILITIES[def.id]?.supportsReadOnlyMode,
+				`${def.id} enforces read-only on the CLI but hides the toggle`
+			).toBe(true);
+		}
+	});
+
+	it('runs the login flow through the same binary the agent spawns with', () => {
+		for (const def of AGENT_DEFINITIONS) {
+			const login = getAgentLoginCommand(def.id);
+			if (!login) continue;
+			expect(login.binary, `${def.id} login binary`).toBe(def.binaryName);
+		}
 	});
 });

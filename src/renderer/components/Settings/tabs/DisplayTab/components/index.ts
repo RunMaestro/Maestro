@@ -1,11 +1,12 @@
 export { AccessibilitySection } from './AccessibilitySection';
+export { AgentTaskListSection } from './AgentTaskListSection';
 export { BionifyInfoModal } from './BionifyInfoModal';
 export { ContextWarningsSection } from './ContextWarningsSection';
 export { DocumentGraphSection } from './DocumentGraphSection';
 export { FileEditPreviewSection } from './FileEditPreviewSection';
 export { FileIndexingSection } from './FileIndexingSection';
-export { FileTreeLinesSection } from './FileTreeLinesSection';
 export { FontsSection } from './FontsSection';
+export { HeadingsSection } from './HeadingsSection';
 export { CustomFontsRow } from './CustomFontsRow';
 export { FontZoomSection } from './FontZoomSection';
 export { IconThemeSection } from './IconThemeSection';

@@ -58,3 +58,27 @@ describe('removeMatchingAgentErrorLog', () => {
 		expect(out).toBe(logs);
 	});
 });
+
+// F-H6-2: a cut turn's error entry vanished when the NEXT turn's first chunk
+// landed, so the tab and `maestro-cli session show` read a partial reply with
+// no error.
+describe('removeMatchingAgentErrorLog across turns', () => {
+	it('keeps the error of an ended turn once a later message started a new turn', () => {
+		const logs: LogEntry[] = [
+			{ id: 'u1', timestamp: 0, source: 'user', text: 'first' },
+			{ id: 'a1', timestamp: 1, source: 'stdout', text: 'partial' },
+			errorLog(baseError),
+			{ id: 'u2', timestamp: 2, source: 'user', text: 'follow-up' },
+		];
+		expect(removeMatchingAgentErrorLog(logs, baseError)).toBe(logs);
+	});
+
+	it('still removes the error of the turn that is streaming now', () => {
+		const logs: LogEntry[] = [
+			{ id: 'u1', timestamp: 0, source: 'user', text: 'first' },
+			errorLog(baseError),
+			{ id: 'a1', timestamp: 1, source: 'stdout', text: 'recovered' },
+		];
+		expect(removeMatchingAgentErrorLog(logs, baseError).map((l) => l.id)).toEqual(['u1', 'a1']);
+	});
+});

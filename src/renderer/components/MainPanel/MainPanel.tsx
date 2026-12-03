@@ -8,19 +8,26 @@ import { MemoryViewer } from '../MemoryViewer';
 import { TabBar } from '../TabBar';
 import type { BrowserTabViewHandle } from './BrowserTabView';
 import { gitService } from '../../services/git';
+import { jumpToAgent } from '../../services/agentNavigation';
 import { useAgentCapabilities } from '../../hooks';
 import {
 	useAgentModelEffortOptions,
 	resolveModelEffort,
 } from '../../hooks/agent/useAgentModelEffortOptions';
 import { useUIStore } from '../../stores/uiStore';
-import { useSessionStore, selectActiveSession, updateSessionWith } from '../../stores/sessionStore';
+import {
+	selectNeedsInputCount,
+	useSessionStore,
+	selectActiveSession,
+	updateSessionWith,
+} from '../../stores/sessionStore';
 import { useTabStore } from '../../stores/tabStore';
 import { getTabDerivedState } from '../../hooks/tabs/useTabHandlers';
 import {
 	breakApartGroup,
 	collectLeafTabRefs,
 	generateGroupName,
+	resolveModelEffortTabId,
 	resolveTabRefTitle,
 } from '../../utils/panelLayout';
 import { useSettingsStore } from '../../stores/settingsStore';
@@ -40,7 +47,6 @@ import {
 } from '../../utils/tabHelpers';
 import { resolveSnoozeTarget } from '../../utils/snoozeHelpers';
 import { useModalStore } from '../../stores/modalStore';
-import { useSshRemoteName } from '../../hooks/mainPanel/useSshRemoteName';
 import { useContextWindow } from '../../hooks/mainPanel/useContextWindow';
 import { useFilePreviewHandlers } from '../../hooks/mainPanel/useFilePreviewHandlers';
 import { useGitInfo } from '../../hooks/mainPanel/useGitInfo';
@@ -53,10 +59,12 @@ import { PianolaDashboard } from '../PianolaDashboard';
 import { PianolaDashboardTab } from '../PianolaDashboard/PianolaTabControls';
 import { CoworkingApprovalHost } from '../coworking/CoworkingApprovalHost';
 import { CoworkingBackgroundBrowsers } from '../coworking/CoworkingBackgroundBrowsers';
+import { useHostBrowserRelayResponder } from '../../hooks/browser/useHostBrowserRelayResponder';
 import { useWindowOwnsSession } from '../../contexts/WindowContext';
 import type { PaneFileActions, PaneTabActions } from './TiledLayout';
 import type { Theme, UnifiedTabRef } from '../../types';
 import type { MainPanelHandle, MainPanelProps } from './types';
+import type { AgentDiscoveryRequest } from '../../../shared/types';
 
 /**
  * Empty placeholder shown when this window has no agent to display - either no
@@ -143,17 +151,21 @@ export const MainPanel = React.memo(
 			handleInputKeyDown,
 			handlePaste,
 			handleDrop,
+			onUploadFiles,
 			getContextColor,
 			setActiveSessionId,
 			currentSessionBatchState,
 			onStopBatchRun,
 			onRemoveQueuedItem,
 			onTogglePauseQueuedItem,
+			onMergeQueuedItem,
 			onEditQueuedItem,
 			onReorderQueuedItem,
 			onForceSendQueuedItem,
 			forcedParallelEnabled,
 			getForceSendContext,
+			getSteerContext,
+			onSteerQueuedItem,
 			onOpenQueueBrowser,
 			isMobileLandscape = false,
 			showFlashNotification,
@@ -207,11 +219,7 @@ export const MainPanel = React.memo(
 		// of agents waiting on the user (badged on the Dashboard tab).
 		const pianolaView = useUIStore((s) => s.pianolaView);
 		const setPianolaView = useUIStore((s) => s.setPianolaView);
-		const pianolaNeedsInputCount = useSessionStore(
-			(s) =>
-				s.sessions.filter((x) => !x.isPianola && !x.parentSessionId && x.state === 'waiting_input')
-					.length
-		);
+		const pianolaNeedsInputCount = useSessionStore(selectNeedsInputCount);
 		// Pianola's manager chrome is Encore-gated, and RENDER has to ask the same
 		// question the navigable lists do. The agent persists in the session store
 		// after the flag is switched off (so re-enabling restores the same chat) and
@@ -318,6 +326,7 @@ export const MainPanel = React.memo(
 			onCloseOtherTabs,
 			onCloseTabsLeft,
 			onCloseTabsRight,
+			onCloseTabGroup,
 			// Unified tab system: paint state is derived below from self-sourced session
 			onFileTabSelect,
 			onFileTabClose,
@@ -362,6 +371,7 @@ export const MainPanel = React.memo(
 		// switches the user's visible tab. No-ops when the `coworking` Encore flag
 		// is off.
 		useCoworkingBrowserResponder(browserViewRefs);
+		useHostBrowserRelayResponder();
 
 		// Get the active tab for header display
 		// Prefer local derivation from the full session (includes live usage/cost).
@@ -386,12 +396,6 @@ export const MainPanel = React.memo(
 			]
 		);
 
-		// SSH remote name for header display
-		const sshRemoteName = useSshRemoteName(
-			activeSession?.sessionSshRemoteConfig?.enabled,
-			activeSession?.sessionSshRemoteConfig?.remoteId
-		);
-
 		// Context window metrics (loading + calculation)
 		const { activeTabContextWindow, activeTabContextTokens, activeTabContextUsage } =
 			useContextWindow(activeSession, activeTab);
@@ -400,17 +404,63 @@ export const MainPanel = React.memo(
 		const { gitInfo, refreshGitStatus } = useGitInfo(activeSession);
 
 		// Get agent capabilities for conditional feature rendering
-		const { hasCapability } = useAgentCapabilities(activeSession?.toolType);
+		const { hasCapability } = useAgentCapabilities(
+			activeSession?.toolType,
+			activeSession?.providerTranslationKnowledgeDirectory
+		);
 
 		// Model/Effort pills: available options, current values, and agent-level
 		// defaults. Shared with the keyboard-only Model & Effort modal and with the
 		// queued-message edit modal, so all three show the same truth.
+		const modelEffortTabId = useMemo(() => resolveModelEffortTabId(activeSession), [activeSession]);
+		const discoveryContext = useMemo<AgentDiscoveryRequest['context'] | undefined>(() => {
+			if (
+				activeSession?.toolType !== 'grok' ||
+				!activeSession.cwd?.trim() ||
+				!activeTab ||
+				modelEffortTabId !== activeTab.id
+			)
+				return;
+			const { model, effort } = resolveModelEffort(activeTab, activeSession, {
+				defaultModel: '',
+				defaultEffort: '',
+			});
+			return {
+				kind: 'draft',
+				cwd: activeSession.cwd,
+				customPath: activeSession.customPath,
+				customEnvVars: activeSession.customEnvVars,
+				model,
+				effort,
+				sessionSshRemoteConfig: activeSession.sessionSshRemoteConfig,
+				sshRemoteId: activeSession.sshRemoteId,
+			};
+		}, [
+			activeSession?.id,
+			activeSession?.toolType,
+			activeSession?.cwd,
+			activeSession?.customPath,
+			activeSession?.customEnvVars,
+			activeSession?.customModel,
+			activeSession?.customEffort,
+			activeSession?.sessionSshRemoteConfig,
+			activeSession?.sshRemoteId,
+			activeTab?.id,
+			activeTab?.customModel,
+			activeTab?.customEffort,
+			modelEffortTabId,
+		]);
 		const {
 			models: pillModels,
 			efforts: pillEfforts,
 			defaultModel: agentDefaultModel,
 			defaultEffort: agentDefaultEffort,
-		} = useAgentModelEffortOptions(activeSession?.toolType);
+			refreshModels: refreshPillModels,
+			refreshingModels: refreshingPillModels,
+			loaded: discoveryLoaded,
+			modelStatus,
+			effortStatus,
+		} = useAgentModelEffortOptions(activeSession?.toolType, discoveryContext);
 		const setSessions = useSessionStore((s) => s.setSessions);
 
 		// Navigate to agent/tab when clicking an agent pill in the log viewer
@@ -578,6 +628,18 @@ export const MainPanel = React.memo(
 					const session = selectActiveSession(useSessionStore.getState());
 					if (!session?.activeBrowserTabId) return;
 					browserViewRef.current?.openFind();
+				},
+				toggleBrowserDesignMode: () => {
+					// Same fresh-from-store reasoning as `focusBrowserAddressBar`.
+					const session = selectActiveSession(useSessionStore.getState());
+					if (!session?.activeBrowserTabId) return;
+					browserViewRef.current?.toggleDesignMode();
+				},
+				setBrowserViewportPreset: (preset) => {
+					// Same fresh-from-store reasoning as `focusBrowserAddressBar`.
+					const session = selectActiveSession(useSessionStore.getState());
+					if (!session?.activeBrowserTabId) return;
+					browserViewRef.current?.setViewportPreset(preset);
 				},
 				browserBack: () => {
 					const session = selectActiveSession(useSessionStore.getState());
@@ -913,6 +975,7 @@ export const MainPanel = React.memo(
 				onFileClick: props.onFileClick,
 				onOpenFuzzySearch: props.onOpenFuzzySearch,
 				onShortcutUsed: props.onShortcutUsed,
+				onSendTextToAgent: props.onSendTextToAgent,
 			}),
 			[
 				onFileTabClose,
@@ -926,6 +989,7 @@ export const MainPanel = React.memo(
 				props.onFileClick,
 				props.onOpenFuzzySearch,
 				props.onShortcutUsed,
+				props.onSendTextToAgent,
 			]
 		);
 
@@ -1127,7 +1191,6 @@ export const MainPanel = React.memo(
 								activeTab={activeTab}
 								theme={theme}
 								gitInfo={gitInfo}
-								sshRemoteName={sshRemoteName}
 								activeTabContextWindow={activeTabContextWindow}
 								activeTabContextTokens={activeTabContextTokens}
 								activeTabContextUsage={activeTabContextUsage}
@@ -1221,7 +1284,7 @@ export const MainPanel = React.memo(
 										props.onSendTextToAgent ? handleSendBrowserContentToAgent : undefined
 									}
 									colorBlindMode={colorBlindMode}
-									sshRemote={Boolean(filePreviewSshRemoteId)}
+									sshRemoteId={filePreviewSshRemoteId}
 									leadingSlot={
 										<PianolaDashboardTab
 											theme={theme}
@@ -1316,10 +1379,11 @@ export const MainPanel = React.memo(
 									onGroupRename={handleGroupRename}
 									onGroupSetEmoji={setGroupEmojiAction}
 									onGroupBreakApart={handleGroupBreakApart}
+									onGroupClose={onCloseTabGroup}
 									// Accessibility
 									colorBlindMode={colorBlindMode}
 									// Hide local-only OS actions (Reveal in Finder) when the agent runs over SSH
-									sshRemote={Boolean(filePreviewSshRemoteId)}
+									sshRemoteId={filePreviewSshRemoteId}
 								/>
 							)
 						)}
@@ -1328,7 +1392,13 @@ export const MainPanel = React.memo(
 						    Chat view (and every non-Pianola agent) renders the normal content. */}
 						{showPianolaWorkspace && pianolaView === 'dashboard' ? (
 							<ErrorBoundary>
-								<PianolaDashboard theme={theme} onJumpToAgent={setActiveSessionId} />
+								<PianolaDashboard
+									theme={theme}
+									onJumpToAgent={(sessionId, tabId) => {
+										if (tabId) jumpToAgent(sessionId, { tabId });
+										else setActiveSessionId(sessionId);
+									}}
+								/>
 							</ErrorBoundary>
 						) : (
 							<>
@@ -1380,6 +1450,7 @@ export const MainPanel = React.memo(
 									onTerminalSendSelectionToAgent={
 										props.onSendTextToAgent ? handleSendTerminalSelectionToAgent : undefined
 									}
+									onFileSendSelectionToAgent={props.onSendTextToAgent}
 									isMobileLandscape={isMobileLandscape}
 									activeTabContextUsage={activeTabContextUsage}
 									contextWarningsEnabled={contextWarningsEnabled}
@@ -1433,14 +1504,18 @@ export const MainPanel = React.memo(
 									handleInputKeyDown={handleInputKeyDown}
 									handlePaste={handlePaste}
 									handleDrop={handleDrop}
+									onUploadFiles={onUploadFiles}
 									onStopBatchRun={onStopBatchRun}
 									onRemoveQueuedItem={onRemoveQueuedItem}
 									onTogglePauseQueuedItem={onTogglePauseQueuedItem}
+									onMergeQueuedItem={onMergeQueuedItem}
 									onEditQueuedItem={onEditQueuedItem}
 									onReorderQueuedItem={onReorderQueuedItem}
 									onForceSendQueuedItem={onForceSendQueuedItem}
 									forcedParallelEnabled={forcedParallelEnabled}
 									getForceSendContext={getForceSendContext}
+									getSteerContext={getSteerContext}
+									onSteerQueuedItem={onSteerQueuedItem}
 									onOpenQueueBrowser={onOpenQueueBrowser}
 									showFlashNotification={showFlashNotification}
 									summarizeProgress={summarizeProgress}
@@ -1511,7 +1586,38 @@ export const MainPanel = React.memo(
 									availableEfforts={pillEfforts}
 									onModelChange={handleModelChange}
 									onEffortChange={handleEffortChange}
+									onRefreshModels={refreshPillModels}
+									refreshingModels={refreshingPillModels}
 								/>
+								{activeSession.toolType === 'grok' &&
+									!isMobileLandscape &&
+									activeTab &&
+									!activeTab.wizardState?.isGeneratingDocs &&
+									modelEffortTabId === activeTab.id && (
+										<button
+											type="button"
+											className="relative z-[3] shrink-0 px-3 py-1 text-xs text-left border-t hover:brightness-110"
+											style={{
+												color: theme.colors.textDim,
+												backgroundColor: theme.colors.bgMain,
+												borderColor: theme.colors.border,
+											}}
+											onClick={() =>
+												useModalStore.getState().openModal('modelEffort', { tabId: activeTab.id })
+											}
+										>
+											Model: {resolvedModel || 'default'} · Effort: {resolvedEffort || 'default'}.
+											{!discoveryLoaded
+												? ' Checking available options.'
+												: modelStatus === 'configured-fallback' ||
+													  effortStatus === 'configured-fallback'
+													? ' Using configured values; available options could not be verified.'
+													: modelStatus !== 'discovered' || effortStatus !== 'discovered'
+														? ' Model or effort discovery is unavailable.'
+														: ' Model and effort options available.'}
+											{' Edit model and effort.'}
+										</button>
+									)}
 							</>
 						)}
 					</div>

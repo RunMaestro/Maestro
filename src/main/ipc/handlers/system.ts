@@ -24,20 +24,22 @@ import { fallbackFontResult, type FontDetectionResult } from '../../../shared/fo
 import { logger } from '../../utils/logger';
 import { detectShells } from '../../utils/shellDetector';
 import { isCloudflaredInstalled } from '../../utils/cliDetection';
-import { tunnelManager as tunnelManagerInstance } from '../../tunnel-manager';
-import { checkForUpdates } from '../../update-checker';
+import { checkForUpdates, listRollbackTargets } from '../../update-checker';
 import { sendCheckin } from '../../checkin';
 import { setAllowPrerelease } from '../../auto-updater';
-import { WebServer } from '../../web-server';
+import { getLiveModeController } from '../../web-server/live-mode';
 import { powerManager } from '../../power-manager';
 import { setMenuShortcutKeys } from '../../app-menu';
 import { MaestroSettings } from './persistence';
 import { captureException } from '../../utils/sentry';
 import { createSafeSend } from '../../utils/safe-send';
 import type { BootstrapSettings } from '../../stores/types';
+import { INSTALL_DIR_SYNC_PATH_ERROR, isInsideInstallDir } from '../../../shared/syncPath';
+import { isMacOS } from '../../../shared/platformDetection';
+import { openLocalPath } from '../../utils/open-local-path';
 
-// Type for tunnel manager instance
-type TunnelManagerType = typeof tunnelManagerInstance;
+/** Answered while startup has not registered the Live mode controller yet. */
+const LIVE_MODE_NOT_READY = 'Live mode is not available yet. Try again in a moment.';
 
 /**
  * Dependencies required for system handlers
@@ -46,9 +48,20 @@ export interface SystemHandlerDependencies {
 	getMainWindow: () => BrowserWindow | null;
 	app: App;
 	settingsStore: Store<MaestroSettings>;
-	tunnelManager: TunnelManagerType;
-	getWebServer: () => WebServer | null;
 	bootstrapStore?: Store<BootstrapSettings>;
+}
+
+/**
+ * The directory an update replaces: the folder holding the executable, or on
+ * macOS the `.app` bundle around it (the updater swaps the whole bundle).
+ */
+function getInstallDir(app: App): string {
+	const exeDir = path.dirname(app.getPath('exe'));
+	if (isMacOS()) {
+		const bundle = /^(.*?\.app)(?:\/|$)/.exec(exeDir);
+		if (bundle) return bundle[1];
+	}
+	return exeDir;
 }
 
 /**
@@ -81,7 +94,7 @@ function decodeClipboardImage(dataUrl: string): Electron.NativeImage {
  * Register all system-related IPC handlers.
  */
 export function registerSystemHandlers(deps: SystemHandlerDependencies): void {
-	const { getMainWindow, app, settingsStore, tunnelManager, getWebServer } = deps;
+	const { getMainWindow, app, settingsStore } = deps;
 
 	// ============ Dialog Handlers ============
 
@@ -111,6 +124,35 @@ export function registerSystemHandlers(deps: SystemHandlerDependencies): void {
 			return null;
 		}
 	});
+
+	// File selection stays separate from folder selection: some native dialogs
+	// cannot select both files and directories in one picker.
+	let lastFileDirectory: string | undefined;
+	ipcMain.handle(
+		'dialog:selectFile',
+		async (
+			_event,
+			options: {
+				filters?: Array<{ name: string; extensions: string[] }>;
+				title?: string;
+			} = {}
+		) => {
+			const mainWindow = getMainWindow();
+			if (!mainWindow || mainWindow.isDestroyed()) return null;
+			const result = await dialog.showOpenDialog(mainWindow, {
+				properties: ['openFile'],
+				defaultPath:
+					lastFileDirectory && fsSync.existsSync(lastFileDirectory) ? lastFileDirectory : undefined,
+				filters: options.filters,
+				title: options.title ?? 'Select File',
+			});
+			const selected = result.canceled ? null : (result.filePaths[0] ?? null);
+			if (selected && fsSync.existsSync(selected) && fsSync.lstatSync(selected).isFile()) {
+				lastFileDirectory = path.dirname(selected);
+			}
+			return selected;
+		}
+	);
 
 	// File save dialog
 	ipcMain.handle(
@@ -243,10 +285,11 @@ export function registerSystemHandlers(deps: SystemHandlerDependencies): void {
 		try {
 			parsed = new URL(url);
 		} catch {
-			// Detect absolute file paths and redirect to openPath - Fixes MAESTRO-FN/FA/F4
+			// Detect absolute file paths and redirect to openPath - Fixes MAESTRO-FN/FA/F4.
+			// An app, script or installer is revealed instead (openLocalPath).
 			if (path.isAbsolute(url)) {
 				if (fsSync.existsSync(url)) {
-					const errorMessage = await shell.openPath(url);
+					const errorMessage = await openLocalPath(url);
 					if (errorMessage) {
 						throw new Error(errorMessage);
 					}
@@ -258,13 +301,14 @@ export function registerSystemHandlers(deps: SystemHandlerDependencies): void {
 			logger.warn(`Ignored non-URL string passed to openExternal: "${url}"`, 'Shell');
 			return;
 		}
-		// Redirect file:// URLs to shell.openPath instead of rejecting - Fixes MAESTRO-9M
+		// Redirect file:// URLs to shell.openPath instead of rejecting - Fixes MAESTRO-9M.
+		// An app, script or installer is revealed instead (openLocalPath).
 		if (parsed.protocol === 'file:') {
 			const filePath = decodeURIComponent(parsed.pathname);
 			if (!fsSync.existsSync(filePath)) {
 				throw new Error(`Path does not exist: ${filePath}`);
 			}
-			const errorMessage = await shell.openPath(filePath);
+			const errorMessage = await openLocalPath(filePath);
 			if (errorMessage) {
 				throw new Error(errorMessage);
 			}
@@ -335,7 +379,8 @@ export function registerSystemHandlers(deps: SystemHandlerDependencies): void {
 		shell.showItemInFolder(absolutePath);
 	});
 
-	// Shell operations - open file/folder in default application
+	// Shell operations - open file/folder in default application. An app,
+	// script or installer is revealed in the file manager instead (openLocalPath).
 	ipcMain.handle('shell:openPath', async (_event, itemPath: string) => {
 		if (!itemPath || typeof itemPath !== 'string') {
 			throw new Error('Invalid path: path must be a non-empty string');
@@ -347,7 +392,7 @@ export function registerSystemHandlers(deps: SystemHandlerDependencies): void {
 			logger.warn(`shell:openPath - path does not exist: ${absolutePath}`, 'Shell');
 			return;
 		}
-		const errorMessage = await shell.openPath(absolutePath);
+		const errorMessage = await openLocalPath(absolutePath);
 		if (errorMessage) {
 			logger.warn(`shell:openPath failed for ${absolutePath}: ${errorMessage}`, 'Shell');
 		}
@@ -423,56 +468,30 @@ export function registerSystemHandlers(deps: SystemHandlerDependencies): void {
 		return await isCloudflaredInstalled();
 	});
 
+	// Remote Control start/stop/status go through the Live mode controller, the
+	// same object `maestro-cli live tunnel` reaches, so the panel and the CLI
+	// share one implementation and one switch queue.
 	ipcMain.handle('tunnel:start', async () => {
-		const webServer = getWebServer();
-		// Get web server URL (includes the security token)
-		const serverUrl = webServer?.getSecureUrl();
-		if (!serverUrl) {
-			return { success: false, error: 'Web server not running' };
-		}
-
-		// Parse the URL to get port and token path
-		const parsedUrl = new URL(serverUrl);
-		const port = parseInt(parsedUrl.port, 10);
-		const tokenPath = parsedUrl.pathname; // e.g., "/7d7f7162-614c-43e2-bb8a-8a8123c2f56a"
-
-		const result = await tunnelManager.start(port);
-
-		if (result.success && result.url) {
-			// Append the token path to the tunnel URL for security
-			// e.g., "https://xyz.trycloudflare.com" + "/TOKEN" = "https://xyz.trycloudflare.com/TOKEN"
-			const fullTunnelUrl = result.url + tokenPath;
-			return { success: true, url: fullTunnelUrl };
-		}
-
-		return result;
+		const liveMode = getLiveModeController();
+		if (!liveMode) return { success: false, error: LIVE_MODE_NOT_READY };
+		const { success, url, error } = await liveMode.startRemoteControl();
+		return { success, ...(url ? { url } : {}), ...(error ? { error } : {}) };
 	});
 
 	ipcMain.handle('tunnel:stop', async () => {
-		await tunnelManager.stop();
-		return { success: true };
+		const liveMode = getLiveModeController();
+		if (!liveMode) return { success: false, error: LIVE_MODE_NOT_READY };
+		const { success, error } = await liveMode.stopRemoteControl();
+		return { success, ...(error ? { error } : {}) };
 	});
 
 	ipcMain.handle('tunnel:getStatus', async () => {
-		const status = tunnelManager.getStatus();
-		if (!status.isRunning || !status.url) return status;
-
-		// Append the web server's token path so the URL stays usable.
-		// tunnelManager itself is token-agnostic - composition happens here,
-		// matching tunnel:start above.
-		const webServer = getWebServer();
-		const serverUrl = webServer?.getSecureUrl();
-		if (!serverUrl) return status;
-
-		try {
-			const tokenPath = new URL(serverUrl).pathname;
-			if (tokenPath && tokenPath !== '/' && !status.url.endsWith(tokenPath)) {
-				return { ...status, url: status.url + tokenPath };
-			}
-		} catch {
-			// Malformed server URL - fall back to bare tunnel URL
-		}
-		return status;
+		const status = getLiveModeController()?.getStatus();
+		return {
+			isRunning: status?.remoteControl ?? false,
+			url: status?.remoteControlUrl ?? null,
+			error: status?.remoteControlError ?? null,
+		};
 	});
 
 	// ============ DevTools Handlers ============
@@ -518,6 +537,13 @@ export function registerSystemHandlers(deps: SystemHandlerDependencies): void {
 		const currentVersion = app.getVersion();
 		return checkForUpdates(currentVersion, includePrerelease);
 	});
+
+	// Earlier releases the user can roll back to (Check for Updates -> Roll Back).
+	ipcMain.handle(
+		'updates:listRollbackTargets',
+		async (_event, includePrerelease: boolean = false) =>
+			listRollbackTargets(app.getVersion(), includePrerelease)
+	);
 
 	// Anonymous DAU/MAU check-in ping. Fired by the renderer alongside the update
 	// check, gated by the same "check for updates" preference. Fire-and-forget:
@@ -692,6 +718,11 @@ export function registerSystemHandlers(deps: SystemHandlerDependencies): void {
 	ipcMain.handle('sync:setCustomPath', async (_event, newPath: string | null) => {
 		if (!deps.bootstrapStore) {
 			return { success: false, error: 'Bootstrap store not available' };
+		}
+
+		if (newPath && isInsideInstallDir(newPath, getInstallDir(app))) {
+			logger.warn(`Rejected Storage Location inside the install directory: ${newPath}`, 'Sync');
+			return { success: false, error: INSTALL_DIR_SYNC_PATH_ERROR };
 		}
 
 		const defaultPath = app.getPath('userData');

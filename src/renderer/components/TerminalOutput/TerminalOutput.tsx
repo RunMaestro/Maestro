@@ -13,13 +13,15 @@ import { Loader2 } from 'lucide-react';
 import type { LogEntry } from '../../types';
 import type { TerminalOutputProps } from './types';
 import { useAnsiConverter } from '../../hooks/ui/useAnsiConverter';
-import { getActiveTab } from '../../utils/tabHelpers';
+import { getActiveTab, isAwaitingComeHome } from '../../utils/tabHelpers';
+import { useComeHomeWaitText } from '../../stores/federationAutoStore';
 import { useTranscriptBackfill } from '../../hooks/agent/useTranscriptBackfill';
 import { useDebouncedValue, useProgressiveRenderWindow } from '../../hooks';
 import { jumpToMessageEdge, isTextInputTarget } from '../../utils/messageScrollNavigation';
 import { QueuedItemsList } from '../QueuedItemsList';
 import { SaveMarkdownModal } from '../SaveMarkdownModal';
 import { Spinner } from '../ui/Spinner';
+import { isImeComposing } from '../../utils/ime';
 import {
 	TerminalSelectionContextMenu,
 	type TerminalSelectionContextMenuState,
@@ -40,13 +42,18 @@ import { groupSubagentToolLogs } from './utils/groupSubagentToolLogs';
 import { buildRenderedIdMap } from './utils/renderedLogIds';
 import { useUIStore } from '../../stores/uiStore';
 import { jumpToElement } from '../../utils/jumpHighlight';
+import { steerJoinsRunningTurn } from '../../utils/logEntries';
 import { LogItem } from './components/LogItem';
 import { OutputSearchBar } from './components/OutputSearchBar';
 import { ScrollToBottomButton } from './components/ScrollToBottomButton';
+import { MessagePinsPanel } from './components/MessagePinsPanel';
+import { toggleMessagePin } from '../../services/messagePins';
+import { resolvePinnedRows } from '../../../shared/messagePins';
 import { useLogItemUiState } from './hooks/useLogItemUiState';
 import { useTerminalOutputSearch } from './hooks/useTerminalOutputSearch';
 import { useTerminalOutputScroll } from './hooks/useTerminalOutputScroll';
 import { requestWebBridgeReconcile } from '../../services/webBridgeReconcile';
+import { pathPickerRemoteId } from '../../services/pathPicker';
 
 /**
  * Frames a cross-tab search jump keeps re-asserting its scroll position.
@@ -66,6 +73,7 @@ export const TerminalOutput = memo(
 	forwardRef<HTMLDivElement, TerminalOutputProps>((props, ref) => {
 		const {
 			session,
+			readOnly = false,
 			theme,
 			fontFamily,
 			activeFocus: _activeFocus,
@@ -83,11 +91,14 @@ export const TerminalOutput = memo(
 			onDeleteLog,
 			onRemoveQueuedItem,
 			onTogglePauseQueuedItem,
+			onMergeQueuedItem,
 			onEditQueuedItem,
 			onReorderQueuedItem,
 			onForceSendQueuedItem,
 			forcedParallelEnabled,
 			getForceSendContext,
+			getSteerContext,
+			onSteerQueuedItem,
 			forceSendShortcutEnabled = true,
 			onInterrupt: _onInterrupt,
 			onScrollPositionChange,
@@ -112,6 +123,14 @@ export const TerminalOutput = memo(
 			isRecoveringSession,
 			sessionRecoveryError,
 		} = props;
+		// An agent still moved onto a host holds its queue: its queued cards say why.
+		// Subscribed, so the note follows the hosting setting when it changes.
+		const hostingOn = useSettingsStore((s) => s.federationHostedAgents === true);
+		const comeHomeWait = useComeHomeWaitText(
+			session.id,
+			session.liftedTo,
+			isAwaitingComeHome(session, hostingOn)
+		);
 		const globalBionifyReadingMode = useSettingsStore((s) => s.bionifyReadingMode);
 		const globalBionifyIntensity = useSettingsStore((s) => s.bionifyIntensity);
 		const publishedGists = useMessageGistStore((s) => s.published);
@@ -233,6 +252,39 @@ export const TerminalOutput = memo(
 			[collapsedLogs]
 		);
 		const debouncedSearchQuery = useDebouncedValue(outputSearchQuery, 150);
+
+		// ============================================================================
+		// Message pins
+		// ============================================================================
+		// Pins resolve against the collapsed rows (one per reply, as drawn), by id
+		// first and then by content, since a reopened tab's rows carry new ids.
+		const pinnedMessages = activeTab?.pinnedMessages;
+		const pinnedRowIds = useMemo(() => {
+			if (!pinnedMessages?.length) return null;
+			const ids = new Set<string>();
+			for (const row of resolvePinnedRows(pinnedMessages, collapsedAll).values()) ids.add(row.id);
+			return ids;
+		}, [pinnedMessages, collapsedAll]);
+		const activeTabIdForPins = activeTab?.id;
+		const handleTogglePin = useCallback(
+			(log: LogEntry) => {
+				if (activeTabIdForPins) toggleMessagePin(session.id, activeTabIdForPins, log);
+			},
+			[session.id, activeTabIdForPins]
+		);
+		const handleShowPins = useCallback(() => {
+			if (activeTabIdForPins) useUIStore.getState().setMessagePinsTabId(activeTabIdForPins);
+		}, [activeTabIdForPins]);
+		const handleJumpToPinRow = useCallback(
+			(rowId: string) => {
+				if (!activeTabIdForPins) return;
+				useUIStore
+					.getState()
+					.setPendingLogJump({ sessionId: session.id, tabId: activeTabIdForPins, logId: rowId });
+			},
+			[session.id, activeTabIdForPins]
+		);
+		const messagePinsShortcut = useSettingsStore((s) => s.shortcuts.toggleMessagePins);
 
 		// ============================================================================
 		// Progressive transcript rendering (issue #1342)
@@ -375,7 +427,8 @@ export const TerminalOutput = memo(
 			filteredLogsLength: filteredLogs.length,
 			onScrollPositionChange,
 			onAtBottomChange,
-			onNearTop: historyBackfill.loadEarlier,
+			// A read-only view has no local provider history to page in.
+			onNearTop: readOnly ? undefined : historyBackfill.loadEarlier,
 		});
 
 		useEffect(() => {
@@ -481,7 +534,7 @@ export const TerminalOutput = memo(
 					}
 					// Escape handling removed - delegated to layer stack for search
 					// When search is not open, Escape should still focus back to input
-					if (e.key === 'Escape' && !outputSearchOpen) {
+					if (e.key === 'Escape' && !outputSearchOpen && !isImeComposing(e)) {
 						e.preventDefault();
 						e.stopPropagation();
 						// Focus back to text input
@@ -607,6 +660,20 @@ export const TerminalOutput = memo(
 						onClose={closeSearch}
 					/>
 				)}
+				{/* Pinned messages: floating button top-right, under the search bar when open */}
+				{activeTab && pinnedMessages && pinnedMessages.length > 0 && (
+					<MessagePinsPanel
+						theme={theme}
+						sessionId={session.id}
+						tab={activeTab}
+						rows={collapsedAll}
+						scrollContainerRef={scrollContainerRef}
+						onScrollToBottom={scrollToBottomAndResume}
+						onJumpToRow={handleJumpToPinRow}
+						returnFocusRef={terminalOutputRef}
+						shortcut={messagePinsShortcut}
+					/>
+				)}
 				{/* Prose styles for markdown rendering - injected once at container level for performance */}
 				<style>{proseStyles}</style>
 				{/* Native scroll log list */}
@@ -690,7 +757,7 @@ export const TerminalOutput = memo(
 							const index = logStartIndex + visibleIndex;
 							return (
 								<LogItem
-									key={log.id}
+									key={log.rowKey ?? log.id}
 									log={log}
 									index={index}
 									isTerminal={isTerminal}
@@ -722,6 +789,9 @@ export const TerminalOutput = memo(
 									onToggleMarkdownEditMode={toggleMarkdownEditMode}
 									onReplayMessage={onReplayMessage}
 									onForkConversation={onForkConversation}
+									isPinned={pinnedRowIds?.has(log.id) ?? false}
+									onTogglePin={readOnly ? undefined : handleTogglePin}
+									onShowPins={handleShowPins}
 									sessionId={session.id}
 									onSessionRecover={onSessionRecover}
 									isRecoveringSession={isRecoveringSession}
@@ -736,7 +806,7 @@ export const TerminalOutput = memo(
 											: undefined
 									}
 									onShowErrorDetails={onShowErrorDetails}
-									onSaveToFile={handleSaveToFile}
+									onSaveToFile={readOnly ? undefined : handleSaveToFile}
 									ghCliAvailable={ghCliAvailable}
 									onPublishGist={onPublishMessageGist}
 									publishedGistUrl={publishedGists[log.id]?.gistUrl}
@@ -745,6 +815,7 @@ export const TerminalOutput = memo(
 									bionifyAlgorithm={globalBionifyAlgorithm}
 									userMessageAlignment={userMessageAlignment}
 									responseDurationMs={responseDurationByLogId.get(log.id)}
+									steerRunContinues={steerJoinsRunningTurn(visibleLogs[visibleIndex + 1])}
 									// Codex's assistant directives are Codex's own emitting
 									// convention, so the same string from another provider is a
 									// message about the format. The tab comes from the resolved
@@ -768,6 +839,7 @@ export const TerminalOutput = memo(
 								theme={theme}
 								onRemoveQueuedItem={onRemoveQueuedItem}
 								onTogglePauseQueuedItem={onTogglePauseQueuedItem}
+								onMergeQueuedItem={onMergeQueuedItem}
 								onEditQueuedItem={onEditQueuedItem}
 								onReorderItems={
 									onReorderQueuedItem
@@ -778,9 +850,12 @@ export const TerminalOutput = memo(
 								onForceSendQueuedItem={onForceSendQueuedItem}
 								forcedParallelEnabled={forcedParallelEnabled}
 								getForceSendContext={getForceSendContext}
+								getSteerContext={getSteerContext}
+								onSteerQueuedItem={onSteerQueuedItem}
 								shortcutEnabled={forceSendShortcutEnabled}
 								activeTabId={activeTabId || undefined}
 								onOpenLightbox={setLightboxImage}
+								waitingNote={comeHomeWait}
 							/>
 						)}
 					</div>
@@ -827,14 +902,7 @@ export const TerminalOutput = memo(
 						content={saveModalContent}
 						onClose={() => setSaveModalContent(null)}
 						defaultFolder={cwd || session.cwd || ''}
-						isRemoteSession={
-							session.sessionSshRemoteConfig?.enabled && !!session.sessionSshRemoteConfig?.remoteId
-						}
-						sshRemoteId={
-							session.sessionSshRemoteConfig?.enabled
-								? (session.sessionSshRemoteConfig?.remoteId ?? undefined)
-								: undefined
-						}
+						sshRemoteId={pathPickerRemoteId(session)}
 						onFileSaved={onFileSaved}
 						onOpenInTab={onOpenInTab}
 					/>

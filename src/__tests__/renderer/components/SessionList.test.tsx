@@ -14,9 +14,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, act, waitFor, within } from '@testing-library/react';
 import { SessionList } from '../../../renderer/components/SessionList';
+import { WindowProvider } from '../../../renderer/contexts/WindowContext';
 import type { Session, Group, Theme } from '../../../renderer/types';
 import { createMockSession as baseCreateMockSession } from '../../helpers/mockSession';
 import { seedSidebarNav, resetSidebarNavStore } from '../../helpers/seedSidebarNav';
+import { useSidebarNavStore } from '../../../renderer/stores/sidebarNavStore';
 import { useUIStore } from '../../../renderer/stores/uiStore';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
@@ -543,8 +545,128 @@ describe('SessionList', () => {
 	});
 
 	// ============================================================================
+	// Notification Center bell (notificationCenterEnabled setting)
+	// ============================================================================
+
+	describe('Notification Center bell', () => {
+		const setNotificationCenter = (on: boolean) =>
+			useSettingsStore.setState({ notificationCenterEnabled: on });
+
+		afterEach(() => setNotificationCenter(false));
+
+		it('is absent while the setting is off', () => {
+			useUIStore.setState({ leftSidebarOpen: true });
+			setNotificationCenter(false);
+			render(<SessionList {...createDefaultProps({})} />);
+
+			expect(screen.queryByTestId('notification-center-button')).not.toBeInTheDocument();
+		});
+
+		it('sits in the indicator band while the setting is on', () => {
+			useUIStore.setState({ leftSidebarOpen: true });
+			useSettingsStore.setState({ leftSidebarWidth: 400 });
+			setNotificationCenter(true);
+			render(<SessionList {...createDefaultProps({})} />);
+
+			const band = screen.getByTestId('sidebar-header-indicators');
+			expect(within(band).getByTestId('notification-center-button')).toBeInTheDocument();
+		});
+
+		it('is on the collapsed rail too', () => {
+			useUIStore.setState({ leftSidebarOpen: false });
+			setNotificationCenter(true);
+			render(<SessionList {...createDefaultProps({})} />);
+
+			expect(screen.getByTestId('notification-center-button')).toBeInTheDocument();
+		});
+
+		it('charges its width against the wordmark first', () => {
+			useUIStore.setState({ leftSidebarOpen: true });
+			useSettingsStore.setState({ leftSidebarWidth: 300 });
+			setNotificationCenter(false);
+			const { unmount } = render(<SessionList {...createDefaultProps({})} />);
+			expect(screen.getByText('MAESTRO')).toBeInTheDocument();
+			unmount();
+
+			setNotificationCenter(true);
+			render(<SessionList {...createDefaultProps({})} />);
+			expect(screen.queryByText('MAESTRO')).not.toBeInTheDocument();
+			expect(screen.getByTestId('notification-center-button')).toBeInTheDocument();
+		});
+	});
+
+	// ============================================================================
 	// LIVE Mode Tests
 	// ============================================================================
+
+	describe('Starred Sessions section', () => {
+		const openItem = (overrides: Record<string, unknown> = {}) => ({
+			kind: 'open',
+			key: 'open:s1:t1',
+			displayName: 'Release notes',
+			agentName: 'Alpha',
+			parentSessionId: 's1',
+			tabId: 't1',
+			hasUnread: false,
+			...overrides,
+		});
+		const closedItem = {
+			kind: 'closed',
+			key: 'closed:s1:asid-closed',
+			displayName: 'Old chat',
+			agentName: 'Alpha',
+			parentSessionId: 's1',
+			agentId: 'claude-code',
+			agentSessionId: 'asid-closed',
+			projectPath: '/proj',
+			sessionName: 'Old chat',
+		};
+
+		beforeEach(() => {
+			useSettingsStore.setState({
+				showStarredSessionsSection: true,
+				starredSessionsCollapsed: false,
+			});
+		});
+
+		it('draws the unread dot only on an open row whose tab has an unread reply', () => {
+			render(
+				<SessionList
+					{...createDefaultProps({
+						starredItems: [
+							openItem({ hasUnread: true }),
+							openItem({ key: 'open:s1:t2', tabId: 't2', displayName: 'Read tab' }),
+							closedItem,
+						],
+					})}
+				/>
+			);
+
+			expect(screen.getAllByTestId('starred-unread-dot')).toHaveLength(1);
+			expect(screen.getByTitle('Release notes - Alpha (unread)')).toBeInTheDocument();
+		});
+
+		it('copies the tab deep link from an open row without activating it', async () => {
+			const mockClipboard = { writeText: vi.fn().mockResolvedValue(undefined) };
+			Object.assign(navigator, { clipboard: mockClipboard });
+			const activateStarredItem = vi.fn();
+			render(
+				<SessionList {...createDefaultProps({ starredItems: [openItem()], activateStarredItem })} />
+			);
+
+			fireEvent.click(screen.getByTestId('starred-copy-link'));
+
+			expect(mockClipboard.writeText).toHaveBeenCalledWith('maestro://session/s1/tab/t1');
+			expect(activateStarredItem).not.toHaveBeenCalled();
+		});
+
+		it('offers no copy link on a closed row (it has no tab to open)', () => {
+			render(<SessionList {...createDefaultProps({ starredItems: [closedItem] })} />);
+
+			expect(screen.getByText('Old chat')).toBeInTheDocument();
+			expect(screen.queryByTestId('starred-copy-link')).not.toBeInTheDocument();
+		});
+	});
 
 	describe('LIVE Mode', () => {
 		it('shows OFFLINE when live mode is disabled', () => {
@@ -993,10 +1115,165 @@ describe('SessionList', () => {
 	});
 
 	// ============================================================================
+	// Published Row Order (what Cmd+[ / Cmd+] walks)
+	// ============================================================================
+
+	describe('Published Row Order', () => {
+		const rowIds = () =>
+			(useSidebarNavStore.getState().visibleRows ?? []).map((row) =>
+				row.type === 'session' ? row.id : `${row.type}:${row.id}`
+			);
+
+		it('publishes exactly the rows drawn under the unread filter', () => {
+			// The reported layout: the unread filter hides Bookmarks, forces closed
+			// worktrees open, and drops idle children.
+			const g = createMockGroup({ id: 'g', name: 'Maestro', collapsed: false });
+			const maestro = createMockSession({
+				id: 'maestro',
+				name: 'Maestro',
+				groupId: 'g',
+				bookmarked: true,
+				worktreesExpanded: false,
+			});
+			const rc = createMockSession({ id: 'rc', name: 'rc', parentSessionId: 'maestro' });
+			const acappella = createMockSession({
+				id: 'acappella',
+				name: 'acappella',
+				parentSessionId: 'maestro',
+				state: 'busy',
+			});
+			const cue = createMockSession({ id: 'cue', name: 'Cue Main', groupId: 'g' });
+			const f1476 = createMockSession({
+				id: 'f1476',
+				name: 'feat/1476',
+				parentSessionId: 'cue',
+				state: 'busy',
+			});
+			const f1475 = createMockSession({
+				id: 'f1475',
+				name: 'feat/1475',
+				parentSessionId: 'cue',
+				state: 'busy',
+			});
+			const idle = createMockSession({ id: 'idle', name: 'Idle' });
+			const busy = createMockSession({ id: 'busy', name: 'Busy', state: 'busy' });
+			const all = [maestro, rc, acappella, cue, f1476, f1475, idle, busy];
+			useSessionStore.setState({ sessions: all, groups: [g], activeSessionId: 'f1475' });
+			useUIStore.setState({ leftSidebarOpen: true, showUnreadAgentsOnly: true });
+
+			render(<SessionList {...createDefaultProps({ sortedSessions: all })} />);
+
+			expect(rowIds()).toEqual(['cue', 'f1475', 'f1476', 'maestro', 'acappella', 'busy']);
+		});
+
+		it('keeps a collapsed group out of the rows when the unread filter is on', () => {
+			const g = createMockGroup({ id: 'g', name: 'Group', collapsed: true });
+			const inGroup = createMockSession({
+				id: 'in-group',
+				name: 'In Group',
+				groupId: 'g',
+				state: 'busy',
+			});
+			const busy = createMockSession({ id: 'busy', name: 'Busy', state: 'busy' });
+			const all = [inGroup, busy];
+			useSessionStore.setState({ sessions: all, groups: [g], activeSessionId: 'busy' });
+			useUIStore.setState({ leftSidebarOpen: true, showUnreadAgentsOnly: true });
+
+			render(<SessionList {...createDefaultProps({ sortedSessions: all })} />);
+
+			expect(rowIds()).toEqual(['busy']);
+			expect(screen.getByText('Group').closest('[aria-expanded]')).toHaveAttribute(
+				'aria-expanded',
+				'false'
+			);
+		});
+
+		it('leaves out collapsed groups, closed worktrees, and a collapsed Bookmarks section', () => {
+			const g = createMockGroup({ id: 'g', name: 'Group', collapsed: true });
+			const inGroup = createMockSession({ id: 'in-group', name: 'In Group', groupId: 'g' });
+			const parent = createMockSession({
+				id: 'parent',
+				name: 'Parent',
+				bookmarked: true,
+				worktreesExpanded: false,
+			});
+			const child = createMockSession({ id: 'child', name: 'child', parentSessionId: 'parent' });
+			const all = [inGroup, parent, child];
+			useSessionStore.setState({ sessions: all, groups: [g], activeSessionId: 'parent' });
+			useUIStore.setState({ leftSidebarOpen: true, bookmarksCollapsed: true });
+
+			render(<SessionList {...createDefaultProps({ sortedSessions: all })} />);
+
+			expect(rowIds()).toEqual(['parent']);
+		});
+
+		it('publishes nothing while the sidebar is in skinny mode', () => {
+			const a = createMockSession({ id: 'a', name: 'Alpha' });
+			useSessionStore.setState({ sessions: [a], activeSessionId: 'a' });
+			useUIStore.setState({ leftSidebarOpen: false });
+
+			render(<SessionList {...createDefaultProps({ sortedSessions: [a] })} />);
+
+			expect(useSidebarNavStore.getState().visibleRows).toBeNull();
+		});
+	});
+
+	// ============================================================================
 	// Groups Section Tests
 	// ============================================================================
 
 	describe('Groups Section', () => {
+		describe('in a secondary window', () => {
+			afterEach(() => {
+				window.history.replaceState({}, '', '/');
+			});
+
+			it('draws only the groups holding agents it owns, so a moved group arrives as a group', async () => {
+				window.history.replaceState({}, '', '/?windowId=win-2');
+				vi.mocked(window.maestro.windows.getState).mockResolvedValue({
+					id: 'win-2',
+					x: 0,
+					y: 0,
+					width: 800,
+					height: 600,
+					isMaximized: false,
+					isFullScreen: false,
+					sessionIds: ['s1', 's2'],
+					activeSessionId: 's1',
+					leftPanelCollapsed: false,
+					rightPanelCollapsed: false,
+				});
+				vi.mocked(window.maestro.windows.list).mockResolvedValue([
+					{ id: 'main', isMain: true, sessionIds: [], activeSessionId: null },
+					{ id: 'win-2', isMain: false, sessionIds: ['s1', 's2'], activeSessionId: 's1' },
+				]);
+				const sessions = [
+					createMockSession({ id: 's1', name: 'Moved Agent', groupId: 'g1' }),
+					createMockSession({ id: 's2', name: 'Loose Agent' }),
+					createMockSession({ id: 's3', name: 'Stayed Behind', groupId: 'g2' }),
+				];
+				useSessionStore.setState({
+					sessions,
+					groups: [
+						createMockGroup({ id: 'g1', name: 'Council' }),
+						createMockGroup({ id: 'g2', name: 'Elsewhere' }),
+					],
+				});
+				useUIStore.setState({ leftSidebarOpen: true });
+				render(
+					<WindowProvider>
+						<SessionList {...createDefaultProps({ sortedSessions: sessions })} />
+					</WindowProvider>
+				);
+
+				await waitFor(() => expect(screen.getByText('Council')).toBeInTheDocument());
+				expect(screen.queryByText('Elsewhere')).not.toBeInTheDocument();
+				expect(screen.queryByText('Stayed Behind')).not.toBeInTheDocument();
+				expect(screen.getByText('Moved Agent')).toBeInTheDocument();
+				expect(screen.getByText('Loose Agent')).toBeInTheDocument();
+			});
+		});
+
 		it('renders groups with their sessions', () => {
 			const group = createMockGroup({ id: 'g1', name: 'My Group', emoji: '🚀' });
 			const sessions = [createMockSession({ id: 's1', name: 'Session in Group', groupId: 'g1' })];
@@ -1013,6 +1290,42 @@ describe('SessionList', () => {
 			expect(screen.getByText('My Group')).toBeInTheDocument();
 			expect(screen.getByText('🚀')).toBeInTheDocument();
 			expect(screen.getByText('Session in Group')).toBeInTheDocument();
+		});
+
+		// The first settings load lands as one write and would put a toggle made
+		// before it back on screen, so the control waits for the load.
+		it('holds the Show Hidden toggle until settings have loaded', () => {
+			const hidden = createMockGroup({ id: 'g-hidden', name: 'Parked', hidden: true });
+			const sessions = [createMockSession({ id: 's1', name: 'Parked Agent', groupId: 'g-hidden' })];
+			useSessionStore.setState({ sessions, groups: [hidden] });
+			useUIStore.setState({ leftSidebarOpen: true });
+			useSettingsStore.setState({ settingsLoaded: false, showHiddenGroups: false });
+			render(<SessionList {...createDefaultProps({ sortedSessions: sessions })} />);
+
+			const toggle = screen.getByTestId('show-hidden-groups-toggle');
+			expect(toggle).toBeDisabled();
+			fireEvent.click(toggle);
+			expect(useSettingsStore.getState().showHiddenGroups).toBe(false);
+
+			act(() => useSettingsStore.setState({ settingsLoaded: true }));
+			expect(toggle).not.toBeDisabled();
+			fireEvent.click(toggle);
+			expect(useSettingsStore.getState().showHiddenGroups).toBe(true);
+
+			useSettingsStore.setState({ showHiddenGroups: false });
+		});
+
+		it('suppresses the Show Hidden toggle while the unread filter is on', () => {
+			const hidden = createMockGroup({ id: 'g-hidden', name: 'Parked', hidden: true });
+			const sessions = [createMockSession({ id: 's1', name: 'Parked Agent', groupId: 'g-hidden' })];
+			useSessionStore.setState({ sessions, groups: [hidden] });
+			useUIStore.setState({ leftSidebarOpen: true, showUnreadAgentsOnly: true });
+			render(<SessionList {...createDefaultProps({ sortedSessions: sessions })} />);
+
+			expect(screen.queryByTestId('show-hidden-groups-toggle')).not.toBeInTheDocument();
+
+			act(() => useUIStore.setState({ showUnreadAgentsOnly: false }));
+			expect(screen.getByTestId('show-hidden-groups-toggle')).toBeInTheDocument();
 		});
 
 		it('renders a selected standard icon and label color', () => {
@@ -1092,7 +1405,7 @@ describe('SessionList', () => {
 			expect(screen.queryByText('Project Agent')).toBeNull();
 		});
 
-		it('shows a child group with unread agents even when its parent is collapsed', () => {
+		it('keeps a collapsed parent closed over a child group with unread agents', () => {
 			enableGroupsPlus();
 			const parent = createMockGroup({ id: 'company', name: 'Company', collapsed: true });
 			const child = createMockGroup({
@@ -1113,8 +1426,10 @@ describe('SessionList', () => {
 
 			render(<SessionList {...createDefaultProps({ sortedSessions: sessions })} />);
 
-			expect(screen.getByText('Project')).toBeInTheDocument();
-			expect(screen.getByText('Project Agent')).toBeInTheDocument();
+			// The parent stays drawn so the user can see something inside it needs attention.
+			expect(screen.getByText('Company')).toBeInTheDocument();
+			expect(screen.queryByText('Project')).toBeNull();
+			expect(screen.queryByText('Project Agent')).toBeNull();
 		});
 
 		it('toggles group collapse on click', () => {
@@ -1290,7 +1605,7 @@ describe('SessionList', () => {
 			];
 			useSessionStore.setState({ sessions, groups: [persistedGroup] });
 			useSettingsStore.setState({
-				encoreFeatures: { ...DEFAULT_ENCORE_FEATURES, groupsPlus: false },
+				encoreFeatures: { ...DEFAULT_ENCORE_FEATURES, groupsPlus: false, plugins: true },
 			});
 
 			render(<SessionList {...createDefaultProps({ sortedSessions: sessions })} />);
@@ -1351,6 +1666,9 @@ describe('SessionList', () => {
 				createMockSession({ id: 'unassigned', name: 'Unassigned Agent' }),
 			];
 			useSessionStore.setState({ sessions });
+			useSettingsStore.setState({
+				encoreFeatures: { ...DEFAULT_ENCORE_FEATURES, plugins: true },
+			});
 
 			render(<SessionList {...createDefaultProps({ sortedSessions: sessions })} />);
 
@@ -1936,9 +2254,9 @@ describe('SessionList', () => {
 			expect(screen.getByText('Idle Session')).toBeInTheDocument();
 		});
 
-		it('shows busy status with pulse animation', () => {
+		it('shows busy status with a static halo, not a looping animation', () => {
 			// Claude sessions without an agentSessionId render a static "no active Claude session"
-			// indicator regardless of state - provide one so the busy animation is exercised.
+			// indicator regardless of state - provide one so the busy halo is exercised.
 			const sessions = [
 				createMockSession({
 					id: 's1',
@@ -1954,9 +2272,11 @@ describe('SessionList', () => {
 			});
 			const { container } = render(<SessionList {...props} />);
 
-			// Busy state renders an animate-ping ring behind the status dot
-			const pulsingElements = container.querySelectorAll('.animate-ping');
-			expect(pulsingElements.length).toBeGreaterThan(0);
+			// Busy is a static halo on the status dot, never a looping ring: one
+			// infinite animation per busy agent kept the renderer drawing every frame.
+			expect(container.querySelector('.animate-ping')).toBeNull();
+			const dot = container.querySelector('[title="Thinking"]') as HTMLElement | null;
+			expect(dot?.style.boxShadow).toBeTruthy();
 		});
 
 		it('shows AUTO badge for batch sessions', () => {
@@ -2314,7 +2634,7 @@ describe('SessionList', () => {
 	// ============================================================================
 
 	describe('Skinny Mode', () => {
-		it('renders session dots in collapsed mode', () => {
+		it('labels each agent with its initials in collapsed mode by default', () => {
 			const sessions = [
 				createMockSession({ id: 's1', name: 'Session 1' }),
 				createMockSession({ id: 's2', name: 'Session 2' }),
@@ -2326,9 +2646,32 @@ describe('SessionList', () => {
 			});
 			const { container } = render(<SessionList {...props} />);
 
-			// Should have circular session indicators
-			const dots = container.querySelectorAll('.rounded-full.w-3.h-3');
-			expect(dots.length).toBe(2);
+			const badges = container.querySelectorAll('[data-testid="skinny-initials-badge"]');
+			expect(Array.from(badges, (b) => b.textContent)).toEqual(['S1', 'S2']);
+			expect(container.querySelectorAll('.rounded-full.w-3.h-3').length).toBe(0);
+		});
+
+		it('renders session dots in collapsed mode when initials are turned off', () => {
+			const sessions = [
+				createMockSession({ id: 's1', name: 'Session 1' }),
+				createMockSession({ id: 's2', name: 'Session 2' }),
+			];
+			useSessionStore.setState({ sessions: sessions });
+			useUIStore.setState({ leftSidebarOpen: false });
+			useSettingsStore.setState({ showLeftPanelCollapsedInitials: false });
+			const props = createDefaultProps({
+				sortedSessions: sessions,
+			});
+			try {
+				const { container } = render(<SessionList {...props} />);
+
+				// Should have circular session indicators
+				const dots = container.querySelectorAll('.rounded-full.w-3.h-3');
+				expect(dots.length).toBe(2);
+				expect(container.querySelector('[data-testid="skinny-initials-badge"]')).toBeNull();
+			} finally {
+				useSettingsStore.setState({ showLeftPanelCollapsedInitials: true });
+			}
 		});
 
 		it('selects session when dot clicked in collapsed mode', () => {
@@ -4093,7 +4436,7 @@ describe('SessionList', () => {
 			});
 
 			// Mock Cue status to return session with subscriptions
-			(window.maestro as Record<string, unknown>).cue = {
+			const cueMock = {
 				getStatus: vi.fn().mockResolvedValue([
 					{
 						sessionId: 's1',
@@ -4107,6 +4450,7 @@ describe('SessionList', () => {
 				getActivityLog: vi.fn().mockResolvedValue([]),
 				onActivityUpdate: vi.fn().mockReturnValue(() => {}),
 			};
+			(window.maestro as Record<string, unknown>).cue = cueMock;
 
 			const props = createDefaultProps({ sortedSessions: [session] });
 			render(<SessionList {...props} />);
@@ -4116,6 +4460,9 @@ describe('SessionList', () => {
 			});
 
 			expect(screen.queryByTestId('icon-zap')).not.toBeInTheDocument();
+			// A disabled feature has no footprint: no status poll, no subscription.
+			expect(cueMock.getStatus).not.toHaveBeenCalled();
+			expect(cueMock.onActivityUpdate).not.toHaveBeenCalled();
 		});
 
 		it('hides Zap icon when the user disables the Cue indicator setting', async () => {
@@ -4468,22 +4815,15 @@ describe('SessionList', () => {
 			expect(band.contains(screen.getByTestId('icon-trophy'))).toBe(true);
 		});
 
-		// Minimizing is a promise that the widget is parked somewhere reachable,
-		// and the pill is the only place it parks. The collapsed rail used to skip
-		// it on the grounds that a 64px strip belongs to the agents, which made
-		// minimize equal vanish there: no pill, no widget, and the only route back
-		// an unbound shortcut.
-		it('keeps the minimized player reachable on the collapsed rail', () => {
+		// The collapsed rail is an icon strip for agents. A minimized player is
+		// restored from the expanded Left Bar, so the rail never shows the pill.
+		it('keeps the minimized player off the collapsed rail', () => {
 			useUIStore.setState({ leftSidebarOpen: false, leftSidebarHidden: false });
 			showNowPlayingPill();
 			render(<SessionList {...createDefaultProps({})} />);
 
-			const pill = screen.getByTestId('now-playing-indicator');
-			expect(pill).toBeTruthy();
-			// Compact: the rail is 64px, so the filename is dropped rather than
-			// clipped, leaving the transport and the way back.
-			expect(pill.textContent).toBe('');
-			expect(screen.getByTestId('now-playing-restore')).toBeTruthy();
+			expect(screen.queryByTestId('now-playing-indicator')).toBeNull();
+			expect(screen.queryByTestId('now-playing-restore')).toBeNull();
 		});
 
 		it('leaves the collapsed rail alone when nothing is minimized', () => {

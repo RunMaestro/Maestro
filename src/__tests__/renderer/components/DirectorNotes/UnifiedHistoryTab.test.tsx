@@ -44,6 +44,8 @@ const mockHandleKeyDown = vi.fn();
 const mockSetSelectedIndex = vi.fn();
 let mockOnSelect: ((index: number) => void) | undefined;
 let mockOnSelectAlternate: ((index: number) => void) | undefined;
+let mockRowResumes: Array<() => Promise<boolean>> = [];
+let mockDetailResume: (() => Promise<boolean>) | undefined;
 
 vi.mock('../../../../renderer/hooks/keyboard/useListNavigation', () => ({
 	useListNavigation: (opts: any) => {
@@ -80,8 +82,13 @@ vi.mock('@tanstack/react-virtual', () => ({
 
 // Mock HistoryDetailModal
 vi.mock('../../../../renderer/components/HistoryDetailModal', () => ({
-	HistoryDetailModal: ({ entry, onClose, onNavigate, onUpdate }: any) => (
-		<div data-testid="history-detail-modal">
+	HistoryDetailModal: ({ entry, onClose, onNavigate, onUpdate, onResumeSession }: any) => (
+		<div
+			data-testid="history-detail-modal"
+			ref={() => {
+				mockDetailResume = onResumeSession;
+			}}
+		>
 			<span data-testid="detail-entry-summary">{entry?.summary}</span>
 			<span data-testid="detail-entry-validated">{entry?.validated ? 'true' : 'false'}</span>
 			<button data-testid="detail-close" onClick={onClose}>
@@ -125,9 +132,19 @@ vi.mock('../../../../renderer/components/History', () => ({
 			</button>
 		</div>
 	),
-	HistoryEntryItem: ({ entry, index, isSelected, onOpenDetailModal, showAgentName }: any) => (
+	HistoryEntryItem: ({
+		entry,
+		index,
+		isSelected,
+		onOpenDetailModal,
+		showAgentName,
+		onOpenSessionAsTab,
+	}: any) => (
 		<div
 			data-testid={`history-entry-${index}`}
+			ref={() => {
+				mockRowResumes[index] = onOpenSessionAsTab;
+			}}
 			data-selected={isSelected}
 			data-agent-name={showAgentName ? 'true' : 'false'}
 			onClick={() => onOpenDetailModal?.(entry, index)}
@@ -194,7 +211,7 @@ vi.mock('../../../../renderer/components/History', () => ({
 			if (raw !== null) {
 				const parsed = JSON.parse(raw);
 				if (Array.isArray(parsed)) {
-					const valid = parsed.filter((t) => ['USER', 'AGENT', 'AUTO', 'CUE'].includes(t));
+					const valid = parsed.filter((t) => ['USER', 'AGENT', 'RELAY', 'AUTO', 'CUE'].includes(t));
 					const set = new Set<string>(valid);
 					if (!maestroCueEnabled) set.delete('CUE');
 					return set;
@@ -204,7 +221,9 @@ vi.mock('../../../../renderer/components/History', () => ({
 			// fall through to default
 		}
 		return new Set(
-			maestroCueEnabled ? ['USER', 'AGENT', 'AUTO', 'CUE'] : ['USER', 'AGENT', 'AUTO']
+			maestroCueEnabled
+				? ['USER', 'AGENT', 'RELAY', 'AUTO', 'CUE']
+				: ['USER', 'AGENT', 'RELAY', 'AUTO']
 		);
 	},
 	savePersistedHistoryFilters: (key: string, filters: Set<string>) => {
@@ -289,6 +308,9 @@ const createPaginatedResponse = (entries: any[], hasMore = false, total?: number
 	},
 });
 
+/** The store's shortcut-usage state before any test records one. */
+const initialKeyboardMasteryStats = useSettingsStore.getState().keyboardMasteryStats;
+
 beforeEach(() => {
 	// Install a fresh in-memory localStorage mock between tests so a filter
 	// toggle in one test can't leak a restrictive selection (UNIFIED_HISTORY_FILTERS_KEY)
@@ -320,9 +342,12 @@ beforeEach(() => {
 	mockGetGraphData.mockResolvedValue(createGraphDataResponse());
 	mockGetOffsetForTimestamp.mockResolvedValue(0);
 
-	// Default: maestroCue disabled
+	// Default: maestroCue disabled. Shortcut usage resets too: every test that
+	// opens the search with Cmd+F records `searchDirectorNotes`, and the test
+	// that asserts the first recording must not inherit one.
 	useSettingsStore.setState({
 		encoreFeatures: { directorNotes: false, usageStats: false, symphony: false, maestroCue: false },
+		keyboardMasteryStats: initialKeyboardMasteryStats,
 	});
 });
 
@@ -330,6 +355,8 @@ afterEach(() => {
 	vi.clearAllMocks();
 	mockOnSelect = undefined;
 	mockOnSelectAlternate = undefined;
+	mockRowResumes = [];
+	mockDetailResume = undefined;
 });
 
 describe('UnifiedHistoryTab', () => {
@@ -388,7 +415,7 @@ describe('UnifiedHistoryTab', () => {
 					lookbackDays: 7,
 					// All visible types selected by default; pushed to the server so
 					// pagination spans the filtered dataset (maestroCue disabled here).
-					filter: ['USER', 'AGENT', 'AUTO'],
+					filter: ['USER', 'AGENT', 'RELAY', 'AUTO'],
 					limit: 100,
 					offset: 0,
 				});
@@ -413,7 +440,7 @@ describe('UnifiedHistoryTab', () => {
 			await waitFor(() => {
 				expect(mockGetUnifiedHistory).toHaveBeenCalledWith({
 					lookbackDays: 0,
-					filter: ['USER', 'AGENT', 'AUTO'],
+					filter: ['USER', 'AGENT', 'RELAY', 'AUTO'],
 					limit: 100,
 					offset: 0,
 				});
@@ -620,6 +647,85 @@ describe('UnifiedHistoryTab', () => {
 		});
 	});
 
+	// The search used to filter only the loaded page (the newest 100 rows of
+	// thousands), and only on summary + agent name, so a match on an older
+	// entry or on the tab-name pill came back "No entries matching".
+	describe('Search', () => {
+		const openSearchAndType = async (query: string) => {
+			const listContainer = screen.getByText('User performed action A').closest('[tabindex="0"]');
+			act(() => {
+				fireEvent.keyDown(listContainer!, { key: 'f', metaKey: true });
+			});
+			const input = await screen.findByPlaceholderText(/Search summaries/);
+			fireEvent.change(input, { target: { value: query } });
+		};
+
+		it('sends the query to the main process so it covers the whole window', async () => {
+			render(<UnifiedHistoryTab theme={mockTheme} />);
+			await waitFor(() => {
+				expect(screen.getByText('User performed action A')).toBeInTheDocument();
+			});
+
+			await openSearchAndType('  persona ');
+
+			await waitFor(() => {
+				expect(mockGetUnifiedHistory).toHaveBeenLastCalledWith(
+					expect.objectContaining({ search: 'persona', offset: 0 })
+				);
+			});
+		});
+
+		it('keeps a server match whose only hit is the tab name', async () => {
+			render(<UnifiedHistoryTab theme={mockTheme} />);
+			await waitFor(() => {
+				expect(screen.getByText('User performed action A')).toBeInTheDocument();
+			});
+
+			mockGetUnifiedHistory.mockResolvedValue(
+				createPaginatedResponse(
+					[
+						{
+							id: 'tab-name-hit',
+							type: 'USER' as const,
+							timestamp: Date.now() - 5000,
+							summary: 'Confirmed that no desktop exists on docker01',
+							sessionName: 'Banaco Persona Desktop Setup Check',
+							sourceSessionId: 'session-9',
+							agentName: 'Proxmox',
+							projectPath: '/test',
+						},
+					],
+					false,
+					37
+				)
+			);
+			await openSearchAndType('persona');
+
+			await waitFor(() => {
+				expect(
+					screen.getByText('Confirmed that no desktop exists on docker01')
+				).toBeInTheDocument();
+			});
+			// The badge beside the input counts matches across the window, not
+			// the rows loaded so far.
+			expect(screen.getByText('37')).toBeInTheDocument();
+		});
+
+		it('names the lookback window when nothing matches', async () => {
+			render(<UnifiedHistoryTab theme={mockTheme} />);
+			await waitFor(() => {
+				expect(screen.getByText('User performed action A')).toBeInTheDocument();
+			});
+
+			mockGetUnifiedHistory.mockResolvedValue(createPaginatedResponse([]));
+			await openSearchAndType('nothing-here');
+
+			expect(
+				await screen.findByText('No entries matching "nothing-here" in this lookback window.')
+			).toBeInTheDocument();
+		});
+	});
+
 	describe('Activity Graph', () => {
 		it('renders activity graph with entries', async () => {
 			render(<UnifiedHistoryTab theme={mockTheme} />);
@@ -766,7 +872,8 @@ describe('UnifiedHistoryTab', () => {
 			const afterUsed = useSettingsStore.getState().keyboardMasteryStats.usedShortcuts;
 			expect(afterUsed).toContain('searchDirectorNotes');
 			expect(vi.mocked(window.maestro.stats.recordShortcutUsage)).toHaveBeenCalledWith(
-				expect.any(Number)
+				expect.any(Number),
+				'searchDirectorNotes'
 			);
 		});
 
@@ -800,7 +907,7 @@ describe('UnifiedHistoryTab', () => {
 			};
 			mockGetUnifiedHistory.mockResolvedValue(createPaginatedResponse(entries));
 
-			const onResumeSession = vi.fn();
+			const onResumeSession = vi.fn().mockResolvedValue(true);
 			render(<UnifiedHistoryTab theme={mockTheme} onResumeSession={onResumeSession} />);
 
 			await waitFor(() => {
@@ -815,8 +922,15 @@ describe('UnifiedHistoryTab', () => {
 			// Both ids travel: the agent to switch to, and the session to open there -
 			// plus the recorded name, which is the only surviving copy once the tab
 			// that carried it is closed.
-			expect(onResumeSession).toHaveBeenCalledWith('session-1', 'agent-sess-abc', 'Named Session');
-			// The jump replaces the detail modal rather than stacking on top of it.
+			expect(onResumeSession).toHaveBeenCalledWith(
+				'session-1',
+				'agent-sess-abc',
+				'Named Session',
+				'/test',
+				{ targetSessionId: 'session-1', nativeSessionBinding: undefined },
+				expect.any(Function)
+			);
+			// The keyboard route does not open a detail modal.
 			expect(screen.queryByTestId('history-detail-modal')).not.toBeInTheDocument();
 		});
 
@@ -847,6 +961,183 @@ describe('UnifiedHistoryTab', () => {
 			});
 
 			expect(mockOnSelectAlternate).toBeUndefined();
+		});
+	});
+
+	describe('Recorded resume scope', () => {
+		it.each(['row', 'keyboard', 'detail'])(
+			'forwards the exact %s record despite native-ID collisions',
+			async (route) => {
+				const entries = createMockEntries().map((entry, index) => ({
+					...entry,
+					sourceSessionId: `owner-${index}`,
+					sessionId: 'wrong-owner',
+					agentSessionId: 'shared-native-id',
+					sessionName: `Recorded ${index}`,
+					projectPath: `/recorded-${index}`,
+					nativeSessionBinding: {
+						version: 1,
+						state: 'bound',
+						provider: 'grok',
+						nativeSessionId: 'shared-native-id',
+						accountRef: `account-${index}`,
+						host: { kind: 'ssh', identity: `host-${index}` },
+						cwd: `/recorded-${index}`,
+					},
+				}));
+				mockGetUnifiedHistory.mockResolvedValue(createPaginatedResponse(entries));
+				const onResumeSession = vi.fn().mockResolvedValue(true);
+				render(<UnifiedHistoryTab theme={mockTheme} onResumeSession={onResumeSession} />);
+				await screen.findByTestId('history-entry-2');
+				for (const [index, entry] of entries.entries()) {
+					if (route === 'detail') fireEvent.click(screen.getByTestId(`history-entry-${index}`));
+					await act(async () => {
+						if (route === 'keyboard') mockOnSelectAlternate!(index);
+						else
+							expect(await (route === 'row' ? mockRowResumes[index]() : mockDetailResume!())).toBe(
+								true
+							);
+					});
+					expect(onResumeSession).toHaveBeenLastCalledWith(
+						entry.sourceSessionId,
+						entry.agentSessionId,
+						entry.sessionName,
+						entry.projectPath,
+						{
+							targetSessionId: entry.sourceSessionId,
+							nativeSessionBinding: entry.nativeSessionBinding,
+						},
+						expect.any(Function)
+					);
+					const binding = onResumeSession.mock.lastCall![4].nativeSessionBinding;
+					expect(binding).not.toBe(entry.nativeSessionBinding);
+					binding.host.identity = 'caller mutation';
+					expect(entry.nativeSessionBinding.host.identity).toBe(`host-${index}`);
+				}
+			}
+		);
+
+		it.each(['owner', 'binding', 'unknown'])('keeps missing %s scope honest', async (missing) => {
+			const entry = {
+				...createMockEntries()[0],
+				agentSessionId: 'native',
+				sourceSessionId: missing === 'owner' ? undefined : 'owner',
+				nativeSessionBinding:
+					missing === 'unknown' ? { version: 1, state: 'unknown', reason: 'legacy' } : undefined,
+			};
+			mockGetUnifiedHistory.mockResolvedValue(createPaginatedResponse([entry]));
+			const onResumeSession = vi.fn().mockResolvedValue(false);
+			render(<UnifiedHistoryTab theme={mockTheme} onResumeSession={onResumeSession} />);
+			await screen.findByTestId('history-entry-0');
+			await expect(mockRowResumes[0]()).resolves.toBe(false);
+			if (missing === 'owner') expect(onResumeSession).not.toHaveBeenCalled();
+			else
+				expect(onResumeSession.mock.lastCall![4]).toEqual({
+					targetSessionId: 'owner',
+					nativeSessionBinding: entry.nativeSessionBinding,
+				});
+		});
+
+		it.each([true, false, undefined, 'rejected'] as const)(
+			'propagates %s without fabricating success',
+			async (outcome) => {
+				const entry = { ...createMockEntries()[0], agentSessionId: 'native' };
+				mockGetUnifiedHistory.mockResolvedValue(createPaginatedResponse([entry]));
+				const onResumeSession = vi
+					.fn()
+					.mockImplementation(() =>
+						outcome === 'rejected' ? Promise.reject(new Error('resume failed')) : outcome
+					);
+				render(<UnifiedHistoryTab theme={mockTheme} onResumeSession={onResumeSession} />);
+				await screen.findByTestId('history-entry-0');
+				fireEvent.click(screen.getByTestId('history-entry-0'));
+				if (outcome === 'rejected')
+					await expect(mockDetailResume!()).rejects.toThrow('resume failed');
+				else await expect(mockDetailResume!()).resolves.toBe(outcome === true);
+			}
+		);
+
+		it.each(['selection', 'newer', 'parked', 'unmount'])(
+			'invalidates deferred resume after %s',
+			async (change) => {
+				const entries = createMockEntries().map((entry) => ({
+					...entry,
+					agentSessionId: 'native',
+				}));
+				mockGetUnifiedHistory.mockResolvedValue(createPaginatedResponse(entries));
+				let resolve!: (value: boolean) => void;
+				const promise = new Promise<boolean>((done) => {
+					resolve = done;
+				});
+				const onResumeSession = vi.fn().mockReturnValue(promise);
+				const { rerender, unmount } = render(
+					<UnifiedHistoryTab theme={mockTheme} onResumeSession={onResumeSession} />
+				);
+				await screen.findByTestId('history-entry-0');
+				const pending = mockRowResumes[0]();
+				const isCurrent = onResumeSession.mock.lastCall![5];
+				expect(isCurrent()).toBe(true);
+				if (change === 'selection') fireEvent.click(screen.getByTestId('history-entry-1'));
+				if (change === 'newer')
+					await act(async () => {
+						mockOnSelectAlternate!(1);
+					});
+				if (change === 'parked') {
+					rerender(
+						<UnifiedHistoryTab
+							theme={mockTheme}
+							onResumeSession={onResumeSession}
+							isActive={false}
+						/>
+					);
+					rerender(
+						<UnifiedHistoryTab theme={mockTheme} onResumeSession={onResumeSession} isActive />
+					);
+				}
+				if (change === 'unmount') unmount();
+				expect(isCurrent()).toBe(false);
+				await act(async () => {
+					resolve(true);
+					expect(await pending).toBe(false);
+				});
+			}
+		);
+
+		it('keeps a deferred resume current when a live entry streams in', async () => {
+			const entries = createMockEntries().map((entry) => ({
+				...entry,
+				agentSessionId: 'native',
+			}));
+			mockGetUnifiedHistory.mockResolvedValue(createPaginatedResponse(entries));
+			let pushLive!: (entry: unknown, sourceSessionId: string) => void;
+			vi.mocked(window.maestro.directorNotes.onHistoryEntryAdded).mockImplementation(
+				(callback: (entry: unknown, sourceSessionId: string) => void) => {
+					pushLive = callback;
+					return () => {};
+				}
+			);
+			let resolve!: (value: boolean) => void;
+			const onResumeSession = vi.fn().mockReturnValue(
+				new Promise<boolean>((done) => {
+					resolve = done;
+				})
+			);
+			render(<UnifiedHistoryTab theme={mockTheme} onResumeSession={onResumeSession} />);
+			await screen.findByTestId('history-entry-0');
+			const pending = mockRowResumes[0]();
+			const isCurrent = onResumeSession.mock.lastCall![5];
+
+			// Cue and other agents write history constantly; a refreshed list is not a new selection.
+			await act(async () => {
+				pushLive({ ...entries[0], id: 'live-entry', timestamp: Date.now() }, 'session-1');
+				await new Promise((done) => setTimeout(done, 50));
+			});
+			expect(screen.getByTestId(`history-entry-${entries.length}`)).toBeInTheDocument();
+			expect(isCurrent()).toBe(true);
+			await act(async () => {
+				resolve(true);
+				expect(await pending).toBe(true);
+			});
 		});
 	});
 

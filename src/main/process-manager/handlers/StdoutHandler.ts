@@ -5,13 +5,33 @@ import { logger } from '../../utils/logger';
 import { stripAllAnsiCodes } from '../../utils/terminalFilter';
 import { appendToBuffer } from '../utils/bufferUtils';
 import { settleProvisionalAgentError } from '../utils/provisionalAgentError';
+import { emitAgentErrorAfterOutput } from '../utils/agentErrorEmit';
+import { emitParsedEvent } from '../utils/parsedEvent';
 import { aggregateModelUsage, type ModelStats } from '../../parsers/usage-aggregator';
 import { matchSshErrorPattern } from '../../parsers/error-patterns';
 import { FALLBACK_CONTEXT_WINDOW, COMBINED_CONTEXT_AGENTS } from '../../../shared/agentConstants';
 import { formatAgentLoginCommand, getAgentLoginCommand } from '../../../shared/agentMetadata';
 import { getOmpModelContextWindow } from '../../agents/omp-model-catalog';
-import type { ManagedProcess, UsageStats, UsageTotals, AgentError } from '../types';
+import { UsageAccumulator } from '../../../shared/maestro-lib/streaming/usage-accumulator';
+import {
+	parsedUsageToStats,
+	subtractUsageStats,
+	usageCostUsd,
+} from '../../../shared/maestro-lib/streaming/usage-totals';
+import { TurnCapture } from '../../../shared/maestro-lib/run/turn-capture';
+import { partialTextRoute } from '../../../shared/maestro-lib/turns/turn-events';
+import {
+	subagentDisplayParentOf,
+	subagentToolCallOf,
+} from '../../../shared/maestro-lib/turns/turn-events';
+import { canonicalJson } from '../../../shared/canonicalJson';
+import type { UsageAccounting, UsageCost } from '../../../shared/types';
+import { getAgentCapabilities } from '../../agents/capabilities';
+import { StreamCallTimer } from '../../../shared/tokenSpeed';
+import type { ManagedProcess, UsageStats, AgentError } from '../types';
 import type { DataBufferManager } from './DataBufferManager';
+import type { ParsedEvent } from '../../parsers/agent-output-parser';
+import { parseSteeringResult } from '../../../shared/chatSteering';
 
 interface StdoutHandlerDependencies {
 	processes: Map<string, ManagedProcess>;
@@ -20,6 +40,75 @@ interface StdoutHandlerDependencies {
 }
 
 const MAX_COPILOT_JSON_BUFFER_LENGTH = 1024 * 1024;
+
+/**
+ * Per-process recorder for usage that carries `accounting` (Grok native headless and
+ * the Grok ACP driver's events through `handleNormalizedEvent`). The turn total is the
+ * shared `TurnCapture`'s, the same recorder the library's ACP turn and CLI capture use,
+ * so scopes, snapshots, finality and the partial-on-failure rule are decided once. What
+ * goes out on `usage` is the growth of that total since the last emission, because every
+ * desktop consumer (the turn ledger, tab/session totals) sums usage events as deltas.
+ */
+interface ScopedUsageState {
+	capture: TurnCapture;
+	/** The turn total as last emitted. */
+	emitted?: UsageStats;
+	emittedKey?: string;
+	/** Per bucket, the most already emitted (the running sum downstream). */
+	emittedTokens: Record<(typeof SCOPED_TOKEN_BUCKETS)[number], number>;
+	/** A snapshot lowered a bucket below what was emitted: the sum is an upper bound. */
+	overstated: boolean;
+	/** Exact ticks emitted so far; undefined once a dollars-only amount was emitted. */
+	emittedTicks: bigint | undefined;
+	emittedUsd: number;
+}
+
+const SCOPED_TOKEN_BUCKETS = [
+	'inputTokens',
+	'outputTokens',
+	'cacheReadInputTokens',
+	'cacheCreationInputTokens',
+	'reasoningTokens',
+] as const;
+
+const scopedUsageStates = new WeakMap<ManagedProcess, ScopedUsageState>();
+
+/**
+ * The cost of one emitted delta: the turn total's growth since the last emission, by
+ * exact ticks while every amount so far was exact, else by the dollar projection. A total
+ * whose cost is not known emits an unknown delta (never a zero), and a total that fell
+ * below what was already emitted emits unknown rather than a negative amount.
+ */
+function scopedCostDelta(total: UsageCost, state: ScopedUsageState): UsageCost {
+	const ticks =
+		(total.status === 'exact' || total.status === 'partial') &&
+		typeof total.costUsdTicks === 'string' &&
+		/^\d+$/.test(total.costUsdTicks)
+			? BigInt(total.costUsdTicks)
+			: undefined;
+	if (ticks !== undefined && state.emittedTicks !== undefined && ticks >= state.emittedTicks) {
+		const delta = ticks - state.emittedTicks;
+		state.emittedTicks = ticks;
+		state.emittedUsd = Number(ticks) / 1e10;
+		const amount = { costUsdTicks: delta.toString(), costUsd: Number(delta) / 1e10 };
+		return total.status === 'exact'
+			? { status: 'exact', ...amount }
+			: { status: 'partial', ...amount };
+	}
+	const usd = usageCostUsd(total);
+	if (usd === undefined)
+		return { status: 'unknown', reason: 'reason' in total ? total.reason : undefined };
+	if (usd < state.emittedUsd)
+		return { status: 'unknown', reason: 'Turn cost fell below the amount already reported' };
+	const delta = usd - state.emittedUsd;
+	state.emittedUsd = usd;
+	state.emittedTicks = undefined;
+	return total.status === 'estimated'
+		? { ...total, costUsd: delta }
+		: total.status === 'exact'
+			? { status: 'exact', costUsd: delta }
+			: { status: 'partial', costUsd: delta };
+}
 
 /**
  * Normalize usage stats to handle cumulative vs per-turn usage reporting.
@@ -32,6 +121,16 @@ const MAX_COPILOT_JSON_BUFFER_LENGTH = 1024 * 1024;
  * This function detects cumulative reporting (values only increase) and converts to deltas.
  * On the first usage report, it returns the values as-is.
  * On subsequent reports, it computes the delta from the previous totals.
+ *
+ * Delegates the actual computation to maestro-lib's shared `UsageAccumulator`
+ * (Plans/maestro-lib-turn-contract.md, section 3) - one instance per process,
+ * lazily created and cached on `managedProcess.usageAccumulator`, matching
+ * this function's own previous per-process lifetime exactly
+ * (`managedProcess.lastUsageTotals`'s lifetime was already the process's).
+ * `lastUsageTotals`/`usageIsCumulative` are still mirrored back onto
+ * `managedProcess` after every call: `plugin-event-listener.ts` and this
+ * file's own test suite read those two fields directly, not through the
+ * accumulator, so they have to keep reflecting its internal state.
  *
  * @see https://platform.claude.com/docs/en/build-with-claude/prompt-caching
  * @see https://codelynx.dev/posts/calculate-claude-code-context
@@ -49,90 +148,38 @@ function normalizeUsageToDelta(
 		absoluteUsage?: UsageStats['absoluteUsage'];
 	}
 ): typeof usageStats & { absoluteUsage?: UsageStats['absoluteUsage'] } {
-	const totals: UsageTotals = {
-		inputTokens: usageStats.inputTokens,
-		outputTokens: usageStats.outputTokens,
-		cacheReadInputTokens: usageStats.cacheReadInputTokens,
-		cacheCreationInputTokens: usageStats.cacheCreationInputTokens,
-		reasoningTokens: usageStats.reasoningTokens || 0,
-	};
-
-	const last = managedProcess.lastUsageTotals;
-	const cumulativeFlag = managedProcess.usageIsCumulative;
-
-	if (cumulativeFlag === false) {
-		managedProcess.lastUsageTotals = totals;
-		return usageStats;
+	if (!managedProcess.usageAccumulator) {
+		// Preserve the pre-normalization cumulative totals as `absoluteUsage`, but ONLY
+		// for combined-context providers (Codex) whose cumulative total IS the current
+		// window occupancy. This function also runs for Claude Code, which can look
+		// monotonic for the first turns of a session; Claude's TURN TOTALS here are the
+		// CLI's own sum across the turn's internal API calls (token spend), so attaching
+		// them would let the timeline plot spend as context fill.
+		//
+		// Claude Code still gets an `absoluteUsage`, just not from here: its parser
+		// attaches the LAST internal call's usage, which is a genuine occupancy
+		// snapshot (a single call's input cannot exceed the window) and a different
+		// quantity from the cumulative totals COMBINED_CONTEXT_AGENTS providers get
+		// here. `UsageAccumulator` preserves an incoming `absoluteUsage` untouched
+		// whenever it isn't attaching its own, so it can never be overwritten or
+		// double-attached.
+		const attachesAbsolute = COMBINED_CONTEXT_AGENTS.has(managedProcess.toolType as never);
+		managedProcess.usageAccumulator = new UsageAccumulator({
+			attachesAbsoluteUsage: attachesAbsolute,
+		});
 	}
 
-	if (!last) {
-		managedProcess.lastUsageTotals = totals;
-		return usageStats;
-	}
-
-	const delta = {
-		inputTokens: totals.inputTokens - last.inputTokens,
-		outputTokens: totals.outputTokens - last.outputTokens,
-		cacheReadInputTokens: totals.cacheReadInputTokens - last.cacheReadInputTokens,
-		cacheCreationInputTokens: totals.cacheCreationInputTokens - last.cacheCreationInputTokens,
-		reasoningTokens: totals.reasoningTokens - last.reasoningTokens,
-	};
-
-	const isMonotonic =
-		delta.inputTokens >= 0 &&
-		delta.outputTokens >= 0 &&
-		delta.cacheReadInputTokens >= 0 &&
-		delta.cacheCreationInputTokens >= 0 &&
-		delta.reasoningTokens >= 0;
-
-	if (!isMonotonic) {
-		managedProcess.usageIsCumulative = false;
-		managedProcess.lastUsageTotals = totals;
-		return usageStats;
-	}
-
-	managedProcess.usageIsCumulative = true;
-	managedProcess.lastUsageTotals = totals;
-	// Preserve the pre-normalization cumulative totals as `absoluteUsage`, but ONLY
-	// for combined-context providers (Codex) whose cumulative total IS the current
-	// window occupancy. This function also runs for Claude Code, which can look
-	// monotonic for the first turns of a session; Claude's TURN TOTALS here are the
-	// CLI's own sum across the turn's internal API calls (token spend), so attaching
-	// them would let the timeline plot spend as context fill. The first event of a
-	// session returns raw above (no `last` yet) and is already absolute.
-	//
-	// Claude Code still gets an `absoluteUsage`, just not from here: its parser
-	// attaches the LAST internal call's usage, which is a genuine occupancy
-	// snapshot (a single call's input cannot exceed the window) and a different
-	// quantity from the cumulative totals this branch rejects. Every path in this
-	// function preserves an incoming `absoluteUsage` - the three early returns pass
-	// `usageStats` through verbatim, and the spread below re-attaches only for
-	// COMBINED_CONTEXT_AGENTS, which claude-code is not - so it can never be
-	// overwritten or double-attached.
-	const attachesAbsolute = COMBINED_CONTEXT_AGENTS.has(managedProcess.toolType as never);
-	return {
-		...usageStats,
-		inputTokens: delta.inputTokens,
-		outputTokens: delta.outputTokens,
-		cacheReadInputTokens: delta.cacheReadInputTokens,
-		cacheCreationInputTokens: delta.cacheCreationInputTokens,
-		reasoningTokens: delta.reasoningTokens,
-		...(attachesAbsolute
-			? {
-					absoluteUsage: {
-						inputTokens: totals.inputTokens,
-						outputTokens: totals.outputTokens,
-						cacheReadInputTokens: totals.cacheReadInputTokens,
-						cacheCreationInputTokens: totals.cacheCreationInputTokens,
-						reasoningTokens: totals.reasoningTokens,
-					},
-				}
-			: {}),
-	};
+	const normalized = managedProcess.usageAccumulator.normalize(usageStats);
+	managedProcess.lastUsageTotals = managedProcess.usageAccumulator.lastTotals;
+	managedProcess.usageIsCumulative = managedProcess.usageAccumulator.isCumulative;
+	return normalized;
 }
 
 /** Split a buffer of concatenated JSON objects (no newline separators) into individual complete objects and a partial remainder. */
-function extractConcatenatedJsonObjects(buffer: string): { messages: string[]; remainder: string } {
+export function extractConcatenatedJsonObjects(buffer: string): {
+	messages: string[];
+	remainder: string;
+} {
 	const messages: string[] = [];
 	let start = -1;
 	let depth = 0;
@@ -228,7 +275,7 @@ function extractCopilotSessionId(parsed: unknown): string | null {
 }
 
 /** Extract the status string from a tool execution state object. */
-function getToolStatus(toolState: unknown): string | null {
+export function getToolStatus(toolState: unknown): string | null {
 	if (!toolState || typeof toolState !== 'object') {
 		return null;
 	}
@@ -454,9 +501,39 @@ export class StdoutHandler {
 			// Not valid JSON - handled in the else branch below
 		}
 
+		// Chat steering: maestro-p reports what became of a steer on stdout, long
+		// after the socket answered `delivered` (see SteeringVerdict). It is
+		// bookkeeping, never transcript content, so it is forwarded and goes no
+		// further down the parse chain.
+		if (
+			parsed !== null &&
+			toolType === 'claude-code' &&
+			(parsed as { type?: unknown }).type === 'steering'
+		) {
+			const verdict = parseSteeringResult(line);
+			if (verdict) this.emitter.emit('steering-verdict', sessionId, verdict);
+			return;
+		}
+
 		if (parsed !== null && toolType === 'copilot-cli') {
 			this.emitSessionIdIfNeeded(sessionId, managedProcess, extractCopilotSessionId(parsed));
 		}
+
+		// ── Held in-turn error notice ──
+		// Not after a Stop: a result the CLI flushes on its way out would otherwise
+		// raise the held notice for a turn the user abandoned. Exit drops it.
+		// Decided BEFORE the line's own error detection: the result that ends a
+		// turn on a held notice is itself a failed result (`is_error: true`), and
+		// the notice says more about the failure than the envelope does. Settling
+		// it first skips the envelope's own error detection, so the envelope then
+		// renders as usual instead of replacing the notice with a vaguer error. The
+		// notice itself is emitted after the envelope's output (see below).
+		const settleHeldErrorAfterResult =
+			!!managedProcess.provisionalError &&
+			!managedProcess.interrupted &&
+			parsed !== null &&
+			!!outputParser &&
+			this.resolveProvisionalError(sessionId, managedProcess, parsed, outputParser);
 
 		// ── Error detection from parser ──
 		// `interrupted` means the USER pressed Stop, and `interrupt()` sets it
@@ -466,7 +543,12 @@ export class StdoutHandler {
 		// the parser correctly classifies as a turn that died early). Raising it
 		// would show a red error and arm recovery for a turn the user deliberately
 		// abandoned, so drop it - the turn is over either way.
-		if (outputParser && !managedProcess.errorEmitted && !managedProcess.interrupted) {
+		if (
+			outputParser &&
+			!managedProcess.errorEmitted &&
+			!managedProcess.interrupted &&
+			!settleHeldErrorAfterResult
+		) {
 			// Use pre-parsed object when available; fall back to line-based detection
 			// for non-JSON lines (e.g., Claude embedded JSON in stderr)
 			const agentError =
@@ -483,13 +565,22 @@ export class StdoutHandler {
 				// Losing it means recovery from a *recoverable* error silently opens a
 				// fresh conversation and drops the context the retry was supposed to
 				// continue. ExitHandler does the same for the flushed no-newline case.
+				// The same envelope can also carry the turn's usage (a failed Claude
+				// `result` reports what the turn spent before it failed), and that
+				// spend is real, so it is counted rather than dropped with the line.
+				let errorLineEvent: ParsedEvent | null = null;
 				if (parsed !== null) {
-					const event = outputParser.parseJsonObject(parsed);
-					if (event) {
+					errorLineEvent = outputParser.parseJsonObject(parsed);
+					if (errorLineEvent) {
+						// This branch returns without reaching `handleParsedEvent`, so
+						// it is the line's one chance to be seen as a parsed event. It
+						// is not only an error: a failed result carries the turn's
+						// usage, and a held notice is an assistant line with content.
+						emitParsedEvent(this.emitter, sessionId, errorLineEvent);
 						this.emitSessionIdIfNeeded(
 							sessionId,
 							managedProcess,
-							outputParser.extractSessionId(event)
+							outputParser.extractSessionId(errorLineEvent)
 						);
 					}
 				}
@@ -502,7 +593,17 @@ export class StdoutHandler {
 					agentError.sshRemoteId = managedProcess.sshRemoteId;
 				}
 
-				if (agentError.type === 'auth_expired' && managedProcess.sshRemoteHost) {
+				if (agentError.type === 'auth_expired' && toolType === 'grok') {
+					// maestroEnvVars omits inherited credentials and cannot establish
+					// Grok's active auth mode. Replace any parser-supplied login remedy
+					// without guessing from the error text or the local SSH executable.
+					const host = managedProcess.sshRemoteHost
+						? ` on remote host "${managedProcess.sshRemoteHost}"`
+						: managedProcess.sshRemoteId
+							? ' on the remote host'
+							: '';
+					agentError.message = `Authentication failed${host}. Check the active Grok credentials on the host running the agent. Sign in only if this account uses provider login; API keys, gateway credentials and inline overrides must be corrected at their source.`;
+				} else if (agentError.type === 'auth_expired' && managedProcess.sshRemoteHost) {
 					// Choose the login command by agentId - error-pattern messages
 					// are often generic (no CLI name) and first-match-wins ordering
 					// can shadow the ones that do name a command. A small map keeps
@@ -529,9 +630,23 @@ export class StdoutHandler {
 					return;
 				}
 
-				managedProcess.errorEmitted = true;
 				managedProcess.provisionalError = undefined;
-				this.emitter.emit('agent-error', sessionId, agentError);
+				// A failed terminal envelope (maestro-p's `timeout`, a `claude -p`
+				// error result) ends the turn, so what the agent said before it is
+				// the turn's last output and goes out ahead of the error.
+				emitAgentErrorAfterOutput(
+					this.emitter,
+					this.bufferManager,
+					sessionId,
+					managedProcess,
+					agentError,
+					{
+						flushStreamedText: !!errorLineEvent && outputParser.isResultMessage(errorLineEvent),
+					}
+				);
+				if (errorLineEvent) {
+					this.emitUsageIfPresent(sessionId, managedProcess, errorLineEvent, outputParser);
+				}
 				return;
 			}
 		}
@@ -540,10 +655,18 @@ export class StdoutHandler {
 		// Only check non-JSON lines. Valid JSON lines contain structured agent output
 		// (e.g., assistant messages) whose text content can false-positive match SSH
 		// error patterns like "command not found" when the agent quotes shell commands.
-		if (!managedProcess.errorEmitted && managedProcess.sshRemoteId && parsed === null) {
+		// `!interrupted` for the same reason as the parser branch above: a stopped
+		// turn must not surface as a crash. Whatever a torn-down remote writes on
+		// its way out, raising it here would arm recovery for a turn the user
+		// deliberately abandoned.
+		if (
+			!managedProcess.errorEmitted &&
+			!managedProcess.interrupted &&
+			managedProcess.sshRemoteId &&
+			parsed === null
+		) {
 			const sshError = matchSshErrorPattern(line);
 			if (sshError) {
-				managedProcess.errorEmitted = true;
 				const agentError: AgentError = {
 					type: sshError.type,
 					message: sshError.message,
@@ -554,27 +677,26 @@ export class StdoutHandler {
 					timestamp: Date.now(),
 					raw: { errorLine: line },
 				};
-				this.emitter.emit('agent-error', sessionId, agentError);
+				emitAgentErrorAfterOutput(
+					this.emitter,
+					this.bufferManager,
+					sessionId,
+					managedProcess,
+					agentError
+				);
 				return;
 			}
-		}
-
-		// ── Held in-turn error notice ──
-		// Not after a Stop: a result the CLI flushes on its way out would otherwise
-		// raise the held notice for a turn the user abandoned. Exit drops it.
-		if (
-			managedProcess.provisionalError &&
-			!managedProcess.interrupted &&
-			parsed !== null &&
-			outputParser
-		) {
-			this.resolveProvisionalError(sessionId, managedProcess, parsed, outputParser);
 		}
 
 		// ── Process parsed data ──
 		if (parsed !== null) {
 			if (outputParser) {
 				this.handleParsedEvent(sessionId, managedProcess, parsed, outputParser);
+				// After the result, not before it: the renderer reads output that
+				// arrives after an error as recovery and erases the error card.
+				if (settleHeldErrorAfterResult) {
+					settleProvisionalAgentError(this.emitter, this.bufferManager, sessionId, managedProcess);
+				}
 			} else {
 				this.handleLegacyMessage(sessionId, managedProcess, parsed);
 			}
@@ -591,8 +713,9 @@ export class StdoutHandler {
 	/**
 	 * Decide a held in-turn error notice from the line that followed it.
 	 *
-	 * - A result message: the turn ended on the failure. Emit the notice now, so
-	 *   the renderer sees the error before the result it explains.
+	 * - A result message: the turn ended on the failure. Returns true, and the
+	 *   caller emits the notice right after the result's own output, so the
+	 *   result cannot read as recovery and erase it.
 	 * - Model output (text or a tool call): the CLI recovered and the turn goes on.
 	 *   Drop the notice. Raising it was what put a working tab into the blocking
 	 *   error state and queued the user's next message behind a live process.
@@ -604,13 +727,12 @@ export class StdoutHandler {
 		managedProcess: ManagedProcess,
 		parsed: unknown,
 		outputParser: NonNullable<ManagedProcess['outputParser']>
-	): void {
+	): boolean {
 		const event = outputParser.parseJsonObject(parsed);
-		if (!event) return;
+		if (!event) return false;
 
 		if (outputParser.isResultMessage(event)) {
-			settleProvisionalAgentError(this.emitter, sessionId, managedProcess);
-			return;
+			return true;
 		}
 
 		if (event.type === 'text' || event.type === 'tool_use') {
@@ -621,29 +743,21 @@ export class StdoutHandler {
 			);
 			managedProcess.provisionalError = undefined;
 		}
+		return false;
 	}
 
-	/** Handle a parsed JSON event: extract usage, session IDs, tool executions, and result data. */
-	private handleParsedEvent(
+	/** Emit an event's usage, delta-normalized for the providers that report running totals. */
+	private emitUsageIfPresent(
 		sessionId: string,
 		managedProcess: ManagedProcess,
-		parsed: unknown,
+		event: ParsedEvent,
 		outputParser: NonNullable<ManagedProcess['outputParser']>
 	): void {
-		const event = outputParser.parseJsonObject(parsed);
-
-		if (!event) return;
-
-		// OpenCode emits multiple steps: step_start → text → tool_use → step_finish(tool-calls) → repeat
-		// Each step may have a text event. Only the final text (before reason:"stop") is the real result.
-		// Reset resultEmitted on each new step so the last text event wins instead of the first.
-		if (event.type === 'init' && managedProcess.toolType === 'opencode') {
-			managedProcess.resultEmitted = false;
-			managedProcess.streamedText = '';
-		}
-
-		// Extract usage
 		const usage = outputParser.extractUsage(event);
+		if (usage?.accounting || (event.terminal && scopedUsageStates.has(managedProcess))) {
+			this.emitScopedUsage(sessionId, managedProcess, event, usage, outputParser);
+			return;
+		}
 		if (usage) {
 			const usageStats = this.buildUsageStats(managedProcess, usage);
 			// Claude Code's modelUsage reports the ACTUAL context used for each API call:
@@ -662,6 +776,193 @@ export class StdoutHandler {
 
 			this.emitter.emit('usage', sessionId, normalizedUsageStats);
 		}
+	}
+
+	/**
+	 * Emit accounting-bearing usage (see `ScopedUsageState`). The first observation of a
+	 * process that is a complete, fully identified process-session snapshot is its baseline,
+	 * by the rule the library's ACP turn applies to its own pre-dispatch observation; with no
+	 * such baseline a process-session ledger stays a non-additive fact and adds nothing.
+	 * Authoritative zero, partial and unknown cost, exact ticks and accounting scope travel
+	 * on the emitted event; nothing is defaulted to a known zero.
+	 */
+	private emitScopedUsage(
+		sessionId: string,
+		managedProcess: ManagedProcess,
+		event: ParsedEvent,
+		usage: ParsedEvent['usage'] | null,
+		outputParser: NonNullable<ManagedProcess['outputParser']>
+	): void {
+		let state = scopedUsageStates.get(managedProcess);
+		if (!state) {
+			if (!usage?.accounting) return;
+			const first = parsedUsageToStats(usage);
+			const fact = first.accounting!;
+			const baseline =
+				fact.scope === 'process-session' &&
+				fact.reporting === 'snapshot' &&
+				fact.completeness === 'complete' &&
+				(['route', 'scopeId', 'providerSessionId', 'processGeneration'] as const).every(
+					(key) => typeof fact[key] === 'string' && fact[key]!.length > 0
+				)
+					? first
+					: undefined;
+			state = {
+				capture: new TurnCapture(managedProcess.toolType, outputParser, {
+					classifyInBandErrors: false,
+					...(baseline
+						? {
+								processSessionBaseline: baseline,
+								usageIdentity: {
+									route: fact.route,
+									scopeId: fact.scopeId,
+									providerSessionId: fact.providerSessionId,
+									processGeneration: fact.processGeneration,
+								},
+							}
+						: {}),
+				}),
+				emittedTokens: {
+					inputTokens: 0,
+					outputTokens: 0,
+					cacheReadInputTokens: 0,
+					cacheCreationInputTokens: 0,
+					reasoningTokens: 0,
+				},
+				overstated: false,
+				emittedTicks: 0n,
+				emittedUsd: 0,
+			};
+			scopedUsageStates.set(managedProcess, state);
+		}
+		state.capture.handleEvent(event);
+		const total = state.capture.usage;
+		if (!total?.accounting) return;
+		const key = canonicalJson(total);
+		if (key === state.emittedKey) return;
+		const exact =
+			state.emitted && !state.overstated ? subtractUsageStats(total, state.emitted) : undefined;
+		const delta = structuredClone(total) as UsageStats & { accounting: UsageAccounting };
+		// Each bucket emits its growth over the most already emitted for it. A snapshot that
+		// lowers a bucket (a process ledger replacing the responses it covers) cannot be
+		// un-summed downstream, where the tab reads the latest delta as occupancy, so the sum
+		// becomes an upper bound and the turn is reported partial from then on.
+		let lowered = false;
+		for (const bucket of SCOPED_TOKEN_BUCKETS) {
+			const now = total[bucket] ?? 0;
+			const before = state.emittedTokens[bucket];
+			if (now < before) lowered = true;
+			delta[bucket] = Math.max(0, now - before);
+			state.emittedTokens[bucket] = Math.max(now, before);
+		}
+		if (lowered) state.overstated = true;
+		if (state.emitted) {
+			// Model detail is carried only while it is an exact difference; children are
+			// running totals, never a delta.
+			if (exact?.accounting && !lowered) delta.accounting.models = exact.accounting.models;
+			else delete delta.accounting.models;
+			delete delta.accounting.children;
+		}
+		state.emittedKey = key;
+		state.emitted = structuredClone(total);
+		delta.accounting.cost = scopedCostDelta(total.accounting.cost, state);
+		delta.accounting.reporting = 'delta';
+		// A delta is a piece of the turn total: it carries that total's completeness and finality.
+		delta.accounting.completeness = state.overstated ? 'partial' : total.accounting.completeness;
+		delta.accounting.final = total.accounting.final;
+		delta.totalCostUsd = usageCostUsd(delta.accounting.cost) ?? 0;
+		delta.contextWindow =
+			total.contextWindow || managedProcess.contextWindow || FALLBACK_CONTEXT_WINDOW;
+		if (!delta.contextWindowResolved) delete delta.contextWindowModel;
+		this.emitter.emit('usage', sessionId, delta);
+	}
+
+	/**
+	 * Feed one raw stream event to the process's call timer and emit every model
+	 * call it finishes as `token-speed`. Runs before parsing so no event type the
+	 * parser drops is missed. Only for agents measured from the stream, and for
+	 * transcript-measured agents on an SSH host (their transcript is out of reach;
+	 * locally the transcript path already times them, so timing here too would
+	 * count every call twice).
+	 */
+	private recordCallTiming(
+		sessionId: string,
+		managedProcess: ManagedProcess,
+		parsed: unknown,
+		outputParser: NonNullable<ManagedProcess['outputParser']>
+	): void {
+		if (!outputParser.extractCallTiming) return;
+		const measurement = getAgentCapabilities(managedProcess.toolType).tokenSpeedMeasurement;
+		const fromStream =
+			measurement === 'stream' || (measurement === 'transcript' && !!managedProcess.sshRemoteId);
+		if (!fromStream) return;
+		const signal = outputParser.extractCallTiming(parsed);
+		if (!signal) return;
+		managedProcess.callTimer ??= new StreamCallTimer();
+		for (const sample of managedProcess.callTimer.signal(signal, Date.now())) {
+			this.emitter.emit('token-speed', sessionId, managedProcess.toolType, sample);
+		}
+	}
+
+	/** Handle a parsed JSON event: extract usage, session IDs, tool executions, and result data. */
+	private handleParsedEvent(
+		sessionId: string,
+		managedProcess: ManagedProcess,
+		parsed: unknown,
+		outputParser: NonNullable<ManagedProcess['outputParser']>
+	): void {
+		this.recordCallTiming(sessionId, managedProcess, parsed, outputParser);
+
+		const event = outputParser.parseJsonObject(parsed);
+
+		if (!event) return;
+		this.handleNormalizedEvent(sessionId, managedProcess, event);
+	}
+
+	/**
+	 * Handle an event a protocol driver already normalized (the shared Grok ACP turn),
+	 * through the same usage, session-id, thinking, tool and result path as a parsed
+	 * stdout line. Error events stop here as they do for lines: the transport owns
+	 * their `agent-error`. Ignored for a process with no output parser.
+	 */
+	handleNormalizedEvent(
+		sessionId: string,
+		managedProcess: ManagedProcess,
+		event: ParsedEvent
+	): void {
+		const outputParser = managedProcess.outputParser;
+		if (!outputParser) return;
+
+		// Ahead of every early return below, so a subscriber sees each line once.
+		emitParsedEvent(this.emitter, sessionId, event);
+
+		// Nonfatal provider notices use the existing diagnostic channel, not
+		// agent-error or thinking-chunk. They must remain visible with Thinking
+		// off, without consuming the error latch or becoming the final answer.
+		if (event.type === 'warning') {
+			if (event.text) this.emitter.emit('stderr', sessionId, `${event.text}\n`);
+			return;
+		}
+
+		// OpenCode emits multiple steps: step_start → text → tool_use → step_finish(tool-calls) → repeat
+		// Each step may have a text event. Only the final text (before reason:"stop") is the real result.
+		// Reset resultEmitted on each new step so the last text event wins instead of the first.
+		// Kilo is a fork of OpenCode and emits the same step sequence.
+		if (
+			event.type === 'init' &&
+			(managedProcess.toolType === 'opencode' || managedProcess.toolType === 'kilo')
+		) {
+			managedProcess.resultEmitted = false;
+			managedProcess.streamedText = '';
+		}
+
+		this.emitUsageIfPresent(sessionId, managedProcess, event, outputParser);
+		// Ahead of the thinking chunk the same event carries, which main holds
+		// back to coalesce: the gauge must know a source reports per-call usage
+		// before that source's text arrives, or it would count both.
+		if (event.callUsage) {
+			this.emitter.emit('call-usage', sessionId, event.callUsage);
+		}
 
 		// Extract session ID
 		const eventSessionId = outputParser.extractSessionId(event);
@@ -673,34 +974,35 @@ export class StdoutHandler {
 			this.emitter.emit('slash-commands', sessionId, slashCommands);
 		}
 
+		// Reasoning that rode in on another event (Antigravity reads a model step's
+		// thinking from its conversation store). Emitted first so it precedes the
+		// step's own text, and never added to streamedText.
+		if (event.reasoningText) {
+			this.emitter.emit('thinking-chunk', sessionId, event.reasoningText);
+		}
+
 		// Handle streaming text events (OpenCode, Codex reasoning, Grok thought/text)
 		if (event.type === 'text' && event.isPartial && event.text) {
-			// Thinking panel routing:
-			// - Copilot: never thinking-chunk (deltas accumulate in streamedText
-			//   and flush once at exit).
-			// - Grok / Codex / OpenCode: only isReasoning deltas → thinking-chunk.
-			//   These stream the final answer as partial `text` WITHOUT isReasoning;
-			//   dumping those into the thinking panel makes the wizard look finished
-			//   while tools still run (Grok emits no tool events on the stream).
-			// - Claude Code + Factory Droid: forward ALL partials. Claude's assistant
-			//   text arrives as partials with isReasoning undefined; that live preview
-			//   is exactly what drives the thinking display during a turn, and the
-			//   renderer replaces it with the final `result` (useBatchedSessionUpdates
-			//   drops non-sticky thinking/tool logs when assistant stdout arrives,
-			//   cleanupExitedTabLogs on exit). Gating Claude on isReasoning silenced the
-			//   inline thinking display for every ordinary (non-extended-thinking) turn.
-			const toolType = managedProcess.toolType;
-			if (toolType !== 'copilot-cli') {
-				const requiresReasoningTag =
-					toolType === 'grok' || toolType === 'codex' || toolType === 'opencode';
-				if (!requiresReasoningTag || event.isReasoning) {
-					this.emitter.emit('thinking-chunk', sessionId, event.text);
-				}
+			// One rule with a Federation host's turn mapper (`partialTextRoute()`): which partials
+			// are a thinking chunk, and which are answer text. Reasoning is internal thinking, never
+			// in the final response text: only message content goes into streamedText.
+			const route = partialTextRoute(
+				managedProcess.toolType,
+				event.isReasoning,
+				event.responsePhase
+			);
+			if (route.thinking) {
+				// Flagged when it is also answer text, so a Federation client draws a cut turn's
+				// streamed answer as its reply, as this desktop does (R58).
+				if (route.answer) this.emitter.emit('thinking-chunk', sessionId, event.text, true);
+				else this.emitter.emit('thinking-chunk', sessionId, event.text);
 			}
-			// Reasoning content is internal thinking - don't include it in the
-			// final response text. Only message content should be in streamedText.
-			if (!event.isReasoning) {
+			if (route.answer) {
 				managedProcess.streamedText = (managedProcess.streamedText || '') + event.text;
+				if (managedProcess.toolType === 'grok') {
+					managedProcess.resultEmitted = true;
+					this.bufferManager.emitDataBuffered(sessionId, event.text);
+				}
 			}
 		}
 
@@ -722,7 +1024,22 @@ export class StdoutHandler {
 				state: event.toolState,
 				timestamp: Date.now(),
 				toolCallId: event.toolCallId,
-				parentToolUseId: event.parentToolUseId,
+				parentToolUseId: subagentDisplayParentOf(event),
+			});
+		}
+
+		// A reported child (Grok ACP lineage) is the tool entry its nested tools name as
+		// display parent, so it renders through the same badge and nesting as a Task call.
+		// Every lifecycle report re-emits it: the renderer merges by id, and the child's
+		// status is monotonic in the capture, so a late report never reopens it.
+		const subagent = subagentToolCallOf(event);
+		if (subagent) {
+			this.emitter.emit('tool-execution', sessionId, {
+				toolName: subagent.toolName,
+				state: subagent.state,
+				timestamp: Date.now(),
+				toolCallId: subagent.toolCallId,
+				parentToolUseId: subagent.parentToolUseId,
 			});
 		}
 
@@ -841,6 +1158,9 @@ export class StdoutHandler {
 			// accumulated streamedText (covers Copilot where the result event
 			// is empty and Factory Droid which never sends an explicit result).
 			const resultText = event.text || managedProcess.streamedText || '';
+			// The terminal result supersedes interim narration. Exit consumers must
+			// capture the answer we actually emitted, including a recovered build.
+			managedProcess.streamedText = resultText;
 
 			// Log synopsis result processing (for debugging empty synopsis issue)
 			if (sessionId.includes('-synopsis-')) {
@@ -890,6 +1210,7 @@ export class StdoutHandler {
 
 		if (msgRecord.type === 'result' && msgRecord.result && !managedProcess.resultEmitted) {
 			managedProcess.resultEmitted = true;
+			managedProcess.streamedText = msgRecord.result as string;
 			logger.debug('[ProcessManager] Emitting result data', 'ProcessManager', {
 				sessionId,
 				resultLength: (msgRecord.result as string).length,

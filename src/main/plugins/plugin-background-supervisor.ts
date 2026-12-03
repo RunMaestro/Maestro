@@ -69,7 +69,7 @@ export interface PluginBackgroundSupervisorDeps {
 	 * plugin that is not running - including the crashed one. The restarted
 	 * child re-runs activate(), which re-registers its services.
 	 */
-	restartPlugin: (pluginId: string) => void;
+	restartPlugin: (pluginId: string) => void | Promise<unknown>;
 	/**
 	 * Whether the plugin is still installed + enabled. Re-checked when a
 	 * backoff timer fires so a plugin disabled mid-backoff is never restarted.
@@ -176,9 +176,11 @@ export class PluginBackgroundSupervisor {
 	 * plugin holds registered services, clear them (they died with the child)
 	 * and schedule a bounded-backoff restart; otherwise ignore. A crash while
 	 * already `restarting` (child came back but died before re-registering)
-	 * also lands here and burns another restart attempt.
+	 * also lands here and burns another restart attempt. Clear registrations immediately;
+	 * when a resource drain is supplied, begin backoff only after it succeeds.
+	 * Failed cleanup remains blocked; late drains cannot revive stopped/replaced supervision.
 	 */
-	onPluginCrash(pluginId: string, code: number): void {
+	onPluginCrash(pluginId: string, code: number, drain?: Promise<void>): void {
 		const entry = this.plugins.get(pluginId);
 		if (!entry) return;
 		if (entry.state !== 'running' && entry.state !== 'restarting') return;
@@ -192,7 +194,18 @@ export class PluginBackgroundSupervisor {
 		// Registrations died with the child; the restarted activate() re-creates them.
 		entry.services.clear();
 		entry.lastError = `sandbox exited with code ${code}`;
-		this.scheduleRestart(pluginId, entry);
+		if (drain) {
+			entry.state = 'restarting';
+			void drain.then(
+				() => {
+					if (this.plugins.get(pluginId) === entry && entry.state === 'restarting')
+						this.scheduleRestart(pluginId, entry);
+				},
+				() => {
+					/* retain failed cleanup barriers; an explicit stop/retry is required */
+				}
+			);
+		} else this.scheduleRestart(pluginId, entry);
 	}
 
 	/**
@@ -246,7 +259,7 @@ export class PluginBackgroundSupervisor {
 		entry.state = 'restarting';
 		const delay = Math.min(BACKOFF_BASE_MS * 2 ** (entry.restarts - 1), BACKOFF_CAP_MS);
 		if (entry.backoffTimer) clearTimeout(entry.backoffTimer);
-		const timer = setTimeout(() => {
+		const timer = setTimeout(async () => {
 			entry.backoffTimer = undefined;
 			// Re-check at fire time: a plugin disabled/uninstalled mid-backoff
 			// must never be restarted.
@@ -257,8 +270,9 @@ export class PluginBackgroundSupervisor {
 			}
 			entry.lastStartAt = this.now();
 			try {
-				this.deps.restartPlugin(pluginId);
+				await this.deps.restartPlugin(pluginId);
 			} catch (error) {
+				if (this.plugins.get(pluginId) !== entry || !this.deps.isPluginEnabled(pluginId)) return;
 				entry.lastError = error instanceof Error ? error.message : String(error);
 				this.scheduleRestart(pluginId, entry);
 			}

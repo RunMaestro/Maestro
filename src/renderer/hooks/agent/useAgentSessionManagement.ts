@@ -1,25 +1,25 @@
+import { translatedHistorySessionId } from '../../../shared/maestro-lib/translation/session';
+import {
+	updateProviderSlot,
+	type NativeSessionBinding,
+} from '../../../shared/maestro-lib/agents/providerSwap';
 import { useCallback, useRef } from 'react';
 import type { Session, LogEntry, UsageStats, ThinkingMode, HistoryEntryType } from '../../types';
 import { useSessionStore, selectSessionById, selectActiveSession } from '../../stores/sessionStore';
-import {
-	aiTabFocusFields,
-	createTab,
-	getActiveTab,
-	isSessionIdLabel,
-} from '../../utils/tabHelpers';
+import { focusAiTabInSession, createTab, getActiveTab } from '../../utils/tabHelpers';
 import { generateId } from '../../utils/ids';
 import { buildSharedHistoryContext } from '../../utils/sessionHelpers';
 import { resolveSessionProjectPath } from '../../components/AgentSessionsBrowser/utils/sessionProjectPath';
 import type { RightPanelHandle } from '../../components/RightPanel';
-import { FALLBACK_CONTEXT_WINDOW } from '../../../shared/agentConstants';
 import { logger } from '../../utils/logger';
+import { isSynopsisRequest } from '../../utils/transcriptMessages';
 import {
-	TRANSCRIPT_RESUME_READ_LIMIT,
-	isSynopsisRequest,
-	stripSynopsisTurns,
-	transcriptMessagesToLogEntries,
-	type TranscriptMessage,
-} from '../../utils/transcriptMessages';
+	loadResumableSession,
+	matchesNativeSessionBinding,
+	requiresNativeOwnership,
+	resumeSelectionKey,
+	SessionResumeRefusedError,
+} from '../../services/resumableSession';
 
 // Re-exported from its shared home so existing importers keep working; the
 // scroll-to-top history backfill needs the same filter.
@@ -72,8 +72,8 @@ export interface HistoryEntryInput {
  * Dependencies for the useAgentSessionManagement hook.
  */
 export interface UseAgentSessionManagementDeps {
-	/** Session state setter */
-	setSessions: React.Dispatch<React.SetStateAction<Session[]>>;
+	/** Synchronous session-store action; the updater must finish before this returns. */
+	setSessions: ReturnType<typeof useSessionStore.getState>['setSessions'];
 	/** Agent session ID setter */
 	setActiveAgentSessionId: (id: string | null) => void;
 	/** Agent sessions browser open state setter */
@@ -120,6 +120,14 @@ export interface UseAgentSessionManagementReturn {
  */
 export interface ResumeSessionOptions {
 	/**
+	 * Caller admission, checked before loading and at each mutation boundary.
+	 * The final updater check receives the exact proposed session so callers can
+	 * recognize this resume's own focus commit. Do not mutate it or the store.
+	 */
+	canResume?: (nextSession?: Session) => boolean;
+	/** Immutable ownership of the selected history record, when observed. */
+	nativeSessionBinding?: NativeSessionBinding;
+	/**
 	 * Resume into a specific Maestro agent (Session.id) resolved fresh from the
 	 * store, rather than the current active session. Required when jumping
 	 * across agents (e.g. the Left Bar "Starred Sessions" list), where the target
@@ -164,6 +172,7 @@ export function useAgentSessionManagement(
 
 	// Refs for functions that need to be accessed from other callbacks
 	const addHistoryEntryRef = useRef<((entry: HistoryEntryInput) => Promise<void>) | null>(null);
+	const resumeRequestId = useRef(0);
 
 	/**
 	 * Add a history entry for a session.
@@ -171,7 +180,15 @@ export function useAgentSessionManagement(
 	 */
 	const addHistoryEntry = useCallback(
 		async (entry: HistoryEntryInput) => {
-			const activeSession = selectActiveSession(useSessionStore.getState());
+			const storeState = useSessionStore.getState();
+			const activeSession = selectActiveSession(storeState);
+			// The agent this entry BELONGS to, which is not the one on screen: a
+			// turn that finishes in the background names its own agent, and every
+			// per-agent fact below (token source, SSH history mirror) must come
+			// from that agent rather than from whatever the user is looking at.
+			const entrySession = entry.sessionId
+				? selectSessionById(entry.sessionId)(storeState)
+				: activeSession;
 
 			// Use provided values or fall back to activeSession
 			const targetSessionId = entry.sessionId || activeSession?.id;
@@ -204,11 +221,8 @@ export function useAgentSessionManagement(
 						...(entry.tokenSourceReason ? { tokenSourceReason: entry.tokenSourceReason } : {}),
 					};
 				}
-				const tokenSession = entry.sessionId
-					? selectSessionById(entry.sessionId)(useSessionStore.getState())
-					: activeSession;
-				if (tokenSession?.toolType === 'claude-code') {
-					const ci = tokenSession.claudeInteractive;
+				if (entrySession?.toolType === 'claude-code') {
+					const ci = entrySession.claudeInteractive;
 					return {
 						tokenSource: ci?.mode ?? 'api',
 						...(ci?.modeReason ? { tokenSourceReason: ci.modeReason } : {}),
@@ -249,7 +263,11 @@ export function useAgentSessionManagement(
 					// Cross-agent attribution: which agent consulted this one (if any)
 					...(entry.sourceAgentName ? { sourceAgentName: entry.sourceAgentName } : {}),
 				},
-				buildSharedHistoryContext(activeSession)
+				// Keyed on the entry's OWN agent. Building this from the active
+				// session mirrored every background agent's entries into the SSH
+				// host of whichever agent happened to be on screen, and dropped
+				// the mirror for an SSH agent that finished while off screen.
+				buildSharedHistoryContext(entrySession)
 			);
 
 			// Refresh history panel to show the new entry
@@ -289,6 +307,8 @@ export function useAgentSessionManagement(
 			projectPath?: string,
 			opts?: ResumeSessionOptions
 		): Promise<boolean> => {
+			const requestId = ++resumeRequestId.current;
+			if (opts?.canResume?.() === false) return false;
 			// Resolve the agent to resume into. When a targetSessionId is provided
 			// (cross-agent jump, e.g. starred sessions), read it fresh from the store
 			// by id. Otherwise fall back to the current active session, also resolved
@@ -297,8 +317,32 @@ export function useAgentSessionManagement(
 			const targetSession = opts?.targetSessionId
 				? (selectSessionById(opts.targetSessionId)(useSessionStore.getState()) ?? null)
 				: activeSession;
-			// Need a session for tab management
-			if (!targetSession) return false;
+			// Need a session for tab management. A named owner that is not here (an
+			// agent since deleted, or shared History from another Maestro host)
+			// would otherwise refuse with nothing on screen.
+			if (!targetSession) {
+				if (opts?.targetSessionId && !opts.suppressUnavailableFlash)
+					showFlash?.("Cannot reopen this conversation: its agent isn't on this machine");
+				return false;
+			}
+			const selectionKey = resumeSelectionKey(targetSession);
+			const selectionIsCurrent = (session: Session, nextSession?: Session) =>
+				resumeRequestId.current === requestId &&
+				resumeSelectionKey(session) === selectionKey &&
+				(!!opts?.targetSessionId ||
+					useSessionStore.getState().activeSessionId === targetSession.id) &&
+				opts?.canResume?.(nextSession) !== false;
+			const scoped = requiresNativeOwnership(targetSession.toolType, opts?.nativeSessionBinding);
+			const matchesTab = (tab: Session['aiTabs'][number], binding = opts?.nativeSessionBinding) =>
+				tab.agentSessionId === agentSessionId &&
+				(!scoped || matchesNativeSessionBinding(tab.nativeSessionBinding, binding));
+			try {
+				agentSessionId = translatedHistorySessionId(targetSession, agentSessionId);
+			} catch (error) {
+				if (!opts?.suppressUnavailableFlash)
+					showFlash?.(error instanceof Error ? error.message : String(error));
+				return false;
+			}
 			// Resolve the host and path the transcript lives on the same way the
 			// sessions browser does. `targetSession.sshRemoteId` alone is empty until
 			// the agent spawns in this app run, so an SSH agent opened from History
@@ -318,48 +362,34 @@ export function useAgentSessionManagement(
 			}
 
 			// Check if a tab with this agentSessionId already exists
-			const existingTab = targetSession.aiTabs?.find(
-				(tab) => tab.agentSessionId === agentSessionId
-			);
-			if (existingTab && existingTab.logs && existingTab.logs.length > 0) {
-				// Switch to the existing tab instead of creating a duplicate
-				setSessions((prev) =>
-					prev.map((s) =>
-						s.id === targetSession.id ? { ...s, ...aiTabFocusFields(existingTab.id) } : s
-					)
-				);
-				setActiveAgentSessionId(agentSessionId);
-				return true;
-			}
+			const existingTab = targetSession.aiTabs?.find((tab) => matchesTab(tab));
 
 			try {
-				// Use provided messages or fetch them
-				let messages: LogEntry[];
-				if (providedMessages && providedMessages.length > 0) {
-					messages = providedMessages;
-				} else {
-					// Load the session messages using the generic agentSessions API
-					// Use projectRoot (not cwd) for consistent session storage access
-					// Pass sshRemoteId so SSH-remote sessions read from the correct host
-					const agentId = targetSession.toolType || 'claude-code';
-					const result = await window.maestro.agentSessions.read(
-						agentId,
-						resolvedProjectRoot,
-						agentSessionId,
-						{ offset: 0, limit: TRANSCRIPT_RESUME_READ_LIMIT },
-						sshRemoteId
-					);
+				if (!selectionIsCurrent(targetSession)) return false;
+				// The transcript read, the synopsis stripping, and the name / starred /
+				// context lookup are shared with every other way a conversation is
+				// reopened (see loadResumableSession).
+				const resumable = await loadResumableSession({
+					...(targetSession.toolType === 'grok' ? { ownerAgentId: targetSession.id } : {}),
+					nativeSessionBinding: opts?.nativeSessionBinding,
+					toolType: targetSession.toolType,
+					projectRoot: resolvedProjectRoot,
+					sshRemoteId,
+					agentSessionId,
+					providedMessages: providedMessages?.length ? providedMessages : existingTab?.logs,
+					sessionName,
+					starred,
+					usageStats,
+				});
 
-					// Strip the Auto Run synopsis turns, then convert. Shared with the
-					// scroll-to-top backfill (issue #1407), which matches what it reads
-					// against these entries to find where to splice older history in -
-					// so both paths must build entries the same way.
-					messages = transcriptMessagesToLogEntries(
-						stripSynopsisTurns(result.messages as TranscriptMessage[])
+				const current = selectSessionById(targetSession.id)(useSessionStore.getState());
+				if (!current || !selectionIsCurrent(current)) {
+					throw new SessionResumeRefusedError(
+						'The agent selection changed while loading history. Try again.'
 					);
 				}
 
-				if (messages.length === 0) {
+				if (!resumable) {
 					// No messages came back: the session is empty or has aged out / been
 					// removed from disk. Treat as unavailable so callers can recover.
 					if (!opts?.suppressUnavailableFlash) {
@@ -367,67 +397,29 @@ export function useAgentSessionManagement(
 					}
 					return false;
 				}
-
-				// Look up starred status, session name, and context usage from stores if not provided
-				let isStarred = starred ?? false;
-				// A caller's `sessionName` is a RECORDED display name (a history entry's
-				// pill, a starred session's label), so an unnamed tab recorded its own id
-				// fallback. Writing that back as `tab.name` would look identical while
-				// permanently opting the tab out of auto-naming, so drop it and let the
-				// tab stay genuinely unnamed.
-				let name =
-					sessionName && !isSessionIdLabel(sessionName, agentSessionId) ? sessionName : null;
-				let storedContextUsage: number | undefined;
-				let finalUsageStats = usageStats;
-
-				// Always look up origins for Claude sessions to get contextUsage (and name/starred if not provided)
-				if (targetSession.toolType === 'claude-code') {
-					try {
-						// Look up session metadata from session origins (name, starred, contextUsage)
-						// Note: getSessionOrigins is still Claude-specific until we add generic origin tracking
-						const origins = await window.maestro.claude.getSessionOrigins(resolvedProjectRoot);
-						const originData = origins[agentSessionId];
-						if (originData && typeof originData === 'object') {
-							if (sessionName === undefined && originData.sessionName) {
-								name = originData.sessionName;
-							}
-							if (starred === undefined && originData.starred !== undefined) {
-								isStarred = originData.starred;
-							}
-							if (originData.contextUsage !== undefined) {
-								storedContextUsage = originData.contextUsage;
-							}
-						}
-					} catch (error) {
-						logger.warn(
-							'[handleResumeSession] Failed to lookup session metadata:',
-							undefined,
-							error
-						);
-					}
-				}
-
-				// If we have stored contextUsage, set token values to reproduce that percentage
-				// The context calculation is: (inputTokens + cacheRead + cacheCreation) / contextWindow * 100
-				// So we set inputTokens = contextUsage * contextWindow / 100 to get the correct percentage
-				if (storedContextUsage !== undefined && storedContextUsage > 0) {
-					const contextWindow = finalUsageStats?.contextWindow || FALLBACK_CONTEXT_WINDOW;
-					finalUsageStats = {
-						inputTokens: Math.round((storedContextUsage * contextWindow) / 100),
-						outputTokens: finalUsageStats?.outputTokens || 0,
-						cacheReadInputTokens: 0,
-						cacheCreationInputTokens: 0,
-						totalCostUsd: finalUsageStats?.totalCostUsd || 0,
-						contextWindow,
-						reasoningTokens: finalUsageStats?.reasoningTokens,
-					};
-				}
+				const {
+					messages,
+					name,
+					starred: isStarred,
+					usageStats: finalUsageStats,
+					origin,
+					nativeSessionBinding,
+					pinnedMessages,
+				} = resumable;
 
 				// Update the session and switch to AI mode
 				// IMPORTANT: Use functional update to get fresh session state and avoid race conditions
+				let resumed = false;
 				setSessions((prev) =>
 					prev.map((s) => {
-						if (s.id !== targetSession.id) return s;
+						if (s.id !== targetSession.id || !selectionIsCurrent(s)) return s;
+						// Closing or rebinding a tab during the read invalidates that selection.
+						if (
+							existingTab &&
+							!s.aiTabs.some((tab) => tab.id === existingTab.id && matchesTab(tab))
+						) {
+							return s;
+						}
 
 						// Re-resolve the existing tab from FRESH state, not the `existingTab`
 						// captured before the async read above. handleResumeSession awaits
@@ -436,27 +428,34 @@ export function useAgentSessionManagement(
 						// the pre-await dedup with no tab present. Re-checking here means the
 						// second update sees the first's committed tab and focuses it instead
 						// of creating a duplicate. There must never be two tabs for one session.
-						const freshExistingTab = s.aiTabs?.find((tab) => tab.agentSessionId === agentSessionId);
+						const freshExistingTab = s.aiTabs?.find((tab) => matchesTab(tab, nativeSessionBinding));
 
 						// If a tab already exists for this session, repopulate (if needed) and
 						// focus it instead of creating a duplicate.
 						if (freshExistingTab) {
-							const updatedTabs = s.aiTabs.map((tab) =>
-								tab.id === freshExistingTab.id
-									? {
-											...tab,
-											logs: tab.logs && tab.logs.length > 0 ? tab.logs : messages,
-											name: name ?? tab.name,
-											starred: isStarred || tab.starred,
-											usageStats: finalUsageStats ?? tab.usageStats,
-										}
-									: tab
+							const updatedTabs = s.aiTabs.map((tab) => {
+								if (tab.id !== freshExistingTab.id) return tab;
+								// Already-loaded tabs own newer metadata than History's snapshot.
+								if (tab.logs?.length) return { ...tab, origin: origin ?? tab.origin };
+								return {
+									...tab,
+									logs: messages,
+									name: name ?? tab.name,
+									starred: isStarred || tab.starred,
+									usageStats: finalUsageStats ?? tab.usageStats,
+									origin: origin ?? tab.origin,
+									...(!tab.pinnedMessages?.length && pinnedMessages.length > 0
+										? { pinnedMessages }
+										: {}),
+								};
+							});
+							const nextSession = focusAiTabInSession(
+								{ ...s, aiTabs: updatedTabs },
+								freshExistingTab.id
 							);
-							return {
-								...s,
-								aiTabs: updatedTabs,
-								...aiTabFocusFields(freshExistingTab.id),
-							};
+							if (!selectionIsCurrent(s, nextSession)) return s;
+							resumed = true;
+							return nextSession;
 						}
 
 						// Create tab from the CURRENT session state (not stale closure value)
@@ -464,19 +463,43 @@ export function useAgentSessionManagement(
 							agentSessionId,
 							logs: messages,
 							name,
+							origin,
 							starred: isStarred,
 							usageStats: finalUsageStats,
+							pinnedMessages,
 							saveToHistory: defaultSaveToHistory,
 							showThinking: defaultShowThinking,
 						});
 						if (!result) return s;
 
-						return { ...result.session, activeFileTabId: null, inputMode: 'ai' };
+						const nextSession = {
+							...result.session,
+							aiTabs: result.session.aiTabs.map((tab) =>
+								tab.id === result.tab.id && nativeSessionBinding
+									? updateProviderSlot(tab, s, s.toolType, { nativeSessionBinding })
+									: tab
+							),
+						};
+						if (!selectionIsCurrent(s, nextSession)) return s;
+						resumed = true;
+						return nextSession;
 					})
 				);
+				// Store subscribers can navigate or rebind synchronously during commit.
+				// Keep their newer selection; never roll back a committed tab.
+				const committed = selectSessionById(targetSession.id)(useSessionStore.getState());
+				if (!resumed || !committed || !selectionIsCurrent(committed)) {
+					throw new SessionResumeRefusedError(
+						'The selected conversation changed while loading history. Try again.'
+					);
+				}
 				setActiveAgentSessionId(agentSessionId);
 				return true;
 			} catch (error) {
+				if (error instanceof SessionResumeRefusedError) {
+					if (!opts?.suppressUnavailableFlash) showFlash?.(error.message);
+					return false;
+				}
 				logger.error('Failed to resume session:', undefined, error);
 				if (!opts?.suppressUnavailableFlash) {
 					const msg =

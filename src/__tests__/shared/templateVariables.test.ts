@@ -7,6 +7,8 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
+	findCueUntrustedTemplateVariables,
+	cueEventCarriesUntrustedText,
 	TEMPLATE_VARIABLES,
 	TEMPLATE_VARIABLES_GENERAL,
 	substituteTemplateVariables,
@@ -32,6 +34,23 @@ function createTestContext(overrides: Partial<TemplateContext> = {}): TemplateCo
 		...overrides,
 	};
 }
+
+describe('plugin Cue metadata trust boundary', () => {
+	it('classifies substituted metadata as outside text even in lower-case command templates', () => {
+		const command = 'process --payload "{{cue_plugin_metadata}}"';
+		expect(findCueUntrustedTemplateVariables([command])).toEqual([
+			expect.objectContaining({
+				variable: 'CUE_PLUGIN_METADATA',
+				contextKey: 'pluginMetadata',
+				events: ['plugin.event'],
+			}),
+		]);
+		expect(cueEventCarriesUntrustedText('plugin.event')).toBe(true);
+		expect(
+			findCueUntrustedTemplateVariables(['{{CUE_PLUGIN_ID}} {{CUE_PLUGIN_EVENT_ID}}'])
+		).toEqual([]);
+	});
+});
 
 describe('TEMPLATE_VARIABLES constant', () => {
 	it('should export an array', () => {
@@ -71,6 +90,9 @@ describe('TEMPLATE_VARIABLES constant', () => {
 		expect(variables).toContain('{{AGENT_GROUP}}');
 		expect(variables).toContain('{{AGENT_SESSION_ID}}');
 		expect(variables).toContain('{{AGENT_HISTORY_PATH}}');
+		expect(variables).toContain('{{AGENT_JOURNEY_PATH}}');
+		expect(variables).toContain('{{COMPUTER_HISTORY_DIR}}');
+		expect(variables).toContain('{{MAESTRO_RUN_PATH}}');
 		expect(variables).toContain('{{TAB_ID}}');
 		expect(variables).toContain('{{TAB_NAME}}');
 		expect(variables).toContain('{{TOOL_TYPE}}');
@@ -273,6 +295,43 @@ describe('substituteTemplateVariables', () => {
 			});
 			const result = substituteTemplateVariables('History: {{AGENT_HISTORY_PATH}}', context);
 			expect(result).toBe('History: ');
+		});
+
+		it('should replace {{AGENT_JOURNEY_PATH}} with journeyFilePath, and with nothing when unset', () => {
+			const file = '/Users/test/.config/Maestro/journey/session-123.jsonl';
+			expect(
+				substituteTemplateVariables(
+					'Journey: {{AGENT_JOURNEY_PATH}}',
+					createTestContext({ journeyFilePath: file })
+				)
+			).toBe(`Journey: ${file}`);
+			expect(
+				substituteTemplateVariables('Journey: {{AGENT_JOURNEY_PATH}}', createTestContext({}))
+			).toBe('Journey: ');
+		});
+
+		it('should replace {{MAESTRO_RUN_PATH}} with maestroRunPath, and with nothing when unset', () => {
+			const context = createTestContext({
+				maestroRunPath: '/a/MaestroRun.app/Contents/MacOS/maestro-run',
+			});
+			expect(substituteTemplateVariables('[{{MAESTRO_RUN_PATH}}]', context)).toBe(
+				'[/a/MaestroRun.app/Contents/MacOS/maestro-run]'
+			);
+			expect(substituteTemplateVariables('[{{MAESTRO_RUN_PATH}}]', createTestContext())).toBe('[]');
+		});
+
+		it('should replace {{COMPUTER_HISTORY_DIR}} with computerHistoryDir', () => {
+			const context = createTestContext({ computerHistoryDir: '/data/computer-history' });
+			const result = substituteTemplateVariables('Store: {{COMPUTER_HISTORY_DIR}}', context);
+			expect(result).toBe('Store: /data/computer-history');
+		});
+
+		it('should render {{COMPUTER_HISTORY_DIR}} empty when not supplied (SSH agents)', () => {
+			const result = substituteTemplateVariables(
+				'Store: [{{COMPUTER_HISTORY_DIR}}]',
+				createTestContext()
+			);
+			expect(result).toBe('Store: []');
 		});
 	});
 
@@ -701,6 +760,71 @@ describe('substituteTemplateVariables', () => {
 		});
 	});
 
+	describe('Grok custom-command literal context', () => {
+		it.each(['$&', '$$', '$`', "$'", '{{TOOL_TYPE}} {{CUE_SOURCE_OUTPUT}}'])(
+			'preserves inserted context %s without replacement-string or recursive expansion',
+			(literal) => {
+				const context = createTestContext({
+					session: createTestSession({ name: literal, toolType: 'grok', cwd: literal }),
+					conductorProfile: literal,
+					gitBranch: literal,
+					cue: { sourceOutput: literal },
+				});
+				const template =
+					'{{TOOL_TYPE}}|{{AGENT_NAME}}|{{CWD}}|{{CONDUCTOR_PROFILE}}|{{GIT_BRANCH}}|{{CUE_SOURCE_OUTPUT}}|{{AGENT_NAME}}';
+
+				expect(substituteTemplateVariables(template, context)).toBe(
+					['grok', literal, literal, literal, literal, literal, literal].join('|')
+				);
+				expect(context.session.name).toBe(literal);
+				expect(context.cue?.sourceOutput).toBe(literal);
+			}
+		);
+
+		it('keeps cyclic Cue outputs and ordinary placeholders literal after insertion', () => {
+			const cue = {
+				eventType: 'cli.trigger',
+				output_FIRST: '{{CUE_FORWARDED_SECOND}} {{AGENT_ID}}',
+				forwarded_SECOND: '{{CUE_OUTPUT_FIRST}}',
+			};
+			const context = createTestContext({
+				session: createTestSession({ toolType: 'grok' }),
+				cue,
+			});
+
+			expect(
+				substituteTemplateVariables(
+					'{{cue_output_first}}|{{CUE_FORWARDED_SECOND}}|{{AGENT_ID}}',
+					context
+				)
+			).toBe('{{CUE_FORWARDED_SECOND}} {{AGENT_ID}}|{{CUE_OUTPUT_FIRST}}|test-session-123');
+			expect(cue).toEqual({
+				eventType: 'cli.trigger',
+				output_FIRST: '{{CUE_FORWARDED_SECOND}} {{AGENT_ID}}',
+				forwarded_SECOND: '{{CUE_OUTPUT_FIRST}}',
+			});
+		});
+
+		it.each(['BUILD.+', 'BUILD[0]', '(BUILD|TEST)', 'BUILD*'])(
+			'matches the entire dynamic Cue name %s literally',
+			(name) => {
+				const cue = { eventType: 'cli.trigger', [`output_${name}`]: 'literal $& {{TOOL_TYPE}}' };
+				const context = createTestContext({
+					session: createTestSession({ toolType: 'grok' }),
+					cue,
+				});
+				expect(
+					substituteTemplateVariables(
+						`{{cue_output_${name.toLowerCase()}}}|{{CUE_OUTPUT_BUILD}}|{{CUE_OUTPUT_BUILD0}}|{{CUE_OUTPUT_TEST}}`,
+						context
+					)
+				).toBe(
+					'literal $& {{TOOL_TYPE}}|{{CUE_OUTPUT_BUILD}}|{{CUE_OUTPUT_BUILD0}}|{{CUE_OUTPUT_TEST}}'
+				);
+			}
+		);
+	});
+
 	describe('Case Insensitivity', () => {
 		it('should handle lowercase variables', () => {
 			const context = createTestContext({
@@ -854,6 +978,29 @@ describe('substituteTemplateVariables', () => {
 			expect(result).toContain('Test');
 			expect(result.startsWith('Start')).toBe(true);
 			expect(result.endsWith('End')).toBe(true);
+		});
+
+		it('should hand each resolved value to renderValue, in order, with its span', () => {
+			const context = createTestContext({
+				session: createTestSession({ name: 'Test' }),
+			});
+			const calls: Array<[string, string, { start: number; end: number }]> = [];
+			const result = substituteTemplateVariables(
+				'a {{session_name}} {{UNKNOWN}} {{TOOL_TYPE}}',
+				context,
+				{
+					renderValue: (value, name, span) => {
+						calls.push([value, name, span]);
+						return `<${name}>`;
+					},
+				}
+			);
+			// Unknown placeholders never reach the renderer and stay literal.
+			expect(result).toBe('a <SESSION_NAME> {{UNKNOWN}} <TOOL_TYPE>');
+			expect(calls).toEqual([
+				['Test', 'SESSION_NAME', { start: 2, end: 18 }],
+				['claude-code', 'TOOL_TYPE', { start: 31, end: 44 }],
+			]);
 		});
 	});
 

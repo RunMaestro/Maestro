@@ -1,15 +1,21 @@
+import { useRef } from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { renderHook, act } from '@testing-library/react';
+import { renderHook, act, waitFor } from '@testing-library/react';
 // Pull in Window.maestro. Test files sit outside tsconfig.json include, so the
 // IDE infers a bare DOM Window unless this module's global augmentation loads.
 import type {} from '../../../renderer/global';
 import { useRemoteIntegration } from '../../../renderer/hooks';
 import type { Session, AITab } from '../../../renderer/types';
-import { createMockAITab } from '../../helpers/mockTab';
+import { createMockAITab, createMockDesignPick } from '../../helpers/mockTab';
 import { createMockSession as baseCreateMockSession } from '../../helpers/mockSession';
 import { updateAiTab, useSessionStore } from '../../../renderer/stores/sessionStore';
+import {
+	holdHostedTabLine,
+	resetHostedTabLinesForTest,
+} from '../../../renderer/utils/hostedTabLine';
 import { useNotificationStore } from '../../../renderer/stores/notificationStore';
 import { useMovementStore } from '../../../renderer/stores/movementStore';
+import { getModalActions, useModalStore } from '../../../renderer/stores/modalStore';
 import { useConcertoCreationActivityStore } from '../../../renderer/stores/concertoCreationActivityStore';
 import type { MovementPayload } from '../../../shared/movement-types';
 import type { AgentDelegationNotice } from '../../../shared/agentDelegation';
@@ -21,15 +27,32 @@ import {
 } from '../../../renderer/components/Concerto/concertoDesignerBridge';
 import { planCrossAgentMentions } from '../../../renderer/services/crossAgentMentions';
 import { runCrossAgentAsk } from '../../../renderer/services/crossAgentAsk';
+import { steerQueuedItem } from '../../../renderer/services/chatSteering';
+import { sendQueuedItemNow } from '../../../renderer/services/queuedPrompt';
+import { registerMaestroBuiltinCommandHandlers } from '../../../renderer/services/maestroBuiltinCommands';
 import {
 	clearDesktopAiTabSelections,
+	consumeDesktopAiTabSelection,
 	noteDesktopAiTabSelection,
 } from '../../../renderer/utils/desktopTabSelectionSync';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
+import { useQueueProcessing } from '../../../renderer/hooks/agent/useQueueProcessing';
+import { buildUnifiedTabs } from '../../../renderer/utils/tabHelpers';
+import * as tabHelpers from '../../../renderer/utils/tabHelpers';
+import { captureException } from '../../../renderer/utils/sentry';
+import { usePeerMirrorStore } from '../../../renderer/stores/peerMirrorStore';
+import {
+	createMirroredPeer,
+	replacePeerAgents,
+} from '../../../shared/maestro-lib/client/peer-mirror';
+import { AGENT_MODES, agentModeFields, type AgentMode } from '../../helpers';
 
 // The planner's verdict is the seam under test: a queued CLI prompt must carry
 // it as the same flags a composer-queued message does.
-vi.mock('../../../renderer/services/crossAgentMentions', () => ({
+vi.mock('../../../renderer/services/crossAgentMentions', async (importOriginal) => ({
+	// The real `queuedMentionFields`, so a CLI-queued item is stamped by the same
+	// function a composer-queued one is.
+	...(await importOriginal<typeof import('../../../renderer/services/crossAgentMentions')>()),
 	planCrossAgentMentions: vi.fn(() => null),
 }));
 
@@ -38,6 +61,31 @@ vi.mock('../../../renderer/services/crossAgentMentions', () => ({
 vi.mock('../../../renderer/services/crossAgentAsk', () => ({
 	runCrossAgentAsk: vi.fn(),
 }));
+
+// `queue steer` rides the same steerQueuedItem() the Steer button uses; the hook
+// only forwards the request and relays the result on the response channel.
+vi.mock('../../../renderer/services/chatSteering', () => ({
+	steerQueuedItem: vi.fn(),
+}));
+
+// A Federation send that carries its sender's own chips goes through the queue and is
+// sent from there at once; the real function runs unless a test says otherwise.
+vi.mock('../../../renderer/services/queuedPrompt', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('../../../renderer/services/queuedPrompt')>();
+	return { ...actual, sendQueuedItemNow: vi.fn(actual.sendQueuedItemNow) };
+});
+
+// A remote verb that rejects is a defect the CLI's error reply alone would hide.
+vi.mock('../../../renderer/utils/sentry', () => ({
+	captureException: vi.fn(),
+	captureMessage: vi.fn(),
+}));
+
+// Observe actual hook-owned refs without exporting caches or changing their implementations.
+vi.mock('react', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('react')>();
+	return { ...actual, useRef: vi.fn(actual.useRef) };
+});
 
 const createMockTab = (overrides: Partial<AITab> = {}): AITab =>
 	createMockAITab({
@@ -65,7 +113,9 @@ describe('useRemoteIntegration', () => {
 		| Parameters<typeof window.maestro.process.onRemoteCommand>[0]
 		| undefined;
 	let onRemoteSwitchModeHandler: ((sessionId: string, mode: 'ai' | 'terminal') => void) | undefined;
-	let onRemoteInterruptHandler: ((sessionId: string) => void) | undefined;
+	let onRemoteInterruptHandler:
+		| Parameters<typeof window.maestro.process.onRemoteInterrupt>[0]
+		| undefined;
 	let onRemoteSelectSessionHandler: ((sessionId: string, tabId?: string) => void) | undefined;
 	let onRemoteSelectTabHandler:
 		| ((
@@ -86,9 +136,12 @@ describe('useRemoteIntegration', () => {
 		  ) => void)
 		| undefined;
 	let onRemoteNewTabHandler:
-		| ((sessionId: string, responseChannel: string, background?: boolean) => void)
+		| ((sessionId: string, responseChannel: string, background?: boolean, tabId?: string) => void)
 		| undefined;
-	let onRemoteCloseTabHandler: ((sessionId: string, tabId: string) => void) | undefined;
+	let onRemoteCloseTabHandler:
+		| ((sessionId: string, tabId: string, responseChannel: string) => void)
+		| undefined;
+	let onRemoteReopenTabHandler: typeof onRemoteCloseTabHandler;
 	let onRemoteRenameTabHandler:
 		| ((
 				sessionId: string,
@@ -105,6 +158,28 @@ describe('useRemoteIntegration', () => {
 		| undefined;
 	let onRemoteSnoozeCommandHandler:
 		| ((request: Record<string, unknown>, responseChannel: string) => void)
+		| undefined;
+	let onRemoteClosedTabCommandHandler:
+		| ((request: Record<string, unknown>, responseChannel: string) => void)
+		| undefined;
+	let onRemoteMessagePinCommandHandler:
+		| ((request: Record<string, unknown>, responseChannel: string) => void)
+		| undefined;
+	const contextOpHandlers: Record<
+		string,
+		((request: Record<string, unknown>, responseChannel: string) => void) | undefined
+	> = {};
+	let onRemoteThroughputGaugeCommandHandler:
+		| ((request: Record<string, unknown>, responseChannel: string) => void)
+		| undefined;
+	let onRemoteAutoRunSteeringCommandHandler:
+		| ((request: Record<string, unknown>, responseChannel: string) => void)
+		| undefined;
+	let onRemoteDiffReviewCommandHandler:
+		| ((request: Record<string, unknown>, responseChannel: string) => void)
+		| undefined;
+	let onRemoteDesignPickCommandHandler:
+		| ((request: Record<string, unknown>) => Record<string, unknown>)
 		| undefined;
 	let onRemoteToggleBookmarkHandler: ((sessionId: string) => void) | undefined;
 	let onRequestMovementDesignerInspectionHandler:
@@ -123,7 +198,7 @@ describe('useRemoteIntegration', () => {
 		  ) => void)
 		| undefined;
 	let onRemoteNewAITabWithPromptHandler:
-		| ((sessionId: string, prompt: string, responseChannel: string, background?: boolean) => void)
+		| Parameters<typeof window.maestro.process.onRemoteNewAITabWithPrompt>[0]
 		| undefined;
 	let onRemoteEnqueueCommandHandler:
 		| ((
@@ -133,13 +208,26 @@ describe('useRemoteIntegration', () => {
 				inputMode?: 'ai' | 'terminal',
 				tabId?: string,
 				images?: string[],
-				background?: boolean
+				background?: boolean,
+				held?: boolean,
+				mentionRouting?: import('../../../shared/crossAgentContext').MentionRouting,
+				dispatchCallback?: boolean,
+				control?: import('../../../shared/pianola/pianola-dispatch').PianolaQueueControl,
+				turnOverrides?: import('../../../shared/maestro-lib/client/types').TurnOverrides,
+				agentText?: import('../../../shared/maestro-lib/client/types').TurnAgentText,
+				entryId?: string
 		  ) => void)
+		| undefined;
+	let onRemoteSetQueueItemPausedHandler:
+		| ((sessionId: string, itemId: string, paused: boolean, responseChannel: string) => void)
 		| undefined;
 	let onRemoteListQueueHandler:
 		| ((sessionId: string | undefined, responseChannel: string) => void)
 		| undefined;
 	let onRemoteRemoveQueueItemHandler:
+		| ((sessionId: string, itemId: string, responseChannel: string) => void)
+		| undefined;
+	let onRemoteSteerQueueItemHandler:
 		| ((sessionId: string, itemId: string, responseChannel: string) => void)
 		| undefined;
 	let onRemoteSetSettingHandler:
@@ -176,6 +264,7 @@ describe('useRemoteIntegration', () => {
 			onRemoteInterruptHandler = handler;
 			return () => {};
 		}),
+		sendRemoteInterruptResponse: vi.fn(),
 		onRemoteSelectSession: vi.fn().mockImplementation((handler) => {
 			onRemoteSelectSessionHandler = handler;
 			return () => {};
@@ -190,6 +279,12 @@ describe('useRemoteIntegration', () => {
 		}),
 		onRemoteCloseTab: vi.fn().mockImplementation((handler) => {
 			onRemoteCloseTabHandler = handler;
+			return () => {};
+		}),
+		sendRemoteCloseTabResponse: vi.fn(),
+		sendRemoteReopenTabResponse: vi.fn(),
+		onRemoteReopenTab: vi.fn().mockImplementation((handler) => {
+			onRemoteReopenTabHandler = handler;
 			return () => {};
 		}),
 		onRemoteRenameTab: vi.fn().mockImplementation((handler) => {
@@ -210,6 +305,50 @@ describe('useRemoteIntegration', () => {
 			return () => {};
 		}),
 		sendRemoteSnoozeCommandResponse: vi.fn(),
+		onRemoteClosedTabCommand: vi.fn().mockImplementation((handler) => {
+			onRemoteClosedTabCommandHandler = handler;
+			return () => {};
+		}),
+		sendRemoteClosedTabCommandResponse: vi.fn(),
+		onRemoteMessagePinCommand: vi.fn().mockImplementation((handler) => {
+			onRemoteMessagePinCommandHandler = handler;
+			return () => {};
+		}),
+		sendRemoteMessagePinCommandResponse: vi.fn(),
+		onRemoteSummarizeContext: vi.fn().mockImplementation((handler) => {
+			contextOpHandlers.compact = handler;
+			return () => {};
+		}),
+		sendRemoteSummarizeContextResponse: vi.fn(),
+		onRemoteMergeContext: vi.fn().mockImplementation((handler) => {
+			contextOpHandlers.merge = handler;
+			return () => {};
+		}),
+		sendRemoteMergeContextResponse: vi.fn(),
+		onRemoteTransferContext: vi.fn().mockImplementation((handler) => {
+			contextOpHandlers.transfer = handler;
+			return () => {};
+		}),
+		sendRemoteTransferContextResponse: vi.fn(),
+		onRemoteThroughputGaugeCommand: vi.fn().mockImplementation((handler) => {
+			onRemoteThroughputGaugeCommandHandler = handler;
+			return () => {};
+		}),
+		sendRemoteThroughputGaugeCommandResponse: vi.fn(),
+		onRemoteAutoRunSteeringCommand: vi.fn().mockImplementation((handler) => {
+			onRemoteAutoRunSteeringCommandHandler = handler;
+			return () => {};
+		}),
+		sendRemoteAutoRunSteeringCommandResponse: vi.fn(),
+		onRemoteDiffReviewCommand: vi.fn().mockImplementation((handler) => {
+			onRemoteDiffReviewCommandHandler = handler;
+			return () => {};
+		}),
+		sendRemoteDiffReviewCommandResponse: vi.fn(),
+		onRemoteDesignPickCommand: vi.fn().mockImplementation((handler) => {
+			onRemoteDesignPickCommandHandler = handler;
+			return () => {};
+		}),
 		onRemoteToggleBookmark: vi.fn().mockImplementation((handler) => {
 			onRemoteToggleBookmarkHandler = handler;
 			return () => {};
@@ -243,6 +382,16 @@ describe('useRemoteIntegration', () => {
 			return () => {};
 		}),
 		sendRemoteRemoveQueueItemResponse: vi.fn(),
+		onRemoteSteerQueueItem: vi.fn().mockImplementation((handler) => {
+			onRemoteSteerQueueItemHandler = handler;
+			return () => {};
+		}),
+		sendRemoteSteerQueueItemResponse: vi.fn(),
+		onRemoteSetQueueItemPaused: vi.fn().mockImplementation((handler) => {
+			onRemoteSetQueueItemPausedHandler = handler;
+			return () => {};
+		}),
+		sendRemoteSetQueueItemPausedResponse: vi.fn(),
 		onRemoteOpenFileTab: vi.fn().mockImplementation(() => {
 			return () => {};
 		}),
@@ -382,6 +531,10 @@ describe('useRemoteIntegration', () => {
 		sendRemoteGetGroupChatStateResponse: vi.fn(),
 		onRemoteStopGroupChat: vi.fn().mockReturnValue(() => {}),
 		sendRemoteStopGroupChatResponse: vi.fn(),
+		onRemoteArchiveGroupChat: vi.fn().mockReturnValue(() => {}),
+		sendRemoteArchiveGroupChatResponse: vi.fn(),
+		onRemoteSetGroupChatUnread: vi.fn().mockReturnValue(() => {}),
+		sendRemoteSetGroupChatUnreadResponse: vi.fn(),
 		onRemoteSendGroupChatMessage: vi.fn().mockReturnValue(() => {}),
 		sendRemoteSendGroupChatMessageResponse: vi.fn(),
 		onRemoteTriggerCueSubscription: vi.fn().mockImplementation(() => {
@@ -433,6 +586,7 @@ describe('useRemoteIntegration', () => {
 
 	const mockWeb = {
 		...window.maestro.web,
+		onLiteReady: vi.fn((_getReady: () => boolean) => () => {}),
 		broadcastTabsChange: vi.fn(),
 		broadcastSessionState: vi.fn(),
 	};
@@ -475,6 +629,7 @@ describe('useRemoteIntegration', () => {
 		onRemoteSelectTabHandler = undefined;
 		onRemoteNewTabHandler = undefined;
 		onRemoteCloseTabHandler = undefined;
+		onRemoteReopenTabHandler = undefined;
 		onRemoteRenameTabHandler = undefined;
 		onRemoteStarTabHandler = undefined;
 		onRemoteReorderTabHandler = undefined;
@@ -485,6 +640,8 @@ describe('useRemoteIntegration', () => {
 		onRemoteEnqueueCommandHandler = undefined;
 		onRemoteListQueueHandler = undefined;
 		onRemoteRemoveQueueItemHandler = undefined;
+		onRemoteSteerQueueItemHandler = undefined;
+		onRemoteSetQueueItemPausedHandler = undefined;
 		onRemoteNotifyToastHandler = undefined;
 		onRemoteMovementHandler = undefined;
 		onRequestMovementDesignerInspectionHandler = undefined;
@@ -492,9 +649,10 @@ describe('useRemoteIntegration', () => {
 		onRemoteSetSettingHandler = undefined;
 
 		// Reset zustand stores so cross-test state doesn't leak.
-		useSessionStore.setState({ sessions: [] });
+		useSessionStore.setState({ sessions: [], initialLoadComplete: false, sessionsReadOk: false });
 		useNotificationStore.setState({ toasts: [] });
 		useMovementStore.setState({ items: [], dismissedItems: [] });
+		getModalActions().setConcertoStageOpen(false);
 		useConcertoCreationActivityStore.setState({ tracks: [] });
 		clearConcertoDesignerFramesForTests();
 		clearDesktopAiTabSelections();
@@ -553,6 +711,17 @@ describe('useRemoteIntegration', () => {
 		};
 	};
 
+	it('reports host readiness only after initialization and a successful session read', () => {
+		const deps = createDeps({ sessions: [] });
+		renderHook(() => useRemoteIntegration(deps));
+		const probe = mockWeb.onLiteReady.mock.calls[0][0];
+		expect(probe()).toBe(false);
+		act(() => useSessionStore.setState({ initialLoadComplete: true }));
+		expect(probe()).toBe(false);
+		act(() => useSessionStore.setState({ sessionsReadOk: true }));
+		expect(probe()).toBe(true);
+	});
+
 	describe('active session broadcast', () => {
 		it('broadcasts active session when live mode is enabled', () => {
 			const deps = createDeps({ isLiveMode: true, activeSessionId: 'session-1' });
@@ -572,6 +741,69 @@ describe('useRemoteIntegration', () => {
 	});
 
 	describe('remote command handling', () => {
+		it('passes a managed existing-tab dispatch marker into the renderer send event', () => {
+			const session = createMockSession({ id: 'session-1', state: 'idle' });
+			const spy = vi.spyOn(window, 'dispatchEvent');
+			renderHook(() => useRemoteIntegration(createDeps({ sessions: [session] })));
+			act(() =>
+				onRemoteCommandHandler?.(
+					'session-1',
+					'work',
+					'ai',
+					'tab',
+					false,
+					undefined,
+					true,
+					undefined,
+					'reply',
+					'dispatch-id'
+				)
+			);
+			expect(spy).toHaveBeenCalledWith(
+				expect.objectContaining({
+					detail: expect.objectContaining({
+						tabId: 'tab',
+						receiptChannel: 'reply',
+						pianolaDispatchId: 'dispatch-id',
+					}),
+				})
+			);
+		});
+
+		it('carries a dispatch --routing into the maestro:remoteCommand event', () => {
+			const session = createMockSession({ id: 'session-1', state: 'idle' });
+			const deps = createDeps({ sessions: [session] });
+			const dispatchEventSpy = vi.spyOn(window, 'dispatchEvent');
+
+			renderHook(() => useRemoteIntegration(deps));
+
+			act(() => {
+				onRemoteCommandHandler?.(
+					'session-1',
+					'check with @Backend',
+					'ai',
+					undefined,
+					undefined,
+					undefined,
+					true,
+					'consult-first',
+					'receipt-1'
+				);
+			});
+
+			expect(dispatchEventSpy).toHaveBeenCalledWith(
+				expect.objectContaining({
+					type: 'maestro:remoteCommand',
+					detail: expect.objectContaining({
+						command: 'check with @Backend',
+						mentionRouting: 'consult-first',
+						receiptChannel: 'receipt-1',
+					}),
+				})
+			);
+			dispatchEventSpy.mockRestore();
+		});
+
 		it('dispatches maestro:remoteCommand event when command is received', () => {
 			const session = createMockSession({ id: 'session-1', state: 'idle' });
 			const deps = createDeps({ sessions: [session] });
@@ -697,7 +929,10 @@ describe('useRemoteIntegration', () => {
 			dispatchEventSpy.mockRestore();
 		});
 
-		it('ignores command when session is busy', () => {
+		it('forwards a command at a busy agent - the busy guard is per tab, downstream', () => {
+			// handleRemoteCommand resolves the target tab and refuses only a tab that
+			// is itself mid-turn. Refusing here on the agent-level state would block
+			// an idle tab just because a sibling tab is working.
 			const session = createMockSession({ id: 'session-1', state: 'busy' });
 			const deps = createDeps({ sessions: [session] });
 			const dispatchEventSpy = vi.spyOn(window, 'dispatchEvent');
@@ -705,11 +940,15 @@ describe('useRemoteIntegration', () => {
 			renderHook(() => useRemoteIntegration(deps));
 
 			act(() => {
-				onRemoteCommandHandler?.('session-1', 'test command', 'ai');
+				onRemoteCommandHandler?.('session-1', 'test command', 'ai', 'tab-1');
 			});
 
-			expect(deps.setActiveSessionId).not.toHaveBeenCalled();
-			expect(dispatchEventSpy).not.toHaveBeenCalled();
+			expect(dispatchEventSpy).toHaveBeenCalledWith(
+				expect.objectContaining({
+					type: 'maestro:remoteCommand',
+					detail: expect.objectContaining({ sessionId: 'session-1', tabId: 'tab-1' }),
+				})
+			);
 
 			dispatchEventSpy.mockRestore();
 		});
@@ -731,6 +970,7 @@ describe('useRemoteIntegration', () => {
 					undefined,
 					undefined,
 					undefined,
+					undefined,
 					'receipt-1'
 				);
 			});
@@ -739,32 +979,6 @@ describe('useRemoteIntegration', () => {
 				'receipt-1',
 				false,
 				'session-not-found'
-			);
-		});
-
-		it('rejects the delivery receipt when the session is busy', () => {
-			const session = createMockSession({ id: 'session-1', state: 'busy' });
-			const deps = createDeps({ sessions: [session] });
-
-			renderHook(() => useRemoteIntegration(deps));
-
-			act(() => {
-				onRemoteCommandHandler?.(
-					'session-1',
-					'test command',
-					'ai',
-					undefined,
-					undefined,
-					undefined,
-					undefined,
-					'receipt-2'
-				);
-			});
-
-			expect(window.maestro.process.sendRemoteCommandReceipt).toHaveBeenCalledWith(
-				'receipt-2',
-				false,
-				'session-busy'
 			);
 		});
 
@@ -780,6 +994,7 @@ describe('useRemoteIntegration', () => {
 					'session-1',
 					'test command',
 					'ai',
+					undefined,
 					undefined,
 					undefined,
 					undefined,
@@ -916,44 +1131,100 @@ describe('useRemoteIntegration', () => {
 	});
 
 	describe('remote interrupt handling', () => {
-		it('sends interrupt and sets session to idle', async () => {
-			const session = createMockSession({ id: 'session-1', state: 'busy', inputMode: 'ai' });
-			const deps = createDeps({ sessions: [session] });
+		// Every AI tab runs its turn as `{id}-ai-{tabId}`; the bare `{id}-ai` the
+		// listener used to signal is spawned by nothing, so a REST stop ended
+		// nothing while writing the agent idle.
+		const busyAgent = () => {
+			const tabA = createMockTab({ id: 'tab-a', state: 'busy' });
+			const tabB = createMockTab({ id: 'tab-b', state: 'busy' });
+			return createMockSession({
+				id: 'session-1',
+				state: 'busy',
+				busySource: 'ai',
+				inputMode: 'ai',
+				aiTabs: [tabA, tabB],
+				activeTabId: 'tab-a',
+			});
+		};
+
+		it('signals every busy tab by its per-tab process id when no tab is named', async () => {
+			const deps = createDeps({ sessions: [busyAgent()] });
 
 			renderHook(() => useRemoteIntegration(deps));
 
 			await act(async () => {
-				await onRemoteInterruptHandler?.('session-1');
+				await onRemoteInterruptHandler?.('session-1', undefined, 'interrupt-reply-1');
 			});
 
-			expect(mockProcess.interrupt).toHaveBeenCalledWith('session-1-ai');
+			expect(mockProcess.interrupt).toHaveBeenCalledWith('session-1-ai-tab-a');
+			expect(mockProcess.interrupt).toHaveBeenCalledWith('session-1-ai-tab-b');
+			expect(mockProcess.interrupt).not.toHaveBeenCalledWith('session-1-ai');
 			const updated = useSessionStore.getState().sessions.find((s) => s.id === 'session-1');
 			expect(updated?.state).toBe('idle');
+			expect(mockProcess.sendRemoteInterruptResponse).toHaveBeenCalledWith(
+				'interrupt-reply-1',
+				expect.objectContaining({
+					success: true,
+					sessionId: 'session-1',
+					tabId: null,
+					wasBusy: true,
+					stoppedTabIds: expect.arrayContaining(['tab-a', 'tab-b']),
+				})
+			);
 		});
 
-		it('ignores interrupt when session not found', async () => {
+		it('stops only the named tab and leaves the other turn running', async () => {
+			const deps = createDeps({ sessions: [busyAgent()] });
+
+			renderHook(() => useRemoteIntegration(deps));
+
+			await act(async () => {
+				await onRemoteInterruptHandler?.('session-1', 'tab-b', 'interrupt-reply-2');
+			});
+
+			expect(mockProcess.interrupt).toHaveBeenCalledWith('session-1-ai-tab-b');
+			expect(mockProcess.interrupt).not.toHaveBeenCalledWith('session-1-ai-tab-a');
+			const updated = useSessionStore.getState().sessions.find((s) => s.id === 'session-1');
+			expect(updated?.aiTabs.find((t) => t.id === 'tab-b')?.state).toBe('idle');
+			expect(updated?.aiTabs.find((t) => t.id === 'tab-a')?.state).toBe('busy');
+			expect(updated?.state).toBe('busy');
+			expect(mockProcess.sendRemoteInterruptResponse).toHaveBeenCalledWith(
+				'interrupt-reply-2',
+				expect.objectContaining({ success: true, tabId: 'tab-b', stoppedTabIds: ['tab-b'] })
+			);
+		});
+
+		it('answers AGENT_NOT_FOUND without signalling anything', async () => {
 			const deps = createDeps({ sessions: [] });
 
 			renderHook(() => useRemoteIntegration(deps));
 
 			await act(async () => {
-				await onRemoteInterruptHandler?.('nonexistent');
+				await onRemoteInterruptHandler?.('nonexistent', undefined, 'interrupt-reply-3');
 			});
 
 			expect(mockProcess.interrupt).not.toHaveBeenCalled();
+			expect(mockProcess.sendRemoteInterruptResponse).toHaveBeenCalledWith(
+				'interrupt-reply-3',
+				expect.objectContaining({ success: false, code: 'AGENT_NOT_FOUND' })
+			);
 		});
 
-		it('interrupts terminal process when session is in terminal mode', async () => {
-			const session = createMockSession({ id: 'session-1', state: 'busy', inputMode: 'terminal' });
+		it('reports an idle agent as nothing to stop', async () => {
+			const session = createMockSession({ id: 'session-1', state: 'idle', inputMode: 'ai' });
 			const deps = createDeps({ sessions: [session] });
 
 			renderHook(() => useRemoteIntegration(deps));
 
 			await act(async () => {
-				await onRemoteInterruptHandler?.('session-1');
+				await onRemoteInterruptHandler?.('session-1', undefined, 'interrupt-reply-4');
 			});
 
-			expect(mockProcess.interrupt).toHaveBeenCalledWith('session-1-terminal');
+			expect(mockProcess.interrupt).not.toHaveBeenCalled();
+			expect(mockProcess.sendRemoteInterruptResponse).toHaveBeenCalledWith(
+				'interrupt-reply-4',
+				expect.objectContaining({ success: true, wasBusy: false, interrupted: false })
+			);
 		});
 	});
 
@@ -990,6 +1261,34 @@ describe('useRemoteIntegration', () => {
 			expect(updated?.activeTabId).toBe('tab-2');
 		});
 
+		it('reveals a hidden tab when explicitly selecting its session and tab', () => {
+			const visible = createMockTab({ id: 'visible' });
+			const hidden = createMockTab({ id: 'triage', hidden: true });
+			const otherHidden = createMockTab({ id: 'consult', hidden: true });
+			const session = createMockSession({
+				id: 'session-1',
+				aiTabs: [visible, hidden, otherHidden],
+				activeTabId: visible.id,
+				unifiedTabOrder: [visible, hidden, otherHidden].map((tab) => ({
+					type: 'ai' as const,
+					id: tab.id,
+				})),
+			});
+			const deps = createDeps({ sessions: [session] });
+			renderHook(() => useRemoteIntegration(deps));
+
+			act(() => {
+				onRemoteSelectSessionHandler?.(session.id, hidden.id);
+			});
+
+			const updated = useSessionStore.getState().sessions[0];
+			expect(deps.setActiveSessionId).toHaveBeenCalledWith(session.id);
+			expect(updated.activeTabId).toBe(hidden.id);
+			expect(updated.aiTabs.find((tab) => tab.id === hidden.id)?.hidden).toBe(false);
+			expect(updated.aiTabs.find((tab) => tab.id === otherHidden.id)).toBe(otherHidden);
+			expect(buildUnifiedTabs(updated).map((tab) => tab.id)).toEqual([visible.id, hidden.id]);
+		});
+
 		it('ignores session selection when session not found', () => {
 			const deps = createDeps({ sessions: [] });
 
@@ -1001,9 +1300,50 @@ describe('useRemoteIntegration', () => {
 
 			expect(deps.setActiveSessionId).not.toHaveBeenCalled();
 		});
+
+		it('keeps the current tab when selecting an unknown tab', () => {
+			const session = createMockSession({
+				id: 'session-1',
+				inputMode: 'terminal',
+				activeTerminalTabId: 'terminal-1',
+			});
+			const deps = createDeps({ sessions: [session] });
+			renderHook(() => useRemoteIntegration(deps));
+
+			act(() => {
+				onRemoteSelectSessionHandler?.(session.id, 'missing-tab');
+			});
+
+			expect(useSessionStore.getState().sessions[0]).toBe(session);
+		});
 	});
 
 	describe('remote tab selection', () => {
+		it('reveals a hidden tab on explicit selection', () => {
+			const visible = createMockTab({ id: 'visible' });
+			const hidden = createMockTab({ id: 'triage', hidden: true });
+			const session = createMockSession({
+				id: 'session-1',
+				aiTabs: [visible, hidden],
+				activeTabId: visible.id,
+				unifiedTabOrder: [
+					{ type: 'ai', id: visible.id },
+					{ type: 'ai', id: hidden.id },
+				],
+			});
+			const deps = createDeps({ sessions: [session] });
+			renderHook(() => useRemoteIntegration(deps));
+
+			act(() => {
+				onRemoteSelectTabHandler?.(session.id, hidden.id);
+			});
+
+			const updated = useSessionStore.getState().sessions[0];
+			expect(updated.activeTabId).toBe(hidden.id);
+			expect(updated.aiTabs.find((tab) => tab.id === hidden.id)?.hidden).toBe(false);
+			expect(buildUnifiedTabs(updated).map((tab) => tab.id)).toEqual([visible.id, hidden.id]);
+		});
+
 		it('switches to tab within session', () => {
 			const tab = createMockTab({ id: 'tab-2' });
 			const session = createMockSession({
@@ -1059,6 +1399,61 @@ describe('useRemoteIntegration', () => {
 			expect(useSessionStore.getState().sessions[0].aiTabs[0].hasUnread).toBe(true);
 		});
 
+		it('keeps hidden tabs hidden and preserves selection during inventory sync', () => {
+			const visible = createMockTab({ id: 'visible' });
+			const hidden = createMockTab({ id: 'triage', hidden: true });
+			const session = createMockSession({
+				id: 'session-1',
+				aiTabs: [visible, hidden],
+				activeTabId: visible.id,
+			});
+			const deps = createDeps({ sessions: [session], activeSessionId: 'other-session' });
+			renderHook(() => useRemoteIntegration(deps));
+
+			act(() => {
+				onRemoteSelectTabHandler?.(session.id, hidden.id, [
+					{ ...visible, agentSessionId: null, name: null },
+					{ ...hidden, agentSessionId: null, name: null },
+				]);
+			});
+
+			const state = useSessionStore.getState();
+			expect(deps.setActiveSessionId).not.toHaveBeenCalled();
+			expect(state.activeSessionId).toBe('other-session');
+			expect(state.sessions[0].activeTabId).toBe(visible.id);
+			expect(state.sessions[0].aiTabs.find((tab) => tab.id === hidden.id)?.hidden).toBe(true);
+		});
+
+		// The snapshot carries tab states only, and the Left Bar dot and the
+		// Thinking pill read the AGENT's. A phone drew a tab mid-turn under a
+		// green "Ready" agent until something else happened to set it.
+		it('derives the agent state from the tab states the snapshot carries', () => {
+			const tab = createMockTab({ id: 'tab-1', state: 'idle' });
+			const session = createMockSession({
+				id: 'session-1',
+				state: 'idle',
+				aiTabs: [tab],
+				activeTabId: tab.id,
+			});
+			const deps = createDeps({ sessions: [session], activeSessionId: 'session-1' });
+			renderHook(() => useRemoteIntegration(deps));
+
+			act(() => {
+				onRemoteSelectTabHandler?.('session-1', 'tab-1', [
+					{ ...tab, state: 'busy', thinkingStartTime: 1234 },
+				]);
+			});
+			let updated = useSessionStore.getState().sessions[0];
+			expect(updated.state).toBe('busy');
+			expect(updated.busySource).toBe('ai');
+
+			act(() => {
+				onRemoteSelectTabHandler?.('session-1', 'tab-1', [{ ...tab, state: 'idle' }]);
+			});
+			updated = useSessionStore.getState().sessions[0];
+			expect(updated.state).toBe('idle');
+		});
+
 		it('reconciles the complete desktop tab inventory without discarding local transcripts', () => {
 			const existingLogs: AITab['logs'] = [
 				{ id: 'kept-1', timestamp: 1, source: 'stdout', text: 'kept transcript' },
@@ -1098,7 +1493,7 @@ describe('useRemoteIntegration', () => {
 						agentSessionId: null,
 						name: 'New desktop tab',
 						starred: false,
-						inputValue: '',
+						inputValue: 'private desktop draft',
 						createdAt: 1700000001000,
 						state: 'idle',
 					},
@@ -1115,15 +1510,53 @@ describe('useRemoteIntegration', () => {
 			});
 			expect(updated?.aiTabs[1]).toMatchObject({
 				id: 'tab-2',
+				inputValue: '',
 				logs: [],
 				stagedImages: [],
 				saveToHistory: true,
 				showThinking: 'off',
 			});
+			expect(updated?.deferredContent?.tabIds).toEqual(['tab-2']);
 			expect(updated?.activeTabId).toBe('tab-1');
 			expect(updated?.unifiedTabOrder).toEqual([
 				{ type: 'ai', id: 'tab-1' },
 				{ type: 'ai', id: 'tab-2' },
+			]);
+		});
+
+		it('preserves a client-only active wizard when the host inventory omits it', () => {
+			const host = createMockTab({ id: 'host' });
+			const wizard = createMockTab({
+				id: 'local-wizard',
+				inputValue: 'unfinished draft',
+				wizardState: {
+					isActive: true,
+					conversationHistory: [{ role: 'user', text: 'unfinished wizard' }],
+				} as AITab['wizardState'],
+			});
+			const stale = createMockTab({ id: 'removed-on-host' });
+			const session = createMockSession({
+				id: 'session-1',
+				aiTabs: [host, wizard, stale],
+				activeTabId: wizard.id,
+				unifiedTabOrder: [
+					{ type: 'ai', id: wizard.id },
+					{ type: 'ai', id: host.id },
+					{ type: 'ai', id: stale.id },
+				],
+			});
+			const deps = createDeps({ sessions: [session], activeSessionId: session.id });
+			renderHook(() => useRemoteIntegration(deps));
+			act(() =>
+				onRemoteSelectTabHandler?.(session.id, host.id, [{ ...host, name: 'Renamed on host' }])
+			);
+			const current = useSessionStore.getState().sessions[0];
+			expect(current.aiTabs.map((tab) => tab.id)).toEqual([host.id, wizard.id]);
+			expect(current.aiTabs.find((tab) => tab.id === wizard.id)).toEqual(wizard);
+			expect(current.activeTabId).toBe(wizard.id);
+			expect(current.unifiedTabOrder).toEqual([
+				{ type: 'ai', id: wizard.id },
+				{ type: 'ai', id: host.id },
 			]);
 		});
 
@@ -1190,6 +1623,39 @@ describe('useRemoteIntegration', () => {
 		});
 	});
 
+	describe('remote new tab under a requested id (R15)', () => {
+		it('takes the id a Federation client drew the tab under, and makes no second tab when that id is taken (R25)', () => {
+			const session = createMockSession({ id: 'session-1' });
+			const takenId = session.aiTabs[0].id;
+			renderHook(() => useRemoteIntegration(createDeps({ sessions: [session] })));
+
+			act(() => {
+				onRemoteNewTabHandler?.('session-1', 'chan-1', true, 'drawn-here-1');
+			});
+			expect(mockProcess.sendRemoteNewTabResponse).toHaveBeenCalledWith('chan-1', {
+				tabId: 'drawn-here-1',
+			});
+
+			const count = useSessionStore.getState().sessions[0].aiTabs.length;
+			// The same request again (its answer was lost), and an id a tab already has: the tab
+			// under that id is answered, and no second tab is made.
+			act(() => {
+				onRemoteNewTabHandler?.('session-1', 'chan-2', true, 'drawn-here-1');
+				onRemoteNewTabHandler?.('session-1', 'chan-3', true, takenId);
+			});
+			const tabs = useSessionStore.getState().sessions[0].aiTabs;
+			expect(tabs).toHaveLength(count);
+			expect(tabs.filter((tab) => tab.id === takenId)).toHaveLength(1);
+			expect(tabs.filter((tab) => tab.id === 'drawn-here-1')).toHaveLength(1);
+			expect(mockProcess.sendRemoteNewTabResponse).toHaveBeenCalledWith('chan-2', {
+				tabId: 'drawn-here-1',
+			});
+			expect(mockProcess.sendRemoteNewTabResponse).toHaveBeenCalledWith('chan-3', {
+				tabId: takenId,
+			});
+		});
+	});
+
 	describe('remote cross-agent ask', () => {
 		it('forwards the consult and answers the response channel with the result', async () => {
 			const deps = createDeps({ sessions: [createMockSession({ id: 'session-1' })] });
@@ -1248,7 +1714,8 @@ describe('useRemoteIntegration', () => {
 
 	describe('remote agent delegation', () => {
 		it('marks a CLI dispatch in the delegating tab, never the target', () => {
-			const callerTab = createMockTab({ id: 'caller-tab', logs: [] });
+			// Only a mid-turn tab can claim a delegation (resolveDelegationSourceTab).
+			const callerTab = createMockTab({ id: 'caller-tab', logs: [], state: 'busy' });
 			const caller = createMockSession({
 				id: 'maestro',
 				aiTabs: [callerTab],
@@ -1282,6 +1749,666 @@ describe('useRemoteIntegration', () => {
 	});
 
 	describe('remote new AI tab with prompt', () => {
+		describe('Grok new-tab command producer', () => {
+			beforeEach(() => {
+				window.maestro.agents = {
+					...window.maestro.agents,
+					getConfig: vi.fn().mockResolvedValue({}),
+					discoverSlashCommands: vi.fn().mockResolvedValue({
+						status: 'discovered',
+						commands: [{ name: 'advertised', description: 'Native action', kind: 'skill' }],
+						binding: {
+							route: 'grok-acp',
+							sessionId: 'existing-native',
+							agentVersion: '1.0.70',
+							processGeneration: 'process-a',
+							configGeneration: 'config-a',
+							catalogRevision: 1,
+							observedAt: Date.now(),
+						},
+					}),
+				};
+			});
+
+			it.each(
+				(['idle', 'busy'] as const).flatMap((state) =>
+					['/persisted', '/advertised', '/login', '/unknown'].map((command) => ({ state, command }))
+				)
+			)(
+				'refuses $command on a $state agent before creating or borrowing a conversation',
+				async ({ state, command }) => {
+					const tab = createMockTab({ id: 'existing-tab', agentSessionId: 'existing-native' });
+					const session = createMockSession({
+						id: 'grok-agent',
+						toolType: 'grok',
+						state,
+						aiTabs: [tab],
+						activeTabId: tab.id,
+						agentCommands: [
+							{ command: '/persisted', description: 'Old body', prompt: 'Never expand me' },
+						],
+					});
+					const deps = createDeps({ sessions: [session], activeSessionId: 'other-agent' });
+					const dispatch = vi.spyOn(window, 'dispatchEvent');
+					try {
+						renderHook(() => useRemoteIntegration(deps));
+						await act(async () => {
+							onRemoteNewAITabWithPromptHandler?.(
+								session.id,
+								`  ${command}\tprivate arguments`,
+								'grok-refused',
+								true
+							);
+						});
+						expect(
+							mockProcess.sendRemoteNewAITabWithPromptResponse
+						).toHaveBeenCalledExactlyOnceWith('grok-refused', {
+							success: false,
+							error:
+								'Grok native slash commands require discovery for this conversation. No command was sent.',
+						});
+						expect(useSessionStore.getState().sessions[0]).toBe(session);
+						expect(session.aiTabs).toEqual([tab]);
+						expect(session.executionQueue).toHaveLength(0);
+						expect(window.maestro.agents.discoverSlashCommands).not.toHaveBeenCalled();
+						expect(window.maestro.process.spawn).not.toHaveBeenCalled();
+						expect(dispatch).not.toHaveBeenCalledWith(
+							expect.objectContaining({ type: 'maestro:remoteCommand' })
+						);
+						expect(deps.setActiveSessionId).not.toHaveBeenCalled();
+					} finally {
+						dispatch.mockRestore();
+					}
+				}
+			);
+
+			it.each(
+				(['idle', 'busy'] as const).flatMap((state) =>
+					(
+						[
+							['customAICommandsRef', '', '\t'],
+							['speckitCommandsRef', 'Spec $ARGUMENTS', '\n'],
+							['openspecCommandsRef', 'Open $ARGUMENTS', ' '],
+							['bmadCommandsRef', 'BMAD $ARGUMENTS', '\t'],
+						] as const
+					).map(([source, prompt, separator]) => ({ state, source, prompt, separator }))
+				)
+			)(
+				'queues $source on a $state Grok agent with literal arguments and a fresh native identity',
+				async ({ state, source, prompt, separator }) => {
+					const tab = createMockTab({
+						id: 'existing-tab',
+						agentSessionId: 'existing-native',
+						nativeSessionBinding: {
+							version: 1,
+							state: 'bound',
+							provider: 'grok',
+							nativeSessionId: 'existing-native',
+							accountRef: 'grok:fixture-account-a',
+							host: { kind: 'local', identity: 'fixture-host-a' },
+							cwd: '/fixtures/project',
+						},
+					});
+					const session = createMockSession({
+						id: 'grok-agent',
+						toolType: 'grok',
+						state,
+						aiTabs: [tab],
+						activeTabId: tab.id,
+						agentSessionId: 'legacy-native',
+						customEnvVars: { GROK_HOME: '/fixtures/account-a' },
+						agentCommands: [
+							{
+								command: '/advertised',
+								description: 'Native collision',
+								prompt: 'Never expand native',
+							},
+						],
+					});
+					const macro = { command: '/advertised', description: 'Explicit macro', prompt };
+					const deps = {
+						...createDeps({ sessions: [session], activeSessionId: 'other-agent' }),
+						[source]: { current: [macro] },
+					};
+					const args = '$& $$ $` $\' {{AGENT_NAME}} "quoted"\nnext';
+					const dispatch = vi.spyOn(window, 'dispatchEvent');
+					try {
+						renderHook(() => useRemoteIntegration(deps));
+						await act(async () => {
+							onRemoteNewAITabWithPromptHandler?.(
+								session.id,
+								` /advertised${separator}${args} `,
+								'grok-queued',
+								true,
+								true
+							);
+						});
+						const updated = useSessionStore.getState().sessions[0];
+						const created = updated.aiTabs.at(-1)!;
+						expect(updated.aiTabs).toHaveLength(2);
+						expect(created.id).not.toBe(tab.id);
+						expect(created).toMatchObject({ agentSessionId: null, logs: [], hidden: true });
+						expect(created.nativeSessionBinding).toBeUndefined();
+						expect(updated.aiTabs[0]).toBe(tab);
+						expect(updated.activeTabId).toBe(tab.id);
+						expect(updated.customEnvVars).toEqual(session.customEnvVars);
+						expect(updated.executionQueue).toHaveLength(1);
+						expect(updated.executionQueue[0]).toMatchObject({
+							type: 'command',
+							command: '/advertised',
+							commandArgs: args,
+							tabId: created.id,
+							commandScope: { provider: 'grok' },
+						});
+						expect(updated.executionQueue[0].text).toBeUndefined();
+						expect(macro.prompt).toBe(prompt);
+						expect(
+							mockProcess.sendRemoteNewAITabWithPromptResponse
+						).toHaveBeenCalledExactlyOnceWith('grok-queued', {
+							success: true,
+							tabId: created.id,
+							queued: true,
+						});
+						expect(window.maestro.agents.discoverSlashCommands).not.toHaveBeenCalled();
+						expect(window.maestro.process.spawn).not.toHaveBeenCalled();
+						expect(dispatch).not.toHaveBeenCalledWith(
+							expect.objectContaining({ type: 'maestro:remoteCommand' })
+						);
+						expect(deps.setActiveSessionId).not.toHaveBeenCalled();
+					} finally {
+						dispatch.mockRestore();
+					}
+				}
+			);
+
+			it.each(['removed tab', 'switched provider'] as const)(
+				'reports a failed delivery when creation synchronously encounters a %s',
+				(change) => {
+					const session = createMockSession({ id: 'grok-agent', toolType: 'grok' });
+					const deps = {
+						...createDeps({ sessions: [session] }),
+						customAICommandsRef: {
+							current: [{ command: '/macro', description: 'Macro', prompt: 'Work' }],
+						},
+					};
+					const dispatch = vi.spyOn(window, 'dispatchEvent');
+					let createdId: string | undefined;
+					const unsubscribe = useSessionStore.subscribe(({ sessions }) => {
+						const current = sessions[0];
+						if (createdId || current.aiTabs.length !== 2) return;
+						createdId = current.aiTabs.at(-1)!.id;
+						useSessionStore.setState({
+							sessions: [
+								{
+									...current,
+									...(change === 'removed tab'
+										? { aiTabs: [current.aiTabs[0]] }
+										: { toolType: 'codex' as const }),
+								},
+							],
+						});
+					});
+					try {
+						renderHook(() => useRemoteIntegration(deps));
+						act(() => {
+							onRemoteNewAITabWithPromptHandler?.(
+								session.id,
+								'/macro literal',
+								'grok-changed',
+								true
+							);
+						});
+						expect(createdId).toBeDefined();
+						expect(
+							mockProcess.sendRemoteNewAITabWithPromptResponse
+						).toHaveBeenCalledExactlyOnceWith('grok-changed', {
+							success: false,
+							tabId: createdId,
+							error: 'The new tab target changed before the prompt could be delivered',
+						});
+						expect(useSessionStore.getState().sessions[0].executionQueue).toHaveLength(0);
+						expect(window.maestro.process.spawn).not.toHaveBeenCalled();
+						expect(dispatch).not.toHaveBeenCalledWith(
+							expect.objectContaining({ type: 'maestro:remoteCommand' })
+						);
+						expect(deps.setActiveSessionId).not.toHaveBeenCalled();
+					} finally {
+						unsubscribe();
+						dispatch.mockRestore();
+					}
+				}
+			);
+		});
+
+		it('refuses supervised mention routing before creating or releasing a tab', async () => {
+			const deps = createDeps({ sessions: [createMockSession({ id: 'session-1' })] });
+			vi.mocked(planCrossAgentMentions).mockReturnValueOnce({ suppressLocal: true } as never);
+			renderHook(() => useRemoteIntegration(deps));
+			const before = useSessionStore.getState().sessions[0].aiTabs.length;
+			await act(async () => {
+				await onRemoteNewAITabWithPromptHandler?.(
+					'session-1',
+					'@Peer inspect',
+					'mention-refused',
+					true,
+					false,
+					undefined,
+					{ phase: 'release', dispatchId: 'held-mention', tabId: 'held-tab' }
+				);
+			});
+			expect(window.maestro.process.sendRemoteNewAITabWithPromptResponse).toHaveBeenCalledWith(
+				'mention-refused',
+				{ success: false, error: 'DispatchMentionRoutingUnavailable' }
+			);
+			expect(useSessionStore.getState().sessions[0].aiTabs).toHaveLength(before);
+		});
+
+		it('prepares and persists an empty exact tab, then releases once without moving focus', async () => {
+			const session = createMockSession({ id: 'session-1', state: 'idle' });
+			const deps = createDeps({ sessions: [session], activeSessionId: 'other-session' });
+			const dispatchEventSpy = vi.spyOn(window, 'dispatchEvent');
+			const persist = vi.spyOn(window.maestro.sessions, 'setMany').mockResolvedValue(true);
+			renderHook(() => useRemoteIntegration(deps));
+			const control = { phase: 'prepare' as const, dispatchId: 'host-dispatch', tabId: 'host-tab' };
+			await act(async () => {
+				await onRemoteNewAITabWithPromptHandler?.(
+					'session-1',
+					'',
+					'prepare',
+					true,
+					false,
+					undefined,
+					control
+				);
+			});
+			expect(persist).toHaveBeenCalledOnce();
+			expect(
+				useSessionStore.getState().sessions[0].aiTabs.find((t) => t.id === 'host-tab')?.logs
+			).toEqual([]);
+			expect(
+				dispatchEventSpy.mock.calls.some(([event]) => event.type === 'maestro:remoteCommand')
+			).toBe(false);
+			expect(mockProcess.sendRemoteNewAITabWithPromptResponse).toHaveBeenCalledWith('prepare', {
+				success: true,
+				tabId: 'host-tab',
+			});
+			await act(async () => {
+				await onRemoteNewAITabWithPromptHandler?.(
+					'session-1',
+					'Hello',
+					'release',
+					true,
+					false,
+					undefined,
+					{ ...control, phase: 'release' }
+				);
+			});
+			await act(async () => {
+				await onRemoteNewAITabWithPromptHandler?.(
+					'session-1',
+					'Hello',
+					'duplicate',
+					true,
+					false,
+					undefined,
+					{ ...control, phase: 'release' }
+				);
+			});
+			expect(
+				dispatchEventSpy.mock.calls.filter(([event]) => event.type === 'maestro:remoteCommand')
+			).toHaveLength(1);
+			expect(dispatchEventSpy).toHaveBeenCalledWith(
+				expect.objectContaining({
+					type: 'maestro:remoteCommand',
+					detail: expect.objectContaining({
+						tabId: 'host-tab',
+						pianolaDispatchId: 'host-dispatch',
+					}),
+				})
+			);
+			expect(useSessionStore.getState().activeSessionId).toBe('other-session');
+		});
+		it('refuses a managed release while the agent is coming home, and keeps it retryable (#2199)', async () => {
+			const session = createMockSession({
+				id: 'session-1',
+				state: 'idle',
+				liftedTo: { peer: 'build-box', agentId: 'host-1', at: 1 },
+			} as Partial<Session>);
+			const deps = createDeps({ sessions: [session], activeSessionId: 'other-session' });
+			const dispatchEventSpy = vi.spyOn(window, 'dispatchEvent');
+			vi.spyOn(window.maestro.sessions, 'setMany').mockResolvedValue(true);
+			renderHook(() => useRemoteIntegration(deps));
+			const control = { phase: 'prepare' as const, dispatchId: 'come-home', tabId: 'host-tab' };
+			const send = (channel: string, phase: 'prepare' | 'release') =>
+				act(async () => {
+					await onRemoteNewAITabWithPromptHandler?.(
+						'session-1',
+						phase === 'prepare' ? '' : 'Hello',
+						channel,
+						true,
+						false,
+						undefined,
+						{ ...control, phase }
+					);
+				});
+			const remoteCommands = () =>
+				dispatchEventSpy.mock.calls.filter(([event]) => event.type === 'maestro:remoteCommand');
+			await send('prepare', 'prepare');
+			await send('held', 'release');
+			expect(mockProcess.sendRemoteNewAITabWithPromptResponse).toHaveBeenCalledWith('held', {
+				success: false,
+				error: 'DispatchTargetUnavailable',
+			});
+			expect(remoteCommands()).toHaveLength(0);
+			// Home: the same release goes through, it was never recorded as released.
+			act(() => {
+				useSessionStore.setState({
+					sessions: useSessionStore
+						.getState()
+						.sessions.map((s) => ({ ...s, liftedTo: undefined }) as Session),
+				});
+			});
+			await send('home', 'release');
+			expect(mockProcess.sendRemoteNewAITabWithPromptResponse).toHaveBeenCalledWith('home', {
+				success: true,
+				tabId: 'host-tab',
+			});
+			expect(remoteCommands()).toHaveLength(1);
+		});
+		it('keeps a prepared tab empty when persistence fails', async () => {
+			const deps = createDeps({ sessions: [createMockSession({ id: 'session-1' })] });
+			const dispatchEventSpy = vi.spyOn(window, 'dispatchEvent');
+			vi.spyOn(window.maestro.sessions, 'setMany').mockResolvedValue(false);
+			renderHook(() => useRemoteIntegration(deps));
+			await act(async () => {
+				await onRemoteNewAITabWithPromptHandler?.(
+					'session-1',
+					'',
+					'prepare-failed',
+					true,
+					false,
+					undefined,
+					{ phase: 'prepare', dispatchId: 'host-dispatch', tabId: 'host-tab' }
+				);
+			});
+			expect(mockProcess.sendRemoteNewAITabWithPromptResponse).toHaveBeenCalledWith(
+				'prepare-failed',
+				{ success: false, error: 'DispatchTabPersistenceFailed' }
+			);
+			expect(
+				dispatchEventSpy.mock.calls.some(([event]) => event.type === 'maestro:remoteCommand')
+			).toBe(false);
+		});
+
+		it.each(['idle', 'busy'] as const)(
+			'creates a visible background tab on a %s agent without moving the view',
+			(state) => {
+				const session = createMockSession({
+					id: 'session-1',
+					state,
+					inputMode: 'terminal',
+					activeFileTabId: 'file-1',
+					activeBrowserTabId: 'browser-1',
+					activeTerminalTabId: 'terminal-1',
+				});
+				const deps = createDeps({ sessions: [session], activeSessionId: 'other-session' });
+				renderHook(() => useRemoteIntegration(deps));
+
+				act(() => {
+					onRemoteNewAITabWithPromptHandler?.('session-1', 'Hello', 'chan-visible', true, false);
+				});
+
+				const updated = useSessionStore.getState().sessions[0];
+				const newTab = updated.aiTabs.at(-1)!;
+				expect(newTab.hidden).not.toBe(true);
+				expect(buildUnifiedTabs(updated).map((tab) => tab.id)).toContain(newTab.id);
+				expect(updated.unifiedTabOrder).toContainEqual({ type: 'ai', id: newTab.id });
+				expect(updated).toMatchObject({
+					activeTabId: session.activeTabId,
+					activeFileTabId: 'file-1',
+					activeBrowserTabId: 'browser-1',
+					activeTerminalTabId: 'terminal-1',
+					inputMode: 'terminal',
+				});
+				expect(useSessionStore.getState().activeSessionId).toBe('other-session');
+				expect(deps.setActiveSessionId).not.toHaveBeenCalled();
+				// A fresh tab runs its own turn beside a busy one; nothing is queued.
+				expect(updated.executionQueue).toHaveLength(0);
+			}
+		);
+
+		it('forwards a dispatch --routing to the remote-command path on a busy agent', () => {
+			const session = createMockSession({ id: 'session-1', state: 'busy', executionQueue: [] });
+			useSessionStore.setState({ sessions: [session] });
+			const dispatchEventSpy = vi.spyOn(window, 'dispatchEvent');
+			renderHook(() => useRemoteIntegration(createDeps({ sessions: [session] })));
+
+			act(() => {
+				onRemoteNewAITabWithPromptHandler?.(
+					'session-1',
+					'then tell @Reviewer',
+					'chan-route',
+					true,
+					true,
+					'parallel'
+				);
+			});
+
+			const updated = useSessionStore.getState().sessions[0];
+			expect(updated.executionQueue).toHaveLength(0);
+			expect(dispatchEventSpy).toHaveBeenCalledWith(
+				expect.objectContaining({
+					type: 'maestro:remoteCommand',
+					detail: expect.objectContaining({
+						command: 'then tell @Reviewer',
+						tabId: updated.aiTabs.at(-1)!.id,
+						mentionRouting: 'parallel',
+					}),
+				})
+			);
+			dispatchEventSpy.mockRestore();
+		});
+
+		it('forwards a dispatch --routing to the remote-command path on an idle agent', () => {
+			const session = createMockSession({ id: 'session-1', state: 'idle' });
+			const dispatchEventSpy = vi.spyOn(window, 'dispatchEvent');
+			renderHook(() => useRemoteIntegration(createDeps({ sessions: [session] })));
+
+			act(() => {
+				onRemoteNewAITabWithPromptHandler?.(
+					'session-1',
+					'@Reviewer look',
+					'chan-route-idle',
+					true,
+					true,
+					'only'
+				);
+			});
+
+			expect(dispatchEventSpy).toHaveBeenCalledWith(
+				expect.objectContaining({
+					type: 'maestro:remoteCommand',
+					detail: expect.objectContaining({ command: '@Reviewer look', mentionRouting: 'only' }),
+				})
+			);
+			dispatchEventSpy.mockRestore();
+		});
+
+		it('refuses terminal targets before creating a tab', () => {
+			const session = createMockSession({ id: 'terminal-agent', toolType: 'terminal' });
+			const deps = createDeps({ sessions: [session] });
+			renderHook(() => useRemoteIntegration(deps));
+
+			act(() => {
+				onRemoteNewAITabWithPromptHandler?.('terminal-agent', '/triage', 'chan-terminal', true);
+			});
+
+			expect(useSessionStore.getState().sessions[0]).toBe(session);
+			expect(deps.setActiveSessionId).not.toHaveBeenCalled();
+			expect(mockProcess.sendRemoteNewAITabWithPromptResponse).toHaveBeenCalledWith(
+				'chan-terminal',
+				{ success: false, error: expect.stringContaining('terminal') }
+			);
+		});
+
+		it('drains an idle project command into its background tab with arguments expanded', async () => {
+			const session = createMockSession({
+				id: 'session-1',
+				state: 'idle',
+				isGitRepo: false,
+				agentCommands: [
+					{ command: '/triage', description: 'Triage issues', prompt: 'Triage $ARGUMENTS' },
+				],
+			});
+			const deps = createDeps({ sessions: [session], activeSessionId: 'other-session' });
+			useSessionStore.setState({ sessionsLoaded: true });
+			vi.mocked(window.maestro.agents.get).mockResolvedValueOnce({
+				command: 'claude',
+				args: [],
+			} as Awaited<ReturnType<typeof window.maestro.agents.get>>);
+			const { unmount } = renderHook(() => {
+				useRemoteIntegration(deps);
+				useQueueProcessing({
+					conductorProfile: '',
+					customAICommandsRef: { current: [] },
+					speckitCommandsRef: { current: [] },
+					openspecCommandsRef: { current: [] },
+				});
+			});
+
+			act(() => {
+				onRemoteNewAITabWithPromptHandler?.('session-1', '/triage issue 123', 'chan-drain', true);
+			});
+			const created = useSessionStore.getState().sessions[0];
+			const newTabId = created.aiTabs[created.aiTabs.length - 1].id;
+
+			await waitFor(() =>
+				expect(window.maestro.process.spawn).toHaveBeenCalledWith(
+					expect.objectContaining({
+						sessionId: `session-1-ai-${newTabId}`,
+						prompt: 'Triage issue 123',
+					})
+				)
+			);
+			const updated = useSessionStore.getState().sessions[0];
+			expect(updated.activeTabId).toBe(session.activeTabId);
+			expect(updated.executionQueue).toHaveLength(0);
+			expect(updated.aiTabs.find((tab) => tab.id === newTabId)?.logs[0]).toMatchObject({
+				aiCommand: { command: '/triage' },
+				text: 'Triage issue 123',
+			});
+			unmount();
+			useSessionStore.setState({ sessionsLoaded: false });
+		});
+
+		it.each(['idle', 'busy'] as const)(
+			'queues project slash commands with arguments on a %s agent without changing focus',
+			(state) => {
+				const session = createMockSession({
+					id: 'session-1',
+					state,
+					agentCommands: [
+						{ command: '/triage', description: 'Triage issues', prompt: 'Triage $ARGUMENTS' },
+					],
+				});
+				const deps = createDeps({ sessions: [session], activeSessionId: 'other-session' });
+				renderHook(() => useRemoteIntegration(deps));
+
+				act(() => {
+					onRemoteNewAITabWithPromptHandler?.('session-1', '/triage issue 123', 'chan-slash', true);
+				});
+
+				const updated = useSessionStore.getState().sessions[0];
+				const newTab = updated.aiTabs[updated.aiTabs.length - 1];
+				expect(updated.executionQueue).toHaveLength(1);
+				expect(updated.executionQueue[0]).toMatchObject({
+					type: 'command',
+					command: '/triage',
+					commandArgs: 'issue 123',
+					tabId: newTab.id,
+				});
+				expect(updated.activeTabId).toBe(session.activeTabId);
+				expect(updated.unifiedTabOrder).toContainEqual({ type: 'ai', id: newTab.id });
+				expect(deps.setActiveSessionId).not.toHaveBeenCalled();
+				expect(mockProcess.sendRemoteNewAITabWithPromptResponse).toHaveBeenCalledWith(
+					'chan-slash',
+					{ success: true, tabId: newTab.id, queued: true }
+				);
+			}
+		);
+
+		it.each(['idle', 'busy'] as const)('queues custom slash commands on a %s agent', (state) => {
+			const session = createMockSession({ id: 'session-1', state });
+			const deps = {
+				...createDeps({ sessions: [session] }),
+				customAICommandsRef: {
+					current: [{ command: '/triage', description: 'Triage', prompt: 'Triage $ARGUMENTS' }],
+				},
+			};
+			renderHook(() => useRemoteIntegration(deps));
+
+			act(() => {
+				onRemoteNewAITabWithPromptHandler?.('session-1', '/triage 123', 'chan-custom', true);
+			});
+
+			expect(useSessionStore.getState().sessions[0].executionQueue[0]).toMatchObject({
+				type: 'command',
+				command: '/triage',
+				commandArgs: '123',
+			});
+		});
+
+		it('forwards provider commands without a prompt as literal input on an idle agent', () => {
+			const session = createMockSession({
+				id: 'session-1',
+				state: 'idle',
+				agentCommands: [{ command: '/compact', description: 'Compact context', prompt: '' }],
+			});
+			const deps = createDeps({ sessions: [session] });
+			const dispatchEventSpy = vi.spyOn(window, 'dispatchEvent');
+			renderHook(() => useRemoteIntegration(deps));
+
+			act(() => {
+				onRemoteNewAITabWithPromptHandler?.('session-1', '/compact', 'chan-native', true);
+			});
+
+			expect(useSessionStore.getState().sessions[0].executionQueue).toHaveLength(0);
+			expect(dispatchEventSpy).toHaveBeenCalledWith(
+				expect.objectContaining({
+					type: 'maestro:remoteCommand',
+					detail: expect.objectContaining({ command: '/compact', literalPrompt: true }),
+				})
+			);
+			dispatchEventSpy.mockRestore();
+		});
+
+		it.each(['/compact', '/unknown'])(
+			'forwards %s as literal input into the new tab even when the agent is busy',
+			(command) => {
+				const session = createMockSession({
+					id: 'session-1',
+					state: 'busy',
+					agentCommands: [{ command: '/compact', description: 'Compact context', prompt: '' }],
+				});
+				const deps = createDeps({ sessions: [session] });
+				const dispatchEventSpy = vi.spyOn(window, 'dispatchEvent');
+				renderHook(() => useRemoteIntegration(deps));
+
+				act(() => {
+					onRemoteNewAITabWithPromptHandler?.('session-1', command, 'chan-literal', true);
+				});
+
+				expect(useSessionStore.getState().sessions[0].executionQueue).toHaveLength(0);
+				expect(dispatchEventSpy).toHaveBeenCalledWith(
+					expect.objectContaining({
+						type: 'maestro:remoteCommand',
+						detail: expect.objectContaining({ command, literalPrompt: true }),
+					})
+				);
+				dispatchEventSpy.mockRestore();
+			}
+		);
+
 		it('creates tab, dispatches remoteCommand, and acks true with the new tab id on idle session', () => {
 			const session = createMockSession({ id: 'session-1', state: 'idle' });
 			const originalTabCount = session.aiTabs.length;
@@ -1345,8 +2472,11 @@ describe('useRemoteIntegration', () => {
 			dispatchEventSpy.mockRestore();
 		});
 
-		it('creates the tab and QUEUES the prompt when the agent is busy (#1602)', () => {
-			const tab = createMockTab({ id: 'tab-1' });
+		it('creates the tab and RUNS the prompt now when another tab is busy (#1602)', () => {
+			// A fresh tab is never mid-turn, so a busy agent is neither a refusal
+			// (#1602) nor a reason to queue: the turn starts in the new tab beside
+			// the one already running, the same as a new desktop tab.
+			const tab = createMockTab({ id: 'tab-1', state: 'busy' });
 			const session = createMockSession({ id: 'session-1', state: 'busy', aiTabs: [tab] });
 			const originalTabCount = session.aiTabs.length;
 			const deps = createDeps({ sessions: [session] });
@@ -1358,26 +2488,19 @@ describe('useRemoteIntegration', () => {
 				onRemoteNewAITabWithPromptHandler?.('session-1', 'Hello', 'chan-busy', true);
 			});
 
-			// A busy AGENT cannot start a second turn, but the tab is still
-			// created and the prompt waits in the execution queue instead of
-			// being dropped.
 			const updated = useSessionStore.getState().sessions.find((s) => s.id === 'session-1');
 			expect(updated?.aiTabs).toHaveLength(originalTabCount + 1);
 			const newTabId = updated?.aiTabs[updated.aiTabs.length - 1]?.id;
-			expect(updated?.executionQueue).toHaveLength(1);
-			expect(updated?.executionQueue?.[0]).toMatchObject({
-				type: 'message',
-				text: 'Hello',
-				tabId: newTabId,
-			});
-			// No immediate spawn - that is what the queue is for.
-			expect(dispatchEventSpy).not.toHaveBeenCalledWith(
-				expect.objectContaining({ type: 'maestro:remoteCommand' })
+			expect(updated?.executionQueue ?? []).toHaveLength(0);
+			expect(dispatchEventSpy).toHaveBeenCalledWith(
+				expect.objectContaining({
+					type: 'maestro:remoteCommand',
+					detail: expect.objectContaining({ command: 'Hello', tabId: newTabId }),
+				})
 			);
 			expect(mockProcess.sendRemoteNewAITabWithPromptResponse).toHaveBeenCalledWith('chan-busy', {
 				success: true,
 				tabId: newTabId,
-				queued: true,
 			});
 
 			dispatchEventSpy.mockRestore();
@@ -1415,14 +2538,175 @@ describe('useRemoteIntegration', () => {
 			const updated = useSessionStore.getState().sessions.find((s) => s.id === 'session-1');
 			expect(updated?.aiTabs).toHaveLength(originalTabCount + 1);
 			expect(updated?.activeTabId).toBe(originalActiveTabId);
+			// Not hidden unless the caller asked: `tab new --prompt` sends no flag.
+			expect(updated?.aiTabs.at(-1)?.hidden).toBeUndefined();
+			expect(buildUnifiedTabs(updated!).map((tab) => tab.id)).toContain(updated!.aiTabs.at(-1)!.id);
 
 			dispatchEventSpy.mockRestore();
+		});
+
+		it('creates a hidden tab for a hidden background dispatch (the dispatch --new-tab default)', () => {
+			const session = createMockSession({ id: 'session-1', state: 'idle' });
+			const originalActiveTabId = session.activeTabId;
+			const deps = createDeps({ sessions: [session], activeSessionId: 'other-session' });
+			const dispatchEventSpy = vi.spyOn(window, 'dispatchEvent');
+
+			renderHook(() => useRemoteIntegration(deps));
+
+			act(() => {
+				onRemoteNewAITabWithPromptHandler?.('session-1', 'Hello', 'chan-hidden', true, true);
+			});
+
+			const updated = useSessionStore.getState().sessions.find((s) => s.id === 'session-1');
+			const created = updated?.aiTabs.at(-1);
+			expect(created?.hidden).toBe(true);
+			expect(buildUnifiedTabs(updated!).map((tab) => tab.id)).not.toContain(created?.id);
+			expect(deps.setActiveSessionId).not.toHaveBeenCalled();
+			expect(updated?.activeTabId).toBe(originalActiveTabId);
+			// The prompt still runs in the hidden tab.
+			expect(dispatchEventSpy).toHaveBeenCalledWith(
+				expect.objectContaining({
+					type: 'maestro:remoteCommand',
+					detail: expect.objectContaining({ tabId: created?.id }),
+				})
+			);
+
+			dispatchEventSpy.mockRestore();
+		});
+
+		it('ignores hidden on a foreground dispatch (--focus)', () => {
+			const session = createMockSession({ id: 'session-1', state: 'idle' });
+			const deps = createDeps({ sessions: [session], activeSessionId: 'other-session' });
+
+			renderHook(() => useRemoteIntegration(deps));
+
+			act(() => {
+				onRemoteNewAITabWithPromptHandler?.('session-1', 'Hello', 'chan-fg', false, true);
+			});
+
+			const updated = useSessionStore.getState().sessions.find((s) => s.id === 'session-1');
+			const created = updated?.aiTabs.at(-1);
+			expect(created?.hidden).toBeUndefined();
+			expect(updated?.activeTabId).toBe(created?.id);
 		});
 	});
 
 	describe('remote enqueue command (dispatch --queue)', () => {
-		it('enqueues a message on a busy session and acks the queue position', () => {
-			const tab = createMockTab({ id: 'tab-1', name: 'PR review' });
+		it.each(['idle', 'busy'] as const)(
+			'holds host queue prepare even when %s and acknowledges only after save',
+			async (state) => {
+				const tab = createMockTab({ id: 'tab-1' });
+				const session = createMockSession({
+					id: 'session-1',
+					state,
+					aiTabs: [tab],
+					activeTabId: tab.id,
+					executionQueue: [],
+				});
+				useSessionStore.setState({ sessions: [session] });
+				const deps = createDeps({ sessions: [session] });
+				const item = {
+					id: 'dispatch',
+					timestamp: 1,
+					type: 'message' as const,
+					text: 'held task',
+					tabId: tab.id,
+					pendingAdmissionId: 'dispatch',
+					turnSettings: { model: 'captured-model' },
+					images: ['maestro-image://store/test.png'],
+				};
+				let resolveSave!: (result: boolean) => void;
+				const save = vi.spyOn(window.maestro.sessions, 'setMany').mockImplementation(
+					() =>
+						new Promise((resolve) => {
+							resolveSave = resolve;
+						})
+				);
+				const events = vi.spyOn(window, 'dispatchEvent');
+				renderHook(() => useRemoteIntegration(deps));
+				act(() => {
+					onRemoteEnqueueCommandHandler?.(
+						session.id,
+						item.text,
+						'prepare',
+						'ai',
+						tab.id,
+						undefined,
+						true,
+						false,
+						undefined,
+						undefined,
+						{ dispatchId: item.id, item }
+					);
+				});
+				expect(mockProcess.sendRemoteEnqueueCommandResponse).not.toHaveBeenCalled();
+				expect(useSessionStore.getState().sessions[0].executionQueue).toEqual([item]);
+				expect(events).not.toHaveBeenCalled();
+				await act(async () => {
+					resolveSave(true);
+				});
+				expect(mockProcess.sendRemoteEnqueueCommandResponse).toHaveBeenCalledWith(
+					'prepare',
+					expect.objectContaining({ success: true, queued: true, itemId: item.id })
+				);
+				await act(async () => {
+					onRemoteEnqueueCommandHandler?.(
+						session.id,
+						item.text,
+						'duplicate',
+						'ai',
+						tab.id,
+						undefined,
+						true,
+						false,
+						undefined,
+						undefined,
+						{ dispatchId: item.id, item }
+					);
+				});
+				expect(useSessionStore.getState().sessions[0].executionQueue).toHaveLength(1);
+				expect(save).toHaveBeenCalledOnce();
+				save.mockRestore();
+				events.mockRestore();
+			}
+		);
+
+		// F11: an agent an earlier release moved onto a host, coming home with hosting
+		// off, is a line of its own. An idle tab must not send at once (main refuses that
+		// spawn and the prompt was lost); the item waits and the reply says queued.
+		it('queues on an idle tab of an agent coming home from a host, and acks queued', () => {
+			useSettingsStore.setState({ federationHostedAgents: false } as any);
+			const tab = createMockTab({ id: 'tab-1', name: 'Build', state: 'idle' });
+			const session = createMockSession({
+				id: 'session-1',
+				state: 'idle',
+				aiTabs: [tab],
+				activeTabId: 'tab-1',
+				executionQueue: [],
+				liftedTo: { peer: 'build-box', agentId: 'host-1', at: 1 },
+			} as any);
+			useSessionStore.setState({ sessions: [session] });
+			const dispatchEventSpy = vi.spyOn(window, 'dispatchEvent');
+
+			renderHook(() => useRemoteIntegration(createDeps({ sessions: [session] })));
+
+			act(() => {
+				onRemoteEnqueueCommandHandler?.('session-1', 'Run the build', 'chan-q', 'ai', 'tab-1');
+			});
+
+			expect(dispatchEventSpy).not.toHaveBeenCalled();
+			const updated = useSessionStore.getState().sessions.find((s) => s.id === 'session-1');
+			expect(updated?.executionQueue).toHaveLength(1);
+			expect(updated?.executionQueue[0]).toMatchObject({ text: 'Run the build', tabId: 'tab-1' });
+			expect(mockProcess.sendRemoteEnqueueCommandResponse).toHaveBeenCalledWith(
+				'chan-q',
+				expect.objectContaining({ success: true, queued: true, itemId: expect.any(String) })
+			);
+			dispatchEventSpy.mockRestore();
+		});
+
+		it('enqueues a message on a busy tab and acks the queue position', () => {
+			const tab = createMockTab({ id: 'tab-1', name: 'PR review', state: 'busy' });
 			const session = createMockSession({
 				id: 'session-1',
 				state: 'busy',
@@ -1466,11 +2750,170 @@ describe('useRemoteIntegration', () => {
 			dispatchEventSpy.mockRestore();
 		});
 
+		// A dispatch callback main queues behind a running turn must be marked, so
+		// the queued card never offers to steer another agent's report into it.
+		it('marks a dispatch callback queued on a busy tab, and nothing else', () => {
+			const tab = createMockTab({ id: 'tab-1', name: 'Orchestrator', state: 'busy' });
+			const session = createMockSession({
+				id: 'session-1',
+				state: 'busy',
+				aiTabs: [tab],
+				activeTabId: 'tab-1',
+				executionQueue: [],
+			});
+			useSessionStore.setState({ sessions: [session] });
+			renderHook(() => useRemoteIntegration(createDeps({ sessions: [session] })));
+
+			act(() => {
+				onRemoteEnqueueCommandHandler?.(
+					'session-1',
+					'[Maestro dispatch callback]',
+					'chan-cb',
+					'ai',
+					'tab-1',
+					undefined,
+					true,
+					undefined,
+					undefined,
+					true
+				);
+				onRemoteEnqueueCommandHandler?.(
+					'session-1',
+					'plain dispatch --queue',
+					'chan-q',
+					'ai',
+					'tab-1'
+				);
+			});
+
+			const queue = useSessionStore
+				.getState()
+				.sessions.find((s) => s.id === 'session-1')?.executionQueue;
+			expect(queue).toHaveLength(2);
+			expect(queue?.[0].dispatchCallback).toBe(true);
+			expect(queue?.[1].dispatchCallback).toBeUndefined();
+		});
+
+		// A hosted agent's `/history` and `/skills` arrive here as the typed text: the host runs the
+		// same handler for the named tab that its composer runs for the active one.
+		it.each([
+			['/history', 'history', 'claude-code'],
+			['/skills', 'skills', 'claude-code'],
+			['/history', 'history', 'codex'],
+		] as const)(
+			'runs %s for the named tab, busy or not, and replies that it ran (%s, %s)',
+			(command, handler, toolType) => {
+				const history = vi.fn().mockResolvedValue(undefined);
+				const skills = vi.fn().mockResolvedValue(undefined);
+				registerMaestroBuiltinCommandHandlers({ history, skills });
+				const tab = createMockTab({ id: 'tab-2', state: 'busy' });
+				const session = createMockSession({
+					id: 'session-1',
+					toolType,
+					aiTabs: [createMockTab({ id: 'tab-1' }), tab],
+					activeTabId: 'tab-1',
+					executionQueue: [],
+				});
+				useSessionStore.setState({ sessions: [session] });
+				const dispatchEventSpy = vi.spyOn(window, 'dispatchEvent');
+				renderHook(() => useRemoteIntegration(createDeps({ sessions: [session] })));
+
+				act(() => {
+					onRemoteEnqueueCommandHandler?.('session-1', command, 'chan-b', 'ai', 'tab-2');
+				});
+
+				const ran = handler === 'history' ? history : skills;
+				expect(ran).toHaveBeenCalledExactlyOnceWith({ sessionId: 'session-1', tabId: 'tab-2' });
+				expect(dispatchEventSpy).not.toHaveBeenCalled();
+				expect(useSessionStore.getState().sessions[0].executionQueue).toEqual([]);
+				expect(mockProcess.sendRemoteEnqueueCommandResponse).toHaveBeenCalledWith('chan-b', {
+					success: true,
+					tabId: 'tab-2',
+					queued: false,
+					ran: true,
+				});
+				dispatchEventSpy.mockRestore();
+				registerMaestroBuiltinCommandHandlers(null);
+			}
+		);
+
+		it('sends /skills to a non-Claude provider as typed, and queues a held /history as a message', () => {
+			const history = vi.fn().mockResolvedValue(undefined);
+			const skills = vi.fn().mockResolvedValue(undefined);
+			registerMaestroBuiltinCommandHandlers({ history, skills });
+			const session = createMockSession({
+				id: 'session-1',
+				toolType: 'codex',
+				aiTabs: [createMockTab({ id: 'tab-1', state: 'busy' })],
+				activeTabId: 'tab-1',
+				executionQueue: [],
+			});
+			useSessionStore.setState({ sessions: [session] });
+			renderHook(() => useRemoteIntegration(createDeps({ sessions: [session] })));
+
+			act(() => {
+				onRemoteEnqueueCommandHandler?.('session-1', '/skills', 'chan-s', 'ai', 'tab-1');
+				onRemoteEnqueueCommandHandler?.(
+					'session-1',
+					'/history',
+					'chan-h',
+					'ai',
+					'tab-1',
+					undefined,
+					true,
+					true
+				);
+			});
+
+			expect(history).not.toHaveBeenCalled();
+			expect(skills).not.toHaveBeenCalled();
+			const queue = useSessionStore.getState().sessions[0].executionQueue;
+			expect(queue.map((item) => item.text)).toEqual(['/skills', '/history']);
+			expect(queue[1].paused).toBe(true);
+			registerMaestroBuiltinCommandHandlers(null);
+		});
+
+		it('queues a held send paused even when the agent is idle (dispatch --held)', () => {
+			const tab = createMockTab({ id: 'tab-1' });
+			const session = createMockSession({
+				id: 'session-1',
+				state: 'idle',
+				aiTabs: [tab],
+				activeTabId: 'tab-1',
+				executionQueue: [],
+			});
+			useSessionStore.setState({ sessions: [session] });
+			const dispatchEventSpy = vi.spyOn(window, 'dispatchEvent');
+			renderHook(() => useRemoteIntegration(createDeps({ sessions: [session] })));
+
+			act(() => {
+				onRemoteEnqueueCommandHandler?.(
+					'session-1',
+					'Later',
+					'chan-held',
+					'ai',
+					'tab-1',
+					undefined,
+					true,
+					true
+				);
+			});
+
+			expect(dispatchEventSpy).not.toHaveBeenCalled();
+			const updated = useSessionStore.getState().sessions.find((s) => s.id === 'session-1');
+			expect(updated?.executionQueue[0]).toMatchObject({ text: 'Later', paused: true });
+			expect(mockProcess.sendRemoteEnqueueCommandResponse).toHaveBeenCalledWith(
+				'chan-held',
+				expect.objectContaining({ success: true, queued: true, queuePosition: 1 })
+			);
+			dispatchEventSpy.mockRestore();
+		});
+
 		it('stamps cross-agent mention intent on the queued item so the dequeue consults', () => {
 			// Without the flags the mention is inert: processQueuedItem only fires a
 			// consult for items marked crossAgentMention, and a CLI-queued item
 			// used to be built without it.
-			const tab = createMockTab({ id: 'tab-1' });
+			const tab = createMockTab({ id: 'tab-1', state: 'busy' });
 			const session = createMockSession({
 				id: 'session-1',
 				state: 'busy',
@@ -1497,13 +2940,104 @@ describe('useRemoteIntegration', () => {
 				);
 			});
 
-			expect(planCrossAgentMentions).toHaveBeenCalledWith('@Reviewer check this', 'session-1');
+			expect(planCrossAgentMentions).toHaveBeenCalledWith(
+				'@Reviewer check this',
+				'session-1',
+				undefined
+			);
+			// No --routing: nothing is stamped, so the drain still routes by wording.
+			expect(
+				useSessionStore.getState().sessions.find((s) => s.id === 'session-1')?.executionQueue[0]
+					.mentionRouting
+			).toBeUndefined();
 			const updated = useSessionStore.getState().sessions.find((s) => s.id === 'session-1');
 			expect(updated?.executionQueue[0]).toMatchObject({
 				text: '@Reviewer check this',
 				crossAgentMention: true,
 				crossAgentOnly: true,
 			});
+		});
+
+		it('stamps a dispatch --routing on the queued item, as the routing strip does', () => {
+			const tab = createMockTab({ id: 'tab-1', state: 'busy' });
+			const session = createMockSession({
+				id: 'session-1',
+				state: 'busy',
+				aiTabs: [tab],
+				activeTabId: 'tab-1',
+				executionQueue: [],
+			});
+			useSessionStore.setState({ sessions: [session] });
+			vi.mocked(planCrossAgentMentions).mockReturnValueOnce({
+				targetSessionIds: ['reviewer-1'],
+				routing: 'handoff',
+				inferredRouting: 'parallel',
+				routingSource: 'explicit',
+				suppressLocal: false,
+			});
+
+			renderHook(() => useRemoteIntegration(createDeps({ sessions: [session] })));
+
+			act(() => {
+				onRemoteEnqueueCommandHandler?.(
+					'session-1',
+					'fix it, @Reviewer too',
+					'chan-r',
+					'ai',
+					'tab-1',
+					undefined,
+					true,
+					false,
+					'handoff'
+				);
+			});
+
+			expect(planCrossAgentMentions).toHaveBeenCalledWith(
+				'fix it, @Reviewer too',
+				'session-1',
+				'handoff'
+			);
+			const updated = useSessionStore.getState().sessions.find((s) => s.id === 'session-1');
+			expect(updated?.executionQueue[0]).toMatchObject({
+				crossAgentMention: true,
+				crossAgentOnly: false,
+				mentionRouting: 'handoff',
+			});
+		});
+
+		it('hands a dispatch --routing to the shared remote-command path on an idle agent', () => {
+			const tab = createMockTab({ id: 'tab-1' });
+			const session = createMockSession({
+				id: 'session-1',
+				state: 'idle',
+				aiTabs: [tab],
+				activeTabId: 'tab-1',
+			});
+			useSessionStore.setState({ sessions: [session] });
+			const dispatchEventSpy = vi.spyOn(window, 'dispatchEvent');
+			renderHook(() => useRemoteIntegration(createDeps({ sessions: [session] })));
+
+			act(() => {
+				onRemoteEnqueueCommandHandler?.(
+					'session-1',
+					'@Reviewer look',
+					'chan-ri',
+					'ai',
+					'tab-1',
+					undefined,
+					true,
+					false,
+					'only'
+				);
+			});
+
+			expect(dispatchEventSpy).toHaveBeenCalledWith(
+				expect.objectContaining({
+					type: 'maestro:remoteCommand',
+					detail: expect.objectContaining({ tabId: 'tab-1', mentionRouting: 'only' }),
+				})
+			);
+			dispatchEventSpy.mockRestore();
 		});
 
 		it('appends after existing items so ordering stays FIFO and position advances', () => {
@@ -1540,6 +3074,372 @@ describe('useRemoteIntegration', () => {
 				'chan-q2',
 				expect.objectContaining({ queued: true, queuePosition: 2, queueLength: 2 })
 			);
+		});
+
+		describe("a Federation sender's turn overrides", () => {
+			const overrides = { model: 'opus', effort: 'high', readOnly: true, saveToHistory: false };
+
+			it('queue the item under them on a busy tab, and leave the tab as it was', () => {
+				const tab = createMockTab({
+					id: 'tab-1',
+					state: 'busy',
+					customModel: 'sonnet',
+					customEffort: 'low',
+				});
+				const session = createMockSession({
+					id: 'session-1',
+					state: 'busy',
+					aiTabs: [tab],
+					activeTabId: 'tab-1',
+					executionQueue: [],
+				});
+				useSessionStore.setState({ sessions: [session] });
+				renderHook(() => useRemoteIntegration(createDeps({ sessions: [session] })));
+
+				act(() => {
+					onRemoteEnqueueCommandHandler?.(
+						'session-1',
+						'Mine',
+						'chan-ov',
+						'ai',
+						'tab-1',
+						undefined,
+						true,
+						false,
+						undefined,
+						undefined,
+						undefined,
+						overrides
+					);
+				});
+
+				const updated = useSessionStore.getState().sessions.find((s) => s.id === 'session-1');
+				expect(updated?.executionQueue[0]).toMatchObject({
+					text: 'Mine',
+					turnSettings: { model: 'opus', effort: 'high' },
+					readOnlyMode: true,
+				});
+				expect(updated?.aiTabs[0]).toMatchObject({ customModel: 'sonnet', customEffort: 'low' });
+				expect(updated?.aiTabs[0].readOnlyMode).not.toBe(true);
+			});
+
+			it('send at once through the queue on an idle tab, never the plain remote command', () => {
+				vi.mocked(sendQueuedItemNow).mockReturnValueOnce(true);
+				const tab = createMockTab({ id: 'tab-1', customModel: 'sonnet' });
+				const session = createMockSession({
+					id: 'session-1',
+					state: 'idle',
+					aiTabs: [tab],
+					activeTabId: 'tab-1',
+					executionQueue: [],
+				});
+				useSessionStore.setState({ sessions: [session] });
+				const dispatchEventSpy = vi.spyOn(window, 'dispatchEvent');
+				renderHook(() => useRemoteIntegration(createDeps({ sessions: [session] })));
+
+				act(() => {
+					onRemoteEnqueueCommandHandler?.(
+						'session-1',
+						'Now',
+						'chan-ov-idle',
+						'ai',
+						'tab-1',
+						undefined,
+						true,
+						false,
+						undefined,
+						undefined,
+						undefined,
+						{ model: 'opus' }
+					);
+				});
+
+				expect(dispatchEventSpy).not.toHaveBeenCalledWith(
+					expect.objectContaining({ type: 'maestro:remoteCommand' })
+				);
+				const queued = useSessionStore
+					.getState()
+					.sessions.find((s) => s.id === 'session-1')
+					?.executionQueue.find((item) => item.text === 'Now');
+				expect(queued?.turnSettings).toEqual({ model: 'opus', effort: undefined });
+				expect(sendQueuedItemNow).toHaveBeenCalledWith('session-1', queued?.id);
+				expect(mockProcess.sendRemoteEnqueueCommandResponse).toHaveBeenCalledWith(
+					'chan-ov-idle',
+					expect.objectContaining({ success: true, tabId: 'tab-1', queued: false })
+				);
+				dispatchEventSpy.mockRestore();
+			});
+
+			it('report the item as waiting when nothing can run it yet', () => {
+				vi.mocked(sendQueuedItemNow).mockReturnValueOnce(false);
+				const tab = createMockTab({ id: 'tab-1' });
+				const session = createMockSession({
+					id: 'session-1',
+					state: 'idle',
+					aiTabs: [tab],
+					activeTabId: 'tab-1',
+					executionQueue: [],
+				});
+				useSessionStore.setState({ sessions: [session] });
+				renderHook(() => useRemoteIntegration(createDeps({ sessions: [session] })));
+
+				act(() => {
+					onRemoteEnqueueCommandHandler?.(
+						'session-1',
+						'Later',
+						'chan-ov-wait',
+						'ai',
+						'tab-1',
+						undefined,
+						true,
+						false,
+						undefined,
+						undefined,
+						undefined,
+						{ effort: 'high' }
+					);
+				});
+
+				expect(mockProcess.sendRemoteEnqueueCommandResponse).toHaveBeenCalledWith(
+					'chan-ov-wait',
+					expect.objectContaining({
+						success: true,
+						queued: true,
+						queuePosition: 1,
+						queueLength: 1,
+						itemId: expect.any(String),
+					})
+				);
+			});
+		});
+
+		describe("a Federation sender's agent-only text (M16)", () => {
+			const agentText = {
+				agentContext: 'Replies:\nBackend: the cache is fine.',
+				agentNotes: 'Your answer goes to Backend.',
+			};
+			const enqueue = (channel: string) =>
+				act(() => {
+					onRemoteEnqueueCommandHandler?.(
+						'session-1',
+						'Finish your answer.',
+						channel,
+						'ai',
+						'tab-1',
+						undefined,
+						true,
+						false,
+						undefined,
+						undefined,
+						undefined,
+						undefined,
+						agentText
+					);
+				});
+			const queuedItem = () =>
+				useSessionStore
+					.getState()
+					.sessions.find((s) => s.id === 'session-1')
+					?.executionQueue.find((item) => item.text === 'Finish your answer.');
+
+			it('rides on the queued item an idle tab sends at once, never the plain remote command', () => {
+				vi.mocked(sendQueuedItemNow).mockReturnValueOnce(true);
+				const session = createMockSession({
+					id: 'session-1',
+					state: 'idle',
+					aiTabs: [createMockTab({ id: 'tab-1' })],
+					activeTabId: 'tab-1',
+					executionQueue: [],
+				});
+				useSessionStore.setState({ sessions: [session] });
+				const dispatchEventSpy = vi.spyOn(window, 'dispatchEvent');
+				renderHook(() => useRemoteIntegration(createDeps({ sessions: [session] })));
+
+				enqueue('chan-agent-text-idle');
+
+				expect(dispatchEventSpy).not.toHaveBeenCalledWith(
+					expect.objectContaining({ type: 'maestro:remoteCommand' })
+				);
+				expect(queuedItem()).toMatchObject(agentText);
+				expect(sendQueuedItemNow).toHaveBeenCalledWith('session-1', queuedItem()?.id);
+				dispatchEventSpy.mockRestore();
+			});
+
+			it("rides on the item a hosted agent's own line holds here, for its drain to send on (CodeRabbit on #2148)", () => {
+				const session = createMockSession({
+					...agentModeFields('hosted'),
+					id: 'session-1',
+					state: 'idle',
+					aiTabs: [createMockTab({ id: 'tab-1' })],
+					activeTabId: 'tab-1',
+					// A consult's hold waits in this machine's line for the tab.
+					executionQueue: [
+						{ id: 'hold', timestamp: 1, tabId: 'tab-1', type: 'message', text: 'held line' },
+					],
+				});
+				useSettingsStore.setState({ federationHostedAgents: true });
+				useSessionStore.setState({ sessions: [session] });
+				renderHook(() => useRemoteIntegration(createDeps({ sessions: [session] })));
+
+				enqueue('chan-agent-text-hosted-line');
+
+				expect(queuedItem()).toMatchObject(agentText);
+			});
+
+			it("waits in this machine's line while a turn of the hosted tab is on its way to the host (Greptile on #2166)", () => {
+				const session = createMockSession({
+					...agentModeFields('hosted'),
+					id: 'session-1',
+					state: 'idle',
+					aiTabs: [createMockTab({ id: 'tab-1' })],
+					activeTabId: 'tab-1',
+					executionQueue: [],
+				});
+				useSettingsStore.setState({ federationHostedAgents: true });
+				useSessionStore.setState({ sessions: [session] });
+				holdHostedTabLine('session-1', 'tab-1', 'send:on-its-way', { handingOver: true });
+				try {
+					renderHook(() => useRemoteIntegration(createDeps({ sessions: [session] })));
+
+					enqueue('chan-agent-text-hosted-in-flight');
+
+					// Queued here for the drain, never sent past the turn on its way.
+					expect(queuedItem()).toMatchObject(agentText);
+				} finally {
+					resetHostedTabLinesForTest();
+				}
+			});
+
+			it('rides on the item a busy tab queues', () => {
+				const session = createMockSession({
+					id: 'session-1',
+					state: 'busy',
+					aiTabs: [createMockTab({ id: 'tab-1', state: 'busy' })],
+					activeTabId: 'tab-1',
+					executionQueue: [],
+				});
+				useSessionStore.setState({ sessions: [session] });
+				renderHook(() => useRemoteIntegration(createDeps({ sessions: [session] })));
+
+				enqueue('chan-agent-text-busy');
+
+				expect(queuedItem()).toMatchObject(agentText);
+				expect(mockProcess.sendRemoteEnqueueCommandResponse).toHaveBeenCalledWith(
+					'chan-agent-text-busy',
+					expect.objectContaining({ success: true, queued: true })
+				);
+			});
+		});
+
+		// Parity R26: a desktop host writes a Federation client's message under the id the client
+		// named (`TurnInput.entryId`), as a headless host does, so the client's kept bubble and the
+		// host's copy are one entry. The agent on the host may itself be local or SSH.
+		describe("a Federation sender's entry id (R26)", () => {
+			const enqueue = (channel: string) =>
+				act(() => {
+					onRemoteEnqueueCommandHandler?.(
+						'session-1',
+						'continue',
+						channel,
+						'ai',
+						'tab-1',
+						undefined,
+						true,
+						false,
+						undefined,
+						undefined,
+						undefined,
+						undefined,
+						undefined,
+						'kept-1'
+					);
+				});
+			const queuedItem = () =>
+				useSessionStore
+					.getState()
+					.sessions.find((s) => s.id === 'session-1')
+					?.executionQueue.find((item) => item.text === 'continue');
+
+			it.each(['local', 'ssh'] as const)(
+				'rides on the queued item an idle %s tab sends at once, never the plain remote command',
+				(mode) => {
+					vi.mocked(sendQueuedItemNow).mockReturnValueOnce(true);
+					const session = createMockSession({
+						...agentModeFields(mode),
+						id: 'session-1',
+						state: 'idle',
+						aiTabs: [createMockTab({ id: 'tab-1' })],
+						activeTabId: 'tab-1',
+						executionQueue: [],
+					});
+					useSessionStore.setState({ sessions: [session] });
+					const dispatchEventSpy = vi.spyOn(window, 'dispatchEvent');
+					renderHook(() => useRemoteIntegration(createDeps({ sessions: [session] })));
+
+					enqueue(`chan-entry-id-${mode}`);
+
+					expect(dispatchEventSpy).not.toHaveBeenCalledWith(
+						expect.objectContaining({ type: 'maestro:remoteCommand' })
+					);
+					expect(queuedItem()).toMatchObject({ entryId: 'kept-1' });
+					expect(sendQueuedItemNow).toHaveBeenCalledWith('session-1', queuedItem()?.id);
+					dispatchEventSpy.mockRestore();
+				}
+			);
+
+			it('rides on the item a busy tab queues', () => {
+				const session = createMockSession({
+					id: 'session-1',
+					state: 'busy',
+					aiTabs: [createMockTab({ id: 'tab-1', state: 'busy' })],
+					activeTabId: 'tab-1',
+					executionQueue: [],
+				});
+				useSessionStore.setState({ sessions: [session] });
+				renderHook(() => useRemoteIntegration(createDeps({ sessions: [session] })));
+
+				enqueue('chan-entry-id-busy');
+
+				expect(queuedItem()).toMatchObject({ entryId: 'kept-1' });
+			});
+		});
+
+		it('dispatches immediately (queued=false) into an idle tab while another tab is busy', () => {
+			// Another tab of the agent working is not a line for this tab: its turn
+			// runs beside that one, the same as a desktop tab.
+			const busyTab = createMockTab({ id: 'tab-busy', state: 'busy' });
+			const idleTab = createMockTab({ id: 'tab-1' });
+			const session = createMockSession({
+				id: 'session-1',
+				state: 'busy',
+				aiTabs: [busyTab, idleTab],
+				activeTabId: 'tab-busy',
+				executionQueue: [],
+			});
+			useSessionStore.setState({ sessions: [session] });
+			const deps = createDeps({ sessions: [session] });
+			const dispatchEventSpy = vi.spyOn(window, 'dispatchEvent');
+
+			renderHook(() => useRemoteIntegration(deps));
+
+			act(() => {
+				onRemoteEnqueueCommandHandler?.('session-1', 'Side task', 'chan-par', 'ai', 'tab-1');
+			});
+
+			expect(dispatchEventSpy).toHaveBeenCalledWith(
+				expect.objectContaining({
+					type: 'maestro:remoteCommand',
+					detail: expect.objectContaining({ tabId: 'tab-1', command: 'Side task' }),
+				})
+			);
+			const updated = useSessionStore.getState().sessions.find((s) => s.id === 'session-1');
+			expect(updated?.executionQueue).toHaveLength(0);
+			expect(mockProcess.sendRemoteEnqueueCommandResponse).toHaveBeenCalledWith(
+				'chan-par',
+				expect.objectContaining({ success: true, tabId: 'tab-1', queued: false })
+			);
+
+			dispatchEventSpy.mockRestore();
 		});
 
 		it('dispatches immediately (queued=false) when the session is idle', () => {
@@ -1656,7 +3556,7 @@ describe('useRemoteIntegration', () => {
 		});
 	});
 
-	describe('remote queue admin (queue list / remove)', () => {
+	describe('remote queue admin (queue list / remove / steer)', () => {
 		it('lists sessions with queued items and acks the snapshot', () => {
 			const tab = createMockTab({ id: 'tab-1', name: 'PR review' });
 			const item = {
@@ -1666,6 +3566,8 @@ describe('useRemoteIntegration', () => {
 				type: 'message' as const,
 				text: 'queued prompt',
 				tabName: 'PR review',
+				mentionRouting: 'handoff' as const,
+				images: ['maestro-image://store/abc.png'],
 			};
 			const session = createMockSession({
 				id: 'session-1',
@@ -1690,14 +3592,97 @@ describe('useRemoteIntegration', () => {
 					queues: [
 						expect.objectContaining({
 							sessionId: 'session-1',
-							items: [expect.objectContaining({ id: 'q1', text: 'queued prompt' })],
+							// The picked routing is the read-back for `dispatch --routing`.
+							items: [
+								expect.objectContaining({
+									id: 'q1',
+									text: 'queued prompt',
+									mentionRouting: 'handoff',
+									// As stored: main inlines them for a Federation client that asks.
+									images: ['maestro-image://store/abc.png'],
+									readOnly: false,
+								}),
+							],
 						}),
 					],
 				})
 			);
 		});
 
-		it('removes a queued item by id and acks removed:true', () => {
+		it('says whether each item runs read-only and its save to History choice (#2195 Move Back)', () => {
+			const tab = createMockTab({ id: 'tab-1', readOnlyMode: true });
+			const fromTab = {
+				id: 'q1',
+				timestamp: 5,
+				tabId: 'tab-1',
+				type: 'message' as const,
+				text: 'a',
+			};
+			const chosen = {
+				id: 'q2',
+				timestamp: 6,
+				tabId: 'tab-1',
+				type: 'message' as const,
+				text: 'b',
+				turnReadOnly: false,
+				turnSaveToHistory: true,
+			};
+			const session = createMockSession({
+				id: 'session-1',
+				aiTabs: [tab],
+				activeTabId: 'tab-1',
+				executionQueue: [fromTab, chosen],
+			});
+			useSessionStore.setState({ sessions: [session] });
+			renderHook(() => useRemoteIntegration(createDeps({ sessions: [session] })));
+			act(() => {
+				onRemoteListQueueHandler?.('session-1', 'chan-ro');
+			});
+			const answer = mockProcess.sendRemoteListQueueResponse.mock.calls.find(
+				(call: unknown[]) => call[0] === 'chan-ro'
+			)?.[1] as { queues: Array<{ items: Array<Record<string, unknown>> }> };
+			expect(answer.queues[0].items).toEqual([
+				expect.objectContaining({ id: 'q1', readOnly: true }),
+				expect.objectContaining({
+					id: 'q2',
+					readOnly: false,
+					readOnlyChoice: 'sender',
+					saveToHistory: true,
+				}),
+			]);
+			expect(answer.queues[0].items[0]).not.toHaveProperty('saveToHistory');
+			// q1 only took the tab's read-only, so a Move Back lets the tab decide (#2199).
+			expect(answer.queues[0].items[0]).not.toHaveProperty('readOnlyChoice');
+		});
+
+		it('says read-only for an item whose tab is gone when the tab dispatch runs it in is read-only (#2199)', () => {
+			const active = createMockTab({ id: 'tab-1', readOnlyMode: true });
+			const orphan = createMockTab({ id: 'tab-closed', readOnlyMode: true });
+			const session = createMockSession({
+				id: 'session-1',
+				aiTabs: [active],
+				activeTabId: 'tab-1',
+				orphanedThinkingTabs: [orphan],
+				executionQueue: [
+					{ id: 'q1', timestamp: 5, tabId: 'tab-gone', type: 'message' as const, text: 'a' },
+					{ id: 'q2', timestamp: 6, tabId: 'tab-closed', type: 'message' as const, text: 'b' },
+				],
+			});
+			useSessionStore.setState({ sessions: [session] });
+			renderHook(() => useRemoteIntegration(createDeps({ sessions: [session] })));
+			act(() => {
+				onRemoteListQueueHandler?.('session-1', 'chan-target');
+			});
+			const answer = mockProcess.sendRemoteListQueueResponse.mock.calls.find(
+				(call: unknown[]) => call[0] === 'chan-target'
+			)?.[1] as { queues: Array<{ items: Array<Record<string, unknown>> }> };
+			expect(answer.queues[0].items).toEqual([
+				expect.objectContaining({ id: 'q1', readOnly: true }),
+				expect.objectContaining({ id: 'q2', readOnly: true }),
+			]);
+		});
+
+		it('removes a queued item by id and acks removed:true', async () => {
 			const tab = createMockTab({ id: 'tab-1' });
 			const item = { id: 'q1', timestamp: 1, tabId: 'tab-1', type: 'message' as const, text: 'x' };
 			const session = createMockSession({
@@ -1712,7 +3697,7 @@ describe('useRemoteIntegration', () => {
 
 			renderHook(() => useRemoteIntegration(deps));
 
-			act(() => {
+			await act(async () => {
 				onRemoteRemoveQueueItemHandler?.('session-1', 'q1', 'chan-rm');
 			});
 
@@ -1724,7 +3709,46 @@ describe('useRemoteIntegration', () => {
 			);
 		});
 
-		it('acks removed:false when the item id is not in the queue', () => {
+		it('holds and resumes a queued item by id (queue hold / resume)', async () => {
+			const tab = createMockTab({ id: 'tab-1' });
+			const item = { id: 'q1', timestamp: 1, tabId: 'tab-1', type: 'message' as const, text: 'x' };
+			const session = createMockSession({
+				id: 'session-1',
+				state: 'busy',
+				aiTabs: [tab],
+				activeTabId: 'tab-1',
+				executionQueue: [item],
+			});
+			useSessionStore.setState({ sessions: [session] });
+			renderHook(() => useRemoteIntegration(createDeps({ sessions: [session] })));
+
+			await act(async () => {
+				onRemoteSetQueueItemPausedHandler?.('session-1', 'q1', true, 'chan-hold');
+			});
+			const held = useSessionStore.getState().sessions.find((s) => s.id === 'session-1');
+			expect(held?.executionQueue[0].paused).toBe(true);
+			expect(mockProcess.sendRemoteSetQueueItemPausedResponse).toHaveBeenCalledWith('chan-hold', {
+				success: true,
+				found: true,
+				paused: true,
+			});
+
+			await act(async () => {
+				onRemoteSetQueueItemPausedHandler?.('session-1', 'q1', false, 'chan-resume');
+			});
+			const resumed = useSessionStore.getState().sessions.find((s) => s.id === 'session-1');
+			expect(resumed?.executionQueue[0].paused).toBeUndefined();
+
+			await act(async () => {
+				onRemoteSetQueueItemPausedHandler?.('session-1', 'ghost', true, 'chan-ghost');
+			});
+			expect(mockProcess.sendRemoteSetQueueItemPausedResponse).toHaveBeenCalledWith('chan-ghost', {
+				success: true,
+				found: false,
+			});
+		});
+
+		it('acks removed:false when the item id is not in the queue', async () => {
 			const tab = createMockTab({ id: 'tab-1' });
 			const session = createMockSession({
 				id: 'session-1',
@@ -1738,7 +3762,7 @@ describe('useRemoteIntegration', () => {
 
 			renderHook(() => useRemoteIntegration(deps));
 
-			act(() => {
+			await act(async () => {
 				onRemoteRemoveQueueItemHandler?.('session-1', 'ghost', 'chan-rm2');
 			});
 
@@ -1747,9 +3771,150 @@ describe('useRemoteIntegration', () => {
 				expect.objectContaining({ success: true, removed: false })
 			);
 		});
+
+		it('steers a queued item through steerQueuedItem and relays its result', async () => {
+			vi.mocked(steerQueuedItem).mockResolvedValue({ outcome: 'delivered', verdict: 'delivered' });
+			const deps = createDeps({ sessions: [] });
+
+			renderHook(() => useRemoteIntegration(deps));
+			onRemoteSteerQueueItemHandler?.('session-1', 'q1', 'chan-steer');
+
+			await vi.waitFor(() => {
+				expect(mockProcess.sendRemoteSteerQueueItemResponse).toHaveBeenCalledWith('chan-steer', {
+					success: true,
+					result: { outcome: 'delivered', verdict: 'delivered' },
+				});
+			});
+			expect(steerQueuedItem).toHaveBeenCalledWith('session-1', 'q1');
+		});
+
+		it('answers the steer channel with an error rather than leaving the CLI waiting', async () => {
+			vi.mocked(steerQueuedItem).mockRejectedValue(new Error('boom'));
+			const deps = createDeps({ sessions: [] });
+
+			renderHook(() => useRemoteIntegration(deps));
+			onRemoteSteerQueueItemHandler?.('session-1', 'q1', 'chan-steer2');
+
+			await vi.waitFor(() => {
+				expect(mockProcess.sendRemoteSteerQueueItemResponse).toHaveBeenCalledWith('chan-steer2', {
+					success: false,
+					error: 'boom',
+				});
+			});
+		});
 	});
 
 	describe('remote close tab', () => {
+		it('publishes the committed replacement inventory before acknowledging a close, without waiting for a poll', () => {
+			const session = createMockSession({
+				id: 'session-1',
+				aiTabs: [createMockTab({ id: 'tab-1' })],
+				activeTabId: 'tab-1',
+			});
+			renderHook(() => useRemoteIntegration(createDeps({ sessions: [session] })));
+			act(() => onRemoteCloseTabHandler?.('session-1', 'tab-1', 'close-response'));
+			const updated = useSessionStore.getState().sessions[0];
+			expect(mockWeb.broadcastTabsChange).toHaveBeenCalledWith(
+				'session-1',
+				[expect.objectContaining({ id: updated.aiTabs[0].id })],
+				updated.activeTabId,
+				false
+			);
+			expect(mockWeb.broadcastTabsChange.mock.invocationCallOrder[0]).toBeLessThan(
+				mockProcess.sendRemoteCloseTabResponse.mock.invocationCallOrder[0]
+			);
+		});
+
+		it('keeps the last-tab replacement stable across duplicate closes and browser inventory sync', () => {
+			const session = createMockSession({
+				id: 'session-1',
+				aiTabs: [createMockTab({ id: 'tab-1' })],
+				activeTabId: 'tab-1',
+			});
+			const deps = createDeps({ sessions: [session] });
+			renderHook(() => useRemoteIntegration(deps));
+
+			act(() => {
+				onRemoteCloseTabHandler?.('session-1', 'tab-1', 'close-response');
+				onRemoteCloseTabHandler?.('session-1', 'tab-1', 'close-response');
+			});
+			const desktop = useSessionStore.getState().sessions[0];
+			expect(desktop.aiTabs).toHaveLength(1);
+			expect(desktop.aiTabs[0].id).not.toBe('tab-1');
+			expect(desktop.unifiedClosedTabHistory).toEqual([
+				expect.objectContaining({ type: 'ai', tab: expect.objectContaining({ id: 'tab-1' }) }),
+			]);
+
+			// Apply the authoritative inventory to a browser still holding the old
+			// tab. Its next save and bootstrap must contain the desktop's one id.
+			act(() => {
+				useSessionStore.setState({ sessions: [session] });
+				onRemoteSelectTabHandler?.('session-1', '', desktop.aiTabs);
+			});
+			const browser = useSessionStore.getState().sessions[0];
+			expect(browser.aiTabs.map((tab) => tab.id)).toEqual(desktop.aiTabs.map((tab) => tab.id));
+			expect(browser.activeTabId).toBe(desktop.activeTabId);
+		});
+
+		it('does not put closed wizard progress in reopen history', () => {
+			const session = createMockSession({
+				id: 'session-1',
+				aiTabs: [createMockTab({ id: 'wizard', wizardState: { isActive: true } as any })],
+				activeTabId: 'wizard',
+			});
+			renderHook(() => useRemoteIntegration(createDeps({ sessions: [session] })));
+			act(() => onRemoteCloseTabHandler?.('session-1', 'wizard', 'close-response'));
+			const updated = useSessionStore.getState().sessions[0];
+			expect(updated.closedTabHistory ?? []).toEqual([]);
+			expect(updated.unifiedClosedTabHistory ?? []).toEqual([]);
+		});
+
+		it('answers false for a missing tab or session', () => {
+			renderHook(() => useRemoteIntegration(createDeps()));
+			act(() => {
+				onRemoteCloseTabHandler?.('missing-agent', 'missing-tab', 'missing-agent-response');
+				onRemoteCloseTabHandler?.('session-1', 'missing-tab', 'missing-tab-response');
+			});
+			expect(mockProcess.sendRemoteCloseTabResponse).toHaveBeenCalledWith(
+				'missing-agent-response',
+				false
+			);
+			expect(mockProcess.sendRemoteCloseTabResponse).toHaveBeenCalledWith(
+				'missing-tab-response',
+				false
+			);
+		});
+
+		it('acknowledges a close and restores that exact history item on the desktop', () => {
+			const original = createMockTab({ id: 'tab-1', name: 'Conversation' });
+			renderHook(() =>
+				useRemoteIntegration(
+					createDeps({
+						sessions: [
+							createMockSession({ id: 'session-1', aiTabs: [original], activeTabId: original.id }),
+						],
+					})
+				)
+			);
+			mockProcess.sendRemoteCloseTabResponse.mockImplementationOnce(() => {
+				expect(
+					useSessionStore.getState().sessions[0].aiTabs.some((t) => t.id === original.id)
+				).toBe(false);
+			});
+			act(() => onRemoteCloseTabHandler?.('session-1', original.id, 'closed'));
+			expect(mockProcess.sendRemoteCloseTabResponse).toHaveBeenCalledWith('closed', true);
+			act(() => onRemoteReopenTabHandler?.('session-1', original.id, 'reopened'));
+			const restored = useSessionStore
+				.getState()
+				.sessions[0].aiTabs.find((t) => t.name === 'Conversation');
+			expect(restored).toBeDefined();
+			expect(mockProcess.sendRemoteReopenTabResponse).toHaveBeenCalledWith('reopened', {
+				tabId: restored!.id,
+			});
+			act(() => onRemoteReopenTabHandler?.('session-1', original.id, 'duplicate'));
+			expect(mockProcess.sendRemoteReopenTabResponse).toHaveBeenCalledWith('duplicate', null);
+		});
+
 		it('closes tab in session', () => {
 			const tab1 = createMockTab({ id: 'tab-1' });
 			const tab2 = createMockTab({ id: 'tab-2' });
@@ -1763,7 +3928,7 @@ describe('useRemoteIntegration', () => {
 			renderHook(() => useRemoteIntegration(deps));
 
 			act(() => {
-				onRemoteCloseTabHandler?.('session-1', 'tab-1');
+				onRemoteCloseTabHandler?.('session-1', 'tab-1', 'close-response');
 			});
 
 			const updated = useSessionStore.getState().sessions.find((s) => s.id === 'session-1');
@@ -1814,7 +3979,429 @@ describe('useRemoteIntegration', () => {
 		});
 	});
 
+	describe('remote closed-tab command', () => {
+		// `maestro-cli tab closed` / `tab reopen` block on this reply. The
+		// service is covered in closedTabCommands.test.ts; this pins the wiring.
+		it('lists the live stack on its response channel', async () => {
+			const closed = createMockTab({ id: 'closed-1', name: 'Old chat' });
+			const session = createMockSession({
+				id: 'session-1',
+				unifiedClosedTabHistory: [{ type: 'ai', tab: closed, unifiedIndex: 1, closedAt: 100 }],
+			});
+			renderHook(() => useRemoteIntegration(createDeps({ sessions: [session] })));
+
+			act(() => {
+				onRemoteClosedTabCommandHandler?.(
+					{ action: 'list', sessionId: 'session-1' },
+					'closed-response'
+				);
+			});
+
+			const send = window.maestro.process.sendRemoteClosedTabCommandResponse as ReturnType<
+				typeof vi.fn
+			>;
+			await waitFor(() =>
+				expect(send).toHaveBeenCalledWith('closed-response', {
+					success: true,
+					closedTabs: [
+						{ index: 0, type: 'ai', label: 'Old chat', tabId: 'closed-1', closedAt: 100 },
+					],
+				})
+			);
+		});
+
+		it('answers an empty stack with a failure rather than silence', async () => {
+			const session = createMockSession({ id: 'session-1', unifiedClosedTabHistory: [] });
+			renderHook(() => useRemoteIntegration(createDeps({ sessions: [session] })));
+
+			act(() => {
+				onRemoteClosedTabCommandHandler?.(
+					{ action: 'reopen', sessionId: 'session-1' },
+					'closed-response'
+				);
+			});
+
+			const send = window.maestro.process.sendRemoteClosedTabCommandResponse as ReturnType<
+				typeof vi.fn
+			>;
+			await waitFor(() =>
+				expect(send).toHaveBeenCalledWith('closed-response', {
+					success: false,
+					error: 'No closed tabs to reopen',
+				})
+			);
+		});
+	});
+
+	describe('remote message-pin command', () => {
+		// `maestro-cli tab pins` blocks on this reply. The service is covered in
+		// messagePins.test.ts; this pins the wiring.
+		it('answers a list with the tab pins on its response channel', () => {
+			const tab = createMockTab({
+				id: 'tab-1',
+				logs: [{ id: 'm1', timestamp: 10, source: 'user', text: 'Hello there' }],
+				pinnedMessages: [
+					{
+						id: 'pin-1',
+						logId: 'm1',
+						source: 'user',
+						timestamp: 10,
+						title: 'Hello there',
+						excerpt: 'Hello there',
+						pinnedAt: 20,
+					},
+				],
+			});
+			const session = createMockSession({ id: 'session-1', aiTabs: [tab], activeTabId: 'tab-1' });
+			renderHook(() => useRemoteIntegration(createDeps({ sessions: [session] })));
+
+			act(() => {
+				onRemoteMessagePinCommandHandler?.(
+					{ action: 'list', sessionId: 'session-1', tabId: 'tab-1' },
+					'pin-response'
+				);
+			});
+
+			const send = window.maestro.process.sendRemoteMessagePinCommandResponse as ReturnType<
+				typeof vi.fn
+			>;
+			expect(send).toHaveBeenCalledWith(
+				'pin-response',
+				expect.objectContaining({
+					success: true,
+					pins: [expect.objectContaining({ id: 'pin-1', label: 'Hello there', loaded: true })],
+				})
+			);
+		});
+
+		it('answers an unknown tab with a failure rather than silence', () => {
+			renderHook(() => useRemoteIntegration(createDeps()));
+
+			act(() => {
+				onRemoteMessagePinCommandHandler?.(
+					{ action: 'list', sessionId: 'session-1', tabId: 'missing' },
+					'pin-response'
+				);
+			});
+
+			const send = window.maestro.process.sendRemoteMessagePinCommandResponse as ReturnType<
+				typeof vi.fn
+			>;
+			expect(send).toHaveBeenCalledWith('pin-response', {
+				success: false,
+				error: 'AI tab not found: missing',
+			});
+		});
+	});
+
+	describe('remote context operations', () => {
+		// `maestro-cli tab compact|merge|transfer`. The handlers live in App's
+		// hooks, so this hook only forwards; useAppRemoteEventListeners answers.
+		// Each reply must reach the preload sender for its own channel.
+		it.each([
+			['compact', 'sendRemoteSummarizeContextResponse'],
+			['merge', 'sendRemoteMergeContextResponse'],
+			['transfer', 'sendRemoteTransferContextResponse'],
+		] as const)('forwards %s as a window event whose reply uses %s', (op, sender) => {
+			renderHook(() => useRemoteIntegration(createDeps({ sessions: [] })));
+			const listener = vi.fn((e: Event) => {
+				(e as CustomEvent).detail.reply({ success: true, newTabId: 'tab-new' });
+			});
+			window.addEventListener('maestro:tabContextOp', listener);
+			try {
+				const request = { op, sessionId: 'session-1' };
+				act(() => {
+					contextOpHandlers[op]?.(request, `${op}-response`);
+				});
+
+				expect(listener).toHaveBeenCalledTimes(1);
+				expect((listener.mock.calls[0][0] as CustomEvent).detail.request).toEqual(request);
+				expect(window.maestro.process[sender]).toHaveBeenCalledWith(`${op}-response`, {
+					success: true,
+					newTabId: 'tab-new',
+				});
+			} finally {
+				window.removeEventListener('maestro:tabContextOp', listener);
+			}
+		});
+	});
+
+	describe('remote Throughput Gauge command', () => {
+		// Same contract as snooze: the CLI blocks on the reply, so every outcome
+		// answers on the response channel. The service itself is covered in
+		// throughputGaugeCommands.test.ts.
+		const sent = () =>
+			window.maestro.process.sendRemoteThroughputGaugeCommandResponse as ReturnType<typeof vi.fn>;
+
+		it('answers a status read on its response channel', async () => {
+			renderHook(() => useRemoteIntegration(createDeps({ sessions: [] })));
+
+			act(() => {
+				onRemoteThroughputGaugeCommandHandler?.({ action: 'status' }, 'gauge-response');
+			});
+
+			await waitFor(() =>
+				expect(sent()).toHaveBeenCalledWith(
+					'gauge-response',
+					expect.objectContaining({ success: true, status: expect.any(Object) })
+				)
+			);
+		});
+
+		it('answers a write with the enable hint while the feature is off', async () => {
+			useSettingsStore.setState({
+				encoreFeatures: { ...useSettingsStore.getState().encoreFeatures, throughputGauge: false },
+			});
+			renderHook(() => useRemoteIntegration(createDeps({ sessions: [] })));
+
+			act(() => {
+				onRemoteThroughputGaugeCommandHandler?.({ action: 'show' }, 'gauge-response');
+			});
+
+			await waitFor(() =>
+				expect(sent()).toHaveBeenCalledWith(
+					'gauge-response',
+					expect.objectContaining({
+						success: false,
+						error: expect.stringContaining('maestro-cli encore enable throughput-gauge'),
+					})
+				)
+			);
+		});
+
+		it('reports a verb that rejects to Sentry and still answers the caller', async () => {
+			const failure = new Error('settings bridge gone');
+			const { encoreFeatures, setThroughputGaugeSettings } = useSettingsStore.getState();
+			useSettingsStore.setState({
+				encoreFeatures: { ...encoreFeatures, throughputGauge: true },
+				setThroughputGaugeSettings: vi.fn().mockRejectedValue(failure),
+			});
+			try {
+				renderHook(() => useRemoteIntegration(createDeps({ sessions: [] })));
+
+				act(() => {
+					onRemoteThroughputGaugeCommandHandler?.(
+						{ action: 'set', patch: { style: 'lcd' } },
+						'gauge-response'
+					);
+				});
+
+				await waitFor(() =>
+					expect(sent()).toHaveBeenCalledWith('gauge-response', {
+						success: false,
+						error: 'settings bridge gone',
+					})
+				);
+				expect(captureException).toHaveBeenCalledWith(
+					failure,
+					expect.objectContaining({ extra: expect.objectContaining({ action: 'set' }) })
+				);
+			} finally {
+				useSettingsStore.setState({ encoreFeatures, setThroughputGaugeSettings });
+			}
+		});
+	});
+
+	describe('remote diff review command', () => {
+		// The CLI blocks on this reply, so every outcome is answered on the channel.
+		it('answers a diff review verb on its response channel, refusal included', async () => {
+			const deps = createDeps({
+				sessions: [createMockSession({ id: 'session-1', toolType: 'terminal' })],
+			});
+			renderHook(() => useRemoteIntegration(deps));
+
+			act(() => {
+				onRemoteDiffReviewCommandHandler?.(
+					{ action: 'list', sessionId: 'session-1' },
+					'dr-response'
+				);
+			});
+
+			const sent = window.maestro.process.sendRemoteDiffReviewCommandResponse as ReturnType<
+				typeof vi.fn
+			>;
+			await waitFor(() =>
+				expect(sent).toHaveBeenCalledWith(
+					'dr-response',
+					expect.objectContaining({ success: false, error: expect.stringContaining('terminal') })
+				)
+			);
+		});
+	});
+
+	describe('remote Design Mode chip command', () => {
+		// The preload answers the CLI with whatever the subscribed callback
+		// returns, so the hook must subscribe the service that reads the live store.
+		it('answers browser-picks from the chips staged in the composer', () => {
+			const tab = createMockTab({ stagedDesignPicks: [createMockDesignPick({ id: 'pick-1' })] });
+			const deps = createDeps({
+				sessions: [createMockSession({ id: 'session-1', aiTabs: [tab], activeTabId: tab.id })],
+			});
+			renderHook(() => useRemoteIntegration(deps));
+
+			expect(window.maestro.process.onRemoteDesignPickCommand).toHaveBeenCalledTimes(1);
+			expect(
+				onRemoteDesignPickCommandHandler?.({ action: 'list', sessionId: 'session-1' })
+			).toEqual({
+				success: true,
+				aiTabId: tab.id,
+				picks: [expect.objectContaining({ id: 'pick-1', screenshot: false })],
+			});
+		});
+	});
+
+	describe('remote Auto Run steering command', () => {
+		// The CLI process on the far end blocks on this reply, so the listener has
+		// to answer on the response channel for every outcome.
+		const sent = () =>
+			window.maestro.process.sendRemoteAutoRunSteeringCommandResponse as ReturnType<typeof vi.fn>;
+
+		it('answers a steering verb on its response channel', async () => {
+			const deps = createDeps({ sessions: [createMockSession({ id: 'session-1' })] });
+
+			renderHook(() => useRemoteIntegration(deps));
+
+			act(() => {
+				onRemoteAutoRunSteeringCommandHandler?.(
+					{ action: 'list', sessionId: 'session-1' },
+					'steer-response'
+				);
+			});
+
+			// The answer is awaited (a hosted agent's comes from its host).
+			await vi.waitFor(() =>
+				expect(sent()).toHaveBeenCalledWith(
+					'steer-response',
+					expect.objectContaining({ success: true, steerable: false, pending: [], deliveries: [] })
+				)
+			);
+		});
+
+		it('reports a refusal rather than leaving the caller waiting', async () => {
+			const deps = createDeps({ sessions: [createMockSession({ id: 'session-1' })] });
+
+			renderHook(() => useRemoteIntegration(deps));
+
+			act(() => {
+				// No Auto Run is active, so there is no next task to hand a note to.
+				onRemoteAutoRunSteeringCommandHandler?.(
+					{ action: 'send', sessionId: 'session-1', text: 'steer left' },
+					'steer-response'
+				);
+			});
+
+			await vi.waitFor(() =>
+				expect(sent()).toHaveBeenCalledWith(
+					'steer-response',
+					expect.objectContaining({ success: false })
+				)
+			);
+		});
+	});
+
 	describe('remote rename tab', () => {
+		it.each([
+			['grok', undefined],
+			['grok', 'claude-code'],
+			['codex', 'grok'],
+		] as const)(
+			'keeps %s tabs with %s turn ownership locally named',
+			async (toolType, turnProvider) => {
+				const binding: NonNullable<AITab['nativeSessionBinding']> = {
+					version: 1,
+					state: 'bound',
+					provider: 'grok',
+					nativeSessionId: 'shared-native',
+					accountRef: 'grok:fixture-account-a',
+					host: { kind: 'ssh', identity: 'fixture-host-a' },
+					cwd: '/fixture/project',
+				};
+				const tab = createMockTab({
+					id: 'grok-tab',
+					agentSessionId: 'shared-native',
+					name: 'Original label',
+					turnProvider,
+					isGeneratingName: true,
+					nativeSessionBinding: { ...binding, provider: toolType },
+					providerSessions:
+						toolType === 'codex'
+							? { grok: { agentSessionId: 'shared-native', nativeSessionBinding: binding } }
+							: undefined,
+				});
+				const sibling = createMockTab({
+					id: 'sibling',
+					agentSessionId: 'shared-native',
+					name: 'Sibling',
+					nativeSessionBinding: binding,
+				});
+				const session = createMockSession({ id: 'grok-agent', toolType, aiTabs: [tab, sibling] });
+				const others = [
+					{ ...binding, accountRef: 'grok:fixture-account-b' },
+					{ ...binding, host: { kind: 'ssh' as const, identity: 'fixture-host-b' } },
+				].map((nativeSessionBinding, index) =>
+					createMockSession({
+						id: `other-agent-${index}`,
+						toolType: 'grok',
+						aiTabs: [
+							createMockTab({
+								id: `other-tab-${index}`,
+								agentSessionId: 'shared-native',
+								name: 'Other label',
+								nativeSessionBinding,
+							}),
+						],
+					})
+				);
+				const deps = createDeps({ sessions: [session, ...others] });
+				renderHook(() => useRemoteIntegration(deps));
+
+				for (const name of ['Maestro local label', '']) {
+					await act(async () => {
+						await onRemoteRenameTabHandler?.(session.id, tab.id, name, 'grok-rename');
+					});
+					const [renamed, ...unchanged] = useSessionStore.getState().sessions;
+					expect(renamed).toEqual({
+						...session,
+						aiTabs: [{ ...tab, name: name || null, isGeneratingName: false }, sibling],
+					});
+					expect(unchanged).toEqual(others);
+					expect(mockProcess.sendRemoteRenameTabResponse).toHaveBeenLastCalledWith('grok-rename', {
+						success: true,
+					});
+				}
+				expect(mockAgentSessions.setSessionName).not.toHaveBeenCalled();
+				expect(mockAgentSessions.updateSessionName).not.toHaveBeenCalled();
+				expect(mockClaude.updateSessionName).not.toHaveBeenCalled();
+				expect(mockHistory.updateSessionName).not.toHaveBeenCalled();
+				expect(captureException).not.toHaveBeenCalled();
+			}
+		);
+
+		it.each(['Codex label', ''])(
+			'retains non-Grok metadata and History writes for %j',
+			async (name) => {
+				const tab = createMockTab({ id: 'codex-tab', agentSessionId: 'codex-native', name: 'Old' });
+				const session = createMockSession({ id: 'codex-agent', toolType: 'codex', aiTabs: [tab] });
+				const deps = createDeps({ sessions: [session] });
+				renderHook(() => useRemoteIntegration(deps));
+				await act(async () => {
+					await onRemoteRenameTabHandler?.(session.id, tab.id, name, 'codex-rename');
+				});
+				expect(mockAgentSessions.setSessionName).toHaveBeenCalledWith(
+					'codex',
+					session.projectRoot,
+					'codex-native',
+					name || null
+				);
+				expect(mockHistory.updateSessionName).toHaveBeenCalledWith('codex-native', name);
+				expect(useSessionStore.getState().sessions[0].aiTabs[0].name).toBe(name || null);
+				expect(mockProcess.sendRemoteRenameTabResponse).toHaveBeenCalledWith('codex-rename', {
+					success: true,
+				});
+				expect(mockClaude.updateSessionName).not.toHaveBeenCalled();
+			}
+		);
+
 		it('renames tab and persists to agent session before reporting success', async () => {
 			const tab = createMockTab({ id: 'tab-1', agentSessionId: 'agent-session-1' });
 			const session = createMockSession({
@@ -1958,6 +4545,12 @@ describe('useRemoteIntegration', () => {
 				success: false,
 				error: 'history unreadable',
 			});
+			expect(window.maestro.logger.log).toHaveBeenCalledWith(
+				'error',
+				'Failed to persist remote tab name:',
+				undefined,
+				expect.objectContaining({ message: 'history unreadable' })
+			);
 		});
 
 		// `tabCallbacks.ts` stops waiting on a rename after a bounded delay and
@@ -2501,6 +5094,31 @@ describe('useRemoteIntegration', () => {
 	});
 
 	describe('remote notify toast', () => {
+		it('keeps CLI milliseconds unchanged and expires a five-second toast after five seconds', () => {
+			vi.useFakeTimers();
+			try {
+				renderHook(() => useRemoteIntegration(createDeps()));
+				act(() => {
+					onRemoteNotifyToastHandler?.({
+						title: 'Timeout test',
+						message: 'Hello',
+						color: 'theme',
+						duration: 5000,
+					});
+				});
+				const toast = useNotificationStore.getState().toasts[0];
+				expect(toast.duration).toBe(5000);
+				act(() => {
+					vi.advanceTimersByTime(5000);
+				});
+				expect(
+					useNotificationStore.getState().toasts.find((n) => n.id === toast.id)
+				).toBeUndefined();
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
 		// Regression: the renderer used to fall back to `session.activeTabId` when
 		// the IPC payload omitted `tabId`. That caused every agent-scoped toast
 		// (e.g. cron-fired notifications) to be stamped with whatever AI tab was
@@ -2878,22 +5496,11 @@ describe('useRemoteIntegration', () => {
 			expect(mockProcess.sendMovementAppliedResponse).not.toHaveBeenCalled();
 		});
 
-		it('waits for the routed HTML revision to register and become ready', async () => {
+		it('acknowledges the ready HTML revision even while its stage is hidden', async () => {
 			const deps = createDeps();
 			renderHook(() => useRemoteIntegration(deps));
 			const frame = document.createElement('iframe');
 			document.body.appendChild(frame);
-			vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue({
-				x: 0,
-				y: 0,
-				width: 640,
-				height: 480,
-				top: 0,
-				right: 640,
-				bottom: 480,
-				left: 0,
-				toJSON: () => ({}),
-			});
 			registerConcertoDesignerFrame('movement', 'mockup', 21, frame);
 
 			act(() => {
@@ -2923,7 +5530,64 @@ describe('useRemoteIntegration', () => {
 				'movement-response',
 				true
 			);
+			expect(useModalStore.getState().isOpen('concertoStage')).toBe(false);
 			frame.remove();
+		});
+
+		it('leaves the stage closed when an agent requests a designer inspection', () => {
+			renderHook(() => useRemoteIntegration(createDeps()));
+			act(() => {
+				onRemoteMovementHandler?.({ op: 'begin', id: 'mockup', title: 'Mockup' });
+			});
+			getModalActions().setConcertoStageOpen(false);
+
+			act(() => {
+				onRequestMovementDesignerInspectionHandler?.('mockup', 21, 'inspection-response');
+			});
+
+			expect(useModalStore.getState().isOpen('concertoStage')).toBe(false);
+			expect(mockProcess.sendMovementDesignerInspectionResponse).toHaveBeenCalledWith(
+				'inspection-response',
+				null
+			);
+		});
+
+		it('leaves a minimized panel minimized when an agent requests a designer inspection', () => {
+			renderHook(() => useRemoteIntegration(createDeps()));
+			act(() => {
+				onRemoteMovementHandler?.({ op: 'begin', id: 'mockup', title: 'Mockup' });
+				useMovementStore.getState().setItemMinimized('mockup', true);
+				getModalActions().setConcertoStageOpen(true);
+			});
+			const items = useMovementStore.getState().items;
+
+			act(() => {
+				onRequestMovementDesignerInspectionHandler?.('mockup', 21, 'inspection-response');
+			});
+
+			expect(useMovementStore.getState().items[0].minimized).toBe(true);
+			expect(useMovementStore.getState().items).toBe(items);
+			expect(mockProcess.sendMovementDesignerInspectionResponse).toHaveBeenCalledWith(
+				'inspection-response',
+				null
+			);
+			expect(useModalStore.getState().isOpen('concertoStage')).toBe(true);
+		});
+
+		it('returns unavailable when the requested inspection panel does not exist', () => {
+			renderHook(() => useRemoteIntegration(createDeps()));
+			getModalActions().setConcertoStageOpen(true);
+
+			act(() => {
+				onRequestMovementDesignerInspectionHandler?.('missing', 21, 'inspection-response');
+			});
+
+			expect(mockProcess.sendMovementDesignerInspectionResponse).toHaveBeenCalledWith(
+				'inspection-response',
+				null
+			);
+			expect(useMovementStore.getState().items).toEqual([]);
+			expect(useModalStore.getState().isOpen('concertoStage')).toBe(true);
 		});
 
 		it('waits for the surfaced movement to cross a paint boundary before inspection', async () => {
@@ -2952,11 +5616,24 @@ describe('useRemoteIntegration', () => {
 			} as MessageEvent);
 
 			try {
+				getModalActions().setConcertoStageOpen(true);
 				renderHook(() => useRemoteIntegration(createDeps()));
 				act(() => {
+					onRemoteMovementHandler?.({
+						op: 'add',
+						id: 'mockup',
+						viewType: 'html',
+						body: '<button>Continue</button>',
+						revision: 21,
+					});
+					onRemoteMovementHandler?.({ op: 'begin', id: 'overlapping-panel' });
 					onRequestMovementDesignerInspectionHandler?.('mockup', 21, 'inspection-response');
 				});
 
+				expect(useMovementStore.getState().items.map((item) => item.id)).toEqual([
+					'overlapping-panel',
+					'mockup',
+				]);
 				expect(animationFrames).toHaveLength(1);
 				expect(mockProcess.sendMovementDesignerInspectionResponse).not.toHaveBeenCalled();
 
@@ -2978,6 +5655,7 @@ describe('useRemoteIntegration', () => {
 					expect.objectContaining({ id: 'mockup', ready: true, revision: 21 })
 				);
 			} finally {
+				getModalActions().setConcertoStageOpen(false);
 				rafSpy.mockRestore();
 				frame.remove();
 			}
@@ -2991,6 +5669,229 @@ describe('useRemoteIntegration', () => {
 
 		afterEach(() => {
 			vi.useRealTimers();
+		});
+
+		it('releases removed session IDs from the live comparison caches after a tick', () => {
+			const session = createMockSession({ id: 'retired-session' });
+			const deps = createDeps({ sessions: [session], isLiveMode: true });
+			const { unmount } = renderHook(() => useRemoteIntegration(deps));
+			vi.advanceTimersByTime(500);
+			expect(mockWeb.broadcastSessionState).toHaveBeenCalledWith(
+				session.id,
+				session.state,
+				expect.objectContaining({ name: session.name })
+			);
+			const caches = vi
+				.mocked(useRef)
+				.mock.results.map(({ value }) => value?.current)
+				.filter(
+					(value): value is Map<string, unknown> => value instanceof Map && value.has(session.id)
+				);
+			expect(caches.length).toBeGreaterThanOrEqual(2);
+			act(() => useSessionStore.setState({ sessions: [] }));
+			vi.advanceTimersByTime(500);
+			for (const cache of caches) expect([...cache.keys()]).toEqual([]);
+			unmount();
+		});
+
+		it('discards an unconsumed selection when its session disappears before the next tick', () => {
+			const session = createMockSession({ id: 'retired-selection' });
+			const deps = createDeps({ sessions: [session], isLiveMode: true });
+			const { unmount } = renderHook(() => useRemoteIntegration(deps));
+			vi.advanceTimersByTime(500);
+			noteDesktopAiTabSelection(session.id, session.activeTabId!);
+			act(() => useSessionStore.setState({ sessions: [] }));
+			vi.advanceTimersByTime(500);
+			expect(consumeDesktopAiTabSelection(session.id, session.activeTabId!)).toBe(false);
+			unmount();
+		});
+
+		it('does not retain desktop selections while Live mode is inactive', () => {
+			const session = createMockSession({ id: 'offline-selection' });
+			const { unmount } = renderHook(() =>
+				useRemoteIntegration(createDeps({ sessions: [session], isLiveMode: false }))
+			);
+			noteDesktopAiTabSelection(session.id, session.activeTabId!);
+			expect(consumeDesktopAiTabSelection(session.id, session.activeTabId!)).toBe(false);
+			unmount();
+		});
+
+		it('releases comparison and pending selection state when Live mode stops', () => {
+			const session = createMockSession({ id: 'stopped-session' });
+			const deps = createDeps({ sessions: [session], isLiveMode: true });
+			const { rerender, unmount } = renderHook(
+				({ live }) => useRemoteIntegration({ ...deps, isLiveMode: live }),
+				{ initialProps: { live: true } }
+			);
+			vi.advanceTimersByTime(500);
+			const caches = vi
+				.mocked(useRef)
+				.mock.results.map(({ value }) => value?.current)
+				.filter(
+					(value): value is Map<string, unknown> => value instanceof Map && value.has(session.id)
+				);
+			expect(caches.length).toBeGreaterThanOrEqual(2);
+			noteDesktopAiTabSelection(session.id, session.activeTabId!);
+			rerender({ live: false });
+			for (const cache of caches) expect(cache.size).toBe(0);
+			expect(consumeDesktopAiTabSelection(session.id, session.activeTabId!)).toBe(false);
+			unmount();
+		});
+
+		it('bounds bookkeeping to current inventory through fixed ticks and session churn', () => {
+			const tab = createMockTab({
+				inputValue: 'Synthetic input',
+				logs: [{ id: 'response', timestamp: 10, source: 'ai', text: 'Synthetic response' }],
+			});
+			const session = createMockSession({
+				id: 'inventory-one',
+				aiTabs: [tab],
+				activeTabId: tab.id,
+			});
+			const deps = createDeps({ sessions: [session], isLiveMode: true });
+			const { unmount } = renderHook(() => useRemoteIntegration(deps));
+			vi.advanceTimersByTime(500);
+			const caches = vi
+				.mocked(useRef)
+				.mock.results.map(({ value }) => value?.current)
+				.filter(
+					(value): value is Map<string, unknown> => value instanceof Map && value.has(session.id)
+				);
+			expect(caches.length).toBeGreaterThanOrEqual(2);
+			vi.advanceTimersByTime(2000);
+			expect(mockWeb.broadcastTabsChange).toHaveBeenCalledTimes(1);
+			expect(mockWeb.broadcastSessionState).toHaveBeenCalledTimes(1);
+			expect(mockWeb.broadcastTabsChange).toHaveBeenLastCalledWith(
+				session.id,
+				expect.arrayContaining([
+					expect.objectContaining({ id: tab.id, inputValue: 'Synthetic input' }),
+				]),
+				tab.id,
+				false
+			);
+			expect(useSessionStore.getState().sessions[0].aiTabs[0].logs).toEqual(tab.logs);
+			for (const id of ['inventory-two', 'inventory-three', session.id]) {
+				act(() => useSessionStore.setState({ sessions: [{ ...session, id }] }));
+				vi.advanceTimersByTime(500);
+				for (const cache of caches) expect([...cache.keys()]).toEqual([id]);
+			}
+			expect(mockWeb.broadcastTabsChange).toHaveBeenCalledTimes(4);
+			expect(mockWeb.broadcastSessionState).toHaveBeenCalledTimes(4);
+			unmount();
+			for (const cache of caches) expect(cache.size).toBe(0);
+		});
+
+		it('restarts with an initial broadcast without replaying off-mode intent or multiplying owners', () => {
+			const originalSubscribe = mockProcess.onRemoteCommand.getMockImplementation()!;
+			const released = vi.fn();
+			mockProcess.onRemoteCommand.mockImplementation((...args) => {
+				const stop = originalSubscribe(...args);
+				return () => {
+					released();
+					stop();
+				};
+			});
+			try {
+				const session = createMockSession({ id: 'lifecycle-session' });
+				const deps = createDeps({ sessions: [session], isLiveMode: true });
+				const before = vi.getTimerCount();
+				const { rerender, unmount } = renderHook(
+					({ live }) => useRemoteIntegration({ ...deps, isLiveMode: live }),
+					{ initialProps: { live: true } }
+				);
+				expect(vi.getTimerCount()).toBe(before + 1);
+				vi.advanceTimersByTime(500);
+				rerender({ live: false });
+				expect(vi.getTimerCount()).toBe(before);
+				noteDesktopAiTabSelection(session.id, session.activeTabId!);
+				rerender({ live: true });
+				expect(vi.getTimerCount()).toBe(before + 1);
+				vi.advanceTimersByTime(500);
+				expect(mockWeb.broadcastTabsChange).toHaveBeenCalledTimes(2);
+				expect(mockWeb.broadcastTabsChange).toHaveBeenLastCalledWith(
+					session.id,
+					expect.any(Array),
+					session.activeTabId,
+					false
+				);
+				noteDesktopAiTabSelection(session.id, session.activeTabId!);
+				expect(mockProcess.onRemoteCommand).toHaveBeenCalledTimes(1);
+				unmount();
+				expect(released).toHaveBeenCalledTimes(1);
+				expect(vi.getTimerCount()).toBe(before);
+				expect(consumeDesktopAiTabSelection(session.id, session.activeTabId!)).toBe(false);
+				noteDesktopAiTabSelection(session.id, session.activeTabId!);
+				expect(consumeDesktopAiTabSelection(session.id, session.activeTabId!)).toBe(false);
+				const again = renderHook(() => useRemoteIntegration(deps));
+				vi.advanceTimersByTime(500);
+				expect(mockWeb.broadcastTabsChange).toHaveBeenCalledTimes(3);
+				expect(mockProcess.onRemoteCommand).toHaveBeenCalledTimes(2);
+				again.unmount();
+				expect(released).toHaveBeenCalledTimes(2);
+				expect(vi.getTimerCount()).toBe(before);
+			} finally {
+				mockProcess.onRemoteCommand.mockImplementation(originalSubscribe);
+			}
+		});
+
+		it('broadcasts an empty surviving tab inventory without treating a closed tab as navigation', () => {
+			const session = createMockSession({ id: 'closed-tab-session' });
+			const { unmount } = renderHook(() =>
+				useRemoteIntegration(createDeps({ sessions: [session], isLiveMode: true }))
+			);
+			vi.advanceTimersByTime(500);
+			noteDesktopAiTabSelection(session.id, session.activeTabId!);
+			act(() =>
+				useSessionStore.setState({ sessions: [{ ...session, aiTabs: [], activeTabId: '' }] })
+			);
+			vi.advanceTimersByTime(500);
+			expect(mockWeb.broadcastTabsChange).toHaveBeenLastCalledWith(session.id, [], '', false);
+			unmount();
+		});
+
+		it('skips an unchanged agent object but still sees a replaced one and a desktop selection', () => {
+			const tab = createMockTab({ name: 'Before' });
+			const session = createMockSession({
+				id: 'gated-session',
+				aiTabs: [tab],
+				activeTabId: tab.id,
+			});
+			const { unmount } = renderHook(() =>
+				useRemoteIntegration(createDeps({ sessions: [session], isLiveMode: true }))
+			);
+			vi.advanceTimersByTime(500);
+			expect(mockWeb.broadcastTabsChange).toHaveBeenCalledTimes(1);
+
+			// Same object on every tick: nothing to send.
+			vi.advanceTimersByTime(1500);
+			expect(mockWeb.broadcastTabsChange).toHaveBeenCalledTimes(1);
+
+			// The same object, but the user picked the tab on the desktop.
+			noteDesktopAiTabSelection(session.id, tab.id);
+			vi.advanceTimersByTime(500);
+			expect(mockWeb.broadcastTabsChange).toHaveBeenCalledTimes(2);
+			expect(mockWeb.broadcastTabsChange).toHaveBeenLastCalledWith(
+				session.id,
+				expect.any(Array),
+				tab.id,
+				true
+			);
+
+			// A replaced agent whose tab was renamed.
+			act(() =>
+				useSessionStore.setState({
+					sessions: [{ ...session, aiTabs: [{ ...tab, name: 'After' }] }],
+				})
+			);
+			vi.advanceTimersByTime(500);
+			expect(mockWeb.broadcastTabsChange).toHaveBeenCalledTimes(3);
+			expect(mockWeb.broadcastTabsChange).toHaveBeenLastCalledWith(
+				session.id,
+				expect.arrayContaining([expect.objectContaining({ id: tab.id, name: 'After' })]),
+				tab.id,
+				false
+			);
+			unmount();
 		});
 
 		it('broadcasts tab changes to web clients when in live mode', () => {
@@ -3130,7 +6031,7 @@ describe('useRemoteIntegration', () => {
 	});
 
 	describe('group chat bridge', () => {
-		it('subscribes to all five group chat requests and unsubscribes on unmount', () => {
+		it('subscribes to all seven group chat requests and unsubscribes on unmount', () => {
 			const unsubscribe = vi.fn();
 			const listeners = [
 				mockProcess.onRemoteGetGroupChats,
@@ -3138,6 +6039,8 @@ describe('useRemoteIntegration', () => {
 				mockProcess.onRemoteGetGroupChatState,
 				mockProcess.onRemoteStopGroupChat,
 				mockProcess.onRemoteSendGroupChatMessage,
+				mockProcess.onRemoteArchiveGroupChat,
+				mockProcess.onRemoteSetGroupChatUnread,
 			];
 			for (const listener of listeners) listener.mockReturnValue(unsubscribe);
 
@@ -3145,7 +6048,7 @@ describe('useRemoteIntegration', () => {
 			for (const listener of listeners) expect(listener).toHaveBeenCalledTimes(1);
 
 			unmount();
-			expect(unsubscribe).toHaveBeenCalledTimes(5);
+			expect(unsubscribe).toHaveBeenCalledTimes(7);
 		});
 	});
 
@@ -3203,6 +6106,627 @@ describe('useRemoteIntegration', () => {
 				'response-channel-2',
 				false
 			);
+		});
+	});
+
+	// `maestro-cli tab rename` and `tab star` act on the tab the same way in every mode, and a hosted
+	// agent's host gets them first, as the Rename Tab modal and the tab strip's star send them. The
+	// sixth live pass found both answered success on a hosted tab while the next sync drew the old
+	// name and no star again.
+	describe('mode parity: maestro-cli tab rename and star reach a hosted agent host', () => {
+		const act$ = vi.fn();
+		const hostCalls = () => act$.mock.calls.map(([, , action]) => action);
+
+		beforeEach(() => {
+			usePeerMirrorStore.setState(usePeerMirrorStore.getInitialState());
+			useSettingsStore.setState({ federationHostedAgents: true });
+			act$.mockReset();
+			act$.mockImplementation(async (_peer: string, _agent: string, action: { kind: string }) => ({
+				ok: true,
+				result: { kind: action.kind, tabId: 'tab-1' },
+			}));
+			const { peer } = replacePeerAgents(
+				createMirroredPeer({ peerId: 'box', remoteId: 'r1', name: 'Box' }),
+				[{ id: 'h1', name: 'Docs', toolType: 'claude-code', aiTabs: [{ id: 'tab-1' }] }],
+				[],
+				1
+			);
+			usePeerMirrorStore.getState().hydrate([{ ...peer, connection: 'connected' }]);
+		});
+
+		afterEach(() => {
+			usePeerMirrorStore.setState(usePeerMirrorStore.getInitialState());
+			useSettingsStore.setState({ federationHostedAgents: false });
+		});
+
+		const seed = (mode: AgentMode) => {
+			const session = createMockSession({
+				...agentModeFields(mode),
+				id: 'session-1',
+				aiTabs: [
+					createMockTab({ id: 'tab-1', agentSessionId: 'sess-1', name: 'Old', starred: false }),
+				],
+				activeTabId: 'tab-1',
+			});
+			// `window.maestro` is rebuilt in the outer beforeEach; add the host link after it.
+			(window.maestro as unknown as Record<string, unknown>).federation = { act: act$ };
+			useSessionStore.setState({ sessions: [session] });
+			return session;
+		};
+		const storedTab = () => useSessionStore.getState().sessions[0].aiTabs[0];
+
+		it.each(AGENT_MODES)('%s: a rename names the tab and answers success', async (mode) => {
+			const session = seed(mode);
+			renderHook(() => useRemoteIntegration(createDeps({ sessions: [session] })));
+
+			await act(async () => {
+				await onRemoteRenameTabHandler?.('session-1', 'tab-1', 'New', 'rename-chan');
+			});
+
+			expect(storedTab().name).toBe('New');
+			expect(mockProcess.sendRemoteRenameTabResponse).toHaveBeenLastCalledWith('rename-chan', {
+				success: true,
+			});
+			expect(hostCalls()).toEqual(
+				mode === 'hosted' ? [{ kind: 'rename-tab', tabId: 'tab-1', name: 'New' }] : []
+			);
+		});
+
+		it('hosted: nothing is renamed here until the host took the name', async () => {
+			let answer!: (value: unknown) => void;
+			act$.mockReturnValue(
+				new Promise((resolve) => {
+					answer = resolve;
+				})
+			);
+			const session = seed('hosted');
+			renderHook(() => useRemoteIntegration(createDeps({ sessions: [session] })));
+
+			let pending!: Promise<void>;
+			act(() => {
+				pending = Promise.resolve(
+					onRemoteRenameTabHandler?.('session-1', 'tab-1', 'New', 'rename-chan')
+				);
+			});
+			await waitFor(() => expect(act$).toHaveBeenCalled());
+			expect(storedTab().name).toBe('Old');
+			expect(mockClaude.updateSessionName).not.toHaveBeenCalled();
+			expect(mockProcess.sendRemoteRenameTabResponse).not.toHaveBeenCalled();
+
+			await act(async () => {
+				answer({ ok: true, result: { kind: 'rename-tab', tabId: 'tab-1' } });
+				await pending;
+			});
+			expect(storedTab().name).toBe('New');
+			expect(mockProcess.sendRemoteRenameTabResponse).toHaveBeenLastCalledWith('rename-chan', {
+				success: true,
+			});
+		});
+
+		it('hosted: a name the host refuses changes nothing here and answers its reason', async () => {
+			act$.mockResolvedValue({ ok: false, error: 'The host refused the name.' });
+			const session = seed('hosted');
+			renderHook(() => useRemoteIntegration(createDeps({ sessions: [session] })));
+
+			await act(async () => {
+				await onRemoteRenameTabHandler?.('session-1', 'tab-1', 'New', 'rename-chan');
+			});
+
+			expect(storedTab().name).toBe('Old');
+			expect(mockClaude.updateSessionName).not.toHaveBeenCalled();
+			expect(mockProcess.sendRemoteRenameTabResponse).toHaveBeenLastCalledWith('rename-chan', {
+				success: false,
+				error: 'The host refused the name.',
+			});
+		});
+
+		it.each(AGENT_MODES)('%s: a star stars the tab', async (mode) => {
+			const session = seed(mode);
+			renderHook(() => useRemoteIntegration(createDeps({ sessions: [session] })));
+
+			act(() => {
+				onRemoteStarTabHandler?.('session-1', 'tab-1', true);
+			});
+
+			expect(storedTab().starred).toBe(true);
+			expect(mockClaude.updateSessionStarred).toHaveBeenCalledWith(
+				session.projectRoot,
+				'sess-1',
+				true
+			);
+			expect(hostCalls()).toEqual(
+				mode === 'hosted' ? [{ kind: 'star-tab', tabId: 'tab-1', starred: true }] : []
+			);
+		});
+	});
+
+	// A send from a web or phone client, a CLI dispatch, and a new tab with a prompt reach the
+	// machine that runs the agent's turns, with the same answer in every mode. Local and SSH run
+	// here (the remote-command path spawns); a hosted agent's go to its host (`sendHostedTurn()`,
+	// `openHostedTab()`), never to a local-only tab or a spawn main would refuse.
+	describe('mode parity: a remote send reaches the machine that runs the turn', () => {
+		const act$ = vi.fn();
+		const hostSends = () => act$.mock.calls.filter(([, , action]) => action?.kind === 'send');
+		let receipt: Record<string, unknown>;
+
+		beforeEach(() => {
+			usePeerMirrorStore.setState(usePeerMirrorStore.getInitialState());
+			useSettingsStore.setState({ federationHostedAgents: true });
+			receipt = { status: 'started' };
+			act$.mockReset();
+			act$.mockImplementation(async (_peer: string, _agent: string, action: { kind: string }) =>
+				action.kind === 'new-tab'
+					? { ok: true, result: { kind: 'new-tab', tabId: 'host-tab' } }
+					: { ok: true, result: { kind: 'send', receipt } }
+			);
+			const { peer } = replacePeerAgents(
+				createMirroredPeer({ peerId: 'box', remoteId: 'r1', name: 'Box' }),
+				[{ id: 'h1', name: 'Docs', toolType: 'claude-code', aiTabs: [{ id: 'tab-1' }] }],
+				[],
+				1
+			);
+			usePeerMirrorStore.getState().hydrate([{ ...peer, connection: 'connected' }]);
+		});
+
+		afterEach(() => {
+			usePeerMirrorStore.setState(usePeerMirrorStore.getInitialState());
+			useSettingsStore.setState({ federationHostedAgents: false });
+		});
+
+		const seed = (mode: AgentMode, tabState: 'idle' | 'busy' = 'idle') => {
+			const session = createMockSession({
+				...agentModeFields(mode),
+				id: 'session-1',
+				aiTabs: [createMockTab({ id: 'tab-1', state: tabState })],
+				activeTabId: 'tab-1',
+				executionQueue: [],
+			});
+			// `window.maestro` is rebuilt in the outer beforeEach; add the host link after it.
+			(window.maestro as unknown as Record<string, unknown>).federation = { act: act$ };
+			return session;
+		};
+		const remoteCommands = (spy: { mock: { calls: unknown[][] } }) =>
+			spy.mock.calls
+				.map(([event]) => event as CustomEvent<{ command: string; tabId?: string }>)
+				.filter((event) => event.type === 'maestro:remoteCommand')
+				.map((event) => ({ command: event.detail.command, tabId: event.detail.tabId }));
+		// Where the turn went: spawned here (the remote-command path) or sent to the host.
+		const ranOn = (mode: AgentMode, spy: { mock: { calls: unknown[][] } }) =>
+			mode === 'hosted'
+				? hostSends().map(([, , action]) => ({ command: action.text, tabId: action.tabId }))
+				: remoteCommands(spy);
+
+		// Parity R42: `maestro-cli tab new --agent <id>` makes one tab, the one its id names, in
+		// every mode; for a hosted agent through the window's New Tab service, so the host is asked
+		// once and the printed id is the host's tab (usable in later `--tab` calls).
+		it.each(AGENT_MODES)(
+			'%s: maestro-cli tab new makes one tab and answers its id (R42)',
+			async (mode) => {
+				const session = seed(mode);
+				renderHook(() => useRemoteIntegration(createDeps({ sessions: [session] })));
+
+				await act(async () => {
+					onRemoteNewTabHandler?.('session-1', 'chan-new', true);
+				});
+				await waitFor(() =>
+					expect(mockProcess.sendRemoteNewTabResponse).toHaveBeenCalledWith('chan-new', {
+						tabId: expect.any(String),
+					})
+				);
+				const answered = mockProcess.sendRemoteNewTabResponse.mock.calls.find(
+					([channel]) => channel === 'chan-new'
+				)![1] as { tabId: string };
+				const tabs = useSessionStore.getState().sessions[0].aiTabs;
+				expect({
+					tabs: tabs.length,
+					answeredIsATab: tabs.some((tab) => tab.id === answered.tabId),
+					// A background create leaves the visible tab alone.
+					active: useSessionStore.getState().sessions[0].activeTabId,
+				}).toEqual({ tabs: 2, answeredIsATab: true, active: 'tab-1' });
+				const hostAsks = act$.mock.calls.filter(([, , action]) => action?.kind === 'new-tab');
+				expect(hostAsks).toHaveLength(mode === 'hosted' ? 1 : 0);
+				if (mode === 'hosted') expect(answered.tabId).toBe('host-tab');
+			}
+		);
+
+		// Parity R42: `maestro-cli tab close --agent <id>` closes the tab as the window's close
+		// does: for a hosted agent on its host too, so the host sync does not bring it back.
+		it.each(AGENT_MODES)(
+			'%s: maestro-cli tab close closes the tab where it lives (R42)',
+			async (mode) => {
+				const session = {
+					...seed(mode),
+					aiTabs: [createMockTab({ id: 'tab-1' }), createMockTab({ id: 'tab-2' })],
+				};
+				const { peer } = replacePeerAgents(
+					createMirroredPeer({ peerId: 'box', remoteId: 'r1', name: 'Box' }),
+					[
+						{
+							id: 'h1',
+							name: 'Docs',
+							toolType: 'claude-code',
+							aiTabs: [{ id: 'tab-1' }, { id: 'tab-2' }],
+						},
+					],
+					[],
+					1
+				);
+				usePeerMirrorStore.getState().hydrate([{ ...peer, connection: 'connected' }]);
+				act$.mockResolvedValue({ ok: true, result: { kind: 'close-tab' } });
+				renderHook(() => useRemoteIntegration(createDeps({ sessions: [session] })));
+
+				await act(async () => {
+					onRemoteCloseTabHandler?.('session-1', 'tab-2', 'chan-close');
+				});
+				expect(mockProcess.sendRemoteCloseTabResponse).toHaveBeenCalledWith('chan-close', true);
+				expect(useSessionStore.getState().sessions[0].aiTabs.map((tab) => tab.id)).toEqual([
+					'tab-1',
+				]);
+				const hostCloses = act$.mock.calls.filter(([, , action]) => action?.kind === 'close-tab');
+				expect(hostCloses).toEqual(
+					mode === 'hosted' ? [['box', 'h1', { kind: 'close-tab', tabId: 'tab-2' }]] : []
+				);
+			}
+		);
+
+		// CodeRabbit on #2171: a tab the CLI or a browser closed is reopened where it was closed, on
+		// its host for a hosted agent (the window's reopen), so its conversation goes on in that
+		// host tab, never a second one.
+		it.each(AGENT_MODES)(
+			'%s: a remote reopen brings the closed tab back where it lives',
+			async (mode) => {
+				const session = {
+					...seed(mode),
+					aiTabs: [createMockTab({ id: 'tab-1' }), createMockTab({ id: 'tab-2' })],
+				};
+				const { peer } = replacePeerAgents(
+					createMirroredPeer({ peerId: 'box', remoteId: 'r1', name: 'Box' }),
+					[
+						{
+							id: 'h1',
+							name: 'Docs',
+							toolType: 'claude-code',
+							aiTabs: [{ id: 'tab-1' }, { id: 'tab-2' }],
+						},
+					],
+					[],
+					1
+				);
+				usePeerMirrorStore.getState().hydrate([{ ...peer, connection: 'connected' }]);
+				act$.mockImplementation(async (_peer: string, _agent: string, action: { kind: string }) =>
+					action.kind === 'reopen-tab'
+						? { ok: true, result: { kind: 'reopen-tab', tabId: 'tab-2' } }
+						: { ok: true, result: { kind: action.kind } }
+				);
+				renderHook(() => useRemoteIntegration(createDeps({ sessions: [session] })));
+
+				await act(async () => {
+					onRemoteCloseTabHandler?.('session-1', 'tab-2', 'chan-close');
+				});
+				await act(async () => {
+					onRemoteReopenTabHandler?.('session-1', 'tab-2', 'chan-reopen');
+				});
+				await waitFor(() =>
+					expect(mockProcess.sendRemoteReopenTabResponse).toHaveBeenCalledWith('chan-reopen', {
+						tabId: expect.any(String),
+					})
+				);
+				const answered = mockProcess.sendRemoteReopenTabResponse.mock.calls.find(
+					([channel]) => channel === 'chan-reopen'
+				)![1] as { tabId: string };
+				// Back as a tab of the agent, under the id the caller hears (the host's own on a host).
+				expect(
+					useSessionStore.getState().sessions[0].aiTabs.some((tab) => tab.id === answered.tabId)
+				).toBe(true);
+				if (mode === 'hosted') expect(answered.tabId).toBe('tab-2');
+				const hostReopens = act$.mock.calls.filter(([, , action]) => action?.kind === 'reopen-tab');
+				expect(hostReopens).toEqual(
+					mode === 'hosted' ? [['box', 'h1', { kind: 'reopen-tab', tabId: 'tab-2' }]] : []
+				);
+				act$.mockReset();
+			}
+		);
+
+		// Parity R57: a close this machine refuses leaves the tab open on the host as well, so the CLI's
+		// "not closed" is true in both places.
+		it.each(AGENT_MODES)(
+			'%s: maestro-cli tab close the window refuses closes nothing on the host (R57)',
+			async (mode) => {
+				const session = {
+					...seed(mode),
+					aiTabs: [createMockTab({ id: 'tab-1' }), createMockTab({ id: 'tab-2' })],
+				};
+				const { peer } = replacePeerAgents(
+					createMirroredPeer({ peerId: 'box', remoteId: 'r1', name: 'Box' }),
+					[
+						{
+							id: 'h1',
+							name: 'Docs',
+							toolType: 'claude-code',
+							aiTabs: [{ id: 'tab-1' }, { id: 'tab-2' }],
+						},
+					],
+					[],
+					1
+				);
+				usePeerMirrorStore.getState().hydrate([{ ...peer, connection: 'connected' }]);
+				act$.mockResolvedValue({ ok: true, result: { kind: 'close-tab' } });
+				const refuse = vi.spyOn(tabHelpers, 'closeTab').mockReturnValue(null);
+				renderHook(() => useRemoteIntegration(createDeps({ sessions: [session] })));
+
+				await act(async () => {
+					onRemoteCloseTabHandler?.('session-1', 'tab-2', 'chan-close');
+				});
+				refuse.mockRestore();
+				expect(mockProcess.sendRemoteCloseTabResponse).toHaveBeenCalledWith('chan-close', false);
+				expect(useSessionStore.getState().sessions[0].aiTabs.map((tab) => tab.id)).toEqual([
+					'tab-1',
+					'tab-2',
+				]);
+				expect(act$.mock.calls.filter(([, , action]) => action?.kind === 'close-tab')).toEqual([]);
+			}
+		);
+
+		it.each(AGENT_MODES)('%s: an idle tab runs a dispatched message now', async (mode) => {
+			const session = seed(mode);
+			const spy = vi.spyOn(window, 'dispatchEvent');
+			renderHook(() => useRemoteIntegration(createDeps({ sessions: [session] })));
+
+			await act(async () => {
+				await onRemoteEnqueueCommandHandler?.('session-1', 'hello', 'chan', 'ai', 'tab-1');
+			});
+
+			expect(mockProcess.sendRemoteEnqueueCommandResponse).toHaveBeenCalledWith('chan', {
+				success: true,
+				tabId: 'tab-1',
+				queued: false,
+			});
+			expect(ranOn(mode, spy)).toEqual([{ command: 'hello', tabId: 'tab-1' }]);
+			if (mode === 'hosted') expect(remoteCommands(spy)).toEqual([]);
+			expect(useSessionStore.getState().sessions[0].executionQueue).toEqual([]);
+			spy.mockRestore();
+		});
+
+		it.each(AGENT_MODES)(
+			'%s: a busy tab puts the message first in line and answers its place',
+			async (mode) => {
+				const session = seed(mode, 'busy');
+				receipt = { status: 'queued', itemId: 'host-item', position: 1, queueLength: 1 };
+				renderHook(() => useRemoteIntegration(createDeps({ sessions: [session] })));
+
+				await act(async () => {
+					await onRemoteEnqueueCommandHandler?.('session-1', 'later', 'chan', 'ai', 'tab-1');
+				});
+
+				const [, answer] = mockProcess.sendRemoteEnqueueCommandResponse.mock.calls[0];
+				expect(answer).toMatchObject({
+					success: true,
+					tabId: 'tab-1',
+					queued: true,
+					queuePosition: 1,
+					queueLength: 1,
+				});
+				// The line is the queue of the machine that runs the turn: this one, or the host's.
+				const local = useSessionStore.getState().sessions[0].executionQueue;
+				expect(local.map((item) => item.text)).toEqual(mode === 'hosted' ? [] : ['later']);
+				expect(hostSends()).toHaveLength(mode === 'hosted' ? 1 : 0);
+			}
+		);
+
+		// M3: a headless host now queues a held message paused, as this desktop does for a local or
+		// SSH agent (`createRuntimeTurns` send with `held`, proven in runtime/__tests__/turns.test.ts).
+		it.each(AGENT_MODES)(
+			'%s: a held send on an idle tab waits paused, first in line, and runs nothing',
+			async (mode) => {
+				const session = seed(mode);
+				receipt = { status: 'queued', itemId: 'host-item', position: 1, queueLength: 1 };
+				const spy = vi.spyOn(window, 'dispatchEvent');
+				renderHook(() => useRemoteIntegration(createDeps({ sessions: [session] })));
+
+				await act(async () => {
+					await onRemoteEnqueueCommandHandler?.(
+						'session-1',
+						'later',
+						'chan',
+						'ai',
+						'tab-1',
+						undefined,
+						true,
+						true
+					);
+				});
+
+				const [, answer] = mockProcess.sendRemoteEnqueueCommandResponse.mock.calls[0];
+				expect(answer).toMatchObject({ success: true, queued: true, queuePosition: 1 });
+				expect(remoteCommands(spy)).toEqual([]);
+				const local = useSessionStore.getState().sessions[0].executionQueue;
+				if (mode === 'hosted') {
+					expect(local).toEqual([]);
+					expect(hostSends().map(([, , action]) => [action.text, action.held])).toEqual([
+						['later', true],
+					]);
+				} else {
+					expect(local).toEqual([expect.objectContaining({ text: 'later', paused: true })]);
+				}
+				spy.mockRestore();
+			}
+		);
+
+		it.each(AGENT_MODES)(
+			'%s: /history runs for the named tab and answers that it ran',
+			async (mode) => {
+				const history = vi.fn().mockResolvedValue(undefined);
+				registerMaestroBuiltinCommandHandlers({ history, skills: vi.fn() });
+				const session = seed(mode);
+				receipt = { status: 'ran' };
+				renderHook(() => useRemoteIntegration(createDeps({ sessions: [session] })));
+
+				await act(async () => {
+					await onRemoteEnqueueCommandHandler?.('session-1', '/history', 'chan', 'ai', 'tab-1');
+				});
+
+				expect(mockProcess.sendRemoteEnqueueCommandResponse).toHaveBeenCalledWith('chan', {
+					success: true,
+					tabId: 'tab-1',
+					queued: false,
+					ran: true,
+				});
+				// Run where the tab's transcript lives: here, or by the host for its own tab.
+				expect(history).toHaveBeenCalledTimes(mode === 'hosted' ? 0 : 1);
+				expect(hostSends().map(([, , action]) => action.text)).toEqual(
+					mode === 'hosted' ? ['/history'] : []
+				);
+				registerMaestroBuiltinCommandHandlers(null);
+			}
+		);
+
+		// Parity M8 (found by the refusal audit): `maestro-cli dispatch` with an `@mention` to a
+		// hosted agent used to hand the host the text alone, dropping the mention and its routing.
+		it.each(AGENT_MODES)(
+			'%s: a dispatched @mention behind a busy tab waits in this line with its routing, for the drain to consult',
+			async (mode) => {
+				const session = seed(mode, 'busy');
+				// Every call in this case resolves the mention (the composer and the queue builder ask).
+				vi.mocked(planCrossAgentMentions).mockReturnValue({
+					targetSessionIds: ['reviewer'],
+					routing: 'handoff',
+					inferredRouting: 'handoff',
+					routingSource: 'explicit',
+					suppressLocal: false,
+				});
+				renderHook(() => useRemoteIntegration(createDeps({ sessions: [session] })));
+
+				await act(async () => {
+					await onRemoteEnqueueCommandHandler?.(
+						'session-1',
+						'look at this, then send it to @Reviewer',
+						'chan',
+						'ai',
+						'tab-1',
+						undefined,
+						true,
+						false,
+						'handoff'
+					);
+				});
+
+				const [, answer] = mockProcess.sendRemoteEnqueueCommandResponse.mock.calls[0];
+				expect(answer).toMatchObject({ success: true, tabId: 'tab-1', queued: true });
+				const local = useSessionStore.getState().sessions[0].executionQueue;
+				expect(local).toHaveLength(1);
+				expect(local[0]).toMatchObject({
+					text: 'look at this, then send it to @Reviewer',
+					crossAgentMention: true,
+					mentionRouting: 'handoff',
+				});
+				expect(hostSends()).toEqual([]);
+				vi.mocked(planCrossAgentMentions).mockImplementation(() => null);
+			}
+		);
+
+		it('hosted: a dispatched @mention on an idle tab answers its place and id, so a refusal can be found', async () => {
+			const session = seed('hosted');
+			vi.mocked(planCrossAgentMentions).mockReturnValue({
+				targetSessionIds: ['reviewer'],
+				routing: 'parallel',
+				inferredRouting: 'parallel',
+				routingSource: 'wording',
+				suppressLocal: false,
+			});
+			renderHook(() => useRemoteIntegration(createDeps({ sessions: [session] })));
+			await act(async () => {
+				await onRemoteEnqueueCommandHandler?.('session-1', 'with @Reviewer', 'chan', 'ai', 'tab-1');
+			});
+			const [, answer] = mockProcess.sendRemoteEnqueueCommandResponse.mock.calls[0];
+			const local = useSessionStore.getState().sessions[0].executionQueue;
+			expect(answer).toMatchObject({ success: true, queued: true, itemId: local[0].id });
+			vi.mocked(planCrossAgentMentions).mockImplementation(() => null);
+		});
+
+		it.each(AGENT_MODES)(
+			'%s: a dispatched follow-up waits behind the consult hold of the turn before it',
+			async (mode) => {
+				const session = {
+					...seed(mode),
+					executionQueue: [
+						{
+							id: 'hold',
+							timestamp: 1,
+							tabId: 'tab-1',
+							type: 'message' as const,
+							text: 'Waiting for Backend to reply before finishing this answer.',
+							awaitingConsult: {
+								pending: [{ targetSessionId: 'backend', targetAgentName: 'Backend' }],
+								replies: [],
+							},
+						},
+					],
+				};
+				useSessionStore.setState({ sessions: [session] });
+				renderHook(() => useRemoteIntegration(createDeps({ sessions: [session] })));
+
+				await act(async () => {
+					await onRemoteEnqueueCommandHandler?.(
+						'session-1',
+						'one more thing',
+						'chan',
+						'ai',
+						'tab-1'
+					);
+				});
+
+				const [, answer] = mockProcess.sendRemoteEnqueueCommandResponse.mock.calls[0];
+				expect(answer).toMatchObject({ success: true, tabId: 'tab-1', queued: true });
+				const local = useSessionStore.getState().sessions[0].executionQueue;
+				expect(local.map((item) => item.id)[0]).toBe('hold');
+				expect(local.map((item) => item.text)).toContain('one more thing');
+				expect(hostSends()).toEqual([]);
+			}
+		);
+
+		it.each(AGENT_MODES)(
+			'%s: a new tab with a prompt opens hidden in the background and runs the prompt there',
+			async (mode) => {
+				const session = seed(mode);
+				const spy = vi.spyOn(window, 'dispatchEvent');
+				const deps = createDeps({ sessions: [session] });
+				renderHook(() => useRemoteIntegration(deps));
+
+				await act(async () => {
+					await onRemoteNewAITabWithPromptHandler?.('session-1', 'go', 'chan', true, true);
+				});
+
+				const [, answer] = mockProcess.sendRemoteNewAITabWithPromptResponse.mock.calls[0];
+				expect(answer).toMatchObject({ success: true });
+				const created = useSessionStore
+					.getState()
+					.sessions[0].aiTabs.find((tab) => tab.id === answer.tabId);
+				expect(created).toMatchObject({ hidden: true });
+				expect(useSessionStore.getState().sessions[0].activeTabId).toBe('tab-1');
+				expect(deps.setActiveSessionId).not.toHaveBeenCalled();
+				expect(ranOn(mode, spy)).toEqual([{ command: 'go', tabId: answer.tabId }]);
+				if (mode === 'hosted') {
+					expect(answer.tabId).toBe('host-tab');
+					expect(remoteCommands(spy)).toEqual([]);
+				}
+				spy.mockRestore();
+			}
+		);
+
+		it('hosted: a host that refuses the new tab fails the dispatch and makes no local tab', async () => {
+			const session = seed('hosted');
+			act$.mockResolvedValue(null);
+			renderHook(() => useRemoteIntegration(createDeps({ sessions: [session] })));
+
+			await act(async () => {
+				await onRemoteNewAITabWithPromptHandler?.('session-1', 'go', 'chan', true, true);
+			});
+
+			expect(mockProcess.sendRemoteNewAITabWithPromptResponse).toHaveBeenCalledWith('chan', {
+				success: false,
+				error: 'The host did not open a new tab',
+			});
+			expect(useSessionStore.getState().sessions[0].aiTabs.map((tab) => tab.id)).toEqual(['tab-1']);
 		});
 	});
 });

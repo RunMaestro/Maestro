@@ -16,6 +16,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { createHash } from 'crypto';
 import { execFileNoThrow } from '../utils/execFile';
 import { logger } from '../utils/logger';
 import { fetchWithTimeout } from '../utils/fetchWithTimeout';
@@ -28,6 +29,7 @@ import {
 	getExpandedEnv,
 } from './path-prober';
 import { AGENT_DEFINITIONS, type AgentConfig } from './definitions';
+import { resolveConfigDirKeyFromEnv } from './claudeSpawnCore';
 import { discoverModelsFromLocalConfigs } from './opencode-config';
 import { isWindows } from '../../shared/platformDetection';
 import { parseJsonWithBom } from '../../shared/jsonUtils';
@@ -38,6 +40,23 @@ import {
 	primeOmpModelCatalog,
 	buildOmpPrimeEnv,
 } from './omp-model-catalog';
+import { isBlankEnvValue } from '../../shared/agentEnvironment';
+import { resolveAgentAccountDir } from '../../shared/agentAccountDir';
+import { resolveAgentAccountKey } from '../../shared/providerProfiles';
+import { canonicalJson } from '../../shared/canonicalJson';
+import type { AgentDiscoveryResult } from '../../shared/types';
+import type { GrokAcpConfigurationObservation } from '../../shared/maestro-lib/grok/acp-turn';
+import type { TurnProcessSpec } from '../../shared/maestro-lib/run/start-turn';
+import {
+	buildAgentEnvironment,
+	type BuildAgentEnvironmentOptions,
+} from '../../shared/maestro-lib/launch/env';
+import type { SshLaunchTarget } from '../../shared/maestro-lib/launch/ssh-remote-resolver';
+import {
+	antigravityEffortUnion,
+	parseAntigravityModelList,
+	type AntigravityModelCatalog,
+} from '../../shared/antigravityModels';
 
 const LOG_CONTEXT = 'AgentDetector';
 
@@ -57,6 +76,115 @@ function readCopilotConfiguredModel(): string | null {
 		// Config may not exist or be malformed - fall through to null.
 	}
 	return null;
+}
+
+/** A record's own entry, never one inherited from `Object.prototype`. */
+function ownEntry<T>(record: Record<string, T>, key: string): T | undefined {
+	return Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined;
+}
+
+/** What Maestro takes from Grok's own `$GROK_HOME/models_cache.json`. */
+export interface GrokModelsCacheRead {
+	/** Visible model ids, in the order the cache lists them. */
+	models: string[];
+	/** Context window in tokens by model id, for models that report one. */
+	contextWindows: Record<string, number>;
+	/** Reasoning-effort values by model id, for models that support effort. */
+	efforts: Record<string, string[]>;
+}
+
+/**
+ * Read the model catalog the Grok binary maintains in its account directory.
+ * Only model ids, `info.context_window` and `info.reasoning_efforts[].value`
+ * are taken: the file also carries `identity`, `auth_method`, `origin`, and a
+ * per-model `api_key`, `env_key` and `api_base_url`, none of which may leave it.
+ * Returns null when the file is absent, malformed, or lists no visible model.
+ */
+export function readGrokModelsCache(accountDir: string): GrokModelsCacheRead | null {
+	let text: string;
+	try {
+		text = fs.readFileSync(path.join(accountDir, 'models_cache.json'), 'utf8');
+	} catch {
+		logger.debug('Grok models_cache.json unavailable or malformed', LOG_CONTEXT);
+		return null;
+	}
+	return parseGrokModelsCache(text);
+}
+
+/**
+ * Parse the text of a Grok `models_cache.json`, wherever it was read (this
+ * machine's disk, or an SSH remote's through {@link probeRemoteGrokContextWindows}).
+ * Takes the same fields as {@link readGrokModelsCache}; null when malformed.
+ */
+export function parseGrokModelsCache(text: string): GrokModelsCacheRead | null {
+	try {
+		const cache = parseJsonWithBom<{ models?: unknown }>(text);
+		const entries = cache?.models;
+		if (!entries || typeof entries !== 'object' || Array.isArray(entries)) {
+			throw new Error('models_cache.json has no models map');
+		}
+		const models: string[] = [];
+		const windows: Array<[string, number]> = [];
+		const efforts: Array<[string, string[]]> = [];
+		for (const [id, entry] of Object.entries(entries as Record<string, unknown>)) {
+			const info = (entry as { info?: Record<string, unknown> } | null)?.info;
+			if (!id.trim() || !info || typeof info !== 'object' || info.hidden === true) continue;
+			models.push(id);
+			const window = info.context_window;
+			if (typeof window === 'number' && Number.isSafeInteger(window) && window > 0) {
+				windows.push([id, window]);
+			}
+			if (info.supports_reasoning_effort !== false && Array.isArray(info.reasoning_efforts)) {
+				const values = info.reasoning_efforts
+					.map((effort) => (effort as { value?: unknown } | null)?.value)
+					.filter((value): value is string => typeof value === 'string' && value.trim() !== '');
+				if (values.length > 0) efforts.push([id, [...new Set(values)]]);
+			}
+		}
+		if (models.length === 0) throw new Error('models_cache.json lists no visible model');
+		return {
+			models,
+			contextWindows: Object.fromEntries(windows),
+			efforts: Object.fromEntries(efforts),
+		};
+	} catch {
+		logger.debug('Grok models_cache.json unavailable or malformed', LOG_CONTEXT);
+		return null;
+	}
+}
+
+/**
+ * Keep a Grok snapshot's per-account windows in step with the account's
+ * models_cache.json: replace that account's entry, or drop it when the cache
+ * is absent, malformed or reports no window, so the gauge goes unknown rather
+ * than keeping a stale size. Only a snapshot already marked ok is patched;
+ * detection owns the readiness status. `remoteId` names the SSH remote whose
+ * snapshot holds the account (absent for this machine), so a remote or hosted
+ * agent's gauge reads the windows its own machine's account reported.
+ */
+export function recordGrokAccountContextWindows(
+	accountKey: string | null,
+	read: GrokModelsCacheRead | null,
+	options: { selectedModel?: string; observedDefaultModel?: string; remoteId?: string } = {}
+): void {
+	const { selectedModel, observedDefaultModel, remoteId } = options;
+	const previous = capabilitySnapshots.get('grok', remoteId);
+	if (!accountKey || previous?.status !== 'ok') return;
+	const all = { ...previous.accountModelContextWindows };
+	const before = ownEntry(all, accountKey);
+	const defaultModel =
+		observedDefaultModel?.trim() || (selectedModel?.trim() ? before?.defaultModel : undefined);
+	if (read && Object.keys(read.contextWindows).length > 0) {
+		all[accountKey] = { windows: read.contextWindows, ...(defaultModel ? { defaultModel } : {}) };
+	} else {
+		delete all[accountKey];
+	}
+	if (canonicalJson(before ?? null) === canonicalJson(ownEntry(all, accountKey) ?? null)) return;
+	capabilitySnapshots.markOk(
+		'grok',
+		{ accountModelContextWindows: Object.keys(all).length > 0 ? all : undefined },
+		remoteId
+	);
 }
 
 /**
@@ -87,28 +215,307 @@ async function fetchCopilotModelsFromApi(): Promise<string[] | null> {
 	}
 }
 
+// ============ Claude Code model discovery ============
+
+/**
+ * Tier aliases Claude Code always accepts, each resolving to the current model
+ * in that tier. `[1m]` variants select the 1M extended context window and need
+ * extra usage enabled at claude.ai/settings/usage; the CLI offers them for opus
+ * and sonnet only.
+ *
+ * Not every model has an alias - limited-access models are reachable only by
+ * their full ID - so this list is a floor, never the whole picture. The sources
+ * below fill in the rest.
+ */
+const CLAUDE_MODEL_ALIASES = ['fable', 'sonnet', 'opus', 'haiku', 'opus[1m]', 'sonnet[1m]'];
+
+/**
+ * Model catalog the Claude Code CLI caches to render its own `/model` picker,
+ * relative to the Claude config directory.
+ */
+const CLAUDE_CATALOG_SUBDIR = ['cache', 'model-catalog'];
+
+/**
+ * Surface key for Claude Code inside the catalog. The catalog also carries
+ * `chat`, `cowork` and others, whose model lists differ.
+ */
+const CLAUDE_CATALOG_SURFACE = 'cc';
+
+/** One entry of a surface's model selector, in either catalog shape. */
+interface ClaudeCatalogSelectorConfig {
+	models?: Array<{ id?: string }>;
+}
+
+/**
+ * The CLI's cached catalog, in both shapes seen in the wild.
+ *
+ * Shape A (observed on CLI 2.1.257): one `published-<hash>.json` holding every
+ * surface, keyed by name under `document.surfaces`, each with an array of
+ * selector configs.
+ *
+ * Shape B (observed on CLI 2.1.294): one `<uuid>-<hash>-<surface>.json` per
+ * surface, the surface named in a field rather than a key, and a single
+ * selector config object instead of an array.
+ *
+ * This is an undocumented cache that has already been reshaped once between two
+ * patch releases, so both shapes are read and neither is required.
+ */
+interface ClaudeCatalogFile {
+	document?: {
+		surfaces?: Record<
+			string,
+			{ model_selector_config?: ClaudeCatalogSelectorConfig | ClaudeCatalogSelectorConfig[] }
+		>;
+	};
+	catalog?: {
+		surface?: string;
+		config?: ClaudeCatalogSelectorConfig | ClaudeCatalogSelectorConfig[];
+	};
+}
+
+interface ClaudeConfigFile {
+	projects?: Record<string, { lastModelUsage?: Record<string, unknown> }>;
+}
+
+interface ClaudeStatsCacheFile {
+	modelUsage?: Record<string, unknown>;
+}
+
+/** Tolerate a field that is a single object in one CLI build and an array in another. */
+function asConfigList(
+	value: ClaudeCatalogSelectorConfig | ClaudeCatalogSelectorConfig[] | undefined
+): ClaudeCatalogSelectorConfig[] {
+	if (!value) return [];
+	return Array.isArray(value) ? value : [value];
+}
+
+/**
+ * The Claude Code state directory this machine's CLI actually writes to:
+ * `$CLAUDE_CONFIG_DIR` when set, `~/.claude` otherwise.
+ *
+ * Maestro supports several Claude accounts at once by pointing agents at
+ * different config dirs, so discovery that hardcoded `~/.claude` would offer
+ * one account's models while the agent runs as another.
+ *
+ * `resolveConfigDirKeyFromEnv` is the canonical resolver - the spawner, the
+ * usage sampler and the CLI all key off it - but a blank `CLAUDE_CONFIG_DIR`
+ * survives its `??` and resolves to the process cwd, which is nobody's account.
+ * `isBlankEnvValue` is the codebase's existing answer to set-but-empty, so a
+ * blank value is folded back to unset before the resolver sees it.
+ */
+function resolveClaudeConfigDir(): string {
+	return resolveConfigDirKeyFromEnv(hasExplicitClaudeConfigDir() ? process.env : {});
+}
+
+/** Whether `CLAUDE_CONFIG_DIR` is set to something that actually names a directory. */
+function hasExplicitClaudeConfigDir(): boolean {
+	const value = process.env.CLAUDE_CONFIG_DIR;
+	return typeof value === 'string' && !isBlankEnvValue(value);
+}
+
+/**
+ * Where the CLI keeps `.claude.json`.
+ *
+ * By default it sits *beside* `~/.claude`, not inside it. With
+ * `CLAUDE_CONFIG_DIR` set, the CLI writes it inside that directory instead.
+ */
+function resolveClaudeConfigJsonPath(): string {
+	return hasExplicitClaudeConfigDir()
+		? path.join(resolveClaudeConfigDir(), '.claude.json')
+		: path.join(os.homedir(), '.claude.json');
+}
+
+/** Model IDs the `cc` surface offers, from whichever catalog shape this file is in. */
+function readCatalogSurfaceModelIds(file: ClaudeCatalogFile): string[] {
+	const configs = [
+		...asConfigList(file.document?.surfaces?.[CLAUDE_CATALOG_SURFACE]?.model_selector_config),
+		...(file.catalog?.surface === CLAUDE_CATALOG_SURFACE ? asConfigList(file.catalog.config) : []),
+	];
+
+	const ids: string[] = [];
+	for (const config of configs) {
+		for (const model of config?.models ?? []) {
+			if (typeof model?.id === 'string' && model.id && !ids.includes(model.id)) {
+				ids.push(model.id);
+			}
+		}
+	}
+	return ids;
+}
+
+/**
+ * Model IDs from the CLI's cached model catalog.
+ *
+ * This is the list Claude Code's own `/model` picker renders. Anthropic
+ * publishes the catalog and the CLI refreshes it on its own schedule, so new
+ * models reach the dropdown without a Maestro release.
+ *
+ * Every `.json` in the directory is a candidate: the file naming has already
+ * changed once (`published-<hash>.json` -> `<uuid>-<hash>-cc.json`) between two
+ * patch releases, so the name is not a contract. Only `published-floor.json` is
+ * reliably an index rather than a catalog. Files belonging to another surface
+ * are discarded by the surface check, not by their name.
+ *
+ * Returns an empty list when the cache is missing or unreadable - it is written
+ * lazily, so a fresh install legitimately has none.
+ */
+function readClaudeCatalogModelIds(): string[] {
+	const dir = path.join(resolveClaudeConfigDir(), ...CLAUDE_CATALOG_SUBDIR);
+	let entries: string[];
+	try {
+		entries = fs
+			.readdirSync(dir)
+			.filter((name) => name.endsWith('.json') && name !== 'published-floor.json');
+	} catch {
+		logger.debug('No Claude model catalog cache for model discovery', LOG_CONTEXT);
+		return [];
+	}
+
+	const ids: string[] = [];
+	for (const entry of entries) {
+		try {
+			const catalog = parseJsonWithBom<ClaudeCatalogFile>(
+				fs.readFileSync(path.join(dir, entry), 'utf8')
+			);
+			for (const id of readCatalogSurfaceModelIds(catalog)) {
+				if (!ids.includes(id)) {
+					ids.push(id);
+				}
+			}
+		} catch {
+			// A half-written or superseded catalog file should not cost us the others.
+			logger.debug(`Could not read Claude model catalog ${entry}`, LOG_CONTEXT);
+		}
+	}
+	return ids;
+}
+
+/**
+ * Model IDs this user has actually run, across every project.
+ *
+ * Read from `.claude.json`, where the CLI records per-project usage as
+ * `projects.<cwd>.lastModelUsage`. This is what surfaces a model the published
+ * catalog does not list - preview and limited-access models - once it has been
+ * used at least once.
+ */
+function readClaudeUsedModelIds(): string[] {
+	const ids: string[] = [];
+	try {
+		const config = parseJsonWithBom<ClaudeConfigFile>(
+			fs.readFileSync(resolveClaudeConfigJsonPath(), 'utf8')
+		);
+		for (const project of Object.values(config.projects ?? {})) {
+			for (const modelId of Object.keys(project?.lastModelUsage ?? {})) {
+				if (modelId && !ids.includes(modelId)) {
+					ids.push(modelId);
+				}
+			}
+		}
+	} catch {
+		// Absent on a fresh install, and unreadable is not worth failing over.
+		logger.debug('Could not read .claude.json for model discovery', LOG_CONTEXT);
+	}
+	return ids;
+}
+
+/**
+ * Model IDs from the legacy `stats-cache.json`.
+ *
+ * Current Claude Code does not write this file here any more - the path moved
+ * under the CLI's XDG state directory - which is why it had stopped
+ * contributing anything. Machines that ran an older build still have it, and on
+ * those it is the only record of what they used, so it stays as a third
+ * fail-soft source. Absent is the ordinary case and costs one failed read.
+ */
+function readClaudeStatsCacheModelIds(): string[] {
+	const ids: string[] = [];
+	try {
+		const stats = parseJsonWithBom<ClaudeStatsCacheFile>(
+			fs.readFileSync(path.join(resolveClaudeConfigDir(), 'stats-cache.json'), 'utf8')
+		);
+		for (const modelId of Object.keys(stats.modelUsage ?? {})) {
+			if (modelId && !ids.includes(modelId)) {
+				ids.push(modelId);
+			}
+		}
+	} catch {
+		// Expected on any machine that never ran a CLI build that wrote it here.
+		logger.debug('Could not read Claude stats-cache.json for model discovery', LOG_CONTEXT);
+	}
+	return ids;
+}
 // ============ Agent Detector Class ============
 
 /** Default cache TTL: 5 minutes (model lists don't change frequently) */
 const DEFAULT_MODEL_CACHE_TTL_MS = 5 * 60 * 1000;
 
+/** Host-selected context, never inferred from another account's native cache. */
+export interface ModelDiscoveryContext {
+	environment: BuildAgentEnvironmentOptions;
+	cwd: string;
+	customPath?: string;
+	/** Remote discovery belongs to the remote host; this detector is local. */
+	target: SshLaunchTarget;
+	/** Keep an explicit selection even when discovery is unavailable. */
+	model?: string;
+	effort?: string;
+	/**
+	 * Host-owned revision covering file-based auth, endpoint and project config.
+	 * An owned ACP observation port must supply one when the caller cannot.
+	 */
+	configGeneration?: string;
+	/** Host-owned cancellation; never serialize an AbortSignal over IPC. */
+	signal?: AbortSignal;
+}
+
+export interface AgentDetectorDeps {
+	/** Provider-settings context when no individual agent was selected. */
+	modelDiscoveryContext?: (agentId: string) => ModelDiscoveryContext | undefined;
+	/**
+	 * Read only, no spawn/RPC: the host returns a current owned-process observation
+	 * for this exact selection, or undefined. It owns auth/config-file invalidation,
+	 * actual executable/version and local account/host identity. Never persist/log
+	 * the launch environment; return the actual launch receipt, not echoed input.
+	 * Production wiring belongs to the route owner, not the renderer or detector.
+	 */
+	grokAcpObservation?: (
+		selection: Pick<TurnProcessSpec, 'command' | 'env' | 'cwd'> & { model?: string }
+	) =>
+		| {
+				launch: Pick<TurnProcessSpec, 'command' | 'env' | 'cwd'>;
+				agentVersion: string;
+				configGeneration: string;
+				observation: GrokAcpConfigurationObservation;
+		  }
+		| undefined;
+}
+
 export class AgentDetector {
 	private cachedAgents: AgentConfig[] | null = null;
 	private detectionInProgress: Promise<AgentConfig[]> | null = null;
 	private customPaths: Record<string, string> = {};
-	// Cache for model discovery results: agentId -> { models, timestamp }
+	// Model discovery: provider ID, or Grok's ephemeral selected-context key.
 	private modelCache: Map<string, { models: string[]; timestamp: number }> = new Map();
 	// Cache for config option discovery: "agentId:optionKey" -> { options, timestamp }
 	private configOptionCache: Map<string, { options: string[]; timestamp: number }> = new Map();
+	/** The last `agy models` read, so effort discovery reuses it instead of a second probe. */
+	private antigravityCatalog: { catalog: AntigravityModelCatalog; timestamp: number } | null = null;
+	/** Bumped by every Antigravity cache clear; a read started before it may not write after. */
+	private antigravityGeneration = 0;
+	/** The one `agy models` read in flight, shared by the model and effort menus. */
+	private antigravityRead: Promise<AntigravityModelCatalog | null> | null = null;
 	// Configurable cache TTL (useful for testing or different environments)
 	private readonly modelCacheTtlMs: number;
+	private readonly deps: AgentDetectorDeps;
 
 	/**
 	 * Create an AgentDetector instance
 	 * @param modelCacheTtlMs - Model cache TTL in milliseconds (default: 5 minutes)
+	 * @param deps - Grok selected-context discovery: the provider-settings context and the owned ACP observation
 	 */
-	constructor(modelCacheTtlMs: number = DEFAULT_MODEL_CACHE_TTL_MS) {
+	constructor(modelCacheTtlMs: number = DEFAULT_MODEL_CACHE_TTL_MS, deps: AgentDetectorDeps = {}) {
 		this.modelCacheTtlMs = modelCacheTtlMs;
+		this.deps = deps;
 	}
 
 	/**
@@ -118,6 +525,7 @@ export class AgentDetector {
 		this.customPaths = paths;
 		// Clear cache when custom paths change
 		this.cachedAgents = null;
+		this.clearModelCache('grok');
 	}
 
 	/**
@@ -338,8 +746,15 @@ export class AgentDetector {
 	 * Clear the model cache for a specific agent or all agents
 	 */
 	clearModelCache(agentId?: string): void {
+		if (!agentId || agentId === 'antigravity') {
+			this.antigravityCatalog = null;
+			this.antigravityGeneration++;
+			this.antigravityRead = null;
+		}
 		if (agentId) {
-			this.modelCache.delete(agentId);
+			for (const key of this.modelCache.keys()) {
+				if (key === agentId || key.startsWith(`${agentId}:`)) this.modelCache.delete(key);
+			}
 			// Also clear config option caches for this agent
 			for (const key of this.configOptionCache.keys()) {
 				if (key.startsWith(`${agentId}:`)) {
@@ -360,7 +775,20 @@ export class AgentDetector {
 	 * @param forceRefresh - If true, bypass cache and fetch fresh model list
 	 * @returns Array of model names, or empty array if agent doesn't support model discovery
 	 */
-	async discoverModels(agentId: string, forceRefresh = false): Promise<string[]> {
+	async discoverModels(
+		agentId: string,
+		forceRefresh = false,
+		context?: ModelDiscoveryContext
+	): Promise<string[]> {
+		if (agentId === 'grok') {
+			return (
+				await this.discoverGrokOptions(
+					context ?? this.deps.modelDiscoveryContext?.(agentId),
+					'model',
+					forceRefresh
+				)
+			).options;
+		}
 		const agent = await this.getAgent(agentId);
 
 		if (!agent || !agent.available) {
@@ -383,20 +811,171 @@ export class AgentDetector {
 			}
 		}
 
-		// Run agent-specific model discovery command
+		// Run agent-specific model discovery command. The model and effort menus
+		// share one `agy models` read, so a forced refresh of either drops both.
+		if (forceRefresh && agentId === 'antigravity') this.clearModelCache('antigravity');
+		const antigravityGeneration = this.antigravityGeneration;
 		const models = await this.runModelDiscovery(agentId, agent);
 
-		// A transient `omp models --json` failure returns an empty list. Don't cache
-		// that, or the picker stays empty for the whole TTL even after the CLI
-		// recovers; let the next call retry. (omp always has a non-empty catalog.)
-		if (agentId === 'omp' && models.length === 0) {
+		// A transient `omp models --json` / `kilo models` failure returns an empty
+		// list. Don't cache that, or the picker stays empty for the whole TTL even
+		// after the CLI recovers; let the next call retry. (Both always have a
+		// non-empty catalog on a working install, so empty means failure.)
+		if ((agentId === 'omp' || agentId === 'kilo') && models.length === 0) {
+			return models;
+		}
+		// Same for a failed `agy models` (signed out, CLI updating), and for a read
+		// a refresh overtook: retry next time rather than cache a stale menu.
+		if (agentId === 'antigravity' && !this.antigravityCatalogCurrent(antigravityGeneration)) {
 			return models;
 		}
 
 		// Cache the results
-		this.modelCache.set(agentId, { models, timestamp: Date.now() });
+		this.modelCache.set(agentId, { models, timestamp: this.menuCacheTimestamp(agentId) });
 
 		return models;
+	}
+
+	/** Typed selected-context discovery keeps empty catalogs distinct from unavailable metadata. */
+	async discoverGrokOptions(
+		context: ModelDiscoveryContext | undefined,
+		optionKey = 'model',
+		forceRefresh = false
+	): Promise<AgentDiscoveryResult> {
+		const isModel = optionKey === 'model';
+		const isEffort = optionKey === 'effort' || optionKey === 'reasoningEffort';
+		const configuredValue = (
+			isModel ? context?.model : isEffort ? context?.effort : undefined
+		)?.trim();
+		const fallback = (reason: AgentDiscoveryResult['reason']): AgentDiscoveryResult => ({
+			status: configuredValue ? 'configured-fallback' : 'unavailable',
+			options: configuredValue ? [configuredValue] : [],
+			configuredValue: configuredValue || undefined,
+			reason,
+		});
+		if (!context) return fallback('missing-context');
+		if (context.target.kind !== 'local') return fallback('remote-unqualified');
+		if (!path.isAbsolute(context.cwd)) return fallback('missing-context');
+		if (!isModel && !isEffort) return fallback('metadata-unavailable');
+		if (context.signal?.aborted) return fallback('discovery-unavailable');
+		try {
+			const readObservation = this.deps.grokAcpObservation;
+			// Pre-turn discovery has no contained probe route. Even --version remains
+			// refused by runProviderProbe (grok-probe.ts); do not create a second spawn path.
+			// Without an owned observation the account's models_cache.json, which the
+			// binary itself maintains, is the only menu and window source.
+			context = { ...context, environment: structuredClone(context.environment) };
+			const customPath = context.customPath?.trim() || this.customPaths.grok?.trim();
+			const binary = customPath
+				? await checkCustomPath(customPath)
+				: await checkBinaryExists('grok');
+			if (context.signal?.aborted) return fallback('discovery-unavailable');
+			if (!binary.exists || !binary.path) return fallback('executable-context-unavailable');
+			const command = binary.path;
+			const env = buildAgentEnvironment({
+				...context.environment,
+				extraPathDirs: [path.dirname(command), ...(context.environment.extraPathDirs ?? [])],
+			});
+			const accountDir = resolveAgentAccountDir(
+				{ toolType: 'grok' },
+				{ env, homeDir: os.homedir() }
+			) as string;
+			env.GROK_HOME = accountDir;
+			const accountKey = resolveAgentAccountKey('grok', { GROK_HOME: accountDir }, os.homedir());
+			const cacheRead = readGrokModelsCache(accountDir);
+			recordGrokAccountContextWindows(accountKey, cacheRead, { selectedModel: context.model });
+			const discovered = (values: string[]): AgentDiscoveryResult => {
+				const stale = configuredValue && !values.includes(configuredValue);
+				return {
+					status: stale ? 'configured-fallback' : 'discovered',
+					options: [...new Set([...values, ...(configuredValue ? [configuredValue] : [])])],
+					configuredValue: configuredValue || undefined,
+					...(stale ? { reason: 'metadata-unavailable' as const } : {}),
+				};
+			};
+			const fromCache = (
+				reason: AgentDiscoveryResult['reason'] = 'discovery-unavailable'
+			): AgentDiscoveryResult => {
+				const values = isModel
+					? cacheRead?.models
+					: context?.model && cacheRead
+						? ownEntry(cacheRead.efforts, context.model)
+						: undefined;
+				return values ? discovered(values) : fallback(reason);
+			};
+			const launch = { command, env, cwd: context.cwd };
+			const owned = readObservation?.(structuredClone({ ...launch, model: context.model }));
+			if (context.signal?.aborted) return fallback('discovery-unavailable');
+			if (!owned) return fromCache();
+			const {
+				observation,
+				agentVersion,
+				configGeneration,
+				launch: actualLaunch,
+			} = structuredClone(owned);
+			const { configuration, observedAt } = observation;
+			if (
+				canonicalJson(actualLaunch) !== canonicalJson(launch) ||
+				observation.cwd !== context.cwd ||
+				!agentVersion?.trim() ||
+				configuration.agentVersion !== agentVersion ||
+				!configGeneration?.trim() ||
+				(context.configGeneration !== undefined && context.configGeneration !== configGeneration) ||
+				!observation.account?.trim() ||
+				!observation.host?.trim() ||
+				!observation.processGeneration?.trim() ||
+				!observation.sessionId?.trim() ||
+				!Number.isFinite(observedAt) ||
+				observedAt > Date.now() ||
+				Date.now() - observedAt >= this.modelCacheTtlMs
+			)
+				return fromCache();
+			// The observation names the account's current model; with none configured
+			// it is the default whose cached window the gauge may use.
+			if (!context.model?.trim() && configuration.model?.trim())
+				recordGrokAccountContextWindows(accountKey, cacheRead, {
+					observedDefaultModel: configuration.model,
+				});
+			// Only hashes/menus enter the existing ephemeral caches. Each read still
+			// requires a current host receipt, even when a matching cache entry exists.
+			const key = `grok:${createHash('sha256')
+				.update(
+					canonicalJson({
+						launch,
+						agentVersion,
+						configGeneration,
+						observation,
+						selectedModel: context.model,
+					})
+				)
+				.digest('hex')}`;
+			const modelSelector = configuration.configOptions.find(({ id }) => id === 'model');
+			const effortSelector = configuration.configOptions.find(
+				({ id }) => id === 'reasoning_effort'
+			);
+			const models =
+				observation.models?.availableModels.map(({ modelId }) => modelId) ??
+				modelSelector?.options.map(({ value }) => value);
+			const efforts =
+				configuration.model && (!context.model || context.model === configuration.model)
+					? effortSelector?.options.map(({ value }) => value)
+					: undefined;
+			const cached = isModel
+				? this.modelCache.get(key)?.models
+				: this.configOptionCache.get(key)?.options;
+			// Replace both menus together, including absence after a model change.
+			this.clearModelCache('grok');
+			if (models !== undefined) this.modelCache.set(key, { models, timestamp: observedAt });
+			if (efforts !== undefined)
+				this.configOptionCache.set(key, { options: efforts, timestamp: observedAt });
+			const values = !forceRefresh && cached !== undefined ? cached : isModel ? models : efforts;
+			if (values === undefined) return fromCache('metadata-unavailable');
+			return discovered(values);
+		} catch {
+			// Never expose native diagnostics, receipt keys or credential-bearing contexts.
+			logger.debug('Grok discovery unavailable: owned observation unavailable', LOG_CONTEXT);
+			return fallback('discovery-unavailable');
+		}
 	}
 
 	/**
@@ -414,30 +993,44 @@ export class AgentDetector {
 			// Agent-specific model discovery commands
 			switch (agentId) {
 				case 'claude-code': {
-					// Claude Code: no CLI listing command.
-					// Discover models dynamically from two sources:
-					// 1. Well-known aliases (always valid, resolve to latest in each tier)
-					//    Includes [1m] variants for 1M extended context window
-					//    (requires extra usage enabled at claude.ai/settings/usage).
-					//    fable has no [1m] variant (Claude Code exposes 1M only for opus/sonnet).
-					// 2. Historical model usage from ~/.claude/stats-cache.json
-					const models: string[] = ['fable', 'sonnet', 'opus', 'haiku', 'opus[1m]', 'sonnet[1m]'];
-					try {
-						const statsPath = path.join(os.homedir(), '.claude', 'stats-cache.json');
-						const statsContent = fs.readFileSync(statsPath, 'utf8');
-						const stats = JSON.parse(statsContent);
-						// modelUsage keys are full model IDs the user has used
-						if (stats.modelUsage && typeof stats.modelUsage === 'object') {
-							for (const modelId of Object.keys(stats.modelUsage)) {
-								if (!models.includes(modelId)) {
-									models.push(modelId);
-								}
-							}
+					// Claude Code: no CLI listing command, so the list is assembled from
+					// whatever the CLI itself leaves on disk. Every source is optional and
+					// fails soft; the aliases alone are always a usable list.
+					//
+					// All three on-disk sources are read from the config dir this machine's
+					// CLI actually writes to (`$CLAUDE_CONFIG_DIR`, else `~/.claude`), so a
+					// multi-account setup is offered its own account's models.
+					//
+					// Ordering is deliberate: aliases first (short and the common case),
+					// then full IDs, so the top of the dropdown stays stable.
+					const models: string[] = [...CLAUDE_MODEL_ALIASES];
+					const add = (modelId: unknown): void => {
+						if (typeof modelId === 'string' && modelId && !models.includes(modelId)) {
+							models.push(modelId);
 						}
-					} catch {
-						// stats-cache.json may not exist yet (fresh install)
-						logger.debug('Could not read Claude stats-cache.json for model discovery', LOG_CONTEXT);
+					};
+
+					// 1. The CLI's own model catalog - the same list its `/model` picker
+					//    renders. Anthropic publishes it, the CLI caches it, so new models
+					//    appear here without a Maestro release.
+					for (const modelId of readClaudeCatalogModelIds()) {
+						add(modelId);
 					}
+
+					// 2. Models this user has actually run. Covers anything the published
+					//    catalog does not carry (limited-access and preview models), which
+					//    the catalog alone would never surface.
+					for (const modelId of readClaudeUsedModelIds()) {
+						add(modelId);
+					}
+
+					// 3. The legacy stats cache. Current CLI builds no longer write it
+					//    here, so it contributes nothing on an up-to-date machine - but
+					//    one that ran an older build keeps its history this way.
+					for (const modelId of readClaudeStatsCacheModelIds()) {
+						add(modelId);
+					}
+
 					logger.info(`Discovered ${models.length} models for ${agentId}`, LOG_CONTEXT, { models });
 					return models;
 				}
@@ -517,6 +1110,42 @@ export class AgentDetector {
 						models,
 					});
 					return models;
+				}
+
+				case 'kilo': {
+					// Kilo: `kilo models` prints one model per line, same as OpenCode.
+					// Unlike OpenCode this does not also read kilo.json - config-file
+					// discovery is OpenCode-only for now, so a provider defined purely in
+					// config still has to be typed into the Model field by hand.
+					const result = await execFileNoThrow(command, ['models'], undefined, env);
+
+					if (result.exitCode !== 0) {
+						logger.warn(
+							`Model discovery failed for ${agentId}: exit code ${result.exitCode}`,
+							LOG_CONTEXT,
+							{ stderr: result.stderr }
+						);
+						return [];
+					}
+
+					const models = result.stdout
+						.split('\n')
+						.map((line) => line.trim())
+						.filter((line) => line.length > 0);
+
+					logger.info(`Discovered ${models.length} models for ${agentId}`, LOG_CONTEXT, {
+						models,
+					});
+					return models;
+				}
+
+				case 'antigravity': {
+					const catalog = await this.readAntigravityCatalog(command, env);
+					logger.info(
+						`Discovered ${catalog?.models.length ?? 0} models for ${agentId} from \`agy models\``,
+						LOG_CONTEXT
+					);
+					return catalog?.models ?? [];
 				}
 
 				case 'copilot-cli': {
@@ -601,65 +1230,6 @@ export class AgentDetector {
 					return models;
 				}
 
-				case 'grok': {
-					// Grok: read models_cache.json under GROK_HOME (default ~/.grok).
-					// Unlike Codex's `models` array, Grok's `models` is an object map
-					// keyed by model ID, each entry wrapping an `info` object that
-					// carries a `hidden` flag.
-					try {
-						const grokHome = process.env.GROK_HOME?.trim() || path.join(os.homedir(), '.grok');
-						const cachePath = path.join(grokHome, 'models_cache.json');
-						const cacheContent = fs.readFileSync(cachePath, 'utf8');
-						const cache = parseJsonWithBom<{
-							models?: Record<string, { info?: { id?: string; hidden?: boolean } }>;
-						}>(cacheContent);
-						if (cache.models && typeof cache.models === 'object') {
-							const models = Object.entries(cache.models)
-								.filter(([, entry]) => entry?.info?.hidden !== true)
-								.map(([id, entry]) => entry?.info?.id || id);
-							if (models.length > 0) {
-								logger.info(
-									`Discovered ${models.length} models for ${agentId} from models_cache.json`,
-									LOG_CONTEXT,
-									{ models }
-								);
-								return models;
-							}
-						}
-					} catch {
-						logger.debug('Could not read Grok models_cache.json for model discovery', LOG_CONTEXT);
-					}
-
-					// Fallback: parse `grok models` output. Model lines are bulleted, e.g.
-					//   * grok-4.5 (default)
-					//   - grok-composer-2.5-fast
-					const result = await execFileNoThrow(command, ['models'], undefined, env);
-					if (result.exitCode === 0) {
-						const models: string[] = [];
-						for (const line of result.stdout.split('\n')) {
-							const match = line.match(/^\s*[*-]\s+(\S+)/);
-							if (match && !models.includes(match[1])) {
-								models.push(match[1]);
-							}
-						}
-						if (models.length > 0) {
-							logger.info(
-								`Discovered ${models.length} models for ${agentId} from \`grok models\``,
-								LOG_CONTEXT,
-								{ models }
-							);
-							return models;
-						}
-					} else {
-						logger.warn(
-							`CLI model discovery failed for ${agentId}: exit code ${result.exitCode}`,
-							LOG_CONTEXT,
-							{ stderr: result.stderr }
-						);
-					}
-					return [];
-				}
-
 				default:
 					// For agents without model discovery implemented, return empty array
 					logger.debug(`No model discovery implemented for ${agentId}`, LOG_CONTEXT);
@@ -673,6 +1243,64 @@ export class AgentDetector {
 	}
 
 	/**
+	 * Read `agy models` once per cache window, shared by the model and effort
+	 * menus. A failed or empty read is not cached, so a CLI that was mid-update or
+	 * signed out is asked again next time; an expired catalogue is dropped before
+	 * the refresh so it cannot stand in for a failed one. A read that a cache
+	 * clear overtook does not write its result.
+	 */
+	private readAntigravityCatalog(
+		command: string,
+		env: NodeJS.ProcessEnv
+	): Promise<AntigravityModelCatalog | null> {
+		const cached = this.antigravityCatalog;
+		if (cached && Date.now() - cached.timestamp < this.modelCacheTtlMs) {
+			return Promise.resolve(cached.catalog);
+		}
+		this.antigravityCatalog = null;
+		if (this.antigravityRead) return this.antigravityRead;
+		const generation = this.antigravityGeneration;
+		const read = (async () => {
+			const result = await execFileNoThrow(command, ['models'], undefined, env);
+			if (result.exitCode !== 0) {
+				logger.warn(
+					`CLI model discovery failed for antigravity: exit code ${result.exitCode}`,
+					LOG_CONTEXT,
+					{ stderr: result.stderr }
+				);
+				return null;
+			}
+			const catalog = parseAntigravityModelList(result.stdout);
+			if (catalog.models.length === 0) return null;
+			if (generation === this.antigravityGeneration) {
+				this.antigravityCatalog = { catalog, timestamp: Date.now() };
+			}
+			return catalog;
+		})().finally(() => {
+			if (this.antigravityRead === read) this.antigravityRead = null;
+		});
+		this.antigravityRead = read;
+		return read;
+	}
+
+	/**
+	 * When a menu cache entry starts aging. Antigravity's model and effort menus
+	 * are derived from one `agy models` read, so they carry that read's time and
+	 * expire with it; a menu derived late in the catalogue's window must not
+	 * outlive it while a sibling menu has already moved to a newer read.
+	 */
+	private menuCacheTimestamp(agentId: string): number {
+		return agentId === 'antigravity' && this.antigravityCatalog
+			? this.antigravityCatalog.timestamp
+			: Date.now();
+	}
+
+	/** True when menus read under `generation` came from the current catalogue. */
+	private antigravityCatalogCurrent(generation: number): boolean {
+		return this.antigravityCatalog !== null && generation === this.antigravityGeneration;
+	}
+
+	/**
 	 * Discover available values for a dynamic select config option.
 	 * Returns an array of option values, or empty array if discovery is not supported.
 	 *
@@ -683,8 +1311,18 @@ export class AgentDetector {
 	async discoverConfigOptions(
 		agentId: string,
 		optionKey: string,
-		forceRefresh = false
+		forceRefresh = false,
+		context?: ModelDiscoveryContext
 	): Promise<string[]> {
+		if (agentId === 'grok') {
+			if (!['model', 'effort', 'reasoningEffort'].includes(optionKey)) return [];
+			const result = await this.discoverGrokOptions(
+				context ?? this.deps.modelDiscoveryContext?.(agentId),
+				optionKey,
+				forceRefresh
+			);
+			return ['', ...result.options];
+		}
 		const agent = await this.getAgent(agentId);
 
 		if (!agent || !agent.available) {
@@ -700,8 +1338,16 @@ export class AgentDetector {
 			}
 		}
 
+		if (forceRefresh && agentId === 'antigravity') this.clearModelCache('antigravity');
+		const antigravityGeneration = this.antigravityGeneration;
 		const options = await this.runConfigOptionDiscovery(agentId, optionKey);
-		this.configOptionCache.set(cacheKey, { options, timestamp: Date.now() });
+		// A failed `agy models` read falls back to the static menu, and a read a
+		// refresh overtook is stale; keep both uncached so the next request asks
+		// the current catalogue.
+		if (agentId === 'antigravity' && !this.antigravityCatalogCurrent(antigravityGeneration)) {
+			return options;
+		}
+		this.configOptionCache.set(cacheKey, { options, timestamp: this.menuCacheTimestamp(agentId) });
 		return options;
 	}
 
@@ -830,16 +1476,18 @@ export class AgentDetector {
 					break;
 				}
 
-				case 'grok': {
-					if (optionKey === 'model') {
-						// Reuse model discovery (~/.grok/models_cache.json with a
-						// `grok models` CLI fallback). Empty string = use grok's default
-						// model. When discovery returns nothing (fresh install, CLI
-						// unavailable), fall through to the static options below.
-						const models = await this.discoverModels(agentId);
-						if (models.length > 0) {
-							return ['', ...models];
-						}
+				case 'antigravity': {
+					if (optionKey === 'effort') {
+						// The efforts any model offers, read off the `agy models` suffixes.
+						// A per-model subset is enforced at launch by the CLI itself, and a
+						// refusal there is recognized by effortRejection.ts.
+						const agent = await this.getAgent(agentId);
+						const catalog = await this.readAntigravityCatalog(
+							agent?.path || agent?.command || 'agy',
+							getExpandedEnv()
+						);
+						const levels = catalog ? antigravityEffortUnion(catalog) : [];
+						if (levels.length > 0) return ['', ...levels];
 					}
 					break;
 				}

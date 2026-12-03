@@ -1,11 +1,11 @@
 import { ipcMain } from 'electron';
 import { execFileNoThrow } from '../../../utils/execFile';
-import { execGit } from '../../../utils/remote-git';
+import { execGit, execGitReadOnly } from '../../../utils/remote-git';
 import { getSshRemoteById } from '../../../stores';
 import { withIpcErrorLogging, createIpcHandler } from '../../../utils/ipcHandler';
-import { parseGitBranches, parseGitTags } from '../../../../shared/gitUtils';
+import { gitRefArgProblem, parseGitBranches, parseGitTags } from '../../../../shared/gitUtils';
 import { branchSwitchBlocker } from '../../../utils/branch-switch-guard';
-import { handlerOpts, type GitHandlerDependencies } from './shared';
+import { handlerOpts, readOnlyGitReply, type GitHandlerDependencies } from './shared';
 
 /**
  * Register branch/tag/repo-mutation Git IPC handlers: init, commitAll, branch,
@@ -122,13 +122,13 @@ export function registerBranchHandlers(deps: GitHandlerDependencies): void {
 			async (cwd: string, sshRemoteId?: string, remoteCwd?: string) => {
 				const sshRemote = sshRemoteId ? getSshRemoteById(sshRemoteId) : undefined;
 				const effectiveRemoteCwd = sshRemote ? remoteCwd || cwd : undefined;
-				const result = await execGit(
+				const result = await execGitReadOnly(
 					['rev-parse', '--abbrev-ref', 'HEAD'],
 					cwd,
 					sshRemote,
 					effectiveRemoteCwd
 				);
-				return { stdout: result.stdout.trim(), stderr: result.stderr };
+				return readOnlyGitReply(result, { trim: true });
 			}
 		)
 	);
@@ -184,16 +184,9 @@ export function registerBranchHandlers(deps: GitHandlerDependencies): void {
 				// Reject flag-like names so a caller can't pass e.g. "-c new-branch" or "-C"
 				// and have git interpret it as a switch flag. execFile blocks shell
 				// injection but not flag injection.
-				if (
-					typeof branchName !== 'string' ||
-					branchName.length === 0 ||
-					branchName.startsWith('-')
-				) {
-					return {
-						success: false,
-						stdout: '',
-						stderr: `Invalid branch name: ${branchName}`,
-					};
+				const refProblem = gitRefArgProblem(branchName, 'branch name');
+				if (refProblem) {
+					return { success: false, stdout: '', stderr: refProblem };
 				}
 				const sshRemote = sshRemoteId ? getSshRemoteById(sshRemoteId) : undefined;
 				const effectiveRemoteCwd = sshRemote ? remoteCwd || cwd : undefined;
@@ -221,6 +214,10 @@ export function registerBranchHandlers(deps: GitHandlerDependencies): void {
 				sshRemoteId?: string,
 				remoteCwd?: string
 			) => {
+				// Same rule as git:switch: a branch of `-f` would be `git checkout -f`,
+				// which throws away local changes.
+				const refProblem = gitRefArgProblem(branch, 'branch name');
+				if (refProblem) return { success: false, error: refProblem };
 				const sshRemote = sshRemoteId ? getSshRemoteById(sshRemoteId) : undefined;
 				// The user opted into SSH; silently checking out the local repo
 				// instead would switch the wrong working tree.
@@ -249,9 +246,16 @@ export function registerBranchHandlers(deps: GitHandlerDependencies): void {
 	// Get the default branch name (main or master)
 	ipcMain.handle(
 		'git:getDefaultBranch',
-		createIpcHandler(handlerOpts('getDefaultBranch'), async (cwd: string) => {
+		createIpcHandler(handlerOpts('getDefaultBranch'), async (cwd: string, sshRemoteId?: string) => {
+			const sshRemote = sshRemoteId ? getSshRemoteById(sshRemoteId) : undefined;
+			if (sshRemoteId && !sshRemote) {
+				throw new Error(`SSH remote not found: ${sshRemoteId}`);
+			}
+			const git = (args: string[]) =>
+				sshRemote ? execGit(args, cwd, sshRemote, cwd) : execFileNoThrow('git', args, cwd);
+
 			// First try to get the default branch from remote
-			const remoteResult = await execFileNoThrow('git', ['remote', 'show', 'origin'], cwd);
+			const remoteResult = await git(['remote', 'show', 'origin']);
 			if (remoteResult.exitCode === 0) {
 				// Parse "HEAD branch: main" from the output
 				const match = remoteResult.stdout.match(/HEAD branch:\s*(\S+)/);
@@ -261,12 +265,12 @@ export function registerBranchHandlers(deps: GitHandlerDependencies): void {
 			}
 
 			// Fallback: check if main or master exists locally
-			const mainResult = await execFileNoThrow('git', ['rev-parse', '--verify', 'main'], cwd);
+			const mainResult = await git(['rev-parse', '--verify', 'main']);
 			if (mainResult.exitCode === 0) {
 				return { branch: 'main' };
 			}
 
-			const masterResult = await execFileNoThrow('git', ['rev-parse', '--verify', 'master'], cwd);
+			const masterResult = await git(['rev-parse', '--verify', 'master']);
 			if (masterResult.exitCode === 0) {
 				return { branch: 'master' };
 			}

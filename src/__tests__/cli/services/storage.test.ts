@@ -10,6 +10,7 @@
  * - History entry writing
  */
 
+import { hostedAgentsEnabled } from '../../../shared/maestro-lib/agents/lift-pointer';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -37,6 +38,7 @@ vi.mock('os', () => ({
 
 import {
 	readSessions,
+	readLiveSessions,
 	readGroups,
 	readHistory,
 	readSettings,
@@ -52,11 +54,17 @@ import {
 	resolveAgentId,
 	resolveGroupId,
 	getSessionById,
+	readStoredAiTabs,
+	resolveStoredAiTabId,
 	getSessionsByGroup,
 	getConfigDirectory,
+	getSyncDir,
+	getSyncDirFallbackReason,
 	addHistoryEntry,
 	readSshRemotes,
+	readSshRemotesForEdit,
 	writeSshRemotes,
+	writeSettingValueIn,
 	resolveSshRemoteId,
 } from '../../../cli/services/storage';
 
@@ -141,14 +149,14 @@ describe('storage service', () => {
 			expect(result).toContain('Maestro');
 		});
 
-		it('should return Linux config path with XDG_CONFIG_HOME', () => {
+		it('should return the lowercase Linux config path with XDG_CONFIG_HOME', () => {
 			vi.mocked(os.platform).mockReturnValue('linux');
 			vi.mocked(os.homedir).mockReturnValue('/home/testuser');
 			process.env.XDG_CONFIG_HOME = '/home/testuser/.custom-config';
 
 			const result = getConfigDirectory();
 
-			expect(result).toBe(path.join('/home/testuser/.custom-config', 'Maestro'));
+			expect(result).toBe(path.join('/home/testuser/.custom-config', 'maestro'));
 		});
 
 		it('should return Linux config path fallback without XDG_CONFIG_HOME', () => {
@@ -158,7 +166,7 @@ describe('storage service', () => {
 
 			const result = getConfigDirectory();
 
-			expect(result).toBe(path.join('/home/testuser', '.config', 'Maestro'));
+			expect(result).toBe(path.join('/home/testuser', '.config', 'maestro'));
 		});
 
 		it('should use Linux path for unknown platforms', () => {
@@ -169,6 +177,246 @@ describe('storage service', () => {
 			const result = getConfigDirectory();
 
 			expect(result).toBe(path.join('/home/testuser', '.config', 'Maestro'));
+		});
+	});
+
+	// Issue #1784: with a custom Storage Location the desktop keeps its synced
+	// stores somewhere else, and the CLI kept reading the copies left behind.
+	describe('custom sync path', () => {
+		const configDir = path.join('/Users/testuser', 'Library', 'Application Support', 'Maestro');
+		const syncDir = '/Users/testuser/Sync/Maestro';
+
+		function enoent(): NodeJS.ErrnoException {
+			const error = new Error('ENOENT') as NodeJS.ErrnoException;
+			error.code = 'ENOENT';
+			return error;
+		}
+
+		/** Serve the given files by absolute path; every other read is a missing file. */
+		function mockFiles(files: Record<string, unknown>): void {
+			vi.mocked(fs.readFileSync).mockImplementation((file) => {
+				const content = files[file as string];
+				if (content === undefined) throw enoent();
+				return JSON.stringify(content);
+			});
+		}
+
+		const bootstrap = {
+			[path.join(configDir, 'maestro-bootstrap.json')]: { customSyncPath: syncDir },
+		};
+
+		beforeEach(() => {
+			vi.mocked(fs.existsSync).mockImplementation((file) => file === syncDir);
+			vi.mocked(fs.writeFileSync).mockReset();
+			vi.spyOn(console, 'error').mockImplementation(() => {});
+		});
+
+		it('resolves the sync directory from the bootstrap store', () => {
+			mockFiles(bootstrap);
+
+			expect(getSyncDir()).toBe(syncDir);
+			expect(getConfigDirectory()).toBe(configDir);
+		});
+
+		it('reads agents from the sync directory, not the stale copy beside the bootstrap store', () => {
+			mockFiles({
+				...bootstrap,
+				[path.join(configDir, 'maestro-sessions.json')]: {
+					sessions: [mockSession({ id: 'stale' })],
+				},
+				[path.join(syncDir, 'maestro-sessions.json')]: {
+					sessions: [mockSession({ id: 'stale' }), mockSession({ id: 'created-after-move' })],
+				},
+			});
+
+			expect(readSessions().map((s) => s.id)).toEqual(['stale', 'created-after-move']);
+			expect(getSessionById('created-after-move')?.id).toBe('created-after-move');
+		});
+
+		it('reads groups and settings from the sync directory', () => {
+			mockFiles({
+				...bootstrap,
+				[path.join(syncDir, 'maestro-groups.json')]: { groups: [mockGroup({ id: 'synced' })] },
+				[path.join(syncDir, 'maestro-settings.json')]: { fontSize: 18 },
+				[path.join(configDir, 'maestro-settings.json')]: { fontSize: 12 },
+			});
+
+			expect(readGroups().map((g) => g.id)).toEqual(['synced']);
+			expect(readSettingValue('fontSize')).toBe(18);
+		});
+
+		it('writes settings to the sync directory', () => {
+			mockFiles({ ...bootstrap, [path.join(syncDir, 'maestro-settings.json')]: { fontSize: 12 } });
+
+			writeSettingValue('fontSize', 18);
+
+			expect(fs.writeFileSync).toHaveBeenCalledTimes(1);
+			expect(vi.mocked(fs.writeFileSync).mock.calls[0][0]).toBe(
+				path.join(syncDir, 'maestro-settings.json')
+			);
+		});
+
+		it('keeps reading agent configs from the config directory', () => {
+			mockFiles({
+				...bootstrap,
+				[path.join(configDir, 'maestro-agent-configs.json')]: {
+					configs: { 'claude-code': { customPath: '/real/claude' } },
+				},
+				[path.join(syncDir, 'maestro-agent-configs.json')]: {
+					configs: { 'claude-code': { customPath: '/migrated/copy/claude' } },
+				},
+			});
+
+			expect(getAgentCustomPath('claude-code')).toBe('/real/claude');
+		});
+
+		it('falls back to the config directory when the sync directory is missing', () => {
+			vi.mocked(fs.existsSync).mockReturnValue(false);
+			mockFiles({
+				...bootstrap,
+				[path.join(configDir, 'maestro-sessions.json')]: {
+					sessions: [mockSession({ id: 'local' })],
+				},
+			});
+
+			expect(getSyncDir()).toBe(configDir);
+			expect(readSessions().map((s) => s.id)).toEqual(['local']);
+			expect(fs.mkdirSync).not.toHaveBeenCalled();
+		});
+
+		it('writes settings into a missing sync directory the desktop would create (#2082)', () => {
+			vi.mocked(fs.existsSync).mockReturnValue(false);
+			vi.mocked(fs.mkdirSync).mockClear();
+			mockFiles({
+				...bootstrap,
+				[path.join(configDir, 'maestro-settings.json')]: {
+					activeThemeId: 'old-theme',
+					fontSize: 12,
+				},
+			});
+
+			writeSettingValue('activeThemeId', 'new-theme');
+
+			expect(fs.mkdirSync).toHaveBeenCalledWith(syncDir, { recursive: true });
+			expect(fs.writeFileSync).toHaveBeenCalledTimes(1);
+			const [file, content] = vi.mocked(fs.writeFileSync).mock.calls[0];
+			expect(file).toBe(path.join(syncDir, 'maestro-settings.json'));
+			// The merge starts from the (empty) store the desktop will read, not the stale local copy.
+			expect(JSON.parse(content as string)).toEqual({ activeThemeId: 'new-theme' });
+		});
+
+		it('reads SSH remotes for an edit from the directory the write will use (#2082)', () => {
+			vi.mocked(fs.existsSync).mockReturnValue(false);
+			mockFiles({
+				...bootstrap,
+				[path.join(configDir, 'maestro-settings.json')]: {
+					sshRemotes: [{ id: 'stale', name: 'Stale' }],
+				},
+			});
+
+			// A plain read still sees the config-dir copy and creates nothing.
+			expect(readSshRemotes().map((r) => r.id)).toEqual(['stale']);
+			// A read for an edit starts from the store the desktop will read.
+			expect(readSshRemotesForEdit()).toEqual({ remotes: [], defaultId: null, dir: syncDir });
+			expect(fs.mkdirSync).toHaveBeenCalledWith(syncDir, { recursive: true });
+		});
+
+		it('writes an SSH remote edit back to the store it read, even if a later resolution differs', () => {
+			vi.mocked(fs.existsSync).mockReturnValue(false);
+			// Creating the custom folder fails for the read, then would succeed for the write.
+			vi.mocked(fs.mkdirSync).mockImplementationOnce(() => {
+				throw new Error('EACCES');
+			});
+			mockFiles({
+				...bootstrap,
+				[path.join(configDir, 'maestro-settings.json')]: {
+					sshRemotes: [{ id: 'local', name: 'Local' }],
+				},
+			});
+
+			const { remotes, dir } = readSshRemotesForEdit();
+			expect(dir).toBe(configDir);
+			writeSshRemotes([...remotes, { ...remotes[0], id: 'added' }], dir);
+
+			expect(fs.writeFileSync).toHaveBeenCalledTimes(1);
+			const [file, content] = vi.mocked(fs.writeFileSync).mock.calls[0];
+			expect(file).toBe(path.join(configDir, 'maestro-settings.json'));
+			expect(JSON.parse(content as string).sshRemotes.map((r: { id: string }) => r.id)).toEqual([
+				'local',
+				'added',
+			]);
+		});
+
+		it('writes the default remote to the store the list came from, even if a later resolution differs', () => {
+			vi.mocked(fs.existsSync).mockReturnValue(false);
+			vi.mocked(fs.mkdirSync).mockImplementationOnce(() => {
+				throw new Error('EACCES');
+			});
+			mockFiles({
+				...bootstrap,
+				[path.join(configDir, 'maestro-settings.json')]: {
+					sshRemotes: [{ id: 'local', name: 'Local' }],
+					defaultSshRemoteId: 'local',
+				},
+			});
+
+			const { defaultId, dir } = readSshRemotesForEdit();
+			expect(defaultId).toBe('local');
+			writeSettingValueIn(dir, 'defaultSshRemoteId', null);
+
+			expect(fs.writeFileSync).toHaveBeenCalledTimes(1);
+			const [file, content] = vi.mocked(fs.writeFileSync).mock.calls[0];
+			expect(file).toBe(path.join(configDir, 'maestro-settings.json'));
+			expect(JSON.parse(content as string).defaultSshRemoteId).toBeNull();
+		});
+
+		// A command that deletes on the agent list asks this before it trusts the list.
+		describe('getSyncDirFallbackReason', () => {
+			it('is undefined while the Storage Location is in use', () => {
+				mockFiles(bootstrap);
+
+				expect(getSyncDir()).toBe(syncDir);
+				expect(getSyncDirFallbackReason()).toBeUndefined();
+			});
+
+			it('is undefined when no Storage Location is set', () => {
+				mockFiles({});
+
+				expect(getSyncDirFallbackReason()).toBeUndefined();
+			});
+
+			it('is undefined for a bootstrap file that names no location', () => {
+				mockFiles({ [path.join(configDir, 'maestro-bootstrap.json')]: {} });
+
+				expect(getSyncDirFallbackReason()).toBeUndefined();
+			});
+
+			it('says the folder does not exist when the Storage Location is missing', () => {
+				vi.mocked(fs.existsSync).mockReturnValue(false);
+				mockFiles(bootstrap);
+
+				expect(getSyncDir()).toBe(configDir);
+				expect(getSyncDirFallbackReason()).toBe(`Custom sync path does not exist: ${syncDir}`);
+			});
+
+			it('says why when the desktop would refuse the path', () => {
+				mockFiles({
+					[path.join(configDir, 'maestro-bootstrap.json')]: { customSyncPath: 'relative/sync' },
+				});
+
+				expect(getSyncDir()).toBe(configDir);
+				expect(getSyncDirFallbackReason()).toBe('Custom sync path must be absolute: relative/sync');
+			});
+
+			it('creates nothing', () => {
+				vi.mocked(fs.existsSync).mockReturnValue(false);
+				mockFiles(bootstrap);
+
+				getSyncDirFallbackReason();
+
+				expect(fs.mkdirSync).not.toHaveBeenCalled();
+				expect(fs.writeFileSync).not.toHaveBeenCalled();
+			});
 		});
 	});
 
@@ -343,6 +591,31 @@ describe('storage service', () => {
 			const result = readSettings();
 
 			expect(result).toEqual({});
+		});
+
+		it('reads hosted agents and automatic moves as off until the desktop ran the default-off migration', () => {
+			vi.mocked(fs.readFileSync).mockReturnValue(
+				JSON.stringify({ federationHostedAgents: true, federationAutoMove: true, other: 1 })
+			);
+			const result = readSettings();
+			expect(result.federationHostedAgents).toBe(false);
+			expect(result.federationAutoMove).toBe(false);
+			expect(result.other).toBe(1);
+			// The send gates read the same answer.
+			expect(hostedAgentsEnabled(result)).toBe(false);
+		});
+
+		it('keeps an opt-in made after the migration', () => {
+			vi.mocked(fs.readFileSync).mockReturnValue(
+				JSON.stringify({
+					federationHostedAgents: true,
+					federationAutoMove: true,
+					migration_federationHostingDefaultOffV1: true,
+				})
+			);
+			const result = readSettings();
+			expect(result.federationHostedAgents).toBe(true);
+			expect(result.federationAutoMove).toBe(true);
 		});
 	});
 
@@ -537,6 +810,33 @@ describe('storage service', () => {
 			expect(() => resolveAgentId('\u{1F94B}')).toThrow('Agent not found');
 		});
 
+		describe('a dormant Pianola agent', () => {
+			const stores = (encoreFeatures: Record<string, boolean>) =>
+				vi.mocked(fs.readFileSync).mockImplementation(((file: fs.PathOrFileDescriptor) =>
+					String(file).includes('maestro-settings')
+						? JSON.stringify({ encoreFeatures })
+						: JSON.stringify({
+								sessions: [
+									mockSession({ id: 'pianola-1', name: 'Pianola', isPianola: true }),
+									mockSession({ id: 'worker-1', name: 'Worker' }),
+								],
+							})) as never);
+
+			it('never resolves while the pianola flag is off, and says why', () => {
+				stores({ pianola: false });
+				expect(() => resolveAgentId('Pianola')).toThrow('Pianola is turned off');
+				expect(() => resolveAgentId('pianola-1')).toThrow('Pianola is turned off');
+				expect(readLiveSessions().map((s) => s.id)).toEqual(['worker-1']);
+				expect(getSessionById('pianola-1')).toBeUndefined();
+			});
+
+			it('resolves normally once the flag is on', () => {
+				stores({ pianola: true });
+				expect(resolveAgentId('Pianola')).toBe('pianola-1');
+				expect(getSessionById('pianola-1')?.id).toBe('pianola-1');
+			});
+		});
+
 		it('should throw with match list when ambiguous', () => {
 			vi.mocked(fs.readFileSync).mockReturnValue(
 				JSON.stringify({
@@ -714,6 +1014,39 @@ describe('storage service', () => {
 				expect((error as Error).message).toContain('Unknown');
 				expect((error as Error).message).toContain('Named Group');
 			}
+		});
+	});
+
+	describe('readStoredAiTabs / resolveStoredAiTabId', () => {
+		const withTabs = (tabs: Array<{ id: string; agentSessionId?: string }>) =>
+			vi.mocked(fs.readFileSync).mockReturnValue(
+				JSON.stringify({
+					sessions: [
+						{ ...mockSession({ id: 'agent-1' }), aiTabs: tabs },
+						{ ...mockSession({ id: 'agent-2' }), aiTabs: [{ id: 'tab-other' }] },
+					],
+				})
+			);
+
+		it("returns only the named agent's tabs, and none for an unknown agent", () => {
+			withTabs([{ id: 'tab-aaa', agentSessionId: 'prov-1' }]);
+
+			expect(readStoredAiTabs('agent-1')).toEqual([{ id: 'tab-aaa', agentSessionId: 'prov-1' }]);
+			expect(readStoredAiTabs('missing')).toEqual([]);
+		});
+
+		it('resolves an exact id, then a unique prefix, else null', () => {
+			withTabs([{ id: 'tab-aaa' }, { id: 'tab-bbb' }]);
+
+			expect(resolveStoredAiTabId('agent-1', 'tab-aaa')).toBe('tab-aaa');
+			expect(resolveStoredAiTabId('agent-1', 'tab-b')).toBe('tab-bbb');
+			expect(resolveStoredAiTabId('agent-1', 'tab-other')).toBeNull();
+		});
+
+		it('throws on an ambiguous prefix', () => {
+			withTabs([{ id: 'tab-aaa' }, { id: 'tab-abb' }]);
+
+			expect(() => resolveStoredAiTabId('agent-1', 'tab-a')).toThrow(/Ambiguous tab/);
 		});
 	});
 
@@ -1584,6 +1917,36 @@ describe('storage service', () => {
 			vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify({ sshRemotes: remotes }));
 
 			expect(() => resolveSshRemoteId('remote-abc')).toThrow('Ambiguous SSH remote ID');
+		});
+
+		it('resolves a remote by its name, case-insensitively', () => {
+			const remotes = [
+				mockSshRemote({ id: 'remote-abc-1', name: 'Durable' }),
+				mockSshRemote({ id: 'remote-abc-2', name: 'Other' }),
+			];
+			vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify({ sshRemotes: remotes }));
+
+			expect(resolveSshRemoteId('durable')).toBe('remote-abc-1');
+		});
+
+		it('prefers an exact name over an ID prefix', () => {
+			const remotes = [
+				mockSshRemote({ id: 'abc-123', name: 'Server A' }),
+				mockSshRemote({ id: 'remote-2', name: 'abc' }),
+			];
+			vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify({ sshRemotes: remotes }));
+
+			expect(resolveSshRemoteId('abc')).toBe('remote-2');
+		});
+
+		it('throws for a name two remotes share', () => {
+			const remotes = [
+				mockSshRemote({ id: 'remote-1', name: 'box' }),
+				mockSshRemote({ id: 'remote-2', name: 'Box' }),
+			];
+			vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify({ sshRemotes: remotes }));
+
+			expect(() => resolveSshRemoteId('box')).toThrow('Ambiguous SSH remote name');
 		});
 
 		it('should throw for non-existent ID', () => {

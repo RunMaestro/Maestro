@@ -1,3 +1,5 @@
+import type { ManagedQueueRoutingProgress } from '../../../../shared/crossAgentTypes';
+import { HOST_CAPABILITIES } from '../../../../shared/maestro-lib/client/types';
 /**
  * WebSocket Message Handlers for Web Server
  *
@@ -10,6 +12,7 @@
  * - subscribe: Subscribe to session updates
  * - send_command: Execute command in session (AI or terminal)
  * - switch_mode: Switch between AI and terminal mode
+ * - interrupt_turn: Stop an agent's running turn, or one tab's (CLI: `interrupt`)
  * - select_session: Select/switch to a session in desktop
  * - get_sessions: Request updated sessions list
  * - select_tab: Select a tab within a session
@@ -24,6 +27,10 @@
  * - set_setting: Modify a single setting (allowlisted keys only)
  * - list_desktop_sessions: Enumerate open AI tabs across all agents (CLI: `session list`)
  * - get_session_history: Return tab conversation history with --since/--tail filters (CLI: `session show`)
+ * - computer_history_command: Computer History writes, CLI clients only (CLI: `computer-history`)
+ * - throughput_gauge_command: Show, hide, configure, or read the Throughput Gauge (CLI: `throughput-gauge`)
+ * - live_command: Read or switch Live mode and Remote Control, CLI clients only (CLI: `live`)
+ * - federation_command: List or reconnect the Federation peers the desktop mirrors, CLI clients only (CLI: `federation`)
  *
  * Auto Run message types (refresh_auto_run_docs, configure_auto_run, get_auto_run_docs,
  * get_auto_run_state, get_auto_run_document, save_auto_run_document, stop_auto_run, etc.)
@@ -31,10 +38,12 @@
  */
 
 import { app } from 'electron';
+import { newTabAdmission } from './tabs';
 import { logger } from '../../../utils/logger';
 import { captureException } from '../../../utils/sentry';
 import { getCommitHash } from '../../../utils/build-info';
 import { LOG_CONTEXT } from './shared';
+import { sendBounded } from '../../services/socket-send';
 import type {
 	WebClientMessage,
 	WebClient,
@@ -43,24 +52,34 @@ import type {
 } from './types';
 import {
 	handleSendCommand,
+	handlePianolaScopeReply,
+	handlePianolaDecisionResolve,
 	handleSwitchMode,
 	handleSelectSession,
 	handleCrossAgentAsk,
+	handleCrossAgentCancel,
+	handleInterruptTurn,
 } from './commands';
 import {
 	handleGetSessions,
 	handleCreateSession,
+	handleImportAgent,
 	handleCreateWorktreeSession,
 	handleDeleteSession,
 	handleRenameSession,
 	handleUpdateSessionCwd,
 	handleUpdateSessionSsh,
 	handleUpdateSessionConfig,
+	handleProviderTranslation,
 	handleListDesktopSessions,
 	handleGetSessionHistory,
 } from './sessions';
 import { handleRefreshFileTree, handleGetFileTree } from './fileTree';
-import { handleNotifyToast, handleNotifyCenterFlash } from './notifications';
+import {
+	handleNotifyToast,
+	handleNotifyCenterFlash,
+	handleNotificationInbox,
+} from './notifications';
 import { handleCadenza } from './cadenza';
 import {
 	handleMovement,
@@ -69,11 +88,16 @@ import {
 	handleInteractMovementDesigner,
 } from './movement';
 import { handleProfilingStart, handleProfilingStatus, handleProfilingStop } from './profiling';
+import { handleQuickChat } from './quickChat';
+import { handleSshReachabilityCheck, handleSshReachabilityStatus } from './sshReachability';
+import { handleSystemLogsClear, handleSystemLogsRead } from './systemLogs';
+import { handleClaudeCanaryRun, handleClaudeCanaryStatus } from './claudeCanary';
 import {
 	handleSupportPackageCreate,
 	handleFeedbackCheckAuth,
 	handleFeedbackGhLoginCommand,
 	handleFeedbackAccounts,
+	handleFeedbackDiagnose,
 	handleFeedbackSearch,
 	handleFeedbackSubmit,
 	handleFeedbackSubscribe,
@@ -84,7 +108,9 @@ import {
 	handleMarketplaceGetReadme,
 	handleMarketplaceImportPlaybook,
 } from './marketplace';
-import { handlePluginsListTools, handlePluginsCallTool } from './plugins';
+import { handlePluginsListTools, handlePluginsCallTool, handlePluginsSendAgent } from './plugins';
+import { handleListAgentModels } from './models';
+import { handleListRollbackTargets, handleRollbackUpdate } from './updates';
 import {
 	handleRefreshAutoRunDocs,
 	handleConfigureAutoRun,
@@ -101,6 +127,35 @@ import {
 	handleAbortAutoRunError,
 } from './autoRun';
 import { handleSnoozeCommand } from './snooze';
+import { handleClosedTabCommand } from './closedTabs';
+import { handleMessagePinCommand } from './messagePins';
+import { handleComputerHistoryCommand } from './computerHistory';
+import { handleLiveCommand } from './live';
+import { handleFederationCommand } from './federation';
+import { handleMaestroRunCommand } from './maestroRun';
+import { handleDataviewCommand } from './dataview';
+import {
+	handleSqliteCountRows,
+	handleSqliteDeleteRow,
+	handleSqliteExportQuery,
+	handleSqliteInsertRow,
+	handleSqliteListObjects,
+	handleSqliteQueryHistory,
+	handleSqliteStatementLog,
+	handleSqliteReadRows,
+	handleSqliteReadSchema,
+	handleSqliteReadSummary,
+	handleSqliteRunQuery,
+	handleSqliteRunTransaction,
+	handleSqliteSaveBlob,
+	handleSqliteUndoEdit,
+	handleSqliteUpdateCell,
+} from './sqlite';
+import { handleAutoRunSteeringCommand } from './autoRunSteering';
+import { handleDiffReviewCommand } from './diffReview';
+import { handlePromptLinkCommand } from './promptLinks';
+import { handleWindowCommand } from './windows';
+import { handleThroughputGaugeCommand } from './throughputGauge';
 import {
 	handleSelectTab,
 	handleNewTab,
@@ -117,6 +172,9 @@ import {
 	handleReadTerminalTab,
 	handleListTerminalTabs,
 	handleCloseBrowserTab,
+	handlePickBrowserElement,
+	handleBrowserViewport,
+	handleDesignPickCommand,
 	handleOpenTerminalTab,
 	handleNewAITabWithPrompt,
 } from './tabs';
@@ -147,7 +205,13 @@ import {
 	handleStartGroupChat,
 	handleGetGroupChatState,
 	handleSendGroupChatMessage,
+	handleSteerGroupChat,
+	handleEditGroupChatQueuedItem,
 	handleStopGroupChat,
+	handleGroupChatWorkflow,
+	handleArchiveGroupChat,
+	handleSetGroupChatUnread,
+	handleAddGroupChatParticipant,
 } from './groupChat';
 import {
 	handleMergeContext,
@@ -164,8 +228,20 @@ import {
 	handleCuePipelineGet,
 	handleCuePipelineSet,
 	handleCuePipelineRemove,
+	handleCueBundleExport,
+	handleCueBundleImport,
 } from './cue';
-import { handleEnqueueCommand, handleListQueue, handleRemoveQueueItem } from './queue';
+import {
+	handleEnqueueCommand,
+	handleListQueue,
+	handleRemoveQueueItem,
+	handleSteerQueueItem,
+	handleSetQueueItemPaused,
+	handleMergeQueueItem,
+	handleEditQueueItem,
+	handleMoveQueueItem,
+	handleSendQueueItemNow,
+} from './queue';
 import {
 	handleListPlaybooks,
 	handleCreatePlaybook,
@@ -173,12 +249,22 @@ import {
 	handleDeletePlaybook,
 } from './playbooks';
 import {
-	handleGetUsageDashboard,
 	handleGetStatsAggregation,
+	handleGetTokenUsage,
+	handleGetProjectTokenUsage,
+	handleGetStatsIndexing,
 	handleStatsQuery,
 	handleGetAchievements,
 	handleGenerateDirectorNotesSynopsis,
 } from './stats';
+import {
+	handleGetDelegationStats,
+	handleGetCueStats,
+	handleGetPlanUsage,
+	handleGetAgentCountStats,
+	handleGetActivityStats,
+	handleStatsExport,
+} from './usageDashboard';
 
 /**
  * WebSocket Message Handler Class
@@ -197,10 +283,24 @@ export class WebSocketMessageHandler {
 	}
 
 	/**
-	 * Helper to send a JSON message to a client with timestamp
+	 * Helper to send a JSON message to a client with timestamp. `onSent` runs
+	 * once the frame is handed to the socket, for a handler whose next step
+	 * closes that socket (a Live switch replaces the server).
 	 */
-	private send(client: WebClient, data: Record<string, unknown>): void {
-		client.socket.send(JSON.stringify({ ...data, timestamp: Date.now() }));
+	private send(client: WebClient, data: Record<string, unknown>, onSent?: () => void): void {
+		if (client.isAuthorized?.() === false) return;
+		const frame = JSON.stringify({ ...data, timestamp: Date.now() });
+		if (!onSent) {
+			sendBounded(client.socket, frame, undefined, data.type === 'pong');
+			return;
+		}
+		client.socket.send(frame, (error?: Error) => {
+			if (error) {
+				logger.warn(`[Web] Reply to ${client.id} failed: ${error.message}`, LOG_CONTEXT);
+				return;
+			}
+			onSent();
+		});
 	}
 
 	/**
@@ -260,6 +360,32 @@ export class WebSocketMessageHandler {
 	 * Bundles callbacks and the response-sending helpers for domain handler
 	 * modules extracted out of this class (e.g. `./autoRun`).
 	 */
+	startQueueHandoffFromMain(
+		...args: Parameters<
+			import('../../../pianola/pianola-new-tab-dispatch').PianolaNewTabDispatch['startQueueHandoff']
+		>
+	) {
+		return newTabAdmission(this.ctx).startQueueHandoff(...args);
+	}
+
+	prepareQueueSpawnFromMain(
+		agentId: string,
+		tabId: string,
+		itemId: string,
+		assertOwner: () => void,
+		routingConsumer?: { onSettled(progress: ManagedQueueRoutingProgress): void },
+		stepId?: string
+	) {
+		return newTabAdmission(this.ctx).prepareQueueSpawn(
+			agentId,
+			tabId,
+			itemId,
+			assertOwner,
+			routingConsumer,
+			stepId
+		);
+	}
+
 	private get ctx(): MessageHandlerContext {
 		return {
 			callbacks: this.callbacks,
@@ -291,6 +417,14 @@ export class WebSocketMessageHandler {
 				this.handleSubscribe(client, message);
 				break;
 
+			case 'pianola_decision_resolve':
+				void handlePianolaDecisionResolve(this.ctx, client, message);
+				break;
+
+			case 'pianola_scope_reply':
+				void handlePianolaScopeReply(this.ctx, client, message);
+				break;
+
 			case 'send_command':
 				handleSendCommand(this.ctx, client, message);
 				break;
@@ -299,8 +433,16 @@ export class WebSocketMessageHandler {
 				handleCrossAgentAsk(this.ctx, client, message);
 				break;
 
+			case 'cross_agent_cancel':
+				void handleCrossAgentCancel(this.ctx, client, message);
+				break;
+
 			case 'switch_mode':
 				handleSwitchMode(this.ctx, client, message);
+				break;
+
+			case 'interrupt_turn':
+				handleInterruptTurn(this.ctx, client, message);
 				break;
 
 			case 'select_session':
@@ -313,6 +455,16 @@ export class WebSocketMessageHandler {
 
 			case 'get_app_info':
 				this.handleGetAppInfo(client, message);
+				break;
+
+			// What this host does beyond the base protocol (the headless host answers the same).
+			case 'host_capabilities':
+				this.send(client, {
+					type: 'host_capabilities_result',
+					requestId: message.requestId,
+					success: true,
+					capabilities: [...HOST_CAPABILITIES],
+				});
 				break;
 
 			case 'select_tab':
@@ -337,6 +489,113 @@ export class WebSocketMessageHandler {
 
 			case 'snooze_command':
 				handleSnoozeCommand(this.ctx, client, message);
+				break;
+
+			case 'closed_tab_command':
+				handleClosedTabCommand(this.ctx, client, message);
+				break;
+
+			case 'message_pin_command':
+				handleMessagePinCommand(this.ctx, client, message);
+				break;
+
+			case 'computer_history_command':
+				void handleComputerHistoryCommand(this.ctx, client, message);
+				break;
+
+			case 'live_command':
+				handleLiveCommand(this.ctx, client, message);
+				break;
+
+			case 'federation_command':
+				void handleFederationCommand(this.ctx, client, message);
+				break;
+
+			case 'maestro_run_command':
+				void handleMaestroRunCommand(this.ctx, client, message);
+				break;
+
+			case 'dataview_command':
+				void handleDataviewCommand(this.ctx, client, message);
+				break;
+
+			case 'sqlite_read_summary':
+				void handleSqliteReadSummary(this.ctx, client, message);
+				break;
+
+			case 'sqlite_list_objects':
+				void handleSqliteListObjects(this.ctx, client, message);
+				break;
+
+			case 'sqlite_read_schema':
+				void handleSqliteReadSchema(this.ctx, client, message);
+				break;
+
+			case 'sqlite_read_rows':
+				void handleSqliteReadRows(this.ctx, client, message);
+				break;
+
+			case 'sqlite_count_rows':
+				void handleSqliteCountRows(this.ctx, client, message);
+				break;
+
+			case 'sqlite_save_blob':
+				void handleSqliteSaveBlob(this.ctx, client, message);
+				break;
+
+			case 'sqlite_run_query':
+				void handleSqliteRunQuery(this.ctx, client, message);
+				break;
+
+			case 'sqlite_export_query':
+				void handleSqliteExportQuery(this.ctx, client, message);
+				break;
+
+			case 'sqlite_query_history':
+				void handleSqliteQueryHistory(this.ctx, client, message);
+				break;
+			case 'sqlite_statement_log':
+				void handleSqliteStatementLog(this.ctx, client, message);
+				break;
+
+			case 'sqlite_update_cell':
+				void handleSqliteUpdateCell(this.ctx, client, message);
+				break;
+
+			case 'sqlite_insert_row':
+				void handleSqliteInsertRow(this.ctx, client, message);
+				break;
+
+			case 'sqlite_delete_row':
+				void handleSqliteDeleteRow(this.ctx, client, message);
+				break;
+
+			case 'sqlite_undo_edit':
+				void handleSqliteUndoEdit(this.ctx, client, message);
+				break;
+
+			case 'sqlite_run_transaction':
+				void handleSqliteRunTransaction(this.ctx, client, message);
+				break;
+
+			case 'auto_run_steering_command':
+				handleAutoRunSteeringCommand(this.ctx, client, message);
+				break;
+
+			case 'diff_review_command':
+				handleDiffReviewCommand(this.ctx, client, message);
+				break;
+
+			case 'prompt_link_command':
+				void handlePromptLinkCommand(this.ctx, client, message);
+				break;
+
+			case 'window_command':
+				handleWindowCommand(this.ctx, client, message);
+				break;
+
+			case 'throughput_gauge_command':
+				handleThroughputGaugeCommand(this.ctx, client, message);
 				break;
 
 			case 'reorder_tab':
@@ -379,6 +638,18 @@ export class WebSocketMessageHandler {
 				handleCloseBrowserTab(this.ctx, client, message);
 				break;
 
+			case 'pick_browser_element':
+				handlePickBrowserElement(this.ctx, client, message);
+				break;
+
+			case 'browser_viewport':
+				handleBrowserViewport(this.ctx, client, message);
+				break;
+
+			case 'design_pick_command':
+				handleDesignPickCommand(this.ctx, client, message);
+				break;
+
 			case 'open_terminal_tab':
 				handleOpenTerminalTab(this.ctx, client, message);
 				break;
@@ -397,6 +668,30 @@ export class WebSocketMessageHandler {
 
 			case 'remove_queue_item':
 				handleRemoveQueueItem(this.ctx, client, message);
+				break;
+
+			case 'steer_queue_item':
+				handleSteerQueueItem(this.ctx, client, message);
+				break;
+
+			case 'set_queue_item_paused':
+				handleSetQueueItemPaused(this.ctx, client, message);
+				break;
+
+			case 'merge_queue_item':
+				handleMergeQueueItem(this.ctx, client, message);
+				break;
+
+			case 'edit_queue_item':
+				handleEditQueueItem(this.ctx, client, message);
+				break;
+
+			case 'move_queue_item':
+				handleMoveQueueItem(this.ctx, client, message);
+				break;
+
+			case 'send_queue_item_now':
+				handleSendQueueItemNow(this.ctx, client, message);
 				break;
 
 			case 'refresh_file_tree':
@@ -491,6 +786,10 @@ export class WebSocketMessageHandler {
 				handleCreateSession(this.ctx, client, message);
 				break;
 
+			case 'import_agent':
+				handleImportAgent(this.ctx, client, message);
+				break;
+
 			case 'delete_session':
 				handleDeleteSession(this.ctx, client, message);
 				break;
@@ -509,6 +808,10 @@ export class WebSocketMessageHandler {
 
 			case 'update_session_config':
 				handleUpdateSessionConfig(this.ctx, client, message);
+				break;
+
+			case 'provider_translation':
+				handleProviderTranslation(this.ctx, client, message);
 				break;
 
 			case 'get_groups':
@@ -589,8 +892,32 @@ export class WebSocketMessageHandler {
 				handleSendGroupChatMessage(this.ctx, client, message);
 				break;
 
+			case 'steer_group_chat':
+				handleSteerGroupChat(this.ctx, client, message);
+				break;
+
+			case 'edit_group_chat_queued_item':
+				handleEditGroupChatQueuedItem(this.ctx, client, message);
+				break;
+
 			case 'stop_group_chat':
 				handleStopGroupChat(this.ctx, client, message);
+				break;
+
+			case 'group_chat_workflow':
+				handleGroupChatWorkflow(this.ctx, client, message);
+				break;
+
+			case 'archive_group_chat':
+				handleArchiveGroupChat(this.ctx, client, message);
+				break;
+
+			case 'set_group_chat_unread':
+				handleSetGroupChatUnread(this.ctx, client, message);
+				break;
+
+			case 'add_group_chat_participant':
+				handleAddGroupChatParticipant(this.ctx, client, message);
 				break;
 
 			case 'merge_context':
@@ -641,8 +968,12 @@ export class WebSocketMessageHandler {
 				handleCuePipelineRemove(this.ctx, client, message);
 				break;
 
-			case 'get_usage_dashboard':
-				handleGetUsageDashboard(this.ctx, client, message);
+			case 'cue_bundle_export':
+				handleCueBundleExport(this.ctx, client, message);
+				break;
+
+			case 'cue_bundle_import':
+				handleCueBundleImport(this.ctx, client, message);
 				break;
 
 			case 'get_achievements':
@@ -653,8 +984,44 @@ export class WebSocketMessageHandler {
 				handleGetStatsAggregation(this.ctx, client, message);
 				break;
 
+			case 'get_token_usage':
+				handleGetTokenUsage(this.ctx, client, message);
+				break;
+
+			case 'get_project_token_usage':
+				handleGetProjectTokenUsage(this.ctx, client, message);
+				break;
+
+			case 'get_stats_indexing':
+				handleGetStatsIndexing(this.ctx, client, message);
+				break;
+
 			case 'stats_query':
 				handleStatsQuery(this.ctx, client, message);
+				break;
+
+			case 'get_delegation_stats':
+				handleGetDelegationStats(this.ctx, client, message);
+				break;
+
+			case 'get_cue_stats':
+				handleGetCueStats(this.ctx, client, message);
+				break;
+
+			case 'get_plan_usage':
+				handleGetPlanUsage(this.ctx, client, message);
+				break;
+
+			case 'get_agent_count_stats':
+				handleGetAgentCountStats(this.ctx, client, message);
+				break;
+
+			case 'get_activity_stats':
+				handleGetActivityStats(this.ctx, client, message);
+				break;
+
+			case 'stats_export':
+				handleStatsExport(this.ctx, client, message);
 				break;
 
 			case 'generate_director_notes_synopsis':
@@ -667,6 +1034,10 @@ export class WebSocketMessageHandler {
 
 			case 'terminal_resize':
 				handleTerminalResize(this.ctx, client, message);
+				break;
+
+			case 'notification_inbox':
+				void handleNotificationInbox(this.ctx, client, message);
 				break;
 
 			case 'notify_toast':
@@ -705,6 +1076,34 @@ export class WebSocketMessageHandler {
 				handleProfilingStatus(this.ctx, client, message);
 				break;
 
+			case 'quick_chat':
+				handleQuickChat(this.ctx, client, message);
+				break;
+
+			case 'ssh_reachability_status':
+				handleSshReachabilityStatus(this.ctx, client, message);
+				break;
+
+			case 'ssh_reachability_check':
+				void handleSshReachabilityCheck(this.ctx, client, message);
+				break;
+
+			case 'system_logs_read':
+				handleSystemLogsRead(this.ctx, client, message);
+				break;
+
+			case 'system_logs_clear':
+				handleSystemLogsClear(this.ctx, client, message);
+				break;
+
+			case 'claude_canary_status':
+				handleClaudeCanaryStatus(this.ctx, client, message);
+				break;
+
+			case 'claude_canary_run':
+				void handleClaudeCanaryRun(this.ctx, client, message);
+				break;
+
 			case 'support_package_create':
 				void handleSupportPackageCreate(this.ctx, client, message);
 				break;
@@ -733,6 +1132,22 @@ export class WebSocketMessageHandler {
 				void handleFeedbackAccounts(this.ctx, client, message);
 				break;
 
+			case 'feedback_diagnose':
+				void handleFeedbackDiagnose(this.ctx, client, message);
+				break;
+
+			case 'list_agent_models':
+				void handleListAgentModels(this.ctx, client, message);
+				break;
+
+			case 'list_rollback_targets':
+				void handleListRollbackTargets(this.ctx, client, message);
+				break;
+
+			case 'rollback_update':
+				void handleRollbackUpdate(this.ctx, client, message);
+				break;
+
 			case 'marketplace_get_manifest':
 				handleMarketplaceGetManifest(this.ctx, client, message);
 				break;
@@ -755,6 +1170,10 @@ export class WebSocketMessageHandler {
 
 			case 'plugins_list_tools':
 				handlePluginsListTools(this.ctx, client, message);
+				break;
+
+			case 'plugins_send_agent':
+				void handlePluginsSendAgent(this.ctx, client, message);
 				break;
 
 			case 'plugins_call_tool':
@@ -784,7 +1203,9 @@ export class WebSocketMessageHandler {
 		await handleBridgeInvoke(
 			client,
 			message as unknown as Parameters<typeof handleBridgeInvoke>[1],
-			(c, payload) => c.socket.send(JSON.stringify(payload))
+			(c, payload) => {
+				sendBounded(c.socket, JSON.stringify(payload), undefined, true);
+			}
 		);
 	}
 

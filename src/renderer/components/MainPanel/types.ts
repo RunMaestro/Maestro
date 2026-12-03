@@ -1,19 +1,21 @@
 import type React from 'react';
+import type { BrowserTab } from '../../../shared/browserPage';
+import type { BrowserViewportPreset } from '../../../shared/browserViewport';
 import type {
 	Theme,
 	BatchRunState,
 	UnifiedTab,
 	FilePreviewTab,
-	BrowserTab,
 	AgentError,
 	QueuedItem,
+	ModalSaveOutcome,
 	QueuedItemEditPatch,
 } from '../../types';
 import type {
 	CopyContextOptions,
 	PublishTextAsGistOptions,
 } from '../../hooks/tabs/useTabExportHandlers';
-import type { ForceSendEligibility } from '../../utils/executionQueue';
+import type { ForceSendEligibility, SteerEligibility } from '../../utils/executionQueue';
 
 export interface SlashCommand {
 	command: string;
@@ -38,6 +40,10 @@ export interface MainPanelHandle {
 	focusBrowserAddressBar: () => void;
 	/** Open the in-page find bar in the active browser tab */
 	openBrowserFind: () => void;
+	/** Turn Design Mode on or off in the active browser tab */
+	toggleBrowserDesignMode: () => void;
+	/** Show the active browser tab's page at a viewport preset ('fit' fills the tab) */
+	setBrowserViewportPreset: (preset: BrowserViewportPreset) => void;
 	/** Navigate back in the active browser tab's history */
 	browserBack: () => void;
 	/** Navigate forward in the active browser tab's history */
@@ -144,12 +150,14 @@ export interface MainPanelProps {
 	handleInputKeyDown: (e: React.KeyboardEvent<HTMLTextAreaElement>) => void;
 	handlePaste: (e: React.ClipboardEvent<HTMLTextAreaElement>) => void;
 	handleDrop: (e: React.DragEvent<HTMLElement>) => void;
+	onUploadFiles?: (files: File[]) => void;
 	getContextColor: (usage: number, theme: Theme) => string;
 	setActiveSessionId: (id: string) => void;
-	onDeleteLog?: (logId: string) => number | null;
+	onDeleteLog?: (logId: string) => number | null | Promise<number | null>;
 	onRemoveQueuedItem?: (itemId: string) => void;
 	onTogglePauseQueuedItem?: (itemId: string) => void;
-	onEditQueuedItem?: (itemId: string, patch: QueuedItemEditPatch) => void;
+	onMergeQueuedItem?: (itemId: string) => void;
+	onEditQueuedItem?: (itemId: string, patch: QueuedItemEditPatch) => Promise<ModalSaveOutcome>;
 	onReorderQueuedItem?: (fromIndex: number, toIndex: number, tabId?: string) => void;
 	onForceSendQueuedItem?: (itemId: string) => void;
 	forcedParallelEnabled?: boolean;
@@ -160,6 +168,8 @@ export interface MainPanelProps {
 	 * Execution Queue modal does instead of re-deriving one from a subset.
 	 */
 	getForceSendContext?: (item: QueuedItem) => ForceSendEligibility | null;
+	getSteerContext?: (item: QueuedItem) => SteerEligibility | null;
+	onSteerQueuedItem?: (itemId: string) => void;
 	onOpenQueueBrowser?: () => void;
 
 	// Auto mode props
@@ -194,6 +204,8 @@ export interface MainPanelProps {
 	onCloseOtherTabs?: (pivotTabId?: string) => void;
 	onCloseTabsLeft?: (pivotTabId?: string) => void;
 	onCloseTabsRight?: (pivotTabId?: string) => void;
+	/** Close every tab in a tiled group (the group chip confirms first) */
+	onCloseTabGroup?: (groupId: string) => void;
 
 	// Unified tab system (Phase 4) - file preview tabs integrated with AI tabs
 	unifiedTabs?: UnifiedTab[];

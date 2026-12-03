@@ -1,5 +1,5 @@
 import type React from 'react';
-import type { ForceSendEligibility } from '../../utils/executionQueue';
+import type { ForceSendEligibility, SteerEligibility } from '../../utils/executionQueue';
 import type {
 	Session,
 	Theme,
@@ -7,6 +7,7 @@ import type {
 	FocusArea,
 	AgentError,
 	QueuedItem,
+	ModalSaveOutcome,
 	QueuedItemEditPatch,
 } from '../../types';
 import type { FileNode } from '../../types/fileTree';
@@ -54,7 +55,7 @@ export interface LogItemProps {
 	onClearLocalFilter: (logId: string) => void;
 	// Delete state
 	deleteConfirmLogId: string | null;
-	onDeleteLog?: (logId: string) => number | null;
+	onDeleteLog?: (logId: string) => number | null | Promise<number | null>;
 	onSetDeleteConfirmLogId: (logId: string | null) => void;
 	scrollContainerRef: React.RefObject<HTMLDivElement>;
 	// Other callbacks
@@ -90,6 +91,12 @@ export interface LogItemProps {
 	publishedGistUrl?: string;
 	// Fork conversation from this message (AI mode only, user messages and AI responses - source 'user' | 'ai' | 'stdout')
 	onForkConversation?: (logId: string) => void;
+	// Message pins (AI mode only, user messages and agent replies). `isPinned`
+	// is a primitive so LogItem memo equality stays cheap.
+	isPinned?: boolean;
+	onTogglePin?: (log: LogEntry) => void;
+	/** Open the pin panel (the pinned marker in the timestamp gutter). */
+	onShowPins?: () => void;
 	bionifyReadingMode: boolean;
 	bionifyIntensity: number;
 	bionifyAlgorithm: string;
@@ -102,6 +109,12 @@ export interface LogItemProps {
 	 * including on every user message.
 	 */
 	responseDurationMs?: number;
+	/**
+	 * The entry right below this one is a steered message stitched to the same
+	 * turn (`steerJoinsRunningTurn`), so a stitched steer draws its connector on
+	 * down to it instead of ending at its own header.
+	 */
+	steerRunContinues?: boolean;
 	/**
 	 * Draw Codex's assistant directives (`:codex-followup[...]{...}`) as chips
 	 * on this entry's markdown body. True only for a Codex agent: the syntax is
@@ -139,8 +152,44 @@ export interface LogItemProps {
 	sessionRecoveryError?: string | null;
 }
 
+/**
+ * The fields of an agent the transcript view reads, and no others. An agent passes
+ * its `Session` (a hosted agent too: its Left Bar record). The optional fields only
+ * feed history backfill, the Claude mode pill, and the come-home note on queued cards.
+ */
+export type TranscriptViewSession = Pick<
+	Session,
+	| 'id'
+	| 'activeTabId'
+	| 'aiTabs'
+	| 'inputMode'
+	| 'toolType'
+	| 'cwd'
+	| 'executionQueue'
+	| 'deferredContent'
+	| 'sessionSshRemoteConfig'
+> &
+	Partial<
+		Pick<
+			Session,
+			| 'projectRoot'
+			| 'remoteCwd'
+			| 'sshRemoteId'
+			| 'enableMaestroP'
+			| 'maestroPMode'
+			// Set while the agent is still moved onto a host: its queued cards say why they wait.
+			| 'liftedTo'
+		>
+	>;
+
 export interface TerminalOutputProps {
-	session: Session;
+	session: TranscriptViewSession;
+	/**
+	 * Show the transcript without any action that writes: no message pins, no
+	 * save to file, and no paging of older history from local provider files.
+	 * Set for a Federation peer's mirrored agent.
+	 */
+	readOnly?: boolean;
 	theme: Theme;
 	fontFamily: string;
 	activeFocus: FocusArea;
@@ -159,15 +208,19 @@ export interface TerminalOutputProps {
 	inputRef: React.RefObject<HTMLTextAreaElement>;
 	logsEndRef: React.RefObject<HTMLDivElement>;
 	maxOutputLines: number;
-	onDeleteLog?: (logId: string) => number | null; // Returns the index to scroll to after deletion
+	onDeleteLog?: (logId: string) => number | null | Promise<number | null>; // Returns the index to scroll to after deletion
 	onRemoveQueuedItem?: (itemId: string) => void; // Callback to remove a queued item from execution queue
 	onTogglePauseQueuedItem?: (itemId: string) => void; // Callback to toggle held/paused state of a queued item
-	onEditQueuedItem?: (itemId: string, patch: QueuedItemEditPatch) => void; // Edit a queued message's text, images and turn settings
+	onMergeQueuedItem?: (itemId: string) => void; // Fold a queued message into the one above it
+	onEditQueuedItem?: (itemId: string, patch: QueuedItemEditPatch) => Promise<ModalSaveOutcome>; // Edit a queued message's text, images and turn settings
 	onReorderQueuedItem?: (fromIndex: number, toIndex: number, tabId?: string) => void; // Reorder a queued item within the active tab's queue
 	onForceSendQueuedItem?: (itemId: string) => void; // Callback to Force Send a queued item (parallel execution)
 	forcedParallelEnabled?: boolean; // Whether forcedParallelExecution setting is on (gates Force Send button)
 	/** Full Force Send eligibility for a queued item - see QueuedItemsList. */
 	getForceSendContext?: (item: QueuedItem) => ForceSendEligibility | null;
+	/** Chat steering: eligibility for injecting a queued item into the running turn. */
+	getSteerContext?: (item: QueuedItem) => SteerEligibility | null;
+	onSteerQueuedItem?: (itemId: string) => void;
 	/**
 	 * Whether this chat view answers the global Force Send keyboard shortcut
 	 * (`maestro:triggerForceSendQueued`). The single view is the only chat on

@@ -8,18 +8,21 @@
 import { memo, useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { GitBranch, Compass } from 'lucide-react';
 import type {
-	Session,
 	Theme,
 	AITab,
 	BatchRunState,
 	ThinkingItem,
+	ThinkingItemAgent,
 	BackgroundAutoRun,
 } from '../types';
 import { formatTokensCompact } from '../utils/formatters';
+import { activeStatusHalo } from '../utils/theme';
 import { autoRunActiveElapsedMs } from '../hooks/batch/useTimeTracking';
 import { formatElapsedTicker } from '../../shared/duration';
+import { autoRunTaskCounts } from '../../shared/autorunProgress';
 import { StopTurnButton } from './ui/StopTurnButton';
 import { useBackgroundAutoRuns } from '../hooks/batch/useBackgroundAutoRuns';
+import { useIsMirroredBatchRun } from '../hooks/batch/useAutoRunStateMirror';
 import { useWindowContextOptional } from '../contexts/WindowContext';
 import {
 	selectPendingSteeringNotes,
@@ -94,7 +97,7 @@ ElapsedTimeDisplay.displayName = 'ElapsedTimeDisplay';
 // Helper to get display name for a thinking item (used in pill and dropdown)
 // Priority: 1. namedSessions lookup, 2. tab name, 3. UUID octet
 function getItemDisplayName(
-	session: Session,
+	session: ThinkingItemAgent,
 	tab: AITab | null,
 	namedSessions?: Record<string, string>
 ): string {
@@ -149,10 +152,13 @@ const ThinkingItemRow = memo(
 				style={{ color: theme.colors.textMain }}
 			>
 				<div className="flex items-center gap-2 min-w-0">
-					{/* Pulsing yellow circle indicator */}
+					{/* Yellow live dot (static halo, see activeStatusHalo) */}
 					<div
-						className="w-2 h-2 rounded-full shrink-0 animate-pulse"
-						style={{ backgroundColor: theme.colors.warning }}
+						className="w-2 h-2 rounded-full shrink-0"
+						style={{
+							backgroundColor: theme.colors.warning,
+							boxShadow: activeStatusHalo(theme.colors.warning),
+						}}
 					/>
 					{/* Maestro session name (from left bar) + Tab name */}
 					<span className="text-xs truncate">
@@ -176,19 +182,6 @@ const ThinkingItemRow = memo(
 );
 
 ThinkingItemRow.displayName = 'ThinkingItemRow';
-
-// Resolve AutoRun task progress: prefer multi-doc aggregate counts when available,
-// fall back to single-doc legacy fields. Mirrors RightPanel.tsx so displays stay in sync.
-function getAutoRunTaskCounts(autoRunState: BatchRunState): { completed: number; total: number } {
-	const { totalTasksAcrossAllDocs } = autoRunState;
-	const useAggregate = !!totalTasksAcrossAllDocs && totalTasksAcrossAllDocs > 0;
-	return {
-		completed: useAggregate
-			? autoRunState.completedTasksAcrossAllDocs
-			: autoRunState.completedTasks,
-		total: useAggregate ? totalTasksAcrossAllDocs : autoRunState.totalTasks,
-	};
-}
 
 // AutoRun entry inside a "Running Processes" dropdown. When onStop is provided it renders a
 // per-row Stop button - used when AutoRun is demoted from the pill (because the focused tab is
@@ -216,8 +209,11 @@ const AutoRunRow = memo(
 		const label = (
 			<>
 				<div
-					className="w-2 h-2 rounded-full shrink-0 animate-pulse"
-					style={{ backgroundColor: theme.colors.accent }}
+					className="w-2 h-2 rounded-full shrink-0"
+					style={{
+						backgroundColor: theme.colors.accent,
+						boxShadow: activeStatusHalo(theme.colors.accent),
+					}}
 				/>
 				<span className="text-xs truncate">
 					{agentName && (
@@ -296,7 +292,7 @@ function BackgroundAutoRunRows({
 	return (
 		<>
 			{runs.map((run) => {
-				const { completed, total } = getAutoRunTaskCounts(run.state);
+				const { completed, total } = autoRunTaskCounts(run.state);
 				return (
 					<AutoRunRow
 						key={`autorun-${run.sessionId}`}
@@ -348,7 +344,7 @@ const AutoRunPill = memo(
 		const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 		const startTime = autoRunState.startTime || Date.now();
 		const { isStopping } = autoRunState;
-		const { completed: completedTasks, total: totalTasks } = getAutoRunTaskCounts(autoRunState);
+		const { completed: completedTasks, total: totalTasks } = autoRunTaskCounts(autoRunState);
 		const concurrentCount = (thinkingItems?.length || 0) + (backgroundAutoRuns?.length || 0);
 		// Steering notes the operator typed that no task has picked up yet. The
 		// selector hands back a stable empty array, so a run with no notes never
@@ -390,10 +386,13 @@ const AutoRunPill = memo(
 						border: `1px solid ${theme.colors.accent}50`,
 					}}
 				>
-					{/* Pulsing accent circle indicator */}
+					{/* Accent live dot (static halo, see activeStatusHalo) */}
 					<div
-						className="w-2.5 h-2.5 rounded-full shrink-0 animate-pulse"
-						style={{ backgroundColor: theme.colors.accent }}
+						className="w-2.5 h-2.5 rounded-full shrink-0"
+						style={{
+							backgroundColor: theme.colors.accent,
+							boxShadow: activeStatusHalo(theme.colors.accent),
+						}}
 					/>
 
 					{/* Owning agent - only when the run is not on the viewed agent */}
@@ -623,7 +622,7 @@ AutoRunPill.displayName = 'AutoRunPill';
 function ThinkingStatusPillInner({
 	thinkingItems,
 	theme,
-	onSessionClick,
+	onSessionClick: onLocalSessionClick,
 	namedSessions,
 	autoRunState,
 	activeSessionId,
@@ -632,7 +631,16 @@ function ThinkingStatusPillInner({
 	onInterrupt,
 }: ThinkingStatusPillProps) {
 	const [isExpanded, setIsExpanded] = useState(false);
+	// Forwarded exactly as called: some rows name a tab, an Auto Run row does not.
+	const onSessionClick = useCallback(
+		(...args: [sessionId: string, tabId?: string]) => {
+			onLocalSessionClick?.(...args);
+		},
+		[onLocalSessionClick]
+	);
 	const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+	// A run whose loop this window cannot reach (another Maestro window's) gets no Stop.
+	const isReadOnlyRun = useIsMirroredBatchRun(activeSessionId);
 	// Auto Runs on other agents. The viewed agent's run arrives as autoRunState.
 	// Multi-window: drop runs on agents another window owns, the same scoping
 	// buildThinkingItems applies to busy tabs.
@@ -693,7 +701,7 @@ function ThinkingStatusPillInner({
 				// Stop to reach, so drop the button rather than draw a dead one. The
 				// Right Panel card and the Auto Run tab keep a disabled Stop that
 				// explains why; this pill is too tight for that copy.
-				onStop={autoRunState.mirrored ? undefined : onStopAutoRun}
+				onStop={isReadOnlyRun ? undefined : onStopAutoRun}
 				thinkingItems={thinkingItems}
 				namedSessions={namedSessions}
 				onSessionClick={onSessionClick}
@@ -745,6 +753,8 @@ function ThinkingStatusPillInner({
 	const hasMultiple = extraCount > 0;
 
 	const { session: primarySession, tab: primaryTab } = primaryItem;
+	// Stop acts on the entry the pill names (a hosted agent's reaches its host in `interruptTurn()`).
+	const stopPrimary = onInterrupt;
 
 	// Get tokens for current thinking cycle only (not cumulative context)
 	const primaryTokens = primarySession.currentCycleTokens || 0;
@@ -790,10 +800,13 @@ function ThinkingStatusPillInner({
 					border: `1px solid ${theme.colors.border}`,
 				}}
 			>
-				{/* Thinking Pill - Pulsing yellow circle indicator */}
+				{/* Thinking Pill - yellow live dot (static halo, see activeStatusHalo) */}
 				<div
-					className="w-2.5 h-2.5 rounded-full shrink-0 animate-pulse"
-					style={{ backgroundColor: theme.colors.warning }}
+					className="w-2.5 h-2.5 rounded-full shrink-0"
+					style={{
+						backgroundColor: theme.colors.warning,
+						boxShadow: activeStatusHalo(theme.colors.warning),
+					}}
 				/>
 
 				{/* Maestro session name - always visible, truncates on narrow widths. Clickable:
@@ -887,10 +900,10 @@ function ThinkingStatusPillInner({
 				)}
 
 				{/* Stop/Interrupt button */}
-				{onInterrupt && (
+				{stopPrimary && (
 					<>
 						<div className="w-px h-4 shrink-0" style={{ backgroundColor: theme.colors.border }} />
-						<StopTurnButton theme={theme} onClick={onInterrupt} />
+						<StopTurnButton theme={theme} onClick={stopPrimary} />
 					</>
 				)}
 
@@ -922,10 +935,10 @@ function ThinkingStatusPillInner({
 							{demotedAutoRun && (
 								<AutoRunRow
 									theme={theme}
-									completedTasks={getAutoRunTaskCounts(demotedAutoRun).completed}
-									totalTasks={getAutoRunTaskCounts(demotedAutoRun).total}
+									completedTasks={autoRunTaskCounts(demotedAutoRun).completed}
+									totalTasks={autoRunTaskCounts(demotedAutoRun).total}
 									isStopping={demotedAutoRun.isStopping}
-									onStop={demotedAutoRun.mirrored ? undefined : onStopAutoRun}
+									onStop={isReadOnlyRun ? undefined : onStopAutoRun}
 								/>
 							)}
 							{thinkingItems.map((item) => (

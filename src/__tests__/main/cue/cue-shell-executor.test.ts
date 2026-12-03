@@ -22,17 +22,22 @@ vi.mock('../../../main/utils/sentry', () => ({
 }));
 
 const mockGetShellPath = vi.fn(async () => '/login/shell/bin:/usr/bin:/bin');
-vi.mock('../../../main/runtime/getShellPath', () => ({
+vi.mock('../../../shared/maestro-lib/launch/getShellPath', () => ({
 	getShellPath: () => mockGetShellPath(),
 	peekShellPath: () => null,
 }));
 
-// Keep the ssh-spawn-wrapper inert in this suite; the tests exercise the local
-// code path only (no SSH config provided). Mocking here avoids pulling in the
+// Mock the ssh-spawn-wrapper's spawn builder. Mocking avoids pulling in the
 // transitive ssh-command-builder → execFile chain, which would try to wrap
-// the mocked `child_process` and break at module load.
-vi.mock('../../../main/utils/ssh-spawn-wrapper', () => ({
-	wrapSpawnWithSsh: vi.fn(),
+// the mocked `child_process` and break at module load. The failure message is
+// a stand-in; its real wording is covered by the ssh-spawn-wrapper suite.
+const { mockWrapSpawnWithSsh } = vi.hoisted(() => ({
+	mockWrapSpawnWithSsh: vi.fn(),
+}));
+vi.mock('../../../shared/maestro-lib/launch/ssh-spawn-wrapper', () => ({
+	wrapSpawnWithSsh: mockWrapSpawnWithSsh,
+	sshUnresolvedRemoteMessage: (cfg: { remoteId: string | null }) =>
+		`remote "${cfg.remoteId}" could not be resolved`,
 }));
 
 // Platform is mockable per-test; default is the POSIX kill path
@@ -95,6 +100,7 @@ vi.mock('child_process', async (importOriginal) => {
 
 import { executeCueShell } from '../../../main/cue/cue-shell-executor';
 import { getProcessList, stopProcess } from '../../../main/cue/cue-process-lifecycle';
+import { wrapSpawnWithSsh } from '../../../shared/maestro-lib/launch/ssh-spawn-wrapper';
 
 function createSession(): SessionInfo {
 	return {
@@ -164,6 +170,55 @@ describe('cue-shell-executor', () => {
 		vi.useRealTimers();
 	});
 
+	it('spawns nothing when stopped while the PATH probe is awaited', async () => {
+		let finishProbe!: (value: string) => void;
+		mockGetShellPath.mockImplementationOnce(
+			() =>
+				new Promise<string>((resolve) => {
+					finishProbe = resolve;
+				})
+		);
+		const controller = new AbortController();
+		const promise = executeCueShell(createConfig({ signal: controller.signal }) as any);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(mockGetShellPath).toHaveBeenCalledTimes(1);
+
+		controller.abort();
+		finishProbe('/usr/bin:/bin');
+		const result = await promise;
+		expect(mockSpawn).not.toHaveBeenCalled();
+		expect(result).toMatchObject({ status: 'stopped', exitCode: null, stderr: '' });
+	});
+
+	it('spawns nothing when stopped while the SSH wrap is awaited', async () => {
+		let finishWrap!: (value: unknown) => void;
+		mockWrapSpawnWithSsh.mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					finishWrap = resolve;
+				}) as ReturnType<typeof wrapSpawnWithSsh>
+		);
+		const controller = new AbortController();
+		const promise = executeCueShell(
+			createConfig({
+				signal: controller.signal,
+				sshRemoteConfig: { enabled: true, remoteId: 'remote-1' },
+				sshStore: { getSshRemotes: () => [] },
+			}) as any
+		);
+		await vi.advanceTimersByTimeAsync(0);
+		controller.abort();
+		finishWrap({
+			command: 'ssh',
+			args: ['host', 'bash -c echo'],
+			cwd: '/projects/test',
+			sshRemoteUsed: { id: 'remote-1', name: 'r', host: 'h' },
+		});
+		const result = await promise;
+		expect(mockSpawn).not.toHaveBeenCalled();
+		expect(result.status).toBe('stopped');
+	});
+
 	it('spawns the command through the shell so PATH is honored', async () => {
 		const config = createConfig();
 		const promise = executeCueShell(config as any);
@@ -184,6 +239,21 @@ describe('cue-shell-executor', () => {
 
 		mockChild.emit('close', 0);
 		await promise;
+	});
+
+	it('claims the Cue origin in the command env, over an inherited value', async () => {
+		// What the command launches can start an agent turn (`maestro-cli send`),
+		// which reads this to record the turn as Cue's.
+		vi.stubEnv('MAESTRO_QUERY_SOURCE', 'user');
+		const promise = executeCueShell(createConfig() as any);
+		await vi.advanceTimersByTimeAsync(0);
+
+		const opts = mockSpawn.mock.calls[0][2] as Record<string, unknown>;
+		expect((opts.env as Record<string, string>).MAESTRO_QUERY_SOURCE).toBe('cue');
+
+		mockChild.emit('close', 0);
+		await promise;
+		vi.unstubAllEnvs();
 	});
 
 	it('falls back to the expanded PATH, not the launchd PATH, when getShellPath fails (#1573)', async () => {
@@ -252,18 +322,213 @@ describe('cue-shell-executor', () => {
 		expect(result.subscriptionName).toBe('shell-test');
 	});
 
-	it('substitutes Cue template variables in the command before spawning', async () => {
+	it('substitutes Cue template variables as quoted expansions, with the values in the env', async () => {
 		const config = createConfig({
 			shellCommand: 'echo {{CUE_RUN_ID}} from {{CUE_TRIGGER_NAME}}',
 		});
 		const promise = executeCueShell(config as any);
 		await vi.advanceTimersByTimeAsync(0);
 
-		const cmd = mockSpawn.mock.calls[0][0] as string;
-		expect(cmd).toContain('echo run-1 from shell-test');
+		const [cmd, , opts] = mockSpawn.mock.calls[0] as [
+			string,
+			string[],
+			{ env: Record<string, string> },
+		];
+		expect(cmd).toBe('echo "${MAESTRO_VAR_CUE_RUN_ID}" from "${MAESTRO_VAR_CUE_TRIGGER_NAME}"');
+		expect(opts.env.MAESTRO_VAR_CUE_RUN_ID).toBe('run-1');
+		expect(opts.env.MAESTRO_VAR_CUE_TRIGGER_NAME).toBe('shell-test');
 
 		mockChild.emit('close', 0);
 		await promise;
+	});
+
+	describe('text from a pull request', () => {
+		const prEvent = (title: string): CueEvent => ({
+			id: 'evt-pr',
+			type: 'github.pull_request',
+			timestamp: '2026-04-16T10:00:00.000Z',
+			triggerName: 'shell-test',
+			payload: { number: 42, title },
+		});
+
+		it.skipIf(process.platform === 'win32')(
+			'reaches the local shell as one literal argument, never as syntax',
+			async () => {
+				const { spawnSync } =
+					await vi.importActual<typeof import('child_process')>('child_process');
+				const fs = await vi.importActual<typeof import('fs')>('fs');
+				const os = await vi.importActual<typeof import('os')>('os');
+				const path = await vi.importActual<typeof import('path')>('path');
+				const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'cue-shell-injection-'));
+				const marker = path.join(scratch, 'pwned');
+				try {
+					for (const title of [
+						`"; touch ${marker} #`,
+						`$(touch ${marker})`,
+						`\`touch ${marker}\``,
+					]) {
+						for (const shellCommand of [
+							'printf "[%s]" {{CUE_GH_TITLE}}',
+							'printf "[%s]" "{{CUE_GH_TITLE}}"',
+							"printf '[%s]' '{{CUE_GH_TITLE}}'",
+						]) {
+							mockSpawn.mockClear();
+							const promise = executeCueShell(
+								createConfig({ event: prEvent(title), shellCommand }) as any
+							);
+							await vi.advanceTimersByTimeAsync(0);
+
+							const [cmd, , opts] = mockSpawn.mock.calls[0] as [
+								string,
+								string[],
+								{ env: Record<string, string>; shell: boolean },
+							];
+							expect(opts.shell).toBe(true);
+							expect(cmd).not.toContain(marker);
+							expect(opts.env.MAESTRO_VAR_CUE_GH_TITLE).toBe(title);
+
+							// Run what the executor would have spawned, in a real shell.
+							const ran = spawnSync('/bin/sh', ['-c', cmd], {
+								encoding: 'utf8',
+								env: { ...opts.env, PATH: '/usr/bin:/bin' },
+							});
+							expect(ran.status).toBe(0);
+							// printf repeats its format per argument: one `[...]` is one word.
+							expect(ran.stdout).toBe(`[${title}]`);
+							expect(fs.existsSync(marker)).toBe(false);
+
+							mockChild.emit('close', 0);
+							await promise;
+						}
+					}
+				} finally {
+					fs.rmSync(scratch, { recursive: true, force: true });
+				}
+			}
+		);
+
+		it('reaches an SSH remote as an exported variable, not as command text', async () => {
+			const title = '"; touch /tmp/pwned #';
+			mockWrapSpawnWithSsh.mockResolvedValue({
+				command: 'ssh',
+				args: ['user@host', 'remote command'],
+				cwd: '/Users/local',
+				customEnvVars: undefined,
+				sshRemoteUsed: { id: 'remote-1', name: 'Server', host: 'host' },
+			});
+
+			const promise = executeCueShell(
+				createConfig({
+					event: prEvent(title),
+					shellCommand: 'gh pr comment {{CUE_GH_NUMBER}} --body "Thanks: {{CUE_GH_TITLE}}"',
+					sshRemoteConfig: { enabled: true, remoteId: 'remote-1' },
+					sshStore: { getSshRemotes: () => [] },
+				}) as any
+			);
+			await vi.advanceTimersByTimeAsync(0);
+
+			expect(mockWrapSpawnWithSsh).toHaveBeenCalledWith(
+				{
+					command: 'bash',
+					args: [
+						'-c',
+						'gh pr comment "${MAESTRO_VAR_CUE_GH_NUMBER}" --body "Thanks: ${MAESTRO_VAR_CUE_GH_TITLE}"',
+					],
+					cwd: '/projects/test',
+					customEnvVars: { MAESTRO_VAR_CUE_GH_NUMBER: '42', MAESTRO_VAR_CUE_GH_TITLE: title },
+				},
+				expect.anything(),
+				expect.anything()
+			);
+
+			mockChild.emit('close', 0);
+			expect((await promise).status).toBe('completed');
+		});
+
+		it('still passes values as data on a Windows host when the command runs over SSH', async () => {
+			mockIsWindows.mockReturnValue(true);
+			mockWrapSpawnWithSsh.mockResolvedValue({
+				command: 'ssh',
+				args: ['user@host', 'remote command'],
+				cwd: 'C:\\Users\\local',
+				customEnvVars: undefined,
+				sshRemoteUsed: { id: 'remote-1', name: 'Server', host: 'host' },
+			});
+
+			const promise = executeCueShell(
+				createConfig({
+					event: prEvent('$(id)'),
+					shellCommand: 'echo {{CUE_GH_TITLE}}',
+					sshRemoteConfig: { enabled: true, remoteId: 'remote-1' },
+					sshStore: { getSshRemotes: () => [] },
+				}) as any
+			);
+			await vi.advanceTimersByTimeAsync(0);
+
+			expect(mockWrapSpawnWithSsh).toHaveBeenCalledWith(
+				expect.objectContaining({
+					args: ['-c', 'echo "${MAESTRO_VAR_CUE_GH_TITLE}"'],
+					customEnvVars: { MAESTRO_VAR_CUE_GH_TITLE: '$(id)' },
+				}),
+				expect.anything(),
+				expect.anything()
+			);
+
+			mockChild.emit('close', 0);
+			await promise;
+		});
+
+		it('is refused in a local Windows shell command, with nothing spawned', async () => {
+			mockIsWindows.mockReturnValue(true);
+			const onLog = vi.fn();
+
+			const result = await executeCueShell(
+				createConfig({
+					event: prEvent('a & calc'),
+					shellCommand: 'echo {{CUE_GH_NUMBER}} {{CUE_GH_TITLE}}',
+					onLog,
+				}) as any
+			);
+
+			expect(mockSpawn).not.toHaveBeenCalled();
+			expect(result.status).toBe('failed');
+			// Only the variable that carries outside text is named.
+			expect(result.stderr).toContain('{{CUE_GH_TITLE}}');
+			expect(result.stderr).not.toContain('{{CUE_GH_NUMBER}}');
+			expect(onLog).toHaveBeenCalledWith('error', expect.stringContaining('{{CUE_GH_TITLE}}'));
+		});
+
+		it('keeps the plain substitution in a local Windows shell command without outside text', async () => {
+			mockIsWindows.mockReturnValue(true);
+			const promise = executeCueShell(
+				createConfig({
+					event: prEvent('ignored'),
+					shellCommand: 'echo {{CUE_GH_NUMBER}} {{CUE_RUN_ID}}',
+				}) as any
+			);
+			await vi.advanceTimersByTimeAsync(0);
+
+			expect(mockSpawn.mock.calls[0][0]).toBe('echo 42 run-1');
+
+			mockChild.emit('close', 0);
+			await promise;
+		});
+
+		it('fails without spawning when a placeholder sits in a quoted heredoc', async () => {
+			const onLog = vi.fn();
+			const result = await executeCueShell(
+				createConfig({
+					event: prEvent('x'),
+					shellCommand: "cat <<'EOF'\n{{CUE_GH_TITLE}}\nEOF",
+					onLog,
+				}) as any
+			);
+
+			expect(mockSpawn).not.toHaveBeenCalled();
+			expect(result.status).toBe('failed');
+			expect(result.stderr).toMatch(/\{\{CUE_GH_TITLE\}\} is inside a quoted heredoc/);
+			expect(onLog).toHaveBeenCalledWith('error', expect.stringContaining('quoted heredoc'));
+		});
 	});
 
 	it('returns a failed result without spawning when the command is empty', async () => {
@@ -327,6 +592,8 @@ describe('cue-shell-executor', () => {
 		expect(mockExecFile).toHaveBeenCalledWith(
 			'taskkill',
 			['/pid', String(mockChild.pid), '/t', '/f'],
+			// taskkill is bounded so a hung tree walk cannot hold the stop ladder.
+			{ timeout: expect.any(Number) },
 			expect.any(Function)
 		);
 		// POSIX signals are a no-op for shell-spawned trees on Windows.
@@ -349,5 +616,170 @@ describe('cue-shell-executor', () => {
 		expect(result.status).toBe('failed');
 		expect(result.stderr).toContain('command not found');
 		expect(mockCaptureException).toHaveBeenCalled();
+	});
+
+	describe('SSH remote execution', () => {
+		const sshStore = { getSshRemotes: vi.fn(() => []) };
+		const sshRemoteConfig = { enabled: true, remoteId: 'remote-1' };
+
+		it('spawns ssh (no local shell) when the remote resolves', async () => {
+			mockWrapSpawnWithSsh.mockResolvedValue({
+				command: 'ssh',
+				args: ['user@host', 'bash -c "echo hello"'],
+				cwd: '/Users/local',
+				customEnvVars: undefined,
+				sshRemoteUsed: { id: 'remote-1', name: 'Server', host: 'host' },
+			});
+
+			const promise = executeCueShell(createConfig({ sshRemoteConfig, sshStore }) as any);
+			await vi.advanceTimersByTimeAsync(0);
+
+			expect(mockWrapSpawnWithSsh).toHaveBeenCalledWith(
+				{ command: 'bash', args: ['-c', 'echo hello'], cwd: '/projects/test', customEnvVars: {} },
+				sshRemoteConfig,
+				sshStore
+			);
+			const [cmd, args, opts] = mockSpawn.mock.calls[0] as [string, string[], any];
+			expect(cmd).toBe('ssh');
+			expect(args).toEqual(['user@host', 'bash -c "echo hello"']);
+			expect(opts.shell).toBe(false);
+			expect(opts.cwd).toBe('/Users/local');
+
+			mockChild.emit('close', 0);
+			expect((await promise).status).toBe('completed');
+		});
+
+		it('fails the run without spawning locally when the remote is missing or disabled', async () => {
+			// The real wrapper returns the unmodified local config in this case.
+			mockWrapSpawnWithSsh.mockResolvedValue({
+				command: 'bash',
+				args: ['-c', 'echo hello'],
+				cwd: '/projects/test',
+				sshRemoteUsed: null,
+			});
+			const onLog = vi.fn();
+
+			const result = await executeCueShell(
+				createConfig({
+					sshRemoteConfig: { enabled: true, remoteId: 'deleted-remote' },
+					sshStore,
+					onLog,
+				}) as any
+			);
+
+			expect(mockSpawn).not.toHaveBeenCalled();
+			expect(mockGetShellPath).not.toHaveBeenCalled();
+			expect(result.status).toBe('failed');
+			expect(result.exitCode).toBeNull();
+			expect(result.stderr).toBe('remote "deleted-remote" could not be resolved');
+			expect(onLog).toHaveBeenCalledWith(
+				'error',
+				expect.stringContaining('remote "deleted-remote" could not be resolved')
+			);
+		});
+
+		it('fails the run and reports to Sentry when the wrapper throws', async () => {
+			mockWrapSpawnWithSsh.mockRejectedValue(new Error('ssh binary missing'));
+
+			const result = await executeCueShell(createConfig({ sshRemoteConfig, sshStore }) as any);
+
+			expect(mockSpawn).not.toHaveBeenCalled();
+			expect(result.status).toBe('failed');
+			expect(result.stderr).toBe('SSH wrap error: ssh binary missing');
+			expect(mockCaptureException).toHaveBeenCalledWith(
+				expect.any(Error),
+				expect.objectContaining({ operation: 'cue:shell:sshWrap' })
+			);
+		});
+	});
+});
+
+/**
+ * A Grok pipeline's shell action, driven on the executor itself.
+ * The owner is a Grok agent: the command still runs as a terminal child in
+ * the owner's project root, never as a Grok turn, and carries the Cue query
+ * source and no Grok env. A stop or a non-zero exit is never `completed`.
+ */
+describe('cue-shell-executor with a Grok owner', () => {
+	const grokSession = (): SessionInfo => ({
+		...createSession(),
+		id: 'grok-1',
+		name: 'Grok Reviewer',
+		toolType: 'grok',
+		cwd: '/work/grok',
+		projectRoot: '/work/grok',
+	});
+	const grokConfig = (overrides: Record<string, unknown> = {}) =>
+		createConfig({
+			session: grokSession(),
+			shellCommand: 'make check',
+			subscription: createSubscription({ command: { mode: 'shell', shell: 'make check' } }),
+			projectRoot: '/work/grok',
+			...overrides,
+		});
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		mockIsWindows.mockReturnValue(false);
+		vi.useFakeTimers();
+		vi.stubEnv('GROK_HOME', '');
+	});
+
+	afterEach(() => {
+		vi.unstubAllEnvs();
+		vi.useRealTimers();
+	});
+
+	it('runs the command as a terminal child in the Grok project root with the Cue source and no Grok env', async () => {
+		const promise = executeCueShell(grokConfig() as any);
+		await vi.advanceTimersByTimeAsync(0);
+
+		expect(mockSpawn).toHaveBeenCalledTimes(1);
+		const [command, args, opts] = mockSpawn.mock.calls[0] as [
+			string,
+			string[],
+			{ cwd: string; env: Record<string, string> },
+		];
+		expect(command).toBe('make check');
+		expect(args).toEqual([]);
+		expect(opts.cwd).toBe('/work/grok');
+		expect(opts.env.MAESTRO_QUERY_SOURCE).toBe('cue');
+		expect(opts.env.GROK_HOME ?? '').toBe('');
+		expect(getProcessList()).toContainEqual(
+			expect.objectContaining({ runId: 'run-1', toolType: 'terminal' })
+		);
+
+		mockChild.emit('close', 0);
+		const result = await promise;
+		expect(result).toMatchObject({ status: 'completed', sessionId: 'grok-1', exitCode: 0 });
+		expect(getProcessList()).not.toContainEqual(expect.objectContaining({ runId: 'run-1' }));
+	});
+
+	it('a run already stopped, called on the executor directly, spawns nothing and lists nothing', async () => {
+		const controller = new AbortController();
+		controller.abort();
+		const result = await executeCueShell(grokConfig({ signal: controller.signal }) as any);
+		expect(mockSpawn).not.toHaveBeenCalled();
+		expect(result).toMatchObject({ status: 'stopped', exitCode: null, sessionId: 'grok-1' });
+		expect(getProcessList()).not.toContainEqual(expect.objectContaining({ runId: 'run-1' }));
+	});
+
+	it('a non-zero exit or a stop mid-run is never completed', async () => {
+		const failing = executeCueShell(grokConfig() as any);
+		await vi.advanceTimersByTimeAsync(0);
+		mockChild.stderr.emit('data', 'check failed\n');
+		mockChild.emit('close', 3);
+		expect(await failing).toMatchObject({
+			status: 'failed',
+			exitCode: 3,
+			stderr: 'check failed\n',
+		});
+
+		const running = executeCueShell(grokConfig({ runId: 'run-2' }) as any);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(stopProcess('run-2')).toBe(true);
+		expect(mockChild.killed).toBe(true);
+		mockChild.emit('close', null, 'SIGTERM');
+		expect((await running).status).not.toBe('completed');
 	});
 });

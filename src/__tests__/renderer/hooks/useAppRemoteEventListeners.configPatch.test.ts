@@ -10,6 +10,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act, cleanup } from '@testing-library/react';
 import { useAppRemoteEventListeners } from '../../../renderer/hooks/remote/useAppRemoteEventListeners';
 import type { Session } from '../../../renderer/types';
+import { mergeSessionPersistenceChanges } from '../../../shared/sessionPersistenceMerge';
 
 const RESPONSE_CHANNEL = 'remote:updateSessionConfig:response:test';
 
@@ -114,5 +115,134 @@ describe('remoteUpdateSessionConfig - context window provenance (finding AD1)', 
 
 		expect(updated.customModel).toBe('opus');
 		expect(updated.contextWindowSource).toBe('user-edited');
+	});
+});
+
+describe('remoteUpdateSessionConfig - a Move Back restore (#2195)', () => {
+	const moved = () =>
+		makeSession({
+			liftedTo: { peer: 'build-box', agentId: 'host-1', at: 1 },
+		} as unknown as Partial<Session>);
+
+	beforeEach(() => vi.mocked(window.maestro.sessions.setMany).mockClear());
+
+	async function dispatchRestore(session: Session, configPatch: Record<string, unknown>) {
+		const deps = makeDeps(session);
+		renderHook(() => useAppRemoteEventListeners(deps));
+		await act(async () => {
+			window.dispatchEvent(
+				new CustomEvent('maestro:remoteUpdateSessionConfig', {
+					detail: { sessionId: session.id, configPatch, responseChannel: RESPONSE_CHANNEL },
+				})
+			);
+			await Promise.resolve();
+			await Promise.resolve();
+		});
+		const respond = (
+			window.maestro.process as unknown as {
+				sendRemoteUpdateSessionConfigResponse: ReturnType<typeof vi.fn>;
+			}
+		).sendRemoteUpdateSessionConfigResponse;
+		return {
+			setSessions: (deps as unknown as { setSessions: ReturnType<typeof vi.fn> }).setSessions,
+			reply: respond.mock.calls.at(-1)?.[1] as { success: boolean; error?: string },
+		};
+	}
+
+	it('refuses a restore that reaches the window after its deadline, and applies nothing', async () => {
+		const { setSessions, reply } = await dispatchRestore(moved(), {
+			returnedFromHost: { tabs: [] },
+			restoreBy: Date.now() - 1,
+		});
+		expect(reply).toEqual({
+			success: false,
+			error: 'The move back reached this window after Maestro stopped waiting for it',
+		});
+		expect(setSessions).not.toHaveBeenCalled();
+		expect(window.maestro.sessions.setMany).not.toHaveBeenCalled();
+	});
+
+	it('applies a restore in time, saved before it is shown', async () => {
+		// The save is still on its way: nothing is shown and nothing is answered until it lands (#2199).
+		let landSave!: (written: boolean) => void;
+		vi.mocked(window.maestro.sessions.setMany).mockImplementationOnce(
+			() => new Promise<boolean>((resolve) => (landSave = resolve))
+		);
+		const respond = (
+			window.maestro.process as unknown as {
+				sendRemoteUpdateSessionConfigResponse: ReturnType<typeof vi.fn>;
+			}
+		).sendRemoteUpdateSessionConfigResponse;
+		const answersBefore = respond.mock.calls.length;
+		const { setSessions } = await dispatchRestore(moved(), {
+			returnedFromHost: { tabs: [] },
+			restoreBy: Date.now() + 60_000,
+		});
+		expect(window.maestro.sessions.setMany).toHaveBeenCalledOnce();
+		expect(setSessions).not.toHaveBeenCalled();
+		expect(respond.mock.calls.length).toBe(answersBefore);
+		await act(async () => {
+			landSave(true);
+			await Promise.resolve();
+			await Promise.resolve();
+		});
+		expect(respond.mock.calls.at(-1)?.[1]).toEqual({ success: true });
+		expect(setSessions).toHaveBeenCalled();
+		const updater = setSessions.mock.calls[0][0] as (prev: Session[]) => Session[];
+		expect((updater([moved()])[0] as unknown as { liftedTo?: unknown }).liftedTo).toBeUndefined();
+	});
+
+	it('a save that fails applies nothing here, so the host may run what it held', async () => {
+		vi.mocked(window.maestro.sessions.setMany).mockRejectedValueOnce(new Error('disk full'));
+		const { setSessions, reply } = await dispatchRestore(moved(), {
+			returnedFromHost: { tabs: [] },
+		});
+		expect(reply).toEqual({ success: false, error: 'Could not save the agent: disk full' });
+		expect(setSessions).not.toHaveBeenCalled();
+	});
+
+	it('a save that answers false (the write did not happen) is refused the same way (#2197)', async () => {
+		vi.mocked(window.maestro.sessions.setMany).mockResolvedValueOnce(false as never);
+		const { setSessions, reply } = await dispatchRestore(moved(), {
+			returnedFromHost: { tabs: [] },
+		});
+		expect(reply).toEqual({
+			success: false,
+			error: 'Could not save the agent: the write did not reach the disk',
+		});
+		expect(setSessions).not.toHaveBeenCalled();
+	});
+});
+
+describe('remoteRenameSession during a Move Back restore (#2199)', () => {
+	it('writes only the name: a restore saved meanwhile keeps its cleared host pointer', async () => {
+		(window.maestro.process as unknown as Record<string, unknown>).sendRemoteRenameSessionResponse =
+			vi.fn();
+		const moved = makeSession({
+			liftedTo: { peer: 'build-box', agentId: 'host-1', at: 1 },
+		} as unknown as Partial<Session>);
+		renderHook(() => useAppRemoteEventListeners(makeDeps(moved)));
+		await act(async () => {
+			window.dispatchEvent(
+				new CustomEvent('maestro:remoteRenameSession', {
+					detail: { sessionId: moved.id, newName: 'Renamed', responseChannel: 'rename:test' },
+				})
+			);
+			await Promise.resolve();
+		});
+		const [updates, removeIds, baselines] = vi
+			.mocked(window.maestro.sessions.setMany)
+			.mock.calls.at(-1) as unknown as [Session[], string[], Session[]];
+		expect(removeIds).toEqual([]);
+		expect(baselines).toEqual([moved]);
+		// What main's merge makes of it, with the restore already on disk.
+		const { liftedTo: _pointer, ...restored } = moved as unknown as Record<string, unknown>;
+		const written = mergeSessionPersistenceChanges(
+			updates[0] as unknown as Record<string, unknown>,
+			restored,
+			baselines[0] as unknown as Record<string, unknown>
+		);
+		expect(written.name).toBe('Renamed');
+		expect(written.liftedTo).toBeUndefined();
 	});
 });

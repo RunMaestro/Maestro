@@ -1,8 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import {
 	extractAgentTaskList,
+	findLatestAgentTaskList,
 	summarizeAgentTaskList,
 } from '../../../renderer/utils/agentTaskList';
+import type { LogEntry } from '../../../renderer/types';
 
 describe('extractAgentTaskList', () => {
 	it('extracts a Claude Code / OpenCode TodoWrite todos array', () => {
@@ -126,5 +128,129 @@ describe('summarizeAgentTaskList', () => {
 		})!;
 
 		expect(summarizeAgentTaskList(list)).toBe('Patch the parser (0/1)');
+	});
+});
+
+describe('findLatestAgentTaskList', () => {
+	const toolEntry = (id: string, input: unknown) =>
+		({
+			id,
+			timestamp: 0,
+			source: 'tool',
+			text: 'TodoWrite',
+			metadata: { toolState: { status: 'completed', input } },
+		}) as unknown as LogEntry;
+
+	const todos = (...statuses: string[]) => ({
+		todos: statuses.map((status, i) => ({ content: `task ${i}`, status })),
+	});
+
+	it('returns the newest checklist in the log', () => {
+		const latest = findLatestAgentTaskList([
+			toolEntry('a', todos('in_progress', 'pending')),
+			toolEntry('b', { file_path: '/tmp/x.ts' }),
+			toolEntry('c', todos('completed', 'in_progress')),
+		]);
+
+		expect(latest?.entryId).toBe('c');
+		expect(latest?.list.completed).toBe(1);
+	});
+
+	it('returns null when no tool call carried a checklist', () => {
+		expect(findLatestAgentTaskList([toolEntry('a', { command: 'ls' })])).toBeNull();
+		expect(findLatestAgentTaskList([])).toBeNull();
+		expect(findLatestAgentTaskList(undefined)).toBeNull();
+	});
+
+	it('ignores non-tool entries', () => {
+		const chat = { id: 'msg', timestamp: 0, source: 'ai', text: 'todos: 1. do it' } as LogEntry;
+		expect(findLatestAgentTaskList([chat])).toBeNull();
+	});
+
+	it("skips a subagent's private checklist", () => {
+		const nested = toolEntry('b', todos('pending', 'pending'));
+		nested.metadata = { ...nested.metadata, parentToolUseId: 'task_1' };
+
+		const latest = findLatestAgentTaskList([
+			toolEntry('a', todos('in_progress', 'pending')),
+			nested,
+		]);
+
+		expect(latest?.entryId).toBe('a');
+	});
+
+	it('returns null when the only checklist came from a subagent', () => {
+		const nested = toolEntry('a', todos('pending'));
+		nested.metadata = { ...nested.metadata, parentToolUseId: 'task_1' };
+
+		expect(findLatestAgentTaskList([nested])).toBeNull();
+	});
+
+	// Grok ACP plans arrive as update_plan snapshots (input.plan plus planUpdate).
+	describe('Grok ACP plan snapshots', () => {
+		const planEntry = (id: string, plan: unknown[], providerSessionId = 'native-a') =>
+			({
+				id,
+				timestamp: 0,
+				source: 'tool',
+				text: 'update_plan',
+				metadata: {
+					toolState: {
+						status: 'completed',
+						input: { plan },
+						planUpdate: { reporting: 'snapshot', revision: 1, providerSessionId, turnId: 't' },
+					},
+				},
+			}) as unknown as LogEntry;
+		const step = (name: string, status: string) => ({ step: name, status });
+
+		it('clears the plan when the newest snapshot is empty', () => {
+			expect(
+				findLatestAgentTaskList([planEntry('a', [step('old', 'pending')]), planEntry('b', [])])
+			).toBeNull();
+		});
+
+		it('still falls back past an empty payload that is not a snapshot', () => {
+			expect(
+				findLatestAgentTaskList([
+					planEntry('a', [step('old', 'pending')]),
+					toolEntry('b', { plan: [] }),
+				])?.entryId
+			).toBe('a');
+		});
+
+		it('shows a newer non-empty snapshot after a clear', () => {
+			const latest = findLatestAgentTaskList([
+				planEntry('a', []),
+				planEntry('b', [step('new', 'in_progress')]),
+			]);
+			expect(latest?.entryId).toBe('b');
+			expect(latest?.list.inProgress?.content).toBe('new');
+		});
+
+		it('never counts cancelled or unsupported items as completed work', () => {
+			const latest = findLatestAgentTaskList([
+				planEntry('a', [step('x', 'cancelled'), step('y', 'unsupported'), step('z', 'completed')]),
+			]);
+			expect(latest?.list.completed).toBe(1);
+			expect(latest?.list.tasks.map((t) => t.status)).toEqual(['pending', 'pending', 'completed']);
+		});
+
+		it("keeps each tab's plan to its own log", () => {
+			const tabA = [planEntry('a1', [step('plan a', 'in_progress')], 'native-a')];
+			const tabB = [planEntry('b1', [], 'native-b')];
+			expect(findLatestAgentTaskList(tabA)?.list.inProgress?.content).toBe('plan a');
+			expect(findLatestAgentTaskList(tabB)).toBeNull();
+		});
+
+		it('reads the same plan after the log is reloaded from storage', () => {
+			const logs = [
+				planEntry('a', [step('old', 'pending')]),
+				planEntry('b', [step('one', 'completed'), step('two', 'in_progress')]),
+			];
+			const reloaded = JSON.parse(JSON.stringify(logs)) as LogEntry[];
+			expect(findLatestAgentTaskList(reloaded)).toEqual(findLatestAgentTaskList(logs));
+			expect(findLatestAgentTaskList(reloaded)?.entryId).toBe('b');
+		});
 	});
 });

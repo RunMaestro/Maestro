@@ -1,8 +1,10 @@
 import {
+	Bell,
 	Wand2,
 	Plus,
 	Settings,
 	Keyboard,
+	ScanEye,
 	ScrollText,
 	Cpu,
 	ExternalLink,
@@ -17,16 +19,26 @@ import {
 	Zap,
 	Music2,
 	LogOut,
+	MessageCircle,
+	Gauge,
+	Link2,
 } from 'lucide-react';
 import type { Theme } from '../../types';
-import { formatShortcutKeys } from '../../utils/shortcutFormatter';
+import { ShortcutHint } from '../ui/ShortcutHint';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { getModalActions } from '../../stores/modalStore';
+import { useThroughputGaugeStore } from '../../stores/throughputGaugeStore';
 import { buildMaestroUrl } from '../../utils/buildMaestroUrl';
+import { openUiSurface } from '../../utils/openUiSurface';
 import { openUrl } from '../../utils/openUrl';
 import { isWebDesktop } from '../../utils/runtimeContext';
+import { canOpenComputerHistory } from '../../utils/computerHistoryAvailability';
 import { currentWebLoginUser, signOutWebLogin } from '../../services/webLoginSession';
+import { openPromptLinks, promptLinksAvailable } from '../../services/promptLinks';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
+
+/** Stable fallback so the selector never hands React a fresh array. */
+const NO_QUICK_CHAT_HOTKEY: string[] = [];
 
 interface HamburgerMenuContentProps {
 	theme: Theme;
@@ -45,6 +57,9 @@ export function HamburgerMenuContent({
 }: HamburgerMenuContentProps) {
 	const shortcuts = useSettingsStore((s) => s.shortcuts);
 	const encoreFeatures = useSettingsStore((s) => s.encoreFeatures);
+	const notificationCenterEnabled = useSettingsStore((s) => s.notificationCenterEnabled);
+	const quickChatHotkey =
+		useSettingsStore((s) => s.quickChatSettings?.hotkey) ?? NO_QUICK_CHAT_HOTKEY;
 	// A phone has no keyboard and no room for a guided tour's anchored
 	// callouts, so the two entries that exist only for those are not offered.
 	// (The chord badges beside every other row are hidden by CSS via
@@ -52,8 +67,10 @@ export function HamburgerMenuContent({
 	const phone = usePhoneLayout();
 	// Only a browser that actually signed in has somewhere to sign out to. On
 	// the desktop there is no session and no login page, so the row is absent
-	// rather than disabled.
-	const webLoginUser = isWebDesktop() ? currentWebLoginUser() : null;
+	// rather than disabled. The cookie outlives the feature, so the row also
+	// needs the Encore flag: with Web Login off there is no session to end.
+	const webLoginEnabled = useSettingsStore((s) => s.encoreFeatures.webLogin === true);
+	const webLoginUser = isWebDesktop() && webLoginEnabled ? currentWebLoginUser() : null;
 	const {
 		setShortcutsHelpOpen,
 		setSettingsModalOpen,
@@ -64,6 +81,7 @@ export function HamburgerMenuContent({
 		setDirectorNotesOpen,
 		setCueModalOpen,
 		setPianolaModalOpen,
+		setComputerHistoryOpen,
 		setConcertoStageOpen,
 		setUpdateCheckModalOpen,
 		setAboutModalOpen,
@@ -89,13 +107,7 @@ export function HamburgerMenuContent({
 							Create a new agent session
 						</div>
 					</div>
-					<span
-						className="text-xs font-mono px-1.5 py-0.5 rounded"
-						data-shortcut-hint=""
-						style={{ backgroundColor: theme.colors.bgActivity, color: theme.colors.textDim }}
-					>
-						{shortcuts.newInstance ? formatShortcutKeys(shortcuts.newInstance.keys) : '⌘N'}
-					</span>
+					<ShortcutHint theme={theme} keys={shortcuts.newInstance?.keys ?? []} />
 				</button>
 			)}
 			{openWizard && (
@@ -115,13 +127,7 @@ export function HamburgerMenuContent({
 							Get started with AI
 						</div>
 					</div>
-					<span
-						className="text-xs font-mono px-1.5 py-0.5 rounded"
-						data-shortcut-hint=""
-						style={{ backgroundColor: theme.colors.bgActivity, color: theme.colors.textDim }}
-					>
-						{shortcuts.openWizard ? formatShortcutKeys(shortcuts.openWizard.keys) : '⇧⌘N'}
-					</span>
+					<ShortcutHint theme={theme} keys={shortcuts.openWizard?.keys ?? []} />
 				</button>
 			)}
 			<button
@@ -140,14 +146,28 @@ export function HamburgerMenuContent({
 						Quick actions and navigation
 					</div>
 				</div>
-				<span
-					className="text-xs font-mono px-1.5 py-0.5 rounded"
-					data-shortcut-hint=""
-					style={{ backgroundColor: theme.colors.bgActivity, color: theme.colors.textDim }}
-				>
-					{shortcuts.quickAction ? formatShortcutKeys(shortcuts.quickAction.keys) : '⌘K'}
-				</span>
+				<ShortcutHint theme={theme} keys={shortcuts.quickAction?.keys ?? []} />
 			</button>
+			{notificationCenterEnabled && (
+				<button
+					onClick={() => {
+						openUiSurface('notification-center');
+						setMenuOpen(false);
+					}}
+					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+				>
+					<Bell className="w-5 h-5" style={{ color: theme.colors.accent }} />
+					<div className="flex-1">
+						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
+							Notification Center
+						</div>
+						<div className="text-xs" style={{ color: theme.colors.textDim }}>
+							Unread notifications and history
+						</div>
+					</div>
+					<ShortcutHint keys={shortcuts.openNotificationCenter?.keys ?? []} theme={theme} />
+				</button>
+			)}
 			{startTour && !phone && (
 				<button
 					onClick={() => {
@@ -167,7 +187,6 @@ export function HamburgerMenuContent({
 					</div>
 				</button>
 			)}
-			<div className="my-1 border-t" style={{ borderColor: theme.colors.border }} />
 			{!phone && (
 				<button
 					onClick={() => {
@@ -185,13 +204,7 @@ export function HamburgerMenuContent({
 							View all available shortcuts
 						</div>
 					</div>
-					<span
-						className="text-xs font-mono px-1.5 py-0.5 rounded"
-						data-shortcut-hint=""
-						style={{ backgroundColor: theme.colors.bgActivity, color: theme.colors.textDim }}
-					>
-						{formatShortcutKeys(shortcuts.help.keys)}
-					</span>
+					<ShortcutHint theme={theme} keys={shortcuts.help?.keys ?? []} />
 				</button>
 			)}
 			<button
@@ -210,13 +223,7 @@ export function HamburgerMenuContent({
 						Configure preferences
 					</div>
 				</div>
-				<span
-					className="text-xs font-mono px-1.5 py-0.5 rounded"
-					data-shortcut-hint=""
-					style={{ backgroundColor: theme.colors.bgActivity, color: theme.colors.textDim }}
-				>
-					{formatShortcutKeys(shortcuts.settings.keys)}
-				</span>
+				<ShortcutHint theme={theme} keys={shortcuts.settings?.keys ?? []} />
 			</button>
 			<button
 				onClick={() => {
@@ -234,13 +241,7 @@ export function HamburgerMenuContent({
 						View application logs
 					</div>
 				</div>
-				<span
-					className="text-xs font-mono px-1.5 py-0.5 rounded"
-					data-shortcut-hint=""
-					style={{ backgroundColor: theme.colors.bgActivity, color: theme.colors.textDim }}
-				>
-					{formatShortcutKeys(shortcuts.systemLogs.keys)}
-				</span>
+				<ShortcutHint theme={theme} keys={shortcuts.systemLogs?.keys ?? []} />
 			</button>
 			<button
 				onClick={() => {
@@ -258,119 +259,29 @@ export function HamburgerMenuContent({
 						View running processes
 					</div>
 				</div>
-				<span
-					className="text-xs font-mono px-1.5 py-0.5 rounded"
-					data-shortcut-hint=""
-					style={{ backgroundColor: theme.colors.bgActivity, color: theme.colors.textDim }}
-				>
-					{formatShortcutKeys(shortcuts.processMonitor.keys)}
-				</span>
+				<ShortcutHint theme={theme} keys={shortcuts.processMonitor?.keys ?? []} />
 			</button>
-			{encoreFeatures.usageStats && (
+			<div className="my-1 border-t" style={{ borderColor: theme.colors.border }} />
+			{/* Features, in alphabetical order. Keep new entries sorted by label. */}
+			{canOpenComputerHistory(encoreFeatures) && (
 				<button
 					onClick={() => {
-						setUsageDashboardOpen(true);
+						setComputerHistoryOpen(true);
 						setMenuOpen(false);
 					}}
 					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
 				>
-					<BarChart3 className="w-5 h-5" style={{ color: theme.colors.accent }} />
+					<ScanEye className="w-5 h-5" style={{ color: theme.colors.accent }} />
 					<div className="flex-1">
 						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-							Usage Dashboard
+							Computer History
 						</div>
 						<div className="text-xs" style={{ color: theme.colors.textDim }}>
-							View usage analytics
+							What you saw and typed across apps
 						</div>
 					</div>
-					<span
-						className="text-xs font-mono px-1.5 py-0.5 rounded"
-						data-shortcut-hint=""
-						style={{ backgroundColor: theme.colors.bgActivity, color: theme.colors.textDim }}
-					>
-						{formatShortcutKeys(shortcuts.usageDashboard.keys)}
-					</span>
-				</button>
-			)}
-			{encoreFeatures.directorNotes && (
-				<button
-					onClick={() => {
-						setDirectorNotesOpen(true);
-						setMenuOpen(false);
-					}}
-					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
-				>
-					<ScrollText className="w-5 h-5" style={{ color: theme.colors.accent }} />
-					<div className="flex-1">
-						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-							Director's Notes
-						</div>
-						<div className="text-xs" style={{ color: theme.colors.textDim }}>
-							Unified history & AI synopsis
-						</div>
-					</div>
-					{shortcuts.directorNotes && (
-						<span
-							className="text-xs font-mono px-1.5 py-0.5 rounded"
-							data-shortcut-hint=""
-							style={{ backgroundColor: theme.colors.bgActivity, color: theme.colors.textDim }}
-						>
-							{formatShortcutKeys(shortcuts.directorNotes.keys)}
-						</span>
-					)}
-				</button>
-			)}
-			{encoreFeatures.symphony && (
-				<button
-					onClick={() => {
-						setSymphonyModalOpen(true);
-						setMenuOpen(false);
-					}}
-					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
-				>
-					<Music className="w-5 h-5" style={{ color: theme.colors.accent }} />
-					<div className="flex-1">
-						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-							Maestro Symphony
-						</div>
-						<div className="text-xs" style={{ color: theme.colors.textDim }}>
-							Contribute to open source
-						</div>
-					</div>
-					<span
-						className="text-xs font-mono px-1.5 py-0.5 rounded"
-						data-shortcut-hint=""
-						style={{ backgroundColor: theme.colors.bgActivity, color: theme.colors.textDim }}
-					>
-						{shortcuts.openSymphony ? formatShortcutKeys(shortcuts.openSymphony.keys) : '⌥⌘Y'}
-					</span>
-				</button>
-			)}
-			{encoreFeatures.maestroCue && (
-				<button
-					onClick={() => {
-						setCueModalOpen(true);
-						setMenuOpen(false);
-					}}
-					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
-				>
-					<Zap className="w-5 h-5" style={{ color: theme.colors.accent }} />
-					<div className="flex-1">
-						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-							Maestro Cue
-						</div>
-						<div className="text-xs" style={{ color: theme.colors.textDim }}>
-							Event-driven automation
-						</div>
-					</div>
-					{shortcuts.openCue && (
-						<span
-							className="text-xs font-mono px-1.5 py-0.5 rounded"
-							data-shortcut-hint=""
-							style={{ backgroundColor: theme.colors.bgActivity, color: theme.colors.textDim }}
-						>
-							{formatShortcutKeys(shortcuts.openCue.keys)}
-						</span>
+					{shortcuts.computerHistory && (
+						<ShortcutHint theme={theme} keys={shortcuts.computerHistory?.keys ?? []} />
 					)}
 				</button>
 			)}
@@ -392,14 +303,70 @@ export function HamburgerMenuContent({
 						</div>
 					</div>
 					{shortcuts.toggleConcerto && (
-						<span
-							className="text-xs font-mono px-1.5 py-0.5 rounded"
-							data-shortcut-hint=""
-							style={{ backgroundColor: theme.colors.bgActivity, color: theme.colors.textDim }}
-						>
-							{formatShortcutKeys(shortcuts.toggleConcerto.keys)}
-						</span>
+						<ShortcutHint theme={theme} keys={shortcuts.toggleConcerto?.keys ?? []} />
 					)}
+				</button>
+			)}
+			{encoreFeatures.directorNotes && (
+				<button
+					onClick={() => {
+						setDirectorNotesOpen(true);
+						setMenuOpen(false);
+					}}
+					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+				>
+					<ScrollText className="w-5 h-5" style={{ color: theme.colors.accent }} />
+					<div className="flex-1">
+						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
+							Director's Notes
+						</div>
+						<div className="text-xs" style={{ color: theme.colors.textDim }}>
+							Unified history & AI synopsis
+						</div>
+					</div>
+					{shortcuts.directorNotes && (
+						<ShortcutHint theme={theme} keys={shortcuts.directorNotes?.keys ?? []} />
+					)}
+				</button>
+			)}
+			{encoreFeatures.maestroCue && (
+				<button
+					onClick={() => {
+						setCueModalOpen(true);
+						setMenuOpen(false);
+					}}
+					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+				>
+					<Zap className="w-5 h-5" style={{ color: theme.colors.accent }} />
+					<div className="flex-1">
+						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
+							Maestro Cue
+						</div>
+						<div className="text-xs" style={{ color: theme.colors.textDim }}>
+							Event-driven automation
+						</div>
+					</div>
+					{shortcuts.openCue && <ShortcutHint theme={theme} keys={shortcuts.openCue?.keys ?? []} />}
+				</button>
+			)}
+			{encoreFeatures.symphony && (
+				<button
+					onClick={() => {
+						setSymphonyModalOpen(true);
+						setMenuOpen(false);
+					}}
+					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+				>
+					<Music className="w-5 h-5" style={{ color: theme.colors.accent }} />
+					<div className="flex-1">
+						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
+							Maestro Symphony
+						</div>
+						<div className="text-xs" style={{ color: theme.colors.textDim }}>
+							Contribute to open source
+						</div>
+					</div>
+					<ShortcutHint theme={theme} keys={shortcuts.openSymphony?.keys ?? []} />
 				</button>
 			)}
 			{encoreFeatures.pianola && (
@@ -419,6 +386,89 @@ export function HamburgerMenuContent({
 							Autonomous manager
 						</div>
 					</div>
+				</button>
+			)}
+			{promptLinksAvailable(encoreFeatures.promptLinks) && (
+				<button
+					onClick={() => {
+						openPromptLinks();
+						setMenuOpen(false);
+					}}
+					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+				>
+					<Link2 className="w-5 h-5" style={{ color: theme.colors.accent }} />
+					<div className="flex-1">
+						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
+							Prompt Links
+						</div>
+						<div className="text-xs" style={{ color: theme.colors.textDim }}>
+							Links that send a prompt to an agent
+						</div>
+					</div>
+					<ShortcutHint theme={theme} keys={shortcuts.openPromptLinks?.keys ?? []} />
+				</button>
+			)}
+			{/* Quick Chat is its own window, which only the Electron app has. */}
+			{encoreFeatures.quickChat !== false && !isWebDesktop() && (
+				<button
+					onClick={() => {
+						void window.maestro.quickChat.window('show');
+						setMenuOpen(false);
+					}}
+					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+				>
+					<MessageCircle className="w-5 h-5" style={{ color: theme.colors.accent }} />
+					<div className="flex-1">
+						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
+							Quick Chat
+						</div>
+						<div className="text-xs" style={{ color: theme.colors.textDim }}>
+							Floating chat with one agent
+						</div>
+					</div>
+					{quickChatHotkey.length > 0 && <ShortcutHint theme={theme} keys={quickChatHotkey} />}
+				</button>
+			)}
+			{encoreFeatures.throughputGauge && (
+				<button
+					onClick={() => {
+						useThroughputGaugeStore.getState().toggle();
+						setMenuOpen(false);
+					}}
+					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+				>
+					<Gauge className="w-5 h-5" style={{ color: theme.colors.accent }} />
+					<div className="flex-1">
+						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
+							Throughput Gauge
+						</div>
+						<div className="text-xs" style={{ color: theme.colors.textDim }}>
+							Live tokens per second
+						</div>
+					</div>
+					{shortcuts.toggleThroughputGauge && (
+						<ShortcutHint theme={theme} keys={shortcuts.toggleThroughputGauge?.keys ?? []} />
+					)}
+				</button>
+			)}
+			{encoreFeatures.usageStats && (
+				<button
+					onClick={() => {
+						setUsageDashboardOpen(true);
+						setMenuOpen(false);
+					}}
+					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+				>
+					<BarChart3 className="w-5 h-5" style={{ color: theme.colors.accent }} />
+					<div className="flex-1">
+						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
+							Usage Dashboard
+						</div>
+						<div className="text-xs" style={{ color: theme.colors.textDim }}>
+							View usage analytics
+						</div>
+					</div>
+					<ShortcutHint theme={theme} keys={shortcuts.usageDashboard?.keys ?? []} />
 				</button>
 			)}
 			<div className="my-1 border-t" style={{ borderColor: theme.colors.border }} />
@@ -472,10 +522,10 @@ export function HamburgerMenuContent({
 					<Download className="w-5 h-5" style={{ color: theme.colors.accent }} />
 					<div className="flex-1">
 						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-							Check for Updates
+							Check for Updates or Rollback
 						</div>
 						<div className="text-xs" style={{ color: theme.colors.textDim }}>
-							Get the latest version
+							Get the latest version, or go back to an earlier one
 						</div>
 					</div>
 				</button>

@@ -4,28 +4,39 @@
  *
  * Every spawn site in the Group Chat router (moderator, participant, synthesis,
  * recovery) follows the same pattern: maybe SSH-wrap the command, apply
- * Windows-specific shell/stdin config, then call `processManager.spawn`. This
- * helper consolidates that sequence so each call site only needs to describe
- * the semantic spawn intent rather than repeat the mechanics.
+ * Windows-specific shell/stdin config, then call `processManager.spawn`. The first two
+ * steps are `prepareGroupChatSpawn` in the library (the headless runtime runs the same
+ * ones); this helper supplies the desktop's collaborators and hands the result to the
+ * `ProcessManager`.
  */
 
 import { IProcessManager } from './group-chat-moderator';
-import { getContextWindowValue } from '../utils/agent-args';
-import { wrapSpawnWithSsh, sshUnresolvedRemoteMessage } from '../utils/ssh-spawn-wrapper';
-import { getSshRemoteConfig, type SshRemoteSettingsStore } from '../utils/ssh-remote-resolver';
+import type { SshRemoteSettingsStore } from '../utils/ssh-remote-resolver';
 import { ensureRemoteMaestroPProbed } from '../agents/probeRemoteMaestroP';
 import { getWindowsSpawnConfig } from './group-chat-config';
 import { beginGroupChatTurn } from './group-chat-turn-metrics';
 import type { AgentConfig } from '../agents/definitions';
 import type { AgentSshRemoteConfig } from '../../shared/types';
-import {
-	resolveClaudeSpawnMode,
-	applyClaudeSpawnDecision,
-	buildRemoteInteractiveSpawn,
-} from '../agents/resolveClaudeSpawnMode';
+import { resolveClaudeSpawnMode } from '../agents/resolveClaudeSpawnMode';
 import type { ClaudeTokenMode } from '../../shared/claudeTokenMode';
+import type { AgentLaunchInput } from '../../shared/maestro-lib/launch/launch-plan';
+import { argsResumeSession, resumeIdFromArgs } from '../../shared/maestro-lib/run/pipe-spawn';
+import { prepareGroupChatSpawn } from '../../shared/maestro-lib/groupchat/spawn';
+import { applySystemPromptDelivery } from '../utils/system-prompt-delivery';
+import { remoteSteeringSocketFor, steeringSocketPathFor } from '../process-manager/steering-client';
+import { getRemoteMaestroPCanSteer } from '../agents/remoteMaestroPCache';
+import { parseCodexAppServerInvocation, wantsCodexAppServer } from '../codex-app-server/invocation';
+import { buildCodexAppServerSshLaunch } from '../codex-app-server/ssh-launch';
+import type { ProcessConfig } from '../process-manager/types';
+import type { GroupChatSpawn } from '../../shared/maestro-lib/groupchat/types';
+import { checkHostedAgentLaunch } from '../utils/hosted-launch-guard';
 
-export interface SpawnGroupChatAgentConfig {
+export interface SpawnGroupChatAgentConfig extends Pick<
+	AgentLaunchInput,
+	'remoteCommand' | 'promptBlocks' | 'embeddedImageSupport' | 'hasImages' | 'promptFileDestination'
+> {
+	/** Host capability: final synchronous fence after all asynchronous preparation. */
+	beforeSpawn?: () => void;
 	/** Stable session id for the process manager */
 	sessionId: string;
 	/** Agent id (e.g. 'claude-code', 'codex') - used as `toolType` */
@@ -72,6 +83,22 @@ export interface SpawnGroupChatAgentConfig {
 	 * full 10 minutes. Same contract Cue follows. Ignored on the API path.
 	 */
 	maxWaitSeconds?: number;
+	/**
+	 * Maestro system prompt for this agent. Delivered by
+	 * `applySystemPromptDelivery`, exactly like a tab spawn: the native flag
+	 * (temp file on Windows local) when the agent supports it, otherwise embedded
+	 * into `prompt`, and not re-embedded when `isResume`.
+	 */
+	appendSystemPrompt?: string;
+	/** True when `args` resume an existing provider session. */
+	isResume?: boolean;
+	/** Provider session identity before SSH wrapping hides the original resume arguments. */
+	agentSessionId?: ProcessConfig['agentSessionId'];
+	/** The agent record this process runs as, and why: see `GroupChatSpawn.ownerAgentId`. */
+	ownerAgentId?: GroupChatSpawn['ownerAgentId'];
+	launchFeature?: GroupChatSpawn['launchFeature'];
+	/** A round turn's request for a steerable transport: see `GroupChatSpawn.nativeTurn`. */
+	nativeTurn?: GroupChatSpawn['nativeTurn'];
 }
 
 export interface SpawnGroupChatAgentResult {
@@ -83,9 +110,9 @@ export interface SpawnGroupChatAgentResult {
  * Spawn a Group Chat agent process with SSH + Windows shell handling applied.
  *
  * The helper:
- * 1. Optionally wraps the command with SSH (when `sshRemoteConfig.enabled`)
- * 2. Applies Windows-specific shell/stdin config (skipped for SSH)
- * 3. Calls `processManager.spawn` with the resolved config
+ * 1. Prepares the spawn in the library: optional SSH wrapping (when `sshRemoteConfig.enabled`),
+ *    the Claude token source, and the Windows shell/stdin config (skipped for SSH)
+ * 2. Calls `processManager.spawn` with the prepared config
  *
  * All four legacy call sites (moderator, participant, synthesis, recovery) used
  * this exact sequence with only cosmetic differences - see git history for the
@@ -94,173 +121,233 @@ export interface SpawnGroupChatAgentResult {
 export async function spawnGroupChatAgent(
 	config: SpawnGroupChatAgentConfig
 ): Promise<SpawnGroupChatAgentResult> {
-	const {
-		sessionId,
-		agentId,
-		agent,
-		args,
-		cwd,
-		prompt,
-		customEnvVars,
-		agentConfigValues,
-		sshRemoteConfig,
-		sshStore,
-		processManager,
-		readOnlyMode = false,
-		debugLabel,
-	} = config;
-
-	const baseCommand = config.command ?? agent.path ?? agent.command;
-
-	let spawnCommand = baseCommand;
-	let spawnArgs = args;
-	let spawnCwd = cwd;
-	let spawnPrompt: string | undefined = prompt;
-	let spawnEnvVars = customEnvVars;
-	let spawnSshStdinScript: string | undefined;
-	let spawnSshRemoteCommand: string | undefined;
-
-	// Over SSH, warm the remote maestro-p probe BEFORE resolving so a remote TUI
-	// selection falls back to API instead of exiting 127 when maestro-p isn't
-	// installed on the remote (the resolver reads this from the cache).
-	if (sshRemoteConfig?.enabled && sshStore) {
-		const sshRemote = getSshRemoteConfig(sshStore, {
-			sessionSshConfig: sshRemoteConfig,
-		}).config;
-		if (sshRemote) {
-			await ensureRemoteMaestroPProbed(sshRemote);
-		}
+	// A hosted agent's launch from here is reported unless its feature is a stateless helper.
+	if (config.ownerAgentId && config.launchFeature) {
+		checkHostedAgentLaunch(config.ownerAgentId, config.launchFeature);
 	}
+	// Snapshot private input before system delivery or SSH preparation yields.
+	config = {
+		...config,
+		agent: {
+			...config.agent,
+			capabilities: { ...config.agent.capabilities },
+			promptFile: config.agent.promptFile
+				? {
+						...config.agent.promptFile,
+						exclusivePromptFlags: [...config.agent.promptFile.exclusivePromptFlags],
+					}
+				: undefined,
+		},
+		args: [...config.args],
+		customEnvVars: config.customEnvVars ? { ...config.customEnvVars } : undefined,
+		agentConfigValues: config.agentConfigValues ? { ...config.agentConfigValues } : undefined,
+		sshRemoteConfig: config.sshRemoteConfig
+			? { ...config.sshRemoteConfig }
+			: config.sshRemoteConfig,
+		promptFileDestination: config.promptFileDestination
+			? { ...config.promptFileDestination }
+			: undefined,
+		embeddedImageSupport: config.embeddedImageSupport
+			? {
+					...config.embeddedImageSupport,
+					mimeTypes: Array.isArray(config.embeddedImageSupport.mimeTypes)
+						? [...config.embeddedImageSupport.mimeTypes]
+						: config.embeddedImageSupport.mimeTypes,
+				}
+			: undefined,
+	};
+	const { processManager, sshStore } = config;
+	let promptBlocks = Array.isArray(config.promptBlocks)
+		? config.promptBlocks.map((block) => ({ ...block }))
+		: config.promptBlocks;
+	if (promptBlocks !== undefined && config.prompt !== undefined) {
+		throw new Error('Supply either prompt text or ordered content blocks, not both.');
+	}
+	const argumentSessionId = resumeIdFromArgs(config.args);
+	if (
+		config.agent.promptFile &&
+		config.agentSessionId !== undefined &&
+		config.agentSessionId !== argumentSessionId
+	) {
+		throw new Error('Prompt-file resume identity does not match its launch arguments.');
+	}
+	const agentSessionId = config.agentSessionId ?? argumentSessionId;
+	const isResume =
+		!!config.isResume ||
+		!!agentSessionId ||
+		(!!config.agent.promptFile && argsResumeSession(config.args));
+	if (config.agent.promptFile && isResume && !agentSessionId) {
+		throw new Error('Prompt-file resume requires an explicit provider session identity.');
+	}
+	// Apply the canonical system placement once to the first text block; every
+	// other block keeps its order and bytes. Image-only turns can gain a system
+	// text block, but malformed/empty blocks still reach canonical validation.
+	const textIndex = Array.isArray(promptBlocks)
+		? promptBlocks.findIndex((block) => block?.type === 'text' && typeof block.text === 'string')
+		: -1;
+	const textBlock = promptBlocks?.[textIndex];
 
-	// Resolve the Claude token source (maestro-p TUI vs `claude --print`) and,
-	// for the interactive/dynamic case, rewrite the spawn to run maestro-p via
-	// process.execPath. The resolver returns API for non-Claude agents and SSH
-	// spawns, so this is a no-op outside the local Claude Code interactive path.
-	// maestro-p reads the prompt the same way claude does (positional after the
-	// args processManager appends), so prompt delivery is unchanged.
-	const claudeDecision = resolveClaudeSpawnMode({
-		agent,
-		tokenMode: config.tokenMode ?? 'api',
-		sshEnabled: !!sshRemoteConfig?.enabled,
-		// Lets the resolver fall a remote TUI spawn back to API when the remote
-		// has no maestro-p on its PATH (avoids exit 127).
-		sshRemoteId: sshRemoteConfig?.remoteId ?? undefined,
-		command: baseCommand,
-		sessionCustomEnvVars: customEnvVars,
-		maestroPPath: config.maestroPPath,
-		now: new Date(),
+	// System prompt first, so every later step (maestro-p rewrite, SSH wrap,
+	// Windows stdin) sees the final args and prompt.
+	const delivered = await applySystemPromptDelivery({
+		args: config.args,
+		prompt:
+			promptBlocks === undefined
+				? config.prompt
+				: textBlock?.type === 'text'
+					? textBlock.text
+					: undefined,
+		systemPrompt: config.appendSystemPrompt,
+		supportsAppendSystemPrompt: !!config.agent.capabilities?.supportsAppendSystemPrompt,
+		isResume,
+		isSshSession: !!config.sshRemoteConfig?.enabled,
+		sessionId: config.sessionId,
+		agentId: config.agentId,
+		logContext: '[GroupChat:Spawn]',
+	}).catch((error: unknown) => {
+		if (config.agent.promptFile || promptBlocks !== undefined) {
+			throw new Error('Prompt-file system preparation unavailable.');
+		}
+		throw error;
 	});
-	if (claudeDecision.mode === 'interactive' && claudeDecision.maestroPBinPath) {
-		const applied = applyClaudeSpawnDecision({
-			decision: claudeDecision,
-			interactiveModeArgs: agent.interactiveModeArgs,
-			command: baseCommand,
-			args,
-			customEnvVars,
+	if (Array.isArray(promptBlocks) && promptBlocks.length > 0 && delivered.prompt !== undefined) {
+		promptBlocks =
+			textIndex >= 0
+				? promptBlocks.map((block, index) =>
+						index === textIndex ? { type: 'text', text: delivered.prompt! } : block
+					)
+				: [{ type: 'text', text: delivered.prompt }, ...promptBlocks];
+	}
+
+	const prepared = await prepareGroupChatSpawn(
+		{
+			processId: config.sessionId,
+			providerId: config.agentId,
+			agent: config.agent,
+			command: config.command,
+			remoteCommand: config.remoteCommand,
+			args: delivered.args,
+			cwd: config.cwd,
+			prompt: promptBlocks === undefined ? delivered.prompt : undefined,
+			promptBlocks,
+			embeddedImageSupport: config.embeddedImageSupport,
+			hasImages: config.hasImages,
+			promptFileDestination: config.promptFileDestination,
+			customEnvVars: config.customEnvVars,
+			agentConfigValues: config.agentConfigValues,
+			sshRemoteConfig: config.sshRemoteConfig,
+			tokenMode: config.tokenMode,
+			maestroPPath: config.maestroPPath,
+			readOnlyMode: config.readOnlyMode,
+			debugLabel: config.debugLabel,
 			maxWaitSeconds: config.maxWaitSeconds,
-		});
-		spawnCommand = applied.command;
-		spawnArgs = applied.args;
-		spawnEnvVars = applied.customEnvVars;
-		if (debugLabel) {
-			console.log(
-				`[GroupChat:Debug] ${debugLabel} resolved to maestro-p (tokenMode=${config.tokenMode})`
-			);
+			isResume,
+			nativeTurn: config.nativeTurn,
+		},
+		{
+			sshStore: sshStore ?? null,
+			resolveClaudeSpawnMode,
+			probeRemoteMaestroP: ensureRemoteMaestroPProbed,
+			windowsSpawnConfig: getWindowsSpawnConfig,
+			beginTurn: beginGroupChatTurn,
+			steeringSocketPath: steeringSocketPathFor,
+			nativeControl: true,
+			remoteSteering: { canSteer: getRemoteMaestroPCanSteer, socketFor: remoteSteeringSocketFor },
 		}
-	}
-
-	// Apply SSH wrapping if configured
-	if (sshRemoteConfig?.enabled && !sshStore) {
-		throw new Error(
-			`SSH remote is enabled but sshStore is not available for ${debugLabel ?? sessionId}`
-		);
-	}
-	if (sshStore && sshRemoteConfig?.enabled) {
-		if (debugLabel) {
-			console.log(`[GroupChat:Debug] Applying SSH wrapping for ${debugLabel}...`);
+	).catch((error: unknown) => {
+		if (config.agent.promptFile || promptBlocks !== undefined) {
+			throw new Error('Prompt-file group chat preparation unavailable.');
 		}
-		// Claude interactive/dynamic over SSH runs maestro-p on the remote host
-		// (must be on its PATH) to drive the remote TUI on the Max subscription.
-		// Returns null for the API path, leaving the SSH config untouched.
-		const remoteInteractive = buildRemoteInteractiveSpawn({
-			decision: claudeDecision,
-			interactiveModeArgs: agent.interactiveModeArgs,
-			remoteClaudeBin: claudeDecision.claudeRealBinPath,
-			maxWaitSeconds: config.maxWaitSeconds,
-		});
-		if (remoteInteractive && debugLabel) {
-			console.log(
-				`[GroupChat:Debug] ${debugLabel} resolved to remote maestro-p over SSH (tokenMode=${config.tokenMode})`
-			);
-		}
-		const sshWrapped = await wrapSpawnWithSsh(
-			{
-				command: baseCommand,
-				args: remoteInteractive ? [...remoteInteractive.prependArgs, ...args] : args,
-				cwd,
-				prompt,
-				customEnvVars: remoteInteractive
-					? { ...(customEnvVars ?? {}), ...remoteInteractive.env }
-					: customEnvVars,
-				promptArgs: agent.promptArgs,
-				noPromptSeparator: agent.noPromptSeparator,
-				agentBinaryName: remoteInteractive ? remoteInteractive.command : agent.binaryName,
-			},
-			sshRemoteConfig,
-			sshStore
-		);
-		// wrapSpawnWithSsh quietly hands back the unmodified local config when the
-		// remote cannot be resolved. Taking it would run this agent on the user's
-		// own machine against the REMOTE's cwd - the participant would either fail
-		// on a missing directory or, worse, succeed against the wrong files. The
-		// user opted into a remote host, so fail loudly instead of degrading.
-		if (!sshWrapped.sshRemoteUsed) {
-			throw new Error(sshUnresolvedRemoteMessage(sshRemoteConfig));
-		}
-		spawnCommand = sshWrapped.command;
-		spawnArgs = sshWrapped.args;
-		spawnCwd = sshWrapped.cwd;
-		spawnPrompt = sshWrapped.prompt;
-		spawnEnvVars = sshWrapped.customEnvVars;
-		spawnSshStdinScript = sshWrapped.sshStdinScript;
-		spawnSshRemoteCommand = sshWrapped.sshRemoteCommand;
-		if (sshWrapped.sshRemoteUsed && debugLabel) {
-			console.log(
-				`[GroupChat:Debug] SSH remote used for ${debugLabel}: ${sshWrapped.sshRemoteUsed.name}`
-			);
-		}
-	}
-
-	// Get Windows-specific spawn config (shell, stdin mode) - skipped for SSH
-	const winConfig = getWindowsSpawnConfig(agentId, sshRemoteConfig ?? undefined);
-	if (winConfig.shell && debugLabel) {
-		console.log(`[GroupChat:Debug] Windows shell config for ${debugLabel}: ${winConfig.shell}`);
-	}
-
-	// Start the clock at the single choke point every turn shape goes through
-	// (moderator, participant, synthesis, recovery), so a new spawn site is
-	// measured without having to remember to opt in.
-	beginGroupChatTurn(sessionId);
-
-	const spawnResult = processManager.spawn({
-		sessionId,
-		toolType: agentId,
-		cwd: spawnCwd,
-		command: spawnCommand,
-		args: spawnArgs,
-		readOnlyMode,
-		prompt: spawnPrompt,
-		contextWindow: getContextWindowValue(agent, agentConfigValues ?? {}),
-		customEnvVars: spawnEnvVars,
-		promptArgs: agent.promptArgs,
-		noPromptSeparator: agent.noPromptSeparator,
-		shell: winConfig.shell,
-		runInShell: winConfig.runInShell,
-		sendPromptViaStdin: winConfig.sendPromptViaStdin,
-		sendPromptViaStdinRaw: winConfig.sendPromptViaStdinRaw,
-		sshStdinScript: spawnSshStdinScript,
-		sshRemoteCommand: spawnSshRemoteCommand,
+		throw error;
 	});
 
-	return spawnResult;
+	const promptArtifact = prepared.promptDelivery?.artifact;
+	if (
+		promptArtifact?.owner === 'remote' &&
+		(!config.sshRemoteConfig?.enabled ||
+			promptArtifact.sshRemoteId !== config.sshRemoteConfig.remoteId ||
+			prepared.promptArtifactPath !== promptArtifact.path)
+	) {
+		throw new Error('Prompt-file delivery does not match its host plan.');
+	}
+	const spawnConfig: ProcessConfig & Pick<Parameters<IProcessManager['spawn']>[0], 'readOnlyMode'> =
+		{
+			sessionId: prepared.processId,
+			toolType: prepared.providerId,
+			cwd: prepared.cwd,
+			command: prepared.command,
+			args: prepared.args,
+			readOnlyMode: prepared.readOnlyMode,
+			prompt: promptArtifact ? undefined : prepared.prompt,
+			...(promptArtifact ? { promptArtifact } : {}),
+			...(promptArtifact?.owner === 'remote' ? { sshRemoteId: promptArtifact.sshRemoteId } : {}),
+			...(agentSessionId ? { agentSessionId } : {}),
+			contextWindow: prepared.contextWindow,
+			customEnvVars: prepared.customEnvVars,
+			promptArgs: prepared.promptArgs,
+			noPromptSeparator: prepared.noPromptSeparator,
+			shell: prepared.shell,
+			runInShell: prepared.runInShell,
+			sendPromptViaStdin: promptArtifact ? false : prepared.sendPromptViaStdin,
+			sendPromptViaStdinRaw: promptArtifact ? false : prepared.sendPromptViaStdinRaw,
+			sshStdinScript: prepared.sshStdinScript,
+			sshRemoteCommand: prepared.sshRemoteCommand,
+			...steerableTransport(prepared, config, delivered.delivery),
+		};
+	// A Codex turn on an SSH remote steers through `codex app-server` there, launched beside
+	// the exec wrapper exactly as a tab's SSH turn is (the wrapper stays as the fallback).
+	if (prepared.remoteTurn && wantsCodexAppServer(spawnConfig)) {
+		const { remote, remoteCommand, args, cwd, env, prompt } = prepared.remoteTurn;
+		const launch = await buildCodexAppServerSshLaunch(remote, {
+			remoteCommand,
+			execArgs: args,
+			cwd,
+			env,
+			prompt,
+		});
+		if (launch) spawnConfig.codexAppServerSsh = launch;
+	}
+	// Codex: name the reason when app-server cannot carry the turn, so a steer says why.
+	if (spawnConfig.toolType === 'codex' && !spawnConfig.steeringUnavailable) {
+		const invocation = wantsCodexAppServer(spawnConfig)
+			? parseCodexAppServerInvocation(spawnConfig)
+			: ({ ok: false, reason: 'this turn runs on codex exec' } as const);
+		if (!invocation.ok) {
+			spawnConfig.steeringUnavailable = `Codex app-server cannot carry this turn (${invocation.reason}), so it runs on codex exec, which takes no steer`;
+		}
+	}
+	config.beforeSpawn?.();
+	return processManager.spawn(spawnConfig);
+}
+
+/**
+ * The transport fields that make a prepared turn steerable: the native control adapter (with
+ * the system prompt it applies itself, since it ignores the `--append-system-prompt` arg), the
+ * remote maestro-p relay, and why there is none when the plan knows.
+ */
+function steerableTransport(
+	prepared: Awaited<ReturnType<typeof prepareGroupChatSpawn>>,
+	config: SpawnGroupChatAgentConfig,
+	delivery: string | undefined
+): Partial<ProcessConfig> {
+	const { native } = prepared;
+	return {
+		...(native
+			? {
+					harnessControlMode: 'native' as const,
+					permissionMode: native.permissionMode,
+					...(native.modelId ? { modelId: native.modelId } : {}),
+					...(native.effort ? { effort: native.effort } : {}),
+					...(native.nativeRpcProtocol
+						? { nativeRpcProtocol: native.nativeRpcProtocol, nativeRpcArgs: native.nativeRpcArgs }
+						: {}),
+					// Placed as an arg (flag or Windows temp file): the adapter needs it handed over.
+					...(config.appendSystemPrompt && (delivery === 'cli-arg' || delivery === 'file')
+						? { appendSystemPrompt: config.appendSystemPrompt }
+						: {}),
+				}
+			: {}),
+		...(prepared.remoteSteering ? { remoteSteering: prepared.remoteSteering } : {}),
+		...(prepared.steeringUnavailable ? { steeringUnavailable: prepared.steeringUnavailable } : {}),
+	};
 }

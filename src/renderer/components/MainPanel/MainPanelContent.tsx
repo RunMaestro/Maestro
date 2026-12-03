@@ -38,28 +38,35 @@ import { useToastAvoidZone } from '../../hooks/ui/useToastAvoidZone';
 import { useTabStore } from '../../stores/tabStore';
 import { useLayerStack } from '../../contexts/LayerStackContext';
 import { outputSearchKeyFor } from '../../utils/outputSearch';
+import type { BrowserTab } from '../../../shared/browserPage';
+import {
+	deliverDesignPick,
+	designPickTargets,
+	queueDesignPick,
+} from '../../services/designModePick';
 import type {
 	Session,
 	Theme,
 	AITab,
 	BatchRunState,
-	BrowserTab,
 	FilePreviewTab,
 	QueuedItem,
 	UnifiedTabRef,
 	PaneRects,
+	ModalSaveOutcome,
 	QueuedItemEditPatch,
 } from '../../types';
 import type { SlashCommand } from './types';
 import type { TabCompletionSuggestion, TabCompletionFilter } from '../../hooks';
 import type { FileNode } from '../../types/fileTree';
+import { quoteIntoAgentComposer } from '../../services/quoteIntoComposer';
 import type {
 	SummarizeProgress,
 	SummarizeResult,
 	GroomingProgress,
 	MergeResult,
 } from '../../types/contextMerge';
-import type { ForceSendEligibility } from '../../utils/executionQueue';
+import type { ForceSendEligibility, SteerEligibility } from '../../utils/executionQueue';
 
 // Lazy-loaded: FilePreview is the single aggregation point that pulls mermaid,
 // react-syntax-highlighter, and the full react-markdown/remark/rehype stack into
@@ -121,6 +128,8 @@ export interface MainPanelContentProps {
 	onTerminalCopySelection?: (text: string) => void;
 	/** Send a highlighted terminal selection to another agent (right-click menu handler). */
 	onTerminalSendSelectionToAgent?: (tabId: string, text: string) => void;
+	/** "Send to Agent" on a file editor selection (opens the Send-to-Agent modal). */
+	onFileSendSelectionToAgent?: (text: string, sourceName: string) => void;
 
 	// Layout
 	isMobileLandscape: boolean;
@@ -195,10 +204,12 @@ export interface MainPanelContentProps {
 	handleInputKeyDown: (e: React.KeyboardEvent<HTMLTextAreaElement>) => void;
 	handlePaste: (e: React.ClipboardEvent<HTMLTextAreaElement>) => void;
 	handleDrop: (e: React.DragEvent<HTMLElement>) => void;
+	onUploadFiles?: (files: File[]) => void;
 	onStopBatchRun?: (sessionId?: string) => void;
 	onRemoveQueuedItem?: (itemId: string) => void;
 	onTogglePauseQueuedItem?: (itemId: string) => void;
-	onEditQueuedItem?: (itemId: string, patch: QueuedItemEditPatch) => void;
+	onMergeQueuedItem?: (itemId: string) => void;
+	onEditQueuedItem?: (itemId: string, patch: QueuedItemEditPatch) => Promise<ModalSaveOutcome>;
 	onReorderQueuedItem?: (fromIndex: number, toIndex: number, tabId?: string) => void;
 	onForceSendQueuedItem?: (itemId: string) => void;
 	forcedParallelEnabled?: boolean;
@@ -209,6 +220,8 @@ export interface MainPanelContentProps {
 	 * Execution Queue modal does instead of re-deriving one from a subset.
 	 */
 	getForceSendContext?: (item: QueuedItem) => ForceSendEligibility | null;
+	getSteerContext?: (item: QueuedItem) => SteerEligibility | null;
+	onSteerQueuedItem?: (itemId: string) => void;
 	onOpenQueueBrowser?: () => void;
 	showFlashNotification?: (message: string) => void;
 
@@ -240,7 +253,7 @@ export interface MainPanelContentProps {
 	paneFileActions?: PaneFileActions;
 
 	// Props forwarded to child components (from MainPanelProps)
-	onDeleteLog?: (logId: string) => number | null;
+	onDeleteLog?: (logId: string) => number | null | Promise<number | null>;
 	onScrollPositionChange?: (scrollTop: number) => void;
 	onAtBottomChange?: (isAtBottom: boolean) => void;
 	onInputBlur?: () => void;
@@ -307,6 +320,8 @@ export interface MainPanelContentProps {
 	availableEfforts?: string[];
 	onModelChange?: (model: string) => void;
 	onEffortChange?: (effort: string) => void;
+	onRefreshModels?: () => void;
+	refreshingModels?: boolean;
 }
 
 export const MainPanelContent = React.memo(function MainPanelContent(props: MainPanelContentProps) {
@@ -339,6 +354,7 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 		setTerminalSearchOpen,
 		onTerminalCopySelection,
 		onTerminalSendSelectionToAgent,
+		onFileSendSelectionToAgent,
 		isMobileLandscape,
 		activeTabContextUsage,
 		contextWarningsEnabled,
@@ -392,14 +408,18 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 		handleInputKeyDown,
 		handlePaste,
 		handleDrop,
+		onUploadFiles,
 		onStopBatchRun,
 		onRemoveQueuedItem,
 		onTogglePauseQueuedItem,
+		onMergeQueuedItem,
 		onEditQueuedItem,
 		onReorderQueuedItem,
 		onForceSendQueuedItem,
 		forcedParallelEnabled,
 		getForceSendContext,
+		getSteerContext,
+		onSteerQueuedItem,
 		onOpenQueueBrowser,
 		showFlashNotification,
 		summarizeProgress,
@@ -470,6 +490,8 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 		availableEfforts,
 		onModelChange,
 		onEffortChange,
+		onRefreshModels,
+		refreshingModels,
 	} = props;
 
 	// Chat and terminal each carry their own font and size; an unset value means
@@ -517,6 +539,11 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 	// page state survives switching away. All mounted tabs render through the persistent
 	// overlay block below (mirroring the terminal keep-alive overlay).
 	const mountedBrowserTabIds = useBrowserTabMounting(activeSession);
+	// The AI tabs a Design Mode pick card can send a pick to (its "To" dropdown).
+	const browserDesignTargets = React.useMemo(
+		() => designPickTargets(activeSession),
+		[activeSession]
+	);
 
 	// Self-heal tiled groups when a member tab is closed. Closing a tab removes it
 	// from aiTabs/filePreviewTabs/etc. but the per-kind close paths don't touch group
@@ -735,11 +762,14 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 			onDeleteLog,
 			onRemoveQueuedItem,
 			onTogglePauseQueuedItem,
+			onMergeQueuedItem,
 			onEditQueuedItem,
 			onReorderQueuedItem,
 			onForceSendQueuedItem,
 			forcedParallelEnabled,
 			getForceSendContext,
+			getSteerContext,
+			onSteerQueuedItem,
 			onInterrupt: handleInterrupt,
 			setLightboxImage,
 			setMarkdownEditMode: useSettingsStore.getState().setChatRawTextMode,
@@ -769,11 +799,14 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 			onDeleteLog,
 			onRemoveQueuedItem,
 			onTogglePauseQueuedItem,
+			onMergeQueuedItem,
 			onEditQueuedItem,
 			onReorderQueuedItem,
 			onForceSendQueuedItem,
 			forcedParallelEnabled,
 			getForceSendContext,
+			getSteerContext,
+			onSteerQueuedItem,
 			handleInterrupt,
 			setLightboxImage,
 			onReplayMessage,
@@ -899,6 +932,7 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 							onOpenInGraph={onOpenInGraph}
 							onOpenInBrowser={onOpenInBrowser}
 							sshRemoteId={filePreviewSshRemoteId}
+							sessionId={activeSession.id}
 							// Pass external edit content for persistence across tab switches
 							externalEditContent={activeFileTab.editContent}
 							onEditContentChange={handleFilePreviewEditContentChange}
@@ -924,6 +958,10 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 							// Transient deep-link scroll target. FilePreview clears this
 							// via onPendingScrollToLineConsumed once the editor has
 							// jumped, so subsequent re-renders don't re-scroll.
+							onSendSelectionToAgent={onFileSendSelectionToAgent}
+							onQuoteSelection={(text) => quoteIntoAgentComposer(activeSession.id, text)}
+							// Line review comments go to the agent this file tab belongs to.
+							reviewSessionId={activeSession.id}
 							pendingScrollToLine={activeFileTab.pendingScrollToLine}
 							onPendingScrollToLineConsumed={() =>
 								useTabStore.getState().clearFileTabPendingScrollToLine(activeFileTabId)
@@ -1005,11 +1043,14 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 								onDeleteLog={onDeleteLog}
 								onRemoveQueuedItem={onRemoveQueuedItem}
 								onTogglePauseQueuedItem={onTogglePauseQueuedItem}
+								onMergeQueuedItem={onMergeQueuedItem}
 								onEditQueuedItem={onEditQueuedItem}
 								onReorderQueuedItem={onReorderQueuedItem}
 								onForceSendQueuedItem={onForceSendQueuedItem}
 								forcedParallelEnabled={forcedParallelEnabled}
 								getForceSendContext={getForceSendContext}
+								getSteerContext={getSteerContext}
+								onSteerQueuedItem={onSteerQueuedItem}
 								onInterrupt={handleInterrupt}
 								onScrollPositionChange={onScrollPositionChange}
 								onAtBottomChange={onAtBottomChange}
@@ -1104,6 +1145,7 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 						handleInputKeyDown={handleInputKeyDown}
 						handlePaste={handlePaste}
 						handleDrop={handleDrop}
+						onUploadFiles={onUploadFiles}
 						toggleInputMode={toggleInputMode}
 						processInput={processInput}
 						handleInterrupt={handleInterrupt}
@@ -1162,6 +1204,8 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 						availableEfforts={availableEfforts}
 						onModelChange={onModelChange}
 						onEffortChange={onEffortChange}
+						onRefreshModels={onRefreshModels}
+						refreshingModels={refreshingModels}
 					/>
 				</div>
 			)}
@@ -1260,6 +1304,10 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 				const isBrowserFocusActive = isBrowserTiled
 					? groupFocusedBrowserTabId === tabId && layerCount === 0
 					: isBrowserVisible && layerCount === 0;
+				// The browser tab the user is looking at, whether or not a dialog is open
+				// over it: visible, and when tiled the group's focused browser pane.
+				const isBrowserCurrent =
+					isBrowserVisible && (!isBrowserTiled || groupFocusedBrowserTabId === tabId);
 				return (
 					<div
 						key={tabId}
@@ -1298,9 +1346,25 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 							tab={browserTab}
 							theme={theme}
 							isActive={isBrowserFocusActive}
+							isCurrent={isBrowserCurrent}
 							onUpdateTab={(tid, updates) =>
 								handleBrowserTabUpdate?.(activeSession.id, tid, updates)
 							}
+							onDesignPick={async (capture) =>
+								!!(await deliverDesignPick({
+									...capture,
+									sessionId: activeSession.id,
+									browserTabId: tabId,
+								}))
+							}
+							onDesignQueue={(capture) =>
+								queueDesignPick({
+									...capture,
+									sessionId: activeSession.id,
+									browserTabId: tabId,
+								})
+							}
+							designTargets={browserDesignTargets}
 						/>
 					</div>
 				);

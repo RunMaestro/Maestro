@@ -33,8 +33,9 @@ import {
 	Brain,
 	Square,
 } from 'lucide-react';
-import type { Session, Theme } from '../../types';
+import type { Session, StagedDesignPick, Theme } from '../../types';
 import { WizardPill } from './WizardPill';
+import { DesignPickChips } from '../InputArea/components/DesignPickChips';
 import { WizardConfidenceGauge } from './WizardConfidenceGauge';
 import { WizardExitConfirmDialog } from './WizardExitConfirmDialog';
 import {
@@ -46,6 +47,7 @@ import { useSessionStore } from '../../stores/sessionStore';
 import { closeTab } from '../../utils/tabHelpers';
 import { displayImageSrc } from '../../utils/sessionImageSrc';
 import { useAutosizeTextarea } from '../../hooks/ui/useAutosizeTextarea';
+import { isImeComposing } from '../../utils/ime';
 
 /** Height cap for the wizard composer; past it the textarea scrolls. */
 const WIZARD_TEXTAREA_MAX_HEIGHT = 112;
@@ -107,6 +109,14 @@ interface WizardInputPanelProps {
 	showThinking?: boolean;
 	/** Toggle show thinking mode */
 	onToggleShowThinking?: () => void;
+	/**
+	 * The Design Mode chips staged on this tab. A wizard message sends them as
+	 * the normal composer does, so the strip is shown here too, to read, edit
+	 * and remove them before they go.
+	 */
+	designPicks?: StagedDesignPick[];
+	onDesignPickNoteChange?: (pickId: string, note: string) => void;
+	onRemoveDesignPick?: (pickId: string) => void;
 }
 
 /**
@@ -147,6 +157,9 @@ export const WizardInputPanel = React.memo(function WizardInputPanel({
 	setLightboxImage,
 	showThinking = false,
 	onToggleShowThinking,
+	designPicks,
+	onDesignPickNoteChange,
+	onRemoveDesignPick,
 }: WizardInputPanelProps) {
 	// State for exit confirmation dialog
 	const [showExitConfirm, setShowExitConfirm] = useState(false);
@@ -184,7 +197,7 @@ export const WizardInputPanel = React.memo(function WizardInputPanel({
 	// history still looks empty - silently threw the whole wizard away.
 	const handleEscapeKey = useCallback(
 		(e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-			if (e.key === 'Escape') {
+			if (e.key === 'Escape' && !isImeComposing(e)) {
 				e.preventDefault();
 				e.stopPropagation();
 				if (isBusy && onStopTurn) {
@@ -197,7 +210,7 @@ export const WizardInputPanel = React.memo(function WizardInputPanel({
 			// Block Enter (any modifier combo) from triggering send while the wizard is
 			// busy - otherwise the message gets eaten by processInput's clear and the
 			// user's draft is lost. Shift+Enter is allowed so newlines still work.
-			if (isBusy && e.key === 'Enter' && !e.shiftKey) {
+			if (isBusy && e.key === 'Enter' && !e.shiftKey && !isImeComposing(e)) {
 				e.preventDefault();
 				return;
 			}
@@ -285,6 +298,16 @@ export const WizardInputPanel = React.memo(function WizardInputPanel({
 						</div>
 					))}
 				</div>
+			)}
+
+			{designPicks && onDesignPickNoteChange && onRemoveDesignPick && (
+				<DesignPickChips
+					isVisible={!isTerminalMode}
+					picks={designPicks}
+					theme={theme}
+					onNoteChange={onDesignPickNoteChange}
+					onRemove={onRemoveDesignPick}
+				/>
 			)}
 
 			<div className="flex gap-3">

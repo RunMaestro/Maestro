@@ -19,19 +19,28 @@
  */
 
 import { useCallback, useEffect, useRef } from 'react';
-import type { HistoryEntry, LogEntry, Session, ToolType } from '../../types';
+import type { LogEntry, Session, ToolType } from '../../types';
 import { updateSessionWith, updateAiTab, useSessionStore } from '../../stores/sessionStore';
 import { useCrossAgentInFlightStore } from '../../stores/crossAgentInFlightStore';
 import { createTab } from '../../utils/tabHelpers';
+import { consultTabToReplace } from '../../../shared/maestro-lib/agents/rules';
 import { generateId } from '../../utils/ids';
 import { logger } from '../../utils/logger';
 import {
+	CONSULT_SUMMARY_MAX_LENGTH,
 	deriveConsultSubject,
 	inferContextStrategy,
 	selectContextWindow,
 } from '../../../shared/crossAgentContext';
 import { parseSynopsis } from '../../../shared/synopsis';
-import { settleConsultHold } from '../../services/crossAgentConsultHold';
+import { settleConsultHold, settleManagedQueue } from '../../services/crossAgentConsultHold';
+import { hostedTargetOf, type HostedTarget } from '../../services/hostedTurns';
+import { askMirrorConsult, cancelMirrorConsult } from '../../services/peerMirror';
+import {
+	buildConsultHistoryEntry,
+	buildConsultTabName,
+	crossAgentTerminationNote,
+} from '../../../shared/maestro-lib/agents/consult-prompt';
 import type {
 	CrossAgentResponseChunk,
 	CrossAgentTranscriptEntry,
@@ -101,6 +110,18 @@ export interface SendCrossAgentRequestOptions {
 	 */
 	sourceCwd?: string;
 	/**
+	 * The source turn's final answer, when this request is a HAND-OFF rather than
+	 * a consult (see services/crossAgentHandoff). `sourceLogs` is then the
+	 * transcript BEFORE that turn, so the answer is not sent twice.
+	 */
+	handoffAnswer?: string;
+	/**
+	 * The context, already windowed, for an asker this machine does not hold (a consult a
+	 * Federation peer asked of this desktop). Wins over windowing `sourceLogs`.
+	 */
+	contextTranscript?: CrossAgentTranscriptEntry[];
+	managedQueue?: { dispatchId: string; generation: string; handoff?: boolean };
+	/**
 	 * Called once with the finished answer. A typed `@mention` needs nothing here
 	 * (the streamed bubble IS the delivery), but a consult asked for over the CLI
 	 * has to hand the text back to a caller that is blocked waiting for it, so
@@ -129,20 +150,9 @@ export interface CrossAgentCompletion {
 	targetAgentSessionId?: string;
 }
 
-/**
- * Pure: the note explaining why a consult ended, or null when it simply
- * finished. The attribution header only carries `error` in an `sr-only` span, so
- * the reason has to reach the bubble body or the user never sees it.
- *
- * Stop and failure are deliberately worded apart: the user pressing Stop is not
- * the target agent failing to answer, and reporting it as one blames the wrong
- * party for something the user chose.
- */
-export function crossAgentTerminationNote(chunk: CrossAgentResponseChunk): string | null {
-	if (chunk.canceled) return `⏹ ${chunk.targetAgentName} was stopped.`;
-	if (chunk.error) return `⚠️ ${chunk.targetAgentName} could not respond: ${chunk.error}`;
-	return null;
-}
+// The wording of a consult's end, and the target's History entry, are shared with the headless
+// consult service so a consult reads the same whichever host ran it.
+export { crossAgentTerminationNote, buildConsultTabName, buildConsultHistoryEntry };
 
 /**
  * Pure: fold a chunk's text into the prior accumulation and resolve what should
@@ -204,9 +214,32 @@ export function buildCrossAgentLogEntry(
 	};
 }
 
-/** Label for a consult tab on the target: signals an inbound consult + who from. */
-export function buildConsultTabName(sourceAgentName: string): string {
-	return `↩ ${sourceAgentName}`;
+/**
+ * Consult tabs a consult is running in now, as `targetSessionId -> tabId -> count`. A consult tab
+ * is never marked busy (the consult is a background process, not a turn of that tab), so this is
+ * how the consult tab cap (`consultTabToReplace`) leaves a running consult's tab alone. Held from
+ * `ensureConsultTab` until the consult's terminal chunk, or until its send fails.
+ */
+const consultTabsInUse = new Map<string, Map<string, number>>();
+
+function holdConsultTab(targetSessionId: string, tabId: string): void {
+	let tabs = consultTabsInUse.get(targetSessionId);
+	if (!tabs) {
+		tabs = new Map();
+		consultTabsInUse.set(targetSessionId, tabs);
+	}
+	tabs.set(tabId, (tabs.get(tabId) ?? 0) + 1);
+}
+
+/** Release one hold taken by `ensureConsultTab`. Safe for a tab never held. */
+export function releaseConsultTab(targetSessionId: string, tabId: string | undefined): void {
+	if (!tabId) return;
+	const tabs = consultTabsInUse.get(targetSessionId);
+	const count = tabs?.get(tabId);
+	if (!tabs || count === undefined) return;
+	if (count > 1) tabs.set(tabId, count - 1);
+	else tabs.delete(tabId);
+	if (tabs.size === 0) consultTabsInUse.delete(targetSessionId);
 }
 
 /**
@@ -268,7 +301,22 @@ export function ensureConsultTab(opts: {
 		// consult must leave the target's view exactly as the user left it. Missing
 		// activeGroupId in particular would silently pop the target out of a tiled
 		// group it was displaying.
-		const created = createTab(session, {
+		// At the cap, the least recently used hidden consult tab gives up its slot (the same rule
+		// a headless host applies), and the new pairing starts on a fresh tab of its own.
+		const inUse = consultTabsInUse.get(opts.targetSessionId);
+		const replaced = consultTabToReplace(session.aiTabs, {
+			inUseTabIds: inUse ? new Set(inUse.keys()) : undefined,
+		});
+		const base = replaced
+			? {
+					...session,
+					aiTabs: session.aiTabs.filter((t) => t.id !== replaced.id),
+					unifiedTabOrder: session.unifiedTabOrder.filter(
+						(ref) => !(ref.type === 'ai' && ref.id === replaced.id)
+					),
+				}
+			: session;
+		const created = createTab(base, {
 			name: buildConsultTabName(opts.sourceAgentName),
 			logs: [questionEntry],
 			saveToHistory: false,
@@ -301,6 +349,8 @@ export function ensureConsultTab(opts: {
 	});
 
 	if (!resolvedTabId) return null;
+	// The consult now runs in this tab: the cap must not hand its slot to another pairing.
+	holdConsultTab(opts.targetSessionId, resolvedTabId);
 	return { targetTabId: resolvedTabId, resumeAgentSessionId };
 }
 
@@ -318,7 +368,7 @@ interface TrackedRequest {
 	/** The calling agent's display name (for the target's history entry). */
 	sourceAgentName?: string;
 	/**
-	 * A short subject derived from the user's question (mentions stripped), used
+	 * A subject derived from the user's question (mentions stripped), used
 	 * for the history entry's list line + attribution pill so repeat consults are
 	 * distinguishable. Absent when a chunk lands before dispatch registered it.
 	 */
@@ -358,76 +408,6 @@ function rememberCompletion(requestId: string, completion: CrossAgentCompletion)
 		if (oldest.done) break;
 		completedRequests.delete(oldest.value);
 	}
-}
-
-/**
- * Pure: build the History entry for a finished consult. Exported for unit
- * testing; `recordConsultHistory` resolves the store state and hands the pieces
- * in, so every derivation rule below is verifiable without IPC or a store.
- */
-export function buildConsultHistoryEntry(opts: {
-	entryId: string;
-	timestamp: number;
-	/** Display name of the agent that did the consulting. */
-	sourceAgentName: string;
-	/** Short subject derived from the question; may be empty. */
-	subject: string;
-	/** Accumulated response text (empty on a consult that failed before answering). */
-	accumulated: string;
-	/** Failure reason, when the consult errored. */
-	error?: string;
-	/** The user stopped the consult; not a failure of the target agent. */
-	canceled?: boolean;
-	/** The target agent's provider session id, when one was captured. */
-	agentSessionId?: string;
-	/** Fallback label when there is no subject. */
-	consultTabName?: string | null;
-	targetName?: string | null;
-	historySessionId: string;
-	projectPath: string;
-}): HistoryEntry {
-	// Summary names WHO consulted and ABOUT WHAT; the pill carries the subject so
-	// multiple consults from the same agent are distinguishable at a glance. The
-	// consult TAB stays named after the source agent (it's the reused container
-	// for every consult from that tab) - only this per-consult entry gets the subject.
-	const summary = opts.subject
-		? `Consulted by ${opts.sourceAgentName}: ${opts.subject}`
-		: `Consulted by ${opts.sourceAgentName}`;
-	const sessionName = opts.subject
-		? `↩ ${opts.subject}`
-		: (opts.consultTabName ?? opts.targetName ?? undefined) || undefined;
-
-	// A failed or stopped consult may accumulate nothing, so the raw text alone
-	// would leave the detail view blank. The reason lives on the chunk - not in
-	// `accumulated` - so fold it in here the same way the inline bubble does
-	// (partial text first, then the reason). A cancel is recorded as a SUCCESS
-	// with a note: the user stopping a consult is not the target failing.
-	const endNote = opts.canceled
-		? '⏹ Consult stopped by the user.'
-		: opts.error
-			? `⚠️ Consult failed: ${opts.error}`
-			: '';
-	const detailFallback = [opts.accumulated, endNote].filter(Boolean).join('\n\n');
-
-	return {
-		id: opts.entryId,
-		// A consult is an ordinary message that happened to be proxied in from
-		// another agent - NOT automation. Logging it as AUTO made it render as an
-		// Auto Run task and inflated the Auto Run counts.
-		type: 'AGENT',
-		timestamp: opts.timestamp,
-		summary,
-		// Raw response (or the failure reason) is the immediate fallback for the
-		// detail view; replaced with a condensed summary by enrichConsultDetail
-		// once it returns.
-		fullResponse: detailFallback || undefined,
-		agentSessionId: opts.agentSessionId,
-		sessionId: opts.historySessionId,
-		sessionName,
-		projectPath: opts.projectPath,
-		sourceAgentName: opts.sourceAgentName,
-		success: !opts.error,
-	};
 }
 
 /**
@@ -549,6 +529,229 @@ async function enrichConsultDetail(opts: {
 }
 
 /**
+ * Land one consult chunk: the attribution bubble on the asking tab, the persisted answer on the
+ * target's consult tab (when this machine keeps it), and, on the terminal chunk, the target's
+ * History, the consult hold, a blocked caller, and the live indicator. Module scope so a consult
+ * answered by a Federation host (one terminal chunk, see {@link sendHostedConsult}) lands through
+ * the same code as a streamed local one.
+ */
+export function applyCrossAgentChunk(
+	chunk: CrossAgentResponseChunk,
+	spawnBackgroundSynopsis?: SpawnBackgroundSynopsisFn
+): void {
+	const map = pendingRequests;
+	let tracked = map.get(chunk.requestId);
+	if (!tracked) {
+		// Chunk for a request this instance didn't register (e.g. a reload
+		// mid-flight). Fall back to the chunk's own ids so the response still
+		// lands, on a fresh entry - including the consult tab if the chunk names one.
+		tracked = {
+			sourceSessionId: chunk.sourceSessionId,
+			sourceTabId: chunk.sourceTabId,
+			logEntryId: generateId(),
+			targetSessionId: chunk.targetSessionId,
+			targetTabId: chunk.targetTabId,
+			targetLogEntryId: generateId(),
+			accumulated: '',
+		};
+		map.set(chunk.requestId, tracked);
+	}
+
+	const { accumulated, displayText } = accumulateCrossAgentChunk(tracked.accumulated, chunk);
+	tracked.accumulated = accumulated;
+
+	const entryId = tracked.logEntryId;
+	const sourceTabId = tracked.sourceTabId;
+
+	// 1. The attribution bubble on the SOURCE tab (what the user reads inline).
+	updateSessionWith(tracked.sourceSessionId, (session) => {
+		const tab = session.aiTabs.find((t) => t.id === sourceTabId);
+		if (!tab) return session; // Source tab was closed; nothing to update.
+
+		const existingIndex = tab.logs.findIndex((l) => l.id === entryId);
+		const timestamp = existingIndex >= 0 ? tab.logs[existingIndex].timestamp : Date.now();
+		const entry = buildCrossAgentLogEntry(entryId, timestamp, displayText, chunk);
+
+		const nextLogs =
+			existingIndex >= 0
+				? tab.logs.map((l, i) => (i === existingIndex ? entry : l))
+				: [...tab.logs, entry];
+
+		return {
+			...session,
+			aiTabs: session.aiTabs.map((t) => (t.id === tab.id ? { ...t, logs: nextLogs } : t)),
+		};
+	});
+
+	// 2. The persisted copy on the TARGET's consult tab (what the jump arrow
+	// lands on, and what makes the target "remember it was consulted"). Written
+	// as a native `ai` answer - no crossAgent provenance, since from the target's
+	// point of view this IS its own reply.
+	const targetTabId = tracked.targetTabId;
+	if (targetTabId) {
+		const answerId = tracked.targetLogEntryId;
+		updateAiTab(chunk.targetSessionId, targetTabId, (tab) => {
+			const existingIndex = tab.logs.findIndex((l) => l.id === answerId);
+			const timestamp = existingIndex >= 0 ? tab.logs[existingIndex].timestamp : Date.now();
+			const answer: LogEntry = {
+				id: answerId,
+				timestamp,
+				source: chunk.error ? 'error' : 'ai',
+				text: displayText,
+			};
+			const nextLogs =
+				existingIndex >= 0
+					? tab.logs.map((l, i) => (i === existingIndex ? answer : l))
+					: [...tab.logs, answer];
+			// On success, store the target's captured provider session id so the
+			// next mention from this source tab resumes it (continuity).
+			const agentSessionId =
+				chunk.done && chunk.targetAgentSessionId ? chunk.targetAgentSessionId : tab.agentSessionId;
+			return { ...tab, logs: nextLogs, agentSessionId };
+		});
+	}
+
+	if (chunk.done) {
+		// The target now has a durable record of the consult, attributed to the
+		// caller so its History shows who consulted it (and about what).
+		recordConsultHistory(tracked, chunk, spawnBackgroundSynopsis);
+		map.delete(chunk.requestId);
+		releaseConsultTab(chunk.targetSessionId, tracked.targetTabId);
+		const completion: CrossAgentCompletion = {
+			text: accumulated,
+			error: chunk.error,
+			canceled: chunk.canceled,
+			targetTabId: tracked.targetTabId,
+			targetAgentSessionId: chunk.targetAgentSessionId,
+		};
+		rememberCompletion(chunk.requestId, completion);
+		// Release the source turn's consult hold (when it has one) so the agent
+		// that asked gets this reply and can finish its answer. Keyed on the
+		// chunk's own ids, not `tracked`, so it still lands after a reload lost
+		// the request bookkeeping.
+		settleConsultHold({
+			sourceSessionId: chunk.sourceSessionId,
+			sourceTabId: chunk.sourceTabId,
+			targetSessionId: chunk.targetSessionId,
+			targetAgentName: chunk.targetAgentName,
+			text: accumulated,
+			error: chunk.error,
+			canceled: chunk.canceled,
+		});
+		// Hand the answer to a caller blocked on it (`maestro-cli ask`). Runs
+		// after the transcript writes so the consult tab already holds the text
+		// the caller is about to be given.
+		tracked.onComplete?.(completion);
+		// Drop it from the live "N agents responding…" indicator.
+		useCrossAgentInFlightStore.getState().finish(chunk.requestId);
+	}
+}
+
+/**
+ * Hosted consults this machine waits on, by request id. Stop on the asking tab ends the wait
+ * here ({@link cancelHostedConsults}), since no `cross-agent-*` process runs on this machine
+ * for main's consult registry to stop.
+ */
+const hostedConsults = new Map<
+	string,
+	{ sourceSessionId: string; sourceTabId: string; stop: () => void }
+>();
+
+/**
+ * Consult a hosted agent on its Federation host (`askMirrorConsult`). The host runs the consult
+ * in its own hidden consult tab and records it in its History. Its answer lands here as one
+ * terminal chunk through {@link applyCrossAgentChunk}, so the asking tab shows the same bubble,
+ * releases the same hold, and clears the same indicator as for a local target. Never rejects:
+ * a host that cannot answer is a failed consult in the bubble, as a local one is.
+ */
+function sendHostedConsult(
+	opts: SendCrossAgentRequestOptions,
+	target: Session,
+	host: HostedTarget,
+	transcript: CrossAgentTranscriptEntry[],
+	subject: string
+): Promise<void> {
+	const requestId = `hosted-consult-${generateId()}`;
+	pendingRequests.set(requestId, {
+		sourceSessionId: opts.sourceSessionId,
+		sourceTabId: opts.sourceTabId,
+		logEntryId: generateId(),
+		targetSessionId: opts.targetSessionId,
+		targetLogEntryId: generateId(),
+		sourceAgentName: opts.sourceAgentName,
+		subject,
+		accumulated: '',
+		onComplete: opts.onComplete,
+	});
+	useCrossAgentInFlightStore.getState().start({
+		requestId,
+		sourceSessionId: opts.sourceSessionId,
+		sourceTabId: opts.sourceTabId,
+		targetSessionId: opts.targetSessionId,
+		targetAgentName: target.name,
+		targetToolType: target.toolType,
+		startedAt: Date.now(),
+	});
+
+	let settled = false;
+	const finish = (fields: Partial<CrossAgentResponseChunk>): void => {
+		if (settled) return;
+		settled = true;
+		hostedConsults.delete(requestId);
+		applyCrossAgentChunk({
+			requestId,
+			sourceSessionId: opts.sourceSessionId,
+			sourceTabId: opts.sourceTabId,
+			targetSessionId: opts.targetSessionId,
+			targetAgentName: target.name,
+			targetToolType: target.toolType,
+			chunk: '',
+			done: true,
+			...fields,
+		});
+	};
+	// The host keeps one consult tab per asking (machine, agent, tab), as this machine keeps one per
+	// asking tab, so a follow-up from this tab continues its own thread there.
+	const asker = { agentId: opts.sourceSessionId, tabId: opts.sourceTabId };
+	hostedConsults.set(requestId, {
+		sourceSessionId: opts.sourceSessionId,
+		sourceTabId: opts.sourceTabId,
+		// Stop ends the wait here at once and the run on the host, so the host records the consult
+		// as stopped, as main records a local target's.
+		stop: () => {
+			finish({ canceled: true });
+			void cancelMirrorConsult(host.peerId, host.agentId, asker);
+		},
+	});
+
+	return askMirrorConsult(host.peerId, host.agentId, {
+		question: opts.userPrompt,
+		...(transcript.length > 0 ? { transcript } : {}),
+		fromAgentName: opts.sourceAgentName,
+		asker,
+		...(opts.handoffAnswer !== undefined ? { handoffAnswer: opts.handoffAnswer } : {}),
+	}).then((reply) => {
+		if ('error' in reply) finish({ error: reply.error });
+		else finish({ chunk: reply.answer, targetAgentName: reply.agentName ?? target.name });
+	});
+}
+
+/**
+ * Stop the hosted consults an asking agent waits on: every tab of it, or only `sourceTabId`. Each
+ * one ends as a stopped consult in its bubble, as main's `crossAgent.cancel` ends a local one;
+ * an answer the host sends later is dropped. Returns how many it stopped.
+ */
+export function cancelHostedConsults(sourceSessionId: string, sourceTabId?: string | null): number {
+	const stopping = [...hostedConsults.values()].filter(
+		(consult) =>
+			consult.sourceSessionId === sourceSessionId &&
+			(!sourceTabId || consult.sourceTabId === sourceTabId)
+	);
+	for (const consult of stopping) consult.stop();
+	return stopping.length;
+}
+
+/**
  * Fire a cross-agent consult at ONE resolved target. Fire-and-forget: the
  * caller's chat is never blocked.
  *
@@ -557,32 +760,43 @@ async function enrichConsultDetail(opts: {
  * React, and both callers must share the one `pendingRequests` tracker so the
  * streamed chunks land on a single LogEntry.
  */
-export function sendCrossAgentRequest(opts: SendCrossAgentRequestOptions): void {
+export function sendCrossAgentRequest(opts: SendCrossAgentRequestOptions): Promise<void> {
 	const strategy = inferContextStrategy(opts.userPrompt);
 	// Subject for the target's History entry + attribution pill. Derived once,
-	// synchronously, from the user's question (mentions stripped).
-	const subject = deriveConsultSubject(opts.userPrompt);
-	const windowed = selectContextWindow(opts.sourceLogs, strategy);
-	const transcript: CrossAgentTranscriptEntry[] = windowed.map((l) => ({
-		source: l.source,
-		text: l.text,
-		timestamp: l.timestamp,
-	}));
+	// synchronously, from the user's question (mentions stripped), at summary
+	// length: the History line is CSS-clamped, and the pill cuts its own label.
+	const subject = deriveConsultSubject(opts.userPrompt, CONSULT_SUMMARY_MAX_LENGTH);
+	const transcript: CrossAgentTranscriptEntry[] =
+		opts.contextTranscript ??
+		selectContextWindow(opts.sourceLogs, strategy).map((l) => ({
+			source: l.source,
+			text: l.text,
+			timestamp: l.timestamp,
+		}));
+
+	// A hosted target answers on its host, which keeps the consult tab and the History entry, as
+	// this machine does for a local target. Only the transport differs: the asking tab draws the
+	// same bubble, hold, and indicator. A Pianola-managed consult stays with main's queue.
+	const target = useSessionStore.getState().sessions.find((s) => s.id === opts.targetSessionId);
+	const host = opts.managedQueue ? undefined : hostedTargetOf(target);
+	if (target && host) return sendHostedConsult(opts, target, host, transcript, subject);
 
 	// Find-or-create the consult tab on the target BEFORE dispatch, so the
 	// question is persisted immediately and we know which provider session to
 	// resume. A repeat mention from the same source tab reuses the tab (and its
 	// captured `agentSessionId`); a fresh source tab makes a new one.
-	const consult = ensureConsultTab({
-		targetSessionId: opts.targetSessionId,
-		sourceSessionId: opts.sourceSessionId,
-		sourceTabId: opts.sourceTabId,
-		sourceAgentName: opts.sourceAgentName,
-		question: opts.userPrompt,
-	});
+	const consult = opts.managedQueue
+		? null
+		: ensureConsultTab({
+				targetSessionId: opts.targetSessionId,
+				sourceSessionId: opts.sourceSessionId,
+				sourceTabId: opts.sourceTabId,
+				sourceAgentName: opts.sourceAgentName,
+				question: opts.userPrompt,
+			});
 
 	// Fire-and-forget: never await before the caller clears the input.
-	void window.maestro.crossAgent
+	return window.maestro.crossAgent
 		.send({
 			sourceSessionId: opts.sourceSessionId,
 			sourceAgentName: opts.sourceAgentName,
@@ -591,9 +805,11 @@ export function sendCrossAgentRequest(opts: SendCrossAgentRequestOptions): void 
 			targetTabId: consult?.targetTabId,
 			resumeAgentSessionId: consult?.resumeAgentSessionId,
 			userPrompt: opts.userPrompt,
-			transcript,
+			transcript: opts.managedQueue ? [] : transcript,
+			...(opts.managedQueue && { managedQueue: opts.managedQueue }),
 			strategy,
 			sourceCwd: opts.sourceCwd,
+			...(opts.handoffAnswer !== undefined && { handoffAnswer: opts.handoffAnswer }),
 		})
 		.then(({ requestId }) => {
 			// The terminal chunk already landed (fast failure/short response that
@@ -627,10 +843,9 @@ export function sendCrossAgentRequest(opts: SendCrossAgentRequestOptions): void 
 					onComplete: opts.onComplete,
 				});
 			}
-			// Register for the live "N agents responding…" indicator. Resolve
-			// the target's display name/tool type now (it came from the same
-			// sessions list) rather than waiting on the first response chunk.
-			const target = useSessionStore.getState().sessions.find((s) => s.id === opts.targetSessionId);
+			// Register for the live "N agents responding…" indicator. The target's
+			// display name/tool type come from the record read before the send,
+			// rather than waiting on the first response chunk.
 			useCrossAgentInFlightStore.getState().start({
 				requestId,
 				sourceSessionId: opts.sourceSessionId,
@@ -653,6 +868,9 @@ export function sendCrossAgentRequest(opts: SendCrossAgentRequestOptions): void 
 			// A rejected send never produces a chunk, so nothing else will ever
 			// settle a caller blocked on the answer - or the source turn's consult
 			// hold, which would otherwise wait on this target forever.
+			// No chunk will ever release the consult tab this send held.
+			releaseConsultTab(opts.targetSessionId, consult?.targetTabId);
+			if (opts.managedQueue) throw err; // native uncertainty owns the held queue row
 			const error = err instanceof Error ? err.message : String(err);
 			settleConsultHold({
 				sourceSessionId: opts.sourceSessionId,
@@ -678,113 +896,16 @@ export function useCrossAgentDispatch(
 	spawnSynopsisRef.current = spawnBackgroundSynopsis;
 
 	const applyChunk = useCallback((chunk: CrossAgentResponseChunk): void => {
-		const map = pendingRequests;
-		let tracked = map.get(chunk.requestId);
-		if (!tracked) {
-			// Chunk for a request this instance didn't register (e.g. a reload
-			// mid-flight). Fall back to the chunk's own ids so the response still
-			// lands, on a fresh entry - including the consult tab if the chunk names one.
-			tracked = {
-				sourceSessionId: chunk.sourceSessionId,
-				sourceTabId: chunk.sourceTabId,
-				logEntryId: generateId(),
-				targetSessionId: chunk.targetSessionId,
-				targetTabId: chunk.targetTabId,
-				targetLogEntryId: generateId(),
-				accumulated: '',
-			};
-			map.set(chunk.requestId, tracked);
-		}
+		applyCrossAgentChunk(chunk, spawnSynopsisRef.current);
+	}, []);
 
-		const { accumulated, displayText } = accumulateCrossAgentChunk(tracked.accumulated, chunk);
-		tracked.accumulated = accumulated;
-
-		const entryId = tracked.logEntryId;
-		const sourceTabId = tracked.sourceTabId;
-
-		// 1. The attribution bubble on the SOURCE tab (what the user reads inline).
-		updateSessionWith(tracked.sourceSessionId, (session) => {
-			const tab = session.aiTabs.find((t) => t.id === sourceTabId);
-			if (!tab) return session; // Source tab was closed; nothing to update.
-
-			const existingIndex = tab.logs.findIndex((l) => l.id === entryId);
-			const timestamp = existingIndex >= 0 ? tab.logs[existingIndex].timestamp : Date.now();
-			const entry = buildCrossAgentLogEntry(entryId, timestamp, displayText, chunk);
-
-			const nextLogs =
-				existingIndex >= 0
-					? tab.logs.map((l, i) => (i === existingIndex ? entry : l))
-					: [...tab.logs, entry];
-
-			return {
-				...session,
-				aiTabs: session.aiTabs.map((t) => (t.id === tab.id ? { ...t, logs: nextLogs } : t)),
-			};
+	useEffect(() => {
+		const settled = window.maestro.crossAgent.onQueueSettled?.((result) => {
+			void settleManagedQueue(result).catch((error) =>
+				logger.error('[CrossAgent] Managed reply held', undefined, error)
+			);
 		});
-
-		// 2. The persisted copy on the TARGET's consult tab (what the jump arrow
-		// lands on, and what makes the target "remember it was consulted"). Written
-		// as a native `ai` answer - no crossAgent provenance, since from the target's
-		// point of view this IS its own reply.
-		const targetTabId = tracked.targetTabId;
-		if (targetTabId) {
-			const answerId = tracked.targetLogEntryId;
-			updateAiTab(chunk.targetSessionId, targetTabId, (tab) => {
-				const existingIndex = tab.logs.findIndex((l) => l.id === answerId);
-				const timestamp = existingIndex >= 0 ? tab.logs[existingIndex].timestamp : Date.now();
-				const answer: LogEntry = {
-					id: answerId,
-					timestamp,
-					source: chunk.error ? 'error' : 'ai',
-					text: displayText,
-				};
-				const nextLogs =
-					existingIndex >= 0
-						? tab.logs.map((l, i) => (i === existingIndex ? answer : l))
-						: [...tab.logs, answer];
-				// On success, store the target's captured provider session id so the
-				// next mention from this source tab resumes it (continuity).
-				const agentSessionId =
-					chunk.done && chunk.targetAgentSessionId
-						? chunk.targetAgentSessionId
-						: tab.agentSessionId;
-				return { ...tab, logs: nextLogs, agentSessionId };
-			});
-		}
-
-		if (chunk.done) {
-			// The target now has a durable record of the consult, attributed to the
-			// caller so its History shows who consulted it (and about what).
-			recordConsultHistory(tracked, chunk, spawnSynopsisRef.current);
-			map.delete(chunk.requestId);
-			const completion: CrossAgentCompletion = {
-				text: accumulated,
-				error: chunk.error,
-				canceled: chunk.canceled,
-				targetTabId: tracked.targetTabId,
-				targetAgentSessionId: chunk.targetAgentSessionId,
-			};
-			rememberCompletion(chunk.requestId, completion);
-			// Release the source turn's consult hold (when it has one) so the agent
-			// that asked gets this reply and can finish its answer. Keyed on the
-			// chunk's own ids, not `tracked`, so it still lands after a reload lost
-			// the request bookkeeping.
-			settleConsultHold({
-				sourceSessionId: chunk.sourceSessionId,
-				sourceTabId: chunk.sourceTabId,
-				targetSessionId: chunk.targetSessionId,
-				targetAgentName: chunk.targetAgentName,
-				text: accumulated,
-				error: chunk.error,
-				canceled: chunk.canceled,
-			});
-			// Hand the answer to a caller blocked on it (`maestro-cli ask`). Runs
-			// after the transcript writes so the consult tab already holds the text
-			// the caller is about to be given.
-			tracked.onComplete?.(completion);
-			// Drop it from the live "N agents responding…" indicator.
-			useCrossAgentInFlightStore.getState().finish(chunk.requestId);
-		}
+		return () => settled?.();
 	}, []);
 
 	useEffect(() => {

@@ -190,4 +190,81 @@ describe('FilePreviewHeader on a desktop', () => {
 		expect(screen.getByText('/Users/pedram/Pedsidian/Meetings')).toBeInTheDocument();
 		expect(screen.getByText('Size:')).toBeInTheDocument();
 	});
+
+	// MAESTRO-YS: an Untitled (unsaved) tab has an empty path. Reveal handed that
+	// empty string to shell:showItemInFolder, which rejects it.
+	it('offers no path-bound actions for an unsaved Untitled file', () => {
+		renderHeader({
+			file: { name: 'Untitled', content: '', path: '' },
+			directoryPath: '',
+		});
+
+		expect(screen.queryByTestId('reveal-in-folder-button')).not.toBeInTheDocument();
+		expect(screen.queryByTestId('delete-file-button')).not.toBeInTheDocument();
+	});
+
+	it('leaves the path-bound rows out of the phone sheet for an Untitled file', () => {
+		mockedUsePhoneLayout.mockReturnValue(true);
+		renderHeader({
+			file: { name: 'Untitled', content: '', path: '' },
+			directoryPath: '',
+		});
+		openSheet();
+
+		expect(screen.queryByText('Open in Default App')).not.toBeInTheDocument();
+		expect(screen.queryByText('Copy full path to clipboard')).not.toBeInTheDocument();
+		expect(screen.queryByText('Delete file')).not.toBeInTheDocument();
+		// Actions that do not need a path are still there.
+		expect(screen.getByText('View in Document Graph')).toBeInTheDocument();
+	});
+
+	it('keeps the path-bound actions for a saved file', () => {
+		renderHeader();
+
+		expect(screen.getByTestId('reveal-in-folder-button')).toBeInTheDocument();
+		expect(screen.getByTestId('delete-file-button')).toBeInTheDocument();
+	});
+
+	describe('click to reveal details after scrolling hid them', () => {
+		const collapsed = { showStatsBar: false, showPath: false };
+
+		it('asks to reveal when the header row is clicked', () => {
+			const onRevealDetails = vi.fn();
+			renderHeader({ ...collapsed, onRevealDetails });
+
+			fireEvent.click(screen.getByText('MEET-07-30.md'));
+
+			expect(onRevealDetails).toHaveBeenCalledTimes(1);
+		});
+
+		it('leaves a toolbar button click to the button', () => {
+			const onRevealDetails = vi.fn();
+			const onDelete = vi.fn();
+			renderHeader({ ...collapsed, onRevealDetails, onDelete });
+
+			fireEvent.click(screen.getByTestId('delete-file-button'));
+
+			expect(onDelete).toHaveBeenCalledTimes(1);
+			expect(onRevealDetails).not.toHaveBeenCalled();
+		});
+
+		it('does nothing while the details are already shown', () => {
+			const onRevealDetails = vi.fn();
+			renderHeader({ onRevealDetails });
+
+			fireEvent.click(screen.getByTestId('file-preview-header-row'));
+
+			expect(onRevealDetails).not.toHaveBeenCalled();
+		});
+
+		it('does nothing on a phone, where the details live in the sheet', () => {
+			mockedUsePhoneLayout.mockReturnValue(true);
+			const onRevealDetails = vi.fn();
+			renderHeader({ ...collapsed, onRevealDetails });
+
+			fireEvent.click(screen.getByTestId('file-preview-header-row'));
+
+			expect(onRevealDetails).not.toHaveBeenCalled();
+		});
+	});
 });

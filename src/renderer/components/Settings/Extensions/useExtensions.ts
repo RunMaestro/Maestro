@@ -24,6 +24,8 @@ import {
 } from '../../../../shared/plugins/first-party';
 import type { PermissionRequest } from '../../../../shared/plugins/permissions';
 import { buildExtensions, type UnifiedExtension } from './extensionModel';
+import { selectPluginSource } from '../../../services/pluginSource';
+import { hostPlatform } from '../../../utils/platformUtils';
 
 /** Is this Encore flag one of the five first-party plugin-backed features? */
 function isFirstPartyFlag(flag: keyof EncoreFeatureFlags): flag is FirstPartyEncoreFlag {
@@ -55,7 +57,8 @@ export interface UseExtensionsResult {
 	cancelPendingEnable: () => void;
 	enablePluginsSubsystem: () => void;
 	togglePlugin: (record: PluginRecord) => Promise<void>;
-	installPlugin: () => Promise<void>;
+	installPlugin: (fromFolder?: boolean) => Promise<void>;
+	updatePlugin: (record: PluginRecord) => Promise<void>;
 	uninstallPlugin: (record: PluginRecord) => Promise<void>;
 	revokePlugin: (id: string) => Promise<void>;
 	getGrants: (id: string) => Promise<PluginGrantsSnapshot>;
@@ -222,32 +225,80 @@ export function useExtensions(): UseExtensionsResult {
 		}
 	}, []);
 
-	const installPlugin = useCallback(async () => {
-		const dir = await window.maestro.dialog.selectFolder();
-		if (!dir) return;
-		setLoading(true);
-		try {
-			const result = await window.maestro.plugins.install(dir);
-			if (result.success) {
+	const installPlugin = useCallback(
+		async (fromFolder = false) => {
+			const sourcePath = await selectPluginSource(
+				'Install plugin: archive or plugin.json',
+				fromFolder
+			);
+			if (!sourcePath) return;
+			setLoading(true);
+			try {
+				const result = await window.maestro.plugins.install(sourcePath);
+				if (result.success) {
+					notifyToast({
+						color: 'green',
+						title: 'Extensions',
+						message: `Installed ${result.record?.manifest?.name ?? result.record?.id ?? 'plugin'}`,
+					});
+					await reload();
+				} else {
+					notifyToast({
+						color: 'orange',
+						title: 'Extensions',
+						message: `Install failed: ${result.error ?? 'unknown error'}`,
+					});
+				}
+			} catch (err) {
 				notifyToast({
-					color: 'green',
+					color: 'red',
 					title: 'Extensions',
-					message: `Installed ${result.record?.manifest?.name ?? result.record?.id ?? 'plugin'}`,
+					message: `Install failed: ${String(err)}`,
+				});
+			} finally {
+				setLoading(false);
+			}
+		},
+		[reload]
+	);
+
+	const updatePlugin = useCallback(
+		async (record: PluginRecord) => {
+			setBusyId(record.id);
+			try {
+				const sourcePath = await selectPluginSource(
+					`Update ${record.manifest?.name ?? record.id}: archive or plugin.json`
+				);
+				if (!sourcePath) return;
+				// The host validates the source manifest, version, signature, and
+				// expected id, including inside archives. Updating never uninstalls.
+				const snap = await window.maestro.plugins.update(sourcePath, record.id);
+				const updated = snap.plugins.find((plugin) => plugin.id === record.id);
+				const updateMessage =
+					updated?.manifest && updated.manifest.version !== record.manifest?.version
+						? `Updated ${updated.manifest.name} to v${updated.manifest.version}`
+						: 'Plugin updated';
+				notifyToast({
+					color: updated?.enabled === false ? 'orange' : 'green',
+					title: 'Extensions',
+					message:
+						updated?.enabled === false
+							? `${updateMessage}. Plugin is disabled. Select Enable to review permissions for this version.`
+							: updateMessage,
 				});
 				await reload();
-			} else {
+			} catch (err) {
 				notifyToast({
-					color: 'orange',
+					color: 'red',
 					title: 'Extensions',
-					message: `Install failed: ${result.error ?? 'unknown error'}`,
+					message: `Update failed: ${String(err)}`,
 				});
+			} finally {
+				setBusyId(null);
 			}
-		} catch (err) {
-			notifyToast({ color: 'red', title: 'Extensions', message: `Install failed: ${String(err)}` });
-		} finally {
-			setLoading(false);
-		}
-	}, [reload]);
+		},
+		[reload]
+	);
 
 	const uninstallPlugin = useCallback(
 		async (record: PluginRecord) => {
@@ -302,7 +353,7 @@ export function useExtensions(): UseExtensionsResult {
 		[]
 	);
 
-	const extensions = buildExtensions(encoreFeatures, plugins);
+	const extensions = buildExtensions(encoreFeatures, plugins, hostPlatform());
 
 	return {
 		extensions,
@@ -319,6 +370,7 @@ export function useExtensions(): UseExtensionsResult {
 		enablePluginsSubsystem,
 		togglePlugin,
 		installPlugin,
+		updatePlugin,
 		uninstallPlugin,
 		revokePlugin,
 		getGrants,

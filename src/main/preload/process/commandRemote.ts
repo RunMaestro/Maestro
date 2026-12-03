@@ -1,5 +1,8 @@
 import { ipcRenderer } from 'electron';
 import type { AgentDelegationNotice } from '../../../shared/agentDelegation';
+import type { InterruptTurnResult } from '../../../shared/turnInterrupt';
+import type { MentionRouting } from '../../../shared/crossAgentContext';
+import type { RemoteAskerContext } from '../../../shared/crossAgentTypes';
 
 /**
  * Helper to log via the main process logger.
@@ -31,10 +34,17 @@ export function createCommandRemoteApi() {
 				force?: boolean,
 				images?: string[],
 				background?: boolean,
-				receiptChannel?: string
+				mentionRouting?: MentionRouting,
+				receiptChannel?: string,
+				pianolaDispatchId?: string
 			) => void
 		): (() => void) => {
 			log('Registering onRemoteCommand listener');
+			/**
+			 * Decode legacy receipt-channel arguments and forward remote command delivery metadata.
+			 * Preserve a separate Pianola dispatch ID when provided; log synchronous callback failures
+			 * through the main-process logger.
+			 */
 			const handler = (
 				_: unknown,
 				sessionId: string,
@@ -44,8 +54,12 @@ export function createCommandRemoteApi() {
 				force?: boolean,
 				images?: string[],
 				background?: boolean,
-				receiptChannel?: string
+				mentionRouting?: MentionRouting,
+				dispatchOrReceipt?: string,
+				replyChannel?: string
 			) => {
+				const receiptChannel = replyChannel ?? dispatchOrReceipt;
+				const pianolaDispatchId = replyChannel ? dispatchOrReceipt : undefined;
 				log('Received remote:executeCommand IPC', {
 					sessionId,
 					commandPreview: command?.substring(0, 50),
@@ -54,10 +68,22 @@ export function createCommandRemoteApi() {
 					force,
 					imageCount: images?.length ?? 0,
 					background,
+					mentionRouting,
 					receiptChannel,
 				});
 				try {
-					callback(sessionId, command, inputMode, tabId, force, images, background, receiptChannel);
+					callback(
+						sessionId,
+						command,
+						inputMode,
+						tabId,
+						force,
+						images,
+						background,
+						mentionRouting,
+						receiptChannel,
+						...(pianolaDispatchId ? [pianolaDispatchId] : [])
+					);
 				} catch (error) {
 					ipcRenderer.invoke(
 						'logger:log',
@@ -77,15 +103,17 @@ export function createCommandRemoteApi() {
 		 * the command was handed to the spawn/queue logic - NOT that it finished.
 		 * `reason` names the branch that dropped it (session-not-found,
 		 * tab-not-found, session-busy, unsupported-agent, ...) so the CLI can say
-		 * why instead of reporting a meaningless `success: true`.
+		 * why instead of reporting a meaningless `success: true`. `queued` says an accepted
+		 * command waits in a hosted agent's host queue instead of running now.
 		 */
 		sendRemoteCommandReceipt: (
 			receiptChannel: string,
 			accepted: boolean,
-			reason?: string
+			reason?: string,
+			queued?: { itemId: string; position: number }
 		): void => {
-			log('Sending remote command receipt', { receiptChannel, accepted, reason });
-			ipcRenderer.send(receiptChannel, { accepted, reason });
+			log('Sending remote command receipt', { receiptChannel, accepted, reason, queued });
+			ipcRenderer.send(receiptChannel, { accepted, reason, ...(queued ? { queued } : {}) });
 		},
 
 		/**
@@ -103,7 +131,9 @@ export function createCommandRemoteApi() {
 					fromSessionId?: string;
 					fromTabId?: string;
 					withContext?: boolean;
-				},
+					sideQuestion?: boolean;
+					targetTabId?: string;
+				} & RemoteAskerContext,
 				responseChannel: string
 			) => void
 		): (() => void) => {
@@ -116,7 +146,9 @@ export function createCommandRemoteApi() {
 					fromSessionId?: string;
 					fromTabId?: string;
 					withContext?: boolean;
-				},
+					sideQuestion?: boolean;
+					targetTabId?: string;
+				} & RemoteAskerContext,
 				responseChannel: string
 			) => {
 				log('Received remote:crossAgentAsk IPC', {
@@ -207,13 +239,33 @@ export function createCommandRemoteApi() {
 		},
 
 		/**
-		 * Subscribe to remote interrupt from web interface
-		 * Forwards to desktop's handleInterrupt logic
+		 * Subscribe to remote stops (REST interrupt route, `maestro-cli interrupt`).
+		 * Forwards to `interruptTurn()`, the function the desktop Stop runs.
+		 * `tabId` narrows the stop to one tab; absent, the whole agent stops.
+		 * `responseChannel` is the reply channel main mints per request; answer it
+		 * with `sendRemoteInterruptResponse`.
 		 */
-		onRemoteInterrupt: (callback: (sessionId: string) => void): (() => void) => {
-			const handler = (_: unknown, sessionId: string) => callback(sessionId);
+		onRemoteInterrupt: (
+			callback: (sessionId: string, tabId?: string, responseChannel?: string) => void
+		): (() => void) => {
+			const handler = (_: unknown, sessionId: string, tabId?: unknown, responseChannel?: unknown) =>
+				callback(
+					sessionId,
+					typeof tabId === 'string' ? tabId : undefined,
+					typeof responseChannel === 'string' ? responseChannel : undefined
+				);
 			ipcRenderer.on('remote:interrupt', handler);
 			return () => ipcRenderer.removeListener('remote:interrupt', handler);
+		},
+
+		/** Answer a `remote:interrupt` channel with what the stop did. */
+		sendRemoteInterruptResponse: (responseChannel: string, result: InterruptTurnResult): void => {
+			log('Sending remote interrupt response', {
+				responseChannel,
+				success: result?.success,
+				wasBusy: result?.wasBusy,
+			});
+			ipcRenderer.send(responseChannel, result);
 		},
 
 		/**

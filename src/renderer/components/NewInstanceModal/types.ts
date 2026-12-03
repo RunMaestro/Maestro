@@ -1,6 +1,15 @@
 import type React from 'react';
-import type { AdditionalDirectory, AgentConfig, Session, ToolType, Theme } from '../../types';
+import type {
+	AdditionalDirectory,
+	AgentConfig,
+	AITab,
+	Session,
+	ToolType,
+	Theme,
+} from '../../types';
 import { PICKABLE_AGENT_IDS } from '../../../shared/agentMetadata';
+import type { CodexTransport } from '../../../shared/codexTransport';
+import type { HarnessControlMode } from '../../../shared/maestro-lib/providers/native-control';
 
 // Maximum character length for nudge message and new session message
 export const NUDGE_MESSAGE_MAX_LENGTH = 1000;
@@ -60,13 +69,19 @@ export interface NewInstanceModalProps {
 		retryOnTokenExhaustion?: boolean,
 		additionalDirectories?: AdditionalDirectory[],
 		/** Codex only: spend a reset credit automatically on quota exhaustion. Defaults off. */
-		codexAutoResetOnExhaustion?: boolean
+		codexAutoResetOnExhaustion?: boolean,
+		/** Codex only: which transport chat turns use. `undefined` means `exec`. */
+		codexTransport?: CodexTransport,
+		harnessControlMode?: HarnessControlMode,
+		/** Permission mode for the fresh initial tab; omitted for ordinary new agents. */
+		permissionMode?: AITab['permissionMode']
 	) => void;
 	theme: Theme;
 	existingSessions: Session[];
 	sourceSession?: Session; // Optional session to duplicate from
 	presetGroupId?: string | null; // Group to place the new agent in (ignored when duplicating - duplicate inherits source's group)
 	presetWorkingDir?: string | null; // Working directory to seed, plus a default name from its basename (ignored when duplicating - duplicate inherits source's cwd)
+	presetSshRemoteId?: string | null; // SSH remote presetWorkingDir is on (ignored when duplicating)
 }
 
 export interface EditAgentModalProps {
@@ -98,8 +113,16 @@ export interface EditAgentModalProps {
 		/** New working directory; `undefined` when the user left it unchanged. */
 		workingDirectory?: string,
 		/** Codex only: spend a reset credit automatically on quota exhaustion. Defaults off. */
-		codexAutoResetOnExhaustion?: boolean
-	) => void;
+		codexAutoResetOnExhaustion?: boolean,
+		/** Codex only: which transport chat turns use. `undefined` means `exec`. */
+		codexTransport?: CodexTransport,
+		harnessControlMode?: HarnessControlMode,
+		acceptTranslationLimitations?: boolean,
+		selectedUserResources?: string[],
+		migrationPlanId?: string,
+		/** On a provider change: convert memory and session history (opt-in) or switch plainly. */
+		convertProviderHistory?: boolean
+	) => void | Promise<void>;
 	theme: Theme;
 	session: Session | null;
 	existingSessions: Session[];
@@ -128,7 +151,6 @@ export interface NudgeMessageFieldProps {
 export interface RemotePathStatusProps {
 	theme: Theme;
 	validation: RemotePathValidationState;
-	remoteHost?: string;
 }
 
 export interface AgentPickerGridProps {
@@ -172,6 +194,8 @@ export interface AgentPickerGridProps {
 	onEnvVarValueChange: (agentId: string, key: string, value: string) => void;
 	onEnvVarRemove: (agentId: string, key: string) => void;
 	onEnvVarAdd: (agentId: string) => void;
+	/** Replace an agent's variables whole (Advanced `.env` mode). */
+	onEnvVarsReplace: (agentId: string, vars: Record<string, string>) => void;
 	onConfigChange: (agentId: string, key: string, value: any) => void;
 	onConfigBlur: (agentId: string, key: string, value: any) => void;
 	onRefreshModels: (agentId: string) => void;
@@ -183,4 +207,10 @@ export interface AgentPickerGridProps {
 	/** Codex automatic usage resets, per agent id. Defaults off when absent. */
 	codexAutoResetByAgent?: Record<string, boolean>;
 	onCodexAutoResetChange?: (agentId: string, value: boolean) => void;
+	/** Codex transport, per agent id. Absent means the default (app-server). */
+	codexTransportByAgent?: Partial<Record<string, CodexTransport>>;
+	onCodexTransportChange?: (agentId: string, value: CodexTransport) => void;
+	/** Native protocol mode, per agent id. Defaults to current. */
+	harnessControlModeByAgent?: Record<string, HarnessControlMode>;
+	onHarnessControlModeChange?: (agentId: string, value: HarnessControlMode) => void;
 }

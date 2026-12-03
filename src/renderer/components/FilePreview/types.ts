@@ -58,8 +58,27 @@ export interface FilePreviewProps {
 	 * dashboards, but the full webview can.
 	 */
 	onOpenInBrowser?: () => void;
+	/**
+	 * "Send to Agent" on an editor selection: opens the Send-to-Agent modal with
+	 * the passage (path, line range, and the text in a code fence).
+	 * `sourceName` labels it there, e.g. `app.ts:12-30`.
+	 */
+	onSendSelectionToAgent?: (text: string, sourceName: string) => void;
+	/** "Quote in Message" on an editor selection: quotes it into the agent's composer. */
+	onQuoteSelection?: (text: string) => void;
+	/**
+	 * The agent this file tab belongs to. Turns on line review comments
+	 * ("Comment on line" on the right-click menu, the Review tray): the review
+	 * is sent to this agent. Omit to leave the preview without them.
+	 */
+	reviewSessionId?: string;
 	/** SSH remote ID for remote file operations */
 	sshRemoteId?: string;
+	/**
+	 * The agent that owns the file. Dataview blocks need it to pick the vault
+	 * root and host (D7); without it the preview renders them as plain code.
+	 */
+	sessionId?: string;
 	/** Current edit content (used for file tab persistence) - if provided, overrides internal state */
 	externalEditContent?: string;
 	/** Callback when edit content changes (used for file tab persistence) */
@@ -101,6 +120,13 @@ export interface FilePreviewProps {
 	/** Called after FilePreview has scrolled to pendingScrollToLine so the
 	 *  caller can clear it (otherwise we'd re-jump every render). */
 	onPendingScrollToLineConsumed?: () => void;
+	/**
+	 * Whether the floating controls over the content (font zoom, Table of
+	 * Contents) are drawn. Defaults to true. A tiled pane passes its focus state
+	 * so only the focused document shows them and the background tiles stay
+	 * clean; the controls come back the moment the pane takes focus.
+	 */
+	showFloatingControls?: boolean;
 }
 
 export interface FilePreviewHandle {

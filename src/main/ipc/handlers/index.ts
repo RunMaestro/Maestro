@@ -35,12 +35,7 @@ import { registerDebugHandlers, DebugHandlerDependencies } from './debug';
 import { registerSpeckitHandlers } from './speckit';
 import { registerOpenSpecHandlers } from './openspec';
 import { registerBmadHandlers } from './bmad';
-import {
-	registerContextHandlers,
-	ContextHandlerDependencies,
-	cleanupAllGroomingSessions,
-	getActiveGroomingSessionCount,
-} from './context';
+import { registerContextHandlers, ContextHandlerDependencies } from './context';
 import { registerMarketplaceHandlers, MarketplaceHandlerDependencies } from './marketplace';
 import { registerStatsHandlers, StatsHandlerDependencies } from './stats';
 import { registerCueStatsHandlers, CueStatsHandlerDependencies } from './cue-stats';
@@ -53,8 +48,14 @@ import {
 } from '../../cue/stats/cue-stats-query';
 import { registerDocumentGraphHandlers, DocumentGraphHandlerDependencies } from './documentGraph';
 import { registerSshRemoteHandlers, SshRemoteHandlerDependencies } from './ssh-remote';
-import { registerFilesystemHandlers } from './filesystem';
+import {
+	flushRemoteCopyWriteBack,
+	pendingRemoteCopyWrites,
+	registerFilesystemHandlers,
+} from './filesystem';
 import { registerParquetHandlers } from './parquet';
+import { registerSqliteHandlers } from './sqlite';
+import { registerCodexVisualizationHandlers } from './codexVisualization';
 import { registerAttachmentsHandlers, AttachmentsHandlerDependencies } from './attachments';
 import {
 	registerWebHandlers,
@@ -64,26 +65,36 @@ import {
 	WebHandlerDependencies,
 } from './web';
 import { registerWebLoginHandlers } from './webLogin';
+import { registerComputerHistoryHandlers } from './computerHistory';
+import { registerFederationHandlers } from './federation';
+import { registerMaestroRunHandlers } from './maestroRun';
+import { registerDataviewHandlers, DataviewHandlerDependencies } from './dataview';
+import { registerPromptLinkHandlers } from './promptLinks';
 import { registerLeaderboardHandlers, LeaderboardHandlerDependencies } from './leaderboard';
+import { registerNotificationHistoryHandlers } from './notification-history';
 import { registerNotificationsHandlers } from './notifications';
 import { registerSymphonyHandlers, SymphonyHandlerDependencies } from './symphony';
 import { registerAgentErrorHandlers } from './agent-error';
 import { registerTabNamingHandlers, TabNamingHandlerDependencies } from './tabNaming';
 import { registerAiCommandHandlers } from './aiCommand';
+import { registerSideQuestionHandlers } from './sideQuestion';
 import { registerDirectorNotesHandlers, DirectorNotesHandlerDependencies } from './director-notes';
 import { registerCrossAgentHandlers } from './cross-agent';
 import { registerCueHandlers, CueHandlerDependencies } from './cue';
 import { registerCueBackupHandlers } from './cue-backup';
+import { registerCueBundleHandlers } from './cue-bundle';
 import { registerPianolaHandlers, PianolaHandlerDependencies } from './pianola';
 import { registerPluginsHandlers, PluginsHandlerDependencies } from './plugins';
 import { registerWakatimeHandlers } from './wakatime';
 import { registerCoworkingHandlers } from './coworking';
 import { registerBrowserSessionHandlers } from './browser-session';
+import { registerCotExportHandlers } from './cot-export';
 import { registerFeedbackHandlers } from './feedback';
 import { registerMaestroCliHandlers } from './maestro-cli';
 import { registerPromptsHandlers } from './prompts';
 import { registerMemoryHandlers } from './memory';
 import { registerTabsHandlers } from './tabs';
+import { registerJourneyHandlers } from './journey';
 import { registerContextTimelineHandlers } from './context-timeline';
 import { registerAgentRunHandlers } from './agent-run';
 import {
@@ -100,6 +111,7 @@ import type { WindowManager } from '../../app-lifecycle/window-manager';
 import { tunnelManager as tunnelManagerInstance } from '../../tunnel-manager';
 import { createSafeSend } from '../../utils/safe-send';
 import { getSshRemoteById } from '../../stores/getters';
+import { MAX_ENTRIES_PER_SESSION } from '../../../shared/history';
 
 // Type for tunnel manager instance
 type TunnelManagerType = typeof tunnelManagerInstance;
@@ -122,7 +134,7 @@ export { registerDebugHandlers };
 export { registerSpeckitHandlers };
 export { registerOpenSpecHandlers };
 export { registerBmadHandlers };
-export { registerContextHandlers, cleanupAllGroomingSessions, getActiveGroomingSessionCount };
+export { registerContextHandlers };
 export { registerMarketplaceHandlers };
 export type { MarketplaceHandlerDependencies };
 export { registerStatsHandlers };
@@ -130,8 +142,10 @@ export { registerCueStatsHandlers };
 export type { CueStatsHandlerDependencies };
 export { registerDocumentGraphHandlers };
 export { registerSshRemoteHandlers };
-export { registerFilesystemHandlers };
+export { registerFilesystemHandlers, flushRemoteCopyWriteBack, pendingRemoteCopyWrites };
 export { registerParquetHandlers };
+export { registerSqliteHandlers };
+export { registerCodexVisualizationHandlers };
 export { registerAttachmentsHandlers };
 export type { AttachmentsHandlerDependencies };
 export {
@@ -142,19 +156,27 @@ export {
 };
 export type { WebHandlerDependencies };
 export { registerWebLoginHandlers };
+export { registerComputerHistoryHandlers };
+export { registerFederationHandlers };
+export { registerMaestroRunHandlers };
+export { registerDataviewHandlers };
+export type { DataviewHandlerDependencies };
+export { registerPromptLinkHandlers };
 export { registerLeaderboardHandlers };
 export type { LeaderboardHandlerDependencies };
-export { registerNotificationsHandlers };
+export { registerNotificationsHandlers, registerNotificationHistoryHandlers };
 export { registerSymphonyHandlers };
 export { registerAgentErrorHandlers };
 export { registerTabNamingHandlers };
 export { registerAiCommandHandlers };
+export { registerSideQuestionHandlers };
 export type { TabNamingHandlerDependencies };
 export { registerDirectorNotesHandlers };
 export type { DirectorNotesHandlerDependencies };
 export { registerCueHandlers };
 export type { CueHandlerDependencies };
 export { registerCueBackupHandlers };
+export { registerCueBundleHandlers };
 export { registerPianolaHandlers };
 export type { PianolaHandlerDependencies };
 export { registerPluginsHandlers };
@@ -162,11 +184,14 @@ export type { PluginsHandlerDependencies };
 export { registerWakatimeHandlers };
 export { registerCoworkingHandlers };
 export { registerBrowserSessionHandlers };
+// Registered from setupIpcHandlers() only. See the header of ./cot-export.ts.
+export { registerCotExportHandlers };
 export { registerFeedbackHandlers };
 export { registerMaestroCliHandlers };
 export { registerPromptsHandlers };
 export { registerMemoryHandlers };
 export { registerTabsHandlers };
+export { registerJourneyHandlers };
 export { registerContextTimelineHandlers };
 export { registerAgentRunHandlers };
 export { registerWindowsHandlers };
@@ -245,7 +270,7 @@ export function registerAllHandlers(deps: HandlerDependencies): void {
 		);
 	registerHistoryHandlers({
 		safeSend: createSafeSend(() => BrowserWindow.getAllWindows()),
-		getMaxEntries: () => deps.settingsStore.get('maxLogBuffer', 5000) as number,
+		getMaxEntries: () => deps.settingsStore.get('maxLogBuffer', MAX_ENTRIES_PER_SESSION) as number,
 		getSshRemoteById,
 		getSessionById: (id: string) => readSessionRecords().find((s) => s.id === id),
 		getAllSessions: readSessionRecords,
@@ -257,10 +282,14 @@ export function registerAllHandlers(deps: HandlerDependencies): void {
 	});
 	registerAgentsHandlers({
 		getAgentDetector: deps.getAgentDetector,
+		getProcessManager: deps.getProcessManager,
 		agentConfigsStore: deps.agentConfigsStore,
 		settingsStore: deps.settingsStore,
+		sessionsStore: deps.sessionsStore,
 	});
 	registerProcessHandlers({
+		groupsStore: deps.groupsStore,
+		getWebServer: deps.getWebServer,
 		getProcessManager: deps.getProcessManager,
 		getAgentDetector: deps.getAgentDetector,
 		agentConfigsStore: deps.agentConfigsStore,
@@ -280,8 +309,6 @@ export function registerAllHandlers(deps: HandlerDependencies): void {
 		getMainWindow: deps.getMainWindow,
 		app: deps.app,
 		settingsStore: deps.settingsStore,
-		tunnelManager: deps.tunnelManager,
-		getWebServer: deps.getWebServer,
 	});
 	registerClaudeHandlers({
 		claudeSessionOriginsStore: deps.claudeSessionOriginsStore,
@@ -323,7 +350,6 @@ export function registerAllHandlers(deps: HandlerDependencies): void {
 	});
 	// Register stats handlers for usage tracking
 	registerStatsHandlers({
-		getMainWindow: deps.getMainWindow,
 		settingsStore: deps.settingsStore,
 	});
 	// Register Cue Stats handlers for the Cue Dashboard aggregation query
@@ -342,6 +368,7 @@ export function registerAllHandlers(deps: HandlerDependencies): void {
 	// Register filesystem handlers (no dependencies needed - uses stores directly)
 	registerFilesystemHandlers();
 	registerParquetHandlers();
+	registerSqliteHandlers();
 	// Register attachments handlers
 	registerAttachmentsHandlers({
 		app: deps.app,
@@ -351,6 +378,7 @@ export function registerAllHandlers(deps: HandlerDependencies): void {
 		app: deps.app,
 		settingsStore: deps.settingsStore,
 	});
+	registerNotificationHistoryHandlers();
 	// Register notification handlers (OS notifications and TTS). The window
 	// registry getter lets a notification click focus the window that owns the
 	// completing agent rather than always the primary window (multi-window).
@@ -392,9 +420,14 @@ export function registerAllHandlers(deps: HandlerDependencies): void {
 	registerCueBackupHandlers({
 		sessionsStore: deps.sessionsStore,
 	});
+	// Cue bundles - export / import pipelines and agents (Export Agent and Import Agent modals)
+	registerCueBundleHandlers({
+		sessionsStore: deps.sessionsStore,
+		getMainWindow: deps.getMainWindow,
+	});
 	// Register Core Prompts handlers (no dependencies needed)
 	registerPromptsHandlers();
-	// Register project Memory handlers (Claude Code per-project memory viewer)
+	// Register agent Memory handlers (Claude Code per project, Codex per account)
 	registerMemoryHandlers();
 	// Register tab lifecycle handlers (renderer -> main tab-close notification)
 	registerTabsHandlers();
@@ -406,7 +439,10 @@ export function registerAllHandlers(deps: HandlerDependencies): void {
 		settingsStore: deps.settingsStore,
 	});
 	// Register Coworking handlers (per-agent MCP installer + terminal registry sync)
-	registerCoworkingHandlers({ getMainWindow: deps.getMainWindow });
+	registerCoworkingHandlers({
+		getMainWindow: deps.getMainWindow,
+		settingsStore: deps.settingsStore,
+	});
 	// Register Browser Session handlers (clear per-partition browsing data)
 	registerBrowserSessionHandlers();
 	// Register multi-window handlers (windows:* channel surface). The registry

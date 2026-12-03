@@ -15,6 +15,8 @@
  */
 
 import type { StoredSession } from './types';
+import type { SessionRuntimeSnapshot } from '../../shared/sessionTranscript';
+import { unloadedFileTreeState } from '../../shared/fileTreeCache';
 import {
 	MAX_PERSISTED_AI_COMMAND_HISTORY,
 	MAX_PERSISTED_SESSION_LOGS,
@@ -30,6 +32,7 @@ export interface DeferredContentPayload {
 	shellLogs?: unknown[];
 	agentCommands?: unknown[];
 	aiCommandHistory?: string[];
+	transcriptSnapshots?: SessionRuntimeSnapshot[];
 }
 
 /**
@@ -64,7 +67,7 @@ function mapStoredAiTabs(
 }
 
 /** Find an AI tab by id, whether it is open or parked in a snooze. */
-function findStoredAiTab(session: StoredSession, tabId: string): StoredAiTab | undefined {
+export function findStoredAiTab(session: StoredSession, tabId: string): StoredAiTab | undefined {
 	const open = (session.aiTabs as StoredAiTab[] | undefined)?.find((tab) => tab.id === tabId);
 	if (open) return open;
 	for (const entry of session.snoozedTabs ?? []) {
@@ -102,8 +105,18 @@ export function projectWebSession(session: StoredSession): StoredSession {
 		}
 		createdAt = earliest === Infinity ? Date.now() : earliest;
 	}
+	// Closed-tab stacks belong to each client: a browser keeps its own in memory
+	// and never sees or writes the host's.
+	const {
+		closedTabHistory: _closedTabHistory,
+		unifiedClosedTabHistory: _unifiedClosedTabHistory,
+		...withoutClosedTabs
+	} = projected;
 	return {
-		...projected,
+		...withoutClosedTabs,
+		// The browser scans its own tree on activation; a stored one is megabytes
+		// a phone would download, and a write that kept it is not this read's fault.
+		...unloadedFileTreeState(),
 		createdAt,
 		aiLogs: [],
 		shellLogs: [],

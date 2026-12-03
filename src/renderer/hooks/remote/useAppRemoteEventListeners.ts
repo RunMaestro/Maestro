@@ -1,3 +1,7 @@
+import {
+	requestProviderTranslation,
+	switchProviderWithoutConversion,
+} from '../../services/providerTranslation';
 /**
  * useAppRemoteEventListeners.ts
  *
@@ -10,11 +14,19 @@
 import React from 'react';
 import { useEventListener } from '../utils/useEventListener';
 import { generateId } from '../../utils/ids';
+import { withFileTreeRoot } from '../../utils/fileTreeRoot';
 import { useSessionStore, selectSessionById } from '../../stores/sessionStore';
 import { useSettingsStore } from '../../stores/settingsStore';
-import { PLAYBOOKS_DIR } from '../../../shared/maestro-paths';
+import { buildNewAgentRecord, newAgentClaudeInteractive } from '../../../shared/newAgentRecord';
 import { asThinkingMode } from '../../../shared/types';
-import type { MediaOpenMode } from '../../../shared/mediaTypes';
+import { resolveAutoRunDocumentNames } from '../../../shared/autoRunDocumentPaths';
+import {
+	getRemoteMediaKind,
+	getRemoteMediaName,
+	isRemoteMediaUrl,
+	type MediaOpenMode,
+} from '../../../shared/mediaTypes';
+import { useMediaPlaybackStore } from '../../stores/mediaPlaybackStore';
 import { getBrowserTabPartition } from '../../utils/browserTabPersistence';
 import { insertAfterActiveInUnifiedTabOrder } from '../../utils/unifiedTabOrderUtils';
 import {
@@ -24,7 +36,8 @@ import {
 	getTerminalTabDisplayName,
 	getTerminalSessionId,
 } from '../../utils/terminalTabHelpers';
-import type { Session, AITab, ToolType, Group, BatchRunConfig, BrowserTab } from '../../types';
+import type { AdditionalDirectory, Session, ToolType, Group, BatchRunConfig } from '../../types';
+import type { BrowserTab } from '../../../shared/browserPage';
 import { logger } from '../../utils/logger';
 import { FILE_TREE_REFRESH_EVENT } from '../../utils/fileTreeRefresh';
 import {
@@ -32,7 +45,7 @@ import {
 	workingDirectoryChangeBlocker,
 } from '../../utils/agentWorkingDirectory';
 import { spawnPtyForTab } from '../../services/terminalSpawn';
-import { useTabStore } from '../../stores/tabStore';
+import { readPathForOpen, revealPathInFileTree } from '../../services/fileTreeReveal';
 import {
 	createTabPidChangeHandler,
 	createTabStateChangeHandler,
@@ -41,12 +54,16 @@ import { captureException, captureMessage } from '../../utils/sentry';
 import { DEFAULT_BATCH_PROMPT } from '../batch/batchUtils';
 import { gitService } from '../../services/git';
 import { spawnWorktreeAgentAndDispatch } from '../../utils/worktreeSpawn';
+import { resolveAutoRunDispatchTarget } from '../../services/autoRunDispatchTarget';
 import { notifyToast } from '../../stores/notificationStore';
 import { reserveGoalRunLaunch, releaseGoalRunLaunch, waitForGoalRunStart } from './goalRunLaunch';
+import { killAgentAiProcesses } from '../../services/process';
 import {
 	canCreateGroupInside,
 	canSetGroupParent,
 	removeGroupAndPromoteChildren,
+	setGroupCollapsed,
+	setGroupHidden,
 	setGroupParent,
 } from '../../../shared/groupHierarchy';
 import {
@@ -54,28 +71,42 @@ import {
 	validateGroupUpdate,
 	type GroupUpdateRequest,
 } from '../../../shared/groupAppearance';
+import { isCodexTransport } from '../../../shared/codexTransport';
+import { isHarnessControlMode } from '../../../shared/maestro-lib/providers/native-control';
+import { TAB_EDITABLE_KEYS, withAgentInGroup } from '../../../shared/maestro-lib/agents/rules';
+import { setTabThinkingMode } from '../../services/tabThinkingMode';
+import { starHostedTab, updateHostedTab } from '../../services/hostedTurns';
+import { liftBusyReason, readLiftedTo } from '../../../shared/maestro-lib/agents/lift-pointer';
+import {
+	readReturnedFromHost,
+	returnRestoreRefusal,
+	withReturnedFromHost,
+} from '../../../shared/maestro-lib/agents/lift-return-record';
+import {
+	TAB_CONTEXT_OP_EVENT,
+	runRemoteTabContextOp,
+	type TabContextOpEventDetail,
+	type TabContextOpHandlers,
+} from '../../services/tabContextOps';
+
+/**
+ * True when `autorun:listDocs` failed because the folder itself is missing,
+ * not a folder, or not readable. The IPC wrapper flattens the error to a
+ * string (`Error: ENOENT: no such file or directory, stat '...'`), so match on
+ * the errno code and the handler's own "Path is not a directory".
+ */
+export function isUnreadableFolderError(error: string | undefined): boolean {
+	return (
+		typeof error === 'string' &&
+		/\b(?:ENOENT|ENOTDIR|EACCES|EPERM)\b|Path is not a directory/.test(error)
+	);
+}
 
 // ============================================================================
 // Group update helpers
 // ============================================================================
 
-/**
- * Write the group list straight to disk and wait for it.
- *
- * The store's own persistence runs from a React effect, so it lands after this
- * listener has already answered the caller. A CLI that verifies its write by
- * reading `maestro-groups.json` back would then see the pre-update list and
- * report a false mismatch. Flushing before responding makes the readback
- * deterministic; the effect's later write is the same data and is idempotent.
- * Same reasoning as the remote session-rename handler above.
- */
-async function flushGroupsToDisk(groups: Group[]): Promise<void> {
-	try {
-		await window.maestro.groups.setAll(groups);
-	} catch (error) {
-		logger.error('[Remote] Failed to persist group change:', undefined, error);
-	}
-}
+import { flushGroupsToDisk } from '../../services/groupPersistence';
 
 /**
  * Apply a validated update to one group. Pure so the ordering rules are
@@ -94,6 +125,12 @@ function applyGroupUpdate(
 		next = setGroupParent(next, groupId, request.parentGroupId);
 	} else if (clear.has('parent')) {
 		next = setGroupParent(next, groupId, undefined);
+	}
+	if (request.hidden !== undefined) {
+		next = setGroupHidden(next, groupId, request.hidden);
+	}
+	if (request.collapsed !== undefined) {
+		next = setGroupCollapsed(next, groupId, request.collapsed);
 	}
 
 	return next.map((group) => {
@@ -156,6 +193,8 @@ export interface UseAppRemoteEventListenersDeps {
 	skipCurrentDocument: (sessionId: string) => void;
 	/** Abort a paused-on-error batch run entirely */
 	abortBatchOnError: (sessionId: string) => void;
+	/** The AI tab overlay menu's Context handlers (Compact, Merge Into, Send to Agent). */
+	tabContextOps: TabContextOpHandlers;
 }
 
 // ============================================================================
@@ -176,6 +215,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 		resumeAfterError,
 		skipCurrentDocument,
 		abortBatchOnError,
+		tabContextOps,
 	} = deps;
 
 	/**
@@ -195,6 +235,27 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 		logger.info('[Remote] active agent switched', undefined, { origin, sessionId });
 		setActiveSessionId(sessionId);
 	};
+
+	// --- Context: Compact / Merge Into / Send to Agent ---
+
+	// `maestro-cli tab compact|merge|transfer`, forwarded by useRemoteIntegration.
+	// Runs the overlay menu's own handlers and answers every path, a thrown
+	// handler included, so the CLI never waits out its timeout.
+	useEventListener(TAB_CONTEXT_OP_EVENT, (e: Event) => {
+		const { request, reply } = (e as CustomEvent<TabContextOpEventDetail>).detail;
+		runRemoteTabContextOp(request, tabContextOps)
+			.then(reply)
+			.catch((error: unknown) => {
+				captureException(error, {
+					extra: { event: TAB_CONTEXT_OP_EVENT, op: request.op, sessionId: request.sessionId },
+				});
+				reply({
+					success: false,
+					error: error instanceof Error ? error.message : String(error),
+					sessionId: request.sessionId,
+				});
+			});
+	});
 
 	// --- File Operations ---
 
@@ -230,6 +291,23 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			logger.error('[Remote] Session not found for openFileTab:', undefined, sessionId);
 			return;
 		}
+		// An http(s) URL is remote media (`maestro-cli open-file <url>`). There is
+		// no file to read and no preview tab to make, so it goes straight to the
+		// player. No agent switch either: the player is app-wide, so the agent the
+		// URL was filed under is not somewhere the user needs to be.
+		if (isRemoteMediaUrl(filePath)) {
+			const request = {
+				path: filePath,
+				name: getRemoteMediaName(filePath),
+				kind: getRemoteMediaKind(filePath),
+				sessionId: session.id,
+				sessionName: session.name,
+			};
+			const store = useMediaPlaybackStore.getState();
+			if (mediaMode === 'queue') store.enqueueMedia([request]);
+			else store.openMedia(request);
+			return;
+		}
 		const sshRemoteId =
 			session.sshRemoteId || session.sessionSshRemoteConfig?.remoteId || undefined;
 		// Three distinct outcomes, because `--no-switch` and `--background` are
@@ -250,13 +328,20 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			switchActiveSession(sessionId, 'open-file');
 		}
 		try {
-			const [content, stat] = await Promise.all([
-				window.maestro.fs.readFile(filePath, sshRemoteId),
-				window.maestro.fs.stat(filePath, sshRemoteId).catch(() => null),
-			]);
-			if (content !== null) {
+			const target = await readPathForOpen(filePath, sshRemoteId);
+			if (target?.kind === 'directory') {
+				// `maestro-cli open-file <folder>` reveals it in the Files panel, the
+				// same thing clicking a folder link in the chat does. Focus follows
+				// the agent switch: a background or --no-switch open stays put.
+				const focus = !background && switchToAgent !== false;
+				if (!revealPathInFileTree(sessionId, filePath, { focus })) {
+					logger.error('[Remote] Folder is outside the agent file tree:', undefined, filePath);
+				}
+				return;
+			}
+			if (target) {
+				const { content, lastModified } = target;
 				const filename = filePath.split(/[\\/]/).pop() || filePath;
-				const lastModified = stat?.modifiedAt ? new Date(stat.modifiedAt).getTime() : undefined;
 				handleOpenFileTab(
 					{
 						path: filePath,
@@ -387,7 +472,13 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 	useEventListener('maestro:openTerminalTab', (e: Event) => {
 		const { sessionId, config, responseChannel, background } = (e as CustomEvent).detail as {
 			sessionId: string;
-			config: { cwd?: string; shell?: string; name?: string | null; command?: string };
+			config: {
+				cwd?: string;
+				shell?: string;
+				name?: string | null;
+				command?: string;
+				inputRequired?: boolean;
+			};
 			responseChannel?: string;
 			background?: boolean;
 		};
@@ -437,29 +528,43 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 		// usable immediately no matter which agent is on screen.
 		//
 		// Safe to call unconditionally: the spawn dedupes in-flight calls by process
-		// id, and once the PID lands TerminalView's own `pid !== 0` check stops it
-		// spawning a second one when it later mounts.
+		// id, and the runtime initialization marker stops TerminalView spawning
+		// a second one when it later mounts, including ConPTY with PID 0.
 		const sessionForSpawn = selectSessionById(sessionId)(useSessionStore.getState());
 		if (sessionForSpawn) {
 			void spawnPtyForTab({
 				session: sessionForSpawn,
 				tab,
-				onPid: createTabPidChangeHandler(sessionId),
-				onSpawnFailure: (tabId, isPersistent, message) => {
+				onPid: (tabId, pid) => {
+					createTabPidChangeHandler(sessionId)(tabId, pid);
+					if (config?.inputRequired) {
+						const currentSession = selectSessionById(sessionId)(useSessionStore.getState());
+						const currentIndex =
+							currentSession?.terminalTabs?.findIndex((item) => item.id === tabId) ?? -1;
+						if (!currentSession || currentIndex < 0) return;
+						const currentTab = currentSession.terminalTabs![currentIndex];
+						const tabName = getTerminalTabDisplayName(currentTab, currentIndex);
+						notifyToast({
+							color: 'yellow',
+							title: 'Terminal needs your input',
+							message: 'Your input is needed.',
+							project: currentSession.name,
+							tabName,
+							sessionId,
+							clickAction: { kind: 'open-terminal', sessionId, tabRef: tab.id },
+						});
+					}
+				},
+				onSpawnFailure: (tabId, message) => {
 					// No xterm to write into from here, so report through the store and a
-					// toast. Persistent tabs stay as restartable husks exactly as they do
-					// on the view path; scratch tabs are closed.
+					// toast. The tab stays as a restartable exited tab in every mode, exactly
+					// as it does on the view path.
 					logger.warn('Background terminal PTY spawn failed', 'RemoteEvents', {
 						sessionId,
 						tabId,
-						isPersistent,
 						message,
 					});
-					if (isPersistent) {
-						createTabStateChangeHandler(sessionId)(tabId, 'exited');
-					} else {
-						useTabStore.getState().closeTerminalTab(tabId, 'spawn-failure');
-					}
+					createTabStateChangeHandler(sessionId)(tabId, 'exited');
 					notifyToast({ type: 'error', title: 'Failed to start terminal', message });
 				},
 			});
@@ -512,27 +617,28 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 
 		// The PTY lives in the main process and outlives its React view, so a
 		// write lands even when the owning agent is not on screen. A tab that was
-		// never rendered has no PTY at all though (pid 0), and only the ACTIVE
+		// never initialized has no PTY at all, and only the ACTIVE
 		// session has a live TerminalView that would spawn one. Waiting for a
 		// background agent would stall until the timeout for a shell that is
 		// never coming, so wait only when it can actually arrive - and never
 		// switch agents to force it, since that would yank the screen away to
 		// service a background command.
-		let pid = tab.pid;
-		if (pid === 0 && tab.state !== 'exited') {
+		let initialized = tab.ptyInitialized || tab.pid !== 0;
+		if (!initialized && tab.state !== 'exited') {
 			const isActiveSession = useSessionStore.getState().activeSessionId === owner.id;
 			if (isActiveSession) {
 				const deadline = Date.now() + 4000;
-				while (pid === 0 && Date.now() < deadline) {
+				while (!initialized && Date.now() < deadline) {
 					await new Promise((resolve) => setTimeout(resolve, 100));
-					pid =
-						(sessionsRef.current.find((s) => s.id === owner.id)?.terminalTabs || []).find(
-							(t) => t.id === tab.id
-						)?.pid ?? 0;
+					const current = (
+						sessionsRef.current.find((s) => s.id === owner.id)?.terminalTabs || []
+					).find((t) => t.id === tab.id);
+					initialized = !!current && (current.ptyInitialized || current.pid !== 0);
+					if (current?.state === 'exited') break;
 				}
 			}
 		}
-		if (pid === 0) {
+		if (!initialized || tab.state === 'exited') {
 			ack(false, {
 				error:
 					tab.state === 'exited'
@@ -659,10 +765,15 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			// silently repoint the session at an unreadable folder and the caller
 			// gets a false-positive `{ success: true }`.
 			if (!listResult?.success) {
-				captureMessage('AutoRun listDocs returned failure', {
-					level: 'error',
-					extra: { sessionId, folderPath, responseChannel, sshRemoteId, listResult },
-				});
+				// A folder the caller named that is missing, not a folder, or not
+				// readable is their input, and the error goes straight back to
+				// them below. Only report a failure we cannot explain (MAESTRO-15D).
+				if (!isUnreadableFolderError(listResult?.error)) {
+					captureMessage('AutoRun listDocs returned failure', {
+						level: 'error',
+						extra: { sessionId, folderPath, responseChannel, sshRemoteId, listResult },
+					});
+				}
 				window.maestro.process.sendRemoteSetAutoRunFolderResponse(responseChannel, {
 					success: false,
 					error: listResult?.error || `Could not read folder ${folderPath}`,
@@ -728,11 +839,39 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				return;
 			}
 
+			// Saved playbooks and launched runs both name documents relative to the
+			// Auto Run folder without `.md`, which is what every runner joins back
+			// to a path. The CLI and Cue send absolute `.md` paths, so both cases
+			// convert them here and refuse a document outside the folder by name.
+			let folderRelativeDocuments: Array<{ filename: string; resetOnCompletion?: boolean }> = [];
+			if (config.saveAsPlaybook || config.launch) {
+				const folderPath = session.autoRunFolderPath;
+				if (!folderPath) {
+					window.maestro.process.sendRemoteConfigureAutoRunResponse(responseChannel, {
+						success: false,
+						error: 'No Auto Run folder configured for this session',
+					});
+					return;
+				}
+				const resolved = resolveAutoRunDocumentNames(config.documents || [], folderPath);
+				if ('error' in resolved) {
+					window.maestro.process.sendRemoteConfigureAutoRunResponse(responseChannel, {
+						success: false,
+						error: resolved.error,
+					});
+					return;
+				}
+				folderRelativeDocuments = resolved.documents;
+			}
+
 			// Case 1: Save as playbook
 			if (config.saveAsPlaybook) {
 				const result = await window.maestro.playbooks.create(sessionId, {
 					name: config.saveAsPlaybook,
-					documents: config.documents || [],
+					documents: folderRelativeDocuments.map((doc) => ({
+						filename: doc.filename,
+						resetOnCompletion: doc.resetOnCompletion || false,
+					})),
 					loopEnabled: config.loopEnabled || false,
 					maxLoops: config.maxLoops,
 					prompt: config.prompt || '',
@@ -747,43 +886,13 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 
 			// Case 2: Launch auto-run immediately
 			if (config.launch) {
-				const folderPath = session.autoRunFolderPath;
-				if (!folderPath) {
-					window.maestro.process.sendRemoteConfigureAutoRunResponse(responseChannel, {
-						success: false,
-						error: 'No Auto Run folder configured for this session',
-					});
-					return;
-				}
-
-				const documents = (config.documents || []).map(
-					(doc: { filename: string; resetOnCompletion?: boolean }) => {
-						// Compute path relative to the session's autoRunFolderPath.
-						// CLI sends full absolute paths (e.g., "/path/to/Auto Run Docs/subdir/temp.md")
-						// but the batch processor expects the path relative to folderPath without .md
-						// (e.g., "subdir/temp").
-						let name = doc.filename.replace(/\.md$/i, '');
-						// Normalize separators to forward slash for comparison
-						const normalized = name.replace(/\\/g, '/');
-						const normalizedFolder = (folderPath || '').replace(/\\/g, '/');
-						// Case-insensitive prefix check for cross-platform compatibility (Windows drive letters)
-						const normalizedLower = normalized.toLowerCase();
-						const folderLower = normalizedFolder.toLowerCase();
-						if (normalizedFolder && normalizedLower.startsWith(folderLower + '/')) {
-							name = normalized.substring(normalizedFolder.length + 1);
-						} else {
-							// Fallback for paths not under folderPath: use basename only
-							const lastSlash = Math.max(name.lastIndexOf('/'), name.lastIndexOf('\\'));
-							if (lastSlash >= 0) name = name.substring(lastSlash + 1);
-						}
-						return {
-							id: generateId(),
-							filename: name,
-							resetOnCompletion: doc.resetOnCompletion || false,
-							isDuplicate: false,
-						};
-					}
-				);
+				const folderPath = session.autoRunFolderPath as string;
+				const documents = folderRelativeDocuments.map((doc) => ({
+					id: generateId(),
+					filename: doc.filename,
+					resetOnCompletion: doc.resetOnCompletion || false,
+					isDuplicate: false,
+				}));
 
 				if (documents.length === 0) {
 					window.maestro.process.sendRemoteConfigureAutoRunResponse(responseChannel, {
@@ -792,10 +901,6 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 					});
 					return;
 				}
-
-				// Capture whether the launch enables worktree dispatch - used below to
-				// decide whether to spawn a child session via the desktop helper.
-				const worktreeEnabled = Boolean(config.worktree?.enabled);
 
 				// CLI/web callers omit prompt → fall back to the default Auto Run prompt
 				// template (autorun-default.md), matching what BatchRunnerModal does for
@@ -809,10 +914,10 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				// (e.g. "Cue Dashboard") and a path computed before sanitization, both
 				// of which can drift from what spawnWorktreeAgentAndDispatch actually
 				// resolves on disk (sanitized branch, or an existingPath returned by
-				// `git worktree add` when the branch already had a worktree). The spawn
-				// helper writes the resolved values back into config.worktree when
-				// createPROnCompletion is true; we mirror that result onto batchConfig
-				// below so PR creation downstream sees the correct path/branch.
+				// `git worktree add` when the branch already had a worktree). The
+				// resolver below writes the resolved values onto batchConfig.worktree
+				// when a pull request was asked for, so PR creation downstream sees
+				// the correct path/branch.
 				// Per-run model/effort override (CLI `--model` / `--effort`). Spread
 				// only when set so an omitted flag never serializes as an empty string,
 				// which would pin the run to a nonexistent model instead of falling
@@ -825,95 +930,64 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 					...(config.model && { model: config.model }),
 					...(config.effort && { effort: config.effort }),
 					...(config.ignoreModelHints && { ignoreModelHints: true }),
+					// Only the non-default is forwarded; `task` is what the batch
+					// processor does when the field is absent.
+					...(config.taskSelectionMode === 'document' && {
+						taskSelectionMode: 'document' as const,
+					}),
+					// Auto-resume: absent means the documented default, so each field
+					// is forwarded only when the caller actually chose it.
+					...(config.autoResumeOnError === false && { autoResumeOnError: false }),
+					...(typeof config.autoResumeAfterMin === 'number' && {
+						autoResumeAfterMin: config.autoResumeAfterMin,
+					}),
+					...(typeof config.maxAutoResumes === 'number' && {
+						maxAutoResumes: config.maxAutoResumes,
+					}),
 				};
 
-				// Mirror desktop's useAutoRunHandlers: when worktree dispatch is enabled,
-				// spawn a child session linked to the launching parent BEFORE calling
-				// startBatchRun. Without this, startBatchRun creates the worktree on
-				// disk but no session is bound to the launching agent - chokidar in
-				// useWorktreeHandlers eventually attaches the new directory to whichever
-				// sibling's worktreeConfig.basePath matches first, producing the wrong-
-				// parent attachment reported in PR #946.
-				let targetSessionId = sessionId;
-				if (worktreeEnabled && config.worktree) {
-					// If the launching session is itself a worktree child, resolve to
-					// its parent so basePath/cwd used for worktree creation come from
-					// the main repo. Falls back to the launching session if the parent
-					// can't be loaded (mirrors desktop behavior).
-					let parentForSpawn = session;
-					if (session.parentSessionId) {
-						const parent = selectSessionById(session.parentSessionId)(useSessionStore.getState());
-						if (parent) parentForSpawn = parent;
-					}
-
-					// Build a WorktreeRunTarget from the mobile/web LaunchWorktreeConfig.
-					// Mobile currently only supports create-new; existing-open/closed are
-					// desktop-only flows.
-					//
-					// baseBranch resolution order: explicit `worktree.baseBranch` from the
-					// caller (CLI `--base-branch`, mobile picker) wins. Fall back to
-					// `prTargetBranch` only for older clients that conflated the two, then
-					// to "main" as a final default. This keeps payloads from pre-baseBranch
-					// CLIs working while letting newer callers pick a base independent of
-					// the PR target.
-					const spawnConfig: BatchRunConfig = {
-						...batchConfig,
-						worktreeTarget: {
-							mode: 'create-new',
-							newBranchName: config.worktree.branchName,
-							baseBranch: config.worktree.baseBranch || config.worktree.prTargetBranch || 'main',
-							createPROnCompletion: Boolean(config.worktree.createPROnCompletion),
-						},
+				// Where the run executes. A scheduled run (Cue) names its target the
+				// way the Auto Run window does, as a `worktreeTarget` in any of the
+				// three modes. The CLI and the web client send the older
+				// `worktree` block, which only ever meant "create a new one".
+				//
+				// baseBranch resolution order for that older block: explicit
+				// `worktree.baseBranch` from the caller (CLI `--base-branch`, mobile
+				// picker) wins. Fall back to `prTargetBranch` only for older clients
+				// that conflated the two, then to "main" as a final default.
+				//
+				// Setting worktreeTarget also tells startBatchRun to skip its own
+				// setupWorktree call - the resolver below has already created the
+				// directory and built the agent, bound to the launching parent.
+				// Without that, startBatchRun creates the worktree on disk with no
+				// agent bound to it, and chokidar attaches the new directory to
+				// whichever sibling's worktreeConfig.basePath matches first (PR #946).
+				if (config.worktreeTarget) {
+					batchConfig.worktreeTarget = config.worktreeTarget;
+				} else if (config.worktree?.enabled) {
+					batchConfig.worktreeTarget = {
+						mode: 'create-new',
+						newBranchName: config.worktree.branchName,
+						baseBranch: config.worktree.baseBranch || config.worktree.prTargetBranch || 'main',
+						createPROnCompletion: Boolean(config.worktree.createPROnCompletion),
 					};
-
-					try {
-						const newSessionId = await spawnWorktreeAgentAndDispatch(parentForSpawn, spawnConfig);
-						if (!newSessionId) {
-							window.maestro.process.sendRemoteConfigureAutoRunResponse(responseChannel, {
-								success: false,
-								error: 'Failed to spawn worktree agent',
-							});
-							return;
-						}
-						targetSessionId = newSessionId;
-						// spawnWorktreeAgentAndDispatch writes the resolved worktree
-						// path/branch back into spawnConfig.worktree when PR creation is
-						// requested (sanitized branch name, or the existingPath that
-						// `git worktree add` returned for an already-attached branch).
-						// Forward that authoritative value to startBatchRun; when PR
-						// creation is off, leave batchConfig.worktree undefined and rely
-						// on worktreeTarget + the spawned session's cwd - the same shape
-						// the desktop launch path produces.
-						if (spawnConfig.worktree) {
-							batchConfig.worktree = spawnConfig.worktree;
-						}
-						// Setting worktreeTarget tells startBatchRun to skip its own
-						// setupWorktree call - the spawn helper already created the
-						// directory and built the session.
-						batchConfig.worktreeTarget = spawnConfig.worktreeTarget;
-					} catch (err) {
-						captureException(err, {
-							extra: {
-								event: 'maestro:configureAutoRun',
-								sessionId,
-								parentSessionId: parentForSpawn.id,
-								worktree: config.worktree,
-								responseChannel,
-							},
-						});
-						logger.error('[Remote] Failed to spawn worktree agent:', undefined, err);
-						notifyToast({
-							type: 'error',
-							title: 'Worktree Error',
-							message: err instanceof Error ? err.message : String(err),
-						});
-						window.maestro.process.sendRemoteConfigureAutoRunResponse(responseChannel, {
-							success: false,
-							error: err instanceof Error ? err.message : String(err),
-						});
-						return;
-					}
 				}
+
+				// Resolves to the launching agent when there is no worktree target.
+				// Any failure ends the launch: nobody is at the keyboard to redirect
+				// a scheduled or scripted run, and quietly running it in the
+				// launching agent's own checkout is the one outcome a worktree
+				// target exists to prevent.
+				const dispatch = await resolveAutoRunDispatchTarget(session, batchConfig);
+				if (!dispatch.ok) {
+					logger.error('[Remote] Auto Run worktree target unavailable:', undefined, dispatch);
+					window.maestro.process.sendRemoteConfigureAutoRunResponse(responseChannel, {
+						success: false,
+						error: dispatch.message,
+					});
+					return;
+				}
+				const targetSessionId = dispatch.sessionId;
 
 				// Send success response immediately - startBatchRun is long-running
 				// and would exceed the IPC/CLI timeout if awaited.
@@ -1451,20 +1525,6 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 
 			const currentDefaults = useSettingsStore.getState();
 			const newId = generateId();
-			const initialTabId = generateId();
-			const initialTab: AITab = {
-				id: initialTabId,
-				agentSessionId: null,
-				name: null,
-				starred: false,
-				logs: [],
-				inputValue: '',
-				stagedImages: [],
-				createdAt: Date.now(),
-				state: 'idle',
-				saveToHistory: currentDefaults.defaultSaveToHistory,
-				showThinking: currentDefaults.defaultShowThinking,
-			};
 
 			// Probe git repo state for the cwd so the header badge shows the branch
 			// instead of "LOCAL". Mirrors the GUI's useSessionCrud flow. For SSH
@@ -1491,57 +1551,23 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			}
 
 			const newSession: Session = {
-				id: newId,
-				name,
+				...buildNewAgentRecord(
+					{
+						id: newId,
+						name,
+						toolType,
+						cwd,
+						groupId: groupId || undefined,
+						saveToHistory: currentDefaults.defaultSaveToHistory,
+						showThinking: currentDefaults.defaultShowThinking,
+					},
+					{ generateId }
+				),
 				toolType: toolType as ToolType,
-				state: 'idle',
-				createdAt: Date.now(),
-				cwd,
-				fullPath: cwd,
-				projectRoot: cwd,
 				isGitRepo,
 				...(gitBranches !== undefined && { gitBranches }),
 				...(gitTags !== undefined && { gitTags }),
 				...(gitRefsCacheTime !== undefined && { gitRefsCacheTime }),
-				aiLogs: [],
-				shellLogs: [
-					{
-						id: generateId(),
-						timestamp: Date.now(),
-						source: 'system',
-						text: 'Shell Session Ready.',
-					},
-				],
-				workLog: [],
-				contextUsage: 0,
-				inputMode: toolType === 'terminal' ? 'terminal' : 'ai',
-				aiPid: 0,
-				terminalPid: 0,
-				port: 3000 + Math.floor(Math.random() * 100),
-				isLive: false,
-				changedFiles: [],
-				fileTree: [],
-				fileExplorerExpanded: [],
-				fileExplorerScrollPos: 0,
-				fileTreeAutoRefreshInterval: 180,
-				shellCwd: cwd,
-				aiCommandHistory: [],
-				shellCommandHistory: [],
-				executionQueue: [],
-				activeTimeMs: 0,
-				aiTabs: [initialTab],
-				activeTabId: initialTabId,
-				closedTabHistory: [],
-				filePreviewTabs: [],
-				activeFileTabId: null,
-				browserTabs: [],
-				activeBrowserTabId: null,
-				terminalTabs: [],
-				activeTerminalTabId: null,
-				unifiedTabOrder: [{ type: 'ai' as const, id: initialTabId }],
-				unifiedClosedTabHistory: [],
-				groupId: groupId || undefined,
-				autoRunFolderPath: `${cwd}/${PLAYBOOKS_DIR}`,
 				// Apply optional config fields from CLI/web
 				...(config?.nudgeMessage && { nudgeMessage: config.nudgeMessage as string }),
 				...(config?.newSessionMessage && { newSessionMessage: config.newSessionMessage as string }),
@@ -1568,6 +1594,33 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				...(config?.autoRunFolderPath && {
 					autoRunFolderPath: config.autoRunFolderPath as string,
 				}),
+				// The remaining New Agent modal fields (`duplicate-agent` sends them),
+				// stored the way createNewSession() stores them.
+				...(Array.isArray(config?.additionalDirectories) && {
+					additionalDirectories: config.additionalDirectories as AdditionalDirectory[],
+				}),
+				...(typeof config?.enableMaestroP === 'boolean' && {
+					enableMaestroP: config.enableMaestroP,
+				}),
+				...(config?.enableMaestroP === true &&
+					(config.maestroPMode === 'interactive' || config.maestroPMode === 'dynamic') && {
+						maestroPMode: config.maestroPMode,
+					}),
+				...(config?.enableMaestroP === true &&
+					typeof config.maestroPPath === 'string' &&
+					config.maestroPPath && { maestroPPath: config.maestroPPath }),
+				...(typeof config?.retryOnAvailabilityErrors === 'boolean' && {
+					retryOnAvailabilityErrors: config.retryOnAvailabilityErrors,
+				}),
+				...(typeof config?.retryOnTokenExhaustion === 'boolean' && {
+					retryOnTokenExhaustion: config.retryOnTokenExhaustion,
+				}),
+				...(config?.codexAutoResetOnExhaustion === true && { codexAutoResetOnExhaustion: true }),
+				...(isCodexTransport(config?.codexTransport) && {
+					codexTransport: config.codexTransport,
+				}),
+				...(config?.harnessControlMode === 'native' && { harnessControlMode: 'native' as const }),
+				claudeInteractive: newAgentClaudeInteractive(toolType),
 			};
 
 			setSessions((prev: Session[]) => [...prev, newSession]);
@@ -1616,7 +1669,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 
 		// Kill processes
 		try {
-			await window.maestro.process.kill(`${sessionId}-ai`);
+			await killAgentAiProcesses(sessionId);
 		} catch {
 			/* ignore */
 		}
@@ -1631,6 +1684,13 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			} catch {
 				/* ignore */
 			}
+		}
+
+		// Its playbooks go with it, as the Left Bar's Remove Agent does (`performDeleteSession`).
+		try {
+			await window.maestro.playbooks.deleteAll(sessionId);
+		} catch (error) {
+			captureException(error, { extra: { sessionId, operation: 'remote-delete-playbooks' } });
 		}
 
 		// Remove session
@@ -1759,66 +1819,186 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 
 		const patchObj = configPatch as Record<string, unknown>;
 
-		// Provider switch (toolType change) is destructive and handled separately
-		// from plain settings edits: it resets tabs, clears provider-specific
-		// config, and kills the running agent process - mirroring the Edit Agent
-		// modal's toolType-change branch. The CLI gates this behind --force. When a
-		// toolType is present and actually differs, do the switch and ignore any
-		// other keys in the same patch (the CLI sends it exclusively).
 		const requestedToolType =
 			typeof patchObj.toolType === 'string' ? (patchObj.toolType as ToolType) : undefined;
-		if (requestedToolType && requestedToolType !== session.toolType) {
-			const newTabId = generateId();
-			const freshTab: AITab = {
-				id: newTabId,
-				agentSessionId: null,
-				name: null,
-				starred: false,
-				logs: [],
-				inputValue: '',
-				stagedImages: [],
-				createdAt: Date.now(),
-				state: 'idle',
-				saveToHistory: true,
-			};
-			const providerSwitch: Partial<Session> = {
-				toolType: requestedToolType,
-				aiTabs: [freshTab],
-				activeTabId: newTabId,
-				closedTabHistory: [],
-				// Clear provider-specific overrides - they don't carry across providers.
-				customPath: undefined,
-				customArgs: undefined,
-				customEnvVars: undefined,
-				customModel: undefined,
-				customContextWindow: undefined,
-				// Provenance describes the value cleared above and must not outlive
-				// it (finding AD1); mirrors the Edit Agent modal's switch branch.
-				contextWindowSource: undefined,
-				enableMaestroP: undefined,
-				maestroPPath: undefined,
-				maestroPMode: undefined,
-				// Reset file preview tabs and unified tab order to just the new AI tab.
-				filePreviewTabs: [],
-				activeFileTabId: null,
-				unifiedTabOrder: [{ type: 'ai' as const, id: newTabId }],
-				unifiedClosedTabHistory: [],
-				// Reset runtime state.
-				state: 'idle' as const,
-				aiPid: 0,
-				executionQueue: [],
-			};
-
-			// Kill the existing AI process for the old provider (no-op if none).
-			window.maestro.process.kill(`${sessionId}-ai`).catch(() => {});
-
-			setSessions((prev: Session[]) =>
-				prev.map((s) => (s.id === sessionId ? { ...s, ...providerSwitch } : s))
-			);
+		const migrationAction =
+			typeof patchObj.migrationAction === 'string' ? patchObj.migrationAction : undefined;
+		if (migrationAction === 'switch') {
+			// Edit Agent's default: change the provider without converting memory
+			// or session history. Flushed before the ack so a follow-up read sees it.
 			try {
-				await window.maestro.sessions.setMany([{ ...session, ...providerSwitch } as any], []);
+				if (!requestedToolType) throw new Error('Switching provider requires a destination');
+				const notices = switchProviderWithoutConversion(sessionId, requestedToolType);
+				const switched = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
+				if (switched) await window.maestro.sessions.setMany([switched as any], []);
+				window.maestro.process.sendRemoteUpdateSessionConfigResponse(responseChannel, {
+					success: true,
+					notices,
+				});
+			} catch (error) {
+				window.maestro.process.sendRemoteUpdateSessionConfigResponse(responseChannel, {
+					success: false,
+					error: error instanceof Error ? error.message : String(error),
+				});
+			}
+			return;
+		}
+		if (requestedToolType || migrationAction) {
+			const action = migrationAction ?? 'apply';
+			if (!['plan', 'apply', 'status', 'recover', 'rollback'].includes(action)) {
+				window.maestro.process.sendRemoteUpdateSessionConfigResponse(responseChannel, {
+					success: false,
+					error: 'Invalid migration action',
+				});
+				return;
+			}
+			const report = await requestProviderTranslation({
+				agentId: sessionId,
+				destination:
+					requestedToolType ?? session.providerMigration?.destination ?? session.toolType,
+				action: action as 'plan' | 'apply' | 'status' | 'recover' | 'rollback',
+				acceptLimitations: patchObj.acceptTranslationLimitations === true,
+				planId: typeof patchObj.migrationPlanId === 'string' ? patchObj.migrationPlanId : undefined,
+				selectedUserResources: Array.isArray(patchObj.selectedUserResources)
+					? (patchObj.selectedUserResources as string[])
+					: undefined,
+			});
+			window.maestro.process.sendRemoteUpdateSessionConfigResponse(responseChannel, report);
+			return;
+		}
+
+		// Federation lift (`maestro-cli lift`): the host now owns the agent, so this
+		// copy becomes a pointer. Every tab and transcript stays. The queued
+		// messages that moved with the agent leave this queue, by id, so nothing
+		// waits here for a turn that will never start. Refused while a turn runs:
+		// the CLI then removes the host's copy, so the agent has one owner.
+		if ('liftedTo' in patchObj) {
+			const pointer = readLiftedTo(patchObj.liftedTo);
+			const refusal = !pointer
+				? "Invalid value for field 'liftedTo'"
+				: readLiftedTo(session.liftedTo)
+					? 'Agent was already lifted'
+					: liftBusyReason(session);
+			if (refusal || !pointer) {
+				window.maestro.process.sendRemoteUpdateSessionConfigResponse(responseChannel, {
+					success: false,
+					error: refusal ?? "Invalid value for field 'liftedTo'",
+				});
+				return;
+			}
+			const moved = new Set(
+				Array.isArray(patchObj.liftedQueueItemIds)
+					? patchObj.liftedQueueItemIds.filter((id): id is string => typeof id === 'string')
+					: []
+			);
+			const applyLift = (s: Session): Session => ({
+				...s,
+				liftedTo: pointer,
+				// A manual Move to Host undoes an earlier Move Back's opt-out.
+				hostedOptOut: undefined,
+				executionQueue: (s.executionQueue ?? []).filter((item) => !moved.has(item.id)),
+			});
+			setSessions((prev: Session[]) => prev.map((s) => (s.id === sessionId ? applyLift(s) : s)));
+			try {
+				await window.maestro.sessions.setMany([applyLift(session) as any], []);
 			} catch (persistErr) {
-				logger.error('[Remote] Failed to persist provider switch:', undefined, persistErr);
+				logger.error('[Remote] Failed to persist lift pointer:', undefined, persistErr);
+			}
+			window.maestro.process.sendRemoteUpdateSessionConfigResponse(responseChannel, {
+				success: true,
+			});
+			return;
+		}
+
+		// Federation Move Back (`maestro-cli unlift`, Move Back from Host): the pointer goes,
+		// the host's tabs merge in by id, and automatic moves leave the agent here. Flushed
+		// before the ack, so the host's copy is removed only once this is on disk.
+		if ('returnedFromHost' in patchObj) {
+			const returned = readReturnedFromHost(patchObj.returnedFromHost);
+			// Main stops waiting at `restoreBy` and may then release what the return held on the
+			// host: a restore that reaches this window later is refused, never applied.
+			const restoreBy = typeof patchObj.restoreBy === 'number' ? patchObj.restoreBy : undefined;
+			const refusal = !returned
+				? "Invalid value for field 'returnedFromHost'"
+				: restoreBy !== undefined && Date.now() > restoreBy
+					? 'The move back reached this window after Maestro stopped waiting for it'
+					: returnRestoreRefusal(session);
+			if (refusal || !returned) {
+				window.maestro.process.sendRemoteUpdateSessionConfigResponse(responseChannel, {
+					success: false,
+					error: refusal ?? "Invalid value for field 'returnedFromHost'",
+				});
+				return;
+			}
+			const applyReturn = (s: Session): Session =>
+				withReturnedFromHost(
+					s as unknown as Record<string, unknown>,
+					returned
+				) as unknown as Session;
+			const restored = applyReturn(session);
+			// Saved first, shown second: a save that fails leaves nothing applied here, so the
+			// return may let the host run what it held without it running here too.
+			// `setMany` answers false for a write it could not make (a full disk): a refusal too.
+			let saveError: string | undefined;
+			try {
+				if ((await window.maestro.sessions.setMany([restored as any], [])) === false) {
+					saveError = 'the write did not reach the disk';
+				}
+			} catch (persistErr) {
+				saveError = persistErr instanceof Error ? persistErr.message : String(persistErr);
+			}
+			if (saveError !== undefined) {
+				window.maestro.process.sendRemoteUpdateSessionConfigResponse(responseChannel, {
+					success: false,
+					error: `Could not save the agent: ${saveError}`,
+				});
+				return;
+			}
+			setSessions((prev: Session[]) => prev.map((s) => (s.id === sessionId ? applyReturn(s) : s)));
+			window.maestro.process.sendRemoteUpdateSessionConfigResponse(responseChannel, {
+				success: true,
+			});
+			return;
+		}
+
+		// Which directory the Files panel shows (`maestro-cli files-root`). Applied
+		// with the same withFileTreeRoot() the panel's switcher calls, which clears
+		// the old directory's tree and rejects a path that is not one of the
+		// agent's Additional Directories. `null` returns to the working directory.
+		if ('fileTreeRoot' in patchObj) {
+			const requested = patchObj.fileTreeRoot;
+			if (requested !== null && typeof requested !== 'string') {
+				window.maestro.process.sendRemoteUpdateSessionConfigResponse(responseChannel, {
+					success: false,
+					error: "Invalid value for 'fileTreeRoot'",
+				});
+				return;
+			}
+			let switched: Session;
+			try {
+				switched = withFileTreeRoot(session, requested);
+			} catch (err) {
+				window.maestro.process.sendRemoteUpdateSessionConfigResponse(responseChannel, {
+					success: false,
+					error: err instanceof Error ? err.message : String(err),
+				});
+				return;
+			}
+			// Re-applied to the live session rather than writing the snapshot back,
+			// so a concurrent edit to the agent is not overwritten. A grant removed
+			// in between leaves the session as it is instead of throwing mid-update.
+			const applyRoot = (s: Session): Session => {
+				try {
+					return withFileTreeRoot(s, requested);
+				} catch {
+					return s;
+				}
+			};
+			setSessions((prev: Session[]) => prev.map((s) => (s.id === sessionId ? applyRoot(s) : s)));
+			try {
+				await window.maestro.sessions.setMany([switched as any], []);
+			} catch (persistErr) {
+				logger.error('[Remote] Failed to persist Files panel root:', undefined, persistErr);
 			}
 			window.maestro.process.sendRemoteUpdateSessionConfigResponse(responseChannel, {
 				success: true,
@@ -1834,21 +2014,12 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 		// persistent state over adding another fire-and-forget renderer channel.
 		const targetTabId = typeof patchObj.tabId === 'string' ? patchObj.tabId : undefined;
 		if (targetTabId !== undefined) {
-			// Everything the composer chips toggle, keyed by the value it accepts.
-			// The type is enforced here rather than trusted from the wire: these
-			// land straight in the persisted tab, so a bad value (a string in
-			// `readOnlyMode`, a typo'd thinking mode) would be a permanently wrong
-			// chip rather than a rejected command.
-			const TAB_EDITABLE_KEYS: Record<string, 'boolean' | 'string' | 'thinking'> = {
-				starred: 'boolean',
-				hasUnread: 'boolean',
-				saveToHistory: 'boolean',
-				readOnlyMode: 'boolean',
-				enterToSend: 'boolean',
-				showThinking: 'thinking',
-				customModel: 'string',
-				customEffort: 'string',
-			};
+			// Everything the composer chips toggle, plus the provider session a wizard
+			// that ran elsewhere hands the tab, keyed by the value it accepts (the
+			// same allowlist a headless host applies). The type is enforced here
+			// rather than trusted from the wire: these land straight in the persisted
+			// tab, so a bad value (a string in `readOnlyMode`, a typo'd thinking mode)
+			// would be a permanently wrong chip rather than a rejected command.
 			const tabPatch: Record<string, unknown> = {};
 			for (const key of Object.keys(patchObj)) {
 				const kind = TAB_EDITABLE_KEYS[key];
@@ -1893,17 +2064,49 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				return;
 			}
 
+			// A Thinking change takes the one write every Thinking control takes
+			// (`setTabThinkingMode()`): it drops the stored reasoning when the mode goes off and
+			// tells a hosted agent's host, which runs the turn. `null` clears it to off.
+			const thinking =
+				'showThinking' in tabPatch ? (asThinkingMode(tabPatch.showThinking) ?? 'off') : undefined;
+			delete tabPatch.showThinking;
+
 			const applyTabPatch = (s: Session): Session => ({
 				...s,
-				aiTabs: s.aiTabs.map((t) => (t.id === targetTabId ? { ...t, ...tabPatch } : t)),
+				aiTabs: s.aiTabs.map((t) => {
+					if (t.id !== targetTabId) return t;
+					const next = { ...t, ...tabPatch };
+					// The binding proves where the old session came from; it says nothing
+					// about a new one (the shared `applyTabPatch()` drops it the same way).
+					if ('agentSessionId' in tabPatch && tabPatch.agentSessionId !== t.agentSessionId) {
+						next.nativeSessionBinding = undefined;
+					}
+					return next;
+				}),
 			});
 
-			setSessions((prev: Session[]) =>
-				prev.map((s) => (s.id === sessionId ? applyTabPatch(s) : s))
-			);
+			if (Object.keys(tabPatch).length > 0) {
+				setSessions((prev: Session[]) =>
+					prev.map((s) => (s.id === sessionId ? applyTabPatch(s) : s))
+				);
+			}
+			if (thinking !== undefined) setTabThinkingMode(sessionId, targetTabId, thinking);
+			// The rest of what a hosted tab's host holds goes there as the UI control sends it: a
+			// star through the tab strip's own call, a provider session as a finished wizard hands
+			// it over. The composer settings (read-only, model, effort, history, enter-to-send) and
+			// a merged context ride the next send, as they do from the composer.
+			if (typeof tabPatch.starred === 'boolean') {
+				starHostedTab(session, targetTabId, tabPatch.starred);
+			}
+			if (typeof tabPatch.agentSessionId === 'string') {
+				updateHostedTab(session, targetTabId, { agentSessionId: tabPatch.agentSessionId });
+			}
 
 			try {
-				await window.maestro.sessions.setMany([applyTabPatch(session) as any], []);
+				// The store's record holds every write above; a window that has not applied the
+				// thinking write yet falls back to the patch.
+				const stored = selectSessionById(sessionId)(useSessionStore.getState());
+				await window.maestro.sessions.setMany([(stored ?? applyTabPatch(session)) as any], []);
 			} catch (persistErr) {
 				logger.error('[Remote] Failed to persist tab config:', undefined, persistErr);
 			}
@@ -1940,6 +2143,10 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			'enableMaestroP',
 			'maestroPMode',
 			'maestroPPath',
+			// Codex transport opt-in (`update-agent --codex-transport`). Validated
+			// below, since an unknown value must never reach the spawner.
+			'codexTransport',
+			'harnessControlMode',
 			// UI state
 			'bookmarked',
 		]);
@@ -1951,6 +2158,24 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 		for (const key of Object.keys(patch)) {
 			if (!EDITABLE_KEYS.has(key)) continue;
 			const value = patch[key];
+			if (key === 'codexTransport' && value !== null && !isCodexTransport(value)) {
+				window.maestro.process.sendRemoteUpdateSessionConfigResponse(responseChannel, {
+					success: false,
+					error: `Invalid value for field '${key}'`,
+				});
+				return;
+			}
+			if (key === 'harnessControlMode' && value !== null && !isHarnessControlMode(value)) {
+				window.maestro.process.sendRemoteUpdateSessionConfigResponse(responseChannel, {
+					success: false,
+					error: `Invalid value for field '${key}'`,
+				});
+				return;
+			}
+			if (key === 'harnessControlMode' && value === 'current') {
+				updated.harnessControlMode = undefined;
+				continue;
+			}
 			(updated as Record<string, unknown>)[key] = value === null ? undefined : value;
 		}
 
@@ -2022,7 +2247,13 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 		// read see the stale name. setMany merges incrementally so the next
 		// debounced flush is idempotent.
 		try {
-			await window.maestro.sessions.setMany([{ ...session, name: newName } as any], []);
+			// The record read above is the baseline, so only the name is written: a Move Back
+			// restore saved meanwhile keeps its cleared host pointer (#2199).
+			await window.maestro.sessions.setMany(
+				[{ ...session, name: newName } as any],
+				[],
+				[session as any]
+			);
 		} catch (persistErr) {
 			logger.error('[Remote] Failed to persist session rename:', undefined, persistErr);
 		}
@@ -2078,8 +2309,11 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			collapsed: false,
 		};
 		setGroups((prev: Group[]) => [...prev, newGroup]);
-		await flushGroupsToDisk(useSessionStore.getState().groups);
-		window.maestro.process.sendRemoteCreateGroupResponse(responseChannel, { id: newGroupId });
+		const persisted = await flushGroupsToDisk();
+		window.maestro.process.sendRemoteCreateGroupResponse(
+			responseChannel,
+			persisted ? { id: newGroupId } : null
+		);
 	});
 
 	// Handle remote rename group from web interface
@@ -2096,10 +2330,11 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 		window.maestro.process.sendRemoteRenameGroupResponse(responseChannel, true);
 	});
 
-	// Handle a remote group update (name / appearance / parent). The payload is
-	// already validated by the WS handler; what only the renderer can decide is
-	// whether the group exists and whether the requested reparent is legal, so
-	// both are checked before any state is written.
+	// Handle a remote group update (name / appearance / parent / hidden /
+	// collapsed). The payload is already validated by the WS handler; what only
+	// the renderer can decide is whether the group exists and whether the
+	// requested reparent is legal, so both are checked before any state is
+	// written.
 	useEventListener('maestro:remoteUpdateGroup', async (e: Event) => {
 		const { groupId, update, responseChannel } = (e as CustomEvent).detail as {
 			groupId: string;
@@ -2132,8 +2367,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 
 		const nextGroups = applyGroupUpdate(currentGroups, groupId, request, clear);
 		setGroups(() => nextGroups);
-		await flushGroupsToDisk(nextGroups);
-		respond(true);
+		respond(await flushGroupsToDisk());
 	});
 
 	// Handle remote delete group from web interface (fire-and-forget)
@@ -2155,9 +2389,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			window.maestro.process.sendRemoteMoveSessionToGroupResponse(responseChannel, false);
 			return;
 		}
-		setSessions((prev: Session[]) =>
-			prev.map((s) => (s.id === sessionId ? { ...s, groupId: groupId || undefined } : s))
-		);
+		setSessions((prev: Session[]) => withAgentInGroup(prev, sessionId, groupId));
 		window.maestro.process.sendRemoteMoveSessionToGroupResponse(responseChannel, true);
 	});
 }

@@ -15,10 +15,21 @@
  * 6. Client can send messages which are delegated to WebSocketMessageHandler
  */
 
-import { FastifyInstance } from 'fastify';
+import { FastifyInstance, FastifyRequest } from 'fastify';
 import { logger } from '../../utils/logger';
+import { WebSocket } from 'ws';
+import { createKeyedWriteQueue } from '../../../shared/keyedWriteQueue';
+import { yieldToEventLoop } from '../../utils/concurrency';
+import { hostCallerRuns } from '../../agent-run/caller-identity';
+import { CALLER_RUN_PROOF_HEADER } from '../../../shared/agentDelegation';
 import { WEB_LOGIN_WS_CLOSE_CODE } from '../../../shared/webLogin';
+import { QUEUE_CHANGES_QUERY_PARAM } from '../../../shared/queueSnapshot';
 import { isWebRequestAuthorized, resolveWebRequestAuth } from '../auth/web-login-policy';
+import {
+	acknowledgeWebSocketChunk,
+	enableWebSocketChunks,
+	sendBounded,
+} from '../services/socket-send';
 import type {
 	Theme,
 	WebClient,
@@ -34,6 +45,9 @@ export type { LiveSessionInfo, CustomAICommand } from '../types';
 
 // Logger context for all WebSocket route logs
 const LOG_CONTEXT = 'WebServer:WS';
+
+// Only the read-only channels used by the renderer's background git poll.
+const BACKGROUND_GIT_CHANNELS = new Set(['git:status', 'git:branch', 'git:numstat', 'git:info']);
 
 /** RFC 6455 close code for a connection refused on policy grounds. */
 const WS_CLOSE_POLICY_VIOLATION = 1008;
@@ -81,7 +95,11 @@ export interface WsRouteCallbacks {
 	resumeBridgeClient?: (
 		epoch: string,
 		lastSeq: number,
-		subscribedSessionId?: string
+		subscribedSessionId?: string,
+		/** Admitted by the CLI secret: its replay includes the frames only such clients get. */
+		cli?: boolean,
+		/** It reads queue changes (M28): its replay holds that audience's frames, not the whole ones. */
+		queueChanges?: boolean
 	) => string[] | null;
 }
 
@@ -95,6 +113,7 @@ export class WsRoute {
 	private securityToken: string;
 	private callbacks: Partial<WsRouteCallbacks> = {};
 	private clientIdCounter: number = 0;
+	private readonly backgroundGit = createKeyedWriteQueue();
 
 	constructor(securityToken: string) {
 		this.securityToken = securityToken;
@@ -110,15 +129,21 @@ export class WsRoute {
 	/**
 	 * Register the WebSocket route on the Fastify server
 	 */
-	registerRoute(server: FastifyInstance): void {
-		const token = this.securityToken;
-
+	registerRoute(
+		server: FastifyInstance,
+		token = this.securityToken,
+		admission?: (request: FastifyRequest) => boolean
+	): void {
 		server.get(`/${token}/ws`, { websocket: true }, (socket, request) => {
 			// Origin first, before Web Login: a refused page must not even learn
 			// whether a login is required.
 			if (this.callbacks.isOriginAllowed?.(request.headers.origin, request.headers.host) !== true) {
 				logger.warn(`Refused WebSocket from origin ${String(request.headers.origin)}`, LOG_CONTEXT);
 				socket.close(WS_CLOSE_POLICY_VIOLATION, 'Origin not allowed');
+				return;
+			}
+			if (admission && !admission(request)) {
+				socket.close(4403, 'Host admission expired or revoked');
 				return;
 			}
 
@@ -143,6 +168,7 @@ export class WsRoute {
 
 			// Extract sessionId from query string if provided (for session-specific subscriptions)
 			const url = new URL(request.url || '', `http://${request.headers.host || 'localhost'}`);
+			if (url.searchParams.get('bridgeChunks') === '1') enableWebSocketChunks(socket);
 			const sessionId = url.searchParams.get('sessionId') || undefined;
 
 			// A web-desktop client reconnecting after a dropped socket says where it
@@ -154,22 +180,62 @@ export class WsRoute {
 			// it mid-session (`subscribe` / `select_session`) must carry the current
 			// one in its reconnect URL. The web-desktop bundle never sends either
 			// and reconnects as the dashboard client it connected as.
+			// A Federation client that reads queue changes says so here, on every connect (M28).
+			const readsQueueChanges =
+				auth.cli === true && url.searchParams.get(QUEUE_CHANGES_QUERY_PARAM) === '1';
 			const sinceParam = url.searchParams.get('since');
 			const epochParam = url.searchParams.get('epoch');
 			const replay =
 				sinceParam !== null && epochParam !== null
-					? (this.callbacks.resumeBridgeClient?.(epochParam, Number(sinceParam), sessionId) ?? null)
+					? (this.callbacks.resumeBridgeClient?.(
+							epochParam,
+							Number(sinceParam),
+							sessionId,
+							auth.cli === true,
+							readsQueueChanges
+						) ?? null)
 					: null;
 
 			const client: WebClient = {
 				socket,
 				id: clientId,
 				connectedAt: Date.now(),
+				cliAuthenticated: auth.cli,
+				...(readsQueueChanges ? { readsQueueChanges: true } : {}),
 				subscribedSessionId: sessionId,
 				// Resolved once, here: the cookie is only on the upgrade request, so
 				// there is no later point at which a frame can say who sent it.
 				...(auth.user ? { user: auth.user, sessionId: auth.sessionId } : {}),
+				// Same moment, same reason: only the upgrade carries the CLI secret.
+				...(auth.cli ? { cli: true } : {}),
+				isAuthorized: (context) => {
+					if (admission && !admission(request)) {
+						socket.close(4403, 'Host admission expired or revoked');
+						return false;
+					}
+					const currentAuth = resolveWebRequestAuth(request, context);
+					if (!isWebRequestAuthorized(currentAuth)) {
+						socket.close(WEB_LOGIN_WS_CLOSE_CODE, 'Login required');
+						return false;
+					}
+					client.user = currentAuth.user;
+					return true;
+				},
 			};
+			// The upgrade header stays off message echoes, receipts and client serialization.
+			const callerProof = request.headers[CALLER_RUN_PROOF_HEADER];
+			if (callerProof !== undefined) {
+				try {
+					hostCallerRuns.bind(client, callerProof);
+				} catch (error) {
+					if (!(error instanceof Error) || error.message !== 'CallerRunUnavailable') throw error;
+					socket.close(WS_CLOSE_POLICY_VIOLATION, 'CallerRunUnavailable');
+					return;
+				}
+			}
+			const admissionCheck = admission
+				? setInterval(() => client.isAuthorized?.(), 1000)
+				: undefined;
 
 			// Notify parent about connection
 			this.callbacks.onClientConnect?.(client);
@@ -179,7 +245,8 @@ export class WsRoute {
 			);
 
 			// Send connection confirmation
-			socket.send(
+			sendBounded(
+				socket,
 				JSON.stringify({
 					type: 'connected',
 					clientId,
@@ -194,7 +261,7 @@ export class WsRoute {
 
 			if (replay) {
 				logger.info(`Resumed ${clientId} with ${replay.length} replayed frame(s)`, LOG_CONTEXT);
-				for (const frame of replay) socket.send(frame);
+				for (const frame of replay) sendBounded(socket, frame);
 			}
 
 			// Send initial sessions list (all sessions, not just "live" ones)
@@ -209,7 +276,8 @@ export class WsRoute {
 						isLive: this.callbacks.isSessionLive?.(s.id) || false,
 					};
 				});
-				socket.send(
+				sendBounded(
+					socket,
 					JSON.stringify({
 						type: 'sessions_list',
 						sessions: sessionsWithLiveInfo,
@@ -222,7 +290,8 @@ export class WsRoute {
 			if (this.callbacks.getTheme) {
 				const theme = this.callbacks.getTheme();
 				if (theme) {
-					socket.send(
+					sendBounded(
+						socket,
 						JSON.stringify({
 							type: 'theme',
 							theme,
@@ -234,7 +303,8 @@ export class WsRoute {
 
 			// Send current global Bionify reading-mode setting
 			if (this.callbacks.getBionifyReadingMode) {
-				socket.send(
+				sendBounded(
+					socket,
 					JSON.stringify({
 						type: 'bionify_reading_mode',
 						enabled: this.callbacks.getBionifyReadingMode(),
@@ -246,7 +316,8 @@ export class WsRoute {
 			// Send custom AI commands
 			if (this.callbacks.getCustomCommands) {
 				const customCommands = this.callbacks.getCustomCommands();
-				socket.send(
+				sendBounded(
+					socket,
 					JSON.stringify({
 						type: 'custom_commands',
 						commands: customCommands,
@@ -268,7 +339,8 @@ export class WsRoute {
 							`Sending initial AutoRun state for session ${sid}: tasks=${state.completedTasks}/${state.totalTasks}`,
 							LOG_CONTEXT
 						);
-						socket.send(
+						sendBounded(
+							socket,
 							JSON.stringify({
 								type: 'autorun_state',
 								sessionId: sid,
@@ -280,25 +352,63 @@ export class WsRoute {
 				});
 			}
 
-			// Handle incoming messages
+			// A browser poll sends status/branch for every agent in one burst.
+			// Defer just these independent reads so tab intents do not wait behind
+			// every policy read and handler start in that burst. Authorization stays
+			// live: it is checked immediately before each dispatch, never cached.
+			const invalidMessage = () => {
+				try {
+					if (!client.isAuthorized?.()) return;
+				} catch (error) {
+					logger.error('Client authorization failed', LOG_CONTEXT, error);
+					socket.close(1011, 'Authorization failed');
+					return;
+				}
+				sendBounded(socket, JSON.stringify({ type: 'error', message: 'Invalid message format' }));
+			};
+			const dispatch = (data: WebClientMessage) => {
+				if (socket.readyState !== WebSocket.OPEN || !client.isAuthorized?.()) return;
+				try {
+					if ((data as { type: string }).type === 'bridge.chunkAck') {
+						if (client.isAuthorized?.() !== false)
+							acknowledgeWebSocketChunk(socket, (data as unknown as { offset: unknown }).offset);
+						return;
+					}
+					this.callbacks.handleMessage?.(clientId, data);
+				} catch {
+					invalidMessage();
+				}
+			};
 			socket.on('message', (message) => {
 				try {
 					const data = JSON.parse(message.toString()) as WebClientMessage;
-					this.callbacks.handleMessage?.(clientId, data);
+					const invoke = data as { type?: string; channel?: string };
+					if (
+						invoke.type === 'bridge.invoke' &&
+						BACKGROUND_GIT_CHANNELS.has(invoke.channel ?? '')
+					) {
+						void this.backgroundGit
+							.enqueue('dispatch', async () => {
+								await yieldToEventLoop();
+								dispatch(data);
+							})
+							.catch((error: unknown) => {
+								logger.error('Background git dispatch failed', LOG_CONTEXT, error);
+								socket.close(1011, 'Background dispatch failed');
+							});
+					} else {
+						dispatch(data);
+					}
 				} catch {
-					socket.send(
-						JSON.stringify({
-							type: 'error',
-							message: 'Invalid message format',
-						})
-					);
+					invalidMessage();
 				}
 			});
 
 			// Handle disconnection
-			socket.on('close', () => {
+			socket.on('close', (code) => {
+				clearInterval(admissionCheck);
 				this.callbacks.onClientDisconnect?.(clientId);
-				logger.info(`Client disconnected: ${clientId}`, LOG_CONTEXT);
+				logger.info(`Client disconnected: ${clientId} (code: ${code})`, LOG_CONTEXT);
 			});
 
 			// Handle errors

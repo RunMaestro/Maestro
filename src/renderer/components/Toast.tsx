@@ -1,10 +1,14 @@
-import React, { memo, useEffect, useRef, useState } from 'react';
+import React, { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { Theme } from '../types';
-import { useNotificationStore, type Toast as ToastType } from '../stores/notificationStore';
+import {
+	useNotificationStore,
+	type Toast as ToastType,
+	type ToastColor,
+} from '../stores/notificationStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { openUrl } from '../utils/openUrl';
-import { dispatchToastClickAction } from '../services/toastClickActions';
+import { runToastClick } from '../services/toastClickActions';
 import { formatDurationParts as formatDuration, formatTimestamp } from '../../shared/formatters';
 import { getToastWidthDimensions, TOAST_VIEWPORT_GUTTER } from '../../shared/toastWidth';
 import { useMediaPlaybackStore } from '../stores/mediaPlaybackStore';
@@ -15,9 +19,11 @@ import {
 	isTopToastPosition,
 	TOAST_BOTTOM_OFFSET,
 	TOAST_STACK_GAP,
+	TOAST_TAB_STRIP_CLEARANCE,
 	TOAST_TOP_OFFSET,
 	toastSidePanel,
 } from '../../shared/toastPosition';
+import { useUIStore } from '../stores/uiStore';
 import { useElementWidth } from '../hooks/ui/useElementWidth';
 import { toastBottomInset, useToastAvoidZoneStore } from '../hooks/ui/useToastAvoidZone';
 import { Z_LAYERS } from '../constants/zLayers';
@@ -40,6 +46,93 @@ export function buildToastClipboardText(toast: ToastType): string {
 		.filter((line): line is string => Boolean(line && line.trim()))
 		.join('\n')
 		.trim();
+}
+
+/** Fixed orange - no theme defines this slot. Matches CenterFlash. */
+const ORANGE_HEX = '#f97316';
+
+/** The accent a toast color resolves to under a theme (icon, badge, progress bar). */
+export function toastAccentColor(color: ToastColor, theme: Theme): string {
+	switch (color) {
+		case 'green':
+			return theme.colors.success;
+		case 'red':
+			return theme.colors.error;
+		case 'yellow':
+			return theme.colors.warning;
+		case 'orange':
+			return ORANGE_HEX;
+		case 'theme':
+		default:
+			return theme.colors.accent;
+	}
+}
+
+/** Same glyph renderer for floating toasts and durable inbox entries. */
+export function ToastIcon({
+	color,
+	className = 'w-5 h-5',
+}: {
+	color: ToastColor;
+	className?: string;
+}) {
+	switch (color) {
+		case 'green':
+			return (
+				<svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor">
+					<path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+				</svg>
+			);
+		case 'red':
+			// XCircle - error. Circled so it's not mistaken for the bare close (X) button.
+			return (
+				<svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor">
+					<path
+						strokeLinecap="round"
+						strokeLinejoin="round"
+						strokeWidth={2}
+						d="M10 14l2-2m0 0l2-2m-2 2l-2-2m2 2l2 2m7-2a9 9 0 11-18 0 9 9 0 0118 0z"
+					/>
+				</svg>
+			);
+		case 'yellow':
+			// Info-style "i" - yellow is a soft heads-up.
+			return (
+				<svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor">
+					<path
+						strokeLinecap="round"
+						strokeLinejoin="round"
+						strokeWidth={2}
+						d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
+					/>
+				</svg>
+			);
+		case 'orange':
+			// AlertTriangle - more emphatic warning than yellow.
+			return (
+				<svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor">
+					<path
+						strokeLinecap="round"
+						strokeLinejoin="round"
+						strokeWidth={2}
+						d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"
+					/>
+				</svg>
+			);
+		case 'theme':
+		default:
+			// Sparkles - themed default, no semantic.
+			return (
+				<svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor">
+					<path
+						strokeLinecap="round"
+						strokeLinejoin="round"
+						strokeWidth={2}
+						d="M5 3v4M3 5h4M6 17v4m-2-2h4m5-16l2.286 6.857L21 12l-5.714 2.143L13 21l-2.286-6.857L5 12l5.714-2.143L13 3z"
+					/>
+				</svg>
+			);
+	}
 }
 
 const ToastItem = memo(function ToastItem({
@@ -80,117 +173,28 @@ const ToastItem = memo(function ToastItem({
 
 	const handleClose = (e?: React.MouseEvent) => {
 		e?.stopPropagation();
+		// Closing or clicking a toast is the user dealing with it; one that timed
+		// out on its own stays unread in the notification center.
+		useNotificationStore.getState().markNotificationRead(toast.id);
 		setIsExiting(true);
 		setTimeout(() => onRemove(toast.id), 300);
 	};
 
 	// Handle click on toast to navigate to session or trigger custom action.
-	// Order: onClick (renderer-only callback) → clickAction (data-driven, survives
-	// the IPC bridge from CLI/web) → legacy sessionId fallback.
+	// The precedence lives in runToastClick so the notification center's entry
+	// for this toast does the same thing.
 	const handleToastClick = () => {
-		if (toast.onClick) {
-			toast.onClick();
-			handleClose();
-			return;
-		}
-		if (toast.clickAction) {
-			// Every kind (AI tab, file preview, terminal tab, browser tab, external
-			// URL) is dispatched by one shared service so the behavior is identical
-			// wherever a toast came from.
-			dispatchToastClickAction(toast.clickAction, { onSessionClick });
-			handleClose();
-			return;
-		}
-		if (toast.sessionId && onSessionClick) {
-			onSessionClick(toast.sessionId, toast.tabId);
-			handleClose();
-		}
+		runToastClick(toast, { onSessionClick });
+		// An explicit click acknowledges this toast even if its destination is gone.
+		handleClose();
 	};
 
 	// Check if toast is clickable (has session navigation or custom action)
 	const isClickable = toast.onClick || toast.clickAction || (toast.sessionId && onSessionClick);
 
-	// Icon based on the toast color (5-color design language).
-	const getIcon = () => {
-		switch (toast.color) {
-			case 'green':
-				return (
-					<svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-						<path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-					</svg>
-				);
-			case 'red':
-				// XCircle - error. Circled so it's not mistaken for the bare close (X) button.
-				return (
-					<svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-						<path
-							strokeLinecap="round"
-							strokeLinejoin="round"
-							strokeWidth={2}
-							d="M10 14l2-2m0 0l2-2m-2 2l-2-2m2 2l2 2m7-2a9 9 0 11-18 0 9 9 0 0118 0z"
-						/>
-					</svg>
-				);
-			case 'yellow':
-				// Info-style "i" - yellow is a soft heads-up.
-				return (
-					<svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-						<path
-							strokeLinecap="round"
-							strokeLinejoin="round"
-							strokeWidth={2}
-							d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
-						/>
-					</svg>
-				);
-			case 'orange':
-				// AlertTriangle - more emphatic warning than yellow.
-				return (
-					<svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-						<path
-							strokeLinecap="round"
-							strokeLinejoin="round"
-							strokeWidth={2}
-							d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"
-						/>
-					</svg>
-				);
-			case 'theme':
-			default:
-				// Sparkles - themed default, no semantic.
-				return (
-					<svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-						<path
-							strokeLinecap="round"
-							strokeLinejoin="round"
-							strokeWidth={2}
-							d="M5 3v4M3 5h4M6 17v4m-2-2h4m5-16l2.286 6.857L21 12l-5.714 2.143L13 21l-2.286-6.857L5 12l5.714-2.143L13 3z"
-						/>
-					</svg>
-				);
-		}
-	};
-
 	const offscreen = fromLeft ? 'translateX(-100%)' : 'translateX(100%)';
 
-	/** Fixed orange - no theme defines this slot. Matches CenterFlash. */
-	const ORANGE_HEX = '#f97316';
-
-	const getTypeColor = () => {
-		switch (toast.color) {
-			case 'green':
-				return theme.colors.success;
-			case 'red':
-				return theme.colors.error;
-			case 'yellow':
-				return theme.colors.warning;
-			case 'orange':
-				return ORANGE_HEX;
-			case 'theme':
-			default:
-				return theme.colors.accent;
-		}
-	};
+	const getTypeColor = () => toastAccentColor(toast.color, theme);
 
 	return (
 		<div
@@ -222,7 +226,7 @@ const ToastItem = memo(function ToastItem({
 						backgroundColor: `${getTypeColor()}20`,
 					}}
 				>
-					{getIcon()}
+					<ToastIcon color={toast.color} />
 				</div>
 
 				{/* Content */}
@@ -303,6 +307,7 @@ const ToastItem = memo(function ToastItem({
 							style={{ color: theme.colors.accent }}
 							onClick={(e) => {
 								e.stopPropagation();
+								useNotificationStore.getState().markNotificationRead(toast.id);
 								openUrl(toast.actionUrl!);
 							}}
 						>
@@ -483,6 +488,35 @@ export const ToastContainer = memo(function ToastContainer({
 	// applies, so a bare picker name can't fall through to serif.
 	const fontFamily = useSettingsStore((s) => withMonoFallback(s.fontFamily));
 
+	// Keep the stack off the Right Bar's Files / History / Auto Run tab strip
+	// (#1628). Only a right-side stack over an open Right Bar can reach the
+	// strip, so only that stack clears it: a top stack starts below the strip,
+	// and a bottom stack is capped below it with the overflow scrolling inside
+	// the stack. Every other stack only has to clear the title bar. Interactive
+	// toasts over the strip swallowed the clicks meant for its tabs.
+	const rightPanelOpen = useUIStore((s) => s.rightPanelOpen);
+	const topOffset = !stackAtLeft && rightPanelOpen ? TOAST_TAB_STRIP_CLEARANCE : TOAST_TOP_OFFSET;
+	const bottomOffset = TOAST_BOTTOM_OFFSET + Math.max(bottomInset, playerLift);
+	// The scroller is padded (one stack gap above and below, the gutter at the
+	// sides) and pulled back out by the same negative margin, so the toasts sit
+	// exactly where they did while their shadows and the slide-in clip at the
+	// window edge rather than at the toast. The cap is a border-box height that
+	// includes that padding, so the toasts themselves never rise into the
+	// clearance band (bottom stack) or run past the bottom offset (top stack).
+	const maxHeight = stackAtTop
+		? `calc(100vh - ${topOffset - TOAST_STACK_GAP}px)`
+		: `calc(100vh - ${bottomOffset + topOffset - 2 * TOAST_STACK_GAP}px)`;
+
+	// A bottom stack puts the newest toast last, so once it overflows, scroll
+	// to the end to keep that toast in view. A top stack renders reversed, so
+	// its newest toast is already at the scroll origin.
+	const scrollRef = useRef<HTMLDivElement>(null);
+	const newestToastId = toasts[toasts.length - 1]?.id;
+	useLayoutEffect(() => {
+		const scroller = scrollRef.current;
+		if (scroller && !stackAtTop) scroller.scrollTop = scroller.scrollHeight;
+	}, [newestToastId, stackAtTop]);
+
 	if (toasts.length === 0) return null;
 
 	// The stack grows away from its corner with the newest toast nearest the
@@ -490,16 +524,27 @@ export const ToastContainer = memo(function ToastContainer({
 	// stack renders reversed.
 	return createPortal(
 		<div
-			className="fixed"
+			ref={scrollRef}
+			className="fixed scrollbar-thin"
 			style={{
 				...(stackAtTop
-					? { top: TOAST_TOP_OFFSET }
+					? { top: topOffset }
 					: {
 							// Whichever obstacle reaches higher wins: the composer or the
 							// floating media player. Both are measured from the window bottom.
-							bottom: TOAST_BOTTOM_OFFSET + Math.max(bottomInset, playerLift),
+							bottom: bottomOffset,
 							transition: 'bottom 200ms ease-out',
 						}),
+				maxHeight,
+				overflowX: 'hidden',
+				overflowY: 'auto',
+				paddingTop: TOAST_STACK_GAP,
+				paddingLeft: stackGutter,
+				paddingRight: stackGutter,
+				marginTop: -TOAST_STACK_GAP,
+				marginBottom: -TOAST_STACK_GAP,
+				marginLeft: -stackGutter,
+				marginRight: -stackGutter,
 				...(phone
 					? { left: TOAST_PHONE_GUTTER, right: TOAST_PHONE_GUTTER }
 					: stackAtLeft
@@ -508,7 +553,9 @@ export const ToastContainer = memo(function ToastContainer({
 				pointerEvents: 'none',
 				zIndex: Z_LAYERS.TOAST,
 				fontFamily,
-				paddingBottom: phone ? 'env(safe-area-inset-bottom, 0px)' : undefined,
+				paddingBottom: phone
+					? `calc(env(safe-area-inset-bottom, 0px) + ${TOAST_STACK_GAP}px)`
+					: TOAST_STACK_GAP,
 			}}
 			data-testid="toast-stack"
 			data-position={toastPosition}

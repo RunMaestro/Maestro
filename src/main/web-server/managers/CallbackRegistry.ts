@@ -1,3 +1,14 @@
+import type {
+	GroupChatWorkflowAction,
+	GroupChatWorkflowActionResult,
+} from '../../../shared/group-chat-workflow-types';
+import type { PianolaQueueControl } from '../../../shared/pianola/pianola-dispatch';
+import type { TranslationReport } from '../../../shared/maestro-lib/translation/types';
+import type {
+	QueuedTurnEdit,
+	TurnAgentText,
+	TurnOverrides,
+} from '../../../shared/maestro-lib/client/types';
 /**
  * CallbackRegistry - Manages callback functions for the WebServer
  *
@@ -5,22 +16,38 @@
  * This separates callback management from the core WebServer logic.
  */
 
+import type {
+	NotificationInboxRequest,
+	NotificationInboxResult,
+} from '../../../shared/notificationInbox';
+
 import { logger } from '../../utils/logger';
+import { interruptTurnFailure, type InterruptTurnResult } from '../../../shared/turnInterrupt';
+import type { GroupChatSteerResult } from '../../../shared/groupChatSteering';
+import type { MentionRouting } from '../../../shared/crossAgentContext';
 import type {
 	GetSessionsCallback,
 	GetSessionDetailCallback,
 	WriteToSessionCallback,
 	ExecuteCommandCallback,
+	ExecuteCommandOutcome,
 	InterruptSessionCallback,
 	SwitchModeCallback,
 	SelectSessionCallback,
 	SelectTabCallback,
 	NewTabCallback,
 	CloseTabCallback,
+	ReopenTabCallback,
 	RenameTabCallback,
 	RenameTabResult,
 	StarTabCallback,
 	SnoozeCommandCallback,
+	ClosedTabCommandCallback,
+	MessagePinCommandCallback,
+	AutoRunSteeringCommandCallback,
+	DiffReviewCommandCallback,
+	WindowCommandCallback,
+	ThroughputGaugeCommandCallback,
 	ReorderTabCallback,
 	ToggleBookmarkCallback,
 	OpenFileTabCallback,
@@ -34,6 +61,13 @@ import type {
 	OpenBrowserTabOptions,
 	OpenBrowserTabResult,
 	CloseBrowserTabCallback,
+	PickBrowserElementCallback,
+	PickBrowserElementRequest,
+	PickBrowserElementResult,
+	BrowserViewportCallback,
+	BrowserViewportRequest,
+	BrowserViewportResult,
+	DesignPickCommandCallback,
 	OpenTerminalTabCallback,
 	OpenTerminalTabConfig,
 	OpenTerminalTabResult,
@@ -56,6 +90,18 @@ import type {
 	ListQueueResult,
 	RemoveQueueItemCallback,
 	RemoveQueueItemResult,
+	SteerQueueItemCallback,
+	SteerQueueItemResult,
+	SetQueueItemPausedCallback,
+	SetQueueItemPausedResult,
+	MergeQueueItemCallback,
+	MergeQueueItemResult,
+	EditQueueItemCallback,
+	EditQueueItemResult,
+	MoveQueueItemCallback,
+	MoveQueueItemResult,
+	SendQueueItemNowCallback,
+	SendQueueItemNowResult,
 	RefreshAutoRunDocsCallback,
 	ConfigureAutoRunCallback,
 	LaunchGoalRunCallback,
@@ -111,11 +157,17 @@ import type {
 	StartGroupChatResult,
 	GetGroupChatStateCallback,
 	StopGroupChatCallback,
+	ArchiveGroupChatCallback,
+	SetGroupChatUnreadCallback,
+	AddGroupChatParticipantCallback,
+	AddGroupChatParticipantResult,
 	SendGroupChatMessageCallback,
+	SteerGroupChatCallback,
+	SteerGroupChatRequest,
+	EditGroupChatQueuedItemCallback,
+	GroupChatWorkflowCallback,
 	GroupChatState,
-	MergeContextCallback,
-	TransferContextCallback,
-	SummarizeContextCallback,
+	TabContextOpCallback,
 	CreateGistCallback,
 	GetCueSubscriptionsCallback,
 	ToggleCueSubscriptionCallback,
@@ -123,9 +175,7 @@ import type {
 	TriggerCueSubscriptionCallback,
 	CueSubscriptionInfo,
 	CueActivityEntry,
-	GetUsageDashboardCallback,
 	GetAchievementsCallback,
-	UsageDashboardData,
 	AchievementData,
 	GenerateDirectorNotesSynopsisCallback,
 	DirectorNotesSynopsisResult,
@@ -148,13 +198,45 @@ import type {
 	ListDesktopSessionsCallback,
 	GetSessionHistoryCallback,
 	GetSessionHistoryOptions,
-	DesktopSessionEntry,
 	SessionHistoryResult,
 } from '../types';
 import type { SnoozeCommandRequest, SnoozeCommandResult } from '../../../shared/snoozeCommands';
+import type {
+	ClosedTabCommandRequest,
+	ClosedTabCommandResult,
+} from '../../../shared/closedTabCommands';
+import type {
+	MessagePinCommandRequest,
+	MessagePinCommandResult,
+} from '../../../shared/messagePinCommands';
+import type { TabContextOpRequest, TabContextOpResult } from '../../../shared/tabContextOps';
+import type {
+	SteeringCommandRequest,
+	SteeringCommandResult,
+} from '../../../shared/autoRunSteeringCommands';
+import type {
+	DiffReviewCommandRequest,
+	DiffReviewCommandResult,
+} from '../../../shared/diffReviewCommands';
+import type { WindowCommandRequest, WindowCommandResult } from '../../../shared/windowCommands';
+import type {
+	ThroughputGaugeCommandRequest,
+	ThroughputGaugeCommandResult,
+} from '../../../shared/throughputGaugeCommands';
+import type {
+	DesignPickCommandRequest,
+	DesignPickCommandResult,
+} from '../../../shared/designPickCommands';
 import type { GroupAppearance, GroupUpdateRequest } from '../../../shared/groupAppearance';
 import type { CadenzaPayload } from '../../../shared/cadenza-types';
 import type { MovementPayload, MovementStateSnapshot } from '../../../shared/movement-types';
+import type {
+	AutoRunRemoteControl,
+	AutoRunRemoteResult,
+	StartAutoRunCallback,
+	ControlAutoRunCallback,
+} from '../../../shared/autoRunRemote';
+import type { BatchRunConfig } from '../../../shared/types';
 
 const LOG_CONTEXT = 'CallbackRegistry';
 
@@ -175,17 +257,30 @@ export interface WebServerCallbacks {
 	selectTab: SelectTabCallback | null;
 	newTab: NewTabCallback | null;
 	closeTab: CloseTabCallback | null;
+	reopenTab: ReopenTabCallback | null;
 	renameTab: RenameTabCallback | null;
 	starTab: StarTabCallback | null;
 	snoozeCommand: SnoozeCommandCallback | null;
+	closedTabCommand: ClosedTabCommandCallback | null;
+	messagePinCommand: MessagePinCommandCallback | null;
+	autoRunSteeringCommand: AutoRunSteeringCommandCallback | null;
+	diffReviewCommand: DiffReviewCommandCallback | null;
+	windowCommand: WindowCommandCallback | null;
+	throughputGaugeCommand: ThroughputGaugeCommandCallback | null;
 	reorderTab: ReorderTabCallback | null;
 	toggleBookmark: ToggleBookmarkCallback | null;
 	openFileTab: OpenFileTabCallback | null;
 	openDocumentGraph: OpenDocumentGraphCallback | null;
 	openModal: OpenModalCallback | null;
+	notificationInbox:
+		| ((request: NotificationInboxRequest) => Promise<NotificationInboxResult>)
+		| null;
 	refreshFileTree: RefreshFileTreeCallback | null;
 	openBrowserTab: OpenBrowserTabCallback | null;
 	closeBrowserTab: CloseBrowserTabCallback | null;
+	pickBrowserElement: PickBrowserElementCallback | null;
+	browserViewport: BrowserViewportCallback | null;
+	designPickCommand: DesignPickCommandCallback | null;
 	openTerminalTab: OpenTerminalTabCallback | null;
 	writeTerminalTab: WriteTerminalTabCallback | null;
 	listTerminalTabs: ListTerminalTabsCallback | null;
@@ -196,6 +291,12 @@ export interface WebServerCallbacks {
 	enqueueCommand: EnqueueCommandCallback | null;
 	listQueue: ListQueueCallback | null;
 	removeQueueItem: RemoveQueueItemCallback | null;
+	steerQueueItem: SteerQueueItemCallback | null;
+	setQueueItemPaused: SetQueueItemPausedCallback | null;
+	mergeQueueItem: MergeQueueItemCallback | null;
+	editQueueItem: EditQueueItemCallback | null;
+	moveQueueItem: MoveQueueItemCallback | null;
+	sendQueueItemNow: SendQueueItemNowCallback | null;
 	refreshAutoRunDocs: RefreshAutoRunDocsCallback | null;
 	configureAutoRun: ConfigureAutoRunCallback | null;
 	launchGoalRun: LaunchGoalRunCallback | null;
@@ -205,6 +306,8 @@ export interface WebServerCallbacks {
 	getAutoRunDocContent: GetAutoRunDocContentCallback | null;
 	saveAutoRunDoc: SaveAutoRunDocCallback | null;
 	stopAutoRun: StopAutoRunCallback | null;
+	startAutoRun: StartAutoRunCallback | null;
+	controlAutoRun: ControlAutoRunCallback | null;
 	resetAutoRunDocTasks: ResetAutoRunDocTasksCallback | null;
 	resumeAutoRunError: ResumeAutoRunErrorCallback | null;
 	skipAutoRunDocument: SkipAutoRunDocumentCallback | null;
@@ -236,16 +339,19 @@ export interface WebServerCallbacks {
 	startGroupChat: StartGroupChatCallback | null;
 	getGroupChatState: GetGroupChatStateCallback | null;
 	stopGroupChat: StopGroupChatCallback | null;
+	archiveGroupChat: ArchiveGroupChatCallback | null;
+	setGroupChatUnread: SetGroupChatUnreadCallback | null;
+	addGroupChatParticipant: AddGroupChatParticipantCallback | null;
 	sendGroupChatMessage: SendGroupChatMessageCallback | null;
-	mergeContext: MergeContextCallback | null;
-	transferContext: TransferContextCallback | null;
-	summarizeContext: SummarizeContextCallback | null;
+	steerGroupChat: SteerGroupChatCallback | null;
+	editGroupChatQueuedItem: EditGroupChatQueuedItemCallback | null;
+	groupChatWorkflow: GroupChatWorkflowCallback | null;
+	tabContextOp: TabContextOpCallback | null;
 	createGist: CreateGistCallback | null;
 	getCueSubscriptions: GetCueSubscriptionsCallback | null;
 	toggleCueSubscription: ToggleCueSubscriptionCallback | null;
 	getCueActivity: GetCueActivityCallback | null;
 	triggerCueSubscription: TriggerCueSubscriptionCallback | null;
-	getUsageDashboard: GetUsageDashboardCallback | null;
 	getAchievements: GetAchievementsCallback | null;
 	generateDirectorNotesSynopsis: GenerateDirectorNotesSynopsisCallback | null;
 	notifyToast: NotifyToastCallback | null;
@@ -279,17 +385,28 @@ export class CallbackRegistry {
 		selectTab: null,
 		newTab: null,
 		closeTab: null,
+		reopenTab: null,
 		renameTab: null,
 		starTab: null,
 		snoozeCommand: null,
+		closedTabCommand: null,
+		messagePinCommand: null,
+		autoRunSteeringCommand: null,
+		diffReviewCommand: null,
+		windowCommand: null,
+		throughputGaugeCommand: null,
 		reorderTab: null,
 		toggleBookmark: null,
 		openFileTab: null,
 		openDocumentGraph: null,
 		openModal: null,
+		notificationInbox: null,
 		refreshFileTree: null,
 		openBrowserTab: null,
 		closeBrowserTab: null,
+		pickBrowserElement: null,
+		browserViewport: null,
+		designPickCommand: null,
 		openTerminalTab: null,
 		writeTerminalTab: null,
 		listTerminalTabs: null,
@@ -300,6 +417,12 @@ export class CallbackRegistry {
 		enqueueCommand: null,
 		listQueue: null,
 		removeQueueItem: null,
+		steerQueueItem: null,
+		setQueueItemPaused: null,
+		mergeQueueItem: null,
+		editQueueItem: null,
+		moveQueueItem: null,
+		sendQueueItemNow: null,
 		refreshAutoRunDocs: null,
 		configureAutoRun: null,
 		launchGoalRun: null,
@@ -309,6 +432,8 @@ export class CallbackRegistry {
 		getAutoRunDocContent: null,
 		saveAutoRunDoc: null,
 		stopAutoRun: null,
+		startAutoRun: null,
+		controlAutoRun: null,
 		resetAutoRunDocTasks: null,
 		resumeAutoRunError: null,
 		skipAutoRunDocument: null,
@@ -340,16 +465,19 @@ export class CallbackRegistry {
 		startGroupChat: null,
 		getGroupChatState: null,
 		stopGroupChat: null,
+		archiveGroupChat: null,
+		setGroupChatUnread: null,
+		addGroupChatParticipant: null,
 		sendGroupChatMessage: null,
-		mergeContext: null,
-		transferContext: null,
-		summarizeContext: null,
+		steerGroupChat: null,
+		editGroupChatQueuedItem: null,
+		groupChatWorkflow: null,
+		tabContextOp: null,
 		createGist: null,
 		getCueSubscriptions: null,
 		toggleCueSubscription: null,
 		getCueActivity: null,
 		triggerCueSubscription: null,
-		getUsageDashboard: null,
 		getAchievements: null,
 		generateDirectorNotesSynopsis: null,
 		notifyToast: null,
@@ -401,8 +529,11 @@ export class CallbackRegistry {
 		tabId?: string,
 		force?: boolean,
 		images?: string[],
-		background?: boolean
-	): Promise<boolean> {
+		background?: boolean,
+		mentionRouting?: MentionRouting,
+		requireDeliveryReceipt?: boolean,
+		pianolaDispatchId?: string
+	): Promise<ExecuteCommandOutcome> {
 		if (!this.callbacks.executeCommand) return false;
 		return this.callbacks.executeCommand(
 			sessionId,
@@ -411,12 +542,26 @@ export class CallbackRegistry {
 			tabId,
 			force,
 			images,
-			background
+			background,
+			mentionRouting,
+			...((pianolaDispatchId
+				? [requireDeliveryReceipt, pianolaDispatchId]
+				: requireDeliveryReceipt
+					? [true]
+					: []) as [boolean?, string?])
 		);
 	}
 
-	async interruptSession(sessionId: string): Promise<boolean> {
-		return this.callbacks.interruptSession?.(sessionId) ?? false;
+	async interruptSession(sessionId: string, tabId?: string): Promise<InterruptTurnResult> {
+		if (!this.callbacks.interruptSession) {
+			return interruptTurnFailure(
+				sessionId,
+				tabId ?? null,
+				'RENDERER_UNAVAILABLE',
+				'Session interrupt service not configured'
+			);
+		}
+		return this.callbacks.interruptSession(sessionId, tabId);
 	}
 
 	async switchMode(
@@ -438,14 +583,25 @@ export class CallbackRegistry {
 		return this.callbacks.selectTab(sessionId, tabId);
 	}
 
-	async newTab(sessionId: string, background?: boolean): Promise<{ tabId: string } | null> {
+	async newTab(
+		sessionId: string,
+		background?: boolean,
+		tabId?: string
+	): Promise<{ tabId: string } | null> {
 		if (!this.callbacks.newTab) return null;
-		return this.callbacks.newTab(sessionId, background);
+		return tabId
+			? this.callbacks.newTab(sessionId, background, tabId)
+			: this.callbacks.newTab(sessionId, background);
 	}
 
 	async closeTab(sessionId: string, tabId: string): Promise<boolean> {
 		if (!this.callbacks.closeTab) return false;
 		return this.callbacks.closeTab(sessionId, tabId);
+	}
+
+	/** Restore the requested conversation from the owning renderer's close history. */
+	async reopenTab(sessionId: string, tabId: string): Promise<{ tabId: string } | null> {
+		return this.callbacks.reopenTab?.(sessionId, tabId) ?? null;
 	}
 
 	async renameTab(
@@ -467,6 +623,50 @@ export class CallbackRegistry {
 			return { success: false, error: 'Snooze is not configured' };
 		}
 		return this.callbacks.snoozeCommand(request);
+	}
+
+	async closedTabCommand(request: ClosedTabCommandRequest): Promise<ClosedTabCommandResult> {
+		if (!this.callbacks.closedTabCommand) {
+			return { success: false, error: 'Reopening closed tabs is not configured' };
+		}
+		return this.callbacks.closedTabCommand(request);
+	}
+
+	async messagePinCommand(request: MessagePinCommandRequest): Promise<MessagePinCommandResult> {
+		if (!this.callbacks.messagePinCommand) {
+			return { success: false, error: 'Message pins are not configured' };
+		}
+		return this.callbacks.messagePinCommand(request);
+	}
+
+	async autoRunSteeringCommand(request: SteeringCommandRequest): Promise<SteeringCommandResult> {
+		if (!this.callbacks.autoRunSteeringCommand) {
+			return { success: false, error: 'Auto Run steering is not configured' };
+		}
+		return this.callbacks.autoRunSteeringCommand(request);
+	}
+
+	async diffReviewCommand(request: DiffReviewCommandRequest): Promise<DiffReviewCommandResult> {
+		if (!this.callbacks.diffReviewCommand) {
+			return { success: false, error: 'Diff review is not configured' };
+		}
+		return this.callbacks.diffReviewCommand(request);
+	}
+
+	async windowCommand(request: WindowCommandRequest): Promise<WindowCommandResult> {
+		if (!this.callbacks.windowCommand) {
+			return { success: false, error: 'Window commands are not configured' };
+		}
+		return this.callbacks.windowCommand(request);
+	}
+
+	async throughputGaugeCommand(
+		request: ThroughputGaugeCommandRequest
+	): Promise<ThroughputGaugeCommandResult> {
+		if (!this.callbacks.throughputGaugeCommand) {
+			return { success: false, error: 'Throughput Gauge commands are not configured' };
+		}
+		return this.callbacks.throughputGaugeCommand(request);
 	}
 
 	async reorderTab(sessionId: string, fromIndex: number, toIndex: number): Promise<boolean> {
@@ -493,6 +693,21 @@ export class CallbackRegistry {
 		return this.callbacks.openDocumentGraph(params);
 	}
 
+	/** Execute a history operation in the desktop renderer. */
+	async notificationInbox(request: NotificationInboxRequest): Promise<NotificationInboxResult> {
+		return (
+			this.callbacks.notificationInbox?.(request) ?? {
+				success: false,
+				error: 'Notification inbox unavailable',
+			}
+		);
+	}
+	setNotificationInboxCallback(
+		callback: (request: NotificationInboxRequest) => Promise<NotificationInboxResult>
+	): void {
+		this.callbacks.notificationInbox = callback;
+	}
+
 	async openModal(params: OpenModalParams): Promise<boolean> {
 		if (!this.callbacks.openModal) return false;
 		return this.callbacks.openModal(params);
@@ -515,6 +730,27 @@ export class CallbackRegistry {
 	async closeBrowserTab(tabId: string): Promise<boolean> {
 		if (!this.callbacks.closeBrowserTab) return false;
 		return this.callbacks.closeBrowserTab(tabId);
+	}
+
+	async pickBrowserElement(request: PickBrowserElementRequest): Promise<PickBrowserElementResult> {
+		if (!this.callbacks.pickBrowserElement) {
+			return { success: false, error: 'Browser Design Mode not configured', screenshot: false };
+		}
+		return this.callbacks.pickBrowserElement(request);
+	}
+
+	async browserViewport(request: BrowserViewportRequest): Promise<BrowserViewportResult> {
+		if (!this.callbacks.browserViewport) {
+			return { success: false, error: 'Browser viewport not configured' };
+		}
+		return this.callbacks.browserViewport(request);
+	}
+
+	async designPickCommand(request: DesignPickCommandRequest): Promise<DesignPickCommandResult> {
+		if (!this.callbacks.designPickCommand) {
+			return { success: false, error: 'Browser Design Mode not configured' };
+		}
+		return this.callbacks.designPickCommand(request);
 	}
 
 	async openTerminalTab(
@@ -554,10 +790,20 @@ export class CallbackRegistry {
 	async newAITabWithPrompt(
 		sessionId: string,
 		prompt: string,
-		background?: boolean
-	): Promise<{ success: boolean; tabId?: string }> {
+		background?: boolean,
+		hidden?: boolean,
+		mentionRouting?: MentionRouting,
+		control?: import('../../../shared/pianola/pianola-dispatch').PianolaNewTabControl
+	): Promise<import('../types').NewAITabWithPromptResult> {
 		if (!this.callbacks.newAITabWithPrompt) return { success: false };
-		return this.callbacks.newAITabWithPrompt(sessionId, prompt, background);
+		return this.callbacks.newAITabWithPrompt(
+			sessionId,
+			prompt,
+			background,
+			hidden,
+			mentionRouting,
+			control
+		);
 	}
 
 	async consultAgent(params: ConsultAgentParams): Promise<ConsultAgentResult> {
@@ -578,10 +824,32 @@ export class CallbackRegistry {
 		inputMode?: 'ai' | 'terminal',
 		tabId?: string,
 		images?: string[],
-		background?: boolean
+		background?: boolean,
+		held?: boolean,
+		mentionRouting?: MentionRouting,
+		dispatchCallback?: boolean,
+		control?: PianolaQueueControl,
+		turnOverrides?: TurnOverrides,
+		agentText?: TurnAgentText,
+		entryId?: string
 	): Promise<EnqueueCommandResult> {
 		if (!this.callbacks.enqueueCommand) return { success: false, error: 'not configured' };
-		return this.callbacks.enqueueCommand(sessionId, command, inputMode, tabId, images, background);
+		const args: Parameters<EnqueueCommandCallback> = [
+			sessionId,
+			command,
+			inputMode,
+			tabId,
+			images,
+			background,
+			held,
+			mentionRouting,
+			dispatchCallback,
+			control,
+		];
+		if (turnOverrides || agentText || entryId) args.push(turnOverrides);
+		if (agentText || entryId) args.push(agentText);
+		if (entryId) args.push(entryId);
+		return this.callbacks.enqueueCommand(...args);
 	}
 
 	async listQueue(sessionId?: string): Promise<ListQueueResult> {
@@ -593,6 +861,54 @@ export class CallbackRegistry {
 		if (!this.callbacks.removeQueueItem)
 			return { success: false, removed: false, error: 'not configured' };
 		return this.callbacks.removeQueueItem(sessionId, itemId);
+	}
+
+	async steerQueueItem(sessionId: string, itemId: string): Promise<SteerQueueItemResult> {
+		if (!this.callbacks.steerQueueItem) return { success: false, error: 'not configured' };
+		return this.callbacks.steerQueueItem(sessionId, itemId);
+	}
+
+	async setQueueItemPaused(
+		sessionId: string,
+		itemId: string,
+		paused: boolean
+	): Promise<SetQueueItemPausedResult> {
+		if (!this.callbacks.setQueueItemPaused)
+			return { success: false, found: false, error: 'not configured' };
+		return this.callbacks.setQueueItemPaused(sessionId, itemId, paused);
+	}
+
+	async mergeQueueItem(sessionId: string, itemId: string): Promise<MergeQueueItemResult> {
+		if (!this.callbacks.mergeQueueItem)
+			return { success: false, merged: false, error: 'not configured' };
+		return this.callbacks.mergeQueueItem(sessionId, itemId);
+	}
+
+	async editQueueItem(
+		sessionId: string,
+		itemId: string,
+		edit: QueuedTurnEdit
+	): Promise<EditQueueItemResult> {
+		if (!this.callbacks.editQueueItem)
+			return { success: false, found: false, error: 'not configured' };
+		return this.callbacks.editQueueItem(sessionId, itemId, edit);
+	}
+
+	async moveQueueItem(
+		sessionId: string,
+		itemId: string,
+		toIndex: number,
+		tabId?: string
+	): Promise<MoveQueueItemResult> {
+		if (!this.callbacks.moveQueueItem)
+			return { success: false, moved: false, error: 'not configured' };
+		return this.callbacks.moveQueueItem(sessionId, itemId, toIndex, tabId);
+	}
+
+	async sendQueueItemNow(sessionId: string, itemId: string): Promise<SendQueueItemNowResult> {
+		if (!this.callbacks.sendQueueItemNow)
+			return { success: false, sent: false, error: 'not configured' };
+		return this.callbacks.sendQueueItemNow(sessionId, itemId);
 	}
 
 	async refreshAutoRunDocs(sessionId: string, background?: boolean): Promise<boolean> {
@@ -669,6 +985,25 @@ export class CallbackRegistry {
 		return this.callbacks.stopAutoRun(sessionId);
 	}
 
+	async startAutoRun(
+		sessionId: string,
+		config: BatchRunConfig,
+		folderPath: string
+	): Promise<AutoRunRemoteResult> {
+		if (!this.callbacks.startAutoRun)
+			return { success: false, error: 'Host Auto Run is unavailable' };
+		return this.callbacks.startAutoRun(sessionId, config, folderPath);
+	}
+
+	async controlAutoRun(
+		sessionId: string,
+		control: AutoRunRemoteControl
+	): Promise<AutoRunRemoteResult> {
+		if (!this.callbacks.controlAutoRun)
+			return { success: false, error: 'Host Auto Run is unavailable' };
+		return this.callbacks.controlAutoRun(sessionId, control);
+	}
+
 	async resetAutoRunDocTasks(sessionId: string, filename: string): Promise<boolean> {
 		if (!this.callbacks.resetAutoRunDocTasks) return false;
 		return this.callbacks.resetAutoRunDocTasks(sessionId, filename);
@@ -736,6 +1071,7 @@ export class CallbackRegistry {
 			theme: 'dracula',
 			fontSize: 14,
 			enterToSendAI: false,
+			relayArchiveHours: 24,
 			defaultSaveToHistory: true,
 			defaultShowThinking: 'off',
 			autoScroll: true,
@@ -844,7 +1180,7 @@ export class CallbackRegistry {
 	async updateSessionConfig(
 		sessionId: string,
 		configPatch: Record<string, unknown>
-	): Promise<{ success: boolean; error?: string }> {
+	): Promise<TranslationReport> {
 		if (!this.callbacks.updateSessionConfig) {
 			return { success: false, error: 'Session config updates not configured' };
 		}
@@ -895,24 +1231,67 @@ export class CallbackRegistry {
 		return this.callbacks.stopGroupChat(chatId);
 	}
 
+	async archiveGroupChat(chatId: string, archived: boolean): Promise<boolean> {
+		if (!this.callbacks.archiveGroupChat) return false;
+		return this.callbacks.archiveGroupChat(chatId, archived);
+	}
+
+	async setGroupChatUnread(chatId: string, unread: boolean): Promise<boolean> {
+		if (!this.callbacks.setGroupChatUnread) return false;
+		return this.callbacks.setGroupChatUnread(chatId, unread);
+	}
+
+	async addGroupChatParticipant(
+		chatId: string,
+		agentId: string
+	): Promise<AddGroupChatParticipantResult> {
+		if (!this.callbacks.addGroupChatParticipant) {
+			return { success: false, error: 'Group chat not configured' };
+		}
+		return this.callbacks.addGroupChatParticipant(chatId, agentId);
+	}
+
 	async sendGroupChatMessage(chatId: string, message: string): Promise<boolean> {
 		if (!this.callbacks.sendGroupChatMessage) return false;
 		return this.callbacks.sendGroupChatMessage(chatId, message);
 	}
 
-	async mergeContext(sourceSessionId: string, targetSessionId: string): Promise<boolean> {
-		if (!this.callbacks.mergeContext) return false;
-		return this.callbacks.mergeContext(sourceSessionId, targetSessionId);
+	async steerGroupChat(
+		chatId: string,
+		request: SteerGroupChatRequest
+	): Promise<GroupChatSteerResult> {
+		if (!this.callbacks.steerGroupChat) {
+			return { outcome: 'unavailable', detail: 'group chat steering is not configured' };
+		}
+		return this.callbacks.steerGroupChat(chatId, request);
 	}
 
-	async transferContext(sourceSessionId: string, targetSessionId: string): Promise<boolean> {
-		if (!this.callbacks.transferContext) return false;
-		return this.callbacks.transferContext(sourceSessionId, targetSessionId);
+	async editGroupChatQueuedItem(
+		chatId: string,
+		itemId: string,
+		text: string
+	): ReturnType<EditGroupChatQueuedItemCallback> {
+		if (!this.callbacks.editGroupChatQueuedItem) {
+			throw new Error('Group chat queue editing is not configured');
+		}
+		return this.callbacks.editGroupChatQueuedItem(chatId, itemId, text);
 	}
 
-	async summarizeContext(sessionId: string): Promise<boolean> {
-		if (!this.callbacks.summarizeContext) return false;
-		return this.callbacks.summarizeContext(sessionId);
+	async groupChatWorkflow(
+		chatId: string,
+		action: GroupChatWorkflowAction
+	): Promise<GroupChatWorkflowActionResult> {
+		if (!this.callbacks.groupChatWorkflow) {
+			return { ok: false, error: 'Group chat workflows are not configured', run: null };
+		}
+		return this.callbacks.groupChatWorkflow(chatId, action);
+	}
+
+	async tabContextOp(request: TabContextOpRequest): Promise<TabContextOpResult> {
+		if (!this.callbacks.tabContextOp) {
+			return { success: false, error: 'Context operations not configured' };
+		}
+		return this.callbacks.tabContextOp(request);
 	}
 
 	async createGist(
@@ -949,21 +1328,6 @@ export class CallbackRegistry {
 	): Promise<boolean> {
 		if (!this.callbacks.triggerCueSubscription) return false;
 		return this.callbacks.triggerCueSubscription(subscriptionName, prompt, sourceAgentId);
-	}
-
-	async getUsageDashboard(
-		timeRange: 'day' | 'week' | 'month' | 'all'
-	): Promise<UsageDashboardData> {
-		if (!this.callbacks.getUsageDashboard) {
-			return {
-				totalTokensIn: 0,
-				totalTokensOut: 0,
-				totalCost: 0,
-				sessionBreakdown: [],
-				dailyUsage: [],
-			};
-		}
-		return this.callbacks.getUsageDashboard(timeRange);
 	}
 
 	async getAchievements(): Promise<AchievementData[]> {
@@ -1061,8 +1425,8 @@ export class CallbackRegistry {
 		return this.callbacks.importMarketplacePlaybook(sessionId, playbookId, targetFolderName);
 	}
 
-	listDesktopSessions(): DesktopSessionEntry[] {
-		return this.callbacks.listDesktopSessions?.() ?? [];
+	listDesktopSessions(): ReturnType<ListDesktopSessionsCallback> | null {
+		return this.callbacks.listDesktopSessions?.() ?? null;
 	}
 
 	getSessionHistory(
@@ -1131,6 +1495,11 @@ export class CallbackRegistry {
 		this.callbacks.closeTab = callback;
 	}
 
+	/** Register the owner-side conversation restore callback. */
+	setReopenTabCallback(callback: ReopenTabCallback): void {
+		this.callbacks.reopenTab = callback;
+	}
+
 	setRenameTabCallback(callback: RenameTabCallback): void {
 		logger.info('[CallbackRegistry] setRenameTabCallback called', LOG_CONTEXT);
 		this.callbacks.renameTab = callback;
@@ -1142,6 +1511,30 @@ export class CallbackRegistry {
 
 	setSnoozeCommandCallback(callback: SnoozeCommandCallback): void {
 		this.callbacks.snoozeCommand = callback;
+	}
+
+	setClosedTabCommandCallback(callback: ClosedTabCommandCallback): void {
+		this.callbacks.closedTabCommand = callback;
+	}
+
+	setMessagePinCommandCallback(callback: MessagePinCommandCallback): void {
+		this.callbacks.messagePinCommand = callback;
+	}
+
+	setAutoRunSteeringCommandCallback(callback: AutoRunSteeringCommandCallback): void {
+		this.callbacks.autoRunSteeringCommand = callback;
+	}
+
+	setDiffReviewCommandCallback(callback: DiffReviewCommandCallback): void {
+		this.callbacks.diffReviewCommand = callback;
+	}
+
+	setWindowCommandCallback(callback: WindowCommandCallback): void {
+		this.callbacks.windowCommand = callback;
+	}
+
+	setThroughputGaugeCommandCallback(callback: ThroughputGaugeCommandCallback): void {
+		this.callbacks.throughputGaugeCommand = callback;
 	}
 
 	setReorderTabCallback(callback: ReorderTabCallback): void {
@@ -1174,6 +1567,18 @@ export class CallbackRegistry {
 
 	setCloseBrowserTabCallback(callback: CloseBrowserTabCallback): void {
 		this.callbacks.closeBrowserTab = callback;
+	}
+
+	setPickBrowserElementCallback(callback: PickBrowserElementCallback): void {
+		this.callbacks.pickBrowserElement = callback;
+	}
+
+	setBrowserViewportCallback(callback: BrowserViewportCallback): void {
+		this.callbacks.browserViewport = callback;
+	}
+
+	setDesignPickCommandCallback(callback: DesignPickCommandCallback): void {
+		this.callbacks.designPickCommand = callback;
 	}
 
 	setWriteTerminalTabCallback(callback: WriteTerminalTabCallback): void {
@@ -1216,6 +1621,30 @@ export class CallbackRegistry {
 		this.callbacks.removeQueueItem = callback;
 	}
 
+	setSteerQueueItemCallback(callback: SteerQueueItemCallback): void {
+		this.callbacks.steerQueueItem = callback;
+	}
+
+	setSetQueueItemPausedCallback(callback: SetQueueItemPausedCallback): void {
+		this.callbacks.setQueueItemPaused = callback;
+	}
+
+	setMergeQueueItemCallback(callback: MergeQueueItemCallback): void {
+		this.callbacks.mergeQueueItem = callback;
+	}
+
+	setEditQueueItemCallback(callback: EditQueueItemCallback): void {
+		this.callbacks.editQueueItem = callback;
+	}
+
+	setMoveQueueItemCallback(callback: MoveQueueItemCallback): void {
+		this.callbacks.moveQueueItem = callback;
+	}
+
+	setSendQueueItemNowCallback(callback: SendQueueItemNowCallback): void {
+		this.callbacks.sendQueueItemNow = callback;
+	}
+
 	setRefreshAutoRunDocsCallback(callback: RefreshAutoRunDocsCallback): void {
 		this.callbacks.refreshAutoRunDocs = callback;
 	}
@@ -1250,6 +1679,14 @@ export class CallbackRegistry {
 
 	setStopAutoRunCallback(callback: StopAutoRunCallback): void {
 		this.callbacks.stopAutoRun = callback;
+	}
+
+	setStartAutoRunCallback(callback: StartAutoRunCallback): void {
+		this.callbacks.startAutoRun = callback;
+	}
+
+	setControlAutoRunCallback(callback: ControlAutoRunCallback): void {
+		this.callbacks.controlAutoRun = callback;
 	}
 
 	setResetAutoRunDocTasksCallback(callback: ResetAutoRunDocTasksCallback): void {
@@ -1376,20 +1813,36 @@ export class CallbackRegistry {
 		this.callbacks.stopGroupChat = callback;
 	}
 
+	setArchiveGroupChatCallback(callback: ArchiveGroupChatCallback): void {
+		this.callbacks.archiveGroupChat = callback;
+	}
+
+	setSetGroupChatUnreadCallback(callback: SetGroupChatUnreadCallback): void {
+		this.callbacks.setGroupChatUnread = callback;
+	}
+
+	setAddGroupChatParticipantCallback(callback: AddGroupChatParticipantCallback): void {
+		this.callbacks.addGroupChatParticipant = callback;
+	}
+
 	setSendGroupChatMessageCallback(callback: SendGroupChatMessageCallback): void {
 		this.callbacks.sendGroupChatMessage = callback;
 	}
 
-	setMergeContextCallback(callback: MergeContextCallback): void {
-		this.callbacks.mergeContext = callback;
+	setSteerGroupChatCallback(callback: SteerGroupChatCallback): void {
+		this.callbacks.steerGroupChat = callback;
 	}
 
-	setTransferContextCallback(callback: TransferContextCallback): void {
-		this.callbacks.transferContext = callback;
+	setEditGroupChatQueuedItemCallback(callback: EditGroupChatQueuedItemCallback): void {
+		this.callbacks.editGroupChatQueuedItem = callback;
 	}
 
-	setSummarizeContextCallback(callback: SummarizeContextCallback): void {
-		this.callbacks.summarizeContext = callback;
+	setGroupChatWorkflowCallback(callback: GroupChatWorkflowCallback): void {
+		this.callbacks.groupChatWorkflow = callback;
+	}
+
+	setTabContextOpCallback(callback: TabContextOpCallback): void {
+		this.callbacks.tabContextOp = callback;
 	}
 
 	setCreateGistCallback(callback: CreateGistCallback): void {
@@ -1410,10 +1863,6 @@ export class CallbackRegistry {
 
 	setTriggerCueSubscriptionCallback(callback: TriggerCueSubscriptionCallback): void {
 		this.callbacks.triggerCueSubscription = callback;
-	}
-
-	setGetUsageDashboardCallback(callback: GetUsageDashboardCallback): void {
-		this.callbacks.getUsageDashboard = callback;
 	}
 
 	setGetAchievementsCallback(callback: GetAchievementsCallback): void {

@@ -6,14 +6,26 @@ import {
 	Copy,
 	Check,
 	Hammer,
+	Navigation,
 	Pause,
 	Play,
 	Pencil,
 	ImageIcon,
+	Merge,
 } from 'lucide-react';
-import type { Theme, QueuedItem, QueuedItemEditPatch } from '../types';
-import type { BusyTabSummary, ForceSendEligibility } from '../utils/executionQueue';
-import { getForceSendTitle, shouldOfferForceSend } from '../utils/executionQueue';
+import type { Theme, QueuedItem, ModalSaveOutcome, QueuedItemEditPatch } from '../types';
+import type {
+	BusyTabSummary,
+	ForceSendEligibility,
+	SteerEligibility,
+} from '../utils/executionQueue';
+import {
+	findQueuedMergeTarget,
+	getForceSendTitle,
+	shouldOfferForceSend,
+	shouldOfferSteer,
+	getSteerTitle,
+} from '../utils/executionQueue';
 import { safeClipboardWrite } from '../utils/clipboard';
 import { displayImageSrc } from '../utils/sessionImageSrc';
 import { formatNumber } from '../../shared/formatters';
@@ -21,10 +33,13 @@ import { Modal, ModalFooter } from './ui/Modal';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { generateTerminalProseStyles } from '../utils/markdownConfig';
 import { QueuedItemEditModal } from './QueuedItemEditModal';
+import { QueuedMergeConfirmModal } from './QueuedMergeConfirmModal';
 import { ForcedParallelRequiredModal } from './ForcedParallelRequiredModal';
 import { TurnSettingPills } from './ui/TurnSettingPills';
 import { MiniBadge } from './ui/MiniBadge';
 import { HeldForRetryBadge } from './HeldForRetryBadge';
+import { DispatchCallbackCard } from './DispatchCallbackCard';
+import { parseDispatchCallbackPrompt } from '../../shared/dispatchCallbackCard';
 import { useIsHeldRetryItem } from '../stores/retryStore';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { useEventListener } from '../hooks/utils/useEventListener';
@@ -71,13 +86,25 @@ interface QueuedItemsListProps {
 	onTogglePauseQueuedItem?: (itemId: string) => void;
 	// Edit a queued message's prompt text and attached images. Only wired for
 	// message items (commands have no image attachments).
-	onEditQueuedItem?: (itemId: string, patch: QueuedItemEditPatch) => void;
+	onEditQueuedItem?: (itemId: string, patch: QueuedItemEditPatch) => Promise<ModalSaveOutcome>;
+	// What the edit modal offers beyond the text: the message's model/effort, and
+	// adding images. Both default on; a group chat turns the first off.
+	editTurnSettings?: boolean;
+	editImages?: boolean;
+	// Fold a queued message into the message drawn directly above it.
+	onMergeQueuedItem?: (itemId: string) => void;
 	onReorderItems?: (fromIndex: number, toIndex: number) => void;
 	activeTabId?: string; // If provided, only show queued items for this tab
 	// Force Send support: when forcedParallelExecution is enabled, allow the user
 	// to bypass the cross-tab queue wait for an individual queued item.
 	forcedParallelEnabled?: boolean;
 	onForceSendQueuedItem?: (itemId: string) => void;
+	// Chat steering: hand this message to the turn ALREADY RUNNING on its tab
+	// instead of waiting for that turn to finish. Only offered for a Claude turn on
+	// the interactive token source (a live PTY to type into) or a Codex turn on the
+	// app-server transport (`turn/steer`) - see getSteerEligibility.
+	getSteerContext?: (item: QueuedItem) => SteerEligibility | null;
+	onSteerQueuedItem?: (itemId: string) => void;
 	// Lookup for tab state/name used by the Force Send button + confirm modal.
 	// Returns the tab's current busy state, the other tabs currently busy in the
 	// same agent, and the item's own target tab display name.
@@ -91,6 +118,8 @@ interface QueuedItemsListProps {
 	// Reuses the same lightbox as history/staged images; pass 'history' source so
 	// the images are read-only (navigable, no delete).
 	onOpenLightbox?: (image: string, contextImages?: string[], source?: 'staged' | 'history') => void;
+	// Why every item waits, shown under the separator (an agent still moved onto a host).
+	waitingNote?: string;
 }
 
 /**
@@ -110,13 +139,19 @@ export const QueuedItemsList = memo(
 		onRemoveQueuedItem,
 		onTogglePauseQueuedItem,
 		onEditQueuedItem,
+		editTurnSettings,
+		editImages,
+		onMergeQueuedItem,
 		onReorderItems,
 		activeTabId,
 		forcedParallelEnabled = false,
 		onForceSendQueuedItem,
+		getSteerContext,
+		onSteerQueuedItem,
 		getForceSendContext,
 		shortcutEnabled = true,
 		onOpenLightbox,
+		waitingNote,
 	}: QueuedItemsListProps) => {
 		// Filter to only show items for the active tab if activeTabId is provided
 		const filteredQueue = activeTabId
@@ -124,6 +159,8 @@ export const QueuedItemsList = memo(
 			: executionQueue;
 		// Queue removal confirmation state
 		const [queueRemoveConfirmId, setQueueRemoveConfirmId] = useState<string | null>(null);
+		// Merge confirmation state (the id of the item that would fold into the one above)
+		const [mergeConfirmId, setMergeConfirmId] = useState<string | null>(null);
 
 		// Force Send confirmation state
 		const [forceSendConfirmId, setForceSendConfirmId] = useState<string | null>(null);
@@ -157,15 +194,27 @@ export const QueuedItemsList = memo(
 		const removeConfirmButtonRef = useRef<HTMLButtonElement>(null);
 		const forceSendConfirmButtonRef = useRef<HTMLButtonElement>(null);
 
-		// A queued item can be dispatched or removed while its edit modal is open
-		// (or while this list is unmounted). Drop the id once the item leaves the
-		// queue so the modal closes instead of lingering as dead state.
+		// The item the open edit modal edits, captured when it opened (as the Execution
+		// Queue browser does). A queued item can be dispatched or removed while its
+		// modal is open, even while a save waits on a host: the modal stays open with
+		// what the person typed, and its Save says the message left the queue.
+		const liveEditItem = editItemId
+			? filteredQueue.find((item) => item.id === editItemId)
+			: undefined;
+		const [editTarget, setEditTarget] = useState<QueuedItem | null>(null);
+		if (liveEditItem && editTarget !== liveEditItem) setEditTarget(liveEditItem);
+		else if (!editItemId && editTarget) setEditTarget(null);
+		const editItem = liveEditItem ?? (editTarget?.id === editItemId ? editTarget : undefined);
+
+		// An id whose item left the queue (or while this list is unmounted) before
+		// its modal opened is dead state: drop it.
 		//
 		// This checks the WHOLE queue, not this tab's slice: "Edit Last Queued
 		// Message" can target a message on another tab and switch to it, and
 		// clearing on the filtered list would race that switch and cancel the open.
 		// Not being on this tab means "not visible yet", not "gone".
-		const editItemMissing = !!editItemId && !executionQueue.some((item) => item.id === editItemId);
+		const editItemMissing =
+			!!editItemId && !editItem && !executionQueue.some((item) => item.id === editItemId);
 		useEffect(() => {
 			if (editItemMissing) setEditItemId(null);
 		}, [editItemMissing, setEditItemId]);
@@ -211,6 +260,13 @@ export const QueuedItemsList = memo(
 			}
 			setQueueRemoveConfirmId(null);
 		}, [onRemoveQueuedItem, queueRemoveConfirmId]);
+
+		const handleConfirmMerge = useCallback(() => {
+			if (onMergeQueuedItem && mergeConfirmId) {
+				onMergeQueuedItem(mergeConfirmId);
+			}
+			setMergeConfirmId(null);
+		}, [onMergeQueuedItem, mergeConfirmId]);
 
 		const handleConfirmForceSend = useCallback(() => {
 			if (onForceSendQueuedItem && forceSendConfirmId) {
@@ -264,6 +320,15 @@ export const QueuedItemsList = memo(
 				? getForceSendContext(forceSendConfirmItem)
 				: null;
 
+		// The pair the merge confirmation shows, read live so the modal closes on
+		// its own if either message runs or is removed while it is open.
+		const mergeConfirmItem =
+			mergeConfirmId != null
+				? executionQueue.find((item) => item.id === mergeConfirmId)
+				: undefined;
+		const mergeConfirmTarget =
+			mergeConfirmItem != null ? findQueuedMergeTarget(executionQueue, mergeConfirmItem.id) : null;
+
 		return (
 			<>
 				{/* QUEUED separator */}
@@ -277,6 +342,15 @@ export const QueuedItemsList = memo(
 					</span>
 					<div className="flex-1 h-px" style={{ backgroundColor: theme.colors.border }} />
 				</div>
+				{waitingNote && (
+					<div
+						className="mx-6 mb-2 text-xs select-text"
+						style={{ color: theme.colors.textDim }}
+						data-testid="queued-waiting-note"
+					>
+						{waitingNote}
+					</div>
+				)}
 
 				{/* Queued items (wrapped so drop-indicator lines align to the cards) */}
 				<div className={`mx-6 ${QUEUE_PROSE_SCOPE}`}>
@@ -300,6 +374,26 @@ export const QueuedItemsList = memo(
 						const forceSendTitle = forceSendContext
 							? getForceSendTitle(forceSendContext)
 							: undefined;
+						// Steering is Force Send's mirror image: it needs the target tab BUSY
+						// where force send needs it idle, so at most one of these buttons can
+						// ever be eligible on the same card (pinned by a test in
+						// executionQueue.test.ts). Commands are excluded - a shell command is
+						// not something an agent can be steered with.
+						const steerContext =
+							onSteerQueuedItem && getSteerContext && item.type !== 'command'
+								? getSteerContext(item)
+								: null;
+						const showSteerButton = shouldOfferSteer(steerContext);
+						const canSteer = !!steerContext?.canSteer;
+						const steerTitle = steerContext ? getSteerTitle(steerContext) : undefined;
+						// Merge is offered only when the card drawn directly above this
+						// one is the item it would fold into. Without a tab filter the
+						// list can interleave tabs, and the merge target is always the
+						// previous item for the SAME tab.
+						const canMergeUp =
+							!!onMergeQueuedItem &&
+							index > 0 &&
+							findQueuedMergeTarget(executionQueue, item.id)?.id === filteredQueue[index - 1].id;
 
 						return (
 							<React.Fragment key={item.id}>
@@ -340,10 +434,15 @@ export const QueuedItemsList = memo(
 											? setForceSendConfirmId(item.id)
 											: setShowForcedParallelRequired(true)
 									}
+									showSteerButton={showSteerButton}
+									canSteer={canSteer}
+									steerTitle={steerTitle}
+									onSteer={() => onSteerQueuedItem?.(item.id)}
 									onOpenLightbox={onOpenLightbox}
 									onTogglePause={
 										onTogglePauseQueuedItem ? () => onTogglePauseQueuedItem(item.id) : undefined
 									}
+									onMergeUp={canMergeUp ? () => setMergeConfirmId(item.id) : undefined}
 									onRequestRemove={() => setQueueRemoveConfirmId(item.id)}
 								/>
 							</React.Fragment>
@@ -360,12 +459,24 @@ export const QueuedItemsList = memo(
 					/>
 				</div>
 
+				{/* Merge confirmation. Merge holds focus, so Enter accepts. */}
+				{mergeConfirmItem && mergeConfirmTarget && (
+					<QueuedMergeConfirmModal
+						theme={theme}
+						upper={mergeConfirmTarget}
+						lower={mergeConfirmItem}
+						onConfirm={handleConfirmMerge}
+						onCancel={() => setMergeConfirmId(null)}
+					/>
+				)}
+
 				{/* Queue removal confirmation modal */}
 				{queueRemoveConfirmId && (
 					<Modal
 						theme={theme}
 						title="Remove Queued Message?"
 						priority={MODAL_PRIORITIES.CONFIRM}
+						portal
 						onClose={() => setQueueRemoveConfirmId(null)}
 						width={448}
 						initialFocusRef={removeConfirmButtonRef}
@@ -393,6 +504,9 @@ export const QueuedItemsList = memo(
 						title="Force Send Message?"
 						headerIcon={<Hammer className="w-5 h-5" style={{ color: theme.colors.warning }} />}
 						priority={MODAL_PRIORITIES.CONFIRM}
+						// The queue renders inside the Main Panel. In place, a phone drew
+						// this card under the composer with its buttons hidden behind it.
+						portal
 						onClose={() => setForceSendConfirmId(null)}
 						width={448}
 						initialFocusRef={forceSendConfirmButtonRef}
@@ -446,20 +560,16 @@ export const QueuedItemsList = memo(
 				)}
 
 				{/* Edit queued message modal */}
-				{editItemId &&
-					onEditQueuedItem &&
-					(() => {
-						const editItem = filteredQueue.find((item) => item.id === editItemId);
-						if (!editItem) return null;
-						return (
-							<QueuedItemEditModal
-								item={editItem}
-								theme={theme}
-								onClose={() => setEditItemId(null)}
-								onSave={(patch) => onEditQueuedItem(editItem.id, patch)}
-							/>
-						);
-					})()}
+				{editItem && onEditQueuedItem && (
+					<QueuedItemEditModal
+						item={editItem}
+						theme={theme}
+						onClose={() => setEditItemId(null)}
+						onSave={(patch) => onEditQueuedItem(editItem.id, patch)}
+						showTurnSettings={editTurnSettings}
+						allowImages={editImages}
+					/>
+				)}
 			</>
 		);
 	}
@@ -498,7 +608,17 @@ interface QueuedItemRowProps {
 	/** Why it can or cannot be forced. Shown as the button's tooltip. */
 	forceSendTitle?: string;
 	onForceSend: () => void;
+	/** Chat steering: offer to inject this message into the turn already running. */
+	showSteerButton: boolean;
+	/** False when the button is shown dimmed (see shouldOfferSteer): the tooltip
+	 *  says why, and a click does nothing. */
+	canSteer: boolean;
+	/** Why it can or cannot be steered. Shown as the button's tooltip. */
+	steerTitle?: string;
+	onSteer: () => void;
 	onTogglePause?: () => void;
+	/** Fold this message into the one above it. Absent when that is not possible. */
+	onMergeUp?: () => void;
 	onRequestRemove: () => void;
 	onOpenLightbox?: (image: string, contextImages?: string[], source?: 'staged' | 'history') => void;
 }
@@ -524,7 +644,12 @@ function QueuedItemRow({
 	canForceSend,
 	forceSendTitle,
 	onForceSend,
+	showSteerButton,
+	canSteer,
+	steerTitle,
+	onSteer,
 	onTogglePause,
+	onMergeUp,
 	onRequestRemove,
 	onOpenLightbox,
 }: QueuedItemRowProps) {
@@ -549,11 +674,19 @@ function QueuedItemRow({
 	const isAwaitingConsult = !!item.awaitingConsult;
 	const isHeldForRetry = useIsHeldRetryItem(item.id);
 	const displayText = isCommand ? (item.command ?? '') : (item.text ?? '');
+	// A dispatch callback that reached a busy tab waits here like any message, but
+	// it is the same `[Maestro dispatch callback]` text the transcript draws as a
+	// compact result card. Draw it the same way, so the result looks the same
+	// whether the tab was idle or mid-turn when it came back.
+	const dispatchCallback = useMemo(
+		() => (isCommand ? null : parseDispatchCallbackPrompt(item.text ?? '')),
+		[isCommand, item.text]
+	);
 	const hiddenChars = Math.max(0, displayText.length - QUEUE_PREVIEW_CHARS);
 	// Only collapse when collapsing actually buys back screen: a message that is a
 	// line or two over the preview costs more in toggle chrome than it saves, so it
-	// renders in full with no toggle at all.
-	const isLongMessage = hiddenChars >= QUEUE_COLLAPSE_MIN_HIDDEN_CHARS;
+	// renders in full with no toggle at all. The callback card has its own expand.
+	const isLongMessage = !dispatchCallback && hiddenChars >= QUEUE_COLLAPSE_MIN_HIDDEN_CHARS;
 	const visibleText =
 		isLongMessage && !isExpanded
 			? displayText.substring(0, QUEUE_PREVIEW_CHARS) + '...'
@@ -617,7 +750,7 @@ function QueuedItemRow({
 
 				{/* Item content */}
 				<div
-					className={`text-sm break-words ${showMarkdown ? '' : 'whitespace-pre-wrap'} ${canDrag ? 'pl-4' : ''}`}
+					className={`text-sm break-words ${showMarkdown || dispatchCallback ? '' : 'whitespace-pre-wrap'} ${canDrag ? 'pl-4' : ''}`}
 					style={{ color: theme.colors.textMain }}
 				>
 					{isCommand && (
@@ -635,7 +768,9 @@ function QueuedItemRow({
 							</span>
 						</span>
 					)}
+					{dispatchCallback && <DispatchCallbackCard parsed={dispatchCallback} theme={theme} />}
 					{!isCommand &&
+						!dispatchCallback &&
 						(showMarkdown ? (
 							<MarkdownRenderer
 								content={visibleText}
@@ -760,6 +895,22 @@ function QueuedItemRow({
 								Force Send
 							</button>
 						)}
+						{showSteerButton && (
+							<button
+								onClick={canSteer ? onSteer : undefined}
+								aria-disabled={!canSteer}
+								className={`flex items-center gap-1 px-2 py-1 rounded text-xs font-medium whitespace-nowrap transition-opacity ${canSteer ? 'hover:opacity-80' : 'cursor-not-allowed'}`}
+								style={{
+									backgroundColor: theme.colors.accent + (canSteer ? '33' : '15'),
+									color: theme.colors.accent,
+									opacity: canSteer ? 1 : 0.5,
+								}}
+								title={steerTitle}
+							>
+								<Navigation className="w-3.5 h-3.5" />
+								Steer
+							</button>
+						)}
 					</div>
 
 					{/* What this item will actually run under. The queue can sit through
@@ -775,6 +926,19 @@ function QueuedItemRow({
 					</div>
 
 					<div className="flex items-center justify-end gap-1">
+						{/* Merge into the message above */}
+						{onMergeUp && (
+							<button
+								onClick={onMergeUp}
+								className="p-1 rounded hover:bg-black/20 transition-colors"
+								style={{ color: theme.colors.textDim }}
+								title="Merge into the message above (send both as one message)"
+								aria-label="Merge into the message above"
+							>
+								<Merge className="w-3.5 h-3.5" />
+							</button>
+						)}
+
 						{/* Edit button */}
 						{onEdit && (
 							<button

@@ -18,6 +18,9 @@
  */
 
 import type { HistoryEntry, HistoryEntryType } from './types';
+import { stripJsonBom } from './jsonUtils';
+import { truncateAtWordBoundary } from './formatters';
+import { escapeRegExp } from './stringUtils';
 
 /**
  * Every history entry type, in the order filter UIs display them.
@@ -30,6 +33,7 @@ import type { HistoryEntry, HistoryEntryType } from './types';
 export const ALL_HISTORY_ENTRY_TYPES: readonly HistoryEntryType[] = [
 	'USER',
 	'AGENT',
+	'RELAY',
 	'AUTO',
 	'CUE',
 ] as const;
@@ -56,10 +60,11 @@ export function visibleHistoryEntryTypes(maestroCueEnabled: boolean): HistoryEnt
  * `AGENT`; this coerces the entries already on disk so no history file has to be
  * rewritten.
  *
- * `sourceAgentName` is the discriminator: it is set ONLY by the consult writer
- * (`recordConsultHistory`), so an `AUTO` entry carrying one is unambiguously a
- * consult. Applied at both read chokepoints - `HistoryManager.getEntries` (app)
- * and `readSessionHistory` (CLI) - so every consumer sees the corrected type.
+ * `sourceAgentName` is the discriminator: only writers of `AGENT` entries set
+ * it (`recordConsultHistory`, and `maestro-cli send` run by another agent), so
+ * an `AUTO` entry carrying one is unambiguously a legacy consult. Applied at every
+ * read chokepoint - `HistoryManager.getEntries` (app), `readSessionHistory` (CLI),
+ * and `readHistory` (maestro-lib) - so every consumer sees the corrected type.
  */
 export function normalizeHistoryEntryType(entry: HistoryEntry): HistoryEntryType {
 	if (entry.type === 'AUTO' && entry.sourceAgentName) return 'AGENT';
@@ -92,8 +97,140 @@ export const HISTORY_VERSION = 1;
  * Default maximum number of history entries stored per session.
  * Used as fallback when maxLogBuffer setting is not available.
  * The actual limit is controlled by the maxLogBuffer user setting.
+ *
+ * This is also the `maxLogBuffer` default itself: the renderer store and the
+ * settings metadata both read it, so the value a fresh install shows in
+ * Settings is the value every writer falls back to.
  */
-export const MAX_ENTRIES_PER_SESSION = 5000;
+export const MAX_ENTRIES_PER_SESSION = 10000;
+
+/**
+ * Most characters of a history summary a list row will lay out. The row clamps
+ * to three lines, so this is far more than it can show.
+ *
+ * The cap exists because a summary is not always short: a failed PR push once
+ * wrote its whole 4.4 MB pre-push log into `summary`, and a list row that
+ * reached it (a Director's Notes search moved it into view) froze the renderer
+ * laying out 72,000 lines behind a three-line clamp.
+ */
+export const MAX_HISTORY_SUMMARY_PREVIEW_CHARS = 1000;
+
+/**
+ * The part of a summary a list row renders. Returns the input unchanged when it
+ * fits, so the common case allocates nothing.
+ */
+export function historySummaryPreview(summary: string): string {
+	if (summary.length <= MAX_HISTORY_SUMMARY_PREVIEW_CHARS) return summary;
+	return `${summary.slice(0, MAX_HISTORY_SUMMARY_PREVIEW_CHARS)}…`;
+}
+
+/**
+ * The predicate every history search runs: the History panel, Director's Notes
+ * (in the main process, over the whole lookback window, not one loaded page),
+ * and `maestro-cli director-notes history --search`.
+ *
+ * It matches every field a row SHOWS or a user would type from one: the tab name
+ * (`sessionName`) is the bold pill on every row, so leaving it out made a search
+ * for words in that pill come back empty. Case-insensitive substring match.
+ *
+ * Returns null for a blank query, meaning "no search", so callers skip the scan
+ * outright. The regex is compiled once per search, not once per entry, and
+ * `test()` with the `i` flag never allocates a lowercased copy of a 250 KB
+ * `fullResponse`.
+ */
+export function createHistorySearchMatcher(
+	query: string | null | undefined
+): ((entry: HistoryEntry & { agentName?: string }) => boolean) | null {
+	const trimmed = query?.trim();
+	if (!trimmed) return null;
+	const pattern = new RegExp(escapeRegExp(trimmed), 'i');
+	return (entry) =>
+		[
+			entry.summary,
+			entry.fullResponse,
+			entry.sessionName,
+			entry.agentName,
+			entry.agentSessionId,
+			entry.hostname,
+			// Both halves of the sender pill: the pill draws the display name, the
+			// filter and the CLI speak the username.
+			entry.userName,
+			entry.userDisplayName,
+			// The trigger name is the whole label on a collapsed Cue row.
+			entry.cueTriggerName,
+		].some((field) => typeof field === 'string' && pattern.test(field));
+}
+
+/** Longest one-line summary a producer should write from free-form text. */
+export const MAX_HISTORY_SUMMARY_LINE_CHARS = 200;
+
+/**
+ * Reduce free-form text (an error, a command's output) to the one line a
+ * history `summary` should carry. Keep the full text in `fullResponse`.
+ */
+export function historySummaryLine(
+	text: string,
+	maxLength: number = MAX_HISTORY_SUMMARY_LINE_CHARS
+): string {
+	const firstLine = text.trimStart().split('\n', 1)[0].trimEnd();
+	return truncateAtWordBoundary(firstLine, maxLength);
+}
+
+/**
+ * Most characters a stored `summary` may hold. Real summaries run to a few
+ * thousand; anything past this is a producer dumping a log into a one-line field.
+ */
+export const MAX_HISTORY_SUMMARY_STORED_CHARS = 10_000;
+
+/** Most characters a stored `fullResponse` may hold (real ones top out near 25 KB). */
+export const MAX_HISTORY_FULL_RESPONSE_STORED_CHARS = 250_000;
+
+/** Room kept under the cap for the truncation notice, so a clamped value is itself within the cap. */
+const TRUNCATION_NOTICE_RESERVE = 48;
+
+function clampStoredText(text: string, max: number): string {
+	// Within the cap (a value clamped before included): leave it alone, so a
+	// second clamp never rewrites the first one's removed-character count.
+	if (text.length <= max) return text;
+	let end = max - TRUNCATION_NOTICE_RESERVE;
+	// Do not cut a surrogate pair in half.
+	const code = text.charCodeAt(end - 1);
+	if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+	return `${text.slice(0, end)}\n[truncated ${text.length - end} characters]`;
+}
+
+/**
+ * The entry as it may be stored. Returns the SAME object when nothing is over
+ * a cap, so the common case allocates nothing.
+ *
+ * Every write funnels through {@link serializeHistoryEntryLine}, so this is the
+ * one guard that covers the app, the CLI, and a rotation rewriting old lines
+ * (which also heals an oversized entry already on disk the next time its file
+ * is rotated). A failed PR push once put its 4.7 MB pre-push log in both fields
+ * and froze the History list for minutes.
+ */
+export function clampHistoryEntry(entry: HistoryEntry): HistoryEntry {
+	const summaryOver =
+		typeof entry.summary === 'string' && entry.summary.length > MAX_HISTORY_SUMMARY_STORED_CHARS;
+	const responseOver =
+		typeof entry.fullResponse === 'string' &&
+		entry.fullResponse.length > MAX_HISTORY_FULL_RESPONSE_STORED_CHARS;
+	if (!summaryOver && !responseOver) return entry;
+	return {
+		...entry,
+		...(summaryOver
+			? { summary: clampStoredText(entry.summary, MAX_HISTORY_SUMMARY_STORED_CHARS) }
+			: {}),
+		...(responseOver
+			? {
+					fullResponse: clampStoredText(
+						entry.fullResponse as string,
+						MAX_HISTORY_FULL_RESPONSE_STORED_CHARS
+					),
+				}
+			: {}),
+	};
+}
 
 /**
  * Session ID used for history entries that don't have an associated session.
@@ -107,9 +244,9 @@ export const ORPHANED_SESSION_ID = '_orphaned';
  * Every writer (main process, Cue, CLI) MUST run the setting through this so a
  * single writer can't quietly trim a file the others are allowed to grow: the
  * trim is destructive, so the smallest cap in play wins on disk. A busy Auto
- * Run agent hit exactly this - its Cue writes used the 5,000 fallback and
- * truncated a history the user had raised to 25,000, leaving only the last
- * few days visible.
+ * Run agent hit exactly this - its Cue writes used the built-in fallback (then
+ * 5,000) and truncated a history the user had raised to 25,000, leaving only
+ * the last few days visible.
  *
  * @param value - Raw setting value (may be undefined, a string, or garbage)
  * @returns A positive integer cap, or MAX_ENTRIES_PER_SESSION when unusable
@@ -232,6 +369,94 @@ export function sortEntriesByTimestamp(entries: HistoryEntry[]): HistoryEntry[] 
 	return [...entries].sort((a, b) => b.timestamp - a.timestamp);
 }
 
+/**
+ * Append `incoming` to `base`, skipping ids already present, and sort newest-first: how History
+ * from another source (another host's shared file, Cue runs) joins an agent's own entries.
+ */
+export function mergeEntriesById(base: HistoryEntry[], incoming: HistoryEntry[]): HistoryEntry[] {
+	if (incoming.length === 0) return base;
+	const seenIds = new Set(base.map((entry) => entry.id));
+	const merged = [...base];
+	for (const entry of incoming) {
+		if (seenIds.has(entry.id)) continue;
+		seenIds.add(entry.id);
+		merged.push(entry);
+	}
+	return sortEntriesByTimestamp(merged);
+}
+
+/** The host key of an entry with no `hostname` (one written on this machine). */
+export const LOCAL_HOST_AGG_KEY = '__local__';
+
+/**
+ * Entries as this machine reads them: one stamped with this machine's own `hostname` (a hosted
+ * agent's turn sent from here, which its host records with the sender's name) reads as written
+ * here, with no `hostname`, as a local or SSH agent's own entry does. An entry another machine
+ * sent keeps its name, as a shared History entry does. Same array back when nothing changed.
+ */
+export function withOwnHostAsLocal<T extends Pick<HistoryEntry, 'hostname'>>(
+	entries: T[],
+	ownHostname: string | undefined
+): T[] {
+	if (!ownHostname || !entries.some((entry) => entry.hostname === ownHostname)) return entries;
+	return entries.map((entry) => {
+		if (entry.hostname !== ownHostname) return entry;
+		const { hostname: _own, ...rest } = entry;
+		return rest as T;
+	});
+}
+
+/** The oldest timestamp a lookback of `lookbackHours` keeps, or 0 for no lookback. */
+export function historyLookbackCutoff(
+	lookbackHours: number | null | undefined,
+	now: number = Date.now()
+): number {
+	return lookbackHours !== null && lookbackHours !== undefined && lookbackHours > 0
+		? now - lookbackHours * 60 * 60 * 1000
+		: 0;
+}
+
+/** What a History list is narrowed to before it is paged. */
+export interface HistoryListFilter {
+	/** Keep entries at or after this time. 0 or absent: no lookback. */
+	cutoffTime?: number;
+	/** Keep these types only. Absent: every type; empty: none. */
+	types?: readonly HistoryEntryType[] | null;
+	/** Keep one host: an entry's `hostname`, or `LOCAL_HOST_AGG_KEY` for entries without one. */
+	hostKey?: string | null;
+}
+
+/**
+ * The entries a History list shows, before paging. Run before `paginateEntries()` so a page holds
+ * the newest N entries OF THE FILTER, never the newest N entries with the filter applied after.
+ */
+export function filterHistoryEntries<
+	T extends Pick<HistoryEntry, 'timestamp' | 'type' | 'hostname'>,
+>(entries: T[], filter: HistoryListFilter): T[] {
+	const cutoff = filter.cutoffTime ?? 0;
+	const types = filter.types ? new Set(filter.types) : null;
+	const hostKey = filter.hostKey;
+	if (cutoff <= 0 && !types && !hostKey) return entries;
+	return entries.filter(
+		(entry) =>
+			(cutoff <= 0 || entry.timestamp >= cutoff) &&
+			(!types || types.has(entry.type)) &&
+			(!hostKey || (entry.hostname ?? LOCAL_HOST_AGG_KEY) === hostKey)
+	);
+}
+
+/**
+ * Where an entry at or before `timestamp` sits in a newest-first list: the offset a History list
+ * jumps to for a bar of its activity graph. The last offset when every entry is newer; 0 when
+ * there are none.
+ */
+export function historyOffsetForTimestamp(entries: HistoryEntry[], timestamp: number): number {
+	if (entries.length === 0) return 0;
+	const sorted = sortEntriesByTimestamp(entries);
+	const index = sorted.findIndex((entry) => entry.timestamp <= timestamp);
+	return index >= 0 ? index : sorted.length - 1;
+}
+
 // ─── JSONL storage format ───────────────────────────────────────────────────
 
 /** Extension for the current (append-only) per-session history format. */
@@ -248,7 +473,7 @@ export const HISTORY_LEGACY_JSON_EXT = '.json';
  * recover from a torn write by dropping a single line.
  */
 export function serializeHistoryEntryLine(entry: HistoryEntry): string {
-	return `${JSON.stringify(entry)}\n`;
+	return `${JSON.stringify(clampHistoryEntry(entry))}\n`;
 }
 
 /** Result of parsing a JSONL history file. */
@@ -302,4 +527,73 @@ export function parseHistoryJsonl(raw: string): ParsedHistoryJsonl {
 export function trimHistoryEntriesToLimit(entries: HistoryEntry[], limit: number): HistoryEntry[] {
 	if (limit < 1 || entries.length <= limit) return entries;
 	return entries.slice(entries.length - limit);
+}
+
+// ─── Legacy single-object format ────────────────────────────────────────────
+
+function findFirstJsonObjectEnd(raw: string): number | null {
+	const start = raw.search(/\S/);
+	if (start === -1 || raw[start] !== '{') return null;
+
+	let depth = 0;
+	let inString = false;
+	let escaped = false;
+
+	for (let i = start; i < raw.length; i++) {
+		const char = raw[i];
+
+		if (inString) {
+			if (escaped) {
+				escaped = false;
+			} else if (char === '\\') {
+				escaped = true;
+			} else if (char === '"') {
+				inString = false;
+			}
+			continue;
+		}
+
+		if (char === '"') {
+			inString = true;
+			continue;
+		}
+
+		if (char === '{') {
+			depth++;
+		} else if (char === '}') {
+			depth--;
+			if (depth === 0) {
+				return i + 1;
+			}
+		}
+	}
+
+	return null;
+}
+
+/**
+ * Parse a legacy single-object history file (`<sessionId>.json`).
+ *
+ * Tolerates one specific kind of damage: a complete object followed by
+ * trailing bytes (a second, torn write appended after the first). The first
+ * object is returned with `recovered: true`. Anything else that is not JSON
+ * throws the original `SyntaxError`, so the caller decides whether to
+ * quarantine (the desktop) or report (a read-only client).
+ */
+export function parseHistoryFileData(raw: string): { data: HistoryFileData; recovered: boolean } {
+	const normalized = stripJsonBom(raw);
+	try {
+		return { data: JSON.parse(normalized) as HistoryFileData, recovered: false };
+	} catch (error) {
+		if (!(error instanceof SyntaxError)) throw error;
+
+		const firstObjectEnd = findFirstJsonObjectEnd(normalized);
+		if (firstObjectEnd === null) throw error;
+
+		const trailing = normalized.slice(firstObjectEnd).trim();
+		if (trailing.length === 0) throw error;
+
+		const data = JSON.parse(normalized.slice(0, firstObjectEnd)) as HistoryFileData;
+		return { data, recovered: true };
+	}
 }

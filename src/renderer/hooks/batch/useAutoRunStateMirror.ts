@@ -1,47 +1,12 @@
 /**
- * useAutoRunStateMirror - render another client's Auto Run.
+ * Mirror the host renderer's Auto Run state into attached clients.
  *
- * Auto Run is renderer-owned state. The run loop is a live async closure, its
- * document/task cursors are `let` bindings inside it, and `batchRunStates` is a
- * plain in-memory zustand store - all of it in whichever client pressed Go (or,
- * for a CLI-launched run, the desktop window main forwarded
- * `remote:configureAutoRun` to). Nothing about a run is written to the session,
- * to settings, or to disk.
+ * The host owns the live loop, process queue, timing and error-resolution
+ * promises. Browsers/Lite only render its autorun_state frames and dispatch
+ * lifecycle controls back to that owner through useBatchProcessor.
  *
- * So a web-desktop browser client, which is a second full renderer over the
- * WebSocket bridge, had no way to learn that a run existed. Every Auto Run
- * surface - the Left Bar batch pill, the thinking pill, the Right Panel active
- * run card, the editor lock - reads `batchRunStates`, and in a browser tab that
- * store stayed empty for the whole run. The agent read as completely idle while
- * the desktop app showed it working.
- *
- * The state was already on the wire: the owning client pushes it to main on
- * every progress tick (`web:broadcastAutoRunState`) and main fans it out to all
- * WebSocket clients as an `autorun_state` packet, replaying the current state
- * for every live run when a client connects. The mobile web app consumes it.
- * The web-desktop shim's frame router simply had no case for it, so it was
- * parsed and dropped. This hook is the consumer for the channel the shim now
- * maps it onto.
- *
- * The mirror runs in BOTH directions, and the second one needed its own
- * plumbing (issue #1519). `autorun_state` only ever reaches WebSocket clients,
- * so a run started in a BROWSER tab had no path back to the Electron app and
- * the desktop drew the agent as idle for the entire run. Main closes that half
- * by forwarding a bridge-originated broadcast straight to the desktop windows
- * on this same channel (`forwardAutoRunStateToDesktopWindows` in
- * `main/ipc/handlers/web.ts`). One consumer, two producers.
- *
- * Note this fixes only VISIBILITY, in both directions. A run still dies with
- * the client that owns it, because the loop and its cursors live there; that is
- * issue #1470 and it needs the ownership primitive described below.
- *
- * What it deliberately does NOT do: take over. The entry it writes is stamped
- * `mirrored: true`, every Auto Run mutator refuses to act on a mirrored entry,
- * and the controls that call them render disabled. Resuming or steering a run
- * from a non-owning client needs a renderer-liveness/ownership primitive that
- * does not exist yet (see issue #1470); without it, two clients driving one
- * agent can spawn duplicate tasks into the same working tree. Displaying is
- * safe, so displaying is all this does.
+ * Frames never overwrite a live locally-owned run. Mirrored entries remain
+ * marked as such so local runner internals cannot mistake them for ownership.
  */
 
 import { useCallback, useEffect } from 'react';
@@ -50,6 +15,11 @@ import type { AgentErrorType } from '../../../shared/types';
 import type { BatchRunState } from '../../types';
 import { useBatchStore } from '../../stores/batchStore';
 import { DEFAULT_BATCH_STATE } from './batchReducer';
+import { isWebDesktop } from '../../utils/runtimeContext';
+import { selectSessionById, useSessionStore } from '../../stores/sessionStore';
+import { hostedTargetOf } from '../../services/hostedTurns';
+import { onSystemSleep, sleepAwareElapsedSince } from '../../services/systemSleep';
+import { autoRunActiveElapsedMs } from './useTimeTracking';
 
 /**
  * Tooltip for an Auto Run control disabled because the run belongs to another
@@ -61,17 +31,61 @@ export const MIRRORED_RUN_CONTROL_TITLE =
 	'This Auto Run is being driven by another Maestro window. Control it from the window that started it.';
 
 /**
+ * The mirror's own active-time clock, in the tracker's fields (`autoRunActiveElapsedMs()` reads
+ * them). The owner's tracker (`useTimeTracking`) runs where the run runs and a frame does not
+ * carry it, so the mirror keeps one from the frames: it counts from `startTime` (machine sleep
+ * excluded) until the owner pauses the run (`errorPaused`, an agent error or a gate), holds still
+ * while it is paused, and counts on from the resume. Neither field set means "never paused".
+ */
+function mirroredClock(
+	incoming: AutoRunBroadcastState,
+	previous: BatchRunState | undefined,
+	now: number
+): Pick<BatchRunState, 'accumulatedElapsedMs' | 'lastActiveTimestamp'> {
+	const paused = incoming.errorPaused === true;
+	const startTime = incoming.startTime ?? previous?.startTime;
+	const neverPaused =
+		previous?.accumulatedElapsedMs === undefined && previous?.lastActiveTimestamp === undefined;
+	if (neverPaused) {
+		if (!paused) return { accumulatedElapsedMs: undefined, lastActiveTimestamp: undefined };
+		return {
+			accumulatedElapsedMs: startTime ? sleepAwareElapsedSince(startTime) : 0,
+			lastActiveTimestamp: undefined,
+		};
+	}
+	const accumulatedElapsedMs = autoRunActiveElapsedMs(previous, now);
+	if (paused) return { accumulatedElapsedMs, lastActiveTimestamp: undefined };
+	// Running: a resume starts a new span; a span already running keeps its start.
+	return previous.lastActiveTimestamp === undefined
+		? { accumulatedElapsedMs: previous.accumulatedElapsedMs, lastActiveTimestamp: now }
+		: {
+				accumulatedElapsedMs: previous.accumulatedElapsedMs,
+				lastActiveTimestamp: previous.lastActiveTimestamp,
+			};
+}
+
+/**
  * Build the mirrored `BatchRunState` for one broadcast frame.
  *
- * `previous` is the entry already on screen (also a mirror) so fields that only
- * ride along on some frames - and the local elapsed-time accumulation
- * `useTimeTracking` writes - survive a frame that omits them. Exported for
- * tests.
+ * `shown` is the entry already on screen (also a mirror) so fields that only
+ * ride along on some frames - and the mirror's own active-time clock
+ * (`mirroredClock()`) - survive a frame of the same run that omits them.
+ * Exported for tests.
  */
 export function buildMirroredBatchState(
 	incoming: AutoRunBroadcastState,
-	previous?: BatchRunState
+	shown?: BatchRunState,
+	now: number = Date.now()
 ): BatchRunState {
+	// A frame with another start time is another run: nothing of the one on screen carries over,
+	// its clock least of all.
+	const previous =
+		shown &&
+		(incoming.startTime === undefined ||
+			shown.startTime === undefined ||
+			incoming.startTime === shown.startTime)
+			? shown
+			: undefined;
 	const base = previous ?? DEFAULT_BATCH_STATE;
 	const documents = incoming.documents ?? base.documents ?? [];
 
@@ -92,6 +106,7 @@ export function buildMirroredBatchState(
 		currentTaskIndex: incoming.currentTaskIndex,
 		totalTasksAcrossAllDocs: incoming.totalTasksAcrossAllDocs ?? 0,
 		completedTasksAcrossAllDocs: incoming.completedTasksAcrossAllDocs ?? 0,
+		initialCompletedTasks: incoming.initialCompletedTasks ?? base.initialCompletedTasks,
 
 		loopEnabled: incoming.loopEnabled ?? false,
 		loopIteration: incoming.loopIteration ?? 0,
@@ -103,6 +118,8 @@ export function buildMirroredBatchState(
 		// connected must not read as having started when the tab opened, so fall
 		// back to the previous mirror's value rather than to `Date.now()`.
 		startTime: incoming.startTime ?? base.startTime,
+		// Never the default's `accumulatedElapsedMs: 0`, which froze the ELAPSED readout at 0s.
+		...mirroredClock(incoming, previous, now),
 
 		errorPaused: incoming.errorPaused ?? false,
 		errorDocumentIndex: incoming.errorDocumentIndex,
@@ -125,6 +142,8 @@ export function buildMirroredBatchState(
 		goalProgress: incoming.goalProgress,
 		goalRationale: incoming.goalRationale,
 		goalIteration: incoming.goalIteration,
+		pendingDelegations: incoming.pendingDelegations,
+		goalLoops: incoming.goalLoops,
 	};
 }
 
@@ -159,6 +178,7 @@ export function applyAutoRunMirrorFrame(
 	// reset entry belongs to the reducer.
 	if (!incoming || !incoming.isRunning) {
 		if (!isMirror) return;
+		lastFrameAt.delete(sessionId);
 		setBatchRunStates((prev) => {
 			const next = { ...prev };
 			delete next[sessionId];
@@ -172,6 +192,18 @@ export function applyAutoRunMirrorFrame(
 	const mirrored = buildMirroredBatchState(incoming, isMirror ? existing : undefined);
 	setBatchRunStates((prev) => ({ ...prev, [sessionId]: mirrored }));
 	noteMirrorFrame(sessionId);
+}
+
+/** Replace mirror inventory after a replay gap without taking local ownership. */
+export function applyAutoRunMirrorSnapshot(incoming: Record<string, AutoRunBroadcastState>): void {
+	for (const [sessionId, state] of Object.entries(useBatchStore.getState().batchRunStates)) {
+		if (state.mirrored && !Object.prototype.hasOwnProperty.call(incoming, sessionId)) {
+			applyAutoRunMirrorFrame(sessionId, null);
+		}
+	}
+	for (const [sessionId, state] of Object.entries(incoming)) {
+		applyAutoRunMirrorFrame(sessionId, state);
+	}
 }
 
 // ============================================================================
@@ -280,22 +312,7 @@ export function resetMirrorFrameClock(): void {
 	lastFrameAt.clear();
 }
 
-/**
- * Subscribe to Auto Run state broadcast by other Maestro clients.
- *
- * Mount once, alongside the batch processor. Runs in BOTH builds, and that is
- * the point: mirroring used to be gated to the web-desktop build, on the
- * reasoning that the Electron renderer is not a WebSocket client so the channel
- * could never fire there. True of the channel, wrong about the need - it left a
- * run STARTED in a browser tab invisible in the desktop app for its whole
- * duration (issue #1519). Main now forwards a bridge-originated frame to the
- * desktop windows (`forwardAutoRunStateToDesktopWindows`), so the desktop has a
- * producer and needs its consumer.
- *
- * A desktop window is never handed its own run back - main forwards only
- * bridge-originated frames - and `applyAutoRunMirrorFrame` refuses to overwrite
- * a live local run regardless, so the owner keeps its controls.
- */
+/** Subscribe to host state without taking ownership of its runner. */
 export function useAutoRunStateMirror(): void {
 	const handleFrame = useCallback((sessionId: string, state: AutoRunBroadcastState | null) => {
 		applyAutoRunMirrorFrame(sessionId, state);
@@ -313,16 +330,44 @@ export function useAutoRunStateMirror(): void {
 		}, MIRROR_REAP_INTERVAL_MS);
 		return () => clearInterval(timer);
 	}, []);
+
+	// Machine sleep is not active time, as the owner's tracker counts it.
+	useEffect(() => onSystemSleep(skipSleepInMirroredClocks), []);
 }
 
 /**
- * Subscribing form of {@link isMirroredBatchRun} for components.
- *
- * Use it to disable an Auto Run control rather than to hide the run: the point
- * of the mirror is that the run IS visible here, only not steerable from here.
+ * Walk the live span of every running mirror past a machine sleep, as `useTimeTracking` does for a
+ * run this window owns. A mirror that never paused counts from `startTime` with sleep already taken
+ * out (`sleepAwareElapsedSince()`), so only a span started by a resume needs it. Exported for tests.
+ */
+export function skipSleepInMirroredClocks(sleptMs: number, now: number = Date.now()): void {
+	const { batchRunStates, setBatchRunStates } = useBatchStore.getState();
+	const shifted: Record<string, BatchRunState> = {};
+	for (const [sessionId, state] of Object.entries(batchRunStates)) {
+		const since = state.lastActiveTimestamp;
+		if (state.mirrored !== true || !state.isRunning || since === undefined) continue;
+		const skipMs = Math.min(sleptMs, Math.max(0, now - since));
+		if (skipMs > 0) shifted[sessionId] = { ...state, lastActiveTimestamp: since + skipMs };
+	}
+	if (Object.keys(shifted).length > 0) setBatchRunStates((prev) => ({ ...prev, ...shifted }));
+}
+
+/**
+ * Native mirrors stay read-only; web/Lite controls are dispatched to the owner, and a hosted
+ * agent's controls to its Federation host (`controlHostedAutoRun()`), so neither is read-only.
  */
 export function useIsMirroredBatchRun(sessionId: string | undefined): boolean {
-	return useBatchStore(
-		useCallback((s) => s.batchRunStates[sessionId ?? '']?.mirrored === true, [sessionId])
+	const mirrored = useBatchStore(
+		useCallback(
+			(s) => !isWebDesktop() && s.batchRunStates[sessionId ?? '']?.mirrored === true,
+			[sessionId]
+		)
 	);
+	const hosted = useSessionStore(
+		useCallback(
+			(s) => mirrored && hostedTargetOf(selectSessionById(sessionId ?? '')(s)) !== undefined,
+			[mirrored, sessionId]
+		)
+	);
+	return mirrored && !hosted;
 }

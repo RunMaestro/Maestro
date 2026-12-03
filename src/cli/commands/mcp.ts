@@ -14,6 +14,7 @@
  */
 import { MaestroClient } from '../services/maestro-client';
 import { createMcpBridge } from '../services/mcp-bridge';
+import * as fs from 'fs';
 
 interface McpServeOptions {
 	/** Originating desktop tab id - diagnostics only. */
@@ -39,6 +40,18 @@ export async function mcpServe(options: McpServeOptions): Promise<void> {
 
 	const { server } = createMcpBridge({
 		serverInfo: { name: 'maestro-plugins', version: '1.0.0' },
+		...(process.env.MAESTRO_PLUGIN_RUN_TOKEN_FILE
+			? {
+					runToken: (() => {
+						try {
+							return fs.readFileSync(process.env.MAESTRO_PLUGIN_RUN_TOKEN_FILE!, 'utf8').trim();
+						} catch {
+							// Configured but unreadable proof must not downgrade to anonymous tools.
+							return null;
+						}
+					})(),
+				}
+			: {}),
 		request: (message, responseType, timeoutMs) =>
 			client.sendCommand(message, responseType, timeoutMs),
 		log,

@@ -7,7 +7,11 @@
  */
 
 import { ipcRenderer } from 'electron';
-import type { DebugPackageOptions } from '../../shared/debugPackage';
+import {
+	AUTO_RUN_SNAPSHOT_REQUEST_CHANNEL,
+	type AutoRunSnapshotReply,
+	type DebugPackageOptions,
+} from '../../shared/debugPackage';
 
 export type { DebugPackageOptions };
 
@@ -157,6 +161,11 @@ export function createDebugApi() {
 
 		stopProfiling: (): Promise<StopProfilingResponse> => ipcRenderer.invoke('debug:stopProfiling'),
 
+		// The user dismissed the progress modal mid-stop: skip the save dialog and
+		// write to the default location instead.
+		profilingRunInBackground: (): Promise<{ success: boolean }> =>
+			ipcRenderer.invoke('debug:profilingRunInBackground'),
+
 		// Stop the recording and bundle it to a temp .zip without a save dialog,
 		// for attaching a trace to in-app feedback.
 		stopProfilingToFile: (): Promise<StopProfilingToFileResponse> =>
@@ -184,6 +193,22 @@ export function createDebugApi() {
 				handler(data);
 			ipcRenderer.on('debug:profilingProgress', wrapped);
 			return () => ipcRenderer.removeListener('debug:profilingProgress', wrapped);
+		},
+
+		/**
+		 * Answer main's request for this window's Auto Run snapshots, made when a
+		 * package is built with no renderer in the loop (`maestro-cli
+		 * support-package`, Feedback's support package). Returns the unsubscribe.
+		 */
+		onAutoRunSnapshotRequest: (callback: (responseChannel: string) => void): (() => void) => {
+			const handler = (_event: Electron.IpcRendererEvent, responseChannel: string) =>
+				callback(responseChannel);
+			ipcRenderer.on(AUTO_RUN_SNAPSHOT_REQUEST_CHANNEL, handler);
+			return () => ipcRenderer.removeListener(AUTO_RUN_SNAPSHOT_REQUEST_CHANNEL, handler);
+		},
+
+		sendAutoRunSnapshotResponse: (responseChannel: string, reply: AutoRunSnapshotReply): void => {
+			ipcRenderer.send(responseChannel, reply);
 		},
 
 		/**

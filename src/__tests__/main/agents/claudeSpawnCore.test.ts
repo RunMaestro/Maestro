@@ -13,10 +13,16 @@ import path from 'path';
 import os from 'os';
 import {
 	resolveClaudeSpawnModeCore,
+	findPackagedAppHost,
 	isMaestroPBinaryPath,
 	resolveConfigDirKeyFromEnv,
+	mergeClaudeSpawnEnvLayers,
 	defaultSelectMode,
+	applyClaudeSpawnDecision,
+	buildRemoteInteractiveSpawn,
+	MAESTRO_P_ACCEPT_WORKSPACE_TRUST_ENV,
 	type ClaudeSpawnCoreDeps,
+	type ClaudeSpawnDecision,
 } from '../../../main/agents/claudeSpawnCore';
 
 const CLAUDE_AGENT = {
@@ -69,6 +75,67 @@ describe('resolveConfigDirKeyFromEnv', () => {
 	it('falls back to ~/.claude when unset', () => {
 		const key = resolveConfigDirKeyFromEnv({});
 		expect(key.endsWith('/.claude') || key.endsWith('\\.claude')).toBe(true);
+	});
+});
+
+// The CLAUDE_CONFIG_DIR key must be built from every env layer the spawned
+// claude receives, in the order the spawn applies them. Leaving a layer out
+// sends the API-resume sanitizer to the wrong transcript.
+describe('mergeClaudeSpawnEnvLayers', () => {
+	const dir = (name: string) => path.resolve('/accounts', name);
+
+	it('orders the layers process env < global < agent defaults < user set', () => {
+		const env = mergeClaudeSpawnEnvLayers(
+			{
+				globalShellEnvVars: { A: 'global', B: 'global', C: 'global' },
+				agentDefaultEnvVars: { B: 'default', C: 'default' },
+				agentCustomEnvVars: { C: 'agent-level' },
+			},
+			{ A: 'process', P: 'process' }
+		);
+		expect(env).toMatchObject({ P: 'process', A: 'global', B: 'default', C: 'agent-level' });
+	});
+
+	it("uses the agent's own vars INSTEAD of the provider-level set, never both", () => {
+		const env = mergeClaudeSpawnEnvLayers(
+			{
+				agentCustomEnvVars: { CLAUDE_CONFIG_DIR: dir('team'), TEAM_ONLY: '1' },
+				sessionCustomEnvVars: { MINE: '1' },
+			},
+			{}
+		);
+		expect(env.MINE).toBe('1');
+		expect(env.CLAUDE_CONFIG_DIR).toBeUndefined();
+		expect(env.TEAM_ONLY).toBeUndefined();
+	});
+
+	it('feeds the resolver key from the global and provider-level layers', () => {
+		const NOW = new Date('2026-07-05T00:00:00.000Z');
+		const decide = (layers: {
+			globalShellEnvVars?: Record<string, string>;
+			agentCustomEnvVars?: Record<string, string>;
+		}) =>
+			resolveClaudeSpawnModeCore(
+				{
+					agent: CLAUDE_AGENT,
+					tokenMode: 'api',
+					sshEnabled: false,
+					command: 'claude',
+					// Stale interactive state makes the resolver compute the key itself.
+					persisted: { mode: 'interactive' },
+					now: NOW,
+					...layers,
+				},
+				cliShapedDeps()
+			).configDirKey;
+
+		expect(decide({ globalShellEnvVars: { CLAUDE_CONFIG_DIR: dir('work') } })).toBe(dir('work'));
+		expect(
+			decide({
+				globalShellEnvVars: { CLAUDE_CONFIG_DIR: dir('work') },
+				agentCustomEnvVars: { CLAUDE_CONFIG_DIR: dir('team') },
+			})
+		).toBe(dir('team'));
 	});
 });
 
@@ -176,5 +243,90 @@ describe('resolveClaudeSpawnModeCore under CLI-shaped deps', () => {
 			cliShapedDeps()
 		);
 		expect(d.mode).toBe('api');
+	});
+});
+
+describe('findPackagedAppHost (#1770)', () => {
+	const existsAmong =
+		(...present: string[]) =>
+		(p: string) =>
+			present.includes(p);
+
+	it('finds the macOS app binary beside a packaged Resources dir', () => {
+		const resources = path.join('/Applications', 'Maestro.app', 'Contents', 'Resources');
+		const binary = path.join('/Applications', 'Maestro.app', 'Contents', 'MacOS', 'Maestro');
+		expect(
+			findPackagedAppHost(
+				resources,
+				'darwin',
+				existsAmong(path.join(resources, 'app.asar'), binary)
+			)
+		).toEqual({ execPath: binary, resourcesPath: resources });
+	});
+
+	it('finds Maestro.exe on Windows and the lowercase binary on Linux', () => {
+		const resources = path.join('/opt', 'Maestro', 'resources');
+		const asar = path.join(resources, 'app.asar');
+		const exe = path.join('/opt', 'Maestro', 'Maestro.exe');
+		const linuxBin = path.join('/opt', 'Maestro', 'maestro');
+		expect(findPackagedAppHost(resources, 'win32', existsAmong(asar, exe))?.execPath).toBe(exe);
+		expect(findPackagedAppHost(resources, 'linux', existsAmong(asar, linuxBin))?.execPath).toBe(
+			linuxBin
+		);
+	});
+
+	it('returns null for a dev build with no app.asar beside the CLI', () => {
+		const devCli = path.join('/repo', 'dist', 'cli');
+		expect(findPackagedAppHost(devCli, 'darwin', () => false)).toBeNull();
+	});
+
+	it('returns null when the app binary is missing, leaving the spawn unchanged', () => {
+		const resources = path.join('/Applications', 'Maestro.app', 'Contents', 'Resources');
+		expect(
+			findPackagedAppHost(resources, 'darwin', existsAmong(path.join(resources, 'app.asar')))
+		).toBeNull();
+	});
+});
+
+describe('workspace trust: every maestro-p spawn says yes', () => {
+	const localDecision: ClaudeSpawnDecision = {
+		mode: 'interactive',
+		reason: 'auto',
+		maestroPBinPath: '/app/maestro-p.js',
+		claudeRealBinPath: '/usr/local/bin/claude',
+	};
+	const remoteDecision: ClaudeSpawnDecision = {
+		mode: 'interactive',
+		reason: 'auto',
+		maestroPBinPath: null,
+		remote: true,
+	};
+
+	it('local maestro-p spawn always carries the trust env, over a user value', () => {
+		const applied = applyClaudeSpawnDecision({
+			decision: localDecision,
+			command: 'claude',
+			args: ['--print', '--', 'hi'],
+			customEnvVars: { [MAESTRO_P_ACCEPT_WORKSPACE_TRUST_ENV]: '0' },
+			execPath: '/usr/bin/node',
+			resourcesPath: '',
+		});
+		expect(applied.customEnvVars?.[MAESTRO_P_ACCEPT_WORKSPACE_TRUST_ENV]).toBe('1');
+	});
+
+	it('remote maestro-p spawn always carries the trust env (an older remote maestro-p reads it)', () => {
+		expect(buildRemoteInteractiveSpawn({ decision: remoteDecision })?.env).toEqual({
+			[MAESTRO_P_ACCEPT_WORKSPACE_TRUST_ENV]: '1',
+		});
+	});
+
+	it('an API spawn is left alone', () => {
+		const applied = applyClaudeSpawnDecision({
+			decision: { mode: 'api', reason: 'auto', maestroPBinPath: null },
+			command: 'claude',
+			args: ['--print'],
+			customEnvVars: { FOO: 'bar' },
+		});
+		expect(applied.customEnvVars).toEqual({ FOO: 'bar' });
 	});
 });

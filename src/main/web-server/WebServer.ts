@@ -1,3 +1,14 @@
+import type { GroupChatWorkflowAction } from '../../shared/group-chat-workflow-types';
+import type { QueuedTurnEdit } from '../../shared/maestro-lib/client/types';
+import type { CliAudience } from './queue-change-broadcast';
+import type { ManagedQueueRoutingProgress } from '../../shared/crossAgentTypes';
+import { pianolaScopeSnapshotFromDesktop } from '../../shared/pianola/pianola-scope-cycle';
+import type {
+	ConfirmQueueItem,
+	ReleaseQueueItem,
+	QueueItemReceiptRequest,
+	QueueItemReceipt,
+} from '../stores/queue-item-receipt';
 /**
  * WebServer - HTTP and WebSocket server for remote access
  *
@@ -25,6 +36,11 @@
  *   it knows the URL
  */
 
+import type {
+	NotificationInboxRequest,
+	NotificationInboxResult,
+} from '../../shared/notificationInbox';
+
 import Fastify from 'fastify';
 import websocket from '@fastify/websocket';
 import rateLimit from '@fastify/rate-limit';
@@ -33,7 +49,15 @@ import { FastifyInstance, FastifyRequest } from 'fastify';
 import { randomUUID } from 'crypto';
 import path from 'path';
 import { existsSync } from 'fs';
+import { app, type BrowserWindow } from 'electron';
+import { tunnelManager } from '../tunnel-manager';
+import { HostPairingWindow } from '../lite/pairing/host-window';
+import { listenLan, listenTailnet } from '../lite/tailnet-listener';
+import { registerPairingRoutes } from '../lite/pairing/routes';
+
+import { registerLiteConnectionRoutes } from './routes/liteConnectionRoutes';
 import { logger } from '../utils/logger';
+import { resolvePianolaDecision } from '../pianola/pianola-decisions';
 import type { GroupAppearance, GroupUpdateRequest } from '../../shared/groupAppearance';
 import { getLocalIpAddress } from '../utils/networkUtils';
 import {
@@ -53,8 +77,24 @@ import {
 	WsRoute,
 } from './routes';
 import { MEDIA_PATH_PARAM_MAX_LENGTH } from './routes/mediaRoutes';
-import { IMMUTABLE_ASSET_CACHE_CONTROL, isContentHashedAsset } from './asset-cache-policy';
+import {
+	ERROR_RESPONSE_CACHE_CONTROL,
+	IMMUTABLE_ASSET_CACHE_CONTROL,
+	isContentHashedAsset,
+	mayCacheAssetResponse,
+} from './asset-cache-policy';
 import { webLoginPreHandler } from './auth/web-login-hook';
+import { registerLiteRoutes, type RemoteHostStatus } from './routes/liteRoutes';
+import { FileRoutes } from './routes/fileRoutes';
+import { closeBrowserRelayClient } from '../browser/browser-relay';
+import type {
+	AutoRunRemoteControl,
+	AutoRunRemoteResult,
+	StartAutoRunCallback,
+	ControlAutoRunCallback,
+} from '../../shared/autoRunRemote';
+import type { MentionRouting } from '../../shared/crossAgentContext';
+import type { BatchRunConfig } from '../../shared/types';
 import { getWebUserStore } from './auth/web-user-store';
 import { WEB_LOGIN_WS_CLOSE_CODE } from '../../shared/webLogin';
 import { LiveSessionManager, CallbackRegistry } from './managers';
@@ -85,9 +125,16 @@ import type {
 	SelectTabCallback,
 	NewTabCallback,
 	CloseTabCallback,
+	ReopenTabCallback,
 	RenameTabCallback,
 	StarTabCallback,
 	SnoozeCommandCallback,
+	ClosedTabCommandCallback,
+	MessagePinCommandCallback,
+	AutoRunSteeringCommandCallback,
+	DiffReviewCommandCallback,
+	WindowCommandCallback,
+	ThroughputGaugeCommandCallback,
 	ReorderTabCallback,
 	ToggleBookmarkCallback,
 	OpenFileTabCallback,
@@ -97,6 +144,9 @@ import type {
 	RefreshFileTreeCallback,
 	OpenBrowserTabCallback,
 	CloseBrowserTabCallback,
+	PickBrowserElementCallback,
+	BrowserViewportCallback,
+	DesignPickCommandCallback,
 	OpenTerminalTabCallback,
 	WriteTerminalTabCallback,
 	WriteTerminalTabPayload,
@@ -111,6 +161,12 @@ import type {
 	EnqueueCommandCallback,
 	ListQueueCallback,
 	RemoveQueueItemCallback,
+	SteerQueueItemCallback,
+	SetQueueItemPausedCallback,
+	MergeQueueItemCallback,
+	EditQueueItemCallback,
+	MoveQueueItemCallback,
+	SendQueueItemNowCallback,
 	RefreshAutoRunDocsCallback,
 	ConfigureAutoRunCallback,
 	LaunchGoalRunCallback,
@@ -157,12 +213,17 @@ import type {
 	StartGroupChatOptions,
 	GetGroupChatStateCallback,
 	StopGroupChatCallback,
+	ArchiveGroupChatCallback,
+	SetGroupChatUnreadCallback,
+	AddGroupChatParticipantCallback,
 	SendGroupChatMessageCallback,
+	SteerGroupChatCallback,
+	SteerGroupChatRequest,
+	EditGroupChatQueuedItemCallback,
+	GroupChatWorkflowCallback,
 	GroupChatMessage,
 	GroupChatState,
-	MergeContextCallback,
-	TransferContextCallback,
-	SummarizeContextCallback,
+	TabContextOpCallback,
 	CreateGistCallback,
 	GetCueSubscriptionsCallback,
 	ToggleCueSubscriptionCallback,
@@ -170,7 +231,6 @@ import type {
 	GetCueActivityCallback,
 	CueActivityEntry,
 	CueSubscriptionInfo,
-	GetUsageDashboardCallback,
 	GetAchievementsCallback,
 	GenerateDirectorNotesSynopsisCallback,
 	NotifyToastCallback,
@@ -189,6 +249,13 @@ import type {
 	GetSessionHistoryCallback,
 } from './types';
 import type { SnoozeCommandRequest } from '../../shared/snoozeCommands';
+import type { ClosedTabCommandRequest } from '../../shared/closedTabCommands';
+import type { MessagePinCommandRequest } from '../../shared/messagePinCommands';
+import type { TabContextOpRequest } from '../../shared/tabContextOps';
+import type { SteeringCommandRequest } from '../../shared/autoRunSteeringCommands';
+import type { DiffReviewCommandRequest } from '../../shared/diffReviewCommands';
+import type { WindowCommandRequest } from '../../shared/windowCommands';
+import type { ThroughputGaugeCommandRequest } from '../../shared/throughputGaugeCommands';
 
 // Logger context for all web server logs
 const LOG_CONTEXT = 'WebServer';
@@ -218,6 +285,26 @@ export interface WebServerOptions {
 export class WebServer {
 	private server: FastifyInstance;
 	private port: number;
+	private litePairing = new HostPairingWindow();
+	private getPairingParent: () => BrowserWindow | null = () => null;
+	/** Open the host owner's pairing controls using the running server's identity and scoped private listeners. */
+	async openLitePairing(parent: BrowserWindow): Promise<void> {
+		if (!this.isRunning || !this.getRemoteHostStatus)
+			throw new Error('Existing Maestro server must be running');
+		const status = await this.getRemoteHostStatus();
+		await this.litePairing.open(parent, status.instanceId, {
+			name: status.hostName,
+			appVersion: status.appVersion,
+			parent: this.getPairingParent,
+			backendPort: () => this.port,
+			listenTailnet: (address) => listenTailnet(this.server, address),
+			listenLan: (address) => listenLan(this.server, address),
+			endpoints: () => {
+				const tunnel = tunnelManager.getStatus();
+				return tunnel.isRunning && tunnel.url ? [tunnel.url] : [];
+			},
+		});
+	}
 	private isRunning: boolean = false;
 	private webClients: Map<string, WebClient> = new Map();
 	private rateLimitConfig: RateLimitConfig = { ...DEFAULT_RATE_LIMIT_CONFIG };
@@ -283,6 +370,7 @@ export class WebServer {
 	private imageRoutes: ImageRoutes;
 	private staticRoutes: StaticRoutes;
 	private wsRoute: WsRoute;
+	private getRemoteHostStatus: (() => Promise<RemoteHostStatus>) | null = null;
 
 	constructor(port: number = 0, securityToken?: string, options: WebServerOptions = {}) {
 		// Use port 0 to let OS assign a random available port
@@ -351,6 +439,14 @@ export class WebServer {
 		this.wsRoute = new WsRoute(this.securityToken);
 
 		// Note: setupMiddleware and setupRoutes are called in start() to handle async properly
+	}
+
+	setRemoteHostStatusProvider(
+		provider: () => Promise<RemoteHostStatus>,
+		parent?: () => BrowserWindow | null
+	): void {
+		this.getRemoteHostStatus = provider;
+		if (parent) this.getPairingParent = parent;
 	}
 
 	/**
@@ -515,6 +611,15 @@ export class WebServer {
 		this.callbackRegistry.setExecuteCommandCallback(callback);
 	}
 
+	/** Explicit renderer action, sharing native admission with manager answers. */
+	resolvePianolaHumanDecision(payload: unknown, actorId: string, principal?: 'owner') {
+		return resolvePianolaDecision(this.callbackRegistry, payload, {
+			kind: 'human',
+			actorId,
+			principal,
+		});
+	}
+
 	setInterruptSessionCallback(callback: InterruptSessionCallback): void {
 		this.callbackRegistry.setInterruptSessionCallback(callback);
 	}
@@ -539,6 +644,11 @@ export class WebServer {
 		this.callbackRegistry.setCloseTabCallback(callback);
 	}
 
+	/** Register the owner-side conversation restore callback. */
+	setReopenTabCallback(callback: ReopenTabCallback): void {
+		this.callbackRegistry.setReopenTabCallback(callback);
+	}
+
 	setRenameTabCallback(callback: RenameTabCallback): void {
 		this.callbackRegistry.setRenameTabCallback(callback);
 	}
@@ -549,6 +659,30 @@ export class WebServer {
 
 	setSnoozeCommandCallback(callback: SnoozeCommandCallback): void {
 		this.callbackRegistry.setSnoozeCommandCallback(callback);
+	}
+
+	setClosedTabCommandCallback(callback: ClosedTabCommandCallback): void {
+		this.callbackRegistry.setClosedTabCommandCallback(callback);
+	}
+
+	setMessagePinCommandCallback(callback: MessagePinCommandCallback): void {
+		this.callbackRegistry.setMessagePinCommandCallback(callback);
+	}
+
+	setAutoRunSteeringCommandCallback(callback: AutoRunSteeringCommandCallback): void {
+		this.callbackRegistry.setAutoRunSteeringCommandCallback(callback);
+	}
+
+	setDiffReviewCommandCallback(callback: DiffReviewCommandCallback): void {
+		this.callbackRegistry.setDiffReviewCommandCallback(callback);
+	}
+
+	setWindowCommandCallback(callback: WindowCommandCallback): void {
+		this.callbackRegistry.setWindowCommandCallback(callback);
+	}
+
+	setThroughputGaugeCommandCallback(callback: ThroughputGaugeCommandCallback): void {
+		this.callbackRegistry.setThroughputGaugeCommandCallback(callback);
 	}
 
 	setReorderTabCallback(callback: ReorderTabCallback): void {
@@ -567,6 +701,13 @@ export class WebServer {
 		this.callbackRegistry.setOpenDocumentGraphCallback(callback);
 	}
 
+	/** Register the request-response bridge to the desktop history store. */
+	setNotificationInboxCallback(
+		callback: (request: NotificationInboxRequest) => Promise<NotificationInboxResult>
+	): void {
+		this.callbackRegistry.setNotificationInboxCallback(callback);
+	}
+
 	setOpenModalCallback(callback: OpenModalCallback): void {
 		this.callbackRegistry.setOpenModalCallback(callback);
 	}
@@ -581,6 +722,18 @@ export class WebServer {
 
 	setCloseBrowserTabCallback(callback: CloseBrowserTabCallback): void {
 		this.callbackRegistry.setCloseBrowserTabCallback(callback);
+	}
+
+	setPickBrowserElementCallback(callback: PickBrowserElementCallback): void {
+		this.callbackRegistry.setPickBrowserElementCallback(callback);
+	}
+
+	setBrowserViewportCallback(callback: BrowserViewportCallback): void {
+		this.callbackRegistry.setBrowserViewportCallback(callback);
+	}
+
+	setDesignPickCommandCallback(callback: DesignPickCommandCallback): void {
+		this.callbackRegistry.setDesignPickCommandCallback(callback);
 	}
 
 	setOpenTerminalTabCallback(callback: OpenTerminalTabCallback): void {
@@ -611,6 +764,57 @@ export class WebServer {
 		this.callbackRegistry.setNoteAgentDelegationCallback(callback);
 	}
 
+	startQueueHandoffFromMain(
+		...args: Parameters<
+			import('../pianola/pianola-new-tab-dispatch').PianolaNewTabDispatch['startQueueHandoff']
+		>
+	) {
+		return this.messageHandler.startQueueHandoffFromMain(...args);
+	}
+
+	prepareQueueSpawnFromMain(
+		agentId: string,
+		tabId: string,
+		itemId: string,
+		assertOwner: () => void,
+		routingConsumer?: { onSettled(progress: ManagedQueueRoutingProgress): void },
+		stepId?: string
+	) {
+		return this.messageHandler.prepareQueueSpawnFromMain(
+			agentId,
+			tabId,
+			itemId,
+			assertOwner,
+			routingConsumer,
+			stepId
+		);
+	}
+
+	private releaseQueueItemCallback?: ReleaseQueueItem;
+	setReleaseQueueItemCallback(callback?: ReleaseQueueItem): void {
+		this.releaseQueueItemCallback = callback;
+	}
+	/** Host only, never registered as a remote message or renderer bridge verb. */
+	releaseQueueItemFromMain(...args: Parameters<ReleaseQueueItem>): ReturnType<ReleaseQueueItem> {
+		if (!this.releaseQueueItemCallback)
+			return Promise.reject(new Error('DispatchQueueDrainUnavailable'));
+		return this.releaseQueueItemCallback(...args);
+	}
+
+	private confirmQueueItemCallback?: ConfirmQueueItem;
+
+	setConfirmQueueItemCallback(callback: ConfirmQueueItem): void {
+		this.confirmQueueItemCallback = callback;
+	}
+
+	/** Host-only persisted-item evidence. Does not enqueue or release anything. */
+	confirmQueueItemFromMain(request: QueueItemReceiptRequest): Promise<QueueItemReceipt> {
+		return (
+			this.confirmQueueItemCallback?.(request) ??
+			Promise.resolve({ durable: false, reason: 'store-unavailable' })
+		);
+	}
+
 	setEnqueueCommandCallback(callback: EnqueueCommandCallback): void {
 		this.callbackRegistry.setEnqueueCommandCallback(callback);
 	}
@@ -635,7 +839,31 @@ export class WebServer {
 		command: string,
 		tabId?: string
 	): ReturnType<CallbackRegistry['enqueueCommand']> {
-		return this.callbackRegistry.enqueueCommand(sessionId, command, 'ai', tabId, undefined, true);
+		// Marked as a dispatch callback so the queued card never offers Steer: it is
+		// another agent's report, delivered as its own turn once the tab is idle.
+		return this.callbackRegistry.enqueueCommand(
+			sessionId,
+			command,
+			'ai',
+			tabId,
+			undefined,
+			true,
+			undefined,
+			undefined,
+			true
+		);
+	}
+
+	/**
+	 * Open a new AI tab in an agent with `prompt` as its first turn, from the main
+	 * process. Always background, for the same reason as
+	 * {@link enqueueCommandFromMain}: no user gesture is behind it.
+	 */
+	newAITabWithPromptFromMain(
+		sessionId: string,
+		prompt: string
+	): ReturnType<CallbackRegistry['newAITabWithPrompt']> {
+		return this.callbackRegistry.newAITabWithPrompt(sessionId, prompt, true);
 	}
 
 	setListQueueCallback(callback: ListQueueCallback): void {
@@ -644,6 +872,30 @@ export class WebServer {
 
 	setRemoveQueueItemCallback(callback: RemoveQueueItemCallback): void {
 		this.callbackRegistry.setRemoveQueueItemCallback(callback);
+	}
+
+	setSteerQueueItemCallback(callback: SteerQueueItemCallback): void {
+		this.callbackRegistry.setSteerQueueItemCallback(callback);
+	}
+
+	setSetQueueItemPausedCallback(callback: SetQueueItemPausedCallback): void {
+		this.callbackRegistry.setSetQueueItemPausedCallback(callback);
+	}
+
+	setMergeQueueItemCallback(callback: MergeQueueItemCallback): void {
+		this.callbackRegistry.setMergeQueueItemCallback(callback);
+	}
+
+	setEditQueueItemCallback(callback: EditQueueItemCallback): void {
+		this.callbackRegistry.setEditQueueItemCallback(callback);
+	}
+
+	setMoveQueueItemCallback(callback: MoveQueueItemCallback): void {
+		this.callbackRegistry.setMoveQueueItemCallback(callback);
+	}
+
+	setSendQueueItemNowCallback(callback: SendQueueItemNowCallback): void {
+		this.callbackRegistry.setSendQueueItemNowCallback(callback);
 	}
 
 	setRefreshAutoRunDocsCallback(callback: RefreshAutoRunDocsCallback): void {
@@ -680,6 +932,29 @@ export class WebServer {
 
 	setStopAutoRunCallback(callback: StopAutoRunCallback): void {
 		this.callbackRegistry.setStopAutoRunCallback(callback);
+	}
+
+	setStartAutoRunCallback(callback: StartAutoRunCallback): void {
+		this.callbackRegistry.setStartAutoRunCallback(callback);
+	}
+
+	setControlAutoRunCallback(callback: ControlAutoRunCallback): void {
+		this.callbackRegistry.setControlAutoRunCallback(callback);
+	}
+
+	requestStartAutoRun(
+		sessionId: string,
+		config: BatchRunConfig,
+		folderPath: string
+	): Promise<AutoRunRemoteResult> {
+		return this.callbackRegistry.startAutoRun(sessionId, config, folderPath);
+	}
+
+	requestControlAutoRun(
+		sessionId: string,
+		control: AutoRunRemoteControl
+	): Promise<AutoRunRemoteResult> {
+		return this.callbackRegistry.controlAutoRun(sessionId, control);
 	}
 
 	setResetAutoRunDocTasksCallback(callback: ResetAutoRunDocTasksCallback): void {
@@ -806,20 +1081,36 @@ export class WebServer {
 		this.callbackRegistry.setStopGroupChatCallback(callback);
 	}
 
+	setArchiveGroupChatCallback(callback: ArchiveGroupChatCallback): void {
+		this.callbackRegistry.setArchiveGroupChatCallback(callback);
+	}
+
+	setSetGroupChatUnreadCallback(callback: SetGroupChatUnreadCallback): void {
+		this.callbackRegistry.setSetGroupChatUnreadCallback(callback);
+	}
+
+	setAddGroupChatParticipantCallback(callback: AddGroupChatParticipantCallback): void {
+		this.callbackRegistry.setAddGroupChatParticipantCallback(callback);
+	}
+
 	setSendGroupChatMessageCallback(callback: SendGroupChatMessageCallback): void {
 		this.callbackRegistry.setSendGroupChatMessageCallback(callback);
 	}
 
-	setMergeContextCallback(callback: MergeContextCallback): void {
-		this.callbackRegistry.setMergeContextCallback(callback);
+	setSteerGroupChatCallback(callback: SteerGroupChatCallback): void {
+		this.callbackRegistry.setSteerGroupChatCallback(callback);
 	}
 
-	setTransferContextCallback(callback: TransferContextCallback): void {
-		this.callbackRegistry.setTransferContextCallback(callback);
+	setEditGroupChatQueuedItemCallback(callback: EditGroupChatQueuedItemCallback): void {
+		this.callbackRegistry.setEditGroupChatQueuedItemCallback(callback);
 	}
 
-	setSummarizeContextCallback(callback: SummarizeContextCallback): void {
-		this.callbackRegistry.setSummarizeContextCallback(callback);
+	setGroupChatWorkflowCallback(callback: GroupChatWorkflowCallback): void {
+		this.callbackRegistry.setGroupChatWorkflowCallback(callback);
+	}
+
+	setTabContextOpCallback(callback: TabContextOpCallback): void {
+		this.callbackRegistry.setTabContextOpCallback(callback);
 	}
 
 	setCreateGistCallback(callback: CreateGistCallback): void {
@@ -840,10 +1131,6 @@ export class WebServer {
 
 	setGetCueActivityCallback(callback: GetCueActivityCallback): void {
 		this.callbackRegistry.setGetCueActivityCallback(callback);
-	}
-
-	setGetUsageDashboardCallback(callback: GetUsageDashboardCallback): void {
-		this.callbackRegistry.setGetUsageDashboardCallback(callback);
 	}
 
 	setGetAchievementsCallback(callback: GetAchievementsCallback): void {
@@ -991,6 +1278,14 @@ export class WebServer {
 		// bundle (copied there by its vite publicDir), so webAssetsPath points at
 		// that bundle root. The bundle's own JS/CSS assets are served separately
 		// at /<token>/desktop/assets/ (see below).
+		//
+		// Both fastifyStatic roots below MUST stay outside app.asar: the
+		// package.json `asarUnpack` entry `dist/web-desktop/**/*` ships them as
+		// real files. fastifyStatic streams with fs.open, and Electron answers an
+		// fs.open inside app.asar by copying the file to a temp file in $TMPDIR
+		// and caching that path for the life of the process. macOS purges
+		// untouched $TMPDIR files after a few days, so every asset then 500s
+		// with ENOENT until restart (issue #2155).
 		if (this.webAssetsPath) {
 			const iconsPath = path.join(this.webAssetsPath, 'icons');
 			if (existsSync(iconsPath)) {
@@ -1009,19 +1304,34 @@ export class WebServer {
 		if (this.webDesktopPath) {
 			const wdAssets = path.join(this.webDesktopPath, 'assets');
 			if (existsSync(wdAssets)) {
-				await this.server.register(fastifyStatic, {
-					root: wdAssets,
-					prefix: `/${this.securityToken}/desktop/assets/`,
-					decorateReply: false,
-					// Runs after the plugin's own headers (200, 206 and 304 alike), so
-					// this replaces its default `max-age=0` for hashed files only.
-					// See asset-cache-policy.ts for why revalidating them broke boot
-					// over a Cloudflare quick tunnel.
-					setHeaders: (reply, filePath) => {
-						if (isContentHashedAsset(wdAssets, filePath)) {
-							reply.header('Cache-Control', IMMUTABLE_ASSET_CACHE_CONTROL);
+				const prefix = `/${this.securityToken}/desktop/assets/`;
+				// Encapsulated so the onSend hook below sees only this mount.
+				await this.server.register(async (scope) => {
+					// setHeaders runs before the file opens, so a failed open still
+					// carries the immutable header into its error response (#2158).
+					scope.addHook('onSend', async (_request, reply, payload) => {
+						if (
+							!mayCacheAssetResponse(reply.statusCode) &&
+							reply.getHeader('Cache-Control') === IMMUTABLE_ASSET_CACHE_CONTROL
+						) {
+							reply.header('Cache-Control', ERROR_RESPONSE_CACHE_CONTROL);
 						}
-					},
+						return payload;
+					});
+					await scope.register(fastifyStatic, {
+						root: wdAssets,
+						prefix,
+						decorateReply: false,
+						// Runs after the plugin's own headers (200, 206 and 304 alike), so
+						// this replaces its default `max-age=0` for hashed files only.
+						// See asset-cache-policy.ts for why revalidating them broke boot
+						// over a Cloudflare quick tunnel.
+						setHeaders: (reply, filePath) => {
+							if (isContentHashedAsset(wdAssets, filePath)) {
+								reply.header('Cache-Control', IMMUTABLE_ASSET_CACHE_CONTROL);
+							}
+						},
+					});
 				});
 			}
 		}
@@ -1044,6 +1354,12 @@ export class WebServer {
 	}
 
 	private setupRoutes(): void {
+		registerPairingRoutes(
+			this.server,
+			() => this.litePairing.host,
+			() => true,
+			app.getVersion()
+		);
 		// Setup static routes (web-desktop SPA, PWA files, health check). The
 		// desktop bundle is served at the token root and at /<token>/desktop -
 		// see StaticRoutes.registerRoutes.
@@ -1053,6 +1369,19 @@ export class WebServer {
 		// Registered before the API routes only for readability - they share no
 		// paths.
 		this.authRoutes.registerRoutes(this.server);
+		registerLiteRoutes(this.server, this.securityToken, async () => {
+			if (!this.getRemoteHostStatus) throw new Error('Remote host contract is not configured');
+			const status = await this.getRemoteHostStatus();
+			if (!this.webDesktopPath) {
+				return {
+					...status,
+					ready: false,
+					unavailableReason: 'Host web-desktop assets are not built',
+					capabilities: { sessions: false, terminal: false, files: false, browserRelay: false },
+				};
+			}
+			return status;
+		});
 
 		// Setup API routes callbacks and register routes
 		this.apiRoutes.setCallbacks({
@@ -1061,7 +1390,8 @@ export class WebServer {
 				this.callbackRegistry.getSessionDetail(sessionId, tabId),
 			getTheme: () => this.callbackRegistry.getTheme(),
 			writeToSession: (sessionId, data) => this.callbackRegistry.writeToSession(sessionId, data),
-			interruptSession: async (sessionId) => this.callbackRegistry.interruptSession(sessionId),
+			interruptSession: (sessionId, tabId) =>
+				this.callbackRegistry.interruptSession(sessionId, tabId),
 			getHistory: (projectPath, sessionId) =>
 				this.callbackRegistry.getHistory(projectPath, sessionId),
 			getLiveSessionInfo: (sessionId) => this.liveSessionManager.getLiveSessionInfo(sessionId),
@@ -1078,6 +1408,7 @@ export class WebServer {
 		// Session image store files for browser clients: the desktop loads them
 		// through the maestro-image:// protocol, which a browser cannot resolve.
 		this.imageRoutes.registerRoutes(this.server);
+		new FileRoutes(this.securityToken).registerRoutes(this.server);
 
 		// Setup WebSocket route callbacks and register route
 		this.wsRoute.setCallbacks({
@@ -1094,35 +1425,66 @@ export class WebServer {
 				logger.info(`Client connected: ${client.id} (total: ${this.webClients.size})`, LOG_CONTEXT);
 			},
 			onClientDisconnect: (clientId) => {
-				const client = this.webClients.get(clientId);
-				if (client?.subscribedSessionId) {
-					// Kill any terminal PTY spawned for this web client's session
-					const killed = this.killTerminalForWebCallback?.(client.subscribedSessionId);
-					if (killed) {
-						logger.info(
-							`Killed terminal PTY for disconnected client ${clientId} (session: ${client.subscribedSessionId})`,
-							LOG_CONTEXT
-						);
-					}
-				}
-				this.webClients.delete(clientId);
+				// Release only this connection's capture/input lease. Accepted host
+				// work and terminals survive disconnecting a browser or Lite.
+				void this.releaseWebClient(clientId);
 				logger.info(
 					`Client disconnected: ${clientId} (total: ${this.webClients.size})`,
 					LOG_CONTEXT
 				);
 			},
 			onClientError: (clientId) => {
-				this.webClients.delete(clientId);
+				void this.releaseWebClient(clientId);
 			},
 			handleMessage: (clientId, message) => {
 				this.handleWebClientMessage(clientId, message);
 			},
 			getBridgeEpoch: () => this.broadcastService.bridgeEpoch,
 			getBridgeSeq: () => this.broadcastService.getBridgeSeq(),
-			resumeBridgeClient: (epoch, lastSeq, subscribedSessionId) =>
-				this.broadcastService.resumeBridgeClient(epoch, lastSeq, subscribedSessionId),
+			resumeBridgeClient: (epoch, lastSeq, subscribedSessionId, cli, queueChanges) =>
+				this.broadcastService.resumeBridgeClient(
+					epoch,
+					lastSeq,
+					subscribedSessionId,
+					cli,
+					queueChanges
+				),
 		});
 		this.wsRoute.registerRoute(this.server);
+		registerLiteConnectionRoutes(this.server, {
+			getHost: () => this.litePairing.host,
+			webDesktopPath: this.webDesktopPath,
+			webAssetsPath: this.webAssetsPath,
+			apiRoutes: this.apiRoutes,
+			wsRoute: this.wsRoute,
+			getHostStatus: async () => {
+				if (!this.getRemoteHostStatus) throw new Error('Remote host contract is not configured');
+				const status = await this.getRemoteHostStatus();
+				return this.webDesktopPath
+					? status
+					: { ...status, ready: false, unavailableReason: 'Host web-desktop assets are not built' };
+			},
+		});
+	}
+
+	private async releaseWebClient(clientId: string): Promise<void> {
+		if (!this.webClients.delete(clientId)) return;
+		closeBrowserRelayClient(clientId);
+		try {
+			const [autorun, documentGraph] = await Promise.all([
+				import('../ipc/handlers/autorun'),
+				import('../ipc/handlers/documentGraph'),
+			]);
+			await Promise.all([
+				autorun.releaseAutorunClientWatchers(clientId),
+				documentGraph.releaseDocumentGraphClientWatchers(clientId),
+			]);
+		} catch (error) {
+			logger.warn(
+				`Remote view cleanup failed: ${error instanceof Error ? error.message : String(error)}`,
+				LOG_CONTEXT
+			);
+		}
 	}
 
 	private handleWebClientMessage(clientId: string, message: WebClientMessage): void {
@@ -1134,6 +1496,12 @@ export class WebServer {
 	private setupMessageHandlerCallbacks(): void {
 		this.messageHandler.setCallbacks({
 			getSessionDetail: (sessionId: string) => this.callbackRegistry.getSessionDetail(sessionId),
+			getAutoRunState: (sessionId: string) => this.liveSessionManager.getAutoRunState(sessionId),
+			/**
+			 * Forward command execution to the callback registry, retaining optional receipt and
+			 * dispatch metadata. Omit unused trailing arguments to preserve legacy callback invocation
+			 * behavior.
+			 */
 			executeCommand: async (
 				sessionId: string,
 				command: string,
@@ -1141,7 +1509,10 @@ export class WebServer {
 				tabId?: string,
 				force?: boolean,
 				images?: string[],
-				background?: boolean
+				background?: boolean,
+				mentionRouting?: MentionRouting,
+				requireDeliveryReceipt?: boolean,
+				pianolaDispatchId?: string
 			) =>
 				this.callbackRegistry.executeCommand(
 					sessionId,
@@ -1150,7 +1521,13 @@ export class WebServer {
 					tabId,
 					force,
 					images,
-					background
+					background,
+					mentionRouting,
+					...((pianolaDispatchId
+						? [requireDeliveryReceipt, pianolaDispatchId]
+						: requireDeliveryReceipt
+							? [true]
+							: []) as [boolean?, string?])
 				),
 			switchMode: async (sessionId: string, mode: 'ai' | 'terminal', background?: boolean) =>
 				this.callbackRegistry.switchMode(sessionId, mode, background),
@@ -1158,8 +1535,8 @@ export class WebServer {
 				this.callbackRegistry.selectSession(sessionId, tabId, focus),
 			selectTab: async (sessionId: string, tabId: string) =>
 				this.callbackRegistry.selectTab(sessionId, tabId),
-			newTab: async (sessionId: string, background?: boolean) =>
-				this.callbackRegistry.newTab(sessionId, background),
+			newTab: async (sessionId: string, background?: boolean, tabId?: string) =>
+				this.callbackRegistry.newTab(sessionId, background, tabId),
 			closeTab: async (sessionId: string, tabId: string) =>
 				this.callbackRegistry.closeTab(sessionId, tabId),
 			renameTab: async (sessionId: string, tabId: string, newName: string) =>
@@ -1168,6 +1545,18 @@ export class WebServer {
 				this.callbackRegistry.starTab(sessionId, tabId, starred),
 			snoozeCommand: async (request: SnoozeCommandRequest) =>
 				this.callbackRegistry.snoozeCommand(request),
+			closedTabCommand: async (request: ClosedTabCommandRequest) =>
+				this.callbackRegistry.closedTabCommand(request),
+			messagePinCommand: async (request: MessagePinCommandRequest) =>
+				this.callbackRegistry.messagePinCommand(request),
+			autoRunSteeringCommand: async (request: SteeringCommandRequest) =>
+				this.callbackRegistry.autoRunSteeringCommand(request),
+			diffReviewCommand: async (request: DiffReviewCommandRequest) =>
+				this.callbackRegistry.diffReviewCommand(request),
+			windowCommand: async (request: WindowCommandRequest) =>
+				this.callbackRegistry.windowCommand(request),
+			throughputGaugeCommand: async (request: ThroughputGaugeCommandRequest) =>
+				this.callbackRegistry.throughputGaugeCommand(request),
 			reorderTab: async (sessionId: string, fromIndex: number, toIndex: number) =>
 				this.callbackRegistry.reorderTab(sessionId, fromIndex, toIndex),
 			toggleBookmark: async (sessionId: string) => this.callbackRegistry.toggleBookmark(sessionId),
@@ -1175,11 +1564,15 @@ export class WebServer {
 				this.callbackRegistry.openFileTab(sessionId, filePath, options),
 			openDocumentGraph: async (params) => this.callbackRegistry.openDocumentGraph(params),
 			openModal: async (params) => this.callbackRegistry.openModal(params),
+			notificationInbox: (request) => this.callbackRegistry.notificationInbox(request),
 			refreshFileTree: async (sessionId: string) =>
 				this.callbackRegistry.refreshFileTree(sessionId),
 			openBrowserTab: async (sessionId: string, url: string, options?: { background?: boolean }) =>
 				this.callbackRegistry.openBrowserTab(sessionId, url, options),
 			closeBrowserTab: async (tabId: string) => this.callbackRegistry.closeBrowserTab(tabId),
+			pickBrowserElement: async (request) => this.callbackRegistry.pickBrowserElement(request),
+			browserViewport: async (request) => this.callbackRegistry.browserViewport(request),
+			designPickCommand: async (request) => this.callbackRegistry.designPickCommand(request),
 			openTerminalTab: async (
 				sessionId: string,
 				config: { cwd?: string; shell?: string; name?: string | null; command?: string },
@@ -1191,19 +1584,44 @@ export class WebServer {
 				this.callbackRegistry.listTerminalTabs(sessionId),
 			readTerminalTab: async (sessionId: string, payload: ReadTerminalTabPayload) =>
 				this.callbackRegistry.readTerminalTab(sessionId, payload),
-			newAITabWithPrompt: async (sessionId: string, prompt: string, background?: boolean) =>
-				this.callbackRegistry.newAITabWithPrompt(sessionId, prompt, background),
+			newAITabWithPrompt: async (
+				sessionId: string,
+				prompt: string,
+				background?: boolean,
+				hidden?: boolean,
+				mentionRouting?: MentionRouting,
+				control?: import('../../shared/pianola/pianola-dispatch').PianolaNewTabControl
+			) =>
+				this.callbackRegistry.newAITabWithPrompt(
+					sessionId,
+					prompt,
+					background,
+					hidden,
+					mentionRouting,
+					control
+				),
+			interruptSession: (sessionId: string, tabId?: string) =>
+				this.callbackRegistry.interruptSession(sessionId, tabId),
 			consultAgent: async (params: ConsultAgentParams): Promise<ConsultAgentResult> =>
 				this.callbackRegistry.consultAgent(params),
 			noteAgentDelegation: (notice: Parameters<NoteAgentDelegationCallback>[0]) =>
 				this.callbackRegistry.noteAgentDelegation(notice),
+			confirmQueueItem: (request) => this.confirmQueueItemFromMain(request),
+			releaseQueueItem: (...args) => this.releaseQueueItemFromMain(...args),
 			enqueueCommand: async (
 				sessionId: string,
 				command: string,
 				inputMode?: 'ai' | 'terminal',
 				tabId?: string,
 				images?: string[],
-				background?: boolean
+				background?: boolean,
+				held?: boolean,
+				mentionRouting?: MentionRouting,
+				dispatchCallback?: boolean,
+				control?: import('../../shared/pianola/pianola-dispatch').PianolaQueueControl,
+				turnOverrides?: import('../../shared/maestro-lib/client/types').TurnOverrides,
+				agentText?: import('../../shared/maestro-lib/client/types').TurnAgentText,
+				entryId?: string
 			) =>
 				this.callbackRegistry.enqueueCommand(
 					sessionId,
@@ -1211,11 +1629,30 @@ export class WebServer {
 					inputMode,
 					tabId,
 					images,
-					background
+					background,
+					held,
+					mentionRouting,
+					dispatchCallback,
+					control,
+					turnOverrides,
+					agentText,
+					entryId
 				),
 			listQueue: async (sessionId?: string) => this.callbackRegistry.listQueue(sessionId),
 			removeQueueItem: async (sessionId: string, itemId: string) =>
 				this.callbackRegistry.removeQueueItem(sessionId, itemId),
+			steerQueueItem: async (sessionId: string, itemId: string) =>
+				this.callbackRegistry.steerQueueItem(sessionId, itemId),
+			setQueueItemPaused: async (sessionId: string, itemId: string, paused: boolean) =>
+				this.callbackRegistry.setQueueItemPaused(sessionId, itemId, paused),
+			mergeQueueItem: async (sessionId: string, itemId: string) =>
+				this.callbackRegistry.mergeQueueItem(sessionId, itemId),
+			editQueueItem: async (sessionId: string, itemId: string, edit: QueuedTurnEdit) =>
+				this.callbackRegistry.editQueueItem(sessionId, itemId, edit),
+			moveQueueItem: async (sessionId: string, itemId: string, toIndex: number, tabId?: string) =>
+				this.callbackRegistry.moveQueueItem(sessionId, itemId, toIndex, tabId),
+			sendQueueItemNow: async (sessionId: string, itemId: string) =>
+				this.callbackRegistry.sendQueueItemNow(sessionId, itemId),
 			refreshAutoRunDocs: async (sessionId: string, background?: boolean) =>
 				this.callbackRegistry.refreshAutoRunDocs(sessionId, background),
 			configureAutoRun: async (
@@ -1311,14 +1748,22 @@ export class WebServer {
 			) => this.callbackRegistry.startGroupChat(topic, participantIds, options),
 			getGroupChatState: async (chatId: string) => this.callbackRegistry.getGroupChatState(chatId),
 			stopGroupChat: async (chatId: string) => this.callbackRegistry.stopGroupChat(chatId),
+			archiveGroupChat: async (chatId: string, archived: boolean) =>
+				this.callbackRegistry.archiveGroupChat(chatId, archived),
+			setGroupChatUnread: async (chatId: string, unread: boolean) =>
+				this.callbackRegistry.setGroupChatUnread(chatId, unread),
+			addGroupChatParticipant: async (chatId: string, agentId: string) =>
+				this.callbackRegistry.addGroupChatParticipant(chatId, agentId),
 			sendGroupChatMessage: async (chatId: string, message: string) =>
 				this.callbackRegistry.sendGroupChatMessage(chatId, message),
-			mergeContext: async (sourceSessionId: string, targetSessionId: string) =>
-				this.callbackRegistry.mergeContext(sourceSessionId, targetSessionId),
-			transferContext: async (sourceSessionId: string, targetSessionId: string) =>
-				this.callbackRegistry.transferContext(sourceSessionId, targetSessionId),
-			summarizeContext: async (sessionId: string) =>
-				this.callbackRegistry.summarizeContext(sessionId),
+			steerGroupChat: async (chatId: string, request: SteerGroupChatRequest) =>
+				this.callbackRegistry.steerGroupChat(chatId, request),
+			editGroupChatQueuedItem: async (chatId: string, itemId: string, text: string) =>
+				this.callbackRegistry.editGroupChatQueuedItem(chatId, itemId, text),
+			groupChatWorkflow: async (chatId: string, action: GroupChatWorkflowAction) =>
+				this.callbackRegistry.groupChatWorkflow(chatId, action),
+			tabContextOp: async (request: TabContextOpRequest) =>
+				this.callbackRegistry.tabContextOp(request),
 			createGist: async (
 				sessionId: string,
 				description: string,
@@ -1359,8 +1804,22 @@ export class WebServer {
 				const { removePipelineOnDisk } = await import('../cue/pipeline-layout-mutations');
 				return removePipelineOnDisk(identifier);
 			},
-			getUsageDashboard: async (timeRange: 'day' | 'week' | 'month' | 'all') =>
-				this.callbackRegistry.getUsageDashboard(timeRange),
+			// Bundles: the same service the Export Agent and Import Agent modals call, with
+			// the app context its IPC handlers own (live agents, renderer hand-off).
+			exportCueBundle: async (request) => {
+				const { getCueBundleAppContext } = await import('../ipc/handlers/cue-bundle');
+				const { exportBundleFromApp } = await import('../cue-bundle-service');
+				const ctx = getCueBundleAppContext();
+				if (!ctx) throw new Error('Cue bundles are not ready yet');
+				return exportBundleFromApp(ctx, request);
+			},
+			importCueBundle: async (request) => {
+				const { getCueBundleAppContext } = await import('../ipc/handlers/cue-bundle');
+				const { importBundleIntoApp } = await import('../cue-bundle-service');
+				const ctx = getCueBundleAppContext();
+				if (!ctx) throw new Error('Cue bundles are not ready yet');
+				return importBundleIntoApp(ctx, request);
+			},
 			getAchievements: async () => this.callbackRegistry.getAchievements(),
 			generateDirectorNotesSynopsis: async (lookbackDays: number, provider: string) =>
 				this.callbackRegistry.generateDirectorNotesSynopsis(lookbackDays, provider),
@@ -1421,6 +1880,16 @@ export class WebServer {
 		this.broadcastService.broadcastToAll(message);
 	}
 
+	/** To the clients admitted by the CLI secret only (`BroadcastService.broadcastToCliClients`). */
+	broadcastToCliClients(message: object, audience?: CliAudience): void {
+		this.broadcastService.broadcastToCliClients(message, audience);
+	}
+
+	/** How many open clients the CLI secret admitted read queue changes, and how many do not. */
+	getCliClientCounts(): Record<CliAudience, number> {
+		return this.broadcastService.getCliClientCounts();
+	}
+
 	broadcastSessionStateChange(
 		sessionId: string,
 		state: string,
@@ -1433,6 +1902,14 @@ export class WebServer {
 		}
 	): void {
 		this.broadcastService.broadcastSessionStateChange(sessionId, state, additionalData);
+	}
+
+	/** Host-only native census used by owner-authorized Pianola handover. */
+	getPianolaScopeSnapshot() {
+		return pianolaScopeSnapshotFromDesktop({
+			success: true,
+			...this.callbackRegistry.listDesktopSessions(),
+		});
 	}
 
 	broadcastSessionAdded(session: SessionBroadcastData): void {
@@ -1468,6 +1945,16 @@ export class WebServer {
 		return this.callbackRegistry.newTab(sessionId, background);
 	}
 
+	/** Resolve true only after the owning renderer confirms closure. */
+	requestCloseTab(sessionId: string, tabId: string): Promise<boolean> {
+		return this.callbackRegistry.closeTab(sessionId, tabId);
+	}
+
+	/** Reopen a browser-selected history entry using the desktop's tab identity. */
+	requestReopenTab(sessionId: string, tabId: string): Promise<{ tabId: string } | null> {
+		return this.callbackRegistry.reopenTab(sessionId, tabId);
+	}
+
 	broadcastThemeChange(theme: Theme): void {
 		this.broadcastService.broadcastThemeChange(theme);
 	}
@@ -1482,6 +1969,10 @@ export class WebServer {
 
 	broadcastSettingsChanged(settings: WebSettings): void {
 		this.broadcastService.broadcastSettingsChanged(settings);
+	}
+
+	getAutoRunStates(): Record<string, AutoRunState> {
+		return Object.fromEntries(this.liveSessionManager.getAutoRunStates());
 	}
 
 	broadcastAutoRunState(sessionId: string, state: AutoRunState | null): void {
@@ -1570,7 +2061,8 @@ export class WebServer {
 			const store = getWebUserStore();
 			this.unsubscribeWebUsers = store.onChange(() => {
 				for (const client of this.webClients.values()) {
-					if (!client.user) continue;
+					// Device-authorized sockets have no account session; their own verifier enforces revocation.
+					if (!client.user || !client.sessionId) continue;
 					if (store.resolveSession(client.sessionId)) continue;
 					logger.info(
 						`Closing ${client.id}: session for "${client.user.username}" was revoked`,
@@ -1594,6 +2086,7 @@ export class WebServer {
 		}
 	}
 
+	/** Reuse a running server; otherwise bind the configured exposure interface before restoring private access consent. */
 	async start(): Promise<{ port: number; token: string; url: string }> {
 		if (this.isRunning) {
 			return {
@@ -1630,6 +2123,18 @@ export class WebServer {
 
 			await this.server.listen({ port: this.port, host: bindHost });
 
+			// Fastify drops its own 'error' listener once listen() resolves, so from
+			// here a failed accept() (Windows reports `accept UNKNOWN`, any platform
+			// can report EMFILE) is an 'error' event nobody handles, and Node throws
+			// it into the uncaught-exception handler as a fatal crash (MAESTRO-19C).
+			// The server keeps listening after a failed accept; only that one
+			// connection is lost, so a log line is the whole response.
+			this.server.server.on('error', (error: NodeJS.ErrnoException) => {
+				logger.warn(`Web server connection error: ${error.message}`, LOG_CONTEXT, {
+					code: error.code,
+				});
+			});
+
 			// Get the actual port (important when using port 0 for random assignment)
 			const address = this.server.server.address();
 			if (address && typeof address === 'object') {
@@ -1638,6 +2143,29 @@ export class WebServer {
 
 			this.isRunning = true;
 			if (this.lanAccess) this.startAddressWatcher();
+			if (this.getRemoteHostStatus) {
+				try {
+					const status = await this.getRemoteHostStatus();
+					await this.litePairing.initialize(status.instanceId, {
+						name: status.hostName,
+						appVersion: status.appVersion,
+						parent: this.getPairingParent,
+						backendPort: () => (this.lanAccess ? this.port : undefined),
+						listenTailnet: (address) => listenTailnet(this.server, address),
+						listenLan: (address) => listenLan(this.server, address),
+						endpoints: () => {
+							const tunnel = tunnelManager.getStatus();
+							return tunnel.isRunning && tunnel.url ? [tunnel.url] : [];
+						},
+					});
+				} catch (error) {
+					logger.error(
+						'Device pairing is unavailable; the core web server remains running',
+						LOG_CONTEXT,
+						error
+					);
+				}
+			}
 
 			return {
 				port: this.port,
@@ -1675,6 +2203,7 @@ export class WebServer {
 		this.addressWatcher = createNetworkAddressWatcher({
 			initialAddress: this.localIpAddress,
 			onChange: ({ address }) => {
+				this.litePairing.stop();
 				this.localIpAddress = address;
 				this.onLocalAddressChanged?.(this.getSecureUrl());
 			},
@@ -1687,6 +2216,7 @@ export class WebServer {
 	}
 
 	async stop(): Promise<void> {
+		await this.litePairing.close();
 		if (!this.isRunning) {
 			return;
 		}
@@ -1710,6 +2240,9 @@ export class WebServer {
 		}
 
 		try {
+			await Promise.all(
+				[...this.webClients.keys()].map((clientId) => this.releaseWebClient(clientId))
+			);
 			await this.server.close();
 			this.isRunning = false;
 			logger.info('Server stopped', LOG_CONTEXT);

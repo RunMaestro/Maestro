@@ -20,6 +20,12 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act, cleanup } from '@testing-library/react';
 import type { Session } from '../../../renderer/types';
 import { createMockSession as baseCreateMockSession } from '../../helpers/mockSession';
+import { AGENT_MODES, agentModeFields } from '../../helpers/mockSession';
+import { usePeerMirrorStore } from '../../../renderer/stores/peerMirrorStore';
+import {
+	createMirroredPeer,
+	replacePeerAgents,
+} from '../../../shared/maestro-lib/client/peer-mirror';
 
 // ============================================================================
 // Mock modules BEFORE importing the hook
@@ -1154,7 +1160,7 @@ describe('useMergeTransferHandlers', () => {
 	// handleSendToAgent - busy target (queue vs Force Send)
 	// ----------------------------------------------------------------
 
-	describe('handleSendToAgent — busy target', () => {
+	describe('handleSendToAgent - busy target', () => {
 		const setupBusyTarget = () => {
 			const targetSession = createMockSession({
 				id: 'busy-target',
@@ -1239,6 +1245,83 @@ describe('useMergeTransferHandlers', () => {
 			expect(target.executionQueue).toHaveLength(0);
 			const newTab = target.aiTabs.find((t) => t.id === sendResult.newTabId)!;
 			expect(newTab.state).toBe('busy');
+		});
+	});
+
+	// ----------------------------------------------------------------
+	// handleSendToAgent - permission mode
+	// ----------------------------------------------------------------
+	// The transfer names the mode of the target agent's active tab, never none
+	// (which plans `standard` whatever that tab shows).
+
+	describe('handleSendToAgent - permission mode', () => {
+		const targetWithActiveTab = (tabFields: Record<string, unknown>, state: 'idle' | 'busy') => {
+			const base = createMockSession();
+			return createMockSession({
+				id: 'mode-target',
+				name: 'Mode Target',
+				toolType: 'grok',
+				state,
+				executionQueue: [],
+				aiTabs: [{ ...(base.aiTabs[0] as any), ...tabFields }] as any,
+			});
+		};
+
+		it.each([
+			['an explicit standard tab', { permissionMode: 'standard' }, 'standard'],
+			['a tab never set (the pill reads Full Access)', {}, 'full'],
+			['a legacy read-only tab', { readOnlyMode: true }, 'readonly'],
+		])('spawns and stamps the new tab with the mode of %s', async (_label, tabFields, expected) => {
+			useSessionStore.setState({
+				sessions: [createMockSession(), targetWithActiveTab(tabFields, 'idle')],
+				activeSessionId: 'session-1',
+			});
+			const { result } = renderHook(() => useMergeTransferHandlers(createMockDeps()));
+
+			let sendResult: any;
+			await act(async () => {
+				sendResult = await result.current.handleSendToAgent('mode-target', {
+					groomContext: false,
+					targetSessionId: 'mode-target',
+				});
+			});
+
+			expect(sendResult.success).toBe(true);
+			await vi.waitFor(() => {
+				expect((window as any).maestro.process.spawn).toHaveBeenCalledTimes(1);
+			});
+			const spawn = (window as any).maestro.process.spawn.mock.calls[0][0];
+			expect(spawn.permissionMode).toBe(expected);
+			expect(spawn.readOnlyMode).toBe(expected === 'readonly');
+			const target = useSessionStore.getState().sessions.find((s) => s.id === 'mode-target')!;
+			const newTab = target.aiTabs.find((t) => t.id === sendResult.newTabId)!;
+			expect(newTab.permissionMode).toBe(expected);
+			expect(newTab.readOnlyMode).toBe(expected === 'readonly');
+		});
+
+		it('stamps the queued tab so the queue dispatch resolves the same mode', async () => {
+			useSessionStore.setState({
+				sessions: [
+					createMockSession(),
+					targetWithActiveTab({ permissionMode: 'standard' }, 'busy'),
+				],
+				activeSessionId: 'session-1',
+			});
+			const { result } = renderHook(() => useMergeTransferHandlers(createMockDeps()));
+
+			let sendResult: any;
+			await act(async () => {
+				sendResult = await result.current.handleSendToAgent('mode-target', {
+					groomContext: false,
+					targetSessionId: 'mode-target',
+				});
+			});
+
+			expect((window as any).maestro.process.spawn).not.toHaveBeenCalled();
+			const target = useSessionStore.getState().sessions.find((s) => s.id === 'mode-target')!;
+			const queuedTab = target.aiTabs.find((t) => t.id === sendResult.newTabId)!;
+			expect(queuedTab.permissionMode).toBe('standard');
+			expect(queuedTab.readOnlyMode).toBe(false);
 		});
 	});
 
@@ -1472,7 +1555,8 @@ describe('useMergeTransferHandlers', () => {
 				expect.any(String), // activeTabId
 				'target-session',
 				'target-tab',
-				{ groomContext: true, maxTokens: 5000 }
+				{ groomContext: true, maxTokens: 5000 },
+				{}
 			);
 		});
 	});
@@ -1496,5 +1580,298 @@ describe('useMergeTransferHandlers', () => {
 			expect(second.handleMergeWith).toBe(first.handleMergeWith);
 			expect(second.handleOpenSendToAgentModal).toBe(first.handleOpenSendToAgentModal);
 		});
+	});
+});
+
+// ============================================================================
+// Explicit-source cores - what `maestro-cli tab merge|transfer` runs, and what
+// handleMerge / handleSendToAgent now wrap.
+// ============================================================================
+
+describe('mergeTabContext / transferTabContext', () => {
+	const seedSourceAndTarget = (target: Partial<Session> = {}) => {
+		const source = createMockSession({
+			id: 'source-agent',
+			name: 'Source',
+			aiTabs: [
+				...createMockSession().aiTabs,
+				{ ...createMockSession().aiTabs[0], id: 'tab-2', name: 'Tab 2' },
+			],
+		});
+		const targetSession = createMockSession({
+			id: 'target-agent',
+			name: 'Target',
+			toolType: 'codex',
+			aiTabs: [{ ...createMockSession().aiTabs[0], id: 'target-tab', logs: [] }],
+			activeTabId: 'target-tab',
+			...target,
+		});
+		useSessionStore.setState({
+			sessions: [createMockSession(), source, targetSession],
+			activeSessionId: 'session-1',
+		});
+	};
+
+	it('merges an explicit source tab and threads the placement to executeMerge', async () => {
+		seedSourceAndTarget();
+		const { result } = renderHook(() => useMergeTransferHandlers(createMockDeps()));
+
+		await act(async () => {
+			await result.current.mergeTabContext(
+				'source-agent',
+				'tab-2',
+				'target-agent',
+				'target-tab',
+				{ createNewSession: false, groomContext: false, preserveTimestamps: true },
+				{ background: true }
+			);
+		});
+
+		expect(mockExecuteMerge).toHaveBeenCalledWith(
+			expect.objectContaining({ id: 'source-agent' }),
+			'tab-2',
+			'target-agent',
+			'target-tab',
+			{ createNewSession: false, groomContext: false, preserveTimestamps: true },
+			{ background: true }
+		);
+		// The menu's modal is not involved in the explicit path.
+		expect(mockSetMergeSessionModalOpen).not.toHaveBeenCalled();
+	});
+
+	it('refuses an unknown source agent without merging', async () => {
+		const { result } = renderHook(() => useMergeTransferHandlers(createMockDeps()));
+
+		let outcome: any;
+		await act(async () => {
+			outcome = await result.current.mergeTabContext('ghost', 'tab-1', 'target-agent', undefined, {
+				createNewSession: false,
+				groomContext: false,
+				preserveTimestamps: true,
+			});
+		});
+
+		expect(outcome).toEqual({ success: false, error: 'Agent not found: ghost' });
+		expect(mockExecuteMerge).not.toHaveBeenCalled();
+	});
+
+	it('a background merge completion neither navigates nor toasts', () => {
+		vi.useFakeTimers();
+		try {
+			const setActiveSessionId = vi.fn();
+			renderHook(() => useMergeTransferHandlers(createMockDeps({ setActiveSessionId })));
+
+			act(() => {
+				capturedMergeCallbacks.onMergeComplete(
+					'tab-2',
+					{ success: true, targetSessionId: 'target-agent', targetTabId: 'target-tab' },
+					{ background: true }
+				);
+			});
+			vi.advanceTimersByTime(1000);
+
+			expect(setActiveSessionId).not.toHaveBeenCalled();
+			expect(mockNotifyToast).not.toHaveBeenCalled();
+			expect(mockClearMergeTabState).toHaveBeenCalledWith('tab-2');
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('transfers an explicit source tab in the background without moving the view', async () => {
+		seedSourceAndTarget();
+		const setActiveSessionId = vi.fn();
+		const { result } = renderHook(() =>
+			useMergeTransferHandlers(createMockDeps({ setActiveSessionId }))
+		);
+
+		let outcome: any;
+		await act(async () => {
+			outcome = await result.current.transferTabContext(
+				'source-agent',
+				'tab-2',
+				'target-agent',
+				{ groomContext: false, targetSessionId: 'target-agent' },
+				{ background: true }
+			);
+		});
+
+		expect(outcome).toMatchObject({ success: true, newSessionId: 'target-agent' });
+		const target = useSessionStore.getState().sessions.find((s) => s.id === 'target-agent')!;
+		expect(target.aiTabs.map((t) => t.id)).toContain(outcome.newTabId);
+		expect(target.activeTabId).toBe('target-tab');
+		expect(setActiveSessionId).not.toHaveBeenCalled();
+		expect(mockNotifyToast).not.toHaveBeenCalled();
+		expect(mockSetSendToAgentModalOpen).not.toHaveBeenCalled();
+		await vi.waitFor(() => {
+			expect((window as any).maestro.process.spawn).toHaveBeenCalledWith(
+				expect.objectContaining({
+					sessionId: `target-agent-ai-${outcome.newTabId}`,
+					prompt: expect.stringContaining('("Source" using claude-code)'),
+				})
+			);
+		});
+	});
+
+	it('reports a busy target as queued', async () => {
+		seedSourceAndTarget({ state: 'busy' });
+		const { result } = renderHook(() => useMergeTransferHandlers(createMockDeps()));
+
+		let outcome: any;
+		await act(async () => {
+			outcome = await result.current.transferTabContext('source-agent', 'tab-2', 'target-agent', {
+				groomContext: false,
+				targetSessionId: 'target-agent',
+			});
+		});
+
+		expect(outcome).toMatchObject({ success: true, queued: true });
+		expect((window as any).maestro.process.spawn).not.toHaveBeenCalled();
+	});
+
+	it('ignores a terminal buffer the modal left queued unless it is passed in', async () => {
+		seedSourceAndTarget();
+		useTabStore
+			.getState()
+			.setPendingTerminalBufferSend({ content: 'ls -la output', sourceName: 'Terminal 1' });
+		const { result } = renderHook(() => useMergeTransferHandlers(createMockDeps()));
+
+		await act(async () => {
+			await result.current.transferTabContext('source-agent', 'tab-2', 'target-agent', {
+				groomContext: false,
+				targetSessionId: 'target-agent',
+			});
+		});
+
+		await vi.waitFor(() => {
+			expect((window as any).maestro.process.spawn).toHaveBeenCalledWith(
+				expect.objectContaining({
+					prompt: expect.stringContaining('# Context from Previous Session'),
+				})
+			);
+		});
+		// The modal's pending buffer is still there for the modal to use.
+		expect(useTabStore.getState().pendingTerminalBufferSend).not.toBeNull();
+		useTabStore.getState().setPendingTerminalBufferSend(null);
+	});
+});
+
+describe('transferTabContext in every agent mode', () => {
+	const act$ = vi.fn();
+	const HOST_TAB = 'host-from';
+
+	beforeEach(() => {
+		usePeerMirrorStore.setState(usePeerMirrorStore.getInitialState());
+		useSettingsStore.setState({ federationHostedAgents: true });
+		const { peer } = replacePeerAgents(
+			createMirroredPeer({ peerId: 'box', remoteId: 'r1', name: 'Box' }),
+			[{ id: 'h1', name: 'Target', toolType: 'codex', aiTabs: [{ id: 'target-tab' }] }],
+			[],
+			1
+		);
+		usePeerMirrorStore.getState().hydrate([{ ...peer, connection: 'connected' }]);
+		act$
+			.mockReset()
+			.mockImplementation(async (_peer, _agent, action: { kind: string }) =>
+				action.kind === 'new-tab'
+					? { ok: true, result: { kind: 'new-tab', tabId: HOST_TAB } }
+					: action.kind === 'send'
+						? { ok: true, result: { kind: 'send', receipt: { status: 'started' } } }
+						: { ok: true, result: { kind: action.kind, tabId: HOST_TAB } }
+			);
+		(window as any).maestro.federation = { act: act$ };
+	});
+
+	it.each(AGENT_MODES)(
+		'%s: Send to Agent opens a "From:" tab on the target and its first turn runs the context',
+		async (mode) => {
+			const source = createMockSession({
+				id: 'source-agent',
+				name: 'Source',
+				aiTabs: [{ ...createMockSession().aiTabs[0], id: 'tab-2', name: 'Tab 2' }],
+			});
+			const target = createMockSession({
+				...agentModeFields(mode),
+				id: 'target-agent',
+				name: 'Target',
+				toolType: 'codex',
+				aiTabs: [{ ...createMockSession().aiTabs[0], id: 'target-tab', logs: [] }],
+				activeTabId: 'target-tab',
+			});
+			useSessionStore.setState({ sessions: [source, target], activeSessionId: 'source-agent' });
+			const setActiveSessionId = vi.fn();
+			const { result } = renderHook(() =>
+				useMergeTransferHandlers(createMockDeps({ setActiveSessionId }))
+			);
+
+			let outcome: any;
+			await act(async () => {
+				outcome = await result.current.transferTabContext('source-agent', 'tab-2', 'target-agent', {
+					groomContext: false,
+					targetSessionId: 'target-agent',
+				});
+			});
+
+			expect(outcome).toMatchObject({ success: true, newSessionId: 'target-agent' });
+			const after = useSessionStore.getState().sessions.find((s) => s.id === 'target-agent')!;
+			const opened = after.aiTabs.find((t) => t.id === outcome.newTabId)!;
+			expect(opened.name).toBe('From: Source');
+			expect(opened.logs[0]).toMatchObject({
+				source: 'system',
+				text: 'Context transferred from "Source" (claude-code)',
+			});
+			expect(after.activeTabId).toBe(outcome.newTabId);
+			expect(setActiveSessionId).toHaveBeenCalledWith('target-agent');
+			expect(mockNotifyToast).toHaveBeenCalledWith(
+				expect.objectContaining({ title: 'Context Sent', tabId: outcome.newTabId })
+			);
+
+			// Only the transport differs: the host runs a hosted agent's turn, this machine the rest.
+			const spawn = (window as any).maestro.process.spawn;
+			if (mode === 'hosted') {
+				expect(outcome.newTabId).toBe(HOST_TAB);
+				const kinds = act$.mock.calls.map(([, , action]) => action.kind);
+				// The host's new tab is given the defaults a local new tab starts with.
+				expect(kinds).toEqual(['new-tab', 'update-tab', 'rename-tab', 'send']);
+				expect(act$.mock.calls[3][2]).toMatchObject({
+					tabId: HOST_TAB,
+					text: expect.stringContaining('("Source" using claude-code)'),
+				});
+				expect(spawn).not.toHaveBeenCalled();
+			} else {
+				await vi.waitFor(() =>
+					expect(spawn).toHaveBeenCalledWith(
+						expect.objectContaining({
+							sessionId: `target-agent-ai-${outcome.newTabId}`,
+							prompt: expect.stringContaining('("Source" using claude-code)'),
+						})
+					)
+				);
+				expect(act$).not.toHaveBeenCalled();
+			}
+		}
+	);
+
+	it('hosted: a host that refuses the tab fails the transfer and spawns nothing here', async () => {
+		act$.mockResolvedValue(null);
+		const source = createMockSession({ id: 'source-agent', name: 'Source' });
+		const target = createMockSession({
+			...agentModeFields('hosted'),
+			id: 'target-agent',
+			name: 'Target',
+		});
+		useSessionStore.setState({ sessions: [source, target], activeSessionId: 'source-agent' });
+		const { result } = renderHook(() => useMergeTransferHandlers(createMockDeps()));
+
+		let outcome: any;
+		await act(async () => {
+			outcome = await result.current.transferTabContext('source-agent', 'tab-1', 'target-agent', {
+				groomContext: false,
+				targetSessionId: 'target-agent',
+			});
+		});
+
+		expect(outcome).toMatchObject({ success: false });
+		expect((window as any).maestro.process.spawn).not.toHaveBeenCalled();
 	});
 });

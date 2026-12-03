@@ -23,6 +23,7 @@
  * - navigateToPrevUnifiedTab
  * - createMergedSession
  * - hasActiveWizard
+ * - hasStagedAttachments, hasDraft, hasWizardInteraction
  * - extractQuickTabName
  */
 
@@ -44,6 +45,7 @@ import {
 	focusAiTabInSession,
 	getWriteModeTab,
 	getBusyTabs,
+	getRunningJumpTab,
 	getNavigableTabs,
 	navigateToNextTab,
 	navigateToPrevTab,
@@ -57,6 +59,9 @@ import {
 	navigateToClosestTerminalTab,
 	createMergedSession,
 	hasActiveWizard,
+	hasStagedAttachments,
+	hasDraft,
+	hasWizardInteraction,
 	flattenWizardIntoTab,
 	extractQuickTabName,
 	buildUnifiedTabs,
@@ -68,7 +73,6 @@ import {
 	toggleReadOnlyModeFields,
 	permissionModeFields,
 	nextPermissionMode,
-	cycleShowThinkingFields,
 	setShowThinkingFields,
 	findNextUnreadSession,
 	findPreviousUnreadSession,
@@ -79,11 +83,16 @@ import {
 	computeUnreadGroupIds,
 	computeQueuedTabIds,
 	settleTabThinkingState,
+	settleAgentStateFromTabs,
+	syncAgentStateToTabs,
+	markTabBusyFromOutput,
 	filterUnifiedTabOrderForUnread,
 	groupFocusFields,
 	isSessionIdLabel,
 	visibleAiTabs,
 	hasUnreadVisibleTab,
+	isAwaitingComeHome,
+	isQueuedItemTargetBusy,
 } from '../../../renderer/utils/tabHelpers';
 import { resolveTabPermissionMode } from '../../../shared/agentMetadata';
 import type { LogEntry } from '../../../renderer/types';
@@ -96,8 +105,13 @@ import type {
 	TerminalTab,
 	QueuedItem,
 } from '../../../renderer/types';
-import { createMockAITab as createMockTab, createMockFileTab } from '../../helpers/mockTab';
+import {
+	createMockAITab as createMockTab,
+	createMockDesignPick,
+	createMockFileTab,
+} from '../../helpers/mockTab';
 import { createMockSession } from '../../helpers/mockSession';
+import { clearLiveDraft, setLiveDraft } from '../../../renderer/utils/liveDraftStore';
 
 // Mock the generateId function to return predictable IDs
 vi.mock('../../../renderer/utils/ids', () => ({
@@ -190,6 +204,22 @@ describe('tabHelpers', () => {
 			expect(result.session.activeTabId).toBe('mock-generated-id');
 		});
 
+		it('carries pins read back with the conversation, and omits an empty list', () => {
+			const pin = {
+				id: 'pin-1',
+				logId: 'log-1',
+				source: 'user' as const,
+				timestamp: 1,
+				title: 'hello',
+				excerpt: 'hello',
+				pinnedAt: 2,
+			};
+			const session = createMockSession({ aiTabs: [] });
+
+			expect(createTab(session, { pinnedMessages: [pin] })!.tab.pinnedMessages).toEqual([pin]);
+			expect(createTab(session, { pinnedMessages: [] })!.tab).not.toHaveProperty('pinnedMessages');
+		});
+
 		it('adopts an id minted elsewhere instead of generating one', () => {
 			// A web-desktop client draws the tab the DESKTOP just minted for it. The
 			// id has to be the desktop's, or the inventory broadcast that follows
@@ -261,6 +291,21 @@ describe('tabHelpers', () => {
 			expect(result.session.activeBrowserTabId).toBe('browser-1');
 			expect(result.session.activeTerminalTabId).toBe('terminal-1');
 			expect(result.session.inputMode).toBe('terminal');
+		});
+
+		it('creates a hidden tab that is never activated, even when activate is true', () => {
+			// A focused tab the strip does not draw strands the user on it.
+			const session = createMockSession({
+				aiTabs: [createMockTab({ id: 'was-active' })],
+				activeTabId: 'was-active',
+			});
+
+			const result = createTab(session, { hidden: true, activate: true })!;
+
+			expect(result.tab.hidden).toBe(true);
+			expect(result.session.activeTabId).toBe('was-active');
+			// The order ref is kept, so revealing it restores its position.
+			expect(result.session.unifiedTabOrder).toContainEqual({ type: 'ai', id: result.tab.id });
 		});
 
 		it('clears the higher-precedence surfaces when activate is true', () => {
@@ -1664,6 +1709,50 @@ describe('tabHelpers', () => {
 	});
 
 	// Shared jump transform behind toasts, deep links, and the thinking status pill.
+	describe('getRunningJumpTab', () => {
+		it('prefers the active tab when it is the busy one', () => {
+			const session = createMockSession({
+				aiTabs: [
+					createMockTab({ id: 'tab-1', state: 'busy' }),
+					createMockTab({ id: 'tab-2', state: 'busy' }),
+				],
+				activeTabId: 'tab-2',
+			});
+			expect(getRunningJumpTab(session)?.id).toBe('tab-2');
+		});
+
+		it('picks the first busy open tab when the active tab is idle', () => {
+			const session = createMockSession({
+				aiTabs: [createMockTab({ id: 'tab-1' }), createMockTab({ id: 'tab-2', state: 'busy' })],
+				activeTabId: 'tab-1',
+			});
+			expect(getRunningJumpTab(session)?.id).toBe('tab-2');
+		});
+
+		it('falls back to a busy tab the user closed mid-turn', () => {
+			const session = createMockSession({
+				aiTabs: [createMockTab({ id: 'tab-1' })],
+				activeTabId: 'tab-1',
+				orphanedThinkingTabs: [
+					createMockTab({ id: 'parked', state: 'idle' }),
+					createMockTab({ id: 'orphan-1', state: 'busy' }),
+				],
+			});
+			expect(getRunningJumpTab(session)?.id).toBe('orphan-1');
+		});
+
+		it('skips hidden consult tabs and returns undefined when nothing runs', () => {
+			const session = createMockSession({
+				aiTabs: [
+					createMockTab({ id: 'tab-1' }),
+					createMockTab({ id: 'consult', state: 'busy', hidden: true }),
+				],
+				activeTabId: 'tab-1',
+			});
+			expect(getRunningJumpTab(session)).toBeUndefined();
+		});
+	});
+
 	describe('focusAiTabInSession', () => {
 		it('lands on an open tab and clears every non-AI view', () => {
 			const session = createMockSession({
@@ -1711,6 +1800,28 @@ describe('tabHelpers', () => {
 
 			expect(next.aiTabs).toHaveLength(2);
 			expect(next.activeTabId).not.toBe('tab-1');
+			expect(next.inputMode).toBe('ai');
+		});
+
+		it('reopens a busy tab closed mid-turn that is no longer in the closed-tab history', () => {
+			const orphan = createMockTab({ id: 'orphan-1', state: 'busy' });
+			const session = createMockSession({
+				aiTabs: [createMockTab({ id: 'tab-1' })],
+				activeTabId: 'tab-1',
+				unifiedTabOrder: [{ type: 'ai', id: 'tab-1' }],
+				unifiedClosedTabHistory: [],
+				closedTabHistory: [],
+				orphanedThinkingTabs: [orphan],
+				activeGroupId: 'group-1',
+			});
+
+			const next = focusAiTabInSession(session, 'orphan-1');
+
+			expect(next.aiTabs.map((t) => t.id)).toEqual(['tab-1', 'orphan-1']);
+			expect(next.activeTabId).toBe('orphan-1');
+			expect(next.orphanedThinkingTabs).toBeUndefined();
+			expect(next.unifiedTabOrder).toContainEqual({ type: 'ai', id: 'orphan-1' });
+			expect(next.activeGroupId).toBeNull();
 			expect(next.inputMode).toBe('ai');
 		});
 
@@ -3229,6 +3340,61 @@ describe('tabHelpers', () => {
 		});
 	});
 
+	describe('staged attachments and drafts', () => {
+		const chip = createMockDesignPick();
+		const activeWizard = {
+			isActive: true,
+			mode: 'new' as const,
+			confidence: 0,
+			conversationHistory: [],
+			previousUIState: { readOnlyMode: false, saveToHistory: true, showThinking: 'off' as const },
+		};
+
+		afterEach(() => {
+			clearLiveDraft('tab-1');
+		});
+
+		it('hasStagedAttachments counts staged images and Design Mode chips', () => {
+			expect(hasStagedAttachments(createMockTab({ id: 'tab-1', stagedImages: [] }))).toBe(false);
+			expect(
+				hasStagedAttachments(
+					createMockTab({ id: 'tab-1', stagedImages: [], stagedDesignPicks: [] })
+				)
+			).toBe(false);
+			expect(
+				hasStagedAttachments(
+					createMockTab({ id: 'tab-1', stagedImages: ['data:image/png;base64,A'] })
+				)
+			).toBe(true);
+			expect(
+				hasStagedAttachments(
+					createMockTab({ id: 'tab-1', stagedImages: [], stagedDesignPicks: [chip] })
+				)
+			).toBe(true);
+		});
+
+		it('hasDraft counts a tab holding only chips, with no text', () => {
+			setLiveDraft('tab-1', '   ');
+			expect(hasDraft(createMockTab({ id: 'tab-1', stagedImages: [] }))).toBe(false);
+			expect(
+				hasDraft(createMockTab({ id: 'tab-1', stagedImages: [], stagedDesignPicks: [chip] }))
+			).toBe(true);
+		});
+
+		it('hasWizardInteraction counts chips staged on an active wizard tab', () => {
+			const wizardTab = (overrides: Partial<AITab> = {}) =>
+				createMockTab({ id: 'tab-1', stagedImages: [], wizardState: activeWizard, ...overrides });
+			expect(hasWizardInteraction(wizardTab())).toBe(false);
+			expect(hasWizardInteraction(wizardTab({ stagedDesignPicks: [chip] }))).toBe(true);
+			// An inactive wizard has nothing to confirm, chips or not.
+			expect(
+				hasWizardInteraction(
+					createMockTab({ id: 'tab-1', stagedImages: [], stagedDesignPicks: [chip] })
+				)
+			).toBe(false);
+		});
+	});
+
 	describe('flattenWizardIntoTab', () => {
 		const wizardTab = (overrides: Record<string, unknown> = {}) =>
 			createMockTab({
@@ -3412,6 +3578,54 @@ describe('tabHelpers', () => {
 			expect(result).not.toBeNull();
 			expect(result!.session.activeFileTabId).toBe('file-1');
 		});
+
+		it('lands on a fresh AI chat when the last visible tab closes', () => {
+			const fileTab = createMockFileTab({ id: 'file-1' });
+			const session = createMockSession({
+				aiTabs: [],
+				activeTabId: '',
+				filePreviewTabs: [fileTab],
+				activeFileTabId: 'file-1',
+				unifiedTabOrder: [{ type: 'file', id: 'file-1' }],
+			});
+
+			const result = closeFileTab(session, 'file-1');
+
+			const next = result!.session;
+			expect(next.filePreviewTabs).toHaveLength(0);
+			expect(next.aiTabs).toHaveLength(1);
+			const fresh = next.aiTabs[0];
+			expect(fresh.logs).toEqual([]);
+			expect(fresh.agentSessionId).toBeNull();
+			expect(next.activeTabId).toBe(fresh.id);
+			expect(next.activeFileTabId).toBeNull();
+			expect(next.inputMode).toBe('ai');
+			expect(next.unifiedTabOrder).toEqual([{ type: 'ai', id: fresh.id }]);
+		});
+
+		it('does not let a hidden consult tab stand in for the last visible tab', () => {
+			const consult = createMockTab({ id: 'consult-1', hidden: true });
+			const fileTab = createMockFileTab({ id: 'file-1' });
+			const session = createMockSession({
+				aiTabs: [consult],
+				activeTabId: '',
+				filePreviewTabs: [fileTab],
+				activeFileTabId: 'file-1',
+				unifiedTabOrder: [
+					{ type: 'ai', id: 'consult-1' },
+					{ type: 'file', id: 'file-1' },
+				],
+			});
+
+			const next = closeFileTab(session, 'file-1')!.session;
+
+			// The consult survives untouched; a new visible chat is what gets focus.
+			expect(next.aiTabs.map((t) => t.id)).toContain('consult-1');
+			expect(next.aiTabs).toHaveLength(2);
+			const fresh = next.aiTabs.find((t) => t.id !== 'consult-1')!;
+			expect(fresh.hidden).toBeFalsy();
+			expect(next.activeTabId).toBe(fresh.id);
+		});
 	});
 
 	// addAiTabToUnifiedHistory tests
@@ -3460,6 +3674,38 @@ describe('tabHelpers', () => {
 			expect(reopenUnifiedClosedTab(session)).toBeNull();
 		});
 
+		it('reopens a deeper entry by index and keeps the others in order (tab reopen --index)', () => {
+			const entry = (id: string) => ({
+				type: 'file' as const,
+				tab: createMockFileTab({ id, path: `/test/${id}.ts` }),
+				unifiedIndex: 1,
+				closedAt: 1,
+			});
+			const session = createMockSession({
+				aiTabs: [createMockTab({ id: 'ai-1' })],
+				activeTabId: 'ai-1',
+				filePreviewTabs: [],
+				unifiedTabOrder: [{ type: 'ai', id: 'ai-1' }],
+				unifiedClosedTabHistory: [entry('a'), entry('b'), entry('c')],
+			});
+
+			const result = reopenUnifiedClosedTab(session, 1)!;
+
+			expect(result.session.filePreviewTabs[0].path).toBe('/test/b.ts');
+			expect(result.session.unifiedClosedTabHistory.map((e) => e.tab.id)).toEqual(['a', 'c']);
+			expect(reopenUnifiedClosedTab(session, 3)).toBeNull();
+			expect(reopenUnifiedClosedTab(session, -1)).toBeNull();
+		});
+
+		it('does not fall back to the legacy stack for a non-zero index', () => {
+			const session = createMockSession({
+				unifiedClosedTabHistory: [],
+				closedTabHistory: [{ tab: createMockTab({ id: 'legacy' }), index: 0, closedAt: 1 }],
+			});
+			expect(reopenUnifiedClosedTab(session, 1)).toBeNull();
+			expect(reopenUnifiedClosedTab(session)).not.toBeNull();
+		});
+
 		it('reopens file tab from unified history', () => {
 			const aiTab = createMockTab({ id: 'ai-1' });
 			const closedFileTab = createMockFileTab({ id: 'closed-file', path: '/test/closed.ts' });
@@ -3487,6 +3733,50 @@ describe('tabHelpers', () => {
 			expect(result!.session.filePreviewTabs[0].path).toBe('/test/closed.ts');
 			expect(result!.session.activeFileTabId).toBe(result!.tabId);
 			expect(result!.session.unifiedClosedTabHistory).toHaveLength(0);
+		});
+
+		it('rehydrates a durable browser tab and keeps an incognito one in memory', () => {
+			const browserEntry = (tab: Record<string, unknown>) => ({
+				type: 'browser' as const,
+				tab: {
+					id: 'closed-browser',
+					url: 'https://example.com/',
+					title: 'Example',
+					createdAt: 0,
+					canGoBack: true,
+					canGoForward: true,
+					isLoading: true,
+					webContentsId: 9,
+					...tab,
+				},
+				unifiedIndex: Number.MAX_SAFE_INTEGER,
+				closedAt: 1,
+			});
+			const sessionWith = (entry: ReturnType<typeof browserEntry>) =>
+				createMockSession({
+					id: 'agent-1',
+					aiTabs: [createMockTab({ id: 'ai-1' })],
+					activeTabId: 'ai-1',
+					unifiedTabOrder: [{ type: 'ai', id: 'ai-1' }],
+					unifiedClosedTabHistory: [entry as any],
+				});
+
+			// An entry stored by an earlier run, with a partition this build no longer mints.
+			const durable = reopenUnifiedClosedTab(sessionWith(browserEntry({ partition: 'bogus' })))!;
+			const restored = durable.session.browserTabs.find((tab) => tab.id === durable.tabId)!;
+			expect(restored.partition).toBe('persist:maestro-browser-session-agent-1');
+			expect(restored).toMatchObject({ canGoBack: false, isLoading: false });
+			expect(restored.webContentsId).toBeUndefined();
+			expect(durable.session.unifiedTabOrder[durable.session.unifiedTabOrder.length - 1]).toEqual({
+				type: 'browser',
+				id: durable.tabId,
+			});
+
+			const partition = 'maestro-ephemeral-agent-1-abcd1234';
+			const incognito = reopenUnifiedClosedTab(
+				sessionWith(browserEntry({ ephemeral: true, partition }))
+			)!;
+			expect(incognito.session.browserTabs[0].partition).toBe(partition);
 		});
 
 		it('resets navigation history when restoring file tab', () => {
@@ -6041,6 +6331,24 @@ describe('tabHelpers', () => {
 			expect(result?.session.activeTabId).toBe('ai-1');
 		});
 
+		it('lands on a fresh AI chat when the last browser tab closes', () => {
+			const browserTab = createMockBrowserTab({ id: 'browser-1' });
+			const session = createMockSession({
+				aiTabs: [],
+				activeTabId: '',
+				browserTabs: [browserTab as any],
+				activeBrowserTabId: 'browser-1',
+				unifiedTabOrder: [{ type: 'browser', id: 'browser-1' }],
+			});
+
+			const next = closeBrowserTab(session, 'browser-1')!.session;
+			expect(next.browserTabs).toHaveLength(0);
+			expect(next.aiTabs).toHaveLength(1);
+			expect(next.activeTabId).toBe(next.aiTabs[0].id);
+			expect(next.activeBrowserTabId).toBeNull();
+			expect(next.inputMode).toBe('ai');
+		});
+
 		it('clears an active browser tab when selecting an AI tab', () => {
 			const aiTab = createMockTab({ id: 'ai-1' });
 			const browserTab = createMockBrowserTab({ id: 'browser-1' });
@@ -6117,6 +6425,111 @@ describe('tabHelpers', () => {
 	});
 
 	describe('markTabRunningQueuedItem', () => {
+		// Parity R26: on a desktop host, a Federation client's message takes the id it named
+		// (`TurnInput.entryId`), read as a headless host reads it.
+		describe('the entry id a Federation client named (R26)', () => {
+			const queued = (text: string, entryId = 'kept-1'): QueuedItem => ({
+				id: 'q-kept',
+				tabId: 't1',
+				type: 'message',
+				text,
+				timestamp: 1,
+				entryId,
+			});
+
+			it('writes the user entry under that id', () => {
+				const tab = createMockTab({ id: 't1', state: 'idle', logs: [] });
+				const result = markTabRunningQueuedItem(
+					tab,
+					queued('continue'),
+					createMockSession({ aiTabs: [tab] })
+				);
+				expect(result.state).toBe('busy');
+				expect(result.logs).toHaveLength(1);
+				expect(result.logs[0]).toMatchObject({ id: 'kept-1', source: 'user', text: 'continue' });
+			});
+
+			it('writes no second entry when the tab already holds this message under that id', () => {
+				const held = { id: 'kept-1', timestamp: 1, source: 'user' as const, text: 'continue' };
+				const tab = createMockTab({ id: 't1', state: 'idle', logs: [held] });
+				const result = markTabRunningQueuedItem(
+					tab,
+					queued('continue'),
+					createMockSession({ aiTabs: [tab] })
+				);
+				expect(result.state).toBe('busy');
+				expect(result.logs).toEqual([held]);
+			});
+
+			// The integrator's Move Back check on #2161: a message kept for a host while it was down,
+			// then the agent moved back, runs here and is drawn once, in its bubble's place.
+			it('takes over the bubble a message kept for a host drew, after a Move Back', () => {
+				const bubble = {
+					id: 'bubble-1',
+					timestamp: 1,
+					source: 'user' as const,
+					text: 'continue',
+					keptForHost: true,
+					keptSentAt: 5,
+				};
+				const tab = createMockTab({ id: 't1', state: 'idle', logs: [bubble] });
+				const item: QueuedItem = {
+					id: 'q-kept',
+					tabId: 't1',
+					type: 'message',
+					text: 'continue, briefly',
+					timestamp: 1,
+					keptEntryId: 'bubble-1',
+				};
+				const result = markTabRunningQueuedItem(tab, item, createMockSession({ aiTabs: [tab] }));
+				expect(result.logs).toHaveLength(1);
+				expect(result.logs[0]).toMatchObject({
+					id: 'bubble-1',
+					source: 'user',
+					text: 'continue, briefly',
+					queuedItemId: 'q-kept',
+				});
+				expect(result.logs[0].keptForHost).toBeUndefined();
+				expect(result.logs[0].keptSentAt).toBeUndefined();
+			});
+
+			it('gives the message its own id when that id names another entry', () => {
+				const other = { id: 'kept-1', timestamp: 1, source: 'ai' as const, text: 'an answer' };
+				const tab = createMockTab({ id: 't1', state: 'idle', logs: [other] });
+				const result = markTabRunningQueuedItem(
+					tab,
+					queued('continue'),
+					createMockSession({ aiTabs: [tab] })
+				);
+				expect(result.logs).toHaveLength(2);
+				expect(result.logs[1]).toMatchObject({ source: 'user', text: 'continue' });
+				expect(result.logs[1].id).not.toBe('kept-1');
+			});
+		});
+
+		it.each([undefined, ''])(
+			'records a boundary for an image-only message with text=%s',
+			(text) => {
+				const tab = createMockTab({ id: 't1', state: 'idle', logs: [] });
+				const item: QueuedItem = {
+					id: 'image-job',
+					tabId: tab.id,
+					type: 'message',
+					text,
+					images: ['data:image/png;base64,AA=='],
+					timestamp: 1,
+				};
+				const result = markTabRunningQueuedItem(tab, item, createMockSession({ aiTabs: [tab] }));
+				expect(result.logs).toHaveLength(1);
+				expect(result.logs[0]).toMatchObject({
+					source: 'user',
+					text: '',
+					images: item.images,
+					queuedItemId: item.id,
+				});
+				expect(tab.logs).toHaveLength(0);
+			}
+		);
 		it('marks the tab busy and appends the user log for a message item', () => {
 			const tab = createMockTab({ id: 't1', state: 'idle', logs: [] });
 			const item: QueuedItem = {
@@ -6148,6 +6561,24 @@ describe('tabHelpers', () => {
 			};
 			const result = markTabRunningQueuedItem(tab, item, createMockSession({ aiTabs: [tab] }));
 			expect(result.logs[0]).toMatchObject({ forceParallel: true, readOnly: true });
+		});
+
+		it("stamps a sender's own save to History choice on the log entry, and only then", () => {
+			const tab = createMockTab({ id: 't1', logs: [] });
+			const item: QueuedItem = {
+				id: 'q1',
+				tabId: 't1',
+				type: 'message',
+				text: 'from a conductor',
+				timestamp: 1700000000000,
+				turnSaveToHistory: false,
+			};
+			const session = createMockSession({ aiTabs: [tab] });
+			expect(markTabRunningQueuedItem(tab, item, session).logs[0].saveToHistory).toBe(false);
+			const plain = { ...item, turnSaveToHistory: undefined };
+			expect(markTabRunningQueuedItem(tab, plain, session).logs[0]).not.toHaveProperty(
+				'saveToHistory'
+			);
 		});
 
 		it('marks the tab busy without a log for a command item', () => {
@@ -6533,46 +6964,6 @@ describe('tabHelpers', () => {
 		});
 	});
 
-	describe('cycleShowThinkingFields', () => {
-		const thinkingLog: LogEntry = {
-			id: 'think-1',
-			timestamp: 1,
-			source: 'thinking',
-			text: 'reasoning',
-		};
-		const toolLog: LogEntry = { id: 'tool-1', timestamp: 2, source: 'tool', text: 'edit' };
-		const stdoutLog: LogEntry = { id: 'out-1', timestamp: 3, source: 'stdout', text: 'ok' };
-		const mixedLogs = [thinkingLog, toolLog, stdoutLog];
-
-		it('cycles off to on and leaves logs unchanged', () => {
-			expect(cycleShowThinkingFields({ showThinking: 'off', logs: mixedLogs })).toEqual({
-				showThinking: 'on',
-				logs: mixedLogs,
-			});
-		});
-
-		it('treats an unset mode as off, same as nextThinkingMode', () => {
-			expect(cycleShowThinkingFields({ showThinking: undefined, logs: mixedLogs })).toEqual({
-				showThinking: 'on',
-				logs: mixedLogs,
-			});
-		});
-
-		it('cycles on to sticky and leaves logs unchanged', () => {
-			expect(cycleShowThinkingFields({ showThinking: 'on', logs: mixedLogs })).toEqual({
-				showThinking: 'sticky',
-				logs: mixedLogs,
-			});
-		});
-
-		it('cycles sticky to off and drops only thinking logs', () => {
-			expect(cycleShowThinkingFields({ showThinking: 'sticky', logs: mixedLogs })).toEqual({
-				showThinking: 'off',
-				logs: [toolLog, stdoutLog],
-			});
-		});
-	});
-
 	describe('setShowThinkingFields', () => {
 		const thinkingLog: LogEntry = {
 			id: 'think-1',
@@ -6597,19 +6988,6 @@ describe('tabHelpers', () => {
 				showThinking: 'off',
 				logs: [toolLog],
 			});
-		});
-
-		it('agrees with cycleShowThinkingFields on every step of the cycle', () => {
-			// The cycle delegates here, so the log-clearing rule is written once.
-			for (const [from, to] of [
-				['off', 'on'],
-				['on', 'sticky'],
-				['sticky', 'off'],
-			] as const) {
-				expect(cycleShowThinkingFields({ showThinking: from, logs: mixedLogs })).toEqual(
-					setShowThinkingFields({ logs: mixedLogs }, to)
-				);
-			}
 		});
 	});
 
@@ -6775,5 +7153,217 @@ describe('settleTabThinkingState', () => {
 
 		expect(result.aiTabs[0].state).toBe('idle');
 		expect(result.state).toBe('error');
+	});
+});
+
+/**
+ * A terminal command or a CLI playbook takes over the agent-level state while
+ * it runs; ending it must hand the agent back to its AI tabs, not to idle.
+ */
+describe('settleAgentStateFromTabs', () => {
+	it('returns the agent to its running AI turn when a command ends', () => {
+		const session = createMockSession({
+			state: 'busy',
+			busySource: 'terminal',
+			aiTabs: [createMockTab({ id: 't1', state: 'busy' })],
+		});
+
+		const result = settleAgentStateFromTabs(session);
+
+		expect(result.state).toBe('busy');
+		expect(result.busySource).toBe('ai');
+	});
+
+	it('times the agent from its earliest running turn, not from the command', () => {
+		const session = createMockSession({
+			state: 'busy',
+			busySource: 'terminal',
+			thinkingStartTime: 9_000,
+			aiTabs: [
+				createMockTab({ id: 't1', state: 'busy', thinkingStartTime: 5_000 }),
+				createMockTab({ id: 't2', state: 'idle', thinkingStartTime: 1_000 }),
+			],
+			orphanedThinkingTabs: [
+				createMockTab({ id: 'closed', state: 'busy', thinkingStartTime: 3_000 }),
+			],
+		});
+
+		expect(settleAgentStateFromTabs(session).thinkingStartTime).toBe(3_000);
+	});
+
+	it('keeps the blocking error state', () => {
+		const session = createMockSession({
+			state: 'error',
+			busySource: 'terminal',
+			aiTabs: [createMockTab({ id: 't1', state: 'idle' })],
+		});
+
+		expect(settleAgentStateFromTabs(session).state).toBe('error');
+	});
+
+	// A tab closed mid-turn survives as an orphan so the pill keeps counting it.
+	it('counts a tab closed while its turn was still running', () => {
+		const session = createMockSession({
+			state: 'busy',
+			busySource: 'terminal',
+			aiTabs: [createMockTab({ id: 't1', state: 'idle' })],
+			orphanedThinkingTabs: [createMockTab({ id: 'closed', state: 'busy' })],
+		});
+
+		const result = settleAgentStateFromTabs(session);
+
+		expect(result.state).toBe('busy');
+		expect(result.busySource).toBe('ai');
+	});
+
+	it('goes idle when no AI tab is running', () => {
+		const session = createMockSession({
+			state: 'busy',
+			busySource: 'terminal',
+			thinkingStartTime: 1_000,
+			aiTabs: [createMockTab({ id: 't1', state: 'idle' })],
+		});
+
+		const result = settleAgentStateFromTabs(session);
+
+		expect(result.state).toBe('idle');
+		expect(result.busySource).toBeUndefined();
+		expect(result.thinkingStartTime).toBeUndefined();
+	});
+});
+
+/**
+ * A web-desktop browser learns tab states from the desktop's inventory, which
+ * carries no agent-level state; the dot and the Thinking pill read the agent's.
+ */
+describe('syncAgentStateToTabs', () => {
+	it('marks the agent busy when a synced tab is mid-turn', () => {
+		const session = createMockSession({
+			state: 'idle',
+			aiTabs: [createMockTab({ id: 't1', state: 'busy', thinkingStartTime: 5_000 })],
+		});
+
+		const result = syncAgentStateToTabs(session);
+
+		expect(result.state).toBe('busy');
+		expect(result.busySource).toBe('ai');
+		expect(result.thinkingStartTime).toBe(5_000);
+	});
+
+	it('idles an AI-busy agent once no tab is running', () => {
+		const session = createMockSession({
+			state: 'busy',
+			busySource: 'ai',
+			aiTabs: [createMockTab({ id: 't1', state: 'idle' })],
+		});
+
+		expect(syncAgentStateToTabs(session).state).toBe('idle');
+	});
+
+	it('returns the same session when nothing changes', () => {
+		const busy = createMockSession({
+			state: 'busy',
+			busySource: 'ai',
+			aiTabs: [createMockTab({ id: 't1', state: 'busy' })],
+		});
+		const idle = createMockSession({ state: 'idle', aiTabs: [createMockTab({ id: 't1' })] });
+
+		expect(syncAgentStateToTabs(busy)).toBe(busy);
+		expect(syncAgentStateToTabs(idle)).toBe(idle);
+	});
+
+	it('leaves the states the tabs do not decide alone', () => {
+		const idleTabs = [createMockTab({ id: 't1', state: 'idle' })];
+		const error = createMockSession({ state: 'error', aiTabs: idleTabs });
+		const shell = createMockSession({ state: 'busy', busySource: 'terminal', aiTabs: idleTabs });
+		const playbook = createMockSession({
+			state: 'busy',
+			aiTabs: idleTabs,
+			cliActivity: { playbookId: 'p', playbookName: 'P', startedAt: 1 },
+		});
+
+		expect(syncAgentStateToTabs(error)).toBe(error);
+		expect(syncAgentStateToTabs(shell)).toBe(shell);
+		expect(syncAgentStateToTabs(playbook)).toBe(playbook);
+	});
+});
+
+/**
+ * Output on a tab's own process key proves its turn is running, even when this
+ * client never saw it start (a turn another client dispatched, an auto-retry).
+ */
+describe('markTabBusyFromOutput', () => {
+	it('marks an idle tab and its agent busy', () => {
+		const session = createMockSession({
+			state: 'idle',
+			aiTabs: [createMockTab({ id: 't1', state: 'idle' }), createMockTab({ id: 't2' })],
+		});
+
+		const result = markTabBusyFromOutput(session, 't1');
+
+		expect(result.aiTabs[0].state).toBe('busy');
+		expect(result.aiTabs[0].thinkingStartTime).toBeDefined();
+		expect(result.aiTabs[1].state).toBe('idle');
+		expect(result.state).toBe('busy');
+		expect(result.busySource).toBe('ai');
+	});
+
+	it('returns the same session for a busy or unknown tab', () => {
+		const session = createMockSession({
+			state: 'busy',
+			busySource: 'ai',
+			aiTabs: [createMockTab({ id: 't1', state: 'busy' })],
+		});
+
+		expect(markTabBusyFromOutput(session, 't1')).toBe(session);
+		expect(markTabBusyFromOutput(session, 'gone')).toBe(session);
+	});
+
+	it('marks the tab but leaves an error or a running command in charge of the agent', () => {
+		const tabs = [createMockTab({ id: 't1', state: 'idle' })];
+		const error = markTabBusyFromOutput(createMockSession({ state: 'error', aiTabs: tabs }), 't1');
+		const shell = markTabBusyFromOutput(
+			createMockSession({ state: 'busy', busySource: 'terminal', aiTabs: tabs }),
+			't1'
+		);
+
+		expect(error.aiTabs[0].state).toBe('busy');
+		expect(error.state).toBe('error');
+		expect(shell.aiTabs[0].state).toBe('busy');
+		expect(shell.busySource).toBe('terminal');
+	});
+});
+
+describe('isAwaitingComeHome (a moved agent on its way home)', () => {
+	const liftedTo = { peer: 'build-box', agentId: 'host-1', at: 1 };
+
+	afterEach(() => {
+		useSettingsStore.setState({ federationHostedAgents: false });
+	});
+
+	it('holds a moved agent while hosting is off, and its queue reads as busy', () => {
+		useSettingsStore.setState({ federationHostedAgents: false });
+		const session = createMockSession({ liftedTo });
+		expect(isAwaitingComeHome(session)).toBe(true);
+		expect(isQueuedItemTargetBusy(session, { tabId: session.activeTabId })).toBe(true);
+	});
+
+	it('holds nothing while hosting is on: a moved agent sends to its host as before (R4)', () => {
+		useSettingsStore.setState({ federationHostedAgents: true });
+		const session = createMockSession({ liftedTo });
+		expect(isAwaitingComeHome(session)).toBe(false);
+		expect(isQueuedItemTargetBusy(session, { tabId: session.activeTabId })).toBe(false);
+	});
+
+	it('holds nothing for an agent that is home', () => {
+		expect(isAwaitingComeHome(createMockSession())).toBe(false);
+	});
+
+	it("a caller's own reading of the hosting setting decides, so a subscribed view follows it (#2195)", () => {
+		useSettingsStore.setState({ federationHostedAgents: false });
+		const session = createMockSession({ liftedTo });
+		expect(isAwaitingComeHome(session, true)).toBe(false);
+		useSettingsStore.setState({ federationHostedAgents: true });
+		expect(isAwaitingComeHome(session, false)).toBe(true);
 	});
 });

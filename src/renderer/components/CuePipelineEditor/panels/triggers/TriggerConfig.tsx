@@ -1,11 +1,12 @@
+import { pluginJson } from '../../../../../shared/plugins/plugin-json';
 /**
  * TriggerConfig - Event-type-specific configuration fields for trigger nodes.
  *
  * Renders form fields based on the trigger's event type (heartbeat, scheduled,
- * file change, agent completed, GitHub PR/issue, task pending).
+ * file change, agent completed, GitHub PR/issue/label, task pending, webhook).
  */
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import type { Theme } from '../../../../types';
 import type { PipelineNode, TriggerNodeData } from '../../../../../shared/cue-pipeline-types';
 import { CUE_COLOR } from '../../../../../shared/cue-pipeline-types';
@@ -14,6 +15,7 @@ import { useDebouncedCallback } from '../../../../hooks/utils';
 import { registerPendingEdit } from '../../../../hooks/cue/pendingEditsRegistry';
 import { getInputStyle, getLabelStyle } from './triggerConfigStyles';
 import { CueSelect } from '../CueSelect';
+import { hasWebhookTriggerConfig } from '../../utils/webhookTriggerConfig';
 
 /** Sentinel value matching `cue-github-poller.UNLIMITED_NOTIFICATIONS`. */
 const UNLIMITED_NOTIFICATIONS = 0;
@@ -22,6 +24,10 @@ const DEFAULT_MAX_NOTIFICATIONS = 10;
  *  remain valid in YAML - the slider just clamps for visual display. */
 const MAX_NOTIFICATIONS_SLIDER_MIN = 1;
 const MAX_NOTIFICATIONS_SLIDER_MAX = 25;
+/** Poll interval placeholders: the plain default, and the slower reconcile
+ *  default once GitHub webhooks deliver changes (see the trigger source). */
+const GITHUB_POLL_PLACEHOLDER = '5';
+const GITHUB_RECONCILE_POLL_PLACEHOLDER = '30';
 
 interface TriggerConfigProps {
 	node: PipelineNode;
@@ -32,7 +38,18 @@ interface TriggerConfigProps {
 export function TriggerConfig({ node, theme, onUpdateNode }: TriggerConfigProps) {
 	const data = node.data as TriggerNodeData;
 	const [localConfig, setLocalConfig] = useState(data.config);
+	const [pluginConfigError, setPluginConfigError] = useState('');
+	const pluginDraftValid = useRef(true);
+	useEffect(() => {
+		pluginDraftValid.current = true;
+		setPluginConfigError('');
+	}, [node.id, data.eventType]);
 	const [localCustomLabel, setLocalCustomLabel] = useState(data.customLabel ?? '');
+	// Whether the GitHub trigger's webhook section is shown. Open whenever the
+	// trigger already carries webhook settings; the checkbox opens it for a new one.
+	const [githubWebhookOpen, setGithubWebhookOpen] = useState(() =>
+		hasWebhookTriggerConfig(data.config)
+	);
 
 	const themedInputStyle = getInputStyle(theme);
 	const themedLabelStyle = getLabelStyle(theme);
@@ -44,6 +61,12 @@ export function TriggerConfig({ node, theme, onUpdateNode }: TriggerConfigProps)
 	useEffect(() => {
 		setLocalCustomLabel(data.customLabel ?? '');
 	}, [data.customLabel]);
+
+	useEffect(() => {
+		setGithubWebhookOpen(hasWebhookTriggerConfig(data.config));
+		// Re-read only when a different trigger is selected: while editing, the
+		// checkbox owns this, so clearing a field does not collapse the section.
+	}, [node.id]);
 
 	const { debouncedCallback: debouncedUpdate, flush: flushConfig } = useDebouncedCallback(
 		(...args: unknown[]) => {
@@ -71,6 +94,7 @@ export function TriggerConfig({ node, theme, onUpdateNode }: TriggerConfigProps)
 		const unregister = registerPendingEdit(() => {
 			flushConfig();
 			flushLabel();
+			return pluginDraftValid.current;
 		});
 		return () => {
 			flushConfig();
@@ -88,7 +112,7 @@ export function TriggerConfig({ node, theme, onUpdateNode }: TriggerConfigProps)
 	);
 
 	const updateConfig = useCallback(
-		(key: string, value: string | number) => {
+		(key: string, value: string | number | NonNullable<TriggerNodeData['config']['plugin']>) => {
 			const updated = { ...localConfig, [key]: value };
 			setLocalConfig(updated);
 			debouncedUpdate(updated);
@@ -158,6 +182,93 @@ export function TriggerConfig({ node, theme, onUpdateNode }: TriggerConfigProps)
 			debouncedUpdate(updated);
 		},
 		[localConfig, debouncedUpdate]
+	);
+
+	/** Turn a GitHub trigger's webhook section off, dropping its settings. */
+	const clearWebhookConfig = useCallback(() => {
+		const next = { ...localConfig };
+		delete next.webhook_path;
+		delete next.webhook_secret_env;
+		delete next.webhook_secret;
+		delete next.webhook_signature_header;
+		setLocalConfig(next);
+		debouncedUpdate(next);
+	}, [localConfig, debouncedUpdate]);
+
+	// With no path set, the listener uses the subscription's name. A saved
+	// trigger knows it; a new one gets its path written when webhooks are
+	// switched on, so what this panel shows is what the listener serves.
+	const githubWebhookPath = normalizeWebhookPath(
+		localConfig.webhook_path || data.subscriptionName || data.customLabel || data.label || ''
+	);
+
+	/** Optional webhook settings shared by the GitHub PR, issue and label triggers. */
+	const githubWebhookFields = (
+		<>
+			<label
+				style={{
+					...themedLabelStyle,
+					display: 'flex',
+					flexDirection: 'row',
+					alignItems: 'center',
+					gap: 6,
+					cursor: 'pointer',
+				}}
+			>
+				<input
+					type="checkbox"
+					checked={githubWebhookOpen}
+					onChange={(e) => {
+						setGithubWebhookOpen(e.target.checked);
+						if (!e.target.checked) clearWebhookConfig();
+						// Saving the path keeps the choice through a save and reload, and
+						// brings in the missing-secret check until one is set.
+						else if (!localConfig.webhook_path) {
+							updateConfig('webhook_path', githubWebhookPath || 'github');
+						}
+					}}
+					style={{ accentColor: CUE_COLOR }}
+				/>
+				<span>Also take GitHub webhooks</span>
+			</label>
+			{githubWebhookOpen && (
+				<>
+					<label style={themedLabelStyle}>
+						URL path
+						<input
+							type="text"
+							value={localConfig.webhook_path ?? ''}
+							onChange={(e) => updateConfig('webhook_path', e.target.value)}
+							placeholder={githubWebhookPath || 'github'}
+							style={themedInputStyle}
+						/>
+					</label>
+					<label style={themedLabelStyle}>
+						Secret environment variable
+						<input
+							type="text"
+							value={localConfig.webhook_secret_env ?? ''}
+							onChange={(e) => updateConfig('webhook_secret_env', e.target.value)}
+							placeholder="GITHUB_WEBHOOK_SECRET"
+							style={themedInputStyle}
+						/>
+					</label>
+					{localConfig.webhook_secret && !localConfig.webhook_secret_env && (
+						<div style={{ color: theme.colors.textDim, fontSize: 12, fontStyle: 'italic' }}>
+							This trigger uses a literal secret written directly in cue.yaml. Set an environment
+							variable above to move it out of the committed file.
+						</div>
+					)}
+					<div style={{ color: theme.colors.textDim, fontSize: 12 }}>
+						In the repository's webhook settings, point the payload URL at{' '}
+						<code>/cue/{githubWebhookPath || 'github'}</code> on Maestro's webhook port (through a
+						tunnel or reverse proxy), use <code>application/json</code>, and set the secret to this
+						variable's value. Polling keeps running, every {GITHUB_RECONCILE_POLL_PLACEHOLDER}{' '}
+						minutes unless set, to catch anything a delivery missed.
+					</div>
+				</>
+			)}
+		</>
 	);
 
 	const nameField = (
@@ -315,7 +426,9 @@ export function TriggerConfig({ node, theme, onUpdateNode }: TriggerConfigProps)
 							min={1}
 							value={localConfig.poll_minutes ?? ''}
 							onChange={(e) => updateNumericConfig('poll_minutes', e.target.value)}
-							placeholder="5"
+							placeholder={
+								githubWebhookOpen ? GITHUB_RECONCILE_POLL_PLACEHOLDER : GITHUB_POLL_PLACEHOLDER
+							}
 							style={themedInputStyle}
 						/>
 					</label>
@@ -357,6 +470,7 @@ export function TriggerConfig({ node, theme, onUpdateNode }: TriggerConfigProps)
 							labelStyle={themedLabelStyle}
 						/>
 					)}
+					{githubWebhookFields}
 				</div>
 			);
 		}
@@ -406,7 +520,9 @@ export function TriggerConfig({ node, theme, onUpdateNode }: TriggerConfigProps)
 							min={1}
 							value={localConfig.poll_minutes ?? ''}
 							onChange={(e) => updateNumericConfig('poll_minutes', e.target.value)}
-							placeholder="5"
+							placeholder={
+								githubWebhookOpen ? GITHUB_RECONCILE_POLL_PLACEHOLDER : GITHUB_POLL_PLACEHOLDER
+							}
 							style={themedInputStyle}
 						/>
 					</label>
@@ -414,6 +530,7 @@ export function TriggerConfig({ node, theme, onUpdateNode }: TriggerConfigProps)
 						Fires once per label that lands on a PR or issue, within one poll interval. Labels
 						already present when the trigger is first saved do not fire.
 					</div>
+					{githubWebhookFields}
 				</div>
 			);
 		}
@@ -451,6 +568,69 @@ export function TriggerConfig({ node, theme, onUpdateNode }: TriggerConfigProps)
 						<code>maestro-cli cue trigger "{data.customLabel || data.label || 'name'}"</code>.
 						Supports an optional <code>--prompt</code> override.
 					</div>
+				</div>
+			);
+		case 'plugin.event':
+			return (
+				<div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+					{nameField}
+					{(
+						[
+							['pluginId', 'Plugin ID'],
+							['topic', 'Event topic'],
+						] as const
+					).map(([key, label]) => (
+						<label key={key} style={themedLabelStyle}>
+							{label}
+							<input
+								style={themedInputStyle}
+								value={localConfig.plugin?.[key] ?? ''}
+								onChange={(event) =>
+									updateConfig('plugin', {
+										pluginId: '',
+										topic: '',
+										config: {},
+										...localConfig.plugin,
+										[key]: event.target.value,
+									})
+								}
+							/>
+						</label>
+					))}
+					<label style={themedLabelStyle}>
+						Source configuration (JSON)
+						<textarea
+							key={node.id}
+							style={themedInputStyle}
+							rows={6}
+							defaultValue={JSON.stringify(localConfig.plugin?.config ?? {}, null, 2)}
+							onChange={(event) => {
+								try {
+									const config = pluginJson(JSON.parse(event.target.value));
+									updateConfig('plugin', {
+										pluginId: '',
+										topic: '',
+										...localConfig.plugin,
+										config,
+									});
+									pluginDraftValid.current = true;
+									setPluginConfigError('');
+								} catch {
+									pluginDraftValid.current = false;
+									setPluginConfigError('Enter valid JSON up to 16 KiB.');
+								}
+							}}
+						/>
+					</label>
+					{pluginConfigError && (
+						<p role="alert" style={{ color: theme.colors.error, fontSize: 12 }}>
+							{pluginConfigError}
+						</p>
+					)}
+					<p style={{ color: theme.colors.textDim, fontSize: 12 }}>
+						This agent owns the consumer. The selected plugin interprets source configuration and
+						supplies event metadata.
+					</p>
 				</div>
 			);
 		case 'webhook.received': {

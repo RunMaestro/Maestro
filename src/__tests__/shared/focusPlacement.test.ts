@@ -27,7 +27,11 @@ const FOCUSING_TODAY: BackgroundCapableVerb[] = [
 	'open-file',
 	'open-terminal',
 	'open-browser',
+	// A Design Mode click switches to the AI tab it lands in; so does the verb.
+	'browser-pick',
 	'tab-new',
+	// Reopening a closed tab focuses it, as Cmd+Shift+T does.
+	'tab-reopen',
 	'dispatch',
 	'create-agent',
 	'create-worktree',
@@ -36,6 +40,13 @@ const FOCUSING_TODAY: BackgroundCapableVerb[] = [
 	// absent, they flash/toast exactly as the click paths do.
 	'snooze',
 	'snooze-dismiss',
+	// Sending a steering note flashes "Steering note queued", as the click does.
+	'steer-auto-run',
+	// The overlay menu's Context items: Compact selects the compacted tab, Merge
+	// Into and Send to Agent jump to the tab that receives the context.
+	'tab-compact',
+	'tab-merge',
+	'tab-transfer',
 ];
 
 describe('no verb changes its default', () => {
@@ -94,6 +105,14 @@ describe('verbs that accept the flag and ignore it', () => {
 		for (const verb of ['snooze-list', 'snooze-wake', 'snooze-reschedule', 'snooze-history']) {
 			expect(isAlreadyQuietVerb(verb), verb).toBe(true);
 		}
+	});
+
+	it('recognises reading and cancelling steering notes as already quiet', () => {
+		for (const verb of ['steer-auto-run-list', 'steer-auto-run-cancel']) {
+			expect(isAlreadyQuietVerb(verb), verb).toBe(true);
+		}
+		// `send` flashes a confirmation, so the flag means something there.
+		expect(isAlreadyQuietVerb('steer-auto-run')).toBe(false);
 	});
 
 	it('does not claim a verb that really can move the view', () => {

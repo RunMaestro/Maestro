@@ -69,9 +69,26 @@ vi.mock('../../../renderer/components/BatchRunnerModal', () => ({
 	DEFAULT_BATCH_PROMPT: 'Run each task sequentially.',
 }));
 
+// A hosted tab's name and session reach its host through these; hostedTurns.test.ts covers the wire.
+vi.mock('../../../renderer/services/hostedTurns', async () => {
+	const actual = await vi.importActual('../../../renderer/services/hostedTurns');
+	return {
+		...actual,
+		renameHostedTab: vi.fn(),
+		settleHostedWizardTab: vi.fn(),
+		startHostedConversation: vi.fn(),
+	};
+});
+import {
+	renameHostedTab,
+	settleHostedWizardTab,
+	startHostedConversation,
+} from '../../../renderer/services/hostedTurns';
+import { AGENT_MODES, agentModeFields } from '../../helpers';
+
 import { useWizardHandlers } from '../../../renderer/hooks/wizard/useWizardHandlers';
 import type { UseWizardHandlersDeps } from '../../../renderer/hooks/wizard/useWizardHandlers';
-import { useSessionStore } from '../../../renderer/stores/sessionStore';
+import { updateSessionWith, useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { useUIStore } from '../../../renderer/stores/uiStore';
 import { useModalStore, getModalActions } from '../../../renderer/stores/modalStore';
@@ -80,8 +97,23 @@ import { gitService } from '../../../renderer/services/git';
 import { validateNewSession } from '../../../renderer/utils/sessionValidation';
 import { parseSynopsis } from '../../../shared/synopsis';
 import type { Session, AITab } from '../../../renderer/types';
+import type { WizardState } from '../../../renderer/components/Wizard/WizardContext/types';
 import { createMockAITab } from '../../helpers/mockTab';
 import { createMockSession as baseCreateMockSession } from '../../helpers/mockSession';
+import { resetStores } from '../../helpers/resetStores';
+import { makeGrokCommandObservation } from '../../fixtures/grok-command-observation';
+import type { GrokCommandDiscoveryResult } from '../../../main/agents/grok-skills';
+import { resolve } from 'path';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { createRuntimeBuiltinCommands } from '../../../shared/maestro-lib/runtime/builtin-commands';
+import { createProcessRegistry } from '../../../shared/maestro-lib/runtime/processes';
+import { discoverClaudeSkills } from '../../../shared/maestro-lib/agents/claude-skills';
+import {
+	formatClaudeSkillsMessage,
+	HISTORY_COMMAND_TEXT,
+} from '../../../shared/maestroBuiltinCommandText';
 
 // ============================================================================
 // Test Helpers
@@ -296,12 +328,725 @@ describe('useWizardHandlers', () => {
 
 	afterEach(() => {
 		cleanup();
+		delete (window as unknown as Record<string, unknown>).__MAESTRO_BRIDGE_STATE__;
 	});
 
 	// ========================================================================
 	// Slash command discovery effect
 	// ========================================================================
+	describe('ephemeral Grok command discovery', () => {
+		let session: Session;
+		let receipt: GrokCommandDiscoveryResult;
+		const discover = vi.fn();
+		const unsubscribe = vi.fn();
+		let externalChange: () => void;
+		const unavailable: GrokCommandDiscoveryResult = {
+			status: 'unavailable',
+			commands: [],
+			reason: 'observation-unavailable',
+		};
+
+		const mountDiscovery = async () => {
+			const hook = renderHook(() => useWizardHandlers(createMockDeps()));
+			await act(async () => {});
+			return hook;
+		};
+
+		beforeEach(() => {
+			resetStores(useSessionStore, useSettingsStore, useModalStore, useUIStore);
+			vi.useFakeTimers();
+			vi.setSystemTime(new Date('2026-10-31T12:00:00Z'));
+			session = createMockSession({
+				toolType: 'grok',
+				cwd: resolve('project-a'),
+				projectRoot: resolve('project-a'),
+				customEnvVars: { GROK_HOME: resolve('account-a') },
+				customModel: 'grok-4.5',
+				customEffort: 'high',
+			});
+			const observed = makeGrokCommandObservation({
+				cwd: session.cwd,
+				sessionId: session.aiTabs[0].agentSessionId!,
+				environment: { surface: 'cli', sessionCustomEnvVars: session.customEnvVars },
+			});
+			receipt = {
+				status: 'discovered',
+				commands: [
+					{
+						...(observed.commands[0] as { name: string; description: string }),
+						kind: 'skill',
+						scope: 'repo',
+						argumentHint: '<file>',
+					},
+				],
+				binding: {
+					route: 'grok-acp',
+					sessionId: observed.sessionId,
+					processGeneration: observed.processGeneration,
+					configGeneration: observed.configGeneration,
+					catalogRevision: observed.catalogRevision,
+					agentVersion: observed.agentVersion,
+					observedAt: observed.observedAt,
+				},
+			};
+			discover.mockReset().mockResolvedValue(receipt);
+			window.maestro.agents.discoverSlashCommands = discover;
+			window.maestro.settings = {
+				onExternalChange: vi.fn((callback: () => void) => {
+					externalChange = callback;
+					return unsubscribe;
+				}),
+			} as unknown as typeof window.maestro.settings;
+			useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+		});
+
+		afterEach(() => {
+			cleanup();
+			vi.useRealTimers();
+			resetStores(useSessionStore, useSettingsStore, useModalStore, useUIStore);
+		});
+
+		it.each(['claude-code', 'codex', 'opencode', 'copilot-cli', 'antigravity'] as const)(
+			'clears Grok discovery on %s selection and preserves its legacy discovery behavior',
+			async (toolType) => {
+				const { result, unmount } = await mountDiscovery();
+				expect(result.current.grokCommandDiscovery).toEqual(receipt);
+				expect(window.maestro.settings.onExternalChange).toHaveBeenCalledOnce();
+				const next = createMockSession({
+					id: 'other-provider',
+					toolType,
+					cwd: resolve('other-project'),
+					projectRoot: resolve('other-project'),
+					customPath: resolve('bin', toolType),
+					customEnvVars: { CODEX_HOME: resolve('other-account') },
+				});
+				const legacyCommand = {
+					name: 'legacy-skill',
+					description: 'Selected provider skill',
+					prompt: 'Selected provider prompt body',
+				};
+				discover.mockClear().mockResolvedValue([legacyCommand]);
+				await act(async () =>
+					useSessionStore.setState({ sessions: [session, next], activeSessionId: next.id })
+				);
+
+				expect(result.current.grokCommandDiscovery).toBeNull();
+				expect(unsubscribe).toHaveBeenCalledOnce();
+				expect(window.maestro.settings.onExternalChange).toHaveBeenCalledOnce();
+				const expectedCalls =
+					toolType === 'antigravity'
+						? []
+						: [
+								[
+									toolType,
+									next.cwd,
+									next.customPath,
+									undefined,
+									// The agent's own vars pick its account for Codex and Claude.
+									...(toolType === 'codex' || toolType === 'claude-code'
+										? [next.customEnvVars]
+										: []),
+								],
+							];
+				expect(discover.mock.calls).toEqual(expectedCalls);
+				expect(vi.mocked(window.maestro.claude.getCommands).mock.calls).toEqual(
+					toolType === 'claude-code' ? [[next.projectRoot]] : []
+				);
+				expect(useSessionStore.getState().sessions).toEqual([
+					session,
+					toolType === 'antigravity'
+						? next
+						: {
+								...next,
+								agentCommands: [
+									{
+										command: '/legacy-skill',
+										description: legacyCommand.description,
+										prompt: legacyCommand.prompt,
+									},
+								],
+							},
+				]);
+				await act(async () => window.dispatchEvent(new Event('focus')));
+				expect(result.current.grokCommandDiscovery).toBeNull();
+				expect(discover.mock.calls).toEqual(expectedCalls);
+				expect(vi.getTimerCount()).toBe(0);
+				unmount();
+				expect(unsubscribe).toHaveBeenCalledOnce();
+			}
+		);
+
+		it.each(['object', 'sparse', 'null catalog', 'null entry', 'missing description'])(
+			'rejects a %s catalog received over IPC without changing stores',
+			async (shape) => {
+				const command = receipt.commands[0];
+				const malformed: Record<string, unknown> = {
+					object: { 0: command, length: 1 },
+					sparse: new Array(1),
+					'null catalog': null,
+					'null entry': [null],
+					'missing description': [{ name: command.name, kind: command.kind }],
+				};
+				discover.mockResolvedValue({ ...receipt, commands: malformed[shape] });
+				const stores = [useSessionStore, useSettingsStore, useModalStore, useUIStore];
+				const before = stores.map((store) => store.getState());
+				const { result } = await mountDiscovery();
+
+				expect(result.current.grokCommandDiscovery).toEqual({
+					status: 'unavailable',
+					commands: [],
+					reason: 'invalid-catalog',
+				});
+				expect(discover.mock.calls).toEqual([
+					[
+						{
+							providerId: 'grok',
+							context: {
+								kind: 'agent',
+								sessionId: session.id,
+								model: session.customModel,
+								effort: session.customEffort,
+							},
+						},
+					],
+				]);
+				stores.forEach((store, index) => expect(store.getState()).toBe(before[index]));
+				expect(window.maestro.claude.getCommands).not.toHaveBeenCalled();
+				expect(vi.getTimerCount()).toBe(0);
+			}
+		);
+
+		it.each([
+			'cwd',
+			'account',
+			'empty env',
+			'inherited env',
+			'executable',
+			'arguments',
+			'model',
+			'effort',
+			'shell env',
+			'external change',
+			'completion open',
+			'focus',
+		])('refreshes selected discovery on %s', async (trigger) => {
+			const patches: Record<string, Partial<Session>> = {
+				cwd: { cwd: resolve('project-b') },
+				account: { customEnvVars: { GROK_HOME: resolve('account-b') } },
+				'empty env': { customEnvVars: {} },
+				'inherited env': { customEnvVars: undefined },
+				executable: { customPath: resolve('bin-b', 'grok') },
+				arguments: { customArgs: '--fixture' },
+				model: { customModel: 'grok-composer-2.5-fast' },
+				effort: { customEffort: 'low' },
+			};
+			const deps = createMockDeps({ slashCommandOpen: false });
+			const { result, rerender } = renderHook((props) => useWizardHandlers(props), {
+				initialProps: deps,
+			});
+			await act(async () => {});
+			expect(result.current.grokCommandDiscovery).toEqual(receipt);
+			let reply!: (value: GrokCommandDiscoveryResult) => void;
+			discover.mockReturnValueOnce(
+				new Promise((ok) => {
+					reply = ok;
+				})
+			);
+			act(() => {
+				if (patches[trigger])
+					useSessionStore.getState().updateSession(session.id, patches[trigger]);
+				if (trigger === 'shell env')
+					useSettingsStore.setState({ shellEnvVars: { GROK_HOME: resolve('account-b') } });
+				if (trigger === 'external change') externalChange();
+				if (trigger === 'completion open') rerender({ ...deps, slashCommandOpen: true });
+				if (trigger === 'focus') window.dispatchEvent(new Event('focus'));
+			});
+			expect(result.current.grokCommandDiscovery).toBeNull();
+			expect(discover).toHaveBeenLastCalledWith({
+				providerId: 'grok',
+				context: {
+					kind: 'agent',
+					sessionId: session.id,
+					model: patches[trigger]?.customModel ?? session.customModel,
+					effort: patches[trigger]?.customEffort ?? session.customEffort,
+				},
+			});
+			await act(async () => reply(receipt));
+			expect(result.current.grokCommandDiscovery).toEqual(receipt);
+			expect(discover).toHaveBeenCalledTimes(2);
+			expect(useSessionStore.getState().sessions).toEqual([{ ...session, ...patches[trigger] }]);
+		});
+
+		it.each(['agent', 'tab', 'native ID', 'tab model/effort'])(
+			'discards out-of-order replies after changing %s',
+			async (change) => {
+				const replies: ((value: GrokCommandDiscoveryResult) => void)[] = [];
+				discover.mockImplementation(() => new Promise((ok) => replies.push(ok)));
+				const { result } = renderHook(() => useWizardHandlers(createMockDeps()));
+				const tab = { ...session.aiTabs[0] };
+				if (change === 'tab') tab.id = 'tab-b';
+				if (change === 'native ID') tab.agentSessionId = 'native-b';
+				if (change === 'tab model/effort') {
+					tab.customModel = 'grok-composer-2.5-fast';
+					tab.customEffort = 'low';
+				}
+				const next = {
+					...session,
+					id: change === 'agent' ? 'agent-b' : session.id,
+					aiTabs: [tab],
+					activeTabId: tab.id,
+				};
+				act(() =>
+					useSessionStore.setState({
+						sessions: [session, next].filter((s, i) => i === 1 || s.id !== next.id),
+						activeSessionId: next.id,
+					})
+				);
+				expect(result.current.grokCommandDiscovery).toBeNull();
+				expect(discover).toHaveBeenLastCalledWith({
+					providerId: 'grok',
+					context: {
+						kind: 'agent',
+						sessionId: next.id,
+						model: tab.customModel || next.customModel,
+						effort: tab.customEffort || next.customEffort,
+					},
+				});
+				const current = {
+					...receipt,
+					binding: { ...receipt.binding!, sessionId: tab.agentSessionId!, catalogRevision: 2 },
+				};
+				await act(async () => replies[1](current));
+				await act(async () => replies[0](receipt));
+				expect(result.current.grokCommandDiscovery).toEqual(current);
+				expect(
+					useSessionStore.getState().sessions.every((s) => s.agentCommands === undefined)
+				).toBe(true);
+			}
+		);
+
+		it.each(['settings', 'editAgent'] as const)(
+			'withholds discovery while %s is open and refreshes on close',
+			async (modal) => {
+				const { result } = await mountDiscovery();
+				act(() => useModalStore.getState().openModal(modal));
+				expect(result.current.grokCommandDiscovery).toBeNull();
+				await act(async () => externalChange());
+				expect(discover).toHaveBeenCalledOnce();
+				await act(async () => useModalStore.getState().closeModal(modal));
+				expect(discover).toHaveBeenCalledTimes(2);
+				expect(result.current.grokCommandDiscovery).toEqual(receipt);
+			}
+		);
+
+		it('does not refresh for streamed logs and expires once without polling', async () => {
+			const { result } = await mountDiscovery();
+			await act(async () =>
+				useSessionStore.getState().updateSession(session.id, {
+					aiTabs: [
+						{
+							...session.aiTabs[0],
+							logs: [{ id: 'delta', timestamp: Date.now(), source: 'ai', text: 'chunk' }],
+						},
+					],
+				})
+			);
+			await act(async () => vi.advanceTimersByTimeAsync(29_999));
+			expect(result.current.grokCommandDiscovery).toEqual(receipt);
+			await act(async () => vi.advanceTimersByTimeAsync(1));
+			expect(result.current.grokCommandDiscovery).toEqual(unavailable);
+			expect(discover).toHaveBeenCalledOnce();
+		});
+
+		it.each(['resolve', 'reject'])(
+			'bounds disconnected discovery at three seconds and ignores late %s',
+			async (outcome) => {
+				let reply!: (value: GrokCommandDiscoveryResult) => void;
+				let reject!: (error: Error) => void;
+				discover.mockReturnValue(
+					new Promise((ok, fail) => {
+						reply = ok;
+						reject = fail;
+					})
+				);
+				const { result } = renderHook(() => useWizardHandlers(createMockDeps()));
+				await act(async () => vi.advanceTimersByTimeAsync(2_999));
+				expect(result.current.grokCommandDiscovery).toBeNull();
+				await act(async () => vi.advanceTimersByTimeAsync(1));
+				const expired = result.current.grokCommandDiscovery;
+				expect(expired).toEqual(unavailable);
+				await act(async () =>
+					outcome === 'resolve' ? reply(receipt) : reject(new Error('late disconnect'))
+				);
+				expect(result.current.grokCommandDiscovery).toBe(expired);
+				expect(vi.getTimerCount()).toBe(0);
+			}
+		);
+
+		it.each(['pending', 'published'])(
+			'cancels %s discovery and removes subscriptions on unmount',
+			async (state) => {
+				let reply!: (value: GrokCommandDiscoveryResult) => void;
+				if (state === 'pending')
+					discover.mockReturnValue(
+						new Promise((ok) => {
+							reply = ok;
+						})
+					);
+				const { result, unmount } = await mountDiscovery();
+				const previous = result.current.grokCommandDiscovery;
+				unmount();
+				await act(async () => {
+					if (state === 'pending') reply(receipt);
+				});
+				window.dispatchEvent(new Event('focus'));
+				expect(unsubscribe).toHaveBeenCalledOnce();
+				expect(vi.getTimerCount()).toBe(0);
+				expect(discover).toHaveBeenCalledOnce();
+				expect(result.current.grokCommandDiscovery).toBe(previous);
+			}
+		);
+
+		it.each([
+			'empty',
+			'missing-context',
+			'remote-unqualified',
+			'managed-unqualified',
+			'executable-unavailable',
+			'observation-unavailable',
+			'invalid-catalog',
+			'canceled',
+			'unbound',
+			'foreign',
+			'expired',
+		])('preserves or rejects %s discovery without persistence', async (kind) => {
+			let response: GrokCommandDiscoveryResult = {
+				...unavailable,
+				reason: kind as GrokCommandDiscoveryResult['reason'],
+			};
+			let expected = response;
+			if (kind === 'empty') expected = response = { ...receipt, commands: [] };
+			if (['unbound', 'foreign', 'expired'].includes(kind)) {
+				const binding = { ...receipt.binding! };
+				if (kind === 'foreign') binding.sessionId = 'foreign';
+				if (kind === 'expired') binding.observedAt -= 30_000;
+				response = { ...receipt, binding: kind === 'unbound' ? undefined : binding };
+				expected = unavailable;
+			}
+			discover.mockResolvedValue(response);
+			const { result } = await mountDiscovery();
+			expect(result.current.grokCommandDiscovery).toEqual(expected);
+			expect(useSessionStore.getState().sessions).toEqual([session]);
+		});
+
+		it.each(['sshRemoteId', 'sessionSshRemoteConfig', 'missing native ID'])(
+			'withholds local discovery for %s and refreshes when local context returns',
+			async (scope) => {
+				const { result } = await mountDiscovery();
+				const patch: Partial<Session> =
+					scope === 'sshRemoteId'
+						? { sshRemoteId: 'ssh-b' }
+						: scope === 'sessionSshRemoteConfig'
+							? { sessionSshRemoteConfig: { enabled: true, remoteId: 'ssh-b' } }
+							: { aiTabs: [{ ...session.aiTabs[0], agentSessionId: null }] };
+				await act(async () => useSessionStore.getState().updateSession(session.id, patch));
+				expect(result.current.grokCommandDiscovery?.reason).toBe(
+					scope === 'missing native ID' ? 'missing-context' : 'remote-unqualified'
+				);
+				expect(discover).toHaveBeenCalledOnce();
+				await act(async () => useSessionStore.setState({ sessions: [session] }));
+				expect(result.current.grokCommandDiscovery).toEqual(receipt);
+				expect(discover).toHaveBeenCalledTimes(2);
+			}
+		);
+	});
+
 	describe('slash command discovery effect', () => {
+		it('waits for host recovery before discovering commands and resumes without another edit', async () => {
+			const state = window as unknown as Record<string, unknown>;
+			state.__MAESTRO_BRIDGE_STATE__ = 'restoring';
+			const session = createMockSession({ agentCommands: undefined });
+			useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+			renderHook(() => useWizardHandlers(createMockDeps()));
+			await act(async () => {});
+			expect(window.maestro.agents.discoverSlashCommands).not.toHaveBeenCalled();
+			expect(window.maestro.claude.getCommands).not.toHaveBeenCalled();
+			await act(async () => {
+				state.__MAESTRO_BRIDGE_STATE__ = 'connected';
+				window.dispatchEvent(
+					new CustomEvent('maestro:bridge-state', { detail: { state: 'connected' } })
+				);
+			});
+			expect(window.maestro.agents.discoverSlashCommands).toHaveBeenCalledOnce();
+			expect(window.maestro.claude.getCommands).toHaveBeenCalledOnce();
+		});
+
+		it('does not turn expected reconnect discovery failures into logger errors', async () => {
+			const session = createMockSession({ agentCommands: undefined });
+			useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+			const error = new Error(
+				'Not submitted: reconnecting to the host. Your current work is retained.'
+			);
+			vi.mocked(window.maestro.claude.getCommands).mockRejectedValue(error);
+			vi.mocked(window.maestro.agents.discoverSlashCommands).mockRejectedValue(error);
+			const spy = vi.spyOn(logger, 'error').mockImplementation(() => {});
+			renderHook(() => useWizardHandlers(createMockDeps()));
+			await act(async () => {});
+			expect(spy).not.toHaveBeenCalled();
+			spy.mockRestore();
+		});
+
+		it('refreshes Codex commands when global environment settings change', async () => {
+			const session = createMockSession({ toolType: 'codex' });
+			useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+			renderHook(() => useWizardHandlers(createMockDeps()));
+			await act(async () => {});
+			(window as any).maestro.agents.discoverSlashCommands.mockClear();
+
+			await act(async () => {
+				useSettingsStore.setState({ shellEnvVars: { CODEX_HOME: '/other/profile' } });
+			});
+			expect((window as any).maestro.agents.discoverSlashCommands).toHaveBeenCalledOnce();
+		});
+
+		it('keeps disabled SSH configuration on the local Codex discovery path', async () => {
+			const session = createMockSession({
+				toolType: 'codex',
+				sessionSshRemoteConfig: { enabled: false, remoteId: 'remote-1' },
+			});
+			useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+			renderHook(() => useWizardHandlers(createMockDeps()));
+			await act(async () => {});
+			expect((window as any).maestro.agents.discoverSlashCommands).toHaveBeenCalledWith(
+				'codex',
+				session.cwd,
+				undefined,
+				undefined
+			);
+		});
+
+		it('passes a persisted Codex SSH identity and removes stale local commands', async () => {
+			const session = createMockSession({
+				toolType: 'codex',
+				sessionSshRemoteConfig: { enabled: true, remoteId: 'remote-1' },
+				agentCommands: [{ command: '/local-skill', description: 'Local skill' }],
+			});
+			useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+			(window as any).maestro.agents.discoverSlashCommands.mockResolvedValue(null);
+			renderHook(() => useWizardHandlers(createMockDeps()));
+			await act(async () => {});
+
+			expect((window as any).maestro.agents.discoverSlashCommands).toHaveBeenCalledWith(
+				'codex',
+				session.cwd,
+				undefined,
+				'remote-1'
+			);
+			expect(useSessionStore.getState().sessions[0].agentCommands).toEqual([]);
+		});
+
+		it('refreshes Codex commands when the active agent changes SSH identity', async () => {
+			const session = createMockSession({ toolType: 'codex' });
+			useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+			renderHook(() => useWizardHandlers(createMockDeps()));
+			await act(async () => {});
+			(window as any).maestro.agents.discoverSlashCommands.mockClear();
+
+			await act(async () => {
+				useSessionStore.getState().updateSession(session.id, { sshRemoteId: 'remote-2' });
+			});
+			expect((window as any).maestro.agents.discoverSlashCommands).toHaveBeenCalledOnce();
+			expect((window as any).maestro.agents.discoverSlashCommands).toHaveBeenCalledWith(
+				'codex',
+				session.cwd,
+				undefined,
+				'remote-2'
+			);
+		});
+
+		it('refreshes persisted Codex commands without starting a discovery loop', async () => {
+			const session = createMockSession({
+				toolType: 'codex',
+				customEnvVars: { CODEX_HOME: '/custom/codex' },
+				agentCommands: [{ command: '/old-skill', description: 'Stale skill' }],
+			});
+			useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+			(window as any).maestro.agents.discoverSlashCommands.mockResolvedValue([
+				{ name: 'plugin:code-review', description: 'Review code', prompt: '$plugin:code-review' },
+			]);
+			renderHook(() => useWizardHandlers(createMockDeps()));
+			await act(async () => {});
+
+			expect((window as any).maestro.agents.discoverSlashCommands).toHaveBeenCalledOnce();
+			expect((window as any).maestro.agents.discoverSlashCommands).toHaveBeenCalledWith(
+				'codex',
+				session.cwd,
+				undefined,
+				undefined,
+				{ CODEX_HOME: '/custom/codex' }
+			);
+			expect(useSessionStore.getState().sessions[0].agentCommands).toEqual([
+				{
+					command: '/plugin:code-review',
+					description: 'Review code',
+					prompt: '$plugin:code-review',
+				},
+			]);
+		});
+
+		it('clears stale Codex commands when all skills have been disabled', async () => {
+			const session = createMockSession({
+				toolType: 'codex',
+				agentCommands: [{ command: '/disabled', description: 'Disabled' }],
+			});
+			useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+			renderHook(() => useWizardHandlers(createMockDeps()));
+			await act(async () => {});
+			expect(useSessionStore.getState().sessions[0].agentCommands).toEqual([]);
+			expect((window as any).maestro.agents.discoverSlashCommands).toHaveBeenCalledOnce();
+		});
+
+		// The `/` menu lists the commands found on the machine the agent runs on:
+		// this one for a local agent, the SSH remote (asked over SSH) for an SSH or
+		// hosted one. This machine's command folders never fill a remote agent's menu.
+		it.each(AGENT_MODES)('lists the commands found where a %s Claude agent runs', async (mode) => {
+			const session = createMockSession({ agentCommands: undefined, ...agentModeFields(mode) });
+			useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+			const discover = (window as any).maestro.agents.discoverSlashCommands;
+			discover.mockResolvedValue([{ name: '/review' }, { name: 'deploy' }]);
+			(window as any).maestro.claude.getCommands.mockResolvedValue([]);
+
+			renderHook(() => useWizardHandlers(createMockDeps()));
+			await act(async () => {});
+
+			const remoteId = mode === 'local' ? undefined : 'r1';
+			expect(discover).toHaveBeenCalledWith('claude-code', session.cwd, undefined, remoteId);
+			expect((window as any).maestro.claude.getCommands).toHaveBeenCalledTimes(
+				mode === 'local' ? 1 : 0
+			);
+			expect(useSessionStore.getState().sessions[0].agentCommands?.map((c) => c.command)).toEqual([
+				'/review',
+				'/deploy',
+			]);
+		});
+
+		it.each(['ssh', 'hosted'] as const)(
+			"replaces a %s Claude agent's stored list with the remote's, once per selection",
+			async (mode) => {
+				const session = createMockSession({
+					...agentModeFields(mode),
+					agentCommands: [{ command: '/this-machine-only', description: 'Stale' }],
+				});
+				useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+				const discover = (window as any).maestro.agents.discoverSlashCommands;
+				discover.mockResolvedValue([{ name: '/remote-only' }]);
+
+				renderHook(() => useWizardHandlers(createMockDeps()));
+				await act(async () => {});
+
+				expect(useSessionStore.getState().sessions[0].agentCommands?.map((c) => c.command)).toEqual(
+					['/remote-only']
+				);
+				// Its own write does not start another discovery.
+				expect(discover).toHaveBeenCalledTimes(1);
+			}
+		);
+
+		it("drops a remote Claude agent's stale list when its remote cannot be asked", async () => {
+			const session = createMockSession({
+				...agentModeFields('ssh'),
+				agentCommands: [{ command: '/this-machine-only', description: 'Stale' }],
+			});
+			useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+			(window as any).maestro.agents.discoverSlashCommands.mockRejectedValue(
+				new Error('bridge closed')
+			);
+
+			renderHook(() => useWizardHandlers(createMockDeps()));
+			await act(async () => {});
+
+			expect(useSessionStore.getState().sessions[0].agentCommands).toEqual([]);
+		});
+
+		it('finds the commands again here when a Claude agent moves off its remote', async () => {
+			const session = createMockSession({ ...agentModeFields('ssh'), agentCommands: undefined });
+			useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+			const discover = (window as any).maestro.agents.discoverSlashCommands;
+			discover.mockResolvedValue([{ name: '/remote-only' }]);
+			(window as any).maestro.claude.getCommands.mockResolvedValue([]);
+
+			renderHook(() => useWizardHandlers(createMockDeps()));
+			await act(async () => {});
+			expect(useSessionStore.getState().sessions[0].agentCommands?.map((c) => c.command)).toEqual([
+				'/remote-only',
+			]);
+
+			discover.mockResolvedValue([{ name: '/local-only' }]);
+			await act(async () => {
+				useSessionStore.getState().updateSession(session.id, {
+					sshRemoteId: undefined,
+					sessionSshRemoteConfig: undefined,
+				});
+			});
+			await act(async () => {});
+
+			expect(discover).toHaveBeenLastCalledWith('claude-code', session.cwd, undefined, undefined);
+			expect(useSessionStore.getState().sessions[0].agentCommands?.map((c) => c.command)).toEqual([
+				'/local-only',
+			]);
+		});
+
+		it("finds a local Claude agent's commands again when its account changes", async () => {
+			const session = createMockSession({
+				agentCommands: undefined,
+				customEnvVars: { CLAUDE_CONFIG_DIR: '/cfg/work' },
+			});
+			useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+			const discover = (window as any).maestro.agents.discoverSlashCommands;
+			discover.mockResolvedValue([{ name: '/work-only' }]);
+			(window as any).maestro.claude.getCommands.mockResolvedValue([]);
+
+			renderHook(() => useWizardHandlers(createMockDeps()));
+			await act(async () => {});
+			expect(useSessionStore.getState().sessions[0].agentCommands?.map((c) => c.command)).toEqual([
+				'/work-only',
+			]);
+			const callsForWork = discover.mock.calls.length;
+
+			discover.mockResolvedValue([{ name: '/home-only' }]);
+			await act(async () => {
+				useSessionStore.getState().updateSession(session.id, {
+					customEnvVars: { CLAUDE_CONFIG_DIR: '/cfg/home' },
+				});
+			});
+			await act(async () => {});
+
+			expect(discover).toHaveBeenLastCalledWith('claude-code', session.cwd, undefined, undefined, {
+				CLAUDE_CONFIG_DIR: '/cfg/home',
+			});
+			expect(discover.mock.calls.length).toBeGreaterThan(callsForWork);
+			expect(useSessionStore.getState().sessions[0].agentCommands?.map((c) => c.command)).toEqual([
+				'/home-only',
+			]);
+		});
+
+		it("never reads this machine's command folders for a remote agent whose remote id is not set", async () => {
+			const session = createMockSession({
+				agentCommands: undefined,
+				sessionSshRemoteConfig: { enabled: true, remoteId: null },
+			});
+			useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+			(window as any).maestro.agents.discoverSlashCommands.mockResolvedValue([]);
+			(window as any).maestro.claude.getCommands.mockResolvedValue([
+				{ command: '/this-machine-only', description: 'Local' },
+			]);
+
+			renderHook(() => useWizardHandlers(createMockDeps()));
+			await act(async () => {});
+
+			expect((window as any).maestro.claude.getCommands).not.toHaveBeenCalled();
+		});
+
 		it('fetches custom commands and agent commands for claude-code sessions', async () => {
 			const session = createMockSession({ agentCommands: undefined });
 			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
@@ -1072,6 +1817,46 @@ describe('useWizardHandlers', () => {
 			);
 		});
 
+		// A send that names its own tab (a hosted agent's `/history`, run by its host) synopsizes that
+		// tab, never the active one.
+		it('runs for the named tab, and writes its progress there', async () => {
+			const active = createMockTab({ id: 'tab-1', agentSessionId: 'agent-session-1' });
+			const named = createMockTab({ id: 'tab-2', agentSessionId: 'agent-session-2', logs: [] });
+			const session = createMockSession({ aiTabs: [active, named], activeTabId: 'tab-1' });
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+
+			const deps = createMockDeps();
+			const { result } = renderHook(() => useWizardHandlers(deps));
+
+			await act(async () => {
+				await result.current.handleHistoryCommand({ sessionId: 'session-1', tabId: 'tab-2' });
+			});
+
+			expect((deps.spawnBackgroundSynopsis as any).mock.calls[0][2]).toBe('agent-session-2');
+			expect(deps.addHistoryEntry).toHaveBeenCalledWith(
+				expect.objectContaining({ agentSessionId: 'agent-session-2' })
+			);
+			const tabs = useSessionStore.getState().sessions[0].aiTabs;
+			expect(tabs[1].logs.map((l) => l.text)).toEqual(['Synopsis saved to history: Short summary']);
+			expect(tabs[0].logs.some((l) => l.text.includes('ynopsis'))).toBe(false);
+		});
+
+		it('writes nothing for a named tab that is gone', async () => {
+			const session = createMockSession();
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+			const before = useSessionStore.getState().sessions[0].aiTabs[0].logs;
+
+			const deps = createMockDeps();
+			const { result } = renderHook(() => useWizardHandlers(deps));
+
+			await act(async () => {
+				await result.current.handleHistoryCommand({ sessionId: 'session-1', tabId: 'gone' });
+			});
+
+			expect(deps.spawnBackgroundSynopsis).not.toHaveBeenCalled();
+			expect(useSessionStore.getState().sessions[0].aiTabs[0].logs).toBe(before);
+		});
+
 		it('shows error log when no agent session exists', async () => {
 			const tab = createMockTab({ agentSessionId: null });
 			const session = createMockSession({ aiTabs: [tab] });
@@ -1228,6 +2013,120 @@ describe('useWizardHandlers', () => {
 	// ========================================================================
 	// handleSkillsCommand
 	// ========================================================================
+	// M5: a hosted agent's /skills and /history run on its host. A headless host runs them in its
+	// runtime (`createRuntimeBuiltinCommands`) over the same shared pieces, so the tab reads the
+	// same as a local or SSH agent's, whose commands run here.
+	describe('/skills and /history read the same in every mode (M5)', () => {
+		const skillsRoot = () => {
+			const root = fs.mkdtempSync(path.join(os.tmpdir(), 'maestro-skills-'));
+			const dir = path.join(root, 'project', '.claude', 'skills', 'review');
+			fs.mkdirSync(dir, { recursive: true });
+			fs.writeFileSync(
+				path.join(dir, 'SKILL.md'),
+				'---\nname: review\ndescription: Reviews\n---\nBody'
+			);
+			fs.mkdirSync(path.join(root, 'home'));
+			return root;
+		};
+
+		/** What a headless host's runtime writes to the tab for `command`. */
+		async function hostLines(
+			command: '/skills' | '/history',
+			root: string,
+			agentSessionId: string | null
+		): Promise<Array<[string, string]>> {
+			const entries: Array<{ source: string; text: string }> = [];
+			const repository = {
+				getAgent: () => ({
+					id: 'session-1',
+					toolType: 'claude-code',
+					cwd: path.join(root, 'project'),
+					projectRoot: path.join(root, 'project'),
+				}),
+				getTab: () => ({ id: 'tab-1', agentSessionId }),
+				appendTranscript: async (_agent: string, _tab: string, list: typeof entries) => {
+					entries.push(...list);
+					return { ok: true, value: undefined };
+				},
+			};
+			let id = 0;
+			const builtins = createRuntimeBuiltinCommands({
+				paths: {} as never,
+				repository: repository as never,
+				registry: createProcessRegistry(),
+				historyWriter: {} as never,
+				statsRecorder: { recordQuery: vi.fn() },
+				host: {},
+				deps: { runAgentTurn: vi.fn(), now: () => 1 },
+				rules: { newId: () => `e${++id}` },
+				reserveTabSession: async () => () => undefined,
+				transcriptChanged: () => undefined,
+				homeDir: () => path.join(root, 'home'),
+			});
+			await builtins.run('session-1', 'tab-1', { name: command });
+			return entries.map((entry) => [entry.source, entry.text]);
+		}
+
+		it.each(AGENT_MODES)('%s: /skills writes the same two entries', async (mode) => {
+			const root = skillsRoot();
+			try {
+				let lines: Array<[string, string]>;
+				if (mode === 'hosted') {
+					lines = await hostLines('/skills', root, null);
+				} else {
+					const session = createMockSession({
+						...agentModeFields(mode),
+						projectRoot: path.join(root, 'project'),
+					});
+					useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+					(window as any).maestro.claude.getSkills.mockResolvedValue(
+						await discoverClaudeSkills(path.join(root, 'project'), path.join(root, 'home'))
+					);
+					const { result } = renderHook(() => useWizardHandlers(createMockDeps()));
+					await act(async () => {
+						await result.current.handleSkillsCommand();
+					});
+					lines = useSessionStore
+						.getState()
+						.sessions[0].aiTabs[0].logs.map((log) => [log.source, log.text]);
+				}
+				expect(lines).toEqual([
+					['user', '/skills'],
+					[
+						'system',
+						formatClaudeSkillsMessage([
+							{ name: 'review', description: 'Reviews', tokenCount: 12, source: 'project' },
+						]),
+					],
+				]);
+			} finally {
+				fs.rmSync(root, { recursive: true, force: true });
+			}
+		});
+
+		it.each(AGENT_MODES)('%s: /history with no session says so, and nothing else', async (mode) => {
+			let lines: Array<[string, string]>;
+			if (mode === 'hosted') {
+				lines = await hostLines('/history', os.tmpdir(), null);
+			} else {
+				const session = createMockSession({
+					...agentModeFields(mode),
+					aiTabs: [createMockAITab({ id: 'tab-1', agentSessionId: null, logs: [] })],
+					activeTabId: 'tab-1',
+				});
+				useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+				const { result } = renderHook(() => useWizardHandlers(createMockDeps()));
+				await act(async () => {
+					await result.current.handleHistoryCommand();
+				});
+				lines = useSessionStore
+					.getState()
+					.sessions[0].aiTabs[0].logs.map((log) => [log.source, log.text]);
+			}
+			expect(lines).toEqual([['system', HISTORY_COMMAND_TEXT.noSession]]);
+		});
+	});
+
 	describe('handleSkillsCommand', () => {
 		it('fetches and displays skills in a table format', async () => {
 			const session = createMockSession();
@@ -1264,6 +2163,30 @@ describe('useWizardHandlers', () => {
 			expect(skillsLog!.text).toContain('test-gen');
 			expect(skillsLog!.text).toContain('Project Skills');
 			expect(skillsLog!.text).toContain('User Skills');
+		});
+
+		it('lists the skills in the named tab, not the active one', async () => {
+			const session = createMockSession({
+				aiTabs: [
+					createMockTab({ id: 'tab-1', logs: [] }),
+					createMockTab({ id: 'tab-2', logs: [] }),
+				],
+				activeTabId: 'tab-1',
+			});
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+			(window as any).maestro.claude.getSkills.mockResolvedValue([]);
+
+			const deps = createMockDeps();
+			const { result } = renderHook(() => useWizardHandlers(deps));
+
+			await act(async () => {
+				await result.current.handleSkillsCommand({ sessionId: 'session-1', tabId: 'tab-2' });
+			});
+
+			const tabs = useSessionStore.getState().sessions[0].aiTabs;
+			expect(tabs[0].logs).toEqual([]);
+			expect(tabs[1].logs.map((l) => l.source)).toEqual(['user', 'system']);
+			expect(tabs[1].logs[0].text).toBe('/skills');
 		});
 
 		it('displays "no skills found" message when empty', async () => {
@@ -1376,6 +2299,90 @@ describe('useWizardHandlers', () => {
 	// ========================================================================
 	// handleWizardCommand
 	// ========================================================================
+	describe('Grok wizard configuration handoff', () => {
+		beforeEach(() => {
+			vi.useFakeTimers();
+			window.maestro.settings = {
+				onExternalChange: vi.fn(() => vi.fn()),
+			} as unknown as typeof window.maestro.settings;
+		});
+		afterEach(() => vi.useRealTimers());
+
+		it.each([
+			['current', 'tab', false, 'grok-4.5', 'low'],
+			['current', 'tab-model', true, 'grok-4.5', 'high'],
+			['current', 'tab-effort', false, 'grok-composer-2.5', 'low'],
+			['current', 'agent', true, 'grok-composer-2.5', 'high'],
+			['current', 'provider', false, undefined, undefined],
+			['new', 'agent', false, 'grok-composer-2.5', 'high'],
+			['new', 'provider', true, undefined, undefined],
+		] as const)(
+			'forwards %s tab / %s configuration (SSH: %s)',
+			async (target, source, remote, model, effort) => {
+				const selected = createMockTab({
+					id: 'selected-tab',
+					customModel:
+						source === 'tab' || source === 'tab-model' || target === 'new' ? 'grok-4.5' : undefined,
+					customEffort:
+						source === 'tab' || source === 'tab-effort' || target === 'new' ? 'low' : undefined,
+				});
+				const neighbor = createMockTab({ id: 'neighbor-tab', customEffort: 'minimal' });
+				const session = createMockSession({
+					toolType: 'grok',
+					aiTabs: [neighbor, selected],
+					activeTabId: selected.id,
+					projectRoot: remote ? '/remote/project' : '/local/project',
+					autoRunFolderPath: '/playbooks',
+					customPath: '/tools/grok',
+					customArgs: '--verbose',
+					customEnvVars: { GROK_HOME: remote ? '/accounts/b' : '/accounts/a' },
+					customModel: source === 'provider' ? undefined : 'grok-composer-2.5',
+					customEffort: source === 'provider' ? undefined : 'high',
+					sessionSshRemoteConfig: remote ? { enabled: true, remoteId: 'remote-b' } : undefined,
+				});
+				useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+				const deps = createMockDeps();
+				const { result } = renderHook(() => useWizardHandlers(deps));
+
+				await act(async () => {
+					if (target === 'new') result.current.handleLaunchWizardTab();
+					else result.current.handleWizardCommand('');
+					await vi.advanceTimersByTimeAsync(0);
+				});
+
+				const updated = useSessionStore.getState().sessions[0];
+				const wizardTab = updated.aiTabs.find((tab) => tab.id === updated.activeTabId)!;
+				expect(deps.inlineWizardContext.startWizard).toHaveBeenCalledExactlyOnceWith(
+					undefined,
+					expect.objectContaining({ readOnlyMode: false }),
+					session.projectRoot,
+					'grok',
+					session.name,
+					wizardTab.id,
+					session.id,
+					session.autoRunFolderPath,
+					session.sessionSshRemoteConfig,
+					'default',
+					expect.objectContaining({
+						customPath: session.customPath,
+						customArgs: session.customArgs,
+						customEnvVars: session.customEnvVars,
+						customModel: model,
+						customEffort: effort,
+					})
+				);
+				expect(updated.aiTabs.find((tab) => tab.id === neighbor.id)).toEqual(neighbor);
+				if (target === 'new') {
+					expect(wizardTab.id).not.toBe(selected.id);
+					expect(wizardTab.agentSessionId).toBeNull();
+					expect(updated.aiTabs.find((tab) => tab.id === selected.id)).toEqual(selected);
+				} else {
+					expect(wizardTab.id).toBe(selected.id);
+				}
+			}
+		);
+	});
+
 	describe('handleWizardCommand', () => {
 		it('starts inline wizard with args on current tab', () => {
 			const session = createMockSession();
@@ -1417,6 +2424,51 @@ describe('useWizardHandlers', () => {
 			const updatedSession = useSessionStore.getState().sessions[0];
 			const activeTab = updatedSession.aiTabs.find((t) => t.id === 'tab-1');
 			expect(activeTab?.name).toBe('Wizard');
+		});
+
+		it('starts the same wizard for local, SSH, and hosted agents, over the SSH remote they keep', () => {
+			const ssh = { enabled: true, remoteId: 'build-box' };
+			const modes = [
+				['local', {}, undefined],
+				['SSH', { sessionSshRemoteConfig: ssh }, ssh],
+				[
+					'hosted',
+					{ sessionSshRemoteConfig: ssh, liftedTo: { peer: 'box', agentId: 'h1', at: 1 } },
+					ssh,
+				],
+			] as const;
+			for (const [mode, fields, sshArg] of modes) {
+				const session = createMockSession(fields);
+				useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+				vi.mocked(renameHostedTab).mockReset();
+				const deps = createMockDeps();
+				const { result, unmount } = renderHook(() => useWizardHandlers(deps));
+				act(() => {
+					result.current.handleWizardCommand('plan it');
+				});
+				unmount();
+
+				expect(deps.inlineWizardContext.startWizard, mode).toHaveBeenCalledWith(
+					'plan it',
+					expect.objectContaining({ readOnlyMode: false }),
+					'/projects/test',
+					'claude-code',
+					'Test Agent',
+					'tab-1',
+					'session-1',
+					undefined,
+					sshArg,
+					expect.any(String),
+					expect.objectContaining({})
+				);
+				// The placeholder name goes to a hosted tab's host too (a no-op otherwise).
+				expect(renameHostedTab, mode).toHaveBeenCalledWith(
+					expect.objectContaining({ id: 'session-1' }),
+					'tab-1',
+					'Wizard'
+				);
+				expect(useSessionStore.getState().sessions[0].aiTabs[0].name, mode).toBe('Wizard');
+			}
 		});
 
 		it('adds a wizard log entry', () => {
@@ -1514,6 +2566,92 @@ describe('useWizardHandlers', () => {
 			const updatedSession = useSessionStore.getState().sessions[0];
 			// Active tab should no longer be the original tab-1
 			expect(updatedSession.activeTabId).not.toBe('tab-1');
+		});
+
+		it.each(AGENT_MODES)(
+			'opens the wizard in a tab the %s agent holds, as /wizard does, over the SSH remote it keeps',
+			async (mode) => {
+				// An earlier test's deferred wizard start (mocked ids reuse a tab id) must not land here.
+				await act(async () => {
+					await new Promise((r) => setTimeout(r, 0));
+				});
+				useSettingsStore.setState({ federationHostedAgents: true } as any);
+				// The host opens the tab and the record shows it, as `startHostedConversation()` does.
+				vi.mocked(startHostedConversation).mockReset();
+				vi.mocked(startHostedConversation).mockImplementation(async (record, start) => {
+					updateSessionWith(record.id, (current) => ({
+						...current,
+						aiTabs: [
+							...current.aiTabs,
+							createMockTab({ id: 'host-tab', ...start.fields, name: start.name }),
+						],
+						activeTabId: 'host-tab',
+					}));
+					return 'host-tab';
+				});
+				const session = createMockSession(agentModeFields(mode));
+				useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+				const deps = createMockDeps();
+				const { result } = renderHook(() => useWizardHandlers(deps));
+
+				await act(async () => {
+					result.current.handleLaunchWizardTab();
+					await new Promise((r) => setTimeout(r, 0));
+				});
+
+				const updated = useSessionStore.getState().sessions[0];
+				const wizardTab = updated.aiTabs.find((tab) => tab.id === updated.activeTabId)!;
+				// The same tab, wizard, and note in every mode; only where the tab is opened differs.
+				expect(updated.aiTabs).toHaveLength(2);
+				expect(wizardTab.id).not.toBe('tab-1');
+				expect(wizardTab.name).toBe('Wizard');
+				expect(wizardTab.logs.map((log) => log.text)).toEqual([
+					'Starting wizard for Auto Run documents...',
+				]);
+				expect(deps.inlineWizardContext.startWizard).toHaveBeenCalledExactlyOnceWith(
+					undefined,
+					expect.objectContaining({ readOnlyMode: false }),
+					'/projects/test',
+					'claude-code',
+					'Test Agent',
+					wizardTab.id,
+					'session-1',
+					undefined,
+					session.sessionSshRemoteConfig,
+					expect.any(String),
+					expect.objectContaining({})
+				);
+				// A hosted agent's wizard tab is a host tab, so its end can hand the tab to the host.
+				if (mode === 'hosted') {
+					expect(startHostedConversation).toHaveBeenCalledExactlyOnceWith(
+						expect.objectContaining({ id: 'session-1' }),
+						expect.objectContaining({ name: 'Wizard', afterTabId: 'tab-1' })
+					);
+					expect(wizardTab.id).toBe('host-tab');
+				} else {
+					expect(startHostedConversation).not.toHaveBeenCalled();
+				}
+				useSettingsStore.setState({ federationHostedAgents: false } as any);
+			}
+		);
+
+		it('starts no wizard when the host refuses the tab', async () => {
+			useSettingsStore.setState({ federationHostedAgents: true } as any);
+			vi.mocked(startHostedConversation).mockReset();
+			vi.mocked(startHostedConversation).mockResolvedValue(null);
+			const session = createMockSession(agentModeFields('hosted'));
+			useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+			const deps = createMockDeps();
+			const { result } = renderHook(() => useWizardHandlers(deps));
+
+			await act(async () => {
+				result.current.handleLaunchWizardTab();
+				await new Promise((r) => setTimeout(r, 0));
+			});
+
+			expect(useSessionStore.getState().sessions[0].aiTabs).toHaveLength(1);
+			expect(deps.inlineWizardContext.startWizard).not.toHaveBeenCalled();
+			useSettingsStore.setState({ federationHostedAgents: false } as any);
 		});
 
 		it('does nothing when no active session', () => {
@@ -1757,6 +2895,47 @@ describe('useWizardHandlers', () => {
 			expect(endWizard).toHaveBeenCalledWith('tab-1');
 		});
 
+		it('hands the flattened tab to its host for local, SSH, and hosted agents alike', () => {
+			const ssh = { enabled: true, remoteId: 'build-box' };
+			const modes = [
+				['local', {}],
+				['SSH', { sessionSshRemoteConfig: ssh }],
+				[
+					'hosted',
+					{ sessionSshRemoteConfig: ssh, liftedTo: { peer: 'box', agentId: 'h1', at: 1 } },
+				],
+			] as const;
+			for (const [mode, fields] of modes) {
+				const session = { ...buildWizardSession(), ...fields };
+				useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+				let tabWhenSettled: unknown;
+				vi.mocked(settleHostedWizardTab).mockReset();
+				vi.mocked(settleHostedWizardTab).mockImplementation(() => {
+					tabWhenSettled = useSessionStore.getState().sessions[0].aiTabs[0];
+				});
+				const deps = createMockDeps({
+					inlineWizardContext: {
+						...createMockDeps().inlineWizardContext,
+						getStateForTab: vi.fn(() =>
+							createMatchingInlineWizardTabState(session.aiTabs[0].wizardState)
+						),
+					} as any,
+				});
+				const { result, unmount } = renderHook(() => useWizardHandlers(deps));
+				act(() => {
+					result.current.handleExitWizard('tab-1');
+				});
+				unmount();
+
+				// One call for every mode; it does nothing for an agent that is not hosted.
+				expect(settleHostedWizardTab, mode).toHaveBeenCalledWith('session-1', 'tab-1');
+				expect(tabWhenSettled, mode).toMatchObject({
+					agentSessionId: 'provider-abc',
+					wizardState: undefined,
+				});
+			}
+		});
+
 		it('adds no closing note when the wizard was never talked to', () => {
 			const session = buildWizardSession();
 			session.aiTabs[0].wizardState!.conversationHistory = [];
@@ -1893,6 +3072,8 @@ describe('useWizardHandlers', () => {
 			// last-touched wizard ends someone else's, leaving this one registered on a
 			// tab that no longer shows a wizard - a permanent wand in the Left Bar.
 			expect(deps.inlineWizardContext.endWizard).toHaveBeenCalledWith(tab.id);
+			// The finished name and session go to a hosted tab's host (a no-op otherwise).
+			expect(settleHostedWizardTab).toHaveBeenCalledWith('session-1', tab.id);
 
 			// Should refresh auto run and clear input
 			expect(deps.handleAutoRunRefreshRef.current).toHaveBeenCalled();
@@ -2170,6 +3351,55 @@ describe('useWizardHandlers', () => {
 					projectPath: '/projects/my-app',
 				})
 			);
+		});
+
+		it('drops a stale native selection when the provider does not support it', async () => {
+			for (const [selectedAgent, expected] of [
+				['copilot-cli', 'native'],
+				['codex', undefined],
+			] as const) {
+				useSessionStore.setState({ sessions: [], activeSessionId: null });
+				const deps = createMockDeps({
+					wizardContext: {
+						state: {
+							currentStep: 'review',
+							isOpen: true,
+							selectedAgent,
+							availableAgents: [],
+							agentName: 'Native Project',
+							directoryPath: '/projects/native-app',
+							isGitRepo: false,
+							detectedAgentPath: null,
+							directoryError: null,
+							hasExistingAutoRunDocs: false,
+							existingDocsCount: 0,
+							existingDocsChoice: null,
+							conversationHistory: [],
+							confidenceLevel: 90,
+							isReadyToProceed: true,
+							isConversationLoading: false,
+							conversationError: null,
+							generatedDocuments: [],
+							currentDocumentIndex: 0,
+							isGeneratingDocuments: false,
+							generationError: null,
+							editedPhase1Content: null,
+							wantsTour: false,
+							isComplete: false,
+							createdSessionId: null,
+							harnessControlMode: 'native',
+							// Launch-focused fixture; unrelated wizard fields are intentionally omitted.
+						} as unknown as WizardState,
+						completeWizard: vi.fn().mockResolvedValue(undefined),
+						clearResumeState: vi.fn().mockResolvedValue(undefined),
+					},
+				});
+				const { result } = renderHook(() => useWizardHandlers(deps));
+				await act(async () => {
+					await result.current.handleWizardLaunchSession(false);
+				});
+				expect(useSessionStore.getState().sessions[0].harnessControlMode).toBe(expected);
+			}
 		});
 
 		it('inherits the wizard Claude Token Source pick (TUI) on the new session', async () => {
@@ -2906,6 +4136,7 @@ describe('useWizardHandlers', () => {
 					completeWizard: vi.fn().mockResolvedValue(undefined),
 					clearResumeState: vi.fn().mockResolvedValue(undefined),
 					openWizard: vi.fn(),
+					resetWizard: vi.fn(),
 					restoreState: vi.fn(),
 				},
 				...overrides,
@@ -3037,6 +4268,20 @@ describe('useWizardHandlers', () => {
 				});
 
 				expect(deps.wizardContext.clearResumeState).toHaveBeenCalled();
+			});
+
+			it('resets the in-memory wizard state before opening (#2038)', async () => {
+				const deps = createResumeDeps();
+				const { result } = renderHook(() => useWizardHandlers(deps));
+
+				await act(async () => {
+					await result.current.handleWizardStartFresh();
+				});
+
+				const reset = vi.mocked(deps.wizardContext.resetWizard);
+				const open = vi.mocked(deps.wizardContext.openWizard);
+				expect(reset).toHaveBeenCalledTimes(1);
+				expect(reset.mock.invocationCallOrder[0]).toBeLessThan(open.mock.invocationCallOrder[0]);
 			});
 		});
 

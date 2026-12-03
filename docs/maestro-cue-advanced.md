@@ -1,6 +1,6 @@
 ---
 title: Cue Advanced Patterns
-description: Fan-in/fan-out, payload filtering, agent chaining, template variables, and concurrency control.
+description: Fan-in/fan-out, payload filtering, agent chaining, command nodes, template variables, and concurrency control.
 icon: diagram-project
 ---
 
@@ -121,6 +121,7 @@ filter:
 ```yaml
 - name: pr-review
   event: github.pull_request
+  repo: owner/name
   filter:
     draft: false
     base_branch: main
@@ -236,6 +237,48 @@ subscriptions:
     prompt: Both builds complete. Run integration tests.
 ```
 
+## Command Nodes
+
+A command node can run a shell command or send a message to a Maestro agent. In the Pipeline Graph, choose **Agent message**, select the target agent, and enter a message or a slash command. Enable **Run in a new agent tab** to create a fresh conversation for every trigger, without writing a CLI script.
+
+For example, send each new GitHub issue to the Synapse-Server agent's `/triage` command:
+
+```yaml
+subscriptions:
+  - name: triage-new-issue
+    pipeline_name: Synapse issue triage
+    event: github.issue
+    repo: chr1sw0/Synapse-Server
+    agent_id: <synapse-agent-id>
+    action: command
+    command:
+      mode: cli
+      cli:
+        command: send
+        target: <synapse-agent-id>
+        message: '/triage {{CUE_GH_NUMBER}}'
+        new_tab: true
+```
+
+The target accepts an agent ID or name. Cue substitutes event variables before delivery. Existing Maestro custom commands and project/provider prompt commands expand with their arguments, just as they do in the composer. The `/triage` command must already exist for the target agent.
+
+With `new_tab: true`, every dispatch creates a fresh visible AI tab in the target agent. The active agent and active tab stay unchanged. If the target is busy, the message enters its serial execution queue. Omitting `new_tab` or setting it to `false` sends to the agent's existing active tab. Agent messages require the Maestro desktop app to be running.
+
+An Agent message command completes when the message is delivered. A downstream step connected to this command starts after delivery; it does not wait for the target AI turn to finish or receive that turn's answer.
+
+For a shell step, use `action: command` with `command: { mode: shell, shell: 'npm run lint' }`. Shell steps capture stdout for downstream prompts through `{{CUE_SOURCE_OUTPUT}}`.
+
+Template variables arrive in a shell command already quoted. Cue puts each value in an environment variable and writes a quoted reference to it where the placeholder was, so ordinary shell arguments and unquoted heredoc bodies read the value as literal data rather than shell syntax. This holds with or without your own quotes around the placeholder: `gh pr comment {{CUE_GH_NUMBER}} --body "Thanks for: {{CUE_GH_TITLE}}"` posts the title exactly as its author wrote it. The variables are named `MAESTRO_VAR_<NAME>`, so the command shown in the Process Monitor reads like `gh pr comment "${MAESTRO_VAR_CUE_GH_NUMBER}" ...`. The text you write yourself is not changed. `{{MAESTRO_CLI_PATH}}` is the one exception: it is inserted as the command it names, so `{{MAESTRO_CLI_PATH}} send ...` still runs maestro-cli.
+
+Do not interpolate untrusted variables into a script string evaluated by another interpreter or child shell (for example `sh -c 'echo {{CUE_GH_TITLE}}'` or `eval ...`). Keep the child script fixed and pass template variables as separate positional arguments instead: `sh -c 'printf "%s\n" "$1"' _ {{CUE_GH_TITLE}}`.
+
+Four cases are refused and do not run:
+
+- A placeholder inside a quoted heredoc (`<<'EOF'`). The shell expands nothing in that body, so the value cannot reach it. Use an unquoted delimiter (`<<EOF`).
+- A placeholder inside a heredoc delimiter (`cat <<{{VAR}}`). Write the delimiter as plain text.
+- A placeholder inside a shell arithmetic expression (`$((...))` or `((...))`). Shells evaluate arithmetic operands as expressions rather than literal strings.
+- On Windows, a local shell command that uses a variable carrying outside text, for example `{{CUE_GH_TITLE}}`, `{{CUE_GH_BODY}}`, `{{CUE_NEW_COMMENTS}}`, or `{{CUE_WEBHOOK_BODY}}`. The Windows shell cannot quote that text safely. Use a prompt instead, or run the command on an SSH remote.
+
 ## Template Variables
 
 All prompts support `{{VARIABLE}}` syntax. Variables are replaced with event payload data before the prompt is sent to the agent.
@@ -272,14 +315,14 @@ All prompts support `{{VARIABLE}}` syntax. Variables are replaced with event pay
 
 ### Agent Variables (`agent.completed`)
 
-| Variable                      | Description                                   |
-| ----------------------------- | --------------------------------------------- |
-| `{{CUE_SOURCE_SESSION}}`      | Source agent name(s)                          |
-| `{{CUE_SOURCE_OUTPUT}}`       | Source agent output (truncated to 5K)         |
-| `{{CUE_SOURCE_STATUS}}`       | Run status (`completed`, `failed`, `timeout`) |
-| `{{CUE_SOURCE_EXIT_CODE}}`    | Process exit code                             |
-| `{{CUE_SOURCE_DURATION}}`     | Run duration in milliseconds                  |
-| `{{CUE_SOURCE_TRIGGERED_BY}}` | Subscription that triggered the source run    |
+| Variable                      | Description                                              |
+| ----------------------------- | -------------------------------------------------------- |
+| `{{CUE_SOURCE_SESSION}}`      | Source agent name(s)                                     |
+| `{{CUE_SOURCE_OUTPUT}}`       | Source agent output (truncated to 5K)                    |
+| `{{CUE_SOURCE_STATUS}}`       | Run status (`completed`, `failed`, `stopped`, `timeout`) |
+| `{{CUE_SOURCE_EXIT_CODE}}`    | Process exit code                                        |
+| `{{CUE_SOURCE_DURATION}}`     | Run duration in milliseconds                             |
+| `{{CUE_SOURCE_TRIGGERED_BY}}` | Subscription that triggered the source run               |
 
 ### GitHub Variables (`github.pull_request`, `github.issue`)
 
@@ -332,7 +375,7 @@ settings:
 
 **Range:** 0-10000. **Default:** 512 (generous buffer; absorbs bursty triggers without overflow toasts).
 
-- Events beyond the queue limit are **dropped** (and surfaced as a "Cue queue overflow" toast)
+- Events beyond the queue limit are **dropped** (and surfaced as a "Cue queue overflow" toast). The first drop shows a toast immediately and opens a 5-second window for that subscription and drop outcome. Further drops in that window produce one summary when it closes. The summary shows a count when it represents multiple drops; a single further drop gets an ordinary single-drop toast. The next drop after the window closes starts another window and shows a toast immediately, so that toast and the previous summary can appear close together
 - Set to `0` to disable queuing - events that can't run immediately are discarded
 - The current queue depth is visible in the Cue Modal's sessions table
 

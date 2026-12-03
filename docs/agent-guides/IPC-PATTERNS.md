@@ -79,6 +79,7 @@ These namespaces are exposed on `window.maestro` via the preload bridge:
 | `directorNotes` | `createDirectorNotesApi()` | `director-notes.ts`                                                                                                                                      | Unified history + synopsis                                                                         |
 | `wakatime`      | `createWakatimeApi()`      | `wakatime.ts`                                                                                                                                            | WakaTime integration                                                                               |
 | `cue`           | `createCueApi()`           | `cue.ts`                                                                                                                                                 | Maestro Cue event-driven automation                                                                |
+| `journey`       | `createJourneyApi()`       | `journey.ts`                                                                                                                                             | User Journey log (per-agent user actions); record via `recordJourney()`                            |
 
 ---
 
@@ -136,18 +137,20 @@ export function registerMyFeatureHandlers(deps: MyFeatureHandlerDependencies): v
 }
 ```
 
-### Step 2: Register in the handler index
+### Step 2: Register in the live bootstrap
 
-Edit `src/main/ipc/handlers/index.ts`:
+Edit `src/main/ipc/bootstrap/index.ts` and call the registrar from `setupIpcHandlers()`, which `main/index.ts` invokes at app-ready. This is the ONLY registration that runs:
 
 ```typescript
-import { registerMyFeatureHandlers, MyFeatureHandlerDependencies } from './myFeature';
+import { registerMyFeatureHandlers } from '../handlers/myFeature';
 
-// Add to registerAllHandlers():
+// Inside setupIpcHandlers(deps: IpcBootstrapDependencies):
 registerMyFeatureHandlers({
 	getMainWindow: deps.getMainWindow,
 });
 ```
+
+`src/main/ipc/handlers/index.ts` also exports `registerAllHandlers()`, which reads like the registration list but is dead: nothing calls it. It is kept as a manifest, and `src/__tests__/main/ipc/bootstrap/handler-wiring.test.ts` fails if a registrar invoked there is missing from `setupIpcHandlers()`. A registrar added to the dead list alone is never registered in a shipped build (that is how `contextTimeline:*` shipped unhandled), so add it to the bootstrap first and to the manifest second, or to the bootstrap only. If the registrar needs a dependency the bootstrap does not have yet, add it to `IpcBootstrapDependencies` in `src/main/ipc/bootstrap/types.ts` and pass it from `main/index.ts`.
 
 ### Step 3: Create the preload bridge
 
@@ -310,28 +313,11 @@ if (session.sshRemoteConfig?.enabled) {
 
 ## Handler Registration Architecture
 
-All handlers are registered in `registerAllHandlers()` in `src/main/ipc/handlers/index.ts`. Dependencies are injected via the `HandlerDependencies` interface:
-
-```typescript
-interface HandlerDependencies {
-	mainWindow: BrowserWindow | null;
-	getMainWindow: () => BrowserWindow | null;
-	app: App;
-	getAgentDetector: () => AgentDetector | null;
-	agentConfigsStore: Store<AgentConfigsData>;
-	getProcessManager: () => ProcessManager | null;
-	settingsStore: Store<MaestroSettings>;
-	sessionsStore: Store<SessionsData>;
-	groupsStore: Store<GroupsData>;
-	getWebServer: () => WebServer | null;
-	tunnelManager: TunnelManagerType;
-	claudeSessionOriginsStore: Store<ClaudeSessionOriginsData>;
-}
-```
+All handlers are registered by `setupIpcHandlers()` in `src/main/ipc/bootstrap/index.ts`, called once from `main/index.ts` at app-ready. Dependencies are injected via `IpcBootstrapDependencies` (`src/main/ipc/bootstrap/types.ts`): getters for the mutable singletons that stay declared in `main/index.ts` (`getMainWindow`, `getProcessManager`, `getWebServer`, `getAgentDetector`, `getCueEngine`, ...) plus the stores and managers each registrar needs. The bootstrap also holds a handful of inline wiring blocks (group-chat mention and session callbacks, the coworking bridge startup, window-registry persistence) that are not registrars.
 
 Each handler module exports a `register*Handlers(deps)` function and a `*HandlerDependencies` interface specifying which subset of dependencies it needs.
 
-**Note:** `registerWebHandlers` is NOT called from `registerAllHandlers()` because it requires module-level webServer state management. It's registered separately in `setupIpcHandlers()` (`src/main/ipc/bootstrap/index.ts`), which has the webServer accessor in its deps object.
+`registerAllHandlers()` in `src/main/ipc/handlers/index.ts` is a dead manifest, not a second registration path: nothing invokes it, and `handler-wiring.test.ts` only uses it to assert that every registrar named there is also invoked by `setupIpcHandlers()`. Do not "fix" a missing handler by adding it there.
 
 ---
 
@@ -377,66 +363,29 @@ setupLoggerEventForwarding(deps.getMainWindow);
 
 ## Browser Tab Shortcut Forwarding
 
-Electron `<webview>` elements run guest content in a separate Chromium process. When the webview has keyboard focus, keydown events are routed directly to the guest - the host renderer's `window` keydown listener never fires. This requires a dedicated forwarding pipeline for app shortcuts.
+Browser tabs use a canonical offscreen page owned by `HostBrowserPages` in the
+main process, not a renderer-owned `<webview>`. Native and Lite views display
+frames from the same page. Switching the host's selected session or disconnecting
+Lite does not recreate the page or lose its in-memory state.
 
-### Event Flow
+### Input and Shortcut Flow
 
-```text
-User presses Cmd+Shift+] in webview
-         │
-         ▼
-┌─────────────────────────────────────────────────────┐
-│  Guest Chromium process                             │
-│  before-input-event fires on WebContents            │
-│  (src/main/app-lifecycle/window-manager.ts:303)     │
-│  → event.preventDefault() blocks page from seeing   │
-│    the keydown                                      │
-│  → sends IPC: browser-tab:shortcutKey               │
-└─────────────────────┬───────────────────────────────┘
-                      │ IPC (main → renderer)
-                      ▼
-┌─────────────────────────────────────────────────────┐
-│  Preload bridge                                     │
-│  (src/main/preload/system.ts:226-229)               │
-│  ipcRenderer.on('browser-tab:shortcutKey', handler) │
-│  → exposes as window.maestro.app.                   │
-│    onBrowserTabShortcutKey(callback)                │
-└─────────────────────┬───────────────────────────────┘
-                      │
-                      ▼
-┌─────────────────────────────────────────────────────┐
-│  Renderer IPC listener                              │
-│  (useMainKeyboardHandler.ts, useEffect)             │
-│  → blurs webview element (document.activeElement)   │
-│  → window.dispatchEvent(new KeyboardEvent(...))     │
-└─────────────────────┬───────────────────────────────┘
-                      │ synthetic keydown on window
-                      ▼
-┌─────────────────────────────────────────────────────┐
-│  Main keyboard handler (useMainKeyboardHandler.ts)  │
-│  Processes the shortcut normally (tab cycling,      │
-│  Cmd+L address bar focus, etc.)                     │
-└─────────────────────────────────────────────────────┘
-```
+- The native presentation in `browserPageView.ts` keeps DOM focus on a local
+  keyboard input and sends ordered pointer, key, text, and composition input to
+  the host page. App shortcuts remain available to the renderer's keyboard
+  handler; ordinary page input is forwarded to the guest.
+- Lite's `RemoteBrowserTabView.tsx` uses the authenticated browser relay. Native
+  `browser:page*` methods and guest-creation responses are not remotely exposed.
+- Shared guest hardening in `guest-webview-security.ts` retains
+  `before-input-event` interception and the injected `__MAESTRO_KEY__` fallback.
+  These forward app shortcuts over `browser-tab:shortcutKey` through preload's
+  `onBrowserTabShortcutKey` to `useMainKeyboardHandler`.
+- `BrowserTabView.tsx` still injects scroll observation into the host page;
+  `__MAESTRO_SCROLL__` events control the native address bar's auto-hide state.
 
-### Defense-in-Depth: Guest JS Injection
-
-A secondary forwarding path exists via JavaScript injection into the guest page. The main process injects a capture-phase keydown listener on `dom-ready` and `did-navigate` (`window-manager.ts:326-350`). This listener calls `console.log('__MAESTRO_KEY__...')`, which the main process picks up via `console-message` and forwards over the same `browser-tab:shortcutKey` IPC channel.
-
-This path is **redundant** when `before-input-event` is active (which blocks the keydown from reaching the page). It serves as a fallback for the narrow window between webview mount and guest attachment.
-
-`BrowserTabView.tsx` also injects a similar listener for scroll-based address bar auto-hide (`__MAESTRO_SCROLL__` messages).
-
-### Focus-Steal Prevention
-
-Pages with autofocus elements (search bars, login forms) or that call `window.focus()` can pull keyboard focus to the webview without user interaction. `BrowserTabView.tsx` prevents this:
-
-```typescript
-// pointerdown on host container → mark as intentional
-// focusin without preceding pointerdown → blur immediately
-```
-
-This ensures the webview only captures keyboard input after an explicit user click, keeping app shortcuts flowing through the window handler for keyboard-driven tab navigation.
+The guest's autofocus is distinct from the visible presentation's DOM focus.
+An explicit pointer interaction focuses the local keyboard input; the page is
+not mounted and remounted as the user navigates the host UI.
 
 ### Tab Navigation Pitfall
 
@@ -444,10 +393,14 @@ The `showUnreadOnly` filter in `tabHelpers` (`navigateToNextUnifiedTab` / `navig
 
 ### Key Files
 
-| File                                                    | Role                                                                           |
-| ------------------------------------------------------- | ------------------------------------------------------------------------------ |
-| `src/main/app-lifecycle/window-manager.ts`              | `before-input-event` handler, guest JS injection, `console-message` forwarding |
-| `src/main/preload/system.ts`                            | `onBrowserTabShortcutKey` IPC bridge                                           |
-| `src/renderer/hooks/keyboard/useMainKeyboardHandler.ts` | IPC → blur + dispatch KeyboardEvent                                            |
-| `src/renderer/components/MainPanel/BrowserTabView.tsx`  | Focus-steal guard, scroll injection                                            |
-| `src/renderer/utils/tabHelpers`                         | Tab navigation with browser tab handling                                       |
+| File                                                         | Role                                                     |
+| ------------------------------------------------------------ | -------------------------------------------------------- |
+| `src/main/browser/browser-pages.ts`                          | Canonical page lifetime, frames, and ordered guest input |
+| `src/main/browser/browser-relay.ts`                          | Remote leases and validated frame/input requests         |
+| `src/main/app-lifecycle/guest-webview-security.ts`           | Guest hardening and shortcut forwarding                  |
+| `src/main/preload/system.ts`                                 | `onBrowserTabShortcutKey` IPC bridge                     |
+| `src/renderer/hooks/keyboard/useMainKeyboardHandler.ts`      | Forwarded shortcut dispatch                              |
+| `src/renderer/utils/browserPageView.ts`                      | Native presentation and local input handling             |
+| `src/renderer/components/MainPanel/BrowserTabView.tsx`       | Native browser controls and scroll observation           |
+| `src/renderer/components/MainPanel/RemoteBrowserTabView.tsx` | Lite frame presentation and input relay                  |
+| `src/renderer/utils/tabHelpers`                              | Unified tab navigation                                   |

@@ -9,11 +9,55 @@
  */
 import { describe, it, expect } from 'vitest';
 import {
+	toolActivityState,
 	describeToolActivity,
 	describeToolActivityStatus,
 } from '../../../renderer/utils/toolActivityLabel';
 
 describe('describeToolActivity', () => {
+	// Shapes from live grok 1.0.41 and agy 1.2.16 runs. Before these were
+	// mapped, the feed read "Used run_terminal_command" / "Ran" with no command.
+	describe('Grok and Antigravity tool shapes', () => {
+		it('labels Grok run_terminal_command and search_replace', () => {
+			expect(
+				describeToolActivity('run_terminal_command', { command: 'ls -la', description: 'List' })
+			).toEqual({ verb: 'Ran', target: 'ls -la', targetIsCode: true });
+			expect(
+				describeToolActivity('search_replace', {
+					file_path: '/w/hello.txt',
+					old_string: 'bravo',
+					new_string: 'BRAVO',
+				})
+			).toEqual({ verb: 'Edited', target: '/w/hello.txt', targetIsCode: true });
+		});
+
+		it("reads Antigravity's PascalCase parameters", () => {
+			expect(describeToolActivity('run_command', { CommandLine: 'false' })).toEqual({
+				verb: 'Ran',
+				target: 'false',
+				targetIsCode: true,
+			});
+			expect(describeToolActivity('view_file', { AbsolutePath: '/w/hello.txt' })).toEqual({
+				verb: 'Read',
+				target: '/w/hello.txt',
+				targetIsCode: true,
+			});
+			expect(describeToolActivity('write_to_file', { TargetFile: '/w/out.txt' })).toEqual({
+				verb: 'Wrote',
+				target: '/w/out.txt',
+				targetIsCode: true,
+			});
+			expect(describeToolActivity('replace_file_content', { TargetFile: '/w/a.ts' }).verb).toBe(
+				'Edited'
+			);
+			expect(describeToolActivity('find_by_name', { Pattern: '*.md' })).toEqual({
+				verb: 'Looked for files matching',
+				target: '*.md',
+				targetIsCode: true,
+			});
+		});
+	});
+
 	describe('file reads', () => {
 		it('labels Claude Code Read with the file path', () => {
 			expect(describeToolActivity('Read', { file_path: 'src/App.tsx' })).toEqual({
@@ -315,5 +359,51 @@ describe('describeToolActivityStatus', () => {
 		expect(describeToolActivityStatus(null)).toBe('running');
 		expect(describeToolActivityStatus('completed')).toBe('running');
 		expect(describeToolActivityStatus({ exitCode: Number.NaN })).toBe('running');
+	});
+});
+
+describe('toolActivityState (P10)', () => {
+	const output = 'x'.repeat(200_000);
+
+	it('keeps the input and the outcome fields and drops the output', () => {
+		const state = {
+			status: 'completed',
+			input: { command: 'npm test' },
+			exit_code: 1,
+			is_error: false,
+			output,
+			result: { stdout: output },
+		};
+		expect(toolActivityState(state)).toEqual({
+			status: 'completed',
+			input: { command: 'npm test' },
+			exit_code: 1,
+			is_error: false,
+		});
+	});
+
+	it('reads the same line and glyph as the whole state', () => {
+		const cases = [
+			['Bash', { status: 'completed', input: { command: 'npm test' }, exitCode: 2, output }],
+			['Read', { status: 'running', input: { file_path: '/p/src/a.ts' }, content: output }],
+			['Edit', { isError: true, input: { file_path: '/p/b.ts', old_string: output } }],
+		] as const;
+		for (const [tool, state] of cases) {
+			const kept = toolActivityState(state) as { input?: unknown };
+			expect(describeToolActivity(tool, kept.input)).toEqual(
+				describeToolActivity(tool, state.input)
+			);
+			expect(describeToolActivityStatus(kept)).toBe(describeToolActivityStatus(state));
+		}
+	});
+
+	it('caps a large input and answers undefined for a state that is not an object', () => {
+		const kept = toolActivityState({ input: { content: output } }) as {
+			input: { content: string };
+		};
+		expect(kept.input.content.length).toBeLessThan(5_000);
+		expect(toolActivityState(null)).toBeUndefined();
+		expect(toolActivityState('running')).toBeUndefined();
+		expect(toolActivityState([1])).toBeUndefined();
 	});
 });

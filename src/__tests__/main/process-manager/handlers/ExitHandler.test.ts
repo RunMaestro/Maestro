@@ -21,11 +21,15 @@ vi.mock('../../../../main/utils/logger', () => ({
 	},
 }));
 
-vi.mock('../../../../main/parsers/error-patterns', () => ({
+vi.mock('../../../../shared/maestro-lib/parsers/error-patterns', () => ({
+	getErrorPatterns: vi.fn(() => ({})),
+	matchErrorPattern: vi.fn(() => null),
 	matchSshErrorPattern: vi.fn(() => null),
+	stripJsonEventLines: vi.fn((text: string) => text),
+	isClaudeLimitNotice: vi.fn(() => false),
 }));
 
-vi.mock('../../../../main/parsers/usage-aggregator', () => ({
+vi.mock('../../../../shared/maestro-lib/parsers/usage-aggregator', () => ({
 	aggregateModelUsage: vi.fn(() => ({
 		inputTokens: 100,
 		outputTokens: 50,
@@ -50,6 +54,11 @@ vi.mock('../../../../main/stores/getters', () => ({
 	getSshRemoteById: vi.fn(() => null),
 }));
 
+const mockNoteSshExit = vi.fn();
+vi.mock('../../../../main/ssh-reachability', () => ({
+	noteSshExit: (...args: unknown[]) => mockNoteSshExit(...args),
+}));
+
 // For SSH-remote Copilot sessions the events file is read over SSH via
 // remote-fs. Mock the two read paths the shutdown reconciliation uses.
 // The Copilot shutdown wait is the one suspension point inside handleExit, so
@@ -70,21 +79,28 @@ vi.mock('../../../../main/utils/remote-fs', () => ({
 // ── Imports (after mocks) ──────────────────────────────────────────────────
 
 import { ExitHandler } from '../../../../main/process-manager/handlers/ExitHandler';
+import { StdoutHandler } from '../../../../main/process-manager/handlers/StdoutHandler';
+import { ClaudeOutputParser } from '../../../../main/parsers/claude-output-parser';
+import { CodexOutputParser } from '../../../../main/parsers/codex-output-parser';
 import {
 	nextSpawnGeneration,
 	resetSpawnGenerationsForTest,
 } from '../../../../main/process-manager/generation';
 import { DataBufferManager } from '../../../../main/process-manager/handlers/DataBufferManager';
 import { captureException } from '../../../../main/utils/sentry';
-import { matchSshErrorPattern } from '../../../../main/parsers/error-patterns';
+import { matchSshErrorPattern } from '../../../../shared/maestro-lib/parsers/error-patterns';
 import { getSshRemoteById } from '../../../../main/stores/getters';
 import { readFileRemote, readFileTailRemote } from '../../../../main/utils/remote-fs';
 import { waitForCopilotShutdown } from '../../../../main/process-manager/CopilotShutdownWaiter';
-
+import { cleanupTempFiles } from '../../../../main/process-manager/utils/imageUtils';
 const { waitForCopilotShutdown: actualWaitForCopilotShutdown } = await vi.importActual<
 	typeof import('../../../../main/process-manager/CopilotShutdownWaiter')
 >('../../../../main/process-manager/CopilotShutdownWaiter');
-import type { AgentError, ManagedProcess } from '../../../../main/process-manager/types';
+import type {
+	AgentError,
+	ManagedProcess,
+	TurnSettlement,
+} from '../../../../main/process-manager/types';
 import type { AgentOutputParser, ParsedEvent } from '../../../../main/parsers';
 
 // ── Helpers ────────────────────────────────────────────────────────────────
@@ -125,6 +141,7 @@ function createMockOutputParser(overrides: Partial<AgentOutputParser> = {}): Age
 		extractSlashCommands: vi.fn(() => null),
 		isResultMessage: vi.fn(() => false),
 		detectErrorFromLine: vi.fn(() => null),
+		detectErrorFromParsed: vi.fn(() => null),
 		detectErrorFromExit: vi.fn(() => null),
 		...overrides,
 	} as unknown as AgentOutputParser;
@@ -139,6 +156,7 @@ describe('ExitHandler', () => {
 	let exitHandler: ExitHandler;
 
 	beforeEach(() => {
+		vi.mocked(cleanupTempFiles).mockClear();
 		processes = new Map();
 		emitter = new EventEmitter();
 		bufferManager = new DataBufferManager(processes, emitter);
@@ -159,6 +177,94 @@ describe('ExitHandler', () => {
 	});
 
 	describe('stream-json jsonBuffer processing at exit', () => {
+		it.each([
+			{ streamedText: '', resultEmitted: false },
+			{ streamedText: 'The final answer.', resultEmitted: false },
+			{ streamedText: 'The final answer.', resultEmitted: true },
+		])(
+			'emits a trailing warning without changing answer handling: %j',
+			async ({ streamedText, resultEmitted }) => {
+				const proc = createMockProcess({
+					isStreamJsonMode: true,
+					toolType: 'codex',
+					jsonBuffer: JSON.stringify({
+						type: 'item.completed',
+						item: { type: 'error', message: 'Ignored setting' },
+					}),
+					outputParser: new CodexOutputParser(),
+					streamedText,
+					resultEmitted,
+				});
+				processes.set('test-session', proc);
+				const stderrSpy = vi.fn();
+				const dataSpy = vi.fn();
+				const thinkingSpy = vi.fn();
+				const errorSpy = vi.fn();
+				emitter.on('stderr', stderrSpy);
+				emitter.on('data', dataSpy);
+				emitter.on('thinking-chunk', thinkingSpy);
+				emitter.on('agent-error', errorSpy);
+
+				await exitHandler.handleExit('test-session', 0);
+
+				expect(stderrSpy).toHaveBeenCalledExactlyOnceWith(
+					'test-session',
+					'Codex warning: Ignored setting\n'
+				);
+				if (streamedText && !resultEmitted) {
+					expect(dataSpy).toHaveBeenCalledExactlyOnceWith('test-session', streamedText);
+				} else {
+					expect(dataSpy).not.toHaveBeenCalled();
+				}
+				expect(thinkingSpy).not.toHaveBeenCalled();
+				expect(errorSpy).not.toHaveBeenCalled();
+				expect(proc.errorEmitted).toBe(false);
+				expect(proc.resultEmitted).toBe(Boolean(streamedText));
+				expect(proc.streamedText).toBe(streamedText);
+				expect(proc.stderrBuffer).toBe('');
+				expect(proc.stdoutBuffer).toBe('');
+				expect(proc.jsonBuffer).toBe('');
+			}
+		);
+
+		it('still reports a nonzero exit after displaying a trailing warning', async () => {
+			const parser = new CodexOutputParser();
+			const detectExitSpy = vi.spyOn(parser, 'detectErrorFromExit');
+			const proc = createMockProcess({
+				isStreamJsonMode: true,
+				toolType: 'codex',
+				jsonBuffer: JSON.stringify({
+					type: 'item.completed',
+					item: { type: 'error', message: 'Optional integration is unavailable' },
+				}),
+				stderrBuffer: 'Underlying process diagnostic',
+				outputParser: parser,
+			});
+			processes.set('test-session', proc);
+			const stderrSpy = vi.fn();
+			const errorSpy = vi.fn();
+			const dataSpy = vi.fn();
+			emitter.on('stderr', stderrSpy);
+			emitter.on('agent-error', errorSpy);
+			emitter.on('data', dataSpy);
+
+			await exitHandler.handleExit('test-session', 1);
+
+			expect(stderrSpy).toHaveBeenCalledExactlyOnceWith(
+				'test-session',
+				'Codex warning: Optional integration is unavailable\n'
+			);
+			expect(detectExitSpy).toHaveBeenCalledWith(1, 'Underlying process diagnostic', '');
+			expect(errorSpy).toHaveBeenCalledExactlyOnceWith(
+				'test-session',
+				expect.objectContaining({ type: 'agent_crashed', message: 'Agent exited with code 1' })
+			);
+			expect(dataSpy).not.toHaveBeenCalled();
+			expect(proc.errorEmitted).toBe(true);
+			expect(proc.resultEmitted).toBe(false);
+			expect(proc.stderrBuffer).toBe('Underlying process diagnostic');
+		});
+
 		it('should process remaining jsonBuffer content as a result message', async () => {
 			const resultJson = '{"type":"result","result":"Auth Bug Fix","session_id":"abc"}';
 			const mockParser = createMockOutputParser({
@@ -186,6 +292,65 @@ describe('ExitHandler', () => {
 			expect(mockParser.parseJsonLine).toHaveBeenCalledWith(resultJson);
 			expect(mockParser.isResultMessage).toHaveBeenCalled();
 			expect(dataEvents).toContain('Auth Bug Fix');
+		});
+
+		it('hands the flushed line on as a parsed event when something is subscribed', async () => {
+			// The last line of a stream that ended without a newline never passes
+			// through StdoutHandler, so this is the only place it can be handed on.
+			const resultJson = '{"type":"result","result":"Auth Bug Fix","session_id":"abc"}';
+			const event = { type: 'result', text: 'Auth Bug Fix', sessionId: 'abc' };
+			const mockParser = createMockOutputParser({
+				parseJsonLine: vi.fn(() => event) as unknown as AgentOutputParser['parseJsonLine'],
+				isResultMessage: vi.fn(() => true) as unknown as AgentOutputParser['isResultMessage'],
+			});
+			processes.set(
+				'test-session',
+				createMockProcess({
+					isStreamJsonMode: true,
+					isBatchMode: true,
+					jsonBuffer: resultJson,
+					outputParser: mockParser,
+				})
+			);
+
+			const order: string[] = [];
+			const parsedEvents: unknown[][] = [];
+			emitter.on('parsed-event', (...args: unknown[]) => {
+				order.push('parsed-event');
+				parsedEvents.push(args);
+			});
+			emitter.on('exit', () => order.push('exit'));
+
+			await exitHandler.handleExit('test-session', 0);
+
+			expect(parsedEvents).toEqual([['test-session', event]]);
+			// Ahead of the exit, so the line belongs to the turn that printed it.
+			expect(order).toEqual(['parsed-event', 'exit']);
+		});
+
+		it('does not emit a parsed event for the flushed line while nobody is subscribed', async () => {
+			const mockParser = createMockOutputParser({
+				parseJsonLine: vi.fn(() => ({
+					type: 'result',
+					text: 'Auth Bug Fix',
+				})) as unknown as AgentOutputParser['parseJsonLine'],
+				isResultMessage: vi.fn(() => true) as unknown as AgentOutputParser['isResultMessage'],
+			});
+			processes.set(
+				'test-session',
+				createMockProcess({
+					isStreamJsonMode: true,
+					isBatchMode: true,
+					jsonBuffer: '{"type":"result","result":"Auth Bug Fix"}',
+					outputParser: mockParser,
+				})
+			);
+			const emitSpy = vi.spyOn(emitter, 'emit');
+
+			await exitHandler.handleExit('test-session', 0);
+
+			expect(emitSpy.mock.calls.filter((call) => call[0] === 'parsed-event')).toEqual([]);
+			expect(emitSpy.mock.calls.some((call) => call[0] === 'exit')).toBe(true);
 		});
 
 		it('emits an error, not data, when the trailing envelope reports a failure', async () => {
@@ -670,6 +835,29 @@ describe('ExitHandler', () => {
 			expect(proc.provisionalError).toBeUndefined();
 		});
 
+		// Output that reaches the renderer after an error reads as recovery and
+		// deletes the error card, so the partial answer has to go out first.
+		it('emits the partial answer before the held notice', async () => {
+			const proc = createMockProcess({
+				isStreamJsonMode: true,
+				outputParser: createMockOutputParser(),
+				provisionalError: heldError,
+				streamedText: 'partial answer',
+			});
+			processes.set('test-session', proc);
+
+			const order: string[] = [];
+			emitter.on('data', (_sid: string, data: string) => order.push(`data:${data}`));
+			emitter.on('agent-error', (_sid: string, error: AgentError) =>
+				order.push(`agent-error:${error.message}`)
+			);
+			emitter.on('exit', () => order.push('exit'));
+
+			await exitHandler.handleExit('test-session', 0);
+
+			expect(order).toEqual(['data:partial answer', 'agent-error:server_error', 'exit']);
+		});
+
 		it('drops a held notice when the user interrupted the turn', async () => {
 			const proc = createMockProcess({
 				isStreamJsonMode: true,
@@ -686,6 +874,48 @@ describe('ExitHandler', () => {
 
 			expect(onAgentError).not.toHaveBeenCalled();
 			expect(proc.provisionalError).toBeUndefined();
+		});
+
+		it('skips detectErrorFromExit and the SSH error match entirely when the user interrupted the turn', async () => {
+			// Regression test for the maestro-lib turn-contract migration:
+			// previously `interrupted` only suppressed the held provisional-
+			// error notice and the omp silent-exit override - detectErrorFromExit
+			// and the SSH pattern match ran regardless, so a stopped turn could
+			// still surface as a crash (e.g. opencode-output-parser flags exit
+			// code 0 with empty stdout and non-empty stderr, a shape a stop can
+			// produce). `interrupted` now suppresses the whole cascade.
+			const detectErrorFromExit = vi.fn(() => ({
+				type: 'agent_crashed' as const,
+				message: 'would have been reported as a crash',
+				recoverable: true,
+				agentId: 'claude-code',
+			}));
+			const mockedMatchSsh = vi.mocked(matchSshErrorPattern);
+			mockedMatchSsh.mockReturnValue({
+				type: 'agent_crashed',
+				message: 'would also have been reported as a crash',
+				recoverable: true,
+			});
+
+			const proc = createMockProcess({
+				interrupted: true,
+				outputParser: createMockOutputParser({ detectErrorFromExit }),
+				sshRemoteId: 'remote-1',
+				stderrBuffer: 'bash: opencode: command not found',
+			});
+			processes.set('test-session', proc);
+
+			const onAgentError = vi.fn();
+			emitter.on('agent-error', onAgentError);
+
+			await exitHandler.handleExit('test-session', 1);
+
+			expect(detectErrorFromExit).not.toHaveBeenCalled();
+			expect(mockedMatchSsh).not.toHaveBeenCalled();
+			expect(onAgentError).not.toHaveBeenCalled();
+			expect(proc.errorEmitted).toBe(false);
+
+			mockedMatchSsh.mockReset();
 		});
 
 		it('does not emit a held notice after an error was already emitted', async () => {
@@ -776,6 +1006,26 @@ describe('ExitHandler', () => {
 				return { shutdown: false } as never;
 			});
 		};
+
+		it('cleans only predecessor files after replacement during shutdown reconciliation, once', async () => {
+			const predecessor = registerPredecessor({ tempFiles: ['/tmp/old-prompt.md'] });
+			vi.mocked(waitForCopilotShutdown).mockImplementation(async () => {
+				// kill() releases the key before the replacement registers its generation.
+				processes.delete('test-session');
+				successor = createMockProcess({ pid: 4321, tempFiles: ['/tmp/new-prompt.md'] });
+				successor.spawnGeneration = nextSpawnGeneration('test-session');
+				processes.set('test-session', successor);
+				return 'timeout';
+			});
+
+			await exitHandler.handleExit('test-session', 143, predecessor);
+			await exitHandler.handleExit('test-session', 143, predecessor);
+
+			expect(cleanupTempFiles).toHaveBeenCalledExactlyOnceWith(['/tmp/old-prompt.md']);
+			expect(predecessor.tempFiles).toBeUndefined();
+			expect(successor!.tempFiles).toEqual(['/tmp/new-prompt.md']);
+			expect(processes.get('test-session')).toBe(successor);
+		});
 
 		it('suppresses the exit event and leaves the successor tracked', async () => {
 			registerPredecessor();
@@ -882,6 +1132,37 @@ describe('ExitHandler', () => {
 			expect(dataEvents).toContain('Partial response text');
 		});
 
+		// The fallback text is batched for 50ms while the exit error is not, so
+		// without a flush the error overtook it and the text then erased the error.
+		it('emits the fallback text before an error detected from the exit code', async () => {
+			const exitError: AgentError = {
+				type: 'agent_crashed',
+				message: 'Agent exited with code 3',
+				recoverable: true,
+				agentId: 'claude-code',
+				timestamp: 1,
+			};
+			const proc = createMockProcess({
+				isStreamJsonMode: true,
+				resultEmitted: false,
+				streamedText: 'Partial response text',
+				outputParser: createMockOutputParser({
+					detectErrorFromExit: vi.fn(() => exitError),
+				}),
+			});
+			processes.set('test-session', proc);
+
+			const order: string[] = [];
+			emitter.on('data', (_sid: string, data: string) => order.push(`data:${data}`));
+			emitter.on('agent-error', (_sid: string, error: AgentError) =>
+				order.push(`agent-error:${error.message}`)
+			);
+
+			await exitHandler.handleExit('test-session', 3);
+
+			expect(order).toEqual(['data:Partial response text', 'agent-error:Agent exited with code 3']);
+		});
+
 		it('should not emit streamedText when result was already emitted', async () => {
 			const proc = createMockProcess({
 				isStreamJsonMode: true,
@@ -948,6 +1229,194 @@ describe('ExitHandler', () => {
 			expect(replacementProcess.dataBuffer).toBe('new output');
 			expect(dataEvents).toEqual(['old tail']);
 			expect(exitEvents).toEqual([]);
+		});
+	});
+
+	describe('provider CLI that could not be started', () => {
+		function collectErrors(): AgentError[] {
+			const errors: AgentError[] = [];
+			emitter.on('agent-error', (_sid: string, err: AgentError) => errors.push(err));
+			return errors;
+		}
+
+		it('reports a spawn ENOENT as agent_not_installed, not a crash', () => {
+			processes.set('test-session', createMockProcess({ toolType: 'codex' }));
+			const errors = collectErrors();
+
+			const error = Object.assign(new Error('spawn codex ENOENT'), { code: 'ENOENT' });
+			exitHandler.handleError('test-session', error);
+
+			expect(errors).toHaveLength(1);
+			expect(errors[0].type).toBe('agent_not_installed');
+			expect(errors[0].message).toMatch(/^Codex CLI not installed/);
+			expect(errors[0].message).toContain('npm install -g @openai/codex');
+			expect(errors[0].agentId).toBe('codex');
+		});
+
+		it('keeps other spawn errors as agent_crashed', () => {
+			processes.set('test-session', createMockProcess({ toolType: 'codex' }));
+			const errors = collectErrors();
+
+			const error = Object.assign(new Error('spawn codex EACCES'), { code: 'EACCES' });
+			exitHandler.handleError('test-session', error);
+
+			expect(errors).toHaveLength(1);
+			expect(errors[0].type).toBe('agent_crashed');
+		});
+
+		it('reports exit 127 as agent_not_installed ahead of the parser fallback', async () => {
+			const detectErrorFromExit = vi.fn(() => ({
+				type: 'agent_crashed' as const,
+				message: 'Agent exited with code 127',
+				recoverable: true,
+				agentId: 'codex',
+				timestamp: Date.now(),
+			}));
+			processes.set(
+				'test-session',
+				createMockProcess({
+					toolType: 'codex',
+					command: 'codex',
+					stderrBuffer: 'zsh: command not found: codex',
+					outputParser: createMockOutputParser({ detectErrorFromExit }),
+				})
+			);
+			const errors = collectErrors();
+
+			await exitHandler.handleExit('test-session', 127);
+
+			expect(errors).toHaveLength(1);
+			expect(errors[0].type).toBe('agent_not_installed');
+			expect(detectErrorFromExit).not.toHaveBeenCalled();
+		});
+
+		it('raises no not-installed error for a turn the user stopped', async () => {
+			processes.set(
+				'test-session',
+				createMockProcess({
+					toolType: 'codex',
+					command: 'codex',
+					stderrBuffer: 'zsh: command not found: codex',
+					interrupted: true,
+				})
+			);
+			const errors = collectErrors();
+
+			await exitHandler.handleExit('test-session', 127);
+
+			expect(errors.some((e) => e.type === 'agent_not_installed')).toBe(false);
+		});
+
+		it('emits the not-installed error after flushing buffered output', async () => {
+			processes.set(
+				'test-session',
+				createMockProcess({
+					toolType: 'codex',
+					command: 'codex',
+					stderrBuffer: 'zsh: command not found: codex',
+				})
+			);
+			const order: string[] = [];
+			vi.spyOn(bufferManager, 'flushDataBuffer').mockImplementation(() => {
+				order.push('flush');
+			});
+			emitter.on('agent-error', () => order.push('error'));
+
+			await exitHandler.handleExit('test-session', 127);
+
+			expect(order.indexOf('flush')).toBeGreaterThanOrEqual(0);
+			expect(order.indexOf('flush')).toBeLessThan(order.indexOf('error'));
+		});
+
+		it('does not blame the provider when a child command is missing', async () => {
+			const detectErrorFromExit = vi.fn(() => null);
+			processes.set(
+				'test-session',
+				createMockProcess({
+					toolType: 'codex',
+					command: 'codex',
+					stderrBuffer: 'sh: 1: git: not found',
+					outputParser: createMockOutputParser({ detectErrorFromExit }),
+				})
+			);
+			const errors = collectErrors();
+
+			await exitHandler.handleExit('test-session', 127);
+
+			expect(errors.some((e) => e.type === 'agent_not_installed')).toBe(false);
+		});
+
+		it('reports the Windows "not recognized" wording as agent_not_installed', async () => {
+			processes.set(
+				'test-session',
+				createMockProcess({
+					toolType: 'codex',
+					command: 'codex.cmd',
+					stderrBuffer:
+						"'codex' is not recognized as an internal or external command, operable program or batch file.",
+				})
+			);
+			const errors = collectErrors();
+
+			await exitHandler.handleExit('test-session', 9009);
+
+			expect(errors).toHaveLength(1);
+			expect(errors[0].type).toBe('agent_not_installed');
+			expect(errors[0].message).toContain('npm install -g @openai/codex');
+		});
+
+		it('names the missing runtime when the shebang interpreter is not on PATH', async () => {
+			processes.set(
+				'test-session',
+				createMockProcess({
+					toolType: 'codex',
+					command: 'codex',
+					stderrBuffer: 'env: node: No such file or directory',
+				})
+			);
+			const errors = collectErrors();
+
+			await exitHandler.handleExit('test-session', 127);
+
+			expect(errors).toHaveLength(1);
+			expect(errors[0].type).toBe('agent_not_installed');
+			expect(errors[0].message).toMatch(/Node\.js/);
+		});
+
+		it('leaves an SSH remote to the SSH error bank', async () => {
+			vi.mocked(matchSshErrorPattern).mockReturnValue(null);
+			processes.set(
+				'test-session',
+				createMockProcess({
+					toolType: 'codex',
+					sshRemoteId: 'remote-1',
+					stderrBuffer: 'bash: codex: command not found',
+				})
+			);
+			const errors = collectErrors();
+
+			await exitHandler.handleExit('test-session', 127);
+
+			expect(errors.some((e) => e.type === 'agent_not_installed')).toBe(false);
+			vi.mocked(matchSshErrorPattern).mockReset();
+		});
+
+		it('does not classify an ordinary non-zero exit', async () => {
+			const detectErrorFromExit = vi.fn(() => null);
+			processes.set(
+				'test-session',
+				createMockProcess({
+					toolType: 'codex',
+					stderrBuffer: 'Error: something else went wrong',
+					outputParser: createMockOutputParser({ detectErrorFromExit }),
+				})
+			);
+			const errors = collectErrors();
+
+			await exitHandler.handleExit('test-session', 1);
+
+			expect(errors).toHaveLength(0);
+			expect(detectErrorFromExit).toHaveBeenCalled();
 		});
 	});
 
@@ -1022,6 +1491,174 @@ describe('ExitHandler', () => {
 			expect(errors).toHaveLength(1);
 
 			mockedMatchSsh.mockReset();
+		});
+	});
+
+	describe('SSH connection failure with no matching pattern (exit 255)', () => {
+		const tunnelStderr =
+			'tailcat Ping: context deadline exceeded\nConnection closed by UNKNOWN port 65535\n';
+
+		it('raises a network_error naming the remote instead of ending the turn silently', async () => {
+			vi.mocked(matchSshErrorPattern).mockReturnValue(null);
+			vi.mocked(getSshRemoteById).mockReturnValue({
+				id: 'remote-1',
+				name: 'pedtome',
+				host: 'pedtome-tailcat',
+			} as ReturnType<typeof getSshRemoteById>);
+
+			processes.set(
+				'test-session',
+				createMockProcess({ sshRemoteId: 'remote-1', stdoutBuffer: '', stderrBuffer: tunnelStderr })
+			);
+			const errors: Array<[string, Record<string, unknown>]> = [];
+			emitter.on('agent-error', (sid: string, err: Record<string, unknown>) =>
+				errors.push([sid, err])
+			);
+
+			await exitHandler.handleExit('test-session', 255);
+
+			expect(errors).toHaveLength(1);
+			expect(errors[0][1]).toMatchObject({
+				type: 'network_error',
+				recoverable: true,
+				sshRemoteId: 'remote-1',
+				message:
+					'Unable to connect to "pedtome" over SSH. tailcat Ping: context deadline exceeded; Connection closed by UNKNOWN port 65535',
+			});
+			expect(mockNoteSshExit).toHaveBeenCalledWith('remote-1', 255);
+
+			vi.mocked(getSshRemoteById).mockReturnValue(undefined as never);
+			vi.mocked(matchSshErrorPattern).mockReset();
+		});
+
+		it("routes the parser's generic exit-code crash to the SSH outage error", async () => {
+			// Every provider parser falls back to agent_crashed "Agent exited with
+			// code 255" for a bare non-zero exit. On an SSH run that fallback used to
+			// win, so the outage dialog and the availability retry never fired.
+			vi.mocked(matchSshErrorPattern).mockReturnValue(null);
+			vi.mocked(getSshRemoteById).mockReturnValue({
+				id: 'remote-1',
+				name: 'pedtome',
+				host: 'pedtome-tailcat',
+			} as ReturnType<typeof getSshRemoteById>);
+			const mockParser = createMockOutputParser({
+				detectErrorFromExit: vi.fn(() => ({
+					type: 'agent_crashed' as const,
+					message: 'Agent exited with code 255',
+					recoverable: true,
+					agentId: 'claude-code',
+					timestamp: Date.now(),
+				})),
+			});
+			processes.set(
+				'test-session',
+				createMockProcess({
+					sshRemoteId: 'remote-1',
+					outputParser: mockParser,
+					stdoutBuffer: '',
+					stderrBuffer: 'kex_exchange_identification: Connection closed by remote host\n',
+				})
+			);
+			const errors: Array<[string, Record<string, unknown>]> = [];
+			emitter.on('agent-error', (sid: string, err: Record<string, unknown>) =>
+				errors.push([sid, err])
+			);
+
+			await exitHandler.handleExit('test-session', 255);
+
+			expect(errors).toHaveLength(1);
+			expect(errors[0][1]).toMatchObject({
+				type: 'network_error',
+				recoverable: true,
+				sshRemoteId: 'remote-1',
+				message:
+					'Unable to connect to "pedtome" over SSH. kex_exchange_identification: Connection closed by remote host',
+			});
+
+			vi.mocked(getSshRemoteById).mockReturnValue(undefined as never);
+			vi.mocked(matchSshErrorPattern).mockReset();
+		});
+
+		it("keeps the parser's crash for a local run that exits 255", async () => {
+			const mockParser = createMockOutputParser({
+				detectErrorFromExit: vi.fn(() => ({
+					type: 'agent_crashed' as const,
+					message: 'Agent exited with code 255',
+					recoverable: true,
+					agentId: 'claude-code',
+					timestamp: Date.now(),
+				})),
+			});
+			processes.set(
+				'test-session',
+				createMockProcess({ outputParser: mockParser, stdoutBuffer: '', stderrBuffer: '' })
+			);
+			const errors: Array<[string, Record<string, unknown>]> = [];
+			emitter.on('agent-error', (sid: string, err: Record<string, unknown>) =>
+				errors.push([sid, err])
+			);
+
+			await exitHandler.handleExit('test-session', 255);
+
+			expect(errors).toHaveLength(1);
+			expect(errors[0][1]).toMatchObject({ type: 'agent_crashed' });
+		});
+
+		it("keeps the parser's crash for an SSH run that exits non-255", async () => {
+			// ssh passes the remote command's own exit status through, so only 255
+			// says the connection failed. Anything else is the agent's own crash.
+			vi.mocked(matchSshErrorPattern).mockReturnValue(null);
+			const mockParser = createMockOutputParser({
+				detectErrorFromExit: vi.fn(() => ({
+					type: 'agent_crashed' as const,
+					message: 'Agent exited with code 1',
+					recoverable: true,
+					agentId: 'claude-code',
+					timestamp: Date.now(),
+				})),
+			});
+			processes.set(
+				'test-session',
+				createMockProcess({
+					sshRemoteId: 'remote-1',
+					outputParser: mockParser,
+					stdoutBuffer: '',
+					stderrBuffer: '',
+				})
+			);
+			const errors: Array<[string, Record<string, unknown>]> = [];
+			emitter.on('agent-error', (sid: string, err: Record<string, unknown>) =>
+				errors.push([sid, err])
+			);
+
+			await exitHandler.handleExit('test-session', 1);
+
+			expect(errors).toHaveLength(1);
+			expect(errors[0][1]).toMatchObject({ type: 'agent_crashed', sshRemoteId: 'remote-1' });
+
+			vi.mocked(matchSshErrorPattern).mockReset();
+		});
+
+		it('stays quiet, and tells the tracker nothing, when the user stopped the turn', async () => {
+			vi.mocked(matchSshErrorPattern).mockReturnValue(null);
+			mockNoteSshExit.mockClear();
+			processes.set(
+				'test-session',
+				createMockProcess({
+					sshRemoteId: 'remote-1',
+					stdoutBuffer: '',
+					stderrBuffer: 'Killed by signal 15.',
+					interrupted: true,
+				})
+			);
+			const errors: unknown[] = [];
+			emitter.on('agent-error', (...args: unknown[]) => errors.push(args));
+
+			await exitHandler.handleExit('test-session', 255);
+
+			expect(errors).toHaveLength(0);
+			expect(mockNoteSshExit).not.toHaveBeenCalled();
+			vi.mocked(matchSshErrorPattern).mockReset();
 		});
 	});
 
@@ -1304,6 +1941,271 @@ describe('ExitHandler', () => {
 
 			expect(errors).toHaveLength(1);
 			expect(errors[0].message).toContain('code 1');
+		});
+	});
+
+	describe('exit event settlement argument', () => {
+		it.each(['\n', ''])(
+			'captures the final Claude result rather than an earlier failed investigation (delimiter: %j)',
+			async (delimiter) => {
+				const proc = createMockProcess({
+					isStreamJsonMode: true,
+					outputParser: new ClaudeOutputParser(),
+				});
+				processes.set('worker-ai-tab', proc);
+				const stdout = new StdoutHandler({ processes, emitter, bufferManager });
+				stdout.handleData(
+					'worker-ai-tab',
+					`${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'Build failed: investigating' }] } })}\n`
+				);
+				stdout.handleData(
+					'worker-ai-tab',
+					`${JSON.stringify({ type: 'result', subtype: 'success', result: 'Fixed the build. All checks pass.' })}${delimiter}`
+				);
+				const onExit = vi.fn();
+				emitter.on('exit', onExit);
+				await exitHandler.handleExit('worker-ai-tab', 0);
+				expect(onExit.mock.calls[0][3]).toEqual({
+					outcome: 'completed',
+					answerCaptured: true,
+					answerTail: 'Fixed the build. All checks pass.',
+				});
+			}
+		);
+
+		it('preserves full redacted native output without serializing it into the exit payload', async () => {
+			const answer =
+				'BEGIN-FULL\npassword=private-output-secret\n' + 'x'.repeat(20000) + 'END-FULL';
+			const proc = createMockProcess({
+				isStreamJsonMode: true,
+				resultEmitted: true,
+				streamedText: answer,
+				outputParser: createMockOutputParser(),
+			});
+			processes.set('worker-ai-tab', proc);
+			const onExit = vi.fn();
+			emitter.on('exit', onExit);
+			await exitHandler.handleExit('worker-ai-tab', 0);
+			const settlement = onExit.mock.calls[0][3];
+			expect(settlement.nativeAnswer).toContain('BEGIN-FULL');
+			expect(settlement.nativeAnswer).toContain('END-FULL');
+			expect(settlement.nativeAnswer).not.toContain('private-output-secret');
+			expect(settlement.answerTail).toHaveLength(4000);
+			expect(JSON.stringify(settlement)).not.toContain('BEGIN-FULL');
+			expect(Object.keys(settlement)).not.toContain('nativeAnswer');
+		});
+
+		it('redacts a secret whose label falls just before the stored tail boundary', async () => {
+			const secret = 'private-boundary-password';
+			const proc = createMockProcess({
+				isStreamJsonMode: true,
+				resultEmitted: true,
+				streamedText: `password=${secret}\n${' '.repeat(4000 - secret.length - 1)}`,
+				outputParser: createMockOutputParser(),
+			});
+			processes.set('worker-ai-tab', proc);
+			const onExit = vi.fn();
+			emitter.on('exit', onExit);
+			await exitHandler.handleExit('worker-ai-tab', 0);
+			expect(onExit.mock.calls[0][3].answerTail).not.toContain(secret);
+			expect(onExit.mock.calls[0][3].answerTail.length).toBeLessThanOrEqual(4000);
+		});
+
+		it('carries a bounded redacted final answer before the renderer transcript is available', async () => {
+			const proc = createMockProcess({
+				toolType: 'codex',
+				isStreamJsonMode: true,
+				resultEmitted: true,
+				streamedText: `${'preliminary '.repeat(500)}token=super-secret-value\nTask failed: done-when`,
+				outputParser: createMockOutputParser(),
+			});
+			processes.set('worker-ai-tab', proc);
+			const onExit = vi.fn();
+			emitter.on('exit', onExit);
+
+			await exitHandler.handleExit('worker-ai-tab', 0);
+
+			const settlement = onExit.mock.calls[0][3];
+			expect(settlement.answerTail).toContain('Task failed: done-when');
+			expect(settlement.answerTail).not.toContain('super-secret-value');
+			expect(settlement.answerTail.length).toBeLessThanOrEqual(4000);
+		});
+
+		it('emits completed-with-warning when result was emitted but process exited with code 1', async () => {
+			const mockParser = createMockOutputParser();
+			const proc = createMockProcess({
+				toolType: 'claude-code',
+				isStreamJsonMode: true,
+				resultEmitted: true,
+				streamedText: 'Final answer text',
+				outputParser: mockParser,
+			});
+			processes.set('test-session', proc);
+
+			let receivedSettlement: TurnSettlement | undefined;
+			emitter.on(
+				'exit',
+				(_sid: string, _code: number, _signal?: string, settlement?: TurnSettlement) => {
+					receivedSettlement = settlement;
+				}
+			);
+
+			await exitHandler.handleExit('test-session', 1);
+
+			expect(receivedSettlement).toEqual({
+				outcome: 'completed-with-warning',
+				answerCaptured: true,
+				answerTail: 'Final answer text',
+			});
+		});
+
+		it('emits completed-with-warning when batch mode JSON result was parsed followed by exit 1', async () => {
+			const batchResultJson = JSON.stringify({ result: 'Batch task finished' });
+			const proc = createMockProcess({
+				toolType: 'claude-code',
+				isBatchMode: true,
+				isStreamJsonMode: false,
+				jsonBuffer: batchResultJson,
+				outputParser: createMockOutputParser(),
+			});
+			processes.set('test-session', proc);
+
+			let receivedSettlement: TurnSettlement | undefined;
+			emitter.on(
+				'exit',
+				(_sid: string, _code: number, _signal?: string, settlement?: TurnSettlement) => {
+					receivedSettlement = settlement;
+				}
+			);
+
+			await exitHandler.handleExit('test-session', 1);
+
+			expect(receivedSettlement).toEqual({
+				outcome: 'completed-with-warning',
+				answerCaptured: true,
+				answerTail: 'Batch task finished',
+			});
+		});
+
+		it('emits interrupted when process was marked as interrupted', async () => {
+			const mockParser = createMockOutputParser();
+			const proc = createMockProcess({
+				toolType: 'claude-code',
+				isStreamJsonMode: true,
+				interrupted: true,
+				streamedText: 'partial answer',
+				outputParser: mockParser,
+			});
+			processes.set('test-session', proc);
+
+			let receivedSettlement: TurnSettlement | undefined;
+			emitter.on(
+				'exit',
+				(_sid: string, _code: number, _signal?: string, settlement?: TurnSettlement) => {
+					receivedSettlement = settlement;
+				}
+			);
+
+			await exitHandler.handleExit('test-session', 0);
+
+			expect(receivedSettlement).toEqual({
+				outcome: 'interrupted',
+				answerCaptured: true,
+			});
+		});
+
+		it('emits crashed when provider classifies an exit error', async () => {
+			const mockParser = createMockOutputParser({
+				detectErrorFromExit: vi.fn(() => ({
+					type: 'rate_limited',
+					message: 'Rate limit exceeded',
+					recoverable: true,
+					agentId: 'claude-code',
+				})) as unknown as AgentOutputParser['detectErrorFromExit'],
+			});
+			const proc = createMockProcess({
+				toolType: 'claude-code',
+				isStreamJsonMode: true,
+				outputParser: mockParser,
+			});
+			processes.set('test-session', proc);
+
+			let receivedSettlement: TurnSettlement | undefined;
+			emitter.on(
+				'exit',
+				(_sid: string, _code: number, _signal?: string, settlement?: TurnSettlement) => {
+					receivedSettlement = settlement;
+				}
+			);
+
+			await exitHandler.handleExit('test-session', 1);
+
+			expect(receivedSettlement).toEqual({
+				outcome: 'crashed',
+				answerCaptured: false,
+			});
+		});
+
+		it('emits crashed when errorEmitted was already set', async () => {
+			const mockParser = createMockOutputParser();
+			const proc = createMockProcess({
+				toolType: 'claude-code',
+				isStreamJsonMode: true,
+				errorEmitted: true,
+				streamedText: 'some partial output',
+				outputParser: mockParser,
+			});
+			processes.set('test-session', proc);
+
+			let receivedSettlement: TurnSettlement | undefined;
+			emitter.on(
+				'exit',
+				(_sid: string, _code: number, _signal?: string, settlement?: TurnSettlement) => {
+					receivedSettlement = settlement;
+				}
+			);
+
+			await exitHandler.handleExit('test-session', 1);
+
+			expect(receivedSettlement).toEqual({
+				outcome: 'crashed',
+				answerCaptured: true,
+			});
+		});
+
+		it('emits crashed with answerCaptured false on handleError', () => {
+			const proc = createMockProcess({ toolType: 'claude-code' });
+			processes.set('test-session', proc);
+
+			let receivedSettlement: TurnSettlement | undefined;
+			let receivedCode: number | undefined;
+			emitter.on(
+				'exit',
+				(_sid: string, code: number, _signal?: string, settlement?: TurnSettlement) => {
+					receivedCode = code;
+					receivedSettlement = settlement;
+				}
+			);
+
+			exitHandler.handleError('test-session', new Error('spawn failed'));
+
+			expect(receivedCode).toBe(1);
+			expect(receivedSettlement).toEqual({
+				outcome: 'crashed',
+				answerCaptured: false,
+			});
+		});
+
+		it('does not include settlement argument when no managed process exists', async () => {
+			let receivedArgs: unknown[] = [];
+			emitter.on('exit', (...args: unknown[]) => {
+				receivedArgs = args;
+			});
+
+			await exitHandler.handleExit('unknown-session', 0);
+
+			expect(receivedArgs).toEqual(['unknown-session', 0]);
+			expect(receivedArgs[3]).toBeUndefined();
 		});
 	});
 });

@@ -29,6 +29,7 @@ import {
 import type { Theme } from '../../../../shared/theme-types';
 
 import { createMockTheme } from '../../../helpers/mockTheme';
+import { WEB_CLIENT_MAX_BUFFERED_BYTES } from '../../../../main/web-server/services/socket-send';
 
 // Mock the logger
 vi.mock('../../../../main/utils/logger', () => ({
@@ -57,6 +58,10 @@ function createMockClient(
 		socket: {
 			readyState: options?.readyState ?? WebSocket.OPEN,
 			send: vi.fn(),
+			bufferedAmount: 0,
+			close: vi.fn(),
+			terminate: vi.fn(),
+			once: vi.fn(),
 		} as unknown as WebSocket,
 	};
 }
@@ -102,6 +107,53 @@ describe('BroadcastService', () => {
 		service = new BroadcastService();
 		clients = new Map();
 		service.setGetWebClientsCallback(() => clients);
+	});
+
+	it('disconnects only a backlogged peer, preserves replay, and keeps live output flowing', () => {
+		vi.useFakeTimers();
+		try {
+			const slow = createMockClient('slow');
+			const healthy = createMockClient('healthy');
+			Object.defineProperty(slow.socket, 'bufferedAmount', {
+				value: WEB_CLIENT_MAX_BUFFERED_BYTES,
+			});
+			clients.set(slow.id, slow);
+			clients.set(healthy.id, healthy);
+			service.broadcastToAll({ type: 'session_output', data: 'first' });
+			service.broadcastToAll({ type: 'session_output', data: 'second' });
+			expect(slow.socket.send).not.toHaveBeenCalled();
+			expect(slow.socket.close).toHaveBeenCalledWith(1013, expect.any(String));
+			expect(
+				vi.mocked(healthy.socket.send).mock.calls.map(([data]) => JSON.parse(String(data)).data)
+			).toEqual(['first', 'second']);
+			expect(
+				service.resumeBridgeClient(service.bridgeEpoch, 0)?.map((data) => JSON.parse(data).data)
+			).toEqual(['first', 'second']);
+			vi.advanceTimersByTime(1000);
+			expect(slow.socket.terminate).toHaveBeenCalledTimes(1);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('isolates a synchronous transport failure from healthy subscribers', () => {
+		vi.useFakeTimers();
+		try {
+			const broken = createMockClient('broken');
+			const healthy = createMockClient('healthy');
+			vi.mocked(broken.socket.send).mockImplementation(() => {
+				throw new Error('Socket failed');
+			});
+			clients.set(broken.id, broken);
+			clients.set(healthy.id, healthy);
+			service.broadcastToAll({ type: 'session_output', data: 'still running' });
+			expect(JSON.parse(String(vi.mocked(healthy.socket.send).mock.calls[0][0])).data).toBe(
+				'still running'
+			);
+		} finally {
+			vi.clearAllTimers();
+			vi.useRealTimers();
+		}
 	});
 
 	describe('Core Broadcasting', () => {
@@ -438,6 +490,27 @@ describe('BroadcastService', () => {
 			expect(dashboardClient.socket.send).toHaveBeenCalledTimes(1);
 			expect(sessionClient.socket.send).toHaveBeenCalledTimes(1);
 		});
+
+		it('keeps private interactions away from dashboards, other sessions, and revoked clients', () => {
+			const owner = createMockClient('owner', { subscribedSessionId: 'session-1' });
+			const other = createMockClient('other', { subscribedSessionId: 'session-2' });
+			const dashboard = createMockClient('dashboard');
+			const revoked = createMockClient('revoked', { subscribedSessionId: 'session-1' });
+			revoked.isAuthorized = () => false;
+			clients.set('owner', owner);
+			clients.set('other', other);
+			clients.set('dashboard', dashboard);
+			clients.set('revoked', revoked);
+
+			expect(service.broadcastToSubscribers('session-1', { type: 'private' })).toBe(true);
+			expect(owner.socket.send).toHaveBeenCalledTimes(1);
+			expect(other.socket.send).not.toHaveBeenCalled();
+			expect(dashboard.socket.send).not.toHaveBeenCalled();
+			expect(revoked.socket.send).not.toHaveBeenCalled();
+			expect(service.isClientSubscribed('owner', 'session-1')).toBe(true);
+			expect(service.isClientSubscribed('owner', 'session-2')).toBe(false);
+			expect(service.isClientSubscribed('revoked', 'session-1')).toBe(false);
+		});
 	});
 
 	describe('Concurrent Client Handling', () => {
@@ -559,6 +632,82 @@ describe('BroadcastService bridge resume (seq stamping + replay)', () => {
 			'for-a',
 			'for-b',
 		]);
+	});
+
+	// Parity M26: `queue_changed` (images inlined) went to every web client, a phone over the
+	// tunnel included, and into every browser's replay, though only a CLI-secret client reads it.
+	it('sends a CLI-only frame to the clients the CLI secret admitted, live and on replay (M26)', () => {
+		const browser = createMockClient('browser');
+		const cli = { ...createMockClient('cli'), cliAuthenticated: true };
+		clients.set('browser', browser);
+		clients.set('cli', cli);
+		service.broadcastToAll({ type: 'everyone' });
+		service.broadcastToCliClients({ type: 'queue_changed' });
+
+		const sent = (client: WebClientInfo) =>
+			(client.socket.send as any).mock.calls.map((call: any[]) => JSON.parse(call[0]).type);
+		expect(sent(browser)).toEqual(['everyone']);
+		expect(sent(cli)).toEqual(['everyone', 'queue_changed']);
+		const types = (frames: string[] | null) => frames?.map((f) => JSON.parse(f).type);
+		expect(types(service.resumeBridgeClient(service.bridgeEpoch, 0))).toEqual(['everyone']);
+		expect(types(service.resumeBridgeClient(service.bridgeEpoch, 0, undefined, true))).toEqual([
+			'everyone',
+			'queue_changed',
+		]);
+	});
+
+	// Parity M28: a client that reads queue changes gets the change frame, any other CLI client the
+	// whole one, live and on replay; a browser gets neither.
+	it('sends each queue frame to its audience of CLI clients only, live and on replay, and counts them (M28)', () => {
+		const browser = { ...createMockClient('browser'), readsQueueChanges: true };
+		const whole = { ...createMockClient('whole'), cliAuthenticated: true };
+		const changes = {
+			...createMockClient('changes'),
+			cliAuthenticated: true,
+			readsQueueChanges: true,
+		};
+		clients.set('browser', browser);
+		clients.set('whole', whole);
+		clients.set('changes', changes);
+		service.broadcastToCliClients({ type: 'whole_frame' }, 'whole-queue');
+		service.broadcastToCliClients({ type: 'changes_frame' }, 'queue-changes');
+
+		const sent = (client: WebClientInfo) =>
+			(client.socket.send as any).mock.calls.map((call: any[]) => JSON.parse(call[0]).type);
+		expect(sent(browser)).toEqual([]);
+		expect(sent(whole)).toEqual(['whole_frame']);
+		expect(sent(changes)).toEqual(['changes_frame']);
+		expect(service.getCliClientCounts()).toEqual({ 'queue-changes': 1, 'whole-queue': 1 });
+		const types = (frames: string[] | null) => frames?.map((f) => JSON.parse(f).type);
+		expect(types(service.resumeBridgeClient(service.bridgeEpoch, 0, undefined, true))).toEqual([
+			'whole_frame',
+		]);
+		expect(
+			types(service.resumeBridgeClient(service.bridgeEpoch, 0, undefined, true, true))
+		).toEqual(['changes_frame']);
+		expect(types(service.resumeBridgeClient(service.bridgeEpoch, 0))).toEqual([]);
+	});
+
+	it('keeps CLI-only frames out of a browser replay budget, so queue traffic never forces a browser reload (Greptile on #2160)', () => {
+		service.broadcastToAll({ type: 'before' });
+		// Far more CLI-only traffic than the browser replay could hold.
+		const big = 'x'.repeat(64 * 1024);
+		for (let index = 0; index < 2100; index++) {
+			service.broadcastToCliClients({ type: 'queue_changed', big });
+		}
+		service.broadcastToAll({ type: 'after' });
+
+		const types = (frames: string[] | null) => frames?.map((f) => JSON.parse(f).type);
+		expect(types(service.resumeBridgeClient(service.bridgeEpoch, 1))).toEqual(['after']);
+		// A CLI client that missed CLI-only frames its replay let go resyncs instead.
+		expect(service.resumeBridgeClient(service.bridgeEpoch, 1, undefined, true)).toBeNull();
+		const tail = service.resumeBridgeClient(
+			service.bridgeEpoch,
+			service.getBridgeSeq() - 2,
+			undefined,
+			true
+		);
+		expect(types(tail)).toEqual(['queue_changed', 'after']);
 	});
 
 	it('stamps tool events too, so one lost to a dropped socket is replayed rather than gone', () => {

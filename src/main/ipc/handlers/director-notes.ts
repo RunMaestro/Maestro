@@ -14,10 +14,15 @@ import { ipcMain, type BrowserWindow } from 'electron';
 import { logger } from '../../utils/logger';
 import { createSafeSend } from '../../utils/safe-send';
 import { HistoryEntry, HistoryEntryType, ToolType } from '../../../shared/types';
-import { MAX_ENTRIES_PER_SESSION, paginateEntries } from '../../../shared/history';
+import {
+	createHistorySearchMatcher,
+	paginateEntries,
+	resolveHistoryEntryLimit,
+} from '../../../shared/history';
 import type { PaginatedResult, GraphBucket } from '../../../shared/history';
 import { getHistoryManager } from '../../history-manager';
 import { getSessionsStore, getSettingsStore } from '../../stores';
+import { isAgentDormant } from '../../../shared/agentVisibility';
 import {
 	withIpcErrorLogging,
 	requireDependency,
@@ -28,6 +33,7 @@ import { buildDirectorNotesSynopsisPrompt } from '../../utils/director-notes-pro
 import { resolveSynopsisProvider } from '../../utils/director-notes-provider';
 import type { SynopsisProviderChoice } from '../../../shared/directorNotesProvider';
 import { getPrompt } from '../../prompt-manager';
+import { requireEncoreFeature } from '../../../shared/encoreFeatureDefaults';
 import {
 	looksLikeStructuredOutput,
 	parseDirectorNotesNarrative,
@@ -113,6 +119,19 @@ interface CorpusAgent {
 }
 
 /**
+ * The user's per-agent entry cap (`maxLogBuffer`).
+ *
+ * Every Director's Notes read is bounded by this one number: it is what the
+ * history file is trimmed to, so it is also how many Cue rows are worth
+ * fetching for an agent and the count at which an agent reads as full. A
+ * second, fixed cap here made an agent look truncated at 10,000 entries on a
+ * machine configured to keep 25,000.
+ */
+function historyEntryLimit(): number {
+	return resolveHistoryEntryLimit(getSettingsStore().get('maxLogBuffer'));
+}
+
+/**
  * How a corpus read picks up Cue runs, which no longer reach the JSONL files.
  *
  * Omitting `query` means "JSONL only" - the right call for the activity-graph
@@ -151,11 +170,12 @@ function foldCueRunsIntoCorpus(corpus: CorpusAgent[], cue: CueCorpusOptions): Co
 		scopes.push({ id: agent.sourceSessionId, name: agent.agentName });
 	}
 
+	const limit = historyEntryLimit();
 	const byId = new Map(corpus.map((agent) => [agent.sourceSessionId, agent]));
 	for (const scope of scopes) {
 		const rows = readCueEntries(cue.query, [scope], {
 			since: cue.since,
-			limit: MAX_ENTRIES_PER_SESSION,
+			limit,
 		});
 		if (rows.length === 0) continue;
 
@@ -173,7 +193,7 @@ function foldCueRunsIntoCorpus(corpus: CorpusAgent[], cue: CueCorpusOptions): Co
 			entries: mergeEntriesById([], rows),
 			// The row cap, not file retention, is what could have trimmed this
 			// one - but the effect on the count is the same: it is a floor.
-			canBeTruncated: rows.length >= MAX_ENTRIES_PER_SESSION,
+			canBeTruncated: rows.length >= limit,
 		};
 		byId.set(scope.id, agent);
 		corpus.push(agent);
@@ -195,7 +215,7 @@ async function loadUnifiedCorpus(
 	shared: SharedHistoryCollection,
 	cue: CueCorpusOptions = {}
 ): Promise<CorpusAgent[]> {
-	const sessionIds = await historyManager.listSessionsWithHistory();
+	const sessionIds = await listLiveSessionsWithHistory(historyManager);
 	// Parallel reads - independent files.
 	const sessionEntries = await Promise.all(sessionIds.map((sid) => historyManager.getEntries(sid)));
 
@@ -259,17 +279,49 @@ function countAgentsAndSessions(corpus: CorpusAgent[]): {
 }
 
 /**
- * Every session record in the store, loosely typed.
+ * Every stored session record that is not dormant, loosely typed.
  *
  * Both the display-name map and the Cue scope read the same list: an agent's
  * name and its directory live here and nowhere else, and a `cue_events` row
- * knows neither.
+ * knows neither. A dormant Pianola (flag off) is left out, so its runs never
+ * reach the notes.
  */
 function readSessionRecords(): Array<Record<string, unknown>> {
 	const stored = getSessionsStore().get('sessions', []) as unknown as Array<
 		Record<string, unknown>
 	>;
-	return stored.filter((s) => typeof s === 'object' && s !== null);
+	const encoreFeatures = getSettingsStore().get('encoreFeatures');
+	return stored.filter(
+		(s) => typeof s === 'object' && s !== null && !isAgentDormant(s, encoreFeatures)
+	);
+}
+
+/** Ids of agents that are stored but dormant (a Pianola whose flag is off). */
+function dormantAgentIds(): Set<string> {
+	const stored = getSessionsStore().get('sessions', []) as unknown as Array<
+		Record<string, unknown>
+	>;
+	const encoreFeatures = getSettingsStore().get('encoreFeatures');
+	const ids = new Set<string>();
+	for (const record of stored) {
+		if (!record || !isAgentDormant(record, encoreFeatures)) continue;
+		const id = sessionField(record, 'id');
+		if (id) ids.add(id);
+	}
+	return ids;
+}
+
+/**
+ * Every agent with a history file, minus dormant ones. A dormant agent's file
+ * is kept on disk (turning the flag back on restores it) but contributes
+ * nothing to Director's Notes while it sleeps.
+ */
+async function listLiveSessionsWithHistory(
+	historyManager: ReturnType<typeof getHistoryManager>
+): Promise<string[]> {
+	const sessionIds = await historyManager.listSessionsWithHistory();
+	const dormant = dormantAgentIds();
+	return dormant.size === 0 ? sessionIds : sessionIds.filter((sid) => !dormant.has(sid));
 }
 
 /**
@@ -346,6 +398,12 @@ export interface UnifiedHistoryOptions {
 	offset?: number;
 	/** Number of buckets for the activity graph (passed from frontend lookback config) */
 	graphBucketCount?: number;
+	/**
+	 * Text search, applied here BEFORE pagination so it covers the whole lookback
+	 * window. Filtering in the renderer only ever saw the one loaded page.
+	 * Blank or omitted means no search. `stats` stay unsearched (window totals).
+	 */
+	search?: string;
 }
 
 export interface UnifiedHistoryEntry extends HistoryEntry {
@@ -466,7 +524,7 @@ export interface RichAgentStat {
 	failureCount: number;
 	/**
 	 * True when RETENTION, not the lookback window, is what bounded this count:
-	 * the agent's history file sits at `MAX_ENTRIES_PER_SESSION` and its oldest
+	 * the agent's history file sits at the `maxLogBuffer` cap and its oldest
 	 * surviving entry is still inside the window, so older runs were already
 	 * evicted and the real total is unknown and larger. Without this, a busy
 	 * agent's bar silently pins to the cap and reads as an exact figure - two
@@ -570,7 +628,8 @@ export function registerDirectorNotesHandlers(deps: DirectorNotesHandlerDependen
 					graphBuckets?: GraphBucket[];
 				}
 			> => {
-				const { lookbackDays, filter, limit, offset, graphBucketCount } = options;
+				const { lookbackDays, filter, limit, offset, graphBucketCount, search } = options;
+				const matchesSearch = createHistorySearchMatcher(search);
 				const now = Date.now();
 				// lookbackDays <= 0 means "all time" - no cutoff
 				const cutoffTime = lookbackDays > 0 ? now - lookbackDays * 24 * 60 * 60 * 1000 : 0;
@@ -647,11 +706,13 @@ export function registerDirectorNotesHandlers(deps: DirectorNotesHandlerDependen
 						// Apply type filter for the result set
 						if (!entryPassesFilter(entry.type, filter ?? null)) continue;
 
-						allEntries.push({
+						const unified: UnifiedHistoryEntry = {
 							...entry,
 							sourceSessionId: agent.sourceSessionId,
 							agentName: agent.agentName,
-						});
+						};
+						if (matchesSearch && !matchesSearch(unified)) continue;
+						allEntries.push(unified);
 					}
 				}
 
@@ -729,7 +790,7 @@ export function registerDirectorNotesHandlers(deps: DirectorNotesHandlerDependen
 				// for is exactly the window the aggregate buckets.
 				const now = Date.now();
 				const cueSinceMs = lookbackMs !== null ? now - lookbackMs : undefined;
-				const sessionIds = await historyManager.listSessionsWithHistory();
+				const sessionIds = await listLiveSessionsWithHistory(historyManager);
 				const filePathsRaw = await Promise.all(
 					sessionIds.map((sid) => historyManager.getHistoryFilePath(sid))
 				);
@@ -936,6 +997,7 @@ export function registerDirectorNotesHandlers(deps: DirectorNotesHandlerDependen
 				let totalElapsedMs = 0;
 				let elapsedSampleCount = 0;
 				const perAgentMap = new Map<string, RichAgentStat>();
+				const entryLimit = historyEntryLimit();
 
 				for (const agent of corpus) {
 					const sid = agent.sourceSessionId;
@@ -984,7 +1046,7 @@ export function registerDirectorNotesHandlers(deps: DirectorNotesHandlerDependen
 					// A file at the cap whose tail predates the window is fine: the
 					// window did the trimming and the number is exact.
 					const agentStat = agent.canBeTruncated ? perAgentMap.get(sid) : undefined;
-					if (agentStat && entries.length >= MAX_ENTRIES_PER_SESSION) {
+					if (agentStat && entries.length >= entryLimit) {
 						const oldest = entries.reduce(
 							(min, e) => Math.min(min, e.timestamp),
 							Number.POSITIVE_INFINITY
@@ -1051,6 +1113,9 @@ export function registerDirectorNotesHandlers(deps: DirectorNotesHandlerDependen
 		withIpcErrorLogging(
 			handlerOpts('generateSynopsis'),
 			async (options: SynopsisOptions): Promise<SynopsisResult> => {
+				// Spawns a batch agent, so it is refused outright while Director's
+				// Notes is off (the CLI's WS path checks the same flag).
+				requireEncoreFeature(getSettingsStore(), 'directorNotes', 'DirectorNotesDisabled');
 				logger.info(
 					`Synopsis generation requested for ${options.lookbackDays} days via ${options.provider}`,
 					LOG_CONTEXT
@@ -1080,6 +1145,7 @@ export function registerDirectorNotesHandlers(deps: DirectorNotesHandlerDependen
 					basePrompt: getPrompt('director-notes'),
 					idealEndState: getConfiguredIdealEndState(),
 					sharedHistoryFile: await prepareSharedHistoryForSynopsis(cutoffTime),
+					excludeSessionIds: dormantAgentIds(),
 				});
 
 				if (!prompt) {

@@ -12,7 +12,7 @@ The command palette is your gateway to nearly every action in Maestro. Press `Cm
 
 ## System-Wide Hotkey (Summon Maestro)
 
-Configure a single OS-level hotkey that summons Maestro - bringing the window to the foreground and focusing it - from any application on macOS, Windows, or Linux. This is the only shortcut in Maestro that fires while the app is in the background; every other shortcut on this page is in-app.
+Configure a single OS-level hotkey that summons Maestro - bringing the window to the foreground and focusing it - from any application on macOS, Windows, or Linux. It and the [Quick Chat](#quick-chat-hotkey) hotkey are the only shortcuts in Maestro that fire while the app is in the background; every other shortcut on this page is in-app.
 
 **To configure:**
 
@@ -27,6 +27,14 @@ Tips and gotchas:
 - If the OS or another app already owns the combo, Maestro will surface a registration failure - pick a different binding.
 - `Meta` maps to **Cmd** on macOS and **Win** (Super) on Windows/Linux automatically.
 - The hotkey works even when Maestro is hidden, minimized, or behind other windows.
+
+## Quick Chat Hotkey
+
+[Quick Chat](./quick-chat) has its own system-wide hotkey, `Opt+Space` on macOS and `Alt+Space` on Windows and Linux by default. It opens a small floating chat window from any app, brings it to the front if it is behind another window, and closes it if it is in front. Change or clear it in **Settings -> Plugins -> Quick Chat -> Settings**.
+
+Inside the Quick Chat window: `Enter` sends, `Shift+Enter` adds a line, `Cmd+N` / `Ctrl+N` starts a new chat, `Cmd+O` / `Ctrl+O` opens the agent picker, `Cmd+T` / `Ctrl+T` opens the tab picker (where the next message goes), `Cmd+Y` / `Ctrl+Y` opens the recent chats to bring one back, `Cmd+S` / `Ctrl+S` keeps the chat as a tab (or makes it temporary again), `Cmd+P` / `Ctrl+P` pins the window on top (or unpins it), `Cmd+Shift+K` / `Ctrl+Shift+K` cycles the agent's thinking (hidden, shown while it works, kept), `Cmd+Shift+T` / `Ctrl+Shift+T` opens the chat as a tab in Maestro, `Cmd+=` / `Cmd+-` / `Cmd+0` (`Ctrl` off macOS) make the conversation text bigger, smaller, or back to normal, `Esc` closes the window (or, with the picker open, just the picker), `Cmd+W` / `Ctrl+W` closes the window even with the picker open, and ``Cmd+` `` / ``Cmd+Shift+` `` (macOS) switch between Quick Chat and the Maestro windows, leaving Quick Chat up. The [show Maestro hotkey](#system-wide-hotkey-summon-maestro) also closes Quick Chat on its way to the Maestro window.
+
+The two system-wide hotkeys cannot share a combo. If you set one to the other's combo, the second registration fails and Maestro tells you.
 
 ## Global Shortcuts
 
@@ -65,10 +73,14 @@ Tips and gotchas:
 | Maestro Symphony              | `Opt+Cmd+Y`             | `Alt+Ctrl+Y`              |
 | Director's Notes              | `Cmd+Shift+O`           | `Ctrl+Shift+O`            |
 | Maestro Cue                   | `Opt+Q`                 | `Alt+Q`                   |
+| Computer History              | `Ctrl+Cmd+H`            | `Ctrl+Win+H`              |
 | Show/Hide Concerto Stage      | `Opt+Cmd+C`             | `Alt+Ctrl+C`              |
 | Show/Hide All Cadenzas        | `Opt+Cmd+Shift+C`       | `Alt+Ctrl+Shift+C`        |
+| Show/Hide Throughput Gauge    | `Opt+Cmd+Shift+T`       | `Alt+Ctrl+Shift+T`        |
+| Prompt Links                  | `Opt+Cmd+Shift+L`       | `Alt+Ctrl+Shift+L`        |
 | Edit Image from Clipboard     | `Opt+Cmd+E`             | `Alt+Ctrl+E`              |
 | Forced Parallel Send          | `Cmd+Shift+Enter`       | `Ctrl+Shift+Enter`        |
+| Steer Running Turn            | `Opt+Cmd+Enter`         | `Alt+Ctrl+Enter`          |
 | Cycle Focus Areas             | `Tab`                   | `Tab`                     |
 | Cycle Focus Backwards         | `Shift+Tab`             | `Shift+Tab`               |
 
@@ -120,11 +132,54 @@ asking, and the on-disk-change banner is where that question belongs. Plain
 `Cmd+R` is reserved: Maestro blocks it so the window can never reload out from
 under a running agent.
 
+## File Editor
+
+These work while the File Preview editor (`Cmd+E` on a file) has focus. See
+[Editing Files](./file-editor) for everything the editor does.
+
+| Action                         | macOS                            | Windows/Linux                     |
+| ------------------------------ | -------------------------------- | --------------------------------- |
+| Save                           | `Cmd+S`                          | `Ctrl+S`                          |
+| Accept completion              | `Tab` or `Enter`                 | `Tab` or `Enter`                  |
+| Open completion list           | `Ctrl+Space`                     | `Ctrl+Space`                      |
+| Toggle comment                 | `Cmd+/`                          | `Ctrl+/`                          |
+| Add cursor at next occurrence  | `Cmd+D`                          | `Ctrl+D`                          |
+| Add a cursor                   | `Opt+Click`                      | `Alt+Click`                       |
+| Column (rectangular) selection | `Shift+Opt+Drag`                 | `Shift+Alt+Drag`                  |
+| Back to one cursor             | `Esc`                            | `Esc`                             |
+| Move line up / down            | `Opt+Up` / `Opt+Down`            | `Alt+Up` / `Alt+Down`             |
+| Duplicate line up / down       | `Shift+Opt+Up` / `Down`          | `Shift+Alt+Up` / `Down`           |
+| Indent / outdent selection     | `Tab` / `Shift+Tab`              | `Tab` / `Shift+Tab`               |
+| Find / replace                 | `Cmd+F`, then `Tab` to Replace   | `Ctrl+F`, then `Tab` to Replace   |
+| Replace current match          | `Enter` in the Replace field     | `Enter` in the Replace field      |
+| Replace all                    | `Cmd+Enter` in the Replace field | `Ctrl+Enter` in the Replace field |
+| Back to preview                | `Esc` or `Cmd+E`                 | `Esc` or `Ctrl+E`                 |
+
+`Cmd+/` is Show Shortcuts everywhere else; inside the editor it toggles a
+comment. `Cmd+[` and `Cmd+]` keep switching agents, so indent with `Tab` and
+`Shift+Tab` instead. With **Vim keybindings** on, `Esc` returns to Vim's normal
+mode, and `Cmd+E` leaves the editor.
+
+## Git Diff Review
+
+These work while the Git Diff viewer is open over an agent that can take a
+review. See [Reviewing Diffs](./diff-review).
+
+| Action                        | macOS                     | Windows/Linux             |
+| ----------------------------- | ------------------------- | ------------------------- |
+| Move the line cursor          | `Down` / `Up`             | `Down` / `Up`             |
+| Extend the line selection     | `Shift+Down` / `Shift+Up` | `Shift+Down` / `Shift+Up` |
+| Comment on the selected lines | `C`                       | `C`                       |
+| Save the comment              | `Cmd+Enter`               | `Ctrl+Enter`              |
+| Send the review               | `Cmd+Shift+Enter`         | `Ctrl+Shift+Enter`        |
+
 ## Group Chat
 
 A group chat has no tab strip, so the tab-cycle chord switches the right panel instead.
 
 Team Chat / Moderator Only switches how much of the room you read. Moderator Only hides the delegations the moderator sends to agents and the replies they send back, in both the transcript and the History tab, leaving just your own conversation with the moderator. Nothing stops or is deleted: the agents keep working and every message is still logged, so switching back shows the full record.
+
+The composer and queue chords work in a room as they do in an AI tab. **Steer Running Turn** (`Opt+Cmd+Enter` / `Alt+Ctrl+Enter`) types your draft into the round in progress, or, with an empty draft, the newest queued message. A draft the round cannot take is queued instead. **Edit Last Queued Message** (`Cmd+Shift+E` / `Ctrl+Shift+E`) opens the newest message in the room's queue. **Forced Parallel Send** has no room equivalent: the moderator takes one message at a time.
 
 | Action                       | macOS                          | Windows/Linux                    |
 | ---------------------------- | ------------------------------ | -------------------------------- |
@@ -149,6 +204,7 @@ These shortcuts work in AI Terminal mode and affect the current tab:
 | Toggle Read-Only Mode       | `Cmd+R`               | `Ctrl+R`              |
 | Toggle Show Thinking        | `Cmd+Shift+K`         | `Ctrl+Shift+K`        |
 | Toggle Tab Star             | `Cmd+Shift+S`         | `Ctrl+Shift+S`        |
+| Toggle Pinned Messages      | `Ctrl+Cmd+P`          | `Ctrl+Win+P`          |
 | Toggle Tab Unread           | `Cmd+Shift+U`         | `Ctrl+Shift+U`        |
 | Filter Unread Agents        | `Opt+U`               | `Alt+U`               |
 | Filter Unread Tabs          | `Cmd+U`               | `Ctrl+U`              |
@@ -158,6 +214,8 @@ These shortcuts work in AI Terminal mode and affect the current tab:
 | Open Image Carousel         | `Cmd+Y`               | `Ctrl+Y`              |
 | Open Image Organizer        | `Cmd+Shift+Y`         | `Ctrl+Shift+Y`        |
 | Open Prompt Composer        | `Cmd+Shift+P`         | `Ctrl+Shift+P`        |
+
+Inside a group chat, **Toggle Tab Unread** marks the room itself unread (or read) in the Left Bar. The dot stays until you open the room again.
 
 Toggle states are saved per-tab. See [Input Toggles](./general-usage#input-toggles) for details on configuring defaults.
 
@@ -173,38 +231,71 @@ If you scroll the tab strip away while the tab header still holds focus, the nex
 
 ## Tab Management Shortcuts
 
-| Action                    | macOS                   | Windows/Linux             |
-| ------------------------- | ----------------------- | ------------------------- |
-| New Tab                   | `Cmd+T`                 | `Ctrl+T`                  |
-| New Browser Tab           | `Cmd+B`                 | `Ctrl+B`                  |
-| New File Tab              | `Opt+N`                 | `Alt+N`                   |
-| New Terminal Tab          | `Ctrl+Shift+` + `` ` `` | `Ctrl+Shift+` + `` ` ``   |
-| Focus Browser Address Bar | `Cmd+L`                 | `Ctrl+L`                  |
-| Find in Browser Tab       | `Cmd+F`                 | `Ctrl+F`                  |
-| Focus Active Tab          | `Opt+Cmd+Up`            | `Alt+Ctrl+Up`             |
-| Snooze Tab                | `Opt+Cmd+S`             | `Alt+Ctrl+S`              |
-| Change Model and Effort   | `Opt+Cmd+.`             | `Alt+Ctrl+.`              |
-| Show Snoozed Tabs         | unassigned by default   | unassigned by default     |
-| Move Tab to First         | `Cmd+Opt+[`             | `Ctrl+Alt+[`              |
-| Move Tab to Last          | `Cmd+Opt+]`             | `Ctrl+Alt+]`              |
-| Close Tab                 | `Cmd+W`                 | `Ctrl+W`                  |
-| Close All Tabs            | `Cmd+Shift+W`           | `Ctrl+Shift+W`            |
-| Close Other Tabs          | `Opt+Cmd+W`             | `Alt+Ctrl+W`              |
-| Close Tabs to Left        | `Cmd+Shift+Opt+[`       | `Ctrl+Shift+Alt+[`        |
-| Close Tabs to Right       | `Cmd+Shift+Opt+]`       | `Ctrl+Shift+Alt+]`        |
-| Reopen Closed Tab         | `Cmd+Shift+T`           | `Ctrl+Shift+T`            |
-| Previous Tab              | `Cmd+Shift+[`           | `Ctrl+Shift+[`            |
-| Next Tab                  | `Cmd+Shift+]`           | `Ctrl+Shift+]`            |
-| Tab Switcher              | `Opt+Cmd+T`             | `Alt+Ctrl+T`              |
-| Rename Tab                | `Cmd+Shift+R`           | `Ctrl+Shift+R`            |
-| Go to Tab 1-9             | `Cmd+1` through `Cmd+9` | `Ctrl+1` through `Ctrl+9` |
-| Go to Last Tab            | `Cmd+0`                 | `Ctrl+0`                  |
+| Action                     | macOS                   | Windows/Linux             |
+| -------------------------- | ----------------------- | ------------------------- |
+| New Tab                    | `Cmd+T`                 | `Ctrl+T`                  |
+| New Browser Tab            | `Cmd+B`                 | `Ctrl+B`                  |
+| New File Tab               | `Opt+N`                 | `Alt+N`                   |
+| New Terminal Tab           | `Ctrl+Shift+` + `` ` `` | `Ctrl+Shift+` + `` ` ``   |
+| Focus Browser Address Bar  | `Cmd+L`                 | `Ctrl+L`                  |
+| Find in Browser Tab        | `Cmd+F`                 | `Ctrl+F`                  |
+| Toggle Browser Design Mode | `Cmd+Shift+C`           | `Ctrl+Shift+C`            |
+| Focus Active Tab           | `Opt+Cmd+Up`            | `Alt+Ctrl+Up`             |
+| Snooze Tab                 | `Opt+Cmd+S`             | `Alt+Ctrl+S`              |
+| Change Model and Effort    | `Opt+Cmd+.`             | `Alt+Ctrl+.`              |
+| Show Snoozed Tabs          | unassigned by default   | unassigned by default     |
+| Move Tab to First          | `Cmd+Opt+[`             | `Ctrl+Alt+[`              |
+| Move Tab to Last           | `Cmd+Opt+]`             | `Ctrl+Alt+]`              |
+| Close Tab                  | `Cmd+W`                 | `Ctrl+W`                  |
+| Close All Tabs             | `Cmd+Shift+W`           | `Ctrl+Shift+W`            |
+| Close Other Tabs           | `Opt+Cmd+W`             | `Alt+Ctrl+W`              |
+| Close Tabs to Left         | `Cmd+Shift+Opt+[`       | `Ctrl+Shift+Alt+[`        |
+| Close Tabs to Right        | `Cmd+Shift+Opt+]`       | `Ctrl+Shift+Alt+]`        |
+| Reopen Closed Tab          | `Cmd+Shift+T`           | `Ctrl+Shift+T`            |
+| Previous Tab               | `Cmd+Shift+[`           | `Ctrl+Shift+[`            |
+| Next Tab                   | `Cmd+Shift+]`           | `Ctrl+Shift+]`            |
+| Tab Switcher               | `Opt+Cmd+T`             | `Alt+Ctrl+T`              |
+| Rename Tab                 | `Cmd+Shift+R`           | `Ctrl+Shift+R`            |
+| Rename Tab Group           | unassigned by default   | unassigned by default     |
+| Go to Tab 1-9              | `Cmd+1` through `Cmd+9` | `Ctrl+1` through `Ctrl+9` |
+| Go to Last Tab             | `Cmd+0`                 | `Ctrl+0`                  |
 
 In a group chat there are no AI tabs, so `Cmd+Shift+[` / `Cmd+Shift+]` walk the
 Right Bar instead, switching between the Participants and History panels. The Right
 Bar opens if it was closed.
 
+Inside the **Change Model and Effort** console, `Cmd+R` / `Ctrl+R` re-reads the model list, so a model you just installed shows up without leaving the console. See [Changing a Tab's Model and Effort](./general-usage#changing-a-tabs-model-and-effort).
+
 **Focus Active Tab** presses twice: the first press centers and focuses the current tab header, the second walks backward through unread and draft tabs. See [Walking Unread and Draft Tabs](#walking-unread-and-draft-tabs).
+
+### Browser Design Mode
+
+These work while [Browser Design Mode](./browser-design-mode) is on in a browser tab. `Cmd+Shift+C` / `Ctrl+Shift+C` (in the table above) turns the mode itself on and off, and it stays on for that tab until you turn it off.
+
+| Action                                                   | macOS          | Windows/Linux  |
+| -------------------------------------------------------- | -------------- | -------------- |
+| Use the page; release to pick again                      | `Space` (hold) | `Space` (hold) |
+| Select the parent of the outlined element                | `Up arrow`     | `Up arrow`     |
+| Go back toward the element under the pointer             | `Down arrow`   | `Down arrow`   |
+| Pick the outlined element                                | `Enter`        | `Enter`        |
+| Cancel a drag, close the pick card, or leave Design Mode | `Esc`          | `Esc`          |
+
+While you hold `Space`, the page gets the pointer, so you can follow a link or open a menu without leaving Design Mode. `Space` in the pick card's note or on a focused button is an ordinary key.
+
+To pick a region instead of one element, drag a box over the page. Release to open the region's card, or press `Esc` before you release to cancel the drag.
+
+#### Pick Card
+
+These work in the note field of the card that opens when you pick an element or a region.
+
+| Action                                    | macOS         | Windows/Linux |
+| ----------------------------------------- | ------------- | ------------- |
+| Add to the message and go to the chat     | `Enter`       | `Enter`       |
+| Add to the message and keep picking       | `Cmd+Enter`   | `Ctrl+Enter`  |
+| Queue as its own message and keep picking | `Opt+Enter`   | `Alt+Enter`   |
+| New line in the note                      | `Shift+Enter` | `Shift+Enter` |
+
+A queued pick goes to the agent's [execution queue](./general-usage#message-queue) as a separate message and leaves your message box alone. The **Queue** button on the card does the same.
 
 ### Tab Switcher
 
@@ -339,41 +430,42 @@ When AI command mode proposes a command, the card owns the keyboard until you an
 | Move Run / Cancel  | `Left/Right Arrow` |
 | Take the selection | `Enter`            |
 
-## @ File Mentions (AI Terminal)
+## @ Mentions (AI Terminal & Group Chat)
 
-In AI mode, use `@` to reference files in your prompts:
+Use `@` in AI chat and Group Chat rooms to reference files or mention agents:
 
-| Action               | Key                                |
-| -------------------- | ---------------------------------- |
-| Open File Picker     | Type `@` followed by a search term |
-| Navigate Suggestions | `Up/Down Arrow`                    |
-| Select File          | `Tab` or `Enter`                   |
-| Close Dropdown       | `Esc`                              |
+| Action                    | Key                                                                           |
+| ------------------------- | ----------------------------------------------------------------------------- |
+| Open Mention Picker       | Type `@` followed by a search term                                            |
+| Navigate Suggestions      | `Up/Down Arrow`                                                               |
+| Select Suggestion         | `Tab` or `Enter`                                                              |
+| Complete @agent Reference | `Tab` (picker closed: completes single match, or reopens picker for multiple) |
+| Close Dropdown            | `Esc`                                                                         |
 
-**Example**: Type `@readme` to see matching files, then select to insert the file reference into your prompt. The AI will have context about the referenced file.
+**Example**: Type `@readme` to see matching files, or type `@backend` and press `Tab` to complete the agent mention into your prompt.
 
 ## Navigation & Search
 
-| Action                           | macOS                              | Windows/Linux                      |
-| -------------------------------- | ---------------------------------- | ---------------------------------- |
-| Navigate Agents                  | `Up/Down Arrow` while in sidebar   | `Up/Down Arrow` while in sidebar   |
-| Select Agent                     | `Enter` while in sidebar           | `Enter` while in sidebar           |
-| Filter Agents (in Left Panel)    | `Cmd+F`                            | `Ctrl+F`                           |
-| Navigate Files                   | `Up/Down Arrow` while in file tree | `Up/Down Arrow` while in file tree |
-| Preview Fonts (Settings)         | `Up/Down Arrow` on a font picker   | `Up/Down Arrow` on a font picker   |
-| Extend File Selection            | `Shift+Up/Down Arrow` in file tree | `Shift+Up/Down Arrow` in file tree |
-| Multi-select Files               | `Cmd+Click` / `Shift+Click`        | `Ctrl+Click` / `Shift+Click`       |
-| Filter Files (in Files tab)      | `Cmd+F`                            | `Ctrl+F`                           |
-| Filter History (in History tab)  | `Cmd+F`                            | `Ctrl+F`                           |
-| Jump to Entry Session (History)  | `Cmd+Enter` on selected entry      | `Ctrl+Enter` on selected entry     |
-| Search Output (in Main Window)   | `Cmd+F`                            | `Ctrl+F`                           |
-| Search Messages (All Agent Tabs) | `Opt+Cmd+F`                        | `Alt+Ctrl+F`                       |
-| Search System Logs               | `Cmd+F`                            | `Ctrl+F`                           |
-| Search Director's Notes          | `Cmd+F`                            | `Ctrl+F`                           |
-| Open File Preview                | `Enter` on selected file           | `Enter` on selected file           |
-| Navigate Queued Messages         | `Up/Down Arrow` in Execution Queue | `Up/Down Arrow` in Execution Queue |
-| Queued Message Actions           | `Enter` in Execution Queue         | `Enter` in Execution Queue         |
-| Close Preview/Filter/Modal       | `Esc`                              | `Esc`                              |
+| Action                              | macOS                              | Windows/Linux                      |
+| ----------------------------------- | ---------------------------------- | ---------------------------------- |
+| Navigate Agents                     | `Up/Down Arrow` while in sidebar   | `Up/Down Arrow` while in sidebar   |
+| Select Agent                        | `Enter` while in sidebar           | `Enter` while in sidebar           |
+| Filter Agents (in Left Panel)       | `Cmd+F`                            | `Ctrl+F`                           |
+| Navigate Files                      | `Up/Down Arrow` while in file tree | `Up/Down Arrow` while in file tree |
+| Preview Fonts (Settings)            | `Up/Down Arrow` on a font picker   | `Up/Down Arrow` on a font picker   |
+| Extend File Selection               | `Shift+Up/Down Arrow` in file tree | `Shift+Up/Down Arrow` in file tree |
+| Multi-select Files                  | `Cmd+Click` / `Shift+Click`        | `Ctrl+Click` / `Shift+Click`       |
+| Filter Files (in Files tab)         | `Cmd+F`                            | `Ctrl+F`                           |
+| Filter History (in History tab)     | `Cmd+F`                            | `Ctrl+F`                           |
+| Jump to Entry Session (History)     | `Cmd+Enter` on selected entry      | `Ctrl+Enter` on selected entry     |
+| Search Output (in Main Window)      | `Cmd+F`                            | `Ctrl+F`                           |
+| Search Messages (This Agent's Tabs) | `Opt+Cmd+F`                        | `Alt+Ctrl+F`                       |
+| Search System Logs                  | `Cmd+F`                            | `Ctrl+F`                           |
+| Search Director's Notes             | `Cmd+F`                            | `Ctrl+F`                           |
+| Open File Preview                   | `Enter` on selected file           | `Enter` on selected file           |
+| Navigate Queued Messages            | `Up/Down Arrow` in Execution Queue | `Up/Down Arrow` in Execution Queue |
+| Queued Message Actions              | `Enter` in Execution Queue         | `Enter` in Execution Queue         |
+| Close Preview/Filter/Modal          | `Esc`                              | `Esc`                              |
 
 ### Searching Message History
 
@@ -389,7 +481,7 @@ The Find bar highlights matches inline; `Enter` and `Shift+Enter` step through
 them. Cross-tab search opens a modal listing hits grouped by tab. Choosing one
 switches to that tab, scrolls to the message, flashes it, and seeds that tab's
 Find bar with the same query positioned on the match you picked. It is also in
-the command palette as "Search: Messages (All Agent Tabs)".
+the command palette as "Search: Messages (This Agent's Tabs)".
 
 See [Searching Message History](./general-usage#searching-message-history) for
 the full walkthrough.
@@ -445,6 +537,39 @@ The field list is focused on open, so these work without clicking first.
 | Leave the filter     | `Enter`               | `Enter`               |
 | Close row detail     | `Esc`                 | `Esc`                 |
 
+### SQLite Cell Editor
+
+Available while previewing a SQLite database with **Enable editing** on.
+Double-click a cell to open its editor.
+
+| Action               | macOS               | Windows/Linux        |
+| -------------------- | ------------------- | -------------------- |
+| Save the cell        | `Enter` or `Tab`    | `Enter` or `Tab`     |
+| Cancel the edit      | `Esc`               | `Esc`                |
+| Set the cell to NULL | `Opt+Cmd+Backspace` | `Alt+Ctrl+Backspace` |
+
+NULL and an empty string are different values. Clearing the text saves an empty
+string, and the empty box reads `empty string`. To store NULL, press the
+**NULL** button in the editor or the shortcut above; the box then reads a dimmed
+`NULL`. Typing, or pressing **NULL** again, turns NULL off.
+
+### SQLite Undo
+
+Available while previewing a SQLite database with **Enable editing** on, after
+the tab changed a cell, inserted a row, or deleted one.
+
+| Action               | macOS   | Windows/Linux |
+| -------------------- | ------- | ------------- |
+| Undo the last change | `Cmd+Z` | `Ctrl+Z`      |
+
+The shortcut works when the focus is not in a text field; inside the cell
+editor, the filter, or the SQL editor, `Cmd+Z` undoes typing as usual. The
+**Undo** button beside **Lock** does the same. Undo goes back one change only,
+and is refused if the row changed since (another tab, another program, or a
+trigger). A change whose triggers or foreign-key actions changed other rows
+reads **cannot undo**; the backup saved before the first change has the file as
+it was.
+
 ## Staged Images Organizer
 
 Opened with the expand button (⤢) beside the staged-image strip, with two or
@@ -464,6 +589,15 @@ organizer is open. They stop firing while the lightbox or the annotator is open
 on top of it.
 
 ## Usage Dashboard
+
+These keys move between the dashboard's tabs while it is open. See
+[Keyboard Navigation](./usage-dashboard#keyboard-navigation) for the keys that
+move between sections inside a tab.
+
+| Action       | macOS         | Windows/Linux  |
+| ------------ | ------------- | -------------- |
+| Previous tab | `Cmd+Shift+[` | `Ctrl+Shift+[` |
+| Next tab     | `Cmd+Shift+]` | `Ctrl+Shift+]` |
 
 The Agents and Groups tabs draw one tile per agent or group. The tile size is
 yours to set, and it is remembered across restarts. See
@@ -539,6 +673,31 @@ so the selection slides sideways instead of jumping to another branch's tip.
 `Home`/`End` and the page keys also stay on the current branch. Clicking a commit
 message selects it, the same as clicking its dot. The graph is built from every
 branch, so all of this reaches commits the List view does not hold.
+
+## Settings Search
+
+Type in the search box at the top of Settings to find a setting on any tab. The
+results are a filtered view of Settings: each matching section appears once,
+already open, and shows only the controls that match, so you change a setting
+right where you found it. **Show all** at the bottom of a section shows the rest
+of it. A match with nothing to change in place, such as the theme picker, is a
+row that opens its tab.
+
+Search matches inside words from three characters on. A shorter query, such as
+`gh` or `ai`, matches only a whole word in a setting's name or keywords.
+
+| Action                                | macOS        | Windows/Linux |
+| ------------------------------------- | ------------ | ------------- |
+| Focus the search box                  | `Cmd+F`      | `Ctrl+F`      |
+| Move from the search box into results | `Down Arrow` | `Down Arrow`  |
+| Move between controls                 | `Tab`        | `Tab`         |
+| Go to the top result on its tab       | `Enter`      | `Enter`       |
+| Back to the search box (from a row)   | `Esc`        | `Esc`         |
+| Clear the search                      | `Esc`        | `Esc`         |
+
+`Enter` in the search box goes to the top result's tab. Each section's header
+has a button that opens that section on its tab. Inside a section, `Esc` is
+left to the section's own controls.
 
 ## Maestro Prompts (Settings)
 
@@ -638,7 +797,7 @@ Most shortcuts can be remapped to fit your workflow:
 4. Press your desired key combination
 5. The new binding is saved immediately
 
-Some actions ship with **no** key assigned and read **Not set** instead of a combination - the media player controls and Open Leaderboard are current examples. They are dimmed, but they work exactly like any other row: click and record. Maestro leaves them unbound rather than claiming chords for actions most people reach through Quick Actions.
+Some actions ship with **no** key assigned and read **Not set** instead of a combination - the media player controls, Open Leaderboard, and Toggle In-App Toasts are current examples. They are dimmed, but they work exactly like any other row: click and record. Maestro leaves them unbound rather than claiming chords for actions most people reach through Quick Actions.
 
 ![Shortcuts Settings](./screenshots/shortcuts-settings.png)
 
@@ -666,7 +825,7 @@ When a default binding has to move to free a combo for a new action, Maestro mig
 
 | Action                    | Was              | Now            | Freed for                             |
 | ------------------------- | ---------------- | -------------- | ------------------------------------- |
-| Focus Active Tab          | `Opt+Cmd+F`      | `Opt+Cmd+Up`   | Search Messages (All Agent Tabs)      |
+| Focus Active Tab          | `Opt+Cmd+F`      | `Opt+Cmd+Up`   | Search Messages (This Agent's Tabs)   |
 | Move Agent to Group       | `Cmd+Shift+M`    | `Opt+Cmd+M`    | Open Memory Viewer                    |
 | Auto Run Expanded Preview | `Cmd+Shift+E`    | `Cmd+Shift+3`  | Edit Last Queued Message              |
 | Next Unread / Draft Tab   | `Cmd+Shift+Down` | `Opt+Cmd+Down` | Reserved by the OS (select-to-bottom) |

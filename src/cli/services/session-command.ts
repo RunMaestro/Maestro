@@ -5,7 +5,9 @@
 // non-zero on failure. Centralizing that here keeps the per-command files thin
 // and the behavior consistent across the whole CLI surface.
 
-import { withMaestroClient } from './maestro-client';
+import { UnsupportedCommandError, withMaestroClient } from './maestro-client';
+import { MaestroNotRunningError } from './maestro-not-running';
+import { ExitCode, exitCodeForError, exitWith } from '../exit-codes';
 import { resolveAgentId, readActiveAgentId } from './storage';
 import type { DesktopTabEntry } from '../../shared/desktopTabs';
 
@@ -20,11 +22,10 @@ export interface SimpleResult {
 }
 
 /** Send one command to the desktop and return the typed result. */
-export async function sendSimpleCommand(
-	payload: Record<string, unknown>,
-	responseType: string
-): Promise<SimpleResult> {
-	return withMaestroClient((client) => client.sendCommand<SimpleResult>(payload, responseType));
+export async function sendSimpleCommand<
+	T extends Pick<SimpleResult, 'success' | 'error'> = SimpleResult,
+>(payload: Record<string, unknown>, responseType: string): Promise<T> {
+	return withMaestroClient((client) => client.sendCommand<T>(payload, responseType));
 }
 
 /**
@@ -51,11 +52,96 @@ export function failCommand(message: string, json?: boolean): never {
 	return process.exit(1);
 }
 
+export interface NotRunningReportOptions {
+	/** Report as JSON. Verbs that only speak JSON pass `true`. */
+	json?: boolean;
+	/** Fields a verb's error envelope always carries (e.g. `{ type: 'error' }`). */
+	jsonExtra?: Record<string, unknown>;
+	/** Write the JSON to stderr, for verbs whose JSON errors already go there. */
+	stderrJson?: boolean;
+	/** Pretty-print the JSON, for verbs that already indent their output. */
+	indent?: number;
+}
+
+/**
+ * If `error` says the desktop app is absent, report it the ONE way every
+ * app-dependent verb does - the fixed message, `code: MAESTRO_NOT_RUNNING`,
+ * exit 3 - and exit. Otherwise return, so the caller's own handling runs
+ * exactly as before.
+ *
+ * Put it first in any catch that wraps a bridge call. The point is that a
+ * catch which re-words the error (`Failed to X: ${msg}`) or flattens it to a
+ * string loses the type, and then nothing downstream can map it to exit 3.
+ */
+export function exitIfMaestroNotRunning(
+	error: unknown,
+	options: NotRunningReportOptions = {}
+): void {
+	if (!(error instanceof MaestroNotRunningError)) return;
+	if (options.json) {
+		const payload = JSON.stringify(
+			{ ...options.jsonExtra, success: false, error: error.message, code: error.code },
+			null,
+			options.indent
+		);
+		if (options.stderrJson) console.error(payload);
+		else console.log(payload);
+	} else {
+		console.error(formatError(error.message));
+		console.error(error.hint);
+	}
+	exitWith(ExitCode.NotRunning);
+}
+
+/**
+ * Which peer, if any, left a bridge READ for the caller to answer from disk:
+ * `'app-not-running'` when nothing is serving the data directory, and
+ * `'headless-host'` when a `maestro-cli host` serves it but did not answer this
+ * message (an older host, or one whose Cue engine is not running).
+ *
+ * Everything else is `null` and must be reported, never masked by figures
+ * from disk: an old DESKTOP build that echoed (its fix is a restart), a
+ * timeout, a renderer that never answered, an error frame.
+ */
+export type DiskFallbackPeer = 'app-not-running' | 'headless-host';
+
+export function diskFallbackPeer(error: unknown): DiskFallbackPeer | null {
+	if (error instanceof MaestroNotRunningError) return 'app-not-running';
+	if (error instanceof UnsupportedCommandError && error.hostKind === 'headless') {
+		return 'headless-host';
+	}
+	return null;
+}
+
+/**
+ * Report any failure from a bridge call and exit with its typed code: exit 3
+ * for an absent app (via {@link exitIfMaestroNotRunning}), 4 for an old app
+ * build, 5 for a renderer that never answered, 1 otherwise.
+ */
+export function failFromError(error: unknown, json?: boolean): never {
+	exitIfMaestroNotRunning(error, { json });
+	const message = error instanceof Error ? error.message : String(error);
+	if (json) console.log(JSON.stringify({ success: false, error: message }));
+	else console.error(`Error: ${message}`);
+	return exitWith(exitCodeForError(error));
+}
+
 /** Report a `{ success }` result: success line, or error + exit(1) on failure. */
 export function reportResult(
 	result: SimpleResult,
-	options: { json?: boolean; successMessage: string; jsonExtra?: Record<string, unknown> }
+	options: {
+		json?: boolean;
+		successMessage: string;
+		jsonExtra?: Record<string, unknown>;
+		/** Commands returning a live snapshot preserve it on success and failure. */
+		jsonResult?: Record<string, unknown>;
+	}
 ): void {
+	if (options.json && options.jsonResult) {
+		console.log(JSON.stringify(options.jsonResult));
+		if (!result.success) process.exit(1);
+		return;
+	}
 	if (result.success) {
 		if (options.json) {
 			console.log(JSON.stringify({ success: true, ...options.jsonExtra }));
@@ -75,6 +161,24 @@ export function resolveAgentOrFail(agentId: string, json?: boolean): string {
 	} catch (error) {
 		return failCommand(error instanceof Error ? error.message : String(error), json);
 	}
+}
+
+/**
+ * The agent a verb acts on: `agentHint` (ID, prefix or name) when given, else
+ * the agent the desktop has selected. Not the first stored agent, which is
+ * what `resolveSessionId` falls back to: use this where acting on an agent the
+ * user is not looking at would do visible harm (a composer, the tab on screen).
+ *
+ * Throws when the hint resolves to nothing, or when there is no hint and the
+ * desktop never recorded a selection; `whose` finishes that message, as in
+ * `whose composer you mean`.
+ */
+export function resolveAgentOrActive(agentHint: string | undefined, whose: string): string {
+	const agentId = agentHint ? resolveAgentId(agentHint) : readActiveAgentId();
+	if (!agentId) {
+		throw new Error(`No active agent recorded. Pass --agent <id> to say ${whose}.`);
+	}
+	return agentId;
 }
 
 /**
@@ -110,12 +214,7 @@ export async function resolveTabEntry(tabId: string, agentHint?: string): Promis
 	const list = await listDesktopTabs();
 
 	if (tabId.trim().toLowerCase() === ACTIVE_TAB_KEYWORD) {
-		const agentId = agentHint ? resolveAgentId(agentHint) : readActiveAgentId();
-		if (!agentId) {
-			throw new Error(
-				'No active agent recorded. Pass --agent <id> to say whose active tab you mean.'
-			);
-		}
+		const agentId = resolveAgentOrActive(agentHint, 'whose active tab you mean');
 		const active = list.find((t) => t.agentId === agentId && t.active);
 		if (active) return active;
 		// An agent whose activeTabId points at a terminal / file tab has no active
@@ -123,9 +222,18 @@ export async function resolveTabEntry(tabId: string, agentHint?: string): Promis
 		throw new Error(`Agent ${agentId} has no active AI tab`);
 	}
 
-	const exact = list.find((s) => s.tabId === tabId);
+	return matchTabId(list, tabId, (entry) => entry.tabId);
+}
+
+/**
+ * Pick one tab by an exact id or a unique id prefix. Throws `Ambiguous tab ID` or
+ * `Tab not found`. The id rules every tab verb shares, for any tab list: the desktop's open tabs,
+ * or a Federation host's.
+ */
+export function matchTabId<T>(tabs: readonly T[], tabId: string, idOf: (tab: T) => string): T {
+	const exact = tabs.find((tab) => idOf(tab) === tabId);
 	if (exact) return exact;
-	const matches = list.filter((s) => s.tabId.startsWith(tabId));
+	const matches = tabs.filter((tab) => idOf(tab).startsWith(tabId));
 	if (matches.length === 1) return matches[0];
 	if (matches.length > 1) {
 		throw new Error(`Ambiguous tab ID '${tabId}' (${matches.length} matches)`);
@@ -166,6 +274,7 @@ export async function runAgentCommand(
 		const result = await sendSimpleCommand({ type, sessionId, ...extraPayload }, responseType);
 		reportResult(result, { json: options.json, successMessage, jsonExtra: { sessionId } });
 	} catch (error) {
+		exitIfMaestroNotRunning(error, options);
 		failCommand(error instanceof Error ? error.message : String(error), options.json);
 	}
 }

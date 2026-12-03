@@ -4,6 +4,7 @@ import { GhostIconButton } from '../ui/GhostIconButton';
 import { ProviderAvailabilityBar } from '../ui/ProviderAvailabilityBar';
 import { AgentConfigPanel } from '../shared/AgentConfigPanel';
 import { isBetaAgent } from '../../../shared/agentMetadata';
+import { CODEX_DEFAULT_TRANSPORT } from '../../../shared/codexTransport';
 import { isAdaptiveModeDefaultOn } from '../../../shared/agentConstants';
 import { buildMaestroUrl } from '../../utils/buildMaestroUrl';
 import { SUPPORTED_AGENTS } from './types';
@@ -47,6 +48,7 @@ export const AgentPickerGrid = React.memo(function AgentPickerGrid({
 	onEnvVarValueChange,
 	onEnvVarRemove,
 	onEnvVarAdd,
+	onEnvVarsReplace,
 	onConfigChange,
 	onConfigBlur,
 	onRefreshModels,
@@ -57,6 +59,10 @@ export const AgentPickerGrid = React.memo(function AgentPickerGrid({
 	onLoadDynamicOptionsForAgent,
 	codexAutoResetByAgent,
 	onCodexAutoResetChange,
+	codexTransportByAgent,
+	onCodexTransportChange,
+	harnessControlModeByAgent,
+	onHarnessControlModeChange,
 }: AgentPickerGridProps) {
 	return (
 		<div>
@@ -267,6 +273,9 @@ export const AgentPickerGrid = React.memo(function AgentPickerGrid({
 											onEnvVarAdd={() => {
 												onEnvVarAdd(agent.id);
 											}}
+											onEnvVarsReplace={(vars) => {
+												onEnvVarsReplace(agent.id, vars);
+											}}
 											onEnvVarsBlur={() => {
 												/* Saved on agent create */
 											}}
@@ -297,6 +306,18 @@ export const AgentPickerGrid = React.memo(function AgentPickerGrid({
 											onCodexAutoResetChange={
 												onCodexAutoResetChange
 													? (value) => onCodexAutoResetChange(agent.id, value)
+													: undefined
+											}
+											codexTransport={codexTransportByAgent?.[agent.id] ?? CODEX_DEFAULT_TRANSPORT}
+											onCodexTransportChange={
+												onCodexTransportChange
+													? (value) => onCodexTransportChange(agent.id, value)
+													: undefined
+											}
+											harnessControlMode={harnessControlModeByAgent?.[agent.id] ?? 'current'}
+											onHarnessControlModeChange={
+												onHarnessControlModeChange
+													? (value) => onHarnessControlModeChange(agent.id, value)
 													: undefined
 											}
 											maestroPMode={maestroPModeByAgent?.[agent.id] ?? 'dynamic'}

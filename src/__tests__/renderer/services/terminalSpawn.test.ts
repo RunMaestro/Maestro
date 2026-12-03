@@ -24,6 +24,11 @@ vi.stubGlobal('window', {
 import { spawnPtyForTab, isSpawnInFlight } from '../../../renderer/services/terminalSpawn';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import type { Session, TerminalTab } from '../../../renderer/types';
+import { AGENT_MODES, agentModeFields } from '../../helpers';
+import {
+	updateTerminalTabPid,
+	restartTerminalTab,
+} from '../../../renderer/utils/terminalTabHelpers';
 
 function session(overrides: Partial<Session> = {}): Session {
 	return { id: 'sess-1', cwd: '/repo', projectRoot: '/repo', ...overrides } as Session;
@@ -34,7 +39,7 @@ function tab(overrides: Partial<TerminalTab> = {}): TerminalTab {
 }
 
 let onPid: (tabId: string, pid: number) => void;
-let onSpawnFailure: (tabId: string, isPersistent: boolean, message: string) => void;
+let onSpawnFailure: (tabId: string, message: string) => void;
 
 beforeEach(() => {
 	vi.clearAllMocks();
@@ -45,6 +50,50 @@ beforeEach(() => {
 });
 
 describe('spawnPtyForTab', () => {
+	it('does not initialize an attached zero-PID terminal again after view remounts', async () => {
+		spawnTerminalTab.mockResolvedValue({ success: true, pid: 0 });
+		let current = { ...session(), terminalTabs: [tab({ startupCommand: 'npm run dev' })] };
+		const reportPid = (id: string, pid: number) => {
+			current = updateTerminalTabPid(current, id, pid) as typeof current;
+		};
+		await spawnPtyForTab({
+			session: current,
+			tab: current.terminalTabs[0],
+			onPid: reportPid,
+			onSpawnFailure,
+		});
+		for (let render = 0; render < 20; render++) {
+			await spawnPtyForTab({
+				session: current,
+				tab: current.terminalTabs[0],
+				onPid: reportPid,
+				onSpawnFailure,
+			});
+		}
+		expect(current.terminalTabs[0].ptyInitialized).toBe(true);
+		expect(current.terminalTabs[0].pid).toBe(0);
+		expect(spawnTerminalTab).toHaveBeenCalledTimes(1);
+		expect(write).toHaveBeenCalledTimes(1);
+		current = restartTerminalTab(current, 'tab-1') as typeof current;
+		await spawnPtyForTab({
+			session: current,
+			tab: current.terminalTabs[0],
+			onPid: reportPid,
+			onSpawnFailure,
+		});
+		expect(spawnTerminalTab).toHaveBeenCalledTimes(2);
+	});
+	it('never reruns the startup command when another client attaches to an existing host shell', async () => {
+		spawnTerminalTab.mockResolvedValue({ success: true, pid: 0, attached: true });
+		await spawnPtyForTab({
+			session: session(),
+			tab: tab({ startupCommand: 'npm run dev' }),
+			onPid,
+			onSpawnFailure,
+		});
+		expect(onPid).toHaveBeenCalledWith('tab-1', 0);
+		expect(write).not.toHaveBeenCalled();
+	});
 	it('spawns without any rendered terminal and reports the pid', async () => {
 		await spawnPtyForTab({ session: session(), tab: tab(), onPid, onSpawnFailure });
 
@@ -56,6 +105,17 @@ describe('spawnPtyForTab', () => {
 		});
 		expect(onPid).toHaveBeenCalledWith('tab-1', 4242);
 		expect(onSpawnFailure).not.toHaveBeenCalled();
+	});
+
+	it("names the owning agent in the shell's env, on top of the user's shell env", async () => {
+		useSettingsStore.setState({ shellEnvVars: { FOO: 'bar' } });
+		await spawnPtyForTab({ session: session(), tab: tab(), onPid, onSpawnFailure });
+
+		// `maestro-cli open-file` typed in this tab reads it to default `--agent`.
+		expect(spawnTerminalTab.mock.calls[0][0].shellEnvVars).toEqual({
+			FOO: 'bar',
+			MAESTRO_TERMINAL_AGENT_ID: 'sess-1',
+		});
 	});
 
 	it('runs a startup command once the shell is up', async () => {
@@ -114,16 +174,28 @@ describe('spawnPtyForTab', () => {
 		expect(ids).toEqual(['sess-1-terminal-tab-1', 'sess-2-terminal-tab-1']);
 	});
 
-	it('reports a failed spawn as non-persistent for a scratch tab', async () => {
-		spawnTerminalTab.mockResolvedValue({ success: false });
+	it.each(AGENT_MODES)(
+		'reports a failed spawn of a scratch tab the same way in a %s agent',
+		async (mode) => {
+			spawnTerminalTab.mockResolvedValue({ success: false });
 
-		await spawnPtyForTab({ session: session(), tab: tab(), onPid, onSpawnFailure });
+			await spawnPtyForTab({
+				session: session(agentModeFields(mode)),
+				tab: tab(),
+				onPid,
+				onSpawnFailure,
+			});
 
-		expect(onSpawnFailure).toHaveBeenCalledWith('tab-1', false, expect.stringContaining('shell'));
-		expect(onPid).not.toHaveBeenCalled();
-	});
+			// The caller keeps the tab for restart in every mode; only the message names the cause.
+			expect(onSpawnFailure).toHaveBeenCalledWith(
+				'tab-1',
+				mode === 'local' ? expect.stringContaining('shell') : expect.stringContaining('SSH')
+			);
+			expect(onPid).not.toHaveBeenCalled();
+		}
+	);
 
-	it('treats a startup-command tab as persistent so it is kept, not closed', async () => {
+	it('reports a failed startup-command tab the same way', async () => {
 		spawnTerminalTab.mockResolvedValue({ success: false });
 
 		await spawnPtyForTab({
@@ -133,20 +205,7 @@ describe('spawnPtyForTab', () => {
 			onSpawnFailure,
 		});
 
-		expect(onSpawnFailure).toHaveBeenCalledWith('tab-1', true, expect.any(String));
-	});
-
-	it('treats an SSH session tab as persistent and names SSH in the message', async () => {
-		spawnTerminalTab.mockResolvedValue({ success: false });
-
-		await spawnPtyForTab({
-			session: session({ sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' } as never }),
-			tab: tab(),
-			onPid,
-			onSpawnFailure,
-		});
-
-		expect(onSpawnFailure).toHaveBeenCalledWith('tab-1', true, expect.stringContaining('SSH'));
+		expect(onSpawnFailure).toHaveBeenCalledWith('tab-1', expect.any(String));
 	});
 
 	it('releases the in-flight guard when the spawn throws', async () => {
@@ -154,7 +213,7 @@ describe('spawnPtyForTab', () => {
 
 		await spawnPtyForTab({ session: session(), tab: tab(), onPid, onSpawnFailure });
 
-		expect(onSpawnFailure).toHaveBeenCalledWith('tab-1', false, 'boom');
+		expect(onSpawnFailure).toHaveBeenCalledWith('tab-1', 'boom');
 		// A stuck guard would make the tab unspawnable for the rest of the session.
 		expect(isSpawnInFlight('sess-1', 'tab-1')).toBe(false);
 	});

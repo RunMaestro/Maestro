@@ -5,9 +5,108 @@
  * don't report their context window size directly.
  */
 
-import type { ToolType } from '../types';
+import type { AITab, Session, ToolType } from '../types';
 import { COMBINED_CONTEXT_AGENTS, getContextWindowForAgent } from '../../shared/agentConstants';
+import {
+	effectiveAgentCustomEnvVars,
+	REMOTE_ACCOUNT_HOME_DIR,
+	resolveAgentAccountKey,
+} from '../../shared/providerProfiles';
 import { useAgentStore } from '../stores/agentStore';
+import { getHomeDir } from './homeDir';
+
+/** The model and account a Grok window lookup is scoped to. */
+export interface ContextWindowSelection {
+	model?: string | null;
+	accountKey?: string | null;
+}
+
+/**
+ * Provider-level (Settings -> Agents) Grok inputs: the env the agent falls back
+ * to when it has none of its own, and the configured model. Fetched off the hot
+ * path and re-read after `GROK_PROVIDER_INPUTS_TTL_MS`, so an edit in Settings
+ * reaches the gauge within that window rather than on the next app load.
+ */
+interface GrokProviderInputs {
+	env: Record<string, string> | undefined;
+	model: string | undefined;
+	fetchedAt: number;
+}
+const GROK_PROVIDER_INPUTS_TTL_MS = 30_000;
+let grokProviderInputs: GrokProviderInputs | undefined;
+let grokProviderInputsPending = false;
+
+function primeGrokProviderInputs(): void {
+	if (grokProviderInputsPending) return;
+	if (grokProviderInputs && Date.now() - grokProviderInputs.fetchedAt < GROK_PROVIDER_INPUTS_TTL_MS)
+		return;
+	const agents = typeof window !== 'undefined' ? window.maestro?.agents : undefined;
+	if (typeof agents?.getCustomEnvVars !== 'function' || typeof agents?.getConfig !== 'function')
+		return;
+	grokProviderInputsPending = true;
+	void Promise.all([agents.getCustomEnvVars('grok'), agents.getConfig('grok')])
+		.then(([env, config]) => {
+			const model = typeof config?.model === 'string' ? config.model.trim() : '';
+			grokProviderInputs = {
+				env: env ?? undefined,
+				model: model || undefined,
+				fetchedAt: Date.now(),
+			};
+		})
+		.catch(() => {
+			// Leave the previous inputs (or none): without them the selection stays
+			// unknown, which is the honest gauge, and the next turn retries.
+		})
+		.finally(() => {
+			grokProviderInputsPending = false;
+		});
+}
+
+/** @internal Test-only reset of the provider-level Grok input cache. */
+export function __resetGrokContextSelectionForTests(): void {
+	grokProviderInputs = undefined;
+	grokProviderInputsPending = false;
+}
+
+/**
+ * The model and account key a Grok tab's context window is looked up under, or
+ * `undefined` while that cannot be named yet (so the window stays `0`, unknown).
+ *
+ * Model: the tab's override, then the agent's, then the provider-level
+ * configured model; with none, the lookup falls back to the default an owned
+ * observation recorded for that account. Account: the same attribution the
+ * provider profiles use (`effectiveAgentCustomEnvVars` then
+ * `resolveAgentAccountKey`), never a second resolver.
+ *
+ * Synchronous for the per-turn usage path: the provider-level inputs are read
+ * from a cache primed here, and nothing is returned until that cache and
+ * `$HOME` have resolved, because a guessed default account could name another
+ * account's window. An agent whose turns run on an SSH remote (remote and
+ * hosted alike) names its account against the remote's home
+ * (`REMOTE_ACCOUNT_HOME_DIR`), the key `probeRemoteGrokContextWindows()` records
+ * that remote's catalog under; the caller looks it up in that remote's snapshot.
+ */
+export function resolveGrokContextSelection(
+	session: Pick<
+		Session,
+		'toolType' | 'customModel' | 'customEnvVars' | 'sessionSshRemoteConfig' | 'sshRemoteId'
+	>,
+	tab?: Pick<AITab, 'customModel'> | null
+): ContextWindowSelection | undefined {
+	if (session.toolType !== 'grok') return undefined;
+	primeGrokProviderInputs();
+	const provider = grokProviderInputs;
+	if (!provider) return undefined;
+	const runsOnRemote = Boolean(session.sessionSshRemoteConfig?.enabled || session.sshRemoteId);
+	const accountKey = resolveAgentAccountKey(
+		'grok',
+		effectiveAgentCustomEnvVars(session.customEnvVars, provider.env),
+		runsOnRemote ? REMOTE_ACCOUNT_HOME_DIR : getHomeDir()
+	);
+	if (!accountKey) return undefined;
+	const model = tab?.customModel?.trim() || session.customModel?.trim() || provider.model;
+	return { model: model || null, accountKey };
+}
 
 // Re-export for consumers that import from this module. The local import
 // was dropped on migration to `getContextWindowForAgent` - the re-export
@@ -114,6 +213,47 @@ export function calculateContextTokens(
 	);
 }
 
+/** Token fields a context gauge measures occupancy from. */
+export interface GaugeTokenStats {
+	inputTokens?: number;
+	outputTokens?: number;
+	cacheReadInputTokens?: number;
+	cacheCreationInputTokens?: number;
+}
+
+/**
+ * Pick the token fields a context GAUGE should measure from a stored usage record.
+ *
+ * A tab's top-level usage fields are not occupancy for Claude Code: its result
+ * message sums every internal API call of the turn, so a turn that made seven
+ * calls of ~75k input reports ~526k. The overflow guards in
+ * `estimateContextUsage` / `calculateContextDisplay` only catch that sum once it
+ * EXCEEDS the window, which a 200k window does within a few calls and a 1M
+ * window almost never does - so the sum was rendered as if it were the context
+ * size and climbed with every request (issue #1782). The parser attaches the
+ * LAST internal call's usage as `absoluteUsage`, and a single call's input is
+ * what was physically sent to the model, so that snapshot is the reading.
+ *
+ * Combined-context providers (Codex, Copilot) keep their top-level fields: the
+ * gauge has always read those for them, and Codex's snapshot is its CLI's
+ * running session total rather than one call's input. A record with no snapshot
+ * (older persisted tabs, providers that never attach one) also falls through to
+ * the top-level fields, where the overflow guards still apply.
+ *
+ * @param stats - Stored usage for a tab, optionally carrying an occupancy snapshot
+ * @param agentId - The agent identifier for agent-specific semantics
+ * @returns The token fields to hand to `calculateContextDisplay`
+ */
+export function resolveGaugeTokenStats(
+	stats: GaugeTokenStats & { absoluteUsage?: GaugeTokenStats },
+	agentId?: ToolType | string
+): GaugeTokenStats {
+	if (stats.absoluteUsage && !(agentId && COMBINED_CONTEXT_AGENTS.has(agentId as ToolType))) {
+		return stats.absoluteUsage;
+	}
+	return stats;
+}
+
 /**
  * Estimate context usage percentage when the agent doesn't provide it directly.
  * Uses agent-specific default context window sizes for accurate estimation.
@@ -147,7 +287,13 @@ export function estimateContextUsage(
 	 * key - otherwise SSH sessions fall back to the local snapshot and
 	 * then the static table, which can be wrong when remote models differ.
 	 */
-	sshRemoteId?: string
+	sshRemoteId?: string,
+	/**
+	 * The model and account the window is scoped to, for providers whose window
+	 * depends on both (Grok; see {@link resolveGrokContextSelection}). Without it
+	 * a Grok window stays unknown.
+	 */
+	selection?: ContextWindowSelection
 ): number | null {
 	// Calculate total context using agent-specific semantics
 	const totalContextTokens = calculateContextTokens(stats, agentId);
@@ -161,7 +307,8 @@ export function estimateContextUsage(
 			: agentId && agentId !== 'terminal'
 				? getContextWindowForAgent(
 						agentId,
-						useAgentStore.getState().getCapabilitySnapshot(agentId, sshRemoteId)
+						useAgentStore.getState().getCapabilitySnapshot(agentId, sshRemoteId),
+						selection
 					)
 				: 0;
 

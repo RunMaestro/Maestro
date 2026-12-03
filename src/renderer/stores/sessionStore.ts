@@ -14,7 +14,8 @@
  */
 
 import { create } from 'zustand';
-import type { Session, Group, LogEntry, AITab, FilePreviewTab, BrowserTab } from '../types';
+import type { Session, Group, LogEntry, AITab, FilePreviewTab } from '../types';
+import type { BrowserTab } from '../../shared/browserPage';
 import { generateId } from '../utils/ids';
 import { getActiveTab } from '../utils/tabHelpers';
 import { hasRunnableQueueItem } from '../utils/executionQueue';
@@ -24,9 +25,11 @@ import { useUIStore } from './uiStore';
 import {
 	normalizeGroupHierarchy,
 	removeGroupAndPromoteChildren,
+	setGroupCollapsed as updateGroupCollapsed,
 	setGroupParent as updateGroupParent,
 } from '../../shared/groupHierarchy';
 import { useContextTimelineStore } from './contextTimelineStore';
+import { prependMergedContext } from '../../shared/maestro-lib/turns/prompt';
 import { forgetContextTimelineCaptures } from '../services/contextTimelineHydration';
 
 // ============================================================================
@@ -37,6 +40,7 @@ export interface SessionStoreState {
 	// Core entities
 	sessions: Session[];
 	groups: Group[];
+	groupPersistenceBaseline: Group[];
 
 	// Active session
 	activeSessionId: string;
@@ -44,6 +48,9 @@ export interface SessionStoreState {
 	// Initialization
 	sessionsLoaded: boolean;
 	initialLoadComplete: boolean;
+
+	// Authoritative recovery retires state-event work from the previous inventory.
+	sessionReconciliationGeneration: number;
 	initialFileTreeReady: boolean;
 
 	// True only once the group registry has been READ back successfully. Group
@@ -126,6 +133,9 @@ export interface SessionStoreActions {
 	/** Move a group to the top level or below a valid root group. */
 	setGroupParent: (groupId: string, parentGroupId: string | undefined) => void;
 
+	/** Fold (`true`) or unfold (`false`) a group in the Left Bar. */
+	setGroupCollapsed: (id: string, collapsed: boolean) => void;
+
 	/** Toggle a group's collapsed state. */
 	toggleGroupCollapsed: (id: string) => void;
 
@@ -185,13 +195,15 @@ function resolve<T>(valOrFn: T | ((prev: T) => T), prev: T): T {
 // Store Implementation
 // ============================================================================
 
-export const useSessionStore = create<SessionStore>()((set) => ({
+export const useSessionStore = create<SessionStore>()((set, get) => ({
 	// --- State ---
 	sessions: [],
 	groups: [],
+	groupPersistenceBaseline: [],
 	activeSessionId: '',
 	sessionsLoaded: false,
 	initialLoadComplete: false,
+	sessionReconciliationGeneration: 0,
 	initialFileTreeReady: false,
 	groupsLoaded: false,
 	sessionsReadOk: false,
@@ -269,8 +281,9 @@ export const useSessionStore = create<SessionStore>()((set) => ({
 
 	hydrateActiveSessionId: (id) => set({ activeSessionId: id, cyclePosition: -1 }),
 
-	setActiveSessionIdInternal: (v) =>
-		set((s) => ({ activeSessionId: resolve(v, s.activeSessionId) })),
+	setActiveSessionIdInternal: (v) => {
+		set((s) => ({ activeSessionId: resolve(v, s.activeSessionId) }));
+	},
 
 	// Groups
 	setGroups: (v) =>
@@ -322,10 +335,16 @@ export const useSessionStore = create<SessionStore>()((set) => ({
 			return groups === s.groups ? s : { groups };
 		}),
 
-	toggleGroupCollapsed: (id) =>
-		set((s) => ({
-			groups: s.groups.map((g) => (g.id === id ? { ...g, collapsed: !g.collapsed } : g)),
-		})),
+	setGroupCollapsed: (id, collapsed) =>
+		set((s) => {
+			const groups = updateGroupCollapsed(s.groups, id, collapsed);
+			return groups === s.groups ? s : { groups };
+		}),
+
+	toggleGroupCollapsed: (id) => {
+		const group = get().groups.find((g) => g.id === id);
+		if (group) get().setGroupCollapsed(id, !group.collapsed);
+	},
 
 	// Initialization
 	setSessionsLoaded: (v) => set((s) => ({ sessionsLoaded: resolve(v, s.sessionsLoaded) })),
@@ -372,6 +391,11 @@ export const useSessionStore = create<SessionStore>()((set) => ({
 				...(logEntry.images && { images: logEntry.images }),
 				...(logEntry.delivered !== undefined && { delivered: logEntry.delivered }),
 				...('aiCommand' in logEntry && logEntry.aiCommand && { aiCommand: logEntry.aiCommand }),
+				// A queued command's card is written here (see agentStore). Its
+				// stamps have to survive, or a failed dispatch cannot take the card
+				// back out and nothing can tell which queued item the card is.
+				...(logEntry.queuedItemId && { queuedItemId: logEntry.queuedItemId }),
+				...(logEntry.forceParallel && { forceParallel: true }),
 			};
 
 			const newSessions = s.sessions.map((session) => {
@@ -424,6 +448,12 @@ export const selectSessionById =
 	(id: string) =>
 	(state: SessionStore): Session | undefined =>
 		state.sessions.find((s) => s.id === id);
+
+/** Logical agents that need a decision, matching the Pianola dashboard badge. */
+export const selectNeedsInputCount = (state: SessionStore): number =>
+	state.sessions.filter(
+		(session) => !session.isPianola && !session.parentSessionId && session.state === 'waiting_input'
+	).length;
 
 export const selectIsAnySessionBusy = (state: SessionStore): boolean =>
 	state.sessions.some((s) => s.state === 'busy');
@@ -558,5 +588,5 @@ export function takePendingMergedContext(sessionId: string, tabId: string, promp
 	const context = session?.aiTabs.find((t) => t.id === tabId)?.pendingMergedContext;
 	if (!context) return prompt;
 	updateAiTab(sessionId, tabId, (tab) => ({ ...tab, pendingMergedContext: undefined }));
-	return `${context}\n\n---\n\n${prompt}`;
+	return prependMergedContext(prompt, context);
 }

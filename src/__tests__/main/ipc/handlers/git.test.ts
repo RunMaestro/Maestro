@@ -16,6 +16,7 @@ import {
 } from '../../../../main/ipc/handlers/git/worktreeCreationMarks';
 import { captureException } from '../../../../main/utils/sentry';
 import path from 'path';
+import type { SshRemoteConfig } from '../../../../shared/types';
 
 // Mock electron's ipcMain
 vi.mock('electron', () => ({
@@ -36,7 +37,9 @@ vi.mock('../../../../main/utils/execFile', () => ({
 }));
 
 // Mock the SSH command builder (used by the streaming git:runCommand path)
-vi.mock('../../../../main/utils/ssh-command-builder', () => ({
+vi.mock('../../../../main/utils/ssh-command-builder', async (importOriginal) => ({
+	// The real execSshCommand runs the mocked execFileNoThrow.
+	...(await importOriginal<typeof import('../../../../main/utils/ssh-command-builder')>()),
 	buildSshCommand: vi.fn().mockResolvedValue({ command: 'ssh', args: ['host', 'git push'] }),
 }));
 
@@ -73,6 +76,10 @@ vi.mock('fs/promises', () => ({
 		access: vi.fn(),
 		readdir: vi.fn(),
 		rmdir: vi.fn(),
+		// stat: resolves by default so every scanned subdirectory looks like it
+		// carries a `.git` entry and the git-based classification below runs.
+		// Tests for the precheck itself reject for specific paths.
+		stat: vi.fn().mockResolvedValue({}),
 		// realpath: identity by default so symlink-resolution paths in scanWorktreeDirectory
 		// and the chokidar discovery validator behave like a no-op in tests. Individual
 		// tests can override this via vi.mocked(fs.realpath).mockResolvedValue(...) to
@@ -102,7 +109,7 @@ vi.mock('../../../../main/services/gitSettingsStore', () => ({
 }));
 
 // Mock getShellPath
-vi.mock('../../../../main/runtime/getShellPath', () => ({
+vi.mock('../../../../shared/maestro-lib/launch/getShellPath', () => ({
 	getShellPath: vi.fn().mockResolvedValue('/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin'),
 }));
 
@@ -110,6 +117,11 @@ vi.mock('../../../../main/runtime/getShellPath', () => ({
 vi.mock('../../../../main/utils/remote-git', () => ({
 	execGitRemote: vi.fn(),
 	execGit: vi.fn(),
+	execGitReadOnly: vi.fn(),
+	isGitTimeout: (result: { exitCode: number | string }) => result.exitCode === 'ETIMEDOUT',
+	listWorktreesRemote: vi.fn(),
+	resolveWorktreePathsRemote: vi.fn(),
+	resolveWorktreeAliasesRemote: vi.fn(),
 }));
 
 // The branch-switch guard has its own suite (branch-switch-guard.test.ts). Its
@@ -204,13 +216,21 @@ describe('Git IPC handlers', () => {
 
 		// Set up execGit mock to dispatch to local or remote
 		const remoteGit = await import('../../../../main/utils/remote-git');
-		vi.mocked(remoteGit.execGit).mockImplementation(async (args, localCwd, sshRemote) => {
+		const dispatchGit = async (
+			args: string[],
+			localCwd: string,
+			sshRemote?: SshRemoteConfig | null
+		) => {
 			if (sshRemote) {
 				return remoteGit.execGitRemote(args, { sshRemote, remoteCwd: localCwd });
 			} else {
 				return execFile.execFileNoThrow('git', args, localCwd);
 			}
-		});
+		};
+		vi.mocked(remoteGit.execGit).mockImplementation(dispatchGit);
+		// The read-only runner's own behaviour (locks flag, timeout,
+		// single-flight) is covered in remote-git.test.ts.
+		vi.mocked(remoteGit.execGitReadOnly).mockImplementation(dispatchGit);
 	});
 
 	afterEach(() => {
@@ -263,6 +283,75 @@ describe('Git IPC handlers', () => {
 			expect(handlers.size).toBe(expectedChannels.length);
 			for (const channel of expectedChannels) {
 				expect(handlers.has(channel)).toBe(true);
+			}
+		});
+	});
+
+	describe('background read-only polls (#1739)', () => {
+		const timedOut = {
+			stdout: '',
+			stderr: 'ETIMEDOUT: process timed out after 20000ms',
+			exitCode: 'ETIMEDOUT' as const,
+		};
+
+		it('routes status, numstat, branch and info through the read-only runner', async () => {
+			const remoteGit = await import('../../../../main/utils/remote-git');
+			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
+				stdout: '',
+				stderr: '',
+				exitCode: 0,
+			});
+
+			for (const channel of ['git:status', 'git:numstat', 'git:branch', 'git:info']) {
+				await handlers.get(channel)!({} as any, '/test/repo');
+			}
+
+			const readOnlyArgs = vi.mocked(remoteGit.execGitReadOnly).mock.calls.map((c) => c[0]);
+			expect(readOnlyArgs).toEqual(
+				expect.arrayContaining([
+					['status', '--porcelain'],
+					['diff', '--numstat'],
+					['rev-parse', '--abbrev-ref', 'HEAD'],
+					['remote', 'get-url', 'origin'],
+					['rev-list', '--left-right', '--count', '@{upstream}...HEAD'],
+				])
+			);
+			expect(remoteGit.execGit).not.toHaveBeenCalled();
+		});
+
+		it('marks a timed-out status, numstat or branch reply so it is not read as clean', async () => {
+			vi.mocked(execFile.execFileNoThrow).mockResolvedValue(timedOut);
+
+			for (const channel of ['git:status', 'git:numstat', 'git:branch']) {
+				const result = await handlers.get(channel)!({} as any, '/icloud/repo');
+				expect(result).toEqual({ stdout: '', stderr: timedOut.stderr, timedOut: true });
+			}
+		});
+
+		it('marks git:info when any one of its queries timed out', async () => {
+			vi.mocked(execFile.execFileNoThrow)
+				.mockResolvedValueOnce({ stdout: 'main\n', stderr: '', exitCode: 0 })
+				.mockResolvedValueOnce({ stdout: 'git@github.com:u/r.git\n', stderr: '', exitCode: 0 })
+				.mockResolvedValueOnce({ stdout: ' M a.ts\n', stderr: '', exitCode: 0 })
+				.mockResolvedValueOnce(timedOut);
+
+			const result = await handlers.get('git:info')!({} as any, '/icloud/repo');
+
+			expect(result).toEqual(
+				expect.objectContaining({ branch: 'main', ahead: 0, behind: 0, timedOut: true })
+			);
+		});
+
+		it('leaves timedOut off a reply git actually answered', async () => {
+			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
+				stdout: '',
+				stderr: '',
+				exitCode: 0,
+			});
+
+			for (const channel of ['git:status', 'git:numstat', 'git:branch', 'git:info']) {
+				const result = await handlers.get(channel)!({} as any, '/test/repo');
+				expect(result).not.toHaveProperty('timedOut');
 			}
 		});
 	});
@@ -387,13 +476,55 @@ index 1234567..abcdefg 100644
 
 			expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
 				'git',
-				['diff', 'specific.txt'],
+				['diff', '--', 'specific.txt'],
 				'/test/repo'
 			);
 			expect(result).toEqual({
 				stdout: fileDiff,
 				stderr: '',
 			});
+		});
+
+		// #19: the path is bridge-reachable. Before `--`, a path of
+		// `--output=<file>` made git write the diff to that file.
+		it.each(['--output=/tmp/x', '-notes.txt'])(
+			'passes a path that starts with "-" after "--" so git reads it as a path: %s',
+			async (file) => {
+				vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
+					stdout: '',
+					stderr: '',
+					exitCode: 0,
+				});
+
+				const handler = handlers.get('git:diff');
+				await handler!({} as any, '/test/repo', file);
+
+				expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
+					'git',
+					['diff', '--', file],
+					'/test/repo'
+				);
+			}
+		);
+
+		it('passes the path after "--" over SSH too', async () => {
+			const sshRemote = { id: 'ssh-remote-123', enabled: true, host: 'example.com' };
+			mockSettingsStore.get.mockReturnValue([sshRemote]);
+			const remoteGit = await import('../../../../main/utils/remote-git');
+			vi.mocked(remoteGit.execGitRemote).mockResolvedValue({
+				stdout: '',
+				stderr: '',
+				exitCode: 0,
+			});
+
+			const handler = handlers.get('git:diff');
+			await handler!({} as any, '/test/repo', '--output=/tmp/x', 'ssh-remote-123');
+
+			expect(remoteGit.execGitRemote).toHaveBeenCalledWith(['diff', '--', '--output=/tmp/x'], {
+				sshRemote,
+				remoteCwd: '/test/repo',
+			});
+			expect(execFile.execFileNoThrow).not.toHaveBeenCalled();
 		});
 
 		it('should return empty diff when no changes exist', async () => {
@@ -1351,6 +1482,29 @@ COMMIT_STARTdef987654321|Jane Smith|2024-01-14T09:00:00+00:00||Add feature
 			});
 		});
 
+		// MAESTRO-14Y: a pull or push started from a web-desktop browser reaches
+		// this handler through the bridge, whose synthetic event has no `sender`.
+		it('streams chunks to bridge clients when the invoker has no WebContents', async () => {
+			mockStreaming([['Fetching origin\n', 'stderr']], { exitCode: 0 });
+			mockBroadcastBridgeEvent.mockClear();
+
+			const handler = handlers.get('git:runCommand');
+			const result = await handler!(
+				{ senderFrame: null, frameId: -1, processId: -1, type: 'bridge' } as any,
+				{ runId: 'run-web', operation: 'pull', cwd: '/test/repo' }
+			);
+
+			expect(mockBroadcastBridgeEvent).toHaveBeenCalledWith('git:commandOutput', [
+				{ runId: 'run-web', stream: 'stderr', chunk: 'Fetching origin\n' },
+			]);
+			expect(result).toEqual({
+				success: true,
+				exitCode: 0,
+				cancelled: false,
+				error: undefined,
+			});
+		});
+
 		it('holds branch switches for a push, releases on failure, and skips fetch', async () => {
 			const release = vi.fn();
 			mockBeginRemoteSync.mockResolvedValue(release);
@@ -1544,7 +1698,78 @@ COMMIT_STARTdef987654321|Jane Smith|2024-01-14T09:00:00+00:00||Add feature
 		});
 	});
 
+	describe('git:switch', () => {
+		it('switches to a normal branch', async () => {
+			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
+				stdout: '',
+				stderr: "Switched to branch 'feature/x'\n",
+				exitCode: 0,
+			});
+
+			const handler = handlers.get('git:switch');
+			const result = await handler!({} as any, '/test/repo', 'feature/x');
+
+			expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
+				'git',
+				['switch', 'feature/x'],
+				'/test/repo'
+			);
+			expect(result).toEqual({
+				success: true,
+				stdout: '',
+				stderr: "Switched to branch 'feature/x'\n",
+			});
+		});
+
+		it.each(['--output=/tmp/x', '-c', '-'])(
+			'refuses %s, which git would read as an option, without running git',
+			async (branchName) => {
+				const handler = handlers.get('git:switch');
+				const result = await handler!({} as any, '/test/repo', branchName);
+
+				expect(result).toEqual({
+					success: false,
+					stdout: '',
+					stderr: `Invalid branch name: ${branchName} (it starts with "-", so git would read it as an option)`,
+				});
+				expect(execFile.execFileNoThrow).not.toHaveBeenCalled();
+			}
+		);
+
+		it('refuses a missing branch name without running git', async () => {
+			const handler = handlers.get('git:switch');
+			const result = await handler!({} as any, '/test/repo', undefined);
+
+			expect(result).toEqual({
+				success: false,
+				stdout: '',
+				stderr: 'Invalid branch name: expected a non-empty string',
+			});
+			expect(execFile.execFileNoThrow).not.toHaveBeenCalled();
+		});
+	});
+
 	describe('git:checkoutBranch', () => {
+		// #19: `git checkout -f` throws away local changes.
+		it.each([
+			['-f', false],
+			['--output=/tmp/x', false],
+			['-f', true],
+		] as const)(
+			'refuses %s (createTracking: %s) without running git or the switch guard',
+			async (branch, createTracking) => {
+				const handler = handlers.get('git:checkoutBranch');
+				const result = await handler!({} as any, '/test/repo', branch, createTracking);
+
+				expect(result).toEqual({
+					success: false,
+					error: `Invalid branch name: ${branch} (it starts with "-", so git would read it as an option)`,
+				});
+				expect(mockBranchSwitchBlocker).not.toHaveBeenCalled();
+				expect(execFile.execFileNoThrow).not.toHaveBeenCalled();
+			}
+		);
+
 		it('refuses without running git while the guard reports a blocker', async () => {
 			mockBranchSwitchBlocker.mockResolvedValue('A git push is running in this working tree.');
 
@@ -1937,6 +2162,39 @@ Date:   Wed Jan 17 09:00:00 2024 +0000
 				stderr: '',
 			});
 		});
+
+		// #19: `git show --output=<file>` writes the commit to that file.
+		it.each([undefined, 'ssh-remote-123'])(
+			'refuses a revision that starts with "-" without running git (sshRemoteId: %s)',
+			async (sshRemoteId) => {
+				mockSettingsStore.get.mockReturnValue([
+					{ id: 'ssh-remote-123', enabled: true, host: 'example.com' },
+				]);
+				const remoteGit = await import('../../../../main/utils/remote-git');
+
+				const handler = handlers.get('git:show');
+				const result = await handler!({} as any, '/test/repo', '--output=/tmp/x', sshRemoteId);
+
+				expect(result).toEqual({
+					stdout: '',
+					stderr:
+						'Invalid revision: --output=/tmp/x (it starts with "-", so git would read it as an option)',
+				});
+				expect(execFile.execFileNoThrow).not.toHaveBeenCalled();
+				expect(remoteGit.execGitRemote).not.toHaveBeenCalled();
+			}
+		);
+
+		it('refuses a missing revision without running git', async () => {
+			const handler = handlers.get('git:show');
+			const result = await handler!({} as any, '/test/repo', undefined);
+
+			expect(result).toEqual({
+				stdout: '',
+				stderr: 'Invalid revision: expected a non-empty string',
+			});
+			expect(execFile.execFileNoThrow).not.toHaveBeenCalled();
+		});
 	});
 
 	describe('git:showFile', () => {
@@ -2131,6 +2389,49 @@ export function Component() {
 				['show', 'HEAD:path with spaces/file (1).txt'],
 				'/test/repo'
 			);
+		});
+
+		// #19: the ref leads `<ref>:<path>`, so `--output=/tmp/x` as the ref made
+		// the whole argument `--output=/tmp/x:<path>` and git wrote a file there.
+		it.each(['notes.txt', 'logo.png'])(
+			'refuses a ref that starts with "-" without running git (%s)',
+			async (filePath) => {
+				const handler = handlers.get('git:showFile');
+				const result = await handler!({} as any, '/test/repo', '--output=/tmp/x', filePath);
+
+				expect(result).toEqual({
+					error:
+						'Invalid ref: --output=/tmp/x (it starts with "-", so git would read it as an option)',
+				});
+				expect(execFile.execFileNoThrow).not.toHaveBeenCalled();
+				expect(execFile.execFileBufferNoThrow).not.toHaveBeenCalled();
+			}
+		);
+
+		it('refuses an empty ref without running git', async () => {
+			const handler = handlers.get('git:showFile');
+			const result = await handler!({} as any, '/test/repo', '', 'notes.txt');
+
+			expect(result).toEqual({ error: 'Invalid ref: expected a non-empty string' });
+			expect(execFile.execFileNoThrow).not.toHaveBeenCalled();
+		});
+
+		it('reads a path that starts with "-" at a normal ref', async () => {
+			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
+				stdout: 'notes',
+				stderr: '',
+				exitCode: 0,
+			});
+
+			const handler = handlers.get('git:showFile');
+			const result = await handler!({} as any, '/test/repo', 'HEAD', '-notes.txt');
+
+			expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
+				'git',
+				['show', 'HEAD:-notes.txt'],
+				'/test/repo'
+			);
+			expect(result).toEqual({ content: 'notes' });
 		});
 	});
 
@@ -3702,6 +4003,140 @@ export function Component() {
 				error: 'Failed to create PR',
 			});
 		});
+		describe('on an SSH remote', () => {
+			const sshRemote = {
+				id: 'ssh-remote-123',
+				name: 'devbox',
+				enabled: true,
+				host: 'devbox.example.com',
+				port: 22,
+			};
+
+			beforeEach(() => {
+				mockSettingsStore.get.mockReturnValue([sshRemote]);
+			});
+
+			it('pushes and runs gh pr create on the remote, never locally', async () => {
+				const remoteGit = await import('../../../../main/utils/remote-git');
+				const sshCommandBuilder = await import('../../../../main/utils/ssh-command-builder');
+				vi.mocked(remoteGit.execGitRemote).mockResolvedValueOnce({
+					stdout: '',
+					stderr: '',
+					exitCode: 0,
+				});
+				vi.mocked(sshCommandBuilder.buildSshCommand).mockResolvedValueOnce({
+					command: 'ssh',
+					args: ['devbox.example.com', 'gh pr create'],
+				});
+				vi.mocked(execFile.execFileNoThrow).mockResolvedValueOnce({
+					stdout: 'https://github.com/user/repo/pull/7\n',
+					stderr: '',
+					exitCode: 0,
+				});
+
+				const handler = handlers.get('git:createPR');
+				const result = await handler!(
+					{} as any,
+					'/home/user/worktrees/repo/feature',
+					'main',
+					'Title',
+					'Body',
+					'/opt/homebrew/bin/gh',
+					'ssh-remote-123'
+				);
+
+				expect(remoteGit.execGitRemote).toHaveBeenCalledWith(['push', '-u', 'origin', 'HEAD'], {
+					sshRemote,
+					remoteCwd: '/home/user/worktrees/repo/feature',
+				});
+				expect(sshCommandBuilder.buildSshCommand).toHaveBeenCalledWith(sshRemote, {
+					command: 'gh',
+					args: ['pr', 'create', '--base', 'main', '--title', 'Title', '--body-file', '-'],
+					cwd: '/home/user/worktrees/repo/feature',
+				});
+				// The body goes through stdin so it never lands in the logged SSH command line
+				expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(1);
+				expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
+					'ssh',
+					['devbox.example.com', 'gh pr create'],
+					undefined,
+					{ input: 'Body' }
+				);
+				expect(result).toEqual({ success: true, prUrl: 'https://github.com/user/repo/pull/7' });
+			});
+
+			it('stops before gh when the remote push fails', async () => {
+				const remoteGit = await import('../../../../main/utils/remote-git');
+				vi.mocked(remoteGit.execGitRemote).mockResolvedValueOnce({
+					stdout: '',
+					stderr: 'rejected',
+					exitCode: 1,
+				});
+
+				const handler = handlers.get('git:createPR');
+				const result = await handler!(
+					{} as any,
+					'/home/user/worktrees/repo/feature',
+					'main',
+					'Title',
+					'Body',
+					undefined,
+					'ssh-remote-123'
+				);
+
+				expect(execFile.execFileNoThrow).not.toHaveBeenCalled();
+				expect(result).toEqual({ success: false, error: 'Failed to push branch: rejected' });
+			});
+
+			it('names the remote when gh is missing there', async () => {
+				const remoteGit = await import('../../../../main/utils/remote-git');
+				vi.mocked(remoteGit.execGitRemote).mockResolvedValueOnce({
+					stdout: '',
+					stderr: '',
+					exitCode: 0,
+				});
+				vi.mocked(execFile.execFileNoThrow).mockResolvedValueOnce({
+					stdout: '',
+					stderr: 'sh: 1: gh: command not found',
+					exitCode: 127,
+				});
+
+				const handler = handlers.get('git:createPR');
+				const result = await handler!(
+					{} as any,
+					'/home/user/worktrees/repo/feature',
+					'main',
+					'Title',
+					'Body',
+					undefined,
+					'ssh-remote-123'
+				);
+
+				expect(result).toEqual({
+					success: false,
+					error:
+						'GitHub CLI (gh) is not installed on devbox. Please install it there to create PRs.',
+				});
+			});
+
+			it('reports an unknown SSH remote without running anything', async () => {
+				const remoteGit = await import('../../../../main/utils/remote-git');
+				const handler = handlers.get('git:createPR');
+				const result = await handler!(
+					{} as any,
+					'/home/user/worktrees/repo/feature',
+					'main',
+					'Title',
+					'Body',
+					undefined,
+					'missing-remote'
+				);
+
+				expect(remoteGit.execGitRemote).not.toHaveBeenCalled();
+				expect(execFile.execFileNoThrow).not.toHaveBeenCalled();
+				expect(result).toEqual({ success: false, error: 'SSH remote not found: missing-remote' });
+			});
+		});
 	});
 
 	describe('git:checkGhCli', () => {
@@ -3711,6 +4146,62 @@ export function Component() {
 			vi.mocked(cliDetection.getCachedGhStatus).mockReturnValue(null);
 			// Reset resolveGhPath to return 'gh' by default
 			vi.mocked(cliDetection.resolveGhPath).mockResolvedValue('gh');
+		});
+
+		describe('with an SSH remote', () => {
+			const sshRemote = { id: 'ssh-remote-123', name: 'devbox', host: 'devbox.example.com' };
+
+			beforeEach(() => {
+				mockSettingsStore.get.mockReturnValue([sshRemote]);
+			});
+
+			it('runs both probes on the remote, where gh pr create runs', async () => {
+				const sshCommandBuilder = await import('../../../../main/utils/ssh-command-builder');
+				const cliDetection = await import('../../../../main/utils/cliDetection');
+				vi.mocked(sshCommandBuilder.buildSshCommand).mockResolvedValue({
+					command: 'ssh',
+					args: ['devbox.example.com', 'gh'],
+				});
+				vi.mocked(execFile.execFileNoThrow)
+					.mockResolvedValueOnce({ stdout: 'gh version 2.40.1', stderr: '', exitCode: 0 })
+					.mockResolvedValueOnce({ stdout: '', stderr: 'not logged in', exitCode: 1 });
+
+				const handler = handlers.get('git:checkGhCli');
+				const result = await handler!({} as any, undefined, 'ssh-remote-123');
+
+				expect(sshCommandBuilder.buildSshCommand).toHaveBeenCalledWith(sshRemote, {
+					command: 'gh',
+					args: ['--version'],
+				});
+				expect(sshCommandBuilder.buildSshCommand).toHaveBeenCalledWith(sshRemote, {
+					command: 'gh',
+					args: ['auth', 'status'],
+				});
+				expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(2);
+				expect(execFile.execFileNoThrow).not.toHaveBeenCalledWith(
+					'gh',
+					expect.anything(),
+					expect.anything(),
+					expect.anything()
+				);
+				// The one-slot cache holds the local verdict only.
+				expect(cliDetection.setCachedGhStatus).not.toHaveBeenCalled();
+				expect(result).toEqual({ installed: true, authenticated: false });
+			});
+
+			it('reads a remote without gh as not installed', async () => {
+				vi.mocked(execFile.execFileNoThrow).mockResolvedValueOnce({
+					stdout: '',
+					stderr: 'gh: command not found',
+					exitCode: 127,
+				});
+
+				const handler = handlers.get('git:checkGhCli');
+				const result = await handler!({} as any, undefined, 'ssh-remote-123');
+
+				expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(1);
+				expect(result).toEqual({ installed: false, authenticated: false });
+			});
 		});
 
 		it('should return installed: true and authenticated: true when gh is installed and authed', async () => {
@@ -3969,6 +4460,34 @@ export function Component() {
 	});
 
 	describe('git:getDefaultBranch', () => {
+		it('should detect the default branch on the SSH remote', async () => {
+			mockSettingsStore.get.mockReturnValue([
+				{
+					id: 'ssh-remote-123',
+					name: 'devbox',
+					enabled: true,
+					host: 'devbox.example.com',
+					port: 22,
+				},
+			]);
+			const remoteGit = await import('../../../../main/utils/remote-git');
+			vi.mocked(remoteGit.execGitRemote).mockResolvedValueOnce({
+				stdout: '* remote origin\n  HEAD branch: master\n',
+				stderr: '',
+				exitCode: 0,
+			});
+
+			const handler = handlers.get('git:getDefaultBranch');
+			const result = await handler!({} as any, '/home/dev/repo', 'ssh-remote-123');
+
+			expect(remoteGit.execGitRemote).toHaveBeenCalledWith(['remote', 'show', 'origin'], {
+				sshRemote: expect.objectContaining({ id: 'ssh-remote-123' }),
+				remoteCwd: '/home/dev/repo',
+			});
+			expect(execFile.execFileNoThrow).not.toHaveBeenCalled();
+			expect(result).toEqual({ success: true, branch: 'master' });
+		});
+
 		it('should return branch from remote when HEAD branch is available', async () => {
 			vi.mocked(execFile.execFileNoThrow).mockResolvedValueOnce({
 				// git remote show origin
@@ -4177,6 +4696,365 @@ export function Component() {
 	});
 
 	describe('git:listWorktrees', () => {
+		it('preserves the empty-list contract for legacy SSH callers on a Git failure', async () => {
+			mockSettingsStore.get.mockReturnValue([{ id: 'ssh-1', host: 'example.com', enabled: true }]);
+			const remoteGit = await import('../../../../main/utils/remote-git');
+			vi.mocked(remoteGit.listWorktreesRemote).mockResolvedValueOnce({
+				success: false,
+				error: 'not a git repository',
+			});
+			const result = await handlers.get('git:listWorktrees')!({} as any, '/not-a-repo', 'ssh-1');
+			expect(result).toEqual({ success: true, worktrees: [] });
+		});
+
+		it.each([false, true])(
+			'resolves migrated registry aliases together with saved paths and filters child metadata (prunable: %s)',
+			async (isPrunable) => {
+				const sshConfig = { id: 'ssh-1', host: 'example.com', enabled: true };
+				mockSettingsStore.get.mockReturnValue([sshConfig]);
+				const remoteGit = await import('../../../../main/utils/remote-git');
+				const saved = '/old-alias/review';
+				const alias = '/data/trees/group/review';
+				const missing = '/data/trees/group/removed';
+				const unresolved = '/data/trees/inaccessible/review';
+				const unsafe = '/data/trees/line\nfeed';
+				const worktrees = [
+					{ path: '/data/repo.git', head: '', branch: null, isBare: true },
+					{ path: alias, head: 'abc', branch: 'review', isBare: false },
+					{
+						path: missing,
+						head: 'def',
+						branch: 'removed',
+						isBare: false,
+						...(isPrunable ? { isPrunable: true } : {}),
+					},
+					{ path: unresolved, head: 'ghi', branch: 'unreadable', isBare: false },
+					{ path: unsafe, head: 'jkl', branch: 'unsafe', isBare: false },
+				];
+				vi.mocked(remoteGit.resolveWorktreePathsRemote).mockResolvedValueOnce({
+					success: true,
+					data: { resolvedCwd: '/data/repo', resolvedBasePath: '/data/trees' },
+				});
+				vi.mocked(remoteGit.listWorktreesRemote).mockResolvedValueOnce({
+					success: true,
+					data: worktrees,
+				});
+				vi.mocked(remoteGit.resolveWorktreeAliasesRemote).mockResolvedValueOnce({
+					success: true,
+					data: {
+						resolvedSessionPaths: {
+							[saved]: '/migrated-group/review',
+							[alias]: '/migrated-group/review',
+							[missing]: '/migrated-group/removed',
+						},
+						missingSessionPaths: [missing],
+						unresolvedSessionPaths: [unresolved, unsafe],
+					},
+				});
+
+				const result = await handlers.get('git:listWorktrees')!(
+					{} as any,
+					'~/repo',
+					'ssh-1',
+					'~/trees',
+					[saved, saved]
+				);
+
+				expect(remoteGit.resolveWorktreePathsRemote).toHaveBeenCalledWith(
+					'~/repo',
+					'~/trees',
+					sshConfig,
+					[]
+				);
+				expect(remoteGit.listWorktreesRemote).toHaveBeenCalledWith('/data/repo', sshConfig);
+				expect(remoteGit.resolveWorktreeAliasesRemote).toHaveBeenCalledWith(
+					[saved, alias, missing, unresolved, unsafe],
+					sshConfig
+				);
+				expect(result).toEqual({
+					success: true,
+					resolvedCwd: '/data/repo',
+					resolvedBasePath: '/data/trees',
+					resolvedSessionPaths: { [saved]: '/migrated-group/review' },
+					worktrees: [
+						worktrees[0],
+						{ ...worktrees[1], resolvedPath: '/migrated-group/review' },
+						{ ...worktrees[2], resolvedPath: '/migrated-group/removed', pathMissing: true },
+						{ ...worktrees[3], pathUnresolved: true },
+						{ ...worktrees[4], pathUnresolved: true },
+					],
+				});
+			}
+		);
+
+		it('withholds reconciliation metadata when the combined alias probe fails after a healthy registry read', async () => {
+			const sshConfig = { id: 'ssh-1', host: 'example.com', enabled: true };
+			mockSettingsStore.get.mockReturnValue([sshConfig]);
+			const remoteGit = await import('../../../../main/utils/remote-git');
+			vi.mocked(remoteGit.resolveWorktreePathsRemote).mockResolvedValueOnce({
+				success: true,
+				data: { resolvedCwd: '/data/repo', resolvedBasePath: '/data/trees' },
+			});
+			vi.mocked(remoteGit.listWorktreesRemote).mockResolvedValueOnce({
+				success: true,
+				data: [{ path: '/data/repo', head: 'abc', branch: 'main', isBare: false }],
+			});
+			vi.mocked(remoteGit.resolveWorktreeAliasesRemote).mockResolvedValueOnce({
+				success: false,
+				error: 'SSH connection timed out during alias probe',
+			});
+
+			const result = await handlers.get('git:listWorktrees')!(
+				{} as any,
+				'~/repo',
+				'ssh-1',
+				'~/trees',
+				['/old-alias/deleted']
+			);
+
+			expect(remoteGit.listWorktreesRemote).toHaveBeenCalled();
+			expect(result).toMatchObject({
+				success: false,
+				error: expect.stringContaining('SSH connection timed out during alias probe'),
+			});
+			expect(result).not.toHaveProperty('worktrees');
+			expect(result).not.toHaveProperty('missingSessionPaths');
+		});
+
+		it('forwards unresolved SSH aliases without withholding the healthy registry', async () => {
+			const sshConfig = { id: 'ssh-1', host: 'example.com', enabled: true };
+			mockSettingsStore.get.mockReturnValue([sshConfig]);
+			const remoteGit = await import('../../../../main/utils/remote-git');
+			const metadata = {
+				resolvedCwd: '/data/repo',
+				resolvedBasePath: '/data/trees',
+				unresolvedSessionPaths: ['/old-alias/unreadable'],
+			};
+			vi.mocked(remoteGit.resolveWorktreePathsRemote).mockResolvedValueOnce({
+				success: true,
+				data: metadata,
+			});
+			const worktrees = [
+				{ path: '/data/repo', head: 'abc', branch: 'main', isBare: false },
+				{ path: '/data/trees/live', head: 'def', branch: 'live', isBare: false },
+			];
+			vi.mocked(remoteGit.listWorktreesRemote).mockResolvedValueOnce({
+				success: true,
+				data: worktrees,
+			});
+			vi.mocked(remoteGit.resolveWorktreeAliasesRemote).mockResolvedValueOnce({
+				success: true,
+				data: {
+					resolvedSessionPaths: {
+						'/data/repo': '/data/repo',
+						'/data/trees/live': '/data/trees/live',
+					},
+					unresolvedSessionPaths: metadata.unresolvedSessionPaths,
+				},
+			});
+
+			const result = await handlers.get('git:listWorktrees')!(
+				{} as any,
+				'~/repo',
+				'ssh-1',
+				'~/trees',
+				['/old-alias/unreadable']
+			);
+
+			expect(result).toEqual({
+				success: true,
+				worktrees: worktrees.map((entry) => ({ ...entry, resolvedPath: entry.path })),
+				...metadata,
+			});
+			expect(remoteGit.listWorktreesRemote).toHaveBeenCalledWith('/data/repo', sshConfig);
+		});
+
+		it.each([false, true])(
+			'lists the SSH registry and forwards missing old aliases when a live child is present: %s',
+			async (hasLiveChild) => {
+				const sshConfig = { id: 'ssh-1', host: 'example.com', enabled: true };
+				mockSettingsStore.get.mockReturnValue([sshConfig]);
+				const remoteGit = await import('../../../../main/utils/remote-git');
+				const sessionPaths = ['/old-alias/deleted', '/old-alias/live'];
+				const resolvedPaths = {
+					resolvedCwd: '/data/repo',
+					resolvedBasePath: '/data/trees',
+					resolvedSessionPaths: {
+						'/old-alias/deleted': '/data/trees/deleted',
+						'/old-alias/live': '/data/trees/live',
+					},
+					missingSessionPaths: ['/old-alias/deleted'],
+				};
+				vi.mocked(remoteGit.resolveWorktreePathsRemote).mockResolvedValueOnce({
+					success: true,
+					data: resolvedPaths,
+				});
+				const worktrees = [
+					{ path: '/data/repo', head: 'abc', branch: 'main', isBare: false },
+					...(hasLiveChild
+						? [{ path: '/data/trees/live', head: 'def', branch: 'live', isBare: false }]
+						: []),
+				];
+				vi.mocked(remoteGit.listWorktreesRemote).mockResolvedValueOnce({
+					success: true,
+					data: worktrees,
+				});
+				vi.mocked(remoteGit.resolveWorktreeAliasesRemote).mockResolvedValueOnce({
+					success: true,
+					data: {
+						resolvedSessionPaths: {
+							...resolvedPaths.resolvedSessionPaths,
+							...Object.fromEntries(worktrees.map((entry) => [entry.path, entry.path])),
+						},
+						missingSessionPaths: resolvedPaths.missingSessionPaths,
+					},
+				});
+
+				const result = await handlers.get('git:listWorktrees')!(
+					{} as any,
+					'~/repo',
+					'ssh-1',
+					'~/trees',
+					sessionPaths
+				);
+
+				expect(remoteGit.resolveWorktreePathsRemote).toHaveBeenCalledWith(
+					'~/repo',
+					'~/trees',
+					sshConfig,
+					[]
+				);
+				expect(remoteGit.listWorktreesRemote).toHaveBeenCalledWith('/data/repo', sshConfig);
+				expect(result).toEqual({
+					success: true,
+					worktrees: worktrees.map((entry) => ({ ...entry, resolvedPath: entry.path })),
+					...resolvedPaths,
+				});
+			}
+		);
+
+		it.each(['SSH connection timed out', 'Permission denied', 'Malformed remote path output'])(
+			'does not list the SSH registry after unsafe alias resolution: %s',
+			async (error) => {
+				mockSettingsStore.get.mockReturnValue([
+					{ id: 'ssh-1', host: 'example.com', enabled: true },
+				]);
+				const remoteGit = await import('../../../../main/utils/remote-git');
+				vi.mocked(remoteGit.resolveWorktreePathsRemote).mockResolvedValueOnce({
+					success: false,
+					error,
+				});
+
+				const result = await handlers.get('git:listWorktrees')!(
+					{} as any,
+					'~/repo',
+					'ssh-1',
+					'~/trees',
+					['/old-alias/deleted', '/old-alias/live']
+				);
+
+				expect(result).toMatchObject({ success: false, error: expect.stringContaining(error) });
+				expect(result).not.toHaveProperty('worktrees');
+				expect(result).not.toHaveProperty('missingSessionPaths');
+				expect(remoteGit.listWorktreesRemote).not.toHaveBeenCalled();
+			}
+		);
+
+		it.each(['Empty remote worktree registry', 'Invalid remote worktree registry'])(
+			'does not expose missing aliases as safe removals after a failed registry read: %s',
+			async (error) => {
+				mockSettingsStore.get.mockReturnValue([
+					{ id: 'ssh-1', host: 'example.com', enabled: true },
+				]);
+				const remoteGit = await import('../../../../main/utils/remote-git');
+				const resolvedPaths = {
+					resolvedCwd: '/data/repo',
+					resolvedBasePath: '/data/trees',
+					resolvedSessionPaths: { '/old-alias/deleted': '/data/trees/deleted' },
+					missingSessionPaths: ['/old-alias/deleted'],
+				};
+				vi.mocked(remoteGit.resolveWorktreePathsRemote).mockResolvedValueOnce({
+					success: true,
+					data: resolvedPaths,
+				});
+				vi.mocked(remoteGit.listWorktreesRemote).mockResolvedValueOnce({ success: false, error });
+
+				const result = await handlers.get('git:listWorktrees')!(
+					{} as any,
+					'~/repo',
+					'ssh-1',
+					'~/trees',
+					['/old-alias/deleted']
+				);
+
+				expect(result).toMatchObject({ success: false, error: expect.stringContaining(error) });
+				expect(result).not.toHaveProperty('worktrees');
+				expect(result).not.toHaveProperty('missingSessionPaths');
+				expect(remoteGit.resolveWorktreeAliasesRemote).not.toHaveBeenCalled();
+			}
+		);
+
+		it('resolves SSH directories before listing and returns canonical paths', async () => {
+			const sshConfig = { id: 'ssh-1', host: 'example.com', enabled: true };
+			mockSettingsStore.get.mockReturnValue([sshConfig]);
+			const remoteGit = await import('../../../../main/utils/remote-git');
+			vi.mocked(remoteGit.resolveWorktreePathsRemote).mockResolvedValueOnce({
+				success: true,
+				data: { resolvedCwd: '/data/repo', resolvedBasePath: '/data/trees' },
+			});
+			const worktrees = [{ path: '/data/repo', head: 'abc', branch: 'main', isBare: false }];
+			vi.mocked(remoteGit.listWorktreesRemote).mockResolvedValueOnce({
+				success: true,
+				data: worktrees,
+			});
+			vi.mocked(remoteGit.resolveWorktreeAliasesRemote).mockResolvedValueOnce({
+				success: true,
+				data: { resolvedSessionPaths: { '/data/repo': '/data/repo' } },
+			});
+
+			const result = await handlers.get('git:listWorktrees')!(
+				{} as any,
+				'~/repo',
+				'ssh-1',
+				'~/trees'
+			);
+
+			expect(remoteGit.resolveWorktreePathsRemote).toHaveBeenCalledWith(
+				'~/repo',
+				'~/trees',
+				sshConfig,
+				[]
+			);
+			expect(remoteGit.listWorktreesRemote).toHaveBeenCalledWith('/data/repo', sshConfig);
+			expect(result).toEqual({
+				success: true,
+				worktrees: worktrees.map((entry) => ({ ...entry, resolvedPath: entry.path })),
+				resolvedCwd: '/data/repo',
+				resolvedBasePath: '/data/trees',
+			});
+		});
+
+		it('fails SSH discovery when the base directory cannot be resolved', async () => {
+			mockSettingsStore.get.mockReturnValue([{ id: 'ssh-1', host: 'example.com', enabled: true }]);
+			const remoteGit = await import('../../../../main/utils/remote-git');
+			vi.mocked(remoteGit.resolveWorktreePathsRemote).mockResolvedValueOnce({
+				success: false,
+				error: 'Permission denied',
+			});
+
+			const result = await handlers.get('git:listWorktrees')!(
+				{} as any,
+				'~/repo',
+				'ssh-1',
+				'~/trees'
+			);
+
+			expect(result).toMatchObject({
+				success: false,
+				error: expect.stringContaining('Permission denied'),
+			});
+			expect(remoteGit.listWorktreesRemote).not.toHaveBeenCalled();
+		});
 		it('should return list of worktrees with parsed details', async () => {
 			const porcelainOutput = `worktree /home/user/project
 HEAD abc123def456789
@@ -4403,8 +5281,272 @@ branch refs/heads/bugfix-123
 	describe('git:scanWorktreeDirectory', () => {
 		let mockFs: typeof import('fs/promises').default;
 
+		function respondAsWorktreeAt(
+			args: readonly string[] | undefined,
+			workPath: string,
+			{ branch = path.basename(workPath) } = {}
+		) {
+			const stdout = args?.includes('--is-inside-work-tree')
+				? 'true'
+				: args?.includes('--show-toplevel')
+					? workPath
+					: args?.includes('--abbrev-ref')
+						? branch
+						: '.git';
+			return { stdout, stderr: '', exitCode: 0 };
+		}
+
 		beforeEach(async () => {
 			mockFs = (await import('fs/promises')).default;
+		});
+
+		it.each(['identity', 'dirent', 'group-read'])(
+			'protects physical aliases of native errored candidates while discovering healthy siblings: %s',
+			async (failure) => {
+				const base = path.resolve('/alias/trees');
+				const physicalBase = path.resolve('/physical/trees');
+				const broken = path.join(base, 'broken');
+				const physicalBroken = path.join(physicalBase, 'broken');
+				vi.mocked(mockFs.readdir).mockImplementation(async (dir: any) => {
+					if (String(dir) === broken && failure === 'group-read') {
+						throw Object.assign(new Error('EACCES: cannot read group'), { code: 'EACCES' });
+					}
+					if (String(dir) !== base) return [];
+					return [
+						{
+							name: 'broken',
+							isDirectory: () => {
+								if (failure === 'dirent') throw new Error('Candidate metadata unavailable');
+								return true;
+							},
+						},
+						{ name: 'healthy', isDirectory: () => true },
+					] as any;
+				});
+				vi.mocked(mockFs.realpath).mockImplementation(async (value: any) => {
+					const candidate = String(value);
+					return candidate === base || candidate.startsWith(`${base}${path.sep}`)
+						? path.join(physicalBase, path.relative(base, candidate))
+						: candidate;
+				});
+				vi.mocked(execFile.execFileNoThrow).mockImplementation(async (_cmd, args, cwd) => {
+					const candidate = String(cwd);
+					if (candidate === broken && failure === 'group-read') {
+						return { stdout: '', stderr: 'fatal: not a git repository', exitCode: 128 };
+					}
+					if (candidate === broken && args?.includes('--git-dir') && failure === 'identity') {
+						throw new Error('Candidate Git metadata unavailable');
+					}
+					return respondAsWorktreeAt(
+						args,
+						path.join(physicalBase, path.relative(base, candidate)),
+						{
+							branch: path.basename(candidate),
+						}
+					);
+				});
+
+				const result = await handlers.get('git:scanWorktreeDirectory')!({} as any, base);
+
+				expect(result.gitSubdirs.map((entry: { name: string }) => entry.name)).toEqual(['healthy']);
+				expect(result.unresolvedPaths).toEqual([broken, physicalBroken]);
+				expect(result.scanFailed).toBeFalsy();
+			}
+		);
+
+		it('derives an unresolved native leaf from its reachable symlinked group instead of the base', async () => {
+			const base = path.resolve('/alias/trees');
+			const physicalBase = path.resolve('/physical/trees');
+			const group = path.join(base, 'group');
+			const physicalGroup = path.resolve('/elsewhere/group');
+			const broken = path.join(group, 'broken');
+			vi.mocked(mockFs.readdir).mockImplementation(async (dir: any) => {
+				if (String(dir) === base) {
+					return [{ name: 'group', isDirectory: () => true }] as any;
+				}
+				if (String(dir) === group) {
+					return ['broken', 'healthy'].map((name) => ({ name, isDirectory: () => true })) as any;
+				}
+				return [];
+			});
+			vi.mocked(mockFs.realpath).mockImplementation(async (value: any) => {
+				const candidate = String(value);
+				if (candidate === broken) {
+					throw Object.assign(new Error('ENOENT: candidate moved during scan'), { code: 'ENOENT' });
+				}
+				if (candidate === group || candidate.startsWith(`${group}${path.sep}`)) {
+					return path.join(physicalGroup, path.relative(group, candidate));
+				}
+				return candidate === base ? physicalBase : candidate;
+			});
+			vi.mocked(execFile.execFileNoThrow).mockImplementation(async (_cmd, args, cwd) => {
+				const candidate = String(cwd);
+				if (candidate === group) {
+					return { stdout: '', stderr: 'fatal: not a git repository', exitCode: 128 };
+				}
+				if (candidate === broken) throw new Error('Candidate moved during scan');
+				return respondAsWorktreeAt(args, path.join(physicalGroup, 'healthy'));
+			});
+
+			const result = await handlers.get('git:scanWorktreeDirectory')!({} as any, base);
+
+			expect(result.gitSubdirs.map((entry: { name: string }) => entry.name)).toEqual(['healthy']);
+			expect(result.unresolvedPaths).toEqual([broken, path.join(physicalGroup, 'broken')]);
+			expect(result.unresolvedPaths).not.toContain(path.join(physicalBase, 'group', 'broken'));
+			expect(result.scanFailed).toBeFalsy();
+		});
+
+		it.each(['unreadable', 'malformed'])(
+			'isolates one bad native directory entry without withholding its healthy siblings: %s',
+			async (kind) => {
+				const parent = path.resolve('/parent');
+				const broken = path.join(parent, 'broken');
+				const badEntry =
+					kind === 'unreadable'
+						? {
+								name: 'broken',
+								isDirectory: () => {
+									throw Object.assign(new Error('EACCES: metadata unavailable'), {
+										code: 'EACCES',
+									});
+								},
+							}
+						: { name: 123, isDirectory: () => true };
+				vi.mocked(mockFs.readdir).mockResolvedValue([
+					{ name: 'before', isDirectory: () => true },
+					badEntry,
+					{ name: 'after', isDirectory: () => true },
+				] as any);
+				vi.mocked(execFile.execFileNoThrow).mockImplementation(async (_cmd, args, cwd) =>
+					respondAsWorktreeAt(args, String(cwd))
+				);
+
+				const result = await handlers.get('git:scanWorktreeDirectory')!({} as any, parent);
+
+				expect(result.gitSubdirs.map((entry: { name: string }) => entry.name)).toEqual([
+					'before',
+					'after',
+				]);
+				expect(result.unresolvedPaths).toEqual([kind === 'unreadable' ? broken : parent]);
+				expect(result.scanFailed).toBeFalsy();
+			}
+		);
+
+		it('isolates a malformed SSH directory entry without withholding its healthy siblings', async () => {
+			const parent = '/remote/trees';
+			mockSettingsStore.get.mockReturnValue([{ id: 'ssh-1', host: 'example.com', enabled: true }]);
+			const remoteFs = await import('../../../../main/utils/remote-fs');
+			vi.mocked(remoteFs.readDirRemote).mockResolvedValueOnce({
+				success: true,
+				data: [
+					{ name: 'before', isDirectory: true },
+					{ name: 123, isDirectory: true },
+					{ name: 'after', isDirectory: true },
+				] as any,
+			});
+			const remoteGit = await import('../../../../main/utils/remote-git');
+			vi.mocked(remoteGit.execGit).mockImplementation(async (args, cwd) =>
+				respondAsWorktreeAt(args, cwd, { branch: cwd.split('/').pop() || '' })
+			);
+
+			const result = await handlers.get('git:scanWorktreeDirectory')!({} as any, parent, 'ssh-1');
+
+			expect(result.gitSubdirs.map((entry: { name: string }) => entry.name)).toEqual([
+				'before',
+				'after',
+			]);
+			expect(result.unresolvedPaths).toEqual([parent]);
+			expect(result.scanFailed).toBeFalsy();
+		});
+
+		it.each([
+			'--is-inside-work-tree',
+			'--show-toplevel',
+			'--git-dir',
+			'--git-common-dir',
+			'--abbrev-ref',
+		])(
+			'isolates a rejecting candidate Git probe and discovers both healthy siblings: %s',
+			async (probe) => {
+				const parent = path.resolve('/parent');
+				const broken = path.join(parent, 'broken');
+				vi.mocked(mockFs.readdir).mockImplementation(async (dir: any) =>
+					String(dir) === parent
+						? (['before', 'broken', 'after'].map((name) => ({
+								name,
+								isDirectory: () => true,
+							})) as any)
+						: []
+				);
+				vi.mocked(execFile.execFileNoThrow).mockImplementation(async (_cmd, args, cwd) => {
+					const candidate = String(cwd);
+					if (candidate === broken && args?.includes(probe)) {
+						throw Object.assign(new Error('EACCES: candidate inaccessible'), { code: 'EACCES' });
+					}
+					return respondAsWorktreeAt(args, candidate);
+				});
+
+				const result = await handlers.get('git:scanWorktreeDirectory')!({} as any, parent);
+
+				expect(result.gitSubdirs.map((entry: { name: string }) => entry.name)).toEqual([
+					'before',
+					'after',
+				]);
+				expect(result.unresolvedPaths).toEqual([broken]);
+				expect(result.scanFailed).toBeFalsy();
+			}
+		);
+
+		it.each(['--is-inside-work-tree', '--show-toplevel', '--git-dir', '--git-common-dir'])(
+			'preserves an uncertain candidate after a nonzero identity probe: %s',
+			async (probe) => {
+				const parent = path.resolve('/parent');
+				const broken = path.join(parent, 'broken');
+				vi.mocked(mockFs.readdir).mockImplementation(async (dir: any) =>
+					String(dir) === parent
+						? (['broken', 'healthy'].map((name) => ({ name, isDirectory: () => true })) as any)
+						: []
+				);
+				vi.mocked(execFile.execFileNoThrow).mockImplementation(async (_cmd, args, cwd) => {
+					const candidate = String(cwd);
+					if (candidate === broken && args?.includes(probe)) {
+						return {
+							stdout: '',
+							stderr: 'fatal: cannot read candidate Git metadata',
+							exitCode: 128,
+						};
+					}
+					return respondAsWorktreeAt(args, candidate);
+				});
+
+				const result = await handlers.get('git:scanWorktreeDirectory')!({} as any, parent);
+
+				expect(result.gitSubdirs.map((entry: { name: string }) => entry.name)).toEqual(['healthy']);
+				expect(result.unresolvedPaths).toEqual([broken]);
+				expect(result.scanFailed).toBeFalsy();
+			}
+		);
+
+		it('preserves the affected candidate after realpath failure while discovering its healthy sibling', async () => {
+			const parent = path.resolve('/parent');
+			const broken = path.join(parent, 'broken');
+			vi.mocked(mockFs.readdir).mockImplementation(async (dir: any) =>
+				String(dir) === parent
+					? (['broken', 'healthy'].map((name) => ({ name, isDirectory: () => true })) as any)
+					: []
+			);
+			vi.mocked(mockFs.realpath).mockRejectedValueOnce(
+				Object.assign(new Error('EACCES: cannot canonicalize candidate'), { code: 'EACCES' })
+			);
+			vi.mocked(execFile.execFileNoThrow).mockImplementation(async (_cmd, args, cwd) =>
+				respondAsWorktreeAt(args, String(cwd))
+			);
+
+			const result = await handlers.get('git:scanWorktreeDirectory')!({} as any, parent);
+
+			expect(result.gitSubdirs.map((entry: { name: string }) => entry.name)).toEqual(['healthy']);
+			expect(result.unresolvedPaths).toEqual([broken]);
+			expect(result.scanFailed).toBeFalsy();
 		});
 
 		it('should find git repositories and worktrees in directory', async () => {
@@ -4434,7 +5576,7 @@ branch refs/heads/bugfix-123
 						return { stdout: 'main\n', stderr: '', exitCode: 0 };
 					}
 					if (args?.includes('--show-toplevel')) {
-						return { stdout: '/parent/main-repo', stderr: '', exitCode: 0 };
+						return { stdout: path.join('/parent', 'main-repo'), stderr: '', exitCode: 0 };
 					}
 				}
 
@@ -4444,17 +5586,17 @@ branch refs/heads/bugfix-123
 						return { stdout: 'true\n', stderr: '', exitCode: 0 };
 					}
 					if (args?.includes('--show-toplevel')) {
-						return { stdout: '/parent/worktree-feature', stderr: '', exitCode: 0 };
+						return { stdout: path.join('/parent', 'worktree-feature'), stderr: '', exitCode: 0 };
 					}
 					if (args?.includes('--git-dir')) {
 						return {
-							stdout: '/parent/main-repo/.git/worktrees/worktree-feature',
+							stdout: path.join('/parent', 'main-repo', '.git', 'worktrees', 'worktree-feature'),
 							stderr: '',
 							exitCode: 0,
 						};
 					}
 					if (args?.includes('--git-common-dir')) {
-						return { stdout: '/parent/main-repo/.git', stderr: '', exitCode: 0 };
+						return { stdout: path.join('/parent', 'main-repo', '.git'), stderr: '', exitCode: 0 };
 					}
 					if (args?.includes('--abbrev-ref')) {
 						return { stdout: 'feature-branch\n', stderr: '', exitCode: 0 };
@@ -4483,17 +5625,153 @@ branch refs/heads/bugfix-123
 						name: 'main-repo',
 						isWorktree: false,
 						branch: 'main',
-						repoRoot: '/parent/main-repo',
+						repoRoot: path.join('/parent', 'main-repo'),
 					},
 					{
 						path: path.join('/parent', 'worktree-feature'),
 						name: 'worktree-feature',
 						isWorktree: true,
 						branch: 'feature-branch',
-						repoRoot: '/parent/main-repo',
+						repoRoot: path.join('/parent', 'main-repo'),
 					},
 				],
 			});
+		});
+
+		it('does not spawn git for subdirectories without a .git entry', async () => {
+			vi.mocked(mockFs.readdir).mockResolvedValue([
+				{ name: 'repo', isDirectory: () => true },
+				{ name: 'plain-folder', isDirectory: () => true },
+			] as any);
+			vi.mocked(mockFs.stat).mockImplementation(async (p) => {
+				if (String(p).replace(/\\/g, '/').endsWith('plain-folder/.git')) {
+					throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+				}
+				return {} as any;
+			});
+			vi.mocked(execFile.execFileNoThrow).mockImplementation(async (_cmd, args) => {
+				if (args?.includes('--is-inside-work-tree')) {
+					return { stdout: 'true\n', stderr: '', exitCode: 0 };
+				}
+				if (args?.includes('--show-toplevel')) {
+					return { stdout: path.join('/parent', 'repo'), stderr: '', exitCode: 0 };
+				}
+				if (args?.includes('--abbrev-ref')) {
+					return { stdout: 'main\n', stderr: '', exitCode: 0 };
+				}
+				return { stdout: '.git', stderr: '', exitCode: 0 };
+			});
+
+			const handler = handlers.get('git:scanWorktreeDirectory');
+			const result = await handler!({} as any, '/parent');
+
+			expect(result.gitSubdirs.map((d: { name: string }) => d.name)).toEqual(['repo']);
+			const gitCwds = vi
+				.mocked(execFile.execFileNoThrow)
+				.mock.calls.map((c) => String(c[2]).replace(/\\/g, '/'));
+			expect(gitCwds.some((cwd) => cwd.endsWith('plain-folder'))).toBe(false);
+		});
+
+		it.each(['worktree gitfile', 'submodule gitfile', 'symlinked .git'])(
+			'discovers a root with a real %s entry',
+			async (kind) => {
+				const actualFs = await vi.importActual<typeof import('fs/promises')>('fs/promises');
+				const os = await vi.importActual<typeof import('os')>('os');
+				const parent = await actualFs.mkdtemp(path.join(os.tmpdir(), 'maestro-git-entry-'));
+				const checkout = path.join(parent, 'checkout');
+				try {
+					await actualFs.mkdir(checkout);
+					const gitDir = path.join(parent, 'git-dir');
+					await actualFs.mkdir(gitDir);
+					if (kind === 'symlinked .git') {
+						await actualFs.symlink(
+							gitDir,
+							path.join(checkout, '.git'),
+							process.platform === 'win32' ? 'junction' : 'dir'
+						);
+					} else {
+						await actualFs.writeFile(path.join(checkout, '.git'), 'gitdir: ' + gitDir + '\n');
+					}
+					vi.mocked(mockFs.readdir).mockResolvedValue([
+						{ name: 'checkout', isDirectory: () => true },
+					] as any);
+					vi.mocked(mockFs.stat).mockImplementation((p) => actualFs.stat(p) as any);
+					vi.mocked(execFile.execFileNoThrow).mockImplementation(async (_cmd, args, cwd) => ({
+						stdout: args?.includes('--show-toplevel')
+							? String(cwd)
+							: args?.includes('--is-inside-work-tree')
+								? 'true'
+								: gitDir,
+						stderr: '',
+						exitCode: 0,
+					}));
+					const result = await handlers.get('git:scanWorktreeDirectory')!({} as any, parent);
+					expect(result.gitSubdirs).toHaveLength(1);
+					expect(mockFs.stat).toHaveBeenCalledWith(path.join(checkout, '.git'));
+				} finally {
+					vi.mocked(mockFs.stat).mockResolvedValue({} as any);
+					await actualFs.rm(parent, { recursive: true, force: true });
+				}
+			}
+		);
+
+		it('preserves readdir ordering when later inspections finish first', async () => {
+			vi.mocked(mockFs.readdir).mockResolvedValue(
+				['slow', 'fast'].map((name) => ({ name, isDirectory: () => true })) as any
+			);
+			vi.mocked(mockFs.stat).mockResolvedValue({} as any);
+			let releaseSlow!: () => void;
+			const gate = new Promise<void>((resolve) => {
+				releaseSlow = resolve;
+			});
+			vi.mocked(execFile.execFileNoThrow).mockImplementation(async (_cmd, args, cwd) => {
+				if (args?.includes('--is-inside-work-tree')) {
+					if (String(cwd).endsWith('slow')) await gate;
+					else releaseSlow();
+				}
+				return {
+					stdout: args?.includes('--show-toplevel')
+						? String(cwd)
+						: args?.includes('--is-inside-work-tree')
+							? 'true'
+							: '.git',
+					stderr: '',
+					exitCode: 0,
+				};
+			});
+			const result = await handlers.get('git:scanWorktreeDirectory')!({} as any, '/parent');
+			expect(result.gitSubdirs.map((entry: { name: string }) => entry.name)).toEqual([
+				'slow',
+				'fast',
+			]);
+		});
+
+		it('does not stat the host filesystem for a remote scan', async () => {
+			const remote = { id: 'ssh-1', host: 'box', user: 'me' };
+			mockSettingsStore.get.mockReturnValue([remote]);
+			const remoteFs = await import('../../../../main/utils/remote-fs');
+			vi.mocked(remoteFs.readDirRemote).mockResolvedValue({
+				success: true,
+				data: [{ name: 'checkout', isDirectory: true }],
+			} as any);
+			const remoteGit = await import('../../../../main/utils/remote-git');
+			vi.mocked(remoteGit.execGitRemote).mockImplementation(async (args) => ({
+				stdout: args.includes('--show-toplevel')
+					? '/remote/checkout'
+					: args.includes('--is-inside-work-tree')
+						? 'true'
+						: '.git',
+				stderr: '',
+				exitCode: 0,
+			}));
+			const result = await handlers.get('git:scanWorktreeDirectory')!(
+				{} as any,
+				'/remote',
+				'ssh-1'
+			);
+			expect(result.gitSubdirs).toHaveLength(1);
+			expect(mockFs.stat).not.toHaveBeenCalled();
+			expect(mockFs.readdir).not.toHaveBeenCalled();
 		});
 
 		it('should exclude hidden directories', async () => {
@@ -4520,7 +5798,7 @@ branch refs/heads/bugfix-123
 						return { stdout: 'main\n', stderr: '', exitCode: 0 };
 					}
 					if (args?.includes('--show-toplevel')) {
-						return { stdout: '/parent/visible-repo', stderr: '', exitCode: 0 };
+						return { stdout: path.join('/parent', 'visible-repo'), stderr: '', exitCode: 0 };
 					}
 				}
 
@@ -4539,7 +5817,7 @@ branch refs/heads/bugfix-123
 						name: 'visible-repo',
 						isWorktree: false,
 						branch: 'main',
-						repoRoot: '/parent/visible-repo',
+						repoRoot: path.join('/parent', 'visible-repo'),
 					},
 				],
 			});
@@ -4569,7 +5847,7 @@ branch refs/heads/bugfix-123
 						return { stdout: 'develop\n', stderr: '', exitCode: 0 };
 					}
 					if (args?.includes('--show-toplevel')) {
-						return { stdout: '/parent/repo-dir', stderr: '', exitCode: 0 };
+						return { stdout: path.join('/parent', 'repo-dir'), stderr: '', exitCode: 0 };
 					}
 				}
 
@@ -4588,7 +5866,7 @@ branch refs/heads/bugfix-123
 						name: 'repo-dir',
 						isWorktree: false,
 						branch: 'develop',
-						repoRoot: '/parent/repo-dir',
+						repoRoot: path.join('/parent', 'repo-dir'),
 					},
 				],
 			});
@@ -4695,7 +5973,7 @@ branch refs/heads/bugfix-123
 					return { stdout: '', stderr: 'fatal: ambiguous argument', exitCode: 128 };
 				}
 				if (args?.includes('--show-toplevel')) {
-					return { stdout: '/parent/detached-repo', stderr: '', exitCode: 0 };
+					return { stdout: path.join('/parent', 'detached-repo'), stderr: '', exitCode: 0 };
 				}
 
 				return { stdout: '', stderr: '', exitCode: 0 };
@@ -4712,7 +5990,7 @@ branch refs/heads/bugfix-123
 						name: 'detached-repo',
 						isWorktree: false,
 						branch: null,
-						repoRoot: '/parent/detached-repo',
+						repoRoot: path.join('/parent', 'detached-repo'),
 					},
 				],
 			});
@@ -4728,7 +6006,7 @@ branch refs/heads/bugfix-123
 					return { stdout: 'true\n', stderr: '', exitCode: 0 };
 				}
 				if (args?.includes('--show-toplevel')) {
-					return { stdout: '/parent/my-worktree', stderr: '', exitCode: 0 };
+					return { stdout: path.join('/parent', 'my-worktree'), stderr: '', exitCode: 0 };
 				}
 				if (args?.includes('--git-dir')) {
 					// Worktree has a different git-dir
@@ -4771,7 +6049,7 @@ branch refs/heads/bugfix-123
 						return { stdout: 'true\n', stderr: '', exitCode: 0 };
 					}
 					if (args?.includes('--show-toplevel')) {
-						return { stdout: '/parent/actual-worktree', stderr: '', exitCode: 0 };
+						return { stdout: path.join('/parent', 'actual-worktree'), stderr: '', exitCode: 0 };
 					}
 					if (args?.includes('--git-dir')) {
 						return { stdout: '.git', stderr: '', exitCode: 0 };
@@ -4785,13 +6063,13 @@ branch refs/heads/bugfix-123
 				}
 
 				// build/ and src/ are subdirectories inside actual-worktree's repo
-				if (cwdStr.endsWith('/build') || cwdStr.endsWith('/src')) {
+				if (['build', 'src'].includes(path.basename(cwdStr))) {
 					if (args?.includes('--is-inside-work-tree')) {
 						return { stdout: 'true\n', stderr: '', exitCode: 0 };
 					}
 					if (args?.includes('--show-toplevel')) {
 						// Toplevel points to the worktree root, NOT to build/ or src/
-						return { stdout: '/parent/actual-worktree', stderr: '', exitCode: 0 };
+						return { stdout: path.join('/parent', 'actual-worktree'), stderr: '', exitCode: 0 };
 					}
 				}
 
@@ -4809,7 +6087,7 @@ branch refs/heads/bugfix-123
 
 		it('should exclude subdirectories where --show-toplevel fails', async () => {
 			// Simulates a directory where git rev-parse --show-toplevel returns a non-zero exit code
-			// (e.g., corrupted repo, permission denied). Should be treated as invalid worktree.
+			// (e.g., corrupted repo, permission denied). Preserve that uncertain candidate.
 			vi.mocked(mockFs.readdir).mockResolvedValue([
 				{ name: 'good-worktree', isDirectory: () => true },
 				{ name: 'broken-repo', isDirectory: () => true },
@@ -4823,7 +6101,7 @@ branch refs/heads/bugfix-123
 						return { stdout: 'true\n', stderr: '', exitCode: 0 };
 					}
 					if (args?.includes('--show-toplevel')) {
-						return { stdout: '/parent/good-worktree', stderr: '', exitCode: 0 };
+						return { stdout: path.join('/parent', 'good-worktree'), stderr: '', exitCode: 0 };
 					}
 					if (args?.includes('--git-dir')) {
 						return { stdout: '.git', stderr: '', exitCode: 0 };
@@ -4836,7 +6114,7 @@ branch refs/heads/bugfix-123
 					}
 				}
 
-				if (cwdStr.endsWith('/broken-repo')) {
+				if (path.basename(cwdStr) === 'broken-repo') {
 					if (args?.includes('--is-inside-work-tree')) {
 						return { stdout: 'true\n', stderr: '', exitCode: 0 };
 					}
@@ -4855,9 +6133,12 @@ branch refs/heads/bugfix-123
 			// Only good-worktree should be included; broken-repo should be filtered out
 			expect(result.gitSubdirs).toHaveLength(1);
 			expect(result.gitSubdirs[0].name).toBe('good-worktree');
+			expect(result.unresolvedPaths).toEqual([path.join('/parent', 'broken-repo')]);
 		});
 
 		it('should accept worktrees on symlinked basePaths via realpath canonicalization', async () => {
+			const aliasPath = path.join('/home/user/worktrees', 'feature-branch');
+			const physicalPath = path.join('/data/worktrees', 'feature-branch');
 			// Regression: on Linux/Windows, if the configured basePath traverses a symlink
 			// (e.g. /home/user/work → /data/work), git rev-parse --show-toplevel returns
 			// the realpath while the constructed subdirPath does not. Without realpath
@@ -4868,14 +6149,12 @@ branch refs/heads/bugfix-123
 			] as any);
 
 			vi.mocked(mockFs.realpath).mockImplementation(async (p: any) => {
-				// Normalize separators so the Windows product path (path.join → backslashes)
-				// matches these POSIX keys; on POSIX this is a no-op.
-				const s = String(p).replace(/\\/g, '/');
-				if (s === '/home/user/worktrees/feature-branch') {
-					return '/data/worktrees/feature-branch';
+				const s = String(p);
+				if (s === aliasPath) {
+					return physicalPath;
 				}
-				if (s === '/data/worktrees/feature-branch') {
-					return '/data/worktrees/feature-branch';
+				if (s === physicalPath) {
+					return physicalPath;
 				}
 				return s;
 			});
@@ -4886,7 +6165,7 @@ branch refs/heads/bugfix-123
 				}
 				if (args?.includes('--show-toplevel')) {
 					// git always returns realpath, not the symlink path
-					return { stdout: '/data/worktrees/feature-branch', stderr: '', exitCode: 0 };
+					return { stdout: physicalPath, stderr: '', exitCode: 0 };
 				}
 				if (args?.includes('--git-dir')) {
 					return { stdout: '.git', stderr: '', exitCode: 0 };
@@ -5059,6 +6338,58 @@ branch refs/heads/bugfix-123
 			expect(result.scanFailed).toBe(true);
 		});
 
+		it('should run each SSH git probe in the discovered worktree directory', async () => {
+			const remotePath = '/remote/worktrees/feature';
+			mockSettingsStore.get.mockReturnValue([
+				{ id: 'ssh-1', host: 'remote.example.com', user: 'me' },
+			]);
+
+			const remoteFs = await import('../../../../main/utils/remote-fs');
+			vi.mocked(remoteFs.readDirRemote).mockImplementation(
+				async (dir) =>
+					({
+						success: true,
+						data:
+							String(dir) === '/remote/worktrees' ? [{ name: 'feature', isDirectory: true }] : [],
+					}) as any
+			);
+
+			const remoteGit = await import('../../../../main/utils/remote-git');
+			vi.mocked(remoteGit.execGit).mockImplementation(
+				async (args, _localCwd, _sshRemote, remoteCwd) => {
+					if (remoteCwd !== remotePath) {
+						return { stdout: '', stderr: 'fatal: not a git repository', exitCode: 128 };
+					}
+					if (args.includes('--is-inside-work-tree'))
+						return { stdout: 'true\n', stderr: '', exitCode: 0 };
+					if (args.includes('--show-toplevel'))
+						return { stdout: `${remotePath}\n`, stderr: '', exitCode: 0 };
+					if (args.includes('--git-dir'))
+						return { stdout: '/remote/repo/.git/worktrees/feature\n', stderr: '', exitCode: 0 };
+					if (args.includes('--git-common-dir'))
+						return { stdout: '/remote/repo/.git\n', stderr: '', exitCode: 0 };
+					return { stdout: 'feature\n', stderr: '', exitCode: 0 };
+				}
+			);
+
+			const handler = handlers.get('git:scanWorktreeDirectory');
+			const result = await handler!({} as any, '/remote/worktrees', 'ssh-1');
+
+			expect(result.gitSubdirs).toEqual([
+				{
+					path: remotePath,
+					name: 'feature',
+					isWorktree: true,
+					branch: 'feature',
+					repoRoot: '/remote/repo',
+				},
+			]);
+			expect(remoteGit.execGit).toHaveBeenCalledTimes(5);
+			for (const call of vi.mocked(remoteGit.execGit).mock.calls) {
+				expect(call[3]).toBe(remotePath);
+			}
+		});
+
 		it('should swallow read errors on nested group directories', async () => {
 			// If recursing into a group dir fails (perms, race with deletion), the
 			// rest of the scan must still succeed. Without this, a transient
@@ -5104,6 +6435,7 @@ branch refs/heads/bugfix-123
 			// Whole-scan failure must NOT be flagged - that would trigger the renderer's
 			// removal-skip fallback; we only flag scanFailed for the top-level read.
 			expect(result.scanFailed).toBeFalsy();
+			expect(result.unresolvedPaths).toEqual([path.join('/parent', 'broken-group')]);
 		});
 	});
 
@@ -5115,6 +6447,152 @@ branch refs/heads/bugfix-123
 			mockFs = (await import('fs/promises')).default;
 			mockChokidar = (await import('chokidar')).default;
 		});
+
+		it('contains a closing-window send race, broadcasts removals and delivers later events to the replacement window', async () => {
+			const parent = path.resolve('/watched/trees');
+			const removed = path.join(parent, 'removed');
+			const later = path.join(parent, 'later');
+			vi.mocked(mockFs.access).mockResolvedValue(undefined);
+			let onUnlinkDir: ((dir: string) => void) | undefined;
+			const mockWatcher = {
+				on: vi.fn((event: string, callback: (dir: string) => void) => {
+					if (event === 'unlinkDir') onUnlinkDir = callback;
+					return mockWatcher;
+				}),
+				close: vi.fn().mockResolvedValue(undefined),
+			};
+			vi.mocked(mockChokidar.watch).mockReturnValue(mockWatcher as any);
+			const closingWindow = {
+				isDestroyed: vi.fn().mockReturnValue(false),
+				webContents: {
+					isDestroyed: vi.fn().mockReturnValue(false),
+					send: vi.fn(() => {
+						throw new Error('Window destroyed during send');
+					}),
+				},
+			};
+			const liveWindow = {
+				isDestroyed: vi.fn().mockReturnValue(false),
+				webContents: {
+					isDestroyed: vi.fn().mockReturnValue(false),
+					send: vi.fn(),
+				},
+			};
+			currentMockWindow = closingWindow;
+			await handlers.get('git:watchWorktreeDirectory')!({} as any, 'removal-send-race', parent);
+
+			const outcomes = [removed, later].map((dir) => {
+				try {
+					if (dir === later) currentMockWindow = liveWindow;
+					onUnlinkDir!(dir);
+					return 'fulfilled';
+				} catch {
+					return 'rejected';
+				}
+			});
+
+			expect(outcomes).toEqual(['fulfilled', 'fulfilled']);
+			expect(mockBroadcastBridgeEvent.mock.calls).toEqual([
+				['worktree:removed', [{ sessionId: 'removal-send-race', worktreePath: removed }]],
+				['worktree:removed', [{ sessionId: 'removal-send-race', worktreePath: later }]],
+			]);
+			expect(liveWindow.webContents.send.mock.calls).toEqual([
+				['worktree:removed', { sessionId: 'removal-send-race', worktreePath: later }],
+			]);
+		});
+
+		it.each(['--is-inside-work-tree', '--show-toplevel', '--abbrev-ref', 'path-parse', 'send'])(
+			'contains one failing watched worktree and still emits its healthy sibling: %s',
+			async (failure) => {
+				vi.useFakeTimers();
+				const validationTimers: Array<() => unknown> = [];
+				const timerSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation((callback) => {
+					validationTimers.push(callback as () => unknown);
+					return validationTimers.length as unknown as ReturnType<typeof setTimeout>;
+				});
+				try {
+					const parent = path.resolve('/watched/trees');
+					const broken = path.join(parent, 'broken');
+					const healthy = path.join(parent, 'healthy');
+					vi.mocked(mockFs.access).mockResolvedValue(undefined);
+					let onAddDir: ((dir: string) => Promise<void>) | undefined;
+					const mockWatcher = {
+						on: vi.fn((event: string, callback: (dir: string) => Promise<void>) => {
+							if (event === 'addDir') onAddDir = callback;
+							return mockWatcher;
+						}),
+						close: vi.fn().mockResolvedValue(undefined),
+					};
+					vi.mocked(mockChokidar.watch).mockReturnValue(mockWatcher as any);
+					const emittedPaths: string[] = [];
+					const mockWindow = {
+						isDestroyed: vi.fn().mockReturnValue(false),
+						webContents: {
+							isDestroyed: vi.fn().mockReturnValue(false),
+							send: vi.fn((_channel: string, data: { worktree: { path: string } }) => {
+								if (failure === 'send' && data.worktree.path === broken) {
+									throw new Error('Window destroyed during send');
+								}
+								emittedPaths.push(data.worktree.path);
+							}),
+						},
+					};
+					currentMockWindow = mockWindow;
+					vi.mocked(execFile.execFileNoThrow).mockImplementation(async (_cmd, args, cwd) => {
+						if (String(cwd) === broken && args?.includes(failure)) {
+							throw new Error('Candidate probe failed');
+						}
+						if (
+							String(cwd) === broken &&
+							failure === 'path-parse' &&
+							args?.includes('--show-toplevel')
+						) {
+							return { stdout: null as any, stderr: '', exitCode: 0 };
+						}
+						return {
+							stdout: args?.includes('--is-inside-work-tree')
+								? 'true'
+								: args?.includes('--show-toplevel')
+									? String(cwd)
+									: path.basename(String(cwd)),
+							stderr: '',
+							exitCode: 0,
+						};
+					});
+					await handlers.get('git:watchWorktreeDirectory')!(
+						{} as any,
+						`watch-failure-${failure}`,
+						parent
+					);
+					await onAddDir!(broken);
+					await onAddDir!(healthy);
+
+					// Observe timer promises directly so the regression exposes the
+					// rejection without leaking an unhandled promise into Vitest.
+					const results = await Promise.allSettled(
+						validationTimers.map((callback) => Promise.resolve().then(callback))
+					);
+
+					expect(results.map((result) => result.status)).toEqual(['fulfilled', 'fulfilled']);
+					expect(emittedPaths).toEqual([healthy]);
+					const { logger } = await import('../../../../main/utils/logger');
+					if (failure === 'send') {
+						expect(logger.debug).toHaveBeenCalledWith(
+							'Failed to send IPC message to renderer: worktree:discovered',
+							'IPC',
+							{ error: expect.stringContaining('Window destroyed during send') }
+						);
+					} else {
+						expect(logger.warn).toHaveBeenCalledWith(
+							expect.stringContaining(`Failed to inspect discovered worktree ${broken}`)
+						);
+					}
+				} finally {
+					timerSpy.mockRestore();
+					vi.useRealTimers();
+				}
+			}
+		);
 
 		it('should start watching a valid directory and return success', async () => {
 			// Mock fs.access to succeed (directory exists)
@@ -5132,10 +6610,14 @@ branch refs/heads/bugfix-123
 
 			expect(mockFs.access).toHaveBeenCalledWith('/parent/worktrees');
 			expect(mockChokidar.watch).toHaveBeenCalledWith('/parent/worktrees', {
-				ignored: [/(^|[/\\])\../, expect.any(RegExp)],
+				ignored: [expect.any(Function), expect.any(RegExp)],
 				persistent: true,
 				ignoreInitial: true,
 				depth: 1,
+				// Never FSEvents: its stream is recursive, and this directory holds
+				// every worktree's builds and node_modules.
+				useFsEvents: false,
+				usePolling: false,
 			});
 			expect(mockWatcher.on).toHaveBeenCalledWith('addDir', expect.any(Function));
 			expect(mockWatcher.on).toHaveBeenCalledWith('error', expect.any(Function));

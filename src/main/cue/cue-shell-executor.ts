@@ -7,19 +7,42 @@
  * resolve as if typed in a terminal. cwd is the owning session's project root.
  * Output, exit code, and timeout handling mirror the agent executor so chained
  * `agent.completed` subscriptions can read shell stdout via {{CUE_SOURCE_OUTPUT}}.
+ *
+ * Template values never become shell syntax: they ride in environment
+ * variables and each placeholder becomes a quoted expansion
+ * (`substituteShellTemplateVariables`), because many of them carry text a
+ * stranger wrote (a pull request title, a comment, a webhook body).
  */
 
 import { spawn, type ChildProcess } from 'child_process';
 import type { CueEvent, CueRunResult, CueRunStatus, CueSubscription } from './cue-types';
 import type { AgentSshRemoteConfig, SessionInfo } from '../../shared/types';
-import { substituteTemplateVariables, type TemplateContext } from '../../shared/templateVariables';
+import {
+	findCueUntrustedTemplateVariables,
+	substituteTemplateVariables,
+	type TemplateContext,
+} from '../../shared/templateVariables';
+import {
+	ShellTemplateError,
+	substituteShellTemplateVariables,
+} from '../../shared/shellTemplateVariables';
+import { isWindows } from '../../shared/platformDetection';
 import { buildCueTemplateContext } from './cue-template-context-builder';
 import { captureException, captureMessage } from '../utils/sentry';
-import { wrapSpawnWithSsh } from '../utils/ssh-spawn-wrapper';
+import {
+	wrapSpawnWithSsh,
+	sshUnresolvedRemoteMessage,
+	type SshSpawnWrapResult,
+} from '../utils/ssh-spawn-wrapper';
 import type { SshRemoteSettingsStore } from '../utils/ssh-remote-resolver';
+import { noteSshExit } from '../ssh-reachability';
 import { getShellPath } from '../runtime/getShellPath';
 import { buildSpawnPath } from '../utils/spawnPath';
+import { filterServerProcessEnv, isServerModeActive } from '../../shared/maestro-lib/launch/env';
 import { killCueProcess, trackCueProcess } from './cue-process-lifecycle';
+import type { StopHandle } from '../../shared/maestro-lib/control/termination';
+import { isLaunchCancelled, stoppedBeforeLaunchResult } from './cue-launch-cancel';
+import { QUERY_SOURCE_ENV_VAR } from '../../shared/querySource';
 
 export interface CueShellExecutionConfig {
 	runId: string;
@@ -40,6 +63,10 @@ export interface CueShellExecutionConfig {
 	sshRemoteConfig?: AgentSshRemoteConfig;
 	/** Store adapter used by {@link wrapSpawnWithSsh}. Required for SSH mode. */
 	sshStore?: SshRemoteSettingsStore;
+	/** Inherit only the server-mode env allowlist (see `filterServerProcessEnv`). */
+	isServerMode?: boolean;
+	/** Aborted when the run is stopped: a command not yet spawned returns `stopped` (see cue-launch-cancel.ts). */
+	signal?: AbortSignal;
 }
 
 /**
@@ -60,6 +87,8 @@ export async function executeCueShell(config: CueShellExecutionConfig): Promise<
 		onLog,
 		sshRemoteConfig,
 		sshStore,
+		isServerMode,
+		signal,
 	} = config;
 
 	const startedAt = new Date().toISOString();
@@ -89,7 +118,41 @@ export async function executeCueShell(config: CueShellExecutionConfig): Promise<
 	}
 
 	templateContext.cue = buildCueTemplateContext(event, subscription, runId);
-	const substitutedCommand = substituteTemplateVariables(trimmed, templateContext);
+
+	const runsOnRemote = !!(sshRemoteConfig?.enabled && sshStore);
+	let substitutedCommand: string;
+	/** The template values, under the names `substitutedCommand` expands. */
+	let templateEnv: Record<string, string> = {};
+	if (!runsOnRemote && isWindows()) {
+		// Passing values as variables needs a POSIX shell. cmd.exe expands
+		// `%NAME%` before it parses the line, and no quoting holds outside text
+		// there, so a local Windows command keeps the plain substitution and
+		// refuses the variables that carry text from GitHub, a webhook, a task
+		// file or a plugin.
+		const untrusted = findCueUntrustedTemplateVariables([trimmed]);
+		if (untrusted.length > 0) {
+			const names = untrusted.map((entry) => `{{${entry.variable}}}`).join(', ');
+			const message =
+				`Cue subscription "${subscription.name}" not started: a local Windows shell command ` +
+				`cannot safely quote text from outside this machine, and this one uses ${names}. ` +
+				`Use a prompt instead, or run the command on an SSH remote.`;
+			onLog('error', `[CUE] ${message}`);
+			return failedResult(message);
+		}
+		substitutedCommand = substituteTemplateVariables(trimmed, templateContext);
+	} else {
+		try {
+			({ command: substitutedCommand, env: templateEnv } = substituteShellTemplateVariables(
+				trimmed,
+				templateContext
+			));
+		} catch (err) {
+			if (!(err instanceof ShellTemplateError)) throw err;
+			const message = `Cue subscription "${subscription.name}" not started: ${err.message}`;
+			onLog('error', `[CUE] ${message}`);
+			return failedResult(message);
+		}
+	}
 
 	onLog(
 		'cue',
@@ -103,35 +166,53 @@ export async function executeCueShell(config: CueShellExecutionConfig): Promise<
 	let spawnCommand = substitutedCommand;
 	let spawnArgs: string[] = [];
 	let spawnCwd = projectRoot;
-	let spawnEnv: Record<string, string> = { ...process.env } as Record<string, string>;
+	// In server mode the command sees only the allowlisted part of the engine's
+	// environment, the same cut the Cue agent spawn makes.
+	const inheritedEnv = isServerModeActive(isServerMode)
+		? filterServerProcessEnv(process.env)
+		: process.env;
+	let spawnEnv = { ...inheritedEnv, ...templateEnv } as Record<string, string>;
 	let useLocalShell = true;
+	/** The remote this run goes through, for the reachability tracker. */
+	let sshRemoteId: string | undefined;
 
 	if (sshRemoteConfig?.enabled && sshStore) {
+		let wrapped: SshSpawnWrapResult;
 		try {
-			const wrapped = await wrapSpawnWithSsh(
+			wrapped = await wrapSpawnWithSsh(
 				{
 					command: 'bash',
 					args: ['-c', substitutedCommand],
 					cwd: projectRoot,
+					// Exported on the remote command line, each value single-quoted,
+					// in front of `bash -c`.
+					customEnvVars: templateEnv,
 				},
 				sshRemoteConfig,
 				sshStore
 			);
-			if (wrapped.sshRemoteUsed) {
-				spawnCommand = wrapped.command;
-				spawnArgs = wrapped.args;
-				spawnCwd = wrapped.cwd;
-				spawnEnv = { ...process.env, ...(wrapped.customEnvVars || {}) } as Record<string, string>;
-				useLocalShell = false;
-				onLog(
-					'cue',
-					`[CUE] Shell run ${runId} executing on SSH remote "${wrapped.sshRemoteUsed.name}"`
-				);
-			}
 		} catch (err) {
 			captureException(err, { operation: 'cue:shell:sshWrap', runId });
 			return failedResult(`SSH wrap error: ${err instanceof Error ? err.message : String(err)}`);
 		}
+		// A missing or disabled remote comes back unwrapped. Running it locally
+		// would execute the user's command on this machine in a cwd that is a
+		// REMOTE path, so fail the run instead.
+		if (!wrapped.sshRemoteUsed) {
+			const message = sshUnresolvedRemoteMessage(sshRemoteConfig);
+			onLog('error', `[CUE] Shell run ${runId} not started: ${message}`);
+			return failedResult(message);
+		}
+		spawnCommand = wrapped.command;
+		spawnArgs = wrapped.args;
+		spawnCwd = wrapped.cwd;
+		spawnEnv = { ...inheritedEnv, ...(wrapped.customEnvVars || {}) } as Record<string, string>;
+		useLocalShell = false;
+		sshRemoteId = wrapped.sshRemoteUsed.id;
+		onLog(
+			'cue',
+			`[CUE] Shell run ${runId} executing on SSH remote "${wrapped.sshRemoteUsed.name}"`
+		);
 	}
 
 	// macOS GUI apps inherit a minimal launchd PATH (no `~/.local/bin`,
@@ -152,6 +233,26 @@ export async function executeCueShell(config: CueShellExecutionConfig): Promise<
 			);
 		}
 		spawnEnv.PATH = shellPath || buildSpawnPath();
+	}
+
+	// A shell action is not an agent turn, but what it launches can start one
+	// (`maestro-cli send`). Claiming the origin here is what lets that turn be
+	// recorded as Cue's instead of as something the user typed.
+	spawnEnv[QUERY_SOURCE_ENV_VAR] = 'cue';
+
+	// Stopped while the SSH wrap or the PATH probe was awaited. Checked after
+	// the last await, so nothing can stop the run between here and the spawn
+	// without also reaching the registered child.
+	if (isLaunchCancelled(signal)) {
+		return stoppedBeforeLaunchResult({
+			runId,
+			sessionId: session.id,
+			sessionName: session.name,
+			subscriptionName: subscription.name,
+			pipelineName: subscription.pipeline_name,
+			event,
+			startedAt,
+		});
 	}
 
 	return new Promise<CueRunResult>((resolve) => {
@@ -192,7 +293,7 @@ export async function executeCueShell(config: CueShellExecutionConfig): Promise<
 		let settled = false;
 		let timedOut = false;
 		let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
-		let sigkillTimer: ReturnType<typeof setTimeout> | undefined;
+		let stopHandle: StopHandle | undefined;
 
 		const finish = (status: CueRunStatus, exitCode: number | null) => {
 			if (settled) return;
@@ -200,7 +301,7 @@ export async function executeCueShell(config: CueShellExecutionConfig): Promise<
 
 			untrack();
 			if (timeoutTimer) clearTimeout(timeoutTimer);
-			if (sigkillTimer) clearTimeout(sigkillTimer);
+			stopHandle?.dispose();
 
 			resolve({
 				runId,
@@ -235,6 +336,8 @@ export async function executeCueShell(config: CueShellExecutionConfig): Promise<
 		// same instant as the timeout can have its 'close' event re-routed to
 		// the new handler, falsely reporting a timeout.
 		child.on('close', (code) => {
+			// Our own timeout kill says nothing about the host.
+			if (sshRemoteId && !timedOut) noteSshExit(sshRemoteId, code);
 			finish(timedOut ? 'timeout' : code === 0 ? 'completed' : 'failed', code);
 		});
 
@@ -257,7 +360,7 @@ export async function executeCueShell(config: CueShellExecutionConfig): Promise<
 				if (settled) return;
 				onLog('cue', `[CUE] Shell run ${runId} timed out after ${timeoutMs}ms, killing process`);
 				timedOut = true;
-				sigkillTimer = killCueProcess(child);
+				stopHandle = killCueProcess(child);
 			}, timeoutMs);
 		}
 	});

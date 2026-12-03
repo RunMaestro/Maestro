@@ -64,12 +64,16 @@ const mockSetShowBrowserTabsInUnreadFilter = vi.fn();
 const mockSetFileEditWordWrap = vi.fn();
 const mockSetFileEditShowLineNumbers = vi.fn();
 const mockSetFilePreviewToolbarButtonVisibility = vi.fn();
+const mockSetShowWorktreeProvider = vi.fn();
 
 // Per-test overrides (merged into useSettings return)
 let mockUseSettingsOverrides: Record<string, any> = {};
 
-vi.mock('../../../../../renderer/hooks/settings/useSettings', () => ({
-	useSettings: () => ({
+vi.mock('../../../../../renderer/hooks/settings/useSettings', () => {
+	// Sections read settings through useSettingsValues; both return the same mock.
+	const useSettings = () => ({
+		showWorktreeProvider: false,
+		setShowWorktreeProvider: mockSetShowWorktreeProvider,
 		fontFamily: 'Menlo',
 		setFontFamily: mockSetFontFamily,
 		fontSize: 14,
@@ -136,6 +140,8 @@ vi.mock('../../../../../renderer/hooks/settings/useSettings', () => ({
 		fileEditWordWrap: true,
 		setFileEditWordWrap: mockSetFileEditWordWrap,
 		fileEditShowLineNumbers: true,
+		fileEditVimMode: false,
+		setFileEditVimMode: vi.fn(),
 		setFileEditShowLineNumbers: mockSetFileEditShowLineNumbers,
 		filePreviewToolbarVisibility: {
 			save: true,
@@ -171,9 +177,12 @@ vi.mock('../../../../../renderer/hooks/settings/useSettings', () => ({
 		typographySnapshot: null,
 		saveTypographySnapshot: mockSaveTypographySnapshot,
 		restoreTypographySnapshot: mockRestoreTypographySnapshot,
+		// The Left Side Panel section reads the Cue flag through useSettingsValues.
+		encoreFeatures: { maestroCue: false },
 		...mockUseSettingsOverrides,
-	}),
-}));
+	});
+	return { useSettings, useSettingsValues: useSettings };
+});
 
 // Mock the IgnorePatternsSection to avoid deep sub-component rendering complexity
 // while still verifying props are passed correctly
@@ -265,6 +274,16 @@ describe('DisplayTab', () => {
 		vi.useRealTimers();
 		vi.clearAllMocks();
 		mockUseSettingsOverrides = {};
+	});
+
+	it('threads worktree provider visibility through the Display tab', () => {
+		render(<DisplayTab theme={mockTheme} />);
+		const toggle = screen.getByRole('switch', {
+			name: 'Show provider in left panel agent list',
+		});
+		expect(toggle).toHaveAttribute('aria-checked', 'false');
+		fireEvent.click(toggle);
+		expect(mockSetShowWorktreeProvider).toHaveBeenCalledWith(true);
 	});
 
 	describe('Group Chats', () => {

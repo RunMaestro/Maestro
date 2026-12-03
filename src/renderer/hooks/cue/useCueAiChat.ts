@@ -8,10 +8,14 @@ import { useState, useCallback, useRef, useEffect } from 'react';
 import { useSessionStore, selectSessionById } from '../../stores/sessionStore';
 import { buildSpawnConfigForAgent } from '../../utils/sessionHelpers';
 import { prepareMaestroSystemPrompt } from '../../utils/spawnHelpers';
+import { cueAssistProcessId } from '../../../shared/maestro-lib/agents/hosted-launch';
+import { getActiveTab } from '../../utils/tabHelpers';
+import { resolveTabPermissionMode } from '../../../shared/agentMetadata';
+import { isImeComposing } from '../../utils/ime';
 
 const AI_SYSTEM_PROMPT = `You are configuring maestro-cue.yaml for the user. Be terse. Plain text only - no markdown, no code fences, no bullet lists, no formatting.
 
-Event types: app.startup (fires once on application start, no extra fields), time.heartbeat (interval_minutes), time.scheduled (schedule_times array, optional schedule_days), file.changed (watch glob), agent.completed (source_session, optional fan_out), github.pull_request (poll_minutes, optional repo), github.issue (poll_minutes, optional repo), github.label (fires when a label is added to a PR or issue; optional gh_label_target: pr|issue|both, optional gh_labels array, poll_minutes, optional repo), task.pending (watch glob, poll_minutes).
+Event types: app.startup (fires once on application start, no extra fields), time.heartbeat (interval_minutes), time.scheduled (schedule_times array, optional schedule_days), file.changed (watch glob), agent.completed (source_session, optional fan_out), github.pull_request (repo owner/name, required: it never runs without one; poll_minutes), github.issue (repo owner/name, required: it never runs without one; poll_minutes), github.label (fires when a label is added to a PR or issue; optional gh_label_target: pr|issue|both, optional gh_labels array, poll_minutes, repo owner/name, required: it never runs without one), task.pending (watch glob, poll_minutes).
 
 Optional filter block on any subscription: AND'd conditions on payload fields. Operators: exact string, "!value" negation, ">N"/"<N" numeric, glob patterns, boolean.
 
@@ -56,7 +60,7 @@ export function useCueAiChat({
 	const [chatInput, setChatInput] = useState('');
 	const [chatBusy, setChatBusy] = useState(false);
 	const agentSessionIdRef = useRef<string | null>(null);
-	const spawnSessionIdRef = useRef<string>(`${sessionId}-cue-assist-${Date.now()}`);
+	const spawnSessionIdRef = useRef<string>(cueAssistProcessId(sessionId, Date.now()));
 	const aiCleanupRef = useRef<(() => void)[]>([]);
 	const aiResponseRef = useRef('');
 	const chatEndRef = useRef<HTMLDivElement>(null);
@@ -72,7 +76,7 @@ export function useCueAiChat({
 			setChatInput('');
 			setChatBusy(false);
 			agentSessionIdRef.current = null;
-			spawnSessionIdRef.current = `${sessionId}-cue-assist-${Date.now()}`;
+			spawnSessionIdRef.current = cueAssistProcessId(sessionId, Date.now());
 		}
 	}, [isOpen, sessionId]);
 
@@ -106,17 +110,26 @@ export function useCueAiChat({
 			? `${AI_SYSTEM_PROMPT}\n\nThe config file is at: ${yamlPath}\n\n${text}`
 			: text;
 
+		let errorReported = false;
 		try {
 			const appendSystemPrompt = await prepareMaestroSystemPrompt({
 				session,
 			});
 
+			// The assist runs under the permission mode the person set on the agent's
+			// active tab, resolved by the one rule the toolbar pill and the composer use;
+			// never left implicit (a spawn with no mode plans `standard`). It has no tab of
+			// its own, so a mode that needs a per-request prompt (Grok `standard`) has
+			// nowhere to ask and is refused by the host rather than auto-approved.
+			const permissionMode = resolveTabPermissionMode(getActiveTab(session));
 			const spawnConfig = await buildSpawnConfigForAgent({
 				sessionId: spawnSessionIdRef.current,
 				toolType: session.toolType,
 				cwd: projectRoot,
 				prompt,
 				appendSystemPrompt,
+				permissionMode,
+				readOnlyMode: permissionMode === 'readonly',
 				agentSessionId: agentSessionIdRef.current ?? undefined,
 				sessionCustomPath: session.customPath,
 				sessionCustomArgs: session.customArgs,
@@ -177,6 +190,7 @@ export function useCueAiChat({
 			const cleanupError = window.maestro.process.onAgentError(
 				(sid: string, error: { message: string }) => {
 					if (sid === spawnSessionIdRef.current) {
+						errorReported = true;
 						const msg = error.message || 'Agent encountered an error.';
 						setChatMessages((prev) => [...prev, { role: 'assistant', text: msg }]);
 						setChatBusy(false);
@@ -188,7 +202,9 @@ export function useCueAiChat({
 
 			await window.maestro.process.spawn(spawnConfig);
 		} catch {
-			setChatMessages((prev) => [...prev, { role: 'assistant', text: 'Failed to start agent.' }]);
+			if (!errorReported) {
+				setChatMessages((prev) => [...prev, { role: 'assistant', text: 'Failed to start agent.' }]);
+			}
 			setChatBusy(false);
 			aiCleanupRef.current.forEach((fn) => fn());
 			aiCleanupRef.current = [];
@@ -197,7 +213,7 @@ export function useCueAiChat({
 
 	const handleChatKeyDown = useCallback(
 		(e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-			if (e.key === 'Enter' && !e.shiftKey) {
+			if (e.key === 'Enter' && !e.shiftKey && !isImeComposing(e)) {
 				e.preventDefault();
 				handleChatSend();
 			}

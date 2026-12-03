@@ -31,7 +31,7 @@ import { collectActiveOperations } from '../../utils/collectActiveOperations';
 import { useFeedbackDraftStore } from '../../stores/feedbackDraftStore';
 import { notifyToast } from '../../stores/notificationStore';
 import { CONDUCTOR_BADGES, getBadgeForTime } from '../../constants/conductorBadges';
-import { resolveQueuedItemTarget } from '../../utils/tabHelpers';
+import { isQueuedItemTargetBusy, resolveQueuedItemTarget } from '../../utils/tabHelpers';
 import { generateId } from '../../utils/ids';
 import { takeNextRunnableQueueItem } from '../../utils/executionQueue';
 import { useBatchProcessor, type UseBatchProcessorProps } from './useBatchProcessor';
@@ -42,25 +42,11 @@ import type { AgentSpawnResult, SpawnAgentOptions } from '../agent/useAgentExecu
 import * as Sentry from '@sentry/electron/renderer';
 import { queueLeaderboardDelta, noteAutoRunCreditSettled } from '../../services/leaderboard';
 import { logger } from '../../utils/logger';
-
-/**
- * Resolve the effective group name for a session, falling back to the parent's group
- * for worktree children whose groupId may not be in sync.
- */
-function resolveGroupName(
-	sessionId: string,
-	sessions: { id: string; groupId?: string; parentSessionId?: string }[],
-	groups: { id: string; name: string }[]
-): string {
-	const session = sessions.find((s) => s.id === sessionId);
-	const effectiveGroupId =
-		session?.groupId ||
-		(session?.parentSessionId
-			? sessions.find((s) => s.id === session.parentSessionId)?.groupId
-			: undefined);
-	const group = effectiveGroupId ? groups.find((g) => g.id === effectiveGroupId) : null;
-	return group?.name || 'Ungrouped';
-}
+import { groupChatAutoRunSummary } from '../../../shared/maestro-lib/groupchat/autorun-summary';
+import {
+	notifyAutoRunComplete,
+	resolveAutoRunGroupName as resolveGroupName,
+} from '../../services/autoRunCompletion';
 
 /**
  * Find the session that is actually paused on error.
@@ -256,7 +242,6 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 			// Read all needed values from stores at call time to avoid stale closures
 			const settingsState = useSettingsStore.getState();
 			const currentSessions = useSessionStore.getState().sessions;
-			const currentGroups = useSessionStore.getState().groups;
 			const {
 				firstAutoRunCompleted,
 				setFirstAutoRunCompleted,
@@ -269,36 +254,8 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 			const isLbRegistered = selectIsLeaderboardRegistered(settingsState);
 
 			const session = currentSessions.find((s) => s.id === info.sessionId);
-			const groupName = resolveGroupName(info.sessionId, currentSessions, currentGroups);
 
-			// Determine toast type and message based on completion status
-			const toastType = info.wasStopped
-				? 'warning'
-				: info.completedTasks === info.totalTasks
-					? 'success'
-					: 'info';
-
-			// Build message
-			let message: string;
-			if (info.wasStopped) {
-				message = `Stopped after completing ${info.completedTasks} of ${info.totalTasks} tasks`;
-			} else if (info.completedTasks === info.totalTasks) {
-				message = `All ${info.totalTasks} ${
-					info.totalTasks === 1 ? 'task' : 'tasks'
-				} completed successfully`;
-			} else {
-				message = `Completed ${info.completedTasks} of ${info.totalTasks} tasks`;
-			}
-
-			notifyToast({
-				type: toastType,
-				title: 'Auto-Run Complete',
-				message,
-				group: groupName,
-				project: info.sessionName,
-				taskDuration: info.elapsedTimeMs,
-				sessionId: info.sessionId,
-			});
+			notifyAutoRunComplete(info);
 
 			// Record achievement and check for badge unlocks
 			if (info.elapsedTimeMs > 0) {
@@ -392,6 +349,7 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 								longestRunMs: updatedLongestRunMs,
 								longestRunDate,
 								currentRunMs: info.elapsedTimeMs,
+								currentRunKind: info.kind ?? 'spec-driven',
 								theme: activeThemeId,
 								authToken: lbReg.authToken,
 								deltaMs: info.elapsedTimeMs,
@@ -486,11 +444,18 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 			}
 
 			// Symphony auto-finalization: when auto-run completes for a Symphony
-			// contribution, automatically push code and mark the PR as ready.
-			if (!info.wasStopped && session?.symphonyMetadata?.isSymphonySession) {
+			// contribution, automatically push code and mark the PR as ready. Skipped
+			// entirely (no IPC, no toast) while the Symphony Encore Feature is off.
+			if (
+				!info.wasStopped &&
+				session?.symphonyMetadata?.isSymphonySession &&
+				useSettingsStore.getState().encoreFeatures?.symphony === true
+			) {
 				const contributionId = session.symphonyMetadata.contributionId;
 				// Delay slightly to let the final task's git operations settle
 				setTimeout(async () => {
+					// The flag may have been switched off during the settle delay.
+					if (useSettingsStore.getState().encoreFeatures?.symphony !== true) return;
 					try {
 						const result = await window.maestro.symphony.complete({
 							contributionId,
@@ -574,11 +539,13 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 			// This MUST succeed for the moderator to receive the result and continue the conversation.
 			const gcAutoRun = consumeGroupChatAutoRun(info.sessionId);
 			if (gcAutoRun) {
-				const summary = info.wasStopped
-					? `Auto Run stopped: completed ${info.completedTasks} of ${info.totalTasks} tasks across ${info.documentsProcessed} document(s).`
-					: `Auto Run complete: ${info.completedTasks}/${info.totalTasks} tasks finished across ${info.documentsProcessed} document(s).`;
+				const summary = groupChatAutoRunSummary(info);
 				window.maestro.groupChat
-					.reportAutoRunComplete(gcAutoRun.groupChatId, gcAutoRun.participantName, summary)
+					.reportAutoRunComplete(
+						gcAutoRun.groupChatId,
+						gcAutoRun.participantName,
+						info.result || summary
+					)
 					.catch((err) => {
 						logger.error('[GroupChat] Failed to report auto run complete:', undefined, err);
 						// Surface the failure so the user knows synthesis will not trigger automatically.
@@ -624,6 +591,11 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 			const { item: nextItem, remaining: remainingQueue } = session
 				? takeNextRunnableQueueItem(session.executionQueue)
 				: { item: null, remaining: [] };
+			// The run's own `-batch-` process just exited, but the item's target tab
+			// can still be running a turn the user started in parallel. Dispatching
+			// onto it collides with that live process (MAESTRO-ZS), so leave the item
+			// queued: that tab's own exit drains it.
+			if (session && nextItem && isQueuedItemTargetBusy(session, nextItem)) return;
 			if (session && nextItem && processQueuedItemRef.current) {
 				useSessionStore.getState().setSessions((prev) =>
 					prev.map((s) => {

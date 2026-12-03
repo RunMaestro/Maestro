@@ -24,18 +24,21 @@
  *   - Agent Resilience: holds the queue while a retry counts down for the target tab
  *   - Agent Resilience: drains the held queue once the retry clears
  *   - Busy target tab: does not dequeue or dispatch onto a tab already mid-turn
+ *   - Coming home: a moved agent's queue holds, with no poll, and drains once when it is back
  *   - Failed dispatch: clears only the tab it marked busy, leaving other turns alone
  *   - Return value: exposes processQueuedItem and processQueuedItemRef
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act, cleanup } from '@testing-library/react';
+import { readLiftedTo } from '../../../shared/maestro-lib/agents/lift-pointer';
 
 // ============================================================================
 // Mocks (declared before imports)
 // ============================================================================
 
 const mockAgentStoreProcessQueuedItem = vi.fn();
+vi.mock('../../../renderer/utils/runtimeContext', () => ({ isWebDesktop: vi.fn(() => false) }));
 
 const mockLoggerError = vi.fn();
 
@@ -99,11 +102,10 @@ vi.mock('../../../renderer/stores/retryStore', () => ({
 
 const mockGetActiveTab = vi.fn();
 
-vi.mock('../../../renderer/utils/tabHelpers', () => ({
-	getActiveTab: (...args: unknown[]) => mockGetActiveTab(...args),
+vi.mock('../../../renderer/utils/tabHelpers', () => {
 	// Mirror the real resolver so the dispatch path can be exercised, but route the
 	// active-tab fallback through mockGetActiveTab (tests assert on that call).
-	resolveQueuedItemTarget: (session: any, item: any) => {
+	const resolveQueuedItemTarget = (session: any, item: any) => {
 		if (item?.tabId) {
 			if (session?.aiTabs?.some((t: any) => t.id === item.tabId)) {
 				return { tabId: item.tabId, location: 'aiTab' };
@@ -113,35 +115,55 @@ vi.mock('../../../renderer/utils/tabHelpers', () => ({
 		}
 		const active = mockGetActiveTab(session);
 		return active ? { tabId: active.id, location: 'active' } : null;
-	},
-	markTabRunningQueuedItem: (tab: any, item: any) => {
-		const now = Date.now();
-		const next = { ...tab, state: 'busy', thinkingStartTime: now };
-		if (item?.type === 'message' && item?.text) {
-			next.logs = [
-				...tab.logs,
-				{
-					id: 'mock-log-id',
-					timestamp: now,
-					source: 'user',
-					text: item.text,
-					images: item.images,
-					...(item.forceParallel && { forceParallel: true }),
-					...(item.readOnlyMode && { readOnly: true }),
-				},
-			];
-		}
-		return next;
-	},
-}));
+	};
+	return {
+		getActiveTab: (...args: unknown[]) => mockGetActiveTab(...args),
+		resolveQueuedItemTarget,
+		// Mirrors the real helpers over the resolver above.
+		isAwaitingComeHome: (session: any) => readLiftedTo(session?.liftedTo) !== undefined,
+		isQueuedItemTargetBusy: (session: any, item: any) => {
+			if (readLiftedTo(session?.liftedTo) !== undefined) return true;
+			const target = resolveQueuedItemTarget(session, item);
+			if (!target) return false;
+			const tab =
+				session?.aiTabs?.find((t: any) => t.id === target.tabId) ??
+				session?.orphanedThinkingTabs?.find((t: any) => t.id === target.tabId);
+			return tab?.state === 'busy';
+		},
+		markTabRunningQueuedItem: (tab: any, item: any) => {
+			const now = Date.now();
+			const next = { ...tab, state: 'busy', thinkingStartTime: now };
+			if (item?.type === 'message' && item?.text) {
+				next.logs = [
+					...tab.logs,
+					{
+						id: 'mock-log-id',
+						timestamp: now,
+						source: 'user',
+						text: item.text,
+						images: item.images,
+						...(item.forceParallel && { forceParallel: true }),
+						...(item.readOnlyMode && { readOnly: true }),
+					},
+				];
+			}
+			return next;
+		},
+	};
+});
 
 // ============================================================================
 // Imports (after mocks)
 // ============================================================================
 
 import { useQueueProcessing } from '../../../renderer/hooks/agent/useQueueProcessing';
+import {
+	noteSpawnCollision,
+	resetSpawnCollisionsForTest,
+} from '../../../renderer/utils/executionQueue';
 import type { UseQueueProcessingDeps } from '../../../renderer/hooks/agent/useQueueProcessing';
 import type { Session, AITab, QueuedItem } from '../../../renderer/types';
+import { isWebDesktop } from '../../../renderer/utils/runtimeContext';
 
 // ============================================================================
 // Mutable store state (mutated in each test)
@@ -242,6 +264,7 @@ function createDeps(overrides: Partial<UseQueueProcessingDeps> = {}): UseQueuePr
 
 beforeEach(() => {
 	vi.clearAllMocks();
+	vi.mocked(isWebDesktop).mockReturnValue(false);
 
 	mockSessionStoreState.sessionsLoaded = false;
 	mockSessionStoreState.sessions = [];
@@ -269,6 +292,7 @@ beforeEach(() => {
 
 afterEach(() => {
 	vi.useRealTimers();
+	resetSpawnCollisionsForTest();
 	cleanup();
 });
 
@@ -1374,6 +1398,41 @@ describe('runtime recovery — Agent Resilience hold', () => {
 });
 
 // ============================================================================
+// Coming home (a record that still points at a Federation host)
+// ============================================================================
+
+describe('dispatch - an agent still moved onto a host', () => {
+	it('holds its queue without a poll, and runs the held message once when it is home', () => {
+		vi.useFakeTimers();
+		mockSessionStoreState.sessionsLoaded = true;
+		const moved = createSession({
+			executionQueue: [createQueuedItem({ id: 'held-1' })],
+			liftedTo: { peer: 'build-box', agentId: 'host-1', at: 1 },
+		});
+		mockSessionStoreState.sessions = [moved];
+
+		const { rerender } = renderHook(() => useQueueProcessing(createDeps()));
+		act(() => {
+			vi.advanceTimersByTime(600);
+		});
+		expect(mockAgentStoreProcessQueuedItem).not.toHaveBeenCalled();
+		expect(mockSetSessions).not.toHaveBeenCalled();
+		// Held, not stuck: no recheck poll is kept alive for it.
+		expect(vi.getTimerCount()).toBe(0);
+
+		// The come-home restore drops the pointer and keeps the queue.
+		const { liftedTo: _gone, ...home } = moved;
+		mockSessionStoreState.sessions = [home as Session];
+		rerender();
+		act(() => {
+			vi.advanceTimersByTime(10_000);
+		});
+		expect(mockAgentStoreProcessQueuedItem).toHaveBeenCalledTimes(1);
+		expect(mockAgentStoreProcessQueuedItem.mock.calls[0][1]).toMatchObject({ id: 'held-1' });
+	});
+});
+
+// ============================================================================
 // Busy target tab
 // ============================================================================
 
@@ -1707,4 +1766,137 @@ describe('stuck-queue watchdog', () => {
 		expect(mockSetSessions.mock.calls.length).toBe(callsAfterDrain);
 		expect(mockAgentStoreProcessQueuedItem).not.toHaveBeenCalled();
 	});
+});
+
+// ============================================================================
+// Spawn-collision back-off
+// ============================================================================
+
+describe('dispatch — spawn-collision back-off', () => {
+	// A refused dispatch restores the exact state this poll fires on. Without a
+	// wait it re-dispatched into the same refusal on every render (2026-10-12,
+	// ~14 attempts a second against an SSH tab whose old entry never cleared).
+	it('waits out the cooldown, then dispatches on the next look back', () => {
+		vi.useFakeTimers();
+		noteSpawnCollision('queued-1');
+		mockSessionStoreState.sessionsLoaded = true;
+		mockSessionStoreState.sessions = [
+			createSession({
+				id: 'session-1',
+				state: 'idle',
+				aiTabs: [createTab({ id: 'tab-1', state: 'idle' })],
+				activeTabId: 'tab-1',
+				executionQueue: [createQueuedItem({ id: 'queued-1', tabId: 'tab-1' })],
+			}),
+		];
+
+		renderHook(() => useQueueProcessing(createDeps()));
+		act(() => {
+			vi.advanceTimersByTime(600);
+		});
+		expect(mockAgentStoreProcessQueuedItem).not.toHaveBeenCalled();
+
+		act(() => {
+			vi.advanceTimersByTime(4000);
+		});
+		expect(mockAgentStoreProcessQueuedItem).toHaveBeenCalledTimes(1);
+	});
+});
+
+describe('remote observer queue ownership', () => {
+	it('leaves accepted shared queue work to the owning host renderer even after idle recovery', async () => {
+		vi.useFakeTimers();
+		vi.mocked(isWebDesktop).mockReturnValue(true);
+		const item = createQueuedItem();
+		const session = createSession({ id: 'remote-shared', state: 'idle', executionQueue: [item] });
+		mockSessionStoreState.sessionsLoaded = true;
+		mockSessionStoreState.sessions = [session];
+		renderHook(() => useQueueProcessing(createDeps()));
+		await act(async () => {
+			vi.advanceTimersByTime(5000);
+		});
+		expect(session.executionQueue).toEqual([item]);
+		expect(mockSetSessions).not.toHaveBeenCalled();
+		expect(mockAgentStoreProcessQueuedItem).not.toHaveBeenCalled();
+	});
+
+	it('sends an item a browser user already took out of the queue (Force Send)', async () => {
+		// The caller (Force Send, an idle slash command) has already removed the
+		// item and drawn its card, so the host has nothing left to send: returning
+		// here lost the message.
+		vi.mocked(isWebDesktop).mockReturnValue(true);
+		const item = createQueuedItem();
+		const session = createSession({ id: 'remote-forced', state: 'busy', executionQueue: [] });
+		mockSessionStoreState.sessionsLoaded = true;
+		mockSessionStoreState.sessions = [session];
+		const { result } = renderHook(() => useQueueProcessing(createDeps()));
+		await act(async () => {
+			await result.current.processQueuedItem(session.id, item);
+		});
+		expect(mockAgentStoreProcessQueuedItem).toHaveBeenCalledWith(
+			session.id,
+			item,
+			expect.any(Object)
+		);
+	});
+});
+
+describe('managed host queue drain', () => {
+	it('keeps a managed row idle and intact, then requests once while IPC is in flight', async () => {
+		vi.useFakeTimers();
+		const item = createQueuedItem({ pendingAdmissionId: 'dispatch' });
+		const session = createSession({ executionQueue: [item] });
+		mockSessionStoreState.sessionsLoaded = true;
+		mockSessionStoreState.sessions = [session];
+		let finish!: () => void;
+		mockAgentStoreProcessQueuedItem.mockImplementation(
+			() =>
+				new Promise<void>((resolve) => {
+					finish = resolve;
+				})
+		);
+		renderHook(() => useQueueProcessing(createDeps()));
+		await act(async () => {
+			vi.advanceTimersByTime(500);
+		});
+		expect(mockAgentStoreProcessQueuedItem).toHaveBeenCalledOnce();
+		expect(session.state).toBe('idle');
+		expect(session.executionQueue).toEqual([item]);
+		expect(mockSetSessions).not.toHaveBeenCalled();
+		await act(async () => {
+			vi.advanceTimersByTime(8000);
+		});
+		expect(mockAgentStoreProcessQueuedItem).toHaveBeenCalledOnce();
+		await act(async () => {
+			finish();
+		});
+	});
+	it.each(['paused', 'predecessor', 'connection', 'busy-tab', 'retry'] as const)(
+		'does not admit a managed row behind %s',
+		async (hold) => {
+			vi.useFakeTimers();
+			const item = createQueuedItem({ pendingAdmissionId: 'dispatch', paused: hold === 'paused' });
+			const tab = createTab({ state: hold === 'busy-tab' ? 'busy' : 'idle' });
+			const predecessor = createQueuedItem({
+				id: 'earlier',
+				waitingForConnection: hold === 'connection',
+			});
+			const session = createSession({
+				aiTabs: [tab],
+				executionQueue:
+					hold === 'predecessor' || hold === 'connection' ? [predecessor, item] : [item],
+			});
+			if (hold === 'retry') pendingRetryTabs.add(tab.id);
+			mockSessionStoreState.sessionsLoaded = true;
+			mockSessionStoreState.sessions = [session];
+			renderHook(() => useQueueProcessing(createDeps()));
+			await act(async () => {
+				vi.advanceTimersByTime(500);
+			});
+			expect(
+				mockAgentStoreProcessQueuedItem.mock.calls.every((call) => call[1].id !== item.id)
+			).toBe(true);
+			expect(session.executionQueue).toContain(item);
+		}
+	);
 });

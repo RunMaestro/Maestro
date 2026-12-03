@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import { useTemplateAutocomplete } from '../../../renderer/hooks';
-import { TEMPLATE_VARIABLES } from '../../../shared/templateVariables';
+import { TEMPLATE_VARIABLES, availableTemplateVariables } from '../../../shared/templateVariables';
+import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 
 describe('useTemplateAutocomplete', () => {
 	let mockTextarea: HTMLTextAreaElement;
@@ -459,9 +460,14 @@ describe('useTemplateAutocomplete', () => {
 				} as React.ChangeEvent<HTMLTextAreaElement>);
 			});
 
-			expect(result.current.autocompleteState.filteredVariables.length).toBe(
-				TEMPLATE_VARIABLES.length
+			// "All" is every variable whose Encore Feature is on: one that belongs
+			// to a switched-off feature is not offered.
+			const offered = availableTemplateVariables(
+				TEMPLATE_VARIABLES,
+				useSettingsStore.getState().encoreFeatures
 			);
+			expect(result.current.autocompleteState.filteredVariables).toEqual(offered);
+			expect(offered.length).toBeGreaterThan(0);
 		});
 	});
 
@@ -734,6 +740,36 @@ describe('useTemplateAutocomplete', () => {
 				expect(handled).toBe(true);
 				// Should close after selection
 				expect(result.current.autocompleteState.isOpen).toBe(false);
+			});
+
+			it('leaves Enter to the input method during an IME composition', () => {
+				const { result } = renderHook(() =>
+					useTemplateAutocomplete({
+						textareaRef,
+						value: '',
+						onChange: onChangeMock,
+					})
+				);
+
+				openAutocomplete(result);
+				onChangeMock.mockClear();
+
+				for (const ime of [{ nativeEvent: { isComposing: true } }, { keyCode: 229 }]) {
+					const preventDefault = vi.fn();
+					let handled = true;
+					act(() => {
+						handled = result.current.handleKeyDown({
+							key: 'Enter',
+							preventDefault,
+							...ime,
+						} as unknown as React.KeyboardEvent<HTMLTextAreaElement>);
+					});
+					expect(handled).toBe(false);
+					expect(preventDefault).not.toHaveBeenCalled();
+				}
+
+				expect(result.current.autocompleteState.isOpen).toBe(true);
+				expect(onChangeMock).not.toHaveBeenCalled();
 			});
 
 			it('should insert selected variable into value', () => {

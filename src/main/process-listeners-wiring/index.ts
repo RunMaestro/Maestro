@@ -18,27 +18,26 @@ import type { PluginEventBusImpl } from '../plugins/plugin-event-bus';
 import type { SafeSendFn } from '../utils/safe-send';
 import type { WakaTimeManager } from '../wakatime-manager';
 import type { getSettingsStore } from '../stores';
+import { resolveEncoreFeatures } from '../../shared/encoreFeatureDefaults';
 import { setupProcessListeners } from '../process-listeners';
 import { setupWakaTimeListener } from '../process-listeners/wakatime-listener';
+import { setupCotExportListener } from '../process-listeners/cot-export-listener';
+import { getCotConfigStore } from '../cot-export/config-store';
+import { peekCotAgentId, resolveCotTarget } from '../cot-export/resolve-agent';
+import type { CotResolverDeps } from '../cot-export/resolve-agent';
+import { getCotWriter } from '../cot-export/runtime';
+import { getCrossAgentConsultParties } from '../cross-agent/cross-agent-router';
+import { getSessionsStore } from '../stores/getters';
+import { setupTokenSpeedListener } from '../process-listeners/token-speed-listener';
 import { powerManager } from '../power-manager';
-import { groupChatEmitters } from '../ipc/handlers/groupChat';
-import {
-	routeModeratorResponse,
-	routeAgentResponse,
-	markParticipantResponded,
-	settleGroupChatToIdle,
-	spawnModeratorSynthesis,
-	getGroupChatReadOnlyState,
-	respawnParticipantWithRecovery,
-	clearActiveParticipantTaskSession,
-	clearModeratorResponseTimeout,
-} from '../group-chat/group-chat-router';
+import { groupChatEmitters } from '../group-chat/emitters';
+import { desktopGroupChatEngine, desktopLauncherFor } from '../group-chat/desktop-engine';
 import {
 	updateParticipant,
 	loadGroupChat,
 	updateGroupChat,
+	getParticipant,
 } from '../group-chat/group-chat-storage';
-import { needsSessionRecovery, initiateSessionRecovery } from '../group-chat/session-recovery';
 import {
 	appendToGroupChatBuffer,
 	getGroupChatBufferedOutput,
@@ -46,10 +45,8 @@ import {
 } from '../group-chat/output-buffer';
 import { parseParticipantSessionId } from '../group-chat/session-parser';
 import { extractTextFromStreamJson } from '../group-chat/output-parser';
-import { calculateContextTokens } from '../parsers/usage-aggregator';
 import {
 	REGEX_MODERATOR_SESSION,
-	REGEX_MODERATOR_SESSION_TIMESTAMP,
 	REGEX_AI_SUFFIX,
 	REGEX_AI_TAB_ID,
 	REGEX_BATCH_SESSION,
@@ -59,7 +56,11 @@ import {
 import { logger } from '../utils/logger';
 import { capabilitySnapshots } from '../agents/capability-snapshot';
 import { getAgentDefinition } from '../agents/definitions';
-import { DEFAULT_CONTEXT_WINDOWS, FALLBACK_CONTEXT_WINDOW } from '../../shared/agentConstants';
+import {
+	DEFAULT_CONTEXT_WINDOWS,
+	FALLBACK_CONTEXT_WINDOW,
+	getContextWindowForAgent,
+} from '../../shared/agentConstants';
 import type { AgentId } from '../../shared/agentIds';
 
 export interface ProcessListenersWiringDependencies {
@@ -85,25 +86,12 @@ export function wireProcessListeners(deps: ProcessListenersWiringDependencies): 
 		powerManager,
 		groupChatEmitters,
 		emitPluginEvent: (event) => deps.getPluginEventBus()?.emit(event),
-		groupChatRouter: {
-			routeModeratorResponse,
-			routeAgentResponse,
-			markParticipantResponded,
-			settleGroupChatToIdle,
-			spawnModeratorSynthesis,
-			getGroupChatReadOnlyState,
-			respawnParticipantWithRecovery,
-			clearActiveParticipantTaskSession,
-			clearModeratorResponseTimeout,
-		},
+		groupChatEngine: desktopGroupChatEngine,
+		groupChatLauncherFor: desktopLauncherFor,
 		groupChatStorage: {
 			loadGroupChat,
 			updateGroupChat,
 			updateParticipant,
-		},
-		sessionRecovery: {
-			needsSessionRecovery,
-			initiateSessionRecovery,
 		},
 		outputBuffer: {
 			appendToGroupChatBuffer,
@@ -114,13 +102,9 @@ export function wireProcessListeners(deps: ProcessListenersWiringDependencies): 
 			extractTextFromStreamJson,
 			parseParticipantSessionId,
 		},
-		usageAggregator: {
-			calculateContextTokens,
-		},
 		debugLog,
 		patterns: {
 			REGEX_MODERATOR_SESSION,
-			REGEX_MODERATOR_SESSION_TIMESTAMP,
 			REGEX_AI_SUFFIX,
 			REGEX_AI_TAB_ID,
 			REGEX_BATCH_SESSION,
@@ -128,15 +112,17 @@ export function wireProcessListeners(deps: ProcessListenersWiringDependencies): 
 		},
 		logger,
 		getCueEngine: deps.getCueEngine,
-		isCueEnabled: () => {
-			const ef = deps.settingsStore.get('encoreFeatures', {}) as Record<string, boolean>;
-			return !!ef.maestroCue;
-		},
+		isCueEnabled: () => resolveEncoreFeatures(deps.settingsStore.get('encoreFeatures')).maestroCue,
 		getSshRemoteByName: (name: string) => {
 			const remotes = deps.settingsStore.get('sshRemotes', []);
 			return remotes.find((r) => r.name === name) ?? null;
 		},
 		getAgentContextWindow: (agentId: string) => {
+			// This provider-only callback cannot bind Grok metadata to the selected
+			// account/model/version. Keep its canonical unknown fallback; explicit
+			// user overrides are resolved separately by the launch/session callers.
+			if (agentId === 'grok') return getContextWindowForAgent(agentId);
+
 			// Prefer a runtime-discovered context window from the capability
 			// snapshot if one was probed. Falls back to the static table and
 			// finally to the agent definition's configOption default.
@@ -154,4 +140,37 @@ export function wireProcessListeners(deps: ProcessListenersWiringDependencies): 
 
 	// WakaTime heartbeat listener (query-complete -> heartbeat, exit -> cleanup)
 	setupWakaTimeListener(processManager, deps.wakatimeManager, deps.settingsStore);
+
+	setupTokenSpeedListener(processManager, deps.settingsStore);
+
+	wireCotExportListener(processManager);
+}
+
+/**
+ * Hooks the per-agent turn log up to the process manager, with the app's own
+ * store, writer, and agent list. See `process-listeners/cot-export-listener.ts`.
+ *
+ * A fault here must not keep Maestro from starting, so it is caught. The log
+ * line is plain on purpose: agents can read Maestro's logs.
+ */
+function wireCotExportListener(processManager: ProcessManager): void {
+	try {
+		const resolverDeps: CotResolverDeps = {
+			getSessions: () => getSessionsStore().get('sessions', []),
+			getGroupChatParticipant: getParticipant,
+			getConsultParties: getCrossAgentConsultParties,
+		};
+		setupCotExportListener(processManager, {
+			store: getCotConfigStore(),
+			writer: getCotWriter(),
+			resolver: {
+				peekAgentId: (processSessionId) => peekCotAgentId(processSessionId, resolverDeps),
+				resolveTarget: (processSessionId) => resolveCotTarget(processSessionId, resolverDeps),
+			},
+		});
+	} catch (error) {
+		logger.warn('A process turn listener could not be set up', 'ProcessListeners', {
+			error: error instanceof Error ? error.name : typeof error,
+		});
+	}
 }

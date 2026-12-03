@@ -123,6 +123,31 @@ export function requeueFailedAtFront(
 }
 
 /**
+ * Put a message back at the FRONT, live, without pausing.
+ *
+ * For a steer the running turn never took (it ended first): the user's words
+ * were not answered, and they were sent before anything queued since, so they
+ * go next - the re-send the turn's `dropped` verdict asks for.
+ */
+export function requeueAtFront(
+	state: GroupChatQueueState,
+	item: GroupChatQueuedItem
+): GroupChatQueueState {
+	return { ...state, items: [item, ...state.items] };
+}
+
+/**
+ * Take back an item's in-flight mark, BY ID, when the hand-over it was claimed
+ * for did not happen. Leaves it where it was and the queue as it was.
+ */
+export function unmarkSending(state: GroupChatQueueState, itemId: string): GroupChatQueueState {
+	return {
+		...state,
+		items: state.items.map((item) => (item.id === itemId ? { ...item, sending: undefined } : item)),
+	};
+}
+
+/**
  * Record that a specific item could not be sent, BY ID.
  *
  * Same reasoning as `completeItem`: marking by position would blame an item that
@@ -186,6 +211,61 @@ export function removeItem(state: GroupChatQueueState, itemId: string): GroupCha
 	const target = state.items.find((item) => item.id === itemId);
 	if (target?.sending) return state;
 	return { ...state, items: state.items.filter((item) => item.id !== itemId) };
+}
+
+/** What an edit of one queued message changes: its text, and its images when given. */
+export interface GroupChatQueueItemPatch {
+	text: string;
+	/** Replaces the item's images. Absent keeps them (the CLI edits text only). */
+	images?: string[];
+}
+
+/** How an edit of a queued message ended. Everything but `saved` changed nothing. */
+export type GroupChatQueueEditOutcome = 'saved' | 'sending' | 'not-found' | 'empty';
+
+/**
+ * Change one queued message's text (and images). Refuses an item that is `sending`, for the
+ * reason remove does, and an edit that would leave nothing to send. A held item stays held:
+ * the edit does not answer whether the earlier attempt reached the room.
+ */
+export function editItem(
+	state: GroupChatQueueState,
+	itemId: string,
+	patch: GroupChatQueueItemPatch
+): { state: GroupChatQueueState; outcome: GroupChatQueueEditOutcome } {
+	const target = state.items.find((item) => item.id === itemId);
+	if (!target) return { state, outcome: 'not-found' };
+	if (target.sending) return { state, outcome: 'sending' };
+	const text = patch.text.trim();
+	const images = patch.images ?? target.images;
+	if (!text && !(images && images.length > 0)) return { state, outcome: 'empty' };
+	const { images: _previous, ...rest } = target;
+	const edited: GroupChatQueuedItem = {
+		...rest,
+		text,
+		...(images && images.length > 0 ? { images: [...images] } : {}),
+	};
+	return {
+		state: {
+			...state,
+			items: state.items.map((item) => (item.id === itemId ? edited : item)),
+		},
+		outcome: 'saved',
+	};
+}
+
+/** Why an edit of a queued message changed nothing, worded for the person who made it. */
+export function groupChatQueueEditRefusal(
+	outcome: Exclude<GroupChatQueueEditOutcome, 'saved'>
+): string {
+	switch (outcome) {
+		case 'sending':
+			return 'This message is already on its way to the moderator, so it can no longer be edited.';
+		case 'not-found':
+			return 'This message already left the queue.';
+		case 'empty':
+			return 'A queued message needs text or an image.';
+	}
 }
 
 /**

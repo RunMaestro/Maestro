@@ -1,8 +1,15 @@
 import { useMemo, useCallback } from 'react';
 import type { Session, FilePreviewTab } from '../../types';
-import { updateFileTab } from '../../stores/sessionStore';
+import { selectSessionById, updateFileTab, useSessionStore } from '../../stores/sessionStore';
 import { getFileTabFileName } from '../../utils/tabHelpers';
 import { requestFileTreeRefresh } from '../../utils/fileTreeRefresh';
+import { recordJourney } from '../../services/userJourney';
+import { countLineChanges } from '../../../shared/lineChanges';
+import { getBasename } from '../../../shared/formatters';
+import { draftWrittenElsewhere } from '../tabs/internal/filePreviewTabHelpers';
+
+/** How a save names a file in its refusal: the folder is noise, an untitled tab has no name. */
+const fileLabel = (path: string): string => (path ? `"${getBasename(path)}"` : 'an untitled file');
 
 interface UseFilePreviewHandlersParams {
 	activeSession: Session | null;
@@ -81,6 +88,25 @@ export function useFilePreviewHandlers({
 
 	const handleFilePreviewSave = useCallback(
 		async (path: string, content: string): Promise<boolean> => {
+			// The tab as the store holds it right now. Read here, not a dep, so this
+			// callback is not rebuilt on every keystroke.
+			const readStoreTab = () =>
+				activeSession?.id
+					? selectSessionById(activeSession.id)(useSessionStore.getState())?.filePreviewTabs.find(
+							(tab) => tab.id === activeFileTabId
+						)
+					: undefined;
+
+			// Unsaved edits are typed for ONE file. If the tab shows another by now
+			// (Back, then Cmd+S, once wrote the draft over the file just opened),
+			// refuse before any dialog or write: the caller's catch raises the toast.
+			const draftFile = draftWrittenElsewhere(readStoreTab(), path);
+			if (draftFile !== undefined) {
+				throw new Error(
+					`These edits were made in ${fileLabel(draftFile)}, not in ${fileLabel(path)}. Nothing was saved.`
+				);
+			}
+
 			let savePath = path;
 
 			// Untitled file - prompt for save location
@@ -96,16 +122,12 @@ export function useFilePreviewHandlers({
 				// renamed, or deleted on disk since it was opened. A blind writeFile
 				// would silently recreate a ghost at the old location. Stat first; if
 				// it's gone, prompt for a destination instead of resurrecting it.
-				let stillExists = true;
-				try {
-					// stat returns null for a missing path (ENOENT) and throws only on
-					// genuine errors; treat both as "gone" so we never resurrect a ghost.
-					const st = await window.maestro.fs.stat(path, filePreviewSshRemoteId);
-					if (!st) stillExists = false;
-				} catch {
-					stillExists = false;
-				}
-				if (!stillExists) {
+				// stat returns null for a missing path (ENOENT) and throws only on a
+				// genuine error. Let a throw fail the save: over SSH it means the host
+				// is unreachable ("Unable to connect to ... over SSH"), and reading that
+				// as "file deleted" offered a LOCAL save dialog for a remote file.
+				const st = await window.maestro.fs.stat(path, filePreviewSshRemoteId);
+				if (!st) {
 					const chosen = await window.maestro.dialog.saveFile({
 						title: 'File moved or deleted on disk - choose where to save',
 						defaultPath: path,
@@ -116,6 +138,19 @@ export function useFilePreviewHandlers({
 			}
 
 			await window.maestro.fs.writeFile(savePath, content, filePreviewSshRemoteId);
+
+			// The tab still holds the bytes it loaded or last saved, which is what
+			// this save replaced on disk. Counts only: the journey never stores
+			// content.
+			if (activeSession?.id) {
+				const previousContent = readStoreTab()?.content ?? '';
+				recordJourney(activeSession.id, {
+					kind: 'file.save',
+					target: savePath,
+					...(activeFileTabId ? { tabId: activeFileTabId } : {}),
+					...countLineChanges(previousContent, content),
+				});
+			}
 
 			// Stamp the tab with the mtime our own write just produced. The tab's
 			// lastModified is what the change poller compares the disk against, so a

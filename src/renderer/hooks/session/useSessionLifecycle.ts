@@ -1,3 +1,7 @@
+import {
+	requestProviderTranslation,
+	switchProviderWithoutConversion,
+} from '../../services/providerTranslation';
 /**
  * useSessionLifecycle - extracted from App.tsx (Phase 2H)
  *
@@ -15,8 +19,9 @@
  * Reads from: sessionStore, modalStore
  */
 
+import { renameHostedTabSettled } from '../../services/hostedTurns';
 import { useCallback, useEffect } from 'react';
-import type { AdditionalDirectory, Session } from '../../types';
+import type { AdditionalDirectory, ModalSaveOutcome, Session } from '../../types';
 import type { ToolType } from '../../../shared/types';
 import {
 	useSessionStore,
@@ -24,7 +29,6 @@ import {
 	updateSessionWith,
 	updateAiTab,
 } from '../../stores/sessionStore';
-import { switchTabProvider } from '../../utils/providerTabSessions';
 import { useGroupChatStore } from '../../stores/groupChatStore';
 import { useModalStore } from '../../stores/modalStore';
 import { notifyToast } from '../../stores/notificationStore';
@@ -39,12 +43,20 @@ import { collectLeafTabRefs, generateGroupName, resolveTabRefTitle } from '../..
 import { resolveActiveNavTab } from './useNavigationHistory';
 import type { NavHistoryEntry } from './useNavigationHistory';
 import { captureException } from '../../utils/sentry';
-import { persistTabStarred } from '../../utils/starredSessions';
+import { isCodexTransport, type CodexTransport } from '../../../shared/codexTransport';
+import type { HarnessControlMode } from '../../../shared/maestro-lib/providers/native-control';
+import { setTabStarred } from '../../services/tabStar';
+import { flushGroupsToDisk } from '../../services/groupPersistence';
+import { resolveTurnProvider } from '../../../shared/maestro-lib/agents/providerSwap';
 import { toggleTabUnreadFilter } from '../../services/unreadFilters';
+import { killAgentAiProcesses } from '../../services/process';
 import {
 	withWorkingDirectory,
 	workingDirectoryChangeBlocker,
 } from '../../utils/agentWorkingDirectory';
+
+/** What a rename that nothing can refuse answers the Rename Tab modal. */
+const RENAME_SAVED: ModalSaveOutcome = { saved: true };
 
 // ============================================================================
 // Dependencies interface
@@ -97,10 +109,18 @@ export interface SessionLifecycleReturn {
 		/** New working directory; `undefined` when the user left it unchanged. */
 		workingDirectory?: string,
 		/** Codex only: spend a reset credit automatically on quota exhaustion. Defaults off. */
-		codexAutoResetOnExhaustion?: boolean
-	) => void;
+		codexAutoResetOnExhaustion?: boolean,
+		/** Codex only: which transport chat turns use. `undefined` means `exec`. */
+		codexTransport?: CodexTransport,
+		harnessControlMode?: HarnessControlMode,
+		acceptTranslationLimitations?: boolean,
+		selectedUserResources?: string[],
+		migrationPlanId?: string,
+		/** On a provider change: convert memory and session history (opt-in) or switch plainly. */
+		convertProviderHistory?: boolean
+	) => void | Promise<void>;
 	/** Rename the currently-selected tab (persists to agent session storage + history) */
-	handleRenameTab: (newName: string) => void;
+	handleRenameTab: (newName: string) => Promise<ModalSaveOutcome>;
 	/** Auto-name the currently-selected tab: close modal, show spinner, generate name via agent */
 	handleAutoNameTab: () => void;
 	/** Delete a session: kill processes, clean up playbooks, optionally erase working dir */
@@ -156,7 +176,7 @@ export function useSessionLifecycle(deps: SessionLifecycleDeps): SessionLifecycl
 	// ====================================================================
 
 	const handleSaveEditAgent = useCallback(
-		(
+		async (
 			sessionId: string,
 			name: string,
 			toolType?: ToolType,
@@ -188,8 +208,47 @@ export function useSessionLifecycle(deps: SessionLifecycleDeps): SessionLifecycl
 			/** New working directory; `undefined` when the user left it unchanged. */
 			workingDirectory?: string,
 			/** Codex only: spend a reset credit automatically on quota exhaustion. Defaults off. */
-			codexAutoResetOnExhaustion?: boolean
+			codexAutoResetOnExhaustion?: boolean,
+			/** Codex only: which transport chat turns use. `undefined` means `exec`. */
+			codexTransport?: CodexTransport,
+			harnessControlMode?: HarnessControlMode,
+			acceptTranslationLimitations?: boolean,
+			selectedUserResources?: string[],
+			migrationPlanId?: string,
+			/** On a provider change: convert memory and session history (opt-in) or switch plainly. */
+			convertProviderHistory?: boolean
 		) => {
+			const before = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
+			const switchingProvider = !!toolType && !!before && toolType !== before.toolType;
+			const converting = switchingProvider && convertProviderHistory === true;
+			if (switchingProvider && !converting) {
+				// The overrides passed in were seeded from what the new provider had
+				// parked, so applying them below keeps that provider's configuration.
+				const notices = switchProviderWithoutConversion(sessionId, toolType!);
+				for (const message of notices)
+					notifyToast({ color: 'yellow', title: 'Queued message settings cleared', message });
+			}
+			if (converting) {
+				if (customPath || customArgs || Object.keys(customEnvVars ?? {}).length)
+					throw new Error(
+						'Save provider migration separately from binary, arguments or account environment edits'
+					);
+				if (workingDirectory && withWorkingDirectory(before, workingDirectory) !== before)
+					throw new Error('Change the working directory separately from provider migration');
+				const report = await requestProviderTranslation(
+					{
+						agentId: sessionId,
+						destination: toolType,
+						action: 'apply',
+						acceptLimitations: acceptTranslationLimitations,
+						selectedUserResources,
+						planId: migrationPlanId,
+					},
+					{ waitForDeferred: true }
+				);
+				if (!report.success)
+					throw new Error(report.error ?? report.result?.error ?? 'Provider migration refused');
+			}
 			// The dialog disables the field while the agent runs, but the agent can
 			// start between opening the dialog and saving. Say so rather than
 			// silently keeping the old directory.
@@ -216,7 +275,11 @@ export function useSessionLifecycle(deps: SessionLifecycleDeps): SessionLifecycl
 					additionalDirectories,
 					customPath,
 					customArgs,
-					customEnvVars,
+					// A conversion leaves the host-resolved account variables on the
+					// agent, so the form's edits merge over them rather than replace them.
+					customEnvVars: converting
+						? { ...(s.customEnvVars ?? {}), ...(customEnvVars ?? {}) }
+						: customEnvVars,
 					customEnvVarsDisabled,
 					customModel,
 					customEffort,
@@ -235,54 +298,31 @@ export function useSessionLifecycle(deps: SessionLifecycleDeps): SessionLifecycl
 					// the preference so moving back does not silently lose it, and the
 					// flag is inert for any provider without reset credits.
 					codexAutoResetOnExhaustion,
+					// Same provider-switch rule as the reset flag: kept, and inert off
+					// Codex because `resolveCodexTransport` ignores it there. Store both
+					// valid values so an explicit `exec` opt-out is never collapsed to
+					// unset (which resolves to the `app-server` default).
+					codexTransport: isCodexTransport(codexTransport) ? codexTransport : undefined,
+					harnessControlMode: harnessControlMode === 'native' ? 'native' : undefined,
 				};
-
-				// If the provider changed, park each tab's provider-specific state and
-				// restore whatever the incoming provider left behind. Tabs, transcripts,
-				// closed-tab history, and file preview tabs are all preserved: none of
-				// them are provider-specific, and switching back has to land the user on
-				// the same conversation they left.
-				if (toolType && toolType !== s.toolType) {
-					Object.assign(updatedFields, {
-						toolType,
-						aiTabs: s.aiTabs.map((tab) => switchTabProvider(tab, s.toolType, toolType)),
-						// Clear provider-specific overrides. These are agent-level config,
-						// not per-tab conversation state, so they are not parked - the edit
-						// modal already resets its own fields on a provider switch.
-						customPath: undefined,
-						customArgs: undefined,
-						customEnvVars: undefined,
-						customEnvVarsDisabled: undefined,
-						customModel: undefined,
-						customEffort: undefined,
-						customContextWindow: undefined,
-						// Provenance describes the value cleared above, so it must not
-						// outlive it: a stale 'user-edited' would make the new
-						// provider's window look deliberate (finding AD1).
-						contextWindowSource: undefined,
-						enableMaestroP: undefined,
-						maestroPPath: undefined,
-						maestroPMode: undefined,
-					});
-
-					// Any turn already in flight keeps running under the provider it was
-					// sent with: settings are codified at send, and this change applies from
-					// the next message. So the agent process is deliberately left alone, and
-					// the session's busy state with it. `turnProvider` on each tab is what
-					// keeps that turn's late events attributed to the old provider.
-				}
 
 				const next = { ...s, ...updatedFields };
 				return relocateTo ? withWorkingDirectory(next, relocateTo) : next;
 			});
+			// The spawn path routes from the PERSISTED record (Codex transport, Claude
+			// token mode), so a stale renderer cannot send a turn somewhere other than
+			// what is saved. Persistence is debounced and re-arms on every store
+			// change, so while any agent streams this save could still be unwritten
+			// when the next turn spawns. Write it now.
+			setTimeout(() => flushSessionPersistence(), 0);
 		},
-		[]
+		[flushSessionPersistence]
 	);
 
 	const handleRenameTab = useCallback(
-		(newName: string) => {
+		async (newName: string): Promise<ModalSaveOutcome> => {
 			const activeSession = selectActiveSession(useSessionStore.getState());
-			if (!activeSession || !renameTabId) return;
+			if (!activeSession || !renameTabId) return RENAME_SAVED;
 
 			// If this is a tiled tab group, rename the group. Resolve the auto-name
 			// fallback from the group's first pane title (matching the chip rename), so
@@ -294,7 +334,7 @@ export function useSessionLifecycle(deps: SessionLifecycleDeps): SessionLifecycl
 					? generateGroupName(resolveTabRefTitle(activeSession, firstRef))
 					: group.name || 'Group';
 				useTabStore.getState().renameGroup(renameTabId, newName, fallback);
-				return;
+				return RENAME_SAVED;
 			}
 
 			// If this is a terminal tab, delegate to terminal tab rename helper
@@ -302,7 +342,7 @@ export function useSessionLifecycle(deps: SessionLifecycleDeps): SessionLifecycl
 				updateSessionWith(activeSession.id, (s) =>
 					renameTerminalTabHelper(s, renameTabId, newName)
 				);
-				return;
+				return RENAME_SAVED;
 			}
 
 			// If this is a file preview tab, set a user-assigned name that locks the
@@ -318,7 +358,7 @@ export function useSessionLifecycle(deps: SessionLifecycleDeps): SessionLifecycl
 						),
 					};
 				});
-				return;
+				return RENAME_SAVED;
 			}
 
 			// If this is a browser tab, set a user-assigned name that locks the
@@ -335,13 +375,23 @@ export function useSessionLifecycle(deps: SessionLifecycleDeps): SessionLifecycl
 						),
 					};
 				});
-				return;
+				return RENAME_SAVED;
+			}
+
+			// A hosted agent's tab is renamed on its host first, and here once the host took it: a
+			// name the host refuses stays in the Rename Tab modal with the reason, as nothing here
+			// changed. A local or SSH tab's rename cannot be refused.
+			const onHost = renameHostedTabSettled(activeSession, renameTabId, newName);
+			if (onHost) {
+				const outcome = await onHost;
+				if (!outcome.saved) return outcome;
 			}
 
 			updateSessionWith(activeSession.id, (s) => {
 				// Find the tab to get its agentSessionId for persistence
 				const tab = s.aiTabs.find((t) => t.id === renameTabId);
 				const oldName = tab?.name;
+				const isGrokTab = s.toolType === 'grok' || resolveTurnProvider(tab, s) === 'grok';
 
 				window.maestro.logger.log(
 					'info',
@@ -356,7 +406,9 @@ export function useSessionLifecycle(deps: SessionLifecycleDeps): SessionLifecycl
 					}
 				);
 
-				if (tab?.agentSessionId) {
+				// Grok labels persist with the Maestro tab below. Origins and History
+				// naming lack account/host scope and cannot change a native title.
+				if (tab?.agentSessionId && !isGrokTab) {
 					// Persist name to agent session metadata (async, fire and forget)
 					// Use projectRoot (not cwd) for consistent session storage access
 					const agentId = s.toolType || 'claude-code';
@@ -397,7 +449,7 @@ export function useSessionLifecycle(deps: SessionLifecycleDeps): SessionLifecycl
 								},
 							});
 						});
-				} else {
+				} else if (!tab?.agentSessionId) {
 					window.maestro.logger.log(
 						'info',
 						'Tab renamed (no agentSessionId, skipping persistence)',
@@ -415,6 +467,7 @@ export function useSessionLifecycle(deps: SessionLifecycleDeps): SessionLifecycl
 					),
 				};
 			});
+			return RENAME_SAVED;
 		},
 		[renameTabId]
 	);
@@ -455,7 +508,7 @@ export function useSessionLifecycle(deps: SessionLifecycleDeps): SessionLifecycl
 
 			// Kill all processes for this session (AI + legacy terminal + terminal tabs)
 			try {
-				await window.maestro.process.kill(`${id}-ai`);
+				await killAgentAiProcesses(id);
 			} catch (error) {
 				captureException(error, {
 					extra: { sessionId: id, operation: 'kill-ai' },
@@ -532,6 +585,9 @@ export function useSessionLifecycle(deps: SessionLifecycleDeps): SessionLifecycl
 	}, []);
 
 	const toggleTabStar = useCallback(() => {
+		if (useGroupChatStore.getState().activeGroupChatId) {
+			return;
+		}
 		const session = selectActiveSession(useSessionStore.getState());
 		if (!session) return;
 		// Star toggle only applies when an AI tab is the visible view - not when a
@@ -542,17 +598,8 @@ export function useSessionLifecycle(deps: SessionLifecycleDeps): SessionLifecycl
 		const tab = getActiveTab(session);
 		if (!tab) return;
 
-		const newStarred = !tab.starred;
-		updateSessionWith(session.id, (s) => {
-			// Persist starred status to session metadata (async) and broadcast the
-			// change so the Left Bar's starred-sessions cache refreshes. Uses
-			// projectRoot (not cwd) for consistent session storage access.
-			persistTabStarred(s, tab, newStarred);
-			return {
-				...s,
-				aiTabs: s.aiTabs.map((t) => (t.id === tab.id ? { ...t, starred: newStarred } : t)),
-			};
-		});
+		// The one star write: provider session, a hosted agent's host, and the tab here.
+		setTabStarred(session.id, tab.id, !tab.starred);
 	}, []);
 
 	const toggleTabUnread = useCallback(() => {
@@ -581,7 +628,7 @@ export function useSessionLifecycle(deps: SessionLifecycleDeps): SessionLifecycl
 	// back, so a registry we never read is never persisted.
 	useEffect(() => {
 		if (initialLoadComplete && groupsLoaded) {
-			window.maestro.groups.setAll(groups);
+			void flushGroupsToDisk();
 		}
 	}, [groups, initialLoadComplete, groupsLoaded]);
 

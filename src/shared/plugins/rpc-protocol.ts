@@ -13,7 +13,24 @@
  * plugin SDK so all three agree byte-for-byte.
  */
 
+import { pluginEndpointScope } from './primitives';
 import type { PluginCapability } from './permissions';
+
+/** Maximum length of a public tool action sent to a plugin. */
+export const MAX_AGENT_SEND_TOOL_SUMMARY_CHARS = 120;
+
+/** Public, invocation-scoped progress from a headless agents.send turn. */
+export type AgentSendProgressEvent =
+	| { type: 'activity'; text: string; at: string }
+	| { type: 'commentary'; text: string; at: string }
+	| {
+			type: 'tool';
+			tool: string;
+			status: 'started' | 'completed' | 'failed';
+			at: string;
+			/** English public action, at most 120 chars, from allowlisted tool metadata. */
+			summary?: string;
+	  };
 
 /**
  * The host API surface as ONE data-driven table: method -> { capability }. The
@@ -24,8 +41,40 @@ import type { PluginCapability } from './permissions';
  * never be called - the broker denies it and no handler is registered for it.
  */
 export const HOST_API = {
+	'net.requestTlsConsent': { capability: 'net:tls' },
+	'secrets.remove': { capability: 'secrets:use' },
+	'invocations.inspect': { capability: 'invocations:inspect' },
+	'net.tlsOpen': { capability: 'net:tls' },
+	'net.tlsRead': { capability: 'net:tls' },
+	'net.tlsWrite': { capability: 'net:tls' },
+	'net.tlsClose': { capability: 'net:tls' },
+	'secrets.requestSetup': { capability: 'secrets:use' },
+	'records.read': { capability: 'records:read' },
+	'records.requestCommit': { capability: 'records:confirm' },
+	'events.consumers': { capability: 'events:publish' },
+	'events.begin': { capability: 'events:publish' },
+	'events.publish': { capability: 'events:publish' },
+
 	'fs.read': { capability: 'fs:read' },
 	'fs.write': { capability: 'fs:write' },
+	'services.register': { capability: 'services:provide' },
+	'services.unregister': { capability: 'services:provide' },
+	'services.readiness': { capability: 'services:provide' },
+	'services.status': { capability: 'services:call' },
+	'services.openSettings': { capability: 'services:call' },
+	'services.start': { capability: 'services:call' },
+	'services.result': { capability: 'services:call' },
+	'services.cancel': { capability: 'services:call' },
+	'services.media.probe': { capability: 'media:tools' },
+	'services.media.decode': { capability: 'media:tools' },
+	'services.media.run': { capability: 'media:tools' },
+	'media.status': { capability: 'media:tools' },
+	'media.open': { capability: 'media:tools' },
+	'media.download': { capability: 'media:tools' },
+	'media.probe': { capability: 'media:tools' },
+	'media.decode': { capability: 'media:tools' },
+	'media.run': { capability: 'media:tools' },
+	'media.close': { capability: 'media:tools' },
 	'net.fetch': { capability: 'net:fetch' },
 	'net.connect': { capability: 'net:connect' },
 	'net.send': { capability: 'net:connect' },
@@ -33,6 +82,10 @@ export const HOST_API = {
 	'agents.list': { capability: 'agents:read' },
 	'agents.get': { capability: 'agents:read' },
 	'agents.dispatch': { capability: 'agents:dispatch' },
+	'agents.send': { capability: 'agents:dispatch' },
+	'agents.completeConversation': { capability: 'agents:dispatch' },
+	'agents.restoreConversation': { capability: 'agents:dispatch' },
+	'agents.generateTitle': { capability: 'agents:dispatch' },
 	'notifications.toast': { capability: 'notifications:toast' },
 	'settings.get': { capability: 'settings:read' },
 	'settings.set': { capability: 'settings:write' },
@@ -103,6 +156,16 @@ export function isHostMethod(value: unknown): value is HostMethod {
  * special-casing.
  */
 export const HANDLER_REAUTHORIZED_METHODS: ReadonlySet<HostMethod> = new Set<HostMethod>([
+	'services.status',
+	'services.openSettings',
+	'services.start',
+	'services.result',
+	'net.requestTlsConsent',
+	'secrets.remove',
+	'net.tlsRead',
+	'net.tlsWrite',
+	'events.begin',
+	'events.publish',
 	'net.send',
 	'net.close',
 ]);
@@ -121,14 +184,25 @@ export interface HostResponse {
 	ok: boolean;
 	result?: unknown;
 	error?: string;
+	/** Stable machine-readable failure code when provided by the host. */
+	errorCode?: string;
 }
 
 /** Control messages the host sends to the sandbox (not request/response). */
 export type HostControlMessage =
 	| { kind: 'init'; pluginId: string; entryCode?: string }
 	| { kind: 'invokeCommand'; commandId: string; args?: unknown }
-	| { kind: 'invokeTool'; id: number; commandId: string; args?: unknown }
+	| {
+			kind: 'invokeTool';
+			id: number;
+			commandId: string;
+			args?: unknown;
+			/** Internal host-issued nested handle; never an agent ID or model argument. */
+			invocationId?: string | null;
+			context: PluginToolCallerContext;
+	  }
 	| { kind: 'event'; topic: string; at: string; payload: unknown }
+	| { kind: 'progress'; id: number; event: AgentSendProgressEvent }
 	| { kind: 'shutdown' };
 
 /**
@@ -143,6 +217,13 @@ export interface ToolResult {
 	ok: boolean;
 	result?: unknown;
 	error?: string;
+	/** Only host-known codes survive a service invocation. */
+	errorCode?: string;
+}
+
+/** Host-verified call metadata. Never read this identity from tool arguments. */
+export interface PluginToolCallerContext {
+	callerAgentId: string | null;
 }
 
 /**
@@ -157,10 +238,37 @@ export function extractTarget(method: HostMethod, params: unknown): string | und
 		unknown
 	>;
 	switch (method) {
+		case 'net.tlsOpen':
+			return pluginEndpointScope(p.host, p.port);
+		case 'secrets.requestSetup': {
+			const endpoint = p.endpoint as Record<string, unknown> | undefined;
+			return endpoint && pluginEndpointScope(endpoint.host, endpoint.port);
+		}
+		case 'records.read':
+		case 'records.requestCommit':
+			return typeof p.key === 'string' ? p.key : undefined;
+		case 'events.consumers':
+			return typeof p.topic === 'string' ? p.topic : undefined;
+		case 'services.register':
+		case 'services.unregister':
+		case 'services.readiness':
+			return typeof p.serviceId === 'string' ? p.serviceId : undefined;
+		case 'services.media.probe':
+		case 'services.media.decode':
+		case 'services.media.run':
+			return 'service-transcription';
 		case 'fs.read':
 		case 'fs.write':
 		case 'fs.watch':
 			return typeof p.path === 'string' ? p.path : undefined;
+		case 'media.status':
+		case 'media.open':
+		case 'media.download':
+		case 'media.probe':
+		case 'media.decode':
+		case 'media.run':
+		case 'media.close':
+			return 'discord-voice';
 		case 'net.fetch': {
 			const url = typeof p.url === 'string' ? p.url : undefined;
 			if (!url) return undefined;
@@ -181,7 +289,7 @@ export function extractTarget(method: HostMethod, params: unknown): string | und
 		case 'shell.openExternal': {
 			const url = typeof p.url === 'string' ? p.url : undefined;
 			if (!url) return undefined;
-			return hostnameOf(url);
+			return openExternalTargetOf(url);
 		}
 		case 'transcripts.read':
 		case 'transcripts.append':
@@ -191,6 +299,10 @@ export function extractTarget(method: HostMethod, params: unknown): string | und
 			// projectPath before reading or writing any content.
 			return typeof p.projectPath === 'string' ? p.projectPath : undefined;
 		case 'agents.dispatch':
+		case 'agents.send':
+		case 'agents.completeConversation':
+		case 'agents.restoreConversation':
+		case 'agents.generateTitle':
 			// Allowlist scope target: the exact agent id the plugin wants to run.
 			// A missing/malformed id yields undefined, which an allowlist grant
 			// treats as deny (act verbs never match a target-less call).
@@ -212,4 +324,23 @@ function hostnameOf(url: string): string | undefined {
 	} catch {
 		return undefined;
 	}
+}
+
+/**
+ * Scope target of a URL a plugin asks the OS to open: the hostname, or for a
+ * `file:` URL the whole URL in canonical form (`file:///abs/path`). A local
+ * file has no hostname, so it used to give no target, and the broad
+ * (unscoped) grant then let a plugin open any file on disk, apps and scripts
+ * included. Only a grant that names a `file:` scope covers a `file:` target
+ * (`isPermitted`).
+ */
+function openExternalTargetOf(url: string): string | undefined {
+	let parsed: URL;
+	try {
+		parsed = new URL(url);
+	} catch {
+		return undefined;
+	}
+	if (parsed.protocol === 'file:') return parsed.href;
+	return parsed.hostname || undefined;
 }

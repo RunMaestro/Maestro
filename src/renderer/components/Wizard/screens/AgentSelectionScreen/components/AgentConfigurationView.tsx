@@ -1,6 +1,8 @@
 import { ArrowLeft } from 'lucide-react';
 import type { RefObject } from 'react';
 import type { AgentSshRemoteConfig, SshRemoteConfig } from '../../../../../../shared/types';
+import type { CodexTransport } from '../../../../../../shared/codexTransport';
+import type { HarnessControlMode } from '../../../../../../shared/maestro-lib/providers/native-control';
 import type { AgentConfig, Theme } from '../../../../../types';
 import { AgentConfigPanel } from '../../../../shared/AgentConfigPanel';
 import type { AgentTile } from '../types';
@@ -29,6 +31,7 @@ interface AgentConfigurationViewProps {
 	onEnvVarValueChange: (key: string, value: string) => void;
 	onEnvVarRemove: (key: string) => void;
 	onEnvVarAdd: () => void;
+	onEnvVarsReplace: (vars: Record<string, string>) => void;
 	onEnvVarsBlur: () => void;
 	agentConfig: Record<string, any>;
 	onConfigChange: (key: string, value: any) => void;
@@ -46,6 +49,11 @@ interface AgentConfigurationViewProps {
 	maestroPPath: string;
 	onMaestroPPathChange: (value: string) => void;
 	detectedMaestroPPath?: string;
+	// Codex Transport (codex only; AgentConfigPanel gates on agent.id)
+	codexTransport?: CodexTransport;
+	onCodexTransportChange: (transport: CodexTransport) => void;
+	harnessControlMode?: HarnessControlMode;
+	onHarnessControlModeChange: (mode: HarnessControlMode) => void;
 }
 
 export function AgentConfigurationView({
@@ -71,6 +79,7 @@ export function AgentConfigurationView({
 	onEnvVarValueChange,
 	onEnvVarRemove,
 	onEnvVarAdd,
+	onEnvVarsReplace,
 	onEnvVarsBlur,
 	agentConfig,
 	onConfigChange,
@@ -87,6 +96,10 @@ export function AgentConfigurationView({
 	maestroPPath,
 	onMaestroPPathChange,
 	detectedMaestroPPath,
+	codexTransport,
+	onCodexTransportChange,
+	harnessControlMode,
+	onHarnessControlModeChange,
 }: AgentConfigurationViewProps): JSX.Element {
 	const isSshEnabled = !!(sshRemoteConfig?.enabled && sshRemoteConfig?.remoteId);
 	const sshRemoteId = sshRemoteConfig?.remoteId ?? undefined;
@@ -155,6 +168,7 @@ export function AgentConfigurationView({
 						onEnvVarValueChange={onEnvVarValueChange}
 						onEnvVarRemove={onEnvVarRemove}
 						onEnvVarAdd={onEnvVarAdd}
+						onEnvVarsReplace={onEnvVarsReplace}
 						onEnvVarsBlur={onEnvVarsBlur}
 						agentConfig={agentConfig}
 						onConfigChange={onConfigChange}
@@ -178,6 +192,10 @@ export function AgentConfigurationView({
 							/* Persisted when the wizard creates the session */
 						}}
 						detectedMaestroPPath={detectedMaestroPPath}
+						codexTransport={codexTransport}
+						onCodexTransportChange={onCodexTransportChange}
+						harnessControlMode={harnessControlMode}
+						onHarnessControlModeChange={onHarnessControlModeChange}
 					/>
 				</div>
 			</div>

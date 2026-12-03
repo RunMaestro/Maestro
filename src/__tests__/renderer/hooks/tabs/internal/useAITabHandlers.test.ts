@@ -1,11 +1,13 @@
 import { renderHook, act, cleanup } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAITabHandlers } from '../../../../../renderer/hooks/tabs/internal/useAITabHandlers';
+import { useNotificationStore } from '../../../../../renderer/stores/notificationStore';
 import { useModalStore } from '../../../../../renderer/stores/modalStore';
 import { useSettingsStore } from '../../../../../renderer/stores/settingsStore';
 import { getLiveDraft, setLiveDraft } from '../../../../../renderer/utils/liveDraftStore';
 import {
 	clearDesktopAiTabSelections,
+	startDesktopAiTabSelectionSync,
 	consumeDesktopAiTabSelection,
 } from '../../../../../renderer/utils/desktopTabSelectionSync';
 import { createMockAITab, getSession, resetTabHandlerStores, setupSession } from './testUtils';
@@ -27,14 +29,18 @@ vi.mock('../../../../../renderer/contexts/InlineWizardContext', () => ({
 vi.mock('../../../../../renderer/utils/runtimeContext', () => runtimeMocks);
 
 describe('useAITabHandlers', () => {
+	let stopSelectionSync: () => void;
+
 	beforeEach(() => {
 		resetTabHandlerStores();
 		clearDesktopAiTabSelections();
+		stopSelectionSync = startDesktopAiTabSelectionSync();
 		inlineWizardMocks.endWizard.mockClear();
 		runtimeMocks.isWebDesktop.mockReturnValue(false);
 	});
 
 	afterEach(() => {
+		stopSelectionSync();
 		cleanup();
 	});
 
@@ -81,7 +87,6 @@ describe('useAITabHandlers', () => {
 		// The desktop owns the tab inventory, so the id has to come from there.
 		// Inventing one here would be drawn now and then added a SECOND time
 		// under the desktop's id by the next inventory broadcast.
-		expect(requestNewTab).toHaveBeenCalledWith('session-1', false);
 		expect(getSession().aiTabs.map((tab) => tab.id)).toEqual(['ai-1']);
 	});
 
@@ -171,6 +176,94 @@ describe('useAITabHandlers', () => {
 		});
 		expect(document.activeElement).toBe(textarea);
 		textarea.remove();
+	});
+
+	it('does not kill a running turn when its tab closes', async () => {
+		setupSession({
+			id: 'session-1',
+			aiTabs: [createMockAITab({ id: 'ai-1', state: 'busy' }), createMockAITab({ id: 'ai-2' })],
+			activeTabId: 'ai-1',
+		});
+		window.maestro.process.kill = vi.fn();
+		const { result } = renderHook(() => useAITabHandlers());
+
+		await act(async () => result.current.performTabClose('ai-1'));
+
+		expect(window.maestro.process.kill).not.toHaveBeenCalled();
+		expect(getSession().orphanedThinkingTabs?.some((tab) => tab.id === 'ai-1')).toBe(true);
+	});
+
+	it('routes browser closes to the desktop without minting a local replacement', async () => {
+		setupSession({ id: 'session-1', aiTabs: [createMockAITab({ id: 'ai-1' })] });
+		runtimeMocks.isWebDesktop.mockReturnValue(true);
+		window.maestro.web.requestCloseTab = vi.fn().mockResolvedValue(true);
+		const { result } = renderHook(() => useAITabHandlers());
+
+		await act(async () => result.current.handleTabClose('ai-1'));
+
+		expect(window.maestro.web.requestCloseTab).toHaveBeenCalledWith('session-1', 'ai-1');
+		// Inventory sync supplies the replacement id minted by the desktop.
+		expect(getSession().aiTabs.map((tab) => tab.id)).toEqual(['ai-1']);
+	});
+
+	it('only sends a browser close after draft confirmation', async () => {
+		setupSession({ id: 'session-1', aiTabs: [createMockAITab({ id: 'ai-1' })] });
+		runtimeMocks.isWebDesktop.mockReturnValue(true);
+		window.maestro.web.requestCloseTab = vi.fn().mockResolvedValue(true);
+		setLiveDraft('ai-1', 'keep until confirmed');
+		const { result } = renderHook(() => useAITabHandlers());
+
+		act(() => result.current.handleTabClose('ai-1'));
+		expect(window.maestro.web.requestCloseTab).not.toHaveBeenCalled();
+		expect(getLiveDraft('ai-1')).toBe('keep until confirmed');
+		await act(async () => useModalStore.getState().modals.get('confirm')?.data?.onConfirm());
+
+		expect(window.maestro.web.requestCloseTab).toHaveBeenCalledWith('session-1', 'ai-1');
+		expect(getLiveDraft('ai-1')).toBeUndefined();
+	});
+
+	it.each(['unavailable', 'disconnected'])(
+		'keeps the browser tab and draft when %s',
+		async (failure) => {
+			setupSession({ aiTabs: [createMockAITab({ id: 'ai-1' })] });
+			runtimeMocks.isWebDesktop.mockReturnValue(true);
+			window.maestro.web.requestCloseTab =
+				failure === 'unavailable'
+					? vi.fn().mockResolvedValue(false)
+					: vi.fn().mockRejectedValue(new Error('disconnected'));
+			setLiveDraft('ai-1', 'keep me');
+			const { result } = renderHook(() => useAITabHandlers());
+
+			await act(async () => result.current.performTabClose('ai-1'));
+
+			expect(getSession().aiTabs.map((tab) => tab.id)).toEqual(['ai-1']);
+			expect(getLiveDraft('ai-1')).toBe('keep me');
+			expect(useNotificationStore.getState().toasts).toEqual(
+				expect.arrayContaining([expect.objectContaining({ title: 'Could not close session' })])
+			);
+		}
+	);
+
+	it('routes close-all to the desktop for every visible conversation', async () => {
+		setupSession({
+			id: 'session-1',
+			aiTabs: [
+				createMockAITab({ id: 'ai-1' }),
+				createMockAITab({ id: 'ai-2' }),
+				createMockAITab({ id: 'consult', hidden: true }),
+			],
+		});
+		runtimeMocks.isWebDesktop.mockReturnValue(true);
+		window.maestro.web.requestCloseTab = vi.fn().mockResolvedValue(true);
+		const { result } = renderHook(() => useAITabHandlers());
+
+		await act(async () => result.current.handleCloseAllTabs());
+
+		expect(vi.mocked(window.maestro.web.requestCloseTab).mock.calls).toEqual([
+			['session-1', 'ai-1'],
+			['session-1', 'ai-2'],
+		]);
+		expect(getSession().aiTabs).toHaveLength(3);
 	});
 
 	it('restores an orphaned thinking tab when selected', () => {

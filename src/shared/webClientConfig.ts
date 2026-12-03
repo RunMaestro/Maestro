@@ -29,6 +29,8 @@ export interface MaestroWebClientConfig {
 	apiBase: string;
 	/** WebSocket path, e.g. `/$TOKEN/ws`. */
 	wsUrl: string;
+	/** Execution host OS, not the browser client OS. Older pages may omit it. */
+	hostPlatform?: string;
 	/**
 	 * Read-only token for the Concerto HTML document route. Optional so a page
 	 * served by an older build still satisfies this type.
@@ -53,6 +55,12 @@ export interface MaestroWebClientConfig {
 
 /** Reconcile browser-held work with the main process after bridge recovery. */
 export const WEB_BRIDGE_RECONCILE_EVENT = 'maestro:webBridgeReconcile';
+/** An in-place authoritative refresh; submissions remain fenced until all work completes. */
+export interface WebBridgeReconcileDetail {
+	authoritative: true;
+	signal: AbortSignal;
+	waitUntil: (work: Promise<void>) => void;
+}
 
 declare global {
 	interface Window {

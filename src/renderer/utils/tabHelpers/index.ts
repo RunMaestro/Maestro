@@ -1,12 +1,13 @@
+import { newEmptyTranscript } from '../../../shared/sessionTranscript';
 // Tab helper functions for AI multi-tab support
 // These helpers manage AITab state within Maestro sessions
 
+import type { BrowserTab } from '../../../shared/browserPage';
 import {
 	Session,
 	AITab,
 	ClosedTab,
 	ClosedTabEntry,
-	BrowserTab,
 	FilePreviewTab,
 	UnifiedTab,
 	UnifiedTabRef,
@@ -18,10 +19,22 @@ import {
 	ThinkingMode,
 	QueuedItem,
 } from '../../types';
+import {
+	formatSessionId,
+	getTabDisplayName as libGetTabDisplayName,
+} from '../../../shared/maestro-lib/store/tab-display';
 import { generateId } from '../ids';
+import { readLiftedTo } from '../../../shared/maestro-lib/agents/lift-pointer';
+import { MAX_CLOSED_TAB_HISTORY } from '../../../shared/closedTabHistory';
+import { DEFAULT_TAB_DEFAULTS, turnEntryIdFor } from '../../../shared/maestro-lib/agents/rules';
+import type { MessagePin } from '../../../shared/messagePins';
+import { collectGroupMemberTabKeys } from '../../../shared/tabStripMembership';
 import { getAutoRunFolderPath } from '../existingDocsDetector';
 import { createTerminalTab, nextTerminalCoworkingId } from '../terminalTabHelpers';
 import {
+	agentHasVisibleTab,
+	createBlankAiTab,
+	ensureAgentHasVisibleTab,
 	findActiveUnifiedTabIndex,
 	getNavigableUnifiedTabOrder,
 	hasUnreadVisibleTab,
@@ -32,8 +45,14 @@ import {
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useUIStore } from '../../stores/uiStore';
 import { isWindowsPlatform } from '../platformUtils';
-import { DEFAULT_BROWSER_TAB_URL, getBrowserTabTitle } from '../browserTabPersistence';
+import {
+	DEFAULT_BROWSER_TAB_URL,
+	getBrowserTabTitle,
+	isEphemeralBrowserTab,
+	rehydrateBrowserTab,
+} from '../browserTabPersistence';
 import { getLiveDraft } from '../liveDraftStore';
+import { hostedTabHoldsLine } from '../hostedTabLine';
 import { codifyQueuedTurnSettings } from '../providerTabSessions';
 import {
 	aiTabFocusFields,
@@ -43,7 +62,6 @@ import {
 	toggleReadOnlyModeFields,
 	permissionModeFields,
 	nextPermissionMode,
-	cycleShowThinkingFields,
 	setShowThinkingFields,
 } from './focusFields';
 import {
@@ -56,7 +74,15 @@ import {
 // Both live in unifiedTabOrderUtils so terminalTabHelpers can reach them without a
 // circular import; re-exported here because tabHelpers is where callers look for
 // tab visibility rules.
-export { getNavigableUnifiedTabOrder, hasUnreadVisibleTab, isAiTabHidden, visibleAiTabs };
+export {
+	agentHasVisibleTab,
+	createBlankAiTab,
+	ensureAgentHasVisibleTab,
+	getNavigableUnifiedTabOrder,
+	hasUnreadVisibleTab,
+	isAiTabHidden,
+	visibleAiTabs,
+};
 export {
 	aiTabFocusFields,
 	fileTabFocusFields,
@@ -65,7 +91,6 @@ export {
 	toggleReadOnlyModeFields,
 	permissionModeFields,
 	nextPermissionMode,
-	cycleShowThinkingFields,
 	setShowThinkingFields,
 };
 export { groupFocusFields, resolveFocusedPaneTabRef, findGroupPaneForTab };
@@ -81,7 +106,21 @@ export function revealAiTab(session: Session, tabId: string): Session {
 	if (!tab || !isAiTabHidden(tab)) return session;
 	return {
 		...session,
-		aiTabs: session.aiTabs.map((t) => (t.id === tabId ? { ...t, hidden: false } : t)),
+		aiTabs: session.aiTabs.map((t) =>
+			t.id === tabId
+				? {
+						...t,
+						hidden: false,
+						...(t.relayConversation && {
+							relayConversation: {
+								...t.relayConversation,
+								archivedAt: undefined,
+								lastActivityAt: Date.now(),
+							},
+						}),
+					}
+				: t
+		),
 	};
 }
 
@@ -175,27 +214,6 @@ export function buildUnifiedTabs(session: Session): UnifiedTab[] {
 	const memberKeys = collectGroupMemberTabKeys(session);
 	if (memberKeys.size === 0) return result;
 	return result.filter((t) => !memberKeys.has(`${t.type}:${t.id}`));
-}
-
-/**
- * Collect the `type:id` keys of every tab that is a leaf in one of the session's
- * tiled groups. Walks each group's layout tree directly (kept local to avoid a
- * circular import with panelLayout, which imports from this module). Used by
- * buildUnifiedTabs to keep tiled tabs out of the standalone strip.
- */
-function collectGroupMemberTabKeys(session: Session): Set<string> {
-	const keys = new Set<string>();
-	const groups = session.tabGroups;
-	if (!groups || groups.length === 0) return keys;
-	const walk = (node: PanelLayoutNode): void => {
-		if (node.kind === 'leaf') {
-			keys.add(`${node.tab.type}:${node.tab.id}`);
-			return;
-		}
-		node.children.forEach(walk);
-	};
-	for (const group of groups) walk(group.layout);
-	return keys;
 }
 
 /**
@@ -399,13 +417,9 @@ export function moveUnifiedTabToTarget(
  * @returns The name to pre-fill in the rename input (empty for auto-generated names)
  */
 /**
- * Get the display name for a tab. Strictly per-tab - the title only reflects
- * THIS tab's own state, never another tab's id from the session level.
- *
- * Resolution order:
- *   1. `tab.name` if set (auto-rename or manual rename)
- *   2. `tab.agentSessionId` formatted (e.g. `SES_4BCD`, `THR_ABC1`, first UUID octet)
- *   3. "New Session"
+ * Get the display name for a tab: its name, else its formatted provider session
+ * id, else "New Session". The rule lives in `maestro-lib` so the TUI's tab
+ * switcher labels an unnamed tab the same way.
  *
  * The `sessionAgentSessionId` parameter is accepted for signature compatibility
  * but intentionally ignored: borrowing it caused freshly-created sibling tabs
@@ -413,34 +427,10 @@ export function moveUnifiedTabToTarget(
  * displaying the same `SES_XXXX`).
  */
 export function getTabDisplayName(tab: AITab, _sessionAgentSessionId?: string | null): string {
-	if (tab.name) {
-		return tab.name;
-	}
-	if (tab.agentSessionId) {
-		return formatSessionId(tab.agentSessionId);
-	}
-	return 'New Session';
+	return libGetTabDisplayName(tab);
 }
 
-/**
- * Format a session/tab ID into a short display label.
- */
-export function formatSessionId(id: string): string {
-	// OpenCode format: ses_XXXX... or SES_XXXX...
-	if (id.toLowerCase().startsWith('ses_')) {
-		return `SES_${id.slice(4, 8).toUpperCase()}`;
-	}
-	// Codex format: thread_XXXX...
-	if (id.toLowerCase().startsWith('thread_')) {
-		return `THR_${id.slice(7, 11).toUpperCase()}`;
-	}
-	// UUID format: has dashes, return first octet
-	if (id.includes('-')) {
-		return id.split('-')[0].toUpperCase();
-	}
-	// Generic fallback: first 8 chars uppercase
-	return id.slice(0, 8).toUpperCase();
-}
+export { formatSessionId };
 
 /**
  * Whether a name is really just the id label {@link getTabDisplayName} falls back
@@ -534,11 +524,17 @@ export function extractQuickTabName(message: string): string | null {
 	return null;
 }
 
-// Maximum number of closed tabs to keep in history
-const MAX_CLOSED_TAB_HISTORY = 25;
+/**
+ * Whether a tab's composer holds staged attachments: images, or Design Mode
+ * chips. Either one is a sendable draft on its own, with no text typed.
+ */
+export function hasStagedAttachments(tab: AITab): boolean {
+	return (tab.stagedImages?.length ?? 0) > 0 || (tab.stagedDesignPicks?.length ?? 0) > 0;
+}
 
 /**
- * Check if a tab has draft content (unsent input or staged images).
+ * Check if a tab has draft content (unsent input, staged images, or Design
+ * Mode chips).
  * Used for determining if a tab should be shown in "unread only" filter mode.
  *
  * Prefers the live textarea value from liveDraftStore (which the active tab
@@ -547,12 +543,12 @@ const MAX_CLOSED_TAB_HISTORY = 25;
  * sync with what's actually on screen.
  *
  * @param tab - The AI tab to check
- * @returns True if the tab has unsent text input or staged images
+ * @returns True if the tab has unsent text input or staged attachments
  */
 export function hasDraft(tab: AITab): boolean {
 	const liveValue = getLiveDraft(tab.id);
 	const text = liveValue !== undefined ? liveValue : (tab.inputValue ?? '');
-	return text.trim() !== '' || (tab.stagedImages && tab.stagedImages.length > 0);
+	return text.trim() !== '' || hasStagedAttachments(tab);
 }
 
 /**
@@ -568,7 +564,8 @@ export function hasActiveWizard(tab: AITab): boolean {
 
 /**
  * Check if a tab's active wizard has any user interaction.
- * Returns true if the user has sent messages, typed input, or staged images.
+ * Returns true if the user has sent messages, typed input, or staged images
+ * or Design Mode chips.
  * Used to decide whether closing the wizard should show a confirmation dialog.
  *
  * @param tab - The AI tab to check
@@ -579,8 +576,7 @@ export function hasWizardInteraction(tab: AITab): boolean {
 	const hasUserMessages =
 		tab.wizardState.conversationHistory?.some((m) => m.role === 'user') ?? false;
 	const hasInput = (tab.inputValue ?? '').trim() !== '';
-	const hasImages = tab.stagedImages?.length > 0;
-	return hasUserMessages || hasInput || hasImages;
+	return hasUserMessages || hasInput || hasStagedAttachments(tab);
 }
 
 /**
@@ -829,7 +825,7 @@ export function getNavigableTabs(session: Session, showUnreadOnly = false): AITa
  * @param session - The Maestro session
  * @returns The active AITab or undefined if no tabs exist
  */
-export function getActiveTab(session: Session): AITab | undefined {
+export function getActiveTab(session: Pick<Session, 'aiTabs' | 'activeTabId'>): AITab | undefined {
 	if (!session || !session.aiTabs || session.aiTabs.length === 0) {
 		return undefined;
 	}
@@ -889,6 +885,50 @@ export function resolveQueuedItemTarget(
 }
 
 /**
+ * True while hosting is off and the agent still points at a Federation host (`liftedTo`). Its
+ * local queue holds: a turn spawned here would resume the provider session the host owns. The
+ * come-home job (`src/main/federation/come-home.ts`) clears the pointer, and the queue drains then.
+ * With hosting on, nothing is held: sends go to the host (`hostedTargetOf()`) as before. Same
+ * reading of the setting as `hostingEnabled()` in `services/hostedTurns.ts` (not imported: that
+ * module imports this one). A component passes `hostingOn` from its own subscription to the
+ * setting, so a change of it redraws what this decides.
+ */
+export function isAwaitingComeHome(
+	session: Pick<Session, 'liftedTo'>,
+	hostingOn: boolean = useSettingsStore.getState().federationHostedAgents === true
+): boolean {
+	if (hostingOn) return false;
+	return readLiftedTo(session.liftedTo) !== undefined;
+}
+
+/**
+ * True when the tab a queued item would run on is already mid-turn, or the agent is still moved
+ * onto a host ({@link isAwaitingComeHome}).
+ *
+ * The agent process is keyed per tab (`${sessionId}-ai-${tabId}`), so an agent can
+ * read idle - or a parallel `-batch-` Auto Run task can exit - while that exact tab
+ * is still running its own turn. Dispatching onto it makes main refuse the spawn
+ * ("Agent process already running for session ...-ai-<tabId>", MAESTRO-ZS). Every
+ * drain path checks this first and leaves the item queued; the busy tab's own exit
+ * drains it.
+ *
+ * A hosted agent's tab is also busy while it holds its line here (`hostedTabHoldsLine()`):
+ * a turn on its way to the host, or a consult waiting for its turn to start there. The tab
+ * reads the host's state, idle until the host's first frame of that turn, and the next
+ * item must not overtake it (U1).
+ */
+export function isQueuedItemTargetBusy(session: Session, item: Pick<QueuedItem, 'tabId'>): boolean {
+	if (isAwaitingComeHome(session)) return true;
+	const target = resolveQueuedItemTarget(session, item);
+	if (!target) return false;
+	if (hostedTabHoldsLine(session.id, target.tabId)) return true;
+	const tab =
+		session.aiTabs?.find((candidate) => candidate.id === target.tabId) ??
+		session.orphanedThinkingTabs?.find((candidate) => candidate.id === target.tabId);
+	return tab?.state === 'busy';
+}
+
+/**
  * Mark a tab as running a dequeued queue item: set it busy/thinking and, for message
  * items, append the user-visible log entry. Shared by every dispatch path so the
  * busy-state + log construction stays identical (and lands on the resolved target tab,
@@ -909,12 +949,16 @@ export function resolveQueuedItemTarget(
  */
 export function markTabRunningQueuedItem(tab: AITab, item: QueuedItem, session: Session): AITab {
 	const next = markTabRunningTurn(tab, item, session);
-	if (item.type === 'message' && item.text) {
+	if (item.type === 'message' && (item.text || item.images?.length)) {
+		// The id a Federation client named for it (`TurnInput.entryId`), read as a headless host
+		// reads it: a resend of a message this tab already holds is that entry, written once.
+		const entryId = turnEntryIdFor(tab, item.entryId, item.text ?? '', item.images);
+		if (entryId && tab.logs.some((entry) => entry.id === entryId)) return next;
 		const logEntry: LogEntry = {
-			id: generateId(),
+			id: entryId ?? generateId(),
 			timestamp: next.thinkingStartTime ?? Date.now(),
 			source: 'user',
-			text: item.text,
+			text: item.text ?? '',
 			images: item.images,
 			// Stamped so a dispatch that throws before spawning can take this card
 			// back out again - the prompt never reached a model, and leaving the
@@ -922,10 +966,46 @@ export function markTabRunningQueuedItem(tab: AITab, item: QueuedItem, session: 
 			queuedItemId: item.id,
 			...(item.forceParallel && { forceParallel: true }),
 			...(item.readOnlyMode && { readOnly: true }),
+			...(item.turnSaveToHistory !== undefined && { saveToHistory: item.turnSaveToHistory }),
 		};
+		// The bubble drawn for it while it was kept for a host (`QueuedItem.keptEntryId`), still here
+		// after a Move Back: the message runs here now, and that bubble becomes its entry, drawn once.
+		const keptAt = item.keptEntryId
+			? tab.logs.findIndex((entry) => entry.id === item.keptEntryId && entry.keptForHost)
+			: -1;
+		if (keptAt !== -1) {
+			const logs = [...tab.logs];
+			logs[keptAt] = { ...logEntry, id: tab.logs[keptAt].id };
+			next.logs = logs;
+			return next;
+		}
 		next.logs = [...tab.logs, logEntry];
 	}
 	return next;
+}
+
+/**
+ * The queue items a busy tab's running work came from, by the `queuedItemId`
+ * {@link markTabRunningQueuedItem} stamped on their user entries: the latest user
+ * entry that started a turn, and each steer after it that the agent took as input of
+ * its own (`steered`, `steerState: 'queued'`). Such a steer waits inside the turn while
+ * that turn runs, then runs as the turn's follow-up in the same busy stretch, and the
+ * tab records no start between the two, so a Stop in that stretch ends both (Greptile
+ * and CodeRabbit on #2162). A steer the turn absorbed is part of it and named by none.
+ * Empty for an idle tab and for a turn sent straight from the composer (no id).
+ */
+export function runningQueuedItemIds(tab: Pick<AITab, 'state' | 'logs'>): string[] {
+	if (tab.state !== 'busy') return [];
+	const steers: string[] = [];
+	for (let index = tab.logs.length - 1; index >= 0; index--) {
+		const entry = tab.logs[index];
+		if (entry.source !== 'user') continue;
+		if (!entry.steered) {
+			return entry.queuedItemId ? [entry.queuedItemId, ...steers] : steers;
+		}
+		if (entry.steerState === 'queued' && entry.queuedItemId) steers.unshift(entry.queuedItemId);
+	}
+	return steers;
 }
 
 /**
@@ -969,15 +1049,19 @@ export function markTabRunningTurn(tab: AITab, item: QueuedItem, session: Sessio
  * has to settle that state itself, or the tab blinks forever with nothing behind
  * it (see `cancelRetry` - a cancelled auto-retry whose resend never spawned).
  *
- * A tab the user closed mid-turn lives on in `orphanedThinkingTabs` purely so the
- * pill keeps counting it, so settling one retires the orphan outright.
+ * Keep a closed tab as an idle queue target while it still has queued work.
+ * Once its queue is empty, settling the turn retires the orphan.
  */
 export function settleTabThinkingState(session: Session, tabId: string): Session {
-	const aiTabs = session.aiTabs.map((tab) =>
-		tab.id === tabId ? { ...tab, state: 'idle' as const, thinkingStartTime: undefined } : tab
-	);
-	const orphans = session.orphanedThinkingTabs?.filter((tab) => tab.id !== tabId);
-	const stillThinking = aiTabs.some((tab) => tab.state === 'busy') || !!orphans?.length;
+	const settle = (tab: AITab): AITab =>
+		tab.id === tabId ? { ...tab, state: 'idle', thinkingStartTime: undefined } : tab;
+	const aiTabs = session.aiTabs.map(settle);
+	const hasQueuedWork = session.executionQueue?.some((item) => item.tabId === tabId);
+	const orphans = session.orphanedThinkingTabs
+		?.filter((tab) => tab.id !== tabId || hasQueuedWork)
+		.map(settle);
+	const stillThinking =
+		aiTabs.some((tab) => tab.state === 'busy') || !!orphans?.some((tab) => tab.state === 'busy');
 
 	return {
 		...session,
@@ -992,22 +1076,134 @@ export function settleTabThinkingState(session: Session, tabId: string): Session
 }
 
 /**
+ * The agent's state once something other than an AI turn stops occupying it: a
+ * terminal-mode command, or a `maestro-cli` playbook run.
+ *
+ * Both take over the agent-level `state` while they run, but an AI tab can be
+ * mid-turn underneath. Ending them hands the agent back to that turn rather
+ * than to idle: going straight to idle (a failed command, `clear`, a playbook
+ * finishing) painted a working agent "Ready" and hid its Thinking pill. A tab
+ * closed mid-turn counts too, and `error` stays, as in `settleTabThinkingState`.
+ * The elapsed timer restarts from the earliest running turn, not from the
+ * command that just ended.
+ */
+export function settleAgentStateFromTabs(session: Session): Session {
+	const running = [
+		...(session.aiTabs?.filter((tab) => tab.state === 'busy') ?? []),
+		...(session.orphanedThinkingTabs?.filter((tab) => tab.state === 'busy') ?? []),
+	];
+	const stillThinking = running.length > 0;
+	const starts = running.flatMap((tab) => tab.thinkingStartTime ?? []);
+	return {
+		...session,
+		state: session.state === 'error' ? 'error' : stillThinking ? 'busy' : 'idle',
+		busySource: stillThinking ? 'ai' : undefined,
+		thinkingStartTime: !stillThinking
+			? undefined
+			: starts.length > 0
+				? Math.min(...starts)
+				: session.thinkingStartTime,
+	};
+}
+
+/**
+ * A tab's own process produced output (text, a thinking chunk, a tool call),
+ * which proves its turn is running: mark it busy if this client did not know.
+ *
+ * Event-driven, so it needs no polling, and it covers every path that starts a
+ * turn without telling this client - a web-desktop browser drains its own
+ * queue and nothing broadcasts that send to the desktop, whose tab inventory
+ * then painted the live turn idle on every other client. It cannot strand a
+ * tab: the main process emits a turn's output before its exit, and that exit
+ * settles the tab. Returns the session itself when the tab is unknown or
+ * already busy, so the common case writes nothing.
+ */
+export function markTabBusyFromOutput(session: Session, tabId: string): Session {
+	const tab = session.aiTabs.find((t) => t.id === tabId);
+	if (!tab || tab.state === 'busy') return session;
+
+	const now = Date.now();
+	const aiTabs = session.aiTabs.map((t) =>
+		t.id === tabId ? { ...t, state: 'busy' as const, thinkingStartTime: now } : t
+	);
+	// The blocking error state and a running shell command own the agent-level
+	// state; the tab still shows what it is doing.
+	if (
+		session.state === 'error' ||
+		(session.state === 'busy' && session.busySource === 'terminal')
+	) {
+		return { ...session, aiTabs };
+	}
+	return {
+		...session,
+		aiTabs,
+		state: 'busy',
+		busySource: 'ai',
+		thinkingStartTime: (session.state === 'busy' && session.thinkingStartTime) || now,
+	};
+}
+
+/**
+ * Bring the agent's AI busy state in line with tab states this client learned
+ * from somewhere else: a web-desktop browser applying the desktop's tab
+ * inventory. That snapshot carries each tab's state but not the agent's, and
+ * the Left Bar dot and the Thinking pill read the agent's, so a phone drew a
+ * tab mid-turn under a green "Ready" agent.
+ *
+ * Leaves alone what the tabs do not decide: the blocking `error` state, a
+ * connecting agent, a running shell command, and a CLI playbook run. Returns
+ * the session itself when nothing changes, so a steady snapshot writes nothing.
+ */
+export function syncAgentStateToTabs(session: Session): Session {
+	if (session.state === 'error' || session.state === 'connecting' || session.cliActivity) {
+		return session;
+	}
+	if (session.state === 'busy' && session.busySource === 'terminal') return session;
+
+	const busyTabs = [
+		...session.aiTabs.filter((tab) => tab.state === 'busy'),
+		...(session.orphanedThinkingTabs ?? []).filter((tab) => tab.state === 'busy'),
+	];
+	if (busyTabs.length > 0) {
+		if (session.state === 'busy' && session.busySource === 'ai') return session;
+		const starts = busyTabs.map((tab) => tab.thinkingStartTime).filter((t): t is number => !!t);
+		return {
+			...session,
+			state: 'busy',
+			busySource: 'ai',
+			thinkingStartTime:
+				session.thinkingStartTime ?? (starts.length > 0 ? Math.min(...starts) : Date.now()),
+		};
+	}
+	if (session.state !== 'busy') return session;
+	return { ...session, state: 'idle', busySource: undefined, thinkingStartTime: undefined };
+}
+
+/**
  * Options for creating a new AI tab.
  */
 export interface CreateTabOptions {
+	origin?: AITab['origin'];
 	agentSessionId?: string | null; // Claude Code session UUID (null for new tabs)
 	logs?: LogEntry[]; // Initial conversation history
 	name?: string | null; // User-defined name (null = show UUID octet)
 	starred?: boolean; // Whether session is starred
 	usageStats?: UsageStats; // Token usage stats
+	/** Pins read back with the conversation (see `AITab.pinnedMessages`). */
+	pinnedMessages?: MessagePin[];
 	saveToHistory?: boolean; // Whether to save synopsis to history after completions
 	showThinking?: ThinkingMode; // Thinking display mode: 'off' | 'on' (temporary) | 'sticky' (persistent)
 	/** When false, append the tab without making it active (background create).
 	 *  The current active tab/file/browser/terminal/group and inputMode are all
 	 *  preserved so the user's visible view never changes. Default true. */
 	activate?: boolean;
-	/** Adopt an id minted elsewhere instead of generating one. The only caller
-	 *  is a web-desktop client drawing the tab the DESKTOP just created for it
+	/** Create the tab with no chip in the strip (see `AITab.hidden`). A hidden
+	 *  tab is never activated: focusing a tab the strip does not draw strands the
+	 *  user on it, so this overrides `activate`. Default false. */
+	hidden?: boolean;
+	/** Adopt an id minted elsewhere instead of generating one. Callers are
+	 *  the host admission adapter reserving an exact empty tab, and a web-desktop
+	 *  client drawing the tab the DESKTOP just created for it
 	 *  (see `createNewAITab`): the id has to match, or the inventory broadcast
 	 *  that follows adds the same tab a second time under the desktop's id.
 	 *  Omit everywhere else - a caller that passes an id it did not receive
@@ -1053,20 +1249,26 @@ export function createTab(
 	}
 
 	const {
+		origin,
 		agentSessionId = null,
-		logs = [],
+		logs = newEmptyTranscript<LogEntry>(),
 		name = null,
 		starred = false,
 		usageStats,
-		saveToHistory = true,
-		showThinking = 'off',
-		activate = true,
+		pinnedMessages,
+		// The one default for a new tab, shared with a hosted agent's new tab (`openHostedTab()`).
+		saveToHistory = DEFAULT_TAB_DEFAULTS.saveToHistory,
+		showThinking = DEFAULT_TAB_DEFAULTS.showThinking,
+		activate: activateOption = true,
+		hidden = false,
 		id,
 	} = options;
+	const activate = activateOption && !hidden;
 
 	// Create the new tab with default values
 	const newTab: AITab = {
 		id: id ?? generateId(),
+		...(origin ? { origin } : {}),
 		agentSessionId,
 		name,
 		starred,
@@ -1078,6 +1280,8 @@ export function createTab(
 		state: 'idle',
 		saveToHistory,
 		showThinking,
+		...(hidden ? { hidden: true } : {}),
+		...(pinnedMessages && pinnedMessages.length > 0 ? { pinnedMessages } : {}),
 	};
 
 	// Update the session with the new tab added. When `activate` is true (the
@@ -1251,17 +1455,7 @@ export function closeTab(
 	let createdFreshTab = false;
 	let freshTabId = '';
 	if (visibleUpdatedTabs.length === 0 && otherTabCount === 0) {
-		const freshTab: AITab = {
-			id: generateId(),
-			agentSessionId: null,
-			name: null,
-			starred: false,
-			logs: [],
-			inputValue: '',
-			stagedImages: [],
-			createdAt: Date.now(),
-			state: 'idle',
-		};
+		const freshTab = createBlankAiTab();
 		// Hidden consult tabs survive alongside the replacement - they are the
 		// user's data, and revealing one later is still their call.
 		updatedTabs = [...updatedTabs, freshTab];
@@ -1628,6 +1822,8 @@ export interface CloseFileTabResult {
 /**
  * Close a file preview tab and add it to the unified closed tab history.
  * When the closed tab was active, selects the next tab in unifiedTabOrder.
+ * Closing the agent's last visible tab lands on a fresh AI chat
+ * (see ensureAgentHasVisibleTab).
  *
  * @param session - The Maestro session containing the file tab
  * @param tabId - The ID of the file tab to close
@@ -1747,7 +1943,8 @@ export function closeFileTab(session: Session, tabId: string): CloseFileTabResul
 				newInputMode = 'ai';
 			}
 		} else {
-			// No tabs left - shouldn't happen as AI tabs should always exist
+			// Nothing left in the strip: ensureAgentHasVisibleTab below mints the
+			// blank AI chat and focuses it.
 			newActiveFileTabId = null;
 			newActiveBrowserTabId = null;
 			newActiveTerminalTabId = null;
@@ -1763,7 +1960,7 @@ export function closeFileTab(session: Session, tabId: string): CloseFileTabResul
 
 	return {
 		closedTabEntry,
-		session: {
+		session: ensureAgentHasVisibleTab({
 			...session,
 			filePreviewTabs: updatedFilePreviewTabs,
 			unifiedTabOrder: updatedUnifiedTabOrder,
@@ -1773,7 +1970,7 @@ export function closeFileTab(session: Session, tabId: string): CloseFileTabResul
 			activeTabId: newActiveTabId,
 			inputMode: newInputMode,
 			unifiedClosedTabHistory: updatedUnifiedHistory,
-		},
+		}),
 	};
 }
 
@@ -1854,7 +2051,7 @@ export function closeBrowserTab(session: Session, tabId: string): CloseBrowserTa
 
 	return {
 		closedTabEntry,
-		session: {
+		session: ensureAgentHasVisibleTab({
 			...session,
 			browserTabs: updatedBrowserTabs,
 			unifiedTabOrder: updatedUnifiedTabOrder,
@@ -1864,7 +2061,7 @@ export function closeBrowserTab(session: Session, tabId: string): CloseBrowserTa
 			activeTerminalTabId: nextActiveTerminalTabId,
 			inputMode: nextInputMode,
 			unifiedClosedTabHistory: updatedUnifiedHistory,
-		},
+		}),
 	};
 }
 
@@ -1913,6 +2110,38 @@ export interface ReopenUnifiedClosedTabResult {
 }
 
 /**
+ * `tab` placed at `unifiedIndex` of the strip (a closed tab's old slot), and among the AI tabs
+ * after as many AI tabs as come before that slot. A tab of the same id already in the session is
+ * moved there, not doubled, so a hosted reopen whose host update landed first (and appended it)
+ * still returns to its slot. The index is clamped to the strip.
+ */
+export function insertAiTabAtUnifiedIndex(
+	session: Pick<Session, 'aiTabs' | 'unifiedTabOrder'>,
+	tab: AITab,
+	unifiedIndex: number
+): Pick<Session, 'aiTabs' | 'unifiedTabOrder'> {
+	const order = (session.unifiedTabOrder ?? []).filter(
+		(ref) => !(ref.type === 'ai' && ref.id === tab.id)
+	);
+	const aiTabs = session.aiTabs.filter((candidate) => candidate.id !== tab.id);
+	const targetUnifiedIndex = Math.max(0, Math.min(unifiedIndex, order.length));
+	// Count how many AI tabs come before this position
+	let aiTabsBeforeIndex = 0;
+	for (let i = 0; i < targetUnifiedIndex; i++) {
+		if (order[i].type === 'ai') aiTabsBeforeIndex++;
+	}
+	const insertIndex = Math.min(aiTabsBeforeIndex, aiTabs.length);
+	return {
+		aiTabs: [...aiTabs.slice(0, insertIndex), tab, ...aiTabs.slice(insertIndex)],
+		unifiedTabOrder: [
+			...order.slice(0, targetUnifiedIndex),
+			{ type: 'ai', id: tab.id },
+			...order.slice(targetUnifiedIndex),
+		],
+	};
+}
+
+/**
  * Restore a closed AI tab into a session, handling orphan re-attach and
  * duplicate detection. Does NOT mutate either closed-tab history list - the
  * caller is responsible for popping/removing the entry it pulled this tab from
@@ -1928,15 +2157,17 @@ export interface ReopenUnifiedClosedTabResult {
 function restoreClosedAiTab(
 	session: Session,
 	tabToRestore: AITab,
-	unifiedIndex: number
+	unifiedIndex: number,
+	restoredTabId?: string
 ): ReopenUnifiedClosedTabResult {
 	// If this closed tab is still tracked as an orphan, restore the orphan
 	// (preserving its original ID so the still-running agent re-attaches)
 	// instead of creating a duplicate tab with a fresh ID.
 	const matchingOrphan = session.orphanedThinkingTabs?.find(
 		(t) =>
-			t.id === tabToRestore.id ||
-			(t.agentSessionId !== null && t.agentSessionId === tabToRestore.agentSessionId)
+			(!restoredTabId || t.id === restoredTabId) &&
+			(t.id === tabToRestore.id ||
+				(t.agentSessionId !== null && t.agentSessionId === tabToRestore.agentSessionId))
 	);
 	if (matchingOrphan) {
 		const restored = restoreOrphanedTab(session, matchingOrphan.id);
@@ -1951,9 +2182,9 @@ function restoreClosedAiTab(
 	}
 
 	// Check for duplicate: does a tab with the same agentSessionId already exist?
-	if (tabToRestore.agentSessionId !== null) {
-		const existingTab = session.aiTabs.find(
-			(tab) => tab.agentSessionId === tabToRestore.agentSessionId
+	if (restoredTabId || tabToRestore.agentSessionId !== null) {
+		const existingTab = session.aiTabs.find((tab) =>
+			restoredTabId ? tab.id === restoredTabId : tab.agentSessionId === tabToRestore.agentSessionId
 		);
 
 		if (existingTab) {
@@ -1975,45 +2206,19 @@ function restoreClosedAiTab(
 	// No duplicate - restore the tab
 	const restoredTab: AITab = {
 		...tabToRestore,
-		id: generateId(),
+		id: restoredTabId ?? generateId(),
 	};
 
-	// Calculate insert position in aiTabs based on unified index
-	// Find where this tab should go in unifiedTabOrder
-	const targetUnifiedIndex = Math.min(unifiedIndex, session.unifiedTabOrder.length);
-
-	// Count how many AI tabs come before this position
-	let aiTabsBeforeIndex = 0;
-	for (let i = 0; i < targetUnifiedIndex && i < session.unifiedTabOrder.length; i++) {
-		if (session.unifiedTabOrder[i].type === 'ai') {
-			aiTabsBeforeIndex++;
-		}
-	}
-	const insertIndex = Math.min(aiTabsBeforeIndex, session.aiTabs.length);
-
-	const updatedAiTabs = [
-		...session.aiTabs.slice(0, insertIndex),
-		restoredTab,
-		...session.aiTabs.slice(insertIndex),
-	];
-
-	// Insert into unifiedTabOrder at the original position
-	const newTabRef: UnifiedTabRef = { type: 'ai', id: restoredTab.id };
-	const updatedUnifiedTabOrder = [
-		...session.unifiedTabOrder.slice(0, targetUnifiedIndex),
-		newTabRef,
-		...session.unifiedTabOrder.slice(targetUnifiedIndex),
-	];
+	const placed = insertAiTabAtUnifiedIndex(session, restoredTab, unifiedIndex);
 
 	return {
 		tabType: 'ai',
 		tabId: restoredTab.id,
 		session: {
 			...session,
-			aiTabs: updatedAiTabs,
+			...placed,
 			activeTabId: restoredTab.id,
 			activeFileTabId: null,
-			unifiedTabOrder: updatedUnifiedTabOrder,
 		},
 		wasDuplicate: false,
 	};
@@ -2031,10 +2236,12 @@ function restoreClosedAiTab(
  *
  * @param session - The Maestro session that owned the tab
  * @param tabId - The original AITab.id recorded on the toast
+ * @param restoredTabId - Desktop-minted id when adopting a confirmed browser reopen.
  */
 export function reopenClosedAiTabById(
 	session: Session,
-	tabId: string
+	tabId: string,
+	restoredTabId?: string
 ): ReopenUnifiedClosedTabResult | null {
 	// Prefer the unified history (the current closed-tab store).
 	const unifiedHistory = session.unifiedClosedTabHistory || [];
@@ -2045,7 +2252,7 @@ export function reopenClosedAiTabById(
 			...unifiedHistory.slice(0, unifiedIdx),
 			...unifiedHistory.slice(unifiedIdx + 1),
 		];
-		const result = restoreClosedAiTab(session, entry.tab, entry.unifiedIndex);
+		const result = restoreClosedAiTab(session, entry.tab, entry.unifiedIndex, restoredTabId);
 		return {
 			...result,
 			session: { ...result.session, unifiedClosedTabHistory: remainingHistory },
@@ -2062,7 +2269,12 @@ export function reopenClosedAiTabById(
 			...legacyHistory.slice(0, legacyIdx),
 			...legacyHistory.slice(legacyIdx + 1),
 		];
-		const result = restoreClosedAiTab(session, entry.tab, session.unifiedTabOrder.length);
+		const result = restoreClosedAiTab(
+			session,
+			entry.tab,
+			session.unifiedTabOrder.length,
+			restoredTabId
+		);
 		return {
 			...result,
 			session: { ...result.session, closedTabHistory: remainingLegacy },
@@ -2098,13 +2310,20 @@ export function reopenClosedAiTabById(
 /**
  * Reopen the most recently closed tab into the standalone tab strip.
  *
+ * `index` picks a deeper entry of the stack (`maestro-cli tab reopen --index`);
+ * the default 0 is the Cmd+Shift+T head. An index past the end returns null.
+ *
  * Tiling-aware callers should use `reopenClosedTabWithTiling` in panelLayout.ts,
  * which layers the tile restore on top of this (the dependency only works that
  * way round - panelLayout imports from this module, never the reverse).
  */
-export function reopenUnifiedClosedTab(session: Session): ReopenUnifiedClosedTabResult | null {
+export function reopenUnifiedClosedTab(
+	session: Session,
+	index = 0
+): ReopenUnifiedClosedTabResult | null {
 	// Check if there's anything in the unified history
 	if (!session.unifiedClosedTabHistory || session.unifiedClosedTabHistory.length === 0) {
+		if (index !== 0) return null;
 		// Fall back to legacy closedTabHistory for backwards compatibility
 		const legacyResult = reopenClosedTab(session);
 		if (legacyResult) {
@@ -2118,8 +2337,11 @@ export function reopenUnifiedClosedTab(session: Session): ReopenUnifiedClosedTab
 		return null;
 	}
 
-	// Pop the most recently closed tab from unified history
-	const [closedEntry, ...remainingHistory] = session.unifiedClosedTabHistory;
+	// Take the chosen entry (the most recently closed one by default) off the stack
+	const history = session.unifiedClosedTabHistory;
+	if (!Number.isInteger(index) || index < 0 || index >= history.length) return null;
+	const closedEntry = history[index];
+	const remainingHistory = [...history.slice(0, index), ...history.slice(index + 1)];
 
 	if (closedEntry.type === 'ai') {
 		// Restoring an AI tab. The shared helper handles orphan re-attach and
@@ -2194,16 +2416,22 @@ export function reopenUnifiedClosedTab(session: Session): ReopenUnifiedClosedTab
 		};
 	} else if (closedEntry.type === 'browser') {
 		const closedBrowserTab = closedEntry.tab as BrowserTab;
-		const restoredTab: BrowserTab = {
-			...closedBrowserTab,
-			id: generateId(),
-			url: closedBrowserTab.url || DEFAULT_BROWSER_TAB_URL,
-			title: getBrowserTabTitle(
-				closedBrowserTab.url || DEFAULT_BROWSER_TAB_URL,
-				closedBrowserTab.title
-			),
-			webContentsId: undefined,
-		};
+		// A durable tab comes back through the same rehydration a restart uses, so
+		// an entry stored by an earlier run gets a valid partition and clean page
+		// state. An incognito tab (closed in this run; it is never stored) keeps
+		// its in-memory partition rather than being moved to the durable one.
+		const restoredTab: BrowserTab = isEphemeralBrowserTab(closedBrowserTab)
+			? {
+					...closedBrowserTab,
+					id: generateId(),
+					url: closedBrowserTab.url || DEFAULT_BROWSER_TAB_URL,
+					title: getBrowserTabTitle(
+						closedBrowserTab.url || DEFAULT_BROWSER_TAB_URL,
+						closedBrowserTab.title
+					),
+					webContentsId: undefined,
+				}
+			: { ...rehydrateBrowserTab(closedBrowserTab, session.id), id: generateId() };
 
 		const updatedBrowserTabs = [...(session.browserTabs || []), restoredTab];
 		const targetUnifiedIndex = Math.min(closedEntry.unifiedIndex, session.unifiedTabOrder.length);
@@ -2284,7 +2512,10 @@ export function reopenUnifiedClosedTab(session: Session): ReopenUnifiedClosedTab
  *      tab living inside a tiled group focuses its pane instead of being orphaned.
  *   2. The tab was closed - restore it from the closed-tab history so the jump
  *      lands on that conversation rather than whatever tab happens to be active.
- *   3. No tabId (or it aged out of history) - just force the AI view.
+ *      A tab closed mid-turn that aged out of that history is still parked in
+ *      `orphanedThinkingTabs` while its process runs, so it is restored from
+ *      there (same id, so the running process re-attaches to the visible tab).
+ *   3. No tabId (or it is gone everywhere) - just force the AI view.
  *
  * @param session - The session to update
  * @param tabId - The AI tab to land on. Omit to force the AI view only.
@@ -2298,6 +2529,10 @@ export function focusAiTabInSession(session: Session, tabId?: string): Session {
 		const reopened = reopenClosedAiTabById(session, tabId);
 		if (reopened) {
 			return { ...reopened.session, ...aiTabFocusFields(reopened.tabId) };
+		}
+		const restored = restoreOrphanedTab(session, tabId);
+		if (restored) {
+			return { ...restored.session, ...aiTabFocusFields(restored.tab.id) };
 		}
 	}
 	return { ...session, ...aiTabFocusFields() };
@@ -2481,6 +2716,24 @@ export function getBusyTabs(session: Session, options: { includeOrphans?: boolea
 		: (session.aiTabs ?? []);
 
 	return tabs.filter((tab) => tab.state === 'busy');
+}
+
+/**
+ * The AI tab a "jump to this running agent" lands on: the tab doing the work.
+ * Prefers the active tab when it is the busy one (the jump then changes nothing
+ * but the agent), then the first busy tab in the strip, then a busy tab the user
+ * closed mid-turn (`orphanedThinkingTabs`), which the jump reopens through
+ * `focusAiTabInSession`. Hidden consult tabs are skipped: they answer in the
+ * background, and a palette jump must not surface one.
+ *
+ * @returns undefined when no tab is busy (idle agent, or legacy agent-level busy).
+ */
+export function getRunningJumpTab(session: Session): AITab | undefined {
+	const isRunning = (tab: AITab) => tab.state === 'busy' && !isAiTabHidden(tab);
+	const openTabs = session.aiTabs ?? [];
+	const activeTab = openTabs.find((tab) => tab.id === session.activeTabId);
+	if (activeTab && isRunning(activeTab)) return activeTab;
+	return openTabs.find(isRunning) ?? (session.orphanedThinkingTabs ?? []).find(isRunning);
 }
 
 /**

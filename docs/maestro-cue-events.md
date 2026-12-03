@@ -54,7 +54,8 @@ Fires on a periodic timer. The subscription triggers immediately when the engine
 
 **Behavior:**
 
-- Fires immediately on engine start (or when the subscription is first loaded)
+- Fires immediately on engine start, when Cue is turned on, and when the subscription is first loaded
+- Saving or reloading `cue.yaml` does not fire a heartbeat whose name and trigger settings (`interval_minutes`, `filter`, `label`) are unchanged: it keeps its schedule, so the next run stays where it was. Editing only its `prompt` or targets keeps the schedule too, and the next run uses the new prompt. A heartbeat that is new, renamed, turned back on, or has a changed interval, filter or label fires on load. A reload that removes a heartbeat stops it. If a kept heartbeat's next run fell due while the reload was happening (for example right after the machine wakes), it runs once at load
 - Reconciles missed intervals after system sleep - if your machine sleeps through one or more intervals, Cue fires a catch-up event on wake
 - The interval resets after each trigger, not after each run completes
 
@@ -251,6 +252,8 @@ Fires when files matching a glob pattern are created, modified, or deleted.
 - Debounces by 5 seconds per file - rapid saves to the same file produce a single event
 - The glob is evaluated relative to the project root
 - Standard glob syntax: `*` matches within a directory, `**` matches across directories
+- `node_modules`, `__pycache__`, `.git`, `.next` and any folder holding a `CACHEDIR.TAG` (a Cargo `target/` or registry, pip, pytest and mypy caches) are not watched, unless the glob names the folder, as in `node_modules/my-dep/**/*.js` or `target/doc/**/*.html`
+- If the OS file-watch limit is used up (`EMFILE` or `ENOSPC`, common on busy Linux and Docker hosts), the subscription switches to polling every second and logs a warning. To restore native watching, raise `fs.inotify.max_user_instances` (`EMFILE`) or `fs.inotify.max_user_watches` (`ENOSPC`) on the host
 
 **Example:**
 
@@ -294,8 +297,14 @@ Fires when another Maestro agent finishes a task. This is the foundation for age
 
 - **Single source** (string): Fires immediately when the named agent completes
 - **Multiple sources** (list): Waits for **all** named agents to complete before firing (fan-in). See [Fan-In](./maestro-cue-advanced#fan-in)
-- The source agent's output is captured and available via `{{CUE_SOURCE_OUTPUT}}` (truncated to 5,000 characters)
-- Matches agent names as shown in the Left Bar
+- Cue-owned runs provide the source agent's output via `{{CUE_SOURCE_OUTPUT}}` (truncated to 5,000 characters). External desktop turns, including `dispatch --new-tab`, report the process outcome without stdout or Cue subscription provenance.
+- Matches agent IDs or names as shown in the Left Bar. A desktop AI-tab process is matched to its base agent; a single-source event also carries `sourceProcessId` and `sourceTabId` for correlation and filters. Legacy desktop processes without an explicit tab do not invent a tab ID.
+
+A `source_sub` condition requires a completion from that Cue subscription. External Dispatch completions have no `triggeredBy`, so they do not satisfy `source_sub`. Cue's own run-completion path retains the subscription name, output and run lineage. The plugin bus event also named `agent.completed` is a separate channel.
+
+For a single-source subscription, `filter: { sourceTabId: '<worker-tab-id>' }` limits it to one explicit worker tab. Fan-in tracks one arrival per source agent; two tabs belonging to the same agent do not satisfy two sources. Complete and partial fan-in events retain known desktop identities in `perSourceCompletions`, keyed by base agent ID, with each entry carrying `sourceProcessId` and the explicit `sourceTabId` when available. If another tab of the same agent completes before the join fires, that agent's latest arrival replaces the earlier one.
+
+Desktop fan-in progress is held in memory and is lost on desktop restart. Only the standalone engine persists partial fan-in progress; its existing storage schema has no desktop process/tab fields, so restored sources have no invented desktop identities. This is a technical execution outcome, not acceptance of the worker's deliverable. Use an acceptance check before releasing dependent work. A Dispatch `--notify-on-complete` callback is a separate explicit return channel and currently does not survive a desktop restart.
 
 **Example - single source:**
 
@@ -305,7 +314,7 @@ subscriptions:
     event: agent.completed
     source_session: 'builder'
     filter:
-      exitCode: 0 # Only deploy if build succeeded
+      status: completed # Only deploy if build succeeded
     prompt: |
       The build agent completed successfully.
       Output: {{CUE_SOURCE_OUTPUT}}
@@ -328,16 +337,16 @@ subscriptions:
 
 **Payload fields:**
 
-| Variable                      | Description                                            | Example           |
-| ----------------------------- | ------------------------------------------------------ | ----------------- |
-| `{{CUE_SOURCE_SESSION}}`      | Name of the completing agent(s)                        | `builder`         |
-| `{{CUE_SOURCE_OUTPUT}}`       | Truncated stdout from the source (max 5K chars)        | `Build succeeded` |
-| `{{CUE_SOURCE_STATUS}}`       | Run status (`completed`, `failed`, `timeout`)          | `completed`       |
-| `{{CUE_SOURCE_EXIT_CODE}}`    | Process exit code                                      | `0`               |
-| `{{CUE_SOURCE_DURATION}}`     | Run duration in milliseconds                           | `15000`           |
-| `{{CUE_SOURCE_TRIGGERED_BY}}` | Name of the subscription that triggered the source run | `lint-on-save`    |
+| Variable                      | Description                                              | Example           |
+| ----------------------------- | -------------------------------------------------------- | ----------------- |
+| `{{CUE_SOURCE_SESSION}}`      | Name of the completing agent(s)                          | `builder`         |
+| `{{CUE_SOURCE_OUTPUT}}`       | Truncated stdout from the source (max 5K chars)          | `Build succeeded` |
+| `{{CUE_SOURCE_STATUS}}`       | Run status (`completed`, `failed`, `stopped`, `timeout`) | `completed`       |
+| `{{CUE_SOURCE_EXIT_CODE}}`    | Process exit code                                        | `0`               |
+| `{{CUE_SOURCE_DURATION}}`     | Run duration in milliseconds                             | `15000`           |
+| `{{CUE_SOURCE_TRIGGERED_BY}}` | Name of the subscription that triggered the source run   | `lint-on-save`    |
 
-These fields are also available in [filters](./maestro-cue-advanced#filtering).
+These fields are also available in [filters](./maestro-cue-advanced#filtering). The `status` field follows the shared turn-completion contract (`completed` when an answer was captured despite a non-zero exit code), while `exitCode` reports the raw process exit code.
 
 The `triggeredBy` field is particularly useful when a source agent has multiple Cue subscriptions but you only want to chain from a specific one. See [Selective Chaining](./maestro-cue-examples#selective-chaining-with-triggeredby) for a complete example.
 
@@ -361,9 +370,10 @@ Watches markdown files for unchecked task items (`- [ ]`) and fires when pending
 
 **Behavior:**
 
-- Scans files matching the glob pattern at the configured interval
-- Fires when unchecked tasks (`- [ ]`) are found
-- Only fires when the task list changes (new tasks appear or existing ones are modified)
+- Scans files matching the glob pattern at the configured interval, starting from the glob's fixed folder (`docs/` for `docs/**/*.md`). Negated patterns start at the project root
+- Skips the same folders as `file.changed`, including `.next`, unless the glob explicitly names them
+- Seeds existing files without firing during the first successful scan
+- After startup, new or returning files with unchecked tasks (`- [ ]`) trigger. Existing files trigger when their contents change and still contain unchecked tasks
 - The full task list is formatted and available via `{{CUE_TASK_LIST}}`
 - File content (truncated to 10K characters) is available via `{{CUE_TASK_CONTENT}}`
 
@@ -401,19 +411,25 @@ subscriptions:
 
 Polls GitHub for new pull requests using the GitHub CLI (`gh`).
 
+**Required fields:**
+
+| Field  | Type   | Description                                                                                                                                                                        |
+| ------ | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `repo` | string | GitHub repo in `owner/repo` format. Without it the trigger never polls or receives webhooks: the repository is not detected from the git remote, and `cue engine check` reports it |
+
 **Optional fields:**
 
 | Field          | Type   | Default | Description                                                                  |
 | -------------- | ------ | ------- | ---------------------------------------------------------------------------- |
-| `repo`         | string | auto    | GitHub repo in `owner/repo` format. Auto-detected from git remote if omitted |
-| `poll_minutes` | number | 5       | Minutes between polls (minimum 1)                                            |
+| `poll_minutes` | number | 5       | Minutes between polls (minimum 1). 30 when `webhook` is set                  |
+| `webhook`      | object | none    | Also take GitHub webhook deliveries. See [GitHub webhooks](#github-webhooks) |
 
 **Behavior:**
 
 - Requires the [GitHub CLI](https://cli.github.com/) (`gh`) to be installed and authenticated
-- On first run, seeds the "seen" list with existing PRs - only **new** PRs trigger events
+- On first run, seeds the "seen" list with existing PRs - only **new** PRs trigger events. A first poll that finds no matching PRs (a new repository, say) still counts, so the first PR opened after it fires
 - Tracks seen PRs in a local database with 30-day retention
-- Auto-detects the repository from the git remote if `repo` is not specified
+- Needs `repo`: the repository is not detected from the git remote, so a subscription without it never runs on its own
 
 **Example:**
 
@@ -421,6 +437,7 @@ Polls GitHub for new pull requests using the GitHub CLI (`gh`).
 subscriptions:
   - name: pr-reviewer
     event: github.pull_request
+    repo: owner/name
     poll_minutes: 3
     filter:
       draft: false # Skip draft PRs
@@ -462,12 +479,18 @@ subscriptions:
 
 Polls GitHub for new issues using the GitHub CLI (`gh`). Behaves identically to `github.pull_request` but for issues.
 
+**Required fields:**
+
+| Field  | Type   | Description                                                                                                                                                                        |
+| ------ | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `repo` | string | GitHub repo in `owner/repo` format. Without it the trigger never polls or receives webhooks: the repository is not detected from the git remote, and `cue engine check` reports it |
+
 **Optional fields:**
 
-| Field          | Type   | Default | Description                        |
-| -------------- | ------ | ------- | ---------------------------------- |
-| `repo`         | string | auto    | GitHub repo in `owner/repo` format |
-| `poll_minutes` | number | 5       | Minutes between polls (minimum 1)  |
+| Field          | Type   | Default | Description                                                                  |
+| -------------- | ------ | ------- | ---------------------------------------------------------------------------- |
+| `poll_minutes` | number | 5       | Minutes between polls (minimum 1). 30 when `webhook` is set                  |
+| `webhook`      | object | none    | Also take GitHub webhook deliveries. See [GitHub webhooks](#github-webhooks) |
 
 **Behavior:**
 
@@ -479,6 +502,7 @@ Same as `github.pull_request` - requires GitHub CLI, seeds on first run, tracks 
 subscriptions:
   - name: issue-triage
     event: github.issue
+    repo: owner/name
     poll_minutes: 5
     filter:
       labels: '!wontfix' # Skip issues labeled wontfix
@@ -515,15 +539,21 @@ Fires the moment a label is added to a pull request or an issue. Applying a labe
 
 Unlike `github.pull_request` / `github.issue`, which poll item lists and fire on discovery, this event reads GitHub's repo-wide issue-event feed. That feed reports the label add itself, with the label name and who applied it, so a label removed and re-added fires twice, and a label buried in an old issue still fires.
 
+**Required fields:**
+
+| Field  | Type   | Description                                                                                                                                                                        |
+| ------ | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `repo` | string | GitHub repo in `owner/repo` format. Without it the trigger never polls or receives webhooks: the repository is not detected from the git remote, and `cue engine check` reports it |
+
 **Optional fields:**
 
-| Field             | Type            | Default | Description                                                            |
-| ----------------- | --------------- | ------- | ---------------------------------------------------------------------- |
-| `repo`            | string          | auto    | GitHub repo in `owner/repo` format                                     |
-| `gh_label_target` | string          | `both`  | Which kind to watch: `pr`, `issue`, or `both`                          |
-| `gh_labels`       | string or array | any     | Labels that fire the trigger, matched case-insensitively. Omit for any |
-| `poll_minutes`    | number          | 5       | Minutes between polls (minimum 1)                                      |
-| `gh_state`        | string          | any     | Narrow to items that are `open`, `closed`, or `merged` when labeled    |
+| Field             | Type            | Default | Description                                                                  |
+| ----------------- | --------------- | ------- | ---------------------------------------------------------------------------- |
+| `gh_label_target` | string          | `both`  | Which kind to watch: `pr`, `issue`, or `both`                                |
+| `gh_labels`       | string or array | any     | Labels that fire the trigger, matched case-insensitively. Omit for any       |
+| `poll_minutes`    | number          | 5       | Minutes between polls (minimum 1). 30 when `webhook` is set                  |
+| `gh_state`        | string          | any     | Narrow to items that are `open`, `closed`, or `merged` when labeled          |
+| `webhook`         | object          | none    | Also take GitHub webhook deliveries. See [GitHub webhooks](#github-webhooks) |
 
 **Behavior:**
 
@@ -539,6 +569,7 @@ Unlike `github.pull_request` / `github.issue`, which poll item lists and fire on
 subscriptions:
   - name: work-labeled-prs
     event: github.label
+    repo: owner/name
     gh_label_target: pr
     gh_labels:
       - ready-to-merge
@@ -567,6 +598,72 @@ The GitHub fields of `github.pull_request` / `github.issue` are all present, plu
 | `{{CUE_GH_TYPE}}`        | `pull_request` or `issue`, whichever was labeled | `pull_request`         |
 
 The branch variables (`{{CUE_GH_BRANCH}}`, `{{CUE_GH_BASE_BRANCH}}`) are empty for this event: the label feed does not carry branch data. Fetch it in the prompt with `gh pr view {{CUE_GH_NUMBER}}` when you need it.
+
+---
+
+## GitHub webhooks
+
+`github.pull_request`, `github.issue`, and `github.label` poll by default. Add a `webhook` block and the same subscription also takes GitHub's webhook deliveries, so the agent starts within seconds of the change instead of on the next poll. Polling keeps running as a reconcile, every 30 minutes unless `poll_minutes` says otherwise, and catches anything a delivery missed: Maestro was closed, the tunnel was down, or GitHub gave up retrying.
+
+A change seen both ways fires once. Deliveries and polls record what they fired in the same place, so whichever arrives second finds it already handled.
+
+**`webhook` sub-fields:**
+
+| Field              | Type   | Description                                                                      |
+| ------------------ | ------ | -------------------------------------------------------------------------------- |
+| `path`             | string | URL segment under `/cue/`. Defaults to a slug of the subscription name.          |
+| `secret_env`       | string | Name of the secret holding the webhook secret (see below). Preferred.            |
+| `secret`           | string | Literal secret. Mutually exclusive with `secret_env`.                            |
+| `signature_header` | string | Header carrying the HMAC signature. Defaults to `X-Hub-Signature-256`, GitHub's. |
+
+A secret is required, as for `webhook.received`. `secret_env` is looked up the way every server secret is: `$CREDENTIALS_DIRECTORY/<NAME>` (a systemd credential), then `/run/secrets/<NAME>` (a Docker or Compose secret), then the environment variable `<NAME>`. If none of them has it when the subscription loads, the Cue log says so and the subscription keeps polling.
+
+**Example:**
+
+```yaml
+subscriptions:
+  - name: pr-reviewer
+    event: github.pull_request
+    repo: owner/name
+    retrigger_on_comments: true
+    webhook:
+      path: gh-prs
+      secret_env: GH_WEBHOOK_SECRET
+    prompt: |
+      PR #{{CUE_GH_NUMBER}}: {{CUE_GH_TITLE}}
+      {{CUE_GH_URL}}
+
+      {{CUE_NEW_COMMENTS}}
+
+      Review the PR, or answer the new comments.
+```
+
+**Setting up the webhook on GitHub:**
+
+1. In the repository, open **Settings > Webhooks > Add webhook**.
+2. **Payload URL:** a public URL that forwards to `http://127.0.0.1:17997/cue/<path>`. GitHub cannot reach the loopback listener directly, so put a tunnel or a reverse proxy in front of it (see the listener notes under `webhook.received`, and [Webhooks behind a proxy](./maestro-cue-server#webhooks-behind-a-proxy) for nginx, Caddy and tunnel configurations).
+3. **Content type:** `application/json`. Form-encoded deliveries are ignored.
+4. **Secret:** the value of the secret named in `secret_env`.
+5. **Events:** pick individual events, matching the triggers that use this path:
+
+| Trigger               | GitHub events                                                                                                        |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `github.pull_request` | Pull requests. With `retrigger_on_comments`, also Pull request reviews, Pull request review comments, Issue comments |
+| `github.issue`        | Issues. With `retrigger_on_comments`, also Issue comments                                                            |
+| `github.label`        | Pull requests and Issues. Only `labeled` actions fire                                                                |
+
+GitHub sends a ping when the webhook is saved, and the Cue log reports it as connected. Several subscriptions can share one `path` and secret; each one picks out the deliveries that apply to it.
+
+**Behavior:**
+
+- Deliveries for a repository other than the subscription's `repo` are ignored.
+- A subscription that has never polled fires the delivery, then polls straight away so the items that already existed are recorded instead of fired.
+- A comment on a pull request (`issue_comment`) does not carry the pull request's branches or draft flag, which a `filter` may test. Instead of firing from it, Maestro polls right away, and the poll fires the change with the whole pull request.
+- GitHub's retries and its **Redeliver** button reuse the delivery id. Maestro remembers delivery ids for 24 hours and answers a repeat with `200` without firing it again. A delivery that never reached Maestro (the tunnel or proxy was down, so GitHub shows it failed) is not a repeat: redelivering it is answered `202`, and if a poll has fired the change in the meantime it fires nothing. If a subscription fails on a delivery, the answer is `500` and a retry reaches that subscription only. While Cue is off or stopping the answer is `503`.
+- The answer comes after the change has been handed on (or dropped on purpose), and the change is recorded as fired in that same step. If Maestro stops before that, nothing is recorded and the next poll fires the change.
+- When a webhook and a poll both report a label add, it fires once. Each add is matched on its own, so a label removed and re-added still fires twice, even a minute apart.
+- A delivery older than the change already fired (GitHub does not promise order) fires nothing.
+- `filter`, `gh_state`, and `max_notifications` apply to deliveries exactly as they do to polls, and the payload fields are the same.
 
 ---
 
@@ -638,12 +735,12 @@ Fires when an external service POSTs to Maestro's local webhook listener. This i
 
 **`webhook` sub-fields:**
 
-| Field              | Type   | Description                                                                                                          |
-| ------------------ | ------ | -------------------------------------------------------------------------------------------------------------------- |
-| `path`             | string | URL segment under `/cue/`. Defaults to a slug of the subscription name.                                              |
-| `secret_env`       | string | Name of an environment variable holding the shared secret. Preferred - keeps the value out of a committed cue.yaml.  |
-| `secret`           | string | Literal shared secret. Mutually exclusive with `secret_env`.                                                         |
-| `signature_header` | string | When set, authenticate by HMAC-SHA256 over the raw body using this header instead of presenting the secret directly. |
+| Field              | Type   | Description                                                                                                                                                                                        |
+| ------------------ | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `path`             | string | URL segment under `/cue/`. Defaults to a slug of the subscription name.                                                                                                                            |
+| `secret_env`       | string | Name of the secret holding the shared secret: `$CREDENTIALS_DIRECTORY/<NAME>`, then `/run/secrets/<NAME>`, then the environment variable. Preferred - keeps the value out of a committed cue.yaml. |
+| `secret`           | string | Literal shared secret. Mutually exclusive with `secret_env`.                                                                                                                                       |
+| `signature_header` | string | When set, authenticate by HMAC-SHA256 over the raw body using this header instead of presenting the secret directly.                                                                               |
 
 A secret is mandatory. A webhook path with no authentication is a remote trigger for an AI agent running with your credentials, so a subscription without `secret` or `secret_env` fails config validation rather than quietly starting to listen.
 
@@ -651,9 +748,12 @@ A secret is mandatory. A webhook path with no authentication is a remote trigger
 
 - One listener serves every webhook subscription across every agent. It starts when the first one loads and stops when the last one unloads.
 - Binds to `127.0.0.1:17997` by default. Override with `MAESTRO_CUE_WEBHOOK_PORT` and `MAESTRO_CUE_WEBHOOK_HOST`.
-- To take deliveries from the public internet, point a tunnel (ngrok, cloudflared) or a reverse proxy at the loopback port. Binding the listener itself to `0.0.0.0` is possible but puts an agent trigger directly on your network.
-- Only `POST` is accepted. Bodies over 1 MB are rejected with `413`.
+- To take deliveries from the public internet, point a tunnel (ngrok, cloudflared) or a reverse proxy at the loopback port ([configurations](./maestro-cue-server#webhooks-behind-a-proxy)). Binding the listener itself to `0.0.0.0` is possible but puts an agent trigger directly on your network.
+- Only `POST` is accepted. Bodies over 1 MiB are rejected with `413`.
 - Multiple subscriptions may share a `path`. Each authenticates independently, and every one that passes receives the delivery.
+- A delivery is answered `202` only once Maestro has handled it: its run has started or is queued (the queue survives a restart), or it was dropped on purpose (a `filter` that does not match, a SusFactor block). The SusFactor check therefore runs before the answer.
+- A delivery whose id (`X-GitHub-Delivery`, `X-Request-Id`, or `X-Maestro-Delivery`) a subscription already handled in the last 24 hours is not fired for it again; when every subscription on the path has it, the answer is `200`. Two copies arriving together fire once. If a subscription fails on a delivery, the answer is `500` and a retry reaches only the subscriptions that did not get it. A delivery with no id header is never treated as a repeat.
+- While Cue is off or stopping, a delivery is answered `503` with `Retry-After: 30` and is not recorded, so the sender's retry fires once Cue runs.
 
 **Authenticating a delivery:**
 

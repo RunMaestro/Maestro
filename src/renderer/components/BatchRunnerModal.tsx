@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import {
 	X,
 	RotateCcw,
@@ -18,9 +18,13 @@ import {
 	HelpCircle,
 	Target,
 	LogOut,
+	Clock,
 } from 'lucide-react';
 import { Spinner } from './ui/Spinner';
 import { ToggleSwitch } from './ui/ToggleSwitch';
+import { FormInput } from './ui/FormInput';
+import type { AgentDiscoveryRequest } from '../../shared/types';
+import { useAgentModelEffortOptions } from '../hooks/agent/useAgentModelEffortOptions';
 import {
 	AUTO_RESUME_DEFAULT_MINUTES,
 	AUTO_RESUME_DEFAULT_MAX_ATTEMPTS,
@@ -36,7 +40,7 @@ import { useModalLayer } from '../hooks/ui/useModalLayer';
 import { useResizableModal } from '../hooks/ui/useResizableModal';
 import { useBracketTabCycle } from '../hooks/utils/useBracketTabCycle';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
-import { TEMPLATE_VARIABLES } from '../utils/templateVariables';
+import { useAvailableTemplateVariables } from '../hooks/input/useAvailableTemplateVariables';
 import { PlaybookDeleteConfirmModal } from './PlaybookDeleteConfirmModal';
 import { PlaybookNameModal } from './PlaybookNameModal';
 import { AgentPromptComposerModal } from './AgentPromptComposerModal';
@@ -44,10 +48,20 @@ import { DocumentsPanel } from './DocumentsPanel';
 import { GoalConfigPanel } from './GoalConfigPanel';
 import { ToggleButtonGroup } from './ToggleButtonGroup';
 import { WorktreeRunSection } from './WorktreeRunSection';
+import {
+	ScheduleRunSection,
+	fromDateTimeLocalValue,
+	validateScheduledStart,
+} from './ScheduleRunSection';
+import { cueWorktreeFromRunTarget } from '../../shared/cue/autorun-worktree';
 import { AutoRunnerHelpModal } from './AutoRun/AutoRunnerHelpModal';
 import { useSessionStore, selectSessionById } from '../stores/sessionStore';
 import { useBatchStore } from '../stores/batchStore';
 import { useUIStore } from '../stores/uiStore';
+import { useSettingsStore } from '../stores/settingsStore';
+import { cueService } from '../services/cue';
+import { notifyToast } from '../stores/notificationStore';
+import { captureException } from '../utils/sentry';
 import {
 	usePlaybookManagement,
 	useTaskSelectionRecommendation,
@@ -57,11 +71,14 @@ import {
 	useWorktreeRunTarget,
 	autoPlaybookName,
 	validateAgentPromptHasTaskReference,
+	buildDesktopAutoRunPrompt,
 } from '../hooks';
 import { formatMetaKey } from '../utils/shortcutFormatter';
+import { joinPath } from '../../shared/formatters';
 import { logger } from '../utils/logger';
 import { notifyCenterFlash } from '../stores/centerFlashStore';
 import { ResizeHandles } from './ui/ResizeHandles';
+import { elevatedSurfaceStyle } from '../utils/elevatedSurface';
 
 // Re-export for external consumers
 export { DEFAULT_BATCH_PROMPT, validateAgentPromptHasTaskReference } from '../hooks';
@@ -121,6 +138,7 @@ function formatLastModified(timestamp: number): string {
 const AUTO_RUN_MODES: readonly ('spec' | 'goal')[] = ['spec', 'goal'];
 
 export function BatchRunnerModal(props: BatchRunnerModalProps) {
+	const templateVariables = useAvailableTemplateVariables();
 	const {
 		theme,
 		onClose,
@@ -173,58 +191,86 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 	const [autoResumeOnError, setAutoResumeOnError] = useState(true);
 	const [autoResumeAfterMin, setAutoResumeAfterMin] = useState(AUTO_RESUME_DEFAULT_MINUTES);
 	const [maxAutoResumes, setMaxAutoResumes] = useState(AUTO_RESUME_DEFAULT_MAX_ATTEMPTS);
-	const [availableModels, setAvailableModels] = useState<string[]>([]);
-	const [availableEfforts, setAvailableEfforts] = useState<string[]>([]);
 
-	// Fetch the model and effort options for the agent behind this run. Uses a
-	// stale flag so a slow response (e.g. `opencode models` shelling out) for a
-	// previously selected agent can't overwrite the current agent's list. Same
-	// pattern as MainPanel's model pill.
-	useEffect(() => {
-		const agentId = activeSession?.toolType;
-		if (!agentId) {
-			setAvailableModels([]);
-			setAvailableEfforts([]);
-			return;
-		}
-		let stale = false;
-		window.maestro.agents
-			.getModels(agentId)
-			.then((models) => {
-				if (!stale) setAvailableModels(models);
-			})
-			.catch(() => {
-				if (!stale) setAvailableModels([]);
-			});
-		// Agents expose reasoning effort under either `effort` (Claude Code) or
-		// `reasoningEffort` (Codex, Copilot-CLI, Factory Droid) - probe both and
-		// use whichever the agent defines.
-		Promise.all([
-			window.maestro.agents.getConfigOptions(agentId, 'effort').catch(() => [] as string[]),
-			window.maestro.agents
-				.getConfigOptions(agentId, 'reasoningEffort')
-				.catch(() => [] as string[]),
-		])
-			.then(([effortOpts, reasoningOpts]) => {
-				if (stale) return;
-				setAvailableEfforts(effortOpts.length > 0 ? effortOpts : reasoningOpts);
-			})
-			.catch(() => {
-				if (!stale) setAvailableEfforts([]);
-			});
-		return () => {
-			stale = true;
-		};
-	}, [activeSession?.toolType]);
+	// Scheduled start. Empty string means "now" (the default, and the behavior
+	// this modal has always had). A non-empty value is a local `datetime-local`
+	// string; the run is handed to Maestro Cue as a one-shot `time.once`
+	// subscription instead of being launched here.
+	const [scheduledStart, setScheduledStart] = useState('');
+	const [isScheduling, setIsScheduling] = useState(false);
+	const maestroCueEnabled = useSettingsStore((s) => s.encoreFeatures.maestroCue);
+	// Open worktrees have their own provider/account. A new or closed worktree
+	// has no final execution identity until dispatch resolves it.
+	const discoverySession = !worktreeTarget
+		? activeSession
+		: worktreeTarget.mode === 'existing-open'
+			? sessions.find((session) => session.id === worktreeTarget.sessionId)
+			: undefined;
+	const discoveryProvider =
+		discoverySession?.toolType ??
+		(worktreeTarget && worktreeTarget.mode !== 'existing-open'
+			? worktreeParentSession?.toolType
+			: undefined);
+	const discoveryContext = useMemo<AgentDiscoveryRequest['context'] | undefined>(
+		() =>
+			discoverySession
+				? {
+						kind: 'draft',
+						cwd: discoverySession.cwd,
+						customPath: discoverySession.customPath,
+						customEnvVars: discoverySession.customEnvVars,
+						model: runModel || discoverySession.customModel,
+						effort: runEffort || discoverySession.customEffort,
+						sessionSshRemoteConfig: discoverySession.sessionSshRemoteConfig,
+						sshRemoteId: discoverySession.sshRemoteId,
+					}
+				: undefined,
+		[
+			discoverySession?.id,
+			discoverySession?.cwd,
+			discoverySession?.customPath,
+			discoverySession?.customEnvVars,
+			discoverySession?.customModel,
+			discoverySession?.customEffort,
+			discoverySession?.sessionSshRemoteConfig,
+			discoverySession?.sshRemoteId,
+			runModel,
+			runEffort,
+		]
+	);
+	const {
+		models: availableModels,
+		efforts: availableEfforts,
+		loaded: discoveryLoaded,
+		modelStatus,
+		effortStatus,
+	} = useAgentModelEffortOptions(discoveryProvider, discoveryContext);
+	const manualGrokOptions =
+		(discoverySession?.toolType ?? worktreeParentSession?.toolType ?? activeSession?.toolType) ===
+		'grok';
 
-	// Drop a picked value that the newly fetched option list no longer offers,
-	// so switching agents can't leave a stale model in the launched config.
+	// Legacy provider lists validate selections only after settling. Grok's
+	// discovery contract never treats an omitted configured value as invalid.
 	useEffect(() => {
-		if (runModel && !availableModels.includes(runModel)) setRunModel('');
-	}, [availableModels, runModel]);
+		if (
+			!manualGrokOptions &&
+			discoveryLoaded &&
+			modelStatus === 'discovered' &&
+			runModel &&
+			!availableModels.includes(runModel)
+		)
+			setRunModel('');
+	}, [manualGrokOptions, discoveryLoaded, modelStatus, availableModels, runModel]);
 	useEffect(() => {
-		if (runEffort && !availableEfforts.includes(runEffort)) setRunEffort('');
-	}, [availableEfforts, runEffort]);
+		if (
+			!manualGrokOptions &&
+			discoveryLoaded &&
+			effortStatus === 'discovered' &&
+			runEffort &&
+			!availableEfforts.includes(runEffort)
+		)
+			setRunEffort('');
+	}, [manualGrokOptions, discoveryLoaded, effortStatus, availableEfforts, runEffort]);
 
 	// Spec-Driven Auto Run: documents, task counts, loop mode.
 	const {
@@ -415,8 +461,13 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 		}
 	}, [flushGoalConfig, hasUnsavedConfigChanges, showConfirmation, onClose]);
 
-	// Validate agent prompt has task references
-	const hasValidPrompt = validateAgentPromptHasTaskReference(prompt);
+	// Validate what the agent will actually receive: a prompt that never names
+	// {{DOCUMENT_PATH}} gets the default's task-selection and document blocks
+	// appended at dispatch, so it references tasks even when its own text does not.
+	const hasValidPrompt = useMemo(
+		() => validateAgentPromptHasTaskReference(buildDesktopAutoRunPrompt(prompt, taskSelectionMode)),
+		[prompt, taskSelectionMode]
+	);
 	const isPromptEmpty = !prompt || !prompt.trim();
 
 	// Goal mode is launch-ready as soon as a non-empty goal is entered. The
@@ -441,11 +492,21 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 	// targets are already disabled in the WorktreeRunSection dropdown.)
 	const blocksLaunchWhileBusy = isAgentBusy && worktreeTarget === null;
 
+	// A scheduled run is only offered for Spec-Driven runs: the Cue autorun
+	// payload is a document list, and Goal-Driven runs have no documents.
+	const isScheduled = scheduledStart !== '' && !goalMode;
+	const scheduleError = isScheduled ? validateScheduledStart(scheduledStart) : null;
+
 	// Whether the Go button should be disabled, branching on the active mode.
+	// Scheduling deliberately ignores `blocksLaunchWhileBusy` and
+	// `isBatchRunningForSession`: those describe the agent right now, and a run
+	// scheduled for 6am has no reason to care what the agent is doing at 11pm.
+	// The engine re-checks readiness when the run actually fires.
 	const isGoDisabled =
 		isPreparingWorktree ||
-		blocksLaunchWhileBusy ||
-		isBatchRunningForSession ||
+		isScheduling ||
+		scheduleError !== null ||
+		(!isScheduled && (blocksLaunchWhileBusy || isBatchRunningForSession)) ||
 		(goalMode
 			? isGoalEmpty
 			: hasNoTasks ||
@@ -497,7 +558,99 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 		onClose();
 	};
 
+	/**
+	 * Hand the run to Maestro Cue as a one-shot `time.once` subscription instead
+	 * of launching it now.
+	 *
+	 * Document paths are resolved to absolute here, at SCHEDULE time, and travel
+	 * with the subscription. The agent's Auto Run folder is a mutable setting,
+	 * so resolving late would mean repointing that folder between scheduling and
+	 * firing silently runs a different set of documents than the user picked.
+	 *
+	 * `keepOnFailure` leaves the subscription on disk when the launch fails.
+	 * A `time.once` sub is consumed on any terminal status, so without it a
+	 * failed 6am launch would delete itself and leave nothing to inspect - the
+	 * user would just find that their run never happened.
+	 */
+	const handleSchedule = async () => {
+		const validationError = validateScheduledStart(scheduledStart);
+		if (validationError) {
+			notifyToast({ color: 'red', title: 'Cannot schedule run', message: validationError });
+			return;
+		}
+		const fireAt = fromDateTimeLocalValue(scheduledStart);
+		if (!fireAt) return;
+
+		if (!folderPath) {
+			notifyToast({
+				color: 'red',
+				title: 'Cannot schedule run',
+				message: 'This agent has no Auto Run folder configured.',
+			});
+			return;
+		}
+
+		onSave(prompt);
+
+		const validDocuments = documents.filter((doc) => !doc.isMissing);
+		if (validDocuments.length === 0) return;
+
+		setIsScheduling(true);
+		try {
+			await cueService.createScheduledTask({
+				agentId: sessionId,
+				kind: 'once',
+				fireAt: fireAt.toISOString(),
+				keepOnFailure: true,
+				autoRun: {
+					documents: validDocuments.map((doc) => joinPath(folderPath, `${doc.filename}.md`)),
+					reset_on_completion: validDocuments.map((doc) => doc.resetOnCompletion),
+					prompt,
+					loop_enabled: loopEnabled,
+					...(loopEnabled && maxLoops ? { max_loops: maxLoops } : {}),
+					...(runModel && { model: runModel }),
+					...(runEffort && { effort: runEffort }),
+					// Everything else the immediate path hands `onGo` for a
+					// Spec-Driven run. Left out, a scheduled run fires with the
+					// defaults instead of what this window was set to.
+					...(taskSelectionMode === 'document' && { task_selection_mode: 'document' as const }),
+					...(ignoreModelHints && { ignore_model_hints: true }),
+					...(autoResumeOnError ? {} : { auto_resume_on_error: false }),
+					auto_resume_after_min: clampAutoResumeMinutes(autoResumeAfterMin),
+					max_auto_resumes: clampMaxAutoResumes(maxAutoResumes),
+					// The worktree is resolved when the run FIRES, not now: a new one
+					// is created then, and an existing one is looked up then.
+					...(worktreeTarget && { worktree: cueWorktreeFromRunTarget(worktreeTarget) }),
+				},
+			});
+			notifyToast({
+				color: 'green',
+				title: 'Auto Run scheduled',
+				message: `Starts ${fireAt.toLocaleString()}. Cancel it under Scheduled Tasks in the Cue window.`,
+				sessionId,
+			});
+			onClose();
+		} catch (err) {
+			captureException(err, { extra: { sessionId, scheduledStart } });
+			notifyToast({
+				color: 'red',
+				title: 'Could not schedule Auto Run',
+				message: err instanceof Error ? err.message : String(err),
+			});
+		} finally {
+			setIsScheduling(false);
+		}
+	};
+
 	const handleGo = async () => {
+		// A scheduled start hands the run to Cue rather than launching it. Checked
+		// first so none of the launch-time side effects below (worktree prep,
+		// batch dispatch) run for a run that is not starting yet.
+		if (isScheduled) {
+			await handleSchedule();
+			return;
+		}
+
 		// Also save when running
 		onSave(prompt);
 
@@ -758,10 +911,9 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 										{/* Dropdown Menu */}
 										{showPlaybookDropdown && (
 											<div
-												className="absolute top-full left-0 mt-1 min-w-64 max-w-[calc(700px-48px)] w-max rounded-lg border shadow-lg z-10 overflow-hidden"
+												className="absolute top-full left-0 mt-1 min-w-64 max-w-[calc(700px-48px)] w-max rounded-lg z-10 overflow-hidden"
 												style={{
-													backgroundColor: theme.colors.bgSidebar,
-													borderColor: theme.colors.border,
+													...elevatedSurfaceStyle(theme),
 												}}
 											>
 												<div className="max-h-48 overflow-y-auto">
@@ -935,6 +1087,19 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 						/>
 					)}
 
+					{/* Start: Now / At a set time. Spec-Driven only - a scheduled run is
+					    stored as a Cue autorun subscription keyed on a document list, and
+					    Goal-Driven runs have no documents to key on. Scheduling is a Cue
+					    feature, so the control exists only while Maestro Cue is on. */}
+					{!goalMode && maestroCueEnabled && (
+						<ScheduleRunSection
+							theme={theme}
+							value={scheduledStart}
+							onChange={setScheduledStart}
+							cueEnabled={maestroCueEnabled}
+						/>
+					)}
+
 					{/* Spec-Driven config: Fresh-context selector + Agent Prompt. Hidden in
 					    goal mode, where the agent prompt is built internally by the goal
 					    runner and "Fresh context per" has no meaning without documents. */}
@@ -1054,7 +1219,7 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 											at runtime.
 										</p>
 										<div className="grid grid-cols-2 gap-x-4 gap-y-1 max-h-48 overflow-y-auto scrollbar-thin">
-											{TEMPLATE_VARIABLES.map(({ variable, description }) => (
+											{templateVariables.map(({ variable, description }) => (
 												<div key={variable} className="flex items-center gap-2 py-0.5">
 													<code
 														className="text-2xs font-mono px-1 py-0.5 rounded shrink-0"
@@ -1145,15 +1310,56 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 					{/* Per-run model / effort override. Applies to every agent spawn this
 					    run makes (both modes, and worktree-dispatched runs), and dies with
 					    the run - the agent's own configured model is left alone. Each
-					    picker is hidden when its provider exposes no options. Lives last in
+					    Grok field permits manual entry while metadata is unqualified. Lives last in
 					    both modes so the two layouts stay consistent. */}
-					{(availableModels.length > 0 || availableEfforts.length > 0) && (
+					{(manualGrokOptions || availableModels.length > 0 || availableEfforts.length > 0) && (
 						<div className="flex flex-col gap-2">
 							<div className="text-2xs font-bold uppercase" style={{ color: theme.colors.textDim }}>
 								Model for this run
 							</div>
 							<div className="flex items-center gap-2">
-								{availableModels.length > 0 && (
+								{manualGrokOptions && (
+									<>
+										<FormInput
+											theme={theme}
+											label="Model for this run"
+											value={runModel}
+											onChange={setRunModel}
+											placeholder="Use agent default"
+											addon={
+												availableModels.length > 0 ? (
+													<select
+														aria-label="Suggested models for this run"
+														value=""
+														onChange={(e) => setRunModel(e.target.value)}
+														style={{
+															backgroundColor: theme.colors.bgMain,
+															color: theme.colors.textMain,
+														}}
+													>
+														<option value="" disabled>
+															Models
+														</option>
+														{availableModels.map((model) => (
+															<option key={model} value={model}>
+																{model}
+															</option>
+														))}
+													</select>
+												) : undefined
+											}
+										/>
+										<FormInput
+											theme={theme}
+											label="Reasoning effort for this run"
+											value={runEffort}
+											onChange={setRunEffort}
+											placeholder="Default effort"
+										/>
+									</>
+								)}
+
+								{!manualGrokOptions && availableModels.length > 0 && (
 									<select
 										value={runModel}
 										onChange={(e) => setRunModel(e.target.value)}
@@ -1173,7 +1379,7 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 										))}
 									</select>
 								)}
-								{availableEfforts.length > 0 && (
+								{!manualGrokOptions && availableEfforts.length > 0 && (
 									<select
 										value={runEffort}
 										onChange={(e) => setRunEffort(e.target.value)}
@@ -1194,6 +1400,13 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 									</select>
 								)}
 							</div>
+							{manualGrokOptions &&
+								(modelStatus !== 'discovered' || effortStatus !== 'discovered') && (
+									<p className="text-2xs" style={{ color: theme.colors.textDim }}>
+										Model or effort options are unavailable. Enter a supported value, or leave blank
+										to use the agent default.
+									</p>
+								)}
 							<p className="text-2xs" style={{ color: theme.colors.textDim }}>
 								Overrides the agent&apos;s configured model for this run only. The agent&apos;s own
 								settings and its interactive tabs are unchanged.
@@ -1383,29 +1596,45 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 							title={
 								isPreparingWorktree
 									? 'Preparing worktree...'
-									: isBatchRunningForSession
-										? 'An Auto Run is already active for this agent - stop it before launching another'
-										: blocksLaunchWhileBusy
-											? 'Agent is thinking - finish or interrupt the current task before launching auto-run'
-											: goalMode
-												? isGoalEmpty
-													? 'Enter a goal to launch a Goal-Driven run'
-													: 'Start goal-driven auto-run'
-												: isPromptEmpty
-													? 'Agent prompt cannot be empty'
-													: !hasValidPrompt
-														? 'Agent prompt must reference Markdown tasks (e.g., checkbox syntax "- [ ]")'
-														: documents.length === 0
-															? 'No documents selected'
-															: documents.length === missingDocCount
-																? 'All selected documents are missing'
-																: hasNoTasks
-																	? 'No unchecked tasks in documents'
-																	: 'Start auto-run'
+									: scheduleError
+										? scheduleError
+										: isScheduled
+											? 'Schedule this Auto Run to start at the chosen time'
+											: isBatchRunningForSession
+												? 'An Auto Run is already active for this agent - stop it before launching another'
+												: blocksLaunchWhileBusy
+													? 'Agent is thinking - finish or interrupt the current task before launching auto-run'
+													: goalMode
+														? isGoalEmpty
+															? 'Enter a goal to launch a Goal-Driven run'
+															: 'Start goal-driven auto-run'
+														: isPromptEmpty
+															? 'Agent prompt cannot be empty'
+															: !hasValidPrompt
+																? 'Agent prompt must reference Markdown tasks (e.g., checkbox syntax "- [ ]")'
+																: documents.length === 0
+																	? 'No documents selected'
+																	: documents.length === missingDocCount
+																		? 'All selected documents are missing'
+																		: hasNoTasks
+																			? 'No unchecked tasks in documents'
+																			: 'Start auto-run'
 							}
 						>
-							{isPreparingWorktree ? <Spinner size={16} /> : <Play className="w-4 h-4" />}
-							{isPreparingWorktree ? 'Preparing Worktree...' : 'Go'}
+							{isPreparingWorktree || isScheduling ? (
+								<Spinner size={16} />
+							) : isScheduled ? (
+								<Clock className="w-4 h-4" />
+							) : (
+								<Play className="w-4 h-4" />
+							)}
+							{isPreparingWorktree
+								? 'Preparing Worktree...'
+								: isScheduling
+									? 'Scheduling...'
+									: isScheduled
+										? 'Schedule'
+										: 'Go'}
 						</button>
 					</div>
 				</div>

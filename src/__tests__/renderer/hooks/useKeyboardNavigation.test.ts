@@ -444,6 +444,55 @@ describe('useKeyboardNavigation', () => {
 			document.body.removeChild(mockTextarea);
 		});
 
+		it.each(['isComposing', 'keyCode229'])(
+			'does not blur AI input during an IME composition (%s)',
+			(shape) => {
+				const mockTextarea = document.createElement('textarea');
+				const mockTerminal = document.createElement('div');
+				mockTextarea.blur = vi.fn();
+				mockTerminal.focus = vi.fn();
+
+				document.body.appendChild(mockTextarea);
+				mockTextarea.focus();
+
+				const deps = createMockDeps({
+					activeFocus: 'main',
+					inputRef: { current: mockTextarea },
+					terminalOutputRef: { current: mockTerminal },
+				});
+				const { result } = renderHook(() => useKeyboardNavigation(deps));
+
+				const event =
+					shape === 'isComposing'
+						? new KeyboardEvent('keydown', { key: 'Escape', cancelable: true })
+						: new KeyboardEvent('keydown', {
+								key: 'Escape',
+								cancelable: true,
+								keyCode: 229,
+							} as KeyboardEventInit);
+				if (shape === 'isComposing') {
+					Object.defineProperty(event, 'isComposing', { value: true });
+				}
+
+				const handled = result.current.handleEscapeInMain(event);
+
+				expect(handled).toBe(false);
+				expect(event.defaultPrevented).toBe(false);
+				expect(mockTextarea.blur).not.toHaveBeenCalled();
+				expect(mockTerminal.focus).not.toHaveBeenCalled();
+
+				// A normal Escape still blurs and focuses transcript once composition ends
+				const normalEvent = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true });
+				const normalHandled = result.current.handleEscapeInMain(normalEvent);
+				expect(normalHandled).toBe(true);
+				expect(normalEvent.defaultPrevented).toBe(true);
+				expect(mockTextarea.blur).toHaveBeenCalled();
+				expect(mockTerminal.focus).toHaveBeenCalled();
+
+				document.body.removeChild(mockTextarea);
+			}
+		);
+
 		it('should not handle when input is not focused', () => {
 			const mockTextarea = document.createElement('textarea');
 			const inputRef = { current: mockTextarea };
@@ -457,6 +506,142 @@ describe('useKeyboardNavigation', () => {
 			const handled = result.current.handleEscapeInMain(event);
 
 			expect(handled).toBe(false);
+		});
+
+		it('should blur the group chat composer and focus the room transcript on Escape', () => {
+			const roomTextarea = document.createElement('textarea');
+			roomTextarea.blur = vi.fn();
+			document.body.appendChild(roomTextarea);
+			roomTextarea.focus();
+
+			const mockTerminal = document.createElement('div');
+			mockTerminal.focus = vi.fn();
+			const roomMessages = { scrollToMessage: vi.fn(), focus: vi.fn() };
+			const deps = createMockDeps({
+				activeFocus: 'main',
+				inputRef: { current: null },
+				terminalOutputRef: { current: mockTerminal },
+				groupChatInputRef: { current: roomTextarea },
+				groupChatMessagesRef: { current: roomMessages },
+			});
+			const { result } = renderHook(() => useKeyboardNavigation(deps));
+
+			const event = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true });
+			const handled = result.current.handleEscapeInMain(event);
+
+			expect(handled).toBe(true);
+			expect(event.defaultPrevented).toBe(true);
+			expect(roomTextarea.blur).toHaveBeenCalled();
+			expect(roomMessages.focus).toHaveBeenCalled();
+			expect(mockTerminal.focus).not.toHaveBeenCalled();
+			document.body.removeChild(roomTextarea);
+		});
+
+		it.each(['isComposing', 'keyCode229'])(
+			'does not blur room input during an IME composition (%s)',
+			(shape) => {
+				const roomTextarea = document.createElement('textarea');
+				roomTextarea.blur = vi.fn();
+				document.body.appendChild(roomTextarea);
+				roomTextarea.focus();
+
+				const mockTerminal = document.createElement('div');
+				mockTerminal.focus = vi.fn();
+				const roomMessages = { scrollToMessage: vi.fn(), focus: vi.fn() };
+				const deps = createMockDeps({
+					activeFocus: 'main',
+					inputRef: { current: null },
+					terminalOutputRef: { current: mockTerminal },
+					groupChatInputRef: { current: roomTextarea },
+					groupChatMessagesRef: { current: roomMessages },
+				});
+				const { result } = renderHook(() => useKeyboardNavigation(deps));
+
+				const event =
+					shape === 'isComposing'
+						? new KeyboardEvent('keydown', { key: 'Escape', cancelable: true })
+						: new KeyboardEvent('keydown', {
+								key: 'Escape',
+								cancelable: true,
+								keyCode: 229,
+							} as KeyboardEventInit);
+				if (shape === 'isComposing') {
+					Object.defineProperty(event, 'isComposing', { value: true });
+				}
+
+				const handled = result.current.handleEscapeInMain(event);
+
+				expect(handled).toBe(false);
+				expect(event.defaultPrevented).toBe(false);
+				expect(roomTextarea.blur).not.toHaveBeenCalled();
+				expect(roomMessages.focus).not.toHaveBeenCalled();
+
+				// A normal Escape still blurs and focuses room transcript once composition ends
+				const normalEvent = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true });
+				const normalHandled = result.current.handleEscapeInMain(normalEvent);
+				expect(normalHandled).toBe(true);
+				expect(normalEvent.defaultPrevented).toBe(true);
+				expect(roomTextarea.blur).toHaveBeenCalled();
+				expect(roomMessages.focus).toHaveBeenCalled();
+
+				document.body.removeChild(roomTextarea);
+			}
+		);
+
+		it('should keep the AI composer path when a group chat composer ref is also present', () => {
+			const aiTextarea = document.createElement('textarea');
+			aiTextarea.blur = vi.fn();
+			document.body.appendChild(aiTextarea);
+			aiTextarea.focus();
+
+			const mockTerminal = document.createElement('div');
+			mockTerminal.focus = vi.fn();
+			const roomTextarea = document.createElement('textarea');
+			roomTextarea.blur = vi.fn();
+			const roomMessages = { scrollToMessage: vi.fn(), focus: vi.fn() };
+			const deps = createMockDeps({
+				activeFocus: 'main',
+				inputRef: { current: aiTextarea },
+				terminalOutputRef: { current: mockTerminal },
+				groupChatInputRef: { current: roomTextarea },
+				groupChatMessagesRef: { current: roomMessages },
+			});
+			const { result } = renderHook(() => useKeyboardNavigation(deps));
+
+			const handled = result.current.handleEscapeInMain(
+				new KeyboardEvent('keydown', { key: 'Escape' })
+			);
+
+			expect(handled).toBe(true);
+			expect(aiTextarea.blur).toHaveBeenCalled();
+			expect(mockTerminal.focus).toHaveBeenCalled();
+			expect(roomTextarea.blur).not.toHaveBeenCalled();
+			expect(roomMessages.focus).not.toHaveBeenCalled();
+			document.body.removeChild(aiTextarea);
+		});
+
+		it('should not handle Escape in the group chat composer when focus is not on main', () => {
+			const roomTextarea = document.createElement('textarea');
+			roomTextarea.blur = vi.fn();
+			document.body.appendChild(roomTextarea);
+			roomTextarea.focus();
+
+			const roomMessages = { scrollToMessage: vi.fn(), focus: vi.fn() };
+			const deps = createMockDeps({
+				activeFocus: 'sidebar',
+				groupChatInputRef: { current: roomTextarea },
+				groupChatMessagesRef: { current: roomMessages },
+			});
+			const { result } = renderHook(() => useKeyboardNavigation(deps));
+
+			const handled = result.current.handleEscapeInMain(
+				new KeyboardEvent('keydown', { key: 'Escape' })
+			);
+
+			expect(handled).toBe(false);
+			expect(roomTextarea.blur).not.toHaveBeenCalled();
+			expect(roomMessages.focus).not.toHaveBeenCalled();
+			document.body.removeChild(roomTextarea);
 		});
 	});
 

@@ -12,6 +12,8 @@
  * the same structure gets the richer rendering for free.
  */
 
+import type { LogEntry } from '../types';
+
 /** Normalized task state shared by every agent's checklist format. */
 export type AgentTaskStatus = 'pending' | 'in_progress' | 'completed';
 
@@ -118,4 +120,66 @@ export function summarizeAgentTaskList(list: AgentTaskList): string {
 	const label = inProgress?.activeForm || inProgress?.content || tasks[0]?.content;
 	if (!label) return `${tasks.length} tasks`;
 	return `${label} (${completed}/${tasks.length})`;
+}
+
+/**
+ * Whether a tool state is a provider plan SNAPSHOT that reports no items. Snapshot
+ * reporting (`planUpdate.reporting`, set by the Grok ACP event mapper) means each
+ * update is the complete list, so an empty one clears the plan; a payload without
+ * that marker says nothing about the list and is skipped as before. Items the
+ * provider marks cancelled or unsupported stay pending (normalizeStatus), never
+ * completed work.
+ */
+function isEmptyPlanSnapshot(toolState: unknown): boolean {
+	if (!toolState || typeof toolState !== 'object') return false;
+	const { input, planUpdate } = toolState as { input?: unknown; planUpdate?: unknown };
+	return (
+		!!planUpdate &&
+		typeof planUpdate === 'object' &&
+		(planUpdate as { reporting?: unknown }).reporting === 'snapshot' &&
+		!!input &&
+		typeof input === 'object' &&
+		Array.isArray((input as { plan?: unknown }).plan) &&
+		(input as { plan: unknown[] }).plan.length === 0
+	);
+}
+
+/** A checklist plus the log entry it came from. */
+export interface LatestAgentTaskList {
+	/**
+	 * Id of the tool entry the checklist was read from. The docked bar keys its
+	 * dismissal off this, so dismissing hides that one list and the next
+	 * checklist the agent writes brings the bar back.
+	 */
+	entryId: string;
+	list: AgentTaskList;
+}
+
+/**
+ * Newest checklist in a tab's conversation, or null when the agent has not
+ * written one. Agents rewrite the whole list on every update, so the last
+ * checklist-shaped tool call in the log IS the current state - there is nothing
+ * to merge across entries.
+ *
+ * Checklists written INSIDE a subagent (`metadata.parentToolUseId`) are skipped.
+ * A delegated worker keeps its own private plan, and it is written last, so
+ * without this guard a Task tool call would replace the plan the user is
+ * actually following with a scratch list they never asked to see.
+ */
+export function findLatestAgentTaskList(
+	logs: readonly LogEntry[] | undefined
+): LatestAgentTaskList | null {
+	if (!logs) return null;
+	for (let i = logs.length - 1; i >= 0; i--) {
+		const entry = logs[i];
+		if (entry.metadata?.parentToolUseId) continue;
+		const toolState = entry.metadata?.toolState;
+		if (!toolState || toolState.input === undefined) continue;
+		const list = extractAgentTaskList(toolState.input);
+		if (list) return { entryId: entry.id, list };
+		// A snapshot plan (Grok ACP) replaces the whole list, and an empty snapshot is the
+		// agent clearing it: an older checklist further back is not the current plan.
+		if (isEmptyPlanSnapshot(toolState)) return null;
+	}
+	return null;
 }

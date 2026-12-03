@@ -36,8 +36,18 @@ const LOG_CONTEXT = '[TokenUsageCache]';
  * Codex token accounting (its cumulative `total_token_usage` was being summed)
  * and added OpenAI pricing, neither of which touches a transcript's mtime or
  * size, so the fingerprint alone would keep serving the old numbers forever.
+ * v5 counts Claude usage once per API response rather than once per JSONL line
+ * (each content block repeats its response's usage), the same kind of fix.
+ * v6 prices a session's subagent transcripts into it.
+ * v7 carries per-call token speed buckets (`speed`).
+ * v8 reads Grok session totals from usage.json; every Grok session cached
+ * before that holds zeros under an unchanged fingerprint.
+ * v9 stores Codex input as fresh tokens only (cached reads were counted inside
+ * it AND in `cacheReadTokens`, so every Codex total counted them twice). main
+ * shipped that fix as its v8, the number rc gave the Grok fix, so both caches
+ * stamped v8 are stale for one of the two and v9 drops them all.
  */
-export const TOKEN_USAGE_CACHE_VERSION = 4;
+export const TOKEN_USAGE_CACHE_VERSION = 9;
 
 /** One cached session: the fingerprint it was derived at plus the derived breakdown. */
 interface CachedSession {
@@ -52,15 +62,8 @@ interface TokenUsageCacheFile {
 	sessions: Record<string, CachedSession>;
 }
 
-/** Stable cache key for a session across agents. */
-export function tokenCacheKey(agentType: string, sessionId: string): string {
-	return `${agentType}:${sessionId}`;
-}
-
-/** Fingerprint a session from the cheap metadata `listSessions` already returns. */
-export function sessionFingerprint(modifiedAt: string, sizeBytes: number): string {
-	return `${modifiedAt}-${sizeBytes}`;
-}
+// The keys live in a module with no Electron import, so a plain-Node host can share them.
+export { sessionFingerprint, tokenCacheKey } from './token-usage-keys';
 
 /**
  * In-memory map backed by a single JSON file under `userData`. Lazy-loaded on

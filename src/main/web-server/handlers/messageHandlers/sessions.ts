@@ -2,15 +2,28 @@
  * Sessions domain WebSocket message handlers.
  *
  * Extracted from WebSocketMessageHandler.ts. Handles: get_sessions,
- * create_session, create_worktree_session, delete_session, rename_session,
- * update_session_cwd, update_session_ssh, update_session_config,
+ * create_session, import_agent, create_worktree_session, delete_session, rename_session,
+ * update_session_cwd, update_session_ssh, update_session_config, provider_translation,
  * list_desktop_sessions, get_session_history.
  */
 
 import { AGENT_IDS } from '../../../../shared/agentIds';
+import { isCurrentTurnCursor, type CurrentTurnCursor } from '../../../../shared/currentTurn';
 import { readBackgroundField } from '../../../../shared/focusPlacement';
+import { importInputFromMessage } from '../../../../shared/maestro-lib/runtime/server-requests';
+import {
+	buildDesktopAgentImportDeps,
+	importAgentIntoDesktop,
+	type DesktopAgentImportDeps,
+} from '../../../federation/import-agent';
+import { captureException } from '../../../utils/sentry';
 import type { CreateSessionConfig } from '../../types';
-import type { WebClient, WebClientMessage, MessageHandlerContext } from './types';
+import type {
+	WebClient,
+	WebClientMessage,
+	MessageHandlerCallbacks,
+	MessageHandlerContext,
+} from './types';
 
 /**
  * Known agent types for validation - derived from the canonical AGENT_IDS list.
@@ -100,6 +113,31 @@ export function handleCreateSession(
 	}
 	// autoRunFolderPath can be set outside of the agent's cwd (no confinement needed)
 	if (message.autoRunFolderPath) config.autoRunFolderPath = message.autoRunFolderPath as string;
+	// The rest of the New Agent modal's fields, so `duplicate-agent` creates the
+	// same agent the modal does. Booleans are copied when present: an explicit
+	// `false` is a choice (Adaptive Mode off over SSH, resilience opted out).
+	if (Array.isArray(message.additionalDirectories) && message.additionalDirectories.length > 0) {
+		config.additionalDirectories =
+			message.additionalDirectories as CreateSessionConfig['additionalDirectories'];
+	}
+	if (typeof message.enableMaestroP === 'boolean') config.enableMaestroP = message.enableMaestroP;
+	if (message.maestroPMode === 'interactive' || message.maestroPMode === 'dynamic') {
+		config.maestroPMode = message.maestroPMode;
+	}
+	if (message.maestroPPath) config.maestroPPath = message.maestroPPath as string;
+	if (typeof message.retryOnAvailabilityErrors === 'boolean') {
+		config.retryOnAvailabilityErrors = message.retryOnAvailabilityErrors;
+	}
+	if (typeof message.retryOnTokenExhaustion === 'boolean') {
+		config.retryOnTokenExhaustion = message.retryOnTokenExhaustion;
+	}
+	if (message.codexAutoResetOnExhaustion === true) config.codexAutoResetOnExhaustion = true;
+	if (message.codexTransport === 'app-server' || message.codexTransport === 'exec') {
+		config.codexTransport = message.codexTransport;
+	}
+	if (message.harnessControlMode === 'native' || message.harnessControlMode === 'current') {
+		config.harnessControlMode = message.harnessControlMode;
+	}
 	const hasConfig = Object.keys(config).length > 0;
 
 	ctx.callbacks
@@ -121,6 +159,80 @@ export function handleCreateSession(
 		})
 		.catch((error) => {
 			ctx.sendError(client, `Failed to create session: ${error.message}`);
+		});
+}
+
+/**
+ * Handle import_agent - a Federation lift onto this desktop, when the remote runs Maestro itself.
+ * The wire is read by the same parser the headless host uses, and the import by the same rule
+ * (`importAgentIntoDesktop()` over `planAgentImport()`). Queued messages reach the renderer
+ * through this bridge's own `enqueueCommand`, in the background.
+ */
+export function handleImportAgent(
+	ctx: MessageHandlerContext,
+	client: WebClient,
+	message: WebClientMessage
+): void {
+	const type = 'import_agent_result';
+	const reply = (frame: Record<string, unknown>) =>
+		ctx.send(client, { type, ...frame, requestId: message.requestId });
+
+	const parsed = importInputFromMessage(message);
+	if (!parsed.ok) {
+		reply({ success: false, error: parsed.error });
+		return;
+	}
+	const enqueue: DesktopAgentImportDeps['enqueue'] = (
+		agentId,
+		tabId,
+		text,
+		images,
+		held,
+		overrides
+	) => {
+		if (!ctx.callbacks.enqueueCommand) {
+			return Promise.resolve({ success: false, error: 'Enqueue not configured' });
+		}
+		const args: Parameters<MessageHandlerCallbacks['enqueueCommand']> = [
+			agentId,
+			text,
+			'ai',
+			tabId,
+			images,
+			true,
+			held === true,
+		];
+		// The settings it was queued with ride in the overrides slot, after the routing,
+		// dispatch-callback and admission slots this path leaves empty (R55).
+		if (overrides) args.push(undefined, undefined, undefined, overrides);
+		return ctx.callbacks.enqueueCommand(...args);
+	};
+
+	// The live process table: a replaced copy is read busy from it and stopped on it.
+	const processTable = ctx.callbacks.getDebugPackageDeps?.()?.getProcessManager() ?? null;
+	importAgentIntoDesktop(parsed.input, buildDesktopAgentImportDeps(enqueue, processTable))
+		.then((result) => {
+			if (!result.ok) {
+				reply({
+					success: false,
+					error:
+						result.code === 'not-found' && !/not found/i.test(result.message)
+							? `Not found: ${result.message}`
+							: result.message,
+				});
+				return;
+			}
+			const { agentId, queued, notices } = result.receipt;
+			reply({ success: true, sessionId: agentId, queued, ...(notices ? { notices } : {}) });
+		})
+		.catch((error) => {
+			captureException(error instanceof Error ? error : new Error(String(error)), {
+				extra: { area: 'web-server', handler: 'import_agent' },
+			});
+			reply({
+				success: false,
+				error: `Failed to import agent: ${error instanceof Error ? error.message : String(error)}`,
+			});
 		});
 }
 
@@ -367,11 +479,18 @@ export function handleUpdateSessionSsh(
  * (starred / hasUnread / saveToHistory / readOnlyMode / showThinking /
  * customModel / customEffort / enterToSend - the composer chips). The
  * renderer owns both allowlists and type-checks the tab values.
+ *
+ * A `configPatch.fileTreeRoot` (string or null) switches which directory the
+ * agent's Files panel lists (`maestro-cli files-root`); the renderer accepts
+ * only one of the agent's Additional Directories.
  */
 export function handleUpdateSessionConfig(
 	ctx: MessageHandlerContext,
 	client: WebClient,
-	message: WebClientMessage
+	message: WebClientMessage,
+	responseType:
+		| 'update_session_config_result'
+		| 'provider_translation_result' = 'update_session_config_result'
 ): void {
 	const sessionId = message.sessionId as string;
 	const configPatch = message.configPatch as Record<string, unknown> | undefined;
@@ -395,9 +514,11 @@ export function handleUpdateSessionConfig(
 		.updateSessionConfig(sessionId, configPatch)
 		.then((result) => {
 			ctx.send(client, {
-				type: 'update_session_config_result',
+				type: responseType,
 				success: result.success,
 				error: result.error,
+				plan: result.plan,
+				result: result.result,
 				sessionId,
 				requestId: message.requestId,
 			});
@@ -405,6 +526,62 @@ export function handleUpdateSessionConfig(
 		.catch((error) => {
 			ctx.sendError(client, `Failed to update session config: ${error.message}`);
 		});
+}
+
+/** Dedicated verb: older desktops reject it instead of applying a destructive toolType patch. */
+export function handleProviderTranslation(
+	ctx: MessageHandlerContext,
+	client: WebClient,
+	message: WebClientMessage
+): void {
+	const patch = message.configPatch as Record<string, unknown> | undefined;
+	if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+		ctx.sendError(client, 'Missing or invalid provider translation request');
+		return;
+	}
+	const allowedKeys = [
+		'toolType',
+		'migrationAction',
+		'acceptTranslationLimitations',
+		'selectedUserResources',
+		'migrationPlanId',
+	];
+	if (Object.keys(patch).some((key) => !allowedKeys.includes(key))) {
+		ctx.sendError(client, 'Provider translation cannot include unrelated settings edits');
+		return;
+	}
+	if (
+		typeof patch.migrationAction !== 'string' ||
+		!['plan', 'apply', 'status', 'recover', 'rollback', 'switch'].includes(patch.migrationAction)
+	) {
+		ctx.sendError(client, 'Invalid provider translation action');
+		return;
+	}
+	// `switch` changes the provider WITHOUT converting, so it needs a destination.
+	if (patch.migrationAction === 'switch' && patch.toolType === undefined) {
+		ctx.sendError(client, 'Switching provider requires a destination provider');
+		return;
+	}
+	if (
+		patch.toolType !== undefined &&
+		(typeof patch.toolType !== 'string' || !VALID_AGENT_TYPES.has(patch.toolType))
+	) {
+		ctx.sendError(client, 'Invalid destination provider');
+		return;
+	}
+	if (
+		(patch.acceptTranslationLimitations !== undefined &&
+			typeof patch.acceptTranslationLimitations !== 'boolean') ||
+		(patch.migrationPlanId !== undefined &&
+			(typeof patch.migrationPlanId !== 'string' || !patch.migrationPlanId.trim())) ||
+		(patch.selectedUserResources !== undefined &&
+			(!Array.isArray(patch.selectedUserResources) ||
+				patch.selectedUserResources.some((resource) => typeof resource !== 'string')))
+	) {
+		ctx.sendError(client, 'Invalid provider translation options');
+		return;
+	}
+	handleUpdateSessionConfig(ctx, client, message, 'provider_translation_result');
 }
 
 /**
@@ -418,11 +595,28 @@ export function handleListDesktopSessions(
 	client: WebClient,
 	message: WebClientMessage
 ): void {
-	const sessions = ctx.callbacks.listDesktopSessions ? ctx.callbacks.listDesktopSessions() : [];
+	// A missing callback is distinct from a valid snapshot with no open tabs.
+	// Treating both as an empty list could retire a scoped watch's baselines.
+	const capturedAt = Date.now();
+	const snapshot = ctx.callbacks.listDesktopSessions?.();
+	if (!snapshot) {
+		ctx.send(client, {
+			type: 'desktop_sessions_list',
+			success: false,
+			error: 'Desktop sessions not configured',
+			requestId: message.requestId,
+		});
+		return;
+	}
+	// The callback is synchronous: timestamp and membership/cursors share one
+	// main-process turn instead of using a timestamp invented after the response.
 	ctx.send(client, {
 		type: 'desktop_sessions_list',
 		success: true,
-		sessions,
+		// Old callbacks remain usable for ordinary tab-list clients, but must
+		// never masquerade as a complete supervision census. A snapshot also
+		// carries the file, browser and terminal tabs (`session list --type`).
+		...(Array.isArray(snapshot) ? { sessions: snapshot, capturedAt } : snapshot),
 		requestId: message.requestId,
 	});
 }
@@ -470,7 +664,36 @@ export function handleGetSessionHistory(
 			? Math.floor(message.tail)
 			: undefined;
 
-	const result = ctx.callbacks.getSessionHistory(tabId, { sinceMs, tail });
+	const currentTurn = message.currentTurn === true;
+	let expectedCursor: CurrentTurnCursor | undefined;
+	let deltaBase: CurrentTurnCursor | undefined;
+	for (const field of ['expectedCursor', 'deltaBase'] as const) {
+		const value = message[field];
+		if (value === undefined) continue;
+		if (!currentTurn || !isCurrentTurnCursor(value)) {
+			ctx.send(client, {
+				type: 'session_history_result',
+				success: false,
+				code: 'INVALID_CURSOR',
+				requestId: message.requestId,
+			});
+			return;
+		}
+		if (field === 'expectedCursor') expectedCursor = value;
+		else deltaBase = value;
+	}
+	const result = ctx.callbacks.getSessionHistory(
+		tabId,
+		currentTurn
+			? {
+					currentTurn,
+					expectedCursor,
+					deltaBase,
+					currentTurnInterest: message.currentTurnInterest === 'pianola' ? 'pianola' : undefined,
+					observationClient: client.socket,
+				}
+			: { sinceMs, tail }
+	);
 	if (!result) {
 		ctx.send(client, {
 			type: 'session_history_result',
@@ -491,6 +714,7 @@ export function handleGetSessionHistory(
 		agentSessionId: result.agentSessionId,
 		projectPath: result.projectPath,
 		messages: result.messages,
+		...(result.currentTurn && { currentTurn: result.currentTurn }),
 		requestId: message.requestId,
 	});
 }

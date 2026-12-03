@@ -18,8 +18,8 @@ import {
 } from '../input/useMentionPicker';
 import { useInputContext } from '../../contexts/InputContext';
 import { useSessionStore, selectActiveSession } from '../../stores/sessionStore';
-import { useUIStore } from '../../stores/uiStore';
 import { useSettingsStore } from '../../stores/settingsStore';
+import { getActiveTab, hasStagedAttachments } from '../../utils/tabHelpers';
 import { filterSlashCommands } from '../../utils/search';
 import { logger } from '../../utils/logger';
 import { trackShortcutUsage } from '../../utils/shortcutTracking';
@@ -30,8 +30,28 @@ import {
 } from '../../utils/shellCommandInput';
 import { aiCommandKey, getAiCommandEntry, useAiCommandStore } from '../../stores/aiCommandStore';
 import { acceptAiCommand, dismissAiCommand } from '../../services/aiCommand';
+import { getSideQuestionEntry } from '../../stores/sideQuestionStore';
+import { dismissSideQuestion } from '../../services/sideQuestion';
 import { eventMatchesShortcutKeys } from '../../utils/shortcutMatch';
+import { isImeComposing } from '../../utils/ime';
+import {
+	handleComposerAgentTabKey,
+	handleComposerFindKey,
+	handleComposerPickerKey,
+	handleComposerSendKey,
+	handleComposerSteerKey,
+	PICKER_KEYS,
+	yieldKeyToIme,
+} from './composerKeyDown';
+import {
+	buildAgentMentionSuggestions,
+	filterAgentMentionSuggestions,
+	type AgentMentionSuggestion,
+} from '../input/useAgentMentionCompletion';
 import { useEventListener } from '../utils/useEventListener';
+import { getLiveSessionsSnapshot } from '../session/useLiveSessions';
+import { STEER_SEND_EVENT, steerNewestQueuedMessage } from '../../services/chatSteering';
+import { useGroupChatStore } from '../../stores/groupChatStore';
 
 /**
  * Window event that runs Forced Parallel Send from outside the composer.
@@ -42,6 +62,29 @@ import { useEventListener } from '../utils/useEventListener';
  * two ends of the bridge stay in one place.
  */
 export const FORCED_PARALLEL_SEND_EVENT = 'maestro:forcedParallelSend';
+
+/**
+ * Window event that runs Queue Held: queue the draft PAUSED, so it waits on its
+ * card until the user resumes it. Raised by the Send button's menu; same bridge
+ * as {@link FORCED_PARALLEL_SEND_EVENT}, because the composer owns the draft.
+ */
+export const HOLD_SEND_EVENT = 'maestro:holdSend';
+
+/** Every key the command proposal card answers with (see the card branch). */
+const AI_COMMAND_CARD_KEYS: ReadonlySet<string> = new Set([
+	'Enter',
+	'Escape',
+	'ArrowLeft',
+	'ArrowRight',
+	'Backspace',
+	'y',
+	'Y',
+	'n',
+	'N',
+]);
+
+/** Keys the branches after the send rules act on: history recall and the Tab trigger. */
+const TRAILING_KEYS: ReadonlySet<string> = new Set(['ArrowUp', 'Tab']);
 
 // ============================================================================
 // Dependencies interface
@@ -66,7 +109,10 @@ export interface InputKeyDownDeps {
 	/** Sync file tree to highlight the tab completion suggestion */
 	syncFileTreeToTabCompletion: (suggestion: TabCompletionSuggestion | undefined) => void;
 	/** Process and send the current input */
-	processInput: (overrideInputValue?: string, options?: { forceParallel?: boolean }) => void;
+	processInput: (
+		overrideInputValue?: string,
+		options?: { forceParallel?: boolean; steer?: boolean; hold?: boolean }
+	) => void;
 	/** Get tab completion suggestions for a given input */
 	getTabCompletionSuggestions: (
 		input: string,
@@ -81,6 +127,8 @@ export interface InputKeyDownDeps {
 	inputRef: React.RefObject<HTMLTextAreaElement | null>;
 	/** Ref to the terminal output container */
 	terminalOutputRef: React.RefObject<HTMLDivElement | null>;
+	/** Optional override for agent mention suggestions (used in tests or custom rosters) */
+	getAgentMentionSuggestions?: (filter: string) => AgentMentionSuggestion[];
 }
 
 // ============================================================================
@@ -109,6 +157,7 @@ export function useInputKeyDown(deps: InputKeyDownDeps): InputKeyDownReturn {
 		setCommandMode,
 		inputRef,
 		terminalOutputRef,
+		getAgentMentionSuggestions,
 	} = deps;
 
 	// --- InputContext state (completion dropdowns) ---
@@ -158,8 +207,10 @@ export function useInputKeyDown(deps: InputKeyDownDeps): InputKeyDownReturn {
 		trackShortcutUsage('forcedParallelSend');
 		// Empty draft: open the Force Send confirmation for the most recent
 		// eligible queued item - the keyboard equivalent of clicking that item's
-		// Force Send button. With text in the draft, send the draft in parallel.
-		if (getInputValue().trim().length === 0) {
+		// Force Send button. With a draft (text, staged images, or Design Mode
+		// chips, the same things Enter would send), send the draft in parallel.
+		const activeTab = getActiveTab(activeSession);
+		if (getInputValue().trim().length === 0 && !(activeTab && hasStagedAttachments(activeTab))) {
 			logger.info('[ForcedParallel] Empty input, dispatching triggerForceSendQueued');
 			window.dispatchEvent(new CustomEvent('maestro:triggerForceSendQueued'));
 			return;
@@ -170,6 +221,58 @@ export function useInputKeyDown(deps: InputKeyDownDeps): InputKeyDownReturn {
 
 	useEventListener(FORCED_PARALLEL_SEND_EVENT, runForcedParallelSend);
 
+	/**
+	 * Steer Running Turn, from wherever the user pressed it (the composer, the
+	 * window handler, the command palette - the last two via
+	 * {@link STEER_SEND_EVENT}). Force Send's counterpart for a tab that is BUSY.
+	 *
+	 * With a draft, send it flagged to steer: `processInput` queues it behind the
+	 * running turn as usual and then steers that item, so a message that cannot be
+	 * steered is still queued rather than lost. With an empty draft, steer the
+	 * newest queued message on this tab. No confirmation, matching the Steer button.
+	 *
+	 * Staged images count as a draft even with no text. Force Send can treat an
+	 * image-only draft as empty because it asks before sending the queued item; a
+	 * steer does not ask and cannot be taken back, so it must never pick an older
+	 * message while the user is looking at one they have not sent.
+	 */
+	const runSteerSend = useCallback(() => {
+		// A group chat covers the agent without changing which agent is active, so
+		// this would act on a draft and a queue the user cannot see.
+		if (useGroupChatStore.getState().activeGroupChatId) return;
+		const activeSession = selectActiveSession(useSessionStore.getState());
+		if (activeSession?.inputMode !== 'ai') return;
+
+		trackShortcutUsage('steerSend');
+		const stagedImageCount =
+			activeSession.aiTabs?.find((tab) => tab.id === activeSession.activeTabId)?.stagedImages
+				?.length ?? 0;
+		if (getInputValue().trim().length === 0 && stagedImageCount === 0) {
+			void steerNewestQueuedMessage(activeSession.id, activeSession.activeTabId);
+			return;
+		}
+		processInput(undefined, { steer: true });
+	}, [getInputValue, processInput]);
+
+	useEventListener(STEER_SEND_EVENT, runSteerSend);
+
+	/**
+	 * Queue Held, from the Send button's menu. Queues the draft paused even on an
+	 * idle agent; an empty draft has nothing to hold, so it does nothing.
+	 */
+	const runHoldSend = useCallback(() => {
+		if (useGroupChatStore.getState().activeGroupChatId) return;
+		const activeSession = selectActiveSession(useSessionStore.getState());
+		if (activeSession?.inputMode !== 'ai') return;
+		const stagedImageCount =
+			activeSession.aiTabs?.find((tab) => tab.id === activeSession.activeTabId)?.stagedImages
+				?.length ?? 0;
+		if (getInputValue().trim().length === 0 && stagedImageCount === 0) return;
+		processInput(undefined, { hold: true });
+	}, [getInputValue, processInput]);
+
+	useEventListener(HOLD_SEND_EVENT, runHoldSend);
+
 	const handleInputKeyDown = useCallback(
 		(e: React.KeyboardEvent) => {
 			const activeSession = selectActiveSession(useSessionStore.getState());
@@ -179,15 +282,12 @@ export function useInputKeyDown(deps: InputKeyDownDeps): InputKeyDownReturn {
 
 			// Cmd+F opens output search from input field. Search is scoped per
 			// agent+AI-tab, so target the active window's slot.
-			// Alt must be excluded: Opt+Cmd+F is cross-tab search, and on
-			// Windows/Linux it still reports e.key === 'f' (macOS rewrites it to 'ƒ'),
-			// so without this guard that combo silently opens the in-tab Find bar.
-			if (e.key === 'f' && (e.metaKey || e.ctrlKey) && !e.altKey) {
-				e.preventDefault();
-				if (activeSession) {
-					const key = outputSearchKeyFor(activeSession.id, activeSession.activeTabId);
-					useUIStore.getState().setOutputSearchOpen(key, true);
-				}
+			if (
+				handleComposerFindKey(e, {
+					resolveSearchKey: () =>
+						activeSession ? outputSearchKeyFor(activeSession.id, activeSession.activeTabId) : null,
+				})
+			) {
 				return;
 			}
 
@@ -213,6 +313,9 @@ export function useInputKeyDown(deps: InputKeyDownDeps): InputKeyDownReturn {
 					? getAiCommandEntry(activeSession.id, activeSession.activeTabId)
 					: undefined;
 			if (aiCommandEntry && activeSession) {
+				// Mid-composition the key is the IME's: it never answers the card.
+				// The textarea is readOnly while a card shows, so this is defence.
+				if (yieldKeyToIme(e, AI_COMMAND_CARD_KEYS)) return;
 				const entryKey = aiCommandKey(aiCommandEntry.sessionId, aiCommandEntry.tabId);
 				const decline = () => {
 					// The request text comes back so the user can refine it. Declining is
@@ -278,6 +381,19 @@ export function useInputKeyDown(deps: InputKeyDownDeps): InputKeyDownReturn {
 				}
 			}
 
+			// Escape on an empty composer closes a `/btw` side-question card first.
+			// stopPropagation for the same reason as below: the window-level Escape
+			// handler would otherwise blur the composer.
+			if (e.key === 'Escape' && !inputValue.trim() && activeSession?.activeTabId) {
+				const sideQuestion = getSideQuestionEntry(activeSession.id, activeSession.activeTabId);
+				if (sideQuestion) {
+					e.preventDefault();
+					e.stopPropagation();
+					dismissSideQuestion(sideQuestion.sessionId, sideQuestion.tabId);
+					return;
+				}
+			}
+
 			// Leaving command mode. The composer holds no `!` to delete (the gesture
 			// consumed it), so the mode needs its own way out: Escape on an empty
 			// command line, and Backspace past the start of one - the same keys that
@@ -289,9 +405,11 @@ export function useInputKeyDown(deps: InputKeyDownDeps): InputKeyDownReturn {
 			// the exit gesture into "lose command mode AND lose focus".
 			//
 			// Backspace stays on a strictly empty line: it is an editing key, and on
-			// "   " the user is deleting a space, not asking to leave.
+			// "   " the user is deleting a space, not asking to leave. Mid-composition
+			// the keystroke belongs to the IME, so neither key exits command mode.
 			if (
 				commandMode !== 'off' &&
+				!isImeComposing(e) &&
 				((e.key === 'Escape' && !inputValue.trim()) || (e.key === 'Backspace' && !inputValue))
 			) {
 				e.preventDefault();
@@ -316,6 +434,9 @@ export function useInputKeyDown(deps: InputKeyDownDeps): InputKeyDownReturn {
 
 			// Handle tab completion dropdown
 			if (tabCompletionOpen && isShellInput) {
+				// Mid-composition the IME owns these keys; the dropdown stays open
+				// and answers them again once the composition ends.
+				if (yieldKeyToIme(e, PICKER_KEYS)) return;
 				if (e.key === 'ArrowDown') {
 					e.preventDefault();
 					const newIndex = Math.min(
@@ -368,7 +489,8 @@ export function useInputKeyDown(deps: InputKeyDownDeps): InputKeyDownReturn {
 			// Handle unified @ mention picker (AI mode only)
 			if (atMentionOpen && activeSession?.inputMode === 'ai') {
 				// Left/Right cycle the category filter and MUST NOT move the caret.
-				if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+				// Mid-composition they move between IME segments instead.
+				if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !isImeComposing(e)) {
 					e.preventDefault();
 					const cycle = MENTION_CATEGORY_CYCLE;
 					const currentIdx = cycle.indexOf(atMentionCategory);
@@ -377,60 +499,54 @@ export function useInputKeyDown(deps: InputKeyDownDeps): InputKeyDownReturn {
 					setAtMentionCategory(cycle[nextIdx]);
 					setSelectedAtMentionIndex(0);
 					return;
-				} else if (e.key === 'ArrowDown') {
-					e.preventDefault();
-					if (atMentionItems.length > 0) {
-						setSelectedAtMentionIndex((prev) => Math.min(prev + 1, atMentionItems.length - 1));
-					}
-					return;
-				} else if (e.key === 'ArrowUp') {
-					e.preventDefault();
-					if (atMentionItems.length > 0) {
-						setSelectedAtMentionIndex((prev) => Math.max(prev - 1, 0));
-					}
-					return;
-				} else if (e.key === 'Tab' || e.key === 'Enter') {
-					e.preventDefault();
-					const selected = atMentionItems[selectedAtMentionIndex];
-					if (selected) {
-						const accept = buildMentionAccept(
-							inputValue,
-							atMentionStartIndex,
-							atMentionFilter,
-							selected
-						);
-						setInputValue(accept.value);
-						// Land the caret right after the inserted token (past its
-						// trailing space) so typing continues seamlessly. Deferred a
-						// frame so it runs after the controlled value commits.
-						requestAnimationFrame(() => {
-							const el = inputRef.current;
-							if (el) el.selectionStart = el.selectionEnd = accept.caretPos;
-						});
-						if (accept.keepOpen) {
-							// Directory drill-in: keep the picker open and re-filter
-							// inside the chosen folder (category preserved).
-							setAtMentionFilter(accept.nextFilter);
-							setSelectedAtMentionIndex(0);
-							return;
-						}
-					}
+				}
+				const closeAtMention = () => {
 					setAtMentionOpen(false);
 					setAtMentionFilter('');
 					setAtMentionStartIndex(-1);
-					return;
-				} else if (e.key === 'Escape') {
-					e.preventDefault();
-					setAtMentionOpen(false);
-					setAtMentionFilter('');
-					setAtMentionStartIndex(-1);
-					inputRef.current?.focus();
+				};
+				if (
+					handleComposerPickerKey(e, {
+						open: true,
+						items: atMentionItems,
+						selectedIndex: selectedAtMentionIndex,
+						setSelectedIndex: setSelectedAtMentionIndex,
+						inputRef,
+						close: closeAtMention,
+						accept: (selected) => {
+							const accept = buildMentionAccept(
+								inputValue,
+								atMentionStartIndex,
+								atMentionFilter,
+								selected
+							);
+							setInputValue(accept.value);
+							// Land the caret right after the inserted token (past its
+							// trailing space) so typing continues seamlessly. Deferred a
+							// frame so it runs after the controlled value commits.
+							requestAnimationFrame(() => {
+								const el = inputRef.current;
+								if (el) el.selectionStart = el.selectionEnd = accept.caretPos;
+							});
+							if (accept.keepOpen) {
+								// Directory drill-in: keep the picker open and re-filter
+								// inside the chosen folder (category preserved).
+								setAtMentionFilter(accept.nextFilter);
+								setSelectedAtMentionIndex(0);
+								return;
+							}
+							closeAtMention();
+						},
+					})
+				) {
 					return;
 				}
 			}
 
 			// Handle slash command autocomplete
 			if (slashCommandOpen) {
+				// Same as the tab completion dropdown above.
+				if (yieldKeyToIme(e, PICKER_KEYS)) return;
 				const isTerminalMode = activeSession?.inputMode === 'terminal';
 				const query = inputValue.toLowerCase().replace(/^\//, '');
 				const filteredCommands = filterSlashCommands(allSlashCommands, query, !!isTerminalMode);
@@ -465,31 +581,49 @@ export function useInputKeyDown(deps: InputKeyDownDeps): InputKeyDownReturn {
 			const activeTab = activeSession?.aiTabs?.find((t) => t.id === activeSession.activeTabId);
 			const enterToSendAI = activeTab?.enterToSend ?? settings.enterToSendAI;
 
+			// Steer Running Turn, ahead of the Enter rules (see handleComposerSteerKey).
+			if (
+				activeSession?.inputMode === 'ai' &&
+				handleComposerSteerKey(e, {
+					steerKeys: settings.shortcuts.steerSend?.keys,
+					steer: runSteerSend,
+				})
+			) {
+				return;
+			}
+
 			if (e.key === 'Enter') {
 				// Check for forced parallel send shortcut (only in AI mode, only when feature enabled)
 				// Note: This check is inside the `e.key === 'Enter'` guard, so the shortcut's
 				// main key must be Enter. Non-Enter shortcuts are not supported by design.
 				if (settings.forcedParallelExecution && activeSession?.inputMode === 'ai') {
 					const fpShortcut = settings.shortcuts.forcedParallelSend;
-					if (fpShortcut && eventMatchesShortcutKeys(e, fpShortcut.keys)) {
+					// Mid-composition the Enter is the IME's; the send rules below leave it.
+					if (fpShortcut && eventMatchesShortcutKeys(e, fpShortcut.keys) && !isImeComposing(e)) {
 						e.preventDefault();
 						runForcedParallelSend();
 						return;
 					}
 				}
+			}
 
-				if (enterToSendAI && !e.shiftKey) {
-					e.preventDefault();
-					processInput();
-				} else if (!enterToSendAI && (e.metaKey || e.ctrlKey)) {
-					e.preventDefault();
-					processInput();
-				}
-			} else if (e.key === 'Escape') {
-				e.preventDefault();
-				inputRef.current?.blur();
-				terminalOutputRef.current?.focus();
-			} else if (e.key === 'ArrowUp') {
+			if (
+				handleComposerSendKey(e, {
+					enterToSend: enterToSendAI,
+					send: () => processInput(),
+					inputRef,
+					escapeFocusTarget: terminalOutputRef,
+				})
+			) {
+				return;
+			}
+
+			// Mid-composition the IME moves between candidates with ArrowUp and
+			// Tab, so neither opens history or completion, and Tab is not
+			// prevented (which would take it from the input method).
+			if (yieldKeyToIme(e, TRAILING_KEYS)) return;
+
+			if (e.key === 'ArrowUp') {
 				if (activeSession?.inputMode === 'terminal') {
 					e.preventDefault();
 					setCommandHistoryOpen(true);
@@ -497,9 +631,8 @@ export function useInputKeyDown(deps: InputKeyDownDeps): InputKeyDownReturn {
 					setCommandHistorySelectedIndex(0);
 				}
 			} else if (e.key === 'Tab') {
-				e.preventDefault();
-
 				if (isShellInput && !slashCommandOpen) {
+					e.preventDefault();
 					// An empty command line is a valid trigger - it means "what have I
 					// run before". A terminal needs something to complete against.
 					if (inputValue.trim() || isCommandMode) {
@@ -514,7 +647,47 @@ export function useInputKeyDown(deps: InputKeyDownDeps): InputKeyDownReturn {
 							}
 						}
 					}
+					return;
 				}
+
+				if (
+					handleComposerAgentTabKey(e, {
+						inputRef,
+						getInputValue,
+						getAgentSuggestions: (filter) => {
+							if (getAgentMentionSuggestions) {
+								return getAgentMentionSuggestions(filter);
+							}
+							const state = useSessionStore.getState();
+							const currentActiveSession = selectActiveSession(state);
+							const items = buildAgentMentionSuggestions(
+								getLiveSessionsSnapshot(),
+								state.groups,
+								currentActiveSession?.id
+							);
+							return filterAgentMentionSuggestions(items, filter);
+						},
+						accept: (selected, startIndex, filter) => {
+							const accept = buildMentionAccept(getInputValue(), startIndex, filter, selected);
+							setInputValue(accept.value);
+							requestAnimationFrame(() => {
+								const el = inputRef.current;
+								if (el) el.selectionStart = el.selectionEnd = accept.caretPos;
+							});
+						},
+						openPicker: (startIndex, filter) => {
+							setAtMentionOpen(true);
+							setAtMentionFilter(filter);
+							setAtMentionStartIndex(startIndex);
+							setSelectedAtMentionIndex(0);
+							setAtMentionCategory?.('agents');
+						},
+					})
+				) {
+					return;
+				}
+
+				e.preventDefault();
 			}
 		},
 		[
@@ -525,7 +698,9 @@ export function useInputKeyDown(deps: InputKeyDownDeps): InputKeyDownReturn {
 			allSlashCommands,
 			syncFileTreeToTabCompletion,
 			processInput,
+			runSteerSend,
 			getTabCompletionSuggestions,
+			getAgentMentionSuggestions,
 			getCommandMode,
 			setCommandMode,
 			inputRef,

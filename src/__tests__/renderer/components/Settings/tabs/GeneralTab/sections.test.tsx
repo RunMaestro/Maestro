@@ -1,8 +1,10 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { useSettingsStore } from '../../../../../../renderer/stores/settingsStore';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import {
 	AutoResumeSection,
 	BrowserSection,
+	CrossAgentMentionsSection,
 	HistorySection,
 	InputBehaviorSection,
 	MaestroCliSection,
@@ -159,6 +161,28 @@ describe('GeneralTab section components', () => {
 		).toBeInTheDocument();
 	});
 
+	it('withholds Relay archive controls until the plugins feature is enabled', () => {
+		const original = useSettingsStore.getState().encoreFeatures;
+		try {
+			useSettingsStore.setState({ encoreFeatures: { ...original, plugins: false } });
+			const props = {
+				theme: mockTheme,
+				defaultSaveToHistory: false,
+				setDefaultSaveToHistory: vi.fn(),
+				synopsisDebounceSeconds: 30,
+				setSynopsisDebounceSeconds: vi.fn(),
+				groupCueEntries: false,
+				setGroupCueEntries: vi.fn(),
+			};
+			const view = render(<HistorySection {...props} />);
+			expect(screen.queryByText('Relay conversation archive')).not.toBeInTheDocument();
+			act(() => useSettingsStore.setState({ encoreFeatures: { ...original, plugins: true } }));
+			view.rerender(<HistorySection {...props} />);
+			expect(screen.getByText('Relay conversation archive')).toBeInTheDocument();
+		} finally {
+			act(() => useSettingsStore.setState({ encoreFeatures: original }));
+		}
+	});
 	it('shows and changes history synopsis debounce only when history is enabled', () => {
 		const setDefaultSaveToHistory = vi.fn();
 		const setSynopsisDebounceSeconds = vi.fn();
@@ -238,6 +262,7 @@ describe('GeneralTab section components', () => {
 
 	it('wires tab naming and placement controls', () => {
 		const setAutomaticTabNamingEnabled = vi.fn();
+		const setShortenLongTabNames = vi.fn();
 		const setNewTabPlacement = vi.fn();
 		const setNewBrowserTabPlacement = vi.fn();
 		const setNewTerminalPlacement = vi.fn();
@@ -248,6 +273,8 @@ describe('GeneralTab section components', () => {
 				theme={mockTheme}
 				automaticTabNamingEnabled={true}
 				setAutomaticTabNamingEnabled={setAutomaticTabNamingEnabled}
+				shortenLongTabNames={false}
+				setShortenLongTabNames={setShortenLongTabNames}
 				newTabPlacement="end"
 				setNewTabPlacement={setNewTabPlacement}
 				newBrowserTabPlacement="end"
@@ -263,6 +290,9 @@ describe('GeneralTab section components', () => {
 			screen.getByRole('switch', { name: 'Automatically name tabs based on first message' })
 		);
 		expect(setAutomaticTabNamingEnabled).toHaveBeenCalledWith(false);
+
+		fireEvent.click(screen.getByRole('switch', { name: 'Shorten long tab names' }));
+		expect(setShortenLongTabNames).toHaveBeenCalledWith(true);
 
 		const terminalSection = screen.getByText('New terminal placement').parentElement!;
 		fireEvent.click(within(terminalSection).getByRole('button', { name: 'After current tab' }));
@@ -325,6 +355,7 @@ describe('GeneralTab section components', () => {
 		const setHtmlDoubleClickOpensInBrowser = vi.fn();
 		const setBrowserTabKeepAlive = vi.fn();
 		const setBrowserTabKeepAliveLimit = vi.fn();
+		const setDesignModeCollapsePanels = vi.fn();
 
 		render(
 			<BrowserSection
@@ -339,6 +370,8 @@ describe('GeneralTab section components', () => {
 				setBrowserTabKeepAlive={setBrowserTabKeepAlive}
 				browserTabKeepAliveLimit={10}
 				setBrowserTabKeepAliveLimit={setBrowserTabKeepAliveLimit}
+				designModeCollapsePanels={true}
+				setDesignModeCollapsePanels={setDesignModeCollapsePanels}
 			/>
 		);
 
@@ -349,6 +382,9 @@ describe('GeneralTab section components', () => {
 			screen.getByRole('switch', { name: 'Open HTML files in Maestro Browser on double-click' })
 		);
 		expect(setHtmlDoubleClickOpensInBrowser).toHaveBeenCalledWith(false);
+
+		fireEvent.click(screen.getByRole('switch', { name: 'Collapse side bars in Design Mode' }));
+		expect(setDesignModeCollapsePanels).toHaveBeenCalledWith(false);
 
 		fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
 		expect(setBrowserHomeUrl).toHaveBeenCalledWith(DEFAULT_BROWSER_HOME_URL);
@@ -378,11 +414,16 @@ describe('GeneralTab section components', () => {
 				setBrowserTabKeepAlive={vi.fn()}
 				browserTabKeepAliveLimit={10}
 				setBrowserTabKeepAliveLimit={vi.fn()}
+				designModeCollapsePanels={false}
+				setDesignModeCollapsePanels={vi.fn()}
 			/>
 		);
 
 		expect(screen.queryByText('Keep this many recent tabs alive')).not.toBeInTheDocument();
 		expect(screen.queryByRole('button', { name: 'Reset' })).not.toBeInTheDocument();
+		expect(
+			screen.getByRole('switch', { name: 'Collapse side bars in Design Mode' })
+		).toHaveAttribute('aria-checked', 'false');
 	});
 
 	it('renders Maestro CLI status and wires actions', () => {
@@ -491,5 +532,43 @@ describe('GeneralTab section components', () => {
 		expect(
 			screen.queryByText('Restart Maestro for changes to take effect')
 		).not.toBeInTheDocument();
+	});
+});
+
+describe('CrossAgentMentionsSection', () => {
+	function renderSection(handoffsWritable: boolean) {
+		const setCrossAgentHandoffsWritable = vi.fn();
+		const setCrossAgentMentionsWritable = vi.fn();
+		render(
+			<CrossAgentMentionsSection
+				theme={mockTheme}
+				crossAgentMentionsWritable={false}
+				setCrossAgentMentionsWritable={setCrossAgentMentionsWritable}
+				crossAgentHandoffsWritable={handoffsWritable}
+				setCrossAgentHandoffsWritable={setCrossAgentHandoffsWritable}
+			/>
+		);
+		return { setCrossAgentHandoffsWritable, setCrossAgentMentionsWritable };
+	}
+
+	it('gives hand-offs their own switch, separate from consults', () => {
+		const { setCrossAgentHandoffsWritable, setCrossAgentMentionsWritable } = renderSection(true);
+
+		expect(screen.getByText('Hand-offs')).toBeInTheDocument();
+		// The second Read-Only button belongs to the Hand-offs group.
+		fireEvent.click(screen.getAllByRole('button', { name: 'Read-Only' })[1]);
+
+		expect(setCrossAgentHandoffsWritable).toHaveBeenCalledWith(false);
+		expect(setCrossAgentMentionsWritable).not.toHaveBeenCalled();
+	});
+
+	it('warns that a writable hand-off acts on forwarded text unattended', () => {
+		renderSection(true);
+		expect(screen.getByText(/can include text from the web/)).toBeInTheDocument();
+	});
+
+	it('drops the warning when hand-offs are read-only', () => {
+		renderSection(false);
+		expect(screen.queryByText(/can include text from the web/)).not.toBeInTheDocument();
 	});
 });

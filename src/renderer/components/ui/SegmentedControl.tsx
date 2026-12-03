@@ -19,7 +19,8 @@
  * ```
  */
 
-import { useCallback } from 'react';
+import { useCallback, type ReactNode } from 'react';
+import { revealActiveProps, useRevealActiveItem } from '../../hooks/ui/useRevealActiveItem';
 import type { Theme } from '../../types';
 
 export interface SegmentedOption<T extends string> {
@@ -35,6 +36,8 @@ export interface SegmentedOption<T extends string> {
 	shortLabel?: string;
 	/** Tooltip text. Useful when the label is abbreviated to fit the bar. */
 	title?: string;
+	/** Drawn before the label (or alone, with `iconOnly`). Size and color are the caller's. */
+	icon?: ReactNode;
 }
 
 export interface SegmentedControlProps<T extends string> {
@@ -46,6 +49,12 @@ export interface SegmentedControlProps<T extends string> {
 	ariaLabel: string;
 	/** Test id for the container. Each segment gets `${testId}-${option.value}`. */
 	testId?: string;
+	/**
+	 * Draw each option's icon and no text, for a bar that has to stay narrow. The
+	 * label still names the segment to assistive tech and is its tooltip unless
+	 * the option sets a `title`. Every option needs an `icon` then.
+	 */
+	iconOnly?: boolean;
 }
 
 export function SegmentedControl<T extends string>({
@@ -55,6 +64,7 @@ export function SegmentedControl<T extends string>({
 	theme,
 	ariaLabel,
 	testId,
+	iconOnly = false,
 }: SegmentedControlProps<T>) {
 	// Arrow keys move between segments, matching how a native radio group
 	// behaves - the bar is one tab stop, not one per option.
@@ -71,8 +81,13 @@ export function SegmentedControl<T extends string>({
 		[options, value, onChange]
 	);
 
+	// A bar that scrolls has to keep the chosen segment in view, or the active
+	// option can be one the user cannot see.
+	const revealRef = useRevealActiveItem<HTMLDivElement>(value);
+
 	return (
 		<div
+			ref={revealRef}
 			// Scrolls sideways when the row cannot hold every segment, rather
 			// than clipping. `overflow-hidden` is what rounds the corners, and it
 			// used to mean a bar wider than its row simply lost its last options:
@@ -93,8 +108,11 @@ export function SegmentedControl<T extends string>({
 					<button
 						key={opt.value}
 						type="button"
+						{...revealActiveProps(isActive)}
 						onClick={() => onChange(opt.value)}
-						className="shrink-0 px-2 py-1 text-xs transition-colors whitespace-nowrap"
+						className={`shrink-0 px-2 py-1 text-xs transition-colors whitespace-nowrap${
+							opt.icon ? ' inline-flex items-center gap-1.5' : ''
+						}`}
 						style={{
 							backgroundColor: isActive ? `${theme.colors.accent}20` : 'transparent',
 							color: isActive ? theme.colors.accent : theme.colors.textDim,
@@ -103,11 +121,13 @@ export function SegmentedControl<T extends string>({
 						role="radio"
 						aria-checked={isActive}
 						aria-pressed={isActive}
-						title={opt.title}
+						title={opt.title ?? (iconOnly ? opt.label : undefined)}
+						aria-label={iconOnly ? opt.label : undefined}
 						tabIndex={isActive ? 0 : -1}
 						data-testid={testId ? `${testId}-${opt.value}` : undefined}
 					>
-						{opt.shortLabel ? (
+						{opt.icon}
+						{iconOnly ? null : opt.shortLabel ? (
 							<>
 								<span className="segmented-label-full">{opt.label}</span>
 								<span className="segmented-label-short hidden">{opt.shortLabel}</span>

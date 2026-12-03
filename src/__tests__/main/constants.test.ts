@@ -14,9 +14,41 @@ import {
 	REGEX_AI_TAB_ID,
 	debugLog,
 	MAX_GROUP_CHAT_BUFFER_SIZE,
+	resolveSharedDataPath,
+	resolveDemoShowInactive,
+	DEMO_SHOW_INACTIVE_ENV,
 } from '../../main/constants';
 
 describe('main/constants', () => {
+	describe('resolveSharedDataPath', () => {
+		it('shares the install data directory outside demo mode', () => {
+			expect(resolveSharedDataPath('/data/maestro', { enabled: false, path: '/tmp/demo' })).toBe(
+				'/data/maestro'
+			);
+		});
+
+		it('keeps a demo profile sealed inside its own directory', () => {
+			expect(resolveSharedDataPath('/data/maestro', { enabled: true, path: '/tmp/demo' })).toBe(
+				'/tmp/demo'
+			);
+		});
+	});
+
+	describe('resolveDemoShowInactive', () => {
+		it('shows windows inactive only for a demo instance that asks for it', () => {
+			expect(resolveDemoShowInactive({ [DEMO_SHOW_INACTIVE_ENV]: '1' }, true)).toBe(true);
+		});
+
+		it('ignores the env var outside demo mode', () => {
+			expect(resolveDemoShowInactive({ [DEMO_SHOW_INACTIVE_ENV]: '1' }, false)).toBe(false);
+		});
+
+		it('keeps the normal activating show when the env var is unset or not 1', () => {
+			expect(resolveDemoShowInactive({}, true)).toBe(false);
+			expect(resolveDemoShowInactive({ [DEMO_SHOW_INACTIVE_ENV]: 'true' }, true)).toBe(false);
+		});
+	});
+
 	// groupChatId is ALWAYS a uuidv4() in production (see group-chat-storage.ts).
 	// The regexes now anchor on the UUID format to eliminate greedy-backtrack
 	// ambiguity when participant names contain sentinel substrings like

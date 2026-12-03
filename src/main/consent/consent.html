@@ -283,7 +283,13 @@
 						head.appendChild(el('span', riskClassName(item.risk), item.risk));
 						body.appendChild(head);
 
-						if (item.scope) {
+						if (item.capability === 'agents:dispatch') {
+							var agents =
+								item.scope && item.scope !== 'CONFIGURE_IN_MAESTRO'
+									? item.scope
+									: 'none (dispatch denied until agents are selected in Maestro)';
+							body.appendChild(el('div', 'cap-scope', 'Agents: ' + agents));
+						} else if (item.scope) {
 							body.appendChild(el('div', 'cap-scope', 'scope: ' + item.scope));
 						}
 						if (item.reason) {
@@ -292,6 +298,36 @@
 
 						label.appendChild(body);
 						li.appendChild(label);
+
+						if (
+							item.capability === 'media:tools' &&
+							item.scope &&
+							item.scope
+								.split(',')
+								.map(function (s) {
+									return s.trim();
+								})
+								.indexOf('discord-original-audio') !== -1
+						) {
+							var exportLabel = el('label', 'cap-unattended');
+							var exportCheck = document.createElement('input');
+							exportCheck.type = 'checkbox';
+							exportCheck.checked = false;
+							exportCheck.className = 'original-audio-export-check';
+							exportLabel.appendChild(exportCheck);
+							exportLabel.appendChild(
+								el(
+									'span',
+									null,
+									'Share the original Discord audio file with a permitted agent and its configured provider. This exports the recording beyond local voice processing.'
+								)
+							);
+							li.appendChild(exportLabel);
+							check.addEventListener('change', function () {
+								exportCheck.disabled = !check.checked;
+								if (!check.checked) exportCheck.checked = false;
+							});
+						}
 
 						// Nested, separately-approvable unattended consent: only meaningful
 						// on top of the interactive approval, so it is disabled (and
@@ -377,7 +413,14 @@
 						});
 						setDisabled(true);
 						try {
-							await window.pluginConsent.confirm(approved, approvedHighRisk, unattended);
+							var exportChecked =
+								root.querySelector('.original-audio-export-check:checked:not(:disabled)') !== null;
+							await window.pluginConsent.confirm(
+								approved,
+								approvedHighRisk,
+								unattended,
+								exportChecked
+							);
 						} catch (err) {
 							setDisabled(false);
 						}

@@ -10,8 +10,15 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import fs from 'fs/promises';
+import path from 'path';
 import { ClaudeSessionStorage } from '../../../main/storage/claude-session-storage';
 import { captureException } from '../../../main/utils/sentry';
+import {
+	listDirWithStatsRemote,
+	readFileRemote,
+	renameRemote,
+	writeFileRemote,
+} from '../../../main/utils/remote-fs';
 import type { SshRemoteConfig } from '../../../shared/types';
 import type Store from 'electron-store';
 import type { ClaudeSessionOriginsData } from '../../../main/storage/claude-session-storage';
@@ -59,10 +66,24 @@ vi.mock('fs/promises', () => {
 	return { default: fsMock, ...fsMock };
 });
 
+// Transcript reads stream; feed them from the readFile stub above.
+vi.mock('../../../main/utils/jsonl-stream', async () =>
+	(await import('../../helpers/mockJsonlStream')).jsonlStreamFromReadFileMock()
+);
+
+// Account dirs the storage falls back to when a transcript is not in the default
+// account. Empty unless a test names some.
+const mockAccountDirs = vi.fn(async (): Promise<string[]> => []);
+vi.mock('../../../main/agents/provider-account-dirs', () => ({
+	getProviderAccountDirs: () => mockAccountDirs(),
+}));
+
 // Mock remote-fs utilities
 vi.mock('../../../main/utils/remote-fs', () => ({
 	readFileRemote: vi.fn(),
 	listDirWithStatsRemote: vi.fn(),
+	writeFileRemote: vi.fn(),
+	renameRemote: vi.fn(),
 }));
 
 // Mock statsCache
@@ -85,9 +106,9 @@ vi.mock('../../../main/utils/sentry', () => ({
 }));
 
 // Listing routes through the shared session-info parse cache, which resolves
-// its directory off `app.getPath` at construction time.
-vi.mock('electron', () => ({
-	app: { getPath: vi.fn().mockReturnValue('/tmp/maestro-test-userdata') },
+// its directory off the app's userData directory at construction time.
+vi.mock('../../../main/utils/app-user-data', () => ({
+	getAppUserDataDir: vi.fn().mockReturnValue('/tmp/maestro-test-userdata'),
 }));
 
 describe('ClaudeSessionStorage', () => {
@@ -365,11 +386,185 @@ describe('ClaudeSessionStorage', () => {
 		});
 	});
 
+	describe('deleteMessagePair on an SSH remote', () => {
+		const sshConfig: SshRemoteConfig = {
+			id: 'test-remote',
+			name: 'Test Remote',
+			host: 'remote.example.com',
+			port: 22,
+			username: 'testuser',
+			privateKeyPath: '~/.ssh/id_rsa',
+			enabled: true,
+			useSshConfig: false,
+		};
+		const transcript =
+			[
+				JSON.stringify({ type: 'user', uuid: 'u1', message: { content: 'first' } }),
+				JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'a1' }] } }),
+				JSON.stringify({ type: 'user', uuid: 'u2', message: { content: 'second' } }),
+				JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'a2' }] } }),
+			].join('\n') + '\n';
+
+		it('rewrites the remote transcript through a temp file and a rename', async () => {
+			vi.mocked(readFileRemote).mockResolvedValue({ success: true, data: transcript });
+			vi.mocked(writeFileRemote).mockResolvedValue({ success: true });
+			vi.mocked(renameRemote).mockResolvedValue({ success: true });
+
+			const result = await storage.deleteMessagePair(
+				'/remote/project',
+				'session-123',
+				'maestro-log-id',
+				'second',
+				sshConfig
+			);
+
+			expect(result).toEqual({ success: true, linesRemoved: 2 });
+			const remotePath = storage.getSessionPath('/remote/project', 'session-123', sshConfig)!;
+			expect(readFileRemote).toHaveBeenCalledWith(remotePath, sshConfig);
+			const [tempPath, written] = vi.mocked(writeFileRemote).mock.calls[0];
+			expect(tempPath).not.toBe(remotePath);
+			expect(String(written)).toContain('"first"');
+			expect(String(written)).not.toContain('"second"');
+			expect(renameRemote).toHaveBeenCalledWith(tempPath, remotePath, sshConfig);
+			expect(fs.writeFile).not.toHaveBeenCalled();
+		});
+
+		it("edits the transcript under the agent's own account directory", async () => {
+			vi.mocked(readFileRemote).mockResolvedValue({ success: true, data: transcript });
+			vi.mocked(writeFileRemote).mockResolvedValue({ success: true });
+			vi.mocked(renameRemote).mockResolvedValue({ success: true });
+
+			await storage.deleteMessagePair(
+				'/remote/project',
+				'session-123',
+				'maestro-log-id',
+				'second',
+				sshConfig,
+				'~/.claude-work'
+			);
+
+			const [readPath] = vi.mocked(readFileRemote).mock.calls[0];
+			expect(readPath).toMatch(/^~\/\.claude-work\/projects\/.*\/session-123\.jsonl$/);
+		});
+
+		it('reports a remote read failure and writes nothing', async () => {
+			vi.mocked(readFileRemote).mockResolvedValue({ success: false, error: 'File not found: x' });
+
+			const result = await storage.deleteMessagePair('/p', 's', 'id', 'second', sshConfig);
+
+			expect(result).toEqual({ success: false, error: 'File not found: x' });
+			expect(writeFileRemote).not.toHaveBeenCalled();
+		});
+
+		it('leaves the transcript alone when the message is not in it', async () => {
+			vi.mocked(readFileRemote).mockResolvedValue({ success: true, data: transcript });
+
+			const result = await storage.deleteMessagePair('/p', 's', 'id', 'not there', sshConfig);
+
+			// Never recorded, so nothing is in the agent's context to remove.
+			expect(result).toEqual({ success: true, linesRemoved: 0, notInTranscript: true });
+			expect(writeFileRemote).not.toHaveBeenCalled();
+			expect(renameRemote).not.toHaveBeenCalled();
+		});
+
+		it('does not rename when the temp write fails', async () => {
+			vi.mocked(readFileRemote).mockResolvedValue({ success: true, data: transcript });
+			vi.mocked(writeFileRemote).mockResolvedValue({ success: false, error: 'Permission denied' });
+
+			const result = await storage.deleteMessagePair('/p', 's', 'id', 'second', sshConfig);
+
+			expect(result).toEqual({ success: false, error: 'Permission denied' });
+			expect(renameRemote).not.toHaveBeenCalled();
+		});
+	});
+
 	describe('Agent ID', () => {
 		it('should have correct agent ID', () => {
 			expect(storage.agentId).toBe('claude-code');
 		});
 	});
+
+	it('says which transcripts it found but could not read, and not one that is simply gone', async () => {
+		vi.mocked(fs.readdir).mockResolvedValue(['locked.jsonl', 'gone.jsonl'] as never);
+		vi.mocked(fs.stat).mockImplementation(async (file) => {
+			if (String(file).includes('gone')) {
+				throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+			}
+			throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+		});
+		const observer = vi.fn();
+		expect(
+			await storage.listSessions('/local/project', undefined, undefined, {
+				onSkippedFile: observer,
+			})
+		).toEqual([]);
+		expect(observer.mock.calls).toEqual([[{ sizeBytes: 0, reason: 'unreadable' }]]);
+	});
+
+	it('says which transcripts a listing left out as too large to read, locally and over SSH', async () => {
+		const big = 200 * 1024 * 1024;
+		vi.mocked(fs.readdir).mockResolvedValue(['big.jsonl'] as never);
+		vi.mocked(fs.stat).mockResolvedValue({
+			size: big,
+			mtimeMs: 1_000,
+			isFile: () => true,
+		} as never);
+		const local = vi.fn();
+		expect(
+			await storage.listSessions('/local/project', undefined, undefined, { onSkippedFile: local })
+		).toEqual([]);
+		expect(local).toHaveBeenCalledWith({ sizeBytes: big, reason: 'too-large' });
+
+		const sshConfig: SshRemoteConfig = {
+			id: 'remote',
+			name: 'Remote',
+			host: 'example.test',
+			port: 22,
+			username: 'test',
+			privateKeyPath: '',
+			enabled: true,
+			useSshConfig: false,
+		};
+		vi.mocked(listDirWithStatsRemote).mockResolvedValue({
+			success: true,
+			data: [{ name: 'big.jsonl', size: big, mtime: 1_000 }],
+		} as never);
+		const remote = vi.fn();
+		expect(
+			await storage.listSessions('/remote/project', sshConfig, undefined, { onSkippedFile: remote })
+		).toEqual([]);
+		expect(remote).toHaveBeenCalledWith({ sizeBytes: big, reason: 'too-large' });
+	});
+
+	it.each([
+		[undefined, '~/.claude/projects'],
+		['~/.claude-work/', '~/.claude-work/projects'],
+		['$HOME/claude-work', '$HOME/claude-work/projects'],
+		['/srv/account with spaces', '/srv/account with spaces/projects'],
+	])(
+		'lists the remote account directory %s without local expansion',
+		async (configDir, projectsDir) => {
+			const sshConfig: SshRemoteConfig = {
+				id: 'remote',
+				name: 'Remote',
+				host: 'example.test',
+				port: 22,
+				username: 'test',
+				privateKeyPath: '',
+				enabled: true,
+				useSshConfig: false,
+			};
+			vi.mocked(listDirWithStatsRemote).mockResolvedValue({ success: true, data: [] });
+
+			expect(await storage.listSessions('/remote/project', sshConfig, configDir)).toEqual([]);
+			expect(listDirWithStatsRemote).toHaveBeenCalledWith(
+				`${projectsDir}/-remote-project`,
+				sshConfig,
+				{ nameSuffix: '.jsonl' }
+			);
+			expect(fs.readdir).not.toHaveBeenCalled();
+		}
+	);
 
 	describe('Edge Cases', () => {
 		it('should handle special characters in project path', () => {
@@ -433,8 +628,82 @@ describe('ClaudeSessionStorage', () => {
 		});
 	});
 
+	describe('readSessionMessages - a missing or unreadable transcript, in every mode', () => {
+		const sshConfig = { id: 'r1', host: 'box', port: 22 } as unknown as SshRemoteConfig;
+		const errno = (code: string) => Object.assign(new Error(code), { code });
+		const EMPTY = { messages: [], total: 0, hasMore: false };
+
+		// A hosted agent's host reads its own disk, so it takes the local path below.
+		it.each(['local', 'hosted'])(
+			'reads a missing transcript as an empty conversation for a %s agent',
+			async () => {
+				vi.mocked(fs.access).mockRejectedValue(errno('ENOENT'));
+				vi.mocked(fs.readFile).mockRejectedValue(errno('ENOENT'));
+				await expect(storage.readSessionMessages('/project', 'gone')).resolves.toMatchObject(EMPTY);
+			}
+		);
+
+		it('reads a missing transcript as an empty conversation for an SSH agent', async () => {
+			vi.mocked(readFileRemote).mockResolvedValue({ success: false, error: 'File not found: x' });
+			await expect(
+				storage.readSessionMessages('/project', 'gone', undefined, sshConfig)
+			).resolves.toMatchObject(EMPTY);
+		});
+
+		it.each(['local', 'hosted'])(
+			'rejects a transcript that exists and cannot be read for a %s agent',
+			async () => {
+				vi.mocked(fs.access).mockResolvedValue(undefined);
+				vi.mocked(fs.readFile).mockRejectedValue(errno('EACCES'));
+				await expect(storage.readSessionMessages('/project', 'locked')).rejects.toThrow('EACCES');
+			}
+		);
+
+		it('rejects a transcript that exists and cannot be read for an SSH agent', async () => {
+			vi.mocked(readFileRemote).mockResolvedValue({
+				success: false,
+				error: 'Permission denied: x',
+			});
+			await expect(
+				storage.readSessionMessages('/project', 'locked', undefined, sshConfig)
+			).rejects.toThrow('Permission denied: x');
+		});
+	});
+
+	describe('readSessionMessages - account lookup', () => {
+		it("reads a transcript from another account's dir when the default has none", async () => {
+			const workDir = path.join(path.sep, 'home', '.claude-work');
+			const expected = path.join(workDir, 'projects', '-project', 'session-9.jsonl');
+			mockAccountDirs.mockResolvedValueOnce([path.join(path.sep, 'home', '.claude'), workDir]);
+			vi.mocked(fs.access).mockImplementation(async (file) => {
+				if (String(file) !== expected) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+			});
+			vi.mocked(fs.readFile).mockResolvedValue(
+				JSON.stringify({ type: 'user', message: { content: 'hi' } }) as never
+			);
+
+			const result = await storage.readSessionMessages('/project', 'session-9');
+
+			expect(fs.readFile).toHaveBeenCalledWith(expected, 'utf-8');
+			expect(result.messages).toHaveLength(1);
+		});
+	});
+
 	describe('readSessionMessages - image reconstruction', () => {
 		const jsonl = (entries: unknown[]): string => entries.map((e) => JSON.stringify(e)).join('\n');
+
+		it('keeps valid repeated native messages around malformed and unknown records', async () => {
+			vi.mocked(fs.readFile).mockResolvedValue(
+				('broken\n' +
+					jsonl([
+						{ type: 'unknown', uuid: 'raw' },
+						{ type: 'user', uuid: 'one', message: { role: 'user', content: 'same' } },
+						{ type: 'user', uuid: 'two', message: { role: 'user', content: 'same' } },
+					])) as never
+			);
+			const result = await storage.readSessionMessages('/project', 's');
+			expect(result.messages.map((m) => m.uuid)).toEqual(['one', 'two']);
+		});
 
 		it('reconstructs base64 data URLs from image content blocks', async () => {
 			const transcript = jsonl([

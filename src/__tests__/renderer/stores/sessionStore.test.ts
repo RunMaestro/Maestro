@@ -323,6 +323,31 @@ describe('sessionStore', () => {
 			useSessionStore.getState().toggleGroupCollapsed('g1');
 			expect(useSessionStore.getState().groups[0].collapsed).toBe(false);
 		});
+
+		it('sets group collapsed state explicitly', () => {
+			useSessionStore.getState().setGroups([createMockGroup({ id: 'g1', collapsed: false })]);
+
+			useSessionStore.getState().setGroupCollapsed('g1', true);
+			expect(useSessionStore.getState().groups[0].collapsed).toBe(true);
+
+			// A set, not a toggle: asking again keeps it collapsed.
+			useSessionStore.getState().setGroupCollapsed('g1', true);
+			expect(useSessionStore.getState().groups[0].collapsed).toBe(true);
+
+			useSessionStore.getState().setGroupCollapsed('g1', false);
+			expect(useSessionStore.getState().groups[0].collapsed).toBe(false);
+		});
+
+		it('leaves the group list untouched when setGroupCollapsed is a no-op', () => {
+			useSessionStore.getState().setGroups([createMockGroup({ id: 'g1', collapsed: true })]);
+			const before = useSessionStore.getState().groups;
+
+			useSessionStore.getState().setGroupCollapsed('g1', true);
+			useSessionStore.getState().setGroupCollapsed('nonexistent', false);
+			useSessionStore.getState().toggleGroupCollapsed('nonexistent');
+
+			expect(useSessionStore.getState().groups).toBe(before);
+		});
 	});
 
 	// ========================================================================
@@ -1301,6 +1326,40 @@ describe('sessionStore', () => {
 			expect(updated.aiTabs[0].logs).toHaveLength(0); // tab-1 untouched
 			expect(updated.aiTabs[1].logs).toHaveLength(1);
 			expect(updated.aiTabs[1].logs[0].text).toBe('Command executed');
+		});
+
+		it("keeps a queued command card's stamps, so the card can be traced to its queue item", () => {
+			const session = createMockSession({
+				id: 'session-1',
+				aiTabs: [
+					{
+						id: 'tab-1',
+						agentSessionId: null,
+						name: null,
+						starred: false,
+						logs: [],
+						inputValue: '',
+						stagedImages: [],
+						createdAt: Date.now(),
+						state: 'idle',
+					},
+				],
+				activeTabId: 'tab-1',
+			});
+			useSessionStore.getState().setSessions([session]);
+
+			useSessionStore.getState().addLogToTab('session-1', {
+				source: 'user',
+				text: 'expanded /commit prompt',
+				queuedItemId: 'item-1',
+				forceParallel: true,
+			});
+			useSessionStore.getState().addLogToTab('session-1', { source: 'stdout', text: 'plain' });
+
+			const [card, plain] = useSessionStore.getState().sessions[0].aiTabs[0].logs;
+			expect(card).toMatchObject({ queuedItemId: 'item-1', forceParallel: true });
+			expect(plain).not.toHaveProperty('queuedItemId');
+			expect(plain).not.toHaveProperty('forceParallel');
 		});
 
 		it('generates id and timestamp when not provided', () => {

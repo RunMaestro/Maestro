@@ -33,6 +33,7 @@ import type {
 	SessionMessage,
 } from '../agents';
 import { BaseSessionStorage, type SearchableMessage } from './base-session-storage';
+import { MESSAGE_NOT_IN_TRANSCRIPT, type DeleteMessagePairResult } from '../agents/session-storage';
 import type { ToolType, SshRemoteConfig } from '../../shared/types';
 import { isWindows } from '../../shared/platformDetection';
 import { ModelUsageAccumulator } from '../../shared/modelUsage';
@@ -44,25 +45,50 @@ const LOG_CONTEXT = '[OpenCodeSessionStorage]';
 const TRAILING_SEP_RE = new RegExp(`${path.sep.replace('\\', '\\\\')}+$`);
 
 /**
- * Candidate OpenCode data base directories, in preference order.
+ * On-disk brand of an OpenCode-compatible CLI.
+ *
+ * OpenCode forks keep the whole storage layout and only rename the directory
+ * and the database file, so every path below is derived from this one value.
+ * Kilo (KiloCode) is such a fork - see `KiloSessionStorage`.
+ */
+export interface OpenCodeStorageBrand {
+	/** Data directory name, e.g. `opencode` in `~/.local/share/opencode`. */
+	readonly dirName: string;
+	/** SQLite file name inside the data directory, e.g. `opencode.db`. */
+	readonly dbFileName: string;
+	/**
+	 * Env var the CLI reads to override its database path, e.g. `KILO_DB`.
+	 * An absolute value is used as is; a relative one sits in the data directory.
+	 * Only the value Maestro's own process inherits is honored here.
+	 */
+	readonly dbPathEnvVar?: string;
+}
+
+export const OPENCODE_BRAND: OpenCodeStorageBrand = {
+	dirName: 'opencode',
+	dbFileName: 'opencode.db',
+};
+
+/**
+ * Candidate data base directories for a brand, in preference order.
  *
  * OpenCode (Go binary) uses XDG-style paths on all platforms - including
  * Windows, where `opencode db path` resolves to `%USERPROFILE%\.local\share\opencode`
  * rather than `%APPDATA%`. We keep `%APPDATA%\opencode` as a Windows-only
  * fallback for any legacy/alternate installs.
  */
-function getOpenCodeDataDirCandidates(): string[] {
+function getDataDirCandidates(brand: OpenCodeStorageBrand): string[] {
 	const candidates: string[] = [];
 	const home = os.homedir();
 
 	if (process.env.XDG_DATA_HOME) {
-		candidates.push(path.join(process.env.XDG_DATA_HOME, 'opencode'));
+		candidates.push(path.join(process.env.XDG_DATA_HOME, brand.dirName));
 	}
-	candidates.push(path.join(home, '.local', 'share', 'opencode'));
+	candidates.push(path.join(home, '.local', 'share', brand.dirName));
 
 	if (isWindows()) {
 		const appData = process.env.APPDATA || path.join(home, 'AppData', 'Roaming');
-		candidates.push(path.join(appData, 'opencode'));
+		candidates.push(path.join(appData, brand.dirName));
 	}
 
 	return candidates;
@@ -72,8 +98,8 @@ function getOpenCodeDataDirCandidates(): string[] {
  * Pick the first candidate that exists on disk. If none exist, return the
  * preferred candidate so callers still get a sensible default path to log.
  */
-function getOpenCodeDataDir(): string {
-	const candidates = getOpenCodeDataDirCandidates();
+function getDataDir(brand: OpenCodeStorageBrand): string {
+	const candidates = getDataDirCandidates(brand);
 	for (const candidate of candidates) {
 		if (fsSync.existsSync(candidate)) {
 			return candidate;
@@ -83,31 +109,36 @@ function getOpenCodeDataDir(): string {
 }
 
 /**
- * Get OpenCode JSON storage directory (pre-v1.2)
+ * Get the JSON storage directory (pre-v1.2) for a brand.
+ * Resolve only during local storage operations, never at import or construction.
  */
-function getOpenCodeStorageDir(): string {
-	return path.join(getOpenCodeDataDir(), 'storage');
+function resolveStorageDir(brand: OpenCodeStorageBrand): string {
+	return path.join(getDataDir(brand), 'storage');
 }
 
 /**
- * Get OpenCode SQLite database path (v1.2+).
+ * Get the SQLite database path (v1.2+) for a brand.
+ * Resolve only during local storage operations, never at import or construction.
  *
- * Checks each candidate data dir for an existing `opencode.db` and returns
- * the first hit. Falls back to the preferred candidate's path when none exist,
- * so callers still get a deterministic value (existence is re-checked at use).
+ * Checks each candidate data dir for an existing db file and returns the first
+ * hit. Falls back to the preferred candidate's path when none exist, so callers
+ * still get a deterministic value (existence is re-checked at use).
  */
-function getOpenCodeDbPath(): string {
-	for (const candidate of getOpenCodeDataDirCandidates()) {
-		const dbPath = path.join(candidate, 'opencode.db');
+function resolveDbPath(brand: OpenCodeStorageBrand): string {
+	const override = brand.dbPathEnvVar ? process.env[brand.dbPathEnvVar]?.trim() : undefined;
+	// `:memory:` keeps no file on disk, so the default path is the only history left.
+	if (override && override !== ':memory:') {
+		return path.isAbsolute(override) ? override : path.join(getDataDir(brand), override);
+	}
+	const candidates = getDataDirCandidates(brand);
+	for (const candidate of candidates) {
+		const dbPath = path.join(candidate, brand.dbFileName);
 		if (fsSync.existsSync(dbPath)) {
 			return dbPath;
 		}
 	}
-	return path.join(getOpenCodeDataDirCandidates()[0], 'opencode.db');
+	return path.join(candidates[0], brand.dbFileName);
 }
-
-const OPENCODE_STORAGE_DIR = getOpenCodeStorageDir();
-const OPENCODE_DB_PATH = getOpenCodeDbPath();
 
 /**
  * OpenCode project metadata structure
@@ -260,7 +291,7 @@ interface SqlitePartData {
  * Open the OpenCode SQLite database in read-only mode.
  * Returns null if the database file doesn't exist.
  */
-function openOpenCodeDb(dbPath: string = OPENCODE_DB_PATH): Database.Database | null {
+function openOpenCodeDb(dbPath: string): Database.Database | null {
 	if (!fsSync.existsSync(dbPath)) {
 		return null;
 	}
@@ -280,8 +311,8 @@ function openOpenCodeDb(dbPath: string = OPENCODE_DB_PATH): Database.Database | 
  * Open the DB, run a callback, close the DB.
  * Returns null if the database file doesn't exist.
  */
-function withOpenCodeDb<T>(fn: (db: Database.Database) => T): T | null {
-	const db = openOpenCodeDb();
+function withOpenCodeDb<T>(dbPath: string, fn: (db: Database.Database) => T): T | null {
+	const db = openOpenCodeDb(dbPath);
 	if (!db) return null;
 	try {
 		return fn(db);
@@ -293,9 +324,9 @@ function withOpenCodeDb<T>(fn: (db: Database.Database) => T): T | null {
 /**
  * Check if a session exists in the SQLite database (lightweight check).
  */
-function sessionExistsInSqlite(sessionId: string): boolean {
+function sessionExistsInSqlite(sessionId: string, dbPath: string): boolean {
 	return (
-		withOpenCodeDb((db) => {
+		withOpenCodeDb(dbPath, (db) => {
 			if (!tableExists(db, 'session')) return false;
 			return !!db.prepare('SELECT 1 FROM session WHERE id = ? LIMIT 1').get(sessionId);
 		}) ?? false
@@ -408,34 +439,65 @@ async function listJsonFilesRemote(dirPath: string, sshConfig: SshRemoteConfig):
  */
 export class OpenCodeSessionStorage extends BaseSessionStorage {
 	readonly agentId: ToolType = 'opencode';
+	constructor(private readonly historyRoot?: string) {
+		super();
+	}
+
+	/**
+	 * The on-disk brand this instance reads. Subclasses for OpenCode forks
+	 * override this and inherit every path below.
+	 */
+	protected get brand(): OpenCodeStorageBrand {
+		return OPENCODE_BRAND;
+	}
+
+	/**
+	 * Local JSON storage directory (pre-v1.2): the history root when one was
+	 * given, otherwise the brand's data directory.
+	 */
+	protected getStorageDir(): string {
+		return this.historyRoot
+			? path.join(this.historyRoot, 'storage')
+			: resolveStorageDir(this.brand);
+	}
+
+	/**
+	 * Local SQLite database path (v1.2+): the history root when one was given,
+	 * otherwise the brand's data directory.
+	 */
+	protected getDbPath(): string {
+		return this.historyRoot
+			? path.join(this.historyRoot, this.brand.dbFileName)
+			: resolveDbPath(this.brand);
+	}
 
 	/**
 	 * Get the session directory for a project (local)
 	 */
 	private getSessionDir(projectId: string): string {
-		return path.join(OPENCODE_STORAGE_DIR, 'session', projectId);
+		return path.join(this.getStorageDir(), 'session', projectId);
 	}
 
 	/**
 	 * Get the message directory for a session (local)
 	 */
 	private getMessageDir(sessionId: string): string {
-		return path.join(OPENCODE_STORAGE_DIR, 'message', sessionId);
+		return path.join(this.getStorageDir(), 'message', sessionId);
 	}
 
 	/**
 	 * Get the part directory for a message (local)
 	 */
 	private getPartDir(messageId: string): string {
-		return path.join(OPENCODE_STORAGE_DIR, 'part', messageId);
+		return path.join(this.getStorageDir(), 'part', messageId);
 	}
 
 	/**
-	 * Get the OpenCode storage base directory (remote)
+	 * Get the storage base directory (remote)
 	 * On remote Linux hosts, ~ expands to the user's home directory
 	 */
-	private getRemoteStorageDir(): string {
-		return '~/.local/share/opencode/storage';
+	protected getRemoteStorageDir(): string {
+		return `~/.local/share/${this.brand.dirName}/storage`;
 	}
 
 	/**
@@ -463,7 +525,7 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 	 * Find the project ID for a given path by checking existing projects
 	 */
 	private async findProjectId(projectPath: string): Promise<string | null> {
-		const projectDir = path.join(OPENCODE_STORAGE_DIR, 'project');
+		const projectDir = path.join(this.getStorageDir(), 'project');
 
 		try {
 			await fs.access(projectDir);
@@ -622,6 +684,24 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 	}
 
 	/**
+	 * The SQL form of {@link sessionMatchesPath}.
+	 *
+	 * The store keeps a session's working directory with forward slashes while
+	 * `path.resolve` on Windows produces backslashes, so an exact or LIKE
+	 * comparison between the two silently matches nothing. The comparison is
+	 * therefore made separator-agnostic: both sides are compared with forward
+	 * slashes, and the subdirectory case matches on a slash boundary so that
+	 * `/project` does not also match `/project-other`.
+	 */
+	private directoryMatchClause(normalizedPath: string): { sql: string; params: string[] } {
+		const forward = normalizedPath.replace(/\\/g, '/').replace(TRAILING_SEP_RE, '');
+		return {
+			sql: "REPLACE(directory, '\\', '/') = ? OR REPLACE(directory, '\\', '/') LIKE ? ESCAPE '\\'",
+			params: [forward, forward.replace(/[%_]/g, '\\$&') + '/%'],
+		};
+	}
+
+	/**
 	 * Check if a session's directory matches the requested project path (remote version)
 	 * Used for filtering global project sessions by their working directory
 	 * Note: On remote, we don't use path.resolve since we're operating on remote paths
@@ -647,7 +727,12 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 	/**
 	 * Load all messages for a session
 	 */
-	private async loadSessionMessages(sessionId: string): Promise<{
+	private async loadSessionMessages(
+		sessionId: string,
+		window?: SessionReadOptions
+	): Promise<{
+		nativeCursor?: number;
+		nativeTotal?: number;
 		messages: OpenCodeMessage[];
 		parts: Map<string, OpenCodePart[]>;
 		totalInputTokens: number;
@@ -666,11 +751,16 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 		let totalCacheWriteTokens = 0;
 		let totalCost = 0;
 		const modelAcc = new ModelUsageAccumulator();
-
+		let nativeCursor = window?.offset ?? 0;
+		let nativeTotal = 0;
 		try {
 			const messageFiles = await listJsonFiles(messageDir);
-
-			for (const file of messageFiles) {
+			nativeTotal = messageFiles.length;
+			const selected = window
+				? messageFiles.sort().slice(nativeCursor, nativeCursor + (window.limit ?? 64))
+				: messageFiles;
+			for (const file of selected) {
+				nativeCursor++;
 				const msg = await readJsonFile<OpenCodeMessage>(path.join(messageDir, file));
 				if (msg) {
 					messages.push(msg);
@@ -725,6 +815,8 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 		});
 
 		return {
+			nativeCursor,
+			nativeTotal,
 			messages,
 			parts,
 			totalInputTokens,
@@ -834,7 +926,7 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 	 * Returns null if the database doesn't exist or lacks the expected schema.
 	 */
 	private listSessionsSqlite(projectPath: string): AgentSessionInfo[] | null {
-		const db = openOpenCodeDb();
+		const db = openOpenCodeDb(this.getDbPath());
 		if (!db) return null;
 
 		try {
@@ -882,12 +974,14 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 
 			// Also include global project sessions that match by directory field
 			if (hasGlobalProject) {
-				const escapedPath = normalizedPath.replace(/[%_\\]/g, '\\$&');
+				const clause = this.directoryMatchClause(normalizedPath);
 				const globalSessions = db
 					.prepare(
-						"SELECT id, project_id, directory, title, version, time_created, time_updated, summary_additions, summary_deletions, summary_files FROM session WHERE project_id = 'global' AND (directory = ? OR directory LIKE ? ESCAPE '\\') ORDER BY time_updated DESC"
+						"SELECT id, project_id, directory, title, version, time_created, time_updated, summary_additions, summary_deletions, summary_files FROM session WHERE project_id = 'global' AND (" +
+							clause.sql +
+							') ORDER BY time_updated DESC'
 					)
-					.all(normalizedPath, escapedPath + path.sep + '%') as SqliteSessionRow[];
+					.all(...clause.params) as SqliteSessionRow[];
 				if (globalSessions.length > 0) {
 					const existingIds = new Set(sessions.map((s) => s.id));
 					for (const gs of globalSessions) {
@@ -1130,8 +1224,11 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 	 */
 	private loadSessionMessagesSqlite(
 		sessionId: string,
-		existingDb?: Database.Database
+		existingDb?: Database.Database,
+		window?: SessionReadOptions
 	): {
+		nativeCursor?: number;
+		nativeTotal?: number;
 		messages: OpenCodeMessage[];
 		parts: Map<string, OpenCodePart[]>;
 		totalInputTokens: number;
@@ -1141,7 +1238,7 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 		totalCost: number;
 	} | null {
 		const ownsDb = !existingDb;
-		const db = existingDb ?? openOpenCodeDb();
+		const db = existingDb ?? openOpenCodeDb(this.getDbPath());
 		if (!db) return null;
 
 		try {
@@ -1149,9 +1246,9 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 
 			const messageRows = db
 				.prepare(
-					'SELECT id, session_id, time_created, time_updated, data FROM message WHERE session_id = ? ORDER BY time_created ASC'
+					'SELECT id, session_id, time_created, time_updated, data FROM message WHERE session_id = ? ORDER BY time_created ASC, id ASC LIMIT ? OFFSET ?'
 				)
-				.all(sessionId) as SqliteMessageRow[];
+				.all(sessionId, window?.limit ?? -1, window?.offset ?? 0) as SqliteMessageRow[];
 
 			if (messageRows.length === 0) {
 				// Verify session actually exists in SQLite before blocking JSON fallback
@@ -1161,6 +1258,18 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 						.get(sessionId);
 					if (sessionExists) {
 						return {
+							...(window
+								? {
+										nativeCursor: window.offset ?? 0,
+										nativeTotal: Number(
+											(
+												db
+													.prepare('SELECT COUNT(*) AS count FROM message WHERE session_id=?')
+													.get(sessionId) as { count: number }
+											).count
+										),
+									}
+								: {}),
 							messages: [],
 							parts: new Map(),
 							totalInputTokens: 0,
@@ -1232,6 +1341,18 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 			}
 
 			return {
+				...(window
+					? {
+							nativeCursor: (window.offset ?? 0) + messageRows.length,
+							nativeTotal: Number(
+								(
+									db
+										.prepare('SELECT COUNT(*) AS count FROM message WHERE session_id=?')
+										.get(sessionId) as { count: number }
+								).count
+							),
+						}
+					: {}),
 				messages,
 				parts,
 				totalInputTokens,
@@ -1256,7 +1377,12 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 	/**
 	 * Load messages for a local session, trying SQLite first then JSON fallback.
 	 */
-	private async loadMessagesLocal(sessionId: string): Promise<{
+	private async loadMessagesLocal(
+		sessionId: string,
+		window?: SessionReadOptions
+	): Promise<{
+		nativeCursor?: number;
+		nativeTotal?: number;
 		messages: OpenCodeMessage[];
 		parts: Map<string, OpenCodePart[]>;
 		totalInputTokens: number;
@@ -1265,9 +1391,9 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 		totalCacheWriteTokens: number;
 		totalCost: number;
 	}> {
-		const sqliteResult = this.loadSessionMessagesSqlite(sessionId);
+		const sqliteResult = this.loadSessionMessagesSqlite(sessionId, undefined, window);
 		if (sqliteResult) return sqliteResult;
-		return this.loadSessionMessages(sessionId);
+		return this.loadSessionMessages(sessionId, window);
 	}
 
 	// ─── Merged listing (SQLite + JSON) ─────────────────────────────────────
@@ -1568,9 +1694,10 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 		options?: SessionReadOptions,
 		sshConfig?: SshRemoteConfig
 	): Promise<SessionMessagesResult> {
-		const { messages, parts } = sshConfig
+		const result = sshConfig
 			? await this.loadSessionMessagesRemote(sessionId, sshConfig)
-			: await this.loadMessagesLocal(sessionId);
+			: await this.loadMessagesLocal(sessionId, options?.nativeWindow ? options : undefined);
+		const { messages, parts } = result;
 
 		const sessionMessages: SessionMessage[] = [];
 
@@ -1599,6 +1726,19 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 			}
 		}
 
+		if (
+			options?.nativeWindow &&
+			'nativeCursor' in result &&
+			typeof result.nativeCursor === 'number' &&
+			'nativeTotal' in result &&
+			typeof result.nativeTotal === 'number'
+		)
+			return {
+				messages: sessionMessages,
+				total: result.nativeTotal,
+				hasMore: result.nativeCursor < result.nativeTotal,
+				nativeCursor: result.nativeCursor,
+			};
 		return BaseSessionStorage.applyMessagePagination(sessionMessages, options);
 	}
 
@@ -1628,8 +1768,9 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 		if (sshConfig) {
 			return this.getRemoteMessageDir(sessionId);
 		}
-		if (sessionExistsInSqlite(sessionId)) {
-			return OPENCODE_DB_PATH;
+		const dbPath = this.getDbPath();
+		if (sessionExistsInSqlite(sessionId, dbPath)) {
+			return dbPath;
 		}
 		return this.getMessageDir(sessionId);
 	}
@@ -1640,7 +1781,7 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 		userMessageUuid: string,
 		fallbackContent?: string,
 		sshConfig?: SshRemoteConfig
-	): Promise<{ success: boolean; error?: string; linesRemoved?: number }> {
+	): Promise<DeleteMessagePairResult> {
 		// Delete operations on remote sessions are not supported
 		if (sshConfig) {
 			logger.warn('Delete message pair not supported for SSH remote sessions', LOG_CONTEXT);
@@ -1649,7 +1790,7 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 
 		try {
 			// Deletion not supported for SQLite sessions (DB opened read-only)
-			if (sessionExistsInSqlite(sessionId)) {
+			if (sessionExistsInSqlite(sessionId, this.getDbPath())) {
 				logger.warn(
 					'Delete message pair not supported for SQLite-backed OpenCode sessions',
 					LOG_CONTEXT
@@ -1708,7 +1849,7 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 					userMessageUuid,
 					hasFallback: !!fallbackContent,
 				});
-				return { success: false, error: 'User message not found' };
+				return MESSAGE_NOT_IN_TRANSCRIPT;
 			}
 
 			// Find all messages to delete (user message + following assistant messages until next user)

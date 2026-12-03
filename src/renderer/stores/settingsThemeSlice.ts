@@ -24,6 +24,11 @@ import {
 	canInherit,
 	clampFontZoom,
 	clampSurfaceFontSize,
+	parseHeadingTypography,
+	withHeadingStyle,
+	HEADING_TYPOGRAPHY_KEY,
+	type HeadingLevel,
+	type HeadingTypography,
 	type TypographySurface,
 } from '../../shared/typography';
 import {
@@ -52,6 +57,11 @@ export interface ThemeState {
 	fileEditorFontSize: number;
 	documentGraphFontSize: number;
 	/**
+	 * Per-level font family and size overrides for rendered markdown headings.
+	 * Sparse: a level absent from the map renders as its stylesheet says.
+	 */
+	headingTypography: HeadingTypography;
+	/**
 	 * Cmd+= / Cmd+- multiplier, applied to every surface equally so zooming
 	 * preserves whatever proportions the user set between them.
 	 */
@@ -64,6 +74,15 @@ export interface ThemeState {
 	 */
 	typographySnapshot: TypographySnapshot | null;
 	activeThemeId: ThemeId;
+	/**
+	 * Follow the device's light/dark appearance instead of `activeThemeId`.
+	 * Each client resolves it against its own `prefers-color-scheme`.
+	 */
+	themeFollowSystem: boolean;
+	/** Theme shown while following the system and the device is light. */
+	lightThemeId: ThemeId;
+	/** Theme shown while following the system and the device is dark. */
+	darkThemeId: ThemeId;
 	customThemeColors: ThemeColors;
 	customThemeBaseId: ThemeId;
 	colorBlindMode: boolean;
@@ -92,6 +111,12 @@ export interface ThemeActions {
 	setSurfaceFontFamily: (surface: TypographySurface, value: string) => void;
 	setSurfaceFontSize: (surface: TypographySurface, value: number) => void;
 	setFontZoom: (value: number) => void;
+	/** Override one heading level's family. Empty restores the surrounding text font. */
+	setHeadingFontFamily: (level: HeadingLevel, value: string) => void;
+	/** Override one heading level's size in px. 0 restores the default size. */
+	setHeadingFontSize: (level: HeadingLevel, value: number) => void;
+	/** Clear every heading override, or just one level's. */
+	resetHeadingTypography: (level?: HeadingLevel) => void;
 	/** Restore both fonts and sizes to a preset. The Factory Reset control. */
 	resetTypography: (id: TypographyPresetId) => void;
 	/** Copy the current fonts and sizes into the single snapshot slot. */
@@ -99,6 +124,9 @@ export interface ThemeActions {
 	/** Put the saved fonts and sizes back. A no-op when nothing is saved. */
 	restoreTypographySnapshot: () => void;
 	setActiveThemeId: (value: ThemeId) => void;
+	setThemeFollowSystem: (value: boolean) => void;
+	setLightThemeId: (value: ThemeId) => void;
+	setDarkThemeId: (value: ThemeId) => void;
 	setCustomThemeColors: (value: ThemeColors) => void;
 	setCustomThemeBaseId: (value: ThemeId) => void;
 	setColorBlindMode: (value: boolean) => void;
@@ -126,9 +154,13 @@ export const createThemeSlice: StateCreator<SettingsStore, [], [], ThemeSlice> =
 	filePreviewFontSize: 0,
 	fileEditorFontSize: 0,
 	documentGraphFontSize: 0,
+	headingTypography: {},
 	fontZoom: FONT_ZOOM_DEFAULT,
 	typographySnapshot: null,
 	activeThemeId: 'dracula',
+	themeFollowSystem: false,
+	lightThemeId: 'github-light',
+	darkThemeId: 'dracula',
 	customThemeColors: DEFAULT_CUSTOM_THEME_COLORS,
 	customThemeBaseId: 'dracula',
 	colorBlindMode: false,
@@ -201,6 +233,28 @@ export const createThemeSlice: StateCreator<SettingsStore, [], [], ThemeSlice> =
 		window.maestro.settings.set('fontZoom', zoom);
 	},
 
+	setHeadingFontFamily: (level, value) => {
+		const next = withHeadingStyle(get().headingTypography, level, { fontFamily: value });
+		set({ headingTypography: next });
+		window.maestro.settings.set(HEADING_TYPOGRAPHY_KEY, next);
+	},
+
+	setHeadingFontSize: (level, value) => {
+		const next = withHeadingStyle(get().headingTypography, level, { fontSize: value });
+		set({ headingTypography: next });
+		window.maestro.settings.set(HEADING_TYPOGRAPHY_KEY, next);
+	},
+
+	resetHeadingTypography: (level) => {
+		let next: HeadingTypography = {};
+		if (level) {
+			next = { ...get().headingTypography };
+			delete next[level];
+		}
+		set({ headingTypography: next });
+		window.maestro.settings.set(HEADING_TYPOGRAPHY_KEY, next);
+	},
+
 	resetTypography: (id) => {
 		const preset = TYPOGRAPHY_PRESETS[id];
 		// Sizes go back with the fonts: a preset that restored only families
@@ -240,6 +294,21 @@ export const createThemeSlice: StateCreator<SettingsStore, [], [], ThemeSlice> =
 	setActiveThemeId: (value) => {
 		set({ activeThemeId: value });
 		window.maestro.settings.set('activeThemeId', value);
+	},
+
+	setThemeFollowSystem: (value) => {
+		set({ themeFollowSystem: value });
+		window.maestro.settings.set('themeFollowSystem', value);
+	},
+
+	setLightThemeId: (value) => {
+		set({ lightThemeId: value });
+		window.maestro.settings.set('lightThemeId', value);
+	},
+
+	setDarkThemeId: (value) => {
+		set({ darkThemeId: value });
+		window.maestro.settings.set('darkThemeId', value);
 	},
 
 	setCustomThemeColors: (value) => {
@@ -330,6 +399,15 @@ export function hydrateThemeSettings(
 	if (allSettings['activeThemeId'] !== undefined)
 		patch.activeThemeId = resolveThemeId(allSettings['activeThemeId']);
 
+	if (allSettings['themeFollowSystem'] !== undefined)
+		patch.themeFollowSystem = allSettings['themeFollowSystem'] === true;
+
+	if (allSettings['lightThemeId'] !== undefined)
+		patch.lightThemeId = resolveThemeId(allSettings['lightThemeId'], 'github-light');
+
+	if (allSettings['darkThemeId'] !== undefined)
+		patch.darkThemeId = resolveThemeId(allSettings['darkThemeId']);
+
 	if (allSettings['customThemeColors'] !== undefined)
 		patch.customThemeColors = allSettings['customThemeColors'] as ThemeColors;
 
@@ -346,6 +424,11 @@ export function hydrateThemeSettings(
 
 	if (allSettings['fontZoom'] !== undefined)
 		patch.fontZoom = clampFontZoom(Number(allSettings['fontZoom']));
+
+	// Narrowed: the map can be hand-edited or written by `settings set`, and a
+	// malformed level would otherwise publish a broken CSS variable.
+	if (allSettings[HEADING_TYPOGRAPHY_KEY] !== undefined)
+		patch.headingTypography = parseHeadingTypography(allSettings[HEADING_TYPOGRAPHY_KEY]);
 
 	// Narrowed rather than cast: this one persisted object can predate a
 	// surface, or arrive from a hand-edited settings file, and a malformed

@@ -11,6 +11,7 @@ import { shouldShowAppTitleStrip } from '../utils/appTitleStrip';
 import { SessionList } from './SessionList';
 import { RightPanel, type RightPanelHandle } from './RightPanel';
 import { MainPanel, type MainPanelHandle } from './MainPanel';
+import { FederationSettingsConflictsModal } from './HostedAgentSettings';
 import { EmptyStateView } from './EmptyStateView';
 import { AgentsLoadingView } from './AgentsLoadingView';
 import { ErrorBoundary } from './ErrorBoundary';
@@ -19,10 +20,14 @@ import { ToastContainer } from './Toast';
 import { CenterFlash } from './CenterFlash';
 import { ImageContextMenuHost } from './ImageContextMenuHost';
 import { ZoomViewerHost } from './ZoomViewer';
+import { PathPickerHost } from './PathPicker/PathPickerModal';
 import { MediaPlaybackHost } from './MediaPlayback';
+import { ThroughputGaugeHost } from './ThroughputGauge';
 import { ThoughtStreamPanel } from './ThoughtStreamPanel';
 import { ContextTimelinePanel } from './ContextTimelinePanel';
 import { PermissionPrompt } from './PermissionPrompt';
+import { HarnessInteractionPrompt } from './HarnessInteractionPrompt';
+import { StatsIndexingHost } from './StatsIndexing/StatsIndexingHost';
 import { CadenzaLayer } from './Cadenza';
 import { ConcertoStageModal } from './Concerto/ConcertoStageModal';
 import { useCadenzaStore } from '../stores/cadenzaStore';
@@ -271,6 +276,9 @@ export function AppShell({
 				<MainPanel ref={mainPanelRef} {...mainPanelProps} />
 			)}
 
+			{/* Federation: settings of hosted agents. */}
+			<FederationSettingsConflictsModal theme={theme} />
+
 			<PluginPanelSlot
 				theme={theme}
 				placement="main"
@@ -302,17 +310,31 @@ export function AppShell({
 			    Full-screen pan/zoom for any diagram or image. Opened by expand
 			    buttons and the image right-click menu via openZoomViewer(). */}
 			<ZoomViewerHost theme={theme} />
+			{/* --- PATH PICKER (single, app-wide) ---
+			    Browse for a folder or file on an agent's remote. Opened by
+			    pickDirectory() / pickFile() in services/pathPicker.ts. */}
+			<PathPickerHost theme={theme} />
 			{/* --- MEDIA PLAYBACK (single, app-wide, never unmounted) ---
 			    Owns the one <audio>/<video> element so playback survives switching
 			    tabs and agents. Media never gets a tab: it renders only as the
 			    floating player, which the user can drag anywhere. See
 			    MediaPlaybackHost. */}
 			<MediaPlaybackHost theme={theme} />
+			{/* --- THROUGHPUT GAUGE (single, app-wide; Encore Feature) ---
+			    Floating tokens/sec dial. Renders nothing and listens to nothing
+			    while the throughputGauge flag is off. See ThroughputGaugeHost. */}
+			<ThroughputGaugeHost theme={theme} />
 			<ThoughtStreamPanel theme={theme} />
 			{/* --- CONTEXT TIMELINE (single, app-wide; opened from the header gauge) --- */}
 			<ContextTimelinePanel theme={theme} />
 			{/* --- PERMISSION PROMPT (Claude Code standard mode; portal) --- */}
 			<PermissionPrompt theme={theme} />
+			{/* Native protocol interactions are opt-in and independent of the current relay. */}
+			<HarnessInteractionPrompt theme={theme} />
+			{/* --- USAGE DATA SCAN PROGRESS (single, app-wide) ---
+			    A version upgrade re-reads all session history once; this shows it
+			    as a modal, then a corner card, instead of a silent stall. */}
+			<StatsIndexingHost theme={theme} />
 			{/* --- CONCERTO ---
 			    Cadenzas float over the app; the movement stage lives in its own
 			    resizable window (Alt+C / command palette / hamburger menu). Both stay

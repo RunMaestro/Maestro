@@ -15,7 +15,7 @@
  */
 
 import { useCallback, useState } from 'react';
-import type { AdditionalDirectory, ToolType, Session, AITab } from '../../types';
+import type { AdditionalDirectory, AITab, ToolType, Session } from '../../types';
 import { useSessionStore, selectSessionById } from '../../stores/sessionStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useUIStore } from '../../stores/uiStore';
@@ -26,9 +26,15 @@ import { generateId } from '../../utils/ids';
 import { validateNewSession } from '../../utils/sessionValidation';
 import { getTerminalSessionId } from '../../utils/terminalTabHelpers';
 import { gitService } from '../../services/git';
-import { PLAYBOOKS_DIR } from '../../../shared/maestro-paths';
+import { buildNewAgentRecord, newAgentClaudeInteractive } from '../../../shared/newAgentRecord';
+import { isCodexTransport, type CodexTransport } from '../../../shared/codexTransport';
+import type { HarnessControlMode } from '../../../shared/maestro-lib/providers/native-control';
 import { logger } from '../../utils/logger';
+import { killAgentAiProcesses } from '../../services/process';
 import { removeGroupAndPromoteChildren } from '../../../shared/groupHierarchy';
+import { withAgentInGroup } from '../../../shared/maestro-lib/agents/rules';
+import { getAgentDisplayName, getPermissionModeLabel } from '../../../shared/agentMetadata';
+import { permissionModeFields } from '../../utils/tabHelpers/focusFields';
 
 // ============================================================================
 // Dependencies interface
@@ -81,7 +87,12 @@ export interface UseSessionCrudReturn {
 		retryOnTokenExhaustion?: boolean,
 		additionalDirectories?: AdditionalDirectory[],
 		/** Codex only: spend a reset credit automatically on quota exhaustion. Defaults off. */
-		codexAutoResetOnExhaustion?: boolean
+		codexAutoResetOnExhaustion?: boolean,
+		/** Codex only: which transport chat turns use. `undefined` means `exec`. */
+		codexTransport?: CodexTransport,
+		harnessControlMode?: HarnessControlMode,
+		/** Permission mode for the fresh initial tab; omitted for ordinary new agents. */
+		permissionMode?: AITab['permissionMode']
 	) => Promise<void>;
 	/** Opens the delete agent confirmation modal */
 	deleteSession: (id: string) => void;
@@ -176,13 +187,29 @@ export function useSessionCrud(deps: UseSessionCrudDeps): UseSessionCrudReturn {
 			retryOnTokenExhaustion?: boolean,
 			additionalDirectories?: AdditionalDirectory[],
 			/** Codex only: spend a reset credit automatically on quota exhaustion. Defaults off. */
-			codexAutoResetOnExhaustion?: boolean
+			codexAutoResetOnExhaustion?: boolean,
+			/** Codex only: which transport chat turns use. `undefined` means `exec`. */
+			codexTransport?: CodexTransport,
+			harnessControlMode?: HarnessControlMode,
+			permissionMode?: AITab['permissionMode']
 		) => {
 			try {
 				// Get agent definition to get correct command
 				const agent = await (window as any).maestro.agents.get(agentId);
 				if (!agent) {
 					logger.error(`Agent not found: ${agentId}`);
+					return;
+				}
+				// Duplication must not turn an unsupported restricted mode into full access.
+				if (
+					(permissionMode === 'standard' && !agent.capabilities?.supportsStandardPermissionMode) ||
+					(permissionMode === 'readonly' && !agent.capabilities?.supportsReadOnlyMode)
+				) {
+					notifyToast({
+						type: 'error',
+						title: 'Agent Creation Failed',
+						message: `${getAgentDisplayName(agentId)} does not support ${getPermissionModeLabel(permissionMode, agentId)} permissions in Maestro. Choose a supported permission mode before creating this agent.`,
+					});
 					return;
 				}
 				const currentSessions = useSessionStore.getState().sessions;
@@ -225,74 +252,26 @@ export function useSessionCrud(deps: UseSessionCrudDeps): UseSessionCrudReturn {
 				}
 
 				const currentDefaults = useSettingsStore.getState();
-				const initialTabId = generateId();
-				const initialTab: AITab = {
-					id: initialTabId,
-					agentSessionId: null,
-					name: null,
-					starred: false,
-					logs: [],
-					inputValue: '',
-					stagedImages: [],
-					createdAt: Date.now(),
-					state: 'idle',
-					saveToHistory: currentDefaults.defaultSaveToHistory,
-					showThinking: currentDefaults.defaultShowThinking,
-				};
-
 				const newSession: Session = {
-					id: newId,
-					name,
+					...buildNewAgentRecord(
+						{
+							id: newId,
+							name,
+							toolType: agentId,
+							cwd: workingDir,
+							groupId,
+							saveToHistory: currentDefaults.defaultSaveToHistory,
+							showThinking: currentDefaults.defaultShowThinking,
+						},
+						{ generateId }
+					),
 					toolType: agentId as ToolType,
-					state: 'idle',
-					cwd: workingDir,
-					fullPath: workingDir,
-					projectRoot: workingDir,
 					additionalDirectories,
-					createdAt: Date.now(),
 					isGitRepo,
 					gitBranches,
 					gitTags,
 					gitRefsCacheTime,
-					aiLogs: [],
-					shellLogs: [
-						{
-							id: generateId(),
-							timestamp: Date.now(),
-							source: 'system',
-							text: 'Shell Session Ready.',
-						},
-					],
-					workLog: [],
-					contextUsage: 0,
-					inputMode: agentId === 'terminal' ? 'terminal' : 'ai',
 					aiPid,
-					terminalPid: 0,
-					port: 3000 + Math.floor(Math.random() * 100),
-					isLive: false,
-					changedFiles: [],
-					fileTree: [],
-					fileExplorerExpanded: [],
-					fileExplorerScrollPos: 0,
-					fileTreeAutoRefreshInterval: 180,
-					shellCwd: workingDir,
-					aiCommandHistory: [],
-					shellCommandHistory: [],
-					executionQueue: [],
-					activeTimeMs: 0,
-					aiTabs: [initialTab],
-					activeTabId: initialTabId,
-					closedTabHistory: [],
-					filePreviewTabs: [],
-					activeFileTabId: null,
-					browserTabs: [],
-					activeBrowserTabId: null,
-					terminalTabs: [],
-					activeTerminalTabId: null,
-					unifiedTabOrder: [{ type: 'ai' as const, id: initialTabId }],
-					unifiedClosedTabHistory: [],
-					tabGroups: [],
-					activeGroupId: null,
 					nudgeMessage,
 					newSessionMessage,
 					customPath,
@@ -303,8 +282,6 @@ export function useSessionCrud(deps: UseSessionCrudDeps): UseSessionCrudReturn {
 					customProviderPath,
 					customEffort: customEffort?.trim() || undefined,
 					sessionSshRemoteConfig,
-					groupId,
-					autoRunFolderPath: `${workingDir}/${PLAYBOOKS_DIR}`,
 					enableMaestroP,
 					maestroPPath,
 					maestroPMode,
@@ -317,16 +294,32 @@ export function useSessionCrud(deps: UseSessionCrudDeps): UseSessionCrudReturn {
 					// value already means off and storing `false` on every non-Codex
 					// agent would be noise in every session record.
 					codexAutoResetOnExhaustion: codexAutoResetOnExhaustion === true ? true : undefined,
-					claudeInteractive:
-						agentId === 'claude-code' ? { mode: 'api', modeReason: 'auto' } : undefined,
+					// An explicit choice is stored as given, exec included: an absent value now
+					// means the default (app-server), so `exec` must not be dropped here.
+					codexTransport: isCodexTransport(codexTransport) ? codexTransport : undefined,
+					harnessControlMode: harnessControlMode === 'native' ? 'native' : undefined,
+					claudeInteractive: newAgentClaudeInteractive(agentId),
 				};
+				if (permissionMode !== undefined) {
+					newSession.aiTabs = newSession.aiTabs.map((tab) => ({
+						...tab,
+						...permissionModeFields(permissionMode),
+					}));
+				}
 
 				setSessions((prev) => [...prev, newSession]);
 				setActiveSessionId(newId);
+				// The first spawn reads its routing (Codex transport, Claude token mode)
+				// from the persisted record, so do not leave the new agent sitting in a
+				// debounce that any streaming agent keeps re-arming.
+				setTimeout(() => flushSessionPersistence(), 0);
 				// Claim the agent for THIS window before any process spawns, so a
 				// secondary window surfaces it immediately and the primary's catch-all
 				// never flashes it. No-op in the primary window / outside a WindowProvider.
 				void registerNewSession?.(newId);
+				// Publish membership immediately: output from another agent can keep
+				// resetting the debounce, leaving this agent without a host owner.
+				flushSessionPersistence();
 				(window as any).maestro.stats.recordSessionCreated({
 					sessionId: newId,
 					agentType: agentId,
@@ -342,7 +335,14 @@ export function useSessionCrud(deps: UseSessionCrudDeps): UseSessionCrudReturn {
 				logger.error('Failed to create session:', undefined, error);
 			}
 		},
-		[setSessions, setActiveSessionId, setActiveFocus, inputRef, registerNewSession]
+		[
+			setSessions,
+			setActiveSessionId,
+			setActiveFocus,
+			inputRef,
+			registerNewSession,
+			flushSessionPersistence,
+		]
 	);
 
 	// ========================================================================
@@ -375,7 +375,7 @@ export function useSessionCrud(deps: UseSessionCrudDeps): UseSessionCrudReturn {
 				async () => {
 					for (const session of groupSessions) {
 						try {
-							await (window as any).maestro.process.kill(`${session.id}-ai`);
+							await killAgentAiProcesses(session.id);
 						} catch (error) {
 							logger.error('Failed to kill AI process:', undefined, error);
 						}
@@ -531,14 +531,7 @@ export function useSessionCrud(deps: UseSessionCrudDeps): UseSessionCrudReturn {
 	const handleGroupCreated = useCallback(
 		(groupId: string) => {
 			if (pendingMoveToGroupSessionId) {
-				setSessions((prev) =>
-					prev.map((s) => {
-						if (s.id === pendingMoveToGroupSessionId) return { ...s, groupId };
-						// Also update worktree children to keep groupId in sync
-						if (s.parentSessionId === pendingMoveToGroupSessionId) return { ...s, groupId };
-						return s;
-					})
-				);
+				setSessions((prev) => withAgentInGroup(prev, pendingMoveToGroupSessionId, groupId));
 				setPendingMoveToGroupSessionId(null);
 			}
 		},

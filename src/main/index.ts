@@ -1,16 +1,48 @@
+import { createPluginSessionLifecycle } from './plugins/plugin-session-lifecycle';
+import type { ConfirmQueueItem, ReleaseQueueItem } from './stores/queue-item-receipt';
+import { flushPendingSessionWrites } from './stores/instances';
+import { RelayConversations } from './plugins/relay-conversations';
+import {
+	broadcastSessionLifecycle,
+	setSessionLifecycleRecipientFilter,
+} from './ipc/handlers/persistence';
+import { transcriptMessagesToLogEntries, stripSynopsisTurns } from '../shared/transcriptMessages';
+import { canonicalJson } from '../shared/canonicalJson';
+import { realpathSync, lstatSync } from 'fs';
+import { PluginAuthorityError } from './plugins/plugin-authority';
+import { PluginPrivateState } from './plugins/plugin-private-state';
+import { PluginTlsHost } from './plugins/plugin-tls';
+import { PluginCueEvents } from './plugins/plugin-cue-events';
+import { CueReceiptStore } from './cue/cue-receipt-store';
+import { PluginPrimitives } from './plugins/plugin-primitives';
+import { createRelayMailReader } from './plugins/relay-mail/reader';
+import { PluginConfirmationWindows } from './plugins/plugin-confirmation-window';
+import { configurePluginCueHost } from './cue/triggers/cue-plugin-trigger-source';
+import {
+	authenticatedPluginReceiptBaseline,
+	checkpointPluginEventReceipts,
+	purgePluginEventReceipts,
+} from './cue/cue-db';
+import {
+	getPluginRunProofProtectedPaths,
+	pluginToolRunIdentity,
+} from './plugins/plugin-tool-run-identity';
+import { hostCallerRuns } from './agent-run/caller-identity';
 import {
 	app,
 	BrowserWindow,
 	powerMonitor,
 	protocol,
 	safeStorage,
-	shell,
 	ipcMain,
+	dialog,
 	type OpenExternalOptions,
 	type IpcMainInvokeEvent,
 } from 'electron';
 import { isMacOS } from '../shared/platformDetection';
-import { installApplicationMenu } from './app-menu';
+import { DURATION_MS } from '../shared/duration';
+import { installApplicationMenu, setMenuEncoreFeatures, setMenuWindowCycler } from './app-menu';
+import { attachWindowCycleShortcut, cycleWindows, type WindowCycleDirection } from './window-cycle';
 import path from 'path';
 import os from 'os';
 import crypto from 'crypto';
@@ -21,10 +53,13 @@ import { readFile } from 'fs/promises';
 // Sentry is imported dynamically below to avoid module-load-time access to electron.app
 // which causes "Cannot read properties of undefined (reading 'getAppPath')" errors
 import { ProcessManager } from './process-manager';
+import { isRetiredOnRendererCrash } from './process-manager/utils/rendererCrashCleanup';
 import { WebServer } from './web-server';
 import { AgentDetector } from './agents';
-import { createAgentConfigLookup } from './agents/agent-config-lookup';
+import { createAgentConfigLookup, customPathsFromAgentConfigs } from './agents/agent-config-lookup';
 import { shouldDropSentryEvent } from '../shared/sentryFilters';
+import { sentryUserForInstallation } from '../shared/sentryContext';
+import { v8OomFingerprint } from '../shared/sentryGrouping';
 import { getBuildProvenance } from './utils/build-provenance';
 import {
 	initGlobalHotkey,
@@ -32,12 +67,36 @@ import {
 	disposeGlobalHotkey,
 } from './global-hotkey-manager';
 import { CueEngine } from './cue/cue-engine';
+import { hostVisibleProjectRoot } from '../shared/hostVisibleProjectRoot';
+import type { SshRemoteConfig } from '../shared/types';
+import { getCueSubscriptionTriggerStats } from './cue/cue-db';
 import { createCueSupervisorHooks } from './cue/cue-first-party';
+import { nativeCurrentTurns } from './pianola/current-turn';
 import { PianolaSupervisor } from './pianola/pianola-supervisor';
 import { PianolaRelearnScheduler } from './pianola/pianola-relearn-scheduler';
+import type { PianolaMemoryHost } from './pianola/memory-host';
 import { createPianolaLifecycle } from './pianola/pianola-lifecycle';
+import {
+	getComputerHistoryService,
+	createComputerHistorySupervisorHooks,
+} from './computer-history';
+import { createComputerHistoryForApp } from './computer-history/bootstrap';
+import { getMaestroRunService } from './maestro-run';
+import { createMaestroRunForApp } from './maestro-run/bootstrap';
+import { createDataviewSupervisorHooks } from './dataview/dataview-service';
+import {
+	getPeerMirrorService,
+	noteHostedAgentsChanged,
+	onMirrorPush,
+	startFederationWhileHosting,
+} from './federation';
+import { hostingSettingOf, settleHostingAfterExternalChange } from './federation/hosting-gate';
 import { execFile } from 'child_process';
 import { PluginManager } from './plugins/plugin-manager';
+import { PluginToolRunProofFiles } from './plugins/plugin-tool-run-proof-file';
+import { getRecord, type PluginRecord } from '../shared/plugins/plugin-registry';
+import { isValidAgentId } from '../shared/agentIds';
+import { RELAY_PLUGIN_ID } from '../shared/plugins/relay-identity';
 import { resolveTrustedKeys } from '../shared/plugins/publisher-keys';
 import { seedBundledPlugins } from './plugins/bundled-plugins';
 import { SpawnBinaryRegistry } from './plugins/spawn-binary-registry';
@@ -47,7 +106,13 @@ import { PermissionBroker } from './plugins/permission-broker';
 import { PluginSandboxHost } from './plugins/plugin-sandbox-host';
 import { PluginBackgroundSupervisor } from './plugins/plugin-background-supervisor';
 import { PluginGroupingRegistry } from './plugins/plugin-grouping-registry';
-import { setActivePluginManager } from './plugins/plugin-manager-singleton';
+import {
+	getActivePluginManager,
+	setActivePluginManager,
+	stopActivePluginManager,
+	setHeadlessAgentRunner,
+	type HeadlessAgentRunner,
+} from './plugins/plugin-manager-singleton';
 import { PluginSchedulerHost } from './plugins/plugin-scheduler-host';
 import {
 	buildHostCallHandlers,
@@ -59,12 +124,17 @@ import { createCadenzaDelivery, registerCadenzaIpcHandlers } from './cadenza-bri
 import { createPluginHostViewBridge } from './plugin-host-view-bridge';
 import { ActionGuard } from './plugins/action-guard';
 import { PluginKvStore } from './plugins/plugin-kv-store';
+import { PluginAgentSessionBindings } from './plugins/plugin-agent-session-bindings';
+import { setClaudeSessionOrigin } from './storage/claude-session-origins';
+import { getProviderProfileConfig } from '../shared/providerProfiles';
+import { getSessionStorage } from './agents';
 import { PluginEventBusImpl } from './plugins/plugin-event-bus';
 import { createEgressGuard } from './plugins/net-egress-guard';
 // [UiCommandeer] WS-ui-command host bridge (see runUiCommand wiring below).
 import { createRunUiCommand } from './plugins/run-ui-command';
 import {
 	isPermitted,
+	type PluginCapability,
 	isPermittedUnattended,
 	describeCapability,
 	capabilityRisk,
@@ -72,6 +142,7 @@ import {
 	isHighRiskActCapability,
 	describeUnattendedConsent,
 	isValidAllowlistMember,
+	parseAllowlistScope,
 } from '../shared/plugins/permissions';
 import {
 	createAuthorizationStore,
@@ -83,10 +154,9 @@ import {
 	FirstPartyPluginBridge,
 	createFirstPartyGrantMinter,
 	setFirstPartyBridges,
-	type FirstPartySupervisorHooks,
 } from './plugins/first-party-bridge';
 import { FIRST_PARTY_PLUGINS, type FirstPartyEncoreFlag } from '../shared/plugins/first-party';
-import { pluginIdentity } from './plugins/plugin-identity';
+import { scanPluginFiles } from './plugins/plugin-scan';
 import { PLUGIN_ID_PATTERN } from '../shared/plugins/plugin-manifest';
 import { ConsentNonceRegistry, ConsentMinter } from './plugins/consent-minter';
 import {
@@ -97,21 +167,50 @@ import {
 } from './plugins/consent-window';
 import { configureCueTelemetry } from './cue/cue-telemetry';
 import { executeCuePrompt, stopCueRun } from './cue/cue-executor';
+import { beginCueRunCapture, recordCommandLineRuns } from './cot-export/runtime';
 import { executeCueShell } from './cue/cue-shell-executor';
-import { executeCueCli } from './cue/cue-cli-executor';
+import { executeCueCli, resolveMaestroCliScriptPath } from './cue/cue-cli-executor';
+import { spawnAgent } from '../cli/services/agent-spawner';
+import { prepareMaestroSystemPromptCli } from '../cli/services/system-prompt';
+import { getSessionIdsBusyWithCli } from '../shared/cli-activity';
+import { isAgentBusy } from './utils/agent-busy';
+import {
+	getHeadlessAgentActivity,
+	onHeadlessAgentActivityChange,
+} from './utils/headless-agent-activity';
+import { createPluginHeadlessAgentRunner } from './plugins/plugin-headless-agent-runner';
+import { generateTabName } from './ipc/handlers/tabNaming';
+import type { SessionInfo } from '../shared/types';
 import { executeCueNotify } from './cue/cue-notify-executor';
+import { executeCueAutoRun } from './cue/cue-autorun-executor';
+import { launchCueAutoRun } from './cue-autorun-launcher';
 import { reportCueAuthFailure } from './cue/cue-auth-detector';
+import type { ToolType } from '../shared/types';
+import {
+	executeCueRunAction,
+	type CueRunActionDeps,
+	type CueRunSessionRecord,
+} from './cue/cue-run-router';
 import { setSusFactorNotifier } from './cue/cue-susfactor';
 import { emitCueNotifyToast } from './cue/cue-notify-bridge';
-import { getAgentDisplayName } from '../shared/agentMetadata';
+import { failureStreakToast } from './cue/cue-failure-streak';
 import { logger } from './utils/logger';
+import { openExternalUrl } from './utils/open-local-path';
 import { tunnelManager } from './tunnel-manager';
 import { powerManager } from './power-manager';
 import { getHistoryManager } from './history-manager';
 import { initDispatchCallbacks } from './dispatch-callbacks';
+import { AUTORUN_DELEGATION_CHANNEL } from '../shared/autoRunDelegation';
 import { MAX_ENTRIES_PER_SESSION } from '../shared/history';
 import { DEFAULT_CUE_HISTORY_RETENTION_DAYS } from '../shared/cue/retention';
-import { resolveEncoreFeatures } from '../shared/encoreFeatureDefaults';
+import {
+	isEncoreFeatureEnabled,
+	requireEncoreFeature,
+	resolveEncoreFeatures,
+} from '../shared/encoreFeatureDefaults';
+import { createEncoreFeatureLifecycle, type EncoreServiceHooks } from './encore-feature-lifecycle';
+import { startCoworkingService, stopCoworkingService } from './coworking/coworking-lifecycle';
+import { opencodeServerManager } from './opencode-server/OpencodeServerManager';
 import {
 	initializeStores,
 	getEarlySettings,
@@ -123,23 +222,31 @@ import {
 	getWindowStateStore,
 	getClaudeSessionOriginsStore,
 	getAgentSessionOriginsStore,
+	getSshRemoteById,
+	getLiveSessions,
 } from './stores';
 import { runSettingsMigrations } from './stores/migrations';
 import { migrateClaudeSessionNamesFromHistory } from './stores/migrations/claude-session-names-backfill';
 import {
 	ensureCliServer,
+	flushRemoteCopyWriteBack,
+	pendingRemoteCopyWrites,
 	startCliDiscoveryWatchdog,
 	stopCliDiscoveryWatchdog,
-	cleanupAllGroomingSessions,
-	getActiveGroomingSessionCount,
 } from './ipc/handlers';
 import { setupIpcHandlers } from './ipc/bootstrap';
 import { stopCoworkingBridge } from './coworking/coworking-bridge';
 import { initializeStatsDB, closeStatsDB } from './stats';
 import { createSshRemoteStoreAdapter } from './utils/ssh-remote-resolver';
 import { stopSessionCleanup } from './group-chat/group-chat-moderator';
+import { addParticipantByAgentId } from './group-chat/group-chat-router';
 import { initializePrompts, getPrompt, savePrompt } from './prompt-manager';
-import { captureException } from './utils/sentry';
+import {
+	captureException,
+	attachSentryScopeTags,
+	noteSentryAgentInventory,
+	noteSentryWorkReasons,
+} from './utils/sentry';
 import {
 	resolveToFilePath,
 	configureImageStore,
@@ -151,7 +258,8 @@ import { createConcertoHtmlResponse } from './concerto-html';
 import { MEDIA_SCHEME } from '../shared/mediaTypes';
 import { handleMediaStreamRequest } from './media/media-stream';
 import { closeAllParquetFiles } from './parquet/parquet-file';
-import { DEMO_MODE, DEMO_DATA_PATH } from './constants';
+import { closeAllSqliteDatabases } from './sqlite/sqlite-database';
+import { DEMO_MODE, DEMO_DATA_PATH, DEMO_SHOW_INACTIVE, resolveSharedDataPath } from './constants';
 // initAutoUpdater is now used by window-manager.ts (Phase 4 refactoring)
 import { checkWslEnvironment } from './utils/wslDetector';
 import { setupDeepLinkHandling, flushPendingDeepLink } from './deep-links';
@@ -160,8 +268,12 @@ import { wireProcessListeners } from './process-listeners-wiring';
 // Phase 2 refactoring - dependency injection
 import { createSafeSend, isWebContentsAvailable } from './utils/safe-send';
 import { capabilitySnapshots, createSnapshotBroadcaster } from './agents/capability-snapshot';
+import { discoverAgentModels, setModelsRefreshedBroadcaster } from './agents/model-discovery';
 import { createWebServerFactory } from './web-server/web-server-factory';
+import { registerBrowserRelayHandlers } from './browser/browser-relay';
+import { isHostBrowserPageWindow } from './browser/browser-pages';
 import type { DebugPackageDependencies } from './debug-package';
+import { requestAutoRunSnapshots } from './debug-package/autorun-snapshots';
 // Phase 4 refactoring - app lifecycle
 import {
 	setupGlobalErrorHandlers,
@@ -170,16 +282,32 @@ import {
 	createWindowManager,
 	createQuitHandler,
 	closeCadenzaHudWindow,
+	claimDataDirForDesktop,
 	type QuitHandler,
 } from './app-lifecycle';
 // Multi-window registry (single source of truth for window<->session ownership)
 import { WindowRegistry } from './window-registry';
+import { createQuickChatController, closeQuickChatWindow } from './quick-chat';
+import {
+	createFloatingWidgetWindow,
+	type FloatingWidgetController,
+} from './floating-widgets/floating-widget-window';
+import { createFloatingWidgetRelay } from './floating-widgets/floating-widget-relay';
+import { restoreMediaWindowAtLaunch } from './floating-widgets/media-window-launch';
+import {
+	FLOATING_WIDGET_IDS,
+	FLOATING_WIDGET_SPECS,
+	type FloatingWidgetId,
+} from '../shared/floatingWidgets';
 // Multi-window startup restore: turn the persisted MultiWindowState back into
 // window-creation specs (pruning agents that no longer exist).
 import { planWindowRestore, pickFocusWindowSpec } from './window-state-persistence';
 import type { WindowState as SharedWindowState } from '../shared/window-types';
 import { setupAgentRunCapture } from './agent-run/setup-capture-listener';
 import { setAgentRunSink } from './agent-run/broadcast';
+import { configureSshReachability, forgetHostPeer, noteHostConnection } from './ssh-reachability';
+import { HOSTED_AGENTS_SETTING, readLiftedTo } from '../shared/maestro-lib/agents/lift-pointer';
+import { sshRemoteManager } from './ssh-remote-manager';
 import { startAgentRunStoreWatcher } from './agent-run/store-watcher';
 import { setupAgentRunRecovery } from './agent-run/setup-recovery';
 import { createTimeZoneWatcher } from './utils/timezone-watcher';
@@ -197,8 +325,8 @@ import { setSnapshot as setClaudeUsageSnapshot } from './stores/claudeUsageStore
 import { rememberQuotaAccounts } from './stores/quotaAccountsStore';
 import { getMaestroPBinPath, runStartupUsageSampling } from './agents/claude-usage-startup';
 import { UsageRefreshScheduler } from './agents/usage-refresh-scheduler';
+import { ClaudeTuiCanary, setClaudeTuiCanary } from './agents/claude-tui-canary';
 import type { ProcessConfig as ProcessSpawnConfig } from './process-manager/types';
-import type { TemplateContext } from '../shared/templateVariables';
 
 // ============================================================================
 // Data Directory Configuration (MUST happen before any Store initialization)
@@ -259,8 +387,9 @@ const IMAGE_SCHEME = 'maestro-image';
 }
 
 // Capture the production data path before any modification
-// Used for stores that should be shared between dev and prod (e.g., agent configs)
-const productionDataPath = app.getPath('userData');
+// Used for stores that should be shared between dev and prod (e.g., agent configs).
+// A demo profile shares nothing: see resolveSharedDataPath.
+const productionDataPath = resolveSharedDataPath(app.getPath('userData'));
 
 // Demo mode: use a separate data directory for fresh demos
 if (DEMO_MODE) {
@@ -284,6 +413,24 @@ if (isDevelopment && !DEMO_MODE && !process.env.USE_PROD_DATA) {
 // in the same data directory the app actually uses. Without this, dev and prod
 // would clobber each other's cli-server.json at the hardcoded platform default.
 process.env.MAESTRO_USER_DATA = app.getPath('userData');
+
+// Take the data directory before any store is written. A headless runtime (a TUI
+// hosting in process, or a detached host) is the only writer while it runs; the
+// desktop loading its stores on top of one would overwrite its changes (CO-5).
+// Store setup below writes at module load, so this has to come first.
+const dataDirClaim = claimDataDirForDesktop(app.getPath('userData'), {
+	onLost: (reason) => logger.warn(`Data directory lock lost: ${reason}`, 'DataDirGuard'),
+});
+if (dataDirClaim.outcome === 'blocked') {
+	// showErrorBox is safe before the app is ready.
+	dialog.showErrorBox(dataDirClaim.title, dataDirClaim.message);
+	app.exit(0);
+	// app.exit() is not guaranteed to stop this module before the store setup below.
+	process.exit(0);
+} else if (dataDirClaim.outcome === 'proceed') {
+	logger.info(`Data directory lock not taken: ${dataDirClaim.reason}`, 'DataDirGuard');
+}
+const releaseDataDirLock = dataDirClaim.outcome === 'claimed' ? dataDirClaim.release : undefined;
 
 // ============================================================================
 // Store Initialization (after userData path is configured)
@@ -312,6 +459,7 @@ if (disableGpuAcceleration) {
 // Generate installation ID on first run (one-time generation)
 // This creates a unique identifier per Maestro installation for telemetry differentiation
 const store = getSettingsStore();
+nativeCurrentTurns.setEnabled(resolveEncoreFeatures(store.get('encoreFeatures')).pianola);
 let installationId = store.get('installationId');
 // An installationId already on disk means this settings store existed before
 // this boot, i.e. the app has launched before. Record that once, permanently -
@@ -337,6 +485,11 @@ const wakatimeManager = new WakaTimeManager(store, app.getVersion());
 // this instance's debounce and CLI-install state instead of making its own.
 setWakaTimeManager(wakatimeManager);
 const maestroCliManager = new MaestroCliManager();
+
+// Repair an AppImage-installed shim when an update renamed the AppImage, or
+// when an older build recorded a /tmp/.mount_* path that is gone. Fire and
+// forget: the shim is marker-guarded, and a failed repair must not block startup.
+void maestroCliManager.healAppImageShim();
 
 // Auto-install WakaTime CLI on startup if enabled
 if (store.get('wakatimeEnabled', false)) {
@@ -370,9 +523,32 @@ if (crashReportingEnabled && !isDevelopment && !buildProvenance.sentryDsn) {
 if (crashReportingEnabled && !isDevelopment && buildProvenance.sentryDsn) {
 	const sentryDsn = buildProvenance.sentryDsn;
 	import('@sentry/electron/main')
-		.then(({ init, setTag, IPCMode }) => {
+		.then(({ init, setTags, IPCMode }) => {
+			const version = app.getVersion();
 			init({
 				dsn: sentryDsn,
+				// Identify the install (a random GUID, never anything about the person)
+				// on the scope from the first event, rather than tagging it after init.
+				// `user.id` is what Sentry's Users column, "users affected" alert
+				// conditions, and crash-free-user rates count; without it every issue
+				// read "Users 0". The tags ride `initialScope` for the same reason: an
+				// event captured before the post-init `setTag` calls ran used to miss
+				// them, and a minidump found on the next launch reads this persisted
+				// scope.
+				initialScope: {
+					user: sentryUserForInstallation(installationId),
+					tags: {
+						installationId,
+						// Release channel (rc vs stable): RC builds use a -RC suffix
+						// (e.g., 0.16.1-RC), stable builds use plain semver.
+						channel: version.includes('-RC') ? 'rc' : 'stable',
+						// Distinguish our own release builds from a fork that supplied its
+						// own DSN. Only official builds should ever reach the
+						// smash-labs/maestro project, so an `unofficial` event there means
+						// the provenance gate has a hole in it.
+						build: buildProvenance.official ? 'official' : 'unofficial',
+					},
+				},
 				// Set release version for better debugging
 				release: app.getVersion(),
 				// Use Classic IPC mode to avoid "sentry-ipc:// URL scheme not supported" errors
@@ -399,19 +575,20 @@ if (crashReportingEnabled && !isDevelopment && buildProvenance.sentryDsn) {
 						delete event.user.ip_address;
 						delete event.user.email;
 					}
+					// One issue per process type for V8 OOMs, not one per failing
+					// allocation site. See src/shared/sentryGrouping.ts. The tag lets one
+					// search find every OOM across those per-process issues.
+					const oomFingerprint = v8OomFingerprint(event);
+					if (oomFingerprint) {
+						event.fingerprint = oomFingerprint;
+						event.tags = { ...event.tags, 'native.crash': 'v8-oom' };
+					}
 					return event;
 				},
 			});
-			// Add installation ID to Sentry for error correlation across installations
-			setTag('installationId', installationId);
-			// Tag release channel (rc vs stable) based on version string
-			// RC builds use -RC suffix (e.g., 0.16.1-RC), stable builds use plain semver
-			const version = app.getVersion();
-			setTag('channel', version.includes('-RC') ? 'rc' : 'stable');
-			// Distinguish our own release builds from a fork that supplied its own DSN.
-			// Only official builds should ever reach the smash-labs/maestro project, so an
-			// `unofficial` event there means the provenance gate has a hole in it.
-			setTag('build', buildProvenance.official ? 'official' : 'unofficial');
+			// Auto Run / agent context recorded before Sentry finished loading, and
+			// every change after it (see setSentryScopeTags).
+			attachSentryScopeTags({ setTags });
 
 			// Start memory monitoring for crash diagnostics (MAESTRO-5A/4Y)
 			// Records breadcrumbs with memory state every minute, warns above 1GB heap
@@ -422,6 +599,18 @@ if (crashReportingEnabled && !isDevelopment && buildProvenance.sentryDsn) {
 				.catch((err) => {
 					logger.warn('Failed to start memory monitoring', 'Startup', { error: String(err) });
 				});
+			// Tag the scope with the main heap so a main-process OOM minidump says
+			// how much it was carrying when it died (#1862). Agent and Auto Run
+			// counts are written on change instead (see setSentryScopeTags).
+			import('./utils/heap-guard')
+				.then(({ startCrashContextSampling }) => {
+					startCrashContextSampling();
+				})
+				.catch((err) => {
+					logger.warn('Failed to start crash context sampling', 'Startup', {
+						error: String(err),
+					});
+				});
 		})
 		.catch((err) => {
 			logger.warn('Failed to initialize Sentry', 'Startup', { error: String(err) });
@@ -431,6 +620,17 @@ if (crashReportingEnabled && !isDevelopment && buildProvenance.sentryDsn) {
 // Create local references to stores for use throughout this module
 // These are convenience variables - the actual stores are managed by ./stores module
 const sessionsStore = getSessionsStore();
+
+// Crash-report context: which agent types are configured and what background
+// work is in flight. Both are only counts and agent TYPE ids (never names,
+// paths, or prompts) and are pushed to the Sentry scope only when they change,
+// so an event costs nothing extra. The inventory is refreshed by the sessions
+// persistence handlers; the work context follows the power manager's block
+// reasons, which every Auto Run, agent turn, Cue run, and group chat round
+// registers whether or not sleep prevention is enabled.
+noteSentryAgentInventory(sessionsStore.get('sessions', []));
+noteSentryWorkReasons(powerManager.getStatus().reasons);
+powerManager.onReasonsChanged(noteSentryWorkReasons);
 const groupsStore = getGroupsStore();
 const agentConfigsStore = getAgentConfigsStore();
 const agentCapabilitiesStore = getAgentCapabilitiesStore();
@@ -452,18 +652,24 @@ let agentDetector: AgentDetector | null = null;
 let cueEngine: CueEngine | null = null;
 let pianolaSupervisor: PianolaSupervisor | null = null;
 let pianolaRelearnScheduler: PianolaRelearnScheduler | null = null;
+let pianolaMemoryHost: PianolaMemoryHost | null = null;
 let pluginManager: PluginManager | null = null;
+let pluginStartupToken: object = {};
 let pluginScheduler: PluginSchedulerHost | null = null;
 let pluginSandboxHost: PluginSandboxHost | null = null;
 let pluginGroupingRegistry: PluginGroupingRegistry | null = null;
 let pluginBackgroundSupervisor: PluginBackgroundSupervisor | null = null;
 let pluginAuthStore: AuthorizationStore | null = null;
 let pluginEventBus: PluginEventBusImpl | null = null;
+// Host-only receipt implementation, assigned during IPC bootstrap.
+let releaseQueueItemInPersistence: ReleaseQueueItem | null = null;
+let confirmQueueItemInPersistence: ConfirmQueueItem | null = null;
 // Set by registerPersistenceHandlers (in setupIpcHandlers). Lets the plugin
 // focus verbs record into the persistence layer's `session.activated` dedupe so
 // the two emit paths never desync. Null before IPC setup / when unavailable.
 let noteSessionActivatedInPersistence: ((sessionId: string) => void) | null = null;
 let usageRefreshScheduler: UsageRefreshScheduler | null = null;
+let claudeTuiCanary: ClaudeTuiCanary | null = null;
 let interactiveReplayController: InteractiveReplayController<ProcessSpawnConfig> | null = null;
 
 // Create safeSend with dependency injection (Phase 2 refactoring).
@@ -475,6 +681,49 @@ const safeSend = createSafeSend(() => BrowserWindow.getAllWindows());
 // Hydrate capability snapshots from disk and wire IPC broadcaster so the
 // renderer status pills update live as detection / spawn-error events fire.
 capabilitySnapshots.init(agentCapabilitiesStore, createSnapshotBroadcaster(safeSend));
+
+// A forced model discovery pushes the fresh list to every open model picker.
+setModelsRefreshedBroadcaster(safeSend);
+
+/**
+ * Whether an agent on this machine runs on the Maestro host behind `peerId` (a hosted agent, with
+ * hosted agents on). The one predicate the host outage and the mirror's redial pace both read.
+ */
+const hostsAgentsOn = (peerId: string): boolean => {
+	// The Federation gate's own rule: on only with the default-off migration's marker written.
+	if (!hostingSettingOf(store).isOn()) return false;
+	const sessions = sessionsStore.get('sessions', []) as Array<{ liftedTo?: unknown }>;
+	return sessions.some((session) => readLiftedTo(session?.liftedTo)?.peer === peerId);
+};
+
+// One dialog per unreachable SSH remote, in every window and web client, fed by
+// every path that runs ssh (agent turns, remote-fs, remote git, shell commands).
+configureSshReachability({
+	resolveRemote: getSshRemoteById,
+	probe: (remote) => sshRemoteManager.probeReachability(remote),
+	emit: (event) => safeSend('ssh-remote:reachability', event),
+	hasLiveTransport: (remoteId) => getPeerMirrorService()?.isRemoteConnected(remoteId) ?? false,
+	// A hosted agent's host that stops answering is an outage of its remote, told through the
+	// same dialog. Only a host one of this machine's agents runs on counts.
+	hostsAgents: hostsAgentsOn,
+	reconnectHost: async (remoteId) => {
+		const result = await getPeerMirrorService()?.reconnectRemote(remoteId);
+		return result?.ok ?? false;
+	},
+});
+onMirrorPush(({ peerId, event }) => {
+	if (event.type === 'peer.state') {
+		noteHostConnection({
+			remoteId: event.peer.remoteId,
+			peerId: event.peer.peerId,
+			name: event.peer.name,
+			connection: event.peer.connection,
+			...(event.peer.error ? { error: event.peer.error } : {}),
+		});
+	} else if (event.type === 'peer.removed') {
+		forgetHostPeer(peerId);
+	}
+});
 
 // Create CLI activity watcher with dependency injection (Phase 4 refactoring)
 const cliWatcher = createCliWatcher({
@@ -527,6 +776,23 @@ const settingsWatcher = createSettingsWatcher({
 		// clear is unconditional because the previous value is not available
 		// here, and the only cost of an unnecessary one is a single `which`.
 		clearGhCache();
+		// `maestro-cli settings set federationHostedAgents ...` writes the file directly: start or
+		// stop Federation now, not at the next launch.
+		settleHostingAfterExternalChange();
+	},
+	onAgentConfigsChangedExternally: () => {
+		// A provider's custom binary set outside the Settings UI (maestro-cli
+		// `settings agent set <provider> customPath`) must reach the detector, or
+		// every spawn that takes `agent.path` keeps running the old binary until a
+		// restart. The Settings setter applies it the same way.
+		const customPaths = customPathsFromAgentConfigs(agentConfigsStore.get('configs', {}));
+		if (
+			agentDetector &&
+			canonicalJson(agentDetector.getCustomPaths()) !== canonicalJson(customPaths)
+		) {
+			agentDetector.setCustomPaths(customPaths);
+			logger.info('Reloaded custom agent paths after an outside change', 'SettingsWatcher');
+		}
 	},
 });
 
@@ -548,6 +814,16 @@ let quitHandler: QuitHandler | null = null;
 // the primary window registers itself as `isMain` when createWindow() runs on
 // app-ready, and secondary windows register via createSecondaryWindow.
 const windowRegistry = new WindowRegistry();
+// Agent lifecycle deltas go to app windows only: feature windows and offscreen
+// browser pages never mount the listener, and every send clones the payload.
+setSessionLifecycleRecipientFilter(
+	(window) => !isHostBrowserPageWindow(window) && !windowRegistry.isFeatureWindow(window)
+);
+const getWindowForSession = (sessionId: string): BrowserWindow | null => {
+	const ownerId = windowRegistry.getWindowForSession(sessionId);
+	const owner = ownerId ? windowRegistry.get(ownerId) : windowRegistry.getPrimary();
+	return owner?.browserWindow ?? mainWindow;
+};
 
 // Shared by the main window and the cadenza HUD window (which reuses the same
 // preload + renderer bundle, loaded with `?cadenzaHud`).
@@ -572,6 +848,7 @@ const windowManager = createWindowManager({
 	windowRegistry,
 	settingsStore: store,
 	getIsQuitting: () => quitHandler?.isQuitConfirmed() ?? false,
+	showInactive: DEMO_SHOW_INACTIVE,
 });
 
 // Deps shared by every cadenza HUD window operation (the HUD reuses the main
@@ -603,11 +880,26 @@ registerCadenzaIpcHandlers({ getMainWindow: () => mainWindow, settingsStore: sto
 // Disabling either side of the bridge purges any live views immediately. If both
 // are enabled after a flag change, re-sync static data without asking a renderer
 // read path to refresh plugin discovery.
+// (Stopping the community-plugin runtime when `plugins` turns off is the
+// plugins hook of the Encore lifecycle below.)
 store.onDidChange('encoreFeatures', (encoreFeatures) => {
-	if (encoreFeatures?.concerto !== true) closeCadenzaHudWindow();
-	if (encoreFeatures?.plugins !== true) {
-		pluginSandboxHost?.stopAll();
-		pluginGroupingRegistry?.clearAll();
+	nativeCurrentTurns.setEnabled(resolveEncoreFeatures(encoreFeatures).pianola);
+	pianolaMemoryHost?.reconcile();
+	if (!resolveEncoreFeatures(encoreFeatures).concerto) closeCadenzaHudWindow();
+	// A switched-off Throughput Gauge leaves no widget window behind.
+	if (!resolveEncoreFeatures(encoreFeatures).throughputGauge) {
+		floatingWidgetControllers['throughput-gauge'].close();
+	}
+	// Feature changes also invalidate cached settings guests, including changes
+	// made outside this renderer. Reads remain pure; do not refresh discovery.
+	try {
+		mainWindow?.webContents.send(
+			'plugins:changed',
+			undefined,
+			pluginManager?.getContributions().panels.map((panel) => panel.id) ?? []
+		);
+	} catch {
+		// Renderer may be gone during shutdown.
 	}
 	if (!arePluginHostViewsEnabled()) {
 		pluginHostViews.purgeAll();
@@ -616,9 +908,26 @@ store.onDidChange('encoreFeatures', (encoreFeatures) => {
 	pluginHostViews.sync();
 });
 
+// Every Encore Feature's background services follow its flag through ONE path:
+// this store change, which the Extensions toggle, `maestro-cli encore
+// enable|disable` (a plain set_setting that never reaches the first-party
+// bridge), and an external settings edit all produce. A flag that turns off
+// stops the feature's watchers, timers, sockets, and child processes; one that
+// turns on starts them. The hooks are bound at app-ready, where the services
+// exist, and are the same objects the first-party bridges hold. See
+// src/main/encore-feature-lifecycle.ts.
+const encoreLifecycle = createEncoreFeatureLifecycle({
+	onError: (flag, phase, error) => {
+		void captureException(error, { operation: `encore:${flag}:${phase}` });
+		logger.error(`Encore feature "${flag}" failed to ${phase}: ${String(error)}`, 'Encore');
+	},
+});
+store.onDidChange('encoreFeatures', (value) => encoreLifecycle.apply(value));
+
 // Collectors for a support (debug) package. One object shared by the debug and
 // feedback IPC handlers and the CLI bridge, so every path builds the same zip.
 // Getters resolve the live instances at package time, not whatever existed here.
+// The Auto Run section asks every app window, since each holds its own runs.
 const debugPackageDeps: DebugPackageDependencies = {
 	getAgentDetector: () => agentDetector,
 	getProcessManager: () => processManager,
@@ -627,23 +936,113 @@ const debugPackageDeps: DebugPackageDependencies = {
 	sessionsStore,
 	groupsStore,
 	bootstrapStore,
+	requestAutoRunSnapshots: () =>
+		requestAutoRunSnapshots(windowRegistry.getAppWindows(), {
+			ownerOf: (sessionId) => windowRegistry.getWindowForSession(sessionId),
+		}),
 };
+
+// The app window that owns an agent, falling back to the primary window.
+function resolveWindowForSession(sessionId: string): BrowserWindow | null {
+	const ownerId = windowRegistry.getWindowForSession(sessionId);
+	const owner = ownerId ? windowRegistry.get(ownerId) : windowRegistry.getPrimary();
+	return owner?.browserWindow ?? mainWindow;
+}
+
+// Quick Chat: the hotkey-summoned floating chat window. Its IPC handlers and
+// hotkey register at app-ready (see quickChatController.init below).
+const quickChatController = createQuickChatController({
+	settingsStore: store,
+	windowDeps: {
+		isDevelopment,
+		preloadPath,
+		rendererProductionUrl,
+		devServerUrl,
+		windowRegistry,
+		// Per-device, like every other window's bounds.
+		boundsStore: {
+			get: () => windowStateStore.get('quickChat'),
+			set: (bounds) => windowStateStore.set('quickChat', bounds),
+		},
+	},
+	getMainWindow: () => mainWindow,
+	getWindowForSession: resolveWindowForSession,
+});
+
+// Floating widgets: always-on-top desktop windows for the throughput gauge and
+// the media player (see Plans/floating-widgets.md). One controller per widget,
+// with the same window deps as Quick Chat; the relay carries state and commands
+// between each widget and the window that owns it. IPC registers at app-ready
+// (see floatingWidgetRelay.init below).
+const floatingWidgetControllers = Object.fromEntries(
+	FLOATING_WIDGET_IDS.map((id) => [
+		id,
+		createFloatingWidgetWindow(FLOATING_WIDGET_SPECS[id], {
+			isDevelopment,
+			preloadPath,
+			rendererProductionUrl,
+			devServerUrl,
+			windowRegistry,
+			// Per-device, like every other window's bounds.
+			boundsStore: {
+				get: () => windowStateStore.get('floatingWidgets')?.[id],
+				set: (bounds) =>
+					windowStateStore.set('floatingWidgets', {
+						...windowStateStore.get('floatingWidgets'),
+						[id]: bounds,
+					}),
+			},
+			// The gauge is an Encore Feature: while it is off, its window never exists.
+			isEnabled:
+				id === 'throughput-gauge'
+					? () => resolveEncoreFeatures(store.get('encoreFeatures')).throughputGauge
+					: undefined,
+		}),
+	])
+) as Record<FloatingWidgetId, FloatingWidgetController>;
+
+const floatingWidgetRelay = createFloatingWidgetRelay({
+	controllers: floatingWidgetControllers,
+	// The gauge's rate engine runs in the primary app window; the media player
+	// owns its media element in its own window.
+	getAuthorityWindow: (id) =>
+		id === 'throughput-gauge'
+			? (windowRegistry.getPrimary()?.browserWindow ?? mainWindow)
+			: floatingWidgetControllers[id].getWindow(),
+	getAllWindows: () => BrowserWindow.getAllWindows(),
+});
+
+function closeFloatingWidgetWindows(): void {
+	for (const controller of Object.values(floatingWidgetControllers)) controller.close();
+}
+
+// What a CLI or web caller is told when it asks a switched-off Cue to act.
+const CUE_DISABLED_MESSAGE =
+	'Maestro Cue is turned off. Run `maestro-cli encore enable cue` first.';
 
 // Create web server factory with dependency injection (Phase 2 refactoring)
 const createWebServer = createWebServerFactory({
+	releaseQueueItem: (...args) => {
+		if (!releaseQueueItemInPersistence)
+			return Promise.reject(new Error('DispatchQueueDrainUnavailable'));
+		return releaseQueueItemInPersistence(...args);
+	},
+	confirmQueueItem: (request) =>
+		confirmQueueItemInPersistence?.(request) ??
+		Promise.resolve({ durable: false, reason: 'store-unavailable' }),
 	settingsStore: store,
 	sessionsStore,
 	groupsStore,
 	getDebugPackageDeps: () => debugPackageDeps,
 	getMainWindow: () => mainWindow,
-	getWindowForSession: (sessionId: string) => {
-		const ownerId = windowRegistry.getWindowForSession(sessionId);
-		const owner = ownerId ? windowRegistry.get(ownerId) : windowRegistry.getPrimary();
-		return owner?.browserWindow ?? mainWindow;
-	},
+	getWindowForSession: resolveWindowForSession,
 	deliverCadenza,
 	getProcessManager: () => processManager,
+	// Cue writes refuse while Maestro Cue is off (the IPC handlers do the same),
+	// so `maestro-cli cue trigger|enable|disable` cannot act on a disabled
+	// feature. The web handler reports the thrown message to the caller.
 	triggerCueSubscription: (subscriptionName, prompt, sourceAgentId) => {
+		requireEncoreFeature(store, 'maestroCue', CUE_DISABLED_MESSAGE);
 		if (!cueEngine) return false;
 		return cueEngine.triggerSubscription(subscriptionName, prompt, sourceAgentId);
 	},
@@ -652,12 +1051,38 @@ const createWebServer = createWebServerFactory({
 		return cueEngine.getGraphData();
 	},
 	setCueSubscriptionEnabled: async (subscriptionId, enabled) => {
+		requireEncoreFeature(store, 'maestroCue', CUE_DISABLED_MESSAGE);
 		if (!cueEngine) return false;
 		return cueEngine.setSubscriptionEnabled(subscriptionId, enabled);
 	},
 	getCueActivityLog: () => {
 		if (!cueEngine) return [];
 		return cueEngine.getActivityLog();
+	},
+	getCueSubscriptionTriggerStats,
+	getCueFailureStreaks: () => {
+		if (!cueEngine) return [];
+		return cueEngine.getFailureStreaks();
+	},
+	addGroupChatParticipant: async (chatId, agentId) => {
+		try {
+			const { participant, alreadyMember } = await addParticipantByAgentId(chatId, agentId);
+			return { success: true, participantName: participant.name, alreadyMember };
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			// Expected refusals (unknown chat or agent, inactive moderator) go back
+			// to the caller as text. Anything else is a bug: report it as well.
+			const expected = [
+				'Group chat not found',
+				'No agent with ID',
+				'is a terminal agent',
+				'Moderator must be active',
+			].some((fragment) => message.includes(fragment));
+			if (!expected) {
+				void captureException(error, { operation: 'groupChat:addParticipantByAgentId', chatId });
+			}
+			return { success: false, error: message };
+		}
 	},
 });
 
@@ -679,6 +1104,9 @@ function createWindow(options?: { sessionIds?: string[]; bounds?: Partial<Shared
 		// It deliberately stays visible while Maestro is merely minimized - the
 		// whole point of a HUD is to watch things while working in other apps.
 		closeCadenzaHudWindow();
+		// Same for Quick Chat: it is a feature window, not a reason to keep running.
+		closeQuickChatWindow();
+		closeFloatingWidgetWindows();
 
 		// The primary window is the app's anchor: it owns the auto-updater, the
 		// global hotkey, the deep-link target, and the quit-confirmation surface.
@@ -688,19 +1116,25 @@ function createWindow(options?: { sessionIds?: string[]; bounds?: Partial<Shared
 		// flow. When the primary is the LAST window, we defer to
 		// 'window-all-closed' instead (macOS stays alive for dock relaunch), and
 		// we skip if a quit is already in flight to avoid re-entrancy.
-		const otherWindowsOpen = BrowserWindow.getAllWindows().length > 0;
+		// Offscreen browser pages are workloads, not secondary application windows,
+		// and feature windows (HUD, Quick Chat, floating widgets) are not either.
+		const otherWindowsOpen = BrowserWindow.getAllWindows().some(
+			(window) => !isHostBrowserPageWindow(window) && !windowRegistry.isFeatureWindow(window)
+		);
 		if (otherWindowsOpen && !quitHandler?.isQuitConfirmed()) {
 			logger.info('Primary window closed with secondary windows open, quitting app', 'Window');
 			app.quit();
 		}
 	});
 
-	// Kill all managed processes before the renderer reloads after a crash.
-	// Without this, the new renderer restores sessions with pid:0 and spawns fresh
-	// PTYs, but only the *active* tab's old PTY gets killed (via spawn-before-kill).
-	// Non-active tabs' orphaned PTYs survive indefinitely, leaking PTY file descriptors.
+	// The main process owns AI tab turns across a renderer reload, and session
+	// restoration reattaches to them. Stop only what the crashed renderer owned:
+	// terminal PTYs, Auto Run tasks and synopses (see rendererCrashCleanup.ts).
 	mainWindow.webContents.on('render-process-gone', () => {
-		processManager?.killAll();
+		if (!processManager) return;
+		for (const proc of processManager.getAll()) {
+			if (isRetiredOnRendererCrash(proc)) processManager.kill(proc.sessionId, { sync: true });
+		}
 	});
 }
 
@@ -754,10 +1188,7 @@ function restoreWindows() {
 		}
 	}
 
-	const focusWindow = focusSpec ? created[specs.indexOf(focusSpec)] : undefined;
-	if (focusWindow && !focusWindow.isDestroyed()) {
-		focusWindow.focus();
-	}
+	windowManager.focusRestoredWindow(focusSpec ? created[specs.indexOf(focusSpec)] : undefined);
 }
 
 // Set up global error handlers for uncaught exceptions (Phase 4 refactoring)
@@ -773,6 +1204,8 @@ if (!gotSingleInstanceLock) {
 app
 	.whenReady()
 	.then(async () => {
+		registerBrowserRelayHandlers({ getMainWindow: () => mainWindow, getWindowForSession });
+
 		// Serve agent-authored Concerto mockups as real documents with their own
 		// CSP. A srcdoc frame would inherit Maestro's renderer CSP and block the
 		// inline scripts that make mockups interactive.
@@ -900,7 +1333,11 @@ app
 		// Load logger settings first
 		const logLevel = store.get('logLevel', 'info');
 		logger.setLogLevel(logLevel);
-		const maxLogBuffer = store.get('maxLogBuffer', 1000);
+		// Same fallback as the history cap. The renderer reads this value back
+		// through `logger:getMaxLogBuffer` and shows it as the setting, so a
+		// different fallback here made a fresh install display one limit
+		// (1,000) while history was actually trimmed at another.
+		const maxLogBuffer = store.get('maxLogBuffer', MAX_ENTRIES_PER_SESSION);
 		logger.setMaxLogBuffer(maxLogBuffer);
 
 		logger.info('Maestro application starting', 'Startup', {
@@ -915,11 +1352,18 @@ app
 		// Initialize core services
 		logger.info('Initializing core services', 'Startup');
 		// Gate the OpenCode SDK-serve path behind the default-off
-		// `encoreFeatures.opencodeServer` plugin. Read live on every spawn so the
-		// Extensions toggle takes effect without an app restart.
-		processManager = new ProcessManager(
-			() => (store.get('encoreFeatures', {}) as Record<string, boolean>).opencodeServer === true
-		);
+		// `encoreFeatures.opencodeServer` plugin, and the coworking env vars behind
+		// `encoreFeatures.coworking`. Read live on every spawn so a toggle (UI or
+		// `maestro-cli encore`) takes effect without an app restart.
+		processManager = new ProcessManager(() => isEncoreFeatureEnabled(store, 'opencodeServer'), {
+			appVersion: app.getVersion(),
+			isCoworkingEnabled: () => isEncoreFeatureEnabled(store, 'coworking'),
+		});
+		// Durable SSH turns the last run left running at quit: their tabs are busy
+		// from the first look, and they reattach only when a renderer asks for
+		// them, so their output and their end reach a tab. Until then the remote
+		// keeps the turn and this machine keeps its record.
+		processManager.restoreRecordedDurableTurns();
 		// Note: webServer is created on-demand when user enables web interface (see setupWebServerCallbacks)
 		agentDetector = new AgentDetector();
 
@@ -1015,9 +1459,18 @@ app
 
 		// dispatch --notify-on-complete. Wired here because it needs the same
 		// web-server handle the CLI round-trips through: the callback is
-		// delivered as a real turn in the caller's live tab via the renderer's
-		// execution queue, not as a fresh headless process.
+		// delivered as a real turn in the caller's tab via the renderer's
+		// execution queue (or in a new tab when it has none), not as a fresh
+		// headless process.
 		initDispatchCallbacks({
+			// Every window and the web-desktop bridge hear it; only the client whose
+			// run loop owns `autoRunId` acts on it (broadcast + filter, see safeSend).
+			notifyAutoRun: (event) => safeSend(AUTORUN_DELEGATION_CHANNEL, event),
+			onDelivered: async ({ entry, status }) => {
+				if (!entry.admissionId || !['completed', 'failed'].includes(status)) return;
+				const { confirmDispatchCallback } = await import('./pianola/pianola-store-main');
+				confirmDispatchCallback(entry.admissionId, entry.callbackId);
+			},
 			enqueue: async (agentId, prompt, tabId) => {
 				const server = webServer;
 				if (!server) return { success: false, error: 'Desktop web server unavailable' };
@@ -1029,6 +1482,14 @@ app
 					// from every other failure and retried at agent level.
 					...(result.reason ? { reason: result.reason } : {}),
 				};
+			},
+			openTab: async (agentId, prompt) => {
+				const server = webServer;
+				if (!server) return { success: false, error: 'Desktop web server unavailable' };
+				const result = await server.newAITabWithPromptFromMain(agentId, prompt);
+				return result.success
+					? { success: true }
+					: { success: false, error: 'Could not open a new tab in the caller agent' };
 			},
 			getTargetOutput: async (agentId, since) => {
 				// Best-effort: the newest history entry the target wrote after the
@@ -1053,7 +1514,11 @@ app
 		// the user having to toggle Live Mode to coax it back.
 		startCliDiscoveryWatchdog(cliServerDeps);
 
-		// Initialize core prompts from disk (must happen before features that use them)
+		// Initialize core prompts from disk (must happen before features that use them).
+		// A customizations file that is not valid JSON never reaches the catch below: the prompt
+		// manager moves it aside and starts from the bundled prompts. What does reach it is a
+		// missing BUNDLED prompt (a broken install, which a reinstall fixes) or a customizations
+		// file that cannot be read at all (permissions, disk).
 		try {
 			await initializePrompts();
 		} catch (error) {
@@ -1112,13 +1577,7 @@ app
 		}
 
 		// Load custom agent paths from settings
-		const allAgentConfigs = agentConfigsStore.get('configs', {});
-		const customPaths: Record<string, string> = {};
-		for (const [agentId, config] of Object.entries(allAgentConfigs)) {
-			if (config && typeof config === 'object' && 'customPath' in config && config.customPath) {
-				customPaths[agentId] = config.customPath as string;
-			}
-		}
+		const customPaths = customPathsFromAgentConfigs(agentConfigsStore.get('configs', {}));
 		if (Object.keys(customPaths).length > 0) {
 			agentDetector.setCustomPaths(customPaths);
 			logger.info(`Loaded custom agent paths: ${JSON.stringify(customPaths)}`, 'Startup');
@@ -1153,12 +1612,24 @@ app
 		});
 		// L5 usage-stats lift: the sampling loop is the feature's supervised
 		// `stats.sampler` background service - don't arm it when the user has
-		// explicitly disabled the Usage & Stats tile. `!== false` (not `=== true`)
-		// mirrors the renderer default (usageStats defaults ON and the merged
-		// flag map may never have been persisted main-side).
-		if ((store.get('encoreFeatures', {}) as Record<string, boolean>).usageStats !== false) {
+		// disabled the Usage & Stats tile (resolveEncoreFeatures supplies the
+		// default-ON value when the flag map was never persisted main-side). A
+		// later flag change starts or stops it through the Encore lifecycle.
+		if (isEncoreFeatureEnabled(store, 'usageStats')) {
 			usageRefreshScheduler.start();
 		}
+
+		// One real maestro-p turn after every Claude Code (or Maestro) update, so a
+		// release that breaks TUI-mode agents is known the morning it lands. See
+		// claude-tui-canary.ts. It runs only on an account with an authenticated
+		// usage snapshot, so it stays idle for anyone not on the TUI token source.
+		claudeTuiCanary = new ClaudeTuiCanary({
+			agentDetector,
+			maestroVersion: app.getVersion(),
+			notifyToast: (toast) => safeSend('remote:notifyToast', toast),
+		});
+		setClaudeTuiCanary(claudeTuiCanary);
+		claudeTuiCanary.start();
 
 		// Warm any provider the strict startup pass left cold (no auto-refresh
 		// interval picked, no eligible recent maestro-p session, Codex not sampled
@@ -1166,9 +1637,12 @@ app
 		// `maestro-p --status` for the same account at once, and no-ops when the
 		// snapshots already hold renderable data. This is what makes the Usage
 		// Dashboard's Anthropic / OpenAI tabs show up on the first open instead of
-		// only after a close-and-reopen.
+		// only after a close-and-reopen. Skipped while Usage & Stats is off: the
+		// warm-up spawns the same quota probes the sampler does.
 		void startupUsageSampling
-			.then(() => usageRefreshScheduler?.warmUp())
+			.then(() => {
+				if (isEncoreFeatureEnabled(store, 'usageStats')) return usageRefreshScheduler?.warmUp();
+			})
 			.catch((err: unknown) => {
 				logger.warn('Provider quota warm-up failed', 'Startup', {
 					error: err instanceof Error ? err.message : String(err),
@@ -1194,253 +1668,144 @@ app
 			});
 		});
 
-		// Initialize Cue Engine for event-driven automation
-		cueEngine = new CueEngine({
-			getSessions: () => {
-				const stored = sessionsStore.get('sessions', []);
-				return stored.map((s: any) => ({
-					id: s.id,
-					name: s.name,
-					toolType: s.toolType,
-					cwd: s.cwd || s.projectRoot || s.fullPath || os.homedir(),
-					projectRoot: s.projectRoot || s.cwd || s.fullPath || os.homedir(),
-				}));
-			},
-			onCueRun: async ({
-				runId,
-				sessionId,
-				prompt,
-				subscriptionName,
-				event,
-				timeoutMs,
-				action,
-				command,
-				notify,
-			}) => {
-				const storedSessions = sessionsStore.get('sessions', []) as Array<Record<string, any>>;
-				const storedSession = storedSessions.find((s) => s.id === sessionId);
-				if (!storedSession) {
-					throw new Error(`Cue target session not found: ${sessionId}`);
-				}
-
-				const projectRoot =
-					storedSession.projectRoot || storedSession.cwd || storedSession.fullPath || os.homedir();
-				const templateContext: TemplateContext = {
-					session: {
-						id: storedSession.id,
-						name: storedSession.name,
-						toolType: storedSession.toolType,
-						cwd: projectRoot,
-						projectRoot,
-						fullPath: storedSession.fullPath,
-						autoRunFolderPath: storedSession.autoRunFolderPath,
+		// Routing from a fired subscription to its executor is shared with the
+		// standalone runner (cue-run-router.ts); only the desktop's own sources
+		// and sinks are wired here.
+		const cueRunLog = (level: string, message: string) => {
+			if (level === 'error') logger.error(message, 'Cue');
+			else if (level === 'warn') logger.warn(message, 'Cue');
+			else if (level === 'debug') logger.debug(message, 'Cue');
+			else logger.cue(message, 'Cue');
+		};
+		const cueRunDeps: CueRunActionDeps = {
+			executeCuePrompt,
+			executeCueShell,
+			executeCueCli,
+			stopCueRun,
+			findSession: (sessionId) =>
+				(sessionsStore.get('sessions', []) as Array<Record<string, any>>).find(
+					(s) => s.id === sessionId
+				) as CueRunSessionRecord | undefined,
+			resolveAgentBinary: async ({ session, agentConfigValues }) => {
+				const { resolveAgentBinary } = await import('../shared/maestro-lib/launch/agent-binary');
+				return resolveAgentBinary({
+					sessionCustomPath: session.customPath,
+					providerCustomPath: agentConfigValues.customPath as string | undefined,
+					sshEnabled: !!session.sessionSshRemoteConfig?.enabled,
+					getDetectedPath: async () => {
+						const detectedAgent = await agentDetector?.getAgent(session.toolType);
+						return detectedAgent?.available ? detectedAgent.path : undefined;
 					},
-					conductorProfile: (store.get('conductorProfile', '') as string) || undefined,
-				};
-
-				// `action: notify` surfaces a toast through the owning agent instead of
-				// spawning anything - handled before command/prompt so the spawn config,
-				// SSH wrap, and history-recording paths below stay agent-only. The
-				// notify message is pre-resolved by the dispatch service via the
-				// fallback chain (notify.message → label → prompt → name); falling
-				// back here to `prompt` (which the dispatcher uses as the carrier)
-				// covers the queue-restored corner where the in-memory `notify` was
-				// lost but the message survived in the persisted `prompt` slot.
-				if (action === 'notify') {
-					const sessionInfo = {
-						id: storedSession.id,
-						name: storedSession.name,
-						toolType: storedSession.toolType,
-						cwd: projectRoot,
-						projectRoot,
-						autoRunFolderPath: storedSession.autoRunFolderPath,
-					};
-					const subscription = {
-						name: subscriptionName,
-						event: event.type,
-						enabled: true,
-						prompt,
-						action,
-						notify,
-						agent_id: storedSession.id,
-					};
-					const notifyLog = (level: string, message: string) => {
-						if (level === 'error') logger.error(message, 'Cue');
-						else if (level === 'warn') logger.warn(message, 'Cue');
-						else if (level === 'debug') logger.debug(message, 'Cue');
-						else logger.cue(message, 'Cue');
-					};
-					const message = notify?.message?.trim() || prompt;
-					const notifyResult = await executeCueNotify({
-						runId,
-						session: sessionInfo,
-						subscription,
-						event,
-						agentId: storedSession.id,
-						message,
-						sticky: notify?.sticky === true,
-						title: storedSession.name || getAgentDisplayName(storedSession.toolType),
-						mainWindow,
-						onLog: notifyLog,
-					});
-					// No History write here: Cue runs are served to History from
-					// `cue_events` (see `getCueHistoryEntries`), so the agent's JSONL
-					// file keeps only USER/AUTO entries and CUE rows can no longer
-					// evict them.
-					return notifyResult;
-				}
-
-				// `action: command` runs a shell command or maestro-cli call instead of an
-				// AI prompt - skip agent path resolution and SSH wrapping.
-				if (action === 'command') {
-					if (!command) {
-						// Should be unreachable post-validator, but guard anyway so a
-						// misconfigured subscription fails loudly instead of silently
-						// executing `prompt` (a shell/cli sentinel) as an AI prompt.
-						throw new Error(
-							`Cue subscription "${subscriptionName}" has action='command' but no command payload`
-						);
-					}
-					const sessionInfo = {
-						id: storedSession.id,
-						name: storedSession.name,
-						toolType: storedSession.toolType,
-						cwd: projectRoot,
-						projectRoot,
-						autoRunFolderPath: storedSession.autoRunFolderPath,
-					};
-					const subscription = {
-						name: subscriptionName,
-						event: event.type,
-						enabled: true,
-						prompt,
-						action,
-						command,
-					};
-					const cmdLog = (level: string, message: string) => {
-						if (level === 'error') logger.error(message, 'Cue');
-						else if (level === 'warn') logger.warn(message, 'Cue');
-						else if (level === 'debug') logger.debug(message, 'Cue');
-						else logger.cue(message, 'Cue');
-					};
-					const cmdResult =
-						command.mode === 'shell'
-							? await executeCueShell({
-									runId,
-									session: sessionInfo,
-									subscription,
-									event,
-									shellCommand: command.shell,
-									projectRoot,
-									templateContext,
-									timeoutMs,
-									onLog: cmdLog,
-									// Forward SSH config so shell commands run on the remote
-									// host when the owning session is SSH-remote-enabled.
-									sshRemoteConfig: storedSession.sessionSshRemoteConfig,
-									sshStore: createSshRemoteStoreAdapter(store),
-								})
-							: await executeCueCli({
-									runId,
-									session: sessionInfo,
-									subscription,
-									event,
-									cli: command.cli,
-									templateContext,
-									timeoutMs,
-									onLog: cmdLog,
-									// CLI mode intentionally stays local: `maestro-cli send`
-									// targets the local Maestro daemon (routing messages to
-									// sessions managed by this app), so SSH wrapping would
-									// point at the wrong daemon and `maestro-cli.js` may not
-									// exist on the remote host.
-								});
-					// History reads Cue runs from `cue_events`, not the JSONL file -
-					// see the note on the notify path above.
-					return cmdResult;
-				}
-
-				const agentConfigValues = getAgentConfigForAgent(storedSession.toolType);
-
-				// Resolve the agent's binary path using the agent detector.
-				// Without this, Cue falls back to the bare command name (e.g., 'claude')
-				// which fails with ENOENT when spawn() can't find it on PATH.
-				let resolvedAgentPath = agentConfigValues.customPath as string | undefined;
-				if (!resolvedAgentPath && agentDetector) {
-					const detectedAgent = await agentDetector.getAgent(storedSession.toolType);
-					if (detectedAgent?.available && detectedAgent.path) {
-						resolvedAgentPath = detectedAgent.path;
-					}
-				}
-
-				const result = await executeCuePrompt({
-					runId,
-					session: {
-						id: storedSession.id,
-						name: storedSession.name,
-						toolType: storedSession.toolType,
-						cwd: projectRoot,
-						projectRoot,
-						autoRunFolderPath: storedSession.autoRunFolderPath,
-					},
-					subscription: {
-						name: subscriptionName,
-						event: event.type,
-						enabled: true,
-						prompt,
-					},
-					event,
-					promptPath: prompt,
-					toolType: storedSession.toolType,
-					projectRoot,
-					templateContext,
-					timeoutMs,
-					sshRemoteConfig: storedSession.sessionSshRemoteConfig,
-					customPath: resolvedAgentPath,
-					customArgs: storedSession.customArgs,
-					customEnvVars: storedSession.customEnvVars,
-					customModel: storedSession.customModel,
-					customEffort: storedSession.customEffort,
-					// Claude token-source selection (TUI / API / dynamic), read from
-					// the same persisted session record that supplies customModel
-					// above, so Cue runs honor the triggering agent's choice.
-					enableMaestroP: storedSession.enableMaestroP,
-					maestroPMode: storedSession.maestroPMode,
-					maestroPPath: storedSession.maestroPPath,
-					onLog: (level, message) => {
-						if (level === 'error') {
-							logger.error(message, 'Cue');
-						} else if (level === 'warn') {
-							logger.warn(message, 'Cue');
-						} else if (level === 'debug') {
-							logger.debug(message, 'Cue');
-						} else {
-							logger.cue(message, 'Cue');
-						}
-					},
-					sshStore: createSshRemoteStoreAdapter(store),
-					agentConfigValues,
+					onWarn: (message) => logger.warn(message, 'Cue', { sessionId: session.id }),
 				});
-
-				// Cue spawns agents outside the ProcessManager, so a failed run is the
-				// only place an expired token can surface for a pipeline. Without this
-				// the whole board goes quietly red until someone types a message.
-				reportCueAuthFailure(
-					mainWindow,
-					result,
-					storedSession.toolType,
-					storedSession.sessionSshRemoteConfig?.enabled
-						? (storedSession.sessionSshRemoteConfig.remoteId ?? undefined)
-						: undefined
-				);
-
-				// History reads Cue runs from `cue_events`, not the JSONL file -
-				// see the note on the notify path above.
-				return result;
 			},
-			onStopCueRun: (runId) => stopCueRun(runId),
+			sshStore: createSshRemoteStoreAdapter(store),
+			getOfferedModels: (toolType, sshRemoteId) =>
+				discoverAgentModels(
+					{ getAgentDetector: () => agentDetector, getSshRemote: getSshRemoteById },
+					{ agentId: toolType, sshRemoteId }
+				),
+			getAgentConfigValues: (toolType) => getAgentConfigForAgent(toolType),
+			onLog: cueRunLog,
+			getConductorProfile: () => (store.get('conductorProfile', '') as string) || undefined,
+			onNotify: (params) => executeCueNotify({ ...params, mainWindow }),
+			// The tab this message was scheduled into is gone, so it went to a
+			// new tab. Say where, so the move is not silent.
+			onCliTabFallback: ({ subscriptionName, agentId, newTabId }) => {
+				emitCueNotifyToast(mainWindow, {
+					agentId,
+					title: subscriptionName,
+					color: newTabId ? 'yellow' : 'red',
+					message: newTabId
+						? 'The tab this task was scheduled into was closed, so it ran in a new tab.'
+						: 'The tab this task was scheduled into was closed, and a new tab could not be opened.',
+					clickAction: {
+						kind: 'jump-session',
+						sessionId: agentId,
+						...(newTabId ? { tabId: newTabId } : {}),
+					},
+				});
+			},
+			onAutoRun: (params) => {
+				const autoRunLog = (level: string, message: string) => {
+					if (level === 'error') logger.error(message, 'Cue');
+					else if (level === 'warn') logger.warn(message, 'Cue');
+					else if (level === 'debug') logger.debug(message, 'Cue');
+					else logger.cue(message, 'Cue');
+				};
+				return executeCueAutoRun({
+					...params,
+					autoRun: params.autoRun!,
+					launch: (launchParams) => launchCueAutoRun(mainWindow, launchParams),
+					onLog: autoRunLog,
+				});
+			},
+			getAppendSystemPrompt: async (sessionId) => {
+				const { buildMaestroSystemPromptForSession } =
+					await import('./utils/maestro-system-prompt');
+				return buildMaestroSystemPromptForSession(sessionId);
+			},
+			getOnRunTranscript: (sessionId) => beginCueRunCapture(sessionId),
+			reportAuthFailure: async (result, toolType, sshRemoteId) => {
+				reportCueAuthFailure(mainWindow, result, toolType as ToolType, sshRemoteId);
+			},
+		};
+
+		// Initialize Cue Engine for event-driven automation
+		const cueHealthToastAt = new Map<string, number>();
+		cueEngine = new CueEngine({
+			hasStoredSession: (id) => {
+				const stored = getSessionsStore().get('sessions', []);
+				return !Array.isArray(stored) || stored.some((session) => session.id === id);
+			},
+			getSessions: () => {
+				// Live agents only: a dormant Pianola (flag off) is never watched.
+				const stored = getLiveSessions();
+				const remotes = (store.get('sshRemotes', []) ?? []) as SshRemoteConfig[];
+				// Translate explicitly mounted remotes; sessions without a host mount keep
+				// the exact project root Cue used before host-mount support.
+				return stored.flatMap((s: any) => {
+					const projectRoot = hostVisibleProjectRoot(s, remotes, os.homedir());
+					if (!projectRoot) return [];
+					return [
+						{
+							id: s.id,
+							name: s.name,
+							toolType: s.toolType,
+							cwd: s.cwd || s.projectRoot || s.fullPath || os.homedir(),
+							projectRoot,
+						},
+					];
+				});
+			},
+			onCueRun: (params) => executeCueRunAction(cueRunDeps, params),
+			onStopCueRun: (runId) => cueRunDeps.stopCueRun(runId),
 			onLog: (_level, message, data) => {
 				logger.cue(message, 'Cue', data);
+				const payload = data as import('../shared/cue-log-types').CueLogPayload | undefined;
+				if (payload?.type === 'triggerHealthWarning') {
+					const now = Date.now();
+					for (const [id, at] of cueHealthToastAt) {
+						if (now - at >= 5 * DURATION_MS.minute) cueHealthToastAt.delete(id);
+					}
+					// Reach the always-mounted toast channel, even with Cue closed.
+					// Log every warning, but coalesce sticky notices per agent for 5m.
+					if (!cueHealthToastAt.has(payload.sessionId)) {
+						const delivered = emitCueNotifyToast(mainWindow, {
+							agentId: payload.sessionId,
+							title: 'Cue trigger health',
+							message: payload.message,
+							sticky: true,
+							color: 'orange',
+						});
+						if (delivered) cueHealthToastAt.set(payload.sessionId, now);
+					}
+				}
+				// A subscription failing N runs in a row. The engine emits this at
+				// most twice per streak, so no coalescing is needed here. Same
+				// always-mounted channel, so it lands with the Cue modal closed.
+				const streakToast = failureStreakToast(payload);
+				if (streakToast) emitCueNotifyToast(mainWindow, streakToast);
 				// Push activity updates to renderer (and web-desktop bridge clients)
 				if (data) {
 					safeSend('cue:activityUpdate', data);
@@ -1489,10 +1854,39 @@ app
 		const pianolaLifecycle = createPianolaLifecycle({
 			settingsStore: store,
 			sessionsStore,
+			agentConfigsStore,
+			agentDetector,
 			logger,
 		});
 		pianolaSupervisor = pianolaLifecycle.supervisor;
 		pianolaRelearnScheduler = pianolaLifecycle.relearnScheduler;
+		pianolaMemoryHost = pianolaLifecycle.memoryHost;
+		// Resume a configured durable queue at boot without waiting for the Memory UI.
+		if (resolveEncoreFeatures(store.get('encoreFeatures')).pianola) {
+			void pianolaMemoryHost
+				.request({ action: 'status' })
+				.catch((error) => logger.error(`Pianola memory failed to resume: ${error}`, 'Startup'));
+		}
+
+		// Computer History: construct the one service (IPC, the CLI's WS writes,
+		// and the first-party hooks all reach it). Started below at boot when its
+		// Encore flag is on; see src/main/computer-history/.
+		createComputerHistoryForApp({
+			settingsStore: store as unknown as { get: (key: string) => unknown },
+			safeSend,
+			getWindowForSession: (sessionId: string) => {
+				const ownerId = windowRegistry.getWindowForSession(sessionId);
+				const owner = ownerId ? windowRegistry.get(ownerId) : windowRegistry.getPrimary();
+				return owner?.browserWindow ?? mainWindow;
+			},
+		});
+
+		// MaestroRun: construct the one service (IPC, the CLI's WS verbs, and the
+		// system-prompt builder all reach it). macOS only; inert elsewhere.
+		createMaestroRunForApp({
+			settingsStore: store as unknown as { get: (key: string) => unknown },
+			safeSend,
+		});
 
 		// Plugin manager: discovers installed community plugins, tracks their
 		// enable state, verifies signatures, and (tier 1) runs their sandboxed
@@ -1518,6 +1912,112 @@ app
 		});
 		// Expose the same instance to the IPC registration phase below.
 		pluginAuthStore = authStore;
+		// Generic tool identity must survive unavailable optional proof-file storage.
+		// Manager ingress, existing run issuance and sandbox handles share this registry.
+		const toolIdentity = pluginToolRunIdentity;
+		let toolProofFiles: PluginToolRunProofFiles | undefined;
+		const toolProofBase = app.getPath('userData');
+		const assertToolProofLocation = (): void => {
+			if (
+				DEMO_MODE ||
+				!['linux', 'darwin'].includes(process.platform) ||
+				app.getPath('userData') !== toolProofBase ||
+				realpathSync(toolProofBase) !== toolProofBase
+			)
+				throw new PluginAuthorityError('PLUGIN_UNAVAILABLE');
+			// userData is broker-protected, but custom locations must also be outside
+			// every registered local project and any containing Git/Obsidian root.
+			const sessions = sessionsStore.get('sessions', []);
+			if (!Array.isArray(sessions)) throw new PluginAuthorityError('PLUGIN_DENIED');
+			for (const session of sessions) {
+				if (!session || typeof session !== 'object')
+					throw new PluginAuthorityError('PLUGIN_DENIED');
+				if (session.sessionSshRemoteConfig?.enabled || session.sshRemoteConfig?.enabled) continue;
+				if (typeof session.cwd !== 'string' || typeof session.projectRoot !== 'string')
+					throw new PluginAuthorityError('PLUGIN_UNAVAILABLE');
+				for (const project of [session.cwd, session.projectRoot, session.fullPath]) {
+					if (project === undefined) continue;
+					if (typeof project !== 'string' || !path.isAbsolute(project))
+						throw new PluginAuthorityError('PLUGIN_UNAVAILABLE');
+					let canonical: string;
+					try {
+						canonical = realpathSync(project);
+					} catch (error) {
+						if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT')
+							throw new PluginAuthorityError('PLUGIN_UNAVAILABLE');
+						canonical = path.resolve(project);
+					}
+					if (
+						[path.relative(canonical, toolProofBase), path.relative(toolProofBase, canonical)].some(
+							(relative) =>
+								relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`))
+						)
+					)
+						throw new PluginAuthorityError('PLUGIN_UNAVAILABLE');
+				}
+			}
+			let ancestor = toolProofBase;
+			for (let count = 0; ; count++) {
+				if (count >= 64) throw new PluginAuthorityError('PLUGIN_UNAVAILABLE');
+				for (const marker of ['.git', '.obsidian']) {
+					try {
+						lstatSync(path.join(ancestor, marker));
+					} catch (error) {
+						if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') continue;
+						throw error;
+					}
+					throw new PluginAuthorityError('PLUGIN_UNAVAILABLE');
+				}
+				const next = path.dirname(ancestor);
+				if (next === ancestor) break;
+				ancestor = next;
+			}
+		};
+		const assertToolOwnerActive = (): void => {
+			if (
+				!toolOwner ||
+				pluginManager !== toolOwner ||
+				getActivePluginManager() !== toolOwner ||
+				resolveEncoreFeatures(store.get('encoreFeatures')).plugins !== true
+			)
+				throw new PluginAuthorityError('PLUGIN_DENIED');
+		};
+		toolIdentity.setAgentActiveAssertion((agentId) => {
+			assertToolOwnerActive();
+			const sessions = sessionsStore.get('sessions', []);
+			if (!Array.isArray(sessions)) throw new PluginAuthorityError('PLUGIN_DENIED');
+			const matches = sessions.filter((session) => session?.id === agentId);
+			if (
+				matches.length !== 1 ||
+				!isValidAgentId(matches[0].toolType) ||
+				matches[0].toolType === 'terminal' ||
+				matches[0].sessionSshRemoteConfig?.enabled ||
+				matches[0].sshRemoteConfig?.enabled
+			)
+				throw new PluginAuthorityError('PLUGIN_DENIED');
+			assertToolOwnerActive();
+		});
+		try {
+			assertToolProofLocation();
+			toolProofFiles = PluginToolRunProofFiles.provision(toolIdentity, toolProofBase);
+			assertToolProofLocation();
+		} catch {
+			// Keep optional hardened delivery closed without stopping unrelated tools.
+			try {
+				toolProofFiles?.stop();
+			} catch {
+				// Construction has no run resources. Never log a native path/cause.
+			}
+			toolProofFiles = undefined;
+			logger.warn('Hardened plugin tool proof storage unavailable', 'Plugins');
+		}
+		const assertToolProofStorageActive = (): void => {
+			assertToolOwnerActive();
+			assertToolProofLocation();
+			if (!toolProofFiles) throw new PluginAuthorityError('PLUGIN_DENIED');
+			toolProofFiles.assertIdentity(toolIdentity);
+			assertToolOwnerActive();
+		};
 		const trustedKeysFor = (): string[] => {
 			const keys = store.get('pluginTrustedKeys', []) as unknown;
 			const userKeys = Array.isArray(keys)
@@ -1530,6 +2030,29 @@ app
 		// The live grant source every enforcement seam now reads (sealed, identity-
 		// bound, anti-rollback) instead of the forgeable on-disk store.
 		const grantsOf = (pluginId: string) => authStore.readGrants(pluginId);
+		const assertToolRecordActive = (record: PluginRecord): void => {
+			try {
+				assertToolOwnerActive();
+				toolOwner!.assertToolRecordCurrent(record);
+				const identity = authStore.entryIdentity(record.id);
+				if (
+					!identity ||
+					identity.signatureStatus !== 'trusted' ||
+					!authStore.verify(
+						record.id,
+						identity,
+						(record.manifest?.permissions ?? []).map((permission) => permission.capability)
+					).authorized
+				)
+					throw new PluginAuthorityError('PLUGIN_DENIED');
+				// Ordinary verified tools use live consent even when sealed mail state is unavailable.
+				// Secret/record/Cue operations independently require anchored persistence.
+				assertToolOwnerActive();
+				toolOwner!.assertToolRecordCurrent(record);
+			} catch {
+				throw new PluginAuthorityError('PLUGIN_DENIED');
+			}
+		};
 
 		// First-party plugin bridges (encore-lifts L0): one host-owned lifecycle
 		// bridge per Encore feature definition. Enable mints the definition's
@@ -1539,25 +2062,134 @@ app
 		// clear the flag. Feature workers (L1..L5) look their bridge up via
 		// getFirstPartyBridge(flag) - this is the single construction site.
 		const mintFirstPartyGrants = createFirstPartyGrantMinter(authStore);
-		const firstPartySupervisors: Partial<Record<FirstPartyEncoreFlag, FirstPartySupervisorHooks>> =
-			{
-				pianola: {
-					reconcile: () => pianolaSupervisor?.reconcile(),
-					stopAll: () => pianolaSupervisor?.stopAll(),
+		//
+		// The same hooks drive the Encore lifecycle (encoreLifecycle.attach below),
+		// so a flag flipped from the CLI starts and stops exactly what the
+		// Extensions toggle does. Entries with no first-party bridge (`plugins`)
+		// are lifecycle-only.
+		const firstPartySupervisors: EncoreServiceHooks = {
+			// Pianola: the supervised watchers/orchestrations (plus the store-file
+			// watch that reconciles them) and the scheduled re-learn cadence. Off
+			// = no targets file write, no fs.watch, no timer, no child process.
+			pianola: {
+				reconcile: () => {
+					// start() is a no-op once watching; reconcile() settles children.
+					pianolaSupervisor?.start();
+					pianolaSupervisor?.reconcile();
+					pianolaRelearnScheduler?.start();
 				},
-				// [L3MaestroCue] cue engine lifecycle: reconcile (re)starts when the
-				// flag+grants hold; stopAll halts every watcher/poller/heartbeat.
-				maestroCue: createCueSupervisorHooks(() => cueEngine),
-				// L5 usage-stats: `stats.sampler` - the background provider-quota
-				// sampling loop (UsageRefreshScheduler). Marketplace disable/revoke
-				// stops the timers; enable re-arms from the persisted intervals
-				// (start() is idempotent; it arms nothing until the user picks an
-				// auto-refresh interval in the dashboard).
-				usageStats: {
-					reconcile: () => usageRefreshScheduler?.start(),
-					stopAll: () => usageRefreshScheduler?.stop(),
+				stopAll: () => {
+					pianolaSupervisor?.stopAll();
+					pianolaRelearnScheduler?.stop();
+					void pianolaMemoryHost?.stop().catch((error) => {
+						logger.error(`Pianola memory drain failed: ${String(error)}`, '[Pianola]');
+					});
 				},
-			};
+			},
+			// [L3MaestroCue] cue engine lifecycle: reconcile (re)starts when the
+			// flag+grants hold; stopAll halts every watcher/poller/heartbeat.
+			maestroCue: createCueSupervisorHooks(() => cueEngine),
+			// L5 usage-stats: `stats.sampler` - the background provider-quota
+			// sampling loop (UsageRefreshScheduler). Marketplace disable/revoke
+			// stops the timers; enable re-arms from the persisted intervals
+			// (start() is idempotent; it arms nothing until the user picks an
+			// auto-refresh interval in the dashboard).
+			usageStats: {
+				reconcile: () => usageRefreshScheduler?.start(),
+				stopAll: () => usageRefreshScheduler?.stop(),
+			},
+			// Computer History: `computerHistory.observer` - the accessibility
+			// helper plus the segment writer. Disable/revoke stops both.
+			computerHistory: createComputerHistorySupervisorHooks(() => getComputerHistoryService()),
+			// Dataview: `dataview.index` - every open vault index with its watcher
+			// or poller and idle timer. Indexes open on demand; off disposes them.
+			dataview: createDataviewSupervisorHooks(),
+			// MaestroRun: no long-running service, only the bounded poll that
+			// watches for the Full Disk Access grant. Disable/revoke stops it.
+			maestroRun: {
+				reconcile: () => {
+					void getMaestroRunService()
+						?.reconcile()
+						.catch((err) => void captureException(err, { operation: 'maestroRun:reconcile' }));
+				},
+				stopAll: () => getMaestroRunService()?.stopWatching(),
+			},
+			// Coworking: the bundled MCP-server script and the bridge socket the
+			// agents' MCP subprocesses dial. Off also drops live connections.
+			coworking: {
+				reconcile: () => void startCoworkingService(() => processManager),
+				stopAll: () => void stopCoworkingService(),
+			},
+			// OpenCode serve: the shared server spawns lazily on the first OpenCode
+			// turn, so there is nothing to start. Off tears down every server.
+			opencodeServer: {
+				reconcile: () => {},
+				stopAll: () => opencodeServerManager.shutdown(),
+			},
+			// Community plugins: bundled-plugin seeding, plugin-dir hot reload, the
+			// trigger scheduler, and every running sandbox. Lifecycle-only.
+			plugins: {
+				reconcile: () => {
+					const startupToken = {};
+					pluginStartupToken = startupToken;
+					if (!pluginManager) return;
+					const manager = pluginManager;
+					void manager
+						.retireBundledAgentFlow(authStore)
+						.then(({ recoveryPath, preserved }) => {
+							if (preserved) {
+								logger.info(`Agent Flow preserved: ${preserved}`, 'Plugins');
+								return;
+							}
+							if (recoveryPath) logger.info(`Agent Flow retired to ${recoveryPath}`, 'Plugins');
+							if (authStore.isSessionOnly()) {
+								logger.warn(
+									'Agent Flow authorization cleanup is session-only; retirement retries next launch',
+									'Plugins'
+								);
+							}
+						})
+						.catch((error) => {
+							logger.error(`Agent Flow retirement incomplete: ${error}`, 'Plugins');
+							void captureException(error, { operation: 'plugins:retire-agent-flow' });
+						})
+						.then(async () => {
+							// A feature toggle may have switched off while the sandbox drained.
+							const ef = store.get('encoreFeatures', {}) as Record<string, boolean>;
+							if (ef.plugins !== true) return;
+							const startupCurrent = () =>
+								pluginStartupToken === startupToken &&
+								pluginManager === manager &&
+								(store.get('encoreFeatures', {}) as Record<string, boolean>).plugins === true;
+							await seedBundledPlugins({
+								isActive: startupCurrent,
+								trustedKeys: trustedKeysFor,
+								onLog: (message) => logger.info(message, 'Plugins'),
+								onError: (error) => void captureException(error),
+							});
+							if (!startupCurrent()) return;
+							await manager.refresh();
+							if (!startupCurrent()) return;
+							manager.startWatching();
+							pluginScheduler?.start();
+						})
+						.catch((error) => void captureException(error, { operation: 'plugins:startup' }));
+				},
+				stopAll: () => {
+					pluginStartupToken = {};
+					pluginManager?.stopWatching();
+					pluginScheduler?.stop();
+					pluginManager?.stopAllSandboxes();
+					// After the sandboxes, so per-plugin onStop hooks fire first.
+					pluginBackgroundSupervisor?.stopAll();
+					pluginGroupingRegistry?.clearAll();
+					// The flag is off now, so this empties the registry: no contribution
+					// outlives the feature.
+					pluginManager?.refresh();
+				},
+			},
+		};
+		encoreLifecycle.attach(firstPartySupervisors, store.get('encoreFeatures'));
 		const firstPartyBridges: Partial<Record<FirstPartyEncoreFlag, FirstPartyPluginBridge>> = {};
 		for (const flag of Object.keys(FIRST_PARTY_PLUGINS) as FirstPartyEncoreFlag[]) {
 			firstPartyBridges[flag] = new FirstPartyPluginBridge(FIRST_PARTY_PLUGINS[flag], {
@@ -1586,7 +2218,7 @@ app
 			// cli-server.json token, the plugins dir, plugin KV, supervisor targets,
 			// transcripts) from fs:read AND fs:write, enforced on the symlink-resolved
 			// real path so no plugin fs scope can ever reach it.
-			protectedPaths: () => [app.getPath('userData')],
+			protectedPaths: () => [app.getPath('userData'), ...getPluginRunProofProtectedPaths()],
 			onDecision: (pluginId, method, decision) => {
 				if (decision.allowed) return;
 				logger.warn(
@@ -1631,6 +2263,40 @@ app
 		const pluginKvStore = new PluginKvStore({
 			baseDir: path.join(app.getPath('userData'), 'plugin-data'),
 		});
+		const pluginProviderSessions = new PluginAgentSessionBindings(
+			path.join(app.getPath('userData'), 'plugin-agent-sessions')
+		);
+		const relayProjectPath = (agent: SessionInfo): string =>
+			agent.sessionSshRemoteConfig?.enabled
+				? agent.sessionSshRemoteConfig.workingDirOverride || agent.projectRoot || agent.cwd
+				: agent.projectRoot || agent.cwd;
+		const markRelaySession = (agent: SessionInfo, providerSessionId: string, backfill = false) => {
+			const projectPath = relayProjectPath(agent);
+			if (agent.toolType === 'claude-code' || agent.toolType === 'codex') {
+				const existing = claudeSessionOriginsStore.get('origins', {})[projectPath]?.[
+					providerSessionId
+				];
+				if (backfill && (typeof existing === 'string' ? existing : existing?.origin) === 'relay') {
+					return;
+				}
+				setClaudeSessionOrigin(claudeSessionOriginsStore, projectPath, providerSessionId, {
+					origin: 'relay',
+				});
+				return;
+			}
+			const origins = agentSessionOriginsStore.get('origins', {});
+			const project = origins[agent.toolType]?.[projectPath] ?? {};
+			const existing = project[providerSessionId];
+			if (backfill && existing?.origin === 'relay') return;
+			origins[agent.toolType] = {
+				...origins[agent.toolType],
+				[projectPath]: {
+					...project,
+					[providerSessionId]: { ...existing, origin: 'relay' },
+				},
+			};
+			agentSessionOriginsStore.set('origins', origins);
+		};
 		const pluginEgressGuard = createEgressGuard({
 			// The app's own web/CLI server. Loopback + RFC1918 are already blocked by
 			// IP classification; this is belt-and-suspenders for a public-bind setup.
@@ -1774,14 +2440,29 @@ app
 		const pluginSettingsDeleteNamespace = (prefix: string): void =>
 			pluginSettingsStore.delete(prefix.replace(/\.$/, ''));
 		const pluginSessionsList = (): PluginSessionMetadata[] => {
-			const sessions = sessionsStore.get('sessions', []) as Array<Record<string, unknown>>;
+			const cliBusySessionIds = getSessionIdsBusyWithCli();
+			const sessions = getLiveSessions() as Array<Record<string, unknown>>;
 			return sessions
 				.filter((s) => typeof s?.id === 'string')
 				.map((s) => ({
 					id: s.id as string,
 					...(typeof s.name === 'string' ? { title: s.name } : {}),
 					...(typeof s.toolType === 'string' ? { agentId: s.toolType } : {}),
-					...(typeof s.status === 'string' ? { status: s.status } : {}),
+					status: isAgentBusy(
+						{
+							id: s.id as string,
+							activeTabId: s.activeTabId as string | undefined,
+							aiTabs: s.aiTabs as Array<{ id?: string }> | undefined,
+						},
+						processManager,
+						cliBusySessionIds
+					)
+						? 'busy'
+						: typeof s.state === 'string'
+							? s.state
+							: typeof s.status === 'string'
+								? s.status
+								: 'idle',
 					...(typeof s.createdAt === 'number' ? { createdAt: s.createdAt } : {}),
 					...(typeof s.updatedAt === 'number' ? { updatedAt: s.updatedAt } : {}),
 					...(typeof s.cwd === 'string' ? { projectPath: s.cwd } : {}),
@@ -1794,6 +2475,9 @@ app
 			);
 		const setPluginSessionsRaw = (sessions: Array<Record<string, unknown>>): void => {
 			sessionsStore.set('sessions', sessions as never);
+			// Plugin create/delete changes the agent list without going through the
+			// sessions persistence handlers, so refresh the crash-report inventory here.
+			noteSentryAgentInventory(sessions);
 		};
 		const pluginTabsList = (sessionId?: string): PluginTabMetadata[] => {
 			const out: PluginTabMetadata[] = [];
@@ -2033,91 +2717,15 @@ app
 		};
 		const pluginSessionsGet = (sessionId: string): PluginSessionMetadata | null =>
 			pluginSessionsList().find((s) => s.id === sessionId) ?? null;
-		const pluginSessionsCreate = async (
-			params: Record<string, unknown>
-		): Promise<PluginSessionMetadata> => {
-			const now = Date.now();
-			const sessionId = typeof params.id === 'string' ? params.id : crypto.randomUUID();
-			const tabId = crypto.randomUUID();
-			const title =
-				typeof params.title === 'string'
-					? params.title
-					: typeof params.name === 'string'
-						? params.name
-						: 'Plugin Session';
-			const toolType =
-				typeof params.agentId === 'string'
-					? params.agentId
-					: typeof params.toolType === 'string'
-						? params.toolType
-						: 'claude-code';
-			const cwd =
-				typeof params.projectPath === 'string'
-					? params.projectPath
-					: typeof params.cwd === 'string'
-						? params.cwd
-						: os.homedir();
-			const session = {
-				id: sessionId,
-				name: title,
-				toolType,
-				state: 'idle',
-				cwd,
-				fullPath: cwd,
-				projectRoot: cwd,
-				createdAt: now,
-				updatedAt: now,
-				aiLogs: [],
-				shellLogs: [],
-				workLog: [],
-				contextUsage: 0,
-				inputMode: 'ai',
-				aiPid: 0,
-				terminalPid: 0,
-				port: 0,
-				isLive: false,
-				changedFiles: [],
-				isGitRepo: false,
-				fileTree: [],
-				fileExplorerExpanded: [],
-				fileExplorerScrollPos: 0,
-				executionQueue: [],
-				activeTimeMs: 0,
-				aiTabs: [
-					{
-						id: tabId,
-						agentSessionId: null,
-						name: null,
-						starred: false,
-						logs: [],
-						inputValue: '',
-						stagedImages: [],
-						createdAt: now,
-						state: 'idle',
-					},
-				],
-				activeTabId: tabId,
-				closedTabHistory: [],
-				filePreviewTabs: [],
-				activeFileTabId: null,
-				browserTabs: [],
-				activeBrowserTabId: null,
-				terminalTabs: [],
-				activeTerminalTabId: null,
-				unifiedTabOrder: [{ type: 'ai', id: tabId }],
-				unifiedClosedTabHistory: [],
-			};
-			setPluginSessionsRaw([...pluginSessionsRaw(), session]);
-			sessionsStore.set('activeSessionId', sessionId);
-			return {
-				id: sessionId,
-				title,
-				agentId: toolType,
-				status: 'idle',
-				createdAt: now,
-				projectPath: cwd,
-			};
-		};
+		const { create: pluginSessionsCreate, remove: pluginSessionsDelete } =
+			createPluginSessionLifecycle({
+				readSessions: pluginSessionsRaw,
+				writeSessions: setPluginSessionsRaw,
+				flush: flushPendingSessionWrites,
+				getActiveSessionId: () => sessionsStore.get('activeSessionId', ''),
+				setActiveSessionId: (id) => sessionsStore.set('activeSessionId', id),
+				getSupervisor: () => pianolaSupervisor,
+			});
 		const pluginSessionsUpdate = async (
 			sessionId: string,
 			patch: Record<string, unknown>
@@ -2138,16 +2746,6 @@ app
 			if (!updated) return null;
 			setPluginSessionsRaw(next);
 			return pluginSessionsGet(sessionId);
-		};
-		const pluginSessionsDelete = async (sessionId: string): Promise<boolean> => {
-			const sessions = pluginSessionsRaw();
-			if (!sessions.some((s) => s.id === sessionId)) return false;
-			setPluginSessionsRaw(sessions.filter((s) => s.id !== sessionId));
-			if (sessionsStore.get('activeSessionId', '') === sessionId) {
-				const nextActive = pluginSessionsRaw()[0]?.id;
-				sessionsStore.set('activeSessionId', typeof nextActive === 'string' ? nextActive : '');
-			}
-			return true;
 		};
 		const pluginListHistoryEntries = async () => {
 			const all = [];
@@ -2200,7 +2798,7 @@ app
 			agentId: string,
 			prompt: string
 		): { dispatched: true; sessionId: string } => {
-			const sessions = sessionsStore.get('sessions', []) as Array<{
+			const sessions = getLiveSessions() as Array<{
 				id?: string;
 				name?: string;
 			}>;
@@ -2249,7 +2847,10 @@ app
 			}
 		}
 
-		let pluginResourceCleanup: ((pluginId: string) => void) | undefined;
+		let serviceAvailable: ((pluginId: string, requirementId: string) => boolean) | undefined;
+		let serviceReconcileQueued = false;
+		let serviceReconcile: (() => void) | undefined;
+		let pluginResourceCleanup: ((pluginId: string) => Promise<void>) | undefined;
 		const groupingRegistry = new PluginGroupingRegistry(() => {
 			try {
 				mainWindow?.webContents.send('plugins:groupings-changed');
@@ -2258,9 +2859,270 @@ app
 			}
 		});
 		pluginGroupingRegistry = groupingRegistry;
+		const runHeadlessAgent: HeadlessAgentRunner = createPluginHeadlessAgentRunner({
+			getAgent: (agentId) =>
+				(getLiveSessions() as SessionInfo[]).find((session) => session.id === agentId),
+			detectAgent: async (type) => {
+				const detected = await agentDetector?.getAgent(type);
+				return {
+					available: detected?.available === true,
+					path: detected?.path,
+					customPath: detected?.customPath,
+				};
+			},
+			getAgentConfig: getAgentConfigForAgent,
+			getGlobalEnvVars: () => store.get('shellEnvVars', {}),
+			hasPluginTools: () => (pluginManager?.getContributions().tools.length ?? 0) > 0,
+			spawn: spawnAgent,
+			recordRelayOrigin: markRelaySession,
+			prepareSystemPrompt: prepareMaestroSystemPromptCli,
+			issueRunToken: (agentId, ttlMs, receiptToolId, unattended) =>
+				pluginToolRunIdentity.issue(agentId, ttlMs, receiptToolId, unattended),
+			getRunReceipts: (token) => pluginToolRunIdentity.getReceipts(token),
+			hasRunReceiptOverflow: (token) => pluginToolRunIdentity.hasReceiptOverflowed(token),
+			getRunEvidence: (token) => pluginToolRunIdentity.getEvidence(token),
+			revokeRunToken: (token) => pluginToolRunIdentity.revoke(token),
+			cliScriptPath: resolveMaestroCliScriptPath,
+			audit: (agentId, resumed) =>
+				logger.info(
+					`agents.send -> agent ${agentId} providerSession=${resumed ? 'resume' : 'fresh'}`,
+					'[PluginAudit]'
+				),
+		});
+		const updateRelayAgent = (
+			agentId: string,
+			update: (
+				agent: import('./stores/types').StoredSession
+			) => import('./stores/types').StoredSession
+		): void => {
+			const sessions = sessionsStore.get('sessions', []);
+			const baseline = sessions.find((agent) => agent.id === agentId);
+			if (!baseline) throw new Error('Relay agent no longer exists');
+			const updated = update(baseline);
+			sessionsStore.set(
+				'sessions',
+				sessions.map((agent) => (agent.id === agentId ? updated : agent))
+			);
+			broadcastSessionLifecycle(undefined, {
+				added: [],
+				removedIds: [],
+				updated: [updated],
+				baselines: [baseline],
+			});
+		};
+		const relayConversations = new RelayConversations({
+			baseDir: path.join(app.getPath('userData'), 'relay-conversations'),
+			getAgent: (id) => sessionsStore.get('sessions', []).find((agent) => agent.id === id),
+			updateAgent: updateRelayAgent,
+			flush: flushPendingSessionWrites,
+			run: runHeadlessAgent,
+			loadTranscript: async (agentId, providerSessionId) => {
+				const agent = (sessionsStore.get('sessions', []) as unknown as SessionInfo[]).find(
+					(candidate) => candidate.id === agentId
+				);
+				if (!agent) throw new Error('Relay agent not found');
+				const storage = getSessionStorage(agent.toolType);
+				if (!storage) throw new Error('Relay provider transcript unavailable');
+				const remoteId = agent.sessionSshRemoteConfig?.enabled
+					? agent.sessionSshRemoteConfig.remoteId
+					: null;
+				const ssh = remoteId ? getSshRemoteById(remoteId) : undefined;
+				const transcript = await storage.readSessionMessages(
+					relayProjectPath(agent),
+					providerSessionId,
+					{ offset: 0, limit: 500 },
+					ssh
+				);
+				return transcriptMessagesToLogEntries(stripSynopsisTurns(transcript.messages));
+			},
+		});
+		await relayConversations
+			.reconcileInterrupted()
+			.catch(() => logger.warn('Relay receipts unavailable; continuity remains closed', 'Plugins'));
+		onHeadlessAgentActivityChange(() => {
+			safeSend('process:headlessActivity', getHeadlessAgentActivity());
+		});
+		setHeadlessAgentRunner(runHeadlessAgent);
+		const primitiveIdentityFor = (id: string, allowStopped = false) => {
+			if (
+				!resolveEncoreFeatures(store.get('encoreFeatures')).plugins ||
+				(!allowStopped && !pluginSandboxHost?.isAcceptingServiceCalls(id))
+			)
+				throw new PluginAuthorityError('PLUGIN_DENIED');
+			const record = pluginManager
+				?.getActiveRecords()
+				.find((r) => r.id === id && r.signature?.status === 'trusted');
+			if (!record) throw new PluginAuthorityError('PLUGIN_DENIED');
+			const identity = authStore.entryIdentity(record.id);
+			if (
+				!identity ||
+				!authStore.verify(
+					id,
+					identity,
+					(record.manifest?.permissions ?? []).map((p) => p.capability)
+				).authorized
+			)
+				throw new PluginAuthorityError('PLUGIN_DENIED');
+			return identity;
+		};
+		const preparePrimitive = async (id: string, allowStopped = false) => {
+			const prior = primitiveIdentityFor(id, allowStopped);
+			const record = pluginManager?.getActiveRecords().find((r) => r.id === id);
+			if (!record) throw new PluginAuthorityError('PLUGIN_DENIED');
+			const identity = await pluginManager!.prepareToolRecordCurrent(record);
+			const current = primitiveIdentityFor(id, allowStopped);
+			if (
+				!identity ||
+				canonicalJson(identity) !== canonicalJson(current) ||
+				canonicalJson(prior) !== canonicalJson(current)
+			)
+				throw new PluginAuthorityError('PLUGIN_DENIED');
+			return identity;
+		};
+		const capturePrimitive = (id: string) => {
+			const identity = primitiveIdentityFor(id);
+			const lifetime = pluginSandboxHost!.capturePrimitiveLifetime(id);
+			return {
+				...lifetime,
+				prepare: async () => {
+					lifetime.assertActive();
+					const fresh = await preparePrimitive(id);
+					if (canonicalJson(fresh) !== canonicalJson(identity))
+						throw new PluginAuthorityError('PLUGIN_DENIED');
+					lifetime.assertActive();
+				},
+				assertActive: () => {
+					lifetime.assertActive();
+					const current = primitiveIdentityFor(id);
+					if (
+						current.contentHash !== identity.contentHash ||
+						current.signerKey !== identity.signerKey ||
+						current.signatureStatus !== identity.signatureStatus
+					)
+						throw new PluginAuthorityError('PLUGIN_DENIED');
+					lifetime.assertActive();
+				},
+			};
+		};
+		const assertPrimitiveAllowed = (
+			id: string,
+			capability: PluginCapability,
+			target: string,
+			allowStopped = false
+		) => {
+			primitiveIdentityFor(id, allowStopped);
+			if (!isPermitted(grantsOf(id), capability, target))
+				throw new PluginAuthorityError('PLUGIN_DENIED');
+		};
+		const primitiveState: PluginPrivateState = new PluginPrivateState({
+			store: authStore,
+			identity: pluginToolRunIdentity,
+			confirmation: new PluginConfirmationWindows(__dirname),
+			identityFor: primitiveIdentityFor,
+			capture: capturePrimitive,
+			assertAllowed: assertPrimitiveAllowed,
+			assertDeclared: (id, cap) => {
+				if (!pluginManager?.getRequestedPermissions(id)?.some((p) => p.capability === cap))
+					throw new PluginAuthorityError('PLUGIN_DENIED');
+			},
+			stopTls: (id) => primitiveTls.stopPlugin(id),
+		});
+		const primitiveTls: PluginTlsHost = new PluginTlsHost({
+			generation: (id) => pluginSandboxHost!.getToolGeneration(id),
+			identity: pluginToolRunIdentity,
+			egress: pluginEgressGuard,
+			capture: capturePrimitive,
+			assertEndpoint: (id, scope) => assertPrimitiveAllowed(id, 'net:tls', scope),
+			encodeSecret: (id, endpoint, ref, check) =>
+				primitiveState.encodeSecret(id, endpoint, ref, check),
+		});
+		const primitiveEvents = new PluginCueEvents({
+			store: authStore,
+			identity: pluginToolRunIdentity,
+			identityFor: primitiveIdentityFor,
+			prepareIdentityFor: preparePrimitive,
+			capture: capturePrimitive,
+			generation: (id) => pluginSandboxHost!.getToolGeneration(id),
+			assertAllowed: (id, topic, queued) =>
+				assertPrimitiveAllowed(id, 'events:publish', topic, queued),
+			receipts: new CueReceiptStore(
+				path.join(app.getPath('userData'), 'cue-plugin-receipts'),
+				path.join(app.getPath('userData'), 'cue.db'),
+				authStore,
+				(id) => authenticatedPluginReceiptBaseline(id, authStore)
+			),
+		});
+		configurePluginCueHost(primitiveEvents);
+		authStore.onPluginAuthorizationChange((id) => {
+			// Preserve authenticated history before revoke/reconsent removes its identity.
+			// Failure can never prevent authority reduction; unknown rows stay fail-closed.
+			try {
+				checkpointPluginEventReceipts(id, authStore);
+			} catch {
+				logger.warn('Plugin receipt checkpoint unavailable; history retained', 'Plugins');
+			}
+			pluginToolRunIdentity.revokePlugin(id);
+			primitiveEvents.stopPlugin(id);
+			void primitiveTls.stopPlugin(id).catch(() => {});
+		});
+		const pluginPrimitives = new PluginPrimitives({
+			identity: pluginToolRunIdentity,
+			state: primitiveState,
+			tls: primitiveTls,
+			events: primitiveEvents,
+			capture: capturePrimitive,
+		});
+
 		const sandboxHost = new PluginSandboxHost({
+			toolIdentity,
+			prepareToolPluginActive: async (id) => {
+				await preparePrimitive(id);
+			},
+			assertToolPluginActive: (pluginId) => {
+				assertToolOwnerActive();
+				const record = getRecord(toolOwner!.getRegistry(), pluginId);
+				if (!record) throw new PluginAuthorityError('PLUGIN_DENIED');
+				assertToolRecordActive(record);
+			},
 			broker: pluginBroker,
 			handlers: buildHostCallHandlers({
+				primitives: pluginPrimitives,
+				serviceManifest: (id) =>
+					pluginManager
+						?.getActiveRecords()
+						.find((r) => r.id === id && r.signature?.status === 'trusted')?.manifest ?? undefined,
+				serviceCancelProvider: (id, callId) => {
+					pluginSandboxHost?.pushEvent(id, {
+						topic: 'services.cancel',
+						at: new Date().toISOString(),
+						payload: { callId },
+					});
+				},
+				serviceRunning: (id) => pluginSandboxHost?.isAcceptingServiceCalls(id) === true,
+				serviceAllowed: (id, capability, target) => isPermitted(grantsOf(id), capability, target),
+				serviceInvoke: (id, command, request, signal, timeoutMs) =>
+					pluginSandboxHost
+						? pluginSandboxHost.invokeTool(id, command, request, {
+								signal,
+								timeoutMs,
+								service: true,
+							})
+						: Promise.reject(new Error('ServiceUnavailable')),
+				registerServiceReconcile: (reconcile) => {
+					serviceReconcile = reconcile;
+				},
+				registerServiceAvailability: (available) => {
+					serviceAvailable = available;
+				},
+				serviceChanged: () => {
+					if (serviceReconcileQueued) return;
+					serviceReconcileQueued = true;
+					queueMicrotask(() => {
+						serviceReconcileQueued = false;
+						pluginManager?.reconcileServiceDependencies();
+						cueEngine?.retryPendingPluginEvents();
+					});
+				},
 				broker: pluginBroker,
 				actionGuard: pluginActionGuard,
 				kvStore: pluginKvStore,
@@ -2321,7 +3183,9 @@ app
 						logger.info(`shell.openExternal by plugin -> ${url} (demo no-op)`, '[PluginAudit]');
 						return;
 					}
-					await shell.openExternal(url, opts as OpenExternalOptions);
+					// A `file:` URL (the broker passes one only under a `file:` scope)
+					// opens like a clicked link: an app, script or installer is revealed.
+					await openExternalUrl(url, opts as OpenExternalOptions);
 				},
 				powerPreventSleep: (reason) => powerManager.addBlockReason(reason),
 				powerReleaseSleep: (reason) => powerManager.removeBlockReason(reason),
@@ -2367,11 +3231,12 @@ app
 					safeSend('plugins:panel-visibility', { pluginId, panelId, action });
 				},
 				listAgents: () => {
-					const sessions = sessionsStore.get('sessions', []) as Array<{
+					const sessions = getLiveSessions() as Array<{
 						id?: string;
 						name?: string;
 						cwd?: string;
 						toolType?: string;
+						parentSessionId?: string;
 					}>;
 					return sessions
 						.filter((s) => typeof s?.id === 'string')
@@ -2380,6 +3245,9 @@ app
 							name: s.name ?? '',
 							...(s.cwd ? { cwd: s.cwd } : {}),
 							...(s.toolType ? { toolType: s.toolType } : {}),
+							...(typeof s.parentSessionId === 'string' && s.parentSessionId
+								? { parentSessionId: s.parentSessionId }
+								: {}),
 						}));
 				},
 				// agents.dispatch + process.spawn (FC2, Plans/feature-complete-workplan.md):
@@ -2395,7 +3263,65 @@ app
 				isPluginTrusted: (pluginId) =>
 					pluginManager?.getRegistry().records.find((r) => r.id === pluginId)?.signature?.status ===
 					'trusted',
+				getPluginSignature: (pluginId) =>
+					pluginManager?.getRegistry().records.find((record) => record.id === pluginId)?.signature,
 				dispatch: async (agentId, prompt) => dispatchPromptToSession(agentId, prompt),
+				sendAgent: runHeadlessAgent,
+				generateTitle: async (agentId, firstMessage, signal) => {
+					const session = (getLiveSessions() as SessionInfo[]).find(
+						(candidate) => candidate.id === agentId
+					);
+					if (!session) throw new Error(`agents.generateTitle: no agent "${agentId}"`);
+					return generateTabName(
+						{
+							getProcessManager: () => processManager,
+							getAgentDetector: () => agentDetector,
+							agentConfigsStore,
+							settingsStore: store,
+						},
+						{
+							userMessage: firstMessage,
+							agentType: session.toolType,
+							cwd: session.cwd,
+							sessionSshRemoteConfig: session.sessionSshRemoteConfig,
+							sessionCustomEnvVars: session.customEnvVars,
+							sessionCustomPath: session.customPath,
+							enableMaestroP: session.enableMaestroP,
+							maestroPMode: session.maestroPMode,
+							maestroPPath: session.maestroPPath,
+							useUtilityAgent: false,
+						},
+						signal
+					);
+				},
+				providerSessions: pluginProviderSessions,
+				relayConversations,
+				recordRelayTurn: async (agentId, prompt, result, beforeWrite) => {
+					beforeWrite?.();
+					const agent = (sessionsStore.get('sessions', []) as SessionInfo[]).find(
+						(session) => session.id === agentId
+					);
+					if (!agent) return;
+					if (result.sessionId) markRelaySession(agent, result.sessionId);
+					const projectPath = relayProjectPath(agent);
+					await getHistoryManager().addEntry(
+						agent.id,
+						projectPath,
+						{
+							id: crypto.randomUUID(),
+							type: 'RELAY',
+							timestamp: Date.now(),
+							summary: (result.response || result.error || prompt).slice(0, 500),
+							fullResponse: result.response || undefined,
+							projectPath,
+							sessionId: agent.id,
+							agentSessionId: result.sessionId || undefined,
+							success: result.success,
+						},
+						undefined,
+						beforeWrite
+					);
+				},
 				// Direct plugin dispatch is never user-present, so it requires the
 				// separate unattended consent on TOP of the interactive allowlist grant
 				// - the same grant source and check the time-based scheduler uses.
@@ -2452,21 +3378,41 @@ app
 				logger.info(`[Plugin:${pluginId}] ${level}: ${message}`, '[Plugins]');
 			},
 			onCrash: (pluginId, code) => {
-				pluginResourceCleanup?.(pluginId);
+				const drain = pluginResourceCleanup?.(pluginId);
 				pluginHostViews.purge(pluginId);
 				groupingRegistry.removePlugin(pluginId);
 				logger.warn(`[Plugins] plugin "${pluginId}" crashed (code ${code})`, '[Plugins]');
-				backgroundSupervisor.onPluginCrash(pluginId, code);
+				backgroundSupervisor.onPluginCrash(
+					pluginId,
+					code,
+					drain ? Promise.resolve(drain) : undefined
+				);
+				return drain;
 			},
 			onStop: (pluginId) => {
-				pluginResourceCleanup?.(pluginId);
+				const drain = pluginResourceCleanup?.(pluginId);
 				pluginHostViews.purge(pluginId);
 				groupingRegistry.removePlugin(pluginId);
 				backgroundSupervisor.onPluginStopped(pluginId);
+				return drain;
 			},
 		});
 		pluginSandboxHost = sandboxHost;
 		pluginManager = new PluginManager({
+			relayMailReader: createRelayMailReader(pluginPrimitives, pluginBroker),
+			toolIdentity,
+			toolProofFiles,
+			assertToolProofStorageActive,
+			assertToolRecordActive,
+			prepareToolRecordActive: async (record) => {
+				assertToolRecordActive(record);
+				const identity = await toolOwner.prepareToolRecordCurrent(record);
+				assertToolRecordActive(record);
+				const expected = authStore.entryIdentity(record.id);
+				if (!expected || canonicalJson(identity) !== canonicalJson(expected))
+					throw new PluginAuthorityError('PLUGIN_DENIED');
+			},
+			serviceAvailable: (id, requirement) => serviceAvailable?.(id, requirement) === true,
 			isEnabled: () => {
 				const ef = store.get('encoreFeatures', {}) as Record<string, boolean>;
 				return ef.plugins === true;
@@ -2479,8 +3425,7 @@ app
 			// Refresh-time verifier: force-disable an enabled code-tier plugin whose
 			// consented identity no longer matches the bytes on disk (tamper), or that
 			// was removed, by checking it against the sealed ledger.
-			verifyRecord: (record) => {
-				const identity = pluginIdentity(record.source, trustedKeysFor());
+			verifyRecord: (record, identity) => {
 				if (!identity) return { disable: true };
 				const requested = (record.manifest?.permissions ?? []).map((p) => p.capability);
 				const result = authStore.verify(record.id, identity, requested);
@@ -2490,25 +3435,44 @@ app
 			},
 			// Complete uninstall (invariant #8): purge the plugin's KV store, its
 			// plugins.<id>.* settings, and its event subscriptions.
-			purgePluginData: (id) => {
-				purgePluginData(id, {
-					kvStore: pluginKvStore,
-					settingsDeleteNamespace: pluginSettingsDeleteNamespace,
-					eventBus,
-					hostViews: pluginHostViews,
-				});
-				groupingRegistry.removePlugin(id);
-				backgroundSupervisor.teardown(id);
+			purgePluginData: async (id) => {
+				authStore.uninstall(id);
+				try {
+					try {
+						primitiveState.purgePlugin(id);
+					} finally {
+						if (id === RELAY_PLUGIN_ID) await relayConversations.purge();
+					}
+				} finally {
+					pluginProviderSessions.purge(id);
+					purgePluginData(id, {
+						kvStore: pluginKvStore,
+						settingsDeleteNamespace: pluginSettingsDeleteNamespace,
+						eventBus,
+						hostViews: pluginHostViews,
+					});
+					groupingRegistry.removePlugin(id);
+					backgroundSupervisor.teardown(id);
+					purgePluginEventReceipts(id);
+				}
 			},
 			onChange: (registry) => {
+				serviceReconcile?.();
+				pluginManager?.reconcileServiceDependencies();
+				cueEngine?.retryPendingPluginEvents();
 				pluginHostViews.sync();
 				try {
-					mainWindow?.webContents.send('plugins:changed', registry);
+					mainWindow?.webContents.send(
+						'plugins:changed',
+						registry,
+						pluginManager?.getContributions().panels.map((panel) => panel.id) ?? []
+					);
 				} catch {
 					// Renderer may be gone during shutdown; ignore.
 				}
 			},
 		});
+		const toolOwner = pluginManager;
 
 		let consentWindowRef: OpenedConsentWindow | null = null;
 		const closeConsentWindow = (): void => {
@@ -2526,13 +3490,31 @@ app
 			registry: new ConsentNonceRegistry(),
 			store: authStore,
 			requested: (pluginId) => pluginManager?.getRequestedPermissions(pluginId) ?? [],
-			identityOf: (pluginId) => {
-				const record = pluginManager?.getRegistry().records.find((r) => r.id === pluginId);
-				return record ? pluginIdentity(record.source, trustedKeysFor()) : null;
+			senderStillCurrent: (sender) => {
+				const contents = consentWindowRef?.window.webContents;
+				return (
+					!!contents &&
+					!contents.isDestroyed() &&
+					contents.id === sender.webContentsId &&
+					contents.mainFrame.routingId === sender.frameId &&
+					contents.mainFrame.url === sender.url
+				);
 			},
-			openPrompt: async ({ pluginId, offered, nonce }) => {
+			identityOf: async (pluginId) => {
+				checkpointPluginEventReceipts(pluginId, authStore);
 				const record = pluginManager?.getRegistry().records.find((r) => r.id === pluginId);
-				const requested = pluginManager?.getRequestedPermissions(pluginId) ?? [];
+				if (!record) return null;
+				const keys = trustedKeysFor();
+				const identity = (await scanPluginFiles(record.source, keys)).identity;
+				if (
+					pluginManager?.getRegistry().records.find((r) => r.id === pluginId) !== record ||
+					canonicalJson(keys) !== canonicalJson(trustedKeysFor())
+				)
+					return null;
+				return identity;
+			},
+			openPrompt: async ({ pluginId, offered, requested, nonce }) => {
+				const record = pluginManager?.getRegistry().records.find((r) => r.id === pluginId);
 				// [FC1Finish] Full-trust banner for a CODE plugin (tier >= 1 with an
 				// entry file): under Option-B trusted-to-run there is no OS sandbox,
 				// so consent must say what enabling actually does.
@@ -2597,13 +3579,14 @@ app
 		});
 		// Confirm from the consent window: the minter validates the sender frame +
 		// one-time nonce before minting. The window is closed either way.
-		ipcMain.handle('plugins:confirm-consent', (event, payload: unknown) => {
+		ipcMain.handle('plugins:confirm-consent', async (event, payload: unknown) => {
 			const p = (payload ?? {}) as {
 				pluginId?: unknown;
 				nonce?: unknown;
 				approved?: unknown;
 				approvedHighRisk?: unknown;
 				unattended?: unknown;
+				originalAudioExport?: unknown;
 			};
 			const pluginId = typeof p.pluginId === 'string' ? p.pluginId : '';
 			const nonce = typeof p.nonce === 'string' ? p.nonce : '';
@@ -2615,12 +3598,13 @@ app
 				? p.approvedHighRisk.filter(isPluginCapability)
 				: [];
 			const unattended = Array.isArray(p.unattended) ? p.unattended.filter(isPluginCapability) : [];
-			const outcome = consentMinter.confirm(senderTokenOf(event), {
+			const outcome = await consentMinter.confirm(senderTokenOf(event), {
 				pluginId,
 				nonce,
 				approved,
 				approvedHighRisk,
 				unattended,
+				originalAudioExport: p.originalAudioExport === true,
 			});
 			closeConsentWindow();
 			if (outcome.ok) {
@@ -2632,7 +3616,7 @@ app
 					// Minting IS consent: flip the enable toggle + reconcile the sandbox now
 					// that the plugin holds sealed ledger grants. setEnabled fires onChange
 					// -> plugins:changed for the renderer.
-					pluginManager?.setEnabled(pluginId, true);
+					await pluginManager?.setEnabled(pluginId, true);
 				} catch {
 					// Best-effort; the grant is already minted.
 				}
@@ -2688,14 +3672,30 @@ app
 				// Intersect the submitted ids with the live session set (only a real
 				// agent is dispatchable) and drop any token that could corrupt the
 				// comma-joined scope. Deduped, order-stable.
-				const sessions = sessionsStore.get('sessions', []) as Array<{ id?: string }>;
-				const existing = new Set(
-					sessions.map((s) => s?.id).filter((id): id is string => typeof id === 'string')
+				const idsOf = (list: unknown[]): Set<string> =>
+					new Set(
+						(list as Array<{ id?: unknown }>)
+							.map((s) => s?.id)
+							.filter((id): id is string => typeof id === 'string')
+					);
+				const existing = idsOf(getLiveSessions());
+				// A dormant agent (Pianola with its flag off) cannot be newly granted,
+				// but a grant it already holds is kept: saving the list while the
+				// feature is off must not silently revoke it for when it comes back.
+				const stored = getSessionsStore().get('sessions', []);
+				const allIds = idsOf(Array.isArray(stored) ? stored : []);
+				const currentScope = new Set(
+					parseAllowlistScope(
+						authStore.readGrants(pluginId).find((g) => g.capability === 'agents:dispatch')?.scope
+					) ?? []
 				);
+				const keepsDormant = (id: string): boolean =>
+					allIds.has(id) && !existing.has(id) && currentScope.has(id);
 				const seen = new Set<string>();
 				const members: string[] = [];
 				for (const raw of agentIds) {
-					if (!isValidAllowlistMember(raw) || !existing.has(raw) || seen.has(raw)) continue;
+					if (!isValidAllowlistMember(raw) || seen.has(raw)) continue;
+					if (!existing.has(raw) && !keepsDormant(raw)) continue;
 					seen.add(raw);
 					members.push(raw);
 				}
@@ -2808,7 +3808,11 @@ app
 			}
 		);
 
-		// Initialize stats database for usage tracking
+		// Initialize stats database for usage tracking. Opened whatever the
+		// usageStats flag says: Cue's dashboard token attribution reads it too, and
+		// its readers throw on an unopened database. Nothing is WRITTEN
+		// while Usage & Stats is off - every recorder goes through
+		// isStatsCollectionEnabled(), which requires the flag.
 		logger.info('Initializing stats database', 'Startup');
 		try {
 			initializeStatsDB();
@@ -2826,6 +3830,9 @@ app
 		setupIpcHandlers({
 			debugPackageDeps,
 			getMainWindow: () => mainWindow,
+			ensureMainWindow: () => {
+				if (!mainWindow || mainWindow.isDestroyed()) createWindow();
+			},
 			getProcessManager: () => processManager,
 			getWebServer: () => webServer,
 			setWebServer: (server) => {
@@ -2840,6 +3847,12 @@ app
 			getPluginAuthStore: () => pluginAuthStore,
 			getPluginEventBus: () => pluginEventBus,
 			getInteractiveReplayController: () => interactiveReplayController,
+			setReleaseQueueItem: (fn) => {
+				releaseQueueItemInPersistence = fn;
+			},
+			setConfirmQueueItem: (fn) => {
+				confirmQueueItemInPersistence = fn;
+			},
 			setNoteSessionActivated: (fn) => {
 				noteSessionActivatedInPersistence = fn;
 			},
@@ -2861,6 +3874,42 @@ app
 			getAgentConfigForAgent,
 			getCustomEnvVarsForAgent,
 		});
+
+		// Older Relay turns predate origin recording. The private host binding is
+		// the proof: only a session owned by this exact plugin and agent qualifies.
+		// A real CLI session has no such binding, so it is never relabeled.
+		if (pluginProviderSessions.hasBindings(RELAY_PLUGIN_ID)) {
+			void (async () => {
+				for (const agent of sessionsStore.get('sessions', []) as SessionInfo[]) {
+					const storage = getSessionStorage(agent.toolType);
+					if (!storage) continue;
+					try {
+						const remoteId = agent.sessionSshRemoteConfig?.enabled
+							? agent.sessionSshRemoteConfig.remoteId
+							: null;
+						const ssh = remoteId ? getSshRemoteById(remoteId) : undefined;
+						if (agent.sessionSshRemoteConfig?.enabled && (!ssh || !ssh.enabled)) continue;
+						const projectPath = relayProjectPath(agent);
+						const profileEnvVar = getProviderProfileConfig(agent.toolType)?.envVar;
+						const sessions = await storage.listSessions(
+							projectPath,
+							ssh,
+							profileEnvVar ? agent.customEnvVars?.[profileEnvVar] : undefined
+						);
+						for (const session of sessions) {
+							if (!pluginProviderSessions.isOwned(RELAY_PLUGIN_ID, agent.id, session.sessionId)) {
+								continue;
+							}
+							markRelaySession(agent, session.sessionId, true);
+						}
+					} catch (error) {
+						logger.warn(`Relay origin backfill skipped ${agent.id}: ${String(error)}`, 'Migration');
+					}
+				}
+			})().catch((error) =>
+				logger.warn(`Relay origin backfill failed: ${String(error)}`, 'Migration')
+			);
+		}
 
 		// Set up process event listeners
 		logger.debug('Setting up process event listeners', 'Startup');
@@ -2897,7 +3946,10 @@ app
 				});
 				// F3: also watch the store files so CLI-origin writes (pianola/send/batch)
 				// reach the renderer when the app is running (ISC-3.1).
-				startAgentRunStoreWatcher();
+				// The same change also tells the per-agent turn log which runs the
+				// command line finished, including those that ended while the app
+				// was closed (the watcher reports once when it starts).
+				startAgentRunStoreWatcher({ onRunsChanged: recordCommandLineRuns });
 				// F1/ISC-1.10 crash recovery: settle runs left non-terminal by a previous
 				// crash. Runs once, before any new agent spawns; error-tolerant inside.
 				setupAgentRunRecovery(processManager);
@@ -2907,68 +3959,79 @@ app
 		}
 
 		// Start Cue engine if the Encore Feature flag is enabled
-		const encoreFeatures = store.get('encoreFeatures', {}) as Record<string, boolean>;
-		if (encoreFeatures.maestroCue && cueEngine) {
+		if (isEncoreFeatureEnabled(store, 'maestroCue') && cueEngine) {
 			logger.info('Maestro Cue Encore Feature enabled - starting Cue engine', 'Startup');
-			try {
-				cueEngine.start('system-boot');
-			} catch (err) {
+			// start() is async; a failure must reach the same log/Sentry path as
+			// before instead of surfacing as an unhandled rejection.
+			cueEngine.start('system-boot').catch((err: unknown) => {
 				void captureException(err);
 				logger.error(
 					`Cue engine failed to start at boot - will remain available for retry via Settings: ${err}`,
 					'Startup'
 				);
-			}
+			});
 		}
 
-		// Start the Pianola supervisor unconditionally: it self-gates on the
-		// pianola Encore flag (reconcile kills everything and spawns nothing when
-		// off), and starting it always means its file-watch reconcile picks up
-		// CLI/renderer changes the moment the feature is enabled, plus enabled
-		// targets are relaunched on every app start.
-		if (pianolaSupervisor) {
-			try {
-				pianolaSupervisor.start();
-			} catch (err) {
-				void captureException(err);
-				logger.error(`Pianola supervisor failed to start at boot: ${err}`, 'Startup');
-			}
-		}
+		// Start Computer History when its Encore flag is on. start() re-checks the
+		// flag itself; a missing helper binary is reported in status, not thrown.
+		void getComputerHistoryService()
+			?.start()
+			.catch((err) => {
+				void captureException(err, { operation: 'computerHistory:boot' });
+				logger.error(`Computer History failed to start at boot: ${err}`, 'Startup');
+			});
 
-		// Start the Pianola re-learn scheduler unconditionally: it self-gates per
-		// tick on the pianola Encore flag, so enabling the feature later begins the
-		// cadence without a restart. Each run only PROPOSES (stages suggestions) and
-		// relaunches stale supervised targets; it never overwrites live state.
-		pianolaRelearnScheduler?.start();
+		// Inspect MaestroRun when its Encore flag is on, so the first agent
+		// spawned after launch already knows whether the launcher is ready.
+		void getMaestroRunService()
+			?.reconcile()
+			.catch((err) => {
+				void captureException(err, { operation: 'maestroRun:boot' });
+				logger.error(`MaestroRun check failed at boot: ${err}`, 'Startup');
+			});
 
-		// Prime the plugin registry from disk, then watch the plugin directory so
-		// manual/plugin-fixture edits hot-reload through the same refresh() path.
-		// refresh() is a no-op (empty registry) when the plugins Encore flag is off,
-		// so this is safe to call unconditionally.
-		if (pluginManager) {
-			try {
-				// Copy trusted bundled first-party plugins into the plugins dir before
-				// discovery. Trust-gated + idempotent, so it is safe to run every boot.
-				seedBundledPlugins({
-					trustedKeys: trustedKeysFor,
-					onLog: (message) => logger.info(message, 'Startup'),
-					onError: (error) => void captureException(error),
-				});
-				pluginManager.refresh();
-				pluginManager.startWatching();
-			} catch (err) {
-				void captureException(err);
-				logger.error(`Plugin manager failed to start at boot: ${err}`, 'Startup');
-			}
-		}
-		// Start the plugin scheduler unconditionally: it self-gates per tick on the
-		// plugins flag, so enabling the feature later begins firing without a restart.
-		pluginScheduler?.start();
+		// Start Pianola (the supervisor's store-file watch + relaunch of enabled
+		// targets, and the scheduled re-learn cadence) and the community-plugin
+		// runtime (bundled seeding, discovery, hot reload, trigger scheduler) only
+		// while their flags are on. Off, neither touches disk nor arms a timer; a
+		// later flag change starts or stops them through the Encore lifecycle.
+		const bootEncoreFeatures = store.get('encoreFeatures');
+		encoreLifecycle.startIfEnabled('pianola', bootEncoreFeatures);
+		encoreLifecycle.startIfEnabled('plugins', bootEncoreFeatures);
+		// Federation runs only while hosted agents are on: then the peer mirror probes each
+		// enabled SSH remote that has not opted out, one at a time, and mirrors the ones that run
+		// a host. Off (the default), it is never built and no remote is dialed.
+		const stopFederation = startFederationWhileHosting({
+			readRemotes: () => (store.get('sshRemotes', []) ?? []) as SshRemoteConfig[],
+			watchRemotes: (onChange) => store.onDidChange('sshRemotes', () => onChange()),
+			safeSend,
+			// A host nothing here is hosted on redials slowly while it stays down.
+			hostsAgents: hostsAgentsOn,
+			hosting: hostingSettingOf(store),
+		});
+		// Hosted agents switched on or off: the host outages and the redial pace follow at once
+		// (a no-op on the mirror while hosting is off: no service runs).
+		store.onDidChange(HOSTED_AGENTS_SETTING, () => noteHostedAgentsChanged());
+		app.on('will-quit', () => stopFederation());
 
 		// Install the application menu (File / Edit / View / Window on macOS,
 		// removed entirely on Windows/Linux). See src/main/app-menu.ts for why the
 		// menu is display-only and how clicks are routed back to the renderer.
+		// The Encore flags go in first: an item for a switched-off feature is
+		// left out, and the menu follows the flags live from then on.
+		setMenuEncoreFeatures(store.get('encoreFeatures'));
+		// Cmd+` cycles Maestro's windows, Quick Chat included (AppKit skips the
+		// panel). The menu item takes the keystroke most of the time; the input
+		// hook takes it when Chromium hands it to the page. See window-cycle.ts.
+		const cycle = (direction: WindowCycleDirection) => cycleWindows(windowRegistry, direction);
+		setMenuWindowCycler(cycle);
+		if (isMacOS()) {
+			app.on('browser-window-created', (_event, win) =>
+				attachWindowCycleShortcut(win.webContents, cycle)
+			);
+		}
 		installApplicationMenu();
+		store.onDidChange('encoreFeatures', (value) => setMenuEncoreFeatures(value));
 
 		// Restore the saved multi-window layout (or a single primary window when
 		// there is nothing saved - backward compatible).
@@ -2995,13 +4058,31 @@ app
 				mainWindow.webContents.send('globalHotkey:registrationFailed', keys);
 			}
 		});
+		// Quick Chat registers its own hotkey through the same manager.
+		quickChatController.init();
+		floatingWidgetRelay.init();
+		// The media window owns the saved play queue: create it (hidden) now when
+		// there is one, or no window would show it until the next open-file.
+		restoreMediaWindowAtLaunch(
+			store.get('mediaPlayerQueue'),
+			floatingWidgetControllers['media-player']
+		);
 		// Electron auto-unregisters globalShortcuts on quit, but be explicit so the
 		// behavior survives any future change to that policy.
 		app.on('will-quit', disposeGlobalHotkey);
+		app.on('will-quit', () => {
+			try {
+				hostCallerRuns.stop();
+			} catch (error) {
+				captureException(error, { context: 'caller run shutdown' });
+			}
+		});
 		// Release parquet file descriptors (and their cached scans) on the way
 		// out. The idle reaper would get to them eventually, but a preview tab
 		// left open otherwise holds a descriptor until the process dies.
 		app.on('will-quit', () => void closeAllParquetFiles());
+		// Same for the SQLite viewer's read-only connections.
+		app.on('will-quit', () => void closeAllSqliteDatabases());
 
 		// Flush any deep link URL that arrived before the window was ready (cold start)
 		flushPendingDeepLink(() => mainWindow);
@@ -3026,7 +4107,12 @@ app
 		timeZoneWatcher.start();
 
 		app.on('activate', () => {
-			if (BrowserWindow.getAllWindows().length === 0) {
+			// A floating widget left on screen is not an app window: the dock click
+			// must still bring the main window back.
+			const appWindowOpen = BrowserWindow.getAllWindows().some(
+				(window) => !windowRegistry.isFeatureWindow(window)
+			);
+			if (!appWindowOpen) {
 				createWindow();
 			}
 		});
@@ -3078,6 +4164,9 @@ app
 					void captureException(err, { operation: 'cue.reconcileAfterWake' });
 				}
 			}
+			// Federation: reconnect every mirrored peer in turn and reload its agents.
+			// Idempotent against the several resume events one wake raises.
+			getPeerMirrorService()?.reloadAfterWake();
 		});
 	})
 	.catch(async (err) => {
@@ -3109,14 +4198,25 @@ app.on('window-all-closed', () => {
 
 // Create and setup quit handler with dependency injection (Phase 4 refactoring)
 quitHandler = createQuitHandler({
+	stopPluginToolAuthority: () => {
+		const manager = pluginManager;
+		const activeManager = getActivePluginManager();
+		try {
+			// Permanently detach ingress before any retirement callback can reenter.
+			stopActivePluginManager();
+		} finally {
+			// Also retire a constructed manager that has not yet reached registration.
+			if (manager && manager !== activeManager) manager.stopToolAuthority();
+		}
+	},
 	getMainWindow: () => mainWindow,
 	getProcessManager: () => processManager,
 	getWebServer: () => webServer,
 	getHistoryManager,
 	tunnelManager,
-	getActiveGroomingSessionCount,
-	cleanupAllGroomingSessions,
 	closeStatsDB,
+	flushPendingRemoteWrites: flushRemoteCopyWriteBack,
+	listPendingRemoteWrites: pendingRemoteCopyWrites,
 	stopCliWatcher: () => {
 		cliWatcher.stop();
 		// Tear down the discovery-file watchdog so it doesn't try to rewrite
@@ -3131,6 +4231,18 @@ quitHandler = createQuitHandler({
 		pianolaSupervisor?.stopAll();
 		// Stop the Pianola re-learn cadence.
 		pianolaRelearnScheduler?.stop();
+		void pianolaMemoryHost?.stop().catch((error) => {
+			logger.error(`Pianola memory drain failed: ${String(error)}`, '[Pianola]');
+		});
+		// Stop the Computer History helper (it also exits on stdin EOF) and close
+		// the open segment. If quit outruns the close, the next start indexes it.
+		void getComputerHistoryService()
+			?.stop()
+			.catch((error) => {
+				void captureException(error, { operation: 'shutdown:computerHistory' });
+			});
+		// Stop polling for the MaestroRun grant.
+		getMaestroRunService()?.dispose();
 		// Tear down plugin hot-reload watching and running sandboxes.
 		pluginManager?.stopWatching();
 		pluginManager?.stopAllSandboxes();
@@ -3150,11 +4262,13 @@ quitHandler = createQuitHandler({
 		});
 		// Tear down the background quota refresh timers.
 		usageRefreshScheduler?.stop();
+		claudeTuiCanary?.stop();
 	},
 	stopSettingsWatcher: () => {
 		settingsWatcher.stop();
 		timeZoneWatcher.stop();
 	},
+	releaseDataDirLock,
 	powerManager,
 	stopSessionCleanup,
 	getPersistedSessions: () => sessionsStore.get('sessions', []) as Array<Record<string, unknown>>,

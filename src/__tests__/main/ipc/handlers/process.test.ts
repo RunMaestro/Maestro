@@ -1,3 +1,58 @@
+import type { ProcessManager } from '../../../../main/process-manager/ProcessManager';
+import { nodeSqliteBetterSqlite3Mock } from '../../../helpers/nodeSqlite';
+vi.mock('better-sqlite3', () => nodeSqliteBetterSqlite3Mock());
+import { fakeAnchor } from '../../../helpers/mockAnchor';
+import { AGENT_MODES, agentModeFields } from '../../../helpers/mockSession';
+import { cueAssistProcessId } from '../../../../shared/maestro-lib/agents/hosted-launch';
+import { createPluginHeadlessAgentRunner } from '../../../../main/plugins/plugin-headless-agent-runner';
+import { RelayConversations } from '../../../../main/plugins/relay-conversations';
+import fs from 'node:fs';
+import { EventEmitter } from 'node:events';
+import { createInteractiveReplayController } from '../../../../main/agents/claude-interactive-replay';
+import type { ProcessConfig } from '../../../../main/process-manager/types';
+import { hostCallerRuns } from '../../../../main/agent-run/caller-identity';
+import { CALLER_RUN_PROOF_FILE_ENV_VAR } from '../../../../shared/agentDelegation';
+const writerGate = vi.hoisted(() => ({
+	enabled: false,
+	afterAcquire: undefined as ((processId: string) => void) | undefined,
+}));
+vi.mock('../../../../main/utils/provider-session-writer', async (importOriginal) => {
+	const actual =
+		await importOriginal<typeof import('../../../../main/utils/provider-session-writer')>();
+	return {
+		...actual,
+		acquireProviderSessionWriter: (
+			...args: Parameters<typeof actual.acquireProviderSessionWriter>
+		) => {
+			if (!writerGate.enabled) return Promise.resolve(() => {});
+			const acquired = actual.acquireProviderSessionWriter(...args);
+			const afterAcquire = writerGate.afterAcquire;
+			if (afterAcquire) {
+				// Observe the real, fulfilled lease before the caller's await reaction.
+				// Return that same promise: no wrapper await or artificial scheduling gap.
+				void acquired.then(
+					() => afterAcquire(args[1]),
+					() => {}
+				);
+			}
+			return acquired;
+		},
+	};
+});
+
+import { acquireProviderSessionWriter } from '../../../../main/utils/provider-session-writer';
+import { preparePermissionRelayArgs, cleanupSessionRelay } from '../../../../main/permission-relay';
+vi.mock('../../../../main/permission-relay', () => ({
+	initPermissionRelay: vi.fn(),
+	preparePermissionRelayArgs: vi.fn().mockResolvedValue([]),
+	cleanupSessionRelay: vi.fn(),
+	resolvePermissionResponse: vi.fn(),
+}));
+import {
+	registerSpawn,
+	createPending,
+	resolvePending,
+} from '../../../../main/permission-relay/registry';
 /**
  * Tests for the process IPC handlers
  *
@@ -11,8 +66,22 @@
  * - runCommand: Execute a single command and capture output
  */
 
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { trackHeadlessAgentActivity } from '../../../../main/utils/headless-agent-activity';
+import * as os from 'os';
+import * as fsp from 'fs/promises';
+import { observePathRemote, type RemoteGrokLaunchIdentity } from '../../../../main/utils/remote-fs';
+import { buildSshCommandWithStdin } from '../../../../main/utils/ssh-command-builder';
+import { applyAgentConfigOverrides } from '../../../../shared/maestro-lib/launch/agent-args';
+import { nativeAccountRef } from '../../../../shared/agentAccountDir';
+import { fingerprintGrokSpawnSelection } from '../../../../shared/grokSpawnSelection';
+import { sha256Hex } from '../../../../shared/maestro-lib/grok/host-seams';
+import type { SpawnProcessConfig } from '../../../../main/ipc/handlers/process/spawn-types';
+import type { SshRemoteConfig } from '../../../../shared/types';
+import type { ProviderSwitchTab } from '../../../../shared/maestro-lib/agents/providerSwap';
+import type { SpawnResult } from '../../../../main/process-manager/types';
 import * as path from 'path';
+import { resolveSshPath } from '../../../../main/utils/cliDetection';
+import { describe, it, expect, assert, vi, beforeEach, afterEach } from 'vitest';
 import { ipcMain } from 'electron';
 import {
 	registerProcessHandlers,
@@ -20,13 +89,15 @@ import {
 } from '../../../../main/ipc/handlers/process';
 import { getDefaultShell } from '../../../../main/stores/defaults';
 import { stripThinkingFromTranscript } from '../../../../main/agents/claude-transcript-sanitizer';
-import { checkCustomPath } from '../../../../main/agents/path-prober';
+import { checkCustomPath } from '../../../../shared/maestro-lib/launch/path-prober';
 import { getChildProcesses } from '../../../../main/process-manager/utils/childProcessInfo';
+import { probeClaudeSlashCommandsCached } from '../../../../main/agents/claude-slash-command-probe';
 import {
 	primeOmpModelCatalog,
 	computeOmpCatalogKey,
 } from '../../../../main/agents/omp-model-catalog';
 import { runAsActingUser } from '../../../../main/web-server/auth/acting-user';
+import { setComeHomeRunner } from '../../../../main/federation/come-home';
 import {
 	noteTurnActor,
 	resolveTurnActor,
@@ -35,6 +106,8 @@ import {
 
 // Mock electron's ipcMain
 vi.mock('electron', () => ({
+	app: { getPath: vi.fn(() => '/test-data') },
+	BrowserWindow: { getAllWindows: vi.fn(() => []) },
 	ipcMain: {
 		handle: vi.fn(),
 		on: vi.fn(),
@@ -43,6 +116,11 @@ vi.mock('electron', () => ({
 }));
 
 // Mock the logger
+const mockNoteSshExit = vi.fn();
+vi.mock('../../../../main/ssh-reachability', () => ({
+	noteSshExit: (...args: unknown[]) => mockNoteSshExit(...args),
+}));
+
 vi.mock('../../../../main/utils/logger', () => ({
 	logger: {
 		info: vi.fn(),
@@ -52,22 +130,27 @@ vi.mock('../../../../main/utils/logger', () => ({
 	},
 }));
 
-vi.mock('../../../../main/agents/path-prober', () => ({
+vi.mock('../../../../shared/maestro-lib/launch/path-prober', () => ({
 	checkCustomPath: vi.fn(async (customPath: string) => ({ exists: true, path: customPath })),
 }));
 
-// Mock the agent-args utilities
-vi.mock('../../../../main/utils/agent-args', () => ({
-	buildAgentArgs: vi.fn((agent, opts) => opts.baseArgs || []),
-	applyAgentConfigOverrides: vi.fn((agent, args, opts) => ({
-		args,
-		modelSource: 'none' as const,
-		customArgsSource: 'none' as const,
-		customEnvSource: 'none' as const,
-		effectiveCustomEnvVars: undefined,
-	})),
-	getContextWindowValue: vi.fn(() => 0),
-}));
+// Keep real Grok launch validation while mocking the argument builders.
+vi.mock('../../../../shared/maestro-lib/launch/agent-args', async (importOriginal) => {
+	const actual =
+		await importOriginal<typeof import('../../../../shared/maestro-lib/launch/agent-args')>();
+	return {
+		...actual,
+		buildAgentArgs: vi.fn<typeof actual.buildAgentArgs>((_agent, opts) => opts.baseArgs || []),
+		applyAgentConfigOverrides: vi.fn<typeof actual.applyAgentConfigOverrides>((_agent, args) => ({
+			args,
+			modelSource: 'default',
+			customArgsSource: 'none',
+			customEnvSource: 'none',
+			effectiveCustomEnvVars: undefined,
+		})),
+		getContextWindowValue: vi.fn(() => 0),
+	};
+});
 
 // Mock node-pty (required for process-manager but not directly used in these tests)
 vi.mock('node-pty', () => ({
@@ -250,7 +333,15 @@ vi.mock('../../../../main/agents/omp-model-catalog', async () => {
 // Mock fs/promises so the new temp-file tests can assert on writeFile/unlink
 // without touching the real filesystem. Other tests in this file don't use
 // fs/promises, so the module-level mock is safe.
+vi.mock('../../../../main/utils/remote-fs', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../../main/utils/remote-fs')>()),
+	observePathRemote: vi.fn(),
+}));
+
 vi.mock('fs/promises', () => ({
+	realpath: vi.fn(),
+	stat: vi.fn(),
+	readFile: vi.fn(),
 	writeFile: vi.fn().mockResolvedValue(undefined),
 	unlink: vi.fn().mockResolvedValue(undefined),
 }));
@@ -273,6 +364,19 @@ vi.mock('../../../../main/agents/claude-transcript-sanitizer', () => ({
 	})),
 }));
 
+// Mock the remote maestro-p probe. An SSH-enabled Claude spawn warms it before
+// resolving the token mode, and the real one shells out to `ssh` against the
+// fixture host: CI fails that DNS lookup fast, a local resolver can take 30s
+// and time the test out. `undefined` is the probe's own "could not determine".
+vi.mock('../../../../main/agents/probeRemoteMaestroP', () => ({
+	ensureRemoteMaestroPProbed: vi.fn().mockResolvedValue(undefined),
+}));
+
+// The slash-command probe would run a real claude; tests assert on the call.
+vi.mock('../../../../main/agents/claude-slash-command-probe', () => ({
+	probeClaudeSlashCommandsCached: vi.fn().mockResolvedValue(null),
+}));
+
 // Mock the prompt manager so the copilot-preamble injection has deterministic
 // content without bootstrapping the real prompt cache. Per-test overrides use
 // mockReturnValueOnce / mockImplementation.
@@ -284,17 +388,22 @@ vi.mock('../../../../main/prompt-manager', () => ({
 }));
 
 describe('process IPC handlers', () => {
-	let handlers: Map<string, Function>;
+	let handlers: Map<string, (...args: any[]) => any>;
 	let mockProcessManager: {
-		spawn: ReturnType<typeof vi.fn>;
+		spawn: ReturnType<typeof vi.fn<(config: ProcessConfig) => SpawnResult>>;
 		write: ReturnType<typeof vi.fn>;
 		interrupt: ReturnType<typeof vi.fn>;
 		kill: ReturnType<typeof vi.fn>;
 		resize: ReturnType<typeof vi.fn>;
 		getAll: ReturnType<typeof vi.fn>;
 		get: ReturnType<typeof vi.fn>;
+		on: ReturnType<typeof vi.fn>;
+		off: ReturnType<typeof vi.fn>;
 		runCommand: ReturnType<typeof vi.fn>;
 		spawnTerminalTab: ReturnType<typeof vi.fn>;
+		spawnChecked: ReturnType<typeof vi.fn>;
+		on: ReturnType<typeof vi.fn>;
+		off: ReturnType<typeof vi.fn>;
 	};
 	let mockAgentDetector: {
 		getAgent: ReturnType<typeof vi.fn>;
@@ -314,6 +423,8 @@ describe('process IPC handlers', () => {
 	let deps: ProcessHandlerDependencies;
 
 	beforeEach(() => {
+		writerGate.enabled = false;
+		writerGate.afterAcquire = undefined;
 		// Clear mocks
 		vi.clearAllMocks();
 		vi.mocked(checkCustomPath).mockImplementation(async (customPath) => ({
@@ -323,15 +434,30 @@ describe('process IPC handlers', () => {
 
 		// Create mock process manager
 		mockProcessManager = {
-			spawn: vi.fn(),
+			spawn: vi.fn<(config: ProcessConfig) => SpawnResult>(),
 			write: vi.fn(),
 			interrupt: vi.fn(),
 			kill: vi.fn(),
 			resize: vi.fn(),
-			getAll: vi.fn(),
+			getAll: vi.fn().mockReturnValue([]),
 			get: vi.fn(),
+			startRestoredDurableTurns: vi.fn(),
+			on: vi.fn(),
+			off: vi.fn(),
 			runCommand: vi.fn(),
 			spawnTerminalTab: vi.fn(),
+			// Grok spawns pass the handler's launch fence (see ProcessManager.spawnChecked).
+			spawnChecked: vi.fn(
+				async (config: ProcessConfig, options?: Parameters<ProcessManager['spawnChecked']>[1]) => {
+					const error = await options?.beforeSpawn?.();
+					if (error) return { success: false, pid: 0, error };
+					options?.assertSpawnAllowed?.();
+					return mockProcessManager.spawn(config);
+				}
+			),
+			// An SSH terminal tab listens for its own exit (reachability tracker).
+			on: vi.fn(),
+			off: vi.fn(),
 		};
 
 		// Create mock agent detector
@@ -397,16 +523,23 @@ describe('process IPC handlers', () => {
 				'concerto-html:restore',
 				'process:spawn',
 				'process:write',
+				'process:steer',
 				'process:broadcast-user-input',
+				'process:broadcast-transcript-changed',
 				'process:interrupt',
+				'process:closeAgent',
 				'process:kill',
 				'process:resize',
 				'process:getActiveProcesses',
+				'process:getHeadlessActivity',
+				'process:getPendingPermissions',
 				'process:isTerminalBusy',
 				'process:spawnTerminalTab',
 				'process:runCommand',
 				'permission:respond',
 				'process:cancelCommand',
+				'harnessControl:listPending',
+				'harnessControl:respond',
 			];
 
 			for (const channel of expectedChannels) {
@@ -414,6 +547,76 @@ describe('process IPC handlers', () => {
 			}
 			expect(handlers.size).toBe(expectedChannels.length);
 			expect(ipcMain.on).toHaveBeenCalledWith('concerto-html:release', expect.any(Function));
+		});
+	});
+
+	describe('process:broadcast-transcript-changed (M13)', () => {
+		it("tells this host's Federation clients to read the tab again, and ignores malformed ids", async () => {
+			const safeSendSpy = vi.fn();
+			deps = { ...deps, safeSend: safeSendSpy };
+			handlers.clear();
+			vi.mocked(ipcMain.handle).mockImplementation((channel, h) => {
+				handlers.set(channel, h);
+			});
+			registerProcessHandlers(deps);
+			const handler = handlers.get('process:broadcast-transcript-changed')!;
+
+			await handler({} as any, 'agent-1', 'tab-2');
+			expect(safeSendSpy).toHaveBeenCalledExactlyOnceWith(
+				'process:transcript-changed',
+				'agent-1-ai-tab-2',
+				'agent-1',
+				'tab-2'
+			);
+
+			safeSendSpy.mockClear();
+			await handler({} as any, 'agent-1', 42);
+			await handler({} as any, '', 'tab-2');
+			await handler({} as any, { id: 'x' }, 'tab-2');
+			expect(safeSendSpy).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('process:getPendingPermissions', () => {
+		it('returns authoritative pending process and request IDs with a version', async () => {
+			const spawn = registerSpawn({ sessionId: 'agent-ai-tab', tabId: 'tab' });
+			try {
+				const pending = createPending('process-snapshot', spawn.token);
+				const snapshot = await handlers.get('process:getPendingPermissions')!({});
+				expect(snapshot).toEqual({
+					version: expect.any(Number),
+					processIds: ['agent-ai-tab'],
+					requestIds: ['process-snapshot'],
+				});
+				resolvePending('process-snapshot', { behavior: 'allow' });
+				await pending;
+				expect((await handlers.get('process:getPendingPermissions')!({})).processIds).toEqual([]);
+				expect((await handlers.get('process:getPendingPermissions')!({})).requestIds).toEqual([]);
+			} finally {
+				spawn.cleanup();
+			}
+		});
+	});
+
+	describe('process:getHeadlessActivity', () => {
+		it('reads independent live run counts without creating a desktop process', async () => {
+			const query = handlers.get('process:getHeadlessActivity')!;
+			const first = trackHeadlessAgentActivity('relay-target');
+			const second = trackHeadlessAgentActivity('relay-target');
+			try {
+				const snapshot = await query({});
+				expect(snapshot.counts['relay-target']).toBe(2);
+				first();
+				first();
+				const next = await query({});
+				expect(next.counts['relay-target']).toBe(1);
+				expect(next.revision).toBeGreaterThan(snapshot.revision);
+				second();
+				expect((await query({})).counts['relay-target']).toBeUndefined();
+			} finally {
+				first();
+				second();
+			}
 		});
 	});
 
@@ -436,6 +639,831 @@ describe('process IPC handlers', () => {
 	});
 
 	describe('process:spawn', () => {
+		it.each([
+			'foreign-window',
+			'web-bridge',
+			'wrong-marker',
+			'payload',
+			'model',
+			'conversation',
+			'valid',
+		] as const)(
+			'checks owning desktop and exact queue intent before host release (%s)',
+			async (mode) => {
+				const item = {
+					id: 'dispatch',
+					tabId: 'tab',
+					type: 'message',
+					text: 'Pinned prompt',
+					pendingAdmissionId: 'dispatch',
+					turnSettings: { model: 'pinned-model', effort: 'high' },
+				};
+				const agent = {
+					id: 'queue-agent',
+					toolType: 'claude-code',
+					cwd: '/project',
+					aiTabs: [{ id: 'tab', agentSessionId: 'conversation', permissionMode: 'standard' }],
+					executionQueue: [item],
+				};
+				mockSessionsStore.get.mockImplementation((key, fallback) =>
+					key === 'sessions' ? [agent] : fallback
+				);
+				deps.getWindowForSession = () => ({ webContents: { id: 7 } }) as never;
+				const prepare = vi.fn().mockRejectedValue(new Error('ReachedHostRelease'));
+				deps.getWebServer = () => ({ prepareQueueSpawnFromMain: prepare }) as never;
+				const config = {
+					sessionId: 'queue-agent-ai-tab',
+					toolType: 'claude-code',
+					cwd: '/project',
+					command: 'claude',
+					args: [],
+					pianolaDispatchId: mode === 'wrong-marker' ? 'foreign' : 'dispatch',
+					pianolaQueueItemId: 'dispatch',
+					agentSessionId: mode === 'conversation' ? 'other' : 'conversation',
+					prompt: mode === 'payload' ? 'Changed prompt' : item.text,
+					sessionCustomModel: mode === 'model' ? 'other-model' : 'pinned-model',
+					sessionCustomEffort: 'high',
+					readOnlyMode: false,
+					permissionMode: 'standard',
+				};
+				const event =
+					mode === 'web-bridge'
+						? { clientId: 'web' }
+						: { sender: { id: mode === 'foreign-window' ? 8 : 7, isDestroyed: () => false } };
+				await expect(handlers.get('process:spawn')!(event, config)).rejects.toThrow(
+					mode === 'valid' ? 'ReachedHostRelease' : /Dispatch/
+				);
+				expect(prepare).toHaveBeenCalledTimes(mode === 'valid' ? 1 : 0);
+				expect(mockProcessManager.spawn).not.toHaveBeenCalled();
+			}
+		);
+
+		it('refuses every agent turn of a lifted agent with its peer:agentId pointer, but not a shell', async () => {
+			const lifted = {
+				id: 'lifted-agent',
+				name: 'Lifted',
+				toolType: 'claude-code',
+				cwd: '/project',
+				aiTabs: [{ id: 'tab' }],
+				liftedTo: { peer: 'build-box', agentId: 'host-1', at: 1 },
+			};
+			mockSessionsStore.get.mockImplementation((key, fallback) =>
+				key === 'sessions' ? [lifted] : fallback
+			);
+			// Hosting is opt-in: the refusal applies only once it is switched on, after the
+			// default-off migration ran.
+			mockSettingsStore.get.mockImplementation((key, fallback) =>
+				key === 'federationHostedAgents' || key === 'migration_federationHostingDefaultOffV1'
+					? true
+					: fallback
+			);
+			mockAgentDetector.getAgent.mockResolvedValue({
+				id: 'claude-code',
+				path: '/usr/bin/claude',
+				requiresPty: false,
+			});
+			mockProcessManager.spawn.mockReturnValue({ success: true, pid: 123 });
+			const spawn = (sessionId: string, toolType: string) =>
+				handlers.get('process:spawn')!(
+					{},
+					{ sessionId, toolType, cwd: '/project', command: 'claude', args: [] }
+				);
+
+			await expect(spawn('lifted-agent-ai-tab', 'claude-code')).rejects.toThrow(
+				'Send to build-box:host-1 instead.'
+			);
+			await expect(spawn('lifted-agent-batch-1', 'claude-code')).rejects.toThrow(
+				'build-box:host-1'
+			);
+			expect(mockProcessManager.spawn).not.toHaveBeenCalled();
+
+			// A shell tab is not a turn: it is never refused for the lift.
+			const shell = await spawn('lifted-agent-terminal-1', 'terminal').catch(
+				(error: Error) => error
+			);
+			expect(shell instanceof Error ? shell.message : '').not.toContain('build-box');
+		});
+
+		it.each(AGENT_MODES)(
+			'starts the Cue AI chat helper for a %s agent, and still refuses a real turn when hosted',
+			async (mode) => {
+				const agent = {
+					id: 'mode-agent',
+					name: 'Mode',
+					toolType: 'claude-code',
+					cwd: '/project',
+					aiTabs: [{ id: 'tab' }],
+					...agentModeFields(mode),
+				};
+				mockSessionsStore.get.mockImplementation((key, fallback) =>
+					key === 'sessions' ? [agent] : fallback
+				);
+				// Hosting on, after the default-off migration ran (the gate reads both).
+				mockSettingsStore.get.mockImplementation((key, fallback) =>
+					key === 'federationHostedAgents' || key === 'migration_federationHostingDefaultOffV1'
+						? true
+						: fallback
+				);
+				mockAgentDetector.getAgent.mockResolvedValue({
+					id: 'claude-code',
+					path: '/usr/bin/claude',
+					requiresPty: false,
+				});
+				mockProcessManager.spawn.mockReturnValue({ success: true, pid: 123 });
+				const spawn = (sessionId: string) =>
+					handlers.get('process:spawn')!(
+						{},
+						{ sessionId, toolType: 'claude-code', cwd: '/project', command: 'claude', args: [] }
+					);
+
+				// The same helper launch in every mode: never refused for the lift.
+				const helper = await spawn(cueAssistProcessId('mode-agent', 1)).catch(
+					(error: Error) => error
+				);
+				expect(helper instanceof Error ? helper.message : '').not.toContain('box:h1');
+
+				// A real turn stays refused for a hosted agent only.
+				const turn = await spawn('mode-agent-ai-tab').catch((error: Error) => error);
+				expect(turn instanceof Error ? turn.message : '').toContain(
+					mode === 'hosted' ? 'Send to box:h1 instead.' : ''
+				);
+				if (mode !== 'hosted') {
+					expect(turn instanceof Error ? turn.message : '').not.toContain('box:h1');
+				}
+			}
+		);
+
+		it('with hosting off, refuses a lifted agent turn until it is home, but not a shell', async () => {
+			const lifted = {
+				id: 'lifted-agent',
+				name: 'Lifted',
+				toolType: 'claude-code',
+				cwd: '/project',
+				aiTabs: [{ id: 'tab' }],
+				liftedTo: { peer: 'build-box', agentId: 'host-1', at: 1 },
+			};
+			mockSessionsStore.get.mockImplementation((key, fallback) =>
+				key === 'sessions' ? [lifted] : fallback
+			);
+			mockAgentDetector.getAgent.mockResolvedValue({
+				id: 'claude-code',
+				path: '/usr/bin/claude',
+				requiresPty: false,
+			});
+			mockProcessManager.spawn.mockReturnValue({ success: true, pid: 123 });
+
+			const outcome = await handlers.get('process:spawn')!(
+				{},
+				{
+					sessionId: 'lifted-agent-ai-tab',
+					toolType: 'claude-code',
+					cwd: '/project',
+					command: 'claude',
+					args: [],
+				}
+			).catch((error: Error) => error);
+
+			// It would resume the provider session its host owns: refused until the come-home job
+			// clears the pointer. The window holds the message in the queue meanwhile.
+			expect(outcome instanceof Error ? outcome.message : '').toContain(
+				'"Lifted" is still on its Federation host. Bringing this agent back from build-box.'
+			);
+			expect(mockProcessManager.spawn).not.toHaveBeenCalled();
+
+			// R3: once a run could not bring it home, the refusal says why, as its queued card does.
+			setComeHomeRunner({
+				run: vi.fn(),
+				lastReport: () => ({
+					startedAt: 1,
+					finishedAt: 2,
+					agents: [
+						{
+							id: 'lifted-agent',
+							name: 'Lifted',
+							from: 'build-box:host-1',
+							result: 'failed',
+							reason: 'This machine could not restore it: timed out.',
+							notices: [],
+						},
+					],
+				}),
+			});
+			try {
+				const refused = await handlers.get('process:spawn')!(
+					{},
+					{
+						sessionId: 'lifted-agent-ai-tab',
+						toolType: 'claude-code',
+						cwd: '/project',
+						command: 'claude',
+						args: [],
+					}
+				).catch((error: Error) => error);
+				expect(refused instanceof Error ? refused.message : '').toBe(
+					'"Lifted" is still on its Federation host. Waiting to bring this agent back from build-box: This machine could not restore it: timed out. Maestro tries again every 5 minutes. Its messages wait in its queue.'
+				);
+			} finally {
+				setComeHomeRunner(null);
+			}
+			expect(mockProcessManager.spawn).not.toHaveBeenCalled();
+
+			const shell = await handlers.get('process:spawn')!(
+				{},
+				{
+					sessionId: 'lifted-agent-terminal-1',
+					toolType: 'terminal',
+					cwd: '/project',
+					command: 'zsh',
+					args: [],
+				}
+			).catch((error: Error) => error);
+			expect(shell instanceof Error ? shell.message : '').not.toContain('Federation host');
+		});
+
+		it('holds a lifted agent for the come-home job while the default-off migration could not write', async () => {
+			// The old `true` is still on disk with no marker: the gate keeps hosting off, so the
+			// launch guard must too, or the agent would be sent to a host no mirror reaches.
+			const lifted = {
+				id: 'lifted-agent',
+				name: 'Lifted',
+				toolType: 'claude-code',
+				cwd: '/project',
+				aiTabs: [{ id: 'tab' }],
+				liftedTo: { peer: 'build-box', agentId: 'host-1', at: 1 },
+			};
+			mockSessionsStore.get.mockImplementation((key, fallback) =>
+				key === 'sessions' ? [lifted] : fallback
+			);
+			mockSettingsStore.get.mockImplementation((key: string, fallback: unknown) => {
+				if (key === 'federationHostedAgents' || key === 'federationAutoMove') return true;
+				if (key === 'sshRemotes') {
+					return [
+						{
+							id: 'remote-1',
+							name: 'Dev Server',
+							host: 'dev.example.com',
+							port: 22,
+							username: 'devuser',
+							privateKeyPath: '',
+							enabled: true,
+						},
+					];
+				}
+				return fallback;
+			});
+			mockAgentDetector.getAgent.mockResolvedValue({
+				id: 'claude-code',
+				path: '/usr/bin/claude',
+				requiresPty: false,
+			});
+			mockProcessManager.spawn.mockReturnValue({ success: true, pid: 123 });
+
+			const outcome = await handlers.get('process:spawn')!(
+				{},
+				{
+					sessionId: 'lifted-agent-ai-tab',
+					toolType: 'claude-code',
+					cwd: '/project',
+					command: 'claude',
+					args: [],
+					sessionSshRemoteConfig: { enabled: true, remoteId: 'remote-1' },
+				}
+			).catch((error: Error) => error);
+
+			// Hosting reads off, as the gate reads it: never the hosted refusal that points at the
+			// host. The agent waits for the come-home job instead, which brings it back to run here
+			// over SSH; until then a turn would resume the provider session its host owns.
+			const message = outcome instanceof Error ? outcome.message : '';
+			expect(message).not.toContain('Send to build-box:host-1 instead.');
+			expect(message).toContain(
+				'"Lifted" is still on its Federation host. Bringing this agent back from build-box.'
+			);
+			expect(mockProcessManager.spawn).not.toHaveBeenCalled();
+		});
+
+		it('binds an announced first desktop provider id before a CLI resume can start', async () => {
+			writerGate.enabled = true;
+			const events = new EventEmitter();
+			Object.assign(mockProcessManager, {
+				on: events.on.bind(events),
+				off: events.off.bind(events),
+			});
+			mockAgentDetector.getAgent.mockResolvedValue({
+				id: 'codex',
+				path: '/usr/bin/codex',
+				requiresPty: false,
+			});
+			mockProcessManager.spawn.mockReturnValue({ success: true, pid: 123 });
+			const processId = 'first-agent-ai-first-tab';
+			await handlers.get('process:spawn')!(
+				{},
+				{ sessionId: processId, toolType: 'codex', cwd: '/test', command: 'codex', args: [] }
+			);
+			events.emit('session-id', processId, 'newly-announced-provider');
+			const spawn = vi.fn(async () => ({
+				success: true,
+				response: 'cli answer',
+				agentSessionId: 'newly-announced-provider',
+			}));
+			const run = createPluginHeadlessAgentRunner({
+				getAgent: () => ({
+					id: 'first-agent',
+					toolType: 'codex',
+					cwd: '/test',
+					projectRoot: '/test',
+					name: 'fixture',
+				}),
+				detectAgent: async () => ({ available: true, path: '/usr/bin/codex' }),
+				hasPluginTools: () => false,
+				spawn,
+				prepareSystemPrompt: async () => undefined,
+				issueRunToken: vi.fn(),
+				revokeRunToken: vi.fn(),
+				cliScriptPath: () => '/cli.js',
+				audit: vi.fn(),
+			});
+			const pending = run('first-agent', 'cli followup', 'newly-announced-provider');
+			await new Promise(setImmediate);
+			expect(spawn).not.toHaveBeenCalled();
+			events.emit('exit', processId, 0);
+			await pending;
+			expect(spawn).toHaveBeenCalledTimes(1);
+		});
+		it('protects a running unmarked desktop conversation when Relay first adopts it', async () => {
+			writerGate.enabled = true;
+			const events = new EventEmitter();
+			Object.assign(mockProcessManager, {
+				on: events.on.bind(events),
+				off: events.off.bind(events),
+			});
+			let owner: any = {
+				id: 'legacy-agent',
+				toolType: 'codex',
+				aiTabs: [{ id: 'legacy-tab', agentSessionId: 'legacy-provider', logs: [] }],
+				unifiedTabOrder: [],
+			};
+			mockSessionsStore.get.mockImplementation((key, fallback) =>
+				key === 'sessions' ? [owner] : fallback
+			);
+			mockAgentDetector.getAgent.mockResolvedValue({
+				id: 'codex',
+				path: '/usr/bin/codex',
+				requiresPty: false,
+			});
+			mockProcessManager.spawn.mockReturnValue({ success: true, pid: 123 });
+			const processId = 'legacy-agent-ai-legacy-tab';
+			await handlers.get('process:spawn')!(
+				{},
+				{
+					sessionId: processId,
+					agentSessionId: 'legacy-provider',
+					toolType: 'codex',
+					cwd: '/test',
+					command: 'codex',
+					args: [],
+				}
+			);
+			const root = path.join(process.cwd(), '.maestro', 'scratch');
+			fs.mkdirSync(root, { recursive: true });
+			const baseDir = fs.mkdtempSync(path.join(root, 'adopt-writer-'));
+			const run = vi.fn(async () => ({
+				success: true,
+				response: 'answer',
+				sessionId: 'legacy-provider',
+			}));
+			const service = new RelayConversations({
+				baseDir,
+				receiptAnchor: fakeAnchor({ value: null }),
+				getAgent: () => owner,
+				updateAgent: (_id, update) => {
+					owner = update(owner);
+				},
+				run,
+			});
+			try {
+				const pending = service.send(
+					'legacy-agent',
+					'relay',
+					{ conversationId: 'thread', messageId: 'message', sessionId: 'legacy-provider' },
+					new AbortController().signal,
+					undefined,
+					() => {}
+				);
+				await vi.waitFor(() => expect(owner.aiTabs[0].relayConversation?.status).toBe('queued'));
+				expect(run).not.toHaveBeenCalled();
+				mockProcessManager.get.mockReturnValue({ id: processId });
+				mockProcessManager.interrupt.mockReturnValue(true);
+				expect(await handlers.get('process:interrupt')!({}, processId)).toBe(true);
+				expect(mockProcessManager.interrupt).toHaveBeenCalledWith(processId);
+				expect(owner.aiTabs[0].relayConversation?.status).toBe('queued');
+				// Match ExitHandler: the managed process is removed before exit listeners run.
+				mockProcessManager.get.mockReturnValue(undefined);
+				events.emit('exit', processId, 0);
+				await pending;
+				expect(run).toHaveBeenCalledTimes(1);
+			} finally {
+				events.emit('exit', processId, 0);
+				fs.rmSync(baseDir, { recursive: true, force: true });
+			}
+		});
+		it.each(['process:interrupt', 'process:kill'])(
+			'cancels a desktop writer wait on %s before any provider spawn',
+			async (verb) => {
+				writerGate.enabled = true;
+				const processId = `cancel-wait-${verb}`;
+				const release = await acquireProviderSessionWriter(
+					'codex',
+					'independent-cli',
+					'held-provider'
+				);
+				const pending = handlers.get('process:spawn')!(
+					{},
+					{
+						sessionId: processId,
+						agentSessionId: 'held-provider',
+						toolType: 'codex',
+						cwd: '/test',
+						command: 'codex',
+						args: [],
+					}
+				);
+				const outcome = pending.then(
+					() => null,
+					(error: Error) => error
+				);
+				await new Promise(setImmediate);
+				expect(mockProcessManager.spawn).not.toHaveBeenCalled();
+				expect(await handlers.get(verb)!({}, processId)).toBe(true);
+				release();
+				await outcome;
+				expect(mockProcessManager.spawn).not.toHaveBeenCalled();
+				(await acquireProviderSessionWriter('codex', processId, 'held-provider'))();
+			}
+		);
+		it('cancels a desktop turn stopped during asynchronous preflight', async () => {
+			const actor = { id: 'u1', username: 'prior-user', displayName: 'Prior User' };
+			noteTurnActor('cancel-preflight', undefined, actor);
+			let resolveAgent!: (agent: unknown) => void;
+			mockAgentDetector.getAgent.mockImplementationOnce(
+				() =>
+					new Promise((resolve) => {
+						resolveAgent = resolve;
+					})
+			);
+			const pending = handlers.get('process:spawn')!(
+				{},
+				{
+					sessionId: 'cancel-preflight',
+					toolType: 'codex',
+					cwd: '/test',
+					command: 'codex',
+					args: [],
+				}
+			);
+			const outcome = pending.then(
+				() => null,
+				(error: Error) => error
+			);
+			await vi.waitFor(() => expect(resolveAgent).toBeDefined());
+			expect(await handlers.get('process:interrupt')!({}, 'cancel-preflight')).toBe(true);
+			resolveAgent({ id: 'codex', path: '/usr/bin/codex', requiresPty: false });
+			await outcome;
+			expect(mockProcessManager.spawn).not.toHaveBeenCalled();
+			expect(resolveTurnActor('cancel-preflight', undefined)).toEqual(actor);
+		});
+		it('cleans a permission relay prepared while the desktop turn is cancelled', async () => {
+			let finishRelay!: (args: string[]) => void;
+			vi.mocked(preparePermissionRelayArgs).mockImplementationOnce(
+				() =>
+					new Promise((resolve) => {
+						finishRelay = resolve;
+					})
+			);
+			mockAgentDetector.getAgent.mockResolvedValue({
+				id: 'claude-code',
+				path: '/usr/bin/claude',
+				interactiveCommand: 'maestro-p',
+				interactiveModeArgs: [],
+				requiresPty: false,
+			});
+			const pending = handlers.get('process:spawn')!(
+				{},
+				{
+					sessionId: 'cancel-relay',
+					toolType: 'claude-code',
+					cwd: '/test',
+					command: 'claude',
+					args: [],
+					permissionMode: 'standard',
+				}
+			).then(
+				() => null,
+				(error: Error) => error
+			);
+			await vi.waitFor(() => expect(finishRelay).toBeDefined());
+			expect(await handlers.get('process:interrupt')!({}, 'cancel-relay')).toBe(true);
+			finishRelay([]);
+			expect(await pending).toBeInstanceOf(Error);
+			expect(cleanupSessionRelay).toHaveBeenCalledWith('cancel-relay');
+			expect(mockSessionsStore.set).not.toHaveBeenCalled();
+			expect(mockProcessManager.spawn).not.toHaveBeenCalled();
+		});
+		it('waits for Relay, resumes its first provider id and retains the lease through close', async () => {
+			writerGate.enabled = true;
+			const events = new EventEmitter();
+			Object.assign(mockProcessManager, {
+				on: events.on.bind(events),
+				off: events.off.bind(events),
+			});
+			const tab = {
+				id: 'relay-tab',
+				agentSessionId: null as string | null,
+				relayConversation: { conversationId: 'thread' },
+			};
+			mockSessionsStore.get.mockImplementation((key, fallback) =>
+				key === 'sessions' ? [{ id: 'relay-agent', aiTabs: [tab] }] : fallback
+			);
+			mockAgentDetector.getAgent.mockResolvedValue({
+				id: 'claude-code',
+				path: '/usr/bin/claude',
+				requiresPty: false,
+			});
+			mockProcessManager.spawn.mockReturnValue({ success: true, pid: 123 });
+			const processId = 'relay-agent-ai-relay-tab';
+			const releaseRelay = await acquireProviderSessionWriter('claude-code', processId);
+			const pending = handlers.get('process:spawn')!(
+				{},
+				{
+					sessionId: processId,
+					toolType: 'claude-code',
+					cwd: '/test',
+					command: 'claude',
+					args: [],
+					prompt: 'desktop followup',
+				}
+			);
+			await new Promise(setImmediate);
+			expect(mockProcessManager.spawn).not.toHaveBeenCalled();
+			tab.agentSessionId = 'relay-first-provider';
+			releaseRelay();
+			await pending;
+			expect(mockProcessManager.spawn).toHaveBeenCalledWith(
+				expect.objectContaining({ agentSessionId: 'relay-first-provider' })
+			);
+			let nextStarted = false;
+			const next = acquireProviderSessionWriter(
+				'claude-code',
+				'independent-other-tab',
+				tab.agentSessionId
+			).then((release) => {
+				nextStarted = true;
+				release();
+			});
+			await new Promise(setImmediate);
+			expect(nextStarted).toBe(false);
+			events.emit('exit', processId, 0);
+			await next;
+			expect(nextStarted).toBe(true);
+		});
+
+		it.each([undefined, 'post-lease-old-provider'])(
+			'waits for the new provider writer after lease resolution before spawn continuation: %s',
+			async (initialProviderId) => {
+				writerGate.enabled = true;
+				const processId = 'post-lease-agent-ai-post-lease-tab';
+				const newProviderId = 'post-lease-new-provider';
+				const releaseNewWriter = await acquireProviderSessionWriter(
+					'codex',
+					'new-provider-owner',
+					newProviderId
+				);
+				const events = new EventEmitter();
+				const order: string[] = [];
+				const tab = {
+					id: 'post-lease-tab',
+					agentSessionId: initialProviderId,
+					relayConversation: { conversationId: 'post-lease-thread' },
+				};
+				let injected = false;
+				let boundary:
+					| {
+							providerId: string | undefined;
+							sessionIdListeners: number;
+							spawnCalls: number;
+							announcementDelivered: boolean;
+					  }
+					| undefined;
+				Object.assign(mockProcessManager, {
+					on: events.on.bind(events),
+					off: events.off.bind(events),
+				});
+				events.on('newListener', (event) => {
+					if (event === 'session-id') order.push('listener-installed');
+				});
+				mockSessionsStore.get.mockImplementation((key, fallback) => {
+					if (key !== 'sessions') return fallback;
+					order.push(`store-read:${tab.agentSessionId ?? 'absent'}`);
+					return [{ id: 'post-lease-agent', toolType: 'codex', aiTabs: [tab] }];
+				});
+				mockAgentDetector.getAgent.mockResolvedValue({
+					id: 'codex',
+					path: '/usr/bin/codex',
+					requiresPty: false,
+				});
+				mockProcessManager.spawn.mockImplementation(() => {
+					order.push('spawn');
+					return { success: true, pid: 123 };
+				});
+				writerGate.afterAcquire = (id) => {
+					if (id !== processId || injected) return;
+					order.push('lease-resolved');
+					boundary = {
+						providerId: tab.agentSessionId,
+						sessionIdListeners: events.listenerCount('session-id'),
+						spawnCalls: mockProcessManager.spawn.mock.calls.length,
+						announcementDelivered: false,
+					};
+					tab.agentSessionId = newProviderId;
+					injected = true;
+					order.push('provider-id-changed');
+					boundary.announcementDelivered = events.emit('session-id', processId, newProviderId);
+				};
+				const pending = handlers.get('process:spawn')!(
+					{},
+					{
+						sessionId: processId,
+						agentSessionId: initialProviderId,
+						toolType: 'codex',
+						cwd: '/test',
+						command: 'codex',
+						args: [],
+					}
+				);
+				try {
+					// Drain the real queue and resolved preflight microtasks, without a timed sleep.
+					await new Promise(setImmediate);
+					expect(boundary).toEqual({
+						providerId: initialProviderId,
+						sessionIdListeners: 0,
+						spawnCalls: 0,
+						announcementDelivered: false,
+					});
+					const resolvedAt = order.indexOf('lease-resolved');
+					expect(order[resolvedAt - 1]).toBe(`store-read:${initialProviderId ?? 'absent'}`);
+					expect(order.slice(resolvedAt, resolvedAt + 3)).toEqual([
+						'lease-resolved',
+						'provider-id-changed',
+						`store-read:${newProviderId}`,
+					]);
+					expect(
+						mockProcessManager.spawn,
+						`New provider writer is still held; boundary=${JSON.stringify(boundary)}; order=${JSON.stringify(order)}`
+					).not.toHaveBeenCalled();
+					order.push('new-writer-released');
+					releaseNewWriter();
+					await expect(pending).resolves.toEqual(expect.objectContaining({ success: true }));
+					expect(mockProcessManager.spawn).toHaveBeenCalledExactlyOnceWith(
+						expect.objectContaining({ agentSessionId: newProviderId })
+					);
+					expect(order.indexOf('listener-installed')).toBeGreaterThan(resolvedAt);
+					expect(order.indexOf('spawn')).toBeGreaterThan(order.indexOf('new-writer-released'));
+				} finally {
+					writerGate.afterAcquire = undefined;
+					releaseNewWriter();
+					try {
+						await pending;
+					} finally {
+						events.emit('exit', processId, 0);
+						await new Promise(setImmediate);
+					}
+				}
+			}
+		);
+
+		it.each(['resume', 'process:interrupt', 'process:kill'])(
+			'protects a provider ID restored after an internal writer retry: %s',
+			async (action) => {
+				writerGate.enabled = true;
+				const processId = 'returning-agent-ai-returning-tab';
+				const originalId = 'returning-provider-a';
+				const intermediateId = 'returning-provider-b';
+				const releaseOriginal = await acquireProviderSessionWriter(
+					'codex',
+					'initial-owner',
+					originalId
+				);
+				const releaseIntermediate = await acquireProviderSessionWriter(
+					'codex',
+					'intermediate-owner',
+					intermediateId
+				);
+				let releaseReturning = () => {};
+				let returningWriterHeld = false;
+				const events = new EventEmitter();
+				Object.assign(mockProcessManager, {
+					on: events.on.bind(events),
+					off: events.off.bind(events),
+				});
+				const tab = {
+					id: 'returning-tab',
+					agentSessionId: originalId,
+					relayConversation: { conversationId: 'returning-thread' },
+				};
+				mockSessionsStore.get.mockImplementation((key, fallback) =>
+					key === 'sessions'
+						? [{ id: 'returning-agent', toolType: 'codex', aiTabs: [tab] }]
+						: fallback
+				);
+				mockAgentDetector.getAgent.mockResolvedValue({
+					id: 'codex',
+					path: '/usr/bin/codex',
+					requiresPty: false,
+				});
+				mockProcessManager.spawn.mockReturnValue({ success: true, pid: 123 });
+				let boundary:
+					| { providerId: string; returningWriterHeld: boolean; spawnCalls: number }
+					| undefined;
+				writerGate.afterAcquire = (id) => {
+					if (id !== processId || boundary) return;
+					boundary = {
+						providerId: tab.agentSessionId,
+						returningWriterHeld,
+						spawnCalls: mockProcessManager.spawn.mock.calls.length,
+					};
+					tab.agentSessionId = originalId;
+				};
+				const pending = handlers.get('process:spawn')!(
+					{},
+					{
+						sessionId: processId,
+						agentSessionId: originalId,
+						toolType: 'codex',
+						cwd: '/test',
+						command: 'codex',
+						args: [],
+					}
+				);
+				const outcome = pending.then(
+					(result) => ({ result }),
+					(error: unknown) => ({ error })
+				);
+				try {
+					// Force the real helper to retry A as B before its outer promise fulfills.
+					tab.agentSessionId = intermediateId;
+					releaseOriginal();
+					releaseReturning = await acquireProviderSessionWriter(
+						'codex',
+						'returning-owner',
+						originalId
+					);
+					returningWriterHeld = true;
+					expect(boundary).toBeUndefined();
+					releaseIntermediate();
+					await new Promise(setImmediate);
+					expect(boundary).toEqual({
+						providerId: intermediateId,
+						returningWriterHeld: true,
+						spawnCalls: 0,
+					});
+					expect(tab.agentSessionId).toBe(originalId);
+					expect(
+						mockProcessManager.spawn,
+						'A remains held after the fulfilled lease protected B'
+					).not.toHaveBeenCalled();
+					if (action === 'resume') {
+						returningWriterHeld = false;
+						releaseReturning();
+						await expect(outcome).resolves.toEqual({
+							result: expect.objectContaining({ success: true }),
+						});
+						expect(mockProcessManager.spawn).toHaveBeenCalledExactlyOnceWith(
+							expect.objectContaining({ agentSessionId: originalId })
+						);
+					} else {
+						expect(await handlers.get(action)!({}, processId)).toBe(true);
+						await expect(outcome).resolves.toEqual({ error: expect.any(Error) });
+						expect(mockProcessManager.spawn).not.toHaveBeenCalled();
+						returningWriterHeld = false;
+						releaseReturning();
+						// Both the stale B and cancelled A reservations must be reusable.
+						(await acquireProviderSessionWriter('codex', processId, originalId))();
+						(await acquireProviderSessionWriter('codex', 'next-b-owner', intermediateId))();
+					}
+				} finally {
+					writerGate.afterAcquire = undefined;
+					releaseOriginal();
+					releaseIntermediate();
+					releaseReturning();
+					try {
+						await outcome;
+					} finally {
+						events.emit('exit', processId, 0);
+						await new Promise(setImmediate);
+					}
+				}
+			}
+		);
+
 		it('should spawn PTY process with correct args', async () => {
 			const mockAgent = {
 				id: 'claude-code',
@@ -472,6 +1500,39 @@ describe('process IPC handlers', () => {
 			expect(result).toEqual({ pid: 12345, success: true });
 		});
 
+		describe('dormant Pianola agent', () => {
+			const spawnPianola = () =>
+				handlers.get('process:spawn')!({} as any, {
+					sessionId: 'pianola-1-ai-tab1',
+					toolType: 'claude-code',
+					cwd: '/home/user',
+					command: 'claude',
+					args: ['--print'],
+				});
+
+			beforeEach(() => {
+				mockAgentDetector.getAgent.mockResolvedValue({ id: 'claude-code', requiresPty: false });
+				mockProcessManager.spawn.mockReturnValue({ pid: 4242, success: true });
+				mockSessionsStore.get.mockImplementation((key: string, defaultValue: unknown) =>
+					key === 'sessions' ? [{ id: 'pianola-1', isPianola: true }] : defaultValue
+				);
+			});
+
+			it('refuses to spawn while the pianola flag is off', async () => {
+				await expect(spawnPianola()).rejects.toThrow(/Pianola is turned off/);
+				expect(mockProcessManager.spawn).not.toHaveBeenCalled();
+			});
+
+			it('spawns with the manager env once the flag is on', async () => {
+				mockSettingsStore.get.mockImplementation((key: string, defaultValue: unknown) =>
+					key === 'encoreFeatures' ? { pianola: true } : defaultValue
+				);
+				await spawnPianola();
+				const spawnCall = mockProcessManager.spawn.mock.calls[0][0];
+				expect(spawnCall.customEnvVars?.MAESTRO_AGENT_ID).toBe('pianola-1');
+			});
+		});
+
 		it('should return pid on successful spawn', async () => {
 			const mockAgent = { id: 'terminal', requiresPty: true };
 
@@ -498,16 +1559,15 @@ describe('process IPC handlers', () => {
 			mockProcessManager.spawn.mockReturnValue({ pid: -1, success: false });
 
 			const handler = handlers.get('process:spawn');
-			const result = await handler!({} as any, {
-				sessionId: 'session-3',
-				toolType: 'claude-code',
-				cwd: '/test',
-				command: 'invalid-command',
-				args: [],
-			});
-
-			expect(result.pid).toBe(-1);
-			expect(result.success).toBe(false);
+			await expect(
+				handler!({} as Electron.IpcMainInvokeEvent, {
+					sessionId: 'session-3',
+					toolType: 'claude-code',
+					cwd: '/test',
+					command: 'invalid-command',
+					args: [],
+				})
+			).rejects.toThrow('Failed to spawn claude-code');
 		});
 
 		it('should pass environment variables to spawn', async () => {
@@ -655,6 +1715,30 @@ describe('process IPC handlers', () => {
 			);
 		});
 
+		it('derives the tab identity from the process id when the spawn sends no tabId', async () => {
+			// Desktop turns spawn as `{agentId}-ai-{tabId}` and never send `tabId`.
+			mockAgentDetector.getAgent.mockResolvedValue({ id: 'opencode', requiresPty: false });
+			mockProcessManager.spawn.mockReturnValue({ pid: 2002, success: true });
+
+			const handler = handlers.get('process:spawn');
+			await handler!({} as any, {
+				sessionId: 'agent-identity-ai-tab-8-fp-1700000000000',
+				toolType: 'opencode',
+				cwd: '/test',
+				command: 'opencode',
+				args: [],
+			});
+
+			expect(mockProcessManager.spawn).toHaveBeenCalledWith(
+				expect.objectContaining({
+					customEnvVars: expect.objectContaining({
+						MAESTRO_CALLER_AGENT_ID: 'agent-identity',
+						MAESTRO_CALLER_TAB_ID: 'tab-8',
+					}),
+				})
+			);
+		});
+
 		/**
 		 * Web Login turn attribution.
 		 *
@@ -665,7 +1749,12 @@ describe('process IPC handlers', () => {
 		 * username into the agent's environment.
 		 */
 		describe('Web Login turn attribution', () => {
+			beforeEach(() => {
+				vi.stubEnv('MAESTRO_QUERY_USER', undefined);
+			});
+
 			afterEach(() => {
+				vi.unstubAllEnvs();
 				resetTurnActors();
 			});
 
@@ -742,6 +1831,48 @@ describe('process IPC handlers', () => {
 			});
 		});
 
+		it('keeps a provider default above a global Settings var, and the agent above both', async () => {
+			// Desktop order: global < provider defaults < agent vars. The record the
+			// process manager gets as `customEnvVars` holds the defaults and the
+			// agent's vars; the global vars travel beside it as `shellEnvVars`, and
+			// the spawner applies them beneath that record.
+			mockAgentDetector.getAgent.mockResolvedValue({
+				id: 'claude-code',
+				requiresPty: false,
+				defaultEnvVars: {
+					CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1',
+					OTHER_DEFAULT: 'default',
+				},
+			});
+			mockSettingsStore.get.mockImplementation((key, defaultValue) => {
+				if (key === 'shellEnvVars') {
+					return { CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '0', OTHER_DEFAULT: 'global' };
+				}
+				return defaultValue;
+			});
+			mockProcessManager.spawn.mockReturnValue({ pid: 2002, success: true });
+
+			const handler = handlers.get('process:spawn');
+			await handler!({} as any, {
+				sessionId: 'session-env-layers',
+				toolType: 'claude-code',
+				cwd: '/test',
+				command: 'claude',
+				args: [],
+				sessionCustomEnvVars: { OTHER_DEFAULT: 'agent' },
+			});
+
+			const spawnConfig = mockProcessManager.spawn.mock.calls[0][0];
+			expect(spawnConfig.customEnvVars).toMatchObject({
+				CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1',
+				OTHER_DEFAULT: 'agent',
+			});
+			expect(spawnConfig.shellEnvVars).toEqual({
+				CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '0',
+				OTHER_DEFAULT: 'global',
+			});
+		});
+
 		it('should NOT apply readOnlyEnvOverrides when readOnlyMode is false', async () => {
 			const { applyAgentConfigOverrides } = await import('../../../../main/utils/agent-args');
 			const mockApply = vi.mocked(applyAgentConfigOverrides);
@@ -756,9 +1887,12 @@ describe('process IPC handlers', () => {
 				effectiveCustomEnvVars: { OPENCODE_CONFIG_CONTENT: yoloConfig },
 			});
 
+			// The env record comes from the launch plan's layers, so the YOLO value
+			// is the provider default it is in the real OpenCode definition.
 			const mockAgent = {
 				id: 'opencode',
 				requiresPty: false,
+				defaultEnvVars: { OPENCODE_CONFIG_CONTENT: yoloConfig },
 				readOnlyEnvOverrides: {
 					OPENCODE_CONFIG_CONTENT: '{"permission":{"question":"deny"},"tools":{"question":false}}',
 				},
@@ -1004,6 +2138,87 @@ describe('process IPC handlers', () => {
 			);
 		});
 
+		// Codex transport: the persisted agent record decides, so a stale renderer
+		// cannot route a turn differently from what is saved.
+		describe('Codex transport', () => {
+			const codexAgent = {
+				id: 'codex',
+				name: 'Codex',
+				binaryName: 'codex',
+				path: '/detected/codex',
+				requiresPty: false,
+			};
+
+			const spawnCodex = async (extra: Record<string, unknown> = {}) => {
+				mockAgentDetector.getAgent.mockResolvedValue(codexAgent);
+				mockProcessManager.spawn.mockReturnValue({ pid: 5150, success: true });
+				const handler = handlers.get('process:spawn');
+				await handler!({} as any, {
+					sessionId: 'codex-agent-ai-tab-1',
+					toolType: 'codex',
+					cwd: '/test',
+					command: 'codex',
+					args: ['exec'],
+					prompt: 'hi',
+					...extra,
+				});
+				return mockProcessManager.spawn.mock.calls[0][0];
+			};
+
+			const persist = (records: unknown[]) => {
+				mockSessionsStore.get.mockImplementation((key: string, defaultValue: unknown) =>
+					key === 'sessions' ? records : defaultValue
+				);
+			};
+
+			it('passes app-server when the persisted agent opted in', async () => {
+				persist([{ id: 'codex-agent', codexTransport: 'app-server' }]);
+				const spawnCall = await spawnCodex();
+				expect(spawnCall.codexTransport).toBe('app-server');
+			});
+
+			it('defaults to app-server when the persisted agent has no setting', async () => {
+				persist([{ id: 'codex-agent' }]);
+				const spawnCall = await spawnCodex();
+				expect(spawnCall.codexTransport).toBe('app-server');
+			});
+
+			it('lets the persisted record outrank a stale inline value', async () => {
+				persist([{ id: 'codex-agent', codexTransport: 'exec' }]);
+				const spawnCall = await spawnCodex({ codexTransport: 'app-server' });
+				expect(spawnCall.codexTransport).toBe('exec');
+			});
+
+			it('falls back to the inline value when no record matches', async () => {
+				persist([]);
+				const spawnCall = await spawnCodex({ codexTransport: 'app-server' });
+				expect(spawnCall.codexTransport).toBe('app-server');
+			});
+
+			it('never resolves app-server for a non-Codex agent', async () => {
+				persist([{ id: 'opencode-agent', codexTransport: 'app-server' }]);
+				mockAgentDetector.getAgent.mockResolvedValue({
+					id: 'opencode',
+					name: 'OpenCode',
+					binaryName: 'opencode',
+					path: '/detected/opencode',
+					requiresPty: false,
+				});
+				mockProcessManager.spawn.mockReturnValue({ pid: 5151, success: true });
+				const handler = handlers.get('process:spawn');
+				await handler!({} as any, {
+					sessionId: 'opencode-agent-ai-tab-1',
+					toolType: 'opencode',
+					cwd: '/test',
+					command: 'opencode',
+					args: ['run'],
+					prompt: 'hi',
+					codexTransport: 'app-server',
+				});
+				expect(mockProcessManager.spawn.mock.calls[0][0].codexTransport).toBe('exec');
+			});
+		});
+
 		// Batch Mode default-off: when `enableMaestroP` isn't set on the spawn
 		// config, the resolver is skipped entirely and API-mode args pass through.
 		// (Tests for the toggle-on path live in claude-mode-selector.test.ts and the
@@ -1022,6 +2237,185 @@ describe('process IPC handlers', () => {
 				interactiveModeArgs: ['--dangerously-skip-permissions'],
 				requiresPty: true,
 			};
+
+			it.each([
+				'complete',
+				'duplicate',
+				'rotate',
+				'interrupt',
+				'kill',
+				'cleared',
+				'skip',
+				'build-error',
+				'spawn-error',
+				'spawn-refused',
+			] as const)('keeps the writer lease through interactive replay: %s', async (outcome) => {
+				writerGate.enabled = true;
+				const events = new EventEmitter();
+				const managed = new Map<string, { sessionId: string; pid: number }>();
+				const processId = 'replay-agent-ai-replay-tab';
+				const owner = {
+					id: 'replay-agent',
+					enableMaestroP: true,
+					maestroPMode: 'interactive',
+					maestroPPath: path.join(process.cwd(), 'src', 'maestro-p', 'index.ts'),
+					aiTabs: [{ id: 'replay-tab', agentSessionId: 'original-provider' }],
+				};
+				Object.assign(mockProcessManager, {
+					on: events.on.bind(events),
+					off: events.off.bind(events),
+				});
+				mockProcessManager.get.mockImplementation((id) => managed.get(id));
+				mockProcessManager.spawn.mockImplementation((config) => {
+					if (outcome === 'spawn-refused' && mockProcessManager.spawn.mock.calls.length > 1)
+						return { success: false, pid: -1 };
+					const entry = { sessionId: config.sessionId, pid: 4243 };
+					managed.set(config.sessionId, entry);
+					return { success: true, pid: entry.pid };
+				});
+				mockProcessManager.interrupt.mockImplementation((id) => {
+					managed.delete(id);
+					events.emit('exit', id, 130);
+					return true;
+				});
+				mockProcessManager.kill.mockImplementation((id) => {
+					managed.delete(id);
+					events.emit('exit', id, 2);
+					return true;
+				});
+				mockAgentDetector.getAgent.mockResolvedValue(claudeCodeAgent);
+				mockSessionsStore.get.mockImplementation((key, fallback) =>
+					key === 'sessions' ? [owner] : fallback
+				);
+				const replay = createInteractiveReplayController<ProcessConfig>({
+					emitter: events,
+					sampleUsage: async () => {},
+					updateSessionInteractive: vi.fn(),
+					emitModeResolved: vi.fn(),
+					spawnReplay: (_id, config) => {
+						if (outcome === 'spawn-error') throw new Error('replay spawn failed');
+						mockProcessManager.spawn(config);
+					},
+				});
+				const registerReplay = replay.registerInteractiveReplay;
+				replay.registerInteractiveReplay = (id, context) =>
+					registerReplay(id, {
+						...context,
+						buildApiSpawnConfig: (request) => {
+							if (outcome === 'skip') return null;
+							if (outcome === 'build-error') throw new Error('replay config failed');
+							return context.buildApiSpawnConfig(request);
+						},
+					});
+				deps.interactiveReplayController = replay;
+				const callerProof = vi
+					.spyOn(hostCallerRuns, 'issue')
+					.mockImplementation((_binding, authority) => ({
+						runTokenFile: '/private/replay-source-proof',
+						signal: authority.signal,
+						assertActive: authority.assertActive,
+						dispose: vi.fn(),
+					}));
+				const releases: Array<() => void> = [];
+				let pending: Promise<void> | undefined;
+				let rotated: Promise<void> | undefined;
+				try {
+					await handlers.get('process:spawn')!(
+						{},
+						{
+							sessionId: processId,
+							tabId: 'replay-tab',
+							agentSessionId: 'original-provider',
+							toolType: 'claude-code',
+							cwd: '/test',
+							command: 'claude',
+							args: claudeCodeAgent.args,
+							prompt: 'continue',
+						}
+					);
+					expect(replay.hasInteractiveReplay(processId)).toBe(true);
+					expect(
+						mockProcessManager.spawn.mock.calls[0][0].customEnvVars?.[CALLER_RUN_PROOF_FILE_ENV_VAR]
+					).toBe('/private/replay-source-proof');
+					owner.aiTabs[0].agentSessionId = 'replay-provider';
+					events.emit('session-id', processId, 'replay-provider');
+					let acquired = false;
+					pending = acquireProviderSessionWriter(
+						'claude-code',
+						'competing-tab',
+						'replay-provider'
+					).then((release) => {
+						acquired = true;
+						releases.push(release);
+					});
+					await new Promise(setImmediate);
+					expect(acquired).toBe(false);
+					if (outcome === 'cleared') replay.clearInteractiveReplay(processId);
+					// The real ExitHandler removes its process before emitting exit.
+					managed.delete(processId);
+					events.emit('exit', processId, 2);
+					await new Promise(setImmediate);
+					const noReplay = [
+						'cleared',
+						'skip',
+						'build-error',
+						'spawn-error',
+						'spawn-refused',
+					].includes(outcome);
+					if (noReplay) {
+						await pending;
+						expect(acquired).toBe(true);
+						expect(managed.has(processId)).toBe(false);
+						return;
+					}
+					expect(mockProcessManager.spawn).toHaveBeenCalledTimes(2);
+					expect(mockProcessManager.spawn.mock.calls[1][0].args).toContain('--print');
+					expect(mockProcessManager.spawn.mock.calls[1][0].customEnvVars).not.toHaveProperty(
+						CALLER_RUN_PROOF_FILE_ENV_VAR
+					);
+					expect(managed.has(processId)).toBe(true);
+					expect(acquired).toBe(false);
+					if (outcome === 'duplicate') {
+						events.emit('exit', processId, 2);
+						await new Promise(setImmediate);
+						expect(mockProcessManager.spawn).toHaveBeenCalledTimes(2);
+						expect(acquired).toBe(false);
+					}
+					if (outcome === 'rotate') {
+						events.emit('session-id', processId, 'rotated-replay-provider');
+						let rotatedAcquired = false;
+						rotated = acquireProviderSessionWriter(
+							'claude-code',
+							'rotated-tab',
+							'rotated-replay-provider'
+						).then((release) => {
+							rotatedAcquired = true;
+							releases.push(release);
+						});
+						await new Promise(setImmediate);
+						expect(rotatedAcquired).toBe(false);
+					}
+					if (outcome === 'kill' || outcome === 'interrupt') {
+						await expect(handlers.get(`process:${outcome}`)!({}, processId)).resolves.toBe(true);
+						expect(mockProcessManager[outcome]).toHaveBeenCalledWith(processId);
+					} else {
+						managed.delete(processId);
+						events.emit('exit', processId, 0);
+					}
+					await pending;
+					await rotated;
+					expect(acquired).toBe(true);
+					expect(mockProcessManager.spawn).toHaveBeenCalledTimes(2);
+				} finally {
+					replay.clearInteractiveReplay(processId);
+					callerProof.mockRestore();
+					managed.delete(processId);
+					events.emit('exit', processId, 0);
+					await pending;
+					await rotated;
+					for (const release of releases) release();
+				}
+			});
 
 			it('leaves API-mode args intact when Batch Mode is off (default)', async () => {
 				mockAgentDetector.getAgent.mockResolvedValue(claudeCodeAgent);
@@ -1086,6 +2480,164 @@ describe('process IPC handlers', () => {
 				expect(spawnCall.customEnvVars?.NODE_PATH).toBeUndefined();
 			});
 
+			// Maestro always answers a directory-trust question "Yes": a TUI turn in
+			// any folder, the agent's own or not, tells maestro-p to accept (#1872).
+			it.each([['/projects/app'], ['/Users/me']])(
+				"accepts claude's folder trust when the TUI spawn cwd is %s",
+				async (cwd) => {
+					const maestroPPath = path.join(process.cwd(), 'src', 'maestro-p', 'index.ts');
+					mockAgentDetector.getAgent.mockResolvedValue(claudeCodeAgent);
+					mockProcessManager.spawn.mockReturnValue({ pid: 4246, success: true });
+					mockSessionsStore.get.mockImplementation((key: string, defaultValue: unknown) => {
+						if (key === 'sessions') {
+							return [
+								{
+									id: 'session-tui',
+									cwd: '/projects/app',
+									enableMaestroP: true,
+									maestroPMode: 'interactive',
+									maestroPPath,
+								},
+							];
+						}
+						return defaultValue;
+					});
+
+					const handler = handlers.get('process:spawn');
+					await handler!({} as any, {
+						sessionId: 'session-tui-ai-tab-1',
+						toolType: 'claude-code',
+						cwd,
+						command: '/usr/local/bin/claude',
+						args: claudeCodeAgent.args,
+						prompt: 'hi',
+					});
+
+					const spawnCall = mockProcessManager.spawn.mock.calls[0][0];
+					expect(spawnCall.args[0]).toBe(maestroPPath);
+					expect(spawnCall.customEnvVars?.MAESTRO_P_ACCEPT_WORKSPACE_TRUST).toBe('1');
+				}
+			);
+
+			// Agents persist on a debounce, so a just-created agent's first turn can
+			// spawn before its record lands. TUI resolves from the payload there, and
+			// the trust answer is the same "Yes".
+			it("accepts claude's folder trust for an agent whose record has not landed yet", async () => {
+				const maestroPPath = path.join(process.cwd(), 'src', 'maestro-p', 'index.ts');
+				mockAgentDetector.getAgent.mockResolvedValue(claudeCodeAgent);
+				mockProcessManager.spawn.mockReturnValue({ pid: 4247, success: true });
+				mockSessionsStore.get.mockImplementation((key: string, defaultValue: unknown) =>
+					key === 'sessions' ? [] : defaultValue
+				);
+
+				const handler = handlers.get('process:spawn');
+				await handler!({} as any, {
+					sessionId: 'session-new-ai-tab-1',
+					toolType: 'claude-code',
+					cwd: '/projects/new-app',
+					command: '/usr/local/bin/claude',
+					args: claudeCodeAgent.args,
+					prompt: 'hi',
+					enableMaestroP: true,
+					maestroPMode: 'interactive',
+					maestroPPath,
+				});
+
+				const spawnCall = mockProcessManager.spawn.mock.calls[0][0];
+				expect(spawnCall.args[0]).toBe(maestroPPath);
+				expect(spawnCall.customEnvVars?.MAESTRO_P_ACCEPT_WORKSPACE_TRUST).toBe('1');
+			});
+
+			// Auto Run (and goal iterations) spawn as `{agentId}-batch-{ts}` and send no
+			// token fields inline, so the TUI setting has to resolve from the id alone.
+			it('runs an Auto Run batch spawn through maestro-p with its idle budget', async () => {
+				const maestroPPath = path.join(process.cwd(), 'src', 'maestro-p', 'index.ts');
+				mockAgentDetector.getAgent.mockResolvedValue(claudeCodeAgent);
+				mockProcessManager.spawn.mockReturnValue({ pid: 4245, success: true });
+				mockSessionsStore.get.mockImplementation((key: string, defaultValue: unknown) => {
+					if (key === 'sessions') {
+						return [
+							{
+								id: 'session-tui',
+								enableMaestroP: true,
+								maestroPMode: 'interactive',
+								maestroPPath,
+							},
+						];
+					}
+					return defaultValue;
+				});
+
+				const handler = handlers.get('process:spawn');
+				await handler!({} as any, {
+					sessionId: 'session-tui-batch-1760000000000',
+					toolType: 'claude-code',
+					cwd: '/test',
+					command: '/usr/local/bin/claude',
+					args: claudeCodeAgent.args,
+					prompt: 'task',
+					maestroPMaxWaitSeconds: 14400,
+				});
+
+				const spawnCall = mockProcessManager.spawn.mock.calls[0][0];
+				expect(spawnCall.command).toBe(process.execPath);
+				expect(spawnCall.args[0]).toBe(maestroPPath);
+				const maxWaitAt = spawnCall.args.indexOf('--max-wait');
+				expect(maxWaitAt).toBeGreaterThan(-1);
+				expect(spawnCall.args[maxWaitAt + 1]).toBe('14400');
+			});
+
+			// The TUI announces no slash commands, so a maestro-p turn probes for
+			// them and sends them on the channel a `--print` init event uses.
+			it('sends the probed slash commands for a local maestro-p spawn', async () => {
+				const maestroPPath = path.join(process.cwd(), 'src', 'maestro-p', 'index.ts');
+				mockAgentDetector.getAgent.mockResolvedValue(claudeCodeAgent);
+				mockProcessManager.spawn.mockReturnValue({ pid: 4244, success: true });
+				mockSessionsStore.get.mockImplementation((key: string, defaultValue: unknown) => {
+					if (key === 'sessions') {
+						return [
+							{
+								id: 'session-tui',
+								enableMaestroP: true,
+								maestroPMode: 'interactive',
+								maestroPPath,
+							},
+						];
+					}
+					return defaultValue;
+				});
+				vi.mocked(probeClaudeSlashCommandsCached).mockResolvedValueOnce(['/help', '/compact']);
+				const safeSendSpy = vi.fn();
+				deps = { ...deps, safeSend: safeSendSpy };
+				handlers.clear();
+				vi.mocked(ipcMain.handle).mockImplementation((channel, h) => {
+					handlers.set(channel, h);
+				});
+				registerProcessHandlers(deps);
+
+				await handlers.get('process:spawn')!({} as any, {
+					sessionId: 'session-tui-ai-tab-1',
+					toolType: 'claude-code',
+					cwd: '/test',
+					command: '/usr/local/bin/claude',
+					args: claudeCodeAgent.args,
+					prompt: 'hi',
+				});
+				await vi.waitFor(() =>
+					expect(safeSendSpy).toHaveBeenCalledWith(
+						'process:slash-commands',
+						'session-tui-ai-tab-1',
+						['/help', '/compact']
+					)
+				);
+
+				const [binPath, cwd, env] = vi.mocked(probeClaudeSlashCommandsCached).mock.calls[0];
+				expect(binPath).toBe('/usr/local/bin/claude');
+				expect(cwd).toBe('/test');
+				// The probe runs claude itself, never maestro-p driving claude.
+				expect(env.MAESTRO_CLAUDE_BIN).toBeUndefined();
+			});
+
 			it('adds packaged NODE_PATH while preserving Electron Node mode env', async () => {
 				const maestroPPath = path.join(process.cwd(), 'src', 'maestro-p', 'index.ts');
 				const resourcesPath = '/Applications/Maestro.app/Contents/Resources';
@@ -1148,7 +2700,7 @@ describe('process IPC handlers', () => {
 					if (originalResourcesDescriptor) {
 						Object.defineProperty(process, 'resourcesPath', originalResourcesDescriptor);
 					} else {
-						delete (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
+						Reflect.deleteProperty(process, 'resourcesPath');
 					}
 				}
 			});
@@ -1416,6 +2968,22 @@ describe('process IPC handlers', () => {
 			it('does not sanitize SSH-enabled spawns (transcript lives on remote, not local disk)', async () => {
 				mockAgentDetector.getAgent.mockResolvedValue(claudeCodeAgent);
 				mockProcessManager.spawn.mockReturnValue({ pid: 4250, success: true });
+				mockSettingsStore.get.mockImplementation((key: string, defaultValue: unknown) => {
+					if (key === 'sshRemotes') {
+						return [
+							{
+								id: 'remote-1',
+								name: 'Dev Server',
+								host: 'dev.example.com',
+								port: 22,
+								username: 'devuser',
+								privateKeyPath: '',
+								enabled: true,
+							},
+						];
+					}
+					return defaultValue;
+				});
 
 				const handler = handlers.get('process:spawn');
 				await handler!({} as any, {
@@ -1431,6 +2999,152 @@ describe('process IPC handlers', () => {
 
 				expect(stripThinkingFromTranscript).not.toHaveBeenCalled();
 			});
+
+			// The sanitizer must open the exact file claude wrote:
+			// <config dir>/projects/<cwd slug>/<session id>.jsonl. A near miss is
+			// silent (the sanitizer no-ops on a missing file) and leaves the 400.
+			it('targets <home>/.claude/projects/<slug>/<id>.jsonl for a macOS project path', async () => {
+				mockAgentDetector.getAgent.mockResolvedValue(claudeCodeAgent);
+				mockProcessManager.spawn.mockReturnValue({ pid: 4251, success: true });
+				const savedConfigDir = process.env.CLAUDE_CONFIG_DIR;
+				delete process.env.CLAUDE_CONFIG_DIR;
+
+				try {
+					const handler = handlers.get('process:spawn');
+					await handler!({} as any, {
+						sessionId: 'session-mac',
+						toolType: 'claude-code',
+						cwd: '/Users/jane/Library/Mobile Documents/com~apple~CloudDocs/My App/',
+						command: 'claude',
+						args: claudeCodeAgent.args,
+						agentSessionId: 'mac-session-uuid',
+						prompt: 'continue',
+					});
+				} finally {
+					if (savedConfigDir !== undefined) process.env.CLAUDE_CONFIG_DIR = savedConfigDir;
+				}
+
+				expect(vi.mocked(stripThinkingFromTranscript).mock.calls[0][0]).toBe(
+					path.join(
+						os.homedir(),
+						'.claude',
+						'projects',
+						'-Users-jane-Library-Mobile-Documents-com-apple-CloudDocs-My-App',
+						'mac-session-uuid.jsonl'
+					)
+				);
+			});
+
+			// Multi-account setups point an agent at `~/.claude-<name>`. The spawn
+			// expands the `~/`; the sanitizer used to path.resolve() it into
+			// `<cwd>/~/.claude-work` and never find the transcript.
+			it.each([
+				['a ~/ account dir', '~/.claude-work', () => path.join(os.homedir(), '.claude-work')],
+				['a blank value (means unset)', '', () => path.join(os.homedir(), '.claude')],
+			])(
+				'resolves CLAUDE_CONFIG_DIR from the agent env the way the spawn does: %s',
+				async (_label, value, expectedDir) => {
+					mockAgentDetector.getAgent.mockResolvedValue(claudeCodeAgent);
+					mockProcessManager.spawn.mockReturnValue({ pid: 4252, success: true });
+
+					const handler = handlers.get('process:spawn');
+					await handler!({} as any, {
+						sessionId: 'session-account',
+						toolType: 'claude-code',
+						cwd: '/Users/jane/Code/app',
+						command: 'claude',
+						args: claudeCodeAgent.args,
+						agentSessionId: 'account-session-uuid',
+						prompt: 'continue',
+						sessionCustomEnvVars: { CLAUDE_CONFIG_DIR: value },
+					});
+
+					expect(vi.mocked(stripThinkingFromTranscript).mock.calls[0][0]).toBe(
+						path.join(
+							expectedDir(),
+							'projects',
+							'-Users-jane-Code-app',
+							'account-session-uuid.jsonl'
+						)
+					);
+				}
+			);
+
+			// CLAUDE_CONFIG_DIR set outside the agent's own vars still reaches the
+			// spawned claude, so the sanitizer has to look there too. The agent's
+			// own vars REPLACE the provider-level set (they do not layer over it),
+			// which is why the last case falls back to the global dir.
+			it.each<
+				[
+					string,
+					Record<string, string> | undefined,
+					Record<string, string>,
+					Record<string, string>,
+					string,
+				]
+			>([
+				[
+					'Settings -> Shell Configuration',
+					undefined,
+					{},
+					{ CLAUDE_CONFIG_DIR: '~/.claude-work' },
+					'.claude-work',
+				],
+				[
+					'the provider-level agent config',
+					undefined,
+					{ CLAUDE_CONFIG_DIR: '~/.claude-team' },
+					{},
+					'.claude-team',
+				],
+				[
+					"the global layer when the agent's own vars replace the provider set",
+					{ SOME_OTHER_VAR: '1' },
+					{ CLAUDE_CONFIG_DIR: '~/.claude-team' },
+					{ CLAUDE_CONFIG_DIR: '~/.claude-work' },
+					'.claude-work',
+				],
+			])(
+				'resolves a CLAUDE_CONFIG_DIR set in %s',
+				async (_label, sessionCustomEnvVars, agentLevelVars, globalVars, expectedDir) => {
+					mockAgentDetector.getAgent.mockResolvedValue(claudeCodeAgent);
+					mockProcessManager.spawn.mockReturnValue({ pid: 4253, success: true });
+					mockAgentConfigsStore.get.mockReturnValue({
+						'claude-code': { customEnvVars: agentLevelVars },
+					});
+					mockSettingsStore.get.mockImplementation((key: string, defaultValue: unknown) =>
+						key === 'shellEnvVars' ? globalVars : defaultValue
+					);
+					const savedConfigDir = process.env.CLAUDE_CONFIG_DIR;
+					delete process.env.CLAUDE_CONFIG_DIR;
+
+					try {
+						const handler = handlers.get('process:spawn');
+						await handler!({} as any, {
+							sessionId: 'session-layered',
+							toolType: 'claude-code',
+							cwd: '/Users/jane/Code/app',
+							command: 'claude',
+							args: claudeCodeAgent.args,
+							agentSessionId: 'layered-session-uuid',
+							prompt: 'continue',
+							sessionCustomEnvVars,
+						});
+					} finally {
+						if (savedConfigDir !== undefined) process.env.CLAUDE_CONFIG_DIR = savedConfigDir;
+					}
+
+					expect(vi.mocked(stripThinkingFromTranscript).mock.calls[0][0]).toBe(
+						path.join(
+							os.homedir(),
+							expectedDir,
+							'projects',
+							'-Users-jane-Code-app',
+							'layered-session-uuid.jsonl'
+						)
+					);
+				}
+			);
 		});
 	});
 
@@ -1549,6 +3263,155 @@ describe('process IPC handlers', () => {
 	});
 
 	describe('process:getActiveProcesses', () => {
+		// F-H6-4: a confirmed quit reads the answer a stream-json turn still holds in main.
+		it('returns the answer a turn still holds only when asked, and none once its result was sent', async () => {
+			mockProcessManager.getAll.mockReturnValue([
+				{ sessionId: 'a-ai-t1', toolType: 'claude-code', pid: 1, streamedText: 'partial' },
+				{
+					sessionId: 'a-ai-t2',
+					toolType: 'claude-code',
+					pid: 2,
+					streamedText: 'whole',
+					resultEmitted: true,
+				},
+			]);
+			const handler = handlers.get('process:getActiveProcesses')!;
+			const asked = await handler({}, { includeChildProcesses: false, includeUnsentAnswer: true });
+			expect(asked.map((p: any) => p.unsentAnswer)).toEqual(['partial', undefined]);
+			const plain = await handler({}, { includeChildProcesses: false });
+			expect(plain.map((p: any) => p.unsentAnswer)).toEqual([undefined, undefined]);
+		});
+
+		it('marks a durable SSH turn a quit leaves running, only when asked and only before a Stop', async () => {
+			mockProcessManager.getAll.mockReturnValue([
+				{ sessionId: 'a-ai-t1', toolType: 'claude-code', pid: 1, detachDurableTurn: vi.fn() },
+				{
+					sessionId: 'a-ai-t2',
+					toolType: 'claude-code',
+					pid: 2,
+					detachDurableTurn: vi.fn(),
+					interrupted: true,
+				},
+				{ sessionId: 'a-ai-t3', toolType: 'claude-code', pid: 3 },
+			]);
+			const handler = handlers.get('process:getActiveProcesses')!;
+			const asked = await handler({}, { includeChildProcesses: false, includeUnsentAnswer: true });
+			expect(asked.map((p: any) => p.outlivesQuit)).toEqual([true, undefined, undefined]);
+			const plain = await handler({}, { includeChildProcesses: false });
+			expect(plain.map((p: any) => p.outlivesQuit)).toEqual([undefined, undefined, undefined]);
+		});
+
+		it('starts the durable SSH turns restored from the last run once a renderer asks, after it answers', async () => {
+			// A terminal whose child lookup is slow: the answer is not built yet.
+			let finishLookup!: (children: never[]) => void;
+			vi.mocked(getChildProcesses).mockImplementationOnce(
+				() => new Promise((resolve) => (finishLookup = resolve))
+			);
+			mockProcessManager.getAll.mockReturnValue([
+				{ sessionId: 'agent-1-terminal-1', toolType: 'terminal', pid: 77, isTerminal: true },
+			]);
+			const handler = handlers.get('process:getActiveProcesses')!;
+			const answer = handler({}, {});
+			await new Promise((resolve) => setImmediate(resolve));
+			await new Promise((resolve) => setImmediate(resolve));
+			expect(mockProcessManager.startRestoredDurableTurns).not.toHaveBeenCalled();
+			finishLookup([]);
+			const result = await answer;
+			expect(result).toEqual([expect.objectContaining({ sessionId: 'agent-1-terminal-1' })]);
+			await new Promise((resolve) => setImmediate(resolve));
+			expect(mockProcessManager.startRestoredDurableTurns).toHaveBeenCalledOnce();
+		});
+
+		it('reattaches queued and running Host Relay turns and stops them by real tab identity', async () => {
+			writerGate.enabled = true;
+			let owner: any = {
+				id: 'live-relay-agent',
+				toolType: 'codex',
+				cwd: '/test',
+				aiTabs: [],
+				unifiedTabOrder: [],
+			};
+			const root = path.join(process.cwd(), '.maestro', 'scratch');
+			fs.mkdirSync(root, { recursive: true });
+			const baseDir = fs.mkdtempSync(path.join(root, 'live-relay-'));
+			const release = await acquireProviderSessionWriter(
+				'codex',
+				'other-live-writer',
+				'live-provider'
+			);
+			const run = vi.fn(
+				(_a, _p, _s, signal: AbortSignal) =>
+					new Promise<any>((resolve) => {
+						signal.addEventListener(
+							'abort',
+							() =>
+								resolve({ success: false, response: null, sessionId: null, error: 'cancelled' }),
+							{ once: true }
+						);
+					})
+			);
+			const service = new RelayConversations({
+				baseDir,
+				receiptAnchor: fakeAnchor({ value: null }),
+				getAgent: () => owner,
+				updateAgent: (_id, update) => {
+					owner = update(owner);
+				},
+				run,
+			});
+			const controller = new AbortController();
+			const pending = service.send(
+				owner.id,
+				'hello',
+				{ conversationId: 'thread', messageId: 'live-message', sessionId: 'live-provider' },
+				controller.signal,
+				undefined,
+				() => {}
+			);
+			try {
+				await vi.waitFor(() => expect(owner.aiTabs[0]?.relayConversation?.status).toBe('queued'));
+				const processId = `${owner.id}-ai-${owner.aiTabs[0].id}`;
+				const query = () =>
+					handlers.get('process:getActiveProcesses')!({}, { includeChildProcesses: false });
+				const queued = (await query()).find((entry: any) => entry.sessionId === processId);
+				expect(queued).toMatchObject({
+					sessionId: processId,
+					pid: 0,
+					isTerminal: false,
+					toolType: 'codex',
+				});
+				release();
+				await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
+				const active = await query();
+				const { resolveLiveAiTurns, applyLiveAiTurns } =
+					await import('../../../../renderer/utils/liveTurnReattach');
+				const restored = applyLiveAiTurns(
+					[
+						{
+							...owner,
+							state: 'idle',
+							aiTabs: owner.aiTabs.map((tab: any) => ({ ...tab, state: 'idle' })),
+						},
+					],
+					resolveLiveAiTurns(active)
+				);
+				expect(restored[0].state).toBe('busy');
+				expect(restored[0].aiTabs[0].state).toBe('busy');
+				mockProcessManager.getAll.mockReturnValueOnce([{ ...queued, pid: 321 }]);
+				expect((await query()).filter((entry: any) => entry.sessionId === processId)).toHaveLength(
+					1
+				);
+				expect(await handlers.get('process:interrupt')!({}, processId)).toBe(true);
+				await pending;
+				expect((await query()).find((entry: any) => entry.sessionId === processId)).toBeUndefined();
+			} finally {
+				release();
+				controller.abort();
+				await pending.catch(() => {});
+				fs.rmSync(baseDir, { recursive: true, force: true });
+			}
+		});
+
 		it('should return list of running processes', async () => {
 			const mockProcesses = [
 				{
@@ -1798,10 +3661,8 @@ describe('process IPC handlers', () => {
 		it('should throw error when process manager is not available', async () => {
 			// Create deps with null process manager
 			const nullDeps: ProcessHandlerDependencies = {
+				...deps,
 				getProcessManager: () => null,
-				getAgentDetector: () => mockAgentDetector as any,
-				agentConfigsStore: mockAgentConfigsStore as any,
-				settingsStore: mockSettingsStore as any,
 			};
 
 			// Re-register handlers with null process manager
@@ -1816,10 +3677,11 @@ describe('process IPC handlers', () => {
 		it('should throw error when agent detector is not available for spawn', async () => {
 			// Create deps with null agent detector
 			const nullDeps: ProcessHandlerDependencies = {
-				getProcessManager: () => mockProcessManager as any,
+				...deps,
 				getAgentDetector: () => null,
 				agentConfigsStore: mockAgentConfigsStore as any,
 				settingsStore: mockSettingsStore as any,
+				sessionsStore: mockSessionsStore as any,
 			};
 
 			// Re-register handlers with null agent detector
@@ -1851,6 +3713,114 @@ describe('process IPC handlers', () => {
 			enabled: true,
 		};
 
+		describe('owned SSH terminal exit observers', () => {
+			let events: EventEmitter;
+			let processes: Map<string, { pid: number; ptyProcess: { pid: number } }>;
+			const sessionId = 'observer-terminal';
+			const start = (remoteId = 'remote-1') =>
+				handlers.get('process:spawnTerminalTab')!({} as any, {
+					sessionId,
+					cwd: path.join(process.cwd(), 'terminal-fixture'),
+					sessionSshRemoteConfig: { enabled: true, remoteId },
+				});
+			beforeEach(() => {
+				events = new EventEmitter();
+				processes = new Map();
+				vi.mocked(resolveSshPath).mockResolvedValue('ssh');
+				mockSettingsStore.get.mockImplementation((key: string, fallback: unknown) =>
+					key === 'sshRemotes'
+						? [
+								mockSshRemoteForTerminal,
+								{ ...mockSshRemoteForTerminal, id: 'remote-2', host: 'other.invalid' },
+							]
+						: fallback
+				);
+				mockProcessManager.on.mockImplementation((name, fn) => events.on(name, fn));
+				mockProcessManager.off.mockImplementation((name, fn) => events.off(name, fn));
+				mockProcessManager.get.mockImplementation((id) => processes.get(id));
+				mockProcessManager.spawn.mockImplementation((config) => {
+					const existing = processes.get(config.sessionId);
+					if (existing && config.reuseTerminal)
+						return { success: true, pid: existing.pid, attached: true };
+					const proc = { pid: 5001, ptyProcess: { pid: 5001 } };
+					processes.set(config.sessionId, proc);
+					return { success: true, pid: proc.pid };
+				});
+			});
+			it.each(['path', 'spawn'] as const)(
+				'detaches observers when %s resolution throws',
+				async (stage) => {
+					if (stage === 'path')
+						vi.mocked(resolveSshPath).mockRejectedValueOnce(new Error('path unavailable'));
+					else
+						mockProcessManager.spawn.mockImplementationOnce(() => {
+							throw new Error('spawn unavailable');
+						});
+					await expect(start()).rejects.toThrow('unavailable');
+					expect(events.listenerCount('exit')).toBe(0);
+					expect(mockNoteSshExit).not.toHaveBeenCalled();
+				}
+			);
+			it('detaches after an unsuccessful PTY spawn without an exit event', async () => {
+				mockProcessManager.spawn.mockReturnValueOnce({ success: false, pid: 0 });
+				expect(await start()).toEqual({ success: false, pid: 0 });
+				expect(events.listenerCount('exit')).toBe(0);
+				expect(mockNoteSshExit).not.toHaveBeenCalled();
+			});
+			it('detaches when the owned PTY disappears before PID settlement', async () => {
+				mockProcessManager.spawn.mockImplementationOnce(() => {
+					processes.set(sessionId, { pid: 0, ptyProcess: { pid: 0 } });
+					setTimeout(() => processes.delete(sessionId), 0);
+					return { success: true, pid: 0 };
+				});
+				expect(await start()).toEqual({ success: false, pid: 0 });
+				expect(events.listenerCount('exit')).toBe(0);
+				expect(mockNoteSshExit).not.toHaveBeenCalled();
+			});
+			it('reuses one observer and reports exactly one genuine own exit', async () => {
+				await start();
+				await start();
+				await start('remote-2');
+				expect(events.listenerCount('exit')).toBe(1);
+				events.emit('exit', 'another-session', 255);
+				expect(mockNoteSshExit).not.toHaveBeenCalled();
+				processes.delete(sessionId);
+				events.emit('exit', sessionId, 255);
+				events.emit('exit', sessionId, 255);
+				expect(mockNoteSshExit.mock.calls).toEqual([['remote-1', 255]]);
+				expect(events.listenerCount('exit')).toBe(0);
+			});
+			it('retires the old process observer without attributing its late callback to a successor', async () => {
+				await start();
+				const oldExit = events.listeners('exit')[0];
+				processes.delete(sessionId);
+				await start('remote-2');
+				expect(events.listenerCount('exit')).toBe(1);
+				oldExit(sessionId, 255);
+				expect(mockNoteSshExit).not.toHaveBeenCalled();
+				processes.delete(sessionId);
+				events.emit('exit', sessionId, 255);
+				expect(mockNoteSshExit.mock.calls).toEqual([['remote-2', 255]]);
+				expect(events.listenerCount('exit')).toBe(0);
+			});
+			it('does not bind a late path resolution to the host of an already reused terminal', async () => {
+				let resolvePath!: (value: string) => void;
+				vi.mocked(resolveSshPath).mockReturnValueOnce(
+					new Promise<string>((resolve) => {
+						resolvePath = resolve;
+					})
+				);
+				const first = start();
+				await start('remote-2');
+				resolvePath('ssh');
+				await first;
+				expect(events.listenerCount('exit')).toBe(1);
+				processes.delete(sessionId);
+				events.emit('exit', sessionId, 255);
+				expect(mockNoteSshExit.mock.calls).toEqual([['remote-2', 255]]);
+			});
+		});
+
 		it('should spawn local terminal when no SSH config is provided', async () => {
 			mockProcessManager.spawnTerminalTab.mockReturnValue({ pid: 5000, success: true });
 
@@ -1868,6 +3838,59 @@ describe('process IPC handlers', () => {
 			);
 			expect(mockProcessManager.spawn).not.toHaveBeenCalled();
 			expect(result).toEqual({ pid: 5000, success: true });
+		});
+
+		// node-pty on Windows reports pid 0 until ConPTY connects. Returning that 0
+		// made the renderer respawn the tab on every render (pid 0 = "never spawned").
+		describe('when the PTY reports pid 0 at spawn (Windows ConPTY)', () => {
+			const spawnArgs = { sessionId: 'session-1-terminal-tab-1', cwd: 'C:\\project' };
+
+			it('waits for the real PID and records it on the managed process', async () => {
+				const pty = { pid: 0 };
+				const proc = { pid: 0, ptyProcess: pty };
+				mockProcessManager.spawnTerminalTab.mockReturnValue({ pid: 0, success: true });
+				mockProcessManager.get.mockReturnValue(proc);
+				setTimeout(() => {
+					pty.pid = 4321;
+				}, 30);
+
+				const handler = handlers.get('process:spawnTerminalTab');
+				const result = await handler!({} as any, spawnArgs);
+
+				expect(result).toEqual({ pid: 4321, success: true });
+				expect(proc.pid).toBe(4321);
+				expect(mockProcessManager.kill).not.toHaveBeenCalled();
+			});
+
+			it('fails the spawn when the PTY exits before its PID arrives', async () => {
+				const proc = { pid: 0, ptyProcess: { pid: 0 } };
+				mockProcessManager.spawnTerminalTab.mockReturnValue({ pid: 0, success: true });
+				mockProcessManager.get.mockReturnValueOnce(proc).mockReturnValue(undefined);
+
+				const handler = handlers.get('process:spawnTerminalTab');
+				const result = await handler!({} as any, spawnArgs);
+
+				expect(result).toEqual({ pid: 0, success: false });
+				expect(mockProcessManager.kill).not.toHaveBeenCalled();
+			});
+
+			it('fails the spawn and kills the PTY when no PID arrives in time', async () => {
+				vi.useFakeTimers();
+				try {
+					const proc = { pid: 0, ptyProcess: { pid: 0 } };
+					mockProcessManager.spawnTerminalTab.mockReturnValue({ pid: 0, success: true });
+					mockProcessManager.get.mockReturnValue(proc);
+
+					const handler = handlers.get('process:spawnTerminalTab');
+					const pending = handler!({} as any, spawnArgs);
+					await vi.advanceTimersByTimeAsync(7000);
+
+					expect(await pending).toEqual({ pid: 0, success: false });
+					expect(mockProcessManager.kill).toHaveBeenCalledWith('session-1-terminal-tab-1');
+				} finally {
+					vi.useRealTimers();
+				}
+			});
 		});
 
 		it('should merge agent-level and session-level customEnvVars into terminal env', async () => {
@@ -1948,6 +3971,34 @@ describe('process IPC handlers', () => {
 
 			expect(mockProcessManager.spawnTerminalTab).not.toHaveBeenCalled();
 			expect(result).toEqual({ pid: 5001, success: true });
+		});
+
+		it('reports the SSH terminal exit to the reachability tracker, once, for its own session', async () => {
+			mockSettingsStore.get.mockImplementation((key: string, defaultValue: unknown) => {
+				if (key === 'sshRemotes') return [mockSshRemoteForTerminal];
+				return defaultValue;
+			});
+			mockProcessManager.spawn.mockReturnValue({ pid: 5001, success: true });
+			// A successful real spawn is registered in ProcessManager before it returns.
+			mockProcessManager.get.mockReturnValue({ pid: 5001, ptyProcess: { pid: 5001 } });
+
+			const handler = handlers.get('process:spawnTerminalTab');
+			await handler!({} as any, {
+				sessionId: 'session-1-terminal-tab-1',
+				cwd: '/local/project',
+				sessionSshRemoteConfig: { enabled: true, remoteId: 'remote-1' },
+			});
+
+			expect(mockProcessManager.on).toHaveBeenCalledWith('exit', expect.any(Function));
+			const onExit = mockProcessManager.on.mock.calls[0][1] as (id: string, code: number) => void;
+
+			// Another session's exit is not this terminal's.
+			onExit('some-other-session', 255);
+			expect(mockNoteSshExit).not.toHaveBeenCalled();
+
+			onExit('session-1-terminal-tab-1', 255);
+			expect(mockNoteSshExit).toHaveBeenCalledWith(mockSshRemoteForTerminal.id, 255);
+			expect(mockProcessManager.off).toHaveBeenCalledWith('exit', onExit);
 		});
 
 		it('should add remote cd command when workingDirOverride is set', async () => {
@@ -2421,7 +4472,7 @@ describe('process IPC handlers', () => {
 			const { applyAgentConfigOverrides } = await import('../../../../main/utils/agent-args');
 			vi.mocked(applyAgentConfigOverrides).mockReturnValue({
 				args: ['--print'],
-				modelSource: 'none',
+				modelSource: 'default',
 				customArgsSource: 'none',
 				customEnvSource: 'session',
 				effectiveCustomEnvVars: { CUSTOM_API_KEY: 'secret123' },
@@ -2498,7 +4549,10 @@ describe('process IPC handlers', () => {
 			);
 		});
 
-		it('should run locally when no SSH remotes are configured', async () => {
+		it('refuses to spawn when SSH is on but its remote is not configured', async () => {
+			// This used to run the agent LOCALLY, against a cwd that belongs to the
+			// remote host. The user asked for a remote, so the spawn is refused and
+			// the tab is told why.
 			const mockAgent = {
 				id: 'claude-code',
 				requiresPty: true,
@@ -2506,13 +4560,12 @@ describe('process IPC handlers', () => {
 
 			mockAgentDetector.getAgent.mockResolvedValue(mockAgent);
 			mockSettingsStore.get.mockImplementation((key, defaultValue) => {
-				if (key === 'sshRemotes') return []; // No remotes configured
+				if (key === 'sshRemotes') return []; // Remote was deleted
 				return defaultValue;
 			});
-			mockProcessManager.spawn.mockReturnValue({ pid: 12345, success: true });
 
 			const handler = handlers.get('process:spawn');
-			await handler!({} as any, {
+			const result = await handler!({} as any, {
 				sessionId: 'session-1',
 				toolType: 'claude-code',
 				cwd: '/local/project',
@@ -2525,12 +4578,91 @@ describe('process IPC handlers', () => {
 				},
 			});
 
-			// No matching SSH remote, should run locally
-			expect(mockProcessManager.spawn).toHaveBeenCalledWith(
-				expect.objectContaining({
-					command: 'claude',
-					requiresPty: true, // Preserved when running locally
-				})
+			expect(mockProcessManager.spawn).not.toHaveBeenCalled();
+			// The refusal is returned too: no process starts, so no exit settles the
+			// tab, and the renderer settles it with this error instead.
+			expect(result).toMatchObject({
+				success: false,
+				pid: 0,
+				error: expect.stringContaining('"remote-1" no longer exists'),
+			});
+			const window = deps.getMainWindow() as unknown as {
+				webContents: { send: ReturnType<typeof vi.fn> };
+			};
+			expect(window.webContents.send).toHaveBeenCalledWith(
+				'process:stderr',
+				'session-1',
+				expect.stringContaining('"remote-1" no longer exists')
+			);
+		});
+
+		it('refuses to spawn when the configured SSH remote is disabled', async () => {
+			mockAgentDetector.getAgent.mockResolvedValue({ id: 'codex', requiresPty: false });
+			mockSettingsStore.get.mockImplementation((key, defaultValue) => {
+				if (key === 'sshRemotes') return [{ ...mockSshRemote, enabled: false }];
+				return defaultValue;
+			});
+
+			const handler = handlers.get('process:spawn');
+			const result = await handler!({} as any, {
+				sessionId: 'session-1',
+				toolType: 'codex',
+				cwd: '/home/remoteuser/remote-project',
+				command: 'codex',
+				args: [],
+				sessionSshRemoteConfig: {
+					enabled: true,
+					remoteId: mockSshRemote.id,
+				},
+			});
+
+			expect(mockProcessManager.spawn).not.toHaveBeenCalled();
+			expect(result).toMatchObject({ success: false, pid: 0 });
+			const window = deps.getMainWindow() as unknown as {
+				webContents: { send: ReturnType<typeof vi.fn> };
+			};
+			expect(window.webContents.send).toHaveBeenCalledWith(
+				'process:stderr',
+				'session-1',
+				expect.stringContaining('is disabled')
+			);
+		});
+
+		it('refuses to spawn when the SSH remote is removed after the launch plan resolved it', async () => {
+			mockAgentDetector.getAgent.mockResolvedValue({ id: 'codex', requiresPty: false });
+			// The launch plan sees the remote; every later read (including the
+			// spawn-time lookup in the SSH wrapper) finds it gone, as if it was
+			// deleted mid-handler.
+			let sshRemoteReads = 0;
+			mockSettingsStore.get.mockImplementation((key, defaultValue) => {
+				if (key === 'sshRemotes') return sshRemoteReads++ === 0 ? [mockSshRemote] : [];
+				return defaultValue;
+			});
+
+			const handler = handlers.get('process:spawn');
+			const result = await handler!({} as any, {
+				sessionId: 'session-1',
+				toolType: 'codex',
+				cwd: '/home/remoteuser/remote-project',
+				command: 'codex',
+				args: [],
+				prompt: 'secret prompt',
+				sessionSshRemoteConfig: {
+					enabled: true,
+					remoteId: mockSshRemote.id,
+				},
+			});
+
+			expect(sshRemoteReads).toBeGreaterThan(1);
+			expect(mockProcessManager.spawn).not.toHaveBeenCalled();
+			expect(result).toMatchObject({ success: false, pid: 0 });
+			const window = deps.getMainWindow() as unknown as {
+				webContents: { send: ReturnType<typeof vi.fn> };
+			};
+			expect(window.webContents.send).toHaveBeenCalledWith(
+				'process:stderr',
+				'session-1',
+				expect.stringContaining(`configured remote "${mockSshRemote.id}" could not be resolved`)
 			);
 		});
 
@@ -2981,7 +5113,7 @@ describe('process IPC handlers', () => {
 			const { applyAgentConfigOverrides } = await import('../../../../main/utils/agent-args');
 			vi.mocked(applyAgentConfigOverrides).mockReturnValue({
 				args: ['--print'],
-				modelSource: 'none',
+				modelSource: 'default',
 				customArgsSource: 'none',
 				customEnvSource: 'session',
 				effectiveCustomEnvVars: {
@@ -3393,6 +5525,13 @@ describe('process IPC handlers', () => {
 			expect(spawnCall.prompt!.replace(/^COPILOT_PREAMBLE_TEXT\n\n/, '')).toBe(
 				'Follow-up question'
 			);
+			// The spawn log reports what actually happened, not "embedded".
+			const { logger } = await import('../../../../main/utils/logger');
+			expect(logger.info).toHaveBeenCalledWith(
+				expect.stringContaining('Spawning process'),
+				expect.anything(),
+				expect.objectContaining({ systemPromptDelivery: 'skipped-resume' })
+			);
 		});
 
 		it('should still embed system prompt on first turn (no agentSessionId) for unsupported agents', async () => {
@@ -3536,6 +5675,28 @@ describe('process IPC handlers', () => {
 				},
 			};
 
+			it('lets a global shell var beat an inherited copy of the same key', async () => {
+				const saved = process.env.CLAUDE_CONFIG_DIR;
+				process.env.CLAUDE_CONFIG_DIR = 'C:\\inherited';
+				mockSettingsStore.get.mockImplementation((key: string, defaultValue: unknown) =>
+					key === 'shellEnvVars' ? { CLAUDE_CONFIG_DIR: 'C:\\global' } : defaultValue
+				);
+				mockAgentDetector.getAgent.mockResolvedValue(mockAgent);
+				mockProcessManager.spawn.mockReturnValue({ pid: 12345, success: true });
+				try {
+					const handler = handlers.get('process:spawn');
+					await handler!({} as any, buildSpawnConfig());
+				} finally {
+					if (saved === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+					else process.env.CLAUDE_CONFIG_DIR = saved;
+				}
+
+				const spawnCall = mockProcessManager.spawn.mock.calls[0][0];
+				expect(spawnCall.shellEnvVars).toMatchObject({ CLAUDE_CONFIG_DIR: 'C:\\global' });
+				expect(spawnCall.customEnvVars?.CLAUDE_CONFIG_DIR).toBeUndefined();
+				expect(spawnCall.customEnvVars?.PATH).toBeDefined();
+			});
+
 			it('writes temp file with prompt content via fs/promises', async () => {
 				const fsp = await import('fs/promises');
 				mockAgentDetector.getAgent.mockResolvedValue(mockAgent);
@@ -3545,10 +5706,10 @@ describe('process IPC handlers', () => {
 				await handler!({} as any, buildSpawnConfig());
 
 				expect(fsp.writeFile).toHaveBeenCalledTimes(1);
-				const [tempPath, content, encoding] = vi.mocked(fsp.writeFile).mock.calls[0];
-				expect(tempPath).toMatch(/maestro-sysprompt-session-1-\d+\.txt/);
+				const [tempPath, content, options] = vi.mocked(fsp.writeFile).mock.calls[0];
+				expect(tempPath).toMatch(/maestro-sysprompt-session-1-\d+-[0-9a-f]{8}\.txt/);
 				expect(content).toBe('You are Maestro system prompt content');
-				expect(encoding).toBe('utf-8');
+				expect(options).toEqual({ encoding: 'utf-8', mode: 0o600 });
 			});
 
 			it('schedules unlink after 30s timer', async () => {
@@ -3567,7 +5728,7 @@ describe('process IPC handlers', () => {
 
 				expect(fsp.unlink).toHaveBeenCalledTimes(1);
 				const [unlinkPath] = vi.mocked(fsp.unlink).mock.calls[0];
-				expect(unlinkPath).toMatch(/maestro-sysprompt-session-1-\d+\.txt/);
+				expect(unlinkPath).toMatch(/maestro-sysprompt-session-1-\d+-[0-9a-f]{8}\.txt/);
 			});
 
 			it('silences ENOENT cleanup errors (file already gone)', async () => {
@@ -3620,7 +5781,7 @@ describe('process IPC handlers', () => {
 				expect(ctxArg).toEqual(
 					expect.objectContaining({
 						context: 'systemPromptTempFile cleanup (safety)',
-						file: expect.stringMatching(/maestro-sysprompt-session-1-\d+\.txt/),
+						file: expect.stringMatching(/maestro-sysprompt-session-1-\d+-[0-9a-f]{8}\.txt/),
 					})
 				);
 			});
@@ -3843,6 +6004,26 @@ describe('process IPC handlers', () => {
 			expect(spawnCall.sendPromptViaStdin).toBe(false);
 		});
 
+		it('delivers an Antigravity prompt over raw stdin on a Windows host (MAESTRO-NM)', async () => {
+			// agy has no Claude-shaped stream-json input, so it takes the raw path;
+			// the spawner then writes its own stream-json line (see definitions.ts).
+			await setHostWindows(true);
+			const { getAgentCapabilities } = await vi.importActual<
+				typeof import('../../../../main/agents/capabilities')
+			>('../../../../main/agents/capabilities');
+			mockAgentDetector.getAgent.mockResolvedValue({
+				id: 'antigravity',
+				name: 'Antigravity CLI',
+				path: 'C:\\agy\\bin\\agy.exe',
+				capabilities: getAgentCapabilities('antigravity'),
+			});
+
+			const spawnCall = await spawnWith({ toolType: 'antigravity', command: 'agy' });
+
+			expect(spawnCall.sendPromptViaStdinRaw).toBe(true);
+			expect(spawnCall.sendPromptViaStdin).toBe(false);
+		});
+
 		it('uses stream-json stdin on Windows when images accompany the prompt', async () => {
 			await setHostWindows(true);
 			mockAgentDetector.getAgent.mockResolvedValue(stdinCapableAgent);
@@ -3860,6 +6041,22 @@ describe('process IPC handlers', () => {
 		it('leaves stdin delivery off for SSH sessions (the SSH script owns stdin)', async () => {
 			await setHostWindows(true);
 			mockAgentDetector.getAgent.mockResolvedValue(stdinCapableAgent);
+			mockSettingsStore.get.mockImplementation((key, defaultValue) => {
+				if (key === 'sshRemotes') {
+					return [
+						{
+							id: 'remote-1',
+							name: 'Remote',
+							host: 'remote.example.com',
+							port: 22,
+							username: 'dev',
+							privateKeyPath: '~/.ssh/id_ed25519',
+							enabled: true,
+						},
+					];
+				}
+				return defaultValue;
+			});
 
 			const spawnCall = await spawnWith({
 				toolType: 'claude-code',
@@ -3870,5 +6067,600 @@ describe('process IPC handlers', () => {
 			expect(spawnCall.sendPromptViaStdin).toBe(false);
 			expect(spawnCall.sendPromptViaStdinRaw).toBe(false);
 		});
+	});
+
+	/**
+	 * A Grok launch on an SSH remote. No host here attests a remote installation
+	 * identity, so the remote launch scope stays unknown and the remote is never
+	 * observed (an unknown scope refuses native resume in ProcessManager). The
+	 * queued selection fingerprint and the launch ownership are still checked at
+	 * entry, discovery, SSH preparation and the spawn fence (spawnChecked).
+	 */
+	describe('Grok remote launch observation', () => {
+		let remote: SshRemoteConfig;
+		let globalEnv: Record<string, string>;
+		let providerEnv: Record<string, string>;
+		let providerConfig: Record<string, unknown>;
+		let receipt: RemoteGrokLaunchIdentity;
+		let duringAdmission: () => void;
+		let previousOverrides: typeof applyAgentConfigOverrides | undefined;
+		const launch = (
+			cwd = '/remote/project',
+			sessionCustomEnvVars?: Record<string, string>,
+			overrides: Partial<SpawnProcessConfig> = {}
+		) =>
+			handlers.get('process:spawn')!(
+				{},
+				{
+					sessionId: 'session-1-ai-tab1',
+					toolType: 'grok',
+					command: 'grok',
+					cwd,
+					args: ['--cwd', cwd],
+					sessionCustomEnvVars,
+					sessionSshRemoteConfig: { enabled: true, remoteId: 'remote-1' },
+					permissionMode: 'full',
+					...overrides,
+				}
+			);
+		const enqueueFingerprint = () =>
+			fingerprintGrokSpawnSelection(
+				{ providerConfig, shellEnvVars: globalEnv, sshRemote: remote },
+				sha256Hex
+			);
+
+		beforeEach(() => {
+			remote = {
+				id: 'remote-1',
+				name: 'Fixture',
+				host: 'fixture.invalid',
+				port: 22,
+				username: 'fixture',
+				privateKeyPath: '',
+				enabled: true,
+				remoteEnv: {},
+			};
+			globalEnv = {};
+			providerEnv = {};
+			providerConfig = { customEnvVars: providerEnv };
+			duringAdmission = () => {};
+			const directory = {
+				canonicalPath: '/remote/project',
+				kind: 'directory' as const,
+				device: '1',
+				inode: '2',
+			};
+			receipt = {
+				launchCwd: { ...directory },
+				processCwd: { ...directory },
+				cwd: { ...directory },
+				account: { ...directory, canonicalPath: '/remote/account', inode: '3' },
+				inherited: { HOME: '/remote/home', GROK_HOME: '/remote/account' },
+				effective: { HOME: '/remote/home', GROK_HOME: '/remote/account' },
+			};
+			vi.mocked(observePathRemote)
+				.mockReset()
+				.mockImplementation(async () => ({ success: true, data: structuredClone(receipt) }));
+			mockSettingsStore.get.mockImplementation((key, fallback) =>
+				key === 'sshRemotes' ? [remote] : key === 'shellEnvVars' ? globalEnv : fallback
+			);
+			mockAgentConfigsStore.get.mockReturnValue({ grok: providerConfig });
+			mockAgentDetector.getAgent.mockResolvedValue({
+				id: 'grok',
+				binaryName: 'grok',
+				requiresPty: false,
+			});
+			previousOverrides = vi.mocked(applyAgentConfigOverrides).getMockImplementation();
+			vi.mocked(applyAgentConfigOverrides).mockImplementation((_agent, args) => ({
+				args,
+				modelSource: 'default',
+				customArgsSource: 'none',
+				customEnvSource: 'none',
+				effectiveCustomEnvVars: undefined,
+			}));
+			// Exercise the handler's spawn fence; ProcessManager's own matrix lives in its own suite.
+			mockProcessManager.spawnChecked.mockImplementation(
+				async (
+					config: ProcessConfig,
+					options: NonNullable<Parameters<ProcessManager['spawnChecked']>[1]>
+				) => {
+					duringAdmission();
+					const error = await options.beforeSpawn?.();
+					if (error) return { success: false, pid: 0, error };
+					options?.assertSpawnAllowed?.();
+					return mockProcessManager.spawn(config);
+				}
+			);
+			mockProcessManager.spawn.mockReturnValue({ success: true, pid: 777 });
+		});
+
+		afterEach(() => {
+			if (previousOverrides)
+				vi.mocked(applyAgentConfigOverrides).mockImplementation(previousOverrides);
+			vi.mocked(observePathRemote).mockReset();
+			expect(fsp.realpath).not.toHaveBeenCalled();
+			expect(fsp.stat).not.toHaveBeenCalled();
+			expect(fsp.readFile).not.toHaveBeenCalled();
+			expect(fsp.writeFile).not.toHaveBeenCalled();
+		});
+
+		it.each([
+			['inherited', {}, {}, {}, undefined, {}],
+			['remote blank', { GROK_HOME: '' }, {}, {}, undefined, { GROK_HOME: '' }],
+			[
+				'global wins',
+				{ GROK_HOME: '/remote' },
+				{ GROK_HOME: '/global' },
+				{},
+				undefined,
+				{ GROK_HOME: '/global' },
+			],
+			[
+				'provider wins',
+				{ GROK_HOME: '/remote' },
+				{ GROK_HOME: '/global' },
+				{ GROK_HOME: '/provider' },
+				undefined,
+				{ GROK_HOME: '/provider' },
+			],
+			[
+				'session replaces provider',
+				{},
+				{},
+				{ GROK_HOME: '/provider' },
+				{ HOME: '/session' },
+				{ HOME: '/session' },
+			],
+			['empty session replaces provider', {}, {}, { GROK_HOME: '/provider' }, {}, {}],
+			[
+				'literal tilde and HOME',
+				{},
+				{},
+				{},
+				{ GROK_HOME: '~/account', HOME: '/exported' },
+				{ GROK_HOME: '~/account', HOME: '/exported' },
+			],
+			[
+				'relative and blank HOME',
+				{},
+				{},
+				{},
+				{ GROK_HOME: '../account', HOME: '' },
+				{ GROK_HOME: '../account', HOME: '' },
+			],
+			['whitespace remains literal', {}, {}, {}, { GROK_HOME: ' ' }, { GROK_HOME: ' ' }],
+		] as const)(
+			'launches with the actual %s environment and an unknown scope',
+			async (_label, ssh, global, provider, session, expected) => {
+				Object.assign(remote.remoteEnv!, ssh);
+				Object.assign(globalEnv, global);
+				Object.assign(providerEnv, provider);
+				expect(await launch('relative', session)).toEqual({
+					success: true,
+					pid: 777,
+					sshRemote: { id: 'remote-1', name: 'Fixture', host: 'fixture.invalid' },
+				});
+				expect(observePathRemote).not.toHaveBeenCalled();
+				expect(mockProcessManager.spawnChecked).toHaveBeenCalledTimes(1);
+				expect(mockProcessManager.spawn).toHaveBeenCalledWith(
+					expect.objectContaining({
+						command: 'ssh',
+						sshRemoteId: remote.id,
+						nativeSessionScope: { version: 1, state: 'unknown', reason: 'unobserved' },
+					})
+				);
+				// The launch environment still reaches the remote shell as composed.
+				for (const [key, value] of Object.entries(expected)) {
+					expect(mockProcessManager.spawn.mock.lastCall![0].sshStdinScript).toContain(
+						`export ${key}='${value}'`
+					);
+				}
+			}
+		);
+
+		describe('queued selection at main entry', () => {
+			it.each(['claude-code', 'antigravity'])(
+				'keeps %s launches unchanged by unavailable Grok evidence',
+				async (toolType) => {
+					mockAgentDetector.getAgent.mockResolvedValue({ id: toolType, requiresPty: false });
+					expect(
+						await launch('/fixture/project', undefined, {
+							toolType,
+							command: toolType,
+							args: [],
+							sessionSshRemoteConfig: undefined,
+							expectedGrokSpawnSelection: null,
+						})
+					).toMatchObject({ success: true, pid: 777 });
+					expect(mockProcessManager.spawnChecked).not.toHaveBeenCalled();
+					expect(mockProcessManager.spawn).toHaveBeenCalledTimes(1);
+					expect(mockProcessManager.spawn.mock.lastCall![0]).toMatchObject({
+						toolType,
+						command: toolType,
+					});
+					expect(mockProcessManager.spawn.mock.lastCall![0]).not.toHaveProperty(
+						'expectedGrokSpawnSelection'
+					);
+					expect(observePathRemote).not.toHaveBeenCalled();
+				}
+			);
+
+			describe.each(['entry', 'discovery', 'SSH preparation'] as const)(
+				'changed selection at %s',
+				(boundary) => {
+					it.each([
+						[
+							'inherited account',
+							() => {
+								providerEnv.GROK_HOME = '/remote/other';
+							},
+						],
+						[
+							'executable',
+							() => {
+								providerConfig.customPath = '/other/bin/grok';
+							},
+						],
+						[
+							'arguments',
+							() => {
+								providerConfig.customArgs = '--max-turns 2';
+							},
+						],
+						[
+							'global environment',
+							() => {
+								globalEnv.GROK_HOME = '/global/other';
+							},
+						],
+						[
+							'same-ID host',
+							() => {
+								remote.host = 'replacement.invalid';
+							},
+						],
+						[
+							'same-ID port',
+							() => {
+								remote.port = 2222;
+							},
+						],
+						[
+							'same-ID user',
+							() => {
+								remote.username = 'other-user';
+							},
+						],
+						[
+							'same-ID key path',
+							() => {
+								remote.privateKeyPath = '/fixture/other-key';
+							},
+						],
+						[
+							'same-ID SSH options',
+							() => {
+								remote.sshOptions = { ProxyJump: 'other.invalid' };
+							},
+						],
+						[
+							'same-ID remote environment',
+							() => {
+								remote.remoteEnv = { GROK_HOME: '/remote/other' };
+							},
+						],
+						[
+							'disabled remote',
+							() => {
+								remote.enabled = false;
+							},
+						],
+						[
+							'missing selected remote',
+							() => {
+								remote.id = 'removed-selected-remote';
+							},
+						],
+					] as const)('refuses changed %s before remote effects', async (_label, mutate) => {
+						// Keep the renderer's final fingerprint; never recapture the mutation.
+						const expectedGrokSpawnSelection = enqueueFingerprint();
+						if (boundary === 'entry') mutate();
+						else if (boundary === 'discovery')
+							mockAgentDetector.getAgent.mockImplementationOnce(async () => {
+								mutate();
+								return { id: 'grok', binaryName: 'grok', requiresPty: false };
+							});
+						else {
+							const build = vi.mocked(buildSshCommandWithStdin).getMockImplementation()!;
+							vi.mocked(buildSshCommandWithStdin).mockImplementationOnce(async (...args) => {
+								const result = await build(...args);
+								mutate();
+								return result;
+							});
+						}
+						expect(
+							await launch('/remote/project', undefined, { expectedGrokSpawnSelection })
+						).toEqual({
+							success: false,
+							pid: 0,
+							error:
+								'Queued Grok command configuration is unavailable or changed. Requeue it with the intended settings.',
+						});
+						expect(mockAgentDetector.getAgent).toHaveBeenCalledTimes(boundary === 'entry' ? 0 : 1);
+						expect(checkCustomPath).not.toHaveBeenCalled();
+						expect(observePathRemote).not.toHaveBeenCalled();
+						expect(applyAgentConfigOverrides).toHaveBeenCalledTimes(
+							boundary === 'SSH preparation' ? 1 : 0
+						);
+						expect(mockProcessManager.spawnChecked).not.toHaveBeenCalled();
+						expect(mockProcessManager.spawn).not.toHaveBeenCalled();
+						expect(mockSessionsStore.set).not.toHaveBeenCalled();
+						// Upstream's provider-session writer gate removes its own exit and
+						// session-id listeners as a pair; count only the exit listener the
+						// handler registered after SSH preparation.
+						const offs = mockProcessManager.off.mock.calls.map(([event]) => event);
+						expect(
+							offs.filter((event) => event === 'exit').length -
+								offs.filter((event) => event === 'session-id').length
+						).toBe(boundary === 'SSH preparation' ? 1 : 0);
+						if (boundary === 'SSH preparation') {
+							expect(mockProcessManager.off).toHaveBeenCalledWith('exit', expect.any(Function));
+						}
+					});
+				}
+			);
+
+			it.each([
+				null,
+				undefined,
+				'',
+				'grok-spawn-selection-v2:' + 'a'.repeat(64),
+				'grok-spawn-selection-v1:bad',
+				'grok-spawn-selection-v1:' + 'g'.repeat(64),
+			])('refuses missing or malformed guarded evidence %s before discovery', async (expected) => {
+				expect(
+					await launch('/remote/project', undefined, {
+						expectedGrokSpawnSelection:
+							expected as SpawnProcessConfig['expectedGrokSpawnSelection'],
+					})
+				).toMatchObject({
+					success: false,
+					pid: 0,
+					error: expect.stringContaining('Queued Grok command configuration'),
+				});
+				expect(mockAgentDetector.getAgent).not.toHaveBeenCalled();
+				expect(observePathRemote).not.toHaveBeenCalled();
+				expect(mockProcessManager.spawnChecked).not.toHaveBeenCalled();
+				expect(mockProcessManager.spawn).not.toHaveBeenCalled();
+			});
+
+			it('admits one fresh turn with the matching fingerprint and strips it from the sink', async () => {
+				providerEnv.GROK_HOME = '/remote/account';
+				const expectedGrokSpawnSelection = enqueueFingerprint();
+				// Frozen model/effort and display metadata are outside the projection.
+				Object.assign(providerConfig, { model: 'changed-default', effort: 'low' });
+				remote.name = 'Renamed fixture';
+				expect(
+					await launch('/remote/project', undefined, { expectedGrokSpawnSelection })
+				).toMatchObject({ success: true, pid: 777 });
+				expect(mockProcessManager.spawnChecked).toHaveBeenCalledTimes(1);
+				expect(mockProcessManager.spawn).toHaveBeenCalledTimes(1);
+				const spawned = mockProcessManager.spawn.mock.lastCall![0];
+				expect(spawned).toMatchObject({
+					command: 'ssh',
+					sshRemoteId: 'remote-1',
+					nativeSessionScope: { version: 1, state: 'unknown', reason: 'unobserved' },
+				});
+				expect(spawned).not.toHaveProperty('expectedGrokSpawnSelection');
+				expect(spawned.agentSessionId).toBeUndefined();
+				expect(spawned.sshStdinScript).toContain("export GROK_HOME='/remote/account'");
+				expect(observePathRemote).not.toHaveBeenCalled();
+			});
+
+			it('rechecks the enqueue fingerprint at the spawn fence', async () => {
+				const expectedGrokSpawnSelection = enqueueFingerprint();
+				duringAdmission = () => {
+					providerEnv.GROK_HOME = '/remote/other';
+				};
+				await expect(
+					launch('/remote/project', undefined, { expectedGrokSpawnSelection })
+				).rejects.toThrow(
+					'Queued Grok command configuration is unavailable or changed. Requeue it with the intended settings.'
+				);
+				expect(mockProcessManager.spawnChecked).toHaveBeenCalledTimes(1);
+				expect(mockProcessManager.spawn).not.toHaveBeenCalled();
+				expect(mockSessionsStore.set).not.toHaveBeenCalled();
+			});
+		});
+
+		describe('retained native resume ownership', () => {
+			let stored: Array<{
+				id: string;
+				toolType: string;
+				cwd: string;
+				aiTabs: Array<ProviderSwitchTab & { id: string; logs: string[] }>;
+			}>;
+			const resume = (
+				tabId = 'tab1',
+				account = '/remote/account',
+				overrides: Partial<SpawnProcessConfig> = {}
+			) =>
+				handlers.get('process:spawn')!(
+					{},
+					{
+						sessionId: `session-1-ai-${tabId}`,
+						toolType: 'grok',
+						command: 'grok',
+						cwd: '/remote/project',
+						args: ['--cwd', '/remote/project', '--resume', 'native-collision'],
+						agentSessionId: 'native-collision',
+						sessionCustomEnvVars: { GROK_HOME: account },
+						sessionSshRemoteConfig: { enabled: true, remoteId: 'remote-1' },
+						permissionMode: 'full',
+						...overrides,
+					}
+				);
+
+			beforeEach(() => {
+				stored = [
+					{
+						id: 'session-1',
+						toolType: 'grok',
+						cwd: '/remote/project',
+						aiTabs: ['tab1', 'tab2'].map((id, index) => ({
+							id,
+							agentSessionId: 'native-collision',
+							turnProvider: 'grok',
+							logs: [`Retained conversation ${id}`],
+							nativeSessionBinding: {
+								version: 1,
+								state: 'bound',
+								provider: 'grok',
+								nativeSessionId: 'native-collision',
+								cwd: '/remote/project',
+								accountRef: nativeAccountRef(
+									'grok',
+									index === 0 ? '/remote/account' : '/remote/other'
+								),
+								host: { kind: 'ssh', identity: 'remote-installation' },
+							},
+						})),
+					},
+				];
+				mockSessionsStore.get.mockImplementation((key, fallback) =>
+					key === 'sessions' ? stored : fallback
+				);
+			});
+
+			it('forwards each rehydrated tab with its own account, native ID and retained binding', async () => {
+				stored = JSON.parse(JSON.stringify(stored));
+				handlers.clear();
+				registerProcessHandlers(deps);
+				const original = structuredClone(stored);
+				for (const [index, tab] of stored[0].aiTabs.entries()) {
+					const account = index === 0 ? '/remote/account' : '/remote/other';
+					receipt.account.canonicalPath = account;
+					receipt.inherited.GROK_HOME = receipt.effective.GROK_HOME = account;
+					expect(await resume(tab.id, account)).toMatchObject({ success: true, pid: 777 });
+					const spawned = mockProcessManager.spawn.mock.lastCall![0] as ProcessConfig;
+					expect(spawned).toMatchObject({
+						sessionId: `session-1-ai-${tab.id}`,
+						agentSessionId: 'native-collision',
+						sshRemoteId: 'remote-1',
+						nativeSessionBinding: tab.nativeSessionBinding,
+					});
+					// The remote scope is unknown here, so ProcessManager refuses the
+					// resume; the handler forwards the retained binding as is.
+					expect(spawned.nativeSessionScope).toEqual({
+						version: 1,
+						state: 'unknown',
+						reason: 'unobserved',
+					});
+					expect(spawned.sshStdinScript).toContain(`export GROK_HOME='${account}'`);
+					expect(spawned.customEnvVars).toBeUndefined();
+					expect(spawned.sshStdinScript).toContain("'--resume' 'native-collision'");
+				}
+				expect(stored).toEqual(original);
+				expect(mockSessionsStore.set).not.toHaveBeenCalled();
+			});
+
+			it('retains native ownership on a matching queued resume', async () => {
+				const original = structuredClone(stored);
+				const expectedGrokSpawnSelection = enqueueFingerprint();
+				expect(
+					await resume('tab1', '/remote/account', { expectedGrokSpawnSelection })
+				).toMatchObject({
+					success: true,
+					pid: 777,
+				});
+				expect(mockProcessManager.spawn).toHaveBeenCalledTimes(1);
+				const spawned = mockProcessManager.spawn.mock.lastCall![0];
+				expect(spawned.nativeSessionBinding).toEqual(stored[0].aiTabs[0].nativeSessionBinding);
+				expect(spawned).not.toHaveProperty('expectedGrokSpawnSelection');
+				expect(stored).toEqual(original);
+				expect(mockSessionsStore.set).not.toHaveBeenCalled();
+			});
+
+			it.each(['entry', 'discovery'] as const)(
+				'refuses a queued resume when the inherited account changes at %s',
+				async (boundary) => {
+					const expectedGrokSpawnSelection = enqueueFingerprint();
+					const original = structuredClone(stored);
+					if (boundary === 'entry') providerEnv.GROK_HOME = '/remote/other';
+					else
+						mockAgentDetector.getAgent.mockImplementationOnce(async () => {
+							providerEnv.GROK_HOME = '/remote/other';
+							return { id: 'grok', binaryName: 'grok', requiresPty: false };
+						});
+					expect(
+						await resume('tab1', '/remote/account', { expectedGrokSpawnSelection })
+					).toMatchObject({
+						success: false,
+						pid: 0,
+						error: expect.stringContaining('Queued Grok command configuration'),
+					});
+					expect(observePathRemote).not.toHaveBeenCalled();
+					expect(mockProcessManager.spawnChecked).not.toHaveBeenCalled();
+					expect(mockProcessManager.spawn).not.toHaveBeenCalled();
+					expect(stored).toEqual(original);
+					expect(mockSessionsStore.set).not.toHaveBeenCalled();
+				}
+			);
+
+			it.each(['missing binding', 'different provider', 'different native ID', 'missing tab'])(
+				'refuses %s without borrowing a colliding tab or erasing retained history',
+				async (change) => {
+					const tab = stored[0].aiTabs[0];
+					if (change === 'missing binding') delete tab.nativeSessionBinding;
+					if (change === 'different provider') tab.turnProvider = 'codex';
+					if (change === 'different native ID') tab.agentSessionId = 'other-native';
+					const original = structuredClone(stored);
+					expect(await resume(change === 'missing tab' ? 'absent' : 'tab1')).toMatchObject({
+						success: false,
+						error: expect.stringContaining('no retained native ownership'),
+					});
+					expect(mockProcessManager.spawnChecked).not.toHaveBeenCalled();
+					expect(mockProcessManager.spawn).not.toHaveBeenCalled();
+					expect(stored).toEqual(original);
+					expect(mockSessionsStore.set).not.toHaveBeenCalled();
+				}
+			);
+		});
+
+		it('refuses a Standard turn on an SSH remote before any probe or spawn (acp-remote-route)', async () => {
+			// The ACP consent port has no remote transport.
+			expect(await launch('/remote/project', undefined, { permissionMode: 'standard' })).toEqual({
+				success: false,
+				pid: 0,
+			});
+			expect(observePathRemote).not.toHaveBeenCalled();
+			expect(mockProcessManager.spawnChecked).not.toHaveBeenCalled();
+			expect(mockProcessManager.spawn).not.toHaveBeenCalled();
+			const window = deps.getMainWindow() as unknown as {
+				webContents: { send: ReturnType<typeof vi.fn> };
+			};
+			expect(window.webContents.send).toHaveBeenCalledWith(
+				'process:stderr',
+				'session-1-ai-tab1',
+				expect.stringMatching(
+					/Standard permission mode is not available for Grok over SSH \(acp-remote-route\).*Nothing was started\./
+				)
+			);
+		});
+
+		it.each(['global env', 'provider env', 'remote env'])(
+			'refuses %s changing at the spawn fence',
+			async (change) => {
+				duringAdmission = () => {
+					if (change === 'global env') globalEnv.HOME = '/changed';
+					else if (change === 'provider env') providerEnv.GROK_HOME = '/changed';
+					else remote.remoteEnv = { ...remote.remoteEnv, HOME: '/changed' };
+				};
+				await expect(launch()).rejects.toThrow(
+					'Grok launch ownership changed during preparation. Retry with the intended account, host and tab.'
+				);
+				expect(mockProcessManager.spawn).not.toHaveBeenCalled();
+			}
+		);
 	});
 });

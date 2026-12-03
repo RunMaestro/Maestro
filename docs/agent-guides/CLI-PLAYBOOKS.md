@@ -75,6 +75,7 @@ Note: `run-playbook.ts` is the file name, but the command is registered under th
 - `runAgentCommand(agentId, options, build)` - the one-liner path: resolves the agent (partial IDs), sends the message `build()` describes, reports the result. Used by `rename-agent`, `auto-run-control` (stop/resume/skip/abort/reset), `remove-playbook`, `agent-control` (focus/switch-mode).
 - `sendSimpleCommand(payload, responseType)` + `reportResult(result, opts)` + `failCommand(msg, json)` - the building blocks, for commands that don't key off an agent ID (e.g. `rename-group` uses `resolveGroupId`; `set-theme`/`encore` send `set_setting`).
 - `resolveAgentOrFail(agentId, json)` - resolve-or-exit helper.
+- `resolveAgentOrActive(agentHint, whose)` - `--agent` when given, else the agent the desktop has selected (`readActiveAgentId()`), never the first stored agent; throws `No active agent recorded. Pass --agent <id> to say <whose>.` when neither names one. Use it for a verb that acts on what the user is looking at (a composer, the tab on screen): `browser-pick`, `browser-picks`, `browser-viewport`, and the `active` keyword of `resolveTabEntry`.
 - `resolveTabEntry(tabId, agentHint?)` - resolve one desktop tab via `list_desktop_sessions` and return its whole `DesktopTabEntry` (`src/shared/desktopTabs.ts`). Accepts an exact ID, a unique prefix, or the literal `active` - the tab that `agentHint`'s agent has selected, or the desktop's focused agent (`readActiveAgentId()`) when no hint is given. Use it rather than matching IDs yourself: a verb that has to read before it writes (`tab show`, `tab thinking cycle`) gets the current settings from the same call that resolved the tab, instead of a second round trip or a value the caller guessed.
 - `resolveTabOwner(tabId, agentHint?)` - thin wrapper over `resolveTabEntry` for the verbs that only need `{ agentId, tabId }`.
 
@@ -270,12 +271,18 @@ Conventions to preserve when touching this:
 Send a message to an agent and receive a JSON response. Supports multi-turn conversations via session resumption.
 
 ```bash
-maestro-cli send <agent-id> <message> [-s, --session <id>]
+maestro-cli send <agent-id> <message> [-s, --session <id>] [--require-plugin-tools] [--require-tool-receipt <tool-id>]
 ```
 
 Options:
 
 - `--session <id>` - Resume an existing agent session for multi-turn conversations
+- `--require-plugin-tools` - Require the authenticated desktop plugin runner with active tools. If unavailable, fail instead of falling back to a standalone CLI run. Use with a supported local provider; the caller must still verify the specific tool result and any external delivery receipt.
+- `--require-tool-receipt <tool-id>` - Also require a host-observed successful call to this exact namespaced plugin tool ID (for Relay, `sh.maestro.relay/send`) with nonempty numeric `messageIds`. Implies the fail-closed desktop path. The JSON response adds `toolReceipts: [{ runId, agentId, toolId, messageIds }]`; exit status is nonzero if the provider fails, the tool is unavailable, or no matching receipt is observed. A failed run may still include receipts from a tool call that completed before the failure, so consumers must inspect them before retrying.
+- `--no-history` - Skip writing the History entry
+- `--no-synopsis` - Skip the synopsis turn; the History entry carries the response
+
+Every send writes one History entry on the target agent (`recordSendHistory` in `src/cli/commands/send.ts`). `resolveSendOrigin` picks the kind from the environment the command inherited: `CUE` when `MAESTRO_QUERY_SOURCE` is `cue`, `AGENT` (with `sourceAgentName`) when a caller identity is present, `USER` otherwise.
 
 Response format:
 
@@ -303,15 +310,17 @@ Response format:
 Remove orphaned playbooks for deleted sessions.
 
 ```bash
-maestro-cli clean playbooks [--dry-run] [--json]
+maestro-cli clean playbooks [--dry-run] [--force] [--json]
 ```
+
+A playbook is an orphan when its agent is not in the list `readSessions()` returns, so the command refuses (exit 1, nothing removed, `--dry-run` included) when that list cannot be believed: no agents at all (`--force` overrides this one), or a custom Storage Location the bootstrap file names that `resolveSyncDir()` fell back from, which `getSyncDirFallbackReason()` in `src/cli/services/storage.ts` reports (`--force` does not override this one). A command that deletes on the agent list must make the same check.
 
 ### `create-agent <name>`
 
 Create a new agent in the running Maestro desktop app via WebSocket (`withMaestroClient`). Sends a `create_session` message with optional config fields that flow through the full IPC pipeline (messageHandlers → CallbackRegistry → web-server-factory → preload → useRemoteIntegration → useAppRemoteEventListeners).
 
 ```bash
-maestro-cli create-agent <name> -d <cwd> [-t <type>] [-g <group-id>] [--nudge <msg>] [--new-session-message <msg>] [--custom-path <path>] [--custom-args <args>] [--env KEY=VALUE]... [--model <model>] [--effort <level>] [--context-window <size>] [--provider-path <path>] [--ssh-remote <id>] [--ssh-cwd <path>] [--json]
+maestro-cli create-agent <name> -d <cwd> [-t <type>] [-g <group-id>] [--nudge <msg>] [--new-session-message <msg>] [--custom-path <path>] [--custom-args <args>] [--env KEY=VALUE]... [--model <model>] [--effort <level>] [--context-window <size>] [--provider-path <path>] [--ssh-remote <id-or-name>] [--ssh-cwd <path>] [--json]
 ```
 
 Options:
@@ -320,7 +329,7 @@ Options:
 - `--type <type>` - Agent type, validated against `AGENT_IDS` (default: `claude-code`)
 - `--env KEY=VALUE` - Repeatable environment variable; parsed into a `Record<string, string>`
 - `--context-window <size>` - Validated as positive integer
-- `--ssh-remote <id>` + `--ssh-cwd <path>` - Builds `sessionSshRemoteConfig` for remote execution
+- `--ssh-remote <id-or-name>` + `--ssh-cwd <path>` - Builds `sessionSshRemoteConfig` for remote execution; a name or an ID prefix resolves to the remote's ID, and an unknown remote is refused with exit 1
 
 ### `create-worktree`
 
@@ -684,7 +693,9 @@ The batch processor outputs machine-parseable JSON Lines events (defined in `src
 
 After all tasks complete, the batch processor spawns the agent one more time to generate a synopsis (summary of work done). This uses a special prompt from `src/prompts/` and the same agent session for context continuity. The synopsis is parsed for structured data (title, description, files changed).
 
-The synopsis turn is pinned to the bottom of both ladders via `cheapTurnSettings()` (`src/shared/modelTiers.ts`) regardless of what the tasks ran at - it summarizes work that already happened, so paying premium rates for it is one wasted turn per task. Safe only because the synopsis is a leaf: its returned `agentSessionId` is discarded, so the downgrade cannot follow the conversation into a later real turn.
+The turn is `requestCliSynopsis()` in `src/cli/services/synopsis.ts`, the one synopsis spawn on the CLI: Auto Run and `maestro-cli send` both record their turns through it. It is pinned to the bottom of both ladders via `cheapResumeTurnSettings()` (`src/shared/modelTiers.ts`) regardless of what the tasks ran at - it summarizes work that already happened, so paying premium rates for it is one wasted turn per task. The one exception is a task that ran on a larger context window than the cheap model has (`opus[1m]`): the synopsis resumes that transcript, so it keeps the task's model and only drops effort. Safe only because the synopsis is a leaf: its returned `agentSessionId` is discarded, so the downgrade cannot follow the conversation into a later real turn.
+
+The helper returns `null` when there is nothing usable - the turn failed, printed only a provider error, or answered NOTHING_TO_REPORT - and the task keeps its default `[<document>] Task completed` label rather than recording an error line as the summary of the work.
 
 ### CLI Activity Registration
 
@@ -769,7 +780,7 @@ Machine-parseable output format. Each line is a complete JSON object. Used when 
 | Batch processor     | `src/cli/services/batch-processor.ts`                                                                          |
 | Playbook management | `src/cli/services/playbooks.ts`                                                                                |
 | Agent sessions      | `src/cli/services/agent-sessions.ts`                                                                           |
-| Desktop IPC client  | `src/cli/services/maestro-client.ts`                                                                           |
+| Desktop IPC client  | `src/cli/services/maestro-client.ts` over `src/shared/maestro-lib/client/bridge-connection.ts`                 |
 | Human output        | `src/cli/output/formatter.ts`                                                                                  |
 | JSONL output        | `src/cli/output/jsonl.ts`                                                                                      |
 | Send command        | `src/cli/commands/send.ts`                                                                                     |

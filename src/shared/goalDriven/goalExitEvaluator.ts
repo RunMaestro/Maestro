@@ -11,8 +11,39 @@
  * No Electron, React, or IPC - just data in, decision out.
  */
 
-import type { GoalExitDecision, GoalIterationRecord, GoalRunConfig } from './types';
+import type {
+	GoalExitDecision,
+	GoalIterationRecord,
+	GoalLoopStats,
+	GoalMarkers,
+	GoalRunConfig,
+} from './types';
 import { STALL_THRESHOLD } from './types';
+
+/**
+ * Resolve one iteration's progress for both consumers of it.
+ *
+ * - `reported` is the raw self-report at full precision, stored on the history
+ *   record for the exit evaluator. A missing marker carries the previous raw
+ *   value forward (0 on the first iteration). It is NOT rounded: on a long goal
+ *   an honest iteration can gain 0.06%, and a rounded series reads that as flat
+ *   and stops a healthy run as stalled.
+ * - `display` is what the user sees: a whole-percent, monotonic high-water mark
+ *   (`previousDisplay` is the prior one), so a noisy self-assessment that dips
+ *   never slides the bar backward.
+ *
+ * Shared by the desktop runner (`useGoalRunner`) and the CLI runner
+ * (`goal-runner.ts`) so the two cannot drift.
+ */
+export function resolveGoalIterationProgress(
+	markers: Pick<GoalMarkers, 'exactProgress'>,
+	history: GoalIterationRecord[],
+	previousDisplay: number
+): { reported: number; display: number } {
+	const reported =
+		markers.exactProgress ?? (history.length > 0 ? history[history.length - 1].progress : 0);
+	return { reported, display: Math.max(previousDisplay, Math.round(reported)) };
+}
 
 /**
  * Build a progress series for the stall check, normalizing any missing report.
@@ -41,27 +72,76 @@ function normalizeProgressSeries(history: GoalIterationRecord[]): number[] {
  *
  * A stall means the last `STALL_THRESHOLD` iterations show no upward progress
  * movement - every consecutive pair within that window is flat or declining.
- * Requires at least `STALL_THRESHOLD` entries. Returns the normalized value the
- * run is stuck at (for the human-readable detail), or `null` when not stalled.
+ * Requires at least `STALL_THRESHOLD` entries.
  */
-function detectStall(series: number[]): number | null {
+function detectStall(series: number[]): boolean {
 	if (series.length < STALL_THRESHOLD) {
-		return null;
+		return false;
 	}
 	const window = series.slice(series.length - STALL_THRESHOLD);
 	for (let i = 1; i < window.length; i++) {
 		if (window[i] > window[i - 1]) {
-			return null; // an upward tick within the window resets the stall
+			return false; // an upward tick within the window resets the stall
 		}
 	}
-	return window[window.length - 1];
+	return true;
+}
+
+/**
+ * The percent a stalled run is stuck at, as the user saw it.
+ *
+ * The run shows a whole-percent high-water mark (`resolveGoalIterationProgress`),
+ * so a self-report that dips after a peak never moves the bar back. The stall
+ * detail names that same number. The latest raw report would name the dip: a
+ * run that reported 48, 42, 36 showed 48% everywhere and then stopped with
+ * "stuck at 36%". `Math.round(max)` equals the running max of rounded values,
+ * so this is exactly the displayed figure.
+ */
+function stalledAtPercent(series: number[]): number {
+	return Math.round(Math.max(0, ...series));
+}
+
+/**
+ * Flat loops in a row that stop the run: `detectStall` needs `STALL_THRESHOLD`
+ * records with no rise between them, which is `STALL_THRESHOLD - 1` non-rising
+ * steps after the loop that set the plateau.
+ */
+export const GOAL_STALL_FLAT_LIMIT = STALL_THRESHOLD - 1;
+
+/**
+ * Summarize the finished loops for the Auto Run card: the last loop's raw gain
+ * and how many trailing loops were flat. Reads the same normalized series as
+ * `detectStall`, so `flatStreak` reaching `flatLimit` is exactly when the
+ * evaluator stops the run as stalled.
+ */
+export function summarizeGoalLoops(
+	history: GoalIterationRecord[],
+	maxIterations: number | null,
+	completedActiveMs: number
+): GoalLoopStats {
+	const series = normalizeProgressSeries(history);
+	const n = series.length;
+	let flatStreak = 0;
+	for (let i = n - 1; i > 0 && series[i] <= series[i - 1]; i--) {
+		flatStreak++;
+	}
+	return {
+		maxIterations,
+		lastDelta: n === 0 ? null : series[n - 1] - (n > 1 ? series[n - 2] : 0),
+		flatStreak,
+		flatLimit: GOAL_STALL_FLAT_LIMIT,
+		completedActiveMs,
+	};
 }
 
 /**
  * Evaluate whether a goal-driven run should continue or stop.
  *
  * Stop conditions are checked in strict priority order; the first match wins:
- *   1. Completion    - latest `complete` (or `progress === 100`)
+ *   1. Completion    - latest `complete` (or `progress === 100`), unless work the
+ *                      run delegated is still running: a goal is not done while
+ *                      its delegates are mid-work, so the run waits for them and
+ *                      lets one more iteration judge what came back
  *   2. Deadlock      - latest `deadlock`
  *   3. Max iterations - finite `config.maxIterations` reached
  *   4. Stall          - no upward progress across the last `STALL_THRESHOLD` records
@@ -71,7 +151,8 @@ function detectStall(series: number[]): number | null {
  */
 export function evaluateGoalExit(
 	history: GoalIterationRecord[],
-	config: GoalRunConfig
+	config: GoalRunConfig,
+	context: { pendingDelegations?: number } = {}
 ): GoalExitDecision {
 	// Nothing has run yet - keep going.
 	if (history.length === 0) {
@@ -81,7 +162,8 @@ export function evaluateGoalExit(
 	const latest = history[history.length - 1];
 
 	// 1. Completion beats everything, including a simultaneous iteration cap.
-	if (latest.complete || latest.progress === 100) {
+	const delegatesStillWorking = (context.pendingDelegations ?? 0) > 0;
+	if ((latest.complete || latest.progress === 100) && !delegatesStillWorking) {
 		return {
 			action: 'stop',
 			reason: 'completed',
@@ -116,14 +198,14 @@ export function evaluateGoalExit(
 	}
 
 	// 4. Stall - running without moving the number is no real progress. Use the
-	// normalized series so a silent (missing-progress) latest iteration reports
-	// the value it's stuck at rather than a raw null.
-	const stuckAt = detectStall(normalizeProgressSeries(history));
-	if (stuckAt !== null) {
+	// normalized series so a silent (missing-progress) iteration counts as flat
+	// rather than a raw null. The detail names the high-water mark the user saw.
+	const series = normalizeProgressSeries(history);
+	if (detectStall(series)) {
 		return {
 			action: 'stop',
 			reason: 'stalled',
-			detail: `No progress across the last ${STALL_THRESHOLD} iterations (stuck at ${stuckAt}%).`,
+			detail: `No progress across the last ${STALL_THRESHOLD} iterations (stuck at ${stalledAtPercent(series)}%).`,
 		};
 	}
 

@@ -1,4 +1,13 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import {
+	describe,
+	it,
+	expect,
+	vi,
+	beforeAll,
+	beforeEach,
+	afterEach,
+	type MockInstance,
+} from 'vitest';
 import {
 	AgentDetector,
 	AgentConfig,
@@ -8,7 +17,7 @@ import {
 } from '../../../main/agents';
 
 // Mock dependencies
-vi.mock('../../../main/utils/execFile', () => ({
+vi.mock('../../../shared/maestro-lib/launch/exec-file', () => ({
 	execFileNoThrow: vi.fn(),
 }));
 
@@ -48,8 +57,13 @@ vi.mock('../../../main/agents/omp-model-catalog', async () => {
 
 // Make readFileSync mockable for ESM - vi.spyOn on ESM namespace fails
 // Also mock fs.promises.access to prevent real filesystem probing
-const { _readFileSync, _fsAccess } = vi.hoisted(() => ({
+const { _readFileSync, _readdirSync, _fsAccess } = vi.hoisted(() => ({
 	_readFileSync: vi.fn(),
+	// Claude Code model discovery lists ~/.claude/cache/model-catalog. Mock it so
+	// the suite never reads the developer's real catalog.
+	_readdirSync: vi.fn(() => {
+		throw new Error('ENOENT: no such file or directory');
+	}),
 	_fsAccess: vi.fn().mockRejectedValue(new Error('ENOENT: no such file or directory')),
 }));
 vi.mock('fs', async () => {
@@ -59,6 +73,7 @@ vi.mock('fs', async () => {
 	const mod: Record<string, unknown> = {};
 	for (const key of Reflect.ownKeys(actual) as string[]) {
 		if (key === 'readFileSync') continue;
+		if (key === 'readdirSync') continue;
 		if (key === 'promises') continue;
 		try {
 			mod[key] = (actual as any)[key];
@@ -67,6 +82,7 @@ vi.mock('fs', async () => {
 		}
 	}
 	mod.readFileSync = _readFileSync;
+	mod.readdirSync = _readdirSync;
 	// Clone promises with overridden access
 	const promMod: Record<string, unknown> = {};
 	for (const key of Reflect.ownKeys(actual.promises) as string[]) {
@@ -90,6 +106,20 @@ import { primeOmpModelCatalog, computeOmpCatalogKey } from '../../../main/agents
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { setMaestroLibLogger } from '../../../shared/maestro-lib/host';
+import type { AgentDetectorDeps, ModelDiscoveryContext } from '../../../main/agents/detector';
+import { readGrokModelsCache } from '../../../main/agents/detector';
+import { capabilitySnapshots } from '../../../main/agents/capability-snapshot';
+import { getContextWindowForAgent } from '../../../shared/agentConstants';
+import { resolveAgentAccountKey } from '../../../shared/providerProfiles';
+import { buildAgentEnvironment } from '../../../shared/maestro-lib/launch/env';
+import * as providerProbe from '../../../main/agents/grok-probe';
+import * as pathProber from '../../../main/agents/path-prober';
+
+// The library logs and reports through its host (shared/maestro-lib/host.ts),
+// which the real desktop modules register into on load. They are mocked here,
+// so register the mocks instead.
+setMaestroLibLogger(logger);
 
 describe('agent-detector', () => {
 	let detector: AgentDetector;
@@ -101,6 +131,9 @@ describe('agent-detector', () => {
 		// Reset fs.promises.access mock to always fail (set up via vi.mock above).
 		// This ensures tests rely on 'which'/'where' command mocking instead of actual filesystem.
 		_fsAccess.mockRejectedValue(new Error('ENOENT: no such file or directory'));
+		_readdirSync.mockImplementation(() => {
+			throw new Error('ENOENT: no such file or directory');
+		});
 		detector = new AgentDetector();
 		// Default: no binaries found
 		mockExecFileNoThrow.mockResolvedValue({ stdout: '', stderr: '', exitCode: 1 });
@@ -1133,6 +1166,583 @@ describe('agent-detector', () => {
 		});
 	});
 
+	describe('Grok selected-context discovery', () => {
+		const root = path.resolve('synthetic-grok-discovery');
+		let context: ModelDiscoveryContext;
+		let probe: MockInstance<typeof providerProbe.runProviderProbe>;
+		const readObservation = vi.fn<NonNullable<AgentDetectorDeps['grokAcpObservation']>>();
+		let owned: NonNullable<ReturnType<typeof readObservation>>;
+
+		beforeEach(() => {
+			context = {
+				target: { kind: 'local' },
+				cwd: path.join(root, 'project'),
+				customPath: path.join(root, 'custom bin', 'grok'),
+				configGeneration: 'revision-1',
+				model: 'private/deployment',
+				effort: 'max',
+				environment: {
+					surface: 'desktop',
+					globalShellEnvVars: {
+						GROK_HOME: path.join(root, 'global'),
+						GROK_AUTH_PATH: path.join(root, 'auth-a.json'),
+					},
+					agentCustomEnvVars: { GROK_HOME: path.join(root, 'provider') },
+					sessionCustomEnvVars: { GROK_HOME: path.join(root, 'account-a') },
+				},
+			};
+			vi.spyOn(pathProber, 'checkCustomPath').mockImplementation(async (binary) => ({
+				exists: true,
+				path: binary,
+			}));
+			_readFileSync.mockReset().mockImplementation(() => {
+				throw new Error('ENOENT');
+			});
+			vi.spyOn(Date, 'now').mockReturnValue(1000);
+			// Independent launch receipt, never constructed from the callback's requested selection.
+			owned = {
+				launch: {
+					command: context.customPath!,
+					cwd: context.cwd,
+					env: buildAgentEnvironment({
+						...context.environment,
+						extraPathDirs: [path.dirname(context.customPath!)],
+					}),
+				},
+				agentVersion: '1.0.70',
+				configGeneration: 'revision-1',
+				observation: {
+					account: 'account-a',
+					host: 'local',
+					cwd: context.cwd,
+					sessionId: 'native-a',
+					processGeneration: 'process-a',
+					observedAt: 1000,
+					configuration: {
+						agentVersion: '1.0.70',
+						model: context.model,
+						configOptions: [
+							{
+								id: 'reasoning_effort',
+								type: 'select',
+								currentValue: 'max',
+								options: [{ value: 'max', name: 'Max' }],
+							},
+						],
+					},
+					models: {
+						currentModelId: context.model!,
+						availableModels: [{ modelId: 'visible-alias', name: 'Visible' }],
+					},
+				},
+			};
+			readObservation.mockReset().mockImplementation(() => owned);
+			detector = new AgentDetector(undefined, { grokAcpObservation: readObservation });
+			probe = vi.spyOn(providerProbe, 'runProviderProbe');
+		});
+
+		afterEach(() => {
+			expect(probe).not.toHaveBeenCalled();
+			// The one file discovery may read is the account's own models_cache.json.
+			for (const [file] of _readFileSync.mock.calls) {
+				expect(path.basename(String(file))).toBe('models_cache.json');
+			}
+			expect(_fsAccess).not.toHaveBeenCalled();
+			expect(mockExecFileNoThrow).not.toHaveBeenCalled();
+		});
+
+		it.each([
+			['malformed', '{'],
+			['empty', '{"models":{}}'],
+			['hidden', '{"models":{"internal":{"info":{"id":"internal","hidden":true}}}}'],
+			[
+				'stale',
+				'{"version":"0.2.93","timestamp":0,"models":{"old":{"info":{"id":"old","context_window":500000}}}}',
+			],
+		])('ignores %s native cache bytes and uses the owned ACP catalog', async (_label, cache) => {
+			_readFileSync.mockReturnValue(cache);
+			expect(await detector.discoverModels('grok', false, context)).toEqual([
+				'visible-alias',
+				context.model,
+			]);
+			expect(pathProber.checkCustomPath).toHaveBeenCalledWith(context.customPath);
+			expect(readObservation).toHaveBeenCalledWith({ ...owned.launch, model: context.model });
+		});
+
+		// The account's own models_cache.json supplies per-model windows,
+		// and the menus only when no owned ACP observation answers.
+		describe('account models_cache.json (grok 1.0.70 fixture)', () => {
+			const accountDir = path.join(root, 'account-a');
+			const accountKey = resolveAgentAccountKey('grok', { GROK_HOME: accountDir }, os.homedir())!;
+			let fixture = '';
+			let cacheBytes: string | undefined;
+			const windowFor = (model: string | null, key: string | null = accountKey) =>
+				getContextWindowForAgent('grok', capabilitySnapshots.get('grok'), {
+					model,
+					accountKey: key,
+				});
+
+			beforeAll(async () => {
+				const actualFs = await vi.importActual<typeof import('fs')>('fs');
+				fixture = actualFs.readFileSync(
+					path.join(__dirname, '../../fixtures/grok/models_cache-1.0.70.json'),
+					'utf8'
+				);
+			});
+
+			beforeEach(() => {
+				cacheBytes = fixture;
+				_readFileSync.mockImplementation((file: unknown) => {
+					if (String(file) === path.join(accountDir, 'models_cache.json') && cacheBytes) {
+						return cacheBytes;
+					}
+					throw new Error('ENOENT');
+				});
+				capabilitySnapshots.__resetForTests();
+				capabilitySnapshots.markOk('grok', { path: context.customPath });
+				context.model = 'grok-4.5';
+				context.effort = '';
+				owned.observation.configuration.model = 'grok-4.5';
+				owned.observation.models!.currentModelId = 'grok-4.5';
+				owned.launch.env = buildAgentEnvironment({
+					...context.environment,
+					extraPathDirs: [path.dirname(context.customPath!)],
+				});
+			});
+
+			afterEach(() => capabilitySnapshots.__resetForTests());
+
+			it('reads model ids, windows and effort values and nothing that identifies the account', () => {
+				const read = readGrokModelsCache(accountDir);
+				expect(read).toEqual({
+					models: ['grok-4.7', 'grok-4.7-build-fast', 'grok-4.6', 'grok-4.5'],
+					contextWindows: {
+						'grok-4.7': 256000,
+						'grok-4.7-build-fast': 256000,
+						'grok-4.6': 256000,
+						'grok-4.5': 256000,
+					},
+					efforts: {
+						'grok-4.7': ['xhigh', 'high', 'medium', 'low'],
+						'grok-4.7-build-fast': ['xhigh', 'high', 'medium', 'low'],
+						'grok-4.6': ['xhigh', 'high', 'medium', 'low'],
+						'grok-4.5': ['high', 'medium', 'low'],
+					},
+				});
+				expect(JSON.stringify(read)).not.toMatch(/synthetic\.invalid|bearer|identity|origin/);
+				// The fixture itself carries no account identity, auth method, origin or key.
+				const raw = JSON.parse(fixture);
+				expect([raw.identity, raw.auth_method, raw.origin, raw.etag]).toEqual([
+					null,
+					null,
+					null,
+					null,
+				]);
+				for (const entry of Object.values(raw.models) as Array<Record<string, unknown>>) {
+					expect([entry.api_key, entry.env_key, entry.api_base_url]).toEqual([null, null, null]);
+				}
+			});
+
+			it('serves menus and the window from the cache when no owned observation answers', async () => {
+				readObservation.mockReturnValue(undefined);
+				expect(await detector.discoverGrokOptions(context)).toEqual({
+					status: 'discovered',
+					options: ['grok-4.7', 'grok-4.7-build-fast', 'grok-4.6', 'grok-4.5'],
+					configuredValue: 'grok-4.5',
+				});
+				expect(await detector.discoverGrokOptions(context, 'effort')).toMatchObject({
+					status: 'discovered',
+					options: ['high', 'medium', 'low'],
+				});
+				expect(capabilitySnapshots.get('grok')?.accountModelContextWindows).toEqual({
+					[accountKey]: {
+						windows: {
+							'grok-4.7': 256000,
+							'grok-4.7-build-fast': 256000,
+							'grok-4.6': 256000,
+							'grok-4.5': 256000,
+						},
+					},
+				});
+				expect(windowFor('grok-4.5')).toBe(256000);
+				expect(windowFor('grok-4.5', `${accountKey}-other`)).toBe(0);
+			});
+
+			it('gives no window or effort menu for a model the cache does not list', async () => {
+				readObservation.mockReturnValue(undefined);
+				context.model = 'private/deployment';
+				expect(await detector.discoverGrokOptions(context)).toMatchObject({
+					status: 'configured-fallback',
+					options: [
+						'grok-4.7',
+						'grok-4.7-build-fast',
+						'grok-4.6',
+						'grok-4.5',
+						'private/deployment',
+					],
+					reason: 'metadata-unavailable',
+				});
+				expect(await detector.discoverGrokOptions(context, 'effort')).toMatchObject({
+					status: 'unavailable',
+					options: [],
+				});
+				expect(windowFor('private/deployment')).toBe(0);
+				expect(windowFor(null)).toBe(0);
+			});
+
+			it.each([
+				['missing', undefined],
+				['malformed', '{'],
+				['models-less', '{"grok_version":"1.0.70"}'],
+			])('keeps the window unknown and logs at debug for a %s file', async (_label, bytes) => {
+				readObservation.mockReturnValue(undefined);
+				await detector.discoverGrokOptions(context);
+				expect(windowFor('grok-4.5')).toBe(256000);
+				cacheBytes = bytes;
+				vi.mocked(logger.debug).mockClear();
+				expect(readGrokModelsCache(accountDir)).toBeNull();
+				expect(logger.debug).toHaveBeenCalledWith(
+					'Grok models_cache.json unavailable or malformed',
+					'AgentDetector'
+				);
+				expect(await detector.discoverGrokOptions(context)).toEqual({
+					status: 'configured-fallback',
+					options: ['grok-4.5'],
+					configuredValue: 'grok-4.5',
+					reason: 'discovery-unavailable',
+				});
+				// The account's earlier entry is dropped rather than kept stale.
+				expect(capabilitySnapshots.get('grok')?.accountModelContextWindows).toBeUndefined();
+				expect(windowFor('grok-4.5')).toBe(0);
+			});
+
+			it('lets the owned ACP observation win the menus while the cache keeps the window', async () => {
+				expect(await detector.discoverGrokOptions(context)).toEqual({
+					status: 'configured-fallback',
+					options: ['visible-alias', 'grok-4.5'],
+					configuredValue: 'grok-4.5',
+					reason: 'metadata-unavailable',
+				});
+				expect(await detector.discoverGrokOptions(context, 'effort')).toMatchObject({
+					status: 'discovered',
+					options: ['max'],
+				});
+				expect(windowFor('grok-4.5')).toBe(256000);
+				// With no configured model the observed current model is the account default.
+				context.model = '';
+				owned.observation.configuration.model = 'grok-4.6';
+				await detector.discoverGrokOptions(context);
+				expect(capabilitySnapshots.get('grok')?.accountModelContextWindows?.[accountKey]).toEqual(
+					expect.objectContaining({ defaultModel: 'grok-4.6' })
+				);
+				expect(windowFor(null)).toBe(256000);
+				expect(windowFor('grok-4.5')).toBe(256000);
+			});
+		});
+
+		it('withholds unscoped models and static config options without probing', async () => {
+			expect(await detector.discoverModels('grok')).toEqual([]);
+			expect(await detector.discoverConfigOptions('grok', 'model')).toEqual(['']);
+			expect(await detector.discoverConfigOptions('grok', 'reasoningEffort')).toEqual(['']);
+			expect(probe).not.toHaveBeenCalled();
+			expect(pathProber.checkCustomPath).not.toHaveBeenCalled();
+		});
+
+		it.each(['remote', 'unresolved', 'relative-cwd'] as const)(
+			'never reuses a local catalog for %s context',
+			async (kind) => {
+				await detector.discoverModels('grok', false, context);
+				probe.mockClear();
+				vi.mocked(pathProber.checkCustomPath).mockClear();
+				if (kind === 'remote')
+					context.target = {
+						kind,
+						remote: {
+							id: 'remote-a',
+							name: 'Synthetic',
+							host: 'example.invalid',
+							port: 22,
+							username: 'fixture',
+							privateKeyPath: '',
+							enabled: true,
+						},
+					};
+				else if (kind === 'unresolved')
+					context.target = {
+						kind,
+						reason: 'remote-not-found',
+						message: 'Synthetic missing host',
+					};
+				else context.cwd = 'relative-project';
+				expect(await detector.discoverModels('grok', false, context)).toEqual([context.model]);
+				context.model = '';
+				expect(await detector.discoverModels('grok', false, context)).toEqual([]);
+				expect(probe).not.toHaveBeenCalled();
+				expect(pathProber.checkCustomPath).not.toHaveBeenCalled();
+				expect(readObservation).toHaveBeenCalledTimes(1);
+			}
+		);
+
+		it.each(['empty', 'unavailable'] as const)(
+			'preserves configured selections with an %s catalog',
+			async (kind) => {
+				owned.observation.models =
+					kind === 'empty' ? { currentModelId: context.model!, availableModels: [] } : undefined;
+				expect(await detector.discoverConfigOptions('grok', 'model', false, context)).toEqual([
+					'',
+					context.model,
+				]);
+				expect(
+					await detector.discoverConfigOptions('grok', 'reasoningEffort', false, context)
+				).toEqual(['', 'max']);
+				context.model = '';
+				expect(await detector.discoverGrokOptions(context)).toMatchObject({
+					status: kind === 'empty' ? 'discovered' : 'unavailable',
+					options: [],
+				});
+			}
+		);
+
+		it('keeps configured models without an owned process or a fallback probe', async () => {
+			await detector.discoverGrokOptions(context);
+			readObservation.mockReturnValue(undefined);
+			expect(await detector.discoverModels('grok', false, context)).toEqual([context.model]);
+			expect(await detector.discoverGrokOptions(context)).toMatchObject({
+				status: 'configured-fallback',
+				reason: 'discovery-unavailable',
+			});
+		});
+
+		it.each(['binary', 'cwd', 'account', 'endpoint', 'version', 'generation'] as const)(
+			'separates cached catalogs by %s',
+			async (scope) => {
+				expect(await detector.discoverModels('grok', false, context)).toEqual([
+					'visible-alias',
+					context.model,
+				]);
+				const changed = { ...context, environment: { ...context.environment } };
+				if (scope === 'binary') changed.customPath = path.join(root, 'other bin', 'grok');
+				if (scope === 'cwd') changed.cwd = path.join(root, 'other project');
+				if (scope === 'account')
+					changed.environment.sessionCustomEnvVars = { GROK_HOME: path.join(root, 'account-b') };
+				if (scope === 'endpoint')
+					changed.environment.globalShellEnvVars = {
+						...context.environment.globalShellEnvVars,
+						GROK_API_BASE_URL: 'https://synthetic.invalid/v1',
+					};
+				if (scope === 'generation') changed.configGeneration = 'revision-2';
+				if (scope === 'version') owned.agentVersion = '1.0.71';
+				expect(await detector.discoverGrokOptions(changed)).toMatchObject({
+					status: 'configured-fallback',
+					options: [context.model],
+					reason: 'discovery-unavailable',
+				});
+				owned.launch = {
+					command: changed.customPath!,
+					cwd: changed.cwd,
+					env: buildAgentEnvironment({
+						...changed.environment,
+						extraPathDirs: [path.dirname(changed.customPath!)],
+					}),
+				};
+				owned.configGeneration = changed.configGeneration!;
+				if (scope === 'account') owned.observation.account = 'account-b';
+				owned.observation.cwd = changed.cwd;
+				owned.observation.configuration.agentVersion = owned.agentVersion;
+				owned.observation.models!.availableModels = [{ modelId: 'next-alias', name: 'Next' }];
+				expect(await detector.discoverModels('grok', false, changed)).toEqual([
+					'next-alias',
+					context.model,
+				]);
+				expect(readObservation).toHaveBeenCalledTimes(3);
+				expect(readObservation.mock.calls.at(-1)?.[0]).toMatchObject({
+					command: changed.customPath,
+					cwd: changed.cwd,
+					env: { GROK_HOME: changed.environment.sessionCustomEnvVars?.GROK_HOME },
+				});
+			}
+		);
+
+		it('rechecks ownership on cache hits without caching a configured model', async () => {
+			await detector.discoverModels('grok', false, context);
+			context.model = 'other-model';
+			expect(await detector.discoverModels('grok', false, context)).toEqual([
+				'visible-alias',
+				'other-model',
+			]);
+			context.model = 'visible-alias';
+			expect(await detector.discoverModels('grok', false, context)).toEqual(['visible-alias']);
+			expect(readObservation).toHaveBeenCalledTimes(3);
+		});
+
+		it('invalidates effort menus when the selected or acknowledged model changes', async () => {
+			expect(await detector.discoverGrokOptions(context, 'effort')).toMatchObject({
+				status: 'discovered',
+				options: ['max'],
+			});
+			context.model = 'new-model';
+			expect(await detector.discoverGrokOptions(context, 'reasoningEffort')).toMatchObject({
+				status: 'configured-fallback',
+				options: ['max'],
+				reason: 'metadata-unavailable',
+			});
+			owned.observation.configuration.model = context.model;
+			owned.observation.configuration.configOptions = [];
+			expect(await detector.discoverGrokOptions(context, 'effort')).toMatchObject({
+				status: 'configured-fallback',
+			});
+			context.effort = '';
+			expect(await detector.discoverGrokOptions(context, 'effort')).toMatchObject({
+				status: 'unavailable',
+				options: [],
+			});
+		});
+
+		it('detaches caller selections and returned menus, and rejects a mutated host receipt', async () => {
+			const pending = detector.discoverGrokOptions(context);
+			context.environment.sessionCustomEnvVars!.GROK_HOME = path.join(root, 'changed-mid-lookup');
+			const result = await pending;
+			expect(result.options).toEqual(['visible-alias', context.model]);
+			result.options.push('caller-injected');
+			context.environment.sessionCustomEnvVars!.GROK_HOME = path.join(root, 'account-a');
+			expect((await detector.discoverGrokOptions(context)).options).toEqual([
+				'visible-alias',
+				context.model,
+			]);
+			readObservation.mockImplementation((selection) => {
+				selection.env.GROK_HOME = path.join(root, 'host-injected');
+				return {
+					...owned,
+					launch: { command: selection.command, cwd: selection.cwd, env: selection.env },
+				};
+			});
+			expect(await detector.discoverGrokOptions(context)).toMatchObject({
+				status: 'configured-fallback',
+				options: [context.model],
+			});
+		});
+
+		it('keeps host errors payload-free and never reuses a cached menu after a failed read', async () => {
+			await detector.discoverGrokOptions(context);
+			readObservation.mockImplementation(() => {
+				throw new Error('synthetic-secret-receipt');
+			});
+			expect(await detector.discoverGrokOptions(context)).toMatchObject({
+				status: 'configured-fallback',
+				reason: 'discovery-unavailable',
+			});
+			expect(logger.debug).toHaveBeenLastCalledWith(
+				'Grok discovery unavailable: owned observation unavailable',
+				'AgentDetector'
+			);
+		});
+
+		it.each(
+			[
+				'agentVersion',
+				'configGeneration',
+				'account',
+				'host',
+				'processGeneration',
+				'sessionId',
+			].flatMap((field) => ['missing', 'empty', 'whitespace'].map((kind) => ({ field, kind })))
+		)('rejects $kind receipt $field even after a cached observation', async ({ field, kind }) => {
+			await detector.discoverGrokOptions(context);
+			const receipt = ['agentVersion', 'configGeneration'].includes(field)
+				? owned
+				: owned.observation;
+			const value = kind === 'missing' ? undefined : kind === 'empty' ? '' : ' \t ';
+			if (kind === 'missing') Reflect.deleteProperty(receipt, field);
+			else Object.assign(receipt, { [field]: value });
+			if (field === 'agentVersion')
+				Object.assign(owned.observation.configuration, { agentVersion: value });
+			if (field === 'configGeneration') delete context.configGeneration;
+			expect(await detector.discoverGrokOptions(context)).toMatchObject({
+				status: 'configured-fallback',
+				options: [context.model],
+				reason: 'discovery-unavailable',
+			});
+			context.model = '';
+			expect(await detector.discoverGrokOptions(context)).toMatchObject({
+				status: 'unavailable',
+				options: [],
+				reason: 'discovery-unavailable',
+			});
+		});
+
+		it.each(['future', 'zero-ttl'] as const)(
+			'rejects a %s observation without probing',
+			async (kind) => {
+				if (kind === 'future') owned.observation.observedAt = 1001;
+				else detector = new AgentDetector(0, { grokAcpObservation: readObservation });
+				expect(await detector.discoverGrokOptions(context)).toMatchObject({
+					status: 'configured-fallback',
+					options: [context.model],
+					reason: 'discovery-unavailable',
+				});
+				expect(readObservation).toHaveBeenCalledOnce();
+			}
+		);
+
+		it('replaces host-mutated catalogs without aliasing earlier model or effort results', async () => {
+			const models = await detector.discoverGrokOptions(context);
+			const efforts = await detector.discoverGrokOptions(context, 'effort');
+			owned.observation.models!.availableModels[0].modelId = 'replacement';
+			owned.observation.configuration.configOptions[0].options[0].value = 'low';
+			const nextModels = await detector.discoverGrokOptions(context);
+			const nextEfforts = await detector.discoverGrokOptions(context, 'effort');
+			expect(models.options).toEqual(['visible-alias', context.model]);
+			expect(efforts.options).toEqual(['max']);
+			expect(nextModels.options).toEqual(['replacement', context.model]);
+			expect(nextEfforts.options).toEqual(['low', 'max']);
+			nextModels.options.push('caller-injected');
+			nextEfforts.options.push('caller-injected');
+			expect(owned.observation.models!.availableModels).toEqual([
+				{ modelId: 'replacement', name: 'Visible' },
+			]);
+			expect(owned.observation.configuration.configOptions[0].options).toEqual([
+				{ value: 'low', name: 'Max' },
+			]);
+		});
+
+		it('rechecks cancellation after asynchronous executable lookup', async () => {
+			await detector.discoverGrokOptions(context);
+			readObservation.mockClear();
+			let resolveLookup!: (value: Awaited<ReturnType<typeof pathProber.checkCustomPath>>) => void;
+			vi.mocked(pathProber.checkCustomPath).mockImplementationOnce(
+				() =>
+					new Promise((resolve) => {
+						resolveLookup = resolve;
+					})
+			);
+			const controller = new AbortController();
+			context.signal = controller.signal;
+			const pending = detector.discoverGrokOptions(context);
+			expect(readObservation).not.toHaveBeenCalled();
+			controller.abort();
+			resolveLookup({ exists: true, path: context.customPath });
+			expect(await pending).toMatchObject({
+				status: 'configured-fallback',
+				options: [context.model],
+				reason: 'discovery-unavailable',
+			});
+			expect(readObservation).not.toHaveBeenCalled();
+		});
+
+		it.each(['no-generation', 'refresh', 'expired'] as const)(
+			'revalidates the receipt for %s without probing',
+			async (reason) => {
+				if (reason === 'no-generation') delete context.configGeneration;
+				await detector.discoverModels('grok', false, context);
+				if (reason === 'expired') vi.mocked(Date.now).mockReturnValue(301000);
+				expect(await detector.discoverModels('grok', true, context)).toEqual(
+					reason === 'expired' ? [context.model] : ['visible-alias', context.model]
+				);
+				expect(readObservation).toHaveBeenCalledTimes(2);
+			}
+		);
+	});
+
 	describe('discoverModels', () => {
 		beforeEach(async () => {
 			// Setup: opencode is available
@@ -1159,8 +1769,8 @@ describe('agent-detector', () => {
 			await detector.detectAgents();
 		});
 
-		it('should discover models for Claude Code from stats-cache.json', async () => {
-			// Setup: claude-code is available
+		/** Make claude-code resolve so discoverModels() reaches the discovery branch. */
+		const mockClaudeAvailable = () => {
 			mockExecFileNoThrow.mockImplementation(async (cmd, args) => {
 				const binaryName = args[0];
 				if (binaryName === 'claude') {
@@ -1171,17 +1781,51 @@ describe('agent-detector', () => {
 				}
 				return { stdout: '', stderr: 'not found', exitCode: 1 };
 			});
+		};
 
-			// Mock fs.readFileSync to return stats-cache.json with model usage
-			const statsData = JSON.stringify({
-				modelUsage: {
-					'claude-opus-4-6': { inputTokens: 100 },
-					'claude-sonnet-4-6': { inputTokens: 200 },
+		/**
+		 * Catalog shape A: one file holding every surface, keyed by name under
+		 * `document.surfaces`, each surface carrying an ARRAY of selector configs.
+		 * Observed on Claude Code 2.1.257 as `published-<hash>.json`.
+		 */
+		const catalogShapeA = (...ids: string[]) =>
+			JSON.stringify({
+				document: {
+					surfaces: {
+						// Other surfaces carry different model lists; only `cc` is Claude Code.
+						chat: { model_selector_config: [{ models: [{ id: 'chat-only-model' }] }] },
+						cc: { model_selector_config: [{ models: ids.map((id) => ({ id })) }] },
+					},
 				},
 			});
+
+		/**
+		 * Catalog shape B: one file PER surface, the surface named in a field
+		 * instead of a key, and a single selector config object instead of an
+		 * array. Observed on Claude Code 2.1.294 as `<uuid>-<hash>-<surface>.json`.
+		 */
+		const catalogShapeB = (surface: string, ...ids: string[]) =>
+			JSON.stringify({
+				version: 2,
+				fetchedAt: 1790690260525,
+				staleAt: 1790690260525,
+				catalog: {
+					surface,
+					config: {
+						id: 'default',
+						models: ids.map((id) => ({ id, thinking: true })),
+						settings_vocabulary: {},
+					},
+				},
+			});
+
+		it('should discover models from the Claude Code model catalog (shape A)', async () => {
+			mockClaudeAvailable();
+
+			_readdirSync.mockReturnValue(['published-floor.json', 'published-abc123.json']);
 			_readFileSync.mockImplementation((filePath: fs.PathOrFileDescriptor) => {
-				if (typeof filePath === 'string' && filePath.includes('stats-cache.json')) {
-					return statsData;
+				if (typeof filePath === 'string' && filePath.includes('published-abc123.json')) {
+					return catalogShapeA('claude-opus-5-5', 'claude-sonnet-5-5');
 				}
 				throw new Error('ENOENT');
 			});
@@ -1190,33 +1834,289 @@ describe('agent-detector', () => {
 			await detector.detectAgents();
 
 			const models = await detector.discoverModels('claude-code');
-			// Should include aliases + [1m] variants + historical models
-			expect(models).toContain('fable');
-			expect(models).toContain('sonnet');
-			expect(models).toContain('opus');
-			expect(models).toContain('haiku');
-			expect(models).toContain('opus[1m]');
-			expect(models).toContain('sonnet[1m]');
-			expect(models).toContain('claude-opus-4-6');
-			expect(models).toContain('claude-sonnet-4-6');
-			expect(logger.info).toHaveBeenCalledWith(
-				expect.stringContaining('Discovered 8 models'),
-				'AgentDetector',
-				expect.any(Object)
+			// Aliases stay at the head of the list, full IDs follow.
+			expect(models.slice(0, 6)).toEqual([
+				'fable',
+				'sonnet',
+				'opus',
+				'haiku',
+				'opus[1m]',
+				'sonnet[1m]',
+			]);
+			expect(models).toContain('claude-opus-5-5');
+			expect(models).toContain('claude-sonnet-5-5');
+			// published-floor.json is an index, not a catalog.
+			expect(_readFileSync).not.toHaveBeenCalledWith(
+				expect.stringContaining('published-floor.json'),
+				expect.anything()
+			);
+			// Another surface's models must not leak into the Claude Code list.
+			expect(models).not.toContain('chat-only-model');
+		});
+
+		it('should discover models from the per-surface catalog layout (shape B)', async () => {
+			mockClaudeAvailable();
+
+			// Newer CLI builds write one file per surface and drop the `published-`
+			// prefix entirely, so the reader must not key off the file name.
+			_readdirSync.mockReturnValue([
+				'published-floor.json',
+				'0f2b-9a1c-cc.json',
+				'0f2b-9a1c-chat.json',
+				'not-a-catalog.txt',
+			]);
+			_readFileSync.mockImplementation((filePath: fs.PathOrFileDescriptor) => {
+				if (typeof filePath !== 'string') throw new Error('ENOENT');
+				if (filePath.includes('0f2b-9a1c-cc.json')) {
+					return catalogShapeB('cc', 'claude-opus-5-5', 'claude-haiku-5-5');
+				}
+				if (filePath.includes('0f2b-9a1c-chat.json')) {
+					return catalogShapeB('chat', 'chat-only-model');
+				}
+				throw new Error('ENOENT');
+			});
+
+			detector.clearCache();
+			await detector.detectAgents();
+
+			const models = await detector.discoverModels('claude-code');
+			expect(models).toContain('claude-opus-5-5');
+			expect(models).toContain('claude-haiku-5-5');
+			// The surface lives in a field now, so only the field can exclude `chat`.
+			expect(models).not.toContain('chat-only-model');
+			expect(_readFileSync).not.toHaveBeenCalledWith(
+				expect.stringContaining('published-floor.json'),
+				expect.anything()
+			);
+			expect(_readFileSync).not.toHaveBeenCalledWith(
+				expect.stringContaining('not-a-catalog.txt'),
+				expect.anything()
 			);
 		});
 
-		it('should return aliases when Claude stats-cache.json is missing', async () => {
-			mockExecFileNoThrow.mockImplementation(async (cmd, args) => {
-				const binaryName = args[0];
-				if (binaryName === 'claude') {
-					return { stdout: '/usr/bin/claude\n', stderr: '', exitCode: 0 };
-				}
-				if (binaryName === 'bash') {
-					return { stdout: '/bin/bash\n', stderr: '', exitCode: 0 };
-				}
-				return { stdout: '', stderr: 'not found', exitCode: 1 };
+		it('should read both catalog shapes side by side', async () => {
+			mockClaudeAvailable();
+
+			// A machine that upgraded mid-cycle keeps the old file next to the new one.
+			_readdirSync.mockReturnValue(['published-abc123.json', '0f2b-9a1c-cc.json']);
+			_readFileSync.mockImplementation((filePath: fs.PathOrFileDescriptor) => {
+				if (typeof filePath !== 'string') throw new Error('ENOENT');
+				if (filePath.includes('published-abc123.json')) return catalogShapeA('claude-opus-5');
+				if (filePath.includes('0f2b-9a1c-cc.json')) return catalogShapeB('cc', 'claude-opus-5-5');
+				throw new Error('ENOENT');
 			});
+
+			detector.clearCache();
+			await detector.detectAgents();
+
+			const models = await detector.discoverModels('claude-code');
+			expect(models).toContain('claude-opus-5');
+			expect(models).toContain('claude-opus-5-5');
+		});
+
+		it('should surface models the user has run that the catalog does not list', async () => {
+			mockClaudeAvailable();
+
+			// The catalog carries only published models; a limited-access model is
+			// reachable solely because this user has already run it.
+			_readdirSync.mockReturnValue(['published-abc123.json']);
+			_readFileSync.mockImplementation((filePath: fs.PathOrFileDescriptor) => {
+				if (typeof filePath !== 'string') {
+					throw new Error('ENOENT');
+				}
+				if (filePath.includes('published-abc123.json')) {
+					return catalogShapeA('claude-opus-5-5');
+				}
+				if (filePath.endsWith('.claude.json')) {
+					return JSON.stringify({
+						projects: {
+							'/home/dev/a': { lastModelUsage: { 'claude-preview-9': { inputTokens: 1 } } },
+							// Already in the catalog - must not be duplicated.
+							'/home/dev/b': { lastModelUsage: { 'claude-opus-5-5': { inputTokens: 2 } } },
+						},
+					});
+				}
+				throw new Error('ENOENT');
+			});
+
+			detector.clearCache();
+			await detector.detectAgents();
+
+			const models = await detector.discoverModels('claude-code');
+			expect(models).toContain('claude-preview-9');
+			expect(models.filter((m) => m === 'claude-opus-5-5')).toHaveLength(1);
+		});
+
+		it('should surface used models when there is no catalog at all', async () => {
+			mockClaudeAvailable();
+
+			// Each source must stand on its own: no catalog directory, valid usage.
+			_readdirSync.mockImplementation(() => {
+				throw new Error('ENOENT');
+			});
+			_readFileSync.mockImplementation((filePath: fs.PathOrFileDescriptor) => {
+				if (typeof filePath === 'string' && filePath.endsWith('.claude.json')) {
+					return JSON.stringify({
+						projects: { '/home/dev/a': { lastModelUsage: { 'claude-preview-9': {} } } },
+					});
+				}
+				throw new Error('ENOENT');
+			});
+
+			detector.clearCache();
+			await detector.detectAgents();
+
+			expect(await detector.discoverModels('claude-code')).toContain('claude-preview-9');
+		});
+
+		it('should keep catalog models when .claude.json is corrupt', async () => {
+			mockClaudeAvailable();
+
+			// The mirror of the case above: a good catalog must survive a bad
+			// usage file, so neither source can quietly come to depend on the other.
+			_readdirSync.mockReturnValue(['published-abc123.json']);
+			_readFileSync.mockImplementation((filePath: fs.PathOrFileDescriptor) => {
+				if (typeof filePath !== 'string') throw new Error('ENOENT');
+				if (filePath.includes('published-abc123.json')) return catalogShapeA('claude-opus-5-5');
+				if (filePath.endsWith('.claude.json')) return '{ not json';
+				throw new Error('ENOENT');
+			});
+
+			detector.clearCache();
+			await detector.detectAgents();
+
+			expect(await detector.discoverModels('claude-code')).toContain('claude-opus-5-5');
+		});
+
+		it('should still read the legacy stats cache when a machine has one', async () => {
+			mockClaudeAvailable();
+
+			// Current CLI builds no longer write this file here, but a machine that
+			// ran an older build keeps its history in it.
+			_readFileSync.mockImplementation((filePath: fs.PathOrFileDescriptor) => {
+				if (typeof filePath === 'string' && filePath.endsWith('stats-cache.json')) {
+					return JSON.stringify({ modelUsage: { 'claude-opus-4-1-20250805': { cost: 1 } } });
+				}
+				throw new Error('ENOENT');
+			});
+
+			detector.clearCache();
+			await detector.detectAgents();
+
+			expect(await detector.discoverModels('claude-code')).toContain('claude-opus-4-1-20250805');
+		});
+
+		it('should read every source from CLAUDE_CONFIG_DIR when it is set', async () => {
+			mockClaudeAvailable();
+
+			// path.resolve, not path.join: the detector resolves CLAUDE_CONFIG_DIR, which
+			// prefixes a drive letter on Windows, so a bare rooted path never matches.
+			const configDir = path.resolve(path.sep, 'tmp', 'maestro-test-claude-account-b');
+			const previous = process.env.CLAUDE_CONFIG_DIR;
+			process.env.CLAUDE_CONFIG_DIR = configDir;
+
+			try {
+				_readdirSync.mockImplementation((dir: fs.PathLike) => {
+					if (String(dir) === path.join(configDir, 'cache', 'model-catalog')) {
+						return ['published-abc123.json'] as unknown as fs.Dirent[];
+					}
+					throw new Error('ENOENT');
+				});
+				_readFileSync.mockImplementation((filePath: fs.PathOrFileDescriptor) => {
+					if (typeof filePath !== 'string') throw new Error('ENOENT');
+					if (
+						filePath === path.join(configDir, 'cache', 'model-catalog', 'published-abc123.json')
+					) {
+						return catalogShapeA('claude-account-b-model');
+					}
+					if (filePath === path.join(configDir, '.claude.json')) {
+						return JSON.stringify({
+							projects: { '/w': { lastModelUsage: { 'claude-account-b-preview': {} } } },
+						});
+					}
+					if (filePath === path.join(configDir, 'stats-cache.json')) {
+						return JSON.stringify({ modelUsage: { 'claude-account-b-legacy': {} } });
+					}
+					// Anything under the default account is the bug this guards against.
+					throw new Error('ENOENT');
+				});
+
+				detector.clearCache();
+				await detector.detectAgents();
+
+				const models = await detector.discoverModels('claude-code');
+				expect(models).toContain('claude-account-b-model');
+				expect(models).toContain('claude-account-b-preview');
+				expect(models).toContain('claude-account-b-legacy');
+				// The default account's `~/.claude.json` must not be consulted: with
+				// CLAUDE_CONFIG_DIR set, the CLI writes inside the config dir instead.
+				expect(_readFileSync).not.toHaveBeenCalledWith(
+					path.join(os.homedir(), '.claude.json'),
+					expect.anything()
+				);
+			} finally {
+				if (previous === undefined) {
+					delete process.env.CLAUDE_CONFIG_DIR;
+				} else {
+					process.env.CLAUDE_CONFIG_DIR = previous;
+				}
+			}
+		});
+
+		it('should treat a blank CLAUDE_CONFIG_DIR as unset', async () => {
+			mockClaudeAvailable();
+
+			// A blank value resolves to the process cwd if passed through verbatim,
+			// which would point discovery at a directory that is nobody's account.
+			const previous = process.env.CLAUDE_CONFIG_DIR;
+			process.env.CLAUDE_CONFIG_DIR = '  ';
+
+			try {
+				_readFileSync.mockImplementation((filePath: fs.PathOrFileDescriptor) => {
+					if (filePath === path.join(os.homedir(), '.claude.json')) {
+						return JSON.stringify({
+							projects: { '/w': { lastModelUsage: { 'claude-default-account': {} } } },
+						});
+					}
+					throw new Error('ENOENT');
+				});
+
+				detector.clearCache();
+				await detector.detectAgents();
+
+				expect(await detector.discoverModels('claude-code')).toContain('claude-default-account');
+			} finally {
+				if (previous === undefined) {
+					delete process.env.CLAUDE_CONFIG_DIR;
+				} else {
+					process.env.CLAUDE_CONFIG_DIR = previous;
+				}
+			}
+		});
+
+		it('should skip a corrupt catalog file without losing the others', async () => {
+			mockClaudeAvailable();
+
+			_readdirSync.mockReturnValue(['published-broken.json', 'published-good.json']);
+			_readFileSync.mockImplementation((filePath: fs.PathOrFileDescriptor) => {
+				if (typeof filePath === 'string' && filePath.includes('published-broken.json')) {
+					return '{ not json';
+				}
+				if (typeof filePath === 'string' && filePath.includes('published-good.json')) {
+					return catalogShapeA('claude-opus-5-5');
+				}
+				throw new Error('ENOENT');
+			});
+
+			detector.clearCache();
+			await detector.detectAgents();
+
+			const models = await detector.discoverModels('claude-code');
+			expect(models).toContain('claude-opus-5-5');
+		});
+
+		it('should return aliases when no Claude Code state is on disk', async () => {
+			mockClaudeAvailable();
 
 			_readFileSync.mockImplementation(() => {
 				throw new Error('ENOENT');
@@ -1292,110 +2192,6 @@ describe('agent-detector', () => {
 			await detector.detectAgents();
 
 			const models = await detector.discoverModels('codex');
-			expect(models).toEqual([]);
-		});
-
-		it('should discover models for Grok from models_cache.json', async () => {
-			mockExecFileNoThrow.mockImplementation(async (cmd, args) => {
-				const binaryName = args[0];
-				if (binaryName === 'grok') {
-					return { stdout: '/usr/bin/grok\n', stderr: '', exitCode: 0 };
-				}
-				if (binaryName === 'bash') {
-					return { stdout: '/bin/bash\n', stderr: '', exitCode: 0 };
-				}
-				return { stdout: '', stderr: 'not found', exitCode: 1 };
-			});
-
-			// Grok's cache shape differs from Codex: models is an object map keyed by
-			// model ID, each entry wrapping an `info` object with a `hidden` flag.
-			const cacheData = JSON.stringify({
-				models: {
-					'grok-4.5': { info: { id: 'grok-4.5', hidden: false, context_window: 500000 } },
-					'grok-composer-2.5-fast': {
-						info: { id: 'grok-composer-2.5-fast', hidden: false, context_window: 200000 },
-					},
-					'grok-internal-preview': { info: { id: 'grok-internal-preview', hidden: true } },
-				},
-			});
-			_readFileSync.mockImplementation((filePath: fs.PathOrFileDescriptor) => {
-				if (typeof filePath === 'string' && filePath.includes('models_cache.json')) {
-					return cacheData;
-				}
-				throw new Error('ENOENT');
-			});
-
-			detector.clearCache();
-			await detector.detectAgents();
-
-			const models = await detector.discoverModels('grok');
-			expect(models).toEqual(['grok-4.5', 'grok-composer-2.5-fast']);
-			expect(models).not.toContain('grok-internal-preview'); // hidden
-			expect(logger.info).toHaveBeenCalledWith(
-				expect.stringContaining('Discovered 2 models'),
-				'AgentDetector',
-				expect.any(Object)
-			);
-		});
-
-		it('should fall back to parsing `grok models` output when models_cache.json is missing', async () => {
-			mockExecFileNoThrow.mockImplementation(async (cmd, args) => {
-				const binaryName = args[0];
-				if (binaryName === 'grok') {
-					return { stdout: '/usr/bin/grok\n', stderr: '', exitCode: 0 };
-				}
-				if (binaryName === 'bash') {
-					return { stdout: '/bin/bash\n', stderr: '', exitCode: 0 };
-				}
-				if (cmd === '/usr/bin/grok' && args[0] === 'models') {
-					// Captured from `grok models` v0.2.93
-					return {
-						stdout:
-							'You are logged in with grok.com.\n' +
-							'\n' +
-							'Default model: grok-4.5\n' +
-							'\n' +
-							'Available models:\n' +
-							'  * grok-4.5 (default)\n' +
-							'  - grok-composer-2.5-fast\n',
-						stderr: '',
-						exitCode: 0,
-					};
-				}
-				return { stdout: '', stderr: 'not found', exitCode: 1 };
-			});
-
-			_readFileSync.mockImplementation(() => {
-				throw new Error('ENOENT');
-			});
-
-			detector.clearCache();
-			await detector.detectAgents();
-
-			const models = await detector.discoverModels('grok');
-			expect(models).toEqual(['grok-4.5', 'grok-composer-2.5-fast']);
-		});
-
-		it('should return empty array when Grok cache and CLI discovery both fail', async () => {
-			mockExecFileNoThrow.mockImplementation(async (cmd, args) => {
-				const binaryName = args[0];
-				if (binaryName === 'grok') {
-					return { stdout: '/usr/bin/grok\n', stderr: '', exitCode: 0 };
-				}
-				if (binaryName === 'bash') {
-					return { stdout: '/bin/bash\n', stderr: '', exitCode: 0 };
-				}
-				return { stdout: '', stderr: 'not found', exitCode: 1 };
-			});
-
-			_readFileSync.mockImplementation(() => {
-				throw new Error('ENOENT');
-			});
-
-			detector.clearCache();
-			await detector.detectAgents();
-
-			const models = await detector.discoverModels('grok');
 			expect(models).toEqual([]);
 		});
 
@@ -1710,7 +2506,7 @@ describe('agent-detector', () => {
 			const agents = await detector.detectAgents();
 			const opencode = agents.find((a) => a.id === 'opencode');
 
-			expect(opencode?.jsonOutputArgs).toEqual(['--format', 'json']);
+			expect(opencode?.jsonOutputArgs).toEqual(['--format', 'json', '--thinking']);
 		});
 	});
 
@@ -1860,6 +2656,221 @@ describe('agent-detector', () => {
 
 			expect(models).toEqual(['refreshed-model']);
 			expect(mockExecFileNoThrow).toHaveBeenCalled();
+		});
+	});
+
+	describe('antigravity model and effort discovery', () => {
+		// Verbatim shape of `agy models` on agy 1.5.14 (trimmed).
+		const AGY_MODELS = [
+			'Fetching available models...',
+			'gemini-4-neon-high\tGemini 4 Neon (High)',
+			'gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)',
+			'gemini-4-neon-low\tGemini 4 Neon (Low)',
+			'gemini-4-carbon-medium\tGemini 4 Carbon (Medium)',
+			'gemini-pro-orchestrator-neon\tOrchestrator (Neon)',
+			'gpt-oss-120b-medium\tGPT-OSS 120B (Medium)',
+			'',
+		].join('\n');
+		// A catalogue whose effort union differs from the static fallback menu.
+		const CARBON_ONLY = 'gemini-4-carbon-low\tC\ngemini-4-carbon-high\tC\n';
+		let modelsCalls = 0;
+
+		beforeEach(async () => {
+			modelsCalls = 0;
+			mockExecFileNoThrow.mockImplementation(async (cmd, args) => {
+				if (args[0] === 'agy') return { stdout: '/usr/bin/agy\n', stderr: '', exitCode: 0 };
+				if (args[0] === 'bash') return { stdout: '/bin/bash\n', stderr: '', exitCode: 0 };
+				if (cmd === '/usr/bin/agy' && args[0] === 'models') {
+					modelsCalls++;
+					return { stdout: AGY_MODELS, stderr: '', exitCode: 0 };
+				}
+				return { stdout: '', stderr: 'not found', exitCode: 1 };
+			});
+			await detector.detectAgents();
+		});
+
+		it('lists base models from `agy models`, without the heading or labels', async () => {
+			expect(await detector.discoverModels('antigravity', true)).toEqual([
+				'gemini-4-neon',
+				'gemini-4-carbon',
+				'gemini-pro-orchestrator-neon',
+				'gpt-oss-120b',
+			]);
+		});
+
+		it('offers every effort any model lists, in ladder order, with the default first', async () => {
+			expect(await detector.discoverConfigOptions('antigravity', 'effort', true)).toEqual([
+				'',
+				'low',
+				'medium',
+				'high',
+				'xhigh',
+			]);
+		});
+
+		it('reads `agy models` once for both the model and effort menus', async () => {
+			await detector.discoverModels('antigravity', true);
+			await detector.discoverConfigOptions('antigravity', 'effort');
+			expect(modelsCalls).toBe(1);
+		});
+
+		it('falls back to the static effort options when `agy models` fails', async () => {
+			mockExecFileNoThrow.mockImplementation(async (cmd, args) =>
+				cmd === '/usr/bin/agy' && args[0] === 'models'
+					? { stdout: '', stderr: 'You are not logged into Antigravity.', exitCode: 1 }
+					: { stdout: '', stderr: '', exitCode: 1 }
+			);
+			expect(await detector.discoverModels('antigravity', true)).toEqual([]);
+			expect(await detector.discoverConfigOptions('antigravity', 'effort', true)).toEqual([
+				'',
+				'low',
+				'medium',
+				'high',
+				'xhigh',
+			]);
+		});
+
+		it('retries a failed `agy models` on the next ordinary request instead of caching it', async () => {
+			let signedIn = false;
+			mockExecFileNoThrow.mockImplementation(async (cmd, args) => {
+				if (cmd !== '/usr/bin/agy' || args[0] !== 'models') {
+					return { stdout: '', stderr: '', exitCode: 1 };
+				}
+				modelsCalls++;
+				return signedIn
+					? { stdout: CARBON_ONLY, stderr: '', exitCode: 0 }
+					: { stdout: '', stderr: 'You are not logged into Antigravity.', exitCode: 1 };
+			});
+			expect(await detector.discoverModels('antigravity', true)).toEqual([]);
+			expect(await detector.discoverConfigOptions('antigravity', 'effort')).toEqual([
+				'',
+				'low',
+				'medium',
+				'high',
+				'xhigh',
+			]);
+			signedIn = true;
+			expect(await detector.discoverModels('antigravity')).toEqual(['gemini-4-carbon']);
+			// Differs from the static fallback, so this proves the menu recovered.
+			expect(await detector.discoverConfigOptions('antigravity', 'effort')).toEqual([
+				'',
+				'low',
+				'high',
+			]);
+		});
+
+		it('re-reads an expired catalogue and does not keep it when the re-read fails', async () => {
+			vi.useFakeTimers({ toFake: ['Date'] });
+			try {
+				let ok = true;
+				let stdout = AGY_MODELS;
+				mockExecFileNoThrow.mockImplementation(async (cmd, args) =>
+					cmd === '/usr/bin/agy' && args[0] === 'models'
+						? ok
+							? { stdout, stderr: '', exitCode: 0 }
+							: { stdout: '', stderr: 'offline', exitCode: 1 }
+						: { stdout: '', stderr: '', exitCode: 1 }
+				);
+				await detector.discoverModels('antigravity', true);
+				vi.setSystemTime(Date.now() + 60 * 60 * 1000);
+				ok = false;
+				expect(await detector.discoverModels('antigravity')).toEqual([]);
+				expect(await detector.discoverConfigOptions('antigravity', 'effort')).toEqual([
+					'',
+					'low',
+					'medium',
+					'high',
+					'xhigh',
+				]);
+				ok = true;
+				stdout = CARBON_ONLY;
+				expect(await detector.discoverModels('antigravity')).toEqual(['gemini-4-carbon']);
+				expect(await detector.discoverConfigOptions('antigravity', 'effort')).toEqual([
+					'',
+					'low',
+					'high',
+				]);
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
+		it('expires each menu with the catalogue it was derived from', async () => {
+			vi.useFakeTimers({ toFake: ['Date'] });
+			try {
+				let stdout = AGY_MODELS;
+				mockExecFileNoThrow.mockImplementation(async (cmd, args) =>
+					cmd === '/usr/bin/agy' && args[0] === 'models'
+						? { stdout, stderr: '', exitCode: 0 }
+						: { stdout: '', stderr: '', exitCode: 1 }
+				);
+				const start = Date.now();
+				await detector.discoverModels('antigravity', true);
+				// The effort menu is derived just before the catalogue expires...
+				vi.setSystemTime(start + 4 * 60 * 1000 + 59 * 1000);
+				expect(await detector.discoverConfigOptions('antigravity', 'effort')).toContain('xhigh');
+				// ...and the model menu loads a newer catalogue just after.
+				vi.setSystemTime(start + 5 * 60 * 1000 + 1000);
+				stdout = CARBON_ONLY;
+				expect(await detector.discoverModels('antigravity')).toEqual(['gemini-4-carbon']);
+				expect(await detector.discoverConfigOptions('antigravity', 'effort')).toEqual([
+					'',
+					'low',
+					'high',
+				]);
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
+		it('shares one `agy models` read and drops a read a refresh overtook', async () => {
+			const pending: Array<(stdout: string) => void> = [];
+			mockExecFileNoThrow.mockImplementation((cmd, args) =>
+				cmd === '/usr/bin/agy' && args[0] === 'models'
+					? new Promise((resolve) => {
+							modelsCalls++;
+							pending.push((stdout) => resolve({ stdout, stderr: '', exitCode: 0 }));
+						})
+					: Promise.resolve({ stdout: '', stderr: '', exitCode: 1 })
+			);
+			detector.clearModelCache('antigravity');
+			const staleEffort = detector.discoverConfigOptions('antigravity', 'effort');
+			const staleModels = detector.discoverModels('antigravity');
+			await vi.waitFor(() => expect(pending).toHaveLength(1));
+			expect(modelsCalls).toBe(1);
+			// A forced refresh starts while the first read is still out.
+			const fresh = detector.discoverModels('antigravity', true);
+			await vi.waitFor(() => expect(pending).toHaveLength(2));
+			pending[1]('gemini-4-carbon-low\tC\ngemini-4-carbon-high\tC\n');
+			expect(await fresh).toEqual(['gemini-4-carbon']);
+			pending[0](AGY_MODELS);
+			await staleEffort;
+			await staleModels;
+			// The overtaken read neither replaced the catalogue nor cached its menus.
+			expect(await detector.discoverModels('antigravity')).toEqual(['gemini-4-carbon']);
+			expect(await detector.discoverConfigOptions('antigravity', 'effort')).toEqual([
+				'',
+				'low',
+				'high',
+			]);
+		});
+
+		it('refreshes the effort menu with the models when either is forced', async () => {
+			let stdout = AGY_MODELS;
+			mockExecFileNoThrow.mockImplementation(async (cmd, args) =>
+				cmd === '/usr/bin/agy' && args[0] === 'models'
+					? { stdout, stderr: '', exitCode: 0 }
+					: { stdout: '', stderr: '', exitCode: 1 }
+			);
+			await detector.discoverModels('antigravity', true);
+			expect(await detector.discoverConfigOptions('antigravity', 'effort')).toContain('xhigh');
+			stdout = 'gemini-4-carbon-low\tC\ngemini-4-carbon-high\tC\n';
+			expect(await detector.discoverModels('antigravity', true)).toEqual(['gemini-4-carbon']);
+			expect(await detector.discoverConfigOptions('antigravity', 'effort')).toEqual([
+				'',
+				'low',
+				'high',
+			]);
 		});
 	});
 
@@ -2088,69 +3099,13 @@ describe('agent-detector', () => {
 			await detector.detectAgents();
 
 			const options = await detector.discoverConfigOptions('codex', 'reasoningEffort');
-			expect(options).toEqual(['', 'minimal', 'low', 'medium', 'high', 'xhigh']);
+			// No `minimal`: every current Codex model refuses it with a 400, so the
+			// fallback must not offer a setting that fails every turn.
+			expect(options).toEqual(['', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
 			expect(logger.debug).toHaveBeenCalledWith(
 				'Could not read Codex models_cache.json for config option discovery',
 				'AgentDetector'
 			);
-		});
-
-		it('should discover Grok model options from models_cache.json with empty default first', async () => {
-			mockExecFileNoThrow.mockImplementation(async (cmd, args) => {
-				const binaryName = args[0];
-				if (binaryName === 'grok') {
-					return { stdout: '/usr/bin/grok\n', stderr: '', exitCode: 0 };
-				}
-				if (binaryName === 'bash') {
-					return { stdout: '/bin/bash\n', stderr: '', exitCode: 0 };
-				}
-				return { stdout: '', stderr: 'not found', exitCode: 1 };
-			});
-
-			// Include a model beyond the static fallback list to prove the values
-			// come from the cache, not the definition.
-			const cacheData = JSON.stringify({
-				models: {
-					'grok-4.5': { info: { id: 'grok-4.5', hidden: false } },
-					'grok-composer-2.5-fast': { info: { id: 'grok-composer-2.5-fast', hidden: false } },
-					'grok-5-preview': { info: { id: 'grok-5-preview', hidden: false } },
-				},
-			});
-			_readFileSync.mockImplementation((filePath: fs.PathOrFileDescriptor) => {
-				if (typeof filePath === 'string' && filePath.includes('models_cache.json')) {
-					return cacheData;
-				}
-				throw new Error('ENOENT');
-			});
-
-			detector.clearCache();
-			await detector.detectAgents();
-
-			const options = await detector.discoverConfigOptions('grok', 'model');
-			expect(options).toEqual(['', 'grok-4.5', 'grok-composer-2.5-fast', 'grok-5-preview']);
-		});
-
-		it('falls back to static Grok model options when cache and CLI discovery both fail', async () => {
-			mockExecFileNoThrow.mockImplementation(async (cmd, args) => {
-				const binaryName = args[0];
-				if (binaryName === 'grok') {
-					return { stdout: '/usr/bin/grok\n', stderr: '', exitCode: 0 };
-				}
-				if (binaryName === 'bash') {
-					return { stdout: '/bin/bash\n', stderr: '', exitCode: 0 };
-				}
-				return { stdout: '', stderr: 'not found', exitCode: 1 };
-			});
-
-			_readFileSync.mockImplementation(() => {
-				throw new Error('ENOENT');
-			});
-
-			detector.clearCache();
-			await detector.detectAgents();
-
-			const options = await detector.discoverConfigOptions('grok', 'model');
-			expect(options).toEqual(['', 'grok-4.5', 'grok-composer-2.5-fast']);
 		});
 
 		it('should fall back to static options for select config options without dynamic discovery', async () => {

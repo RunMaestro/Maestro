@@ -15,6 +15,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act, cleanup } from '@testing-library/react';
 import type { Session, BatchRunState, AgentError } from '../../../renderer/types';
 import { createMockSession as baseCreateMockSession } from '../../helpers/mockSession';
+import { createMockAITab } from '../../helpers/mockTab';
 
 // ============================================================================
 // Mock useBatchProcessor BEFORE importing useBatchHandlers
@@ -73,6 +74,7 @@ import { useBatchProcessor } from '../../../renderer/hooks/batch/useBatchProcess
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { useBatchStore } from '../../../renderer/stores/batchStore';
+import { registerGroupChatAutoRun } from '../../../renderer/utils/groupChatAutoRunRegistry';
 import { useModalStore } from '../../../renderer/stores/modalStore';
 import { useFeedbackDraftStore } from '../../../renderer/stores/feedbackDraftStore';
 
@@ -192,6 +194,9 @@ beforeEach(() => {
 		},
 		history: {
 			add: vi.fn().mockResolvedValue(undefined),
+		},
+		groupChat: {
+			reportAutoRunComplete: vi.fn().mockResolvedValue(undefined),
 		},
 		leaderboard: {
 			submit: vi.fn().mockResolvedValue({ success: false }),
@@ -914,6 +919,42 @@ describe('useBatchHandlers', () => {
 	// ====================================================================
 
 	describe('onComplete callback', () => {
+		it('reports the full Auto Run result as the group chat stage handoff', async () => {
+			const session = createMockSession({ id: 'session-1', name: 'Release Agent' });
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+			useSettingsStore.setState({
+				firstAutoRunCompleted: true,
+				leaderboardRegistration: null,
+			});
+			registerGroupChatAutoRun('session-1', 'chat-1', 'Release Agent');
+			renderHook(() => useBatchHandlers(createDeps()));
+			const callArgs = vi.mocked(useBatchProcessor).mock.calls[0][0];
+			const result = `**Auto Run Summary**\n\n${'Playbook result details. '.repeat(250)}`;
+
+			await act(async () => {
+				callArgs.onComplete({
+					sessionId: 'session-1',
+					sessionName: 'Release Agent',
+					completedTasks: 5,
+					totalTasks: 5,
+					wasStopped: false,
+					elapsedTimeMs: 60000,
+					inputTokens: 1000,
+					outputTokens: 500,
+					totalCostUsd: 0.05,
+					documentsProcessed: 2,
+					result,
+				});
+				await Promise.resolve();
+			});
+
+			expect(window.maestro.groupChat.reportAutoRunComplete).toHaveBeenCalledWith(
+				'chat-1',
+				'Release Agent',
+				result
+			);
+		});
+
 		it('sends toast notification on completion', () => {
 			const session = createMockSession({ id: 'session-1', name: 'My Agent' });
 			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
@@ -1217,6 +1258,34 @@ describe('useBatchHandlers', () => {
 			// Queue should have been shortened
 			const updatedSession = useSessionStore.getState().sessions[0];
 			expect(updatedSession.executionQueue.length).toBe(1);
+		});
+
+		// MAESTRO-ZS: the item's tab is running a turn the user started while the
+		// Auto Run was going. Dispatching onto it collides with that live process.
+		it('leaves the item queued when its target tab is still mid-turn', () => {
+			const mockProcessQueuedItem = vi.fn().mockResolvedValue(undefined);
+			const processQueuedItemRef = { current: mockProcessQueuedItem };
+
+			const session = createMockSession({
+				id: 'session-1',
+				activeTabId: 'tab-1',
+				aiTabs: [createMockAITab({ id: 'tab-1', state: 'busy' })],
+				executionQueue: [{ id: 'q1', type: 'message', text: 'Hello', tabId: 'tab-1' }] as any,
+			});
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+
+			renderHook(() => useBatchHandlers(createDeps({ processQueuedItemRef })));
+
+			const callArgs = vi.mocked(useBatchProcessor).mock.calls[0][0];
+
+			act(() => {
+				callArgs.onProcessQueueAfterCompletion('session-1');
+			});
+
+			expect(mockProcessQueuedItem).not.toHaveBeenCalled();
+			expect(useSessionStore.getState().sessions[0].executionQueue.map((i) => i.id)).toEqual([
+				'q1',
+			]);
 		});
 
 		it('does nothing when queue is empty', () => {
@@ -1896,7 +1965,10 @@ describe('useBatchHandlers', () => {
 			emailConfirmed: true,
 		};
 
-		function completeRun(overrides: Record<string, unknown> = {}) {
+		function completeRun(
+			overrides: Record<string, unknown> = {},
+			info: { kind?: 'goal-driven' | 'spec-driven'; elapsedTimeMs?: number } = {}
+		) {
 			const session = createMockSession({ id: 'session-1', name: 'My Agent' });
 			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
 			useSettingsStore.setState({
@@ -1929,11 +2001,38 @@ describe('useBatchHandlers', () => {
 					outputTokens: 500,
 					totalCostUsd: 0.05,
 					documentsProcessed: 2,
+					...info,
 				});
 				await Promise.resolve();
 				await Promise.resolve();
 			});
 		}
+
+		it('sends the run kind next to currentRunMs', async () => {
+			vi.mocked(window.maestro.leaderboard.submit).mockResolvedValue({ success: true } as never);
+
+			await completeRun({ leaderboardRegistration: REGISTRATION }, { kind: 'goal-driven' });
+
+			expect(window.maestro.leaderboard.submit).toHaveBeenCalledWith(
+				expect.objectContaining({ currentRunMs: 60000, currentRunKind: 'goal-driven' })
+			);
+		});
+
+		it('labels a run with no kind as spec-driven', async () => {
+			vi.mocked(window.maestro.leaderboard.submit).mockResolvedValue({ success: true } as never);
+
+			await completeRun({ leaderboardRegistration: REGISTRATION });
+
+			expect(window.maestro.leaderboard.submit).toHaveBeenCalledWith(
+				expect.objectContaining({ currentRunMs: 60000, currentRunKind: 'spec-driven' })
+			);
+		});
+
+		it('submits nothing, and so no kind, for a zero-duration run', async () => {
+			await completeRun({ leaderboardRegistration: REGISTRATION }, { elapsedTimeMs: 0 });
+
+			expect(window.maestro.leaderboard.submit).not.toHaveBeenCalled();
+		});
 
 		it('queues the delta when the auth token has not arrived yet', async () => {
 			await completeRun({

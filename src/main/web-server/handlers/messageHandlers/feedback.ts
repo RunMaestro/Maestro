@@ -3,7 +3,7 @@
  *
  * Handles: support_package_create, feedback_check_auth,
  * feedback_gh_login_command, feedback_search, feedback_submit,
- * feedback_subscribe, feedback_accounts. These are the CLI's route to the same
+ * feedback_subscribe, feedback_accounts, feedback_diagnose. These are the CLI's route to the same
  * service functions the Send Feedback modal and Create Debug Package use, so
  * the CLI files the byte-identical issue and zip.
  */
@@ -18,6 +18,7 @@ import {
 	subscribeFeedbackIssue,
 } from '../../../feedback';
 import { listFeedbackAccounts, rememberFeedbackAccount } from '../../../feedback/accounts';
+import { captureFeedbackLiveDiagnosis } from '../../../feedback/live-state';
 import {
 	MAX_FEEDBACK_ATTACHMENTS,
 	type FeedbackConversationSubmitPayload,
@@ -30,9 +31,9 @@ import type { WebClient, WebClientMessage, MessageHandlerContext } from './types
  * `outputDir`. The desktop's Create Debug Package raises a save dialog; the
  * CLI names the directory instead so it works unattended.
  *
- * Auto Run live state lives only in the renderer's batch store, so a package
- * built here reports that section as unavailable rather than claiming no
- * runs were active.
+ * Auto Run live state lives only in each app window's batch store. The
+ * package build asks every window for it (`requestAutoRunSnapshots` on the
+ * shared deps), and records why when none can answer.
  */
 export async function handleSupportPackageCreate(
 	ctx: MessageHandlerContext,
@@ -221,4 +222,19 @@ export function handleFeedbackAccounts(
 		}
 		return { ...(await listFeedbackAccounts(getAgentDetector)) };
 	});
+}
+
+/**
+ * Handle feedback_diagnose - the live app state the Feedback chat opens with
+ * (notable agents, Auto Run, limit and auto-resume pauses, retries, recent
+ * warnings and errors), read now. Read-only.
+ */
+export function handleFeedbackDiagnose(
+	ctx: MessageHandlerContext,
+	client: WebClient,
+	message: WebClientMessage
+): Promise<void> {
+	return answerFeedback(ctx, client, message, async () => ({
+		diagnosis: await captureFeedbackLiveDiagnosis(),
+	}));
 }

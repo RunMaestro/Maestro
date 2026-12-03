@@ -26,17 +26,23 @@ const mockUpdateAutoRunProgress = vi
 	.mockReturnValue({ newBadgeLevel: null, isNewRecord: false });
 const mockUpdateUsageStats = vi.fn();
 const mockAutoRunStats = { longestRunMs: 0 };
+const mockEncoreFeatures = { maestroCue: true };
 
 vi.mock('../../../renderer/stores/settingsStore', () => ({
 	useSettingsStore: Object.assign(
 		vi.fn((selector: (s: any) => any) =>
-			selector({ autoRunStats: mockAutoRunStats, settingsLoaded: true })
+			selector({
+				autoRunStats: mockAutoRunStats,
+				settingsLoaded: true,
+				encoreFeatures: mockEncoreFeatures,
+			})
 		),
 		{
 			getState: vi.fn(() => ({
 				updateAutoRunProgress: mockUpdateAutoRunProgress,
 				updateUsageStats: mockUpdateUsageStats,
 				autoRunStats: mockAutoRunStats,
+				settingsLoaded: true,
 			})),
 		}
 	),
@@ -151,6 +157,7 @@ describe('useAutoRunAchievements', () => {
 
 		// Reset autoRunStats
 		mockAutoRunStats.longestRunMs = 0;
+		mockEncoreFeatures.maestroCue = true;
 
 		// Default: no badge unlocked
 		mockUpdateAutoRunProgress.mockReturnValue({ newBadgeLevel: null, isNewRecord: false });
@@ -164,12 +171,17 @@ describe('useAutoRunAchievements', () => {
 		);
 		(useSessionStore as any).getState = vi.fn(() => mockSessionStoreState());
 		(useSettingsStore as any).mockImplementation((selector: (s: any) => any) =>
-			selector({ autoRunStats: mockAutoRunStats, settingsLoaded: true })
+			selector({
+				autoRunStats: mockAutoRunStats,
+				settingsLoaded: true,
+				encoreFeatures: mockEncoreFeatures,
+			})
 		);
 		(useSettingsStore as any).getState.mockReturnValue({
 			updateAutoRunProgress: mockUpdateAutoRunProgress,
 			updateUsageStats: mockUpdateUsageStats,
 			autoRunStats: mockAutoRunStats,
+			settingsLoaded: true,
 		});
 	});
 
@@ -824,6 +836,13 @@ describe('useAutoRunAchievements', () => {
 			expect(capturedCueActivityCallback).toBeTypeOf('function');
 		});
 
+		it('does not subscribe to Cue activity while the Cue Encore Feature is off', () => {
+			mockEncoreFeatures.maestroCue = false;
+			renderHook(() => useAutoRunAchievements({ activeBatchSessionIds: [] }));
+
+			expect(mockCueOnActivityUpdate).not.toHaveBeenCalled();
+		});
+
 		it('credits creditMs through updateAutoRunProgress on a conductorTimeCredit payload', () => {
 			renderHook(() => useAutoRunAchievements({ activeBatchSessionIds: [] }));
 
@@ -910,6 +929,57 @@ describe('useAutoRunAchievements', () => {
 
 			expect(mockUpdateAutoRunProgress).toHaveBeenCalled();
 			expect(mockSubmitLeaderboardTimeDelta).not.toHaveBeenCalled();
+		});
+
+		// Regression: every window and every web-desktop client receives the same
+		// Cue broadcast. Each one crediting it added the minutes once per
+		// renderer and shipped the same delta to the leaderboard once per renderer.
+		it('does not subscribe in a renderer that is not the lifecycle owner', () => {
+			renderHook(() =>
+				useAutoRunAchievements({ activeBatchSessionIds: [], isLifecycleOwner: false })
+			);
+
+			expect(mockCueOnActivityUpdate).not.toHaveBeenCalled();
+			expect(mockUpdateAutoRunProgress).not.toHaveBeenCalled();
+		});
+
+		// Regression: credit arriving before hydration was added to the zeroed
+		// default store and persisted as the lifetime total (1,352 hours became
+		// 10), and its leaderboard delta was dropped for want of a registration.
+		it('holds credit that arrives before settings hydrate, then applies it once', () => {
+			const notLoaded = {
+				updateAutoRunProgress: mockUpdateAutoRunProgress,
+				updateUsageStats: mockUpdateUsageStats,
+				autoRunStats: mockAutoRunStats,
+				settingsLoaded: false,
+			};
+			(useSettingsStore as any).getState.mockReturnValue(notLoaded);
+			(useSettingsStore as any).mockImplementation((selector: (s: any) => any) =>
+				selector({ autoRunStats: mockAutoRunStats, settingsLoaded: false })
+			);
+
+			const { rerender } = renderHook(() => useAutoRunAchievements({ activeBatchSessionIds: [] }));
+			act(() => {
+				capturedCueActivityCallback?.({ type: 'conductorTimeCredit', creditMs: 60000 });
+				capturedCueActivityCallback?.({ type: 'conductorTimeCredit', creditMs: 120000 });
+			});
+			expect(mockUpdateAutoRunProgress).not.toHaveBeenCalled();
+			expect(mockSubmitLeaderboardTimeDelta).not.toHaveBeenCalled();
+
+			(useSettingsStore as any).getState.mockReturnValue({ ...notLoaded, settingsLoaded: true });
+			(useSettingsStore as any).mockImplementation((selector: (s: any) => any) =>
+				selector({ autoRunStats: mockAutoRunStats, settingsLoaded: true })
+			);
+			rerender();
+			rerender();
+
+			expect(mockUpdateAutoRunProgress).toHaveBeenCalledTimes(1);
+			expect(mockUpdateAutoRunProgress).toHaveBeenCalledWith(180000, 'cue');
+			expect(mockSubmitLeaderboardTimeDelta).toHaveBeenCalledTimes(1);
+			expect(mockSubmitLeaderboardTimeDelta).toHaveBeenCalledWith({
+				deltaMs: 180000,
+				source: 'cue',
+			});
 		});
 
 		it('unsubscribes from Cue activity updates on unmount', () => {

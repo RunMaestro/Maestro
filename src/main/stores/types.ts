@@ -8,6 +8,10 @@
 import type { SshRemoteConfig, Group } from '../../shared/types';
 import type { AgentCapabilitiesSnapshotMap } from '../../shared/agentCapabilities';
 import type { MultiWindowState } from '../../shared/window-types';
+import type { QuickChatSettings, QuickChatWindowBounds } from '../../shared/quickChat';
+import type { FloatingWidgetBounds, FloatingWidgetId } from '../../shared/floatingWidgets';
+import type { ThroughputGaugeSettings } from '../../shared/throughputGauge';
+import type { MessagePin } from '../../shared/messagePins';
 
 // ============================================================================
 // Stored Session Type (minimal interface for main process storage)
@@ -38,6 +42,8 @@ export interface StoredSession {
 
 export interface BootstrapSettings {
 	customSyncPath?: string;
+	/** Stable identity for this local host, deliberately excluded from synchronized settings. */
+	maestroRemoteInstanceId?: string;
 	iCloudSyncEnabled?: boolean; // Legacy - kept for backwards compatibility during migration
 }
 
@@ -46,6 +52,7 @@ export interface BootstrapSettings {
 // ============================================================================
 
 export interface MaestroSettings {
+	relayArchiveHours: number;
 	activeThemeId: string;
 	shortcuts: Record<string, any>;
 	fontSize: number;
@@ -60,6 +67,7 @@ export interface MaestroSettings {
 	filePreviewFontSize: number;
 	fileEditorFontSize: number;
 	documentGraphFontSize: number;
+	headingTypography: Record<string, { fontFamily: string; fontSize: number }>;
 	fontZoom: number;
 	typographySnapshot: unknown;
 	typographyPromptSeen: boolean;
@@ -105,6 +113,10 @@ export interface MaestroSettings {
 	sshRemoteIgnorePatterns: string[];
 	// Whether to honor .gitignore files on remote hosts
 	sshRemoteHonorGitignore: boolean;
+	// Federation: move SSH agents onto their remote's host automatically
+	federationAutoMove: boolean;
+	/** Off: every hosted agent works as its SSH agent from this machine (`HOSTED_AGENTS_SETTING`). */
+	federationHostedAgents: boolean;
 	// Unique installation identifier (generated once on first run)
 	installationId: string | null;
 	// WakaTime integration
@@ -120,17 +132,41 @@ export interface MaestroSettings {
 	lastSelectedPromptId: string | null;
 	// Spell check in input areas
 	spellCheck: boolean;
+	// Record the User Journey (src/main/user-journey-manager.ts). Off stops recording.
+	userJourneyEnabled: boolean;
 	// Usage Dashboard provider quota auto-refresh cadence, keyed by provider id
 	// ('claude-code' | 'codex'); value is the interval in ms (0 = off). Read by
 	// the main-process background scheduler (usage-refresh-scheduler.ts).
 	usageRefreshIntervals: Record<string, number>;
+	/** Add a supervised Pianola watch for each newly created top-level agent. */
+	pianolaAutoWatchNewAgents: boolean;
+	pianolaAutoFixEnabled: boolean;
+	/** Minimum independent matching human samples for a proposal; default three. */
+	pianolaLearningMinSamples?: number;
+	/** Owner binding for learning; absent defaults to verified native desktop ownership. */
+	pianolaLearningIdentity?: {
+		desktopIsOwner?: boolean;
+		ownerWebUserId?: string;
+		/** Legacy fields are read without migration. */
+		desktopOwnerIsChris?: boolean;
+		chrisWebUserId?: string;
+	};
 	// System-wide hotkey to summon the Maestro window (key array, e.g. ['Meta','Shift','M']).
 	// Empty array disables it. Stored in the same format as `shortcuts` so the UI can reuse
 	// the existing capture helpers; converted to an Electron Accelerator at registration time.
 	globalShowHotkey: string[];
+	// Quick Chat (Encore Feature): its own system-wide hotkey, target agent, and
+	// ephemeral/persistent defaults. See src/shared/quickChat.ts.
+	quickChatSettings: QuickChatSettings;
+	// Throughput Gauge (Encore Feature): scope, metric, layout, style, and rate
+	// window. See src/shared/throughputGauge.ts.
+	throughputGaugeSettings: ThroughputGaugeSettings;
 	// Utility agent for auxiliary tasks (tab naming, context grooming). When null,
 	// the task uses the session's own agent (fully backward compatible).
 	utilityAgentId: string | null;
+	// The Primary Agent (#2050): default receiver of the user's input when a
+	// feature has no agent of its own. Null = none. See src/shared/primaryAgent.ts.
+	primaryAgentId: string | null;
 	// Optional model override for the utility agent. When null, the agent default model is used.
 	utilityModelId: string | null;
 	// Days of Maestro Cue run history kept in cue.db. Read by the Cue engine's
@@ -199,19 +235,24 @@ export interface WindowState {
 	 * becomes the source of truth once windows are created through the registry.
 	 */
 	multiWindow?: MultiWindowState;
+	/** Where the user left the Quick Chat window (see `QuickChatWindowBounds`). */
+	quickChat?: QuickChatWindowBounds;
+	/** Where the user left each floating widget window (see `FloatingWidgetBounds`). */
+	floatingWidgets?: Partial<Record<FloatingWidgetId, FloatingWidgetBounds>>;
 }
 
 // ============================================================================
 // Claude Session Origins Store
 // ============================================================================
 
-export type ClaudeSessionOrigin = 'user' | 'auto';
+export type ClaudeSessionOrigin = 'user' | 'auto' | 'relay';
 
 export interface ClaudeSessionOriginInfo {
 	origin: ClaudeSessionOrigin;
 	sessionName?: string; // User-defined session name from Maestro
 	starred?: boolean; // Whether the session is starred
 	contextUsage?: number; // Last known context window usage percentage (0-100)
+	pinnedMessages?: MessagePin[]; // Messages pinned in the tab (see shared/messagePins.ts)
 }
 
 export interface ClaudeSessionOriginsData {
@@ -223,15 +264,18 @@ export interface ClaudeSessionOriginsData {
 // Agent Session Origins Store (generic, for non-Claude agents)
 // ============================================================================
 
+/** One provider session's record in the generic origins store. */
+export interface AgentSessionOriginRecord {
+	origin?: 'user' | 'auto' | 'relay';
+	sessionName?: string;
+	starred?: boolean;
+	/** Messages pinned in the tab (see shared/messagePins.ts). */
+	pinnedMessages?: MessagePin[];
+}
+
 export interface AgentSessionOriginsData {
-	// Structure: { [agentId]: { [projectPath]: { [sessionId]: { origin, sessionName, starred } } } }
-	origins: Record<
-		string,
-		Record<
-			string,
-			Record<string, { origin?: 'user' | 'auto'; sessionName?: string; starred?: boolean }>
-		>
-	>;
+	// Structure: { [agentId]: { [projectPath]: { [sessionId]: AgentSessionOriginRecord } } }
+	origins: Record<string, Record<string, Record<string, AgentSessionOriginRecord>>>;
 }
 
 // ============================================================================

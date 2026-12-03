@@ -3,15 +3,29 @@
  * from a CueExecutionConfig.
  *
  * Single responsibility: given session/agent/prompt/SSH config, produce a
- * SpawnSpec (command, args, cwd, env, stdin data). No side effects beyond
- * the async SSH resolution.
+ * SpawnSpec (command, args, cwd, env, stdin data). Owns plugin run proofs
+ * during preparation; a successful spec transfers them to the executor.
  */
 
 import type { CueExecutionConfig } from './cue-executor';
 import { getAgentDefinition, getAgentCapabilities } from '../agents';
 import { buildAgentArgs, applyAgentConfigOverrides } from '../utils/agent-args';
-import { wrapSpawnWithSsh, type SshSpawnWrapConfig } from '../utils/ssh-spawn-wrapper';
-import { getSshRemoteConfig } from '../utils/ssh-remote-resolver';
+import {
+	wrapSpawnWithSsh,
+	sshUnresolvedRemoteMessage,
+	type SshSpawnWrapConfig,
+} from '../utils/ssh-spawn-wrapper';
+import {
+	buildAgentLaunchPlan,
+	describeUndeliveredSecrets,
+} from '../../shared/maestro-lib/launch/launch-plan';
+import { buildSpawnPath } from '../utils/spawnPath';
+import {
+	cmdShellArgsRefusal,
+	windowsShellReason,
+} from '../../shared/maestro-lib/launch/windows-command';
+import { isWindows } from '../../shared/platformDetection';
+import { QUERY_SOURCE_ENV_VAR } from '../../shared/querySource';
 import { ensureRemoteMaestroPProbed } from '../agents/probeRemoteMaestroP';
 import { sanitizeCustomEnvVars } from './cue-env-sanitizer';
 import {
@@ -20,8 +34,30 @@ import {
 	buildRemoteInteractiveSpawn,
 } from '../agents/resolveClaudeSpawnMode';
 import { getClaudeTokenMode } from '../../shared/claudeTokenMode';
-import { QUERY_SOURCE_ENV_VAR } from '../../shared/querySource';
-import { buildSpawnPath } from '../utils/spawnPath';
+import { logger } from '../utils/logger';
+import { captureException } from '../utils/sentry';
+import { redactedErrorFields } from '../../shared/processErrors';
+import os from 'os';
+import path from 'path';
+import {
+	buildMcpInjection,
+	mergeMcpInjectionArgs,
+	MCP_CONFIG_BY_AGENT,
+} from '../../shared/plugins/mcp-agent-config';
+import {
+	getActivePluginManager,
+	isPluginsFeatureEnabled,
+} from '../plugins/plugin-manager-singleton';
+import {
+	pluginToolRunIdentity,
+	createPluginRunProofFile,
+	removePluginRunProofFile,
+} from '../plugins/plugin-tool-run-identity';
+import { resolveMaestroCliScriptPath } from './cue-cli-executor';
+import { applySystemPromptDelivery } from '../utils/system-prompt-delivery';
+import { resolveSshLaunchTarget } from '../../shared/maestro-lib/launch/ssh-remote-resolver';
+import { newRemotePromptFileDestination } from '../../shared/maestro-lib/launch/ssh-command-builder';
+import type { TurnProcessSpec } from '../../shared/maestro-lib/run/start-turn';
 
 // ─── Types ──────���────────────────────────────────────────────────────────────
 
@@ -37,8 +73,13 @@ export interface SpawnSpec {
 	sshRemoteCommand?: string;
 	/** For SSH small-prompt mode: raw prompt to send via stdin */
 	stdinPrompt?: string;
+	/** Private file source. Only a local artifact may reach the local turn sink. */
+	promptArtifact?: TurnProcessSpec['promptArtifact'];
 	/** Whether SSH remote execution was actually used */
-	sshRemoteUsed?: { name?: string; host: string };
+	sshRemoteUsed?: { id?: string; name?: string; host: string };
+	/** Main-process proof to revoke after this Cue run. Never logged. */
+	pluginRunToken?: string;
+	pluginRunProofFile?: string;
 }
 
 /** Error result when the spawn spec cannot be built (e.g. unknown agent). */
@@ -63,9 +104,10 @@ export type SpawnBuildResult = SpawnBuildSuccess | SpawnBuildError;
  * Follows the same pipeline as `process:spawn` IPC handler:
  * 1. Look up agent definition and capabilities
  * 2. Build base args via buildAgentArgs
- * 3. Apply config overrides (custom model, args, env)
- * 4. Apply SSH wrapping if enabled
- * 5. Append prompt to args for local execution
+ * 3. Apply config overrides (custom model, args)
+ * 4. Plan the launch (target, command, env, prompt delivery) via
+ *    `buildAgentLaunchPlan`, failing on an unresolvable SSH remote
+ * 5. Wrap a remote launch with SSH, or realize a local maestro-p decision
  */
 export async function buildSpawnSpec(
 	config: CueExecutionConfig,
@@ -79,6 +121,7 @@ export async function buildSpawnSpec(
 		customPath,
 		customArgs,
 		customEnvVars,
+		requiredSecrets,
 		customModel,
 		customEffort,
 		sshStore,
@@ -127,51 +170,120 @@ export async function buildSpawnSpec(
 	});
 	finalArgs = configResolution.args;
 
-	// Sanitize custom env vars BEFORE they reach the spawn environment. This
-	// drops blocklisted names (PATH, HOME, USER, SHELL, LD_PRELOAD,
-	// DYLD_INSERT_LIBRARIES, NODE_OPTIONS) and any name that does not match the
-	// POSIX identifier regex. Keeping this in the spawn-builder means SSH
-	// wrapping below inherits the sanitized map automatically via
-	// `sshWrapConfig.customEnvVars`.
-	const sanitizedResult = sanitizeCustomEnvVars(
-		configResolution.effectiveCustomEnvVars,
-		config.onLog
-	);
-	const effectiveEnvVars = sanitizedResult.sanitized;
+	// 3a. Deliver the Maestro system prompt the way `process:spawn` does: the
+	// native flag (a temp file on Windows local) for agents that support it,
+	// otherwise embedded into the prompt. Done before the launch plan, which takes
+	// the prompt already final, so both the SSH stdin path and the local argv
+	// carry it, and before the maestro-p rewrite, which forwards the flag to the
+	// TUI. A Cue run never resumes a provider session, so the embed is never
+	// skipped.
+	const delivered = await applySystemPromptDelivery({
+		args: finalArgs,
+		prompt: substitutedPrompt,
+		systemPrompt: config.appendSystemPrompt,
+		supportsAppendSystemPrompt: !!agentConfig.capabilities?.supportsAppendSystemPrompt,
+		isResume: false,
+		// A remote launch runs from a script, so it never needs the temp file.
+		isSshSession: !!sshRemoteConfig?.enabled && !!sshStore,
+		sessionId: `cue-${config.runId}`,
+		agentId: agentDef.id,
+		logContext: '[CueSpawnBuilder]',
+	});
+	finalArgs = delivered.args;
+	const promptToSend = delivered.prompt ?? substitutedPrompt;
 
-	// Determine command
-	let command = customPath || agentDef.command;
-	let spawnArgs = finalArgs;
-	let spawnCwd = projectRoot;
-	// `sshResult.customEnvVars` (assigned below in the SSH path) is
-	// `Record<string, string> | undefined`, so the inferred type for
-	// `spawnEnvVars` needs to allow undefined. Explicitly type it; the spread
-	// at the end of the function already handles the undefined case via `|| {}`.
-	let spawnEnvVars: Record<string, string> | undefined = effectiveEnvVars;
+	// Sanitize every user-set env layer BEFORE it reaches the spawn environment.
+	// This drops blocklisted names (PATH, HOME, USER, SHELL, LD_PRELOAD,
+	// DYLD_INSERT_LIBRARIES, NODE_OPTIONS) and any name that does not match the
+	// POSIX identifier regex. Provider defaults are Maestro's own and pass as-is.
+	const sanitizeLayer = (vars: Record<string, string> | undefined) =>
+		vars === undefined ? undefined : sanitizeCustomEnvVars(vars, config.onLog).sanitized;
+
+	// A Windows `.cmd` / `.bat` shim (claude.cmd, codex.cmd) only starts
+	// through cmd.exe (cue-process-lifecycle applies the shell), and cmd.exe ends
+	// a command at a line break, so its prompt goes over stdin for a provider
+	// that reads it there, as the desktop and the CLI session turn send it.
+	const cmdShellLaunch =
+		isWindows() && windowsShellReason(customPath || agentDef.command).reason !== null;
+
+	// 4. The launch plan decides where the run happens, what it execs, its
+	// environment and how the prompt reaches it, as the `cue` surface: the
+	// inherited environment, then the provider defaults, then the agent's own
+	// vars. Explicit file delivery takes priority over legacy argv; otherwise the
+	// prompt rides the command line (on stdin for a cmd.exe launch, above). An
+	// SSH remote that cannot be resolved fails the run here: it never falls back
+	// to running the agent on this machine.
+	const fileTarget = agentDef.promptFile
+		? resolveSshLaunchTarget(sshStore, sshRemoteConfig)
+		: undefined;
+	const planResult = buildAgentLaunchPlan({
+		surface: 'cue',
+		agent: { ...agentDef, capabilities: agentConfig.capabilities },
+		command: customPath || agentDef.command,
+		cmdShellLaunch,
+		// With no selected path, keep the planner's remote binary-name fallback.
+		remoteCommand: customPath,
+		args: finalArgs,
+		cwd: projectRoot,
+		// Preserve grants for planner refusal when the provider has no native builder.
+		additionalDirectories: session?.additionalDirectories,
+		prompt: promptToSend,
+		...(agentDef.promptFile && fileTarget?.kind === 'remote'
+			? {
+					promptFileDestination: newRemotePromptFileDestination(
+						fileTarget.remote.id,
+						agentDef.promptFile.format
+					),
+				}
+			: {}),
+		agentCustomEnvVars: sanitizeLayer(
+			(agentConfigValues as Record<string, unknown> | undefined)?.customEnvVars as
+				| Record<string, string>
+				| undefined
+		),
+		sessionCustomEnvVars: sanitizeLayer(customEnvVars),
+		// A Cue run is a Cue run no matter what the agent's env overrides say.
+		// Without this every downstream consumer of the spawned process (Claude
+		// Code hooks, telemetry sidecars) sees a turn indistinguishable from one
+		// the user typed, because Cue prompts ARE the user's words from cue.yaml.
+		querySource: 'cue',
+		isServerMode: config.isServerMode,
+		// The secrets this agent declared, into this run's environment only.
+		requiredSecrets,
+		sshRemoteConfig,
+		sshStore,
+	});
+	if (!planResult.ok) {
+		return { ok: false, message: planResult.error };
+	}
+	const plan = planResult.plan;
+	const promptArtifact = plan.prompt.via === 'file' ? { ...plan.prompt.artifact } : undefined;
+	// Names only: the run still starts, and the agent reports its own auth error.
+	const undeliveredSecrets = describeUndeliveredSecrets(session?.name ?? toolType, plan.secrets);
+	if (undeliveredSecrets) config.onLog('warn', `[CUE] ${undeliveredSecrets}`);
+
+	let command = plan.command;
+	let spawnArgs = plan.args;
+	let spawnCwd = plan.cwd;
+	let spawnEnv: Record<string, string> = (plan.env ?? { ...process.env }) as Record<string, string>;
 	let sshStdinScript: string | undefined;
 	let sshRemoteCommand: string | undefined;
-	let stdinPrompt: string | undefined;
+	let stdinPrompt: string | undefined = plan.stdin;
 	let sshRemoteUsed: SpawnSpec['sshRemoteUsed'];
 
-	// 3b. Resolve the Claude token source (TUI / API / dynamic) the same way the
+	// 4b. Resolve the Claude token source (TUI / API / dynamic) the same way the
 	// desktop `process:spawn` handler does, so a Cue run honors the triggering
-	// agent's selection. The decision is computed here (the command + sanitized
-	// env are now known) but APPLIED after the prompt is appended below, so
-	// maestro-p's "prompt is the trailing positional" contract stays intact.
-	// SSH spawns resolve to `api` (the resolver short-circuits on sshEnabled),
-	// because maestro-p needs the local TUI and SSH runs `claude --print`.
-	// Over SSH, warm the remote maestro-p probe BEFORE resolving so a headless Cue
-	// spawn falls a remote TUI selection back to API instead of exiting 127 when
-	// maestro-p isn't installed on the remote (no UI/readiness probe runs first).
-	let remoteMaestroPAvailable: boolean | undefined;
-	if (sshRemoteConfig?.enabled && sshStore) {
-		const sshRemote = getSshRemoteConfig(sshStore, {
-			sessionSshConfig: sshRemoteConfig,
-		}).config;
-		if (sshRemote) {
-			remoteMaestroPAvailable = await ensureRemoteMaestroPProbed(sshRemote);
-		}
-	}
+	// agent's selection. SSH spawns resolve to `api` (the resolver short-circuits
+	// on sshEnabled), because maestro-p needs the local TUI and SSH runs
+	// `claude --print`. Over SSH, warm the remote maestro-p probe BEFORE resolving
+	// so a headless Cue spawn falls a remote TUI selection back to API instead of
+	// exiting 127 when maestro-p isn't installed on the remote (no UI/readiness
+	// probe runs first).
+	const remoteTarget =
+		plan.target.kind === 'remote' ? structuredClone(plan.target.remote) : undefined;
+	const remoteMaestroPAvailable = remoteTarget
+		? await ensureRemoteMaestroPProbed(remoteTarget)
+		: undefined;
 	const tokenMode = getClaudeTokenMode(
 		{
 			enableMaestroP: config.enableMaestroP,
@@ -179,7 +291,7 @@ export async function buildSpawnSpec(
 		},
 		// Remote agents default to the TUI when the user hasn't chosen, unless the
 		// remote has no maestro-p to run it (then API).
-		{ sshEnabled: !!sshRemoteConfig?.enabled, sshMaestroPAvailable: remoteMaestroPAvailable }
+		{ sshEnabled: !!remoteTarget, sshMaestroPAvailable: remoteMaestroPAvailable }
 	);
 	const claudeSpawnDecision = resolveClaudeSpawnMode({
 		agent: {
@@ -189,23 +301,24 @@ export async function buildSpawnSpec(
 			defaultEnvVars: agentDef.defaultEnvVars,
 		},
 		tokenMode,
-		sshEnabled: !!sshRemoteConfig?.enabled,
+		sshEnabled: !!remoteTarget,
 		// Lets the resolver fall a remote TUI spawn back to API when the remote
 		// has no maestro-p on its PATH (avoids exit 127).
 		sshRemoteId: sshRemoteConfig?.remoteId ?? undefined,
-		command,
+		command: customPath || agentDef.command,
 		sessionCustomPath: config.customPath,
-		sessionCustomEnvVars: effectiveEnvVars,
+		sessionCustomEnvVars: plan.envVars,
 		maestroPPath: config.maestroPPath,
 		now: new Date(),
 	});
 
-	// 4. Apply SSH wrapping if configured
-	if (sshRemoteConfig?.enabled && sshStore) {
-		// Claude interactive/dynamic over SSH runs maestro-p on the remote host
-		// (must be on its PATH) to drive the remote TUI on the Max subscription,
-		// honoring the Cue run's configured timeout as the idle budget. Returns
-		// null for the API path, leaving the SSH config on the plain claude binary.
+	if (remoteTarget && sshRemoteConfig && sshStore) {
+		// 5. Remote: hand the plan to the SSH wrapper, which owns the ssh command
+		// and places the prompt (inline or through its stdin script). Claude
+		// interactive/dynamic over SSH runs maestro-p on the remote host (must be
+		// on its PATH) to drive the remote TUI on the Max subscription, honoring
+		// the Cue run's configured timeout as the idle budget. Null for the API
+		// path, leaving the SSH config on the plain claude binary.
 		const remoteInteractive = buildRemoteInteractiveSpawn({
 			decision: claudeSpawnDecision,
 			interactiveModeArgs: agentDef.interactiveModeArgs,
@@ -213,63 +326,71 @@ export async function buildSpawnSpec(
 			maxWaitSeconds: Math.ceil(config.timeoutMs / 1000),
 		});
 		const sshWrapConfig: SshSpawnWrapConfig = {
-			command,
-			args: remoteInteractive ? [...remoteInteractive.prependArgs, ...finalArgs] : finalArgs,
-			cwd: projectRoot,
-			prompt: substitutedPrompt,
+			command: plan.command,
+			args: remoteInteractive ? [...remoteInteractive.prependArgs, ...plan.args] : plan.args,
+			cwd: plan.cwd,
+			prompt: promptArtifact ? undefined : promptToSend,
+			...(promptArtifact ? { promptArtifact } : {}),
 			customEnvVars: remoteInteractive
-				? { ...effectiveEnvVars, ...remoteInteractive.env }
-				: effectiveEnvVars,
-			agentBinaryName: remoteInteractive ? remoteInteractive.command : agentDef.binaryName,
+				? { ...(plan.envVars ?? {}), ...remoteInteractive.env }
+				: plan.envVars,
+			agentBinaryName: remoteInteractive ? remoteInteractive.command : plan.command,
 			promptArgs: agentDef.promptArgs,
 			noPromptSeparator: agentDef.noPromptSeparator,
 			querySource: 'cue',
+			// Every Cue SSH run records its remote pid, so Stop, the timeout and
+			// shutdown reach the agent on its host (cue-process-lifecycle.ts).
+			launchViaStdinScript: true,
 		};
 
-		const sshResult = await wrapSpawnWithSsh(sshWrapConfig, sshRemoteConfig, sshStore);
+		let sshResult;
+		try {
+			sshResult = await wrapSpawnWithSsh(
+				sshWrapConfig,
+				sshRemoteConfig,
+				promptArtifact ? { getSshRemotes: () => [remoteTarget] } : sshStore
+			);
+		} catch (error) {
+			if (promptArtifact) return { ok: false, message: 'Remote prompt preparation unavailable.' };
+			throw error;
+		}
+		if (!sshResult.sshRemoteUsed) {
+			// The plan resolved this remote a moment ago; losing it now is still a
+			// failure, not a reason to run locally.
+			return { ok: false, message: sshUnresolvedRemoteMessage(sshRemoteConfig) };
+		}
 		command = sshResult.command;
 		spawnArgs = sshResult.args;
 		spawnCwd = sshResult.cwd;
-		spawnEnvVars = sshResult.customEnvVars;
+		// The local ssh client inherits this process's env (SSH_AUTH_SOCK and the
+		// like); the agent's own vars travel inside the ssh command or script.
+		spawnEnv = {
+			...process.env,
+			PATH: buildSpawnPath(),
+			...(sshResult.customEnvVars ?? {}),
+			[QUERY_SOURCE_ENV_VAR]: 'cue',
+		} as Record<string, string>;
 		sshStdinScript = sshResult.sshStdinScript;
 		sshRemoteCommand = sshResult.sshRemoteCommand;
 		stdinPrompt = sshResult.prompt;
-
-		if (sshResult.sshRemoteUsed) {
-			sshRemoteUsed = sshResult.sshRemoteUsed;
-		}
-	}
-
-	// 5. Append prompt as a positional CLI argument when the SSH wrapper
-	// was NOT actually used. If sshRemoteConfig.enabled is true but sshStore
-	// was missing, SSH wrapping was skipped so we still need to append.
-	if (!sshRemoteUsed) {
-		if (agentDef.promptArgs) {
-			spawnArgs = [...spawnArgs, ...agentDef.promptArgs(substitutedPrompt)];
-		} else if (agentDef.noPromptSeparator) {
-			spawnArgs = [...spawnArgs, substitutedPrompt];
-		} else {
-			spawnArgs = [...spawnArgs, '--', substitutedPrompt];
-		}
-	}
-
-	// 6. Realize an interactive (maestro-p) decision for local spawns. Applied
-	// AFTER the prompt append so the maestro-p script + interactive flags come
-	// FIRST and the prompt stays LAST (maestro-p strips the headless-only flags,
-	// forwards the rest to the claude TUI, and reads the trailing positional as
-	// the prompt). The injected MAESTRO_CLAUDE_BIN flows into the spec env below
-	// via spawnEnvVars. SSH was already handled above and resolves to `api`.
-	if (
-		!sshRemoteUsed &&
-		claudeSpawnDecision.mode === 'interactive' &&
-		claudeSpawnDecision.maestroPBinPath
-	) {
+		sshRemoteUsed = sshResult.sshRemoteUsed;
+	} else if (claudeSpawnDecision.mode === 'interactive' && claudeSpawnDecision.maestroPBinPath) {
+		// 6. Realize an interactive (maestro-p) decision for a local run. Applied
+		// to the planned args, which already end with the prompt, so the maestro-p
+		// script + interactive flags come FIRST and the prompt stays LAST
+		// (maestro-p strips the headless-only flags, forwards the rest to the
+		// claude TUI, and reads the trailing positional as the prompt). The vars
+		// it adds (MAESTRO_CLAUDE_BIN and its Node settings) are merged over the
+		// planned env, which already holds the agent's own.
+		// A prompt the plan sent to stdin (a cmd.exe launch, or one too long for
+		// the command line) stays there: with no trailing positional, maestro-p
+		// reads it from its non-TTY stdin, as in run-agent-turn.
 		const applied = applyClaudeSpawnDecision({
 			decision: claudeSpawnDecision,
 			interactiveModeArgs: agentDef.interactiveModeArgs,
 			command,
 			args: spawnArgs,
-			customEnvVars: spawnEnvVars,
+			customEnvVars: {},
 			// Honor the Cue run's configured timeout as maestro-p's idle budget
 			// (`--max-wait`) instead of its 300s default. Without this a Cue
 			// prompt dispatch through maestro-p was capped at 300s regardless of
@@ -278,7 +399,108 @@ export async function buildSpawnSpec(
 		});
 		command = applied.command;
 		spawnArgs = applied.args;
-		spawnEnvVars = applied.customEnvVars;
+		spawnEnv = { ...spawnEnv, ...(applied.customEnvVars ?? {}) };
+	}
+
+	let pluginRunToken: string | undefined;
+	let pluginRunProofFile: string | undefined;
+	const mcpCap = MCP_CONFIG_BY_AGENT[toolType];
+	if (
+		!sshRemoteUsed &&
+		mcpCap?.verified &&
+		!(toolType === 'claude-code' && claudeSpawnDecision.mode === 'interactive') &&
+		isPluginsFeatureEnabled() &&
+		(getActivePluginManager()?.getContributions().tools.length ?? 0) > 0
+	) {
+		// Retain ownership until all injection preparation succeeds. Failed or
+		// unused injections must release both the identity and its private file.
+		let pluginProofReady = false;
+		try {
+			pluginRunToken = pluginToolRunIdentity.issue(session.id, config.timeoutMs + 60_000);
+			pluginRunProofFile = createPluginRunProofFile(pluginRunToken, config.timeoutMs + 60_000);
+			const injection = buildMcpInjection(
+				mcpCap,
+				{
+					command: process.execPath,
+					args: [resolveMaestroCliScriptPath(), 'mcp', 'serve'],
+					env: {
+						ELECTRON_RUN_AS_NODE: '1',
+						MAESTRO_PLUGIN_RUN_TOKEN_FILE: pluginRunProofFile,
+						...(process.env.MAESTRO_USER_DATA
+							? { MAESTRO_USER_DATA: process.env.MAESTRO_USER_DATA }
+							: {}),
+						...(process.env.XDG_CONFIG_HOME
+							? { XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME }
+							: {}),
+					},
+				},
+				{ tmpDir: os.tmpdir(), join: path.join }
+			);
+			if (injection.files.length === 0) {
+				spawnArgs = mergeMcpInjectionArgs(mcpCap, spawnArgs, injection.globalArgs);
+				spawnEnv = {
+					...spawnEnv,
+					...injection.env,
+				};
+				pluginProofReady = true;
+			}
+		} catch (error) {
+			// Injection errors can contain prompt-bearing argv or private paths, so
+			// only the error's class and code leave this process, never its message.
+			const { errorName, errorCode } = redactedErrorFields(error);
+			logger.warn(
+				`Plugin tool preparation failed (${errorName}${errorCode ? ` ${errorCode}` : ''})`,
+				'[PluginRunIdentity]'
+			);
+			void captureException(new Error(`Cue plugin tool preparation failed: ${errorName}`), {
+				operation: 'cue:pluginToolPreparation',
+				errorName,
+				errorCode,
+			});
+			return { ok: false, message: 'Plugin tool preparation unavailable.' };
+		} finally {
+			if (!pluginProofReady) {
+				if (pluginRunToken) pluginToolRunIdentity.revoke(pluginRunToken);
+				if (pluginRunProofFile) {
+					try {
+						removePluginRunProofFile(pluginRunProofFile);
+					} catch {
+						logger.warn('Could not remove plugin run proof file', '[PluginRunIdentity]');
+					}
+				}
+				pluginRunToken = undefined;
+				pluginRunProofFile = undefined;
+			}
+		}
+	}
+
+	// 7. A local run whose command only starts through cmd.exe gets the shell in
+	// cue-process-lifecycle (applyWindowsShellRules, same condition), and every
+	// argument then rides the cmd.exe command line: the agent's own flags, the
+	// model, custom args, the MCP injection, and the prompt when the provider
+	// cannot read it from stdin (omp). One that cmd.exe would cut off or
+	// rewrite fails the run here rather than handing the agent different
+	// instructions, as planSessionTurn does.
+	if (!sshRemoteUsed && isWindows() && windowsShellReason(command).reason !== null) {
+		const promptArgs = plan.prompt.via === 'argv' ? new Set(plan.prompt.args) : new Set<string>();
+		const refusal = cmdShellArgsRefusal(spawnArgs, promptArgs);
+		if (refusal) {
+			// The run never starts, so nothing else would release its MCP identity.
+			if (pluginRunToken) pluginToolRunIdentity.revoke(pluginRunToken);
+			if (pluginRunProofFile) {
+				try {
+					removePluginRunProofFile(pluginRunProofFile);
+				} catch (error) {
+					logger.warn('Could not remove plugin run proof file', '[PluginRunIdentity]', {
+						error: String(error),
+					});
+				}
+			}
+			return {
+				ok: false,
+				message: `${agentDef.name} at ${command} only starts through cmd.exe, which ${refusal}`,
+			};
+		}
 	}
 
 	return {
@@ -287,25 +509,14 @@ export async function buildSpawnSpec(
 			command,
 			args: spawnArgs,
 			cwd: spawnCwd,
-			env: {
-				...process.env,
-				// A Dock/Finder launch hands Maestro launchd's bare PATH
-				// (/usr/bin:/bin:/usr/sbin:/sbin), so inheriting it verbatim leaves the
-				// agent and every tool it shells out to blind to Homebrew and other
-				// user installs. Same PATH the desktop agent spawn builds (#1573).
-				PATH: buildSpawnPath(),
-				...(spawnEnvVars || {}),
-				// Stamped after the user's own vars: a Cue run is a Cue run no matter
-				// what the agent's env overrides say. Without this every downstream
-				// consumer of the spawned process (Claude Code hooks, telemetry
-				// sidecars) sees a turn indistinguishable from one the user typed,
-				// because Cue prompts ARE the user's words from cue.yaml.
-				[QUERY_SOURCE_ENV_VAR]: 'cue',
-			} as Record<string, string>,
+			env: spawnEnv,
 			sshStdinScript,
 			sshRemoteCommand,
 			stdinPrompt,
+			...(promptArtifact ? { promptArtifact } : {}),
 			sshRemoteUsed,
+			pluginRunToken,
+			pluginRunProofFile,
 		},
 	};
 }

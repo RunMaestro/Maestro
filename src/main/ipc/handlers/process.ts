@@ -1,12 +1,26 @@
+import { buildMaestroSystemPromptForSession } from '../../utils/maestro-system-prompt';
+import { queueLocalPrompt } from '../../pianola/pianola-queue-routing';
+import type { PianolaQueueItem } from '../../../shared/pianola/pianola-dispatch';
+import {
+	cancelRelayConversationTurn,
+	getLiveRelayConversationTurns,
+} from '../../plugins/relay-conversations';
+import { canonicalJson } from '../../../shared/canonicalJson';
+import { queuedItemRunsReadOnly } from '../../../shared/queuedTurnSettings';
+import { prependNewSessionMessageOnFirstTurn } from '../../../shared/newSessionMessage';
+import { resolveTabPermissionMode } from '../../../shared/agentMetadata';
+import { getPrompt } from '../../prompt-manager';
+import { getPendingPermissionSnapshot } from '../../permission-relay/registry';
+import { getHeadlessAgentActivity } from '../../utils/headless-agent-activity';
 import { ipcMain, BrowserWindow } from 'electron';
 import Store from 'electron-store';
-import type { AgentConfigsData } from '../../stores/types';
+import type { AgentConfigsData, GroupsData } from '../../stores/types';
 import * as os from 'os';
 import * as path from 'path';
 import { ProcessManager } from '../../process-manager';
 import { AgentDetector } from '../../agents';
 import type { InteractiveReplayController } from '../../agents/claude-interactive-replay';
-import type { ProcessConfig as ProcessSpawnConfig } from '../../process-manager/types';
+import type { ProcessConfig as ProcessSpawnConfig, SpawnResult } from '../../process-manager/types';
 import { logger } from '../../utils/logger';
 import { getChildProcesses } from '../../process-manager/utils/childProcessInfo';
 import { addBreadcrumb } from '../../utils/sentry';
@@ -21,15 +35,34 @@ import { shellEscape, shellEscapeRemotePath } from '../../utils/shell-escape';
 import { resolveSshPath } from '../../utils/cliDetection';
 import type { SshRemoteConfig } from '../../../shared/types';
 import { buildSshOptionArgs } from '../../../shared/sshOptions';
+import { noteSshExit } from '../../ssh-reachability';
+import { readHostingSwitches } from '../../federation/hosting-gate';
 import { MaestroSettings } from './persistence';
 import { getDefaultShell, resolveConfiguredShell } from '../../stores/defaults';
-import { handleProcessSpawn } from './process/handle-spawn';
+import { handleProcessSpawn, cancelPendingDesktopSpawns } from './process/handle-spawn';
 import type { SpawnProcessConfig } from './process/spawn-types';
+import {
+	HOSTED_AGENTS_SETTING,
+	liftedOwnerOfProcess,
+	liftedSendRefusal,
+} from '../../../shared/maestro-lib/agents/lift-pointer';
+import { statelessHelperOfProcess } from '../../../shared/maestro-lib/agents/hosted-launch';
+import {
+	TRANSCRIPT_CHANGED_CHANNEL,
+	transcriptChangedArgs,
+} from '../../../shared/maestro-lib/client/bridge-frames';
+import { installHostedLaunchGuard } from '../../utils/hosted-launch-guard';
+import { movedAgentWaitRefusal } from '../../federation/come-home';
 import {
 	initPermissionRelay,
 	resolvePermissionResponse,
 	type PermissionDecision,
 } from '../../permission-relay';
+import {
+	initHarnessControl,
+	pendingHarnessInteractions,
+	resolveHarnessInteractionResponse,
+} from '../../harness-control/integration';
 import { releaseConcertoHtmlDocument, restoreConcertoHtmlDocument } from '../../concerto-html';
 
 const LOG_CONTEXT = '[ProcessManager]';
@@ -45,6 +78,70 @@ const handlerOpts = (
 	operation,
 	...extra,
 });
+
+/** Extract a fail-closed owner from either an Electron or bridge invocation event. */
+function harnessControlOwner(event: { sender?: { id: number }; clientId?: unknown }): {
+	webContentsId?: number;
+	bridgeClientId?: string;
+} {
+	if (typeof event.clientId === 'string') return { bridgeClientId: event.clientId };
+	return { webContentsId: event.sender?.id };
+}
+
+/**
+ * How long a terminal spawn waits for its real PID. node-pty on Windows reports
+ * pid 0 until ConPTY has connected, which happens asynchronously and gives up
+ * after node-pty's own 5 s timeout; a little longer than that covers it.
+ */
+const TERMINAL_PID_WAIT_MS = 6000;
+const TERMINAL_PID_POLL_MS = 25;
+
+/**
+ * Resolve a terminal spawn to its real PID before it reaches the renderer.
+ *
+ * On Windows, node-pty's `IPty.pid` is 0 until the ConPTY connection completes
+ * ("Not available until `ready` event emitted", node-pty windowsTerminal), but
+ * PtySpawner reads it synchronously. The renderer treats `pid === 0` as "this
+ * tab never spawned" (terminalSpawn.ts: "`pid !== 0` is the durable guard"), so
+ * a successful Windows spawn reported as pid 0 is spawned again on the next
+ * render, which kills the previous PTY, which reports pid 0 again: a respawn
+ * loop at render rate that ends with the app crashing.
+ *
+ * Waits for the PTY this call created (not a successor that may have taken the
+ * session id meanwhile), records the PID on the managed process so kill paths
+ * that use it (`taskkill /pid`) see the real one, and turns a PTY that never
+ * produced a PID, or exited first, into a failed spawn, which the renderer
+ * handles without retrying.
+ */
+async function settleTerminalPid(
+	processManager: ProcessManager,
+	sessionId: string,
+	result: SpawnResult
+): Promise<SpawnResult> {
+	if (!result.success || result.pid > 0) return result;
+	const proc = processManager.get(sessionId);
+	const pty = proc?.ptyProcess;
+	if (!proc || !pty) return { success: false, pid: 0 };
+	const deadline = Date.now() + TERMINAL_PID_WAIT_MS;
+	while (Date.now() < deadline) {
+		if (processManager.get(sessionId) !== proc) {
+			// Exited (or was replaced) before its PID arrived.
+			return { success: false, pid: 0 };
+		}
+		if (pty.pid > 0) {
+			proc.pid = pty.pid;
+			// Spread keeps `attached` when the spawn reused a live terminal.
+			return { ...result, pid: pty.pid };
+		}
+		await new Promise((resolve) => setTimeout(resolve, TERMINAL_PID_POLL_MS));
+	}
+	logger.warn('Terminal PTY reported no PID; treating the spawn as failed', LOG_CONTEXT, {
+		sessionId,
+		waitedMs: TERMINAL_PID_WAIT_MS,
+	});
+	if (processManager.get(sessionId) === proc) processManager.kill(sessionId);
+	return { success: false, pid: 0 };
+}
 
 // AgentConfigsData imported from stores/types
 
@@ -69,6 +166,8 @@ export interface CueProcessEntry {
 
 interface ProcessQuery {
 	includeChildProcesses?: boolean;
+	/** Also return each AI turn's answer text main still holds (`unsentAnswer`), for a quit. */
+	includeUnsentAnswer?: boolean;
 }
 
 export interface ProcessHandlerDependencies {
@@ -78,7 +177,10 @@ export interface ProcessHandlerDependencies {
 	settingsStore: Store<MaestroSettings>;
 	getMainWindow: () => BrowserWindow | null;
 	safeSend?: (channel: string, ...args: unknown[]) => void;
+	getWindowForSession?: (sessionId: string) => BrowserWindow | null;
+	getWebServer?: () => import('../../web-server/WebServer').WebServer | null;
 	sessionsStore: Store<{ sessions: any[] }>;
+	groupsStore?: Store<GroupsData>;
 	/** Optional callback to get active Cue run processes for Process Monitor */
 	getCueProcesses?: () => CueProcessEntry[];
 	/**
@@ -104,6 +206,15 @@ export interface ProcessHandlerDependencies {
  * - runCommand: Execute a single command and capture output
  */
 export function registerProcessHandlers(deps: ProcessHandlerDependencies): void {
+	// One observer per actual SSH terminal, rather than per attach request.
+	const sshTerminalExits = new Map<
+		string,
+		{
+			process: NonNullable<ReturnType<ProcessManager['get']>>;
+			dispose: () => void;
+		}
+	>();
+	ipcMain.handle('process:getHeadlessActivity', () => getHeadlessAgentActivity());
 	const {
 		getProcessManager,
 		getAgentDetector,
@@ -113,9 +224,23 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 		safeSend,
 	} = deps;
 
+	// The launches that skip process:spawn (group chat, consults, Cue, groomed one-shots) check a
+	// hosted agent against the same records this handler's backstop reads.
+	installHostedLaunchGuard({
+		sessions: () => deps.sessionsStore.get('sessions', []),
+		hostedEnabled: () => readHostingSwitches(settingsStore)[HOSTED_AGENTS_SETTING],
+	});
+
 	// Wire the Claude Code permission relay: surface requests to the renderer
 	// and clean up per-spawn bindings when a process exits.
 	initPermissionRelay(getMainWindow, getProcessManager());
+	initHarnessControl(
+		{
+			getMainWindow,
+			getWindowForSession: deps.getWindowForSession,
+		},
+		getProcessManager()
+	);
 
 	// Manual renderer closes are ownership events, not remote Movement/Cadenza
 	// mutations. Release their isolated documents explicitly so closed mockups do
@@ -145,6 +270,8 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 		)
 	);
 
+	ipcMain.handle('process:getPendingPermissions', () => getPendingPermissionSnapshot());
+
 	// Renderer -> main: the user's allow/deny decision for a relayed request.
 	ipcMain.handle(
 		'permission:respond',
@@ -152,13 +279,205 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 			return resolvePermissionResponse(requestId, decision);
 		}
 	);
+	ipcMain.handle('harnessControl:listPending', (event) =>
+		pendingHarnessInteractions(harnessControlOwner(event))
+	);
+	ipcMain.handle('harnessControl:respond', (event, response: unknown) =>
+		resolveHarnessInteractionResponse(response, harnessControlOwner(event))
+	);
 
 	// Spawn a new process for a session
 	// Supports agent-specific argument builders for batch mode, JSON output, resume, read-only mode, YOLO mode
-	ipcMain.handle(
-		'process:spawn',
-		withIpcErrorLogging(handlerOpts('spawn'), (config: SpawnProcessConfig) =>
-			handleProcessSpawn(config, {
+	ipcMain.handle('process:spawn', async (event, config: SpawnProcessConfig) => {
+		// A lifted agent runs on its Federation host now. Its local copy keeps every tab, but no turn
+		// of it may start here: it would resume the provider session the host owns. Shell tabs stay,
+		// and so does a named stateless helper (`HOSTED_STATELESS_HELPERS`): it writes nothing into
+		// the agent, so it runs over the record's SSH remote exactly as it does for an SSH agent.
+		// With hosting off the agent is on its way home (`src/main/federation/come-home.ts`): the
+		// window holds its messages in the queue until then, and this refuses any other path.
+		if (config.toolType !== 'terminal') {
+			const lifted = liftedOwnerOfProcess(deps.sessionsStore.get('sessions', []), config.sessionId);
+			const refusal =
+				lifted &&
+				!statelessHelperOfProcess(config.sessionId, lifted.id) &&
+				(liftedSendRefusal(lifted, readHostingSwitches(settingsStore)[HOSTED_AGENTS_SETTING]) ??
+					movedAgentWaitRefusal(lifted));
+			if (refusal) throw new Error(refusal);
+		}
+		// A web/CLI caller cannot assert the native renderer's submitted log boundary.
+		if ('clientId' in event || (event as { type?: string }).type === 'bridge')
+			config = { ...config, transcriptBoundaryId: undefined };
+		if (config.transcriptBoundaryId) {
+			const agent = deps.sessionsStore
+				.get('sessions', [])
+				.find((session) =>
+					session.aiTabs?.some(
+						(tab: { id: string }) => `${session.id}-ai-${tab.id}` === config.sessionId
+					)
+				);
+			const owner = agent && deps.getWindowForSession?.(agent.id);
+			if (
+				!owner ||
+				!event.sender ||
+				event.sender.id !== owner.webContents.id ||
+				event.sender.isDestroyed()
+			)
+				config = { ...config, transcriptBoundaryId: undefined };
+		}
+		let hostQueueAgent: Awaited<ReturnType<AgentDetector['getAgent']>> | undefined;
+		let hostLocalConfig: string | undefined;
+		let hostSystemPrompt: string | undefined;
+		const assertOwner = () => {
+			const agent = deps.sessionsStore
+				.get('sessions', [])
+				.find((s) =>
+					s.aiTabs?.some((t: { id: string }) => `${s.id}-ai-${t.id}` === config.sessionId)
+				);
+			const owner = agent && deps.getWindowForSession?.(agent.id);
+			if (
+				!agent ||
+				!owner ||
+				!event.sender ||
+				'clientId' in event ||
+				event.sender.id !== owner.webContents.id ||
+				event.sender.isDestroyed()
+			)
+				throw new Error('DispatchWindowOwnerMismatch');
+			const tab = agent.aiTabs.find(
+				(t: { id: string }) => `${agent.id}-ai-${t.id}` === config.sessionId
+			);
+			const item = agent.executionQueue?.find(
+				(i: { id: string }) => i.id === config.pianolaQueueItemId
+			);
+			const readOnly = queuedItemRunsReadOnly(item, tab);
+			let expected = item?.text?.trim() ? item.text : getPrompt('image-only-default');
+			if (item?.crossAgentMention) {
+				if (!hostQueueAgent || hostQueueAgent.id !== agent.toolType)
+					throw new Error('DispatchAgentUnavailable');
+				expected = queueLocalPrompt(item as PianolaQueueItem, agent.id, {
+					agents: deps.sessionsStore.get('sessions', []),
+					groups: (deps.groupsStore?.get('groups', []) ?? []).map((group) => ({ ...group })),
+				});
+				const settings = item.turnSettings;
+				// The owner transports a request. Every executable field is host-derived;
+				// renderer prompt/context/args/system-prompt overrides confer no authority.
+				const local: SpawnProcessConfig = {
+					sessionId: config.sessionId,
+					pianolaDispatchId: config.pianolaDispatchId,
+					pianolaQueueItemId: config.pianolaQueueItemId,
+					pianolaQueueStepId: config.pianolaQueueStepId,
+					transcriptBoundaryId: config.transcriptBoundaryId,
+					tabId: tab.id,
+					toolType: agent.toolType,
+					cwd: agent.cwd,
+					command: hostQueueAgent.path || hostQueueAgent.binaryName,
+					args: [...(hostQueueAgent.apiModeArgs ?? hostQueueAgent.args)],
+					agentSessionId: tab.agentSessionId ?? undefined,
+					prompt: prependNewSessionMessageOnFirstTurn(
+						expected,
+						agent.newSessionMessage,
+						tab.agentSessionId
+					),
+					images: item.images,
+					sessionCustomModel: settings ? settings.model : (tab.customModel ?? agent.customModel),
+					sessionCustomEffort: settings
+						? settings.effort
+						: (tab.customEffort ?? agent.customEffort),
+					readOnlyMode: readOnly,
+					permissionMode: readOnly ? 'readonly' : resolveTabPermissionMode(tab),
+					sessionCustomPath: agent.customPath,
+					sessionCustomArgs: agent.customArgs,
+					sessionCustomEnvVars: agent.customEnvVars,
+					sessionCustomContextWindow: agent.customContextWindow,
+					sessionAdditionalDirectories: agent.additionalDirectories,
+					sessionSshRemoteConfig: agent.sessionSshRemoteConfig,
+				};
+				if (hostLocalConfig !== undefined && hostLocalConfig !== canonicalJson(local))
+					throw new Error('DispatchQueueSpawnIntentMismatch');
+				hostLocalConfig = canonicalJson(local);
+				config = { ...local, appendSystemPrompt: hostSystemPrompt };
+			}
+			const settings = item?.turnSettings;
+			if (
+				!item ||
+				item.pendingAdmissionId !== config.pianolaDispatchId ||
+				item.type !== 'message' ||
+				item.agentContext ||
+				config.toolType !== agent.toolType ||
+				config.cwd !== agent.cwd ||
+				config.agentSessionId !== (tab.agentSessionId ?? undefined) ||
+				config.prompt !==
+					prependNewSessionMessageOnFirstTurn(
+						expected,
+						agent.newSessionMessage,
+						tab.agentSessionId
+					) ||
+				config.sessionCustomModel !==
+					(settings ? settings.model : (tab.customModel ?? agent.customModel)) ||
+				config.sessionCustomEffort !==
+					(settings ? settings.effort : (tab.customEffort ?? agent.customEffort)) ||
+				config.readOnlyMode !== readOnly ||
+				config.permissionMode !== (readOnly ? 'readonly' : resolveTabPermissionMode(tab)) ||
+				canonicalJson(config.images ?? []) !== canonicalJson(item.images ?? []) ||
+				[
+					'customPath',
+					'customArgs',
+					'customEnvVars',
+					'customContextWindow',
+					'additionalDirectories',
+					'sessionSshRemoteConfig',
+				].some(
+					(key) =>
+						canonicalJson(
+							config[
+								key === 'sessionSshRemoteConfig'
+									? key
+									: (`session${key[0].toUpperCase()}${key.slice(1)}` as keyof SpawnProcessConfig)
+							] ?? null
+						) !== canonicalJson(agent[key] ?? null)
+				)
+			)
+				throw new Error('DispatchQueueSpawnIntentMismatch');
+		};
+		return withIpcErrorLogging(handlerOpts('spawn'), async () => {
+			if (config.pianolaQueueItemId) {
+				hostQueueAgent = await getAgentDetector()?.getAgent(config.toolType);
+				assertOwner();
+				if (config.pianolaDispatchId !== config.pianolaQueueItemId)
+					throw new Error('DispatchIdentityMismatch');
+				const server = deps.getWebServer?.();
+				if (!server) throw new Error('DispatchQueueDrainUnavailable');
+				const agent = deps.sessionsStore
+					.get('sessions', [])
+					.find((s) =>
+						s.aiTabs?.some((t: { id: string }) => `${s.id}-ai-${t.id}` === config.sessionId)
+					);
+				const tab = agent?.aiTabs?.find(
+					(t: { id: string }) => `${agent.id}-ai-${t.id}` === config.sessionId
+				);
+				if (hostLocalConfig) {
+					hostSystemPrompt = await buildMaestroSystemPromptForSession(agent, {
+						activeTabId: tab.id,
+					});
+					assertOwner();
+				}
+				const prepared = await server.prepareQueueSpawnFromMain(
+					agent.id,
+					tab.id,
+					config.pianolaQueueItemId,
+					assertOwner,
+					undefined,
+					config.pianolaQueueStepId
+				);
+				if (prepared.reconciled)
+					return {
+						success: true,
+						pid: -1,
+						pianolaRunId: prepared.runId,
+						pianolaQueueReconciled: true,
+					};
+			}
+			return handleProcessSpawn(config, {
 				getProcessManager,
 				getAgentDetector,
 				agentConfigsStore,
@@ -167,9 +486,10 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 				safeSend,
 				sessionsStore: deps.sessionsStore,
 				interactiveReplayController: deps.interactiveReplayController,
-			})
-		)
-	);
+				assertQueueOwner: config.pianolaQueueItemId ? assertOwner : undefined,
+			});
+		})(event);
+	});
 
 	// Write data to a process
 	ipcMain.handle(
@@ -181,6 +501,23 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 				dataLength: data.length,
 			});
 			return processManager.write(sessionId, data);
+		})
+	);
+
+	// Chat steering: hand text to a Claude turn that is ALREADY RUNNING so claude can
+	// fold it into the loop in flight. Distinct from `process:write`, which writes
+	// raw bytes to stdin - a maestro-p turn's stdin is already closed, and the TUI
+	// needs the text typed into its composer with the screen checked first. See
+	// src/shared/chatSteering.ts.
+	ipcMain.handle(
+		'process:steer',
+		withIpcErrorLogging(handlerOpts('steer'), async (sessionId: string, text: string) => {
+			const processManager = requireProcessManager(getProcessManager);
+			logger.debug(`Steering running turn: ${sessionId}`, LOG_CONTEXT, {
+				sessionId,
+				textLength: text.length,
+			});
+			return processManager.steer(sessionId, text);
 		})
 	);
 
@@ -215,11 +552,30 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 		)
 	);
 
+	// A tab's transcript grew outside a turn (`/skills`, `/history` run for a Federation client):
+	// tell this host's clients to read the tab again, as a headless host does.
+	ipcMain.handle(
+		'process:broadcast-transcript-changed',
+		withIpcErrorLogging(
+			handlerOpts('broadcast-transcript-changed'),
+			async (sessionId: unknown, tabId: unknown) => {
+				if (typeof sessionId !== 'string' || typeof tabId !== 'string') return;
+				if (!sessionId || !tabId) return;
+				safeSend?.(TRANSCRIPT_CHANGED_CHANNEL, ...transcriptChangedArgs(sessionId, tabId));
+			}
+		)
+	);
+
 	// Send SIGINT to a process
 	ipcMain.handle(
 		'process:interrupt',
 		withIpcErrorLogging(handlerOpts('interrupt'), async (sessionId: string) => {
 			const processManager = requireProcessManager(getProcessManager);
+			if (
+				!processManager.get(sessionId) &&
+				(cancelPendingDesktopSpawns(sessionId) || cancelRelayConversationTurn(sessionId))
+			)
+				return true;
 			logger.info(`Interrupting process: ${sessionId}`, LOG_CONTEXT, { sessionId });
 			return processManager.interrupt(sessionId);
 		})
@@ -230,6 +586,11 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 		'process:kill',
 		withIpcErrorLogging(handlerOpts('kill'), async (sessionId: string) => {
 			const processManager = requireProcessManager(getProcessManager);
+			if (
+				!processManager.get(sessionId) &&
+				(cancelPendingDesktopSpawns(sessionId) || cancelRelayConversationTurn(sessionId))
+			)
+				return true;
 			logger.info(`Killing process: ${sessionId}`, LOG_CONTEXT, { sessionId });
 			// Detach any interactive replay listener. A user-initiated kill
 			// shouldn't trigger an API-mode replay even if it happens to exit 2.
@@ -239,6 +600,11 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 			return processManager.kill(sessionId);
 		})
 	);
+	ipcMain.handle('process:closeAgent', (_event, agentId: string) => {
+		const processManager = requireProcessManager(getProcessManager);
+		processManager.closeAgent(agentId);
+		return true;
+	});
 
 	// Resize PTY dimensions
 	ipcMain.handle(
@@ -275,6 +641,16 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 						maestroEnvVars: p.maestroEnvVars,
 						sshRemoteCommand: p.sshRemoteCommand,
 					};
+					// A stream-json provider's answer reaches the tab only when its turn ends: a confirmed
+					// quit reads it here so the cut turn keeps what it streamed (F-H6-4).
+					if (options?.includeUnsentAnswer && !p.resultEmitted && p.streamedText) {
+						entry.unsentAnswer = p.streamedText;
+					}
+					// A durable SSH turn the quit detaches keeps running on its remote and
+					// reattaches at the next launch (ProcessManager.kill): it is not cut.
+					if (options?.includeUnsentAnswer && p.detachDurableTurn && p.interrupted !== true) {
+						entry.outlivesQuit = true;
+					}
 					if (options?.includeChildProcesses !== false && p.isTerminal && p.pid) {
 						const children = await getChildProcesses(p.pid);
 						if (children.length > 0) {
@@ -284,6 +660,13 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 					return entry;
 				})
 			);
+
+			// Direct Host Relay runners do not spawn through ProcessManager. Include
+			// their authoritative registry so renderer reloads can restore Stop.
+			const managedIds = new Set(result.map((entry) => entry.sessionId));
+			for (const turn of getLiveRelayConversationTurns()) {
+				if (!managedIds.has(turn.sessionId)) result.push(turn);
+			}
 
 			// Append active Cue run processes if available
 			const cueProcesses = deps.getCueProcesses?.() ?? [];
@@ -307,6 +690,10 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 				});
 			}
 
+			// A renderer asking for the live turns has restored its tabs and can
+			// hear their output: durable SSH turns from the last run reattach once
+			// this answer, which shows their tabs busy, is built and on its way.
+			setImmediate(() => processManager.startRestoredDurableTurns());
 			return result;
 		})
 	);
@@ -467,16 +854,64 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 						remoteParts.push('exec "$SHELL" -l');
 						sshArgs.push(remoteParts.join(' && '));
 
-						return processManager.spawn({
-							sessionId: config.sessionId,
-							toolType: 'terminal',
-							cwd: os.homedir(),
-							command: await resolveSshPath(),
-							args: sshArgs,
-							shellEnvVars: mergedEnvVars,
-							cols: config.cols || 80,
-							rows: config.rows || 24,
-						});
+						// The terminal shows ssh's own error text; also tell the reachability
+						// tracker, so a host that dropped raises the same dialog as an agent.
+						const terminalSessionId = config.sessionId;
+						const remoteId = sshResult.config.id;
+						let dispose: (() => void) | undefined;
+						let settledSuccessfully = false;
+						try {
+							const command = await resolveSshPath();
+							const result = processManager.spawn({
+								sessionId: config.sessionId,
+								reuseTerminal: true,
+								toolType: 'terminal',
+								cwd: os.homedir(),
+								command,
+								args: sshArgs,
+								shellEnvVars: mergedEnvVars,
+								cols: config.cols || 80,
+								rows: config.rows || 24,
+							});
+							const ownedProcess = processManager.get(terminalSessionId);
+							const previous = sshTerminalExits.get(terminalSessionId);
+							if (previous && previous.process !== ownedProcess) previous.dispose();
+							// A reused process keeps its original host's observer. A new
+							// process must actually exist before we can observe its exit.
+							if (result.success && !result.attached && ownedProcess) {
+								let active = true;
+								const release = () => {
+									if (!active) return;
+									active = false;
+									processManager.off('exit', onTerminalExit);
+									if (sshTerminalExits.get(terminalSessionId)?.dispose === release) {
+										sshTerminalExits.delete(terminalSessionId);
+									}
+								};
+								const onTerminalExit = (exitedId: string, exitCode: number) => {
+									if (exitedId !== terminalSessionId || !active) return;
+									const current = processManager.get(terminalSessionId);
+									release();
+									// ExitHandler removes an exited process before emitting.
+									// A successor with this ID is not the captured terminal.
+									if (!current || current === ownedProcess) noteSshExit(remoteId, exitCode);
+								};
+								dispose = release;
+								sshTerminalExits.set(terminalSessionId, {
+									process: ownedProcess,
+									dispose: release,
+								});
+								processManager.on('exit', onTerminalExit);
+							}
+							const settled = await settleTerminalPid(processManager, terminalSessionId, result);
+							settledSuccessfully = settled.success;
+							return settled;
+						} finally {
+							if (!settledSuccessfully) dispose?.();
+							const current = sshTerminalExits.get(terminalSessionId);
+							if (current && current.process !== processManager.get(terminalSessionId))
+								current.dispose();
+						}
 					}
 					// SSH is enabled but the remote config was not found (deleted or disabled).
 					// Fail explicitly rather than silently falling through to a local terminal,
@@ -488,15 +923,19 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 					return { success: false, pid: 0 };
 				}
 
-				return processManager.spawnTerminalTab({
-					sessionId: config.sessionId,
-					cwd: config.cwd,
-					shell: shellToUse,
-					shellArgs: config.shellArgs || settingsStore.get('shellArgs', ''),
-					shellEnvVars: mergedEnvVars,
-					cols: config.cols || 80,
-					rows: config.rows || 24,
-				});
+				return settleTerminalPid(
+					processManager,
+					config.sessionId,
+					processManager.spawnTerminalTab({
+						sessionId: config.sessionId,
+						cwd: config.cwd,
+						shell: shellToUse,
+						shellArgs: config.shellArgs || settingsStore.get('shellArgs', ''),
+						shellEnvVars: mergedEnvVars,
+						cols: config.cols || 80,
+						rows: config.rows || 24,
+					})
+				);
 			}
 		)
 	);

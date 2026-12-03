@@ -1,6 +1,6 @@
 import { ipcMain } from 'electron';
 import { execFileNoThrow, execFileBufferNoThrow } from '../../../utils/execFile';
-import { execGit } from '../../../utils/remote-git';
+import { execGit, execGitReadOnly, isGitTimeout } from '../../../utils/remote-git';
 import { logger } from '../../../utils/logger';
 import { getSshRemoteById } from '../../../stores';
 import { withIpcErrorLogging, createIpcHandler } from '../../../utils/ipcHandler';
@@ -9,9 +9,10 @@ import {
 	countUncommittedChanges,
 	isImageFile,
 	getImageMimeType,
+	gitRefArgProblem,
 } from '../../../../shared/gitUtils';
 import { getRepoRootRemote } from '../../../utils/remote-git';
-import { LOG_CONTEXT, handlerOpts } from './shared';
+import { LOG_CONTEXT, handlerOpts, readOnlyGitReply } from './shared';
 
 /**
  * Register read-only Git IPC handlers: status, diff, isRepo, numstat, remote,
@@ -29,8 +30,13 @@ export function registerReadHandlers(): void {
 			async (cwd: string, sshRemoteId?: string, remoteCwd?: string) => {
 				const sshRemote = sshRemoteId ? getSshRemoteById(sshRemoteId) : undefined;
 				const effectiveRemoteCwd = sshRemote ? remoteCwd || cwd : undefined;
-				const result = await execGit(['status', '--porcelain'], cwd, sshRemote, effectiveRemoteCwd);
-				return { stdout: result.stdout, stderr: result.stderr };
+				const result = await execGitReadOnly(
+					['status', '--porcelain'],
+					cwd,
+					sshRemote,
+					effectiveRemoteCwd
+				);
+				return readOnlyGitReply(result);
 			}
 		)
 	);
@@ -40,7 +46,10 @@ export function registerReadHandlers(): void {
 		withIpcErrorLogging(
 			handlerOpts('diff'),
 			async (cwd: string, file?: string, sshRemoteId?: string, remoteCwd?: string) => {
-				const args = file ? ['diff', file] : ['diff'];
+				// `--` ends git's options, so the path stays a path even when it starts
+				// with `-`. Without it a bridge caller's `--output=<file>` made git write
+				// the diff to that file.
+				const args = file ? ['diff', '--', file] : ['diff'];
 				const sshRemote = sshRemoteId ? getSshRemoteById(sshRemoteId) : undefined;
 				const effectiveRemoteCwd = sshRemote ? remoteCwd || cwd : undefined;
 				const result = await execGit(args, cwd, sshRemote, effectiveRemoteCwd);
@@ -74,8 +83,13 @@ export function registerReadHandlers(): void {
 			async (cwd: string, sshRemoteId?: string, remoteCwd?: string) => {
 				const sshRemote = sshRemoteId ? getSshRemoteById(sshRemoteId) : undefined;
 				const effectiveRemoteCwd = sshRemote ? remoteCwd || cwd : undefined;
-				const result = await execGit(['diff', '--numstat'], cwd, sshRemote, effectiveRemoteCwd);
-				return { stdout: result.stdout, stderr: result.stderr };
+				const result = await execGitReadOnly(
+					['diff', '--numstat'],
+					cwd,
+					sshRemote,
+					effectiveRemoteCwd
+				);
+				return readOnlyGitReply(result);
 			}
 		)
 	);
@@ -106,17 +120,23 @@ export function registerReadHandlers(): void {
 				const sshRemote = sshRemoteId ? getSshRemoteById(sshRemoteId) : undefined;
 				const effectiveRemoteCwd = sshRemote ? remoteCwd || cwd : undefined;
 				// Get comprehensive git info in a single call
-				const [branchResult, remoteResult, statusResult, behindAheadResult] = await Promise.all([
-					execGit(['rev-parse', '--abbrev-ref', 'HEAD'], cwd, sshRemote, effectiveRemoteCwd),
-					execGit(['remote', 'get-url', 'origin'], cwd, sshRemote, effectiveRemoteCwd),
-					execGit(['status', '--porcelain'], cwd, sshRemote, effectiveRemoteCwd),
-					execGit(
+				const results = await Promise.all([
+					execGitReadOnly(
+						['rev-parse', '--abbrev-ref', 'HEAD'],
+						cwd,
+						sshRemote,
+						effectiveRemoteCwd
+					),
+					execGitReadOnly(['remote', 'get-url', 'origin'], cwd, sshRemote, effectiveRemoteCwd),
+					execGitReadOnly(['status', '--porcelain'], cwd, sshRemote, effectiveRemoteCwd),
+					execGitReadOnly(
 						['rev-list', '--left-right', '--count', '@{upstream}...HEAD'],
 						cwd,
 						sshRemote,
 						effectiveRemoteCwd
 					),
 				]);
+				const [branchResult, remoteResult, statusResult, behindAheadResult] = results;
 
 				// Use shared parsing functions for behind/ahead and uncommitted changes
 				const { behind, ahead } =
@@ -125,13 +145,16 @@ export function registerReadHandlers(): void {
 						: { behind: 0, ahead: 0 };
 				const uncommittedChanges = countUncommittedChanges(statusResult.stdout);
 
-				return {
+				const info = {
 					branch: branchResult.stdout.trim(),
 					remote: remoteResult.stdout.trim(),
 					behind,
 					ahead,
 					uncommittedChanges,
 				};
+				// Any query that did not answer leaves its field at an empty/zero
+				// placeholder, which must not be read as a real value.
+				return results.some(isGitTimeout) ? { ...info, timedOut: true } : info;
 			}
 		)
 	);
@@ -286,6 +309,8 @@ export function registerReadHandlers(): void {
 		withIpcErrorLogging(
 			handlerOpts('show'),
 			async (cwd: string, hash: string, sshRemoteId?: string, remoteCwd?: string) => {
+				const refProblem = gitRefArgProblem(hash, 'revision');
+				if (refProblem) return { stdout: '', stderr: refProblem };
 				const sshRemote = sshRemoteId ? getSshRemoteById(sshRemoteId) : undefined;
 				const effectiveRemoteCwd = sshRemote ? remoteCwd || cwd : undefined;
 				// Get the full diff for a specific commit
@@ -307,6 +332,10 @@ export function registerReadHandlers(): void {
 		withIpcErrorLogging(
 			handlerOpts('showFile'),
 			async (cwd: string, ref: string, filePath: string) => {
+				// The ref leads the `<ref>:<path>` argument, so a ref that starts with
+				// `-` would turn the whole argument into a git option.
+				const refProblem = gitRefArgProblem(ref, 'ref');
+				if (refProblem) return { error: refProblem };
 				// Use git show to get file content at specific ref
 				// We need to handle binary files differently
 				const ext = filePath.split('.').pop()?.toLowerCase() || '';

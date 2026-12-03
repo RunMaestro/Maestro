@@ -12,7 +12,8 @@
  */
 
 import type { BatchRunState, AgentError, PlaybookStatus } from '../../types';
-import type { GoalExitReason } from '../../../shared/goalDriven/types';
+import type { GoalExitReason, GoalLoopStats } from '../../../shared/goalDriven/types';
+import type { AutoRunPendingDelegation } from '../../../shared/autoRunDelegation';
 import {
 	transition,
 	canTransition,
@@ -166,6 +167,8 @@ export interface StartBatchPayload {
 	completedTasksAcrossAllDocs?: number;
 	loopEnabled: boolean;
 	maxLoops?: number | null;
+	/** Loop pass to start on. Absent (0) except when resuming after a restart. */
+	loopIteration?: number;
 	folderPath: string;
 	worktreeActive: boolean;
 	worktreePath?: string;
@@ -206,7 +209,10 @@ export interface UpdateProgressPayload {
 	goalProgress?: number;
 	goalRationale?: string;
 	goalIteration?: number;
+	goalLoops?: GoalLoopStats;
 	goalExitReason?: GoalExitReason;
+	// Delegated work the run is waiting on (both modes). `[]` clears it.
+	pendingDelegations?: AutoRunPendingDelegation[];
 }
 
 /**
@@ -283,9 +289,10 @@ export function batchReducer(state: BatchState, action: BatchAction): BatchState
 					currentDocTasksCompleted: 0,
 					totalTasksAcrossAllDocs: payload.totalTasksAcrossAllDocs,
 					completedTasksAcrossAllDocs: payload.completedTasksAcrossAllDocs ?? 0,
+					initialCompletedTasks: payload.completedTasksAcrossAllDocs ?? 0,
 					// Loop mode
 					loopEnabled: payload.loopEnabled,
-					loopIteration: 0,
+					loopIteration: payload.loopIteration ?? 0,
 					maxLoops: payload.maxLoops,
 					// Folder path
 					folderPath: payload.folderPath,
@@ -383,7 +390,11 @@ export function batchReducer(state: BatchState, action: BatchAction): BatchState
 					...(payload.goalProgress !== undefined && { goalProgress: payload.goalProgress }),
 					...(payload.goalRationale !== undefined && { goalRationale: payload.goalRationale }),
 					...(payload.goalIteration !== undefined && { goalIteration: payload.goalIteration }),
+					...(payload.goalLoops !== undefined && { goalLoops: payload.goalLoops }),
 					...(payload.goalExitReason !== undefined && { goalExitReason: payload.goalExitReason }),
+					...(payload.pendingDelegations !== undefined && {
+						pendingDelegations: payload.pendingDelegations,
+					}),
 				},
 			};
 		}

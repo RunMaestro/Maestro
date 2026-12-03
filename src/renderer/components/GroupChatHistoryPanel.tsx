@@ -22,6 +22,9 @@ import { useGroupChatStore, viewPrefsFor } from '../stores/groupChatStore';
 import { formatTimestamp } from '../../shared/formatters';
 import { useListNavigation, useScrollIntoView } from '../hooks';
 import { CUE_COLOR, tintedPillColors } from './History/historyConstants';
+import { elevatedSurfaceStyle } from '../utils/elevatedSurface';
+import { isImeComposing } from '../utils/ime';
+import { historySummaryPreview } from '../../shared/history';
 
 // Lookback period options for the activity graph
 type LookbackPeriod = {
@@ -241,7 +244,7 @@ function GroupChatActivityGraph({
 			{contextMenu && (
 				<div
 					ref={contextMenuRef}
-					className="fixed z-50 py-1 rounded border shadow-lg"
+					className="fixed z-50 py-1 rounded"
 					style={{
 						left: contextMenuPos.left,
 						top: contextMenuPos.top,
@@ -250,8 +253,7 @@ function GroupChatActivityGraph({
 						maxHeight: contextMenuPos.maxHeight,
 						overflowY: 'auto',
 						opacity: contextMenuPos.ready ? 1 : 0,
-						backgroundColor: theme.colors.bgSidebar,
-						borderColor: theme.colors.border,
+						...elevatedSurfaceStyle(theme),
 						minWidth: '120px',
 					}}
 				>
@@ -287,8 +289,7 @@ function GroupChatActivityGraph({
 				<div
 					className="absolute top-full mt-1 px-2 py-1.5 rounded text-2xs font-mono whitespace-nowrap z-20 pointer-events-none"
 					style={{
-						backgroundColor: theme.colors.bgSidebar,
-						border: `1px solid ${theme.colors.border}`,
+						...elevatedSurfaceStyle(theme),
 						color: theme.colors.textMain,
 						left: `${(hoveredIndex / (bucketCount - 1)) * 100}%`,
 						transform:
@@ -773,7 +774,7 @@ export function GroupChatHistoryPanel({
 						value={searchFilter}
 						onChange={(e) => setSearchFilter(e.target.value)}
 						onKeyDown={(e) => {
-							if (e.key === 'Escape') {
+							if (e.key === 'Escape' && !isImeComposing(e)) {
 								setSearchFilterOpen(false);
 								setSearchFilter('');
 								panelRef.current?.focus();
@@ -891,7 +892,7 @@ export function GroupChatHistoryPanel({
 
 								{/* Summary - strip markdown for clean display */}
 								<p className="text-xs leading-relaxed" style={{ color: theme.colors.textMain }}>
-									{stripMarkdown(entry.summary)}
+									{stripMarkdown(historySummaryPreview(entry.summary))}
 								</p>
 
 								{/* Footer with cost */}

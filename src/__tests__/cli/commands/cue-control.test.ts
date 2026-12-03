@@ -1,7 +1,9 @@
 /**
  * @file cue-control.test.ts
  * @description Tests for `cue enable|disable|activity`: name resolution
- * (refusing an ambiguous name), the toggle message, and error-frame handling.
+ * (refusing an ambiguous name), the toggle message, error-frame handling, and
+ * `activity`'s read of `cue.db` when the desktop app is not running, and both
+ * beside a headless host that cannot answer for Cue.
  */
 
 import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
@@ -13,6 +15,19 @@ vi.mock('../../../cli/services/maestro-client', async (importOriginal) => ({
 vi.mock('../../../cli/services/storage', () => ({
 	resolveAgentId: vi.fn((id: string) => id),
 	readActiveAgentId: vi.fn(),
+	readSessions: vi.fn(() => [{ id: 'a1', name: 'One' }]),
+}));
+vi.mock('../../../main/cue/cue-db', () => ({
+	readRecentCueEventsReadOnly: vi.fn(),
+	initCueDb: vi.fn(),
+}));
+// The real reader would read the developer's own agents and cue.yaml files.
+vi.mock('../../../cli/commands/cue-list', () => ({
+	readCueSubscriptionsFromDisk: vi.fn(() => []),
+}));
+// The real lock would read the developer's own data directory.
+vi.mock('../../../main/cue/cue-engine-lock', () => ({
+	readCueEngineLock: vi.fn(() => null),
 }));
 
 import {
@@ -21,7 +36,19 @@ import {
 	cueEnable,
 	resolveSubscription,
 } from '../../../cli/commands/cue-control';
-import { withMaestroClient } from '../../../cli/services/maestro-client';
+import {
+	CommandTimeoutError,
+	UnsupportedCommandError,
+	withMaestroClient,
+} from '../../../cli/services/maestro-client';
+import { readCueSubscriptionsFromDisk } from '../../../cli/commands/cue-list';
+import { ExitCode } from '../../../cli/exit-codes';
+import { MaestroNotRunningError } from '../../../cli/services/maestro-not-running';
+import { SqliteUnavailableError } from '../../../cli/utils/native-sqlite';
+import { initCueDb, readRecentCueEventsReadOnly } from '../../../main/cue/cue-db';
+import type { CueEventRecord } from '../../../main/cue/cue-db';
+import { readCueEngineLock } from '../../../main/cue/cue-engine-lock';
+import { resolveCliPath } from '../../../cli/utils/parse';
 
 const subs = [
 	{
@@ -123,5 +150,424 @@ describe('cue enable/disable/activity', () => {
 		const sent = mockBridge({});
 		await expect(cueActivity({ limit: 'lots' })).rejects.toThrow('__exit__');
 		expect(sent).toHaveLength(0);
+	});
+
+	describe('activity when the desktop app is not running', () => {
+		const at = (seconds: number) => Date.parse('2026-05-11T07:00:00.000Z') + seconds * 1000;
+		/** Rows as `getRecentCueEvents` returns them: newest first. */
+		const records = [
+			{ id: 'r4', sessionId: 'a2', status: 'completed', createdAt: at(4), completedAt: at(5) },
+			{ id: 'r3', sessionId: 'a1', status: 'stopped', createdAt: at(3), completedAt: at(4) },
+			{ id: 'r2', sessionId: 'a1', status: 'timeout', createdAt: at(2), completedAt: at(3) },
+			{ id: 'r1', sessionId: 'a1', status: 'running', createdAt: at(1), completedAt: null },
+		].map(
+			(r) =>
+				({
+					...r,
+					type: 'time.scheduled',
+					triggerName: 't',
+					subscriptionName: `sub-${r.id}`,
+					payload: null,
+				}) as CueEventRecord
+		);
+
+		function appNotRunning() {
+			vi.mocked(withMaestroClient).mockRejectedValue(
+				new MaestroNotRunningError('no-discovery-file')
+			);
+		}
+
+		function printed(): string {
+			return vi
+				.mocked(console.log)
+				.mock.calls.map((c) => String(c[0]))
+				.join('\n');
+		}
+
+		it('reads cue.db read-only, newest first, filtered before the limit', async () => {
+			appNotRunning();
+			vi.mocked(readRecentCueEventsReadOnly).mockReturnValue({
+				ok: true,
+				records,
+				source: 'snapshot',
+			});
+
+			await cueActivity({ agent: 'a1', limit: '2', json: true });
+
+			expect(readRecentCueEventsReadOnly).toHaveBeenCalledWith(1000);
+			expect(initCueDb).not.toHaveBeenCalled();
+			const entries = JSON.parse(printed());
+			expect(entries.map((e: { id: string }) => e.id)).toEqual(['r3', 'r2']);
+			expect(entries[0]).toEqual({
+				id: 'r3',
+				subscriptionId: 'a1::sub-r3::sub-r3',
+				subscriptionName: 'sub-r3',
+				eventType: 'time.scheduled',
+				sessionId: 'a1',
+				timestamp: at(3),
+				status: 'failed',
+				duration: 1000,
+			});
+			expect(exitSpy).not.toHaveBeenCalled();
+		});
+
+		it('prints the same lines as the app, with a note on stderr', async () => {
+			appNotRunning();
+			vi.mocked(readRecentCueEventsReadOnly).mockReturnValue({
+				ok: true,
+				records,
+				source: 'live',
+			});
+
+			await cueActivity({});
+
+			const lines = vi.mocked(console.log).mock.calls.map((c) => String(c[0]));
+			expect(lines).toHaveLength(4);
+			expect(lines[0]).toContain('completed  sub-r4  [time.scheduled]  1.0s');
+			// An orphaned running row is reported as failed, as the app does.
+			expect(lines[3]).toContain('failed     sub-r1  [time.scheduled]  0.0s');
+			expect(console.error).toHaveBeenCalledWith(expect.stringContaining('Read from cue.db'));
+		});
+
+		describe('a row still marked running', () => {
+			function liveEngine() {
+				vi.mocked(readCueEngineLock).mockReturnValueOnce({
+					pid: 4242,
+					mode: 'standalone',
+					startedAt: new Date(at(0)).toISOString(),
+				});
+			}
+
+			it('stays running beside a live engine, with no duration in --json', async () => {
+				appNotRunning();
+				liveEngine();
+				vi.mocked(readRecentCueEventsReadOnly).mockReturnValue({
+					ok: true,
+					records,
+					source: 'live',
+				});
+
+				await cueActivity({ json: true });
+
+				const r1 = JSON.parse(printed()).find((e: { id: string }) => e.id === 'r1');
+				expect(r1).toEqual({
+					id: 'r1',
+					subscriptionId: 'a1::sub-r1::sub-r1',
+					subscriptionName: 'sub-r1',
+					eventType: 'time.scheduled',
+					sessionId: 'a1',
+					timestamp: at(1),
+					status: 'running',
+				});
+			});
+
+			it('prints how long it has run so far beside a live engine', async () => {
+				appNotRunning();
+				liveEngine();
+				vi.mocked(readRecentCueEventsReadOnly).mockReturnValue({
+					ok: true,
+					records,
+					source: 'live',
+				});
+				vi.spyOn(Date, 'now').mockReturnValue(at(13.5));
+
+				await cueActivity({});
+
+				const lines = vi.mocked(console.log).mock.calls.map((c) => String(c[0]));
+				expect(lines[3]).toContain('running    sub-r1  [time.scheduled]  12.5s so far');
+			});
+
+			it('reads as failed with no live engine, even when the sidecars are there', async () => {
+				appNotRunning();
+				vi.mocked(readRecentCueEventsReadOnly).mockReturnValue({
+					ok: true,
+					records,
+					source: 'live',
+				});
+
+				await cueActivity({ json: true });
+
+				const r1 = JSON.parse(printed()).find((e: { id: string }) => e.id === 'r1');
+				expect(r1).toMatchObject({ status: 'failed', duration: 0 });
+			});
+
+			it('reads the lock before the database', async () => {
+				appNotRunning();
+				vi.mocked(readRecentCueEventsReadOnly).mockReturnValue({
+					ok: true,
+					records,
+					source: 'live',
+				});
+
+				await cueActivity({ json: true });
+
+				const lockCall = vi.mocked(readCueEngineLock).mock.invocationCallOrder.at(-1)!;
+				const dbCall = vi.mocked(readRecentCueEventsReadOnly).mock.invocationCallOrder.at(-1)!;
+				expect(lockCall).toBeLessThan(dbCall);
+			});
+		});
+
+		it('fails non-zero with the reason when cue.db cannot be read', async () => {
+			appNotRunning();
+			vi.mocked(readRecentCueEventsReadOnly).mockReturnValue({
+				ok: false,
+				reason: '/data/cue.db does not exist',
+			});
+
+			await expect(cueActivity({ json: true })).rejects.toThrow('__exit__');
+			expect(exitSpy).toHaveBeenCalledWith(1);
+			expect(JSON.parse(printed())).toEqual({
+				success: false,
+				error:
+					'Neither the desktop app nor `maestro-cli host` is running, and Cue run history could not be read: /data/cue.db does not exist',
+			});
+		});
+
+		it('fails non-zero with the loader message when SQLite is unavailable', async () => {
+			appNotRunning();
+			vi.mocked(readRecentCueEventsReadOnly).mockImplementation(() => {
+				throw new SqliteUnavailableError('better-sqlite3 cannot load here', []);
+			});
+
+			await expect(cueActivity({})).rejects.toThrow('__exit__');
+			expect(exitSpy).toHaveBeenCalledWith(1);
+			expect(console.error).toHaveBeenCalledWith(
+				expect.stringContaining('better-sqlite3 cannot load here')
+			);
+		});
+
+		it('does not fall back on any other bridge failure', async () => {
+			vi.mocked(withMaestroClient).mockRejectedValue(new CommandTimeoutError('cue_activity'));
+
+			await expect(cueActivity({})).rejects.toThrow('__exit__');
+			expect(readRecentCueEventsReadOnly).not.toHaveBeenCalled();
+		});
+
+		it('points the read at --data-dir, as the cue engine verbs do', async () => {
+			const saved = process.env.MAESTRO_USER_DATA;
+			appNotRunning();
+			vi.mocked(readRecentCueEventsReadOnly).mockImplementation(() => {
+				// The reader resolves cue.db from MAESTRO_USER_DATA when given no path.
+				// The flag is resolved like any CLI path, so Windows adds a drive letter.
+				expect(process.env.MAESTRO_USER_DATA).toBe(resolveCliPath('/var/lib/maestro/data'));
+				return { ok: true, records: [], source: 'snapshot' };
+			});
+			// The engine lock resolves from the same variable, so "is an engine
+			// live?" is asked of the directory whose cue.db is read.
+			vi.mocked(readCueEngineLock).mockImplementationOnce((dataDir?: string) => {
+				expect(dataDir).toBeUndefined();
+				expect(process.env.MAESTRO_USER_DATA).toBe(resolveCliPath('/var/lib/maestro/data'));
+				return null;
+			});
+			try {
+				await cueActivity({ dataDir: '/var/lib/maestro/data' });
+				expect(readRecentCueEventsReadOnly).toHaveBeenCalledTimes(1);
+				expect(readCueEngineLock).toHaveBeenCalledTimes(1);
+			} finally {
+				if (saved === undefined) delete process.env.MAESTRO_USER_DATA;
+				else process.env.MAESTRO_USER_DATA = saved;
+			}
+		});
+
+		it('does not read cue.db when the app answers', async () => {
+			mockBridge({ get_cue_activity: { type: 'cue_activity', entries: [] } });
+
+			await cueActivity({});
+
+			expect(readRecentCueEventsReadOnly).not.toHaveBeenCalled();
+			expect(printed()).toBe('No Cue activity.');
+		});
+	});
+
+	describe('beside a headless host (`maestro-cli host`)', () => {
+		const at = (seconds: number) => Date.parse('2026-10-19T07:00:00.000Z') + seconds * 1000;
+		const records = [
+			{ id: 'h3', sessionId: 'a2', status: 'completed', createdAt: at(3), completedAt: at(4) },
+			{ id: 'h2', sessionId: 'a1', status: 'running', createdAt: at(2), completedAt: null },
+			{ id: 'h1', sessionId: 'a1', status: 'completed', createdAt: at(1), completedAt: at(2) },
+		].map(
+			(r) =>
+				({
+					...r,
+					type: 'time.heartbeat',
+					triggerName: 't',
+					subscriptionName: `sub-${r.id}`,
+					payload: null,
+				}) as CueEventRecord
+		);
+
+		/** A bridge whose peer echoes `unanswered` (as a host does) and answers the rest from `responses`. */
+		function hostBridge(
+			unanswered: string[],
+			responses: Record<string, unknown> = {},
+			peer: 'host' | 'old-desktop' = 'host'
+		) {
+			const hostKind = peer === 'host' ? 'headless' : undefined;
+			const sent: Record<string, unknown>[] = [];
+			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+				action({
+					sendCommand: vi.fn().mockImplementation((payload: Record<string, unknown>) => {
+						sent.push(payload);
+						const type = payload.type as string;
+						if (unanswered.includes(type)) {
+							return Promise.reject(new UnsupportedCommandError(type, hostKind));
+						}
+						return Promise.resolve(responses[type]);
+					}),
+				} as never)
+			);
+			return sent;
+		}
+
+		function printed(): string {
+			return vi
+				.mocked(console.log)
+				.mock.calls.map((c) => String(c[0]))
+				.join('\n');
+		}
+
+		it("shows the host's own answer when its engine is running, without reading cue.db", async () => {
+			const entry = {
+				id: 'live',
+				subscriptionId: 'a1::p::beat',
+				subscriptionName: 'beat',
+				eventType: 'time.heartbeat',
+				sessionId: 'a1',
+				timestamp: at(9),
+				status: 'completed',
+				result: 'run output',
+				duration: 1500,
+			};
+			const sent = hostBridge([], { get_cue_activity: { type: 'cue_activity', entries: [entry] } });
+
+			await cueActivity({ agent: 'a1', limit: '3', json: true });
+
+			expect(sent).toEqual([{ type: 'get_cue_activity', sessionId: 'a1', limit: 3 }]);
+			expect(JSON.parse(printed())).toEqual([entry]);
+			expect(readRecentCueEventsReadOnly).not.toHaveBeenCalled();
+			expect(console.error).not.toHaveBeenCalled();
+		});
+
+		it('reads cue.db when the host cannot answer, filtered and limited, with a note naming the host', async () => {
+			hostBridge(['get_cue_activity']);
+			vi.mocked(readRecentCueEventsReadOnly).mockReturnValue({
+				ok: true,
+				records,
+				source: 'snapshot',
+			});
+
+			await cueActivity({ agent: 'a1', limit: '1' });
+
+			expect(readRecentCueEventsReadOnly).toHaveBeenCalledWith(1000);
+			const lines = vi.mocked(console.log).mock.calls.map((c) => String(c[0]));
+			expect(lines).toHaveLength(1);
+			expect(lines[0]).toContain('sub-h2');
+			expect(console.error).toHaveBeenCalledWith(
+				'Read from cue.db: the headless host (`maestro-cli host`) is not running Cue here, or is an older build that cannot answer, so run output is not included.'
+			);
+			expect(exitSpy).not.toHaveBeenCalled();
+		});
+
+		it('keeps a run in flight as running when another engine holds the Cue lock (host Cue `held`)', async () => {
+			hostBridge(['get_cue_activity']);
+			vi.mocked(readCueEngineLock).mockReturnValueOnce({
+				pid: 4242,
+				mode: 'standalone',
+			} as never);
+			vi.mocked(readRecentCueEventsReadOnly).mockReturnValue({
+				ok: true,
+				records,
+				source: 'live',
+			});
+
+			await cueActivity({ json: true });
+
+			const entries = JSON.parse(printed());
+			expect(entries.map((e: { id: string; status: string }) => [e.id, e.status])).toEqual([
+				['h3', 'completed'],
+				['h2', 'running'],
+				['h1', 'completed'],
+			]);
+			// --json stays parseable: the note is for people only.
+			expect(console.error).not.toHaveBeenCalled();
+		});
+
+		it('reads an orphaned run as failed when no engine holds the lock (host Cue `disabled` or `failed`)', async () => {
+			hostBridge(['get_cue_activity']);
+			vi.mocked(readRecentCueEventsReadOnly).mockReturnValue({
+				ok: true,
+				records,
+				source: 'snapshot',
+			});
+
+			await cueActivity({ json: true });
+
+			const statuses = JSON.parse(printed()).map((e: { status: string }) => e.status);
+			expect(statuses).toEqual(['completed', 'failed', 'completed']);
+		});
+
+		it('still fails with the restart hint, and reads nothing, when an old DESKTOP build echoes', async () => {
+			hostBridge(['get_cue_activity'], {}, 'old-desktop');
+
+			await expect(cueActivity({})).rejects.toThrow('__exit__');
+
+			expect(exitSpy).toHaveBeenCalledWith(ExitCode.Unsupported);
+			expect(console.error).toHaveBeenCalledWith(expect.stringContaining('rebuild and restart'));
+			expect(readRecentCueEventsReadOnly).not.toHaveBeenCalled();
+		});
+
+		it('still fails on a timeout from the host, and reads nothing', async () => {
+			vi.mocked(withMaestroClient).mockRejectedValue(new CommandTimeoutError('cue_activity'));
+
+			await expect(cueActivity({ json: true })).rejects.toThrow('__exit__');
+
+			expect(exitSpy).toHaveBeenCalledWith(ExitCode.Timeout);
+			expect(readRecentCueEventsReadOnly).not.toHaveBeenCalled();
+		});
+
+		it("enable resolves the name from cue.yaml and reports the host's refusal when it is not running Cue", async () => {
+			vi.mocked(readCueSubscriptionsFromDisk).mockReturnValue(subs as never);
+			const refusal =
+				'This host does not run Cue: a standalone Cue engine (pid 4242) holds the Cue lock for this data directory.';
+			const sent = hostBridge(['get_cue_subscriptions'], {
+				toggle_cue_subscription: { type: 'error', message: refusal },
+			});
+
+			await expect(cueEnable('on-pr', { json: true })).rejects.toThrow('__exit__');
+
+			expect(sent[1]).toEqual({
+				type: 'toggle_cue_subscription',
+				subscriptionId: 'a1::p::on-pr',
+				enabled: true,
+			});
+			expect(exitSpy).toHaveBeenCalledWith(1);
+			expect(JSON.parse(printed())).toEqual({ success: false, error: refusal });
+		});
+
+		it('enable goes through when the host runs Cue and answers both messages', async () => {
+			const sent = hostBridge([], {
+				get_cue_subscriptions: { type: 'cue_subscriptions', subscriptions: subs },
+				toggle_cue_subscription: { type: 'toggle_cue_subscription_result', success: true },
+			});
+
+			await cueDisable('on-pr', {});
+
+			expect(sent[1]).toEqual({
+				type: 'toggle_cue_subscription',
+				subscriptionId: 'a1::p::on-pr',
+				enabled: false,
+			});
+			expect(readCueSubscriptionsFromDisk).not.toHaveBeenCalled();
+			expect(exitSpy).not.toHaveBeenCalled();
+		});
+
+		it('enable does not resolve from disk when an old desktop build echoes the list', async () => {
+			hostBridge(['get_cue_subscriptions'], {}, 'old-desktop');
+
+			await expect(cueEnable('on-pr', {})).rejects.toThrow('__exit__');
+
+			expect(exitSpy).toHaveBeenCalledWith(ExitCode.Unsupported);
+			expect(readCueSubscriptionsFromDisk).not.toHaveBeenCalled();
+		});
 	});
 });

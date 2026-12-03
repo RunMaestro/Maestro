@@ -10,6 +10,10 @@
  * `window.maestro.windows.*`, debounced. Panel collapse is therefore per-window,
  * not a single global setting shared across windows.
  *
+ * A web-desktop client has no native window of its own. Its panel navigation
+ * stays client-local: it neither hydrates from the host window nor persists
+ * changes to it. Host window state must not overwrite the client's view.
+ *
  * Mapping: a collapsed panel is "not open", so
  * `leftPanelCollapsed = !leftSidebarOpen` and `rightPanelCollapsed =
  * !rightPanelOpen`. The left sidebar's third "hidden" state has no slot in the
@@ -22,6 +26,7 @@
 import { useEffect, useRef } from 'react';
 import type { WindowPanelState } from '../../../shared/window-types';
 import { useUIStore } from '../../stores/uiStore';
+import { isWebDesktop } from '../../utils/runtimeContext';
 import { useDebouncedCallback } from '../utils/useThrottle';
 
 /**
@@ -59,6 +64,7 @@ export function useWindowState(): void {
 	// Hydrate the global panel state from this window's persisted per-window state
 	// on mount. `cancelled` guards against applying a late resolve after unmount.
 	useEffect(() => {
+		if (isWebDesktop()) return;
 		let cancelled = false;
 		void (async () => {
 			const state = await window.maestro?.windows?.getState?.();
@@ -82,7 +88,7 @@ export function useWindowState(): void {
 	// equality check skips the no-op write that hydration's own state update would
 	// otherwise trigger, so only genuine user toggles reach the main process.
 	useEffect(() => {
-		if (!hydratedRef.current) return;
+		if (!hydratedRef.current || isWebDesktop()) return;
 		const next: WindowPanelState = {
 			leftPanelCollapsed: !leftSidebarOpen,
 			rightPanelCollapsed: !rightPanelOpen,

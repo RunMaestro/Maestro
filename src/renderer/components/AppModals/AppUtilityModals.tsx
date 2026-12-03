@@ -1,4 +1,4 @@
-import { lazy, Suspense, memo, useCallback } from 'react';
+import { lazy, Suspense, memo, useCallback, useMemo } from 'react';
 import type React from 'react';
 import type {
 	Theme,
@@ -11,6 +11,7 @@ import type {
 	BatchRunConfig,
 	SnoozeContent,
 	ThinkingMode,
+	ModalSaveOutcome,
 	QueuedItemEditPatch,
 } from '../../types';
 import type { FileNode } from '../../types/fileTree';
@@ -20,6 +21,8 @@ import type { FlatFileItem } from '../FileSearchModal';
 
 // Modal store (for reading per-modal data passed by callers)
 import { useModalStore, selectModalData, selectModalOpen } from '../../stores/modalStore';
+import { useSettingsStore } from '../../stores/settingsStore';
+import { filterLiveAgents } from '../../../shared/agentVisibility';
 import type { GitLogModalData } from '../../stores/modalStore';
 
 // Utility Modal Components
@@ -31,11 +34,15 @@ import type { CrossTabSearchJumpTarget } from '../CrossTabSearchModal';
 import { SnoozeTabModal } from '../SnoozeTabModal';
 import { ModelEffortModal } from '../ModelEffortModal';
 import { SnoozedTabsModal } from '../SnoozedTabsModal';
+import { PromptLinksModal } from '../PromptLinks/PromptLinksModal';
+import { promptLinksAvailable } from '../../services/promptLinks';
 import { snoozeTabWithMirror } from '../../services/snoozeActions';
+import { canReceiveReview } from '../../services/reviewDelivery';
 import { PromptComposerModal } from '../PromptComposerModal';
 import { ExecutionQueueBrowser } from '../ExecutionQueueBrowser';
 import { BatchRunnerModal } from '../BatchRunnerModal';
 import { AutoRunSetupModal } from '../AutoRun/AutoRunSetupModal';
+import { pathPickerRemoteId } from '../../services/pathPicker';
 import { LightboxModal } from '../LightboxModal';
 
 // Lazy-loaded heavy modals (rarely used, loaded on-demand)
@@ -109,6 +116,7 @@ export interface AppUtilityModalsProps {
 	onCloseOtherTabs?: (pivotTabId?: string) => void;
 	onCloseTabsLeft?: (pivotTabId?: string) => void;
 	onCloseTabsRight?: (pivotTabId?: string) => void;
+	onCloseTabGroup?: (groupId: string) => void;
 	setPlaygroundOpen?: (open: boolean) => void;
 	onRefreshGitFileState: () => Promise<void>;
 	onDebugReleaseQueuedItem: () => void;
@@ -295,8 +303,13 @@ export interface AppUtilityModalsProps {
 	onSwitchQueueSession: (sessionId: string, tabId?: string) => void;
 	onReorderQueueItems: (sessionId: string, fromIndex: number, toIndex: number) => void;
 	onTogglePauseQueueItem: (sessionId: string, itemId: string) => void;
-	onEditQueueItem: (sessionId: string, itemId: string, patch: QueuedItemEditPatch) => void;
+	onEditQueueItem: (
+		sessionId: string,
+		itemId: string,
+		patch: QueuedItemEditPatch
+	) => Promise<ModalSaveOutcome>;
 	onForceSendQueueItem: (sessionId: string, itemId: string) => void;
+	onMergeQueueItem: (sessionId: string, itemId: string) => void;
 	// New tab creation (for QuickActionsModal)
 	onQuickActionsNewTab?: () => void;
 	onQuickActionsNewFileTab?: () => void;
@@ -380,6 +393,7 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 	onCloseOtherTabs,
 	onCloseTabsLeft,
 	onCloseTabsRight,
+	onCloseTabGroup,
 	setPlaygroundOpen,
 	onRefreshGitFileState,
 	onDebugReleaseQueuedItem,
@@ -523,6 +537,7 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 	onTogglePauseQueueItem,
 	onEditQueueItem,
 	onForceSendQueueItem,
+	onMergeQueueItem,
 	// New tab creation (for QuickActionsModal)
 	onQuickActionsNewTab,
 	onQuickActionsNewFileTab,
@@ -533,6 +548,13 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 	onNavBack,
 	onNavForward,
 }: AppUtilityModalsProps) {
+	// Live agents only: a dormant Pianola (flag off) is not offered as a prompt
+	// target and its queue is not browsed.
+	const pianolaEnabled = useSettingsStore((s) => s.encoreFeatures.pianola);
+	const liveSessions = useMemo(
+		() => filterLiveAgents(sessions, { pianola: pianolaEnabled }),
+		[sessions, pianolaEnabled]
+	);
 	// Read per-modal data from the modal store for modals that support it.
 	// `presetDocuments` is set by the inline wizard's "Start Auto Run" button so
 	// the BatchRunnerModal opens with all freshly generated docs pre-selected.
@@ -553,6 +575,17 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 		[]
 	);
 	const closeSnoozeTab = useCallback(() => useModalStore.getState().closeModal('snoozeTab'), []);
+	// Prompt Links window. Rendered only while its Encore Feature is on, so
+	// turning the feature off with the window open also closes it.
+	const promptLinksOpen = useModalStore(selectModalOpen('promptLinks'));
+	const promptLinksData = useModalStore(selectModalData('promptLinks'));
+	const promptLinksEnabled = useSettingsStore((s) =>
+		promptLinksAvailable(s.encoreFeatures.promptLinks)
+	);
+	const closePromptLinks = useCallback(
+		() => useModalStore.getState().closeModal('promptLinks'),
+		[]
+	);
 	const closeSnoozedTabs = useCallback(
 		() => useModalStore.getState().closeModal('snoozedTabs'),
 		[]
@@ -622,6 +655,7 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 					onCloseOtherTabs={onCloseOtherTabs}
 					onCloseTabsLeft={onCloseTabsLeft}
 					onCloseTabsRight={onCloseTabsRight}
+					onCloseTabGroup={onCloseTabGroup}
 					setPlaygroundOpen={setPlaygroundOpen}
 					onRefreshGitFileState={onRefreshGitFileState}
 					onDebugReleaseQueuedItem={onDebugReleaseQueuedItem}
@@ -712,6 +746,10 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 						// Falls back to the active agent, matching the cwd fallback
 						// above: the header names whichever agent's repo is on screen.
 						sessionId={gitDiffSessionId ?? activeSession?.id}
+						// Line comments go back to that same agent as one review.
+						enableReview={canReceiveReview(
+							gitDiffSessionId ? sessions.find((s) => s.id === gitDiffSessionId) : activeSession
+						)}
 						theme={theme}
 						onClose={onCloseGitDiff}
 						onOpenFile={onOpenGitFile}
@@ -751,14 +789,7 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 					onFolderSelected={onAutoRunFolderSelected}
 					currentFolder={activeSession?.autoRunFolderPath}
 					sessionName={activeSession?.name}
-					sshRemoteId={
-						activeSession?.sshRemoteId ||
-						(activeSession?.sessionSshRemoteConfig?.enabled
-							? activeSession.sessionSshRemoteConfig.remoteId
-							: undefined) ||
-						undefined
-					}
-					sshRemoteHost={activeSession?.sshRemote?.host}
+					sshRemoteId={pathPickerRemoteId(activeSession)}
 				/>
 			)}
 
@@ -856,7 +887,7 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 					enterToSend={promptEnterToSend}
 					onToggleEnterToSend={onPromptToggleEnterToSend}
 					activeSession={activeGroupChatId ? undefined : activeSession}
-					sessions={activeGroupChatId ? sessions : undefined}
+					sessions={activeGroupChatId ? liveSessions : undefined}
 					groups={activeGroupChatId ? groups : undefined}
 				/>
 			)}
@@ -866,7 +897,7 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 				<ExecutionQueueBrowser
 					isOpen={queueBrowserOpen}
 					onClose={onCloseQueueBrowser}
-					sessions={sessions}
+					sessions={liveSessions}
 					activeSessionId={activeSessionId}
 					theme={theme}
 					onRemoveItem={onRemoveQueueItem}
@@ -875,6 +906,7 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 					onToggleItemPause={onTogglePauseQueueItem}
 					onEditItem={onEditQueueItem}
 					onForceSendItem={onForceSendQueueItem}
+					onMergeItem={onMergeQueueItem}
 				/>
 			)}
 
@@ -890,6 +922,11 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 						closeSnoozeTab();
 					}}
 				/>
+			)}
+
+			{/* --- PROMPT LINKS (create, copy, revoke maestro://run links) --- */}
+			{promptLinksOpen && promptLinksEnabled && (
+				<PromptLinksModal theme={theme} data={promptLinksData} onClose={closePromptLinks} />
 			)}
 
 			{/* --- MODEL & EFFORT (keyboard-only per-tab tuning) --- */}

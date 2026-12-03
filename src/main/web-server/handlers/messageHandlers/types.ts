@@ -1,12 +1,26 @@
+import type {
+	GroupChatWorkflowAction,
+	GroupChatWorkflowActionResult,
+} from '../../../../shared/group-chat-workflow-types';
+import type { QueuedTurnEdit } from '../../../../shared/maestro-lib/client/types';
+import type { TranslationReport } from '../../../../shared/maestro-lib/translation/types';
+import type {
+	NotificationInboxRequest,
+	NotificationInboxResult,
+} from '../../../../shared/notificationInbox';
 /**
  * Shared types for WebSocket message handlers.
  *
  * Extracted from messageHandlers.ts.
  */
 
-import { WebSocket } from 'ws';
+import type { QueueSteerResult } from '../../../../shared/chatSteering';
+import type { GroupChatSteerResult } from '../../../../shared/groupChatSteering';
+import type { GroupChatQueueEditOutcome } from '../../../../shared/groupChatQueueModel';
 import type {
+	WebClient,
 	AutoRunDocument,
+	AutoRunState,
 	WebSettings,
 	SettingValue,
 	GroupData,
@@ -18,11 +32,16 @@ import type {
 	GroupChatState,
 	StartGroupChatOptions,
 	StartGroupChatResult,
+	SteerGroupChatRequest,
+	AddGroupChatParticipantResult,
 	CueSubscriptionInfo,
 	CueActivityEntry,
-	UsageDashboardData,
 	AchievementData,
+	PickBrowserElementRequest,
+	PickBrowserElementResult,
+	BrowserViewportCallback,
 	CreateSessionConfig,
+	ExecuteCommandOutcome,
 	DirectorNotesSynopsisResult,
 	WebPlaybook,
 	WebPlaybookDocument,
@@ -30,7 +49,6 @@ import type {
 	NotifyCenterFlashParams,
 	MarketplaceManifestResult,
 	MarketplaceImportResult,
-	DesktopSessionEntry,
 	SessionHistoryResult,
 	GetSessionHistoryOptions,
 	EnqueueCommandResult,
@@ -40,11 +58,27 @@ import type {
 	ConsultAgentResult,
 	RenameTabResult,
 	SnoozeCommandCallback,
+	ClosedTabCommandCallback,
+	MessagePinCommandCallback,
+	TabContextOpCallback,
+	AutoRunSteeringCommandCallback,
+	DiffReviewCommandCallback,
+	DesignPickCommandCallback,
+	WindowCommandCallback,
+	ThroughputGaugeCommandCallback,
 	OpenFileTabOptions,
+	InterruptSessionCallback,
 } from '../../types';
 import type { DebugPackageDependencies } from '../../../debug-package';
+import type {
+	CueBundleExportOutcome,
+	CueBundleExportRequest,
+	CueBundleImportOutcome,
+	CueBundleImportRequest,
+} from '../../../cue-bundle-service';
 import type { MediaOpenMode } from '../../../../shared/mediaTypes';
 import type { AgentDelegationNotice } from '../../../../shared/agentDelegation';
+import type { MentionRouting } from '../../../../shared/crossAgentContext';
 import type { GroupAppearance, GroupUpdateRequest } from '../../../../shared/groupAppearance';
 import type { CadenzaPayload } from '../../../../shared/cadenza-types';
 import type { MovementPayload, MovementStateSnapshot } from '../../../../shared/movement-types';
@@ -75,15 +109,7 @@ export interface WebClientMessage {
 	[key: string]: unknown;
 }
 
-/**
- * Web client connection info
- */
-export interface WebClient {
-	socket: WebSocket;
-	id: string;
-	connectedAt: number;
-	subscribedSessionId?: string;
-}
+export type { WebClient } from '../../types';
 
 /**
  * Session detail for command validation
@@ -112,6 +138,12 @@ export interface LiveSessionInfo {
  */
 export interface MessageHandlerCallbacks {
 	getSessionDetail: (sessionId: string) => SessionDetailForHandler | null;
+	/**
+	 * The live Auto Run state the desktop last broadcast for an agent (what the
+	 * Auto Run panel shows), or undefined when none is running. The session detail
+	 * does not carry it.
+	 */
+	getAutoRunState?: (sessionId: string) => AutoRunState | undefined;
 	executeCommand: (
 		sessionId: string,
 		command: string,
@@ -119,8 +151,11 @@ export interface MessageHandlerCallbacks {
 		tabId?: string,
 		force?: boolean,
 		images?: string[],
-		background?: boolean
-	) => Promise<boolean>;
+		background?: boolean,
+		mentionRouting?: MentionRouting,
+		requireDeliveryReceipt?: boolean,
+		pianolaDispatchId?: string
+	) => Promise<ExecuteCommandOutcome>;
 	switchMode: (
 		sessionId: string,
 		mode: 'ai' | 'terminal',
@@ -128,7 +163,11 @@ export interface MessageHandlerCallbacks {
 	) => Promise<boolean>;
 	selectSession: (sessionId: string, tabId?: string, focus?: boolean) => Promise<boolean>;
 	selectTab: (sessionId: string, tabId: string) => Promise<boolean>;
-	newTab: (sessionId: string, background?: boolean) => Promise<{ tabId: string } | null>;
+	newTab: (
+		sessionId: string,
+		background?: boolean,
+		tabId?: string
+	) => Promise<{ tabId: string } | null>;
 	closeTab: (sessionId: string, tabId: string) => Promise<boolean>;
 	renameTab: (
 		sessionId: string,
@@ -138,6 +177,18 @@ export interface MessageHandlerCallbacks {
 	starTab: (sessionId: string, tabId: string, starred: boolean) => Promise<boolean>;
 	/** `maestro-cli snooze` - park, list, wake, dismiss, reschedule, history. */
 	snoozeCommand: SnoozeCommandCallback;
+	/** `maestro-cli tab closed` / `tab reopen` - read and reopen the closed-tab stack. */
+	closedTabCommand: ClosedTabCommandCallback;
+	/** `maestro-cli tab pins` - list, add, remove, rename, and show a tab's message pins. */
+	messagePinCommand: MessagePinCommandCallback;
+	/** `maestro-cli steer-auto-run` - send a note, list notes and replies, cancel. */
+	autoRunSteeringCommand: AutoRunSteeringCommandCallback;
+	/** `maestro-cli diff-review` - list, add, remove, clear, send Git Diff review comments. */
+	diffReviewCommand: DiffReviewCommandCallback;
+	/** `maestro-cli window` - list windows, move an agent or a group between them. */
+	windowCommand: WindowCommandCallback;
+	/** `maestro-cli throughput-gauge` - show, hide, toggle, set, reset-peak, status. */
+	throughputGaugeCommand: ThroughputGaugeCommandCallback;
 	reorderTab: (sessionId: string, fromIndex: number, toIndex: number) => Promise<boolean>;
 	toggleBookmark: (sessionId: string) => Promise<boolean>;
 	openFileTab: (
@@ -152,7 +203,14 @@ export interface MessageHandlerCallbacks {
 		options?: { background?: boolean }
 	) => Promise<{ success: boolean; tabId?: string }>;
 	closeBrowserTab: (tabId: string) => Promise<boolean>;
+	/** Design Mode by selector or region (`browser-pick`). See `PickBrowserElementCallback`. */
+	pickBrowserElement?: (request: PickBrowserElementRequest) => Promise<PickBrowserElementResult>;
+	/** `maestro-cli browser-viewport` - set or read a browser tab's viewport preset. */
+	browserViewport?: BrowserViewportCallback;
+	/** `maestro-cli browser-picks` - list the Design Mode chips in a composer, or remove one. */
+	designPickCommand?: DesignPickCommandCallback;
 	/** Open a modal/dashboard by `UiSurface.id`, optionally on a validated tab id. */
+	notificationInbox?: (request: NotificationInboxRequest) => Promise<NotificationInboxResult>;
 	openModal: (params: { surface: string; tab?: string }) => Promise<boolean>;
 	/** Render the Document Graph over an explicit file set or directory. */
 	openDocumentGraph: (params: {
@@ -163,7 +221,13 @@ export interface MessageHandlerCallbacks {
 	}) => Promise<boolean>;
 	openTerminalTab: (
 		sessionId: string,
-		config: { cwd?: string; shell?: string; name?: string | null; command?: string },
+		config: {
+			cwd?: string;
+			shell?: string;
+			name?: string | null;
+			command?: string;
+			inputRequired?: boolean;
+		},
 		options?: { background?: boolean }
 	) => Promise<{ success: boolean; tabId?: string }>;
 	writeTerminalTab: (
@@ -178,8 +242,13 @@ export interface MessageHandlerCallbacks {
 	newAITabWithPrompt: (
 		sessionId: string,
 		prompt: string,
-		background?: boolean
-	) => Promise<{ success: boolean; tabId?: string; queued?: boolean; error?: string }>;
+		background?: boolean,
+		hidden?: boolean,
+		mentionRouting?: MentionRouting,
+		control?: import('../../../../shared/pianola/pianola-dispatch').PianolaNewTabControl
+	) => Promise<import('../../types').NewAITabWithPromptResult>;
+	/** Stop a running turn, the agent's or one tab's (`maestro-cli interrupt`). */
+	interruptSession: InterruptSessionCallback;
 	/** Consult another agent and return its answer (`maestro-cli ask`). */
 	consultAgent: (params: ConsultAgentParams) => Promise<ConsultAgentResult>;
 	/** Mark a delivered CLI dispatch in the calling agent's transcript. Fire-and-forget. */
@@ -190,17 +259,55 @@ export interface MessageHandlerCallbacks {
 		inputMode?: 'ai' | 'terminal',
 		tabId?: string,
 		images?: string[],
-		background?: boolean
+		background?: boolean,
+		held?: boolean,
+		mentionRouting?: MentionRouting,
+		dispatchCallback?: boolean,
+		control?: import('../../../../shared/pianola/pianola-dispatch').PianolaQueueControl,
+		turnOverrides?: import('../../../../shared/maestro-lib/client/types').TurnOverrides,
+		agentText?: import('../../../../shared/maestro-lib/client/types').TurnAgentText,
+		/** The id a Federation client named for the message's entry (`TurnInput.entryId`). */
+		entryId?: string
 	) => Promise<EnqueueCommandResult>;
+	confirmQueueItem?: import('../../../stores/queue-item-receipt').ConfirmQueueItem;
+	releaseQueueItem?: import('../../../stores/queue-item-receipt').ReleaseQueueItem;
 	listQueue: (sessionId?: string) => Promise<{
 		success: boolean;
-		queues: unknown[];
+		queues: import('../../types').QueueSessionSnapshot[];
 		error?: string;
 	}>;
 	removeQueueItem: (
 		sessionId: string,
 		itemId: string
 	) => Promise<{ success: boolean; removed: boolean; error?: string }>;
+	steerQueueItem: (
+		sessionId: string,
+		itemId: string
+	) => Promise<{ success: boolean; result?: QueueSteerResult; error?: string }>;
+	setQueueItemPaused: (
+		sessionId: string,
+		itemId: string,
+		paused: boolean
+	) => Promise<{ success: boolean; found: boolean; paused?: boolean; error?: string }>;
+	mergeQueueItem: (
+		sessionId: string,
+		itemId: string
+	) => Promise<{ success: boolean; merged: boolean; mergedIntoId?: string; error?: string }>;
+	editQueueItem: (
+		sessionId: string,
+		itemId: string,
+		edit: QueuedTurnEdit
+	) => Promise<{ success: boolean; found: boolean; error?: string }>;
+	moveQueueItem: (
+		sessionId: string,
+		itemId: string,
+		toIndex: number,
+		tabId?: string
+	) => Promise<{ success: boolean; moved: boolean; error?: string }>;
+	sendQueueItemNow: (
+		sessionId: string,
+		itemId: string
+	) => Promise<{ success: boolean; sent: boolean; error?: string }>;
 	refreshAutoRunDocs: (sessionId: string, background?: boolean) => Promise<boolean>;
 	configureAutoRun: (
 		sessionId: string,
@@ -334,7 +441,7 @@ export interface MessageHandlerCallbacks {
 	updateSessionConfig: (
 		sessionId: string,
 		configPatch: Record<string, unknown>
-	) => Promise<{ success: boolean; error?: string }>;
+	) => Promise<TranslationReport>;
 	getGitStatus: (sessionId: string) => Promise<GitStatusResult>;
 	getGitDiff: (sessionId: string, filePath?: string) => Promise<GitDiffResult>;
 	getGitBranchesForSession: (sessionId: string) => Promise<GitBranchesResult>;
@@ -347,10 +454,27 @@ export interface MessageHandlerCallbacks {
 	) => Promise<StartGroupChatResult | null>;
 	getGroupChatState: (chatId: string) => Promise<GroupChatState | null>;
 	stopGroupChat: (chatId: string) => Promise<boolean>;
+	archiveGroupChat: (chatId: string, archived: boolean) => Promise<boolean>;
+	setGroupChatUnread: (chatId: string, unread: boolean) => Promise<boolean>;
+	addGroupChatParticipant: (
+		chatId: string,
+		agentId: string
+	) => Promise<AddGroupChatParticipantResult>;
 	sendGroupChatMessage: (chatId: string, message: string) => Promise<boolean>;
-	mergeContext: (sourceSessionId: string, targetSessionId: string) => Promise<boolean>;
-	transferContext: (sourceSessionId: string, targetSessionId: string) => Promise<boolean>;
-	summarizeContext: (sessionId: string) => Promise<boolean>;
+	steerGroupChat?: (
+		chatId: string,
+		request: SteerGroupChatRequest
+	) => Promise<GroupChatSteerResult>;
+	editGroupChatQueuedItem?: (
+		chatId: string,
+		itemId: string,
+		text: string
+	) => Promise<{ outcome: GroupChatQueueEditOutcome }>;
+	groupChatWorkflow?: (
+		chatId: string,
+		action: GroupChatWorkflowAction
+	) => Promise<GroupChatWorkflowActionResult>;
+	tabContextOp: TabContextOpCallback;
 	createGist: (
 		sessionId: string,
 		description: string,
@@ -375,7 +499,10 @@ export interface MessageHandlerCallbacks {
 	removeCuePipeline: (
 		identifier: string
 	) => Promise<{ ok: true } | { ok: false; code: string; message: string }>;
-	getUsageDashboard: (timeRange: 'day' | 'week' | 'month' | 'all') => Promise<UsageDashboardData>;
+	/** Same function as the Export Agent and Import Agent modals. */
+	exportCueBundle: (request: CueBundleExportRequest) => Promise<CueBundleExportOutcome>;
+	/** Same function as the Export Agent and Import Agent modals; agents land in the running app. */
+	importCueBundle: (request: CueBundleImportRequest) => Promise<CueBundleImportOutcome>;
 	getAchievements: () => Promise<AchievementData[]>;
 	generateDirectorNotesSynopsis: (
 		lookbackDays: number,
@@ -416,7 +543,7 @@ export interface MessageHandlerCallbacks {
 	/** External-pickup primitive used by `maestro-cli session list`. Surfaces every
 	 *  open AI tab across all desktop agents so consumers (Maestro-Discord, Cue)
 	 *  can address tabs by id without owning a persistent channel. */
-	listDesktopSessions: () => DesktopSessionEntry[];
+	listDesktopSessions: () => ReturnType<import('../../types').ListDesktopSessionsCallback> | null;
 	/** Read-only conversation history fetch used by `maestro-cli session show
 	 *  <tabId>`. Filters (`sinceMs`, `tail`) live alongside the read so we don't
 	 *  ship the full transcript over the wire on every poll. */
@@ -434,7 +561,8 @@ export interface MessageHandlerCallbacks {
  */
 export interface MessageHandlerContext {
 	callbacks: Partial<MessageHandlerCallbacks>;
-	send: (client: WebClient, data: Record<string, unknown>) => void;
+	/** `onSent` runs once the frame is on the socket (see `live_command`). */
+	send: (client: WebClient, data: Record<string, unknown>, onSent?: () => void) => void;
 	sendError: (client: WebClient, message: string, extra?: Record<string, unknown>) => void;
 	reportHandlerError: (
 		client: WebClient,

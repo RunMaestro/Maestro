@@ -1,3 +1,9 @@
+import { requestProviderTranslation } from '../../../renderer/services/providerTranslation';
+import { commitTranslationSession } from '../../../shared/maestro-lib/translation/session';
+vi.mock('../../../renderer/services/providerTranslation', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../renderer/services/providerTranslation')>()),
+	requestProviderTranslation: vi.fn(),
+}));
 /**
  * Tests for useSessionLifecycle hook (Phase 2H)
  *
@@ -21,36 +27,37 @@ import {
 	type SessionLifecycleDeps,
 } from '../../../renderer/hooks/session/useSessionLifecycle';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
+import { useGroupChatStore } from '../../../renderer/stores/groupChatStore';
 import { useModalStore } from '../../../renderer/stores/modalStore';
 import { useUIStore } from '../../../renderer/stores/uiStore';
-import type { Session, AITab } from '../../../renderer/types';
+import type { Session } from '../../../renderer/types';
 import { createMockFileTab, createMockAITab } from '../../helpers/mockTab';
-import { createMockSession as baseCreateMockSession } from '../../helpers/mockSession';
+import {
+	AGENT_MODES,
+	createMockSession as baseCreateMockSession,
+	createModeSession,
+} from '../../helpers/mockSession';
+import { useSettingsStore } from '../../../renderer/stores/settingsStore';
+import { usePeerMirrorStore } from '../../../renderer/stores/peerMirrorStore';
+import {
+	createMirroredPeer,
+	replacePeerAgents,
+} from '../../../shared/maestro-lib/client/peer-mirror';
+import { prepareSessionForPersistence } from '../../../renderer/hooks/utils/useDebouncedPersistence';
+import { useSessionRestoration } from '../../../renderer/hooks/session/useSessionRestoration';
+import { captureException } from '../../../renderer/utils/sentry';
 import { createGroupFromTabRefs } from '../../../renderer/utils/panelLayout';
 import { notifyToast } from '../../../renderer/stores/notificationStore';
 
 vi.mock('../../../renderer/stores/notificationStore', () => ({ notifyToast: vi.fn() }));
+vi.mock('../../../renderer/utils/sentry', () => ({
+	captureException: vi.fn(),
+	captureMessage: vi.fn(),
+}));
 
 // ============================================================================
 // Test Helpers
 // ============================================================================
-
-function createMockAITab(overrides: Partial<AITab> = {}): AITab {
-	return {
-		id: 'tab-1',
-		agentSessionId: null,
-		name: null,
-		starred: false,
-		logs: [],
-		inputValue: '',
-		stagedImages: [],
-		createdAt: Date.now(),
-		state: 'idle' as const,
-		hasUnread: false,
-		isAtBottom: true,
-		...overrides,
-	} as AITab;
-}
 
 // Thin wrapper: lifecycle tests need a session with a pre-populated AI tab
 // and a group membership so deletion/rename code paths execute.
@@ -90,6 +97,7 @@ function createDeps(overrides: Partial<SessionLifecycleDeps> = {}): SessionLifec
 
 beforeEach(() => {
 	vi.clearAllMocks();
+	vi.mocked(requestProviderTranslation).mockReset();
 	vi.useFakeTimers();
 
 	// Reset stores
@@ -109,6 +117,8 @@ beforeEach(() => {
 		showUnreadOnly: false,
 		preFilterActiveTabId: null,
 	});
+
+	useGroupChatStore.setState({ activeGroupChatId: null });
 
 	// Mock window.maestro APIs
 	(window as any).maestro = {
@@ -239,6 +249,54 @@ describe('useSessionLifecycle', () => {
 			expect(updated.customEnvVarsDisabled).toEqual({ PARKED: 'b' });
 		});
 
+		// Both valid transports are stored so an explicit `exec` opt-out is never
+		// collapsed to unset (which resolves to the `app-server` default).
+		it.each([
+			[undefined, 'app-server', 'app-server'],
+			['app-server', 'exec', 'exec'],
+			['exec', 'exec', 'exec'],
+			[undefined, undefined, undefined],
+		] as const)('saves codexTransport (stored %s, chosen %s) as %s', (before, chosen, after) => {
+			const session = createMockSession({
+				id: 'session-1',
+				toolType: 'codex',
+				codexTransport: before,
+			});
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+
+			const { result } = renderHook(() => useSessionLifecycle(createDeps()));
+
+			act(() => {
+				result.current.handleSaveEditAgent(
+					'session-1',
+					'Agent',
+					undefined, // toolType unchanged
+					undefined, // nudgeMessage
+					undefined, // newSessionMessage
+					undefined, // customPath
+					undefined, // customArgs
+					undefined, // customEnvVars
+					undefined, // customModel
+					undefined, // customEffort
+					undefined, // customContextWindow
+					undefined, // sessionSshRemoteConfig
+					undefined, // enableMaestroP
+					undefined, // maestroPPath
+					undefined, // maestroPMode
+					undefined, // retryOnAvailabilityErrors
+					undefined, // retryOnTokenExhaustion
+					undefined, // additionalDirectories
+					undefined, // contextWindowSource
+					undefined, // customEnvVarsDisabled
+					undefined, // workingDirectory
+					undefined, // codexAutoResetOnExhaustion
+					chosen
+				);
+			});
+
+			expect(useSessionStore.getState().sessions[0].codexTransport).toBe(after);
+		});
+
 		it('only modifies the targeted session', () => {
 			const session1 = createMockSession({ id: 'session-1', name: 'Session 1' });
 			const session2 = createMockSession({ id: 'session-2', name: 'Session 2' });
@@ -256,6 +314,24 @@ describe('useSessionLifecycle', () => {
 			const sessions = useSessionStore.getState().sessions;
 			expect(sessions[0].name).toBe('Session 1');
 			expect(sessions[1].name).toBe('Updated Session 2');
+		});
+
+		it('writes the save to disk right away, since the next spawn routes from it', () => {
+			// Persistence is debounced and re-armed by every store change; a streaming
+			// agent would otherwise hold a transport change past the next turn.
+			useSessionStore.setState({
+				sessions: [createMockSession({ id: 'session-1', toolType: 'codex' })],
+				activeSessionId: 'session-1',
+			});
+			const { result } = renderHook(() => useSessionLifecycle(createDeps()));
+			mockFlushSessionPersistence.mockClear();
+
+			act(() => {
+				result.current.handleSaveEditAgent('session-1', 'Renamed');
+			});
+			vi.runAllTimers();
+
+			expect(mockFlushSessionPersistence).toHaveBeenCalledTimes(1);
 		});
 
 		it('sets optional fields to undefined when not provided', () => {
@@ -360,126 +436,159 @@ describe('useSessionLifecycle', () => {
 			expect(updated.projectRoot).toBe('/projects/myapp');
 		});
 
-		it('preserves tabs and parks the old provider session when toolType changes', () => {
+		/** Save a provider change with the opt-in conversion (the last positional argument). */
+		const saveConverting = (
+			save: ReturnType<typeof useSessionLifecycle>['handleSaveEditAgent'],
+			sessionId: string,
+			name: string,
+			toolType: Session['toolType']
+		) =>
+			(save as (...args: unknown[]) => void | Promise<void>)(
+				sessionId,
+				name,
+				toolType,
+				...Array(24).fill(undefined),
+				true
+			);
+
+		it('switches without converting by default and parks every tab session', async () => {
+			const open = createMockAITab({ id: 'open-tab', agentSessionId: 'claude-open' });
+			const closed = createMockAITab({ id: 'closed-tab', agentSessionId: 'claude-closed' });
+			const session = createMockSession({
+				id: 'session-1',
+				toolType: 'claude-code',
+				aiTabs: [open],
+				closedTabHistory: [{ tab: closed, index: 0, closedAt: 1 }] as any,
+				customPath: '/opt/claude',
+				providerOverrides: { codex: { customPath: '/opt/codex' } },
+			});
+			useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+			const { result } = renderHook(() => useSessionLifecycle(createDeps()));
+			await act(async () => {
+				await result.current.handleSaveEditAgent(
+					session.id,
+					'My Agent',
+					'codex',
+					undefined,
+					undefined,
+					'/opt/codex'
+				);
+			});
+			expect(requestProviderTranslation).not.toHaveBeenCalled();
+			const updated = useSessionStore.getState().sessions[0];
+			expect(updated.toolType).toBe('codex');
+			expect(updated.customPath).toBe('/opt/codex');
+			expect(updated.providerOverrides?.['claude-code']).toMatchObject({
+				customPath: '/opt/claude',
+			});
+			expect(updated.providerOverrides?.codex).toBeUndefined();
+			expect(updated.aiTabs[0]).toMatchObject({
+				id: 'open-tab',
+				agentSessionId: null,
+				providerSessions: { 'claude-code': { agentSessionId: 'claude-open' } },
+			});
+			// A closed tab is parked too, so reopening it never resumes a Claude ID on Codex.
+			expect(updated.closedTabHistory?.[0].tab).toMatchObject({
+				agentSessionId: null,
+				providerSessions: { 'claude-code': { agentSessionId: 'claude-closed' } },
+			});
+		});
+
+		it('refuses a plain switch while a conversion holds the agent', async () => {
+			const session = createMockSession({
+				id: 'session-1',
+				toolType: 'claude-code',
+				providerMigration: {
+					operationId: 'op',
+					destination: 'codex',
+					state: 'deferred',
+					verification: 'unverified',
+				},
+			});
+			useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+			const { result } = renderHook(() => useSessionLifecycle(createDeps()));
+			await expect(
+				result.current.handleSaveEditAgent(session.id, 'My Agent', 'codex')
+			).rejects.toThrow('conversion is in progress');
+			expect(useSessionStore.getState().sessions[0]).toBe(session);
+		});
+
+		it('keeps the source and every tab intact when the shared migration refuses', async () => {
+			const session = createMockSession({
+				id: 'session-1',
+				toolType: 'claude-code',
+				aiTabs: [createMockAITab({ id: 'old-tab', agentSessionId: 'claude-session' })],
+			});
+			useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+			vi.mocked(requestProviderTranslation).mockResolvedValue({
+				success: false,
+				error: 'missing attachment',
+			});
+			const { result } = renderHook(() => useSessionLifecycle(createDeps()));
+			await expect(
+				saveConverting(result.current.handleSaveEditAgent, session.id, 'My Agent', 'codex')
+			).rejects.toThrow('missing attachment');
+			expect(useSessionStore.getState().sessions[0]).toBe(session);
+			expect(requestProviderTranslation).toHaveBeenCalledWith(
+				expect.objectContaining({ agentId: session.id, destination: 'codex', action: 'apply' }),
+				{ waitForDeferred: true }
+			);
+		});
+
+		it('waits for shared mapping commit, then applies normal edits without resetting state', async () => {
 			const tab = createMockAITab({
 				id: 'old-tab',
 				agentSessionId: 'claude-session',
-				logs: [{ id: 'log-1', timestamp: 1, source: 'user', text: 'hello' }] as any,
-				usageStats: { inputTokens: 10 } as any,
+				inputValue: 'draft',
 			});
 			const session = createMockSession({
 				id: 'session-1',
-				name: 'My Agent',
-				toolType: 'claude-code' as any,
+				toolType: 'claude-code',
 				aiTabs: [tab],
-				activeTabId: 'old-tab',
-				customPath: '/old/claude/path',
-				customArgs: '--old-args',
-				customEnvVars: { OLD_KEY: 'old' },
-				customEnvVarsDisabled: { OLD_PARKED: 'old' },
-				customModel: 'sonnet',
-				customEffort: 'high',
-				customContextWindow: 200000,
+				filePreviewTabs: [createMockFileTab({ id: 'file' })],
+				executionQueue: [{ id: 'queued', tabId: tab.id }] as any,
 			});
-			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
-
+			useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+			vi.mocked(requestProviderTranslation).mockImplementation(async () => {
+				useSessionStore.setState({
+					sessions: [
+						commitTranslationSession(session, 'codex', 'operation', [
+							{
+								tabId: tab.id,
+								sourceSessionId: tab.agentSessionId,
+								destinationSessionId: 'codex-imported',
+								artifacts: [],
+								lineage: {},
+							},
+						]),
+					],
+				});
+				return { success: true };
+			});
 			const { result } = renderHook(() => useSessionLifecycle(createDeps()));
-
-			act(() => {
-				result.current.handleSaveEditAgent(
-					'session-1',
-					'My Agent',
-					'opencode' as any // Change provider
+			await act(async () => {
+				await saveConverting(
+					result.current.handleSaveEditAgent,
+					session.id,
+					'Changed Name',
+					'codex'
 				);
 			});
-
 			const updated = useSessionStore.getState().sessions[0];
-			expect(updated.toolType).toBe('opencode');
-
-			// The tab and its transcript survive - same tab, same logs, still active.
-			expect(updated.aiTabs).toHaveLength(1);
-			expect(updated.aiTabs[0].id).toBe('old-tab');
-			expect(updated.aiTabs[0].logs).toHaveLength(1);
-			expect(updated.activeTabId).toBe('old-tab');
-
-			// The incoming provider starts fresh in the live slot...
-			expect(updated.aiTabs[0].agentSessionId).toBeNull();
-			expect(updated.aiTabs[0].usageStats).toBeUndefined();
-			// ...while the outgoing provider's session is parked for the trip back.
-			expect(updated.aiTabs[0].providerSessions?.['claude-code']).toEqual({
-				agentSessionId: 'claude-session',
-				usageStats: { inputTokens: 10 },
-				customModel: undefined,
-				customEffort: undefined,
+			expect(updated).toMatchObject({
+				id: session.id,
+				toolType: 'codex',
+				name: 'Changed Name',
+				projectRoot: session.projectRoot,
+				cwd: session.cwd,
 			});
-			// The live provider must never hold a parked entry of its own.
-			expect(updated.aiTabs[0].providerSessions?.['opencode']).toBeUndefined();
-
-			// Agent-level provider-specific config is still cleared.
-			expect(updated.customPath).toBeUndefined();
-			expect(updated.customArgs).toBeUndefined();
-			expect(updated.customEnvVars).toBeUndefined();
-			expect(updated.customEnvVarsDisabled).toBeUndefined();
-			expect(updated.customModel).toBeUndefined();
-			expect(updated.customEffort).toBeUndefined();
-			expect(updated.customContextWindow).toBeUndefined();
-
-			// A running turn is codified at send, so nothing is killed.
-			expect((window as any).maestro.process.kill).not.toHaveBeenCalled();
-		});
-
-		it('restores a provider session when switching back to it', () => {
-			const tab = createMockAITab({
-				id: 'tab-1',
-				agentSessionId: 'codex-session',
-				providerSessions: { 'claude-code': { agentSessionId: 'claude-session' } },
+			expect(updated.aiTabs[0]).toMatchObject({
+				id: tab.id,
+				agentSessionId: 'codex-imported',
+				inputValue: 'draft',
 			});
-			const session = createMockSession({
-				id: 'session-1',
-				toolType: 'codex' as any,
-				aiTabs: [tab],
-				activeTabId: 'tab-1',
-			});
-			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
-
-			const { result } = renderHook(() => useSessionLifecycle(createDeps()));
-
-			act(() => {
-				result.current.handleSaveEditAgent('session-1', 'My Agent', 'claude-code' as any);
-			});
-
-			const updated = useSessionStore.getState().sessions[0];
-			// Back on Claude: its original session is live again, Codex is parked.
-			expect(updated.aiTabs[0].agentSessionId).toBe('claude-session');
-			expect(updated.aiTabs[0].providerSessions?.['codex']?.agentSessionId).toBe('codex-session');
-			expect(updated.aiTabs[0].providerSessions?.['claude-code']).toBeUndefined();
-		});
-
-		it('preserves closed-tab history and file preview tabs across a provider change', () => {
-			const session = createMockSession({
-				id: 'session-1',
-				toolType: 'claude-code' as any,
-				aiTabs: [createMockAITab({ id: 'tab-1' })],
-				activeTabId: 'tab-1',
-				closedTabHistory: [{ tab: createMockAITab({ id: 'gone' }), index: 0, closedAt: 1 }] as any,
-				unifiedClosedTabHistory: [{ kind: 'ai', index: 0, closedAt: 1 }] as any,
-				filePreviewTabs: [{ id: 'file-1' }] as any,
-				activeFileTabId: 'file-1',
-			});
-			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
-
-			const { result } = renderHook(() => useSessionLifecycle(createDeps()));
-
-			act(() => {
-				result.current.handleSaveEditAgent('session-1', 'My Agent', 'codex' as any);
-			});
-
-			const updated = useSessionStore.getState().sessions[0];
-			// Undo (Cmd+Shift+T) must still work after a provider change.
-			expect(updated.closedTabHistory).toHaveLength(1);
-			expect(updated.unifiedClosedTabHistory).toHaveLength(1);
-			expect(updated.filePreviewTabs).toHaveLength(1);
-			expect(updated.activeFileTabId).toBe('file-1');
+			expect(updated.filePreviewTabs).toEqual(session.filePreviewTabs);
+			expect(updated.executionQueue).toBe(session.executionQueue);
 		});
 
 		it('does not reset tabs when toolType is same as current', () => {
@@ -510,32 +619,6 @@ describe('useSessionLifecycle', () => {
 			// Process should NOT be killed
 			expect((window as any).maestro.process.kill).not.toHaveBeenCalled();
 		});
-
-		it('preserves session identity fields when changing provider', () => {
-			const session = createMockSession({
-				id: 'session-1',
-				name: 'My Agent',
-				toolType: 'claude-code' as any,
-				projectRoot: '/projects/myapp',
-				cwd: '/projects/myapp',
-			});
-			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
-
-			const { result } = renderHook(() => useSessionLifecycle(createDeps()));
-
-			act(() => {
-				result.current.handleSaveEditAgent('session-1', 'My Agent', 'codex' as any);
-			});
-
-			const updated = useSessionStore.getState().sessions[0];
-			// Identity fields preserved
-			expect(updated.id).toBe('session-1');
-			expect(updated.name).toBe('My Agent');
-			expect(updated.projectRoot).toBe('/projects/myapp');
-			expect(updated.cwd).toBe('/projects/myapp');
-			// Provider changed
-			expect(updated.toolType).toBe('codex');
-		});
 	});
 
 	// ======================================================================
@@ -543,6 +626,98 @@ describe('useSessionLifecycle', () => {
 	// ======================================================================
 
 	describe('handleRenameTab', () => {
+		it('renames the tab the same way for a local, an SSH, and a hosted agent (mode parity)', async () => {
+			// docs/parity/agent-ux-parity.md, Tab bar: only the transport differs. A hosted
+			// agent's rename also reaches its host (`federation.act`).
+			const federationAct = vi.fn().mockResolvedValue({ ok: true, result: { kind: 'rename-tab' } });
+			(window as any).maestro.federation = { act: federationAct };
+			useSettingsStore.setState({ federationHostedAgents: true } as any);
+			const { peer } = replacePeerAgents(
+				createMirroredPeer({ peerId: 'box', remoteId: 'r1', name: 'Box' }),
+				[{ id: 'h1', name: 'Docs', toolType: 'claude-code', aiTabs: [{ id: 'tab-1' }] }],
+				[],
+				1
+			);
+			usePeerMirrorStore.getState().hydrate([{ ...peer, connection: 'connected' }]);
+			try {
+				const outcomes = [];
+				for (const mode of AGENT_MODES) {
+					const session = createModeSession(mode, {
+						id: 'session-1',
+						name: 'Test Agent',
+						cwd: '/projects/myapp',
+						toolType: 'claude-code' as any,
+						aiTabs: [createMockAITab({ id: 'tab-1', agentSessionId: 'agent-123', name: 'Old' })],
+						activeTabId: 'tab-1',
+					});
+					useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+					useModalStore.getState().openModal('renameTab', { tabId: 'tab-1', initialName: 'Old' });
+					const { result, unmount } = renderHook(() => useSessionLifecycle(createDeps()));
+					let saved;
+					await act(async () => {
+						saved = await result.current.handleRenameTab('New Tab Name');
+					});
+					const tab = useSessionStore.getState().sessions[0].aiTabs[0];
+					unmount();
+					outcomes.push({ name: tab.name, isGeneratingName: tab.isGeneratingName, saved });
+				}
+				expect(outcomes[0]).toEqual({
+					name: 'New Tab Name',
+					isGeneratingName: false,
+					saved: { saved: true },
+				});
+				expect(outcomes[1]).toEqual(outcomes[0]);
+				expect(outcomes[2]).toEqual(outcomes[0]);
+				expect(federationAct.mock.calls.map((call) => call[2])).toEqual([
+					{ kind: 'rename-tab', tabId: 'tab-1', name: 'New Tab Name' },
+				]);
+			} finally {
+				useSettingsStore.setState({ federationHostedAgents: false } as any);
+				usePeerMirrorStore.setState({ peers: {} } as any);
+			}
+		});
+
+		it('keeps the old name and answers the host reason when a hosted rename is refused (P6)', async () => {
+			// The Rename Tab modal stays open on this answer, with what the person typed.
+			const federationAct = vi
+				.fn()
+				.mockResolvedValue({ ok: false, error: 'The host could not rename the tab.' });
+			(window as any).maestro.federation = { act: federationAct };
+			useSettingsStore.setState({ federationHostedAgents: true } as any);
+			const { peer } = replacePeerAgents(
+				createMirroredPeer({ peerId: 'box', remoteId: 'r1', name: 'Box' }),
+				[{ id: 'h1', name: 'Docs', toolType: 'claude-code', aiTabs: [{ id: 'tab-1' }] }],
+				[],
+				1
+			);
+			usePeerMirrorStore.getState().hydrate([{ ...peer, connection: 'connected' }]);
+			try {
+				useSessionStore.setState({
+					sessions: [
+						createModeSession('hosted', {
+							id: 'session-1',
+							aiTabs: [createMockAITab({ id: 'tab-1', agentSessionId: 'agent-123', name: 'Old' })],
+							activeTabId: 'tab-1',
+						}),
+					],
+					activeSessionId: 'session-1',
+				});
+				useModalStore.getState().openModal('renameTab', { tabId: 'tab-1', initialName: 'Old' });
+				const { result } = renderHook(() => useSessionLifecycle(createDeps()));
+				let saved;
+				await act(async () => {
+					saved = await result.current.handleRenameTab('New Tab Name');
+				});
+				expect(saved).toEqual({ saved: false, reason: 'The host could not rename the tab.' });
+				expect(useSessionStore.getState().sessions[0].aiTabs[0].name).toBe('Old');
+				expect(notifyToast).not.toHaveBeenCalled();
+				expect(window.maestro.history.updateSessionName).not.toHaveBeenCalled();
+			} finally {
+				useSettingsStore.setState({ federationHostedAgents: false } as any);
+				usePeerMirrorStore.setState({ peers: {} } as any);
+			}
+		});
+
 		it('renames tab and persists to claude session storage', () => {
 			const tab = createMockAITab({ id: 'tab-1', agentSessionId: 'agent-123', name: 'Old' });
 			const session = createMockSession({
@@ -574,6 +749,154 @@ describe('useSessionLifecycle', () => {
 				'New Tab Name'
 			);
 		});
+
+		it.each([
+			['grok', undefined],
+			['grok', 'claude-code'],
+			['codex', 'grok'],
+			['claude-code', 'grok'],
+		] as const)(
+			'keeps %s labels local with retained owner %s through reload',
+			async (toolType, turnProvider) => {
+				const binding = {
+					version: 1,
+					state: 'bound',
+					provider: 'grok',
+					nativeSessionId: 'shared-native',
+					accountRef: 'account-a',
+					host: { kind: 'local', identity: 'machine-a' },
+					cwd: '/projects/myapp',
+				} as const;
+				const tab = createMockAITab({
+					id: 'tab-1',
+					name: 'Before',
+					agentSessionId: binding.nativeSessionId,
+					nativeSessionBinding: { ...binding, provider: toolType },
+					turnProvider,
+					isGeneratingName: true,
+					providerSessions:
+						toolType === 'grok'
+							? undefined
+							: {
+									grok: { agentSessionId: binding.nativeSessionId, nativeSessionBinding: binding },
+								},
+				});
+				const sibling = createMockAITab({ ...tab, id: 'tab-2', name: 'Sibling' });
+				const session = createMockSession({ id: 'session-1', toolType, aiTabs: [tab, sibling] });
+				const others = [
+					{ ...binding, accountRef: 'account-b' },
+					{ ...binding, host: { kind: 'ssh' as const, identity: 'endpoint-b' } },
+				].map((nativeSessionBinding, index) =>
+					createMockSession({
+						id: `other-${index}`,
+						toolType: 'grok',
+						aiTabs: [
+							createMockAITab({
+								...tab,
+								name: `Other ${index}`,
+								nativeSessionBinding,
+								providerSessions: undefined,
+								turnProvider: undefined,
+							}),
+						],
+					})
+				);
+				useSessionStore.setState({ sessions: [session, ...others], activeSessionId: session.id });
+				useModalStore.getState().openModal('renameTab', { tabId: tab.id, initialName: tab.name! });
+
+				for (const label of ['Maestro label', '']) {
+					const view = renderHook(() => useSessionLifecycle(createDeps()));
+					await act(async () => {
+						await view.result.current.handleRenameTab(label);
+					});
+					const [updated, ...untouched] = useSessionStore.getState().sessions;
+					expect(updated.aiTabs[0]).toEqual({
+						...tab,
+						name: label || null,
+						isGeneratingName: false,
+					});
+					expect(updated.aiTabs[1]).toBe(sibling);
+					expect(untouched).toEqual(others);
+					expect(window.maestro.agentSessions.setSessionName).not.toHaveBeenCalled();
+					expect(window.maestro.claude.updateSessionName).not.toHaveBeenCalled();
+					expect(window.maestro.history.updateSessionName).not.toHaveBeenCalled();
+
+					// Exercise the production serializer and startup restoration, with IPC in memory.
+					const saved = JSON.parse(JSON.stringify(prepareSessionForPersistence(updated)));
+					view.unmount();
+					Object.assign(window.maestro, {
+						sessions: {
+							getAll: vi.fn().mockResolvedValue([saved]),
+							getActiveSessionId: vi.fn().mockResolvedValue(session.id),
+						},
+						groups: { getAll: vi.fn().mockResolvedValue([]), setAll: vi.fn() },
+						groupChat: { list: vi.fn().mockResolvedValue([]) },
+						agents: { get: vi.fn().mockResolvedValue({ id: toolType }) },
+						git: { isRepo: vi.fn().mockResolvedValue(false) },
+						process: {
+							...window.maestro.process,
+							getActiveProcesses: vi.fn().mockResolvedValue([]),
+						},
+					});
+					act(() => useSessionStore.setState({ sessions: [], sessionsLoaded: false }));
+					const restoration = renderHook(() => useSessionRestoration());
+					await act(async () => {});
+					expect(useSessionStore.getState().sessionsReadOk).toBe(true);
+					expect(useSessionStore.getState().sessionsLoaded).toBe(true);
+					const reloaded = useSessionStore.getState().sessions[0];
+					expect(reloaded.aiPid).toBe(0);
+					expect(reloaded.aiTabs[0]).toMatchObject({
+						name: label || null,
+						agentSessionId: binding.nativeSessionId,
+						nativeSessionBinding: tab.nativeSessionBinding,
+						isGeneratingName: false,
+					});
+					expect(reloaded.aiTabs[0].providerSessions).toEqual(tab.providerSessions);
+					expect(reloaded.aiTabs[1].name).toBe('Sibling');
+					expect(window.maestro.agentSessions.setSessionName).not.toHaveBeenCalled();
+					expect(window.maestro.history.updateSessionName).not.toHaveBeenCalled();
+					restoration.unmount();
+					// Re-seed for the clearing case without retaining restored runtime fields.
+					act(() => useSessionStore.setState({ sessions: [session, ...others] }));
+				}
+				expect(captureException).not.toHaveBeenCalled();
+			}
+		);
+
+		it.each(['claude-code', 'codex'] as const)(
+			'reports unexpected %s naming failures while preserving the local label',
+			async (toolType) => {
+				const tab = createMockAITab({ id: 'tab-1', agentSessionId: 'native' });
+				useSessionStore.setState({
+					sessions: [createMockSession({ id: 'session-1', toolType, aiTabs: [tab] })],
+					activeSessionId: 'session-1',
+				});
+				useModalStore.getState().openModal('renameTab', { tabId: tab.id, initialName: '' });
+				const failure = new Error('metadata unavailable');
+				const write =
+					toolType === 'claude-code'
+						? window.maestro.claude.updateSessionName
+						: window.maestro.agentSessions.setSessionName;
+				vi.mocked(write).mockRejectedValueOnce(failure);
+				const historyFailure = new Error('History unavailable');
+				vi.mocked(window.maestro.history.updateSessionName).mockRejectedValueOnce(historyFailure);
+				const { result } = renderHook(() => useSessionLifecycle(createDeps()));
+				await act(async () => result.current.handleRenameTab('Local name'));
+				expect(useSessionStore.getState().sessions[0].aiTabs[0].name).toBe('Local name');
+				expect(captureException).toHaveBeenCalledWith(
+					failure,
+					expect.objectContaining({
+						extra: expect.objectContaining({
+							operation:
+								toolType === 'claude-code' ? 'persist-tab-name-claude' : 'persist-tab-name-agent',
+						}),
+					})
+				);
+				expect(captureException).toHaveBeenCalledWith(historyFailure, {
+					extra: { agentSessionId: 'native', operation: 'update-history-session-name' },
+				});
+			}
+		);
 
 		// A terminal tile inside a tiled group renames through this same modal, so the
 		// commit must land on terminalTabs[].name (the tile title reads it back).
@@ -1348,6 +1671,27 @@ describe('useSessionLifecycle', () => {
 			expect(useSessionStore.getState().sessions[0].aiTabs[0].starred).toBe(false);
 			expect(window.maestro.claude.updateSessionStarred).not.toHaveBeenCalled();
 		});
+
+		it('is a no-op when a group chat room is open', () => {
+			const tab = createMockAITab({ id: 'tab-1', starred: false, agentSessionId: 'ag-1' });
+			const session = createMockSession({
+				id: 'session-1',
+				toolType: 'claude-code' as any,
+				aiTabs: [tab],
+				activeTabId: 'tab-1',
+			});
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+			useGroupChatStore.setState({ activeGroupChatId: 'chat-1' });
+
+			const { result } = renderHook(() => useSessionLifecycle(createDeps()));
+
+			act(() => {
+				result.current.toggleTabStar();
+			});
+
+			expect(useSessionStore.getState().sessions[0].aiTabs[0].starred).toBe(false);
+			expect(window.maestro.claude.updateSessionStarred).not.toHaveBeenCalled();
+		});
 	});
 
 	// ======================================================================
@@ -1524,21 +1868,43 @@ describe('useSessionLifecycle', () => {
 	// ======================================================================
 
 	describe('groups persistence effect', () => {
-		it('persists groups when initialLoadComplete is true', () => {
+		it('persists loaded groups after a group change', async () => {
 			const groups = [{ id: 'g1', name: 'Group 1', emoji: '', collapsed: false }];
-			useSessionStore.setState({
-				sessions: [],
-				activeSessionId: '',
-				groups,
-				initialLoadComplete: true,
-				groupsLoaded: true,
-			});
-
+			useSessionStore.setState({ groups, initialLoadComplete: true, groupsLoaded: true });
 			renderHook(() => useSessionLifecycle(createDeps()));
-
-			expect(window.maestro.groups.setAll).toHaveBeenCalledWith(groups);
+			expect(window.maestro.groups.setAll).not.toHaveBeenCalled();
+			act(() => {
+				useSessionStore.setState({
+					groups: [...groups, { id: 'g2', name: 'Group 2', emoji: '', collapsed: false }],
+				});
+			});
+			await vi.waitFor(() =>
+				expect(window.maestro.groups.setAll).toHaveBeenCalledWith(
+					[
+						{ id: 'g1', name: 'Group 1', emoji: '', collapsed: false },
+						{ id: 'g2', name: 'Group 2', emoji: '', collapsed: false },
+					],
+					expect.anything()
+				)
+			);
 		});
 
+		it('persists a successfully loaded empty registry when it first changes', async () => {
+			useSessionStore.setState({ groups: [], initialLoadComplete: true, groupsLoaded: true });
+			renderHook(() => useSessionLifecycle(createDeps()));
+			expect(window.maestro.groups.setAll).not.toHaveBeenCalled();
+			act(() => {
+				useSessionStore.setState({
+					groups: [{ id: 'g1', name: 'Group 1', emoji: '', collapsed: false }],
+				});
+			});
+			await vi.waitFor(() =>
+				expect(window.maestro.groups.setAll).toHaveBeenCalledWith(
+					[{ id: 'g1', name: 'Group 1', emoji: '', collapsed: false }],
+					expect.anything()
+				)
+			);
+		});
 		it('does not persist groups before initialLoadComplete', () => {
 			const groups = [{ id: 'g1', name: 'Group 1', emoji: '', collapsed: false }];
 			useSessionStore.setState({
@@ -1552,32 +1918,6 @@ describe('useSessionLifecycle', () => {
 			renderHook(() => useSessionLifecycle(createDeps()));
 
 			expect(window.maestro.groups.setAll).not.toHaveBeenCalled();
-		});
-
-		it('re-persists when groups change', () => {
-			const groups1 = [{ id: 'g1', name: 'Group 1', emoji: '', collapsed: false }];
-			useSessionStore.setState({
-				sessions: [],
-				activeSessionId: '',
-				groups: groups1,
-				initialLoadComplete: true,
-				groupsLoaded: true,
-			});
-
-			renderHook(() => useSessionLifecycle(createDeps()));
-
-			expect(window.maestro.groups.setAll).toHaveBeenCalledWith(groups1);
-
-			const groups2 = [
-				{ id: 'g1', name: 'Group 1', emoji: '', collapsed: false },
-				{ id: 'g2', name: 'Group 2', emoji: '', collapsed: false },
-			];
-
-			act(() => {
-				useSessionStore.setState({ groups: groups2 });
-			});
-
-			expect(window.maestro.groups.setAll).toHaveBeenCalledWith(groups2);
 		});
 
 		// Regression: a group registry that was never successfully READ must never
@@ -1614,22 +1954,6 @@ describe('useSessionLifecycle', () => {
 			});
 
 			expect(window.maestro.groups.setAll).not.toHaveBeenCalled();
-		});
-
-		// A user who genuinely has no groups must still be able to persist: the
-		// gate is "did the read succeed", never "was the result non-empty".
-		it('persists an empty registry that was read successfully', () => {
-			useSessionStore.setState({
-				sessions: [],
-				activeSessionId: '',
-				groups: [],
-				initialLoadComplete: true,
-				groupsLoaded: true,
-			});
-
-			renderHook(() => useSessionLifecycle(createDeps()));
-
-			expect(window.maestro.groups.setAll).toHaveBeenCalledWith([]);
 		});
 	});
 

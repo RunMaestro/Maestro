@@ -1,3 +1,4 @@
+import * as path from 'path';
 import { describe, it, expect } from 'vitest';
 import {
 	resolveClaudeSpawnMode,
@@ -372,6 +373,7 @@ describe('applyClaudeSpawnDecision (batch surfaces)', () => {
 			FOO: 'bar',
 			MAESTRO_CLAUDE_BIN: '/bin/claude',
 			ELECTRON_RUN_AS_NODE: '1',
+			MAESTRO_P_ACCEPT_WORKSPACE_TRUST: '1',
 		});
 	});
 
@@ -477,6 +479,35 @@ describe('applyClaudeSpawnDecision (batch surfaces)', () => {
 		}
 	});
 
+	it('honors an explicit resourcesPath when the caller runs outside the app (#1770)', () => {
+		const original = process.resourcesPath;
+		try {
+			// A system `node` leaves resourcesPath unset; the CLI passes the
+			// packaged app it found instead, along with that app's binary.
+			Object.defineProperty(process, 'resourcesPath', { value: undefined, configurable: true });
+			const result = applyClaudeSpawnDecision({
+				decision: {
+					mode: 'interactive',
+					reason: 'auto',
+					maestroPBinPath: '/res/maestro-p.js',
+					claudeRealBinPath: '/bin/claude',
+				},
+				interactiveModeArgs: [],
+				command: 'claude',
+				args: ['--print', '--', 'hi'],
+				execPath: '/Applications/Maestro.app/Contents/MacOS/Maestro',
+				resourcesPath: '/Applications/Maestro.app/Contents/Resources',
+			});
+			expect(result.command).toBe('/Applications/Maestro.app/Contents/MacOS/Maestro');
+			expect(result.customEnvVars?.ELECTRON_RUN_AS_NODE).toBe('1');
+			expect(result.customEnvVars?.NODE_PATH?.split(path.delimiter)[0]).toBe(
+				path.join('/Applications/Maestro.app/Contents/Resources', 'app.asar', 'node_modules')
+			);
+		} finally {
+			Object.defineProperty(process, 'resourcesPath', { value: original, configurable: true });
+		}
+	});
+
 	it('passes through unchanged for api mode', () => {
 		const result = applyClaudeSpawnDecision({
 			decision: { mode: 'api', reason: 'auto', maestroPBinPath: null },
@@ -535,8 +566,9 @@ describe('buildRemoteInteractiveSpawn (SSH remote surfaces)', () => {
 		expect(result!.command).toBe(REMOTE_MAESTRO_P_COMMAND);
 		expect(result!.prependArgs).toEqual(['--dangerously-skip-permissions']);
 		// No MAESTRO_CLAUDE_BIN when no custom remote claude path: maestro-p
-		// defaults to `claude` on the remote PATH.
-		expect(result!.env).toEqual({});
+		// defaults to `claude` on the remote PATH. The trust env is always set,
+		// for a remote maestro-p old enough to read it.
+		expect(result!.env).toEqual({ MAESTRO_P_ACCEPT_WORKSPACE_TRUST: '1' });
 	});
 
 	it('points MAESTRO_CLAUDE_BIN at a custom remote claude path when provided', () => {
@@ -551,7 +583,10 @@ describe('buildRemoteInteractiveSpawn (SSH remote surfaces)', () => {
 			interactiveModeArgs: ['--dangerously-skip-permissions'],
 			remoteClaudeBin: '/remote/bin/claude',
 		});
-		expect(result!.env).toEqual({ MAESTRO_CLAUDE_BIN: '/remote/bin/claude' });
+		expect(result!.env).toEqual({
+			MAESTRO_CLAUDE_BIN: '/remote/bin/claude',
+			MAESTRO_P_ACCEPT_WORKSPACE_TRUST: '1',
+		});
 	});
 
 	it('injects --max-wait ahead of the interactive flags for background surfaces', () => {

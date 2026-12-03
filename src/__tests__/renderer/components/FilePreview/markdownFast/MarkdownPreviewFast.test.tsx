@@ -30,12 +30,14 @@ vi.mock('react-virtuoso', () => ({
 			data: Array<{ id: number; html: string }>;
 			itemContent: (index: number, item: { id: number; html: string }) => React.ReactNode;
 			style?: React.CSSProperties;
+			components?: { Footer?: React.ComponentType };
 		},
 		ref: React.Ref<{ scrollToIndex: (arg: unknown) => void }>
 	) {
 		React.useImperativeHandle(ref, () => ({
 			scrollToIndex: scrollToIndexSpy,
 		}));
+		const Footer = props.components?.Footer;
 		return (
 			<div data-testid="mock-virtuoso" style={props.style}>
 				{props.data.map((item, idx) => (
@@ -43,6 +45,11 @@ vi.mock('react-virtuoso', () => ({
 						{props.itemContent(idx, item)}
 					</div>
 				))}
+				{Footer && (
+					<div data-testid="mock-virtuoso-footer">
+						<Footer />
+					</div>
+				)}
 			</div>
 		);
 	}),
@@ -52,6 +59,7 @@ import {
 	MarkdownPreviewFast,
 	type MarkdownPreviewFastHandle,
 } from '../../../../../renderer/components/FilePreview/markdownFast';
+import { FLOATING_CONTROLS_CLEARANCE_PX } from '../../../../../renderer/components/FilePreview/shared/floatingControls';
 
 type FileClickHandler = (filePath: string, opts?: { openInNewTab?: boolean }) => void;
 type ExternalClickHandler = (href: string, opts?: { ctrlKey?: boolean }) => void;
@@ -60,6 +68,7 @@ function renderPreview(options: {
 	content: string;
 	onFileClick?: FileClickHandler;
 	onExternalLinkClick?: ExternalClickHandler;
+	fenceRenderers?: React.ComponentProps<typeof MarkdownPreviewFast>['fenceRenderers'];
 }) {
 	const containerRef = { current: null } as React.MutableRefObject<HTMLDivElement | null>;
 	const result = render(
@@ -69,6 +78,7 @@ function renderPreview(options: {
 			markdownContainerRef={containerRef}
 			onFileClick={options.onFileClick}
 			onExternalLinkClick={options.onExternalLinkClick}
+			fenceRenderers={options.fenceRenderers}
 		/>
 	);
 	return { ...result, containerRef };
@@ -235,6 +245,12 @@ describe('MarkdownPreviewFast', () => {
 			expect(blocks.length).toBe(3);
 		});
 
+		it('ends the scroller with room to scroll the last block clear of the floating controls', () => {
+			renderPreview({ content: '# A\n\nlast line' });
+			const spacer = screen.getByTestId('mock-virtuoso-footer').firstElementChild as HTMLElement;
+			expect(spacer.style.height).toBe(`${FLOATING_CONTROLS_CLEARANCE_PX}px`);
+		});
+
 		it('embeds the generated prose CSS', () => {
 			const { container } = renderPreview({ content: '# x' });
 			const style = container.querySelector('style');
@@ -267,6 +283,27 @@ describe('MarkdownPreviewFast', () => {
 
 		it('handles empty content without throwing', () => {
 			expect(() => renderPreview({ content: '' })).not.toThrow();
+		});
+
+		it('renders a top-level fence through its React renderer inside the block wrapper', () => {
+			const FenceRenderer = ({ code }: { code: string }) => (
+				<div data-testid="fence-renderer">{code}</div>
+			);
+			const { container } = renderPreview({
+				content: '# Notes\n\n```dataview\nLIST\n```\n\n```js\nx\n```',
+				fenceRenderers: { dataview: FenceRenderer },
+			});
+			const rendered = screen.getByTestId('fence-renderer');
+			expect(rendered.textContent).toBe('LIST');
+			const wrapper = rendered.closest('.markdown-fast-block');
+			expect(wrapper?.getAttribute('data-block-index')).toBe('1');
+			// Other fences keep the HTML path.
+			expect(container.querySelector('pre code.language-js')).toBeTruthy();
+		});
+
+		it('renders a dataview fence as HTML code without fence renderers', () => {
+			const { container } = renderPreview({ content: '```dataview\nLIST\n```' });
+			expect(container.querySelector('pre code.language-dataview')?.textContent).toContain('LIST');
 		});
 
 		it('emits id attributes on rendered heading blocks', () => {

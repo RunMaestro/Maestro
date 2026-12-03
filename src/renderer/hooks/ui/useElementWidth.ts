@@ -17,10 +17,32 @@
  * ```
  */
 
-import { useEffect, useState, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 
 export function useElementWidth(ref: RefObject<HTMLElement | null>, enabled = true): number {
-	const [width, setWidth] = useState(0);
+	return useElementOffset(ref, 'offsetWidth', enabled);
+}
+
+/**
+ * useElementHeight - the vertical twin of `useElementWidth`: an element's
+ * rendered height (border box), tracked via ResizeObserver. Same contract: 0
+ * means "not measured yet".
+ *
+ * For a host that sizes itself to its content (a native window following the
+ * composer inside it). Measure an element whose height its CONTENT decides; an
+ * element stretched to fill its container just reports the container back.
+ */
+export function useElementHeight(ref: RefObject<HTMLElement | null>, enabled = true): number {
+	return useElementOffset(ref, 'offsetHeight', enabled);
+}
+
+/** One border-box axis (`offsetWidth` / `offsetHeight`), shared by the two hooks above. */
+function useElementOffset(
+	ref: RefObject<HTMLElement | null>,
+	dimension: 'offsetWidth' | 'offsetHeight',
+	enabled: boolean
+): number {
+	const [size, setSize] = useState(0);
 
 	useEffect(() => {
 		const element = ref.current;
@@ -28,7 +50,7 @@ export function useElementWidth(ref: RefObject<HTMLElement | null>, enabled = tr
 			return;
 		}
 
-		const measure = () => setWidth(element.offsetWidth);
+		const measure = () => setSize(element[dimension]);
 		measure();
 
 		// jsdom has no layout engine and no ResizeObserver by default; bail out
@@ -40,9 +62,63 @@ export function useElementWidth(ref: RefObject<HTMLElement | null>, enabled = tr
 		const observer = new ResizeObserver(measure);
 		observer.observe(element);
 		return () => observer.disconnect();
+	}, [ref, dimension, enabled]);
+
+	return size;
+}
+
+/** The inner size of an element, in px (`clientWidth` by `clientHeight`). */
+export interface ElementSize {
+	width: number;
+	height: number;
+}
+
+const UNMEASURED: ElementSize = { width: 0, height: 0 };
+
+/**
+ * useElementSize - the width and height of an element, kept current with a
+ * ResizeObserver, for layout that has to be computed in JS (a box sized from
+ * the space its parent gives it).
+ *
+ * Measured in a layout effect, so the first paint already has the real size
+ * instead of one frame at the placeholder. Returns `{ 0, 0 }` until then, and
+ * the last size it saw while `enabled` is false: pass `enabled` only while a
+ * caller needs the number, so an idle element costs no observer and no
+ * re-render. Reports a new object only when a side changed.
+ */
+export function useElementSize(ref: RefObject<HTMLElement | null>, enabled = true): ElementSize {
+	const [size, setSize] = useState<ElementSize>(UNMEASURED);
+	// Compared here, not in a setState updater: an updater that returns the old
+	// state still costs React one render of the caller before it bails out.
+	const lastRef = useRef<ElementSize>(UNMEASURED);
+
+	useLayoutEffect(() => {
+		const element = ref.current;
+		if (!enabled || !element) {
+			return;
+		}
+
+		const measure = () => {
+			const { clientWidth: width, clientHeight: height } = element;
+			const last = lastRef.current;
+			if (last.width === width && last.height === height) return;
+			const next = { width, height };
+			lastRef.current = next;
+			setSize(next);
+		};
+		measure();
+
+		// Same jsdom caveat as useElementWidth.
+		if (typeof ResizeObserver === 'undefined') {
+			return;
+		}
+
+		const observer = new ResizeObserver(measure);
+		observer.observe(element);
+		return () => observer.disconnect();
 	}, [ref, enabled]);
 
-	return width;
+	return size;
 }
 
 /**

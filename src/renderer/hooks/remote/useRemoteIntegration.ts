@@ -1,26 +1,87 @@
+import { prepareSessionForPersistence } from '../utils/useDebouncedPersistence';
+import type { PianolaNewTabControl } from '../../../shared/pianola/pianola-dispatch';
+import { dispatchToastClickAction } from '../../services/toastClickActions';
+import { jumpToAgent } from '../../services/agentNavigation';
+import { startNotificationHistorySync } from '../../stores/notificationStore';
+import { performNotificationInboxAction } from '../../services/notificationInbox';
 import { useEffect, useRef } from 'react';
 import { flushSync } from 'react-dom';
-import type { Session, SessionState, ThinkingMode, QueuedItem } from '../../types';
+import type { Session, ThinkingMode, QueuedItem, CustomAICommand } from '../../types';
 import type { GroupAppearance, GroupUpdateRequest } from '../../../shared/groupAppearance';
 import type { MediaOpenMode } from '../../../shared/mediaTypes';
+import type { MentionRouting } from '../../../shared/crossAgentContext';
+import { planCrossAgentMentions } from '../../services/crossAgentMentions';
 import { cueService } from '../../services/cue';
 import { captureException } from '../../utils/sentry';
 import {
+	addAiTabToUnifiedHistory,
 	aiTabFocusFields,
 	createTab,
 	closeTab,
 	getActiveTab,
 	getRepairedUnifiedTabOrder,
+	focusAiTabInSession,
+	reopenClosedAiTabById,
+	hasActiveWizard,
+	isAwaitingComeHome,
+	resolveQueuedItemTarget,
+	syncAgentStateToTabs,
 	visibleAiTabs,
 } from '../../utils/tabHelpers';
 import { logger } from '../../utils/logger';
-import { buildQueuedMessageItem, enqueuePromptForTab } from '../../services/queuedPrompt';
+import {
+	buildQueuedMessageItem,
+	matchQueuedSlashCommand,
+	enqueuePromptForTab,
+	sendQueuedItemNow,
+	sendQueuedItemNowSettled,
+	removeQueuedItemSettled,
+	setQueuedItemPausedSettled,
+	editQueuedItemSettled,
+	mergeQueuedItemIntoAboveSettled,
+	moveQueuedItemSettled,
+} from '../../services/queuedPrompt';
+import {
+	queuedItemRunsReadOnly,
+	withQueuedTurnOverrides,
+} from '../../../shared/queuedTurnSettings';
+import type { TurnAgentText, TurnOverrides } from '../../../shared/maestro-lib/client/types';
 import { runCrossAgentAsk } from '../../services/crossAgentAsk';
+import { runRemoteSideQuestion } from '../../services/sideQuestion';
+import { runMaestroBuiltinCommand } from '../../services/maestroBuiltinCommands';
+import {
+	closeHostedTab,
+	hostedTargetOf,
+	openHostedTab,
+	openHostedTabOrHere,
+	renameHostedTabSettled,
+	sendHostedTurn,
+} from '../../services/hostedTurns';
+import { hostedTabHoldsLine } from '../../utils/hostedTabLine';
+import { parseMaestroBuiltinCommand } from '../../../shared/maestroBuiltinCommands';
 import { runRemoteSnoozeCommand } from '../../services/snoozeActions';
+import {
+	reopenHostedClosedEntry,
+	runRemoteClosedTabCommand,
+} from '../../services/closedTabCommands';
+import { runRemoteMessagePinCommand } from '../../services/messagePins';
+import { runRemoteThroughputGaugeCommand } from '../../services/throughputGaugeCommands';
+import { answerSteeringCommand } from '../../services/autoRunSteering';
+import { runRemoteDiffReviewCommand } from '../../services/diffReview';
+import { runRemoteFileReviewCommand } from '../../services/fileReview';
+import { runRemoteDesignPickCommand } from '../../services/designModePick';
+import type { DiffReviewCommandResult } from '../../../shared/diffReviewCommands';
 import type { SnoozeCommandResult } from '../../../shared/snoozeCommands';
+import type { ClosedTabCommandResult } from '../../../shared/closedTabCommands';
+import type { MessagePinCommandResult } from '../../../shared/messagePinCommands';
+import type { TabContextOpRequest, TabContextOpResult } from '../../../shared/tabContextOps';
+import { TAB_CONTEXT_OP_EVENT, type TabContextOpEventDetail } from '../../services/tabContextOps';
+import type { ThroughputGaugeCommandResult } from '../../../shared/throughputGaugeCommands';
+import type { SteeringCommandResult } from '../../../shared/autoRunSteeringCommands';
 import { recordAgentDelegation } from '../../services/agentDelegation';
 import { requestFileTreeRefresh } from '../../utils/fileTreeRefresh';
-import { persistTabStarred } from '../../utils/starredSessions';
+import { setTabStarred } from '../../services/tabStar';
+import { resolveTurnProvider } from '../../../shared/maestro-lib/agents/providerSwap';
 import { formatLogsForClipboard } from '../../utils/contextExtractor';
 import { messagesToLogEntries } from '../../components/AgentSessionsBrowser/utils/messagesToLogEntries';
 import type { SessionMessage } from '../agent/useSessionViewer';
@@ -30,11 +91,20 @@ import { applyCadenzaPayload, useCadenzaStore } from '../../stores/cadenzaStore'
 import {
 	applyMovementPayload,
 	getMovementSnapshot,
+	isConcertoStageOpen,
 	useMovementStore,
 } from '../../stores/movementStore';
 import { openUiSurface } from '../../utils/openUiSurface';
 import { notifyCenterFlash } from '../../stores/centerFlashStore';
-import { updateAiTab, updateSessionWith, useSessionStore } from '../../stores/sessionStore';
+import { steerQueuedItem } from '../../services/chatSteering';
+import { interruptTurn } from '../../services/turnInterrupt';
+import { interruptTurnFailure, type InterruptTurnResult } from '../../../shared/turnInterrupt';
+import {
+	selectSessionById,
+	updateAiTab,
+	updateSessionWith,
+	useSessionStore,
+} from '../../stores/sessionStore';
 import { createKeyedWriteQueue } from '../../../shared/keyedWriteQueue';
 import { useConcertoCreationActivityStore } from '../../stores/concertoCreationActivityStore';
 import { buildThinkingItems } from '../../utils/thinkingItems';
@@ -42,15 +112,20 @@ import type { ConcertoCreationPhase, ConcertoProgressNote } from '../../../share
 import {
 	getConcertoDesignerFrameSnapshot,
 	interactWithConcertoDesignerFrame,
+	waitForConcertoDesignerFrameReady,
 } from '../../components/Concerto/concertoDesignerBridge';
 import { useFileExplorerStore } from '../../stores/fileExplorerStore';
 import {
-	clearDesktopAiTabSelections,
+	startDesktopAiTabSelectionSync,
+	pruneDesktopAiTabSelections,
 	consumeDesktopAiTabSelection,
 	noteDesktopAiTabSelection,
 } from '../../utils/desktopTabSelectionSync';
 import { loadAllSettings } from '../../stores/settingsStore';
 import { useRemoteGroupChat } from './useRemoteGroupChat';
+import { isWebDesktop } from '../../utils/runtimeContext';
+import { getGrokSlashCommandRefusal } from '../../slashCommands';
+import { toQueuedItemSnapshot } from '../../../shared/queueSnapshot';
 
 /**
  * Dependencies for the useRemoteIntegration hook.
@@ -71,6 +146,11 @@ export interface UseRemoteIntegrationDeps {
 	defaultSaveToHistory: boolean;
 	/** Default value for showThinking on new tabs */
 	defaultShowThinking: ThinkingMode;
+	/** Prompt-backed commands available to the ordinary command queue. */
+	customAICommandsRef?: React.RefObject<CustomAICommand[]>;
+	speckitCommandsRef?: React.RefObject<CustomAICommand[]>;
+	openspecCommandsRef?: React.RefObject<CustomAICommand[]>;
+	bmadCommandsRef?: React.RefObject<CustomAICommand[]>;
 }
 
 /**
@@ -275,6 +355,28 @@ async function buildSessionGistBody(session: Session, agentSessionId: string): P
 	};
 }
 
+/** Publish the owner's current tab IDs; browser clients never mint replacement IDs. */
+function broadcastTabInventory(session: Session, activeTabChanged = false): void {
+	const tabsForBroadcast = session.aiTabs.map((tab) => ({
+		id: tab.id,
+		agentSessionId: tab.agentSessionId,
+		name: tab.name,
+		starred: tab.starred,
+		inputValue: tab.inputValue,
+		usageStats: tab.usageStats,
+		createdAt: tab.createdAt,
+		state: tab.state,
+		thinkingStartTime: tab.thinkingStartTime,
+		hasUnread: tab.hasUnread,
+	}));
+	window.maestro.web.broadcastTabsChange(
+		session.id,
+		tabsForBroadcast,
+		session.activeTabId || session.aiTabs[0]?.id || '',
+		activeTabChanged
+	);
+}
+
 /**
  * Hook for handling web interface communication.
  *
@@ -323,7 +425,9 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 				force?: boolean,
 				images?: string[],
 				background?: boolean,
-				receiptChannel?: string
+				mentionRouting?: MentionRouting,
+				receiptChannel?: string,
+				pianolaDispatchId?: string
 			) => {
 				// Delivery receipt for the web server's `executeCommand` promise.
 				// Every early return below must answer it, or the caller waits out
@@ -367,23 +471,9 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 					return;
 				}
 
-				// Check if session is busy (should have been checked by web server,
-				// but double-check). `force: true` (from `dispatch --force`) opts
-				// out of the guard so a queued follow-up can land on a busy tab.
-				if (targetSession.state === 'busy' && !force) {
-					logger.warn(
-						'[useRemoteIntegration] Session is busy, dropping command. State:',
-						undefined,
-						targetSession.state
-					);
-					rejectDelivery('session-busy');
-					return;
-				}
-				logger.info(
-					'[useRemoteIntegration] Session state check passed:',
-					undefined,
-					targetSession.state
-				);
+				// No busy check here: busy is decided per TAB in handleRemoteCommand,
+				// which resolves the target tab. An agent-level check at this point
+				// would refuse an idle tab just because a sibling tab is working.
 
 				// If web provided an inputMode, sync the session state before executing
 				// This ensures the renderer uses the same mode the web intended
@@ -429,7 +519,17 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 				);
 				window.dispatchEvent(
 					new CustomEvent('maestro:remoteCommand', {
-						detail: { sessionId, command, inputMode, tabId, force, images, receiptChannel },
+						detail: {
+							sessionId,
+							command,
+							inputMode,
+							tabId,
+							force,
+							images,
+							mentionRouting,
+							receiptChannel,
+							pianolaDispatchId,
+						},
 					})
 				);
 				logger.info('[useRemoteIntegration] Event dispatched successfully');
@@ -475,35 +575,35 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 		};
 	}, [sessionsRef]);
 
-	// Handle remote interrupts from web interface
-	// This allows web interrupts to go through the same code path as desktop (handleInterrupt)
+	// Handle remote interrupts (REST `POST /api/session/:id/interrupt` and
+	// `maestro-cli interrupt`). Runs the same `interruptTurn()` the desktop Stop
+	// pill runs, scoped to one tab when the caller named one, and answers main
+	// with the result so the caller learns what stopped. Main sends this to the
+	// window that owns the agent, so no ownership check is needed here.
 	useEffect(() => {
 		const unsubscribeInterrupt = window.maestro.process.onRemoteInterrupt(
-			async (sessionId: string) => {
-				// Find the session
-				const session = sessionsRef.current.find((s) => s.id === sessionId);
-				if (!session) {
-					return;
-				}
-
-				// Use the same logic as handleInterrupt
-				const currentMode = session.inputMode;
-				const targetSessionId =
-					currentMode === 'ai' ? `${session.id}-ai` : `${session.id}-terminal`;
-
+			async (sessionId, tabId, responseChannel) => {
+				let result: InterruptTurnResult;
 				try {
-					// Send interrupt signal (Ctrl+C)
-					await window.maestro.process.interrupt(targetSessionId);
-
-					// Set state to idle (same as handleInterrupt)
-					updateSessionWith(session.id, (s) => ({
-						...s,
-						state: 'idle' as SessionState,
-						busySource: undefined,
-						thinkingStartTime: undefined,
-					}));
+					result = await interruptTurn(sessionId, { tabId });
 				} catch (error) {
-					logger.error('[Remote] Failed to interrupt session:', undefined, error);
+					// Answer before rethrowing, so the caller is not left waiting for
+					// the timeout, and the bug still reaches Sentry.
+					if (responseChannel) {
+						window.maestro.process.sendRemoteInterruptResponse(
+							responseChannel,
+							interruptTurnFailure(
+								sessionId,
+								tabId ?? null,
+								'SIGNAL_FAILED',
+								error instanceof Error ? error.message : String(error)
+							)
+						);
+					}
+					throw error;
+				}
+				if (responseChannel) {
+					window.maestro.process.sendRemoteInterruptResponse(responseChannel, result);
 				}
 			}
 		);
@@ -511,7 +611,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 		return () => {
 			unsubscribeInterrupt();
 		};
-	}, [sessionsRef]);
+	}, []);
 
 	// Handle remote session selection from web interface
 	// This allows web clients to switch the active session in the desktop app
@@ -535,7 +635,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 						if (!s.aiTabs.some((t) => t.id === tabId)) {
 							return s;
 						}
-						return { ...s, ...aiTabFocusFields(tabId) };
+						return focusAiTabInSession(s, tabId);
 					});
 				}
 			}
@@ -563,7 +663,8 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 					let updatedSession = s;
 					if (isInventorySync) {
 						const existingById = new Map(s.aiTabs.map((tab) => [tab.id, tab]));
-						const aiTabs = remoteTabs.map((remoteTab) => {
+						const deferredTabIds = new Set(s.deferredContent?.tabIds ?? []);
+						const aiTabs: Session['aiTabs'] = remoteTabs.map((remoteTab) => {
 							const existing = existingById.get(remoteTab.id);
 							const syncedFields = {
 								id: remoteTab.id,
@@ -581,27 +682,43 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 							// change signature. Preserve the browser's current draft for tabs it
 							// already knows so unrelated updates cannot replace newer input.
 							if (existing) return { ...existing, ...syncedFields };
+							deferredTabIds.add(remoteTab.id);
 							return {
 								...syncedFields,
-								inputValue: remoteTab.inputValue,
+								inputValue: '',
 								logs: [],
 								stagedImages: [],
 								saveToHistory: defaultSaveToHistory,
 								showThinking: defaultShowThinking,
 							};
 						});
-						updatedSession = { ...s, aiTabs };
+						const hostTabIds = new Set(remoteTabs.map((tab) => tab.id));
+						aiTabs.push(
+							...s.aiTabs.filter((tab) => tab.wizardState?.isActive && !hostTabIds.has(tab.id))
+						);
+						const pendingTabIds = aiTabs
+							.filter((tab) => deferredTabIds.has(tab.id))
+							.map((tab) => tab.id);
+						updatedSession = {
+							...s,
+							aiTabs,
+							deferredContent:
+								pendingTabIds.length > 0 || s.deferredContent?.commands
+									? { ...s.deferredContent, tabIds: pendingTabIds }
+									: undefined,
+						};
 						updatedSession = {
 							...updatedSession,
 							unifiedTabOrder: getRepairedUnifiedTabOrder(updatedSession),
 						};
+						// The snapshot carries tab states only; derive the agent's from them
+						// so its Left Bar dot and Thinking pill agree with the tabs it draws.
+						updatedSession = syncAgentStateToTabs(updatedSession);
 					}
 
 					const targetExists = updatedSession.aiTabs.some((tab) => tab.id === tabId);
 					if (!isInventorySync) {
-						return targetExists
-							? { ...updatedSession, ...aiTabFocusFields(tabId) }
-							: updatedSession;
+						return targetExists ? focusAiTabInSession(updatedSession, tabId) : updatedSession;
 					}
 
 					// An inventory snapshot never moves the browser's visible tab, even
@@ -625,15 +742,49 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 
 		// Handle remote new tab from web interface
 		const unsubscribeNewTab = window.maestro.process.onRemoteNewTab(
-			(sessionId: string, responseChannel: string, background?: boolean) => {
+			(sessionId: string, responseChannel: string, background?: boolean, tabId?: string) => {
+				// A hosted agent's AI tabs live on its host: `maestro-cli tab new` makes the tab
+				// through the service the window's New Tab calls (`openHostedTabOrHere()`), on the
+				// host and here, with the same defaults, so the id it prints names one tab on both
+				// sides (R42). A Federation client's request (`tabId`) names a tab of this machine.
+				const hostedSession = tabId
+					? undefined
+					: selectSessionById(sessionId)(useSessionStore.getState());
+				if (hostedSession && hostedTargetOf(hostedSession)) {
+					void openHostedTabOrHere(hostedSession, {
+						fields: { saveToHistory: defaultSaveToHistory, showThinking: defaultShowThinking },
+						...(background ? { background: true } : {}),
+					})
+						.catch(() => null)
+						.then((hostedTabId) => {
+							if (hostedTabId && !background) {
+								setActiveSessionId(sessionId);
+								noteDesktopAiTabSelection(sessionId, hostedTabId);
+							}
+							window.maestro.process.sendRemoteNewTabResponse(
+								responseChannel,
+								hostedTabId ? { tabId: hostedTabId } : null
+							);
+						});
+					return;
+				}
 				let newTabId: string | null = null;
 
 				flushSync(() => {
 					updateSessionWith(sessionId, (s) => {
+						// A Federation client draws the tab under a fresh id before it asks (R15), so a
+						// tab already under that id is the one this same request made (its answer was
+						// lost): answer it, make no second one (R25).
+						if (tabId && s.aiTabs.some((tab) => tab.id === tabId)) {
+							newTabId = tabId;
+							return s;
+						}
 						// Use createTab helper. `activate: false` appends the tab without
 						// touching any active-* id, so it shows up in the tab bar the way
-						// a browser opens a background tab.
+						// a browser opens a background tab. A Federation client's id for a tab it
+						// already drew (R15) is taken.
 						const result = createTab(s, {
+							...(tabId ? { id: tabId } : {}),
 							saveToHistory: defaultSaveToHistory,
 							showThinking: defaultShowThinking,
 							activate: !background,
@@ -667,116 +818,287 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 		);
 
 		// Handle remote "new AI tab with prompt" from CLI (dispatch --new-tab).
-		// Atomically creates a fresh AI tab and delivers the prompt into it. An
-		// IDLE agent is dispatched through the same maestro:remoteCommand event
-		// path a plain dispatch uses, so downstream spawn/history/state flows are
-		// identical; a BUSY agent has the prompt queued for the new tab instead.
+		// Atomically creates a fresh AI tab and delivers the prompt into it through
+		// the same maestro:remoteCommand event path a plain dispatch uses, so
+		// downstream spawn/history/state flows are identical. A fresh tab is never
+		// mid-turn, so the prompt runs now even while another tab of the agent is
+		// working - the same as opening a new desktop tab and sending.
 		// A background dispatch (the default) creates the new tab without focus so
 		// the user's current view is preserved; `dispatch --focus` makes the new
-		// tab active instead. flushSync forces React to commit the new tab into
+		// tab active instead. A hidden dispatch (the `dispatch --new-tab` default)
+		// also leaves no chip in the strip: a hand-off from another agent or a Cue
+		// pipeline runs out of sight, still named from its prompt, and the user
+		// opens it from the completion toast or the caller's delegation pill
+		// (both deep-link through `focusAiTabInSession`, which reveals it).
+		// flushSync forces React to commit the new tab into
 		// session state before we fire the event, so the downstream handler can
 		// resolve the freshly-created tabId (which we always pass explicitly)
 		// instead of racing on a stale snapshot.
 		// Ack the renderer result on responseChannel so the CLI only reports
 		// success when a tab was actually created - and reports the REASON when it
 		// was not, rather than leaving the CLI to infer one from a missing tab id.
+		const releasedAdmissions = new Set<string>();
 		const unsubscribeNewTabWithPrompt = window.maestro.process.onRemoteNewAITabWithPrompt(
-			(sessionId: string, prompt: string, responseChannel: string, background?: boolean) => {
+			async (
+				sessionId: string,
+				prompt: string,
+				responseChannel: string,
+				background?: boolean,
+				hidden?: boolean,
+				mentionRouting?: MentionRouting,
+				control?: PianolaNewTabControl
+			) => {
 				const ack = (result: {
 					success: boolean;
 					tabId?: string;
 					queued?: boolean;
 					error?: string;
 				}) => window.maestro.process.sendRemoteNewAITabWithPromptResponse(responseChannel, result);
-				// A missing agent is the one unrecoverable case: there is nothing to
-				// create the tab on. Check before creating so we never leave an
-				// orphan tab behind a failed ack.
-				const targetSession = sessionsRef.current.find((s) => s.id === sessionId);
-				if (!targetSession) {
-					logger.warn(
-						'[useRemoteIntegration] onRemoteNewAITabWithPrompt: session not found, dropping prompt'
-					);
-					ack({ success: false, error: `Agent not found: ${sessionId}` });
-					return;
-				}
-				// A BUSY agent is deliberately NOT a refusal here. Busy is an
-				// agent-level state, so a brand-new tab inherits it even though it
-				// owns no process, and `dispatch --new-tab` rejects both --force and
-				// --queue as meaningless ("a fresh tab is never busy") - which left
-				// no flag able to express what the caller wanted and turned every
-				// dispatch at a working agent into a dropped prompt (#1602). The
-				// prompt is queued below instead.
-				let createdTabId: string | undefined;
-				flushSync(() => {
-					updateSessionWith(sessionId, (s) => {
-						const result = createTab(s, {
-							saveToHistory: defaultSaveToHistory,
-							showThinking: defaultShowThinking,
-							// Background dispatch is the default (`--focus` opts into the
-							// foreground): create the tab without making it active so the
-							// user's current view is preserved.
-							activate: !background,
-						});
-						if (!result) return s;
-						createdTabId = result.tab.id;
-						return result.session;
-					});
-					if (createdTabId && !background) {
-						setActiveSessionId(sessionId);
-						// Same reason as the plain new-tab handler above: without this
-						// the poll broadcasts the new active tab with
-						// `activeTabChanged: false`, and a browser watching this agent
-						// keeps rendering the tab the user was already on.
-						noteDesktopAiTabSelection(sessionId, createdTabId);
-					}
-				});
-				if (!createdTabId) {
-					logger.warn(
-						'[useRemoteIntegration] onRemoteNewAITabWithPrompt: createTab failed, dropping prompt'
-					);
-					ack({ success: false, error: 'Could not create a new AI tab' });
-					return;
-				}
-				// Re-read the agent rather than trusting the snapshot taken before
-				// the tab was created: the store write above is the only thing that
-				// ran in between, but the decision below is about live state.
-				const isBusy = sessionsRef.current.find((s) => s.id === sessionId)?.state === 'busy';
-				if (isBusy) {
-					// The agent already owns a live process, so the spawn path would
-					// refuse this prompt. Queue it against the fresh tab instead:
-					// `useQueueProcessing` drains it the moment the current turn ends,
-					// and the item is built by the shared builder so it is identical
-					// to one the composer would have queued - including the frozen
-					// model/effort and the `@mention` flags, which fire at drain time.
-					const queued = enqueuePromptForTab({
-						sessionId,
-						tabId: createdTabId,
-						text: prompt,
-					});
-					if (!queued) {
+				try {
+					// A missing agent is the one unrecoverable case: there is nothing to
+					// create the tab on. Check before creating so we never leave an
+					// orphan tab behind a failed ack.
+					const targetSession = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
+					if (!targetSession) {
 						logger.warn(
-							'[useRemoteIntegration] onRemoteNewAITabWithPrompt: could not queue prompt for the new tab'
+							'[useRemoteIntegration] onRemoteNewAITabWithPrompt: session not found, dropping prompt'
 						);
+						ack({ success: false, error: `Agent not found: ${sessionId}` });
+						return;
+					}
+					if (targetSession.toolType === 'terminal') {
+						ack({ success: false, error: 'A terminal agent cannot receive a new AI tab prompt' });
+						return;
+					}
+					// A hosted agent's tabs and turns are its host's: the new tab opens there, placed
+					// and shown (or hidden) as a local one is, and the prompt runs there as typed (the
+					// host expands a slash command). A managed Pianola admission stays with its owner.
+					if (!control && hostedTargetOf(targetSession)) {
+						const hostTabId = await openHostedTab(targetSession, {
+							fields: {
+								saveToHistory: defaultSaveToHistory,
+								showThinking: defaultShowThinking,
+								...(background && hidden === true ? { hidden: true } : {}),
+							},
+							...(background ? { background: true } : {}),
+						});
+						if (!hostTabId) {
+							ack({ success: false, error: 'The host did not open a new tab' });
+							return;
+						}
+						if (!background) {
+							setActiveSessionId(sessionId);
+							noteDesktopAiTabSelection(sessionId, hostTabId);
+						}
+						const live = selectSessionById(sessionId)(useSessionStore.getState()) ?? targetSession;
+						const receipt = await sendHostedTurn(live, hostTabId, prompt, []);
+						ack(
+							receipt
+								? { success: true, tabId: hostTabId, queued: receipt.status === 'queued' }
+								: { success: false, tabId: hostTabId, error: 'The host did not take the prompt' }
+						);
+						return;
+					}
+					const commandName = prompt.trim().split(/\s/, 1)[0];
+					const isMaestroCommand =
+						commandName.startsWith('/') &&
+						[
+							...(deps.customAICommandsRef?.current ?? []),
+							...(deps.speckitCommandsRef?.current ?? []),
+							...(deps.openspecCommandsRef?.current ?? []),
+							...(deps.bmadCommandsRef?.current ?? []),
+						].some((candidate) => candidate.command === commandName);
+					if (
+						targetSession.toolType === 'grok' &&
+						commandName.startsWith('/') &&
+						!isMaestroCommand
+					) {
+						// Persisted/advertised native commands are not Maestro macros. A
+						// fresh tab has no native catalog: do not borrow the active tab's
+						// identity, create an orphan tab or acknowledge an ordinary-chat send.
+						void getGrokSlashCommandRefusal(targetSession, undefined, prompt).then(
+							(error) => ack({ success: false, error }),
+							(error: unknown) => {
+								ack({
+									success: false,
+									error: 'Grok command dispatch failed. No command was sent.',
+								});
+								captureException(error, { extra: { context: 'remoteNewTabCommandRefusal' } });
+							}
+						);
+						return;
+					}
+					const isSlashCommand =
+						isMaestroCommand ||
+						(commandName.startsWith('/') &&
+							targetSession.toolType !== 'grok' &&
+							(targetSession.agentCommands ?? []).some(
+								(candidate) => candidate.command === commandName && candidate.prompt?.trim()
+							));
+					// A BUSY agent is deliberately NOT a refusal here (#1602), and no
+					// longer a reason to queue either: busy is an agent-level state, but
+					// the turn runs in the fresh tab, which owns no process.
+					if (control && planCrossAgentMentions(prompt, sessionId, mentionRouting)) {
+						ack({ success: false, error: 'DispatchMentionRoutingUnavailable' });
+						return;
+					}
+					let createdTabId: string | undefined;
+					if (control?.phase === 'release') {
+						if (releasedAdmissions.has(control.dispatchId)) {
+							ack({ success: false, error: 'DispatchAlreadyReleased' });
+							return;
+						}
+						const tab = targetSession.aiTabs.find((t) => t.id === control.tabId);
+						if (
+							!tab ||
+							targetSession.agentErrorPaused ||
+							tab.agentError ||
+							targetSession.state === 'busy' ||
+							tab.logs.length ||
+							tab.state === 'busy' ||
+							tab.wizardState?.isActive
+						) {
+							ack({ success: false, error: 'DispatchTargetUnavailable' });
+							return;
+						}
+						createdTabId = tab.id;
+					}
+					if (!createdTabId) {
+						flushSync(() => {
+							updateSessionWith(sessionId, (s) => {
+								if (control && s.aiTabs.some((t) => t.id === control.tabId)) {
+									createdTabId = control.tabId;
+									return s;
+								}
+								const result = createTab(s, {
+									...(control ? { id: control.tabId } : {}),
+									saveToHistory: defaultSaveToHistory,
+									showThinking: defaultShowThinking,
+									// Background dispatch is the default (`--focus` opts into the
+									// foreground): create the tab without making it active so the
+									// user's current view is preserved.
+									activate: !background,
+									hidden: background && hidden === true,
+								});
+								if (!result) return s;
+								createdTabId = result.tab.id;
+								return result.session;
+							});
+							if (createdTabId && !background) {
+								setActiveSessionId(sessionId);
+								// Same reason as the plain new-tab handler above: without this
+								// the poll broadcasts the new active tab with
+								// `activeTabChanged: false`, and a browser watching this agent
+								// keeps rendering the tab the user was already on.
+								noteDesktopAiTabSelection(sessionId, createdTabId);
+							}
+						});
+					}
+					if (!createdTabId) {
+						logger.warn(
+							'[useRemoteIntegration] onRemoteNewAITabWithPrompt: createTab failed, dropping prompt'
+						);
+						ack({ success: false, error: 'Could not create a new AI tab' });
+						return;
+					}
+					if (control?.phase === 'prepare') {
+						try {
+							const updated = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
+							if (!updated) throw new Error('DispatchTargetUnavailable');
+							const saved = await window.maestro.sessions.setMany(
+								[prepareSessionForPersistence(updated)],
+								[],
+								[prepareSessionForPersistence(targetSession)]
+							);
+							if (saved === false) throw new Error('DispatchTabPersistenceFailed');
+							ack({ success: true, tabId: createdTabId });
+						} catch (error) {
+							ack({
+								success: false,
+								error: error instanceof Error ? error.message : 'DispatchTabPersistenceFailed',
+							});
+						}
+						return;
+					}
+
+					// Re-read the agent rather than trusting the snapshot taken before
+					// the tab was created: the store write above is the only thing that
+					// ran in between, but the supervised refusal below is about live
+					// state. A busy agent does not hold back an unsupervised prompt: the
+					// fresh tab runs its own turn beside the one already working.
+					const liveSession = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
+					if (
+						!liveSession?.aiTabs.some((tab) => tab.id === createdTabId) ||
+						liveSession.toolType !== targetSession.toolType
+					) {
 						ack({
 							success: false,
 							tabId: createdTabId,
-							error: 'Created the tab but could not queue the prompt for it',
+							error: 'The new tab target changed before the prompt could be delivered',
 						});
 						return;
 					}
-					ack({ success: true, tabId: createdTabId, queued: true });
-					return;
+					const isBusy = liveSession.state === 'busy';
+					if (control && (isBusy || isSlashCommand)) {
+						ack({ success: false, error: 'Supervised new-tab queue admission is unavailable' });
+						return;
+					}
+					if (isSlashCommand) {
+						// Slash commands use the command queue, as the composer does: its
+						// drain resolves custom and project commands and substitutes
+						// $ARGUMENTS. The direct remote-command path lacks project commands.
+						const queued = enqueuePromptForTab({
+							sessionId,
+							tabId: createdTabId,
+							text: prompt,
+							slashCommand: isSlashCommand,
+							mentionRouting,
+						});
+						if (!queued) {
+							logger.warn(
+								'[useRemoteIntegration] onRemoteNewAITabWithPrompt: could not queue prompt for the new tab'
+							);
+							ack({
+								success: false,
+								tabId: createdTabId,
+								error: 'Created the tab but could not queue the prompt for it',
+							});
+							return;
+						}
+						ack({ success: true, tabId: createdTabId, queued: true });
+						return;
+					}
+					// The command handler refuses a managed dispatch while the agent is coming home
+					// (`isAwaitingComeHome()`): refuse it here, before the release is recorded and
+					// acknowledged, so the release stays retryable and its sender keeps it (#2199).
+					if (control && isAwaitingComeHome(liveSession)) {
+						ack({ success: false, error: 'DispatchTargetUnavailable' });
+						return;
+					}
+					if (control) releasedAdmissions.add(control.dispatchId);
+					// Pass the new tab id explicitly so the renderer writes into the tab
+					// we just created - without it, useRemoteHandlers would fall back to
+					// activeTabId, which is correct here but would race in any future
+					// caller that doesn't atomically setActiveSessionId.
+					window.dispatchEvent(
+						new CustomEvent('maestro:remoteCommand', {
+							detail: {
+								sessionId,
+								command: prompt,
+								inputMode: 'ai',
+								tabId: createdTabId,
+								// Unexpanded provider commands go to the provider as typed.
+								literalPrompt: commandName.startsWith('/'),
+								mentionRouting,
+								pianolaDispatchId: control?.dispatchId,
+							},
+						})
+					);
+					ack({ success: true, tabId: createdTabId });
+				} catch (error) {
+					ack({ success: false, error: 'Remote new-tab preparation failed' });
+					void captureException(error, { tags: { operation: 'remote-new-tab' } });
 				}
-				// Pass the new tab id explicitly so the renderer writes into the tab
-				// we just created - without it, useRemoteHandlers would fall back to
-				// activeTabId, which is correct here but would race in any future
-				// caller that doesn't atomically setActiveSessionId.
-				window.dispatchEvent(
-					new CustomEvent('maestro:remoteCommand', {
-						detail: { sessionId, command: prompt, inputMode: 'ai', tabId: createdTabId },
-					})
-				);
-				ack({ success: true, tabId: createdTabId });
 			}
 		);
 
@@ -794,7 +1116,22 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 
 		const unsubscribeCrossAgentAsk = window.maestro.process.onRemoteCrossAgentAsk(
 			(request, responseChannel) => {
-				void runCrossAgentAsk(request)
+				// `ask --btw` rides the same wire but forks the target's tab instead of
+				// consulting it, exactly as a typed `/btw` in that tab would.
+				const run = request.sideQuestion
+					? runRemoteSideQuestion({
+							targetSessionId: request.targetSessionId,
+							question: request.question,
+							tabId: request.targetTabId,
+						}).then((outcome) => ({
+							success: outcome.success,
+							answer: outcome.answer,
+							error: outcome.error,
+							targetAgentName: outcome.agentName,
+							targetTabId: outcome.tabId,
+						}))
+					: runCrossAgentAsk(request);
+				void run
 					.then((result) => {
 						window.maestro.process.sendRemoteCrossAgentAskResponse(responseChannel, result);
 					})
@@ -808,14 +1145,95 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 			}
 		);
 
-		// Handle remote close tab from web interface
+		// Acknowledge the mutation, not merely delivery of the IPC event.
 		const unsubscribeCloseTab = window.maestro.process.onRemoteCloseTab(
-			(sessionId: string, tabId: string) => {
-				updateSessionWith(sessionId, (s) => {
-					// Use closeTab helper (handles last tab by creating a fresh one)
-					const result = closeTab(s, tabId);
-					return result?.session ?? s;
-				});
+			(sessionId: string, tabId: string, responseChannel: string) => {
+				let closed = false;
+				let closedSession: Session | undefined;
+				try {
+					const before = selectSessionById(sessionId)(useSessionStore.getState());
+					updateSessionWith(sessionId, (s) => {
+						const tab = s.aiTabs.find((t) => t.id === tabId);
+						if (!tab) return s;
+						const isWizardTab = hasActiveWizard(tab);
+						const result = closeTab(s, tabId, undefined, { skipHistory: isWizardTab });
+						if (!result) return s;
+						const unifiedIndex = s.unifiedTabOrder.findIndex(
+							(ref) => ref.type === 'ai' && ref.id === tabId
+						);
+						const updated = isWizardTab
+							? result.session
+							: addAiTabToUnifiedHistory(result.session, tab, unifiedIndex);
+						closed = true;
+						closedSession = updated;
+						return updated;
+					});
+					// A hosted agent's tab closes on its host too, as the window's close does
+					// (`closeHostedTab()`, a no-op for any other agent), so the host sync does not
+					// bring it back (R42). Only once the close here was allowed: a refused one leaves
+					// the tab open in both places, never gone on the host while the CLI says not
+					// closed (R57).
+					if (closed && before) closeHostedTab(before, tabId);
+					// Do not leave a confirmed close waiting for the 500ms inventory poll.
+					if (closedSession) broadcastTabInventory(closedSession);
+				} finally {
+					window.maestro.process.sendRemoteCloseTabResponse(responseChannel, closed);
+				}
+			}
+		);
+
+		const unsubscribeReopenTab = window.maestro.process.onRemoteReopenTab(
+			(sessionId: string, tabId: string, responseChannel: string) => {
+				// A hosted agent's AI tab closed on its host too (R42): it reopens there, as the
+				// window's reopen does (`reopenHostedClosedEntry()`), so its conversation goes on in
+				// that host tab, never a second one. A host that cannot reopen it says so in a toast,
+				// the entry stays closed, and the caller hears null (CodeRabbit on #2171).
+				const current = selectSessionById(sessionId)(useSessionStore.getState());
+				const hostedEntry =
+					current && hostedTargetOf(current)
+						? current.unifiedClosedTabHistory?.find(
+								(entry) => entry.type === 'ai' && entry.tab.id === tabId
+							)
+						: undefined;
+				if (current && hostedEntry) {
+					void reopenHostedClosedEntry(current, hostedEntry)
+						.then((hosted) => {
+							if (hosted) {
+								updateSessionWith(sessionId, (session) => ({
+									...session,
+									closedTabHistory: session.closedTabHistory.filter(
+										(entry) => entry.tab.id !== tabId
+									),
+								}));
+							}
+							window.maestro.process.sendRemoteReopenTabResponse(
+								responseChannel,
+								hosted ? { tabId: hosted.tabId } : null
+							);
+						})
+						.catch((error) => {
+							logger.error('[useRemoteIntegration] Hosted reopen failed', undefined, error);
+							window.maestro.process.sendRemoteReopenTabResponse(responseChannel, null);
+						});
+					return;
+				}
+				let reopened: { tabId: string } | null = null;
+				try {
+					updateSessionWith(sessionId, (session) => {
+						const result = reopenClosedAiTabById(session, tabId);
+						if (!result) return session;
+						reopened = { tabId: result.tabId };
+						return {
+							...result.session,
+							...aiTabFocusFields(result.tabId),
+							closedTabHistory: result.session.closedTabHistory.filter(
+								(entry) => entry.tab.id !== tabId
+							),
+						};
+					});
+				} finally {
+					window.maestro.process.sendRemoteReopenTabResponse(responseChannel, reopened);
+				}
 			}
 		);
 
@@ -847,7 +1265,22 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 					const tab = session.aiTabs.find((t) => t.id === tabId);
 					if (!tab) return { success: false, error: `Tab not found: ${tabId}` };
 
-					if (tab.agentSessionId) {
+					// A hosted agent's tab is renamed on its host first, as the Rename Tab modal
+					// does (`useSessionLifecycle`): the tab is drawn from the host's record, so a
+					// name kept only here is gone on the next sync. A name the host refuses
+					// changes nothing here and answers the caller with the host's reason.
+					const onHost = renameHostedTabSettled(session, tabId, target);
+					if (onHost) {
+						const outcome = await onHost;
+						if (!outcome.saved) return { success: false, error: outcome.reason };
+					}
+
+					const isGrokTab =
+						session.toolType === 'grok' || resolveTurnProvider(tab, session) === 'grok';
+					// Keep Grok's label in the persisted Maestro tab, including turns
+					// retained after a provider switch. These metadata/History APIs
+					// cannot scope a native ID to its account and host or rename its title.
+					if (tab.agentSessionId && !isGrokTab) {
 						const agentId = session.toolType || 'claude-code';
 						if (agentId === 'claude-code') {
 							await window.maestro.claude.updateSessionName(
@@ -974,11 +1407,9 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 				const tab = session?.aiTabs.find((t) => t.id === tabId);
 				if (!session || !tab?.agentSessionId) return;
 
-				// Persist starred state and broadcast the change (same logic as
-				// desktop handleTabStar) so the Left Bar's starred cache refreshes.
-				persistTabStarred(session, tab, starred);
-
-				updateAiTab(sessionId, tabId, (t) => ({ ...t, starred }));
+				// The desktop star's own write: a hosted agent's host gets it too, so the
+				// next sync does not draw the tab unstarred again.
+				setTabStarred(sessionId, tabId, starred);
 			}
 		);
 
@@ -1000,6 +1431,70 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 					});
 				}
 			}
+		);
+
+		// `maestro-cli tab closed` / `tab reopen`. This window owns the agent's
+		// live closed-tab stack, so it lists and reopens through the same
+		// function Cmd+Shift+T calls. Async: a reopen answers after the tab's
+		// content is read back and the change is flushed.
+		const unsubscribeClosedTabCommand = window.maestro.process.onRemoteClosedTabCommand(
+			(request, responseChannel) => {
+				const reply = (result: ClosedTabCommandResult) =>
+					window.maestro.process.sendRemoteClosedTabCommandResponse(responseChannel, result);
+				runRemoteClosedTabCommand(request, { selectAgent: setActiveSessionId })
+					.then(reply)
+					.catch((error) => {
+						logger.error('[useRemoteIntegration] Closed-tab command failed', undefined, error);
+						reply({
+							success: false,
+							error: error instanceof Error ? error.message : String(error),
+						});
+					});
+			}
+		);
+
+		// `maestro-cli tab pins ...`. Pins live on this window's tab, so they are
+		// read and changed through the same functions the pin button and panel use.
+		const unsubscribeMessagePinCommand = window.maestro.process.onRemoteMessagePinCommand(
+			(request, responseChannel) => {
+				let result: MessagePinCommandResult;
+				try {
+					result = runRemoteMessagePinCommand(request, { selectAgent: setActiveSessionId });
+				} catch (error) {
+					logger.error('[useRemoteIntegration] Message pin command failed', undefined, error);
+					result = {
+						success: false,
+						error: error instanceof Error ? error.message : String(error),
+					};
+				}
+				window.maestro.process.sendRemoteMessagePinCommandResponse(responseChannel, result);
+			}
+		);
+
+		// `maestro-cli tab compact|merge|transfer`: the overlay menu's Context
+		// items. Their handlers live in App's hooks, so the request crosses to
+		// useAppRemoteEventListeners (mounted after them), which answers on the
+		// same response channel. The three preload replies are the same send.
+		const forwardTabContextOp =
+			(respond: (responseChannel: string, result: TabContextOpResult) => void) =>
+			(request: TabContextOpRequest, responseChannel: string) => {
+				window.dispatchEvent(
+					new CustomEvent<TabContextOpEventDetail>(TAB_CONTEXT_OP_EVENT, {
+						detail: {
+							request,
+							reply: (result) => respond(responseChannel, result),
+						},
+					})
+				);
+			};
+		const unsubscribeSummarizeContext = window.maestro.process.onRemoteSummarizeContext(
+			forwardTabContextOp(window.maestro.process.sendRemoteSummarizeContextResponse)
+		);
+		const unsubscribeMergeContext = window.maestro.process.onRemoteMergeContext(
+			forwardTabContextOp(window.maestro.process.sendRemoteMergeContextResponse)
+		);
+		const unsubscribeTransferContext = window.maestro.process.onRemoteTransferContext(
+			forwardTabContextOp(window.maestro.process.sendRemoteTransferContextResponse)
 		);
 
 		// Handle remote reorder tab from web interface
@@ -1032,15 +1527,35 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 		// removable, and the closed-tab resolver (resolveQueuedItemTarget) applies at
 		// drain time.
 		const unsubscribeEnqueueCommand = window.maestro.process.onRemoteEnqueueCommand(
-			(
+			async (
 				sessionId: string,
 				command: string,
 				responseChannel: string,
 				_inputMode?: 'ai' | 'terminal',
 				tabId?: string,
 				images?: string[],
-				background?: boolean
+				background?: boolean,
+				held?: boolean,
+				mentionRouting?: MentionRouting,
+				dispatchCallback?: boolean,
+				control?: import('../../../shared/pianola/pianola-dispatch').PianolaQueueControl,
+				// A Federation sender's own tab chips for this one message (`TurnInput.overrides`).
+				// The model, effort, and read-only ride on the queued item; save-to-History has no
+				// per-item field here, so the tab's own chip decides it.
+				turnOverrides?: TurnOverrides,
+				// A Federation sender's agent-only text for this turn: a consult's replies ahead of the
+				// message, the `@mention` notes behind it. It rides on the queued item, never drawn.
+				agentText?: TurnAgentText,
+				// The id a Federation sender named for the message's entry (`TurnInput.entryId`): the
+				// user entry takes it when the item runs, as a headless host writes it.
+				entryId?: string
 			) => {
+				const withAgentText = (item: QueuedItem): QueuedItem => ({
+					...item,
+					...(agentText?.agentContext ? { agentContext: agentText.agentContext } : {}),
+					...(agentText?.agentNotes ? { agentNotes: agentText.agentNotes } : {}),
+					...(entryId ? { entryId } : {}),
+				});
 				const reply = (result: {
 					success: boolean;
 					tabId?: string;
@@ -1048,6 +1563,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 					queuePosition?: number;
 					queueLength?: number;
 					itemId?: string;
+					ran?: boolean;
 					error?: string;
 					reason?: 'session-not-found' | 'tab-not-found' | 'no-ai-tabs';
 				}) => window.maestro.process.sendRemoteEnqueueCommandResponse(responseChannel, result);
@@ -1076,17 +1592,217 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 						return;
 					}
 					const resolvedTabId = targetTab.id;
+					if (control) {
+						const item = control.item;
+						if (
+							item.tabId !== resolvedTabId ||
+							item.pendingAdmissionId !== control.dispatchId ||
+							item.text !== command ||
+							item.type !== 'message'
+						)
+							throw new Error('DispatchQueueIntentMismatch');
+						const existing = session.executionQueue.filter(
+							(q) => q.id === item.id || q.pendingAdmissionId === control.dispatchId
+						);
+						if (existing.length) throw new Error('DispatchQueueAlreadyPrepared');
+						updateSessionWith(sessionId, (s) => ({
+							...s,
+							executionQueue: [...s.executionQueue, item],
+						}));
+						const updated = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
+						if (!updated) throw new Error('DispatchTargetUnavailable');
+						const saved = await window.maestro.sessions.setMany(
+							[prepareSessionForPersistence(updated)],
+							[],
+							[prepareSessionForPersistence(session)]
+						);
+						if (saved !== true) throw new Error('DispatchQueuePersistenceUnknown');
+						reply({
+							success: true,
+							tabId: resolvedTabId,
+							queued: true,
+							itemId: item.id,
+							queueLength: updated.executionQueue.length,
+							queuePosition: updated.executionQueue.length,
+						});
+						return;
+					}
 
-					// Idle target: no line to wait in, dispatch now through the shared
-					// remote-command path (identical to a plain `dispatch`). Respect the
-					// dispatch --focus opt-in via `background`.
-					if (session.state !== 'busy') {
+					// A hosted agent's line is its host's queue: the message goes there as typed, with
+					// the sender's chips, and the host runs it now, runs `/history` or `/skills` for the
+					// tab, or queues it (held when held), as this handler does below for a local agent.
+					// Nothing waits here for a drain, unless it `@mentions` another agent: the mention
+					// runs on this machine (its roster), so the message gets in this machine's line as
+					// for a local agent, and the drain consults as it hands the turn to the host
+					// (`sendTakenItemToHost()`). Never the text alone with the mention dropped.
+					// This machine holds a line for the tab (a consult's hold, a mention waiting its turn):
+					// a plain follow-up waits behind it too, as it does for a local agent.
+					// A turn of the tab on its way to the host, or a consult waiting for its turn there,
+					// holds the line too (`hostedTabHoldsLine()`).
+					const hostedLocalLine =
+						hostedTabHoldsLine(sessionId, resolvedTabId) ||
+						(session.executionQueue ?? []).some(
+							(queued) => queued.tabId === resolvedTabId && !queued.hostQueued
+						);
+					if (
+						hostedTargetOf(session) &&
+						(hostedLocalLine || planCrossAgentMentions(command, sessionId, mentionRouting))
+					) {
+						const item: QueuedItem = {
+							...withAgentText(
+								withQueuedTurnOverrides(
+									buildQueuedMessageItem({
+										session,
+										tab: targetTab,
+										text: command,
+										images,
+										mentionRouting,
+									}),
+									turnOverrides
+								)
+							),
+							...(held && { paused: true }),
+						};
+						// It waits in this machine's line, and an idle drain takes it at once. The caller
+						// gets its id either way, so a turn the host then refuses (back here, held) can be
+						// found and resumed.
+						updateSessionWith(sessionId, (s) => ({
+							...s,
+							executionQueue: [...s.executionQueue, item],
+						}));
+						const waiting =
+							useSessionStore.getState().sessions.find((s) => s.id === sessionId)?.executionQueue ??
+							[];
+						reply({
+							success: true,
+							tabId: resolvedTabId,
+							queued: true,
+							queuePosition: waiting.findIndex((queued) => queued.id === item.id) + 1,
+							queueLength: waiting.length,
+							itemId: item.id,
+						});
+						return;
+					}
+					if (hostedTargetOf(session)) {
+						const receipt = await sendHostedTurn(session, resolvedTabId, command, images ?? [], {
+							held,
+							overrides: turnOverrides,
+							...(entryId ? { entryId } : {}),
+							...(agentText?.agentContext ? { agentContext: agentText.agentContext } : {}),
+							...(agentText?.agentNotes ? { agentNotes: agentText.agentNotes } : {}),
+						});
+						if (!receipt) {
+							reply({ success: false, tabId: resolvedTabId, error: 'The host did not take it' });
+						} else if (receipt.status === 'queued') {
+							reply({
+								success: true,
+								tabId: resolvedTabId,
+								queued: true,
+								itemId: receipt.itemId,
+								queuePosition: receipt.position,
+								queueLength: receipt.queueLength,
+							});
+						} else {
+							reply({
+								success: true,
+								tabId: resolvedTabId,
+								queued: false,
+								...(receipt.status === 'ran' ? { ran: true } : {}),
+							});
+						}
+						return;
+					}
+
+					// One of Maestro's own commands (`/history`, `/skills`) runs now for the named tab, as
+					// the composer runs it on the active tab, busy or not. This is how a hosted agent's
+					// user gets a local agent's `/history`: the client sends the text here, and what the
+					// command writes reaches the tab's transcript and mirrors back. A held send stays a
+					// message, as Queue Held keeps it.
+					if (!held) {
+						const builtin = parseMaestroBuiltinCommand(command, session.toolType);
+						if (builtin && runMaestroBuiltinCommand(builtin, { sessionId, tabId: resolvedTabId })) {
+							reply({ success: true, tabId: resolvedTabId, queued: false, ran: true });
+							return;
+						}
+					}
+
+					// Idle target TAB with nothing queued for it: no line to wait in,
+					// dispatch now through the shared remote-command path (identical to a
+					// plain `dispatch`). Another tab of the agent being busy is not a line:
+					// that tab's turn runs beside this one, as desktop tabs do. Respect
+					// the dispatch --focus opt-in via `background`. A held send (Queue
+					// Held, `dispatch --queue --held`) never dispatches now: it waits paused.
+					// An agent coming home from a host (hosting off) is a line of its own: its
+					// turns wait in the queue until it is home, as the composer's do. Sending now
+					// would only be refused by main, and the prompt lost.
+					const lineForTab =
+						isAwaitingComeHome(session) ||
+						(session.executionQueue ?? []).some((item) => item.tabId === resolvedTabId);
+					// One of the user's own slash commands (custom AI, speckit, openspec, bmad) is queued
+					// as a command, so the drain expands it, as the composer and the plain remote-command
+					// path do. A provider's own `/compact` stays a message, as typed.
+					const isUserSlashCommand = matchQueuedSlashCommand(session, command) !== null;
+					// The plain remote-command path spawns on the live tab's settings and the bare text, so
+					// a message carrying the sender's own chips, agent-only text or entry id goes through the
+					// queue instead and is sent at once from there (Force Send): the queued item carries them.
+					if (
+						(turnOverrides || agentText || entryId) &&
+						targetTab.state !== 'busy' &&
+						!lineForTab &&
+						!held
+					) {
+						const item = withAgentText(
+							withQueuedTurnOverrides(
+								buildQueuedMessageItem({
+									session,
+									tab: targetTab,
+									text: command,
+									images,
+									mentionRouting,
+									slashCommand: isUserSlashCommand,
+								}),
+								turnOverrides
+							)
+						);
+						if (!background) {
+							setActiveSessionId(sessionId);
+						}
+						updateSessionWith(sessionId, (s) => ({
+							...s,
+							executionQueue: [...s.executionQueue, item],
+						}));
+						if (sendQueuedItemNow(sessionId, item.id)) {
+							reply({ success: true, tabId: resolvedTabId, queued: false });
+							return;
+						}
+						// Nothing could run it yet: it keeps its place and runs when the queue drains.
+						const waiting =
+							useSessionStore.getState().sessions.find((s) => s.id === sessionId)?.executionQueue ??
+							[];
+						reply({
+							success: true,
+							tabId: resolvedTabId,
+							queued: true,
+							queuePosition: waiting.findIndex((queued) => queued.id === item.id) + 1,
+							queueLength: waiting.length,
+							itemId: item.id,
+						});
+						return;
+					}
+					if (targetTab.state !== 'busy' && !lineForTab && !held) {
 						if (!background) {
 							setActiveSessionId(sessionId);
 						}
 						window.dispatchEvent(
 							new CustomEvent('maestro:remoteCommand', {
-								detail: { sessionId, command, inputMode: 'ai', tabId: resolvedTabId, images },
+								detail: {
+									sessionId,
+									command,
+									inputMode: 'ai',
+									tabId: resolvedTabId,
+									images,
+									mentionRouting,
+								},
 							})
 						);
 						reply({ success: true, tabId: resolvedTabId, queued: false });
@@ -1098,12 +1814,23 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 					// including the `@mention` intent flags (fired at drain time, not
 					// here) and the model/effort capture that keeps a queued turn running
 					// under the settings it was queued with.
-					const queuedItem: QueuedItem = buildQueuedMessageItem({
-						session,
-						tab: targetTab,
-						text: command,
-						images,
-					});
+					const queuedItem: QueuedItem = {
+						...withAgentText(
+							withQueuedTurnOverrides(
+								buildQueuedMessageItem({
+									session,
+									tab: targetTab,
+									text: command,
+									images,
+									mentionRouting,
+									slashCommand: isUserSlashCommand,
+								}),
+								turnOverrides
+							)
+						),
+						...(held && { paused: true }),
+						...(dispatchCallback && { dispatchCallback: true }),
+					};
 
 					// Position is deterministic from the snapshot we already read: the item
 					// is appended to the tail, so it lands at length+1 (1-based). Computing
@@ -1145,20 +1872,29 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 					const relevant = sessionId
 						? sessions.filter((s) => s.id === sessionId)
 						: sessions.filter((s) => (s.executionQueue?.length ?? 0) > 0);
+					const dispatchTabOf = (s: Session, item: QueuedItem) => {
+						const target = resolveQueuedItemTarget(s, item);
+						if (!target) return undefined;
+						return [...(s.aiTabs ?? []), ...(s.orphanedThinkingTabs ?? [])].find(
+							(tab) => tab.id === target.tabId
+						);
+					};
 					const queues = relevant.map((s) => ({
 						sessionId: s.id,
 						name: s.name,
 						state: s.state,
 						items: (s.executionQueue ?? []).map((item) => ({
-							id: item.id,
-							timestamp: item.timestamp,
-							tabId: item.tabId,
-							type: item.type,
-							...(item.text !== undefined ? { text: item.text } : {}),
-							...(item.command !== undefined ? { command: item.command } : {}),
-							...(item.commandArgs !== undefined ? { commandArgs: item.commandArgs } : {}),
-							...(item.tabName !== undefined ? { tabName: item.tabName } : {}),
-							...(item.paused !== undefined ? { paused: item.paused } : {}),
+							...toQueuedItemSnapshot(item),
+							// What the item runs with here, so a Move Back keeps it (Federation): its
+							// tab as dispatch resolves it (a closed tab's orphan, else the active tab).
+							readOnly: queuedItemRunsReadOnly(item, dispatchTabOf(s, item)),
+							// Only the sender's own choice may lift a tab's read-only after a Move Back.
+							...(typeof item.turnReadOnly === 'boolean'
+								? { readOnlyChoice: 'sender' as const }
+								: {}),
+							...(item.turnSaveToHistory !== undefined
+								? { saveToHistory: item.turnSaveToHistory }
+								: {}),
 						})),
 					}));
 					window.maestro.process.sendRemoteListQueueResponse(responseChannel, {
@@ -1179,18 +1915,10 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 		// Handle remote "remove queue item" from the CLI (`queue remove`). Drops the
 		// item by id from the authoritative queue, exactly like the UI trash action.
 		const unsubscribeRemoveQueueItem = window.maestro.process.onRemoteRemoveQueueItem(
-			(sessionId: string, itemId: string, responseChannel: string) => {
+			async (sessionId: string, itemId: string, responseChannel: string) => {
 				try {
-					// Determine the outcome from the current store snapshot, then mutate.
-					// Keeps the returned `removed` independent of update timing.
-					const session = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
-					const removed = !!session?.executionQueue?.some((i) => i.id === itemId);
-					if (removed) {
-						updateSessionWith(sessionId, (s) => ({
-							...s,
-							executionQueue: s.executionQueue.filter((i) => i.id !== itemId),
-						}));
-					}
+					// The trash action's own removal: a hosted agent's host item is removed on its host.
+					const removed = await removeQueuedItemSettled(sessionId, itemId);
 					window.maestro.process.sendRemoteRemoveQueueItemResponse(responseChannel, {
 						success: true,
 						removed,
@@ -1206,6 +1934,140 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 			}
 		);
 
+		// Handle remote "hold / resume queue item" from the CLI (`queue hold`,
+		// `queue resume`). Same flag the queued card's Hold / Resume button flips.
+		const unsubscribeSetQueueItemPaused = window.maestro.process.onRemoteSetQueueItemPaused?.(
+			async (sessionId: string, itemId: string, paused: boolean, responseChannel: string) => {
+				try {
+					const found = await setQueuedItemPausedSettled(sessionId, itemId, paused);
+					window.maestro.process.sendRemoteSetQueueItemPausedResponse(responseChannel, {
+						success: true,
+						found,
+						...(found ? { paused } : {}),
+					});
+				} catch (error) {
+					logger.error(
+						'[useRemoteIntegration] onRemoteSetQueueItemPaused failed:',
+						undefined,
+						error
+					);
+					window.maestro.process.sendRemoteSetQueueItemPausedResponse(responseChannel, {
+						success: false,
+						found: false,
+						error: error instanceof Error ? error.message : String(error),
+					});
+				}
+			}
+		);
+
+		// Handle remote "merge queue item" from the CLI (`queue merge`). Same merge
+		// the queued card's Merge button runs.
+		const unsubscribeMergeQueueItem = window.maestro.process.onRemoteMergeQueueItem?.(
+			async (sessionId: string, itemId: string, responseChannel: string) => {
+				try {
+					const mergedIntoId = await mergeQueuedItemIntoAboveSettled(sessionId, itemId);
+					window.maestro.process.sendRemoteMergeQueueItemResponse(responseChannel, {
+						success: true,
+						merged: mergedIntoId !== null,
+						...(mergedIntoId ? { mergedIntoId } : {}),
+					});
+				} catch (error) {
+					logger.error('[useRemoteIntegration] onRemoteMergeQueueItem failed:', undefined, error);
+					window.maestro.process.sendRemoteMergeQueueItemResponse(responseChannel, {
+						success: false,
+						merged: false,
+						error: error instanceof Error ? error.message : String(error),
+					});
+				}
+			}
+		);
+
+		// Handle remote "edit queue item" from the CLI (`queue edit`) or a client's
+		// hosted queued card. Same edit the queued card's Edit runs.
+		const unsubscribeEditQueueItem = window.maestro.process.onRemoteEditQueueItem?.(
+			async (sessionId, itemId, edit, responseChannel) => {
+				try {
+					const found = await editQueuedItemSettled(sessionId, itemId, edit);
+					window.maestro.process.sendRemoteEditQueueItemResponse(responseChannel, {
+						success: true,
+						found,
+					});
+				} catch (error) {
+					logger.error('[useRemoteIntegration] onRemoteEditQueueItem failed:', undefined, error);
+					window.maestro.process.sendRemoteEditQueueItemResponse(responseChannel, {
+						success: false,
+						found: false,
+						error: error instanceof Error ? error.message : String(error),
+					});
+				}
+			}
+		);
+
+		// Handle remote "move queue item" from the CLI (`queue move`) or a client's
+		// hosted queued card's drag. Same move the drag runs.
+		const unsubscribeMoveQueueItem = window.maestro.process.onRemoteMoveQueueItem?.(
+			async (sessionId, itemId, toIndex, tabId, responseChannel) => {
+				try {
+					const moved = await moveQueuedItemSettled(sessionId, itemId, toIndex, tabId ?? undefined);
+					window.maestro.process.sendRemoteMoveQueueItemResponse(responseChannel, {
+						success: true,
+						moved,
+					});
+				} catch (error) {
+					logger.error('[useRemoteIntegration] onRemoteMoveQueueItem failed:', undefined, error);
+					window.maestro.process.sendRemoteMoveQueueItemResponse(responseChannel, {
+						success: false,
+						moved: false,
+						error: error instanceof Error ? error.message : String(error),
+					});
+				}
+			}
+		);
+
+		// Handle remote "send queue item now" from the CLI (`queue send-now`) or a
+		// client's hosted queued card's Force Send. Same send, and the same Forced
+		// Parallel Execution gate, the Force Send button has.
+		const unsubscribeSendQueueItemNow = window.maestro.process.onRemoteSendQueueItemNow?.(
+			async (sessionId, itemId, responseChannel) => {
+				try {
+					const sent = await sendQueuedItemNowSettled(sessionId, itemId);
+					window.maestro.process.sendRemoteSendQueueItemNowResponse(responseChannel, {
+						success: true,
+						sent,
+					});
+				} catch (error) {
+					logger.error('[useRemoteIntegration] onRemoteSendQueueItemNow failed:', undefined, error);
+					window.maestro.process.sendRemoteSendQueueItemNowResponse(responseChannel, {
+						success: false,
+						sent: false,
+						error: error instanceof Error ? error.message : String(error),
+					});
+				}
+			}
+		);
+
+		// Handle remote "steer queue item" from the CLI (`queue steer`). Runs the SAME
+		// steerQueuedItem() the Steer button does, so the queue removal and the later
+		// re-queue on a `dropped` verdict happen exactly as they do for a click.
+		const unsubscribeSteerQueueItem = window.maestro.process.onRemoteSteerQueueItem?.(
+			(sessionId: string, itemId: string, responseChannel: string) => {
+				steerQueuedItem(sessionId, itemId)
+					.then((result) => {
+						window.maestro.process.sendRemoteSteerQueueItemResponse(responseChannel, {
+							success: true,
+							result,
+						});
+					})
+					.catch((error) => {
+						logger.error('[useRemoteIntegration] onRemoteSteerQueueItem failed:', undefined, error);
+						window.maestro.process.sendRemoteSteerQueueItemResponse(responseChannel, {
+							success: false,
+							error: error instanceof Error ? error.message : String(error),
+						});
+					});
+			}
+		);
+
 		return () => {
 			unsubscribeSelectSession();
 			unsubscribeSelectTab();
@@ -1214,14 +2076,26 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 			unsubscribeCrossAgentAsk();
 			unsubscribeAgentDelegation();
 			unsubscribeCloseTab();
+			unsubscribeReopenTab();
 			unsubscribeRenameTab();
 			unsubscribeStarTab();
 			unsubscribeSnoozeCommand();
+			unsubscribeClosedTabCommand();
+			unsubscribeMessagePinCommand();
+			unsubscribeSummarizeContext();
+			unsubscribeMergeContext();
+			unsubscribeTransferContext();
 			unsubscribeReorderTab();
 			unsubscribeToggleBookmark();
 			unsubscribeEnqueueCommand();
 			unsubscribeListQueue();
 			unsubscribeRemoveQueueItem();
+			unsubscribeSteerQueueItem?.();
+			unsubscribeSetQueueItemPaused?.();
+			unsubscribeMergeQueueItem?.();
+			unsubscribeEditQueueItem?.();
+			unsubscribeMoveQueueItem?.();
+			unsubscribeSendQueueItemNow?.();
 		};
 	}, [
 		sessionsRef,
@@ -1230,6 +2104,33 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 		defaultSaveToHistory,
 		defaultShowThinking,
 	]);
+
+	// Handle a remote Throughput Gauge verb (`maestro-cli throughput-gauge`). Main
+	// sends it to the primary window, which owns the live rates; the service
+	// calls the same store actions as the hotkey, palette, menu, and popover.
+	useEffect(() => {
+		const unsubscribe = window.maestro.process.onRemoteThroughputGaugeCommand(
+			(request, responseChannel) => {
+				const reply = (result: ThroughputGaugeCommandResult) =>
+					window.maestro.process.sendRemoteThroughputGaugeCommandResponse(responseChannel, result);
+				runRemoteThroughputGaugeCommand(request).then(reply, (error: unknown) => {
+					// Expected failures (feature off, bad patch, disk refused the write)
+					// come back as a result; a rejection is a defect, so Sentry sees it.
+					logger.error('[useRemoteIntegration] Throughput Gauge command failed', undefined, error);
+					captureException(error, {
+						extra: { context: 'remoteThroughputGaugeCommand', action: request.action },
+					});
+					reply({
+						success: false,
+						error: error instanceof Error ? error.message : String(error),
+					});
+				});
+			}
+		);
+		return () => {
+			unsubscribe();
+		};
+	}, []);
 
 	// Handle remote open file tab from web/CLI interface
 	// Dispatches a CustomEvent for App.tsx to handle (avoids hook ordering issues)
@@ -1257,6 +2158,22 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 			unsubscribe();
 		};
 	}, []);
+
+	useEffect(() => startNotificationHistorySync(), []);
+	useEffect(
+		() =>
+			window.maestro.notification.onActivateAction?.((action) => {
+				return dispatchToastClickAction(action, {
+					onSessionClick: (sessionId, tabId) => jumpToAgent(sessionId, { tabId }),
+				});
+			}),
+		[]
+	);
+
+	useEffect(
+		() => window.maestro.process.onRemoteNotificationInbox?.(performNotificationInboxAction),
+		[]
+	);
 
 	// Handle a remote request to open a modal / dashboard (`maestro-cli open`).
 	// The main process has already validated the surface and tab, so this is a
@@ -1356,7 +2273,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 				color,
 				title,
 				message,
-				duration: duration !== undefined ? duration * 1000 : undefined,
+				duration,
 				dismissible,
 				sessionId,
 				tabId,
@@ -1462,8 +2379,8 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 				recordConcertoCreationActivity(params.id, phase, params.revision);
 			}
 			if (params.id && params.revision !== undefined) {
-				void getConcertoDesignerFrameSnapshot('movement', params.id, 3500, params.revision)
-					.then((snapshot) => reply(snapshot !== null))
+				void waitForConcertoDesignerFrameReady('movement', params.id, 3500, params.revision)
+					.then(reply)
 					.catch(() => reply(false));
 				return;
 			}
@@ -1492,6 +2409,12 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 		if (typeof proc?.onRequestMovementDesignerInspection !== 'function') return;
 		const unsubscribe = proc.onRequestMovementDesignerInspection(
 			(id, expectedRevision, responseChannel) => {
+				// Screenshot inspection preserves the user's stage and minimization choices.
+				const item = useMovementStore.getState().items.find((candidate) => candidate.id === id);
+				if (!isConcertoStageOpen() || !item || item.minimized) {
+					proc.sendMovementDesignerInspectionResponse?.(responseChannel, null);
+					return;
+				}
 				// Inspection is read-only for the iframe, but the requested panel must be
 				// visible above overlapping peers for Chromium's compositor crop to show it.
 				flushSync(() => useMovementStore.getState().surfaceItem(id));
@@ -1578,7 +2501,13 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 		const unsubscribe = window.maestro.process.onRemoteOpenTerminalTab(
 			(
 				sessionId: string,
-				config: { cwd?: string; shell?: string; name?: string | null; command?: string },
+				config: {
+					cwd?: string;
+					shell?: string;
+					name?: string | null;
+					command?: string;
+					inputRequired?: boolean;
+				},
 				responseChannel: string,
 				options: { background?: boolean }
 			) => {
@@ -1781,6 +2710,70 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 				})
 			);
 		});
+		return () => {
+			unsubscribe();
+		};
+	}, []);
+
+	// Handle a remote review verb: `maestro-cli diff-review` (Git Diff viewer)
+	// or `maestro-cli file-review` (File Preview line comments, which name a
+	// `file`). The pending comments are this renderer's state (the views draw
+	// them), so every verb is answered here, through the same service the
+	// views' Send Review and Edit in Composer buttons call.
+	useEffect(() => {
+		const unsubscribe = window.maestro.process.onRemoteDiffReviewCommand(
+			(request, responseChannel) => {
+				const reply = (result: DiffReviewCommandResult) =>
+					window.maestro.process.sendRemoteDiffReviewCommandResponse(responseChannel, result);
+				const { file } = request;
+				(file
+					? runRemoteFileReviewCommand({ ...request, file })
+					: runRemoteDiffReviewCommand(request)
+				)
+					.then(reply)
+					.catch((error) => {
+						logger.error('[useRemoteIntegration] Review command failed', undefined, error);
+						reply({
+							success: false,
+							error: error instanceof Error ? error.message : String(error),
+						});
+					});
+			}
+		);
+		return () => {
+			unsubscribe();
+		};
+	}, []);
+
+	// Handle a remote Design Mode chip verb (`maestro-cli browser-picks`): list
+	// the chips waiting in an agent's composer, or take one off. The chips are
+	// this renderer's state (the composer draws them), so the service answers
+	// from the live store, through the same remover the chip's X calls. The
+	// preload sends the answer back, a throw included.
+	useEffect(
+		() => window.maestro.process.onRemoteDesignPickCommand?.(runRemoteDesignPickCommand),
+		[]
+	);
+
+	// Handle a remote Auto Run steering verb (`maestro-cli steer-auto-run`). The
+	// notes are this renderer's state and its run loop is what reads them, so
+	// every verb is answered here, through the same service the Thought Stream
+	// panel's Steer bar calls.
+	useEffect(() => {
+		const unsubscribe = window.maestro.process.onRemoteAutoRunSteeringCommand(
+			(request, responseChannel) => {
+				const reply = (result: SteeringCommandResult) =>
+					window.maestro.process.sendRemoteAutoRunSteeringCommandResponse(responseChannel, result);
+				// A hosted agent's answer comes from its host, so the reply waits for it.
+				answerSteeringCommand(request).then(reply, (error: unknown) => {
+					logger.error('[useRemoteIntegration] Steering command failed', undefined, error);
+					reply({
+						success: false,
+						error: error instanceof Error ? error.message : String(error),
+					});
+				});
+			}
+		);
 		return () => {
 			unsubscribe();
 		};
@@ -2189,16 +3182,34 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 	// to be broadcast immediately for proper UI feedback on the web interface
 	const prevSessionStatesRef = useRef<Map<string, string>>(new Map());
 
+	// The agent object each tick last hashed. Agents are replaced, never mutated,
+	// so an agent that is the same object as last tick has the same tabs and the
+	// same hash, and the tick can skip it. A Nov 2026 field trace measured this
+	// loop as the window's single largest JS cost (~1.2s of every minute in Live
+	// mode) on a branch whose hash projects each tab's provider: every tab of
+	// every agent, twice a second, for agents that had not changed.
+	const prevHashedSessionsRef = useRef<Map<string, Session>>(new Map());
+
 	// Only set up the interval when live mode is active
 	useEffect(() => {
 		// Skip entirely if not in live mode - no web clients to broadcast to
 		if (!isLiveMode) return;
-		clearDesktopAiTabSelections();
+		const stopSelectionSync = startDesktopAiTabSelectionSync();
+		const previousTabs = prevTabsRef.current;
+		const previousStates = prevSessionStatesRef.current;
+		const previousHashed = prevHashedSessionsRef.current;
 
 		// Use an interval to periodically check for changes instead of running on every render
 		// This dramatically reduces CPU usage during normal typing
 		const intervalId = setInterval(() => {
 			const sessions = sessionsRef.current;
+			const sessionIds = new Set(sessions.map((session) => session.id));
+			for (const cache of [previousTabs, previousStates, previousHashed]) {
+				for (const sessionId of cache.keys()) {
+					if (!sessionIds.has(sessionId)) cache.delete(sessionId);
+				}
+			}
+			pruneDesktopAiTabSelections(sessionIds);
 
 			sessions.forEach((session) => {
 				// Broadcast session state changes (busy/idle) to web clients
@@ -2218,6 +3229,10 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 					session.id,
 					session.activeTabId || session.aiTabs?.[0]?.id || ''
 				);
+
+				// Unchanged since the last tick: nothing the hash reads can differ.
+				if (!activeTabChanged && previousHashed.get(session.id) === session) return;
+				previousHashed.set(session.id, session);
 
 				// An empty aiTabs array is a valid state and still has to be broadcast,
 				// otherwise remote clients keep rendering tabs the user already closed.
@@ -2242,32 +3257,20 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 					prev.tabsHash !== current.tabsHash ||
 					activeTabChanged
 				) {
-					const tabsForBroadcast = session.aiTabs.map((tab) => ({
-						id: tab.id,
-						agentSessionId: tab.agentSessionId,
-						name: tab.name,
-						starred: tab.starred,
-						inputValue: tab.inputValue,
-						usageStats: tab.usageStats,
-						createdAt: tab.createdAt,
-						state: tab.state,
-						thinkingStartTime: tab.thinkingStartTime,
-						hasUnread: tab.hasUnread,
-					}));
-
-					window.maestro.web.broadcastTabsChange(
-						session.id,
-						tabsForBroadcast,
-						current.activeTabId,
-						activeTabChanged
-					);
+					broadcastTabInventory(session, activeTabChanged);
 
 					prevTabsRef.current.set(session.id, current);
 				}
 			});
 		}, 500); // Check every 500ms - fast enough for good UX, slow enough to not impact typing
 
-		return () => clearInterval(intervalId);
+		return () => {
+			clearInterval(intervalId);
+			previousTabs.clear();
+			previousStates.clear();
+			previousHashed.clear();
+			stopSelectionSync();
+		};
 	}, [isLiveMode, sessionsRef]);
 
 	// Handle remote trigger Cue subscription requests (from web/CLI clients)
@@ -2411,6 +3414,16 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 
 	// Group chat requests from the CLI / web client
 	useRemoteGroupChat();
+
+	// Register after the remote-operation hooks. Read current initialization
+	// state at probe time so a failed session read cannot look like an empty host.
+	useEffect(() => {
+		if (isWebDesktop()) return;
+		return window.maestro.web.onLiteReady(() => {
+			const state = useSessionStore.getState();
+			return state.initialLoadComplete && state.sessionsReadOk;
+		});
+	}, []);
 
 	return {};
 }

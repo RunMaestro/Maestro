@@ -4,13 +4,18 @@ import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
 import { MainPanelHeader } from '../../../../renderer/components/MainPanel/MainPanelHeader';
 import { useModalStore } from '../../../../renderer/stores/modalStore';
 import { useMediaPlaybackStore } from '../../../../renderer/stores/mediaPlaybackStore';
+import { usePeerMirrorStore } from '../../../../renderer/stores/peerMirrorStore';
+import { hasCapability } from '../../../../shared/maestro-lib/providers/capabilities';
 import type { Session, Theme, AITab } from '../../../../renderer/types';
 
 import { mockTheme } from '../../../helpers/mockTheme';
 // Mock stores
+// `federationHostedAgents` is mutable so the parity test can draw a hosted agent.
+const settingsMocks = vi.hoisted(() => ({ hostingOn: false }));
 vi.mock('../../../../renderer/stores/settingsStore', () => ({
 	useSettingsStore: vi.fn((selector) =>
 		selector({
+			federationHostedAgents: settingsMocks.hostingOn,
 			shortcuts: {
 				agentSessions: { keys: ['Meta', 'Shift', 'l'] },
 				toggleRightPanel: { keys: ['Meta', 'b'] },
@@ -153,7 +158,6 @@ const defaultProps = {
 		behind: 0,
 		uncommittedChanges: 0,
 	},
-	sshRemoteName: null,
 	activeTabContextWindow: 200000,
 	activeTabContextTokens: 50000,
 	activeTabContextUsage: 25,
@@ -231,7 +235,7 @@ describe('MainPanelHeader', () => {
 		expect(screen.getByText('main')).toBeInTheDocument();
 	});
 
-	it('renders LOCAL badge for non-git repo', () => {
+	it('renders the LOCAL mode pill and no branch pill for a non-git local agent', () => {
 		render(
 			<MainPanelHeader
 				{...defaultProps}
@@ -239,26 +243,13 @@ describe('MainPanelHeader', () => {
 				gitInfo={null}
 			/>
 		);
-		expect(screen.getByText('LOCAL')).toBeInTheDocument();
+		expect(screen.getByTestId('federation-badge-local')).toHaveTextContent('LOCAL');
+		expect(screen.queryByText('GIT')).not.toBeInTheDocument();
 	});
 
-	it('renders SSH remote pill when SSH is configured', () => {
-		render(
-			<MainPanelHeader
-				{...defaultProps}
-				activeSession={makeSession({
-					sessionSshRemoteConfig: { enabled: true, remoteId: 'remote-1' },
-				} as any)}
-				sshRemoteName="prod-server"
-			/>
-		);
-		expect(screen.getByText('prod-server')).toBeInTheDocument();
-	});
-
-	it('shows the branch name alongside the SSH pill for remote/container git agents', () => {
-		// Regression for #1124: the SSH host pill replaced the branch badge, so
-		// agents running in a container over SSH lost the branch name that local
-		// agents show. Both the remote name and the branch must be visible.
+	it('draws an SSH git agent the same branch pill a local one gets, and no remote-name pill', () => {
+		// #1124 guarded the branch name next to a remote-name pill; the remote name is now only in
+		// the mode pill's hover card, so the branch pill is the one every mode draws.
 		render(
 			<MainPanelHeader
 				{...defaultProps}
@@ -266,7 +257,6 @@ describe('MainPanelHeader', () => {
 					isGitRepo: true,
 					sessionSshRemoteConfig: { enabled: true, remoteId: 'remote-1' },
 				} as any)}
-				sshRemoteName="harness-sandbox"
 				gitInfo={{
 					branch: 'feature/login',
 					remote: '',
@@ -276,8 +266,9 @@ describe('MainPanelHeader', () => {
 				}}
 			/>
 		);
-		expect(screen.getByText('harness-sandbox')).toBeInTheDocument();
+		expect(screen.getByTestId('federation-badge-ssh')).toHaveTextContent('REMOTE');
 		expect(screen.getByText('feature/login')).toBeInTheDocument();
+		expect(screen.queryByText('remote-1')).not.toBeInTheDocument();
 	});
 
 	it('does not render a branch badge for a non-git SSH agent', () => {
@@ -288,11 +279,10 @@ describe('MainPanelHeader', () => {
 					isGitRepo: false,
 					sessionSshRemoteConfig: { enabled: true, remoteId: 'remote-1' },
 				} as any)}
-				sshRemoteName="prod-server"
 				gitInfo={null}
 			/>
 		);
-		expect(screen.getByText('prod-server')).toBeInTheDocument();
+		expect(screen.getByTestId('federation-badge-ssh')).toBeInTheDocument();
 		// No GIT fallback badge when the remote dir isn't a repo.
 		expect(screen.queryByText('GIT')).not.toBeInTheDocument();
 	});
@@ -309,6 +299,27 @@ describe('MainPanelHeader', () => {
 		);
 		expect(screen.getByText('Auto')).toBeInTheDocument();
 		expect(screen.getByText('2/5')).toBeInTheDocument();
+	});
+
+	it('counts AUTO progress across all documents, matching the Auto Run card', () => {
+		render(
+			<MainPanelHeader
+				{...defaultProps}
+				isCurrentSessionAutoMode={true}
+				currentSessionBatchState={
+					{
+						isRunning: true,
+						isStopping: false,
+						completedTasks: 32,
+						totalTasks: 975,
+						completedTasksAcrossAllDocs: 635,
+						totalTasksAcrossAllDocs: 975,
+					} as any
+				}
+			/>
+		);
+		expect(screen.getByText('635/975')).toBeInTheDocument();
+		expect(screen.queryByText('32/975')).not.toBeInTheDocument();
 	});
 
 	it('shows Stopping state when batch is stopping', () => {
@@ -551,6 +562,138 @@ describe('MainPanelHeader', () => {
 		expect(setOpen).toHaveBeenCalledWith(true);
 	});
 
+	describe('Grok account attribution and capability gates', () => {
+		it('updates the selected account even when the model context window is unknown', async () => {
+			const first = makeSession({
+				toolType: 'grok',
+				customEnvVars: { GROK_HOME: '/profiles/.grok-work' },
+			});
+			const second = makeSession({
+				...first,
+				customEnvVars: { GROK_HOME: '/profiles/.grok-personal' },
+			});
+			const { rerender } = render(
+				<MainPanelHeader {...defaultProps} activeSession={first} activeTabContextWindow={0} />
+			);
+
+			expect(await screen.findByLabelText('Provider profile: work')).toHaveAttribute(
+				'title',
+				'/profiles/.grok-work'
+			);
+			expect(
+				screen.queryByRole('button', { name: 'Toggle context timeline' })
+			).not.toBeInTheDocument();
+			rerender(
+				<MainPanelHeader {...defaultProps} activeSession={second} activeTabContextWindow={0} />
+			);
+			expect(await screen.findByLabelText('Provider profile: personal')).toHaveAttribute(
+				'title',
+				'/profiles/.grok-personal'
+			);
+			expect(screen.queryByLabelText('Provider profile: work')).not.toBeInTheDocument();
+			expect(first.customEnvVars).toEqual({ GROK_HOME: '/profiles/.grok-work' });
+		});
+
+		it('omits the implicit default account while the context window is unknown', async () => {
+			render(
+				<MainPanelHeader
+					{...defaultProps}
+					activeSession={makeSession({
+						toolType: 'grok',
+						customEnvVars: { GROK_HOME: '/profiles/.grok' },
+					})}
+					activeTabContextWindow={0}
+				/>
+			);
+			await act(async () => {});
+			expect(screen.queryByLabelText(/^Provider profile:/)).not.toBeInTheDocument();
+		});
+
+		it.each([
+			['GROK_AUTH_PATH', '/credentials/independent.json'],
+			['GROK_AUTH', 'synthetic-inline-credential'],
+		])('withholds ambiguous account attribution for %s', async (key, value) => {
+			const { container } = render(
+				<MainPanelHeader
+					{...defaultProps}
+					activeSession={makeSession({
+						toolType: 'grok',
+						customEnvVars: { GROK_HOME: '/profiles/.grok-work', [key]: value },
+					})}
+					activeTabContextWindow={0}
+				/>
+			);
+			await act(async () => {});
+			expect(screen.queryByLabelText(/^Provider profile:/)).not.toBeInTheDocument();
+			expect(container.innerHTML).not.toContain(value);
+		});
+
+		it('keeps account attribution out of file previews and shell mode', async () => {
+			const session = makeSession({
+				toolType: 'grok',
+				customEnvVars: { GROK_HOME: '/profiles/.grok-work' },
+			});
+			const { rerender } = render(
+				<MainPanelHeader {...defaultProps} activeSession={session} activeTabContextWindow={0} />
+			);
+			expect(await screen.findByLabelText('Provider profile: work')).toBeInTheDocument();
+			rerender(
+				<MainPanelHeader
+					{...defaultProps}
+					activeSession={session}
+					activeTabContextWindow={0}
+					activeFileTabId="file-1"
+				/>
+			);
+			expect(screen.queryByLabelText(/^Provider profile:/)).not.toBeInTheDocument();
+			rerender(
+				<MainPanelHeader
+					{...defaultProps}
+					activeSession={{ ...session, inputMode: 'terminal' }}
+					activeTabContextWindow={0}
+				/>
+			);
+			expect(screen.queryByLabelText(/^Provider profile:/)).not.toBeInTheDocument();
+		});
+
+		it('opens native sessions through existing handlers without offering unsupported memory', async () => {
+			render(
+				<MainPanelHeader
+					{...defaultProps}
+					activeSession={makeSession({ toolType: 'grok' })}
+					hasCapability={(capability) => hasCapability('grok', capability)}
+				/>
+			);
+			const sessions = screen.getByRole('button', { name: 'Agent Sessions' });
+			fireEvent.click(sessions);
+			expect(defaultProps.setActiveAgentSessionId).toHaveBeenCalledExactlyOnceWith(null);
+			expect(defaultProps.setAgentSessionsOpen).toHaveBeenCalledExactlyOnceWith(true);
+			expect(screen.queryByRole('button', { name: 'Memory Viewer' })).not.toBeInTheDocument();
+			expect(defaultProps.setMemoryViewerOpen).not.toHaveBeenCalled();
+			await act(async () => {});
+		});
+
+		it('does not expose disabled operations merely because the provider is Grok', async () => {
+			render(
+				<MainPanelHeader
+					{...defaultProps}
+					activeSession={makeSession({ toolType: 'grok' })}
+					hasCapability={() => false}
+				/>
+			);
+			expect(screen.queryByRole('button', { name: 'Agent Sessions' })).not.toBeInTheDocument();
+			expect(screen.queryByRole('button', { name: 'Memory Viewer' })).not.toBeInTheDocument();
+			expect(
+				screen.queryByRole('button', { name: 'Toggle context timeline' })
+			).not.toBeInTheDocument();
+			expect(screen.queryByText('$1.23')).not.toBeInTheDocument();
+			expect(defaultProps.setAgentSessionsOpen).not.toHaveBeenCalled();
+			expect(defaultProps.setActiveAgentSessionId).not.toHaveBeenCalled();
+			expect(defaultProps.setMemoryViewerOpen).not.toHaveBeenCalled();
+			await act(async () => {});
+		});
+	});
+
 	it('renders right panel toggle when panel is closed', () => {
 		render(<MainPanelHeader {...defaultProps} />);
 		expect(screen.getByTitle(/Show right panel/)).toBeInTheDocument();
@@ -758,7 +901,7 @@ describe('MainPanelHeader', () => {
 						/>
 					);
 
-					fireEvent.mouseEnter(screen.getByText('LOCAL').closest('div')!);
+					fireEvent.mouseEnter(document.querySelector('.header-git-pill')!);
 					act(() => {
 						vi.advanceTimersByTime(500);
 					});
@@ -839,7 +982,7 @@ describe('MainPanelHeader', () => {
 				/>
 			);
 
-			fireEvent.click(screen.getByText('LOCAL'));
+			fireEvent.click(document.querySelector('.header-git-pill')!);
 
 			expect(screen.queryByTestId('git-pill-menu')).not.toBeInTheDocument();
 		});
@@ -855,5 +998,131 @@ describe('MainPanelHeader', () => {
 		// The ahead/behind counts are only visible in the tooltip, which requires hover
 		// Just verify the header renders without errors
 		expect(screen.getByText('main')).toBeInTheDocument();
+	});
+});
+
+describe('MainPanelHeader: local, SSH, and hosted agents draw the same header', () => {
+	const ssh = { enabled: true, remoteId: 'remote-1' };
+	const modes = {
+		local: makeSession(),
+		ssh: makeSession({ sessionSshRemoteConfig: ssh } as Partial<Session>),
+		hosted: makeSession({
+			sessionSshRemoteConfig: ssh,
+			liftedTo: { peer: 'build-box', agentId: 'host-agent-1', at: 1 },
+		} as Partial<Session>),
+	};
+
+	afterEach(() => {
+		settingsMocks.hostingOn = false;
+	});
+
+	/** The header's markup with the mode pill taken out. */
+	function drawWithoutModePill(session: Session): string {
+		const { container, unmount } = render(
+			<MainPanelHeader {...defaultProps} activeSession={session} />
+		);
+		const clone = container.cloneNode(true) as HTMLElement;
+		clone
+			.querySelectorAll('[data-testid^="federation-badge-"]')
+			.forEach((badge) => badge.parentElement?.remove());
+		unmount();
+		return clone.innerHTML;
+	}
+
+	it('labels the mode with the Left Bar pill: LOCAL, REMOTE, HOSTED', () => {
+		settingsMocks.hostingOn = true;
+		const localView = render(<MainPanelHeader {...defaultProps} activeSession={modes.local} />);
+		expect(screen.getByTestId('federation-badge-local')).toHaveTextContent('LOCAL');
+		localView.unmount();
+		const sshView = render(<MainPanelHeader {...defaultProps} activeSession={modes.ssh} />);
+		expect(screen.getByTestId('federation-badge-ssh')).toHaveTextContent('REMOTE');
+		sshView.unmount();
+		render(<MainPanelHeader {...defaultProps} activeSession={modes.hosted} />);
+		expect(screen.getByTestId('federation-badge-hosted')).toHaveTextContent('HOSTED');
+		// One pill per header, whatever the mode.
+		expect(screen.getAllByTestId(/^federation-badge-(local|ssh|hosted)$/)).toHaveLength(1);
+	});
+
+	it('draws everything else identically, the branch pill included', () => {
+		settingsMocks.hostingOn = true;
+		const local = drawWithoutModePill(modes.local);
+		const sshHeader = drawWithoutModePill(modes.ssh);
+		const hosted = drawWithoutModePill(modes.hosted);
+		expect(local).toContain('header-git-branch-text');
+		expect(sshHeader).toBe(local);
+		expect(hosted).toBe(local);
+	});
+
+	it("draws the same header when a hosted agent's host is out of reach (no banner)", () => {
+		settingsMocks.hostingOn = true;
+		const initial = usePeerMirrorStore.getState();
+		usePeerMirrorStore.setState({
+			order: ['build-box'],
+			peers: {
+				'build-box': {
+					peerId: 'build-box',
+					remoteId: 'remote-1',
+					name: 'build-box',
+					connection: 'lost',
+					error: 'ssh timed out',
+					agents: [],
+					groups: [],
+					liveTurns: {},
+					queues: {},
+					autoRuns: {},
+					staleTabs: {},
+				},
+			},
+		});
+		try {
+			const local = drawWithoutModePill(modes.local);
+			expect(drawWithoutModePill(modes.hosted)).toBe(local);
+			// The host's state rides the one pill: its hover card says how to reconnect.
+			render(<MainPanelHeader {...defaultProps} activeSession={modes.hosted} />);
+			expect(screen.getByTestId('federation-badge-hosted')).toHaveTextContent('HOSTED');
+		} finally {
+			usePeerMirrorStore.setState(initial, true);
+		}
+	});
+
+	it('hides the default account in every mode, and names a chosen account the same way', async () => {
+		settingsMocks.hostingOn = true;
+		const sessionsFor = (env?: Record<string, string>) =>
+			[modes.local, modes.ssh, modes.hosted].map((session) => ({
+				...session,
+				customEnvVars: env,
+			}));
+		// The default account (no CLAUDE_CONFIG_DIR): no label, here or on a remote,
+		// and never a path of this machine in a tooltip.
+		for (const session of sessionsFor()) {
+			const { container, unmount } = render(
+				<MainPanelHeader {...defaultProps} activeSession={session} activeTabContextWindow={0} />
+			);
+			await act(async () => {});
+			expect(screen.queryByLabelText(/^Provider profile:/)).not.toBeInTheDocument();
+			expect(container.innerHTML).not.toContain('/home/testuser');
+			unmount();
+		}
+		// An account the user chose: the same label and tooltip in every mode.
+		const seen: Array<[string | null, string | null]> = [];
+		for (const session of sessionsFor({ CLAUDE_CONFIG_DIR: '/srv/me/.claude-work' })) {
+			const { unmount } = render(
+				<MainPanelHeader {...defaultProps} activeSession={session} activeTabContextWindow={0} />
+			);
+			const label = await screen.findByLabelText(/^Provider profile:/);
+			seen.push([label.textContent, label.getAttribute('title')]);
+			unmount();
+		}
+		expect(seen[0][1]).toBe('/srv/me/.claude-work');
+		expect(seen[0][0]).not.toContain('@');
+		expect(seen[1]).toEqual(seen[0]);
+		expect(seen[2]).toEqual(seen[0]);
+	});
+
+	it('draws a hosted agent as the SSH agent it was while hosted agents are off', () => {
+		settingsMocks.hostingOn = false;
+		render(<MainPanelHeader {...defaultProps} activeSession={modes.hosted} />);
+		expect(screen.getByTestId('federation-badge-ssh')).toBeInTheDocument();
+		expect(screen.queryByTestId('federation-badge-hosted')).toBeNull();
 	});
 });

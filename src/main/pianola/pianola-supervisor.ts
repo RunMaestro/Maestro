@@ -1,3 +1,4 @@
+import { sweepQueueConsultReleases } from './pianola-queue-routing';
 /**
  * Pianola supervised daemon.
  *
@@ -17,16 +18,45 @@
  */
 
 import * as fs from 'fs';
+import { generateUUID } from '../../shared/uuid';
+import { hostCallerRuns } from '../agent-run/caller-identity';
+import { CALLER_RUN_PROOF_FILE_ENV_VAR } from '../../shared/agentDelegation';
+import type { PluginToolRunProofFile } from '../plugins/plugin-tool-run-proof-file';
+import { PluginAuthorityError } from '../plugins/plugin-authority';
 import * as path from 'path';
-import { spawn, execFile, execFileSync, type ChildProcess, type SpawnOptions } from 'child_process';
+import { spawn, type ChildProcess, type SpawnOptions } from 'child_process';
 import { resolveMaestroCliScriptPath } from '../cue/cue-cli-executor';
+import { watchLimitErrorCode } from '../cue/cue-file-watcher';
 import { captureException } from '../utils/sentry';
 import { logger } from '../utils/logger';
-import { isWindows } from '../../shared/platformDetection';
-import { readSupervisorTargets, supervisorFilePath } from './pianola-store-main';
+import {
+	stopProcess,
+	BACKGROUND_STOP_GRACE_MS,
+} from '../../shared/maestro-lib/control/termination';
+import {
+	compactDispatchArtifacts,
+	readSupervisorTargets,
+	readSupervisorTarget,
+	removeSupervisorTargetAsync,
+	updateSupervisorTargetsAsync,
+	readPrograms,
+	readPlans,
+	supervisorFilePath,
+	readScopeCheckpoint,
+	writeScopeCheckpoint,
+	readDecisions,
+	appendDecision,
+} from './pianola-store-main';
+import { PIANOLA_WATCH_RETIRED_EXIT_CODE } from '../../shared/pianola/pianola-watcher';
+import { pausePianolaScopeDecisions } from '../../shared/pianola/pianola-decision-lifecycle';
+import { planProgress } from '../../shared/pianola/pianola-tasks';
+import { PIANOLA_PROGRAMS_FILENAME, PIANOLA_PLANS_FILENAME } from '../../shared/pianola/storage';
 import type { PianolaSupervisedTarget, PianolaSupervisedKind } from '../../shared/pianola/storage';
 
 const LOG_CONTEXT = '[PianolaSupervisor]';
+
+/** Stat-poll interval for the store file when the OS refuses a native watch. */
+const STORE_POLL_INTERVAL_MS = 2000;
 
 /** Bounded per-target ring buffer of stdout/stderr lines. */
 const MAX_LOG_LINES = 200;
@@ -42,8 +72,6 @@ const BACKOFF_CAP_MS = 30_000;
 const WATCH_DEBOUNCE_MS = 250;
 /** A child that ran at least this long is treated as recovered (restart count resets). */
 const STABLE_RUN_MS = 60_000;
-/** Grace period before escalating SIGTERM to SIGKILL on POSIX (non-shutdown path). */
-const SIGKILL_DELAY_MS = 5000;
 
 /** Health state of one supervised target. */
 export type PianolaSupervisedState = 'running' | 'backing-off' | 'stopped' | 'failed';
@@ -74,6 +102,7 @@ interface SupervisedChild {
 	// Set true when we kill the child on purpose (disable/remove/quit) so the
 	// exit handler treats it as stopped instead of crashing and restarting.
 	stopping: boolean;
+	legacyProof?: PluginToolRunProofFile;
 }
 
 /**
@@ -92,8 +121,24 @@ export interface PianolaSupervisorDeps {
 	isEnabled: () => boolean;
 	/** Resolves the isPianola session id, injected as MAESTRO_AGENT_ID for handoffs. */
 	getPianolaAgentId: () => string | undefined;
+	/** Stored sessions at startup, used to retire auto-watches left behind by a crash. */
+	getStoredSessions?: () => readonly AutoWatchSession[];
 	/** Spawns a supervised child; defaults to node:child_process spawn. Injectable for tests. */
 	spawnChild?: PianolaChildSpawner;
+}
+
+/** Native session metadata passed by persistence and plugin lifecycle consumers. */
+export interface AutoWatchSession {
+	id: string;
+	cwd?: string;
+	groupId?: string;
+	sshRemoteId?: string;
+	sshRemote?: unknown;
+	sessionSshRemoteConfig?: { enabled?: boolean };
+	isPianola?: boolean;
+	parentSessionId?: string;
+	activeTabId?: string;
+	aiTabs?: Array<{ id: string }>;
 }
 
 /**
@@ -117,6 +162,8 @@ export class PianolaSupervisor {
 	private readonly deps: PianolaSupervisorDeps;
 	private readonly children = new Map<string, SupervisedChild>();
 	private watcher: fs.FSWatcher | null = null;
+	/** Set while the store file is stat-polled because the native watch was refused. */
+	private polledFile: { path: string; listener: () => void } | null = null;
 	private reconcileTimer: ReturnType<typeof setTimeout> | undefined;
 	private started = false;
 	private readonly spawnChild: PianolaChildSpawner;
@@ -125,11 +172,85 @@ export class PianolaSupervisor {
 		this.deps = deps;
 		this.spawnChild = deps.spawnChild ?? ((command, args, opts) => spawn(command, args, opts));
 	}
+	private runnableTargets(): PianolaSupervisedTarget[] {
+		const programs = readPrograms();
+		const plans = readPlans();
+		const paused = new Set(
+			programs.filter((program) => program.status === 'paused').map((program) => program.id)
+		);
+		const pausedLeads = new Set(
+			programs.filter((program) => paused.has(program.id)).map((program) => program.leadAgentId)
+		);
+		return readSupervisorTargets().filter((target) => {
+			if (target.kind === 'program') return !paused.has(target.programId ?? '');
+			if (target.kind === 'watch')
+				return !target.migratedToScopeId && !pausedLeads.has(target.agentId);
+			const plan = plans.find((plan) => plan.id === target.planId);
+			return !plan || (!planProgress(plan).complete && !paused.has(plan.programId ?? ''));
+		});
+	}
+
+	/** A running pre-proof worker cannot be migrated by killing it and guessing. */
+	canFenceLegacyWatch(id: string): boolean {
+		const entry = this.children.get(id);
+		return !!entry?.child && !entry.stopping && !!entry.legacyProof;
+	}
+
+	/** Both persistence and plugin creation use the same dynamic whole-agent registry.
+	 * The legacy boolean cannot grant authority or choose a manager. Scope cycles
+	 * discover new agents/chats and enroll them under the standing owner policy.
+	 */
+	async autoWatchNewSessions(
+		_added: readonly AutoWatchSession[],
+		current: readonly AutoWatchSession[],
+		removedIds: readonly string[] = []
+	): Promise<void> {
+		if (removedIds.length) {
+			const live = new Set(current.map((session) => session.id));
+			const removed = new Set(removedIds.filter((id) => !live.has(id)));
+			await updateSupervisorTargetsAsync((targets) =>
+				targets.filter(
+					(target) =>
+						!(target.kind === 'watch' && target.autoCreated && removed.has(target.agentId ?? ''))
+				)
+			);
+		}
+		this.reconcile();
+	}
+
+	private hasUnfinishedPlan(target: PianolaSupervisedTarget): boolean {
+		return (
+			target.kind === 'orchestrate' &&
+			readPlans().some((plan) => plan.id === target.planId && !planProgress(plan).complete)
+		);
+	}
 
 	/** Begin watching the store file and reconcile immediately. Idempotent. */
-	start(): void {
+	async start(): Promise<void> {
 		if (this.started) return;
 		this.started = true;
+		void compactDispatchArtifacts().catch((error) => {
+			void captureException(error, { operation: 'pianola:startupArtifactCleanup' });
+		});
+		if (this.deps.getStoredSessions) {
+			try {
+				const storedIds = new Set(this.deps.getStoredSessions().map((session) => session.id));
+				await updateSupervisorTargetsAsync((targets) =>
+					targets.filter(
+						(target) =>
+							!(
+								target.kind === 'watch' &&
+								target.autoCreated &&
+								!storedIds.has(target.agentId ?? '')
+							)
+					)
+				);
+			} catch (error) {
+				// Cleanup must not prevent retained/manual targets from starting.
+				void captureException(error, { operation: 'pianola:supervisor:pruneAutoWatches' });
+			}
+		}
+		if (!this.started) return;
 		this.startWatching();
 		this.reconcile();
 	}
@@ -141,12 +262,13 @@ export class PianolaSupervisor {
 	 * spawns nothing.
 	 */
 	reconcile(): void {
+		sweepQueueConsultReleases();
 		if (!this.deps.isEnabled()) {
 			this.killAll();
 			return;
 		}
 
-		const targets = readSupervisorTargets();
+		const targets = this.runnableTargets();
 		const byId = new Map(targets.map((t) => [t.id, t] as const));
 
 		// Stop and forget children whose target was removed or disabled.
@@ -154,20 +276,33 @@ export class PianolaSupervisor {
 			const target = byId.get(id);
 			if (!target || !target.enabled) {
 				this.stopChild(id);
+				if (this.children.get(id)?.target.kind === 'watch-scope') this.suspendScopeCheckpoint(id);
 				this.children.delete(id);
 			}
 		}
-
-		// Spawn enabled targets with no live child; refresh config on the rest so a
-		// later restart uses the latest args. A target already in backing-off keeps
-		// its scheduled restart; a stopped/failed target is not auto-restarted here.
+		// Rebind running children when their command changes (not on metadata-only writes).
 		for (const target of targets) {
-			if (!target.enabled) continue;
+			if (!target.enabled) {
+				// Paused before startup also needs a fresh baseline on resume.
+				if (target.kind === 'watch-scope') this.suspendScopeCheckpoint(target.id);
+				continue;
+			}
 			const existing = this.children.get(target.id);
-			if (!existing) {
+			if (!existing || (existing.state === 'stopped' && this.hasUnfinishedPlan(target))) {
 				this.spawn(target);
 			} else {
-				existing.target = target;
+				const previousArgs = this.buildArgs(existing.target);
+				const nextArgs = this.buildArgs(target);
+				if (
+					previousArgs?.length !== nextArgs?.length ||
+					previousArgs?.some((arg, index) => arg !== nextArgs?.[index])
+				) {
+					this.stopChild(target.id);
+					this.children.delete(target.id);
+					this.spawn(target);
+				} else {
+					existing.target = target;
+				}
 			}
 		}
 	}
@@ -177,14 +312,14 @@ export class PianolaSupervisor {
 	 * be running but whose supervised child is not alive - one that crashed and
 	 * gave up after the restart cap, or was never spawned. Returns the count
 	 * relaunched. No-op when the Encore flag is off. The rapid-flap protection is
-	 * preserved: a target mid-backoff (a restart already scheduled) and a target
-	 * that finished cleanly are both treated as alive and left alone. Because a
+	 * preserved: mid-backoff targets retain their scheduled restart. Cleanly
+	 * finished plans are left alone unless revision reopens their work. Because a
 	 * cadenced relaunch is not rapid flapping, a relaunched target's failure
 	 * streak is reset so it gets a full restart budget again.
 	 */
 	relaunchStale(): number {
 		if (!this.deps.isEnabled()) return 0;
-		const targets = readSupervisorTargets();
+		const targets = this.runnableTargets();
 		const stale = staleTargets(targets, (id) => this.isAlive(id));
 		for (const target of stale) {
 			const existing = this.children.get(target.id);
@@ -208,9 +343,9 @@ export class PianolaSupervisor {
 	 * that must not be disturbed. A live process is alive; a target mid-backoff
 	 * (restart pending) is alive regardless of kind. A cleanly/intentionally
 	 * stopped target is kind-aware: a 'watch' should keep running, so a stopped
-	 * watch is NOT alive (stale -> relaunch); an 'orchestrate' clean exit is
-	 * terminal, so a stopped orchestrate stays alive. A failed or never-spawned
-	 * target is not alive and therefore stale.
+	 * watch is NOT alive (stale -> relaunch). A stopped orchestrate is stale when
+	 * its saved plan has unfinished work; completed or legacy absent plans stay
+	 * stopped. A failed or never-spawned target is not alive and therefore stale.
 	 */
 	private isAlive(id: string): boolean {
 		const entry = this.children.get(id);
@@ -219,12 +354,14 @@ export class PianolaSupervisor {
 		const hasLiveChild = !!child && child.exitCode === null && child.signalCode === null;
 		if (hasLiveChild) return true;
 		if (entry.state === 'backing-off') return true;
-		if (entry.state === 'stopped') return entry.target.kind === 'orchestrate';
+		if (entry.state === 'stopped')
+			return entry.target.kind === 'orchestrate' && !this.hasUnfinishedPlan(entry.target);
 		return false;
 	}
 
 	/** Per-target health for the dashboard. Returns fresh objects (no internal refs). */
 	getHealth(): PianolaSupervisorHealth[] {
+		sweepQueueConsultReleases();
 		const out: PianolaSupervisorHealth[] = [];
 		for (const entry of this.children.values()) {
 			const health: PianolaSupervisorHealth = {
@@ -245,9 +382,14 @@ export class PianolaSupervisor {
 
 	/** Kill all children and tear down the watcher (app quit). Idempotent. */
 	stopAll(): void {
+		sweepQueueConsultReleases(true);
 		if (this.watcher) {
 			this.watcher.close();
 			this.watcher = null;
+		}
+		if (this.polledFile) {
+			fs.unwatchFile(this.polledFile.path, this.polledFile.listener);
+			this.polledFile = null;
 		}
 		if (this.reconcileTimer) {
 			clearTimeout(this.reconcileTimer);
@@ -259,6 +401,8 @@ export class PianolaSupervisor {
 				entry.backoffTimer = undefined;
 			}
 			entry.stopping = true;
+			entry.legacyProof?.dispose();
+			entry.legacyProof = undefined;
 			entry.state = 'stopped';
 			const child = entry.child;
 			if (child && child.exitCode === null && child.signalCode === null) {
@@ -281,15 +425,37 @@ export class PianolaSupervisor {
 			// file throws, and atomic temp+rename writes replace the inode anyway.
 			this.watcher = fs.watch(dir, (_event, changed) => {
 				// Some platforms report a null filename; reconcile to be safe.
-				if (changed && changed !== filename) return;
+				if (
+					changed &&
+					changed !== filename &&
+					changed !== PIANOLA_PROGRAMS_FILENAME &&
+					changed !== PIANOLA_PLANS_FILENAME
+				)
+					return;
 				this.scheduleReconcile();
 			});
 			this.watcher.on('error', (error) => {
 				logger.error(`Supervisor watcher error: ${error.message}`, LOG_CONTEXT);
 			});
 		} catch (error) {
-			// A watch failure is unexpected (permissions etc.). Report it but do not
-			// crash startup; reconcile still runs on app start, IPC, and quit.
+			const limitCode = watchLimitErrorCode(error);
+			if (limitCode) {
+				// The OS refused a native watch because its file-watch limit is used up
+				// (on Linux: EMFILE is the per-user inotify instance cap, ENOSPC the watch
+				// cap, both shared with every other app of that user). That is the
+				// host's state, not a fault, so stat-poll the store file instead of
+				// reporting it. fs.watchFile takes no inotify resources.
+				logger.warn(
+					`Supervisor could not get a native file watch (${limitCode}: the OS file-watch limit is used up); polling the store file every ${STORE_POLL_INTERVAL_MS / 1000}s instead. On Linux, raise fs.inotify.max_user_instances (EMFILE) or fs.inotify.max_user_watches (ENOSPC).`,
+					LOG_CONTEXT
+				);
+				const listener = () => this.scheduleReconcile();
+				fs.watchFile(filePath, { interval: STORE_POLL_INTERVAL_MS, persistent: false }, listener);
+				this.polledFile = { path: filePath, listener };
+				return;
+			}
+			// Any other watch failure is unexpected (permissions etc.). Report it but do
+			// not crash startup; reconcile still runs on app start, IPC, and quit.
 			void captureException(error, { operation: 'pianola:supervisor:watch', dir });
 		}
 	}
@@ -306,7 +472,7 @@ export class PianolaSupervisor {
 	private buildArgs(target: PianolaSupervisedTarget): string[] | null {
 		if (target.kind === 'watch') {
 			if (!target.tabId || !target.agentId) return null;
-			return [
+			const args = [
 				'pianola',
 				'watch',
 				target.tabId,
@@ -314,6 +480,20 @@ export class PianolaSupervisor {
 				target.agentId,
 				'--interval',
 				String(target.intervalSeconds ?? 5),
+			];
+			if (target.idleHours !== undefined) args.push('--idle-hours', String(target.idleHours));
+			return args;
+		}
+		// One worker owns all chats in the selection, including future members.
+		if (target.kind === 'watch-scope') return ['pianola', 'watch-scope', target.id];
+		if (target.kind === 'program') {
+			if (!target.programId) return null;
+			return [
+				'pianola',
+				'program-loop',
+				target.programId,
+				'--interval',
+				String(target.intervalSeconds ?? 120),
 			];
 		}
 		if (!target.planId) return null;
@@ -353,6 +533,45 @@ export class PianolaSupervisor {
 		entry.target = target;
 		entry.stopping = false;
 
+		// Bind legacy workers to the ordinary host caller ingress. Its assertActive
+		// executes at every send, so registry publication fences even a late reply.
+		entry.legacyProof?.dispose();
+		entry.legacyProof = undefined;
+		if (target.kind === 'watch') {
+			try {
+				entry.legacyProof = hostCallerRuns.issue(
+					{ agentId: target.agentId!, tabId: target.tabId!, spawnGeneration: generateUUID() },
+					{
+						signal: new AbortController().signal,
+						unattended: true,
+						/**
+						 * Recheck the supervised child's identity and stored legacy-watch ownership before a native
+						 * send. Disabled, stopping, replaced or migrated watches lose authority immediately.
+						 */
+						assertActive: () => {
+							const current = readSupervisorTarget(target.id);
+							if (
+								!this.deps.isEnabled() ||
+								entry!.stopping ||
+								this.children.get(target.id) !== entry ||
+								!current?.enabled ||
+								current.migratedToScopeId ||
+								current.agentId !== target.agentId ||
+								current.tabId !== target.tabId
+							)
+								throw new PluginAuthorityError('PLUGIN_DENIED');
+						},
+					},
+					path.dirname(supervisorFilePath())
+				);
+			} catch (error) {
+				if (!(error instanceof PluginAuthorityError)) throw error;
+				logger.warn(
+					'Legacy watcher has no verified send fence; takeover requires configuration',
+					LOG_CONTEXT
+				);
+			}
+		}
 		let child: ChildProcess;
 		try {
 			child = this.spawnChild(process.execPath, [cliScriptPath, ...args], {
@@ -361,16 +580,22 @@ export class PianolaSupervisor {
 					// In packaged Electron, process.execPath is the app binary, not
 					// Node; without this it would launch the app instead of the CLI.
 					ELECTRON_RUN_AS_NODE: '1',
+					[CALLER_RUN_PROOF_FILE_ENV_VAR]: entry.legacyProof?.runTokenFile ?? '',
 					// Tell the watch/orchestrate process which agent IS Pianola (so it
 					// never acts on itself and can route decision handoffs) and where the
 					// bundled CLI is for any sub-invocations.
-					MAESTRO_AGENT_ID: this.deps.getPianolaAgentId() ?? '',
+					MAESTRO_AGENT_ID:
+						target.kind === 'watch-scope'
+							? (target.managerAgentId ?? '')
+							: (this.deps.getPianolaAgentId() ?? ''),
 					MAESTRO_CLI_JS: cliScriptPath,
 				},
 				stdio: ['ignore', 'pipe', 'pipe'],
 				// Not detached: supervised children must die with the desktop app.
 			});
 		} catch (error) {
+			entry.legacyProof?.dispose();
+			entry.legacyProof = undefined;
 			entry.lastError = error instanceof Error ? error.message : String(error);
 			const errCode = (error as NodeJS.ErrnoException)?.code;
 			if (errCode !== 'ENOENT') {
@@ -398,6 +623,8 @@ export class PianolaSupervisor {
 		});
 
 		child.on('exit', (code, signal) => {
+			entry.legacyProof?.dispose();
+			entry.legacyProof = undefined;
 			entry.child = null;
 			// Intentional kill (disable/remove/quit): stay stopped, never restart.
 			if (entry.stopping) {
@@ -414,10 +641,19 @@ export class PianolaSupervisor {
 			if (entry.startedAt && Date.now() - entry.startedAt >= STABLE_RUN_MS) {
 				entry.restarts = 0;
 			}
+			// A watcher retired itself (tab gone, or idle past its timeout): drop the
+			// target from the store so it is neither restarted nor relaunched on the
+			// next app start.
+			if (code === PIANOLA_WATCH_RETIRED_EXIT_CODE && entry.target.kind === 'watch') {
+				void this.retireTarget(entry);
+				return;
+			}
 			// Clean exit (code 0): success. An orchestrate run finishing its plan is
 			// expected; do not restart.
+			// A clean exit stops completed work; a revision can already have reopened the plan.
 			if (code === 0) {
 				entry.state = 'stopped';
+				if (this.hasUnfinishedPlan(entry.target)) this.scheduleReconcile();
 				return;
 			}
 			// Unexpected exit: back off and retry, capped at MAX_RESTARTS.
@@ -449,7 +685,7 @@ export class PianolaSupervisor {
 				entry.state = 'stopped';
 				return;
 			}
-			const target = readSupervisorTargets().find((t) => t.id === entry.target.id);
+			const target = this.runnableTargets().find((t) => t.id === entry.target.id);
 			if (!target || !target.enabled) {
 				entry.state = 'stopped';
 				this.children.delete(entry.target.id);
@@ -457,6 +693,21 @@ export class PianolaSupervisor {
 			}
 			this.spawn(target);
 		}, delay);
+	}
+
+	/** Forget a watch target that retired itself and remove it from the store. */
+	private async retireTarget(entry: SupervisedChild): Promise<void> {
+		entry.state = 'stopped';
+		this.children.delete(entry.target.id);
+		logger.info(`Supervised watch ${entry.target.id} retired; removing target`, LOG_CONTEXT);
+		try {
+			await removeSupervisorTargetAsync(entry.target.id);
+		} catch (error) {
+			void captureException(error, {
+				operation: 'pianola:supervisor:retire',
+				id: entry.target.id,
+			});
+		}
 	}
 
 	/** Append child output to the bounded ring buffer. */
@@ -479,6 +730,8 @@ export class PianolaSupervisor {
 			entry.backoffTimer = undefined;
 		}
 		entry.stopping = true;
+		entry.legacyProof?.dispose();
+		entry.legacyProof = undefined;
 		entry.state = 'stopped';
 		const child = entry.child;
 		if (child && child.exitCode === null && child.signalCode === null) {
@@ -488,49 +741,53 @@ export class PianolaSupervisor {
 
 	/** Kill all children but leave the watcher running (so a re-enable reconciles). */
 	private killAll(): void {
+		// Feature-off at startup has no live children, but must still suspend the
+		// previous boot's cursors before a later opt-in can resume them.
+		const scopeIds = new Set(
+			readSupervisorTargets()
+				.filter((target) => target.kind === 'watch-scope')
+				.map((target) => target.id)
+		);
 		for (const id of [...this.children.keys()]) {
+			if (this.children.get(id)?.target.kind === 'watch-scope') scopeIds.add(id);
 			this.stopChild(id);
 			this.children.delete(id);
+		}
+		for (const id of scopeIds) this.suspendScopeCheckpoint(id);
+	}
+
+	/** Pause is durable even if the worker is stopped during an I/O wait. */
+	private suspendScopeCheckpoint(id: string): void {
+		try {
+			pausePianolaScopeDecisions(id, { readDecisions, appendDecision }, new Date().toISOString());
+			const checkpoint = readScopeCheckpoint(id);
+			if (checkpoint) {
+				checkpoint.status = 'suspended';
+				writeScopeCheckpoint(checkpoint);
+			}
+		} catch (error) {
+			// Corruption in one scope must not prevent stopping the other children.
+			void captureException(error, { operation: 'pianola:supervisor:suspendScope', id });
+			logger.error(`Cannot suspend scope checkpoint ${id}`, LOG_CONTEXT);
 		}
 	}
 
 	/**
-	 * Kill a child process and its tree. On Windows uses taskkill /t so the node
-	 * process and any descendants are reaped. On POSIX sends SIGTERM then escalates
-	 * to SIGKILL - immediately on the shutdown path (the event loop may drain before
-	 * a deferred timer fires), or after a grace period otherwise.
+	 * Stop a child and its tree through the shared stop ladder: SIGTERM, then
+	 * SIGKILL for the tree after a grace period, or `taskkill /t /f` on Windows.
+	 * `sync` is the shutdown path: every stage runs at once, since the event loop
+	 * may drain before a deferred timer fires.
 	 */
 	private killProcess(child: ChildProcess, sync: boolean): void {
-		if (isWindows() && child.pid) {
-			if (sync) {
-				try {
-					execFileSync('taskkill', ['/pid', String(child.pid), '/t', '/f'], { timeout: 5000 });
-				} catch {
-					// taskkill exits non-zero when the process is already gone - fine.
-				}
-			} else {
-				execFile('taskkill', ['/pid', String(child.pid), '/t', '/f'], (error) => {
-					if (!error) return;
-					if (child.exitCode !== null || child.signalCode !== null) return;
-					void captureException(error, {
-						operation: 'pianola:supervisor:taskkill',
-						pid: child.pid,
-					});
-				});
+		stopProcess(
+			{ child },
+			{
+				from: 'terminate',
+				graceMs: BACKGROUND_STOP_GRACE_MS,
+				immediate: sync,
+				blocking: sync,
+				label: 'pianola',
 			}
-			return;
-		}
-		child.kill('SIGTERM');
-		if (sync) {
-			if (child.exitCode === null && child.signalCode === null) {
-				child.kill('SIGKILL');
-			}
-			return;
-		}
-		setTimeout(() => {
-			if (child.exitCode === null && child.signalCode === null) {
-				child.kill('SIGKILL');
-			}
-		}, SIGKILL_DELAY_MS);
+		);
 	}
 }

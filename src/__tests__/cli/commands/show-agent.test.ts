@@ -18,6 +18,7 @@ vi.mock('../../../cli/services/storage', () => ({
 	getSessionById: vi.fn(),
 	readHistory: vi.fn(),
 	readGroups: vi.fn(),
+	readPrimaryAgentId: vi.fn(() => null),
 }));
 
 // Mock the formatter
@@ -109,6 +110,30 @@ describe('show-agent command', () => {
 					groupName: 'Frontend',
 				})
 			);
+		});
+
+		it('should report groupHidden, inherited from a hidden parent group', () => {
+			const groups: Group[] = [
+				{ id: 'parent', name: 'Retired', emoji: '', collapsed: false, hidden: true },
+				{ id: 'child', name: 'Old', emoji: '', collapsed: false, parentGroupId: 'parent' },
+				{ id: 'live', name: 'Live', emoji: '', collapsed: false },
+			];
+			vi.mocked(readGroups).mockReturnValue(groups);
+			vi.mocked(readHistory).mockReturnValue([]);
+
+			vi.mocked(getSessionById).mockReturnValue(mockSession({ groupId: 'child' }));
+			showAgent('agent-123', { json: true });
+			expect(JSON.parse(consoleSpy.mock.calls[0][0])).toMatchObject({
+				groupName: 'Old',
+				groupHidden: true,
+			});
+
+			vi.mocked(getSessionById).mockReturnValue(mockSession({ groupId: 'live' }));
+			showAgent('agent-123', { json: true });
+			expect(JSON.parse(consoleSpy.mock.calls[1][0])).toMatchObject({
+				groupName: 'Live',
+				groupHidden: false,
+			});
 		});
 
 		it('should handle agent without group', () => {
@@ -322,6 +347,38 @@ describe('show-agent command', () => {
 
 			expect(parsed.recentHistory[0].cost).toBeUndefined();
 		});
+
+		it('names the machine of an entry that carries a hostname, and only then', () => {
+			const history: HistoryEntry[] = [
+				mockHistoryEntry({ id: 'remote', timestamp: 2000, hostname: 'laptop.local' }),
+				mockHistoryEntry({ id: 'local', timestamp: 1000 }),
+			];
+
+			vi.mocked(getSessionById).mockReturnValue(mockSession());
+			vi.mocked(readGroups).mockReturnValue([]);
+			vi.mocked(readHistory).mockReturnValue(history);
+
+			showAgent('agent-123', { json: true });
+
+			const parsed = JSON.parse(consoleSpy.mock.calls[0][0]);
+			expect(parsed.recentHistory[0]).toMatchObject({ id: 'remote', hostname: 'laptop.local' });
+			expect(parsed.recentHistory[1]).not.toHaveProperty('hostname');
+		});
+
+		it('does not reorder the history it was given', () => {
+			const history: HistoryEntry[] = [
+				mockHistoryEntry({ id: 'old', timestamp: 1000 }),
+				mockHistoryEntry({ id: 'new', timestamp: 2000 }),
+			];
+
+			vi.mocked(getSessionById).mockReturnValue(mockSession());
+			vi.mocked(readGroups).mockReturnValue([]);
+			vi.mocked(readHistory).mockReturnValue(history);
+
+			showAgent('agent-123', { json: true });
+
+			expect(history.map((entry) => entry.id)).toEqual(['old', 'new']);
+		});
 	});
 
 	describe('JSON output', () => {
@@ -375,6 +432,43 @@ describe('show-agent command', () => {
 			expect(parsed.groupName).toBe('My Group');
 			expect(parsed.autoRunFolderPath).toBe('/project/playbooks');
 			expect(parsed.worktreeBasePath).toBe('/project-worktrees');
+		});
+
+		it('should report the resolved Codex transport for a Codex agent', () => {
+			vi.mocked(getSessionById).mockReturnValue(
+				mockSession({ toolType: 'codex', codexTransport: 'app-server' })
+			);
+			vi.mocked(readGroups).mockReturnValue([]);
+			vi.mocked(readHistory).mockReturnValue([]);
+
+			showAgent('agent-123', { json: true });
+
+			const parsed = JSON.parse(consoleSpy.mock.calls[0][0]);
+			expect(parsed.codexTransport).toBe('app-server');
+			expect(parsed.codexTransportStored).toBe('app-server');
+		});
+
+		it('should resolve an unset Codex transport to the app-server default', () => {
+			vi.mocked(getSessionById).mockReturnValue(mockSession({ toolType: 'codex' }));
+			vi.mocked(readGroups).mockReturnValue([]);
+			vi.mocked(readHistory).mockReturnValue([]);
+
+			showAgent('agent-123', { json: true });
+
+			const parsed = JSON.parse(consoleSpy.mock.calls[0][0]);
+			expect(parsed.codexTransport).toBe('app-server');
+			expect(parsed.codexTransportStored).toBeNull();
+		});
+
+		it('should report a null Codex transport for a non-Codex agent', () => {
+			vi.mocked(getSessionById).mockReturnValue(mockSession({ codexTransport: 'app-server' }));
+			vi.mocked(readGroups).mockReturnValue([]);
+			vi.mocked(readHistory).mockReturnValue([]);
+
+			showAgent('agent-123', { json: true });
+
+			const parsed = JSON.parse(consoleSpy.mock.calls[0][0]);
+			expect(parsed.codexTransport).toBeNull();
 		});
 
 		it('should report worktreeBasePath as null when no worktree directory is configured', () => {

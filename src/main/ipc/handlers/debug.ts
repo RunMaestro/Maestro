@@ -26,6 +26,10 @@ import {
 	getProfilingStatus,
 	setProfilingAutoStopHandler,
 	finalizeCapture,
+	checkFeedbackTraceBundle,
+	feedbackTraceBundlePath,
+	forgetFeedbackTraceBundle,
+	recordFeedbackTraceBundle,
 } from '../../profiling';
 import { AgentDetector } from '../../agents';
 import { ProcessManager } from '../../process-manager';
@@ -288,9 +292,21 @@ export function registerDebugHandlers(deps: DebugHandlerDependencies): void {
 	// seconds for a large capture. We emit `debug:profilingProgress` phase events
 	// throughout so the renderer can show a live progress modal instead of the UI
 	// looking frozen after the user hits "End Performance Profiling".
+	// Set when the user dismisses the progress modal while the stop is still
+	// running. The save dialog is a sheet over the main window, so raising it
+	// later would grab the app back from someone who deliberately walked away;
+	// a backgrounded capture saves to the default location instead and reports
+	// the path through a toast.
+	let profilingRunInBackground = false;
+	ipcMain.handle('debug:profilingRunInBackground', () => {
+		profilingRunInBackground = true;
+		return { success: true };
+	});
+
 	ipcMain.handle(
 		'debug:stopProfiling',
 		createIpcHandler(handlerOpts('stopProfiling'), async () => {
+			profilingRunInBackground = false;
 			const mainWindow = getMainWindow();
 			if (!mainWindow) {
 				throw new Error('No main window available');
@@ -310,12 +326,18 @@ export function registerDebugHandlers(deps: DebugHandlerDependencies): void {
 			const outcome = await stopProfiling(tracePath);
 			const { durationMs } = outcome;
 
-			sendProgress({ phase: 'awaiting-save' });
-			const result = await dialog.showSaveDialog(mainWindow, {
-				title: 'Save Performance Profile',
-				defaultPath: path.join(app.getPath('desktop'), `maestro-profile-${timestamp}.zip`),
-				filters: [{ name: 'Zip Files', extensions: ['zip'] }],
-			});
+			const defaultPath = path.join(app.getPath('desktop'), `maestro-profile-${timestamp}.zip`);
+			let result: { canceled: boolean; filePath?: string };
+			if (profilingRunInBackground) {
+				result = { canceled: false, filePath: defaultPath };
+			} else {
+				sendProgress({ phase: 'awaiting-save' });
+				result = await dialog.showSaveDialog(mainWindow, {
+					title: 'Save Performance Profile',
+					defaultPath,
+					filters: [{ name: 'Zip Files', extensions: ['zip'] }],
+				});
+			}
 
 			if (result.canceled || !result.filePath) {
 				await fs.promises.unlink(tracePath).catch(() => {});
@@ -382,9 +404,12 @@ export function registerDebugHandlers(deps: DebugHandlerDependencies): void {
 			const tracePath = path.join(app.getPath('temp'), `maestro-trace-${timestamp}.json`);
 			const outcome = await stopProfiling(tracePath);
 			const { durationMs } = outcome;
-			const bundlePath = path.join(app.getPath('temp'), `maestro-profile-${timestamp}.zip`);
 			try {
+				// Named and placed by the profiling module, whose check feedback submit
+				// and debug:discardTrace run on the path the renderer hands back.
+				const bundlePath = feedbackTraceBundlePath(timestamp);
 				const finalized = await finalizeCapture(tracePath, bundlePath, outcome);
+				await recordFeedbackTraceBundle(finalized.path);
 				logger.info(`${LOG_CONTEXT} Performance profile captured for feedback: ${finalized.path}`);
 				return {
 					path: finalized.path,
@@ -399,21 +424,26 @@ export function registerDebugHandlers(deps: DebugHandlerDependencies): void {
 	);
 
 	// Delete a temp trace bundle produced by debug:stopProfilingToFile that the
-	// user abandoned (removed the attachment or discarded the report). Guarded to
-	// our own temp-dir naming so it can only unlink a maestro trace zip.
+	// user abandoned (removed the attachment or discarded the report). Only a
+	// path that passes the same check as feedback submit is deleted, so a `..`
+	// path or a symlink cannot aim the unlink at another file.
 	ipcMain.handle(
 		'debug:discardTrace',
 		createIpcHandler(handlerOpts('discardTrace', false), async (filePath?: string) => {
-			const tempDir = app.getPath('temp');
-			if (
-				typeof filePath === 'string' &&
-				filePath.startsWith(tempDir) &&
-				/[/\\]maestro-profile-[^/\\]+\.zip$/.test(filePath)
-			) {
-				await fs.promises.unlink(filePath).catch(() => {});
-				return { success: true };
+			const trace = await checkFeedbackTraceBundle(filePath);
+			if (!trace.ok) return { success: false };
+			try {
+				await fs.promises.unlink(trace.realPath);
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+					return {
+						success: false,
+						error: error instanceof Error ? error.message : String(error),
+					};
+				}
 			}
-			return { success: false };
+			forgetFeedbackTraceBundle(trace.realPath);
+			return { success: true };
 		})
 	);
 

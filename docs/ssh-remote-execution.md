@@ -258,11 +258,61 @@ When a session is running via SSH remote, you can easily identify it:
 
 ![SSH Agent Status](./screenshots/ssh-agents-status.png)
 
-- **REMOTE pill** - Appears in the Left Bar next to the session, indicating it's configured for remote execution
-- **Host name badge** - Displayed in the Main Panel header showing which SSH host the agent is running on (e.g., "PEDTOME")
-- **Agent type indicator** - Shows "claude-code (SSH)" to clarify the execution mode
+- **REMOTE pill** - Under the agent's name in the Left Bar and next to it in the Main Panel header. A local agent shows `LOCAL` there and a hosted agent shows `HOSTED`; it is the only mark that differs between the three. Hover it for the remote's name, how an SSH agent differs from a hosted one, and how to move it to its host
 - Connection state reflects SSH connectivity
 - Errors are detected and displayed with SSH-specific context
+
+### When a Remote Stops Answering
+
+If a remote host goes down, or the tunnel to it breaks, Maestro tracks the outage for that remote. It shows a **Can't reach "&lt;remote&gt;" over SSH** dialog only when the outage affects your work:
+
+- You open an agent that runs on that remote.
+- A turn that is running on one of its agents loses the connection.
+
+Remotes that are down while you work elsewhere stay quiet. Background work on them, such as git status, the file tree, or Cue runs, records the outage without interrupting you. The dialog shows ssh's own error and lists the agents on that remote.
+
+Maestro tests the connection twice, a few seconds apart, before it records an outage, so one dropped connection or a short network blip does not count. While the remote is down, Maestro checks it every 30 seconds. When the remote answers, the dialog closes. The recovery is written to the System Log, not raised as a toast. **Check Now** runs the check at once. **Dismiss** hides the dialog until the next outage.
+
+From the CLI, `maestro-cli ssh-remote-status` lists the remotes that are down. `maestro-cli ssh-remote-status --check <remote-id>` does the same as **Check Now**.
+
+### Keep Turns Running When the Connection Drops
+
+By default, an SSH turn ends when its connection ends: the agent's output travels on the ssh channel, so a lost link (a Wi-Fi drop, the laptop going to sleep, a broken tunnel) stops the turn, and Maestro stops the agent on the remote so it does not keep writing to a conversation nobody reads.
+
+Switch **Keep turns running when the connection drops** on for a remote (in its editor under **Settings > SSH Hosts**) and a lost link no longer ends the turn:
+
+- The agent keeps running on the remote.
+- The tab stays busy. The usual **Can't reach "&lt;remote&gt;" over SSH** dialog appears if the outage lasts.
+- When the remote answers again, Maestro picks the output up from the exact byte where it stopped. Nothing is shown twice and nothing is lost, and the reply lands in the tab as if the link never dropped. ssh's own messages about the drop ("Broken pipe", a login shell's warnings on each reconnect) are kept out of the agent's output, so a turn that recovers shows no error. They are shown only if Maestro gives up.
+- **Stop** works while Maestro is reconnecting. If the remote cannot be reached, Maestro keeps trying to stop the agent until it can.
+- Messages you send in the meantime wait in the queue, as they do for any busy tab.
+- Quitting or restarting Maestro during a turn does not stop it either. The turn keeps running on the remote, and Maestro picks it up again at the next launch, once its window has opened: the tab is busy from the start, and the whole reply lands in it, including the part that arrived before the restart. A turn that ended while Maestro was closed is read to the end and lands the same way. Stop and closing the tab work on such a turn before Maestro has reconnected to it.
+
+The switch is off by default. With it off, Maestro sends the same commands and writes the same files on the remote as before.
+
+**What it does on the remote.** Nothing is installed. The turn runs in a private folder, `/tmp/maestro-turn-<id>`, that only your remote user can read. It holds the turn's output and its exit code. The turn's input (its command, environment, and prompt) is written there only until the agent starts, then removed. A supervisor process (`bash`, which every SSH agent already needs, and standard tools) runs the agent, so the agent no longer depends on the ssh connection. Maestro removes the folder once the turn has ended and the whole reply has arrived. If a folder is left behind (the remote rebooted, or Maestro never came back), the next turn on that remote removes finished folders older than one week (as long as Maestro keeps a turn to pick up again). It removes only folders that your remote user owns and that carry the exact name Maestro gives them.
+
+**When Maestro gives up.** A turn ends only when the agent ends, when you press **Stop**, when the remote shows that the agent is gone, or when the remote has not answered for about 25 minutes. The agent is gone when its process and its supervisor ended without an exit code (the remote ran out of memory or rebooted): the turn then fails with that reason, even while the connection stays up. After 25 minutes without an answer, the turn ends as a lost connection, as it would with the switch off.
+
+Maestro removes a turn's folder only once it has proof that the agent stopped. If it has none (the agent's records are gone, or the agent has not stopped yet), the folder stays and Maestro tries again; the week-old sweep removes what is left after the agent ends. While an earlier turn's agent on a tab is still running and cannot be stopped, a new turn on that tab does not start beside it: the send fails with "An earlier turn of this tab is still running on the remote", and you can send again once Maestro has stopped it. Quitting Maestro right after a **Stop** does not keep that turn for the next launch.
+
+**Not covered yet:**
+
+- Codex turns, and agents that keep talking to the provider on stdin during a turn (Codex app-server, ACP agents such as Grok, SDK-based agents, and turns with tool permission prompts). These keep the default behavior.
+- Terminal tabs, and agents Maestro runs in a terminal on this computer. A Claude turn that runs through Maestro's own wrapper on the remote (Claude's interactive mode) is covered: its prompt rides the turn's input, and steering it travels on its own connection to the remote, which reconnects like any other.
+- Windows remotes.
+- A crash of Maestro (as opposed to quitting it). The turn is still picked up at the next launch, from where it stood a few seconds before the crash. The tab can show those last few seconds of the reply twice, or miss the last lines that reached the window but were not yet saved. The whole reply stays in the agent's own conversation on the remote.
+- Stopping a turn while the remote cannot be reached, and then quitting Maestro before it can. Maestro keeps the remote clean-up only while it runs, so the stopped agent can keep running on the remote. Stop it again once the remote answers, or end it on the remote.
+
+From the CLI, `maestro-cli update-ssh-remote <remote-id> --keep-turns on` (or `off`) changes the switch, and `create-ssh-remote --keep-turns on` sets it on a new remote. `maestro-cli list ssh-remotes --json` reports it as `keepTurnsOnDisconnect`.
+
+## Keep Working With the Laptop Closed (Federation)
+
+An SSH agent is owned by your local Maestro, so its turns stop when your laptop sleeps or loses the connection. [Federation](./federation) moves the agent onto a Maestro host on the remote instead, and the work keeps going there. It is built in and opportunistic: Maestro checks each SSH remote for a host, one at a time, and mirrors the agents of the ones that run one. A remote without a host stays an ordinary SSH remote.
+
+Hosting is off by default. With **Run hosted agents on their host** and **Move SSH agents to their host automatically** turned on under **Settings > SSH Hosts > Hosted agents**, Maestro does this for you: it installs its own `maestro-cli` on a remote that has SSH agents (Linux, macOS, or Windows through Git Bash or WSL), registers the host as a service so it survives reboots where the remote has a service manager (a systemd user session on Linux; on macOS a launch agent, which starts at login; Windows and Linux without systemd have none, and Maestro says how to start the host there), and moves each SSH agent onto it once every sanity check passes. When it cannot, the agent's `REMOTE` pill turns red and its hover card says what to do; **Settings > SSH Hosts > Hosted agents** lists everything that needs you. To do it by hand, right-click an agent and choose **Move to Host**. To keep a remote out of hosting, switch **Hosted agents** off for it under **Settings > SSH Hosts**; to stop the automatic moves everywhere, turn **Move SSH agents to their host automatically** off again.
+
+Once an agent is hosted, its settings live on the host and every Maestro that drives it follows them, while each person's own tab choices (model, effort, read-only, save to History) stay their own. See [Settings of a hosted agent](./federation#settings-of-a-hosted-agent).
 
 ## Full Remote Capabilities
 
@@ -276,6 +326,7 @@ The File Explorer works seamlessly with remote agents:
 - Open and edit files directly
 - Use `@` file mentions to reference remote files in prompts
 - Compress a folder into a `.zip` on the remote host (requires `zip` there)
+- **Open in Default App** and **Reveal** hand your computer's app a copy of the remote file. A change you save in that app goes back to the remote file while Maestro runs. If the remote file changed since you opened it, Maestro does not overwrite it: it keeps your version beside the copy and tells you where.
 
 ### Remote Auto Run
 
@@ -301,11 +352,11 @@ The Command Terminal executes commands on the remote host:
 - Tab completion works with remote file paths
 - Command history is preserved per-session
 
-### Claude Max Plan on Remote Hosts
+### Claude TUI Wrapper on Remote Hosts
 
-Running a Claude Code agent against your Max plan quota (the TUI Wrapper and Dynamic [token sources](/provider-notes#token-source-max-plan-vs-api)) relies on the **maestro-p** helper. It ships bundled with the desktop app for local agents, but over SSH the Claude TUI runs on the remote machine, so maestro-p must be on the **remote host's** PATH. If it is missing, Maestro disables the Max plan options for that agent and falls back to the per-token API source.
+The TUI Wrapper and Dynamic [token sources](/provider-notes#token-source) rely on the **maestro-p** helper. It ships bundled with the desktop app for local agents, but over SSH the Claude TUI runs on the remote machine, so maestro-p must be on the **remote host's** PATH. If it is missing, Maestro disables those options for that agent and falls back to `claude -p`.
 
-To enable Max plan billing on a remote host, install maestro-p from the [maestro-p install page](https://runmaestro.ai/maestro-p/) on that host, then click **Re-check** in the agent's Claude Token Source panel.
+To enable the TUI Wrapper on a remote host, install maestro-p from the [maestro-p install page](https://runmaestro.ai/maestro-p/) on that host, then click **Re-check** in the agent's Claude Token Source panel.
 
 ### Group Chat with Remote Agents
 
@@ -458,12 +509,12 @@ project/
 
 ### Enabling Shared History
 
-Shared history is enabled per-session via the **Sync history to remote** toggle, which appears in the SSH Remote Execution dropdown when an SSH host is selected:
+Shared history is enabled per agent with the **Share history in the project folder** toggle, which appears under SSH Remote Execution for every agent, local or remote:
 
-1. Create or edit an agent session
-2. Select an SSH remote from the dropdown
-3. The **Sync history to remote** checkbox appears below the status indicator (disabled by default)
-4. When enabled, every history entry is written to both your local Maestro store and the remote project's `.maestro/history/` directory
+1. Create or edit an agent
+2. Pick Local Execution or an SSH remote from the dropdown
+3. Turn on **Share history in the project folder** below the status indicator (off by default)
+4. When enabled, every history entry is written to both your local Maestro store and `.maestro/history/` in the project folder where the agent runs: on the remote for an SSH agent, on this machine for a local agent
 
 ### Use Case: Same User, Multiple Machines
 
@@ -483,7 +534,7 @@ Multiple team members (`pedbook`, `stephan`, `mattj`) each have Maestro installe
 
 ### Entry Limits
 
-Shared history files respect the **Maximum Log Buffer** setting (Settings → Display). Each hostname's file retains up to this many entries (default: 5,000). When reading another host's file, Maestro reads only the most recent entries up to your own buffer limit.
+Shared history files respect the **Maximum Log Buffer** setting (Settings → Display). Each hostname's file retains up to this many entries (default: 10,000). When reading another host's file, Maestro reads only the most recent entries up to your own buffer limit.
 
 ### Notes
 

@@ -55,5 +55,13 @@ export type WizardConversationState = Pick<
 	| 'isConversationLoading'
 	| 'existingDocsChoice'
 	| 'plannerModel'
+	| 'customPath'
+	| 'customArgs'
+	| 'customEnvVars'
 	| 'sessionSshRemoteConfig'
+	| 'additionalDirectories'
+	| 'enableMaestroP'
+	| 'maestroPMode'
+	| 'maestroPPath'
+	| 'harnessControlMode'
 >;

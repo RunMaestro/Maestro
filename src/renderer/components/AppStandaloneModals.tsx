@@ -1,3 +1,5 @@
+import { NotificationCenterHost } from './NotificationCenter';
+import { useSettingsStore } from '../stores/settingsStore';
 import { lazy, memo, Suspense, useMemo } from 'react';
 import { useModalActions, useModalStore } from '../stores/modalStore';
 import { useFileExplorerStore } from '../stores/fileExplorerStore';
@@ -5,6 +7,7 @@ import { useTabStore } from '../stores/tabStore';
 import { useMessageGistStore } from '../stores/messageGistStore';
 import { useActiveSession } from '../hooks/session/useActiveSession';
 import { useSessionStore } from '../stores/sessionStore';
+import { filterLiveAgents } from '../../shared/agentVisibility';
 import { notifyToast } from '../stores/notificationStore';
 import { safeClipboardWrite } from '../utils/clipboard';
 import { THEMES } from '../constants/themes';
@@ -20,6 +23,7 @@ import { WindowsWarningModal } from './WindowsWarningModal';
 import { OnboardingSeriesHost } from './OnboardingSeriesHost';
 import { AppOverlays } from './AppOverlays';
 import { GitPillModals } from './GitPillModals';
+import { fileOpRemoteId, pathPickerRemoteId, UnresolvedRemoteError } from '../services/pathPicker';
 import { PlaygroundPanel } from './PlaygroundPanel';
 import { GistPublishModal } from './GistPublishModal';
 import type { GistInfo } from './GistPublishModal';
@@ -29,6 +33,11 @@ import { MaestroWizard, WizardResumeModal } from './Wizard';
 import { TourOverlay } from './Wizard/tour';
 import type { SymphonyContributionData } from './SymphonyModal';
 import type { MindMapLayoutType } from './DocumentGraph/mindMapLayouts';
+import { HostFolderPicker } from './HostFolderPicker';
+import { AgentBundleModals } from './Bundles/AgentBundleModals';
+import type { UnifiedHistoryTabProps } from './DirectorNotes/UnifiedHistoryTab';
+import { MoveToHostModalHost } from './MoveToHostModal';
+import { AddHostedAgentModalHost } from './AddHostedAgentModal';
 
 import type {
 	Theme,
@@ -45,6 +54,7 @@ import { openUrl } from '../utils/openUrl';
 import { logger } from '../utils/logger';
 import { resolveFileReference } from '../utils/fileLinks/resolve';
 import { getBasename } from '../../shared/formatters';
+import { canOpenComputerHistory } from '../utils/computerHistoryAvailability';
 
 // Lazy-loaded components (rarely-used heavy modals)
 const SettingsModal = lazy(() =>
@@ -70,6 +80,9 @@ const CueYamlEditor = lazy(() =>
 );
 const PianolaModal = lazy(() =>
 	import('./PianolaModal').then((m) => ({ default: m.PianolaModal }))
+);
+const ComputerHistoryViewer = lazy(() =>
+	import('./ComputerHistory').then((m) => ({ default: m.ComputerHistoryViewer }))
 );
 
 /**
@@ -105,11 +118,7 @@ export interface AppStandaloneModalsProps {
 	encoreFeatures: EncoreFeatureFlags;
 
 	// --- Director's Notes ---
-	onDirectorNotesResumeSession: (
-		sourceSessionId: string,
-		agentSessionId: string,
-		sessionName?: string
-	) => void;
+	onDirectorNotesResumeSession: NonNullable<UnifiedHistoryTabProps['onResumeSession']>;
 	onFileClick: (node: FileNode, path: string) => void;
 
 	// --- Cue ---
@@ -233,6 +242,7 @@ function AppStandaloneModalsInner({
 	recordTourComplete,
 	recordTourSkip,
 }: AppStandaloneModalsProps) {
+	const notificationCenterEnabled = useSettingsStore((s) => s.notificationCenterEnabled);
 	// Ends a performance capture before its trace buffer overflows. Lives here
 	// because it has to be mounted for the whole life of the app - a recording
 	// runs with the command palette closed.
@@ -263,6 +273,8 @@ function AppStandaloneModalsInner({
 		setCueModalOpen,
 		pianolaModalOpen,
 		setPianolaModalOpen,
+		computerHistoryOpen,
+		setComputerHistoryOpen,
 		cueYamlEditorOpen,
 		cueYamlEditorSessionId,
 		cueYamlEditorProjectRoot,
@@ -273,6 +285,7 @@ function AppStandaloneModalsInner({
 		settingsTab,
 		settingsPromptId,
 		settingsSettingId,
+		settingsNavigationRequest,
 		wizardResumeModalOpen,
 		wizardResumeState,
 		tourOpen,
@@ -298,7 +311,11 @@ function AppStandaloneModalsInner({
 	// returning user from a fresh install, and it is the only signal that needs
 	// no new persisted state. A returning user with every agent deleted gets the
 	// new-user copy, which offers the same two choices - harmless either way.
-	const hasAnySession = useSessionStore((s) => s.sessions.length > 0);
+	// Live agents only, like the empty state: a dormant Pianola does not count.
+	const pianolaEnabled = useSettingsStore((s) => s.encoreFeatures.pianola);
+	const hasAnySession = useSessionStore(
+		(s) => filterLiveAgents(s.sessions, { pianola: pianolaEnabled }).length > 0
+	);
 	// Merge plugin-contributed themes into the picker list through the shared
 	// contribution registry (built-in always wins an id collision). Identical to
 	// THEMES when the plugins Encore flag is off (no contributions).
@@ -310,6 +327,11 @@ function AppStandaloneModalsInner({
 
 	return (
 		<>
+			<HostFolderPicker theme={theme} />
+			<AgentBundleModals theme={theme} />
+			<MoveToHostModalHost theme={theme} />
+			<AddHostedAgentModalHost theme={theme} />
+			{notificationCenterEnabled && <NotificationCenterHost theme={theme} />}
 			{/* --- DEBUG PACKAGE MODAL --- */}
 			<DebugPackageModal
 				theme={theme}
@@ -391,11 +413,7 @@ function AppStandaloneModalsInner({
 						onClose={() => setMarketplaceModalOpen(false)}
 						autoRunFolderPath={activeSession.autoRunFolderPath}
 						sessionId={activeSession.id}
-						sshRemoteId={
-							activeSession.sshRemoteId ||
-							activeSession.sessionSshRemoteConfig?.remoteId ||
-							undefined
-						}
+						sshRemoteId={pathPickerRemoteId(activeSession)}
 						onImportComplete={onMarketplaceImportComplete}
 					/>
 				</Suspense>
@@ -462,6 +480,13 @@ function AppStandaloneModalsInner({
 			{encoreFeatures.pianola && pianolaModalOpen && (
 				<Suspense fallback={null}>
 					<PianolaModal theme={theme} onClose={() => setPianolaModalOpen(false)} />
+				</Suspense>
+			)}
+
+			{/* --- COMPUTER HISTORY VIEWER (lazy-loaded, Encore Feature, desktop only) --- */}
+			{canOpenComputerHistory(encoreFeatures) && computerHistoryOpen && (
+				<Suspense fallback={null}>
+					<ComputerHistoryViewer theme={theme} onClose={() => setComputerHistoryOpen(false)} />
 				</Suspense>
 			)}
 
@@ -597,13 +622,11 @@ function AppStandaloneModalsInner({
 								graphRootPath || activeSession?.projectRoot || activeSession?.cwd || '';
 							const fullPath = `${treeRoot}/${filePath}`;
 							const filename = filePath.split('/').pop() || filePath;
-							// Note: sshRemoteId is only set after AI agent spawns. For terminal-only SSH sessions,
-							// use sessionSshRemoteConfig.remoteId as fallback (see CLAUDE.md SSH Remote Sessions)
-							const sshRemoteId =
-								activeSession?.sshRemoteId ||
-								activeSession?.sessionSshRemoteConfig?.remoteId ||
-								undefined;
 							try {
+								// The gated remote id: a remote left on an agent with SSH switched off is
+								// ignored, and an SSH agent with no remote resolved throws instead of
+								// reading this machine's disk.
+								const sshRemoteId = fileOpRemoteId(pathPickerRemoteId(activeSession));
 								// Fetch content and stat in parallel for efficiency
 								const [content, stat] = await Promise.all([
 									window.maestro.fs.readFile(fullPath, sshRemoteId),
@@ -622,6 +645,13 @@ function AppStandaloneModalsInner({
 									});
 								}
 							} catch (error) {
+								if (error instanceof UnresolvedRemoteError) {
+									notifyToast({
+										color: 'red',
+										title: 'Could not open file',
+										message: error.message,
+									});
+								}
 								logger.error('[DocumentGraph] Failed to open file:', undefined, error);
 							}
 							useFileExplorerStore.getState().setIsGraphViewOpen(false);
@@ -652,13 +682,7 @@ function AppStandaloneModalsInner({
 							// Also update the global default for new agents
 							onLayoutTypeChange(type);
 						}}
-						// Note: sshRemoteId is only set after AI agent spawns. For terminal-only SSH sessions,
-						// use sessionSshRemoteConfig.remoteId as fallback (see CLAUDE.md SSH Remote Sessions)
-						sshRemoteId={
-							activeSession?.sshRemoteId ||
-							activeSession?.sessionSshRemoteConfig?.remoteId ||
-							undefined
-						}
+						sshRemoteId={pathPickerRemoteId(activeSession)}
 					/>
 				</Suspense>
 			)}
@@ -686,6 +710,7 @@ function AppStandaloneModalsInner({
 						initialTab={settingsTab}
 						initialSelectedPromptId={settingsPromptId}
 						initialSettingId={settingsSettingId}
+						initialNavigationRequest={settingsNavigationRequest}
 						hasNoAgents={hasNoAgents}
 						onThemeImportError={(msg) => setFlashNotification(msg)}
 						onThemeImportSuccess={(msg) => setFlashNotification(msg)}

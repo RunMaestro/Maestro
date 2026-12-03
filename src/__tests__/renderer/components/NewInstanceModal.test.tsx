@@ -10,8 +10,23 @@ import { render, screen, fireEvent, waitFor, act, within } from '@testing-librar
 import { NewInstanceModal } from '../../../renderer/components/NewInstanceModal';
 import { formatShortcutKeys } from '../../../renderer/utils/shortcutFormatter';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
+import {
+	UNRESOLVED_REMOTE_MESSAGE,
+	usePathPickerStore,
+} from '../../../renderer/services/pathPicker';
 import type { Theme, Session } from '../../../renderer/types';
 import type { AgentConfig } from '../../../renderer/types';
+import type { AgentDiscoveryResult } from '../../../shared/types';
+import { buildDuplicateAgentInput } from '../../../shared/newAgentRecord';
+import { getAgentDefinition } from '../../../shared/maestro-lib/providers/definitions';
+import { getAgentCapabilities } from '../../../shared/maestro-lib/providers/capabilities';
+import {
+	AGENT_MODES,
+	createMockAITab,
+	createMockSession,
+	createModeSession,
+	type AgentMode,
+} from '../../helpers';
 
 // lucide-react icons are mocked globally in src/__tests__/setup.ts using a Proxy
 
@@ -584,7 +599,7 @@ describe('NewInstanceModal', () => {
 				fireEvent.click(refreshButton);
 			});
 
-			expect(window.maestro.agents.refresh).toHaveBeenCalledWith('claude-code');
+			expect(window.maestro.agents.refresh).toHaveBeenCalledWith('claude-code', undefined);
 		});
 
 		it('should display debug info when agent refresh shows not found', async () => {
@@ -879,7 +894,8 @@ describe('NewInstanceModal', () => {
 				true, // retryOnAvailabilityErrors
 				true, // retryOnTokenExhaustion
 				undefined, // additionalDirectories
-				false // codexAutoResetOnExhaustion: off by default
+				false, // codexAutoResetOnExhaustion: off by default
+				undefined // codexTransport: Standard by default (unset permissionMode is not passed)
 			);
 		});
 
@@ -935,7 +951,8 @@ describe('NewInstanceModal', () => {
 				true, // retryOnAvailabilityErrors
 				true, // retryOnTokenExhaustion
 				undefined, // additionalDirectories
-				false // codexAutoResetOnExhaustion: off by default
+				false, // codexAutoResetOnExhaustion: off by default
+				undefined // codexTransport: Standard by default (unset permissionMode is not passed)
 			);
 		});
 
@@ -991,7 +1008,8 @@ describe('NewInstanceModal', () => {
 				true, // retryOnAvailabilityErrors
 				true, // retryOnTokenExhaustion
 				undefined, // additionalDirectories
-				false // codexAutoResetOnExhaustion: off by default
+				false, // codexAutoResetOnExhaustion: off by default
+				undefined // codexTransport: Standard by default (unset permissionMode is not passed)
 			);
 		});
 	});
@@ -1048,7 +1066,8 @@ describe('NewInstanceModal', () => {
 				true, // retryOnAvailabilityErrors
 				true, // retryOnTokenExhaustion
 				undefined, // additionalDirectories
-				false // codexAutoResetOnExhaustion: off by default
+				false, // codexAutoResetOnExhaustion: off by default
+				undefined // codexTransport: Standard by default (unset permissionMode is not passed)
 			);
 			expect(onClose).toHaveBeenCalled();
 		});
@@ -1315,6 +1334,45 @@ describe('NewInstanceModal', () => {
 				fireEvent.keyDown(wrapper, { key: 'Enter', metaKey: true });
 			});
 
+			expect(onCreate).toHaveBeenCalled();
+		});
+
+		it('should leave Cmd+Enter to the input method during an active IME composition', async () => {
+			vi.mocked(window.maestro.agents.detect).mockResolvedValue([
+				createAgentConfig({ id: 'claude-code', name: 'Claude Code', available: true }),
+			]);
+
+			const { container } = render(
+				<NewInstanceModal
+					isOpen={true}
+					onClose={onClose}
+					onCreate={onCreate}
+					theme={theme}
+					existingSessions={[]}
+				/>
+			);
+
+			await waitFor(() => {
+				expect(screen.getByPlaceholderText('Select directory...')).toBeInTheDocument();
+			});
+
+			const nameInput = screen.getByLabelText('Agent Name');
+			fireEvent.change(nameInput, { target: { value: 'Valid Agent Name' } });
+
+			const dirInput = screen.getByPlaceholderText('Select directory...');
+			fireEvent.change(dirInput, { target: { value: '/my/project' } });
+
+			const wrapper = container.firstChild as HTMLElement;
+			for (const ime of [{ isComposing: true }, { keyCode: 229 }]) {
+				await act(async () => {
+					fireEvent.keyDown(wrapper, { key: 'Enter', metaKey: true, ...ime });
+				});
+				expect(onCreate).not.toHaveBeenCalled();
+			}
+
+			await act(async () => {
+				fireEvent.keyDown(wrapper, { key: 'Enter', metaKey: true });
+			});
 			expect(onCreate).toHaveBeenCalled();
 		});
 
@@ -1603,7 +1661,8 @@ describe('NewInstanceModal', () => {
 				true, // retryOnAvailabilityErrors
 				true, // retryOnTokenExhaustion
 				undefined, // additionalDirectories
-				false // codexAutoResetOnExhaustion: off by default
+				false, // codexAutoResetOnExhaustion: off by default
+				undefined // codexTransport: Standard by default (unset permissionMode is not passed)
 			);
 		});
 
@@ -1759,7 +1818,8 @@ describe('NewInstanceModal', () => {
 				true, // retryOnAvailabilityErrors
 				true, // retryOnTokenExhaustion
 				undefined, // additionalDirectories
-				false // codexAutoResetOnExhaustion: off by default
+				false, // codexAutoResetOnExhaustion: off by default
+				undefined // codexTransport: Standard by default (unset permissionMode is not passed)
 			);
 		});
 	});
@@ -2100,6 +2160,781 @@ describe('NewInstanceModal', () => {
 		});
 	});
 
+	describe('Grok draft discovery', () => {
+		let source: Session;
+		const originalModels = window.maestro.agents.getModels;
+		const originalOptions = window.maestro.agents.getConfigOptions;
+
+		beforeEach(() => {
+			vi.useFakeTimers();
+			vi.mocked(window.maestro.sshRemote.getConfigs).mockResolvedValue({
+				success: true,
+				configs: [
+					{
+						id: 'remote-b',
+						name: 'Remote B',
+						host: 'b.invalid',
+						port: 22,
+						username: 'synthetic',
+						privateKeyPath: '',
+						enabled: true,
+					},
+				],
+			});
+			source = createMockSession({
+				id: 'account-a',
+				name: 'Grok A',
+				toolType: 'grok',
+				cwd: '~/project',
+				customPath: ' /synthetic/bin/grok ',
+				customEnvVars: { GROK_HOME: '/synthetic/account-a' },
+				customModel: 'stored-model',
+				customEffort: 'stored-effort',
+			});
+			vi.mocked(window.maestro.agents.detect).mockResolvedValue([
+				createAgentConfig({
+					...getAgentDefinition('grok'),
+					capabilities: getAgentCapabilities('grok'),
+				}),
+			]);
+			vi.mocked(window.maestro.agents.getConfig).mockResolvedValue({});
+			window.maestro.agents.getModels = vi
+				.fn()
+				.mockResolvedValue({ status: 'unavailable', options: [] });
+			window.maestro.agents.getConfigOptions = vi
+				.fn()
+				.mockResolvedValue({ status: 'unavailable', options: [] });
+		});
+		afterEach(() => {
+			window.maestro.agents.getModels = originalModels;
+			window.maestro.agents.getConfigOptions = originalOptions;
+			vi.mocked(window.maestro.agents.getConfig).mockReset().mockResolvedValue({});
+			vi.useRealTimers();
+		});
+
+		it.each([
+			{
+				account: 'a',
+				explicit: false,
+				env: { GROK_HOME: '/synthetic/account-a' },
+				mode: undefined,
+				expected: 'readonly',
+			},
+			{
+				account: 'b',
+				explicit: true,
+				env: { GROK_HOME: '/synthetic/account-b' },
+				mode: 'full' as const,
+				expected: 'full',
+			},
+			{
+				account: 'empty',
+				explicit: false,
+				env: {},
+				mode: 'readonly' as const,
+				expected: 'readonly',
+			},
+			{
+				account: 'inherit',
+				explicit: true,
+				env: undefined,
+				mode: 'standard' as const,
+				expected: 'standard',
+			},
+		])(
+			'submits account $account without pinning inherited selections or copying native identity',
+			async ({ account, explicit, env, mode, expected }) => {
+				const defaults = {
+					model: 'provider-model',
+					effort: 'old-alias',
+					reasoningEffort: 'provider-effort',
+					customEnvVars: { GROK_HOME: '/synthetic/provider' },
+				};
+				vi.mocked(window.maestro.agents.getConfig).mockResolvedValue(defaults);
+				const draft = {
+					...source,
+					id: `account-${account}`,
+					customEnvVars: env,
+					customModel: explicit ? 'grok-4.5' : undefined,
+					customEffort: explicit ? 'high' : undefined,
+					customArgs: '--max-turns 2',
+					agentSessionId: 'original-native',
+					activeTabId: 'active',
+					aiTabs: [
+						createMockAITab({ id: 'inactive', permissionMode: 'full' }),
+						createMockAITab({
+							id: 'active',
+							agentSessionId: 'original-native',
+							permissionMode: mode,
+							readOnlyMode: true,
+						}),
+					],
+				};
+				const before = structuredClone({ draft, defaults });
+				render(
+					<NewInstanceModal
+						isOpen
+						onClose={onClose}
+						onCreate={onCreate}
+						theme={theme}
+						existingSessions={[]}
+						sourceSession={draft}
+					/>
+				);
+				await act(async () => {});
+				await act(async () => {
+					await vi.advanceTimersByTimeAsync(300);
+				});
+				expect(screen.getByRole('textbox', { name: 'Model' })).toHaveValue(draft.customModel ?? '');
+				expect(screen.getByRole('textbox', { name: 'Reasoning Effort' })).toHaveValue(
+					draft.customEffort ?? ''
+				);
+				fireEvent.click(screen.getByRole('button', { name: 'Create Agent' }));
+				expect(onCreate).toHaveBeenCalledExactlyOnceWith(
+					'grok',
+					'/home/testuser/project',
+					'Grok A (Copy)',
+					undefined,
+					undefined,
+					'/synthetic/bin/grok',
+					'--max-turns 2',
+					env,
+					draft.customModel,
+					undefined,
+					undefined,
+					{ enabled: false, remoteId: null, shareHistoryToProjectDir: undefined },
+					draft.customEffort,
+					undefined,
+					undefined,
+					undefined,
+					undefined,
+					true,
+					true,
+					undefined,
+					false,
+					undefined, // codexTransport: a Grok agent has none
+					undefined, // harnessControlMode
+					expected
+				);
+				expect({ draft, defaults }).toEqual(before);
+				expect(window.maestro.agents.setConfig).not.toHaveBeenCalled();
+				expect(window.maestro.process.spawn).not.toHaveBeenCalled();
+				expect(onClose).toHaveBeenCalledOnce();
+				// The next packet exercises fresh record allocation and unsupported-mode refusal.
+			}
+		);
+
+		it.each(['create', 'cancel'])(
+			'keeps final-key removal and model edits in the draft on %s',
+			async (action) => {
+				const defaults = {
+					model: 'provider-model',
+					reasoningEffort: 'medium',
+					customEnvVars: { GROK_HOME: '/synthetic/provider' },
+				};
+				vi.mocked(window.maestro.agents.getConfig).mockResolvedValue(defaults);
+				const before = structuredClone({ source, defaults });
+				render(
+					<NewInstanceModal
+						isOpen
+						onClose={onClose}
+						onCreate={onCreate}
+						theme={theme}
+						existingSessions={[]}
+						sourceSession={source}
+					/>
+				);
+				await act(async () => {});
+				await act(async () => {
+					await vi.advanceTimersByTimeAsync(300);
+				});
+				for (const [name, value] of [
+					['Model', 'grok-4.5'],
+					['Reasoning Effort', 'high'],
+					['Path', '/synthetic/edited-grok'],
+				]) {
+					const input = screen.getByRole('textbox', { name });
+					fireEvent.change(input, { target: { value } });
+					fireEvent.blur(input);
+				}
+				fireEvent.click(screen.getByTitle('Remove variable'));
+				await act(async () => {
+					await vi.advanceTimersByTimeAsync(300);
+				});
+				expect(window.maestro.agents.getModels).toHaveBeenLastCalledWith({
+					providerId: 'grok',
+					context: expect.objectContaining({
+						customEnvVars: {},
+						model: 'grok-4.5',
+						effort: 'high',
+					}),
+				});
+				fireEvent.click(
+					screen.getByRole('button', { name: action === 'create' ? 'Create Agent' : 'Cancel' })
+				);
+				if (action === 'create') {
+					expect(onCreate).toHaveBeenCalledOnce();
+					expect(onCreate.mock.calls[0].slice(5, 9)).toEqual([
+						'/synthetic/edited-grok',
+						undefined,
+						{},
+						'grok-4.5',
+					]);
+					expect(onCreate.mock.calls[0][12]).toBe('high');
+				} else expect(onCreate).not.toHaveBeenCalled();
+				expect({ source, defaults }).toEqual(before);
+				expect(window.maestro.agents.setConfig).not.toHaveBeenCalled();
+				expect(window.maestro.agents.setCustomPath).not.toHaveBeenCalled();
+				expect(onClose).toHaveBeenCalledOnce();
+			}
+		);
+
+		it.each(['Enter', ' '])(
+			'selects missing Grok with %s and only saves a custom executable draft',
+			async (key) => {
+				vi.mocked(window.maestro.agents.detect).mockResolvedValue([
+					createAgentConfig(),
+					createAgentConfig({
+						...getAgentDefinition('grok'),
+						capabilities: getAgentCapabilities('grok'),
+						available: false,
+						path: undefined,
+					}),
+				]);
+				render(
+					<NewInstanceModal
+						isOpen
+						onClose={onClose}
+						onCreate={onCreate}
+						theme={theme}
+						existingSessions={[]}
+					/>
+				);
+				await act(async () => {});
+				fireEvent.change(screen.getByRole('textbox', { name: 'Agent Name' }), {
+					target: { value: 'Custom Grok' },
+				});
+				fireEvent.change(screen.getByPlaceholderText('Select directory...'), {
+					target: { value: '/synthetic/project' },
+				});
+				fireEvent.click(screen.getByRole('switch', { name: 'Show all supported providers' }));
+				const row = screen.getByRole('option', { name: /Grok CLI/ });
+				fireEvent.keyDown(row, { key });
+				expect(row).toHaveAttribute('aria-selected', 'true');
+				expect(row).toHaveAttribute('aria-expanded', 'true');
+				expect(screen.getByRole('option', { name: /Claude Code/ })).toHaveAttribute(
+					'aria-selected',
+					'false'
+				);
+				expect(screen.getByRole('button', { name: 'Create Agent' })).toBeDisabled();
+				fireEvent.keyDown(window, { key: 'Enter', ctrlKey: true });
+				expect(onCreate).not.toHaveBeenCalled();
+				fireEvent.change(screen.getByRole('textbox', { name: 'Path' }), {
+					target: { value: ' /synthetic/unverified-grok ' },
+				});
+				expect(within(row).getByText('Not Found')).toBeInTheDocument();
+				expect(screen.getByRole('button', { name: 'Create Agent' })).toBeEnabled();
+				fireEvent.keyDown(window, { key: 'Enter', ctrlKey: true });
+				expect(onCreate).toHaveBeenCalledOnce();
+				expect(onCreate.mock.calls[0].slice(0, 6)).toEqual([
+					'grok',
+					'/synthetic/project',
+					'Custom Grok',
+					undefined,
+					undefined,
+					'/synthetic/unverified-grok',
+				]);
+				expect(onCreate.mock.calls[0][22]).toBeUndefined();
+				expect(window.maestro.process.spawn).not.toHaveBeenCalled();
+			}
+		);
+
+		it('rejects a stale local refresh after host change and uses the current host for refresh', async () => {
+			const agent = createAgentConfig({
+				...getAgentDefinition('grok'),
+				capabilities: getAgentCapabilities('grok'),
+			});
+			let resolveOld!: (result: Awaited<ReturnType<typeof window.maestro.agents.refresh>>) => void;
+			vi.mocked(window.maestro.agents.refresh).mockReturnValueOnce(
+				new Promise((resolve) => {
+					resolveOld = resolve;
+				})
+			);
+			render(
+				<NewInstanceModal
+					isOpen
+					onClose={onClose}
+					onCreate={onCreate}
+					theme={theme}
+					existingSessions={[]}
+					sourceSession={{ ...source, customPath: undefined }}
+				/>
+			);
+			await act(async () => {});
+			fireEvent.click(screen.getByTitle('Refresh detection'));
+			expect(window.maestro.agents.refresh).toHaveBeenLastCalledWith('grok', undefined);
+			expect(screen.getByRole('button', { name: 'Create Agent' })).toBeDisabled();
+			fireEvent.keyDown(window, { key: 'Enter', ctrlKey: true });
+			expect(onCreate).not.toHaveBeenCalled();
+			fireEvent.change(screen.getByDisplayValue('Local Execution'), {
+				target: { value: 'remote-b' },
+			});
+			await act(async () => {});
+			expect(window.maestro.agents.detect).toHaveBeenLastCalledWith('remote-b');
+			await act(async () => {
+				resolveOld({ agents: [{ ...agent, available: false }], debugInfo: null });
+			});
+			expect(screen.getByRole('button', { name: 'Create Agent' })).toBeEnabled();
+			vi.mocked(window.maestro.agents.refresh).mockResolvedValueOnce({
+				agents: [{ ...agent, available: false }],
+				debugInfo: null,
+			});
+			fireEvent.click(screen.getByTitle('Refresh detection'));
+			await act(async () => {});
+			expect(window.maestro.agents.refresh).toHaveBeenLastCalledWith('grok', 'remote-b');
+			expect(screen.getByRole('button', { name: 'Create Agent' })).toBeDisabled();
+			fireEvent.keyDown(window, { key: 'Enter', ctrlKey: true });
+			expect(onCreate).not.toHaveBeenCalled();
+		});
+
+		it.each([
+			{ label: 'absent environment', overrides: { customEnvVars: undefined }, env: undefined },
+			{ label: 'empty new-draft environment', overrides: { customEnvVars: {} }, env: {} },
+			{
+				label: 'explicit blank unset',
+				overrides: { customEnvVars: { GROK_HOME: '' } },
+				env: { GROK_HOME: '' },
+			},
+			{
+				label: 'legacy SSH identity',
+				overrides: { sshRemoteId: 'remote-a' },
+				env: { GROK_HOME: '/synthetic/account-a' },
+			},
+			{
+				label: 'unresolved enabled SSH',
+				overrides: { sessionSshRemoteConfig: { enabled: true, remoteId: null } },
+				env: { GROK_HOME: '/synthetic/account-a' },
+			},
+		])('preserves selections and scopes $label discovery', async ({ overrides, env }) => {
+			const draft = { ...source, ...overrides };
+			render(
+				<NewInstanceModal
+					isOpen
+					onClose={onClose}
+					onCreate={onCreate}
+					theme={theme}
+					existingSessions={[]}
+					sourceSession={draft}
+				/>
+			);
+			await act(async () => {});
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(300);
+			});
+			const remote = draft.sessionSshRemoteConfig?.enabled || !!draft.sshRemoteId;
+			const context = {
+				kind: 'draft',
+				cwd: remote ? '~/project' : '/home/testuser/project',
+				customPath: '/synthetic/bin/grok',
+				customEnvVars: env,
+				model: 'stored-model',
+				effort: 'stored-effort',
+				sshRemoteId: draft.sshRemoteId,
+				sessionSshRemoteConfig: remote
+					? { enabled: true, remoteId: draft.sshRemoteId ?? null, workingDirOverride: '~/project' }
+					: { enabled: false, remoteId: null },
+			};
+			expect(window.maestro.agents.getModels).toHaveBeenLastCalledWith({
+				providerId: 'grok',
+				context,
+			});
+			expect(window.maestro.agents.getConfigOptions).toHaveBeenCalledWith(
+				{ providerId: 'grok', context },
+				'reasoningEffort'
+			);
+			expect(screen.getByDisplayValue('stored-model')).toBeInTheDocument();
+			expect(screen.getByDisplayValue('stored-effort')).toBeInTheDocument();
+			expect(
+				screen.getByText(/Model discovery unavailable for this configuration/)
+			).toBeInTheDocument();
+			if (!remote) {
+				fireEvent.change(screen.getByDisplayValue('stored-model'), {
+					target: { value: 'manual-model' },
+				});
+				fireEvent.change(screen.getByDisplayValue('stored-effort'), {
+					target: { value: 'manual-effort' },
+				});
+				await act(async () => {
+					await vi.advanceTimersByTimeAsync(300);
+				});
+				expect(window.maestro.agents.getModels).toHaveBeenLastCalledWith({
+					providerId: 'grok',
+					context: { ...context, model: 'manual-model', effort: 'manual-effort' },
+				});
+				fireEvent.click(screen.getByRole('button', { name: 'Create Agent' }));
+				expect(onCreate).toHaveBeenCalledOnce();
+				expect(onCreate.mock.calls[0][7]).toEqual(env);
+				expect(onCreate.mock.calls[0][8]).toBe('manual-model');
+				expect(onCreate.mock.calls[0][12]).toBe('manual-effort');
+			} else {
+				expect(window.maestro.agents.detect).toHaveBeenCalledWith(draft.sshRemoteId);
+			}
+		});
+
+		// A copy of an SSH agent whose remote is not resolved yet is still an SSH draft. Its
+		// folders are not on this disk, so neither Browse may open the native dialog.
+		it('an unresolved SSH draft never browses this machine', async () => {
+			render(
+				<NewInstanceModal
+					isOpen
+					onClose={onClose}
+					onCreate={onCreate}
+					theme={theme}
+					existingSessions={[]}
+					sourceSession={{ ...source, sessionSshRemoteConfig: { enabled: true, remoteId: null } }}
+				/>
+			);
+			await act(async () => {});
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(300);
+			});
+			vi.mocked(window.maestro.dialog.selectFolder).mockClear();
+			vi.mocked(window.maestro.logger.toast).mockClear();
+
+			await act(async () => {
+				fireEvent.click(screen.getByTitle(`Browse folders (${formatShortcutKeys(['Meta', 'o'])})`));
+			});
+			expect(window.maestro.logger.toast).toHaveBeenCalledTimes(1);
+
+			// The Additional Directories rows browse the same place.
+			fireEvent.click(screen.getByText('Add Directory'));
+			await act(async () => {
+				fireEvent.click(screen.getByTitle('Browse folders'));
+			});
+			expect(window.maestro.logger.toast).toHaveBeenCalledTimes(2);
+			expect(window.maestro.logger.toast).toHaveBeenLastCalledWith(
+				'Nothing to browse yet',
+				expect.anything()
+			);
+			expect(window.maestro.dialog.selectFolder).not.toHaveBeenCalled();
+			expect(usePathPickerStore.getState().request).toBeNull();
+		});
+
+		it.each([
+			{ host: 'local account B', remoteId: undefined, forced: false },
+			{ host: 'SSH account B', remoteId: 'remote-b', forced: false },
+			{ host: 'local account B', remoteId: undefined, forced: true },
+			{ host: 'SSH account B', remoteId: 'remote-b', forced: true },
+		])(
+			'rejects late options and refreshes after switching to $host (forced=$forced)',
+			async ({ remoteId, forced }) => {
+				let resolveOld!: (result: AgentDiscoveryResult) => void;
+				const old = new Promise<AgentDiscoveryResult>((resolve) => {
+					resolveOld = resolve;
+				});
+				const models = vi
+					.fn()
+					.mockResolvedValue({ status: 'discovered', options: ['current-option'] });
+				models.mockReturnValueOnce(
+					forced ? Promise.resolve({ status: 'unavailable', options: [] }) : old
+				);
+				window.maestro.agents.getModels = models;
+				const props = { isOpen: true, onClose, onCreate, theme, existingSessions: [] };
+				const view = render(<NewInstanceModal {...props} sourceSession={source} />);
+				await act(async () => {});
+				await act(async () => {
+					await vi.advanceTimersByTimeAsync(300);
+				});
+				if (forced) {
+					models.mockReturnValueOnce(old);
+					fireEvent.click(screen.getByTitle('Refresh available models'));
+					expect(models).toHaveBeenLastCalledWith(expect.objectContaining({ forceRefresh: true }));
+				}
+				const next = {
+					...source,
+					id: 'account-b',
+					customEnvVars: { GROK_HOME: '/synthetic/account-b' },
+					sshRemoteId: remoteId,
+				};
+				view.rerender(<NewInstanceModal {...props} sourceSession={next} />);
+				await act(async () => {});
+				await act(async () => {
+					await vi.advanceTimersByTimeAsync(300);
+				});
+				expect(models).toHaveBeenLastCalledWith({
+					providerId: 'grok',
+					context: expect.objectContaining({
+						customEnvVars: next.customEnvVars,
+						sshRemoteId: remoteId,
+						sessionSshRemoteConfig: expect.objectContaining({ enabled: !!remoteId }),
+					}),
+				});
+				const calls = models.mock.calls.length;
+				await act(async () => {
+					resolveOld({ status: 'discovered', options: ['stale-one', 'stale-two'] });
+				});
+				await act(async () => {
+					await vi.advanceTimersByTimeAsync(300);
+				});
+				expect(models).toHaveBeenCalledTimes(calls);
+				expect(screen.getByText('1 model available')).toBeInTheDocument();
+				expect(screen.queryByText('2 models available')).not.toBeInTheDocument();
+				expect(screen.getByDisplayValue('stored-model')).toBeInTheDocument();
+			}
+		);
+
+		it.each(['reopen', 'remote source'])(
+			'waits for the current initial config and ignores a stale seed after %s',
+			async (transition) => {
+				let resolveOld!: (config: Record<string, unknown>) => void;
+				let resolveCurrent!: (config: Record<string, unknown>) => void;
+				vi.mocked(window.maestro.agents.getConfig)
+					.mockReturnValueOnce(
+						new Promise((resolve) => {
+							resolveOld = resolve;
+						})
+					)
+					.mockReturnValueOnce(
+						new Promise((resolve) => {
+							resolveCurrent = resolve;
+						})
+					);
+				const props = { isOpen: true, onClose, onCreate, theme, existingSessions: [] };
+				const view = render(<NewInstanceModal {...props} sourceSession={source} />);
+				await act(async () => {
+					await vi.advanceTimersByTimeAsync(300);
+				});
+				expect(screen.getByRole('button', { name: 'Create Agent' })).toBeDisabled();
+				fireEvent.keyDown(window, { key: 'Enter', ctrlKey: true });
+				expect(onCreate).not.toHaveBeenCalled();
+				expect(window.maestro.agents.getConfig).toHaveBeenCalledOnce();
+				expect(window.maestro.agents.getModels).not.toHaveBeenCalled();
+				expect(window.maestro.agents.getConfigOptions).not.toHaveBeenCalled();
+				if (transition === 'reopen') {
+					view.rerender(<NewInstanceModal {...props} isOpen={false} sourceSession={source} />);
+				}
+				const next = {
+					...source,
+					id: 'new-owner',
+					name: 'New owner',
+					cwd: '~/next',
+					sshRemoteId: transition === 'remote source' ? 'remote-b' : undefined,
+				};
+				view.rerender(<NewInstanceModal {...props} sourceSession={next} />);
+				await act(async () => {});
+				expect(window.maestro.agents.getConfig).toHaveBeenCalledTimes(2);
+				await act(async () => {
+					resolveOld({ model: 'stale-seed', reasoningEffort: 'stale-effort' });
+					await vi.advanceTimersByTimeAsync(300);
+				});
+				expect(window.maestro.agents.getModels).not.toHaveBeenCalled();
+				expect(window.maestro.agents.getConfigOptions).not.toHaveBeenCalled();
+				expect(screen.queryByDisplayValue('Grok A (Copy)')).not.toBeInTheDocument();
+				await act(async () => {
+					resolveCurrent({});
+				});
+				await act(async () => {
+					await vi.advanceTimersByTimeAsync(300);
+				});
+				expect(window.maestro.agents.getModels).toHaveBeenLastCalledWith({
+					providerId: 'grok',
+					context: expect.objectContaining({
+						cwd: next.sshRemoteId ? '~/next' : '/home/testuser/next',
+						sshRemoteId: next.sshRemoteId,
+						model: 'stored-model',
+						effort: 'stored-effort',
+					}),
+				});
+				expect(screen.getByDisplayValue('New owner (Copy)')).toBeInTheDocument();
+				expect(screen.getByDisplayValue('~/next')).toBeInTheDocument();
+				expect(screen.queryByDisplayValue('stale-seed')).not.toBeInTheDocument();
+			}
+		);
+
+		it('keeps unsaved fields and configured-fallback selections through SSH redetection', async () => {
+			window.maestro.agents.getModels = vi.fn().mockResolvedValue({
+				status: 'configured-fallback',
+				options: ['fallback-model'],
+			});
+			window.maestro.agents.getConfigOptions = vi.fn().mockResolvedValue({
+				status: 'configured-fallback',
+				options: ['fallback-effort'],
+			});
+			const props = { isOpen: true, onClose, onCreate, theme, existingSessions: [] };
+			render(<NewInstanceModal {...props} sourceSession={source} />);
+			await act(async () => {});
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(300);
+			});
+			expect(screen.getByDisplayValue('stored-model')).toBeInTheDocument();
+			expect(screen.getByDisplayValue('stored-effort')).toBeInTheDocument();
+			for (const [previous, value] of [
+				['~/project', '~/unsaved-project'],
+				['/synthetic/bin/grok', '/synthetic/bin/edited'],
+				['/synthetic/account-a', ''],
+				['stored-model', 'manual-model'],
+				['stored-effort', 'manual-effort'],
+			]) {
+				const input = screen.getByDisplayValue(previous, { normalizer: (value) => value });
+				fireEvent.change(input, { target: { value } });
+				fireEvent.blur(input);
+			}
+			let resolveDetection!: (agents: AgentConfig[]) => void;
+			const detected = await window.maestro.agents.detect();
+			vi.mocked(window.maestro.agents.detect).mockReturnValueOnce(
+				new Promise((resolve) => {
+					resolveDetection = resolve;
+				})
+			);
+			// Commit model autocomplete blur, then settle discovery before re-detection.
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(150);
+			});
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(300);
+			});
+			const configCalls = vi.mocked(window.maestro.agents.getConfig).mock.calls.length;
+			fireEvent.change(screen.getByDisplayValue('Local Execution'), {
+				target: { value: 'remote-b' },
+			});
+			expect(screen.getByRole('button', { name: 'Create Agent' })).toBeDisabled();
+			fireEvent.keyDown(window, { key: 'Enter', ctrlKey: true });
+			expect(onCreate).not.toHaveBeenCalled();
+			expect(window.maestro.agents.detect).toHaveBeenLastCalledWith('remote-b');
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(300);
+			});
+			expect(window.maestro.agents.getConfig).toHaveBeenCalledTimes(configCalls);
+			await act(async () => {
+				resolveDetection(detected);
+			});
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(300);
+			});
+			const context = expect.objectContaining({
+				cwd: '~/unsaved-project',
+				customPath: '/synthetic/bin/edited',
+				customEnvVars: { GROK_HOME: '' },
+				model: 'manual-model',
+				effort: 'manual-effort',
+				sshRemoteId: 'remote-b',
+				sessionSshRemoteConfig: expect.objectContaining({
+					enabled: true,
+					remoteId: 'remote-b',
+					workingDirOverride: '~/unsaved-project',
+				}),
+			});
+			expect(window.maestro.agents.getModels).toHaveBeenLastCalledWith({
+				providerId: 'grok',
+				context,
+			});
+			expect(window.maestro.agents.getConfigOptions).toHaveBeenCalledWith(
+				{ providerId: 'grok', context },
+				'reasoningEffort'
+			);
+			expect(
+				screen.getByText(/Model discovery unavailable for this configuration/)
+			).toBeInTheDocument();
+			expect(screen.getByText(/Effort discovery unavailable/)).toBeInTheDocument();
+		});
+
+		it.each(
+			['reopen', 'provider', 'SSH'].flatMap((transition) =>
+				['models', 'efforts', 'refresh'].map((pending) => ({ transition, pending }))
+			)
+		)(
+			'rejects late $pending after $transition changes the draft owner',
+			async ({ transition, pending }) => {
+				let resolveOld!: (result: AgentDiscoveryResult) => void;
+				const old = new Promise<AgentDiscoveryResult>((resolve) => {
+					resolveOld = resolve;
+				});
+				const detected = await window.maestro.agents.detect();
+				vi.mocked(window.maestro.agents.detect).mockResolvedValue([
+					...detected,
+					createAgentConfig({
+						...getAgentDefinition('codex'),
+						capabilities: getAgentCapabilities('codex'),
+					}),
+				]);
+				const models = vi
+					.fn()
+					.mockImplementation((request) =>
+						Promise.resolve(
+							typeof request === 'string'
+								? ['legacy-model']
+								: { status: 'discovered', options: ['current-model'] }
+						)
+					);
+				const efforts = vi
+					.fn()
+					.mockImplementation((request) =>
+						Promise.resolve(
+							typeof request === 'string' ? ['high'] : { status: 'unavailable', options: [] }
+						)
+					);
+				if (pending === 'models') models.mockReturnValueOnce(old);
+				if (pending === 'efforts') efforts.mockReturnValueOnce(old).mockReturnValueOnce(old);
+				window.maestro.agents.getModels = models;
+				window.maestro.agents.getConfigOptions = efforts;
+				const props = { isOpen: true, onClose, onCreate, theme, existingSessions: [] };
+				const view = render(<NewInstanceModal {...props} sourceSession={source} />);
+				await act(async () => {});
+				await act(async () => {
+					await vi.advanceTimersByTimeAsync(300);
+				});
+				expect(models).toHaveBeenCalledWith(expect.objectContaining({ providerId: 'grok' }));
+				expect(efforts).toHaveBeenCalledWith(
+					expect.objectContaining({ providerId: 'grok' }),
+					'reasoningEffort'
+				);
+				if (pending === 'refresh') {
+					models.mockReturnValueOnce(old);
+					fireEvent.click(screen.getByTitle('Refresh available models'));
+					expect(models).toHaveBeenLastCalledWith(expect.objectContaining({ forceRefresh: true }));
+				}
+				if (transition === 'reopen') {
+					view.rerender(<NewInstanceModal {...props} isOpen={false} sourceSession={source} />);
+					expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+					view.rerender(<NewInstanceModal {...props} sourceSession={source} />);
+				} else if (transition === 'provider') {
+					fireEvent.click(screen.getByRole('option', { name: /Codex/ }));
+					await act(async () => {});
+					expect(models).toHaveBeenCalledWith('codex', false);
+					expect(efforts).toHaveBeenCalledWith('codex', 'reasoningEffort');
+					fireEvent.click(screen.getByRole('option', { name: /Grok CLI/ }));
+				} else {
+					fireEvent.change(screen.getByDisplayValue('Local Execution'), {
+						target: { value: 'remote-b' },
+					});
+				}
+				await act(async () => {});
+				await act(async () => {
+					await vi.advanceTimersByTimeAsync(300);
+				});
+				expect(models).toHaveBeenLastCalledWith({
+					providerId: 'grok',
+					context: expect.objectContaining({
+						sshRemoteId: transition === 'SSH' ? 'remote-b' : undefined,
+					}),
+				});
+				const counts = [models.mock.calls.length, efforts.mock.calls.length];
+				await act(async () => {
+					resolveOld({ status: 'discovered', options: ['stale-one', 'stale-two'] });
+				});
+				await act(async () => {
+					await vi.advanceTimersByTimeAsync(300);
+				});
+				expect([models.mock.calls.length, efforts.mock.calls.length]).toEqual(counts);
+				expect(screen.getByText('1 model available')).toBeInTheDocument();
+				expect(screen.queryByText('2 models available')).not.toBeInTheDocument();
+				expect(screen.getByText(/Effort discovery unavailable/)).toBeInTheDocument();
+				expect(screen.getByDisplayValue('stored-model')).toBeInTheDocument();
+				expect(screen.getByDisplayValue('stored-effort')).toBeInTheDocument();
+			}
+		);
+	});
+
 	describe('model autocomplete', () => {
 		it('should load models when expanding an agent with supportsModelSelection', async () => {
 			const agentWithModelSelection = createAgentConfig({
@@ -2351,6 +3186,80 @@ describe('NewInstanceModal', () => {
 	});
 
 	describe('Agent Duplication (sourceSession)', () => {
+		it('submits exactly what buildDuplicateAgentInput() resolves for the source', async () => {
+			// The modal's prefill and `maestro-cli duplicate-agent` share one set of
+			// carry-over rules; an untouched submit must hand createNewSession() the
+			// shared function's output, argument for argument.
+			const sourceSession = createMockSession({
+				id: 'dup-source',
+				name: 'Original Agent',
+				cwd: '/test/project',
+				groupId: 'group-1',
+				additionalDirectories: [{ path: '/shared/docs', read: true, write: false }],
+				nudgeMessage: 'Be terse',
+				newSessionMessage: 'Read the README first',
+				customPath: '/usr/local/bin/claude',
+				customArgs: '--verbose',
+				customEnvVars: { DEBUG: 'true' },
+				customModel: 'claude-opus-4',
+				customContextWindow: 200000,
+				customEffort: 'high',
+				enableMaestroP: true,
+				maestroPMode: 'interactive',
+				maestroPPath: '/opt/maestro-p',
+				retryOnAvailabilityErrors: false,
+				codexAutoResetOnExhaustion: true,
+				codexTransport: 'app-server',
+			});
+			const expected = buildDuplicateAgentInput(sourceSession);
+
+			render(
+				<NewInstanceModal
+					isOpen={true}
+					onClose={onClose}
+					onCreate={onCreate}
+					theme={theme}
+					existingSessions={[]}
+					sourceSession={sourceSession}
+				/>
+			);
+
+			await waitFor(() => {
+				const nameInput = screen.getByLabelText('Agent Name') as HTMLInputElement;
+				expect(nameInput.value).toBe(expected.name);
+			});
+			await act(async () => {
+				fireEvent.click(screen.getByText('Create Agent'));
+			});
+
+			expect(onCreate).toHaveBeenCalledWith(
+				expected.toolType,
+				expected.cwd,
+				expected.name,
+				expected.nudgeMessage,
+				expected.newSessionMessage,
+				expected.customPath,
+				expected.customArgs,
+				expected.customEnvVars,
+				expected.customModel,
+				expected.customContextWindow,
+				expected.customProviderPath,
+				expect.objectContaining(expected.sessionSshRemoteConfig),
+				expected.customEffort,
+				expected.groupId,
+				expected.enableMaestroP,
+				expected.maestroPPath,
+				expected.maestroPMode,
+				expected.retryOnAvailabilityErrors,
+				expected.retryOnTokenExhaustion,
+				expected.additionalDirectories,
+				expected.codexAutoResetOnExhaustion,
+				expected.codexTransport,
+				expected.harnessControlMode,
+				'full' // permissionMode: the source's active tab, copied
+			);
+		});
+
 		it('should pre-fill all fields when sourceSession is provided', async () => {
 			const sourceSession: Session = {
 				id: 'session-1',
@@ -2887,7 +3796,7 @@ describe('NewInstanceModal', () => {
 			// This validates the path exists on the remote and enables the Create button
 			await waitFor(
 				() => {
-					expect(screen.getByText('Directory found on test.example.com')).toBeInTheDocument();
+					expect(screen.getByText('Directory found')).toBeInTheDocument();
 				},
 				{ timeout: 3000 }
 			);
@@ -2928,7 +3837,8 @@ describe('NewInstanceModal', () => {
 				true, // retryOnAvailabilityErrors
 				true, // retryOnTokenExhaustion
 				undefined, // additionalDirectories
-				false // codexAutoResetOnExhaustion: off by default
+				false, // codexAutoResetOnExhaustion: off by default
+				undefined // codexTransport: Standard by default (unset permissionMode is not passed)
 			);
 		});
 
@@ -3125,7 +4035,7 @@ describe('NewInstanceModal', () => {
 			// Wait for remote path validation
 			await waitFor(
 				() => {
-					expect(screen.getByText('Directory found on dev.example.com')).toBeInTheDocument();
+					expect(screen.getByText('Directory found')).toBeInTheDocument();
 				},
 				{ timeout: 3000 }
 			);
@@ -3161,7 +4071,8 @@ describe('NewInstanceModal', () => {
 				true, // retryOnAvailabilityErrors
 				true, // retryOnTokenExhaustion
 				undefined, // additionalDirectories
-				false // codexAutoResetOnExhaustion: off by default
+				false, // codexAutoResetOnExhaustion: off by default
+				undefined // codexTransport: Standard by default (unset permissionMode is not passed)
 			);
 		});
 
@@ -3225,7 +4136,7 @@ describe('NewInstanceModal', () => {
 			});
 			await waitFor(
 				() => {
-					expect(screen.getByText('Directory found on dev.example.com')).toBeInTheDocument();
+					expect(screen.getByText('Directory found')).toBeInTheDocument();
 				},
 				{ timeout: 3000 }
 			);
@@ -3473,7 +4384,10 @@ describe('NewInstanceModal', () => {
 				true, // retryOnAvailabilityErrors
 				true, // retryOnTokenExhaustion
 				undefined, // additionalDirectories
-				false // codexAutoResetOnExhaustion: off by default
+				false, // codexAutoResetOnExhaustion: off by default
+				undefined, // codexTransport: Standard by default
+				undefined, // harnessControlMode
+				'full' // permissionMode: source has no read-only override
 			);
 		});
 
@@ -3545,6 +4459,143 @@ describe('NewInstanceModal', () => {
 
 			// Agent list should not be visible
 			expect(screen.queryByText('Claude Code')).not.toBeInTheDocument();
+		});
+	});
+
+	// Parity (docs/parity/agent-ux-parity.md): the New Agent modal draws one path-status row with
+	// the same words for a local, an SSH, and a hosted draft, as Edit Agent does. The path is
+	// checked where the agent will run; the row never names the host (the mode pill does that).
+	describe('Path status row: mode parity (local, SSH, hosted)', () => {
+		const renderDraft = async (mode: AgentMode) => {
+			vi.mocked(window.maestro.sshRemote.getConfigs).mockResolvedValue({
+				success: true,
+				configs: [
+					{
+						id: 'r1',
+						name: 'Box',
+						host: 'box.example.com',
+						port: 22,
+						username: 'me',
+						privateKeyPath: '',
+						enabled: true,
+					},
+				],
+			} as any);
+			const stat = vi.mocked(window.maestro.fs.stat);
+			stat.mockReset();
+			stat.mockResolvedValue({ isDirectory: true, isFile: false } as any);
+			const view = render(
+				<NewInstanceModal
+					isOpen={true}
+					onClose={onClose}
+					onCreate={onCreate}
+					theme={theme}
+					existingSessions={[]}
+					sourceSession={createModeSession(mode, { name: 'Src', cwd: '/srv/start' })}
+				/>
+			);
+			// The duplicate seeds the field after detection; edit it only once the seed landed.
+			await waitFor(() =>
+				expect(screen.getByLabelText('Working Directory')).toHaveValue('/srv/start')
+			);
+			fireEvent.change(screen.getByLabelText('Working Directory'), {
+				target: { value: '/srv/project' },
+			});
+			await waitFor(() => expect(screen.getByText('Directory found')).toBeInTheDocument(), {
+				timeout: 3000,
+			});
+			const lastStat = stat.mock.calls.at(-1);
+			const text = screen.getByText('Directory found').closest('div')?.textContent;
+			view.unmount();
+			return { text, lastStat };
+		};
+
+		it('draws the same row in every mode and checks the path where the agent will run', async () => {
+			const results = {} as Record<AgentMode, Awaited<ReturnType<typeof renderDraft>>>;
+			for (const mode of AGENT_MODES) results[mode] = await renderDraft(mode);
+			expect(results.ssh.text).toBe(results.local.text);
+			expect(results.hosted.text).toBe(results.local.text);
+			expect(results.local.text).toBe('Directory found');
+			expect(results.ssh.text).not.toContain('box.example.com');
+			expect(results.local.lastStat).toEqual(['/srv/project', undefined]);
+			expect(results.ssh.lastStat).toEqual(['/srv/project', 'r1']);
+			expect(results.hosted.lastStat).toEqual(['/srv/project', 'r1']);
+		});
+
+		it('an SSH draft with no remote chosen yet says so and checks nothing on this machine', async () => {
+			vi.mocked(window.maestro.fs.stat).mockReset();
+			vi.mocked(window.maestro.fs.stat).mockResolvedValue({
+				isDirectory: true,
+				isFile: false,
+			} as any);
+			render(
+				<NewInstanceModal
+					isOpen={true}
+					onClose={onClose}
+					onCreate={onCreate}
+					theme={theme}
+					existingSessions={[]}
+					sourceSession={createModeSession('ssh', {
+						name: 'Src',
+						cwd: '/srv/start',
+						sshRemoteId: undefined,
+						sessionSshRemoteConfig: { enabled: true, remoteId: null },
+					})}
+				/>
+			);
+			expect(
+				await screen.findByText(UNRESOLVED_REMOTE_MESSAGE, undefined, { timeout: 3000 })
+			).toBeInTheDocument();
+			expect(screen.queryByText('Directory found')).not.toBeInTheDocument();
+			expect(window.maestro.fs.stat).not.toHaveBeenCalled();
+		});
+
+		it('a padded local ~ path is expanded and checked like the one Create uses', async () => {
+			vi.mocked(window.maestro.fs.stat).mockReset();
+			vi.mocked(window.maestro.fs.stat).mockResolvedValue({
+				isDirectory: true,
+				isFile: false,
+			} as any);
+			render(
+				<NewInstanceModal
+					isOpen={true}
+					onClose={onClose}
+					onCreate={onCreate}
+					theme={theme}
+					existingSessions={[]}
+				/>
+			);
+			await waitFor(() => expect(screen.getByLabelText('Working Directory')).toBeInTheDocument());
+			fireEvent.change(screen.getByLabelText('Working Directory'), {
+				target: { value: '  ~/project  ' },
+			});
+			expect(
+				await screen.findByText('Directory found', undefined, { timeout: 3000 })
+			).toBeInTheDocument();
+			expect(window.maestro.fs.stat).toHaveBeenLastCalledWith('/home/testuser/project', undefined);
+		});
+
+		it('a local path that is not there shows the same error row an SSH one does', async () => {
+			vi.mocked(window.maestro.fs.stat).mockReset();
+			vi.mocked(window.maestro.fs.stat).mockRejectedValue(new Error('ENOENT'));
+			render(
+				<NewInstanceModal
+					isOpen={true}
+					onClose={onClose}
+					onCreate={onCreate}
+					theme={theme}
+					existingSessions={[]}
+				/>
+			);
+			await waitFor(() => expect(screen.getByLabelText('Working Directory')).toBeInTheDocument());
+			fireEvent.change(screen.getByLabelText('Working Directory'), {
+				target: { value: '~/missing' },
+			});
+			expect(
+				await screen.findByText('Path not found or not accessible', undefined, { timeout: 3000 })
+			).toBeInTheDocument();
+			// `~` is expanded with this machine's home for a local path, as its spawn cwd is.
+			expect(window.maestro.fs.stat).toHaveBeenLastCalledWith('/home/testuser/missing', undefined);
 		});
 	});
 
@@ -3724,6 +4775,149 @@ describe('NewInstanceModal', () => {
 				expect(screen.getByLabelText('Working Directory')).toHaveValue('/source/project');
 			});
 			expect(screen.getByLabelText('Agent Name')).toHaveValue('Source (Copy)');
+		});
+
+		it('seeds the SSH remote with presetSshRemoteId, so a remote folder makes a remote agent', async () => {
+			// "New Agent Here" on a folder in an SSH or hosted agent's Files panel: the
+			// folder is on the remote, so the new agent must start there, as a local
+			// folder starts a local agent.
+			vi.mocked(window.maestro.agents.detect).mockResolvedValue([
+				createAgentConfig({ id: 'claude-code', name: 'Claude Code', available: true }),
+			]);
+			vi.mocked(window.maestro.sshRemote.getConfigs).mockResolvedValue({
+				success: true,
+				configs: [
+					{
+						id: 'remote-1',
+						name: 'Dev Server',
+						host: 'dev.example.com',
+						port: 22,
+						username: 'devuser',
+						privateKeyPath: '/path/to/key',
+						enabled: true,
+					},
+				],
+			});
+			vi.mocked(window.maestro.fs.stat).mockResolvedValue({
+				size: 4096,
+				createdAt: '2024-01-01T00:00:00.000Z',
+				modifiedAt: '2024-01-15T12:30:00.000Z',
+				isDirectory: true,
+				isFile: false,
+			});
+
+			render(
+				<NewInstanceModal
+					isOpen={true}
+					onClose={onClose}
+					onCreate={onCreate}
+					theme={theme}
+					existingSessions={[]}
+					presetWorkingDir="/home/devuser/my-project/docs"
+					presetSshRemoteId="remote-1"
+				/>
+			);
+
+			await waitFor(() => {
+				expect(window.maestro.agents.detect).toHaveBeenCalledWith('remote-1');
+			});
+			const agentOption = await screen.findByRole('option', { name: /Claude Code/i });
+			await act(async () => {
+				fireEvent.click(agentOption);
+			});
+			await waitFor(
+				() => {
+					expect(screen.getByText('Directory found')).toBeInTheDocument();
+				},
+				{ timeout: 3000 }
+			);
+			expect(screen.getByLabelText('Agent Name')).toHaveValue('docs');
+
+			await act(async () => {
+				fireEvent.click(screen.getByText('Create Agent'));
+			});
+
+			expect(onCreate).toHaveBeenCalledTimes(1);
+			expect(onCreate.mock.calls[0][1]).toBe('/home/devuser/my-project/docs');
+			expect(onCreate.mock.calls[0][11]).toEqual(
+				expect.objectContaining({
+					enabled: true,
+					remoteId: 'remote-1',
+					workingDirOverride: '/home/devuser/my-project/docs',
+				})
+			);
+		});
+
+		it('finishes seeding on the next remote when the preset remote is offline', async () => {
+			vi.mocked(window.maestro.agents.detect).mockImplementation(async (sshRemoteId?: string) =>
+				sshRemoteId === 'remote-1'
+					? [
+							{
+								...createAgentConfig({ id: 'claude-code', name: 'Claude Code', available: false }),
+								error: 'Connection refused',
+							},
+						]
+					: [createAgentConfig({ id: 'claude-code', name: 'Claude Code', available: true })]
+			);
+			const remote = (id: string, host: string) => ({
+				id,
+				name: host,
+				host,
+				port: 22,
+				username: 'devuser',
+				privateKeyPath: '/path/to/key',
+				enabled: true,
+			});
+			vi.mocked(window.maestro.sshRemote.getConfigs).mockResolvedValue({
+				success: true,
+				configs: [remote('remote-1', 'down.example.com'), remote('remote-2', 'up.example.com')],
+			});
+			vi.mocked(window.maestro.fs.stat).mockResolvedValue({
+				size: 4096,
+				createdAt: '2024-01-01T00:00:00.000Z',
+				modifiedAt: '2024-01-15T12:30:00.000Z',
+				isDirectory: true,
+				isFile: false,
+			});
+
+			render(
+				<NewInstanceModal
+					isOpen={true}
+					onClose={onClose}
+					onCreate={onCreate}
+					theme={theme}
+					existingSessions={[]}
+					presetWorkingDir="/home/devuser/my-project/docs"
+					presetSshRemoteId="remote-1"
+				/>
+			);
+
+			await waitFor(() => {
+				expect(screen.getByText('Unable to Connect')).toBeInTheDocument();
+			});
+			fireEvent.change(screen.getByRole('combobox'), { target: { value: 'remote-2' } });
+			await waitFor(() => {
+				expect(window.maestro.agents.detect).toHaveBeenCalledWith('remote-2');
+			});
+			const agentOption = await screen.findByRole('option', { name: /Claude Code/i });
+			await act(async () => {
+				fireEvent.click(agentOption);
+			});
+			await waitFor(
+				() => {
+					expect(screen.getByText('Directory found')).toBeInTheDocument();
+				},
+				{ timeout: 3000 }
+			);
+
+			// The interrupted seeding finished, so the draft is ready to create.
+			await act(async () => {
+				fireEvent.click(screen.getByText('Create Agent'));
+			});
+			expect(onCreate).toHaveBeenCalledTimes(1);
+			expect(onCreate.mock.calls[0][11]).toEqual(
+				expect.objectContaining({ enabled: true, remoteId: 'remote-2' })
+			);
 		});
 	});
 });

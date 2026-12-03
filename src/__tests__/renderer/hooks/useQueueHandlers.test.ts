@@ -6,6 +6,7 @@
  *   - handleSwitchQueueSession: sets active session ID
  *   - handleReorderQueueItems: move item up, move item down, first to last, last to first, only affects target session, empty queue edge case
  *   - handleForceSendQueueItem: out-of-turn dispatch, busy-tab guard, forceParallel stamping, failure re-queue
+ *   - handleSteerQueueItem: verdict handling (delivered drops, refused keeps, unknown pauses), stale-card and non-Claude guards
  *   - Return type completeness
  */
 
@@ -13,12 +14,23 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act, cleanup } from '@testing-library/react';
 import type { Session, QueuedItem } from '../../../renderer/types';
 
+// A hosted agent's queue actions go to its host; the test reads which one went.
+const removeMirrorQueuedItem = vi.fn(async () => undefined);
+const moveMirrorQueuedItem = vi.fn(async () => undefined);
+vi.mock('../../../renderer/services/peerMirror', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../renderer/services/peerMirror')>()),
+	removeMirrorQueuedItem: (...args: unknown[]) => removeMirrorQueuedItem(...(args as [])),
+	moveMirrorQueuedItem: (...args: unknown[]) => moveMirrorQueuedItem(...(args as [])),
+}));
+
 // ============================================================================
-// Imports (after mocks - no external mocks needed for this hook)
+// Imports (after mocks)
 // ============================================================================
 
 import { useQueueHandlers } from '../../../renderer/hooks/agent/useQueueHandlers';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
+import { useSettingsStore } from '../../../renderer/stores/settingsStore';
+import { useNotificationStore } from '../../../renderer/stores/notificationStore';
 
 // ============================================================================
 // Helpers
@@ -218,6 +230,40 @@ describe('useQueueHandlers', () => {
 			expect(a.executionQueue[0].turnSettings).toEqual({ model: 'opus' });
 			expect(b.executionQueue[0].turnSettings).toBeUndefined();
 			expect(b.executionQueue[0].text).toBe('Test message');
+		});
+	});
+
+	describe("a hosted agent's Execution Queue", () => {
+		afterEach(() => useSettingsStore.setState({ federationHostedAgents: false }));
+
+		it('removes and reorders on the host, as the inline card does', () => {
+			useSettingsStore.setState({ federationHostedAgents: true });
+			const queue = [
+				createQueuedItem({ id: 'h1', hostQueued: true }),
+				createQueuedItem({ id: 'h2', hostQueued: true }),
+			];
+			useSessionStore.setState({
+				sessions: [
+					createSession({
+						id: 'sess-1',
+						liftedTo: { peer: 'box', agentId: 'host-agent', at: 1 },
+						executionQueue: queue,
+					} as Partial<Session>),
+				],
+			});
+			removeMirrorQueuedItem.mockClear();
+			moveMirrorQueuedItem.mockClear();
+			const { result } = renderHook(() => useQueueHandlers({ processQueuedItem }));
+
+			act(() => {
+				result.current.handleRemoveQueueItem('sess-1', 'h1');
+				result.current.handleReorderQueueItems('sess-1', 1, 0);
+			});
+
+			expect(removeMirrorQueuedItem).toHaveBeenCalledWith('box', 'host-agent', 'h1');
+			expect(moveMirrorQueuedItem).toHaveBeenCalledWith('box', 'host-agent', 'h2', 0, undefined);
+			// The host's queue update redraws the list; this copy is not edited first.
+			expect(useSessionStore.getState().sessions[0].executionQueue).toEqual(queue);
 		});
 	});
 
@@ -955,8 +1001,147 @@ describe('useQueueHandlers', () => {
 	});
 
 	// ========================================================================
+	// handleSteerQueueItem - chat steering
+	// ========================================================================
+	describe('handleSteerQueueItem', () => {
+		const steer = vi.fn();
+		const maestroProcess = (window as unknown as { maestro: { process: Record<string, unknown> } })
+			.maestro.process;
+
+		beforeEach(() => {
+			steer.mockReset();
+			maestroProcess.steer = steer;
+		});
+		afterEach(() => {
+			delete maestroProcess.steer;
+		});
+
+		// A Claude interactive turn in flight on tab-1: the only shape that can steer.
+		function steerableSession(queue: QueuedItem[]): Session {
+			const base = createSession({ executionQueue: queue });
+			return {
+				...base,
+				aiTabs: [{ ...base.aiTabs[0], state: 'busy' as const }],
+				claudeInteractive: { mode: 'interactive', modeReason: 'auto' },
+			} as Session;
+		}
+
+		async function steerItem(itemId: string): Promise<Session> {
+			const { result } = renderHook(() => useQueueHandlers({ processQueuedItem }));
+			await act(async () => {
+				await result.current.handleSteerQueueItem('sess-1', itemId);
+			});
+			return useSessionStore.getState().sessions[0];
+		}
+
+		// The full verdict lifecycle (absorbed / queued / dropped / exit) is covered
+		// in services/chatSteering.test.ts; these pin that the hook reaches it.
+		it('sends to the tab process key and drops the item once delivered', async () => {
+			// Claude has the text; keeping it queued would send it a second time.
+			steer.mockResolvedValue({ type: 'steering', id: 'x', verdict: 'delivered' });
+			const item = createQueuedItem({ id: 'item-a', text: 'go left instead' });
+			useSessionStore.setState({ sessions: [steerableSession([item])] });
+
+			const updated = await steerItem('item-a');
+
+			expect(steer).toHaveBeenCalledWith('sess-1-ai-tab-1', 'go left instead');
+			expect(updated.executionQueue).toEqual([]);
+		});
+
+		it('keeps a refused item queued with a newer recovery generation', async () => {
+			// Nothing was typed, so the message is still ours and sends normally later.
+			steer.mockResolvedValue({
+				type: 'steering',
+				id: 'x',
+				verdict: 'refused',
+				refusal: 'blocking-dialog',
+				detail: 'a permission prompt',
+			});
+			const item = createQueuedItem({ id: 'item-a', text: 'go left' });
+			useSessionStore.setState({ sessions: [steerableSession([item])] });
+
+			const updated = await steerItem('item-a');
+
+			expect(updated.executionQueue).toEqual([{ ...item, dispatchRecoveryGeneration: 1 }]);
+		});
+
+		it('pauses an item whose outcome is unknown rather than dropping or resending it', async () => {
+			steer.mockResolvedValue({ type: 'steering', id: 'x', verdict: 'unknown' });
+			const item = createQueuedItem({ id: 'item-a', text: 'go left' });
+			useSessionStore.setState({ sessions: [steerableSession([item])] });
+
+			const updated = await steerItem('item-a');
+
+			expect(updated.executionQueue).toEqual([
+				{ ...item, paused: true, dispatchRecoveryGeneration: 1 },
+			]);
+		});
+
+		it('does not steer an item the live state says is not steerable', async () => {
+			// The card can be stale by the click: here the item became a consult hold.
+			const item = createQueuedItem({
+				id: 'item-a',
+				text: 'Waiting',
+				awaitingConsult: {
+					pending: [{ targetSessionId: 's-b', targetAgentName: 'Backend' }],
+					replies: [],
+				},
+			});
+			useSessionStore.setState({ sessions: [steerableSession([item])] });
+
+			const updated = await steerItem('item-a');
+
+			expect(steer).not.toHaveBeenCalled();
+			expect(updated.executionQueue).toEqual([item]);
+			// The card was drawn as steerable, so the click says why it did nothing.
+			expect(useNotificationStore.getState().toasts).toContainEqual(
+				expect.objectContaining({ title: 'Could not steer this turn' })
+			);
+		});
+
+		it('does not steer a Codex agent on the exec transport', async () => {
+			const item = createQueuedItem({ id: 'item-a', text: 'go left' });
+			useSessionStore.setState({
+				sessions: [
+					{ ...steerableSession([item]), toolType: 'codex', codexTransport: 'exec' } as Session,
+				],
+			});
+
+			await steerItem('item-a');
+
+			expect(steer).not.toHaveBeenCalled();
+		});
+	});
+
+	// ========================================================================
 	// Return type completeness
 	// ========================================================================
+	describe('handleMergeQueueItem', () => {
+		it('folds a message into the earlier one for its tab, in any agent', () => {
+			useSessionStore.setState({
+				sessions: [
+					createSession({ id: 'sess-1' }),
+					createSession({
+						id: 'sess-2',
+						executionQueue: [
+							createQueuedItem({ id: 'a', text: 'first' }),
+							createQueuedItem({ id: 'b', text: 'second' }),
+						],
+					}),
+				],
+			});
+			const { result } = renderHook(() => useQueueHandlers({ processQueuedItem }));
+
+			act(() => {
+				result.current.handleMergeQueueItem('sess-2', 'b');
+			});
+
+			const queue = useSessionStore.getState().sessions[1].executionQueue;
+			expect(queue).toHaveLength(1);
+			expect(queue[0]).toMatchObject({ id: 'a', text: 'first\n\nsecond' });
+		});
+	});
+
 	describe('return type', () => {
 		it('returns all three handler functions', () => {
 			const { result } = renderHook(() => useQueueHandlers({ processQueuedItem }));
@@ -965,6 +1150,7 @@ describe('useQueueHandlers', () => {
 			expect(typeof result.current.handleSwitchQueueSession).toBe('function');
 			expect(typeof result.current.handleReorderQueueItems).toBe('function');
 			expect(typeof result.current.handleForceSendQueueItem).toBe('function');
+			expect(typeof result.current.handleMergeQueueItem).toBe('function');
 		});
 
 		it('returns stable handler references across renders', () => {

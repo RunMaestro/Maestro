@@ -17,12 +17,15 @@ import {
 	TerminalOutput,
 	collapseAiResponseLogs,
 } from '../../../renderer/components/TerminalOutput';
+import { computeTurnDurations } from '../../../renderer/components/TerminalOutput/utils/turnDurations';
 import { useCenterFlashStore } from '../../../renderer/stores/centerFlashStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { useUIStore } from '../../../renderer/stores/uiStore';
 import type { Session, Theme, LogEntry } from '../../../renderer/types';
 import { TRANSCRIPT_SCROLL_TO_BOTTOM_EVENT } from '../../../renderer/services/transcriptScroll';
 import { useComposerInputStore } from '../../../renderer/stores/composerInputStore';
+import { mirrorLogEntry } from '../../../renderer/utils/peerMirrorView';
+import { AGENT_MODES, agentModeFields } from '../../helpers/mockSession';
 
 // Mock dependencies
 vi.mock('react-syntax-highlighter', () => ({
@@ -74,9 +77,13 @@ vi.mock('../../../renderer/contexts/LayerStackContext', () => ({
 	}),
 }));
 
+// A queued message's come-home note: no agent here is moved onto a host.
+const mockIsAwaitingComeHome = vi.fn((_session: unknown, _hostingOn?: boolean) => false);
 vi.mock('../../../renderer/utils/tabHelpers', () => ({
 	getActiveTab: (session: Session) =>
 		session.tabs?.find((t) => t.id === session.activeTabId) || session.tabs?.[0],
+	isAwaitingComeHome: (session: unknown, hostingOn?: boolean) =>
+		mockIsAwaitingComeHome(session, hostingOn),
 }));
 
 // Track message-by-message navigation calls
@@ -303,6 +310,130 @@ describe('TerminalOutput', () => {
 			render(<TerminalOutput {...props} />);
 
 			expect(screen.queryByTitle('Sent in read-only mode')).not.toBeInTheDocument();
+		});
+
+		it('heads a steered message with what the agent did with it', () => {
+			const logs: LogEntry[] = [
+				createLogEntry({ text: 'first', source: 'user' }),
+				createLogEntry({
+					text: 'go left instead',
+					source: 'user',
+					steered: true,
+					steerState: 'absorbed',
+				}),
+			];
+
+			const session = createDefaultSession({
+				tabs: [
+					{ id: 'tab-1', agentSessionId: 'claude-123', logs, isUnread: false, showThinking: 'on' },
+				],
+				activeTabId: 'tab-1',
+			});
+
+			const props = createDefaultProps({ session });
+			render(<TerminalOutput {...props} />);
+
+			const header = screen.getByTestId('steered-message-header');
+			expect(header).toHaveAttribute('data-steer-state', 'absorbed');
+			expect(header).toHaveTextContent('Steered into the running turn');
+			// Stitched to the turn it joined.
+			expect(screen.getByTestId('steer-turn-connector')).toBeInTheDocument();
+		});
+
+		it('does not stitch a steer the agent took as a follow-up', () => {
+			const logs: LogEntry[] = [
+				createLogEntry({ text: 'first', source: 'user' }),
+				createLogEntry({
+					text: 'go left instead',
+					source: 'user',
+					steered: true,
+					steerState: 'queued',
+				}),
+			];
+
+			const session = createDefaultSession({
+				tabs: [
+					{ id: 'tab-1', agentSessionId: 'claude-123', logs, isUnread: false, showThinking: 'on' },
+				],
+				activeTabId: 'tab-1',
+			});
+
+			const props = createDefaultProps({ session });
+			render(<TerminalOutput {...props} />);
+
+			expect(screen.getByTestId('steered-message-header')).toHaveTextContent('Sent as a follow-up');
+			expect(screen.queryByTestId('steer-turn-connector')).not.toBeInTheDocument();
+		});
+
+		it('runs the connector on through consecutive stitched steers', () => {
+			const logs: LogEntry[] = [
+				createLogEntry({ text: 'first', source: 'user' }),
+				createLogEntry({
+					text: 'steer one',
+					source: 'user',
+					steered: true,
+					steerState: 'absorbed',
+				}),
+				createLogEntry({ text: 'steer two', source: 'user', steered: true, steerState: 'pending' }),
+			];
+
+			const session = createDefaultSession({
+				tabs: [
+					{ id: 'tab-1', agentSessionId: 'claude-123', logs, isUnread: false, showThinking: 'on' },
+				],
+				activeTabId: 'tab-1',
+			});
+
+			const props = createDefaultProps({ session });
+			render(<TerminalOutput {...props} />);
+
+			// A junction is two lines (the run carries on); the last steer is one elbow.
+			const [first, last] = screen.getAllByTestId('steer-turn-connector');
+			expect(first.children).toHaveLength(2);
+			expect(last.children).toHaveLength(1);
+		});
+
+		it('still marks a message steered before the outcome was recorded', () => {
+			const logs: LogEntry[] = [
+				createLogEntry({ text: 'go left instead', source: 'user', steered: true }),
+			];
+
+			const session = createDefaultSession({
+				tabs: [
+					{ id: 'tab-1', agentSessionId: 'claude-123', logs, isUnread: false, showThinking: 'on' },
+				],
+				activeTabId: 'tab-1',
+			});
+
+			const props = createDefaultProps({ session });
+			render(<TerminalOutput {...props} />);
+
+			expect(
+				screen.getByTitle('Sent as a steer into the turn that was already running')
+			).toBeInTheDocument();
+		});
+
+		it('does not show the steer indicator for a message that started its own turn', () => {
+			const logs: LogEntry[] = [
+				createLogEntry({ text: 'Regular message', source: 'user', forceParallel: true }),
+			];
+
+			const session = createDefaultSession({
+				tabs: [
+					{ id: 'tab-1', agentSessionId: 'claude-123', logs, isUnread: false, showThinking: 'on' },
+				],
+				activeTabId: 'tab-1',
+			});
+
+			const props = createDefaultProps({ session });
+			render(<TerminalOutput {...props} />);
+
+			expect(screen.queryByTestId('steered-message-header')).not.toBeInTheDocument();
+			expect(screen.queryByTestId('steer-turn-connector')).not.toBeInTheDocument();
+			// The two marks are separate: a force-sent message keeps its hammer.
+			expect(
+				screen.getByTitle('Sent via forced parallel execution (bypassed queue)')
+			).toBeInTheDocument();
 		});
 
 		it('renders error log entries through the markdown renderer to preserve line breaks', () => {
@@ -606,6 +737,69 @@ describe('TerminalOutput', () => {
 			expect(screen.queryByText('1m')).not.toBeInTheDocument();
 		});
 
+		it.each([
+			{
+				name: 'before the answer',
+				entries: [
+					['warning', 'stderr', 1],
+					['answer', 'stdout', 10],
+				],
+				replyId: 'answer',
+				elapsedMinutes: 10,
+			},
+			{
+				name: 'the only output',
+				entries: [['warning', 'stderr', 1]],
+				replyId: null,
+				elapsedMinutes: 1,
+			},
+			{
+				name: 'between answer fragments',
+				entries: [
+					['opening', 'stdout', 1],
+					['warning', 'stderr', 5],
+					['answer', 'stdout', 10],
+					['answer-part', 'stdout', 12],
+				],
+				replyId: 'answer',
+				elapsedMinutes: 12,
+			},
+			{
+				name: 'after the answer',
+				entries: [
+					['answer', 'stdout', 5],
+					['answer-part', 'stdout', 7],
+					['warning', 'stderr', 10],
+				],
+				replyId: 'answer',
+				elapsedMinutes: 10,
+			},
+		] as const)(
+			'keeps the duration badge off stderr when a warning is $name',
+			({ entries, replyId, elapsedMinutes }) => {
+				const sentAt = Date.now() - 30 * MINUTE;
+				const logs = [
+					createLogEntry({ id: 'user', text: 'Go', source: 'user', timestamp: sentAt }),
+					...entries.map(([id, source, minutes]) =>
+						createLogEntry({ id, source, text: id, timestamp: sentAt + minutes * MINUTE })
+					),
+				];
+				const durations = computeTurnDurations(logs);
+				const renderedAnswerIds = collapseAiResponseLogs(logs)
+					.filter((log) => log.source === 'stdout')
+					.map((log) => log.id);
+				expect([...durations]).toEqual(replyId ? [[replyId, elapsedMinutes * MINUTE]] : []);
+				expect([...durations.keys()]).toEqual(renderedAnswerIds.slice(-1));
+
+				const { container } = renderTurn(logs);
+				const badges = Array.from(container.querySelectorAll('[title^="Agent took "]'));
+				expect(
+					badges.map((badge) => badge.closest('[data-log-id]')?.getAttribute('data-log-id'))
+				).toEqual(replyId ? [replyId] : []);
+				if (replyId) expect(badges[0]).toHaveTextContent(`${elapsedMinutes}m`);
+			}
+		);
+
 		it('reads as instant when the agent answered inside a minute', () => {
 			const sentAt = Date.now() - 5 * MINUTE;
 			renderTurn([
@@ -624,6 +818,46 @@ describe('TerminalOutput', () => {
 			]);
 
 			expect(screen.queryByText('<1m')).not.toBeInTheDocument();
+		});
+	});
+
+	describe('agent delegation pills', () => {
+		const renderDelegation = (timestamp: number) => {
+			const logs = [
+				createLogEntry({
+					text: 'Asked Worker: check the build',
+					source: 'system',
+					timestamp,
+					delegation: {
+						kind: 'ask',
+						toSessionId: 'worker',
+						toAgentName: 'Worker',
+						toToolType: 'claude-code',
+						subject: 'check the build',
+					},
+				}),
+			];
+			const tabs = [{ id: 'tab-1', agentSessionId: 'claude-123', logs, isUnread: false }];
+			const session = createDefaultSession({ tabs, aiTabs: tabs, activeTabId: 'tab-1' } as never);
+			return render(<TerminalOutput {...createDefaultProps({ session })} />);
+		};
+
+		it('shows when a hand-off happened today in the timestamp gutter', () => {
+			const at = new Date();
+			at.setHours(9, 5, 0, 0);
+			renderDelegation(at.getTime());
+
+			const gutter = screen.getByTestId('agent-delegation-timestamp');
+			expect(gutter).toHaveTextContent(
+				at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+			);
+			expect(screen.getByTestId('agent-delegation-card')).toBeInTheDocument();
+		});
+
+		it('adds the date for a hand-off from another day', () => {
+			renderDelegation(new Date(2024, 0, 15, 14, 30).getTime());
+
+			expect(screen.getByTestId('agent-delegation-timestamp')).toHaveTextContent('2024-01-15');
 		});
 	});
 
@@ -3218,9 +3452,15 @@ describe('TerminalOutput', () => {
 			const props = createDefaultProps({ session });
 			render(<TerminalOutput {...props} />);
 
-			// Header pill still renders, body goes through the markdown stack
-			// (react-markdown is mocked to a div with this testid).
+			// Collapsed by default: only the first line shows, as plain text.
 			expect(screen.getByText('/archive-playbooks:')).toBeInTheDocument();
+			expect(screen.queryByTestId('react-markdown')).not.toBeInTheDocument();
+			expect(screen.getByText(/## Step 1/)).toBeInTheDocument();
+			expect(screen.queryByText(/what moved/)).not.toBeInTheDocument();
+
+			// Clicking the header expands the body through the markdown stack
+			// (react-markdown is mocked to a div with this testid).
+			fireEvent.click(screen.getByText('/archive-playbooks:'));
 			expect(screen.getByTestId('react-markdown')).toHaveTextContent('Step 1');
 		});
 
@@ -3246,6 +3486,7 @@ describe('TerminalOutput', () => {
 
 			const props = createDefaultProps({ session, markdownEditMode: true });
 			render(<TerminalOutput {...props} />);
+			fireEvent.click(screen.getByText('/pr-review:'));
 
 			expect(screen.queryByTestId('react-markdown')).not.toBeInTheDocument();
 
@@ -3510,7 +3751,7 @@ describe('TerminalOutput', () => {
 			});
 
 			// The pin button appears once we're away from the bottom.
-			const pinButton = screen.getByTitle(/pin/i);
+			const pinButton = screen.getByTitle(/click to pin/i);
 			await act(async () => {
 				fireEvent.click(pinButton);
 				vi.advanceTimersByTime(50);
@@ -3598,12 +3839,12 @@ describe('TerminalOutput', () => {
 			await act(async () => {
 				vi.advanceTimersByTime(20);
 			});
-			expect(screen.getByTitle(/pin/i)).toBeInTheDocument();
+			expect(screen.getByTitle(/click to pin/i)).toBeInTheDocument();
 
 			// Click the pin: synchronously arms the guard (records bottom target
 			// 600, starts the 100ms timer) and jumps to the bottom.
 			await act(async () => {
-				fireEvent.click(screen.getByTitle(/pin/i));
+				fireEvent.click(screen.getByTitle(/click to pin/i));
 				vi.advanceTimersByTime(20); // clear the scroll throttle; guard still armed
 			});
 			onAtBottomChange.mockClear();
@@ -3619,7 +3860,7 @@ describe('TerminalOutput', () => {
 			// Discriminator: the scroll-up registered as leaving the bottom, and
 			// the pin button is shown again (auto-scroll paused).
 			expect(onAtBottomChange).toHaveBeenCalledWith(false);
-			expect(screen.getByTitle(/pin/i)).toBeInTheDocument();
+			expect(screen.getByTitle(/click to pin/i)).toBeInTheDocument();
 		});
 	});
 
@@ -4336,6 +4577,71 @@ describe('TerminalOutput', () => {
 			expect(screen.queryByTestId('turn-effort-pill')).not.toBeInTheDocument();
 		});
 
+		describe('pill row yields to the footer controls only when they overlap', () => {
+			const renderPillRow = () => {
+				const logs: LogEntry[] = [
+					createLogEntry({ id: 'user-1', text: 'prompt', source: 'user' }),
+					createLogEntry({
+						id: 'resp-1',
+						text: 'response',
+						source: 'stdout',
+						turnModel: 'opus',
+						turnEffort: 'medium',
+					}),
+				];
+				const session = createDefaultSession({
+					tabs: [{ id: 'tab-1', agentSessionId: 'claude-123', logs, isUnread: false }],
+					activeTabId: 'tab-1',
+				});
+				render(<TerminalOutput {...createDefaultProps({ session })} />);
+				const row = screen.getByTestId('turn-attribution-pills');
+				const hoverRow = row.closest('[data-log-index]') as HTMLElement;
+				return { row, hoverRow };
+			};
+
+			// Pills span x 100-300; the action cluster sits at x 400-500 (wide
+			// bubble) or x 250-350 (narrow bubble, overlapping the pills).
+			const mockFooterRects = (controlLeft: number) =>
+				vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+					this: HTMLElement
+				) {
+					const rect = (left: number, right: number) =>
+						({
+							left,
+							right,
+							top: 0,
+							bottom: 20,
+							x: left,
+							y: 0,
+							width: right - left,
+							height: 20,
+						}) as DOMRect;
+					if (this.dataset.testid === 'turn-attribution-pills') return rect(100, 300);
+					if (this.hasAttribute('data-message-footer-control') && this.tagName === 'DIV')
+						return rect(controlLeft, controlLeft + 100);
+					return rect(0, 0);
+				});
+
+			afterEach(() => vi.restoreAllMocks());
+
+			it('keeps the pills visible on hover when the bubble is wide enough', () => {
+				mockFooterRects(400);
+				const { row, hoverRow } = renderPillRow();
+				fireEvent.mouseEnter(hoverRow);
+				expect(row).not.toHaveAttribute('data-collides');
+				expect(row).toHaveClass('group-hover:data-[collides]:opacity-0');
+				expect(row).toContainElement(screen.getByTestId('turn-model-pill'));
+				expect(row).toContainElement(screen.getByTestId('turn-effort-pill'));
+			});
+
+			it('marks the pills to fade on hover when they sit under the action buttons', () => {
+				mockFooterRects(250);
+				const { row, hoverRow } = renderPillRow();
+				fireEvent.mouseEnter(hoverRow);
+				expect(row).toHaveAttribute('data-collides');
+			});
+		});
+
 		it('does not render the pills on user messages', () => {
 			const logs: LogEntry[] = [
 				createLogEntry({
@@ -4723,6 +5029,49 @@ describe('collapseAiResponseLogs', () => {
 		expect(out[1].text).toBe('part 1 part 2');
 	});
 
+	it.each([true, false])(
+		'keeps a stderr diagnostic separate with warningFirst=%s',
+		(warningFirst) => {
+			const warning = mk({
+				id: 'warning',
+				source: 'stderr',
+				text: 'Codex warning: ignored setting\n',
+			});
+			const answer = mk({ id: 'answer', source: 'stdout', text: 'The answer.' });
+			const logs = warningFirst ? [warning, answer] : [answer, warning];
+
+			expect(collapseAiResponseLogs(logs)).toEqual(logs);
+		}
+	);
+
+	it('keeps diagnostic boundaries while collapsing assistant chunks on either side', () => {
+		const warning = mk({
+			id: 'warning',
+			source: 'stderr',
+			text: 'Codex warning: ignored setting\n',
+		});
+		const nextWarning = mk({
+			id: 'warning-2',
+			source: 'stderr',
+			text: 'Codex warning: another setting\n',
+		});
+		const out = collapseAiResponseLogs([
+			mk({ id: 'before', text: 'Before ' }),
+			mk({ id: 'before-2', text: 'warning.' }),
+			warning,
+			nextWarning,
+			mk({ id: 'answer', text: 'The ' }),
+			mk({ id: 'answer-2', text: 'answer.' }),
+		]);
+
+		expect(out.map(({ id, source, text }) => ({ id, source, text }))).toEqual([
+			{ id: 'before', source: 'stdout', text: 'Before warning.' },
+			{ id: 'warning', source: 'stderr', text: warning.text },
+			{ id: 'warning-2', source: 'stderr', text: nextWarning.text },
+			{ id: 'answer', source: 'stdout', text: 'The answer.' },
+		]);
+	});
+
 	it('keeps each cross-agent reply as its own standalone bubble', () => {
 		const out = collapseAiResponseLogs([
 			mk({ id: 'u', source: 'user', text: 'what are we working on? @LH and @MM' }),
@@ -4781,5 +5130,171 @@ describe('collapseAiResponseLogs', () => {
 		// The outage marker breaks the run: the text on either side stays separate.
 		expect(out.map((l) => l.id)).toEqual(['a', 'outage', 'b']);
 		expect(out.find((l) => l.id === 'outage')!.retryOutageId).toBe('out-1');
+	});
+});
+
+describe('message pins', () => {
+	const pinLogs = (): LogEntry[] => [
+		createLogEntry({ id: 'u1', source: 'user', text: 'What is the plan?', timestamp: 100 }),
+		createLogEntry({ id: 'a1', source: 'stdout', text: 'The plan is simple.', timestamp: 110 }),
+	];
+
+	afterEach(() => {
+		useUIStore.setState({ messagePinsTabId: null });
+	});
+
+	it('offers a pin toggle that pins the reply on the tab it belongs to', async () => {
+		const { useSessionStore } = await import('../../../renderer/stores/sessionStore');
+		const tabs = [{ id: 'tab-1', agentSessionId: 'claude-123', logs: pinLogs(), isUnread: false }];
+		const session = createDefaultSession({ tabs, aiTabs: tabs, activeTabId: 'tab-1' } as never);
+		useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+
+		render(<TerminalOutput {...createDefaultProps({ session })} />);
+		const toggles = screen.getAllByTitle('Pin message');
+		expect(toggles).toHaveLength(2);
+
+		fireEvent.click(toggles[1]);
+		const pinned = useSessionStore.getState().sessions[0].aiTabs[0].pinnedMessages;
+		expect(pinned).toHaveLength(1);
+		expect(pinned?.[0]).toMatchObject({ logId: 'a1', source: 'stdout' });
+	});
+
+	it('marks pinned messages and shows the pin button only once the tab has a pin', () => {
+		const unpinned = [
+			{ id: 'tab-1', agentSessionId: 'claude-123', logs: pinLogs(), isUnread: false },
+		];
+		const { rerender } = render(
+			<TerminalOutput
+				{...createDefaultProps({
+					session: createDefaultSession({
+						tabs: unpinned,
+						aiTabs: unpinned,
+						activeTabId: 'tab-1',
+					} as never),
+				})}
+			/>
+		);
+		expect(screen.queryByTestId('message-pins-panel')).not.toBeInTheDocument();
+		expect(screen.queryByTestId('log-pinned-marker')).not.toBeInTheDocument();
+
+		const pinnedTabs = [
+			{
+				...unpinned[0],
+				pinnedMessages: [
+					{
+						id: 'pin-1',
+						logId: 'a1',
+						source: 'stdout',
+						timestamp: 110,
+						title: 'The plan is simple.',
+						excerpt: 'The plan is simple.',
+						pinnedAt: 200,
+					},
+				],
+			},
+		];
+		rerender(
+			<TerminalOutput
+				{...createDefaultProps({
+					session: createDefaultSession({
+						tabs: pinnedTabs,
+						aiTabs: pinnedTabs,
+						activeTabId: 'tab-1',
+					} as never),
+				})}
+			/>
+		);
+		expect(screen.getByTestId('message-pins-panel')).toBeInTheDocument();
+		expect(screen.getAllByTestId('log-pinned-marker')).toHaveLength(1);
+		expect(screen.getByTitle('Unpin message')).toBeInTheDocument();
+
+		// The gutter marker opens the panel for this tab.
+		fireEvent.click(screen.getByTestId('log-pinned-marker'));
+		expect(useUIStore.getState().messagePinsTabId).toBe('tab-1');
+	});
+});
+
+// docs/parity/agent-ux-parity.md, Transcript "Message rendering, tool cards, formatting": a
+// hosted agent's transcript arrives as host records, folded into the tab's logs by
+// mirrorLogEntry(); local and SSH transcripts are the tab's own logs. The same conversation
+// draws the same DOM in every mode.
+describe('TerminalOutput mode parity', () => {
+	beforeEach(() => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		useSettingsStore.setState({ showToolCalls: true });
+		useUIStore.setState({ pendingLogJump: null });
+	});
+
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	const conversation: LogEntry[] = [
+		{ id: 'u1', timestamp: 1700000000000, source: 'user', text: 'Rename the **helper**' },
+		{
+			id: 't1',
+			timestamp: 1700000001000,
+			source: 'tool',
+			text: 'Edit',
+			metadata: {
+				toolState: {
+					status: 'completed',
+					input: { file_path: '/test/path/a.ts', old_string: 'a', new_string: 'b' },
+					output: 'ok',
+				},
+			},
+		},
+		{
+			id: 'a1',
+			timestamp: 1700000002000,
+			source: 'stdout',
+			text: '## Done\n\n- renamed `helper`\n\n```ts\nconst b = 1;\n```\n\n| a | b |\n| - | - |\n| 1 | 2 |',
+		},
+		{ id: 's1', timestamp: 1700000003000, source: 'system', text: 'Canceled by user' },
+	];
+
+	it('draws the same transcript for a local, an SSH, and a hosted agent', () => {
+		const markup = AGENT_MODES.map((mode) => {
+			// The hosted tab's logs are what the host sync folds in from the host's records.
+			const logs =
+				mode === 'hosted'
+					? conversation.map((entry) =>
+							mirrorLogEntry(entry as unknown as Parameters<typeof mirrorLogEntry>[0])
+						)
+					: conversation;
+			const session = createDefaultSession({
+				...agentModeFields(mode),
+				tabs: [
+					{ id: 'tab-1', agentSessionId: 'claude-123', logs, isUnread: false, showThinking: 'on' },
+				],
+				aiTabs: [{ id: 'tab-1', agentSessionId: 'claude-123', logs, showThinking: 'on' }],
+				activeTabId: 'tab-1',
+			} as unknown as Partial<Session>);
+			const { container, unmount } = render(
+				<TerminalOutput {...createDefaultProps({ session })} />
+			);
+			expect(screen.getByText('Edit')).toBeInTheDocument();
+			expect(container.textContent).toContain('Rename the');
+			expect(container.textContent).toContain('Canceled by user');
+			const html = container.innerHTML;
+			unmount();
+			return html;
+		});
+		expect(markup[1]).toBe(markup[0]);
+		expect(markup[2]).toBe(markup[0]);
+	});
+});
+
+describe('TerminalOutput come-home note (#2195)', () => {
+	afterEach(() => useSettingsStore.setState({ federationHostedAgents: false }));
+
+	it('redraws when the hosting setting changes, and decides with the new value', () => {
+		useSettingsStore.setState({ federationHostedAgents: false });
+		render(<TerminalOutput {...createDefaultProps()} />);
+		expect(mockIsAwaitingComeHome).toHaveBeenLastCalledWith(expect.anything(), false);
+		act(() => {
+			useSettingsStore.setState({ federationHostedAgents: true });
+		});
+		expect(mockIsAwaitingComeHome).toHaveBeenLastCalledWith(expect.anything(), true);
 	});
 });

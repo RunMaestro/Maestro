@@ -8,24 +8,34 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
-// Mock fs
+// Mock fs. The scanner prunes folders through watcher-ignore, which reads
+// fs as a default import and stats for CACHEDIR.TAG; nothing here is tagged.
 const mockReadFileSync = vi.fn();
 const mockReaddirSync = vi.fn();
-vi.mock('fs', () => ({
-	readFileSync: (...args: unknown[]) => mockReadFileSync(...args),
-	readdirSync: (...args: unknown[]) => mockReaddirSync(...args),
-}));
+vi.mock('fs', () => {
+	const mod = {
+		readFileSync: (...args: unknown[]) => mockReadFileSync(...args),
+		readdirSync: (...args: unknown[]) => mockReaddirSync(...args),
+		statSync: () => {
+			throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+		},
+		existsSync: () => false,
+	};
+	return { ...mod, default: mod };
+});
 
-// Mock picomatch
-vi.mock('picomatch', () => ({
-	default: (pattern: string) => {
+// Mock picomatch. `scan` (used to find a glob's static folder) stays real.
+vi.mock('picomatch', async () => {
+	const actual = await vi.importActual<{ default: { scan: unknown } }>('picomatch');
+	const matcher = (pattern: string) => {
 		// Simple mock: match files ending in .md for "**/*.md" pattern
 		if (pattern === '**/*.md' || pattern === 'tasks/**/*.md') {
 			return (file: string) => file.endsWith('.md');
 		}
 		return () => true;
-	},
-}));
+	};
+	return { default: Object.assign(matcher, { scan: actual.default.scan }) };
+});
 
 // Mock crypto
 vi.mock('crypto', () => ({
@@ -300,6 +310,42 @@ describe('cue-task-scanner', () => {
 
 			cleanup();
 		});
+
+		it.each([false, true])(
+			'retains hashes across a nested ENOENT (changed: %s)',
+			async (changed) => {
+				let missing = false;
+				mockReaddirSync.mockImplementation((dir: string) => {
+					if (String(dir).endsWith('sub')) {
+						if (missing) throw Object.assign(new Error('folder replaced'), { code: 'ENOENT' });
+						return [{ name: 'x.md', isDirectory: () => false, isFile: () => true }];
+					}
+					return [{ name: 'sub', isDirectory: () => true, isFile: () => false }];
+				});
+				mockReadFileSync.mockReturnValue('- [ ] initial\n');
+				const onEvent = vi.fn();
+				const stop = createCueTaskScanner({
+					watchGlob: 'tasks/**/*.md',
+					pollMinutes: 1,
+					projectRoot: '/project',
+					onEvent,
+					onLog: vi.fn(),
+					triggerName: 'transient',
+				});
+				try {
+					await vi.advanceTimersByTimeAsync(2_000);
+					missing = true;
+					await vi.advanceTimersByTimeAsync(60_000);
+					missing = false;
+					if (changed) mockReadFileSync.mockReturnValue('- [ ] initial\n- [ ] changed\n');
+					await vi.advanceTimersByTimeAsync(60_000);
+					expect(onEvent).toHaveBeenCalledTimes(changed ? 1 : 0);
+					if (changed) expect(onEvent.mock.calls[0][0].payload.filename).toBe('x.md');
+				} finally {
+					stop();
+				}
+			}
+		);
 
 		it('does not fire when content unchanged', async () => {
 			const onEvent = vi.fn();

@@ -1,7 +1,11 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { useCodexResetCreditsStore } from '../../../renderer/stores/codexResetCreditsStore';
+import {
+	POST_RESET_RESAMPLE_DELAYS_MS,
+	useCodexResetCreditsStore,
+} from '../../../renderer/stores/codexResetCreditsStore';
 import { useCodexUsageStore } from '../../../renderer/stores/codexUsageStore';
+import type { CodexUsageSnapshot } from '../../../renderer/stores/codexUsageStore';
 import type { CodexResetCredit } from '../../../shared/codexResetCredits';
 
 /**
@@ -44,7 +48,16 @@ describe('codexResetCreditsStore', () => {
 		};
 		// The usage bars are re-read after a spend; stub it so the store's
 		// invalidation can be asserted without a second IPC surface.
-		useCodexUsageStore.setState({ refresh: vi.fn().mockResolvedValue(undefined) });
+		useCodexUsageStore.setState({
+			snapshots: {},
+			refresh: vi.fn().mockResolvedValue(undefined),
+			sample: vi.fn().mockResolvedValue(undefined),
+		});
+	});
+
+	afterEach(() => {
+		useCodexResetCreditsStore.getState().__resetForTests();
+		vi.useRealTimers();
 	});
 
 	describe('load', () => {
@@ -228,6 +241,111 @@ describe('codexResetCreditsStore', () => {
 			expect(result).toMatchObject({ ok: false, attempted: true });
 			expect(result.message).toContain('may or may not have been spent');
 			expect(useCodexResetCreditsStore.getState().redeeming[CODEX_HOME]).toBe(false);
+		});
+	});
+
+	describe('post-reset re-sample', () => {
+		function usage(weekly: number): Record<string, CodexUsageSnapshot> {
+			return {
+				[CODEX_HOME]: {
+					sampledAt: new Date().toISOString(),
+					codexHomeKey: CODEX_HOME,
+					authState: 'authenticated',
+					weekly: { percent: weekly, resetsAt: '2026-12-07T00:00:00.000Z' },
+				},
+			};
+		}
+
+		beforeEach(() => {
+			vi.useFakeTimers();
+			useCodexResetCreditsStore.setState({
+				entries: { [CODEX_HOME]: { credits: [credit()], counts: { available: 1 } } },
+			});
+		});
+
+		it('re-samples after a delay when the immediate sample still shows pre-reset usage', async () => {
+			// OpenAI's usage endpoint lags the redemption, so main's immediate
+			// re-sample reads the old numbers and the bar stays full until a
+			// manual refresh.
+			useCodexUsageStore.setState({ snapshots: usage(100) });
+			const sample = useCodexUsageStore.getState().sample as ReturnType<typeof vi.fn>;
+			sample.mockImplementation(async () => {
+				useCodexUsageStore.setState({ snapshots: usage(0) });
+			});
+
+			await useCodexResetCreditsStore.getState().redeem(CODEX_HOME);
+			expect(sample).not.toHaveBeenCalled();
+
+			await vi.advanceTimersByTimeAsync(POST_RESET_RESAMPLE_DELAYS_MS[0]);
+			expect(sample).toHaveBeenCalledTimes(1);
+
+			// The bars dropped, so the chain stops.
+			await vi.runAllTimersAsync();
+			expect(sample).toHaveBeenCalledTimes(1);
+		});
+
+		it('keeps backing off until the bars drop, then stops', async () => {
+			useCodexUsageStore.setState({ snapshots: usage(100) });
+			const sample = useCodexUsageStore.getState().sample as ReturnType<typeof vi.fn>;
+			sample
+				.mockImplementationOnce(async () => undefined)
+				.mockImplementationOnce(async () => {
+					useCodexUsageStore.setState({ snapshots: usage(3) });
+				});
+
+			await useCodexResetCreditsStore.getState().redeem(CODEX_HOME);
+			await vi.advanceTimersByTimeAsync(POST_RESET_RESAMPLE_DELAYS_MS[0]);
+			expect(sample).toHaveBeenCalledTimes(1);
+			await vi.advanceTimersByTimeAsync(POST_RESET_RESAMPLE_DELAYS_MS[1]);
+			expect(sample).toHaveBeenCalledTimes(2);
+
+			await vi.runAllTimersAsync();
+			expect(sample).toHaveBeenCalledTimes(2);
+		});
+
+		it('gives up after the last backoff step when usage never drops', async () => {
+			useCodexUsageStore.setState({ snapshots: usage(100) });
+			const sample = useCodexUsageStore.getState().sample as ReturnType<typeof vi.fn>;
+
+			await useCodexResetCreditsStore.getState().redeem(CODEX_HOME);
+			await vi.runAllTimersAsync();
+
+			expect(sample).toHaveBeenCalledTimes(POST_RESET_RESAMPLE_DELAYS_MS.length);
+		});
+
+		it('skips the follow-up when the immediate sample already shows the reset', async () => {
+			useCodexUsageStore.setState({ snapshots: usage(100) });
+			(useCodexUsageStore.getState().refresh as ReturnType<typeof vi.fn>).mockImplementation(
+				async () => {
+					useCodexUsageStore.setState({ snapshots: usage(0) });
+				}
+			);
+			const sample = useCodexUsageStore.getState().sample as ReturnType<typeof vi.fn>;
+
+			await useCodexResetCreditsStore.getState().redeem(CODEX_HOME);
+			await vi.runAllTimersAsync();
+
+			expect(sample).not.toHaveBeenCalled();
+		});
+
+		it('samples once when there was no usage to watch drop', async () => {
+			const sample = useCodexUsageStore.getState().sample as ReturnType<typeof vi.fn>;
+
+			await useCodexResetCreditsStore.getState().redeem(CODEX_HOME);
+			await vi.runAllTimersAsync();
+
+			expect(sample).toHaveBeenCalledTimes(1);
+		});
+
+		it('does not re-sample after a refused spend', async () => {
+			useCodexUsageStore.setState({ snapshots: usage(100) });
+			consumeCredit.mockResolvedValue({ ok: false, windowsReset: 0, code: 'no_credit' });
+			const sample = useCodexUsageStore.getState().sample as ReturnType<typeof vi.fn>;
+
+			await useCodexResetCreditsStore.getState().redeem(CODEX_HOME);
+			await vi.runAllTimersAsync();
+
+			expect(sample).not.toHaveBeenCalled();
 		});
 	});
 });

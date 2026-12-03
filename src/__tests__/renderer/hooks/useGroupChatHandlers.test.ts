@@ -8,6 +8,14 @@ import { useGroupChatStore } from '../../../renderer/stores/groupChatStore';
 import { useModalStore } from '../../../renderer/stores/modalStore';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useUIStore } from '../../../renderer/stores/uiStore';
+import { useBatchStore } from '../../../renderer/stores/batchStore';
+import { DEFAULT_BATCH_STATE } from '../../../renderer/hooks/batch/batchReducer';
+import {
+	consumeGroupChatAutoRun,
+	hasGroupChatAutoRun,
+	registerGroupChatAutoRun,
+} from '../../../renderer/utils/groupChatAutoRunRegistry';
+import { createMockSession } from '../../helpers/mockSession';
 
 // Mock notifyToast (module-level export can't be spied - must vi.mock)
 vi.mock('../../../renderer/stores/notificationStore', async () => {
@@ -16,6 +24,8 @@ vi.mock('../../../renderer/stores/notificationStore', async () => {
 });
 import { notifyToast } from '../../../renderer/stores/notificationStore';
 import type { GroupChatMessage } from '../../../shared/group-chat-types';
+import type { ModeratorUsage } from '../../../shared/maestro-lib/groupchat/types';
+import type { GroupChatWorkflowRun } from '../../../shared/group-chat-workflow-types';
 
 type ChatMessageHandler = (chatId: string, message: GroupChatMessage) => void;
 
@@ -25,6 +35,7 @@ type ChatMessageHandler = (chatId: string, message: GroupChatMessage) => void;
 const mockGroupChat = {
 	load: vi.fn().mockResolvedValue(null),
 	getMessages: vi.fn().mockResolvedValue([]),
+	workflowAction: vi.fn().mockResolvedValue({ ok: true, run: null }),
 	create: vi.fn().mockResolvedValue({ id: 'gc-new', name: 'New Chat' }),
 	delete: vi.fn().mockResolvedValue(undefined),
 	rename: vi.fn().mockResolvedValue(undefined),
@@ -45,7 +56,9 @@ const mockGroupChat = {
 	queueRemove: vi.fn().mockResolvedValue({ state: { items: [], paused: false }, refused: false }),
 	queueReorder: vi.fn().mockResolvedValue({ state: { items: [], paused: false }, refused: false }),
 	queueResume: vi.fn().mockResolvedValue({ items: [], paused: false }),
+	queueSteer: vi.fn().mockResolvedValue({ outcome: 'delivered', targets: ['Moderator'] }),
 	onQueueState: vi.fn().mockReturnValue(() => {}),
+	onWorkflowRunChanged: vi.fn().mockReturnValue(() => {}),
 };
 
 // ---------------------------------------------------------------------------
@@ -58,6 +71,7 @@ const initialGroupChatState = {
 	groupChatState: 'idle' as const,
 	participantStates: new Map(),
 	moderatorUsage: null,
+	workflowRun: null,
 	groupChatStates: new Map(),
 	allGroupChatParticipantStates: new Map(),
 	unreadGroupChatIds: new Set<string>(),
@@ -136,6 +150,13 @@ describe('useGroupChatHandlers', () => {
 				groupChatState: 'moderator-thinking',
 				participantStates: new Map([['agent1', 'working']]),
 				groupChatError: { error: { type: 'authentication' } as any, groupChatId: 'gc-1' },
+				workflowRun: {
+					plan: { runId: 'run-1', title: 'Test', createdAt: 1, stages: [] },
+					status: 'running',
+					currentStageIndex: 0,
+					stageStatuses: {},
+					handoffs: [],
+				},
 			});
 
 			const { result } = renderHook(() => useGroupChatHandlers());
@@ -147,6 +168,7 @@ describe('useGroupChatHandlers', () => {
 			expect(state.groupChatState).toBe('idle');
 			expect(state.participantStates.size).toBe(0);
 			expect(state.groupChatError).toBeNull();
+			expect(state.workflowRun).toBeNull();
 		});
 	});
 
@@ -211,6 +233,26 @@ describe('useGroupChatHandlers', () => {
 			expect(state.activeGroupChatId).toBe('gc-1');
 			expect(state.groupChatMessages).toEqual(messages);
 			expect(mockGroupChat.startModerator).toHaveBeenCalledWith('gc-1');
+		});
+
+		it('hydrates the active workflow run when opening a chat', async () => {
+			const run: GroupChatWorkflowRun = {
+				plan: { runId: 'run-1', title: 'Test plan', createdAt: 1, stages: [] },
+				status: 'awaiting-approval',
+				currentStageIndex: 0,
+				stageStatuses: {},
+				handoffs: [],
+			};
+			mockGroupChat.load.mockResolvedValueOnce({ id: 'gc-1', name: 'Chat', participants: [] });
+			mockGroupChat.workflowAction.mockResolvedValueOnce({ ok: true, run });
+
+			const { result } = renderHook(() => useGroupChatHandlers());
+			await act(async () => {
+				await result.current.handleOpenGroupChat('gc-1');
+			});
+
+			expect(mockGroupChat.workflowAction).toHaveBeenCalledWith('gc-1', 'show');
+			expect(useGroupChatStore.getState().workflowRun).toBe(run);
 		});
 
 		it('clears the unread flag - opening the room is reading it', async () => {
@@ -449,6 +491,28 @@ describe('useGroupChatHandlers', () => {
 			// Modal closed even on error
 			const modal = useModalStore.getState().modals.get('newGroupChat');
 			expect(modal?.open ?? false).toBe(false);
+		});
+
+		it('shows the complete handler context in the actual group-chat validation toast', async () => {
+			mockGroupChat.create.mockRejectedValueOnce(
+				new Error(
+					"Error invoking remote method 'groupChat:create': TypeError: Invalid moderator agent ID: Error: account unavailable"
+				)
+			);
+			useModalStore.getState().openModal('newGroupChat');
+			const { result } = renderHook(() => useGroupChatHandlers());
+			await act(async () => {
+				await result.current.handleCreateGroupChat('Chat', 'bad-agent');
+			});
+			expect(notifyToast).toHaveBeenCalledWith(
+				expect.objectContaining({
+					type: 'error',
+					title: 'Group Chat',
+					message: 'Invalid moderator agent ID: Error: account unavailable',
+				})
+			);
+			expect(useModalStore.getState().modals.get('newGroupChat')?.open ?? false).toBe(false);
+			expect(mockGroupChat.startModerator).not.toHaveBeenCalled();
 		});
 
 		it('re-throws unexpected errors after closing modal', async () => {
@@ -953,6 +1017,45 @@ describe('useGroupChatHandlers', () => {
 			expect(mockGroupChat.queueResume).toHaveBeenCalledWith('gc-1');
 		});
 
+		it('asks main to steer a queued item into the running round', async () => {
+			useGroupChatStore.setState({ activeGroupChatId: 'gc-1' });
+			const { result } = renderHook(() => useGroupChatHandlers());
+
+			await act(async () => {
+				await result.current.handleSteerGroupChatQueueItem('q-1');
+			});
+
+			expect(mockGroupChat.queueSteer).toHaveBeenCalledWith('gc-1', 'q-1');
+		});
+
+		it('says the message stays queued when the steer request itself fails', async () => {
+			useGroupChatStore.setState({ activeGroupChatId: 'gc-1' });
+			mockGroupChat.queueSteer.mockRejectedValueOnce(new Error('bridge closed'));
+			const { result } = renderHook(() => useGroupChatHandlers());
+
+			await act(async () => {
+				await expect(result.current.handleSteerGroupChatQueueItem('q-1')).resolves.toBeUndefined();
+			});
+
+			expect(notifyToast).toHaveBeenCalledWith({
+				flashWhenToastsOff: true,
+				color: 'red',
+				title: 'Could not steer this round',
+				message: 'The request did not reach the app. The message stays queued.',
+			});
+		});
+
+		it('steers nothing when no chat is open', async () => {
+			useGroupChatStore.setState({ activeGroupChatId: null });
+			const { result } = renderHook(() => useGroupChatHandlers());
+
+			await act(async () => {
+				await result.current.handleSteerGroupChatQueueItem('q-1');
+			});
+
+			expect(mockGroupChat.queueSteer).not.toHaveBeenCalled();
+		});
+
 		// The broadcast is the only thing that keeps two clients agreeing about
 		// what is waiting, so the subscription writing into the mirror is the whole
 		// point of the renderer half.
@@ -1305,6 +1408,7 @@ describe('useGroupChatHandlers', () => {
 			expect(mockGroupChat.onParticipantsChanged).toHaveBeenCalled();
 			expect(mockGroupChat.onParticipantState).toHaveBeenCalled();
 			expect(mockGroupChat.onModeratorSessionIdChanged).toHaveBeenCalled();
+			expect(mockGroupChat.onWorkflowRunChanged).toHaveBeenCalled();
 
 			// onMessage has a global subscriber too - the unread tracker, which
 			// watches the rooms nobody is looking at.
@@ -1326,13 +1430,14 @@ describe('useGroupChatHandlers', () => {
 		it('calls all cleanup functions on unmount', () => {
 			useGroupChatStore.setState({ activeGroupChatId: 'gc-1' });
 
-			const cleanups = Array.from({ length: 6 }, () => vi.fn());
+			const cleanups = Array.from({ length: 7 }, () => vi.fn());
 			mockGroupChat.onStateChange.mockReturnValueOnce(cleanups[0]);
 			mockGroupChat.onParticipantsChanged.mockReturnValueOnce(cleanups[1]);
 			mockGroupChat.onParticipantState.mockReturnValueOnce(cleanups[2]);
 			mockGroupChat.onModeratorSessionIdChanged.mockReturnValueOnce(cleanups[3]);
-			mockGroupChat.onMessage.mockReturnValueOnce(cleanups[4]);
-			mockGroupChat.onModeratorUsage.mockReturnValueOnce(cleanups[5]);
+			mockGroupChat.onWorkflowRunChanged.mockReturnValueOnce(cleanups[4]);
+			mockGroupChat.onMessage.mockReturnValueOnce(cleanups[5]);
+			mockGroupChat.onModeratorUsage.mockReturnValueOnce(cleanups[6]);
 
 			const { unmount } = renderHook(() => useGroupChatHandlers());
 			unmount();
@@ -1358,6 +1463,30 @@ describe('useGroupChatHandlers', () => {
 			const msgs = useGroupChatStore.getState().groupChatMessages;
 			expect(msgs.length).toBe(2);
 			expect(msgs[1]).toEqual({ role: 'assistant', content: 'new' });
+		});
+
+		it('onWorkflowRunChanged updates only the active chat run', () => {
+			useGroupChatStore.setState({ activeGroupChatId: 'gc-1', workflowRun: null });
+			let workflowCallback: ((id: string, run: GroupChatWorkflowRun | null) => void) | undefined;
+			mockGroupChat.onWorkflowRunChanged.mockImplementationOnce((callback) => {
+				workflowCallback = callback;
+				return () => {};
+			});
+
+			renderHook(() => useGroupChatHandlers());
+			const run: GroupChatWorkflowRun = {
+				plan: { runId: 'run-1', title: 'Test plan', createdAt: 1, stages: [] },
+				status: 'running',
+				currentStageIndex: 0,
+				stageStatuses: {},
+				handoffs: [],
+			};
+
+			act(() => workflowCallback?.('gc-other', run));
+			expect(useGroupChatStore.getState().workflowRun).toBeNull();
+
+			act(() => workflowCallback?.('gc-1', run));
+			expect(useGroupChatStore.getState().workflowRun).toBe(run);
 		});
 
 		it('onMessage callback ignores messages for other group chats', () => {
@@ -1547,25 +1676,105 @@ describe('useGroupChatHandlers', () => {
 			});
 		});
 
-		it('onModeratorUsage preserves previous context when contextUsage is -1', () => {
+		it.each([0, 37.5])(
+			'onModeratorUsage preserves measured context %s and tokens for accumulated usage',
+			(contextUsage) => {
+				useGroupChatStore.setState({
+					activeGroupChatId: 'gc-1',
+					moderatorUsage: { contextUsage, totalCost: 0.01, tokenCount: 100 },
+				});
+
+				renderHook(() => useGroupChatHandlers());
+				const usageCallback: (id: string, usage: ModeratorUsage) => void =
+					mockGroupChat.onModeratorUsage.mock.calls[0][0];
+				act(() => usageCallback('gc-1', { contextUsage: -1, totalCost: 0.05, tokenCount: -1 }));
+
+				expect(useGroupChatStore.getState().moderatorUsage).toEqual({
+					contextUsage,
+					totalCost: 0.05,
+					tokenCount: 100,
+				});
+			}
+		);
+
+		it.each([0, 37.5])(
+			'clears stale moderator context through unknown and accumulated updates, then restores %s',
+			(contextUsage) => {
+				useGroupChatStore.setState({ activeGroupChatId: 'gc-1' });
+				renderHook(() => useGroupChatHandlers());
+				const usageCallback: (id: string, usage: ModeratorUsage) => void =
+					mockGroupChat.onModeratorUsage.mock.calls[0][0];
+
+				act(() => usageCallback('gc-1', { contextUsage: 45, totalCost: 0.01, tokenCount: 9000 }));
+				expect(useGroupChatStore.getState().moderatorUsage).toEqual({
+					contextUsage: 45,
+					totalCost: 0.01,
+					tokenCount: 9000,
+				});
+
+				act(() => usageCallback('gc-1', { contextUsage: -2, totalCost: 0.02, tokenCount: -2 }));
+				expect(useGroupChatStore.getState().moderatorUsage).toEqual({
+					contextUsage: -2,
+					totalCost: 0.02,
+					tokenCount: -2,
+				});
+
+				act(() => usageCallback('gc-1', { contextUsage: -1, totalCost: 0.03, tokenCount: -1 }));
+				expect(useGroupChatStore.getState().moderatorUsage).toEqual({
+					contextUsage: -2,
+					totalCost: 0.03,
+					tokenCount: -2,
+				});
+
+				const measured = { contextUsage, totalCost: 0.04, tokenCount: contextUsage ? 7500 : 0 };
+				act(() => usageCallback('gc-1', measured));
+				expect(useGroupChatStore.getState().moderatorUsage).toEqual(measured);
+			}
+		);
+
+		it('keeps initial accumulated moderator usage unavailable while cost advances', () => {
+			useGroupChatStore.setState({ activeGroupChatId: 'gc-1' });
+			renderHook(() => useGroupChatHandlers());
+			const usageCallback: (id: string, usage: ModeratorUsage) => void =
+				mockGroupChat.onModeratorUsage.mock.calls[0][0];
+
+			for (const totalCost of [0.01, 0.02]) {
+				act(() => usageCallback('gc-1', { contextUsage: -1, totalCost, tokenCount: -1 }));
+				expect(useGroupChatStore.getState().moderatorUsage).toEqual({
+					contextUsage: -1,
+					totalCost,
+					tokenCount: -1,
+				});
+			}
+		});
+
+		it('does not preserve a measured percentage for other negative observations', () => {
 			useGroupChatStore.setState({
 				activeGroupChatId: 'gc-1',
-				moderatorUsage: { contextUsage: 0.5, totalCost: 0.01, tokenCount: 100 },
+				moderatorUsage: { contextUsage: 45, totalCost: 0.01, tokenCount: 9000 },
 			});
-
-			let usageCallback: any;
-			mockGroupChat.onModeratorUsage.mockImplementationOnce((cb: any) => {
-				usageCallback = cb;
-				return () => {};
-			});
-
 			renderHook(() => useGroupChatHandlers());
-			act(() => usageCallback('gc-1', { contextUsage: -1, totalCost: 0.05, tokenCount: 200 }));
+			const usageCallback: (id: string, usage: ModeratorUsage) => void =
+				mockGroupChat.onModeratorUsage.mock.calls[0][0];
+			const unknown = { contextUsage: -3, totalCost: 0.02, tokenCount: -3 };
 
-			const usage = useGroupChatStore.getState().moderatorUsage;
-			expect(usage?.contextUsage).toBe(0.5); // Preserved
-			expect(usage?.totalCost).toBe(0.05); // Updated
-			expect(usage?.tokenCount).toBe(100); // Preserved
+			act(() => usageCallback('gc-1', unknown));
+			expect(useGroupChatStore.getState().moderatorUsage).toEqual(unknown);
+		});
+
+		it("ignores another chat's unknown and accumulated moderator observations", () => {
+			const measured = { contextUsage: 45, totalCost: 0.01, tokenCount: 9000 };
+			useGroupChatStore.setState({ activeGroupChatId: 'gc-1', moderatorUsage: measured });
+			renderHook(() => useGroupChatHandlers());
+			const usageCallback: (id: string, usage: ModeratorUsage) => void =
+				mockGroupChat.onModeratorUsage.mock.calls[0][0];
+
+			for (const contextUsage of [-2, -1]) {
+				act(() =>
+					usageCallback('gc-2', { contextUsage, totalCost: 0.5, tokenCount: contextUsage })
+				);
+				expect(useGroupChatStore.getState().moderatorUsage).toEqual(measured);
+			}
 		});
 	});
 
@@ -1592,6 +1801,58 @@ describe('useGroupChatHandlers', () => {
 
 			expect(useGroupChatStore.getState().groupChatRightTab).toBe('history');
 			expect(window.maestro.settings.set).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('autoRunBatchComplete listener', () => {
+		type BatchCompleteHandler = (groupChatId: string, participantName: string) => void;
+		let fire: BatchCompleteHandler;
+
+		beforeEach(() => {
+			(window.maestro as any).groupChat.onAutoRunBatchComplete = vi.fn(
+				(cb: BatchCompleteHandler) => {
+					fire = cb;
+					return () => {};
+				}
+			);
+			useSessionStore.setState({
+				sessions: [createMockSession({ id: 'agent-1', name: 'Client' })],
+			} as never);
+			useBatchStore.setState({
+				batchRunStates: { 'agent-1': { ...DEFAULT_BATCH_STATE, isRunning: true } },
+			});
+		});
+
+		afterEach(() => {
+			consumeGroupChatAutoRun('agent-1');
+		});
+
+		it('completes and consumes the run this chat is waiting on', () => {
+			registerGroupChatAutoRun('agent-1', 'chat-1', 'Client');
+			renderHook(() => useGroupChatHandlers());
+
+			act(() => fire('chat-1', 'Client'));
+
+			expect(hasGroupChatAutoRun('agent-1')).toBe(false);
+			expect(useBatchStore.getState().batchRunStates['agent-1']?.isRunning).toBe(false);
+		});
+
+		it("does not complete a run another chat is waiting on when this chat's request was refused", () => {
+			registerGroupChatAutoRun('agent-1', 'chat-1', 'Client');
+			renderHook(() => useGroupChatHandlers());
+
+			act(() => fire('chat-2', 'Client'));
+
+			expect(hasGroupChatAutoRun('agent-1')).toBe(true);
+			expect(useBatchStore.getState().batchRunStates['agent-1']?.isRunning).toBe(true);
+		});
+
+		it('does not complete a running run no chat started', () => {
+			renderHook(() => useGroupChatHandlers());
+
+			act(() => fire('chat-2', 'Client'));
+
+			expect(useBatchStore.getState().batchRunStates['agent-1']?.isRunning).toBe(true);
 		});
 	});
 });

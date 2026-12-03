@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo, useRef, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
+import { isImeComposing } from '../../utils/ime';
 import {
 	ArrowDown,
 	ArrowDownToLine,
@@ -25,6 +26,9 @@ import {
 	Plus,
 	Pencil,
 	Check,
+	PackageOpen,
+	ServerCog,
+	Undo2,
 } from 'lucide-react';
 import type { Group, Session, Theme } from '../../types';
 import { useAnchoredMenuPosition, useClickOutside, useContextMenuPosition } from '../../hooks';
@@ -33,10 +37,15 @@ import { useGitAgentActions } from '../../hooks/git/useGitAgentActions';
 import { GitChangeCounts } from '../ui/GitChangeCounts';
 import { GitRunningBadge, PR_RUNNING_TITLE } from '../ui/GitRunningBadge';
 import { formatGitChangeSummary } from '../../../shared/gitUtils';
+import { duplicateAgentBlocker } from '../../../shared/newAgentRecord';
 import { safeClipboardWrite } from '../../utils/clipboard';
 import { flashCopiedToClipboard } from '../../utils/flashCopiedToClipboard';
 import type { WindowMoveTarget } from '../../utils/windowTargets';
 import { PluginUiItemsSlot } from '../plugins/PluginUiItemsSlot';
+import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
+import { useAgentFederationStatus, useMoveBackTarget } from '../../hooks/federation/useAgentLift';
+import { canMoveToHost } from '../../utils/peerMirrorView';
+import { requestMoveBackFromHost, requestMoveToHost } from '../../services/agentLift';
 
 interface SessionContextMenuProps {
 	x: number;
@@ -48,6 +57,8 @@ interface SessionContextMenuProps {
 	onRename: () => void;
 	onEdit: () => void;
 	onDuplicate: () => void;
+	/** Export this agent to a bundle. Omitted for agents that cannot be exported. */
+	onExport?: () => void;
 	onToggleBookmark: () => void;
 	onMoveToGroup: (groupId: string) => void;
 	onDelete: () => void;
@@ -174,15 +185,14 @@ function ContextMenuFlyout({
 			data-testid="session-context-flyout"
 			// Above the z-50 context menu it hangs off: portaled to body, it no
 			// longer inherits that menu's stacking position.
-			className="fixed z-[60] py-1 rounded-md shadow-xl border whitespace-nowrap"
+			className="fixed z-[60] py-1 rounded-md whitespace-nowrap"
 			style={{
 				left,
 				top,
 				maxHeight,
 				overflowY: 'auto',
 				opacity: ready ? 1 : 0,
-				backgroundColor: theme.colors.bgSidebar,
-				borderColor: theme.colors.border,
+				...elevatedSurfaceStyle(theme),
 				minWidth: '8.75rem',
 			}}
 			onMouseEnter={onKeepOpen}
@@ -206,6 +216,7 @@ export function SessionContextMenu({
 	onRename,
 	onEdit,
 	onDuplicate,
+	onExport,
 	onToggleBookmark,
 	onMoveToGroup,
 	onDelete,
@@ -223,6 +234,13 @@ export function SessionContextMenu({
 	onRenameWindow,
 }: SessionContextMenuProps) {
 	const menuRef = useRef<HTMLDivElement>(null);
+	// Federation (FED-SSH-06): Move to Host for an SSH agent whose remote takes part (it sets a host
+	// up first when there is none), and its reverse, Move Back from Host, for a hosted agent. Those
+	// are the only Federation rows: the host connection (reconnect) lives in Quick Actions, and its
+	// state rides the mode pill's color and hover card.
+	const federationStatus = useAgentFederationStatus(session);
+	// Move Back is offered for every moved agent, whatever the hosted-agents setting says.
+	const hosted = useMoveBackTarget(session);
 
 	// Inline window-rename state. While a row is being renamed, the Move to Window
 	// flyout must NOT auto-close on mouse-leave (it would unmount the input
@@ -309,7 +327,7 @@ export function SessionContextMenu({
 		<div
 			ref={menuRef}
 			data-testid="session-context-menu"
-			className="fixed z-50 py-1 rounded-md shadow-xl border whitespace-nowrap"
+			className="fixed z-50 py-1 rounded-md whitespace-nowrap"
 			style={{
 				left,
 				top,
@@ -319,8 +337,7 @@ export function SessionContextMenu({
 				maxHeight,
 				overflowY: 'auto',
 				opacity: ready ? 1 : 0,
-				backgroundColor: theme.colors.bgSidebar,
-				borderColor: theme.colors.border,
+				...elevatedSurfaceStyle(theme),
 				minWidth: '10rem',
 			}}
 		>
@@ -364,7 +381,7 @@ export function SessionContextMenu({
 				Edit Agent...
 			</button>
 
-			{!session.isPianola && (
+			{duplicateAgentBlocker(session) === null && (
 				<button
 					type="button"
 					onClick={() => {
@@ -376,6 +393,59 @@ export function SessionContextMenu({
 				>
 					<Copy className="w-3.5 h-3.5" />
 					Duplicate...
+				</button>
+			)}
+
+			{onExport && (
+				<button
+					type="button"
+					onClick={() => {
+						onExport();
+						onDismiss();
+					}}
+					className="w-full text-left px-3 py-1.5 text-xs hover:bg-white/5 transition-colors flex items-center gap-2"
+					style={{ color: theme.colors.textMain }}
+				>
+					<PackageOpen className="w-3.5 h-3.5" />
+					Export Agent...
+				</button>
+			)}
+
+			{canMoveToHost(federationStatus) && !session.liftedTo && (
+				<button
+					type="button"
+					onClick={() => {
+						requestMoveToHost(session.id);
+						onDismiss();
+					}}
+					className="w-full text-left px-3 py-1.5 text-xs hover:bg-white/5 transition-colors flex items-center gap-2"
+					style={{ color: theme.colors.textMain }}
+					title={
+						federationStatus.hostReady
+							? `Run this agent on the Maestro host on ${federationStatus.peer.name}, so it keeps working while this machine sleeps`
+							: `Set up a Maestro host on ${federationStatus.peer.name}, then run this agent there so it keeps working while this machine sleeps`
+					}
+					data-testid="session-menu-move-to-host"
+				>
+					<ServerCog className="w-3.5 h-3.5" />
+					Move to Host ({federationStatus.peer.name})...
+				</button>
+			)}
+
+			{hosted && (
+				<button
+					type="button"
+					onClick={() => {
+						requestMoveBackFromHost(session.id, session.name, hosted.peerName);
+						onDismiss();
+					}}
+					className="w-full text-left px-3 py-1.5 text-xs hover:bg-white/5 transition-colors flex items-center gap-2"
+					style={{ color: theme.colors.textMain }}
+					title={`Make it an SSH agent again: its conversations on ${hosted.peerName} come back here, and automatic moves leave it alone`}
+					data-testid="session-menu-move-back-from-host"
+				>
+					<Undo2 className="w-3.5 h-3.5" />
+					Move Back from Host ({hosted.peerName})...
 				</button>
 			)}
 
@@ -577,10 +647,10 @@ export function SessionContextMenu({
 											onChange={(e) => setRenameValue(e.target.value)}
 											onKeyDown={(e) => {
 												e.stopPropagation();
-												if (e.key === 'Enter') {
+												if (e.key === 'Enter' && !isImeComposing(e)) {
 													e.preventDefault();
 													commitRenameWindow();
-												} else if (e.key === 'Escape') {
+												} else if (e.key === 'Escape' && !isImeComposing(e)) {
 													e.preventDefault();
 													cancelRenameWindow();
 												}

@@ -74,6 +74,8 @@ interface CreatePRModalProps {
 	agentName?: string;
 	/** Agent this repo belongs to, recorded on the in-flight creation. */
 	sessionId?: string;
+	/** SSH remote the repo lives on, so the push and `gh pr create` run there. */
+	sshRemoteId?: string;
 	// Available branches for target selection
 	availableBranches: string[];
 }
@@ -101,6 +103,7 @@ export function CreatePRModal({
 	worktreePath,
 	worktreeBranch,
 	sessionId,
+	sshRemoteId,
 	availableBranches,
 	agentName,
 }: CreatePRModalProps) {
@@ -169,8 +172,9 @@ export function CreatePRModal({
 	}, [isOpen, availableBranches, runKey]);
 
 	const checkGhCli = async () => {
+		// Checked where the PR is created: on the SSH remote for a remote agent.
 		try {
-			const status = await window.maestro.git.checkGhCli();
+			const status = await window.maestro.git.checkGhCli(undefined, sshRemoteId);
 			setGhCliStatus(status);
 		} catch {
 			setGhCliStatus({ installed: false, authenticated: false });
@@ -179,7 +183,7 @@ export function CreatePRModal({
 
 	const checkUncommittedChanges = async () => {
 		try {
-			const result = await window.maestro.git.status(worktreePath);
+			const result = await window.maestro.git.status(worktreePath, sshRemoteId);
 			const lines = result.stdout
 				.trim()
 				.split('\n')
@@ -204,6 +208,7 @@ export function CreatePRModal({
 			targetBranch,
 			title: title.trim(),
 			description,
+			sshRemoteId,
 		});
 	};
 
@@ -297,7 +302,7 @@ export function CreatePRModal({
 									>
 										gh auth login
 									</code>{' '}
-									in your terminal to authenticate.
+									in this agent's terminal to authenticate.
 								</p>
 							</div>
 						</div>

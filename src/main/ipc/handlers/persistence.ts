@@ -1,3 +1,6 @@
+import * as pianolaStore from '../../pianola/pianola-store-main';
+import { cancelPianolaQueueItem } from '../../pianola/pianola-new-tab-dispatch';
+import { getDispatchCallbackRegistry } from '../../dispatch-callbacks';
 /**
  * Persistence IPC Handlers
  *
@@ -15,11 +18,22 @@ import Store from 'electron-store';
 import * as path from 'path';
 import * as fs from 'fs/promises';
 import { logger } from '../../utils/logger';
+import {
+	getMediaToolStatus,
+	resolveMediaRuntime,
+	resolveMediaModelDirectory,
+} from '../../plugins/plugin-media-tools';
+import { noteSentryAgentInventory } from '../../utils/sentry';
 import { isWebContentsAvailable } from '../../utils/safe-send';
-import { broadcastBridgeEvent } from '../../web-server/handlers/bridgeHandlers';
+import {
+	broadcastBridgeEvent,
+	isBridgeInvokeEvent,
+} from '../../web-server/handlers/bridgeHandlers';
 import { forgetAgentActors } from '../../web-server/auth/turn-attribution';
+import { deleteJourney } from '../../user-journey-manager';
 import { getThemeById } from '../../themes';
 import { WebServer } from '../../web-server';
+import { broadcastDesktopQueueChanges } from '../../web-server/queue-change-broadcast';
 import {
 	WEB_SETTINGS_BROADCAST_KEYS,
 	buildWebSettingsSnapshot,
@@ -37,12 +51,30 @@ import { backupSessionsBeforeWipe } from '../../stores/sessions-backup';
 import { createKeyedWriteQueue } from '../../utils/atomic-json-store';
 import { clearGhCache } from '../../utils/cliDetection';
 import { mergeUsagePeaks, type UsagePeaks } from '../../../shared/usagePeaks';
+import { mergeAutoRunStats } from '../../../shared/autoRunStatsMerge';
+import { dropOrphanedTabs } from '../../../shared/tabStripMembership';
 import { compactSessionToolOutputs } from '../../../shared/toolOutput';
+import { holdsFileTreeCache, withoutFileTreeCache } from '../../../shared/fileTreeCache';
+import { normalizeStoredClosedTabs } from '../../../shared/closedTabHistory';
 import {
 	mergeDeferredSessionContent,
 	projectWebSession,
 	readDeferredContent,
 } from '../../stores/deferred-session-content';
+import { nativeCurrentTurns } from '../../pianola/current-turn';
+import type { SessionTranscriptPatch } from '../../../shared/sessionTranscript';
+import { mergeSessionPersistenceChanges } from '../../../shared/sessionPersistenceMerge';
+import { canonicalJson } from '../../../shared/canonicalJson';
+import type {
+	ConfirmQueueItem,
+	ReleaseQueueItem,
+	QueueItemReceipt,
+	QueueItemReceiptRequest,
+} from '../../stores/queue-item-receipt';
+import { mergeGroupPersistenceChanges } from '../../../shared/groupHierarchy';
+import { withFederationHostingDefaultOff } from '../../../shared/federationAuto';
+import { isHostingSwitchKey, readHostingSwitches } from '../../federation/hosting-gate';
+import { migrateFederationHostingDefaultOff } from '../../stores/migrations/federation-hosting-default-off';
 
 /**
  * Shallow-compare cliActivity for the diff broadcast.
@@ -68,6 +100,55 @@ function cliActivityChanged(
 		prev.playbookName !== curr.playbookName ||
 		prev.startedAt !== curr.startedAt
 	);
+}
+
+/**
+ * The agent list with one refused `sessions:setMany` taken back out (#2199): each record that save
+ * wrote is put back as it was before it (or dropped, if the save added it), and each record it
+ * removed is put back in its old place. A record another writer changed since (a plugin action,
+ * which does not wait in the save queue) is kept as that writer left it, and so is every record
+ * the save did not touch.
+ */
+export function undoRefusedSessionsSave<T extends { id: string }>(
+	current: readonly T[],
+	previous: readonly T[],
+	written: readonly T[],
+	touchedIds: ReadonlySet<string>
+): T[] {
+	const previousById = new Map(previous.map((session) => [session.id, session]));
+	const writtenById = new Map(written.map((session) => [session.id, canonicalJson(session)]));
+	const writtenRecords = new Map(written.map((session) => [session.id, session]));
+	const result = current.flatMap((session) => {
+		const mine = writtenById.get(session.id);
+		if (!touchedIds.has(session.id) || mine === undefined) return [session];
+		const before = previousById.get(session.id);
+		if (mine === canonicalJson(session)) return before ? [before] : [];
+		// Another writer changed this record since: take back only the fields this save wrote and
+		// nobody changed after it (a refused Move Back's `liftedTo` and queue), keep the rest.
+		if (!before) return [session];
+		const ours = writtenRecords.get(session.id) as Record<string, unknown>;
+		const prior = before as Record<string, unknown>;
+		const merged: Record<string, unknown> = { ...(session as Record<string, unknown>) };
+		for (const key of new Set([...Object.keys(ours), ...Object.keys(prior)])) {
+			const now = merged[key];
+			const wrote = ours[key];
+			const same =
+				now === undefined || wrote === undefined
+					? now === wrote
+					: canonicalJson(now) === canonicalJson(wrote);
+			if (!same) continue;
+			if (key in prior) merged[key] = prior[key];
+			else delete merged[key];
+		}
+		return [merged as T];
+	});
+	// What the save removed and no writer added back since, in its old place.
+	const present = new Set(current.map((session) => session.id));
+	previous.forEach((session, index) => {
+		if (writtenById.has(session.id) || present.has(session.id)) return;
+		result.splice(Math.min(index, result.length), 0, session);
+	});
+	return result;
 }
 
 /**
@@ -103,6 +184,8 @@ export interface SessionLifecycleSyncPayload {
 	added: StoredSession[];
 	/** Agents that left the store. Peers drop them from their own list. */
 	removedIds: string[];
+	updated?: StoredSession[];
+	baselines?: StoredSession[];
 }
 
 /** Channel name for {@link SessionLifecycleSyncPayload} pushes. */
@@ -126,6 +209,26 @@ export const SESSION_LIFECYCLE_SYNC_CHANNEL = 'sessions:lifecycleSync';
 const REMOVED_SESSION_TOMBSTONE_LIMIT = 1000;
 
 /**
+ * Which BrowserWindows hear agent lifecycle deltas. Defaults to all of them;
+ * main narrows it to app windows at startup with
+ * {@link setSessionLifecycleRecipientFilter}.
+ */
+let isSessionLifecycleRecipient: (win: BrowserWindow) => boolean = () => true;
+
+/**
+ * Restrict lifecycle deltas to the windows that consume them. Only app windows
+ * mount `App`, and with it `useSessionLifecycleSync`. Quick Chat, the Cadenza
+ * HUD, floating widgets and offscreen browser pages never listen, yet each
+ * `webContents.send` structured-clones the whole payload (full copies of every
+ * updated agent and its baseline). A Nov 2026 field trace put 291 of the 370
+ * samples under this broadcast in those sends, and the sender window is already
+ * skipped, so all of them went to windows that drop the message.
+ */
+export function setSessionLifecycleRecipientFilter(filter: (win: BrowserWindow) => boolean): void {
+	isSessionLifecycleRecipient = filter;
+}
+
+/**
  * Send an agent lifecycle delta to every client except the one that wrote it.
  *
  * Electron windows are addressed individually so the sender can be skipped by
@@ -134,18 +237,27 @@ const REMOVED_SESSION_TOMBSTONE_LIMIT = 1000;
  * is harmless: applying it is a no-op (the added agent is already in its tree,
  * the removed one already gone).
  */
-function broadcastSessionLifecycle(
+export function broadcastSessionLifecycle(
 	senderWebContentsId: number | undefined,
 	payload: SessionLifecycleSyncPayload
 ): void {
-	if (payload.added.length === 0 && payload.removedIds.length === 0) return;
+	if (payload.added.length === 0 && payload.removedIds.length === 0 && !payload.updated?.length)
+		return;
 	for (const win of BrowserWindow.getAllWindows()) {
 		if (!isWebContentsAvailable(win)) continue;
 		if (win.webContents.id === senderWebContentsId) continue;
+		if (!isSessionLifecycleRecipient(win)) continue;
 		win.webContents.send(SESSION_LIFECYCLE_SYNC_CHANNEL, payload);
 	}
 	broadcastBridgeEvent(SESSION_LIFECYCLE_SYNC_CHANNEL, [
-		{ ...payload, added: payload.added.map(projectWebSession) },
+		{
+			...payload,
+			added: payload.added.map(projectWebSession),
+			...(payload.updated?.length && {
+				updated: payload.updated.map(projectWebSession),
+				baselines: payload.baselines?.map(projectWebSession),
+			}),
+		},
 	]);
 }
 
@@ -171,6 +283,8 @@ function senderWebContentsIdOf(event: unknown): number | undefined {
  * Dependencies required for persistence handlers
  */
 export interface PersistenceHandlerDependencies {
+	getWindowForSession?: (sessionId: string) => BrowserWindow | null;
+	cancelQueueItem?: (agentId: string, tabId: string, itemId: string) => void;
 	settingsStore: Store<MaestroSettings>;
 	sessionsStore: Store<SessionsData>;
 	groupsStore: Store<GroupsData>;
@@ -183,6 +297,12 @@ export interface PersistenceHandlerDependencies {
 	emitPluginEvent?: (event: PluginEvent) => void;
 	/** Resolve only after the deferred sessions document reaches disk. */
 	flushSessionWrites: () => Promise<void>;
+	/** Called after a durable session write so Pianola can register new agents. */
+	onSessionsPersisted?: (
+		added: StoredSession[],
+		current: StoredSession[],
+		removedIds: string[]
+	) => void | Promise<void>;
 }
 
 /**
@@ -190,6 +310,9 @@ export interface PersistenceHandlerDependencies {
  * `session.activated` outside the debounced `setActiveSessionId` flush.
  */
 export interface PersistenceHandlers {
+	/** Internal host readback; deliberately has no renderer IPC registration. */
+	confirmQueueItem: ConfirmQueueItem;
+	releaseQueueItem: ReleaseQueueItem;
 	/**
 	 * Record that a session was activated through a path OTHER than this module's
 	 * debounced flush - specifically the plugin focus verbs in index.ts, which
@@ -215,12 +338,176 @@ export function registerPersistenceHandlers(
 		getWebServer,
 		emitPluginEvent,
 		flushSessionWrites,
+		onSessionsPersisted,
 	} = deps;
 	const sessionWriteQueue = createKeyedWriteQueue();
 	const queueWrite =
 		<TArgs extends unknown[], TResult>(handler: (...args: TArgs) => Promise<TResult>) =>
 		(...args: TArgs): Promise<TResult> =>
 			sessionWriteQueue.enqueue('sessions', () => handler(...args));
+
+	const confirmQueueItem: ConfirmQueueItem = (input) => {
+		// Pin the complete request before waiting behind any pending save. No
+		// caller mutation can retarget the proof while flush/readback is in flight.
+		const expected = canonicalJson(input.item);
+		const request: QueueItemReceiptRequest = { ...input, item: JSON.parse(expected) };
+		return sessionWriteQueue.enqueue('sessions', async (): Promise<QueueItemReceipt> => {
+			if (
+				!request.agentId ||
+				!request.tabId ||
+				!request.itemId ||
+				!request.pendingAdmissionId ||
+				request.item.id !== request.itemId ||
+				request.item.tabId !== request.tabId ||
+				request.item.pendingAdmissionId !== request.pendingAdmissionId ||
+				(request.item.type !== 'message' && request.item.type !== 'command')
+			)
+				return { durable: false, reason: 'invalid-request' };
+
+			// This is the SAME queue as setMany/setAll. Keep its lock through the
+			// flush and authoritative readback; a snapshot from before flush is not
+			// evidence. Errors reject and can never be mistaken for durable=true.
+			await flushSessionWrites();
+			let disk: SessionsData;
+			try {
+				disk = JSON.parse(await fs.readFile(sessionsStore.path, 'utf-8'));
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code === 'ENOENT')
+					return { durable: false, reason: 'store-unavailable' };
+				throw error;
+			}
+			// Both disk and the live cache must agree. A different main-process
+			// mutator during the asynchronous read must not yield stale evidence.
+			for (const sessions of [disk.sessions, sessionsStore.get('sessions', [])]) {
+				const session = sessions?.find((s) => s.id === request.agentId);
+				if (!session) return { durable: false, reason: 'session-missing' };
+				if (!session.aiTabs?.some((tab: { id: string }) => tab.id === request.tabId))
+					return { durable: false, reason: 'tab-missing' };
+				const items = session.executionQueue?.filter(
+					(item: { id: string }) => item.id === request.itemId
+				);
+				if (!items?.length) return { durable: false, reason: 'item-missing' };
+				if (items.length !== 1 || canonicalJson(items[0]) !== expected)
+					return { durable: false, reason: 'item-changed' };
+			}
+			return { durable: true, request };
+		});
+	};
+
+	/**
+	 * Cancel pending admissions when their queue row or owning tab disappears. Returns the rows
+	 * cancelled, as `agentId/itemId`, so a refused save does not restore a row it can no longer release.
+	 */
+	const noteQueueRemovals = (previous: StoredSession[], next: StoredSession[]): Set<string> => {
+		const cancelled = new Set<string>();
+		for (const agent of previous) {
+			const current = next.find((s) => s.id === agent.id);
+			for (const item of agent.executionQueue ?? []) {
+				if (
+					item.pendingAdmissionId &&
+					(!current?.aiTabs?.some((tab: { id: string }) => tab.id === item.tabId) ||
+						!current?.executionQueue?.some((row: { id: string }) => row.id === item.id))
+				) {
+					cancelled.add(`${agent.id}/${item.id}`);
+					if (deps.cancelQueueItem)
+						deps.cancelQueueItem(agent.id, item.tabId, item.pendingAdmissionId);
+					else
+						cancelPianolaQueueItem(
+							pianolaStore,
+							getDispatchCallbackRegistry(),
+							agent.id,
+							item.tabId,
+							item.pendingAdmissionId
+						);
+				}
+			}
+		}
+		return cancelled;
+	};
+
+	const releaseQueueItem: ReleaseQueueItem = (input, commit) => {
+		const expected = canonicalJson(input.item);
+		const request = JSON.parse(canonicalJson(input)) as Parameters<ReleaseQueueItem>[0];
+		return sessionWriteQueue.enqueue('sessions', async () => {
+			/** Revalidate tab identity, queue order and exact held intent before release and commit. */
+			const assertRows = (sessions: StoredSession[], releasedGeneration?: string) => {
+				const session = sessions?.find((s) => s.id === request.agentId);
+				const tab = session?.aiTabs?.find((t: { id: string }) => t.id === request.tabId);
+				const rows = session?.executionQueue ?? [];
+				const item = rows.find((r: { id: string }) => r.id === request.itemId);
+				const held = releasedGeneration
+					? { ...request.item, admissionRelease: { generation: releasedGeneration } }
+					: request.item;
+				if (
+					!session ||
+					!tab ||
+					tab.createdAt !== request.tabIdentity.createdAt ||
+					tab.agentSessionId !== request.tabIdentity.agentSessionId ||
+					!item ||
+					request.item.id !== request.itemId ||
+					request.item.tabId !== request.tabId ||
+					request.item.pendingAdmissionId !== request.pendingAdmissionId ||
+					!request.pendingAdmissionId ||
+					item.paused ||
+					session.agentErrorPaused ||
+					rows.filter((r: { id: string }) => r.id === request.itemId).length !== 1 ||
+					rows
+						.slice(0, rows.indexOf(item))
+						.some(
+							(r: {
+								tabId?: string;
+								paused?: boolean;
+								pendingAdmissionId?: string;
+								awaitingConsult?: unknown;
+								waitingForConnection?: boolean;
+							}) =>
+								r.waitingForConnection ||
+								(r.pendingAdmissionId || r.awaitingConsult ? r.tabId === request.tabId : !r.paused)
+						) ||
+					canonicalJson({ ...item, paused: undefined }) !==
+						canonicalJson({ ...held, paused: undefined })
+				)
+					throw new Error('DispatchQueueChangedOrPaused');
+			};
+			if (canonicalJson(request.item) !== expected) throw new Error('DispatchIntentMismatch');
+			assertRows(sessionsStore.get('sessions', []));
+			await flushSessionWrites();
+			const disk = JSON.parse(await fs.readFile(sessionsStore.path, 'utf-8')) as SessionsData;
+			assertRows(disk.sessions);
+			const guard = () => assertRows(sessionsStore.get('sessions', []));
+			guard();
+			// No await between final read, journal intent and cache mutation.
+			const release = commit(guard);
+			guard();
+			const sessions = sessionsStore.get('sessions', []).map((session) =>
+				session.id !== request.agentId
+					? session
+					: {
+							...session,
+							executionQueue: session.executionQueue.map((item: { id: string }) =>
+								item.id !== request.itemId
+									? item
+									: {
+											...item,
+											admissionRelease: { generation: release.generation },
+										}
+							),
+						}
+			);
+			sessionsStore.set('sessions', sessions);
+			await flushSessionWrites();
+			const releasedDisk = JSON.parse(
+				await fs.readFile(sessionsStore.path, 'utf-8')
+			) as SessionsData;
+			assertRows(releasedDisk.sessions, release.generation);
+			const releasedGuard = () => {
+				assertRows(sessionsStore.get('sessions', []), release.generation);
+				release.guard();
+			};
+			releasedGuard();
+			return { generation: release.generation, guard: releasedGuard };
+		});
+	};
 
 	// Ids closed by a client, newest last. Read by every write path to refuse a
 	// stale peer flush that would resurrect a closed agent (see
@@ -262,6 +549,23 @@ export function registerPersistenceHandlers(
 			});
 			return false;
 		});
+	};
+
+	/**
+	 * A write's observed baselines by id, with images relocated like the write.
+	 *
+	 * The renderer keeps a pasted image as a data URL in memory while disk holds
+	 * its `maestro-image://` ref. Left as-is, a baseline never equals the stored
+	 * value, so the three-way merge reads every image field as a peer's edit and
+	 * keeps the stored copy: a sent image stayed staged on disk and came back in
+	 * the composer on reload. The store is content-addressed, so relocation maps
+	 * the same bytes to the same ref the write and the stored tree carry.
+	 */
+	const observedBaselineMap = async (
+		baselines: StoredSession[]
+	): Promise<Map<string, StoredSession>> => {
+		const { sessions } = await relocateSessionImages(baselines);
+		return new Map(sessions.map((session) => [session.id, session]));
 	};
 
 	// PERF: coalesce activeSessionId disk writes.
@@ -356,26 +660,50 @@ export function registerPersistenceHandlers(
 
 	// Settings management
 	ipcMain.handle('settings:get', async (_, key: string) => {
-		const value = settingsStore.get(key);
+		// The two Federation switches read as the gate reads them (off until the default-off
+		// migration ran), so no window acts on a hosting value the gate does not.
+		const value = isHostingSwitchKey(key)
+			? readHostingSwitches(settingsStore)[key]
+			: settingsStore.get(key);
 		logger.debug(`Settings read: ${key}`, 'Settings', { key, value });
 		return value;
 	});
 
+	ipcMain.handle('settings:mediaStatus', async () =>
+		getMediaToolStatus(await resolveMediaRuntime(settingsStore.get('mediaModelDirectory')))
+	);
+
 	ipcMain.handle('settings:set', async (event, key: string, value: any) => {
+		if (key.startsWith('mediaModelDirectory.')) return false;
+		if (key === 'mediaModelDirectory') {
+			try {
+				value = await resolveMediaModelDirectory(value);
+			} catch {
+				return false;
+			}
+		}
 		// `usageStats` holds lifetime high-water marks, so a write may only ever
 		// raise them. Enforcing that here - against the value on disk rather than
 		// against any caller's in-memory copy - is what makes the invariant hold
 		// no matter who writes: a renderer that has not finished hydrating (its
 		// copy is still zeroed), a second window with a staler copy, or the web
 		// client. See src/shared/usagePeaks.ts for the incidents this prevents.
+		// `autoRunStats` (Conductor time, runs, badges) is the same shape of
+		// invariant and was lost the same way - see src/shared/autoRunStatsMerge.ts.
 		const toPersist =
 			key === 'usageStats'
 				? mergeUsagePeaks(
 						settingsStore.get('usageStats') as Partial<UsagePeaks> | undefined,
 						value as Partial<UsagePeaks>
 					)
-				: value;
+				: key === 'autoRunStats'
+					? mergeAutoRunStats(settingsStore.get('autoRunStats'), value)
+					: value;
 		try {
+			// A switch written before the default-off migration ran (it failed to write at launch)
+			// runs it first, so this write is the opt-in it means and the other switch's old `true`
+			// does not come back with it.
+			if (isHostingSwitchKey(key)) migrateFederationHostingDefaultOff(settingsStore);
 			settingsStore.set(key, toPersist);
 		} catch (err) {
 			// ENOSPC / ENFILE errors are transient disk issues - log and return false
@@ -444,12 +772,18 @@ export function registerPersistenceHandlers(
 	});
 
 	ipcMain.handle('settings:getAll', async () => {
-		const settings = settingsStore.store;
+		// The Federation switches as the gate reads them; see `settings:get`.
+		const settings = withFederationHostingDefaultOff(settingsStore.store);
 		logger.debug('All settings retrieved', 'Settings', { count: Object.keys(settings).length });
 		return settings;
 	});
 
 	// Sessions persistence
+	// The orphan repair runs on the first load of this process only, before any
+	// renderer holds state. A later load (a reload, a second window, a browser
+	// bootstrap) races renderers that are mid-write, where dropping a record is
+	// never safe.
+	let orphanRepairDone = false;
 	const loadStoredSessions = async (): Promise<StoredSession[]> => {
 		const sessions = sessionsStore.get('sessions', []);
 		// Heal legacy sessions files: relocate any images still stored inline as
@@ -462,12 +796,38 @@ export function registerPersistenceHandlers(
 		try {
 			const { sessions: relocated, relocated: imageCount } = await relocateSessionImages(sessions);
 			let toolOutputCount = 0;
+			// Closed-tab stacks written before they were stored as pointers (or by a
+			// raw write) carry whole transcripts and the legacy key. Bring them to
+			// the stored form the renderer projects, so its next change merges.
+			let closedTabCount = 0;
+			// Tabs with no slot in the strip are closes that did not fully apply
+			// (#2008). Restore would put each one back as a chip, so finish the
+			// close here. Their transcripts stay in their provider sessions.
+			let orphanedTabCount = 0;
+			// Agents written by a path that skipped the renderer's persistence prep
+			// carry their whole file-tree scan (45 MB across one user's agents).
+			let fileTreeCount = 0;
+			const repairOrphans = !orphanRepairDone;
+			orphanRepairDone = true;
 			const compacted = relocated.map((session) => {
-				const result = compactSessionToolOutputs(session);
+				const { session: repaired, dropped } = repairOrphans
+					? dropOrphanedTabs(session)
+					: { session, dropped: 0 };
+				orphanedTabCount += dropped;
+				const normalized = normalizeStoredClosedTabs(repaired);
+				if (normalized !== repaired) closedTabCount++;
+				const result = compactSessionToolOutputs(normalized);
 				toolOutputCount += result.compacted;
-				return result.session;
+				if (holdsFileTreeCache(result.session)) fileTreeCount++;
+				return withoutFileTreeCache(result.session);
 			});
-			if (imageCount > 0 || toolOutputCount > 0) {
+			if (
+				imageCount > 0 ||
+				toolOutputCount > 0 ||
+				closedTabCount > 0 ||
+				orphanedTabCount > 0 ||
+				fileTreeCount > 0
+			) {
 				sessionsStore.set('sessions', compacted);
 				if (imageCount > 0) {
 					logger.info(
@@ -477,7 +837,25 @@ export function registerPersistenceHandlers(
 				}
 				if (toolOutputCount > 0) {
 					logger.info(
-						`Compacted ${toolOutputCount} oversized tool result(s) in maestro-sessions.json`,
+						`Compacted ${toolOutputCount} oversized tool call(s) or transcript tail(s) in maestro-sessions.json`,
+						'Sessions'
+					);
+				}
+				if (closedTabCount > 0) {
+					logger.info(
+						`Normalized the closed-tab history of ${closedTabCount} agent(s) in maestro-sessions.json`,
+						'Sessions'
+					);
+				}
+				if (orphanedTabCount > 0) {
+					logger.info(
+						`Removed ${orphanedTabCount} closed tab(s) left without a tab-strip slot in maestro-sessions.json`,
+						'Sessions'
+					);
+				}
+				if (fileTreeCount > 0) {
+					logger.info(
+						`Dropped the stored file-tree scan of ${fileTreeCount} agent(s) from maestro-sessions.json`,
 						'Sessions'
 					);
 				}
@@ -493,18 +871,162 @@ export function registerPersistenceHandlers(
 		return sessions;
 	};
 	ipcMain.handle('sessions:getAll', loadStoredSessions);
-	ipcMain.handle('sessions:getBootstrap', async () =>
-		(await loadStoredSessions()).map(projectWebSession)
-	);
-	ipcMain.handle(
-		'sessions:getDeferredContent',
-		async (_, sessionId: string, tabId: string | null, includeCommands: boolean) =>
-			readDeferredContent(
-				sessionsStore.get('sessions', []).find((item) => item.id === sessionId),
+	const transcriptRequests = new Map<
+		string,
+		{ sessionId: string; tabId: string; resolve: (patch: SessionTranscriptPatch) => void }
+	>();
+	let nextTranscriptRequestId = 0;
+	const readOwningTranscript = (
+		sessionId: string,
+		tabId: string,
+		metadataOnly = false
+	): Promise<SessionTranscriptPatch> =>
+		new Promise((resolve, reject) => {
+			const requestId = `transcript-${++nextTranscriptRequestId}`;
+			const timeout = setTimeout(() => {
+				transcriptRequests.delete(requestId);
+				reject(new Error('Owning host renderer did not provide the current transcript'));
+			}, 5000);
+			transcriptRequests.set(requestId, {
 				sessionId,
 				tabId,
-				includeCommands
-			)
+				resolve: (logs) => {
+					clearTimeout(timeout);
+					transcriptRequests.delete(requestId);
+					resolve(logs);
+				},
+			});
+			for (const win of BrowserWindow.getAllWindows()) {
+				if (isWebContentsAvailable(win))
+					win.webContents.send('sessions:transcriptRequest', {
+						sessionId,
+						tabId,
+						requestId,
+						metadataOnly,
+					});
+			}
+		});
+	ipcMain.handle(
+		'sessions:publishTranscript',
+		(event, patch: SessionTranscriptPatch, requestId?: string) => {
+			if (isBridgeInvokeEvent(event) || senderWebContentsIdOf(event) === undefined) {
+				throw new Error('Only the owning host renderer can publish transcript identities');
+			}
+			if (requestId) {
+				const request = transcriptRequests.get(requestId);
+				if (
+					request &&
+					request.sessionId === patch.sessionId &&
+					request.tabId === (patch.tabId ?? '') &&
+					patch.snapshot
+				) {
+					request.resolve(patch);
+					return true;
+				}
+				// Request replies are private, including expired or mismatched replies.
+				return false;
+			}
+			const owner = deps.getWindowForSession?.(patch.sessionId);
+			let ownerCommitted = false;
+			if (
+				owner &&
+				isWebContentsAvailable(owner) &&
+				owner.webContents.id === senderWebContentsIdOf(event)
+			) {
+				const committed = nativeCurrentTurns.commit(patch);
+				ownerCommitted = committed !== undefined;
+				if (committed) broadcastBridgeEvent('sessions:transcriptCommitted', [committed]);
+			}
+			for (const win of BrowserWindow.getAllWindows()) {
+				if (isWebContentsAvailable(win) && win.webContents.id !== senderWebContentsIdOf(event)) {
+					win.webContents.send('sessions:transcriptSync', patch);
+				}
+			}
+			broadcastBridgeEvent('sessions:transcriptSync', [patch]);
+			return ownerCommitted;
+		}
+	);
+	ipcMain.handle('sessions:getBootstrap', async (event) => {
+		const sessions = (await loadStoredSessions()).map(projectWebSession);
+		if (!isBridgeInvokeEvent(event)) return sessions;
+		return Promise.all(
+			sessions.map(async (session) => {
+				const live = await readOwningTranscript(session.id, '', true).catch((error: unknown) => {
+					logger.warn('Owning transcript unavailable for bootstrap', 'Sessions', {
+						sessionId: session.id,
+						error: error instanceof Error ? error.message : String(error),
+					});
+					return undefined;
+				});
+				if (!live)
+					return {
+						...session,
+						deferredContent: { ...session.deferredContent, ownerUnavailable: true },
+					};
+				const storedTabs = new Map<string, Record<string, unknown>>();
+				for (const tab of session.aiTabs ?? []) storedTabs.set(tab.id, tab);
+				const inventory: Array<
+					Record<string, unknown> & { id: string; clearRuntimeFields?: string[] }
+				> = live.tabInventory ?? session.aiTabs ?? [];
+				const aiTabs = inventory.map(({ clearRuntimeFields, ...tab }) => {
+					const current: Record<string, unknown> = {
+						...storedTabs.get(tab.id),
+						...tab,
+						logs: [],
+						inputValue: '',
+						stagedImages: [],
+					};
+					for (const field of clearRuntimeFields ?? []) delete current[field];
+					return current;
+				});
+				const current = { ...session, ...live.runtime };
+				for (const field of live.clearRuntimeFields ?? []) delete current[field];
+				return {
+					...current,
+					aiTabs,
+					browserTabs: live.runtime?.browserTabs,
+					terminalTabs: live.runtime?.terminalTabs,
+					deferredContent: { ...session.deferredContent, tabIds: aiTabs.map((tab) => tab.id) },
+					// Keep requested runtime private and separate from persisted metadata.
+					// The browser applies it after restoration resets restart-only state.
+					transcriptSnapshots: [
+						{
+							sessionId: live.sessionId,
+							runtime: live.runtime,
+							clearRuntimeFields: live.clearRuntimeFields,
+						},
+					],
+				};
+			})
+		);
+	});
+	ipcMain.handle(
+		'sessions:getDeferredContent',
+		async (event, sessionId: string, tabId: string | null, includeCommands: boolean) => {
+			const stored = sessionsStore.get('sessions', []).find((item) => item.id === sessionId);
+			if (isBridgeInvokeEvent(event)) {
+				// A newly acknowledged tab can exist in the owner before its disk write.
+				const content = readDeferredContent(stored, sessionId, null, includeCommands);
+				const [tab, shell] = await Promise.all([
+					tabId ? readOwningTranscript(sessionId, tabId) : undefined,
+					includeCommands ? readOwningTranscript(sessionId, '') : undefined,
+				]);
+				return {
+					...content,
+					...(tab && { logs: tab.upserts }),
+					...(shell && { shellLogs: shell.upserts }),
+					transcriptSnapshots: [tab, shell]
+						.filter((patch) => patch !== undefined)
+						.map(({ sessionId, tabId, runtime, clearRuntimeFields }) => ({
+							sessionId,
+							tabId,
+							runtime,
+							clearRuntimeFields,
+						})),
+				};
+			}
+			return readDeferredContent(stored, sessionId, tabId, includeCommands);
+		}
 	);
 
 	// Resolve a `maestro-image://` reference (or passthrough data URL) back to a
@@ -522,7 +1044,9 @@ export function registerPersistenceHandlers(
 		return sessionsStore.get('activeSessionId', '');
 	});
 
-	ipcMain.handle('sessions:setActiveSessionId', async (_, id: string) => {
+	ipcMain.handle('sessions:setActiveSessionId', async (event, id: string) => {
+		// Browser navigation is client-local, never the host's persisted focus.
+		if (isBridgeInvokeEvent(event)) return;
 		// Coalesce rapid navigation into one disk write (see flushActiveSessionId).
 		pendingActiveSessionId = id;
 		if (activeSessionIdTimer) clearTimeout(activeSessionIdTimer);
@@ -557,160 +1081,261 @@ export function registerPersistenceHandlers(
 	 */
 	ipcMain.handle(
 		'sessions:setMany',
-		queueWrite(async (event, input: StoredSession[] = [], removeIds: string[] = []) => {
-			// Relocate any freshly-pasted inline images (data URLs) in the dirty
-			// sessions to the image store before they hit disk, so the sessions
-			// JSON only ever grows by lightweight refs.
-			const { sessions: relocatedUpdates } = await relocateSessionImages(input);
-			const previousSessions = sessionsStore.get('sessions', []);
-			const previousMap = new Map(previousSessions.map((s) => [s.id, s]));
-			// Drop any agent this write would resurrect: another client closed it
-			// moments ago and this flush was already in flight with a stale copy.
-			const updates = dropResurrections(relocatedUpdates, new Set(previousMap.keys()));
-			const removeSet = new Set(removeIds);
-			const updateMap = new Map(updates.map((s) => [s.id, s]));
+		queueWrite(
+			async (
+				event,
+				input: StoredSession[] = [],
+				removeIds: string[] = [],
+				baselines: StoredSession[] = []
+			) => {
+				const baselineMap = await observedBaselineMap(baselines);
+				const remote = isBridgeInvokeEvent(event);
+				// Relocate any freshly-pasted inline images (data URLs) in the dirty
+				// sessions to the image store before they hit disk, so the sessions
+				// JSON only ever grows by lightweight refs.
+				const { sessions: relocatedUpdates } = await relocateSessionImages(input);
+				const previousSessions = sessionsStore.get('sessions', []);
+				const previousMap = new Map(previousSessions.map((s) => [s.id, s]));
+				// Drop any agent this write would resurrect: another client closed it
+				// moments ago and this flush was already in flight with a stale copy.
+				const updates = dropResurrections(relocatedUpdates, new Set(previousMap.keys()));
+				const removeSet = new Set(removeIds);
+				const updateMap = new Map(updates.map((s) => [s.id, s]));
+				const touchedIds = new Set(updateMap.keys());
 
-			// Build merged array preserving the existing order. Apply updates and
-			// skip removals in a single pass, then append any new sessions whose
-			// ids weren't seen in the existing array.
-			const merged: StoredSession[] = [];
-			for (const prev of previousSessions) {
-				if (removeSet.has(prev.id)) continue;
-				const update = updateMap.get(prev.id);
-				if (update) {
-					merged.push(mergeDeferredSessionContent(update, prev));
-					updateMap.delete(prev.id);
-				} else {
-					merged.push(prev);
-				}
-			}
-			for (const newSession of updateMap.values()) {
-				if (removeSet.has(newSession.id)) continue;
-				merged.push(mergeDeferredSessionContent(newSession, undefined));
-			}
-			const sessionsToPersist = merged.map((session) => compactSessionToolOutputs(session).session);
-
-			// Lifecycle logging (parallel to setAll's debug logs)
-			for (const session of updates) {
-				if (!previousMap.has(session.id) && !removeSet.has(session.id)) {
-					logger.debug('Session created', 'Sessions', {
-						sessionId: session.id,
-						name: session.name,
-						toolType: session.toolType,
-						cwd: session.cwd,
-					});
-				}
-			}
-			for (const id of removeIds) {
-				const prev = previousMap.get(id);
-				if (prev) {
-					logger.debug('Session destroyed', 'Sessions', {
-						sessionId: prev.id,
-						name: prev.name,
-					});
-				}
-			}
-
-			const webServer = getWebServer();
-			if (webServer && webServer.getWebClientCount() > 0) {
-				for (const session of updates) {
-					if (removeSet.has(session.id)) continue;
-					const prev = previousMap.get(session.id);
-					if (prev) {
-						if (
-							prev.state !== session.state ||
-							prev.inputMode !== session.inputMode ||
-							prev.name !== session.name ||
-							prev.cwd !== session.cwd ||
-							cliActivityChanged(prev.cliActivity, session.cliActivity)
-						) {
-							webServer.broadcastSessionStateChange(session.id, session.state, {
-								name: session.name,
-								toolType: session.toolType,
-								inputMode: session.inputMode,
-								cwd: session.cwd,
-								cliActivity: session.cliActivity,
-							});
-						}
+				// Build merged array preserving the existing order. Apply updates and
+				// skip removals in a single pass, then append any new sessions whose
+				// ids weren't seen in the existing array.
+				const merged: StoredSession[] = [];
+				for (const prev of previousSessions) {
+					if (removeSet.has(prev.id)) continue;
+					const update = updateMap.get(prev.id);
+					if (update) {
+						if (remote && !baselineMap.has(prev.id))
+							throw new Error(
+								'Session save rejected: missing observed baseline. Reload the host view before saving.'
+							);
+						merged.push(
+							mergeSessionPersistenceChanges(
+								mergeDeferredSessionContent(update, prev),
+								prev,
+								baselineMap.get(prev.id),
+								remote,
+								false,
+								remote
+							)
+						);
+						updateMap.delete(prev.id);
 					} else {
-						webServer.broadcastSessionAdded({
-							id: session.id,
+						merged.push(prev);
+					}
+				}
+				for (const newSession of updateMap.values()) {
+					if (removeSet.has(newSession.id)) continue;
+					merged.push(
+						mergeSessionPersistenceChanges(
+							mergeDeferredSessionContent(newSession, undefined),
+							undefined,
+							undefined,
+							remote,
+							false,
+							remote
+						)
+					);
+				}
+				// Normalize after the merge, never before: a peer baseline can hold a
+				// stack in a form the stored side would not, and normalizing only one
+				// side would turn that into a conflict.
+				const sessionsToPersist = merged.map((session) =>
+					touchedIds.has(session.id)
+						? withoutFileTreeCache(
+								compactSessionToolOutputs(normalizeStoredClosedTabs(session)).session
+							)
+						: session
+				);
+
+				// Lifecycle logging (parallel to setAll's debug logs)
+				for (const session of updates) {
+					if (!previousMap.has(session.id) && !removeSet.has(session.id)) {
+						logger.debug('Session created', 'Sessions', {
+							sessionId: session.id,
 							name: session.name,
 							toolType: session.toolType,
-							state: session.state,
-							inputMode: session.inputMode,
 							cwd: session.cwd,
-							groupId: session.groupId || null,
-							groupName: session.groupName || null,
-							groupEmoji: session.groupEmoji || null,
-							parentSessionId: session.parentSessionId || null,
-							worktreeBranch: session.worktreeBranch || null,
 						});
 					}
 				}
 				for (const id of removeIds) {
-					if (previousMap.has(id)) {
-						webServer.broadcastSessionRemoved(id);
+					const prev = previousMap.get(id);
+					if (prev) {
+						logger.debug('Session destroyed', 'Sessions', {
+							sessionId: prev.id,
+							name: prev.name,
+						});
 					}
 				}
-			}
 
-			try {
-				await backupSessionsBeforeWipe(previousSessions, sessionsToPersist, sessionsStore.path);
-				sessionsStore.set('sessions', sessionsToPersist);
-				// Preserve the renderer acknowledgement contract: true means this
-				// revision reached disk, not merely the in-memory cache.
-				await flushSessionWrites();
-			} catch (err) {
-				const code = (err as NodeJS.ErrnoException).code;
-				// Recoverable filesystem errors - the next debounced flush will
-				// retry when conditions improve. Log warn and return false so
-				// the renderer's flush path can mark the write as unconfirmed.
-				if (code === 'ENOSPC' || code === 'ENFILE' || code === 'EMFILE') {
-					logger.warn(`Failed to persist sessions (setMany): ${code}`, 'Sessions');
-					return false;
+				const webServer = getWebServer();
+				if (webServer && webServer.getWebClientCount() > 0) {
+					for (const session of sessionsToPersist) {
+						if (!touchedIds.has(session.id)) continue;
+						const prev = previousMap.get(session.id);
+						if (prev) {
+							if (
+								prev.state !== session.state ||
+								prev.inputMode !== session.inputMode ||
+								prev.name !== session.name ||
+								prev.cwd !== session.cwd ||
+								cliActivityChanged(prev.cliActivity, session.cliActivity)
+							) {
+								webServer.broadcastSessionStateChange(session.id, session.state, {
+									name: session.name,
+									toolType: session.toolType,
+									inputMode: session.inputMode,
+									cwd: session.cwd,
+									cliActivity: session.cliActivity,
+								});
+							}
+						} else {
+							webServer.broadcastSessionAdded({
+								id: session.id,
+								name: session.name,
+								toolType: session.toolType,
+								state: session.state,
+								inputMode: session.inputMode,
+								cwd: session.cwd,
+								groupId: session.groupId || null,
+								groupName: session.groupName || null,
+								groupEmoji: session.groupEmoji || null,
+								parentSessionId: session.parentSessionId || null,
+								worktreeBranch: session.worktreeBranch || null,
+							});
+						}
+					}
+					for (const id of removeIds) {
+						if (previousMap.has(id)) {
+							webServer.broadcastSessionRemoved(id);
+						}
+					}
 				}
-				// Anything else is unexpected - log error and rethrow so
-				// withIpcErrorLogging surfaces it to Sentry. Per CLAUDE.md
-				// §"Error Handling & Sentry", silent swallows hide bugs from
-				// production telemetry.
-				logger.error(
-					`Unexpected error persisting sessions (setMany): ${(err as Error).message}`,
-					'Sessions',
-					err
+
+				let storeChanged = false;
+				let cancelledRows = new Set<string>();
+				try {
+					await backupSessionsBeforeWipe(previousSessions, sessionsToPersist, sessionsStore.path);
+					const persistedBefore = sessionsStore.get('sessions', []);
+					cancelledRows = noteQueueRemovals(persistedBefore, sessionsToPersist);
+					sessionsStore.set('sessions', sessionsToPersist);
+					storeChanged = true;
+					broadcastDesktopQueueChanges(getWebServer(), persistedBefore, sessionsToPersist);
+					// Preserve the renderer acknowledgement contract: true means this
+					// revision reached disk, not merely the in-memory cache.
+					await flushSessionWrites();
+				} catch (err) {
+					// A refused save leaves the store as it was: false (or a throw) tells the
+					// caller this revision is not written, so a later save must not write it
+					// either. A Move Back whose restore was refused releases the host's held
+					// messages; the record must not reach disk home afterwards (#2199).
+					if (storeChanged) {
+						const refused = sessionsStore.get('sessions', []);
+						// A row whose admission this save cancelled stays removed: its hold can no
+						// longer be released, so restoring it would leave it stuck (#2203).
+						const restored = undoRefusedSessionsSave(
+							refused,
+							previousSessions,
+							sessionsToPersist,
+							touchedIds
+						).map((session) =>
+							session.executionQueue?.some((row: { id: string }) =>
+								cancelledRows.has(`${session.id}/${row.id}`)
+							)
+								? {
+										...session,
+										executionQueue: session.executionQueue.filter(
+											(row: { id: string }) => !cancelledRows.has(`${session.id}/${row.id}`)
+										),
+									}
+								: session
+						);
+						sessionsStore.set('sessions', restored);
+						// The queue frames this save sent are taken back too.
+						broadcastDesktopQueueChanges(getWebServer(), refused, restored);
+					}
+					const code = (err as NodeJS.ErrnoException).code;
+					// Recoverable filesystem errors - the renderer still holds its
+					// changes and saves them again. Log warn and return false so
+					// the renderer's flush path can mark the write as unconfirmed.
+					if (code === 'ENOSPC' || code === 'ENFILE' || code === 'EMFILE') {
+						logger.warn(`Failed to persist sessions (setMany): ${code}`, 'Sessions');
+						return false;
+					}
+					// Anything else is unexpected - log error and rethrow so
+					// withIpcErrorLogging surfaces it to Sentry. Per CLAUDE.md
+					// §"Error Handling & Sentry", silent swallows hide bugs from
+					// production telemetry.
+					logger.error(
+						`Unexpected error persisting sessions (setMany): ${(err as Error).message}`,
+						'Sessions',
+						err
+					);
+					throw err;
+				}
+
+				// Crash-report context (agent count + provider types); no-op unless changed.
+				noteSentryAgentInventory(sessionsToPersist);
+
+				// Tell the other clients (desktop windows + web-desktop) what entered and
+				// left, so an agent created or closed in one of them stops being
+				// invisible to - and resurrectable by - the rest.
+				const removedIds = removeIds.filter((id) => previousMap.has(id));
+				await onSessionsPersisted?.(
+					sessionsToPersist.filter((s) => !previousMap.has(s.id)),
+					sessionsToPersist,
+					removedIds
 				);
-				throw err;
-			}
+				rememberRemovedSessions(removedIds);
+				// A closed agent can never produce another turn, so drop whatever the
+				// spawn path noted about who was driving its tabs.
+				for (const id of removedIds) forgetAgentActors(id);
+				// The User Journey log belongs to the agent; it goes with it.
+				// Fire-and-forget: deleteJourney reports its own failures.
+				for (const id of removedIds) void deleteJourney(id);
+				const updatedSessions = sessionsToPersist.filter(
+					(session) =>
+						touchedIds.has(session.id) &&
+						previousMap.has(session.id) &&
+						JSON.stringify(session) !== JSON.stringify(previousMap.get(session.id))
+				);
+				broadcastSessionLifecycle(senderWebContentsIdOf(event), {
+					added: sessionsToPersist.filter((s) => !previousMap.has(s.id) && !removeSet.has(s.id)),
+					removedIds,
+					...(updatedSessions.length > 0 && {
+						updated: updatedSessions,
+						baselines: previousSessions.filter((session) =>
+							updatedSessions.some((update) => update.id === session.id)
+						),
+					}),
+				});
 
-			// Tell the other clients (desktop windows + web-desktop) what entered and
-			// left, so an agent created or closed in one of them stops being
-			// invisible to - and resurrectable by - the rest.
-			const removedIds = removeIds.filter((id) => previousMap.has(id));
-			rememberRemovedSessions(removedIds);
-			// A closed agent can never produce another turn, so drop whatever the
-			// spawn path noted about who was driving its tabs.
-			for (const id of removedIds) forgetAgentActors(id);
-			broadcastSessionLifecycle(senderWebContentsIdOf(event), {
-				added: sessionsToPersist.filter((s) => !previousMap.has(s.id) && !removeSet.has(s.id)),
-				removedIds,
-			});
-
-			// Surface metadata-only lifecycle events to subscribed plugins
-			// (events:subscribe). Re-authorized per delivery against live grants.
-			if (emitPluginEvent) {
-				const at = new Date().toISOString();
-				for (const event of buildSessionLifecycleEvents(previousMap, sessionsToPersist, at)) {
-					emitPluginEvent(event);
+				// Surface metadata-only lifecycle events to subscribed plugins
+				// (events:subscribe). Re-authorized per delivery against live grants.
+				if (emitPluginEvent) {
+					const at = new Date().toISOString();
+					for (const event of buildSessionLifecycleEvents(previousMap, sessionsToPersist, at)) {
+						emitPluginEvent(event);
+					}
 				}
-			}
 
-			return true;
-		})
+				return true;
+			}
+		)
 	);
 
 	ipcMain.handle(
 		'sessions:setAll',
-		queueWrite(async (event, input: StoredSession[]) => {
+		queueWrite(async (event, input: StoredSession[], baselines: StoredSession[] = []) => {
+			const baselineMap = await observedBaselineMap(baselines);
+			const remote = isBridgeInvokeEvent(event);
 			// Relocate inline images (data URLs) out of the sessions before they hit
 			// disk. setAll is the bootstrap/first-flush path, so this also migrates a
 			// legacy in-memory sessions tree the first time it is persisted.
@@ -721,6 +1346,16 @@ export function registerPersistenceHandlers(
 			// Same resurrection guard as setMany: a client that loaded before another
 			// closed an agent still carries it, and this path would write it back.
 			const sessions = dropResurrections(relocatedSessions, new Set(previousSessionMap.keys()));
+			if (
+				remote &&
+				sessions.some(
+					(session) => previousSessionMap.has(session.id) && !baselineMap.has(session.id)
+				)
+			) {
+				throw new Error(
+					'Session save rejected: missing observed baseline. Reload the host view before saving.'
+				);
+			}
 			const incomingIds = new Set(sessions.map((s) => s.id));
 			// setAll is a client's opening snapshot, so an omitted id means the client
 			// never saw that agent. Only setMany's explicit removeIds may delete one.
@@ -729,11 +1364,23 @@ export function registerPersistenceHandlers(
 					sessions.push(previousSession);
 				}
 			}
-			const sessionsToPersist = sessions.map(
-				(session) =>
-					compactSessionToolOutputs(
-						mergeDeferredSessionContent(session, previousSessionMap.get(session.id))
-					).session
+			const sessionsToPersist = sessions.map((session) =>
+				incomingIds.has(session.id)
+					? withoutFileTreeCache(
+							compactSessionToolOutputs(
+								normalizeStoredClosedTabs(
+									mergeSessionPersistenceChanges(
+										mergeDeferredSessionContent(session, previousSessionMap.get(session.id)),
+										previousSessionMap.get(session.id),
+										baselineMap.get(session.id),
+										remote,
+										false,
+										remote
+									)
+								)
+							).session
+						)
+					: session
 			);
 
 			// Log session lifecycle events at DEBUG level
@@ -793,7 +1440,10 @@ export function registerPersistenceHandlers(
 			}
 
 			try {
+				const persistedBefore = sessionsStore.get('sessions', []);
+				noteQueueRemovals(persistedBefore, sessionsToPersist);
 				sessionsStore.set('sessions', sessionsToPersist);
+				broadcastDesktopQueueChanges(getWebServer(), persistedBefore, sessionsToPersist);
 				await flushSessionWrites();
 			} catch (err) {
 				// ENOSPC, ENFILE, or JSON serialization failures are recoverable -
@@ -804,15 +1454,32 @@ export function registerPersistenceHandlers(
 				return false;
 			}
 
+			// Crash-report context (agent count + provider types); no-op unless changed.
+			noteSentryAgentInventory(sessionsToPersist);
+
+			// Opening snapshots may add/update observed agents but never infer a
+			// deletion from an omitted id. Explicit removes arrive through setMany.
+			const updatedSessions = sessionsToPersist.filter(
+				(session) =>
+					incomingIds.has(session.id) &&
+					previousSessionMap.has(session.id) &&
+					JSON.stringify(session) !== JSON.stringify(previousSessionMap.get(session.id))
+			);
 			// Tell the other clients about agents this bootstrap flush introduced.
-			// Only ADDITIONS travel from here: setAll is a client's opening statement
-			// of its own tree, made before it can have heard about anything a peer
-			// created since it loaded, so treating an absent id as a close would let
-			// one client's stale snapshot delete another's live agents. Real closes
-			// arrive as explicit `removeIds` through setMany.
+			await onSessionsPersisted?.(
+				sessionsToPersist.filter((s) => !previousSessionMap.has(s.id)),
+				sessionsToPersist,
+				[]
+			);
 			broadcastSessionLifecycle(senderWebContentsIdOf(event), {
 				added: sessionsToPersist.filter((s) => !previousSessionMap.has(s.id)),
 				removedIds: [],
+				...(updatedSessions.length > 0 && {
+					updated: updatedSessions,
+					baselines: previousSessions.filter((session) =>
+						updatedSessions.some((update) => update.id === session.id)
+					),
+				}),
 			});
 
 			// Surface metadata-only lifecycle events to subscribed plugins
@@ -833,35 +1500,31 @@ export function registerPersistenceHandlers(
 	);
 
 	// Groups persistence
-	ipcMain.handle('groups:getAll', async () => {
-		return groupsStore.get('groups', []);
-	});
+	ipcMain.handle('groups:getAll', () =>
+		sessionWriteQueue.enqueue('groups', async () => groupsStore.get('groups', []))
+	);
 
-	ipcMain.handle('groups:setAll', async (_, groups: Group[]) => {
-		try {
-			// Back the registry up before letting an empty one replace it.
-			//
-			// Emptying the group registry is unrecoverable: the group rows carry the
-			// names, emoji and collapsed state, and nothing else on disk holds a
-			// second copy. Agents keep their `groupId`, so the ids survive and point
-			// at rows that no longer exist. A single bad write costs the user every
-			// group they have.
-			//
-			// Deleting the last group is a legitimate thing to do, so this does not
-			// refuse the write - it keeps a copy first, which turns a permanent loss
-			// into a recoverable one. It sits here rather than in the renderer on
-			// purpose: the CLI (`remove-group`) and the web bridge reach the store
-			// through this same handler, so guarding at one caller would not cover
-			// the others.
-			await backupGroupsBeforeWipe(groupsStore, groups);
-			groupsStore.set('groups', groups);
-		} catch (err) {
-			const code = (err as NodeJS.ErrnoException).code;
-			logger.warn(`Failed to persist groups: ${code || (err as Error).message}`, 'Groups');
-			return false;
-		}
-		return true;
-	});
+	ipcMain.handle('groups:setAll', (_event, groups: Group[], baseline: Group[]) =>
+		sessionWriteQueue.enqueue('groups', async () => {
+			try {
+				if (!Array.isArray(groups) || !Array.isArray(baseline)) {
+					throw new Error('Group persistence requires an observed baseline');
+				}
+				const merged = mergeGroupPersistenceChanges(
+					groupsStore.get('groups', []),
+					groups,
+					baseline
+				);
+				await backupGroupsBeforeWipe(groupsStore, merged);
+				groupsStore.set('groups', merged);
+				return true;
+			} catch (err) {
+				const code = (err as NodeJS.ErrnoException).code;
+				logger.warn(`Failed to persist groups: ${code || (err as Error).message}`, 'Groups');
+				return false;
+			}
+		})
+	);
 
 	// CLI activity (for detecting when CLI is running playbooks)
 	ipcMain.handle('cli:getActivity', async () => {
@@ -876,5 +1539,5 @@ export function registerPersistenceHandlers(
 		}
 	});
 
-	return { noteSessionActivated };
+	return { noteSessionActivated, confirmQueueItem, releaseQueueItem };
 }

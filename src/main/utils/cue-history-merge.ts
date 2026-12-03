@@ -20,7 +20,8 @@
  */
 
 import type { CueHistoryGroup, HistoryEntry } from '../../shared/types';
-import { sortEntriesByTimestamp } from '../../shared/history';
+import { mergeEntriesById } from '../../shared/history';
+import { readLiftedTo } from '../../shared/maestro-lib/agents/lift-pointer';
 import { logger } from './logger';
 import { captureException } from './sentry';
 import type {
@@ -135,6 +136,47 @@ export function readCueEntries(
 		}
 	}
 	return entries;
+}
+
+/**
+ * The local records a Federation host now runs as `agentId` on `peerId` (their `liftedTo`). Cue
+ * runs a hosted agent's subscriptions start still run on this machine, so `cue_events` holds them
+ * under the local record's id, not the host's.
+ */
+export function hostedCueScopeAgents(
+	records: Array<Record<string, unknown>>,
+	peerId: string,
+	agentId: string
+): CueScopeAgent[] {
+	const agents: CueScopeAgent[] = [];
+	for (const record of records) {
+		const id = sessionField(record, 'id');
+		const pointer = readLiftedTo(record?.liftedTo);
+		if (id && pointer?.peer === peerId && pointer.agentId === agentId) {
+			agents.push(cueScopeAgentFromRecord(id, record));
+		}
+	}
+	return agents;
+}
+
+/**
+ * A hosted agent's History, as its panel lists it: the host's entries plus this machine's Cue
+ * runs of the agent, the same rows `history:getAllPaginated` folds into a local agent's list (a
+ * host serves no Cue runs). `groupCue` collapses them per trigger, as the local read does. The
+ * graph and the bar jump read the runs ungrouped, as the local graph and offset do.
+ */
+export function withHostedCueRuns(
+	hostEntries: HistoryEntry[],
+	queries: { entries?: CueHistoryEntriesQuery; groups?: CueHistoryGroupsQuery },
+	agents: CueScopeAgent[],
+	options: { groupCue?: boolean; since?: number } = {}
+): HistoryEntry[] {
+	if (agents.length === 0) return hostEntries;
+	const read = { since: options.since };
+	const cueEntries = options.groupCue
+		? readCueGroupedEntries(queries.groups, agents, read)
+		: readCueEntries(queries.entries, agents, read);
+	return mergeEntriesById(hostEntries, cueEntries);
 }
 
 /**
@@ -428,19 +470,8 @@ function consumeNearest(bucket: JsonlCueRef[] | undefined, finishedAt: number): 
 }
 
 /**
- * Append `incoming` to `base`, skipping ids already present, and sort
- * newest-first. The same merge the shared-history overlay uses, shared so the
- * Cue rows join the list exactly the way foreign-host entries do.
+ * Append `incoming` to `base`, skipping ids already present, and sort newest-first. Defined with
+ * the other History list helpers in `src/shared/history.ts` (a headless host merges with it too),
+ * re-exported here so the Cue rows join the list exactly the way foreign-host entries do.
  */
-export function mergeEntriesById(base: HistoryEntry[], incoming: HistoryEntry[]): HistoryEntry[] {
-	if (incoming.length === 0) return base;
-
-	const seenIds = new Set(base.map((entry) => entry.id));
-	const merged = [...base];
-	for (const entry of incoming) {
-		if (seenIds.has(entry.id)) continue;
-		seenIds.add(entry.id);
-		merged.push(entry);
-	}
-	return sortEntriesByTimestamp(merged);
-}
+export { mergeEntriesById };

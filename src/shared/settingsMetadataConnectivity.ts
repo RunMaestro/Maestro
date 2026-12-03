@@ -35,6 +35,52 @@ export const CONNECTIVITY_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 		default: 20,
 		category: 'notifications',
 	},
+	notificationCenterEnabled: {
+		description:
+			'Keep every toast in the notification center inbox, with a bell in the Left Bar header. Off records nothing and hides the bell. Every toast also goes to the System Log Viewer either way, filterable to Toast only.',
+		type: 'boolean',
+		default: false,
+		category: 'notifications',
+	},
+	toastDurationBeforeOff: {
+		description:
+			'Toast duration in effect before toasts were last switched off from the bell popover or command palette; restored when they are switched back on.',
+		type: 'number',
+		default: 20,
+		category: 'internal',
+	},
+	notificationCenterLarge: {
+		description: 'Use a wider, taller inbox while keeping it within the window.',
+		type: 'boolean',
+		default: false,
+		category: 'notifications',
+	},
+	notificationCenterDetails: {
+		description: 'Read full source names, titles, and messages inside the inbox.',
+		type: 'boolean',
+		default: false,
+		category: 'notifications',
+	},
+	notificationCenterKeyboardNavigation: {
+		description: 'Focus the inbox when it opens and navigate entries with arrow keys.',
+		type: 'boolean',
+		default: false,
+		category: 'notifications',
+	},
+	notificationHistoryQueuedReplies: {
+		description:
+			'Keep every completed queued reply in notification history. By default, only the final reply is recorded.',
+		type: 'boolean',
+		default: false,
+		category: 'notifications',
+	},
+	notificationHistoryAutoRunTasks: {
+		description:
+			'Keep each completed Auto Run task in notification history. By default, run outcomes, warnings, and errors are recorded.',
+		type: 'boolean',
+		default: false,
+		category: 'notifications',
+	},
 	idleNotificationEnabled: {
 		description:
 			'Run a custom command when all agents and Auto Runs finish and Maestro becomes idle.',
@@ -86,6 +132,13 @@ export const CONNECTIVITY_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 	},
 	crashReportingEnabled: {
 		description: 'Send anonymous crash reports to help improve Maestro (via Sentry).',
+		type: 'boolean',
+		default: true,
+		category: 'updates',
+	},
+	userJourneyEnabled: {
+		description:
+			'Record the User Journey: the files you open, save, create, rename, or delete and the pages you browse inside Maestro, per agent, so agents can read them with `maestro-cli timeline` and `journey`. Metadata only, kept on this machine. Off stops recording; entries already recorded stay until they age out.',
 		type: 'boolean',
 		default: true,
 		category: 'updates',
@@ -151,6 +204,20 @@ export const CONNECTIVITY_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 	},
 	sshRemoteHonorGitignore: {
 		description: 'Honor .gitignore files when indexing files on SSH remotes.',
+		type: 'boolean',
+		default: false,
+		category: 'ssh',
+	},
+	federationHostedAgents: {
+		description:
+			'Hosted agents, off by default: on, Maestro connects to each SSH remote to find its Maestro host and runs hosted agents there; off, it opens no connection to a remote on its own.',
+		type: 'boolean',
+		default: false,
+		category: 'ssh',
+	},
+	federationAutoMove: {
+		description:
+			'Automatic hosting, off by default: on, Maestro installs, upgrades, and starts the Maestro host on a remote by itself and moves SSH agents onto it; off, it changes nothing on a remote unless you use Move to Host or Start Host.',
 		type: 'boolean',
 		default: false,
 		category: 'ssh',

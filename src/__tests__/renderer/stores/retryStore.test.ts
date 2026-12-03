@@ -28,13 +28,39 @@ import {
 	registerDispatchDepsProvider,
 	noteDirectDispatch,
 	replayAfterAuth,
+	stopRetriesForAgent,
+	resetPersistedSnapshotsForTests,
 	useRetryStore,
+	noteFailedTurnExited,
+	cancelContextCompaction,
+	cancelRecoveryForTab,
+	isAwaitingContextCompaction,
+	registerAgentErrorSurfacer,
+	outageCauseOf,
+	noteOutageCutReply,
 } from '../../../renderer/stores/retryStore';
-import { useSessionStore } from '../../../renderer/stores/sessionStore';
+import {
+	registerContextCompactionSpawner,
+	type HiddenTurnSpawner,
+} from '../../../renderer/services/contextCompaction';
+import { getContextCompactionBlocker } from '../../../shared/contextCompaction';
+import { logger } from '../../../renderer/utils/logger';
+import {
+	useSessionStore,
+	updateAiTab,
+	updateSessionWith,
+} from '../../../renderer/stores/sessionStore';
+import { settleTabThinkingState } from '../../../renderer/utils/tabHelpers';
 import { useNotificationStore } from '../../../renderer/stores/notificationStore';
 import { useAgentStore, type ProcessQueuedItemDeps } from '../../../renderer/stores/agentStore';
-import { availabilityDelayMs, RESET_TIME_BUFFER_MS } from '../../../shared/retryClassification';
-import { createMockSession } from '../../helpers/mockSession';
+import {
+	availabilityDelayMs,
+	AVAILABILITY_MAX_DELAY_MS,
+	RESET_TIME_BUFFER_MS,
+	TOKEN_EXHAUSTION_POLL_STEPS_MS,
+} from '../../../shared/retryClassification';
+import { AGENT_MODES, createMockSession, createModeSession } from '../../helpers/mockSession';
+import { getSessionSshRemoteId } from '../../../renderer/utils/sessionHelpers';
 import { createMockAITab } from '../../helpers/mockTab';
 import type { AgentError } from '../../../renderer/types';
 
@@ -48,6 +74,9 @@ const deps: ProcessQueuedItemDeps = {
 } as unknown as ProcessQueuedItemDeps;
 
 let processQueuedItem: ReturnType<typeof vi.fn>;
+
+/** A retry resend passes its deps plus the Stop check `fireRetry` adds. */
+const withCancelCheck = (d: object) => ({ ...d, isCancelled: expect.any(Function) });
 
 /** Build an AgentError-shaped object with sensible recoverable defaults. */
 function err(partial: Partial<AgentError> & { message: string }): AgentError {
@@ -108,6 +137,30 @@ afterEach(() => {
 	registerDispatchDepsProvider(null);
 });
 
+// A dispatch callback armed on a tab must wait for Agent Resilience's resend
+// rather than report the first refusal, so main hears every change to whether a
+// tab's failed turn is being held.
+describe('retry state reaches main for dispatch callbacks', () => {
+	it('reports pending when a retry is scheduled and not pending once it is cancelled', () => {
+		const notifyAiTabRetryState = vi.fn();
+		const maestro = (window as unknown as { maestro: Record<string, unknown> }).maestro;
+		const previousTabs = maestro.tabs;
+		maestro.tabs = { ...(previousTabs as object), notifyAiTabRetryState };
+		try {
+			setupSession('s1', 't1');
+			seedSnapshot('s1', 't1');
+
+			expect(scheduleRetryForError('s1', 't1', quota())).toBe(true);
+			expect(notifyAiTabRetryState).toHaveBeenLastCalledWith('s1', 't1', true);
+
+			cancelRetry('s1', 't1');
+			expect(notifyAiTabRetryState).toHaveBeenLastCalledWith('s1', 't1', false);
+		} finally {
+			maestro.tabs = previousTabs;
+		}
+	});
+});
+
 describe('scheduleRetryForError - classification gating', () => {
 	it('schedules an availability retry when resilience is on and a snapshot exists', () => {
 		setupSession('s1', 't1');
@@ -164,6 +217,124 @@ describe('scheduleRetryForError - classification gating', () => {
 	});
 });
 
+describe('scheduleRetryForError - what the outage card names (R6)', () => {
+	/** The error a turn gets when its link is down: ssh to the remote, or the hosted agent's host. */
+	const linkDown = (remoteId: string) =>
+		err({
+			type: 'network_error',
+			message: 'SSH connection failed: Connection refused',
+			sshRemoteId: remoteId,
+		});
+
+	it.each(AGENT_MODES)('names a provider overload as the provider, in %s mode', (mode) => {
+		useSessionStore.setState({
+			sessions: [
+				createModeSession(mode, {
+					id: 'm1',
+					aiTabs: [createMockAITab({ id: 't1' })],
+					activeTabId: 't1',
+				}),
+			],
+		} as any);
+		seedSnapshot('m1', 't1');
+		expect(scheduleRetryForError('m1', 't1', overload())).toBe(true);
+		const outage = getOutage(getRetryEntry('m1', 't1')!.outageId);
+		expect(outage?.strategy).toBe('availability');
+		expect(outage?.cause).toBeUndefined();
+	});
+
+	it.each(['ssh', 'hosted'] as const)(
+		'names a link that was down as the connection, never an overload, in %s mode',
+		(mode) => {
+			const session = createModeSession(mode, {
+				id: 'm2',
+				aiTabs: [createMockAITab({ id: 't1' })],
+				activeTabId: 't1',
+			});
+			useSessionStore.setState({ sessions: [session] } as any);
+			seedSnapshot('m2', 't1');
+			const remoteId = getSessionSshRemoteId(session)!;
+			const error =
+				mode === 'hosted'
+					? { ...linkDown(remoteId), source: 'host-link' as const }
+					: linkDown(remoteId);
+			expect(scheduleRetryForError('m2', 't1', error)).toBe(true);
+			const outage = getOutage(getRetryEntry('m2', 't1')!.outageId);
+			// Same backoff as an availability outage; only the words differ.
+			expect(outage?.strategy).toBe('availability');
+			expect(outage?.cause).toBe('connection');
+		}
+	);
+
+	// F-H6-3: a dropped link re-sends the kept message, so the card must say the text above it
+	// is the cut run when the turn had streamed part of its reply.
+	it.each([
+		['streamed reply text', [{ source: 'user' }, { source: 'stdout' }], true],
+		['streamed nothing yet', [{ source: 'user' }, { source: 'thinking' }], undefined],
+		['a reply from an earlier turn only', [{ source: 'stdout' }, { source: 'user' }], undefined],
+		// A steer the agent runs after this turn is written while this turn runs: the text above it
+		// is still this turn's (CodeRabbit on #2204).
+		[
+			'streamed reply text before a queued steer',
+			[
+				{ source: 'user' },
+				{ source: 'stdout' },
+				{ source: 'user', steered: true, steerState: 'queued' },
+			],
+			true,
+		],
+		[
+			'is a queued steer run after the earlier turn ended',
+			[
+				{ source: 'user' },
+				{ source: 'stdout', turnEnded: true },
+				{ source: 'user', steered: true, steerState: 'queued' },
+				{ source: 'thinking' },
+			],
+			undefined,
+		],
+	])('marks a connection outage as a cut reply when the turn %s', (_label, sources, expected) => {
+		const session = createModeSession('ssh', {
+			id: 'm3',
+			aiTabs: [createMockAITab({ id: 't1' })],
+			activeTabId: 't1',
+		});
+		useSessionStore.setState({ sessions: [session] } as any);
+		seedSnapshot('m3', 't1');
+		expect(scheduleRetryForError('m3', 't1', linkDown(getSessionSshRemoteId(session)!))).toBe(true);
+		const outageId = getRetryEntry('m3', 't1')!.outageId;
+		const logs = (sources as Array<Record<string, unknown>>).map((entry, i) => ({
+			id: `l${i}`,
+			timestamp: i,
+			text: 'x',
+			...entry,
+		}));
+		noteOutageCutReply(outageId, logs as any);
+		expect(getOutage(outageId)?.cutReply).toBe(expected);
+	});
+
+	it('never marks a provider outage as a cut reply', () => {
+		useSessionStore.setState({
+			sessions: [createMockSession({ id: 'm4', aiTabs: [createMockAITab({ id: 't1' })] })],
+		} as any);
+		seedSnapshot('m4', 't1');
+		expect(scheduleRetryForError('m4', 't1', overload())).toBe(true);
+		const outageId = getRetryEntry('m4', 't1')!.outageId;
+		noteOutageCutReply(outageId, [
+			{ id: 'u', timestamp: 0, source: 'user', text: 'go' },
+			{ id: 'a', timestamp: 1, source: 'stdout', text: 'partial' },
+		] as any);
+		expect(getOutage(outageId)?.cutReply).toBeUndefined();
+	});
+
+	it('keeps a provider network error with no link as the provider (a local agent)', () => {
+		expect(
+			outageCauseOf(err({ type: 'network_error', message: 'fetch failed: ECONNRESET' }))
+		).toBeUndefined();
+		expect(outageCauseOf(linkDown('r1'))).toBe('connection');
+	});
+});
+
 describe('scheduleRetryForError - backoff continuation', () => {
 	it('increments the attempt and lengthens the delay when re-scheduled', () => {
 		setupSession('s7', 't1');
@@ -193,10 +364,34 @@ describe('firing the retry', () => {
 		expect(processQueuedItem).toHaveBeenCalledWith(
 			's8',
 			expect.objectContaining({ id: 'item-1', tabId: 't1' }),
-			deps
+			withCancelCheck(deps)
 		);
 		// Flipped to in-flight before dispatch; stays there until the exit listener settles it.
 		expect(getRetryEntry('s8', 't1')?.status).toBe('in-flight');
+	});
+
+	// `processQueuedItem` marks nothing busy - its callers do - and the resend
+	// used to skip that half. The provider ran the turn while the tab read idle:
+	// no Thinking pill, no pulsing dot, and the failed attempt's last output on
+	// screen as if it were the answer.
+	it('marks the tab running before the resend, without a second user bubble', () => {
+		setupSession('s8b', 't1');
+		seedSnapshot('s8b', 't1');
+		scheduleRetryForError('s8b', 't1', overload());
+		let stateAtDispatch: { session?: string; tab?: string } = {};
+		processQueuedItem.mockImplementation(async () => {
+			const s = useSessionStore.getState().sessions.find((x) => x.id === 's8b');
+			stateAtDispatch = { session: s?.state, tab: s?.aiTabs[0].state };
+			return true;
+		});
+
+		retryNow('s8b', 't1');
+
+		expect(stateAtDispatch).toEqual({ session: 'busy', tab: 'busy' });
+		const session = useSessionStore.getState().sessions.find((x) => x.id === 's8b')!;
+		expect(session.busySource).toBe('ai');
+		expect(session.aiTabs[0].thinkingStartTime).toBe(NOW);
+		expect(session.aiTabs[0].logs.filter((l) => l.source === 'user')).toHaveLength(0);
 	});
 
 	it('retryNow cancels the timer and fires immediately', () => {
@@ -284,6 +479,102 @@ describe('firing the retry', () => {
 	it('retryNow is a no-op when there is no active retry', () => {
 		retryNow('nope', 't1');
 		expect(processQueuedItem).not.toHaveBeenCalled();
+	});
+
+	// The failed attempt's exit idles the tab, and `processQueuedItem` leaves the
+	// busy transition to its callers. Skipping it made every auto-retry a ghost
+	// turn: a live process under a green "Ready" dot with no Thinking pill, for
+	// as long as the resend ran.
+	it('marks the tab and the agent busy before the resend spawns', () => {
+		setupSession('s9e', 't1');
+		seedSnapshot('s9e', 't1');
+		scheduleRetryForError('s9e', 't1', overload());
+		const logsBefore = useSessionStore.getState().sessions[0].aiTabs[0].logs.length;
+		let stateAtSpawn: string | undefined;
+		processQueuedItem.mockImplementationOnce(async () => {
+			stateAtSpawn = useSessionStore.getState().sessions[0].aiTabs[0].state;
+			return true;
+		});
+
+		retryNow('s9e', 't1');
+
+		expect(stateAtSpawn).toBe('busy');
+		const session = useSessionStore.getState().sessions[0];
+		expect(session.aiTabs[0].state).toBe('busy');
+		expect(session.state).toBe('busy');
+		expect(session.busySource).toBe('ai');
+		// No second bubble and no per-attempt note: the outage card owns that.
+		expect(session.aiTabs[0].logs).toHaveLength(logsBefore);
+	});
+
+	it('does not resend onto a tab that is still mid-turn, and tries again shortly', () => {
+		setupSession('s9f', 't1');
+		seedSnapshot('s9f', 't1');
+		scheduleRetryForError('s9f', 't1', overload());
+		updateSessionWith('s9f', (s) => ({
+			...s,
+			aiTabs: s.aiTabs.map((t) => ({ ...t, state: 'busy' as const })),
+		}));
+
+		retryNow('s9f', 't1');
+
+		// A second spawn on a live tab key is refused by main; not dispatching at
+		// all is the same answer without the round trip.
+		expect(processQueuedItem).not.toHaveBeenCalled();
+		const entry = getRetryEntry('s9f', 't1')!;
+		expect(entry.status).toBe('scheduled');
+		expect(entry.nextRetryAt).toBe(Date.now() + 10 * 1000);
+		expect(entry.attempt).toBe(0);
+		expect(useSessionStore.getState().sessions[0].executionQueue.map((i) => i.id)).toEqual([
+			'item-1',
+		]);
+	});
+
+	// The queue resolves a dead tabId onto the ACTIVE tab, but a replay has to go
+	// back to the conversation it came from or nowhere.
+	it('does not mark another tab running when the retried tab is gone', () => {
+		setupTabs('s9g', ['t1', 't2']);
+		seedSnapshot('s9g', 't1');
+		scheduleRetryForError('s9g', 't1', overload());
+		const outageId = getRetryEntry('s9g', 't1')!.outageId;
+		updateSessionWith('s9g', (s) => ({
+			...s,
+			aiTabs: s.aiTabs.filter((t) => t.id !== 't1'),
+			activeTabId: 't2',
+		}));
+
+		retryNow('s9g', 't1');
+
+		expect(processQueuedItem).not.toHaveBeenCalled();
+		const session = useSessionStore.getState().sessions[0];
+		expect(session.aiTabs[0].state).toBe('idle');
+		expect(session.state).toBe('idle');
+		expect(getRetryEntry('s9g', 't1')).toBeUndefined();
+		expect(getOutage(outageId)?.status).toBe('stopped');
+	});
+
+	it('lets a copy the user re-sent during the countdown replace the resend', () => {
+		setupSession('s9h', 't1');
+		seedSnapshot('s9h', 't1');
+		scheduleRetryForError('s9h', 't1', overload());
+		const outageId = getRetryEntry('s9h', 't1')!.outageId;
+		updateSessionWith('s9h', (s) => ({
+			...s,
+			executionQueue: [
+				...s.executionQueue,
+				{ id: 'user-copy', timestamp: 2, tabId: 't1', type: 'message', text: 'hi' },
+			],
+		}));
+
+		retryNow('s9h', 't1');
+
+		// One ask, one turn: the queued copy drains once the outage releases the queue.
+		expect(processQueuedItem).not.toHaveBeenCalled();
+		expect(getRetryEntry('s9h', 't1')).toBeUndefined();
+		expect(getOutage(outageId)?.status).toBe('stopped');
+		expect(useSessionStore.getState().sessions[0].executionQueue.map((i) => i.id)).toEqual([
+			'user-copy',
+		]);
 	});
 
 	// `startProviderWatch` has always refused to fire an in-flight entry ("a
@@ -397,7 +688,7 @@ describe('firing the retry', () => {
 				text: 'hi',
 				turnSettings: { model: 'fable', effort: 'low' },
 			}),
-			deps
+			withCancelCheck(deps)
 		);
 	});
 
@@ -414,7 +705,7 @@ describe('firing the retry', () => {
 		expect(processQueuedItem).toHaveBeenCalledWith(
 			's11',
 			expect.objectContaining({ turnSettings: { model: 'sonnet', effort: 'medium' } }),
-			deps
+			withCancelCheck(deps)
 		);
 	});
 });
@@ -457,20 +748,132 @@ describe('cancel and settle transitions', () => {
 	// An in-flight resend is a REAL running process - the exit listener owns its
 	// busy state, so cancelling must not idle a tab that is still working.
 	it('cancelRetry leaves an in-flight resend busy', () => {
-		setupSession('s10c', 't1', {
-			state: 'busy',
-			busySource: 'ai',
-			aiTabs: [createMockAITab({ id: 't1', state: 'busy' })],
-		});
+		// Idle when the retry fires, as the failed attempt's exit leaves it; the
+		// resend itself marks the tab running.
+		setupSession('s10c', 't1');
 		seedSnapshot('s10c', 't1');
 		scheduleRetryForError('s10c', 't1', overload());
 		retryNow('s10c', 't1'); // → in-flight
+		expect(useSessionStore.getState().sessions[0].aiTabs[0].state).toBe('busy');
 
 		cancelRetry('s10c', 't1');
 
 		const session = useSessionStore.getState().sessions[0];
 		expect(session.aiTabs[0].state).toBe('busy');
 		expect(session.state).toBe('busy');
+	});
+
+	// Stop can land while the resend loads the agent and system prompt, before
+	// any process exists to interrupt. The spawn checks for it last.
+	it('tells a resend still being prepared that Stop ended it, and toasts nothing', async () => {
+		setupSession('stopMid', 't1');
+		seedSnapshot('stopMid', 't1');
+		scheduleRetryForError('stopMid', 't1', overload());
+		let cancelledAtSpawn: boolean | undefined;
+		processQueuedItem.mockImplementationOnce(async (_sid, _item, d: ProcessQueuedItemDeps) => {
+			expect(d.isCancelled?.()).toBe(false);
+			stopRetriesForAgent('stopMid');
+			cancelledAtSpawn = d.isCancelled?.();
+			return false;
+		});
+		const toastsBefore = useNotificationStore.getState().toasts.length;
+
+		retryNow('stopMid', 't1');
+		await vi.advanceTimersByTimeAsync(0);
+
+		expect(cancelledAtSpawn).toBe(true);
+		expect(useNotificationStore.getState().toasts).toHaveLength(toastsBefore);
+		// The prompt had already left the queue, so Stop had nothing to hold.
+		// It comes back paused, exactly once.
+		const [session] = useSessionStore.getState().sessions;
+		expect(session.executionQueue.map((i) => [i.id, i.paused])).toEqual([['item-1', true]]);
+	});
+
+	it("stopRetriesForAgent ends only that agent's outages and raises no error", () => {
+		useSessionStore.setState({
+			sessions: [
+				createMockSession({ id: 'stopA', aiTabs: [createMockAITab({ id: 't1' })] }),
+				createMockSession({ id: 'stopB', aiTabs: [createMockAITab({ id: 't1' })] }),
+			],
+		} as any);
+		seedSnapshot('stopA', 't1');
+		seedSnapshot('stopB', 't1');
+		scheduleRetryForError('stopA', 't1', overload());
+		scheduleRetryForError('stopB', 't1', overload());
+		const outageA = getRetryEntry('stopA', 't1')!.outageId;
+
+		stopRetriesForAgent('stopA');
+
+		expect(getRetryEntry('stopA', 't1')).toBeUndefined();
+		expect(getOutage(outageA)?.status).toBe('stopped');
+		expect(getRetryEntry('stopB', 't1')?.status).toBe('scheduled');
+		const [a, b] = useSessionStore.getState().sessions;
+		// The parked prompt is held, not released into Stop's own queue drain.
+		expect(a.executionQueue.map((i) => [i.id, i.paused])).toEqual([['item-1', true]]);
+		expect(b.executionQueue[0].paused).toBeFalsy();
+		expect(a.state).not.toBe('error');
+
+		// And the timer that would have resent it is gone.
+		vi.advanceTimersByTime(availabilityDelayMs(0));
+		expect(processQueuedItem).toHaveBeenCalledTimes(1);
+		expect(processQueuedItem.mock.calls[0][0]).toBe('stopB');
+	});
+
+	// Parity R45: a stopped card says so on its own transcript entry, so a client that reads this
+	// tab from another machine (a hosted agent's desktop host) knows no retry holds the message.
+	it.each(AGENT_MODES)('%s: Stop marks the card it ends as stopped (R45)', (mode) => {
+		useSessionStore.setState({
+			sessions: [
+				createModeSession(mode, {
+					id: 'stopCard',
+					aiTabs: [
+						createMockAITab({
+							id: 't1',
+							logs: [
+								{ id: 'u1', timestamp: 1, source: 'user', text: 'hi' },
+								{ id: 'old', timestamp: 2, source: 'system', text: 'x', retryOutageId: 'other' },
+							],
+						}),
+					],
+				}),
+			],
+		} as any);
+		seedSnapshot('stopCard', 't1');
+		scheduleRetryForError('stopCard', 't1', overload());
+		const outageId = getRetryEntry('stopCard', 't1')!.outageId;
+		updateAiTab('stopCard', 't1', (tab) => ({
+			...tab,
+			logs: [
+				...tab.logs,
+				{ id: 'card', timestamp: 3, source: 'system', text: 'Overloaded', retryOutageId: outageId },
+			],
+		}));
+
+		stopRetriesForAgent('stopCard');
+
+		const logs = useSessionStore.getState().sessions[0].aiTabs[0].logs;
+		expect(logs.find((entry) => entry.id === 'card')?.retryStopped).toBe(true);
+		// Another outage's card is left alone.
+		expect(logs.find((entry) => entry.id === 'old')?.retryStopped).toBeUndefined();
+	});
+
+	// `maestro-cli interrupt --tab` stops one turn: the agent's other tabs keep
+	// their retries, and the count tells the Stop whether it had anything to end.
+	it("stopRetriesForAgent with a tabId ends only that tab's outage and counts it", () => {
+		setupTabs('stopT', ['t1', 't2']);
+		seedSnapshot('stopT', 't1');
+		seedSnapshot('stopT', 't2');
+		scheduleRetryForError('stopT', 't1', overload());
+		scheduleRetryForError('stopT', 't2', overload());
+
+		expect(stopRetriesForAgent('stopT', 't2')).toBe(1);
+		expect(getRetryEntry('stopT', 't2')).toBeUndefined();
+		expect(getRetryEntry('stopT', 't1')?.status).toBe('scheduled');
+
+		// Nothing left on that tab: a repeat is a counted no-op.
+		expect(stopRetriesForAgent('stopT', 't2')).toBe(0);
+		expect(stopRetriesForAgent('stopT')).toBe(1);
+		expect(getRetryEntry('stopT', 't1')).toBeUndefined();
 	});
 
 	it('clearRetryIfSettled clears an in-flight entry (clean completion)', () => {
@@ -610,6 +1013,73 @@ describe('clearing the error banner on recovery', () => {
 
 		expect(getRetryEntry('s19', 't1')?.status).toBe('scheduled');
 		expect(tabError('s19', 't1')).toBeDefined();
+	});
+});
+
+describe("dropping the provider's limit banner on recovery", () => {
+	const BANNER = "You've hit your weekly limit · resets 10am (America/Chicago)";
+
+	/** Lay out the transcript the error listener leaves: prompt, card, banner. */
+	function seedOutageTranscript(id: string, tabId: string) {
+		const outageId = getRetryEntry(id, tabId)!.outageId;
+		useSessionStore.setState({
+			sessions: useSessionStore.getState().sessions.map((s: any) =>
+				s.id !== id
+					? s
+					: {
+							...s,
+							aiTabs: s.aiTabs.map((t: any) =>
+								t.id !== tabId
+									? t
+									: {
+											...t,
+											logs: [
+												{ id: 'u', timestamp: NOW, source: 'user', text: 'hi' },
+												{
+													id: 'card',
+													timestamp: NOW,
+													source: 'system',
+													text: quota().message,
+													retryOutageId: outageId,
+												},
+												{ id: 'banner', timestamp: NOW, source: 'stdout', text: BANNER },
+											],
+										}
+							),
+						}
+			),
+		} as any);
+	}
+
+	const logIds = (id: string, tabId: string) =>
+		useSessionStore
+			.getState()
+			.sessions.find((s: any) => s.id === id)
+			?.aiTabs.find((t: any) => t.id === tabId)
+			?.logs.map((l: any) => l.id);
+
+	it('removes the banner once the resend gets through', () => {
+		setupSession('s30', 't1');
+		seedSnapshot('s30', 't1');
+		scheduleRetryForError('s30', 't1', quota());
+		seedOutageTranscript('s30', 't1');
+		retryNow('s30', 't1');
+
+		clearRetryIfSettled('s30', 't1');
+
+		expect(logIds('s30', 't1')).toEqual(['u', 'card']);
+	});
+
+	it('keeps the banner when the user stops the retry', () => {
+		// Stopped means the limit still stands, so the banner is still true.
+		setupSession('s31', 't1');
+		seedSnapshot('s31', 't1');
+		scheduleRetryForError('s31', 't1', quota());
+		seedOutageTranscript('s31', 't1');
+
+		cancelRetry('s31', 't1');
+
+		expect(logIds('s31', 't1')).toEqual(['u', 'card', 'banner']);
 	});
 });
 
@@ -1154,6 +1624,80 @@ describe('replayAfterAuth', () => {
 		expect(session.executionQueue).toHaveLength(1);
 		expect(session.state).not.toBe('busy');
 	});
+
+	it('notes provider CLI install rather than re-auth when replayed with reason install', () => {
+		setupSession('sess-install', 'tab-1');
+		seedSnapshot('sess-install', 'tab-1');
+
+		replayAfterAuth('sess-install', ['tab-1'], 'install');
+
+		expect(processQueuedItem).toHaveBeenCalledTimes(1);
+		const tab = useSessionStore.getState().sessions[0].aiTabs[0];
+		expect(tab.logs.some((l: any) => l.text === 'Re-sent after installing provider CLI.')).toBe(
+			true
+		);
+	});
+
+	// No fallback onto the active tab: processQueuedItem refuses an item whose
+	// own tab is gone, so marking another tab busy for it would leave that tab
+	// pulsing with no turn behind it (see applyReplayDispatch).
+	it('does not move an auth replay onto the active tab when the original tab was closed', () => {
+		setupSession('sess-closed-tab', 'tab-other');
+		seedSnapshot('sess-closed-tab', 'tab-closed');
+
+		replayAfterAuth('sess-closed-tab', ['tab-closed']);
+
+		expect(processQueuedItem).not.toHaveBeenCalled();
+		const tab = useSessionStore.getState().sessions[0].aiTabs[0];
+		expect(tab.id).toBe('tab-other');
+		expect(tab.state).not.toBe('busy');
+		expect(tab.logs.some((l: any) => l.text === 'Re-sent after re-authentication.')).toBe(false);
+	});
+
+	it('notifies and does not fall back to the active tab on install replay if the tab closes during persisted snapshot read', async () => {
+		resetPersistedSnapshotsForTests();
+		setupTabs('sess-persisted-install', ['tab-1', 'tab-other']);
+		useNotificationStore.setState({ toasts: [] } as any);
+
+		let resolveSettingsGet!: (value: unknown) => void;
+		const settingsGet = vi.fn(
+			() =>
+				new Promise((resolve) => {
+					resolveSettingsGet = resolve;
+				})
+		);
+		const settingsSet = vi.fn().mockResolvedValue(undefined);
+		const prevSettings = (window as any).maestro?.settings;
+		(window as any).maestro = {
+			...(window as any).maestro,
+			settings: { get: settingsGet, set: settingsSet },
+		};
+
+		try {
+			replayAfterAuth('sess-persisted-install', ['tab-1'], 'install');
+
+			// Close tab-1 while loadPersistedSnapshots is awaiting settings.get.
+			setupTabs('sess-persisted-install', ['tab-other']);
+			resolveSettingsGet({
+				'sess-persisted-install:tab-1': {
+					item: { id: 'item-p', timestamp: 1, tabId: 'tab-1', type: 'message', text: 'hi' },
+					deps,
+					savedAt: NOW,
+				},
+			});
+
+			await vi.waitFor(() => {
+				const toasts = useNotificationStore.getState().toasts;
+				expect(toasts.some((t) => t.color === 'yellow' && t.title === 'Nothing to resend')).toBe(
+					true
+				);
+			});
+			expect(processQueuedItem).not.toHaveBeenCalled();
+		} finally {
+			resetPersistedSnapshotsForTests();
+			(window as any).maestro = { ...(window as any).maestro, settings: prevSettings };
+		}
+	});
 });
 
 /**
@@ -1246,7 +1790,7 @@ describe('queue durability across an outage', () => {
 		expect(hasPendingRetry('q5', 't1')).toBe(false); // recovered: queue drains
 	});
 
-	it('keeps the queue held after the user stops the retry', () => {
+	it('drops the held prompt but keeps the queue held after the user stops the retry', () => {
 		setupSession('q6', 't1', {
 			executionQueue: [queuedItem('item-2', 't1', '2')],
 			aiTabs: [createMockAITab({ id: 't1', agentError: quota() })],
@@ -1256,16 +1800,51 @@ describe('queue durability across an outage', () => {
 
 		cancelRetry('q6', 't1');
 
-		// Stopping hands the failure to the user; their prompt keeps its slot and
-		// the session enters the blocking error state, which every dispatch path
-		// already refuses to run in. Without that, removing the entry would
-		// release the hold and drain the whole queue into the wall they just
-		// stopped retrying against.
+		// Stop means "do not send that again": the parked copy of the failed
+		// prompt leaves the queue. The session enters the blocking error state,
+		// which every dispatch path already refuses to run in, so the work behind
+		// it does not drain into the wall the user just stopped retrying against.
 		const session = useSessionStore.getState().sessions[0];
 		expect(session.state).toBe('error');
 		expect(session.agentErrorTabId).toBe('t1');
-		expect(sessionQueue()).toEqual(['item-1', 'item-2']);
+		expect(sessionQueue()).toEqual(['item-2']);
 	});
+
+	// Parity R62: Stop on a message kept for a lost link leaves the agent Ready, as a local agent
+	// and a hosted one read: the outage dialog says what is down, nothing in the agent is the
+	// user's to fix. The stopped card stays; the tab's copy of the link error goes with it.
+	it.each(['ssh', 'hosted'] as const)(
+		'leaves a %s agent Ready after Stop on a message kept for a lost link (R62)',
+		(mode) => {
+			const linkDown = err({
+				type: 'network_error',
+				message: 'SSH connection failed: Connection refused',
+				sshRemoteId: 'r1',
+			});
+			useSessionStore.setState({
+				sessions: [
+					createModeSession(mode, {
+						id: 'q7',
+						state: 'idle',
+						activeTabId: 't1',
+						aiTabs: [createMockAITab({ id: 't1', agentError: linkDown })],
+					}),
+				],
+			} as any);
+			seedSnapshot('q7', 't1');
+			expect(scheduleRetryForError('q7', 't1', linkDown)).toBe(true);
+			const outageId = getRetryEntry('q7', 't1')!.outageId;
+
+			cancelRetry('q7', 't1');
+
+			const session = useSessionStore.getState().sessions[0];
+			expect(session.state).not.toBe('error');
+			expect(session.agentError).toBeUndefined();
+			expect(session.agentErrorTabId).toBeUndefined();
+			expect(session.aiTabs[0].agentError).toBeUndefined();
+			expect(useRetryStore.getState().outages[outageId]?.status).toBe('stopped');
+		}
+	);
 });
 
 /**
@@ -1350,7 +1929,8 @@ describe('token-exhaustion outage - spin, not sleep', () => {
 	/**
 	 * Run the outage forward, refusing every probe, and report how many resends
 	 * were actually attempted. Mirrors the live loop: the agent-error listener
-	 * reschedules on each failure, which is what advances `attempt`.
+	 * reschedules on each failure, which is what advances `attempt`, and the
+	 * refused probe's process then exits, which idles its tab.
 	 */
 	async function spinRefusing(error: AgentError, forMs: number): Promise<number> {
 		const step = 5 * 1000;
@@ -1361,6 +1941,7 @@ describe('token-exhaustion outage - spin, not sleep', () => {
 			// while the quota is still out.
 			for (let i = before; i < processQueuedItem.mock.calls.length; i++) {
 				scheduleRetryForError('s1', 't1', error);
+				updateSessionWith('s1', (s) => settleTabThinkingState(s, 't1'));
 			}
 		}
 		return processQueuedItem.mock.calls.length;
@@ -1523,7 +2104,7 @@ describe('noteDirectDispatch', () => {
 		expect(item.images).toEqual(directItem.images);
 		// The consult already went out with the original send.
 		expect(item.crossAgentMention).toBeUndefined();
-		expect(replayDeps).toBe(providerDeps);
+		expect(replayDeps).toEqual(withCancelCheck(providerDeps));
 	});
 
 	it('records nothing when no provider is registered, rather than a snapshot with no deps', () => {
@@ -1534,5 +2115,484 @@ describe('noteDirectDispatch', () => {
 		noteDirectDispatch('s-unwired', { ...directItem, tabId: 't-unwired' });
 
 		expect(scheduleRetryForError('s-unwired', 't-unwired', weekly())).toBe(false);
+	});
+});
+
+/**
+ * Grok's context-limit recovery is a required-feature blocker:
+ * there is no qualified native compaction operation, so the store
+ * must decline by name and hand the original refusal back. A scripted Grok
+ * operation that would report success is wired in every case, so a decline that
+ * silently spawned it, or read its result as a compaction, would show up as a
+ * call, a pill, an entry or a resend. Each case uses its own keys: dispatch
+ * snapshots are module-level and outlive a test.
+ */
+describe('Grok context-limit recovery is a visible blocker', () => {
+	const GROK_NATIVE_ID = 'grok-native-session-9';
+	const GROK_ACCOUNT_ENV = { GROK_HOME: '/accounts/grok-work' };
+	const GROK_SSH = { enabled: true, remoteId: 'grok-host-1' };
+	/**
+	 * Host dispatch facts saying the prompt never reached the provider, so the
+	 * classifier itself would not fail closed for Grok: a decline must come from
+	 * the blocker. The renderer AgentError does not declare the field the shared
+	 * classifier reads, hence the cast.
+	 */
+	function notDispatched(error: AgentError): AgentError {
+		return {
+			...error,
+			terminal: { status: 'failed', kind: 'provider', dispatchState: 'not-dispatched' },
+		} as AgentError;
+	}
+	const ORIGINAL_PROMPT = 'summarize the failing suites, then fix the first one';
+
+	let operation: ReturnType<typeof vi.fn<HiddenTurnSpawner>>;
+	let surfaced: ReturnType<typeof vi.fn<(processSessionId: string, error: AgentError) => void>>;
+	let warn: { mock: { calls: unknown[][] }; mockRestore: () => void };
+
+	function grokContextLimit(): AgentError {
+		return notDispatched(
+			err({
+				type: 'token_exhaustion',
+				message: 'Prompt is too long. Try a shorter message or start a new session.',
+				agentId: 'grok',
+			})
+		);
+	}
+
+	/** A Grok agent mid-conversation on a selected account, model and host. */
+	function setupGrok(id: string, tabId: string) {
+		const session = createMockSession({
+			id,
+			toolType: 'grok',
+			customModel: 'grok-4',
+			customEnvVars: { ...GROK_ACCOUNT_ENV },
+			sessionSshRemoteConfig: { ...GROK_SSH },
+			aiTabs: [createMockAITab({ id: tabId, agentSessionId: GROK_NATIVE_ID })],
+			activeTabId: tabId,
+		});
+		useSessionStore.setState({ sessions: [session] } as any);
+	}
+
+	/** The user's Grok turn goes out and is refused on the context limit. */
+	function failGrokOnContextLimit(id: string, tabId: string, options?: { batch?: boolean }) {
+		noteDispatch(
+			id,
+			{ id: `turn-${id}`, timestamp: 1, tabId, type: 'message', text: ORIGINAL_PROMPT },
+			deps
+		);
+		return scheduleRetryForError(id, tabId, grokContextLimit(), options);
+	}
+
+	function grokTab(id: string, tabId: string) {
+		return useSessionStore
+			.getState()
+			.sessions.find((s) => s.id === id)!
+			.aiTabs.find((t) => t.id === tabId)!;
+	}
+
+	function blockerWarns() {
+		return warn.mock.calls.filter(([message]) =>
+			String(message).includes('compaction is a required-feature blocker')
+		);
+	}
+
+	/** Nothing in the store claims a compaction or a retry for this key. */
+	function expectNothingTakenOver(id: string, tabId: string) {
+		expect(getRetryEntry(id, tabId)).toBeUndefined();
+		expect(hasPendingRetry(id, tabId)).toBe(false);
+		expect(isAwaitingContextCompaction(id, tabId)).toBe(false);
+		expect(grokTab(id, tabId).logs.some((log) => log.contextCompaction)).toBe(false);
+		expect(operation).not.toHaveBeenCalled();
+		expect(processQueuedItem).not.toHaveBeenCalled();
+	}
+
+	beforeEach(() => {
+		operation = vi.fn<HiddenTurnSpawner>().mockResolvedValue({ success: true });
+		registerContextCompactionSpawner(operation);
+		surfaced = vi.fn<(processSessionId: string, error: AgentError) => void>();
+		registerAgentErrorSurfacer(surfaced);
+		warn = vi.spyOn(logger, 'warn');
+	});
+
+	afterEach(() => {
+		registerContextCompactionSpawner(null);
+		registerAgentErrorSurfacer(null);
+		warn.mockRestore();
+	});
+
+	it('declines by name and hands the original refusal back to the caller', async () => {
+		setupGrok('g1', 't1');
+
+		// false is the hand-back: the caller surfaces the original error unchanged.
+		expect(failGrokOnContextLimit('g1', 't1')).toBe(false);
+
+		const blocker = getContextCompactionBlocker('grok')!;
+		expect(blockerWarns()).toHaveLength(1);
+		expect(blockerWarns()[0][2]).toEqual({
+			key: expect.stringContaining('g1'),
+			feature: blocker.feature,
+			parityRows: blocker.parityRows,
+		});
+
+		// The failed turn exits and time passes: still nothing starts.
+		noteFailedTurnExited('g1', 't1');
+		await vi.advanceTimersByTimeAsync(60_000);
+
+		expectNothingTakenOver('g1', 't1');
+		// The store raises nothing of its own over the caller's surfacing.
+		expect(surfaced).not.toHaveBeenCalled();
+		expect(useRetryStore.getState().outages).toEqual({});
+	});
+
+	it('keeps the native session, account, host and model exactly as they were', async () => {
+		setupGrok('g2', 't1');
+		failGrokOnContextLimit('g2', 't1');
+		noteFailedTurnExited('g2', 't1');
+		await vi.advanceTimersByTimeAsync(0);
+
+		const session = useSessionStore.getState().sessions[0];
+		expect(grokTab('g2', 't1').agentSessionId).toBe(GROK_NATIVE_ID);
+		expect(session.customEnvVars).toEqual(GROK_ACCOUNT_ENV);
+		expect(session.sessionSshRemoteConfig).toEqual(GROK_SSH);
+		expect(session.customModel).toBe('grok-4');
+		expect(session.toolType).toBe('grok');
+		// The original prompt is not parked, rewritten or resent behind the user.
+		expect(session.executionQueue.some((item) => item.text === ORIGINAL_PROMPT)).toBe(false);
+		expect(processQueuedItem).not.toHaveBeenCalled();
+	});
+
+	it('stays bounded: repeated and late refusals never start a retry or a compaction', async () => {
+		setupGrok('g3', 't1');
+
+		for (let i = 0; i < 5; i++) {
+			expect(failGrokOnContextLimit('g3', 't1')).toBe(false);
+			noteFailedTurnExited('g3', 't1');
+		}
+		// A late refusal for a turn that already ended, after a long wait.
+		await vi.advanceTimersByTimeAsync(10 * 60_000);
+		expect(scheduleRetryForError('g3', 't1', grokContextLimit())).toBe(false);
+		await vi.advanceTimersByTimeAsync(0);
+
+		expect(blockerWarns()).toHaveLength(6);
+		expectNothingTakenOver('g3', 't1');
+		expect(Object.keys(useRetryStore.getState().retries)).toEqual([]);
+	});
+
+	it('leaves Stop and cancellation with nothing to undo', async () => {
+		setupGrok('g4', 't1');
+		failGrokOnContextLimit('g4', 't1');
+
+		cancelContextCompaction('g4');
+		cancelRecoveryForTab('g4', 't1');
+		stopRetriesForAgent('g4');
+		noteFailedTurnExited('g4', 't1');
+		await vi.advanceTimersByTimeAsync(30_000);
+
+		expectNothingTakenOver('g4', 't1');
+		expect(surfaced).not.toHaveBeenCalled();
+	});
+
+	it("declines the user's own /compact on Grok the same way, never sending it as a prompt", async () => {
+		setupGrok('g5', 't1');
+		noteDispatch(
+			'g5',
+			{ id: 'turn-g5', timestamp: 1, tabId: 't1', type: 'message', text: '/compact' },
+			deps
+		);
+
+		expect(scheduleRetryForError('g5', 't1', grokContextLimit())).toBe(false);
+		noteFailedTurnExited('g5', 't1');
+		await vi.advanceTimersByTimeAsync(0);
+
+		expectNothingTakenOver('g5', 't1');
+	});
+
+	it('leaves an Auto Run task to the batch, unchanged', () => {
+		setupGrok('g6', 't1');
+		expect(failGrokOnContextLimit('g6', 't1', { batch: true })).toBe(false);
+		// The batch owns the turn: the recovery is never consulted, so not even the
+		// blocker decline runs for an Auto Run task.
+		expect(blockerWarns()).toHaveLength(0);
+		expectNothingTakenOver('g6', 't1');
+	});
+
+	it('scopes the blocker to compaction: a Grok availability refusal still retries', () => {
+		setupGrok('g7', 't1');
+		noteDispatch(
+			'g7',
+			{ id: 'turn-g7', timestamp: 1, tabId: 't1', type: 'message', text: ORIGINAL_PROMPT },
+			deps
+		);
+
+		expect(
+			scheduleRetryForError(
+				'g7',
+				't1',
+				notDispatched(err({ message: 'API Error: 529 Overloaded', agentId: 'grok' }))
+			)
+		).toBe(true);
+		expect(getRetryEntry('g7', 't1')?.strategy).toBe('availability');
+		expect(blockerWarns()).toHaveLength(0);
+		expect(operation).not.toHaveBeenCalled();
+	});
+});
+
+/**
+ * Grok transient and quota refusals through the resilience engine.
+ * A Grok refusal is replayed only on host facts that the prompt never reached
+ * the provider (the shared classifier fails closed otherwise), the replay is
+ * the exact snapshotted turn on the same tab, account, host and native
+ * session, the schedule is the bounded shared one, and a reset time is used
+ * only when the refusal itself reported one: Grok has no usage snapshot, so
+ * an unknown reset is polled on the fixed cadence and never read as capacity.
+ * Each case uses its own keys: dispatch snapshots are module-level.
+ */
+describe('Grok retry and reset', () => {
+	const NATIVE_ID = 'grok-native-11a';
+	const ACCOUNT_ENV = { GROK_HOME: '/accounts/grok-11a' };
+	const SSH = { enabled: true, remoteId: 'grok-host-11a' };
+	const PROMPT = 'rerun the flaky suite and report the first failure';
+	const NOT_DISPATCHED = { status: 'failed', kind: 'provider', dispatchState: 'not-dispatched' };
+
+	/** The renderer AgentError does not declare the field the shared classifier reads. */
+	function grokError(
+		partial: Partial<AgentError> & { message: string },
+		terminal: object | null = NOT_DISPATCHED
+	): AgentError {
+		return {
+			...err({ agentId: 'grok', ...partial }),
+			...(terminal ? { terminal } : {}),
+		} as AgentError;
+	}
+
+	function setupGrokTurn(id: string, overrides: Record<string, unknown> = {}) {
+		const session = createMockSession({
+			id,
+			toolType: 'grok',
+			customModel: 'grok-4',
+			customEnvVars: { ...ACCOUNT_ENV },
+			sessionSshRemoteConfig: { ...SSH },
+			aiTabs: [createMockAITab({ id: 't1', agentSessionId: NATIVE_ID })],
+			activeTabId: 't1',
+			...overrides,
+		});
+		useSessionStore.setState({ sessions: [session] } as any);
+		noteDispatch(
+			id,
+			{ id: `turn-${id}`, timestamp: 1, tabId: 't1', type: 'message', text: PROMPT },
+			deps
+		);
+	}
+
+	function expectUntouched(id: string) {
+		const session = useSessionStore.getState().sessions.find((s) => s.id === id)!;
+		expect(session.toolType).toBe('grok');
+		expect(session.customModel).toBe('grok-4');
+		expect(session.customEnvVars).toEqual(ACCOUNT_ENV);
+		expect(session.sessionSshRemoteConfig).toEqual(SSH);
+		expect(session.aiTabs[0].agentSessionId).toBe(NATIVE_ID);
+	}
+
+	it('replays a not-dispatched Grok rate limit once, as the original turn, on a bounded backoff', async () => {
+		setupGrokTurn('gr1');
+		const throttle = grokError({ message: 'Rate limit exceeded. Please try again later.' });
+
+		expect(scheduleRetryForError('gr1', 't1', throttle)).toBe(true);
+		expect(getRetryEntry('gr1', 't1')).toMatchObject({ strategy: 'availability', attempt: 0 });
+		expect(getRetryEntry('gr1', 't1')?.nextRetryAt).toBe(NOW + availabilityDelayMs(0));
+
+		await vi.advanceTimersByTimeAsync(availabilityDelayMs(0) - 1);
+		expect(processQueuedItem).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(1);
+		expect(processQueuedItem).toHaveBeenCalledTimes(1);
+		expect(processQueuedItem).toHaveBeenCalledWith(
+			'gr1',
+			expect.objectContaining({ id: 'turn-gr1', tabId: 't1', type: 'message', text: PROMPT }),
+			withCancelCheck(deps)
+		);
+		expectUntouched('gr1');
+
+		// Each refused resend continues one outage; the delay doubles and stops at the cap.
+		const outageId = getRetryEntry('gr1', 't1')!.outageId;
+		for (let attempt = 1; attempt <= 8; attempt++) {
+			scheduleRetryForError('gr1', 't1', throttle);
+			const entry = getRetryEntry('gr1', 't1')!;
+			expect(entry.attempt).toBe(attempt);
+			expect(entry.outageId).toBe(outageId);
+			expect(entry.nextRetryAt - Date.now()).toBe(availabilityDelayMs(attempt));
+			expect(entry.nextRetryAt - Date.now()).toBeLessThanOrEqual(AVAILABILITY_MAX_DELAY_MS);
+		}
+		expect(availabilityDelayMs(8)).toBe(AVAILABILITY_MAX_DELAY_MS);
+		// Rescheduling sends nothing by itself.
+		expect(processQueuedItem).toHaveBeenCalledTimes(1);
+		cancelRetry('gr1', 't1');
+	});
+
+	it.each([
+		['no host dispatch facts', null],
+		[
+			'a prompt that may have run',
+			{ status: 'failed', kind: 'provider', dispatchState: 'unknown' },
+		],
+		['a dispatched prompt', { status: 'failed', kind: 'provider', dispatchState: 'dispatched' }],
+		[
+			'a cancelled turn',
+			{ status: 'cancelled', kind: 'provider', dispatchState: 'not-dispatched' },
+		],
+	])('never replays a Grok rate limit with %s', async (_label, terminal) => {
+		const id = `gr2-${_label.replace(/\W+/g, '-')}`;
+		setupGrokTurn(id);
+		expect(
+			scheduleRetryForError(id, 't1', grokError({ message: 'Rate limit exceeded' }, terminal))
+		).toBe(false);
+		await vi.advanceTimersByTimeAsync(60 * 60_000);
+		expect(getRetryEntry(id, 't1')).toBeUndefined();
+		expect(useRetryStore.getState().outages).toEqual({});
+		expect(processQueuedItem).not.toHaveBeenCalled();
+		expectUntouched(id);
+	});
+
+	it.each([
+		['an expired login', { type: 'auth_expired', message: 'Grok credentials have expired.' }],
+		['a refused permission', { type: 'permission_denied', message: 'Rate limit exceeded' }],
+		[
+			'an HTTP 401 error body',
+			{
+				message: 'Rate limit exceeded',
+				parsedJson: { type: 'error', message: 'Rate limit exceeded', status: 401 },
+			},
+		],
+		[
+			'a JSON-RPC server refusal',
+			{
+				message: 'Rate limit exceeded',
+				parsedJson: {
+					jsonrpc: '2.0',
+					id: 3,
+					error: { code: -32000, message: 'Rate limit exceeded' },
+				},
+			},
+		],
+		[
+			'an auth phrase in the provider text',
+			{ message: 'Not authenticated. Run grok login (rate limit)' },
+		],
+		[
+			'an unavailable provider',
+			{ type: 'agent_crashed', message: 'Grok ACP could not start: spawn grok ENOENT' },
+		],
+		['a non-recoverable refusal', { recoverable: false, message: 'Rate limit exceeded' }],
+	])('treats %s as permanent: no schedule, no outage, no resend', async (_label, partial) => {
+		const id = `gr3-${_label.replace(/\W+/g, '-')}`;
+		setupGrokTurn(id);
+		expect(
+			scheduleRetryForError(
+				id,
+				't1',
+				grokError(partial as Partial<AgentError> & { message: string })
+			)
+		).toBe(false);
+		await vi.advanceTimersByTimeAsync(60 * 60_000);
+		expect(hasPendingRetry(id, 't1')).toBe(false);
+		expect(useRetryStore.getState().outages).toEqual({});
+		expect(processQueuedItem).not.toHaveBeenCalled();
+		expectUntouched(id);
+	});
+
+	it('honors the per-agent resilience toggles for Grok', () => {
+		setupGrokTurn('gr4a', { retryOnAvailabilityErrors: false });
+		expect(scheduleRetryForError('gr4a', 't1', grokError({ message: 'Rate limit exceeded' }))).toBe(
+			false
+		);
+		setupGrokTurn('gr4b', { retryOnTokenExhaustion: false });
+		expect(scheduleRetryForError('gr4b', 't1', grokError({ message: 'Usage limit reached' }))).toBe(
+			false
+		);
+		// The other strategy on the same agent is still governed by its own toggle.
+		expect(scheduleRetryForError('gr4b', 't1', grokError({ message: 'Rate limit exceeded' }))).toBe(
+			true
+		);
+		cancelRetry('gr4b', 't1');
+		expect(processQueuedItem).not.toHaveBeenCalled();
+	});
+
+	it('polls an unknown Grok quota reset on the fixed cadence and never reads it as capacity', () => {
+		setupGrokTurn('gr5');
+		const quotaOut = grokError({ message: 'Usage limit reached' });
+		const steps = [...TOKEN_EXHAUSTION_POLL_STEPS_MS, TOKEN_EXHAUSTION_POLL_STEPS_MS.at(-1)!];
+		steps.forEach((step, attempt) => {
+			expect(scheduleRetryForError('gr5', 't1', quotaOut)).toBe(true);
+			const entry = getRetryEntry('gr5', 't1')!;
+			expect(entry).toMatchObject({ strategy: 'token-exhaustion', attempt });
+			// Neither an immediate resend (zero) nor an unbounded wait (unlimited).
+			expect(entry.nextRetryAt - Date.now()).toBe(step);
+		});
+		const outage = getOutage(getRetryEntry('gr5', 't1')!.outageId)!;
+		expect(outage.quota).toBeUndefined();
+		expect(outage.status).toBe('active');
+		expect(processQueuedItem).not.toHaveBeenCalled();
+		cancelRetry('gr5', 't1');
+	});
+
+	it('meets a reset the Grok refusal reported exactly, plus the buffer', () => {
+		setupGrokTurn('gr6');
+		const reported = grokError({ message: 'Usage limit reached. Retry after 20 seconds.' });
+		// The first probe (15s) lands before the reported reset (20s + buffer).
+		scheduleRetryForError('gr6', 't1', reported);
+		expect(getRetryEntry('gr6', 't1')!.nextRetryAt).toBe(NOW + TOKEN_EXHAUSTION_POLL_STEPS_MS[0]);
+		// The second (60s) would overshoot it, so the reported reset is the wake time.
+		scheduleRetryForError('gr6', 't1', reported);
+		expect(getRetryEntry('gr6', 't1')!.nextRetryAt).toBe(NOW + 20_000 + RESET_TIME_BUFFER_MS);
+		cancelRetry('gr6', 't1');
+	});
+
+	it('ends on Stop with nothing resent, and a later dispatch supersedes a pending retry', async () => {
+		setupGrokTurn('gr7');
+		scheduleRetryForError('gr7', 't1', grokError({ message: 'Rate limit exceeded' }));
+		const outageId = getRetryEntry('gr7', 't1')!.outageId;
+		cancelRetry('gr7', 't1');
+		await vi.advanceTimersByTimeAsync(60 * 60_000);
+		expect(getRetryEntry('gr7', 't1')).toBeUndefined();
+		expect(getOutage(outageId)?.status).toBe('stopped');
+		expect(processQueuedItem).not.toHaveBeenCalled();
+
+		setupGrokTurn('gr8');
+		scheduleRetryForError('gr8', 't1', grokError({ message: 'Rate limit exceeded' }));
+		const superseded = getRetryEntry('gr8', 't1')!.outageId;
+		noteDispatch(
+			'gr8',
+			{ id: 'next-gr8', timestamp: 2, tabId: 't1', type: 'message', text: 'new' },
+			deps
+		);
+		await vi.advanceTimersByTimeAsync(60 * 60_000);
+		expect(getOutage(superseded)?.status).toBe('stopped');
+		expect(processQueuedItem).not.toHaveBeenCalled();
+	});
+
+	it('sends no second resend when a late Grok error arrives for a resend that may have run', async () => {
+		setupGrokTurn('gr9');
+		scheduleRetryForError('gr9', 't1', grokError({ message: 'Rate limit exceeded' }));
+		retryNow('gr9', 't1');
+		expect(processQueuedItem).toHaveBeenCalledTimes(1);
+		expect(getRetryEntry('gr9', 't1')?.status).toBe('in-flight');
+		const outageId = getRetryEntry('gr9', 't1')!.outageId;
+
+		// The late refusal cannot prove the resend never reached Grok.
+		const late = grokError(
+			{ message: 'Rate limit exceeded' },
+			{ status: 'failed', kind: 'provider', dispatchState: 'unknown' }
+		);
+		expect(scheduleRetryForError('gr9', 't1', late)).toBe(false);
+		failInFlightRetry('gr9', 't1', late.message);
+		// A duplicate delivery of the same late error changes nothing further.
+		expect(scheduleRetryForError('gr9', 't1', late)).toBe(false);
+		failInFlightRetry('gr9', 't1', late.message);
+		retryNow('gr9', 't1');
+		await vi.advanceTimersByTimeAsync(2 * 60 * 60_000);
+
+		expect(processQueuedItem).toHaveBeenCalledTimes(1);
+		expect(getRetryEntry('gr9', 't1')).toBeUndefined();
+		expect(getOutage(outageId)?.status).toBe('failed');
+		expectUntouched('gr9');
 	});
 });

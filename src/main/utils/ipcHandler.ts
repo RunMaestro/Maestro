@@ -13,28 +13,7 @@
 
 import { ProcessManager } from '../process-manager';
 import { logger } from './logger';
-
-/**
- * Serialize an error object for logging.
- * Error objects don't serialize well with JSON.stringify (they produce {}).
- * This function extracts the useful properties for logging.
- */
-function serializeError(error: unknown): Record<string, unknown> {
-	if (error instanceof Error) {
-		return {
-			name: error.name,
-			message: error.message,
-			stack: error.stack,
-			// Include any additional properties that might be on the error
-			...(error as unknown as Record<string, unknown>),
-		};
-	}
-	// For non-Error objects, return as-is if it's an object, otherwise wrap it
-	if (typeof error === 'object' && error !== null) {
-		return error as Record<string, unknown>;
-	}
-	return { value: String(error) };
-}
+import { serializeError } from '../../shared/serializeError';
 
 /**
  * Standard IPC response format for operations that return data
@@ -71,6 +50,12 @@ export interface CreateHandlerOptions {
 	logSuccess?: boolean;
 	/** Additional data to log on success */
 	successLogData?: Record<string, unknown>;
+	/**
+	 * Runs before the handler; throw to refuse the call (e.g. a switched-off
+	 * Encore Feature). The throw is reported like any handler failure. Honored
+	 * by every `create*Handler` wrapper in this file.
+	 */
+	precondition?: () => void;
 }
 
 /**
@@ -97,10 +82,11 @@ export function createHandler<TArgs extends unknown[], TResult extends Record<st
 	options: CreateHandlerOptions,
 	handler: (...args: TArgs) => Promise<TResult>
 ): (...args: TArgs) => Promise<IpcCustomResponse<TResult>> {
-	const { context, operation, logSuccess = true, successLogData } = options;
+	const { context, operation, logSuccess = true, successLogData, precondition } = options;
 
 	return async (...args: TArgs): Promise<IpcCustomResponse<TResult>> => {
 		try {
+			precondition?.();
 			const result = await handler(...args);
 
 			if (logSuccess) {
@@ -137,10 +123,11 @@ export function createDataHandler<TArgs extends unknown[], TData>(
 	options: CreateHandlerOptions,
 	handler: (...args: TArgs) => Promise<TData>
 ): (...args: TArgs) => Promise<IpcResponse<TData>> {
-	const { context, operation, logSuccess = true, successLogData } = options;
+	const { context, operation, logSuccess = true, successLogData, precondition } = options;
 
 	return async (...args: TArgs): Promise<IpcResponse<TData>> => {
 		try {
+			precondition?.();
 			const data = await handler(...args);
 
 			if (logSuccess) {
@@ -252,10 +239,11 @@ export function createIpcHandler<TArgs extends unknown[], TResult extends Record
 	options: CreateHandlerOptions,
 	handler: (...args: TArgs) => Promise<TResult>
 ): (_event: unknown, ...args: TArgs) => Promise<IpcCustomResponse<TResult>> {
-	const { context, operation, logSuccess = true, successLogData } = options;
+	const { context, operation, logSuccess = true, successLogData, precondition } = options;
 
 	return async (_event: unknown, ...args: TArgs): Promise<IpcCustomResponse<TResult>> => {
 		try {
+			precondition?.();
 			const result = await handler(...args);
 
 			if (logSuccess) {
@@ -282,10 +270,11 @@ export function createIpcDataHandler<TArgs extends unknown[], TData>(
 	options: CreateHandlerOptions,
 	handler: (...args: TArgs) => Promise<TData>
 ): (_event: unknown, ...args: TArgs) => Promise<IpcResponse<TData>> {
-	const { context, operation, logSuccess = true, successLogData } = options;
+	const { context, operation, logSuccess = true, successLogData, precondition } = options;
 
 	return async (_event: unknown, ...args: TArgs): Promise<IpcResponse<TData>> => {
 		try {
+			precondition?.();
 			const data = await handler(...args);
 
 			if (logSuccess) {

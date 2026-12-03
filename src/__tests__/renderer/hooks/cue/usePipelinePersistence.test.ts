@@ -230,6 +230,37 @@ describe('usePipelinePersistence', () => {
 		vi.useRealTimers();
 		__resetPendingEditsRegistryForTests();
 	});
+	it('partitions saves by verified mount roots even when remote project paths are identical', async () => {
+		const roots = ['/mnt/one/home/dev/app', '/mnt/two/home/dev/app'];
+		const h = setup({
+			pipelines: ['Alpha', 'Beta'].map((name, i) =>
+				pipeline(
+					'p-' + i,
+					name,
+					[triggerNode('t' + i), agentNode('a' + i, name)],
+					[{ id: 'e' + i, source: 't' + i, target: 'a' + i }]
+				)
+			),
+			sessions: ['Alpha', 'Beta'].map((name, i) => ({
+				id: 'session-' + name,
+				name,
+				toolType: 'claude-code',
+				projectRoot: roots[i],
+			})),
+		});
+		await act(async () => {
+			await h.result.current.handleSave();
+		});
+		expect(mockWriteYaml).toHaveBeenCalledTimes(2);
+		for (const root of roots) {
+			expect(mockWriteYaml).toHaveBeenCalledWith(root, expect.any(String), expect.any(Object));
+		}
+		expect(mockWriteYaml).not.toHaveBeenCalledWith(
+			'/home/dev/app',
+			expect.anything(),
+			expect.anything()
+		);
+	});
 
 	describe('handleSave - Fix #1 settings-loaded gate', () => {
 		it('returns early with warning toast when settingsLoaded=false', async () => {
@@ -859,6 +890,21 @@ describe('usePipelinePersistence', () => {
 	});
 
 	describe('handleSave - pending-edits flush (debounce race)', () => {
+		it('does not persist when a focused config draft refuses the save flush', async () => {
+			registerPendingEdit(() => false);
+			const h = setup({});
+			await act(async () => {
+				await h.result.current.handleSave();
+			});
+			expect(mockWriteYaml).not.toHaveBeenCalled();
+			expect(mockNotifyToast).toHaveBeenCalledWith(
+				expect.objectContaining({
+					type: 'warning',
+					title: 'Fix invalid configuration before saving',
+				})
+			);
+		});
+
 		it('invokes every registered pending-edit flush before reading state', async () => {
 			const flushA = vi.fn();
 			const flushB = vi.fn();

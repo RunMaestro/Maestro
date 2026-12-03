@@ -1,3 +1,4 @@
+import { pianolaPersistenceConsumer } from './pianola-persistence';
 /**
  * Single-entry orchestrator for all IPC handler registrations plus a handful
  * of inline wiring blocks (group-chat mention/session callbacks, the
@@ -35,31 +36,43 @@ import {
 	registerSshRemoteHandlers,
 	registerFilesystemHandlers,
 	registerParquetHandlers,
+	registerSqliteHandlers,
+	registerCodexVisualizationHandlers,
 	registerAttachmentsHandlers,
 	registerWebHandlers,
 	registerWebLoginHandlers,
+	registerComputerHistoryHandlers,
+	registerFederationHandlers,
+	registerMaestroRunHandlers,
+	registerDataviewHandlers,
+	registerPromptLinkHandlers,
 	registerLeaderboardHandlers,
 	registerNotificationsHandlers,
+	registerNotificationHistoryHandlers,
 	registerSymphonyHandlers,
 	registerTabNamingHandlers,
 	registerAiCommandHandlers,
+	registerSideQuestionHandlers,
 	registerAgentErrorHandlers,
 	registerDirectorNotesHandlers,
 	registerCrossAgentHandlers,
 	registerCueHandlers,
 	registerCueBackupHandlers,
+	registerCueBundleHandlers,
 	registerWakatimeHandlers,
 	registerFeedbackHandlers,
 	registerMaestroCliHandlers,
 	registerPromptsHandlers,
 	registerMemoryHandlers,
 	registerTabsHandlers,
+	registerJourneyHandlers,
 	registerContextTimelineHandlers,
 	registerPianolaHandlers,
 	registerPluginsHandlers,
 	registerAgentRunHandlers,
 	registerCoworkingHandlers,
 	registerBrowserSessionHandlers,
+	registerCotExportHandlers,
 	registerWindowsHandlers,
 	wireWindowRegistryBroadcast,
 	wireEmptySecondaryWindowAutoClose,
@@ -67,17 +80,24 @@ import {
 } from '../handlers';
 import { wireMultiWindowTelemetry } from '../../stats';
 import { saveWindowState } from '../../window-state-persistence';
-import { ensureCoworkingServerScript } from '../../coworking/coworking-server-paths';
-import { startCoworkingBridge } from '../../coworking/coworking-bridge';
-import { resolveSessionFromPidWalk } from '../../coworking/pid-resolution';
+import { startCoworkingService } from '../../coworking/coworking-lifecycle';
+import { isEncoreFeatureEnabled } from '../../../shared/encoreFeatureDefaults';
+import { registerAutoRunRestartResumeHandlers } from '../../autorun-restart-resume';
 import { initializeOutputParsers } from '../../parsers';
 import { initializeSessionStorages } from '../../storage';
 import { getCueProcessList } from '../../cue/cue-executor';
+import {
+	getCueHistoryBuckets,
+	getCueHistoryEntries,
+	getCueHistoryFingerprint,
+	getCueHistoryGroupRuns,
+	getCueHistoryGroups,
+} from '../../cue/stats/cue-stats-query';
+import { createCotStateKeyringAnchor } from '../../cot-export/config-store';
 import { getSshRemoteById, flushPendingSessionWrites } from '../../stores';
 import { createSshRemoteStoreAdapter } from '../../utils/ssh-remote-resolver';
 import { tunnelManager } from '../../tunnel-manager';
-import { captureException } from '../../utils/sentry';
-import { logger } from '../../utils/logger';
+import { hostingSettingOf, readHostingSwitches } from '../../federation/hosting-gate';
 import { MAX_ENTRIES_PER_SESSION, resolveHistoryEntryLimit } from '../../../shared/history';
 import {
 	setGetSessionsCallback,
@@ -88,11 +108,24 @@ import {
 	setGetCustomShellPathCallback,
 } from '../../group-chat/group-chat-router';
 import { mapSessionsForMentions } from './session-mention-mapper';
+import { getPeerMirrorService, noteHostedAgentsChanged } from '../../federation';
+import { withHostedAgentsNote } from './sessions-persisted';
+import { resolveSessionWindow } from './session-window';
+import { filterLiveAgents } from '../../../shared/agentVisibility';
 import type { IpcBootstrapDependencies } from './types';
 
 export type { IpcBootstrapDependencies } from './types';
 
 export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
+	/** The name the person gave an agent, read from the stored agent list. */
+	const getAgentName = (agentId: string): string | undefined => {
+		const sessions = deps.sessionsStore.get('sessions', []) as Array<{
+			id?: string;
+			name?: string;
+		}>;
+		return sessions.find((s) => s.id === agentId)?.name;
+	};
+
 	// Settings, sessions, and groups persistence - extracted to src/main/ipc/handlers/persistence.ts
 
 	// Web/Live handlers - extracted to src/main/ipc/handlers/web.ts
@@ -101,24 +134,60 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 		setWebServer: deps.setWebServer,
 		createWebServer: deps.createWebServer,
 		settingsStore: deps.settingsStore,
+		tunnelManager,
 	});
 
 	// Web Login account management - desktop-only, the bridge refuses every
 	// `webLogin:*` channel. See src/main/ipc/handlers/webLogin.ts.
 	registerWebLoginHandlers();
 
+	// Computer History - desktop-only, the bridge refuses every
+	// `computerHistory:*` channel (D15). See src/main/ipc/handlers/computerHistory.ts.
+	registerComputerHistoryHandlers();
+
+	// Federation peer mirror - reads and pushes of the desktop's mirror of its
+	// Federation peers, input to them, and Move to Host (lift). Desktop-only.
+	// See src/main/ipc/handlers/federation.ts.
+	registerFederationHandlers({
+		readSessions: () => deps.sessionsStore.get('sessions', []),
+		readSshRemotes: () => deps.settingsStore.get('sshRemotes', []),
+		readAgentConfigs: () => deps.agentConfigsStore.get('configs', {}),
+		getMainWindow: deps.getMainWindow,
+		getProcessManager: deps.getProcessManager,
+		// With hosted agents off, nothing moves onto a host on its own either. Both switches read
+		// as the gate reads them: off until the default-off migration ran.
+		readAutoMove: () => {
+			const switches = readHostingSwitches(deps.settingsStore);
+			return switches.federationAutoMove && switches.federationHostedAgents;
+		},
+		// Automatic Federation runs only while hosted agents are on; off, moved agents come home.
+		hosting: hostingSettingOf(deps.settingsStore),
+		watchSessions: (onChange) => deps.sessionsStore.onDidChange('sessions', () => onChange()),
+		safeSend: deps.safeSend,
+		// A hosted agent's Cue runs run here: its History panel lists them as a local agent's does.
+		getCueHistoryEntries,
+		getCueHistoryGroups,
+		writeSshRemotes: (remotes) => deps.settingsStore.set('sshRemotes', remotes),
+	});
+
+	// MaestroRun - install, grant walkthrough, and the readiness that gates its
+	// system-prompt section. See src/main/ipc/handlers/maestroRun.ts.
+	registerMaestroRunHandlers();
+
+	// Dataview - DQL queries, index status and rebuild, and the `dataview:changed`
+	// push to every window. See src/main/ipc/handlers/dataview.ts.
+	registerDataviewHandlers({ safeSend: deps.safeSend });
+
+	// Prompt Links (`maestro://run/<token>`) - desktop-only, the bridge refuses
+	// every `promptLinks:*` channel. See src/main/ipc/handlers/promptLinks.ts.
+	registerPromptLinkHandlers();
+
 	// Git operations - extracted to src/main/ipc/handlers/git.ts
 	registerGitHandlers({
 		settingsStore: deps.settingsStore,
 		getMainWindow: deps.getMainWindow,
 		getProcessManager: deps.getProcessManager,
-		getAgentName: (agentId) => {
-			const sessions = deps.sessionsStore.get('sessions', []) as Array<{
-				id?: string;
-				name?: string;
-			}>;
-			return sessions.find((s) => s.id === agentId)?.name;
-		},
+		getAgentName,
 	});
 
 	// Auto Run operations - extracted to src/main/ipc/handlers/autorun.ts
@@ -129,6 +198,9 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 		settingsStore: deps.settingsStore,
 	});
 
+	// Auto Runs saved across an update restart - src/main/autorun-restart-resume.ts
+	registerAutoRunRestartResumeHandlers(deps.app.getPath('userData'));
+
 	// Playbook operations - extracted to src/main/ipc/handlers/playbooks.ts
 	registerPlaybooksHandlers({
 		mainWindow: deps.getMainWindow(),
@@ -138,18 +210,25 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 
 	// History operations - extracted to src/main/ipc/handlers/history.ts
 	// Uses HistoryManager singleton for per-session storage
+	const readSessionRecords = (): Array<Record<string, unknown>> =>
+		(deps.sessionsStore.get('sessions', []) as Array<Record<string, unknown>>).filter(
+			(s) => typeof s === 'object' && s !== null
+		);
 	registerHistoryHandlers({
 		safeSend: deps.safeSend,
 		emitPluginEvent: (event) => deps.getPluginEventBus()?.emit(event),
 		getMaxEntries: () =>
 			resolveHistoryEntryLimit(deps.settingsStore.get('maxLogBuffer', MAX_ENTRIES_PER_SESSION)),
 		getSshRemoteById,
-		getSessionById: (id: string) => {
-			const sessions = (
-				deps.sessionsStore.get('sessions', []) as Array<Record<string, unknown>>
-			).filter((s) => typeof s === 'object' && s !== null);
-			return sessions.find((s) => s.id === id);
-		},
+		getSessionById: (id: string) => readSessionRecords().find((s) => s.id === id),
+		// Cue runs live in `cue_events`, not the JSONL file: without these the History panel of
+		// every agent (local, SSH, or hosted) lists no Cue run at all.
+		getAllSessions: readSessionRecords,
+		getCueHistoryEntries,
+		getCueHistoryGroups,
+		getCueHistoryGroupRuns,
+		getCueHistoryBuckets,
+		getCueHistoryFingerprint,
 	});
 
 	// Director's Notes - unified history + synopsis generation
@@ -158,11 +237,18 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 		getAgentDetector: deps.getAgentDetector,
 		agentConfigsStore: deps.agentConfigsStore,
 		getMainWindow: deps.getMainWindow,
+		// Cue runs live in `cue_events`, never in the JSONL History. Without these
+		// Director's Notes reports zero Cue activity and its graph has no CUE bars.
+		getCueHistoryEntries,
+		getCueHistoryBuckets,
+		getCueHistoryFingerprint,
 	});
 
 	// Cross-agent @mention dispatch - streams a target agent's response back
 	// into the source agent's transcript (Phase 03).
 	registerCrossAgentHandlers({
+		getWebServer: deps.getWebServer,
+		getWindowForSession: (sessionId) => resolveSessionWindow(sessionId, deps),
 		getProcessManager: deps.getProcessManager,
 		getAgentDetector: deps.getAgentDetector,
 		sessionsStore: deps.sessionsStore,
@@ -176,16 +262,23 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 	// Cue - event-driven automation engine
 	registerCueHandlers({
 		getCueEngine: deps.getCueEngine,
+		settingsStore: deps.settingsStore,
 	});
 
 	// Cue Backup - snapshot / restore .maestro/cue.yaml + prompts (Cue modal Backup tab)
 	registerCueBackupHandlers({
 		sessionsStore: deps.sessionsStore,
 	});
+	// Cue bundles - export / import pipelines and agents (Export Agent and Import Agent modals)
+	registerCueBundleHandlers({
+		sessionsStore: deps.sessionsStore,
+		getMainWindow: deps.getMainWindow,
+	});
 
 	// Agent management operations - extracted to src/main/ipc/handlers/agents.ts
 	registerAgentsHandlers({
 		getAgentDetector: deps.getAgentDetector,
+		getProcessManager: deps.getProcessManager,
 		agentConfigsStore: deps.agentConfigsStore,
 		settingsStore: deps.settingsStore,
 		sessionsStore: deps.sessionsStore,
@@ -193,11 +286,14 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 
 	// Process management operations - extracted to src/main/ipc/handlers/process.ts
 	registerProcessHandlers({
+		groupsStore: deps.groupsStore,
+		getWebServer: deps.getWebServer,
 		getProcessManager: deps.getProcessManager,
 		getAgentDetector: deps.getAgentDetector,
 		agentConfigsStore: deps.agentConfigsStore,
 		settingsStore: deps.settingsStore,
 		getMainWindow: deps.getMainWindow,
+		getWindowForSession: (sessionId) => resolveSessionWindow(sessionId, deps),
 		safeSend: deps.safeSend,
 		sessionsStore: deps.sessionsStore,
 		interactiveReplayController: deps.getInteractiveReplayController() ?? undefined,
@@ -223,6 +319,7 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 
 	// Persistence operations - extracted to src/main/ipc/handlers/persistence.ts
 	const persistenceHandlers = registerPersistenceHandlers({
+		getWindowForSession: (sessionId) => resolveSessionWindow(sessionId, deps),
 		settingsStore: deps.settingsStore,
 		sessionsStore: deps.sessionsStore,
 		groupsStore: deps.groupsStore,
@@ -235,18 +332,22 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 		// block the UI thread. Await it here so the handlers' boolean
 		// acknowledgement keeps meaning "this revision reached disk".
 		flushSessionWrites: flushPendingSessionWrites,
+		onSessionsPersisted: withHostedAgentsNote(
+			pianolaPersistenceConsumer(deps.getPianolaSupervisor),
+			noteHostedAgentsChanged
+		),
 	});
 	// Wire the plugin focus verbs into the persistence layer's session.activated
 	// dedupe so the two emit paths share one last-emitted id.
 	deps.setNoteSessionActivated(persistenceHandlers.noteSessionActivated);
+	deps.setReleaseQueueItem?.(persistenceHandlers.releaseQueueItem);
+	deps.setConfirmQueueItem?.(persistenceHandlers.confirmQueueItem);
 
 	// System operations - extracted to src/main/ipc/handlers/system.ts
 	registerSystemHandlers({
 		getMainWindow: deps.getMainWindow,
 		app: deps.app,
 		settingsStore: deps.settingsStore,
-		tunnelManager,
-		getWebServer: deps.getWebServer,
 		bootstrapStore: deps.bootstrapStore, // For iCloud/sync settings
 	});
 
@@ -267,6 +368,7 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 	registerAgentSessionsHandlers({
 		getMainWindow: deps.getMainWindow,
 		agentSessionOriginsStore: deps.agentSessionOriginsStore,
+		claudeSessionOriginsStore: deps.claudeSessionOriginsStore,
 	});
 
 	// Register Group Chat handlers
@@ -296,11 +398,15 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 	// Register Core Prompts handlers (no dependencies needed)
 	registerPromptsHandlers();
 
-	// Register project Memory handlers (Claude Code per-project memory viewer)
+	// Register agent Memory handlers (Claude Code per project, Codex per account)
 	registerMemoryHandlers();
 
 	// Register tab lifecycle handlers (renderer -> main tab-close notification)
 	registerTabsHandlers();
+
+	// User Journey: per-agent log of what the user did inside Maestro (files
+	// opened, saved, browsed). See src/main/user-journey-manager.ts.
+	registerJourneyHandlers();
 
 	// Register Context Timeline capture handlers (per-agent turn history backfill).
 	// The renderer calls these on every panel open and timeline clear, so leaving
@@ -316,6 +422,8 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 		registerPianolaHandlers({
 			settingsStore: deps.settingsStore,
 			supervisor: pianolaSupervisor,
+			getAppWindows: () => deps.windowRegistry.getAppWindows().map((entry) => entry.browserWindow),
+			getWebServer: deps.getWebServer,
 		});
 	}
 
@@ -342,36 +450,29 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 	// Register Browser Session handlers (clear per-partition browsing data)
 	registerBrowserSessionHandlers();
 
-	// Register Coworking handlers + start the IPC bridge socket and refresh the bundled
-	// MCP-server script. The bridge runs whenever Maestro is up; per-agent activation
-	// is opt-in via Settings -> Encore Features -> Coworking Setup. Bridge startup is
-	// non-fatal - feature degrades to "not available" until next launch.
-	registerCoworkingHandlers({ getMainWindow: deps.getMainWindow });
-	void (async () => {
-		try {
-			await ensureCoworkingServerScript();
-			await startCoworkingBridge({
-				resolveSessionFromPid: (pid) =>
-					resolveSessionFromPidWalk(
-						pid,
-						(candidate) => deps.getProcessManager()?.getSessionIdByPid(candidate) ?? null
-					),
-			});
-		} catch (err) {
-			// EADDRINUSE means another Maestro process already owns the bridge
-			// socket/pipe for this userData slug. Bridge startup is deliberately
-			// non-fatal (the feature degrades to "not available" until the next
-			// launch), so a second instance losing the race is an expected
-			// outcome rather than a defect worth reporting (MAESTRO-WH).
-			const code = (err as NodeJS.ErrnoException | null)?.code;
-			if (code !== 'EADDRINUSE') {
-				void captureException(err instanceof Error ? err : new Error(String(err)), {
-					operation: 'startup:coworkingBridge',
-				});
-			}
-			logger.warn(`Failed to start coworking bridge: ${String(err)}`, 'Startup');
-		}
-	})();
+	// Per-agent turn log control. Desktop window only: every handler refuses a
+	// caller that is not one. See src/main/ipc/handlers/cot-export.ts.
+	registerCotExportHandlers({
+		getAgentName,
+		anchor: createCotStateKeyringAnchor(),
+		isAppWindow: (window) =>
+			deps.windowRegistry
+				.getAll()
+				.some((entry) => entry.browserWindow === window && entry.kind === 'app'),
+	});
+
+	// Register Coworking handlers, and start the IPC bridge socket + refresh the
+	// bundled MCP-server script only while the coworking Encore flag is on. A flag
+	// change after boot starts or stops the service through the Encore lifecycle
+	// (src/main/encore-feature-lifecycle.ts); per-agent activation is opt-in via
+	// the Coworking tile. Bridge startup is non-fatal (see coworking-lifecycle.ts).
+	registerCoworkingHandlers({
+		getMainWindow: deps.getMainWindow,
+		settingsStore: deps.settingsStore,
+	});
+	if (isEncoreFeatureEnabled(deps.settingsStore, 'coworking')) {
+		void startCoworkingService(deps.getProcessManager);
+	}
 	// Register multi-window handlers (windows:* channel surface). Registered here
 	// because the running app wires handlers through setupIpcHandlers(), not
 	// registerAllHandlers(). The registry and window manager are module-scope
@@ -424,7 +525,6 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 
 	// Register Stats handlers for usage tracking
 	registerStatsHandlers({
-		getMainWindow: deps.getMainWindow,
 		settingsStore: deps.settingsStore,
 	});
 
@@ -451,9 +551,17 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 	// Set up callback for group chat router to lookup sessions for auto-add @mentions
 	setGetSessionsCallback(() =>
 		mapSessionsForMentions(
-			deps.sessionsStore.get('sessions', []),
+			// Live agents only: the moderator never lists or auto-adds a dormant Pianola.
+			filterLiveAgents(
+				deps.sessionsStore.get('sessions', []),
+				deps.settingsStore.get('encoreFeatures')
+			),
 			getSshRemoteById,
-			deps.getProcessManager()
+			deps.getProcessManager(),
+			{
+				hostingEnabled: () => readHostingSwitches(deps.settingsStore).federationHostedAgents,
+				peers: () => getPeerMirrorService()?.snapshot().peers ?? [],
+			}
 		)
 	);
 
@@ -479,12 +587,18 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 	setupLoggerEventForwarding(deps.getMainWindow);
 
 	// Register filesystem handlers (extracted to handlers/filesystem.ts)
-	registerFilesystemHandlers();
+	registerFilesystemHandlers({ safeSend: deps.safeSend });
 
 	// Parquet preview handlers. Registered HERE, not only in registerAllHandlers()
 	// - that function is dead code, so a registration that lives solely there
 	// never runs and every Parquet preview fails with no handler.
 	registerParquetHandlers();
+
+	// SQLite preview handlers, registered here for the same reason as parquet.
+	registerSqliteHandlers();
+
+	// Codex `visualize` content references rendered inline in the transcript.
+	registerCodexVisualizationHandlers();
 
 	// System operations (dialog, fonts, shells, tunnel, devtools, updates, logger)
 	// extracted to src/main/ipc/handlers/system.ts
@@ -495,7 +609,12 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 	registerAgentErrorHandlers();
 
 	// Register notification handlers (extracted to handlers/notifications.ts)
-	registerNotificationsHandlers({ getMainWindow: deps.getMainWindow });
+	registerNotificationHistoryHandlers();
+	registerNotificationsHandlers({
+		getMainWindow: deps.getMainWindow,
+		ensureMainWindow: deps.ensureMainWindow,
+		getWindowRegistry: () => deps.windowRegistry,
+	});
 
 	// Register attachments handlers (extracted to handlers/attachments.ts)
 	registerAttachmentsHandlers({ app: deps.app });
@@ -531,6 +650,14 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 		settingsStore: deps.settingsStore,
 	});
 
+	// Side question handlers (`/btw`): a throwaway fork of the tab's session.
+	registerSideQuestionHandlers({
+		getProcessManager: deps.getProcessManager,
+		getAgentDetector: deps.getAgentDetector,
+		agentConfigsStore: deps.agentConfigsStore,
+		settingsStore: deps.settingsStore,
+	});
+
 	// Register WakaTime handlers (CLI check, API key validation)
 	registerWakatimeHandlers(deps.wakatimeManager);
 
@@ -541,5 +668,7 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 	registerFeedbackHandlers({
 		getProcessManager: deps.getProcessManager,
 		debugPackageDeps: deps.debugPackageDeps,
+		// Lets the feedback conversation prompt say whether maestro-cli is installed.
+		getMaestroCliManager: () => deps.maestroCliManager,
 	});
 }

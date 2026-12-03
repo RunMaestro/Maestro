@@ -20,6 +20,7 @@ import {
 } from '../../../../renderer/utils/shortcutFormatter';
 import type { Session } from '../../../../renderer/types';
 import { createMockSession as baseCreateMockSession } from '../../../helpers/mockSession';
+import { createMockDesignPick } from '../../../helpers/mockTab';
 
 import { mockTheme } from '../../../helpers/mockTheme';
 // Mock useLayerStack for the WizardExitConfirmDialog
@@ -280,6 +281,32 @@ describe('WizardInputPanel', () => {
 		});
 	});
 
+	// A wizard message sends the tab's Design Mode chips, so they must be visible
+	// (and removable) here, not only in the normal composer.
+	describe('Design Mode chips', () => {
+		it('shows the staged chips and removes one by id', () => {
+			const onRemoveDesignPick = vi.fn();
+			render(
+				<WizardInputPanel
+					{...defaultProps}
+					designPicks={[createMockDesignPick({ id: 'pick-1', label: 'button.cta' })]}
+					onDesignPickNoteChange={vi.fn()}
+					onRemoveDesignPick={onRemoveDesignPick}
+				/>
+			);
+
+			expect(screen.getByTestId('design-pick-chips')).toBeTruthy();
+			expect(screen.getAllByTestId('design-pick-chip')).toHaveLength(1);
+			fireEvent.click(screen.getByRole('button', { name: 'Remove pick button.cta' }));
+			expect(onRemoveDesignPick).toHaveBeenCalledWith('pick-1');
+		});
+
+		it('shows no strip without chips', () => {
+			render(<WizardInputPanel {...defaultProps} />);
+			expect(screen.queryByTestId('design-pick-chips')).toBeNull();
+		});
+	});
+
 	describe('prompt composer', () => {
 		it('renders prompt composer button in AI mode', () => {
 			render(<WizardInputPanel {...defaultProps} />);
@@ -432,6 +459,44 @@ describe('WizardInputPanel', () => {
 				backgroundColor: `${mockTheme.colors.accent}10`,
 			});
 		});
+	});
+
+	describe('busy Enter during IME composition', () => {
+		it('swallows a normal Enter while busy without forwarding it', () => {
+			const handleInputKeyDown = vi.fn();
+			render(
+				<WizardInputPanel {...defaultProps} isBusy={true} handleInputKeyDown={handleInputKeyDown} />
+			);
+			const textarea = screen.getByPlaceholderText('Tell the wizard about your project...');
+
+			const notPrevented = fireEvent.keyDown(textarea, { key: 'Enter' });
+
+			expect(notPrevented).toBe(false);
+			expect(handleInputKeyDown).not.toHaveBeenCalled();
+		});
+
+		it.each([
+			['isComposing', { isComposing: true }],
+			['keyCode 229', { keyCode: 229 }],
+		])(
+			'leaves a composing Enter (%s) undefaulted and hands it to the composer, whose IME guard keeps it from sending',
+			(_label, composing) => {
+				const handleInputKeyDown = vi.fn();
+				render(
+					<WizardInputPanel
+						{...defaultProps}
+						isBusy={true}
+						handleInputKeyDown={handleInputKeyDown}
+					/>
+				);
+				const textarea = screen.getByPlaceholderText('Tell the wizard about your project...');
+
+				const notPrevented = fireEvent.keyDown(textarea, { key: 'Enter', ...composing });
+
+				expect(notPrevented).toBe(true);
+				expect(handleInputKeyDown).toHaveBeenCalledTimes(1);
+			}
+		);
 	});
 
 	describe('escape key handling', () => {

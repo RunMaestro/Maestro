@@ -32,8 +32,10 @@ class InertWebSocket {
 		this.sent.push(frame);
 	}
 	closeCalls = 0;
-	close(): void {
+	closeCodes: Array<number | undefined> = [];
+	close(code?: number): void {
 		this.closeCalls += 1;
+		this.closeCodes.push(code);
 	}
 	addEventListener(type: string, cb: (ev?: unknown) => void): void {
 		let set = this.listeners.get(type);
@@ -56,8 +58,7 @@ class InertWebSocket {
 }
 vi.stubGlobal('WebSocket', InertWebSocket);
 
-// jsdom's location.reload throws "not implemented"; the reconnect-resync test
-// asserts the shim calls it, so swap in a spyable stand-in before import.
+// A navigation spy also proves recovery never replaces the mounted page.
 const originalLocation = window.location;
 Object.defineProperty(window, 'location', {
 	configurable: true,
@@ -65,8 +66,34 @@ Object.defineProperty(window, 'location', {
 	value: { ...originalLocation, reload: vi.fn() },
 });
 
-const { ipcRenderer, webFrame, BRIDGE_HEARTBEAT_INTERVAL_MS, BRIDGE_PONG_TIMEOUT_MS } =
-	await import('../../web-desktop/electron-shim');
+let ipcRenderer: typeof import('../../web-desktop/electron-shim').ipcRenderer;
+let webFrame: typeof import('../../web-desktop/electron-shim').webFrame;
+let BRIDGE_HEARTBEAT_INTERVAL_MS: number;
+let BRIDGE_PONG_TIMEOUT_MS: number;
+const reconcileInPlace = (event: Event) => {
+	const detail = (event as CustomEvent).detail;
+	if (detail?.authoritative) detail.waitUntil(Promise.resolve());
+};
+beforeEach(async () => {
+	vi.resetModules();
+	vi.useFakeTimers();
+	InertWebSocket.instances = [];
+	vi.stubGlobal('WebSocket', InertWebSocket);
+	Object.defineProperty(window, 'location', {
+		configurable: true,
+		writable: true,
+		value: { ...originalLocation, reload: vi.fn() },
+	});
+	({ ipcRenderer, webFrame, BRIDGE_HEARTBEAT_INTERVAL_MS, BRIDGE_PONG_TIMEOUT_MS } =
+		await import('../../web-desktop/electron-shim'));
+	window.addEventListener('maestro:webBridgeReconcile', reconcileInPlace);
+});
+afterEach(() => {
+	InertWebSocket.instances.at(-1)?.emit('close');
+	window.removeEventListener('maestro:webBridgeReconcile', reconcileInPlace);
+	vi.clearAllTimers();
+	vi.useRealTimers();
+});
 
 afterAll(() => {
 	vi.unstubAllGlobals();
@@ -271,19 +298,257 @@ describe('web-desktop electron-shim autorun_state routing', () => {
 	});
 });
 
+describe('web-desktop electron-shim chunked transfers', () => {
+	const frame = (msg: object) => ({ data: JSON.stringify(msg) });
+
+	it('negotiates chunks and resolves an interleaved reply before dispatching the whole Unicode event', async () => {
+		const socket = InertWebSocket.instances[0];
+		expect(new URL(socket.url).searchParams.get('bridgeChunks')).toBe('1');
+		socket.readyState = InertWebSocket.OPEN;
+		socket.emit('open');
+		const listener = vi.fn();
+		ipcRenderer.on('test:chunked-event', listener);
+		const text = 'Hello 😀 \\"\n';
+		const event = JSON.stringify({
+			type: 'bridge.event',
+			channel: 'test:chunked-event',
+			args: [text],
+			seq: 6,
+		});
+		const splitAt = event.indexOf('😀') + 2;
+		const query = ipcRenderer.invoke('process:getActiveProcesses');
+		const response = expect(query).resolves.toEqual([{ sessionId: 'agent-ai-tab' }]);
+		await Promise.resolve();
+		const request = JSON.parse(socket.sent.at(-1)!);
+		socket.emit(
+			'message',
+			frame({
+				type: 'bridge.chunk',
+				data: event.slice(0, splitAt),
+				offset: 0,
+				total: event.length,
+				final: false,
+			})
+		);
+		expect(listener).not.toHaveBeenCalled();
+		socket.emit(
+			'message',
+			frame({
+				type: 'bridge.response',
+				requestId: request.requestId,
+				ok: true,
+				result: [{ sessionId: 'agent-ai-tab' }],
+			})
+		);
+		await response;
+		expect(listener).not.toHaveBeenCalled();
+		socket.emit(
+			'message',
+			frame({
+				type: 'bridge.chunk',
+				data: event.slice(splitAt),
+				offset: splitAt,
+				total: event.length,
+				final: true,
+			})
+		);
+		expect(listener).toHaveBeenCalledExactlyOnceWith({ senderFrame: null }, text);
+		expect(
+			socket.sent
+				.map((data) => JSON.parse(data))
+				.filter((packet) => packet.type === 'bridge.chunkAck')
+		).toEqual([
+			{ type: 'bridge.chunkAck', offset: splitAt },
+			{ type: 'bridge.chunkAck', offset: event.length },
+		]);
+		expect(socket.closeCodes).toEqual([]);
+	});
+
+	it('resumes before the incomplete sequence and starts its replay from a clean assembly', async () => {
+		const first = InertWebSocket.instances[0];
+		first.readyState = InertWebSocket.OPEN;
+		first.emit('open');
+		first.emit('message', frame({ type: 'connected', bridgeEpoch: 'chunk-run', bridgeSeq: 5 }));
+		const listener = vi.fn();
+		ipcRenderer.on('test:replayed-chunk', listener);
+		const event = JSON.stringify({
+			type: 'bridge.event',
+			channel: 'test:replayed-chunk',
+			args: ['complete'],
+			seq: 6,
+		});
+		const splitAt = Math.floor(event.length / 2);
+		const firstChunk = {
+			type: 'bridge.chunk',
+			data: event.slice(0, splitAt),
+			offset: 0,
+			total: event.length,
+			final: false,
+		};
+		const lastChunk = {
+			type: 'bridge.chunk',
+			data: event.slice(splitAt),
+			offset: splitAt,
+			total: event.length,
+			final: true,
+		};
+		first.emit('message', frame(firstChunk));
+		first.emit('close');
+		await vi.advanceTimersByTimeAsync(1000);
+		const second = InertWebSocket.instances.at(-1)!;
+		expect(second).not.toBe(first);
+		const resumedUrl = new URL(second.url);
+		expect(resumedUrl.searchParams.get('since')).toBe('5');
+		expect(resumedUrl.searchParams.get('bridgeChunks')).toBe('1');
+		// A late frame from the abandoned socket must not finish the old packet.
+		first.emit('message', frame(lastChunk));
+		expect(listener).not.toHaveBeenCalled();
+		second.readyState = InertWebSocket.OPEN;
+		second.emit('open');
+		second.emit(
+			'message',
+			frame({ type: 'connected', bridgeEpoch: 'chunk-run', bridgeSeq: 6, resumed: true })
+		);
+		second.emit('message', frame(firstChunk));
+		second.emit('message', frame(lastChunk));
+		expect(listener).toHaveBeenCalledExactlyOnceWith({ senderFrame: null }, 'complete');
+		expect(second.closeCodes).toEqual([]);
+		second.emit('close');
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(new URL(InertWebSocket.instances.at(-1)!.url).searchParams.get('since')).toBe('6');
+	});
+
+	it('counts partial chunks as heartbeat progress before their event is complete', () => {
+		const socket = InertWebSocket.instances[0];
+		socket.readyState = InertWebSocket.OPEN;
+		socket.emit('open');
+		const event = JSON.stringify({ type: 'bridge.event', channel: 'test:progress', args: [] });
+		vi.advanceTimersByTime(BRIDGE_HEARTBEAT_INTERVAL_MS);
+		socket.emit(
+			'message',
+			frame({
+				type: 'bridge.chunk',
+				data: event.slice(0, 10),
+				offset: 0,
+				total: event.length,
+				final: false,
+			})
+		);
+		vi.advanceTimersByTime(BRIDGE_PONG_TIMEOUT_MS + 1);
+		expect(socket.closeCodes).toEqual([]);
+		socket.emit(
+			'message',
+			frame({
+				type: 'bridge.chunk',
+				data: event.slice(10),
+				offset: 10,
+				total: event.length,
+				final: true,
+			})
+		);
+		expect(socket.closeCodes).toEqual([]);
+	});
+
+	it('charges the assembled event against the recovery backlog while host restoration is stalled', async () => {
+		const { chunkBrowserRelayText } = await import('../../shared/browserRelay');
+		let recoverySignal: AbortSignal | undefined;
+		let finishRecovery!: () => void;
+		const stalled = new Promise<void>((resolve) => {
+			finishRecovery = resolve;
+		});
+		const holdRecovery = (event: Event) => {
+			const detail = (event as CustomEvent).detail;
+			if (!detail?.authoritative) return;
+			recoverySignal = detail.signal;
+			detail.waitUntil(stalled);
+		};
+		window.addEventListener('maestro:webBridgeReconcile', holdRecovery);
+		try {
+			const first = InertWebSocket.instances[0];
+			first.readyState = InertWebSocket.OPEN;
+			first.emit('open');
+			first.emit('close');
+			await vi.advanceTimersByTimeAsync(1000);
+			const socket = InertWebSocket.instances.at(-1)!;
+			socket.readyState = InertWebSocket.OPEN;
+			socket.emit('open');
+			socket.emit('message', frame({ type: 'connected', resumed: false }));
+			expect(recoverySignal?.aborted).toBe(false);
+			const listener = vi.fn();
+			ipcRenderer.on('test:recovery-backlog', listener);
+			const event = JSON.stringify({
+				type: 'bridge.event',
+				channel: 'test:recovery-backlog',
+				args: ['x'.repeat(4 * 1024 * 1024)],
+			});
+			let offset = 0;
+			for (const data of chunkBrowserRelayText(event)) {
+				socket.emit(
+					'message',
+					frame({
+						type: 'bridge.chunk',
+						data,
+						offset,
+						total: event.length,
+						final: offset + data.length === event.length,
+					})
+				);
+				offset += data.length;
+			}
+			// The last envelope is tiny, but the retained event exceeds 8 MiB.
+			expect(recoverySignal?.aborted).toBe(true);
+			expect(listener).not.toHaveBeenCalled();
+		} finally {
+			window.removeEventListener('maestro:webBridgeReconcile', holdRecovery);
+			finishRecovery();
+			await Promise.resolve();
+		}
+	});
+
+	it.each([
+		{ name: 'nonzero initial offset', start: false, data: '{', offset: 1, total: 5, final: false },
+		{ name: 'changed total', start: true, data: '}', offset: 1, total: 6, final: false },
+		{ name: 'offset gap', start: true, data: '}', offset: 2, total: 5, final: false },
+		{
+			name: 'unsafe total',
+			start: false,
+			data: '{',
+			offset: 0,
+			total: Number.MAX_SAFE_INTEGER + 1,
+			final: false,
+		},
+		{ name: 'negative total', start: false, data: '{', offset: 0, total: -1, final: false },
+		{ name: 'payload beyond total', start: false, data: '{}', offset: 0, total: 1, final: true },
+		{ name: 'premature final flag', start: false, data: '{', offset: 0, total: 2, final: true },
+		{ name: 'missing final flag', start: false, data: '{}', offset: 0, total: 2, final: false },
+	])('closes malformed chunk streams with 1003: $name', ({ start, data, offset, total, final }) => {
+		const socket = InertWebSocket.instances[0];
+		socket.readyState = InertWebSocket.OPEN;
+		socket.emit('open');
+		if (start)
+			socket.emit(
+				'message',
+				frame({ type: 'bridge.chunk', data: '{', offset: 0, total: 5, final: false })
+			);
+		socket.emit('message', frame({ type: 'bridge.chunk', data, offset, total, final }));
+		expect(socket.closeCodes).toEqual([1003]);
+		expect(
+			socket.sent
+				.map((packet) => JSON.parse(packet))
+				.filter((packet) => packet.type === 'bridge.chunkAck')
+		).toHaveLength(start ? 1 : 0);
+		expect((window as any).__MAESTRO_BRIDGE_STATE__).toBe('reconnecting');
+	});
+});
+
 describe('web-desktop electron-shim bridge reconnect', () => {
 	const frame = (msg: object) => ({ data: JSON.stringify(msg) });
 
 	// Drop the socket and let the shim's 1s reconnect timer fire. Returns the
 	// socket it opened for the retry.
 	function reconnect(current: InertWebSocket): InertWebSocket {
-		vi.useFakeTimers();
-		try {
-			current.emit('close');
-			vi.advanceTimersByTime(1000);
-		} finally {
-			vi.useRealTimers();
-		}
+		current.emit('close');
+		vi.advanceTimersByTime(1000);
 		const next = InertWebSocket.instances[InertWebSocket.instances.length - 1];
 		expect(next).not.toBe(current);
 		return next;
@@ -316,12 +581,13 @@ describe('web-desktop electron-shim bridge reconnect', () => {
 		delete window.__MAESTRO_CONFIG__;
 	});
 
-	it('resumes in place when the server can replay the gap, and reloads only when it cannot', async () => {
+	it('replays retained history and reconciles missing history in place', async () => {
 		const first = InertWebSocket.instances[0];
 		expect(first).toBeDefined();
 
 		// First successful open: a normal boot, no reload. The server names its
 		// run and reports where its counter stands at connect time.
+		first.readyState = InertWebSocket.OPEN;
 		first.emit('open');
 		first.emit('message', frame({ type: 'connected', bridgeEpoch: 'run-1', bridgeSeq: 5 }));
 		expect(window.location.reload).not.toHaveBeenCalled();
@@ -334,47 +600,356 @@ describe('web-desktop electron-shim bridge reconnect', () => {
 		expect(url.searchParams.get('since')).toBe('5');
 		expect(url.searchParams.get('epoch')).toBe('run-1');
 
-		// An invoke issued during the gap waits for the resume decision rather
-		// than hanging or being dropped.
+		// Actions issued during a gap fail immediately, never wait then run.
 		second.readyState = InertWebSocket.OPEN;
-		const invoke = ipcRenderer.invoke('some:channel');
+		const invoke = ipcRenderer.invoke('process:spawn', { sessionId: 'remote' });
+		await expect(invoke).rejects.toThrow('Not submitted');
 		second.emit('open');
 		expect(second.sent).toHaveLength(0);
 
-		// The server replayed everything missed: no reload, and the queued invoke
-		// goes out on the new socket. The counter on a RESUMED `connected` must
-		// not move lastSeq: the replayed frames that follow carry their own seq,
-		// and jumping ahead would skip any of them lost to a second drop.
+		// Event replay still resumes in place without resubmitting rejected work.
 		second.emit(
 			'message',
 			frame({ type: 'connected', bridgeEpoch: 'run-1', bridgeSeq: 99, resumed: true })
 		);
-		await new Promise((r) => setTimeout(r, 0));
+		await vi.advanceTimersByTimeAsync(0);
 		expect(window.location.reload).not.toHaveBeenCalled();
-		const sentInvoke = second.sent
-			.map((f) => JSON.parse(f))
-			.find((f) => f.channel === 'some:channel');
-		expect(sentInvoke).toBeDefined();
-		second.emit(
-			'message',
-			frame({ type: 'bridge.response', requestId: sentInvoke.requestId, ok: true, result: 'ok' })
-		);
-		await expect(invoke).resolves.toBe('ok');
+		expect(
+			second.sent.map((data) => JSON.parse(data)).some((packet) => packet.type === 'bridge.invoke')
+		).toBe(false);
 		second.emit('message', frame({ type: 'bridge.event', channel: 'noop', args: [], seq: 6 }));
 
-		// Drop again; this time the server cannot replay the gap (it restarted).
-		// The only source of truth left is the desktop's live store, so reload.
+		// A lost epoch refreshes host state without discarding this page.
 		const third = reconnect(second);
 		expect(new URL(third.url).searchParams.get('since')).toBe('6');
+		third.readyState = InertWebSocket.OPEN;
 		third.emit('open');
 		third.emit('message', frame({ type: 'connected', bridgeEpoch: 'run-2', resumed: false }));
-		expect(window.location.reload).toHaveBeenCalledTimes(1);
+		await vi.advanceTimersByTimeAsync(0);
+		expect((window as any).__MAESTRO_BRIDGE_STATE__).toBe('connected');
 
 		// An older server that knows nothing about resume behaves the same way.
 		const fourth = reconnect(third);
+		fourth.readyState = InertWebSocket.OPEN;
 		fourth.emit('open');
 		fourth.emit('message', frame({ type: 'connected' }));
-		expect(window.location.reload).toHaveBeenCalledTimes(2);
+		await vi.advanceTimersByTimeAsync(0);
+		expect((window as any).__MAESTRO_BRIDGE_STATE__).toBe('connected');
+		expect(window.location.reload).not.toHaveBeenCalled();
+	});
+	it('allows a new save after an acknowledged rejection without replaying the rejected save', async () => {
+		const socket = InertWebSocket.instances.at(-1)!;
+		socket.readyState = InertWebSocket.OPEN;
+		socket.emit('open');
+		socket.emit('message', frame({ type: 'connected', bridgeEpoch: 'run-2', resumed: true }));
+		const first = ipcRenderer.invoke('sessions:setMany', [{ id: 'stale' }]);
+		const refused = expect(first).rejects.toThrow('stale execution queue');
+		await Promise.resolve();
+		const request = JSON.parse(socket.sent.at(-1)!);
+		socket.emit(
+			'message',
+			frame({
+				type: 'bridge.response',
+				requestId: request.requestId,
+				ok: false,
+				error: 'stale execution queue',
+			})
+		);
+		await refused;
+		const second = ipcRenderer.invoke('sessions:setMany', [{ id: 'fresh' }]);
+		const accepted = expect(second).resolves.toBe(true);
+		await Promise.resolve();
+		const nextRequest = JSON.parse(socket.sent.at(-1)!);
+		expect(nextRequest.args).toEqual([[{ id: 'fresh' }]]);
+		socket.emit(
+			'message',
+			frame({ type: 'bridge.response', requestId: nextRequest.requestId, ok: true, result: true })
+		);
+		await accepted;
+		expect(
+			socket.sent
+				.map((data) => JSON.parse(data))
+				.filter(
+					(packet) => packet.channel === 'sessions:setMany' && packet.args[0][0]?.id === 'stale'
+				)
+		).toHaveLength(1);
+	});
+
+	it('shows lost-acknowledgement uncertainty and never reissues an accepted mutation', async () => {
+		const socket = InertWebSocket.instances.at(-1)!;
+		socket.readyState = InertWebSocket.OPEN;
+		socket.emit('open');
+		socket.emit('message', frame({ type: 'connected', bridgeEpoch: 'run-2', resumed: true }));
+		const submission = ipcRenderer.invoke('process:spawn', { sessionId: 'accepted-on-host' });
+		const rejected = expect(submission).rejects.toThrow('Submission uncertainty');
+		await Promise.resolve();
+		expect(
+			socket.sent
+				.map((data) => JSON.parse(data))
+				.filter((packet) => packet.channel === 'process:spawn')
+		).toHaveLength(1);
+		const next = reconnect(socket);
+		await rejected;
+		expect(document.getElementById('maestro-submission-notice')?.textContent).toContain(
+			'host may have accepted it'
+		);
+		next.readyState = InertWebSocket.OPEN;
+		next.emit('open');
+		next.emit('message', frame({ type: 'connected', bridgeEpoch: 'run-2', resumed: true }));
+		await Promise.resolve();
+		expect(
+			next.sent.map((data) => JSON.parse(data)).some((packet) => packet.channel === 'process:spawn')
+		).toBe(false);
+		expect(sessionStorage.getItem('maestro:web-desktop:uncertain-submission:v3')).toContain(
+			'process:spawn'
+		);
+	});
+	it('preserves capability-read rejection without showing a submission banner while mutation rejection remains visible', async () => {
+		document.getElementById('maestro-submission-notice')?.remove();
+		sessionStorage.removeItem('maestro:web-desktop:uncertain-submission:v3');
+		const socket = InertWebSocket.instances.at(-1)!;
+		socket.readyState = InertWebSocket.OPEN;
+		socket.emit('open');
+		socket.emit('message', frame({ type: 'connected', bridgeEpoch: 'run-2', resumed: true }));
+		const query = ipcRenderer.invoke('plugins:contributions');
+		const queryRejected = expect(query).rejects.toThrow('PluginsDisabled');
+		await Promise.resolve();
+		const queryRequest = JSON.parse(socket.sent.at(-1)!);
+		socket.emit(
+			'message',
+			frame({
+				type: 'bridge.response',
+				requestId: queryRequest.requestId,
+				ok: false,
+				error: 'PluginsDisabled',
+			})
+		);
+		await queryRejected;
+		expect(document.getElementById('maestro-submission-notice')).toBeNull();
+		expect(sessionStorage.getItem('maestro:web-desktop:uncertain-submission:v3')).toBeNull();
+		const mutation = ipcRenderer.invoke('agentRun:event', { runId: 'rejected', type: 'note' });
+		const mutationRejected = expect(mutation).rejects.toThrow('Permission denied');
+		await Promise.resolve();
+		const mutationRequest = JSON.parse(socket.sent.at(-1)!);
+		socket.emit(
+			'message',
+			frame({
+				type: 'bridge.response',
+				requestId: mutationRequest.requestId,
+				ok: false,
+				error: 'Permission denied',
+			})
+		);
+		await mutationRejected;
+		expect(document.getElementById('maestro-submission-notice')?.textContent).toContain(
+			'Submission rejected for agentRun:event'
+		);
+	});
+
+	it('rejects a channel the web interface does not offer without a submission banner', async () => {
+		document.getElementById('maestro-submission-notice')?.remove();
+		sessionStorage.removeItem('maestro:web-desktop:uncertain-submission:v3');
+		const socket = InertWebSocket.instances.at(-1)!;
+		socket.readyState = InertWebSocket.OPEN;
+		socket.emit('open');
+		socket.emit('message', frame({ type: 'connected', bridgeEpoch: 'run-2', resumed: true }));
+		const denied = 'Channel "web:takeOrphanedAutoRuns" is not available over the web interface';
+		const call = ipcRenderer.invoke('web:takeOrphanedAutoRuns', 'client-1');
+		const rejected = expect(call).rejects.toThrow(denied);
+		await Promise.resolve();
+		const request = JSON.parse(socket.sent.at(-1)!);
+		socket.emit(
+			'message',
+			frame({ type: 'bridge.response', requestId: request.requestId, ok: false, error: denied })
+		);
+		await rejected;
+		expect(document.getElementById('maestro-submission-notice')).toBeNull();
+		expect(sessionStorage.getItem('maestro:web-desktop:uncertain-submission:v3')).toBeNull();
+	});
+
+	it('restores state after a lost autosave acknowledgement without a submission banner', async () => {
+		document.getElementById('maestro-submission-notice')?.remove();
+		sessionStorage.removeItem('maestro:web-desktop:uncertain-submission:v3');
+		const socket = InertWebSocket.instances.at(-1)!;
+		socket.readyState = InertWebSocket.OPEN;
+		socket.emit('open');
+		socket.emit('message', frame({ type: 'connected', bridgeEpoch: 'run-2', resumed: true }));
+		const save = ipcRenderer.invoke('sessions:setMany', [{ id: 'autosave' }], [], []);
+		const uncertain = expect(save).rejects.toThrow('Submission uncertainty');
+		await Promise.resolve();
+		const next = reconnect(socket);
+		await uncertain;
+		expect(document.getElementById('maestro-submission-notice')).toBeNull();
+		expect(sessionStorage.getItem('maestro:web-desktop:uncertain-submission:v3')).toBeNull();
+		next.readyState = InertWebSocket.OPEN;
+		next.emit('open');
+		next.emit('message', frame({ type: 'connected', bridgeEpoch: 'run-2', resumed: true }));
+		await Promise.resolve();
+		// Uncertain persistence still forces an authoritative read instead of trusting the resume.
+		expect(
+			next.sent
+				.map((data) => JSON.parse(data))
+				.some((packet) => packet.channel === 'sessions:setMany')
+		).toBe(false);
+		expect((window as any).__MAESTRO_BRIDGE_STATE__).not.toBe('connected');
+	});
+
+	it('does not replay a banner an older build stored, and still replays its own', async () => {
+		document.getElementById('maestro-submission-notice')?.remove();
+		sessionStorage.setItem(
+			'maestro:web-desktop:uncertain-submission',
+			'Submission rejected for web:takeOrphanedAutoRuns: Channel "web:takeOrphanedAutoRuns" is not available over the web interface.'
+		);
+		vi.resetModules();
+		await import('../../web-desktop/electron-shim');
+		expect(document.getElementById('maestro-submission-notice')).toBeNull();
+
+		// v2 builds stored a cue:setActive banner on every phone lock.
+		sessionStorage.setItem(
+			'maestro:web-desktop:uncertain-submission:v2',
+			'Submission uncertainty: connection lost before acknowledgement of cue:setActive.'
+		);
+		vi.resetModules();
+		await import('../../web-desktop/electron-shim');
+		expect(document.getElementById('maestro-submission-notice')).toBeNull();
+
+		sessionStorage.setItem(
+			'maestro:web-desktop:uncertain-submission:v3',
+			'Submission uncertainty: connection lost before acknowledgement of process:spawn.'
+		);
+		vi.resetModules();
+		await import('../../web-desktop/electron-shim');
+		expect(document.getElementById('maestro-submission-notice')?.textContent).toContain(
+			'process:spawn'
+		);
+		document.getElementById('maestro-submission-notice')?.remove();
+		sessionStorage.removeItem('maestro:web-desktop:uncertain-submission');
+		sessionStorage.removeItem('maestro:web-desktop:uncertain-submission:v2');
+		sessionStorage.removeItem('maestro:web-desktop:uncertain-submission:v3');
+	});
+
+	it('raises no banner when background traffic loses its acknowledgement to a phone lock', async () => {
+		document.getElementById('maestro-submission-notice')?.remove();
+		sessionStorage.removeItem('maestro:web-desktop:uncertain-submission:v3');
+		const socket = InertWebSocket.instances.at(-1)!;
+		socket.readyState = InertWebSocket.OPEN;
+		socket.emit('open');
+		socket.emit('message', frame({ type: 'connected', bridgeEpoch: 'run-2', resumed: true }));
+		// Fired by the renderer on visibility, mount, layout, timers, and counters.
+		const background = [
+			ipcRenderer.invoke('cue:setActive', false),
+			ipcRenderer.invoke('process:resize', 'agent-1', 80, 24),
+			ipcRenderer.invoke('autorun:watchFolder', '/docs'),
+			ipcRenderer.invoke('stats:record-shortcut-usage', 'newTab'),
+			ipcRenderer.invoke('tabNaming:generateTabName', { userMessage: 'hi' }),
+			ipcRenderer.invoke('settings:set', 'totalActiveTimeMs', 1234),
+		].map((call) => call.catch((error: unknown) => error));
+		await Promise.resolve();
+		const next = reconnect(socket);
+		const errors = await Promise.all(background);
+		expect(errors.every((error) => error instanceof Error)).toBe(true);
+		expect(document.getElementById('maestro-submission-notice')).toBeNull();
+		expect(sessionStorage.getItem('maestro:web-desktop:uncertain-submission:v3')).toBeNull();
+		next.readyState = InertWebSocket.OPEN;
+		next.emit('open');
+		next.emit('message', frame({ type: 'connected', bridgeEpoch: 'run-2', resumed: true }));
+		await Promise.resolve();
+		// None of them touched persistence, so the resume is trusted as-is.
+		expect((window as any).__MAESTRO_BRIDGE_STATE__).toBe('connected');
+	});
+
+	it('still raises the banner for a setting the user changed', async () => {
+		document.getElementById('maestro-submission-notice')?.remove();
+		sessionStorage.removeItem('maestro:web-desktop:uncertain-submission:v3');
+		const socket = InertWebSocket.instances.at(-1)!;
+		socket.readyState = InertWebSocket.OPEN;
+		socket.emit('open');
+		socket.emit('message', frame({ type: 'connected', bridgeEpoch: 'run-2', resumed: true }));
+		const toggle = ipcRenderer.invoke('settings:set', 'fontSize', 16);
+		const uncertain = expect(toggle).rejects.toThrow('Submission uncertainty');
+		await Promise.resolve();
+		reconnect(socket);
+		await uncertain;
+		expect(document.getElementById('maestro-submission-notice')?.textContent).toContain(
+			'settings:set'
+		);
+		document.getElementById('maestro-submission-notice')?.remove();
+		sessionStorage.removeItem('maestro:web-desktop:uncertain-submission:v3');
+	});
+
+	it('raises no rejection banner for a write the renderer made on its own', async () => {
+		document.getElementById('maestro-submission-notice')?.remove();
+		sessionStorage.removeItem('maestro:web-desktop:uncertain-submission:v3');
+		const socket = InertWebSocket.instances.at(-1)!;
+		socket.readyState = InertWebSocket.OPEN;
+		socket.emit('open');
+		socket.emit('message', frame({ type: 'connected', bridgeEpoch: 'run-2', resumed: true }));
+		const call = ipcRenderer.invoke('settings:set', 'usageStats', { maxAgents: 3 });
+		const rejected = expect(call).rejects.toThrow('Permission denied');
+		await Promise.resolve();
+		const request = JSON.parse(socket.sent.at(-1)!);
+		socket.emit(
+			'message',
+			frame({
+				type: 'bridge.response',
+				requestId: request.requestId,
+				ok: false,
+				error: 'Permission denied',
+			})
+		);
+		await rejected;
+		expect(document.getElementById('maestro-submission-notice')).toBeNull();
+	});
+
+	it('rejects disconnected reads without claiming a submission was lost and without replaying them', async () => {
+		document.getElementById('maestro-submission-notice')?.remove();
+		sessionStorage.removeItem('maestro:web-desktop:uncertain-submission:v3');
+		const socket = InertWebSocket.instances.at(-1)!;
+		socket.readyState = InertWebSocket.OPEN;
+		socket.emit('open');
+		const query = ipcRenderer.invoke('sessions:getBootstrap');
+		const queryRejected = expect(query).rejects.toThrow('bridge disconnected');
+		await Promise.resolve();
+		const next = reconnect(socket);
+		await queryRejected;
+		expect(document.getElementById('maestro-submission-notice')).toBeNull();
+		expect(sessionStorage.getItem('maestro:web-desktop:uncertain-submission:v3')).toBeNull();
+		await expect(ipcRenderer.invoke('plugins:contributions')).rejects.toThrow(/reconnect/i);
+		expect(document.getElementById('maestro-submission-notice')).toBeNull();
+		next.readyState = InertWebSocket.OPEN;
+		next.emit('open');
+		next.emit('message', frame({ type: 'connected', bridgeEpoch: 'run-2', resumed: true }));
+		expect(
+			next.sent.map((data) => JSON.parse(data)).some((packet) => packet.type === 'bridge.invoke')
+		).toBe(false);
+	});
+	it('records disconnected diagnostics locally without rejection, replay, or a submission warning', async () => {
+		document.getElementById('maestro-submission-notice')?.remove();
+		sessionStorage.removeItem('maestro:web-desktop:uncertain-submission:v3');
+		const socket = InertWebSocket.instances.at(-1)!;
+		socket.readyState = InertWebSocket.OPEN;
+		socket.emit('open');
+		socket.emit('message', frame({ type: 'connected', bridgeEpoch: 'run-2', resumed: true }));
+		const next = reconnect(socket);
+		const localLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+		try {
+			await expect(
+				ipcRenderer.invoke('logger:log', 'error', 'Disconnected diagnostic', 'OfflineSmoke')
+			).resolves.toBeUndefined();
+			expect(localLog.mock.calls.some((args) => args.includes('Disconnected diagnostic'))).toBe(
+				true
+			);
+			expect(document.getElementById('maestro-submission-notice')).toBeNull();
+			expect(sessionStorage.getItem('maestro:web-desktop:uncertain-submission:v3')).toBeNull();
+			next.readyState = InertWebSocket.OPEN;
+			next.emit('open');
+			next.emit('message', frame({ type: 'connected', bridgeEpoch: 'run-2', resumed: true }));
+			expect(
+				next.sent.map((data) => JSON.parse(data)).some((packet) => packet.channel === 'logger:log')
+			).toBe(false);
+		} finally {
+			localLog.mockRestore();
+		}
 	});
 });
 
@@ -395,14 +970,6 @@ describe('web-desktop electron-shim bridge heartbeat', () => {
 		ws.emit('open');
 		return ws;
 	}
-
-	beforeEach(() => {
-		vi.useFakeTimers();
-	});
-
-	afterEach(() => {
-		vi.useRealTimers();
-	});
 
 	it('probes an open socket with the ping the server already answers', () => {
 		const ws = liveSocket();
@@ -448,5 +1015,35 @@ describe('web-desktop electron-shim bridge heartbeat', () => {
 		vi.advanceTimersByTime(BRIDGE_HEARTBEAT_INTERVAL_MS * 2);
 
 		expect(ws.sent.slice(before).filter((f) => JSON.parse(f).type === 'ping')).toHaveLength(0);
+	});
+
+	it('reconciles a lost save acknowledgement even when retained events resume', async () => {
+		const frame = (packet: Record<string, unknown>) => ({ data: JSON.stringify(packet) });
+		const socket = InertWebSocket.instances.at(-1)!;
+		socket.readyState = InertWebSocket.OPEN;
+		socket.emit('open');
+		socket.emit('message', frame({ type: 'connected', bridgeEpoch: 'run-2', resumed: true }));
+		const save = ipcRenderer.invoke('sessions:setMany', [{ id: 'accepted-without-ack' }]);
+		const uncertain = expect(save).rejects.toThrow('Submission uncertainty');
+		await Promise.resolve();
+		socket.emit('close');
+		await vi.advanceTimersByTimeAsync(1000);
+		await uncertain;
+		const next = InertWebSocket.instances.at(-1)!;
+		expect(next).not.toBe(socket);
+		next.readyState = InertWebSocket.OPEN;
+		next.emit('open');
+		next.emit('message', frame({ type: 'connected', bridgeEpoch: 'run-2', resumed: true }));
+		expect(window.location.reload).not.toHaveBeenCalled();
+		await expect(
+			ipcRenderer.invoke('sessions:setMany', [{ id: 'unsafe-overwrite' }])
+		).rejects.toBeInstanceOf(Error);
+		expect(
+			next.sent
+				.map((data) => JSON.parse(data))
+				.filter((packet) => packet.channel === 'sessions:setMany')
+		).toEqual([]);
+		await vi.advanceTimersByTimeAsync(0);
+		expect((window as any).__MAESTRO_BRIDGE_STATE__).toBe('connected');
 	});
 });

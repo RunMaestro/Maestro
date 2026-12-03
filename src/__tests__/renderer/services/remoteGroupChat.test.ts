@@ -17,9 +17,11 @@ vi.mock('../../../renderer/utils/groupChatAutoRunRegistry', () => ({
 }));
 
 import {
+	archiveGroupChat,
 	getRemoteGroupChatState,
 	listRemoteGroupChats,
 	sendRemoteGroupChatMessage,
+	setRemoteGroupChatUnread,
 	startRemoteGroupChat,
 	stopGroupChatWork,
 } from '../../../renderer/services/remoteGroupChat';
@@ -44,8 +46,10 @@ const mockGroupChat = {
 	list: vi.fn(),
 	load: vi.fn(),
 	getMessages: vi.fn(),
+	getQueue: vi.fn(),
 	sendToModerator: vi.fn(),
 	stopAll: vi.fn(),
+	archive: vi.fn(),
 };
 
 function seedAgents(names: Array<[id: string, name: string, toolType?: string]>) {
@@ -63,8 +67,13 @@ beforeEach(() => {
 	mockGroupChat.list.mockResolvedValue([createdChat]);
 	mockGroupChat.load.mockResolvedValue(createdChat);
 	mockGroupChat.getMessages.mockResolvedValue([]);
+	mockGroupChat.getQueue.mockResolvedValue({ items: [], paused: false });
 	mockGroupChat.sendToModerator.mockResolvedValue(undefined);
 	mockGroupChat.stopAll.mockResolvedValue(undefined);
+	mockGroupChat.archive.mockImplementation(async (_id: string, archived: boolean) => ({
+		...createdChat,
+		archived,
+	}));
 	(window.maestro as any).groupChat = { ...(window.maestro as any).groupChat, ...mockGroupChat };
 
 	useGroupChatStore.setState({
@@ -72,6 +81,7 @@ beforeEach(() => {
 		activeGroupChatId: null,
 		groupChatState: 'idle',
 		groupChatStates: new Map(),
+		unreadGroupChatIds: new Set(),
 	} as never);
 	seedAgents([
 		['id-maestro', 'Maestro'],
@@ -182,6 +192,13 @@ describe('list and state', () => {
 		expect(chats[0]).toMatchObject({ id: 'gc-new', topic: 'Maestro Release', isActive: true });
 	});
 
+	it("reports each chat's unread dot", async () => {
+		expect((await listRemoteGroupChats())[0].unread).toBe(false);
+		useGroupChatStore.setState({ unreadGroupChatIds: new Set(['gc-new']) } as never);
+		expect((await listRemoteGroupChats())[0].unread).toBe(true);
+		expect((await getRemoteGroupChatState('gc-new'))?.unread).toBe(true);
+	});
+
 	it('includes the transcript in a single chat state, and null for a missing chat', async () => {
 		mockGroupChat.getMessages.mockResolvedValue([
 			{ timestamp: '2026-09-26T00:00:00Z', from: 'moderator', content: 'hi' },
@@ -191,6 +208,17 @@ describe('list and state', () => {
 
 		mockGroupChat.load.mockResolvedValue(null);
 		expect(await getRemoteGroupChatState('gone')).toBeNull();
+	});
+
+	it('includes the chat queue in a single chat state', async () => {
+		mockGroupChat.getQueue.mockResolvedValue({
+			items: [{ id: 'q1', text: 'waiting', timestamp: 5 }],
+			paused: true,
+		});
+		const state = await getRemoteGroupChatState('gc-new');
+		expect(mockGroupChat.getQueue).toHaveBeenCalledWith('gc-new');
+		expect(state?.queue).toEqual([{ id: 'q1', text: 'waiting', timestamp: 5 }]);
+		expect(state?.queuePaused).toBe(true);
 	});
 });
 
@@ -204,5 +232,47 @@ describe('stopGroupChatWork', () => {
 			sessionId: 'agent-with-batch',
 		});
 		expect(mockGroupChat.stopAll).toHaveBeenCalledWith('gc-new');
+	});
+});
+
+describe('archiveGroupChat', () => {
+	it("ends the chat's Auto Run batches, archives it in main, and updates the Left Bar list", async () => {
+		useGroupChatStore.setState({ groupChats: [createdChat] } as never);
+		const dispatchBatch = vi.spyOn(useBatchStore.getState(), 'dispatchBatch');
+
+		await archiveGroupChat('gc-new', true);
+
+		expect(dispatchBatch).toHaveBeenCalledWith({
+			type: 'COMPLETE_BATCH',
+			sessionId: 'agent-with-batch',
+		});
+		expect(mockGroupChat.archive).toHaveBeenCalledWith('gc-new', true);
+		expect(useGroupChatStore.getState().groupChats[0]).toMatchObject({ archived: true });
+	});
+
+	it('restores a chat without touching any Auto Run batch', async () => {
+		useGroupChatStore.setState({ groupChats: [{ ...createdChat, archived: true }] } as never);
+		const dispatchBatch = vi.spyOn(useBatchStore.getState(), 'dispatchBatch');
+
+		await archiveGroupChat('gc-new', false);
+
+		expect(dispatchBatch).not.toHaveBeenCalled();
+		expect(useGroupChatStore.getState().groupChats[0]).toMatchObject({ archived: false });
+	});
+});
+
+describe('setRemoteGroupChatUnread', () => {
+	it('sets and clears the unread dot on an existing chat', async () => {
+		expect(await setRemoteGroupChatUnread('gc-new', true)).toBe(true);
+		expect(useGroupChatStore.getState().unreadGroupChatIds.has('gc-new')).toBe(true);
+
+		expect(await setRemoteGroupChatUnread('gc-new', false)).toBe(true);
+		expect(useGroupChatStore.getState().unreadGroupChatIds.has('gc-new')).toBe(false);
+	});
+
+	it('refuses a chat that does not exist and leaves the store alone', async () => {
+		mockGroupChat.load.mockResolvedValue(null);
+		expect(await setRemoteGroupChatUnread('gone', true)).toBe(false);
+		expect(useGroupChatStore.getState().unreadGroupChatIds.size).toBe(0);
 	});
 });

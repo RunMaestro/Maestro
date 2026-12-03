@@ -6,7 +6,7 @@
  * - Quick resume button (visible on hover)
  * - Session name with inline rename capability
  * - First message preview
- * - Session origin pill (MAESTRO, AUTO, CLI)
+ * - Session origin pill (MAESTRO, AUTO, Relay, CLI)
  * - Session ID pill
  * - Stats (time, messages, size, cost)
  * - Content search match info (when searching)
@@ -16,6 +16,7 @@
  */
 
 import React from 'react';
+import { isImeComposing } from '../utils/ime';
 import {
 	Star,
 	Play,
@@ -190,10 +191,10 @@ export const SessionListItem = React.memo(function SessionListItem({
 							onChange={(e) => onRenameChange(e.target.value)}
 							onKeyDown={(e) => {
 								e.stopPropagation();
-								if (e.key === 'Enter') {
+								if (e.key === 'Enter' && !isImeComposing(e)) {
 									e.preventDefault();
 									onSubmitRename(session.sessionId);
-								} else if (e.key === 'Escape') {
+								} else if (e.key === 'Escape' && !isImeComposing(e)) {
 									e.preventDefault();
 									onCancelRename();
 								}
@@ -271,6 +272,18 @@ export const SessionListItem = React.memo(function SessionListItem({
 							title="Auto-run session"
 						>
 							AUTO
+						</span>
+					)}
+					{session.origin === 'relay' && (
+						<span
+							className="text-2xs font-bold px-1.5 py-0.5 rounded"
+							style={{
+								backgroundColor: theme.colors.accent + '40',
+								color: theme.colors.accentText,
+							}}
+							title="Session initiated through Relay"
+						>
+							Relay
 						</span>
 					)}
 					{!session.origin && (

@@ -1,4 +1,4 @@
-import { useCallback, useRef } from 'react';
+import { useCallback, useLayoutEffect, useRef } from 'react';
 import type {
 	Session,
 	SessionState,
@@ -7,35 +7,52 @@ import type {
 	CustomAICommand,
 	BatchRunState,
 	AITab,
-	ConsultHoldTarget,
+	StagedDesignPick,
 } from '../../types';
-import { getActiveTab, getBusyTabs, getTabDisplayName } from '../../utils/tabHelpers';
+import {
+	getActiveTab,
+	getBusyTabs,
+	getTabDisplayName,
+	isAwaitingComeHome,
+	settleAgentStateFromTabs,
+	settleTabThinkingState,
+} from '../../utils/tabHelpers';
 import { prepareMaestroSystemPrompt } from '../../utils/spawnHelpers';
 import { generateId, getInputBroadcastOriginId } from '../../utils/ids';
 import { captureQueuedTurnSettings, codifyTurnSettings } from '../../utils/providerTabSessions';
-import { substituteTemplateVariables } from '../../utils/templateVariables';
-import { prependNewSessionMessage } from '../../../shared/newSessionMessage';
+import { buildQueuedMessageItem } from '../../services/queuedPrompt';
+import { prependNewSessionMessageOnFirstTurn } from '../../../shared/newSessionMessage';
 import { resolveTabPermissionMode } from '../../../shared/agentMetadata';
 import { filterYoloArgs } from '../../utils/agentArgs';
 import { hasCapabilityCached } from '../agent/useAgentCapabilities';
+import { isLimitPausedSession } from '../agent/useAutoResumeCoordinator';
+import { useAgentStore } from '../../stores/agentStore';
 import { stripShellCommandEscape, type ComposerCommandMode } from '../../utils/shellCommandInput';
 import { dispatchShellCommand } from '../../services/shellCommand';
 import { requestAiCommand } from '../../services/aiCommand';
+import { getStagedDesignPicks, removeStagedDesignPicks } from '../../services/stagedDesignPicks';
+import { expandDesignPicks, withoutDesignPickPageText } from '../../utils/designModePicker';
 import {
-	collectNamingPrompt,
-	requestTabAutoName,
+	requestTabAutoNameForMessage,
 	requestWizardTabAutoName,
 } from '../../services/tabAutoNaming';
 import { getAiCommandEntry } from '../../stores/aiCommandStore';
+import { askSideQuestion } from '../../services/sideQuestion';
+import { parseSideQuestion } from '../../../shared/sideQuestion';
+import { parseMaestroBuiltinCommand } from '../../../shared/maestroBuiltinCommands';
 import { gitService } from '../../services/git';
-import type { CrossAgentMentionPlan } from '../../services/crossAgentMentions';
+import {
+	queuedMentionFields,
+	withMentionTurnNotes,
+	type CrossAgentMentionDispatch,
+	type CrossAgentMentionPlan,
+} from '../../services/crossAgentMentions';
 import {
 	dropConsultHold,
 	hasConsultHoldForTab,
 	hasRunnableQueueItem,
 	hasWorkAheadOfNewMessage,
 } from '../../utils/executionQueue';
-import { withConsultPendingNote } from '../../services/crossAgentConsultHold';
 import { probeSessionAiProcesses } from '../../services/process';
 import { isAgentAlreadyRunningError } from '../../../shared/processErrors';
 import { hasPendingRetry, noteDirectDispatch } from '../../stores/retryStore';
@@ -48,6 +65,13 @@ import {
 } from '../../stores/sessionStore';
 import { logger } from '../../utils/logger';
 import { requestWebBridgeReconcile } from '../../services/webBridgeReconcile';
+import { steerHostedSentMessage, steerQueuedItemOrExplain } from '../../services/chatSteering';
+import { isWebDesktop } from '../../utils/runtimeContext';
+import { notifyToast } from '../../stores/notificationStore';
+import { admitGrokNativeCommand } from '../../slashCommands';
+import { hostedTargetOf, sendHostedTurn } from '../../services/hostedTurns';
+import { inHostTabOrder, keepTurnForHost } from '../../services/hostedQueuedTurn';
+import { hostedTabHoldsLine } from '../../utils/hostedTabLine';
 
 let cachedImageOnlyPrompt: string = '';
 let inputProcessingPromptsLoaded = false;
@@ -75,6 +99,136 @@ function getImageOnlyPrompt(): string {
  * Uses `let` so the binding updates after loadInputProcessingPrompts() populates the cache.
  */
 export let DEFAULT_IMAGE_ONLY_PROMPT: string = getImageOnlyPrompt();
+
+/**
+ * Composer submits still waiting on their process-ownership probe, keyed
+ * `${sessionId}:${tabId}`, holding what each one took out of the composer. The
+ * probe is a bridge round trip (135ms in the field, up to its deadline on a
+ * stalled socket), and a second Enter inside that window - key repeat,
+ * dictation's Enter plus a manual one, the send button - is the same submit
+ * again. It used to read the same draft, resume after the first had marked the
+ * tab busy, and queue a duplicate.
+ *
+ * Taking the draft before the probe already makes the repeat read an empty box.
+ * This catches what that cannot: a render that has not landed yet, so the
+ * repeat still holds the same `stagedImages` array. It matches on CONTENT, not
+ * just on the tab, because a message the user typed after the first was taken
+ * is new and must go through (it queues behind the first) - ignoring every
+ * Enter for the length of a stalled probe would swallow it.
+ *
+ * Module scope, not a ref: a ref belongs to one hook instance, and the guard
+ * has to hold for the tab.
+ */
+const composerSubmitsInFlight = new Map<string, ComposerSubmit[]>();
+
+/** What one composer submit read from the draft: the typed text and the staged images. */
+interface ComposerSubmit {
+	text: string;
+	images: string[];
+}
+
+/**
+ * Whether `submit` repeats one still in flight on the tab `key` names (`<agent id>:<tab id>`).
+ * Chips are never a repeat: they are read live, so any still staged were staged after the first
+ * submit took its own. One rule for every mode: a local, SSH, and hosted send all ask it.
+ */
+function isRepeatComposerSubmit(
+	key: string,
+	submit: ComposerSubmit,
+	hasDesignPicks: boolean
+): boolean {
+	if (hasDesignPicks) return false;
+	return (composerSubmitsInFlight.get(key) ?? []).some(
+		(prior) =>
+			(!submit.text.trim() || submit.text === prior.text) &&
+			(submit.images === prior.images || (submit.images.length === 0 && prior.images.length === 0))
+	);
+}
+
+/** Mark `submit` in flight on the tab `key` names. Call the returned release when it lands. */
+function holdComposerSubmit(key: string, submit: ComposerSubmit): () => void {
+	composerSubmitsInFlight.set(key, [...(composerSubmitsInFlight.get(key) ?? []), submit]);
+	return () => {
+		const remaining = (composerSubmitsInFlight.get(key) ?? []).filter((entry) => entry !== submit);
+		if (remaining.length > 0) composerSubmitsInFlight.set(key, remaining);
+		else composerSubmitsInFlight.delete(key);
+	};
+}
+
+/**
+ * Whether a hosted agent's send runs on this machine, as it does for a local or SSH agent, instead
+ * of going to the host. `/wizard` and a message to a running wizard do: the wizard panel draws in
+ * this window's composer and its own conversation spawns over the SSH remote the hosted record
+ * keeps, so it runs on the host's machine; its tab name and provider session go to the host tab
+ * when it ends (`settleHostedWizardTab()`). `/history` and `/skills` go to the host as the typed
+ * text, and the host runs them for the tab (`parseMaestroBuiltinCommand()`); `/btw` is asked of the
+ * host before this (`askSideQuestion()`). A held send goes too: the host queues it paused.
+ */
+export function hostedSendRunsHere(
+	text: string,
+	opts: {
+		toolType: Session['toolType'];
+		isWizardActive: boolean;
+		handles: { wizard: boolean };
+	}
+): boolean {
+	if (opts.isWizardActive) return true;
+	const builtin = parseMaestroBuiltinCommand(text, opts.toolType);
+	return builtin?.name === '/wizard' && opts.handles.wizard;
+}
+
+/**
+ * The prompt command a slash message names: one of the user's custom AI commands, or one the
+ * agent advertised with a prompt (never for Grok, whose slash text is its own native command).
+ */
+function findPromptCommand(
+	baseCommand: string,
+	customAICommands: readonly CustomAICommand[],
+	session: Pick<Session, 'toolType' | 'agentCommands'>
+): Pick<CustomAICommand, 'command' | 'description' | 'prompt'> | undefined {
+	const custom = customAICommands.find((cmd) => cmd.command === baseCommand);
+	if (custom) return custom;
+	if (session.toolType === 'grok') return undefined;
+	const advertised = session.agentCommands?.find(
+		(cmd) => cmd.command === baseCommand && cmd.prompt
+	);
+	return advertised
+		? {
+				command: advertised.command,
+				description: advertised.description,
+				prompt: advertised.prompt!,
+			}
+		: undefined;
+}
+
+/**
+ * Whether a composer send names its tab from `text`, in every mode. A local send returns before
+ * the namer for Maestro's own commands, a matched prompt command, and any Grok slash command; the
+ * rest (a message, or slash text the agent takes as typed) is named. A hosted send asks the same.
+ */
+export function composerSendNamesTab(
+	text: string,
+	customAICommands: readonly CustomAICommand[],
+	session: Pick<Session, 'toolType' | 'agentCommands'>
+): boolean {
+	const command = text.trim();
+	if (!command.startsWith('/')) return true;
+	if (parseMaestroBuiltinCommand(command, session.toolType)) return false;
+	if (session.toolType === 'grok') return false;
+	const baseCommand = command.split(/\s/, 1)[0];
+	return !findPromptCommand(baseCommand, customAICommands, session);
+}
+
+/**
+ * The recall history (Up arrow in the composer) with `typed` added, as every send adds what the
+ * user typed: trimmed, skipped when empty or the same as the newest entry. Same array back then.
+ */
+function withRecallEntry(history: readonly string[] | undefined, typed: string): string[] {
+	const current = history ? [...history] : [];
+	const text = typed.trim();
+	if (!text || current[current.length - 1] === text) return current;
+	return [...current, text];
+}
 
 /**
  * Dependencies for the useInputProcessing hook.
@@ -158,9 +312,10 @@ export interface UseInputProcessingDeps {
 	 * invoked for direct input-box submits (not queued replays / force-sends).
 	 *
 	 * `suppressLocal` on the returned plan means the source agent's own send must
-	 * be SUPPRESSED: the message leads with an `@agent` mention, so it is
-	 * addressed only at the consulted agent(s), and the caller records the user's
-	 * bubble without dispatching locally.
+	 * be SUPPRESSED: the message leads with an `@agent` mention (addressed only at
+	 * the consulted agents), or asks for the consult to run FIRST (the source
+	 * agent answers when the consult hold releases). Either way the caller
+	 * records the user's bubble without dispatching locally.
 	 */
 	onPlanCrossAgentMentions?: (
 		message: string,
@@ -178,8 +333,9 @@ export interface UseInputProcessingDeps {
 		plan: CrossAgentMentionPlan,
 		message: string,
 		sourceSession: Session,
-		sourceTabId: string
-	) => ConsultHoldTarget[] | void;
+		sourceTabId: string,
+		images?: string[]
+	) => CrossAgentMentionDispatch | void;
 }
 
 /**
@@ -192,7 +348,21 @@ export type BatchState = BatchRunState;
  */
 /** Optional pins for deferred sends (replay / recovery) so a late timeout cannot retarget. */
 export type ProcessInputOptions = {
+	/** Automatic context sends must retain their origin instead of inheriting a composer click. */
+	querySource?: QueuedItem['querySource'];
 	forceParallel?: boolean;
+	/**
+	 * Steer Running Turn: when this send lands in the queue, hand it straight to
+	 * the turn already running on its tab. A send that dispatches immediately has
+	 * no turn to steer and is an ordinary send.
+	 */
+	steer?: boolean;
+	/**
+	 * Queue Held: always queue this send, paused, even when the agent is idle. It
+	 * waits on the queue card until the user resumes it (the Send menu's Queue
+	 * Held row). Never dispatches on its own.
+	 */
+	hold?: boolean;
 	images?: string[];
 	/** Prefer this agent over the live activeSessionId when the callback runs. */
 	sessionId?: string;
@@ -247,10 +417,14 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 		onWizardSendMessage,
 		isWizardActive,
 		onSkillsCommand,
-		conductorProfile,
 		onPlanCrossAgentMentions,
 		onDispatchCrossAgentMentions,
 	} = deps;
+
+	const stagedImagesRef = useRef(stagedImages);
+	useLayoutEffect(() => {
+		stagedImagesRef.current = stagedImages;
+	}, [stagedImages]);
 
 	// Ref for the processInput function so external code can access the latest version
 	const processInputRef = useRef<
@@ -262,6 +436,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 	 */
 	const processInput = useCallback(
 		async (overrideInputValue?: string, options?: ProcessInputOptions) => {
+			const querySource = options?.querySource ?? 'user';
 			// Flush any pending batched updates before processing user input
 			// This ensures AI output appears before the user's new message
 			flushBatchedUpdates?.();
@@ -289,9 +464,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 			// process reconciliation or agent configuration is in flight, but this send
 			// must keep using the tab that owned the submitted input.
 			const targetTabId = activeSession
-				? options?.tabId && activeSession.aiTabs.some((tab) => tab.id === options.tabId)
-					? options.tabId
-					: getActiveTab(activeSession)?.id
+				? (options?.tabId ?? getActiveTab(activeSession)?.id)
 				: undefined;
 			const resolveTargetTab = (session: Session) =>
 				targetTabId ? session.aiTabs.find((tab) => tab.id === targetTabId) : getActiveTab(session);
@@ -305,13 +478,84 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 
 			// `let` because command mode's escape (`\!foo`) is unwrapped in place
 			// below once we know we're in AI mode.
-			let effectiveInputValue = overrideInputValue ?? getInputValue();
-			// When the caller passes explicit images (e.g. Force Send button replaying a
-			// queued item), use those instead of the active tab's stagedImages. This avoids
-			// the stale-closure race when the caller does setStagedImages() right before
-			// invoking processInput(), and prevents wiping the user's in-progress draft.
-			const effectiveImages = options?.images ?? stagedImages;
+			// A submit straight from the composer (Enter, the send button), as
+			// opposed to a replay, recovery, macro, or followup that hands its own
+			// text in. Only a composer submit consumes the composer: the others never
+			// read the draft, so its text, staged images, and command mode stay put.
+			const isComposerSubmit = overrideInputValue === undefined;
+			const inputValueAtSubmit = overrideInputValue ?? getInputValue();
+			let effectiveInputValue = inputValueAtSubmit;
+			// When the caller passes explicit images (e.g. a replayed message's
+			// attachments), use those instead of the active tab's stagedImages. This
+			// avoids the stale-closure race when the caller does setStagedImages() right
+			// before invoking processInput(), and prevents wiping the user's draft. A
+			// send that is not from the composer never borrows the draft's images.
+			// `let` because Design Mode chips add their screenshots below.
+			let effectiveImages = options?.images ?? (isComposerSubmit ? stagedImages : []);
 			const usingOverrideImages = options?.images !== undefined;
+			/**
+			 * Clear, on the tab a submit came from, only the draft fields that are still the ones it
+			 * sent: text typed or images staged since belong to the next message. For a composer that
+			 * now shows another agent or tab, whose draft was flushed to the tab it came from.
+			 */
+			const clearSubmittedDraftOnTab = (
+				sessionId: string,
+				tabId: string | undefined,
+				images: readonly string[]
+			) => {
+				updateSessionWith(sessionId, (session) => ({
+					...session,
+					aiTabs: session.aiTabs.map((tab) => {
+						if (tab.id !== tabId) return tab;
+						const clearText = tab.inputValue === inputValueAtSubmit;
+						const staged = tab.stagedImages ?? [];
+						const clearImages =
+							!usingOverrideImages &&
+							staged.length === images.length &&
+							staged.every((image, index) => image === images[index]);
+						if (!clearText && !clearImages) return tab;
+						return {
+							...tab,
+							...(clearText ? { inputValue: '' } : {}),
+							...(clearImages ? { stagedImages: [] } : {}),
+						};
+					}),
+				}));
+			};
+			// Design Mode chips staged on the tab this submit sends from. Like the
+			// staged images, only a composer submit in AI mode takes them, and not
+			// when the caller hands in attachments of its own. Read from the live
+			// store: the first of two quick Enters takes them synchronously, and the
+			// second must find them gone, not still in a render-time snapshot.
+			const designPicks: StagedDesignPick[] =
+				activeSession &&
+				targetTabId &&
+				isComposerSubmit &&
+				!usingOverrideImages &&
+				activeSession.inputMode === 'ai'
+					? getStagedDesignPicks(activeSession.id, targetTabId)
+					: [];
+			// Takes the chips this submit expanded off their tab, wherever the
+			// staged images are cleared. By id, so a chip staged after the read
+			// above stays for the next message.
+			const clearSentDesignPicks = () => {
+				if (designPicks.length === 0 || !activeSession || !targetTabId) return;
+				removeStagedDesignPicks(
+					activeSession.id,
+					targetTabId,
+					designPicks.map((pick) => pick.id)
+				);
+			};
+			// Clears the draft text after a slash command or command-mode run. A no-op
+			// for a send that did not come from the composer, because that text was
+			// never in it.
+			const clearComposerText = () => {
+				if (!isComposerSubmit) return;
+				setInputValue('');
+				setSlashCommandOpen(false);
+				syncAiInputToSession('', syncTarget);
+				if (inputRef.current) inputRef.current.style.height = 'auto';
+			};
 			if (options?.forceParallel) {
 				logger.info('[ForcedParallel] processInput called:', undefined, {
 					hasActiveSession: !!activeSession,
@@ -320,10 +564,26 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					sessionState: activeSession?.state,
 				});
 			}
-			if (!activeSession || (!effectiveInputValue.trim() && effectiveImages.length === 0)) {
+			// Chips alone are a message: they expand into text at send.
+			if (
+				!activeSession ||
+				(!effectiveInputValue.trim() && effectiveImages.length === 0 && designPicks.length === 0)
+			) {
 				if (options?.forceParallel) {
 					logger.info('[ForcedParallel] Early return: no session or empty input');
 				}
+				return;
+			}
+
+			if (options?.tabId && !resolveTargetTab(activeSession)) {
+				notifyToast({
+					color: 'yellow',
+					title: 'Message not submitted',
+					message: 'The selected AI tab no longer exists. Your draft was kept.',
+					dismissible: true,
+					skipCustomNotification: true,
+					skipOsNotification: true,
+				});
 				return;
 			}
 
@@ -337,8 +597,11 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 			// Gated on the composer's mode flag, NOT on a leading `!` in the text:
 			// the bang is consumed on entry, so by here the draft is the bare
 			// command (and may legitimately contain bangs of its own).
+			// The mode belongs to the draft, so it only applies to a composer submit:
+			// replaying a message while the composer sits in `!` mode must send that
+			// message to the agent, not run it as a shell command.
 			const composerMode: ComposerCommandMode =
-				activeSession.inputMode === 'ai' ? isCommandMode() : 'off';
+				activeSession.inputMode === 'ai' && isComposerSubmit ? isCommandMode() : 'off';
 			if (composerMode !== 'off' && !isWizardActive) {
 				const commandText = effectiveInputValue.trim();
 				if (!commandText) {
@@ -354,10 +617,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					return;
 				}
 
-				setInputValue('');
-				setSlashCommandOpen(false);
-				syncAiInputToSession('');
-				if (inputRef.current) inputRef.current.style.height = 'auto';
+				clearComposerText();
 
 				if (composerMode === 'ai') {
 					// AI command mode: nothing runs yet. Ask for a command line and let
@@ -386,6 +646,192 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				return;
 			}
 
+			// Built-in /btw side question (AI mode, Claude Code only). Handled ahead of
+			// the hosted send and the queue further down, because it must run NOW even
+			// while the tab is busy: it forks the tab's session instead of adding a turn
+			// to it, and the answer goes to a card above the composer, never into the
+			// transcript. A hosted agent's host forks its own tab (`askSideQuestion()`
+			// routes it), and the same card draws the answer here.
+			// Not while the wizard is active: its panel replaces the composer, so the
+			// card would never render and the answer would be lost.
+			const sideQuestion =
+				activeSession.inputMode === 'ai'
+					? parseSideQuestion(stripShellCommandEscape(effectiveInputValue))
+					: null;
+			if (sideQuestion !== null && activeSession.toolType === 'claude-code' && !isWizardActive) {
+				const targetTab = resolveTargetTab(activeSession);
+				if (targetTab) {
+					clearComposerText();
+					void askSideQuestion({
+						session: activeSession,
+						tabId: targetTab.id,
+						question: sideQuestion,
+					});
+					return;
+				}
+			}
+
+			// A hosted agent's turns run on its Federation host: the message, its images, and this
+			// tab's own settings go there (`sendHostedTurn()`), and the host queues it when the tab is
+			// busy. Nothing spawns here. The draft clears only once the host took it, so a host that
+			// is down leaves it in place. `/wizard` and a running wizard take the path below, as
+			// they do for every agent (`hostedSendRunsHere()`). So does a message that `@mentions`
+			// another agent: the mentioned agent is in this machine's roster, so the mention plans
+			// and consults here as for a local agent (bubble, hold, hand-off), and its turn reaches
+			// the host through this machine's queue (`sendTakenItemToHost()`).
+			const hostedMessageMentions = (): boolean => {
+				if (overrideInputValue !== undefined || !onPlanCrossAgentMentions) return false;
+				const typed = stripShellCommandEscape(effectiveInputValue);
+				if (typed.trim().startsWith('/')) return false;
+				const expanded = designPicks.length > 0 ? expandDesignPicks(designPicks, typed) : null;
+				const planText = expanded
+					? withoutDesignPickPageText(expanded.text, expanded.pageText)
+					: typed;
+				const tabId = resolveTargetTab(activeSession)?.id || activeSession.activeTabId;
+				return onPlanCrossAgentMentions(planText, activeSession, tabId) !== null;
+			};
+			// This machine holds a line for the tab (a turn on its way to the host, a consult's hold,
+			// a mention waiting its turn): the message waits behind it, as it would for a local agent,
+			// instead of overtaking it.
+			const hostedTabHasLocalLine = (): boolean => {
+				const tabId = resolveTargetTab(activeSession)?.id || activeSession.activeTabId;
+				return (
+					hostedTabHoldsLine(activeSession.id, tabId) ||
+					(activeSession.executionQueue ?? []).some(
+						(item) => item.tabId === tabId && !item.hostQueued
+					)
+				);
+			};
+			if (
+				activeSession.inputMode === 'ai' &&
+				hostedTargetOf(activeSession) &&
+				!hostedSendRunsHere(stripShellCommandEscape(effectiveInputValue), {
+					toolType: activeSession.toolType,
+					isWizardActive: !!isWizardActive,
+					handles: { wizard: !!onWizardCommand },
+				}) &&
+				!hostedMessageMentions() &&
+				!hostedTabHasLocalLine()
+			) {
+				const text = stripShellCommandEscape(effectiveInputValue);
+
+				// Design Mode chips expand into the message exactly as a local send expands them:
+				// each chip's block ahead of the typed text, its screenshot after the staged images.
+				let hostedText = text;
+				let hostedImages = effectiveImages;
+				if (designPicks.length > 0) {
+					const expanded = expandDesignPicks(designPicks, text);
+					hostedText = expanded.text;
+					if (expanded.images.length > 0) hostedImages = [...effectiveImages, ...expanded.images];
+				}
+
+				// The host round trip is the window a second Enter lands in (key repeat, the send
+				// button). Same content guard the local path uses, so it is not sent twice.
+				const hostedKey = `${activeSession.id}:${targetTabId ?? ''}`;
+				const hostedSubmit = { text, images: effectiveImages };
+				if (
+					isComposerSubmit &&
+					isRepeatComposerSubmit(hostedKey, hostedSubmit, designPicks.length > 0)
+				) {
+					logger.info(
+						'[processInput] Ignoring a repeat composer submit while the first is in flight'
+					);
+					return;
+				}
+				const releaseSubmit = isComposerSubmit
+					? holdComposerSubmit(hostedKey, hostedSubmit)
+					: undefined;
+				// Cast so TS does not narrow them to their initial values: the ordered task assigns both.
+				let receipt = null as Awaited<ReturnType<typeof sendHostedTurn>>;
+				// A host that is not connected sends nothing; the message is then kept for an automatic
+				// retry, as an SSH agent's is when its link is down (`keepTurnForHost()`).
+				let kept = false as boolean;
+				const hostedTab = activeSession.aiTabs.find((tab) => tab.id === targetTabId);
+				const keepForHost = (message: string) => {
+					if (!hostedTab || options?.hold === true) return false;
+					const item = buildQueuedMessageItem({
+						session: activeSession,
+						tab: hostedTab,
+						text: hostedText,
+						images: hostedImages,
+						planMentions: false,
+					});
+					return keepTurnForHost(activeSession.id, item, message);
+				};
+				try {
+					// One send per tab at a time, so messages reach the host, or are kept, in typed order.
+					await inHostTabOrder(hostedKey, async () => {
+						// An earlier message of this tab still waits for its retry: this one waits behind it.
+						if (hostedTab && hasPendingRetry(activeSession.id, hostedTab.id)) {
+							kept = keepForHost(
+								'An earlier message on this tab is waiting for the host to come back.'
+							);
+							if (!kept) {
+								notifyToast({
+									color: 'red',
+									title: 'Message not sent',
+									message:
+										'An earlier message on this tab is waiting for the host to come back. Nothing was sent.',
+								});
+							}
+							return;
+						}
+						let unavailable: string | undefined;
+						receipt = await sendHostedTurn(activeSession, targetTabId, hostedText, hostedImages, {
+							held: options?.hold === true,
+							// Named from what the user typed, as a local send is (chips only: their blocks).
+							...(composerSendNamesTab(text, customAICommands, activeSession)
+								? { nameFrom: { text: text.trim() ? text : hostedText } }
+								: {}),
+							onHostUnavailable: (message) => {
+								unavailable = message;
+							},
+						});
+						if (!receipt && unavailable !== undefined) {
+							kept = keepForHost(unavailable);
+							if (!kept && (!hostedTab || options?.hold === true)) {
+								notifyToast({ color: 'red', title: 'Message not sent', message: unavailable });
+							}
+						}
+					});
+				} finally {
+					releaseSubmit?.();
+				}
+				// Steer Running Turn: the host queued the draft behind its running turn, which is
+				// what a steer starts from, as the local path above queues it first.
+				if (options?.steer && receipt?.status === 'queued' && targetTabId) {
+					void steerHostedSentMessage(activeSession, targetTabId, receipt.itemId);
+				}
+				if ((receipt || kept) && isComposerSubmit) {
+					// The host round trip is a window the user may type the next message in: clear only
+					// what this submit took.
+					clearSentDesignPicks();
+					const selected = selectActiveSession(useSessionStore.getState());
+					if (selected?.id === activeSession.id && getActiveTab(selected)?.id === targetTabId) {
+						if (getInputValue() === inputValueAtSubmit) {
+							setInputValue('');
+							syncAiInputToSession('', syncTarget);
+							if (inputRef.current) inputRef.current.style.height = 'auto';
+						}
+						if (!usingOverrideImages && stagedImagesRef.current === effectiveImages) {
+							setStagedImages([]);
+						}
+					} else {
+						clearSubmittedDraftOnTab(activeSession.id, targetTabId, effectiveImages);
+					}
+				}
+				// Up arrow recalls it, as it recalls a message a local send took.
+				if (receipt || kept) {
+					updateSessionWith(activeSession.id, (s) => {
+						const aiCommandHistory = withRecallEntry(s.aiCommandHistory, text);
+						return aiCommandHistory.length === (s.aiCommandHistory?.length ?? 0)
+							? s
+							: { ...s, aiCommandHistory };
+					});
+				}
+				return;
+			}
+
 			if (activeSession.inputMode === 'ai') {
 				// Not command mode, so unwrap the escape: `\!foo` was the user asking
 				// for a literal `!foo` message. AI mode only - in the shell, `\!` is
@@ -403,10 +849,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				// This is intercepted here because it requires Maestro to handle the synopsis generation
 				// rather than passing through to the agent (which may not support it or require special permissions)
 				if (!isTerminalMode && commandText === '/history' && onHistoryCommand) {
-					setInputValue('');
-					setSlashCommandOpen(false);
-					syncAiInputToSession('', syncTarget);
-					if (inputRef.current) inputRef.current.style.height = 'auto';
+					clearComposerText();
 
 					// Execute the history command handler asynchronously
 					onHistoryCommand().catch((error) => {
@@ -424,10 +867,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					// Extract arguments after '/wizard ' (everything after the command)
 					const args = commandText.slice('/wizard'.length).trim();
 
-					setInputValue('');
-					setSlashCommandOpen(false);
-					syncAiInputToSession('', syncTarget);
-					if (inputRef.current) inputRef.current.style.height = 'auto';
+					clearComposerText();
 
 					// Execute the wizard command handler with the argument text
 					onWizardCommand(args);
@@ -442,10 +882,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					onSkillsCommand &&
 					activeSession.toolType === 'claude-code'
 				) {
-					setInputValue('');
-					setSlashCommandOpen(false);
-					syncAiInputToSession('', syncTarget);
-					if (inputRef.current) inputRef.current.style.height = 'auto';
+					clearComposerText();
 
 					// Execute the skills command handler asynchronously
 					onSkillsCommand().catch((error) => {
@@ -456,158 +893,169 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 
 				// Check for custom AI commands (only in AI mode)
 				if (!isTerminalMode) {
-					// Parse command and arguments: "/speckit.plan Blah blah" -> baseCommand="/speckit.plan", args="Blah blah"
-					const firstSpaceIndex = commandText.indexOf(' ');
+					// Match the command name; the canonical queue builder retains its arguments.
+					const firstWhitespaceIndex = commandText.search(/\s/);
 					const baseCommand =
-						firstSpaceIndex === -1 ? commandText : commandText.substring(0, firstSpaceIndex);
-					const commandArgs =
-						firstSpaceIndex === -1 ? '' : commandText.substring(firstSpaceIndex + 1).trim();
+						firstWhitespaceIndex === -1
+							? commandText
+							: commandText.substring(0, firstWhitespaceIndex);
 
 					// Check custom AI commands first, then agent-discovered commands with prompts
-					const matchingAgentCommand = activeSession.agentCommands?.find(
-						(cmd) => cmd.command === baseCommand && cmd.prompt
+					const matchingCustomCommand = findPromptCommand(
+						baseCommand,
+						customAICommands,
+						activeSession
 					);
-					const matchingCustomCommand =
-						customAICommands.find((cmd) => cmd.command === baseCommand) ||
-						(matchingAgentCommand
-							? {
-									command: matchingAgentCommand.command,
-									description: matchingAgentCommand.description,
-									prompt: matchingAgentCommand.prompt!,
-								}
-							: undefined);
-					if (matchingCustomCommand) {
-						// Execute the custom AI command by sending its prompt
-						setInputValue('');
-						setSlashCommandOpen(false);
-						syncAiInputToSession('', syncTarget); // We're in AI mode here (isTerminalMode === false)
-						if (inputRef.current) inputRef.current.style.height = 'auto';
-
-						// Substitute template variables and send to the AI agent
-						(async () => {
-							let gitBranch: string | undefined;
-							if (activeSession.isGitRepo) {
-								try {
-									const status = await gitService.getStatus(activeSession.cwd);
-									gitBranch = status.branch;
-								} catch {
-									// Ignore git errors
-								}
-							}
-							substituteTemplateVariables(matchingCustomCommand.prompt, {
-								session: activeSession,
-								gitBranch,
-								groupId: activeSession.groupId,
-								activeTabId: activeSession.activeTabId,
-								conductorProfile,
-							});
-
-							// ALWAYS queue slash commands - they execute in order like write messages
-							// This ensures commands are processed sequentially through the queue
-							const activeTab = resolveTargetTab(activeSession);
-							const isReadOnlyMode = activeTab?.readOnlyMode === true;
-							// Check both session busy state AND AutoRun state
-							// AutoRun runs in isolation and doesn't set session to busy, so we check it explicitly
-							const isAutoRunActive = getBatchState(activeSession.id).isRunning;
-							// Forced parallel: explicit user override (Cmd+Shift+Enter / Force Send button).
-							// Mirrors the regular message path - only THIS tab's state matters; cross-tab
-							// busyness and AutoRun are intentionally bypassed.
-							const forceParallel = resolveForceParallel(options?.forceParallel);
-							// Agent Resilience holds the line for this tab - see the message
-							// path below for the full reasoning. A held tab is idle, so
-							// without this the command would spawn straight into the wall.
-							const retryHoldsTab = hasPendingRetry(
-								activeSession.id,
-								activeTab?.id || activeSession.activeTabId
-							);
-							const sessionIsIdle =
-								!retryHoldsTab &&
-								(forceParallel
-									? activeTab?.state !== 'busy'
-									: activeSession.state !== 'busy' && !isAutoRunActive);
-
-							const queuedItem: QueuedItem = {
-								id: generateId(),
-								timestamp: Date.now(),
-								tabId: activeTab?.id || activeSession.activeTabId,
-								type: 'command',
-								command: matchingCustomCommand.command,
-								commandArgs, // Arguments passed after the command (for $ARGUMENTS substitution)
-								commandDescription: matchingCustomCommand.description,
-								// Last-known label, used only if the tab is gone by the time
-								// the queue drains - the queue UI resolves the live name first.
-								tabName: activeTab ? getTabDisplayName(activeTab) : undefined,
-								readOnlyMode: isReadOnlyMode,
-								...(forceParallel && { forceParallel: true }),
-								// Freeze the model/effort now: the queue may not drain until
-								// after the user has switched to something else, and this
-								// command must run under - and be labeled with - what was
-								// selected when they sent it.
-								turnSettings: captureQueuedTurnSettings(activeTab, activeSession),
-							};
-
-							// If session is idle, we need to set up state and process immediately
-							// If session is busy, just add to queue - it will be processed when current item finishes
-							if (sessionIsIdle) {
-								// Set up session and tab state for immediate processing
-								// NOTE: Don't add to executionQueue when processing immediately - it's not actually queued,
-								// and adding it would cause duplicate display (once as sent message, once in queue section)
-								updateSessionWith(resolvedSessionId, (s) => {
-									// Set the target tab to busy
-									const updatedAiTabs = s.aiTabs.map((tab) =>
-										tab.id === queuedItem.tabId
-											? {
-													...tab,
-													state: 'busy' as const,
-													thinkingStartTime: Date.now(),
-													...codifyTurnSettings(tab, s),
-												}
-											: tab
+					// Any other Grok slash text is a native command: admitted against this
+					// tab's live catalog, or refused here keeping the draft, images and target.
+					// No naming, mention consult, Claude skill scan or ordinary prompt follows.
+					if (!matchingCustomCommand && activeSession.toolType === 'grok') {
+						const admission = await admitGrokNativeCommand(
+							activeSession,
+							resolveTargetTab(activeSession),
+							commandText,
+							{ imageCount: effectiveImages.length }
+						);
+						if (admission.refusal) {
+							if (targetTabId) {
+								useSessionStore
+									.getState()
+									.addLogToTab(
+										activeSession.id,
+										{ source: 'error', text: admission.refusal },
+										targetTabId
 									);
+							}
+							return;
+						}
+					}
+					// The queue drain re-admits a native command against the catalog current
+					// when it runs, and the host revalidates it on the new process.
+					const queuedCommand =
+						matchingCustomCommand ??
+						(activeSession.toolType === 'grok'
+							? { command: baseCommand, description: 'Grok native command' }
+							: undefined);
+					if (queuedCommand) {
+						const activeTab = resolveTargetTab(activeSession);
+						if (!activeTab) {
+							logger.error('[processInput] Custom command has no target AI tab');
+							return;
+						}
 
-									return {
-										...s,
-										state: 'busy' as SessionState,
-										busySource: 'ai',
-										thinkingStartTime: Date.now(),
-										currentCycleTokens: 0,
-										currentCycleBytes: 0,
-										aiTabs: updatedAiTabs,
-										// Don't add to queue - we're processing immediately, not queuing
-										aiCommandHistory: Array.from(
-											new Set([...(s.aiCommandHistory || []), commandText])
-										).slice(-50),
-									};
-								});
+						// Execute the custom AI command by sending its prompt
+						clearComposerText(); // We're in AI mode here (isTerminalMode === false)
 
-								// Process immediately after state is set up
-								// 50ms delay allows React to flush the setState above, ensuring the session
-								// is marked 'busy' before processQueuedItem runs (prevents duplicate processing)
-								setTimeout(() => {
-									// Rejects on a dispatch failure. This item was never queued (it
-									// is being sent immediately), so agentStore's recovery is what
-									// puts it INTO the queue rather than back - the prompt survives
-									// a failed spawn instead of disappearing from the composer.
-									processQueuedItemRef.current?.(resolvedSessionId, queuedItem).catch((err) => {
-										logger.error(
-											'[useInputProcessing] Immediate command dispatch failed, prompt queued',
-											undefined,
-											err
-										);
-									});
-								}, 50);
-							} else {
-								// Session is busy - just add to queue
-								updateSessionWith(resolvedSessionId, (s) => ({
+						// Custom prompts use the existing queue dispatcher, including idle sends.
+						// Check both session busy state AND AutoRun state
+						// AutoRun runs in isolation and doesn't set session to busy, so we check it explicitly
+						const isAutoRunActive = getBatchState(activeSession.id).isRunning;
+						// Forced parallel: explicit user override (Cmd+Shift+Enter / Force Send button).
+						// Mirrors the regular message path - only THIS tab's state matters; cross-tab
+						// busyness and AutoRun are intentionally bypassed.
+						const forceParallel = resolveForceParallel(options?.forceParallel);
+						// Agent Resilience holds the line for this tab - see the message
+						// path below for the full reasoning. A held tab is idle, so
+						// without this the command would spawn straight into the wall.
+						const retryHoldsTab = hasPendingRetry(
+							activeSession.id,
+							activeTab?.id || activeSession.activeTabId
+						);
+						// A hosted tab whose turn is on its way to the host, or whose consult waits for
+						// its turn there, holds its line here: the command waits behind it, as a
+						// message does (`hostedTabHoldsLine()`).
+						const hostedLineHoldsTab = hostedTabHoldsLine(
+							activeSession.id,
+							activeTab?.id || activeSession.activeTabId
+						);
+						// Still moved onto a host: queue it like a message, it runs once the agent is home.
+						const sessionIsIdle =
+							!options?.hold &&
+							!retryHoldsTab &&
+							!hostedLineHoldsTab &&
+							!isAwaitingComeHome(activeSession) &&
+							(forceParallel
+								? activeTab?.state !== 'busy'
+								: activeSession.state !== 'busy' && !isAutoRunActive);
+
+						// Keep the raw command and arguments. The queue owns expansion once,
+						// against the target it admits; no Git read or template pass runs here.
+						const queuedItem: QueuedItem = {
+							...buildQueuedMessageItem({
+								session: activeSession,
+								tab: activeTab,
+								text: commandText,
+								images: effectiveImages,
+								slashCommand: true,
+							}),
+							querySource,
+							commandDescription: queuedCommand.description,
+							...(forceParallel && { forceParallel: true }),
+							...(options?.hold && { paused: true }),
+						};
+
+						// If session is idle, we need to set up state and process immediately
+						// If session is busy, just add to queue - it will be processed when current item finishes
+						if (sessionIsIdle) {
+							// Set up session and tab state for immediate processing
+							// NOTE: Don't add to executionQueue when processing immediately - it's not actually queued,
+							// and adding it would cause duplicate display (once as sent message, once in queue section)
+							updateSessionWith(resolvedSessionId, (s) => {
+								// Set the target tab to busy
+								const updatedAiTabs = s.aiTabs.map((tab) =>
+									tab.id === queuedItem.tabId
+										? {
+												...tab,
+												state: 'busy' as const,
+												thinkingStartTime: Date.now(),
+												...codifyTurnSettings(tab, s),
+											}
+										: tab
+								);
+
+								return {
 									...s,
-									executionQueue: [...s.executionQueue, queuedItem],
+									state: 'busy' as SessionState,
+									busySource: 'ai',
+									thinkingStartTime: Date.now(),
+									currentCycleTokens: 0,
+									currentCycleBytes: 0,
+									aiTabs: updatedAiTabs,
+									// Don't add to queue - we're processing immediately, not queuing
 									aiCommandHistory: Array.from(
 										new Set([...(s.aiCommandHistory || []), commandText])
 									).slice(-50),
-								}));
-							}
-							// Note: Input already cleared synchronously before this async block
-						})();
+								};
+							});
+
+							// Process immediately after state is set up
+							// 50ms delay allows React to flush the setState above, ensuring the session
+							// is marked 'busy' before processQueuedItem runs (prevents duplicate processing)
+							setTimeout(() => {
+								// Rejects on a dispatch failure. This item was never queued (it
+								// is being sent immediately), so agentStore's recovery is what
+								// puts it INTO the queue rather than back - the prompt survives
+								// a failed spawn instead of disappearing from the composer.
+								processQueuedItemRef.current?.(resolvedSessionId, queuedItem).catch((err) => {
+									logger.error(
+										'[useInputProcessing] Immediate command dispatch failed, prompt queued',
+										undefined,
+										err
+									);
+								});
+							}, 50);
+						} else {
+							// Session is busy - just add to queue
+							updateSessionWith(resolvedSessionId, (s) => ({
+								...s,
+								executionQueue: [...s.executionQueue, queuedItem],
+								aiCommandHistory: Array.from(
+									new Set([...(s.aiCommandHistory || []), commandText])
+								).slice(-50),
+							}));
+						}
+						// A replayed command never took the draft's images, so it leaves them.
+						if (isComposerSubmit && !usingOverrideImages) setStagedImages([]);
 						return;
 					}
 				}
@@ -615,19 +1063,121 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 
 			const currentMode = activeSession.inputMode;
 
+			// The draft as the user left it, before the chips are expanded into it.
+			// What reads the user's own words reads this: the repeat guard, the tab
+			// namer, and the recall history. The @mention resolution reads it plus
+			// the chips' notes (`mentionPlanText` below). None of them sees a chip's
+			// page content.
+			const typedText = effectiveInputValue;
+			const typedImages = effectiveImages;
+			// The chips' page-derived text the expansion placed in the message.
+			// Every queued copy carries it, so the drain and a queue edit re-plan
+			// `@mentions` from the message without the page's words.
+			let designPickFields: Pick<QueuedItem, 'designPickPageText'> = {};
+			// What `@mentions` are resolved from: the message with the chips' page
+			// text taken out, the same text the drain and a queue edit resolve from.
+			let mentionPlanText = typedText;
+			if (designPicks.length > 0) {
+				// From here on the message is what the agent receives: each chip's
+				// block, then the typed text, with the chips' screenshots after the
+				// staged images. A queued, retried, or requeued copy carries the same.
+				const expanded = expandDesignPicks(designPicks, typedText);
+				effectiveInputValue = expanded.text;
+				if (expanded.images.length > 0) effectiveImages = [...typedImages, ...expanded.images];
+				if (expanded.pageText.length > 0)
+					designPickFields = { designPickPageText: expanded.pageText };
+				mentionPlanText = withoutDesignPickPageText(expanded.text, expanded.pageText);
+			}
+			// A send with nothing typed (chips only) is named from its chips' blocks.
+			const namingText = typedText.trim() ? typedText : effectiveInputValue;
+
+			// Only a composer submit reads the draft, so only it can read it twice.
+			const inFlightKey = `${activeSession.id}:${targetTabId ?? ''}`;
+			const submitted = { text: typedText, images: typedImages };
+			if (
+				currentMode === 'ai' &&
+				isComposerSubmit &&
+				isRepeatComposerSubmit(inFlightKey, submitted, designPicks.length > 0)
+			) {
+				logger.info(
+					'[processInput] Ignoring a repeat composer submit while the first is in flight'
+				);
+				return;
+			}
+
+			// Desktop owns its queue and takes the draft before probing. Remote
+			// clients keep it until readiness is known: a failed read cannot turn
+			// unsubmitted input into a local-only host queue item.
+			let composerTaken = false;
+			const clearComposer = () => {
+				if (!isComposerSubmit) return;
+				setInputValue('');
+				if (!usingOverrideImages) setStagedImages([]);
+				clearSentDesignPicks();
+				syncAiInputToSession('', syncTarget);
+				if (inputRef.current) inputRef.current.style.height = 'auto';
+			};
+			const canClearComposer = () => {
+				if (!isWebDesktop() || currentMode !== 'ai') return true;
+				const selected = selectActiveSession(useSessionStore.getState());
+				return (
+					selected?.id === activeSession.id &&
+					getActiveTab(selected)?.id === targetTabId &&
+					getInputValue() === inputValueAtSubmit &&
+					(usingOverrideImages || stagedImagesRef.current === submitted.images)
+				);
+			};
+			const clearComposerUnlessTaken = () => {
+				if (composerTaken) return;
+				if (canClearComposer()) {
+					clearComposer();
+					return;
+				}
+				if (!isWebDesktop() || currentMode !== 'ai' || !isComposerSubmit) return;
+				// Switching owners flushes the original draft. Clear only the submitted
+				// fields there, without cancelling or stamping the new owner's composer.
+				clearSubmittedDraftOnTab(activeSession.id, targetTabId, submitted.images);
+			};
+			const probeForSubmit = async (tabId: string | undefined) => {
+				const releaseSubmit = isComposerSubmit
+					? holdComposerSubmit(inFlightKey, submitted)
+					: undefined;
+				try {
+					if (isComposerSubmit && !isWebDesktop()) {
+						clearComposer();
+						composerTaken = true;
+					}
+					const state = await probeSessionAiProcesses(activeSession.id, tabId);
+					if (state.probeFailed && isWebDesktop()) {
+						notifyToast({
+							color: 'yellow',
+							title: 'Message not submitted',
+							message:
+								'Could not verify the host connection. Your draft was kept; reconnect and review host state before sending again.',
+							dismissible: true,
+							skipCustomNotification: true,
+							skipOsNotification: true,
+						});
+						requestWebBridgeReconcile();
+						return null;
+					}
+					return state;
+				} finally {
+					releaseSubmit?.();
+				}
+			};
+
 			// Handle wizard mode - route messages to wizard sendMessage instead of normal AI processing
 			// This allows the wizard to have its own conversation without affecting the regular AI queue
 			if (currentMode === 'ai' && isWizardActive && onWizardSendMessage) {
-				// Don't allow slash commands in wizard mode (except /wizard which ends/restarts it)
-				if (
-					effectiveInputValue.trim().startsWith('/') &&
-					!effectiveInputValue.trim().startsWith('/wizard')
-				) {
+				// Don't allow slash commands in wizard mode (except /wizard which ends/restarts it).
+				// Judged on what the user typed, not on the chips expanded around it.
+				if (typedText.trim().startsWith('/') && !typedText.trim().startsWith('/wizard')) {
 					// Ignore slash commands in wizard mode
 					logger.info(
 						'[processInput] Ignoring slash command in wizard mode:',
 						undefined,
-						effectiveInputValue.trim()
+						typedText.trim()
 					);
 					return;
 				}
@@ -644,18 +1194,14 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					requestWizardTabAutoName(
 						activeSession,
 						wizardTab.id,
-						effectiveInputValue,
+						namingText,
 						(wizardTab.wizardState?.conversationHistory ?? [])
 							.filter((message) => message.role === 'user')
 							.map((message) => message.content)
 					);
 				}
 
-				// Clear input
-				setInputValue('');
-				if (!usingOverrideImages) setStagedImages([]);
-				syncAiInputToSession('', syncTarget);
-				if (inputRef.current) inputRef.current.style.height = 'auto';
+				clearComposer();
 
 				// Send to wizard (with images if any were staged)
 				onWizardSendMessage(effectiveInputValue, imagesToSend).catch((error) => {
@@ -672,21 +1218,11 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 			// an early `return` and the dequeue path (agentStore.processQueuedItem) does no
 			// naming of its own. Sitting after it meant a first message sent while any other
 			// tab was busy got queued and the tab stayed permanently unnamed - the retry
-			// never fires because there is no second send.
+			// never fires because there is no second send. (The drain and remote
+			// dispatch now name too, so this is no longer the only entry point.)
 			const activeTabForNaming = resolveTargetTab(activeSession);
-			if (currentMode === 'ai' && activeTabForNaming && effectiveInputValue.trim()) {
-				requestTabAutoName({
-					session: activeSession,
-					tabId: activeTabForNaming.id,
-					// Prior user messages plus the current one - richer context produces
-					// names that survive the extractor's filters.
-					prompt: collectNamingPrompt(
-						activeTabForNaming.logs
-							.filter((entry) => entry.source === 'user')
-							.map((entry) => entry.text),
-						effectiveInputValue
-					),
-				});
+			if (currentMode === 'ai' && activeTabForNaming) {
+				requestTabAutoNameForMessage(activeSession, activeTabForNaming.id, namingText);
 			}
 
 			// Cross-agent @mentions (Phase 03). RESOLVE ONLY - nothing is consulted
@@ -701,17 +1237,23 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 			// Gated on `overrideInputValue === undefined` so it resolves exactly once,
 			// on a real input-box submit - not on queued replays / force-sends, which
 			// pass an override value.
+			//
+			// Resolved from the message without its Design Mode chips' page text
+			// (typed text and notes): a chip's page content must not pull in an agent
+			// the user never named. The consult itself still gets the whole message.
 			const mentionSourceTabId = resolveTargetTab(activeSession)?.id || activeSession.activeTabId;
 			const crossAgentMentionPlan =
 				currentMode === 'ai' && overrideInputValue === undefined && onPlanCrossAgentMentions
-					? onPlanCrossAgentMentions(effectiveInputValue, activeSession, mentionSourceTabId)
+					? onPlanCrossAgentMentions(mentionPlanText, activeSession, mentionSourceTabId)
 					: null;
 
 			if (crossAgentMentionPlan) {
 				const sourceTab = resolveTargetTab(activeSession);
 
 				// The message leads with an `@agent` mention, so it is addressed only at
-				// the consulted agent(s): this agent does not answer it.
+				// the consulted agent(s) and this agent does not answer it - or it asks
+				// for the consult FIRST, so this agent answers only once the consult
+				// hold releases with the replies. Either way nothing spawns here.
 				if (crossAgentMentionPlan.suppressLocal) {
 					// ...but "this agent doesn't answer it" is NOT the same as "it has
 					// nothing to wait for". When the user has already put work in front
@@ -724,7 +1266,8 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					// store can still read idle for a moment after a turn starts, and a
 					// consult fired in that window is exactly the premature ping this
 					// whole path exists to prevent.
-					const mentionProbe = await probeSessionAiProcesses(activeSession.id, mentionSourceTabId);
+					const mentionProbe = await probeForSubmit(mentionSourceTabId);
+					if (!mentionProbe) return;
 					const liveMentionSession =
 						useSessionStore.getState().sessions.find((s) => s.id === activeSession.id) ??
 						activeSession;
@@ -732,6 +1275,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 						(item) => item.waitingForConnection
 					);
 					if (
+						options?.hold ||
 						mentionProbe.probeFailed ||
 						mentionProbe.anyActive ||
 						hasWorkAheadOfNewMessage(liveMentionSession, {
@@ -744,23 +1288,26 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 							timestamp: Date.now(),
 							tabId: activeTab?.id || activeSession.activeTabId,
 							type: 'message',
+							querySource,
 							text: effectiveInputValue,
 							images: [...effectiveImages],
+							...designPickFields,
 							tabName:
 								activeTab?.name ||
 								(activeTab?.agentSessionId
 									? activeTab.agentSessionId.split('-')[0].toUpperCase()
 									: 'New'),
 							readOnlyMode: activeTab?.readOnlyMode === true,
-							crossAgentMention: true,
+							...queuedMentionFields(crossAgentMentionPlan),
 							crossAgentOnly: true,
+							...(options?.hold && { paused: true }),
 							...((mentionProbe.probeFailed || connectionHold) && {
 								waitingForConnection: true,
 							}),
 						};
 
 						updateSessionWith(resolvedSessionId, (s) => {
-							const trimmed = effectiveInputValue.trim();
+							const trimmed = typedText.trim();
 							const priorHistory = s.aiCommandHistory || [];
 							return {
 								...s,
@@ -771,11 +1318,12 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 								executionQueue: [...s.executionQueue, mentionQueuedItem],
 							};
 						});
+						// An @mention cannot be steered; asking anyway reports why.
+						if (options?.steer) {
+							void steerQueuedItemOrExplain(resolvedSessionId, mentionQueuedItem.id);
+						}
 
-						setInputValue('');
-						if (!usingOverrideImages) setStagedImages([]);
-						syncAiInputToSession('', syncTarget);
-						if (inputRef.current) inputRef.current.style.height = 'auto';
+						clearComposerUnlessTaken();
 						if (mentionProbe.probeFailed) {
 							requestWebBridgeReconcile();
 						}
@@ -790,7 +1338,8 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 						crossAgentMentionPlan,
 						effectiveInputValue,
 						activeSession,
-						mentionSourceTabId
+						mentionSourceTabId,
+						effectiveImages
 					);
 					const mentionOnlyEntry = {
 						id: generateId(),
@@ -803,7 +1352,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					updateSessionWith(resolvedSessionId, (s) => {
 						const tab = resolveTargetTab(s);
 						if (!tab) return s;
-						const trimmed = effectiveInputValue.trim();
+						const trimmed = typedText.trim();
 						const priorHistory = s.aiCommandHistory || [];
 						const aiCommandHistory =
 							trimmed && priorHistory[priorHistory.length - 1] !== trimmed
@@ -837,10 +1386,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 						});
 
 					// Clear the composer.
-					setInputValue('');
-					if (!usingOverrideImages) setStagedImages([]);
-					syncAiInputToSession('', syncTarget);
-					if (inputRef.current) inputRef.current.style.height = 'auto';
+					clearComposerUnlessTaken();
 					return;
 				}
 			}
@@ -859,7 +1405,8 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				// and spawning another turn with the same id would replace the live
 				// process and discard its eventual response. A failed probe holds the
 				// message until bridge recovery can answer authoritatively.
-				const processState = await probeSessionAiProcesses(activeSession.id, activeTab?.id);
+				const processState = await probeForSubmit(activeTab?.id);
+				if (!processState) return;
 				if (processState.probeFailed) {
 					logger.warn(
 						'[processInput] Failed to reconcile active processes before queue decision; holding the message for bridge recovery'
@@ -888,6 +1435,9 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				const liveTab = resolveTargetTab(liveSession) ?? activeTab;
 				const connectionHold = liveSession.executionQueue.some((item) => item.waitingForConnection);
 				const queuedWorkAhead = hasRunnableQueueItem(liveSession.executionQueue);
+				// Still moved onto a host and on its way home: hold the message, it runs once the
+				// agent is back. A spawn now would resume the provider session the host owns.
+				const comingHome = isAwaitingComeHome(liveSession);
 
 				// Check if write command can bypass queue (all running/queued items are read-only)
 				const canWriteBypassQueue = (): boolean => {
@@ -963,7 +1513,14 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					liveTab?.id || liveSession.activeTabId
 				);
 
+				// A hosted agent's turn runs on its host, so it never spawns here: it queues, and the
+				// drain sends it there as it fires its `@mentions` (`sendTakenItemToHost()`).
+				const hostedTurn = !!hostedTargetOf(liveSession);
+
 				const shouldQueue =
+					hostedTurn ||
+					options?.hold ||
+					comingHome ||
 					connectionHold ||
 					retryHoldsTab ||
 					consultHoldsTab ||
@@ -987,6 +1544,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					anySessionAiProcessActive,
 					processStateRequiresQueue,
 					connectionHold,
+					comingHome,
 					queuedWorkAhead,
 					retryHoldsTab,
 					consultHoldsTab,
@@ -1000,16 +1558,19 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 						timestamp: Date.now(),
 						tabId: liveTab?.id || liveSession.activeTabId,
 						type: 'message',
+						querySource,
 						text: effectiveInputValue,
 						images: [...effectiveImages],
+						...designPickFields,
 						// See the slash-command path above: a fallback label, not the
 						// name the queue actually renders.
 						tabName: liveTab ? getTabDisplayName(liveTab) : undefined,
 						readOnlyMode: isReadOnlyMode,
 						...(forceParallel && { forceParallel: true }),
+						...(options?.hold && { paused: true }),
 						// Consult the mentioned agent(s) when this item is dispatched, not
 						// now: see the mention-resolution block above.
-						...(crossAgentMentionPlan && { crossAgentMention: true }),
+						...queuedMentionFields(crossAgentMentionPlan),
 						...((processState.probeFailed || connectionHold) && {
 							waitingForConnection: true,
 						}),
@@ -1049,12 +1610,25 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 							executionQueue: [...s.executionQueue, queuedItem],
 						};
 					});
+					// Sending is the user moving past the error, exactly as the direct
+					// send below clears it. A queued send has to say so explicitly: an
+					// agent in 'error' never drains its queue (useQueueProcessing only
+					// dispatches from 'idle'), so a message queued behind work that was
+					// already waiting when the error landed sat there until the user
+					// found the banner's X. A provider-limit pause is the exception: its
+					// queue is held on purpose until the auto-resume coordinator sees the
+					// window reopen, and draining now would only hit the same wall.
+					if (liveSession.state === 'error' && !isLimitPausedSession(liveSession)) {
+						useAgentStore.getState().clearAgentError(resolvedSessionId);
+					}
+					// Steer Running Turn: the draft is a queued item now, which is what a
+					// steer starts from. One that cannot be steered stays queued and the
+					// service says why.
+					if (options?.steer) {
+						void steerQueuedItemOrExplain(resolvedSessionId, queuedItem.id);
+					}
 
-					// Clear input
-					setInputValue('');
-					if (!usingOverrideImages) setStagedImages([]);
-					syncAiInputToSession('', syncTarget); // Sync empty value to session state
-					if (inputRef.current) inputRef.current.style.height = 'auto';
+					clearComposerUnlessTaken();
 					if (processState.probeFailed) {
 						requestWebBridgeReconcile();
 					}
@@ -1063,17 +1637,19 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 			}
 
 			// This message dispatches now, so its consults fire now too - just before
-			// the source agent's own turn, matching the order the user sees. The
-			// returned targets are what this turn's consult hold is waiting on.
-			const consultTargets =
+			// the source agent's own turn, matching the order the user sees (or a
+			// hand-off is armed for when that turn ends). The result is what this
+			// turn's prompt has to be told about.
+			const mentionDispatch =
 				(crossAgentMentionPlan &&
 					onDispatchCrossAgentMentions?.(
 						crossAgentMentionPlan,
 						effectiveInputValue,
 						activeSession,
-						mentionSourceTabId
+						mentionSourceTabId,
+						effectiveImages
 					)) ||
-				[];
+				undefined;
 
 			// Check if we're in read-only mode for the log entry (tab setting OR Auto Run without worktree).
 			// Force Send (Cmd+Shift+Enter / the Force Send button on a queued item) is an explicit user
@@ -1207,18 +1783,13 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 			}
 
 			updateSessionWith(resolvedSessionId, (s) => {
-				// Add command to history (separate histories for AI and terminal modes)
+				// Add command to history (separate histories for AI and terminal modes).
+				// What the user typed, not the chips expanded around it.
 				const historyKey = currentMode === 'ai' ? 'aiCommandHistory' : 'shellCommandHistory';
-				const currentHistory =
-					currentMode === 'ai' ? s.aiCommandHistory || [] : s.shellCommandHistory || [];
-				const newHistory = [...currentHistory];
-				if (
-					effectiveInputValue.trim() &&
-					(newHistory.length === 0 ||
-						newHistory[newHistory.length - 1] !== effectiveInputValue.trim())
-				) {
-					newHistory.push(effectiveInputValue.trim());
-				}
+				const newHistory = withRecallEntry(
+					currentMode === 'ai' ? s.aiCommandHistory : s.shellCommandHistory,
+					typedText
+				);
 
 				// For terminal mode (legacy), add to shellLogs
 				if (currentMode !== 'ai') {
@@ -1328,18 +1899,18 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 			});
 			window.maestro.web.broadcastUserInput(activeSession.id, effectiveInputValue, currentMode);
 
-			setInputValue('');
-			if (!usingOverrideImages) setStagedImages([]);
-
-			// Sync empty value to session state (prevents stale input restoration on blur)
-			if (isAiMode) {
-				syncAiInputToSession('', syncTarget);
-			} else {
+			// Desktop already took an AI draft; remote clients clear only the
+			// submitted draft, not input typed or selected while readiness was pending.
+			// A send that did not come from the composer leaves it alone (the AI path's
+			// clearComposer() already returns early for one).
+			if (currentMode === 'ai') {
+				clearComposerUnlessTaken();
+			} else if (isComposerSubmit) {
+				setInputValue('');
+				if (!usingOverrideImages) setStagedImages([]);
 				syncTerminalInputToSession('');
+				if (inputRef.current) inputRef.current.style.height = 'auto';
 			}
-
-			// Reset height
-			if (inputRef.current) inputRef.current.style.height = 'auto';
 
 			// Write to the appropriate process based on inputMode
 			// Each session has TWO processes: AI agent and terminal
@@ -1381,12 +1952,14 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				timestamp: Date.now(),
 				tabId,
 				type: 'message',
+				querySource,
 				text: effectiveInputValue,
 				images: [...effectiveImages],
+				...designPickFields,
 				tabName: tab ? getTabDisplayName(tab) : undefined,
 				readOnlyMode: isReadOnlyEntry,
 				...(isForceParallel && { forceParallel: true }),
-				...(crossAgentMentionPlan && { crossAgentMention: true }),
+				...queuedMentionFields(crossAgentMentionPlan),
 				turnSettings: captureQueuedTurnSettings(tab, session),
 			});
 
@@ -1454,12 +2027,11 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 							hasImages && hasNoText ? DEFAULT_IMAGE_ONLY_PROMPT : capturedInputValue;
 
 						// Prefix new session message if present (only for the first message in a new session)
-						if (!tabAgentSessionId) {
-							effectivePrompt = prependNewSessionMessage(
-								effectivePrompt,
-								freshSession.newSessionMessage
-							);
-						}
+						effectivePrompt = prependNewSessionMessageOnFirstTurn(
+							effectivePrompt,
+							freshSession.newSessionMessage,
+							tabAgentSessionId
+						);
 
 						// For read-only mode, append instruction to return plan in response instead of writing files
 						if (isReadOnly) {
@@ -1478,9 +2050,10 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 						}
 
 						// A mid-message @mention is being answered by the consulted agent
-						// in parallel: tell this turn so it works without finishing, and
-						// waits for the reply its consult hold will deliver.
-						effectivePrompt = withConsultPendingNote(effectivePrompt, consultTargets);
+						// in parallel (work without finishing, wait for the reply its
+						// consult hold will deliver), or is handed this turn's answer when
+						// it ends (write an answer that stands alone). Tell this turn which.
+						effectivePrompt = withMentionTurnNotes(effectivePrompt, mentionDispatch);
 
 						// Prepare Maestro system prompt. Always send it; the main-process handler
 						// decides how to deliver it based on agent capabilities:
@@ -1506,8 +2079,10 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 
 						// Spawn agent with generic config - the main process will use agent-specific
 						// argument builders (resumeArgs, readOnlyArgs, etc.) to construct the final args
-						await window.maestro.process.spawn({
+						const spawnResult = await window.maestro.process.spawn({
 							sessionId: targetSessionId,
+							transcriptBoundaryId: newEntry.id,
+							querySource,
 							toolType: freshSession.toolType,
 							cwd: freshSession.cwd,
 							command: commandToUse,
@@ -1529,7 +2104,15 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 							sessionCustomContextWindow: freshSession.customContextWindow,
 							// Per-session SSH remote config (takes precedence over agent-level SSH config)
 							sessionSshRemoteConfig: freshSession.sessionSshRemoteConfig,
+							codexTransport: freshSession.codexTransport,
 						});
+						// A spawn refused before it starts (an SSH remote that does not
+						// resolve) has no process, so no exit will settle the tab: it
+						// stayed Thinking until Stop. The catch below settles it with
+						// the refusal as an error entry.
+						if (spawnResult?.success === false) {
+							throw new Error(spawnResult.error ?? 'Agent spawn was refused');
+						}
 					} catch (error) {
 						logger.error('Failed to spawn agent batch process:', undefined, error);
 						// "Agent process already running" is a COLLISION, not an outcome:
@@ -1564,28 +2147,18 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 								const requeued = buildComposerQueuedItem(errorTabId, errorTab, s);
 								return { ...s, executionQueue: [...executionQueue, requeued] };
 							}
-							// Reset target tab's state to 'idle' and add error log
-							const updatedAiTabs =
-								s.aiTabs?.length > 0
-									? s.aiTabs.map((tab) =>
-											tab.id === errorTabId
-												? {
-														...tab,
-														state: 'idle' as const,
-														thinkingStartTime: undefined,
-														logs: [...tab.logs, errorLog],
-													}
-												: tab
-										)
-									: s.aiTabs;
-							return {
-								...s,
-								state: 'idle',
-								busySource: undefined,
-								thinkingStartTime: undefined,
-								aiTabs: updatedAiTabs,
-								executionQueue,
-							};
+							// Settle the target tab and add the error log; another tab
+							// mid-turn keeps the agent busy.
+							return settleTabThinkingState(
+								{
+									...s,
+									aiTabs: s.aiTabs.map((tab) =>
+										tab.id === errorTabId ? { ...tab, logs: [...tab.logs, errorLog] } : tab
+									),
+									executionQueue,
+								},
+								errorTabId
+							);
 						});
 					}
 				})();
@@ -1594,10 +2167,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				const trimmedCommand = capturedInputValue.trim();
 				if (trimmedCommand === 'clear') {
 					updateSessionWith(resolvedSessionId, (s) => ({
-						...s,
-						state: 'idle',
-						busySource: undefined,
-						thinkingStartTime: undefined,
+						...settleAgentStateFromTabs(s),
 						shellLogs: [],
 					}));
 					return;
@@ -1625,10 +2195,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					.catch((error) => {
 						logger.error('Failed to run command:', undefined, error);
 						updateSessionWith(resolvedSessionId, (s) => ({
-							...s,
-							state: 'idle',
-							busySource: undefined,
-							thinkingStartTime: undefined,
+							...settleAgentStateFromTabs(s),
 							// TODO: Remove shellLogs once terminal tabs migration is complete
 							...(!s.terminalTabs?.length && {
 								shellLogs: [
@@ -1653,29 +2220,19 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 						source: 'system',
 						text: `Error: Failed to write to process - ${(error as Error).message}`,
 					};
-					updateSessionWith(resolvedSessionId, (s) => {
-						// Reset active tab's state to 'idle' and add error log
-						const updatedAiTabs =
-							s.aiTabs?.length > 0
-								? s.aiTabs.map((tab) =>
-										tab.id === s.activeTabId
-											? {
-													...tab,
-													state: 'idle' as const,
-													thinkingStartTime: undefined,
-													logs: [...tab.logs, errorLog],
-												}
-											: tab
-									)
-								: s.aiTabs;
-						return {
-							...s,
-							state: 'idle',
-							busySource: undefined,
-							thinkingStartTime: undefined,
-							aiTabs: updatedAiTabs,
-						};
-					});
+					// Settle the active tab and add the error log; another tab mid-turn
+					// keeps the agent busy.
+					updateSessionWith(resolvedSessionId, (s) =>
+						settleTabThinkingState(
+							{
+								...s,
+								aiTabs: s.aiTabs.map((tab) =>
+									tab.id === s.activeTabId ? { ...tab, logs: [...tab.logs, errorLog] } : tab
+								),
+							},
+							s.activeTabId
+						)
+					);
 				});
 			}
 		},

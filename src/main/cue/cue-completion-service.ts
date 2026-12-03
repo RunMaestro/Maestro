@@ -51,7 +51,8 @@ export interface CueCompletionService {
 	notifyAgentCompleted(sessionId: string, completionData?: AgentCompletionData): void;
 }
 
-function getMatchingSources(sub: CueSubscription): string[] {
+/** The sources an `agent.completed` subscription waits on; more than one makes it a fan-in. */
+export function getMatchingSources(sub: CueSubscription): string[] {
 	return Array.isArray(sub.source_session)
 		? sub.source_session
 		: sub.source_session
@@ -191,6 +192,10 @@ export function createCueCompletionService(deps: CueCompletionServiceDeps): CueC
 						const event = createCueEvent('agent.completed', sub.name, {
 							sourceSession: completingName,
 							sourceSessionId: sessionId,
+							...(completionData?.sourceProcessId
+								? { sourceProcessId: completionData.sourceProcessId }
+								: {}),
+							...(completionData?.sourceTabId ? { sourceTabId: completionData.sourceTabId } : {}),
 							status: completionData?.status ?? 'completed',
 							exitCode: completionData?.exitCode ?? null,
 							durationMs: completionData?.durationMs ?? 0,

@@ -1,3 +1,7 @@
+import { requestProviderTranslation } from '../../../../renderer/services/providerTranslation';
+vi.mock('../../../../renderer/services/providerTranslation', () => ({
+	requestProviderTranslation: vi.fn(),
+}));
 /**
  * Covers the `update_session_config` allowlist in useAppRemoteEventListeners -
  * the single gate every CLI-driven per-agent edit passes through.
@@ -11,11 +15,18 @@ import { renderHook } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { useAppRemoteEventListeners } from '../../../../renderer/hooks/remote/useAppRemoteEventListeners';
 import { createMockSession } from '../../../helpers/mockSession';
+import { createMockAITab } from '../../../helpers/mockTab';
 import type { Session } from '../../../../renderer/types';
 
 vi.mock('../../../../renderer/stores/sessionStore', () => ({
 	useSessionStore: Object.assign(vi.fn(), { getState: vi.fn(() => ({})) }),
-	selectSessionById: vi.fn(),
+	selectSessionById: (id: string) => (state: { sessions?: Array<{ id: string }> }) =>
+		state.sessions?.find((session) => session.id === id),
+}));
+// The one Thinking write (T6); its own effect on the store is covered in tabThinkingMode.test.ts.
+const setTabThinkingMode = vi.fn();
+vi.mock('../../../../renderer/services/tabThinkingMode', () => ({
+	setTabThinkingMode: (...args: unknown[]) => setTabThinkingMode(...args),
 }));
 vi.mock('../../../../renderer/stores/settingsStore', () => ({
 	useSettingsStore: Object.assign(vi.fn(), { getState: vi.fn(() => ({})) }),
@@ -159,6 +170,62 @@ describe('maestro:remoteUpdateSessionConfig', () => {
 	});
 });
 
+describe('maestro:remoteUpdateSessionConfig codexTransport', () => {
+	it('writes the app-server opt-in and flushes it before acking', async () => {
+		const sessions = [createMockSession({ id: 'session-1', toolType: 'codex' })];
+		const { setSessions } = setup(sessions);
+
+		dispatchPatch('session-1', { codexTransport: 'app-server' });
+		await flush();
+
+		expect(applyUpdate(setSessions, sessions)[0].codexTransport).toBe('app-server');
+		expect(setMany).toHaveBeenCalledWith(
+			[expect.objectContaining({ id: 'session-1', codexTransport: 'app-server' })],
+			[]
+		);
+		expect(ack).toHaveBeenCalledWith('ch', { success: true });
+	});
+
+	it('stores exec as an explicit field, so it is not mistaken for the default', async () => {
+		const sessions = [
+			createMockSession({ id: 'session-1', toolType: 'codex', codexTransport: 'app-server' }),
+		];
+		const { setSessions } = setup(sessions);
+
+		dispatchPatch('session-1', { codexTransport: 'exec' });
+		await flush();
+
+		expect(applyUpdate(setSessions, sessions)[0].codexTransport).toBe('exec');
+	});
+
+	it('clears the opt-in on null', async () => {
+		const sessions = [
+			createMockSession({ id: 'session-1', toolType: 'codex', codexTransport: 'app-server' }),
+		];
+		const { setSessions } = setup(sessions);
+
+		dispatchPatch('session-1', { codexTransport: null });
+		await flush();
+
+		expect(applyUpdate(setSessions, sessions)[0].codexTransport).toBeUndefined();
+	});
+
+	it('rejects an unknown transport by name instead of persisting it', async () => {
+		const sessions = [createMockSession({ id: 'session-1', toolType: 'codex' })];
+		const { setSessions } = setup(sessions);
+
+		// Alongside a valid field: the whole patch is refused, not applied in part.
+		dispatchPatch('session-1', { codexTransport: 'websocket', customModel: 'gpt-x' });
+		await flush();
+
+		expect(setSessions).not.toHaveBeenCalled();
+		expect(ack).toHaveBeenCalledWith('ch', {
+			success: false,
+			error: "Invalid value for field 'codexTransport'",
+		});
+	});
+});
+
 describe('maestro:remoteUpdateSessionConfig with a tabId', () => {
 	/** An agent whose second tab is the one under test. */
 	function twoTabSession() {
@@ -198,12 +265,32 @@ describe('maestro:remoteUpdateSessionConfig with a tabId', () => {
 		const sessions = [twoTabSession()];
 		const { setSessions } = setup(sessions);
 
-		dispatchPatch('session-1', { tabId: 'tab-1', starred: true, logs: [], agentSessionId: 'x' });
+		dispatchPatch('session-1', { tabId: 'tab-1', starred: true, logs: [], name: 'x' });
 		await flush();
 
 		const [updated] = applyUpdate(setSessions, sessions);
 		expect(updated.aiTabs[0].starred).toBe(true);
+		expect(updated.aiTabs[0].name).toBe(sessions[0].aiTabs[0].name);
+		expect(updated.aiTabs[0].logs).toBe(sessions[0].aiTabs[0].logs);
+	});
+
+	it("adopts the provider session a wizard that ran elsewhere hands the tab, dropping the old one's binding", async () => {
+		const sessions = [twoTabSession()];
+		sessions[0].aiTabs[1] = {
+			...sessions[0].aiTabs[1],
+			agentSessionId: 'old',
+			nativeSessionBinding: { provider: 'claude-code' } as never,
+		};
+		const { setSessions } = setup(sessions);
+
+		dispatchPatch('session-1', { tabId: 'tab-2', agentSessionId: 'wizard-session' });
+		await flush();
+
+		const [updated] = applyUpdate(setSessions, sessions);
+		expect(updated.aiTabs[1].agentSessionId).toBe('wizard-session');
+		expect(updated.aiTabs[1].nativeSessionBinding).toBeUndefined();
 		expect(updated.aiTabs[0].agentSessionId).toBe(sessions[0].aiTabs[0].agentSessionId);
+		expect(ack).toHaveBeenCalledWith('ch', { success: true });
 	});
 
 	it('rejects an unknown tab instead of silently patching nothing', async () => {
@@ -231,7 +318,8 @@ describe('maestro:remoteUpdateSessionConfig with a tabId', () => {
 		await flush();
 
 		const [updated] = applyUpdate(setSessions, sessions);
-		expect(updated.aiTabs[1].showThinking).toBe('sticky');
+		// Thinking takes the one Thinking write, which also tells a hosted agent's host (T6).
+		expect(setTabThinkingMode).toHaveBeenCalledWith('session-1', 'tab-2', 'sticky');
 		expect(updated.aiTabs[1].readOnlyMode).toBe(true);
 		expect(updated.aiTabs[1].customModel).toBe('opus');
 		expect(updated.aiTabs[1].customEffort).toBe('high');
@@ -289,6 +377,170 @@ describe('maestro:remoteUpdateSessionConfig with a tabId', () => {
 		expect(ack).toHaveBeenCalledWith('ch', {
 			success: false,
 			error: 'No editable tab fields in patch',
+		});
+	});
+});
+
+describe('provider migration parity', () => {
+	it('passes the library report through and never resets tabs or kills source work', async () => {
+		const session = createMockSession({ id: 'agent', toolType: 'claude-code' });
+		const { setSessions } = setup([session]);
+		const report = {
+			success: false,
+			error: 'unverified native resume',
+			plan: { id: 'plan', status: 'ready' },
+		} as any;
+		vi.mocked(requestProviderTranslation).mockResolvedValue(report);
+		dispatchPatch(session.id, { toolType: 'codex', migrationAction: 'plan' });
+		await flush();
+		expect(requestProviderTranslation).toHaveBeenCalledWith(
+			expect.objectContaining({ action: 'plan', agentId: session.id, destination: 'codex' })
+		);
+		expect(ack).toHaveBeenCalledWith('ch', report);
+		expect(setSessions).not.toHaveBeenCalled();
+		expect(setMany).not.toHaveBeenCalled();
+	});
+});
+
+describe('Federation lift pointer (maestro-cli lift)', () => {
+	const pointer = { peer: 'build-box', agentId: 'host-1', at: 1_700_000_000_000 };
+
+	it('sets liftedTo, keeps every tab, drops only the moved queue items, and flushes before the ack', async () => {
+		const session = createMockSession({
+			id: 'agent',
+			executionQueue: [
+				{ id: 'q1', timestamp: 1, tabId: 't', type: 'message', text: 'moves' },
+				{ id: 'q2', timestamp: 2, tabId: 't', type: 'command', command: '/commit' },
+			] as any,
+		});
+		const { setSessions } = setup([session]);
+
+		dispatchPatch(session.id, { liftedTo: pointer, liftedQueueItemIds: ['q1'] });
+		await flush();
+
+		const [updated] = applyUpdate(setSessions, [session]);
+		expect(updated.liftedTo).toEqual(pointer);
+		expect(updated.aiTabs).toBe(session.aiTabs);
+		expect(updated.executionQueue.map((item) => item.id)).toEqual(['q2']);
+		expect(setMany).toHaveBeenCalledWith(
+			[expect.objectContaining({ id: session.id, liftedTo: pointer })],
+			[]
+		);
+		expect(ack).toHaveBeenCalledWith('ch', { success: true });
+	});
+
+	it('rejects a malformed pointer', async () => {
+		const session = createMockSession({ id: 'agent' });
+		const { setSessions } = setup([session]);
+
+		dispatchPatch(session.id, { liftedTo: { peer: 'build-box' } });
+		await flush();
+
+		expect(setSessions).not.toHaveBeenCalled();
+		expect(ack).toHaveBeenCalledWith('ch', {
+			success: false,
+			error: "Invalid value for field 'liftedTo'",
+		});
+	});
+
+	it('refuses an agent that was already lifted', async () => {
+		const session = createMockSession({ id: 'agent', liftedTo: pointer });
+		const { setSessions } = setup([session]);
+
+		dispatchPatch(session.id, { liftedTo: { ...pointer, agentId: 'host-2' } });
+		await flush();
+
+		expect(setSessions).not.toHaveBeenCalled();
+		expect(ack).toHaveBeenCalledWith('ch', { success: false, error: 'Agent was already lifted' });
+	});
+
+	it('refuses while a tab runs a turn, so the CLI rolls the host copy back', async () => {
+		const session = createMockSession({
+			id: 'agent',
+			name: 'Docs',
+			aiTabs: [createMockAITab({ id: 't1', name: 'Main', state: 'busy' })],
+		});
+		const { setSessions } = setup([session]);
+
+		dispatchPatch(session.id, { liftedTo: pointer });
+		await flush();
+
+		expect(setSessions).not.toHaveBeenCalled();
+		expect(ack).toHaveBeenCalledWith('ch', {
+			success: false,
+			error: expect.stringContaining('A running turn cannot move'),
+		});
+	});
+});
+
+describe('maestro:remoteUpdateSessionConfig fileTreeRoot (maestro-cli files-root)', () => {
+	const withDirs = (overrides: Partial<Session> = {}) =>
+		createMockSession({
+			id: 'session-1',
+			cwd: '/work/app',
+			projectRoot: '/work/app',
+			additionalDirectories: [
+				{ path: '/work/shared', read: true, write: false },
+				{ path: '/work/off', read: false, write: false },
+			],
+			fileTree: [{ name: 'old.ts', type: 'file' }],
+			fileTreeStats: { fileCount: 1, folderCount: 0, totalSize: 1 },
+			...overrides,
+		});
+
+	it('points the Files panel at an additional directory and clears the old tree', async () => {
+		const sessions = [withDirs()];
+		const { setSessions } = setup(sessions);
+
+		dispatchPatch('session-1', { fileTreeRoot: '/work/shared/' });
+		await flush();
+
+		const [updated] = applyUpdate(setSessions, sessions);
+		expect(updated.fileTreeRoot).toBe('/work/shared');
+		expect(updated.fileTree).toEqual([]);
+		expect(updated.fileTreeStats).toBeUndefined();
+		expect(setMany).toHaveBeenCalledWith(
+			[expect.objectContaining({ id: 'session-1', fileTreeRoot: '/work/shared' })],
+			[]
+		);
+		expect(ack).toHaveBeenCalledWith('ch', { success: true });
+	});
+
+	it('returns to the working directory on null', async () => {
+		const sessions = [withDirs({ fileTreeRoot: '/work/shared' })];
+		const { setSessions } = setup(sessions);
+
+		dispatchPatch('session-1', { fileTreeRoot: null });
+		await flush();
+
+		expect(applyUpdate(setSessions, sessions)[0].fileTreeRoot).toBeUndefined();
+		expect(ack).toHaveBeenCalledWith('ch', { success: true });
+	});
+
+	it('rejects a path that is not a reachable additional directory', async () => {
+		const sessions = [withDirs()];
+		const { setSessions } = setup(sessions);
+
+		dispatchPatch('session-1', { fileTreeRoot: '/work/off' });
+		await flush();
+
+		expect(setSessions).not.toHaveBeenCalled();
+		expect(setMany).not.toHaveBeenCalled();
+		expect(ack).toHaveBeenCalledWith('ch', {
+			success: false,
+			error: 'Not an additional directory of this agent: /work/off',
+		});
+	});
+
+	it('rejects a value that is neither a string nor null', async () => {
+		setup([withDirs()]);
+
+		dispatchPatch('session-1', { fileTreeRoot: 42 });
+		await flush();
+
+		expect(ack).toHaveBeenCalledWith('ch', {
+			success: false,
+			error: "Invalid value for 'fileTreeRoot'",
 		});
 	});
 });

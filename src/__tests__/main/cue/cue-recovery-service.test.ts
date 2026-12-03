@@ -15,12 +15,16 @@ const mockInitCueDb = vi.fn();
 const mockCloseCueDb = vi.fn();
 const mockPruneCueEvents = vi.fn();
 const mockGetLastHeartbeat = vi.fn<() => number | null>();
+const mockFailOrphanedRunningEvents = vi.fn<(message: string) => number>(() => 0);
+const mockQuarantineCorruptCueDb = vi.fn<() => string | null>();
 
 vi.mock('../../../main/cue/cue-db', () => ({
 	initCueDb: (...args: unknown[]) => mockInitCueDb(...args),
 	closeCueDb: () => mockCloseCueDb(),
 	pruneCueEvents: (...args: unknown[]) => mockPruneCueEvents(...args),
+	failOrphanedRunningEvents: (message: string) => mockFailOrphanedRunningEvents(message),
 	getLastHeartbeat: () => mockGetLastHeartbeat(),
+	quarantineCorruptCueDb: () => mockQuarantineCorruptCueDb(),
 }));
 
 const mockCaptureException = vi.fn();
@@ -31,6 +35,7 @@ vi.mock('../../../main/utils/sentry', () => ({
 import {
 	createCueRecoveryService,
 	EVENT_PRUNE_AGE_MS,
+	ORPHANED_RUN_MESSAGE,
 	SLEEP_THRESHOLD_MS,
 } from '../../../main/cue/cue-recovery-service';
 import type { CueConfig, CueEvent, CueSubscription } from '../../../main/cue/cue-types';
@@ -66,6 +71,26 @@ describe('cue-recovery-service', () => {
 			expect(result.ok).toBe(true);
 			expect(mockInitCueDb).toHaveBeenCalledOnce();
 			expect(mockPruneCueEvents).toHaveBeenCalledWith(EVENT_PRUNE_AGE_MS);
+		});
+
+		it('settles runs a killed engine left running, and says so', () => {
+			mockFailOrphanedRunningEvents.mockReturnValueOnce(2);
+			const onLog = vi.fn();
+			const service = createCueRecoveryService({
+				onLog,
+				getSessions: () => new Map(),
+				onDispatch: vi.fn(),
+			});
+
+			expect(service.init().ok).toBe(true);
+			expect(mockFailOrphanedRunningEvents).toHaveBeenCalledWith(ORPHANED_RUN_MESSAGE);
+			expect(onLog).toHaveBeenCalledWith('warn', expect.stringContaining('Marked 2 run(s)'));
+		});
+
+		it('logs nothing about orphans when there are none', () => {
+			const onLog = vi.fn();
+			createCueRecoveryService({ onLog, getSessions: () => new Map(), onDispatch: vi.fn() }).init();
+			expect(onLog).not.toHaveBeenCalledWith('warn', expect.stringContaining('Marked'));
 		});
 
 		it('prunes with the user configured retention window', () => {
@@ -165,6 +190,100 @@ describe('cue-recovery-service', () => {
 		});
 	});
 
+	describe('init with a corrupt database', () => {
+		function corruptError(): Error {
+			return Object.assign(new Error('database disk image is malformed'), {
+				code: 'SQLITE_CORRUPT',
+			});
+		}
+
+		function makeService(onLog = vi.fn()) {
+			return createCueRecoveryService({ onLog, getSessions: () => new Map(), onDispatch: vi.fn() });
+		}
+
+		beforeEach(() => {
+			mockInitCueDb.mockReset();
+			mockPruneCueEvents.mockReset();
+			mockQuarantineCorruptCueDb.mockReset();
+			mockQuarantineCorruptCueDb.mockReturnValue('/data/cue.corrupt-stamp.db');
+		});
+
+		it('moves the file aside and starts on a new one when init finds corruption', () => {
+			const dbError = corruptError();
+			mockInitCueDb.mockImplementationOnce(() => {
+				throw dbError;
+			});
+			const onLog = vi.fn();
+
+			const result = makeService(onLog).init();
+
+			expect(result.ok).toBe(true);
+			expect(mockQuarantineCorruptCueDb).toHaveBeenCalledOnce();
+			expect(mockInitCueDb).toHaveBeenCalledTimes(2);
+			expect(mockPruneCueEvents).toHaveBeenCalledOnce();
+			expect(onLog).toHaveBeenCalledWith('warn', expect.stringContaining('moved it aside'));
+			expect(mockCaptureException).toHaveBeenCalledWith(dbError, {
+				extra: { operation: 'cue.dbCorruptRecovered' },
+			});
+		});
+
+		it('recovers when corruption only shows on the first write (prune)', () => {
+			mockPruneCueEvents.mockImplementationOnce(() => {
+				throw corruptError();
+			});
+
+			const result = makeService().init();
+
+			expect(result.ok).toBe(true);
+			expect(mockQuarantineCorruptCueDb).toHaveBeenCalledOnce();
+			expect(mockInitCueDb).toHaveBeenCalledTimes(2);
+			expect(mockPruneCueEvents).toHaveBeenCalledTimes(2);
+		});
+
+		it('fails as before when the file cannot be moved aside', () => {
+			const dbError = corruptError();
+			mockInitCueDb.mockImplementation(() => {
+				throw dbError;
+			});
+			mockQuarantineCorruptCueDb.mockReturnValue(null);
+
+			const result = makeService().init();
+
+			expect(result.ok).toBe(false);
+			expect(mockInitCueDb).toHaveBeenCalledOnce();
+			expect(mockCaptureException).toHaveBeenCalledWith(dbError, {
+				extra: { operation: 'cue.dbInit' },
+			});
+		});
+
+		it('fails when the new database fails too, and tries only once', () => {
+			const retryError = new Error('disk I/O error');
+			mockInitCueDb
+				.mockImplementationOnce(() => {
+					throw corruptError();
+				})
+				.mockImplementationOnce(() => {
+					throw retryError;
+				});
+
+			const result = makeService().init();
+
+			expect(result.ok).toBe(false);
+			if (!result.ok) expect(result.error).toBe(retryError);
+			expect(mockQuarantineCorruptCueDb).toHaveBeenCalledOnce();
+			expect(mockInitCueDb).toHaveBeenCalledTimes(2);
+		});
+
+		it('never moves the file aside for an error that is not corruption', () => {
+			mockInitCueDb.mockImplementationOnce(() => {
+				throw Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' });
+			});
+
+			expect(makeService().init().ok).toBe(false);
+			expect(mockQuarantineCorruptCueDb).not.toHaveBeenCalled();
+		});
+	});
+
 	describe('detectSleepAndReconcile', () => {
 		it('does nothing when there is no last heartbeat (first ever start)', () => {
 			mockGetLastHeartbeat.mockReturnValue(null);
@@ -261,6 +380,27 @@ describe('cue-recovery-service', () => {
 				reconciled: true,
 				missedCount: 10,
 			});
+		});
+
+		it('logs a gap at engine start as downtime, not sleep, and reconciles the same way', () => {
+			const now = Date.now();
+			vi.spyOn(Date, 'now').mockReturnValue(now);
+			mockGetLastHeartbeat.mockReturnValue(now - 10 * 60_000);
+
+			const onLog = vi.fn();
+			const service = createCueRecoveryService({
+				onLog,
+				getSessions: () => new Map(),
+				onDispatch: vi.fn(),
+			});
+
+			service.detectSleepAndReconcile({ atEngineStart: true });
+
+			expect(onLog).toHaveBeenCalledWith(
+				'cue',
+				'[CUE] Engine was not running for 10m. Reconciling missed events.'
+			);
+			expect(onLog).not.toHaveBeenCalledWith('cue', expect.stringContaining('Sleep detected'));
 		});
 
 		it('survives errors thrown by getLastHeartbeat', () => {

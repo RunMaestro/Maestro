@@ -32,6 +32,7 @@ import { promises as fs } from 'fs';
 import { logger } from '../utils/logger';
 import { captureException } from '../utils/sentry';
 import { BaseSessionStorage, type SearchableMessage } from './base-session-storage';
+import { MESSAGE_NOT_IN_TRANSCRIPT, type DeleteMessagePairResult } from '../agents/session-storage';
 import { ModelUsageAccumulator } from '../../shared/modelUsage';
 import type {
 	AgentSessionInfo,
@@ -115,13 +116,27 @@ function extractSessionIdFromFilename(filename: string): string | null {
 }
 
 /** Join the `text` blocks of an omp message; thinking/tool blocks are excluded from content. */
-function extractText(content: OmpContentBlock[] | string | undefined): string {
-	if (typeof content === 'string') return content;
-	if (!Array.isArray(content)) return '';
-	return content
-		.filter((block) => block.type === 'text' && typeof block.text === 'string')
-		.map((block) => block.text || '')
-		.join('');
+function extractText(content: OmpContentBlock[] | string | undefined, role?: string): string {
+	const text =
+		typeof content === 'string'
+			? content
+			: Array.isArray(content)
+				? content
+						.filter((block) => block.type === 'text' && typeof block.text === 'string')
+						.map((block) => block.text || '')
+						.join('')
+				: '';
+	// OMP expands our @prompt-file argument into this envelope before saving it.
+	// Remove only Maestro's generated transport wrapper, never a user's attachment
+	// or an assistant quotation. Keep the payload intact, including nested tags.
+	if (role === 'user') {
+		const promptFile =
+			/^<file name="[^"\r\n]*[\\/]maestro-prompt-(?:\d+-\d+-)?[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}\.(?:txt|md)">\r?\n([\s\S]*?)\r?\n<\/file>\r?\n?$/i.exec(
+				text
+			);
+		if (promptFile) return promptFile[1];
+	}
+	return text;
 }
 
 /** Pull the tool_use / tool_result blocks (if any) so the History renderer can show them. */
@@ -151,17 +166,20 @@ function normalizeCost(cost: OmpUsage['cost']): number {
 export class OmpSessionStorage extends BaseSessionStorage {
 	readonly agentId: ToolType = 'omp';
 
-	private async parseTranscript(filePath: string): Promise<OmpTranscript | null> {
+	private async parseTranscript(
+		filePath: string,
+		suppliedContent?: string
+	): Promise<OmpTranscript | null> {
 		let raw: string;
 		try {
 			const stat = await fs.stat(filePath);
-			if (stat.size > MAX_SESSION_FILE_SIZE) {
+			if (suppliedContent === undefined && stat.size > MAX_SESSION_FILE_SIZE) {
 				logger.warn(`Skipping oversized omp transcript: ${filePath}`, LOG_CONTEXT, {
 					size: stat.size,
 				});
 				return null;
 			}
-			raw = await fs.readFile(filePath, 'utf-8');
+			raw = suppliedContent ?? (await fs.readFile(filePath, 'utf-8'));
 		} catch (error) {
 			logger.debug(`Failed to read omp transcript: ${filePath}`, LOG_CONTEXT, { error });
 			return null;
@@ -291,7 +309,7 @@ export class OmpSessionStorage extends BaseSessionStorage {
 			if (event.timestamp) lastTimestamp = event.timestamp;
 
 			if (!firstMessage && role === 'user') {
-				const text = extractText(event.message.content).trim();
+				const text = extractText(event.message.content, role).trim();
 				// Skip the injected Maestro system-context turn so the preview shows
 				// the user's actual first request, not the boilerplate prompt.
 				if (text && !text.startsWith('# Maestro System Context')) {
@@ -377,10 +395,10 @@ export class OmpSessionStorage extends BaseSessionStorage {
 			return { messages: [], total: 0, hasMore: false };
 		}
 
-		const filePath = await this.findTranscriptPath(projectPath, sessionId);
+		const filePath = options?.filePath ?? (await this.findTranscriptPath(projectPath, sessionId));
 		if (!filePath) return { messages: [], total: 0, hasMore: false };
 
-		const transcript = await this.parseTranscript(filePath);
+		const transcript = await this.parseTranscript(filePath, options?.content);
 		if (!transcript) return { messages: [], total: 0, hasMore: false };
 
 		const messages: SessionMessage[] = [];
@@ -389,7 +407,7 @@ export class OmpSessionStorage extends BaseSessionStorage {
 			const role = event.message.role;
 			if (role !== 'user' && role !== 'assistant') continue;
 
-			const content = extractText(event.message.content);
+			const content = extractText(event.message.content, role);
 			const toolUse = extractToolUse(event.message.content);
 			if (!content && !toolUse) continue;
 
@@ -422,7 +440,7 @@ export class OmpSessionStorage extends BaseSessionStorage {
 			if (event.type !== 'message' || !event.message) continue;
 			const role = event.message.role;
 			if (role !== 'user' && role !== 'assistant') continue;
-			const textContent = extractText(event.message.content);
+			const textContent = extractText(event.message.content, role);
 			if (textContent.length > 0) out.push({ role, textContent });
 		}
 		return out;
@@ -448,7 +466,7 @@ export class OmpSessionStorage extends BaseSessionStorage {
 		userMessageUuid: string,
 		fallbackContent?: string,
 		sshConfig?: SshRemoteConfig
-	): Promise<{ success: boolean; error?: string; linesRemoved?: number }> {
+	): Promise<DeleteMessagePairResult> {
 		if (sshConfig) {
 			return { success: false, error: 'Delete not supported for remote omp sessions' };
 		}
@@ -484,7 +502,7 @@ export class OmpSessionStorage extends BaseSessionStorage {
 					const byUuid = parsed.id === userMessageUuid;
 					const byContent =
 						!!fallbackContent &&
-						extractText(parsed.message?.content).trim().toLowerCase() ===
+						extractText(parsed.message?.content, parsed.message?.role).trim().toLowerCase() ===
 							fallbackContent.trim().toLowerCase();
 					if (byUuid || byContent) {
 						foundUserMessage = true;
@@ -508,7 +526,7 @@ export class OmpSessionStorage extends BaseSessionStorage {
 				}
 			}
 
-			if (!foundUserMessage) return { success: false, error: 'User message not found' };
+			if (!foundUserMessage) return MESSAGE_NOT_IN_TRANSCRIPT;
 
 			await fs.writeFile(filePath, newLines.join('\n'), 'utf-8');
 			logger.info('Deleted message pair from omp session', LOG_CONTEXT, {

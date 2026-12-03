@@ -43,7 +43,9 @@
 import { app, BrowserWindow, Menu } from 'electron';
 import { isMacOS } from '../shared/platformDetection';
 import { formatShortcutKeysFor } from '../shared/shortcutKeys';
+import { resolveEncoreFeatures, type EncoreFeatureDefaults } from '../shared/encoreFeatureDefaults';
 import { logger } from './utils/logger';
+import type { WindowCycleDirection } from './window-cycle';
 
 /** Map of shortcut id -> key array, e.g. `{ toggleMode: ['Meta', 'j'] }`. */
 export type MenuShortcutKeys = Record<string, string[]>;
@@ -55,6 +57,8 @@ interface MenuCommand {
 	label: string;
 	/** Id from DEFAULT_SHORTCUTS / TAB_SHORTCUTS / FIXED_SHORTCUTS. */
 	shortcutId: string;
+	/** Encore Feature this item opens; the item is left out while it is off. */
+	encoreFlag?: keyof EncoreFeatureDefaults;
 }
 
 type MenuEntry = MenuCommand | 'separator';
@@ -110,7 +114,12 @@ const VIEW_MENU_COMMANDS: MenuEntry[] = [
 	{ label: 'Quick Actions...', shortcutId: 'quickAction' },
 	{ label: 'Switch Agent...', shortcutId: 'agentSwitcher' },
 	'separator',
-	{ label: 'Usage Dashboard', shortcutId: 'usageDashboard' },
+	{ label: 'Usage Dashboard', shortcutId: 'usageDashboard', encoreFlag: 'usageStats' },
+	{
+		label: 'Throughput Gauge',
+		shortcutId: 'toggleThroughputGauge',
+		encoreFlag: 'throughputGauge',
+	},
 	{ label: 'System Log Viewer', shortcutId: 'systemLogs' },
 	{ label: 'Process Monitor', shortcutId: 'processMonitor' },
 	'separator',
@@ -123,6 +132,13 @@ const VIEW_MENU_COMMANDS: MenuEntry[] = [
 let shortcutKeys: MenuShortcutKeys = {};
 /** Serialized form of the above, so redundant pushes don't rebuild the menu. */
 let shortcutKeysSignature = '';
+/**
+ * Encore flags the menu was last built for. Starts at the defaults; main pushes
+ * the stored flags before the first install and again on every change.
+ */
+let encoreFeatures: EncoreFeatureDefaults = resolveEncoreFeatures(undefined);
+/** What Cmd+` does; main wires it to the window registry before install. */
+let cycleWindowsHandler: ((direction: WindowCycleDirection) => void) | null = null;
 
 /**
  * Gap between an item's name and its keystroke in the menu label.
@@ -163,7 +179,12 @@ function sendMenuCommand(clickedWindow: Electron.BaseWindow | undefined, shortcu
 }
 
 function buildSubmenu(entries: MenuEntry[]): Electron.MenuItemConstructorOptions[] {
-	return entries.map((entry) =>
+	// A switched-off Encore Feature gets no item: the renderer refuses its
+	// keystroke, so the item would be visible and dead.
+	const offered = entries.filter(
+		(entry) => entry === 'separator' || !entry.encoreFlag || encoreFeatures[entry.encoreFlag]
+	);
+	return offered.map((entry) =>
 		entry === 'separator'
 			? { type: 'separator' as const }
 			: {
@@ -257,7 +278,26 @@ function buildTemplate(): Electron.MenuItemConstructorOptions[] {
 			// terminal modes. Window closing is handled by the app lifecycle (Cmd+Q
 			// quits, red traffic light hides) so the native Close item is unnecessary.
 			label: 'Window',
-			submenu: [{ role: 'minimize' }, { role: 'zoom' }],
+			submenu: [
+				{ role: 'minimize' },
+				{ role: 'zoom' },
+				{ type: 'separator' },
+				// The one place besides Quit where a real accelerator is right
+				// (rule 1 in the module comment). macOS reserves Cmd+` as a
+				// system hotkey, so Chromium does not hand it to the renderer
+				// anyway, and AppKit's own cycle skips the Quick Chat panel.
+				// See src/main/window-cycle.ts.
+				{
+					label: 'Cycle Through Windows',
+					accelerator: 'Cmd+`',
+					click: () => cycleWindowsHandler?.('next'),
+				},
+				{
+					label: 'Cycle Through Windows Backwards',
+					accelerator: 'Cmd+Shift+`',
+					click: () => cycleWindowsHandler?.('previous'),
+				},
+			],
 		},
 	];
 }
@@ -295,8 +335,25 @@ export function setMenuShortcutKeys(keys: MenuShortcutKeys): void {
 	installApplicationMenu();
 }
 
+/**
+ * Store the current Encore flags and rebuild the menu when one that owns a menu
+ * item changed. Takes the raw stored value; missing keys fall back to defaults.
+ */
+export function setMenuEncoreFeatures(raw: unknown): void {
+	const next = resolveEncoreFeatures(raw);
+	const changed = JSON.stringify(next) !== JSON.stringify(encoreFeatures);
+	encoreFeatures = next;
+	if (changed && isMacOS()) installApplicationMenu();
+}
+
+/** Set what the Window menu's Cmd+` items do (cycle Maestro's windows). */
+export function setMenuWindowCycler(handler: (direction: WindowCycleDirection) => void): void {
+	cycleWindowsHandler = handler;
+}
+
 /** Test seam: drop the cached bindings so the next push always rebuilds. */
 export function resetMenuShortcutKeysForTesting(): void {
 	shortcutKeys = {};
 	shortcutKeysSignature = '';
+	encoreFeatures = resolveEncoreFeatures(undefined);
 }

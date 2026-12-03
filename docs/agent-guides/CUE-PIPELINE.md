@@ -62,6 +62,7 @@ The central coordinator. Manages session lifecycle, wires up all event sources, 
 Constructor dependencies (`CueEngineDeps`):
 
 - `getSessions()` - Returns all active sessions
+- `hasStoredSession(id)` - Checks the raw persisted owner independently of active/dormant filtering; only an explicitly removed stored owner permits terminal durable-row cleanup.
 - `onCueRun()` - Spawns a Cue execution
 - `onStopCueRun()` - Stops a running execution
 - `onLog()` - Logging callback
@@ -70,14 +71,16 @@ Constructor dependencies (`CueEngineDeps`):
 Key public methods:
 
 - `start(reason?)` / `stop()` - Enable/disable the engine; `reason` (`'system-boot'` vs `'user-toggle'`) gates whether `app.startup` fires
-- `refreshSession(sessionId, projectRoot)` - Hot-reloads YAML via `sessionRuntimeService` (tears down old, re-initializes)
-- `removeSession(sessionId)` - Delegates to `sessionRuntimeService` to tear down all subscriptions and clear queue
+- `refreshSession(sessionId, projectRoot)` - Asynchronously hot-reloads YAML via `sessionRuntimeService`; callers must await or handle its rejected promise
+- `removeSession(sessionId)` - Delegates to `sessionRuntimeService` to tear down subscriptions and clear ordinary queue rows; durable rows remain parked across root moves/temporary filtering unless the raw persisted owner is actually absent. `onDurableRowsDetached` reports only detached queued rows to the engine after map mutation; it never retries synchronously. If the startup snapshot failed, these IDs are merged into the eventual snapshot without replaying still-active current-start writes. Stop All clears live state immediately; retained queued durable rows can retry on a later refresh/heartbeat while Cue remains enabled, with fresh authority. Active stopped runs are not included.
 - `notifyAgentCompleted(sessionId, completionData?)` - Handles `agent.completed` triggers; routes to `completionService`
 - `getStatus()` / `getActiveRuns()` / `getActivityLog()` / `getQueueStatus()` / `getSettings()` / `getGraphData()` - Read-only projections via `queryService`
 - `stopRun(runId)` / `stopAll()` / `isEnabled()` / `clearQueue()` / `clearFanInState()` / `hasCompletionSubscribers()` - Run/state control
 - `triggerSubscription(subscriptionName)` - Manual "Run Now" by subscription name
 
 Note: per-session `initSession` and central `dispatchSubscription` are not exposed as public `CueEngine` methods - they live on `CueSessionRuntimeService` and `CueDispatchService` respectively, invoked internally by `start()` and by trigger-source callbacks.
+
+The runtime installs its YAML watcher before loading the configuration. A filesystem read failure preserves the existing subscriptions and trigger sources but invalidates the loaded-file snapshot, so watcher reconciliation retries even when the file bytes are unchanged. Confirmed removal still tears down the configuration; a transient missing read is rechecked before removing a live registration.
 
 Composed submodules (created in constructor):
 
@@ -129,6 +132,7 @@ The `cue-subscription-setup.ts` module was deleted on rc. Each event source is n
 | `cue-trigger-source.ts`               | Common trigger source interface                                     |
 | `cue-trigger-source-registry.ts`      | Registry and lookup of trigger sources                              |
 | `cue-trigger-filter.ts`               | Shared filter-matching helpers                                      |
+| `cue-guarded-emit.ts`                 | Filter, SusFactor and emit with an outcome; `settle()` for drains   |
 | `cue-heartbeat-trigger-source.ts`     | `time.heartbeat` interval timer                                     |
 | `cue-scheduled-trigger-source.ts`     | `time.scheduled` cron-like firing                                   |
 | `cue-schedule-utils.ts`               | Next-occurrence calculation (replaces `calculateNextScheduledTime`) |
@@ -181,14 +185,16 @@ Polls GitHub CLI for new PRs/issues (and for label adds), tracks "seen" state in
 Key design:
 
 - Resolves `gh` CLI path via `resolveGhPath()` / `getExpandedEnv()` from shared utils
-- Auto-detects repo via `gh repo view --json nameWithOwner` if not specified
+- Needs `repo:`: `createCueGitHubPollerTriggerSource` returns no source without one, so the poller never starts and no webhook is registered. The poller's own `resolveRepo` (`gh repo view --json nameWithOwner`) is unreachable behind that guard. `cue engine check` reports the missing repo as a `github-repo-missing` gap
 - First poll seeds existing items as "seen" (no flood of events on first run)
 - Supports `gh_state` filter: `"open"` (default), `"closed"`, `"merged"` (PRs only), `"all"`
 - 30-day retention on seen records; prunes every 24 hours
 - Has its own `execFileAsync` wrapper (local, not the shared utils version)
 - **Re-trigger on activity** (`retrigger_on_comments: true`): re-fires when an item's `updatedAt` advances past the stored revision. Default off - when on, fetches comments-since-last-fire via `gh pr|issue view --json comments` and attaches them to the event payload as `new_comments` (surfaced as `{{CUE_NEW_COMMENTS}}` template var). Capped per-item by `max_notifications` (default 10, `0` = unlimited). Counter tracks re-fires only - initial discovery is always allowed regardless of cap. Once the cap is hit, the poller stops emitting events but freezes `last_revision` so raising the cap later resumes from the right point rather than replaying stale activity.
 
-- **Label events** (`github.label`): a third poll mode that reads `gh api repos/<repo>/issues/events` instead of the PR/issue lists, because that feed reports the label add itself (name, actor, timestamp) rather than a state difference. Projected through `--jq` so the multi-megabyte embedded issue objects never cross the pipe. Dedup is one watermark row per subscription (`item_key = '__label_watermark__'`, `last_revision` = highest processed event id) written via `setGitHubItemRevision`, NOT one row per item - `markGitHubItemSeen` is INSERT OR IGNORE and would silently no-op on the second write. Paginates back up to 3 pages of 100 to find the watermark, warns when it cannot reach it. Narrowed client-side by `gh_label_target` (pr/issue/both) and `gh_labels` (case-insensitive; empty = any label).
+- **Label events** (`github.label`): a third poll mode that reads `gh api repos/<repo>/issues/events` instead of the PR/issue lists, because that feed reports the label add itself (name, actor, timestamp) rather than a state difference. Projected through `--jq` so the multi-megabyte embedded issue objects never cross the pipe. Dedup is one watermark row per subscription (`item_key = '__label_watermark__'`, `last_revision` = highest processed event id) written via `setGitHubItemRevision`, NOT one row per item - `markGitHubItemSeen` is INSERT OR IGNORE and would silently no-op on the second write. Paginates back up to 3 pages of 100 to find the watermark, warns when it cannot reach it. Events are collected by id, because the feed is offset-paged and activity during a scan shifts the tail of one page onto the next. Narrowed client-side by `gh_label_target` (pr/issue/both) and `gh_labels` (case-insensitive; empty = any label).
+
+- **Webhooks** (`webhook:` on any of the three GitHub events): `triggers/cue-github-poller-trigger-source.ts` registers the subscription on the shared webhook listener (signature header defaults to `x-hub-signature-256`) and slows the poller to a 30-minute reconcile (`DEFAULT_GITHUB_RECONCILE_MINUTES`) unless `poll_minutes` is set. `cue-github-webhook.ts` turns a delivery into the poller's item shape and decides through `cue-github-items.ts`, the module both paths share for snapshots, the seen/retrigger decision, label filters, and event payloads. Webhook events go through the same filter and SusFactor guard as polled ones (`triggers/cue-guarded-emit.ts`, shared by both webhook sources and the poller). Delivery ids are deduped for 24 hours in `cue_webhook_deliveries` by the listener itself, per subscriber (`<path>#<registration id>`), so this covers `webhook.received` too. The listener answers only after each subscriber has handled the delivery, and writes the id only then: a subscriber that throws is answered `500` (`503` with `Retry-After` when Cue is not running) with nothing recorded, so a retry reaches only the subscribers that did not take it. See CLAUDE-CUE.md, Acknowledged webhook deliveries.
 
 ### cue-heartbeat.ts (~52 lines)
 
@@ -574,3 +580,5 @@ settings:
   max_concurrent: 2
   queue_size: 10
 ```
+
+Plugin receipt admission uses `pluginEventReceiptCapacityAvailable(id, { stableFormatOnly: true })`: unresolved own-plugin legacy keys throw sanitized `PLUGIN_UNAVAILABLE` before dispatch; the transactional writer repeats this check. No automatic pruning or migration is performed.

@@ -15,6 +15,7 @@
 import { create } from 'zustand';
 import type { GroupChat, GroupChatMessage, GroupChatState, AgentError } from '../types';
 import type { GroupChatQueueState } from '../../shared/group-chat-types';
+import type { GroupChatWorkflowRun } from '../../shared/group-chat-workflow-types';
 
 // ============================================================================
 // Types
@@ -198,6 +199,7 @@ export interface GroupChatStoreState {
 	groupChatState: GroupChatState;
 	participantStates: Map<string, 'idle' | 'working'>;
 	moderatorUsage: { contextUsage: number; totalCost: number; tokenCount: number } | null;
+	workflowRun: GroupChatWorkflowRun | null;
 
 	// All-chats tracking (for sidebar busy indicators when chat is not active)
 	groupChatStates: Map<string, GroupChatState>;
@@ -285,6 +287,12 @@ export interface GroupChatStoreActions {
 					prev: { contextUsage: number; totalCost: number; tokenCount: number } | null
 			  ) => { contextUsage: number; totalCost: number; tokenCount: number } | null)
 	) => void;
+	setWorkflowRun: (
+		v:
+			| GroupChatWorkflowRun
+			| null
+			| ((prev: GroupChatWorkflowRun | null) => GroupChatWorkflowRun | null)
+	) => void;
 
 	// All-chats tracking
 	setGroupChatStates: (
@@ -305,6 +313,12 @@ export interface GroupChatStoreActions {
 	markGroupChatUnread: (groupChatId: string) => void;
 	/** Clear a room's unread flag (opening it), or every room when called bare. */
 	clearGroupChatUnread: (groupChatId?: string) => void;
+	/**
+	 * Flip a room's unread flag by hand (Left Bar menu, Cmd+Shift+U, palette,
+	 * `maestro-cli group-chat unread|read`). Marking the room on screen keeps the
+	 * dot up until the room is opened again, the same as a tab marked unread.
+	 */
+	toggleGroupChatUnread: (groupChatId: string) => void;
 
 	// Execution
 	/** Replace one chat's mirrored queue from a main broadcast. */
@@ -408,6 +422,7 @@ export const useGroupChatStore = create<GroupChatStore>()((set) => ({
 	groupChatState: 'idle' as GroupChatState,
 	participantStates: new Map(),
 	moderatorUsage: null,
+	workflowRun: null,
 	groupChatStates: new Map(),
 	allGroupChatParticipantStates: new Map(),
 	unreadGroupChatIds: new Set(),
@@ -445,6 +460,7 @@ export const useGroupChatStore = create<GroupChatStore>()((set) => ({
 	setGroupChatState: (v) => set((s) => ({ groupChatState: resolve(v, s.groupChatState) })),
 	setParticipantStates: (v) => set((s) => ({ participantStates: resolve(v, s.participantStates) })),
 	setModeratorUsage: (v) => set((s) => ({ moderatorUsage: resolve(v, s.moderatorUsage) })),
+	setWorkflowRun: (v) => set((s) => ({ workflowRun: resolve(v, s.workflowRun) })),
 	setGroupChatStates: (v) => set((s) => ({ groupChatStates: resolve(v, s.groupChatStates) })),
 	setAllGroupChatParticipantStates: (v) =>
 		set((s) => ({
@@ -469,6 +485,13 @@ export const useGroupChatStore = create<GroupChatStore>()((set) => ({
 			if (!s.unreadGroupChatIds.has(groupChatId)) return {};
 			const next = new Set(s.unreadGroupChatIds);
 			next.delete(groupChatId);
+			return { unreadGroupChatIds: next };
+		}),
+
+	toggleGroupChatUnread: (groupChatId) =>
+		set((s) => {
+			const next = new Set(s.unreadGroupChatIds);
+			if (!next.delete(groupChatId)) next.add(groupChatId);
 			return { unreadGroupChatIds: next };
 		}),
 
@@ -545,6 +568,11 @@ export const useGroupChatStore = create<GroupChatStore>()((set) => ({
 			participantStates: new Map(),
 			participantLiveOutput: new Map(),
 			groupChatError: null,
+			workflowRun: null,
 			initiatorWindowId: null,
 		}),
 }));
+
+/** Select the workflow run scoped to the currently active group chat. */
+export const selectWorkflowRun = (state: GroupChatStore): GroupChatWorkflowRun | null =>
+	state.workflowRun;

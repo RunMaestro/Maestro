@@ -4,6 +4,8 @@
  * This module handles IPC calls for web interface and live session operations:
  * - web:broadcastUserInput: Broadcast user input to web clients
  * - web:broadcastAutoRunState: Broadcast AutoRun state to web clients
+ * - web:claimAutoRunStart / web:releaseAutoRunStartClaim: Serialize Auto Run starts across clients
+ * - web:takeOrphanedAutoRuns / web:abandonAutoRunReclaim: Hand a reloaded client back its runs
  * - web:broadcastTabsChange: Broadcast tab changes to web clients
  * - web:broadcastSessionState: Broadcast session state changes to web clients
  * - live:toggle: Toggle live mode for a session
@@ -11,6 +13,8 @@
  * - live:getDashboardUrl: Get the dashboard URL
  * - live:getLiveSessions: Get all live sessions
  * - live:broadcastActiveSession: Broadcast active session change
+ * - live:getState: Read Live mode (on/off, URL, tunnel)
+ * - live:set: Turn Live mode on or off (the LIVE pill; idempotent)
  * - live:startServer: Start the web server
  * - live:stopServer: Stop the web server
  * - live:persistCurrentToken: Persist the running server's token and enable persistent web link
@@ -21,22 +25,21 @@
  *
  * Extracted from main/index.ts to improve code organization.
  */
-
 import { ipcMain, app, BrowserWindow } from 'electron';
 import { logger } from '../../utils/logger';
-import { isWebContentsAvailable } from '../../utils/safe-send';
 import { WebServer } from '../../web-server';
 import type { WebServerOptions } from '../../web-server/WebServer';
 import type { AITabData } from '../../web-server/services/broadcastService';
-import { getAutoRunStateTracker } from '../../autorun/autorun-state-tracker';
+import { getAutoRunStateTracker, type AutoRunOwner } from '../../autorun/autorun-state-tracker';
 import type { AutoRunBroadcastState } from '../../../shared/autoRunBroadcast';
+import type { BatchRunConfig } from '../../../shared/types';
+import type { AutoRunRemoteControl } from '../../../shared/autoRunRemote';
 import type { SettingsStoreInterface } from '../../stores/types';
-import {
-	writeCliServerInfo,
-	deleteCliServerInfo,
-	readCliServerInfo,
-} from '../../../shared/cli-server-discovery';
+import { writeCliServerInfo, readCliServerInfo } from '../../../shared/cli-server-discovery';
 import { getCliSecret } from '../../web-server/auth/cli-secret';
+import { createLiveModeController, setLiveModeController } from '../../web-server/live-mode';
+import { isWebContentsAvailable } from '../../utils/safe-send';
+import type { tunnelManager } from '../../tunnel-manager';
 
 /**
  * Timeout for waiting for web server to become active (ms)
@@ -56,6 +59,8 @@ export interface WebHandlerDependencies {
 	setWebServer: (server: WebServer | null) => void;
 	createWebServer: (options?: WebServerOptions) => WebServer;
 	settingsStore: SettingsStoreInterface;
+	/** Remote Control (the tunnel). Live off stops it first, as the pill always did. */
+	tunnelManager?: Pick<typeof tunnelManager, 'start' | 'stop' | 'getStatus'>;
 }
 
 /**
@@ -243,66 +248,16 @@ export function stopCliDiscoveryWatchdog(): void {
 }
 
 /**
- * True when this invoke arrived over the web-desktop WebSocket bridge rather
- * than from an Electron renderer.
- *
- * `handleBridgeInvoke` dispatches to the registered `ipcMain` handler with a
- * synthetic event (`FAKE_EVENT` in `web-server/handlers/bridgeHandlers.ts`)
- * stamped `type: 'bridge'`; a real `IpcMainInvokeEvent` has no `type`. This is
- * the only thing that tells main WHICH client owns an Auto Run, and the whole
- * echo-safety of the forward below rests on it.
+ * Accept a run owner only when it has the shape a reload needs to hand the run
+ * back. A malformed one is dropped rather than refused: the run still starts,
+ * it just cannot be resumed after a reload, which is today's behaviour.
  */
-function isBridgeOriginatedInvoke(event: unknown): boolean {
-	return (event as { type?: unknown } | null)?.type === 'bridge';
-}
-
-/**
- * Mirror a web-owned Auto Run into the Electron desktop windows.
- *
- * Auto Run is renderer-owned state, so a run started in a web-desktop browser
- * tab lives entirely in that tab. #1508 taught the browser to RENDER a run
- * owned by the desktop (`autorun_state` -> `remote:autoRunStateMirror`), but
- * only in that direction: the desktop is not a WebSocket client, so nothing
- * carried the reverse. The desktop drew the agent as idle for the whole run.
- *
- * Two deliberate narrowings:
- *
- * 1. **Bridge-originated frames only.** A desktop-owned run must never be
- *    forwarded, or the owning window would receive its own state back and
- *    `applyAutoRunMirrorFrame` could stamp its own live run `mirrored: true` -
- *    which disables Stop, Skip, Resume and Abort on the window that is actually
- *    driving the run. The renderer has an ownership guard of its own, but the
- *    cheapest way to be sure is not to send the echo in the first place.
- *
- * 2. **Not `safeSend`.** `safeSend` fans every push out to the bridge as well,
- *    which would deliver this frame to web clients a second time on a second
- *    channel - they already receive it as `autorun_state`. The desktop windows
- *    are the entire audience for this message, so it goes straight to them.
- *
- * Still out of scope: desktop window A does not mirror into desktop window B.
- * That needs the same echo reasoning applied per-window and is not what #1519
- * reports.
- */
-function forwardAutoRunStateToDesktopWindows(
-	event: unknown,
-	sessionId: string,
-	state: AutoRunBroadcastState | null
-): void {
-	if (!isBridgeOriginatedInvoke(event)) return;
-
-	for (const win of BrowserWindow.getAllWindows()) {
-		try {
-			if (isWebContentsAvailable(win)) {
-				win.webContents.send('remote:autoRunStateMirror', sessionId, state);
-			}
-		} catch (error) {
-			// A window closing mid-broadcast is routine, not a fault. Keep going so
-			// one dead window never costs the others their frame.
-			logger.debug('Failed to mirror Auto Run state to a desktop window', 'WebHandlers', {
-				error: String(error),
-			});
-		}
-	}
+function asAutoRunOwner(owner: unknown): AutoRunOwner | undefined {
+	if (!owner || typeof owner !== 'object') return undefined;
+	const { instanceId, config, folderPath } = owner as Partial<AutoRunOwner>;
+	if (typeof instanceId !== 'string' || instanceId === '') return undefined;
+	if (typeof folderPath !== 'string' || !config || typeof config !== 'object') return undefined;
+	return { instanceId, config, folderPath };
 }
 
 /**
@@ -310,6 +265,27 @@ function forwardAutoRunStateToDesktopWindows(
  */
 export function registerWebHandlers(deps: WebHandlerDependencies): void {
 	const { getWebServer, setWebServer, createWebServer, settingsStore } = deps;
+	ipcMain.handle('web:getAutoRunStates', () => {
+		const server = getWebServer();
+		if (!server) throw new Error('Host Auto Run inventory is unavailable');
+		return server.getAutoRunStates();
+	});
+	ipcMain.handle(
+		'web:startAutoRun',
+		async (_, sessionId: string, config: BatchRunConfig, folderPath: string) => {
+			const server = getWebServer();
+			if (!server) return { success: false, error: 'Host Auto Run owner is unavailable' };
+			return server.requestStartAutoRun(sessionId, config, folderPath);
+		}
+	);
+	ipcMain.handle(
+		'web:controlAutoRun',
+		async (_, sessionId: string, control: AutoRunRemoteControl) => {
+			const server = getWebServer();
+			if (!server) return { success: false, error: 'Host Auto Run owner is unavailable' };
+			return server.requestControlAutoRun(sessionId, control);
+		}
+	);
 
 	// Broadcast user input to web clients (called when desktop sends a message)
 	ipcMain.handle(
@@ -331,16 +307,25 @@ export function registerWebHandlers(deps: WebHandlerDependencies): void {
 
 	// Broadcast AutoRun state to web clients (called when batch processing state changes)
 	// Always store state even if no clients are connected, so new clients get initial state
-	ipcMain.handle('web:claimAutoRunStart', async (_, sessionId: string) => {
-		return getAutoRunStateTracker().tryClaimStart(sessionId);
+	ipcMain.handle('web:claimAutoRunStart', async (_, sessionId: string, owner?: AutoRunOwner) => {
+		return getAutoRunStateTracker().tryClaimStart(sessionId, asAutoRunOwner(owner));
 	});
 	ipcMain.handle('web:releaseAutoRunStartClaim', async (_, sessionId: string) => {
 		return getAutoRunStateTracker().releaseStartClaim(sessionId);
 	});
+	// A reloaded client asking for the runs its previous page left running
+	// (#1470). Main answers only with runs that same client started.
+	ipcMain.handle('web:takeOrphanedAutoRuns', async (_, instanceId: string) => {
+		if (typeof instanceId !== 'string' || instanceId === '') return [];
+		return getAutoRunStateTracker().takeOrphanedRuns(instanceId);
+	});
+	ipcMain.handle('web:abandonAutoRunReclaim', async (_, sessionId: string, instanceId: string) => {
+		return getAutoRunStateTracker().abandonReclaim(sessionId, instanceId);
+	});
 
 	ipcMain.handle(
 		'web:broadcastAutoRunState',
-		async (event, sessionId: string, state: AutoRunBroadcastState | null) => {
+		async (_, sessionId: string, state: AutoRunBroadcastState | null) => {
 			// Feed the first-party main-process tracker FIRST, unconditionally.
 			// The web-server branch below returns early when Live Mode is off, so
 			// anything downstream of it (dispatch callbacks, and later Cue's
@@ -348,13 +333,6 @@ export function registerWebHandlers(deps: WebHandlerDependencies): void {
 			// finished. Auto Run finality is main-process state now, not a
 			// web-broadcast side effect.
 			getAutoRunStateTracker().update(sessionId, state);
-
-			// A run OWNED by a web-desktop browser client has to reach the desktop
-			// windows too, or the desktop renders the agent as idle for the whole
-			// run. Web clients are already served by the `autorun_state` packet
-			// below; the desktop is not a WebSocket client, so this is its only
-			// path to the frame.
-			forwardAutoRunStateToDesktopWindows(event, sessionId, state);
 
 			const webServer = getWebServer();
 			if (webServer) {
@@ -371,6 +349,17 @@ export function registerWebHandlers(deps: WebHandlerDependencies): void {
 	ipcMain.handle('web:requestNewTab', async (_, sessionId: string, background = false) => {
 		const webServer = getWebServer();
 		return webServer?.requestNewTab(sessionId, background) ?? null;
+	});
+	ipcMain.handle('web:requestCloseTab', async (_, sessionId: string, tabId: string) => {
+		if (typeof sessionId !== 'string' || !sessionId || typeof tabId !== 'string' || !tabId)
+			return false;
+		return getWebServer()?.requestCloseTab(sessionId, tabId) ?? false;
+	});
+
+	ipcMain.handle('web:requestReopenTab', async (_, sessionId: string, tabId: string) => {
+		if (typeof sessionId !== 'string' || !sessionId || typeof tabId !== 'string' || !tabId)
+			return null;
+		return getWebServer()?.requestReopenTab(sessionId, tabId) ?? null;
 	});
 
 	ipcMain.handle(
@@ -494,104 +483,47 @@ export function registerWebHandlers(deps: WebHandlerDependencies): void {
 		}
 	});
 
-	// Start web server (creates if needed, starts if not running)
-	ipcMain.handle('live:startServer', async () => {
-		try {
-			let webServer = getWebServer();
-
-			// Rotate the security token on every Live toggle unless the user
-			// opted into Persistent Web Link. After live:stopServer the CLI-only
-			// server (spun up by ensureCliServer) keeps the previous token -
-			// reusing it on the next Live ON would silently leak the prior URL.
-			// Tear it down so createWebServer() mints a fresh ephemeral token.
-			// The CLI-only server is also bound to loopback, so it has to be
-			// replaced by a LAN server either way; a persistent token survives
-			// the swap because the factory reads it from settings.
-			const persistentWebLink = settingsStore.get<boolean>('persistentWebLink', false);
-			if (webServer && (!persistentWebLink || !webServer.isLanAccessible())) {
-				try {
-					await webServer.stop();
-				} catch (err: any) {
-					// Don't drop the reference - the old server may still be bound
-					// to its port. Nulling it would leak a live server and the next
-					// start() would either collide on a custom port or run a second
-					// server in parallel on a random one.
-					logger.error(
-						`Failed to stop existing server before token rotation: ${err?.message ?? err}`,
-						'WebServer'
-					);
-					return { success: false, error: err?.message ?? String(err) };
+	// Live mode switches. Every one goes through the ONE controller, which
+	// runs them single-flight and tells every window the result
+	// (`live:stateChanged`). `maestro-cli live on|off` reaches the same object
+	// over the `live_command` WS message.
+	const liveMode = createLiveModeController({
+		getWebServer,
+		setWebServer,
+		createWebServer,
+		settingsStore,
+		ensureCliServer: () => ensureCliServer(deps),
+		publishCliDiscovery: refreshCliDiscoveryFile,
+		tunnel: {
+			start: (port) =>
+				deps.tunnelManager?.start(port) ??
+				Promise.resolve({ success: false, error: 'Remote Control is not available' }),
+			stop: () => deps.tunnelManager?.stop() ?? Promise.resolve(),
+			getStatus: () =>
+				deps.tunnelManager?.getStatus() ?? { isRunning: false, url: null, error: null },
+		},
+		onStateChanged: (state) => {
+			// Each window draws its own Left Bar with its own LIVE pill.
+			for (const win of BrowserWindow.getAllWindows()) {
+				if (isWebContentsAvailable(win)) {
+					win.webContents.send('live:stateChanged', state);
 				}
-				setWebServer(null);
-				webServer = null;
 			}
-
-			// Create web server if it doesn't exist
-			if (!webServer) {
-				logger.info('Creating LAN web server for Live Mode', 'WebServer');
-				webServer = createWebServer({ lanAccess: true });
-				setWebServer(webServer);
-			}
-
-			// Start if not already running
-			if (!webServer.isActive()) {
-				logger.info('Starting web server', 'WebServer');
-				const { port, token, url } = await webServer.start();
-				logger.info(`Web server running at ${url} (port ${port})`, 'WebServer');
-
-				// Refresh CLI discovery file so the CLI can reconnect after a
-				// stop/start cycle (ensureCliServer only runs once at app launch).
-				// Non-fatal: the server is genuinely up - a failure here would only
-				// break CLI IPC, so don't let it mask the UI's success path.
-				try {
-					refreshCliDiscoveryFile(port, token);
-				} catch (err: any) {
-					logger.error(`Failed to write CLI discovery file: ${err?.message ?? err}`, 'WebServer');
-				}
-				return { success: true, url };
-			}
-
-			// Already running - refresh discovery file in case it's stale.
-			// Same non-fatal treatment: server is up, CLI discovery is secondary.
-			try {
-				refreshCliDiscoveryFile(webServer.getPort(), webServer.getSecurityToken());
-			} catch (err: any) {
-				logger.error(`Failed to refresh CLI discovery file: ${err?.message ?? err}`, 'WebServer');
-			}
-			return { success: true, url: webServer.getSecureUrl() };
-		} catch (error: any) {
-			logger.error(`Failed to start web server: ${error.message}`, 'WebServer');
-			return { success: false, error: error.message };
-		}
+		},
 	});
+	setLiveModeController(liveMode);
+
+	ipcMain.handle('live:getState', async () => liveMode.getStatus());
+
+	// The LIVE pill and auto-start. Idempotent: `on` while on keeps the token.
+	ipcMain.handle('live:set', async (_, live: unknown) => liveMode.set(live === true));
+
+	// Start web server (creates if needed, starts if not running). Used by the
+	// port-change restart, which wants a fresh server even while Live is on.
+	ipcMain.handle('live:startServer', async () => liveMode.startServer());
 
 	// Stop web server and clean up
-	ipcMain.handle('live:stopServer', async () => {
-		const webServer = getWebServer();
-		if (!webServer) {
-			// Even with no server, ensure the CLI channel is available so
-			// maestro-cli works after Live Mode toggles.
-			await ensureCliServer(deps);
-			return { success: true };
-		}
-
-		try {
-			logger.info('Stopping web server', 'WebServer');
-			await webServer.stop();
-			setWebServer(null); // Allow garbage collection, will recreate on next start
-			deleteCliServerInfo();
-			logger.info('Web server stopped and cleaned up', 'WebServer');
-		} catch (error: any) {
-			logger.error(`Failed to stop web server: ${error.message}`, 'WebServer');
-			return { success: false, error: error.message };
-		}
-
-		// Bring the CLI server back up on a fresh port + token, bound to
-		// loopback. The user turned off Live Mode (closing the LAN URL) but
-		// the CLI server must remain reachable for maestro-cli.
-		await ensureCliServer(deps);
-		return { success: true };
-	});
+	ipcMain.handle('live:stopServer', async () => liveMode.stopServer());
 
 	// Persist the current web server's security token and enable persistent web link.
 	// Flag is written first: a crash between the two writes leaves
@@ -647,38 +579,17 @@ export function registerWebHandlers(deps: WebHandlerDependencies): void {
 	});
 
 	// Disable all live sessions and stop the server
-	ipcMain.handle('live:disableAll', async () => {
-		const webServer = getWebServer();
-		if (!webServer) {
-			await ensureCliServer(deps);
-			return { success: true, count: 0 };
-		}
-
-		// First mark all sessions as offline
-		const liveSessions = webServer.getLiveSessions();
-		const count = liveSessions.length;
-		for (const session of liveSessions) {
-			webServer.setSessionOffline(session.sessionId);
-		}
-
-		// Then stop the server
-		try {
-			logger.info(`Disabled ${count} live sessions, stopping server`, 'Live');
-			await webServer.stop();
-			setWebServer(null);
-			deleteCliServerInfo();
-		} catch (error: any) {
-			logger.error(`Failed to stop web server during disableAll: ${error.message}`, 'WebServer');
-			return { success: false, count, error: error.message };
-		}
-
-		// Bring the CLI server back up on a fresh port + token, bound to
-		// loopback, so maestro-cli keeps working after Live Mode is disabled.
-		await ensureCliServer(deps);
-		return { success: true, count };
-	});
+	ipcMain.handle('live:disableAll', async () => liveMode.disableAll());
 
 	// Web server management
+	ipcMain.handle('webserver:openLitePairing', async (event) => {
+		const parent = BrowserWindow.fromWebContents(event.sender);
+		if (!parent || event.senderFrame !== event.sender.mainFrame)
+			throw new Error('Host-local window required');
+		const server = getWebServer();
+		if (!server?.isActive()) throw new Error('Existing Maestro server is not running');
+		await server.openLitePairing(parent);
+	});
 	ipcMain.handle('webserver:getUrl', async () => {
 		return getWebServer()?.getSecureUrl();
 	});

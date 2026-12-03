@@ -1,4 +1,5 @@
 import { ipcRenderer } from 'electron';
+import type { MentionRouting } from '../../../shared/crossAgentContext';
 
 export function createBrowserTabRemoteApi() {
 	return {
@@ -241,18 +242,28 @@ export function createBrowserTabRemoteApi() {
 				sessionId: string,
 				prompt: string,
 				responseChannel: string,
-				background?: boolean
+				background?: boolean,
+				hidden?: boolean,
+				mentionRouting?: MentionRouting,
+				control?: import('../../../shared/pianola/pianola-dispatch').PianolaNewTabControl
 			) => void
 		): (() => void) => {
+			/**
+			 * Forward the new-tab IPC request including admission control to the renderer callback. A
+			 * synchronous callback failure sends a negative response and rethrows the error.
+			 */
 			const handler = (
 				_: unknown,
 				sessionId: string,
 				prompt: string,
 				responseChannel: string,
-				background?: boolean
+				background?: boolean,
+				hidden?: boolean,
+				mentionRouting?: MentionRouting,
+				control?: import('../../../shared/pianola/pianola-dispatch').PianolaNewTabControl
 			) => {
 				try {
-					callback(sessionId, prompt, responseChannel, background);
+					callback(sessionId, prompt, responseChannel, background, hidden, mentionRouting, control);
 				} catch (error) {
 					ipcRenderer.send(responseChannel, false);
 					throw error;

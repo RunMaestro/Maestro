@@ -1,9 +1,10 @@
 /**
  * tabAutoNaming - the one place an AI tab gets named from what the user asked for.
  *
- * Three surfaces want the same behavior and used to hand-roll it: the send path
- * (`useInputProcessing`), the manual "Auto" rename in the rename modal
- * (`useSessionLifecycle`), and now the inline wizard. Each copy repeated the
+ * Several surfaces want the same behavior and used to hand-roll it: the send
+ * paths (`useInputProcessing`, the queue drain, remote dispatch), the manual
+ * "Auto" rename in the rename modal (`useSessionLifecycle`), and the inline
+ * wizard. Each copy repeated the
  * same four steps - build a capped prompt from the user's own messages, try the
  * cheap client-side pattern match, spawn the ephemeral namer, then write the
  * result back only if the tab has not been renamed in the meantime - and the
@@ -16,9 +17,11 @@
 
 import { getClaudeTokenSourceFields } from '../../shared/claudeTokenMode';
 import { useSessionStore, selectSessionById, updateAiTab } from '../stores/sessionStore';
+import { renameHostedTab } from './hostedTurns';
 import { useSettingsStore } from '../stores/settingsStore';
 import { extractQuickTabName } from '../utils/tabHelpers';
-import type { AITab, Session } from '../types';
+import { captureException } from '../utils/sentry';
+import type { AITab, QueuedItem, Session } from '../types';
 
 /**
  * Ceiling on the text handed to the namer. Richer context produces names that
@@ -161,6 +164,8 @@ export function requestTabAutoName(options: RequestTabAutoNameOptions): void {
 		}
 		const name = `${prefix}${generatedName}`;
 		updateAiTab(sessionId, tabId, (t) => ({ ...t, name, isGeneratingName: false }));
+		// A hosted tab's name lives on its host (a wizard that runs here names it here).
+		renameHostedTab(selectSessionById(sessionId)(useSessionStore.getState()), tabId, name);
 		window.maestro.logger.log('info', `Tab named (${how}): "${name}"`, 'TabNaming', {
 			tabId,
 			sessionId,
@@ -187,11 +192,14 @@ export function requestTabAutoName(options: RequestTabAutoNameOptions): void {
 	window.maestro.tabNaming
 		.generateTabName({
 			userMessage: prompt,
+			ownerAgentId: sessionId,
 			agentType: session.toolType,
 			cwd: session.cwd,
 			sessionSshRemoteConfig: session.sessionSshRemoteConfig,
 			// Forward session env so naming uses the same provider auth as the chat.
 			sessionCustomEnvVars: session.customEnvVars,
+			// And the agent's own binary, so naming runs the program the chat runs.
+			sessionCustomPath: session.customPath,
 			// Honor the agent's Claude token source for the naming spawn. Shared
 			// extractor guarantees the SAME complete triple the chat spawn forwards -
 			// no partial/drifting forward possible.
@@ -218,6 +226,84 @@ export function requestTabAutoName(options: RequestTabAutoNameOptions): void {
 				error: String(error),
 			});
 		});
+}
+
+/**
+ * Name an AI tab from a message that is about to run in it, whatever produced
+ * that message: the composer, a queue drain, or a remote dispatch
+ * (`maestro-cli dispatch`, `send --live`, `dispatch --new-tab`, a web client).
+ *
+ * Naming used to be wired into the composer alone, so a tab whose messages
+ * only ever arrived from outside it kept `name === null` forever - there is
+ * no second composer send to trigger the retry. Every path that hands a user
+ * message to an AI tab calls this instead of building its own prompt.
+ *
+ * The prompt is the tab's earlier user messages plus `message`. Callers differ
+ * on whether `message` is already in the tab's logs when they get here (the
+ * dequeue path appends it before spawning), so a trailing copy is dropped
+ * rather than fed to the namer twice. Guards are `requestTabAutoName`'s: the
+ * setting, a non-empty message, no existing name, no namer already running.
+ *
+ * The tab is read from the LIVE store, not from `session`: callers hold a
+ * snapshot taken before an await (agent config, system prompt), and a namer
+ * started by another send during that gap is invisible to the snapshot - which
+ * would spawn a second, paid naming job for the same tab. `session` is only the
+ * fallback for a caller whose agent is not in the store. A cross-agent consult
+ * tab (`consultOrigin`) is never named: it already carries `↩ <Agent>`, and the
+ * text it receives was written by the agent that asked, not by the user. Other
+ * hidden tabs ARE named - a hand-off from `dispatch --new-tab` runs hidden by
+ * default, and its name is what the completion toast, History, and the chip
+ * read once the user opens it.
+ *
+ * Never throws. The send paths call this synchronously right before they
+ * spawn (the queue drain before its own recovery `try`), and a naming bug must
+ * not cost the user the message it was trying to name - so a failure is
+ * reported to Sentry and the send carries on.
+ */
+export function requestTabAutoNameForMessage(
+	session: Session,
+	tabId: string,
+	message: string,
+	label = 'auto'
+): void {
+	// Whether a namer was already running when we got here. If this call throws
+	// after flagging the tab, the flag is ours to clear - left set, it would
+	// block every later attempt and the tab would never be named.
+	let wasGenerating = true;
+	try {
+		const text = message.trim();
+		if (!text) return;
+		const liveSession = selectSessionById(session.id)(useSessionStore.getState()) ?? session;
+		const tab = liveSession.aiTabs.find((t) => t.id === tabId);
+		if (!tab || tab.consultOrigin) return;
+		wasGenerating = !!tab.isGeneratingName;
+
+		const prior = tab.logs.filter((entry) => entry.source === 'user').map((entry) => entry.text);
+		if (prior.length > 0 && prior[prior.length - 1]?.trim() === text) prior.pop();
+
+		requestTabAutoName({
+			session: liveSession,
+			tabId,
+			prompt: collectNamingPrompt(prior, message),
+			label,
+		});
+	} catch (error) {
+		if (!wasGenerating && findTab(session.id, tabId)?.isGeneratingName) {
+			setGeneratingName(session.id, tabId, false);
+		}
+		captureException(error, { extra: { operation: 'tab-auto-name', label, tabId } });
+	}
+}
+
+/**
+ * The text a queued item names its tab from as it runs, or undefined when it names nothing: a
+ * command (its text is a command name, not a request), a released consult hold (`agentContext`,
+ * Maestro's own "X replied" note), or a turn still waiting on a consult. One rule for every drain:
+ * the local queue drain and a hosted agent's hand-off to its host both ask it.
+ */
+export function queuedItemNamingText(item: QueuedItem): string | undefined {
+	if (item.type !== 'message' || item.agentContext || item.awaitingConsult) return undefined;
+	return item.text?.trim() ? item.text : undefined;
 }
 
 /**

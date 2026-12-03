@@ -1,3 +1,4 @@
+import { startReleasedQueueConsult } from '../../pianola/pianola-queue-routing';
 /**
  * Cross-Agent Dispatch IPC Handlers (Phase 03).
  *
@@ -52,7 +53,7 @@ export interface CrossAgentHandlerDependencies {
 	sessionsStore: Store<SessionsData>;
 	/** Per-agent config values (context window, model, effort, custom env vars). */
 	agentConfigsStore: Store<AgentConfigsData>;
-	/** App settings store; read for the `crossAgentMentionsWritable` opt-in. */
+	/** App settings store; read for the consult and hand-off write switches. */
 	settingsStore: SettingsStoreInterface;
 	/** SSH remote store adapter; null disables remote execution. */
 	sshStore: SshRemoteSettingsStore | null;
@@ -60,6 +61,25 @@ export interface CrossAgentHandlerDependencies {
 	getCustomEnvVars?: (toolType: string) => Record<string, string> | undefined;
 	/** Safe renderer push used to stream `cross-agent:chunk` events. */
 	safeSend: SafeSendFn;
+	getWebServer?: () => import('../../web-server/WebServer').WebServer | null;
+	getWindowForSession?: (sessionId: string) => import('electron').BrowserWindow | null | undefined;
+}
+
+/**
+ * Whether a cross-agent request may modify files. A consult answers a question,
+ * so it is read-only unless the user opted in (`crossAgentMentionsWritable`,
+ * default off). A hand-off passes work on - "feed what we learn to @X" usually
+ * means X should save it - so it may write unless the user opted out
+ * (`crossAgentHandoffsWritable`, default on). Exported for unit testing.
+ */
+export function resolveCrossAgentWritable(
+	request: Pick<CrossAgentRequest, 'handoffAnswer'>,
+	settingsStore: Pick<SettingsStoreInterface, 'get'>
+): boolean {
+	if (request.handoffAnswer !== undefined) {
+		return settingsStore.get('crossAgentHandoffsWritable', true) as boolean;
+	}
+	return settingsStore.get('crossAgentMentionsWritable', false) as boolean;
 }
 
 /**
@@ -112,13 +132,129 @@ export function registerCrossAgentHandlers(deps: CrossAgentHandlerDependencies):
 	};
 
 	ipcMain.handle(
-		'cross-agent:send',
+		'cross-agent:prepare-queue',
+		(event, input: { sourceSessionId: string; sourceTabId: string; dispatchId: string }) =>
+			withIpcErrorLogging(handlerOpts('prepare-queue'), async () => {
+				const assertOwner = () => {
+					const win = deps.getWindowForSession?.(input.sourceSessionId);
+					if (
+						'clientId' in event ||
+						!win ||
+						event.sender !== win.webContents ||
+						event.sender.isDestroyed()
+					)
+						throw new Error('DispatchWindowOwnerMismatch');
+				};
+				assertOwner();
+				const server = deps.getWebServer?.();
+				if (!server) throw new Error('DispatchQueueDrainUnavailable');
+				const prepared = await server.prepareQueueSpawnFromMain(
+					input.sourceSessionId,
+					input.sourceTabId,
+					input.dispatchId,
+					assertOwner,
+					{
+						onSettled: (progress) =>
+							safeSend('cross-agent:queue-settled', {
+								sourceSessionId: input.sourceSessionId,
+								sourceTabId: input.sourceTabId,
+								dispatchId: input.dispatchId,
+								...progress,
+							}),
+					}
+				);
+				if (
+					!('routing' in prepared) ||
+					!prepared.routing ||
+					!prepared.generation ||
+					!prepared.targetSessionIds
+				)
+					throw new Error('DispatchRoutingReleaseUnavailable');
+				return {
+					generation: prepared.generation,
+					routing: prepared.routing,
+					targetSessionIds: prepared.targetSessionIds,
+				};
+			})(event)
+	);
+
+	ipcMain.handle('cross-agent:send', (event, wirePayload: CrossAgentSendRequest) =>
 		withIpcErrorLogging(
 			handlerOpts('send'),
 			async (payload: CrossAgentSendRequest): Promise<{ requestId: string }> => {
 				const processManager = requireDependency(getProcessManager, 'Process manager');
 				const agentDetector = requireDependency(getAgentDetector, 'Agent detector');
 
+				const source = sessionsStore
+					.get('sessions', [])
+					.find((s) => s.id === payload.sourceSessionId);
+				if (
+					!payload.managedQueue &&
+					source?.executionQueue?.some(
+						(item: { tabId?: string; pendingAdmissionId?: string; admissionRelease?: unknown }) =>
+							item.tabId === payload.sourceTabId && item.pendingAdmissionId && item.admissionRelease
+					)
+				) {
+					throw new Error('DispatchRoutingQueueConsumerRequired');
+				}
+				if (payload.managedQueue) {
+					const assertOwner = () => {
+						const win = deps.getWindowForSession?.(payload.sourceSessionId);
+						if (
+							'clientId' in event ||
+							!win ||
+							event.sender !== win.webContents ||
+							event.sender.isDestroyed()
+						) {
+							throw new Error('DispatchWindowOwnerMismatch');
+						}
+					};
+					assertOwner();
+					// Never use a renderer prompt, transcript, resume id or handoff answer to
+					// expand a durable queue intent. The host builds this branch itself.
+					if (
+						payload.handoffAnswer !== undefined ||
+						payload.resumeAgentSessionId ||
+						payload.transcript.length
+					) {
+						throw new Error('DispatchRoutingContextUnavailable');
+					}
+					const server = deps.getWebServer?.();
+					const start = payload.managedQueue.handoff
+						? server?.startQueueHandoffFromMain.bind(server)
+						: undefined;
+					if (payload.managedQueue.handoff && !start)
+						throw new Error('DispatchRoutingReleaseUnavailable');
+					const nativeStart = start
+						? (
+								locator: { dispatchId: string; generation: string },
+								source: string,
+								tab: string,
+								target: string,
+								opts: Parameters<typeof startReleasedQueueConsult>[4]
+							) => start(source, tab, locator, target, opts)
+						: startReleasedQueueConsult;
+					return nativeStart(
+						payload.managedQueue,
+						payload.sourceSessionId,
+						payload.sourceTabId,
+						payload.targetSessionId,
+						{
+							assertNativeOwner: assertOwner,
+							processManager,
+							agentDetector,
+							sshStore,
+							getTargetSession: (id) => {
+								assertOwner();
+								return getTargetSession(id);
+							},
+							getAgentConfig,
+							getCustomEnvVars,
+							writable: resolveCrossAgentWritable({}, settingsStore),
+							onChunk: (chunk) => safeSend('cross-agent:chunk', chunk),
+						}
+					);
+				}
 				const requestId = generateUUID();
 				const request: CrossAgentRequest = {
 					requestId,
@@ -132,12 +268,14 @@ export function registerCrossAgentHandlers(deps: CrossAgentHandlerDependencies):
 					transcript: payload.transcript,
 					strategy: payload.strategy,
 					sourceCwd: payload.sourceCwd,
+					handoffAnswer: payload.handoffAnswer,
 					createdAt: Date.now(),
 				};
 
-				// Read-only by default; the user can opt into read/write consults via
-				// Settings > General > Cross-Agent Mentions.
-				const writable = settingsStore.get('crossAgentMentionsWritable', false) as boolean;
+				// Consults are read-only by default; hand-offs may write by default,
+				// because passing work on is their point. Each has its own switch
+				// under Settings > General > Cross-Agent Mentions.
+				const writable = resolveCrossAgentWritable(request, settingsStore);
 
 				logger.info(`${LOG_CONTEXT} Dispatching cross-agent request`, LOG_CONTEXT, {
 					requestId,
@@ -183,22 +321,29 @@ export function registerCrossAgentHandlers(deps: CrossAgentHandlerDependencies):
 
 				return { requestId };
 			}
-		)
+		)(event, wirePayload)
 	);
 
 	ipcMain.handle(
 		'cross-agent:cancel',
 		withIpcErrorLogging(
 			handlerOpts('cancel'),
-			async (payload: { sourceSessionId: string }): Promise<{ canceled: number }> => {
+			async (payload: {
+				sourceSessionId: string;
+				sourceTabId?: string;
+			}): Promise<{ canceled: number }> => {
 				// Stop in the source agent must reach every agent its turn fanned out to,
 				// not just the tab process. Addressed by source agent (never by request
 				// id) because the renderer only learns a request id once `send` resolves,
 				// and a Stop pressed before that would otherwise miss a live consult.
-				const canceled = cancelCrossAgentRequestsForSource(payload.sourceSessionId);
+				// A Stop aimed at one tab narrows it to that tab's consults.
+				const sourceTabId =
+					typeof payload.sourceTabId === 'string' ? payload.sourceTabId : undefined;
+				const canceled = cancelCrossAgentRequestsForSource(payload.sourceSessionId, sourceTabId);
 				if (canceled > 0) {
 					logger.info(`${LOG_CONTEXT} Stopped in-flight consults`, LOG_CONTEXT, {
 						sourceSessionId: payload.sourceSessionId,
+						sourceTabId,
 						canceled,
 					});
 				}

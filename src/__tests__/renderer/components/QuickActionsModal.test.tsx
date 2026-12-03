@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { getShortcutKeys } from '../../helpers/shortcutKeys';
 import { logger } from '../../../renderer/utils/logger';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { QuickActionsModal } from '../../../renderer/components/QuickActionsModal';
@@ -166,6 +167,7 @@ const createDefaultProps = (
 	sessions: [createMockSession()],
 	setSessions: vi.fn(),
 	activeSessionId: 'session-1',
+	activeGroupChatId: null,
 	groups: [],
 	setGroups: vi.fn(),
 	shortcuts: mockShortcuts,
@@ -315,9 +317,7 @@ describe('QuickActionsModal', () => {
 			render(<QuickActionsModal {...props} />);
 
 			expect(screen.getByText('Toggle Sidebar')).toBeInTheDocument();
-			expect(
-				screen.getByText(formatShortcutKeys(mockShortcuts.toggleSidebar.keys))
-			).toBeInTheDocument();
+			expect(getShortcutKeys(mockShortcuts.toggleSidebar.keys)).toBeInTheDocument();
 		});
 
 		it('renders Next Unread Tab action with shortcut', () => {
@@ -325,9 +325,7 @@ describe('QuickActionsModal', () => {
 			render(<QuickActionsModal {...props} />);
 
 			expect(screen.getByText('Next Unread / Draft Tab')).toBeInTheDocument();
-			expect(
-				screen.getByText(formatShortcutKeys(mockShortcuts.nextUnreadTab.keys))
-			).toBeInTheDocument();
+			expect(getShortcutKeys(mockShortcuts.nextUnreadTab.keys)).toBeInTheDocument();
 		});
 
 		it('renders Previous Unread Tab with the chord that actually reaches it', () => {
@@ -337,9 +335,7 @@ describe('QuickActionsModal', () => {
 			render(<QuickActionsModal {...props} />);
 
 			expect(screen.getByText('Previous Unread / Draft Tab')).toBeInTheDocument();
-			expect(
-				screen.getByText(formatShortcutKeys(mockShortcuts.focusActiveTab.keys))
-			).toBeInTheDocument();
+			expect(getShortcutKeys(mockShortcuts.focusActiveTab.keys)).toBeInTheDocument();
 		});
 
 		it('names the state the Unread Only entry puts you in, not the one you are in', () => {
@@ -374,10 +370,8 @@ describe('QuickActionsModal', () => {
 
 			expect(screen.getByText('Navigate Back')).toBeInTheDocument();
 			expect(screen.getByText('Navigate Forward')).toBeInTheDocument();
-			expect(screen.getByText(formatShortcutKeys(mockShortcuts.navBack.keys))).toBeInTheDocument();
-			expect(
-				screen.getByText(formatShortcutKeys(mockShortcuts.navForward.keys))
-			).toBeInTheDocument();
+			expect(getShortcutKeys(mockShortcuts.navBack.keys)).toBeInTheDocument();
+			expect(getShortcutKeys(mockShortcuts.navForward.keys)).toBeInTheDocument();
 		});
 
 		it('omits Navigate Back / Forward actions when handlers are absent', () => {
@@ -1652,7 +1646,7 @@ describe('QuickActionsModal', () => {
 			});
 			render(<QuickActionsModal {...props} />);
 
-			expect(screen.getByText(formatShortcutKeys(['Alt', 'Cmd', 'R']))).toBeInTheDocument();
+			expect(getShortcutKeys(['Alt', 'Cmd', 'R'])).toBeInTheDocument();
 		});
 
 		it('handles Refresh Files action', async () => {
@@ -1854,7 +1848,7 @@ describe('QuickActionsModal', () => {
 
 			// Read labels off the dedicated attribute rather than parsing textContent:
 			// the old heuristic broke as soon as one label was a prefix of another
-			// ("Search: Messages (This Tab)" vs "Search: Messages (All Agent Tabs)").
+			// ("Search: Messages (This Tab)" vs "Search: Messages (This Agent's Tabs)").
 			const labels = Array.from(document.querySelectorAll<HTMLElement>('[data-action-label]')).map(
 				(el) => el.getAttribute('data-action-label') || ''
 			);
@@ -1928,7 +1922,7 @@ describe('QuickActionsModal', () => {
 			});
 			render(<QuickActionsModal {...props} />);
 
-			expect(screen.getByText(formatShortcutKeys(['Cmd', 'Shift', 'D']))).toBeInTheDocument();
+			expect(getShortcutKeys(['Cmd', 'Shift', 'D'])).toBeInTheDocument();
 		});
 	});
 
@@ -2109,7 +2103,7 @@ describe('QuickActionsModal', () => {
 			render(<QuickActionsModal {...props} />);
 
 			expect(screen.getByText('Maestro Cue')).toBeInTheDocument();
-			expect(screen.getByText(formatShortcutKeys(['Alt', 'q']))).toBeInTheDocument();
+			expect(getShortcutKeys(['Alt', 'q'])).toBeInTheDocument();
 		});
 	});
 
@@ -2125,7 +2119,7 @@ describe('QuickActionsModal', () => {
 			render(<QuickActionsModal {...props} />);
 
 			expect(screen.getByText('View Execution Queue')).toBeInTheDocument();
-			expect(screen.getByText(formatShortcutKeys(['Cmd', 'Shift', 'X']))).toBeInTheDocument();
+			expect(getShortcutKeys(['Cmd', 'Shift', 'X'])).toBeInTheDocument();
 		});
 	});
 
@@ -2552,6 +2546,82 @@ describe('QuickActionsModal', () => {
 			const backdrop = screen.getByRole('dialog').parentElement as HTMLElement;
 			expect(backdrop.style.zIndex).toBe(String(Z_LAYERS.QUICK_ACTIONS));
 			expect(Z_LAYERS.QUICK_ACTIONS).toBeGreaterThan(Z_LAYERS.TOAST);
+		});
+	});
+
+	describe('Group Chat room gating', () => {
+		it("routes edit last queued to the room and withholds the agent's clear terminal", () => {
+			const session = createMockSession({
+				inputMode: 'terminal',
+				activeTerminalTabId: 'term-1',
+				executionQueue: [{ id: 'q1', type: 'message', text: 'prompt' }] as any,
+				aiTabs: [
+					{ id: 'tab-1', name: 'Tab 1', logs: [], agentSessionId: 'ag-1', starred: false },
+				] as any,
+			});
+			const onClearActiveTerminal = vi.fn();
+			const props = createDefaultProps({
+				activeGroupChatId: 'chat-1',
+				sessions: [session],
+				onClearActiveTerminal,
+			});
+			render(<QuickActionsModal {...props} />);
+
+			// The room's own entry: it speaks of the room's queue, never the agent's.
+			expect(screen.getByText('Edit Last Queued Message')).toBeInTheDocument();
+			expect(screen.getByText('Nothing is queued in this room')).toBeInTheDocument();
+			expect(screen.queryByText('Clear Terminal History')).not.toBeInTheDocument();
+		});
+
+		it('shows edit last queued and clear terminal outside a room', () => {
+			const session = createMockSession({
+				inputMode: 'terminal',
+				activeTerminalTabId: 'term-1',
+				executionQueue: [{ id: 'q1', type: 'message', text: 'prompt' }] as any,
+				aiTabs: [
+					{ id: 'tab-1', name: 'Tab 1', logs: [], agentSessionId: 'ag-1', starred: false },
+				] as any,
+			});
+			const onClearActiveTerminal = vi.fn();
+			const props = createDefaultProps({
+				activeGroupChatId: null,
+				sessions: [session],
+				onClearActiveTerminal,
+			});
+			render(<QuickActionsModal {...props} />);
+
+			expect(screen.getByText('Edit Last Queued Message')).toBeInTheDocument();
+			expect(screen.getByText('Clear Terminal History')).toBeInTheDocument();
+		});
+
+		it('withholds tab star for an AI tab while a room is open', () => {
+			const session = createMockSession({
+				aiTabs: [
+					{ id: 'tab-1', name: 'Tab 1', logs: [], agentSessionId: 'ag-1', starred: false },
+				] as any,
+			});
+			const props = createDefaultProps({
+				activeGroupChatId: 'chat-1',
+				sessions: [session],
+			});
+			render(<QuickActionsModal {...props} />);
+
+			expect(screen.queryByText('Star Session')).not.toBeInTheDocument();
+		});
+
+		it('shows tab star for an AI tab outside a room', () => {
+			const session = createMockSession({
+				aiTabs: [
+					{ id: 'tab-1', name: 'Tab 1', logs: [], agentSessionId: 'ag-1', starred: false },
+				] as any,
+			});
+			const props = createDefaultProps({
+				activeGroupChatId: null,
+				sessions: [session],
+			});
+			render(<QuickActionsModal {...props} />);
+
+			expect(screen.getByText('Star Session')).toBeInTheDocument();
 		});
 	});
 });

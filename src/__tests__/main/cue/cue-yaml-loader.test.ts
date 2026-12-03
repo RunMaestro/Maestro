@@ -140,6 +140,30 @@ subscriptions:
 			});
 		});
 
+		it('keeps the target tab of an action: command cli send subscription', () => {
+			mockExistsSync.mockReturnValue(true);
+			mockReadFileSync.mockReturnValue(`
+subscriptions:
+  - name: follow-up
+    event: time.once
+    fire_at: '2030-01-01T10:00:00.000Z'
+    action: command
+    command:
+      mode: cli
+      cli:
+        command: send
+        target: agent-1
+        tab: tab-1
+        message: find more candidates
+`);
+
+			const result = loadCueConfig('/projects/test');
+			expect(result!.subscriptions[0].command).toEqual({
+				mode: 'cli',
+				cli: { command: 'send', target: 'agent-1', tab: 'tab-1', message: 'find more candidates' },
+			});
+		});
+
 		it('falls back to legacy maestro-cue.yaml when canonical does not exist', () => {
 			// Only legacy path exists
 			mockExistsSync.mockImplementation((p: string) => {
@@ -206,6 +230,32 @@ subscriptions:
 			expect(result!.settings.timeout_on_fail).toBe('break');
 			expect(result!.settings.max_concurrent).toBe(1);
 			expect(result!.settings.queue_size).toBe(512);
+			expect(result!.settings.failure_alert_threshold).toBe(3);
+		});
+
+		it('keeps a valid failure_alert_threshold and falls back on an invalid one', () => {
+			mockExistsSync.mockReturnValue(true);
+			mockReadFileSync.mockReturnValue(`
+subscriptions:
+  - name: test-sub
+    event: time.heartbeat
+    prompt: Do stuff
+    interval_minutes: 5
+settings:
+  failure_alert_threshold: 0
+`);
+			expect(loadCueConfig('/projects/test')!.settings.failure_alert_threshold).toBe(0);
+
+			mockReadFileSync.mockReturnValue(`
+subscriptions:
+  - name: test-sub
+    event: time.heartbeat
+    prompt: Do stuff
+    interval_minutes: 5
+settings:
+  failure_alert_threshold: -4
+`);
+			expect(loadCueConfig('/projects/test')!.settings.failure_alert_threshold).toBe(3);
 		});
 
 		it('defaults enabled to true when not specified', () => {
@@ -496,7 +546,7 @@ subscriptions:
 
 			const result = loadCueConfigDetailed('/projects/test');
 
-			expect(result).toEqual({ ok: false, reason: 'missing' });
+			expect(result).toEqual({ ok: false, reason: 'missing', file: null });
 		});
 
 		it('returns { ok: false, reason: "parse-error" } for malformed YAML', () => {
@@ -1139,6 +1189,25 @@ subscriptions:
 			expect(result.valid).toBe(true);
 		});
 
+		it.each([-1, 1.5, 1001, 'three'])('rejects failure_alert_threshold of %s', (value) => {
+			const result = validateCueConfig({
+				subscriptions: [],
+				settings: { failure_alert_threshold: value },
+			});
+			expect(result.valid).toBe(false);
+			expect(result.errors).toEqual(
+				expect.arrayContaining([expect.stringContaining('failure_alert_threshold')])
+			);
+		});
+
+		it.each([0, 3, 1000])('accepts failure_alert_threshold of %s', (value) => {
+			const result = validateCueConfig({
+				subscriptions: [],
+				settings: { failure_alert_threshold: value },
+			});
+			expect(result.valid).toBe(true);
+		});
+
 		// `timeout_minutes: 0` reaches `cue-run-manager` as a `0 ms` timeout
 		// and aborts every dispatched run on arrival - pipeline appears to do
 		// nothing with no obvious error. Validate it the same way as the other
@@ -1502,6 +1571,24 @@ subscriptions:
 				expect(result.valid).toBe(false);
 				expect(result.errors).toEqual(
 					expect.arrayContaining([expect.stringContaining('"command.cli.target" is required')])
+				);
+			});
+
+			it('rejects a cli command whose tab is blank', () => {
+				const result = validateCueConfig({
+					subscriptions: [
+						{
+							name: 'broken',
+							event: 'time.once',
+							fire_at: '2030-01-01T10:00:00.000Z',
+							action: 'command',
+							command: { mode: 'cli', cli: { command: 'send', target: 'x', tab: '  ' } },
+						},
+					],
+				});
+				expect(result.valid).toBe(false);
+				expect(result.errors).toEqual(
+					expect.arrayContaining([expect.stringContaining('"command.cli.tab" must be a non-empty')])
 				);
 			});
 

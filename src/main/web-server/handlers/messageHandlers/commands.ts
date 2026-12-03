@@ -2,16 +2,151 @@
  * Commands domain WebSocket message handlers.
  *
  * Extracted from WebSocketMessageHandler.ts. Handles: send_command, switch_mode,
- * select_session.
+ * interrupt_turn, select_session, cross_agent_ask, cross_agent_cancel.
  */
 
 import { logger } from '../../../utils/logger';
 import { readBackgroundField } from '../../../../shared/focusPlacement';
 import { getDispatchCallbackRegistry } from '../../../dispatch-callbacks';
-import { armDispatchCallback } from './dispatchCallbacks';
+import {
+	armDispatchCallback,
+	readAutoRunCallbackRequest,
+	wantsDispatchCallback,
+} from './dispatchCallbacks';
 import { noteDispatchDelegation } from './agentDelegation';
 import { LOG_CONTEXT } from './shared';
+import { interruptTurnFailure } from '../../../../shared/turnInterrupt';
+import { parseMentionRoutingField } from '../../../../shared/crossAgentContext';
+import {
+	parseWireAgentName,
+	parseWireAskerKey,
+	parseWireHandoffAnswer,
+	parseWireTranscript,
+	remoteAskerConsultKey,
+} from '../../../../shared/crossAgentTypes';
 import type { WebClient, WebClientMessage, MessageHandlerContext } from './types';
+
+import { getSettingsStore } from '../../../stores';
+import * as pianolaStore from '../../../pianola/pianola-store-main';
+import {
+	deliverPianolaScopeDecision,
+	resolvePianolaDecision,
+} from '../../../pianola/pianola-decisions';
+import { updatePianolaDecision } from '../../../../shared/pianola/pianola-decision-lifecycle';
+import { readCallerMessageFields } from '../../../../shared/agentDelegation';
+import { dispatchSupervision } from './dispatchSupervision';
+import { isPianolaScopeId } from '../../../../shared/pianola/pianola-scope';
+import { newTabAdmission } from './tabs';
+import { generateUUID } from '../../../../shared/uuid';
+
+/** Scope delivery never falls back to unguarded send_command on older hosts. */
+export async function handlePianolaScopeReply(
+	ctx: MessageHandlerContext,
+	client: WebClient,
+	message: WebClientMessage
+): Promise<void> {
+	let result;
+	try {
+		if (!client.cli) throw new Error('Scope admission requires the native CLI');
+		const flags = getSettingsStore().get('encoreFeatures', {}) as Record<string, boolean>;
+		if (flags.pianola !== true) throw new Error('Pianola disabled');
+		if (typeof message.answer !== 'string' || !message.answer.trim())
+			throw new Error('Decision message unavailable');
+		const raw = message.guard as Record<string, unknown> | undefined;
+		if (!raw || raw.agentId !== message.sessionId || raw.tabId !== message.tabId)
+			throw new Error('Scope recipient mismatch');
+		result = await deliverPianolaScopeDecision(
+			ctx.callbacks,
+			raw,
+			message.answer,
+			message.judgment === true
+		);
+	} catch (error) {
+		result = {
+			status: 'rejected',
+			error: error instanceof Error ? error.message : 'Scope admission failed',
+		};
+		const raw = message.guard as Record<string, unknown> | undefined;
+		const record =
+			client.cli && raw
+				? pianolaStore
+						.readDecisions()
+						.find(
+							(candidate) =>
+								candidate.id === raw.decisionId &&
+								candidate.agentId === message.sessionId &&
+								candidate.tabId === message.tabId
+						)
+				: undefined;
+		if (record?.lifecycle?.delivery === 'intent') {
+			if (record.deliveryStatus === 'admitted')
+				result = {
+					status: 'unknown',
+					error: 'Native admission was recorded; reconcile before retrying',
+				};
+			await pianolaStore.appendDecisionAsync(
+				updatePianolaDecision(
+					record,
+					{
+						delivery: result.status === 'unknown' ? 'unknown' : 'rejected',
+						status:
+							result.status !== 'unknown' && record.lifecycle.phase === 'judgment'
+								? 'waiting_human'
+								: 'blocked',
+						nextActor:
+							result.status !== 'unknown' && record.lifecycle.phase === 'judgment'
+								? 'human'
+								: 'operator',
+						nextAction: result.error,
+					},
+					new Date().toISOString()
+				)
+			);
+		}
+	}
+	ctx.send(client, { type: 'pianola_scope_reply_result', ...result, requestId: message.requestId });
+}
+
+/** CLI answers are attributable only to the configured manager and its bound tab. */
+export async function handlePianolaDecisionResolve(
+	ctx: MessageHandlerContext,
+	client: WebClient,
+	message: WebClientMessage
+): Promise<void> {
+	try {
+		if (!client.cli) throw new Error('Manager resolution requires the native CLI');
+		const flags = getSettingsStore().get('encoreFeatures', {}) as Record<string, boolean>;
+		if (flags.pianola !== true) throw new Error('Pianola disabled');
+		const caller = readCallerMessageFields(message);
+		if (!caller?.fromTabId) throw new Error('Manager agent and tab identity required');
+		const result = await resolvePianolaDecision(ctx.callbacks, message, {
+			kind: 'manager',
+			agentId: caller.fromSessionId,
+			tabId: caller.fromTabId,
+		});
+		ctx.send(client, {
+			type: 'pianola_decision_resolve_result',
+			...result,
+			success: result.status === 'accepted',
+			requestId: message.requestId,
+		});
+	} catch (error) {
+		const record = pianolaStore
+			.readDecisions()
+			.find((candidate) => candidate.id === message.decisionId);
+		const uncertain =
+			record?.deliveryStatus === 'admitted' &&
+			record.lifecycle?.phase === 'answer' &&
+			(record.lifecycle.delivery === 'intent' || record.lifecycle.delivery === 'unknown');
+		ctx.send(client, {
+			type: 'pianola_decision_resolve_result',
+			success: false,
+			status: uncertain ? 'unknown' : 'rejected',
+			error: error instanceof Error ? error.message : 'Decision resolution failed',
+			requestId: message.requestId,
+		});
+	}
+}
 
 /**
  * Timeout bounds for a cross-agent consult. A consult spawns a whole agent turn,
@@ -38,9 +173,10 @@ export function handleSendCommand(
 	// the active tab (legacy `send --live` behavior). Used by
 	// `maestro-cli dispatch --session <tabId>` to address a specific tab.
 	const requestedTabId = typeof message.tabId === 'string' ? message.tabId : undefined;
-	// force=true bypasses the busy-state guard below, allowing callers to
-	// dispatch concurrent writes to an already-running agent. Used by
-	// `maestro-cli dispatch --force`.
+	// force=true lets the prompt land in a tab that is itself mid-turn
+	// (`maestro-cli dispatch --force`, gated CLI-side by `allowConcurrentSend`).
+	// The busy guard is per tab and lives in the renderer, the only place that
+	// knows which tab is working.
 	const force = message.force === true;
 	// background=true suppresses the desktop's focus side effect (switching
 	// to the target agent/tab). `maestro-cli dispatch` sets this by default;
@@ -57,6 +193,21 @@ export function handleSendCommand(
 		LOG_CONTEXT
 	);
 
+	// Every refusal answers as `command_result` carrying the caller's
+	// requestId. A bare `error` frame has no requestId and no matching type, so
+	// the CLI never matched it and sat there until its own timeout.
+	const reject = (error: string, code?: string) => {
+		ctx.send(client, {
+			type: 'command_result',
+			success: false,
+			sessionId,
+			...(requestedTabId ? { tabId: requestedTabId } : {}),
+			error,
+			...(code ? { code } : {}),
+			requestId: message.requestId,
+		});
+	};
+
 	// Image-only sends are valid in AI mode (the composer lets users paste
 	// images and submit without typing), so the guard accepts either a
 	// non-empty command OR at least one image. Normalize a missing command
@@ -67,34 +218,138 @@ export function handleSendCommand(
 			`[Web Command] Missing sessionId or command/images: sessionId=${sessionId}, commandLen=${command?.length}, images=${images?.length ?? 0}`,
 			LOG_CONTEXT
 		);
-		ctx.sendError(client, 'Missing sessionId or command');
+		reject('Missing sessionId or command', 'INVALID_OPTIONS');
 		return;
 	}
 	const effectiveCommand = command ?? '';
 
+	// `dispatch --routing`: a routing the caller named but that is not one is
+	// refused, never dropped, so the prompt cannot run on the wording's routing
+	// behind a caller who asked for another.
+	const routingField = parseMentionRoutingField(message.mentionRouting);
+	if (!routingField.ok) {
+		reject(routingField.error, 'INVALID_OPTIONS');
+		return;
+	}
+	const mentionRouting = routingField.routing;
+
 	// Get session details to check state and determine how to handle
 	const sessionDetail = ctx.callbacks.getSessionDetail?.(sessionId);
 	if (!sessionDetail) {
-		ctx.sendError(client, 'Session not found');
+		reject(`Session not found: ${sessionId}`, 'SESSION_NOT_FOUND');
 		return;
 	}
 
-	// Check if session is busy - prevent race conditions between desktop and web.
-	// `force: true` opts out of this guard (see `maestro-cli send --live --force`).
-	if (sessionDetail.state === 'busy' && !force) {
-		ctx.sendError(client, 'Session is busy - please wait for the current operation to complete', {
-			sessionId,
-		});
-		logger.debug(`Command rejected - session ${sessionId} is busy`, LOG_CONTEXT);
+	const dispatchId = typeof message.dispatchId === 'string' ? message.dispatchId : generateUUID();
+	const priorDispatch = isPianolaScopeId(dispatchId)
+		? pianolaStore.readDispatchAdmission(dispatchId)
+		: undefined;
+
+	// Use client's inputMode if provided, otherwise fall back to server state
+	const effectiveMode = clientInputMode || sessionDetail.inputMode;
+	const isAiMode = effectiveMode === 'ai';
+	const coverage =
+		clientInputMode === 'terminal'
+			? { managed: false, receipt: undefined, error: undefined }
+			: dispatchSupervision(
+					ctx,
+					client,
+					sessionId,
+					dispatchId,
+					requestedTabId ?? priorDispatch?.targetTabId ?? sessionDetail.activeTabId
+				);
+	// No agent-level busy guard here. A busy AGENT only means some tab of it
+	// is working; an idle tab beside it takes its own turn in parallel, the way
+	// the desktop's tabs do. Only a busy TARGET tab is refused, and the renderer
+	// decides that (see handleRemoteCommand) because this snapshot has no
+	// per-tab state.
+	//
+	// Supervised (Pianola-managed) dispatch is the exception: its admission
+	// enrolls the target before the renderer sees the prompt, and the release
+	// step refuses a busy agent anyway, so a busy agent is refused here, before
+	// anything is enrolled. A reconcile of an admission already on record
+	// (`priorDispatch`) is never refused: it answers with the recorded outcome.
+	if (coverage.managed && !priorDispatch && sessionDetail.state === 'busy' && !force) {
+		reject('Session is busy - please wait for the current operation to complete', 'SESSION_BUSY');
+		logger.debug(`Supervised command rejected - session ${sessionId} is busy`, LOG_CONTEXT);
 		return;
 	}
 	if (sessionDetail.state === 'busy' && force) {
 		logger.info(`[Web Command] Force-dispatching to busy session ${sessionId}`, LOG_CONTEXT);
 	}
 
-	// Use client's inputMode if provided, otherwise fall back to server state
-	const effectiveMode = clientInputMode || sessionDetail.inputMode;
-	const isAiMode = effectiveMode === 'ai';
+	if (coverage.managed) {
+		const targetTabId = requestedTabId ?? priorDispatch?.targetTabId ?? sessionDetail.activeTabId;
+		if (coverage.error || !targetTabId || !isAiMode) {
+			ctx.send(client, {
+				type: 'command_result',
+				success: false,
+				sessionId,
+				dispatchId,
+				admission: coverage.receipt,
+				error: coverage.error ?? 'DispatchTargetUnavailable',
+				requestId: message.requestId,
+			});
+			return;
+		}
+		void newTabAdmission(ctx)
+			.runExisting(
+				client,
+				{
+					dispatchId,
+					targetAgentId: sessionId,
+					targetTabId,
+					prompt: effectiveCommand,
+					background,
+					hidden: false,
+					images,
+					mentionRouting,
+				},
+				(tabId) => {
+					const armed = armDispatchCallback(ctx, message, {
+						agentId: sessionId,
+						tabId,
+						prompt: effectiveCommand,
+						isNewTab: false,
+					});
+					if (armed.error) throw new Error(armed.error);
+					return armed.callbackId;
+				}
+			)
+			.then(({ receipt, callbackId }) => {
+				ctx.send(client, {
+					type: 'command_result',
+					success: receipt.outcome === 'accepted',
+					sessionId,
+					tabId: receipt.targetTabId,
+					dispatchId,
+					admission: receipt,
+					unknown: receipt.outcome === 'unknown',
+					callbackId,
+					requestId: message.requestId,
+				});
+				if (receipt.outcome === 'rejected' && callbackId)
+					getDispatchCallbackRegistry()?.cancel(callbackId);
+				if (receipt.outcome === 'accepted')
+					noteDispatchDelegation(ctx, message, {
+						targetSessionId: sessionId,
+						targetTabId: receipt.targetTabId,
+						prompt: effectiveCommand,
+					});
+			})
+			.catch((error) =>
+				ctx.send(client, {
+					type: 'command_result',
+					success: false,
+					sessionId,
+					dispatchId,
+					error: error instanceof Error ? error.message : 'DispatchAdmissionFailed',
+					requestId: message.requestId,
+				})
+			);
+		return;
+	}
+
 	const mode = isAiMode ? 'AI' : 'CLI';
 	const claudeId = sessionDetail.agentSessionId || 'none';
 
@@ -120,11 +375,11 @@ export function handleSendCommand(
 	// promise resolves, and an entry registered after that spawn would sit
 	// unarmed until it timed out. Cancelled below if the dispatch is rejected.
 	let sendCallbackId: string | undefined;
-	if (typeof message.notifyOnComplete === 'string' && message.notifyOnComplete) {
+	// An Auto Run task's dispatch is tracked the same way, but only with a tab
+	// to correlate on: without one it is handed over untracked, never refused.
+	if (wantsDispatchCallback(message) && (requestedTabId || !readAutoRunCallbackRequest(message))) {
 		if (!requestedTabId) {
-			ctx.sendError(client, '--notify-on-complete requires an explicit target tab', {
-				sessionId,
-			});
+			reject('--notify-on-complete requires an explicit target tab', 'INVALID_OPTIONS');
 			return;
 		}
 		const armed = armDispatchCallback(ctx, message, {
@@ -134,7 +389,7 @@ export function handleSendCommand(
 			isNewTab: false,
 		});
 		if (armed.error) {
-			ctx.sendError(client, armed.error, { sessionId });
+			reject(armed.error, 'INVALID_OPTIONS');
 			return;
 		}
 		sendCallbackId = armed.callbackId;
@@ -155,16 +410,37 @@ export function handleSendCommand(
 				requestedTabId,
 				force,
 				images,
-				background
+				background,
+				mentionRouting
 			)
-			.then((success) => {
+			.then((outcome) => {
+				const success = !!outcome;
 				if (!success) cancelArmedCallback();
+				// A hosted agent's host queued it behind the running turn: say so, as a headless
+				// host's own reply does, so the CLI prints what happened.
+				const queued = typeof outcome === 'object' ? outcome : undefined;
 				ctx.send(client, {
 					type: 'command_result',
 					success,
 					sessionId,
+					...(queued
+						? { queued: true, itemId: queued.itemId, queuePosition: queued.queuePosition }
+						: {}),
+					...(coverage.receipt
+						? {
+								dispatchId,
+								admission: { ...coverage.receipt, outcome: success ? 'accepted' : 'rejected' },
+							}
+						: {}),
 					...(resolvedTabId ? { tabId: resolvedTabId } : {}),
 					...(success && sendCallbackId ? { callbackId: sendCallbackId } : {}),
+					...(success
+						? {}
+						: {
+								error:
+									'Maestro declined the dispatch: the target tab is mid-turn (use --queue to wait, or --force with allowConcurrentSend), the tab no longer exists, or the agent cannot take a remote prompt',
+								code: 'DISPATCH_REFUSED',
+							}),
 					requestId: message.requestId,
 				});
 				if (!success) {
@@ -189,10 +465,15 @@ export function handleSendCommand(
 					{ sessionId, mode, requestId: message.requestId },
 					'Failed to execute command'
 				);
+				// reportHandlerError's frame carries no requestId; answer the caller too.
+				reject(
+					`Failed to execute command: ${error instanceof Error ? error.message : String(error)}`,
+					'COMMAND_FAILED'
+				);
 			});
 	} else {
 		cancelArmedCallback();
-		ctx.sendError(client, 'Command execution not configured');
+		reject('Command execution not configured', 'COMMAND_FAILED');
 	}
 }
 
@@ -297,6 +578,61 @@ export function handleSwitchMode(
 }
 
 /**
+ * Handle interrupt_turn message - stop a running turn (`maestro-cli interrupt`).
+ *
+ * No `tabId` is the agent-level Stop the desktop pill runs (every busy tab);
+ * a `tabId` narrows it to that tab. The reply is the renderer's
+ * `InterruptTurnResult` plus main's `exited` read of the process table, so the
+ * caller knows whether anything ran and whether it has stopped. A call with
+ * nothing to stop succeeds with `wasBusy: false`.
+ */
+export function handleInterruptTurn(
+	ctx: MessageHandlerContext,
+	client: WebClient,
+	message: WebClientMessage
+): void {
+	const sessionId = typeof message.sessionId === 'string' ? message.sessionId : '';
+	const tabId = typeof message.tabId === 'string' && message.tabId ? message.tabId : undefined;
+
+	const reply = (payload: Record<string, unknown>) => {
+		ctx.send(client, { type: 'interrupt_turn_result', ...payload, requestId: message.requestId });
+	};
+
+	if (!sessionId) {
+		reply({ success: false, error: 'Missing sessionId' });
+		return;
+	}
+	if (!ctx.callbacks.interruptSession) {
+		reply({
+			...interruptTurnFailure(
+				sessionId,
+				tabId ?? null,
+				'RENDERER_UNAVAILABLE',
+				'Interrupting a turn is not configured'
+			),
+		});
+		return;
+	}
+
+	logger.info(
+		`[Web] Received interrupt_turn: session=${sessionId}, tab=${tabId ?? 'all'}`,
+		LOG_CONTEXT
+	);
+	ctx.callbacks
+		.interruptSession(sessionId, tabId)
+		.then((result) => reply({ ...result }))
+		.catch((error) => {
+			ctx.reportHandlerError(
+				client,
+				error,
+				'interrupt_turn',
+				{ sessionId, tabId, requestId: message.requestId },
+				'Failed to interrupt turn'
+			);
+		});
+}
+
+/**
  * Handle select_session message - select/switch to a session in desktop
  */
 export function handleSelectSession(
@@ -374,6 +710,14 @@ export function handleCrossAgentAsk(
 	// renderer put the consult pill in the conversation that asked.
 	const fromTabId = typeof message.fromTabId === 'string' ? message.fromTabId : undefined;
 	const withContext = message.withContext === true;
+	// `ask --btw`: answer from a throwaway fork of the target's tab instead.
+	const sideQuestion = message.sideQuestion === true;
+	const targetTabId = typeof message.targetTabId === 'string' ? message.targetTabId : undefined;
+	// An asker on another machine (a consult of a hosted agent): its own context, name, and hand-off.
+	const transcript = parseWireTranscript(message.transcript);
+	const fromAgentName = parseWireAgentName(message.fromAgentName);
+	const handoffAnswer = parseWireHandoffAnswer(message.handoffAnswer);
+	const askerKey = parseWireAskerKey(message.askerKey);
 	const timeoutMs =
 		typeof message.timeoutMs === 'number' && Number.isFinite(message.timeoutMs)
 			? Math.min(Math.max(message.timeoutMs, MIN_CONSULT_TIMEOUT_MS), MAX_CONSULT_TIMEOUT_MS)
@@ -404,7 +748,7 @@ export function handleCrossAgentAsk(
 	// Metadata only at info level: a consult question can carry proprietary code
 	// or secrets, exactly like a dispatched prompt.
 	logger.info(
-		`[Web Ask] Consult | Target: ${targetSessionId} | From: ${fromSessionId ?? 'unattributed'} | Context: ${withContext ? 'yes' : 'no'} | Timeout: ${timeoutMs}ms | QuestionLength: ${question.length}`,
+		`[Web Ask] ${sideQuestion ? 'Side question' : 'Consult'} | Target: ${targetSessionId} | From: ${fromSessionId ?? 'unattributed'} | Context: ${withContext ? 'yes' : 'no'} | Timeout: ${timeoutMs}ms | QuestionLength: ${question.length}`,
 		LOG_CONTEXT
 	);
 
@@ -415,6 +759,12 @@ export function handleCrossAgentAsk(
 			fromSessionId,
 			...(fromTabId ? { fromTabId } : {}),
 			withContext,
+			...(sideQuestion ? { sideQuestion } : {}),
+			...(targetTabId ? { targetTabId } : {}),
+			...(transcript ? { transcript } : {}),
+			...(fromAgentName ? { fromAgentName } : {}),
+			...(askerKey ? { askerKey } : {}),
+			...(handoffAnswer !== undefined ? { handoffAnswer } : {}),
 			timeoutMs,
 		})
 		.then((result) => reply({ ...result }))
@@ -427,4 +777,45 @@ export function handleCrossAgentAsk(
 				'Failed to consult agent'
 			);
 		});
+}
+
+/**
+ * Handle cross_agent_cancel - Stop on an asker on another machine (a consult of a hosted agent).
+ *
+ * Its consults run here keyed on its asker key (`remoteAskerConsultKey`), so only those stop: a key
+ * that is not one stops nothing, never the stand-in tab other askers share. Each ends as a stopped
+ * consult on its consult tab and in History, as Stop on a local asker ends the consults it started.
+ */
+export async function handleCrossAgentCancel(
+	ctx: MessageHandlerContext,
+	client: WebClient,
+	message: WebClientMessage
+): Promise<void> {
+	const reply = (payload: Record<string, unknown>) =>
+		ctx.send(client, {
+			type: 'cross_agent_cancel_result',
+			requestId: message.requestId,
+			...payload,
+		});
+	const askerKey = parseWireAskerKey(message.askerKey);
+	if (!askerKey) {
+		reply({ success: false, error: 'The asker key is not valid.' });
+		return;
+	}
+	try {
+		const { cancelCrossAgentRequestsForSource } =
+			await import('../../../cross-agent/cross-agent-router');
+		const canceled = cancelCrossAgentRequestsForSource(
+			remoteAskerConsultKey(askerKey).sourceSessionId
+		);
+		reply({ success: true, canceled });
+	} catch (error) {
+		ctx.reportHandlerError(
+			client,
+			error,
+			'cross_agent_cancel',
+			{ requestId: message.requestId },
+			'Failed to stop the consult'
+		);
+	}
 }

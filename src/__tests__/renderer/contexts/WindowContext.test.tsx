@@ -21,6 +21,7 @@ import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { notifyToast } from '../../../renderer/stores/notificationStore';
 import { isWebDesktop } from '../../../renderer/utils/runtimeContext';
 import { createMockSession } from '../../helpers/mockSession';
+import { createMockAITab } from '../../helpers/mockTab';
 
 // The primary-window-empty guard surfaces a toast; mock it so tests assert the
 // guard fired without the real toast's side effects (logger/notification IPC).
@@ -169,6 +170,33 @@ describe('WindowContext', () => {
 	});
 
 	describe('window number + title badge', () => {
+		it.each([
+			{ secondary: false, name: undefined, title: PRIMARY_HTML_TITLE },
+			{ secondary: true, name: undefined, title: 'Maestro [2]' },
+			{ secondary: true, name: 'Review', title: 'Review' },
+		])(
+			'preserves the native title $title when agents await input',
+			async ({ secondary, name, title }) => {
+				setUrl(secondary ? '/?windowId=win-2' : '/');
+				vi.mocked(windows().getState).mockResolvedValue(
+					makeState({ id: secondary ? 'win-2' : 'primary-1' })
+				);
+				vi.mocked(windows().list).mockResolvedValue([
+					makeInfo({ id: 'primary-1', isMain: true }),
+					makeInfo({ id: 'win-2', name }),
+				]);
+				useSessionStore.setState({
+					sessions: [createMockSession({ id: 'waiting', state: 'waiting_input' })],
+				});
+
+				const { result } = renderHook(() => useWindowContext(), { wrapper });
+				await waitFor(() => expect(result.current.windows).toHaveLength(2));
+				expect(document.title).toBe(title);
+				act(() => useSessionStore.getState().updateSession('waiting', { state: 'idle' }));
+				expect(document.title).toBe(title);
+			}
+		);
+
 		it('reports the primary window as number 1 and leaves its title untouched', async () => {
 			setUrl('/');
 			vi.mocked(windows().getState).mockResolvedValue(makeState({ id: 'primary-1' }));
@@ -1007,6 +1035,94 @@ describe('WindowContext', () => {
 	});
 
 	describe('web-desktop client (not window-scoped)', () => {
+		it.each([0, 1, 3])('shows %i agents with open input requests in the page title', (count) => {
+			vi.mocked(isWebDesktop).mockReturnValue(true);
+			useSessionStore.setState({
+				sessions: Array.from({ length: count }, (_, index) =>
+					createMockSession({ id: `waiting-${index}`, state: 'waiting_input' })
+				),
+			});
+
+			renderHook(() => useWindowContext(), { wrapper });
+
+			expect(document.title).toBe(count > 0 ? `(${count}) Maestro` : 'Maestro');
+		});
+
+		it('counts each waiting agent once regardless of its tabs or the selected agent', () => {
+			vi.mocked(isWebDesktop).mockReturnValue(true);
+			useSessionStore.setState({
+				activeSessionId: 'idle',
+				sessions: [
+					createMockSession({ id: 'idle' }),
+					createMockSession({
+						id: 'waiting',
+						state: 'waiting_input',
+						aiTabs: [
+							createMockAITab({ id: 'tab-1', state: 'busy' }),
+							createMockAITab({ id: 'tab-2', state: 'busy', hasUnread: true }),
+						],
+					}),
+				],
+			});
+
+			renderHook(() => useWindowContext(), { wrapper });
+
+			expect(document.title).toBe('(1) Maestro');
+		});
+
+		it('shares the needs-input count exclusions for Pianola and worktree children', () => {
+			vi.mocked(isWebDesktop).mockReturnValue(true);
+			useSessionStore.setState({
+				sessions: [
+					createMockSession({ id: 'root', state: 'waiting_input' }),
+					createMockSession({ id: 'manager', isPianola: true, state: 'waiting_input' }),
+					createMockSession({ id: 'child', parentSessionId: 'root', state: 'waiting_input' }),
+				],
+			});
+			renderHook(() => useWindowContext(), { wrapper });
+			expect(document.title).toBe('(1) Maestro');
+		});
+
+		it('excludes empty, idle, unread, busy, connecting and failed agents', () => {
+			vi.mocked(isWebDesktop).mockReturnValue(true);
+			useSessionStore.setState({
+				sessions: [
+					createMockSession({ id: 'empty' }),
+					createMockSession({
+						id: 'unread',
+						aiTabs: [createMockAITab({ hasUnread: true })],
+					}),
+					createMockSession({ id: 'busy', state: 'busy' }),
+					createMockSession({ id: 'connecting', state: 'connecting' }),
+					createMockSession({ id: 'error', state: 'error' }),
+				],
+			});
+
+			renderHook(() => useWindowContext(), { wrapper });
+
+			expect(document.title).toBe('Maestro');
+		});
+
+		it('updates when requests open, are answered or their agents are removed', () => {
+			vi.mocked(isWebDesktop).mockReturnValue(true);
+			seedSessions(['a', 'b']);
+			renderHook(() => useWindowContext(), { wrapper });
+			expect(document.title).toBe('Maestro');
+
+			act(() => useSessionStore.getState().updateSession('a', { state: 'waiting_input' }));
+			expect(document.title).toBe('(1) Maestro');
+			act(() => useSessionStore.getState().updateSession('b', { state: 'waiting_input' }));
+			expect(document.title).toBe('(2) Maestro');
+			act(() => useSessionStore.getState().updateSession('a', { state: 'busy' }));
+			expect(document.title).toBe('(1) Maestro');
+			act(() => useSessionStore.getState().updateSession('b', { state: 'idle' }));
+			expect(document.title).toBe('Maestro');
+			act(() => useSessionStore.getState().updateSession('a', { state: 'waiting_input' }));
+			expect(document.title).toBe('(1) Maestro');
+			act(() => useSessionStore.getState().removeSession('a'));
+			expect(document.title).toBe('Maestro');
+		});
+
 		it('permits every agent and never hydrates the registry ownership map', async () => {
 			vi.mocked(isWebDesktop).mockReturnValue(true);
 			// The registry says a secondary window claimed agent-x. A web client
@@ -1038,6 +1154,146 @@ describe('WindowContext', () => {
 
 			expect(result.current.ownsSession('anything')).toBe(true);
 			expect(result.current.windowId).toBeNull();
+		});
+	});
+
+	describe('group moves', () => {
+		const GROUP = { id: 'g1', name: 'Council', emoji: '🏛️', collapsed: false };
+
+		/**
+		 * Primary owns g1a (+ its worktree child wt) and an ungrouped `other`;
+		 * win-2 owns g1b. So group g1 is split across two windows.
+		 */
+		function seedSplitGroup(extraPrimary: string[] = ['other']): void {
+			useSessionStore.setState({
+				sessions: [
+					createMockSession({ id: 'g1a', groupId: 'g1' }),
+					createMockSession({ id: 'wt', parentSessionId: 'g1a', groupId: 'g1' }),
+					createMockSession({ id: 'g1b', groupId: 'g1' }),
+					...extraPrimary.map((id) => createMockSession({ id })),
+				],
+				groups: [GROUP],
+			} as unknown as Parameters<typeof useSessionStore.setState>[0]);
+			vi.mocked(windows().getState).mockResolvedValue(makeState({ id: 'primary-1' }));
+			vi.mocked(windows().list).mockResolvedValue([
+				makeInfo({ id: 'primary-1', isMain: true }),
+				makeInfo({ id: 'win-2', sessionIds: ['g1b'] }),
+			]);
+		}
+
+		it('gathers a split group into ONE new window, each member leaving its own owner', async () => {
+			seedSplitGroup();
+			vi.mocked(windows().create).mockResolvedValue(makeInfo({ id: 'win-3' }));
+			const { result } = renderHook(() => useWindowContext(), { wrapper });
+			await waitFor(() => expect(result.current.windows).toHaveLength(2));
+
+			let outcome: Awaited<ReturnType<typeof result.current.moveGroupToNewWindow>> | undefined;
+			await act(async () => {
+				outcome = await result.current.moveGroupToNewWindow('g1');
+			});
+
+			expect(windows().create).toHaveBeenCalledWith(['g1a', 'wt', 'g1b'], undefined);
+			expect(windows().moveSession).toHaveBeenCalledWith('g1a', 'primary-1', 'win-3');
+			expect(windows().moveSession).toHaveBeenCalledWith('wt', 'primary-1', 'win-3');
+			expect(windows().moveSession).toHaveBeenCalledWith('g1b', 'win-2', 'win-3');
+			expect(outcome).toEqual({
+				moved: true,
+				windowId: 'win-3',
+				movedAgentIds: ['g1a', 'wt', 'g1b'],
+			});
+		});
+
+		it('moves into an existing window, skipping members already there', async () => {
+			seedSplitGroup();
+			const { result } = renderHook(() => useWindowContext(), { wrapper });
+			await waitFor(() => expect(result.current.windows).toHaveLength(2));
+
+			await act(async () => {
+				await result.current.moveGroupToWindow('g1', 'win-2');
+			});
+
+			expect(windows().moveSession).toHaveBeenCalledTimes(2);
+			expect(windows().moveSession).toHaveBeenCalledWith('g1a', 'primary-1', 'win-2');
+			expect(windows().moveSession).toHaveBeenCalledWith('wt', 'primary-1', 'win-2');
+		});
+
+		it('blocks a group move that would empty the primary window', async () => {
+			seedSplitGroup([]);
+			const { result } = renderHook(() => useWindowContext(), { wrapper });
+			await waitFor(() => expect(result.current.windows).toHaveLength(2));
+
+			let outcome: Awaited<ReturnType<typeof result.current.moveGroupToWindow>> | undefined;
+			await act(async () => {
+				outcome = await result.current.moveGroupToWindow('g1', 'win-2');
+			});
+
+			expect(outcome?.moved).toBe(false);
+			expect(outcome?.error).toMatch(/last agent/);
+			expect(notifyToast).toHaveBeenCalled();
+			expect(windows().moveSession).not.toHaveBeenCalled();
+		});
+
+		it('refuses an empty group without touching the registry', async () => {
+			seedSplitGroup();
+			useSessionStore.setState({
+				groups: [GROUP, { id: 'empty', name: 'Empty', emoji: '', collapsed: false }],
+			} as unknown as Parameters<typeof useSessionStore.setState>[0]);
+			const { result } = renderHook(() => useWindowContext(), { wrapper });
+			await waitFor(() => expect(result.current.windows).toHaveLength(2));
+
+			let outcome: Awaited<ReturnType<typeof result.current.moveGroupToNewWindow>> | undefined;
+			await act(async () => {
+				outcome = await result.current.moveGroupToNewWindow('empty');
+			});
+
+			expect(outcome).toEqual({ moved: false, error: 'This group has no agents to move' });
+			expect(windows().create).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('maestro-cli window (remote command)', () => {
+		it('only the primary window answers, through the same move methods', async () => {
+			useSessionStore.setState({
+				sessions: [createMockSession({ id: 'a', name: 'Alpha' })],
+				groups: [],
+			} as unknown as Parameters<typeof useSessionStore.setState>[0]);
+			vi.mocked(windows().getState).mockResolvedValue(makeState({ id: 'primary-1' }));
+			vi.mocked(windows().list).mockResolvedValue([makeInfo({ id: 'primary-1', isMain: true })]);
+			let handler: ((request: unknown, channel: string) => void) | undefined;
+			vi.mocked(windows().onRemoteCommand).mockImplementation((cb) => {
+				handler = cb as typeof handler;
+				return () => {};
+			});
+
+			const { result } = renderHook(() => useWindowContext(), { wrapper });
+			await waitFor(() => expect(result.current.windows).toHaveLength(1));
+			expect(handler).toBeDefined();
+
+			await act(async () => {
+				handler?.({ action: 'list' }, 'reply-1');
+			});
+			await waitFor(() =>
+				expect(windows().sendRemoteCommandResponse).toHaveBeenCalledWith('reply-1', {
+					success: true,
+					windows: [
+						{
+							windowId: 'primary-1',
+							windowNumber: 1,
+							isMain: true,
+							label: 'Main Window',
+							agents: [{ id: 'a', name: 'Alpha' }],
+						},
+					],
+				})
+			);
+		});
+
+		it('a secondary window does not subscribe', async () => {
+			setUrl('/?windowId=win-2');
+			vi.mocked(windows().getState).mockResolvedValue(makeState({ id: 'win-2' }));
+			renderHook(() => useWindowContext(), { wrapper });
+			await waitFor(() => expect(windows().getState).toHaveBeenCalled());
+			expect(windows().onRemoteCommand).not.toHaveBeenCalled();
 		});
 	});
 });

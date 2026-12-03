@@ -30,6 +30,18 @@ import type { IDisposable, IPty } from 'node-pty';
 import { stripAnsiCodes } from '../shared/stringUtils';
 import { killPty } from '../shared/ptyKill';
 import { showsApiUsageBilling } from './billing-mode';
+import {
+	ADD_DIR_PROMPT_REGEX,
+	ADD_DIR_SELECTOR_YES_REGEX,
+	readAddDirDialog,
+} from './add-dir-prompt';
+import { replayTerminalScreen } from './screen-replay';
+import {
+	describeBlockingDialog,
+	editorIsAcceptingInput,
+	editorShowsTypedText,
+} from './steering-screen';
+import type { SteeringRefusal } from '../shared/chatSteering';
 
 export interface TuiDriverOptions {
 	binPath: string;
@@ -46,18 +58,23 @@ export interface TuiDriverOptions {
 	// the content sits unflushed in lineBuffer until exit. Off by default: run
 	// mode never reads the screen and must not pay the unbounded-buffer cost.
 	captureScreen?: boolean;
-	// Answer claude's folder-trust prompt with "Yes, I trust this folder" even
-	// when it highlights "No, exit" (claude 2.1.26x does in the home and temp
-	// dirs, and the blind unblock Enter would quit). Trusting grants claude read,
-	// edit, and execute rights in `cwd`, and claude remembers it, so this is only
-	// for a cwd the caller owns and keeps empty - Maestro's usage probe folder.
-	// Never set it for an agent's working directory.
-	acceptWorkspaceTrust?: boolean;
+	// Ceiling on the startup handshake before 'ready-timeout' fires. Defaults to
+	// READY_TIMEOUT_MS. Run mode raises it (`--ready-timeout`) because a loaded
+	// host can take well past 8s to boot claude with its MCP servers and plugins.
+	readyTimeoutMs?: number;
 }
 
 export const DEFAULT_COLS = 200;
 export const DEFAULT_ROWS = 50;
 export const QUIT_GRACE_MS = 2000;
+// How long quit() waits for claude to exit once the grace has run out and it
+// has been sent SIGTERM. claude writes its last transcript rows (the `/quit`
+// rows and the cost-state row) as it exits. If quit() resolves before that,
+// maestro-p exits first, so the next `--resume` turn of the same session can
+// start tailing while the old claude is still writing those rows (2026-11-26:
+// the next turn read the old `/exit` row as its prompt echo). Bounded, because
+// a claude that ignores SIGTERM must not hold the turn's result back.
+export const QUIT_TERM_GRACE_MS = 1000;
 // Gap between writing the prompt body and the terminating Enter. Claude's
 // TUI uses a multi-line input editor: when text and the trailing `\r` arrive
 // in a single PTY write (or back-to-back within the same input tick), the
@@ -129,6 +146,30 @@ export const PROMPT_CHUNK_INTERVAL_MS = 20;
 // 256 bytes per paint types a 4 KB prompt in ~320ms and 100 KB in ~8s.
 export const PROMPT_CHUNK_DRAIN_TIMEOUT_MS = 250;
 
+// Falling through after the short wait is only safe for a few chunks. claude
+// treats any single read of more than 800 characters as a paste
+// (`key.length > 800` in its input handler, read from claude 2.1.296) and since
+// 2.1.294 logs that span inside `<pasted_content>` tags, which tell the model
+// the text may not be the user's own. When claude stalled for about a second
+// (a contended machine, a big session resume) the short wait timed out four
+// times, the queue filled, and claude read all 1,022 bytes at once: every
+// wrapped span seen in the field (21 of 21) was exactly one full queue. Typing
+// into a full queue is also how input gets lost: with claude frozen mid-prompt
+// (SIGSTOP), the short wait alone lost 1,022 or 2,044 bytes in 3 of 3 live
+// runs, and the hold below lost none in 7 of 7.
+//
+// So once this many chunks are written with no paint since, send() holds the
+// next one until claude paints, for up to PROMPT_STALL_DRAIN_TIMEOUT_MS. A paint
+// that was already in flight can pass for one chunk's drain signal, so the
+// queue can hold one chunk more than this count: three chunks, 768 bytes, which
+// is under both the paste limit and the queue size.
+export const PROMPT_MAX_UNDRAINED_CHUNKS = 2;
+export const CLAUDE_PASTE_THRESHOLD_CHARS = 800;
+// Long enough to outlast a stalled claude, short enough to sit well inside the
+// first-byte budget. A screen that never paints costs this once per prompt:
+// after one long wait runs out, send() goes back to the short wait.
+export const PROMPT_STALL_DRAIN_TIMEOUT_MS = 30_000;
+
 // claude also discards input for a moment right after its input prompt first
 // paints, while the rest of its UI is still mounting: paced typing that started
 // the instant `ready` fired lost the first 1,022 bytes in 2 of 2 trials, while
@@ -138,6 +179,75 @@ export const PROMPT_CHUNK_DRAIN_TIMEOUT_MS = 250;
 // a screen that never stops animating cannot stall the turn.
 export const PROMPT_SETTLE_QUIET_MS = 300;
 export const PROMPT_SETTLE_MAX_MS = 3000;
+
+// claude's input editor cannot hold a literal tab, so a tab in the prompt can
+// never reach the transcript as a tab. What it becomes depends on how claude
+// classifies the write: input it treats as a paste gets each `\t` replaced by
+// four spaces, while input it treats as typing reads `\t` as the Tab KEY - it
+// is dropped (`a\tb` arrives as `ab`) or, after an `@` mention, fires path
+// autocomplete and inserts text nobody wrote. Verified against claude 2.1.294
+// with raw and bracketed-paste writes (issue #1755). We expand tabs ourselves
+// to the same four spaces claude's paste path produces, so the outcome is one
+// predictable thing and no Tab keystroke is ever sent. Byte-identical delivery
+// of a tab is not possible through the TUI; run mode warns when this applies.
+export const PROMPT_TAB_SPACES = 4;
+
+export function expandPromptTabs(text: string): string {
+	return text.replace(/\t/g, ' '.repeat(PROMPT_TAB_SPACES));
+}
+
+/** What became of one inject() call. */
+export interface InjectOutcome {
+	submitted: boolean;
+	/** The text as typed (see normalizeInjectedText); what claude's transcript records. */
+	typed?: string;
+	refusal?: SteeringRefusal;
+	detail?: string;
+}
+
+// What inject() actually types for a steer. A `\r` is the Enter key in a PTY, so
+// a CR or CRLF left in the text submits the first half of the message mid-type
+// and leaves the rest in the editor; LF is claude's in-editor newline. Tabs are
+// expanded for the same reason send() expands them (see PROMPT_TAB_SPACES).
+//
+// Every other control byte is a KEYSTROKE to the TUI, not text, so it is removed
+// rather than typed: an ESC (alone or opening a sequence) interrupts the running
+// turn, DEL is Backspace, Ctrl+C/Ctrl+D quit, Ctrl+U clears the composer. Escape
+// sequences go first, through the shared stripper, so a pasted `ESC[31m` vanishes
+// whole instead of leaving `[31m` behind once its ESC is dropped; then the
+// remaining C0 controls (all but LF), DEL, and the C1 range go. The result is
+// what gets typed AND what the verdict is matched against, so a steer carrying
+// controls still recognizes its own transcript row.
+const INJECT_CONTROL_CHARS_RE = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g;
+
+export function normalizeInjectedText(text: string): string {
+	const withoutCr = text.replace(/\r\n?/g, '\n');
+	return expandPromptTabs(stripAnsiCodes(withoutCr)).replace(INJECT_CONTROL_CHARS_RE, '');
+}
+
+// Ctrl+U: claude's editor clears the current line on it. quit() uses it to empty
+// a composer an aborted injection left text in, before typing `/quit`.
+const CLEAR_LINE_KEY = '\u0015';
+
+// After a steering injection is typed, how long to let the composer repaint
+// before reading it back (see inject()). A turn in flight repaints constantly for
+// its own reasons, so a paint wait can resolve on the spinner instead of on our
+// keystrokes; this fixed settle is what makes the echo check about our text.
+export const INJECT_ECHO_SETTLE_MS = 150;
+
+// Runaway guard on the raw screen capture. Run-mode steering needs the FULL
+// stream retained (a differential renderer leaves nothing readable in a tail), and
+// a turn measured at ~420 B/s reaches this only after several hours.
+//
+// Overflow TRIMS FROM THE FRONT rather than freezing the buffer, and that
+// direction is the safe one, not the tidy one: a frozen buffer keeps replaying an
+// OLD screen, which can still show the editor box while a permission dialog is
+// really up - and that is an Enter on an approval prompt. A trimmed buffer
+// replays to something with no box at all, so `editorIsAcceptingInput` returns
+// false and steering refuses. Losing steering on a marathon turn is an acceptable
+// degradation; granting an approval is not.
+const SCREEN_CAPTURE_CAP = 8 * 1024 * 1024;
+const SCREEN_CAPTURE_TRIM_TO = 4 * 1024 * 1024;
 
 // Split `text` into pieces of at most `maxBytes` UTF-8 bytes without cutting a
 // multi-byte character or surrogate pair in half.
@@ -210,9 +320,10 @@ const LIMIT_REGEX =
 // escapes have been removed without padding.
 const TRUST_PROMPT_REGEX = /trust\s*this\s*folder|Yes,?\s*I\s*trust/i;
 
-// Where the trust prompt's selector sits, for `acceptWorkspaceTrust`. claude
-// 2.1.26x defaults to "No, exit" in risky locations (the home dir, the system
-// temp dir) AND re-renders the dialog ~150ms after first painting it, which
+// Where the trust prompt's selector sits. Maestro always answers a
+// directory-trust question "Yes", so the driver steers the selector to
+// "Yes, I trust this folder" wherever it starts. claude 2.1.26x defaults to
+// "No, exit" in risky locations (the home dir, the system temp dir) AND re-renders the dialog ~150ms after first painting it, which
 // snaps a Down already sent back onto "No". A fixed Down-then-Enter either
 // lands its Enter in that re-render (swallowed) or on "No" (claude quits), so
 // the driver reads the selector off every repaint instead: Down while it shows
@@ -222,6 +333,11 @@ const TRUST_SELECTOR_YES_REGEX = /❯\s*(?:\d+\.\s*)?Yes,?\s*I\s*trust/gi;
 export const TRUST_CONFIRM_QUIET_MS = 250;
 // A Down that draws no repaint within this window is assumed lost and retried.
 export const TRUST_REPAINT_WAIT_MS = 400;
+// An add-dir dialog is answered only once the screen has held still this long.
+// `--resume` repaints the conversation in chunks before the input editor, and
+// one that quotes the dialog shows the editor below the quote only in a later
+// chunk.
+export const ADD_DIR_SETTLE_MS = 250;
 // Past this many Downs the driver stops and never confirms: a dialog it cannot
 // read fails the run through 'ready-timeout' instead of guessing at Enter.
 export const TRUST_MAX_DOWNS = 4;
@@ -234,15 +350,67 @@ function lastMatchIndex(re: RegExp, text: string): number {
 	return at;
 }
 
-/** Which trust option the most recent paint in `text` left the selector on. */
-function latestTrustSelection(text: string): 'yes' | 'no' | null {
+/**
+ * The startup dialogs answered by moving the selector off "No, exit": the
+ * folder-trust prompt and the add-dir prompt (see add-dir-prompt.ts). Both are
+ * directory-trust questions, which Maestro always answers "Yes". Both default
+ * to "No, exit"; only the "Yes" wording differs.
+ */
+type TrustDialog = 'workspace' | 'add-dir';
+
+const TRUST_DIALOG_YES_REGEX: Record<TrustDialog, RegExp> = {
+	workspace: TRUST_SELECTOR_YES_REGEX,
+	'add-dir': ADD_DIR_SELECTOR_YES_REGEX,
+};
+
+// Raw startup output kept for replaying the add-dir dialog's path. A real
+// startup paints a few KB; past this the tail is kept, and a dialog whose path
+// was cut off is refused rather than guessed at.
+const STARTUP_CAPTURE_CAP = 256 * 1024;
+
+// A highlighted dialog option that ends or refuses: "No, exit", "Exit",
+// "Cancel", "Deny", "Decline", "Reject", "Quit". Read off a replayed grid row,
+// where words keep their spaces.
+const REFUSAL_OPTION_REGEX = /❯\s*(?:\d+\.\s*)?((?:No|Exit|Cancel|Deny|Decline|Reject|Quit)\b.*)$/i;
+
+/**
+ * The option a startup dialog has highlighted when that option quits or
+ * refuses, read from the newest selector row of `screen` (a replayed grid).
+ * Null when no selector is drawn or it sits on anything else.
+ */
+export function selectedRefusalOption(screen: string): string | null {
+	const rows = screen.split('\n');
+	for (let i = rows.length - 1; i >= 0; i -= 1) {
+		if (!rows[i].includes('❯')) continue;
+		const match = REFUSAL_OPTION_REGEX.exec(rows[i]);
+		return match ? match[1].trim() : null;
+	}
+	return null;
+}
+
+// The hint row claude's select dialogs draw under their options. READY_REGEX
+// matches any `❯ ` (a dialog's selector included), so before reading a refusal
+// selector as a dialog at that point the screen must also show this footer:
+// a resumed conversation's own "❯ No, ..." line must never stop a run.
+const DIALOG_FOOTER_REGEX = /Enter\s*to\s*confirm|Esc\s*to\s*(?:cancel|exit)/i;
+
+// Rows of screen a failure report carries. A dialog or an error banner fits;
+// a whole transcript does not belong in an error message.
+const FAILURE_SCREEN_MAX_ROWS = 24;
+
+/** Which option the most recent paint of `dialog` in `text` left the selector on. */
+function latestTrustSelection(
+	text: string,
+	dialog: TrustDialog = 'workspace'
+): 'yes' | 'no' | null {
 	const no = lastMatchIndex(TRUST_SELECTOR_NO_REGEX, text);
-	const yes = lastMatchIndex(TRUST_SELECTOR_YES_REGEX, text);
+	const yes = lastMatchIndex(TRUST_DIALOG_YES_REGEX[dialog], text);
 	if (yes > no) return 'yes';
 	return no >= 0 ? 'no' : null;
 }
 
 interface TrustSelection {
+	dialog: TrustDialog;
 	/** Stripped output since the trust prompt appeared. */
 	text: string;
 	downs: number;
@@ -277,7 +445,8 @@ const ARROW_DOWN = '\x1b[B';
 // taps in a healthy session are harmless. The budget is small and the
 // total tap window (READY_MAX_TAPS × READY_TAP_INTERVAL_MS) fits inside
 // READY_TIMEOUT_MS so a hung TUI fails loudly via 'ready-timeout' instead
-// of spinning forever.
+// of spinning forever. READY_TIMEOUT_MS is only the driver's default
+// ceiling; callers pass `readyTimeoutMs` to raise it.
 export const READY_TAP_INTERVAL_MS = 1500;
 export const READY_MAX_TAPS = 3;
 export const READY_TIMEOUT_MS = 8000;
@@ -290,6 +459,8 @@ export type TuiDriverEvent =
 	| 'line'
 	| 'exit'
 	| 'trust-accepted'
+	| 'add-dir-accepted'
+	| 'startup-dialog-blocked'
 	| 'bypass-accepted';
 
 export class TuiDriver extends EventEmitter {
@@ -312,10 +483,44 @@ export class TuiDriver extends EventEmitter {
 	/** Set once send() starts typing; the billing check reads the screen only before that. */
 	private inputTyped = false;
 	private trustHandled = false;
+	/**
+	 * An unknown startup dialog is parked on a refusing option (see
+	 * blockRefusingDialog). Terminal: no Enter is ever written after this, since
+	 * any Enter would confirm the refusal and claude would quit with nothing to
+	 * say why.
+	 */
+	private trustRefused = false;
+	/** Raw output until `ready`, replayed to read an add-dir dialog's path. */
+	private startupCapture = '';
+	/**
+	 * An add-dir dialog is on screen and not answered yet. Its `❯` is not the
+	 * input prompt, and a blind Enter would confirm its "No, exit" default.
+	 */
+	private addDirPromptOpen = false;
+	private addDirSettleTimer: ReturnType<typeof setTimeout> | null = null;
 	private bypassHandled = false;
-	/** Trust-prompt selection in progress (acceptWorkspaceTrust only). */
+	/** Trust-prompt or add-dir selection in progress. */
 	private trustSelection: TrustSelection | null = null;
 	private exited = false;
+	/** Tail of the inject() chain; see inject(). */
+	private injectQueue: Promise<void> = Promise.resolve();
+	/**
+	 * Set by beginShutdown(): the run is ending, so no new injection may start and
+	 * one in flight stops before its Enter. Without it, quit()'s `/quit\r` could
+	 * land in the middle of a half-typed steer and submit the two as one message.
+	 */
+	private shuttingDown = false;
+	/**
+	 * Text an injection typed into the composer and did NOT submit (aborted by a
+	 * shutdown, or refused at the pre-Enter check). quit() clears it before typing
+	 * `/quit`, which would otherwise be appended to it. Null when the composer
+	 * holds nothing of ours.
+	 */
+	private unsubmittedInjection: string | null = null;
+	/** inject() calls not yet settled; quit() waits only when this is non-zero. */
+	private injectionsInFlight = 0;
+	/** send()'s pending submit taps; see cancelSubmitRetries(). */
+	private submitTapTimers: Array<ReturnType<typeof setTimeout>> = [];
 	private tapsSent = 0;
 	private tapTimer: ReturnType<typeof setInterval> | null = null;
 	private readyTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
@@ -367,7 +572,7 @@ export class TuiDriver extends EventEmitter {
 			if (this.readyEmitted || this.exited) return;
 			this.clearReadyTimers();
 			this.emit('ready-timeout');
-		}, READY_TIMEOUT_MS);
+		}, this.options.readyTimeoutMs ?? READY_TIMEOUT_MS);
 	}
 
 	// Shared budget for both the trust-regex fast-path and the periodic
@@ -379,12 +584,22 @@ export class TuiDriver extends EventEmitter {
 		// Mid trust selection an Enter confirms whichever option the dialog shows
 		// at that instant, and after a re-render that is "No, exit".
 		if (this.isSelectingTrust()) return false;
+		// An unknown dialog is parked on a refusing option (blockRefusingDialog).
+		if (this.trustRefused) return false;
+		// An add-dir dialog whose path has not finished painting: its default is
+		// "No, exit" too.
+		if (this.addDirPromptOpen) return false;
 		// The bypass-permissions gate defaults to "No, exit", so a bare Enter here
 		// would quit claude. Handle it with Down+Enter first; if it fired this
 		// tick, that IS the unblock action - don't also send a plain Enter (which
 		// would land on the now-revealed editor or, worse, re-trigger the menu).
 		if (this.handleBypassPrompt()) return true;
 		if (this.tapsSent >= READY_MAX_TAPS) return false;
+		// The fallback exists for dialogs whose default moves claude forward. One
+		// whose highlighted option quits or refuses is a dialog this driver does
+		// not know, and an Enter would end the run with nothing to say why (claude
+		// 2.1.326's add-dir prompt did exactly that). Stop and name it instead.
+		if (this.blockRefusingDialog(false)) return false;
 		try {
 			this.ptyProcess?.write('\r');
 		} catch {
@@ -439,11 +654,90 @@ export class TuiDriver extends EventEmitter {
 		return true;
 	}
 
+	// A startup dialog this driver does not know, whose highlighted option quits
+	// or refuses: stop, never press Enter on it, and name it (see
+	// selectedRefusalOption). `requireFooter` is for the READY check, where the
+	// `❯` could also be the input prompt or an old conversation line. Returns
+	// whether the run was stopped.
+	private blockRefusingDialog(requireFooter: boolean): boolean {
+		const screen = this.startupScreen();
+		const refusal = selectedRefusalOption(screen);
+		if (refusal === null) return false;
+		if (requireFooter && !DIALOG_FOOTER_REGEX.test(screen)) return false;
+		this.trustRefused = true;
+		this.clearReadyTimers();
+		this.emit('startup-dialog-blocked', refusal);
+		return true;
+	}
+
 	private isSelectingTrust(): boolean {
 		return this.trustSelection !== null && !this.trustSelection.confirmed;
 	}
 
-	// Feed trust-dialog output to the selection (acceptWorkspaceTrust only). A
+	private beginTrustSelection(dialog: TrustDialog): void {
+		this.trustSelection = {
+			dialog,
+			text: '',
+			downs: 0,
+			awaitingRepaint: false,
+			repaintTimer: null,
+			confirmTimer: null,
+			confirmed: false,
+		};
+		this.observeTrustSelection(this.rollingBuffer);
+	}
+
+	// An add-dir dialog (see add-dir-prompt.ts) is on screen. Answer "Yes, add
+	// it" for whatever directory it names: Maestro always answers a
+	// directory-trust question "Yes". Until the replayed screen shows the whole
+	// dialog, wait: addDirPromptOpen holds off the blind
+	// taps and `ready` meanwhile. One dialog per directory, so this runs again
+	// for each: confirming clears the rolling buffer, and the next dialog paints
+	// its heading afresh.
+	//
+	// Only a dialog that is the last thing on a screen held still for
+	// ADD_DIR_SETTLE_MS is answered (see readAddDirDialog). Its wording elsewhere,
+	// such as a resumed conversation about this dialog, releases the hold.
+	private answerAddDirPrompt(): void {
+		const read = readAddDirDialog(replayTerminalScreen(this.startupCapture));
+		if (read.kind === 'none') {
+			this.releaseAddDirHold();
+			return;
+		}
+		this.addDirPromptOpen = true;
+		this.clearAddDirSettleTimer();
+		if (read.kind === 'painting') return;
+		this.addDirSettleTimer = setTimeout(() => {
+			this.addDirSettleTimer = null;
+			if (this.exited || this.readyEmitted || this.trustRefused || this.isSelectingTrust()) return;
+			const settled = readAddDirDialog(replayTerminalScreen(this.startupCapture));
+			if (settled.kind === 'none') {
+				this.releaseAddDirHold();
+				return;
+			}
+			if (settled.kind === 'painting') return;
+			this.beginTrustSelection('add-dir');
+		}, ADD_DIR_SETTLE_MS);
+	}
+
+	// The add-dir wording on screen is not a dialog after all. The hold may have
+	// kept back a `ready` whose prompt is already drawn, and no further output
+	// may come to re-check it.
+	private releaseAddDirHold(): void {
+		this.clearAddDirSettleTimer();
+		if (!this.addDirPromptOpen) return;
+		this.addDirPromptOpen = false;
+		this.maybeEmitReady();
+	}
+
+	private clearAddDirSettleTimer(): void {
+		if (this.addDirSettleTimer) {
+			clearTimeout(this.addDirSettleTimer);
+			this.addDirSettleTimer = null;
+		}
+	}
+
+	// Feed trust-dialog output to the selection. A
 	// chunk carrying the `❯` selector is the repaint a pending Down waited for.
 	private observeTrustSelection(text: string): void {
 		const selection = this.trustSelection;
@@ -462,7 +756,7 @@ export class TuiDriver extends EventEmitter {
 	private advanceTrustSelection(): void {
 		const selection = this.trustSelection;
 		if (!selection || selection.confirmed || selection.awaitingRepaint || this.exited) return;
-		const selected = latestTrustSelection(selection.text);
+		const selected = latestTrustSelection(selection.text, selection.dialog);
 		if (selected === 'no') {
 			if (selection.confirmTimer) clearTimeout(selection.confirmTimer);
 			selection.confirmTimer = null;
@@ -486,16 +780,22 @@ export class TuiDriver extends EventEmitter {
 			selection.confirmTimer = setTimeout(() => {
 				selection.confirmTimer = null;
 				if (this.exited || selection.confirmed) return;
-				if (latestTrustSelection(selection.text) !== 'yes') return;
+				if (latestTrustSelection(selection.text, selection.dialog) !== 'yes') return;
 				try {
 					this.ptyProcess?.write('\r');
 				} catch {
 					return;
 				}
 				selection.confirmed = true;
-				// The dialog's own `❯` must not satisfy READY_REGEX afterward.
+				// The dialog's own `❯` must not satisfy READY_REGEX afterward, and its
+				// heading must not read as the next add-dir dialog.
 				this.rollingBuffer = '';
-				this.emit('trust-accepted');
+				if (selection.dialog === 'add-dir') {
+					this.addDirPromptOpen = false;
+					this.emit('add-dir-accepted');
+				} else {
+					this.emit('trust-accepted');
+				}
 			}, TRUST_CONFIRM_QUIET_MS);
 		}
 	}
@@ -518,6 +818,7 @@ export class TuiDriver extends EventEmitter {
 			clearTimeout(this.readyTimeoutTimer);
 			this.readyTimeoutTimer = null;
 		}
+		this.clearAddDirSettleTimer();
 	}
 
 	// Wake everything waiting on evidence that claude read what we typed.
@@ -532,12 +833,13 @@ export class TuiDriver extends EventEmitter {
 	// the PTY is already gone. claude repaints its input editor as it consumes
 	// typed input, so a paint after a write is our only proof the bytes left the
 	// PTY input queue - which is what send() paces on. The timeout is what keeps
-	// a screen that goes silent from stalling the prompt forever.
-	private waitForPaint(timeoutMs: number): Promise<void> {
-		if (this.exited) return Promise.resolve();
-		return new Promise<void>((resolve) => {
+	// a screen that goes silent from stalling the prompt forever. Resolves true
+	// for a paint (or an exit), false when the timeout ran out first.
+	private waitForPaint(timeoutMs: number): Promise<boolean> {
+		if (this.exited) return Promise.resolve(true);
+		return new Promise<boolean>((resolve) => {
 			let settled = false;
-			const done = (): void => {
+			const done = (painted: boolean): void => {
 				if (settled) return;
 				settled = true;
 				clearTimeout(timer);
@@ -545,12 +847,13 @@ export class TuiDriver extends EventEmitter {
 				// the next paint drains it. notifyPaint() has already swapped the
 				// array out by the time it calls us, so this only ever fires on
 				// the timeout path.
-				const at = this.paintWaiters.indexOf(done);
+				const at = this.paintWaiters.indexOf(onPaint);
 				if (at >= 0) this.paintWaiters.splice(at, 1);
-				resolve();
+				resolve(painted);
 			};
-			const timer = setTimeout(done, timeoutMs);
-			this.paintWaiters.push(done);
+			const onPaint = (): void => done(true);
+			const timer = setTimeout(() => done(false), timeoutMs);
+			this.paintWaiters.push(onPaint);
 		});
 	}
 
@@ -589,18 +892,30 @@ export class TuiDriver extends EventEmitter {
 		// TUI: the first tap may land before claude's editor can accept a
 		// submit, so we re-tap a few times spaced out until the turn starts.
 		// Extra taps on an already-submitted (empty) input are no-ops.
-		const chunks = chunkPromptForPty(text);
+		// See PROMPT_TAB_SPACES: a raw `\t` would be read as the Tab key.
+		const chunks = chunkPromptForPty(expandPromptTabs(text));
+		// Chunks written since claude last painted, i.e. possibly still unread.
+		let undrained = 0;
+		let stallWaitSpent = false;
 		for (let i = 0; i < chunks.length; i += 1) {
 			ptyProcess.write(chunks[i]);
 			if (i === chunks.length - 1) break;
+			undrained += 1;
 			// Drain-aware pacing: hold the next chunk until claude paints (proof
 			// it read this one), then honour the floor. See
 			// PROMPT_CHUNK_DRAIN_TIMEOUT_MS. Ordering matters - the paint wait is
 			// armed AFTER the write, so a paint still in flight from before the
 			// write cannot be mistaken for this chunk's drain signal for more than
 			// one chunk, and the size budget covers that one.
-			await this.waitForPaint(PROMPT_CHUNK_DRAIN_TIMEOUT_MS);
+			// With PROMPT_MAX_UNDRAINED_CHUNKS unread, one more would let claude
+			// read a paste-sized batch, so the wait becomes the long one.
+			const holdForStall = undrained >= PROMPT_MAX_UNDRAINED_CHUNKS && !stallWaitSpent;
+			const painted = await this.waitForPaint(
+				holdForStall ? PROMPT_STALL_DRAIN_TIMEOUT_MS : PROMPT_CHUNK_DRAIN_TIMEOUT_MS
+			);
 			if (this.exited) return;
+			if (painted) undrained = 0;
+			else if (holdForStall) stallWaitSpent = true;
 			await new Promise<void>((resolve) => setTimeout(resolve, PROMPT_CHUNK_INTERVAL_MS));
 			if (this.exited) return;
 		}
@@ -614,8 +929,252 @@ export class TuiDriver extends EventEmitter {
 			}
 		};
 		for (let tap = 0; tap <= SUBMIT_ENTER_RETRIES; tap += 1) {
-			setTimeout(sendEnter, SEND_ENTER_DELAY_MS + tap * SUBMIT_ENTER_RETRY_INTERVAL_MS);
+			this.submitTapTimers.push(
+				setTimeout(sendEnter, SEND_ENTER_DELAY_MS + tap * SUBMIT_ENTER_RETRY_INTERVAL_MS)
+			);
 		}
+	}
+
+	/**
+	 * Cancel send()'s submit taps that have not fired yet. The run-mode flow calls
+	 * this the moment the turn is proven to have started (its first transcript
+	 * entry), and inject() calls it before typing.
+	 *
+	 * The taps are harmless only while the composer is empty, and steering is
+	 * exactly what makes it not empty: the steer gate opens on the first transcript
+	 * entry, which on a warm TUI lands about a second in, while the taps run out to
+	 * ~3s. A stray tap landing between two of a steer's paced chunks submits the
+	 * first half on its own and leaves the rest in the editor.
+	 */
+	cancelSubmitRetries(): void {
+		for (const timer of this.submitTapTimers) clearTimeout(timer);
+		this.submitTapTimers = [];
+	}
+
+	/**
+	 * Type `text` into a turn that is ALREADY RUNNING and submit it, so claude can
+	 * fold it into the loop in flight (chat steering). Resolves with whether the
+	 * text was submitted, and why not when it was not.
+	 *
+	 * This is deliberately NOT `send()`, and the three differences are each a
+	 * hazard that `send()`'s behaviour would turn into a bug here:
+	 *
+	 * 1. NO `waitForQuietScreen()`. It waits for PROMPT_SETTLE_QUIET_MS of silence,
+	 *    and mid-response the screen is never quiet - so it would burn the whole
+	 *    PROMPT_SETTLE_MAX_MS budget and then type anyway. The settle exists to
+	 *    dodge claude discarding input while its UI mounts, which is a STARTUP
+	 *    problem; a turn that is streaming has long since mounted.
+	 *
+	 * 2. Exactly ONE Enter, never SUBMIT_ENTER_RETRIES. Extra taps are harmless on
+	 *    a cold start because they land on an empty input, and dangerous here
+	 *    because a dialog may be on screen: one Enter on a live permission prompt
+	 *    selected "1. Yes" and wrote the file. The retry burst exists to beat a
+	 *    settling editor at startup, which cannot be the situation mid-turn.
+	 *
+	 * 3. The screen is CHECKED, twice. Before typing, the input editor must be
+	 *    drawn (`editorIsAcceptingInput`); after typing, on one fresh read, the
+	 *    editor must STILL be drawn and the text must be visible inside it
+	 *    (`editorShowsTypedText`) before any Enter is sent. Typing alone is inert -
+	 *    measured: a live permission dialog fed "option 2 or 3 would be wrong, use
+	 *    1" did not move its selector and wrote nothing - so typing first and
+	 *    deciding afterwards is safe, and it catches a dialog that appeared in the
+	 *    gap between the gate and the keystrokes.
+	 *
+	 * The paced chunking IS kept. It is not about startup: a macOS PTY holds 1,022
+	 * unread input bytes and claude discards what is queued at a flush, so a
+	 * multi-KB write loses whole queues whenever it happens. See
+	 * PROMPT_CHUNK_MAX_BYTES.
+	 *
+	 * Requires `captureScreen` - without the raw stream there is no grid to check
+	 * and the honest answer is to refuse rather than type blind.
+	 *
+	 * Injections are SERIALIZED. Two steers arriving together (two quick Steer
+	 * clicks) were otherwise typed into the same editor before either Enter, and
+	 * claude received one merged message - measured live, and longer texts are
+	 * typed in paced chunks, so they could interleave mid-sentence. Each one waits
+	 * for the previous to submit and the composer to repaint empty.
+	 */
+	inject(text: string): Promise<InjectOutcome> {
+		this.injectionsInFlight += 1;
+		const run = this.injectQueue.then(() => this.injectNow(text));
+		this.injectQueue = run
+			.then(
+				async (outcome) => {
+					if (!outcome.submitted || this.exited || this.shuttingDown) return;
+					await this.waitForPaint(PROMPT_CHUNK_DRAIN_TIMEOUT_MS);
+					await new Promise<void>((resolve) => setTimeout(resolve, INJECT_ECHO_SETTLE_MS));
+				},
+				() => undefined
+			)
+			.then(() => {
+				this.injectionsInFlight -= 1;
+			});
+		return run;
+	}
+
+	/**
+	 * The run is ending. From here no injection starts, and one in flight stops at
+	 * its next checkpoint without pressing Enter. quit() calls this itself; the
+	 * run-mode flow calls it earlier, the moment it decides to finalize, so a steer
+	 * cannot be typed into a turn whose result is already being written.
+	 */
+	beginShutdown(): void {
+		this.shuttingDown = true;
+	}
+
+	/** Resolves once every queued or in-flight injection has finished. */
+	injectionsSettled(): Promise<void> {
+		return this.injectQueue;
+	}
+
+	private async injectNow(text: string): Promise<InjectOutcome> {
+		if (!this.ptyProcess) {
+			throw new Error('TuiDriver.inject() called before start()');
+		}
+		if (this.exited) return { submitted: false, refusal: 'tui-exited' };
+		if (this.shuttingDown) return this.shutdownRefusal();
+		if (!this.options.captureScreen) {
+			return {
+				submitted: false,
+				refusal: 'editor-unavailable',
+				detail: 'the screen is not being captured, so the editor state cannot be verified',
+			};
+		}
+
+		// An earlier steer that was refused after typing leaves its text in the
+		// editor. Typing behind it would submit both as one message, so clear it
+		// first, and refuse rather than guess if the screen says it is still there.
+		if (this.unsubmittedInjection !== null && !(await this.clearUnsubmittedInjection())) {
+			return {
+				submitted: false,
+				refusal: 'editor-unavailable',
+				detail: 'text from an earlier steer is still in the editor and could not be cleared',
+			};
+		}
+
+		const gate = this.readScreen();
+		if (!editorIsAcceptingInput(gate)) return this.editorRefusal(gate);
+
+		const typed = normalizeInjectedText(text);
+		if (typed.replace(/\s+/g, '').length === 0) {
+			// Nothing printable survived normalization (a steer of only control
+			// characters or whitespace). Pressing Enter on it would report a delivery
+			// of nothing, and the empty text would then match any transcript row.
+			return {
+				submitted: false,
+				refusal: 'echo-missing',
+				detail: 'the message has no printable text once control characters are removed',
+			};
+		}
+
+		// The turn is running (that is what made it steerable), so a submit tap
+		// send() still has pending can only land in the middle of this steer.
+		this.cancelSubmitRetries();
+
+		const chunks = chunkPromptForPty(typed);
+		for (let i = 0; i < chunks.length; i += 1) {
+			try {
+				this.ptyProcess.write(chunks[i]);
+			} catch {
+				return { submitted: false, refusal: 'tui-exited' };
+			}
+			this.unsubmittedInjection = typed;
+			if (i === chunks.length - 1) break;
+			await this.waitForPaint(PROMPT_CHUNK_DRAIN_TIMEOUT_MS);
+			if (this.exited) return { submitted: false, refusal: 'tui-exited' };
+			await new Promise<void>((resolve) => setTimeout(resolve, PROMPT_CHUNK_INTERVAL_MS));
+			if (this.exited) return { submitted: false, refusal: 'tui-exited' };
+			if (this.shuttingDown) return this.shutdownRefusal();
+		}
+
+		// Let the composer repaint before reading it back. A turn in flight paints
+		// constantly, so waitForPaint alone can return on the SPINNER rather than on
+		// our keystrokes; the fixed settle after it is what makes the echo check
+		// about the text we typed.
+		await this.waitForPaint(PROMPT_CHUNK_DRAIN_TIMEOUT_MS);
+		await new Promise<void>((resolve) => setTimeout(resolve, INJECT_ECHO_SETTLE_MS));
+		if (this.exited) return { submitted: false, refusal: 'tui-exited' };
+		if (this.shuttingDown) return this.shutdownRefusal();
+
+		// The pre-Enter check, on ONE fresh read: the editor must STILL own the
+		// keyboard, and our text must be visible INSIDE it. Both, because typing
+		// takes time and the screen can change under it: a permission dialog that
+		// opened mid-type replaces the editor box, and the Enter below would then
+		// select its highlighted "1. Yes". The echo half is scoped to the editor
+		// rows for the same reason - a short steer is usually somewhere in the
+		// transcript already, which a whole-screen search would take as proof.
+		//
+		// Deliberately no cleanup keystroke on refusal. Ctrl+U / Escape would be a
+		// guess at this point, and Escape mid-turn INTERRUPTS the turn - the one
+		// outcome worse than a stray draft. The caller still owns the message.
+		const beforeEnter = this.readScreen();
+		if (!editorIsAcceptingInput(beforeEnter)) return this.editorRefusal(beforeEnter);
+		if (!editorShowsTypedText(beforeEnter, typed)) {
+			return {
+				submitted: false,
+				refusal: 'echo-missing',
+				detail: 'the text never appeared in the editor, so it was not submitted',
+			};
+		}
+
+		try {
+			this.ptyProcess.write('\r');
+		} catch {
+			return { submitted: false, refusal: 'tui-exited' };
+		}
+		this.unsubmittedInjection = null;
+		return { submitted: true, typed };
+	}
+
+	private editorRefusal(screen: string): InjectOutcome {
+		const dialog = describeBlockingDialog(screen);
+		return dialog
+			? { submitted: false, refusal: 'blocking-dialog', detail: dialog }
+			: {
+					submitted: false,
+					refusal: 'editor-unavailable',
+					detail: 'the input editor is not on screen',
+				};
+	}
+
+	private shutdownRefusal(): InjectOutcome {
+		return {
+			submitted: false,
+			refusal: 'not-running',
+			detail: 'the turn is ending, so the message was not submitted',
+		};
+	}
+
+	/**
+	 * The screen as a terminal would show it, replayed from the FULL captured
+	 * stream.
+	 *
+	 * Replaying a tail is not an option and the measurement is unambiguous: for an
+	 * 18,955-byte turn, the editor box was found in the full stream and in NO tail
+	 * slice, including the last 16 KB. claude's renderer is differential - it draws
+	 * the box once at startup and afterwards patches only the cells that change -
+	 * so standing content exists nowhere in a recent window. This is also why the
+	 * capture cannot be cleared between reads (see getScreenCapture).
+	 */
+	private readScreen(): string {
+		return replayTerminalScreen(this.getScreenCapture());
+	}
+
+	/**
+	 * Text to check for a blocking dialog, usable on EVERY run rather than only on
+	 * a steering one.
+	 *
+	 * `describeBlockingDialog` matches dialog wording, not layout, so unlike
+	 * `editorIsAcceptingInput` it does not need a replayed grid and can read the
+	 * ANSI-stripped rolling buffer when no raw capture exists. That buffer is an
+	 * accumulator, so a dialog dismissed long ago still matches - which
+	 * OVER-detects, and that is the direction to err in for the one caller that
+	 * needs this (quit(), where a miss approves something and a false alarm costs a
+	 * graceful exit nobody was relying on). Never use it to decide that typing is
+	 * SAFE; only that it is not.
+	 */
+	private dialogScreen(): string {
+		return this.options.captureScreen ? this.readScreen() : this.rollingBuffer;
 	}
 
 	// Re-press Enter only (never re-type the prompt body). send()'s burst of
@@ -644,13 +1203,48 @@ export class TuiDriver extends EventEmitter {
 		return this.rollingBuffer.slice(-maxBytes);
 	}
 
+	// The startup screen replayed onto a grid while claude has not reached its
+	// input prompt, else the screen getLiveScreen() reads. The grid keeps the
+	// spaces and rows the ANSI-stripped buffer loses.
+	private startupScreen(): string {
+		return !this.readyEmitted && this.startupCapture.length > 0
+			? replayTerminalScreen(this.startupCapture)
+			: this.dialogScreen();
+	}
+
+	/**
+	 * The last screen as a person reads it, for a failure report that leaves the
+	 * process: its final rows, blank runs collapsed. Startup failures (the ones
+	 * a dialog causes) get the replayed grid, so a dialog reads as it was drawn.
+	 */
+	getFailureScreen(): string {
+		const rows: string[] = [];
+		for (const row of this.startupScreen().split('\n')) {
+			const trimmed = row.trimEnd();
+			if (trimmed === '' && (rows.length === 0 || rows[rows.length - 1] === '')) continue;
+			rows.push(trimmed);
+		}
+		while (rows.length > 0 && rows[rows.length - 1] === '') rows.pop();
+		return rows.slice(-FAILURE_SCREEN_MAX_ROWS).join('\n');
+	}
+
+	// The screen as it reads now, for the idle watchdog's token-counter sample
+	// (see stream-progress.ts). The replayed grid when the raw stream is captured,
+	// because claude repaints its spinner differentially and the stripped bytes of
+	// a later frame can hold only the digits that changed. Without a capture the
+	// rolling buffer is the best available reading: a stale count there only means
+	// no progress is seen, which is the watchdog's old behavior.
+	getLiveScreen(): string {
+		return this.dialogScreen();
+	}
+
 	// Full raw PTY stream captured since start(). Empty unless options.captureScreen
 	// was set. statusMode parses the /usage panel from this so cursor-addressed
 	// (newline-free) panels are not lost to the `\n`-delimited 'line' stream.
 	//
 	// Deliberately an ACCUMULATOR with no reset, and statusMode's /usage retry
 	// depends on that. A re-sent /usage appends a second panel rather than
-	// replacing the first, and parseUsage anchors on the LAST `Current session`
+	// replacing the first, and parseUsage anchors on the LAST opening section
 	// header (see sliceToFinalPanel), so the newest panel is what gets read.
 	// Clearing between attempts would look tidier and would break the case where
 	// claude repaints differentially - only the changed cells arrive, carrying no
@@ -660,12 +1254,59 @@ export class TuiDriver extends EventEmitter {
 		return this.screenCapture;
 	}
 
-	async quit(): Promise<void> {
+	// `discardTypedInput`: the caller knows the typed prompt was never submitted.
+	// `/quit` would append to it in the editor and the Enter would send
+	// "<prompt>/quit" to the model, so the TUI is terminated instead.
+	async quit(options: { discardTypedInput?: boolean } = {}): Promise<void> {
 		if (!this.ptyProcess || this.exited) return;
-		try {
-			this.ptyProcess.write('/quit\r');
-		} catch {
-			// PTY may already be tearing down - fall through to the grace timer.
+		// An injection still typing must stop BEFORE `/quit` is typed, or the two
+		// share one composer and claude receives "<half a steer>/quit" as a message.
+		// beginShutdown() makes it bail at its next checkpoint, so the wait is short;
+		// it is capped anyway, because a quit that never happens is worse.
+		this.beginShutdown();
+		if (this.injectionsInFlight > 0) {
+			await this.waitForInjectionsToSettle(QUIT_GRACE_MS);
+			if (this.exited) return;
+		}
+		// `/quit\r` is only safe when the input editor owns the keyboard. With a
+		// permission dialog on screen the text is inert but the Enter CONFIRMS the
+		// highlighted option, which is "1. Yes" - so the way out of a turn grants the
+		// action the user never approved.
+		//
+		// Measured: a run parked on "Do you want to create probe-steer-perm.txt?" hit
+		// its idle timeout at 301s; the file's mtime and the tool_result row both land
+		// at the timeout instant, five minutes after the Write was requested and with
+		// nobody having answered. The timeout path is the WORST place for this,
+		// because it is the likeliest to have a dialog up - maestro-p's own timeout
+		// message already says "likely parked on a permission prompt".
+		//
+		// So skip the graceful quit and let the SIGTERM below do it. Biased on
+		// purpose: a false positive costs a graceful `/quit` we were abandoning the
+		// turn without anyway, while a false negative approves a filesystem write, a
+		// command, or a push.
+		let skipQuit =
+			this.dialogBlockingQuit() || (options.discardTypedInput === true && this.inputTyped);
+		if (!skipQuit && this.unsubmittedInjection !== null) {
+			// An injection was cut off (by this shutdown, or refused before its Enter)
+			// and its text is still in the composer, where `/quit` would be appended to
+			// it and submitted as one message. Clear it first; if it will not clear,
+			// terminate instead - the same trade as the dialog case. Clearing takes a
+			// repaint, so the dialog check is made again on the screen after it.
+			if (!(await this.clearUnsubmittedInjection())) {
+				process.stderr.write(
+					'maestro-p: not sending /quit - an unsent steer is still in the composer. Terminating the TUI instead.\n'
+				);
+				skipQuit = true;
+			} else {
+				skipQuit = this.exited || this.dialogBlockingQuit();
+			}
+		}
+		if (!skipQuit) {
+			try {
+				this.ptyProcess.write('/quit\r');
+			} catch {
+				// PTY may already be tearing down - fall through to the grace timer.
+			}
 		}
 		await new Promise<void>((resolve) => {
 			if (this.exited) {
@@ -673,16 +1314,21 @@ export class TuiDriver extends EventEmitter {
 				return;
 			}
 			let settled = false;
+			let timer: NodeJS.Timeout;
 			const onExit = () => {
 				if (settled) return;
 				settled = true;
 				clearTimeout(timer);
 				resolve();
 			};
-			const timer = setTimeout(() => {
+			const giveUp = () => {
 				if (settled) return;
 				settled = true;
 				this.off('exit', onExit);
+				resolve();
+			};
+			timer = setTimeout(() => {
+				if (settled) return;
 				try {
 					// killPty, not ptyProcess.kill('SIGTERM'): node-pty's Windows
 					// backend throws for ANY signal, and it throws from a deferred
@@ -690,11 +1336,70 @@ export class TuiDriver extends EventEmitter {
 					if (this.ptyProcess) killPty(this.ptyProcess, 'SIGTERM');
 				} catch {
 					// PTY may already be gone; nothing to escalate against.
+					giveUp();
+					return;
 				}
-				resolve();
+				if (this.exited) {
+					onExit();
+					return;
+				}
+				// Wait for the exit SIGTERM causes, so claude's last rows are on disk
+				// before the caller reports and exits (see QUIT_TERM_GRACE_MS).
+				timer = setTimeout(giveUp, QUIT_TERM_GRACE_MS);
 			}, QUIT_GRACE_MS);
 			this.once('exit', onExit);
 		});
+	}
+
+	/** True (and says why on stderr) when a dialog on screen makes `/quit\r` unsafe. */
+	private dialogBlockingQuit(): boolean {
+		const dialog = describeBlockingDialog(this.dialogScreen());
+		if (!dialog) return false;
+		process.stderr.write(
+			`maestro-p: not sending /quit - ${dialog} is on screen and its Enter would accept it. Terminating the TUI instead.\n`
+		);
+		return true;
+	}
+
+	private async waitForInjectionsToSettle(maxMs: number): Promise<void> {
+		let timer: ReturnType<typeof setTimeout> | null = null;
+		await Promise.race([
+			this.injectQueue,
+			new Promise<void>((resolve) => {
+				timer = setTimeout(resolve, maxMs);
+			}),
+		]);
+		if (timer) clearTimeout(timer);
+	}
+
+	/**
+	 * Empty a composer an aborted injection left text in. Resolves true when the
+	 * composer is (now) free of our text, false when it still shows it - in which
+	 * case quit() must not type `/quit`.
+	 *
+	 * Ctrl+U clears the current line; it is sent generously (twice per logical
+	 * line, so a press that only joins a line onto the one above is covered) since
+	 * a surplus press on an empty composer does nothing. Whether it worked is then
+	 * READ OFF THE SCREEN rather than assumed: an injection only ever types with
+	 * the raw capture on, so the grid is always there to check.
+	 */
+	private async clearUnsubmittedInjection(): Promise<boolean> {
+		const leftover = this.unsubmittedInjection;
+		if (leftover === null) return true;
+		const presses = leftover.split('\n').length * 2;
+		try {
+			this.ptyProcess?.write(CLEAR_LINE_KEY.repeat(presses));
+		} catch {
+			return false;
+		}
+		await this.waitForPaint(PROMPT_CHUNK_DRAIN_TIMEOUT_MS);
+		await new Promise<void>((resolve) => setTimeout(resolve, INJECT_ECHO_SETTLE_MS));
+		if (this.exited) return false;
+		if (this.options.captureScreen && editorShowsTypedText(this.readScreen(), leftover)) {
+			return false;
+		}
+		this.unsubmittedInjection = null;
+		return true;
 	}
 
 	// SIGTERM lets claude shut down its MCP servers; SIGKILL is the hard stop.
@@ -719,6 +1424,15 @@ export class TuiDriver extends EventEmitter {
 		// holds the panel content. Run mode leaves captureScreen unset.
 		if (this.options.captureScreen) {
 			this.screenCapture += data;
+			if (this.screenCapture.length > SCREEN_CAPTURE_CAP) {
+				this.screenCapture = this.screenCapture.slice(-SCREEN_CAPTURE_TRIM_TO);
+			}
+		}
+		if (!this.readyEmitted) {
+			this.startupCapture += data;
+			if (this.startupCapture.length > STARTUP_CAPTURE_CAP) {
+				this.startupCapture = this.startupCapture.slice(-STARTUP_CAPTURE_CAP);
+			}
 		}
 		const stripped = stripAnsiCodes(data);
 		if (stripped.length === 0) return;
@@ -735,8 +1449,8 @@ export class TuiDriver extends EventEmitter {
 			this.emit('api-billing');
 		}
 		// Trust-prompt auto-accept is a fast-path optimization: when the
-		// current wording matches, we send Enter immediately rather than
-		// waiting up to READY_TAP_INTERVAL_MS for the periodic tap. The
+		// current wording matches, we steer the selector to "Yes" and confirm
+		// rather than waiting up to READY_TAP_INTERVAL_MS for the periodic tap. The
 		// blind-tap loop in start() is the actual contract - this regex
 		// can go stale the moment Anthropic rewords the prompt.
 		// Bypass-permissions gate first: it needs Down+Enter, not the blind Enter
@@ -748,28 +1462,18 @@ export class TuiDriver extends EventEmitter {
 			this.observeTrustSelection(stripped);
 		} else if (!this.trustHandled && TRUST_PROMPT_REGEX.test(this.rollingBuffer)) {
 			this.trustHandled = true;
-			if (this.options.acceptWorkspaceTrust) {
-				this.trustSelection = {
-					text: '',
-					downs: 0,
-					awaitingRepaint: false,
-					repaintTimer: null,
-					confirmTimer: null,
-					confirmed: false,
-				};
-				this.observeTrustSelection(this.rollingBuffer);
-			} else {
-				this.tryUnblockTap();
-				this.emit('trust-accepted');
-			}
+			this.beginTrustSelection('workspace');
+		} else if (
+			!this.readyEmitted &&
+			!this.trustRefused &&
+			(this.addDirPromptOpen || ADD_DIR_PROMPT_REGEX.test(this.rollingBuffer))
+		) {
+			// Startup only: after `ready` the screen carries the conversation, which
+			// can quote the dialog's wording. A resumed conversation is on the startup
+			// screen too, which answerAddDirPrompt tells apart from the dialog.
+			this.answerAddDirPrompt();
 		}
-		// While the trust dialog is still being answered, its `❯` selector is not
-		// the input prompt.
-		if (!this.readyEmitted && !this.isSelectingTrust() && READY_REGEX.test(this.rollingBuffer)) {
-			this.readyEmitted = true;
-			this.clearReadyTimers();
-			this.emit('ready');
-		}
+		this.maybeEmitReady();
 
 		this.lineBuffer += stripped;
 		let nlIndex = this.lineBuffer.indexOf('\n');
@@ -785,6 +1489,25 @@ export class TuiDriver extends EventEmitter {
 		}
 	}
 
+	// While a trust dialog is still being answered, its `❯` selector is not the
+	// input prompt. Nor is it once the dialog is parked on "No, exit".
+	private maybeEmitReady(): void {
+		if (
+			this.readyEmitted ||
+			this.trustRefused ||
+			this.addDirPromptOpen ||
+			this.isSelectingTrust() ||
+			!READY_REGEX.test(this.rollingBuffer) ||
+			this.blockRefusingDialog(true)
+		) {
+			return;
+		}
+		this.readyEmitted = true;
+		this.startupCapture = '';
+		this.clearReadyTimers();
+		this.emit('ready');
+	}
+
 	private handleExit(exitCode: number): void {
 		if (this.exited) return;
 		this.exited = true;
@@ -793,6 +1516,7 @@ export class TuiDriver extends EventEmitter {
 		this.notifyPaint();
 		this.clearReadyTimers();
 		this.clearTrustSelectionTimers();
+		this.cancelSubmitRetries();
 		// Flush any trailing partial line so consumers (notably the /usage
 		// panel parser in --status mode) don't lose the last row.
 		if (this.lineBuffer.length > 0) {

@@ -2,9 +2,10 @@
 // Maestro CLI
 // Command-line interface for Maestro
 
-import { Command } from 'commander';
+import { Command, InvalidArgumentError, Option } from 'commander';
 import { asThinkingMode, type ThinkingMode } from '../shared/types';
-import { parseCliBool, isInheritValue } from './utils/parse';
+import { BROWSER_VIEWPORT_PRESETS } from '../shared/browserViewport';
+import { parseCliBool, parseCliPort, parseCliSeconds, isInheritValue } from './utils/parse';
 import { listGroups } from './commands/list-groups';
 import { listAgents } from './commands/list-agents';
 import { listPlaybooks } from './commands/list-playbooks';
@@ -14,7 +15,17 @@ import { cleanPlaybooks } from './commands/clean-playbooks';
 import { send } from './commands/send';
 import { dispatch } from './commands/dispatch';
 import { ask } from './commands/ask';
-import { queueList, queueRemove } from './commands/queue';
+import {
+	queueHold,
+	queueList,
+	queueEdit,
+	queueMerge,
+	queueMove,
+	queueRemove,
+	queueResume,
+	queueSendNow,
+	queueSteer,
+} from './commands/queue';
 import {
 	snoozeDismiss,
 	snoozeHistory,
@@ -23,24 +34,50 @@ import {
 	snoozeTabCommand,
 	snoozeWake,
 } from './commands/snooze';
+import { windowList, windowMoveAgent, windowMoveGroup } from './commands/window';
+import {
+	throughputGaugeFlagChoices,
+	throughputGaugeHide,
+	throughputGaugeResetPeak,
+	throughputGaugeSet,
+	throughputGaugeShow,
+	throughputGaugeStatus,
+	throughputGaugeToggle,
+} from './commands/throughput-gauge';
 import { sessionList, sessionShow } from './commands/session';
+import { journey } from './commands/journey';
+import { timeline, timelineShow } from './commands/timeline';
 import { listSessions } from './commands/list-sessions';
 import { openFile } from './commands/open-file';
 import { imageList, imageSave } from './commands/image';
 import { openGraph } from './commands/open-graph';
-import { openBrowser, closeBrowser } from './commands/open-browser';
+import {
+	openBrowser,
+	closeBrowser,
+	browserPick,
+	browserPicks,
+	browserViewport,
+} from './commands/open-browser';
 import { openModal } from './commands/open-modal';
 import { openTerminal } from './commands/open-terminal';
 import { refreshFiles } from './commands/refresh-files';
+import { filesRoot } from './commands/files-root';
 import { refreshAutoRun } from './commands/refresh-auto-run';
 import { status } from './commands/status';
 import { version } from './commands/version';
+import { installCommand } from './commands/install-command';
 import {
 	groupChatList,
 	groupChatSend,
 	groupChatStart,
+	groupChatSteer,
+	groupChatEdit,
 	groupChatStatus,
 	groupChatStop,
+	groupChatArchive,
+	groupChatAdd,
+	groupChatWorkflow,
+	groupChatUnread,
 } from './commands/group-chat';
 import { doctor } from './commands/doctor';
 import { completions } from './commands/completions';
@@ -51,6 +88,7 @@ import { cueList } from './commands/cue-list';
 import { cueEnable, cueDisable, cueActivity } from './commands/cue-control';
 import { marketplaceList, marketplaceShow, marketplaceImport } from './commands/marketplace';
 import { cueSchedule } from './commands/cue-schedule';
+import { cueModel } from './commands/cue-model';
 import {
 	cuePipelineAdd,
 	cuePipelineExport,
@@ -59,7 +97,38 @@ import {
 	cuePipelineRemove,
 	cuePipelineReplace,
 } from './commands/cue-pipeline';
-import { createAgent } from './commands/create-agent';
+import {
+	cueEngineStart,
+	cueEngineCheck,
+	cueEngineStop,
+	cueEngineStatus,
+	cueEngineInspect,
+} from './commands/cue-engine';
+import { bundleExport, bundleImport, bundleInspect, bundleValidate } from './commands/bundle';
+import { hostEndpoint, hostStart, hostStatus, hostStop } from './commands/host';
+import {
+	remoteHostInstall,
+	remoteHostStart,
+	remoteHostStatus,
+	remoteHostStop,
+	remoteHostUninstall,
+} from './commands/remote-host';
+import { lift } from './commands/lift';
+import { unlift, unliftAll } from './commands/unlift';
+import { ExitCode } from './exit-codes';
+import {
+	federationAdd,
+	federationAgents,
+	federationAuto,
+	federationAutoRun,
+	federationConflicts,
+	federationPeers,
+	federationReconnect,
+	federationResolve,
+} from './commands/federation';
+import { createAgent, CREATE_AGENT_TYPES } from './commands/create-agent';
+import { duplicateAgent } from './commands/duplicate-agent';
+import { liveStatus, liveOn, liveOff, liveTunnel } from './commands/live';
 import { createGroup } from './commands/create-group';
 import { removeGroup } from './commands/remove-group';
 import { createWorktree } from './commands/create-worktree';
@@ -72,17 +141,22 @@ import {
 import { removeAgent } from './commands/remove-agent';
 import { updateAgent } from './commands/update-agent';
 import { listSshRemotes } from './commands/list-ssh-remotes';
+import { listModels } from './commands/list-models';
+import { rollback } from './commands/rollback';
 import { listTerminals } from './commands/list-terminals';
 import { sendTerminal } from './commands/send-terminal';
 import { readTerminal, DEFAULT_TAIL_LINES } from './commands/read-terminal';
 import { createSshRemote } from './commands/create-ssh-remote';
 import { removeSshRemote } from './commands/remove-ssh-remote';
 import { testSshRemote } from './commands/test-ssh-remote';
+import { sshRemoteStatus } from './commands/ssh-remote-status';
+import { logs } from './commands/logs';
+import { claudeCanary } from './commands/claude-canary';
 import { updateSshRemote } from './commands/update-ssh-remote';
 import { directorNotesHistory } from './commands/director-notes-history';
 import { directorNotesSynopsis } from './commands/director-notes-synopsis';
 import { settingsList } from './commands/settings-list';
-import { settingsGet } from './commands/settings-get';
+import { settingsGet, settingsMediaStatus } from './commands/settings-get';
 import { settingsSet } from './commands/settings-set';
 import {
 	displayFont,
@@ -92,6 +166,7 @@ import {
 	displayPreset,
 	displayZoom,
 } from './commands/display-font';
+import { displayHeading } from './commands/display-heading';
 import { settingsReset } from './commands/settings-reset';
 import {
 	settingsAgentList,
@@ -103,7 +178,35 @@ import { promptsGet, promptsList } from './commands/prompts-get';
 import { gistCreate } from './commands/gist';
 import { notifyToast } from './commands/notify-toast';
 import { notifyFlash } from './commands/notify-flash';
+import { notificationInbox } from './commands/notification-inbox';
 import { profilingStart, profilingStop, profilingStatus } from './commands/profiling';
+import { quickChat } from './commands/quick-chat';
+import { maestroRun } from './commands/maestro-run';
+import {
+	dataviewEval,
+	dataviewIndexRebuild,
+	dataviewTrust,
+	dataviewTrusted,
+	dataviewUntrust,
+	dataviewIndexStatus,
+	dataviewQuery,
+} from './commands/dataview';
+import {
+	sqliteBlob,
+	sqliteCount,
+	sqliteDelete,
+	sqliteHistory,
+	sqliteLog,
+	sqliteInfo,
+	sqliteInsert,
+	sqliteQuery,
+	sqliteRows,
+	sqliteSchema,
+	sqliteSet,
+	sqliteTables,
+	sqliteTransaction,
+	sqliteUndo,
+} from './commands/sqlite';
 import { cadenzaOpen, cadenzaUpdate, cadenzaClose } from './commands/cadenza';
 import {
 	movementBegin,
@@ -121,12 +224,25 @@ import { supportPackage } from './commands/support-package';
 import {
 	feedbackAccounts,
 	feedbackAuth,
+	feedbackDiagnose,
 	feedbackLogin,
 	feedbackSearch,
 	feedbackSubmit,
 	feedbackSubscribe,
 } from './commands/feedback';
-import { stats, statsQuery } from './commands/stats';
+import {
+	stats,
+	statsActivity,
+	statsAgents,
+	statsCue,
+	statsDelegation,
+	statsExport,
+	statsIndexing,
+	statsPlanUsage,
+	statsQuery,
+	statsTokens,
+	statsProjectTokens,
+} from './commands/stats';
 import { renameAgent } from './commands/rename-agent';
 import { renameGroup } from './commands/rename-group';
 import { updateGroup } from './commands/update-group';
@@ -139,8 +255,30 @@ import {
 	autoRunStatus,
 	autoRunFolder,
 } from './commands/auto-run-control';
+import {
+	steerAutoRunCancel,
+	steerAutoRunDismiss,
+	steerAutoRunList,
+	steerAutoRunSend,
+} from './commands/steer-auto-run';
+import {
+	diffReviewAdd,
+	diffReviewClear,
+	diffReviewEdit,
+	diffReviewList,
+	diffReviewRemove,
+	diffReviewSend,
+	fileReviewAdd,
+	fileReviewClear,
+	fileReviewEdit,
+	fileReviewList,
+	fileReviewRemove,
+	fileReviewSend,
+} from './commands/diff-review';
+import { promptLinkCreate, promptLinkList, promptLinkRevoke } from './commands/prompt-link';
 import { removePlaybook } from './commands/remove-playbook';
 import { focusAgent, switchMode } from './commands/agent-control';
+import { interrupt } from './commands/interrupt';
 import {
 	tabNew,
 	tabClose,
@@ -155,30 +293,87 @@ import {
 	tabEffort,
 	tabEnterToSend,
 	tabShow,
+	tabClosed,
+	tabReopen,
+	tabPinsList,
+	tabPinsAdd,
+	tabPinsRemove,
+	tabPinsRename,
+	tabPinsShow,
+	tabCompact,
+	tabMerge,
+	tabTransfer,
 } from './commands/tab';
 import { setBookmark } from './commands/bookmark';
 import { setTheme } from './commands/set-theme';
 import { gloss } from './commands/gloss';
 import { themeShow, themeExport, themeImport, themeSet } from './commands/theme';
 import { encoreList, encoreSet } from './commands/encore';
+import {
+	computerHistoryApps,
+	computerHistoryClear,
+	computerHistoryConfig,
+	computerHistoryDigests,
+	computerHistoryEnableAccessibility,
+	computerHistoryList,
+	computerHistoryPause,
+	computerHistoryQuery,
+	computerHistoryResume,
+	computerHistoryRulesAdd,
+	computerHistoryRulesList,
+	computerHistoryRulesMode,
+	computerHistoryRulesRemove,
+	computerHistoryStatus,
+} from './commands/computer-history';
 import { setVerbosity } from './output/verbosity';
-import { pianolaWatch, pianolaRules, pianolaAddRule, pianolaLog } from './commands/pianola';
+import { pianolaWatchScope } from './commands/pianola-scope-watch';
+import {
+	pianolaWatch,
+	pianolaRules,
+	pianolaAddRule,
+	pianolaLog,
+	pianolaResolveDecision,
+} from './commands/pianola';
+import { pianolaMemory } from './commands/pianola-memory';
 import { pianolaLearn } from './commands/pianola-learn';
 import { pianolaProfile, pianolaSetProfile } from './commands/pianola-profile';
 import {
 	pianolaPlanSet,
+	pianolaPlanRevise,
+	pianolaPlanSkip,
 	pianolaPlanList,
 	pianolaPlanShow,
 	pianolaOrchestrate,
+	pianolaValidate,
 } from './commands/pianola-orchestrate';
+import { pianolaProgramLoop } from './commands/pianola-program-loop';
+import {
+	pianolaProgramApply,
+	pianolaProgramList,
+	pianolaProgramShow,
+	pianolaProgramStatus,
+	pianolaEscalate,
+	pianolaNeedsMe,
+	pianolaResolve,
+	pianolaDismiss,
+	pianolaBrief,
+} from './commands/pianola-portfolio';
 import {
 	pianolaSuperviseWatch,
+	pianolaSuperviseScope,
 	pianolaSuperviseOrchestrate,
+	pianolaSuperviseProgram,
 	pianolaSuperviseList,
 	pianolaSuperviseRemove,
 	pianolaSuperviseSetEnabled,
 } from './commands/pianola-supervise';
-import { pluginInit, pluginValidate, pluginSign, pluginPack } from './commands/plugin';
+import {
+	pluginInit,
+	pluginValidate,
+	pluginSign,
+	pluginPack,
+	pluginRuntime,
+} from './commands/plugin';
 import {
 	agentRunAppendEvent,
 	agentRunList,
@@ -189,8 +384,15 @@ import {
 	campaignShow,
 } from './commands/agent-run';
 import { mcpServe } from './commands/mcp';
+import {
+	allowWhileEncoreOff,
+	encoreCommand,
+	readEncoreFlagsForHelp,
+	requireEncoreForOptions,
+} from './utils/encore-gate';
 import { logger } from '../main/utils/logger';
 
+import { registerLiteCommands } from './commands/lite';
 // Injected at build time by scripts/build-cli.mjs via esbuild `define`.
 // The typeof guard keeps non-esbuild execution paths (ts-node, plain tsc output) from
 // throwing a ReferenceError; in those paths the constant is never substituted.
@@ -205,6 +407,10 @@ logger.routeConsoleToStderr();
 
 const program = new Command();
 
+// A switched-off Encore Feature's verbs are registered hidden (absent from
+// --help, `reference` and `completions`) and refuse to run; see encoreCommand.
+const encoreFlags = readEncoreFlagsForHelp();
+
 program.name('maestro-cli').description('Command-line interface for Maestro').version(cliVersion);
 
 // Global verbosity flags. `--verbose` has no short alias on purpose: several
@@ -214,6 +420,8 @@ program.name('maestro-cli').description('Command-line interface for Maestro').ve
 program
 	.option('-q, --quiet', 'Suppress incidental success output (errors still print)')
 	.option('--verbose', 'Print extra detail where available');
+
+registerLiteCommands(program);
 
 program.hook('preAction', (thisCommand) => {
 	const opts = thisCommand.opts();
@@ -291,6 +499,13 @@ list
 	.command('agents')
 	.description('List all agents')
 	.option('-g, --group <id>', 'Filter by group ID')
+	.option('--peer <name>', "List the agents on one Federation peer (an SSH remote's name)")
+	.option(
+		'--all-peers',
+		'List local agents, then the agents on every SSH remote that runs a Federation host'
+	)
+	.option('--visible-only', 'Only agents whose group is not hidden from the Left Bar')
+	.option('--hidden-only', 'Only agents in a hidden group')
 	.option('--json', 'Output as JSON lines (for scripting)')
 	.action(listAgents);
 
@@ -315,6 +530,16 @@ list
 	.description('List all configured SSH remotes')
 	.option('--json', 'Output as JSON lines (for scripting)')
 	.action(listSshRemotes);
+
+list
+	.command('models <provider>')
+	.description(
+		'List the models a provider offers (e.g. opencode, claude-code), as the model pickers see them'
+	)
+	.option('--refresh', 'Re-run discovery past the cache and update every open model picker')
+	.option('--ssh-remote <id>', 'Discover on this SSH remote instead of this machine')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(listModels);
 
 list
 	.command('terminals')
@@ -439,6 +664,7 @@ clean
 	.command('playbooks')
 	.description('Remove playbooks for deleted sessions')
 	.option('--dry-run', 'Show what would be removed without actually removing')
+	.option('--force', 'Remove even when the agent list is empty')
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(cleanPlaybooks);
 
@@ -447,13 +673,31 @@ clean
 program
 	.command('send <agent-id> <message>')
 	.description('Send a message to an agent and get a JSON response')
-	.option('-s, --session <id>', 'Resume an existing agent session (for multi-turn conversations)')
+	.option(
+		'-s, --session <id>',
+		'Resume a PROVIDER session id (the sessionId a previous send returned, or one from `list sessions`), not a Maestro tab id. Runs headless beside the desktop; to deliver into a live tab use `dispatch --tab <tab-id> --queue`'
+	)
 	.option('-r, --read-only', 'Run in read-only/plan mode (agent cannot modify files)')
 	.option('-t, --tab', 'Open/focus the session tab in Maestro desktop')
+	.option('--require-plugin-tools', 'Fail if a desktop-backed run with plugin tools is unavailable')
+	.option(
+		'--require-tool-receipt <tool-id>',
+		'Require a host-observed delivery receipt from this plugin tool ID'
+	)
 	.option(
 		'--no-system-prompt',
 		'Skip the Maestro system prompt (agent identity, git branch, history path, conductor profile). Default is to include it for parity with the desktop app.'
 	)
+	.option(
+		'--no-history',
+		'Do not write a History entry for this turn (written by default, desktop app running or not)'
+	)
+	.option('--no-synopsis', 'Skip the synopsis turn; the History entry carries the response instead')
+	.option(
+		'--model <id>',
+		'peer:agent only: the model for this one turn, your own choice (the host tab and other conductors keep theirs)'
+	)
+	.option('--effort <level>', 'peer:agent only: the effort for this one turn, your own choice')
 	.action(send);
 
 // Dispatch command - hand a prompt to the desktop and return tab/session ID.
@@ -461,12 +705,20 @@ program
 // callers can address the same tab again without owning a persistent channel.
 program
 	.command('dispatch <agent-id> <message>')
+	.option(
+		'--dispatch-id <uuid>',
+		'For dispatch and --queue: reconcile the same dispatch after an unknown acknowledgment; never generate another send for it'
+	)
 	.description(
-		'Dispatch a prompt to an agent in the Maestro desktop app and return its tab/session ID'
+		'Dispatch a prompt to an agent in the Maestro desktop app and return its tab/session ID. Inside an Auto Run task, a dispatch that names no tab goes to a new hidden tab, and the run waits for it and hands its result to the next turn (autoRunTracked in the reply).'
 	)
 	.option(
 		'--new-tab',
-		'Create a fresh AI tab and deliver the prompt into it. A working agent cannot start a second turn, so the prompt is queued for the new tab and runs when the current turn ends (the response reports queued: true).'
+		'Create a fresh AI tab and deliver the prompt into it. The tab is hidden by default: it is named from the prompt but draws no chip until the user opens it from the completion toast or the delegation pill. It runs now, even while another tab of the agent is working.'
+	)
+	.option(
+		'--visible',
+		'With --new-tab: give the new tab a chip in the tab strip instead of creating it hidden (it still opens in the background unless --focus)'
 	)
 	.option(
 		'--background',
@@ -478,7 +730,7 @@ program
 	)
 	.option(
 		'-f, --force',
-		'Bypass the busy-state guard when writing to a busy tab; requires allowConcurrentSend (cannot be combined with --new-tab, which queues instead)'
+		'Write into a tab that is itself mid-turn (interleaves two answers); requires allowConcurrentSend. An idle tab of a busy agent needs no --force. Cannot be combined with --new-tab.'
 	)
 	.option(
 		'--focus',
@@ -486,16 +738,24 @@ program
 	)
 	.option(
 		'--queue',
-		'If the target tab is busy, queue the prompt into the execution queue (FIFO) instead of rejecting it; an idle target dispatches immediately. Cannot be combined with --new-tab (which already queues when the agent is busy) or --force. Returns the queue position.'
+		'If the target tab is busy, queue the prompt into the execution queue (FIFO) instead of rejecting it; an idle target tab dispatches immediately, even while another tab of the agent is working. Cannot be combined with --new-tab or --force. Returns the queue position.'
 	)
 	.option('--wait', 'Alias for --queue')
+	.option(
+		'--routing <mode>',
+		"How the message's @mentions run, like the composer's routing strip: parallel (both answer, this agent waits for the reply), consult-first (the mentioned agent answers first), handoff (this agent's answer is sent on), or only (just the mentioned agents answer). Overrides what the wording implies. Requires an @mention of another agent in the message; read it back with `queue list`."
+	)
+	.option(
+		'--held',
+		"Queue the prompt PAUSED, even when the agent is idle, like the Send menu's Queue Held. It keeps its place until `queue resume <item-id>`. Implies --queue; returns the item id."
+	)
 	.option(
 		'--notify-on-complete <agent-id>',
 		'Wake this agent with a real turn in its live tab when THIS dispatch finishes. Correlated to the dispatched tab, fires exactly once, and waits for a multi-task Auto Run to finish rather than firing per task. Requires --new-tab or --tab.'
 	)
 	.option(
 		'--callback-tab <id>',
-		'Specific tab of the --notify-on-complete agent to wake (default: its active AI tab)'
+		'Specific tab of the --notify-on-complete agent to wake (default: the calling tab when an agent notifies itself, else a new tab)'
 	)
 	.option(
 		'--callback-prompt <text>',
@@ -503,7 +763,7 @@ program
 	)
 	.option(
 		'--callback-timeout <seconds>',
-		'Give up and fire a timeout callback after this long (default 3600, max 86400)'
+		'Give up and fire a timeout callback after this long (default 3600, max 86400). Inside an Auto Run task it also bounds how long the run waits for this dispatch'
 	)
 	.action(dispatch);
 
@@ -525,13 +785,23 @@ program
 		'--with-context',
 		'Forward your current transcript as context. Off by default: ask sends a self-contained question in a fresh context'
 	)
+	.option(
+		'--btw',
+		"Ask a side question (`/btw`) instead: answered from a throwaway fork of the agent's tab conversation, runs even while that tab is busy, and is never written to it. Claude Code agents only; the answer also shows on that tab's /btw card"
+	)
+	.option(
+		'--tab <tab-id>',
+		'With --btw: the AI tab whose conversation to fork (default: its active tab)'
+	)
 	.option('--timeout <seconds>', 'How long to wait for the answer (default 600, min 10, max 3600)')
 	.option('--json', 'Output the answer as JSON')
 	.action(ask);
 
 // Queue commands - inspect and manage the desktop execution queue populated by
-// `dispatch --queue`. Read-only `list` plus a `remove` verb for scriptable
-// cleanup/debugging. The queue lives authoritatively in the desktop renderer.
+// `dispatch --queue`. Read-only `list`, a `remove` verb for scriptable
+// cleanup/debugging, `hold` / `resume` (the card's Hold / Resume), `merge` (the
+// card's Merge button), and `steer` (the Steer button). The queue lives
+// authoritatively in the desktop renderer.
 const queue = program
 	.command('queue')
 	.description('Inspect and manage the desktop execution queue (from dispatch --queue)');
@@ -550,6 +820,94 @@ queue
 	.description('Remove a queued item by its id (from dispatch --queue output or queue list)')
 	.option('-a, --agent <id>', 'Agent whose queue the item belongs to (required)')
 	.action(queueRemove);
+
+queue
+	.command('hold <item-id>')
+	.description(
+		'Hold a queued item, like the Hold button on its queued card: it keeps its place but does not run until resumed'
+	)
+	.option('-a, --agent <id>', 'Agent whose queue the item belongs to (required)')
+	.action(queueHold);
+
+queue
+	.command('resume <item-id>')
+	.description(
+		'Resume a held queued item, like the Resume button on its queued card: it runs when its turn comes'
+	)
+	.option('-a, --agent <id>', 'Agent whose queue the item belongs to (required)')
+	.action(queueResume);
+
+queue
+	.command('merge <item-id>')
+	.description(
+		"Merge a queued message into the message above it on the same tab, like the Merge button on its queued card: the two are sent as one message, in the upper one's place"
+	)
+	.option('-a, --agent <id>', 'Agent whose queue the item belongs to (required)')
+	.action(queueMerge);
+
+queue
+	.command('edit <item-id>')
+	.description(
+		'Rewrite a queued message in place, like the Edit button on its queued card. It keeps its place, hold, and images. --model / --effort replace its own pair (one left out means the default); with neither it keeps them.'
+	)
+	.option('-a, --agent <id>', 'Agent whose queue the item belongs to (required)')
+	.option('-t, --text <text>', 'The new message text (required)')
+	.option('--model <model>', 'Model the message runs with')
+	.option('--effort <effort>', 'Effort the message runs with')
+	.action(queueEdit);
+
+queue
+	.command('move <item-id>')
+	.description(
+		"Move a queued item to another place, like dragging its queued card. --to counts from 0 (the first item that waits); with --tab it counts only that tab's items, as the tab's queue list draws them."
+	)
+	.option('-a, --agent <id>', 'Agent whose queue the item belongs to (required)')
+	.option('--to <position>', 'Where the item goes, 0 being the first (required)')
+	.option('--tab <tab-id>', "Count positions among this tab's items only")
+	.action(queueMove);
+
+queue
+	.command('send-now <item-id>')
+	.description(
+		"Run a queued item now instead of in its turn, like the Force Send button on its queued card. It never runs over a turn on its own tab; beside another tab's turn it runs in parallel only when Forced Parallel Execution is on."
+	)
+	.option('-a, --agent <id>', 'Agent whose queue the item belongs to (required)')
+	.action(queueSendNow);
+
+queue
+	.command('steer <item-id>')
+	.description(
+		'Steer a queued message into the turn already running on its tab, like the Steer button on the queued card (Claude agents on the interactive token source, or Codex agents on the app-server transport). The item leaves the queue once the agent has it and returns if the agent never takes it.'
+	)
+	.option('-a, --agent <id>', 'Agent whose queue the item belongs to (required)')
+	.action(queueSteer);
+
+// Window commands - the CLI half of the Left Bar's "Move to Window" menus (on an
+// agent and on a group) and the matching Cmd+K commands. Answered by the primary
+// window through the same code path as a click.
+const windowCmd = program
+	.command('window')
+	.description('List Maestro windows, and move agents or whole groups between them');
+
+windowCmd
+	.command('list')
+	.description('List open windows and the agents each one holds')
+	.option('--json', 'Output as JSON')
+	.action(windowList);
+
+windowCmd
+	.command('move-agent <agent-id>')
+	.description('Move an agent (with its worktrees) to another window')
+	.option('--to <window>', '"new", "main", a window number, a window id, or a window name')
+	.option('--json', 'Output as JSON')
+	.action(windowMoveAgent);
+
+windowCmd
+	.command('move-group <group-id>')
+	.description('Move every agent in a group (with subgroups when nesting is on) to another window')
+	.option('--to <window>', '"new", "main", a window number, a window id, or a window name')
+	.option('--json', 'Output as JSON')
+	.action(windowMoveGroup);
 
 // Snooze commands - the CLI half of the Snooze dialog (Opt+Cmd+S), the Snoozed
 // Tabs list, and its history log. `<when>` takes the same expressions the dialog
@@ -624,6 +982,62 @@ program
 	.option('--json', 'Output as JSON')
 	.action(snoozeWake);
 
+// Throughput Gauge commands - the CLI half of the floating tokens/sec gauge (an
+// Encore Feature): show and hide, the gear's five settings, Reset peak, and a
+// status read. Every verb answers with the gauge's status after it ran.
+const throughputGauge = encoreCommand(
+	program,
+	'throughput-gauge',
+	'throughputGauge',
+	encoreFlags
+).description('Show, hide, configure, or read the Throughput Gauge (tokens per second)');
+
+const gaugeFlagHelp = (label: string, field: Parameters<typeof throughputGaugeFlagChoices>[0]) =>
+	`${label}: ${throughputGaugeFlagChoices(field).join(' | ')}`;
+
+throughputGauge
+	.command('show')
+	.description('Put the gauge on screen (does not move focus)')
+	.option('--json', 'Output the gauge status as JSON')
+	.action(throughputGaugeShow);
+
+throughputGauge
+	.command('hide')
+	.description('Take the gauge off screen')
+	.option('--json', 'Output the gauge status as JSON')
+	.action(throughputGaugeHide);
+
+throughputGauge
+	.command('toggle')
+	.description(
+		'Flip the gauge on or off screen, like the hotkey (scripts should prefer show / hide)'
+	)
+	.option('--json', 'Output the gauge status as JSON')
+	.action(throughputGaugeToggle);
+
+throughputGauge
+	.command('set')
+	.description('Change one or more gauge settings, like the gear on the gauge')
+	.option('--scope <scope>', gaugeFlagHelp('Whose output to count', 'scope'))
+	.option('--metric <metric>', gaugeFlagHelp('Which reading to show', 'metric'))
+	.option('--layout <layout>', gaugeFlagHelp('One gauge or all three', 'layout'))
+	.option('--style <style>', gaugeFlagHelp('How the reading is drawn', 'style'))
+	.option('--window <seconds>', gaugeFlagHelp('Rolling-average window in seconds', 'windowMs'))
+	.option('--json', 'Output the gauge status as JSON')
+	.action(throughputGaugeSet);
+
+throughputGauge
+	.command('reset-peak')
+	.description('Start the peak mark again from the current reading')
+	.option('--json', 'Output the gauge status as JSON')
+	.action(throughputGaugeResetPeak);
+
+throughputGauge
+	.command('status')
+	.description('Read visibility, settings, live rates, and peaks')
+	.option('--json', 'Output as JSON (enabled, visible, settings, rates, peak, windowMs)')
+	.action(throughputGaugeStatus);
+
 // Session inspection commands - read-only access to desktop conversation state.
 // Lets external pollers (Maestro-Discord, Cue follow-ups) pick up where Maestro
 // left off without owning a persistent channel - pair with `dispatch` to write
@@ -635,6 +1049,17 @@ const session = program
 session
 	.command('list')
 	.description('List open desktop AI tabs and their tab/session IDs')
+	.option('--include-hidden', 'Also list hidden tabs (consults) the tab bar does not show')
+	.option('--hidden', 'List only hidden tabs (consults and other tabs the tab bar does not show)')
+	.option(
+		'--all',
+		'List every tab, visible, hidden, and orphaned (no tab-strip slot), with a visibility field'
+	)
+	.option(
+		'--type <kind>',
+		'Which tabs: ai (default), file, browser, terminal, or all. Non-AI tabs are listed under "tabs" in JSON',
+		'ai'
+	)
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(sessionList);
 
@@ -648,6 +1073,46 @@ session
 	.option('--tail <n>', 'Only return the last N messages (applied after --since)')
 	.option('--json', 'Output as JSON (for scripting); default is a formatted transcript')
 	.action(sessionShow);
+
+// Timeline - one time-ordered list of what happened around an agent, merged
+// from its history, the User Journey, git, and (when on) Computer History. The
+// first stop for "where did we leave off": the tip of the iceberg, ending with
+// the commands that read more. `timeline show` opens one turn in full.
+const timelineCommand = program
+	.command('timeline')
+	.description('Show what happened, oldest first: agent turns, user actions in Maestro, commits')
+	.option('-a, --agent <id>', 'Agent ID or name (default: every agent)')
+	.option('--since <time>', 'Start: 30m, 2h, 1d, 1w, ISO-8601, or epoch (default 1d)')
+	.option('--until <time>', 'End (default now)')
+	.option('--sources <list>', 'Comma list of sources (default history,journey,git)')
+	.option('--tail <n>', 'Only the newest N events (default 30)')
+	.option('--per-source <n>', 'Only the newest N events of each source (default 15)')
+	.option('--grep <text>', 'Only events whose line matches (regex, case-insensitive)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(timeline);
+
+timelineCommand
+	.command('show <entry>')
+	.description('Show one agent turn in full (its reply, tab, and timing) by an [entry <id>] handle')
+	.option('-a, --agent <id>', 'Agent ID or name (default: search every agent)')
+	.option('--json', 'Output as JSON (for scripting)')
+	// `timeline` declares --agent and --json too, and commander hands a shared
+	// flag to the parent, so read both levels.
+	.action((entry: string, _options, command: Command) =>
+		timelineShow(entry, command.optsWithGlobals())
+	);
+
+// User Journey - what the USER did inside Maestro (files opened, saved, renamed,
+// pages browsed), per agent. Read-only, straight off disk; the desktop records it.
+program
+	.command('journey')
+	.description('Show what the user did in Maestro: files opened/saved/renamed, pages browsed')
+	.option('-a, --agent <id>', 'Agent ID or name (default: every agent)')
+	.option('--since <timestamp>', 'Only entries at or after this time (ISO-8601 or epoch ms/sec)')
+	.option('--tail <n>', 'Only the newest N entries per agent (applied after the other filters)')
+	.option('--kind <kinds>', 'Comma list of kinds, e.g. file.save,browser.navigate')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(journey);
 
 // Group chat commands - start and drive multi-agent group chats in the desktop app.
 // `start` is how a script hands a job to a moderator (the release commands use it);
@@ -682,6 +1147,25 @@ groupChat
 	.action(groupChatSend);
 
 groupChat
+	.command('steer <chat> [message]')
+	.description(
+		'Type a message into the round running in a group chat instead of waiting for it to end'
+	)
+	.option('--message-file <path>', 'Read the message from a file')
+	.option('--item <queued-id>', 'Steer a message already in the chat queue (ids are in status)')
+	.option('--read-only', 'Only steer new text when the running round is read-only')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(groupChatSteer);
+
+groupChat
+	.command('edit <chat> [message]')
+	.description('Replace the text of a message waiting in a group chat queue (keeps its images)')
+	.option('--item <queued-id>', 'The queued message to edit (ids are in status)')
+	.option('--message-file <path>', 'Read the new text from a file')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(groupChatEdit);
+
+groupChat
 	.command('status <chat>')
 	.description("Show a group chat's state, participants, and latest messages")
 	.option('--tail <n>', 'How many recent messages to print (default 5; 0 for none)')
@@ -701,6 +1185,45 @@ groupChat
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(groupChatStop);
 
+groupChat
+	.command('workflow <chat>')
+	.description(
+		"Show a group chat's staged workflow run; --approve starts its plan, --cancel ends it"
+	)
+	.option('--approve', 'Approve the plan waiting for approval (sends the moderator "go")')
+	.option('--cancel', 'Cancel the workflow that is running or waiting for approval')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(groupChatWorkflow);
+
+groupChat
+	.command('add <chat> <agent>')
+	.description(
+		'Add an agent (ID, ID prefix, or name) to a group chat without an @mention; linked by ID'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(groupChatAdd);
+
+groupChat
+	.command('archive <chat>')
+	.description(
+		'Archive a group chat (stops its moderator and participants); --restore brings it back'
+	)
+	.option('--restore', 'Unarchive the chat instead')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(groupChatArchive);
+
+groupChat
+	.command('unread <chat>')
+	.description('Mark a group chat unread (the red dot on its Left Bar row)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((chat: string, options: { json?: boolean }) => groupChatUnread(chat, true, options));
+
+groupChat
+	.command('read <chat>')
+	.description("Clear a group chat's unread dot")
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((chat: string, options: { json?: boolean }) => groupChatUnread(chat, false, options));
+
 // Open file command - open a file in the Maestro desktop app.
 //
 // Also the verb that PLAYS media: the renderer's open path recognizes a
@@ -710,9 +1233,12 @@ groupChat
 program
 	.command('open-file <file-path>')
 	.description(
-		'Open a file as a preview tab in the Maestro desktop app (audio and video play in the floating media player instead)'
+		'Open a file as a preview tab in the Maestro desktop app (audio and video play in the floating media player instead; an http(s) URL to an MP4 or audio file streams in the player; a folder is revealed in the Files panel)'
 	)
-	.option('-a, --agent <id>', "Target agent (defaults to auto-detect by file path's owning agent)")
+	.option(
+		'-a, --agent <id>',
+		"Target agent (defaults to the agent owning this shell or terminal tab, else the file path's owning agent)"
+	)
 	.option(
 		'--background',
 		'Open the preview tab without changing anything currently rendered, on any agent'
@@ -733,7 +1259,10 @@ program
 program
 	.command('open-graph [paths...]')
 	.description('Open the Document Graph over specific markdown files or a directory')
-	.option('-a, --agent <id>', "Target agent (defaults to auto-detect by path's owning agent)")
+	.option(
+		'-a, --agent <id>',
+		"Target agent (defaults to the agent owning this shell or terminal tab, else the path's owning agent)"
+	)
 	.option('--focus <path>', 'Center the graph on this document (default: the most-linked one)')
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(openGraph);
@@ -802,6 +1331,63 @@ program
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(closeBrowser);
 
+// Browser pick command - Design Mode by selector or by region: stage an element
+// of a browser tab (selector, trimmed HTML, computed styles, cropped screenshot),
+// or a region of it (--rect: its screenshot and the outermost elements in it), as
+// a chip in the owning agent's composer, through the same code a click or a drag
+// in Design Mode runs. Exactly one of --selector and --rect. With --queue it is
+// queued as its own message instead, as the pick card's Queue button does.
+program
+	.command('browser-pick <tab>')
+	.description(
+		"Add an element or a region of a browser tab to the agent's message, as Design Mode does (tab: id from open-browser, or browser:N)"
+	)
+	.option('-s, --selector <css>', 'CSS selector of the element (the first match is used)')
+	.option('--rect <x,y,w,h>', 'Pick a region: x,y,width,height in viewport CSS px')
+	.option('--note <text>', 'Note added under the pick, as typed in the pick card')
+	.option('-a, --agent <id>', 'Agent that owns the tab (defaults to active)')
+	.option(
+		'--ai-tab <tab-id>',
+		"AI tab the pick goes to (exact or unique prefix; default: the agent's active AI tab)"
+	)
+	.option('--background', 'Add it without switching the view to the AI tab')
+	.option('--focus', 'Switch to the AI tab the pick lands in (default)')
+	.option('--queue', 'Queue it as its own message instead of a chip')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(browserPick);
+
+// Browser picks command - the Design Mode chips waiting in an agent's composer:
+// list them, each with the block it adds to the message at send, edit one's
+// note as the chip's note box does, or take one off by id, as the chip's X does.
+program
+	.command('browser-picks')
+	.description(
+		"List the Design Mode chips waiting in an agent's composer, edit one's note, or remove one"
+	)
+	.option('-a, --agent <id>', 'Agent whose composer holds the chips (defaults to active)')
+	.option(
+		'--ai-tab <tab-id>',
+		"AI tab whose chips to act on (exact or unique prefix; default: the agent's active AI tab)"
+	)
+	.option('--edit <pickId>', "Replace this chip's note (with --note)")
+	.option('--note <text>', 'The new note for --edit (an empty string clears it)')
+	.option('--remove <pickId>', 'Remove this chip (id from the list, or from browser-pick)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(browserPicks);
+
+// Browser viewport command - the width a browser tab shows its page at (Fit,
+// Desktop 1440, Laptop 1280, Tablet 768, Phone 390), as the toolbar's viewport
+// control sets it. Gives the preset to set it; always reports the one the tab
+// shows afterwards and the one it showed before. Never moves the view.
+program
+	.command('browser-viewport <tab> [preset]')
+	.description(
+		`Set or read the width a browser tab shows its page at (preset: ${BROWSER_VIEWPORT_PRESETS.join(', ')}; omit to read). tab: id from open-browser, or browser:N`
+	)
+	.option('-a, --agent <id>', 'Agent that owns the tab (defaults to active)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(browserViewport);
+
 // Open terminal command - open a new terminal tab in the Maestro desktop app
 program
 	.command('open-terminal')
@@ -815,6 +1401,7 @@ program
 		'Command to run in the terminal (kept as the startup command, so it re-runs if the tab restarts)'
 	)
 	.option('--background', 'Create the tab without moving the view (agent and tab stay put)')
+	.option('--input-required', 'Notify the user that this terminal needs human input')
 	.option('--focus', 'Switch to the terminal tab after opening it (default)')
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(openTerminal);
@@ -857,6 +1444,22 @@ program
 	)
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(refreshFiles);
+
+// Files root command - choose which directory an agent's Files panel shows
+// (mirrors the switcher beside the path in the Files panel)
+program
+	.command('files-root [directory]')
+	.description(
+		"Show or set which directory an agent's Files panel lists: its working directory or one of its Additional Directories (view only; never moves the view)"
+	)
+	.option('-a, --agent <id>', 'Target agent by ID (defaults to active)')
+	.option('--main', 'Show the working directory again')
+	.option(
+		'--background',
+		'Accepted and ignored: this switch never moves the view or shows a notice'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(filesRoot);
 
 // Refresh auto-run command - refresh Auto Run documents in the Maestro desktop app
 program
@@ -915,7 +1518,7 @@ program
 // complement `auto-run` (which launches) for full lifecycle control.
 program
 	.command('stop-auto-run')
-	.description('Stop the active Auto Run for an agent')
+	.description('Stop the active Auto Run for an agent (on a run already stopping, end it now)')
 	.requiredOption('-a, --agent <id>', 'Target agent ID')
 	.option('--json', 'Output as JSON (for scripting)')
 	.action((options) => stopAutoRun(options.agent, options));
@@ -936,7 +1539,7 @@ program
 
 program
 	.command('abort-auto-run')
-	.description('Abort an error-paused Auto Run')
+	.description('Abort an error-paused Auto Run (on a run already stopping, end it now)')
 	.requiredOption('-a, --agent <id>', 'Target agent ID')
 	.option('--json', 'Output as JSON (for scripting)')
 	.action((options) => abortAutoRun(options.agent, options));
@@ -963,6 +1566,221 @@ program
 	.requiredOption('-a, --agent <id>', 'Target agent ID')
 	.option('--json', 'Output as JSON (for scripting)')
 	.action((folder, options) => autoRunFolder(options.agent, folder, options));
+
+// Steering commands - the CLI half of the Thought Stream's Steer Auto Run bar.
+// A note parks until the run dispatches its next task, then opens that task's
+// prompt. Named for Auto Run because "steering" also means typing into a live
+// chat turn, which is a different mechanism with no CLI verb here.
+const steerAutoRun = program
+	.command('steer-auto-run')
+	.description('Course-correct a running Auto Run without stopping it');
+
+steerAutoRun
+	.command('send <note>')
+	.description('Send a steering note; it is delivered at the start of the next task')
+	.requiredOption('-a, --agent <id>', 'Agent whose Auto Run to steer')
+	.option('--background', 'Queue it without flashing the "Steering note queued" confirmation')
+	.option('--focus', 'Show the confirmation flash (the default)')
+	.option('--json', 'Output the stored note as JSON')
+	.action(steerAutoRunSend);
+
+steerAutoRun
+	.command('list')
+	.description('Show the notes still waiting, and each delivered note with its task reply')
+	.requiredOption('-a, --agent <id>', 'Agent whose steering notes to read')
+	.option('--background', 'Accepted and ignored: reading the notes changes nothing on screen')
+	.option('--focus', 'Accepted and ignored: reading the notes changes nothing on screen')
+	.option('--json', 'Output as JSON, including each full reply')
+	.action(steerAutoRunList);
+
+steerAutoRun
+	.command('cancel <note-id>')
+	.description('Take back a note no task has read yet (accepts a unique id prefix)')
+	.requiredOption('-a, --agent <id>', 'Agent that holds the note')
+	.option('--background', 'Accepted and ignored: cancelling a note raises no notice')
+	.option('--focus', 'Accepted and ignored: cancelling a note raises no notice')
+	.option('--json', 'Output the cancelled note as JSON')
+	.action(steerAutoRunCancel);
+
+steerAutoRun
+	.command('dismiss <delivery-id>')
+	.description(
+		'Clear a delivered note and its task reply from the record (accepts a unique id prefix)'
+	)
+	.requiredOption('-a, --agent <id>', 'Agent that holds the delivered note')
+	.option('--background', 'Accepted and ignored: dismissing a note raises no notice')
+	.option('--focus', 'Accepted and ignored: dismissing a note raises no notice')
+	.option('--json', 'Output the dismissed delivery as JSON')
+	.action(steerAutoRunDismiss);
+
+// Git Diff review comments - the CLI half of the Git Diff viewer's Review tray.
+// Comments are pinned to lines of the agent's current diff and sent to it as
+// one prompt, each with its path:lines and hunk.
+const diffReview = program
+	.command('diff-review')
+	.description("Pin review comments to lines of an agent's git diff and send them as one review");
+
+diffReview
+	.command('list')
+	.description('Show the pending comments, flagging any whose lines changed since')
+	.requiredOption('-a, --agent <id>', 'Agent whose diff is being reviewed')
+	.option('--background', 'Accepted and ignored: listing comments changes nothing on screen')
+	.option('--focus', 'Accepted and ignored: listing comments changes nothing on screen')
+	.option('--json', 'Output as JSON')
+	.action(diffReviewList);
+
+diffReview
+	.command('add <path> <lines> <comment>')
+	.description('Pin a comment to path:lines of the current diff (lines: 12 or 12-14)')
+	.requiredOption('-a, --agent <id>', 'Agent whose diff is being reviewed')
+	.option('--side <side>', 'Which version the line numbers are in: new (default) or old', 'new')
+	.option('--background', 'Accepted and ignored: adding a comment raises no notice')
+	.option('--focus', 'Accepted and ignored: adding a comment raises no notice')
+	.option('--json', 'Output the new comment as JSON')
+	.action(diffReviewAdd);
+
+diffReview
+	.command('edit <comment-id> <comment>')
+	.description('Reword a pending comment, keeping its id and lines (accepts a unique id prefix)')
+	.requiredOption('-a, --agent <id>', 'Agent whose diff is being reviewed')
+	.option('--background', 'Accepted and ignored: editing a comment raises no notice')
+	.option('--focus', 'Accepted and ignored: editing a comment raises no notice')
+	.option('--json', 'Output the updated comment as JSON')
+	.action(diffReviewEdit);
+
+diffReview
+	.command('remove <comment-id>')
+	.description('Drop one pending comment (accepts a unique id prefix)')
+	.requiredOption('-a, --agent <id>', 'Agent whose diff is being reviewed')
+	.option('--background', 'Accepted and ignored: removing a comment raises no notice')
+	.option('--focus', 'Accepted and ignored: removing a comment raises no notice')
+	.option('--json', 'Output the removed comment as JSON')
+	.action(diffReviewRemove);
+
+diffReview
+	.command('clear')
+	.description('Discard every pending comment')
+	.requiredOption('-a, --agent <id>', 'Agent whose diff is being reviewed')
+	.option('--background', 'Accepted and ignored: discarding raises no notice')
+	.option('--focus', 'Accepted and ignored: discarding raises no notice')
+	.option('--json', 'Output as JSON')
+	.action(diffReviewClear);
+
+diffReview
+	.command('send')
+	.description('Send every current comment to the agent as one queued prompt')
+	.requiredOption('-a, --agent <id>', 'Agent to send the review to')
+	.option('--compose', "Put the review in the agent's message box instead of sending it")
+	.option('--background', 'Deliver without switching the view (the default)')
+	.option('--focus', 'Take the user to the agent, as the Send Review button does')
+	.option('--json', 'Output what was sent, what was left behind, and the prompt as JSON')
+	.action(diffReviewSend);
+
+// File review comments - the CLI half of the File Preview's Review tray.
+// Comments are pinned to lines of one file ("Comment on line" on the File
+// Preview's right-click menu) and sent to the agent as one prompt, each with
+// its path:lines and the lines it quotes.
+const fileReview = program
+	.command('file-review')
+	.description('Pin review comments to lines of a file and send them to an agent as one review');
+
+fileReview
+	.command('list <file>')
+	.description('Show the pending comments on a file, flagging any whose lines changed since')
+	.requiredOption('-a, --agent <id>', 'Agent the review goes to')
+	.option('--background', 'Accepted and ignored: listing comments changes nothing on screen')
+	.option('--focus', 'Accepted and ignored: listing comments changes nothing on screen')
+	.option('--json', 'Output as JSON')
+	.action(fileReviewList);
+
+fileReview
+	.command('add <file> <lines> <comment>')
+	.description('Pin a comment to lines of a file (lines: 12 or 12-14), quoting them from disk')
+	.requiredOption('-a, --agent <id>', 'Agent the review goes to')
+	.option('--background', 'Accepted and ignored: adding a comment raises no notice')
+	.option('--focus', 'Accepted and ignored: adding a comment raises no notice')
+	.option('--json', 'Output the new comment as JSON')
+	.action(fileReviewAdd);
+
+fileReview
+	.command('edit <file> <comment-id> <comment>')
+	.description('Reword a pending comment, keeping its id and lines (accepts a unique id prefix)')
+	.requiredOption('-a, --agent <id>', 'Agent the review goes to')
+	.option('--background', 'Accepted and ignored: editing a comment raises no notice')
+	.option('--focus', 'Accepted and ignored: editing a comment raises no notice')
+	.option('--json', 'Output the updated comment as JSON')
+	.action(fileReviewEdit);
+
+fileReview
+	.command('remove <file> <comment-id>')
+	.description('Drop one pending comment (accepts a unique id prefix)')
+	.requiredOption('-a, --agent <id>', 'Agent the review goes to')
+	.option('--background', 'Accepted and ignored: removing a comment raises no notice')
+	.option('--focus', 'Accepted and ignored: removing a comment raises no notice')
+	.option('--json', 'Output the removed comment as JSON')
+	.action(fileReviewRemove);
+
+fileReview
+	.command('clear <file>')
+	.description('Discard every pending comment on a file')
+	.requiredOption('-a, --agent <id>', 'Agent the review goes to')
+	.option('--background', 'Accepted and ignored: discarding raises no notice')
+	.option('--focus', 'Accepted and ignored: discarding raises no notice')
+	.option('--json', 'Output as JSON')
+	.action(fileReviewClear);
+
+fileReview
+	.command('send <file>')
+	.description('Send every current comment on a file to the agent as one queued prompt')
+	.requiredOption('-a, --agent <id>', 'Agent to send the review to')
+	.option('--compose', "Put the review in the agent's message box instead of sending it")
+	.option('--background', 'Deliver without switching the view (the default)')
+	.option('--focus', 'Take the user to the agent, as the Send Review button does')
+	.option('--json', 'Output what was sent, what was left behind, and the prompt as JSON')
+	.action(fileReviewSend);
+
+// Prompt Links - `maestro://run/<token>` URLs that open a new tab in one agent
+// and send one stored prompt. The URL carries only a random token; creating a
+// link needs the Prompt Links Encore Feature. Same service as the Prompt Links
+// window (Opt+Cmd+Shift+L).
+const promptLink = program
+	.command('prompt-link')
+	.description(
+		'Create, list, and revoke one-shot maestro://run links (the window: `open prompt-links`)'
+	);
+
+promptLink
+	.command('create <agent> [prompt]')
+	.description('Create a link that runs PROMPT in a new tab of AGENT; prints the URL once')
+	.option('--prompt-file <path>', 'Read the prompt from a file instead of the argument')
+	.option('--uses <n>', 'How many times the link may run: a number, or "unlimited" (default: 1)')
+	.option('--expires <duration>', 'Expire after 12h, 7d, 30d, ... or "never" (default: never)')
+	.option('--label <text>', 'A name to recognize the link by in lists and toasts')
+	.option(
+		'--open <mode>',
+		'Where the tab opens when the link fires: background (default) or foreground'
+	)
+	.option('--background', 'Accepted and ignored: creating a link changes nothing on screen')
+	.option('--focus', 'Accepted and ignored: creating a link changes nothing on screen')
+	.option('--json', 'Output the URL and link as JSON')
+	.action(promptLinkCreate);
+
+promptLink
+	.command('list')
+	.description('List active prompt links (never their URLs: only a hash is stored)')
+	.option('--all', 'Include used, expired, and revoked links')
+	.option('--background', 'Accepted and ignored: listing changes nothing on screen')
+	.option('--focus', 'Accepted and ignored: listing changes nothing on screen')
+	.option('--json', 'Output as JSON')
+	.action(promptLinkList);
+
+promptLink
+	.command('revoke <id>')
+	.description('Revoke a prompt link so it never runs again (accepts a unique id prefix)')
+	.option('--background', 'Accepted and ignored: revoking changes nothing on screen')
+	.option('--focus', 'Accepted and ignored: revoking changes nothing on screen')
+	.option('--json', 'Output the revoked link as JSON')
+	.action(promptLinkRevoke);
 
 // Playbook Exchange - browse and install community playbooks
 const marketplace = program
@@ -1000,27 +1818,63 @@ program
 	.action((agentId, playbookId, options) => removePlaybook(agentId, playbookId, options));
 
 // Cue commands - interact with Maestro Cue automation
-const cue = program.command('cue').description('Interact with Maestro Cue automation');
+const cue = encoreCommand(program, 'cue', 'maestroCue', encoreFlags).description(
+	'Interact with Maestro Cue automation'
+);
 
 cue
 	.command('trigger <subscription-name>')
-	.description('Manually trigger a Cue subscription by name')
+	.description(
+		'Manually trigger a Cue subscription by name (pipeline siblings with identical trigger settings fire too)'
+	)
 	.option('-p, --prompt <text>', 'Override the subscription prompt with custom text')
 	.option('--json', 'Output as JSON (for scripting)')
 	.option('--source-agent-id <id>', 'Agent ID to pass as source context for write-back')
+	.option(
+		'--data-dir <path>',
+		'Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)'
+	)
 	.action(cueTrigger);
 
 cue
 	.command('list')
 	.description('List all Cue subscriptions across agents')
 	.option('--json', 'Output as JSON (for scripting)')
+	.option(
+		'--data-dir <path>',
+		'Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)'
+	)
 	.action(cueList);
+
+// Read or change the model one subscription runs on. No setting flag = read.
+// Works with the desktop app closed; the engine's YAML watcher picks it up.
+cue
+	.command('model <subscription-name>')
+	.description(
+		'Show or set the model tier, exact model, and effort a Cue subscription runs at (no setting flag = show)'
+	)
+	.option('-a, --agent <id-or-name>', 'Scope to one agent (required when the name exists on two)')
+	.option('--tier <level>', 'Model tier: low, medium, high (mapped per provider)')
+	.option('--model <id>', 'Exact model id (instead of --tier)')
+	.option('--effort <level>', 'Effort: low, medium, high (mapped per provider)')
+	.option('--clear-model', "Remove the tier / model and use the agent's own model")
+	.option('--clear-effort', "Remove the effort and use the agent's own effort")
+	.option('--json', 'Output as JSON (for scripting)')
+	.option(
+		'--data-dir <path>',
+		'Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)'
+	)
+	.action(cueModel);
 
 cue
 	.command('enable <subscription>')
 	.description('Turn a Cue subscription on (name, or the full id from `cue list --json`)')
 	.option('-a, --agent <id>', 'Disambiguate a name several agents share')
 	.option('--json', 'Output as JSON (for scripting)')
+	.option(
+		'--data-dir <path>',
+		'Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)'
+	)
 	.action(cueEnable);
 
 cue
@@ -1028,6 +1882,10 @@ cue
 	.description('Turn a Cue subscription off without deleting it')
 	.option('-a, --agent <id>', 'Disambiguate a name several agents share')
 	.option('--json', 'Output as JSON (for scripting)')
+	.option(
+		'--data-dir <path>',
+		'Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)'
+	)
 	.action(cueDisable);
 
 cue
@@ -1036,6 +1894,10 @@ cue
 	.option('-a, --agent <id>', 'Only runs for this agent')
 	.option('-n, --limit <n>', 'How many runs to show (default 20)')
 	.option('--json', 'Output as JSON (for scripting)')
+	.option(
+		'--data-dir <path>',
+		'Data directory whose app or host is asked, and whose cue.db is read when neither answers (default: MAESTRO_USER_DATA or the platform default)'
+	)
 	.action(cueActivity);
 
 // Cue schedule - author / inspect / edit / cancel Scheduled Tasks (the
@@ -1060,7 +1922,47 @@ cue
 	.option('--pause <name>', 'Disable a task without deleting it')
 	.option('--resume <name>', 'Re-enable a paused task')
 	.option('-a, --agent <id-or-name>', 'Target agent (required when creating; scopes other modes)')
-	.option('-p, --prompt <text>', 'Prompt to send when the task fires')
+	.option(
+		'-p, --prompt <text>',
+		'Prompt to send when the task fires. With --auto-run: extra instructions for the run'
+	)
+	.option(
+		'--auto-run <documents...>',
+		"Launch an Auto Run of these .md documents (inside the agent's Auto Run folder) instead of sending a prompt. Kept on a failed launch"
+	)
+	.option('--reset-on-completion', 'With --auto-run: uncheck every task when the run finishes')
+	.option('--loop', 'With --auto-run: re-run the documents once every task is checked off')
+	.option('--max-loops <n>', 'With --auto-run: loop ceiling (implies --loop)')
+	.option('--per-document', 'With --auto-run: one agent turn per document instead of one per task')
+	.option('--ignore-model-hints', "With --auto-run: ignore the documents' MAESTRO:MODEL hints")
+	.option('--no-auto-resume', 'With --auto-run: stay paused after an agent error')
+	.option('--auto-resume-after <minutes>', 'With --auto-run: minutes between auto-resume attempts')
+	.option('--max-auto-resumes <n>', 'With --auto-run: auto-resume attempt ceiling')
+	.option(
+		'--worktree-branch <name>',
+		'With --auto-run: create a worktree on this branch when the run fires, and run there'
+	)
+	.option(
+		'--worktree-agent <id-or-name>',
+		'With --auto-run: run in this already-open worktree agent'
+	)
+	.option(
+		'--worktree-path <path>',
+		'With --auto-run: run in the worktree already on disk at this path'
+	)
+	.option(
+		'--base-branch <ref>',
+		'With a worktree flag: ref a new branch is cut from, and the pull request target'
+	)
+	.option('--create-pr', 'With a worktree flag: open a pull request when the run finishes')
+	.option(
+		'--tab <tab-id>',
+		'Deliver the prompt into this existing AI tab of --agent (waits behind a busy turn, marks the tab unread, never moves the view; a closed tab falls back to a new tab + toast)'
+	)
+	.option(
+		'--here',
+		'Like --tab, for the AI tab this command runs from (an agent scheduling its own follow-up); --agent defaults to that agent'
+	)
 	.option('--notify', 'Show a toast notification when the task fires')
 	.option('--sticky', 'Make the notify toast sticky (requires --notify)')
 	.option('-m, --message <text>', 'Body for the notify toast (defaults to label/prompt)')
@@ -1068,6 +1970,18 @@ cue
 	.option('-l, --label <text>', 'Human-readable label (defaults to truncated prompt)')
 	.option('--pipeline <name>', 'Pipeline name (default: Tasks)')
 	.option('--grace-minutes <n>', 'Override the default 360-minute grace window')
+	.option(
+		'--tier <level>',
+		'Model tier for the prompt run: low, medium, high (mapped per provider)'
+	)
+	.option(
+		'--model <id>',
+		'Exact model id for the prompt run (instead of --tier). With --auto-run: model for this run only'
+	)
+	.option(
+		'--effort <level>',
+		'Effort for the prompt run: low, medium, high (mapped per provider). With --auto-run: reasoning effort for this run only'
+	)
 	.option(
 		'--keep-on-failure',
 		'Keep the subscription on a failed/timed-out run (default: self-destructs on both success and failure)'
@@ -1123,10 +2037,205 @@ cuePipeline
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(cuePipelineRemove);
 
+// Cue engine subcommands - run Maestro Cue unattended, without the desktop
+// app, and inspect/control that runner. See `cue-engine.ts` for what the
+// standalone engine can and cannot do relative to the desktop app's own
+// instance, and `cue-engine-lock.ts` for the cross-process guard that keeps
+// this from double-firing triggers alongside a desktop app left open.
+const cueEngine = cue
+	.command('engine')
+	.description('Run Maestro Cue unattended (no desktop app) and control that runner');
+
+cueEngine
+	.command('start')
+	.description(
+		'Start the Cue engine in this process and block until Ctrl+C / stopped. Agents inherit the whole environment unless MAESTRO_SERVER_MODE=1 (set by the server unit and image), which passes only the server allowlist plus MAESTRO_SERVER_ENV_ALLOW and declared secrets'
+	)
+	.option('--json', 'Print machine-readable start/failure status')
+	.option(
+		'--data-dir <path>',
+		'Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)'
+	)
+	.addOption(
+		new Option(
+			'--log-format <format>',
+			'Log line format: text, or one JSON object per line on stderr'
+		)
+			.choices(['text', 'json'])
+			.default('text')
+	)
+	.option(
+		'--require-ready',
+		'Refuse to start (exit 1, nothing armed) when the readiness check finds any gap; see "cue engine check"'
+	)
+	.option(
+		'--status-port <port>',
+		'Serve /healthz, /readyz and /status on 127.0.0.1 at this port (documented port: 7433). Off unless given',
+		(value) => {
+			try {
+				return parseCliPort(value, '--status-port');
+			} catch (err) {
+				throw new InvalidArgumentError((err as Error).message);
+			}
+		}
+	)
+	.option(
+		'--drain-timeout <seconds>',
+		'On SIGTERM/SIGINT, let runs in flight finish for this long before stopping them; a second signal stops at once',
+		(value) => {
+			try {
+				return parseCliSeconds(value, '--drain-timeout');
+			} catch (err) {
+				throw new InvalidArgumentError((err as Error).message);
+			}
+		},
+		90
+	)
+	.option(
+		'--notify-webhook <url>',
+		'POST a JSON notice for every notify action and every expired agent login to this http(s) URL'
+	)
+	.action((opts) => cueEngineStart({ ...opts, version: cliVersion }));
+
+cueEngine
+	.command('check')
+	.description(
+		'Check that every agent, secret, workspace, cue.yaml and tool the engine needs is present, and that there is something to run; list every gap (exit 1 when not ready)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.option(
+		'--data-dir <path>',
+		'Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)'
+	)
+	.action(cueEngineCheck);
+
+// Stopping takes a footprint away, so it still runs with Cue switched off: an
+// engine started before the switch must not be left running unstoppable.
+allowWhileEncoreOff(
+	cueEngine
+		.command('stop')
+		.description('Stop a running standalone engine (refuses to signal a desktop-owned one)')
+		.option('--json', 'Output as JSON (for scripting)')
+		.option(
+			'--data-dir <path>',
+			'Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)'
+		)
+		.option('--wait-ms <ms>', 'How long to wait for the lock to clear after signaling', (v) =>
+			parseInt(v, 10)
+		)
+		.action((opts) => cueEngineStop(opts))
+);
+
+cueEngine
+	.command('status')
+	.description('Report whether an engine is running and its last known heartbeat')
+	.option('--json', 'Output as JSON (for scripting)')
+	.option(
+		'--data-dir <path>',
+		'Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)'
+	)
+	.action(cueEngineStatus);
+
+cueEngine
+	.command('inspect')
+	.description('List every agent with a readable .maestro/cue.yaml and its subscription counts')
+	.option('--json', 'Output as JSON (for scripting)')
+	.option(
+		'--data-dir <path>',
+		'Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)'
+	)
+	.action(cueEngineInspect);
+
+// Bundle commands - pack a Cue pipeline or one agent into a portable zip, and
+// import one. With the app running (and no --data-dir), export and import go
+// through it, the same as the Export Agent and Import Agent modals; otherwise they read and
+// write the data directory directly.
+const bundle = program
+	.command('bundle')
+	.description('Export, validate, inspect, and import portable Cue pipeline and agent bundles');
+
+bundle
+	.command('export')
+	.description(
+		'Export one Cue pipeline or one agent to a deterministic bundle zip. Refuses, writing nothing, when an exported cue.yaml would fail bundle validate'
+	)
+	.option('-a, --agent <id-or-name>', 'Export this agent (exclusive with --pipeline)')
+	.option('-p, --pipeline <name>', 'Export this Cue pipeline (exclusive with --agent)')
+	.option('-o, --output <path>', 'Zip to write (default: ./<name>.maestro-bundle.zip)')
+	.option('--allow-inline-secrets', 'Export subscriptions that hold a literal webhook.secret')
+	.option('--data-dir <path>', "Read Maestro's data from this directory instead of the default")
+	.option('--created-at <iso>', 'Record this ISO-8601 time as the bundle creation time')
+	.option('--no-claude-skills', 'Leave out Claude Code skills (.claude/skills)')
+	.option('--no-claude-mcp', 'Leave out .mcp.json (exported with secrets as ${VAR} references)')
+	.option(
+		'--no-claude-memory',
+		'Leave out CLAUDE.md and Claude auto memory (exported with secret-looking tokens redacted)'
+	)
+	.option('--no-cue', "Leave out the agent's Cue subscriptions (--agent only)")
+	.option(
+		'--exact',
+		'Exact copy: also carry secret values, binary paths, SSH and other providers settings, and local folders, so an import on this machine restores the agent as it was. Do not share the file'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((options) => bundleExport(cliVersion, options));
+
+bundle
+	.command('validate <bundle>')
+	.description(
+		'Check a bundle zip: file hashes both ways, cue.yaml, references, secrets, and engine version'
+	)
+	.option(
+		'--check-env',
+		'Also check that this machine supplies each required secret (systemd credential, /run/secrets file, or environment variable); missing or unusable ones are warnings'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((bundlePath, options) => bundleValidate(cliVersion, bundlePath, options));
+
+bundle
+	.command('inspect <bundle>')
+	.description('Describe a bundle from its manifest and README without unpacking the rest')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(bundleInspect);
+
+bundle
+	.command('import <bundle>')
+	.description(
+		'Import a bundle into the running app, or with it closed into a data directory, plus local workspace folders. Prints the plan, shell commands included, before the first write'
+	)
+	.option(
+		'-w, --workspace <key=path>',
+		'Map a bundle workspace to its own local folder (repeatable, one per workspace)',
+		(val: string, prev: string[]) => [...prev, val],
+		[] as string[]
+	)
+	.option(
+		'--agent-path <tool=path>',
+		'Set the binary a provider runs, e.g. claude-code=/usr/local/bin/claude (repeatable)',
+		(val: string, prev: string[]) => [...prev, val],
+		[] as string[]
+	)
+	.option('--data-dir <path>', 'Import into this Maestro data directory instead of the default')
+	.option('--dry-run', 'Report everything the import would do, including conflicts; write nothing')
+	.option('--force', 'Overwrite conflicting agents, subscriptions, playbooks, files, and paths')
+	.option('-g, --group <id>', 'Put the agents the import creates in this Left Bar group')
+	.option(
+		'--no-local',
+		"Ignore an exact copy's machine data (secret values, binary paths, SSH, folders)"
+	)
+	.option(
+		'--reject-shell-commands',
+		'Refuse the import, before anything is written, if any subscription runs a shell command'
+	)
+	.option('--json', 'Output as JSON (for scripting): one document, after the import')
+	.action((bundlePath, options) => bundleImport(cliVersion, bundlePath, options));
+
 // Director's Notes commands
-const directorNotes = program
-	.command('director-notes')
-	.description("Director's Notes: unified history and AI synopsis");
+const directorNotes = encoreCommand(
+	program,
+	'director-notes',
+	'directorNotes',
+	encoreFlags
+).description("Director's Notes: unified history and AI synopsis");
 
 directorNotes
 	.command('history')
@@ -1135,6 +2244,10 @@ directorNotes
 	.option('-f, --format <type>', 'Output format: json, markdown, text (default: text)')
 	.option('--filter <type>', 'Filter by entry type: auto, user, cue, agent')
 	.option('-l, --limit <n>', 'Maximum entries to show (default: 100)')
+	.option(
+		'-s, --search <text>',
+		'Only entries whose summary, response, tab name, agent name, or sender match <text>'
+	)
 	.option('--json', 'Output as JSON (shorthand for --format json)')
 	.action(directorNotesHistory);
 
@@ -1167,6 +2280,262 @@ program
 	.option('--json', 'Output as JSON (for scripting)')
 	.action((options) => doctor(cliVersion, options));
 
+// Host commands - run Maestro's runtime detached (no desktop) and control that process
+const host = program
+	.command('host')
+	.description('Run the Maestro runtime detached, with no desktop app, and control it');
+
+host
+	.command('start')
+	.description('Start a detached host that serves this data directory over the bridge')
+	.option('--data-dir <path>', 'Maestro data directory (default: resolved like the desktop app)')
+	.option('--dev', 'Use the development data directory')
+	.option('--port <port>', 'Port to listen on (default: any free port)')
+	.option(
+		'--foreground',
+		'Serve in this process instead of detaching (what the detached child runs)'
+	)
+	.option(
+		'--stop-grace <seconds>',
+		'On SIGTERM/SIGINT, wait this long for work in flight before stopping (default 30; 0 stops at once)'
+	)
+	.option(
+		'--no-prevent-sleep',
+		'macOS: let the Mac sleep even while work is in flight (default: caffeinate holds it awake)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((options) => hostStart(options, cliVersion));
+
+host
+	.command('status')
+	.description('Report the host: pid, uptime, lock holder, Cue state, and work in flight')
+	.option('--data-dir <path>', 'Maestro data directory (default: resolved like the desktop app)')
+	.option('--dev', 'Use the development data directory')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((options) => hostStatus(options));
+
+// Federation pairing P1 (#1716): a laptop reads this over SSH. It prints nothing `cat` of the
+// owner-only discovery file would not.
+host
+	.command('endpoint')
+	.description(
+		"Print this data directory's host endpoint (port, token, CLI secret) for Federation over SSH"
+	)
+	.option('--data-dir <path>', 'Maestro data directory (default: resolved like the desktop app)')
+	.option('--dev', 'Use the development data directory')
+	.option('--json', 'Output as JSON, with the token and the CLI secret')
+	.action((options) => hostEndpoint(options));
+
+host
+	.command('stop')
+	.description(
+		'Stop the host (refuses while a turn, Auto Run or Cue run is in flight, unless --wait or --force)'
+	)
+	.option('--data-dir <path>', 'Maestro data directory (default: resolved like the desktop app)')
+	.option('--dev', 'Use the development data directory')
+	.option(
+		'--wait [seconds]',
+		'Wait for work in flight to finish (default 300s), then stop; never forces'
+	)
+	.option('--force', 'Stop even with work in flight; a run records how it ended first')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((options) => hostStop(options));
+
+// Remote host commands - the `maestro-cli host` on an SSH remote (Federation, #1716)
+const remoteHost = program
+	.command('remote-host')
+	.description(
+		'Install, check, start, stop, and remove the maestro-cli host on an SSH remote (Federation)'
+	);
+
+remoteHost
+	.command('status <ssh-remote>')
+	.description(
+		'Report whether Maestro is installed on the remote, whether its host runs, and the version skew'
+	)
+	.option('--timeout <seconds>', 'Give up on the SSH call after this many seconds (default 60)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((ref: string, options) => remoteHostStatus(ref, options, cliVersion));
+
+remoteHost
+	.command('install <ssh-remote>')
+	.description(
+		"Copy this maestro-cli to the remote (with Node.js and SQLite for the remote's platform), or upgrade an older one"
+	)
+	.option('--start', 'Start the host on the remote once the CLI is in place')
+	.option('--force', 'Install even over a maestro-cli that Maestro did not install there')
+	.option('--restart', 'Replace a running host on an older version: stop it, upgrade, start it')
+	.option(
+		'--no-service',
+		'Do not register the host with the remote service manager (systemd user unit, launchd agent)'
+	)
+	.option('--timeout <seconds>', 'Give up on the install after this many seconds (default 600)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((ref: string, options) => remoteHostInstall(ref, options, cliVersion));
+
+remoteHost
+	.command('start <ssh-remote>')
+	.description('Start the host on the remote (as the SSH user) when none runs, then report status')
+	.option('--timeout <seconds>', 'Give up on each SSH call after this many seconds (default 60)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((ref: string, options) => remoteHostStart(ref, options, cliVersion));
+
+remoteHost
+	.command('stop <ssh-remote>')
+	.description(
+		'Stop the host on the remote and disable its boot service, so it does not come back after a reboot; the install and its data stay'
+	)
+	.option('--force', 'Stop even though agents live on the host (their data stays on the remote)')
+	.option('--timeout <seconds>', 'Give up on each SSH call after this many seconds (default 60)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((ref: string, options) => remoteHostStop(ref, options));
+
+remoteHost
+	.command('uninstall <ssh-remote>')
+	.description(
+		"Stop the host, then remove its boot service and Maestro's own install under ~/.maestro; a maestro-cli Maestro did not install is left alone"
+	)
+	.option('--force', 'Remove even though agents live on the host (their data stays on the remote)')
+	.option(
+		'--purge-data',
+		"Also remove the host's data directory; refused while the host holds an agent"
+	)
+	.option('--timeout <seconds>', 'Give up on each SSH call after this many seconds (default 60)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((ref: string, options) => remoteHostUninstall(ref, options));
+
+// Lift - move an SSH remote agent onto the maestro-cli host on its remote (Federation, #1716)
+program
+	.command('lift <agent>')
+	.description(
+		'Move an SSH remote agent, with its tabs, transcripts, provider sessions and queue, onto the host on its remote'
+	)
+	.option('--dry-run', 'Print what would move and what stays, then stop')
+	.option('--with-env', 'Send secret env vars too (non-secret ones always move)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((agent: string, options) => lift(agent, options));
+
+// Unlift - move a hosted agent back from its host: an SSH agent again (Move Back from Host)
+program
+	.command('unlift [agent]')
+	.description(
+		"Move a hosted agent back from its host: an SSH agent again, with the host's tabs and transcripts; automatic moves then leave it alone"
+	)
+	.option('--all', 'Move every agent that is on a host back, one at a time, and report each one')
+	.option('--offline', "Do not reach the host: restore from this machine's copy only")
+	.option('--keep-host-copy', 'Leave the agent on the host too (it then has two owners)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((agent: string | undefined, options) => {
+		if (options.all && agent) {
+			console.error('Pass an agent or --all, not both');
+			process.exitCode = ExitCode.InvalidUsage;
+			return;
+		}
+		if (options.all) return unliftAll(options);
+		if (!agent) {
+			console.error('Name the agent to move back, or pass --all');
+			process.exitCode = ExitCode.InvalidUsage;
+			return;
+		}
+		return unlift(agent, options);
+	});
+
+// Federation peer mirror - the peers the desktop mirrors in its Left Bar (FED-SSH-05)
+const federation = program
+	.command('federation')
+	.description('List and reconnect the Federation peers the desktop app mirrors in its Left Bar');
+
+federation
+	.command('peers')
+	.description('List the peers the desktop mirrors, with connection state and agent count')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((options) => federationPeers(options));
+
+const federationAutoCommand = federation
+	.command('auto')
+	.description(
+		'Show what automatic Federation did, waits on, or needs from you, per SSH remote and SSH agent (exit 1 when something needs you)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((options) => federationAuto(options));
+
+federationAutoCommand
+	.command('run')
+	.description(
+		'Run an automatic Federation pass now: start stopped hosts, install where SSH agents need one, and move agents that pass every check'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((options) => federationAutoRun(options));
+
+federation
+	.command('agents')
+	.description(
+		'List every agent the mirrored hosts run, and which ones the Left Bar shows (a host agent shows only once added)'
+	)
+	.option('--peer <peer>', 'Only this peer')
+	.option('--not-added', 'Only the agents the Left Bar does not show yet')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((options) => federationAgents(options));
+
+federation
+	.command('add <agent>')
+	.description(
+		"Add a host's agent (peer:agent) to the Left Bar, the same as Add Hosted Agent. Remove it with remove-agent; the host keeps it"
+	)
+	.option('-g, --group <group>', 'Local group id or name for the row (default: ungrouped)')
+	.option('--background', 'Add it without selecting it (Left Bar selection stays put)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((agent: string, options) => federationAdd(agent, options));
+
+federation
+	.command('reconnect <peer>')
+	.description('Force the desktop to reconnect to a peer and reload its agent list')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((peer: string, options) => federationReconnect(peer, options));
+
+federation
+	.command('conflicts')
+	.description(
+		"List hosted agents' settings that this machine and the host both changed (exit 1 while any wait)"
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((options) => federationConflicts(options));
+
+federation
+	.command('resolve <agent> <field>')
+	.description(
+		"Settle one settings conflict of a hosted agent (peer:agent): take the host's value, keep this machine's, or send a merged text"
+	)
+	.option('--take <side>', 'host or local')
+	.option('--value <text>', 'A merged text to use instead (free-text fields only)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((agent: string, field: string, options) => federationResolve(agent, field, options));
+// Install-command - print the install line for a provider CLI (the error dialog's Install action)
+program
+	.command('install-command <provider>')
+	.description(
+		'Print the command that installs a provider CLI (e.g. codex) on this platform, for an agent whose CLI is missing'
+	)
+	.option(
+		'--platform <platform>',
+		'Target platform: darwin, linux, or win32 (default: this machine)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((provider: string, options) => installCommand(provider, options));
+
+// Rollback - Check for Updates -> Roll Back: list earlier releases, or download one
+program
+	.command('rollback [version]')
+	.description(
+		'List earlier Maestro releases you can roll back to, or download one (e.g. 1.0.3) so the next restart installs it'
+	)
+	.option(
+		'--prerelease',
+		'Include beta and RC releases (default: the "Include pre-release updates" setting)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((version: string | undefined, options) => rollback(version, options));
+
 // Completions command - emit a shell completion script (introspects the program)
 program
 	.command('completions <shell>')
@@ -1178,6 +2547,7 @@ program
 	.command('reference')
 	.description('Print the full command reference (Markdown, or --format json)')
 	.option('--format <format>', 'Output format: md (default) or json')
+	.option('--all', 'Include the commands of Encore Features that are switched off')
 	.action((options) => reference(program, options));
 
 // Create agent command - create a new agent in the Maestro desktop app
@@ -1185,11 +2555,7 @@ program
 	.command('create-agent <name>')
 	.description('Create a new agent in the Maestro desktop app')
 	.requiredOption('-d, --cwd <path>', 'Working directory for the agent')
-	.option(
-		'-t, --type <type>',
-		'Agent type (claude-code, codex, opencode, factory-droid, copilot-cli, antigravity, gemini-cli, qwen3-coder)',
-		'claude-code'
-	)
+	.option('-t, --type <type>', `Agent type (${CREATE_AGENT_TYPES.join(', ')})`, 'claude-code')
 	.option('-g, --group <id>', 'Group ID to assign the agent to')
 	.option('--nudge <message>', 'Nudge message appended to every user message')
 	.option('--new-session-message <message>', 'Message prefixed to first message in new sessions')
@@ -1205,8 +2571,15 @@ program
 	.option('--effort <level>', 'Effort/reasoning level override')
 	.option('--context-window <size>', 'Context window size in tokens')
 	.option('--provider-path <path>', 'Custom provider path')
-	.option('--ssh-remote <id>', 'SSH remote ID for remote execution')
-	.option('--ssh-cwd <path>', 'Working directory override on SSH remote')
+	.option(
+		'--codex-transport <transport>',
+		'Codex transport: app-server (default, streams reasoning and enables steering) | exec (Codex only)'
+	)
+	.option('--ssh-remote <id-or-name>', 'SSH remote (ID or name) for remote execution')
+	.option(
+		'--ssh-cwd <path>',
+		'Working directory on the SSH remote (the agent runs there; defaults to --cwd)'
+	)
 	.option(
 		'--sync-history-to-remote <bool>',
 		'Sync history entries to .maestro/history/ on the remote host (true/false; requires --ssh-remote)'
@@ -1220,18 +2593,53 @@ program
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(createAgent);
 
+// Duplicate agent command - the Left Bar's "Duplicate...", with the same carry-over rules
+program
+	.command('duplicate-agent <agent>')
+	.description(
+		'Duplicate an agent with the same settings the Left Bar "Duplicate..." copies (read back with show-agent)'
+	)
+	.option('-n, --name <name>', 'Name for the copy (default: "<source name> (Copy)")')
+	.option('-g, --group <id>', "Group ID or prefix for the copy (default: the source agent's group)")
+	.option(
+		'-d, --cwd <path>',
+		"Working directory for the copy (default: the source agent's; a remote path for an SSH agent)"
+	)
+	.option('--background', 'Create the copy without selecting it (Left Bar selection stays put)')
+	.option('--focus', 'Select the copy after creating it (default)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(duplicateAgent);
+
+// Folders, standard icons and label colors belong to Groups+: their options are
+// left out of --help while it is off, and passing one then is refused.
+const GROUPS_PLUS_OPTION_KEYS = [
+	'icon',
+	'color',
+	'parent',
+	'clearIcon',
+	'clearColor',
+	'clearParent',
+] as const;
+const groupsPlusOption = (flags: string, description: string): Option =>
+	new Option(flags, description).hideHelp(!encoreFlags.groupsPlus);
+
 // Create group command - create a new group in the Maestro desktop app
 program
 	.command('create-group <name>')
 	.description('Create a new group in the Maestro desktop app')
 	.option('-e, --emoji <emoji>', 'Emoji icon for the group')
-	.option(
-		'--icon <icon-id>',
-		'Built-in icon ID (folder, briefcase, rocket, ...) or a plugin icon ID. Mutually exclusive with --emoji'
+	.addOption(
+		groupsPlusOption(
+			'--icon <icon-id>',
+			'Built-in icon ID (folder, briefcase, rocket, ...) or a plugin icon ID. Mutually exclusive with --emoji'
+		)
 	)
-	.option('--color <color>', 'Label color as #RRGGBB, or a plugin color ID')
-	.option('--parent <group-id>', 'Create inside this root group')
+	.addOption(groupsPlusOption('--color <color>', 'Label color as #RRGGBB, or a plugin color ID'))
+	.addOption(groupsPlusOption('--parent <group-id>', 'Create inside this root group'))
 	.option('--json', 'Output as JSON (for scripting)')
+	.hook('preAction', (_command, action) =>
+		requireEncoreForOptions('groupsPlus', action.opts(), GROUPS_PLUS_OPTION_KEYS)
+	)
 	.action(createGroup);
 
 // Remove group command - delete a group from the Maestro desktop app. Agents
@@ -1257,20 +2665,34 @@ program
 // backward compatibility.
 program
 	.command('update-group <group-id>')
-	.description("Update a group's name, icon, color, or parent in the Maestro desktop app")
+	.description(
+		"Update a group's name, icon, color, parent, Left Bar visibility, or collapsed state in the Maestro desktop app"
+	)
 	.option('-n, --name <name>', 'New group name')
 	.option('-e, --emoji <emoji>', 'Emoji icon for the group. Mutually exclusive with --icon')
-	.option(
-		'--icon <icon-id>',
-		'Built-in icon ID (folder, briefcase, rocket, ...) or a plugin icon ID. Mutually exclusive with --emoji'
+	.addOption(
+		groupsPlusOption(
+			'--icon <icon-id>',
+			'Built-in icon ID (folder, briefcase, rocket, ...) or a plugin icon ID. Mutually exclusive with --emoji'
+		)
 	)
-	.option('--color <color>', 'Label color as #RRGGBB, or a plugin color ID')
-	.option('--parent <group-id>', 'Move the group inside this root group')
+	.addOption(groupsPlusOption('--color <color>', 'Label color as #RRGGBB, or a plugin color ID'))
+	.addOption(groupsPlusOption('--parent <group-id>', 'Move the group inside this root group'))
 	.option('--clear-emoji', 'Reset the emoji to the default folder')
-	.option('--clear-icon', 'Remove the icon')
-	.option('--clear-color', 'Remove the label color')
-	.option('--clear-parent', 'Promote the group to the top level')
+	.addOption(groupsPlusOption('--clear-icon', 'Remove the icon'))
+	.addOption(groupsPlusOption('--clear-color', 'Remove the label color'))
+	.addOption(groupsPlusOption('--clear-parent', 'Promote the group to the top level'))
+	.option(
+		'--hide',
+		'Park the group out of the Left Bar. Its agents stay reachable through search and the switcher'
+	)
+	.option('--show', 'Bring a hidden group back into the Left Bar')
+	.option('--collapse', 'Fold the group in the Left Bar so its agents are tucked away')
+	.option('--expand', 'Unfold a collapsed group in the Left Bar')
 	.option('--json', 'Output as JSON (for scripting)')
+	.hook('preAction', (_command, action) =>
+		requireEncoreForOptions('groupsPlus', action.opts(), GROUPS_PLUS_OPTION_KEYS)
+	)
 	.action((groupId, options) => updateGroup(groupId, options));
 
 // Create-worktree command - create a new agent in a git worktree off a parent
@@ -1350,7 +2772,10 @@ checkpoint
 // Remove agent command - remove an agent from the Maestro desktop app
 program
 	.command('remove-agent <agent-id>')
-	.description('Remove an agent from the Maestro desktop app')
+	.description(
+		"Remove an agent from the Maestro desktop app, or, given peer:agent, from that peer's host"
+	)
+	.option('--force', 'Remove it even while it runs a turn (the turn stops and its answer is lost)')
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(removeAgent);
 
@@ -1369,8 +2794,8 @@ program
 		"Change the agent's working directory (resolved to absolute; agent must be stopped)"
 	)
 	.option(
-		'--ssh-remote <id>',
-		'Set the SSH remote for remote execution (use "none" to revert to local; agent must be stopped)'
+		'--ssh-remote <id-or-name>',
+		'Set the SSH remote (ID or name) for remote execution (use "none" to revert to local; agent must be stopped)'
 	)
 	.option('--ssh-cwd <path>', 'Working directory override on the SSH remote')
 	.option(
@@ -1401,12 +2826,36 @@ program
 		'Claude token source: api | tui | dynamic (Claude Code agents only)'
 	)
 	.option('--maestro-p-path <path>', 'Override the maestro-p binary path (empty string clears)')
+	.option(
+		'--codex-transport <transport>',
+		'Codex transport: app-server (default, streams reasoning and enables steering) | exec (Codex only)'
+	)
 	.option('--bookmark <bool>', 'Bookmark the agent in the Left Bar (true/false)')
 	.option(
 		'--provider <type>',
-		'Switch the agent provider (resets tabs + clears provider config; requires --force)'
+		'Switch to another provider; tabs keep their transcripts and start fresh conversations there'
 	)
-	.option('--force', 'Confirm a destructive change (required for --provider)')
+	.option(
+		'--convert',
+		'With --provider: also convert owned conversations and selected project knowledge (opt-in; implied by the translation options below)'
+	)
+	.option('--force', 'Alias for --accept-translation-limitations')
+	.option('--dry-run', 'Plan provider migration without native writes (requires --provider)')
+	.option(
+		'--accept-translation-limitations',
+		'Accept the reported unverified or partial conversion limitations'
+	)
+	.option('--migration <action>', 'Migration operation: plan | apply | status | recover | rollback')
+	.option(
+		'--migration-plan <id>',
+		'Use the reviewed plan or inspect/recover a specific operation ID'
+	)
+	.option(
+		'--translation-resource <path>',
+		'Select one user-level resource (repeatable; no account-global import)',
+		(value: string, previous: string[]) => [...previous, value],
+		[]
+	)
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(updateAgent);
 
@@ -1451,6 +2900,58 @@ program
 	.option('--focus', 'Switch even when the agent is the one on screen (default)')
 	.option('--json', 'Output as JSON (for scripting)')
 	.action((agentId, mode, options) => switchMode(agentId, mode, options));
+
+// Interrupt command - the Stop pill: stop an agent's running turn, or one tab's
+program
+	.command('interrupt <agent-id>')
+	.description(
+		"Stop an agent's running turn (every busy tab, like the Stop pill), or one tab's with --tab"
+	)
+	.option('--tab <tab-id>', 'Stop only this tab (exact id, unique prefix, or "active")')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((agentId, options) => interrupt(agentId, options));
+
+// Live mode commands - the Left Bar LIVE pill and its Remote Control row: open
+// the web interface to other devices on the network (and, with the tunnel, to
+// the internet), or close it. Explicit on/off, no toggle.
+const live = program
+	.command('live')
+	.description(
+		'Read or switch Live mode (the web interface other devices on the network can open)'
+	);
+
+live
+	.command('status')
+	.description('Show whether Live mode is on, its web interface URL, and Remote Control')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((options) => liveStatus(options));
+
+live
+	.command('on')
+	.description(
+		'Turn Live mode on, as the LIVE pill does (no-op when already on; answers with the status)'
+	)
+	.option('--tunnel', 'Also start Remote Control (the Cloudflare tunnel; needs cloudflared)')
+	.option('--background', 'Accepted for uniformity; Live mode moves no view')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((options) => liveOn(options));
+
+live
+	.command('off')
+	.description(
+		'Turn Live mode off and stop Remote Control, as the LIVE pill does (no-op when already off)'
+	)
+	.option('--background', 'Accepted for uniformity; Live mode moves no view')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((options) => liveOff(options));
+
+live
+	.command('tunnel <state>')
+	.description(
+		'Start (on) or stop (off) Remote Control, the Cloudflare tunnel to the web interface. "on" needs Live mode on.'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((state, options) => liveTunnel(state, options));
 
 // Tab commands - manage an agent's AI tabs in the desktop app. Every verb that
 // takes <tab-id> also accepts the literal "active" (with -a to say whose).
@@ -1561,6 +3062,101 @@ tabTargetOptions(tab.command('move <tab-id> <position>'))
 	.description('Move a tab to a position in its agent\'s tab bar (0-based, or "first"/"last")')
 	.action((tabId, position, options) => tabMove(tabId, position, options));
 
+tab
+	.command('closed')
+	.description('List the closed tabs an agent can reopen, newest first (index 0 = Cmd+Shift+T)')
+	.option('-a, --agent <id>', 'Whose closed tabs (default: the agent selected in the desktop)')
+	.option('--all', "Every agent's closed tabs, grouped by agent (agents with none are left out)")
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((options) => tabClosed(options));
+
+tab
+	.command('reopen')
+	.description('Reopen a closed tab (default: the newest, as Cmd+Shift+T) and print its tab id')
+	.option('-a, --agent <id>', 'Whose closed tabs (default: the agent selected in the desktop)')
+	.option('--index <n>', 'Position from "tab closed" (0 = newest)')
+	.option('--tab <tab-id>', 'The id the tab had when it was closed (exact or unique prefix)')
+	.option('--background', 'Restore the tab without moving the view (agent and tab stay put)')
+	.option('--focus', 'Switch to the restored tab (default)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((options) => tabReopen(options));
+
+// Message pins: the pin button on a message and the pin panel.
+const tabPins = tab
+	.command('pins')
+	.description("Read and change an AI tab's pinned messages (default: list them)");
+
+const tabPinsOptions = (cmd: Command): Command =>
+	cmd
+		.option('-t, --tab <tab-id>', 'The AI tab (exact, unique prefix, or "active"; default: active)')
+		.option('-a, --agent <id>', 'Whose active tab, when the tab is "active"')
+		.option('--json', 'Output as JSON (for scripting)');
+
+tabPinsOptions(tabPins.command('list', { isDefault: true }))
+	.description("List a tab's pinned messages in transcript order")
+	.action((options) => tabPinsList(options));
+
+tabPinsOptions(tabPins.command('add [message-id]'))
+	.description('Pin a message by transcript entry id, or the newest one with --last')
+	.option('--last <who>', 'Pin the newest message of this kind: user or agent')
+	.action((messageId, options) => tabPinsAdd(messageId, options));
+
+tabPinsOptions(tabPins.command('remove <pin-id>'))
+	.description('Unpin a message (pin id: exact or unique prefix)')
+	.action((pinId, options) => tabPinsRemove(pinId, options));
+
+tabPinsOptions(tabPins.command('rename <pin-id> [label...]'))
+	.description("Rename a pin; no label restores the message's own first line")
+	.action((pinId, label, options) => tabPinsRename(pinId, label, options));
+
+tabPinsOptions(tabPins.command('show'))
+	.description('Open the pin panel over the tab (selects the agent and the tab)')
+	.action((options) => tabPinsShow(options));
+
+tabTargetOptions(tab.command('compact [tab-id]'))
+	.description(
+		'Context: Compact - summarize a tab into a new tab beside it (default: the active tab) and print its id'
+	)
+	.option('--background', 'Keep the source tab selected (no view change, no toast)')
+	.option('--focus', 'Switch to the compacted tab (default)')
+	.action((tabId, options) => tabCompact(tabId, options));
+
+tabTargetOptions(tab.command('merge [tab-id]'))
+	.description(
+		"Context: Merge Into - send a tab's transcript, verbatim, into another agent's tab (default: the active tab)"
+	)
+	.requiredOption('--into <agent>', 'The agent whose tab receives the context')
+	.option('--target-tab <tab-id>', "The tab that receives it (default: that agent's active tab)")
+	.option(
+		'--background',
+		'Stay put; the context waits on the target tab and sends when that tab is opened'
+	)
+	.option('--focus', 'Jump to the target tab, which sends the context (default)')
+	.action((tabId, options) => tabMerge(tabId, options));
+
+tabTargetOptions(tab.command('transfer [tab-id]'))
+	.description(
+		"Context: Send to Agent - open a new tab in another agent carrying this tab's transcript, verbatim"
+	)
+	.requiredOption('--to <agent>', 'The agent that gets the new tab')
+	.option('--background', 'Add the tab without selecting it or the agent')
+	.option('--focus', 'Jump to the new tab (default)')
+	.action((tabId, options) => tabTransfer(tabId, options));
+
+// Federation is opportunistic: every remote takes part unless it opts out with `--federation off`.
+const federationOption = (): Option =>
+	new Option(
+		'--federation <on|off>',
+		'Look for a Maestro host on this remote (on, the default) or never (off)'
+	);
+
+/** The SSH remote editor's "Keep turns running when the connection drops" switch. */
+const keepTurnsOption = (): Option =>
+	new Option(
+		'--keep-turns <on|off>',
+		'Keep a turn running on this remote when the connection drops, and pick it up again (off, the default)'
+	);
+
 // Create SSH remote command - add a new SSH remote configuration
 program
 	.command('create-ssh-remote <name>')
@@ -1586,6 +3182,8 @@ program
 	)
 	.option('--ssh-config', 'Use ~/.ssh/config for connection settings (host becomes Host pattern)')
 	.option('--disabled', 'Create in disabled state')
+	.addOption(federationOption())
+	.addOption(keepTurnsOption())
 	.option('--set-default', 'Set as the global default SSH remote')
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(createSshRemote);
@@ -1639,6 +3237,8 @@ program
 	)
 	.option('--ssh-config <bool>', 'Use ~/.ssh/config for connection settings (true/false)')
 	.option('--enabled <bool>', 'Enable or disable this remote (true/false)')
+	.addOption(federationOption())
+	.addOption(keepTurnsOption())
 	.option('--set-default', 'Set as the global default SSH remote')
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(updateSshRemote);
@@ -1652,12 +3252,44 @@ program
 
 // Test SSH remote command - dial a configured remote and report the result
 program
-	.command('test-ssh-remote <remote-id>')
+	.command('test-ssh-remote <remote>')
 	.description('Test an SSH remote connection and report what the remote answered')
 	.option('-a, --agent <command>', 'Also check whether this binary is on the remote PATH')
-	.option('--timeout <seconds>', 'Give up after this many seconds (default: 60)')
+	.option('--timeout <seconds>', 'Give up after this many seconds', Number, 60)
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(testSshRemote);
+
+// SSH remote status - the running app's view of which remotes are unreachable
+program
+	.command('ssh-remote-status')
+	.description(
+		'List SSH remotes the running app holds as unreachable, or re-check one (the dialog\'s "Check Now")'
+	)
+	.option('--check <remote-id>', 'Probe this remote now; exits 2 if it is still unreachable')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(sshRemoteStatus);
+
+// Logs - the running app's system log (the System Log Viewer and its Clear button)
+program
+	.command('logs')
+	.description("Show the running app's system log (the System Log Viewer), or clear it")
+	.option('--level <level>', 'Lowest level to show: debug, info, warn, or error')
+	.option('--context <context>', 'Only entries from this context (e.g. WebServer)')
+	.option('--since <time>', 'Only entries since then: 30m, 2h, ISO-8601, or epoch')
+	.option('--limit <n>', 'Keep the newest N matching entries')
+	.option('--clear', "Clear the log, as the viewer's Clear button does")
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(logs);
+
+// Claude TUI canary - did the installed Claude Code pass a maestro-p turn?
+program
+	.command('claude-canary')
+	.description(
+		'Show whether the installed Claude Code passed the TUI canary (one real maestro-p turn the app runs after every Claude Code update); --run runs it now'
+	)
+	.option('--run', 'Run the canary now; exits 2 if Claude Code fails it')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(claudeCanary);
 
 // Display / typography commands
 //
@@ -1705,6 +3337,20 @@ display
 	.action(displayPreset);
 
 display
+	.command('heading [level]')
+	.description(
+		'Get or set the font and size of a markdown heading level (h1-h6). Omit the level to list all six. Pass "default" to --font or --size to clear one field, or --reset to clear the level (or every level when none is named).'
+	)
+	.option(
+		'--font <family>',
+		'Font family for this level ("default" keeps the surrounding text font)'
+	)
+	.option('--size <px>', 'Size in px before zoom ("default" keeps the stylesheet size)')
+	.option('--reset', 'Restore the default style (one level, or all six when no level is named)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(displayHeading);
+
+display
 	.command('fonts')
 	.description('List the fonts bundled with Maestro (guaranteed available on any machine)')
 	.option('--json', 'Output as JSON (for scripting)')
@@ -1746,19 +3392,28 @@ settings
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(settingsReset);
 
+settings
+	.command('media-status')
+	.description('Report media tools available to this CLI process and allowed models as JSON')
+	.action(settingsMediaStatus);
+
 // Agent-specific config subcommands
 const agent = settings.command('agent').description('View and manage per-agent configuration');
 
 agent
 	.command('list [agent-id]')
-	.description('List agent configurations (all agents or a specific one)')
+	.description(
+		'List provider configurations (all, or one provider type), or the settings of one agent when given an agent ID'
+	)
 	.option('--json', 'Output as JSON lines (for scripting)')
 	.option('-v, --verbose', 'Show descriptions for each config key')
 	.action(settingsAgentList);
 
 agent
 	.command('get <agent-id> <key>')
-	.description('Get a single agent config value')
+	.description(
+		'Get a provider config value, or one setting of an agent when given an agent ID (e.g. codexTransport)'
+	)
 	.option('--json', 'Output as JSON (for scripting)')
 	.option('-v, --verbose', 'Show full details including description')
 	.action(settingsAgentGet);
@@ -1831,41 +3486,224 @@ theme
 	.option('--json', 'Output as JSON (for scripting)')
 	.action((assignments, options) => themeSet(assignments, options));
 
-// Encore commands - list and toggle experimental Encore features (applies live)
+// Encore commands - list and toggle the optional features on Settings > Plugins
+// (applies live). Always visible: it is how a hidden feature is turned on.
 const encore = program
 	.command('encore')
-	.description('List and toggle experimental Encore features');
+	.description('List and toggle the optional features on Settings > Plugins');
 
 encore
 	.command('list')
-	.description('List Encore features and whether each is enabled')
+	.description('List the optional features and whether each is on')
 	.option('--json', 'Output as JSON (for scripting)')
 	.action((options) => encoreList(options));
 
 encore
 	.command('enable <feature>')
-	.description(
-		'Enable an Encore feature (directorNotes, usageStats, symphony, maestroCue, pianola)'
-	)
+	.description('Turn a feature on (any id from `encore list`, e.g. computerHistory or groups-plus)')
 	.option('--json', 'Output as JSON (for scripting)')
 	.action((feature, options) => encoreSet(feature, true, options));
 
 encore
 	.command('disable <feature>')
-	.description('Disable an Encore feature')
+	.description('Turn a feature off')
 	.option('--json', 'Output as JSON (for scripting)')
 	.action((feature, options) => encoreSet(feature, false, options));
 
+// Computer History - local record of what the user saw and typed (Encore-gated,
+// off by default). Reads come from disk and work with the app closed; writes go
+// to the running app's ComputerHistoryService. Captured content is untrusted.
+const computerHistory = encoreCommand(
+	program,
+	'computer-history',
+	'computerHistory',
+	encoreFlags
+).description(
+	'Computer History: query what the user saw and typed across apps (local, untrusted content)'
+);
+
+computerHistory
+	.command('status')
+	.description('Show whether recording is on, permission state, and store size')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((options) => computerHistoryStatus(options));
+
+computerHistory
+	.command('list')
+	.description('List recorded 15-minute segments in a time range')
+	.option('--since <time>', 'Start: 30m, 2h, 1d, 1w, ISO-8601, or epoch (default 2h)')
+	.option('--until <time>', 'End (default now)')
+	.option('--app <id>', 'Only segments that include this app id')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((options) => computerHistoryList(options));
+
+computerHistory
+	.command('query')
+	.description('Search recorded events (text, selections, snapshots, app and window changes)')
+	.option('--since <time>', 'Start: 30m, 2h, 1d, 1w, ISO-8601, or epoch (default 1h)')
+	.option('--until <time>', 'End (default now)')
+	.option(
+		'--app <id>',
+		'App id or name (comma list or repeat)',
+		(val: string, prev: string[]) => [...prev, val],
+		[]
+	)
+	.option(
+		'--kind <kind>',
+		'text | selection | snapshot | app | window (comma list or repeat)',
+		(val: string, prev: string[]) => [...prev, val],
+		[]
+	)
+	.option('--grep <regex>', 'Case-insensitive regex over text, titles, URLs, and labels')
+	.option('--limit <n>', 'Most recent N matches (default 200)')
+	.option('--drafts', 'Keep text commits a later commit in the same field supersedes')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((options) => computerHistoryQuery(options));
+
+computerHistory
+	.command('apps')
+	.description('Apps used in a time range, by foreground time and event count')
+	.option('--since <time>', 'Start (default 1d)')
+	.option('--until <time>', 'End (default now)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((options) => computerHistoryApps(options));
+
+computerHistory
+	.command('digests')
+	.description('List 15-minute digests and 6-hour roll-ups (agent-written, untrusted content)')
+	.option('--since <time>', 'Start: 30m, 2h, 1d, 1w, ISO-8601, or epoch (default 1d)')
+	.option('--until <time>', 'End (default now)')
+	.option('--kind <kind>', '15m | 6h (default both)')
+	.option(
+		'--grep <regex>',
+		'Case-insensitive regex over each digest summary (literal when invalid)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((options) => computerHistoryDigests(options));
+
+computerHistory
+	.command('pause')
+	.description('Pause recording (until resumed, or for a duration)')
+	.option('--for <duration>', 'Pause for 30m, 2h, 1d, 1w (default: until resumed)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((options) => computerHistoryPause(options));
+
+computerHistory
+	.command('resume')
+	.description('Resume recording')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((options) => computerHistoryResume(options));
+
+const computerHistoryRules = computerHistory
+	.command('rules')
+	.description('Which apps are recorded (exclude or include mode) and domains never recorded');
+
+computerHistoryRules
+	.command('list')
+	.description('Show the app mode and user rules (built-in exclusions always apply)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((options) => computerHistoryRulesList(options));
+
+computerHistoryRules
+	.command('mode [mode]')
+	.description(
+		'Show or set the app mode: exclude (record every app except ignored ones) or include (record only the record-only list)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((mode, options) => computerHistoryRulesMode(mode, options));
+
+computerHistoryRules
+	.command('add')
+	.description(
+		'Never record an app or a domain (and its subdomains); with --include, add an app to the record-only list'
+	)
+	.option('--app <id>', 'App id or exact name: macOS bundle id, Windows exe name, Linux desktop id')
+	.option('--domain <domain>', 'Domain, e.g. bank.example.com')
+	.option('--include', 'Add the app to the record-only list used in include mode')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((options) => computerHistoryRulesAdd(options));
+
+computerHistoryRules
+	.command('remove <id>')
+	.description('Remove a rule by id (or by its app id / domain)')
+	.option('--include', 'When removing by value, remove it from the record-only list')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((id, options) => computerHistoryRulesRemove(id, options));
+
+// Deleting a recording takes a footprint away, so it still runs with the
+// feature switched off: what was recorded must always be removable.
+allowWhileEncoreOff(
+	computerHistory
+		.command('clear')
+		.description('Delete recorded history: everything since a time, or all of it')
+		.option('--since <time>', 'Delete what was recorded since: 30m, 2h, 1d, 1w, ISO-8601')
+		.option('--all', 'Delete all recorded history (settings and rules stay)')
+		.option('--json', 'Output as JSON (for scripting)')
+		.action((options) => computerHistoryClear(options))
+);
+
+computerHistory
+	.command('enable-accessibility')
+	.description(
+		'macOS: show the Accessibility prompt. Linux: turn on the desktop accessibility bus. Windows: not needed'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((options) => computerHistoryEnableAccessibility(options));
+
+computerHistory
+	.command('config')
+	.description('Show settings, or change them with the flags below')
+	.option('--retention-days <n>', 'Keep this many days (default 90)')
+	.option('--max-gb <n>', 'Keep at most this many GB (default 25)')
+	.option('--snapshots <on|off>', 'Record visible window text snapshots')
+	.option(
+		'--skip-private-windows <on|off>',
+		'Never record private / incognito browser windows (default on)'
+	)
+	.option('--digests <on|off>', 'Have an agent write 15-minute digests (off by default)')
+	.option('--digest-agent <id>', 'Agent that writes digests (empty string clears it)')
+	.option(
+		'--digest-rollup <on|off>',
+		'Also write 6-hour roll-ups from the 15-minute digests (default on)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((options) => computerHistoryConfig(options));
+
 // Pianola - the autonomous manager agent (Encore-gated, off by default).
-const pianola = program
-	.command('pianola')
-	.description('Pianola manager agent: watch tabs, auto-answer or escalate per your rules');
+const pianola = encoreCommand(program, 'pianola', 'pianola', encoreFlags).description(
+	'Pianola manager agent: watch tabs, auto-answer or escalate per your rules'
+);
+
+pianola
+	.command('resolve <id>')
+	.description('Resolve a persisted manager handoff or founder ask after revalidation')
+	.option('--answer <text>', 'Answer the requesting agent exactly once')
+	.option('--escalation <text>', 'Ask the human to decide, with a concrete recommendation')
+	.option('--option <text>', 'Resolve a founder ask with this option')
+	.option('--note <text>', 'Add a note to a founder-ask resolution')
+	.option('--background', 'Preserve the active agent and tab')
+	.option('--json', 'Output as JSON')
+	.action((id, options) =>
+		options.option !== undefined ? pianolaResolve(id, options) : pianolaResolveDecision(id, options)
+	);
+
+pianola
+	.command('watch-scope <scope-id>')
+	.description('Run one registered agent/group selection under the native supervisor')
+	.option('--once', 'Run one bounded scope cycle and exit')
+	.option('--dry-run', 'Classify and record without sending answers')
+	.option('--json', 'Output cycle status as JSON')
+	.action((scopeId, options) => pianolaWatchScope(scopeId, options));
 
 pianola
 	.command('watch <tab-id>')
 	.description('Watch a desktop tab and act on awaiting-input prompts per your rules')
 	.option('--agent <agent-id>', 'Agent id to dispatch answers to (defaults to the tab owner)')
 	.option('--interval <seconds>', 'Polling interval in seconds (default 5)')
+	.option(
+		'--idle-hours <hours>',
+		'Stop watching after this many hours with no tab activity (default 6, 0 = never)'
+	)
 	.option('--dry-run', 'Classify and record decisions but never send a message')
 	.option('--once', 'Run a single iteration instead of looping')
 	.option('--json', 'Reserved for scripting; affects the disabled-feature error only')
@@ -1898,9 +3736,12 @@ pianola
 pianola
 	.command('learn')
 	.description(
-		'Crawl installed CLI transcripts into a labeled decision corpus (Claude Code + Codex)'
+		'Crawl installed CLI transcripts into a labeled decision corpus (Claude Code, Codex, Grok CLI)'
 	)
-	.option('--agent <list>', 'Comma list of agents to crawl: claude-code,codex (default both)')
+	.option(
+		'--agent <list>',
+		'Comma list of agents to crawl: claude-code, codex, grok (default claude-code,codex)'
+	)
 	.option('--limit <n>', 'Max sessions per agent, newest first (default 300)')
 	.option('--since <date>', 'Only crawl transcripts modified on/after this date (e.g. 2026-06-01)')
 	.option(
@@ -1933,12 +3774,94 @@ pianola
 	.action((options) => pianolaSetProfile(options));
 
 pianola
+	.command('memory [action] [value...]')
+	.description('Backfill and retrieve evidence-backed user and project memory')
+	.option('--project <path>', 'Project scope')
+	.option('--provider <id>', 'Historical provider for a custom root')
+	.option('--root <path>', 'Custom account/data root')
+	.option('--mine', 'Explicitly attribute selected pools to your human-authored history')
+	.option('--mode <mode>', 'local, cli, hosted, or batch')
+	.option('--cli-provider <id>', 'Installed Maestro CLI to use for extraction')
+	.option('--hosted-provider <id>', 'Hosted extraction provider: openai or nan')
+	.option('--model <model>', 'Extraction model')
+	.option('--endpoint <url>', 'Loopback local extraction endpoint')
+	.option('--qualify-model <model>', 'Recall qualification model (default: qwen3:8b)')
+	.option('--qualify-provider <id>', 'Recall qualification provider: local or hosted')
+	.option('--qualify-endpoint <url>', 'Qualification endpoint (loopback for local)')
+	.option('--rerank-model <model>', 'Hosted recall reranker model (default: rerank)')
+	.option('--rerank-endpoint <url>', 'Hosted reranker endpoint')
+	.option('--tokens <n>', 'Total token cap including reservations')
+	.option('--dollars <n>', 'Total cost cap including reservations')
+	.option('--exclude <paths...>', 'Exclude absolute roots/projects/files before reads')
+	.option('--consent-hosted', 'Consent to off-device processing of selected excerpts')
+	.option('--ongoing', 'Continue incremental learning after backfill completes')
+	.option('--no-ongoing', 'Stop after the current backfill completes')
+	.option('--kind <kind>', 'preference, project, decision, episode, commitment, or context')
+	.option('--history', 'List-only: browse all lifecycle statuses and dates')
+	.option(
+		'--intent <mode>',
+		'Recall: current, as-of, previous, proposed, contested, or history (default: current; --qualify may infer)'
+	)
+	.option('--at <date>', 'Required instant for --intent as-of')
+	.option('--qualify', 'Opt into slower, fallible local model review; not a correctness guarantee')
+	.option('--rerank', 'Opt into hosted reranking; sends the question and shortlisted assertions')
+	.option('--out <file>', 'Write JSON output to a file')
+	.option('--json', 'JSON output')
+	.action((action, values, options) => pianolaMemory(action ?? 'status', values ?? [], options));
+pianola
 	.command('log')
 	.description('Show recent Pianola decisions from the audit log')
 	.option('--limit <n>', 'Maximum number of records to show (default 20)')
 	.option('--json', 'Output as JSON (for scripting)')
 	.action((options) => pianolaLog(options));
 
+const pianolaProgram = pianola.command('program').description('Manage product programs');
+pianolaProgram
+	.command('apply')
+	.requiredOption('--file <path>', 'YAML or JSON program manifest')
+	.option('--json', 'Output as JSON')
+	.action((options) => pianolaProgramApply(options));
+pianolaProgram
+	.command('list')
+	.option('--json', 'Output as JSON')
+	.action((options) => pianolaProgramList(options));
+pianolaProgram
+	.command('show <id>')
+	.option('--json', 'Output as JSON')
+	.action((id, options) => pianolaProgramShow(id, options));
+pianolaProgram
+	.command('pause <id>')
+	.option('--json', 'Output as JSON')
+	.action((id, options) => pianolaProgramStatus(id, 'paused', options));
+pianolaProgram
+	.command('resume <id>')
+	.option('--json', 'Output as JSON')
+	.action((id, options) => pianolaProgramStatus(id, 'active', options));
+
+pianola
+	.command('escalate')
+	.requiredOption('--title <text>')
+	.requiredOption('--detail <text>')
+	.option('--program <id>')
+	.option('--agent <id>')
+	.option('--tab <id>')
+	.option('--severity <level>')
+	.option('--requested-action <text>')
+	.option('--distinct')
+	.option('--json')
+	.action((options) => pianolaEscalate(options));
+pianola
+	.command('needs-me')
+	.option('--json')
+	.action((options) => pianolaNeedsMe(options));
+pianola
+	.command('dismiss <askId>')
+	.option('--json')
+	.action((askId, options) => pianolaDismiss(askId, options));
+pianola
+	.command('brief')
+	.option('--json')
+	.action((options) => pianolaBrief(options));
 // Pianola plan - author and inspect task DAGs the orchestrator runs.
 const pianolaPlan = pianola
 	.command('plan')
@@ -1950,6 +3873,22 @@ pianolaPlan
 	.option('--file <path>', 'Read the plan JSON from this file (else reads stdin)')
 	.option('--json', 'Output as JSON (for scripting)')
 	.action((options) => pianolaPlanSet(options));
+
+pianolaPlan
+	.command('revise <planId> <taskId>')
+	.description('Revise a reviewed or failed task and queue it again without replacing its plan')
+	.requiredOption(
+		'--prompt <text>',
+		'Corrected implementation instructions; validation stays unchanged'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((planId, taskId, options) => pianolaPlanRevise(planId, taskId, options));
+
+pianolaPlan
+	.command('skip <planId> <taskId>')
+	.description('Skip a failed task while keeping its dependents blocked')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((planId, taskId, options) => pianolaPlanSkip(planId, taskId, options));
 
 pianolaPlan
 	.command('list')
@@ -1972,6 +3911,18 @@ pianola
 	.option('--json', 'Output as JSON (for scripting)')
 	.action((planId, options) => pianolaOrchestrate(planId, options));
 
+pianola
+	.command('validate <planId> <taskId>')
+	.description('Run the task validation oracle in the sandbox and append its Agent Run check')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((planId, taskId, options) => pianolaValidate(planId, taskId, options));
+
+pianola
+	.command('program-loop <programId>')
+	.option('--interval <seconds>', 'Polling interval (default 120)')
+	.option('--once', 'Perform one tick and exit')
+	.option('--json', 'Output as JSON')
+	.action((programId, options) => pianolaProgramLoop(programId, options));
 // Pianola supervise - register background targets the desktop keeps alive
 // (restart on crash, relaunch on app start, visible health). These write the
 // shared supervisor store; the running app reconciles within ~1s.
@@ -1982,10 +3933,37 @@ const pianolaSupervise = pianola
 	);
 
 pianolaSupervise
+	.command('scope')
+	.description(
+		'Configure or reconcile an owner-authorized agent/group selection through the desktop host'
+	)
+	.requiredOption('--manager <agent-id>', 'Manager agent id')
+	.requiredOption('--label <label>', 'Selection label')
+	.option('--id <scope-id>', 'Existing owner-authorized selection id')
+	.option('--agents <ids>', 'Comma-separated agent IDs')
+	.option('--groups <ids>', 'Comma-separated group IDs')
+	.option('--exclude <ids>', 'Comma-separated excluded agent IDs')
+	.option(
+		'--future-local-agents',
+		'Include future local agents (requires --id or --request-owner-approval)'
+	)
+	.option(
+		'--request-owner-approval',
+		'Request one native owner confirmation for this exact configuration'
+	)
+	.option('--enable', 'Request an enabled new scope (requires --request-owner-approval)')
+	.option('--json', 'Output as JSON')
+	.action((options) => pianolaSuperviseScope(options));
+
+pianolaSupervise
 	.command('watch <tabId>')
 	.description('Register a supervised tab watcher the desktop keeps alive')
 	.option('--agent <agent-id>', 'Agent id to dispatch answers to (required)')
 	.option('--interval <seconds>', 'Polling interval in seconds (default 5)')
+	.option(
+		'--idle-hours <hours>',
+		'Retire the watcher after this many hours with no tab activity (default 6, 0 = never)'
+	)
 	.option('--json', 'Output as JSON (for scripting)')
 	.action((tabId, options) => pianolaSuperviseWatch(tabId, options));
 
@@ -1998,8 +3976,14 @@ pianolaSupervise
 	.action((planId, options) => pianolaSuperviseOrchestrate(planId, options));
 
 pianolaSupervise
+	.command('program <programId>')
+	.option('--interval <seconds>', 'Polling interval (default 120)')
+	.option('--json', 'Output as JSON')
+	.action((programId, options) => pianolaSuperviseProgram(programId, options));
+pianolaSupervise
 	.command('list')
 	.description('List registered supervised targets')
+	.option('--live', 'Read worker and coverage status from the desktop host')
 	.option('--json', 'Output as JSON (for scripting)')
 	.action((options) => pianolaSuperviseList(options));
 
@@ -2110,6 +4094,51 @@ notify
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(notifyToast);
 
+const inbox = notify
+	.command('inbox')
+	.description('Read and manage the desktop notification center history');
+inbox
+	.command('list')
+	.description('List retained notifications with stable IDs')
+	.option('--unread', 'Only list unread entries')
+	.option('--json', 'Output as JSON')
+	.action((options) => notificationInbox({ action: 'list', unread: options.unread }, options));
+for (const action of ['open', 'close', 'read-all', 'clear', 'collapse'] as const) {
+	inbox
+		.command(action)
+		.description(
+			{
+				open: 'Open the notification center',
+				close: 'Close the notification center',
+				'read-all': 'Mark every history entry read',
+				clear: 'Clear retained history',
+				collapse: 'Collapse expanded notification details',
+			}[action]
+		)
+		.option('--json', 'Output as JSON')
+		.action((options) => notificationInbox({ action }, options));
+}
+inbox
+	.command('dismiss [id]')
+	.description('Dismiss one notification or all visible toasts and mark their entries read')
+	.option('--json', 'Output as JSON')
+	.action((id, options) => notificationInbox({ action: 'dismiss', id }, options));
+for (const action of ['read', 'activate', 'link', 'detail'] as const) {
+	inbox
+		.command(`${action} <id>`)
+		.description(
+			{
+				read: 'Mark one notification read',
+				activate: 'Run a notification body action',
+				link: 'Open a notification inline link',
+				detail:
+					'Expand full notification details in the inbox (requires notificationCenterDetails)',
+			}[action]
+		)
+		.option('--json', 'Output as JSON')
+		.action((id, options) => notificationInbox({ action, id }, options));
+}
+
 notify
 	.command('flash <message>')
 	.description('Show a center-screen flash (momentary, exclusive - replaces any active flash)')
@@ -2145,10 +4174,533 @@ profiling
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(profilingStatus);
 
+// MaestroRun commands (macOS only) - install the signed launcher that holds
+// Full Disk Access for scheduled scripts, and walk the grant. Each verb is the
+// same action as the matching button on the MaestroRun tile in Settings.
+const maestroRunCmd = encoreCommand(program, 'maestro-run', 'maestroRun', encoreFlags).description(
+	'MaestroRun (macOS): install the launcher and grant it Full Disk Access for scheduled scripts'
+);
+
+maestroRunCmd
+	.command('status')
+	.description('Re-check the launcher: installed version, signature, and Full Disk Access')
+	.option('--check-latest', 'Also ask GitHub for the newest release')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((options) => maestroRun('status', options));
+
+maestroRunCmd
+	.command('install')
+	.description(
+		'Download, verify, and install the newest MaestroRun release for this Mac (or update it)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((options) => maestroRun('install', options));
+
+maestroRunCmd
+	.command('grant')
+	.description(
+		'Open System Settings on the Full Disk Access list and watch for the switch (the user flips it)'
+	)
+	.option('--reveal', 'Also show MaestroRun.app in Finder, for dragging into the list')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((options) => maestroRun('grant', options));
+
+// Dataview commands - run the Dataview queries of a note the way File Preview
+// renders them. Every verb reaches the running app's DataviewService, the same
+// one the preview queries. Hidden and refused while the Dataview Encore Feature
+// is off.
+const dataviewCmd = encoreCommand(program, 'dataview', 'dataview', encoreFlags).description(
+	"Dataview: run a note's Dataview queries, manage the vault index, and choose the vaults DataviewJS trusts"
+);
+
+dataviewCmd
+	.command('query <file>')
+	.description(
+		"Run a note's dataview blocks with `this` bound to the note (DataviewJS blocks are desktop-only)"
+	)
+	.option(
+		'--block <n>',
+		'Run only the n-th dataview block (1-based; dataviewjs fences not counted)'
+	)
+	.option('--agent <id>', 'Agent the note belongs to (default: the agent whose folder holds it)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((file, options) => dataviewQuery(file, options));
+
+dataviewCmd
+	.command('eval <file> <dql>')
+	.description(
+		'Run an ad-hoc DQL query with `this` bound to the note; start with = for an inline expression'
+	)
+	.option('--agent <id>', 'Agent the note belongs to (default: the agent whose folder holds it)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((file, dql, options) => dataviewEval(file, dql, options));
+
+const dataviewIndexCmd = dataviewCmd
+	.command('index')
+	.description('Inspect or rebuild the Dataview index of a vault');
+
+dataviewIndexCmd
+	.command('status [root]')
+	.description('Show the open vault indexes, or one vault root (pages, revision, watcher, cache)')
+	.option('--agent <id>', 'Agent whose SSH remote holds the root (default: a local root)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((root, options) => dataviewIndexStatus(root, options));
+
+dataviewIndexCmd
+	.command('rebuild <root>')
+	.description("Drop a vault root's index cache and index it again from scratch")
+	.option('--agent <id>', 'Agent whose SSH remote holds the root (default: a local root)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((root, options) => dataviewIndexRebuild(root, options));
+
+dataviewCmd
+	.command('trust <root>')
+	.description('Trust a vault root: its DataviewJS blocks run in the sandbox without asking')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((root, options) => dataviewTrust(root, options));
+
+dataviewCmd
+	.command('untrust <root>')
+	.description('Stop trusting a vault root: its DataviewJS blocks ask before they run')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((root, options) => dataviewUntrust(root, options));
+
+dataviewCmd
+	.command('trusted')
+	.description('List the vault roots whose DataviewJS blocks run without asking')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((options) => dataviewTrusted(options));
+
+// SQLite commands - read a database the way the file preview's SQLite viewer
+// shows it. The app opens the file read-only and answers with the viewer's own
+// functions, so the app must be running.
+const sqliteCmd = program
+	.command('sqlite')
+	.description('SQLite: inspect a database the way the file preview shows it (read-only)');
+
+sqliteCmd
+	.command('info <path>')
+	.description(
+		"Show a SQLite database's page size and count, free pages, encoding, journal mode, user_version, and application_id, and optionally check its integrity"
+	)
+	.option(
+		'--check <mode>',
+		'Also check integrity: quick (PRAGMA quick_check) or full (PRAGMA integrity_check, slower); exits 1 when problems are found'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((file, options) => sqliteInfo(file, options));
+
+sqliteCmd
+	.command('tables <path>')
+	.description(
+		'List the tables, views, indexes, and triggers in a SQLite database, with row counts and sizes'
+	)
+	.option(
+		'--internal',
+		'Also list internal objects (sqlite_sequence, autoindexes, FTS shadow tables)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((file, options) => sqliteTables(file, options));
+
+sqliteCmd
+	.command('schema <path> <object>')
+	.description(
+		"Show a table's or view's columns (type, affinity, nullability, default, primary key, foreign keys), an index's key columns, and the object's CREATE SQL"
+	)
+	.option(
+		'--kind <kind>',
+		'Pick table, view, index, or trigger when a trigger shares a name with another object'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((file, object, options) => sqliteSchema(file, object, options));
+
+sqliteCmd
+	.command('rows <path> <object>')
+	.description(
+		"Show one window of a table's or view's rows, paged with LIMIT/OFFSET and optionally filtered and sorted in SQLite"
+	)
+	.option('--offset <n>', 'Rows to skip', '0')
+	.option('--limit <n>', 'Rows to show (at most 1000)', '50')
+	.option(
+		'--sort <column>',
+		'Sort by this column (server side, ties broken by rowid or primary key)'
+	)
+	.option('--desc', 'Sort descending (needs --sort)')
+	.option(
+		'--filter <expr>',
+		'Filter rows in SQLite, in the viewer\'s filter language (e.g. "status = active and price > 100", or a bare word to search every column)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((file, object, options) => sqliteRows(file, object, options));
+
+sqliteCmd
+	.command('count <path> <object>')
+	.description(
+		"Count a table's or view's rows, or the rows a filter matches, the way the viewer's footer counts them"
+	)
+	.option(
+		'--filter <expr>',
+		"Count only the rows this filter matches, in the viewer's filter language"
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((file, object, options) => sqliteCount(file, object, options));
+
+sqliteCmd
+	.command('blob <path> <object> <column>')
+	.description(
+		"Save one BLOB cell to a file, whole, the way the viewer's record view saves it (the database is not changed)"
+	)
+	.option('--rowid <id>', "The row, by rowid (`sqlite rows --json` lists each row's rowid)")
+	.option(
+		'--offset <n>',
+		'The row, by position: what `sqlite rows --offset <n> --limit 1` shows with the same --sort and --filter'
+	)
+	.option('--sort <column>', 'Order used to place --offset (as for `sqlite rows`)')
+	.option('--desc', 'Sort descending (needs --sort)')
+	.option('--filter <expr>', 'Filter used to place --offset (as for `sqlite rows`)')
+	.requiredOption('--output <file>', 'File to write; replaced if it exists')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((file, object, column, options) => sqliteBlob(file, object, column, options));
+
+sqliteCmd
+	.command('query <path> <sql>')
+	.description(
+		"Run one read-only statement (SELECT, WITH, VALUES, EXPLAIN, or a read PRAGMA) the way the viewer's Query mode runs it, and show a window of its result; a statement that would write is refused unless --enable-editing, and an error points at the line and token it is about"
+	)
+	.option(
+		'--param <name=value>',
+		'Bind a parameter (`?1`, `:id`, or `id`) as TEXT (repeatable); values are bound, never spliced into the SQL',
+		(value: string, previous: string[]) => [...previous, value],
+		[]
+	)
+	.option(
+		'--param-number <name=value>',
+		'Bind a parameter as a number (repeatable)',
+		(value: string, previous: string[]) => [...previous, value],
+		[]
+	)
+	.option(
+		'--param-null <name>',
+		'Bind a parameter as NULL (repeatable)',
+		(value: string, previous: string[]) => [...previous, value],
+		[]
+	)
+	.option(
+		'--plan',
+		"Show the statement's EXPLAIN QUERY PLAN as a tree instead of its rows (full scans, index searches, temporary sorts); nothing is read from the tables"
+	)
+	.option('--offset <n>', 'Result rows to skip (not with --plan or --output)', '0')
+	.option('--limit <n>', 'Rows to show (at most 1000; not with --plan or --output)', '50')
+	.option(
+		'--output <file>',
+		"Write EVERY row to this file instead, whole (Query mode's Export): CSV, or JSON Lines for a .jsonl / .ndjson name; the app writes it"
+	)
+	.option('--format <format>', 'Export format: csv or jsonl (default: from the --output name)')
+	.option(
+		'--enable-editing',
+		"Lift the read-only assertion for this one run, as the viewer's Enable editing does in Query mode: a statement that changes the database (INSERT, UPDATE, DELETE, CREATE, DROP, ALTER, ...) runs once in a transaction of its own, the session's first change backing the file up beside itself first. ATTACH, DETACH, VACUUM INTO, and BEGIN/COMMIT stay refused"
+	)
+	.option(
+		'--dry-run',
+		"With --enable-editing, Query mode's Dry run: say what kind of statement it is and what it would change, then change nothing. A write is tried once in a transaction and rolled back (no backup); a read is not run; VACUUM and a writing PRAGMA are not tried"
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((file, sql, options) => sqliteQuery(file, sql, options));
+
+sqliteCmd
+	.command('history <path>')
+	.description(
+		"List the statements run against a database, newest first, as the viewer's Query mode History rail shows them (runs from the viewer and from `sqlite query` alike)"
+	)
+	.option('--forget <id>', 'Forget one entry, by its id or the start of it the listing shows')
+	.option('--clear', "Forget the database's whole query history")
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((file, options) => sqliteHistory(file, options));
+
+sqliteCmd
+	.command('log <path>')
+	.description(
+		'List every write made to a database through Maestro, newest first, as the viewer\'s Log shows it: cell edits, inserts, deletes, Undo, Query-mode writes, and transactions, from the viewer and from this CLI alike. Answers "what did I just do to this database"'
+	)
+	.option('--limit <n>', 'Writes to show, newest first', '20')
+	.option('--clear', "Forget the database's whole statement log")
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((file, options) => sqliteLog(file, options));
+
+sqliteCmd
+	.command('set <path> <table> <column>')
+	.description(
+		"Change one cell the way the viewer's table view does: one parameterised UPDATE of the row named by its rowid or primary key. Writes to the database, so it needs --enable-editing; the session's first change backs the file up beside itself first"
+	)
+	.option('--rowid <id>', "The row, by rowid (`sqlite rows --json` lists each row's rowid)")
+	.option(
+		'--key <column=value>',
+		'The row, by primary key: one per key column, the value as TEXT (repeatable; for a table with no reachable rowid)',
+		(value: string, previous: string[]) => [...previous, value],
+		[]
+	)
+	.option(
+		'--key-number <column=value>',
+		'A primary-key value given as a number (repeatable)',
+		(value: string, previous: string[]) => [...previous, value],
+		[]
+	)
+	.option('--value <text>', 'The new value, bound as TEXT (the column affinity converts it)')
+	.option('--value-number <n>', 'The new value, bound as a number')
+	.option('--null', 'Set the cell to NULL')
+	.option(
+		'--if-version <version>',
+		"Change nothing unless the row still has this version (`sqlite rows --json` lists each row's `rowVersions`), so a change made since you read it is never overwritten"
+	)
+	.option(
+		'--enable-editing',
+		'Unlock editing for this one call (the tab\'s "Enable editing"); nothing is written without it'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((file, table, column, options) => sqliteSet(file, table, column, options));
+
+sqliteCmd
+	.command('insert <path> <table>')
+	.description(
+		"Add one row the way the viewer's Insert row does: one parameterised INSERT, columns not given taking their DEFAULT; a NOT NULL, UNIQUE, CHECK, or FOREIGN KEY failure is reported in SQLite's words. Writes to the database, so it needs --enable-editing; the session's first change backs the file up beside itself first"
+	)
+	.option(
+		'--value <column=value>',
+		'A column value, bound as TEXT (repeatable; the column affinity must keep it as text)',
+		(value: string, previous: string[]) => [...previous, value],
+		[]
+	)
+	.option(
+		'--value-number <column=value>',
+		'A column value, bound as a number (repeatable)',
+		(value: string, previous: string[]) => [...previous, value],
+		[]
+	)
+	.option(
+		'--null <column>',
+		'Set a column to NULL (repeatable); a NULL rowid column takes the next rowid',
+		(value: string, previous: string[]) => [...previous, value],
+		[]
+	)
+	.option(
+		'--enable-editing',
+		'Unlock editing for this one call (the tab\'s "Enable editing"); nothing is written without it'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((file, table, options) => sqliteInsert(file, table, options));
+
+sqliteCmd
+	.command('delete <path> <table>')
+	.description(
+		"Remove one row the way the viewer's record view does: one parameterised DELETE of the row named by its rowid or primary key. Foreign keys are enforced, so a row a child still references is refused in SQLite's words, and rows ON DELETE CASCADE or triggers changed are counted. Needs --enable-editing; the session's first change backs the file up beside itself first"
+	)
+	.option('--rowid <id>', "The row, by rowid (`sqlite rows --json` lists each row's rowid)")
+	.option(
+		'--key <column=value>',
+		'The row, by primary key: one per key column, the value as TEXT (repeatable; for a table with no reachable rowid)',
+		(value: string, previous: string[]) => [...previous, value],
+		[]
+	)
+	.option(
+		'--key-number <column=value>',
+		'A primary-key value given as a number (repeatable)',
+		(value: string, previous: string[]) => [...previous, value],
+		[]
+	)
+	.option(
+		'--if-version <version>',
+		"Delete nothing unless the row still has this version (`sqlite rows --json` lists each row's `rowVersions`), so a row changed since you read it is never removed"
+	)
+	.option(
+		'--enable-editing',
+		'Unlock editing for this one call (the tab\'s "Enable editing"); nothing is written without it'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((file, table, options) => sqliteDelete(file, table, options));
+
+sqliteCmd
+	.command('undo <path>')
+	.description(
+		"Take back one write the way the viewer's Undo does: apply the `undo` step that sqlite set, insert, or delete printed (with --json, or as the Undo step line): a cell gets its old value back, an inserted row is removed, a deleted row is put back whole with its rowid. Refused, with nothing written, when the row changed since the write. Needs --enable-editing"
+	)
+	.option('--step <json>', 'The undo step as JSON, or @file holding it')
+	.option(
+		'--enable-editing',
+		'Unlock editing for this one call (the tab\'s "Enable editing"); nothing is written without it'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((file, options) => sqliteUndo(file, options));
+
+sqliteCmd
+	.command('transaction <path> <sql...>')
+	.description(
+		"Run several statements in ONE transaction, the way the viewer's Begin transaction, Run, and Commit or Roll back do in Query mode: each statement (one per argument, in order) sees what the ones before it changed, each one's outcome and rows are printed, and nothing reaches the file unless --commit and every statement succeeded. The first failure stops it and rolls everything back. Needs --enable-editing"
+	)
+	.option('--commit', 'Commit at the end, when every statement ran')
+	.option('--rollback', 'Roll back at the end: see what the statements do, keep nothing')
+	.option('--limit <n>', 'Rows to show per statement that returns rows (at most 1000)', '50')
+	.option(
+		'--enable-editing',
+		'Unlock editing for this one call (the tab\'s "Enable editing"); the session\'s first change backs the file up beside itself first'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((file, statements, options) => sqliteTransaction(file, statements, options));
+
+// Quick Chat commands - the hotkey-summoned floating chat window. Each verb is
+// the same action as the matching button in the window.
+const quickChatCmd = encoreCommand(program, 'quick-chat', 'quickChat', encoreFlags).description(
+	'Drive the Quick Chat window: a floating chat with one agent, summoned by a hotkey'
+);
+
+quickChatCmd
+	.command('show')
+	.description('Open the Quick Chat window (same as the hotkey when it is closed)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((options) => quickChat('show', {}, options));
+
+quickChatCmd
+	.command('hide')
+	.description('Close the Quick Chat window; the conversation is kept')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((options) => quickChat('hide', {}, options));
+
+quickChatCmd
+	.command('return')
+	.description('Close the Quick Chat window and bring Maestro forward (the show-Maestro hotkey)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((options) => quickChat('return', {}, options));
+
+quickChatCmd
+	.command('toggle')
+	.description('Open the window, focus it, or close it (exactly what the hotkey does)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((options) => quickChat('toggle', {}, options));
+
+quickChatCmd
+	.command('status')
+	.description('Show the window state, the agent, the mode, and the current conversation')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((options) => quickChat('status', {}, options));
+
+quickChatCmd
+	.command('send [message...]')
+	.description(
+		'Send a message in the current Quick Chat (starts a chat if none is open); --image attaches images'
+	)
+	.option('--image <path...>', 'Image file(s) to send with the message (PNG, JPG, GIF, WebP)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((words: string[], options) => quickChat('send', { text: words.join(' ') }, options));
+
+quickChatCmd
+	.command('new')
+	.description(
+		'Start a new chat (the previous one finishes any reply in progress; an ephemeral one is then deleted)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((options) => quickChat('new', {}, options));
+
+quickChatCmd
+	.command('keep [state]')
+	.description('Keep the current chat as a visible tab on its agent ("off" makes it ephemeral)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((state: string | undefined, options) => quickChat('keep', { state }, options));
+
+quickChatCmd
+	.command('pin [state]')
+	.description('Float the window above other windows ("off" lets it fall behind them)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((state: string | undefined, options) => quickChat('pin', { state }, options));
+
+quickChatCmd
+	.command('tab [target]')
+	.description(
+		'Where the next message goes: a tab id (from status), new, or auto; the chat stays there (no target prints it)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((target: string | undefined, options) => quickChat('tab', { state: target }, options));
+
+quickChatCmd
+	.command('thinking [mode]')
+	.description(
+		"Show the agent's reasoning: off, on (until the answer arrives), sticky (kept), or cycle (no mode prints it)"
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((mode: string | undefined, options) => quickChat('thinking', { state: mode }, options));
+
+quickChatCmd
+	.command('font [size]')
+	.description(
+		'Text size of the conversation: in, out, reset, or a size such as 120% (no size prints it)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((size: string | undefined, options) => quickChat('font', { state: size }, options));
+
+quickChatCmd
+	.command('agent <agent-id>')
+	.description('Switch Quick Chat to another agent and start a new chat there')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((agent: string, options) => quickChat('agent', { agent }, options));
+
+quickChatCmd
+	.command('reveal [message-id]')
+	.description(
+		'Open a tab of the chat in the main Maestro window: the tab a message went to, or the latest'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((messageId: string | undefined, options) => quickChat('reveal', { messageId }, options));
+
+quickChatCmd
+	.command('new-tab [message-id]')
+	.description(
+		'Send a message to a new tab instead of the tab it went to: out of the queue, or stopped and sent again if it already ran (default: the latest queued one)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((messageId: string | undefined, options) => quickChat('new-tab', { messageId }, options));
+
+quickChatCmd
+	.command('steer [message-id]')
+	.description(
+		'Steer a queued message into the reply already running in its tab, so the agent changes course now instead of answering it afterwards (default: the latest steerable one)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((messageId: string | undefined, options) => quickChat('steer', { messageId }, options));
+
+quickChatCmd
+	.command('history')
+	.description("List the recent chats, newest first (what the window's History button shows)")
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((options) => quickChat('history', {}, options));
+
+quickChatCmd
+	.command('recall <chat>')
+	.description(
+		'Bring back a recent chat (its agent, tab, and messages): its number in `history`, its id, or an id prefix'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((chat: string, options) => quickChat('recall', { chatId: chat }, options));
+
+quickChatCmd
+	.command('stop')
+	.description('Stop the replies in progress and withdraw the messages still queued')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((options) => quickChat('stop', {}, options));
+
+quickChatCmd
+	.command('bounds')
+	.description(
+		'Move or resize the window, as dragging it does, and remember it (--height is the conversation height)'
+	)
+	.option('--x <px>', 'Left edge, in screen points (give with --y)')
+	.option('--y <px>', 'Top edge, in screen points (give with --x)')
+	.option('--width <px>', 'Width')
+	.option('--height <px>', 'Height of the conversation shape')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((options) => quickChat('bounds', {}, options));
+
 // Cadenza commands - open small cadenza panels that display or track work.
-const cadenza = program
-	.command('cadenza')
-	.description('Open small cadenza views to display or track work in the Maestro desktop app');
+const cadenza = encoreCommand(program, 'cadenza', 'concerto', encoreFlags).description(
+	'Open small cadenza views to display or track work in the Maestro desktop app'
+);
 
 cadenza
 	.command('open <id>')
@@ -2208,15 +4760,13 @@ cadenza
 // Movement commands - compose the roomy, agent-driven "living view" in the main
 // window. Each item is free-placed at (x, y) and renders a native BlockView or
 // an isolated single-page HTML mockup.
-const movement = program
-	.command('movement')
-	.description(
-		'Compose the agent-driven movement (free-placed data views) in the Maestro main window'
-	);
+const movement = encoreCommand(program, 'movement', 'concerto', encoreFlags).description(
+	'Compose the agent-driven movement (free-placed data views) in the Maestro main window'
+);
 
 movement
 	.command('begin <id>')
-	.description('Immediately show a host-rendered Concerto shell before its HTML is ready')
+	.description('Reserve a host-rendered Concerto shell without opening the stage')
 	.requiredOption('--title <text>', 'Concerto title shown in its frame')
 	.option('--x <px>', 'X position (px from the Concerto stage left)')
 	.option('--y <px>', 'Y position (px from the Concerto stage top)')
@@ -2227,7 +4777,7 @@ movement
 
 movement
 	.command('add <id>')
-	.description('Add (or replace by id) a native data view or interactive HTML mockup')
+	.description('Add or replace a native data view or HTML mockup without opening the stage')
 	.option('--type <type>', 'view | html (default: view)')
 	.option('--x <px>', 'X position (px from movement left)')
 	.option('--y <px>', 'Y position (px from movement top)')
@@ -2300,7 +4850,7 @@ movement
 
 movement
 	.command('inspect <id>')
-	.description('Capture a live HTML Movement preview and report its runtime diagnostics')
+	.description('Capture a visible HTML Movement preview (requires an open stage) and diagnostics')
 	.requiredOption('--output <png>', 'Write the live mockup screenshot to this PNG path')
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(movementInspect);
@@ -2367,6 +4917,14 @@ feedback
 	.action(feedbackAccounts);
 
 feedback
+	.command('diagnose')
+	.description(
+		'Read the live app state the Feedback chat starts from: agents that are busy, errored, limit-paused, retrying, or running Auto Run, plus recent warnings and errors (redacted, read-only)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(feedbackDiagnose);
+
+feedback
 	.command('search <query>')
 	.description('Search RunMaestro/Maestro for issues matching a description')
 	.option('--json', 'Output as JSON (for scripting)')
@@ -2407,15 +4965,49 @@ feedback
 
 // Stats commands - introspect the Usage Dashboard's SQLite store (requires the
 // running Maestro desktop app, which owns the open database).
-program
-	.command('stats')
+encoreCommand(program, 'stats', 'usageStats', encoreFlags)
 	.description('Show aggregated Usage Dashboard metrics for a time range')
 	.option('-r, --range <range>', 'Time range: day, week, month, quarter, year, all (default: week)')
 	.option('--json', 'Output the full aggregation object as JSON')
 	.action(stats);
 
+encoreCommand(program, 'stats-tokens', 'usageStats', encoreFlags)
+	.description(
+		'Show token usage, cost, and tokens per second (average and peak) per provider and model'
+	)
+	.option('-r, --range <range>', 'Time range: day, week, month, quarter, year, all (default: week)')
+	.option('--refresh', "Re-read changed transcripts instead of the app's cached result")
+	.option('--json', 'Output the full token usage object as JSON')
+	.action(statsTokens);
+
+// Not gated on Usage & Stats: a host answers a peer's dashboard whatever this machine's own
+// dashboard setting is, and this reads exactly what it answers.
 program
-	.command('stats-query <sql>')
+	.command('stats-project-tokens')
+	.description(
+		"Show the token usage this machine's host answers a peer for projects kept here (SSH and hosted agents)"
+	)
+	.requiredOption('--provider <id>', 'Provider id (claude-code, codex, ...)')
+	.requiredOption(
+		'--project <path>',
+		'Working directory on this machine (repeatable)',
+		(value: string, previous: string[]) => [...previous, value],
+		[] as string[]
+	)
+	.option('--json', 'Output the conversations and unreadable providers as JSON')
+	.action(statsProjectTokens);
+
+program
+	.command('stats-indexing')
+	.description(
+		'Show progress of a usage-data scan (a one-time re-read after an upgrade, or a first index)'
+	)
+	.option('--wait', 'Block until no scan is running, printing progress each second')
+	.option('--timeout <seconds>', 'With --wait, give up after this many seconds (exit code 1)')
+	.option('--json', 'Output as JSON')
+	.action(statsIndexing);
+
+encoreCommand(program, 'stats-query <sql>', 'usageStats', encoreFlags)
 	.description('Run a read-only SQL query against the stats database (SELECT / read PRAGMA only)')
 	.option(
 		'-p, --param <value>',
@@ -2426,6 +5018,62 @@ program
 	.option('--json', 'Output rows as JSON instead of a tab-separated table')
 	.action(statsQuery);
 
+program
+	.command('stats-delegation')
+	.description(
+		'Show the delegation split (interactive turns vs Auto Run tasks vs Cue runs) for a range and per day'
+	)
+	.option('-r, --range <range>', 'Time range: day, week, month, quarter, year, all (default: week)')
+	.option('--json', 'Output totals, delegated share, and the per-day split as JSON')
+	.action(statsDelegation);
+
+program
+	.command('stats-cue')
+	.description(
+		'Show the Usage Dashboard Cue tab: run totals, durations, and per-pipeline breakdowns'
+	)
+	.option('-r, --range <range>', 'Time range: day, week, month, quarter, year, all (default: week)')
+	.option(
+		'--exclude-trigger <type>',
+		'Leave out a trigger type, like the Cue tab filter chips (repeatable)',
+		(value: string, prev: string[]) => [...prev, value],
+		[] as string[]
+	)
+	.option('--json', 'Output the full Cue statistics object as JSON')
+	.action(statsCue);
+
+program
+	.command('stats-plan-usage')
+	.description('Show the last sampled plan usage per Anthropic (Claude) and OpenAI (Codex) account')
+	.option('--provider <provider>', 'Only one provider: claude or codex')
+	.option('--json', 'Output the accounts as JSON')
+	.action(statsPlanUsage);
+
+program
+	.command('stats-agents')
+	.description('Show Agents Over Time: agents that existed each day, plus created and deleted')
+	.option('-r, --range <range>', 'Time range: day, week, month, quarter, year, all (default: week)')
+	.option('--json', 'Output the daily series as JSON')
+	.action(statsAgents);
+
+program
+	.command('stats-activity')
+	.description(
+		'Show Auto Run runs, wizard runs, resilience outages, and shortcut presses for a range and per day'
+	)
+	.option('-r, --range <range>', 'Time range: day, week, month, quarter, year, all (default: week)')
+	.option('--json', 'Output totals and the daily counts as JSON')
+	.action(statsActivity);
+
+program
+	.command('stats-export')
+	.description('Export everything the Usage Dashboard reads for a range (the Export button)')
+	.requiredOption('-o, --output <path>', 'File to write (a .zip of CSVs, or a .json file)')
+	.option('-f, --format <format>', 'csv (a zip of CSV files) or json (default: csv)')
+	.option('-r, --range <range>', 'Time range: day, week, month, quarter, year, all (default: week)')
+	.option('--json', 'Output the result (path, row counts, notes) as JSON')
+	.action(statsExport);
+
 // Plugin authoring commands - scaffold, validate, sign, and package a Maestro
 // plugin from the command line. The manifest/signature contracts are the shared
 // pure modules the host loads against, so what validates and signs here is what
@@ -2433,6 +5081,18 @@ program
 const plugin = program
 	.command('plugin')
 	.description('Author, validate, sign, and package Maestro plugins');
+
+plugin
+	.command('list')
+	.description('Read installed plugin versions, load status, and enable state from the desktop')
+	.option('--json', 'Output as JSON')
+	.action((options) => pluginRuntime('list', undefined, options));
+
+plugin
+	.command('update <dir>')
+	.description('Update an installed plugin from a local package directory, preserving data')
+	.option('--json', 'Output the resulting plugin registry as JSON')
+	.action((dir, options) => pluginRuntime('update', dir, options));
 
 plugin
 	.command('init [dir]')

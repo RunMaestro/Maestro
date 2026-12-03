@@ -5,6 +5,8 @@ import {
 	canSetGroupParent,
 	normalizeGroupHierarchy,
 	removeGroupAndPromoteChildren,
+	setGroupCollapsed,
+	setGroupHidden,
 	setGroupParent,
 } from '../../shared/groupHierarchy';
 
@@ -111,5 +113,62 @@ describe('group hierarchy', () => {
 			group('level-two'),
 			group('level-three'),
 		]);
+	});
+
+	it('parks a group and leaves the others untouched', () => {
+		const groups = [group('company'), group('project')];
+
+		const next = setGroupHidden(groups, 'project', true);
+
+		expect(next).toEqual([group('company'), { ...group('project'), hidden: true }]);
+		expect(next[0]).toBe(groups[0]);
+	});
+
+	// A visible group stores no key at all, the way every group written before
+	// the field existed reads back.
+	it('drops the key when a group is shown again', () => {
+		const groups = [{ ...group('project'), hidden: true }];
+
+		const next = setGroupHidden(groups, 'project', false);
+
+		expect(next[0]).not.toHaveProperty('hidden');
+	});
+
+	it('returns the same list when the group already reads that way', () => {
+		const groups = [group('company'), { ...group('project'), hidden: true }];
+
+		expect(setGroupHidden(groups, 'project', true)).toBe(groups);
+		expect(setGroupHidden(groups, 'company', false)).toBe(groups);
+	});
+
+	it('returns the same list for a group that does not exist', () => {
+		const groups = [group('company')];
+
+		expect(setGroupHidden(groups, 'missing', true)).toBe(groups);
+	});
+
+	it('folds and unfolds a group, leaving the others untouched', () => {
+		const groups = [group('company'), group('project')];
+
+		const folded = setGroupCollapsed(groups, 'project', true);
+		expect(folded).toEqual([group('company'), { ...group('project'), collapsed: true }]);
+		expect(folded[0]).toBe(groups[0]);
+
+		expect(setGroupCollapsed(folded, 'project', false)[1].collapsed).toBe(false);
+	});
+
+	it('folds a nested group through the same flag', () => {
+		const groups = [group('company'), group('project', 'company')];
+
+		const next = setGroupCollapsed(groups, 'project', true);
+
+		expect(next[1]).toMatchObject({ parentGroupId: 'company', collapsed: true });
+	});
+
+	it('returns the same list when collapse is a no-op', () => {
+		const groups = [{ ...group('project'), collapsed: true }];
+
+		expect(setGroupCollapsed(groups, 'project', true)).toBe(groups);
+		expect(setGroupCollapsed(groups, 'missing', false)).toBe(groups);
 	});
 });

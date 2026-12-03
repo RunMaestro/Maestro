@@ -1,22 +1,46 @@
+import { sameCurrentTurnCursor } from '../../../shared/currentTurn';
+import { getPendingQuestionsSnapshot } from '../../permission-relay/registry';
+import { nativeCurrentTurns } from '../../pianola/current-turn';
 import type { WebServer } from '../WebServer';
 import type { WebServerFactoryDependencies } from '../web-server-factory';
 import type { StoredSession } from '../../stores/types';
 import type { Group } from '../../../shared/types';
 import { asThinkingMode } from '../../../shared/types';
 import { getSessionIdsBusyWithCli } from '../../../shared/cli-activity';
-import { isAiTabProcessActive } from '../../utils/agent-busy';
+import { isAgentBusy, isAiTabProcessActive } from '../../utils/agent-busy';
+import { isAiTabRetryPending } from '../../utils/ai-tab-retry-state';
 import { isImageRef, resolveToDataUrlSync } from '../../storage/session-image-store';
+import { findStoredAiTab } from '../../stores/deferred-session-content';
+import { filterLiveAgents } from '../../../shared/agentVisibility';
+import { getAutoRunStateTracker } from '../../autorun/autorun-state-tracker';
+import type {
+	DesktopTabEntry,
+	DesktopSessionsSnapshot,
+	DesktopStripTabEntry,
+} from '../../../shared/desktopTabs';
+import { tabStripSlotKeys, tabStripVisibility } from '../../../shared/tabStripMembership';
 
 export function registerSessionCallbacks(
 	server: WebServer,
-	deps: Pick<WebServerFactoryDependencies, 'sessionsStore' | 'groupsStore' | 'getProcessManager'>
+	deps: Pick<WebServerFactoryDependencies, 'sessionsStore' | 'groupsStore' | 'getProcessManager'> &
+		Partial<Pick<WebServerFactoryDependencies, 'settingsStore'>>
 ): void {
-	const { sessionsStore, groupsStore, getProcessManager } = deps;
+	const { sessionsStore, groupsStore, getProcessManager, settingsStore } = deps;
+
+	// Live agents only: a dormant Pianola (flag off) is neither listed nor
+	// targetable from the web client.
+	const readLiveSessions = (): StoredSession[] =>
+		filterLiveAgents(
+			sessionsStore.get<StoredSession[]>('sessions', []),
+			settingsStore?.get('encoreFeatures')
+		);
 
 	// Set up callback for web server to fetch sessions list
 	server.setGetSessionsCallback(() => {
-		const sessions = sessionsStore.get<StoredSession[]>('sessions', []);
+		const sessions = readLiveSessions();
 		const groups = groupsStore.get<Group[]>('groups', []);
+		const cliBusySessionIds = getSessionIdsBusyWithCli();
+		const processManager = getProcessManager();
 		return sessions.map((s) => {
 			// Find the group for this session
 			const group = s.groupId ? groups.find((g) => g.id === s.groupId) : null;
@@ -57,12 +81,17 @@ export function registerSessionCallbacks(
 					id: tab.id,
 					agentSessionId: tab.agentSessionId || null,
 					name: tab.name || null,
+					origin: tab.origin,
 					starred: tab.starred || false,
 					inputValue: tab.inputValue || '',
 					usageStats: tab.usageStats || null,
 					createdAt: tab.createdAt,
 					state: tab.state || 'idle',
 					thinkingStartTime: tab.thinkingStartTime || null,
+					// Whether this desktop's own retry holds the tab's failed turn: a Federation client
+					// reads it, not the transcript's retry card alone, which outlives a retry lost to a
+					// restart (R56).
+					retryPending: isAiTabRetryPending(s.id, tab.id),
 					hasUnread: tab.hasUnread ?? false,
 				})) || [];
 
@@ -70,7 +99,7 @@ export function registerSessionCallbacks(
 				id: s.id,
 				name: s.name,
 				toolType: s.toolType,
-				state: s.state,
+				state: isAgentBusy(s, processManager, cliBusySessionIds) ? 'busy' : s.state,
 				inputMode: s.inputMode,
 				cwd: s.cwd,
 				// Claude token-source selection, so web-initiated group chat
@@ -107,17 +136,72 @@ export function registerSessionCallbacks(
 	// session store (same source the renderer pushes to via `sessions:save`),
 	// then reconciles it with live managed-process and CLI-activity evidence.
 	server.setListDesktopSessionsCallback(() => {
-		const sessions = sessionsStore.get<StoredSession[]>('sessions', []);
+		const capturedAt = Date.now();
+		const pendingQuestions = getPendingQuestionsSnapshot();
+		const sessions = readLiveSessions();
+		const byId = new Map(sessions.map((session) => [session.id, session]));
 		const processManager = getProcessManager();
+		let complete = !!processManager;
 		// Resolved once: this used to be a per-agent call that re-read and
 		// re-parsed the CLI activity file on every iteration.
 		const cliBusySessionIds = getSessionIdsBusyWithCli();
-		const entries = [];
+		const entries: DesktopTabEntry[] = [];
+		const owners = sessions.map((s) => ({
+			id: s.id,
+			cwd: s.cwd,
+			parentSessionId: typeof s.parentSessionId === 'string' ? s.parentSessionId : null,
+			groupId: typeof s.groupId === 'string' && s.groupId ? s.groupId : null,
+			isPianola: s.isPianola === true,
+			remote: !!s.sshRemoteId || !!s.sshRemote || s.sessionSshRemoteConfig?.enabled === true,
+		}));
+		const stripTabs: DesktopStripTabEntry[] = [];
 		for (const s of sessions) {
+			if (s.aiTabs != null && !Array.isArray(s.aiTabs)) complete = false;
 			const aiTabs = (s.aiTabs as Array<Record<string, any>> | undefined) ?? [];
+			const slots = tabStripSlotKeys(s);
 			const cliBusy = cliBusySessionIds.has(s.id);
+			// Auto Run owns its agent between process turns too. Never resume
+			// its parked/stopping work through a conversational scope reply.
+			const autoRun = getAutoRunStateTracker().getState(s.id);
+			const ancestors: NonNullable<
+				import('../../../shared/desktopTabs').DesktopTabEntry['supervision']
+			>['ancestors'] = [];
+			const seen = new Set([s.id]);
+			let parentId = typeof s.parentSessionId === 'string' ? s.parentSessionId : null;
+			let lineageComplete = true;
+			while (parentId) {
+				const parent = byId.get(parentId);
+				if (!parent || seen.has(parentId) || ancestors.length >= 100) {
+					lineageComplete = false;
+					break;
+				}
+				seen.add(parentId);
+				ancestors.push({
+					id: parent.id,
+					groupId: typeof parent.groupId === 'string' && parent.groupId ? parent.groupId : null,
+					cwd: parent.cwd,
+					parentSessionId:
+						typeof parent.parentSessionId === 'string' ? parent.parentSessionId : null,
+					isPianola: parent.isPianola === true,
+					remote:
+						!!parent.sshRemoteId ||
+						!!parent.sshRemote ||
+						parent.sessionSshRemoteConfig?.enabled === true,
+				});
+				parentId = typeof parent.parentSessionId === 'string' ? parent.parentSessionId : null;
+			}
+			const orderedAiTabIds = new Set(
+				((s.unifiedTabOrder as Array<{ type?: string; id?: string }> | undefined) ?? [])
+					.filter((ref) => ref?.type === 'ai')
+					.map((ref) => ref.id)
+			);
 			for (const tab of aiTabs) {
-				if (!tab || typeof tab.id !== 'string') continue;
+				if (!tab || typeof tab.id !== 'string') {
+					complete = false;
+					continue;
+				}
+				const logs = Array.isArray(tab.logs) ? tab.logs : [];
+				const lastLog = logs[logs.length - 1];
 				const isActiveTab = tab.id === s.activeTabId;
 				const managedProcessActive = isAiTabProcessActive(
 					processManager,
@@ -145,6 +229,11 @@ export function registerSessionCallbacks(
 					starred: tab.starred === true,
 					active: isActiveTab,
 					hasUnread: tab.hasUnread === true,
+					// Same rule as the renderer's `isAiTabHidden`: the tab bar draws no
+					// chip for a hidden (consult) tab.
+					hidden: tab.hidden === true,
+					inTabOrder: orderedAiTabIds.has(tab.id),
+					visibility: tabStripVisibility('ai', tab, slots),
 					saveToHistory: tab.saveToHistory === true,
 					readOnly: tab.readOnlyMode === true,
 					thinking: asThinkingMode(tab.showThinking) ?? 'off',
@@ -154,10 +243,115 @@ export function registerSessionCallbacks(
 					model: typeof tab.customModel === 'string' ? tab.customModel : null,
 					effort: typeof tab.customEffort === 'string' ? tab.customEffort : null,
 					enterToSend: typeof tab.enterToSend === 'boolean' ? tab.enterToSend : null,
+					supervision: {
+						cwd: s.cwd,
+						parentSessionId: typeof s.parentSessionId === 'string' ? s.parentSessionId : null,
+						groupId: typeof s.groupId === 'string' && s.groupId ? s.groupId : null,
+						ancestors,
+						lineageComplete,
+						isPianola: s.isPianola === true,
+						remote: !!s.sshRemoteId || !!s.sshRemote || s.sessionSshRemoteConfig?.enabled === true,
+						errorPaused: s.agentErrorPaused === true,
+						paused:
+							s.agentErrorPaused === true ||
+							!!tab.agentError ||
+							!!tab.wizardState?.isActive ||
+							autoRun?.isRunning === true ||
+							autoRun?.errorPaused === true ||
+							autoRun?.isStopping === true,
+						// CLI activity is agent-scoped; do not infer which sibling
+						// tab is safe to address from its selected-tab status.
+						busy: managedProcessActive || cliBusy,
+						nativeQuestion: (() => {
+							if (!managedProcessActive || cliBusy || s.toolType !== 'claude-code')
+								return undefined;
+							const turn = nativeCurrentTurns.read(
+								{
+									agentId: s.id,
+									tabId: tab.id,
+									createdAt: tab.createdAt,
+									provider: s.toolType,
+									agentSessionId: tab.agentSessionId ?? null,
+									open: true,
+								},
+								undefined,
+								false
+							);
+							const question = pendingQuestions.get(`${s.id}-ai-${tab.id}`);
+							return turn.status === 'complete' &&
+								question &&
+								sameCurrentTurnCursor(question.cursor, turn.cursor)
+								? question
+								: undefined;
+						})(),
+						consult: !!tab.consultOrigin,
+						ephemeral: tab.quickChat === true && tab.hidden === true,
+						currentTurn: (() => {
+							const { messages: _messages, ...observation } = nativeCurrentTurns.read(
+								{
+									agentId: s.id,
+									tabId: tab.id,
+									createdAt: tab.createdAt,
+									provider: s.toolType,
+									agentSessionId: tab.agentSessionId ?? null,
+									open: true,
+								},
+								undefined,
+								false
+							);
+							return observation;
+						})(),
+						cursorAvailable:
+							Array.isArray(tab.logs) &&
+							(!lastLog || (typeof lastLog.id === 'string' && lastLog.id.length > 0)),
+						cursor:
+							lastLog && typeof lastLog.id === 'string' && lastLog.id.length > 0
+								? {
+										id: lastLog.id,
+										count: logs.length,
+										textLength: typeof lastLog.text === 'string' ? lastLog.text.length : 0,
+									}
+								: null,
+					},
 				});
 			}
+			// File, browser and terminal tabs, for `session list --type`. Same store,
+			// same slot rules, so a count here matches the Usage Dashboard's.
+			const stripKinds = [
+				['file', s.filePreviewTabs, s.activeFileTabId, 'path'],
+				['browser', s.browserTabs, s.activeBrowserTabId, 'url'],
+				['terminal', s.terminalTabs, s.activeTerminalTabId, 'cwd'],
+			] as const;
+			for (const [tabType, tabs, activeId, targetField] of stripKinds) {
+				for (const tab of Array.isArray(tabs) ? (tabs as Array<Record<string, any>>) : []) {
+					if (!tab || typeof tab.id !== 'string') continue;
+					const name =
+						tabType === 'browser'
+							? (tab.customTitle ?? tab.title ?? null)
+							: typeof tab.name === 'string'
+								? tab.name
+								: null;
+					stripTabs.push({
+						tabId: tab.id,
+						tabType,
+						agentId: s.id,
+						agentName: s.name,
+						name: typeof name === 'string' && name ? name : null,
+						target: typeof tab[targetField] === 'string' ? tab[targetField] : null,
+						active: tab.id === activeId,
+						visibility: tabStripVisibility(tabType, tab, slots),
+					});
+				}
+			}
 		}
-		return entries;
+		return {
+			supervisionVersion: 1,
+			complete,
+			capturedAt,
+			owners,
+			sessions: entries,
+			tabs: stripTabs,
+		} satisfies DesktopSessionsSnapshot;
 	});
 
 	// `maestro-cli session show <tabId>` - return the tab's conversation
@@ -169,11 +363,38 @@ export function registerSessionCallbacks(
 	// discriminate. `stdout` is treated as `assistant` because legacy /
 	// non-AI agent flows store assistant replies under that source.
 	server.setGetSessionHistoryCallback((tabId, options) => {
-		const sessions = sessionsStore.get<StoredSession[]>('sessions', []);
+		const sessions = readLiveSessions();
 		for (const s of sessions) {
-			const aiTabs = (s.aiTabs as Array<Record<string, any>> | undefined) ?? [];
-			const tab = aiTabs.find((t) => t && t.id === tabId);
+			// A snoozed tab is out of `aiTabs` but still exists: answering
+			// TAB_NOT_FOUND for it would make a Pianola watcher retire the target.
+			const tab = findStoredAiTab(s, tabId) as Record<string, any> | undefined;
 			if (!tab) continue;
+			if (options?.currentTurn) {
+				if (options.currentTurnInterest !== 'pianola')
+					nativeCurrentTurns.observe(s.id, tabId, options.observationClient);
+				const currentTurn = nativeCurrentTurns.read(
+					{
+						agentId: s.id,
+						tabId,
+						createdAt: tab.createdAt,
+						provider: s.toolType,
+						agentSessionId: tab.agentSessionId ?? null,
+						open: s.aiTabs?.some((open: { id: string }) => open.id === tabId) === true,
+					},
+					options.expectedCursor,
+					true,
+					options.deltaBase
+				);
+				return {
+					tabId,
+					sessionId: tabId,
+					agentId: s.id,
+					agentSessionId: tab.agentSessionId ?? null,
+					projectPath: s.cwd,
+					messages: [],
+					currentTurn,
+				};
+			}
 			const rawLogs = (tab.logs as Array<Record<string, any>> | undefined) ?? [];
 			let logs = rawLogs;
 			if (options?.sinceMs !== undefined) {
@@ -238,7 +459,7 @@ export function registerSessionCallbacks(
 	// Set up callback for web server to fetch single session details
 	// Optional tabId param allows fetching logs for a specific tab (avoids race conditions)
 	server.setGetSessionDetailCallback((sessionId: string, tabId?: string) => {
-		const sessions = sessionsStore.get<StoredSession[]>('sessions', []);
+		const sessions = readLiveSessions();
 		const session = sessions.find((s) => s.id === sessionId);
 		if (!session) return null;
 
@@ -247,14 +468,24 @@ export function registerSessionCallbacks(
 		// AI logs include thinking and tool entries for UX parity with desktop
 		let aiLogs: any[] = [];
 		const targetTabId = tabId || session.activeTabId;
+		// The provider session id belongs to the tab whose logs are returned. The
+		// agent-level field is whichever tab last reported one (Grok and Codex
+		// write it on every capture; Claude never does), so reporting it beside
+		// another tab's logs names the wrong conversation. A tab whose end-only
+		// id has not arrived yet answers null, never a sibling's id.
+		let agentSessionId: string | null | undefined = session.agentSessionId;
 		if (session.aiTabs && session.aiTabs.length > 0) {
 			const targetTab = session.aiTabs.find((t: any) => t.id === targetTabId);
 			// If a specific tabId was requested but not found, return empty logs
 			// (avoids showing stale history from another tab during new tab creation race)
 			if (!targetTab && tabId) {
 				aiLogs = [];
+				agentSessionId = null;
 			} else {
-				const rawLogs = (targetTab || session.aiTabs[0])?.logs || [];
+				const resolvedTab = targetTab || session.aiTabs[0];
+				agentSessionId =
+					typeof resolvedTab?.agentSessionId === 'string' ? resolvedTab.agentSessionId : null;
+				const rawLogs = resolvedTab?.logs || [];
 				// Include thinking and tool logs for UX parity with desktop.
 				// Web/mobile clients run in a plain browser and can't load the
 				// maestro-image protocol, so resolve any relocated image refs back
@@ -277,13 +508,13 @@ export function registerSessionCallbacks(
 			id: session.id,
 			name: session.name,
 			toolType: session.toolType,
-			state: session.state,
+			state: isAgentBusy(session, getProcessManager()) ? 'busy' : session.state,
 			inputMode: session.inputMode,
 			cwd: session.cwd,
 			aiLogs,
 			shellLogs: session.shellLogs || [],
 			usageStats: session.usageStats,
-			agentSessionId: session.agentSessionId,
+			agentSessionId: agentSessionId ?? undefined,
 			isGitRepo: session.isGitRepo,
 			activeTabId: targetTabId,
 		};

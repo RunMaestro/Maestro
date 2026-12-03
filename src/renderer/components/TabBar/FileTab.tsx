@@ -25,6 +25,7 @@ import { useSettingsStore } from '../../stores/settingsStore';
 import { ShortcutHint, shortcutSuffix } from '../ui/ShortcutHint';
 import { useTabStore } from '../../stores/tabStore';
 import { isGistPublishableFile } from '../FilePreview/filePreviewUtils';
+import { openFileInDefaultApp, revealInFileManager } from '../../services/fileActions';
 
 /**
  * Props for the FileTab component.
@@ -79,8 +80,11 @@ export interface FileTabProps {
 	colorBlindMode?: boolean;
 	/** Shortcut hint badge number (1-9 for Cmd+1-9, 0 for Cmd+0/last tab) */
 	shortcutHint?: number | null;
-	/** True when the owning agent is running on an SSH remote - hides local-only OS actions */
-	sshRemote?: boolean;
+	/**
+	 * The SSH remote the owning agent's files live on. Changes only the transport:
+	 * the tab's OS actions fetch the file to this machine first.
+	 */
+	sshRemoteId?: string;
 	/**
 	 * Disambiguated label to show instead of the bare filename, e.g. `ioc/service`
 	 * when another open tab shares the same name. Falls back to `tab.name`.
@@ -125,7 +129,7 @@ export const FileTab = memo(function FileTab({
 	tabIndex,
 	colorBlindMode,
 	shortcutHint,
-	sshRemote,
+	sshRemoteId,
 	displayName,
 }: FileTabProps) {
 	const [showCopied, setShowCopied] = useState<'path' | 'name' | null>(null);
@@ -203,19 +207,19 @@ export const FileTab = memo(function FileTab({
 	const handleOpenInDefaultApp = useCallback(
 		(e: React.MouseEvent) => {
 			e.stopPropagation();
-			window.maestro?.shell?.openPath(tab.path);
+			void openFileInDefaultApp({ path: tab.path, sshRemoteId });
 			setOverlayOpen(false);
 		},
-		[tab.path, setOverlayOpen]
+		[tab.path, sshRemoteId, setOverlayOpen]
 	);
 
 	const handleRevealInFinder = useCallback(
 		(e: React.MouseEvent) => {
 			e.stopPropagation();
-			window.maestro?.shell?.showItemInFolder(tab.path);
+			void revealInFileManager({ path: tab.path, sshRemoteId });
 			setOverlayOpen(false);
 		},
-		[tab.path, setOverlayOpen]
+		[tab.path, sshRemoteId, setOverlayOpen]
 	);
 
 	const handleRenameClick = useCallback(
@@ -335,6 +339,12 @@ export const FileTab = memo(function FileTab({
 		() => getExtensionColor(tab.extension, theme, colorBlindMode),
 		[tab.extension, theme, colorBlindMode]
 	);
+
+	// An Untitled tab (New File, not saved yet) has an empty path. Every action
+	// that hands the path to the OS has nothing to act on there: Open in Default
+	// App sent '' to `shell:openPath`, which rejects it (MAESTRO-17Q). Same rule
+	// as the File Preview toolbar (MAESTRO-YS); the actions return once saved.
+	const hasDiskPath = !!tab.path;
 
 	// A gist body is plain text, so the action is offered only for files whose
 	// contents can survive the trip (see isGistPublishableFile).
@@ -524,15 +534,17 @@ export const FileTab = memo(function FileTab({
 						)}
 
 						{/* Copy File Path */}
-						<button
-							onClick={handleCopyFilePath}
-							className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
-							style={{ color: theme.colors.textMain }}
-							title={tab.path}
-						>
-							<Copy className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
-							{showCopied === 'path' ? 'Copied!' : 'Copy File Path'}
-						</button>
+						{hasDiskPath && (
+							<button
+								onClick={handleCopyFilePath}
+								className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
+								style={{ color: theme.colors.textMain }}
+								title={tab.path}
+							>
+								<Copy className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
+								{showCopied === 'path' ? 'Copied!' : 'Copy File Path'}
+							</button>
+						)}
 
 						{/* Copy File Name */}
 						<button
@@ -545,17 +557,19 @@ export const FileTab = memo(function FileTab({
 						</button>
 
 						{/* Open in Default App */}
-						<button
-							onClick={handleOpenInDefaultApp}
-							className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
-							style={{ color: theme.colors.textMain }}
-						>
-							<ExternalLink className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
-							Open in Default App
-						</button>
+						{hasDiskPath && (
+							<button
+								onClick={handleOpenInDefaultApp}
+								className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
+								style={{ color: theme.colors.textMain }}
+							>
+								<ExternalLink className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
+								Open in Default App
+							</button>
+						)}
 
-						{/* Reveal in Finder / Explorer - local-only, hidden over SSH */}
-						{!sshRemote && (
+						{/* Reveal in Finder / Explorer - a remote file reveals its fetched copy */}
+						{hasDiskPath && (
 							<button
 								onClick={handleRevealInFinder}
 								className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"

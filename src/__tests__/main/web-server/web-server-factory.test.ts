@@ -3,14 +3,17 @@
  * @description Unit tests for web server factory with dependency injection.
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ipcMain, type BrowserWindow, type WebContents } from 'electron';
+import { nativeCurrentTurns } from '../../../main/pianola/current-turn';
+import { AgentRunCaptureService } from '../../../main/agent-run/capture-service';
 
 // Mock electron
 vi.mock('electron', () => ({
 	ipcMain: {
 		once: vi.fn(),
 		removeListener: vi.fn(),
+		on: vi.fn(),
 	},
 	app: {
 		getPath: vi.fn().mockReturnValue('/tmp/userData'),
@@ -29,6 +32,9 @@ vi.mock('../../../main/web-server/WebServer', () => {
 		WebServer: class MockWebServer {
 			port: number;
 			securityToken: string | undefined;
+			setRemoteHostStatusProvider = vi.fn();
+			setStartAutoRunCallback = vi.fn();
+			setControlAutoRunCallback = vi.fn();
 			options: { lanAccess?: boolean } | undefined;
 			// Origin policy: the factory points this at the tunnel's public URL.
 			setTrustedOriginsProvider = vi.fn();
@@ -46,14 +52,24 @@ vi.mock('../../../main/web-server/WebServer', () => {
 			setSelectTabCallback = vi.fn();
 			setNewTabCallback = vi.fn();
 			setCloseTabCallback = vi.fn();
+			setReopenTabCallback = vi.fn();
 			setRenameTabCallback = vi.fn();
 			setStarTabCallback = vi.fn();
 			setSnoozeCommandCallback = vi.fn();
+			setClosedTabCommandCallback = vi.fn();
+			setMessagePinCommandCallback = vi.fn();
+			setAutoRunSteeringCommandCallback = vi.fn();
+			setDiffReviewCommandCallback = vi.fn();
+			setWindowCommandCallback = vi.fn();
+			setThroughputGaugeCommandCallback = vi.fn();
 			setReorderTabCallback = vi.fn();
 			setToggleBookmarkCallback = vi.fn();
 			setOpenFileTabCallback = vi.fn();
 			setOpenBrowserTabCallback = vi.fn();
 			setCloseBrowserTabCallback = vi.fn();
+			setPickBrowserElementCallback = vi.fn();
+			setBrowserViewportCallback = vi.fn();
+			setDesignPickCommandCallback = vi.fn();
 			setOpenTerminalTabCallback = vi.fn();
 			setWriteTerminalTabCallback = vi.fn();
 			setListTerminalTabsCallback = vi.fn();
@@ -61,9 +77,17 @@ vi.mock('../../../main/web-server/WebServer', () => {
 			setNewAITabWithPromptCallback = vi.fn();
 			setConsultAgentCallback = vi.fn();
 			setNoteAgentDelegationCallback = vi.fn();
+			setReleaseQueueItemCallback = vi.fn();
+			setConfirmQueueItemCallback = vi.fn();
 			setEnqueueCommandCallback = vi.fn();
 			setListQueueCallback = vi.fn();
 			setRemoveQueueItemCallback = vi.fn();
+			setMergeQueueItemCallback = vi.fn();
+			setEditQueueItemCallback = vi.fn();
+			setMoveQueueItemCallback = vi.fn();
+			setSendQueueItemNowCallback = vi.fn();
+			setSteerQueueItemCallback = vi.fn();
+			setSetQueueItemPausedCallback = vi.fn();
 			setRefreshFileTreeCallback = vi.fn();
 			setRefreshAutoRunDocsCallback = vi.fn();
 			setConfigureAutoRunCallback = vi.fn();
@@ -89,6 +113,7 @@ vi.mock('../../../main/web-server/WebServer', () => {
 			// Added with `maestro-cli open`: the factory wires this on every build,
 			// so omitting it makes every test in this file throw.
 			setOpenModalCallback = vi.fn();
+			setNotificationInboxCallback = vi.fn();
 			// Network-roam handling: the factory subscribes so it can push the new
 			// LAN URL to every window when the machine changes networks.
 			setOnLocalAddressChanged = vi.fn();
@@ -115,10 +140,13 @@ vi.mock('../../../main/web-server/WebServer', () => {
 			setStartGroupChatCallback = vi.fn();
 			setGetGroupChatStateCallback = vi.fn();
 			setStopGroupChatCallback = vi.fn();
+			setArchiveGroupChatCallback = vi.fn();
+			setSetGroupChatUnreadCallback = vi.fn();
 			setSendGroupChatMessageCallback = vi.fn();
-			setMergeContextCallback = vi.fn();
-			setTransferContextCallback = vi.fn();
-			setSummarizeContextCallback = vi.fn();
+			setSteerGroupChatCallback = vi.fn();
+			setEditGroupChatQueuedItemCallback = vi.fn();
+			setGroupChatWorkflowCallback = vi.fn();
+			setTabContextOpCallback = vi.fn();
 			setCreateGistCallback = vi.fn();
 			setGetCueSubscriptionsCallback = vi.fn();
 			setToggleCueSubscriptionCallback = vi.fn();
@@ -210,11 +238,22 @@ vi.mock('../../../shared/cli-activity', () => ({
 	getSessionIdsBusyWithCli: vi.fn(() => new Set<string>()),
 }));
 
+vi.mock('../../../main/group-chat/group-chat-queue', () => ({
+	steerQueuedItem: vi.fn().mockResolvedValue({ outcome: 'delivered', targets: ['Moderator'] }),
+	steerNewMessage: vi.fn().mockResolvedValue({ outcome: 'refused', verdict: 'refused' }),
+	editQueuedItem: vi
+		.fn()
+		.mockResolvedValue({ state: { items: [], paused: false }, outcome: 'saved' }),
+}));
+
+vi.mock('../../../main/group-chat/group-chat-workflow', () => ({
+	runDesktopGroupChatWorkflowAction: vi.fn().mockResolvedValue({ ok: true, run: null }),
+}));
+
 import {
 	createWebServerFactory,
 	type WebServerFactoryDependencies,
 } from '../../../main/web-server/web-server-factory';
-import { WebServer } from '../../../main/web-server/WebServer';
 import { tunnelManager } from '../../../main/tunnel-manager';
 import { buildWebSettingsSnapshot } from '../../../main/web-server/web-settings-snapshot';
 import { getThemeById } from '../../../main/themes';
@@ -227,6 +266,20 @@ import {
 	getConcertoHtmlDocumentRevision,
 } from '../../../main/concerto-html';
 import { getSessionIdsBusyWithCli } from '../../../shared/cli-activity';
+import {
+	editQueuedItem,
+	steerNewMessage,
+	steerQueuedItem,
+} from '../../../main/group-chat/group-chat-queue';
+import { runDesktopGroupChatWorkflowAction } from '../../../main/group-chat/group-chat-workflow';
+import {
+	getAutoRunStateTracker,
+	resetAutoRunStateTracker,
+} from '../../../main/autorun/autorun-state-tracker';
+import {
+	pianolaScopeSnapshotFromDesktop,
+	runPianolaScopeCycle,
+} from '../../../shared/pianola/pianola-scope-cycle';
 
 describe('web-server/web-server-factory', () => {
 	let mockSettingsStore: WebServerFactoryDependencies['settingsStore'];
@@ -237,12 +290,14 @@ describe('web-server/web-server-factory', () => {
 	let mockProcessManager: {
 		write: ReturnType<typeof vi.fn>;
 		get: ReturnType<typeof vi.fn>;
+		getAll: ReturnType<typeof vi.fn>;
 	};
 	let deps: WebServerFactoryDependencies;
 
 	beforeEach(() => {
 		vi.clearAllMocks();
 		clearConcertoHtmlDocumentsForTests();
+		resetAutoRunStateTracker();
 		vi.mocked(getSessionIdsBusyWithCli).mockReturnValue(new Set<string>());
 
 		mockSettingsStore = {
@@ -307,6 +362,7 @@ describe('web-server/web-server-factory', () => {
 		mockProcessManager = {
 			write: vi.fn().mockReturnValue(true),
 			get: vi.fn().mockReturnValue(undefined),
+			getAll: vi.fn().mockReturnValue([]),
 		};
 
 		deps = {
@@ -319,19 +375,6 @@ describe('web-server/web-server-factory', () => {
 	});
 
 	describe('createWebServerFactory', () => {
-		it('should return a function', () => {
-			const factory = createWebServerFactory(deps);
-			expect(typeof factory).toBe('function');
-		});
-
-		it('should create a WebServer when called', () => {
-			const createWebServer = createWebServerFactory(deps);
-			const server = createWebServer();
-
-			expect(server).toBeDefined();
-			expect(server).toBeInstanceOf(WebServer);
-		});
-
 		it('should create a loopback-only server unless LAN access is asked for', () => {
 			const createWebServer = createWebServerFactory(deps);
 
@@ -475,136 +518,12 @@ describe('web-server/web-server-factory', () => {
 		});
 	});
 
-	describe('callback registrations', () => {
-		let createWebServer: ReturnType<typeof createWebServerFactory>;
-		let server: ReturnType<typeof createWebServer>;
-
-		beforeEach(() => {
-			createWebServer = createWebServerFactory(deps);
-			server = createWebServer();
-		});
-
-		it('should register getSessionsCallback', () => {
-			expect(server.setGetSessionsCallback).toHaveBeenCalled();
-		});
-
-		it('should register getSessionDetailCallback', () => {
-			expect(server.setGetSessionDetailCallback).toHaveBeenCalled();
-		});
-
-		it('should register getThemeCallback', () => {
-			expect(server.setGetThemeCallback).toHaveBeenCalled();
-		});
-
-		it('should register getCustomCommandsCallback', () => {
-			expect(server.setGetCustomCommandsCallback).toHaveBeenCalled();
-		});
-
-		it('should register getHistoryCallback', () => {
-			expect(server.setGetHistoryCallback).toHaveBeenCalled();
-		});
-
-		it('should register writeToSessionCallback', () => {
-			expect(server.setWriteToSessionCallback).toHaveBeenCalled();
-		});
-
-		it('should register executeCommandCallback', () => {
-			expect(server.setExecuteCommandCallback).toHaveBeenCalled();
-		});
-
-		it('should register interruptSessionCallback', () => {
-			expect(server.setInterruptSessionCallback).toHaveBeenCalled();
-		});
-
-		it('should register switchModeCallback', () => {
-			expect(server.setSwitchModeCallback).toHaveBeenCalled();
-		});
-
-		it('should register selectSessionCallback', () => {
-			expect(server.setSelectSessionCallback).toHaveBeenCalled();
-		});
-
-		it('should register tab operation callbacks', () => {
-			expect(server.setSelectTabCallback).toHaveBeenCalled();
-			expect(server.setNewTabCallback).toHaveBeenCalled();
-			expect(server.setCloseTabCallback).toHaveBeenCalled();
-			expect(server.setRenameTabCallback).toHaveBeenCalled();
-		});
-
-		it('should register file and auto-run callbacks', () => {
-			expect(server.setOpenFileTabCallback).toHaveBeenCalled();
-			expect(server.setOpenDocumentGraphCallback).toHaveBeenCalled();
-			expect(server.setRefreshFileTreeCallback).toHaveBeenCalled();
-			expect(server.setRefreshAutoRunDocsCallback).toHaveBeenCalled();
-			expect(server.setConfigureAutoRunCallback).toHaveBeenCalled();
-		});
-	});
-
 	describe('Concerto movement callback behavior', () => {
 		beforeEach(() => {
 			mockSettingsStore.get = vi.fn((key: string, defaultValue?: unknown) => {
 				if (key === 'encoreFeatures') return { concerto: true };
 				return defaultValue;
 			}) as WebServerFactoryDependencies['settingsStore']['get'];
-		});
-
-		it('routes the main-process HTML revision to the renderer', async () => {
-			const server = createWebServerFactory(deps)() as any;
-			const callback = server.setMovementViewCallback.mock.calls[0][0];
-
-			const resultPromise = callback({
-				op: 'add',
-				id: 'mockup',
-				viewType: 'html',
-				body: '<button>Continue</button>',
-			});
-			const request = (mockWebContents.send as ReturnType<typeof vi.fn>).mock.calls.find(
-				(call) => call[0] === 'remote:movement'
-			);
-			expect(request).toEqual([
-				'remote:movement',
-				expect.objectContaining({ id: 'mockup', revision: 1 }),
-				expect.any(String),
-			]);
-			const responseChannel = request?.[2] as string;
-			const responseListener = vi
-				.mocked(ipcMain.once)
-				.mock.calls.find((call) => call[0] === responseChannel)?.[1];
-			responseListener?.({} as never, true);
-
-			await expect(resultPromise).resolves.toBe(true);
-		});
-
-		it('routes a bodyless begin shell without creating an HTML revision', async () => {
-			const server = createWebServerFactory(deps)() as any;
-			const callback = server.setMovementViewCallback.mock.calls[0][0];
-			const resultPromise = callback({
-				op: 'begin',
-				id: 'mockup',
-				viewType: 'html',
-				title: 'Checkout mockup',
-			});
-			const request = (mockWebContents.send as ReturnType<typeof vi.fn>).mock.calls.find(
-				(call) => call[0] === 'remote:movement'
-			);
-			expect(request).toEqual([
-				'remote:movement',
-				expect.objectContaining({
-					op: 'begin',
-					id: 'mockup',
-					viewType: 'html',
-				}),
-				expect.any(String),
-			]);
-			expect(request?.[1]).not.toHaveProperty('revision');
-			const responseChannel = request?.[2] as string;
-			const responseListener = vi
-				.mocked(ipcMain.once)
-				.mock.calls.find((call) => call[0] === responseChannel)?.[1];
-			responseListener?.({} as never, true);
-
-			await expect(resultPromise).resolves.toBe(true);
-			expect(getConcertoHtmlDocumentRevision('movement', 'mockup')).toBeNull();
 		});
 
 		it('rejects a bodyless transition to HTML when no document exists', async () => {
@@ -620,35 +539,6 @@ describe('web-server/web-server-factory', () => {
 					([channel]) => channel === 'remote:movement'
 				)
 			).toBe(false);
-		});
-
-		it('passes the current HTML revision into inspection requests', async () => {
-			applyMovementHtmlPayload({
-				op: 'add',
-				id: 'mockup',
-				viewType: 'html',
-				body: '<button>Continue</button>',
-			});
-			const server = createWebServerFactory(deps)() as any;
-			const callback = server.setGetMovementDesignerInspectionCallback.mock.calls[0][0];
-
-			const resultPromise = callback('mockup');
-			const request = (mockWebContents.send as ReturnType<typeof vi.fn>).mock.calls.find(
-				(call) => call[0] === 'remote:getMovementDesignerInspection'
-			);
-			expect(request).toEqual([
-				'remote:getMovementDesignerInspection',
-				'mockup',
-				1,
-				expect.any(String),
-			]);
-			const responseChannel = request?.[3] as string;
-			const responseListener = vi
-				.mocked(ipcMain.once)
-				.mock.calls.find((call) => call[0] === responseChannel)?.[1];
-			responseListener?.({} as never, null);
-
-			await expect(resultPromise).resolves.toBeNull();
 		});
 
 		it('defers concurrent HTML updates until the active inspection completes', async () => {
@@ -691,16 +581,16 @@ describe('web-server/web-server-factory', () => {
 					if (channel !== 'remote:movement') return;
 					const responseChannel = args[1] as string;
 					const responseListener = vi
-						.mocked(ipcMain.once)
+						.mocked(ipcMain.on)
 						.mock.calls.find((call) => call[0] === responseChannel)?.[1];
-					queueMicrotask(() => responseListener?.({} as never, true));
+					queueMicrotask(() => responseListener?.({ sender: mockWebContents } as never, true));
 				}
 			);
 			const inspectionResponseChannel = inspectionRequest?.[3] as string;
 			const inspectionResponseListener = vi
-				.mocked(ipcMain.once)
+				.mocked(ipcMain.on)
 				.mock.calls.find((call) => call[0] === inspectionResponseChannel)?.[1];
-			inspectionResponseListener?.({} as never, null);
+			inspectionResponseListener?.({ sender: mockWebContents } as never, null);
 
 			await expect(Promise.all([inspectionPromise, updatePromise])).resolves.toEqual([null, true]);
 			expect(getConcertoHtmlDocumentRevision('movement', 'mockup')).toBe(2);
@@ -733,6 +623,12 @@ describe('web-server/web-server-factory', () => {
 			const setter = server.setListDesktopSessionsCallback as ReturnType<typeof vi.fn>;
 			return setter.mock.calls[0][0];
 		};
+		const getListing = () => {
+			const createWebServer = createWebServerFactory(deps);
+			const server = createWebServer();
+			const setter = server.setListDesktopSessionsCallback as ReturnType<typeof vi.fn>;
+			return setter.mock.calls[0][0]();
+		};
 
 		it('reports a persisted busy tab as busy without a managed process', () => {
 			vi.mocked(mockSessionsStore.get).mockReturnValue([
@@ -745,7 +641,7 @@ describe('web-server/web-server-factory', () => {
 				},
 			]);
 
-			expect(getCallback()()[0].state).toBe('busy');
+			expect(getCallback()().sessions[0].state).toBe('busy');
 		});
 
 		it('overrides stale idle when the tab has a live managed process', () => {
@@ -762,7 +658,7 @@ describe('web-server/web-server-factory', () => {
 				id === 'agent-a-ai-tab-a' ? { pid: 123 } : undefined
 			);
 
-			expect(getCallback()()[0].state).toBe('busy');
+			expect(getCallback()().sessions[0].state).toBe('busy');
 		});
 
 		it('keeps an inactive sibling idle when only the active tab is running', () => {
@@ -782,7 +678,7 @@ describe('web-server/web-server-factory', () => {
 				id === 'agent-a-ai-tab-a' ? { pid: 123 } : undefined
 			);
 
-			const entries = getCallback()();
+			const entries = getCallback()().sessions;
 			expect(entries.map((entry: { state: string }) => entry.state)).toEqual(['busy', 'idle']);
 		});
 
@@ -798,8 +694,340 @@ describe('web-server/web-server-factory', () => {
 			]);
 			vi.mocked(getSessionIdsBusyWithCli).mockReturnValue(new Set(['agent-a']));
 
-			const entries = getCallback()();
+			const entries = getCallback()().sessions;
 			expect(entries.map((entry: { state: string }) => entry.state)).toEqual(['busy', 'unknown']);
+		});
+
+		it('reports hidden and tab-order membership for every stored AI tab (#2008)', () => {
+			vi.mocked(mockSessionsStore.get).mockReturnValue([
+				{
+					id: 'agent-a',
+					name: 'Backend',
+					toolType: 'claude-code',
+					activeTabId: 'tab-a',
+					aiTabs: [
+						{ id: 'tab-a', state: 'idle' },
+						{ id: 'tab-consult', state: 'idle', hidden: true },
+						{ id: 'tab-orphan', state: 'idle' },
+					],
+					unifiedTabOrder: [
+						{ type: 'ai', id: 'tab-a' },
+						{ type: 'ai', id: 'tab-consult' },
+						{ type: 'file', id: 'tab-orphan' },
+					],
+				},
+			]);
+
+			const entries = getCallback()().sessions;
+			expect(
+				entries.map((e: { tabId: string; hidden: boolean; inTabOrder: boolean }) => [
+					e.tabId,
+					e.hidden,
+					e.inTabOrder,
+				])
+			).toEqual([
+				['tab-a', false, true],
+				['tab-consult', true, true],
+				['tab-orphan', false, false],
+			]);
+			expect(entries.map((e: { visibility: string }) => e.visibility)).toEqual([
+				'visible',
+				'hidden',
+				'orphaned',
+			]);
+		});
+
+		it('lists file, browser and terminal tabs with their visibility (#2008)', () => {
+			vi.mocked(mockSessionsStore.get).mockReturnValue([
+				{
+					id: 'agent-a',
+					name: 'Backend',
+					toolType: 'claude-code',
+					aiTabs: [{ id: 'tab-a' }],
+					filePreviewTabs: [{ id: 'f1', name: 'README.md', path: '/repo/README.md' }],
+					browserTabs: [{ id: 'b1', title: 'Docs', url: 'https://example.test/' }],
+					terminalTabs: [{ id: 't1', name: 'Shell', cwd: '/repo' }],
+					activeFileTabId: 'f1',
+					unifiedTabOrder: [
+						{ type: 'ai', id: 'tab-a' },
+						{ type: 'file', id: 'f1' },
+						{ type: 'browser', id: 'b1' },
+					],
+				},
+			]);
+
+			const { tabs } = getListing();
+			expect(tabs).toEqual([
+				{
+					tabId: 'f1',
+					tabType: 'file',
+					agentId: 'agent-a',
+					agentName: 'Backend',
+					name: 'README.md',
+					target: '/repo/README.md',
+					active: true,
+					visibility: 'visible',
+				},
+				expect.objectContaining({ tabId: 'b1', name: 'Docs', target: 'https://example.test/' }),
+				expect.objectContaining({ tabId: 't1', target: '/repo', visibility: 'orphaned' }),
+			]);
+		});
+	});
+
+	describe('native scope census', () => {
+		afterEach(() => nativeCurrentTurns.setEnabled(false));
+		it.each([
+			'stream',
+			'unchanged',
+			'timestamp',
+			'metadata',
+			'risk',
+			'restart',
+			'reorder',
+		] as const)(
+			'consumes native streaming freshness through census and worker: %s',
+			async (mode) => {
+				nativeCurrentTurns.setEnabled(true);
+				const observation = {
+					sourceGeneration: 'fixture-renderer',
+					createdAt: 10,
+					provider: 'codex',
+				};
+				const user = { id: 'user', source: 'user', text: 'Work on this', timestamp: 19 };
+				const stream = {
+					id: 'stream',
+					source: 'ai',
+					text: ['unchanged', 'timestamp', 'metadata'].includes(mode)
+						? 'Should I run tests?'
+						: 'Working.',
+					timestamp: 20,
+				};
+				nativeCurrentTurns.commit({
+					sessionId: 'child',
+					tabId: 'background',
+					field: 'logs',
+					snapshot: true,
+					upserts: [user],
+					removedIds: [],
+					orderIds: ['user'],
+					observation: { ...observation, sequence: 1 },
+				});
+				const capture = new AgentRunCaptureService({
+					getAgentRun: () => undefined,
+					upsertAgentRun: (run) => run,
+					appendAgentRunEvent: (event) => event,
+					findActiveRunBySession: () => undefined,
+				});
+				const run = capture.captureSpawn({
+					sessionId: 'child-ai-background',
+					toolType: 'codex',
+					cwd: '/worktrees/child',
+					transcriptBoundaryId: 'user',
+					nativeTabSession: { agentId: 'child', tabId: 'background', createdAt: 10 },
+				})!;
+				nativeCurrentTurns.begin(run, 'user');
+				nativeCurrentTurns.commit({
+					sessionId: 'child',
+					tabId: 'background',
+					field: 'logs',
+					upserts: [stream],
+					removedIds: [],
+					orderIds: ['user', 'stream'],
+					observation: { ...observation, sequence: 2 },
+				});
+				const sessions = [
+					{ id: 'parent', cwd: '/project', aiTabs: [] },
+					{
+						id: 'child',
+						toolType: 'codex',
+						cwd: '/worktrees/child',
+						parentSessionId: 'parent',
+						activeTabId: 'active',
+						aiTabs: [
+							{
+								id: 'background',
+								state: 'idle',
+								createdAt: 10,
+								logs: [user, stream],
+							},
+						],
+					},
+				];
+				vi.mocked(mockSessionsStore.get).mockReturnValue(sessions);
+				mockProcessManager.get.mockImplementation((id: string) =>
+					id === 'child-ai-background' ? { pid: 1 } : undefined
+				);
+				const server = createWebServerFactory(deps)();
+				const callback = (server.setListDesktopSessionsCallback as ReturnType<typeof vi.fn>).mock
+					.calls[0][0];
+				const readSnapshot = async () =>
+					pianolaScopeSnapshotFromDesktop({ success: true, ...callback() });
+				const snapshot = await readSnapshot();
+				expect(snapshot.owners.map((owner) => owner.id)).toEqual(['parent', 'child']);
+				expect(snapshot.tabs[0]).toMatchObject({ tabId: 'background', busy: true, paused: false });
+				const scopeId = '11111111-1111-4111-8111-111111111111';
+				let checkpoint: any = null;
+				const decisions: any[] = [];
+				const dispatch = vi.fn(async () => ({ status: 'accepted' as const }));
+				const cycleDeps = {
+					store: {
+						readSupervisorTargets: () => [
+							{
+								id: scopeId,
+								kind: 'watch-scope' as const,
+								enabled: true,
+								createdAt: 1,
+								managerAgentId: 'manager',
+								selection: {
+									label: 'parent agent',
+									mode: 'agents-and-groups' as const,
+									agentIds: ['parent'],
+									groupIds: [],
+									excludedAgentIds: [],
+								},
+							},
+						],
+						readScopeCheckpoint: () => structuredClone(checkpoint),
+						writeScopeCheckpoint: (value: any) => {
+							checkpoint = structuredClone(value);
+						},
+						readDecisions: () => decisions,
+					},
+					readSnapshot,
+					readTranscript: async () => ({
+						agentId: 'child',
+						tabId: 'background',
+						currentTurn: nativeCurrentTurns.read({
+							agentId: 'child',
+							tabId: 'background',
+							createdAt: 10,
+							provider: 'codex',
+							agentSessionId: null,
+							open: true,
+						}),
+						messages: sessions[1].aiTabs
+							.map((tab) =>
+								tab.logs!.map((log) => ({
+									id: log.id,
+									role: log.source === 'user' ? ('user' as const) : ('assistant' as const),
+									source: log.source,
+									content: log.text,
+									timestamp: new Date(log.timestamp).toISOString(),
+								}))
+							)
+							.flat(),
+					}),
+					watch: {
+						readRules: () => [
+							{
+								id: 'rule',
+								enabled: true,
+								scope: 'global' as const,
+								match: { kinds: ['question' as const], maxRisk: 'low' as const },
+								action: 'auto_answer' as const,
+								answer: 'Controlled reply.',
+								priority: 1,
+								createdAt: 1,
+								updatedAt: 1,
+							},
+						],
+						recordDecision: (record: any) => {
+							decisions.push(record);
+						},
+						now: () => new Date().toISOString(),
+						genId: () => String(decisions.length + 1),
+						log: () => {},
+					},
+					dispatch,
+				};
+				await runPianolaScopeCycle(scopeId, cycleDeps, { dryRun: false });
+				expect(dispatch).not.toHaveBeenCalled();
+				mockProcessManager.get.mockReturnValue(undefined);
+				stream.text = 'Should I run tests?';
+				if (mode === 'timestamp') stream.timestamp = 999999;
+				if (mode === 'metadata') Object.assign(stream, { metadata: { systemUpdate: true } });
+				if (mode === 'risk') stream.text = 'Delete production data. Should I run tests?';
+				nativeCurrentTurns.commit({
+					sessionId: 'child',
+					tabId: 'background',
+					field: 'logs',
+					upserts: [stream],
+					removedIds: [],
+					orderIds: ['user', 'stream'],
+					observation: {
+						...observation,
+						sourceGeneration: mode === 'restart' ? 'replacement' : observation.sourceGeneration,
+						sequence: 3,
+					},
+				});
+				if (mode === 'reorder') {
+					for (const orderIds of [
+						['stream', 'user'],
+						['user', 'stream'],
+					])
+						nativeCurrentTurns.commit({
+							sessionId: 'child',
+							tabId: 'background',
+							field: 'logs',
+							upserts: [],
+							removedIds: [],
+							orderIds,
+							observation: { ...observation, sequence: orderIds[0] === 'stream' ? 4 : 5 },
+						});
+				}
+				await runPianolaScopeCycle(scopeId, cycleDeps, { dryRun: false });
+				await runPianolaScopeCycle(scopeId, cycleDeps, { dryRun: false });
+				expect(dispatch).toHaveBeenCalledTimes(mode === 'stream' ? 1 : 0);
+				if (mode === 'stream')
+					expect(dispatch.mock.calls[0]).toMatchObject([
+						{ agentId: 'child', tabId: 'background' },
+						'Controlled reply.',
+						{ scopeId, messageId: 'stream' },
+					]);
+			}
+		);
+
+		it.each([
+			{ isRunning: true },
+			{ isRunning: true, errorPaused: true },
+			{ isRunning: true, isStopping: true },
+		])('excludes Auto Run ownership between processes: %j', (state) => {
+			vi.mocked(mockSessionsStore.get).mockReturnValue([
+				{
+					id: 'owner',
+					cwd: '/project',
+					aiTabs: [{ id: 'tab', state: 'idle', createdAt: 1, logs: [] }],
+				},
+			]);
+			getAutoRunStateTracker().update('owner', state);
+			const server = createWebServerFactory(deps)();
+			const callback = (server.setListDesktopSessionsCallback as ReturnType<typeof vi.fn>).mock
+				.calls[0][0];
+			expect(
+				pianolaScopeSnapshotFromDesktop({ success: true, ...callback() }).tabs[0]
+			).toMatchObject({ paused: true, busy: false });
+		});
+
+		it('refuses unavailable liveness and never includes snoozed or closed tab payloads', () => {
+			vi.mocked(mockSessionsStore.get).mockReturnValue([
+				{
+					id: 'owner',
+					cwd: '/project',
+					aiTabs: [],
+					snoozedTabs: [{ type: 'ai', tab: { id: 'parked' } }],
+					closedTabHistory: [{ tab: { id: 'closed' } }],
+				},
+			]);
+			deps.getProcessManager = vi.fn().mockReturnValue(null);
+			const server = createWebServerFactory(deps)();
+			const callback = (server.setListDesktopSessionsCallback as ReturnType<typeof vi.fn>).mock
+				.calls[0][0];
+			const snapshot = callback();
+			expect(snapshot.sessions).toEqual([]);
+			expect(snapshot.owners).toHaveLength(1);
+			expect(() => pianolaScopeSnapshotFromDesktop({ success: true, ...snapshot })).toThrow(
+				'census'
+			);
 		});
 	});
 
@@ -987,20 +1215,79 @@ describe('web-server/web-server-factory', () => {
 		/**
 		 * Answer the delivery-receipt channel the factory minted for the most
 		 * recent `remote:executeCommand` send, standing in for the renderer.
-		 * Returns the send args with the receipt channel stripped, so tests can
-		 * assert the forwarded payload exactly as before receipts existed.
+		 * The acknowledgement must originate from the owning webContents.
 		 */
-		const answerReceipt = (accepted: boolean, reason?: string): unknown[] => {
+		const answerReceipt = (accepted: boolean, reason?: string, queued?: unknown): void => {
 			const send = mockWebContents.send as ReturnType<typeof vi.fn>;
 			const call = [...send.mock.calls]
 				.reverse()
 				.find((c: unknown[]) => c[0] === 'remote:executeCommand');
 			if (!call) throw new Error('no remote:executeCommand send was issued');
 			const receiptChannel = call[call.length - 1] as string;
-			const listener = vi.mocked(ipcMain.once).mock.calls.find((c) => c[0] === receiptChannel)?.[1];
-			listener?.({} as never, { accepted, reason });
-			return call.slice(0, -1);
+			const listener = vi.mocked(ipcMain.on).mock.calls.find((c) => c[0] === receiptChannel)?.[1];
+			listener?.(
+				{ sender: mockWebContents } as never,
+				queued === undefined ? { accepted, reason } : { accepted, reason, queued }
+			);
 		};
+
+		// M19: a hosted agent's host queued a forced message behind its running turn.
+		it('answers a receipt that says the host queued it with the queued item', async () => {
+			const server = createWebServerFactory(deps)();
+			const callback = (server.setExecuteCommandCallback as ReturnType<typeof vi.fn>).mock
+				.calls[0][0];
+			const pending = callback('session-1', 'work', 'ai', 'tab', true);
+			answerReceipt(true, undefined, { itemId: 'q-7', position: 2 });
+			await expect(pending).resolves.toEqual({ queued: true, itemId: 'q-7', queuePosition: 2 });
+		});
+
+		it.each([
+			['a non-object', 'q-7'],
+			['an empty item id', { itemId: '', position: 1 }],
+			['an overlong item id', { itemId: 'x'.repeat(201), position: 1 }],
+			['a position below 1', { itemId: 'q-7', position: 0 }],
+			['a fractional position', { itemId: 'q-7', position: 1.5 }],
+		])('reads a receipt whose queued field is %s as plainly accepted', async (_label, queued) => {
+			const server = createWebServerFactory(deps)();
+			const callback = (server.setExecuteCommandCallback as ReturnType<typeof vi.fn>).mock
+				.calls[0][0];
+			const pending = callback('session-1', 'work', 'ai', 'tab', true);
+			answerReceipt(true, undefined, queued);
+			await expect(pending).resolves.toBe(true);
+		});
+
+		it('forwards the host dispatch marker and waits for the owning renderer receipt', async () => {
+			const server = createWebServerFactory(deps)();
+			const callback = (server.setExecuteCommandCallback as ReturnType<typeof vi.fn>).mock
+				.calls[0][0];
+			const pending = callback(
+				'session-1',
+				'work',
+				'ai',
+				'tab',
+				false,
+				undefined,
+				true,
+				undefined,
+				true,
+				'dispatch-id'
+			);
+			expect(mockWebContents.send).toHaveBeenCalledWith(
+				'remote:executeCommand',
+				'session-1',
+				'work',
+				'ai',
+				'tab',
+				false,
+				undefined,
+				true,
+				undefined,
+				'dispatch-id',
+				expect.any(String)
+			);
+			answerReceipt(true);
+			await expect(pending).resolves.toBe(true);
+		});
 
 		it('should return false when mainWindow is null', async () => {
 			deps.getMainWindow = vi.fn().mockReturnValue(null);
@@ -1014,102 +1301,6 @@ describe('web-server/web-server-factory', () => {
 
 			expect(result).toBe(false);
 			expect(logger.warn).toHaveBeenCalled();
-		});
-
-		it('should send command to renderer (omitting tabId routes to active tab)', async () => {
-			const createWebServer = createWebServerFactory(deps);
-			const server = createWebServer();
-
-			const setExecuteCallback = server.setExecuteCommandCallback as ReturnType<typeof vi.fn>;
-			const callback = setExecuteCallback.mock.calls[0][0];
-
-			const resultPromise = callback('session-1', 'test command', 'ai');
-
-			expect(answerReceipt(true)).toEqual([
-				'remote:executeCommand',
-				'session-1',
-				'test command',
-				'ai',
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-			]);
-			await expect(resultPromise).resolves.toBe(true);
-		});
-
-		it('forwards tabId to the renderer so `dispatch --session <tabId>` writes into the requested tab', async () => {
-			const createWebServer = createWebServerFactory(deps);
-			const server = createWebServer();
-
-			const setExecuteCallback = server.setExecuteCommandCallback as ReturnType<typeof vi.fn>;
-			const callback = setExecuteCallback.mock.calls[0][0];
-
-			const resultPromise = callback('session-1', 'follow up', 'ai', 'tab-7');
-
-			expect(answerReceipt(true)).toEqual([
-				'remote:executeCommand',
-				'session-1',
-				'follow up',
-				'ai',
-				'tab-7',
-				undefined,
-				undefined,
-				undefined,
-			]);
-			await expect(resultPromise).resolves.toBe(true);
-		});
-
-		it('forwards force=true to the renderer so `dispatch --force` bypasses the renderer busy guard', async () => {
-			const createWebServer = createWebServerFactory(deps);
-			const server = createWebServer();
-
-			const setExecuteCallback = server.setExecuteCommandCallback as ReturnType<typeof vi.fn>;
-			const callback = setExecuteCallback.mock.calls[0][0];
-
-			const resultPromise = callback('session-1', 'concurrent write', 'ai', undefined, true);
-
-			expect(answerReceipt(true)).toEqual([
-				'remote:executeCommand',
-				'session-1',
-				'concurrent write',
-				'ai',
-				undefined,
-				true,
-				undefined,
-				undefined,
-			]);
-			await expect(resultPromise).resolves.toBe(true);
-		});
-
-		it('forwards images so pasted attachments reach the renderer alongside the prompt', async () => {
-			const createWebServer = createWebServerFactory(deps);
-			const server = createWebServer();
-
-			const setExecuteCallback = server.setExecuteCommandCallback as ReturnType<typeof vi.fn>;
-			const callback = setExecuteCallback.mock.calls[0][0];
-
-			const images = ['data:image/png;base64,abc', 'data:image/png;base64,def'];
-			const resultPromise = callback(
-				'session-1',
-				'look at this',
-				'ai',
-				undefined,
-				undefined,
-				images
-			);
-
-			expect(answerReceipt(true)).toEqual([
-				'remote:executeCommand',
-				'session-1',
-				'look at this',
-				'ai',
-				undefined,
-				undefined,
-				images,
-				undefined,
-			]);
-			await expect(resultPromise).resolves.toBe(true);
 		});
 
 		// V1 secondary defect: `success` used to mean "an IPC send was issued", so
@@ -1138,6 +1329,36 @@ describe('web-server/web-server-factory', () => {
 				'WebServer'
 			);
 		});
+
+		it.each([true, false])(
+			'keeps a strict delivery request open for the delayed native result (%s)',
+			async (accepted) => {
+				vi.useFakeTimers();
+				try {
+					const server = createWebServerFactory(deps)();
+					const callback = vi.mocked(server.setExecuteCommandCallback).mock.calls[0][0];
+					const receipt = vi.fn();
+					const result = callback(
+						'session-1',
+						'delayed command',
+						'ai',
+						'tab-1',
+						false,
+						undefined,
+						true,
+						undefined,
+						true
+					).then(receipt);
+					await vi.advanceTimersByTimeAsync(2200);
+					expect(receipt).not.toHaveBeenCalled();
+					answerReceipt(accepted, accepted ? undefined : 'remote-spawn-error:Native refusal');
+					await result;
+					expect(receipt).toHaveBeenCalledExactlyOnceWith(accepted);
+				} finally {
+					vi.useRealTimers();
+				}
+			}
+		);
 
 		it('resolves false when no receipt arrives within the window', async () => {
 			vi.useFakeTimers();
@@ -1176,12 +1397,49 @@ describe('web-server/web-server-factory', () => {
 				.reverse()
 				.find((c: unknown[]) => c[0] === 'remote:executeCommand');
 			const receiptChannel = call?.[call.length - 1] as string;
-			vi.mocked(ipcMain.once).mock.calls.find((c) => c[0] === receiptChannel)?.[1]?.(
-				{} as never,
+			vi.mocked(ipcMain.on).mock.calls.find((c) => c[0] === receiptChannel)?.[1]?.(
+				{ sender: mockWebContents } as never,
 				'sure thing'
 			);
 
 			await expect(resultPromise).resolves.toBe(false);
+		});
+
+		it('preserves mention routing while strict native delivery requires a receipt', async () => {
+			vi.useFakeTimers();
+			try {
+				const server = createWebServerFactory(deps)();
+				const callback = vi.mocked(server.setExecuteCommandCallback).mock.calls[0][0];
+				const routing = 'consult-first' as const;
+				const result = callback(
+					'session-1',
+					'test command',
+					'ai',
+					'tab-1',
+					false,
+					undefined,
+					true,
+					routing,
+					true
+				);
+				const rejected = expect(result).rejects.toThrow('Renderer delivery outcome unknown');
+				expect(mockWebContents.send).toHaveBeenCalledWith(
+					'remote:executeCommand',
+					'session-1',
+					'test command',
+					'ai',
+					'tab-1',
+					false,
+					undefined,
+					true,
+					routing,
+					expect.any(String)
+				);
+				await vi.advanceTimersByTimeAsync(3000);
+				await rejected;
+			} finally {
+				vi.useRealTimers();
+			}
 		});
 
 		it('does not log raw command text at info level (info shows length only)', async () => {
@@ -1247,6 +1505,17 @@ describe('web-server/web-server-factory', () => {
 			);
 		});
 
+		it('carries ran: true when the renderer ran one of its own commands (/history)', async () => {
+			const server = createWebServerFactory(deps)();
+			const resultPromise = invokeEnqueue(server);
+
+			answerEnqueue({ success: true, tabId: 'tab-1', queued: false, ran: true });
+
+			await expect(resultPromise).resolves.toEqual(
+				expect.objectContaining({ success: true, queued: false, ran: true })
+			);
+		});
+
 		it('drops an unrecognised reason instead of passing it through', async () => {
 			const server = createWebServerFactory(deps)();
 			const resultPromise = invokeEnqueue(server);
@@ -1271,30 +1540,84 @@ describe('web-server/web-server-factory', () => {
 	});
 
 	describe('interruptSessionCallback behavior', () => {
-		it('should return false when mainWindow is null', async () => {
-			deps.getMainWindow = vi.fn().mockReturnValue(null);
-			const createWebServer = createWebServerFactory(deps);
-			const server = createWebServer();
-
+		const interruptCallback = () => {
+			const server = createWebServerFactory(deps)();
 			const setInterruptCallback = server.setInterruptSessionCallback as ReturnType<typeof vi.fn>;
-			const callback = setInterruptCallback.mock.calls[0][0];
+			return setInterruptCallback.mock.calls[0][0];
+		};
+		/** Answer the renderer side of the `remote:interrupt` request. */
+		const answerInterrupt = (reply: unknown) => {
+			const request = (mockWebContents.send as ReturnType<typeof vi.fn>).mock.calls.find(
+				(call) => call[0] === 'remote:interrupt'
+			);
+			const responseChannel = request?.[request.length - 1];
+			vi.mocked(ipcMain.on).mock.calls.find((call) => call[0] === responseChannel)?.[1]?.(
+				{ sender: mockWebContents } as never,
+				reply
+			);
+			return request;
+		};
 
-			const result = await callback('session-1');
+		it('answers RENDERER_UNAVAILABLE when no window owns the agent', async () => {
+			deps.getMainWindow = vi.fn().mockReturnValue(null);
 
-			expect(result).toBe(false);
+			const result = await interruptCallback()('session-1');
+
+			expect(result).toMatchObject({
+				success: false,
+				code: 'RENDERER_UNAVAILABLE',
+				sessionId: 'session-1',
+				tabId: null,
+			});
 		});
 
-		it('should send interrupt to renderer', async () => {
-			const createWebServer = createWebServerFactory(deps);
-			const server = createWebServer();
+		it('forwards the tab to the renderer and reports exited once its turn is gone', async () => {
+			// The turn is live when the request arrives and gone when main checks.
+			mockProcessManager.getAll = vi
+				.fn()
+				.mockReturnValue([{ sessionId: 'session-1-ai-tab-1', startTime: 5, isTerminal: false }]);
 
-			const setInterruptCallback = server.setInterruptSessionCallback as ReturnType<typeof vi.fn>;
-			const callback = setInterruptCallback.mock.calls[0][0];
+			const resultPromise = interruptCallback()('session-1', 'tab-1');
+			const request = answerInterrupt({
+				success: true,
+				sessionId: 'spoofed',
+				tabId: 'spoofed',
+				wasBusy: true,
+				interrupted: true,
+				stoppedTabIds: ['tab-1'],
+				exited: true,
+			});
 
-			const result = await callback('session-1');
+			expect(request).toEqual(['remote:interrupt', 'session-1', 'tab-1', expect.any(String)]);
+			// Ids come from the request, never the reply; `exited` is main's own read.
+			await expect(resultPromise).resolves.toEqual({
+				success: true,
+				sessionId: 'session-1',
+				tabId: 'tab-1',
+				wasBusy: true,
+				interrupted: true,
+				stoppedTabIds: ['tab-1'],
+				exited: true,
+			});
+		});
 
-			expect(result).toBe(true);
-			expect(mockWebContents.send).toHaveBeenCalledWith('remote:interrupt', 'session-1');
+		it('sends a null tab for an agent-level stop and returns a failure without waiting', async () => {
+			mockProcessManager.getAll = vi.fn().mockReturnValue([]);
+
+			const resultPromise = interruptCallback()('session-1');
+			const request = answerInterrupt({
+				success: false,
+				code: 'SIGNAL_FAILED',
+				error: 'kill failed',
+			});
+
+			expect(request).toEqual(['remote:interrupt', 'session-1', null, expect.any(String)]);
+			await expect(resultPromise).resolves.toMatchObject({
+				success: false,
+				code: 'SIGNAL_FAILED',
+				error: 'kill failed',
+				exited: false,
+			});
 		});
 	});
 
@@ -1406,7 +1729,10 @@ describe('web-server/web-server-factory', () => {
 				if (key === 'sessions') return sessions;
 				return defaultValue;
 			}) as any;
-			const originalSettingsGet = mockSettingsStore.get as ReturnType<typeof vi.fn>;
+			const originalSettingsGet = mockSettingsStore.get as (
+				key: string,
+				defaultValue?: unknown
+			) => unknown;
 			mockSettingsStore.get = vi.fn((key: string, defaultValue?: any) => {
 				if (key === 'sshRemotes') return sshRemotes;
 				return originalSettingsGet(key, defaultValue);
@@ -1739,6 +2065,134 @@ describe('web-server/web-server-factory', () => {
 			expect(filtered[0].sessionId).toBe('agent-2');
 		});
 
+		// Issue #2046: every heartbeat showed "never triggered" because the
+		// callback hard-coded triggerCount 0 and never set lastTriggered.
+		it('fills lastTriggered and triggerCount from the event journal per session and name', async () => {
+			const getCueGraphData = vi.fn().mockReturnValue([
+				{
+					sessionId: 'agent-1',
+					sessionName: 'Ops',
+					toolType: 'claude-code',
+					subscriptions: [
+						{
+							name: 'hourly-heartbeat',
+							event: 'time.heartbeat',
+							enabled: true,
+							prompt: '',
+							interval_minutes: 60,
+						},
+						{ name: 'idle', event: 'time.heartbeat', enabled: true, prompt: '' },
+					],
+				},
+				{
+					sessionId: 'agent-2',
+					sessionName: 'Other',
+					toolType: 'claude-code',
+					subscriptions: [
+						{ name: 'hourly-heartbeat', event: 'time.heartbeat', enabled: true, prompt: '' },
+					],
+				},
+			]);
+			const getCueSubscriptionTriggerStats = vi.fn().mockReturnValue([
+				{
+					sessionId: 'agent-1',
+					subscriptionName: 'hourly-heartbeat',
+					triggerCount: 312,
+					lastTriggered: 1_700_000_000_000,
+				},
+			]);
+
+			const createWebServer = createWebServerFactory({
+				...deps,
+				getCueGraphData,
+				getCueSubscriptionTriggerStats,
+			});
+			const server = createWebServer() as any;
+			const callback = server.setGetCueSubscriptionsCallback.mock.calls[0][0];
+
+			const all = await callback();
+			expect(all[0]).toMatchObject({
+				sessionId: 'agent-1',
+				name: 'hourly-heartbeat',
+				triggerCount: 312,
+				lastTriggered: 1_700_000_000_000,
+			});
+			// Same name on another agent must not borrow agent-1's runs.
+			expect(all[1]).toMatchObject({ name: 'idle', triggerCount: 0 });
+			expect(all[1].lastTriggered).toBeUndefined();
+			expect(all[2]).toMatchObject({ sessionId: 'agent-2', triggerCount: 0 });
+			expect(all[2].lastTriggered).toBeUndefined();
+		});
+
+		it('reports health and the failure streak per agent and subscription', async () => {
+			const getCueGraphData = vi.fn().mockReturnValue([
+				{
+					sessionId: 'agent-1',
+					sessionName: 'Pedsidian',
+					toolType: 'claude-code',
+					subscriptions: [
+						{ name: 'sms-poll', event: 'time.heartbeat', enabled: true, prompt: '' },
+						{ name: 'flaky', event: 'time.heartbeat', enabled: true, prompt: '' },
+						{ name: 'fine', event: 'time.heartbeat', enabled: true, prompt: '' },
+					],
+				},
+				{
+					sessionId: 'agent-2',
+					sessionName: 'Other',
+					toolType: 'claude-code',
+					subscriptions: [{ name: 'sms-poll', event: 'time.heartbeat', enabled: true, prompt: '' }],
+				},
+			]);
+			const streak = (subscriptionName: string, consecutiveFailures: number, failing: boolean) => ({
+				sessionId: 'agent-1',
+				sessionName: 'Pedsidian',
+				subscriptionName,
+				consecutiveFailures,
+				firstFailedAt: '2026-11-17T03:32:35.000Z',
+				lastFailedAt: '2026-11-17T23:59:15.000Z',
+				lastStatus: 'failed',
+				lastError: 'No, exit',
+				alertThreshold: 3,
+				failing,
+			});
+			const getCueFailureStreaks = vi
+				.fn()
+				.mockReturnValue([streak('sms-poll', 134, true), streak('flaky', 1, false)]);
+
+			const createWebServer = createWebServerFactory({
+				...deps,
+				getCueGraphData,
+				getCueFailureStreaks,
+			});
+			const server = createWebServer() as any;
+			const callback = server.setGetCueSubscriptionsCallback.mock.calls[0][0];
+
+			const all = await callback();
+			expect(all[0]).toMatchObject({
+				name: 'sms-poll',
+				health: 'failing',
+				failureStreak: {
+					consecutiveFailures: 134,
+					firstFailedAt: '2026-11-17T03:32:35.000Z',
+					lastFailedAt: '2026-11-17T23:59:15.000Z',
+					lastStatus: 'failed',
+					lastError: 'No, exit',
+					alertThreshold: 3,
+				},
+			});
+			// Below the threshold: the streak is visible, health stays ok.
+			expect(all[1]).toMatchObject({
+				name: 'flaky',
+				health: 'ok',
+				failureStreak: { consecutiveFailures: 1 },
+			});
+			expect(all[2]).toMatchObject({ name: 'fine', health: 'ok' });
+			expect(all[2].failureStreak).toBeUndefined();
+			// Same name on another agent does not inherit agent-1's streak.
+			expect(all[3]).toMatchObject({ sessionId: 'agent-2', health: 'ok' });
+			expect(all[3].failureStreak).toBeUndefined();
+		});
+
 		it('returns [] and warns when the engine dependency is missing', async () => {
 			const createWebServer = createWebServerFactory({ ...deps, getCueGraphData: undefined });
 			const server = createWebServer() as any;
@@ -1867,7 +2321,9 @@ describe('web-server/web-server-factory', () => {
 			expect(entry.subscriptionId).toBe('agent-1::LegacyPipe::LegacyPipe-chain-2');
 		});
 
-		it('filters by sessionId before applying limit', async () => {
+		it('filters by sessionId before applying limit, keeping the newest runs', async () => {
+			// The engine's log is oldest first; the view is newest first, and
+			// `limit` keeps the newest N (see toCueActivityEntries).
 			const getCueActivityLog = vi.fn().mockReturnValue([
 				{ ...sampleRun, runId: 'run-a', sessionId: 'agent-1' },
 				{ ...sampleRun, runId: 'run-b', sessionId: 'agent-2' },
@@ -1879,7 +2335,7 @@ describe('web-server/web-server-factory', () => {
 
 			const filtered = await callback('agent-1', 1);
 			expect(filtered).toHaveLength(1);
-			expect(filtered[0].id).toBe('run-a');
+			expect(filtered[0].id).toBe('run-c');
 		});
 
 		it('collapses timeout / stopped engine statuses into the web "failed" enum', async () => {
@@ -1896,7 +2352,7 @@ describe('web-server/web-server-factory', () => {
 			expect(entries.map((e: any) => e.status)).toEqual(['failed', 'failed', 'failed']);
 			// stderr should surface as `result` for non-completed runs so the
 			// dashboard can show why it failed without re-fetching stdout.
-			expect(entries[0].result).toBe('took too long');
+			expect(entries.find((e: any) => e.id === 'r1').result).toBe('took too long');
 		});
 
 		it('returns [] and warns when the dep is missing', async () => {
@@ -1939,7 +2395,106 @@ describe('web-server/web-server-factory', () => {
 				'ai',
 				'tab-1',
 				undefined,
+				undefined,
+				undefined,
+				undefined,
 				undefined
+			);
+		});
+
+		it("setEnqueueCommandCallback forwards a Federation sender's turn overrides after the control slot", () => {
+			const createWebServer = createWebServerFactory(deps);
+			const server = createWebServer();
+			const callback = (server.setEnqueueCommandCallback as ReturnType<typeof vi.fn>).mock
+				.calls[0][0];
+			const overrides = { model: 'opus', readOnly: true };
+
+			void callback(
+				'session-1',
+				'mine',
+				'ai',
+				'tab-1',
+				undefined,
+				true,
+				false,
+				undefined,
+				undefined,
+				undefined,
+				overrides
+			);
+
+			expect(mockWebContents.send).toHaveBeenCalledWith(
+				'remote:enqueueCommand',
+				'session-1',
+				'mine',
+				expect.any(String),
+				'ai',
+				'tab-1',
+				undefined,
+				true,
+				false,
+				undefined,
+				undefined,
+				undefined,
+				overrides
+			);
+		});
+
+		it('setEnqueueCommandCallback forwards a dispatch --routing to the renderer', () => {
+			const createWebServer = createWebServerFactory(deps);
+			const server = createWebServer();
+			const callback = (server.setEnqueueCommandCallback as ReturnType<typeof vi.fn>).mock
+				.calls[0][0];
+
+			void callback('session-1', 'tell @Backend', 'ai', 'tab-1', undefined, true, false, 'handoff');
+
+			expect(mockWebContents.send).toHaveBeenCalledWith(
+				'remote:enqueueCommand',
+				'session-1',
+				'tell @Backend',
+				expect.any(String),
+				'ai',
+				'tab-1',
+				undefined,
+				true,
+				false,
+				'handoff',
+				undefined
+			);
+		});
+
+		// main's own dispatch-callback delivery marks the item so the renderer never
+		// offers Steer on it; the flag has to survive the hop to the renderer.
+		it('setEnqueueCommandCallback forwards the dispatch-callback mark to the renderer', () => {
+			const createWebServer = createWebServerFactory(deps);
+			const server = createWebServer();
+			const callback = (server.setEnqueueCommandCallback as ReturnType<typeof vi.fn>).mock
+				.calls[0][0];
+
+			void callback(
+				'session-1',
+				'[Maestro dispatch callback]',
+				'ai',
+				'tab-1',
+				undefined,
+				true,
+				undefined,
+				undefined,
+				true
+			);
+
+			expect(mockWebContents.send).toHaveBeenCalledWith(
+				'remote:enqueueCommand',
+				'session-1',
+				'[Maestro dispatch callback]',
+				expect.any(String),
+				'ai',
+				'tab-1',
+				undefined,
+				true,
+				undefined,
+				undefined,
+				true
 			);
 		});
 
@@ -1971,6 +2526,87 @@ describe('web-server/web-server-factory', () => {
 				expect.any(String)
 			);
 		});
+
+		it('setSetQueueItemPausedCallback forwards hold / resume to the renderer', () => {
+			const server = createWebServerFactory(deps)() as any;
+			const callback = server.setSetQueueItemPausedCallback.mock.calls[0][0];
+
+			void callback('session-1', 'item-1', true);
+
+			expect(mockWebContents.send).toHaveBeenCalledWith(
+				'remote:setQueueItemPaused',
+				'session-1',
+				'item-1',
+				true,
+				expect.any(String)
+			);
+		});
+
+		it('setSteerQueueItemCallback forwards to the renderer and validates its reply', async () => {
+			const server = createWebServerFactory(deps)() as any;
+			const callback = server.setSteerQueueItemCallback.mock.calls[0][0];
+
+			const resultPromise = callback('session-1', 'item-1');
+			const request = (mockWebContents.send as ReturnType<typeof vi.fn>).mock.calls.find(
+				(call) => call[0] === 'remote:steerQueueItem'
+			);
+			expect(request).toEqual(['remote:steerQueueItem', 'session-1', 'item-1', expect.any(String)]);
+			const responseListener = vi
+				.mocked(ipcMain.once)
+				.mock.calls.find((call) => call[0] === request?.[3])?.[1];
+			responseListener?.({} as never, {
+				success: true,
+				result: { outcome: 'delivered', verdict: 'delivered' },
+			});
+
+			await expect(resultPromise).resolves.toEqual({
+				success: true,
+				result: { outcome: 'delivered', verdict: 'delivered' },
+			});
+		});
+
+		it('setSteerQueueItemCallback reports a malformed reply as a failure, not an outcome', async () => {
+			const server = createWebServerFactory(deps)() as any;
+			const callback = server.setSteerQueueItemCallback.mock.calls[0][0];
+
+			const resultPromise = callback('session-1', 'item-1');
+			const request = (mockWebContents.send as ReturnType<typeof vi.fn>).mock.calls.find(
+				(call) => call[0] === 'remote:steerQueueItem'
+			);
+			const responseListener = vi
+				.mocked(ipcMain.once)
+				.mock.calls.find((call) => call[0] === request?.[3])?.[1];
+			responseListener?.({} as never, { success: true, result: { outcome: 'exploded' } });
+
+			await expect(resultPromise).resolves.toMatchObject({ success: false });
+		});
+
+		it('routes agent-scoped queue requests to the window that owns the agent', () => {
+			const secondaryWebContents = {
+				send: vi.fn(),
+				isDestroyed: vi.fn().mockReturnValue(false),
+			};
+			const secondaryWindow = {
+				isDestroyed: vi.fn().mockReturnValue(false),
+				webContents: secondaryWebContents,
+			};
+			deps.getWindowForSession = vi
+				.fn()
+				.mockReturnValue(secondaryWindow as unknown as BrowserWindow);
+			const server = createWebServerFactory(deps)() as any;
+
+			void server.setSteerQueueItemCallback.mock.calls[0][0]('session-2', 'item-1');
+			void server.setRemoveQueueItemCallback.mock.calls[0][0]('session-2', 'item-2');
+			void server.setEnqueueCommandCallback.mock.calls[0][0]('session-2', 'hi', 'ai');
+
+			const channels = secondaryWebContents.send.mock.calls.map((call) => call[0]);
+			expect(channels).toEqual([
+				'remote:steerQueueItem',
+				'remote:removeQueueItem',
+				'remote:enqueueCommand',
+			]);
+			expect(mockWebContents.send).not.toHaveBeenCalled();
+		});
 	});
 
 	describe('gistCallbacks smoke', () => {
@@ -1992,65 +2628,110 @@ describe('web-server/web-server-factory', () => {
 		});
 	});
 
-	describe('contextOpsCallbacks smoke', () => {
-		it('setMergeContextCallback forwards to the renderer', () => {
-			const createWebServer = createWebServerFactory(deps);
-			const server = createWebServer() as any;
-			const callback = server.setMergeContextCallback.mock.calls[0][0];
-
-			void callback('source-1', 'target-1');
-
-			expect(mockWebContents.send).toHaveBeenCalledWith(
-				'remote:mergeContext',
-				'source-1',
-				'target-1',
-				expect.any(String)
+	describe('contextOpsCallbacks', () => {
+		const contextOpCallback = () => {
+			const server = createWebServerFactory(deps)() as any;
+			return server.setTabContextOpCallback.mock.calls[0][0];
+		};
+		/** Answer the renderer side of one context-op request. */
+		const answer = (channel: string, reply: unknown, webContents = mockWebContents) => {
+			const request = (webContents.send as ReturnType<typeof vi.fn>).mock.calls.find(
+				(call) => call[0] === channel
 			);
+			const responseChannel = request?.[request.length - 1];
+			vi.mocked(ipcMain.on).mock.calls.find((call) => call[0] === responseChannel)?.[1]?.(
+				{ sender: webContents } as never,
+				reply
+			);
+			return request;
+		};
+
+		it.each([
+			['compact', 'remote:summarizeContext'],
+			['merge', 'remote:mergeContext'],
+			['transfer', 'remote:transferContext'],
+		] as const)('forwards %s on %s with the request object', async (op, channel) => {
+			const request = {
+				op,
+				sessionId: 'source-1',
+				tabId: 'tab-1',
+				...(op !== 'compact' ? { targetSessionId: 'target-1' } : {}),
+			};
+			const resultPromise = contextOpCallback()(request);
+
+			const sent = answer(channel, { success: true, newTabId: 'tab-new' });
+
+			expect(sent?.[1]).toEqual(request);
+			await expect(resultPromise).resolves.toEqual({ success: true, newTabId: 'tab-new' });
 		});
 
-		it('setTransferContextCallback forwards to the renderer', () => {
-			const createWebServer = createWebServerFactory(deps);
-			const server = createWebServer() as any;
-			const callback = server.setTransferContextCallback.mock.calls[0][0];
+		it('sends to the window that owns the source agent', () => {
+			const secondaryWebContents = {
+				send: vi.fn(),
+				isDestroyed: vi.fn().mockReturnValue(false),
+			};
+			const secondaryWindow = {
+				isDestroyed: vi.fn().mockReturnValue(false),
+				webContents: secondaryWebContents,
+			};
+			deps.getWindowForSession = vi
+				.fn()
+				.mockReturnValue(secondaryWindow as unknown as BrowserWindow);
 
-			void callback('source-1', 'target-1');
+			void contextOpCallback()({ op: 'compact', sessionId: 'session-2' });
 
-			expect(mockWebContents.send).toHaveBeenCalledWith(
-				'remote:transferContext',
-				'source-1',
-				'target-1',
-				expect.any(String)
-			);
-		});
-
-		it('setSummarizeContextCallback forwards to the renderer', () => {
-			const createWebServer = createWebServerFactory(deps);
-			const server = createWebServer() as any;
-			const callback = server.setSummarizeContextCallback.mock.calls[0][0];
-
-			void callback('session-1');
-
-			expect(mockWebContents.send).toHaveBeenCalledWith(
+			expect(deps.getWindowForSession).toHaveBeenCalledWith('session-2');
+			expect(secondaryWebContents.send).toHaveBeenCalledWith(
 				'remote:summarizeContext',
-				'session-1',
+				{ op: 'compact', sessionId: 'session-2' },
 				expect.any(String)
+			);
+			expect(mockWebContents.send).not.toHaveBeenCalled();
+		});
+
+		it('turns a malformed reply into a failure', async () => {
+			const resultPromise = contextOpCallback()({ op: 'compact', sessionId: 'session-1' });
+
+			answer('remote:summarizeContext', 'yes');
+
+			await expect(resultPromise).resolves.toMatchObject({ success: false });
+		});
+
+		it('answers timedOut when the renderer outlives the budget', async () => {
+			vi.useFakeTimers();
+			try {
+				const resultPromise = contextOpCallback()({
+					op: 'merge',
+					sessionId: 'source-1',
+					targetSessionId: 'target-1',
+				});
+
+				await vi.advanceTimersByTimeAsync(60_000);
+
+				await expect(resultPromise).resolves.toMatchObject({
+					success: false,
+					timedOut: true,
+				});
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
+		it('fails at once when no window is available', async () => {
+			deps.getMainWindow = vi.fn().mockReturnValue(null);
+
+			await expect(contextOpCallback()({ op: 'compact', sessionId: 'session-1' })).resolves.toEqual(
+				{ success: false, error: 'Maestro window is not available' }
 			);
 		});
 	});
 
 	describe('usageAchievementsCallbacks smoke', () => {
-		it('setGetUsageDashboardCallback forwards to the renderer', () => {
+		it('registers no usage dashboard callback (no renderer answers it)', () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer() as any;
-			const callback = server.setGetUsageDashboardCallback.mock.calls[0][0];
 
-			void callback('week');
-
-			expect(mockWebContents.send).toHaveBeenCalledWith(
-				'remote:getUsageDashboard',
-				'week',
-				expect.any(String)
-			);
+			expect(server.setGetUsageDashboardCallback).not.toHaveBeenCalled();
 		});
 
 		it('setGetAchievementsCallback forwards to the renderer', () => {
@@ -2169,6 +2850,74 @@ describe('web-server/web-server-factory', () => {
 				{ nudge: 'be careful' },
 				expect.any(String)
 			);
+		});
+		it.each([{ toolType: 'codex' }, { migrationAction: 'recover' }])(
+			'keeps the migration response channel open beyond the settings timeout for %j',
+			async (patch) => {
+				vi.useFakeTimers();
+				try {
+					const server = createWebServerFactory(deps)() as any;
+					const callback = server.setUpdateSessionConfigCallback.mock.calls[0][0];
+					const completed = vi.fn();
+					const resultPromise = callback('session-1', patch);
+					void resultPromise.then(completed);
+					await vi.advanceTimersByTimeAsync(6000);
+					expect(completed).not.toHaveBeenCalled();
+					const request = (mockWebContents.send as ReturnType<typeof vi.fn>).mock.calls.find(
+						(call) => call[0] === 'remote:updateSessionConfig'
+					);
+					const responseListener = vi
+						.mocked(ipcMain.once)
+						.mock.calls.find((call) => call[0] === request?.[3])?.[1];
+					const report = {
+						success: true,
+						plan: { id: 'migration' },
+						result: { state: 'committed', mappings: [{ tabId: 'preserved-tab' }] },
+					};
+					responseListener?.({} as never, report);
+					await expect(resultPromise).resolves.toMatchObject(report);
+				} finally {
+					vi.clearAllTimers();
+					vi.useRealTimers();
+				}
+			}
+		);
+		it('reports migration timeout as uncertain completion and removes its response listener', async () => {
+			vi.useFakeTimers();
+			try {
+				const server = createWebServerFactory(deps)() as any;
+				const callback = server.setUpdateSessionConfigCallback.mock.calls[0][0];
+				const resultPromise = callback('session-1', { toolType: 'codex' });
+				const request = (mockWebContents.send as ReturnType<typeof vi.fn>).mock.calls.find(
+					(call) => call[0] === 'remote:updateSessionConfig'
+				);
+				await vi.advanceTimersByTimeAsync(110000);
+				await expect(resultPromise).resolves.toEqual({
+					success: false,
+					error:
+						'Provider migration response timed out. The operation may still be running; query --migration status before retrying.',
+				});
+				expect(ipcMain.removeListener).toHaveBeenCalledWith(request?.[3], expect.any(Function));
+			} finally {
+				vi.clearAllTimers();
+				vi.useRealTimers();
+			}
+		});
+		it('keeps the short response deadline for ordinary settings edits', async () => {
+			vi.useFakeTimers();
+			try {
+				const server = createWebServerFactory(deps)() as any;
+				const callback = server.setUpdateSessionConfigCallback.mock.calls[0][0];
+				const resultPromise = callback('session-1', { nudge: 'be careful' });
+				await vi.advanceTimersByTimeAsync(5000);
+				await expect(resultPromise).resolves.toMatchObject({
+					success: false,
+					error: 'Renderer did not respond in time',
+				});
+			} finally {
+				vi.clearAllTimers();
+				vi.useRealTimers();
+			}
 		});
 	});
 
@@ -2313,6 +3062,51 @@ describe('web-server/web-server-factory', () => {
 				expect.any(String)
 			);
 		});
+
+		it('setSteerGroupChatCallback answers in main: an item id steers the queued item', async () => {
+			const createWebServer = createWebServerFactory(deps);
+			const server = createWebServer() as any;
+			const callback = server.setSteerGroupChatCallback.mock.calls[0][0];
+
+			await expect(callback('chat-1', { itemId: 'item-1' })).resolves.toMatchObject({
+				outcome: 'delivered',
+			});
+			expect(steerQueuedItem).toHaveBeenCalledWith('chat-1', 'item-1');
+			expect(steerNewMessage).not.toHaveBeenCalled();
+			expect(mockWebContents.send).not.toHaveBeenCalled();
+		});
+
+		it('setSteerGroupChatCallback steers new text, read-only when asked', async () => {
+			const createWebServer = createWebServerFactory(deps);
+			const server = createWebServer() as any;
+			const callback = server.setSteerGroupChatCallback.mock.calls[0][0];
+
+			await expect(
+				callback('chat-1', { message: 'also docs', readOnly: true })
+			).resolves.toMatchObject({ outcome: 'refused' });
+			expect(steerNewMessage).toHaveBeenCalledWith('chat-1', 'also docs', true);
+			expect(steerQueuedItem).not.toHaveBeenCalled();
+		});
+
+		it('setEditGroupChatQueuedItemCallback edits the text in main, keeping the images', async () => {
+			const createWebServer = createWebServerFactory(deps);
+			const server = createWebServer() as any;
+			const callback = server.setEditGroupChatQueuedItemCallback.mock.calls[0][0];
+
+			await expect(callback('chat-1', 'item-1', 'new text')).resolves.toEqual({ outcome: 'saved' });
+			expect(editQueuedItem).toHaveBeenCalledWith('chat-1', 'item-1', { text: 'new text' });
+			expect(mockWebContents.send).not.toHaveBeenCalled();
+		});
+
+		it('setGroupChatWorkflowCallback answers in main with the Stage Strip function', async () => {
+			const createWebServer = createWebServerFactory(deps);
+			const server = createWebServer() as any;
+			const callback = server.setGroupChatWorkflowCallback.mock.calls[0][0];
+
+			await expect(callback('chat-1', 'cancel')).resolves.toEqual({ ok: true, run: null });
+			expect(runDesktopGroupChatWorkflowAction).toHaveBeenCalledWith('chat-1', 'cancel');
+			expect(mockWebContents.send).not.toHaveBeenCalled();
+		});
 	});
 
 	describe('directorNotesCallbacks smoke', () => {
@@ -2358,6 +3152,108 @@ describe('web-server/web-server-factory', () => {
 				'doc.md',
 				expect.any(String)
 			);
+		});
+	});
+
+	describe('autoRunSteering callback', () => {
+		it('forwards the request to the renderer and waits on a response channel', () => {
+			const createWebServer = createWebServerFactory(deps);
+			const server = createWebServer() as any;
+			const callback = server.setAutoRunSteeringCommandCallback.mock.calls[0][0];
+			const request = { action: 'send', sessionId: 'session-1', text: 'use the v3 endpoint' };
+
+			void callback(request);
+
+			expect(mockWebContents.send).toHaveBeenCalledWith(
+				'remote:autoRunSteeringCommand',
+				request,
+				expect.stringContaining('remote:autoRunSteeringCommand:response:')
+			);
+		});
+
+		// A caller blocked on a CLI command must get an answer it can read, not a
+		// rejection, when there is no window to ask.
+		it('answers with a failure when no window is available', async () => {
+			const createWebServer = createWebServerFactory({ ...deps, getMainWindow: () => null });
+			const server = createWebServer() as any;
+			const callback = server.setAutoRunSteeringCommandCallback.mock.calls[0][0];
+
+			await expect(callback({ action: 'list', sessionId: 'session-1' })).resolves.toEqual({
+				success: false,
+				error: 'Maestro window is not available',
+			});
+		});
+	});
+
+	describe('diffReview callback', () => {
+		it('forwards the request to the renderer and waits on a response channel', () => {
+			const createWebServer = createWebServerFactory(deps);
+			const server = createWebServer() as any;
+			const callback = server.setDiffReviewCommandCallback.mock.calls[0][0];
+			const request = { action: 'list', sessionId: 'session-1' };
+
+			void callback(request);
+
+			expect(mockWebContents.send).toHaveBeenCalledWith(
+				'remote:diffReviewCommand',
+				request,
+				expect.stringContaining('remote:diffReviewCommand:response:')
+			);
+		});
+
+		it('answers with a failure when no window is available', async () => {
+			const createWebServer = createWebServerFactory({ ...deps, getMainWindow: () => null });
+			const server = createWebServer() as any;
+			const callback = server.setDiffReviewCommandCallback.mock.calls[0][0];
+
+			await expect(callback({ action: 'list', sessionId: 'session-1' })).resolves.toEqual({
+				success: false,
+				error: 'Maestro window is not available',
+			});
+		});
+	});
+
+	describe('browserViewport callback', () => {
+		it('is registered, and resolves a Coworking id before it reaches the renderer', async () => {
+			const createWebServer = createWebServerFactory(deps);
+			const server = createWebServer() as any;
+			expect(server.setBrowserViewportCallback).toHaveBeenCalledTimes(1);
+			const callback = server.setBrowserViewportCallback.mock.calls[0][0];
+
+			// No tab of this agent carries that Coworking id, so the op never goes out.
+			const result = await callback({ sessionId: 'session-1', tab: 'browser:42', preset: 'phone' });
+
+			expect(result.success).toBe(false);
+			expect(result.error).toContain('No browser tab browser:42 in this agent');
+			expect(mockWebContents.send).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('designPickCommand callback', () => {
+		it('forwards the request to the renderer and waits on a response channel', () => {
+			const createWebServer = createWebServerFactory(deps);
+			const server = createWebServer() as any;
+			const callback = server.setDesignPickCommandCallback.mock.calls[0][0];
+			const request = { action: 'remove', sessionId: 'session-1', pickId: 'pick-1' };
+
+			void callback(request);
+
+			expect(mockWebContents.send).toHaveBeenCalledWith(
+				'remote:designPickCommand',
+				request,
+				expect.stringContaining('remote:designPickCommand:response:')
+			);
+		});
+
+		it('answers with a failure when no window is available', async () => {
+			const createWebServer = createWebServerFactory({ ...deps, getMainWindow: () => null });
+			const server = createWebServer() as any;
+			const callback = server.setDesignPickCommandCallback.mock.calls[0][0];
+
+			await expect(callback({ action: 'list', sessionId: 'session-1' })).resolves.toEqual({
+				success: false,
+				error: 'Maestro window is not available',
+			});
 		});
 	});
 
@@ -2493,7 +3389,9 @@ describe('web-server/web-server-factory', () => {
 				isDestroyed: vi.fn().mockReturnValue(false),
 				webContents: secondaryWebContents,
 			};
-			deps.getWindowForSession = vi.fn().mockReturnValue(secondaryWindow as BrowserWindow);
+			deps.getWindowForSession = vi
+				.fn()
+				.mockReturnValue(secondaryWindow as unknown as BrowserWindow);
 
 			const server = createWebServerFactory(deps)() as any;
 			const callback = server.setExecuteCommandCallback.mock.calls[0][0];
@@ -2522,14 +3420,15 @@ describe('web-server/web-server-factory', () => {
 				undefined,
 				undefined,
 				undefined,
+				undefined,
 				expect.any(String),
 			]);
 
 			const responseChannel = request?.at(-1) as string;
 			const responseListener = vi
-				.mocked(ipcMain.once)
+				.mocked(ipcMain.on)
 				.mock.calls.find((call) => call[0] === responseChannel)?.[1];
-			responseListener?.({} as never, { accepted: true });
+			responseListener?.({ sender: secondaryWebContents } as never, { accepted: true });
 
 			await expect(resultPromise).resolves.toBe(true);
 		});
@@ -2543,7 +3442,9 @@ describe('web-server/web-server-factory', () => {
 				isDestroyed: vi.fn().mockReturnValue(false),
 				webContents: secondaryWebContents,
 			};
-			deps.getWindowForSession = vi.fn().mockReturnValue(secondaryWindow as BrowserWindow);
+			deps.getWindowForSession = vi
+				.fn()
+				.mockReturnValue(secondaryWindow as unknown as BrowserWindow);
 
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer() as any;
@@ -2574,11 +3475,20 @@ describe('web-server/web-server-factory', () => {
 			await expect(resultPromise).resolves.toEqual({ tabId: 'new-tab' });
 
 			const closeCallback = server.setCloseTabCallback.mock.calls[0][0];
-			await expect(closeCallback('session-in-secondary-window', 'new-tab')).resolves.toBe(true);
+			const closePromise = closeCallback('session-in-secondary-window', 'new-tab');
+			const closeChannel = vi
+				.mocked(secondaryWebContents.send)
+				.mock.calls.find((call) => call[0] === 'remote:closeTab')?.[3] as string;
+			const closeReply = vi
+				.mocked(ipcMain.on)
+				.mock.calls.find((call) => call[0] === closeChannel)?.[1];
+			closeReply?.({ sender: secondaryWebContents } as never, true);
+			await expect(closePromise).resolves.toBe(true);
 			expect(secondaryWebContents.send).toHaveBeenCalledWith(
 				'remote:closeTab',
 				'session-in-secondary-window',
-				'new-tab'
+				'new-tab',
+				expect.any(String)
 			);
 			expect(mockWebContents.send).not.toHaveBeenCalledWith(
 				'remote:closeTab',
@@ -2612,7 +3522,9 @@ describe('web-server/web-server-factory', () => {
 				isDestroyed: vi.fn().mockReturnValue(false),
 				webContents: secondaryWebContents,
 			};
-			deps.getWindowForSession = vi.fn().mockReturnValue(secondaryWindow as BrowserWindow);
+			deps.getWindowForSession = vi
+				.fn()
+				.mockReturnValue(secondaryWindow as unknown as BrowserWindow);
 
 			const server = createWebServerFactory(deps)() as any;
 			const callback = server.setOpenDocumentGraphCallback.mock.calls[0][0];

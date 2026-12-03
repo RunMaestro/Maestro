@@ -1,4 +1,5 @@
 import type { Theme, Session, LogEntry, UsageStats } from '../../types';
+import type { ResumeSessionOptions } from '../../hooks/agent/useAgentSessionManagement';
 
 export type SearchMode = 'title' | 'user' | 'assistant' | 'all';
 
@@ -14,7 +15,17 @@ export interface AggregateStats {
 	totalMessages: number;
 	totalCostUsd: number;
 	totalSizeBytes: number;
+	/** Every billed token: input, output, cache reads and cache writes. */
 	totalTokens: number;
+	/** `totalTokens` by kind, when the source knows it (hover breakdown). */
+	tokenSplit?: {
+		inputTokens: number;
+		outputTokens: number;
+		cacheReadTokens: number;
+		cacheCreationTokens: number;
+	};
+	/** Part of `totalTokens` with no record of its kind (sessions archived before the split). */
+	unsplitTokens?: number;
 	oldestTimestamp: string | null;
 	isComplete: boolean;
 }
@@ -29,8 +40,10 @@ export interface AgentSessionsBrowserProps {
 		messages: LogEntry[],
 		sessionName?: string,
 		starred?: boolean,
-		usageStats?: UsageStats
-	) => void;
+		usageStats?: UsageStats,
+		projectPath?: string,
+		opts?: ResumeSessionOptions
+	) => boolean | void | Promise<boolean | void>;
 	onNewSession: () => void;
 	onUpdateTab?: (
 		agentSessionId: string,

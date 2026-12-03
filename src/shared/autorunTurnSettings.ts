@@ -21,11 +21,14 @@
 
 import type { ToolType } from './types';
 import type { ModelHint } from './autorunModelHints';
+import { describeEffortRejection } from './effortRejection';
 import {
+	rejectedEffortForLevel,
 	resolveEffortLevel,
 	resolveTierModel,
 	supportsEffortSelection,
 	supportsTierSelection,
+	unofferedTierModel,
 } from './modelTiers';
 
 export interface ResolvedTurnSettings {
@@ -50,12 +53,18 @@ export interface ResolvedTurnSettings {
  *
  * `agentModel` / `agentEffort` are the agent's own configured values, used
  * whenever the document is silent or the provider cannot act on the hint.
+ * `supportedEfforts` carries advertised wire values for the selected Grok
+ * model/account/host/version, as required by resolveEffortLevel. Omit it when
+ * that evidence is unavailable; configured fallbacks and menu IDs are not proof.
  */
 export function resolveTurnSettings(
 	toolType: ToolType,
 	hint: ModelHint | null,
 	agentModel?: string,
-	agentEffort?: string
+	agentEffort?: string,
+	supportedEfforts?: readonly string[],
+	/** The account's discovered models, when known; see `unofferedTierModel`. */
+	offeredModels?: readonly string[]
 ): ResolvedTurnSettings {
 	const notes: string[] = [];
 	const warnings: string[] = [];
@@ -72,10 +81,16 @@ export function resolveTurnSettings(
 	// what `model` already holds - so it is skipped exactly like an absent axis.
 	// The two only differ when scopes merge, upstream of this.
 	if (hint?.tier && hint.tier !== 'default') {
-		const tierModel = resolveTierModel(toolType, hint.tier);
+		const tierModel = resolveTierModel(toolType, hint.tier, offeredModels);
+		const unoffered = unofferedTierModel(toolType, hint.tier, offeredModels);
 		if (tierModel) {
 			model = tierModel;
 			notes.push(`tier="${hint.tier}" (${hint.scopes?.tier ?? 'document'}) -> model ${tierModel}`);
+		} else if (unoffered) {
+			// The CLI would refuse the model by name and fail the task.
+			warnings.push(
+				`tier="${hint.tier}" maps to ${unoffered}, which this account does not offer; using the agent's configured model.`
+			);
 		} else {
 			warnings.push(
 				supportsTierSelection(toolType)
@@ -86,18 +101,34 @@ export function resolveTurnSettings(
 	}
 
 	if (hint?.effort && hint.effort !== 'default') {
-		const effortValue = resolveEffortLevel(toolType, hint.effort);
+		const effortValue = resolveEffortLevel(toolType, hint.effort, supportedEfforts, model);
 		if (effortValue) {
 			effort = effortValue;
 			notes.push(
 				`effort="${hint.effort}" (${hint.scopes?.effort ?? 'document'}) -> ${effortValue}`
 			);
 		} else {
-			warnings.push(
-				supportsEffortSelection(toolType)
-					? `No "${hint.effort}" effort level is mapped for ${toolType}; using the agent's configured effort.`
-					: `${toolType} has no effort setting, so effort="${hint.effort}" was ignored.`
-			);
+			// A level the provider refused earlier in this process is a different
+			// story from one Maestro never mapped: say which, so the author knows
+			// the document is fine and the provider's catalogue moved.
+			const rejection = rejectedEffortForLevel(toolType, hint.effort, model);
+			if (rejection) {
+				warnings.push(
+					`${describeEffortRejection(toolType, rejection)} effort="${hint.effort}" was ignored; using the agent's configured effort.`
+				);
+			} else if (toolType === 'grok') {
+				warnings.push(
+					supportedEfforts === undefined
+						? `No advertised effort menu is available for the selected Grok model, so effort="${hint.effort}" was ignored; using the agent's configured effort.`
+						: `The selected Grok model's advertised effort menu does not include the rung for effort="${hint.effort}"; using the agent's configured effort.`
+				);
+			} else {
+				warnings.push(
+					supportsEffortSelection(toolType)
+						? `No "${hint.effort}" effort level is mapped for ${toolType}; using the agent's configured effort.`
+						: `${toolType} has no effort setting, so effort="${hint.effort}" was ignored.`
+				);
+			}
 		}
 	}
 

@@ -1,6 +1,7 @@
 import { memo, useMemo } from 'react';
 import type React from 'react';
 import type { MainPanelHandle } from '../MainPanel/types';
+import type { QuitConfirmOptions } from '../QuitConfirmModal';
 import { useShallow } from 'zustand/react/shallow';
 import { useSessionStore, selectActiveSession } from '../../stores/sessionStore';
 import { useGroupChatStore } from '../../stores/groupChatStore';
@@ -24,6 +25,7 @@ import type {
 	ThinkingMode,
 	AdditionalDirectory,
 	SessionWorktreeConfig,
+	ModalSaveOutcome,
 	QueuedItemEditPatch,
 } from '../../types';
 import type { FileNode } from '../../types/fileTree';
@@ -91,7 +93,7 @@ export interface AppModalsProps {
 	confirmModalTitle?: string;
 	confirmModalDestructive?: boolean;
 	onCloseConfirmModal: () => void;
-	onConfirmQuit: () => void;
+	onConfirmQuit: (options: QuitConfirmOptions) => void;
 	onCancelQuit: () => void;
 	onQuitWhenIdle: () => void;
 	/** Session IDs with active auto-runs (batch processing) */
@@ -125,6 +127,7 @@ export interface AppModalsProps {
 	duplicatingSessionId?: string | null; // Session ID to duplicate from
 	newInstancePresetGroupId?: string | null; // Group to place the new agent in
 	newInstancePresetWorkingDir?: string | null; // Working directory to seed the new agent with
+	newInstancePresetSshRemoteId?: string | null; // SSH remote the seeded working directory is on
 	onCloseEditAgentModal: () => void;
 	onSaveEditAgent: (
 		sessionId: string,
@@ -161,7 +164,7 @@ export interface AppModalsProps {
 	renameTabId: string | null;
 	renameTabInitialName: string;
 	onCloseRenameTabModal: () => void;
-	onRenameTab: (newName: string) => void;
+	onRenameTab: (newName: string) => Promise<ModalSaveOutcome>;
 	onAutoNameTab: () => void;
 
 	// --- AppGroupModals props ---
@@ -241,6 +244,7 @@ export interface AppModalsProps {
 	onCloseOtherTabs?: (pivotTabId?: string) => void;
 	onCloseTabsLeft?: (pivotTabId?: string) => void;
 	onCloseTabsRight?: (pivotTabId?: string) => void;
+	onCloseTabGroup?: (groupId: string) => void;
 	setPlaygroundOpen?: (open: boolean) => void;
 	onQuickActionsRefreshGitFileState: () => Promise<void>;
 	onQuickActionsDebugReleaseQueuedItem: () => void;
@@ -381,8 +385,13 @@ export interface AppModalsProps {
 	onSwitchQueueSession: (sessionId: string, tabId?: string) => void;
 	onReorderQueueItems: (sessionId: string, fromIndex: number, toIndex: number) => void;
 	onTogglePauseQueueItem: (sessionId: string, itemId: string) => void;
-	onEditQueueItem: (sessionId: string, itemId: string, patch: QueuedItemEditPatch) => void;
+	onEditQueueItem: (
+		sessionId: string,
+		itemId: string,
+		patch: QueuedItemEditPatch
+	) => Promise<ModalSaveOutcome>;
 	onForceSendQueueItem: (sessionId: string, itemId: string) => void;
+	onMergeQueueItem: (sessionId: string, itemId: string) => void;
 	// New tab creation (for QuickActionsModal)
 	onQuickActionsNewTab?: () => void;
 	onQuickActionsNewFileTab?: () => void;
@@ -647,6 +656,7 @@ export const AppModals = memo(function AppModals(props: AppModalsProps) {
 		duplicatingSessionId,
 		newInstancePresetGroupId,
 		newInstancePresetWorkingDir,
+		newInstancePresetSshRemoteId,
 		onCloseEditAgentModal,
 		onSaveEditAgent,
 		editAgentSession,
@@ -734,6 +744,7 @@ export const AppModals = memo(function AppModals(props: AppModalsProps) {
 		onCloseOtherTabs,
 		onCloseTabsLeft,
 		onCloseTabsRight,
+		onCloseTabGroup,
 		setPlaygroundOpen,
 		onQuickActionsRefreshGitFileState,
 		onQuickActionsDebugReleaseQueuedItem,
@@ -853,6 +864,7 @@ export const AppModals = memo(function AppModals(props: AppModalsProps) {
 		onTogglePauseQueueItem,
 		onEditQueueItem,
 		onForceSendQueueItem,
+		onMergeQueueItem,
 		onQuickActionsNewTab,
 		onQuickActionsNewFileTab,
 		onQuickActionsNewBrowserTab,
@@ -979,6 +991,7 @@ export const AppModals = memo(function AppModals(props: AppModalsProps) {
 				sourceSession={sourceSession}
 				newInstancePresetGroupId={newInstancePresetGroupId}
 				newInstancePresetWorkingDir={newInstancePresetWorkingDir}
+				newInstancePresetSshRemoteId={newInstancePresetSshRemoteId}
 				editAgentModalOpen={editAgentModalOpen}
 				onCloseEditAgentModal={onCloseEditAgentModal}
 				onSaveEditAgent={onSaveEditAgent}
@@ -1103,6 +1116,7 @@ export const AppModals = memo(function AppModals(props: AppModalsProps) {
 				onCloseOtherTabs={onCloseOtherTabs}
 				onCloseTabsLeft={onCloseTabsLeft}
 				onCloseTabsRight={onCloseTabsRight}
+				onCloseTabGroup={onCloseTabGroup}
 				setPlaygroundOpen={setPlaygroundOpen}
 				onRefreshGitFileState={onQuickActionsRefreshGitFileState}
 				onDebugReleaseQueuedItem={onQuickActionsDebugReleaseQueuedItem}
@@ -1237,6 +1251,7 @@ export const AppModals = memo(function AppModals(props: AppModalsProps) {
 				onTogglePauseQueueItem={onTogglePauseQueueItem}
 				onEditQueueItem={onEditQueueItem}
 				onForceSendQueueItem={onForceSendQueueItem}
+				onMergeQueueItem={onMergeQueueItem}
 			/>
 
 			{/* Group Chat Modals */}

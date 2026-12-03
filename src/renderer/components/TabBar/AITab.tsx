@@ -1,13 +1,15 @@
 import React, { useState, useCallback, useEffect, useRef, memo, useMemo } from 'react';
-import { X, Star, Pencil, Loader2, AlertCircle, MessageSquare } from 'lucide-react';
+import { X, Star, Pencil, AlertCircle, MessageSquare } from 'lucide-react';
+import { Spinner } from '../ui/Spinner';
 import type { AITab as AITabType, Theme } from '../../types';
 import type { CopyContextOptions } from '../../hooks/tabs/useTabExportHandlers';
 import { safeClipboardWrite } from '../../utils/clipboard';
 import { buildSessionDeepLink } from '../../../shared/deep-link-urls';
+import { inlineErrorText } from '../../../shared/failureScreen';
 import { useTabHoverOverlay } from '../../hooks/tabs/useTabHoverOverlay';
 import { setTabDragImage } from '../../utils/tabDragImage';
 import { getTabKindColor } from './tabBarUtils';
-import { getConnectingColor } from '../../utils/theme';
+import { activeStatusHalo, getConnectingColor } from '../../utils/theme';
 import { AITabOverlayMenu } from './AITabOverlayMenu';
 import { TabOverlayPortal } from './TabOverlayPortal';
 import { LongPressable } from '../shared/LongPressable';
@@ -15,6 +17,8 @@ import { WizardIndicator } from '../SessionList/WizardIndicator';
 import { useTabHasActiveOutage } from '../../stores/retryStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { shortcutSuffix } from '../ui/ShortcutHint';
+import { openPromptLinks, promptLinksAvailable } from '../../services/promptLinks';
+import { normalizeComposerCommandMode } from '../../utils/shellCommandInput';
 
 export interface AITabProps {
 	tab: AITabType;
@@ -337,6 +341,25 @@ export const AITab = memo(function AITab({
 		[onSnooze, tabId, setOverlayOpen]
 	);
 
+	// Prompt Links: open the window on this tab's agent, with the tab's unsent
+	// draft as the prompt (a shell command line is not a prompt, so it is left out).
+	const promptLinksEnabled = useSettingsStore((s) =>
+		promptLinksAvailable(s.encoreFeatures.promptLinks)
+	);
+	const handleCreatePromptLinkClick = useCallback(
+		(e: React.MouseEvent) => {
+			e.stopPropagation();
+			setOverlayOpen(false);
+			if (!sessionId) return;
+			const draft =
+				normalizeComposerCommandMode(tab.commandMode) === 'off'
+					? (tab.inputValue ?? '').trim()
+					: '';
+			openPromptLinks({ agentId: sessionId, compose: true, ...(draft ? { prompt: draft } : {}) });
+		},
+		[sessionId, tab.commandMode, tab.inputValue, setOverlayOpen]
+	);
+
 	const handlePublishGistClick = useCallback(
 		(e: React.MouseEvent) => {
 			e.stopPropagation();
@@ -516,27 +539,34 @@ export const AITab = memo(function AITab({
 				<div
 					className="flex items-center gap-0.5 px-1 py-0.5 rounded text-3xs font-bold uppercase shrink-0"
 					style={{ backgroundColor: theme.colors.error + '30', color: theme.colors.error }}
-					title={`Error: ${tab.agentError.message}`}
+					title={`Error: ${inlineErrorText(tab.agentError.message)}`}
 				>
 					<AlertCircle className="w-2.5 h-2.5" />
 					ERR
 				</div>
 			)}
 
-			{/* Agent Resilience outage - pulsing orange dot for tabs stuck auto-retrying */}
+			{/* Agent Resilience outage - orange live dot for tabs stuck auto-retrying */}
 			{hasActiveOutage && (
 				<div
-					className="w-2 h-2 rounded-full shrink-0 animate-pulse"
-					style={{ backgroundColor: getConnectingColor(theme) }}
+					className="w-2 h-2 rounded-full shrink-0"
+					style={{
+						backgroundColor: getConnectingColor(theme),
+						boxShadow: activeStatusHalo(getConnectingColor(theme)),
+					}}
 					title="Stuck - auto-retrying after an outage"
 				/>
 			)}
 
-			{/* Busy indicator - pulsing dot for tabs in write mode */}
+			{/* Busy indicator - static live dot (an infinite pulse per busy tab kept
+			    the renderer drawing every frame; see activeStatusHalo) */}
 			{!hasActiveOutage && tab.state === 'busy' && (
 				<div
-					className="w-2 h-2 rounded-full shrink-0 animate-pulse"
-					style={{ backgroundColor: theme.colors.warning }}
+					className="w-2 h-2 rounded-full shrink-0"
+					style={{
+						backgroundColor: theme.colors.warning,
+						boxShadow: activeStatusHalo(theme.colors.warning),
+					}}
 				/>
 			)}
 
@@ -547,10 +577,7 @@ export const AITab = memo(function AITab({
 			{/* Show regardless of busy state since tab naming runs in parallel with the main request */}
 			{tab.isGeneratingName && (
 				<span title="Generating tab name...">
-					<Loader2
-						className="w-3 h-3 shrink-0 animate-spin"
-						style={{ color: theme.colors.textDim }}
-					/>
+					<Spinner size={12} color={theme.colors.textDim} decorative />
 				</span>
 			)}
 
@@ -608,6 +635,16 @@ export const AITab = memo(function AITab({
 				{displayName}
 			</span>
 
+			{tab.origin === 'relay' && (
+				<span
+					className="text-3xs px-1 py-0.5 rounded shrink-0"
+					style={{ color: theme.colors.accent, backgroundColor: `${theme.colors.accent}20` }}
+					title="Conversation started through Relay"
+				>
+					Relay
+				</span>
+			)}
+
 			{/* Close button - visible on hover or when active, takes space of busy indicator when not busy */}
 			{canClose && (isHovered || isActive) && (
 				<button
@@ -643,6 +680,7 @@ export const AITab = memo(function AITab({
 					tabIndex={tabIndex}
 					onCopySessionId={handleCopySessionId}
 					onCopyDeepLink={handleCopyDeepLink}
+					onCreatePromptLinkClick={promptLinksEnabled ? handleCreatePromptLinkClick : undefined}
 					onStarClick={handleStarClick}
 					onRenameClick={handleRenameClick}
 					onMarkUnreadClick={handleMarkUnreadClick}

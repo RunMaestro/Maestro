@@ -33,6 +33,8 @@ import type { FileExplorerIconTheme } from '../../utils/fileExplorerIcons/shared
 import type { ToastWidth } from '../../../shared/toastWidth';
 import type { ToastPosition } from '../../../shared/toastPosition';
 import type { GlossLevel } from '../../../shared/themeGloss';
+import type { QuickChatSettings } from '../../../shared/quickChat';
+import type { ThroughputGaugeSettings } from '../../../shared/throughputGauge';
 import {
 	useSettingsStore,
 	loadAllSettings,
@@ -48,10 +50,17 @@ import type { ModalResizeKey, ModalSize, ModalSizes } from '../../utils/modalSiz
 import { notifyToast } from '../../stores/notificationStore';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 import { logger } from '../../utils/logger';
-import type { TypographySurface } from '../../../shared/typography';
+import type {
+	HeadingLevel,
+	HeadingTypography,
+	TypographySurface,
+} from '../../../shared/typography';
 import type { TypographyPresetId } from '../../../shared/typographyPresets';
 import type { TypographySnapshot } from '../../../shared/typographySnapshot';
-import { applyTypographyVars } from '../../utils/applyTypographyVars';
+import {
+	usePublishTypographyVars,
+	useReloadSettingsOnExternalChange,
+} from './useWindowSettingsSync';
 
 export interface UseSettingsReturn {
 	// Loading state
@@ -77,6 +86,16 @@ export interface UseSettingsReturn {
 	/** Variables switched off in the editor: kept for later, never spawned with. */
 	shellEnvVarsDisabled: Record<string, string>;
 	setShellEnvVarsDisabled: (value: Record<string, string>) => void;
+
+	// Pianola auto-watch
+	pianolaAutoWatchNewAgents: boolean;
+	pianolaAutoFixEnabled: boolean;
+	setPianolaAutoFixEnabled: (value: boolean) => Promise<void>;
+	setPianolaAutoWatchNewAgents: (value: boolean) => Promise<void>;
+
+	// Host media tools
+	mediaModelDirectory: string;
+	setMediaModelDirectory: (value: string) => Promise<boolean>;
 
 	// GitHub CLI settings
 	ghPath: string;
@@ -105,6 +124,10 @@ export interface UseSettingsReturn {
 	setSurfaceFontFamily: (surface: TypographySurface, value: string) => void;
 	setSurfaceFontSize: (surface: TypographySurface, value: number) => void;
 	setFontZoom: (value: number) => void;
+	headingTypography: HeadingTypography;
+	setHeadingFontFamily: (level: HeadingLevel, value: string) => void;
+	setHeadingFontSize: (level: HeadingLevel, value: number) => void;
+	resetHeadingTypography: (level?: HeadingLevel) => void;
 	resetTypography: (id: TypographyPresetId) => void;
 	typographySnapshot: TypographySnapshot | null;
 	saveTypographySnapshot: () => void;
@@ -121,6 +144,12 @@ export interface UseSettingsReturn {
 	// UI settings
 	activeThemeId: ThemeId;
 	setActiveThemeId: (value: ThemeId) => void;
+	themeFollowSystem: boolean;
+	setThemeFollowSystem: (value: boolean) => void;
+	lightThemeId: ThemeId;
+	setLightThemeId: (value: ThemeId) => void;
+	darkThemeId: ThemeId;
+	setDarkThemeId: (value: ThemeId) => void;
 	customThemeColors: ThemeColors;
 	setCustomThemeColors: (value: ThemeColors) => void;
 	customThemeBaseId: ThemeId;
@@ -129,6 +158,8 @@ export interface UseSettingsReturn {
 	setEnterToSendAI: (value: boolean) => void;
 	enterToSendAIExpanded: boolean;
 	setEnterToSendAIExpanded: (value: boolean) => void;
+	relayArchiveHours: number;
+	setRelayArchiveHours: (value: number) => void;
 	defaultSaveToHistory: boolean;
 	setDefaultSaveToHistory: (value: boolean) => void;
 	synopsisDebounceSeconds: number;
@@ -164,8 +195,6 @@ export interface UseSettingsReturn {
 	setShowHiddenFiles: (value: boolean) => void;
 	fileExplorerIconTheme: FileExplorerIconTheme;
 	setFileExplorerIconTheme: (value: FileExplorerIconTheme) => void;
-	fileTreeBranchConnectors: boolean;
-	setFileTreeBranchConnectors: (value: boolean) => void;
 	toastWidth: ToastWidth;
 	setToastWidth: (value: ToastWidth) => void;
 	toastPosition: ToastPosition;
@@ -189,6 +218,18 @@ export interface UseSettingsReturn {
 	audioFeedbackCommand: string;
 	setAudioFeedbackCommand: (value: string) => void;
 	toastDuration: number;
+	notificationCenterEnabled: boolean;
+	setNotificationCenterEnabled: (value: boolean) => void;
+	notificationCenterLarge: boolean;
+	setNotificationCenterLarge: (value: boolean) => void;
+	notificationCenterDetails: boolean;
+	setNotificationCenterDetails: (value: boolean) => void;
+	notificationCenterKeyboardNavigation: boolean;
+	setNotificationCenterKeyboardNavigation: (value: boolean) => void;
+	notificationHistoryQueuedReplies: boolean;
+	setNotificationHistoryQueuedReplies: (value: boolean) => void;
+	notificationHistoryAutoRunTasks: boolean;
+	setNotificationHistoryAutoRunTasks: (value: boolean) => void;
 	setToastDuration: (value: number) => void;
 	idleNotificationEnabled: boolean;
 	setIdleNotificationEnabled: (value: boolean) => void;
@@ -388,6 +429,10 @@ export interface UseSettingsReturn {
 	setSshRemoteIgnorePatterns: (value: string[]) => void;
 	sshRemoteHonorGitignore: boolean;
 	setSshRemoteHonorGitignore: (value: boolean) => void;
+	federationAutoMove: boolean;
+	setFederationAutoMove: (value: boolean) => void;
+	federationHostedAgents: boolean;
+	setFederationHostedAgents: (value: boolean) => void;
 
 	// Browser settings
 	useSystemBrowser: boolean;
@@ -400,16 +445,24 @@ export interface UseSettingsReturn {
 	setBrowserTabKeepAlive: (value: 'off' | 'recent' | 'all') => void;
 	browserTabKeepAliveLimit: number;
 	setBrowserTabKeepAliveLimit: (value: number) => void;
+	designModeCollapsePanels: boolean;
+	setDesignModeCollapsePanels: (value: boolean) => void;
 
 	// Automatic tab naming settings
 	automaticTabNamingEnabled: boolean;
 	setAutomaticTabNamingEnabled: (value: boolean) => void;
+	shortenLongTabNames: boolean;
+	setShortenLongTabNames: (value: boolean) => void;
 
 	// Utility agent settings (auxiliary tasks: tab naming, context grooming)
 	utilityAgentId: string | null;
 	setUtilityAgentId: (value: string | null) => void;
 	utilityModelId: string | null;
 	setUtilityModelId: (value: string | null) => void;
+
+	// Primary Agent (#2050): default receiver of the user's input
+	primaryAgentId: string | null;
+	setPrimaryAgentId: (value: string | null) => void;
 
 	// Where new tabs are inserted in the tab bar (per content type)
 	newTabPlacement: 'end' | 'after-current';
@@ -445,11 +498,19 @@ export interface UseSettingsReturn {
 	coworkingBrowserInteraction: string[];
 	setCoworkingBrowserInteraction: (value: string[]) => void;
 	coworkingBrowserInteractionConfirm: Record<string, BrowserConfirmPolicy>;
+	coworkingBrowserTypingWithoutConfirmation: string[];
 	setCoworkingBrowserInteractionConfirm: (value: Record<string, BrowserConfirmPolicy>) => void;
+	setCoworkingBrowserTypingWithoutConfirmation: (value: string[]) => void;
 	coworkingBackgroundBrowsers: boolean;
 	setCoworkingBackgroundBrowsers: (value: boolean) => void;
 	coworkingBackgroundBrowsersLimit: number;
 	setCoworkingBackgroundBrowsersLimit: (value: number) => void;
+
+	// Dataview: DataviewJS switch and the trusted vault roots (D3)
+	dataviewJsEnabled: boolean;
+	setDataviewJsEnabled: (value: boolean) => void;
+	dataviewJsTrustedRoots: string[];
+	setDataviewJsTrustedRoots: (value: string[]) => void;
 
 	// Forced Parallel Execution
 	forcedParallelExecution: boolean;
@@ -458,12 +519,24 @@ export interface UseSettingsReturn {
 	setForcedParallelAcknowledged: (value: boolean) => void;
 	forcedParallelAlways: boolean;
 	setForcedParallelAlways: (value: boolean) => void;
+	sendButtonMenu: boolean;
+	setSendButtonMenu: (value: boolean) => void;
 	crossAgentMentionsWritable: boolean;
 	setCrossAgentMentionsWritable: (value: boolean) => void;
+	crossAgentHandoffsWritable: boolean;
+	setCrossAgentHandoffsWritable: (value: boolean) => void;
 
 	// Director's Notes settings
 	directorNotesSettings: DirectorNotesSettings;
 	setDirectorNotesSettings: (value: DirectorNotesSettings) => void;
+
+	// Quick Chat settings (hotkey, agent, ephemeral/persistent defaults)
+	quickChatSettings: QuickChatSettings;
+	setQuickChatSettings: (value: QuickChatSettings) => void;
+
+	// Throughput Gauge settings (scope, metric, layout, style, rate window)
+	throughputGaugeSettings: ThroughputGaugeSettings;
+	setThroughputGaugeSettings: (value: ThroughputGaugeSettings) => Promise<boolean>;
 
 	// Maestro Cue history retention (days kept in cue.db)
 	cueHistoryRetentionDays: number;
@@ -502,12 +575,16 @@ export interface UseSettingsReturn {
 	setShowWorktreePill: (value: boolean) => void;
 	showWorktreeBranchName: boolean;
 	setShowWorktreeBranchName: (value: boolean) => void;
+	showWorktreeProvider: boolean;
+	setShowWorktreeProvider: (value: boolean) => void;
 
 	// Left side panel
 	showStarredSessionsSection: boolean;
 	setShowStarredSessionsSection: (value: boolean) => void;
 	showLeftPanelGroupMemberCount: boolean;
 	setShowLeftPanelGroupMemberCount: (value: boolean) => void;
+	showLeftPanelCollapsedInitials: boolean;
+	setShowLeftPanelCollapsedInitials: (value: boolean) => void;
 	leftPanelCollapsedPillsPerRow: number;
 	setLeftPanelCollapsedPillsPerRow: (value: number) => void;
 	showLeftPanelLocationPills: boolean;
@@ -523,11 +600,21 @@ export interface UseSettingsReturn {
 	showFullGroupLabelInBookmarks: boolean;
 	setShowFullGroupLabelInBookmarks: (value: boolean) => void;
 
+	/** Show the agent's current checklist docked above the composer. */
+	showAgentTaskListBar: boolean;
+	setShowAgentTaskListBar: (value: boolean) => void;
+
+	/** Open that docked checklist in full whenever the agent writes a new one. */
+	autoExpandAgentTaskListBar: boolean;
+	setAutoExpandAgentTaskListBar: (value: boolean) => void;
+
 	// File Edit & Preview
 	fileEditWordWrap: boolean;
 	setFileEditWordWrap: (value: boolean) => void;
 	fileEditShowLineNumbers: boolean;
 	setFileEditShowLineNumbers: (value: boolean) => void;
+	fileEditVimMode: boolean;
+	setFileEditVimMode: (value: boolean) => void;
 	filePreviewToolbarVisibility: FilePreviewToolbarVisibility;
 	setFilePreviewToolbarButtonVisibility: (button: FilePreviewToolbarButton, value: boolean) => void;
 
@@ -563,6 +650,10 @@ export interface UseSettingsReturn {
 	// Spell check
 	spellCheck: boolean;
 	setSpellCheck: (value: boolean) => void;
+
+	// User Journey recording
+	userJourneyEnabled: boolean;
+	setUserJourneyEnabled: (value: boolean) => void;
 }
 
 // PERF: Identity selector reused across renders so the hook doesn't allocate a new
@@ -570,13 +661,26 @@ export interface UseSettingsReturn {
 // a fresh selector and recompute every render).
 const selectAllSettings = (s: SettingsStore): SettingsStore => s;
 
-export function useSettings(): UseSettingsReturn {
+/**
+ * Every setting and setter, with NONE of useSettings' lifecycle effects (load on
+ * mount, reload on resume or external change, typography vars, hotkey toasts).
+ *
+ * Use this from a component that may mount many times at once - each Settings
+ * section is its own component so the tab and the search results can both
+ * render it, and calling useSettings there would re-read the settings file once
+ * per section on every mount.
+ */
+export function useSettingsValues(): SettingsStore {
 	// PERF: Subscribe with shallow equality on the top-level state so a `set()` call that
 	// only flips one field doesn't re-render every consumer of useSettings. Critically,
 	// when an action calls `set({ x: value })` where `x === value` already, the resulting
 	// state object has a new reference but identical fields - shallow equality stops the
 	// re-render cascade through MaestroConsoleInner → GitStatusProvider → workspace tree.
-	const store = useStoreWithEqualityFn(useSettingsStore, selectAllSettings, shallow);
+	return useStoreWithEqualityFn(useSettingsStore, selectAllSettings, shallow);
+}
+
+export function useSettings(): UseSettingsReturn {
+	const store = useSettingsValues();
 	const isLeaderboardRegistered = useSettingsStore(selectIsLeaderboardRegistered);
 
 	// Load settings on mount
@@ -597,65 +701,9 @@ export function useSettings(): UseSettingsReturn {
 		return cleanup;
 	}, []);
 
-	// Reload settings when external change detected (e.g., maestro-cli settings set)
-	useEffect(() => {
-		if (!window.maestro?.settings?.onExternalChange) {
-			return;
-		}
-		const cleanup = window.maestro.settings.onExternalChange(() => {
-			logger.info('[Settings] External settings change detected, reloading');
-			loadAllSettings();
-		});
-		return cleanup;
-	}, []);
-
-	// Publish the resolved typography as CSS custom properties on the document
-	// root, and set the root font-size so rem-based Tailwind spacing scales.
-	//
-	// The custom properties are how a font setting reaches surfaces no prop can
-	// carry: everything that portals to document.body (47 components) and every
-	// `font-mono` utility (~200 sites). See applyTypographyVars.
-	//
-	// Gated on settingsLoaded so the app does not paint at the default size and
-	// then jump to the saved one.
-	useEffect(() => {
-		if (!store.settingsLoaded) return;
-		applyTypographyVars({
-			fonts: {
-				interface: store.fontFamily,
-				chat: store.chatFontFamily,
-				terminal: store.terminalFontFamily,
-				filePreview: store.filePreviewFontFamily,
-				fileEditor: store.fileEditorFontFamily,
-				documentGraph: store.documentGraphFontFamily,
-			},
-			sizes: {
-				interface: store.fontSize,
-				chat: store.chatFontSize,
-				terminal: store.terminalFontSize,
-				filePreview: store.filePreviewFontSize,
-				fileEditor: store.fileEditorFontSize,
-				documentGraph: store.documentGraphFontSize,
-			},
-			baseSize: store.fontSize,
-			zoom: store.fontZoom,
-		});
-	}, [
-		store.settingsLoaded,
-		store.fontFamily,
-		store.chatFontFamily,
-		store.terminalFontFamily,
-		store.filePreviewFontFamily,
-		store.fileEditorFontFamily,
-		store.documentGraphFontFamily,
-		store.fontSize,
-		store.chatFontSize,
-		store.terminalFontSize,
-		store.filePreviewFontSize,
-		store.fileEditorFontSize,
-		store.documentGraphFontSize,
-		store.fontZoom,
-	]);
+	// Shared with every secondary window (see useWindowSettingsSync).
+	useReloadSettingsOnExternalChange();
+	usePublishTypographyVars();
 
 	// Surface global-hotkey registration failures (e.g. combo already owned by
 	// another app). Mounted here so the toast fires even when Settings is closed.

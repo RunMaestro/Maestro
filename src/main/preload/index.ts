@@ -19,6 +19,11 @@ import {
 import { createContextApi } from './context';
 import { createWebApi, createWebserverApi, createLiveApi } from './web';
 import { createWebLoginApi } from './webLogin';
+import { createComputerHistoryApi } from './computerHistory';
+import { createFederationApi } from './federation';
+import { createMaestroRunApi } from './maestroRun';
+import { createDataviewApi } from './dataview';
+import { createPromptLinksApi } from './promptLinks';
 import {
 	createDialogApi,
 	createFontsApi,
@@ -50,14 +55,18 @@ import { createGitApi } from './git';
 import { createFeedbackApi } from './feedback';
 import { createFsApi } from './fs';
 import { createParquetApi } from './parquet';
+import { createSqliteApi } from './sqlite';
 import { createAgentsApi } from './agents';
 import { createSymphonyApi } from './symphony';
 import { createTabNamingApi } from './tabNaming';
 import { createTabsApi } from './tabs';
+import { createJourneyApi } from './journey';
 import { createAiCommandApi } from './aiCommand';
+import { createSideQuestionApi } from './sideQuestion';
 import { createDirectorNotesApi } from './directorNotes';
 import { createCueApi } from './cue';
 import { createCueBackupApi } from './cueBackup';
+import { createCueBundleApi } from './cueBundle';
 import { createPianolaApi } from './pianola';
 import { createPluginsApi } from './plugins';
 import { createWakatimeApi } from './wakatime';
@@ -70,6 +79,10 @@ import { createCoworkingApi } from './coworking';
 import { createBrowserSessionApi } from './browserSession';
 import { createWindowsApi } from './windows';
 import { createImagesApi } from './images';
+import { createCotExportApi } from './cotExport';
+import { createQuickChatApi } from './quickChat';
+import { createFloatingWidgetsApi } from './floatingWidgets';
+import { createCodexVisualizationApi } from './codexVisualization';
 import { MAESTRO_CLI_PATH_ARG_PREFIX } from '../../shared/maestro-cli';
 
 /**
@@ -115,6 +128,7 @@ contextBridge.exposeInMainWorld('maestro', {
 	// File System API
 	fs: createFsApi(),
 	parquet: createParquetApi(),
+	sqlite: createSqliteApi(),
 
 	// Web Server API
 	webserver: createWebserverApi(),
@@ -124,6 +138,21 @@ contextBridge.exposeInMainWorld('maestro', {
 
 	// Web Login API (accounts for the web interface - desktop-only)
 	webLogin: createWebLoginApi(),
+
+	// Computer History API (desktop-only; the web bridge refuses these channels)
+	computerHistory: createComputerHistoryApi(),
+
+	// Federation peer mirror API (desktop-only; read-only mirror of Federation peers)
+	federation: createFederationApi(),
+
+	// MaestroRun API (macOS launcher install + Full Disk Access walkthrough)
+	maestroRun: createMaestroRunApi(),
+
+	// Dataview API (DQL queries, index status and rebuild, change push)
+	dataview: createDataviewApi(),
+
+	// Prompt Links API (maestro://run/<token> - desktop-only)
+	promptLinks: createPromptLinksApi(),
 
 	// Agent API
 	agents: createAgentsApi(),
@@ -239,8 +268,12 @@ contextBridge.exposeInMainWorld('maestro', {
 
 	// Tab lifecycle API (renderer -> main tab-close notification)
 	tabs: createTabsApi(),
+	// User Journey API (per-agent log of user actions inside Maestro)
+	journey: createJourneyApi(),
 	// AI Command API (plain-English request -> one shell command line)
 	aiCommand: createAiCommandApi(),
+	// Side question API (`/btw`: ask about a tab without writing to it)
+	sideQuestion: createSideQuestionApi(),
 
 	// Director's Notes API (unified history + synopsis)
 	directorNotes: createDirectorNotesApi(),
@@ -250,6 +283,9 @@ contextBridge.exposeInMainWorld('maestro', {
 
 	// Cue Backup API (Cue modal Backup tab - snapshot/restore cue.yaml + prompts)
 	cueBackup: createCueBackupApi(),
+
+	// Cue Bundle API (Export Agent and Import Agent modals - export / import pipelines and agents)
+	cueBundle: createCueBundleApi(),
 
 	// Pianola API (autonomous manager: rules + decision log)
 	pianola: createPianolaApi(),
@@ -264,7 +300,7 @@ contextBridge.exposeInMainWorld('maestro', {
 	maestroCli: createMaestroCliApi(),
 	// Core Prompts API (view, edit, reset system prompts)
 	prompts: createPromptsApi(),
-	// Per-project Memory API (Claude Code memory viewer)
+	// Agent memory API (Memory Viewer: Claude Code per project, Codex per account)
 	memory: createMemoryApi(),
 	// Context Timeline capture log (backfills the per-agent turn history)
 	contextTimeline: createContextTimelineApi(),
@@ -280,6 +316,15 @@ contextBridge.exposeInMainWorld('maestro', {
 
 	// Session Images API (resolve maestro-image:// refs back to data URLs)
 	images: createImagesApi(),
+
+	// Chain of thought export (desktop-only; the handlers refuse every other sender)
+	cotExport: createCotExportApi(),
+	// Quick Chat API (hotkey-summoned floating chat window + its engine)
+	quickChat: createQuickChatApi(),
+	// Floating widgets (desktop-level widget windows + their state relay)
+	floatingWidgets: createFloatingWidgetsApi(),
+	// Codex `visualize` content references rendered inline
+	codexVisualization: createCodexVisualizationApi(),
 });
 
 // Re-export factory functions for external consumers (e.g., tests)
@@ -297,6 +342,15 @@ export {
 	createLiveApi,
 	// Web Login accounts
 	createWebLoginApi,
+	// Computer History
+	createComputerHistoryApi,
+	// Federation peer mirror
+	createFederationApi,
+	createMaestroRunApi,
+	// Dataview
+	createDataviewApi,
+	// Prompt Links
+	createPromptLinksApi,
 	// System utilities
 	createDialogApi,
 	createFontsApi,
@@ -353,6 +407,7 @@ export {
 	// Filesystem
 	createFsApi,
 	createParquetApi,
+	createSqliteApi,
 	// Agents
 	createAgentsApi,
 	// Symphony
@@ -365,6 +420,8 @@ export {
 	createCueApi,
 	// Cue Backup
 	createCueBackupApi,
+	// Cue Bundles
+	createCueBundleApi,
 	// Pianola
 	createPianolaApi,
 	// Plugins
@@ -377,6 +434,8 @@ export {
 	createPromptsApi,
 	// Memory Viewer
 	createMemoryApi,
+	// User Journey
+	createJourneyApi,
 	// AgentRun
 	createAgentRunApi,
 	// Coworking
@@ -387,6 +446,14 @@ export {
 	createWindowsApi,
 	// Session Images
 	createImagesApi,
+	// Chain of thought export
+	createCotExportApi,
+	// Quick Chat
+	createQuickChatApi,
+	// Floating widgets
+	createFloatingWidgetsApi,
+	// Codex visualizations
+	createCodexVisualizationApi,
 };
 
 // Re-export types for TypeScript consumers
@@ -600,11 +667,22 @@ export type {
 	TabsApi,
 } from './tabs';
 export type {
+	// From journey
+	JourneyApi,
+	JourneyReadOptions,
+} from './journey';
+export type {
 	// From aiCommand
 	AiCommandApi,
 	AiCommandSuggestRequest,
 	AiCommandSuggestResult,
 } from './aiCommand';
+export type {
+	// From sideQuestion
+	SideQuestionApi,
+	SideQuestionRequest,
+	SideQuestionResult,
+} from './sideQuestion';
 export type {
 	// From directorNotes
 	DirectorNotesApi,
@@ -675,3 +753,11 @@ export type {
 	// From images
 	ImagesApi,
 } from './images';
+export type {
+	// From cotExport
+	CotExportApi,
+} from './cotExport';
+export type {
+	// From codexVisualization
+	CodexVisualizationApi,
+} from './codexVisualization';

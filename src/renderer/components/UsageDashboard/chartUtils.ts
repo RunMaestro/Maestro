@@ -2,23 +2,60 @@
  * Shared utilities for UsageDashboard chart components.
  *
  * Worktree differentiation helpers let charts visually distinguish
- * worktree child agents from regular agents and parent agents.
- *
- * Name resolution helpers translate raw stats keys (which can be either
- * session IDs or agent type strings like "claude-code") into the user-facing
- * names users assigned to agents in the Left Bar, so charts surface "Backend
- * API" instead of "claude-code".
+ * worktree child agents from regular agents and parent agents. A provider row
+ * is labeled with `getAgentDisplayName()` (src/shared/agentMetadata.ts), never
+ * with one agent's name.
  */
 
-import type { Session } from '../../types';
-import { AGENT_DISPLAY_NAMES } from '../../../shared/agentMetadata';
-import { widestLabelWidth } from '../../utils/labelWidth';
+import type { CSSProperties } from 'react';
+import type { Session, Theme } from '../../types';
+import { COLORBLIND_AGENT_PALETTE } from '../../constants/colorblindPalettes';
 
 // `clampTooltipToViewport` was relocated into the shared widget library (so the
 // library's ChartTooltip primitive owns its geometry without depending back on
 // UsageDashboard). Re-export it here to keep the historical chartUtils API
 // stable for any existing importer.
 export { clampTooltipToViewport } from '../widgets/output/tooltipGeometry';
+
+/** Colors for series after the first, which takes the theme accent. */
+const SERIES_COLORS = [
+	'#10b981',
+	'#8b5cf6',
+	'#ef4444',
+	'#06b6d4',
+	'#ec4899',
+	'#f59e0b',
+	'#84cc16',
+	'#6366f1',
+];
+
+/**
+ * Color for the Nth series of a chart (a provider, an agent, a model). One
+ * mapping for every dashboard chart, so the same index reads as the same color
+ * when two charts sit side by side.
+ */
+export function getSeriesColor(index: number, theme: Theme, colorBlindMode?: boolean): string {
+	if (colorBlindMode) {
+		return COLORBLIND_AGENT_PALETTE[index % COLORBLIND_AGENT_PALETTE.length];
+	}
+	if (index === 0) return theme.colors.accent;
+	return SERIES_COLORS[(index - 1) % SERIES_COLORS.length];
+}
+
+/**
+ * Providers ordered by query count, busiest first (ties broken by key so the
+ * order is stable). The ONE ordering every provider chart reads: the index a
+ * provider has here is the index it passes to `getSeriesColor`, so Provider
+ * Comparison and Provider Trends paint the same provider the same color, and
+ * the Overview's "Top Provider" card names the first entry.
+ */
+export function rankProvidersByCount(
+	byAgent: Readonly<Record<string, { count: number }>> | undefined
+): string[] {
+	return Object.entries(byAgent ?? {})
+		.sort(([keyA, a], [keyB, b]) => b.count - a.count || keyA.localeCompare(keyB))
+		.map(([key]) => key);
+}
 
 /**
  * Returns true if the session is a worktree child (was spawned from a parent agent).
@@ -28,144 +65,14 @@ export function isWorktreeAgent(session: Session): boolean {
 }
 
 /**
- * Returns true if the session is a parent agent that manages worktree children.
+ * Returns true if the agent is a worktree PARENT: at least one live agent in
+ * `sessions` was spawned from it. A `worktreeConfig` alone (a worktree folder
+ * configured, nothing spawned yet) does not make an agent a parent, and an
+ * agent with no worktrees is not one either, so "parent" counts never fold in
+ * every standalone agent.
  */
-export function isParentAgent(session: Session): boolean {
-	return !!session.worktreeConfig;
-}
-
-/**
- * Resolve a stats `sessionId` (which may include suffixes like tab IDs) to the
- * matching Session. Returns undefined if no match is found.
- *
- * Why the longest-prefix dance: stat keys are either the bare session id or
- * `<id><delimiter><tabId>`. Naive `startsWith` mis-matches when one session id
- * is a prefix of another (e.g. `sess-1` matching keys for `sess-10`), poisoning
- * worktree detection and display-name lookup. We prefer exact match, then a
- * delimited prefix match (`-`, `:`, `/`, `_`, `.`), then fall back to the
- * longest matching id so worktree IDs that violate our delimiter conventions
- * still resolve.
- */
-export function findSessionByStatId(
-	statSessionId: string,
-	sessions: Session[] | undefined
-): Session | undefined {
-	if (!sessions || sessions.length === 0) return undefined;
-	const exact = sessions.find((s) => s.id === statSessionId);
-	if (exact) return exact;
-
-	const DELIMITERS = new Set(['-', ':', '/', '_', '.']);
-	let best: Session | undefined;
-	let bestLen = -1;
-	for (const session of sessions) {
-		if (!statSessionId.startsWith(session.id)) continue;
-		if (statSessionId.length === session.id.length) {
-			return session;
-		}
-		const nextChar = statSessionId.charAt(session.id.length);
-		const isDelimited = DELIMITERS.has(nextChar);
-		if (isDelimited && session.id.length > bestLen) {
-			best = session;
-			bestLen = session.id.length;
-		}
-	}
-	if (best) return best;
-
-	// Fallback: longest prefix without a delimiter, so we still resolve when an
-	// id was generated outside our delimiter conventions.
-	for (const session of sessions) {
-		if (!statSessionId.startsWith(session.id)) continue;
-		if (session.id.length > bestLen) {
-			best = session;
-			bestLen = session.id.length;
-		}
-	}
-	return best;
-}
-
-/**
- * Convert an agent type string into a human-readable name.
- *
- * For known agent IDs ("claude-code", "factory-droid", etc.) this returns the
- * canonical display name from `AGENT_DISPLAY_NAMES`. For anything else, the
- * key is split on `-` and each segment capitalized so "my-custom-agent"
- * becomes "My Custom Agent".
- */
-export function prettifyAgentType(type: string): string {
-	if (Object.prototype.hasOwnProperty.call(AGENT_DISPLAY_NAMES, type)) {
-		return AGENT_DISPLAY_NAMES[type as keyof typeof AGENT_DISPLAY_NAMES];
-	}
-	if (!type) return type;
-	return type
-		.split('-')
-		.filter((part) => part.length > 0)
-		.map((part) => part.charAt(0).toUpperCase() + part.slice(1))
-		.join(' ');
-}
-
-/**
- * Resolve a single chart-data key (either a session ID or an agent type
- * string) to a display name plus a worktree flag for visual differentiation.
- *
- * Resolution order:
- *   1. Match the key against `Session.id` (with optional suffixes like tab IDs).
- *   2. Match the key against any session's `toolType` - if a session of that
- *      type exists, prefer that session's user-assigned name (single-instance
- *      case) and otherwise fall through to the prettified type.
- *   3. Fall back to `prettifyAgentType(key)`.
- */
-export function resolveAgentDisplayName(
-	key: string,
-	sessions: Session[] | undefined
-): { name: string; isWorktree: boolean } {
-	const byId = findSessionByStatId(key, sessions);
-	if (byId) {
-		return {
-			name: byId.name || prettifyAgentType(byId.toolType),
-			isWorktree: isWorktreeAgent(byId),
-		};
-	}
-
-	if (sessions && sessions.length > 0) {
-		const matchingByType = sessions.filter((s) => s.toolType === key);
-		if (matchingByType.length === 1 && matchingByType[0].name) {
-			return {
-				name: matchingByType[0].name,
-				isWorktree: isWorktreeAgent(matchingByType[0]),
-			};
-		}
-		if (matchingByType.length > 0) {
-			return { name: prettifyAgentType(key), isWorktree: false };
-		}
-	}
-
-	return { name: prettifyAgentType(key), isWorktree: false };
-}
-
-/**
- * Batch-resolve multiple chart keys to display names, disambiguating any
- * duplicate names by appending ` (2)`, ` (3)`, etc. in input order.
- *
- * The returned map preserves the original keys so callers can look up the
- * resolved name and worktree flag without re-running resolution.
- */
-export function buildNameMap(
-	keys: string[],
-	sessions: Session[] | undefined
-): Map<string, { name: string; isWorktree: boolean }> {
-	const result = new Map<string, { name: string; isWorktree: boolean }>();
-	const nameCounts = new Map<string, number>();
-
-	for (const key of keys) {
-		if (result.has(key)) continue;
-		const resolved = resolveAgentDisplayName(key, sessions);
-		const seen = nameCounts.get(resolved.name) ?? 0;
-		const finalName = seen === 0 ? resolved.name : `${resolved.name} (${seen + 1})`;
-		nameCounts.set(resolved.name, seen + 1);
-		result.set(key, { name: finalName, isWorktree: resolved.isWorktree });
-	}
-
-	return result;
+export function isParentAgent(session: Session, sessions: readonly Session[]): boolean {
+	return sessions.some((other) => other.parentSessionId === session.id);
 }
 
 /**
@@ -218,31 +125,61 @@ export function computeAxisLabelIndices(count: number, maxLabels = 7): Set<numbe
 }
 
 /**
- * Width, in px, of the name column in the dashboard's horizontal bar charts
- * (Agent Efficiency, Agent Comparison, By Agent Type). Sized to the longest
- * label so "Claude Code (Worktree)" reads in full instead of clipping at a
- * fixed 112px while the bar beside it has room to spare. Labels render at
- * `text-sm`; `withSwatch` counts the color square and its gap. The ceiling
- * keeps one long user-assigned agent name from eating the bars; past it the
- * label ellipsizes and the row's `title` carries the full name.
+ * Split a dense per-day series into at most `maxGroups` runs of equal length
+ * (the last run may be shorter), for a long range that would otherwise draw
+ * more bars than the chart has pixels for. Returns one single-item group per
+ * day when the series already fits.
+ *
+ * Grouping is by a fixed number of consecutive days rather than by calendar
+ * week: the buckets stay equal width, which is what makes neighbouring bars
+ * comparable, and a partial week at either end can't render as a dip that never
+ * happened.
  */
-export function barChartLabelWidth(
-	labels: Iterable<string>,
-	{ withSwatch = false }: { withSwatch?: boolean } = {}
-): number {
-	return widestLabelWidth(labels, {
-		fontSizePx: 14,
-		// w-2.5 swatch (10px) + gap-2 (8px)
-		chromePx: withSwatch ? 18 : 0,
-		minPx: 112,
-		maxPx: 320,
-	});
+export function chunkIntoEqualGroups<T>(items: readonly T[], maxGroups: number): T[][] {
+	const limit = Math.max(1, maxGroups);
+	if (items.length <= limit) return items.map((item) => [item]);
+	const groupSize = Math.ceil(items.length / limit);
+	const groups: T[][] = [];
+	for (let i = 0; i < items.length; i += groupSize) groups.push(items.slice(i, i + groupSize));
+	return groups;
 }
 
 /**
- * Geometry shared by the dashboard's donut charts (Activity Source, Session
- * Location) so they stay visually identical and the center label always has
- * room for its longest value.
+ * Layout for the dashboard's horizontal bar charts (Agent Efficiency, Agent
+ * Comparison, By Agent Type, the token cost breakdowns): one CSS grid whose
+ * first column is the name, second the bar, third the trailing value.
+ *
+ * The name column is sized by the browser to the widest label it actually
+ * renders (`fit-content`), so every label reads in full and every bar starts
+ * at the same x. The bar column takes what is left. This replaced a per-chart
+ * width ESTIMATED from character count, which came out short of the real text
+ * ("Claude Co..." beside a bar with hundreds of spare pixels) and could never
+ * account for the user's font or zoom. The 50% ceiling keeps one pathological
+ * user-assigned agent name from erasing the bars; past it the label ellipsizes
+ * and the row's `title` carries the full name.
+ *
+ * Each row spreads `BAR_CHART_ROW_STYLE` so it stays one box (hover, click,
+ * focus, role all still live on the row) while its three children sit in the
+ * parent's shared columns via subgrid. The trailing column is shared too, so
+ * a row with a longer value does not shorten its own bar.
+ */
+export const BAR_CHART_GRID_CLASS = 'grid gap-x-3 gap-y-2';
+
+export const BAR_CHART_GRID_STYLE: CSSProperties = {
+	gridTemplateColumns: 'fit-content(50%) minmax(0, 1fr) auto',
+};
+
+export const BAR_CHART_ROW_STYLE: CSSProperties = {
+	display: 'grid',
+	gridTemplateColumns: 'subgrid',
+	gridColumn: '1 / -1',
+	alignItems: 'center',
+};
+
+/**
+ * Geometry shared by the dashboard's donut charts (Query Source and Query
+ * Location, both drawn by `DistributionDonut`) so they stay visually
+ * identical and the center label always has room for its longest value.
  *
  * `centerLabelWidth` is the widest a center label may be drawn: a chord of the
  * hole rather than its full diameter, so a long string ("1,234h 56m") stops

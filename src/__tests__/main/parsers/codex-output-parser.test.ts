@@ -1,12 +1,191 @@
-import { describe, it, expect } from 'vitest';
-import { CodexOutputParser } from '../../../main/parsers/codex-output-parser';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+
+// Hoisted before imports and collection-time construction; never read operator files.
+const codexStorage = vi.hoisted(() => ({
+	files: new Map<string, string | Error>(),
+	probes: [] as string[],
+}));
+vi.mock('fs', async () => {
+	const { basename } = await import('node:path');
+	return {
+		existsSync: (file: unknown) => {
+			const name = basename(String(file));
+			codexStorage.probes.push(`existsSync:${name}`);
+			return codexStorage.files.has(name);
+		},
+		readFileSync: (file: unknown) => {
+			const name = basename(String(file));
+			codexStorage.probes.push(`readFileSync:${name}`);
+			const content = codexStorage.files.get(name);
+			if (content instanceof Error) throw content;
+			if (content === undefined) throw new Error('Missing synthetic parser fixture');
+			return content;
+		},
+	};
+});
+import { CodexOutputParser, unwrapShellCommand } from '../../../main/parsers/codex-output-parser';
 import {
 	classifyRetryableError,
 	tokenExhaustionResetAt,
 } from '../../../shared/retryClassification';
 
+const importStorageProbes = [...codexStorage.probes];
+beforeEach(() => {
+	codexStorage.files.clear();
+	codexStorage.probes.length = 0;
+});
+
 describe('CodexOutputParser', () => {
 	const parser = new CodexOutputParser();
+	const constructionStorageProbes = [...codexStorage.probes];
+
+	describe('deferred configuration', () => {
+		it('does not probe storage on import, construction or invalid input', () => {
+			expect(importStorageProbes).toEqual([]);
+			expect(constructionStorageProbes).toEqual([]);
+			const fresh = new CodexOutputParser();
+			for (const value of [null, undefined, false, 42, 'text']) {
+				expect(fresh.parseJsonObject(value)).toBeNull();
+			}
+			for (const line of ['', '  ', 'null', 'false', '42', '"text"']) {
+				expect(fresh.parseJsonLine(line)).toBeNull();
+			}
+			expect(fresh.parseJsonLine('{invalid')).toMatchObject({ type: 'text', text: '{invalid' });
+			expect(codexStorage.probes).toEqual([]);
+		});
+
+		describe.each(['object', 'line'] as const)('%s entry point', (entry) => {
+			const parse = (p: CodexOutputParser, value: unknown) =>
+				entry === 'object' ? p.parseJsonObject(value) : p.parseJsonLine(JSON.stringify(value));
+			const completed = { type: 'turn.completed', usage: { input_tokens: 10, output_tokens: 2 } };
+
+			it.each([
+				[
+					'explicit override',
+					'model = "gpt-4o"\nmodel_context_window = 777777',
+					'{"models":[{"slug":"gpt-4o","context_window":654321}]}',
+					777777,
+				],
+				[
+					'dynamic exact match',
+					'model = "gpt-4o"',
+					'{"models":[{"slug":"gpt-4o","context_window":654321}]}',
+					654321,
+				],
+				['static exact match', 'model = "gpt-4-32k"', undefined, 32768],
+				['static prefix match', 'model = "o3-preview-synthetic"', undefined, 200000],
+				['default for unknown model', 'model = "synthetic-unknown"', undefined, 400000],
+				['missing configuration and cache', undefined, undefined, 400000],
+				[
+					'malformed configuration and cache',
+					'model = [\nmodel_context_window = nope',
+					'{invalid',
+					400000,
+				],
+				[
+					'unreadable configuration and cache',
+					new Error('Synthetic config refusal'),
+					new Error('Synthetic cache refusal'),
+					400000,
+				],
+				['malformed cache uses static table', 'model = "gpt-4-32k"', '{invalid', 32768],
+				['invalid cache schema uses static table', 'model = "gpt-4-32k"', '{"models":{}}', 32768],
+				[
+					'invalid cached window uses static table',
+					'model = "gpt-4-32k"',
+					'{"models":[{"slug":"gpt-4-32k","context_window":"900000"}]}',
+					32768,
+				],
+				[
+					'dynamic cache requires exact slug',
+					'model = "o3-preview-synthetic"',
+					'{"models":[{"slug":"o3","context_window":654321}]}',
+					200000,
+				],
+			] as const)('resolves %s only on parsing', (_name, config, cache, expected) => {
+				const fresh = new CodexOutputParser();
+				expect(codexStorage.probes).toEqual([]);
+				// Populate after construction to detect eager reads and cached defaults.
+				if (config !== undefined) codexStorage.files.set('config.toml', config);
+				if (cache !== undefined) codexStorage.files.set('models_cache.json', cache);
+				expect(parse(fresh, completed)?.usage).toMatchObject({
+					inputTokens: 10,
+					outputTokens: 2,
+					contextWindow: expected,
+					contextWindowReported: false,
+				});
+				expect(codexStorage.probes).toEqual([
+					'existsSync:config.toml',
+					...(config !== undefined ? ['readFileSync:config.toml'] : []),
+					...(expected === 777777 ? [] : ['readFileSync:models_cache.json']),
+				]);
+				const probes = [...codexStorage.probes];
+				codexStorage.files.clear();
+				expect(parse(fresh, completed)?.usage?.contextWindow).toBe(expected);
+				expect(codexStorage.probes).toEqual(probes);
+			});
+
+			it('samples configuration separately and retains native state per parser', () => {
+				const first = new CodexOutputParser();
+				const second = new CodexOutputParser();
+				codexStorage.files.set('config.toml', 'model = "gpt-4-32k"');
+				expect(parse(first, completed)?.usage?.contextWindow).toBe(32768);
+				codexStorage.files.set('config.toml', 'model = "o3"\nmodel_context_window = 765432');
+				expect(parse(second, completed)?.usage?.contextWindow).toBe(765432);
+				const probes = [...codexStorage.probes];
+				// A model-only update preserves the resolved window without reloading config.
+				parse(first, { type: 'turn_context', payload: { model: 'o3' } });
+				expect(parse(first, completed)?.usage).toMatchObject({
+					contextWindow: 32768,
+					contextWindowReported: false,
+				});
+				parse(first, {
+					type: 'turn_context',
+					payload: { model: 'o3', model_context_window: 98000 },
+				});
+				expect(parse(first, completed)?.usage).toMatchObject({
+					contextWindow: 98000,
+					contextWindowReported: true,
+				});
+				expect(parse(second, completed)?.usage).toMatchObject({
+					contextWindow: 765432,
+					contextWindowReported: false,
+				});
+				expect(codexStorage.probes).toEqual(probes);
+			});
+
+			it.each(['turn_context', 'token_count'])(
+				'keeps a first-event native window from %s through completion',
+				(source) => {
+					const fresh = new CodexOutputParser();
+					codexStorage.files.set('config.toml', 'model_context_window = 777777');
+					const event =
+						source === 'turn_context'
+							? { type: source, payload: { model: 'native-model', model_context_window: 272000 } }
+							: {
+									type: 'event_msg',
+									payload: {
+										type: source,
+										info: { model_context_window: 272000, total_token_usage: completed.usage },
+									},
+								};
+					const initial = parse(fresh, event);
+					if (source === 'token_count')
+						expect(initial?.usage).toMatchObject({
+							contextWindow: 272000,
+							contextWindowReported: true,
+						});
+					const probes = [...codexStorage.probes];
+					codexStorage.files.set('config.toml', 'model_context_window = 888888');
+					expect(parse(fresh, completed)?.usage).toMatchObject({
+						contextWindow: 272000,
+						contextWindowReported: true,
+					});
+					expect(codexStorage.probes).toEqual(probes);
+				}
+			);
+		});
+	});
 
 	describe('agentId', () => {
 		it('should be codex', () => {
@@ -44,6 +223,53 @@ describe('CodexOutputParser', () => {
 				const event = parser.parseJsonLine(line);
 				expect(event).not.toBeNull();
 				expect(event?.type).toBe('system');
+			});
+		});
+
+		describe('item.completed events - nonfatal error items', () => {
+			it.each([
+				'`reasoning` is ignored. Use `model_reasoning_effort` instead.',
+				'Under-development features enabled: experimental_feature.',
+				'Authentication failed in an optional integration.',
+			])('surfaces a warning without failing the turn: %s', (message) => {
+				const raw = {
+					type: 'item.completed',
+					item: { id: 'notice_1', type: 'error', message },
+				};
+				const event = parser.parseJsonObject(raw);
+
+				expect(event).toEqual({ type: 'warning', text: `Codex warning: ${message}`, raw });
+				expect(parser.parseJsonLine(JSON.stringify(raw))).toEqual(event);
+				expect(parser.detectErrorFromParsed(raw)).toBeNull();
+				expect(parser.detectErrorFromLine(JSON.stringify(raw))).toBeNull();
+				expect(parser.isResultMessage(event!)).toBe(false);
+			});
+
+			it.each([undefined, null, '', '   ', 42, {}, []])(
+				'keeps malformed warning messages out of answer parsing: %j',
+				(message) => {
+					const raw = { type: 'item.completed', item: { type: 'error', message } };
+					expect(parser.parseJsonObject(raw)).toEqual({
+						type: 'warning',
+						text: 'Codex warning',
+						raw,
+					});
+					expect(parser.detectErrorFromParsed(raw)).toBeNull();
+				}
+			);
+
+			it('waits for completion rather than showing the same notice twice', () => {
+				const item = { id: 'notice_1', type: 'error', message: 'Configuration notice' };
+				expect(parser.parseJsonObject({ type: 'item.started', item })?.type).toBe('system');
+				expect(parser.parseJsonObject({ type: 'item.completed', item })?.type).toBe('warning');
+			});
+
+			it('preserves unknown completed item types as system events', () => {
+				const raw = {
+					type: 'item.completed',
+					item: { type: 'future_notice', message: 'Unknown notice' },
+				};
+				expect(parser.parseJsonObject(raw)).toEqual({ type: 'system', raw });
 			});
 		});
 
@@ -267,6 +493,23 @@ describe('CodexOutputParser', () => {
 				expect(event).not.toBeNull();
 				expect(event?.type).toBe('error');
 				expect(event?.text).toBe('Model not found');
+			});
+
+			it('reads the text of a bare exec-JSON error event from its message', () => {
+				// `codex exec --json` reports an API failure as
+				// {"type":"error","message":"..."} with no `error` field. It used to
+				// parse as "Unknown error", and the CLI keeps the first error text of
+				// a turn, so that is what a failed task reported.
+				const line = JSON.stringify({
+					type: 'error',
+					message: '{"error":{"message":"Unsupported value","param":"reasoning.effort"}}',
+				});
+
+				const event = parser.parseJsonLine(line);
+				expect(event?.type).toBe('error');
+				expect(event?.text).toBe(
+					'{"error":{"message":"Unsupported value","param":"reasoning.effort"}}'
+				);
 			});
 		});
 
@@ -847,6 +1090,46 @@ describe('CodexOutputParser', () => {
 				stdout: 'output stdout',
 			});
 		});
+
+		// A JSON event line is one physical line, so `/token.*limit/` matched
+		// across ordinary turn content and an SSH turn that exited non-zero at
+		// 25% context was reported as "Context length exceeded".
+		it('does not match patterns inside JSON event lines on stdout', () => {
+			const stdout = [
+				JSON.stringify({
+					type: 'item.completed',
+					item: {
+						type: 'agent_message',
+						text: '## Token Efficiency Rules ... stay under the limit',
+					},
+				}),
+				JSON.stringify({
+					type: 'item.completed',
+					item: { type: 'command_execution', aggregated_output: 'context window length: 258400' },
+				}),
+			].join('\n');
+
+			const error = parser.detectErrorFromExit(255, '', stdout);
+			expect(error?.type).toBe('agent_crashed');
+			expect(error?.message).toBe('Agent exited with code 255');
+		});
+
+		it('still matches plain text that sits between JSON event lines', () => {
+			const stdout = `${JSON.stringify({ type: 'turn.started' })}\nrate limit exceeded\n`;
+			expect(parser.detectErrorFromExit(1, '', stdout)?.type).toBe('rate_limited');
+		});
+
+		// `codex exec resume` while another Codex process still owns the thread.
+		it('names a thread that already has an active writer, without starting fresh', () => {
+			const stderr = [
+				'2026-10-15T18:00:34.812986Z ERROR codex_core::session::session: failed to initialize thread persistence: thread-store conflict: thread 01a140b8-ea06-7423-8559-145b4d936f32 already has an active writer',
+				'Error: thread/resume: thread/resume failed: thread 01a140b8-ea06-7423-8559-145b4d936f32 already has an active writer (code -32600)',
+			].join('\n');
+
+			const error = parser.detectErrorFromExit(1, stderr, '');
+			expect(error?.type).toBe('agent_crashed');
+			expect(error?.message).toContain('still running in another process');
+		});
 	});
 
 	// ================================================================
@@ -935,7 +1218,7 @@ describe('CodexOutputParser', () => {
 			const p = new CodexOutputParser();
 
 			// No turn_context and no model_context_window anywhere: the window can
-			// only be the constructor's config / lookup-table seed.
+			// only be the first parse's config / lookup-table seed.
 			const usageEvent = p.parseJsonLine(
 				JSON.stringify({
 					type: 'turn.completed',
@@ -1721,7 +2004,8 @@ describe('CodexOutputParser', () => {
 			const event = parser.parseJsonLine(line);
 			expect(event?.type).toBe('tool_use');
 			const state = event?.toolState as { status: string; exitCode: number };
-			expect(state.status).toBe('completed');
+			// A failed command must not draw a check mark in the chat badge.
+			expect(state.status).toBe('failed');
 			expect(state.exitCode).toBe(127);
 		});
 
@@ -1754,6 +2038,167 @@ describe('CodexOutputParser', () => {
 			const event = parser.parseJsonLine(line);
 			const state = event?.toolState as { exitCode: number | null };
 			expect(state.exitCode).toBeNull();
+		});
+	});
+
+	// Lines below are verbatim shapes from a live `codex exec --json` run
+	// (codex 0.160.0): every command arrives wrapped in a login shell, a failed
+	// command says so in `status` AND `exit_code`, and file edits arrive as
+	// `file_change` items that used to fall through to `system`.
+	describe('exec --json tool items (codex 0.160.0)', () => {
+		it('shows the command the agent ran, not the login-shell wrapper', () => {
+			const started = parser.parseJsonLine(
+				'{"type":"item.started","item":{"id":"item_1","type":"command_execution","command":"/bin/zsh -lc \'ls -la\'","aggregated_output":"","exit_code":null,"status":"in_progress"}}'
+			);
+			expect(started?.toolCallId).toBe('item_1');
+			expect(started?.toolState).toEqual({
+				status: 'running',
+				input: { command: 'ls -la' },
+				exitCode: null,
+			});
+
+			const quoted = parser.parseJsonLine(
+				'{"type":"item.completed","item":{"id":"item_4","type":"command_execution","command":"/bin/zsh -lc \\"printf \'done\' > out.txt\\"","aggregated_output":"","exit_code":0,"status":"completed"}}'
+			);
+			expect((quoted?.toolState as { input: unknown }).input).toEqual({
+				command: "printf 'done' > out.txt",
+			});
+		});
+
+		it('marks a failed command failed and says why when it printed nothing', () => {
+			const event = parser.parseJsonLine(
+				'{"type":"item.completed","item":{"id":"item_5","type":"command_execution","command":"/bin/zsh -lc false","aggregated_output":"","exit_code":1,"status":"failed"}}'
+			);
+			expect(event?.toolState).toEqual({
+				status: 'failed',
+				input: { command: 'false' },
+				output: 'Exit code 1',
+				exitCode: 1,
+			});
+		});
+
+		it('treats a non-zero exit as failed even when Codex says completed', () => {
+			const event = parser.parseJsonLine(
+				JSON.stringify({
+					type: 'item.completed',
+					item: {
+						id: 'item_9',
+						type: 'command_execution',
+						command: 'npm test',
+						aggregated_output: '\u001b[31m1 failing\u001b[0m\r\n',
+						exit_code: 1,
+						status: 'completed',
+					},
+				})
+			);
+			const state = event?.toolState as { status: string; output: string };
+			expect(state.status).toBe('failed');
+			// ANSI and CRLF would print literally in the badge.
+			expect(state.output).toBe('1 failing');
+		});
+
+		it('renders file_change as an apply_patch badge listing each file', () => {
+			const started = parser.parseJsonLine(
+				'{"type":"item.started","item":{"id":"item_6","type":"file_change","changes":[{"path":"/tmp/w/hello.txt","kind":"update"}],"status":"in_progress"}}'
+			);
+			expect(started?.type).toBe('tool_use');
+			expect(started?.toolName).toBe('apply_patch');
+			expect(started?.toolCallId).toBe('item_6');
+			expect(started?.toolState).toEqual({
+				status: 'running',
+				input: '/tmp/w/hello.txt (update)',
+			});
+
+			const completed = parser.parseJsonLine(
+				'{"type":"item.completed","item":{"id":"item_7","type":"file_change","changes":[{"path":"/tmp/w/a.txt","kind":"add"},{"path":"/tmp/w/b.txt","kind":"delete"}],"status":"completed"}}'
+			);
+			expect(completed?.toolState).toEqual({
+				status: 'completed',
+				input: '/tmp/w/a.txt (add)\n/tmp/w/b.txt (delete)',
+			});
+		});
+
+		it('renders mcp_tool_call with the mcp__server__tool name, arguments, and result text', () => {
+			const event = parser.parseJsonLine(
+				JSON.stringify({
+					type: 'item.completed',
+					item: {
+						id: 'item_2',
+						type: 'mcp_tool_call',
+						server: 'docs',
+						tool: 'search',
+						arguments: { query: 'auth' },
+						result: { content: [{ type: 'text', text: 'found 3 pages' }] },
+						status: 'completed',
+					},
+				})
+			);
+			expect(event?.toolName).toBe('mcp__docs__search');
+			expect(event?.toolState).toEqual({
+				status: 'completed',
+				input: { query: 'auth' },
+				output: 'found 3 pages',
+			});
+
+			const failed = parser.parseJsonLine(
+				JSON.stringify({
+					type: 'item.completed',
+					item: {
+						id: 'item_3',
+						type: 'mcp_tool_call',
+						server: 'docs',
+						tool: 'search',
+						arguments: {},
+						error: { message: 'server not running' },
+						status: 'failed',
+					},
+				})
+			);
+			expect(failed?.toolState).toMatchObject({ status: 'failed', output: 'server not running' });
+		});
+
+		it('renders web_search and todo_list items', () => {
+			const search = parser.parseJsonLine(
+				'{"type":"item.completed","item":{"id":"item_8","type":"web_search","query":"codex exec json"}}'
+			);
+			expect(search?.toolName).toBe('web_search');
+			// item.completed with no status word is still finished.
+			expect(search?.toolState).toEqual({
+				status: 'completed',
+				input: { query: 'codex exec json' },
+			});
+
+			const todo = parser.parseJsonLine(
+				'{"type":"item.started","item":{"id":"item_0","type":"todo_list","items":[{"text":"Read file","completed":true},{"text":"Edit file","completed":false}]}}'
+			);
+			expect(todo?.toolName).toBe('update_plan');
+			expect((todo?.toolState as { input: unknown }).input).toEqual({
+				plan: [
+					{ step: 'Read file', status: 'completed' },
+					{ step: 'Edit file', status: 'pending' },
+				],
+			});
+		});
+	});
+
+	describe('unwrapShellCommand', () => {
+		it.each([
+			["/bin/zsh -lc 'cat hello.txt'", 'cat hello.txt'],
+			['/bin/bash -lc false', 'false'],
+			['bash -c "echo \\"hi\\""', 'echo "hi"'],
+			["/bin/zsh -lc 'it'\\''s'", "it's"],
+		])('%s -> %s', (wrapped, expected) => {
+			expect(unwrapShellCommand(wrapped)).toBe(expected);
+		});
+
+		it.each([
+			'ls -la',
+			"/bin/zsh -lc 'a' 'b'",
+			"/bin/zsh -lc ''",
+			"/bin/zsh -lc 'unterminated",
+			'powershell.exe -Command Get-ChildItem',
+		])('leaves %s unchanged', (command) => {
+			expect(unwrapShellCommand(command)).toBe(command);
 		});
 	});
 
@@ -2081,5 +2526,104 @@ describe('Codex quota outages reach the retry scheduler intact', () => {
 			'Your workspace is out of credits. Add credits to continue.'
 		);
 		expect(classifyRetryableError(error!)).toBe('token-exhaustion');
+	});
+});
+
+// `total_token_usage` is the running SESSION total, and a resumed run is a new
+// process whose first token_count already carries every earlier turn. Every
+// consumer delta-normalizes per process, so without the baseline a resumed turn
+// reported the whole conversation again as its own usage.
+describe('Codex token_count totals are measured from the start of the process', () => {
+	function tokenCount(total: Record<string, number>, last?: Record<string, number>): string {
+		return JSON.stringify({
+			type: 'event_msg',
+			payload: {
+				type: 'token_count',
+				info: { total_token_usage: total, ...(last ? { last_token_usage: last } : {}) },
+			},
+		});
+	}
+
+	// Turn 1 of the session spent these; a resumed process starts after them.
+	const PRIOR = {
+		input_tokens: 12000,
+		cached_input_tokens: 9000,
+		output_tokens: 400,
+		reasoning_output_tokens: 150,
+	};
+	const CALL_1 = {
+		input_tokens: 13000,
+		cached_input_tokens: 12000,
+		output_tokens: 90,
+		reasoning_output_tokens: 30,
+	};
+	const CALL_2 = {
+		input_tokens: 13500,
+		cached_input_tokens: 13000,
+		output_tokens: 60,
+		reasoning_output_tokens: 0,
+	};
+
+	function sum(...records: Array<Record<string, number>>): Record<string, number> {
+		const out: Record<string, number> = {};
+		for (const record of records) {
+			for (const [key, value] of Object.entries(record)) out[key] = (out[key] ?? 0) + value;
+		}
+		return out;
+	}
+
+	it('reports a resumed first event as this call alone, not the session so far', () => {
+		const parser = new CodexOutputParser();
+
+		const event = parser.parseJsonLine(tokenCount(sum(PRIOR, CALL_1), CALL_1));
+
+		expect(event?.usage).toMatchObject({
+			inputTokens: 13000,
+			cacheReadTokens: 12000,
+			outputTokens: 120,
+			reasoningTokens: 30,
+		});
+	});
+
+	it('keeps later events cumulative from the start of the process', () => {
+		const parser = new CodexOutputParser();
+
+		parser.parseJsonLine(tokenCount(sum(PRIOR, CALL_1), CALL_1));
+		const second = parser.parseJsonLine(tokenCount(sum(PRIOR, CALL_1, CALL_2), CALL_2));
+
+		expect(second?.usage).toMatchObject({
+			inputTokens: 26500,
+			cacheReadTokens: 25000,
+			outputTokens: 180,
+			reasoningTokens: 30,
+		});
+	});
+
+	it('leaves a fresh session unchanged, since its first total is its first call', () => {
+		const parser = new CodexOutputParser();
+
+		const first = parser.parseJsonLine(tokenCount(CALL_1, CALL_1));
+		const second = parser.parseJsonLine(tokenCount(sum(CALL_1, CALL_2), CALL_2));
+
+		expect(first?.usage).toMatchObject({ inputTokens: 13000, outputTokens: 120 });
+		expect(second?.usage).toMatchObject({ inputTokens: 26500, outputTokens: 180 });
+	});
+
+	it('falls back to the raw total when the event carries no last_token_usage', () => {
+		const parser = new CodexOutputParser();
+
+		const event = parser.parseJsonLine(tokenCount(sum(PRIOR, CALL_1)));
+
+		expect(event?.usage).toMatchObject({ inputTokens: 25000, outputTokens: 670 });
+	});
+
+	it('scopes the baseline to one parser instance, so a new process starts clean', () => {
+		const resumed = new CodexOutputParser();
+		resumed.parseJsonLine(tokenCount(sum(PRIOR, CALL_1), CALL_1));
+
+		const fresh = new CodexOutputParser();
+		const event = fresh.parseJsonLine(tokenCount(CALL_2, CALL_2));
+
+		expect(event?.usage).toMatchObject({ inputTokens: 13500, outputTokens: 60 });
 	});
 });

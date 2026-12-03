@@ -6,12 +6,17 @@
  */
 
 import { useState, useCallback } from 'react';
-import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import { AgentConfigPanel } from '../../../../renderer/components/shared/AgentConfigPanel';
-import type { AgentConfig, AgentCapabilities } from '../../../../renderer/types';
+import type { AgentConfig, AgentCapabilities, AgentConfigOption } from '../../../../renderer/types';
 
 import { createMockTheme } from '../../../helpers/mockTheme';
+import { installLocalStorageMock } from '../../../helpers/mockLocalStorage';
+import { getAgentDefinition } from '../../../../shared/maestro-lib/providers/definitions';
+import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
+import { resetStore } from '../../../helpers/resetStores';
+import { AGENT_MODES, agentModeFields } from '../../../helpers/mockSession';
 
 // Mock lucide-react icons
 vi.mock('lucide-react', () => ({
@@ -405,6 +410,190 @@ describe('AgentConfigPanel', () => {
 		});
 	});
 
+	describe('Grok manual model and effort controls', () => {
+		const agent = createMockAgent({
+			...getAgentDefinition('grok'),
+			capabilities: { supportsModelSelection: true } as AgentCapabilities,
+		});
+		beforeEach(() => {
+			vi.useFakeTimers();
+			resetStore(useSettingsStore);
+		});
+		afterEach(() => {
+			vi.useRealTimers();
+			resetStore(useSettingsStore);
+		});
+
+		it('uses the selected account environment and supplied model/effort menu through existing handlers', () => {
+			const props = createDefaultProps({
+				agent,
+				customEnvVars: { GROK_HOME: '/profiles/grok-a' },
+				availableModels: ['account-a-model'],
+				dynamicOptions: { reasoningEffort: ['minimal'] },
+			});
+			const { rerender } = render(<AgentConfigPanel {...props} />);
+			const account = screen.getByDisplayValue('/profiles/grok-a');
+			fireEvent.change(account, { target: { value: '/profiles/grok-b' } });
+			fireEvent.blur(account);
+			expect(props.onEnvVarValueChange).toHaveBeenCalledExactlyOnceWith(
+				'GROK_HOME',
+				'/profiles/grok-b',
+				true
+			);
+			expect(props.onEnvVarsBlur).toHaveBeenCalledOnce();
+			rerender(
+				<AgentConfigPanel
+					{...props}
+					customEnvVars={{ GROK_HOME: '/profiles/grok-b' }}
+					availableModels={['grok-4.5']}
+					dynamicOptions={{ reasoningEffort: ['low', 'high'] }}
+				/>
+			);
+			expect(screen.queryByDisplayValue('/profiles/grok-a')).not.toBeInTheDocument();
+			expect(screen.getByRole('textbox', { name: 'Model' })).toHaveValue('');
+			expect(screen.getByRole('textbox', { name: 'Reasoning Effort' })).toHaveValue('');
+			fireEvent.click(screen.getByRole('button', { name: 'Show model options' }));
+			expect(screen.getByRole('textbox', { name: 'Model' })).toHaveFocus();
+			expect(screen.queryByRole('button', { name: 'account-a-model' })).not.toBeInTheDocument();
+			fireEvent.click(screen.getByRole('button', { name: 'grok-4.5' }));
+			expect(props.onConfigChange).toHaveBeenLastCalledWith('model', 'grok-4.5');
+			expect(props.onConfigBlur).toHaveBeenLastCalledWith('model', 'grok-4.5');
+			fireEvent.click(screen.getByRole('button', { name: 'Show reasoning effort options' }));
+			expect(screen.queryByRole('button', { name: 'none' })).not.toBeInTheDocument();
+			expect(screen.queryByRole('button', { name: 'minimal' })).not.toBeInTheDocument();
+			fireEvent.click(screen.getByRole('button', { name: 'high' }));
+			expect(props.onConfigChange).toHaveBeenLastCalledWith('reasoningEffort', 'high');
+			expect(props.onConfigBlur).toHaveBeenLastCalledWith('reasoningEffort', 'high');
+			rerender(
+				<AgentConfigPanel {...props} agentConfig={{ model: 'grok-4.5', reasoningEffort: 'high' }} />
+			);
+			for (const [name, key] of [
+				['model', 'model'],
+				['reasoning effort', 'reasoningEffort'],
+			]) {
+				fireEvent.click(screen.getByRole('button', { name: `Clear ${name} override` }));
+				expect(props.onConfigChange).toHaveBeenLastCalledWith(key, '');
+				expect(props.onConfigBlur).toHaveBeenLastCalledWith(key, '');
+			}
+		});
+
+		it('explains the local ACP approval route and disables model selection with the capability off', () => {
+			const props = createDefaultProps({
+				agent: {
+					...agent,
+					capabilities: { ...agent.capabilities!, supportsModelSelection: false },
+				},
+				agentConfig: { model: 'grok-4.5' },
+				availableModels: ['grok-4.5'],
+				onRefreshModels: vi.fn(),
+				onCodexTransportChange: vi.fn(),
+				onEnableMaestroPChange: vi.fn(),
+			});
+			render(<AgentConfigPanel {...props} />);
+			const note = screen.getByText(/Full Access uses headless streaming/);
+			expect(note).toHaveTextContent(/Standard: Grok runs over its local ACP route/);
+			expect(note).toHaveTextContent(/Not available on SSH remotes/);
+			expect(note).toHaveTextContent(/Read-Only/);
+			expect(note).not.toHaveTextContent(/unavailable for Grok/);
+			expect(
+				screen.getByText('Model selection is unavailable for this provider.')
+			).toBeInTheDocument();
+			expect(screen.getByRole('textbox', { name: 'Model' })).toBeDisabled();
+			const clear = screen.getByRole('button', { name: 'Clear model override' });
+			expect(clear).toBeDisabled();
+			clear.click();
+			expect(screen.queryByRole('button', { name: 'Show model options' })).not.toBeInTheDocument();
+			expect(screen.queryByTitle('Refresh available models')).not.toBeInTheDocument();
+			expect(
+				screen.queryByRole('button', { name: /ACP|Standard|TUI Wrapper|codex app-server/ })
+			).not.toBeInTheDocument();
+			for (const handler of [
+				props.onConfigChange,
+				props.onConfigBlur,
+				props.onRefreshModels,
+				props.onCodexTransportChange,
+				props.onEnableMaestroPChange,
+			])
+				expect(handler).not.toHaveBeenCalled();
+		});
+
+		it.each([{ availableModels: [] }, { availableModels: ['catalog-only'] }])(
+			'keeps stored selections while options change to %j and refresh is requested',
+			({ availableModels }) => {
+				const props = createDefaultProps({
+					agent,
+					agentConfig: { model: 'stored-model', reasoningEffort: 'stored-effort' },
+					onRefreshModels: vi.fn(),
+				});
+				const { rerender } = render(<AgentConfigPanel {...props} loadingModels />);
+				rerender(
+					<AgentConfigPanel
+						{...props}
+						availableModels={availableModels}
+						dynamicOptions={{ reasoningEffort: [] }}
+						configOptionNotes={{ model: 'Model discovery unavailable.' }}
+					/>
+				);
+				expect(screen.getByDisplayValue('stored-model')).toHaveValue('stored-model');
+				expect(screen.getByDisplayValue('stored-effort')).toHaveValue('stored-effort');
+				expect(screen.getByTestId('config-option-note-model')).toHaveTextContent(
+					'Model discovery unavailable.'
+				);
+				fireEvent.click(screen.getByTitle('Refresh available models'));
+				expect(props.onRefreshModels).toHaveBeenCalledOnce();
+				expect(props.onConfigChange).not.toHaveBeenCalled();
+				expect(props.onConfigBlur).not.toHaveBeenCalled();
+			}
+		);
+
+		it.each([{ availableModels: [] }, { availableModels: ['catalog-only'] }])(
+			'commits manual values and inheritance with catalog %j',
+			async ({ availableModels }) => {
+				const onConfigBlur = vi.fn();
+				function StatefulWrapper() {
+					const [agentConfig, setAgentConfig] = useState({
+						model: 'stored-model',
+						reasoningEffort: 'stored-effort',
+					});
+					return (
+						<AgentConfigPanel
+							{...createDefaultProps({
+								agent,
+								agentConfig,
+								availableModels,
+								onConfigBlur,
+								onConfigChange: (key, value) =>
+									setAgentConfig((previous) => ({ ...previous, [key]: value })),
+							})}
+						/>
+					);
+				}
+				render(<StatefulWrapper />);
+				for (const [key, stored, manual] of [
+					['model', 'stored-model', 'manual-model'],
+					['reasoningEffort', 'stored-effort', 'manual-effort'],
+				]) {
+					const input = screen.getByDisplayValue(stored);
+					fireEvent.focus(input);
+					fireEvent.change(input, { target: { value: manual } });
+					fireEvent.blur(input);
+					await act(async () => vi.advanceTimersByTimeAsync(150));
+					expect(onConfigBlur).toHaveBeenCalledWith(key, manual);
+					expect(input).toHaveValue(manual);
+				}
+				fireEvent.click(screen.getByTitle('Reset to default model'));
+				expect(onConfigBlur).toHaveBeenCalledWith('model', '');
+				expect(screen.queryByDisplayValue('manual-model')).not.toBeInTheDocument();
+				const effort = screen.getByDisplayValue('manual-effort');
+				fireEvent.change(effort, { target: { value: '' } });
+				fireEvent.blur(effort);
+				await act(async () => vi.advanceTimersByTimeAsync(150));
+				expect(onConfigBlur).toHaveBeenCalledWith('reasoningEffort', '');
+				expect(effort).toHaveValue('');
+			}
+		);
+	});
+
 	describe('Agent configuration sections', () => {
 		it('should render path input pre-filled with detected path', () => {
 			render(<AgentConfigPanel {...createDefaultProps()} />);
@@ -438,6 +627,72 @@ describe('AgentConfigPanel', () => {
 		});
 	});
 
+	// One set of labels and controls in every mode; only where detection runs
+	// differs (this computer for a local agent, over SSH for a remote or hosted one).
+	describe.each(AGENT_MODES)('the same panel for a %s agent', (mode) => {
+		const fields = agentModeFields(mode);
+		const modeProps = {
+			isSshEnabled: Boolean(fields.sessionSshRemoteConfig?.enabled),
+			sshRemoteId: fields.sshRemoteId ?? undefined,
+		};
+		const agentsGet = () =>
+			(window as unknown as { maestro: { agents: { get: ReturnType<typeof vi.fn> } } }).maestro
+				.agents.get;
+
+		beforeEach(() => {
+			// The remote resolves the same binary this computer does.
+			agentsGet().mockResolvedValue({ available: true, path: '/usr/local/bin/claude' });
+		});
+		afterEach(() => {
+			agentsGet().mockResolvedValue(null);
+		});
+
+		it('reads the same Path label, value, hint and controls', async () => {
+			render(
+				<AgentConfigPanel
+					{...createDefaultProps({
+						...modeProps,
+						onRefreshAgent: vi.fn(),
+						onEnableMaestroPChange: vi.fn(),
+						onMaestroPModeChange: vi.fn(),
+						enableMaestroP: true,
+						maestroPMode: 'interactive',
+					})}
+				/>
+			);
+
+			expect(screen.getByText('Path')).toBeInTheDocument();
+			expect(screen.queryByText('Remote Command')).not.toBeInTheDocument();
+			expect(await screen.findByDisplayValue('/usr/local/bin/claude')).toBeInTheDocument();
+			expect(screen.getByPlaceholderText('/path/to/claude')).toBeInTheDocument();
+			expect(
+				screen.getByText('Path to the claude binary. Edit to override the auto-detected path.')
+			).toBeInTheDocument();
+			expect(screen.getByText('Detect')).toBeInTheDocument();
+			expect(screen.queryByText('Re-check')).not.toBeInTheDocument();
+			for (const label of ['claude -p', 'TUI Wrapper', 'Dynamic']) {
+				expect(screen.getByText(label)).toBeInTheDocument();
+			}
+			expect(screen.getByText('Maestro-P Path (optional)')).toBeInTheDocument();
+			expect(screen.queryByText(/remote host/)).not.toBeInTheDocument();
+		});
+
+		it('runs Detect where the agent runs', async () => {
+			const onRefreshAgent = vi.fn();
+			render(<AgentConfigPanel {...createDefaultProps({ ...modeProps, onRefreshAgent })} />);
+			const callsBefore = agentsGet().mock.calls.length;
+			fireEvent.click(screen.getByText('Detect'));
+			if (modeProps.isSshEnabled) {
+				await waitFor(() => expect(agentsGet().mock.calls.length).toBeGreaterThan(callsBefore));
+				expect(agentsGet()).toHaveBeenLastCalledWith('claude-code', 'r1');
+				expect(onRefreshAgent).not.toHaveBeenCalled();
+			} else {
+				expect(onRefreshAgent).toHaveBeenCalledTimes(1);
+				expect(agentsGet().mock.calls.length).toBe(callsBefore);
+			}
+		});
+	});
+
 	describe('Claude Token Source selector', () => {
 		it('offers API / TUI / Dynamic for a local claude-code agent', () => {
 			render(<AgentConfigPanel {...createDefaultProps({ onEnableMaestroPChange: vi.fn() })} />);
@@ -450,7 +705,7 @@ describe('AgentConfigPanel', () => {
 
 		it('defaults an unconfigured SSH agent to TUI (remote maestro-p), not API', () => {
 			// enableMaestroP left undefined (never configured) + SSH => TUI is the
-			// default selection, and the remote-host hint renders.
+			// default selection, with the same hint a local TUI agent reads.
 			render(
 				<AgentConfigPanel
 					{...createDefaultProps({ onEnableMaestroPChange: vi.fn(), isSshEnabled: true })}
@@ -461,7 +716,7 @@ describe('AgentConfigPanel', () => {
 			const apiButton = screen.getByText('claude -p').closest('button');
 			expect(tuiButton?.className).toContain('ring-2');
 			expect(apiButton?.className).not.toContain('ring-2');
-			expect(screen.getByText(/Runs maestro-p on the remote host/)).toBeInTheDocument();
+			expect(screen.queryByText(/remote host/)).not.toBeInTheDocument();
 		});
 
 		it('honors an explicit API choice on an SSH agent (does not force TUI)', () => {
@@ -481,9 +736,9 @@ describe('AgentConfigPanel', () => {
 			expect(tuiButton?.className).not.toContain('ring-2');
 		});
 
-		it('disables the TUI option and falls back to API when the remote has no maestro-p', async () => {
+		it('keeps the TUI option, runs API and says why when the remote has no maestro-p', async () => {
 			// The remote probe reports maestro-p is absent: TUI can't run there, so
-			// the option is dropped and an unconfigured agent defaults to API.
+			// an unconfigured agent runs API, the option stays, and the reason shows.
 			(
 				window as unknown as {
 					maestro: { agents: { getRemoteMaestroPAvailable: ReturnType<typeof vi.fn> } };
@@ -499,12 +754,18 @@ describe('AgentConfigPanel', () => {
 				/>
 			);
 
-			// Once the async probe resolves, the warning appears and TUI is gone.
+			// Once the async probe resolves, the agent runs API; TUI stays listed and
+			// choosing it is refused with the reason.
 			await waitFor(() =>
-				expect(screen.getByText(/maestro-p was not found on the remote/)).toBeInTheDocument()
+				expect(
+					(window as unknown as { maestro: { agents: { getRemoteMaestroPAvailable: any } } })
+						.maestro.agents.getRemoteMaestroPAvailable
+				).toHaveBeenCalled()
 			);
-			expect(screen.queryByText('TUI Wrapper')).not.toBeInTheDocument();
 			const apiButton = screen.getByText('claude -p').closest('button');
+			await waitFor(() => expect(apiButton?.className).toContain('ring-2'));
+			fireEvent.click(screen.getByText('TUI Wrapper'));
+			expect(screen.getByText(/maestro-p was not found on the PATH/)).toBeInTheDocument();
 			expect(apiButton?.className).toContain('ring-2');
 			(
 				window as unknown as {
@@ -513,7 +774,7 @@ describe('AgentConfigPanel', () => {
 			).maestro.agents.getRemoteMaestroPAvailable.mockResolvedValue(null);
 		});
 
-		it('links to the maestro-p install page from the missing-remote warning', async () => {
+		it('links to the maestro-p install page from the TUI refusal', async () => {
 			openUrlMock.mockClear();
 			(
 				window as unknown as {
@@ -530,6 +791,10 @@ describe('AgentConfigPanel', () => {
 				/>
 			);
 
+			await waitFor(() =>
+				expect(screen.getByText('claude -p').closest('button')?.className).toContain('ring-2')
+			);
+			fireEvent.click(screen.getByText('TUI Wrapper'));
 			const installLink = await screen.findByText('Install maestro-p');
 			fireEvent.click(installLink);
 			expect(openUrlMock).toHaveBeenCalledWith(
@@ -544,61 +809,68 @@ describe('AgentConfigPanel', () => {
 			).maestro.agents.getRemoteMaestroPAvailable.mockResolvedValue(null);
 		});
 
-		it('re-probes the remote with force when the Re-check button is clicked', async () => {
+		it('re-probes maestro-p with force when Detect is clicked for a remote agent', async () => {
 			const probeFn = (
 				window as unknown as {
 					maestro: { agents: { getRemoteMaestroPAvailable: ReturnType<typeof vi.fn> } };
 				}
 			).maestro.agents.getRemoteMaestroPAvailable;
 			// First probe (mount): maestro-p absent. After the user installs it on the
-			// remote and clicks Re-check, the forced re-probe reports it present.
+			// remote and clicks Detect, the forced re-probe reports it present.
 			probeFn.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
 
 			render(
 				<AgentConfigPanel
 					{...createDefaultProps({
 						onEnableMaestroPChange: vi.fn(),
+						onRefreshAgent: vi.fn(),
 						isSshEnabled: true,
 						sshRemoteId: 'remote-just-got-maestro-p',
 					})}
 				/>
 			);
 
-			// Mount probe resolves to absent: TUI option missing, warning shown.
 			await waitFor(() =>
-				expect(screen.getByText(/maestro-p was not found on the remote/)).toBeInTheDocument()
+				expect(screen.getByText('claude -p').closest('button')?.className).toContain('ring-2')
 			);
+			fireEvent.click(screen.getByText('TUI Wrapper'));
+			expect(screen.getByText(/maestro-p was not found on the PATH/)).toBeInTheDocument();
 			expect(probeFn).toHaveBeenLastCalledWith('remote-just-got-maestro-p', false);
+			// There is no separate Re-check control: Detect is the one detection button.
+			expect(screen.queryByText('Re-check')).not.toBeInTheDocument();
 
-			fireEvent.click(screen.getByText('Re-check'));
+			fireEvent.click(screen.getByText('Detect'));
 
-			// The refresh forces a cache-bypassing re-probe...
 			await waitFor(() =>
 				expect(probeFn).toHaveBeenLastCalledWith('remote-just-got-maestro-p', true)
 			);
-			// ...which now reports maestro-p present: the warning clears and TUI returns.
 			await waitFor(() =>
-				expect(screen.queryByText(/maestro-p was not found on the remote/)).not.toBeInTheDocument()
+				expect(screen.queryByText(/maestro-p was not found on the PATH/)).not.toBeInTheDocument()
 			);
-			expect(screen.getByText('TUI Wrapper')).toBeInTheDocument();
 
 			probeFn.mockResolvedValue(null);
 		});
 
-		it('renders the selector for SSH agents but drops the Dynamic option', () => {
+		it('keeps Dynamic in the list for an SSH agent and refuses it with its reason when chosen', () => {
+			const onEnableMaestroPChange = vi.fn();
 			render(
 				<AgentConfigPanel
-					{...createDefaultProps({ onEnableMaestroPChange: vi.fn(), isSshEnabled: true })}
+					{...createDefaultProps({
+						onEnableMaestroPChange,
+						isSshEnabled: true,
+						enableMaestroP: false,
+					})}
 				/>
 			);
 
-			expect(screen.getByText('Claude Token Source')).toBeInTheDocument();
-			expect(screen.getByText('claude -p')).toBeInTheDocument();
-			expect(screen.getByText('TUI Wrapper')).toBeInTheDocument();
-			expect(screen.queryByText('Dynamic')).not.toBeInTheDocument();
+			expect(screen.getByText('Dynamic')).toBeInTheDocument();
+			fireEvent.click(screen.getByText('Dynamic'));
+			expect(onEnableMaestroPChange).not.toHaveBeenCalled();
+			expect(screen.getByRole('status')).toHaveTextContent(/Dynamic is not available/);
+			expect(screen.getByText('claude -p').closest('button')?.className).toContain('ring-2');
 		});
 
-		it('hides the local Maestro-P Path override when SSH is enabled and TUI is selected', () => {
+		it('shows the Maestro-P Path field for an SSH TUI agent, refused with its reason', () => {
 			render(
 				<AgentConfigPanel
 					{...createDefaultProps({
@@ -611,9 +883,9 @@ describe('AgentConfigPanel', () => {
 				/>
 			);
 
-			// The remote TUI hint shows, but the local-script path input does not.
-			expect(screen.getByText(/Runs maestro-p on the remote host/)).toBeInTheDocument();
-			expect(screen.queryByText('Maestro-P Path (optional)')).not.toBeInTheDocument();
+			expect(screen.getByText('Maestro-P Path (optional)')).toBeInTheDocument();
+			expect(screen.getByLabelText('Maestro-P Path (optional)')).toBeDisabled();
+			expect(screen.getByText(/runs maestro-p from the PATH of the computer/)).toBeInTheDocument();
 		});
 
 		it('still shows the local Maestro-P Path override for a local TUI agent', () => {
@@ -630,6 +902,198 @@ describe('AgentConfigPanel', () => {
 
 			expect(screen.getByText('Maestro-P Path (optional)')).toBeInTheDocument();
 		});
+
+		it('shows no Time Limits / API Limits pill next to the selector', () => {
+			render(
+				<AgentConfigPanel
+					{...createDefaultProps({
+						onEnableMaestroPChange: vi.fn(),
+						onMaestroPModeChange: vi.fn(),
+						enableMaestroP: true,
+						maestroPMode: 'interactive',
+					})}
+				/>
+			);
+
+			expect(screen.getByText('Claude Token Source')).toBeInTheDocument();
+			expect(screen.queryByText('API Limits')).not.toBeInTheDocument();
+			expect(screen.queryByText('Time Limits')).not.toBeInTheDocument();
+		});
+	});
+});
+
+// =============================================================================
+// CODEX TRANSPORT SELECTOR TESTS
+// =============================================================================
+
+describe('AgentConfigPanel - Codex Transport selector', () => {
+	const codexAgent = () =>
+		createMockAgent({
+			id: 'codex',
+			name: 'Codex',
+			path: '/usr/local/bin/codex',
+			binaryName: 'codex',
+		});
+
+	it('is hidden for a non-Codex agent even when the handler is supplied', () => {
+		render(<AgentConfigPanel {...createDefaultProps({ onCodexTransportChange: vi.fn() })} />);
+
+		expect(screen.queryByTestId('codex-transport-option')).not.toBeInTheDocument();
+		expect(screen.queryByText('codex exec')).not.toBeInTheDocument();
+	});
+
+	it('is hidden for a Codex agent when no surface persists the value', () => {
+		render(<AgentConfigPanel {...createDefaultProps({ agent: codexAgent() })} />);
+
+		expect(screen.queryByTestId('codex-transport-option')).not.toBeInTheDocument();
+	});
+
+	it('defaults a Codex agent to codex app-server', () => {
+		render(
+			<AgentConfigPanel
+				{...createDefaultProps({ agent: codexAgent(), onCodexTransportChange: vi.fn() })}
+			/>
+		);
+
+		expect(screen.getByText('Codex Transport')).toBeInTheDocument();
+		const exec = screen.getByText('codex exec').closest('button');
+		const appServer = screen.getByText('codex app-server').closest('button');
+		expect(appServer?.className).toContain('ring-2');
+		expect(exec?.className).not.toContain('ring-2');
+		// The help text names the default and the turns that stay on exec.
+		expect(screen.getByText(/codex app-server is the default/)).toBeInTheDocument();
+		expect(
+			screen.getByText(/Image, Auto Run, and Cue turns use codex exec on either setting/)
+		).toBeInTheDocument();
+	});
+
+	it('reports app-server when the user picks it', () => {
+		const onCodexTransportChange = vi.fn();
+		render(
+			<AgentConfigPanel {...createDefaultProps({ agent: codexAgent(), onCodexTransportChange })} />
+		);
+
+		fireEvent.click(screen.getByText('codex app-server'));
+
+		expect(onCodexTransportChange).toHaveBeenCalledWith('app-server');
+	});
+
+	it('shows a stored app-server choice as selected, over SSH too (SSH turns run app-server)', () => {
+		render(
+			<AgentConfigPanel
+				{...createDefaultProps({
+					agent: codexAgent(),
+					codexTransport: 'app-server',
+					onCodexTransportChange: vi.fn(),
+					isSshEnabled: true,
+				})}
+			/>
+		);
+
+		const appServer = screen.getByText('codex app-server').closest('button');
+		expect(appServer?.className).toContain('ring-2');
+		expect(screen.queryByText(/so its turns use codex exec/)).not.toBeInTheDocument();
+	});
+});
+
+describe('AgentConfigPanel - Codex Reasoning Summary labels', () => {
+	// The option as IPC delivers it: data props only, argBuilder dropped.
+	const summaryOption = () => {
+		const option = getAgentDefinition('codex')?.configOptions?.find(
+			(opt) => opt.key === 'reasoningSummary'
+		);
+		if (!option) throw new Error('codex reasoningSummary option missing');
+		const { argBuilder: _argBuilder, ...data } = option as typeof option & {
+			argBuilder?: unknown;
+		};
+		return data as AgentConfigOption;
+	};
+	const codexAgent = () =>
+		createMockAgent({ id: 'codex', name: 'Codex', configOptions: [summaryOption()] });
+
+	it('shows readable labels and selects Auto by default', () => {
+		render(<AgentConfigPanel {...createDefaultProps({ agent: codexAgent() })} />);
+
+		const select = screen.getByRole('combobox', { name: 'Reasoning Summary' }) as HTMLSelectElement;
+		expect(Array.from(select.options).map((o) => [o.value, o.textContent])).toEqual([
+			['auto', 'Auto (recommended)'],
+			['concise', 'Concise'],
+			['detailed', 'Detailed'],
+			['none', 'None'],
+			['inherit', 'Codex config (exec turns only)'],
+		]);
+		expect(select.value).toBe('auto');
+	});
+
+	it('shows a stored legacy empty value as Auto, which is what it sends', () => {
+		render(
+			<AgentConfigPanel
+				{...createDefaultProps({ agent: codexAgent(), agentConfig: { reasoningSummary: '' } })}
+			/>
+		);
+
+		const select = screen.getByRole('combobox', { name: 'Reasoning Summary' }) as HTMLSelectElement;
+		expect(select.value).toBe('auto');
+	});
+});
+
+describe('AgentConfigPanel - native control selector', () => {
+	const qwenAgent = () =>
+		createMockAgent({
+			id: 'qwen3-coder',
+			name: 'Qwen3 Coder',
+			path: '/usr/local/bin/qwen',
+			binaryName: 'qwen',
+		});
+
+	it('defaults to current and reports a native selection', () => {
+		const onHarnessControlModeChange = vi.fn();
+		render(
+			<AgentConfigPanel
+				{...createDefaultProps({ agent: qwenAgent(), onHarnessControlModeChange })}
+			/>
+		);
+
+		expect(screen.getByText('Control Mode')).toBeInTheDocument();
+		expect(screen.getByText('current (default)').closest('button')?.className).toContain('ring-2');
+		fireEvent.click(screen.getByText('native control'));
+		expect(onHarnessControlModeChange).toHaveBeenCalledWith('native');
+	});
+
+	it.each(['claude-code', 'copilot-cli'])('offers native SDK control for %s', (agentId) => {
+		render(
+			<AgentConfigPanel
+				{...createDefaultProps({
+					agent: createMockAgent({ id: agentId, name: agentId, binaryName: agentId }),
+					onHarnessControlModeChange: vi.fn(),
+				})}
+			/>
+		);
+		expect(screen.getByText('Control Mode')).toBeInTheDocument();
+		expect(screen.getByText('native control')).toBeInTheDocument();
+	});
+
+	it('shows a stored native choice and hides the selector for unsupported providers', () => {
+		const { rerender } = render(
+			<AgentConfigPanel
+				{...createDefaultProps({
+					agent: qwenAgent(),
+					harnessControlMode: 'native',
+					onHarnessControlModeChange: vi.fn(),
+				})}
+			/>
+		);
+		expect(screen.getByText('native control').closest('button')?.className).toContain('ring-2');
+
+		rerender(
+			<AgentConfigPanel
+				{...createDefaultProps({
+					agent: createMockAgent({ id: 'codex', name: 'Codex', binaryName: 'codex' }),
+					onHarnessControlModeChange: vi.fn(),
+				})}
+			/>
+		);
+		expect(screen.queryByTestId('harness-control-mode-option')).not.toBeInTheDocument();
 	});
 });
 
@@ -718,9 +1182,37 @@ describe('AgentConfigPanel - detected installation chooser', () => {
 		expect(select.value).not.toBe(CODEX_PATHS[0]);
 	});
 
-	it('hides the chooser when the agent runs over SSH', () => {
-		renderWithPaths({ isSshEnabled: true });
+	// The chooser lists the installations found where the agent runs: this
+	// computer for a local agent, the SSH remote for a remote or hosted one.
+	it.each(AGENT_MODES)(
+		'lists the installations found where a %s agent runs, with the same label',
+		async (mode) => {
+			const fields = agentModeFields(mode);
+			const isSshEnabled = Boolean(fields.sessionSshRemoteConfig?.enabled);
+			const agentsGet = (
+				window as unknown as { maestro: { agents: { get: ReturnType<typeof vi.fn> } } }
+			).maestro.agents.get;
+			agentsGet.mockResolvedValue({ available: true, path: CODEX_PATHS[0], allPaths: CODEX_PATHS });
+			try {
+				// A remote agent's own computer found nothing: only the remote's list may show.
+				renderWithPaths(
+					{ isSshEnabled, sshRemoteId: fields.sshRemoteId ?? undefined },
+					isSshEnabled ? { allPaths: undefined } : {}
+				);
+				expect(await screen.findByText('Detected installations (3)')).toBeInTheDocument();
+				for (const p of CODEX_PATHS) {
+					expect(screen.getByRole('option', { name: p })).toBeInTheDocument();
+				}
+				if (isSshEnabled) expect(agentsGet).toHaveBeenCalledWith('codex', 'r1');
+			} finally {
+				agentsGet.mockResolvedValue(null);
+			}
+		}
+	);
 
+	it("never lists this computer's installations for an agent that runs over SSH", async () => {
+		renderWithPaths({ isSshEnabled: true, sshRemoteId: 'r1' });
+		await act(async () => {});
 		expect(screen.queryByText(/Detected installations/)).not.toBeInTheDocument();
 	});
 
@@ -862,5 +1354,165 @@ describe('AgentConfigPanel - detected installation chooser', () => {
 			expect(keyInputs[1]).toHaveValue('SECOND');
 			expect(screen.getByTitle(/^Enable FIRST/)).toBeInTheDocument();
 		});
+	});
+
+	describe('Advanced (.env) env var mode', () => {
+		const MODE_KEY = 'envVarsEditor.advancedMode';
+
+		beforeEach(() => {
+			// jsdom here ships no working Storage, so the remembered mode needs
+			// the shared in-memory stand-in. A fresh install is also the reset.
+			installLocalStorageMock();
+		});
+
+		// The choice is remembered, so leaving it set would flip every later
+		// test in this file onto the textarea.
+		afterEach(() => {
+			installLocalStorageMock();
+		});
+
+		const openAdvanced = () => fireEvent.click(screen.getByRole('radio', { name: 'Advanced' }));
+		const textarea = () => screen.getByTestId('env-vars-dotenv-textarea') as HTMLTextAreaElement;
+
+		it('offers no toggle to a consumer that cannot replace the record whole', () => {
+			window.localStorage.setItem(MODE_KEY, 'true');
+			render(<AgentConfigPanel {...createDefaultProps({ customEnvVars: { FOO: 'bar' } })} />);
+
+			expect(screen.queryByRole('radio', { name: 'Advanced' })).not.toBeInTheDocument();
+			// The remembered preference must not strand it on a mode it cannot commit from.
+			expect(screen.queryByTestId('env-vars-dotenv-textarea')).not.toBeInTheDocument();
+			expect(screen.getByPlaceholderText('VARIABLE_NAME')).toHaveValue('FOO');
+		});
+
+		it('shows the variables as text and replaces the record on edit', () => {
+			const onEnvVarsReplace = vi.fn();
+			render(
+				<AgentConfigPanel
+					{...createDefaultProps({ customEnvVars: { FOO: 'bar' }, onEnvVarsReplace })}
+				/>
+			);
+
+			openAdvanced();
+			expect(textarea()).toHaveValue('FOO=bar');
+			expect(screen.queryByPlaceholderText('VARIABLE_NAME')).not.toBeInTheDocument();
+			expect(screen.queryByText('Add Variable')).not.toBeInTheDocument();
+
+			fireEvent.change(textarea(), { target: { value: 'FOO=bar\nexport NEW=1\n# OFF=2' } });
+
+			// No parked record was passed, so the commented line is only a comment.
+			expect(onEnvVarsReplace).toHaveBeenLastCalledWith({ FOO: 'bar', NEW: '1' }, {});
+		});
+
+		it('round-trips parked variables when the consumer can park', () => {
+			const onEnvVarsReplace = vi.fn();
+			render(
+				<AgentConfigPanel
+					{...createDefaultProps({
+						customEnvVars: { FOO: 'bar' },
+						customEnvVarsDisabled: { OFF: 'x' },
+						onEnvVarToggle: vi.fn(),
+						onEnvVarsReplace,
+					})}
+				/>
+			);
+
+			openAdvanced();
+			expect(textarea()).toHaveValue('FOO=bar\n# OFF=x');
+
+			fireEvent.change(textarea(), { target: { value: '# FOO=bar\nOFF=x' } });
+
+			expect(onEnvVarsReplace).toHaveBeenLastCalledWith({ OFF: 'x' }, { FOO: 'bar' });
+		});
+
+		it('accepts the same values the rows accept, with no extra value rule', () => {
+			// The per-agent rows do not validate values, so the text mode must not
+			// drop a variable the rows already hold.
+			const onEnvVarsReplace = vi.fn();
+			render(
+				<AgentConfigPanel
+					{...createDefaultProps({ customEnvVars: { A: '$HOME/bin' }, onEnvVarsReplace })}
+				/>
+			);
+			openAdvanced();
+
+			fireEvent.change(textarea(), { target: { value: 'A=$HOME/bin\nB=1' } });
+
+			expect(onEnvVarsReplace).toHaveBeenLastCalledWith({ A: '$HOME/bin', B: '1' }, {});
+			expect(screen.queryByTestId('env-vars-dotenv-errors')).not.toBeInTheDocument();
+		});
+
+		it('reports a line that is not an assignment', () => {
+			const onEnvVarsReplace = vi.fn();
+			render(<AgentConfigPanel {...createDefaultProps({ onEnvVarsReplace })} />);
+			openAdvanced();
+
+			fireEvent.change(textarea(), { target: { value: 'GOOD=1\nnope' } });
+
+			expect(onEnvVarsReplace).toHaveBeenLastCalledWith({ GOOD: '1' }, {});
+			expect(screen.getByTestId('env-vars-dotenv-errors')).toHaveTextContent(
+				'Line 2 not saved: Expected KEY=value.'
+			);
+		});
+
+		it('persists on blur the way the value fields do', () => {
+			const onEnvVarsBlur = vi.fn();
+			render(
+				<AgentConfigPanel {...createDefaultProps({ onEnvVarsReplace: vi.fn(), onEnvVarsBlur })} />
+			);
+			openAdvanced();
+
+			fireEvent.blur(textarea());
+
+			expect(onEnvVarsBlur).toHaveBeenCalledTimes(1);
+			// No FocusEvent forwarded: a stray event arg was once saved as a value (MAESTRO-11C).
+			expect(onEnvVarsBlur).toHaveBeenCalledWith();
+		});
+
+		it('keeps the read-only built-in variables on screen', () => {
+			render(
+				<AgentConfigPanel
+					{...createDefaultProps({ onEnvVarsReplace: vi.fn(), showBuiltInEnvVars: true })}
+				/>
+			);
+			openAdvanced();
+
+			expect(screen.getByText('MAESTRO_SESSION_RESUMED')).toBeInTheDocument();
+		});
+	});
+});
+
+// =============================================================================
+// BLUR CALLBACK ARGUMENTS (MAESTRO-11C)
+// =============================================================================
+
+describe('AgentConfigPanel blur callbacks', () => {
+	// The blur props are typed as no-argument callbacks, and Director's Notes hands
+	// one persist function (whose optional first parameter is a path) to all of
+	// them. Forwarding the FocusEvent stored the event as customPath, and the
+	// settings IPC write threw "An object could not be cloned".
+	it('calls onCustomArgsBlur with no arguments', () => {
+		const onCustomArgsBlur = vi.fn();
+		render(<AgentConfigPanel {...createDefaultProps({ onCustomArgsBlur })} />);
+
+		fireEvent.blur(screen.getByPlaceholderText('--flag value --another-flag'));
+
+		expect(onCustomArgsBlur).toHaveBeenCalledTimes(1);
+		expect(onCustomArgsBlur).toHaveBeenCalledWith();
+	});
+
+	it('calls onEnvVarsBlur with no arguments when an env var value blurs', () => {
+		const onEnvVarsBlur = vi.fn();
+		render(
+			<AgentConfigPanel
+				{...createDefaultProps({ onEnvVarsBlur, customEnvVars: { MY_FLAG: 'on' } })}
+			/>
+		);
+
+		fireEvent.blur(screen.getByDisplayValue('on'));
+
+		expect(onEnvVarsBlur).toHaveBeenCalled();
+		for (const call of onEnvVarsBlur.mock.calls) {
+			expect(call).toEqual([]);
+		}
 	});
 });

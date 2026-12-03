@@ -1,6 +1,15 @@
 import '@testing-library/jest-dom';
-import { vi } from 'vitest';
+import { afterEach, vi } from 'vitest';
 import React from 'react';
+import { clearCachedResources } from '../renderer/hooks/utils/useCachedResource';
+import { emptyTokenSpeedSummary } from '../shared/tokenSpeed';
+import { toLocalYmd } from '../shared/localDay';
+import { CALLER_AUTORUN_ID_ENV_VAR } from '../shared/agentDelegation';
+
+// A suite run from inside an Auto Run task inherits that task's run id, which
+// changes what `maestro-cli dispatch` does (a new tab by default, tracked by the
+// run). Tests that want it stub it themselves.
+delete process.env[CALLER_AUTORUN_ID_ENV_VAR];
 
 // Create a mock icon component factory
 const createMockIcon = (name: string) => {
@@ -120,9 +129,20 @@ vi.mock('../renderer/utils/shortcutFormatter', () => ({
 	isMacOS: vi.fn(() => false),
 }));
 
-// Mock window.matchMedia for components that use media queries
+// Set browser APIs from the JSDOM environment.
 // Only mock if window exists (jsdom environment)
 if (typeof window !== 'undefined') {
+	// Node 25 exposes native Web Storage globals; each DOM suite must use its own storage.
+	const jsdomWindow = (globalThis as typeof globalThis & { jsdom: { window: Window } }).jsdom
+		.window;
+	for (const name of ['localStorage', 'sessionStorage'] as const) {
+		Object.defineProperty(window, name, {
+			configurable: true,
+			writable: true,
+			value: jsdomWindow[name],
+		});
+	}
+
 	Object.defineProperty(window, 'matchMedia', {
 		writable: true,
 		value: vi.fn().mockImplementation((query: string) => ({
@@ -278,6 +298,8 @@ const mockMaestro = {
 		}),
 		discardTrace: vi.fn().mockResolvedValue({ success: true }),
 		onProfilingProgress: vi.fn(() => () => {}),
+		onAutoRunSnapshotRequest: vi.fn(() => () => {}),
+		sendAutoRunSnapshotResponse: vi.fn(),
 	},
 	feedback: {
 		checkGhAuth: vi.fn().mockResolvedValue({ authenticated: true }),
@@ -354,6 +376,10 @@ const mockMaestro = {
 		// path. Test fixtures set `.path` on their fake File objects.
 		getPathForFile: vi.fn((file?: { path?: string }) => file?.path ?? ''),
 		writeFile: vi.fn().mockResolvedValue({ success: true }),
+		// Main watches a fetched remote copy and writes saved changes back.
+		watchRemoteCopy: vi.fn((remotePath: string) =>
+			Promise.resolve({ path: remotePath, savesBack: true })
+		),
 		writeImageFile: vi.fn().mockResolvedValue({ success: true }),
 		mkdir: vi.fn().mockResolvedValue({ success: true }),
 		stat: vi.fn().mockResolvedValue({
@@ -391,6 +417,8 @@ const mockMaestro = {
 		refresh: vi.fn().mockResolvedValue({ agents: [], debugInfo: null }),
 		// Model discovery for agents that support model selection
 		getModels: vi.fn().mockResolvedValue([]),
+		// Forced discoveries broadcast the fresh list to every open picker
+		onModelsRefreshed: vi.fn().mockReturnValue(() => {}),
 		// Config options discovery (effort levels, reasoning, etc.)
 		getConfigOptions: vi.fn().mockResolvedValue([]),
 		// Capabilities for gating UI features based on agent type
@@ -422,7 +450,9 @@ const mockMaestro = {
 		getClaudeUsageAccountKeys: vi.fn().mockResolvedValue([]),
 		getCodexUsageSnapshots: vi.fn().mockResolvedValue({}),
 		getCodexUsageAccountKeys: vi.fn().mockResolvedValue([]),
-		getKnownAuthDirs: vi.fn().mockResolvedValue({ claudeConfigDirs: [], codexHomes: [] }),
+		getKnownAuthDirs: vi
+			.fn()
+			.mockResolvedValue({ claudeConfigDirs: [], codexHomes: [], grokHomes: [] }),
 		refreshClaudeUsageSnapshots: vi.fn().mockResolvedValue({ refreshed: 0 }),
 		refreshCodexUsageSnapshots: vi.fn().mockResolvedValue({ refreshed: 0 }),
 	},
@@ -487,6 +517,8 @@ const mockMaestro = {
 		updateSessionName: vi.fn().mockResolvedValue(undefined),
 		updateSessionStarred: vi.fn().mockResolvedValue(undefined),
 		registerSessionOrigin: vi.fn().mockResolvedValue(undefined),
+		// Message pins mirrored onto the origin record
+		setSessionPins: vi.fn().mockResolvedValue(undefined),
 		// Transcript mirror (starred + snoozed retention)
 		snapshotStarredTranscript: vi.fn().mockResolvedValue(undefined),
 		releaseSnoozedTranscript: vi.fn().mockResolvedValue(undefined),
@@ -500,6 +532,8 @@ const mockMaestro = {
 		unwatchFolder: vi.fn(),
 		readFolder: vi.fn().mockResolvedValue({ success: true, files: [] }),
 		listDocs: vi.fn().mockResolvedValue({ success: true, files: [] }),
+		saveRestartResume: vi.fn().mockResolvedValue(0),
+		takeRestartResume: vi.fn().mockResolvedValue([]),
 	},
 	playbooks: {
 		list: vi.fn().mockResolvedValue({ success: true, playbooks: [] }),
@@ -583,10 +617,30 @@ const mockMaestro = {
 		persistCurrentToken: vi.fn().mockResolvedValue({ success: true }),
 		clearPersistentToken: vi.fn().mockResolvedValue({ success: true }),
 		disableAll: vi.fn().mockResolvedValue({ success: true, count: 0 }),
+		getState: vi
+			.fn()
+			.mockResolvedValue({ live: false, url: null, remoteControl: false, revision: 0 }),
+		set: vi.fn().mockResolvedValue({
+			success: true,
+			changed: false,
+			status: { live: false, url: null, remoteControl: false, revision: 0 },
+		}),
+		onStateChanged: vi.fn(() => () => {}),
+	},
+	browserSession: {
+		onRelayRequest: vi.fn(() => () => {}),
+		onCreateTabRequest: vi.fn(() => () => {}),
+		onPageEvent: vi.fn(() => () => {}),
+		relayReady: vi.fn().mockResolvedValue(undefined),
+		relayRespond: vi.fn(),
+		pageClose: vi.fn().mockResolvedValue(undefined),
 	},
 	web: {
+		onLiteReady: vi.fn(() => () => {}),
 		claimAutoRunStart: vi.fn().mockResolvedValue(true),
 		releaseAutoRunStartClaim: vi.fn().mockResolvedValue(true),
+		takeOrphanedAutoRuns: vi.fn().mockResolvedValue([]),
+		abandonAutoRunReclaim: vi.fn().mockResolvedValue(true),
 		broadcastAutoRunState: vi.fn(),
 		broadcastSessionState: vi.fn(),
 		start: vi.fn().mockResolvedValue(undefined),
@@ -612,7 +666,18 @@ const mockMaestro = {
 	},
 	dialog: {
 		selectFolder: vi.fn().mockResolvedValue(null),
+		selectFile: vi.fn().mockResolvedValue(null),
 		saveFile: vi.fn().mockResolvedValue(null),
+	},
+	cueBundle: {
+		export: vi.fn().mockResolvedValue({ ok: false, code: 'EXPORT_FAILED', message: 'not mocked' }),
+		chooseFile: vi.fn().mockResolvedValue(null),
+		inspect: vi
+			.fn()
+			.mockResolvedValue({ ok: false, code: 'BUNDLE_UNREADABLE', message: 'not mocked' }),
+		import: vi.fn().mockResolvedValue({ ok: false, code: 'WRITE_FAILED', message: 'not mocked' }),
+		onApplyAgents: vi.fn().mockReturnValue(() => {}),
+		sendApplyAgentsResponse: vi.fn(),
 	},
 	shells: {
 		detect: vi.fn().mockResolvedValue([]),
@@ -634,6 +699,8 @@ const mockMaestro = {
 	},
 	stats: {
 		recordQuery: vi.fn().mockResolvedValue({ success: true }),
+		getIndexingState: vi.fn().mockResolvedValue({ jobs: [] }),
+		onIndexingUpdate: vi.fn(() => () => {}),
 		getTokenUsage: vi.fn().mockResolvedValue({
 			totals: {
 				inputTokens: 0,
@@ -656,9 +723,16 @@ const mockMaestro = {
 				bySessionByDay: {},
 				bySource: { user: 0, auto: 0 },
 			},
+			speed: emptyTokenSpeedSummary(),
 			coverageByAgent: {},
+			excluded: { unsupportedAgents: [], remoteProjects: 0, notCountedAgents: [] },
+			granularity: 'day',
+			windowStartMs: 0,
+			windowEndMs: 0,
 			generatedAtMs: 0,
 		}),
+		// An empty range: every StatsAggregation field present, so a panel that
+		// reads `window` or `streak` renders its empty state instead of throwing.
 		getAggregation: vi.fn().mockResolvedValue({
 			totalQueries: 0,
 			totalDuration: 0,
@@ -666,6 +740,22 @@ const mockMaestro = {
 			byAgent: {},
 			bySource: { user: 0, auto: 0 },
 			byDay: [],
+			byDayHour: [],
+			window: { startYmd: toLocalYmd(Date.now()), endYmd: toLocalYmd(Date.now()) },
+			earliestQueryAt: null,
+			streak: { current: 0, longest: 0 },
+			byLocation: { local: 0, remote: 0 },
+			byHour: [],
+			totalSessions: 0,
+			byAgentByDay: {},
+			bySessionByDay: {},
+			bySessionSource: {},
+			bySessionLastQuery: {},
+			bySessionTokens: {},
+			worktreeQueries: 0,
+			parentQueries: 0,
+			byAgentWorktree: {},
+			imageAnnotations: 0,
 		}),
 		// Interactive vs autonomous split (delegation surfaces). Zeroed so the
 		// dashboard renders the "nothing tracked yet" state rather than throwing.
@@ -680,7 +770,6 @@ const mockMaestro = {
 		endAutoRun: vi.fn().mockResolvedValue(true),
 		recordAutoTask: vi.fn().mockResolvedValue('task-id'),
 		getAutoRunSessions: vi.fn().mockResolvedValue([]),
-		getAutoRunTasks: vi.fn().mockResolvedValue([]),
 		exportUsage: vi.fn().mockResolvedValue({ path: '', format: 'json', rowCounts: {}, notes: [] }),
 		onStatsUpdate: vi.fn().mockReturnValue(() => {}),
 		recordResilience: vi.fn().mockResolvedValue('outage-id'),
@@ -689,13 +778,9 @@ const mockMaestro = {
 		recordWizardRun: vi.fn().mockResolvedValue('wizard-run-id'),
 		getWizardRuns: vi.fn().mockResolvedValue([]),
 		getDatabaseSize: vi.fn().mockResolvedValue(1024 * 1024), // 1MB mock
-		getEarliestTimestamp: vi.fn().mockResolvedValue(null),
-		clearOldData: vi.fn().mockResolvedValue({
-			success: true,
-			deletedQueryEvents: 0,
-			deletedAutoRunSessions: 0,
-			deletedAutoRunTasks: 0,
-		}),
+		// Stats database reset notice (null = opened cleanly)
+		getInitializationResult: vi.fn().mockResolvedValue(null),
+		clearInitializationResult: vi.fn().mockResolvedValue(true),
 		// Session lifecycle tracking
 		recordSessionCreated: vi.fn().mockResolvedValue('lifecycle-id'),
 		recordSessionClosed: vi.fn().mockResolvedValue(true),
@@ -704,6 +789,13 @@ const mockMaestro = {
 		recordShortcutUsage: vi.fn().mockResolvedValue(null),
 		getShortcutUsageByDay: vi.fn().mockResolvedValue([]),
 		getShortcutUsageTotal: vi.fn().mockResolvedValue(0),
+		getShortcutUsageByShortcut: vi.fn().mockResolvedValue([]),
+		// Auto Run agent turns per hour of day (Usage Dashboard, Auto Run tab)
+		getAutoRunTurnsByHour: vi
+			.fn()
+			.mockResolvedValue(
+				Array.from({ length: 24 }, (_, hour) => ({ hour, count: 0, successCount: 0 }))
+			),
 	},
 	sshRemote: {
 		getConfigs: vi.fn().mockResolvedValue({ success: true, configs: [] }),
@@ -722,8 +814,8 @@ const mockMaestro = {
 		// mirroring the preload contract so useCrossAgentDispatch's mount effect
 		// (window.maestro.crossAgent.onChunk) doesn't throw under test.
 		send: vi.fn().mockResolvedValue({ requestId: 'test-cross-agent-request' }),
-		// Stop calls this for every interrupt in AI mode, so it has to exist or
-		// handleInterrupt throws before it ever signals a process.
+		// Stop calls this for every interrupt (any input mode), so it has to exist or
+		// interruptTurn throws before it ever signals a process.
 		cancel: vi.fn().mockResolvedValue({ canceled: 0 }),
 		onChunk: vi.fn().mockReturnValue(() => {}),
 	},
@@ -798,9 +890,23 @@ const mockMaestro = {
 	},
 	// Pianola API (autonomous manager: rules + decision log)
 	pianola: {
+		memory: vi.fn().mockResolvedValue(undefined),
 		getRules: vi.fn().mockResolvedValue({ rules: [], malformed: false }),
 		saveRules: vi.fn().mockImplementation((rules: unknown) => Promise.resolve(rules)),
 		getDecisions: vi.fn().mockResolvedValue([]),
+		getPrograms: vi.fn().mockResolvedValue([]),
+		getAsks: vi.fn().mockResolvedValue([]),
+		resolveAsk: vi.fn().mockResolvedValue(undefined),
+		dismissAsk: vi.fn().mockResolvedValue(undefined),
+		getBrief: vi.fn().mockResolvedValue({
+			generatedAt: '',
+			needsMe: [],
+			inFlight: [],
+			verified: [],
+			programs: [],
+		}),
+		superviseProgram: vi.fn().mockResolvedValue(undefined),
+		setProgramStatus: vi.fn().mockResolvedValue(undefined),
 		getSuggestions: vi.fn().mockResolvedValue({
 			generatedAt: 0,
 			pairCount: 0,
@@ -818,6 +924,9 @@ const mockMaestro = {
 		save: vi.fn().mockResolvedValue({ success: true }),
 		reset: vi.fn().mockResolvedValue({ success: true, content: '' }),
 		getPath: vi.fn().mockResolvedValue({ success: true, path: '/mock/prompts/core' }),
+		getSystemPromptPaths: vi
+			.fn()
+			.mockResolvedValue({ success: true, computerHistoryDir: '/mock/userData/computer-history' }),
 		listFiles: vi.fn().mockResolvedValue({ success: true, files: [] }),
 	},
 	// Multi-window API (window<->session ownership). Defaults model a single
@@ -839,6 +948,58 @@ const mockMaestro = {
 		// clean up. Window tests capture the registered callback to fire broadcasts.
 		onSessionMoved: vi.fn(() => () => {}),
 		onHighlightDropZone: vi.fn(() => () => {}),
+		onRemoteCommand: vi.fn(() => () => {}),
+		sendRemoteCommandResponse: vi.fn(),
+	},
+	// MaestroRun (macOS launcher install + Full Disk Access walkthrough). Not
+	// ready by default, so no spawn test picks up its system-prompt section.
+	maestroRun: {
+		status: vi.fn().mockResolvedValue(null),
+		refresh: vi.fn().mockResolvedValue(null),
+		install: vi.fn().mockResolvedValue(null),
+		requestAccess: vi.fn().mockResolvedValue(null),
+		readyPath: vi.fn().mockResolvedValue(null),
+		onStatusChanged: vi.fn(() => () => {}),
+	},
+	// Dataview (Encore Feature, off by default). Queries never resolve on their
+	// own; a test that renders a block sets the answer it needs.
+	dataview: {
+		query: vi.fn(() => new Promise(() => {})),
+		queryInline: vi.fn(() => new Promise(() => {})),
+		status: vi.fn().mockResolvedValue([]),
+		rebuild: vi.fn().mockResolvedValue(null),
+		jsSnapshot: vi.fn(() => new Promise(() => {})),
+		readInRoot: vi.fn(() => new Promise(() => {})),
+		jsRoot: vi.fn(() => new Promise(() => {})),
+		jsRunOnce: vi.fn(() => new Promise(() => {})),
+		trustedRoots: vi.fn().mockResolvedValue([]),
+		trust: vi.fn(() => new Promise(() => {})),
+		untrust: vi.fn(() => new Promise(() => {})),
+		onChanged: vi.fn(() => () => {}),
+	},
+	// Quick Chat (floating window + its engine). Subscriptions return a no-op
+	// unsubscribe so App's engine hook mounts and cleans up in every render test.
+	quickChat: {
+		command: vi.fn().mockResolvedValue({ ok: true, snapshot: null }),
+		window: vi.fn().mockResolvedValue(null),
+		getSnapshot: vi.fn().mockResolvedValue(null),
+		setLayout: vi.fn(),
+		setCompactHeight: vi.fn(),
+		setFullView: vi.fn(),
+		getPinned: vi.fn().mockResolvedValue(true),
+		setPinned: vi.fn((pinned: boolean) => Promise.resolve(pinned)),
+		onPinned: vi.fn(() => () => {}),
+		getFontScale: vi.fn().mockResolvedValue(1),
+		setFontScale: vi.fn().mockResolvedValue(1),
+		onFontScale: vi.fn(() => () => {}),
+		getRecents: vi.fn().mockResolvedValue([]),
+		getRecent: vi.fn().mockResolvedValue(null),
+		saveRecent: vi.fn(),
+		onSnapshot: vi.fn(() => () => {}),
+		onFocusInput: vi.fn(() => () => {}),
+		onCommand: vi.fn(() => () => {}),
+		pushSnapshot: vi.fn(),
+		onHotkeyFailed: vi.fn(() => () => {}),
 	},
 	// Automatic tab naming (ephemeral namer spawn). Returns null by default so a
 	// test that sends a message doesn't accidentally rename tabs; tests that care
@@ -857,3 +1018,10 @@ if (typeof window !== 'undefined') {
 		value: mockMaestro,
 	});
 }
+
+// `useCachedResource` keeps results at module scope so a remounted surface
+// renders instantly. Within one test file that would hand one test's fetched
+// data to the next, so every test starts from an empty cache.
+afterEach(() => {
+	clearCachedResources();
+});

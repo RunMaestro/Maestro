@@ -26,6 +26,8 @@ import type {
 	ConcertoDesignerActionResult,
 	MovementDesignerInspection,
 } from '../../shared/concerto-html';
+import { exitIfMaestroNotRunning } from '../services/session-command';
+import { parseBase64DataUrl } from '../../shared/dataUrl';
 
 interface MovementAddOptions {
 	type?: string;
@@ -203,6 +205,7 @@ async function sendMovement(
 			process.exit(1);
 		}
 	} catch (error) {
+		exitIfMaestroNotRunning(error, { json });
 		const msg = error instanceof Error ? error.message : String(error);
 		if (json) console.log(JSON.stringify({ success: false, error: msg }));
 		else console.error(`Error: ${msg}`);
@@ -384,6 +387,7 @@ export async function movementState(options: { json?: boolean }): Promise<void> 
 			console.log(`  ${it.id}  (${it.x},${it.y}) ${it.width}x${it.height} z${it.z}${title}`);
 		}
 	} catch (error) {
+		exitIfMaestroNotRunning(error, { json: options.json });
 		console.error(`Error: ${error instanceof Error ? error.message : String(error)}`);
 		process.exit(1);
 	}
@@ -409,16 +413,17 @@ export async function movementInspect(id: string, options: MovementInspectOption
 			}>({ type: 'get_movement_designer_inspection', id }, 'movement_designer_inspection_result')
 		);
 	} catch (error) {
+		exitIfMaestroNotRunning(error, { json: options.json });
 		failMovementCommand(error instanceof Error ? error.message : String(error), options.json);
 	}
 	if (!result.success || !result.inspection) {
 		failMovementCommand(result.error || `Could not inspect HTML Movement '${id}'`, options.json);
 	}
-	const match = /^data:image\/png;base64,(.+)$/s.exec(result.inspection.imageDataUrl);
-	if (!match) {
+	const parsed = parseBase64DataUrl(result.inspection.imageDataUrl);
+	if (!parsed || parsed.mediaType !== 'image/png') {
 		failMovementCommand('Maestro returned an invalid designer screenshot', options.json);
 	}
-	const screenshot = Buffer.from(match[1], 'base64');
+	const screenshot = Buffer.from(parsed.base64, 'base64');
 	const pngSignature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 	if (
 		screenshot.length < pngSignature.length ||
@@ -431,6 +436,7 @@ export async function movementInspect(id: string, options: MovementInspectOption
 		mkdirSync(path.dirname(output), { recursive: true });
 		writeFileSync(output, screenshot);
 	} catch (error) {
+		exitIfMaestroNotRunning(error, { json: options.json });
 		failMovementCommand(error instanceof Error ? error.message : String(error), options.json);
 	}
 	const report = {
@@ -497,6 +503,7 @@ export async function movementInteract(
 		if (options.json) console.log(JSON.stringify({ success: true, result }));
 		else console.log(`${result.message}: ${result.selector}`);
 	} catch (error) {
+		exitIfMaestroNotRunning(error, { json: options.json });
 		const message = error instanceof Error ? error.message : String(error);
 		if (options.json) console.log(JSON.stringify({ success: false, error: message }));
 		else console.error(`Error: ${message}`);

@@ -82,7 +82,7 @@ function run(
 	env?: Record<string, string>
 ): Promise<ExecResult> {
 	const effectiveRemoteCwd = target.sshRemote ? target.remoteCwd || target.cwd : undefined;
-	return execGit(args, target.cwd, target.sshRemote, effectiveRemoteCwd, env);
+	return execGit(args, target.cwd, target.sshRemote, effectiveRemoteCwd, env ? { env } : {});
 }
 
 /** git's stderr is the useful half of a failure; fall back to stdout, then a label. */

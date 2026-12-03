@@ -24,6 +24,10 @@ To line a file up instead of switching to it, right-click it and choose **Add to
 
 An agent can do the same without starting anything: `maestro-cli open-file <path> --queue` puts a file in the player and leaves pressing play to you. See [Open a File](/cli#open-a-file).
 
+## Streaming from a URL
+
+The player also streams from the web. `maestro-cli open-file https://example.com/clip.mp4` plays a progressive MP4 (H.264 video with AAC audio) or a plain audio file (MP3, M4A, and so on) straight from the server, with seeking. Ask an agent to "play this URL" and it runs the same command. Adaptive and live formats (HLS `.m3u8`, DASH, RTSP, RTMP) are not supported yet. If a stream does not play, the player's **Open in Browser** button hands the URL to your browser.
+
 <Note>
 Media files never appear in the tab bar. If you want the file itself - to inspect it, move it, or open it in another app - use the Files pane, or the player's own **Open in default app** button.
 </Note>
@@ -43,7 +47,9 @@ Files on an [SSH remote](/ssh-remote-execution) also fall through to that previe
 
 ## Moving it around
 
-**Drag the title bar** to move the player anywhere on screen. The grip on the left is the affordance, but the whole bar is grabbable, including the filename. It stays inside the window, and if you resize the window it stays on screen.
+In the desktop app the player is its own desktop-level window. It floats over every app, on every Space (full-screen apps included), and across monitors, so it stays in view when Maestro is minimized or behind another app. In a browser attached through [Remote Control](/remote-control), it floats inside the Maestro page instead.
+
+**Drag the title bar** to move the player anywhere on screen. The grip on the left is the affordance, but the whole bar is grabbable, including the filename. If the monitor it was on is gone at the next launch, it opens on a display you still have.
 
 Because the whole bar drags, the filename it shows cannot be selected with the mouse. The **copy icon** beside it puts that name on your clipboard, for pasting into a note or a prompt.
 

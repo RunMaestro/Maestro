@@ -27,3 +27,19 @@ export function idleTimeoutMessage(idleMs: number, maxWaitSeconds: number): stri
 	const idleSeconds = Math.round(idleMs / 1000);
 	return `no transcript output for ${idleSeconds}s (--max-wait ${maxWaitSeconds}s) - claude stopped writing to its transcript, likely parked on a permission prompt, a modal, or a hung tool or API call. Failing with timeout.`;
 }
+
+/**
+ * The message for a startup dialog maestro-p does not know whose highlighted
+ * option (`option`) would quit or refuse, so it was left unanswered.
+ */
+export function startupDialogBlockedMessage(option: string): string {
+	return `claude is showing a startup prompt maestro-p does not know, and its highlighted option is "${option}", so pressing Enter would end the run. Nothing was sent to the model. Answer the prompt once by running claude in this folder with the same flags. Failing with startup_dialog_blocked.`;
+}
+
+/**
+ * The message for a ready-timeout: the TUI never painted its input prompt, so
+ * the turn never started and nothing reached the model.
+ */
+export function readyTimeoutMessage(readyTimeoutSeconds: number): string {
+	return `claude TUI did not reach its input prompt within ${readyTimeoutSeconds}s (--ready-timeout) - it is still booting (a loaded host, slow MCP servers or plugins) or parked on a startup modal. Nothing was sent to the model. Failing with ready_timeout.`;
+}

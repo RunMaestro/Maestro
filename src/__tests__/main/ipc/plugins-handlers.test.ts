@@ -1,3 +1,4 @@
+vi.mock('../../../main/plugins/plugin-scan', async () => await import('../../helpers/pluginScan'));
 /**
  * @file plugins-handlers.test.ts
  * @description Locks the invariant that the plugin READ channels
@@ -62,7 +63,11 @@ function fakeManager() {
 		refresh: vi.fn(() => emptyRegistry),
 		getRegistry: vi.fn(() => emptyRegistry),
 		getContributions: vi.fn(() => EMPTY),
+		getRequestedPermissions: vi.fn(() => []),
+		update: vi.fn(async () => emptyRegistry),
 		setEnabled: vi.fn(() => emptyRegistry),
+		stopAndDrain: vi.fn(async () => {}),
+		uninstall: vi.fn(async () => ({ success: true })),
 	};
 }
 
@@ -91,6 +96,36 @@ const event = {} as unknown;
 beforeEach(() => {
 	handlers.clear();
 	vi.clearAllMocks();
+});
+
+describe('plugins:update source identity', () => {
+	it('forwards the archive and expected id to the authoritative update operation', async () => {
+		const manager = register(true);
+		await handlers.get('plugins:update')!(event, '/releases/relay.tgz', 'sh.maestro.relay');
+		expect(manager.update).toHaveBeenCalledExactlyOnceWith(
+			'/releases/relay.tgz',
+			'sh.maestro.relay'
+		);
+	});
+
+	it.each(['', '../relay', 42, null])(
+		'rejects invalid expected id %j before mutation',
+		async (id) => {
+			const manager = register(true);
+			await expect(
+				handlers.get('plugins:update')!(event, '/releases/relay.tgz', id)
+			).rejects.toThrow('InvalidPluginId');
+			expect(manager.update).not.toHaveBeenCalled();
+		}
+	);
+
+	it('keeps the feature gate in front of updates', async () => {
+		const manager = register(false);
+		await expect(
+			handlers.get('plugins:update')!(event, '/releases/relay.tgz', 'sh.maestro.relay')
+		).rejects.toThrow('PluginsDisabled');
+		expect(manager.update).not.toHaveBeenCalled();
+	});
 });
 
 describe('plugins IPC read channels are pure (no refresh -> no feedback loop)', () => {
@@ -128,6 +163,49 @@ describe('plugins IPC read channels are pure (no refresh -> no feedback loop)', 
 		await handler!(event, 'some-plugin', true);
 
 		expect(manager.setEnabled).toHaveBeenCalledWith('some-plugin', true);
+	});
+
+	it.each(['plugins:set-enabled', 'plugins:revoke-grants'])(
+		'%s waits for the stop/cleanup barrier before acknowledging the mutation',
+		async (channel) => {
+			const manager = register(true);
+			const gate = Promise.withResolvers<void>();
+			manager.stopAndDrain.mockReturnValue(gate.promise);
+			let finished = false;
+			const pending = Promise.resolve(handlers.get(channel)!(event, 'some-plugin', false)).then(
+				() => {
+					finished = true;
+				}
+			);
+			await vi.waitFor(() => expect(manager.stopAndDrain).toHaveBeenCalledWith('some-plugin'));
+			expect(finished).toBe(false);
+			gate.resolve();
+			await pending;
+			expect(finished).toBe(true);
+		}
+	);
+	it('awaits the manager-owned uninstall mutation before acknowledging removal', async () => {
+		const manager = register(true);
+		const gate = Promise.withResolvers<{ success: boolean }>();
+		manager.uninstall.mockReturnValue(gate.promise);
+		let finished = false;
+		const pending = Promise.resolve(handlers.get('plugins:uninstall')!(event, 'some-plugin')).then(
+			() => {
+				finished = true;
+			}
+		);
+		await vi.waitFor(() => expect(manager.uninstall).toHaveBeenCalledWith('some-plugin'));
+		expect(finished).toBe(false);
+		gate.resolve({ success: true });
+		await pending;
+		expect(finished).toBe(true);
+	});
+	it('does not acknowledge uninstall when the manager mutation fails', async () => {
+		const manager = register(true);
+		manager.uninstall.mockRejectedValue(new Error('MediaProcessFailed'));
+		await expect(handlers.get('plugins:uninstall')!(event, 'some-plugin')).rejects.toThrow(
+			'MediaProcessFailed'
+		);
 	});
 
 	it('mutation channels reject a path-traversal plugin id (InvalidPluginId) and never reach the manager', async () => {
@@ -194,8 +272,10 @@ describe('plugins:set-enabled gates code-tier activation on ledger authorization
 		const manager = {
 			refresh: vi.fn(() => emptyRegistry),
 			getContributions: vi.fn(() => EMPTY),
+			getRequestedPermissions: vi.fn(() => []),
 			getRegistry: vi.fn(() => ({ records: [{ id: 'com.p', manifest: { tier: opts.tier } }] })),
 			setEnabled: setEnabledMock,
+			stopAndDrain: vi.fn(async () => {}),
 		};
 		registerPluginsHandlers({
 			settingsStore: settingsStore(true),
@@ -269,8 +349,13 @@ describe('plugins:first-party-set-enabled routes the marketplace toggle through 
 		return { encore, supervisor };
 	}
 
+	const realPlatform = process.platform;
+	const setPlatform = (value: string) =>
+		Object.defineProperty(process, 'platform', { value, configurable: true });
+
 	afterEach(() => {
 		setFirstPartyBridges({});
+		setPlatform(realPlatform);
 	});
 
 	it('enable flips the flag through the bridge and reconciles the supervisor', async () => {
@@ -365,9 +450,67 @@ describe('plugins:first-party-set-enabled routes the marketplace toggle through 
 		setFirstPartyBridges(bridges);
 		const handler = handlers.get('plugins:first-party-set-enabled');
 
+		// macOS is the one host every first-party feature exists on (MaestroRun is
+		// macOS only), so pin it: this must cover every flag on every CI leg.
+		setPlatform('darwin');
 		for (const flag of Object.keys(FIRST_PARTY_PLUGINS)) {
 			await expect(handler!(event, flag, true)).resolves.toMatchObject({ enabled: true });
 			expect(encore[flag]).toBe(true);
 		}
+	});
+
+	describe('a feature that does not exist on this operating system', () => {
+		function maestroRunBridge() {
+			const encore: Record<string, unknown> = { maestroRun: false };
+			let ledger: PermissionGrant[] = [];
+			const bridge = new FirstPartyPluginBridge(FIRST_PARTY_PLUGINS.maestroRun, {
+				settingsStore: {
+					get: (key: string) => (key === 'encoreFeatures' ? { ...encore } : undefined),
+					set: (_key: string, value: unknown) => {
+						if (value && typeof value === 'object') Object.assign(encore, value);
+					},
+				},
+				readGrants: () => ledger,
+				mintFirstPartyGrants: (def) => {
+					ledger = grantsFromRequests([...def.permissions], Date.now());
+				},
+				revokeGrants: () => {
+					ledger = [];
+				},
+			});
+			setFirstPartyBridges({ maestroRun: bridge });
+			return encore;
+		}
+
+		it.each(['win32', 'linux'])('refuses to enable MaestroRun on %s', async (platform) => {
+			register(true);
+			const encore = maestroRunBridge();
+			setPlatform(platform);
+			const handler = handlers.get('plugins:first-party-set-enabled');
+
+			await expect(handler!(event, 'maestroRun', true)).rejects.toThrow(
+				'FirstPartyPlatformUnsupported'
+			);
+			expect(encore.maestroRun).toBe(false);
+		});
+
+		it('enables MaestroRun on macOS', async () => {
+			register(true);
+			const encore = maestroRunBridge();
+			setPlatform('darwin');
+			const handler = handlers.get('plugins:first-party-set-enabled');
+
+			await expect(handler!(event, 'maestroRun', true)).resolves.toMatchObject({ enabled: true });
+			expect(encore.maestroRun).toBe(true);
+		});
+
+		it('always allows switching it off', async () => {
+			register(true);
+			maestroRunBridge();
+			setPlatform('linux');
+			const handler = handlers.get('plugins:first-party-set-enabled');
+
+			await expect(handler!(event, 'maestroRun', false)).resolves.toMatchObject({ enabled: false });
+		});
 	});
 });

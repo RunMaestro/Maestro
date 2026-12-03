@@ -1,8 +1,16 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ImagePlus, PenLine, X } from 'lucide-react';
-import type { Theme, QueuedItem, QueuedItemEditPatch, QueuedTurnSettings } from '../types';
+import type {
+	Theme,
+	ModalSaveOutcome,
+	QueuedItem,
+	QueuedItemEditPatch,
+	QueuedTurnSettings,
+} from '../types';
 import { Modal, ModalFooter } from './ui/Modal';
+import { FormInput } from './ui/FormInput';
+import type { AgentDiscoveryRequest } from '../../shared/types';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { useImageAnnotatorStore } from './ImageAnnotator/imageAnnotatorStore';
 import { addStagedImageIfUnique } from './InputArea/utils/stagedImages';
@@ -18,6 +26,9 @@ import { ModelEffortPills } from './InputArea/components/ModelEffortPills';
 import { useModelEffortMenus } from './InputArea/hooks/useModelEffortMenus';
 import { useAgentModelEffortOptions } from '../hooks/agent/useAgentModelEffortOptions';
 import { codifyTurnSettings } from '../utils/providerTabSessions';
+import { isImeComposing } from '../utils/ime';
+import { useModalSave } from '../hooks/ui/useModalSave';
+import { ModalSaveError } from './ui/ModalSaveError';
 
 interface QueuedItemEditModalProps {
 	item: QueuedItem;
@@ -31,7 +42,19 @@ interface QueuedItemEditModalProps {
 	 */
 	sessionId?: string;
 	onClose: () => void;
-	onSave: (patch: QueuedItemEditPatch) => void;
+	/**
+	 * Save the edit. The modal closes only when it answers `saved`; a refused or failed save keeps
+	 * the modal open with what the person typed and shows the reason in it, in every mode (a
+	 * hosted agent's host answers it, a local or SSH agent's queue at once).
+	 */
+	onSave: (patch: QueuedItemEditPatch) => Promise<ModalSaveOutcome>;
+	/**
+	 * Offer this message's model and effort. Off for a group chat message: the room's
+	 * moderator decides who runs it, so the agent under the room has no say.
+	 */
+	showTurnSettings?: boolean;
+	/** Offer adding images (button and paste). Off where the receiver cannot read them. */
+	allowImages?: boolean;
 }
 
 /**
@@ -48,6 +71,8 @@ export function QueuedItemEditModal({
 	sessionId,
 	onClose,
 	onSave,
+	showTurnSettings = true,
+	allowImages = true,
 }: QueuedItemEditModalProps) {
 	const session = useSessionStore((s) =>
 		sessionId ? selectSessionById(sessionId)(s) : (selectActiveSession(s) ?? undefined)
@@ -58,17 +83,66 @@ export function QueuedItemEditModal({
 	// Model/effort for THIS message. Seeded from the item's own capture; an item
 	// from before the capture existed falls back to what the agent would run it
 	// under right now, which is what it would actually have spawned with.
-	const [turnSettings, setTurnSettings] = useState<QueuedTurnSettings>(() => {
+	const initialTurnSettings = useMemo<QueuedTurnSettings>(() => {
 		if (item.turnSettings) return item.turnSettings;
 		if (!session) return {};
 		const tab = session.aiTabs?.find((t) => t.id === item.tabId);
 		const live = codifyTurnSettings(tab, session);
 		return { model: live.turnModel, effort: live.turnEffort };
-	});
+	}, [item.turnSettings, item.tabId, session]);
+	const [turnSettings, setTurnSettings] = useState(initialTurnSettings);
+	// A save closes the modal only once it landed; a refused one keeps the text and images here
+	// and says why, in every mode.
+	const { save, saving, saveError, clearSaveError } = useModalSave(
+		() => onSave({ text, images, turnSettings }),
+		onClose,
+		'QueuedItemEditModal',
+		[text, images, turnSettings]
+	);
+	const [draftOwner, setDraftOwner] = useState({ sessionId: session?.id, itemId: item.id });
+	if (draftOwner.sessionId !== session?.id || draftOwner.itemId !== item.id) {
+		// Reset before React commits this render: neither discovery nor Save may
+		// pair the previous queued message's draft with a different owner.
+		setDraftOwner({ sessionId: session?.id, itemId: item.id });
+		setText(item.text ?? '');
+		setImages(item.images ?? []);
+		setTurnSettings(initialTurnSettings);
+		clearSaveError();
+	}
 
 	// Options come from the agent's own provider, never a hardcoded list: Claude
 	// Code's thinking levels and Codex's reasoning efforts are different sets.
-	const providerOptions = useAgentModelEffortOptions(session?.toolType);
+	const discoveryContext = useMemo<AgentDiscoveryRequest['context'] | undefined>(
+		() =>
+			session?.cwd?.trim()
+				? {
+						kind: 'draft',
+						cwd: session.cwd,
+						customPath: session.customPath,
+						customEnvVars: session.customEnvVars,
+						// A captured undefined value means provider default, even if
+						// the agent or tab has acquired an override since queuing.
+						model: turnSettings.model,
+						effort: turnSettings.effort,
+						sessionSshRemoteConfig: session.sessionSshRemoteConfig,
+						sshRemoteId: session.sshRemoteId,
+					}
+				: undefined,
+		[
+			session?.id,
+			session?.toolType,
+			session?.cwd,
+			session?.customPath,
+			session?.customEnvVars,
+			session?.sessionSshRemoteConfig,
+			session?.sshRemoteId,
+			item.id,
+			item.tabId,
+			turnSettings.model,
+			turnSettings.effort,
+		]
+	);
+	const providerOptions = useAgentModelEffortOptions(session?.toolType, discoveryContext);
 	const menus = useModelEffortMenus();
 	// Currently-viewed image in the local carousel; null when the carousel is closed.
 	const [lightboxImage, setLightboxImage] = useState<string | null>(null);
@@ -135,6 +209,7 @@ export function QueuedItemEditModal({
 	};
 
 	const handlePaste = (e: React.ClipboardEvent) => {
+		if (!allowImages) return;
 		const imageFiles = Array.from(e.clipboardData.items)
 			.filter((it) => it.type.startsWith('image/'))
 			.map((it) => it.getAsFile())
@@ -148,10 +223,8 @@ export function QueuedItemEditModal({
 	const trimmed = text.trim();
 	const canSave = trimmed.length > 0 || images.length > 0;
 
-	const handleSave = () => {
-		if (!canSave) return;
-		onSave({ text, images, turnSettings });
-		onClose();
+	const handleSave = async () => {
+		if (canSave) await save();
 	};
 
 	// Open the annotator on a specific image; the edited PNG replaces it in place.
@@ -166,10 +239,10 @@ export function QueuedItemEditModal({
 	// carousel on the first image; once inside, LightboxModal owns the in-carousel
 	// keys (Cmd+E annotate, Cmd+C copy, Delete/Backspace remove, arrows navigate).
 	const handleKeyDown = (e: React.KeyboardEvent) => {
-		if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+		if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !isImeComposing(e)) {
 			e.preventDefault();
 			e.stopPropagation();
-			handleSave();
+			void handleSave();
 			return;
 		}
 		if (images.length === 0) return;
@@ -200,9 +273,9 @@ export function QueuedItemEditModal({
 					<ModalFooter
 						theme={theme}
 						onCancel={onClose}
-						onConfirm={handleSave}
-						confirmLabel="Save"
-						confirmDisabled={!canSave}
+						onConfirm={() => void handleSave()}
+						confirmLabel={saving ? 'Saving...' : 'Save'}
+						confirmDisabled={!canSave || saving}
 					/>
 				}
 			>
@@ -221,6 +294,7 @@ export function QueuedItemEditModal({
 							...resize.style,
 						}}
 					/>
+					<ModalSaveError theme={theme} reason={saveError} />
 
 					{/* Image strip: annotate / remove / click-to-view */}
 					{images.length > 0 && (
@@ -282,18 +356,20 @@ export function QueuedItemEditModal({
 					    styling and menu behaviour cannot drift. The pills render nothing
 					    when the provider offers neither, which leaves the button alone. */}
 					<div className="flex items-center gap-2 mt-3">
-						<button
-							type="button"
-							onClick={() => fileInputRef.current?.click()}
-							className="flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs font-medium hover:opacity-80 transition-opacity"
-							style={{ backgroundColor: theme.colors.bgActivity, color: theme.colors.textDim }}
-						>
-							<ImagePlus className="w-4 h-4" />
-							Add image
-						</button>
+						{allowImages && (
+							<button
+								type="button"
+								onClick={() => fileInputRef.current?.click()}
+								className="flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs font-medium hover:opacity-80 transition-opacity"
+								style={{ backgroundColor: theme.colors.bgActivity, color: theme.colors.textDim }}
+							>
+								<ImagePlus className="w-4 h-4" />
+								Add image
+							</button>
+						)}
 						<div className="flex items-center gap-2 ml-auto">
 							<ModelEffortPills
-								isVisible
+								isVisible={showTurnSettings && session?.toolType !== 'grok'}
 								theme={theme}
 								currentModel={turnSettings.model ?? providerOptions.defaultModel}
 								currentEffort={turnSettings.effort ?? providerOptions.defaultEffort}
@@ -305,10 +381,65 @@ export function QueuedItemEditModal({
 								onEffortChange={(effort) =>
 									setTurnSettings((prev) => ({ ...prev, effort: effort || undefined }))
 								}
+								onRefreshModels={providerOptions.refreshModels}
+								refreshingModels={providerOptions.refreshingModels}
 								{...menus}
 							/>
 						</div>
 					</div>
+					{showTurnSettings && session?.toolType === 'grok' && (
+						<div className="grid grid-cols-2 gap-3 mt-3">
+							{(['model', 'effort'] as const).map((key) => {
+								const options = key === 'model' ? providerOptions.models : providerOptions.efforts;
+								const status =
+									key === 'model' ? providerOptions.modelStatus : providerOptions.effortStatus;
+								return (
+									<FormInput
+										key={key}
+										theme={theme}
+										label={key === 'model' ? 'Model for this message' : 'Effort for this message'}
+										value={turnSettings[key] ?? ''}
+										onChange={(value) =>
+											setTurnSettings((prev) => ({ ...prev, [key]: value || undefined }))
+										}
+										placeholder="Use provider default"
+										helperText={
+											status === 'discovered'
+												? undefined
+												: status === 'configured-fallback'
+													? 'Options unavailable; configured value retained. Enter a supported value.'
+													: 'Options unavailable. Enter a supported value or leave blank for default.'
+										}
+										addon={
+											status === 'discovered' && options.length > 0 ? (
+												<select
+													aria-label={`Suggested ${key} values for this message`}
+													value=""
+													onChange={(e) => {
+														const value = e.target.value;
+														setTurnSettings((prev) => ({ ...prev, [key]: value || undefined }));
+													}}
+													style={{
+														backgroundColor: theme.colors.bgMain,
+														color: theme.colors.textMain,
+													}}
+												>
+													<option value="" disabled>
+														Suggestions
+													</option>
+													{options.map((value) => (
+														<option key={value} value={value}>
+															{value || '(default)'}
+														</option>
+													))}
+												</select>
+											) : undefined
+										}
+									/>
+								);
+							})}
+						</div>
+					)}
 					<input
 						ref={fileInputRef}
 						type="file"

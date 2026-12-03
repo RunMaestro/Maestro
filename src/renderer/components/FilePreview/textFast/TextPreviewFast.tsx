@@ -12,6 +12,7 @@ import { paginate, DEFAULT_LINES_PER_PAGE } from './pagination';
 import { createTextCodeHighlighter } from './codeHighlighter';
 import { findTextHits } from './searchHits';
 import { buildRangeAtOffset, scrollRangeIntoView } from '../search/scrollToOffset';
+import { FLOATING_CONTROLS_CLEARANCE_PX } from '../shared/floatingControls';
 import {
 	TEXT_PAGE_CLASS,
 	TEXT_PAGE_GUTTER_CLASS,
@@ -126,6 +127,8 @@ export const TextPreviewFast = forwardRef<TextPreviewFastHandle, TextPreviewFast
 			getScrollElement: () => scrollRef.current,
 			estimateSize: () => pageHeightPx,
 			overscan: OVERSCAN_PAGES,
+			// Lets the last page scroll clear of the pane's floating controls.
+			paddingEnd: FLOATING_CONTROLS_CLEARANCE_PX,
 		});
 
 		// Zoom change → re-run the size estimate. Fixed-size virtualization caches

@@ -1,3 +1,5 @@
+import { configurePluginCueHost } from '../../../main/cue/triggers/cue-plugin-trigger-source';
+import type { CueQueuePersistence } from '../../../main/cue/cue-queue-persistence';
 /**
  * Tests for the Cue Run Manager - direct unit tests for concurrency control,
  * phase state machine, queue management, and run lifecycle.
@@ -58,7 +60,11 @@ vi.mock('crypto', () => ({
 	randomUUID: vi.fn(() => `run-${++uuidCounter}`),
 }));
 
-import { updateCueEventStatus, safeUpdateCueEventStatus } from '../../../main/cue/cue-db';
+import {
+	updateCueEventStatus,
+	safeRecordCueEvent,
+	safeUpdateCueEventStatus,
+} from '../../../main/cue/cue-db';
 import {
 	createCueRunManager,
 	type CueRunManagerDeps,
@@ -196,6 +202,30 @@ describe('createCueRunManager', () => {
 			expect(deps.onRunCompleted).toHaveBeenCalledWith(
 				'session-1',
 				expect.objectContaining({ status: 'completed' }),
+				'test-sub',
+				undefined,
+				expect.any(String)
+			);
+		});
+
+		it('carries the executor usage onto the completed run', async () => {
+			const usage = {
+				inputTokens: 120,
+				outputTokens: 34,
+				cacheReadInputTokens: 0,
+				cacheCreationInputTokens: 0,
+				totalCostUsd: 0.01,
+				contextWindow: 200000,
+			};
+			const deps = createDeps({ onCueRun: vi.fn(async () => makeResult({ usage })) });
+			const manager = createCueRunManager(deps);
+
+			manager.execute('session-1', 'prompt', createEvent(), 'test-sub');
+			await vi.advanceTimersByTimeAsync(0);
+
+			expect(deps.onRunCompleted).toHaveBeenCalledWith(
+				'session-1',
+				expect.objectContaining({ usage }),
 				'test-sub',
 				undefined,
 				expect.any(String)
@@ -487,6 +517,87 @@ describe('createCueRunManager', () => {
 		});
 	});
 
+	describe('turn settings (tier / model / effort)', () => {
+		const settings = { tier: 'high' as const, effort: 'low' as const };
+
+		/** `execute` with everything but the trailing model choice left default. */
+		function executeWithSettings(
+			manager: ReturnType<typeof createCueRunManager>,
+			subscriptionName: string,
+			outputPrompt?: string
+		): void {
+			manager.execute(
+				'session-1',
+				'prompt',
+				createEvent(),
+				subscriptionName,
+				outputPrompt,
+				undefined, // chainDepth
+				undefined, // cliOutput
+				undefined, // action
+				undefined, // command
+				undefined, // queuedAtOverride
+				undefined, // pipelineName
+				undefined, // chainRootId
+				undefined, // parentEventId
+				undefined, // notify
+				undefined, // autoRun
+				settings
+			);
+		}
+
+		it('hands the model choice to onCueRun on an immediate dispatch', () => {
+			const deps = createDeps({ onCueRun: vi.fn(() => new Promise<CueRunResult>(() => {})) });
+			const manager = createCueRunManager(deps);
+
+			executeWithSettings(manager, 'deep-review');
+
+			expect(deps.onCueRun).toHaveBeenCalledWith(
+				expect.objectContaining({ subscriptionName: 'deep-review', turnSettings: settings })
+			);
+		});
+
+		it('keeps the model choice on a run that waited in the queue', async () => {
+			let resolveFirst: ((val: CueRunResult) => void) | undefined;
+			const deps = createDeps({
+				onCueRun: vi.fn(
+					() =>
+						new Promise<CueRunResult>((resolve) => {
+							resolveFirst ??= resolve;
+						})
+				),
+			});
+			const manager = createCueRunManager(deps);
+
+			manager.execute('session-1', 'prompt', createEvent(), 'busy');
+			executeWithSettings(manager, 'deep-review'); // max_concurrent 1 -> queued
+			expect(deps.onCueRun).toHaveBeenCalledTimes(1);
+
+			resolveFirst!(makeResult());
+			await vi.advanceTimersByTimeAsync(0);
+
+			expect(deps.onCueRun).toHaveBeenLastCalledWith(
+				expect.objectContaining({ subscriptionName: 'deep-review', turnSettings: settings })
+			);
+		});
+
+		it('runs the output-prompt phase on the same model choice', async () => {
+			const deps = createDeps();
+			const manager = createCueRunManager(deps);
+
+			executeWithSettings(manager, 'deep-review', 'summarize it');
+			await vi.advanceTimersByTimeAsync(0);
+
+			expect(deps.onCueRun).toHaveBeenCalledTimes(2);
+			expect(deps.onCueRun).toHaveBeenLastCalledWith(
+				expect.objectContaining({
+					subscriptionName: 'deep-review:output',
+					turnSettings: settings,
+				})
+			);
+		});
+	});
+
 	describe('DB recording', () => {
 		it('updates DB status on natural completion', async () => {
 			const deps = createDeps();
@@ -504,6 +615,7 @@ describe('createCueRunManager', () => {
 				exitCode: 0,
 				outputExcerpt: 'output',
 				fullOutput: 'output',
+				streamUsageJson: null,
 			});
 		});
 
@@ -640,7 +752,13 @@ describe('createCueRunManager', () => {
 				expect.any(String),
 				'completed',
 				undefined,
-				{ errorMessage: null, exitCode: 0, outputExcerpt: 'hi', fullOutput: 'hi' }
+				{
+					errorMessage: null,
+					exitCode: 0,
+					outputExcerpt: 'hi',
+					fullOutput: 'hi',
+					streamUsageJson: null,
+				}
 			);
 			// And a log should explain the run was recorded post-stop AND
 			// include the structured runFinished payload so the renderer
@@ -678,7 +796,13 @@ describe('createCueRunManager', () => {
 				expect.any(String),
 				'failed',
 				undefined,
-				{ errorMessage: 'boom', exitCode: 0, outputExcerpt: 'output', fullOutput: 'output' }
+				{
+					errorMessage: 'boom',
+					exitCode: 0,
+					outputExcerpt: 'output',
+					fullOutput: 'output',
+					streamUsageJson: null,
+				}
 			);
 		});
 
@@ -797,7 +921,13 @@ describe('createCueRunManager', () => {
 				expect.any(String),
 				'completed',
 				undefined,
-				{ errorMessage: null, exitCode: 0, outputExcerpt: 'output', fullOutput: 'output' }
+				{
+					errorMessage: null,
+					exitCode: 0,
+					outputExcerpt: 'output',
+					fullOutput: 'output',
+					streamUsageJson: null,
+				}
 			);
 			// And the post-stop log MUST include the structured runFinished
 			// payload so renderer listeners observe the transition.
@@ -1421,7 +1551,7 @@ describe('createCueRunManager', () => {
 				persist: vi.fn(),
 				remove: vi.fn(),
 				clearSession: vi.fn(),
-				clearAll: vi.fn(),
+				persistedIds: vi.fn(() => new Set<string>()),
 				restoreAll: vi.fn(() => new Map()),
 			};
 		}
@@ -1445,6 +1575,84 @@ describe('createCueRunManager', () => {
 				'session-1',
 				expect.any(String),
 				expect.objectContaining({ subscriptionName: 'sub-2' })
+			);
+		});
+
+		// A scheduled Auto Run that fires behind a busy slot waits in the queue.
+		// Its documents ride the run rather than being re-read from the
+		// subscription, so they have to be written with the row.
+		it('persists the Auto Run payload of a queued autorun run', () => {
+			const persistence = makeMockPersistence();
+			const deps = createDeps({
+				onCueRun: vi.fn(() => new Promise(() => {})),
+				getSessionSettings: vi.fn(() => ({
+					...defaultSettings,
+					max_concurrent: 1,
+					queue_size: 5,
+				})),
+				queuePersistence: persistence,
+			});
+			const manager = createCueRunManager(deps);
+			const autoRun = { documents: ['/repo/.maestro/playbooks/ship-it.md'] };
+			manager.execute('session-1', 'p1', createEvent(), 'sub-1'); // dispatched
+			manager.execute(
+				'session-1',
+				'',
+				createEvent(),
+				'scheduled',
+				undefined,
+				undefined,
+				undefined,
+				'autorun',
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				autoRun
+			); // queued
+			expect(persistence.persist).toHaveBeenCalledWith(
+				'session-1',
+				expect.any(String),
+				expect.objectContaining({ action: 'autorun', autoRun })
+			);
+		});
+
+		it('persists the notify config of a queued notify run', () => {
+			const persistence = makeMockPersistence();
+			const deps = createDeps({
+				onCueRun: vi.fn(() => new Promise(() => {})),
+				getSessionSettings: vi.fn(() => ({
+					...defaultSettings,
+					max_concurrent: 1,
+					queue_size: 5,
+				})),
+				queuePersistence: persistence,
+			});
+			const manager = createCueRunManager(deps);
+			const notify = { message: 'Deploy finished', sticky: true };
+			manager.execute('session-1', 'p1', createEvent(), 'sub-1'); // dispatched
+			manager.execute(
+				'session-1',
+				'Deploy finished',
+				createEvent(),
+				'reminder',
+				undefined,
+				undefined,
+				undefined,
+				'notify',
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				notify
+			); // queued
+			expect(persistence.persist).toHaveBeenCalledWith(
+				'session-1',
+				expect.any(String),
+				expect.objectContaining({ action: 'notify', notify })
 			);
 		});
 
@@ -1493,28 +1701,106 @@ describe('createCueRunManager', () => {
 			expect(persistence.remove).toHaveBeenCalledTimes(1);
 		});
 
-		it('calls queuePersistence.clearAll on stopAll', () => {
+		it('retainQueue keeps what classify accepts, and drops, unpersists and records the rest', () => {
 			const persistence = makeMockPersistence();
+			const onLog = vi.fn();
 			const deps = createDeps({
 				onCueRun: vi.fn(() => new Promise(() => {})),
+				getSessionSettings: vi.fn(() => ({
+					...defaultSettings,
+					max_concurrent: 1,
+					queue_size: 5,
+				})),
 				queuePersistence: persistence,
+				onLog,
 			});
 			const manager = createCueRunManager(deps);
-			manager.execute('session-1', 'p1', createEvent(), 'sub-1');
-			manager.stopAll();
-			expect(persistence.clearAll).toHaveBeenCalled();
+			manager.execute('session-1', 'p1', createEvent(), 'running'); // dispatched
+			const webhook = createEvent({ type: 'webhook.received', payload: { path: 'deploy' } });
+			manager.execute('session-1', 'p2', webhook, 'kept'); // queued
+			manager.execute('session-1', 'p3', webhook, 'gone'); // queued
+			manager.execute('session-1', 'p4', createEvent(), 'beat'); // queued
+			const persistIdOf = (name: string) =>
+				persistence.persist.mock.calls.find(
+					(call) => (call[2] as { subscriptionName: string }).subscriptionName === name
+				)![1] as string;
+
+			const dropped = manager.retainQueue('session-1', (entry) =>
+				entry.subscriptionName === 'kept'
+					? null
+					: entry.subscriptionName === 'gone'
+						? 'subscription-missing'
+						: 'superseded'
+			);
+
+			expect(dropped).toBe(2);
+			expect(manager.getQueueStatus().get('session-1')).toBe(1);
+			expect(persistence.remove).toHaveBeenCalledTimes(2);
+			expect(persistence.remove).toHaveBeenCalledWith(persistIdOf('gone'));
+			expect(persistence.remove).toHaveBeenCalledWith(persistIdOf('beat'));
+			expect(persistence.remove).not.toHaveBeenCalledWith(persistIdOf('kept'));
+
+			// Each drop is a finalized row the activity log can explain.
+			const recorded = vi
+				.mocked(safeRecordCueEvent)
+				.mock.calls.map(([row]) => row)
+				.filter((row) => row.subscriptionName === 'gone');
+			expect(recorded).toHaveLength(1);
+			expect(recorded[0]).toMatchObject({ status: 'timeout', type: 'webhook.received' });
+			expect(JSON.parse(recorded[0].payload)).toMatchObject({
+				path: 'deploy',
+				droppedFromQueue: true,
+				reason: 'subscription-missing',
+			});
+
+			// One log line per reason, counted in the metrics as dropped events.
+			expect(onLog).toHaveBeenCalledWith(
+				'warn',
+				expect.stringContaining(
+					'Dropped 1 queued event(s) for "Test Session" on a cue.yaml reload'
+				),
+				{ type: 'queueDropped', sessionId: 'session-1', count: 1, reason: 'subscription-missing' }
+			);
+			expect(onLog).toHaveBeenCalledWith(
+				'cue',
+				expect.stringContaining('a heartbeat whose timing changed fires on load instead'),
+				{ type: 'queueDropped', sessionId: 'session-1', count: 1, reason: 'superseded' }
+			);
 		});
 
-		it('calls queuePersistence.clearAll on reset', () => {
-			const persistence = makeMockPersistence();
-			const deps = createDeps({
-				onCueRun: vi.fn(() => new Promise(() => {})),
-				queuePersistence: persistence,
-			});
-			const manager = createCueRunManager(deps);
-			manager.reset();
-			expect(persistence.clearAll).toHaveBeenCalled();
+		it('retainQueue on a session with nothing queued drops nothing and logs nothing', () => {
+			const onLog = vi.fn();
+			const manager = createCueRunManager(createDeps({ onLog }));
+			expect(manager.retainQueue('session-1', () => 'subscription-missing')).toBe(0);
+			expect(onLog).not.toHaveBeenCalled();
 		});
+
+		// cue.db is shared by every engine on the data dir, so both teardowns
+		// (stopAll: Cue switched off or Stop All; reset: a stop, including one
+		// after a lost lock) delete this manager's queued rows one by one and
+		// never touch another engine's.
+		it.each(['stopAll', 'reset'] as const)(
+			'removes exactly its own queued rows on %s',
+			(teardown) => {
+				const persistence = makeMockPersistence();
+				const deps = createDeps({
+					onCueRun: vi.fn(() => new Promise(() => {})),
+					queuePersistence: persistence,
+				});
+				const manager = createCueRunManager(deps);
+				manager.execute('session-1', 'p1', createEvent(), 'sub-1'); // dispatched
+				manager.execute('session-1', 'p2', createEvent(), 'sub-2'); // queued
+				manager.execute('session-2', 'p3', createEvent(), 'sub-3'); // dispatched
+				manager.execute('session-2', 'p4', createEvent(), 'sub-4'); // queued
+				const queuedIds = persistence.persist.mock.calls.map((call) => call[1]);
+				expect(queuedIds).toHaveLength(2);
+				manager[teardown]();
+				expect(manager.getQueueStatus().size).toBe(0);
+				expect(persistence.remove.mock.calls.map((call) => call[0]).sort()).toEqual(
+					[...queuedIds].sort()
+				);
+			}
+		);
 
 		it('works without queuePersistence dep (back-compat)', () => {
 			const deps = createDeps({ onCueRun: vi.fn(() => new Promise(() => {})) });
@@ -1586,8 +1872,73 @@ describe('createCueRunManager', () => {
 					sessionId: 'session-1',
 					sessionName: 'Test Session',
 					subscriptionName: 'sub-2', // oldest queued
+					outcome: 'oldest-evicted',
 				})
 			);
+		});
+
+		it('hostile: a trigger storm still reports every drop but logs each line once per window', () => {
+			vi.useFakeTimers();
+			try {
+				const onQueueOverflow = vi.fn();
+				const deps = createDeps({
+					onCueRun: vi.fn(() => new Promise(() => {})),
+					getSessionSettings: vi.fn(() => ({
+						...defaultSettings,
+						max_concurrent: 1,
+						queue_size: 1,
+					})),
+					onQueueOverflow,
+				});
+				const manager = createCueRunManager(deps);
+				manager.execute('session-1', 'p0', createEvent(), 'sub-0'); // running
+				manager.execute('session-1', 'p1', createEvent(), 'sub-1'); // queued
+				for (let i = 0; i < 1000; i++) {
+					manager.execute('session-1', 'p', createEvent(), 'storm');
+				}
+				// The engine coalesces the hook; the run manager must not lose drops.
+				expect(onQueueOverflow).toHaveBeenCalledTimes(1000);
+				const dropLines = () =>
+					(deps.onLog as ReturnType<typeof vi.fn>).mock.calls
+						.map((c) => String(c[1]))
+						.filter((m) => m.includes('dropping oldest event'));
+				expect(dropLines()).toHaveLength(1);
+				vi.advanceTimersByTime(5_000);
+				expect(dropLines()).toHaveLength(2);
+				expect(dropLines()[1]).toContain('(999 more in the last 5s)');
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
+		it('discardInMemory reports drops still inside a coalescing window', () => {
+			vi.useFakeTimers();
+			try {
+				const deps = createDeps({
+					onCueRun: vi.fn(() => new Promise(() => {})),
+					getSessionSettings: vi.fn(() => ({
+						...defaultSettings,
+						max_concurrent: 1,
+						queue_size: 1,
+					})),
+				});
+				const manager = createCueRunManager(deps);
+				manager.execute('session-1', 'p0', createEvent(), 'sub-0'); // running
+				manager.execute('session-1', 'p1', createEvent(), 'sub-1'); // queued
+				for (let i = 0; i < 10; i++) manager.execute('session-1', 'p', createEvent(), 'storm');
+				const dropLines = () =>
+					(deps.onLog as ReturnType<typeof vi.fn>).mock.calls
+						.map((c) => String(c[1]))
+						.filter((m) => m.includes('dropping oldest event'));
+				expect(dropLines()).toHaveLength(1);
+				// Drain ends with no time passing: the summary must not be lost.
+				manager.discardInMemory();
+				expect(dropLines()).toHaveLength(2);
+				expect(dropLines()[1]).toContain('(9 more in the last 5s)');
+				expect(vi.getTimerCount()).toBe(0);
+			} finally {
+				vi.useRealTimers();
+			}
 		});
 
 		it('does NOT invoke onQueueOverflow when capacity is available', () => {
@@ -1635,9 +1986,681 @@ describe('createCueRunManager', () => {
 			expect(() => manager.execute('session-1', 'p2', createEvent(), 'sub-incoming')).not.toThrow();
 			// Overflow fires for the INCOMING subscription, not a non-existent oldest.
 			expect(onQueueOverflow).toHaveBeenCalledWith(
-				expect.objectContaining({ subscriptionName: 'sub-incoming' })
+				expect.objectContaining({ subscriptionName: 'sub-incoming', outcome: 'incoming-rejected' })
 			);
 			expect(manager.getQueueStatus().size).toBe(0);
 		});
 	});
+
+	describe('drain gate', () => {
+		it.each([false, true])('coalesces changing queue counts (draining: %s)', (draining) => {
+			const sessionIds = ['session-1', 'session-2'];
+			const deps = createDeps({
+				getSessions: vi.fn(() => sessionIds.map((id) => ({ id, name: 'Same Name' }))),
+				onCueRun: vi.fn(() => new Promise(() => {})),
+				getSessionSettings: vi.fn(() => ({ ...defaultSettings, queue_size: 2_000 })),
+			});
+			const manager = createCueRunManager(deps);
+			manager.setDraining(draining);
+			for (const sessionId of sessionIds) {
+				if (!draining) manager.execute(sessionId, 'p', createEvent(), 'running');
+				for (let i = 0; i < 1_000; i++) manager.execute(sessionId, 'p', createEvent(), 'queued');
+				expect(manager.getQueueStatus().get(sessionId)).toBe(1_000);
+			}
+			const messageKind = draining ? 'Event deferred' : 'Event queued';
+			const lines = () =>
+				(deps.onLog as ReturnType<typeof vi.fn>).mock.calls
+					.map((call) => String(call[1]))
+					.filter((message) => message.includes(messageKind));
+			expect(lines()).toHaveLength(2);
+			vi.advanceTimersByTime(5_000);
+			expect(lines()).toHaveLength(4);
+			for (const summary of lines().slice(2)) {
+				expect(summary).toContain(draining ? '1000 in queue' : '1000/2000 in queue');
+				expect(summary).toContain('(999 more in the last 5s)');
+			}
+			manager.discardInMemory();
+		});
+
+		function persistenceSpy() {
+			return {
+				persist: vi.fn(),
+				remove: vi.fn(),
+				clearSession: vi.fn(),
+				persistedIds: vi.fn(() => new Set<string>()),
+				restoreAll: vi.fn(() => new Map()),
+			};
+		}
+
+		it('queues and persists instead of starting, past queue_size, and never drains', async () => {
+			const queuePersistence = persistenceSpy();
+			const onCueRun = vi.fn(async () => makeResult());
+			const deps = createDeps({
+				onCueRun,
+				queuePersistence,
+				getSessionSettings: vi.fn(() => ({ ...defaultSettings, queue_size: 1 })),
+			});
+			const manager = createCueRunManager(deps);
+			manager.setDraining(true);
+			for (let i = 0; i < 3; i++) manager.execute('session-1', 'p', createEvent(), `sub-${i}`);
+			await vi.advanceTimersByTimeAsync(0);
+
+			expect(onCueRun).not.toHaveBeenCalled();
+			expect(manager.getQueueStatus().get('session-1')).toBe(3);
+			expect(queuePersistence.persist).toHaveBeenCalledTimes(3);
+			expect(deps.onLog).not.toHaveBeenCalledWith(
+				'warn',
+				expect.stringContaining('Queue overflow'),
+				expect.anything()
+			);
+		});
+
+		it('defers even with queue_size 0', () => {
+			const deps = createDeps({
+				getSessionSettings: vi.fn(() => ({ ...defaultSettings, queue_size: 0 })),
+			});
+			const manager = createCueRunManager(deps);
+			manager.setDraining(true);
+			manager.execute('session-1', 'p', createEvent(), 'sub');
+			expect(manager.getQueueStatus().get('session-1')).toBe(1);
+		});
+
+		it('stamps every queued entry on persistQueueForRestart', () => {
+			const queuePersistence = persistenceSpy();
+			const manager = createCueRunManager(createDeps({ queuePersistence }));
+			manager.setDraining(true);
+			manager.execute('session-1', 'p', createEvent(), 'a');
+			manager.execute('session-1', 'p', createEvent(), 'b');
+			queuePersistence.persist.mockClear();
+
+			expect(manager.persistQueueForRestart(1234)).toBe(2);
+			const stamped = queuePersistence.persist.mock.calls.map((call) => call[2]);
+			expect(stamped.map((e) => [e.subscriptionName, e.drainedAt])).toEqual([
+				['a', 1234],
+				['b', 1234],
+			]);
+		});
+
+		it('discardInMemory forgets the queue without deleting persisted rows, and a later reset() leaves them too', () => {
+			const queuePersistence = persistenceSpy();
+			const manager = createCueRunManager(createDeps({ queuePersistence }));
+			manager.setDraining(true);
+			manager.execute('session-1', 'p', createEvent(), 'a');
+			manager.discardInMemory();
+			expect(manager.getQueueStatus().size).toBe(0);
+			expect(queuePersistence.remove).not.toHaveBeenCalled();
+			manager.reset();
+			expect(queuePersistence.remove).not.toHaveBeenCalled();
+		});
+
+		it('whenIdle resolves after the last active run finishes and its successors are queued', async () => {
+			let finish: () => void = () => {};
+			const onRunCompleted = vi.fn();
+			const manager = createCueRunManager(
+				createDeps({
+					onCueRun: vi.fn(
+						() =>
+							new Promise<CueRunResult>((resolve) => {
+								finish = () => resolve(makeResult());
+							})
+					),
+					onRunCompleted,
+				})
+			);
+			manager.execute('session-1', 'p', createEvent(), 'a');
+			let idle = false;
+			void manager.whenIdle().then(() => {
+				idle = true;
+			});
+			await vi.advanceTimersByTimeAsync(0);
+			expect(idle).toBe(false);
+			finish();
+			await vi.advanceTimersByTimeAsync(0);
+			expect(idle).toBe(true);
+			expect(onRunCompleted).toHaveBeenCalled();
+			await expect(manager.whenIdle()).resolves.toBeUndefined();
+		});
+
+		it('exemptFromQueueCap keeps a restored deferred entry past queue_size', () => {
+			const manager = createCueRunManager(
+				createDeps({
+					onCueRun: vi.fn(() => new Promise<CueRunResult>(() => {})),
+					getSessionSettings: vi.fn(() => ({ ...defaultSettings, queue_size: 1 })),
+				})
+			);
+			manager.execute('session-1', 'p', createEvent(), 'running');
+			for (let i = 0; i < 3; i++) {
+				manager.execute(
+					'session-1',
+					'p',
+					createEvent(),
+					`deferred-${i}`,
+					undefined,
+					1,
+					undefined,
+					undefined,
+					undefined,
+					Date.now(),
+					undefined,
+					undefined,
+					undefined,
+					undefined,
+					undefined,
+					undefined,
+					true
+				);
+			}
+			expect(manager.getQueueStatus().get('session-1')).toBe(3);
+		});
+	});
+
+	describe('cancelling a launch that has not spawned yet', () => {
+		/** onCueRun that awaits `gate` (an executor load, an SSH probe) and then
+		 *  honors the signal the way the real executors do before spawning. */
+		function gatedLaunch() {
+			const spawned: string[] = [];
+			const signals: Array<AbortSignal | undefined> = [];
+			const gates: Array<() => void> = [];
+			const onCueRun = vi.fn(async (request: Parameters<CueRunManagerDeps['onCueRun']>[0]) => {
+				signals.push(request.signal);
+				await new Promise<void>((resolve) => gates.push(resolve));
+				if (request.signal?.aborted) {
+					return makeResult({
+						runId: request.runId,
+						subscriptionName: request.subscriptionName,
+						status: 'stopped',
+						stdout: '',
+						exitCode: null,
+					});
+				}
+				spawned.push(request.subscriptionName);
+				return makeResult({ runId: request.runId, subscriptionName: request.subscriptionName });
+			});
+			const openGate = async () => {
+				gates.shift()!();
+				await vi.advanceTimersByTimeAsync(0);
+			};
+			return { onCueRun, spawned, signals, openGate };
+		}
+
+		it('hands every launch the run signal and aborts it on stop', async () => {
+			const launch = gatedLaunch();
+			const deps = createDeps({ onCueRun: launch.onCueRun });
+			const manager = createCueRunManager(deps);
+			manager.execute('session-1', 'prompt', createEvent(), 'test-sub');
+			expect(launch.signals[0]?.aborted).toBe(false);
+
+			manager.stopRun('run-1');
+			expect(launch.signals[0]?.aborted).toBe(true);
+			expect(manager.getUnsettledStoppedRunCount()).toBe(1);
+
+			await launch.openGate();
+			expect(launch.spawned).toEqual([]);
+			expect(manager.getUnsettledStoppedRunCount()).toBe(0);
+			// The row ends stopped (never the launch's own failed or completed),
+			// and the run does not chain.
+			expect(safeUpdateCueEventStatus).toHaveBeenLastCalledWith(
+				'run-1',
+				'stopped',
+				undefined,
+				expect.anything()
+			);
+			expect(deps.onRunCompleted).not.toHaveBeenCalled();
+			const finished = (deps.onLog as ReturnType<typeof vi.fn>).mock.calls
+				.map((call) => call[2] as { type?: string; status?: string } | undefined)
+				.filter((data) => data?.type === 'runFinished');
+			expect(finished.map((data) => data!.status)).toEqual(['stopped']);
+		});
+
+		it('a stop while the main phase is finishing never launches the output prompt', async () => {
+			let finishMain!: (result: CueRunResult) => void;
+			const onCueRun = vi.fn(
+				() =>
+					new Promise<CueRunResult>((resolve) => {
+						finishMain = resolve;
+					})
+			);
+			const manager = createCueRunManager(createDeps({ onCueRun }));
+			manager.execute('session-1', 'prompt', createEvent(), 'test-sub', 'output prompt');
+
+			manager.stopRun('run-1');
+			// The main process had already finished when the stop came in, so
+			// its launch answers completed anyway.
+			finishMain(makeResult({ runId: 'run-1', status: 'completed' }));
+			await vi.advanceTimersByTimeAsync(0);
+			expect(onCueRun).toHaveBeenCalledTimes(1);
+			expect(manager.getUnsettledStoppedRunCount()).toBe(0);
+		});
+
+		it('a stop during the output phase cancels that launch too', async () => {
+			const launch = gatedLaunch();
+			const deps = createDeps({ onCueRun: launch.onCueRun });
+			const manager = createCueRunManager(deps);
+			manager.execute('session-1', 'prompt', createEvent(), 'test-sub', 'output prompt');
+			await launch.openGate(); // main phase completes
+			expect(launch.onCueRun).toHaveBeenCalledTimes(2);
+			expect(launch.signals[1]?.aborted).toBe(false);
+
+			manager.stopRun('run-1');
+			expect(launch.signals[1]?.aborted).toBe(true);
+			await launch.openGate();
+			expect(launch.spawned).toEqual(['test-sub']);
+			expect(manager.getUnsettledStoppedRunCount()).toBe(0);
+			expect(updateCueEventStatus).toHaveBeenCalledWith(
+				'run-2',
+				'stopped',
+				undefined,
+				expect.anything()
+			);
+		});
+
+		it('stopAll and reset cancel pending launches as well', async () => {
+			const launch = gatedLaunch();
+			const manager = createCueRunManager(
+				createDeps({
+					onCueRun: launch.onCueRun,
+					getSessionSettings: vi.fn(() => ({ ...defaultSettings, max_concurrent: 2 })),
+				})
+			);
+			manager.execute('session-1', 'a', createEvent(), 'a');
+			manager.execute('session-1', 'b', createEvent(), 'b');
+			manager.stopAll();
+			manager.execute('session-1', 'c', createEvent(), 'c');
+			manager.reset();
+			expect(launch.signals.map((signal) => signal?.aborted)).toEqual([true, true, true]);
+			expect(manager.getUnsettledStoppedRunCount()).toBe(3);
+			await launch.openGate();
+			await launch.openGate();
+			await launch.openGate();
+			expect(launch.spawned).toEqual([]);
+			expect(manager.getUnsettledStoppedRunCount()).toBe(0);
+		});
+
+		it('whenIdle does not wait for a stopped launch', async () => {
+			const launch = gatedLaunch();
+			const manager = createCueRunManager(createDeps({ onCueRun: launch.onCueRun }));
+			manager.execute('session-1', 'prompt', createEvent(), 'test-sub');
+			manager.stopRun('run-1');
+			await expect(manager.whenIdle()).resolves.toBeUndefined();
+			await launch.openGate();
+		});
+	});
+});
+
+describe('durable plugin admission and revocation', () => {
+	afterEach(() => configurePluginCueHost(undefined));
+	function harness(persisted = true) {
+		let allowed = true;
+		configurePluginCueHost({
+			register: () => () => {},
+			authorize: () => allowed,
+			prepare: async () => allowed,
+		});
+		const queue = {
+			persist: vi.fn(() => persisted),
+			remove: vi.fn(),
+			clearSession: vi.fn(),
+			clearAll: vi.fn(),
+			beginRestoreEpoch: () => {},
+			persistedIds: () => new Set<string>(),
+			restoreAll: () => new Map(),
+		} satisfies CueQueuePersistence;
+		const completion = Promise.withResolvers<CueRunResult>();
+		const deps = createDeps({ queuePersistence: queue, onCueRun: vi.fn(() => completion.promise) });
+		const manager = createCueRunManager(deps);
+		const mail = createEvent({ type: 'plugin.event' });
+		return {
+			queue,
+			completion,
+			deps,
+			manager,
+			mail,
+			revoke: () => {
+				allowed = false;
+			},
+		};
+	}
+	it('settles stopped-run bookkeeping when stopped during final fresh verification', async () => {
+		const h = harness();
+		let calls = 0;
+		const finalScan = Promise.withResolvers<boolean>();
+		configurePluginCueHost({
+			register: () => () => {},
+			authorize: () => true,
+			prepare: async () => (++calls === 4 ? finalScan.promise : true),
+		});
+		h.manager.execute('session-1', 'mail', h.mail, 'mail-sub');
+		await vi.waitFor(() => expect(h.deps.onCueRun).toHaveBeenCalledTimes(1));
+		h.completion.resolve(makeResult());
+		await vi.waitFor(() => expect(calls).toBe(4));
+		let idle = false;
+		void h.manager.whenIdle().then(() => {
+			idle = true;
+		});
+		await Promise.resolve();
+		expect(idle).toBe(false);
+		h.manager.stopRun(h.manager.getActiveRuns()[0].runId);
+		expect(h.manager.getUnsettledStoppedRunCount()).toBe(1);
+		finalScan.resolve(true);
+		await vi.waitFor(() => expect(h.manager.getUnsettledStoppedRunCount()).toBe(0));
+		expect(h.deps.onRunCompleted).not.toHaveBeenCalled();
+	});
+	it('keeps a mixed startup and durable queue paused until the refreshed owner is ready', async () => {
+		const h = harness();
+		let ready = false;
+		h.deps.canDrainSession = () => ready;
+		h.manager.setDraining(true);
+		h.manager.execute('session-1', 'durable', h.mail, 'mail-sub');
+		h.manager.execute('session-1', 'startup', createEvent({ type: 'app.startup' }), 'startup-sub');
+		h.manager.setDraining(false);
+		try {
+			h.manager.retainQueue('session-1', () => null);
+			await Promise.resolve();
+			expect(h.deps.onCueRun).not.toHaveBeenCalled();
+			expect(h.manager.getQueueStatus().get('session-1')).toBe(2);
+			expect(h.queue.remove).not.toHaveBeenCalled();
+			ready = true;
+			h.manager.retainQueue('session-1', () => null);
+			await vi.waitFor(() => expect(h.deps.onCueRun).toHaveBeenCalledTimes(1));
+			h.completion.resolve(makeResult());
+			await vi.waitFor(() => expect(h.manager.getQueueStatus().get('session-1') ?? 0).toBe(0));
+			expect(h.deps.onCueRun).toHaveBeenCalledTimes(2);
+		} finally {
+			h.manager.discardInMemory();
+			h.completion.resolve(makeResult());
+		}
+	});
+	it('persists an immediately admitted event until its terminal result', async () => {
+		const h = harness();
+		expect(h.manager.execute('session-1', 'mail', h.mail, 'mail-sub')).toBe(true);
+		expect(h.queue.persist).toHaveBeenCalledTimes(1);
+		await vi.waitFor(() => expect(h.deps.onCueRun).toHaveBeenCalledTimes(1));
+		expect(h.queue.remove).not.toHaveBeenCalled();
+		h.completion.resolve(makeResult());
+		await vi.waitFor(() => expect(h.queue.remove).toHaveBeenCalledTimes(1));
+	});
+	it.each([true, false])(
+		'drains an old durable event only with live authority=%s',
+		async (allowed) => {
+			const h = harness();
+			h.manager.execute('session-1', 'first', createEvent(), 'first-sub');
+			h.manager.execute('session-1', 'durable', h.mail, 'mail-sub');
+			const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 86_400_000);
+			try {
+				if (!allowed) h.revoke();
+				h.completion.resolve(makeResult());
+				await vi.waitFor(() => expect(h.manager.getQueueStatus().get('session-1') ?? 0).toBe(0));
+				expect(h.deps.onCueRun).toHaveBeenCalledTimes(allowed ? 2 : 1);
+			} finally {
+				now.mockRestore();
+				h.manager.discardInMemory();
+			}
+		}
+	);
+
+	it.each(['incoming', 'queued'] as const)(
+		'reports refused queue overflow when the %s event is durable',
+		(durable) => {
+			const h = harness();
+			h.deps.getSessionSettings = vi.fn(() => ({
+				...defaultSettings,
+				max_concurrent: 1,
+				queue_size: 1,
+			}));
+			h.deps.onQueueOverflow = vi.fn();
+			h.manager.execute('session-1', 'first', createEvent(), 'first-sub');
+			expect(
+				h.manager.execute(
+					'session-1',
+					'queued',
+					durable === 'queued' ? h.mail : createEvent(),
+					'queued-sub'
+				)
+			).toBe(true);
+			const writesBefore = h.queue.persist.mock.calls.length;
+			expect(
+				h.manager.execute(
+					'session-1',
+					'incoming',
+					durable === 'incoming' ? h.mail : createEvent(),
+					'incoming-sub',
+					undefined,
+					undefined,
+					undefined,
+					undefined,
+					undefined,
+					123
+				)
+			).toBe(false);
+			expect(h.deps.onQueueOverflow).toHaveBeenCalledWith({
+				sessionId: 'session-1',
+				sessionName: 'Test Session',
+				subscriptionName: 'incoming-sub',
+				queuedAt: 123,
+				outcome: 'incoming-rejected',
+			});
+			expect(h.deps.onLog).toHaveBeenCalledWith(
+				'cue',
+				expect.stringMatching(/Queue full.*dropping incoming event/)
+			);
+			expect(h.queue.persist).toHaveBeenCalledTimes(writesBefore);
+			expect(h.queue.remove).not.toHaveBeenCalled();
+			expect(h.manager.getQueueStatus().get('session-1')).toBe(1);
+			h.manager.discardInMemory();
+		}
+	);
+	it('rejects a failed durable write before starting work', () => {
+		const h = harness(false);
+		expect(h.manager.execute('session-1', 'mail', h.mail, 'mail-sub')).toBe(false);
+		expect(h.deps.onCueRun).not.toHaveBeenCalled();
+		expect(h.manager.getActiveRunMap().size).toBe(0);
+	});
+	it('does not consume a queued revoked event or wedge the concurrency slot', async () => {
+		const h = harness();
+		h.manager.execute('session-1', 'ordinary', createEvent(), 'ordinary-sub');
+		expect(h.manager.execute('session-1', 'mail', h.mail, 'mail-sub')).toBe(true);
+		h.revoke();
+		h.completion.resolve(makeResult());
+		await vi.waitFor(() => expect(h.queue.remove).toHaveBeenCalledTimes(1));
+		expect(h.deps.onCueRun).toHaveBeenCalledTimes(1);
+		expect(h.manager.getQueueStatus().get('session-1') ?? 0).toBe(0);
+	});
+
+	it.each(['before', 'main', 'output'] as const)(
+		'stops revoked authority at the %s boundary without CLI or completion propagation',
+		async (phase) => {
+			mockRunMaestroCliSend.mockClear();
+			const h = harness();
+			const output = Promise.withResolvers<CueRunResult>();
+			if (phase === 'before') h.deps.onRunStarted = () => h.revoke();
+			if (phase === 'output')
+				vi.mocked(h.deps.onCueRun)
+					.mockImplementationOnce(() => h.completion.promise)
+					.mockImplementationOnce(() => output.promise);
+			h.manager.execute(
+				'session-1',
+				'mail',
+				h.mail,
+				'mail-sub',
+				phase === 'output' ? 'Summarize output' : undefined,
+				0,
+				{ target: 'agent-target' }
+			);
+			if (phase === 'output') {
+				h.completion.resolve(makeResult({ stdout: 'synthetic private main output' }));
+				await vi.waitFor(() => expect(h.deps.onCueRun).toHaveBeenCalledTimes(2));
+				h.revoke();
+				output.resolve(
+					makeResult({
+						stdout: 'synthetic private output summary',
+						stderr: 'synthetic private output diagnostic',
+					})
+				);
+			} else {
+				h.revoke();
+				h.completion.resolve(makeResult({ stdout: 'synthetic private main output' }));
+			}
+			await vi.waitFor(() => expect(h.deps.onRunStopped).toHaveBeenCalledTimes(1));
+			expect(h.deps.onRunCompleted).not.toHaveBeenCalled();
+			expect(mockRunMaestroCliSend).not.toHaveBeenCalled();
+			expect(JSON.stringify(vi.mocked(updateCueEventStatus).mock.calls)).not.toContain(
+				'synthetic private output'
+			);
+			expect(h.deps.onRunStopped).toHaveBeenCalledWith(
+				expect.objectContaining({ status: 'stopped', stdout: '' })
+			);
+			expect(
+				vi.mocked(updateCueEventStatus).mock.calls.some(([, status]) => status === 'stopped')
+			).toBe(true);
+			expect(h.manager.getActiveRunCount('session-1')).toBe(0);
+		}
+	);
+	it.each([false, true])(
+		'keeps a queued durable row when clearQueue preservesStartup=%s',
+		(preserveStartup) => {
+			const h = harness();
+			h.manager.execute('session-1', 'ordinary', createEvent(), 'ordinary-sub');
+			h.manager.execute('session-1', 'mail', h.mail, 'mail-sub');
+			h.manager.clearQueue('session-1', preserveStartup);
+			expect(h.queue.remove).not.toHaveBeenCalled();
+			expect(h.manager.getQueueStatus().size).toBe(0);
+			h.manager.discardInMemory();
+		}
+	);
+	it.each(['cli-await', 'cli-reject', 'release-callback', 'drain-callback'] as const)(
+		'rechecks authority before the first terminal write after %s',
+		async (phase) => {
+			vi.mocked(updateCueEventStatus).mockClear();
+			const h = harness();
+			if (phase.startsWith('cli'))
+				mockRunMaestroCliSend.mockImplementationOnce(async () => {
+					h.revoke();
+					if (phase === 'cli-reject') throw Error('private CLI diagnostic');
+					return { ok: true, exitCode: 0, stdout: '{}', stderr: '', resolvedTarget: 'target' };
+				});
+			if (phase === 'release-callback') h.deps.onAllowSleep = () => h.revoke();
+			if (phase === 'drain-callback')
+				vi.mocked(h.deps.onCueRun)
+					.mockImplementationOnce(() => h.completion.promise)
+					.mockImplementationOnce(async () => {
+						h.revoke();
+						return makeResult();
+					});
+			h.manager.execute(
+				'session-1',
+				'mail',
+				h.mail,
+				'mail-sub',
+				undefined,
+				0,
+				phase.startsWith('cli') ? { target: 'target' } : undefined
+			);
+			const runId = h.manager.getActiveRuns()[0].runId;
+			if (phase === 'drain-callback')
+				h.manager.execute('session-1', 'ordinary', createEvent(), 'ordinary-sub');
+			h.completion.resolve(makeResult({ stdout: 'private terminal payload' }));
+			await vi.waitFor(() => expect(h.deps.onRunStopped).toHaveBeenCalledTimes(1));
+			const terminal = vi.mocked(updateCueEventStatus).mock.calls.filter(([id]) => id === runId);
+			expect(terminal[0]).toEqual([
+				runId,
+				'stopped',
+				undefined,
+				expect.objectContaining({ fullOutput: null, outputExcerpt: null, errorMessage: null }),
+			]);
+			expect(JSON.stringify(terminal)).not.toContain('private terminal payload');
+			const finished = vi
+				.mocked(h.deps.onLog)
+				.mock.calls.find(
+					([, , data]) =>
+						(data as { type?: string; runId?: string })?.type === 'runFinished' &&
+						(data as { runId?: string }).runId === runId
+				);
+			expect(finished?.[2]).toMatchObject({ status: 'stopped' });
+			expect(JSON.stringify(vi.mocked(h.deps.onLog).mock.calls)).not.toContain(
+				'private CLI diagnostic'
+			);
+		}
+	);
+
+	it('discards private late results after the active run was forgotten and authority revoked', async () => {
+		const h = harness();
+		h.manager.execute('session-1', 'mail', h.mail, 'mail-sub');
+		h.manager.discardInMemory();
+		h.revoke();
+		h.completion.resolve(
+			makeResult({ stdout: 'private late discarded result', stderr: 'private late diagnostic' })
+		);
+		await vi.waitFor(() => expect(h.queue.remove).toHaveBeenCalledTimes(1));
+		expect(h.deps.onRunCompleted).not.toHaveBeenCalled();
+		expect(JSON.stringify(vi.mocked(safeUpdateCueEventStatus).mock.calls)).not.toContain(
+			'private late'
+		);
+		expect(safeUpdateCueEventStatus).toHaveBeenCalledWith(
+			expect.any(String),
+			'stopped',
+			undefined,
+			expect.objectContaining({ outputExcerpt: null, fullOutput: null, errorMessage: null })
+		);
+	});
+	it('refuses a plugin event when durable persistence is absent', () => {
+		const h = harness();
+		const manager = createCueRunManager(createDeps());
+		expect(manager.execute('session-1', 'mail', h.mail, 'mail-sub')).toBe(false);
+	});
+});
+
+describe('plugin output-prompt boundary', () => {
+	afterEach(() => configurePluginCueHost(undefined));
+	it.each([false, true])(
+		'preserves metadata and rechecks output delivery after revoke=%s',
+		async (revoke) => {
+			let allowed = true;
+			configurePluginCueHost({
+				register: () => () => {},
+				authorize: () => allowed,
+				prepare: async () => allowed,
+			});
+			const event = createEvent({
+				type: 'plugin.event',
+				payload: {
+					reference: 'r',
+					accountId: 'a',
+					folder: 'INBOX',
+					uidValidity: '7',
+					uid: '2',
+					receivedAt: 1,
+					sizeBytes: 42,
+				},
+			});
+			const done = Promise.withResolvers<CueRunResult>();
+			const queue = {
+				persist: vi.fn(() => true),
+				remove: vi.fn(),
+				clearSession: vi.fn(),
+				clearAll: vi.fn(),
+				beginRestoreEpoch: () => {},
+				persistedIds: () => new Set<string>(),
+				restoreAll: () => new Map(),
+			} satisfies CueQueuePersistence;
+			const onCueRun = vi
+				.fn()
+				.mockImplementationOnce(() => done.promise)
+				.mockResolvedValue(makeResult());
+			const manager = createCueRunManager(createDeps({ queuePersistence: queue, onCueRun }));
+			expect(manager.execute('session-1', 'metadata', event, 'mail-sub', 'Summarize output')).toBe(
+				true
+			);
+			await vi.waitFor(() => expect(onCueRun).toHaveBeenCalledTimes(1));
+			allowed = !revoke;
+			done.resolve(makeResult({ stdout: 'synthetic private agent output' }));
+			await vi.waitFor(() => expect(queue.remove).toHaveBeenCalledTimes(1));
+			expect(onCueRun).toHaveBeenCalledTimes(revoke ? 1 : 2);
+			if (!revoke) {
+				const outputEvent = onCueRun.mock.calls[1][0].event;
+				expect(outputEvent).toBe(event);
+				expect(Object.keys(outputEvent.payload)).toHaveLength(7);
+				expect(JSON.stringify(outputEvent)).not.toContain('synthetic private agent output');
+			}
+		}
+	);
 });

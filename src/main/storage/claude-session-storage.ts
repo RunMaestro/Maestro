@@ -1,3 +1,4 @@
+import { parseNativeLines } from '../../shared/maestro-lib/translation/native-records';
 /**
  * Claude Code Session Storage Implementation
  *
@@ -12,19 +13,28 @@
  */
 
 import path from 'path';
+import { isMainThread } from 'node:worker_threads';
 import os from 'os';
 import fs from 'fs/promises';
-import Store from 'electron-store';
+import type Store from 'electron-store';
 import { logger } from '../utils/logger';
 import { captureException } from '../utils/sentry';
 import { isExpectedSessionReadError } from '../utils/session-read-errors';
-import { CLAUDE_SESSION_PARSE_LIMITS } from '../constants';
-import { computeClaudeUsageCost } from '../utils/pricing';
-import { claudeModelUsage } from '../../shared/modelUsage';
-import { encodeClaudeProjectPath } from '../utils/statsCache';
-import { readFileRemote, listDirWithStatsRemote } from '../utils/remote-fs';
+import { encodeClaudeProjectPath } from '../../shared/pathUtils';
+import {
+	readFileRemote,
+	listDirWithStatsRemote,
+	writeFileRemote,
+	renameRemote,
+} from '../utils/remote-fs';
+import { removeClaudeMessagePair } from './claude-message-pair';
 import { mapWithConcurrency, REMOTE_SESSION_READ_CONCURRENCY } from '../utils/concurrency';
 import { getSessionInfoCache, fileFingerprint, type SessionFileRef } from './session-info-cache';
+import { runTranscriptParse } from '../transcript-parse/transcript-parse-pool';
+import {
+	extractClaudeTextFromContent,
+	parseClaudeSessionInfo,
+} from '../transcript-parse/transcript-parse-tasks';
 import type {
 	AgentSessionInfo,
 	PaginatedSessionsResult,
@@ -34,14 +44,18 @@ import type {
 	AgentSessionOrigin,
 	SessionOriginInfo,
 	SessionMessage,
+	DeleteMessagePairResult,
 } from '../agents';
+import { MESSAGE_NOT_IN_TRANSCRIPT } from '../agents/session-storage';
+import type { SessionListObserver } from '../agents/session-storage';
 import type { ToolType, SshRemoteConfig } from '../../shared/types';
 import type {
 	ClaudeSessionOrigin,
 	ClaudeSessionOriginInfo,
 	ClaudeSessionOriginsData,
 } from '../stores/types';
-import { BaseSessionStorage } from './base-session-storage';
+import { BaseSessionStorage, MessagePageCollector } from './base-session-storage';
+import { forEachLocalTranscriptLine, readRemoteTranscript } from './transcript-read';
 import { setClaudeSessionOrigin } from './claude-session-origins';
 import type { SearchableMessage } from './base-session-storage';
 export type { ClaudeSessionOriginsData } from '../stores/types';
@@ -80,130 +94,100 @@ function stripImagePlaceholderLines(text: string): string {
 }
 
 /**
- * Extract semantic text from message content.
- * Skips images, tool_use, and tool_result - only returns actual text content.
+ * One transcript line as a displayable message, or null when the line is not a
+ * user/assistant turn, has nothing to show, or is malformed.
  */
-function extractTextFromContent(content: unknown): string {
-	if (typeof content === 'string') {
-		return content;
+function parseClaudeTranscriptMessage(line: string): SessionMessage | null {
+	try {
+		return claudeTranscriptEntryToMessage(JSON.parse(line));
+	} catch {
+		// Skip malformed lines: invalid JSON, or valid JSON whose shape breaks
+		// the conversion (a null content block). One damaged record must not
+		// fail the whole read and lock the user out of the conversation.
+		return null;
 	}
-	if (Array.isArray(content)) {
-		const textParts = content
-			.filter((part: { type?: string }) => part.type === 'text')
-			.map((part: { type?: string; text?: string }) => part.text || '')
-			.filter((text: string) => text.trim());
-		return textParts.join(' ');
+}
+
+function claudeTranscriptEntryToMessage(
+	entry: ReturnType<typeof JSON.parse>
+): SessionMessage | null {
+	if (entry?.type !== 'user' && entry?.type !== 'assistant') return null;
+
+	let msgContent = '';
+	let toolUse = undefined;
+	let images: string[] | undefined;
+
+	if (entry.message?.content) {
+		if (typeof entry.message.content === 'string') {
+			msgContent = entry.message.content;
+		} else if (Array.isArray(entry.message.content)) {
+			const textBlocks = entry.message.content.filter((b: { type?: string }) => b.type === 'text');
+			const toolBlocks = entry.message.content.filter(
+				(b: { type?: string }) => b.type === 'tool_use'
+			);
+			const imageBlocks = entry.message.content.filter(
+				(b: { type?: string }) => b.type === 'image'
+			);
+
+			// Reconstruct base64 data URLs from image content blocks so a
+			// resumed tab re-renders the original images instead of falling
+			// back to the harness's synthetic `[Image: ...]` placeholder text.
+			if (imageBlocks.length > 0) {
+				const urls = imageBlocks
+					.map((b: { source?: { type?: string; media_type?: string; data?: string } }) => {
+						const src = b.source;
+						if (src?.type === 'base64' && src.media_type && src.data) {
+							return `data:${src.media_type};base64,${src.data}`;
+						}
+						return null;
+					})
+					.filter((url: string | null): url is string => url !== null);
+				if (urls.length > 0) {
+					images = urls;
+				}
+			}
+
+			// Always drop the synthetic `[Image: ... Multiply coordinates by
+			// ...]` placeholder lines. They are redundant either way: when the
+			// image is in this same message we render the recovered image, and
+			// when the placeholder arrives as its own follow-up message it is a
+			// text echo of an image already shown in a prior message. Filtering
+			// line-by-line lets a placeholder-only message collapse to empty so
+			// it is dropped entirely below.
+			msgContent = stripImagePlaceholderLines(
+				textBlocks.map((b: { text?: string }) => b.text || '').join('\n')
+			);
+			if (toolBlocks.length > 0) {
+				toolUse = toolBlocks;
+			}
+		}
 	}
-	return '';
+
+	if (!(msgContent && msgContent.trim()) && !toolUse && !images) return null;
+	return {
+		type: entry.type,
+		role: entry.message?.role,
+		content: msgContent,
+		timestamp: entry.timestamp,
+		uuid: entry.uuid,
+		toolUse,
+		...(images && { images }),
+	};
 }
 
 /**
- * Parse session content and extract metadata
+ * Parse session content and extract metadata. Used for content already in hand
+ * (an SSH read); a LOCAL file goes through the worker pool in `parseSessionFile`.
  */
 function parseSessionContent(
 	content: string,
 	sessionId: string,
 	projectPath: string,
-	stats: { size: number; mtimeMs: number }
+	stats: { size: number; mtimeMs: number },
+	subagentContents: readonly string[] = []
 ): AgentSessionInfo | null {
 	try {
-		const lines = content.split('\n').filter((l) => l.trim());
-
-		let firstAssistantMessage = '';
-		let firstUserMessage = '';
-		let timestamp = new Date(stats.mtimeMs).toISOString();
-
-		// Fast regex-based extraction for message counts
-		const userMessageCount = (content.match(/"type"\s*:\s*"user"/g) || []).length;
-		const assistantMessageCount = (content.match(/"type"\s*:\s*"assistant"/g) || []).length;
-		const messageCount = userMessageCount + assistantMessageCount;
-
-		// Extract first meaningful message content
-		// Prefer first assistant response as preview (more meaningful than system context)
-		// Fall back to first user message if no assistant response exists
-		for (
-			let i = 0;
-			i < Math.min(lines.length, CLAUDE_SESSION_PARSE_LIMITS.FIRST_MESSAGE_SCAN_LINES);
-			i++
-		) {
-			try {
-				const entry = JSON.parse(lines[i]);
-				// Capture first user message as fallback
-				if (!firstUserMessage && entry.type === 'user' && entry.message?.content) {
-					const textContent = extractTextFromContent(entry.message.content);
-					if (textContent.trim()) {
-						firstUserMessage = textContent;
-						timestamp = entry.timestamp || timestamp;
-					}
-				}
-				// Capture first assistant message as preferred preview
-				if (!firstAssistantMessage && entry.type === 'assistant' && entry.message?.content) {
-					const textContent = extractTextFromContent(entry.message.content);
-					if (textContent.trim()) {
-						firstAssistantMessage = textContent;
-						// Once we have assistant message, we can stop scanning
-						break;
-					}
-				}
-			} catch {
-				// Skip malformed lines
-			}
-		}
-
-		// Use assistant response as preview if available, otherwise fall back to user message
-		const previewMessage = firstAssistantMessage || firstUserMessage;
-
-		// Per-model token + cost extraction (a session may mix models).
-		const {
-			inputTokens: totalInputTokens,
-			outputTokens: totalOutputTokens,
-			cacheReadTokens: totalCacheReadTokens,
-			cacheCreationTokens: totalCacheCreationTokens,
-			costUsd,
-			byModel,
-		} = computeClaudeUsageCost(content);
-
-		// Extract last timestamp for duration
-		let lastTimestamp = timestamp;
-		for (
-			let i = lines.length - 1;
-			i >= Math.max(0, lines.length - CLAUDE_SESSION_PARSE_LIMITS.LAST_TIMESTAMP_SCAN_LINES);
-			i--
-		) {
-			try {
-				const entry = JSON.parse(lines[i]);
-				if (entry.timestamp) {
-					lastTimestamp = entry.timestamp;
-					break;
-				}
-			} catch {
-				// Skip malformed lines
-			}
-		}
-
-		const startTime = new Date(timestamp).getTime();
-		const endTime = new Date(lastTimestamp).getTime();
-		const durationSeconds = Math.max(0, Math.floor((endTime - startTime) / 1000));
-
-		return {
-			sessionId,
-			projectPath,
-			timestamp,
-			modifiedAt: new Date(stats.mtimeMs).toISOString(),
-			firstMessage: previewMessage.slice(
-				0,
-				CLAUDE_SESSION_PARSE_LIMITS.FIRST_MESSAGE_PREVIEW_LENGTH
-			),
-			messageCount,
-			sizeBytes: stats.size,
-			costUsd,
-			inputTokens: totalInputTokens,
-			outputTokens: totalOutputTokens,
-			cacheReadTokens: totalCacheReadTokens,
-			cacheCreationTokens: totalCacheCreationTokens,
-			byModel: claudeModelUsage(byModel),
-			durationSeconds,
-		};
+		return parseClaudeSessionInfo(content, sessionId, projectPath, stats, subagentContents);
 	} catch (error) {
 		logger.error(`Error parsing session content for session: ${sessionId}`, LOG_CONTEXT, error);
 		captureException(error, { operation: 'claudeStorage:parseSession', sessionId });
@@ -218,7 +202,9 @@ async function parseSessionFile(
 	filePath: string,
 	sessionId: string,
 	projectPath: string,
-	stats: { size: number; mtimeMs: number }
+	stats: { size: number; mtimeMs: number },
+	/** Called when the file is there but could not be read (never for an oversized one). */
+	onUnreadable?: () => void
 ): Promise<AgentSessionInfo | null> {
 	try {
 		if (stats.size > MAX_SESSION_FILE_SIZE) {
@@ -228,9 +214,19 @@ async function parseSessionFile(
 			return null;
 		}
 
-		const content = await fs.readFile(filePath, 'utf-8');
-		return parseSessionContent(content, sessionId, projectPath, stats);
+		// Read and parsed on the worker pool: a transcript can run to hundreds of
+		// MB, and parsing it here would block the main thread.
+		return await runTranscriptParse({
+			kind: 'claude-session-info',
+			filePath,
+			sessionId,
+			projectPath,
+			sizeBytes: stats.size,
+			mtimeMs: stats.mtimeMs,
+		});
 	} catch (error) {
+		// Left out of every total from here on: say so, unless the file is simply gone.
+		if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') onUnreadable?.();
 		if (error instanceof RangeError) {
 			logger.warn('Session file too large to parse', LOG_CONTEXT, { filePath });
 			return null;
@@ -287,20 +283,34 @@ async function parseSessionFileRemote(
  * Provides access to Claude Code's local session storage at ~/.claude/projects/
  * Supports both local filesystem access and remote access via SSH.
  */
+/**
+ * Every Claude account tree on this machine, for a session that is not in the
+ * agent's own account.
+ *
+ * Loaded on demand: the lookup reads Maestro's stores, which load `electron`,
+ * and Pianola's memory worker loads this module in a worker thread, where
+ * `electron` does not exist. The worker reads the agent's own tree only.
+ */
+async function otherClaudeAccountDirs(): Promise<string[]> {
+	if (!isMainThread) return [];
+	const { getProviderAccountDirs } = await import('../agents/provider-account-dirs');
+	return getProviderAccountDirs('claude-code');
+}
+
 export class ClaudeSessionStorage extends BaseSessionStorage {
 	readonly agentId: ToolType = 'claude-code';
 
 	private originsStore: Store<ClaudeSessionOriginsData>;
 
-	constructor(originsStore?: Store<ClaudeSessionOriginsData>) {
+	/**
+	 * `originsStore` is required, never built here: constructing an
+	 * `electron-store` needs `electron`, and Pianola's memory worker loads this
+	 * class in a worker thread, where `electron` does not exist. Main builds the
+	 * store (`initializeSessionStorages`); the worker passes a read-only stand-in.
+	 */
+	constructor(originsStore: Store<ClaudeSessionOriginsData>) {
 		super();
-		// Use provided store or create a new one
-		this.originsStore =
-			originsStore ||
-			new Store<ClaudeSessionOriginsData>({
-				name: 'claude-session-origins',
-				defaults: { origins: {} },
-			});
+		this.originsStore = originsStore;
 	}
 
 	/**
@@ -316,11 +326,52 @@ export class ClaudeSessionStorage extends BaseSessionStorage {
 	}
 
 	/**
+	 * The local transcript of `sessionId`, in whichever account it was written.
+	 *
+	 * Session ids are UUIDs, so one names one file across every account dir.
+	 * The default account is tried first (the common case, and the only one when
+	 * accounts share a pool through a symlinked `projects/`); the other account
+	 * dirs are only scanned when it is not there. Without this, a tab whose agent
+	 * runs under a different `CLAUDE_CONFIG_DIR` could not be opened, resumed into
+	 * view, or edited from Maestro. Falls back to the default path so a missing
+	 * file still fails with the usual read error.
+	 */
+	private async locateLocalSessionFile(
+		projectPath: string,
+		sessionId: string,
+		ownerAccountDir?: string
+	): Promise<string> {
+		// An agent's own account is the first place to look: the same session ID
+		// can sit in two account trees when a transcript was copied between them.
+		const defaultFile = path.join(
+			this.getEncodedProjectDir(projectPath, ownerAccountDir),
+			`${sessionId}.jsonl`
+		);
+		const exists = async (file: string): Promise<boolean> => {
+			try {
+				await fs.access(file);
+				return true;
+			} catch {
+				return false;
+			}
+		};
+		if (await exists(defaultFile)) return defaultFile;
+		for (const accountDir of await otherClaudeAccountDirs()) {
+			const candidate = path.join(
+				this.getEncodedProjectDir(projectPath, accountDir),
+				`${sessionId}.jsonl`
+			);
+			if (candidate !== defaultFile && (await exists(candidate))) return candidate;
+		}
+		return defaultFile;
+	}
+
+	/**
 	 * Get the Claude projects directory path (remote via SSH)
 	 * On remote Linux hosts, ~ expands to the user's home directory
 	 */
-	private getRemoteProjectsDir(): string {
-		return '~/.claude/projects';
+	private getRemoteProjectsDir(configDir?: string): string {
+		return path.posix.join(configDir ?? '~/.claude', 'projects');
 	}
 
 	/**
@@ -336,9 +387,9 @@ export class ClaudeSessionStorage extends BaseSessionStorage {
 	 * Get the encoded project directory path (remote)
 	 * Uses POSIX-style paths for remote Linux hosts
 	 */
-	private getRemoteEncodedProjectDir(projectPath: string): string {
+	private getRemoteEncodedProjectDir(projectPath: string, configDir?: string): string {
 		const encodedPath = encodeClaudeProjectPath(projectPath);
-		return `${this.getRemoteProjectsDir()}/${encodedPath}`;
+		return `${this.getRemoteProjectsDir(configDir)}/${encodedPath}`;
 	}
 
 	/**
@@ -375,7 +426,8 @@ export class ClaudeSessionStorage extends BaseSessionStorage {
 	 * transcript folder yet.
 	 */
 	private async statProjectSessionFiles(
-		projectDir: string
+		projectDir: string,
+		observer?: SessionListObserver
 	): Promise<{ sessionId: string; filePath: string; sizeBytes: number; mtimeMs: number }[]> {
 		let filenames: string[];
 		try {
@@ -417,6 +469,10 @@ export class ClaudeSessionStorage extends BaseSessionStorage {
 							mtimeMs: stat.mtimeMs,
 						};
 					} catch (error) {
+						// Listed but not stattable: its usage is missing, unless it is simply gone.
+						if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+							observer?.onSkippedFile?.({ sizeBytes: 0, reason: 'unreadable' });
+						}
 						// The `fs.stat` races the directory listing above, so the entry can
 						// already be gone or unreadable by the time we get here (MAESTRO-YH).
 						if (isExpectedSessionReadError(error)) {
@@ -449,12 +505,14 @@ export class ClaudeSessionStorage extends BaseSessionStorage {
 		projectPath: string,
 		projectDir: string,
 		files: { sessionId: string; filePath: string; sizeBytes: number; mtimeMs: number }[],
-		prune: boolean
+		prune: boolean,
+		observer?: SessionListObserver
 	): Promise<AgentSessionInfo[]> {
 		const byPath = new Map(files.map((file) => [file.filePath, file]));
 		const refs: SessionFileRef[] = files.map((file) => ({
 			key: file.filePath,
 			fingerprint: fileFingerprint(file.sizeBytes, file.mtimeMs),
+			sizeBytes: file.sizeBytes,
 		}));
 
 		const sessions = await getSessionInfoCache(this.agentId).resolve(
@@ -463,12 +521,18 @@ export class ClaudeSessionStorage extends BaseSessionStorage {
 			async (ref) => {
 				const file = byPath.get(ref.key);
 				if (!file) return null;
+				const unreadable = (): void =>
+					observer?.onSkippedFile?.({ sizeBytes: file.sizeBytes, reason: 'unreadable' });
 				try {
-					return await parseSessionFile(file.filePath, file.sessionId, projectPath, {
-						size: file.sizeBytes,
-						mtimeMs: file.mtimeMs,
-					});
+					return await parseSessionFile(
+						file.filePath,
+						file.sessionId,
+						projectPath,
+						{ size: file.sizeBytes, mtimeMs: file.mtimeMs },
+						unreadable
+					);
 				} catch (error) {
+					if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') unreadable();
 					// Outer half of the same boundary `parseSessionFile` guards: the file
 					// can vanish or become unreadable between the stat and the read.
 					if (isExpectedSessionReadError(error)) {
@@ -500,15 +564,22 @@ export class ClaudeSessionStorage extends BaseSessionStorage {
 	async listSessions(
 		projectPath: string,
 		sshConfig?: SshRemoteConfig,
-		configDir?: string
+		configDir?: string,
+		observer?: SessionListObserver
 	): Promise<AgentSessionInfo[]> {
 		// Use SSH remote access if config provided
 		if (sshConfig) {
-			return this.listSessionsRemote(projectPath, sshConfig);
+			return this.listSessionsRemote(projectPath, sshConfig, configDir, observer);
 		}
 
 		const projectDir = this.getEncodedProjectDir(projectPath, configDir);
-		const files = await this.statProjectSessionFiles(projectDir);
+		const files = await this.statProjectSessionFiles(projectDir, observer);
+		// Past the size cap a transcript is never parsed (`parseSessionFile`): say so.
+		for (const file of files) {
+			if (file.sizeBytes > MAX_SESSION_FILE_SIZE) {
+				observer?.onSkippedFile?.({ sizeBytes: file.sizeBytes, reason: 'too-large' });
+			}
+		}
 
 		if (files.length === 0) {
 			// Still a full listing, so still prune: a project whose transcripts were
@@ -523,7 +594,8 @@ export class ClaudeSessionStorage extends BaseSessionStorage {
 			projectPath,
 			projectDir,
 			files,
-			true
+			true,
+			observer
 		);
 
 		logger.info(
@@ -542,9 +614,11 @@ export class ClaudeSessionStorage extends BaseSessionStorage {
 	 */
 	private async listSessionsRemote(
 		projectPath: string,
-		sshConfig: SshRemoteConfig
+		sshConfig: SshRemoteConfig,
+		configDir?: string,
+		observer?: SessionListObserver
 	): Promise<AgentSessionInfo[]> {
-		const projectDir = this.getRemoteEncodedProjectDir(projectPath);
+		const projectDir = this.getRemoteEncodedProjectDir(projectPath, configDir);
 
 		const dirResult = await listDirWithStatsRemote(projectDir, sshConfig, { nameSuffix: '.jsonl' });
 		if (!dirResult.success) {
@@ -556,6 +630,11 @@ export class ClaudeSessionStorage extends BaseSessionStorage {
 		}
 
 		const sessionFiles = (dirResult.data || []).filter((entry) => entry.size > 0);
+		for (const entry of sessionFiles) {
+			if (entry.size > MAX_SESSION_FILE_SIZE) {
+				observer?.onSkippedFile?.({ sizeBytes: entry.size, reason: 'too-large' });
+			}
+		}
 
 		const sessions = await mapWithConcurrency(
 			sessionFiles,
@@ -608,8 +687,8 @@ export class ClaudeSessionStorage extends BaseSessionStorage {
 			return this.listSessionsPaginatedRemote(projectPath, options, sshConfig);
 		}
 
-		const { cursor, limit = 100 } = options || {};
-		const projectDir = this.getEncodedProjectDir(projectPath);
+		const { cursor, limit = 100, configDir } = options || {};
+		const projectDir = this.getEncodedProjectDir(projectPath, configDir);
 
 		const sortedFiles = await this.statProjectSessionFiles(projectDir);
 		const totalCount = sortedFiles.length;
@@ -662,8 +741,8 @@ export class ClaudeSessionStorage extends BaseSessionStorage {
 		options: SessionListOptions | undefined,
 		sshConfig: SshRemoteConfig
 	): Promise<PaginatedSessionsResult> {
-		const { cursor, limit = 100 } = options || {};
-		const projectDir = this.getRemoteEncodedProjectDir(projectPath);
+		const { cursor, limit = 100, configDir } = options || {};
+		const projectDir = this.getRemoteEncodedProjectDir(projectPath, configDir);
 
 		const dirResult = await listDirWithStatsRemote(projectDir, sshConfig, { nameSuffix: '.jsonl' });
 		if (!dirResult.success) {
@@ -734,105 +813,36 @@ export class ClaudeSessionStorage extends BaseSessionStorage {
 		options?: SessionReadOptions,
 		sshConfig?: SshRemoteConfig
 	): Promise<SessionMessagesResult> {
-		// Get content either locally or via SSH
-		let content: string;
+		// Only the requested page is held; see MessagePageCollector.
+		const page = new MessagePageCollector(options);
+		const collect = (line: string) => {
+			const message = parseClaudeTranscriptMessage(line);
+			if (message) page.push(message);
+		};
 
+		// A transcript that does not exist is an empty conversation; one that exists and cannot be
+		// read rejects, in every mode (see transcript-read.ts).
 		if (sshConfig) {
 			const projectDir = this.getRemoteEncodedProjectDir(projectPath);
 			const sessionFile = `${projectDir}/${sessionId}.jsonl`;
-			const result = await readFileRemote(sessionFile, sshConfig);
-			if (!result.success || !result.data) {
-				logger.error(
-					`Failed to read remote session messages: ${sessionFile} - ${result.error}`,
-					LOG_CONTEXT
-				);
-				return { messages: [], total: 0, hasMore: false };
+			const content = await readRemoteTranscript(sessionFile, sshConfig);
+			for (const line of (content ?? '').split('\n')) {
+				if (line.trim()) collect(line);
 			}
-			content = result.data;
 		} else {
-			const projectDir = this.getEncodedProjectDir(projectPath);
-			const sessionFile = path.join(projectDir, `${sessionId}.jsonl`);
-			content = await fs.readFile(sessionFile, 'utf-8');
-		}
-
-		const lines = content.split('\n').filter((l) => l.trim());
-
-		const messages: SessionMessage[] = [];
-
-		for (const line of lines) {
-			try {
-				const entry = JSON.parse(line);
-				if (entry.type === 'user' || entry.type === 'assistant') {
-					let msgContent = '';
-					let toolUse = undefined;
-					let images: string[] | undefined;
-
-					if (entry.message?.content) {
-						if (typeof entry.message.content === 'string') {
-							msgContent = entry.message.content;
-						} else if (Array.isArray(entry.message.content)) {
-							const textBlocks = entry.message.content.filter(
-								(b: { type?: string }) => b.type === 'text'
-							);
-							const toolBlocks = entry.message.content.filter(
-								(b: { type?: string }) => b.type === 'tool_use'
-							);
-							const imageBlocks = entry.message.content.filter(
-								(b: { type?: string }) => b.type === 'image'
-							);
-
-							// Reconstruct base64 data URLs from image content blocks so a
-							// resumed tab re-renders the original images instead of falling
-							// back to the harness's synthetic `[Image: ...]` placeholder text.
-							if (imageBlocks.length > 0) {
-								const urls = imageBlocks
-									.map((b: { source?: { type?: string; media_type?: string; data?: string } }) => {
-										const src = b.source;
-										if (src?.type === 'base64' && src.media_type && src.data) {
-											return `data:${src.media_type};base64,${src.data}`;
-										}
-										return null;
-									})
-									.filter((url: string | null): url is string => url !== null);
-								if (urls.length > 0) {
-									images = urls;
-								}
-							}
-
-							// Always drop the synthetic `[Image: ... Multiply coordinates by
-							// ...]` placeholder lines. They are redundant either way: when the
-							// image is in this same message we render the recovered image, and
-							// when the placeholder arrives as its own follow-up message it is a
-							// text echo of an image already shown in a prior message. Filtering
-							// line-by-line lets a placeholder-only message collapse to empty so
-							// it is dropped entirely below.
-							msgContent = stripImagePlaceholderLines(
-								textBlocks.map((b: { text?: string }) => b.text || '').join('\n')
-							);
-							if (toolBlocks.length > 0) {
-								toolUse = toolBlocks;
-							}
-						}
-					}
-
-					if ((msgContent && msgContent.trim()) || toolUse || images) {
-						messages.push({
-							type: entry.type,
-							role: entry.message?.role,
-							content: msgContent,
-							timestamp: entry.timestamp,
-							uuid: entry.uuid,
-							toolUse,
-							...(images && { images }),
-						});
-					}
+			const sessionFile =
+				options?.filePath ?? (await this.locateLocalSessionFile(projectPath, sessionId));
+			if (options?.content !== undefined) {
+				for (const line of options.content.split('\n')) {
+					if (line.trim()) collect(line);
 				}
-			} catch {
-				// Skip malformed lines
+			} else {
+				// Streamed, never read whole: a transcript can be hundreds of MB (#1862).
+				await forEachLocalTranscriptLine(sessionFile, collect);
 			}
 		}
 
-		return BaseSessionStorage.applyMessagePagination(messages, options);
+		return page.result();
 	}
 
 	protected async getSearchableMessages(
@@ -850,22 +860,20 @@ export class ClaudeSessionStorage extends BaseSessionStorage {
 				if (!result.success || !result.data) return [];
 				content = result.data;
 			} else {
-				const projectDir = this.getEncodedProjectDir(projectPath);
-				const sessionFile = path.join(projectDir, `${sessionId}.jsonl`);
+				const sessionFile = await this.locateLocalSessionFile(projectPath, sessionId);
 				content = await fs.readFile(sessionFile, 'utf-8');
 			}
 		} catch {
 			return [];
 		}
 
-		const lines = content.split('\n').filter((l) => l.trim());
 		const searchableMessages: SearchableMessage[] = [];
 
-		for (const line of lines) {
+		for (const { entry } of parseNativeLines(content)) {
 			try {
-				const entry = JSON.parse(line);
+				if (!entry) continue;
 				if (entry.type === 'user' || entry.type === 'assistant') {
-					const textContent = extractTextFromContent(entry.message?.content);
+					const textContent = extractClaudeTextFromContent(entry.message?.content);
 					if (textContent.trim()) {
 						searchableMessages.push({
 							role: entry.type as 'user' | 'assistant',
@@ -899,175 +907,56 @@ export class ClaudeSessionStorage extends BaseSessionStorage {
 		sessionId: string,
 		userMessageUuid: string,
 		fallbackContent?: string,
-		sshConfig?: SshRemoteConfig
-	): Promise<{ success: boolean; error?: string; linesRemoved?: number }> {
-		// Note: Delete operations on remote sessions are not supported yet
-		// This would require implementing writeFileRemote
-		if (sshConfig) {
-			logger.warn('Delete message pair not supported for SSH remote sessions', LOG_CONTEXT);
-			return { success: false, error: 'Delete not supported for remote sessions' };
-		}
-
-		const projectDir = this.getEncodedProjectDir(projectPath);
-		const sessionFile = path.join(projectDir, `${sessionId}.jsonl`);
-
+		sshConfig?: SshRemoteConfig,
+		accountDir?: string
+	): Promise<DeleteMessagePairResult> {
 		try {
-			const content = await fs.readFile(sessionFile, 'utf-8');
-			const lines = content.split('\n').filter((l) => l.trim());
+			const sessionFile = sshConfig
+				? `${this.getRemoteEncodedProjectDir(projectPath, accountDir)}/${sessionId}.jsonl`
+				: await this.locateLocalSessionFile(projectPath, sessionId, accountDir);
 
-			const parsedLines: Array<{ line: string; entry: unknown }> = [];
-			let userMessageIndex = -1;
-
-			for (let i = 0; i < lines.length; i++) {
-				try {
-					const entry = JSON.parse(lines[i]);
-					parsedLines.push({ line: lines[i], entry });
-
-					if (entry.uuid === userMessageUuid && entry.type === 'user') {
-						userMessageIndex = parsedLines.length - 1;
-					}
-				} catch {
-					parsedLines.push({ line: lines[i], entry: null });
+			let content: string;
+			if (sshConfig) {
+				const read = await readFileRemote(sessionFile, sshConfig);
+				if (!read.success || read.data === undefined) {
+					return { success: false, error: read.error || `Could not read ${sessionFile}` };
 				}
+				content = read.data;
+			} else {
+				content = await fs.readFile(sessionFile, 'utf-8');
 			}
 
-			// If UUID match failed, try content match
-			if (userMessageIndex === -1 && fallbackContent) {
-				const normalizedFallback = fallbackContent.trim();
-
-				for (let i = parsedLines.length - 1; i >= 0; i--) {
-					const entry = parsedLines[i].entry as {
-						type?: string;
-						message?: { content?: unknown };
-					} | null;
-					if (entry?.type === 'user') {
-						let messageText = '';
-						if (entry.message?.content) {
-							if (typeof entry.message.content === 'string') {
-								messageText = entry.message.content;
-							} else if (Array.isArray(entry.message.content)) {
-								const textBlocks = (
-									entry.message.content as Array<{ type?: string; text?: string }>
-								).filter((b) => b.type === 'text');
-								messageText = textBlocks.map((b) => b.text).join('\n');
-							}
-						}
-
-						if (messageText.trim() === normalizedFallback) {
-							userMessageIndex = i;
-							logger.info('Found message by content match', LOG_CONTEXT, { sessionId, index: i });
-							break;
-						}
-					}
-				}
-			}
-
-			if (userMessageIndex === -1) {
+			const removal = removeClaudeMessagePair(content, userMessageUuid, fallbackContent);
+			if (!removal.found) {
 				logger.warn('User message not found for deletion', LOG_CONTEXT, {
 					sessionId,
 					userMessageUuid,
 					hasFallback: !!fallbackContent,
+					remote: !!sshConfig,
 				});
-				return { success: false, error: 'User message not found' };
+				return MESSAGE_NOT_IN_TRANSCRIPT;
 			}
 
-			// Find the end of the response and collect tool_use IDs being deleted
-			let endIndex = parsedLines.length;
-			const deletedToolUseIds = new Set<string>();
-
-			for (let i = userMessageIndex + 1; i < parsedLines.length; i++) {
-				const entry = parsedLines[i].entry as {
-					type?: string;
-					message?: { content?: unknown };
-				} | null;
-
-				if (entry?.type === 'user') {
-					endIndex = i;
-					break;
-				}
-
-				// Collect tool_use IDs from assistant messages being deleted
-				if (entry?.type === 'assistant' && entry.message?.content) {
-					const content = entry.message.content;
-					if (Array.isArray(content)) {
-						for (const block of content as Array<{ type?: string; id?: string }>) {
-							if (block.type === 'tool_use' && block.id) {
-								deletedToolUseIds.add(block.id);
-							}
-						}
-					}
-				}
+			if (sshConfig) {
+				// Write beside the transcript, then rename over it: a connection that
+				// drops mid-write must not leave the remote transcript truncated.
+				const tempFile = `${sessionFile}.maestro-delete.tmp`;
+				const write = await writeFileRemote(tempFile, removal.content, sshConfig);
+				if (!write.success) return { success: false, error: write.error };
+				const rename = await renameRemote(tempFile, sessionFile, sshConfig);
+				if (!rename.success) return { success: false, error: rename.error };
+			} else {
+				await fs.writeFile(sessionFile, removal.content, 'utf-8');
 			}
-
-			// Remove the message pair
-			let linesToKeep = [...parsedLines.slice(0, userMessageIndex), ...parsedLines.slice(endIndex)];
-
-			// If we deleted any tool_use blocks, clean up orphaned tool_result blocks
-			if (deletedToolUseIds.size > 0) {
-				linesToKeep = linesToKeep
-					.map((item) => {
-						const entry = item.entry as {
-							type?: string;
-							message?: { content?: unknown };
-						} | null;
-
-						// Only process user messages (tool_result blocks are in user messages)
-						if (entry?.type !== 'user' || !entry.message?.content) {
-							return item;
-						}
-
-						const content = entry.message.content;
-						if (!Array.isArray(content)) {
-							return item;
-						}
-
-						// Filter out tool_result blocks that reference deleted tool_use IDs
-						const filteredContent = (
-							content as Array<{ type?: string; tool_use_id?: string }>
-						).filter((block) => {
-							if (block.type === 'tool_result' && block.tool_use_id) {
-								return !deletedToolUseIds.has(block.tool_use_id);
-							}
-							return true;
-						});
-
-						// If we removed all content blocks, mark this line for removal
-						if (filteredContent.length === 0) {
-							return { line: '', entry: null, remove: true };
-						}
-
-						// If content changed, update the line
-						if (filteredContent.length !== content.length) {
-							const updatedEntry = {
-								...entry,
-								message: {
-									...entry.message,
-									content: filteredContent,
-								},
-							};
-							return { line: JSON.stringify(updatedEntry), entry: updatedEntry };
-						}
-
-						return item;
-					})
-					.filter((item) => !(item as { remove?: boolean }).remove);
-
-				logger.info(`Cleaned up orphaned tool_result blocks`, LOG_CONTEXT, {
-					sessionId,
-					deletedToolUseIds: Array.from(deletedToolUseIds),
-				});
-			}
-
-			const newContent = linesToKeep.map((p) => p.line).join('\n') + '\n';
-			await fs.writeFile(sessionFile, newContent, 'utf-8');
 
 			logger.info(`Deleted message pair from Claude session`, LOG_CONTEXT, {
 				sessionId,
 				userMessageUuid,
-				linesRemoved: endIndex - userMessageIndex,
+				linesRemoved: removal.linesRemoved,
+				deletedToolUseIds: removal.deletedToolUseIds,
+				remote: !!sshConfig,
 			});
-
-			return { success: true, linesRemoved: endIndex - userMessageIndex };
+			return { success: true, linesRemoved: removal.linesRemoved };
 		} catch (error) {
 			logger.error(`Error deleting message pair: ${sessionId}`, LOG_CONTEXT, error);
 			captureException(error, { operation: 'claudeStorage:deleteMessagePair', sessionId });

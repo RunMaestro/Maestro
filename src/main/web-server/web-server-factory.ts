@@ -1,3 +1,4 @@
+import type { ConfirmQueueItem, ReleaseQueueItem } from '../stores/queue-item-receipt';
 /**
  * Web server factory for creating and configuring the web server.
  * Extracted from main/index.ts for better modularity.
@@ -7,13 +8,17 @@ import { randomUUID } from 'crypto';
 import { BrowserWindow } from 'electron';
 import { WebServer, type WebServerOptions } from './WebServer';
 import { tunnelManager } from '../tunnel-manager';
+import { createRemoteHostStatusProvider } from './remote-host-status';
 import { logger } from '../utils/logger';
 import { isWebContentsAvailable } from '../utils/safe-send';
 import type { ProcessManager } from '../process-manager';
 import type { SettingsStoreInterface as SettingsStore } from '../stores/types';
 import type { DebugPackageDependencies } from '../debug-package';
 import type { CueGraphSession, CueRunResult } from '../../shared/cue/contracts';
+import type { CueSubscriptionTriggerStat } from '../cue/cue-db';
+import type { CueFailureStreak } from '../../shared/cue/failure-streak';
 import type { CadenzaPayload } from '../../shared/cadenza-types';
+import type { AddGroupChatParticipantCallback } from './types';
 import { registerSessionCallbacks } from './callbacks/sessionCallbacks';
 import { registerThemeCallbacks } from './callbacks/themeCallbacks';
 import { registerNotificationCallbacks } from './callbacks/notificationCallbacks';
@@ -28,6 +33,8 @@ import { registerUsageAchievementsCallbacks } from './callbacks/usageAchievement
 import { registerAutoRunConfigCallbacks } from './callbacks/autoRunConfigCallbacks';
 import { registerSessionCrudCallbacks } from './callbacks/sessionCrudCallbacks';
 import { registerGroupCrudCallbacks } from './callbacks/groupCrudCallbacks';
+import { registerWindowCommandCallbacks } from './callbacks/windowCommandCallbacks';
+import { registerThroughputGaugeCallbacks } from './callbacks/throughputGaugeCallbacks';
 import { registerGitCallbacks } from './callbacks/gitCallbacks';
 import { registerGroupChatCallbacks } from './callbacks/groupChatCallbacks';
 import { registerDirectorNotesCallbacks } from './callbacks/directorNotesCallbacks';
@@ -54,6 +61,9 @@ interface GroupsStore {
 
 /** Dependencies required for creating the web server */
 export interface WebServerFactoryDependencies {
+	/** Internal persistence readback, never a renderer-supplied approval. */
+	confirmQueueItem?: ConfirmQueueItem;
+	releaseQueueItem?: ReleaseQueueItem;
 	/** Settings store for reading web interface configuration */
 	settingsStore: SettingsStore;
 	/** Sessions store for reading session data */
@@ -98,10 +108,21 @@ export interface WebServerFactoryDependencies {
 	 *  Used by `setGetCueActivityCallback` (web UI's activity dashboard).
 	 *  Same dead-bridge fix as `getCueGraphData`. */
 	getCueActivityLog?: () => CueRunResult[];
+	/** Per-subscription trigger counts and last-trigger times from `cue.db`.
+	 *  Fills the `lastTriggered` / `triggerCount` fields of `cue list`.
+	 *  Absent = every subscription reports "never triggered". */
+	getCueSubscriptionTriggerStats?: () => CueSubscriptionTriggerStat[];
+	/** Current consecutive-failure streaks from the Cue engine. Fills the
+	 *  `health` / `failureStreak` fields of `cue list`. Absent = every
+	 *  subscription reports `health: 'ok'`. */
+	getCueFailureStreaks?: () => CueFailureStreak[];
 	/** Collectors for a support package (`maestro-cli support-package`,
 	 *  `feedback submit --support-package`). Absent = the CLI reports the
 	 *  feature as unconfigured instead of shipping a hollow zip. */
 	getDebugPackageDeps?: () => DebugPackageDependencies;
+	/** Direct group chat participant add by agent GUID (`maestro-cli group-chat add`).
+	 *  Answered in main by the router, which owns participants. */
+	addGroupChatParticipant?: AddGroupChatParticipantCallback;
 }
 
 /**
@@ -158,6 +179,7 @@ export function createWebServerFactory(deps: WebServerFactoryDependencies) {
 			const { url } = tunnelManager.getStatus();
 			return url ? [url] : [];
 		});
+		server.setRemoteHostStatusProvider(createRemoteHostStatusProvider(deps), deps.getMainWindow);
 
 		// Roaming to a different network changes the LAN IP the URL and QR code
 		// are built from. A LAN server keeps serving (it binds 0.0.0.0), so all
@@ -194,6 +216,8 @@ export function createWebServerFactory(deps: WebServerFactoryDependencies) {
 
 		registerSessionCrudCallbacks(server, deps);
 		registerGroupCrudCallbacks(server, deps);
+		registerWindowCommandCallbacks(server, deps);
+		registerThroughputGaugeCallbacks(server, deps);
 
 		registerGitCallbacks(server, deps);
 
@@ -215,6 +239,9 @@ export function createWebServerFactory(deps: WebServerFactoryDependencies) {
 
 		if (deps.getDebugPackageDeps) {
 			server.setGetDebugPackageDepsCallback(deps.getDebugPackageDeps);
+		}
+		if (deps.addGroupChatParticipant) {
+			server.setAddGroupChatParticipantCallback(deps.addGroupChatParticipant);
 		}
 
 		return server;

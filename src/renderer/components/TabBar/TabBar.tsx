@@ -100,8 +100,9 @@ function TabBarInner({
 	onGroupRename,
 	onGroupSetEmoji,
 	onGroupBreakApart,
+	onGroupClose,
 	colorBlindMode,
-	sshRemote,
+	sshRemoteId,
 	leadingSlot,
 }: TabBarProps) {
 	// Dev-time warnings for missing handlers when unified tabs are provided
@@ -845,7 +846,7 @@ function TabBarInner({
 										tabIndex={originalIndex}
 										colorBlindMode={colorBlindMode}
 										shortcutHint={shortcutHint}
-										sshRemote={sshRemote}
+										sshRemoteId={sshRemoteId}
 										displayName={fileTabDisplayNames.get(fileTab.id)}
 									/>
 								</React.Fragment>
@@ -945,6 +946,7 @@ function TabBarInner({
 										onRename={onGroupRename}
 										onSetEmoji={onGroupSetEmoji}
 										onBreakApart={onGroupBreakApart}
+										onClose={onGroupClose}
 										// Same handler the tab items use: the modal it opens resolves the
 										// id's kind for itself, so a group needs no separate entry point.
 										onSnooze={onSnooze || undefined}

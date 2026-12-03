@@ -280,14 +280,25 @@ The wire path is `cross_agent_ask` (WS) -> `handleCrossAgentAsk` -> the `consult
 
 Everything that asks an agent a question without a user typing it - the CLI's `dispatch --queue`, a snooze's wake prompt - builds its queue item here.
 
-- `buildQueuedMessageItem({ session, tab, text, images? })` - the `QueuedItem` a message becomes, exactly as the composer builds it.
-- `enqueuePromptForTab({ sessionId, tabId, text, images? })` - resolve both from the store and append to the tail of `session.executionQueue`. Returns the item, or `null` when the agent is gone or has no AI tab.
+- `buildQueuedMessageItem({ session, tab, text, images?, planMentions? })` - the `QueuedItem` a message becomes, exactly as the composer builds it.
+- `enqueuePromptForTab({ sessionId, tabId, text, images?, planMentions? })` - resolve both from the store and append to the tail of `session.executionQueue`. Returns the item, or `null` when the agent is gone or has no AI tab.
 
 **Queue it, do not spawn it.** The queue solves the timing problem for free: `useQueueProcessing` drains an idle agent on its next render and a busy one when its turn finishes, so no caller re-implements "is the agent free?", and nothing has to reach for the spawn config. It also re-resolves the target at DRAIN time through `resolveQueuedItemTarget`, which is what makes this safe to call in the same tick as the store write that created the tab. The alternative - dispatching the `maestro:remoteCommand` event - reads a render-time `sessionsRef`, so a prompt fired before React re-rendered finds a stale session and is dropped.
 
-Three fields are easy to omit and each has a visible cost. `tabName` is the label a queued item falls back to once its tab is closed. `readOnlyMode` is what lets the item bypass the parallel-execution guard. `turnSettings` (from `captureQueuedTurnSettings`) freezes the model and effort at queue time, so a queue that drains after the user switches models still runs - and is labeled - with what was selected when it was queued. The `@mention` flags are STAMPED here and fired by `agentStore.processQueuedItem` at drain time, per the contract above; this module plans, it never consults.
+Three fields are easy to omit and each has a visible cost. `tabName` is the label a queued item falls back to once its tab is closed. `readOnlyMode` is what lets the item bypass the parallel-execution guard. `turnSettings` (from `captureQueuedTurnSettings`) freezes the model and effort at queue time, so a queue that drains after the user switches models still runs - and is labeled - with what was selected when it was queued. The `@mention` flags are STAMPED here and fired by `agentStore.processQueuedItem` at drain time, per the contract above; this module plans, it never consults. `planMentions: false` skips the planning for text that is not the user's own words (a Design Mode pick carries the page's text and HTML): the drain fires only an item that carries the flag, so such an item can never consult another agent.
 
 Module-level functions, not a hook: the callers are a 15s sweep timer and an IPC listener, both outside React. `useRemoteIntegration`'s `dispatch --queue` path hand-rolled this item and had already drifted - a `agentSessionId.split('-')[0]` tab label instead of `getTabDisplayName`, and no `turnSettings` capture at all.
+
+### turnInterrupt.ts - stop a running turn
+
+The one Stop. The desktop Stop pill (`useInterruptHandler`), the REST route `POST /api/session/:id/interrupt` and `maestro-cli interrupt` all call `interruptTurn(sessionId, { tabId?, confirmForceKill? })`, which resolves to an `InterruptTurnResult` (`src/shared/turnInterrupt.ts`).
+
+- No `tabId`: the agent-level Stop. Ends compactions, retries, hand-offs and consults for the agent, cancels its pending synopsis and a terminal-mode command, signals every busy tab plus every live `{id}-ai-*` process in main's table, then settles: a runnable queued item starts on its tab, else the active tab and every busy tab go idle with `Canceled by user` on the active tab.
+- `tabId`: the same steps narrowed to that tab, then that tab goes idle and `syncAgentStateToTabs()` recomputes the agent. The queue is left to the exit listener, as when a turn ends on its own. An orphan is signalled only.
+- Nothing in scope running: `wasBusy: false`, nothing written. Safe to repeat.
+- A failed signal on the primary target: `confirmForceKill` (desktop only) escalates to a kill; without it the result is `SIGNAL_FAILED` and the store is not touched.
+
+`cancelPendingSynopsis` and the side-effect-gated `processQueuedItem` live in hooks, so `useInterruptHandler` registers them with `registerTurnInterruptDeps()`. Unregistered (tests, first render), a stop skips the synopsis cancel and leaves the queue alone; the exit listener drains it.
 
 ### snoozeWakePrompt.ts - run a snooze's prompt when its tab returns
 
@@ -433,6 +444,8 @@ Manages merging multiple conversation contexts across agents.
 3. Call `window.maestro.context.groomContext()` with grooming prompt
 4. Parse groomed output via `parseGroomedOutput` (from contextExtractor utils)
 5. Report token savings
+
+**Cancelling:** `cancelGrooming()` calls `window.maestro.context.cancelGrooming()`, the same call `cancelSummarization()` makes. The grooming turn runs in the main process, so that is the only place a cancel can reach it: main kills the process and the waiting `groomContext()` call rejects. It is sent only while this service has a call out (`isGroomingActive()`), because the main-side cancel stops every grooming turn in the app.
 
 Shared utilities imported from `renderer/utils/contextExtractor`:
 

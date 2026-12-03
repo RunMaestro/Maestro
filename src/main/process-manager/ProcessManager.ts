@@ -1,9 +1,13 @@
 // src/main/process-manager/ProcessManager.ts
 
 import { EventEmitter } from 'events';
-import { execFile, execFileSync } from 'child_process';
+import { canonicalJson } from '../../shared/canonicalJson';
+import { currentSpawnGeneration } from './generation';
+import { grokLaunchArgsProblem } from './types';
+import { randomUUID } from 'crypto';
 import type {
 	ProcessConfig,
+	NativeSessionLaunch,
 	ManagedProcess,
 	SpawnResult,
 	CommandResult,
@@ -13,18 +17,35 @@ import type {
 import { PtySpawner } from './spawners/PtySpawner';
 import { ChildProcessSpawner } from './spawners/ChildProcessSpawner';
 import { OpencodeServerSpawner } from './spawners/OpencodeServerSpawner';
+import { CodexAppServerSpawner } from './spawners/CodexAppServerSpawner';
+import { AcpServerSpawner } from './spawners/AcpServerSpawner';
+import { RpcServerSpawner } from './spawners/RpcServerSpawner';
+import { HermesApiSpawner } from './spawners/HermesApiSpawner';
+import { ClaudeSdkSpawner } from './spawners/ClaudeSdkSpawner';
+import { CopilotSdkSpawner } from './spawners/CopilotSdkSpawner';
+import { AntigravitySdkSpawner } from './spawners/AntigravitySdkSpawner';
+import {
+	GrokAcpSpawner,
+	wantsGrokAcp,
+	type GrokCommandObservationSelection,
+} from './spawners/GrokAcpSpawner';
+import type { GrokCommandObservation } from '../agents/grok-skills';
+import { codexAppServerConfigBlocker, wantsCodexAppServer } from '../codex-app-server/invocation';
 import { DataBufferManager } from './handlers/DataBufferManager';
 import { pushResolvedOmpContextWindow } from './handlers/StdoutHandler';
 import { LocalCommandRunner } from './runners/LocalCommandRunner';
 import { SshCommandRunner } from './runners/SshCommandRunner';
 import { opencodeServerManager } from '../opencode-server/OpencodeServerManager';
 import { logger } from '../utils/logger';
+import { STEERING_TURN_FINISHED_DETAIL, type SteeringResultFrame } from '../../shared/chatSteering';
+import { sendRemoteSteeringRequest, sendSteeringRequest } from './steering-client';
+import { steerCodexAppServerTurn } from '../codex-app-server/steering';
 import { isPidAlive } from './utils/childProcessInfo';
-import { isWindows } from '../../shared/platformDetection';
 import { expandTilde } from '../../shared/pathUtils';
 import { agentAlreadyRunningMessage } from '../../shared/processErrors';
 import type { AgentError, SshRemoteConfig } from '../../shared/types';
 import { unusableCwdReason } from './utils/spawnCwd';
+import { argsResumeSession } from './utils/resumeArgs';
 import { getDefaultShell } from '../stores/defaults';
 import { captureException } from '../utils/sentry';
 import {
@@ -33,10 +54,26 @@ import {
 } from '../coworking/coworking-types';
 import { resolveOwningMaestroSessionId } from '../coworking/coworking-session-id';
 import { getBridgeSocketPath } from '../coworking/coworking-socket-path';
-import { killPty } from './utils/commandKill';
+import {
+	stopProcess,
+	INTERACTIVE_STOP_GRACE_MS,
+} from '../../shared/maestro-lib/control/termination';
+import { cleanupTempFiles } from './utils/imageUtils';
+import { signalRemoteAgent, type RemoteSignalMode } from '../utils/ssh-remote-signal';
+import { HarnessControlRegistry } from '../harness-control/HarnessControlRegistry';
+import type { HarnessControlCapabilities } from '../../shared/harness-control/types';
 
-/** Time (ms) to wait for a PTY process to exit after SIGTERM before sending SIGKILL. */
-const PTY_KILL_ESCALATION_MS = 2000;
+export interface ProcessManagerOptions {
+	/** Maestro's version, reported to `codex app-server` as `clientInfo.version`. */
+	appVersion?: string;
+	/**
+	 * Live read of the `encoreFeatures.coworking` gate. While it is off, no spawn
+	 * carries the coworking session/socket env vars, so nothing in the agent can
+	 * find the bridge. Main always passes it; omitted keeps the injection, which
+	 * is what a bare `new ProcessManager()` in a test expects.
+	 */
+	isCoworkingEnabled?: () => boolean;
+}
 
 /**
  * ProcessManager orchestrates spawning and managing processes for sessions.
@@ -49,12 +86,25 @@ const PTY_KILL_ESCALATION_MS = 2000;
  */
 export class ProcessManager extends EventEmitter {
 	private processes: Map<string, ManagedProcess> = new Map();
+	private readonly nativeSessionLaunches = new Map<string, NativeSessionLaunch>();
 	private bufferManager: DataBufferManager;
 	private ptySpawner: PtySpawner;
 	private childProcessSpawner: ChildProcessSpawner;
 	private opencodeServerSpawner: OpencodeServerSpawner;
+	private codexAppServerSpawner: CodexAppServerSpawner;
+	private grokAcpSpawner: GrokAcpSpawner;
+	private acpServerSpawner: AcpServerSpawner;
+	private rpcServerSpawner: RpcServerSpawner;
+	private hermesApiSpawner: HermesApiSpawner;
+	private claudeSdkSpawner: ClaudeSdkSpawner;
+	private copilotSdkSpawner: CopilotSdkSpawner;
+	private antigravitySdkSpawner: AntigravitySdkSpawner;
 	private localCommandRunner: LocalCommandRunner;
 	private sshCommandRunner: SshCommandRunner;
+	private readonly harnessControls = new HarnessControlRegistry();
+	/** Why a running turn takes no steer, by session id, when its spawn knew (see `steer`). */
+	private readonly steeringUnavailable = new Map<string, string>();
+	private readonly isCoworkingEnabled: () => boolean;
 
 	constructor(
 		/**
@@ -63,9 +113,20 @@ export class ProcessManager extends EventEmitter {
 		 * route to the SDK-serve path. Read on every spawn so toggling the plugin
 		 * takes effect without an app restart.
 		 */
-		private readonly isOpencodeServerEnabled: () => boolean = () => false
+		private readonly isOpencodeServerEnabled: () => boolean = () => false,
+		options: ProcessManagerOptions = {}
 	) {
 		super();
+		this.on('exit', (sessionId: string) => this.harnessControls.forget(sessionId));
+		this.on('exit', (sessionId: string) => {
+			if (!this.processes.has(sessionId)) this.steeringUnavailable.delete(sessionId);
+		});
+		// A launch receipt leaves with its process. A newer process already holding
+		// the session id keeps its own receipt.
+		this.on('exit', (sessionId: string) => {
+			if (!this.processes.has(sessionId)) this.nativeSessionLaunches.delete(sessionId);
+		});
+		this.isCoworkingEnabled = options.isCoworkingEnabled ?? (() => true);
 		this.bufferManager = new DataBufferManager(this.processes, this);
 		this.ptySpawner = new PtySpawner(this.processes, this, this.bufferManager);
 		this.childProcessSpawner = new ChildProcessSpawner(this.processes, this, this.bufferManager);
@@ -75,8 +136,58 @@ export class ProcessManager extends EventEmitter {
 			this.processes,
 			this,
 			this.bufferManager,
-			(config) => this.childProcessSpawner.spawn(config)
+			(config) => this.fallbackToCli(config)
 		);
+		// Same contract for Codex: a turn the app-server transport cannot carry,
+		// or whose server will not start, runs on `codex exec` instead.
+		this.codexAppServerSpawner = new CodexAppServerSpawner(
+			this.processes,
+			this,
+			this.bufferManager,
+			(config) => this.fallbackToCli(config),
+			{ clientVersion: options.appVersion }
+		);
+		this.acpServerSpawner = new AcpServerSpawner(
+			this.processes,
+			this,
+			this.bufferManager,
+			(config) => this.fallbackToCli(config),
+			{ clientVersion: options.appVersion }
+		);
+		this.rpcServerSpawner = new RpcServerSpawner(
+			this.processes,
+			this,
+			this.bufferManager,
+			(config) => this.fallbackToCli(config)
+		);
+		this.hermesApiSpawner = new HermesApiSpawner(
+			this.processes,
+			this,
+			this.bufferManager,
+			(config) => this.fallbackToCli(config)
+		);
+		this.claudeSdkSpawner = new ClaudeSdkSpawner(
+			this.processes,
+			this,
+			this.bufferManager,
+			(config) => this.fallbackToCli(config)
+		);
+		this.copilotSdkSpawner = new CopilotSdkSpawner(
+			this.processes,
+			this,
+			this.bufferManager,
+			(config) => this.fallbackToCli(config)
+		);
+		this.antigravitySdkSpawner = new AntigravitySdkSpawner(
+			this.processes,
+			this,
+			this.bufferManager,
+			(config) => this.fallbackToCli(config)
+		);
+		// A Grok turn that asked for the provider's own prompting runs on the shared
+		// ACP driver or is refused by the route selector; it never falls back to the
+		// output-only headless CLI, which answers permission prompts by itself.
+		this.grokAcpSpawner = new GrokAcpSpawner(this.processes, this, this.bufferManager);
 		this.localCommandRunner = new LocalCommandRunner(this);
 		this.sshCommandRunner = new SshCommandRunner(this);
 	}
@@ -84,10 +195,85 @@ export class ProcessManager extends EventEmitter {
 	/**
 	 * Spawn a new process for a session.
 	 *
-	 * Live AI processes own their sessionId until they exit. Terminal processes
-	 * retain replacement semantics so shell restarts continue to work.
+	 * Live AI processes own their sessionId until they exit. Canonical terminal-tab
+	 * creation attaches to a live handle; generic terminal spawn can still replace it.
 	 */
 	spawn(config: ProcessConfig): SpawnResult {
+		// Capture before spawner callbacks can mutate the caller's record.
+		// This is an opaque correlation echo, never an ownership claim.
+		// Invalid untyped inputs remain absent rather than manufacturing a token.
+		const requestId = config.nativeSessionRequestId;
+		const nativeSessionRequestId =
+			config.toolType === 'grok' &&
+			typeof requestId === 'string' &&
+			requestId.length > 0 &&
+			requestId.length <= 128 &&
+			!/[^A-Za-z0-9_-]/.test(requestId)
+				? requestId
+				: undefined;
+		const existing = this.processes.get(config.sessionId);
+		if (
+			config.reuseTerminal &&
+			!config.promptArtifact &&
+			config.toolType === 'terminal' &&
+			existing?.isTerminal &&
+			(existing.ptyProcess ||
+				(existing.childProcess &&
+					existing.childProcess.exitCode === null &&
+					!existing.childProcess.signalCode))
+		) {
+			return { pid: existing.pid, success: true, attached: true };
+		}
+		const grokArgsProblem =
+			config.toolType === 'grok' && !config.sshRemoteId
+				? grokLaunchArgsProblem(config.args, config.agentSessionId, config.cwd)
+				: undefined;
+		if (
+			grokArgsProblem ||
+			(config.toolType === 'grok' &&
+				(config.agentSessionId || argsResumeSession(config.args)) &&
+				(!config.agentSessionId ||
+					config.nativeSessionScope?.state !== 'bound' ||
+					canonicalJson(config.nativeSessionBinding ?? null) !==
+						canonicalJson({
+							...config.nativeSessionScope,
+							nativeSessionId: config.agentSessionId,
+						})))
+		) {
+			const message =
+				grokArgsProblem ??
+				'Grok resume ownership is unknown or changed. Restore the original account and host before resuming.';
+			this.emit('agent-error', config.sessionId, {
+				type: 'session_not_found',
+				message,
+				recoverable: false,
+				agentId: 'grok',
+				sessionId: config.sessionId,
+				timestamp: Date.now(),
+			} satisfies AgentError);
+			return { pid: -1, success: false, error: message };
+		}
+		// Only the child-process sink owns prompt files. Refuse before attaching,
+		// replacing an existing process or selecting a transport that drops them.
+		if (
+			config.promptArtifact &&
+			(config.toolType === 'terminal' ||
+				config.harnessControlMode === 'native' ||
+				this.shouldUsePty(config) ||
+				this.shouldUseOpencodeServer(config) ||
+				this.shouldUseCodexAppServer(config))
+		) {
+			const message = 'Prompt-file delivery is unavailable on this transport. Nothing was started.';
+			this.emit('agent-error', config.sessionId, {
+				type: 'unknown',
+				message,
+				recoverable: false,
+				agentId: config.toolType,
+				sessionId: config.sessionId,
+				timestamp: Date.now(),
+			} satisfies AgentError);
+			return { pid: -1, success: false, error: message };
+		}
 		// Expand a leading `~` in the working directory before spawning. node-pty
 		// and child_process hand `cwd` straight to the OS, which - unlike a shell -
 		// does not expand `~`. A session whose cwd is persisted as `~/project` (or
@@ -136,7 +322,6 @@ export class ProcessManager extends EventEmitter {
 		// handler removes the entry before emitting `exit`, which lets replay flows
 		// start the next process without racing the old process's trailing output.
 		// Terminals intentionally keep their existing restart behavior.
-		const existing = this.processes.get(config.sessionId);
 		if (existing) {
 			const childProcessRunning =
 				existing.childProcess !== undefined &&
@@ -166,10 +351,14 @@ export class ProcessManager extends EventEmitter {
 				//
 				// SDK-backed turns have no OS child of their own, so a liveness probe
 				// would be meaningless (and could match an unrelated recycled PID);
-				// they keep the strict refusal.
+				// they keep the strict refusal. So does a durable SSH turn: its agent
+				// runs on the remote, and one restored at launch has no ssh yet (D4).
 				const nodeObservedExit = existing.childProcess !== undefined && !childProcessRunning;
 				const isStaleEntry =
-					!nodeObservedExit && existing.sdkController === undefined && !isPidAlive(existing.pid);
+					!nodeObservedExit &&
+					existing.sdkController === undefined &&
+					existing.durableSshTurn !== true &&
+					!isPidAlive(existing.pid);
 
 				if (!isStaleEntry) {
 					logger.warn(
@@ -197,7 +386,14 @@ export class ProcessManager extends EventEmitter {
 				);
 				// Drop the dead entry and let the spawn below take the session id. No
 				// kill() here: there is no process left to signal, and kill() would
-				// emit a spurious exit for a turn that ended long ago.
+				// emit a spurious exit for a turn that ended long ago. The local PID is
+				// gone, but a remote prompt reader can outlive its SSH client: hand
+				// cleanup to that owner before replacing the entry.
+				if (existing.sshRemotePromptArtifactPath !== undefined) {
+					this.signalRemote(config.sessionId, existing, 'terminate');
+				}
+				cleanupTempFiles(existing.tempFiles ?? []);
+				existing.tempFiles = undefined;
 				this.processes.delete(config.sessionId);
 			} else if (existingProcessRunning) {
 				logger.warn('[ProcessManager] Restarting existing terminal process', 'ProcessManager', {
@@ -220,7 +416,15 @@ export class ProcessManager extends EventEmitter {
 		// resulting env-less MCP subprocess (its parent is the shared serve PID, not a
 		// tracked agent CLI), so the tools are cleanly unavailable, never mis-scoped.
 		if (this.shouldUseOpencodeServer(config)) {
-			return this.opencodeServerSpawner.spawn(config);
+			const serveResult = this.opencodeServerSpawner.spawn(config);
+			// The same `spawn` seam the CLI path emits below. This transport
+			// reports `exit` through the shared handlers, so a listener that pairs
+			// the two would otherwise see every turn here end without a start.
+			if (serveResult.success) {
+				this.registerHarnessControl(config);
+				this.emitSpawn(config);
+			}
+			return serveResult;
 		}
 
 		// Inject the *owning Maestro session id* into the agent CLI's env so the
@@ -231,7 +435,8 @@ export class ProcessManager extends EventEmitter {
 		// keyed by the bare Session.id from the renderer. Without this, the
 		// bridge handshake binds to a session id that never has records in the
 		// registry → `list_terminals` returns [] for the caller's own session.
-		// Terminals don't run MCP clients, so we skip them. Spawn-callers can
+		// Terminals don't run MCP clients, so we skip them, and nothing is
+		// injected while the coworking Encore flag is off. Spawn-callers can
 		// override by passing the var explicitly in customEnvVars.
 		//
 		// We ALSO inject the owning window's bridge socket path
@@ -244,7 +449,7 @@ export class ProcessManager extends EventEmitter {
 		// config socket is stale. Codex does not propagate env and falls back to the
 		// config socket (single-window).
 		const configWithCoworkingSession =
-			config.toolType === 'terminal'
+			config.toolType === 'terminal' || !this.isCoworkingEnabled()
 				? config
 				: {
 						...config,
@@ -255,22 +460,165 @@ export class ProcessManager extends EventEmitter {
 						},
 					};
 
-		const usePty = this.shouldUsePty(configWithCoworkingSession);
-		const result = usePty
-			? this.ptySpawner.spawn(configWithCoworkingSession)
-			: this.childProcessSpawner.spawn(configWithCoworkingSession);
+		// The Codex app-server child is spawned per turn (no shared server to
+		// fingerprint, unlike OpenCode serve), so it takes the coworking env like
+		// any CLI spawn and is routed after the injection.
+		let result: SpawnResult;
+		if (config.steeringUnavailable)
+			this.steeringUnavailable.set(config.sessionId, config.steeringUnavailable);
+		else this.steeringUnavailable.delete(config.sessionId);
+		if (wantsGrokAcp(configWithCoworkingSession)) {
+			result = this.grokAcpSpawner.spawn(configWithCoworkingSession);
+		} else if (configWithCoworkingSession.harnessControlMode === 'native') {
+			if (configWithCoworkingSession.toolType === 'hermes') {
+				result = this.hermesApiSpawner.spawn(configWithCoworkingSession);
+			} else if (configWithCoworkingSession.toolType === 'claude-code') {
+				result = this.claudeSdkSpawner.spawn(configWithCoworkingSession);
+			} else if (configWithCoworkingSession.toolType === 'copilot-cli') {
+				result = this.copilotSdkSpawner.spawn(configWithCoworkingSession);
+			} else if (configWithCoworkingSession.toolType === 'antigravity') {
+				result = this.antigravitySdkSpawner.spawn(configWithCoworkingSession);
+			} else if (configWithCoworkingSession.nativeAcpArgs) {
+				result = this.acpServerSpawner.spawn(configWithCoworkingSession);
+			} else if (configWithCoworkingSession.nativeRpcProtocol) {
+				result = this.rpcServerSpawner.spawn(configWithCoworkingSession);
+			} else {
+				result = this.childProcessSpawner.spawn(configWithCoworkingSession);
+			}
+		} else if (this.shouldUseCodexAppServer(configWithCoworkingSession)) {
+			result = this.codexAppServerSpawner.spawn(configWithCoworkingSession);
+		} else if (this.shouldUsePty(configWithCoworkingSession)) {
+			result = this.ptySpawner.spawn(configWithCoworkingSession);
+		} else {
+			result = this.childProcessSpawner.spawn(configWithCoworkingSession);
+		}
 
-		// Emit a spawn event AFTER the spawner returns so the agent-run capture
-		// service only records a running run for a process that actually started
-		// (symmetric with the 'exit' seam; no orphan on spawn failure). Guarded:
-		// a capture listener throwing must never break spawning.
-		try {
-			this.emit('spawn', config);
-		} catch {
-			// Capture is best-effort; never let it break process spawning.
+		if (result.success) {
+			const proc = this.processes.get(config.sessionId);
+			if (config.toolType === 'grok' && proc?.spawnGeneration !== undefined) {
+				const scope =
+					config.nativeSessionScope ??
+					({ version: 1, state: 'unknown', reason: 'unobserved' } as const);
+				const captured = Object.freeze({
+					scope: Object.freeze(
+						scope.state === 'bound'
+							? { ...scope, host: Object.freeze({ ...scope.host }) }
+							: { ...scope }
+					),
+					processGeneration: proc.spawnGeneration,
+					tabId: config.tabId,
+					requestedNativeSessionId: config.agentSessionId,
+					...(nativeSessionRequestId === undefined ? {} : { nativeSessionRequestId }),
+				});
+				proc.nativeSessionLaunch = captured;
+				this.nativeSessionLaunches.set(config.sessionId, captured);
+			}
+			this.registerHarnessControl(config);
+			this.emitSpawn(config);
 		}
 
 		return result;
+	}
+
+	/**
+	 * Spawn after a host-owned final ownership check. `process:spawn` passes the
+	 * Grok launch fence (account, cwd, endpoint and tab unchanged since the
+	 * launch was prepared); a refusal string starts nothing and is returned as a
+	 * failed `SpawnResult`. A Grok request is copied first so a caller that
+	 * mutates its record while the check is pending cannot change what spawns.
+	 */
+	async spawnChecked(
+		config: ProcessConfig,
+		options: {
+			beforeSpawn?: () => string | undefined | Promise<string | undefined>;
+			assertSpawnAllowed?: () => void;
+		} = {}
+	): Promise<SpawnResult> {
+		if (config.toolType === 'grok') {
+			const scope = config.nativeSessionScope;
+			config = {
+				...config,
+				args: [...config.args],
+				customEnvVars: config.customEnvVars && { ...config.customEnvVars },
+				shellEnvVars: config.shellEnvVars && { ...config.shellEnvVars },
+				nativeSessionBinding:
+					config.nativeSessionBinding && structuredClone(config.nativeSessionBinding),
+				nativeSessionScope:
+					scope &&
+					Object.freeze(
+						scope.state === 'bound'
+							? { ...scope, host: Object.freeze({ ...scope.host }) }
+							: { ...scope }
+					),
+			};
+		}
+		const refusal = await options.beforeSpawn?.();
+		if (refusal) return { pid: -1, success: false, error: refusal };
+		// Recheck synchronous ownership after the asynchronous launch fence settles.
+		options.assertSpawnAllowed?.();
+		return this.spawn(config);
+	}
+
+	/**
+	 * Emit a spawn event AFTER the spawner returns so the agent-run capture
+	 * service only records a running run for a process that actually started
+	 * (symmetric with the 'exit' seam; no orphan on spawn failure). Guarded: a
+	 * capture listener throwing must never break spawning.
+	 */
+	private emitSpawn(config: ProcessConfig): void {
+		try {
+			if (config.promptArtifact) {
+				// Project lifecycle metadata only. Args, stdin scripts, images and
+				// prompt callbacks can carry private file content or destinations.
+				// Keep the spawned request intact; this copy is observational.
+				const captureConfig: ProcessConfig = {
+					sessionId: config.sessionId,
+					toolType: config.toolType,
+					cwd: config.cwd,
+					command: config.command,
+					args: [],
+					querySource: config.querySource,
+					tabId: config.tabId,
+					projectPath: config.projectPath,
+					agentSessionId: config.agentSessionId,
+					sshRemoteId: config.sshRemoteId,
+					sshRemoteHost: config.sshRemoteHost,
+				};
+				this.emit('spawn', captureConfig);
+			} else {
+				this.emit('spawn', config);
+			}
+		} catch {
+			// Capture is best-effort; never let it break process spawning.
+		}
+	}
+
+	/** Negotiated control features for an explicitly selected native transport. */
+	getHarnessControlCapabilities(sessionId: string): HarnessControlCapabilities | null {
+		return this.harnessControls.getCapabilities(sessionId);
+	}
+
+	private fallbackToCli(config: ProcessConfig): SpawnResult {
+		this.harnessControls.forget(config.sessionId);
+		// A turn that asked for its native adapter and did not get one says so to a steer.
+		if (config.harnessControlMode === 'native' && !this.steeringUnavailable.has(config.sessionId)) {
+			this.steeringUnavailable.set(
+				config.sessionId,
+				'its native control transport could not start, so it runs on the CLI, which takes no steer'
+			);
+		}
+		return this.childProcessSpawner.spawn(config);
+	}
+
+	private registerHarnessControl(config: ProcessConfig): void {
+		const managed = this.processes.get(config.sessionId);
+		if (managed?.harnessControl && managed.spawnGeneration) {
+			this.harnessControls.register(
+				config.sessionId,
+				managed.spawnGeneration,
+				managed.harnessControl
+			);
+		}
 	}
 
 	private shouldUsePty(config: ProcessConfig): boolean {
@@ -299,6 +647,96 @@ export class ProcessManager extends EventEmitter {
 			!config.sshRemoteId &&
 			!(config.images && config.images.length > 0)
 		);
+	}
+
+	/**
+	 * Route a Codex turn through `codex app-server` (steerable mid-turn) instead
+	 * of `codex exec --json`. The default per agent (`codexTransport`), and only for an
+	 * INTERACTIVE turn (`wantsCodexAppServer`, which the SSH spawn handler also
+	 * reads before it builds an app-server launch).
+	 *
+	 * The config-level exclusions (no prompt, images, an SSH turn with no
+	 * app-server launch, a prompt already in the args) are the spawner's own
+	 * `codexAppServerConfigBlocker`, so routing and the spawner cannot disagree
+	 * about which turns app-server can carry. The spawner still re-checks the
+	 * args and falls back to exec for anything it does not recognize.
+	 */
+	private shouldUseCodexAppServer(config: ProcessConfig): boolean {
+		return wantsCodexAppServer(config) && codexAppServerConfigBlocker(config) === null;
+	}
+
+	/**
+	 * Ask a running turn to take `text` into the turn in flight (chat steering):
+	 * a Claude turn on maestro-p, or a Codex turn on the app-server transport.
+	 * Resolves with a verdict for the UI; never rejects. The later verdict for a
+	 * delivered steer is emitted as `steering-verdict` with the same id: for
+	 * maestro-p it arrives on stdout (StdoutHandler), for Codex it comes from
+	 * `steerCodexAppServerTurn`.
+	 *
+	 * Requires the process to still be REGISTERED, checked here rather than left to
+	 * the socket, because a finished turn and an un-steerable one need different
+	 * words: "the turn has already finished" is actionable (send it normally) where
+	 * "not steerable" invites the user to go looking for a setting.
+	 *
+	 * Everything else is deliberately NOT decided here. Whether the turn is on
+	 * maestro-p at all is answered by whether a channel exists (the spawn opens one
+	 * only for an interactive turn, on this machine or on an SSH remote whose
+	 * maestro-p serves the steering relay), and whether the TUI can accept keystroke
+	 * right now is answered by maestro-p, which is the only party holding the
+	 * screen. Re-deriving either would mean two places believing different things
+	 * about the same turn. A Codex process carries its own channel
+	 * (`codexAppServer`, present only on the app-server path), so an exec turn has
+	 * none and is refused by the socket client exactly like an unsteerable Claude
+	 * turn.
+	 */
+	async steer(sessionId: string, text: string): Promise<SteeringResultFrame> {
+		const id = randomUUID();
+		const process = this.processes.get(sessionId);
+		if (!process) {
+			return {
+				type: 'steering',
+				id,
+				verdict: 'refused',
+				refusal: 'not-running',
+				detail: STEERING_TURN_FINISHED_DETAIL,
+			};
+		}
+		if (this.harnessControls.has(sessionId)) {
+			return this.harnessControls.steer(sessionId, text);
+		}
+		// A Grok process never reaches the maestro-p channel below: its own host answers
+		// from the active route, and today that answer is a structured refusal
+		// until Grok advertises an in-progress input operation (parity S21).
+		if (process.toolType === 'grok') return this.grokAcpSpawner.steer(process, id);
+		if (process.codexAppServer) {
+			return steerCodexAppServerTurn(process.codexAppServer, { id, text }, (verdict) =>
+				this.emit('steering-verdict', sessionId, verdict)
+			);
+		}
+		// A Claude TUI turn on an SSH remote listens on a socket on that host; the
+		// spawn recorded how to reach it. Without that record an SSH turn has no
+		// channel, and the local dial below finds none and refuses, as for any
+		// turn that opened no channel.
+		if (process.remoteSteering) {
+			return sendRemoteSteeringRequest({
+				channel: process.remoteSteering,
+				processKey: sessionId,
+				text,
+				id,
+			});
+		}
+		// The spawn already knew this turn opened no channel, and why: say that, not "no channel".
+		const unavailable = this.steeringUnavailable.get(sessionId);
+		if (unavailable) {
+			return {
+				type: 'steering',
+				id,
+				verdict: 'refused',
+				refusal: 'not-running',
+				detail: `this turn is not steerable - ${unavailable}`,
+			};
+		}
+		return sendSteeringRequest({ processKey: sessionId, text, id });
 	}
 
 	/**
@@ -357,13 +795,17 @@ export class ProcessManager extends EventEmitter {
 	}
 
 	/**
-	 * Send interrupt signal (SIGINT/Ctrl+C) to a process.
-	 * For child processes, escalates to kill() if the process doesn't exit
-	 * within a short timeout (Claude Code may not immediately exit on SIGINT).
+	 * Interrupt a process, the way the Stop button does.
 	 *
-	 * On Windows, POSIX signals are not supported for shell-spawned processes,
-	 * so we write Ctrl+C (\x03) to stdin instead. If that doesn't work, the
-	 * escalation timer falls through to kill() which uses taskkill /t /f.
+	 * A pipe-backed agent goes through the shared stop ladder: SIGINT (Ctrl+C on
+	 * stdin on Windows, where a signal does not reach a shell-spawned process),
+	 * then SIGTERM or `taskkill /t /f` if it is still running after the grace
+	 * period, then SIGKILL for its tree. Whatever the agent started is stopped
+	 * with it.
+	 *
+	 * A PTY gets Ctrl+C and nothing more. A PTY process that survives Ctrl+C is
+	 * the normal case, not a stuck one: a shell that cancelled a command, or a
+	 * TUI that cancelled its turn and is waiting for the next prompt.
 	 */
 	interrupt(sessionId: string): boolean {
 		const process = this.processes.get(sessionId);
@@ -377,59 +819,37 @@ export class ProcessManager extends EventEmitter {
 		process.interrupted = true;
 
 		try {
+			if (this.harnessControls.has(sessionId)) {
+				void this.harnessControls.interrupt(sessionId);
+				return true;
+			}
 			if (process.sdkController) {
-				// Server-backed (OpenCode SDK) process: abort the in-flight turn.
+				// Server-backed process (OpenCode SDK, Codex app-server): interrupt the
+				// in-flight turn over its protocol; the controller escalates if needed.
 				process.sdkController.interrupt();
 				return true;
 			} else if (process.isTerminal && process.ptyProcess) {
 				process.ptyProcess.write('\x03');
 				return true;
 			} else if (process.childProcess) {
-				const child = process.childProcess;
-
-				if (isWindows()) {
-					// On Windows, child.kill('SIGINT') is unreliable for shell-spawned
-					// processes. Write Ctrl+C to stdin as a gentle interrupt instead.
-					if (child.stdin && !child.stdin.destroyed && !child.stdin.writableEnded) {
-						child.stdin.write('\x03');
-						logger.debug(
-							'[ProcessManager] Wrote Ctrl+C to stdin for Windows interrupt',
-							'ProcessManager',
-							{ sessionId }
-						);
-					} else {
-						logger.warn(
-							'[ProcessManager] stdin unavailable for Windows interrupt, will escalate to kill',
-							'ProcessManager',
-							{ sessionId }
-						);
+				stopProcess(
+					{ child: process.childProcess },
+					{
+						from: 'interrupt',
+						graceMs: INTERACTIVE_STOP_GRACE_MS,
+						sessionId,
+						label: 'interrupt',
 					}
-				} else {
-					child.kill('SIGINT');
-				}
-
-				// Escalate to forceful kill if the process doesn't exit promptly.
-				// Some agents (e.g., Claude Code --print) may not exit on SIGINT alone.
-				// On Windows, we don't call child.kill('SIGINT') because it's unreliable
-				// for shell-spawned processes. The .killed flag remains false, which
-				// correctly allows the escalation timer to fire.
-				const escalationTimer = setTimeout(() => {
-					const stillRunning = this.processes.get(sessionId);
-					if (stillRunning?.childProcess && !stillRunning.childProcess.killed) {
-						logger.warn(
-							'[ProcessManager] Process did not exit after interrupt, escalating to kill',
-							'ProcessManager',
-							{ sessionId, pid: stillRunning.pid }
-						);
-						this.kill(sessionId);
-					}
-				}, 2000);
-
-				// Clear the timer if the process exits on its own
-				child.once('exit', () => {
-					clearTimeout(escalationTimer);
-				});
-
+				);
+				// The local child of an SSH spawn is only the ssh client; the agent on
+				// the remote host never sees its signals. Ask the host to deliver them:
+				// SIGINT now, SIGTERM if the turn is still running after the grace.
+				this.signalRemote(sessionId, process, 'interrupt');
+				this.scheduleRemoteTerminate(sessionId, process, process.childProcess);
+				return true;
+			} else if (process.stopPendingDurableTurn) {
+				// A durable SSH turn restored at launch that has not reattached yet.
+				process.stopPendingDurableTurn('interrupt');
 				return true;
 			}
 			return false;
@@ -444,27 +864,49 @@ export class ProcessManager extends EventEmitter {
 	}
 
 	/**
-	 * Kill a specific process.
+	 * Kill a specific process, through the shared stop ladder.
 	 *
-	 * PTY processes receive SIGTERM first; if the process hasn't exited after
-	 * PTY_KILL_ESCALATION_MS, it is sent SIGKILL. The process is removed from
-	 * the tracking map immediately so that a replacement can be spawned, but the
-	 * escalation timer keeps a reference to ensure the OS-level process dies.
+	 * The ladder starts at SIGTERM and, if the process has not exited after the
+	 * grace period, kills it with SIGKILL. On Windows the whole tree goes through
+	 * `taskkill /t /f`, because node-pty and `child.kill()` end only the direct
+	 * child. The process is removed from the tracking map immediately so that a
+	 * replacement can be spawned; the ladder keeps its own reference to make sure
+	 * the OS-level process dies.
 	 *
-	 * `shutdown: true` switches PTYs to SIGKILL with no escalation timer or
-	 * onExit listener. This collapses the window in which node-pty's worker
-	 * thread is still posting via napi_threadsafe_function while Electron
-	 * begins tearing down the Node environment - that race aborts inside
-	 * `ThreadSafeFunction::~ThreadSafeFunction → uv_mutex_lock` on macOS
-	 * (Sentry MAESTRO-3B). A SIGTERM grace period serves no purpose during
-	 * shutdown anyway since the user has already confirmed quit.
+	 * An agent's descendants are stopped with it. A terminal tab's are not: a
+	 * job the user left running in their shell is theirs to keep, so only the
+	 * shell is signalled, as before.
+	 *
+	 * `sync: true` blocks on `taskkill`, so the tree is gone before the app
+	 * exits.
+	 *
+	 * `shutdown: true` is the app quitting. It sends exactly what quitting has
+	 * always sent, at once, with no timer and no exit listener, and leaves the
+	 * process's descendants alone:
+	 * - a PTY gets SIGKILL directly. This collapses the window in which
+	 *   node-pty's worker thread is still posting via napi_threadsafe_function
+	 *   while Electron begins tearing down the Node environment - that race
+	 *   aborts inside `ThreadSafeFunction::~ThreadSafeFunction → uv_mutex_lock`
+	 *   on macOS (Sentry MAESTRO-3B).
+	 * - a pipe-backed agent gets SIGTERM and nothing after it, so it can finish
+	 *   writing its state (a transcript, a session file) before it exits. No
+	 *   SIGKILL follows: there is no event loop left to wait out a grace period,
+	 *   and one sent right behind the SIGTERM would take that chance away.
+	 * - on Windows both go through a blocking `taskkill /t /f`.
 	 */
 	kill(
 		sessionId: string,
 		{ sync = false, shutdown = false }: { sync?: boolean; shutdown?: boolean } = {}
 	): boolean {
 		const proc = this.processes.get(sessionId);
-		if (!proc) return false;
+		if (!proc) return this.copilotSdkSpawner.closeSession(sessionId);
+
+		// A Stop the user pressed before this kill: a quit must not keep that turn.
+		const stoppedBefore = proc.interrupted === true;
+		// A kill is a stop Maestro asked for (a closed tab, the Process Monitor, a
+		// watchdog), so the exit it causes is not a crash. The resolver reads any
+		// signal it is not told about as an outside kill, which it is not here.
+		proc.interrupted = true;
 
 		try {
 			if (proc.dataBufferTimeout) {
@@ -472,70 +914,50 @@ export class ProcessManager extends EventEmitter {
 			}
 			this.bufferManager.flushDataBuffer(sessionId);
 
-			if (proc.sdkController) {
-				// Server-backed (OpenCode SDK) process: no OS child to signal. Abort
-				// the turn and tear down the SSE subscription; the stream ending emits
-				// the exit event. Fall through to the map deletion below.
-				proc.sdkController.kill();
+			if (this.harnessControls.has(sessionId)) {
+				void this.harnessControls.close(sessionId, { sync, shutdown });
+			} else if (proc.sdkController) {
+				// Server-backed process (OpenCode SDK, Codex app-server): the stop
+				// starts with a protocol call. The controller tears its transport down
+				// (and runs the stop ladder on any child it owns); the exit event
+				// follows from there. Fall through to the map deletion below.
+				proc.sdkController.kill({ sync, shutdown });
 			} else if (proc.isTerminal && proc.ptyProcess) {
-				if (isWindows() && proc.pid) {
-					// On Windows, node-pty's kill() only terminates the direct ConPTY
-					// child (the shell), not grandchild processes it spawned (e.g., dev
-					// servers, watchers). Use taskkill /t /f to kill the entire tree.
-					this.killWindowsProcessTree(proc.pid, sessionId, sync);
-				} else if (shutdown) {
-					// Shutdown path: SIGKILL the pty child immediately so the master fd
-					// reaches EOF, node-pty's worker thread exits, and its TSFN releases
-					// before Electron's environment teardown runs CleanupHandles.
-					try {
-						killPty(proc.ptyProcess, 'SIGKILL');
-					} catch {
-						// Process may already be dead
+				stopProcess(
+					{ pty: proc.ptyProcess, pid: proc.pid },
+					{
+						from: shutdown ? 'kill' : 'terminate',
+						graceMs: INTERACTIVE_STOP_GRACE_MS,
+						immediate: shutdown,
+						blocking: sync,
+						includeDescendants: !shutdown && proc.toolType !== 'terminal',
+						sessionId,
+						label: 'kill',
 					}
-				} else {
-					const ptyProc = proc.ptyProcess;
-					const pid = proc.pid;
-
-					// Use SIGTERM (not the default SIGHUP which shells may survive on macOS)
-					try {
-						killPty(ptyProc, 'SIGTERM');
-					} catch {
-						// Process may already be dead
-					}
-
-					// Escalate to SIGKILL if the process doesn't exit promptly.
-					const escalationTimer = setTimeout(() => {
-						try {
-							killPty(ptyProc, 'SIGKILL');
-							logger.warn(
-								'[ProcessManager] PTY did not exit after SIGTERM, escalated to SIGKILL',
-								'ProcessManager',
-								{ sessionId, pid }
-							);
-						} catch {
-							// Process already exited - expected after normal SIGTERM
-						}
-					}, PTY_KILL_ESCALATION_MS);
-
-					// Cancel escalation if the PTY exits on its own
-					ptyProc.onExit(() => {
-						clearTimeout(escalationTimer);
-					});
-				}
+				);
 			} else if (proc.childProcess) {
-				const pid = proc.childProcess.pid;
-				if (isWindows() && pid) {
-					this.killWindowsProcessTree(pid, sessionId, sync);
-				} else if (isWindows()) {
-					logger.warn(
-						'[ProcessManager] pid unavailable for Windows taskkill, falling back to SIGTERM',
-						'ProcessManager',
-						{ sessionId }
-					);
-					proc.childProcess.kill('SIGTERM');
-				} else {
-					proc.childProcess.kill('SIGTERM');
-				}
+				// The app quitting leaves a durable SSH turn running on its remote
+				// and records it for the next launch; only the local ssh goes. A
+				// turn the user already stopped is not kept: it is reaped as a close.
+				if (shutdown && proc.detachDurableTurn && !stoppedBefore) proc.detachDurableTurn();
+				else if (proc.reapDurableTurn) proc.reapDurableTurn();
+				else this.signalRemote(sessionId, proc, 'terminate');
+				stopProcess(
+					{ child: proc.childProcess },
+					{
+						from: 'terminate',
+						upTo: shutdown ? 'terminate' : 'kill',
+						graceMs: INTERACTIVE_STOP_GRACE_MS,
+						immediate: shutdown,
+						blocking: sync,
+						includeDescendants: !shutdown,
+						sessionId,
+						label: 'kill',
+					}
+				);
+			} else if (proc.stopPendingDurableTurn) {
+				// A durable SSH turn restored at launch that has not reattached yet.
+				proc.stopPendingDurableTurn(shutdown ? 'shutdown' : 'kill');
 			}
 			this.processes.delete(sessionId);
 			return true;
@@ -550,37 +972,65 @@ export class ProcessManager extends EventEmitter {
 	}
 
 	/**
-	 * Kill a process and its entire child tree on Windows using taskkill.
-	 * This is necessary because POSIX signals (SIGINT/SIGTERM) don't reliably
-	 * terminate shell-spawned processes on Windows.
+	 * Deliver a signal to an SSH-hosted agent on its remote host. A no-op for
+	 * local processes and for SSH spawns that recorded no remote pid.
 	 */
-	private killWindowsProcessTree(pid: number, sessionId: string, sync = false): void {
-		logger.info(
-			'[ProcessManager] Using taskkill to terminate process tree on Windows',
-			'ProcessManager',
-			{ sessionId, pid, sync }
+	private signalRemote(sessionId: string, proc: ManagedProcess, mode: RemoteSignalMode): void {
+		if (!proc.sshRemotePidFile || !proc.command || !proc.args) return;
+		// Prompt-owner records require their artifact witness. Never send one
+		// through the legacy signal script, which cannot preserve file ownership.
+		if (
+			proc.sshRemotePromptArtifactPath === undefined &&
+			!proc.sshRemotePidFile.startsWith('/tmp/maestro-agent-')
+		) {
+			logger.warn('Remote signal ownership is unavailable', 'ProcessManager', { sessionId, mode });
+			return;
+		}
+		signalRemoteAgent(
+			{
+				sshCommand: proc.command,
+				sshArgs: proc.args,
+				pidFile: proc.sshRemotePidFile,
+				sessionId,
+				...(proc.sshRemotePromptArtifactPath !== undefined
+					? { promptArtifactPath: proc.sshRemotePromptArtifactPath }
+					: {}),
+				// A durable turn's Stop reaches its agent through the record in its
+				// dir, which outlives the day-old pid sweep. The dir itself is the
+				// settle's reap to remove, never a Stop's.
+				...(mode === 'interrupt' && proc.durableTurnDir !== undefined
+					? { turnDir: proc.durableTurnDir }
+					: {}),
+			},
+			mode
 		);
-		if (sync) {
-			// During shutdown, block until taskkill completes so the process tree
-			// is actually dead before Electron exits.
-			try {
-				execFileSync('taskkill', ['/pid', String(pid), '/t', '/f'], {
-					timeout: 5000,
-				});
-			} catch {
-				// taskkill returns non-zero if the process is already dead, which is fine
+	}
+
+	/**
+	 * The stop ladder escalates only the local ssh client. When an interrupted
+	 * SSH agent has not exited after the grace period, ask its host for SIGTERM
+	 * too. Local SSH exit does not prove a remote prompt reader has stopped;
+	 * its owner must recheck remote PID and descriptor identity after the grace.
+	 * Ordinary turns still stop escalating on observed exit, never `.killed`.
+	 */
+	private scheduleRemoteTerminate(
+		sessionId: string,
+		proc: ManagedProcess,
+		child: NonNullable<ManagedProcess['childProcess']>
+	): void {
+		if (!proc.sshRemotePidFile) return;
+		const timer = setTimeout(() => {
+			if (
+				proc.sshRemotePromptArtifactPath !== undefined ||
+				(child.exitCode === null && child.signalCode === null)
+			) {
+				this.signalRemote(sessionId, proc, 'terminate');
 			}
+		}, INTERACTIVE_STOP_GRACE_MS);
+		if (proc.sshRemotePromptArtifactPath === undefined) {
+			child.once('exit', () => clearTimeout(timer));
 		} else {
-			execFile('taskkill', ['/pid', String(pid), '/t', '/f'], (error) => {
-				if (error) {
-					// taskkill returns non-zero if the process is already dead, which is fine
-					logger.debug(
-						'[ProcessManager] taskkill exited with error (process may already be terminated)',
-						'ProcessManager',
-						{ sessionId, pid, error: String(error) }
-					);
-				}
-			});
+			timer.unref?.();
 		}
 	}
 
@@ -602,6 +1052,32 @@ export class ProcessManager extends EventEmitter {
 		}
 		// Tear down the shared OpenCode server(s) that back the SDK path.
 		opencodeServerManager.shutdown();
+		void this.copilotSdkSpawner.closeAll().catch((error) => {
+			captureException(error instanceof Error ? error : new Error(String(error)), {
+				context: 'Copilot native connection shutdown',
+			});
+		});
+	}
+	/**
+	 * Register the durable SSH turns the last run of the app left running at
+	 * quit. Their tabs read busy at once; {@link startRestoredDurableTurns}
+	 * reattaches them. Returns how many were restored.
+	 */
+	restoreRecordedDurableTurns(): number {
+		return this.childProcessSpawner.restoreRecordedDurableTurns();
+	}
+
+	/** Reattach the restored durable SSH turns, once a renderer can hear them. */
+	startRestoredDurableTurns(): void {
+		this.childProcessSpawner.startRestoredDurableTurns();
+	}
+
+	/** Stop every active turn for an agent and dispose retained native runtimes. */
+	closeAgent(agentId: string): void {
+		for (const proc of [...this.processes.values()]) {
+			if (proc.sessionId.replace(/-ai(?:-.+)?$/, '') === agentId) this.kill(proc.sessionId);
+		}
+		this.copilotSdkSpawner.closeAgent(agentId);
 	}
 
 	/**
@@ -611,9 +1087,26 @@ export class ProcessManager extends EventEmitter {
 		return Array.from(this.processes.values());
 	}
 
+	/** Read synchronously in the session-ID listener, before exit clears the receipt.
+	 * A killed process can still deliver its final unterminated line; a superseded
+	 * generation can never borrow the successor's ownership. */
+	nativeSessionLaunchOf(sessionId: string): NativeSessionLaunch | undefined {
+		const launch = this.nativeSessionLaunches.get(sessionId);
+		return launch?.processGeneration === currentSpawnGeneration(sessionId) ? launch : undefined;
+	}
+
 	/**
-	 * Get a specific process
+	 * The command discovery handoff (`ProcessManagerForAgents.grokCommandObservation`): the
+	 * live ACP advertisement of the current Grok turn that owns this exact selection, or
+	 * undefined. No standalone probe and no disk fallback; see `GrokAcpSpawner.observeCommands`.
 	 */
+	grokCommandObservation(
+		selection: GrokCommandObservationSelection
+	): GrokCommandObservation | undefined {
+		return this.grokAcpSpawner.observeCommands(selection);
+	}
+
+	/** Get a specific live process. */
 	get(sessionId: string): ManagedProcess | undefined {
 		return this.processes.get(sessionId);
 	}
@@ -670,7 +1163,7 @@ export class ProcessManager extends EventEmitter {
 	}
 
 	/**
-	 * Convenience wrapper for spawning a terminal tab PTY.
+	 * Ensure a terminal tab PTY exists, attaching to its live host handle if present.
 	 * Uses the terminal tab session ID format {sessionId}-terminal-{tabId},
 	 * which causes PtySpawner to forward raw PTY data without filtering.
 	 */
@@ -694,6 +1187,7 @@ export class ProcessManager extends EventEmitter {
 		return this.spawn({
 			sessionId: config.sessionId,
 			toolType: 'terminal',
+			reuseTerminal: true,
 			cwd: config.cwd,
 			command: shell,
 			args: [],

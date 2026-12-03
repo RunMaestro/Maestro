@@ -197,6 +197,17 @@ export interface GroupUpdateRequest {
 	icon?: string;
 	color?: string;
 	parentGroupId?: string;
+	/**
+	 * Park the group out of the Left Bar (`true`) or bring it back (`false`).
+	 * A real boolean rather than a `clear` target: visible is a state the group
+	 * is put in, not the absence of a value.
+	 */
+	hidden?: boolean;
+	/**
+	 * Fold the group in the Left Bar (`true`) or unfold it (`false`). A set
+	 * rather than a toggle, so a script never has to read the current state.
+	 */
+	collapsed?: boolean;
 	clear?: GroupClearableField[];
 }
 
@@ -252,6 +263,18 @@ export function validateGroupUpdate(request: GroupUpdateRequest): GroupUpdateVal
 	if (appearance.value.color) value.color = appearance.value.color;
 	const parentGroupId = request.parentGroupId?.trim();
 	if (parentGroupId) value.parentGroupId = parentGroupId;
+	if (request.hidden !== undefined) {
+		if (typeof request.hidden !== 'boolean') {
+			return { ok: false, error: 'hidden must be true or false' };
+		}
+		value.hidden = request.hidden;
+	}
+	if (request.collapsed !== undefined) {
+		if (typeof request.collapsed !== 'boolean') {
+			return { ok: false, error: 'collapsed must be true or false' };
+		}
+		value.collapsed = request.collapsed;
+	}
 	if (clear.length > 0) value.clear = [...clear];
 
 	if (request.name !== undefined && !name) {

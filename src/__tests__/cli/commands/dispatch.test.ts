@@ -7,7 +7,11 @@
  * the same tab on follow-up calls.
  */
 
-import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
+import {
+	MaestroNotRunningError,
+	MAESTRO_NOT_RUNNING_MESSAGE,
+} from '../../../cli/services/maestro-not-running';
 import type * as MaestroClientModule from '../../../cli/services/maestro-client';
 
 vi.mock('../../../cli/services/maestro-client', async (importOriginal) => {
@@ -18,15 +22,35 @@ vi.mock('../../../cli/services/maestro-client', async (importOriginal) => {
 	};
 });
 
+// A hosted agent's local id takes the `peer:agent` route; the host link is the seam.
+vi.mock('../../../cli/services/peer-resolver', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../cli/services/peer-resolver')>()),
+	resolvePeerAgent: vi.fn(),
+}));
+
 vi.mock('../../../cli/services/storage', () => ({
 	resolveAgentId: vi.fn(),
+	getSessionById: vi.fn(() => undefined),
 	readSettingValue: vi.fn(),
+	readLiveSessions: vi.fn(() => []),
+	readGroups: vi.fn(() => []),
+	readSettings: vi.fn(() => ({})),
 }));
 
 import { dispatch, runDispatch } from '../../../cli/commands/dispatch';
+import { PeerResolveError, resolvePeerAgent } from '../../../cli/services/peer-resolver';
+import { ExitCode } from '../../../cli/exit-codes';
 import { withMaestroClient } from '../../../cli/services/maestro-client';
-import { resolveAgentId, readSettingValue } from '../../../cli/services/storage';
+import {
+	resolveAgentId,
+	getSessionById,
+	readSettingValue,
+	readLiveSessions,
+	readGroups,
+	readSettings,
+} from '../../../cli/services/storage';
 import { isolateAgentEnv } from '../../helpers/agentEnvIsolation';
+import { AGENT_MODES, agentModeFields, type AgentMode } from '../../helpers/mockSession';
 import { CALLER_AGENT_ID_ENV_VAR, CALLER_TAB_ID_ENV_VAR } from '../../../shared/agentDelegation';
 
 describe('dispatch command', () => {
@@ -42,6 +66,92 @@ describe('dispatch command', () => {
 		consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
 		processExitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
 	});
+
+	it('preserves an unknown new-tab receipt even without a tab ID', async () => {
+		vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');
+		const sendCommand = vi
+			.fn()
+			.mockResolvedValue({ success: false, unknown: true, dispatchId: 'uncertain' });
+		vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+			action({ sendCommand } as never)
+		);
+		await dispatch('agent-abc', 'Hello', { newTab: true });
+		expect(JSON.parse(consoleSpy.mock.calls[0][0])).toMatchObject({
+			success: false,
+			unknown: true,
+			dispatchId: 'uncertain',
+			code: 'DISPATCH_UNKNOWN',
+			tabId: null,
+		});
+	});
+
+	it.each([false, true])('preserves optional supervision receipts for queue=%s', async (queue) => {
+		vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');
+		const admission = {
+			version: 1,
+			dispatchId: 'dispatch',
+			targetAgentId: 'agent-abc-123',
+			targetTabId: 'tab',
+			supervision: 'feature-off',
+			outcome: queue ? 'queued' : 'accepted',
+		};
+		const sendCommand = vi.fn().mockResolvedValue({
+			success: true,
+			tabId: 'tab',
+			dispatchId: 'dispatch',
+			admission,
+			queued: queue,
+		});
+		vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+			action({ sendCommand } as never)
+		);
+		await dispatch('agent-abc', 'Hello', { queue });
+		expect(JSON.parse(consoleSpy.mock.calls[0][0])).toMatchObject({
+			success: true,
+			dispatchId: 'dispatch',
+			admission,
+		});
+	});
+
+	it.each(['unknown', 'rejected'])(
+		'preserves managed existing-tab %s receipts without resending',
+		async (outcome) => {
+			vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');
+			const dispatchId = '715608e4-9e3c-4b50-b9ce-9ec48cb308ac';
+			const admission = {
+				version: 1,
+				dispatchId,
+				targetAgentId: 'agent-abc-123',
+				targetTabId: 'tab',
+				supervision: outcome === 'rejected' ? 'paused' : 'enrolled',
+				outcome,
+			};
+			const sendCommand = vi.fn().mockResolvedValue({
+				success: false,
+				tabId: 'tab',
+				dispatchId,
+				admission,
+				unknown: outcome === 'unknown',
+				error: 'paused',
+			});
+			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+				action({ sendCommand } as never)
+			);
+			await dispatch('agent-abc', 'work', { tab: 'tab', dispatchId });
+			expect(JSON.parse(consoleSpy.mock.calls[0][0])).toMatchObject({
+				success: false,
+				dispatchId,
+				admission,
+				code: outcome === 'unknown' ? 'DISPATCH_UNKNOWN' : 'DISPATCH_REFUSED',
+			});
+			expect(sendCommand).toHaveBeenCalledTimes(1);
+			expect(sendCommand.mock.calls[0][0]).toMatchObject({
+				type: 'send_command',
+				dispatchId,
+				tabId: 'tab',
+			});
+		}
+	);
 
 	describe('default (active tab) flow', () => {
 		it('sends send_command in the background by default (no tabId) and surfaces the desktop-supplied tabId', async () => {
@@ -61,6 +171,7 @@ describe('dispatch command', () => {
 			expect(mockSendCommand).toHaveBeenCalledWith(
 				{
 					type: 'send_command',
+					dispatchId: expect.any(String),
 					sessionId: 'agent-abc-123',
 					command: 'Hello world',
 					inputMode: 'ai',
@@ -77,6 +188,52 @@ describe('dispatch command', () => {
 				tabId: 'tab-active-99',
 			});
 			expect(processExitSpy).not.toHaveBeenCalled();
+		});
+
+		it('reports a desktop refusal as a failure with its reason, not as success', async () => {
+			// The desktop answers a refusal (target tab mid-turn, tab gone) as a
+			// command_result with success: false. It used to be printed as
+			// success: true, telling the caller a prompt was running when none was.
+			vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');
+			const mockSendCommand = vi.fn().mockResolvedValue({
+				type: 'command_result',
+				success: false,
+				tabId: 'tab-busy',
+				error: 'Maestro declined the dispatch: the target tab is mid-turn',
+				code: 'DISPATCH_REFUSED',
+			});
+			vi.mocked(withMaestroClient).mockImplementation(async (action) => {
+				const mockClient = { sendCommand: mockSendCommand };
+				return action(mockClient as never);
+			});
+
+			await dispatch('agent-abc', 'Hello world', { tab: 'tab-busy' });
+
+			const output = JSON.parse(consoleSpy.mock.calls[0][0]);
+			expect(output.success).toBe(false);
+			expect(output.code).toBe('DISPATCH_REFUSED');
+			expect(output.error).toContain('mid-turn');
+			expect(processExitSpy).toHaveBeenCalledWith(1);
+		});
+
+		it('passes through the desktop code on a refusal (e.g. SESSION_NOT_FOUND)', async () => {
+			vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');
+			vi.mocked(withMaestroClient).mockImplementation(async (action) => {
+				const mockClient = {
+					sendCommand: vi.fn().mockResolvedValue({
+						type: 'command_result',
+						success: false,
+						error: 'Session not found: agent-abc-123',
+						code: 'SESSION_NOT_FOUND',
+					}),
+				};
+				return action(mockClient as never);
+			});
+
+			await dispatch('agent-abc', 'Hello world', {});
+
+			const output = JSON.parse(consoleSpy.mock.calls[0][0]);
+			expect(output).toMatchObject({ success: false, code: 'SESSION_NOT_FOUND' });
 		});
 
 		it('returns null tab/session IDs when the desktop omits tabId (no active tab)', async () => {
@@ -98,8 +255,76 @@ describe('dispatch command', () => {
 		});
 	});
 
+	it('reports a lost ordinary reply without giving replay instructions', async () => {
+		vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');
+		const dispatchId = '22222222-2222-4222-8222-222222222222';
+		const sendCommand = vi.fn().mockRejectedValue(new Error('WebSocket request timed out'));
+		vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+			action({ sendCommand } as never)
+		);
+
+		expect(await runDispatch('agent-abc', 'Hello', { tab: 'target', dispatchId })).toMatchObject({
+			success: false,
+			unknown: true,
+			code: 'DISPATCH_UNKNOWN',
+			tabId: 'target',
+			dispatchId,
+			error:
+				'The host acknowledgment was lost. No durable admission was confirmed. Check the target tab before sending again.',
+		});
+		expect(sendCommand).toHaveBeenCalledOnce();
+	});
+
 	describe('--new-tab flow', () => {
-		it('sends new_ai_tab_with_prompt in the background by default and returns the freshly-created tabId', async () => {
+		it('preserves the dispatch ID on a transport timeout and never retries', async () => {
+			vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');
+			const sendCommand = vi.fn().mockRejectedValue(new Error('WebSocket request timed out'));
+			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+				action({ sendCommand } as never)
+			);
+			const result = await runDispatch('agent-abc', 'Hello', { newTab: true });
+			expect(result).toMatchObject({
+				success: false,
+				unknown: true,
+				code: 'DISPATCH_UNKNOWN',
+				dispatchId: sendCommand.mock.calls[0][0].dispatchId,
+			});
+			expect(sendCommand).toHaveBeenCalledOnce();
+		});
+
+		it('returns an unknown receipt and the same dispatch ID without retrying', async () => {
+			vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');
+			const dispatchId = '22222222-2222-4222-8222-222222222222';
+			const admission = {
+				version: 1,
+				dispatchId,
+				outcome: 'unknown',
+				targetTabId: 'held-tab',
+				supervision: 'enrolled',
+			};
+			const sendCommand = vi.fn().mockResolvedValue({
+				success: false,
+				unknown: true,
+				dispatchId,
+				tabId: 'held-tab',
+				admission,
+			});
+			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+				action({ sendCommand } as never)
+			);
+			const result = await runDispatch('agent-abc', 'Hello', { newTab: true, dispatchId });
+			expect(result).toMatchObject({
+				success: false,
+				unknown: true,
+				dispatchId,
+				admission,
+				code: 'DISPATCH_UNKNOWN',
+			});
+			expect(sendCommand).toHaveBeenCalledOnce();
+			expect(sendCommand.mock.calls[0][0].dispatchId).toBe(dispatchId);
+		});
+
+		it('sends new_ai_tab_with_prompt hidden and in the background by default and returns the freshly-created tabId', async () => {
 			vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');
 			const mockSendCommand = vi.fn().mockResolvedValue({
 				type: 'new_ai_tab_with_prompt_result',
@@ -116,11 +341,14 @@ describe('dispatch command', () => {
 			expect(mockSendCommand).toHaveBeenCalledWith(
 				{
 					type: 'new_ai_tab_with_prompt',
+					dispatchId: expect.any(String),
 					sessionId: 'agent-abc-123',
 					prompt: 'Open a new conversation',
 					// The dispatched tab is created in the background; the tabId we
 					// return is how the caller follows it without stealing the view.
 					background: true,
+					// ...and hidden, so a hand-off adds no chip to the target's strip.
+					hidden: true,
 				},
 				'new_ai_tab_with_prompt_result'
 			);
@@ -180,7 +408,7 @@ describe('dispatch command', () => {
 			expect(processExitSpy).toHaveBeenCalledWith(1);
 		});
 
-		it('reports queued: true when --new-tab queued the prompt behind a running turn', async () => {
+		it('passes through queued: true from an older desktop that queued a --new-tab prompt', async () => {
 			vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');
 			const mockSendCommand = vi.fn().mockResolvedValue({
 				type: 'new_ai_tab_with_prompt_result',
@@ -232,6 +460,7 @@ describe('dispatch command', () => {
 			expect(mockSendCommand).toHaveBeenCalledWith(
 				{
 					type: 'send_command',
+					dispatchId: expect.any(String),
 					sessionId: 'agent-abc-123',
 					command: 'Hello world',
 					inputMode: 'ai',
@@ -257,11 +486,45 @@ describe('dispatch command', () => {
 			expect(mockSendCommand).toHaveBeenCalledWith(
 				{
 					type: 'new_ai_tab_with_prompt',
+					dispatchId: expect.any(String),
 					sessionId: 'agent-abc-123',
 					prompt: 'Open a new conversation',
 				},
 				'new_ai_tab_with_prompt_result'
 			);
+		});
+
+		it('gives the new tab a chip with --visible (still in the background)', async () => {
+			vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');
+			const mockSendCommand = vi.fn().mockResolvedValue({
+				type: 'new_ai_tab_with_prompt_result',
+				success: true,
+				tabId: 'tab-fresh-42',
+			});
+			vi.mocked(withMaestroClient).mockImplementation(async (action) => {
+				const mockClient = { sendCommand: mockSendCommand };
+				return action(mockClient as never);
+			});
+
+			await dispatch('agent-abc', 'Open a new conversation', { newTab: true, visible: true });
+
+			expect(mockSendCommand).toHaveBeenCalledWith(
+				{
+					type: 'new_ai_tab_with_prompt',
+					dispatchId: expect.any(String),
+					sessionId: 'agent-abc-123',
+					prompt: 'Open a new conversation',
+					background: true,
+				},
+				'new_ai_tab_with_prompt_result'
+			);
+		});
+
+		it('rejects --visible without --new-tab', async () => {
+			const result = await runDispatch('agent-abc', 'Fix it', { visible: true });
+
+			expect(result).toMatchObject({ success: false, code: 'INVALID_OPTIONS' });
+			expect(withMaestroClient).not.toHaveBeenCalled();
 		});
 
 		it('forwards tabId but omits background when --tab is combined with --focus', async () => {
@@ -283,6 +546,7 @@ describe('dispatch command', () => {
 			expect(mockSendCommand).toHaveBeenCalledWith(
 				{
 					type: 'send_command',
+					dispatchId: expect.any(String),
 					sessionId: 'agent-abc-123',
 					command: 'Follow up',
 					inputMode: 'ai',
@@ -329,6 +593,7 @@ describe('dispatch command', () => {
 			expect(mockSendCommand).toHaveBeenCalledWith(
 				{
 					type: 'send_command',
+					dispatchId: expect.any(String),
 					sessionId: 'agent-abc-123',
 					command: 'Follow up',
 					inputMode: 'ai',
@@ -375,6 +640,78 @@ describe('dispatch command', () => {
 		});
 	});
 
+	describe('a refused send_command', () => {
+		const replyWith = (reply: Record<string, unknown>): void => {
+			vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');
+			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+				action({ sendCommand: vi.fn().mockResolvedValue(reply) } as never)
+			);
+		};
+
+		it('fails with the reply reason instead of reporting a dropped message as delivered', async () => {
+			// What a headless host answers for a message it cannot take. The reply
+			// resolves like any other, so only reading `success` tells them apart.
+			replyWith({
+				type: 'command_result',
+				success: false,
+				sessionId: 'agent-abc-123',
+				error: 'A headless host cannot attach images to a turn. Nothing was sent.',
+			});
+
+			await dispatch('agent-abc', 'Hello', { tab: 'tab-xyz' });
+
+			const output = JSON.parse(consoleSpy.mock.calls[0][0]);
+			expect(output).toEqual({
+				success: false,
+				error: 'A headless host cannot attach images to a turn. Nothing was sent.',
+				code: 'DISPATCH_REFUSED',
+			});
+			expect(processExitSpy).toHaveBeenCalledWith(1);
+		});
+
+		it('fails when the reply says success: false with no reason (the desktop renderer turned it away)', async () => {
+			replyWith({ type: 'command_result', success: false, sessionId: 'agent-abc-123' });
+
+			const result = await runDispatch('agent-abc', 'Hello', {});
+
+			expect(result).toEqual({
+				success: false,
+				error: 'Maestro refused the message',
+				code: 'DISPATCH_REFUSED',
+			});
+		});
+
+		it('does not reclassify a refusal by the words in its reason', async () => {
+			replyWith({ type: 'command_result', success: false, error: 'Session not found' });
+
+			const result = await runDispatch('agent-abc', 'Hello', {});
+
+			expect(result.code).toBe('DISPATCH_REFUSED');
+			expect(result.error).toBe('Session not found');
+		});
+
+		it('says so when a headless host queued the message behind a running turn', async () => {
+			replyWith({
+				type: 'command_result',
+				success: true,
+				tabId: 'tab-xyz',
+				queued: true,
+				itemId: 'item-4',
+				queuePosition: 1,
+			});
+
+			const result = await runDispatch('agent-abc', 'Hello', { tab: 'tab-xyz' });
+
+			expect(result).toMatchObject({
+				success: true,
+				tabId: 'tab-xyz',
+				queued: true,
+				itemId: 'item-4',
+				queuePosition: 1,
+			});
+		});
+	});
+
 	describe('--force flag', () => {
 		it('includes force=true in the payload when allowConcurrentSend is enabled', async () => {
 			vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');
@@ -395,6 +732,7 @@ describe('dispatch command', () => {
 			expect(mockSendCommand).toHaveBeenCalledWith(
 				{
 					type: 'send_command',
+					dispatchId: expect.any(String),
 					sessionId: 'agent-abc-123',
 					command: 'Concurrent message',
 					inputMode: 'ai',
@@ -421,6 +759,50 @@ describe('dispatch command', () => {
 	});
 
 	describe('--queue flow', () => {
+		it('preserves a supplied queue reconciliation ID and unknown receipt with no resend', async () => {
+			const dispatchId = '22222222-2222-4222-8222-222222222222';
+			const mockSendCommand = vi.fn().mockResolvedValue({
+				success: false,
+				unknown: true,
+				dispatchId,
+				itemId: dispatchId,
+				tabId: 'tab-1',
+				admission: { outcome: 'unknown', dispatchId },
+			});
+			vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');
+			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+				action({ sendCommand: mockSendCommand } as never)
+			);
+			await dispatch('agent-abc', 'Second task', { queue: true, tab: 'tab-1', dispatchId });
+			expect(mockSendCommand).toHaveBeenCalledOnce();
+			expect(mockSendCommand).toHaveBeenCalledWith(
+				expect.objectContaining({ type: 'enqueue_command', dispatchId }),
+				'enqueue_command_result'
+			);
+			expect(JSON.parse(consoleSpy.mock.calls[0][0])).toMatchObject({
+				success: false,
+				unknown: true,
+				code: 'DISPATCH_UNKNOWN',
+				dispatchId,
+				itemId: dispatchId,
+			});
+		});
+		it('returns the minted queue ID after transport acknowledgment loss', async () => {
+			const mockSendCommand = vi.fn().mockRejectedValue(new Error('Command timed out'));
+			vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');
+			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+				action({ sendCommand: mockSendCommand } as never)
+			);
+			await dispatch('agent-abc', 'Second task', { queue: true, tab: 'tab-1' });
+			const input = mockSendCommand.mock.calls[0][0];
+			expect(JSON.parse(consoleSpy.mock.calls[0][0])).toMatchObject({
+				unknown: true,
+				code: 'DISPATCH_UNKNOWN',
+				dispatchId: input.dispatchId,
+			});
+			expect(mockSendCommand).toHaveBeenCalledOnce();
+		});
+
 		it('sends enqueue_command with the target tab and surfaces queue position when busy', async () => {
 			vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');
 			const mockSendCommand = vi.fn().mockResolvedValue({
@@ -442,6 +824,7 @@ describe('dispatch command', () => {
 			expect(mockSendCommand).toHaveBeenCalledWith(
 				{
 					type: 'enqueue_command',
+					dispatchId: expect.any(String),
 					sessionId: 'agent-abc-123',
 					command: 'Second task',
 					inputMode: 'ai',
@@ -527,6 +910,42 @@ describe('dispatch command', () => {
 			expect(withMaestroClient).not.toHaveBeenCalled();
 		});
 
+		it('--held sends held:true, implies --queue, and reports held on a queued item', async () => {
+			vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');
+			const mockSendCommand = vi.fn().mockResolvedValue({
+				type: 'enqueue_command_result',
+				success: true,
+				tabId: 'tab-1',
+				queued: true,
+				queuePosition: 1,
+				itemId: 'item-held',
+			});
+			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+				action({ sendCommand: mockSendCommand } as never)
+			);
+
+			await dispatch('agent-abc', 'Later', { held: true, tab: 'tab-1' });
+
+			expect(mockSendCommand).toHaveBeenCalledWith(
+				expect.objectContaining({ type: 'enqueue_command', tabId: 'tab-1', held: true }),
+				'enqueue_command_result'
+			);
+			const output = JSON.parse(consoleSpy.mock.calls[0][0]);
+			expect(output).toMatchObject({
+				success: true,
+				queued: true,
+				held: true,
+				itemId: 'item-held',
+			});
+		});
+
+		it('rejects --held combined with --new-tab as INVALID_OPTIONS', async () => {
+			await dispatch('agent-abc', 'Hello', { held: true, newTab: true });
+
+			expect(JSON.parse(consoleSpy.mock.calls[0][0]).code).toBe('INVALID_OPTIONS');
+			expect(withMaestroClient).not.toHaveBeenCalled();
+		});
+
 		it('maps a renderer tab-not-found reply to TAB_NOT_FOUND', async () => {
 			vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');
 			const mockSendCommand = vi.fn().mockResolvedValue({
@@ -548,35 +967,45 @@ describe('dispatch command', () => {
 	});
 
 	describe('error mapping', () => {
-		it('maps connection errors to MAESTRO_NOT_RUNNING', async () => {
-			vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');
-			vi.mocked(withMaestroClient).mockRejectedValue(new Error('ECONNREFUSED'));
-
-			await dispatch('agent-abc', 'Hello', {});
-
-			const output = JSON.parse(consoleSpy.mock.calls[0][0]);
-			expect(output.success).toBe(false);
-			expect(output.code).toBe('MAESTRO_NOT_RUNNING');
-			expect(processExitSpy).toHaveBeenCalledWith(1);
-		});
-
-		// MaestroClient throws three distinct error strings before any WebSocket
-		// activity. They must map to MAESTRO_NOT_RUNNING - not COMMAND_FAILED -
-		// so downstream consumers (Maestro-Discord, Cue) can distinguish "app
-		// down" from "command rejected" via the error code.
+		// The client classifies an absent app by TYPE, every cause gets the same
+		// message, and the exit is 3. Downstream consumers (Maestro-Discord, Cue)
+		// tell "app down" from "command rejected" by the code.
 		it.each([
-			['Maestro desktop app is not running'],
-			['Maestro discovery file is stale (app may have crashed)'],
-			['Not connected to Maestro'],
-		])('maps MaestroClient error "%s" to MAESTRO_NOT_RUNNING', async (errorMessage) => {
+			['no-discovery-file'],
+			['stale-discovery-file'],
+			['connect-timeout'],
+			['connect-failed'],
+		] as const)(
+			'maps a %s MaestroNotRunningError to MAESTRO_NOT_RUNNING, exit 3',
+			async (reason) => {
+				vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');
+				vi.mocked(withMaestroClient).mockRejectedValue(new MaestroNotRunningError(reason));
+
+				await dispatch('agent-abc', 'Hello', {});
+
+				const output = JSON.parse(consoleSpy.mock.calls[0][0]);
+				expect(output).toEqual({
+					success: false,
+					error: MAESTRO_NOT_RUNNING_MESSAGE,
+					code: 'MAESTRO_NOT_RUNNING',
+				});
+				expect(processExitSpy).toHaveBeenCalledWith(3);
+			}
+		);
+
+		// The old classifier matched English substrings, so a desktop-side
+		// failure that happened to say "websocket" or "not running" was reported
+		// as an absent app. Only the type counts now.
+		it('does not reclassify an ordinary error by its wording', async () => {
 			vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');
-			vi.mocked(withMaestroClient).mockRejectedValue(new Error(errorMessage));
+			vi.mocked(withMaestroClient).mockRejectedValue(
+				new Error('Maestro desktop app is not running a websocket ECONNREFUSED')
+			);
 
 			await dispatch('agent-abc', 'Hello', {});
 
 			const output = JSON.parse(consoleSpy.mock.calls[0][0]);
-			expect(output.success).toBe(false);
-			expect(output.code).toBe('MAESTRO_NOT_RUNNING');
+			expect(output.code).toBe('COMMAND_FAILED');
 			expect(processExitSpy).toHaveBeenCalledWith(1);
 		});
 
@@ -603,6 +1032,33 @@ describe('dispatch command', () => {
 			expect(output.code).toBe('AGENT_NOT_FOUND');
 			expect(output.error).toBe('No agent matching "bogus"');
 			expect(withMaestroClient).not.toHaveBeenCalled();
+		});
+
+		// Addressed by its local id with no desktop running, a hosted agent's dispatch goes to its
+		// host over the peer route (`peer:agent`), never refused and never queued here.
+		it("sends a hosted agent's dispatch to its host by the local id when no desktop runs", async () => {
+			vi.mocked(readSettings).mockReturnValueOnce({ federationHostedAgents: true });
+			vi.mocked(withMaestroClient).mockRejectedValueOnce(
+				new MaestroNotRunningError('no-discovery-file')
+			);
+			vi.mocked(resolveAgentId).mockReturnValue('lifted-agent');
+			vi.mocked(getSessionById).mockReturnValueOnce({
+				id: 'lifted-agent',
+				name: 'Lifted',
+				toolType: 'claude-code',
+				cwd: '/p',
+				projectRoot: '/p',
+				liftedTo: { peer: 'build-box', agentId: 'host-1', at: 1 },
+			});
+			vi.mocked(resolvePeerAgent).mockRejectedValueOnce(
+				new PeerResolveError('host-down', 'No host on build-box.', ExitCode.NotRunning, 'build-box')
+			);
+
+			const result = await runDispatch('lifted-agent', 'Hello', {});
+
+			expect(resolvePeerAgent).toHaveBeenCalledWith({ peer: 'build-box', agent: 'host-1' });
+			expect(result.code).not.toBe('AGENT_LIFTED');
+			expect(result).toMatchObject({ success: false, peer: 'build-box' });
 		});
 	});
 
@@ -666,6 +1122,7 @@ describe('dispatch command', () => {
 
 			expect(sendCommand.mock.calls[0][0]).toMatchObject({
 				type: 'send_command',
+				dispatchId: expect.any(String),
 				fromSessionId: 'caller-agent',
 				fromTabId: 'caller-tab',
 			});
@@ -680,6 +1137,7 @@ describe('dispatch command', () => {
 
 			expect(sendCommand.mock.calls[0][0]).toMatchObject({
 				type: 'new_ai_tab_with_prompt',
+				dispatchId: expect.any(String),
 				fromSessionId: 'caller-agent',
 			});
 			expect(sendCommand.mock.calls[0][0]).not.toHaveProperty('fromTabId');
@@ -696,6 +1154,201 @@ describe('dispatch command', () => {
 
 			expect(sendCommand.mock.calls[0][0]).not.toHaveProperty('fromSessionId');
 			expect(sendCommand.mock.calls[0][0]).not.toHaveProperty('fromTabId');
+		});
+	});
+
+	describe('--routing', () => {
+		/** Wire a client that answers every command with `response`. */
+		const stubClient = (response: Record<string, unknown>) => {
+			const sendCommand = vi.fn().mockResolvedValue(response);
+			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+				action({ sendCommand } as never)
+			);
+			return sendCommand;
+		};
+
+		beforeEach(() => {
+			vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');
+			// The roster a mention resolves against: the target and one other agent.
+			vi.mocked(readLiveSessions).mockReturnValue([
+				{ id: 'agent-abc-123', name: 'Frontend', toolType: 'claude-code' },
+				{ id: 'agent-backend', name: 'Backend', toolType: 'codex' },
+			] as never);
+			vi.mocked(readGroups).mockReturnValue([]);
+		});
+
+		it.each(['parallel', 'consult-first', 'handoff', 'only'])(
+			'sends --routing %s as the mentionRouting the composer strip sets',
+			async (mode) => {
+				const sendCommand = stubClient({ success: true, tabId: 'tab-1' });
+
+				const result = await runDispatch('agent-abc', 'look at this, @Backend', {
+					routing: mode,
+				});
+
+				expect(result.success).toBe(true);
+				expect(sendCommand.mock.calls[0][0]).toMatchObject({
+					type: 'send_command',
+					dispatchId: expect.any(String),
+					mentionRouting: mode,
+				});
+			}
+		);
+
+		it('rejects an unknown mode before sending anything', async () => {
+			const sendCommand = stubClient({ success: true });
+
+			const result = await runDispatch('agent-abc', 'hi @Backend', { routing: 'sideways' });
+
+			expect(result).toMatchObject({ success: false, code: 'INVALID_OPTIONS' });
+			expect(result.error).toContain('--routing');
+			expect(result.error).toContain('parallel, consult-first, handoff, only');
+			expect(sendCommand).not.toHaveBeenCalled();
+		});
+
+		it('rejects --routing when the message mentions no other agent', async () => {
+			const sendCommand = stubClient({ success: true });
+
+			for (const message of ['no mention here', 'only myself, @Frontend', 'ask @Nobody']) {
+				const result = await runDispatch('agent-abc', message, { routing: 'handoff' });
+				expect(result).toMatchObject({ success: false, code: 'INVALID_OPTIONS' });
+				expect(result.error).toContain('nothing to route');
+			}
+			expect(sendCommand).not.toHaveBeenCalled();
+		});
+
+		it('carries the routing on the --queue path', async () => {
+			const sendCommand = stubClient({ success: true, queued: true, itemId: 'q1' });
+
+			await runDispatch('agent-abc', 'then tell @Backend', { queue: true, routing: 'handoff' });
+
+			expect(sendCommand.mock.calls[0][0]).toMatchObject({
+				type: 'enqueue_command',
+				mentionRouting: 'handoff',
+			});
+		});
+
+		it('carries the routing on the --new-tab path', async () => {
+			const sendCommand = stubClient({ success: true, tabId: 'tab-new' });
+
+			await runDispatch('agent-abc', '@Backend look', { newTab: true, routing: 'only' });
+
+			expect(sendCommand.mock.calls[0][0]).toMatchObject({
+				type: 'new_ai_tab_with_prompt',
+				dispatchId: expect.any(String),
+				mentionRouting: 'only',
+			});
+		});
+
+		it('sends no mentionRouting without the flag, so the wording decides', async () => {
+			const sendCommand = stubClient({ success: true });
+
+			await runDispatch('agent-abc', 'look, @Backend', {});
+			await runDispatch('agent-abc', 'look, @Backend', { queue: true });
+			await runDispatch('agent-abc', 'look, @Backend', { newTab: true });
+
+			for (const [message] of sendCommand.mock.calls) {
+				expect(message).not.toHaveProperty('mentionRouting');
+			}
+			// Without the flag the roster is never read.
+			expect(readLiveSessions).not.toHaveBeenCalled();
+		});
+	});
+	// M17: a hosted agent of this desktop is dispatched to through the running desktop, as a local
+	// and an SSH agent are, so its completion callback arms and its routing applies there.
+	describe('a hosted agent of this desktop (M17)', () => {
+		const sessionFor = (mode: AgentMode) => ({
+			id: 'agent-abc-123',
+			name: 'Frontend',
+			toolType: 'claude-code',
+			cwd: '/p',
+			projectRoot: '/p',
+			...agentModeFields(mode),
+		});
+
+		beforeEach(() => {
+			vi.mocked(readSettings).mockReturnValue({ federationHostedAgents: true });
+			vi.mocked(resolveAgentId).mockImplementation((ref: string) =>
+				ref === 'caller' ? 'caller-agent' : 'agent-abc-123'
+			);
+			vi.mocked(readLiveSessions).mockReturnValue([
+				{ id: 'agent-abc-123', name: 'Frontend', toolType: 'claude-code' },
+				{ id: 'agent-backend', name: 'Backend', toolType: 'codex' },
+			] as never);
+			vi.mocked(readGroups).mockReturnValue([]);
+		});
+
+		afterEach(() => {
+			vi.mocked(readSettings).mockReturnValue({});
+			vi.mocked(getSessionById).mockImplementation(() => undefined);
+			vi.mocked(readLiveSessions).mockReturnValue([]);
+			vi.mocked(withMaestroClient).mockReset();
+		});
+
+		const flags = {
+			newTab: true,
+			notifyOnComplete: 'caller',
+			callbackPrompt: 'Review it',
+			routing: 'parallel',
+		};
+
+		it.each(AGENT_MODES)(
+			'%s: --notify-on-complete and --routing reach the desktop, with the same fields and receipt',
+			async (mode) => {
+				vi.mocked(getSessionById).mockImplementation(() => sessionFor(mode) as never);
+				const sendCommand = vi
+					.fn()
+					.mockResolvedValue({ success: true, tabId: 'tab-new', callbackId: 'cb-1' });
+				vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+					action({ sendCommand } as never)
+				);
+
+				await dispatch('agent-abc', 'look at this, @Backend', { ...flags });
+
+				const { dispatchId, ...sent } = sendCommand.mock.calls[0][0];
+				expect(dispatchId).toEqual(expect.any(String));
+				expect(sent).toEqual({
+					type: 'new_ai_tab_with_prompt',
+					sessionId: 'agent-abc-123',
+					prompt: 'look at this, @Backend',
+					background: true,
+					hidden: true,
+					notifyOnComplete: 'caller-agent',
+					callbackPrompt: 'Review it',
+					mentionRouting: 'parallel',
+				});
+				const printed = JSON.parse(consoleSpy.mock.calls[0][0]);
+				expect(printed).toEqual({
+					success: true,
+					agentId: 'agent-abc-123',
+					sessionId: 'tab-new',
+					tabId: 'tab-new',
+					callbackId: 'cb-1',
+					notifyOnComplete: 'caller-agent',
+				});
+				expect(resolvePeerAgent).not.toHaveBeenCalled();
+				expect(processExitSpy).not.toHaveBeenCalled();
+			}
+		);
+
+		it('hosted, no desktop running: refuses the callback and the routing, saying the desktop is needed', async () => {
+			vi.mocked(getSessionById).mockImplementation(() => sessionFor('hosted') as never);
+			vi.mocked(withMaestroClient).mockRejectedValue(
+				new MaestroNotRunningError('no-discovery-file')
+			);
+
+			const callback = await runDispatch('agent-abc', 'look, @Backend', {
+				newTab: true,
+				notifyOnComplete: 'caller',
+			});
+			const routing = await runDispatch('agent-abc', 'look, @Backend', { routing: 'parallel' });
+
+			for (const result of [callback, routing]) {
+				expect(result).toMatchObject({ success: false, code: 'INVALID_OPTIONS', peer: 'box' });
+				expect(result.error).toContain('needs the Maestro desktop running');
+				expect(result.error).not.toContain('cannot reach across');
+			}
+			expect(resolvePeerAgent).not.toHaveBeenCalled();
 		});
 	});
 });

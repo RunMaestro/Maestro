@@ -266,8 +266,48 @@ describe('useCue', () => {
 		});
 
 		// Phase 12B - queueOverflow activity payload triggers a toast
-		it('fires a warning toast when a queueOverflow activity payload is received', async () => {
-			// Capture the onActivityUpdate callback so we can deliver a payload.
+		it.each([undefined, 'oldest-evicted', 'incoming-rejected'])(
+			'names the overflow outcome %s in its warning',
+			async (outcome) => {
+				// Capture the onActivityUpdate callback so we can deliver a payload.
+				let activityCallback: ((p: unknown) => void) | null = null;
+				mockOnActivityUpdate.mockImplementation((cb: (p: unknown) => void) => {
+					activityCallback = cb;
+					return mockUnsubscribe;
+				});
+				const notificationStore = await import('../../../renderer/stores/notificationStore');
+				const notifySpy = vi.spyOn(notificationStore, 'notifyToast').mockReturnValue(undefined);
+
+				await renderAndSettle();
+				expect(activityCallback).not.toBeNull();
+
+				act(() => {
+					activityCallback?.({
+						type: 'queueOverflow',
+						outcome,
+						sessionId: 's-1',
+						sessionName: 'Sess A',
+						subscriptionName: 'sub-x',
+						queuedAt: 1_700_000_000_000,
+					});
+				});
+
+				expect(notifySpy).toHaveBeenCalledWith(
+					expect.objectContaining({
+						type: 'warning',
+						title: expect.stringContaining('Sess A'),
+						message: expect.stringContaining(
+							outcome === 'incoming-rejected'
+								? 'Incoming \"sub-x\" event was not admitted'
+								: 'Oldest queued \"sub-x\" event was dropped'
+						),
+					})
+				);
+				notifySpy.mockRestore();
+			}
+		);
+
+		it('names the count when the main process summarizes a burst of overflows', async () => {
 			let activityCallback: ((p: unknown) => void) | null = null;
 			mockOnActivityUpdate.mockImplementation((cb: (p: unknown) => void) => {
 				activityCallback = cb;
@@ -277,23 +317,21 @@ describe('useCue', () => {
 			const notifySpy = vi.spyOn(notificationStore, 'notifyToast').mockReturnValue(undefined);
 
 			await renderAndSettle();
-			expect(activityCallback).not.toBeNull();
-
 			act(() => {
 				activityCallback?.({
 					type: 'queueOverflow',
+					outcome: 'oldest-evicted',
 					sessionId: 's-1',
 					sessionName: 'Sess A',
 					subscriptionName: 'sub-x',
 					queuedAt: 1_700_000_000_000,
+					droppedCount: 4200,
 				});
 			});
 
 			expect(notifySpy).toHaveBeenCalledWith(
 				expect.objectContaining({
-					type: 'warning',
-					title: expect.stringContaining('Sess A'),
-					message: expect.stringContaining('sub-x'),
+					message: expect.stringContaining('4200 more "sub-x" events'),
 				})
 			);
 			notifySpy.mockRestore();

@@ -27,12 +27,16 @@ import {
 	Type,
 	Regex,
 	Hash,
+	Replace,
+	ReplaceAll,
+	MessageSquarePlus,
 } from 'lucide-react';
 import { GhostIconButton } from '../ui/GhostIconButton';
 import { captureException } from '../../utils/sentry';
 import { safeClipboardWrite, safeClipboardWriteImage } from '../../utils/clipboard';
 import { flashCopiedToClipboard } from '../../utils/flashCopiedToClipboard';
 import { eventMatchesShortcutKeys } from '../../utils/shortcutMatch';
+import { isImeComposing } from '../../utils/ime';
 import { notifyCenterFlash } from '../../stores/centerFlashStore';
 import { notifyToast } from '../../stores/notificationStore';
 import { requestFileDeletion } from '../../services/fileDeletion';
@@ -43,7 +47,7 @@ import { Modal, ModalFooter } from '../ui/Modal';
 import { MermaidRenderer } from '../MermaidRenderer';
 import { CsvTableRenderer } from '../CsvTableRenderer';
 import { JsonlViewer, SYNTAX_EXAMPLES } from '../JsonlViewer';
-import { getEncoder } from '../../utils/tokenCounter';
+import { countTokens } from '../../utils/tokenCounter';
 import { remarkFileLinks, buildFileTreeIndices } from '../../utils/remarkFileLinks';
 import { getHomeDir, getHomeDirAsync } from '../../utils/homeDir';
 import remarkFrontmatter from 'remark-frontmatter';
@@ -58,11 +62,16 @@ import { useSessionStore } from '../../stores/sessionStore';
 import { buildFileDeepLink } from '../../../shared/deep-link-urls';
 import { useUIStore } from '../../stores/uiStore';
 import { openUrl } from '../../utils/openUrl';
+import { isWebUrl } from '../../../shared/urlRoutingHint';
+import { headingFontCss } from '../../../shared/typography';
 import { isWebDesktop } from '../../utils/runtimeContext';
+import { openFileInDefaultApp } from '../../services/fileActions';
 import { openFileUrl } from '../../utils/openFileUrl';
 import { isImageFile } from '../../../shared/gitUtils';
 import { isParquetPreviewMarker } from '../../../shared/parquet/preview';
+import { isSqlitePreviewMarker } from '../../../shared/sqlite/preview';
 import { ParquetViewer, type ParquetViewerHandle } from '../ParquetViewer';
+import { SqliteViewer, type SqliteViewerHandle } from '../SqliteViewer';
 import { getOpenedMediaKind } from '../../utils/mediaItems';
 import type { FilePreviewProps, FilePreviewHandle, FileStats, TocEntry } from './types';
 import {
@@ -80,6 +89,8 @@ import {
 	pickPreviewTier,
 	scanLineStats,
 	canScaleFontForView,
+	resolvePreviewScroller,
+	deriveProjectRoot,
 } from './filePreviewUtils';
 import { BionifyTextBlock } from '../../utils/bionifyReadingMode';
 import { MarkdownImage } from './MarkdownImage';
@@ -91,15 +102,26 @@ import { ImageViewer } from './ImageViewer';
 import { ImageSaveModal } from './ImageSaveModal';
 import { useImageAnnotatorStore } from '../ImageAnnotator/imageAnnotatorStore';
 import { getParentDir, getBasename } from '../../../shared/formatters';
+import { ipcErrorMessage } from '../../../shared/serializeError';
 import { FilePreviewToc } from './FilePreviewToc';
 import { computeTocWidth } from '../Toc';
 import { HeadingPalette } from './HeadingPalette';
 import { findActiveHeadingSlug, scrollToHeadingSlug } from './shared/headings';
+import { FLOATING_CONTROLS_CLEARANCE_PX } from './shared/floatingControls';
 import { FontScaleControl } from '../ui/FontScaleControl';
 import { useFontScale } from '../../hooks/ui/useFontScale';
 import { isTextInputTarget } from '../../utils/messageScrollNavigation';
 import { MarkdownEditor } from './markdownEditor';
 import type { MarkdownEditorHandle } from './markdownEditor';
+import type { EditorSelectionDetails } from './markdownEditor/types';
+import { CODE_COMPLETION_MAX_CHARS } from './markdownEditor/codeEditing';
+import {
+	TerminalSelectionContextMenu,
+	type TerminalSelectionContextMenuState,
+} from '../TerminalSelectionContextMenu';
+import { formatFileLineReference, formatFileSelection } from '../../utils/quoteSelection';
+import { toRelativePath } from '../../utils/fileLinks/matcher';
+import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 import {
 	domGetTopLine,
 	domScrollToLine,
@@ -107,11 +129,24 @@ import {
 	domScrollToLineByAttr,
 } from './lineSync';
 import { rehypeSourceLine } from '../Markdown/rehypeSourceLine';
+import type { DataviewDocumentScope } from '../Markdown/components/DataviewDocumentContext';
+import { DataviewDocumentProvider } from '../Markdown/components/DataviewDocumentProvider';
+import {
+	DATAVIEW_LANGUAGE_RENDERERS,
+	dataviewInlineCodeRenderer,
+	useDataviewEnabled,
+	withDataviewLanguageRenderers,
+} from '../Markdown/components/dataviewSurface';
+import type { PluggableList } from 'unified';
+import { useFileReview } from './useFileReview';
+import { previewLinesAtPoint, sourceLineProps, type PreviewLineSource } from './previewLineSpan';
+import { formatCommentOnLinesLabel } from '../../utils/fileReviewComments';
 import { useStableCallback } from '../../hooks/utils/useStableCallback';
 import { toggleTaskCheckboxAtLine } from '../../utils/markdownTasks';
 import { logger } from '../../utils/logger';
 import { useEventListener } from '../../hooks/utils/useEventListener';
 import { HEADING_PALETTE_EVENT } from '../../services/headingPalette';
+import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
 
 /**
  * How long to keep re-applying a restored scroll offset while the document
@@ -173,6 +208,7 @@ export const FilePreview = React.memo(
 			onOpenInGraph,
 			onOpenInBrowser,
 			sshRemoteId,
+			sessionId,
 			externalEditContent,
 			onEditContentChange,
 			initialScrollTop,
@@ -188,10 +224,19 @@ export const FilePreview = React.memo(
 			onHtmlRenderModeChange,
 			pendingScrollToLine,
 			onPendingScrollToLineConsumed,
+			showFloatingControls = true,
+			onSendSelectionToAgent,
+			onQuoteSelection,
+			reviewSessionId,
 		},
 		ref
 	) {
 		const [showTocOverlay, setShowTocOverlay] = useState(false);
+		// A tiled pane that loses focus hides its floating controls. Close an open
+		// ToC with them, so it does not pop back open when the pane is refocused.
+		useEffect(() => {
+			if (!showFloatingControls) setShowTocOverlay(false);
+		}, [showFloatingControls]);
 		// The `#` heading palette - a filtered, keyboard-driven twin of the ToC.
 		const [showHeadingPalette, setShowHeadingPalette] = useState(false);
 		// Reader font zoom for the preview / edit pane. One shared preference
@@ -207,8 +252,13 @@ export const FilePreview = React.memo(
 		// (before paint) when the reused scroll container switches files. An
 		// effect-only reset flashes one frame of the previous file's hidden state.
 		const showStatsBarPathRef = useRef<string | undefined>(file?.path);
+		// scrollTop at which the user clicked the collapsed header to bring the
+		// details back. While set, the scroll handler keeps them shown until the
+		// user actually scrolls away from that spot. null = not pinned.
+		const detailsRevealedAtRef = useRef<number | null>(null);
 		if (file?.path !== showStatsBarPathRef.current) {
 			showStatsBarPathRef.current = file?.path;
+			detailsRevealedAtRef.current = null;
 			const atTop = initialScrollTop === undefined || initialScrollTop <= 10;
 			if (showStatsBar !== atTop) {
 				setShowStatsBar(atTop);
@@ -221,6 +271,19 @@ export const FilePreview = React.memo(
 		// Initialize from file.content so hasChanges isn't a false positive on first render
 		// (effect below keeps it in sync when the file changes).
 		const [internalEditContent, setInternalEditContent] = useState(file?.content ?? '');
+		// The file + session + SSH host that text was typed for. `file` changes under
+		// a mounted preview (Back, Forward, another tab, or switching sessions that
+		// happen to open the same path), and a draft typed for one file must never be
+		// read as the text of the next: Save would write it over that file. Reset
+		// during render, before paint, so no frame shows the old file's text as this
+		// one's. The content effect below cannot do this alone: it skips an EMPTY file,
+		// which left the previous file's text in place as unsaved changes.
+		const editOwnerKey = `${sessionId ?? ''}\0${sshRemoteId ?? ''}\0${file?.path ?? ''}`;
+		const [internalEditOwner, setInternalEditOwner] = useState(editOwnerKey);
+		if (editOwnerKey !== internalEditOwner) {
+			setInternalEditOwner(editOwnerKey);
+			setInternalEditContent(file?.content ?? '');
+		}
 		// Computed edit content - prefer external if provided
 		const editContent = externalEditContent ?? internalEditContent;
 		// Wrapper to update both internal state and notify parent
@@ -242,11 +305,28 @@ export const FilePreview = React.memo(
 		const [showJqHelp, setShowJqHelp] = useState(false);
 		const [jqError, setJqError] = useState<string | null>(null);
 		const jqHelpRef = useRef<HTMLDivElement>(null);
+		// Right-click on a line: the editor gutter, a line's text, or a line (or
+		// rendered block, `endLine`) of a read view.
 		const [lineCtxMenu, setLineCtxMenu] = useState<{
 			lineNumber: number;
+			endLine?: number;
 			x: number;
 			y: number;
 		} | null>(null);
+		// Right-click on selected text in the code editor. `selection` is the
+		// passage as an agent receives it (path:lines + fenced text); `rawText`
+		// is what Copy puts on the clipboard.
+		const [editorSelectionMenu, setEditorSelectionMenu] = useState<
+			| (TerminalSelectionContextMenuState & {
+					rawText: string;
+					sourceName: string;
+					startLine: number;
+					endLine: number;
+			  })
+			| null
+		>(null);
+		// Replace field of the find bar (code editor only).
+		const [replaceText, setReplaceText] = useState('');
 
 		const codeContainerRef = useRef<HTMLDivElement>(null);
 		const contentRef = useRef<HTMLDivElement>(null);
@@ -415,6 +495,12 @@ export const FilePreview = React.memo(
 		// handed to a viewer that would ignore it.
 		const isParquet = file ? isParquetPreviewMarker(file.content) : false;
 		const parquetRef = useRef<ParquetViewerHandle>(null);
+		// A SQLite database arrives as a marker the same way (shared/sqlite/preview.ts),
+		// read off the marker for the same reason. `isDataViewer` covers both: every
+		// text-only guard below must exclude a tab whose content is a marker.
+		const isSqlite = file ? isSqlitePreviewMarker(file.content) : false;
+		const sqliteRef = useRef<SqliteViewerHandle>(null);
+		const isDataViewer = isParquet || isSqlite;
 
 		// Playable audio/video never reaches this component: the open path diverts
 		// it to the floating player before a tab can be created. This flag is the
@@ -446,11 +532,31 @@ export const FilePreview = React.memo(
 			// line is what makes that edit safe. See the matching assertion in
 			// filePreviewUtils.test.ts.
 			if (isParquetPreviewMarker(file.content)) return false;
+			// Same for a SQLite marker, and here it IS load-bearing: `db`, `sqlite`,
+			// and `sqlite3` are binary extensions (a `.db` that fails the header
+			// sniff still belongs on the binary card), so without this line every
+			// real database would land there instead of in the viewer.
+			if (isSqlitePreviewMarker(file.content)) return false;
 			return isBinaryExtension(file.name) || isBinaryContent(file.content);
 		}, [isImage, isMedia, file]);
 
 		// Any non-binary, non-image file can be edited as text
-		const isEditableText = !isImage && !isBinary && !isParquet;
+		const isEditableText = !isImage && !isBinary && !isDataViewer;
+
+		// Line review comments ("Comment on line" -> Review tray -> the agent).
+		const review = useFileReview({
+			theme,
+			sessionId: reviewSessionId,
+			filePath: file?.path,
+			sshRemoteId,
+			content: markdownEditMode ? editContent : (file?.content ?? ''),
+			language,
+			canEdit: isEditableText && !isMedia,
+			editMode: markdownEditMode,
+			setEditMode: setMarkdownEditMode,
+			editorRef,
+		});
+		const closeReviewEditor = review.closeEditor;
 
 		// A gist body is plain text. Same predicate the file tab's overlay menu
 		// uses, so the toolbar button and the menu entry appear on the same files.
@@ -509,7 +615,7 @@ export const FilePreview = React.memo(
 				isBinary,
 				isMermaid,
 				isCsv,
-				isParquet,
+				isDataViewer,
 				isJsonlView: isJsonl || (isJson && searchMode === 'jq'),
 				isRenderedHtml: isHtml && htmlRenderMode,
 			});
@@ -539,8 +645,9 @@ export const FilePreview = React.memo(
 		//   Giant any kind → GiantPreview handle (CM6 owns the search panel)
 		const searchAdapter = useMemo<FilePreviewSearchAdapter | undefined>(() => {
 			// The parquet grid owns its own filtering, so Cmd+F must not be
-			// handed a text adapter that would search a 50-character marker.
-			if (isParquet) return undefined;
+			// handed a text adapter that would search a 50-character marker. The
+			// SQLite viewer's content is a marker too.
+			if (isDataViewer) return undefined;
 			if (previewTier === 'fast' && isMarkdown) {
 				return {
 					findHits: (q) => markdownFastRef.current?.findInContent(q) ?? [],
@@ -560,14 +667,38 @@ export const FilePreview = React.memo(
 				};
 			}
 			return undefined;
-		}, [previewTier, isMarkdown, markdownEditMode, isImage, isBinary, isParquet]);
+		}, [previewTier, isMarkdown, markdownEditMode, isImage, isBinary, isDataViewer]);
+
+		// The CSV and JSONL tables scroll themselves (see PREVIEW_SCROLLER_ATTR):
+		// the content column stops scrolling and hands them its full height.
+		const isTablePane =
+			!isImage &&
+			!isBinary &&
+			!markdownEditMode &&
+			(isCsv || isJsonl || (isJson && searchMode === 'jq'));
+
+		// The editor and the Fast / Giant tiers scroll themselves at height 100%.
+		// The content column hands them its full height and they carry the
+		// floating-controls clearance inside their own scroller (see
+		// FLOATING_CONTROLS_CLEARANCE_PX). Mirrors the render branch order below:
+		// HTML render and Mermaid come before the tier branches and stay Rich.
+		const previewOwnsScroller =
+			!isImage &&
+			!isDataViewer &&
+			!isBinary &&
+			!isTablePane &&
+			((isEditableText && markdownEditMode) ||
+				(!markdownEditMode &&
+					!(isHtml && htmlRenderMode) &&
+					!isMermaid &&
+					(previewTier === 'fast' || previewTier === 'giant')));
 
 		// Whether the active preview shows line numbers; gates the regex / line
 		// search chip (left of the Cmd+F input). True for the code editor and the
 		// code/text preview tiers; false for rendered markdown, CSV, JSON-jq, HTML
 		// render, and images.
 		const viewHasLineNumbers = useMemo(() => {
-			if (isImage || isBinary || isParquet) return false;
+			if (isImage || isBinary || isDataViewer) return false;
 			if (isEditableText && markdownEditMode) return true; // CM6 editor
 			if (markdownEditMode) return false;
 			if (isMarkdown || isCsv || isJsonl) return false;
@@ -582,7 +713,7 @@ export const FilePreview = React.memo(
 		}, [
 			isImage,
 			isBinary,
-			isParquet,
+			isDataViewer,
 			isEditableText,
 			markdownEditMode,
 			isMarkdown,
@@ -612,6 +743,9 @@ export const FilePreview = React.memo(
 			searchKind,
 			cycleSearchKind,
 			regexError,
+			canReplace,
+			replaceCurrent,
+			replaceAll,
 		} = useFilePreviewSearch({
 			codeContainerRef,
 			markdownContainerRef,
@@ -643,6 +777,16 @@ export const FilePreview = React.memo(
 		const fileEditWordWrap = useSettingsStore((s) => s.fileEditWordWrap);
 		const setFileEditWordWrap = useSettingsStore((s) => s.setFileEditWordWrap);
 		const fileEditShowLineNumbers = useSettingsStore((s) => s.fileEditShowLineNumbers);
+		const fileEditVimMode = useSettingsStore((s) => s.fileEditVimMode);
+		// Code completes as you type; prose (markdown, plain text) only on
+		// Ctrl+Space, so a word followed by Enter stays a line break. Giant-tier
+		// sizes skip completion entirely.
+		const editorCompletion =
+			(file?.content.length ?? 0) > CODE_COMPLETION_MAX_CHARS
+				? ('off' as const)
+				: isCodeFile(language)
+					? ('typing' as const)
+					: ('request' as const);
 		const filePreviewToolbarVisibility = useSettingsStore((s) => s.filePreviewToolbarVisibility);
 		// Reading and editing are separate typographic jobs, so they are separate
 		// settings: a proportional face is easier to read a document in, while an
@@ -786,6 +930,8 @@ export const FilePreview = React.memo(
 			}
 			return null;
 		}, [fileTree]);
+		const fileTreeIndicesRef = useRef(fileTreeIndices);
+		fileTreeIndicesRef.current = fileTreeIndices;
 
 		// Resolve homeDir for tilde path expansion
 		const [homeDir, setHomeDir] = useState<string | undefined>(getHomeDir);
@@ -821,7 +967,11 @@ export const FilePreview = React.memo(
 		// Memoize rehypePlugins array to prevent unnecessary re-renders.
 		// rehypeSourceLine runs first so it reads the original source positions
 		// before rehypeRaw re-parses raw HTML (which discards position info).
-		const rehypePlugins = useMemo(() => [rehypeSourceLine, rehypeRaw, rehypeSlug], []);
+		// `endLine` lets "Comment on line" name a paragraph's whole span.
+		const rehypePlugins = useMemo<PluggableList>(
+			() => [[rehypeSourceLine, { endLine: true }], rehypeRaw, rehypeSlug],
+			[]
+		);
 
 		// Shared handler for external links clicked inside rendered markdown, used
 		// by both the ReactMarkdown and fast-preview render paths. In the desktop
@@ -842,7 +992,7 @@ export const FilePreview = React.memo(
 				// A file:// target Maestro can render stays inside the app (preview
 				// tab or player); only OS-owned types go to the default app.
 				if (openFileUrl(href, (path) => onFileClick?.(path))) return;
-				if (/^https?:\/\/|^mailto:/.test(href)) {
+				if (isWebUrl(href) || /^mailto:/.test(href)) {
 					openUrl(href, opts);
 				}
 			},
@@ -922,15 +1072,42 @@ export const FilePreview = React.memo(
 		// which throws away the reader's scroll position mid-click.
 		const stableToggleTask = useStableCallback(handleToggleTask);
 
+		// Dataview (D7): the note, its agent, and this preview's own link and task
+		// paths, read by `dataview` blocks and `= expr` spans through context. Null
+		// while the Encore Feature is off, for an untitled buffer, or without an
+		// agent, so nothing of Dataview mounts and fences stay plain code.
+		const dataviewEnabled = useDataviewEnabled();
+		const dataviewFilePath = file?.path;
+		const dataviewScope = useMemo<DataviewDocumentScope | null>(() => {
+			if (!dataviewEnabled || !sessionId || !dataviewFilePath) return null;
+			return {
+				filePath: dataviewFilePath,
+				agentId: sessionId,
+				sshRemoteId: sshRemoteId ?? null,
+				openLink: (absolutePath, options) => onFileClick?.(absolutePath, options),
+				toggleOwnTask: onSave ? stableToggleTask : undefined,
+			};
+		}, [
+			dataviewEnabled,
+			sessionId,
+			dataviewFilePath,
+			sshRemoteId,
+			onFileClick,
+			onSave,
+			stableToggleTask,
+		]);
+
 		// Memoize ReactMarkdown components to prevent infinite render loops
 		// The img component was causing loops because MarkdownImage useEffect sets state,
 		// which triggers parent re-render, creating new components object, remounting MarkdownImage
 		const markdownComponents = useMemo(() => {
 			const components = createMarkdownComponents({
 				theme,
-				customLanguageRenderers: {
-					mermaid: ({ code, theme: t }) => <MermaidRenderer chart={code} theme={t} />,
-				},
+				customLanguageRenderers: withDataviewLanguageRenderers(
+					{ mermaid: ({ code, theme: t }) => <MermaidRenderer chart={code} theme={t} /> },
+					dataviewEnabled
+				),
+				renderInlineCode: dataviewInlineCodeRenderer(theme, dataviewEnabled),
 				onFileClick: (filePath, options) => onFileClick?.(filePath, options),
 				onExternalLinkClick: handleExternalLinkClick,
 				containerRef: markdownContainerRef,
@@ -944,24 +1121,14 @@ export const FilePreview = React.memo(
 			return {
 				...components,
 				img: ({ src, alt, ...props }: any) => {
-					// Check if this image came from file tree (set by remarkFileLinks)
-					const isFromTree = props['data-maestro-from-tree'] === 'true';
-					let projectRootForImage: string | undefined;
-
-					if (isFromTree && cwd && file) {
-						// Resolve project root so relative image links from tree render correctly.
-						const cwdIndex = file.path.indexOf(`/${cwd}/`);
-						if (cwdIndex !== -1) {
-							projectRootForImage = file.path.substring(0, cwdIndex);
-						} else {
-							const firstCwdSegment = cwd.split('/')[0];
-							const segmentIndex = file.path.indexOf(`/${firstCwdSegment}/`);
-							if (segmentIndex !== -1) {
-								projectRootForImage = file.path.substring(0, segmentIndex);
-							}
-						}
-					}
-
+					// `![[name|300]]` embeds carry their width from remarkFileLinks.
+					const embedWidth = Number(props['data-maestro-width']) || undefined;
+					// Read through a ref: a file-tree refresh must not rebuild this map,
+					// which would remount the document and lose the reader's scroll.
+					const fileTreeIndices = fileTreeIndicesRef.current;
+					const embedProjectRoot = file
+						? deriveProjectRoot(file.path, cwd, fileTreeIndices)
+						: undefined;
 					return (
 						<MarkdownImage
 							src={src}
@@ -969,8 +1136,11 @@ export const FilePreview = React.memo(
 							markdownFilePath={file?.path || ''}
 							theme={theme}
 							showRemoteImages={showRemoteImages}
-							isFromFileTree={isFromTree}
-							projectRoot={projectRootForImage}
+							projectRoot={embedProjectRoot}
+							homeDir={homeDir}
+							fileTreeIndices={fileTreeIndices}
+							width={embedWidth}
+							onOpenFile={onFileClick}
 							sshRemoteId={sshRemoteId}
 						/>
 					);
@@ -990,11 +1160,13 @@ export const FilePreview = React.memo(
 			file?.path,
 			showRemoteImages,
 			sshRemoteId,
+			homeDir,
 			onSave,
 			stableToggleTask,
 			effectiveBionifyReadingMode,
 			bionifyIntensity,
 			bionifyAlgorithm,
+			dataviewEnabled,
 		]);
 
 		// Extract directory path without filename
@@ -1011,6 +1183,14 @@ export const FilePreview = React.memo(
 			if (!file?.path) return;
 			requestFileDeletion({ path: file.path, sshRemoteId });
 		}, [file?.path, sshRemoteId]);
+
+		// Click on the collapsed header: show the path + stats again, pinned to
+		// the current scroll position. The next real scroll collapses them.
+		const handleRevealDetails = useCallback(() => {
+			const scrollEl = contentRef.current ? resolvePreviewScroller(contentRef.current) : null;
+			detailsRevealedAtRef.current = scrollEl?.scrollTop ?? 0;
+			setShowStatsBar(true);
+		}, []);
 
 		// Fetch file stats when file changes
 		useEffect(() => {
@@ -1039,24 +1219,27 @@ export const FilePreview = React.memo(
 		// Count tokens when file content changes (skip for images, binary files, and large files)
 		// Large files would freeze the UI during token encoding
 		useEffect(() => {
-			// Parquet is excluded alongside images and binaries: the tab holds a
+			// Parquet and SQLite are excluded alongside images and binaries: the tab holds a
 			// handoff marker rather than the file, so tokenizing it would report
 			// "15 tokens" for a two-gigabyte table.
-			if (!file?.content || isImage || isBinary || isParquet || isLargeFile) {
+			if (!file?.content || isImage || isBinary || isDataViewer || isLargeFile) {
 				setTokenCount(null);
 				return;
 			}
 
-			getEncoder()
-				.then((encoder) => {
-					const tokens = encoder.encode(file.content);
-					setTokenCount(tokens.length);
+			let isActive = true;
+			countTokens(file.content)
+				.then((count) => {
+					if (isActive) setTokenCount(count);
 				})
 				.catch((err) => {
 					logger.error('Failed to count tokens:', undefined, err);
-					setTokenCount(null);
+					if (isActive) setTokenCount(null);
 				});
-		}, [file?.content, isImage, isBinary, isParquet, isLargeFile]);
+			return () => {
+				isActive = false;
+			};
+		}, [file?.content, isImage, isBinary, isDataViewer, isLargeFile]);
 
 		// Sync internal edit content when file changes (only when NOT using external content)
 		// When externalEditContent is provided (file tab mode), the parent manages the state
@@ -1074,7 +1257,7 @@ export const FilePreview = React.memo(
 			if (isHtml && htmlRenderMode) return null;
 			if (isMermaid) return null;
 			if (isCsv) return null;
-			if (isParquet) return null;
+			if (isDataViewer) return null;
 			if (isJsonl || (isJson && searchMode === 'jq')) return null;
 			if (previewTier === 'giant') return 'giant';
 			// Fast-tier markdown scrolls inside its own virtuoso container, which
@@ -1141,6 +1324,37 @@ export const FilePreview = React.memo(
 			}
 		};
 
+		// Right-click in a read view: offer "Comment on line" on the line (or the
+		// rendered block, or the selected lines) under the pointer. Views with no
+		// line mapping (fast / giant tiers, tables, HTML, diagrams) keep the
+		// native menu, and so do images, which have their own.
+		const handlePreviewContextMenu = (e: React.MouseEvent) => {
+			if (!review.enabled || markdownEditMode) return;
+			const target = e.target as Node;
+			if (target instanceof HTMLImageElement) return;
+			let where: { source: PreviewLineSource; container: HTMLElement } | null = null;
+			if (codeContainerRef.current?.contains(target)) {
+				where = { source: 'tagged', container: codeContainerRef.current };
+			} else if (markdownContainerRef.current) {
+				const sync = previewSyncSource();
+				if (sync === 'markdown-dom') {
+					where = { source: 'tagged', container: markdownContainerRef.current };
+				} else if (sync === 'text-dom') {
+					where = { source: 'text', container: markdownContainerRef.current };
+				}
+			}
+			if (!where) return;
+			const span = previewLinesAtPoint(where.source, where.container, target, e.clientX, e.clientY);
+			if (!span) return;
+			e.preventDefault();
+			setLineCtxMenu({
+				lineNumber: span.startLine,
+				endLine: span.endLine,
+				x: e.clientX,
+				y: e.clientY,
+			});
+		};
+
 		// Capture-phase scroll listener keeps the top-line refs fresh. Stored in a
 		// ref so the listener (attached once) always runs against current state.
 		const captureTopLineRef = useRef<() => void>(() => {});
@@ -1205,7 +1419,10 @@ export const FilePreview = React.memo(
 				// (the user had to click into the editor before Cmd+E worked
 				// again). setTimeout(0) runs as a macrotask after paint, where
 				// focus reliably sticks.
-				setTimeout(() => editorRef.current?.focus(), 0);
+				// A review comment box opened with the switch keeps the focus.
+				setTimeout(() => {
+					if (!review.isEditingRef.current) editorRef.current?.focus();
+				}, 0);
 			} else if (!markdownEditMode && wasEditMode && containerRef.current) {
 				// Exiting edit mode - the editor has already unmounted, so use the
 				// scroll-tracked top line to re-anchor the preview.
@@ -1233,7 +1450,7 @@ export const FilePreview = React.memo(
 				notifyToast({
 					type: 'error',
 					title: 'Save Failed',
-					message: err instanceof Error ? err.message : 'Could not save file.',
+					message: ipcErrorMessage(err, 'Could not save file.'),
 				});
 			} finally {
 				setIsSaving(false);
@@ -1359,12 +1576,27 @@ export const FilePreview = React.memo(
 			// Stats subbar (~28px) + directory path row (~20px) + cushion.
 			const STATS_CHROME_PX = 64;
 			const AT_TOP_PX = 10;
+			// How far the user must scroll from a click-reveal before the
+			// details collapse again. Absorbs trailing momentum events.
+			const REVEAL_SCROLL_SLOP_PX = 8;
 
-			const handleScroll = () => {
-				const { scrollTop, scrollHeight, clientHeight } = contentEl;
+			// Captured, because a table view scrolls its own element inside the
+			// column and scroll events do not bubble. Only the preview's real
+			// scroller counts: a code block or markdown table scrolling sideways
+			// would otherwise report scrollTop 0 and save the wrong position.
+			const handleScroll = (event: Event) => {
+				const scrollEl = resolvePreviewScroller(contentEl);
+				if (!scrollEl || event.target !== scrollEl) return;
+				const { scrollTop, scrollHeight, clientHeight } = scrollEl;
 				const overflow = scrollHeight - clientHeight;
+				const revealedAt = detailsRevealedAtRef.current;
+				if (revealedAt !== null && Math.abs(scrollTop - revealedAt) >= REVEAL_SCROLL_SLOP_PX) {
+					detailsRevealedAtRef.current = null;
+				}
+				const pinnedByClick = detailsRevealedAtRef.current !== null;
 				setShowStatsBar((prev) => {
 					if (scrollTop <= AT_TOP_PX) return true;
+					if (pinnedByClick) return prev;
 					// Require scrollTop past chrome+at-top so after the header
 					// collapses we remain below the show threshold even if the
 					// browser preserves content position by reducing scrollTop.
@@ -1380,15 +1612,15 @@ export const FilePreview = React.memo(
 						clearTimeout(scrollSaveTimerRef.current);
 					}
 					scrollSaveTimerRef.current = setTimeout(() => {
-						onScrollPositionChange(contentEl.scrollTop);
+						onScrollPositionChange(scrollEl.scrollTop);
 						scrollSaveTimerRef.current = null;
 					}, 200);
 				}
 			};
 
-			contentEl.addEventListener('scroll', handleScroll, { passive: true });
+			contentEl.addEventListener('scroll', handleScroll, { passive: true, capture: true });
 			return () => {
-				contentEl.removeEventListener('scroll', handleScroll);
+				contentEl.removeEventListener('scroll', handleScroll, { capture: true });
 				// Clear any pending scroll save timer
 				if (scrollSaveTimerRef.current) {
 					clearTimeout(scrollSaveTimerRef.current);
@@ -1420,6 +1652,8 @@ export const FilePreview = React.memo(
 					// New file without a saved position - reset to top. The container is
 					// reused across files, so leftover scrollTop has to be cleared.
 					contentEl.scrollTop = 0;
+					const scrollEl = resolvePreviewScroller(contentEl);
+					if (scrollEl) scrollEl.scrollTop = 0;
 					hasRestoredScrollRef.current = file.path;
 				}
 				return;
@@ -1436,7 +1670,7 @@ export const FilePreview = React.memo(
 			// actually sticks. `target` is re-derived each pass because scrollHeight
 			// is what changes.
 			const applyScroll = (): boolean => {
-				const el = contentRef.current;
+				const el = resolvePreviewScroller(contentRef.current);
 				if (!el) return true; // Unmounted - stop trying.
 				const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
 				const target = Math.min(initialScrollTop, maxScroll);
@@ -1472,7 +1706,7 @@ export const FilePreview = React.memo(
 							if (applyScroll()) finish();
 						})
 					: undefined;
-			observer?.observe(contentEl);
+			observer?.observe(resolvePreviewScroller(contentEl) ?? contentEl);
 
 			// Hard stop, so a document that never reaches the saved offset (content
 			// shrank, file changed on disk) cannot leave an observer running.
@@ -1492,10 +1726,23 @@ export const FilePreview = React.memo(
 			setShowTocOverlay(false);
 		}, [file?.path]); // Run on mount and when navigating to a different file
 
+		// Data viewers (Parquet, SQLite) own their own filter boxes and do not use
+		// the text find bar. Close any open text search when switching into one so
+		// Escape reaches the viewer or overlay instead of closing a hidden bar.
+		useEffect(() => {
+			if (!isDataViewer || !searchOpen) return;
+			setSearchOpen(false);
+			setSearchQuery('');
+			setSearchMode('text');
+			setJqError(null);
+		}, [isDataViewer, searchOpen, setSearchOpen, setSearchQuery]);
+
 		// Helper to handle escape key - shows confirmation modal if there are unsaved changes
 		// In tab mode: Escape only closes internal UI (search, TOC), not the tab itself
 		// Tabs close via Cmd+W or clicking the close button, not Escape
 		const handleEscapeRequest = useCallback(() => {
+			// An open review comment box is the innermost layer.
+			if (closeReviewEditor()) return;
 			if (showTocOverlay) {
 				setShowTocOverlay(false);
 				containerRef.current?.focus();
@@ -1517,7 +1764,7 @@ export const FilePreview = React.memo(
 				}
 			}
 			// In tab mode with no internal UI open, Escape does nothing
-		}, [showTocOverlay, searchOpen, hasChanges, onClose, isTabMode]);
+		}, [closeReviewEditor, showTocOverlay, searchOpen, hasChanges, onClose, isTabMode]);
 
 		// Register layer on mount - only for overlay mode (not tab mode)
 		// Tab mode: File preview is part of the main panel content, not an overlay
@@ -1577,6 +1824,56 @@ export const FilePreview = React.memo(
 				message: 'Clipboard write was rejected. Check browser permissions and try again.',
 			});
 
+		// Right-click on an editor selection. The passage is built once here so
+		// Quote in Message and Send to Agent hand over the same thing: the
+		// project-relative path with its line range, then the text in a fence.
+		const handleEditorSelectionContextMenu = useCallback(
+			(selection: EditorSelectionDetails, event: MouseEvent) => {
+				if (!file) return;
+				const path = toRelativePath(file.path, cwd) ?? file.path;
+				setEditorSelectionMenu({
+					x: event.clientX,
+					y: event.clientY,
+					selection: formatFileSelection({
+						path,
+						startLine: selection.startLine,
+						endLine: selection.endLine,
+						text: selection.text,
+						language,
+					}),
+					rawText: selection.text,
+					sourceName: formatFileLineReference(file.name, selection.startLine, selection.endLine),
+					startLine: selection.startLine,
+					endLine: selection.endLine,
+				});
+			},
+			[file, cwd, language]
+		);
+
+		const copyEditorSelection = async (text: string) => {
+			try {
+				const ok = await safeClipboardWrite(text);
+				if (ok) {
+					flashCopiedToClipboard(text, 'Selection Copied');
+				} else {
+					failClipboardToast('Failed to Copy Selection');
+				}
+			} catch (err) {
+				captureException(err);
+				failClipboardToast('Failed to Copy Selection');
+			}
+		};
+
+		// Close the find bar and hand focus back to the pane. Shared by the
+		// search field and the replace field, which both close on Escape.
+		const closeFindBar = () => {
+			setSearchOpen(false);
+			setSearchQuery('');
+			setSearchMode('text');
+			setJqError(null);
+			containerRef.current?.focus();
+		};
+
 		const copyPathToClipboard = async () => {
 			if (!file) return;
 			try {
@@ -1633,9 +1930,9 @@ export const FilePreview = React.memo(
 				} else {
 					failClipboardToast('Failed to Copy Image');
 				}
-			} else if (isMedia || isParquet) {
+			} else if (isMedia || isDataViewer) {
 				// The "content" of a media tab is an internal stream URL and a
-				// parquet tab's is a handoff marker. Neither is useful on the
+				// parquet or SQLite tab's is a handoff marker. Neither is useful on the
 				// clipboard, so copy the file path instead. (Copying parquet ROWS
 				// is what the viewer's own Export does, with the filter applied.)
 				const ok = await safeClipboardWrite(file.path);
@@ -1673,7 +1970,7 @@ export const FilePreview = React.memo(
 		const handleKeyDown = (e: React.KeyboardEvent) => {
 			// Handle Escape key - dismiss overlays in priority order
 			// In tab mode, layer system isn't registered, so we handle Escape directly here
-			if (e.key === 'Escape') {
+			if (e.key === 'Escape' && !isImeComposing(e)) {
 				if (showHeadingPalette) {
 					e.preventDefault();
 					e.stopPropagation();
@@ -1713,6 +2010,12 @@ export const FilePreview = React.memo(
 				// zero matches.
 				if (isParquet) {
 					parquetRef.current?.focusFilter();
+					return;
+				}
+				// The SQLite viewer has no text to find either: its table view's
+				// filter box is the find affordance, the same as parquet's.
+				if (isSqlite) {
+					sqliteRef.current?.focusFilter();
 					return;
 				}
 				// All three tiers (Rich / Fast / Giant) now share the same search
@@ -1815,7 +2118,7 @@ export const FilePreview = React.memo(
 				if (useUIStore.getState().activeFocus !== 'main') return;
 
 				e.preventDefault();
-				const container = contentRef.current;
+				const container = resolvePreviewScroller(contentRef.current);
 				if (!container) return;
 
 				if (e.metaKey || e.ctrlKey) {
@@ -1836,7 +2139,7 @@ export const FilePreview = React.memo(
 				if (useUIStore.getState().activeFocus !== 'main') return;
 
 				e.preventDefault();
-				const container = contentRef.current;
+				const container = resolvePreviewScroller(contentRef.current);
 				if (!container) return;
 
 				if (e.metaKey || e.ctrlKey) {
@@ -1857,7 +2160,7 @@ export const FilePreview = React.memo(
 				// the find bar (Cmd+F), the fast/plain text editor, and any other input
 				// rendered inside the preview all need it to stay a caret move. The old
 				// guard tested `isEditableText && markdownEditMode`, and `isEditableText`
-				// is a FILE-TYPE property (`!isImage && !isBinary && !isParquet`), not a
+				// is a FILE-TYPE property (`!isImage && !isBinary && !isDataViewer`), not a
 				// focus check - so typing in the find bar and reaching for Cmd+Left
 				// navigated to the previous file instead of jumping to the line start.
 				// Same rule the browser back/forward path already applies in
@@ -1975,6 +2278,7 @@ export const FilePreview = React.memo(
 					setWordWrap={setFileEditWordWrap}
 					toolbarVisibility={filePreviewToolbarVisibility}
 					onDelete={handleDeleteFile}
+					onRevealDetails={handleRevealDetails}
 				/>
 
 				{/* File changed on disk banner */}
@@ -2049,17 +2353,32 @@ export const FilePreview = React.memo(
 				    zoom is a repaint, not a re-parse. */}
 				<div
 					ref={contentRef}
-					// The parquet viewer is a full-height application pane with its
-					// own virtualized scroller and a pinned footer, so it takes the
-					// content box edge to edge. Every other view is a document that
-					// scrolls inside this padded column.
+					onContextMenu={handlePreviewContextMenu}
+					// Data viewers (Parquet, SQLite) are full-height application panes
+					// with their own virtualized scrollers and pinned footers, so they
+					// take the content box edge to edge. The CSV / JSONL tables keep the
+					// padding but scroll themselves, so the column stacks the find
+					// bar over them instead of scrolling. Every other view is a
+					// document in this padded column. A Rich document scrolls the
+					// column itself, so its bottom padding lets the last lines
+					// scroll clear of the round controls floating in the bottom
+					// corners. A tier that owns its scroller fills the column to
+					// the bottom edge instead and carries that clearance inside
+					// its own scroller: padding the column would cut its scroller
+					// short and leave a dead band under the text.
 					className={
-						isParquet
+						isDataViewer
 							? 'flex-1 min-h-0 overflow-hidden'
-							: 'flex-1 overflow-y-auto px-6 pt-3 pb-6 scrollbar-thin'
+							: isTablePane
+								? 'flex-1 min-h-0 flex flex-col overflow-hidden px-6 pt-3 pb-6'
+								: 'flex-1 overflow-y-auto px-6 pt-3 scrollbar-thin'
 					}
 					style={
 						{
+							...(!isDataViewer &&
+								!isTablePane && {
+									paddingBottom: previewOwnsScroller ? 0 : FLOATING_CONTROLS_CLEARANCE_PX,
+								}),
 							overscrollBehavior: 'contain',
 							'--fp-font-scale': String(fontScale),
 							// The prose tiers (rich markdown, markdown Fast, text Fast) set no
@@ -2082,7 +2401,7 @@ export const FilePreview = React.memo(
 					    Sticky (not absolute) so it stays put while the pane scrolls
 					    without depending on a positioned ancestor. Drops below the
 					    find bar when that is open so the two never overlap. */}
-					{canScaleFont && (
+					{canScaleFont && showFloatingControls && (
 						<div
 							className={`sticky z-20 h-0 flex items-start justify-end pointer-events-none ${
 								searchOpen ? 'top-14' : 'top-0'
@@ -2100,8 +2419,8 @@ export const FilePreview = React.memo(
 						</div>
 					)}
 					{/* Floating Search */}
-					{searchOpen && (
-						<div className="sticky top-0 z-10 pb-4" ref={jqHelpRef}>
+					{searchOpen && !isDataViewer && (
+						<div className="sticky top-0 z-10 shrink-0 pb-4" ref={jqHelpRef}>
 							<div className="relative">
 								<div className="flex items-center gap-2">
 									{/* jq mode toggle for JSON/JSONL files */}
@@ -2171,20 +2490,18 @@ export const FilePreview = React.memo(
 										value={searchQuery}
 										onChange={(e) => setSearchQuery(e.target.value)}
 										onKeyDown={(e) => {
-											if (e.key === 'Escape') {
+											if (e.key === 'Escape' && !isImeComposing(e)) {
 												e.preventDefault();
 												e.stopPropagation();
 												if (showJqHelp) {
 													setShowJqHelp(false);
 												} else {
-													setSearchOpen(false);
-													setSearchQuery('');
-													setSearchMode('text');
-													setJqError(null);
-													containerRef.current?.focus();
+													closeFindBar();
 												}
 											} else if (searchMode === 'text' && searchKind !== 'line') {
-												if (e.key === 'Enter' && !e.shiftKey) {
+												if (e.key === 'Enter' && isImeComposing(e)) {
+													// Leave the key to the input method.
+												} else if (e.key === 'Enter' && !e.shiftKey) {
 													e.preventDefault();
 													goToNextMatch();
 												} else if (e.key === 'Enter' && e.shiftKey) {
@@ -2293,6 +2610,71 @@ export const FilePreview = React.memo(
 										</>
 									)}
 								</div>
+								{/* Replace: code editor only, for text and regex search. Enter
+								    replaces the current match and moves to the next; Cmd/Ctrl+Enter
+								    replaces every match as one undoable edit. */}
+								{canReplace && (
+									<div className="flex items-center gap-2 mt-2">
+										<input
+											type="text"
+											value={replaceText}
+											onChange={(e) => setReplaceText(e.target.value)}
+											onKeyDown={(e) => {
+												if (e.key === 'Escape') {
+													e.preventDefault();
+													e.stopPropagation();
+													closeFindBar();
+												} else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+													e.preventDefault();
+													e.stopPropagation();
+													replaceAll(replaceText);
+													onShortcutUsed?.('editorReplaceAll');
+												} else if (e.key === 'Enter') {
+													e.preventDefault();
+													e.stopPropagation();
+													replaceCurrent(replaceText);
+												}
+											}}
+											placeholder={
+												searchKind === 'regex'
+													? `Replace with... ($1 for a group; Enter: replace, ${formatShortcutKeys(['Meta', 'Enter'])}: all)`
+													: `Replace with... (Enter: replace, ${formatShortcutKeys(['Meta', 'Enter'])}: all)`
+											}
+											aria-label="Replace with"
+											className="flex-1 px-3 py-2 rounded border bg-transparent outline-none text-sm"
+											style={{
+												borderColor: theme.colors.border,
+												color: theme.colors.textMain,
+												backgroundColor: theme.colors.bgSidebar,
+											}}
+										/>
+										<button
+											type="button"
+											onClick={() => replaceCurrent(replaceText)}
+											disabled={totalMatches === 0}
+											className="p-1.5 rounded hover:bg-white/10 transition-colors disabled:opacity-30"
+											style={{ color: theme.colors.textDim }}
+											title="Replace (Enter)"
+											aria-label="Replace"
+										>
+											<Replace className="w-4 h-4" />
+										</button>
+										<button
+											type="button"
+											onClick={() => {
+												replaceAll(replaceText);
+												onShortcutUsed?.('editorReplaceAll');
+											}}
+											disabled={totalMatches === 0}
+											className="p-1.5 rounded hover:bg-white/10 transition-colors disabled:opacity-30"
+											style={{ color: theme.colors.textDim }}
+											title={`Replace All (${formatShortcutKeys(['Meta', 'Enter'])})`}
+											aria-label="Replace All"
+										>
+											<ReplaceAll className="w-4 h-4" />
+										</button>
+									</div>
+								)}
 								{/* regex error */}
 								{searchMode !== 'jq' && searchKind === 'regex' && regexError && (
 									<div
@@ -2314,10 +2696,9 @@ export const FilePreview = React.memo(
 								{/* jq syntax help popup */}
 								{searchMode === 'jq' && showJqHelp && (
 									<div
-										className="absolute top-full left-0 right-0 mt-1 rounded-lg shadow-xl overflow-hidden z-50"
+										className="absolute top-full left-0 right-0 mt-1 rounded-lg overflow-hidden z-50"
 										style={{
-											backgroundColor: theme.colors.bgSidebar,
-											border: `1px solid ${theme.colors.border}`,
+											...elevatedSurfaceStyle(theme),
 										}}
 									>
 										<div
@@ -2380,6 +2761,11 @@ export const FilePreview = React.memo(
 							sshRemoteId={sshRemoteId}
 							theme={theme}
 						/>
+					) : isSqlite ? (
+						// Ahead of the text branches for the same reason as parquet.
+						// `fs:readFile` only hands back a SQLite marker for a local
+						// file, so there is no SSH remote to pass.
+						<SqliteViewer ref={sqliteRef} filePath={file.path} fileName={file.name} theme={theme} />
 					) : isBinary ? (
 						<div className="flex flex-col items-center justify-center h-full gap-4">
 							<FileCode className="w-16 h-16" style={{ color: theme.colors.textDim }} />
@@ -2398,32 +2784,11 @@ export const FilePreview = React.memo(
 								<button
 									disabled={isWebDesktop()}
 									title={isWebDesktop() ? 'Available in the desktop app' : undefined}
-									onClick={async () => {
+									onClick={() => {
 										if (isWebDesktop()) return;
-										// Local files open in place. Remote files don't exist on this
-										// machine, so download a binary-safe copy to a temp dir over SSH
-										// first, then hand the local path to the OS opener.
-										if (!sshRemoteId) {
-											void window.maestro.shell.openPath(file.path);
-											return;
-										}
-										try {
-											notifyCenterFlash({ message: 'Downloading…', color: 'theme' });
-											const { path: localPath } = await window.maestro.fs.downloadRemoteFile(
-												file.path,
-												sshRemoteId
-											);
-											await window.maestro.shell.openPath(localPath);
-										} catch (error) {
-											notifyToast({
-												color: 'red',
-												title: 'Open failed',
-												message:
-													error instanceof Error
-														? error.message
-														: 'Could not download the remote file',
-											});
-										}
+										// A remote file is fetched to this machine first; the label and
+										// the outcome are the same in every mode.
+										void openFileInDefaultApp({ path: file.path, sshRemoteId });
 									}}
 									className="mt-4 px-4 py-2 rounded text-sm hover:opacity-80 transition-opacity disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:opacity-50"
 									style={{
@@ -2431,18 +2796,16 @@ export const FilePreview = React.memo(
 										color: theme.colors.accentForeground,
 									}}
 								>
-									{sshRemoteId ? 'Download & Open' : 'Open in Default App'}
+									Open in Default App
 								</button>
 							</div>
 						</div>
 					) : isEditableText && markdownEditMode ? (
 						// Edit mode - CodeMirror 6 editor for any text file.
-						// Key on file path so switching files remounts the editor -
-						// keeps each file's undo history isolated (the previous
-						// textarea-based implementation got that "for free" since
-						// changing value reset the input).
+						// Key on editOwnerKey (session + SSH remote + file path) so switching
+						// files or sessions remounts the editor and isolates undo history.
 						<MarkdownEditor
-							key={file.path}
+							key={editOwnerKey}
 							ref={editorRef}
 							value={editContent}
 							onChange={setEditContent}
@@ -2454,6 +2817,11 @@ export const FilePreview = React.memo(
 							fontScale={fontScale}
 							fontFamily={editorFontFamily}
 							baseFontPx={editorTypography.fontSize}
+							codeEditing
+							completion={editorCompletion}
+							vimMode={fileEditVimMode}
+							onShortcutUsed={onShortcutUsed}
+							onSelectionContextMenu={handleEditorSelectionContextMenu}
 							onLineNumberContextMenu={(lineNumber, event) => {
 								setLineCtxMenu({
 									lineNumber,
@@ -2461,6 +2829,14 @@ export const FilePreview = React.memo(
 									y: event.clientY,
 								});
 							}}
+							onLineContextMenu={
+								review.enabled
+									? (lineNumber, event) =>
+											setLineCtxMenu({ lineNumber, x: event.clientX, y: event.clientY })
+									: undefined
+							}
+							commentSlots={review.commentSlots}
+							onCommentSlotElement={review.onCommentSlotElement}
 							onKeyDown={(e) => {
 								// CodeMirror's defaultKeymap already binds Cmd/Ctrl+ArrowUp/Down
 								// to doc start/end, PageUp/PageDown for paging, and the usual
@@ -2475,7 +2851,9 @@ export const FilePreview = React.memo(
 									e.preventDefault();
 									e.stopPropagation();
 									handleSave();
-								} else if (e.key === 'Escape') {
+								} else if (e.key === 'Escape' && !isImeComposing(e) && !fileEditVimMode) {
+									// In Vim mode Escape belongs to Vim (back to normal mode);
+									// Cmd+E below still leaves the editor.
 									e.preventDefault();
 									e.stopPropagation();
 									setMarkdownEditMode(false);
@@ -2577,18 +2955,21 @@ export const FilePreview = React.memo(
 								</div>
 							}
 						>
-							<MarkdownPreviewFast
-								ref={markdownFastRef}
-								content={markdownSource}
-								theme={theme}
-								markdownContainerRef={markdownContainerRef}
-								fileTreeIndices={fileTreeIndices}
-								cwd={cwd}
-								homeDir={homeDir}
-								filePath={file.path}
-								onFileClick={onFileClick}
-								onExternalLinkClick={handleExternalLinkClick}
-							/>
+							<DataviewDocumentProvider value={dataviewScope}>
+								<MarkdownPreviewFast
+									ref={markdownFastRef}
+									content={markdownSource}
+									theme={theme}
+									markdownContainerRef={markdownContainerRef}
+									fileTreeIndices={fileTreeIndices}
+									cwd={cwd}
+									homeDir={homeDir}
+									filePath={file.path}
+									onFileClick={onFileClick}
+									onExternalLinkClick={handleExternalLinkClick}
+									fenceRenderers={dataviewScope ? DATAVIEW_LANGUAGE_RENDERERS : undefined}
+								/>
+							</DataviewDocumentProvider>
 						</Suspense>
 					) : isMarkdown ? (
 						<div
@@ -2604,12 +2985,12 @@ export const FilePreview = React.memo(
 							    Everything below is in `em`, so it follows. */}
 							<style>{`
               .file-preview-content.prose { font-size: calc(1em * var(--fp-font-scale, 1)); }
-            .file-preview-content.prose h1 { color: ${theme.colors.accent}; font-size: 2em; font-weight: bold; margin: 0.67em 0; }
-              .file-preview-content.prose h2 { color: ${theme.colors.success}; font-size: 1.5em; font-weight: bold; margin: 0.75em 0; }
-              .file-preview-content.prose h3 { color: ${theme.colors.warning}; font-size: 1.17em; font-weight: bold; margin: 0.83em 0; }
-              .file-preview-content.prose h4 { color: ${theme.colors.textMain}; font-size: 1em; font-weight: bold; margin: 1em 0; opacity: 0.9; }
-              .file-preview-content.prose h5 { color: ${theme.colors.textMain}; font-size: 0.83em; font-weight: bold; margin: 1.17em 0; opacity: 0.8; }
-              .file-preview-content.prose h6 { color: ${theme.colors.textDim}; font-size: 0.67em; font-weight: bold; margin: 1.33em 0; }
+            .file-preview-content.prose h1 { color: ${theme.colors.accent}; ${headingFontCss('h1', '2em')} font-weight: bold; margin: 0.67em 0; }
+              .file-preview-content.prose h2 { color: ${theme.colors.success}; ${headingFontCss('h2', '1.5em')} font-weight: bold; margin: 0.75em 0; }
+              .file-preview-content.prose h3 { color: ${theme.colors.warning}; ${headingFontCss('h3', '1.17em')} font-weight: bold; margin: 0.83em 0; }
+              .file-preview-content.prose h4 { color: ${theme.colors.textMain}; ${headingFontCss('h4', '1em')} font-weight: bold; margin: 1em 0; opacity: 0.9; }
+              .file-preview-content.prose h5 { color: ${theme.colors.textMain}; ${headingFontCss('h5', '0.83em')} font-weight: bold; margin: 1.17em 0; opacity: 0.8; }
+              .file-preview-content.prose h6 { color: ${theme.colors.textDim}; ${headingFontCss('h6', '0.67em')} font-weight: bold; margin: 1.33em 0; }
               .file-preview-content.prose p { color: ${theme.colors.textMain}; margin: 0.5em 0; }
               .file-preview-content.prose ul, .file-preview-content.prose ol { color: ${theme.colors.textMain}; margin: 0.5em 0; padding-left: 1.5em; }
               .file-preview-content.prose li { margin: 0.25em 0; }
@@ -2627,14 +3008,16 @@ export const FilePreview = React.memo(
               .file-preview-content.prose em { font-style: italic; }
               .file-preview-content.prose img { display: block; max-width: 100%; height: auto; }
             `}</style>
-							<ReactMarkdown
-								remarkPlugins={remarkPlugins}
-								rehypePlugins={rehypePlugins}
-								urlTransform={urlTransformAllowingMaestro}
-								components={markdownComponents}
-							>
-								{markdownSource}
-							</ReactMarkdown>
+							<DataviewDocumentProvider value={dataviewScope}>
+								<ReactMarkdown
+									remarkPlugins={remarkPlugins}
+									rehypePlugins={rehypePlugins}
+									urlTransform={urlTransformAllowingMaestro}
+									components={markdownComponents}
+								>
+									{markdownSource}
+								</ReactMarkdown>
+							</DataviewDocumentProvider>
 						</div>
 					) : isReadableText && previewTier === 'fast' && !markdownEditMode ? (
 						<Suspense
@@ -2776,6 +3159,10 @@ export const FilePreview = React.memo(
 									fontSize: `${CODE_BASE_FONT_PX * fontScale}px`,
 								}}
 								showLineNumbers
+								// One tagged span per source line, so a right-click maps to
+								// its line ("Comment on line", see previewLineSpan).
+								wrapLines
+								lineProps={sourceLineProps}
 								PreTag="div"
 							>
 								{displayContent}
@@ -2784,20 +3171,22 @@ export const FilePreview = React.memo(
 					)}
 
 					{/* Table of Contents */}
-					<FilePreviewToc
-						theme={theme}
-						tocEntries={tocEntries}
-						tocWidth={tocWidth}
-						showTocOverlay={showTocOverlay}
-						setShowTocOverlay={setShowTocOverlay}
-						scrollMarkdownToBoundary={scrollMarkdownToBoundary}
-						tocButtonRef={tocButtonRef}
-						tocOverlayRef={tocOverlayRef}
-						isMarkdown={isMarkdown}
-						markdownEditMode={markdownEditMode}
-						onJumpToHeading={jumpToHeading}
-						activeIndex={activeTocIndex}
-					/>
+					{showFloatingControls && (
+						<FilePreviewToc
+							theme={theme}
+							tocEntries={tocEntries}
+							tocWidth={tocWidth}
+							showTocOverlay={showTocOverlay}
+							setShowTocOverlay={setShowTocOverlay}
+							scrollMarkdownToBoundary={scrollMarkdownToBoundary}
+							tocButtonRef={tocButtonRef}
+							tocOverlayRef={tocOverlayRef}
+							isMarkdown={isMarkdown}
+							markdownEditMode={markdownEditMode}
+							onJumpToHeading={jumpToHeading}
+							activeIndex={activeTocIndex}
+						/>
+					)}
 
 					{/* Heading palette - `#` opens the same list with a fuzzy filter */}
 					{showHeadingPalette && isMarkdown && !markdownEditMode && tocEntries.length > 0 && (
@@ -2812,6 +3201,11 @@ export const FilePreview = React.memo(
 						/>
 					)}
 				</div>
+
+				{/* Review comments: inline in the editor (portals into its slots)
+				    and the tray that sends them to the agent as one review. */}
+				{review.portals}
+				{review.tray}
 
 				{/* Copy / save flashes are now rendered globally by <CenterFlash /> */}
 
@@ -2867,6 +3261,33 @@ export const FilePreview = React.memo(
 
 				{/* Line-number gutter right-click menu. Single action: copy a
 				    maestro:// deep link pointing at this exact line. */}
+				{editorSelectionMenu && (
+					<TerminalSelectionContextMenu
+						menu={editorSelectionMenu}
+						theme={theme}
+						onDismiss={() => setEditorSelectionMenu(null)}
+						onQuote={onQuoteSelection}
+						onCopy={() => void copyEditorSelection(editorSelectionMenu.rawText)}
+						onSendToAgent={
+							onSendSelectionToAgent
+								? (text) => onSendSelectionToAgent(text, editorSelectionMenu.sourceName)
+								: undefined
+						}
+						onComment={
+							review.enabled
+								? () =>
+										review.commentOnLines(
+											editorSelectionMenu.startLine,
+											editorSelectionMenu.endLine
+										)
+								: undefined
+						}
+						commentLabel={formatCommentOnLinesLabel(
+							editorSelectionMenu.startLine,
+							editorSelectionMenu.endLine
+						)}
+					/>
+				)}
 				{lineCtxMenu && (
 					<>
 						<div
@@ -2878,15 +3299,29 @@ export const FilePreview = React.memo(
 							}}
 						/>
 						<div
-							className="fixed z-50 py-1 rounded-md shadow-xl border whitespace-nowrap"
+							className="fixed z-50 py-1 rounded-md whitespace-nowrap"
 							style={{
 								left: lineCtxMenu.x,
 								top: lineCtxMenu.y,
-								backgroundColor: theme.colors.bgSidebar,
-								borderColor: theme.colors.border,
+								...elevatedSurfaceStyle(theme),
 								minWidth: '14rem',
 							}}
 						>
+							{review.enabled && (
+								<button
+									type="button"
+									onClick={() => {
+										review.commentOnLines(lineCtxMenu.lineNumber, lineCtxMenu.endLine);
+										setLineCtxMenu(null);
+									}}
+									className="w-full text-left px-3 py-1.5 text-xs hover:bg-white/5 transition-colors flex items-center gap-2"
+									style={{ color: theme.colors.textMain }}
+									data-testid="file-preview-comment-on-line"
+								>
+									<MessageSquarePlus className="w-3.5 h-3.5" />
+									{formatCommentOnLinesLabel(lineCtxMenu.lineNumber, lineCtxMenu.endLine)}
+								</button>
+							)}
 							<button
 								type="button"
 								onClick={() => {

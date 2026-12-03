@@ -47,7 +47,10 @@ jobs:
             arch: x64
           # ARM64 Linux requires native ARM64 runner for node-pty native module
           # Cross-compilation from x64 doesn't work: https://github.com/electron-userland/electron-builder/issues/7608
-          - os: ubuntu-24.04-arm
+          # Pinned to ubuntu-22.04-arm for the same glibc reason as the x64 job above:
+          # ubuntu-24.04-arm ships glibc 2.39, which raises the floor of the arm64
+          # native modules past Ubuntu 22.04. Enforced by verify-glibc-floor.sh arm64.
+          - os: ubuntu-22.04-arm
             platform: linux-arm64
             arch: arm64
           - os: windows-latest
@@ -55,6 +58,16 @@ jobs:
             arch: x64
 
     runs-on: ${{ matrix.os }}
+
+    # Windows builds from a release tag sign through Azure Artifact Signing. The
+    # `windows-signing` environment holds the Azure IDs (no secrets: login is
+    # GitHub OIDC) and only accepts release tags, and the Azure app trusts only
+    # that environment. Every other leg, and a manual dispatch from a branch, runs
+    # with no environment and ships unsigned as before.
+    environment: ${{ (matrix.platform == 'win' && startsWith(github.ref, 'refs/tags/')) && 'windows-signing' || '' }}
+    permissions:
+      contents: write
+      id-token: write
 
     steps:
       - name: Checkout code
@@ -102,7 +115,7 @@ jobs:
         if: matrix.platform == 'linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libarchive-tools rpm build-essential
+          sudo apt-get install -y libarchive-tools rpm build-essential xvfb
 
       # Linux ARM64: Install build dependencies for native modules and electron-builder
       # Requires build-essential for compiling node-pty native module
@@ -111,7 +124,7 @@ jobs:
         if: matrix.platform == 'linux-arm64'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libarchive-tools rpm build-essential ruby ruby-dev rubygems
+          sudo apt-get install -y libarchive-tools rpm build-essential ruby ruby-dev rubygems xvfb
           sudo gem install --no-document fpm
 
       # Linux x64: Setup Python 3.11 for node-gyp (Python 3.12+ removed distutils)
@@ -146,6 +159,19 @@ jobs:
         uses: actions/setup-python@v6
         with:
           python-version: '3.11'
+
+      # Rust for the Computer History helper (native/maestro-computer-history). macOS
+      # builds both arches on the one runner; every other runner builds for its
+      # own arch, so the host target is enough there.
+      - name: Setup Rust (macOS, both arches)
+        if: matrix.platform == 'mac'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin,aarch64-apple-darwin
+
+      - name: Setup Rust
+        if: matrix.platform != 'mac'
+        uses: dtolnay/rust-toolchain@stable
 
       # Extract version from git tag for use in build steps
       - name: Set version from tag
@@ -251,12 +277,160 @@ jobs:
           # See src/shared/buildProvenance.ts.
           MAESTRO_SENTRY_DSN: ${{ secrets.MAESTRO_SENTRY_DSN }}
           MAESTRO_OFFICIAL_BUILD: '1'
+          # Write hidden renderer source maps (no sourceMappingURL in the bundle)
+          # for the Sentry upload below. They are deleted before packaging.
+          MAESTRO_RENDERER_SOURCEMAPS: '1'
 
       # Fail loudly rather than shipping a release with crash reporting silently off.
       - name: Verify crash reporting was provisioned
         run: npm run verify:provenance
         env:
           MAESTRO_SENTRY_DSN: ${{ secrets.MAESTRO_SENTRY_DSN }}
+
+      # Sign every bundled plugin with the publisher key so the baked
+      # MAESTRO_PUBLISHER_KEYS anchor resolves them "trusted" at seed time and
+      # their main.js is allowed to run. Must land after "Build application"
+      # (which produces dist/cli/maestro-cli.js) and before any electron-builder
+      # packaging step, since extraResources copies examples/plugins/* - including
+      # the freshly written signature.json - into the packaged resources.
+      # Runs on every matrix leg; signing is deterministic given the same files
+      # and key, so per-leg signing is safe. Looping over examples/plugins/*/
+      # signs future bundled plugins for free; extraResources selects which
+      # signed examples actually ship in the package.
+      - name: Sign bundled plugins
+        env:
+          MAESTRO_PLUGIN_SIGNING_KEY: ${{ secrets.MAESTRO_PLUGIN_SIGNING_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Create any temp files (the private key below) with restrictive
+          # permissions so the key is never group/world-readable.
+          umask 077
+
+          # Read the baked publisher anchor first: signing and the drift guard
+          # only make sense once a public key exists to validate against.
+          ANCHOR=$(node -e "console.log(require('./dist/shared/plugins/publisher-keys.js').MAESTRO_PUBLISHER_KEYS.join(','))")
+
+          # Skip signing only when the committed publisher anchor was deliberately emptied.
+          # There is nothing to validate a signature against, so skip signing and
+          # ship the bundled plugins unsigned rather than breaking every release
+          # target. Unsigned bundled plugins are simply not seeded at runtime
+          # (seedBundledPlugins() only installs a "trusted" plugin), so this
+          # degrades gracefully and stays fail-closed where it matters.
+          if [ -z "$ANCHOR" ]; then
+            echo "::warning::No publisher key baked (MAESTRO_PUBLISHER_KEYS empty); shipping unsigned bundled plugins. They will not be seeded at runtime until a key is baked."
+            exit 0
+          fi
+
+          # Anchor baked but no signing secret: that is a MISCONFIGURED release,
+          # not a degraded one, so fail instead of quietly shipping unsigned
+          # plugins. This branch is reachable only by removing or renaming
+          # MAESTRO_PLUGIN_SIGNING_KEY after a key was baked - at which point the
+          # anchor promises a trust guarantee the artifact cannot honour, and
+          # bundled plugins would silently stop being seeded in a shipped build.
+          # Grouped with the drift guard below: both exist so a key/secret
+          # mismatch fails at release time rather than in users' hands.
+          if [ -z "${MAESTRO_PLUGIN_SIGNING_KEY:-}" ]; then
+            echo "::error::MAESTRO_PUBLISHER_KEYS is baked but the MAESTRO_PLUGIN_SIGNING_KEY secret is absent, so bundled plugins cannot be signed and would ship unseedable. Restore the secret (it must be the private counterpart of the baked anchor) or empty the anchor deliberately." >&2
+            exit 1
+          fi
+
+          KEYFILE="$RUNNER_TEMP/maestro-publisher.pem"
+          # Remove the private key on any exit, including a signing failure that
+          # trips set -e before we reach the end of the step.
+          trap 'rm -f "$KEYFILE"' EXIT
+          printf '%s' "$MAESTRO_PLUGIN_SIGNING_KEY" > "$KEYFILE"
+          for dir in examples/plugins/*/; do
+            [ -f "$dir/plugin.json" ] || continue
+            node dist/cli/maestro-cli.js plugin sign "$dir" --key "$KEYFILE" --json
+            # Anchor/secret drift guard: each freshly written signature must
+            # resolve "trusted" against the baked publisher anchor. Fail here
+            # if the signing secret and publisher-keys.ts have drifted.
+            VALIDATION=$(node dist/cli/maestro-cli.js plugin validate "$dir" --trusted-key "$ANCHOR" --json)
+            if ! grep -q '"status":"trusted"' <<< "$VALIDATION"; then
+              echo "::error::$dir signature does not resolve 'trusted' against the baked MAESTRO_PUBLISHER_KEYS anchor. The CI signing key (MAESTRO_PLUGIN_SIGNING_KEY) and the baked public key have drifted." >&2
+              exit 1
+            fi
+          done
+
+      # Computer History helper. Not part of `npm run build` (contributors
+      # without Rust must still be able to build), so it is built here, after
+      # the vite steps that empty their own dist/ subfolders. electron-builder
+      # copies dist/native/<platform>-${arch}/ into resources/native/.
+      # macOS packages x64 and arm64 separately below, so it needs both.
+      - name: Build Computer History helper
+        if: matrix.platform != 'win'
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          if [ "$PLATFORM" = "mac" ]; then
+            node scripts/build-maestro-computer-history.mjs --arch x64
+            node scripts/build-maestro-computer-history.mjs --arch arm64
+            file dist/native/darwin-x64/maestro-computer-history | grep 'x86_64' >/dev/null
+            file dist/native/darwin-arm64/maestro-computer-history | grep 'arm64' >/dev/null
+            dist/native/darwin-arm64/maestro-computer-history --version
+          else
+            node scripts/build-maestro-computer-history.mjs --arch "$ARCH"
+            "dist/native/linux-$ARCH/maestro-computer-history" --version
+          fi
+
+      # Windows builds the helper in PowerShell, not Git Bash. Git Bash puts
+      # Git's usr/bin first on PATH, and its coreutils `link` shadowed MSVC's
+      # link.exe, so cargo failed to link (v1.1.0-RC). The PATH filter keeps that
+      # `link` out even if the runner image ever adds usr/bin to the machine PATH.
+      - name: Build Computer History helper (Windows)
+        if: matrix.platform == 'win'
+        shell: pwsh
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          $env:PATH = ($env:PATH -split ';' | Where-Object { $_ -notmatch '\\Git\\usr\\bin\\?$' }) -join ';'
+          node scripts/build-maestro-computer-history.mjs --arch $env:ARCH
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & dist/native/win32-x64/maestro-computer-history.exe --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # Renderer stack traces arrive minified (app://app/assets/index-XXXX.js), so
+      # upload the hidden source maps. `inject` stamps a debug id into each bundle
+      # and its map (deterministic from content, so every matrix leg agrees), and
+      # Sentry resolves frames by that id; --release/--url-prefix additionally key
+      # the artifacts to app.getVersion() and the app://app/ frame paths. Main
+      # process frames (app:///dist/main/*.js) are unminified tsc output and need
+      # no maps. Skipped when the SENTRY_AUTH_TOKEN secret is absent (forks), and
+      # never fails the release: a missing upload costs readable frames, not a
+      # build. Runs before packaging because inject rewrites the shipped bundles.
+      - name: Upload renderer source maps to Sentry
+        continue-on-error: true
+        shell: bash
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_ORG: ${{ vars.SENTRY_ORG || 'smash-labs' }}
+          SENTRY_PROJECT: ${{ vars.SENTRY_PROJECT || 'maestro' }}
+          VERSION: ${{ steps.version.outputs.VERSION }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SENTRY_AUTH_TOKEN:-}" ]; then
+            echo "SENTRY_AUTH_TOKEN is not set; skipping the source map upload."
+            exit 0
+          fi
+          npx --yes @sentry/cli@3.8.0 sourcemaps inject dist/renderer
+          npx --yes @sentry/cli@3.8.0 sourcemaps upload \
+            --release "$VERSION" \
+            --url-prefix 'app://app/' \
+            dist/renderer
+
+      # Source maps must never ship inside the app (they would expose the full
+      # renderer source and add tens of MB). Runs whether or not they were uploaded.
+      - name: Remove renderer source maps before packaging
+        shell: bash
+        run: |
+          find dist/renderer -type f -name '*.map' -delete
+          if find dist/renderer -type f -name '*.map' | grep -q .; then
+            echo "::error::renderer source maps are still present in dist/renderer"
+            exit 1
+          fi
 
       # List release directory before packaging for debugging
       - name: Create release directory
@@ -320,12 +494,81 @@ jobs:
           .github/scripts/rebuild-and-verify-native.sh arm64
           npx electron-builder --mac --arm64 --publish never --config.extraMetadata.version="$BUILD_VERSION"
 
+      # The macos-15 runner is arm64, so only the arm64 package can run here.
+      - name: Smoke test packaged app (macOS arm64)
+        if: matrix.platform == 'mac'
+        timeout-minutes: 5
+        run: npm run smoke:packaged -- --app release/mac-arm64/Maestro.app/Contents/MacOS/Maestro
+
+      # The x64 package runs under Rosetta 2 on this arm64 runner. Install Rosetta
+      # only when the image lacks it. Rosetta's first launch takes about 115 s to
+      # open the window, so the default 120 s ready timeout is too short here.
+      - name: Smoke test packaged app (macOS x64)
+        if: matrix.platform == 'mac'
+        timeout-minutes: 10
+        run: |
+          if ! arch -x86_64 /usr/bin/true 2>/dev/null; then
+            sudo softwareupdate --install-rosetta --agree-to-license
+          fi
+          npm run smoke:packaged -- --app release/mac/Maestro.app/Contents/MacOS/Maestro --ready-timeout 300
+
+      # OIDC login for Azure Artifact Signing. electron-builder's signer
+      # (Invoke-TrustedSigning) picks up this Azure CLI session through
+      # DefaultAzureCredential, so no client secret exists anywhere.
+      - name: Azure login for Windows signing
+        if: matrix.platform == 'win' && startsWith(github.ref, 'refs/tags/')
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      # The signing config is passed here, not kept in package.json, so a local or
+      # fork Windows build with no Azure access still packages (unsigned).
+      # publisherName lands in app-update.yml, and every later update must be
+      # signed by that exact name: never change it without a release that lists
+      # both. It must match the CN of the Artifact Signing certificate.
       - name: Package for Windows
         if: matrix.platform == 'win'
         shell: bash
-        run: npx electron-builder --win --publish never --config.extraMetadata.version=${{ steps.version.outputs.VERSION }}
+        run: |
+          SIGN_ARGS=()
+          if [ "$SIGN_WINDOWS" = "true" ]; then
+            SIGN_ARGS=(
+              --config.win.azureSignOptions.endpoint=https://eus.codesigning.azure.net/
+              --config.win.azureSignOptions.codeSigningAccountName=runmaestro-signing
+              --config.win.azureSignOptions.certificateProfileName=maestro-public
+              "--config.win.azureSignOptions.publisherName=Pedram Amini"
+            )
+          fi
+          npx electron-builder --win --publish never --config.extraMetadata.version=${{ steps.version.outputs.VERSION }} "${SIGN_ARGS[@]}"
         env:
           DEBUG: electron-builder
+          SIGN_WINDOWS: ${{ startsWith(github.ref, 'refs/tags/') }}
+
+      # Fail the release if any shipped Windows executable is not validly signed.
+      # Covers the NSIS installer, the portable exe, and the unpacked app binary
+      # (what NsisUpdater and SmartScreen actually check). On success it writes
+      # windows-signature.json, which ships as a release asset: the rollback list
+      # (WINDOWS_SIGNATURE_ASSET in src/shared/updateRollback.ts) only offers
+      # Windows releases that carry it, because a signed Maestro refuses to
+      # install an unsigned one.
+      - name: Verify Windows signatures
+        if: matrix.platform == 'win' && startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        run: |
+          $files = @(Get-ChildItem release -Filter *.exe -File) + @(Get-Item release/win-unpacked/Maestro.exe)
+          $bad = 0
+          $report = @()
+          foreach ($f in $files) {
+            $sig = Get-AuthenticodeSignature $f.FullName
+            $subject = if ($sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { '<none>' }
+            Write-Host "$($f.Name): $($sig.Status) | $subject"
+            if ($sig.Status -ne 'Valid' -or $subject -notmatch 'CN=Pedram Amini') { $bad++ }
+            $report += [ordered]@{ file = $f.Name; status = "$($sig.Status)"; subject = $subject }
+          }
+          if ($bad -gt 0) { Write-Error "$bad Windows executable(s) not signed by Pedram Amini"; exit 1 }
+          $report | ConvertTo-Json -AsArray | Set-Content -Path release/windows-signature.json -Encoding utf8
 
       # Verify native modules are correctly included in unpacked resources (Windows x64)
       - name: Verify native modules in package (Windows)
@@ -357,6 +600,15 @@ jobs:
               exit 1
             }
           }
+
+      # Launch the packaged app and prove it starts and stays up. A release once
+      # shipped that would not start on Windows with every step above green,
+      # because nothing ran the package. Runs in demo mode against a temp folder.
+      - name: Smoke test packaged app (Windows)
+        if: matrix.platform == 'win'
+        shell: bash
+        timeout-minutes: 5
+        run: npm run smoke:packaged -- --app release/win-unpacked/Maestro.exe
 
       # Linux/macOS: Rebuild native modules for the target arch, verify, then package.
       # npmRebuild: false in package.json prevents electron-builder from re-running npm rebuild,
@@ -442,7 +694,16 @@ jobs:
       # and runs regardless of which image built the package.
       - name: Verify GLIBC floor (Linux x64)
         if: matrix.platform == 'linux'
-        run: .github/scripts/verify-glibc-floor.sh 2.35 release/linux-unpacked/resources/app.asar.unpacked
+        run: |
+          .github/scripts/verify-glibc-floor.sh 2.35 \
+            release/linux-unpacked/resources/app.asar.unpacked x64 \
+            release/linux-unpacked/resources/native/maestro-computer-history
+
+      # Electron needs a display; xvfb-run gives it a virtual one.
+      - name: Smoke test packaged app (Linux x64)
+        if: matrix.platform == 'linux'
+        timeout-minutes: 5
+        run: xvfb-run -a npm run smoke:packaged -- --app release/linux-unpacked/maestro
 
       # Verify native modules are correctly included in unpacked resources (Linux ARM64)
       - name: Verify native modules in package (Linux ARM64)
@@ -485,6 +746,57 @@ jobs:
             exit 1
           fi
 
+      # The Computer History helper must land in resources/native/ of every
+      # package: the main process spawns it from process.resourcesPath/native/.
+      - name: Verify Computer History helper in package
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          check() {
+            local bin="$1" arch_pattern="$2"
+            if [ ! -f "$bin" ]; then
+              echo "ERROR: $bin not found in the package"
+              exit 1
+            fi
+            file "$bin"
+            file "$bin" | grep -E "$arch_pattern" >/dev/null || { echo "ERROR: wrong architecture: $bin"; exit 1; }
+          }
+          case "$PLATFORM" in
+            mac)
+              check release/mac/Maestro.app/Contents/Resources/native/maestro-computer-history 'x86_64'
+              check release/mac-arm64/Maestro.app/Contents/Resources/native/maestro-computer-history 'arm64'
+              release/mac-arm64/Maestro.app/Contents/Resources/native/maestro-computer-history --version
+              ;;
+            win)
+              # Running it is the architecture check (`file` is not on every
+              # Windows image).
+              test -f release/win-unpacked/resources/native/maestro-computer-history.exe
+              release/win-unpacked/resources/native/maestro-computer-history.exe --version
+              ;;
+            linux)
+              check release/linux-unpacked/resources/native/maestro-computer-history 'x86-64'
+              release/linux-unpacked/resources/native/maestro-computer-history --version
+              ;;
+            linux-arm64)
+              check release/linux-arm64-unpacked/resources/native/maestro-computer-history 'aarch64|ARM aarch64'
+              release/linux-arm64-unpacked/resources/native/maestro-computer-history --version
+              ;;
+          esac
+
+      # Same glibc floor guard as Linux x64, for the arm64 package.
+      - name: Verify GLIBC floor (Linux ARM64)
+        if: matrix.platform == 'linux-arm64'
+        run: |
+          .github/scripts/verify-glibc-floor.sh 2.35 \
+            release/linux-arm64-unpacked/resources/app.asar.unpacked arm64 \
+            release/linux-arm64-unpacked/resources/native/maestro-computer-history
+
+      - name: Smoke test packaged app (Linux ARM64)
+        if: matrix.platform == 'linux-arm64'
+        timeout-minutes: 5
+        run: xvfb-run -a npm run smoke:packaged -- --app release/linux-arm64-unpacked/maestro
+
       # List what was built for debugging
       - name: List release artifacts
         run: ls -la release/
@@ -509,9 +821,12 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: maestro-windows
+          # windows-signature.json exists only for a signed build (see "Verify
+          # Windows signatures"); a branch dispatch uploads without it.
           path: |
             release/*.exe
             release/latest.yml
+            release/windows-signature.json
           if-no-files-found: error
           retention-days: 5
 
@@ -737,6 +1052,32 @@ jobs:
             });
             core.info(`Published ${tag} with ${files.length} files`);
             core.setOutput('release_id', String(release.id));
+
+  # Open the version-bump PR at microsoft/winget-pkgs for a published stable
+  # release. It lives in this workflow rather than one triggered by
+  # `release: published` because the release job publishes with GITHUB_TOKEN,
+  # and events made with that token never start another workflow.
+  # Stable `vX.Y.Z` tags only: RCs and date tags never reach WinGet.
+  # WINGET_TOKEN is a classic PAT (public_repo) held in the `winget-publish`
+  # environment, which only release tags can use; the PR is opened from the
+  # pedramamini/winget-pkgs fork. The package's first version was submitted by
+  # hand, because the releaser only updates an existing package.
+  winget:
+    needs: release
+    runs-on: windows-latest
+    # WINGET_ENABLED (repo variable) stays unset until the first version is
+    # accepted into winget-pkgs; the releaser cannot create a new package.
+    if: vars.WINGET_ENABLED == 'true' && needs.release.result == 'success' && startsWith(github.ref_name, 'v') && !contains(github.ref_name, '-')
+    environment: winget-publish
+    steps:
+      - name: Submit to WinGet
+        uses: vedantmgoyal9/winget-releaser@b7370d4d152efdce803a26cc6ca9eee58cb2ad54 # v2
+        with:
+          identifier: RunMaestro.Maestro
+          installers-regex: 'Maestro-Setup-[^/]*-x64\.exe$'
+          release-tag: ${{ github.ref_name }}
+          fork-user: pedramamini
+          token: ${{ secrets.WINGET_TOKEN }}
 
   # Sync release notes to docs after release is published
   sync-docs:

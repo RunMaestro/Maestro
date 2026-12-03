@@ -45,9 +45,12 @@ export function AgentSelectionScreen({ theme }: AgentSelectionScreenProps): JSX.
 		setEnableMaestroP,
 		setMaestroPMode,
 		setMaestroPPath,
+		setCodexTransport,
+		setHarnessControlMode,
 		setSessionSshRemoteConfig: setWizardSessionSshRemoteConfig,
 		nextStep,
 		canProceedToNext,
+		duplicateAgentName,
 	} = useWizard();
 
 	const [focusedTileIndex, setFocusedTileIndex] = useState(0);
@@ -69,8 +72,7 @@ export function AgentSelectionScreen({ theme }: AgentSelectionScreenProps): JSX.
 	const nameInputRef = useRef<HTMLInputElement>(null);
 	const tileRefs = useRef<(HTMLButtonElement | null)[]>([]);
 	const transitionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-	// Mirrors `visibleTiles` (computed below) for the deferred callbacks that run
-	// after a transition timer, by which point a captured list may be stale.
+	// Mirrors `visibleTiles` (computed below) so filter changes retain provider identity.
 	const visibleTilesRef = useRef<AgentTile[]>(AGENT_TILES);
 
 	const refs = useMemo<AgentSelectionRefs>(
@@ -142,8 +144,9 @@ export function AgentSelectionScreen({ theme }: AgentSelectionScreenProps): JSX.
 		return providerLocationLabel(remote?.name ?? remote?.host ?? 'remote');
 	}, [sshRemoteConfig?.enabled, sshRemoteConfig?.remoteId, sshRemotes]);
 
-	useAgentSelectionFocus({
+	const requestTileFocus = useAgentSelectionFocus({
 		tiles: visibleTiles,
+		viewMode,
 		isDetecting,
 		selectedAgent: state.selectedAgent,
 		detectedAgents,
@@ -167,18 +170,14 @@ export function AgentSelectionScreen({ theme }: AgentSelectionScreenProps): JSX.
 			clearTransitionTimer();
 			setIsTransitioning(true);
 			transitionTimerRef.current = setTimeout(() => {
+				requestTileFocus(agentId);
 				setViewMode('grid');
 				setConfiguringAgentId(null);
 				setIsTransitioning(false);
 				transitionTimerRef.current = null;
-				const index = visibleTilesRef.current.findIndex((tile) => tile.id === agentId);
-				if (index !== -1) {
-					setFocusedTileIndex(index);
-					tileRefs.current[index]?.focus({ preventScroll: true });
-				}
 			}, 150);
 		},
-		[clearTransitionTimer]
+		[clearTransitionTimer, requestTileFocus]
 	);
 
 	const customPath = state.customPath ?? '';
@@ -305,6 +304,7 @@ export function AgentSelectionScreen({ theme }: AgentSelectionScreenProps): JSX.
 					onEnvVarValueChange={configPanel.handleEnvVarValueChange}
 					onEnvVarRemove={configPanel.handleEnvVarRemove}
 					onEnvVarAdd={configPanel.handleEnvVarAdd}
+					onEnvVarsReplace={configPanel.handleEnvVarsReplace}
 					onEnvVarsBlur={() => {}}
 					agentConfig={configPanel.agentConfig}
 					onConfigChange={configPanel.handleConfigChange}
@@ -321,6 +321,10 @@ export function AgentSelectionScreen({ theme }: AgentSelectionScreenProps): JSX.
 					maestroPPath={state.maestroPPath ?? ''}
 					onMaestroPPathChange={setMaestroPPath}
 					detectedMaestroPPath={configPanel.detectedMaestroPPath}
+					codexTransport={state.codexTransport}
+					onCodexTransportChange={setCodexTransport}
+					harnessControlMode={state.harnessControlMode}
+					onHarnessControlModeChange={setHarnessControlMode}
 				/>
 			</>
 		);
@@ -344,6 +348,7 @@ export function AgentSelectionScreen({ theme }: AgentSelectionScreenProps): JSX.
 			<AgentSelectionHeader
 				theme={theme}
 				agentName={state.agentName}
+				duplicateAgentName={duplicateAgentName}
 				isNameFieldFocused={isNameFieldFocused}
 				nameInputRef={nameInputRef}
 				sshRemotes={sshRemotes}

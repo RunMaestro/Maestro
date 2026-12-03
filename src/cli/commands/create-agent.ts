@@ -7,10 +7,25 @@ import * as path from 'path';
 import { withMaestroClient } from '../services/maestro-client';
 import { formatError, formatSuccess } from '../output/formatter';
 import { AGENT_IDS } from '../../shared/agentIds';
-import { parseCliBool } from '../utils/parse';
+import {
+	CODEX_TRANSPORTS,
+	isCodexTransport,
+	type CodexTransport,
+} from '../../shared/codexTransport';
+import { parseCliBool, resolveAgentCwdArg } from '../utils/parse';
 import { resolveBackgroundFlag } from '../../shared/focusPlacement';
+import { exitIfMaestroNotRunning } from '../services/session-command';
+import { resolveSshRemoteId } from '../services/storage';
 
-const VALID_TYPES: Set<string> = new Set(AGENT_IDS.filter((id) => id !== 'terminal'));
+/**
+ * Every provider ID `create-agent --type` accepts, in registry order. The
+ * `--type` help text in `src/cli/index.ts` is built from this same list, so a
+ * provider added to AGENT_IDS (e.g. `grok`) is both accepted and advertised;
+ * a hand-written help list once omitted providers the validator accepted.
+ */
+export const CREATE_AGENT_TYPES: readonly string[] = AGENT_IDS.filter((id) => id !== 'terminal');
+
+const VALID_TYPES: Set<string> = new Set(CREATE_AGENT_TYPES);
 
 interface CreateAgentOptions {
 	cwd: string;
@@ -25,6 +40,7 @@ interface CreateAgentOptions {
 	effort?: string;
 	contextWindow?: string;
 	providerPath?: string;
+	codexTransport?: string;
 	sshRemote?: string;
 	sshCwd?: string;
 	syncHistoryToRemote?: string;
@@ -32,6 +48,21 @@ interface CreateAgentOptions {
 	background?: boolean;
 	focus?: boolean;
 	json?: boolean;
+}
+
+/**
+ * Send a `create_session` message and wait for its reply. The one create path
+ * `create-agent` and `duplicate-agent` share; throws when the app is absent.
+ */
+export async function sendCreateSession(
+	payload: Record<string, unknown>
+): Promise<{ success: boolean; sessionId?: string; error?: string }> {
+	return withMaestroClient((client) =>
+		client.sendCommand<{ type: string; success: boolean; sessionId?: string; error?: string }>(
+			{ ...payload, type: 'create_session' },
+			'create_session_result'
+		)
+	);
 }
 
 export async function createAgent(name: string, options: CreateAgentOptions): Promise<void> {
@@ -45,7 +76,13 @@ export async function createAgent(name: string, options: CreateAgentOptions): Pr
 		process.exit(1);
 	}
 
-	const cwd = path.resolve(options.cwd);
+	// Over SSH the working directory is a path on the REMOTE, and the New Agent
+	// dialog stores it as both the agent's cwd and its workingDirOverride: AI
+	// turns spawn in cwd, terminals and git read the override. Storing --cwd and
+	// --ssh-cwd separately left every AI turn cd-ing into a local path on the
+	// remote. --ssh-cwd names the remote directory; without it, --cwd does.
+	const remoteCwd = options.sshRemote ? options.sshCwd?.trim() || undefined : undefined;
+	const cwd = remoteCwd ?? resolveAgentCwdArg(options.cwd);
 
 	// Parse --env KEY=VALUE pairs into a Record
 	let customEnvVars: Record<string, string> | undefined;
@@ -81,6 +118,33 @@ export async function createAgent(name: string, options: CreateAgentOptions): Pr
 		}
 	}
 
+	// Validate --codex-transport (Codex only; normalized to 'app-server' | 'exec')
+	let codexTransport: CodexTransport | undefined;
+	if (options.codexTransport !== undefined) {
+		if (options.type !== 'codex') {
+			const msg = `--codex-transport only applies to Codex agents; "${name}" is a ${options.type} agent.`;
+			if (options.json) {
+				console.log(JSON.stringify({ success: false, error: msg }));
+			} else {
+				console.error(formatError(msg));
+			}
+			process.exit(1);
+			return;
+		}
+		const normalized = options.codexTransport.trim().toLowerCase();
+		if (!isCodexTransport(normalized)) {
+			const msg = `--codex-transport expects ${CODEX_TRANSPORTS.join(' or ')}, got "${options.codexTransport}"`;
+			if (options.json) {
+				console.log(JSON.stringify({ success: false, error: msg }));
+			} else {
+				console.error(formatError(msg));
+			}
+			process.exit(1);
+			return;
+		}
+		codexTransport = normalized;
+	}
+
 	// Parse --sync-history-to-remote (maps to sessionSshRemoteConfig.syncHistory,
 	// the field behind the "Sync history to remote" checkbox in the UI).
 	let syncHistory: boolean | undefined;
@@ -110,10 +174,25 @@ export async function createAgent(name: string, options: CreateAgentOptions): Pr
 		  }
 		| undefined;
 	if (options.sshRemote) {
+		// Resolve a name or an ID prefix to the remote's real ID. Storing the raw
+		// argument made `--ssh-remote <name>` an agent whose every spawn was
+		// refused ("SSH remote could not be resolved"), with no word at create.
+		let remoteId: string;
+		try {
+			remoteId = resolveSshRemoteId(options.sshRemote);
+		} catch (error) {
+			const msg = error instanceof Error ? error.message : String(error);
+			if (options.json) {
+				console.log(JSON.stringify({ success: false, error: msg }));
+			} else {
+				console.error(formatError(msg));
+			}
+			process.exit(1);
+		}
 		sessionSshRemoteConfig = {
 			enabled: true,
-			remoteId: options.sshRemote,
-			workingDirOverride: options.sshCwd,
+			remoteId,
+			workingDirOverride: cwd,
 			syncHistory,
 		};
 	} else if (syncHistory !== undefined) {
@@ -155,18 +234,12 @@ export async function createAgent(name: string, options: CreateAgentOptions): Pr
 		payload.contextWindowSource = 'user-edited';
 	}
 	if (options.providerPath) payload.customProviderPath = options.providerPath;
+	if (codexTransport) payload.codexTransport = codexTransport;
 	if (sessionSshRemoteConfig) payload.sessionSshRemoteConfig = sessionSshRemoteConfig;
 	if (options.autoRunFolder) payload.autoRunFolderPath = path.resolve(options.autoRunFolder);
 
 	try {
-		const result = await withMaestroClient(async (client) => {
-			return client.sendCommand<{
-				type: string;
-				success: boolean;
-				sessionId?: string;
-				error?: string;
-			}>(payload, 'create_session_result');
-		});
+		const result = await sendCreateSession(payload);
 
 		if (result.success) {
 			if (options.json) {
@@ -198,6 +271,7 @@ export async function createAgent(name: string, options: CreateAgentOptions): Pr
 			process.exit(1);
 		}
 	} catch (error) {
+		exitIfMaestroNotRunning(error, { json: options.json });
 		const msg = error instanceof Error ? error.message : String(error);
 		if (options.json) {
 			console.log(JSON.stringify({ success: false, error: msg }));

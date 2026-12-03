@@ -10,18 +10,20 @@ import {
 } from '../../../stores/sessionStore';
 import { clearLiveDraft } from '../../../utils/liveDraftStore';
 import { logger } from '../../../utils/logger';
-import { persistTabStarred } from '../../../utils/starredSessions';
+import { snapshotClosedTabTranscript } from '../../../utils/starredSessions';
+import { persistTabPins } from '../../../services/messagePins';
 import { isWebDesktop } from '../../../utils/runtimeContext';
+import { requestDesktopTabClose, requestDesktopTabCloses } from '../../../services/desktopTabClose';
+import { cycleTabThinkingMode } from '../../../services/tabThinkingMode';
 import { noteDesktopAiTabSelection } from '../../../utils/desktopTabSelectionSync';
 import {
 	addAiTabToUnifiedHistory,
 	aiTabFocusFields,
 	closeTab,
 	createTab,
-	cycleShowThinkingFields,
 	getActiveTab,
 	getInitialRenameValue,
-	getTabDisplayName,
+	getRepairedUnifiedTabOrder,
 	hasActiveWizard,
 	hasDraft,
 	hasWizardInteraction,
@@ -31,7 +33,10 @@ import {
 	visibleAiTabs,
 } from '../../../utils/tabHelpers';
 import type { AITabHandlersReturn } from './types';
+import { closeHostedTab, hostedTargetOf, openHostedTabOrHere } from '../../../services/hostedTurns';
+import { setTabStarred } from '../../../services/tabStar';
 
+/** Manage AI tabs, delegating browser inventory changes to the owning desktop. */
 export function useAITabHandlers(
 	inputRef?: RefObject<HTMLTextAreaElement | null>
 ): AITabHandlersReturn {
@@ -42,6 +47,20 @@ export function useAITabHandlers(
 		const { defaultSaveToHistory, defaultShowThinking } = useSettingsStore.getState();
 		if (!activeSessionId) return;
 
+		// A hosted agent's AI tabs live on its host: the host makes the tab, and it shows here
+		// at once (`openHostedTabOrHere()`) with the same defaults a local new tab starts with; the
+		// host sync fills it in. With the host down it opens here and is made there later (R15).
+		const activeSession = selectActiveSession(useSessionStore.getState());
+		if (!isWebDesktop() && hostedTargetOf(activeSession)) {
+			inputRef?.current?.focus();
+			if (activeSession) {
+				void openHostedTabOrHere(activeSession, {
+					fields: { saveToHistory: defaultSaveToHistory, showThinking: defaultShowThinking },
+				});
+			}
+			return;
+		}
+
 		if (isWebDesktop()) {
 			// Focus the composer SYNCHRONOUSLY, inside the tap that asked for the
 			// tab. iOS raises the on-screen keyboard only for a focus() that runs
@@ -51,8 +70,9 @@ export function useAITabHandlers(
 			// on a phone means tapping the composer anyway. The textarea is not
 			// keyed on the tab, so it keeps focus through the switch below.
 			inputRef?.current?.focus();
+			// Create on the host without moving another client's selected session or tab.
 			void window.maestro.web
-				.requestNewTab(activeSessionId, false)
+				.requestNewTab(activeSessionId, true)
 				.then((result) => {
 					if (!result?.tabId) return;
 					// Draw the tab NOW rather than waiting to be told about it. The
@@ -132,33 +152,19 @@ export function useAITabHandlers(
 			const tabBeforeClose = sessionBeforeClose?.aiTabs.find((t) => t.id === tabId);
 			const wasWizardTab = !!tabBeforeClose && hasActiveWizard(tabBeforeClose);
 
-			// Closing a starred tab is a context-loss boundary: capture the provider
-			// transcript into Maestro's own mirror now, so it survives even if the
-			// provider later deletes its copy. Fire-and-forget; no-op for unstarred
-			// tabs or tabs that never got a provider session id.
-			if (
-				sessionBeforeClose &&
-				tabBeforeClose?.starred &&
-				tabBeforeClose.agentSessionId &&
-				sessionBeforeClose.projectRoot
-			) {
-				window.maestro.agentSessions
-					.snapshotStarredTranscript(
-						sessionBeforeClose.toolType || 'claude-code',
-						sessionBeforeClose.projectRoot,
-						tabBeforeClose.agentSessionId,
-						getTabDisplayName(tabBeforeClose)
-					)
-					.catch((error) =>
-						logger.warn(
-							'[useTabHandlers] Failed to mirror starred transcript on close',
-							undefined,
-							error
-						)
-					);
+			if (isWebDesktop()) {
+				void requestDesktopTabClose(activeSessionId, tabId, endInlineWizard);
+				return;
+			}
+			if (sessionBeforeClose && tabBeforeClose) {
+				snapshotClosedTabTranscript(sessionBeforeClose, tabBeforeClose);
+				if (tabBeforeClose.pinnedMessages?.length)
+					persistTabPins(sessionBeforeClose, tabBeforeClose);
 			}
 
 			clearLiveDraft(tabId);
+			// A hosted agent's tab closes on its host too, so the host sync does not bring it back.
+			if (sessionBeforeClose) closeHostedTab(sessionBeforeClose, tabId);
 			updateSessionWith(activeSessionId, (s) => {
 				const tab = s.aiTabs.find((t) => t.id === tabId);
 				const isWizardTab = tab && hasActiveWizard(tab);
@@ -216,6 +222,14 @@ export function useAITabHandlers(
 	const performCloseAllTabs = useCallback(() => {
 		const { activeSessionId, sessions } = useSessionStore.getState();
 		const activeSession = sessions.find((s) => s.id === activeSessionId);
+		if (isWebDesktop()) {
+			void requestDesktopTabCloses(
+				activeSessionId,
+				visibleAiTabs(activeSession?.aiTabs).map((tab) => tab.id),
+				endInlineWizard
+			);
+			return;
+		}
 		visibleAiTabs(activeSession?.aiTabs).forEach((t) => clearLiveDraft(t.id));
 
 		const wizardTabIds = visibleAiTabs(activeSession?.aiTabs)
@@ -224,15 +238,32 @@ export function useAITabHandlers(
 
 		updateSessionWith(activeSessionId, (s) => {
 			let updatedSession = s;
+			// Record each closed tab in the unified history at its pre-close
+			// position, as every other close path does. Cmd+Shift+T pops only the
+			// unified stack while it holds anything, and that stack is the one that
+			// persists, so a tab recorded only in the legacy history is unreachable.
+			const unifiedIndexById = new Map<string, number>();
+			getRepairedUnifiedTabOrder(s).forEach((ref, i) => {
+				if (ref.type === 'ai') unifiedIndexById.set(ref.id, i);
+			});
 			const tabIds = visibleAiTabs(s.aiTabs).map((t) => t.id);
 			for (const tabId of tabIds) {
 				const tab = updatedSession.aiTabs.find((t) => t.id === tabId);
+				const isWizardTab = tab ? hasActiveWizard(tab) : false;
 				// Filter state is irrelevant: no tab survives to be selected.
 				const result = closeTab(updatedSession, tabId, false, {
-					skipHistory: tab ? hasActiveWizard(tab) : false,
+					skipHistory: isWizardTab,
 				});
 				if (result) {
 					updatedSession = result.session;
+					// Wizard tabs are intentionally not restorable.
+					if (tab && !isWizardTab) {
+						updatedSession = addAiTabToUnifiedHistory(
+							updatedSession,
+							tab,
+							unifiedIndexById.get(tabId) ?? 0
+						);
+					}
 				}
 			}
 			return updatedSession;
@@ -315,8 +346,7 @@ export function useAITabHandlers(
 		const tabToStar = session.aiTabs.find((t) => t.id === tabId);
 		if (!tabToStar?.agentSessionId) return;
 
-		persistTabStarred(session, tabToStar, starred);
-		updateAiTab(session.id, tabId, (t) => ({ ...t, starred }));
+		setTabStarred(session.id, tabId, starred);
 	}, []);
 
 	const handleTabMarkUnread = useCallback((tabId: string) => {
@@ -351,10 +381,7 @@ export function useAITabHandlers(
 		if (!session) return;
 		const currentActiveTab = getActiveTab(session);
 		if (!currentActiveTab) return;
-		updateAiTab(session.id, currentActiveTab.id, (tab) => ({
-			...tab,
-			...cycleShowThinkingFields(tab),
-		}));
+		cycleTabThinkingMode(session.id, currentActiveTab.id);
 	}, []);
 
 	const handleToggleTabEnterToSend = useCallback(() => {

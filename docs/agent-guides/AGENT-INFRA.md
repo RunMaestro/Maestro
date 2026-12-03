@@ -60,7 +60,7 @@ isBetaAgent(agentId): boolean                      // Check beta status
 getAgentPickerMeta(agentId): Meta | null           // Description + brand color, or null
 getAgentLoginCommand(agentId, customPath?)         // Re-auth command, or null
 formatAgentLoginCommand(login, syntax?)            // Render it as a shell line
-loginShellSyntaxFor(shellId, isWindows)            // 'posix' | 'powershell' | 'cmd'
+loginShellSyntaxFor(shellId, isWindows)            // 'posix' | 'fish' | 'powershell' | 'cmd'
 ```
 
 **Provider pickers** all read `AGENT_PICKER_META`. The New Agent modal's
@@ -393,7 +393,7 @@ interface AgentOutputParser {
 
 ```typescript
 interface ParsedEvent {
-	type: 'init' | 'text' | 'tool_use' | 'result' | 'error' | 'usage' | 'system';
+	type: 'init' | 'text' | 'tool_use' | 'result' | 'error' | 'warning' | 'usage' | 'system';
 	sessionId?: string;
 	text?: string;
 	toolName?: string;
@@ -419,6 +419,13 @@ interface ParsedEvent {
 
 ### Thinking / Tool Log Contract (REQUIRED for new parsers)
 
+Nonfatal provider diagnostics use `type: 'warning'` with `text`, not reasoning
+or errors. `StdoutHandler` forwards them through the existing `stderr` channel,
+so they remain visible with Thinking off and do not enter the final-answer
+buffer or trigger error recovery. The CLI prints them to stderr without failing
+the run. Codex `item.completed` items whose nested type is `error` use this path;
+top-level errors and `turn.failed` remain failures.
+
 Maestro renders reasoning and tool-execution activity as ephemeral cells whose
 lifecycle is governed by the tab's `ThinkingMode` (`'off' | 'on' | 'sticky'`,
 defined in `src/shared/types.ts`). **Every parser that surfaces reasoning or
@@ -434,17 +441,18 @@ Concretely:
 2. **Tool execution**: Emit tool-use events normally. The renderer appends
    them as `LogEntry { source: 'tool' }`.
 3. **Final answer text**: Emit non-reasoning text events. The renderer
-   appends them as `LogEntry { source: 'stdout' | 'stderr' }`.
+   appends them as `LogEntry { source: 'stdout' }`. Nonfatal diagnostics
+   use `source: 'stderr'` and remain separate from the answer.
 
 The renderer enforces the lifecycle in three coordinated places - parser
 authors do **not** need to implement clearing logic, only the correct
 `source` tagging:
 
-| Clear point | Where                                               | Trigger                             | Effect (when `showThinking !== 'sticky'`) |
-| ----------- | --------------------------------------------------- | ----------------------------------- | ----------------------------------------- |
-| Inline      | `useBatchedSessionUpdates.ts`                       | New `stdout`/`stderr` chunk arrives | Drops prior `thinking`/`tool` entries     |
-| On exit     | `useAgentListeners.ts` → `cleanupExitedTabLogs`     | Process `exit` event                | Drops remaining `thinking`/`tool` entries |
-| Manual      | `useTabHandlers.ts` → `handleToggleTabShowThinking` | User cycles mode to `'off'`         | Wipes `thinking`/`tool` entries           |
+| Clear point | Where                                               | Trigger                     | Effect (when `showThinking !== 'sticky'`) |
+| ----------- | --------------------------------------------------- | --------------------------- | ----------------------------------------- |
+| Inline      | `useBatchedSessionUpdates.ts`                       | New `stdout` chunk arrives  | Drops prior `thinking`/`tool` entries     |
+| On exit     | `useAgentListeners.ts` → `cleanupExitedTabLogs`     | Process `exit` event        | Drops remaining `thinking`/`tool` entries |
+| Manual      | `useTabHandlers.ts` → `handleToggleTabShowThinking` | User cycles mode to `'off'` | Wipes `thinking`/`tool` entries           |
 
 Sticky mode (`'sticky'`) opts out of all three clear points. Off mode
 suppresses appending in the first place at the renderer's `onThinkingChunk`
@@ -552,7 +560,7 @@ stream?):
 | `pi`            | Yes              | Emits `tool_use`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `omp`           | Yes              | Emits `tool_use`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `antigravity`   | Yes              | `step_update` steps of type `tool`, keyed by `step_index`; lifecycle word (`ACTIVE`/`DONE`) is mapped onto the `{status,input,output}` badge shape                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `grok`          | Yes (1.x)        | grok 1.x emits `tool_call` / `tool_call_update` keyed by `toolCallId`; 0.2.93 emitted none, and those turns still render as thinking + text only                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `grok`          | Yes (1.x)        | Headless `streaming-json`: grok 1.x emits `tool_call` / `tool_call_update` keyed by `toolCallId` (0.2.93 emitted none). The ACP route (`src/shared/maestro-lib/grok/acp-events.ts`) feeds the same badges through `StdoutHandler.handleNormalizedEvent`. No Grok version is qualified                                                                                                                                                                                                                                                                                                              |
 | `factory-droid` | No               | The `-o stream-json` stream Maestro consumes carries only `system`/`message`/`completion`/`error` objects; tool activity is folded into the assistant `message.text` rather than emitted as distinct events. Structured tool events exist only in droid's separate `debug` (SSE) and `jsonrpc` formats, which are a different transport than the JSONL parser reads. To wire this up: capture real `-o stream-json` lines from a `droid` build that forces a tool call and, if a `tool_call`/`tool_result` object appears, extend `factory-droid-output-parser.ts` to emit `tool_use` ParsedEvents |
 
 **AskUserQuestion (Phase 3).** claude-code's `AskUserQuestion` tool is not
@@ -868,6 +876,31 @@ interface AgentSessionInfo {
 8. **Create session storage** in `src/main/storage/<agent>-session-storage.ts`, register in `src/main/storage/index.ts`
 9. **Add beta flag** (optional) to `BETA_AGENTS` in `src/shared/agentMetadata.ts`
 10. **Add combined context flag** (if applicable) to `COMBINED_CONTEXT_AGENTS` in `src/shared/agentConstants.ts`
+11. **Declare provider translation support or its explicit limits** using the [Provider Translation Contract](../../PROVIDER-SUPPORT.md#provider-translation-contract): native import/export, memory/resource discovery, reversible incremental sync, recovery, and directional/versioned resume evidence. Reuse the maestro-lib translation operation for CLI and UX; History-reader support alone does not certify conversion.
+
+### Provider translation implementation
+
+Reuse `src/shared/maestro-lib/translation/index.ts`: `TranslationRegistry`, `TranslationAdapter`, `planTranslation`, `applyTranslation`, `recoverTranslation`, `reconcileConversation`, `collectTranslationResources` and `planResourceProjections`. Register native adapters in `translation/adapters.ts` and keep versions/directions in renderer-safe `translation/support.ts`; the provider picker reads the same declarations. The canonical atomic writer and Codex RPC now live in `maestro-lib/storage/` and `maestro-lib/codex/`; existing main imports are compatibility exports, not separate implementations. Native History parsers share `parseNativeLines` without using flattened display messages as transport.
+
+Shared native extraction blocks duplicate calls/results, results preceding their calls, missing tool linkage and invalid tool message roles. Preserve parallel-call ordering and original bytes; never replay tools or reorder history to force a native projection.
+
+The host `src/main/provider-translation-service.ts` resolves actual accounts, versions, local project ownership and live source processes. `window.maestro.agents.translateProvider` carries `TranslationRequest` actions `plan/apply/status/recover/rollback`; Edit Agent and CLI remote updates both use `src/renderer/services/providerTranslation.ts`. Persist only migration references, minimal native mappings and queue provenance on Session; private raw archives/checkpoints stay in app-local `provider-translations`. Preserve `providerSessions`, all tabs/histories, drafts and queue, and hold new turns through staging/commit recovery. `commitTranslationSession` rejects changed native source IDs in open/closed tabs and the saved inventory before returning the new agent state; already applied destination mappings remain idempotent.
+
+Knowledge projection is project scope plus exact selected user resources. Use the shared launch binding and existing Memory Viewer; exclude global generated memory, credentials and account databases. Skills/subagents retain original bytes and unsupported execution metadata with limitations, and incompatible definitions are not installed natively. Claude Code 2.1.296/2.1.302 ↔ Codex 0.162.1/0.163.0 declarations remain unverified overall. Live checks on 2.1.302/0.163.0 verified native conversation recall and carried resource reads; execution continuity and repeated incremental synchronization remain uncertified. See [the full contract and adapter example](../../PROVIDER-SUPPORT.md#provider-translation-contract).
+
+Native writes/injection reuse `assertTranslationTarget` to reject parent symlink escapes. Resource collection archives links to unselected bodies without importing them. The journal's staged `destinationObserved` hashes survive commit recovery; later native edits/turns must not become the imported baseline. The host requires recovery/rollback of unfinished operations before a new plan/apply and resolves status from the persisted operation ID.
+
+Recovery/rollback cannot replace a different current operation; explicit historical IDs remain inspectable through status. A committed journal cannot be rolled back even after a later provider switch. Import channels reuse `buildAgentEnvironment` for destination defaults/settings/credentials and pin the planned account root, rather than inheriting source-specific session overrides. Open the channel only for ready plans with no limitations or accepted warnings; a certified complete plan needs no acceptance flag.
+
+`applyTranslation` also guards library retries: committed journals return their saved result without writes; other non-planned states or existing mappings/writes refuse replay and retain the journal for recovery/rollback. Host gating alone is insufficient for direct library callers.
+
+The host preserves a reviewed `planId` when the refreshed fingerprint matches. Apply retries inspect that durable journal before opening a native channel: only the current, settled commit returns its saved result; historical commits, unfinished staging and unconfirmed creation intents cannot start a new import.
+
+Resource bodies, native projections and discovery indexes share journaled staging in `translation/transaction.ts`. Persist `created: false` before attempting exclusive creation and confirm ownership only after it succeeds; rollback refuses unowned collisions, including dangling links. Archive writes and journal reloads validate and retain projection, resource-write and native-mapping backups; direct library rollback validates every backup hash before any target mutation. Validate absent rollback paths against the selected root; backups restore missing files only for journaled deletions, preserving later user deletions. Migration requests have longer CLI/web response deadlines than settings edits; a timeout requires migration status inspection, not a claim that the operation was undone.
+
+The shared renderer client resumes deferred switches after source turns settle and after reload, including clean plans without a warning-acceptance flag. Preserve the original acceptance and verification state; match complete `canonicalJson` limitations, including tab, artifact, severity and message. Replan the completed source and require review of changed evidence or legacy code/artifact-only acceptance before apply.
+
+Native transcript reads and source rechecks also reuse `assertTranslationTarget` against approved account roots. Return-trip managed knowledge must remain project-local; managed bodies and owned native projections cannot follow links outside their roots. Keep managed collection limitations in the plan and archive links without importing unselected memory bodies.
 
 TypeScript will enforce completeness for `Record<AgentId, T>` types, guiding you to all required updates.
 

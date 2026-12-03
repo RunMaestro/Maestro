@@ -22,30 +22,28 @@ import {
 	sendCrossAgentRequest,
 	type CrossAgentCompletion,
 } from '../hooks/agent/useCrossAgentDispatch';
-import { recordAgentDelegation, settleAgentDelegation } from './agentDelegation';
+import {
+	recordAgentDelegation,
+	resolveDelegationSourceTab,
+	settleAgentDelegation,
+} from './agentDelegation';
 import type { LogEntry } from '../types';
+import {
+	CROSS_AGENT_ASK_SESSION_ID,
+	CROSS_AGENT_ASK_TAB_ID,
+	parseWireAskerKey,
+	remoteAskerConsultKey,
+	type RemoteAskerContext,
+} from '../../shared/crossAgentTypes';
 
-/**
- * Stand-in source tab id for a consult nobody typed. The consult tab on the
- * target is keyed by (source agent, source tab), so a constant here means one
- * consult tab per CALLING AGENT rather than one per tab the agent happened to
- * have selected - which is what makes a follow-up `ask` resume the earlier
- * conversation instead of starting over. It matches no real tab on purpose:
- * the answer belongs to the caller's tool result, not to its transcript, so the
- * attribution-bubble write finds no tab and harmlessly no-ops.
- */
-export const CROSS_AGENT_ASK_TAB_ID = 'cli-ask';
-
-/**
- * Stand-in source agent id used when the caller does not name itself. Consults
- * from unattributed callers share one consult tab on each target.
- */
-export const CROSS_AGENT_ASK_SESSION_ID = 'cli-ask';
+// The stand-in ids live in shared code: the headless consult keys its tab the same way, so a
+// TUI cannot tell a headless host from a desktop (req-D2).
+export { CROSS_AGENT_ASK_TAB_ID, CROSS_AGENT_ASK_SESSION_ID };
 
 /** Display name for an unattributed caller (names the target's consult tab). */
 const CROSS_AGENT_ASK_FALLBACK_NAME = 'CLI';
 
-export interface CrossAgentAskRequest {
+export interface CrossAgentAskRequest extends RemoteAskerContext {
 	/** The agent to consult. */
 	targetSessionId: string;
 	/** The self-contained question. */
@@ -64,7 +62,8 @@ export interface CrossAgentAskRequest {
 	 */
 	fromTabId?: string;
 	/**
-	 * Forward the caller's active-tab transcript as context. Off by default -
+	 * Forward the asking tab's transcript as context (the active tab when the
+	 * caller named no tab). Off by default -
 	 * `ask` exists to send a fresh, self-contained question, and a relayed
 	 * transcript is what `@mention` is for.
 	 */
@@ -114,8 +113,14 @@ export function runCrossAgentAsk(request: CrossAgentAskRequest): Promise<CrossAg
 
 	// Only forwarded when explicitly asked for; `selectContextWindow` inside
 	// `sendCrossAgentRequest` narrows it the same way a typed mention's would be.
-	const sourceLogs: LogEntry[] =
-		request.withContext && source ? (getActiveTab(source)?.logs ?? []) : [];
+	// The stamped tab is the transcript that asked; the active tab is only a
+	// guess for a bare `--from` typed outside any turn.
+	const sourceTab = !source
+		? undefined
+		: request.fromTabId
+			? resolveDelegationSourceTab(source, request.fromTabId)
+			: (getActiveTab(source) ?? undefined);
+	const sourceLogs: LogEntry[] = request.withContext ? (sourceTab?.logs ?? []) : [];
 
 	// Mark the consult in the asking agent's transcript, the way a typed @mention
 	// shows who answered. An unattributed caller has no transcript to mark.
@@ -151,13 +156,22 @@ export function runCrossAgentAsk(request: CrossAgentAskRequest): Promise<CrossAg
 			});
 		};
 
+		// One consult tab per calling agent here; an asker on another machine (a Federation peer
+		// consulting this desktop's agent) gets one per (machine, agent, tab) it names, under a
+		// prefix no agent here has, so it can reach its own consult tab and no other.
+		const consultKey = source
+			? { sourceSessionId: source.id, sourceTabId: CROSS_AGENT_ASK_TAB_ID }
+			: remoteAskerConsultKey(parseWireAskerKey(request.askerKey));
 		sendCrossAgentRequest({
-			sourceSessionId: source?.id ?? CROSS_AGENT_ASK_SESSION_ID,
-			sourceAgentName: source?.name ?? CROSS_AGENT_ASK_FALLBACK_NAME,
-			sourceTabId: CROSS_AGENT_ASK_TAB_ID,
+			...consultKey,
+			// That remote asker names itself and sends its own context and hand-off, as a typed
+			// mention here would.
+			sourceAgentName: source?.name ?? request.fromAgentName ?? CROSS_AGENT_ASK_FALLBACK_NAME,
 			targetSessionId: request.targetSessionId,
 			userPrompt: request.question,
 			sourceLogs,
+			...(request.transcript ? { contextTranscript: request.transcript } : {}),
+			...(request.handoffAnswer !== undefined ? { handoffAnswer: request.handoffAnswer } : {}),
 			sourceCwd: source?.cwd,
 			onComplete: finish,
 		});

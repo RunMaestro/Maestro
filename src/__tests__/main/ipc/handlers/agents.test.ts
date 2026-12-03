@@ -7,11 +7,46 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import path from 'path';
 import { ipcMain } from 'electron';
+import { capabilitySnapshots } from '../../../../main/agents/capability-snapshot';
 import {
 	registerAgentsHandlers,
+	clearRemoteCodexCommandCache,
 	AgentsHandlerDependencies,
+	REMOTE_WHICH_COMMAND,
 } from '../../../../main/ipc/handlers/agents';
+import { clearClaudeSlashCommandCache } from '../../../../main/agents/claude-slash-command-probe';
+import { AGENT_MODES, type AgentMode } from '../../../helpers/mockSession';
 import * as agentCapabilities from '../../../../main/agents';
+import { discoverCodexSkills } from '../../../../main/agents/codex-skills';
+import { makeGrokCommandObservation } from '../../../fixtures/grok-command-observation';
+import * as spawnPath from '../../../../shared/maestro-lib/launch/spawn-path';
+import { checkCustomPath } from '../../../../main/agents/path-prober';
+import {
+	CodexRpcRequestError,
+	CodexRpcTransportError,
+} from '../../../../main/codex-app-server/rpc-client';
+import { captureException } from '../../../../main/utils/sentry';
+import { logger } from '../../../../main/utils/logger';
+import type { AgentDiscoveryRequest, AgentDiscoveryResult } from '../../../../shared/types';
+
+vi.mock('../../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
+// Translation is registered but never invoked here.
+vi.mock('../../../../main/provider-translation-service', () => ({
+	ProviderTranslationService: class {},
+}));
+
+vi.mock('../../../../main/agents/path-prober', () => ({
+	checkCustomPath: vi.fn(async (requestedPath: string) => ({ exists: true, path: requestedPath })),
+}));
+
+vi.mock('../../../../main/agents/codex-skills', () => ({
+	discoverCodexSkills: vi.fn().mockRejectedValue(new Error('Unsupported skills/list')),
+}));
+
+// Mutable namespace for scoped PATH isolation; retain real launch-environment layering.
+vi.mock('../../../../shared/maestro-lib/launch/spawn-path', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../../shared/maestro-lib/launch/spawn-path')>()),
+}));
 
 // Mock electron's ipcMain
 vi.mock('electron', () => ({
@@ -32,6 +67,7 @@ vi.mock('../../../../main/agents', async () => {
 			{ id: 'codex', name: 'Codex', binaryName: 'codex', configOptions: [] },
 			{ id: 'opencode', name: 'OpenCode', binaryName: 'opencode', configOptions: [] },
 			{ id: 'omp', name: 'Oh My Pi', binaryName: 'omp', configOptions: [] },
+			{ id: 'grok', name: 'Grok CLI', binaryName: 'grok', configOptions: [] },
 			{ id: 'terminal', name: 'Terminal', binaryName: 'bash', configOptions: [] },
 		],
 		DEFAULT_CAPABILITIES: {
@@ -82,15 +118,18 @@ vi.mock('fs', () => ({
 	existsSync: vi.fn(),
 	readdirSync: vi.fn(),
 	accessSync: vi.fn(),
-	constants: { R_OK: 4 },
+	constants: { F_OK: 0, R_OK: 4 },
 	promises: {
+		access: vi.fn(),
 		readdir: vi.fn(),
 		readFile: vi.fn(),
 	},
 }));
 
 // Mock ssh-command-builder for remote model discovery tests
-vi.mock('../../../../main/utils/ssh-command-builder', () => ({
+vi.mock('../../../../main/utils/ssh-command-builder', async (importOriginal) => ({
+	// The real execSshCommand runs the mocked execFileNoThrow.
+	...(await importOriginal<typeof import('../../../../main/utils/ssh-command-builder')>()),
 	buildSshCommand: vi.fn().mockResolvedValue({ command: 'ssh', args: ['mock'] }),
 	buildSshCommandWithStdin: vi.fn(),
 }));
@@ -102,6 +141,8 @@ vi.mock('../../../../main/utils/stripAnsi', () => ({
 
 import { execFileNoThrow } from '../../../../main/utils/execFile';
 import { buildSshCommand } from '../../../../main/utils/ssh-command-builder';
+import { setModelsRefreshedBroadcaster } from '../../../../main/agents/model-discovery';
+import { MODELS_REFRESHED_CHANNEL } from '../../../../shared/agentModelsRefresh';
 import * as fs from 'fs';
 import { getCodexSkillDirs, getCodexPromptDirs } from '../../../../main/agents/codex-config';
 
@@ -113,6 +154,7 @@ describe('agents IPC handlers', () => {
 		clearCache: ReturnType<typeof vi.fn>;
 		setCustomPaths: ReturnType<typeof vi.fn>;
 		discoverModels: ReturnType<typeof vi.fn>;
+		discoverGrokOptions: ReturnType<typeof vi.fn>;
 	};
 	let mockAgentConfigsStore: {
 		get: ReturnType<typeof vi.fn>;
@@ -123,6 +165,17 @@ describe('agents IPC handlers', () => {
 	beforeEach(() => {
 		// Clear mocks
 		vi.clearAllMocks();
+		vi.mocked(discoverCodexSkills)
+			.mockReset()
+			.mockRejectedValue(
+				new CodexRpcRequestError('skills/list', { code: -32601, message: 'Method not found' })
+			);
+		vi.mocked(checkCustomPath)
+			.mockReset()
+			.mockImplementation(async (requestedPath: string) => ({
+				exists: true,
+				path: requestedPath,
+			}));
 		vi.mocked(fs.readdirSync).mockReturnValue([] as any);
 		vi.mocked(fs.accessSync).mockImplementation(() => undefined);
 
@@ -133,6 +186,7 @@ describe('agents IPC handlers', () => {
 			clearCache: vi.fn(),
 			setCustomPaths: vi.fn(),
 			discoverModels: vi.fn(),
+			discoverGrokOptions: vi.fn(),
 		};
 
 		// Create mock config store
@@ -155,6 +209,8 @@ describe('agents IPC handlers', () => {
 
 		// Register handlers
 		registerAgentsHandlers(deps);
+		clearRemoteCodexCommandCache();
+		clearClaudeSlashCommandCache();
 	});
 
 	afterEach(() => {
@@ -164,6 +220,7 @@ describe('agents IPC handlers', () => {
 	describe('registration', () => {
 		it('should register all agents handlers', () => {
 			const expectedChannels = [
+				'agents:translateProvider',
 				'agents:detect',
 				'agents:refresh',
 				'agents:get',
@@ -212,6 +269,12 @@ describe('agents IPC handlers', () => {
 		});
 	});
 
+	it('reports a missing translation host without mutating configuration', async () => {
+		const handler = handlers.get('agents:translateProvider')!;
+		expect(
+			await (handler as any)({}, { agentId: 'agent', destination: 'codex', action: 'apply' })
+		).toEqual({ success: false, error: 'Provider translation host unavailable' });
+	});
 	describe('agents:getKnownAuthDirs', () => {
 		it('returns canonical local auth paths from agent and session env vars', async () => {
 			mockAgentConfigsStore.get.mockImplementation((key: string, fallback?: unknown) => {
@@ -274,6 +337,7 @@ describe('agents IPC handlers', () => {
 					path.resolve('/Users/me/.codex-agent'),
 					path.resolve('/Users/me/.codex-session'),
 				],
+				grokHomes: [],
 			});
 		});
 
@@ -321,6 +385,7 @@ describe('agents IPC handlers', () => {
 			expect(result).toEqual({
 				claudeConfigDirs: [path.resolve('/Users/me/.claude-agent')],
 				codexHomes: [path.resolve('/Users/me/.codex-agent')],
+				grokHomes: [],
 			});
 		});
 
@@ -356,7 +421,89 @@ describe('agents IPC handlers', () => {
 					path.resolve('/Users/me/.claude-migrated'),
 				],
 				codexHomes: [],
+				grokHomes: [],
 			});
+		});
+
+		// Pins: Grok homes come from configured GROK_HOME values only,
+		// through the same walk as the comparators, never from the implicit ~/.grok.
+		// Keys are the provider-profile keys (resolveAgentAccountKey), so two agents
+		// on one home collapse to one suggestion.
+		it('collects configured Grok homes from provider settings and local Grok agents', async () => {
+			mockAgentConfigsStore.get.mockReturnValue({
+				grok: { customEnvVars: { GROK_HOME: '/Users/me/.grok-provider' } },
+			});
+			const sessionsStore = {
+				get: vi.fn().mockReturnValue([
+					{
+						toolType: 'grok',
+						cwd: '/Users/me/project',
+						customEnvVars: { GROK_HOME: '/Users/me/.grok-agent' },
+					},
+					{
+						toolType: 'grok',
+						cwd: '/Users/me/other',
+						customEnvVars: { GROK_HOME: '/Users/me/.grok-agent' },
+					},
+					{
+						toolType: 'grok',
+						cwd: '/Users/me/project',
+						sshRemoteId: 'remote-1',
+						customEnvVars: { GROK_HOME: '/remote/.grok' },
+					},
+					{
+						toolType: 'codex',
+						cwd: '/Users/me/project',
+						customEnvVars: { GROK_HOME: '/Users/me/.grok-on-codex' },
+					},
+				]),
+			};
+			registerAgentsHandlers({
+				...deps,
+				sessionsStore: sessionsStore as unknown as NonNullable<
+					AgentsHandlerDependencies['sessionsStore']
+				>,
+			});
+
+			const result = await handlers.get('agents:getKnownAuthDirs')?.({});
+
+			expect(result).toEqual({
+				claudeConfigDirs: [],
+				codexHomes: [],
+				// The provider-profile account key (the configured value, trailing
+				// separators stripped), not path.resolve: on Windows that would
+				// prefix a drive the profile picker never sees.
+				grokHomes: ['/Users/me/.grok-agent', '/Users/me/.grok-provider'],
+			});
+		});
+
+		it('offers no Grok home when GROK_HOME is unset or blank', async () => {
+			mockAgentConfigsStore.get.mockReturnValue({
+				grok: { customEnvVars: { GROK_HOME: '   ' } },
+			});
+			const sessionsStore = {
+				get: vi.fn().mockReturnValue([
+					{ toolType: 'grok', cwd: '/Users/me/project', customEnvVars: {} },
+					{
+						toolType: 'grok',
+						cwd: '/Users/me/project',
+						customEnvVars: { GROK_HOME: '' },
+					},
+				]),
+			};
+			registerAgentsHandlers({
+				...deps,
+				sessionsStore: sessionsStore as unknown as NonNullable<
+					AgentsHandlerDependencies['sessionsStore']
+				>,
+			});
+
+			const result = (await handlers.get('agents:getKnownAuthDirs')?.({})) as {
+				grokHomes: string[];
+			};
+
+			// Not the implicit ~/.grok default, and not a blank value resolved to a path.
+			expect(result.grokHomes).toEqual([]);
 		});
 	});
 
@@ -536,22 +683,30 @@ describe('agents IPC handlers', () => {
 				await handler!({} as any, 'remote-1');
 
 				// The remote detection piggybacks one extra maestro-p launch test
-				// (`maestro-p --version`) on top of the per-agent binary probes, so the
-				// total is AGENT_DEFINITIONS.length + 1.
+				// (`maestro-p --version`) on top of the per-agent binary probes, and,
+				// when Grok is found, one read of its account catalog (`sh -c cat ...`)
+				// for the context gauge, so the total is AGENT_DEFINITIONS.length + 2.
 				const calls = vi.mocked(buildSshCommand).mock.calls;
-				expect(calls.length).toBe(agentCapabilities.AGENT_DEFINITIONS.length + 1);
+				const hasGrok = agentCapabilities.AGENT_DEFINITIONS.some((a) => a.id === 'grok');
+				expect(calls.length).toBe(
+					agentCapabilities.AGENT_DEFINITIONS.length + 1 + (hasGrok ? 1 : 0)
+				);
+				expect(calls.filter(([, o]) => o.command === 'sh')).toHaveLength(hasGrok ? 1 : 0);
 
 				// The maestro-p availability check is a LAUNCH test, not a path check:
 				// it runs `maestro-p --version` (which loads node + node-pty) rather
-				// than `command -v maestro-p`, so a host with no node fails it.
+				// than `command -v maestro-p`, so a host with no node fails it. The
+				// trailing `--capabilities` asks whether it can relay a steer.
 				const maestroPProbe = calls.find(([, o]) => o.command === 'maestro-p');
 				expect(maestroPProbe).toBeDefined();
-				expect(maestroPProbe![1].args).toEqual(['--version']);
+				expect(maestroPProbe![1].args).toEqual(['--version', '--capabilities']);
 
 				// Every other (per-agent) probe should invoke 'command -v <binary>',
 				// never 'which'. Asserting one such call per AGENT_DEFINITION catches
 				// regressions that silently skip agents instead of just dropping to zero.
-				const agentProbes = calls.filter(([, o]) => o.command !== 'maestro-p');
+				const agentProbes = calls.filter(
+					([, o]) => o.command !== 'maestro-p' && o.command !== 'sh'
+				);
 				expect(agentProbes.length).toBe(agentCapabilities.AGENT_DEFINITIONS.length);
 				for (const [, options] of agentProbes) {
 					expect(options.command).toBe('command');
@@ -623,6 +778,101 @@ describe('agents IPC handlers', () => {
 
 			expect(mockAgentDetector.getAgent).toHaveBeenCalledWith('unknown-agent');
 			expect(result).toBeNull();
+		});
+
+		describe('on an SSH remote', () => {
+			beforeEach(() => {
+				handlers.clear();
+				registerAgentsHandlers({
+					...deps,
+					settingsStore: {
+						get: vi.fn().mockReturnValue([
+							{
+								id: 'remote-1',
+								host: 'dev.example.com',
+								username: 'dev',
+								port: 22,
+								enabled: true,
+							},
+						]),
+						set: vi.fn(),
+					} as any,
+				});
+				vi.mocked(buildSshCommand).mockImplementation(async (_remote, options) => ({
+					command: 'ssh',
+					args: [options.command, ...(options.args ?? [])],
+				}));
+			});
+
+			function remoteAnswers(lookup: string, list: { exitCode: number; stdout: string }) {
+				vi.mocked(execFileNoThrow).mockImplementation(async (_cmd, args) => {
+					const remote = (args as string[]) ?? [];
+					if (remote[0] === 'type') return { ...list, stderr: '' };
+					return { exitCode: 0, stdout: lookup, stderr: '' };
+				});
+			}
+
+			it('lists every installation on the remote, the resolved one first', async () => {
+				remoteAnswers('/home/dev/.local/bin/codex\n', {
+					exitCode: 0,
+					stdout: '/home/dev/.nvm/bin/codex\n/home/dev/.local/bin/codex\n',
+				});
+				const result = await handlers.get('agents:get')!({} as any, 'codex', 'remote-1');
+
+				expect(result.path).toBe('/home/dev/.local/bin/codex');
+				expect(result.allPaths).toEqual(['/home/dev/.local/bin/codex', '/home/dev/.nvm/bin/codex']);
+				expect(buildSshCommand).toHaveBeenCalledWith(expect.objectContaining({ id: 'remote-1' }), {
+					command: 'type',
+					args: ['-a', '-p', 'codex'],
+				});
+			});
+
+			it('writes the snapshot of the path it saw before it looks up the installations', async () => {
+				let listStarted!: () => void;
+				const started = new Promise<void>((resolve) => (listStarted = resolve));
+				let answerList!: (value: { exitCode: number; stdout: string; stderr: string }) => void;
+				vi.mocked(execFileNoThrow).mockImplementation(async (_cmd, args) => {
+					if (((args as string[]) ?? [])[0] === 'type') {
+						listStarted();
+						return new Promise((resolve) => (answerList = resolve));
+					}
+					return { exitCode: 0, stdout: '/home/dev/.order/bin/codex\n', stderr: '' };
+				});
+				const pending = handlers.get('agents:get')!({} as any, 'codex', 'remote-1');
+				await started;
+				// A second request that answers first must not be overwritten by this one.
+				expect(capabilitySnapshots.get('codex', 'remote-1')?.path).toBe(
+					'/home/dev/.order/bin/codex'
+				);
+				answerList({ exitCode: 0, stdout: '', stderr: '' });
+				await pending;
+			});
+
+			it('bounds the installation list with a timeout that ends ssh itself', async () => {
+				remoteAnswers('/home/dev/.local/bin/codex\n', { exitCode: 0, stdout: '' });
+				await handlers.get('agents:get')!({} as any, 'codex', 'remote-1');
+
+				expect(execFileNoThrow).toHaveBeenCalledWith(
+					'ssh',
+					['type', '-a', '-p', 'codex'],
+					undefined,
+					{ timeout: 10000 }
+				);
+			});
+
+			it('offers no list when the remote has one installation or the list fails', async () => {
+				remoteAnswers('/home/dev/.local/bin/codex\n', {
+					exitCode: 0,
+					stdout: '/home/dev/.local/bin/codex\n',
+				});
+				const single = await handlers.get('agents:get')!({} as any, 'codex', 'remote-1');
+				expect(single.allPaths).toBeUndefined();
+
+				remoteAnswers('/home/dev/.local/bin/codex\n', { exitCode: 1, stdout: '' });
+				const failed = await handlers.get('agents:get')!({} as any, 'codex', 'remote-1');
+				expect(failed.available).toBe(true);
+				expect(failed.allPaths).toBeUndefined();
+			});
 		});
 
 		it('should strip function properties from returned agent', async () => {
@@ -869,6 +1119,95 @@ describe('agents IPC handlers', () => {
 			expect(result.debugInfo.path).toBe('/bin/claude');
 			expect(result.debugInfo.error).toBeNull();
 		});
+
+		// Parity (docs/parity/agent-ux-parity.md): the New Agent modal's per-agent refresh
+		// re-detects where the agent will run. A local agent asks this machine; an SSH agent and
+		// a hosted agent (which keeps its SSH remote) ask the remote, never this machine.
+		describe('re-detects where the agent runs (local, SSH, hosted)', () => {
+			beforeEach(() => {
+				const settingsStore = {
+					get: vi
+						.fn()
+						.mockReturnValue([
+							{ id: 'remote-1', host: 'dev.example.com', username: 'dev', port: 22, enabled: true },
+						]),
+					set: vi.fn(),
+				};
+				handlers.clear();
+				registerAgentsHandlers({ ...deps, settingsStore: settingsStore as any });
+				vi.mocked(buildSshCommand).mockClear();
+				vi.mocked(buildSshCommand).mockResolvedValue({ command: 'ssh', args: ['mock'] });
+				mockAgentDetector.detectAgents.mockResolvedValue([
+					{ id: 'claude-code', name: 'Claude Code', available: false, binaryName: 'claude' },
+				]);
+			});
+
+			const refreshIn = async (mode: AgentMode) => {
+				// Every remote probe finds nothing; the debug-facts script answers with the host facts.
+				vi.mocked(execFileNoThrow).mockImplementation(async (_cmd, args) => {
+					const text = (args ?? []).join(' ');
+					if (text.includes('uname -s')) {
+						return { exitCode: 0, stdout: 'Linux\n/home/dev\n/usr/bin:/bin\n', stderr: '' };
+					}
+					return { exitCode: 1, stdout: '', stderr: '' };
+				});
+				vi.mocked(buildSshCommand).mockImplementation(async (_remote, options) => ({
+					command: 'ssh',
+					args: ['dev@dev.example.com', options.command, ...(options.args ?? [])],
+				}));
+				const handler = handlers.get('agents:refresh');
+				return handler!({} as any, 'claude-code', mode === 'local' ? undefined : 'remote-1');
+			};
+
+			it.each(AGENT_MODES)('%s: returns the same debug fields', async (mode) => {
+				const local = await refreshIn('local');
+				const result = await refreshIn(mode);
+				expect(Object.keys(result.debugInfo).sort()).toEqual(Object.keys(local.debugInfo).sort());
+				expect(result.debugInfo.agentId).toBe('claude-code');
+				expect(result.debugInfo.available).toBe(false);
+				expect(result.debugInfo.error).toBeTruthy();
+			});
+
+			it.each(['ssh', 'hosted'] as const)(
+				'%s: detects on the remote and reads its platform, home, and PATH there',
+				async (mode) => {
+					mockAgentDetector.detectAgents.mockClear();
+					mockAgentDetector.clearCache.mockClear();
+					const result = await refreshIn(mode);
+					expect(mockAgentDetector.detectAgents).not.toHaveBeenCalled();
+					expect(mockAgentDetector.clearCache).not.toHaveBeenCalled();
+					const probes = vi.mocked(buildSshCommand).mock.calls.map(([, o]) => o);
+					expect(probes).toContainEqual(
+						expect.objectContaining({ command: 'command', args: ['-v', 'claude'] })
+					);
+					expect(result.debugInfo).toMatchObject({
+						binaryName: 'claude',
+						platform: 'linux',
+						homeDir: '/home/dev',
+						envPath: '/usr/bin:/bin',
+						whichCommand: REMOTE_WHICH_COMMAND,
+					});
+					expect(result.debugInfo.error).toContain('command -v claude');
+					// The facts probe's ssh child has the same bound as the wait for it.
+					const factsCall = vi
+						.mocked(execFileNoThrow)
+						.mock.calls.find(([, args]) => (args ?? []).join(' ').includes('uname -s'));
+					expect(factsCall?.[3]).toMatchObject({ timeout: expect.any(Number) });
+					// The agents come back tagged with the remote they were detected on.
+					expect(result.agents.find((a: any) => a.id === 'claude-code')).toBeDefined();
+				}
+			);
+
+			it('an unknown remote returns every agent unavailable with the reason, never this machine', async () => {
+				mockAgentDetector.detectAgents.mockClear();
+				const handler = handlers.get('agents:refresh');
+				const result = await handler!({} as any, 'claude-code', 'gone-remote');
+				expect(mockAgentDetector.detectAgents).not.toHaveBeenCalled();
+				expect(result.agents.every((a: any) => a.available === false)).toBe(true);
+				expect(result.debugInfo.error).toBe('SSH remote configuration not found: gone-remote');
+				expect(result.debugInfo.platform).toBe('unknown');
+			});
+		});
 	});
 
 	describe('agents:getConfig', () => {
@@ -980,6 +1319,238 @@ describe('agents IPC handlers', () => {
 
 			expect(mockAgentConfigsStore.set).toHaveBeenCalledWith('configs', {
 				'new-agent': { key: 'value' },
+			});
+		});
+	});
+
+	// The System Log Viewer shows these lines, and file logging (on by default on Windows) writes
+	// them to disk, so they must carry the NAMES of the env vars an agent or an SSH remote is
+	// configured with and never their values (RC-F07).
+	describe('env var values in log lines', () => {
+		// Names no keyword list knows (NPM_TOKEN, HF_TOKEN, MY_API) and one that is harmless
+		// (EDITOR): the log masks all four, because it cannot tell them apart by name.
+		const customEnvVars = {
+			NPM_TOKEN: 'npm_synthetic0123456789abcdefghijklmnopqrst',
+			HF_TOKEN: 'hf_synthetic0123456789abcdefghijklmnopqrstuv',
+			MY_API: 'https://internal.synthetic.invalid/v2?key=synthetic-query-secret',
+			EDITOR: 'vim',
+		};
+		const customEnvVarsDisabled = { PARKED_SECRET: 'parked-synthetic-secret-value' };
+		const maskedEnvVars = {
+			NPM_TOKEN: `[redacted, ${customEnvVars.NPM_TOKEN.length} chars]`,
+			HF_TOKEN: `[redacted, ${customEnvVars.HF_TOKEN.length} chars]`,
+			MY_API: `[redacted, ${customEnvVars.MY_API.length} chars]`,
+			EDITOR: '[redacted, 3 chars]',
+		};
+		const everyValue = [...Object.values(customEnvVars), ...Object.values(customEnvVarsDisabled)];
+
+		const invoke = (channel: string, ...args: unknown[]) =>
+			(handlers.get(channel) as unknown as (...a: unknown[]) => Promise<unknown>)({}, ...args);
+
+		const everythingLogged = () =>
+			JSON.stringify([
+				...vi.mocked(logger.error).mock.calls,
+				...vi.mocked(logger.warn).mock.calls,
+				...vi.mocked(logger.info).mock.calls,
+				...vi.mocked(logger.debug).mock.calls,
+			]);
+
+		describe('agents:setConfig', () => {
+			const message = 'Updated config for agent: claude-code';
+
+			it('logs every customEnvVars value masked and keeps the names', async () => {
+				mockAgentConfigsStore.get.mockReturnValue({});
+
+				await invoke('agents:setConfig', 'claude-code', {
+					model: 'gpt-4',
+					customEnvVars,
+					customEnvVarsDisabled,
+				});
+
+				expect(logger.info).toHaveBeenCalledWith(message, '[AgentConfig]', {
+					model: 'gpt-4',
+					customEnvVars: maskedEnvVars,
+					customEnvVarsDisabled: { PARKED_SECRET: '[redacted, 29 chars]' },
+				});
+			});
+
+			it('puts no env value into any log call', async () => {
+				mockAgentConfigsStore.get.mockReturnValue({});
+
+				await invoke('agents:setConfig', 'claude-code', { customEnvVars, customEnvVarsDisabled });
+
+				const logged = everythingLogged();
+				for (const value of everyValue) expect(logged).not.toContain(value);
+			});
+
+			it('stores the real values, and logs a copy instead of the stored object', async () => {
+				mockAgentConfigsStore.get.mockReturnValue({});
+				const config = {
+					model: 'gpt-4',
+					customEnvVars: { ...customEnvVars },
+					customEnvVarsDisabled,
+				};
+
+				await invoke('agents:setConfig', 'claude-code', config);
+
+				// The store gets the caller's own object, real values and all.
+				const [key, stored] = mockAgentConfigsStore.set.mock.calls[0];
+				expect(key).toBe('configs');
+				expect(stored['claude-code']).toBe(config);
+				expect(stored['claude-code'].customEnvVars).toEqual(customEnvVars);
+				// A logger keeps its argument by reference, so the log must not be handed that object.
+				const [, , logged] = vi.mocked(logger.info).mock.calls.find(([text]) => text === message)!;
+				expect(logged).not.toBe(config);
+				expect(config.customEnvVars).toEqual(customEnvVars);
+			});
+
+			it('masks an env record nested anywhere in the config, not only at the top', async () => {
+				mockAgentConfigsStore.get.mockReturnValue({});
+
+				await invoke('agents:setConfig', 'claude-code', {
+					profiles: [{ name: 'work', customEnvVars: { NPM_TOKEN: 'nested-synthetic-token' } }],
+				});
+
+				expect(everythingLogged()).not.toContain('nested-synthetic-token');
+				expect(logger.info).toHaveBeenCalledWith(message, '[AgentConfig]', {
+					profiles: [{ name: 'work', customEnvVars: { NPM_TOKEN: '[redacted, 22 chars]' } }],
+				});
+			});
+
+			it('logs a config with no env vars as it is', async () => {
+				mockAgentConfigsStore.get.mockReturnValue({});
+
+				await invoke('agents:setConfig', 'claude-code', { model: 'gpt-4', theme: 'dark' });
+
+				expect(logger.info).toHaveBeenCalledWith(message, '[AgentConfig]', {
+					model: 'gpt-4',
+					theme: 'dark',
+				});
+			});
+		});
+
+		describe('agents:setConfigValue', () => {
+			const messageFor = (key: string) => `Updated config ${key} for agent claude-code`;
+
+			it.each([
+				['customEnvVars', customEnvVars, maskedEnvVars],
+				['customEnvVarsDisabled', customEnvVarsDisabled, { PARKED_SECRET: '[redacted, 29 chars]' }],
+			])(
+				'logs the %s record with every value masked and keeps the names',
+				async (key, record, masked) => {
+					mockAgentConfigsStore.get.mockReturnValue({});
+
+					await invoke('agents:setConfigValue', 'claude-code', key, record);
+
+					expect(logger.debug).toHaveBeenCalledWith(messageFor(key), '[AgentConfig]', {
+						value: masked,
+					});
+					const logged = everythingLogged();
+					for (const value of everyValue) expect(logged).not.toContain(value);
+				}
+			);
+
+			it('stores the real values', async () => {
+				mockAgentConfigsStore.get.mockReturnValue({});
+
+				await invoke('agents:setConfigValue', 'claude-code', 'customEnvVars', customEnvVars);
+
+				expect(mockAgentConfigsStore.set).toHaveBeenCalledWith('configs', {
+					'claude-code': { customEnvVars },
+				});
+			});
+
+			it('masks an env record inside a value stored under another key', async () => {
+				mockAgentConfigsStore.get.mockReturnValue({});
+
+				await invoke('agents:setConfigValue', 'claude-code', 'profile', {
+					customEnvVars: { NPM_TOKEN: 'nested-synthetic-token' },
+				});
+
+				expect(everythingLogged()).not.toContain('nested-synthetic-token');
+				expect(logger.debug).toHaveBeenCalledWith(messageFor('profile'), '[AgentConfig]', {
+					value: { customEnvVars: { NPM_TOKEN: '[redacted, 22 chars]' } },
+				});
+			});
+
+			it.each([
+				['model', 'gpt-4'],
+				['customPath', '/custom/bin/claude'],
+				['theme', { mode: 'dark' }],
+				['env', 'production'],
+			])('logs %s as it is', async (key, value) => {
+				mockAgentConfigsStore.get.mockReturnValue({});
+
+				await invoke('agents:setConfigValue', 'claude-code', key, value);
+
+				expect(logger.debug).toHaveBeenCalledWith(messageFor(key), '[AgentConfig]', { value });
+			});
+		});
+
+		describe('agents:get over SSH', () => {
+			// `buildSshCommand()` merges the remote's `remoteEnv` into the command it builds, as
+			// `NAME='value'` ahead of the invocation, and its last argument is that whole line.
+			const remoteEnv = {
+				NPM_TOKEN: 'npm_synthetic0123456789abcdefghijklmnopqrst',
+				MY_API: 'https://internal.synthetic.invalid/v2?key=synthetic-query-secret',
+			};
+			const connectionArgs = ['-o', 'BatchMode=yes', 'dev@dev.example.com'];
+			const remoteLine = `/bin/bash -c "NPM_TOKEN='${remoteEnv.NPM_TOKEN}' MY_API='${remoteEnv.MY_API}' command -v claude"`;
+
+			// One-shot mocks, so nothing set here outlives the test that asked for it.
+			beforeEach(() => {
+				const settingsStore = {
+					get: vi.fn().mockReturnValue([
+						{
+							id: 'remote-1',
+							host: 'dev.example.com',
+							username: 'dev',
+							port: 22,
+							enabled: true,
+							remoteEnv,
+						},
+					]),
+					set: vi.fn(),
+				};
+				handlers.clear();
+				registerAgentsHandlers({ ...deps, settingsStore: settingsStore as any });
+				vi.mocked(buildSshCommand).mockResolvedValueOnce({
+					command: 'ssh',
+					args: [...connectionArgs, remoteLine],
+					remoteCommandLine: "'command' '-v' 'claude'",
+				});
+				vi.mocked(execFileNoThrow).mockResolvedValueOnce({
+					exitCode: 0,
+					stdout: '/home/dev/.local/bin/claude\n',
+					stderr: '',
+				});
+			});
+
+			it('logs the connection arguments and the bare invocation, not the remote env', async () => {
+				await invoke('agents:get', 'claude-code', 'remote-1');
+
+				expect(logger.info).toHaveBeenCalledWith(
+					"Executing SSH detection command for 'claude'",
+					'[AgentDetector]',
+					{
+						command: 'ssh',
+						args: connectionArgs,
+						remoteCommandLine: "'command' '-v' 'claude'",
+					}
+				);
+			});
+
+			it('puts no remote env value into any log call', async () => {
+				await invoke('agents:get', 'claude-code', 'remote-1');
+
+				const logged = everythingLogged();
+				for (const value of Object.values(remoteEnv)) expect(logged).not.toContain(value);
+			});
+
+			it('still runs the command it built, env and all', async () => {
+				await invoke('agents:get', 'claude-code', 'remote-1');
+
+				expect(execFileNoThrow).toHaveBeenCalledWith('ssh', [...connectionArgs, remoteLine]);
 			});
 		});
 	});
@@ -1322,6 +1893,582 @@ describe('agents IPC handlers', () => {
 		});
 	});
 
+	describe('selected Grok discovery', () => {
+		const cwd = path.resolve('synthetic-discovery');
+		const providerEnv = { GROK_HOME: path.join(cwd, 'provider'), XAI_API_KEY: 'provider-secret' };
+		const globalEnv = { XAI_API_KEY: '', GROK_AUTH: 'global-secret' };
+		let settingsStore: { get: ReturnType<typeof vi.fn> };
+		let sessionsStore: { get: ReturnType<typeof vi.fn> };
+
+		beforeEach(() => {
+			mockAgentConfigsStore.get.mockReturnValue({
+				grok: {
+					customPath: path.join(cwd, 'provider-grok'),
+					customEnvVars: providerEnv,
+					model: 'saved-model',
+					reasoningEffort: 'high',
+				},
+			});
+			settingsStore = {
+				get: vi.fn((key, fallback) => {
+					if (key === 'shellEnvVars') return globalEnv;
+					if (key === 'sshRemotes')
+						return [
+							{ id: 'remote', enabled: true },
+							{ id: 'disabled', enabled: false },
+						];
+					return fallback;
+				}),
+			};
+			sessionsStore = {
+				get: vi.fn().mockReturnValue(
+					['alice', 'bob', 'mismatch'].map((id) => ({
+						id,
+						toolType: id === 'mismatch' ? 'codex' : 'grok',
+						cwd: path.join(cwd, id),
+						customPath: path.join(cwd, id, 'grok'),
+						customEnvVars: { GROK_HOME: path.join(cwd, id, 'state'), XAI_API_KEY: `${id}-secret` },
+						customModel: `${id}-model`,
+						customEffort: 'low',
+					}))
+				),
+			};
+			registerAgentsHandlers({
+				...deps,
+				settingsStore: settingsStore as any,
+				sessionsStore: sessionsStore as any,
+			});
+			mockAgentDetector.discoverGrokOptions.mockResolvedValue({
+				status: 'discovered',
+				options: ['catalog-model'],
+			});
+		});
+
+		describe('Grok command advertisements', () => {
+			let readObservation: ReturnType<typeof vi.fn<typeof makeGrokCommandObservation>>;
+			let missingOwner: boolean;
+			let discover: (event: object, request: unknown, cwd?: string) => Promise<unknown>;
+			const request = { providerId: 'grok', context: { kind: 'agent', sessionId: 'alice' } };
+			const unavailable = { status: 'unavailable', commands: [] };
+
+			beforeEach(() => {
+				missingOwner = false;
+				vi.spyOn(spawnPath, 'buildSpawnPath').mockImplementation((extraPaths) =>
+					[...(extraPaths ?? []), path.resolve('fixture-bin')].join(path.delimiter)
+				);
+				readObservation = vi.fn(makeGrokCommandObservation);
+				for (const session of sessionsStore.get()) {
+					session.activeTabId = `${session.id}-tab`;
+					session.aiTabs = [{ id: session.activeTabId, agentSessionId: `${session.id}-native` }];
+				}
+				registerAgentsHandlers({
+					...deps,
+					settingsStore: settingsStore as any,
+					sessionsStore: sessionsStore as any,
+					getProcessManager: () =>
+						missingOwner
+							? null
+							: ({
+									grokCommandObservation: readObservation,
+								} as any),
+				});
+				discover = handlers.get('agents:discoverSlashCommands')! as typeof discover;
+			});
+
+			afterEach(() => {
+				vi.restoreAllMocks();
+				for (const operation of [
+					execFileNoThrow,
+					buildSshCommand,
+					checkCustomPath,
+					discoverCodexSkills,
+					mockAgentDetector.getAgent,
+					mockAgentDetector.discoverGrokOptions,
+					fs.existsSync,
+					fs.readdirSync,
+					fs.accessSync,
+					fs.promises.readdir,
+					fs.promises.readFile,
+				]) {
+					expect(operation).not.toHaveBeenCalled();
+				}
+			});
+
+			it.each([false, true])(
+				'binds both saved accounts and selected tab settings (inherited=%s)',
+				async (inherited) => {
+					for (const session of sessionsStore.get().slice(0, 2)) {
+						if (!inherited)
+							Object.assign(session.aiTabs[0], { customModel: 'tab-model', customEffort: 'max' });
+						const request = {
+							providerId: 'grok',
+							context: {
+								kind: 'agent',
+								sessionId: session.id,
+								cwd: 'forged',
+								customPath: 'forged',
+								customEnvVars: { GROK_HOME: 'forged' },
+								grokCommandObservation: { commands: ['forged'] },
+							},
+						};
+						const result = await discover({}, request);
+						expect(readObservation).toHaveBeenLastCalledWith({
+							cwd: session.cwd,
+							customPath: session.customPath,
+							model: inherited ? session.customModel : 'tab-model',
+							effort: inherited ? 'low' : 'max',
+							sessionId: `${session.id}-native`,
+							environment: {
+								surface: 'desktop',
+								defaultEnvVars: undefined,
+								globalShellEnvVars: globalEnv,
+								agentCustomEnvVars: providerEnv,
+								sessionCustomEnvVars: session.customEnvVars,
+							},
+						});
+						expect(result).toMatchObject({
+							status: 'discovered',
+							commands: [{ name: 'review', kind: 'native-command' }],
+							binding: {
+								route: 'grok-acp',
+								sessionId: `${session.id}-native`,
+								processGeneration: 'process-1',
+								configGeneration: 'config-1',
+								catalogRevision: 1,
+								agentVersion: '1.0.70',
+							},
+						});
+						expect(JSON.stringify(result)).not.toMatch(/secret|forged/);
+						expect(JSON.stringify(result)).not.toContain(cwd);
+					}
+					expect(readObservation).toHaveBeenCalledTimes(2);
+				}
+			);
+
+			it('inherits provider settings while preserving an explicitly empty account environment', async () => {
+				const session = sessionsStore.get()[0];
+				for (const key of ['customPath', 'customModel', 'customEffort']) delete session[key];
+				session.customEnvVars = {};
+				const result = await discover({}, request);
+				expect(result).toMatchObject({ status: 'discovered' });
+				expect(readObservation).toHaveBeenCalledWith(
+					expect.objectContaining({
+						customPath: path.join(cwd, 'provider-grok'),
+						model: 'saved-model',
+						effort: 'high',
+						environment: expect.objectContaining({
+							sessionCustomEnvVars: {},
+							agentCustomEnvVars: providerEnv,
+						}),
+					})
+				);
+			});
+
+			it.each([
+				undefined,
+				{ kind: 'draft', cwd },
+				{ kind: 'provider-settings', cwd },
+				{ kind: 'agent', sessionId: 'missing' },
+				{ kind: 'agent', sessionId: 'mismatch' },
+				{ kind: 'agent', sessionId: 'alice', model: 'stale-model' },
+				{ kind: 'agent', sessionId: 'alice', effort: 'stale-effort' },
+			])('refuses unowned or stale command context %j before observing', async (context) => {
+				expect(await discover({}, { ...request, context })).toEqual({
+					...unavailable,
+					reason: 'missing-context',
+				});
+				expect(readObservation).not.toHaveBeenCalled();
+			});
+
+			it.each(['remote', 'disabled', 'missing'])(
+				'refuses %s command discovery without a probe',
+				async (target) => {
+					sessionsStore.get()[0].sessionSshRemoteConfig = { enabled: true, remoteId: target };
+					expect(await discover({}, request)).toEqual({
+						...unavailable,
+						reason: 'remote-unqualified',
+					});
+					expect(readObservation).not.toHaveBeenCalled();
+				}
+			);
+
+			it('keeps discovery unavailable when the host has no observation reader', async () => {
+				missingOwner = true;
+				expect(await discover({}, request)).toEqual({
+					...unavailable,
+					reason: 'observation-unavailable',
+				});
+			});
+
+			it('discards a receipt when the selected account changes while the read settles', async () => {
+				readObservation.mockImplementation((selection) => {
+					const receipt = makeGrokCommandObservation(selection);
+					sessionsStore.get()[0].customEnvVars = { GROK_HOME: path.join(cwd, 'replacement') };
+					return receipt;
+				});
+				expect(await discover({}, request)).toEqual({ ...unavailable, reason: 'missing-context' });
+				expect(readObservation).toHaveBeenCalledTimes(1);
+			});
+
+			it('preserves legacy Grok null without detection or provider substitution', async () => {
+				expect(await discover({}, 'grok', cwd)).toBeNull();
+				expect(readObservation).not.toHaveBeenCalled();
+			});
+		});
+
+		it('builds distinct saved account contexts on the host and ignores forged execution fields', async () => {
+			const handler = handlers.get('agents:getModels')!;
+			for (const [index, id] of ['alice', 'bob'].entries()) {
+				const context = {
+					kind: 'agent',
+					sessionId: id,
+					model: '',
+					effort: '',
+					cwd: 'forged-cwd',
+					customPath: 'forged-path',
+					customEnvVars: { GROK_HOME: 'forged-root' },
+					environment: { surface: 'forged' },
+					target: { kind: 'local' },
+					configGeneration: 999,
+				};
+				const request = { providerId: 'grok', forceRefresh: true, context };
+				const result = await handler({} as never, request as never);
+				expect(mockAgentDetector.discoverGrokOptions).toHaveBeenNthCalledWith(
+					index + 1,
+					{
+						target: { kind: 'local' },
+						cwd: path.join(cwd, id),
+						customPath: path.join(cwd, id, 'grok'),
+						model: `${id}-model`,
+						effort: 'low',
+						environment: {
+							surface: 'desktop',
+							defaultEnvVars: undefined,
+							globalShellEnvVars: globalEnv,
+							agentCustomEnvVars: providerEnv,
+							sessionCustomEnvVars: {
+								GROK_HOME: path.join(cwd, id, 'state'),
+								XAI_API_KEY: `${id}-secret`,
+							},
+						},
+					},
+					'model',
+					true
+				);
+				expect(result).toEqual({
+					status: 'discovered',
+					options: ['catalog-model'],
+				});
+				expect(JSON.stringify(result)).not.toContain('secret');
+				expect(JSON.stringify(result)).not.toContain(cwd);
+			}
+		});
+
+		it.each(['draft', 'provider-settings'] as const)(
+			'preserves absent, empty and blank %s environment selections',
+			async (kind) => {
+				for (const customEnvVars of [undefined, {}, { GROK_HOME: '', XAI_API_KEY: '  ' }]) {
+					const request: AgentDiscoveryRequest = {
+						providerId: 'grok',
+						context: {
+							kind,
+							cwd,
+							customPath: path.join(cwd, 'custom grok'),
+							customEnvVars,
+							model: 'manual-model',
+							effort: 'max',
+						},
+					};
+					await handlers.get('agents:getModels')!({} as never, request as never);
+					const [selected, optionKey, refresh] =
+						mockAgentDetector.discoverGrokOptions.mock.lastCall!;
+					expect(refresh).toBe(false);
+					expect(optionKey).toBe('model');
+					expect(selected).toMatchObject({
+						cwd,
+						customPath: path.join(cwd, 'custom grok'),
+						effort: 'max',
+						model: 'manual-model',
+					});
+					expect(selected.environment).toEqual({
+						surface: 'desktop',
+						defaultEnvVars: undefined,
+						sessionCustomEnvVars: customEnvVars,
+						agentCustomEnvVars: providerEnv,
+						globalShellEnvVars: globalEnv,
+					});
+				}
+			}
+		);
+
+		it.each`
+			selection                                                                                           | reason                              | options
+			${undefined}                                                                                        | ${'missing-context'}                | ${[]}
+			${{ kind: 'agent', sessionId: 'missing' }}                                                          | ${'missing-context'}                | ${[]}
+			${{ kind: 'agent', sessionId: 'mismatch' }}                                                         | ${'missing-context'}                | ${[]}
+			${{}}                                                                                               | ${'missing-context'}                | ${['saved-model']}
+			${{ cwd: 'relative' }}                                                                              | ${'missing-context'}                | ${['saved-model']}
+			${{ cwd, customEnvVars: { GROK_HOME: null } }}                                                      | ${'invalid-context'}                | ${[]}
+			${{ cwd, sessionSshRemoteConfig: false }}                                                           | ${'invalid-context'}                | ${['saved-model']}
+			${{ cwd, sessionSshRemoteConfig: null }}                                                            | ${'invalid-context'}                | ${['saved-model']}
+			${{ kind: 'provider-settings', cwd, customPath: '' }}                                               | ${'executable-context-unavailable'} | ${['saved-model']}
+			${{ cwd, sshRemoteId: 'remote' }}                                                                   | ${'remote-unqualified'}             | ${['saved-model']}
+			${{ cwd, sessionSshRemoteConfig: { enabled: true, remoteId: 'remote' } }}                           | ${'remote-unqualified'}             | ${['saved-model']}
+			${{ cwd, sessionSshRemoteConfig: { enabled: true, remoteId: null } }}                               | ${'remote-unresolved'}              | ${['saved-model']}
+			${{ cwd, sshRemoteId: 'absent' }}                                                                   | ${'remote-unresolved'}              | ${['saved-model']}
+			${{ cwd, sshRemoteId: 'disabled' }}                                                                 | ${'remote-unresolved'}              | ${['saved-model']}
+			${{ cwd, sshRemoteId: 'remote', sessionSshRemoteConfig: { enabled: false, remoteId: 'remote' } }}   | ${'remote-unresolved'}              | ${['saved-model']}
+			${{ cwd, sshRemoteId: 'remote', sessionSshRemoteConfig: { enabled: true, remoteId: 'different' } }} | ${'remote-unresolved'}              | ${['saved-model']}
+		`(
+			'refuses unqualified context $selection ($reason)',
+			async ({ selection, reason, options }) => {
+				const context = selection && { kind: 'draft', ...selection };
+				const request = { providerId: 'grok', context };
+				for (const optionKey of ['model', 'effort', 'reasoningEffort']) {
+					const result =
+						optionKey === 'model'
+							? await handlers.get('agents:getModels')!({} as never, request as never)
+							: await handlers.get('agents:getConfigOptions')!(
+									{} as never,
+									request as never,
+									optionKey as never
+								);
+					expect(result).toMatchObject({
+						reason,
+						options: optionKey === 'model' ? options : options.length ? ['high'] : [],
+					});
+				}
+
+				expect(mockAgentDetector.discoverGrokOptions).not.toHaveBeenCalled();
+				expect(mockAgentDetector.discoverModels).not.toHaveBeenCalled();
+				expect(buildSshCommand).not.toHaveBeenCalled();
+				expect(execFileNoThrow).not.toHaveBeenCalled();
+			}
+		);
+
+		it('keeps cleared provider settings unavailable rather than restoring saved model or effort', async () => {
+			mockAgentDetector.discoverGrokOptions
+				.mockResolvedValueOnce({
+					status: 'unavailable',
+					options: [],
+					reason: 'discovery-unavailable',
+				})
+				.mockResolvedValueOnce({
+					status: 'unavailable',
+					options: [],
+					reason: 'metadata-unavailable',
+				});
+			const request: AgentDiscoveryRequest = {
+				providerId: 'grok',
+				context: { kind: 'provider-settings', cwd, model: '', effort: '' },
+			};
+			expect(await handlers.get('agents:getModels')!({} as never, request as never)).toEqual({
+				status: 'unavailable',
+				options: [],
+				reason: 'discovery-unavailable',
+			});
+			expect(
+				await handlers.get('agents:getConfigOptions')!(
+					{} as never,
+					request as never,
+					'reasoningEffort' as never
+				)
+			).toEqual({ status: 'unavailable', options: [], reason: 'metadata-unavailable' });
+			expect(mockAgentDetector.discoverGrokOptions).toHaveBeenCalledTimes(2);
+			for (const [context] of mockAgentDetector.discoverGrokOptions.mock.calls) {
+				expect(context).toMatchObject({ model: '', effort: '' });
+			}
+		});
+
+		it.each([false, true])(
+			'returns only configured values when the owned observation is unavailable or fails (throws=%s)',
+			async (throws) => {
+				if (throws)
+					mockAgentDetector.discoverGrokOptions.mockRejectedValue(
+						new Error('GROK_AUTH=synthetic-private-bundle')
+					);
+				else
+					mockAgentDetector.discoverGrokOptions.mockResolvedValue({
+						status: 'configured-fallback',
+						options: ['saved-model'],
+						configuredValue: 'saved-model',
+						reason: 'discovery-unavailable',
+					});
+				const request: AgentDiscoveryRequest = {
+					providerId: 'grok',
+					context: { kind: 'draft', cwd, customEnvVars: { GROK_AUTH: 'synthetic-private-bundle' } },
+				};
+				const result = await handlers.get('agents:getModels')!({} as never, request as never);
+				expect(result).toEqual({
+					status: 'configured-fallback',
+					options: ['saved-model'],
+					configuredValue: 'saved-model',
+					reason: 'discovery-unavailable',
+				});
+				expect(mockAgentDetector.discoverGrokOptions).toHaveBeenCalledTimes(1);
+				expect(mockAgentDetector.discoverModels).not.toHaveBeenCalled();
+				expect(checkCustomPath).not.toHaveBeenCalled();
+				expect(execFileNoThrow).not.toHaveBeenCalled();
+				expect(buildSshCommand).not.toHaveBeenCalled();
+				if (throws)
+					expect(captureException).toHaveBeenCalledWith(
+						new Error('Selected agent discovery failed'),
+						{ operation: 'agent:discovery' }
+					);
+				const diagnostics = JSON.stringify([
+					result,
+					...vi.mocked(captureException).mock.calls.map(([error]) => String(error)),
+					...vi.mocked(logger.error).mock.calls,
+					...vi.mocked(logger.warn).mock.calls,
+					...vi.mocked(logger.info).mock.calls,
+					...vi.mocked(logger.debug).mock.calls,
+				]);
+				expect(diagnostics).not.toContain('synthetic-private-bundle');
+				expect(diagnostics).not.toContain('provider-secret');
+				expect(diagnostics).not.toContain('global-secret');
+			}
+		);
+
+		it.each(['effort', 'reasoningEffort'])(
+			'preserves independent typed model/%s provenance',
+			async (optionKey) => {
+				const request: AgentDiscoveryRequest = {
+					providerId: 'grok',
+					forceRefresh: true,
+					context: {
+						kind: 'provider-settings',
+						cwd,
+						model: 'manual-model',
+						effort: 'manual-effort',
+					},
+				};
+				const cases: [AgentDiscoveryResult, AgentDiscoveryResult][] = [
+					[
+						{ status: 'discovered', options: [] },
+						{ status: 'unavailable', options: [], reason: 'metadata-unavailable' },
+					],
+					[
+						{
+							status: 'configured-fallback',
+							options: ['catalog-model', 'manual-model'],
+							configuredValue: 'manual-model',
+							reason: 'metadata-unavailable',
+						},
+						{ status: 'discovered', options: [] },
+					],
+					[
+						{ status: 'unavailable', options: [], reason: 'discovery-unavailable' },
+						{
+							status: 'configured-fallback',
+							options: ['manual-effort'],
+							configuredValue: 'manual-effort',
+							reason: 'metadata-unavailable',
+						},
+					],
+				];
+				for (const [modelResult, effortResult] of cases) {
+					request.context = {
+						kind: 'provider-settings',
+						cwd,
+						model: modelResult.configuredValue ?? '',
+						effort: effortResult.configuredValue ?? '',
+					};
+					mockAgentDetector.discoverGrokOptions
+						.mockResolvedValueOnce(modelResult)
+						.mockResolvedValueOnce(effortResult);
+					expect(await handlers.get('agents:getModels')!({} as never, request as never)).toEqual(
+						modelResult
+					);
+					expect(
+						await handlers.get('agents:getConfigOptions')!(
+							{} as never,
+							request as never,
+							optionKey as never
+						)
+					).toEqual(effortResult);
+					expect(mockAgentDetector.discoverGrokOptions).toHaveBeenLastCalledWith(
+						expect.objectContaining({
+							model: request.context.model,
+							effort: request.context.effort,
+						}),
+						optionKey,
+						true
+					);
+				}
+				expect(mockAgentDetector.discoverModels).not.toHaveBeenCalled();
+			}
+		);
+
+		it('forwards changed selections on every request without accepting renderer ownership', async () => {
+			for (const [index, model] of ['model-a', 'model-b'].entries()) {
+				const customEnvVars = {
+					GROK_HOME: path.join(cwd, model),
+					GROK_XAI_API_BASE_URL: `https://${model}.invalid`,
+				};
+				const context = {
+					kind: 'draft',
+					cwd,
+					model,
+					effort: 'high',
+					customEnvVars,
+					agentVersion: `forged-${index}`,
+					configGeneration: `forged-${index}`,
+					grokAcpObservation: { configuration: { model }, processGeneration: 'forged' },
+				};
+				const result: AgentDiscoveryResult =
+					index === 0
+						? { status: 'discovered', options: ['high'] }
+						: {
+								status: 'configured-fallback',
+								options: ['high'],
+								configuredValue: 'high',
+								reason: 'metadata-unavailable',
+							};
+				mockAgentDetector.discoverGrokOptions.mockResolvedValueOnce(result);
+				expect(
+					await handlers.get('agents:getConfigOptions')!(
+						{} as never,
+						{ providerId: 'grok', context } as never,
+						'effort' as never
+					)
+				).toEqual(result);
+				const [selected, optionKey, refresh] = mockAgentDetector.discoverGrokOptions.mock.lastCall!;
+				expect(selected).toEqual({
+					target: { kind: 'local' },
+					cwd,
+					customPath: path.join(cwd, 'provider-grok'),
+					model,
+					effort: 'high',
+					environment: {
+						surface: 'desktop',
+						defaultEnvVars: undefined,
+						globalShellEnvVars: globalEnv,
+						agentCustomEnvVars: providerEnv,
+						sessionCustomEnvVars: customEnvVars,
+					},
+				});
+				expect([optionKey, refresh]).toEqual(['effort', false]);
+			}
+			expect(mockAgentDetector.discoverGrokOptions).toHaveBeenCalledTimes(2);
+			expect(mockAgentDetector.discoverModels).not.toHaveBeenCalled();
+			expect(execFileNoThrow).not.toHaveBeenCalled();
+			expect(buildSshCommand).not.toHaveBeenCalled();
+		});
+
+		it.each(['agents:getModels', 'agents:getConfigOptions'])(
+			'rejects unscoped legacy Grok requests through %s',
+			async (channel) => {
+				await expect(
+					handlers.get(channel)!({} as never, 'grok' as never, 'reasoningEffort' as never)
+				).rejects.toThrow(
+					'Grok discovery requires selected agent, draft or provider-settings context'
+				);
+				expect(mockAgentDetector.discoverGrokOptions).not.toHaveBeenCalled();
+				expect(mockAgentDetector.discoverModels).not.toHaveBeenCalled();
+			}
+		);
+	});
+
 	describe('agents:getModels', () => {
 		it('should return models for agent', async () => {
 			const mockModels = ['opencode/gpt-5-nano', 'ollama/qwen3:8b', 'anthropic/claude-sonnet'];
@@ -1342,6 +2489,47 @@ describe('agents IPC handlers', () => {
 			await handler!({} as any, 'opencode', true);
 
 			expect(mockAgentDetector.discoverModels).toHaveBeenCalledWith('opencode', true);
+		});
+
+		describe('refreshed-models broadcast', () => {
+			const broadcast = vi.fn();
+			beforeEach(() => {
+				broadcast.mockReset();
+				setModelsRefreshedBroadcaster(broadcast);
+			});
+			afterEach(() => setModelsRefreshedBroadcaster(undefined));
+
+			it('pushes the fresh list to every open picker on a forced refresh', async () => {
+				mockAgentDetector.discoverModels.mockResolvedValue(['ollama/qwen3:8b', 'ollama/new']);
+
+				const handler = handlers.get('agents:getModels');
+				await handler!({} as any, 'opencode', true);
+
+				expect(broadcast).toHaveBeenCalledWith(MODELS_REFRESHED_CHANNEL, {
+					agentId: 'opencode',
+					sshRemoteId: null,
+					models: ['ollama/qwen3:8b', 'ollama/new'],
+				});
+			});
+
+			it('stays quiet on a cached read', async () => {
+				mockAgentDetector.discoverModels.mockResolvedValue(['ollama/qwen3:8b']);
+
+				const handler = handlers.get('agents:getModels');
+				await handler!({} as any, 'opencode', false);
+
+				expect(broadcast).not.toHaveBeenCalled();
+			});
+
+			it('still returns the list when the broadcast throws', async () => {
+				broadcast.mockImplementation(() => {
+					throw new Error('window gone');
+				});
+				mockAgentDetector.discoverModels.mockResolvedValue(['ollama/qwen3:8b']);
+
+				const handler = handlers.get('agents:getModels');
+				await expect(handler!({} as any, 'opencode', true)).resolves.toEqual(['ollama/qwen3:8b']);
+			});
 		});
 
 		it('should return empty array when agent does not support model selection', async () => {
@@ -1504,6 +2692,7 @@ describe('agents IPC handlers', () => {
 					'--output-format',
 					'stream-json',
 					'--dangerously-skip-permissions',
+					'--no-session-persistence',
 					'--',
 					'/help',
 				],
@@ -1946,6 +3135,134 @@ describe('agents IPC handlers', () => {
 		// renderer to substitute before sending.
 
 		const codexAgent = { id: 'codex', available: true, path: '/usr/bin/codex' };
+
+		it.each([
+			new CodexRpcRequestError('skills/list', { code: -32601, message: 'Method not found' }),
+			new CodexRpcTransportError('initialize', 'Codex skill discovery exited'),
+		])('falls back quietly for expected CLI failures: %s', async (error) => {
+			mockAgentDetector.getAgent.mockResolvedValue(codexAgent);
+			vi.mocked(discoverCodexSkills).mockRejectedValueOnce(error);
+			vi.mocked(fs.promises.readdir).mockRejectedValue(
+				Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+			);
+			expect(await handlers.get('agents:discoverSlashCommands')!({}, 'codex', '/test')).toEqual([]);
+			expect(captureException).not.toHaveBeenCalled();
+		});
+
+		it.each([
+			new TypeError('Malformed skills/list response'),
+			new CodexRpcRequestError('skills/list', { code: -32603, message: 'Internal error' }),
+		])('reports unexpected discovery errors before falling back: %s', async (error) => {
+			mockAgentDetector.getAgent.mockResolvedValue(codexAgent);
+			vi.mocked(discoverCodexSkills).mockRejectedValueOnce(error);
+			vi.mocked(fs.promises.readdir).mockRejectedValue(
+				Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+			);
+			expect(await handlers.get('agents:discoverSlashCommands')!({}, 'codex', '/test')).toEqual([]);
+			expect(captureException).toHaveBeenCalledWith(error, {
+				operation: 'discoverCodexSlashCommands',
+			});
+		});
+
+		it('resolves a session custom binary even when the default Codex is unavailable', async () => {
+			mockAgentDetector.getAgent.mockResolvedValue({ ...codexAgent, available: false });
+			const resolvedPath = path.resolve('custom', 'codex');
+			vi.mocked(checkCustomPath).mockResolvedValueOnce({ exists: true, path: resolvedPath });
+			vi.mocked(discoverCodexSkills).mockResolvedValueOnce([]);
+			vi.mocked(fs.promises.readdir).mockRejectedValue(
+				Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+			);
+
+			expect(
+				await handlers.get('agents:discoverSlashCommands')!({}, 'codex', '/test', '~/bin/codex')
+			).toEqual([]);
+			expect(checkCustomPath).toHaveBeenCalledWith('~/bin/codex');
+			expect(discoverCodexSkills).toHaveBeenCalledWith(
+				resolvedPath,
+				'/test',
+				expect.anything(),
+				undefined
+			);
+		});
+
+		it('falls back to the detected binary when a session custom binary is invalid', async () => {
+			mockAgentDetector.getAgent.mockResolvedValue(codexAgent);
+			vi.mocked(checkCustomPath).mockResolvedValueOnce({ exists: false });
+			vi.mocked(discoverCodexSkills).mockResolvedValueOnce([]);
+			vi.mocked(fs.promises.readdir).mockRejectedValue(
+				Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+			);
+			await handlers.get('agents:discoverSlashCommands')!({}, 'codex', '/test', '/missing/codex');
+			expect(discoverCodexSkills).toHaveBeenCalledWith(
+				codexAgent.path,
+				'/test',
+				expect.anything(),
+				undefined
+			);
+		});
+
+		it('offers plugin and system skills reported by Codex, even outside the legacy skill dirs', async () => {
+			mockAgentDetector.getAgent.mockResolvedValue(codexAgent);
+			const skills = [
+				{
+					name: 'mattpocock-skills:code-review',
+					description: 'Review changes',
+					prompt: '$mattpocock-skills:code-review',
+				},
+				{ name: 'skill-creator', description: 'Create skills', prompt: '$skill-creator' },
+			];
+			vi.mocked(discoverCodexSkills).mockResolvedValueOnce(skills);
+			vi.mocked(fs.promises.readdir).mockRejectedValue(
+				Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+			);
+
+			const result = await handlers.get('agents:discoverSlashCommands')!(
+				{} as any,
+				'codex',
+				'/test'
+			);
+
+			expect(result).toEqual(skills);
+		});
+
+		it('uses the session profile and custom binary for Codex skill discovery', async () => {
+			mockAgentDetector.getAgent.mockResolvedValue(codexAgent);
+			mockAgentConfigsStore.get.mockReturnValue({
+				codex: { customEnvVars: { CODEX_HOME: '/provider' } },
+			});
+			vi.mocked(discoverCodexSkills).mockResolvedValueOnce([]);
+			vi.mocked(fs.promises.readdir).mockRejectedValue(
+				Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+			);
+			await handlers.get('agents:discoverSlashCommands')!(
+				{} as any,
+				'codex',
+				'/test',
+				'/custom/codex',
+				undefined,
+				{ CODEX_HOME: '/session' }
+			);
+			expect(discoverCodexSkills).toHaveBeenCalledWith(
+				'/custom/codex',
+				'/test',
+				expect.objectContaining({ CODEX_HOME: '/session' }),
+				undefined
+			);
+		});
+
+		it('does not reintroduce disk skills disabled in the native skill list', async () => {
+			mockAgentDetector.getAgent.mockResolvedValue(codexAgent);
+			vi.mocked(discoverCodexSkills).mockResolvedValueOnce([]);
+			vi.mocked(fs.promises.readdir).mockRejectedValue(
+				Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+			);
+			expect(
+				await handlers.get('agents:discoverSlashCommands')!({} as any, 'codex', '/test')
+			).toEqual([]);
+			expect(fs.promises.readdir).not.toHaveBeenCalledWith(expect.anything(), {
+				withFileTypes: true,
+			});
+		});
 		const enoentError = () => Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
 
 		/** Build a readdir/readFile pair backed by a virtual path -> content map. */
@@ -2085,20 +3402,255 @@ describe('agents IPC handlers', () => {
 			expect(await handler!({} as any, 'codex', '/test')).toEqual([]);
 		});
 
-		it("returns null for an SSH-remote Codex agent rather than this machine's commands", async () => {
-			mockAgentDetector.getAgent.mockResolvedValue(codexAgent);
-
-			const [projectSkills] = getCodexSkillDirs('/test');
-			mockCodexDisk(
-				{ [projectSkills]: [{ name: 'local-only', isDirectory: () => true }] },
-				{ [path.join(projectSkills, 'local-only', 'SKILL.md')]: 'local body' }
-			);
+		it("probes a local Claude with the agent's account, a blank value cancelling the global one", async () => {
+			handlers.clear();
+			registerAgentsHandlers({
+				...deps,
+				settingsStore: {
+					get: vi.fn((key: string) =>
+						key === 'shellEnvVars' ? { CLAUDE_CONFIG_DIR: '/cfg/work' } : []
+					),
+					set: vi.fn(),
+				} as any,
+			});
+			mockAgentDetector.getAgent.mockResolvedValue({
+				id: 'claude-code',
+				available: true,
+				path: '/usr/bin/claude',
+				command: 'claude',
+			});
+			vi.mocked(fs.existsSync).mockReturnValue(true);
+			vi.mocked(execFileNoThrow).mockResolvedValue({
+				stdout: JSON.stringify({ type: 'system', subtype: 'init', slash_commands: ['/x'] }) + '\n',
+				stderr: '',
+				exitCode: 0,
+			});
 
 			const handler = handlers.get('agents:discoverSlashCommands');
-			const result = await handler!({} as any, 'codex', '/test', undefined, 'remote-1');
+			await handler!({} as any, 'claude-code', '/proj', undefined, undefined, {
+				CLAUDE_CONFIG_DIR: '',
+				FOO: '1',
+			});
 
-			expect(result).toBeNull();
-			expect(fs.promises.readdir).not.toHaveBeenCalled();
+			const options = vi.mocked(execFileNoThrow).mock.calls[0][3] as { env: NodeJS.ProcessEnv };
+			expect(options.env.FOO).toBe('1');
+			expect(options.env.CLAUDE_CONFIG_DIR).toBeUndefined();
+		});
+
+		describe('on an SSH remote (an SSH or a hosted agent)', () => {
+			const remote = {
+				id: 'remote-1',
+				name: 'Dev Box',
+				host: 'dev.example.com',
+				username: 'dev',
+				port: 22,
+				enabled: true,
+			};
+			beforeEach(() => {
+				handlers.clear();
+				registerAgentsHandlers({
+					...deps,
+					settingsStore: { get: vi.fn().mockReturnValue([remote]), set: vi.fn() } as any,
+				});
+				vi.mocked(buildSshCommand).mockImplementation(async (_remote, options) => ({
+					command: 'ssh',
+					args: [options.command, ...(options.args ?? [])],
+				}));
+			});
+
+			it("discovers Codex skills on the remote, never this machine's", async () => {
+				mockAgentDetector.getAgent.mockResolvedValue(codexAgent);
+				const [projectSkills] = getCodexSkillDirs('/test');
+				mockCodexDisk(
+					{ [projectSkills]: [{ name: 'local-only', isDirectory: () => true }] },
+					{ [path.join(projectSkills, 'local-only', 'SKILL.md')]: 'local body' }
+				);
+				vi.mocked(discoverCodexSkills).mockResolvedValueOnce([
+					{ name: 'remote-skill', prompt: '$remote-skill' },
+				]);
+				// The remote has no prompt folders.
+				vi.mocked(execFileNoThrow).mockResolvedValue({ exitCode: 2, stdout: '', stderr: '' });
+
+				const handler = handlers.get('agents:discoverSlashCommands');
+				const result = await handler!({} as any, 'codex', '/srv/test', undefined, 'remote-1', {
+					CODEX_HOME: '/srv/codex',
+				});
+
+				expect(result).toEqual([{ name: 'remote-skill', prompt: '$remote-skill' }]);
+				expect(discoverCodexSkills).toHaveBeenLastCalledWith('codex', '/srv/test', process.env, {
+					config: expect.objectContaining({ id: 'remote-1' }),
+					env: { CODEX_HOME: '/srv/codex' },
+				});
+				expect(fs.promises.readdir).not.toHaveBeenCalled();
+				expect(mockAgentDetector.getAgent).not.toHaveBeenCalled();
+			});
+
+			it('runs the Claude /help probe on the remote, in the folder there', async () => {
+				vi.mocked(execFileNoThrow).mockResolvedValue({
+					exitCode: 0,
+					stdout:
+						JSON.stringify({ type: 'system', subtype: 'init', slash_commands: ['/deploy'] }) + '\n',
+					stderr: '',
+				});
+
+				const handler = handlers.get('agents:discoverSlashCommands');
+				const result = await handler!({} as any, 'claude-code', '/srv/test', undefined, 'remote-1');
+
+				expect(result).toEqual([{ name: '/deploy' }]);
+				expect(buildSshCommand).toHaveBeenCalledWith(
+					expect.objectContaining({ id: 'remote-1' }),
+					expect.objectContaining({ command: 'claude', cwd: '/srv/test' })
+				);
+				// Nothing ran on this machine: only ssh was started.
+				for (const [command] of vi.mocked(execFileNoThrow).mock.calls) {
+					expect(command).toBe('ssh');
+				}
+				expect(mockAgentDetector.getAgent).not.toHaveBeenCalled();
+				expect(fs.existsSync).not.toHaveBeenCalled();
+			});
+
+			it("probes Claude with the agent's own account vars", async () => {
+				vi.mocked(execFileNoThrow).mockResolvedValue({
+					exitCode: 0,
+					stdout:
+						JSON.stringify({ type: 'system', subtype: 'init', slash_commands: ['/x'] }) + '\n',
+					stderr: '',
+				});
+
+				const handler = handlers.get('agents:discoverSlashCommands');
+				await handler!({} as any, 'claude-code', '/srv/acct', undefined, 'remote-1', {
+					CLAUDE_CONFIG_DIR: '~/.claude-work',
+				});
+
+				expect(buildSshCommand).toHaveBeenCalledWith(
+					expect.objectContaining({ id: 'remote-1' }),
+					expect.objectContaining({
+						cwd: '/srv/acct',
+						env: expect.objectContaining({ CLAUDE_CONFIG_DIR: '~/.claude-work' }),
+					})
+				);
+			});
+
+			it('asks a remote Codex once per window, and again after an unreachable answer', async () => {
+				clearRemoteCodexCommandCache();
+				// The remote has no prompt folders (what `ls` answers for a missing folder).
+				vi.mocked(execFileNoThrow).mockResolvedValue({
+					exitCode: 1,
+					stdout: '__LS_ERROR__\n__SYMDIR__\n',
+					stderr: '',
+				});
+				const handler = handlers.get('agents:discoverSlashCommands');
+
+				// Unreachable: Codex never answered, so nothing is kept.
+				vi.mocked(discoverCodexSkills).mockRejectedValueOnce(new Error('ssh: connect failed'));
+				expect(await handler!({} as any, 'codex', '/srv/cache', undefined, 'remote-1')).toEqual([]);
+				vi.mocked(discoverCodexSkills).mockResolvedValueOnce([{ name: 's', prompt: '$s' }]);
+				expect(await handler!({} as any, 'codex', '/srv/cache', undefined, 'remote-1')).toEqual([
+					{ name: 's', prompt: '$s' },
+				]);
+				const calls = vi.mocked(discoverCodexSkills).mock.calls.length;
+				// The answer Codex gave is kept: switching back does not ask again.
+				expect(await handler!({} as any, 'codex', '/srv/cache', undefined, 'remote-1')).toEqual([
+					{ name: 's', prompt: '$s' },
+				]);
+				expect(vi.mocked(discoverCodexSkills).mock.calls.length).toBe(calls);
+			});
+
+			it('does not keep a remote Codex list whose prompt folder could not be read', async () => {
+				clearRemoteCodexCommandCache();
+				vi.mocked(discoverCodexSkills).mockResolvedValue([{ name: 's', prompt: '$s' }]);
+				// The prompt scan fails for a reason other than "folder missing".
+				vi.mocked(execFileNoThrow).mockResolvedValue({
+					exitCode: 2,
+					stdout: '',
+					stderr: 'ls: reading directory: Input/output error',
+				});
+				const handler = handlers.get('agents:discoverSlashCommands');
+				await handler!({} as any, 'codex', '/srv/partial', undefined, 'remote-1');
+				const calls = vi.mocked(discoverCodexSkills).mock.calls.length;
+				await handler!({} as any, 'codex', '/srv/partial', undefined, 'remote-1');
+				expect(vi.mocked(discoverCodexSkills).mock.calls.length).toBe(calls + 1);
+
+				// Folders that are simply missing give a complete list, which is kept.
+				vi.mocked(execFileNoThrow).mockResolvedValue({
+					exitCode: 1,
+					stdout: '__LS_ERROR__\n__SYMDIR__\n',
+					stderr: '',
+				});
+				await handler!({} as any, 'codex', '/srv/partial', undefined, 'remote-1');
+				await handler!({} as any, 'codex', '/srv/partial', undefined, 'remote-1');
+				expect(vi.mocked(discoverCodexSkills).mock.calls.length).toBe(calls + 2);
+			});
+
+			it("lets a blank CODEX_HOME cancel the remote's for both Codex and the disk scan", async () => {
+				clearRemoteCodexCommandCache();
+				handlers.clear();
+				registerAgentsHandlers({
+					...deps,
+					settingsStore: {
+						get: vi.fn().mockReturnValue([{ ...remote, remoteEnv: { CODEX_HOME: '/srv/other' } }]),
+						set: vi.fn(),
+					} as any,
+				});
+				vi.mocked(discoverCodexSkills).mockResolvedValue([]);
+				vi.mocked(execFileNoThrow).mockResolvedValue({
+					exitCode: 1,
+					stdout: '__LS_ERROR__\n__SYMDIR__\n',
+					stderr: '',
+				});
+				await handlers.get('agents:discoverSlashCommands')!(
+					{} as any,
+					'codex',
+					'/srv/blank',
+					undefined,
+					'remote-1',
+					{ CODEX_HOME: '' }
+				);
+				// Neither Codex nor the disk scan is pointed at the cancelled /srv/other.
+				const sent = [
+					...vi
+						.mocked(buildSshCommand)
+						.mock.calls.map(([config, options]) =>
+							JSON.stringify({ remoteEnv: config.remoteEnv, env: options.env })
+						),
+					...vi.mocked(execFileNoThrow).mock.calls.map(([, args]) => JSON.stringify(args)),
+				];
+				expect(sent.join('\n')).not.toContain('/srv/other');
+				expect(vi.mocked(execFileNoThrow).mock.calls.length).toBeGreaterThan(0);
+			});
+
+			it.each(['claude-code', 'codex'])(
+				'gives %s no list, and connects nowhere, when its remote is switched off',
+				async (agentId) => {
+					handlers.clear();
+					registerAgentsHandlers({
+						...deps,
+						settingsStore: {
+							get: vi.fn().mockReturnValue([{ ...remote, enabled: false }]),
+							set: vi.fn(),
+						} as any,
+					});
+					const result = await handlers.get('agents:discoverSlashCommands')!(
+						{} as any,
+						agentId,
+						'/srv/off',
+						undefined,
+						'remote-1'
+					);
+					expect(result).toBeNull();
+					expect(execFileNoThrow).not.toHaveBeenCalled();
+					expect(discoverCodexSkills).not.toHaveBeenCalled();
+				}
+			);
+
+			it('gives no list, and runs nothing here, when the remote is unknown', async () => {
+				const handler = handlers.get('agents:discoverSlashCommands');
+				const result = await handler!({} as any, 'claude-code', '/srv/test', undefined, 'gone');
+
+				expect(result).toBeNull();
+				expect(execFileNoThrow).not.toHaveBeenCalled();
+				expect(mockAgentDetector.getAgent).not.toHaveBeenCalled();
+			});
 		});
 
 		it('rethrows non-ENOENT errors from Codex discovery so Sentry sees them', async () => {
@@ -2200,7 +3752,7 @@ describe('agents IPC handlers', () => {
 
 			expect(getAllSpy).toHaveBeenCalled();
 			expect(result).toHaveProperty('/Users/me/.claude');
-			expect(result['/Users/me/.claude'].session.percent).toBe(42);
+			expect(result['/Users/me/.claude'].session?.percent).toBe(42);
 			getAllSpy.mockRestore();
 		});
 
@@ -2213,6 +3765,78 @@ describe('agents IPC handlers', () => {
 
 			expect(result).toEqual({});
 			getAllSpy.mockRestore();
+		});
+
+		// Snapshots are retained for weeks, and the dashboard draws a row for
+		// every snapshot key, so a deleted config dir kept its row long after the
+		// account list had forgotten it. Its snapshot is dropped and forgotten here.
+		it('drops and forgets the snapshot of an account whose dir was deleted', async () => {
+			const claudeUsageStore = await import('../../../../main/stores/claudeUsageStore');
+			const snapshot = (configDirKey: string) => ({
+				sampledAt: '2026-05-15T00:00:00.000Z',
+				configDirKey,
+				weekAllModels: { percent: 7 },
+				weekSonnetOnly: { percent: 3 },
+			});
+			const retainedSpy = vi.spyOn(claudeUsageStore, 'getRetainedSnapshots').mockReturnValue({
+				'/Users/me/.claude-smash': snapshot('/Users/me/.claude-smash'),
+				'/Users/me/.claude-adrian': snapshot('/Users/me/.claude-adrian'),
+			});
+			const forgetSpy = vi.spyOn(claudeUsageStore, 'forgetSnapshots').mockImplementation(() => {});
+			vi.mocked(fs.promises.access).mockImplementation(async (target) => {
+				if (String(target).endsWith('.claude-adrian')) {
+					throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+				}
+			});
+
+			try {
+				const handler = handlers.get('agents:getClaudeUsageSnapshots')!;
+				const result = await handler({} as any);
+
+				expect(Object.keys(result)).toEqual(['/Users/me/.claude-smash']);
+				expect(forgetSpy).toHaveBeenCalledWith(new Set(['/Users/me/.claude-adrian']));
+			} finally {
+				vi.mocked(fs.promises.access).mockReset();
+				retainedSpy.mockRestore();
+				forgetSpy.mockRestore();
+			}
+		});
+	});
+
+	describe('agents:getCodexUsageSnapshots', () => {
+		it('drops and forgets the snapshot of a Codex home that was deleted', async () => {
+			const codexUsageStore = await import('../../../../main/stores/codexUsageStore');
+			const snapshot = (codexHomeKey: string) => ({
+				sampledAt: '2026-05-15T00:00:00.000Z',
+				codexHomeKey,
+				authState: 'authenticated' as const,
+			});
+			const retainedSpy = vi
+				.spyOn(codexUsageStore, 'getRetainedCodexUsageSnapshots')
+				.mockReturnValue({
+					'/Users/me/.codex': snapshot('/Users/me/.codex'),
+					'/Users/me/.codex-old': snapshot('/Users/me/.codex-old'),
+				} as any);
+			const forgetSpy = vi
+				.spyOn(codexUsageStore, 'forgetCodexUsageSnapshots')
+				.mockImplementation(() => {});
+			vi.mocked(fs.promises.access).mockImplementation(async (target) => {
+				if (String(target).endsWith('.codex-old')) {
+					throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+				}
+			});
+
+			try {
+				const handler = handlers.get('agents:getCodexUsageSnapshots')!;
+				const result = await handler({} as any);
+
+				expect(Object.keys(result)).toEqual(['/Users/me/.codex']);
+				expect(forgetSpy).toHaveBeenCalledWith(new Set(['/Users/me/.codex-old']));
+			} finally {
+				vi.mocked(fs.promises.access).mockReset();
+				retainedSpy.mockRestore();
+				forgetSpy.mockRestore();
+			}
 		});
 	});
 

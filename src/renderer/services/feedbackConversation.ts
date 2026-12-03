@@ -9,7 +9,14 @@
 
 import type { ToolType } from '../types';
 import { stripAnsiCodes } from '../../shared/stringUtils';
-import type { FeedbackAccount } from '../../shared/feedbackAccounts';
+import {
+	feedbackInterviewRouteProblem,
+	isFeedbackProvider,
+	type FeedbackAccount,
+} from '../../shared/feedbackAccounts';
+import { getAgentDefinition } from '../../shared/maestro-lib/providers/definitions';
+import { redactSecrets } from '../../shared/redactSecrets';
+import { MAX_FEEDBACK_FIELD_LENGTH } from '../../shared/feedback';
 
 // ============================================================================
 // Types
@@ -61,8 +68,23 @@ export interface FeedbackConversationConfig {
 	 * provider-level set, the way an agent's own env does, so the chat signs in
 	 * as that account rather than the provider's default login.
 	 */
-	account?: Pick<FeedbackAccount, 'env' | 'customPath' | 'sshRemoteId' | 'remoteCwd'>;
+	account?: FeedbackConversationAccount;
 }
+
+/**
+ * The account a turn runs as. The picker hands its whole `FeedbackAccount`, so
+ * the checked status rides along: an account main found `unsupported` (no
+ * qualified read-only interview route) is refused here, never run as something
+ * else. `model` is the selected model, passed through unchanged; absent, the
+ * provider's configured model applies as it does for every other spawn.
+ */
+export type FeedbackConversationAccount = Pick<
+	FeedbackAccount,
+	'env' | 'customPath' | 'sshRemoteId' | 'remoteCwd'
+> &
+	Partial<Pick<FeedbackAccount, 'key' | 'label' | 'status' | 'statusDetail'>> & {
+		model?: string;
+	};
 
 /** A diagnostic command the feedback agent ran while investigating. */
 export interface FeedbackDiagnostic {
@@ -91,6 +113,13 @@ export interface FeedbackTurnResult {
 	failed: boolean;
 	/** Why it failed, with the tail of the agent's output when there was any. */
 	error?: string;
+	/**
+	 * The turn was refused before any process started: the selected provider
+	 * has no qualified read-only interview route, or main marked the account
+	 * unsupported. Nothing ran and no other provider or account was put in its
+	 * place; whether to offer another one is the caller's decision.
+	 */
+	refused?: boolean;
 }
 
 // ============================================================================
@@ -111,7 +140,39 @@ const PERMISSION_BYPASS_FLAGS = new Set([
 	'--dangerously-skip-permissions',
 	'--dangerously-bypass-approvals-and-sandbox',
 	'--yolo',
+	'--always-approve',
 ]);
+
+/**
+ * Drop every permission-bypass argument from a provider's base args. The fixed
+ * set covers the providers this surface has always driven; a route-qualified
+ * provider (Grok) also loses its definition's own yolo and batch grants (Grok's
+ * batch args ARE its yolo args) and any `--permission-mode` pair, because the
+ * read-only args main appends carry `--permission-mode plan` and Grok refuses
+ * the flag twice, while a base `bypassPermissions` value would grant writes.
+ */
+function stripPermissionBypassArgs(args: string[], agentId: string): string[] {
+	const bypass = new Set(PERMISSION_BYPASS_FLAGS);
+	const routeQualified = agentId === 'grok';
+	if (routeQualified) {
+		const definition = getAgentDefinition(agentId);
+		for (const arg of [...(definition?.yoloModeArgs ?? []), ...(definition?.batchModeArgs ?? [])]) {
+			if (arg.startsWith('-')) bypass.add(arg);
+		}
+	}
+	const kept: string[] = [];
+	for (let i = 0; i < args.length; i++) {
+		const arg = args[i];
+		if (bypass.has(arg)) continue;
+		if (routeQualified && arg.startsWith('--permission-mode=')) continue;
+		if (routeQualified && arg === '--permission-mode') {
+			i++; // its value
+			continue;
+		}
+		kept.push(arg);
+	}
+	return kept;
+}
 const DEFAULT_FEEDBACK_RESPONSE: FeedbackParsedResponse = {
 	confidence: 20,
 	ready: false,
@@ -130,7 +191,7 @@ const DEFAULT_FEEDBACK_RESPONSE: FeedbackParsedResponse = {
 // Parse Helpers
 // ============================================================================
 
-function extractJsonFromOutput(output: string): FeedbackParsedResponse | null {
+export function extractJsonFromOutput(output: string): FeedbackParsedResponse | null {
 	// Strategy 1: Direct JSON parse
 	try {
 		const parsed = JSON.parse(output.trim());
@@ -182,6 +243,36 @@ function extractJsonFromOutput(output: string): FeedbackParsedResponse | null {
 	if (streamJsonParts.length > 0) {
 		const combined = streamJsonParts.join('');
 		return extractJsonFromOutput(combined);
+	}
+
+	// Strategy 5: Extract from OpenCode-style JSONL text events.
+	//
+	// OpenCode and its forks (Kilo) emit `{ type: 'text', part: { text } }` lines,
+	// so the answer sits inside a JSON *string* with its quotes escaped. None of
+	// the strategies above can reach it: the balanced scan finds the envelope
+	// object rather than the payload, and Strategy 4 only matches Claude's
+	// `{"type":"assistant","content":...}` shape. Without this the feedback flow
+	// falls back to DEFAULT_FEEDBACK_RESPONSE after a perfectly good run.
+	const textParts: string[] = [];
+	for (const line of output.split('\n')) {
+		const trimmed = line.trim();
+		if (!trimmed.startsWith('{')) continue;
+		try {
+			const event = JSON.parse(trimmed) as { type?: string; part?: { text?: string } };
+			if (event.type === 'text' && typeof event.part?.text === 'string') {
+				textParts.push(event.part.text);
+			}
+		} catch {
+			// Not a JSONL event line - ignore.
+		}
+	}
+	if (textParts.length > 0) {
+		const combined = textParts.join('');
+		// Guard the recursion: an event whose text is itself the whole output
+		// would otherwise loop forever.
+		if (combined !== output) {
+			return extractJsonFromOutput(combined);
+		}
 	}
 
 	return null;
@@ -269,16 +360,19 @@ function normalizeResponse(raw: any): FeedbackParsedResponse {
 	};
 }
 
+/**
+ * Failure output is shown to the user and may be filed in a GitHub issue, so
+ * scrub it through the canonical redactor. The labels keep this surface's
+ * historical wording (`OPENAI_API_KEY=[REDACTED]`, `[REDACTED_GITHUB_TOKEN]`).
+ */
 function redactProviderSecrets(output: string): string {
-	return output
-		.replace(
-			/\b((?:[A-Z][A-Z0-9_]*_)?(?:API_KEY|TOKEN|ACCESS_TOKEN|SECRET)\b\s*[:=]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s\r\n]+)/gi,
-			'$1[REDACTED]'
-		)
-		.replace(/\b(Authorization\s*:\s*Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, '$1[REDACTED]')
-		.replace(/\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{20,}\b/g, '[REDACTED_GITHUB_TOKEN]')
-		.replace(/\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, '[REDACTED_GITHUB_TOKEN]')
-		.replace(/\bsk-[A-Za-z0-9][A-Za-z0-9_-]{8,}\b/g, '[REDACTED_API_KEY]');
+	return redactSecrets(output, {
+		labels: {
+			secret: '[REDACTED]',
+			bearer: '[REDACTED]',
+			github_token: '[REDACTED_GITHUB_TOKEN]',
+		},
+	}).text;
 }
 
 function summarizeProcessFailure(output: string): string {
@@ -405,6 +499,25 @@ export class FeedbackConversationManager {
 		const currentSystemPrompt = this.systemPrompt;
 		const account = this.account;
 
+		// Refuse before detection or spawn when the interview cannot run read-only
+		// on this provider: the shared route rule (definition + capabilities) and
+		// the status main checked for this account. The selection is reported as
+		// refused, never swapped for another provider or account here.
+		const routeProblem =
+			(isFeedbackProvider(currentAgentType)
+				? feedbackInterviewRouteProblem(currentAgentType)
+				: null) ??
+			(account?.status === 'unsupported'
+				? account.statusDetail || `${account.label || currentAgentType} is not supported here`
+				: null);
+		if (routeProblem) {
+			const error = `The feedback interview did not start: ${routeProblem}. Pick another account to continue.`;
+			callbacks?.onError?.(error);
+			const response = { ...DEFAULT_FEEDBACK_RESPONSE, message: error };
+			callbacks?.onComplete?.(response);
+			return { response, failed: true, error, refused: true };
+		}
+
 		const agent = await window.maestro.agents.get(currentAgentType);
 		if (!agent) {
 			throw new Error(`The ${currentAgentType} provider could not be found.`);
@@ -447,6 +560,15 @@ export class FeedbackConversationManager {
 			const resetTimeout = () => {
 				if (this.timeoutId) clearTimeout(this.timeoutId);
 				this.timeoutId = setTimeout(() => {
+					// Bounded: a turn that timed out does not keep its process running
+					// diagnostics behind the user's back.
+					if (this.sessionId === currentSessionId) {
+						try {
+							window.maestro.process.kill(currentSessionId);
+						} catch {
+							// Process may already be dead
+						}
+					}
 					resolveOnce({
 						response: {
 							...DEFAULT_FEEDBACK_RESPONSE,
@@ -494,7 +616,7 @@ export class FeedbackConversationManager {
 							toolCallId?: string;
 						}
 					) => {
-						if (sid !== this.sessionId || !toolEvent.toolName) return;
+						if (sid !== currentSessionId || !toolEvent.toolName) return;
 						// A single call can be reported more than once as it moves from
 						// running to completed; report each command to the user only once.
 						if (toolEvent.toolCallId) {
@@ -569,6 +691,9 @@ export class FeedbackConversationManager {
 						// the agent it came from is spawned.
 						sessionCustomEnvVars: account?.env,
 						sessionCustomPath: account?.customPath,
+						// The selected model, unchanged. Absent, main applies the
+						// provider's configured model as for any other spawn.
+						sessionCustomModel: account?.model?.trim() || undefined,
 						sessionSshRemoteConfig: account?.sshRemoteId
 							? { enabled: true, remoteId: account.sshRemoteId }
 							: undefined,
@@ -629,7 +754,7 @@ export class FeedbackConversationManager {
 	 */
 	private buildArgsForAgent(agent: any): string[] {
 		const agentId = agent.id || this.agentType;
-		const baseArgs = (agent.args || []).filter((arg: string) => !PERMISSION_BYPASS_FLAGS.has(arg));
+		const baseArgs = stripPermissionBypassArgs(agent.args || [], agentId);
 
 		switch (agentId) {
 			case 'claude-code': {
@@ -651,9 +776,35 @@ export class FeedbackConversationManager {
 				if (agent.jsonOutputArgs) args.push(...agent.jsonOutputArgs);
 				return args;
 			}
-			case 'opencode': {
+			case 'opencode':
+			case 'kilo': {
 				const args = [...baseArgs];
 				if (agent.jsonOutputArgs) args.push(...agent.jsonOutputArgs);
+				return args;
+			}
+			case 'grok': {
+				// The structured stream comes from the definition's JSON args, added
+				// once. batchModeArgs is omitted (it is --always-approve, pure
+				// bypass). Main appends the CLI-enforced read-only args
+				// (`--permission-mode plan --deny Bash(*)`) and delivers the prompt,
+				// which already carries the system instructions, through the shared
+				// prompt-file planner; nothing here embeds them a second time.
+				const args = [...baseArgs];
+				const jsonArgs: string[] = agent.jsonOutputArgs?.length
+					? agent.jsonOutputArgs
+					: (getAgentDefinition('grok')?.jsonOutputArgs ?? []);
+				if (jsonArgs.length && !args.includes(jsonArgs[0])) args.push(...jsonArgs);
+				return args;
+			}
+			case 'antigravity': {
+				// batchModeArgs is omitted (it is --dangerously-skip-permissions, pure
+				// bypass). Main appends the CLI-enforced read-only `--settings` deny
+				// list; the stream-json output is added here, once.
+				const args = [...baseArgs];
+				const jsonArgs: string[] = agent.jsonOutputArgs?.length
+					? agent.jsonOutputArgs
+					: (getAgentDefinition('antigravity')?.jsonOutputArgs ?? []);
+				if (jsonArgs.length && !args.includes(jsonArgs[0])) args.push(...jsonArgs);
 				return args;
 			}
 			default:
@@ -746,3 +897,75 @@ export function getConfidenceColor(confidence: number): string {
 }
 
 export { FEEDBACK_CONFIDENCE_THRESHOLD };
+
+// ============================================================================
+// What gets filed
+// ============================================================================
+
+/** Title length when the summary has to be derived from the user's words. */
+const DERIVED_SUMMARY_LENGTH = 72;
+
+/** The fields an issue is filed with, plus whether the interview finished. */
+export interface FeedbackSubmission {
+	category: FeedbackCategory;
+	summary: string;
+	structured: FeedbackStructured;
+	/** True when filed before the agent reported it had enough. */
+	early: boolean;
+}
+
+function clip(text: string, max: number): string {
+	return text.length > max ? `${text.slice(0, max - 3).trimEnd()}...` : text;
+}
+
+/**
+ * Resolve what to file right now. Submitting is never gated on the agent's
+ * understanding: the user can file at any point, and whatever the interview
+ * has not filled yet is backed by the user's own words, so nothing they typed
+ * is lost and the required fields are never empty. Returns null only when the
+ * user has not said anything yet - there is nothing to file.
+ */
+export function resolveFeedbackSubmission(
+	lastResponse: FeedbackParsedResponse | null,
+	messages: FeedbackMessage[],
+	ready: boolean,
+	confidence: number
+): FeedbackSubmission | null {
+	const userWords = messages
+		.filter((m) => m.role === 'user')
+		.map((m) => m.content.trim())
+		.filter(Boolean);
+	if (userWords.length === 0) return null;
+
+	const structured = lastResponse?.structured;
+	const early = !ready || !lastResponse;
+	const firstLine = userWords[0].split('\n')[0].trim();
+	const transcript = userWords.join('\n\n');
+	const quoted = transcript
+		.split('\n')
+		.map((line) => `> ${line}`)
+		.join('\n');
+
+	const actual = structured?.actualBehavior?.trim() || transcript;
+	const contextParts = [structured?.additionalContext?.trim() || ''];
+	if (early) {
+		contextParts.push(
+			`Submitted before the interview finished (understanding ${confidence}%).` +
+				(actual === transcript ? '' : ` The reporter's own words:\n\n${quoted}`)
+		);
+	}
+
+	return {
+		category: lastResponse?.category ?? 'general_feedback',
+		summary: lastResponse?.summary?.trim() || clip(firstLine, DERIVED_SUMMARY_LENGTH),
+		structured: {
+			expectedBehavior:
+				structured?.expectedBehavior?.trim() ||
+				'Not provided (submitted before the interview finished).',
+			actualBehavior: clip(actual, MAX_FEEDBACK_FIELD_LENGTH),
+			reproductionSteps: structured?.reproductionSteps?.trim() || '',
+			additionalContext: clip(contextParts.filter(Boolean).join('\n\n'), MAX_FEEDBACK_FIELD_LENGTH),
+		},
+		early,
+	};
+}

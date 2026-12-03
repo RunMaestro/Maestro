@@ -1,5 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { createMockSession } from '../../../../helpers/mockSession';
+import { useGroupChatStore } from '../../../../../renderer/stores/groupChatStore';
+import {
+	AGENT_MODES,
+	createMockSession,
+	createModeSession,
+	type AgentMode,
+} from '../../../../helpers/mockSession';
 import { buildAgentPanelCommands } from '../../../../../renderer/components/QuickActionsModal/commands/agentPanelCommands';
 import { buildAgentSwitcherCommands } from '../../../../../renderer/components/QuickActionsModal/commands/agentSwitcherCommands';
 import { buildActiveTabContextCommands } from '../../../../../renderer/components/QuickActionsModal/commands/contextCommands';
@@ -28,6 +34,13 @@ import { buildSupportCommands } from '../../../../../renderer/components/QuickAc
 import { createGroupFromTabRefs } from '../../../../../renderer/utils/panelLayout';
 import { createMockAITab } from '../../../../helpers/mockTab';
 import { useModalStore } from '../../../../../renderer/stores/modalStore';
+import { useSessionStore } from '../../../../../renderer/stores/sessionStore';
+import { useTabStore } from '../../../../../renderer/stores/tabStore';
+import { openFolderInFileManager } from '../../../../../renderer/services/fileActions';
+
+vi.mock('../../../../../renderer/services/fileActions', () => ({
+	openFolderInFileManager: vi.fn(),
+}));
 
 const noop = () => {};
 const setSessions = vi.fn();
@@ -56,6 +69,79 @@ describe('QuickActions command builders', () => {
 		});
 		expect(management.map((a) => a.id)).toContain('toggleBookmark');
 		expect(management.map((a) => a.id)).toContain('clearAllBookmarks');
+
+		// Export opens the Export Agent modal on the active agent; Import uses its group.
+		management.find((a) => a.id === 'exportAgent')!.action();
+		expect(useModalStore.getState().getData('agentExport')).toEqual({ sessionId: 's1' });
+		management.find((a) => a.id === 'importAgent')!.action();
+		expect(useModalStore.getState().isOpen('agentImport')).toBe(true);
+	});
+
+	it('offers no Export Agent for a terminal agent', () => {
+		const terminal = createMockSession({ id: 't1', name: 'Shell', toolType: 'terminal' });
+		const management = buildSessionManagementCommands({
+			activeSession: terminal,
+			activeSessionId: 't1',
+			sessions: [terminal],
+			setSessions,
+			setQuickActionOpen: close,
+			setRenameInstanceModalOpen: vi.fn(),
+			setRenameInstanceValue: vi.fn(),
+			deleteSession: vi.fn(),
+			openClearBookmarksConfirm: vi.fn(),
+		});
+		expect(management.map((a) => a.id)).not.toContain('exportAgent');
+		expect(management.map((a) => a.id)).toContain('importAgent');
+	});
+
+	it('offers the Show/Hide Hidden Groups toggle only while a group is hidden', () => {
+		const build = (groups: any[], showHiddenGroups: boolean, setShowHiddenGroups = vi.fn()) =>
+			buildAgentPanelCommands({
+				activeSession: undefined,
+				groups,
+				sessions: [],
+				setGroups: vi.fn(),
+				setSessions,
+				setQuickActionOpen: close,
+				setRenameGroupModalOpen: vi.fn(),
+				setRenameGroupId: vi.fn(),
+				setRenameGroupValue: vi.fn(),
+				setRenameGroupEmoji: vi.fn(),
+				setRenameGroupIcon: vi.fn(),
+				setRenameGroupColor: vi.fn(),
+				setCreateGroupModalOpen: vi.fn(),
+				setRightPanelOpen: vi.fn(),
+				setActiveRightTab: vi.fn(),
+				setMode: vi.fn(),
+				resetSelectionToFirst: vi.fn(),
+				ungroupedCollapsed: false,
+				setUngroupedCollapsed: vi.fn(),
+				bookmarksCollapsed: false,
+				setBookmarksCollapsed: vi.fn(),
+				groupChatsExpanded: true,
+				setGroupChatsExpanded: vi.fn(),
+				showHiddenGroups,
+				setShowHiddenGroups,
+			}).find((a) => a.id === 'toggleHiddenGroups');
+
+		expect(build([{ id: 'g1', name: 'G', emoji: 'G', collapsed: false }], false)).toBeUndefined();
+
+		const hiddenGroups = [
+			{ id: 'g1', name: 'G1', emoji: 'G', collapsed: false, hidden: true },
+			{ id: 'g2', name: 'G2', emoji: 'G', collapsed: false, hidden: true },
+			{ id: 'g3', name: 'G3', emoji: 'G', collapsed: false },
+		];
+		const setShow = vi.fn();
+		const show = build(hiddenGroups, false, setShow);
+		expect(show?.label).toBe('Show Hidden Groups (2)');
+		show?.action();
+		expect(setShow).toHaveBeenCalledWith(true);
+
+		const setHide = vi.fn();
+		const hide = build(hiddenGroups, true, setHide);
+		expect(hide?.label).toBe('Hide Hidden Groups (2)');
+		hide?.action();
+		expect(setHide).toHaveBeenCalledWith(false);
 	});
 
 	it('builds agent panel, move-to-group, switcher, and group-chat commands', () => {
@@ -90,6 +176,8 @@ describe('QuickActions command builders', () => {
 				setBookmarksCollapsed: vi.fn(),
 				groupChatsExpanded: true,
 				setGroupChatsExpanded: vi.fn(),
+				showHiddenGroups: false,
+				setShowHiddenGroups: vi.fn(),
 			}).map((a) => a.id)
 		).toContain('expandAllFolders');
 
@@ -114,6 +202,41 @@ describe('QuickActions command builders', () => {
 		).toMatchObject({ label: 'Atlas', isRunningAgent: true, isInBatch: true });
 
 		expect(
+			buildAgentSwitcherCommands({
+				sessions: [session],
+				activeBatchSessionIds: ['s1'],
+				batchRunStates: {
+					s1: {
+						totalTasksAcrossAllDocs: 3,
+						completedTasksAcrossAllDocs: 1,
+						totalTasks: 0,
+						completedTasks: 0,
+					},
+				},
+				setActiveSessionId: vi.fn(),
+				revealJumpTarget: vi.fn(),
+			})[0].autoRunProgress
+		).toEqual({ percent: 33, goalMode: false });
+
+		// A paused run is not in the active list, so it gets no progress either.
+		expect(
+			buildAgentSwitcherCommands({
+				sessions: [session],
+				activeBatchSessionIds: [],
+				batchRunStates: {
+					s1: {
+						totalTasksAcrossAllDocs: 3,
+						completedTasksAcrossAllDocs: 1,
+						totalTasks: 0,
+						completedTasks: 0,
+					},
+				},
+				setActiveSessionId: vi.fn(),
+				revealJumpTarget: vi.fn(),
+			})[0].autoRunProgress
+		).toBeUndefined();
+
+		expect(
 			buildGroupChatJumpCommands({
 				groupChats: [{ id: 'chat1', name: 'Squad', participants: ['s1', 's2'] } as any],
 				onOpenGroupChat: vi.fn(),
@@ -134,8 +257,49 @@ describe('QuickActions command builders', () => {
 			'newGroupChat',
 			'closeGroupChat',
 			'toggleGroupChatModeratorOnly',
+			'toggleGroupChatUnread',
 			'deleteGroupChat',
 		]);
+	});
+
+	it('jumps a running agent to its busy tab, reopening one closed mid-turn', () => {
+		const session = createMockSession({
+			id: 's1',
+			name: 'Atlas',
+			state: 'busy',
+			aiTabs: [createMockAITab({ id: 'tab-1' })],
+			activeTabId: 'tab-1',
+			unifiedTabOrder: [{ type: 'ai', id: 'tab-1' }],
+			orphanedThinkingTabs: [createMockAITab({ id: 'orphan-1', name: 'Deploy', state: 'busy' })],
+		});
+		useSessionStore.setState({ sessions: [session] } as any);
+		const setActiveSessionId = vi.fn();
+		const revealJumpTarget = vi.fn();
+
+		const [command] = buildAgentSwitcherCommands({
+			sessions: [session],
+			activeBatchSessionIds: [],
+			setActiveSessionId,
+			revealJumpTarget,
+		});
+		expect(command.runningInfo?.busyTabName).toBe('Deploy');
+
+		command.action();
+
+		const updated = useSessionStore.getState().sessions[0];
+		expect(setActiveSessionId).toHaveBeenCalledWith('s1');
+		expect(updated.activeTabId).toBe('orphan-1');
+		expect(updated.aiTabs.map((t) => t.id)).toEqual(['tab-1', 'orphan-1']);
+		expect(updated.orphanedThinkingTabs).toBeUndefined();
+
+		// The main-mode "Jump to:" entry lands on the same tab.
+		useSessionStore.setState({ sessions: [session] } as any);
+		buildSessionJumpCommands({
+			sessions: [session],
+			setActiveSessionId,
+			revealJumpTarget,
+		})[0].action();
+		expect(useSessionStore.getState().sessions[0].activeTabId).toBe('orphan-1');
 	});
 
 	it('lists only running group chats in the agent switcher, bucketed live', () => {
@@ -190,7 +354,6 @@ describe('QuickActions command builders', () => {
 				deleteSession: vi.fn(),
 				getOpenInLabel: () => 'Open',
 				platform: 'darwin',
-				openPath: vi.fn(),
 				onGoToNextUnread: vi.fn(),
 				onGoToPreviousUnread: vi.fn(),
 				shortcuts: {},
@@ -272,6 +435,142 @@ describe('QuickActions command builders', () => {
 		).toEqual(['searchAgents', 'searchMessages', 'searchFiles', 'searchHistory']);
 	});
 
+	it('offers Reopen Closed Tab only while closed-tab history exists', () => {
+		const close = vi.fn();
+		const activeTabInfo = {
+			isTerminalMode: false,
+			hasActiveTab: true,
+			activeUnifiedIndex: 0,
+			unifiedTabCount: 1,
+			activeTabType: 'ai' as const,
+		};
+		const build = (session: ReturnType<typeof createMockSession>) =>
+			buildTabCommands({
+				activeSession: session,
+				isAiMode: true,
+				activeTabInfo,
+				enterToSendAI: true,
+				setQuickActionOpen: close,
+				shortcuts: {},
+				tabShortcuts: {
+					reopenClosedTab: { id: 'reopenClosedTab', label: 'Reopen', keys: ['Meta', 'Shift', 't'] },
+				},
+				toggleInputMode: vi.fn(),
+			});
+
+		const empty = createMockSession({ unifiedClosedTabHistory: [], closedTabHistory: [] });
+		expect(build(empty).map((a) => a.id)).not.toContain('reopenClosedTab');
+
+		const withHistory = createMockSession({
+			unifiedClosedTabHistory: [{ type: 'ai', tab: createMockAITab(), unifiedIndex: 0 }] as any,
+		});
+		const legacyOnly = createMockSession({
+			unifiedClosedTabHistory: [],
+			closedTabHistory: [{ tab: createMockAITab(), index: 0, closedAt: 1 }] as any,
+		});
+		expect(build(legacyOnly).map((a) => a.id)).toContain('reopenClosedTab');
+
+		const reopen = vi.fn(() => null);
+		const original = useTabStore.getState().reopenClosedTab;
+		useTabStore.setState({ reopenClosedTab: reopen });
+		try {
+			const entry = build(withHistory).find((a) => a.id === 'reopenClosedTab')!;
+			expect(entry.shortcut?.keys).toEqual(['Meta', 'Shift', 't']);
+			entry.action();
+			expect(reopen).toHaveBeenCalledTimes(1);
+			expect(close).toHaveBeenCalledWith(false);
+		} finally {
+			useTabStore.setState({ reopenClosedTab: original });
+		}
+	});
+
+	describe('Browser: Viewport commands', () => {
+		const browserTab = (viewportPreset?: string) =>
+			({
+				id: 'b1',
+				url: 'https://example.com',
+				title: 'Example',
+				createdAt: 1,
+				canGoBack: false,
+				canGoForward: false,
+				isLoading: false,
+				...(viewportPreset ? { viewportPreset } : {}),
+			}) as any;
+
+		function viewportCommands(viewportPreset?: string) {
+			const setBrowserViewportPreset = vi.fn();
+			const setQuickActionOpen = vi.fn();
+			const commands = buildActiveTabContextCommands({
+				activeSession: createMockSession({
+					id: 's1',
+					browserTabs: [browserTab(viewportPreset)],
+					activeBrowserTabId: 'b1',
+				}),
+				activeSessionId: 's1',
+				activeTabType: 'browser',
+				setSessions,
+				setQuickActionOpen,
+				safeClipboardWrite: async () => true,
+				flashCopiedToClipboard: vi.fn(),
+				mainPanelRef: { current: { setBrowserViewportPreset } } as any,
+			}).filter((a) => a.id.startsWith('browserViewport-'));
+			return { commands, setBrowserViewportPreset, setQuickActionOpen };
+		}
+
+		it('lists Fit, then each preset from widest to narrowest, so typing "viewport" finds them all', () => {
+			expect(viewportCommands().commands.map((a) => a.label)).toEqual([
+				'Browser: Viewport Fit',
+				'Browser: Viewport Desktop (1440)',
+				'Browser: Viewport Laptop (1280)',
+				'Browser: Viewport Tablet (768)',
+				'Browser: Viewport Phone (390)',
+			]);
+		});
+
+		it('says what each entry does, and names the preset the tab is at now', () => {
+			const { commands } = viewportCommands('tablet');
+			const byId = Object.fromEntries(commands.map((a) => [a.id, a.subtext]));
+
+			expect(byId['browserViewport-tablet']).toBe('Current: Tablet (768 px wide)');
+			expect(byId['browserViewport-phone']).toBe(
+				'Show the page 390 px wide, scaled to fit the tab'
+			);
+			expect(byId['browserViewport-fit']).toBe("Show the page at the tab's own width");
+		});
+
+		it('counts Fit as current for a tab with no saved preset', () => {
+			const { commands } = viewportCommands();
+
+			expect(commands.find((a) => a.id === 'browserViewport-fit')!.subtext).toBe(
+				"Current: Fit (the tab's width)"
+			);
+		});
+
+		it('closes the palette and sets the preset through the MainPanel handle', () => {
+			const { commands, setBrowserViewportPreset, setQuickActionOpen } = viewportCommands();
+
+			commands.find((a) => a.id === 'browserViewport-phone')!.action();
+
+			expect(setQuickActionOpen).toHaveBeenCalledWith(false);
+			expect(setBrowserViewportPreset).toHaveBeenCalledWith('phone');
+		});
+
+		it('offers nothing on other kinds of tab', () => {
+			const commands = buildActiveTabContextCommands({
+				activeSession: createMockSession({ id: 's1' }),
+				activeSessionId: 's1',
+				activeTabType: 'terminal',
+				setSessions,
+				setQuickActionOpen: vi.fn(),
+				safeClipboardWrite: async () => true,
+				flashCopiedToClipboard: vi.fn(),
+				mainPanelRef: { current: {} } as any,
+			});
+
+			expect(commands.some((a) => a.id.startsWith('browserViewport-'))).toBe(false);
+		});
+	});
+
 	it('builds tab-type-aware Context / Buffer / Content commands', () => {
 		const session = createMockSession({
 			id: 's1',
@@ -315,17 +614,33 @@ describe('QuickActions command builders', () => {
 
 		// Browser tab -> "Content" actions, no Gist option.
 		const copyActiveBrowserContent = vi.fn();
+		const toggleBrowserDesignMode = vi.fn();
 		const browserRef = {
-			current: { copyActiveBrowserContent, sendActiveBrowserContentToAgent: vi.fn() },
+			current: {
+				copyActiveBrowserContent,
+				sendActiveBrowserContentToAgent: vi.fn(),
+				toggleBrowserDesignMode,
+			},
 		} as any;
 		const browser = buildActiveTabContextCommands({
 			...baseArgs,
 			activeTabType: 'browser',
 			mainPanelRef: browserRef,
 		});
-		expect(browser.map((a) => a.id)).toEqual(['copyBrowserContent', 'sendBrowserContentToAgent']);
+		expect(browser.map((a) => a.id)).toEqual([
+			'copyBrowserContent',
+			'sendBrowserContentToAgent',
+			'toggleBrowserDesignMode',
+			'browserViewport-fit',
+			'browserViewport-desktop',
+			'browserViewport-laptop',
+			'browserViewport-tablet',
+			'browserViewport-phone',
+		]);
 		browser.find((a) => a.id === 'copyBrowserContent')!.action();
 		expect(copyActiveBrowserContent).toHaveBeenCalled();
+		browser.find((a) => a.id === 'toggleBrowserDesignMode')!.action();
+		expect(toggleBrowserDesignMode).toHaveBeenCalled();
 
 		// File previews expose no context/buffer/content actions, and no delete
 		// entry either while there is no open preview tab to act on.
@@ -390,6 +705,12 @@ describe('QuickActions command builders', () => {
 			...featureArgs,
 			activeTabType: 'terminal',
 		}).map((a) => a.id);
+		// The AgentRun Dashboard is offered only when App hands the opener down,
+		// which it does only while the Pianola Encore Feature is on.
+		expect(aiFeatureIds).not.toContain('agent-run-dashboard');
+		expect(
+			buildFeatureCommands({ ...featureArgs, setAgentRunDashboardOpen: vi.fn() }).map((a) => a.id)
+		).toContain('agent-run-dashboard');
 		expect(terminalFeatureIds).not.toContain('summarizeAndContinue');
 		expect(terminalFeatureIds).not.toContain('mergeSession');
 		expect(terminalFeatureIds).not.toContain('sendToAgent');
@@ -573,6 +894,7 @@ describe('QuickActions command builders', () => {
 		}).map((a) => a.id);
 		expect(supportIds).toContain('createDebugPackage');
 		expect(supportIds).toContain('leaderboard');
+		expect(supportIds).toContain('privacy');
 
 		const debugCommandIds = buildDebugCommands({
 			activeSession: createMockSession({
@@ -594,6 +916,35 @@ describe('QuickActions command builders', () => {
 		}).map((a) => a.id);
 		expect(debugCommandIds).toContain('debugReleaseQueued');
 		expect(debugCommandIds).toContain('debugAgentProbe');
+	});
+
+	it('offers one Check for Updates or Rollback command', () => {
+		const close = vi.fn();
+		const setUpdateCheckModalOpen = vi.fn();
+		const commands = buildSupportCommands({
+			setQuickActionOpen: close,
+			setSettingsModalOpen: vi.fn(),
+			setSettingsTab: vi.fn(),
+			setShortcutsHelpOpen: vi.fn(),
+			setAboutModalOpen: vi.fn(),
+			setFeedbackModalOpen: vi.fn(),
+			setLogViewerOpen: vi.fn(),
+			setProcessMonitorOpen: vi.fn(),
+			setUpdateCheckModalOpen,
+			getFeedbackDraft: () => ({ isMinimized: false, setMinimized: vi.fn() }),
+			createDebugPackage: vi.fn(),
+			notifyToast: vi.fn(),
+			openUrl: vi.fn(),
+			toggleDevtools: vi.fn(),
+			shortcuts: {},
+		} as Parameters<typeof buildSupportCommands>[0]);
+
+		expect(commands.find((c) => c.id === 'updateRollback')).toBeUndefined();
+		const updates = commands.find((c) => c.id === 'updateCheck');
+		expect(updates?.label).toBe('Check for Updates or Rollback');
+		updates!.action();
+		expect(setUpdateCheckModalOpen).toHaveBeenCalledWith(true);
+		expect(close).toHaveBeenCalledWith(false);
 	});
 
 	describe('buildTabGroupCommands', () => {
@@ -634,6 +985,43 @@ describe('QuickActions command builders', () => {
 				setQuickActionOpen: close,
 			}).map((a) => a.id);
 			expect(ids).toEqual(['renameTabGroup', 'breakApartTabGroup']);
+		});
+
+		it('emits Close Tab Group when a close handler is wired, gated by a confirm', () => {
+			const { session, group } = groupSession('match');
+			const onCloseTabGroup = vi.fn();
+			const closeCommand = buildTabGroupCommands({
+				activeSession: session,
+				setQuickActionOpen: close,
+				onCloseTabGroup,
+			}).find((a) => a.id === 'closeTabGroup');
+			expect(closeCommand?.subtext).toBe('Close "My Group" and the 2 tabs in it');
+
+			closeCommand?.action();
+			expect(onCloseTabGroup).not.toHaveBeenCalled();
+			const confirm = useModalStore.getState().modals.get('confirm')?.data as {
+				onConfirm: () => void;
+				destructive?: boolean;
+			};
+			expect(confirm.destructive).toBe(true);
+			confirm.onConfirm();
+			expect(onCloseTabGroup).toHaveBeenCalledWith(group.id);
+			useModalStore.getState().closeModal('confirm');
+		});
+
+		it('shows the live Rename Tab Group binding on the rename entry', () => {
+			const { session } = groupSession('match');
+			const shortcut = {
+				id: 'renameTabGroup',
+				label: 'Rename Tab Group',
+				keys: ['Meta', 'Alt', 'g'],
+			};
+			const rename = buildTabGroupCommands({
+				activeSession: session,
+				setQuickActionOpen: close,
+				renameTabGroupShortcut: shortcut,
+			}).find((a) => a.id === 'renameTabGroup');
+			expect(rename?.shortcut).toBe(shortcut);
 		});
 	});
 });
@@ -906,5 +1294,265 @@ describe('agent-switch window scoping', () => {
 		}).map((a) => a.id);
 
 		expect(ids).not.toContain('changeModelEffort');
+	});
+
+	it('withholds clearTerminal while a group chat owns the view', () => {
+		const session = createMockSession({
+			id: 's1',
+			inputMode: 'terminal',
+			activeTerminalTabId: 'term-1',
+		});
+		const args = {
+			activeSession: session,
+			isAiMode: false,
+			activeTabInfo: {
+				isTerminalMode: true,
+				hasActiveTab: true,
+				activeUnifiedIndex: 0,
+				unifiedTabCount: 1,
+				activeTabType: 'terminal' as const,
+			},
+			enterToSendAI: true,
+			onClearActiveTerminal: vi.fn(),
+			setQuickActionOpen: close,
+			shortcuts: {
+				clearTerminal: {
+					id: 'clearTerminal',
+					label: 'Clear Terminal',
+					keys: ['Meta', 'Shift', 'k'],
+				},
+			},
+			toggleInputMode: vi.fn(),
+		};
+
+		expect(buildTabCommands(args).find((a) => a.id === 'clearTerminal')).toBeDefined();
+		expect(
+			buildTabCommands({ ...args, activeGroupChatId: 'chat-1' }).find(
+				(a) => a.id === 'clearTerminal'
+			)
+		).toBeUndefined();
+	});
+
+	it("offers Edit Last Queued Message and Steer Running Turn for the room's queue in a group chat", () => {
+		const session = createMockSession({
+			id: 's1',
+			executionQueue: [{ id: 'q1', type: 'message', text: 'hello' }] as any,
+		});
+		const args = {
+			activeSession: session,
+			canSummarizeActiveTab: true,
+			hasActiveSessionCapability: () => true,
+			setQuickActionOpen: close,
+			setSuccessFlashNotification: vi.fn(),
+			setAgentSessionsOpen: vi.fn(),
+			setActiveAgentSessionId: vi.fn(),
+			bionifyReadingMode: false,
+			setBionifyReadingMode: vi.fn(),
+			audioFeedbackEnabled: false,
+			setAudioFeedbackEnabled: vi.fn(),
+			idleNotificationEnabled: false,
+			setIdleNotificationEnabled: vi.fn(),
+			showStarredSessionsSection: true,
+			setShowStarredSessionsSection: vi.fn(),
+			shortcuts: {},
+		};
+
+		expect(buildFeatureCommands(args).find((a) => a.id === 'editLastQueuedMessage')).toBeDefined();
+
+		useGroupChatStore.setState({
+			groupChatQueues: {
+				'chat-1': {
+					items: [
+						{ id: 'r1', timestamp: 1, text: 'a' },
+						{ id: 'r2', timestamp: 2, text: 'b' },
+					],
+					paused: false,
+				},
+			},
+		} as never);
+		try {
+			const room = buildFeatureCommands({ ...args, activeGroupChatId: 'chat-1' });
+			// Counts the ROOM's queue, not the one item queued on the agent under it.
+			expect(room.find((a) => a.id === 'editLastQueuedMessage')?.subtext).toBe(
+				'Edit the newest of 2 queued messages in this room'
+			);
+			expect(room.find((a) => a.id === 'steerSend')).toBeDefined();
+		} finally {
+			useGroupChatStore.setState({ groupChatQueues: {} } as never);
+		}
+	});
+
+	it('withholds toggleStarTab while a group chat owns the view', () => {
+		const session = createMockSession({
+			id: 's1',
+			activeTabId: 'tab-1',
+			aiTabs: [
+				{ id: 'tab-1', name: 'Tab', logs: [], agentSessionId: 'ag-1', starred: false },
+			] as any,
+		});
+		const args = {
+			activeSession: session,
+			activeSessionId: 's1',
+			activeTabType: 'ai' as const,
+			setSessions,
+			setQuickActionOpen: close,
+			safeClipboardWrite: async () => true,
+			flashCopiedToClipboard: vi.fn(),
+			toggleTabStarShortcut: {
+				id: 'toggleTabStar',
+				label: 'Toggle Tab Star',
+				keys: ['Meta', 'Shift', 's'],
+			},
+		};
+
+		expect(buildActiveTabContextCommands(args).find((a) => a.id === 'toggleStarTab')).toBeDefined();
+		const roomCommands = buildActiveTabContextCommands({ ...args, activeGroupChatId: 'chat-1' });
+		expect(roomCommands.find((a) => a.id === 'toggleStarTab')).toBeUndefined();
+		expect(roomCommands.find((a) => a.id === 'copySessionId')).toBeDefined();
+		expect(roomCommands.find((a) => a.id === 'markTabUnread')).toBeDefined();
+	});
+});
+
+describe('mode parity (local, SSH, hosted)', () => {
+	/** Every agent-scoped palette command the builders offer, as the palette lists it. */
+	function paletteFor(mode: AgentMode) {
+		const session = createModeSession(mode, {
+			id: 's1',
+			name: 'Atlas',
+			isGitRepo: true,
+			worktreeBranch: 'feat/x',
+			parentSessionId: 'parent',
+			aiTabs: [createMockAITab({ id: 'tab-1' })],
+			activeTabId: 'tab-1',
+			unifiedTabOrder: [{ type: 'ai', id: 'tab-1' }],
+		});
+		const commands = [
+			...buildNavigationCommands({
+				activeSession: session,
+				activeSessionId: 's1',
+				setQuickActionOpen: close,
+				setLeftSidebarOpen: vi.fn(),
+				setRightPanelOpen: vi.fn(),
+				addNewSession: vi.fn(),
+				deleteSession: vi.fn(),
+				getOpenInLabel: () => 'Open in Finder',
+				platform: 'darwin',
+				shortcuts: {},
+			}),
+			...buildSessionManagementCommands({
+				activeSession: session,
+				activeSessionId: 's1',
+				sessions: [session],
+				setSessions,
+				setQuickActionOpen: close,
+				setRenameInstanceModalOpen: vi.fn(),
+				setRenameInstanceValue: vi.fn(),
+				deleteSession: vi.fn(),
+				openClearBookmarksConfirm: vi.fn(),
+			}),
+			...buildNewTabCommands({
+				activeSession: session,
+				onNewTab: vi.fn(),
+				setQuickActionOpen: close,
+			}),
+			...buildTabCommands({
+				activeSession: session,
+				isAiMode: true,
+				activeTabInfo: {
+					isTerminalMode: false,
+					hasActiveTab: true,
+					activeUnifiedIndex: 0,
+					unifiedTabCount: 1,
+					activeTabType: 'ai',
+				},
+				enterToSendAI: true,
+				onRenameTab: vi.fn(),
+				setQuickActionOpen: close,
+				shortcuts: {},
+				toggleInputMode: vi.fn(),
+			}),
+			...buildGitWorktreeCommands({
+				activeSession: session,
+				sessions: [createMockSession({ id: 'parent', name: 'Parent' }), session],
+				gitActions: {
+					isGitRepo: true,
+					branch: 'feat/x',
+					ahead: 0,
+					behind: 0,
+					canCreatePR: true,
+					canConfigureWorktrees: true,
+					changes: { fileCount: 1, additions: 2, deletions: 1, modified: 1 },
+					viewLog: vi.fn(),
+					viewDiff: vi.fn(),
+					pull: vi.fn(),
+					push: vi.fn(),
+					switchBranch: vi.fn(),
+					createPR: vi.fn(),
+					configureWorktrees: vi.fn(),
+				} as any,
+				setQuickActionOpen: close,
+				onQuickCreateWorktree: vi.fn(),
+				onOpenCreatePR: vi.fn(),
+				onRefreshGitFileState: vi.fn(),
+				shortcuts: {},
+				gitService: { getRemoteBrowserUrl: vi.fn().mockResolvedValue(null) },
+				notifyToast: vi.fn(),
+				openUrl: vi.fn(),
+				logger: { error: vi.fn() },
+			}),
+		];
+		return commands.map(({ id, label, subtext, shortcut }) => ({ id, label, subtext, shortcut }));
+	}
+
+	it('offers local, SSH, and hosted agents the same commands', () => {
+		const [local, ssh, hosted] = AGENT_MODES.map(paletteFor);
+		expect(local.map((c) => c.id)).toContain('openWorkingDirectory');
+		expect(ssh).toEqual(local);
+		expect(hosted).toEqual(local);
+	});
+
+	it.each(AGENT_MODES)(
+		'%s: Open Working Directory opens the folder, or shows a remote one in the Files panel',
+		(mode) => {
+			const session = createModeSession(mode, { id: 's1', fullPath: '/work/atlas' });
+			const action = buildNavigationCommands({
+				activeSession: session,
+				activeSessionId: 's1',
+				setQuickActionOpen: close,
+				setLeftSidebarOpen: vi.fn(),
+				setRightPanelOpen: vi.fn(),
+				addNewSession: vi.fn(),
+				deleteSession: vi.fn(),
+				getOpenInLabel: () => 'Open in Finder',
+				platform: 'darwin',
+				shortcuts: {},
+			}).find((c) => c.id === 'openWorkingDirectory')!;
+			action.action();
+			expect(openFolderInFileManager).toHaveBeenCalledWith(
+				{ path: '/work/atlas', sshRemoteId: mode === 'local' ? undefined : 'r1' },
+				{ sessionId: 's1' }
+			);
+			expect(close).toHaveBeenCalledWith(false);
+		}
+	);
+
+	it('offers Open Working Directory for an SSH agent before its first spawn', () => {
+		const pending = createMockSession({
+			id: 's1',
+			sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' },
+		} as any);
+		const ids = buildNavigationCommands({
+			activeSession: pending,
+			activeSessionId: 's1',
+			setQuickActionOpen: close,
+			setLeftSidebarOpen: vi.fn(),
+			setRightPanelOpen: vi.fn(),
+			addNewSession: vi.fn(),
+			deleteSession: vi.fn(),
+			getOpenInLabel: () => 'Open',
+			platform: 'darwin',
+			shortcuts: {},
+		}).map((a) => a.id);
+		expect(ids).toContain('openWorkingDirectory');
 	});
 });

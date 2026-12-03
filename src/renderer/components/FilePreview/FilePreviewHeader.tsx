@@ -34,6 +34,8 @@ import { formatTokenCount } from '../../utils/tokenCounter';
 import { PreviewTierChip } from './PreviewTierChip';
 import { FilePreviewActionsSheet } from './FilePreviewActionsSheet';
 import type { FilePreviewHeaderAction, FilePreviewHeaderStat } from './FilePreviewActionsSheet';
+import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
+import { openFileInDefaultApp, revealInFileManager } from '../../services/fileActions';
 
 interface FilePreviewHeaderProps {
 	file: { name: string; content: string; path: string };
@@ -99,6 +101,9 @@ interface FilePreviewHeaderProps {
 	/** Open the delete confirmation for this file. Omitted when the preview is
 	 *  not backed by a deletable on-disk file. */
 	onDelete?: () => void;
+	/** Bring back the path + stats rows after scrolling hid them. Fired by a
+	 *  click on the header row (outside its buttons) while they are hidden. */
+	onRevealDetails?: () => void;
 }
 
 export const FilePreviewHeader = React.memo(function FilePreviewHeader({
@@ -152,6 +157,7 @@ export const FilePreviewHeader = React.memo(function FilePreviewHeader({
 	setWordWrap,
 	toolbarVisibility,
 	onDelete,
+	onRevealDetails,
 }: FilePreviewHeaderProps) {
 	const [showBackPopup, setShowBackPopup] = useState(false);
 	const [showForwardPopup, setShowForwardPopup] = useState(false);
@@ -173,11 +179,8 @@ export const FilePreviewHeader = React.memo(function FilePreviewHeader({
 		};
 	}, []);
 
-	const formatShortcut = (shortcutId: string): string => {
-		const shortcut = shortcuts[shortcutId];
-		if (!shortcut) return '';
-		return formatShortcutKeys(shortcut.keys);
-	};
+	/** A bound shortcut's keys, drawn as caps by the overlay; none when unbound. */
+	const shortcutKeysFor = (shortcutId: string): string[] | undefined => shortcuts[shortcutId]?.keys;
 
 	// Phone: the toolbar holds up to fourteen buttons, each on a 44px tap-target
 	// floor, so at 390px it wrapped onto a second row and - with the path line and
@@ -229,6 +232,11 @@ export const FilePreviewHeader = React.memo(function FilePreviewHeader({
 	// and be missing from the other. Save is deliberately absent: it is a labelled
 	// primary control with a dirty state, and it stays inline on both.
 	const actions: FilePreviewHeaderAction[] = [];
+	// An Untitled tab (New File, not saved yet) has no path. Every action that
+	// hands the path to the OS has nothing to act on there: Reveal used to send
+	// an empty string to `shell:showItemInFolder`, which rejects it
+	// (MAESTRO-YS). Those actions come back once the file is saved.
+	const hasDiskPath = !!file.path;
 	// Word-wrap toggle - edit mode only. Switches between soft-wrap (default;
 	// long lines wrap at whitespace) and no-wrap (horizontal scroll).
 	if (toolbarVisibility.wordWrap && isEditableText && markdownEditMode) {
@@ -265,12 +273,12 @@ export const FilePreviewHeader = React.memo(function FilePreviewHeader({
 			testId: 'html-render-toggle',
 		});
 	}
-	// Open in Maestro Browser - HTML files only, not over SSH (file:// can't
-	// reach the remote host). Mirrors the file-tree right-click action so
-	// JS-heavy local HTML renders in the full webview instead of the sandboxed
-	// preview iframe. Sits next to the HTML render toggle since both are
-	// "view this in a browser" actions.
-	if (toolbarVisibility.openInBrowser && isHtml && !sshRemoteId && onOpenInBrowser) {
+	// Open in Maestro Browser - HTML files only. Mirrors the file-tree
+	// right-click action so JS-heavy HTML renders in the full webview instead of
+	// the sandboxed preview iframe; a remote file opens its fetched copy. Sits
+	// next to the HTML render toggle since both are "view this in a browser"
+	// actions.
+	if (toolbarVisibility.openInBrowser && isHtml && onOpenInBrowser) {
 		actions.push({
 			kind: 'button',
 			key: 'openInBrowser',
@@ -300,7 +308,7 @@ export const FilePreviewHeader = React.memo(function FilePreviewHeader({
 			label: markdownEditMode ? (isMarkdown ? 'Show preview' : 'View file') : 'Edit file',
 			onClick: () => setMarkdownEditMode(!markdownEditMode),
 			active: markdownEditMode,
-			shortcut: formatShortcut('toggleMarkdownMode'),
+			shortcut: shortcutKeysFor('toggleMarkdownMode'),
 			testId: 'edit-text-toggle',
 		});
 	}
@@ -312,7 +320,7 @@ export const FilePreviewHeader = React.memo(function FilePreviewHeader({
 			icon: Edit,
 			label: 'Edit image',
 			onClick: onEditImage,
-			shortcut: formatShortcut('toggleMarkdownMode'),
+			shortcut: shortcutKeysFor('toggleMarkdownMode'),
 			testId: 'edit-image-button',
 		});
 	}
@@ -323,7 +331,7 @@ export const FilePreviewHeader = React.memo(function FilePreviewHeader({
 			icon: Clipboard,
 			label: isImage ? 'Copy image to clipboard' : 'Copy content to clipboard',
 			onClick: () => copyContentToClipboard().catch(captureException),
-			shortcut: isImage ? formatShortcutKeys(['Meta', 'c']) : undefined,
+			shortcut: isImage ? ['Meta', 'c'] : undefined,
 		});
 	}
 	// Publish as Gist - gh CLI available, not editing, and the file is plain
@@ -355,34 +363,35 @@ export const FilePreviewHeader = React.memo(function FilePreviewHeader({
 		});
 	}
 	// "Open in Default App" hands the file to the HOST machine's OS opener via
-	// the shell bridge. In the web-desktop build the host is not the browser
-	// user's device, so hide it there (as we already do over SSH, where file://
-	// can't reach the remote host).
-	if (toolbarVisibility.openInDefault && !sshRemoteId && !isWebDesktop()) {
+	// the shell bridge; a remote file is fetched to this machine first. In the
+	// web-desktop build the host is not the browser user's device, so hide it
+	// there.
+	if (toolbarVisibility.openInDefault && hasDiskPath && !isWebDesktop()) {
 		actions.push({
 			kind: 'button',
 			key: 'openInDefault',
 			icon: ExternalLink,
 			label: 'Open in Default App',
 			onClick: () => {
-				window.maestro?.shell?.openPath(file.path);
+				void openFileInDefaultApp({ path: file.path, sshRemoteId });
 			},
 		});
 	}
-	// Reveal in Finder / Explorer / File Manager - local files only.
-	if (toolbarVisibility.revealInFolder && !sshRemoteId) {
+	// Reveal in Finder / Explorer / File Manager. A remote file reveals its
+	// fetched copy.
+	if (toolbarVisibility.revealInFolder && hasDiskPath) {
 		actions.push({
 			kind: 'button',
 			key: 'revealInFolder',
 			icon: FolderOpen,
 			label: getRevealLabel(window.maestro?.platform ?? ''),
 			onClick: () => {
-				window.maestro?.shell?.showItemInFolder(file.path);
+				void revealInFileManager({ path: file.path, sshRemoteId });
 			},
 			testId: 'reveal-in-folder-button',
 		});
 	}
-	if (toolbarVisibility.copyPath) {
+	if (toolbarVisibility.copyPath && hasDiskPath) {
 		actions.push({
 			kind: 'button',
 			key: 'copyPath',
@@ -393,7 +402,7 @@ export const FilePreviewHeader = React.memo(function FilePreviewHeader({
 	}
 	// Delete file - last in the row, and always behind a confirmation. Same flow
 	// as the command palette's "File: Delete" entry.
-	if (toolbarVisibility.delete && onDelete) {
+	if (toolbarVisibility.delete && hasDiskPath && onDelete) {
 		actions.push({
 			kind: 'button',
 			key: 'delete',
@@ -408,13 +417,26 @@ export const FilePreviewHeader = React.memo(function FilePreviewHeader({
 	const hasSheetContent = actions.length > 0 || !!directoryPath || stats.length > 0;
 	// Desktop only: on a phone these move into the sheet, which is the whole point.
 	const showStatsGroup = stats.length > 0 && showStatsBar && !phone;
+	// Scrolling hid the details; a click on the header row brings them back.
+	// Desktop only: on a phone the details live in the actions sheet.
+	const canRevealDetails = !showStatsBar && !phone && !!onRevealDetails;
+	const handleHeaderClick = (e: React.MouseEvent<HTMLDivElement>) => {
+		if (!canRevealDetails) return;
+		// A toolbar button (or anything interactive) keeps its own meaning.
+		if ((e.target as Element).closest('button, a, input, select, textarea, [role="button"]'))
+			return;
+		onRevealDetails?.();
+	};
 
 	return (
 		<div className="shrink-0" style={{ backgroundColor: theme.colors.bgSidebar }}>
 			{/* Main header row */}
 			<div
-				className={`border-b ${phone ? 'px-3 py-2' : 'px-6 py-3'}`}
+				className={`border-b ${phone ? 'px-3 py-2' : 'px-6 py-3'}${canRevealDetails ? ' cursor-pointer' : ''}`}
 				style={{ borderColor: theme.colors.border }}
+				onClick={canRevealDetails ? handleHeaderClick : undefined}
+				title={canRevealDetails ? 'Show file details' : undefined}
+				data-testid="file-preview-header-row"
 			>
 				<div className="flex items-center justify-between">
 					<div className="flex items-center gap-3 min-w-0">
@@ -435,7 +457,7 @@ export const FilePreviewHeader = React.memo(function FilePreviewHeader({
 								<HoverTooltip
 									theme={theme}
 									label={hasChanges ? 'Save changes' : 'No changes to save'}
-									shortcut={hasChanges ? formatShortcutKeys(['Meta', 's']) : undefined}
+									shortcut={hasChanges ? ['Meta', 's'] : undefined}
 								>
 									<button
 										onClick={onSave}
@@ -565,10 +587,9 @@ export const FilePreviewHeader = React.memo(function FilePreviewHeader({
 								{/* Back history popup */}
 								{showBackPopup && backHistory && backHistory.length > 0 && (
 									<div
-										className="absolute right-0 top-full py-1 rounded shadow-lg z-50 min-w-[200px] max-w-[300px] max-h-[300px] overflow-y-auto"
+										className="absolute right-0 top-full py-1 rounded z-50 min-w-[200px] max-w-[300px] max-h-[300px] overflow-y-auto"
 										style={{
-											backgroundColor: theme.colors.bgSidebar,
-											border: `1px solid ${theme.colors.border}`,
+											...elevatedSurfaceStyle(theme),
 										}}
 									>
 										{backHistory
@@ -622,10 +643,9 @@ export const FilePreviewHeader = React.memo(function FilePreviewHeader({
 								{/* Forward history popup */}
 								{showForwardPopup && forwardHistory && forwardHistory.length > 0 && (
 									<div
-										className="absolute right-0 top-full py-1 rounded shadow-lg z-50 min-w-[200px] max-w-[300px] max-h-[300px] overflow-y-auto"
+										className="absolute right-0 top-full py-1 rounded z-50 min-w-[200px] max-w-[300px] max-h-[300px] overflow-y-auto"
 										style={{
-											backgroundColor: theme.colors.bgSidebar,
-											border: `1px solid ${theme.colors.border}`,
+											...elevatedSurfaceStyle(theme),
 										}}
 									>
 										{forwardHistory.map((item, idx) => {

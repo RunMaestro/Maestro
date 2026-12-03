@@ -12,16 +12,40 @@
  *      onActivityUpdate listener.
  */
 
+/**
+ * Why a queued event was dropped without running. `stale`, `malformed`,
+ * `session-missing` and `subscription-missing` come from the restore at start
+ * (and `stale` from the runtime drain too). A cue.yaml reload drops with
+ * `subscription-missing` (the subscription was removed, renamed or switched
+ * off), `superseded` (a heartbeat whose timing changed fires on load instead
+ * of running its waiting tick) or `session-missing` (the agent is gone).
+ */
+export type CueQueueDropReason =
+	| 'stale'
+	| 'malformed'
+	| 'session-missing'
+	| 'subscription-missing'
+	| 'superseded';
+
 export type CueLogPayload =
 	| { type: 'engineStarted' }
 	| { type: 'engineStopped' }
+	| {
+			/** One phase of a graceful drain (`CueEngine.drain`); counts are in the message. */
+			type: 'engineDrain';
+			drainPhase: 'disarmed' | 'waiting' | 'stopping' | 'persisted' | 'finished' | 'forced';
+			count?: number;
+	  }
 	| { type: 'configReloaded'; sessionId: string }
 	| { type: 'configRemoved'; sessionId: string }
+	| { type: 'triggerHealthWarning'; sessionId: string; message: string }
 	| {
 			type: 'runStarted';
 			runId: string;
 			sessionId: string;
 			subscriptionName: string;
+			/** The pipeline the subscription belongs to (its name, as `cue_events.pipeline_id` stores it). */
+			pipelineId?: string;
 	  }
 	| {
 			type: 'runFinished';
@@ -29,19 +53,30 @@ export type CueLogPayload =
 			sessionId: string;
 			subscriptionName: string;
 			status: string;
+			pipelineId?: string;
 	  }
 	| {
 			type: 'runStopped';
 			runId: string;
 			sessionId: string;
 			subscriptionName: string;
+			/** The pipeline the subscription belongs to (its name, as `cue_events.pipeline_id` stores it). */
+			pipelineId?: string;
 	  }
 	| {
 			type: 'queueOverflow';
+			/** Absent on older activity payloads, which described oldest-entry eviction. */
+			outcome?: 'incoming-rejected' | 'oldest-evicted';
 			sessionId: string;
 			sessionName: string;
 			subscriptionName: string;
 			queuedAt: number;
+			/**
+			 * How many drops this report stands for. Absent means one. A burst is
+			 * reported as its first drop, then one summary per window carrying the
+			 * rest (see `createCueDropCoalescer`).
+			 */
+			droppedCount?: number;
 	  }
 	| { type: 'queueRestored'; sessionId: string; count: number }
 	| {
@@ -49,7 +84,7 @@ export type CueLogPayload =
 			/** Omitted for aggregate restore-path drops that span multiple sessions. */
 			sessionId?: string;
 			count: number;
-			reason: 'stale' | 'malformed' | 'session-missing';
+			reason: CueQueueDropReason;
 	  }
 	| {
 			type: 'fanInTimeout';
@@ -83,6 +118,31 @@ export type CueLogPayload =
 	| { type: 'rateLimitBackoff'; triggerName: string; backoffMs: number }
 	| { type: 'githubPollError'; triggerName: string }
 	| { type: 'heartbeatFailure'; consecutiveFailures: number }
+	| {
+			/**
+			 * A subscription reached its failure-alert threshold of consecutive
+			 * failed runs on one agent (`escalated: false`), or ten times that
+			 * (`escalated: true`). Emitted at most twice per streak; the host
+			 * turns each into a red toast. See `cue-failure-streak.ts`.
+			 */
+			type: 'subscriptionFailing';
+			sessionId: string;
+			sessionName: string;
+			subscriptionName: string;
+			consecutiveFailures: number;
+			threshold: number;
+			escalated: boolean;
+			lastError?: string;
+	  }
+	| {
+			/** A run succeeded after the subscription had been reported failing. */
+			type: 'subscriptionRecovered';
+			sessionId: string;
+			sessionName: string;
+			subscriptionName: string;
+			/** Length of the streak that just ended. */
+			consecutiveFailures: number;
+	  }
 	| { type: 'zombieProcess'; pid: number; runId: string }
 	| {
 			type: 'pathTraversalBlocked';

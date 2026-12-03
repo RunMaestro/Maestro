@@ -10,6 +10,8 @@ import { isWindows } from '../../shared/platformDetection';
 import { MAESTRO_FONT_STACK } from '../../shared/fontStack';
 import { ENCORE_FEATURE_DEFAULTS } from '../../shared/encoreFeatureDefaults';
 import { DEFAULT_CUE_HISTORY_RETENTION_DAYS } from '../../shared/cue/retention';
+import { DEFAULT_QUICK_CHAT_SETTINGS } from '../../shared/quickChat';
+import { DEFAULT_THROUGHPUT_GAUGE_SETTINGS } from '../../shared/throughputGauge';
 
 import type {
 	MaestroSettings,
@@ -76,6 +78,7 @@ export function resolveConfiguredShell(store: ShellSettingsReader): string {
 // ============================================================================
 
 export const SETTINGS_DEFAULTS: MaestroSettings = {
+	relayArchiveHours: 24,
 	activeThemeId: 'dracula',
 	shortcuts: {},
 	fontSize: 14,
@@ -90,6 +93,9 @@ export const SETTINGS_DEFAULTS: MaestroSettings = {
 	filePreviewFontSize: 0,
 	fileEditorFontSize: 0,
 	documentGraphFontSize: 0,
+	// Per-level H1-H6 overrides. Sparse; empty means every heading keeps its
+	// stylesheet's look. See HeadingTypography in shared/typography.ts.
+	headingTypography: {},
 	fontZoom: 1,
 	// The user's own saved fonts and sizes, so the Factory Reset presets are
 	// safe to try. Null until they save one. See shared/typographySnapshot.ts.
@@ -100,6 +106,7 @@ export const SETTINGS_DEFAULTS: MaestroSettings = {
 	agentPowersPromptSeen: false,
 	hasPriorInstallation: false,
 	customFonts: [],
+	mediaModelDirectory: '',
 	mediaPlaybackRate: 1,
 	mediaPlayerFloatRect: null,
 	mediaPlayerQueue: null,
@@ -116,6 +123,8 @@ export const SETTINGS_DEFAULTS: MaestroSettings = {
 	defaultSshRemoteId: null,
 	sshRemoteIgnorePatterns: ['.git', '.*cache*'],
 	sshRemoteHonorGitignore: false,
+	federationAutoMove: false,
+	federationHostedAgents: false,
 	installationId: null,
 	wakatimeEnabled: false,
 	wakatimeApiKey: '',
@@ -127,7 +136,10 @@ export const SETTINGS_DEFAULTS: MaestroSettings = {
 	concertoStageFloating: false,
 	concertoStagePosition: null,
 	spellCheck: false,
+	userJourneyEnabled: true,
 	usageRefreshIntervals: {},
+	pianolaAutoWatchNewAgents: false,
+	pianolaAutoFixEnabled: false,
 	annotatorPenColor: '#9146FF',
 	annotatorPenSize: 10,
 	annotatorThinning: 0.5,
@@ -140,16 +152,29 @@ export const SETTINGS_DEFAULTS: MaestroSettings = {
 	annotatorTextFont: 'sans-serif',
 	annotatorTextBgColor: '',
 	globalShowHotkey: [],
+	// Quick Chat: the floating window's hotkey (Opt+Space), agent, and modes
+	quickChatSettings: {
+		...DEFAULT_QUICK_CHAT_SETTINGS,
+		hotkey: [...DEFAULT_QUICK_CHAT_SETTINGS.hotkey],
+	},
+	// Throughput Gauge: scope, metric, layout, style, and rate window
+	throughputGaugeSettings: { ...DEFAULT_THROUGHPUT_GAUGE_SETTINGS },
 	// Utility agent for auxiliary tasks (tab naming, context grooming); null = use session agent
 	utilityAgentId: null,
 	utilityModelId: null,
+	// Primary Agent (#2050): null until the user picks one (or the seed migration does)
+	primaryAgentId: null,
 	// Coworking: agent ids allowed to use browser interaction tools (empty = all off)
 	coworkingBrowserInteraction: [],
 	// Coworking: per-agent browser-interaction per-call confirm policy (off|dangerous|all; default dangerous)
 	coworkingBrowserInteractionConfirm: {},
+	coworkingBrowserTypingWithoutConfirmation: [],
 	// Coworking: opt-in background webview host for cross-session browser access + LRU cap
 	coworkingBackgroundBrowsers: false,
 	coworkingBackgroundBrowsersLimit: 2,
+	// Dataview: DataviewJS is off until switched on, and no vault root is trusted
+	dataviewJsEnabled: false,
+	dataviewJsTrustedRoots: [],
 	// Auto-resume agents that paused on a token/API/credit limit
 	autoResumeOnLimit: true,
 	autoResumeCheckIntervalHours: 2,

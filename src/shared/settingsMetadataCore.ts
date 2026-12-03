@@ -8,6 +8,7 @@
 
 import path from 'path';
 import { isWindows } from './platformDetection';
+import { MAX_ENTRIES_PER_SESSION } from './history';
 import type { SettingMetadata } from './settingsMetadata';
 
 function getDefaultShell(): string {
@@ -41,9 +42,19 @@ export const CORE_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 		default: null,
 		category: 'advanced',
 	},
+	// --- Primary Agent (#2050) ---
+	// The default receiver of the user's input. Grants nothing: peer access to
+	// the primary agent stays explicit. See src/shared/primaryAgent.ts.
+	primaryAgentId: {
+		description:
+			'Id of the Primary Agent: the agent that features such as Quick Chat use when you name no agent. Each feature can still override it. It grants no peer access. When null, no Primary Agent is set. `settings set primaryAgentId` also accepts an agent name or a partial id.',
+		type: 'string',
+		default: null,
+		category: 'advanced',
+	},
 	allowConcurrentSend: {
 		description:
-			'Allow `maestro-cli send --live --force` to dispatch prompts to an agent whose active tab is already busy. Enables concurrent writes to a single agent; off by default because it can interleave responses.',
+			'Allow `maestro-cli dispatch --force` to write into a tab that is itself mid-turn. Off by default because two answers interleave in one conversation. An idle tab of a busy agent needs no setting: it runs its own turn in parallel.',
 		type: 'boolean',
 		default: false,
 		category: 'advanced',
@@ -90,6 +101,14 @@ export const CORE_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 		category: 'shell',
 	},
 
+	mediaModelDirectory: {
+		description:
+			'Absolute directory containing local multilingual Whisper ggml-<model>.bin files for host media tools. Takes precedence over MAESTRO_MEDIA_MODEL_DIR; empty uses that environment fallback. Changes apply without restart.',
+		type: 'string',
+		default: '',
+		category: 'integrations',
+	},
+
 	// --- Logging ---
 	logLevel: {
 		description: 'Minimum log level for the system log viewer. Values: debug, info, warn, error.',
@@ -98,9 +117,10 @@ export const CORE_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 		category: 'logging',
 	},
 	maxLogBuffer: {
-		description: 'Maximum number of log entries kept in memory for the log viewer.',
+		description:
+			'Maximum number of entries kept per agent in History, and in memory for the system log viewer. Values: 1000, 5000, 10000, 25000, 50000.',
 		type: 'number',
-		default: 5000,
+		default: MAX_ENTRIES_PER_SESSION,
 		category: 'logging',
 	},
 	maxOutputLines: {

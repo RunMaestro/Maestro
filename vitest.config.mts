@@ -29,10 +29,64 @@ const jsdomOnlyTs = [
 	// The web-desktop electron shim constructs a BridgeClient and reads
 	// `window`/`document` at module load, so its suites need a DOM.
 	'src/__tests__/web-desktop/**/*.{test,spec}.ts',
-	// The agent-flow overlay panel is a standalone HTML document evaluated into
-	// jsdom by its test (the plugin's sandbox test next to it stays on node).
-	'src/__tests__/plugins/agent-flow-panel.test.ts',
 ];
+
+// Variables that tell git WHERE the repository is. Git exports them to hooks and
+// to `rebase --exec`, so a suite launched from either inherits them, and a test
+// that runs `git init` / `git commit` in a temp directory then operates on the
+// host repository instead (see the note in .husky/pre-push for what that cost).
+// Dropped here, in the main process before any worker is forked, so no launch
+// path can hand them to a test. Mirrors `git rev-parse --local-env-vars`.
+const GIT_REPOSITORY_ENV_VARS = [
+	'GIT_DIR',
+	'GIT_WORK_TREE',
+	'GIT_INDEX_FILE',
+	'GIT_COMMON_DIR',
+	'GIT_OBJECT_DIRECTORY',
+	'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+	'GIT_NAMESPACE',
+	'GIT_PREFIX',
+	'GIT_CONFIG',
+	'GIT_CONFIG_PARAMETERS',
+	'GIT_CONFIG_COUNT',
+	'GIT_GRAFT_FILE',
+	'GIT_SHALLOW_FILE',
+	'GIT_IMPLICIT_WORK_TREE',
+	'GIT_REPLACE_REF_BASE',
+	'GIT_NO_REPLACE_OBJECTS',
+	'GIT_INTERNAL_SUPER_PREFIX',
+];
+// Variables a host Maestro hands the agent it spawned. A suite run from inside
+// that agent's shell (a pre-push hook, an agent running the tests) inherits
+// them, and code under test that reads them then behaves as if it were the
+// host's spawn: `MAESTRO_CLAUDE_BIN` made a turn look like it ran under
+// maestro-p and broke run-agent-turn's API-fallback case. The caller identity
+// (`MAESTRO_CALLER_*`) made `ask` attach the agent's own caller fields and broke
+// peer-targets' "no local caller fields" case; `MAESTRO_USER_DATA` would point a
+// suite at the user's live data directory.
+const HOST_AGENT_ENV_VARS = [
+	'MAESTRO_CLAUDE_BIN',
+	'MAESTRO_CALLER_AGENT_ID',
+	'MAESTRO_CALLER_TAB_ID',
+	'MAESTRO_CALLER_AUTORUN_ID',
+	'MAESTRO_CALLER_RUN_PROOF_FILE',
+	'MAESTRO_CONSULT_CHAIN',
+	'MAESTRO_CONSULT_DEPTH',
+	'MAESTRO_QUERY_SOURCE',
+	'MAESTRO_USER_DATA',
+];
+for (const name of [...GIT_REPOSITORY_ENV_VARS, ...HOST_AGENT_ENV_VARS]) {
+	delete process.env[name];
+}
+
+// Knobs maestro-p exports to the claude it drives, so they reach any shell an
+// agent on a TUI turn runs - including a pre-push hook. Spawn builders copy
+// process.env into the env they build, so an inherited value makes every
+// "does not opt in" assertion fail on a machine where nothing is wrong.
+const MAESTRO_P_ENV_VARS = ['MAESTRO_P_ACCEPT_WORKSPACE_TRUST'];
+for (const name of MAESTRO_P_ENV_VARS) {
+	delete process.env[name];
+}
 
 export default defineConfig({
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -56,7 +110,7 @@ export default defineConfig({
 				test: {
 					name: 'jsdom',
 					environment: 'jsdom',
-					setupFiles: ['./src/__tests__/setup.ts'],
+					setupFiles: ['./src/__tests__/setup.ts', './src/__tests__/setup-folder-trust.ts'],
 					// NOTE: stays on the forks pool. threads is ~19% faster here but
 					// intermittently SEGFAULTS the run (native addons loaded from
 					// multiple worker threads in one process are not context-aware).
@@ -69,6 +123,7 @@ export default defineConfig({
 				test: {
 					name: 'node',
 					environment: 'node',
+					setupFiles: ['./src/__tests__/setup-folder-trust.ts'],
 					// include matches .ts only, so .tsx files can never land here.
 					include: ['src/**/*.{test,spec}.ts'],
 					exclude: [...sharedExclude, ...jsdomOnlyTs],

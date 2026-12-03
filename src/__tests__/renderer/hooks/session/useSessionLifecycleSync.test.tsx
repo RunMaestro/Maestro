@@ -1,3 +1,7 @@
+import { resumeDeferredProviderTranslations } from '../../../../renderer/services/providerTranslation';
+vi.mock('../../../../renderer/services/providerTranslation', () => ({
+	resumeDeferredProviderTranslations: vi.fn(),
+}));
 /**
  * Tests for useSessionLifecycleSync.
  *
@@ -14,11 +18,30 @@ import { renderHook, waitFor } from '@testing-library/react';
 import { useSessionStore } from '../../../../renderer/stores/sessionStore';
 import { useSessionLifecycleSync } from '../../../../renderer/hooks/session/useSessionLifecycleSync';
 import type { Session } from '../../../../renderer/types';
-import { createMockSession, resetStore } from '../../../helpers';
+import { createMockSession, createMockAITab, resetStore } from '../../../helpers';
 
-type Payload = { added?: Session[]; removedIds?: string[] };
+import { releaseConnectionHeldQueueItems } from '../../../../renderer/utils/executionQueue';
+
+type Payload = {
+	added?: Session[];
+	removedIds?: string[];
+	updated?: Session[];
+	baselines?: Session[];
+};
 
 describe('useSessionLifecycleSync', () => {
+	it('resumes only after persisted sessions have loaded', async () => {
+		useSessionStore.setState({ initialLoadComplete: false });
+		vi.mocked(resumeDeferredProviderTranslations).mockClear();
+		renderHook(() => useSessionLifecycleSync(restoreSession));
+		expect(resumeDeferredProviderTranslations).not.toHaveBeenCalled();
+		useSessionStore.setState({ initialLoadComplete: true });
+		await waitFor(() =>
+			expect(resumeDeferredProviderTranslations).toHaveBeenCalledWith(
+				useSessionStore.getState().sessions
+			)
+		);
+	});
 	let handler: ((payload: Payload) => void) | null;
 	let unsubscribe: ReturnType<typeof vi.fn>;
 	let setActiveSessionId: ReturnType<typeof vi.fn>;
@@ -44,6 +67,44 @@ describe('useSessionLifecycleSync', () => {
 				setActiveSessionId,
 			},
 		};
+	});
+
+	it('removes consumed work after reconnect without losing new unsent work or client state', async () => {
+		const item = {
+			id: 'consumed',
+			type: 'message' as const,
+			text: 'Ja bitte',
+			timestamp: 1,
+			tabId: 'one',
+			waitingForConnection: true,
+		};
+		const baseline = createMockSession({
+			id: 'shared',
+			executionQueue: [item],
+			aiTabs: [createMockAITab({ id: 'one' })],
+		});
+		const unsent = { ...item, id: 'unsent', text: 'new work', waitingForConnection: true };
+		const local = {
+			...baseline,
+			state: 'busy' as const,
+			activeTabId: 'one',
+			aiTabs: [{ ...baseline.aiTabs[0], inputValue: 'draft' }],
+			executionQueue: [...releaseConnectionHeldQueueItems([item]), unsent],
+		};
+		useSessionStore.setState({ sessions: [local], activeSessionId: 'shared' });
+		renderHook(() => useSessionLifecycleSync(restoreSession));
+		handler!({ updated: [{ ...baseline, executionQueue: [] }], baselines: [baseline] });
+		await waitFor(() =>
+			expect(useSessionStore.getState().sessions[0].executionQueue).toEqual([unsent])
+		);
+		const current = useSessionStore.getState().sessions[0];
+		expect(current.state).toBe('busy');
+		expect(current.aiTabs[0].inputValue).toBe('draft');
+		expect(current.activeTabId).toBe('one');
+		// A duplicate push must not remove the new ID or revive the consumed one.
+		handler!({ updated: [{ ...baseline, executionQueue: [] }], baselines: [baseline] });
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(useSessionStore.getState().sessions[0].executionQueue).toEqual([unsent]);
 	});
 
 	it('adds an agent another client created', async () => {
@@ -216,6 +277,36 @@ describe('useSessionLifecycleSync', () => {
 		expect(useSessionStore.getState().sessions.map((s) => s.id)).toEqual(['a']);
 	});
 
+	it('retires in-flight and queued lifecycle work without blocking post-recovery events', async () => {
+		let release!: () => void;
+		restoreSession.mockImplementationOnce(async (session: Session) => {
+			await new Promise<void>((resolve) => {
+				release = resolve;
+			});
+			return session;
+		});
+		const kept = createMockSession({ id: 'kept' });
+		useSessionStore.setState({ sessions: [kept], activeSessionId: 'kept' });
+		renderHook(() => useSessionLifecycleSync(restoreSession));
+		const inFlight = handler!({ added: [createMockSession({ id: 'deleted-during-outage' })] });
+		await waitFor(() => expect(release).toBeDefined());
+		const queued = handler!({ added: [createMockSession({ id: 'old-queued-addition' })] });
+		useSessionStore.setState((state) => ({
+			sessions: [kept],
+			sessionReconciliationGeneration: (state.sessionReconciliationGeneration ?? 0) + 1,
+		}));
+		try {
+			handler!({ added: [createMockSession({ id: 'new-peer' })] });
+			await waitFor(() =>
+				expect(useSessionStore.getState().sessions.map((s) => s.id)).toEqual(['kept', 'new-peer'])
+			);
+		} finally {
+			release();
+			await Promise.all([inFlight, queued]);
+		}
+		expect(useSessionStore.getState().sessions.map((s) => s.id)).toEqual(['kept', 'new-peer']);
+	});
+
 	it('keeps following its peers after one delta fails', async () => {
 		restoreSession.mockRejectedValueOnce(new Error('restore blew up'));
 		useSessionStore.setState({
@@ -241,5 +332,47 @@ describe('useSessionLifecycleSync', () => {
 	it('does nothing when the bridge predates the channel', () => {
 		(window as unknown as { maestro: unknown }).maestro = { sessions: {} };
 		expect(() => renderHook(() => useSessionLifecycleSync(restoreSession))).not.toThrow();
+	});
+	it('converges peer queue and tab updates without stealing focus, drafts or a live turn', async () => {
+		const baseline = createMockSession({
+			id: 'shared',
+			activeTabId: 'one',
+			executionQueue: [],
+			aiTabs: [createMockAITab({ id: 'one' })],
+		});
+		const local = {
+			...baseline,
+			activeTabId: 'mine',
+			state: 'busy' as const,
+			aiTabs: [{ ...baseline.aiTabs[0], inputValue: 'my unsent draft' }],
+		};
+		useSessionStore.setState({ sessions: [local], activeSessionId: 'shared' });
+		renderHook(() => useSessionLifecycleSync(restoreSession));
+		const item = {
+			id: 'from-peer',
+			type: 'message' as const,
+			text: 'accepted host work',
+			tabId: local.aiTabs[0].id,
+		};
+		handler!({
+			updated: [
+				{
+					...baseline,
+					activeTabId: 'peer',
+					executionQueue: [item],
+					aiTabs: [...baseline.aiTabs, { ...baseline.aiTabs[0], id: 'peer-tab' }],
+				},
+			],
+			baselines: [baseline],
+		});
+		await waitFor(() =>
+			expect(useSessionStore.getState().sessions[0].executionQueue).toEqual([item])
+		);
+		const current = useSessionStore.getState().sessions[0];
+		expect(current.activeTabId).toBe('mine');
+		expect(current.state).toBe('busy');
+		expect(current.aiTabs[0].inputValue).toBe('my unsent draft');
+		expect(current.aiTabs.map((tab) => tab.id)).toContain('peer-tab');
+		expect(useSessionStore.getState().activeSessionId).toBe('shared');
 	});
 });

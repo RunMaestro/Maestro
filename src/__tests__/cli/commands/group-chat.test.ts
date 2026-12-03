@@ -1,6 +1,6 @@
 /**
  * @file group-chat.test.ts
- * @description Tests for the group-chat CLI commands (start, send, status, list, stop)
+ * @description Tests for the group-chat CLI commands (start, send, steer, status, list, stop)
  */
 
 import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
@@ -23,12 +23,20 @@ import {
 	groupChatList,
 	groupChatSend,
 	groupChatStart,
+	groupChatSteer,
+	groupChatEdit,
 	groupChatStatus,
 	groupChatStop,
+	groupChatWorkflow,
+	formatWorkflowRun,
+	groupChatArchive,
+	groupChatUnread,
+	groupChatAdd,
 	resolveChatRef,
 } from '../../../cli/commands/group-chat';
 import { withMaestroClient } from '../../../cli/services/maestro-client';
 import type { RemoteGroupChatState } from '../../../shared/groupChatRemote';
+import { QUEUE_STEER_ROUND_TRIP_TIMEOUT_MS } from '../../../shared/chatSteering';
 
 function chat(id: string, topic: string, extra: Partial<RemoteGroupChatState> = {}) {
 	return {
@@ -166,6 +174,49 @@ describe('group-chat commands', () => {
 			expect(exitSpy).toHaveBeenCalledWith(1);
 		});
 
+		it('refuses --moderator grok with the storage text before the desktop is contacted', async () => {
+			const { sent } = mockBridge({
+				start_group_chat: { type: 'start_group_chat_result', success: true, chatId: 'never' },
+			});
+
+			await expect(
+				groupChatStart('R', { participant: ['rc'], moderator: 'grok', message: 'go' })
+			).rejects.toThrow('process.exit');
+
+			expect(errorSpy).toHaveBeenCalledWith(
+				'Error: Invalid moderator agent ID: grok. Agent does not support group chat moderation.'
+			);
+			expect(exitSpy).toHaveBeenCalledWith(1);
+			// The chat is created and its agents spawned only through the bridge.
+			expect(withMaestroClient).not.toHaveBeenCalled();
+			expect(sent).toEqual([]);
+		});
+
+		it('reports the --moderator grok refusal as JSON with success false', async () => {
+			mockBridge({});
+
+			await expect(
+				groupChatStart('R', { participant: ['rc'], moderator: 'grok', json: true })
+			).rejects.toThrow('process.exit');
+
+			expect(JSON.parse(logSpy.mock.calls[0][0])).toEqual({
+				success: false,
+				error: 'Invalid moderator agent ID: grok. Agent does not support group chat moderation.',
+			});
+			expect(exitSpy).toHaveBeenCalledWith(1);
+			expect(withMaestroClient).not.toHaveBeenCalled();
+		});
+
+		it('still starts a chat moderated by Codex', async () => {
+			const { sent } = mockBridge({
+				start_group_chat: { type: 'start_group_chat_result', success: true, chatId: 'chat-c' },
+			});
+
+			await groupChatStart('R', { participant: ['rc'], moderator: 'codex' });
+
+			expect(sent[0]).toMatchObject({ type: 'start_group_chat', moderatorAgentId: 'codex' });
+		});
+
 		it('surfaces a bridge validation error', async () => {
 			mockBridge({ start_group_chat: { type: 'error', message: 'At least 1 participant' } });
 
@@ -206,6 +257,191 @@ describe('group-chat commands', () => {
 		});
 	});
 
+	describe('steer', () => {
+		const chats = { type: 'group_chats_list', chats: [chat('abc123', 'Release')] };
+		const taken = {
+			type: 'steer_group_chat_result',
+			success: true,
+			chatId: 'abc123',
+			result: { outcome: 'delivered', verdict: 'delivered', targets: ['Alice'] },
+		};
+
+		it('steers new text into the resolved chat with the steer round-trip timeout', async () => {
+			const { sent, timeouts } = mockBridge({
+				get_group_chats: chats,
+				steer_group_chat: taken,
+			});
+
+			await groupChatSteer('release', 'also check the docs', {});
+
+			expect(sent[1]).toEqual({
+				type: 'steer_group_chat',
+				chatId: 'abc123',
+				message: 'also check the docs',
+			});
+			expect(timeouts[1]).toBe(QUEUE_STEER_ROUND_TRIP_TIMEOUT_MS);
+			expect(logSpy).toHaveBeenCalledWith('Steered into abc123: Alice');
+			expect(exitSpy).not.toHaveBeenCalled();
+		});
+
+		it('steers a queued item by id', async () => {
+			const { sent } = mockBridge({ get_group_chats: chats, steer_group_chat: taken });
+
+			await groupChatSteer('abc123', undefined, { item: 'item-1' });
+
+			expect(sent[1]).toEqual({ type: 'steer_group_chat', chatId: 'abc123', itemId: 'item-1' });
+		});
+
+		it('passes --read-only with new text', async () => {
+			const { sent } = mockBridge({ get_group_chats: chats, steer_group_chat: taken });
+
+			await groupChatSteer('abc123', 'look only', { readOnly: true });
+
+			expect(sent[1]).toEqual({
+				type: 'steer_group_chat',
+				chatId: 'abc123',
+				message: 'look only',
+				readOnly: true,
+			});
+		});
+
+		it('refuses --read-only with --item, before contacting the app', async () => {
+			await expect(
+				groupChatSteer('abc123', undefined, { item: 'item-1', readOnly: true })
+			).rejects.toThrow('process.exit');
+			expect(errorSpy).toHaveBeenCalledWith(
+				'Error: --read-only applies to new text; a queued item keeps its own setting'
+			);
+			expect(withMaestroClient).not.toHaveBeenCalled();
+		});
+
+		it('prints the result as JSON', async () => {
+			mockBridge({ get_group_chats: chats, steer_group_chat: taken });
+
+			await groupChatSteer('abc123', 'go', { json: true });
+
+			expect(JSON.parse(logSpy.mock.calls[0][0])).toEqual({
+				success: true,
+				chatId: 'abc123',
+				outcome: 'delivered',
+				verdict: 'delivered',
+				targets: ['Alice'],
+			});
+		});
+
+		it('reports a refusal with its detail and exits non-zero', async () => {
+			mockBridge({
+				get_group_chats: chats,
+				steer_group_chat: {
+					type: 'steer_group_chat_result',
+					success: false,
+					chatId: 'abc123',
+					result: {
+						outcome: 'not-steerable',
+						blockedReason: 'room-idle',
+						detail: 'Nothing is running in this room',
+					},
+				},
+			});
+
+			await expect(groupChatSteer('abc123', 'go', {})).rejects.toThrow('process.exit');
+			expect(errorSpy).toHaveBeenCalledWith(
+				'Error: not-steerable: Nothing is running in this room'
+			);
+			expect(exitSpy).toHaveBeenCalledWith(1);
+		});
+
+		it('surfaces a bridge validation error', async () => {
+			mockBridge({
+				get_group_chats: chats,
+				steer_group_chat: { type: 'error', message: 'Missing chatId' },
+			});
+
+			await expect(groupChatSteer('abc123', 'go', {})).rejects.toThrow('process.exit');
+			expect(errorSpy).toHaveBeenCalledWith('Error: Missing chatId');
+		});
+
+		it('requires exactly one of a message and --item, before contacting the app', async () => {
+			await expect(groupChatSteer('abc123', undefined, {})).rejects.toThrow('process.exit');
+			await expect(groupChatSteer('abc123', '   ', {})).rejects.toThrow('process.exit');
+			await expect(groupChatSteer('abc123', 'go', { item: 'item-1' })).rejects.toThrow(
+				'process.exit'
+			);
+			expect(withMaestroClient).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('edit', () => {
+		const chats = { type: 'group_chats_list', chats: [chat('abc123', 'Release')] };
+		const reply = (outcome: string) => ({
+			type: 'edit_group_chat_queued_item_result',
+			success: outcome === 'saved',
+			chatId: 'abc123',
+			itemId: 'item-1',
+			outcome,
+		});
+
+		it('replaces the text of a queued message in the resolved chat', async () => {
+			const { sent } = mockBridge({
+				get_group_chats: chats,
+				edit_group_chat_queued_item: reply('saved'),
+			});
+
+			await groupChatEdit('release', 'new text', { item: 'item-1' });
+
+			expect(sent[1]).toEqual({
+				type: 'edit_group_chat_queued_item',
+				chatId: 'abc123',
+				itemId: 'item-1',
+				message: 'new text',
+			});
+			expect(logSpy).toHaveBeenCalledWith('Edited queued message item-1 in abc123');
+			expect(exitSpy).not.toHaveBeenCalled();
+		});
+
+		it('reports a refusal in words and exits non-zero', async () => {
+			mockBridge({
+				get_group_chats: chats,
+				edit_group_chat_queued_item: reply('sending'),
+			});
+
+			await expect(groupChatEdit('abc123', 'x', { item: 'item-1', json: true })).rejects.toThrow(
+				'process.exit'
+			);
+			expect(JSON.parse(logSpy.mock.calls[0][0])).toMatchObject({
+				success: false,
+				outcome: 'sending',
+				error: expect.stringMatching(/on its way/),
+			});
+		});
+
+		it("prints a host's refusal reason instead of a missing answer", async () => {
+			mockBridge({
+				get_group_chats: chats,
+				edit_group_chat_queued_item: {
+					type: 'edit_group_chat_queued_item_result',
+					success: false,
+					error: 'This host cannot edit a queued group chat message',
+				},
+			});
+
+			await expect(groupChatEdit('abc123', 'x', { item: 'item-1' })).rejects.toThrow(
+				'process.exit'
+			);
+			expect(errorSpy).toHaveBeenCalledWith(
+				'Error: This host cannot edit a queued group chat message'
+			);
+		});
+
+		it('needs --item and the new text before contacting the app', async () => {
+			await expect(groupChatEdit('abc123', 'x', {})).rejects.toThrow('process.exit');
+			await expect(groupChatEdit('abc123', undefined, { item: 'item-1' })).rejects.toThrow(
+				'process.exit'
+			);
+			expect(withMaestroClient).not.toHaveBeenCalled();
+		});
+	});
+
 	describe('status', () => {
 		it('prints the state and only the last --tail messages', async () => {
 			const messages = [1, 2, 3].map((n) => ({
@@ -231,6 +467,44 @@ describe('group-chat commands', () => {
 			expect(out.chat.messages.map((m: { content: string }) => m.content)).toEqual(['msg 3']);
 		});
 
+		it('lists the queue with each item id and its flags', async () => {
+			mockBridge({
+				get_group_chats: { type: 'group_chats_list', chats: [chat('abc123', 'Release')] },
+				get_group_chat_state: {
+					type: 'group_chat_state',
+					state: chat('abc123', 'Release', {
+						state: 'moderator-thinking',
+						queue: [
+							{ id: 'q1', text: 'first\n  message', timestamp: 1 },
+							{ id: 'q2', text: 'second', timestamp: 2, failed: true, hasImages: true },
+						],
+						queuePaused: true,
+					}),
+				},
+			});
+
+			await groupChatStatus('abc123', {});
+
+			const lines = logSpy.mock.calls.map((c) => c[0]);
+			expect(lines).toContain('  Queued: 2 (paused)');
+			expect(lines).toContain('    q1  first message');
+			expect(lines).toContain('    q2  second  [failed, images]');
+		});
+
+		it('prints no queue section for an empty queue', async () => {
+			mockBridge({
+				get_group_chats: { type: 'group_chats_list', chats: [chat('abc123', 'Release')] },
+				get_group_chat_state: {
+					type: 'group_chat_state',
+					state: chat('abc123', 'Release', { queue: [], queuePaused: false }),
+				},
+			});
+
+			await groupChatStatus('abc123', {});
+
+			expect(logSpy.mock.calls.some((c) => String(c[0]).includes('Queued'))).toBe(false);
+		});
+
 		it('rejects a non-numeric --tail', async () => {
 			await expect(groupChatStatus('abc', { tail: 'x' })).rejects.toThrow('process.exit');
 		});
@@ -253,6 +527,19 @@ describe('group-chat commands', () => {
 			await groupChatList({ json: true, all: true });
 			expect(JSON.parse(logSpy.mock.calls[1][0]).chats).toHaveLength(2);
 		});
+
+		it('tags an unread chat in the text listing', async () => {
+			mockBridge({
+				get_group_chats: {
+					type: 'group_chats_list',
+					chats: [chat('a', 'Live', { unread: true }), chat('b', 'Quiet')],
+				},
+			});
+
+			await groupChatList({});
+			expect(logSpy.mock.calls[0][0]).toContain('[unread]');
+			expect(logSpy.mock.calls[1][0]).not.toContain('[unread]');
+		});
 	});
 
 	describe('stop', () => {
@@ -266,6 +553,248 @@ describe('group-chat commands', () => {
 
 			expect(sent[1]).toEqual({ type: 'stop_group_chat', chatId: 'abc123' });
 			expect(logSpy).toHaveBeenCalledWith('Stopped group chat abc123');
+		});
+	});
+
+	describe('workflow', () => {
+		const run = {
+			plan: {
+				runId: 'run-1',
+				title: 'Ship it',
+				createdAt: 1,
+				stages: [
+					{ id: 'a', name: 'Review', agents: ['Alice'], mode: 'serial', instruction: 'Review' },
+					{
+						id: 'b',
+						name: 'Publish',
+						agents: [],
+						mode: 'serial',
+						instruction: 'Publish',
+						autoRun: { participantName: 'Bot' },
+					},
+				],
+			},
+			status: 'running',
+			currentStageIndex: 0,
+			stageStatuses: { a: 'running', b: 'pending' },
+			handoffs: [],
+		} as const;
+
+		it('shows the run of the resolved chat', async () => {
+			const { sent } = mockBridge({
+				get_group_chats: { type: 'group_chats_list', chats: [chat('abc123', 'Release')] },
+				group_chat_workflow: { type: 'group_chat_workflow_result', success: true, run },
+			});
+
+			await groupChatWorkflow('Release', {});
+
+			expect(sent[1]).toEqual({ type: 'group_chat_workflow', chatId: 'abc123', action: 'show' });
+			expect(logSpy).toHaveBeenCalledWith(formatWorkflowRun(run as never));
+		});
+
+		it('approves with --approve and prints JSON', async () => {
+			const { sent } = mockBridge({
+				get_group_chats: { type: 'group_chats_list', chats: [chat('abc123', 'Release')] },
+				group_chat_workflow: { type: 'group_chat_workflow_result', success: true, run },
+			});
+
+			await groupChatWorkflow('abc123', { approve: true, json: true });
+
+			expect(sent[1]).toMatchObject({ action: 'approve' });
+			expect(JSON.parse(logSpy.mock.calls[0][0])).toMatchObject({
+				success: true,
+				action: 'approve',
+				run: { status: 'running' },
+			});
+		});
+
+		it('exits non-zero on a refusal', async () => {
+			mockBridge({
+				get_group_chats: { type: 'group_chats_list', chats: [chat('abc123', 'Release')] },
+				group_chat_workflow: {
+					type: 'group_chat_workflow_result',
+					success: false,
+					error: 'This chat has no workflow running or waiting for approval.',
+					run: null,
+				},
+			});
+
+			await expect(groupChatWorkflow('Release', { cancel: true })).rejects.toThrow('process.exit');
+			expect(errorSpy).toHaveBeenCalledWith(
+				'Error: This chat has no workflow running or waiting for approval.'
+			);
+		});
+
+		it('refuses --approve with --cancel', async () => {
+			await expect(groupChatWorkflow('Release', { approve: true, cancel: true })).rejects.toThrow(
+				'process.exit'
+			);
+			expect(withMaestroClient).not.toHaveBeenCalled();
+		});
+
+		it('formats each stage with its status and assignees', () => {
+			expect(formatWorkflowRun(run as never)).toBe(
+				[
+					'Ship it (running)',
+					'Stage 1 of 2: Review',
+					'  1. [running] Review (@Alice)',
+					'  2. [pending] Publish (Auto Run @Bot)',
+				].join('\n')
+			);
+			expect(formatWorkflowRun(null)).toBe('No workflow run.');
+		});
+	});
+
+	describe('archive', () => {
+		it('archives the resolved chat', async () => {
+			const { sent } = mockBridge({
+				get_group_chats: { type: 'group_chats_list', chats: [chat('abc123', 'Release')] },
+				archive_group_chat: { type: 'archive_group_chat_result', success: true },
+			});
+
+			await groupChatArchive('Release', {});
+
+			expect(sent[1]).toEqual({ type: 'archive_group_chat', chatId: 'abc123', archived: true });
+			expect(logSpy).toHaveBeenCalledWith('Archived group chat abc123');
+		});
+
+		it('restores an archived chat by ID with --restore', async () => {
+			const { sent } = mockBridge({
+				get_group_chats: {
+					type: 'group_chats_list',
+					chats: [chat('abc123', 'Release', { archived: true })],
+				},
+				archive_group_chat: { type: 'archive_group_chat_result', success: true },
+			});
+
+			await groupChatArchive('abc123', { restore: true, json: true });
+
+			expect(sent[1]).toEqual({ type: 'archive_group_chat', chatId: 'abc123', archived: false });
+			expect(JSON.parse(logSpy.mock.calls[0][0])).toEqual({
+				success: true,
+				chatId: 'abc123',
+				archived: false,
+			});
+		});
+
+		it('exits 1 when the app could not archive the chat', async () => {
+			mockBridge({
+				get_group_chats: { type: 'group_chats_list', chats: [chat('abc123', 'Release')] },
+				archive_group_chat: { type: 'archive_group_chat_result', success: false },
+			});
+
+			await expect(groupChatArchive('Release', {})).rejects.toThrow('process.exit');
+			expect(errorSpy).toHaveBeenCalledWith('Error: Failed to archive group chat');
+			expect(exitSpy).toHaveBeenCalledWith(1);
+		});
+	});
+
+	describe('unread / read', () => {
+		it('marks the resolved chat unread', async () => {
+			const { sent } = mockBridge({
+				get_group_chats: { type: 'group_chats_list', chats: [chat('abc123', 'Release')] },
+				set_group_chat_unread: { type: 'set_group_chat_unread_result', success: true },
+			});
+
+			await groupChatUnread('Release', true, {});
+
+			expect(sent[1]).toEqual({ type: 'set_group_chat_unread', chatId: 'abc123', unread: true });
+			expect(logSpy).toHaveBeenCalledWith('Marked group chat abc123 as unread');
+		});
+
+		it('marks a chat read with JSON output', async () => {
+			const { sent } = mockBridge({
+				get_group_chats: { type: 'group_chats_list', chats: [chat('abc123', 'Release')] },
+				set_group_chat_unread: { type: 'set_group_chat_unread_result', success: true },
+			});
+
+			await groupChatUnread('abc', false, { json: true });
+
+			expect(sent[1]).toEqual({ type: 'set_group_chat_unread', chatId: 'abc123', unread: false });
+			expect(JSON.parse(logSpy.mock.calls[0][0])).toEqual({
+				success: true,
+				chatId: 'abc123',
+				unread: false,
+			});
+		});
+
+		it('exits 1 when the app could not find the chat', async () => {
+			mockBridge({
+				get_group_chats: { type: 'group_chats_list', chats: [chat('abc123', 'Release')] },
+				set_group_chat_unread: { type: 'set_group_chat_unread_result', success: false },
+			});
+
+			await expect(groupChatUnread('Release', true, {})).rejects.toThrow('process.exit');
+			expect(errorSpy).toHaveBeenCalledWith('Error: Failed to mark group chat unread');
+			expect(exitSpy).toHaveBeenCalledWith(1);
+		});
+	});
+
+	describe('add', () => {
+		it('resolves the agent and sends its full ID to the app', async () => {
+			const { sent } = mockBridge({
+				get_group_chats: { type: 'group_chats_list', chats: [chat('abc123', 'Release')] },
+				add_group_chat_participant: {
+					type: 'add_group_chat_participant_result',
+					success: true,
+					participantName: 'Isabelle',
+				},
+			});
+
+			await groupChatAdd('Release', 'isabelle', {});
+
+			expect(sent[1]).toEqual({
+				type: 'add_group_chat_participant',
+				chatId: 'abc123',
+				agentId: 'id-isabelle',
+			});
+			expect(logSpy).toHaveBeenCalledWith('Added Isabelle (id-isabelle) to group chat abc123');
+		});
+
+		it('reports an agent that is already a participant', async () => {
+			mockBridge({
+				get_group_chats: { type: 'group_chats_list', chats: [chat('abc123', 'Release')] },
+				add_group_chat_participant: {
+					type: 'add_group_chat_participant_result',
+					success: true,
+					participantName: 'Isabelle',
+					alreadyMember: true,
+				},
+			});
+
+			await groupChatAdd('abc123', 'isabelle', { json: true });
+
+			expect(JSON.parse(logSpy.mock.calls[0][0])).toEqual({
+				success: true,
+				chatId: 'abc123',
+				agentId: 'id-isabelle',
+				participantName: 'Isabelle',
+				alreadyMember: true,
+			});
+		});
+
+		it('exits 1 with the app error when the add is refused', async () => {
+			mockBridge({
+				get_group_chats: { type: 'group_chats_list', chats: [chat('abc123', 'Release')] },
+				add_group_chat_participant: {
+					type: 'add_group_chat_participant_result',
+					success: false,
+					error: 'Moderator must be active before adding participants',
+				},
+			});
+
+			await expect(groupChatAdd('Release', 'isabelle', {})).rejects.toThrow('process.exit');
+			expect(errorSpy).toHaveBeenCalledWith(
+				'Error: Moderator must be active before adding participants'
+			);
+		});
+
+		it('exits 1 before contacting the app when the agent is unknown', async () => {
+			const { sent } = mockBridge({});
+
+			await expect(groupChatAdd('Release', 'missing', {})).rejects.toThrow('process.exit');
+			expect(errorSpy).toHaveBeenCalledWith('Error: Agent not found: missing');
+			expect(sent).toEqual([]);
 		});
 	});
 });

@@ -10,8 +10,13 @@ import {
 	failCommand,
 	errorFrameMessage,
 	resolveAgentOrFail,
+	exitIfMaestroNotRunning,
 } from '../services/session-command';
 import { resolveCliPath } from '../utils/parse';
+import {
+	describePendingDelegations,
+	type AutoRunPendingDelegation,
+} from '../../shared/autoRunDelegation';
 
 interface AutoRunControlOptions {
 	json?: boolean;
@@ -92,6 +97,8 @@ interface AutoRunStatusState {
 	completedTasksAcrossAllDocs?: number;
 	errorPaused?: boolean;
 	errorMessage?: string;
+	/** Work the run handed to other agents and is waiting on before its next turn. */
+	pendingDelegations?: AutoRunPendingDelegation[];
 }
 
 /**
@@ -110,6 +117,7 @@ export async function autoRunStatus(
 			client.sendCommand({ type: 'get_auto_run_state', sessionId }, 'auto_run_state')
 		);
 	} catch (error) {
+		exitIfMaestroNotRunning(error, { json: options.json });
 		failCommand(error instanceof Error ? error.message : String(error), options.json);
 	}
 	const frameError = errorFrameMessage(reply);
@@ -133,6 +141,13 @@ export async function autoRunStatus(
 	const phase = state.isStopping ? 'stopping' : state.errorPaused ? 'paused on error' : 'running';
 	console.log(`Auto Run ${phase} on ${sessionId}: ${doc}${done}/${total} tasks done`);
 	if (state.errorPaused && state.errorMessage) console.log(`  Error: ${state.errorMessage}`);
+	const pending = state.pendingDelegations ?? [];
+	if (pending.length > 0) {
+		console.log(`  ${describePendingDelegations(pending)}`);
+		for (const d of pending) {
+			console.log(`    - ${d.targetName} (tab ${d.targetTabId}): ${d.subject}`);
+		}
+	}
 }
 
 /**

@@ -80,6 +80,7 @@ describe('DisplayTab section components', () => {
 		const setters = {
 			setShowStarredSessionsSection: vi.fn(),
 			setShowLeftPanelGroupMemberCount: vi.fn(),
+			setShowLeftPanelCollapsedInitials: vi.fn(),
 			setLeftPanelCollapsedPillsPerRow: vi.fn(),
 			setShowLeftPanelLocationPills: vi.fn(),
 			setShowLeftPanelGitIndicator: vi.fn(),
@@ -89,6 +90,7 @@ describe('DisplayTab section components', () => {
 			setShowFullGroupLabelInBookmarks: vi.fn(),
 			setShowWorktreePill: vi.fn(),
 			setShowWorktreeBranchName: vi.fn(),
+			setShowWorktreeProvider: vi.fn(),
 		};
 
 		render(
@@ -97,6 +99,7 @@ describe('DisplayTab section components', () => {
 				maestroCueEnabled={false}
 				showStarredSessionsSection={true}
 				showLeftPanelGroupMemberCount={false}
+				showLeftPanelCollapsedInitials={true}
 				leftPanelCollapsedPillsPerRow={15}
 				showLeftPanelLocationPills={true}
 				showLeftPanelGitIndicator={false}
@@ -106,6 +109,7 @@ describe('DisplayTab section components', () => {
 				showFullGroupLabelInBookmarks={false}
 				showWorktreePill={false}
 				showWorktreeBranchName={true}
+				showWorktreeProvider={false}
 				{...setters}
 			/>
 		);
@@ -119,6 +123,9 @@ describe('DisplayTab section components', () => {
 		);
 		fireEvent.click(
 			screen.getByRole('switch', { name: 'Show group member count in left side bar' })
+		);
+		fireEvent.click(
+			screen.getByRole('switch', { name: 'Show agent initials in collapsed left side bar' })
 		);
 		fireEvent.change(screen.getByRole('slider', { name: 'Collapsed group pills per row' }), {
 			target: { value: '25' },
@@ -151,6 +158,7 @@ describe('DisplayTab section components', () => {
 
 		expect(setters.setShowStarredSessionsSection).toHaveBeenCalledWith(false);
 		expect(setters.setShowLeftPanelGroupMemberCount).toHaveBeenCalledWith(true);
+		expect(setters.setShowLeftPanelCollapsedInitials).toHaveBeenCalledWith(false);
 		expect(setters.setLeftPanelCollapsedPillsPerRow).toHaveBeenCalledWith(25);
 		expect(setters.setShowLeftPanelLocationPills).toHaveBeenCalledWith(false);
 		expect(setters.setShowLeftPanelGitIndicator).toHaveBeenCalledWith(true);
@@ -159,6 +167,12 @@ describe('DisplayTab section components', () => {
 		expect(setters.setShowFullGroupLabelInBookmarks).toHaveBeenCalledWith(true);
 		expect(setters.setShowWorktreePill).toHaveBeenCalledWith(true);
 		expect(setters.setShowWorktreeBranchName).toHaveBeenCalledWith(false);
+		const providerSwitch = screen.getByRole('switch', {
+			name: 'Show provider in left panel agent list',
+		});
+		expect(providerSwitch).toHaveAttribute('aria-checked', 'false');
+		fireEvent.click(providerSwitch);
+		expect(setters.setShowWorktreeProvider).toHaveBeenCalledWith(true);
 	});
 
 	it('shows the Cue indicator only when Cue is enabled and disables full group label when hidden', () => {
@@ -168,6 +182,8 @@ describe('DisplayTab section components', () => {
 			setShowStarredSessionsSection: vi.fn(),
 			showLeftPanelGroupMemberCount: false,
 			setShowLeftPanelGroupMemberCount: vi.fn(),
+			showLeftPanelCollapsedInitials: true,
+			setShowLeftPanelCollapsedInitials: vi.fn(),
 			leftPanelCollapsedPillsPerRow: 15,
 			setLeftPanelCollapsedPillsPerRow: vi.fn(),
 			showLeftPanelLocationPills: true,
@@ -186,6 +202,8 @@ describe('DisplayTab section components', () => {
 			setShowWorktreePill: vi.fn(),
 			showWorktreeBranchName: false,
 			setShowWorktreeBranchName: vi.fn(),
+			showWorktreeProvider: false,
+			setShowWorktreeProvider: vi.fn(),
 		};
 
 		render(<LeftSidePanelSection {...props} maestroCueEnabled />);
@@ -203,6 +221,7 @@ describe('DisplayTab section components', () => {
 	it('wires file edit toggles and every file preview toolbar visibility control', () => {
 		const setFileEditShowLineNumbers = vi.fn();
 		const setFileEditWordWrap = vi.fn();
+		const setFileEditVimMode = vi.fn();
 		const setFilePreviewToolbarButtonVisibility = vi.fn();
 
 		render(
@@ -212,6 +231,8 @@ describe('DisplayTab section components', () => {
 				setFileEditShowLineNumbers={setFileEditShowLineNumbers}
 				fileEditWordWrap={true}
 				setFileEditWordWrap={setFileEditWordWrap}
+				fileEditVimMode={false}
+				setFileEditVimMode={setFileEditVimMode}
 				filePreviewToolbarVisibility={toolbarVisibility()}
 				setFilePreviewToolbarButtonVisibility={setFilePreviewToolbarButtonVisibility}
 			/>
@@ -221,6 +242,9 @@ describe('DisplayTab section components', () => {
 		fireEvent.click(screen.getByRole('switch', { name: 'Wrap long lines in the editor' }));
 		expect(setFileEditShowLineNumbers).toHaveBeenCalledWith(false);
 		expect(setFileEditWordWrap).toHaveBeenCalledWith(false);
+		// Vim ships off; the switch turns it on.
+		fireEvent.click(screen.getByRole('switch', { name: 'Vim keybindings in the editor' }));
+		expect(setFileEditVimMode).toHaveBeenCalledWith(true);
 
 		for (const key of FILE_PREVIEW_TOOLBAR_BUTTON_KEYS) {
 			fireEvent.click(
@@ -257,6 +281,8 @@ describe('DisplayTab section components', () => {
 					setFileEditShowLineNumbers={vi.fn()}
 					fileEditWordWrap={true}
 					setFileEditWordWrap={vi.fn()}
+					fileEditVimMode={false}
+					setFileEditVimMode={vi.fn()}
 					filePreviewToolbarVisibility={toolbarVisibility()}
 					setFilePreviewToolbarButtonVisibility={setFilePreviewToolbarButtonVisibility}
 				/>
@@ -416,6 +442,29 @@ describe('DisplayTab section components', () => {
 		expect(state.setAlgorithmDraft).toHaveBeenCalledWith('+ 1 1 2 2 0.55');
 		expect(blurSpy).toHaveBeenCalled();
 		expect(screen.getByText(/Enter `\+\|-/)).toBeInTheDocument();
+	});
+
+	it('leaves Enter in the Bionify algorithm field to the input method during an IME composition', () => {
+		render(
+			<AccessibilitySection
+				theme={mockTheme}
+				colorBlindMode={false}
+				setColorBlindMode={vi.fn()}
+				bionifyReadingMode={true}
+				setBionifyReadingMode={vi.fn()}
+				bionifyIntensity={1}
+				setBionifyIntensity={vi.fn()}
+				bionifyAlgorithmState={bionifyState()}
+			/>
+		);
+
+		const input = screen.getByLabelText('Bionify algorithm') as HTMLInputElement;
+		const blurSpy = vi.spyOn(input, 'blur');
+		for (const ime of [{ isComposing: true }, { keyCode: 229 }]) {
+			fireEvent.keyDown(input, { key: 'Enter', ...ime });
+		}
+
+		expect(blurSpy).not.toHaveBeenCalled();
 	});
 
 	it('disables Bionify detail controls when Bionify is off', () => {

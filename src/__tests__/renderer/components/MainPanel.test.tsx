@@ -17,6 +17,12 @@ import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useContextTimelineStore } from '../../../renderer/stores/contextTimelineStore';
 import { WindowProvider } from '../../../renderer/contexts/WindowContext';
 import type { WindowState } from '../../../shared/window-types';
+import type { AgentDiscoveryResult } from '../../../shared/types';
+import { createMockAITab, createMockFileTab, createMockSession } from '../../helpers';
+import { getBusyTabs } from '../../../renderer/utils/tabHelpers';
+import { projectHostedSession } from '../../../renderer/utils/hostedSession';
+import { liveTurnKey } from '../../../shared/maestro-lib/client/live-turn';
+import { createGroupFromTabRefs } from '../../../renderer/utils/panelLayout';
 import {
 	clearCapabilitiesCache,
 	setCapabilitiesCache,
@@ -116,8 +122,12 @@ vi.mock('../../../renderer/components/LogViewer', () => ({
 	},
 }));
 
+// The latest props TerminalOutput received, so prop-forwarding regressions are visible.
+const terminalOutputProps: { current: Record<string, unknown> | null } = { current: null };
+
 vi.mock('../../../renderer/components/TerminalOutput', () => ({
 	TerminalOutput: React.forwardRef((props: { session: { name: string } }, ref) => {
+		terminalOutputProps.current = props as unknown as Record<string, unknown>;
 		return React.createElement(
 			'div',
 			{ 'data-testid': 'terminal-output', ref },
@@ -227,6 +237,7 @@ vi.mock('../../../renderer/components/ErrorBoundary', () => ({
 }));
 
 vi.mock('../../../renderer/components/InlineWizard', () => ({
+	DocumentGenerationView: () => null,
 	WizardConversationView: (props: {
 		conversationHistory: Array<{ id: string; role: string; content: string }>;
 		isLoading?: boolean;
@@ -367,6 +378,7 @@ vi.mock('../../../renderer/contexts/GitStatusContext', () => ({
 
 // Import MainPanel after mocks
 import { MainPanel } from '../../../renderer/components/MainPanel';
+import { INLINE_ERROR_MAX_CHARS } from '../../../shared/failureScreen';
 
 describe('MainPanel', () => {
 	const theme: Theme = {
@@ -668,6 +680,62 @@ describe('MainPanel', () => {
 	});
 
 	describe('Render conditions', () => {
+		it.each([false, true])(
+			'opens the working tab from Pianola instead of the idle selected tab (worktree: %s)',
+			async (isChild) => {
+				const actualTabHelpers = await vi.importActual<
+					typeof import('../../../renderer/utils/tabHelpers')
+				>('../../../renderer/utils/tabHelpers');
+				vi.mocked(getBusyTabs).mockImplementation(actualTabHelpers.getBusyTabs);
+				const originalEncoreFeatures = useSettingsStore.getState().encoreFeatures;
+				const originalPianolaView = useUIStore.getState().pianolaView;
+				useSettingsStore.setState({ encoreFeatures: { ...originalEncoreFeatures, pianola: true } });
+				useUIStore.setState({ pianolaView: 'dashboard' });
+				const pianola = createSession({ id: 'pianola', name: 'Pianola', isPianola: true });
+				const parent = createMockSession({ id: 'parent', name: 'Parent' });
+				const idleTab = createMockAITab({ id: 'idle-tab', name: 'Idle task', state: 'idle' });
+				const busyTab = createMockAITab({ id: 'busy-tab', name: 'Working task', state: 'busy' });
+				const busyAgent = createMockSession({
+					id: 'busy-agent',
+					name: 'Busy agent',
+					state: 'busy',
+					parentSessionId: isChild ? parent.id : undefined,
+					aiTabs: [idleTab, busyTab],
+					activeTabId: idleTab.id,
+					activeFileTabId: 'file-tab',
+					activeBrowserTabId: 'browser-tab',
+					activeTerminalTabId: 'terminal-tab',
+					unifiedTabOrder: [
+						{ type: 'ai', id: idleTab.id },
+						{ type: 'ai', id: busyTab.id },
+					],
+				});
+				const panel = renderMainPanel({ activeSession: pianola });
+				try {
+					act(() => {
+						useSessionStore.setState({ sessions: [pianola, parent, busyAgent] });
+					});
+
+					fireEvent.click(screen.getByText('Working task'));
+
+					const state = useSessionStore.getState();
+					expect(state.activeSessionId).toBe(busyAgent.id);
+					expect(state.sessions.find((session) => session.id === busyAgent.id)).toMatchObject({
+						activeTabId: busyTab.id,
+						activeFileTabId: null,
+						activeBrowserTabId: null,
+						activeTerminalTabId: null,
+						inputMode: 'ai',
+					});
+				} finally {
+					panel.unmount();
+					vi.mocked(getBusyTabs).mockReturnValue([]);
+					useSettingsStore.setState({ encoreFeatures: originalEncoreFeatures });
+					useUIStore.setState({ pianolaView: originalPianolaView });
+				}
+			}
+		);
+
 		it('should render LogViewer when logViewerOpen is true', () => {
 			renderMainPanel({ logViewerOpen: true });
 
@@ -769,28 +837,11 @@ describe('MainPanel', () => {
 			expect(screen.getByText('My Test Session')).toBeInTheDocument();
 		});
 
-		it('should display LOCAL badge for non-git repos', () => {
+		it('should display the LOCAL mode pill for a local agent', () => {
 			const session = createSession({ isGitRepo: false });
 			renderMainPanel({ activeSession: session });
 
-			expect(screen.getByText('LOCAL')).toBeInTheDocument();
-		});
-
-		it('should tag the LOCAL badge with the phone-layout hook class', () => {
-			const session = createSession({ isGitRepo: false });
-			renderMainPanel({ activeSession: session });
-
-			// The phone stylesheet retires the inert LOCAL badge by this class.
-			expect(screen.getByText('LOCAL')).toHaveClass('header-local-badge');
-		});
-
-		it('should not tag the git branch pill with the phone-layout hook class', async () => {
-			const session = createSession({ isGitRepo: true });
-			renderMainPanel({ activeSession: session });
-
-			// The git pill opens a menu, so it survives on a phone.
-			const branch = await screen.findByText(/GIT|main/);
-			expect(branch.closest('button')).not.toHaveClass('header-local-badge');
+			expect(screen.getByTestId('federation-badge-local')).toHaveTextContent('LOCAL');
 		});
 
 		it('should display GIT badge with branch name for git repos', async () => {
@@ -1285,6 +1336,49 @@ describe('MainPanel', () => {
 			expect(screen.queryByText(/\$0\.15/)).not.toBeInTheDocument();
 
 			// Restore
+			if (originalOffsetWidth) {
+				Object.defineProperty(HTMLElement.prototype, 'offsetWidth', originalOffsetWidth);
+			}
+		});
+
+		it('should not display a $0.00 cost tracker when the provider reported tokens but no cost', () => {
+			// A grok-compatible custom binary: supportsCostTracking is true for the provider,
+			// but this binary reports tokens only. "$0.00" would be a wrong answer.
+			const originalOffsetWidth = Object.getOwnPropertyDescriptor(
+				HTMLElement.prototype,
+				'offsetWidth'
+			);
+			Object.defineProperty(HTMLElement.prototype, 'offsetWidth', {
+				configurable: true,
+				value: 800,
+			});
+
+			const session = createSession({
+				inputMode: 'ai',
+				aiTabs: [
+					{
+						id: 'tab-1',
+						agentSessionId: 'grok-1',
+						name: 'Tab 1',
+						isUnread: false,
+						createdAt: Date.now(),
+						usageStats: {
+							inputTokens: 12164,
+							outputTokens: 32,
+							cacheReadInputTokens: 3200,
+							cacheCreationInputTokens: 0,
+							totalCostUsd: 0,
+							contextWindow: 500000,
+						},
+					},
+				],
+				activeTabId: 'tab-1',
+			});
+
+			renderMainPanel({ activeSession: session });
+
+			expect(screen.queryByText(/\$\d+\.\d+/)).not.toBeInTheDocument();
+
 			if (originalOffsetWidth) {
 				Object.defineProperty(HTMLElement.prototype, 'offsetWidth', originalOffsetWidth);
 			}
@@ -1956,12 +2050,11 @@ describe('MainPanel', () => {
 
 			renderMainPanel({ activeSession: session, setGitLogOpen: setGitLogOpen });
 
-			await waitFor(() => {
-				expect(screen.getByText('my-ssh-remote')).toBeInTheDocument();
-			});
-
-			// The pill now opens the git dropdown; the log is one entry in it.
-			fireEvent.click(screen.getByText('my-ssh-remote'));
+			// The SSH agent gets the same branch pill a local one does; the remote's name is in the
+			// REMOTE mode pill's hover card, not a pill of its own.
+			expect(screen.getByTestId('federation-badge-ssh')).toHaveTextContent('REMOTE');
+			expect(screen.queryByText('my-ssh-remote')).not.toBeInTheDocument();
+			fireEvent.click(await screen.findByText(/main|GIT/));
 			expect(screen.getByTestId('git-pill-menu')).toBeInTheDocument();
 
 			fireEvent.click(screen.getByTestId('git-pill-menu-log'));
@@ -2579,7 +2672,7 @@ describe('MainPanel', () => {
 
 			renderMainPanel({ activeSession: session });
 
-			// Should show LOCAL badge instead of git branch
+			// No branch pill: only the mode pill marks the agent
 			expect(screen.getByText('LOCAL')).toBeInTheDocument();
 			expect(screen.queryByText('main')).not.toBeInTheDocument();
 		});
@@ -3127,6 +3220,67 @@ describe('MainPanel', () => {
 			).toBeInTheDocument();
 		});
 
+		it('draws the same banner for local, SSH, and hosted agents', () => {
+			const error = createAgentError({ timestamp: 7 });
+			const tab = { id: 'tab-1', name: 'Tab 1', isUnread: false, createdAt: 1 };
+			// Local and SSH: the error listener sets the tab's error from the turn that failed here.
+			const local = createSession({
+				inputMode: 'ai',
+				aiTabs: [{ ...tab, agentError: error }],
+				activeTabId: 'tab-1',
+			});
+			const sshFields = {
+				sshRemoteId: 'remote-1',
+				sessionSshRemoteConfig: { enabled: true, remoteId: 'remote-1' },
+			};
+			const ssh = { ...local, ...sshFields };
+			// Hosted: the host's turn reports the error, and the host sync raises it on the tab.
+			const hosted = projectHostedSession(
+				createSession({
+					...sshFields,
+					inputMode: 'ai',
+					aiTabs: [{ ...tab, logs: [] }],
+					activeTabId: 'tab-1',
+					liftedTo: { peer: 'box', agentId: 'h1', at: 1 },
+				}),
+				{
+					agent: {
+						id: 'h1',
+						name: 'Host',
+						toolType: 'claude-code',
+						aiTabs: [{ id: 'tab-1', name: 'Tab 1', state: 'idle' }],
+					},
+					liveTurns: {
+						[liveTurnKey('h1', 'tab-1')]: {
+							startedAt: 1,
+							busy: false,
+							entries: [
+								{ id: 'e1', timestamp: 7, source: 'error', text: error.message, agentError: error },
+							],
+						},
+					},
+				}
+			);
+
+			const bannerOf = (session: Session) => {
+				const { unmount } = renderMainPanel({
+					activeSession: session,
+					onShowAgentErrorModal: vi.fn(),
+					onClearAgentError: vi.fn(),
+				});
+				const banner = screen
+					.getByText(error.message, { selector: 'span' })
+					.closest('div.border-b')!.outerHTML;
+				unmount();
+				return banner;
+			};
+			const localBanner = bannerOf(local);
+			expect(localBanner).toContain('View Details');
+			expect(localBanner).toContain('Dismiss error');
+			expect(bannerOf(ssh as Session)).toBe(localBanner);
+			expect(bannerOf(hosted)).toBe(localBanner);
+		});
+
 		it('should not display error banner when active tab has no error', () => {
 			const session = createSession({
 				inputMode: 'ai',
@@ -3574,8 +3728,12 @@ describe('MainPanel', () => {
 
 			renderMainPanel({ activeSession: session });
 
-			// The error message should be displayed (the component doesn't truncate, but CSS might)
-			expect(screen.getByText(longMessage)).toBeInTheDocument();
+			// The banner never shows the whole message: it cuts it and clamps to
+			// two lines. The full text lives behind View Details.
+			expect(screen.queryByText(longMessage)).not.toBeInTheDocument();
+			const shown = screen.getByText(/^A+…$/);
+			expect(shown.textContent!.length).toBeLessThanOrEqual(INLINE_ERROR_MAX_CHARS);
+			expect(shown.className).toContain('line-clamp-2');
 		});
 
 		it('should still display error banner when file tab is active', () => {
@@ -3690,6 +3848,21 @@ describe('MainPanel', () => {
 			expect(screen.getByTestId('wizard-conversation-view')).toBeInTheDocument();
 			expect(screen.getByText('Wizard Conversation (2 messages)')).toBeInTheDocument();
 			expect(screen.queryByTestId('terminal-output')).not.toBeInTheDocument();
+		});
+
+		it('forwards the queued-item Steer props down to TerminalOutput', () => {
+			// Regression: MainPanel dropped these two props, so the Steer button never
+			// rendered in the app even though every layer below it was wired.
+			const getSteerContext = vi.fn();
+			const onSteerQueuedItem = vi.fn();
+			renderMainPanel({
+				activeSession: createSessionWithTabWizardState(undefined),
+				getSteerContext,
+				onSteerQueuedItem,
+			} as never);
+
+			expect(terminalOutputProps.current?.getSteerContext).toBe(getSteerContext);
+			expect(terminalOutputProps.current?.onSteerQueuedItem).toBe(onSteerQueuedItem);
 		});
 
 		it('should render TerminalOutput when wizard is not active', () => {
@@ -3984,6 +4157,148 @@ describe('MainPanel', () => {
 				const models = JSON.parse(inputArea.getAttribute('data-available-models') || '[]');
 				expect(models).toEqual(claudeModels);
 			});
+		});
+	});
+
+	describe('Grok selected-context discovery', () => {
+		beforeEach(() => {
+			vi.useFakeTimers({ shouldAdvanceTime: false });
+			vi.mocked(window.maestro.agents.getModels).mockReset().mockResolvedValue([]);
+			vi.mocked(window.maestro.agents.getConfigOptions).mockReset().mockResolvedValue([]);
+			vi.mocked(window.maestro.agents.getConfig).mockReset().mockResolvedValue({});
+		});
+		afterEach(() => {
+			vi.mocked(window.maestro.agents.getModels).mockReset().mockResolvedValue([]);
+			vi.mocked(window.maestro.agents.getConfigOptions).mockReset().mockResolvedValue([]);
+			vi.mocked(window.maestro.agents.getConfig).mockReset().mockResolvedValue({});
+		});
+
+		it('debounces account changes and never reprobes the prior account on a rapid provider round trip', async () => {
+			const accountA = createSession({
+				toolType: 'grok',
+				customEnvVars: { GROK_HOME: '/accounts/a' },
+				customModel: 'agent-model',
+				customEffort: 'low',
+				aiTabs: [createMockAITab({ customModel: 'tab-model', customEffort: 'high' })],
+			});
+			const accountB = { ...accountA, customEnvVars: { GROK_HOME: '/accounts/b' } };
+			let resolveModels!: (result: AgentDiscoveryResult) => void;
+			const pendingModels = new Promise<AgentDiscoveryResult>((resolve) => {
+				resolveModels = resolve;
+			});
+			vi.mocked(window.maestro.agents.getModels).mockImplementation(((request: unknown) => {
+				if (typeof request === 'string') return Promise.resolve(['sonnet']);
+				return request &&
+					(request as { context: { customEnvVars?: { GROK_HOME?: string } } }).context.customEnvVars
+						?.GROK_HOME === '/accounts/b'
+					? pendingModels
+					: Promise.resolve({ status: 'discovered', options: ['account-a-model'] });
+			}) as typeof window.maestro.agents.getModels);
+			vi.mocked(window.maestro.agents.getConfigOptions).mockImplementation(((request: unknown) =>
+				Promise.resolve(
+					typeof request === 'string' ? ['high'] : { status: 'discovered', options: ['high'] }
+				)) as typeof window.maestro.agents.getConfigOptions);
+			const { rerender } = renderMainPanel({ activeSession: accountA });
+			await act(async () => {});
+			expect(screen.getByTestId('input-area')).toHaveAttribute(
+				'data-available-models',
+				'["account-a-model"]'
+			);
+			expect(window.maestro.agents.getModels).toHaveBeenLastCalledWith({
+				providerId: 'grok',
+				context: expect.objectContaining({
+					customEnvVars: accountA.customEnvVars,
+					model: 'tab-model',
+					effort: 'high',
+				}),
+			});
+			await act(async () => {
+				rerender({ activeSession: accountB });
+			});
+			expect(screen.getByTestId('input-area')).toHaveAttribute('data-available-models', '[]');
+			expect(
+				screen.getByRole('button', { name: /Checking available options/ })
+			).toBeInTheDocument();
+			await act(() => vi.advanceTimersByTimeAsync(299));
+			expect(window.maestro.agents.getModels).toHaveBeenCalledTimes(1);
+			await act(() => vi.advanceTimersByTimeAsync(1));
+			expect(window.maestro.agents.getModels).toHaveBeenCalledTimes(2);
+			expect(window.maestro.agents.getModels).toHaveBeenLastCalledWith({
+				providerId: 'grok',
+				context: expect.objectContaining({ customEnvVars: accountB.customEnvVars }),
+			});
+			await act(async () => {
+				rerender({ activeSession: createSession() });
+			});
+			expect(screen.getByTestId('input-area')).toHaveAttribute(
+				'data-available-models',
+				'["sonnet"]'
+			);
+			await act(async () => {
+				rerender({ activeSession: accountA });
+			});
+			expect(window.maestro.agents.getModels).toHaveBeenCalledTimes(3);
+			expect(screen.getByTestId('input-area')).toHaveAttribute('data-available-models', '[]');
+			await act(async () => {
+				resolveModels({ status: 'discovered', options: ['late-account-b-model'] });
+			});
+			expect(screen.getByTestId('input-area')).toHaveAttribute('data-available-models', '[]');
+			await act(() => vi.advanceTimersByTimeAsync(300));
+			expect(window.maestro.agents.getModels).toHaveBeenCalledTimes(4);
+			expect(screen.getByTestId('input-area')).toHaveAttribute(
+				'data-available-models',
+				'["account-a-model"]'
+			);
+		});
+
+		it.each([
+			'missing cwd',
+			'missing tab',
+			'file pane',
+			'AI pane',
+			'stale tab id',
+			'mobile',
+			'generating',
+		])('respects %s composer ownership and visibility', async (scenario) => {
+			const session = createSession({ toolType: 'grok' });
+			if (scenario === 'missing cwd') session.cwd = ' ';
+			if (scenario === 'missing tab') session.aiTabs = [];
+			if (scenario === 'stale tab id') session.activeTabId = 'removed-tab';
+			if (scenario === 'generating')
+				session.aiTabs = [createMockAITab({ wizardState: { isGeneratingDocs: true } as never })];
+			if (scenario.endsWith('pane')) {
+				session.aiTabs.push(createMockAITab({ id: 'tab-2', customModel: 'tile-model' }));
+				session.filePreviewTabs = [createMockFileTab({ id: 'file-1' })];
+				const group = createGroupFromTabRefs(
+					[
+						scenario === 'AI pane' ? { type: 'ai', id: 'tab-2' } : { type: 'file', id: 'file-1' },
+						{ type: 'ai', id: 'tab-1' },
+					],
+					'Tiles'
+				);
+				session.activeGroupId = group.id;
+				session.tabGroups = [group];
+				session.unifiedTabOrder = [{ type: 'group', id: group.id }];
+				if (scenario === 'AI pane') session.activeTabId = 'tab-2';
+			}
+			vi.mocked(window.maestro.agents.getModels).mockResolvedValue({
+				status: 'unavailable',
+				options: [],
+			} as never);
+			vi.mocked(window.maestro.agents.getConfigOptions).mockResolvedValue({
+				status: 'unavailable',
+				options: [],
+			} as never);
+			renderMainPanel({ activeSession: session, isMobileLandscape: scenario === 'mobile' });
+			await act(async () => {});
+			const hasContext = !['missing cwd', 'missing tab', 'file pane'].includes(scenario);
+			expect(window.maestro.agents.getModels).toHaveBeenCalledTimes(hasContext ? 1 : 0);
+			expect(window.maestro.agents.getConfigOptions).toHaveBeenCalledTimes(hasContext ? 2 : 0);
+			const control = screen.queryByRole('button', { name: /Edit model and effort/ });
+			if (['missing tab', 'file pane', 'mobile', 'generating'].includes(scenario))
+				expect(control).not.toBeInTheDocument();
+			else expect(control).toHaveTextContent('discovery is unavailable');
+			if (scenario === 'AI pane') expect(control).toHaveTextContent('Model: tile-model');
 		});
 	});
 

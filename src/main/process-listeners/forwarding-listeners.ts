@@ -5,6 +5,8 @@
 
 import type { ProcessManager } from '../process-manager';
 import type { ProcessListenerDependencies, ToolExecution } from './types';
+import type { CallUsage } from '../../shared/types';
+import type { SteeringResultFrame } from '../../shared/chatSteering';
 
 /** Coalesce thinking chunks for this long before flushing to the renderer. */
 const THINKING_CHUNK_FLUSH_INTERVAL_MS = 50;
@@ -48,9 +50,11 @@ export function setupForwardingListeners(
 	// per-character granularity; coalescing them into ~50ms windows cuts IPC
 	// volume dramatically without changing observable behavior - the renderer
 	// already appends each chunk to a running buffer.
+	// Answer text and reasoning are buffered apart: a chunk of the other kind flushes the buffer
+	// first, so the flag sent with each batch is true for all of it (R58).
 	const thinkingBuffers = new Map<
 		string,
-		{ content: string; timer: ReturnType<typeof setTimeout> | null }
+		{ content: string; answer: boolean; timer: ReturnType<typeof setTimeout> | null }
 	>();
 
 	const flushThinking = (sessionId: string) => {
@@ -63,18 +67,24 @@ export function setupForwardingListeners(
 		const content = entry.content;
 		thinkingBuffers.delete(sessionId);
 		if (content) {
-			safeSend('process:thinking-chunk', sessionId, content);
+			if (entry.answer) safeSend('process:thinking-chunk', sessionId, content, true);
+			else safeSend('process:thinking-chunk', sessionId, content);
 		}
 	};
 
 	// Handle thinking/streaming content chunks from AI agents
 	// Emitted when agents produce partial text events (isPartial: true)
 	// Renderer decides whether to display based on tab's showThinking setting
-	processManager.on('thinking-chunk', (sessionId: string, content: string) => {
+	processManager.on('thinking-chunk', (sessionId: string, content: string, answer?: boolean) => {
 		if (!content) return;
+		const isAnswer = answer === true;
 		let entry = thinkingBuffers.get(sessionId);
+		if (entry && entry.answer !== isAnswer) {
+			flushThinking(sessionId);
+			entry = undefined;
+		}
 		if (!entry) {
-			entry = { content: '', timer: null };
+			entry = { content: '', answer: isAnswer, timer: null };
 			thinkingBuffers.set(sessionId, entry);
 		}
 		entry.content += content;
@@ -96,6 +106,13 @@ export function setupForwardingListeners(
 	});
 	processManager.on('exit', (sessionId: string) => {
 		flushThinking(sessionId);
+	});
+
+	// Per-call usage feeds only the Throughput Gauge's live reading. Sent at once,
+	// not coalesced like thinking chunks, so it reaches the renderer ahead of the
+	// text of the same call.
+	processManager.on('call-usage', (sessionId: string, usage: CallUsage) => {
+		safeSend('process:call-usage', sessionId, usage);
 	});
 
 	// Handle tool execution events (OpenCode, Codex)
@@ -143,6 +160,13 @@ export function setupForwardingListeners(
 				},
 			});
 		}
+	});
+
+	// Chat steering: the transcript-observed outcome of a steer (absorbed, queued,
+	// dropped), which only arrives on maestro-p's stdout. The renderer holds the
+	// message it took out of the queue until this settles it.
+	processManager.on('steering-verdict', (sessionId: string, verdict: SteeringResultFrame) => {
+		safeSend('process:steering-verdict', sessionId, verdict);
 	});
 
 	// Handle stderr separately from runCommand (for clean command execution)

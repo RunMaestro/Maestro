@@ -42,8 +42,9 @@ import {
 	recoverUncommittedAutoRunCredit,
 	reportLeaderboardDrift,
 } from '../../services/leaderboard';
-import { useWindowContextOptional } from '../../contexts/WindowContext';
+import { useIsLifecycleOwner, useWindowContextOptional } from '../../contexts/WindowContext';
 import { logger } from '../../utils/logger';
+import { isWebDesktop } from '../../utils/runtimeContext';
 
 // ============================================================================
 // Return type
@@ -92,6 +93,7 @@ export function useAppInitialization(): AppInitializationReturn {
 	const osNotificationsEnabled = useSettingsStore((s) => s.osNotificationsEnabled);
 	const idleNotificationEnabled = useSettingsStore((s) => s.idleNotificationEnabled);
 	const idleNotificationCommand = useSettingsStore((s) => s.idleNotificationCommand);
+	const notificationCenterEnabled = useSettingsStore((s) => s.notificationCenterEnabled);
 	const speckitEnabled = useSettingsStore((s) => s.speckitEnabled);
 	const openspecEnabled = useSettingsStore((s) => s.openspecEnabled);
 	const bmadEnabled = useSettingsStore((s) => s.bmadEnabled);
@@ -99,6 +101,9 @@ export function useAppInitialization(): AppInitializationReturn {
 	// Outside a WindowProvider (web build) there is only one renderer, so treat
 	// it as the main window.
 	const isMainWindow = useWindowContextOptional()?.isMainWindow ?? true;
+	// Narrower than isMainWindow: a web-desktop client also reads as the main
+	// window, and it shares the same settings file and leaderboard outbox.
+	const isLifecycleOwner = useIsLifecycleOwner();
 
 	// --- Local state ---
 	const [ghCliAvailable, setGhCliAvailable] = useState(false);
@@ -153,6 +158,7 @@ export function useAppInitialization(): AppInitializationReturn {
 	// --- Windows warning modal ---
 	const windowsWarningShownRef = useRef(false);
 	useEffect(() => {
+		if (isWebDesktop()) return;
 		const { setWindowsWarningModalOpen } = getModalActions();
 		exposeWindowsWarningModalDebug(setWindowsWarningModalOpen);
 
@@ -185,6 +191,8 @@ export function useAppInitialization(): AppInitializationReturn {
 	// second window does not ask the same questions again.
 	const onboardingSeriesStartedRef = useRef(false);
 	useEffect(() => {
+		// Attaching to a host is not a new native installation. Host setup stays on the host.
+		if (isWebDesktop()) return;
 		exposeOnboardingSeriesDebug();
 
 		if (!settingsLoaded || !sessionsLoaded) return;
@@ -238,14 +246,14 @@ export function useAppInitialization(): AppInitializationReturn {
 
 	// --- Sync beta updates setting to electron-updater ---
 	useEffect(() => {
-		if (settingsLoaded) {
+		if (settingsLoaded && !isWebDesktop()) {
 			window.maestro.updates.setAllowPrerelease(enableBetaUpdates);
 		}
 	}, [settingsLoaded, enableBetaUpdates]);
 
 	// --- Check for updates on startup, then daily for long-running sessions ---
 	useEffect(() => {
-		if (!settingsLoaded || !checkForUpdatesOnStartup) return;
+		if (isWebDesktop() || !settingsLoaded || !checkForUpdatesOnStartup) return;
 
 		const runCheck = async () => {
 			// Fire the anonymous DAU/MAU check-in ping alongside the update check.
@@ -284,9 +292,10 @@ export function useAppInitialization(): AppInitializationReturn {
 		const email = leaderboardRegistration?.email;
 		if (!authToken || !email) return;
 
-		// Only the main window syncs. Every window runs this hook, and a flush
-		// from two of them would submit the same queued deltas twice.
-		if (!isMainWindow) return;
+		// Only the desktop's main window syncs. Every window and every web-desktop
+		// client runs this hook, and a flush from two of them would submit the
+		// same queued deltas twice.
+		if (!isLifecycleOwner) return;
 
 		const timer = setTimeout(async () => {
 			try {
@@ -333,7 +342,7 @@ export function useAppInitialization(): AppInitializationReturn {
 		}, 3000);
 
 		return () => clearTimeout(timer);
-	}, [settingsLoaded, leaderboardAuthToken, isMainWindow]);
+	}, [settingsLoaded, leaderboardAuthToken, isLifecycleOwner]);
 
 	// --- SpecKit commands loading ---
 	// Wait for settings so we know whether the user has disabled this bundle.
@@ -415,22 +424,29 @@ export function useAppInitialization(): AppInitializationReturn {
 	}, []);
 
 	// --- Stats DB corruption check ---
+	// Main reports a damaged stats database it had to replace (restored from a
+	// backup, or started fresh) exactly once: the lifecycle owner shows it and
+	// clears it, so a secondary window or a reload does not repeat the notice.
 	useEffect(() => {
+		if (!isLifecycleOwner) return;
 		window.maestro?.stats
 			?.getInitializationResult()
 			.then((result) => {
-				if (result?.userMessage) {
-					notifyToast({
-						type: 'warning',
-						title: 'Statistics Database',
-						message: result.userMessage,
-						duration: 10000,
-					});
-					window.maestro?.stats?.clearInitializationResult();
-				}
+				if (!result?.userMessage) return;
+				notifyToast({
+					color: 'yellow',
+					title: 'Usage Statistics Reset',
+					message: result.userMessage,
+					// Sticky: it explains missing dashboard history, so it must not
+					// vanish before it is read.
+					dismissible: true,
+				});
+				return window.maestro?.stats?.clearInitializationResult();
 			})
-			.catch(console.error);
-	}, []);
+			.catch((error) => {
+				captureException(error, { extra: { operation: 'stats:initializationResult' } });
+			});
+	}, [isLifecycleOwner]);
 
 	// --- Notification settings sync ---
 	useEffect(() => {
@@ -450,6 +466,10 @@ export function useAppInitialization(): AppInitializationReturn {
 			.getState()
 			.setIdleNotification(idleNotificationEnabled, idleNotificationCommand);
 	}, [idleNotificationEnabled, idleNotificationCommand]);
+
+	useEffect(() => {
+		useNotificationStore.getState().setHistoryEnabled(notificationCenterEnabled);
+	}, [notificationCenterEnabled]);
 
 	// --- Playground debug function ---
 	useEffect(() => {

@@ -1,25 +1,38 @@
 /**
  * IPC Bridge - generic Web↔Main mirror of Electron's window.maestro.*
  *
- * Lets a web client invoke any registered ipcMain handler and receive every
- * webContents.send push the desktop renderer would have received. This is the
- * core of the "remote-control desktop UI in a browser tab" path.
+ * Lets an owner-operator invoke the explicitly reviewed remote IPC inventory
+ * and receive its workload events. Host administration and trusted renderer
+ * request/reply channels never cross this boundary.
  *
  * Wire format:
  *   client→server  { type: 'bridge.invoke', requestId, channel, args }
  *   server→client  { type: 'bridge.response', requestId, ok, result|error }
  *   server→client  { type: 'bridge.event',    channel, args }
  *
- * No per-channel subscription tracking yet - every webContents.send is fanned
- * out to all WS clients as bridge.event. Clients filter via their own ipcRenderer.on.
+ * Events are allowlisted before fanout; clients filter permitted events via
+ * their own ipcRenderer.on.
  */
 
 import { ipcMain } from 'electron';
+import { hostCallerRuns } from '../../agent-run/caller-identity';
 import { logger } from '../../utils/logger';
 import type { WebClient } from '../types';
 import type { BroadcastService } from '../services';
 import { runAsActingUser } from '../auth/acting-user';
-import { bridgeDeniedChannelError, isBridgeDeniedChannel } from './bridgeDenyList';
+import { isDesktopOnlyChannel } from '../../ipc/desktop-only-channels';
+import { bridgeGuardViolation } from './bridgePathGuard';
+import {
+	isRemoteMethodAllowed,
+	isRemoteEventAllowed,
+	remoteDeniedChannelError,
+	isRemoteSecretField,
+	isRemoteSettingReadable,
+	isRemoteSettingWritable,
+	sanitizeRemoteConfiguration,
+	sanitizeRemoteResult,
+} from './bridgeDenyList';
+import { withHostAgentEnv } from './remoteSpawnEnv';
 
 const LOG_CONTEXT = 'WebServer:Bridge';
 
@@ -50,6 +63,13 @@ const FAKE_EVENT: BridgeFakeEvent = {
 
 let broadcastSink: ((channel: string, args: unknown[]) => void) | null = null;
 
+interface SessionBridge {
+	broadcast: (channel: string, args: unknown[], sessionId: string) => boolean;
+	isOwner: (clientId: string, sessionId: string) => boolean;
+}
+
+let sessionBridge: SessionBridge | null = null;
+
 /**
  * Wire the bridge's main→renderer fanout to the live BroadcastService.
  * Once installed, `broadcastBridgeEvent(channel, args)` (called from
@@ -72,6 +92,16 @@ export function installWebContentsBridgeHook(broadcastService: BroadcastService)
 			timestamp: Date.now(),
 		});
 	};
+	sessionBridge = {
+		broadcast: (channel, args, sessionId) =>
+			broadcastService.broadcastToSubscribers(sessionId, {
+				type: 'bridge.event',
+				channel,
+				args,
+				timestamp: Date.now(),
+			}),
+		isOwner: (clientId, sessionId) => broadcastService.isClientSubscribed(clientId, sessionId),
+	};
 	logger.info('Bridge event fanout installed', LOG_CONTEXT);
 }
 
@@ -85,6 +115,7 @@ export function uninstallWebContentsBridgeHook(): void {
 		broadcastSink = null;
 		logger.info('Bridge event fanout removed', LOG_CONTEXT);
 	}
+	sessionBridge = null;
 }
 
 /**
@@ -94,28 +125,79 @@ export function uninstallWebContentsBridgeHook(): void {
  *
  * No-op when the Encore Feature is off (`broadcastSink === null`) or when
  * no web-desktop clients are connected (handled inside the sink itself).
+ * A channel under a denied prefix is never fanned out either: a browser that
+ * may not invoke `computerHistory:*` must not receive its pushes.
  */
 export function broadcastBridgeEvent(channel: string, args: unknown[]): void {
-	if (!broadcastSink) return;
+	if (!broadcastSink || !isRemoteEventAllowed(channel) || isDesktopOnlyChannel(channel)) return;
 	try {
-		broadcastSink(channel, args);
+		broadcastSink(
+			channel,
+			channel === 'sessions:lifecycleSync' ? (sanitizeRemoteConfiguration(args) as unknown[]) : args
+		);
 	} catch (err) {
 		logger.warn(`bridge fanout failed: ${(err as Error).message}`, LOG_CONTEXT);
 	}
+}
+
+/** Send a private interaction only to authorized subscribers of its owning session. */
+export function broadcastBridgeEventToSessionSubscribers(
+	channel: string,
+	args: unknown[],
+	sessionId: string
+): boolean {
+	if (!sessionBridge || !isRemoteEventAllowed(channel) || isDesktopOnlyChannel(channel)) {
+		return false;
+	}
+	try {
+		return sessionBridge.broadcast(channel, args, sessionId);
+	} catch (err) {
+		logger.warn(`session bridge fanout failed: ${(err as Error).message}`, LOG_CONTEXT);
+		return false;
+	}
+}
+
+/** Fail closed unless this bridge connection is an authorized subscriber of the session. */
+export function isBridgeSessionOwner(clientId: string, sessionId: string): boolean {
+	return sessionBridge?.isOwner(clientId, sessionId) === true;
 }
 
 /**
  * Handle a bridge.invoke message - dispatch to the registered ipcMain handler
  * and send a bridge.response back to the originating client.
  */
-export async function handleBridgeInvoke(
-	client: WebClient,
+export async function handleBridgeInvoke<
+	TClient extends Pick<WebClient, 'id' | 'user' | 'cli'> &
+		Partial<Pick<WebClient, 'socket' | 'isAuthorized' | 'cliAuthenticated'>>,
+>(
+	client: TClient,
 	message: InvokeMessage,
-	send: (client: WebClient, payload: object) => void
+	send: (client: TClient, payload: object) => void
 ): Promise<void> {
 	const requestId = message.requestId;
 	const channel = message.channel;
-	const args = Array.isArray(message.args) ? message.args : [];
+	let args = Array.isArray(message.args) ? message.args : [];
+	const event = {
+		...FAKE_EVENT,
+		clientId: client.id,
+		cli: client.cli === true,
+		// Host closure, never a bridge argument. Rechecked after native consent.
+		/**
+		 * Check that the bridge caller is still connected and authorized. Known run clients must
+		 * retain a resolvable active native binding; revoked bindings cannot fall back to ordinary
+		 * CLI authority.
+		 */
+		isCallerActive: () => {
+			if (client.socket?.readyState !== 1 || client.isAuthorized?.() !== true) return false;
+			// Run-client membership survives removal of its revoked binding. Never
+			// reinterpret an expired agent connection as an ordinary human CLI.
+			if (!hostCallerRuns.isRunClient(client)) return true;
+			const caller = hostCallerRuns.resolve(client);
+			if (!caller) return false;
+			caller.assertActive();
+			return true;
+		},
+	};
 
 	if (typeof channel !== 'string' || !channel) {
 		send(client, {
@@ -127,22 +209,57 @@ export async function handleBridgeInvoke(
 		return;
 	}
 
-	// Refused BEFORE any lookup: a denied channel must not be distinguishable
-	// from an unregistered one by timing, and more importantly must not reach a
-	// handler at all. See bridgeDenyList.ts.
-	if (isBridgeDeniedChannel(channel)) {
+	// Default deny, including any subsequently registered host-only channel.
+	if (
+		!isRemoteMethodAllowed(channel) ||
+		(client.cli &&
+			[
+				'pianola:resolve-decision',
+				'pianola:review-suggestion',
+				'pianola:apply-suggestion',
+			].includes(channel)) ||
+		(channel === 'settings:set' && !isRemoteSettingWritable(args[0])) ||
+		(channel === 'agents:setConfigValue' &&
+			(typeof args[1] !== 'string' || /[.\[\]]/.test(args[1]) || isRemoteSecretField(args[1])))
+	) {
 		logger.warn(`Refused bridge channel "${channel}" from ${client.id}`, LOG_CONTEXT);
 		send(client, {
 			type: 'bridge.response',
 			requestId,
 			ok: false,
-			error: bridgeDeniedChannelError(channel),
+			error: remoteDeniedChannelError(channel),
 		});
 		return;
 	}
 
+	// Argument guard for web clients, before EITHER dispatch path (invoke or
+	// the ipcMain.emit fallback below): no Computer History files or CLI
+	// secret through generic handlers like `fs:readFile`, and no toggling the
+	// Computer History flag. maestro-cli (`client.cli`) is exempt. See
+	// bridgePathGuard.ts.
+	if (!client.cli) {
+		const violation = bridgeGuardViolation(channel, args);
+		if (violation) {
+			logger.warn(`Refused bridge call "${channel}" from ${client.id}: ${violation}`, LOG_CONTEXT);
+			send(client, { type: 'bridge.response', requestId, ok: false, error: violation });
+			return;
+		}
+	}
+
+	// A desktop-only channel is answered as if nobody had registered it: no
+	// handler is looked up and no listener is run, so the reply below is the one
+	// an unknown channel gets. See ipc/desktop-only-channels.ts.
+	const desktopOnly = isDesktopOnlyChannel(channel);
+	if (
+		(channel === 'settings:get' && !isRemoteSettingReadable(args[0])) ||
+		(channel === 'agents:getConfigValue' &&
+			(typeof args[1] !== 'string' || /[.\[\]]/.test(args[1]) || isRemoteSecretField(args[1])))
+	) {
+		send(client, { type: 'bridge.response', requestId, ok: true, result: undefined });
+		return;
+	}
 	const handlers = (ipcMain as unknown as IpcMainInternal)._invokeHandlers;
-	const handler = handlers?.get(channel);
+	const handler = desktopOnly ? undefined : handlers?.get(channel);
 	if (!handler) {
 		// Electron has TWO renderer→main directions and the bridge carries both
 		// over this one frame. `ipcRenderer.invoke` pairs with `ipcMain.handle`
@@ -164,12 +281,12 @@ export async function handleBridgeInvoke(
 		// it grants no new authority: this same function already dispatches every
 		// registered invoke handler to an authenticated client, so a `send`
 		// listener is strictly less reachable than what is already exposed.
-		if (ipcMain.listenerCount(channel) > 0) {
+		if (!desktopOnly && ipcMain.listenerCount(channel) > 0) {
 			try {
 				// Same acting-user context as the invoke path below: a `send`-style
 				// API mutates state too, and a turn started through one has to be
 				// attributed to the account that asked for it.
-				runAsActingUser(client.user, () => ipcMain.emit(channel, FAKE_EVENT, ...args));
+				runAsActingUser(client.user, () => ipcMain.emit(channel, event, ...args));
 				send(client, { type: 'bridge.response', requestId, ok: true, result: undefined });
 			} catch (err) {
 				const error = err instanceof Error ? err.message : String(err);
@@ -192,12 +309,37 @@ export async function handleBridgeInvoke(
 		// handler performs still reads the same account from `getActingUser()`.
 		// `client.user` is undefined for maestro-cli (admitted by its secret) and
 		// for every client when the gate is off, which reads as "the desktop".
-		const result = await runAsActingUser(client.user, () => handler(FAKE_EVENT, ...args));
+		if (channel === 'process:spawn') {
+			const config = args[0];
+			if (!config || typeof config !== 'object' || Array.isArray(config) || args.length !== 1)
+				throw new Error('Invalid remote spawn configuration');
+			// Admission to the generic bridge proves no human origin for this turn.
+			// Override caller claims before the native handler can mint its proof.
+			// The browser never sees the agent's own env vars (stripped from every
+			// reply), so restore them from the host record (#2088).
+			args = [{ ...withHostAgentEnv(config as Record<string, unknown>), querySource: 'auto' }];
+		}
+		if (channel === 'agents:setConfig') {
+			const incoming = args[1];
+			if (
+				!incoming ||
+				typeof incoming !== 'object' ||
+				Array.isArray(incoming) ||
+				JSON.stringify(incoming) !== JSON.stringify(sanitizeRemoteConfiguration(incoming))
+			) {
+				throw new Error('Provider credentials must be managed on the host');
+			}
+			const getConfig = handlers?.get('agents:getConfig');
+			if (!getConfig) throw new Error('Host agent configuration is unavailable');
+			const existing = (await getConfig(event, args[0])) as Record<string, unknown>;
+			args = [args[0], { ...existing, ...incoming }];
+		}
+		const result = await runAsActingUser(client.user, () => handler(event, ...args));
 		send(client, {
 			type: 'bridge.response',
 			requestId,
 			ok: true,
-			result,
+			result: sanitizeRemoteResult(channel, result),
 		});
 	} catch (err) {
 		const error = err instanceof Error ? err.message : String(err);
@@ -210,6 +352,27 @@ export async function handleBridgeInvoke(
 	}
 }
 
+/**
+ * Call a registered `ipcMain` handler as a bridge client's call reaches it, from main code that
+ * serves a bridge client's request, so it reads what that client would read (a tab's live
+ * transcript from the window that owns it, `sessions:getDeferredContent`). Never for a channel a
+ * client could not call itself.
+ */
+export async function invokeAsBridge(channel: string, ...args: unknown[]): Promise<unknown> {
+	const handler = (ipcMain as unknown as IpcMainInternal)._invokeHandlers?.get(channel);
+	if (!handler || !isRemoteMethodAllowed(channel))
+		throw new Error(`No bridge handler for ${channel}`);
+	return handler(FAKE_EVENT, ...args);
+}
+
 export function isBridgeInvokeMessage(message: { type: string }): message is InvokeMessage {
 	return message.type === 'bridge.invoke';
+}
+
+/**
+ * True when an `ipcMain` handler was reached from a web-desktop client
+ * through {@link handleBridgeInvoke} rather than from an Electron window.
+ */
+export function isBridgeInvokeEvent(event: unknown): boolean {
+	return (event as { type?: unknown } | null | undefined)?.type === FAKE_EVENT.type;
 }

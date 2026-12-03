@@ -5,12 +5,13 @@
  * names, instead of raising a save dialog nobody is watching.
  *
  * The section toggles mirror the Debug Package modal's checkboxes. Auto Run
- * live state is held only by the renderer, so a CLI-built package marks that
- * section unavailable rather than claiming no runs were active.
+ * live state is held only by the app windows, so main asks each of them for it
+ * and the package records why when none can answer.
  */
 
 import { withMaestroClient } from '../services/maestro-client';
-import { ExitCode, exitCodeForError, exitWith } from '../exit-codes';
+import { ExitCode, exitWith } from '../exit-codes';
+import { failFromError } from '../services/session-command';
 import { resolveCliPath } from '../utils/parse';
 import { formatSize } from '../../shared/formatters';
 import type { DebugPackageOptions } from '../../shared/debugPackage';
@@ -55,10 +56,7 @@ export async function supportPackage(options: SupportPackageOptions): Promise<vo
 			)
 		);
 	} catch (error) {
-		const message = error instanceof Error ? error.message : String(error);
-		if (options.json) console.log(JSON.stringify({ success: false, error: message }));
-		else console.error(`Error: ${message}`);
-		exitWith(exitCodeForError(error));
+		failFromError(error, options.json);
 	}
 
 	if (!result.success) {

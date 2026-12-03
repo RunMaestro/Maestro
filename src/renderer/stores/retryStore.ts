@@ -8,6 +8,11 @@
  *   - availability  → exponential backoff 30s→30m, then every 30m.
  *   - token-exhaustion → wait until the parsed reset time, else 1h, then hourly.
  *
+ * A third recovery has no schedule at all: a turn refused because the
+ * conversation no longer fits the model's context window is not waited out, it
+ * is fixed. The provider session is compacted and the prompt resent, with a
+ * small pill in the transcript as the only trace (see `scheduleContextCompaction`).
+ *
  * Design notes:
  *   - Keyed per `${sessionId}:${tabId}` so parallel tabs retry independently.
  *   - The prompt to resend is the exact `QueuedItem` + `ProcessQueuedItemDeps`
@@ -38,14 +43,30 @@ import { resilienceEnabled } from '../../shared/agentConstants';
 import { parseQuotaLimitDetail, type QuotaLimitDetail } from '../../shared/quotaLimitDetail';
 import { generateId } from '../utils/ids';
 import { captureQueuedTurnSettings } from '../utils/providerTabSessions';
-import { applyReplayDispatch, type ReplayBlockedReason } from '../utils/executionQueue';
+import {
+	applyReplayDispatch,
+	recoverQueuedItem,
+	type ReplayBlockedReason,
+} from '../utils/executionQueue';
 import { settleTabThinkingState } from '../utils/tabHelpers';
+import { getContextCompactCommand } from '../../shared/contextCompaction';
+import {
+	canCompactTabContext,
+	compactTabContext,
+	getTabContextCompactionBlocker,
+	recordContextCompaction,
+	settleContextCompaction,
+	type ContextCompactionRef,
+} from '../services/contextCompaction';
+import { dropRecoveredOutageNotices } from '../utils/logEntries';
 import { logger } from '../utils/logger';
-import { useSessionStore, selectSessionById, updateSessionWith } from './sessionStore';
+import { useSessionStore, selectSessionById, updateAiTab, updateSessionWith } from './sessionStore';
 import { notifyToast } from './notificationStore';
 import { useAgentStore, type ProcessQueuedItemDeps } from './agentStore';
-import type { AgentError, QueuedItem } from '../types';
+import type { AgentError, LogEntry, QueuedItem } from '../types';
+import { runningTurnMessageIndex, userTurnSpan } from '../../shared/maestro-lib/agents/rules';
 import { registerBatchResumer, getBatchResumer } from '../services/batchResumer';
+import { isSshTransportError } from './sshOutageStore';
 
 // ============================================================================
 // Types
@@ -63,14 +84,37 @@ export type RetryStatus = 'scheduled' | 'in-flight';
  */
 export type RetryMode = 'resend' | 'batch-resume';
 
+/**
+ * What drives an entry: one of the backoff strategies, or `context-compaction`,
+ * which waits for nothing but the failed turn's own process to exit.
+ */
+export type RetryEntryStrategy = RetryStrategy | 'context-compaction';
+
+/** The state a `context-compaction` entry carries. */
+export interface ContextCompactionRecovery {
+	/** The transcript pill, or null when the tab had nowhere to put one. */
+	pill: ContextCompactionRef | null;
+	/**
+	 * The context-limit error being masked. It is shown nowhere while the
+	 * recovery runs, and surfaced unchanged if the compaction cannot land.
+	 */
+	error: AgentError;
+	/** True once the session is compacted, so a re-fired resend does not compact twice. */
+	compacted: boolean;
+}
+
 export interface RetryEntry {
 	sessionId: string;
 	tabId: string;
 	/** `${sessionId}:${tabId}` */
 	key: string;
-	/** Links this active retry to its persistent `OutageRecord` (transcript card). */
+	/**
+	 * Links this active retry to its persistent `OutageRecord` (transcript card).
+	 * A `context-compaction` entry has an id but writes no record under it: an
+	 * outage card describes a wait, and that recovery has none.
+	 */
 	outageId: string;
-	strategy: RetryStrategy;
+	strategy: RetryEntryStrategy;
 	mode: RetryMode;
 	status: RetryStatus;
 	/** 0-indexed count of the NEXT resend (0 = first retry). */
@@ -87,6 +131,8 @@ export interface RetryEntry {
 	 * item as the pending resend rather than a second copy of the message.
 	 */
 	heldItemId?: string;
+	/** Present on a `context-compaction` entry. */
+	compaction?: ContextCompactionRecovery;
 }
 
 /**
@@ -131,6 +177,109 @@ export interface OutageRecord {
 	 * that forward no quota object.
 	 */
 	quota?: QuotaLimitDetail;
+	/**
+	 * What failed, when it was not the provider: `connection` when the turn never reached the
+	 * agent because its link was down (ssh could not reach the remote, or the hosted agent's
+	 * Maestro host could not be reached). Same backoff as `availability`; the card names the link
+	 * instead of "Service overloaded". Undefined for a provider outage.
+	 */
+	cause?: OutageCause;
+	/**
+	 * With `cause: 'connection'`: the link dropped after the turn had streamed part of its reply.
+	 * The text above the card is that cut run, and the resend runs the message again from the
+	 * start, so the card says so (`CUT_REPLY_TEXT`) instead of letting the two read as one reply.
+	 */
+	cutReply?: boolean;
+	/**
+	 * The kept message was not sent again because the hosted agent's host already had it: the turn
+	 * a lost link cut was still running there, or had finished (`settleRetryOnHost()`). The card
+	 * says so instead of "Sent after n retries".
+	 */
+	settledByHost?: boolean;
+	/**
+	 * Set with `settledByHost` when the kept message was not sent because the host no longer has
+	 * what it named: its tab was closed there (`tab`), or the message is gone from that tab (a
+	 * clear, `message`). Nothing was sent, and the message stays held in the queue to send again.
+	 */
+	notOnHost?: NotOnHost;
+	/**
+	 * Set with `settledByHost` when the kept message was not sent because its own turn ended on an
+	 * error on the host that no retry takes (an auth failure, or Agent Resilience off): that error's
+	 * text. Nothing was sent, and the message stays held in the queue to send again.
+	 */
+	hostError?: string;
+	/**
+	 * Set with `settledByHost` when the kept message was not sent because of a retry: the host's
+	 * own Agent Resilience holds it and sends it itself (`host`), or its turn ended on a provider
+	 * error there and this machine's retry of that error takes it from here (`here`, a new card,
+	 * `scheduleRetryForError()`'s `freshOutage`).
+	 */
+	hostRetry?: 'host' | 'here';
+}
+
+/** See `OutageRecord.cause`. */
+export type OutageCause = 'connection';
+
+/** See `OutageRecord.notOnHost`. */
+export type NotOnHost = 'tab' | 'message';
+
+/**
+ * Why a kept message is held for the user instead of sent: the host no longer has what it named
+ * (`NotOnHost`), or its own turn ended there on an error no retry takes (`{ error }`).
+ */
+export type HeldOnHost = NotOnHost | { error: string };
+
+/**
+ * Why a kept message's retry ends on the host's word (`settleRetryOnHost()`): held for the user
+ * (`HeldOnHost`), or the host's own retry sends it (`host-retries`).
+ */
+export type HostSettle = HeldOnHost | 'host-retries';
+
+/** What the card and the toast say when a kept message was not sent: the host retries it itself. */
+export const HOST_RETRIES_TEXT =
+	'Its turn on the host ended on an error the host retries itself, so it was not sent again from here.';
+
+/** What the card says when a kept message's turn ended on a provider error retried from here. */
+export const HOST_TURN_ERRORED_TEXT =
+	"Its turn on the host ended on an error; that error's own retry takes the message from here.";
+
+/** What a settled-by-host outage card says (`OutageRecord.settledByHost`). */
+export function hostSettledText(outage: OutageRecord): string {
+	if (outage.hostRetry === 'host') return HOST_RETRIES_TEXT;
+	if (outage.hostRetry === 'here') return HOST_TURN_ERRORED_TEXT;
+	const held = heldOnHostOf(outage);
+	return held ? notOnHostText(held) : HOST_HAD_MESSAGE_TEXT;
+}
+
+/** The reason an outage record holds its kept message for the user, if it does. */
+export function heldOnHostOf(outage: OutageRecord): HeldOnHost | undefined {
+	return outage.hostError !== undefined ? { error: outage.hostError } : outage.notOnHost;
+}
+
+/** What the card and the toast say when a kept message was not sent: the host had it. */
+export const HOST_HAD_MESSAGE_TEXT = 'The host already had this message, so it was not sent again.';
+
+/** What the card and the toast say when a kept message was not sent: the host lost what it named. */
+export function notOnHostText(notOnHost: HeldOnHost): string {
+	if (typeof notOnHost === 'object') {
+		const error = notOnHost.error.trim();
+		return `Its turn on the host ended on an error${error ? ` (${error})` : ''} that is not retried, so the message was not sent again. It is held in the queue for you to send again.`;
+	}
+	return notOnHost === 'tab'
+		? 'Its tab is no longer on the host, so the message was not sent. It is held in the queue for you to send again.'
+		: 'The message is no longer on the host (its tab was cleared), so it was not sent. It is held in the queue for you to send again.';
+}
+
+/** What a connection outage card says when the link cut a reply mid-stream (`OutageRecord.cutReply`). */
+export const CUT_REPLY_TEXT =
+	'The link dropped mid-reply: the text above is the cut run, and the message runs again from the start.';
+
+/** `CUT_REPLY_TEXT` for a stopped outage: nothing runs again, so it promises no resend. */
+export const CUT_REPLY_STOPPED_TEXT = 'The link dropped mid-reply: the text above is the cut run.';
+
+/** The cause an outage card names for `error`: the link (SSH or hosted host), or the provider. */
+export function outageCauseOf(error: AgentError): OutageCause | undefined {
+	return isSshTransportError(error) ? 'connection' : undefined;
 }
 
 interface DispatchSnapshot {
@@ -158,16 +307,25 @@ export type RetryStore = RetryStoreState & RetryStoreActions;
 // Store
 // ============================================================================
 
-export const useRetryStore = create<RetryStore>()((set) => ({
+export const useRetryStore = create<RetryStore>()((set, get) => ({
 	retries: {},
 	outages: {},
-	setEntry: (key, entry) =>
+	setEntry: (key, entry) => {
+		const target = entry ?? get().retries[key];
 		set((state) => {
 			const next = { ...state.retries };
 			if (entry) next[key] = entry;
 			else delete next[key];
 			return { retries: next };
-		}),
+		});
+		// Every write of the retry map passes here, so this is the one place main
+		// hears whether a tab's failed turn is being held for a resend. A dispatch
+		// callback armed on that tab then waits for the resend instead of reporting
+		// the first refusal (see DispatchCallbackRegistry.noteRetryState).
+		if (target) {
+			window.maestro?.tabs?.notifyAiTabRetryState?.(target.sessionId, target.tabId, !!entry);
+		}
+	},
 	patchOutage: (outageId, patch) =>
 		set((state) => {
 			const next = { ...state.outages };
@@ -219,6 +377,16 @@ interface PersistedSnapshot extends DispatchSnapshot {
 
 /** Mirror of what is on disk, hydrated once on first use. */
 let persistedSnapshots: Record<string, PersistedSnapshot> | null = null;
+
+/** Clear the hydrated snapshot cache between unit tests. */
+export function resetPersistedSnapshotsForTests(): void {
+	persistedSnapshots = null;
+}
+
+/** Forget every prompt snapshot held in memory, as a reload does, between unit tests. */
+export function resetDispatchSnapshotsForTests(): void {
+	snapshots.clear();
+}
 
 async function loadPersistedSnapshots(): Promise<Record<string, PersistedSnapshot>> {
 	if (persistedSnapshots) return persistedSnapshots;
@@ -296,6 +464,15 @@ export function registerDispatchDepsProvider(fn: (() => ProcessQueuedItemDeps) |
 }
 
 /**
+ * The deps a dispatch needs right now, or null before `useQueueProcessing` has
+ * registered them (app still mounting, or a test). For a service that runs a
+ * queued item itself, outside the hook that normally owns the dispatch.
+ */
+export function getDispatchDeps(): ProcessQueuedItemDeps | null {
+	return dispatchDepsProvider ? dispatchDepsProvider() : null;
+}
+
+/**
  * Snapshot a prompt that is being spawned DIRECTLY rather than through
  * `agentStore.processQueuedItem` (which calls `noteDispatch` itself).
  *
@@ -309,9 +486,14 @@ export function registerDispatchDepsProvider(fn: (() => ProcessQueuedItemDeps) |
  *
  * `crossAgentMention` is stripped for the same reason `processQueuedItem` strips
  * it: the consult already fired with the original send, and a replay must not
- * fan it out a second time.
+ * fan it out a second time. `opts.keepMention` keeps it for a send whose mention has NOT run yet
+ * (a hosted hand-off kept while its host was down: it is armed only once the host takes the turn).
  */
-export function noteDirectDispatch(sessionId: string, item: QueuedItem): void {
+export function noteDirectDispatch(
+	sessionId: string,
+	item: QueuedItem,
+	opts: { keepMention?: boolean } = {}
+): void {
 	if (!dispatchDepsProvider) {
 		logger.warn('[retry] No dispatch deps provider registered; prompt not snapshotted', undefined, {
 			sessionId,
@@ -319,7 +501,60 @@ export function noteDirectDispatch(sessionId: string, item: QueuedItem): void {
 		});
 		return;
 	}
-	noteDispatch(sessionId, { ...item, crossAgentMention: undefined }, dispatchDepsProvider());
+	noteDispatch(
+		sessionId,
+		opts.keepMention ? item : { ...item, crossAgentMention: undefined },
+		dispatchDepsProvider()
+	);
+}
+
+/**
+ * Re-raises an agent error through the listener that owns error UI
+ * (`useAgentErrorListener` registers its own handler). Null until registered.
+ *
+ * A context-limit error taken over by compaction is shown nowhere. When the
+ * compaction cannot land, that error has to appear exactly as it would have -
+ * same transcript entry, same blocking state, same modal - and the only code
+ * that knows how is the listener that swallowed it. Handing the error back
+ * avoids a second, drifting copy of that logic here.
+ */
+/**
+ * How the retry of a raised error goes on (`scheduleRetryForError()`'s options): `freshOutage`
+ * when the error replaces the retry the tab holds now.
+ */
+export interface RaisedErrorRetry {
+	freshOutage?: Partial<OutageRecord>;
+}
+
+/** The listener that owns error UI; the third argument only ever comes from `raiseAgentError()`. */
+export type AgentErrorSurfacer = (
+	processSessionId: string,
+	error: AgentError,
+	retry?: RaisedErrorRetry
+) => void;
+
+let agentErrorSurfacer: AgentErrorSurfacer | null = null;
+
+/** Wire the handler a failed recovery hands its original error back to. */
+export function registerAgentErrorSurfacer(fn: AgentErrorSurfacer | null): void {
+	agentErrorSurfacer = fn;
+}
+
+/**
+ * Raise an agent error through the listener that owns error UI, as though the turn's process had
+ * reported it on `processSessionId`. For a failure that happened before any process existed here:
+ * a hosted agent's send its host could not take, or a hosted turn that ended on an error while
+ * this machine was away. The same retry, transcript card and outage surfacing follow as for a
+ * spawned turn; `retry` goes to the retry it schedules. False when no listener is registered.
+ */
+export function raiseAgentError(
+	processSessionId: string,
+	error: AgentError,
+	retry?: RaisedErrorRetry
+): boolean {
+	if (!agentErrorSurfacer) return false;
+	agentErrorSurfacer(processSessionId, error, retry);
+	return true;
 }
 
 function keyFor(sessionId: string, tabId: string): string {
@@ -501,6 +736,18 @@ export function useIsHeldRetryItem(itemId: string): boolean {
 }
 
 /**
+ * The same question outside React. For a service deciding whether a queued item
+ * is WAITING (it has not run) or HELD (it ran, failed, and a recovery parked it
+ * at the head of its tab's queue until the resend). The two look alike in the
+ * queue and are not alike: taking a held item out of the queue does not stop
+ * its resend, which fires from the recovery's own snapshot.
+ */
+export function isHeldByRecovery(itemId: string | null | undefined): boolean {
+	if (!itemId) return false;
+	return Object.values(useRetryStore.getState().retries).some((e) => e.heldItemId === itemId);
+}
+
+/**
  * Whether the given agent+error should be auto-retried, honoring the per-agent
  * resilience toggles. Returns the strategy, or null to fall back to the modal.
  */
@@ -521,6 +768,33 @@ function resolveStrategy(sessionId: string, error: ClassifiableError): RetryStra
 }
 
 /**
+ * Whether `error` on this agent would be taken over by an automatic retry (the error is retryable
+ * and the agent's resilience toggle for it is on), without scheduling anything. A caller that keeps
+ * a message only when the retry card will stand for it asks this first.
+ */
+export function wouldAutoRetry(sessionId: string, error: ClassifiableError): boolean {
+	return resolveStrategy(sessionId, error) !== null;
+}
+
+/**
+ * Whether `scheduleRetryForError()` would take `error` on this tab, given the prompt to resend:
+ * a compaction of the tab's context, or an automatic retry. `opts.freshOutage` as it takes it.
+ * Nothing is scheduled. A caller that raises an error only when a retry will stand for it (and
+ * records the prompt only then) asks this first.
+ */
+export function wouldRecoverError(
+	sessionId: string,
+	tabId: string,
+	error: AgentError,
+	opts?: { freshOutage?: Partial<OutageRecord> }
+): boolean {
+	return (
+		compactionWouldTake(sessionId, tabId, error, opts?.freshOutage ?? null) ||
+		wouldAutoRetry(sessionId, error)
+	);
+}
+
+/**
  * Try to take over an agent error with an automatic retry. Returns `true` if a
  * retry was scheduled (the caller should then suppress the error modal), or
  * `false` if the error is not auto-retryable / resilience is off / we have no
@@ -530,8 +804,24 @@ export function scheduleRetryForError(
 	sessionId: string,
 	tabId: string,
 	error: AgentError,
-	opts?: { batch?: boolean }
+	opts?: {
+		batch?: boolean;
+		/**
+		 * The tab's retry still holds the message, but its outage is over and `error` is a new one:
+		 * the old outage ends as recovered with this patch on its record (its card's words), and
+		 * the new one starts at its first attempt, under its own card. One write of the retry map,
+		 * so main never hears the tab's retry dropped in between (a dispatch callback parked on
+		 * that retry keeps waiting for the resend).
+		 */
+		freshOutage?: Partial<OutageRecord>;
+	}
 ): boolean {
+	// An Auto Run task is not compacted: the batch owns that turn and its error. A retry this
+	// error replaces (`freshOutage`: the lost link's, once the host is back) is no recovery of
+	// this turn's context, so compaction is considered as if it were not there (R49).
+	if (!opts?.batch && scheduleContextCompaction(sessionId, tabId, error, opts?.freshOutage ?? null))
+		return true;
+
 	const strategy = resolveStrategy(sessionId, error);
 	if (!strategy) return false;
 
@@ -549,7 +839,13 @@ export function scheduleRetryForError(
 		return false;
 	}
 
-	const existing = useRetryStore.getState().retries[key];
+	// A compaction entry still here means its resend came back with THIS error,
+	// which is a new outage and not a continuation of one: it has no outage
+	// record and no card, so counting from its attempt would schedule a retry
+	// the transcript never shows.
+	const prior = useRetryStore.getState().retries[key];
+	if (prior && !prior.compaction && opts?.freshOutage) endReplacedOutage(prior, opts.freshOutage);
+	const existing = prior?.compaction || opts?.freshOutage ? undefined : prior;
 	// Continue the existing backoff when a resend failed again; otherwise start
 	// at attempt 0. `existing.attempt` was the attempt we just tried, so +1.
 	const attempt = existing ? existing.attempt + 1 : 0;
@@ -615,6 +911,7 @@ export function scheduleRetryForError(
 		// and a card still naming the first window sends the user to wait out a
 		// reset that already happened.
 		quota: parseQuotaLimitDetail(error.parsedJson),
+		cause: outageCauseOf(error),
 	});
 
 	const delay = Math.max(0, nextRetryAt - now);
@@ -680,8 +977,11 @@ function replayItem(entry: RetryEntry, item: QueuedItem): QueuedItem {
 function holdFailedItemInQueue(sessionId: string, tabId: string, item: QueuedItem): void {
 	updateSessionWith(sessionId, (s) => {
 		const queue = s.executionQueue ?? [];
-		if (queue.some((queued) => queued.id === item.id)) return s;
-		const held: QueuedItem = { ...item, tabId };
+		const existing = queue.find((queued) => queued.id === item.id);
+		const held = existing ?? recoverQueuedItem({ ...item, tabId });
+		const snapshot = snapshots.get(keyFor(sessionId, tabId));
+		if (snapshot?.item.id === item.id) snapshot.item = held;
+		if (existing) return s;
 		const firstForTab = queue.findIndex((queued) => queued.tabId === tabId);
 		const insertAt = firstForTab === -1 ? 0 : firstForTab;
 		return {
@@ -693,15 +993,19 @@ function holdFailedItemInQueue(sessionId: string, tabId: string, item: QueuedIte
 
 /**
  * Take the failed turn back out of the queue at the moment we resend it.
- * Returns nothing: the dispatch uses the snapshot (which also carries the
- * dispatch deps), and the queue copy exists to hold the slot, not to be a
- * second source of the prompt.
+ * Return its recovery incarnation so the replay snapshot cannot reset its
+ * generation. The queue copy holds the slot until the snapshot is dispatched.
  */
-function releaseHeldItemFromQueue(sessionId: string, itemId: string): void {
-	updateSessionWith(sessionId, (s) => ({
-		...s,
-		executionQueue: (s.executionQueue ?? []).filter((queued) => queued.id !== itemId),
-	}));
+function releaseHeldItemFromQueue(sessionId: string, itemId: string): QueuedItem | undefined {
+	let held: QueuedItem | undefined;
+	updateSessionWith(sessionId, (s) => {
+		held = s.executionQueue?.find((queued) => queued.id === itemId);
+		return {
+			...s,
+			executionQueue: (s.executionQueue ?? []).filter((queued) => queued.id !== itemId),
+		};
+	});
+	return held;
 }
 
 /**
@@ -791,6 +1095,32 @@ function reportUndeliverableRetry(entry: RetryEntry, item: QueuedItem): void {
 	});
 }
 
+/**
+ * A resend `applyReplayDispatch` refused to start. Each refusal means the turn
+ * is accounted for somewhere else, so the entry must not stay `'in-flight'`:
+ *  - the tab is gone: say what was not sent, as when the dispatch finds no tab;
+ *  - the tab is mid-turn: our own collision, so put the prompt back and try
+ *    again shortly, without counting an attempt;
+ *  - the user re-sent the same prompt: their queued copy replaces this one, and
+ *    ending the outage releases the queue so it drains.
+ */
+function endBlockedResend(entry: RetryEntry, item: QueuedItem, reason: ReplayBlockedReason): void {
+	if (reason === 'no-target-tab') {
+		reportUndeliverableRetry(entry, item);
+		return;
+	}
+	if (reason === 'target-tab-busy') {
+		holdFailedItemInQueue(entry.sessionId, entry.tabId, item);
+		rescheduleAfterFailedDispatch(entry.key, 'target tab is mid-turn');
+		return;
+	}
+	logger.info('[retry] The same prompt is already queued; ending outage', undefined, {
+		key: entry.key,
+	});
+	resolveOutage(entry.outageId, 'stopped');
+	removeEntry(entry.key);
+}
+
 /** Fire a scheduled retry now: mark in-flight and re-run the failed work. */
 async function fireRetry(key: string): Promise<void> {
 	const entry = useRetryStore.getState().retries[key];
@@ -821,6 +1151,10 @@ async function fireRetry(key: string): Promise<void> {
 			else removeEntry(key);
 			return;
 		}
+		if (entry.compaction && !entry.compaction.compacted) {
+			const compacted = await compactBeforeResend(key, entry);
+			if (!compacted) return;
+		}
 		const snapshot = snapshots.get(key);
 		if (!snapshot) {
 			// No prompt to replay. The queue copy is the only remaining record of
@@ -830,14 +1164,50 @@ async function fireRetry(key: string): Promise<void> {
 			return;
 		}
 		// Take the held copy out of the queue in the same beat as the resend, so
-		// the prompt exists in exactly one place at a time. Done BEFORE the await:
-		// the dispatch marks the tab busy, and a queue drain that read the item
-		// while it was in flight would send it twice.
-		releaseHeldItemFromQueue(entry.sessionId, snapshot.item.id);
+		// the prompt exists in exactly one place at a time.
+		const held = releaseHeldItemFromQueue(entry.sessionId, snapshot.item.id);
+		if (held) snapshot.item = held;
+
+		// Mark the tab running BEFORE the spawn, and before the await: a queue
+		// drain that read this tab as free while the resend was in flight would
+		// send behind it. `processQueuedItem` leaves the busy transition to its
+		// callers, and the failed attempt's exit already idled the tab, so without
+		// this the resend was a GHOST TURN - a live process under a green "Ready"
+		// dot, no Thinking pill, and no Stop button reaching it, for as long as the
+		// turn ran. Same transition the re-auth replay takes (`dispatchReplay`).
+		const item = replayItem(entry, snapshot.item);
+		// Cast so TS does not narrow to `undefined`: the updater runs synchronously
+		// inside the store's `set`, which control-flow analysis cannot see.
+		let blocked = undefined as ReplayBlockedReason | undefined;
+		// A finished compaction left the tab busy on purpose (see
+		// `compactBeforeResend`), and its process is gone: that busy is this turn's.
+		const targetBusyIsOurs = !!useRetryStore.getState().retries[key]?.compaction?.compacted;
+		updateSessionWith(entry.sessionId, (session) => {
+			const result = applyReplayDispatch(session, item, undefined, { targetBusyIsOurs });
+			blocked = result.blocked;
+			return result.session;
+		});
+		if (blocked) {
+			endBlockedResend(entry, snapshot.item, blocked);
+			return;
+		}
+
+		// Stop (`stopRetriesForAgent`) removes this entry. It can land while the
+		// resend loads the agent and system prompt, before any process exists to
+		// interrupt, so the spawn checks for it last.
+		const stopped = () => useRetryStore.getState().retries[key]?.outageId !== entry.outageId;
 		const dispatched = await useAgentStore
 			.getState()
-			.processQueuedItem(entry.sessionId, replayItem(entry, snapshot.item), snapshot.deps);
-		if (!dispatched) reportUndeliverableRetry(entry, snapshot.item);
+			.processQueuedItem(entry.sessionId, item, { ...snapshot.deps, isCancelled: stopped });
+		if (dispatched) return;
+		if (!stopped()) {
+			reportUndeliverableRetry(entry, snapshot.item);
+		} else if (useRetryStore.getState().outages[entry.outageId]?.status === 'stopped') {
+			// Stop found nothing to hold: the prompt left the queue when this resend
+			// began. Park it the way Stop parks a queued one, paused and one click
+			// from Force Send. Another resolution (a re-auth replay) is sending it.
+			holdFailedItemInQueue(entry.sessionId, entry.tabId, { ...snapshot.item, paused: true });
+		}
 	} catch (error) {
 		// The resend never reached the provider (a spawn refusal, a bad config, a
 		// thrown dep). That is not an outcome the agent-error path will ever
@@ -850,6 +1220,329 @@ async function fireRetry(key: string): Promise<void> {
 		if (snapshot) holdFailedItemInQueue(entry.sessionId, entry.tabId, snapshot.item);
 		rescheduleAfterFailedDispatch(key, 'dispatch threw');
 	}
+}
+
+// ============================================================================
+// Context compaction (a full context window is fixed, not waited out)
+// ============================================================================
+
+/**
+ * How long a compaction waits for the failed turn's exit before checking for
+ * itself. The exit normally arrives within moments of the error; this only
+ * covers one that never does.
+ */
+const COMPACTION_EXIT_WAIT_MS = 30 * 1000;
+
+/**
+ * Take over a context-limit failure: compact the provider session, then resend
+ * the prompt. Returns true when the recovery was scheduled, and the caller must
+ * then show no error at all.
+ *
+ * Unlike the backoff strategies this is not gated on the per-agent resilience
+ * toggles. Those decide whether Maestro waits out a provider; this waits for
+ * nothing, and the alternative is an error whose only advice is to abandon the
+ * conversation.
+ *
+ * The entry reuses the retry machinery for everything a recovery needs and an
+ * outage already has: the failed turn parked at the head of its tab's queue, the
+ * queue frozen behind it, no synopsis or completion toast for the turn that
+ * died, and the resend tracked to its outcome.
+ *
+ * Nothing starts here. The compaction resumes the provider session, and the
+ * process that just failed still has that session open until it exits, so the
+ * work waits for `noteFailedTurnExited`.
+ */
+function scheduleContextCompaction(
+	sessionId: string,
+	tabId: string,
+	error: AgentError,
+	replacing: Partial<OutageRecord> | null
+): boolean {
+	if (error.type !== 'token_exhaustion') return false;
+
+	const key = keyFor(sessionId, tabId);
+	const prior = useRetryStore.getState().retries[key];
+	const snapshot = snapshots.get(key);
+	if (!snapshot) return false;
+	if (!compactionWouldTake(sessionId, tabId, error, replacing, { logBlocker: true })) return false;
+
+	// The turn that failed WAS a compaction the user asked for.
+	const session = selectSessionById(sessionId)(useSessionStore.getState());
+	const sent = snapshot.item.type === 'command' ? snapshot.item.command : snapshot.item.text;
+	if (sent?.trim() === getContextCompactCommand(session?.toolType)) return false;
+
+	const now = Date.now();
+	const entry: RetryEntry = {
+		sessionId,
+		tabId,
+		key,
+		outageId: generateId(),
+		strategy: 'context-compaction',
+		mode: 'resend',
+		status: 'scheduled',
+		attempt: 0,
+		startedAt: now,
+		nextRetryAt: now,
+		lastMessage: error.message,
+		heldItemId: snapshot.item.id,
+		compaction: { pill: recordContextCompaction(sessionId, tabId), error, compacted: false },
+	};
+	// The outage this replaces ends as recovered with its card's words, as a fresh outage's does.
+	if (prior && replacing && !prior.compaction) endReplacedOutage(prior, replacing);
+	useRetryStore.getState().setEntry(key, entry);
+	holdFailedItemInQueue(sessionId, tabId, snapshot.item);
+
+	logger.info('[retry] Context limit hit; compacting before resend', undefined, { key });
+	armCompactionExitTimer(key);
+	return true;
+}
+
+/**
+ * Whether a compaction would take `error` on this tab (the prompt to resend aside): a context
+ * limit, no other recovery of this turn under way, a provider with a qualified compaction, and a
+ * tab that can compact. One recovery per failed turn: an entry already here is another outage's,
+ * or this compaction's own resend refused again, and compacting a second time would loop on a
+ * prompt that cannot fit. The exception is a retry this error replaces (`replacing`, the caller's
+ * `freshOutage`): an outage that is over, never a compaction, so this turn has had no recovery of
+ * its context yet (R49).
+ */
+function compactionWouldTake(
+	sessionId: string,
+	tabId: string,
+	error: AgentError,
+	replacing: Partial<OutageRecord> | null,
+	{ logBlocker = false }: { logBlocker?: boolean } = {}
+): boolean {
+	if (error.type !== 'token_exhaustion') return false;
+	const key = keyFor(sessionId, tabId);
+	const prior = useRetryStore.getState().retries[key];
+	if (prior && (prior.compaction || !replacing)) return false;
+	// A provider whose recovery is an unqualified required feature (Grok) is
+	// declined by name: no entry, no pill, no hidden turn, no resend. The original
+	// error surfaces exactly as before, and nothing reads the decline as success.
+	const blocker = getTabContextCompactionBlocker(sessionId, tabId);
+	if (blocker) {
+		if (logBlocker) {
+			logger.warn(
+				'[retry] Context limit hit; compaction is a required-feature blocker',
+				undefined,
+				{
+					key,
+					feature: blocker.feature,
+					parityRows: blocker.parityRows,
+				}
+			);
+		}
+		return false;
+	}
+	return canCompactTabContext(sessionId, tabId);
+}
+
+/**
+ * End the outage of a retry a new error replaces (`scheduleRetryForError()`'s `freshOutage`): its
+ * record takes `patch` (its card's words) and is recovered, its provider watch stops, and its error
+ * leaves the tab. The caller writes the new entry over it in one write of the retry map.
+ */
+function endReplacedOutage(prior: RetryEntry, patch: Partial<OutageRecord>): void {
+	useRetryStore.getState().patchOutage(prior.outageId, patch);
+	resolveOutage(prior.outageId, 'recovered');
+	stopProviderWatch(prior.key);
+	clearTabAgentError(prior.sessionId, prior.tabId, prior.lastMessage);
+}
+
+function armCompactionExitTimer(key: string): void {
+	clearTimer(key);
+	timers.set(
+		key,
+		setTimeout(() => {
+			timers.delete(key);
+			void fireCompactionAfterMissedExit(key);
+		}, COMPACTION_EXIT_WAIT_MS)
+	);
+}
+
+/** Whether this entry is a compaction still waiting for the failed turn to exit. */
+function isWaitingToCompact(entry: RetryEntry | undefined): entry is RetryEntry {
+	return !!entry?.compaction && !entry.compaction.compacted && entry.status === 'scheduled';
+}
+
+/**
+ * Mark a connection outage's card as cutting a reply (`OutageRecord.cutReply`) when the turn
+ * running in `logs` had streamed reply text before the link dropped. Called on every failure of
+ * the outage, after that text is in the tab: a resend that streams and then fails cuts a reply too,
+ * and the mark is only ever set (F-H6-3; CodeRabbit on #2204). The running turn's entries come from
+ * `userTurnSpan()`, so a steer the agent will run after this turn never ends the scan early.
+ */
+export function noteOutageCutReply(outageId: string, logs: readonly LogEntry[] | undefined): void {
+	const outage = useRetryStore.getState().outages[outageId];
+	if (!outage || outage.cause !== 'connection' || !logs) return;
+	const at = runningTurnMessageIndex(logs);
+	const span = at < 0 ? null : userTurnSpan(logs, at);
+	if (!span) return;
+	const streamed = logs
+		.slice(span.from, span.to)
+		.some((entry) => entry.source === 'stdout' || entry.source === 'ai');
+	if (streamed) useRetryStore.getState().patchOutage(outageId, { cutReply: true });
+}
+
+/**
+ * Called from the process-exit listener once it has finished settling the tab.
+ * If the turn that just exited is one a compaction is waiting on, start it.
+ *
+ * Tied to the exit rather than to a timer for two reasons. The compaction is a
+ * second process on the same provider session, and the first must be gone. And
+ * the exit listener reads an in-flight entry on exit as a resend that settled:
+ * firing any earlier would have the failed turn's own exit clear the recovery.
+ */
+export function noteFailedTurnExited(sessionId: string, tabId: string): void {
+	const key = keyFor(sessionId, tabId);
+	if (!isWaitingToCompact(useRetryStore.getState().retries[key])) return;
+	clearTimer(key);
+	void fireRetry(key);
+}
+
+/**
+ * The failed turn's exit never reached us. Start the compaction if its process
+ * is in fact gone; keep waiting if it is still alive.
+ */
+async function fireCompactionAfterMissedExit(key: string): Promise<void> {
+	const entry = useRetryStore.getState().retries[key];
+	if (!isWaitingToCompact(entry)) return;
+
+	const processSessionId = `${entry.sessionId}-ai-${entry.tabId}`;
+	let stillRunning = true;
+	try {
+		const active = await window.maestro.process.getActiveProcesses();
+		stillRunning = active.some((p) => p.sessionId === processSessionId);
+	} catch (error) {
+		logger.warn('[retry] Could not check for the failed turn; still waiting', undefined, error);
+	}
+
+	if (!isWaitingToCompact(useRetryStore.getState().retries[key])) return;
+	if (stillRunning) {
+		armCompactionExitTimer(key);
+		return;
+	}
+	void fireRetry(key);
+}
+
+/**
+ * Whether output arriving on this tab belongs to a turn that already failed on
+ * the context limit and is about to be re-run.
+ *
+ * Claude prints its failure text ("Prompt is too long") on the result envelope
+ * as ordinary output, after the error that started the recovery. Until that
+ * turn's process exits it is the only writer on the tab, so anything it still
+ * sends is that residue: rendered, it would put the masked failure straight
+ * back into the transcript.
+ */
+export function isAwaitingContextCompaction(sessionId: string, tabId: string): boolean {
+	return isWaitingToCompact(useRetryStore.getState().retries[keyFor(sessionId, tabId)]);
+}
+
+/** Reactive: whether a compaction pill is driven by a live recovery. */
+export function useIsContextCompactionLive(entryId: string): boolean {
+	return useRetryStore((s) =>
+		Object.values(s.retries).some((e) => e.compaction?.pill?.entryId === entryId)
+	);
+}
+
+/**
+ * Compact the provider session ahead of a resend. Returns true when the resend
+ * should go ahead.
+ */
+async function compactBeforeResend(key: string, entry: RetryEntry): Promise<boolean> {
+	// The exit listener idled the tab when the failed turn's process went away.
+	// From the user's side the turn is still running, so say so: without this the
+	// tab reads idle for as long as the provider takes to summarize.
+	const startedAt = Date.now();
+	updateSessionWith(entry.sessionId, (s) => ({
+		...s,
+		state: 'busy' as const,
+		busySource: 'ai' as const,
+		thinkingStartTime: startedAt,
+		aiTabs: s.aiTabs.map((tab) =>
+			tab.id === entry.tabId
+				? { ...tab, state: 'busy' as const, thinkingStartTime: startedAt }
+				: tab
+		),
+	}));
+
+	const result = await compactTabContext(entry.sessionId, entry.tabId);
+
+	// Stop, or anything else that ended this recovery while the provider was
+	// compacting, has already settled the pill and the tab.
+	const current = useRetryStore.getState().retries[key];
+	if (!current?.compaction || current.outageId !== entry.outageId) return false;
+
+	if (!result.success) {
+		abandonContextCompaction(key, result.error);
+		return false;
+	}
+
+	if (current.compaction.pill) settleContextCompaction(current.compaction.pill, { status: 'done' });
+	useRetryStore
+		.getState()
+		.setEntry(key, { ...current, compaction: { ...current.compaction, compacted: true } });
+	return true;
+}
+
+/**
+ * The compaction could not land, so the turn failed after all: show the error
+ * this recovery was masking.
+ */
+function abandonContextCompaction(key: string, reason?: string): void {
+	const entry = useRetryStore.getState().retries[key];
+	if (!entry?.compaction) return;
+	const { pill, error } = entry.compaction;
+	logger.warn('[retry] Context compaction failed; surfacing the original error', undefined, {
+		key,
+		reason,
+	});
+
+	if (pill) settleContextCompaction(pill, { status: 'error', error: reason });
+	// Nothing is running behind this entry, so its busy state is ours to clear.
+	updateSessionWith(entry.sessionId, (s) => settleTabThinkingState(s, entry.tabId));
+	// Not left parked for a later drain: the prompt does not fit, and resending
+	// it into the same full context only fails the same way.
+	if (entry.heldItemId) releaseHeldItemFromQueue(entry.sessionId, entry.heldItemId);
+
+	// Surfaced while the entry still exists, on purpose: `scheduleContextCompaction`
+	// declines while one does, so the error is shown rather than compacted again.
+	agentErrorSurfacer?.(`${entry.sessionId}-ai-${entry.tabId}`, error);
+	removeEntry(key);
+}
+
+/**
+ * The user pressed Stop on this agent. End any compaction that has not finished,
+ * quietly: Stop means stop, so the prompt is not resent and no error is raised.
+ *
+ * A recovery already past its compaction is an ordinary turn in flight, and the
+ * interrupt that follows this call ends it like any other.
+ *
+ * `tabId` narrows it to one tab's recovery, for a caller that stopped a single
+ * turn rather than the whole agent (see `cancelRecoveryForTab`).
+ *
+ * @returns How many compactions were ended, so a Stop can tell whether it had
+ *   anything to stop.
+ */
+export function cancelContextCompaction(sessionId: string, tabId?: string): number {
+	let ended = 0;
+	for (const entry of Object.values(useRetryStore.getState().retries)) {
+		if (entry.sessionId !== sessionId || !entry.compaction || entry.compaction.compacted) continue;
+		// A caller that stopped ONE tab's turn leaves the agent's other tabs alone.
+		if (tabId && entry.tabId !== tabId) continue;
+		logger.info('[retry] Stop pressed; cancelling context compaction', undefined, {
+			key: entry.key,
+		});
+		if (entry.compaction.pill) {
+			settleContextCompaction(entry.compaction.pill, { status: 'canceled' });
+		}
+		if (entry.heldItemId) releaseHeldItemFromQueue(sessionId, entry.heldItemId);
+		removeEntry(entry.key);
+		ended++;
+	}
+	return ended;
 }
 
 /**
@@ -869,6 +1562,32 @@ export function retryNow(sessionId: string, tabId: string): void {
 	if (!entry || entry.status !== 'scheduled') return;
 	clearTimer(key);
 	void fireRetry(key);
+}
+
+/**
+ * The link came back (an SSH remote reachable again, a hosted agent's host connected again): every
+ * retry waiting out a connection outage (`OutageRecord.cause`) on one of `sessionIds` fires now,
+ * not at the end of its backoff, as Try Now would. A provider outage keeps its countdown, and only
+ * a `'scheduled'` entry fires (`retryNow()`). `except` keeps a tab's retry on its countdown (a
+ * hosted tab whose cut turn the host has yet to settle fires from that decision). Returns how many
+ * fired.
+ */
+export function retryConnectionOutagesNow(
+	sessionIds: ReadonlySet<string>,
+	except?: (sessionId: string, tabId: string) => boolean
+): number {
+	if (sessionIds.size === 0) return 0;
+	const { retries, outages } = useRetryStore.getState();
+	let fired = 0;
+	for (const entry of Object.values(retries)) {
+		if (!sessionIds.has(entry.sessionId) || entry.status !== 'scheduled') continue;
+		if (outages[entry.outageId]?.cause !== 'connection') continue;
+		if (except?.(entry.sessionId, entry.tabId)) continue;
+		retryNow(entry.sessionId, entry.tabId);
+		fired += 1;
+	}
+	if (fired > 0) logger.info('[retry] Link is back; retrying now', undefined, { fired });
+	return fired;
 }
 
 /**
@@ -915,8 +1634,19 @@ function truncateForToast(text: string, max = 80): string {
 	return collapsed.length > max ? `${collapsed.slice(0, max - 1)}…` : collapsed;
 }
 
+/** Why a human-triggered replay is happening. */
+export type ReplayReason = 'auth' | 'install';
+
 /** What the transcript says where a replayed turn resumes. */
-const AUTH_REPLAY_NOTE = 'Re-sent after re-authentication.';
+const REPLAY_NOTES: Record<ReplayReason, string> = {
+	auth: 'Re-sent after re-authentication.',
+	install: 'Re-sent after installing provider CLI.',
+};
+
+const REPLAY_REASON_LABELS: Record<ReplayReason, string> = {
+	auth: 'after re-auth',
+	install: 'after provider CLI install',
+};
 
 /**
  * Put the agent into the running state for a replayed turn, then dispatch it.
@@ -941,7 +1671,8 @@ function dispatchReplay(
 	sessionId: string,
 	item: QueuedItem,
 	deps: ProcessQueuedItemDeps,
-	key: string
+	key: string,
+	reason: ReplayReason = 'auth'
 ): boolean {
 	type ReplayOutcome = ReplayBlockedReason | 'dispatched';
 	let outcome: ReplayOutcome = 'no-target-tab' as ReplayOutcome;
@@ -949,13 +1680,13 @@ function dispatchReplay(
 	// outcome back after this call is deterministic - and it is the only honest
 	// answer, because the decision depends on live state this caller cannot see.
 	updateSessionWith(sessionId, (session) => {
-		const result = applyReplayDispatch(session, item, AUTH_REPLAY_NOTE);
+		const result = applyReplayDispatch(session, item, REPLAY_NOTES[reason]);
 		outcome = result.blocked ?? 'dispatched';
 		return result.session;
 	});
 
 	if (outcome !== 'dispatched') {
-		logger.info('[retry] Skipped replaying a turn after re-auth', undefined, {
+		logger.info(`[retry] Skipped replaying a turn ${REPLAY_REASON_LABELS[reason]}`, undefined, {
 			key,
 			reason: outcome,
 		});
@@ -971,8 +1702,35 @@ function dispatchReplay(
 			// set above belongs to nothing. Settle it or the tab blinks forever and
 			// the Thinking pill counts elapsed time for work nobody is doing.
 			if (tabId) updateSessionWith(sessionId, (s) => settleTabThinkingState(s, tabId));
-			logger.error('[retry] Replay after re-auth threw', undefined, error);
+			logger.error(`[retry] Replay ${REPLAY_REASON_LABELS[reason]} threw`, undefined, error);
 		});
+	return true;
+}
+
+/**
+ * Install replays must stay on the tab where the message failed. If the agent
+ * or tab is gone, notify the user instead of falling back to the active tab.
+ */
+function ensureInstallTargetOpen(sessionId: string, tabId: string): boolean {
+	const liveSession = selectSessionById(sessionId)(useSessionStore.getState());
+	if (!liveSession) {
+		notifyToast({
+			color: 'yellow',
+			title: 'Nothing to resend',
+			message:
+				'The agent where the message failed was closed. Send it again in an open tab to continue.',
+		});
+		return false;
+	}
+	if (!liveSession.aiTabs?.some((t) => t.id === tabId)) {
+		notifyToast({
+			color: 'yellow',
+			title: 'Nothing to resend',
+			message:
+				'The tab where the message failed was closed. Send it again in an open tab to continue.',
+		});
+		return false;
+	}
 	return true;
 }
 
@@ -984,15 +1742,19 @@ function dispatchReplay(
 async function replayPersistedSnapshot(
 	sessionId: string,
 	tabId: string,
-	key: string
+	key: string,
+	reason: ReplayReason = 'auth'
 ): Promise<void> {
 	const persisted = (await loadPersistedSnapshots())[key];
 	if (persisted) {
 		// Consume it: a replayed prompt must never be resent twice, and a stale
 		// entry outliving its outage is how the wrong message reaches the wire later.
 		void forgetPersistedSnapshot(key);
-		logger.info('[retry] Replaying a turn from the persisted snapshot', undefined, { key });
-		dispatchReplay(sessionId, { ...persisted.item, tabId }, persisted.deps, key);
+		if (reason === 'install' && !ensureInstallTargetOpen(sessionId, tabId)) {
+			return;
+		}
+		logger.info('[retry] Replaying a turn from the persisted snapshot', undefined, { key, reason });
+		dispatchReplay(sessionId, { ...persisted.item, tabId }, persisted.deps, key, reason);
 		return;
 	}
 
@@ -1007,7 +1769,9 @@ async function replayPersistedSnapshot(
 	// time, so rebuilding from it resends something the user never typed. The
 	// session_not_found path next door has the same constraint and resolves it
 	// the same way: surface the prompt and let the human press send.
-	logger.info('[retry] No dispatch snapshot to replay after re-auth', undefined, { key });
+	logger.info(`[retry] No dispatch snapshot to replay ${REPLAY_REASON_LABELS[reason]}`, undefined, {
+		key,
+	});
 	const lastPrompt = lastUserPromptFor(sessionId, tabId);
 	notifyToast({
 		color: 'yellow',
@@ -1019,7 +1783,11 @@ async function replayPersistedSnapshot(
 	});
 }
 
-export function replayAfterAuth(sessionId: string, tabIds: string[]): void {
+export function replayAfterAuth(
+	sessionId: string,
+	tabIds: string[],
+	reason: ReplayReason = 'auth'
+): void {
 	for (const tabId of tabIds) {
 		const key = keyFor(sessionId, tabId);
 
@@ -1034,15 +1802,37 @@ export function replayAfterAuth(sessionId: string, tabIds: string[]): void {
 		// async, and it ends in the same dispatch.
 		const snapshot = snapshots.get(key);
 		if (!snapshot) {
-			void replayPersistedSnapshot(sessionId, tabId, key);
+			void replayPersistedSnapshot(sessionId, tabId, key, reason);
 			continue;
 		}
 		void forgetPersistedSnapshot(key);
+		if (reason === 'install' && !ensureInstallTargetOpen(sessionId, tabId)) {
+			continue;
+		}
 
-		logger.info('[retry] Replaying a turn lost to expired credentials', undefined, { key });
+		logger.info(`[retry] Replaying a turn ${REPLAY_REASON_LABELS[reason]}`, undefined, { key });
 		// A dispatch-time throw is handled inside dispatchReplay (it settles the
 		// tab); it must not abort the replay of the remaining tabs.
-		dispatchReplay(sessionId, { ...snapshot.item, tabId }, snapshot.deps, key);
+		dispatchReplay(sessionId, { ...snapshot.item, tabId }, snapshot.deps, key, reason);
+	}
+}
+
+/**
+ * End whatever automatic recovery ONE tab has pending, because the turn it would
+ * resend was withdrawn by the user (Quick Chat's Stop). A context compaction
+ * that has not finished is cancelled quietly, as Stop does for the whole agent;
+ * anything else is an outage retry, cancelled the way its card's button does.
+ *
+ * Without this a withdrawn turn comes back: the recovery resends from its own
+ * snapshot, whatever happened to the queue item it parked.
+ */
+export function cancelRecoveryForTab(sessionId: string, tabId: string): void {
+	const entry = useRetryStore.getState().retries[keyFor(sessionId, tabId)];
+	if (!entry) return;
+	if (entry.compaction && !entry.compaction.compacted) {
+		cancelContextCompaction(sessionId, tabId);
+	} else {
+		cancelRetry(sessionId, tabId);
 	}
 }
 
@@ -1066,17 +1856,34 @@ export function cancelRetry(sessionId: string, tabId: string): void {
 		updateSessionWith(sessionId, (s) => settleTabThinkingState(s, tabId));
 	}
 
-	// Stopping the auto-retry hands the failure back to the user, and their
-	// prompt is now sitting at the head of the queue waiting for it. Removing the
+	// Stop means "do not send that again". The failed prompt was parked at the
+	// head of the queue only so the retry could resend it from there; with the
+	// retry gone, a queued copy reads as a send still owed and would go out on
+	// the next drain. It stays in the transcript, where the user can resend it
+	// on purpose.
+	if (entry.heldItemId) releaseHeldItemFromQueue(sessionId, entry.heldItemId);
+
+	// Stopping the auto-retry hands the failure back to the user. Removing the
 	// entry releases the hold, so without this the queue would immediately drain
-	// that prompt - and everything behind it - straight into the wall the user
-	// just stopped retrying against. Raising the blocking error state is the
-	// existing "a human owns this now" signal, and every dispatch path already
-	// refuses to run while a session is in it. The tab's `agentError` is kept
-	// through an outage precisely so it is available here.
+	// everything still waiting behind the failed prompt straight into the wall
+	// the user just stopped retrying against. Raising the blocking error state is
+	// the existing "a human owns this now" signal, and every dispatch path
+	// already refuses to run while a session is in it. The tab's `agentError` is
+	// kept through an outage precisely so it is available here.
+	//
+	// Except for a lost link (R62): nothing in the agent is the user's to fix, the outage dialog
+	// says what is down, and a message sent next is kept under its own retry card, as one sent
+	// during the outage is. The agent reads Ready, as a local one does and a hosted one does; the
+	// tab's copy of the link error goes with the retry it stood for.
 	const session = selectSessionById(sessionId)(useSessionStore.getState());
 	const failedTabError = session?.aiTabs?.find((t) => t.id === tabId)?.agentError;
-	if (failedTabError) {
+	const linkLost = useRetryStore.getState().outages[entry.outageId]?.cause === 'connection';
+	if (failedTabError && linkLost) {
+		updateSessionWith(sessionId, (s) => ({
+			...s,
+			aiTabs: s.aiTabs.map((t) => (t.id === tabId ? { ...t, agentError: undefined } : t)),
+		}));
+	} else if (failedTabError) {
 		updateSessionWith(sessionId, (s) => ({
 			...s,
 			agentError: failedTabError,
@@ -1091,9 +1898,69 @@ export function cancelRetry(sessionId: string, tabId: string): void {
 }
 
 /**
+ * The agent's Stop button was pressed: end every outage it has open.
+ *
+ * Stop is agent-level and meant to leave nothing running, but a pending retry
+ * is work the agent WILL do - a countdown resent the stopped prompt half a
+ * minute later, which read as Stop not working. Unlike `cancelRetry` (the
+ * card's own Stop), this raises no error state: the user stopped the agent,
+ * not the outage's recovery, and there is nothing left for them to act on.
+ *
+ * A failed prompt the outage parked at the head of the queue is HELD rather
+ * than released, so Stop's own queue drain does not send it straight back out;
+ * it stays visible and one click from Force Send. An in-flight resend is a
+ * live process, which Stop is signalling separately.
+ *
+ * `tabId` narrows it to one tab's outage, for a Stop aimed at a single turn
+ * (`maestro-cli interrupt --tab`): the agent's other tabs keep their retries.
+ *
+ * @returns How many outages were ended, so a Stop can tell whether it had
+ *   anything to stop.
+ */
+export function stopRetriesForAgent(sessionId: string, tabId?: string): number {
+	const entries = Object.values(useRetryStore.getState().retries).filter(
+		(entry) => entry.sessionId === sessionId && (!tabId || entry.tabId === tabId)
+	);
+	if (entries.length === 0) return 0;
+
+	const heldIds = new Set(entries.map((entry) => entry.heldItemId).filter(Boolean));
+	updateSessionWith(sessionId, (s) =>
+		s.executionQueue?.some((item) => heldIds.has(item.id))
+			? {
+					...s,
+					executionQueue: s.executionQueue.map((item) =>
+						heldIds.has(item.id) ? { ...item, paused: true } : item
+					),
+				}
+			: s
+	);
+
+	for (const entry of entries) {
+		logger.info('[retry] Stop ended the auto-retry', undefined, { key: entry.key });
+		resolveOutage(entry.outageId, 'stopped');
+		removeEntry(entry.key);
+	}
+	return entries.length;
+}
+
+/**
  * Stamp an outage record as resolved so its transcript card freezes into a final
  * "recovered" / "stopped" summary. No-op if the record is already gone.
  */
+/** Stamp `retryStopped` on the transcript entry that anchors the card of `outageId`, if any. */
+function markRetryCardStopped(sessionId: string, tabId: string, outageId: string): void {
+	const tab = selectSessionById(sessionId)(useSessionStore.getState())?.aiTabs.find(
+		(candidate) => candidate.id === tabId
+	);
+	if (!tab?.logs.some((entry) => entry.retryOutageId === outageId && !entry.retryStopped)) return;
+	updateAiTab(sessionId, tabId, (current) => ({
+		...current,
+		logs: current.logs.map((entry) =>
+			entry.retryOutageId === outageId ? { ...entry, retryStopped: true } : entry
+		),
+	}));
+}
+
 function resolveOutage(
 	outageId: string,
 	status: Exclude<OutageStatus, 'active'>,
@@ -1103,6 +1970,9 @@ function resolveOutage(
 	if (!record || record.status !== 'active') return;
 	const resolvedAt = Date.now();
 	useRetryStore.getState().patchOutage(outageId, { status, resolvedAt, failureMessage });
+	// Stopped: the card's own entry says so, so a client reading this tab from another machine
+	// knows the retry no longer holds the message (`hostRetriesTurn()`, R45).
+	if (status === 'stopped') markRetryCardStopped(record.sessionId, record.tabId, outageId);
 	// A failed resend did fire, so it counts like a recovered one below; the
 	// dashboard has no separate outcome for it and files it with the stopped.
 	const resendFired = status !== 'stopped';
@@ -1161,6 +2031,52 @@ export function noteRetryProgress(sessionId: string, tabId: string): void {
 }
 
 /**
+ * End this tab's outage because the message it keeps is not owed any more: a hosted agent's host
+ * already had it (the turn a lost link cut was still running there, or had finished). Nothing is
+ * sent again: the held copy leaves the queue, the retry ends as recovered with the card saying the
+ * host had it (`OutageRecord.settledByHost`), and the tab's retryable error clears. Works whether
+ * the retry is still counting down or its resend is waiting for this answer. Answers whether there
+ * was an outage to end.
+ *
+ * With `notOnHost` the host no longer has the tab or the message the kept copy named, or the
+ * copy's own turn ended there on an error no retry takes: nothing is sent either, but the copy is
+ * NOT released. The caller parks it held, so the user can send it again, and the card says what
+ * happened (`OutageRecord.notOnHost`, `OutageRecord.hostError`).
+ */
+export function settleRetryOnHost(
+	sessionId: string,
+	tabId: string,
+	notOnHost?: HostSettle
+): boolean {
+	const key = keyFor(sessionId, tabId);
+	const entry = useRetryStore.getState().retries[key];
+	if (!entry) return false;
+	logger.info('[retry] The host already had the kept message; not sending it again', undefined, {
+		key,
+		notOnHost,
+	});
+	// Released when the host holds it (it had it, or its own retry sends it); kept for the caller
+	// to park when the user sends it again, or for the retry of its error here.
+	if (entry.heldItemId && (!notOnHost || notOnHost === 'host-retries')) {
+		releaseHeldItemFromQueue(sessionId, entry.heldItemId);
+	}
+	useRetryStore.getState().patchOutage(entry.outageId, {
+		settledByHost: true,
+		...(typeof notOnHost === 'object'
+			? { hostError: notOnHost.error }
+			: notOnHost === 'host-retries'
+				? { hostRetry: 'host' as const }
+				: notOnHost
+					? { notOnHost }
+					: {}),
+	});
+	resolveOutage(entry.outageId, 'recovered');
+	removeEntry(key);
+	clearTabAgentError(sessionId, tabId, entry.lastMessage);
+	return true;
+}
+
+/**
  * Called from the agent-error listener when an error on this tab was NOT taken
  * over by auto-retry. If a resend was in flight, it just failed differently, so
  * end the outage as `failed`.
@@ -1189,6 +2105,34 @@ function recoverInFlightRetry(sessionId: string, tabId: string, reason: string):
 	resolveOutage(entry.outageId, 'recovered');
 	removeEntry(key);
 	clearTabAgentError(sessionId, tabId, entry.lastMessage);
+	dropRecoveredFailureText(sessionId, tabId, entry.outageId);
+}
+
+/**
+ * Take the provider's "you've hit your limit" bubble out of the transcript once
+ * the outage it reported has recovered. The green card above it already says
+ * the limit was hit and cleared; leaving the banner as the bottom-most message
+ * reads as the quota still being gone.
+ */
+function dropRecoveredFailureText(sessionId: string, tabId: string, outageId: string): void {
+	const outage = useRetryStore.getState().outages[outageId];
+	if (outage?.status !== 'recovered' || outage.resolvedAt === undefined) return;
+	const scope = {
+		outageId,
+		lastMessage: outage.lastMessage,
+		resolvedAt: outage.resolvedAt,
+	};
+	updateSessionWith(sessionId, (s) => {
+		let changed = false;
+		const aiTabs = s.aiTabs.map((t) => {
+			if (t.id !== tabId) return t;
+			const logs = dropRecoveredOutageNotices(t.logs, scope);
+			if (logs === t.logs) return t;
+			changed = true;
+			return { ...t, logs };
+		});
+		return changed ? { ...s, aiTabs } : s;
+	});
 }
 
 /**

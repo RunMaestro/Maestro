@@ -7,10 +7,19 @@
  */
 
 import Database from 'better-sqlite3';
+import { cuePhysicalTable, registerCueReceiptReader } from './cue-receipt-schema';
+import type { CueReceiptBaseline } from './cue-receipt-ledger';
 import * as path from 'path';
 import * as fs from 'fs';
-import { resolveUserDataDir } from '../../shared/userDataDir';
+import { createHash } from 'node:crypto';
+import { canonicalJson } from '../../shared/canonicalJson';
+import { fileTimestampSlug } from '../../shared/formatters';
 import { captureException } from '../utils/sentry';
+import { resolveUserDataDir } from '../../shared/userDataDir';
+import { buildCuePersistedOutput } from './cue-text-utils';
+import { PLUGIN_RECEIPT_KEY_PREFIX } from '../../shared/plugins/primitives';
+import { PluginAuthorityError } from '../plugins/plugin-authority';
+import type { AuthIdentity, AuthorizationStore } from '../plugins/authorization-ledger';
 
 const LOG_CONTEXT = '[CueDB]';
 
@@ -50,7 +59,9 @@ export interface CueEventRecord {
 	/**
 	 * Process exit code the run terminated with. For agent runs through
 	 * maestro-p this is the distinguishing signal (3 = idle timeout, 4 =
-	 * ready_timeout, 5 = first_byte_timeout, 6 = prompt_truncated, 1 =
+	 * ready_timeout, 5 = first_byte_timeout, 6 = prompt_truncated, 7 =
+	 * workspace_untrusted, 8 = terminal API error such as an unknown model, 9 =
+	 * resumed session has no transcript on this host, 10 = add_dir_untrusted, 11 = startup_dialog_blocked, 1 =
 	 * tui_exited, 2 = limit, 0 = success). NULL when the run never produced an exit code (spawn error,
 	 * still running) or for status flips that aren't run completions.
 	 */
@@ -64,6 +75,15 @@ export interface CueEventRecord {
 	outputExcerpt?: string | null;
 	/** Head-truncated stdout behind the excerpt. NULL for a silent run. */
 	fullOutput?: string | null;
+	/**
+	 * Serialized `UsageStats` delta-normalized from the agent's stdout stream
+	 * as the run executed (see `CueRunResult.usage`). NULL for command/shell
+	 * runs, agents that emit no usage events in-stream, and rows written
+	 * before this column existed. This is the ONLY token figure available for
+	 * an SSH-remote Cue run - `cue-token-accessor.ts`'s on-disk lookup cannot
+	 * reach a session file that lives on the remote host.
+	 */
+	streamUsageJson?: string | null;
 }
 
 // ============================================================================
@@ -88,7 +108,8 @@ const CREATE_CUE_EVENTS_SQL = `
     error_message TEXT,
     exit_code INTEGER,
     output_excerpt TEXT,
-    full_output TEXT
+    full_output TEXT,
+    stream_usage_json TEXT
   )
 `;
 
@@ -115,6 +136,7 @@ const CUE_EVENTS_ADDITIVE_COLUMNS = [
 	{ name: 'exit_code', type: 'INTEGER' },
 	{ name: 'output_excerpt', type: 'TEXT' },
 	{ name: 'full_output', type: 'TEXT' },
+	{ name: 'stream_usage_json', type: 'TEXT' },
 ] as const;
 
 const CREATE_CUE_EVENTS_INDEXES_SQL = `
@@ -179,7 +201,10 @@ const CREATE_CUE_EVENT_QUEUE_SQL = `
     chain_depth INTEGER DEFAULT 0,
     queued_at INTEGER NOT NULL,
     chain_root_id TEXT,
-    parent_event_id TEXT
+    parent_event_id TEXT,
+    auto_run_json TEXT,
+    notify_json TEXT,
+    turn_settings_json TEXT
   )
 `;
 
@@ -187,11 +212,48 @@ const CREATE_CUE_EVENT_QUEUE_SQL = `
 // `cue_events` additive set because the two tables migrate independently:
 // queue rows are transient (deleted on dispatch), so the migration only needs
 // to keep schema in sync without backfilling values.
-const CUE_EVENT_QUEUE_ADDITIVE_COLUMNS = ['chain_root_id', 'parent_event_id'] as const;
+//
+// `auto_run_json` joined later for `action: autorun`: the captured document
+// list travels with the run rather than being re-read from the subscription,
+// so a queue row without it restores as an Auto Run with nothing to launch.
+// `notify_json` is the same idea for `action: notify`: the message survived a
+// restart in the `prompt` slot, but `sticky` did not, so a toast the user asked
+// to stay on screen came back as one that dismisses itself.
+//
+// `turn_settings_json` carries the subscription's tier / model / effort so a
+// run restored after a crash spawns on the model it was queued with.
+const CUE_EVENT_QUEUE_ADDITIVE_COLUMNS = [
+	'chain_root_id',
+	'parent_event_id',
+	'auto_run_json',
+	'notify_json',
+	'turn_settings_json',
+] as const;
 
 const CREATE_CUE_EVENT_QUEUE_INDEXES_SQL = `
   CREATE INDEX IF NOT EXISTS idx_cue_event_queue_session ON cue_event_queue(session_id);
   CREATE INDEX IF NOT EXISTS idx_cue_event_queue_queued ON cue_event_queue(queued_at)
+`;
+
+// Partial fan-in progress (standalone engine only). One row per source that
+// has completed for a fan-in still waiting on others, written through as each
+// completion arrives and deleted when the fan-in fires, times out or is reset,
+// so a crash or a drain keeps it. `output` is the same tail-capped
+// (SOURCE_OUTPUT_MAX_CHARS) text the tracker holds in memory. Additive table;
+// no existing table changes.
+const CREATE_CUE_FAN_IN_STATE_SQL = `
+  CREATE TABLE IF NOT EXISTS cue_fan_in_state (
+    owner_session_id TEXT NOT NULL,
+    subscription_name TEXT NOT NULL,
+    source_session_id TEXT NOT NULL,
+    source_session_name TEXT NOT NULL,
+    output TEXT NOT NULL,
+    truncated INTEGER NOT NULL DEFAULT 0,
+    chain_depth INTEGER NOT NULL DEFAULT 0,
+    started_at INTEGER NOT NULL,
+    completed_at INTEGER NOT NULL,
+    PRIMARY KEY (owner_session_id, subscription_name, source_session_id)
+  )
 `;
 
 // Telemetry outbox - buffers telemetry events between flushes. Rows are
@@ -246,6 +308,31 @@ const CREATE_CUE_TELEMETRY_OUTBOX_INDEX_SQL = `
   CREATE INDEX IF NOT EXISTS idx_cue_telemetry_outbox_created ON cue_telemetry_outbox(created_at)
 `;
 
+/**
+ * Webhook deliveries already accepted, keyed by path and the sender's delivery
+ * id. A sender that retries (GitHub's "Redeliver", a timeout on its side)
+ * reuses the id, so the retry is answered without firing anything a second
+ * time. Rows live for {@link WEBHOOK_DELIVERY_RETENTION_MS}.
+ */
+const CREATE_CUE_WEBHOOK_DELIVERIES_SQL = `
+  CREATE TABLE IF NOT EXISTS cue_webhook_deliveries (
+    path TEXT NOT NULL,
+    delivery_id TEXT NOT NULL,
+    received_at INTEGER NOT NULL,
+    PRIMARY KEY (path, delivery_id)
+  )
+`;
+
+const CREATE_CUE_WEBHOOK_DELIVERIES_INDEX_SQL = `
+  CREATE INDEX IF NOT EXISTS idx_cue_webhook_deliveries_received ON cue_webhook_deliveries(received_at)
+`;
+
+/** How long a webhook delivery id is remembered. */
+export const WEBHOOK_DELIVERY_RETENTION_MS = 24 * 60 * 60 * 1000;
+
+/** Expired delivery rows are swept at most this often, from the claim path. */
+const WEBHOOK_DELIVERY_PRUNE_INTERVAL_MS = 60 * 1000;
+
 // ============================================================================
 // Module State
 // ============================================================================
@@ -275,14 +362,37 @@ export function initCueDb(
 
 	if (onLog) logFn = onLog;
 
-	const dbPath = dbPathOverride ?? path.join(resolveUserDataDir(), 'cue.db');
+	const dbPath = resolveCueDbPath(dbPathOverride);
 	const dir = path.dirname(dbPath);
 	if (!fs.existsSync(dir)) {
 		fs.mkdirSync(dir, { recursive: true });
 	}
 
-	db = new Database(dbPath);
+	const opened = new Database(dbPath);
+	try {
+		registerCueReceiptReader(opened);
+		prepareCueDb(opened, dbPath);
+	} catch (err) {
+		// A half-prepared handle must not stay live. Left in place, `isCueDbReady()`
+		// reports true and every later caller (telemetry flush, GitHub poller) hits
+		// the same broken file, and a retry of initCueDb() returns early on it.
+		try {
+			opened.close();
+		} catch {
+			// The handle is already unusable; the original error is the one to report.
+		}
+		throw err;
+	}
+	db = opened;
 
+	log('info', `Cue database initialized at ${dbPath}`);
+}
+
+function resolveCueDbPath(dbPathOverride?: string): string {
+	return dbPathOverride ?? path.join(resolveUserDataDir(), 'cue.db');
+}
+
+function prepareCueDb(database: Database.Database, dbPath: string): void {
 	// Tighten permissions so only the current user can read/write the DB. On
 	// NTFS/Windows POSIX modes are largely ignored (near no-op); on network
 	// mounts without POSIX support chmod can throw EPERM/ENOTSUP. Either way
@@ -296,29 +406,53 @@ export function initCueDb(
 		);
 	}
 
-	db.pragma('journal_mode = WAL');
+	database.pragma('journal_mode = WAL');
 
 	// Create tables
-	db.prepare(CREATE_CUE_EVENTS_SQL).run();
-	migrateCueEventsAdditiveColumns(db);
+	database.prepare(CREATE_CUE_EVENTS_SQL).run();
+	migrateCueEventsAdditiveColumns(database);
 	for (const sql of CREATE_CUE_EVENTS_INDEXES_SQL.split(';').filter((s) => s.trim())) {
-		db.prepare(sql).run();
+		database.prepare(sql).run();
 	}
-	db.prepare(CREATE_CUE_HEARTBEAT_SQL).run();
-	db.prepare(CREATE_CUE_GITHUB_SEEN_SQL).run();
-	migrateCueGitHubSeenAdditiveColumns(db);
-	db.prepare(CREATE_CUE_GITHUB_SEEN_INDEX_SQL).run();
-	db.prepare(CREATE_CUE_EVENT_QUEUE_SQL).run();
-	migrateCueEventQueueAdditiveColumns(db);
+	database.prepare(CREATE_CUE_EVENTS_UNEXCERPTED_INDEX_SQL).run();
+	try {
+		backfillOutputExcerpts(database);
+	} catch (err) {
+		// A repair that cannot run must not take the journal down with it. It
+		// runs on every launch, so the next one tries again.
+		log(
+			'warn',
+			`Output excerpt backfill failed: ${err instanceof Error ? err.message : String(err)}`
+		);
+		captureException(err, { operation: 'cue:backfillOutputExcerpts' });
+	}
+	database.prepare(CREATE_CUE_HEARTBEAT_SQL).run();
+	database.prepare(CREATE_CUE_GITHUB_SEEN_SQL).run();
+	migrateCueGitHubSeenAdditiveColumns(database);
+	database.prepare(CREATE_CUE_GITHUB_SEEN_INDEX_SQL).run();
+	database
+		.prepare(
+			CREATE_CUE_EVENT_QUEUE_SQL.replace(
+				/cue_event_queue/g,
+				cuePhysicalTable(database, 'cue_event_queue')
+			)
+		)
+		.run();
+	migrateCueEventQueueAdditiveColumns(database);
 	for (const sql of CREATE_CUE_EVENT_QUEUE_INDEXES_SQL.split(';').filter((s) => s.trim())) {
-		db.prepare(sql).run();
+		database
+			.prepare(
+				sql.replace('ON cue_event_queue(', `ON ${cuePhysicalTable(database, 'cue_event_queue')}(`)
+			)
+			.run();
 	}
-	db.prepare(CREATE_CUE_TELEMETRY_OUTBOX_SQL).run();
-	db.prepare(CREATE_CUE_TELEMETRY_OUTBOX_INDEX_SQL).run();
-	db.prepare(CREATE_CUE_SUSFACTOR_BLOCKS_SQL).run();
-	db.prepare(CREATE_CUE_SUSFACTOR_BLOCKS_INDEX_SQL).run();
-
-	log('info', `Cue database initialized at ${dbPath}`);
+	database.prepare(CREATE_CUE_FAN_IN_STATE_SQL).run();
+	database.prepare(CREATE_CUE_TELEMETRY_OUTBOX_SQL).run();
+	database.prepare(CREATE_CUE_TELEMETRY_OUTBOX_INDEX_SQL).run();
+	database.prepare(CREATE_CUE_SUSFACTOR_BLOCKS_SQL).run();
+	database.prepare(CREATE_CUE_SUSFACTOR_BLOCKS_INDEX_SQL).run();
+	database.prepare(CREATE_CUE_WEBHOOK_DELIVERIES_SQL).run();
+	database.prepare(CREATE_CUE_WEBHOOK_DELIVERIES_INDEX_SQL).run();
 }
 
 /**
@@ -337,6 +471,259 @@ export function closeCueDb(): void {
  */
 export function isCueDbReady(): boolean {
 	return db !== null;
+}
+
+/**
+ * Move a damaged Cue database aside so the next initCueDb() starts clean.
+ *
+ * Closes the live handle first, then renames `cue.db` and its `-wal` / `-shm`
+ * companions to `cue.corrupt-<stamp>.db[-wal|-shm]`. The WAL has to move with
+ * the main file: SQLite would replay a stale WAL into the new database. Renamed,
+ * not deleted, so the event history is still on disk for anyone who wants it.
+ * The stamp keeps a second incident from overwriting the first.
+ *
+ * What a fresh database loses is recoverable by design: event history and the
+ * heartbeat are bookkeeping, the GitHub pollers re-seed an empty seen table
+ * without firing, and the telemetry outbox and persisted queue are best-effort.
+ *
+ * @returns the quarantined main-file path, or null when it could not be moved
+ *   or a `-wal` / `-shm` beside it could be neither moved nor removed (the main
+ *   file is then put back, because a fresh database would replay that WAL)
+ */
+export function quarantineCorruptCueDb(dbPathOverride?: string): string | null {
+	if (db) {
+		try {
+			db.close();
+		} catch {
+			// A corrupt handle may refuse to close cleanly; it is discarded either way.
+		}
+		db = null;
+	}
+
+	const dbPath = resolveCueDbPath(dbPathOverride);
+	const quarantinedPath = unusedQuarantinePath(dbPath);
+
+	try {
+		fs.renameSync(dbPath, quarantinedPath);
+	} catch (err) {
+		log('error', `Could not move corrupt database ${dbPath} aside: ${errorMessage(err)}`);
+		return null;
+	}
+
+	for (const suffix of CUE_DB_SIDECARS) {
+		const sidecar = `${dbPath}${suffix}`;
+		try {
+			fs.renameSync(sidecar, `${quarantinedPath}${suffix}`);
+			continue;
+		} catch (err) {
+			if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue;
+		}
+		// A WAL left beside a fresh cue.db would be replayed into it, so remove it.
+		try {
+			fs.rmSync(sidecar, { force: true });
+		} catch {
+			// Checked below.
+		}
+		if (fs.existsSync(sidecar)) {
+			// Starting fresh beside this file would defeat the quarantine. Put the
+			// main file back so the next boot meets the same, honest failure.
+			log('error', `Could not clear ${sidecar}; leaving the corrupt database in place`);
+			try {
+				fs.renameSync(quarantinedPath, dbPath);
+			} catch (err) {
+				log('error', `Could not restore ${dbPath}: ${errorMessage(err)}`);
+			}
+			return null;
+		}
+	}
+
+	log('warn', `Corrupt database moved to ${path.basename(quarantinedPath)}; starting a new one`);
+	return quarantinedPath;
+}
+
+const CUE_DB_SIDECARS = ['-wal', '-shm'] as const;
+
+function errorMessage(err: unknown): string {
+	return err instanceof Error ? err.message : String(err);
+}
+
+/**
+ * `cue.corrupt-<stamp>.db`, plus `-2`, `-3`, ... when that name (or one of its
+ * sidecars) is already taken. The stamp has whole-second resolution, so two
+ * quarantines in one second would otherwise rename onto the earlier copy.
+ */
+function unusedQuarantinePath(dbPath: string): string {
+	const dir = path.dirname(dbPath);
+	const stem = `${path.basename(dbPath, '.db')}.corrupt-${fileTimestampSlug()}`;
+	const taken = (candidate: string) =>
+		fs.existsSync(candidate) || CUE_DB_SIDECARS.some((s) => fs.existsSync(`${candidate}${s}`));
+	let candidate = path.join(dir, `${stem}.db`);
+	for (let n = 2; taken(candidate); n++) {
+		candidate = path.join(dir, `${stem}-${n}.db`);
+	}
+	return candidate;
+}
+
+// ============================================================================
+// Read-only access (outside the engine process)
+// ============================================================================
+
+/** What `maestro-cli cue engine status` reads from `cue.db`. */
+export type CueDbStatusFigures =
+	| { ok: true; lastHeartbeatMs: number | null; totalEvents: number }
+	| { ok: false; reason: string };
+
+/**
+ * Read the status figures from `cue.db` without writing to it, for a process
+ * that is not the engine (an operator's `status` next to a live engine,
+ * possibly as another user).
+ *
+ * Unlike {@link initCueDb} this never creates the folder or the file, never
+ * chmods, never sets the journal mode and never runs schema statements, so it
+ * cannot change the database under the engine that owns it. The read-only
+ * handle is opened, read and closed here; it is never the module singleton,
+ * so a writer in the same process can never pick it up.
+ *
+ * `cue.db` is always WAL (initCueDb sets it). SQLite opens a WAL database
+ * read-only only when its `-wal` and `-shm` files exist, and otherwise creates
+ * them if the folder is writable (files a user running under sudo would then
+ * own) or fails with SQLITE_CANTOPEN. Both exist while any connection has the
+ * database open, so their absence means nothing is using it and there is no
+ * live figure to read: that is reported as a reason instead of opened.
+ *
+ * Expected failures (missing file, permissions, busy, an older schema without
+ * a table) come back as `{ ok: false, reason }`. `SqliteUnavailableError` from
+ * the CLI's lazy loader is rethrown so callers report it as they already do.
+ */
+export function readCueDbStatusFigures(dbPathOverride?: string): CueDbStatusFigures {
+	const dbPath = dbPathOverride ?? path.join(resolveUserDataDir(), 'cue.db');
+	if (!fs.existsSync(dbPath)) {
+		return { ok: false, reason: `${dbPath} does not exist` };
+	}
+	const missingSidecar = ['-wal', '-shm'].find((suffix) => !fs.existsSync(dbPath + suffix));
+	if (missingSidecar) {
+		return {
+			ok: false,
+			reason: `${dbPath}${missingSidecar} does not exist, so no process has the database open`,
+		};
+	}
+
+	let handle: Database.Database | null = null;
+	try {
+		handle = new Database(dbPath, { readonly: true, fileMustExist: true });
+		return {
+			ok: true,
+			lastHeartbeatMs: lastHeartbeatIn(handle),
+			totalEvents: countCueEventsIn(handle),
+		};
+	} catch (err) {
+		if (isSqliteUnavailable(err)) throw err;
+		return { ok: false, reason: `could not read ${dbPath}: ${errorText(err)}` };
+	} finally {
+		handle?.close();
+	}
+}
+
+/** What `maestro-cli cue activity` reads from `cue.db` when the app is not running. */
+export type CueDbRecentEvents =
+	| {
+			ok: true;
+			/** Newest first, as {@link getRecentCueEvents} returns them. */
+			records: CueEventRecord[];
+			/**
+			 * `live`: another process (a Cue engine) had the database open and it was
+			 * read beside it. `snapshot`: nothing had it open, so the file's bytes
+			 * were read into memory and queried there.
+			 */
+			source: 'live' | 'snapshot';
+	  }
+	| { ok: false; reason: string };
+
+/**
+ * Read the newest `cue_events` rows without writing to `cue.db`, for a process
+ * that is not the engine. Same guarantees as {@link readCueDbStatusFigures}:
+ * never the singleton, never creates, chmods, migrates or re-journals.
+ *
+ * Unlike the status figures, history is wanted even when no process has the
+ * database open, and that is exactly the case a plain read-only open cannot
+ * serve: with the `-wal` / `-shm` sidecars absent SQLite would create them (or
+ * fail). URI filenames (`?immutable=1`) are not an option either, because
+ * better-sqlite3 opens without `SQLITE_OPEN_URI` and treats `file:...` as a
+ * literal file name to create. So when the sidecars are absent the file is read
+ * into memory and opened from that buffer: nothing on disk is opened by SQLite
+ * at all. With no `-wal` content, the main file holds every committed row.
+ *
+ * One state is refused rather than guessed at: a non-empty `-wal` without its
+ * `-shm`, left by a process that did not shut down cleanly. Rows in that log
+ * are not in the main file yet and only SQLite writing can recover them, so
+ * the caller is told to start an engine (or the app) once instead.
+ */
+export function readRecentCueEventsReadOnly(
+	limit: number,
+	dbPathOverride?: string
+): CueDbRecentEvents {
+	const dbPath = dbPathOverride ?? path.join(resolveUserDataDir(), 'cue.db');
+	if (!fs.existsSync(dbPath)) {
+		return { ok: false, reason: `${dbPath} does not exist` };
+	}
+	const walPath = `${dbPath}-wal`;
+	const hasWal = fs.existsSync(walPath);
+	const hasShm = fs.existsSync(`${dbPath}-shm`);
+
+	let handle: Database.Database | null = null;
+	try {
+		let source: 'live' | 'snapshot';
+		if (hasWal && hasShm) {
+			handle = new Database(dbPath, { readonly: true, fileMustExist: true });
+			source = 'live';
+		} else {
+			if (hasWal && fs.statSync(walPath).size > 0) {
+				return {
+					ok: false,
+					reason:
+						`${walPath} holds changes but ${dbPath}-shm is missing, so the last process to ` +
+						`use the database did not shut down cleanly. Reading those changes needs SQLite ` +
+						`to recover the log, which writes. Start the Cue engine or the desktop app once, ` +
+						`then retry.`,
+				};
+			}
+			handle = new Database(walHeaderToRollback(fs.readFileSync(dbPath)), { readonly: true });
+			source = 'snapshot';
+		}
+		return { ok: true, records: recentCueEventsIn(handle, 0, limit), source };
+	} catch (err) {
+		if (isSqliteUnavailable(err)) throw err;
+		return { ok: false, reason: `could not read ${dbPath}: ${errorText(err)}` };
+	} finally {
+		handle?.close();
+	}
+}
+
+/**
+ * An in-memory database cannot be in WAL mode, and SQLite refuses to open a
+ * buffer whose header says it is (bytes 18 and 19, the file format read and
+ * write versions, are 2 for WAL). Setting them to 1 on the in-memory copy
+ * makes it a plain rollback-journal image of the same pages. The file on disk
+ * is never touched.
+ */
+function walHeaderToRollback(image: Buffer): Buffer {
+	if (image.length > 19 && image[18] === 2 && image[19] === 2) {
+		image[18] = 1;
+		image[19] = 1;
+	}
+	return image;
+}
+
+function errorText(err: unknown): string {
+	return err instanceof Error ? err.message : String(err);
+}
+
+/**
+ * `SqliteUnavailableError` lives in the CLI (`cli/utils/native-sqlite.ts`);
+ * matched by name so this module does not import from the CLI.
+ */
+function isSqliteUnavailable(err: unknown): boolean {
+	return err instanceof Error && err.name === 'SqliteUnavailableError';
 }
 
 // ============================================================================
@@ -367,18 +754,84 @@ function migrateCueEventsAdditiveColumns(database: Database.Database): void {
 }
 
 /**
+ * A run that has output but no excerpt: exactly the rows the excerpt backfill
+ * re-derives. One string so the partial index and the backfill query cannot
+ * drift apart - SQLite only reads the index when the query's WHERE matches it.
+ */
+const UNEXCERPTED_OUTPUT_WHERE = `output_excerpt IS NULL AND full_output IS NOT NULL`;
+
+/**
+ * Partial index holding only {@link UNEXCERPTED_OUTPUT_WHERE} rows, which is
+ * normally none or a few whose output had no visible text. It is what lets
+ * {@link backfillOutputExcerpts} run on every launch: the first launch builds
+ * it in one scan, and after that the backfill reads only these rows instead
+ * of every `full_output` in the table.
+ */
+const CREATE_CUE_EVENTS_UNEXCERPTED_INDEX_SQL = `CREATE INDEX IF NOT EXISTS idx_cue_events_unexcerpted ON cue_events(id) WHERE ${UNEXCERPTED_OUTPUT_WHERE}`;
+
+/**
+ * Give an excerpt to every finished run that has output but was stored with a
+ * NULL one.
+ *
+ * Builds before the excerpt fix stored no excerpt for a run whose stdout was
+ * only a markdown table, or whose first sentence ran past the cap. NULL is
+ * what History reads as "this run printed nothing"
+ * ({@link CUE_EVENT_WORTH_SHOWING_SQL}), so a completed run that had answered
+ * was hidden. The excerpt is re-derived from `full_output` through the same
+ * `buildCuePersistedOutput()` a finishing run goes through, and a row whose
+ * output has no visible text stays NULL.
+ *
+ * It runs on every launch and needs no version marker: cue.db takes
+ * `IF NOT EXISTS` schema changes only, never numbered migrations, and the
+ * repair is idempotent - a row it cannot excerpt re-derives to NULL again and
+ * is left alone. The partial index keeps each run to the affected rows.
+ *
+ * Status is not filtered on. A failed run was visible already, but its row
+ * read as the bare trigger label where one failing today shows its output.
+ */
+function backfillOutputExcerpts(database: Database.Database): void {
+	// Streamed rather than `.all()`: each `full_output` is up to 10,000 chars
+	// and a long retention window can hold many affected rows, so only the
+	// short derived excerpts are kept. The writes wait until iteration is done,
+	// because better-sqlite3 refuses a write while a read is still open.
+	const select = database.prepare(
+		`SELECT id, full_output FROM cue_events WHERE ${UNEXCERPTED_OUTPUT_WHERE}`
+	);
+	const repairs: Array<{ id: string; excerpt: string }> = [];
+	for (const row of select.iterate() as IterableIterator<{ id: string; full_output: string }>) {
+		const { excerpt } = buildCuePersistedOutput({ stdout: row.full_output, stderr: '' });
+		if (excerpt) repairs.push({ id: row.id, excerpt });
+	}
+
+	if (repairs.length > 0) {
+		const update = database.prepare(`UPDATE cue_events SET output_excerpt = ? WHERE id = ?`);
+		database.transaction(() => {
+			for (const repair of repairs) update.run(repair.excerpt, repair.id);
+		})();
+		log('info', `Backfilled output excerpts for ${repairs.length} Cue run(s)`);
+	}
+}
+
+/**
  * Idempotent migration: ensures the `cue_event_queue` table carries the Phase
  * 01 chain-lineage columns (`chain_root_id`, `parent_event_id`) so persisted
- * queue rows survive a crash with their lineage intact. Without this, recovery
+ * queue rows survive a crash with their lineage intact, and `auto_run_json` so
+ * a queued Auto Run survives one with its documents. Without this, recovery
  * would orphan resumed runs into fresh chain roots in stats. Mirrors the
  * conditional-ALTER pattern of `migrateCueEventsAdditiveColumns`.
  */
 function migrateCueEventQueueAdditiveColumns(database: Database.Database): void {
-	const existing = database.pragma('table_info(cue_event_queue)') as Array<{ name: string }>;
+	const existing = database.pragma(
+		`table_info(${cuePhysicalTable(database, 'cue_event_queue')})`
+	) as Array<{ name: string }>;
 	const existingNames = new Set(existing.map((row) => row.name));
 	for (const column of CUE_EVENT_QUEUE_ADDITIVE_COLUMNS) {
 		if (!existingNames.has(column)) {
-			database.prepare(`ALTER TABLE cue_event_queue ADD COLUMN ${column} TEXT`).run();
+			database
+				.prepare(
+					`ALTER TABLE ${cuePhysicalTable(database, 'cue_event_queue')} ADD COLUMN ${column} TEXT`
+				)
+				.run();
 		}
 	}
 }
@@ -461,6 +914,8 @@ export interface CueEventCompletionInfo {
 	outputExcerpt?: string | null;
 	/** Head-truncated stdout; null when the run printed nothing. */
 	fullOutput?: string | null;
+	/** Serialized `UsageStats` from the stdout stream; null when the run produced no usage events. See {@link CueEventRecord.streamUsageJson}. */
+	streamUsageJson?: string | null;
 }
 
 /**
@@ -504,6 +959,8 @@ export function updateCueEventStatus(
 		values.push(completion.outputExcerpt ?? null);
 		columns.push('full_output = ?');
 		values.push(completion.fullOutput ?? null);
+		columns.push('stream_usage_json = ?');
+		values.push(completion.streamUsageJson ?? null);
 	}
 
 	values.push(id);
@@ -585,7 +1042,13 @@ export function safeUpdateCueEventStatus(
  */
 export function countCueEvents(): number {
 	if (!db) return 0;
-	const row = db.prepare(`SELECT COUNT(*) AS c FROM cue_events`).get() as { c: number } | undefined;
+	return countCueEventsIn(db);
+}
+
+function countCueEventsIn(database: Database.Database): number {
+	const row = database.prepare(`SELECT COUNT(*) AS c FROM cue_events`).get() as
+		| { c: number }
+		| undefined;
 	return row?.c ?? 0;
 }
 
@@ -608,6 +1071,7 @@ interface CueEventRow {
 	exit_code: number | null;
 	output_excerpt: string | null;
 	full_output: string | null;
+	stream_usage_json: string | null;
 }
 
 /** Single mapping from the on-disk row to {@link CueEventRecord}. */
@@ -630,6 +1094,7 @@ function rowToCueEventRecord(row: CueEventRow): CueEventRecord {
 		exitCode: row.exit_code,
 		outputExcerpt: row.output_excerpt,
 		fullOutput: row.full_output,
+		streamUsageJson: row.stream_usage_json,
 	};
 }
 
@@ -774,6 +1239,65 @@ export function getCueEventGroupCounts(options: {
 		runCount: row.run_count,
 		failureCount: row.failure_count,
 		latest: rowToCueEventRecord(row),
+	}));
+}
+
+/** How often one subscription has fired, for `maestro-cli cue list`. */
+export interface CueSubscriptionTriggerStat {
+	sessionId: string;
+	/** Raw `subscription_name`, as the YAML names it. */
+	subscriptionName: string;
+	/** Every recorded run, whatever its outcome. */
+	triggerCount: number;
+	/** `created_at` of the newest run (epoch ms). */
+	lastTriggered: number;
+}
+
+/**
+ * Rows a queue cleanup wrote for work it discarded without running it (stale,
+ * malformed, or whose agent is gone). Both cleanup paths (`cue-run-manager.ts`
+ * and `cue-queue-persistence.ts`) mark them `droppedFromQueue: true` in the
+ * payload and stamp them with the cleanup time. A real run that timed out
+ * carries no such flag. `json_valid` guards `json_extract`, which throws on a
+ * payload that is not JSON, and `IS 1` (not `= 1`) keeps rows with no flag:
+ * `= 1` on a missing key is NULL, and `NOT NULL` would drop the row.
+ */
+const CUE_EVENT_DROPPED_FROM_QUEUE_SQL = `(payload IS NOT NULL AND json_valid(payload) AND json_extract(payload, '$.droppedFromQueue') IS 1)`;
+
+/**
+ * Per-subscription trigger counts and last-trigger times across all retained
+ * Cue history. Unlike {@link getCueEventGroupCounts}, this does NOT apply
+ * {@link CUE_EVENT_WORTH_SHOWING_SQL}: a quiet heartbeat that completes with
+ * no output still fired, and `cue list` must say so. It does exclude
+ * {@link CUE_EVENT_DROPPED_FROM_QUEUE_SQL}: discarding queued work is not a
+ * trigger, and counting it would report a fresh last-trigger time for a run
+ * that never happened.
+ *
+ * Returns `[]` when the DB is not initialized, so `cue list` falls back to
+ * "never triggered" instead of throwing.
+ */
+export function getCueSubscriptionTriggerStats(): CueSubscriptionTriggerStat[] {
+	if (!db) return [];
+	const rows = db
+		.prepare(
+			`SELECT session_id, subscription_name,
+				COUNT(*) AS trigger_count,
+				MAX(created_at) AS last_triggered
+			FROM cue_events
+			WHERE NOT ${CUE_EVENT_DROPPED_FROM_QUEUE_SQL}
+			GROUP BY session_id, subscription_name`
+		)
+		.all() as Array<{
+		session_id: string;
+		subscription_name: string;
+		trigger_count: number;
+		last_triggered: number;
+	}>;
+	return rows.map((row) => ({
+		sessionId: row.session_id,
+		subscriptionName: row.subscription_name,
+		triggerCount: row.trigger_count,
+		lastTriggered: row.last_triggered,
 	}));
 }
 
@@ -967,15 +1491,206 @@ export function getCueEventHistoryStamp(sessionId?: string): CueEventHistoryStam
  */
 export function getRecentCueEvents(since: number, limit?: number): CueEventRecord[] {
 	if (!db) return [];
+	return recentCueEventsIn(db, since, limit);
+}
+
+/** The one recent-events query, shared by the engine and the read-only reader. */
+function recentCueEventsIn(
+	database: Database.Database,
+	since: number,
+	limit?: number
+): CueEventRecord[] {
 	const sql = limit
 		? `SELECT * FROM cue_events WHERE created_at >= ? ORDER BY created_at DESC LIMIT ?`
 		: `SELECT * FROM cue_events WHERE created_at >= ? ORDER BY created_at DESC`;
 
 	const rows = (
-		limit ? db.prepare(sql).all(since, limit) : db.prepare(sql).all(since)
+		limit ? database.prepare(sql).all(since, limit) : database.prepare(sql).all(since)
 	) as CueEventRow[];
 
 	return rows.map(rowToCueEventRecord);
+}
+
+/**
+ * The columns the Usage Dashboard's Cue aggregation reads, one row per run.
+ * Leaves out the payload and the stored output (`full_output` can be tens of
+ * KB per run), which the aggregation never looks at.
+ */
+export type CueStatsEventRecord = Pick<
+	CueEventRecord,
+	| 'id'
+	| 'type'
+	| 'sessionId'
+	| 'subscriptionName'
+	| 'status'
+	| 'createdAt'
+	| 'completedAt'
+	| 'pipelineId'
+	| 'chainRootId'
+	| 'parentEventId'
+	| 'providerSessionId'
+	| 'streamUsageJson'
+> & {
+	/**
+	 * True when the engine-start sweep settled this run (`failOrphanedRunningEvents`):
+	 * its `completed_at` is when the NEXT engine started, so its "duration" is
+	 * downtime, not run time.
+	 */
+	orphaned?: boolean;
+};
+
+/**
+ * Cue runs created at or after `since`, newest first, with only the columns
+ * the stats aggregation needs. `orphanedMessage` is the error message the
+ * engine-start sweep stamps on runs it settled; rows carrying it come back
+ * flagged `orphaned`.
+ *
+ * Returns `[]` when the DB is not initialized, like {@link getRecentCueEvents}.
+ */
+export function getCueEventsForStats(
+	since: number,
+	orphanedMessage: string
+): CueStatsEventRecord[] {
+	if (!db) return [];
+	const rows = db
+		.prepare(
+			`SELECT id, type, session_id, subscription_name, status, created_at, completed_at,
+			        pipeline_id, chain_root_id, parent_event_id, provider_session_id,
+			        stream_usage_json,
+			        CASE WHEN error_message = ? THEN 1 ELSE 0 END AS orphaned
+			 FROM cue_events
+			 WHERE created_at >= ?
+			 ORDER BY created_at DESC`
+		)
+		.all(orphanedMessage, since) as Array<
+		Pick<
+			CueEventRow,
+			| 'id'
+			| 'type'
+			| 'session_id'
+			| 'subscription_name'
+			| 'status'
+			| 'created_at'
+			| 'completed_at'
+			| 'pipeline_id'
+			| 'chain_root_id'
+			| 'parent_event_id'
+			| 'provider_session_id'
+			| 'stream_usage_json'
+		> & { orphaned: number }
+	>;
+	return rows.map((row) => ({
+		id: row.id,
+		type: row.type,
+		sessionId: row.session_id,
+		subscriptionName: row.subscription_name,
+		status: row.status,
+		createdAt: row.created_at,
+		completedAt: row.completed_at,
+		pipelineId: row.pipeline_id,
+		chainRootId: row.chain_root_id,
+		parentEventId: row.parent_event_id,
+		providerSessionId: row.provider_session_id,
+		streamUsageJson: row.stream_usage_json,
+		orphaned: row.orphaned === 1,
+	}));
+}
+
+/** One subscription's open failure streak as recorded in `cue_events`. */
+export interface CueFailureStreakRecord {
+	sessionId: string;
+	subscriptionName: string;
+	consecutiveFailures: number;
+	/** Epoch ms the first failure of the streak ended. */
+	firstFailedAt: number;
+	/** Epoch ms the newest failure ended. */
+	lastFailedAt: number;
+	lastStatus: 'failed' | 'timeout';
+	lastError: string | null;
+}
+
+/**
+ * Every open failure streak: per (agent, subscription), the `failed` /
+ * `timeout` runs that ended after that subscription's last `completed` run.
+ * Read once at engine start so a restart neither forgets a failing
+ * subscription nor re-alerts for it. Mirrors the live tracker in
+ * `cue-failure-streak.ts`:
+ * - Runs are ordered by when they ENDED, the order the live tracker sees
+ *   them in: a failure that started before a success but finished after it
+ *   still counts. A failure that ends in the same millisecond as the last
+ *   success cannot be ordered from the row (completed_at is all we have), so
+ *   it is kept: hiding a real failure is the bug this alert exists to stop.
+ * - `stopped` rows neither count nor reset (they are simply not selected).
+ * - Generated output-phase rows (`<name>:output` with `outputPromptPhase` in
+ *   the payload) are skipped: live tracking sees only the parent run, which
+ *   keeps its own status when the output phase fails. A subscription the user
+ *   named `x:output` is an ordinary run and is kept.
+ * - Rows carrying `orphanedMessage` (settled by the engine-start sweep because
+ *   the previous engine died mid-run) are skipped: a quit is not a failure.
+ *
+ * Unlike the activity log's 1000-row window, this covers the whole retention
+ * period, so a busy agent cannot push a failing subscription out of view.
+ * Returns `[]` when the DB is not initialized.
+ */
+export function getCueFailureStreakRecords(orphanedMessage: string): CueFailureStreakRecord[] {
+	if (!db) return [];
+	// CASE, not AND: SQLite does not promise to short-circuit AND, and
+	// json_extract raises on a malformed payload.
+	const rows = db
+		.prepare(
+			`WITH runs AS (
+			   SELECT rowid AS seq, session_id, subscription_name, status, error_message,
+			          COALESCE(completed_at, created_at) AS ended_at
+			   FROM cue_events
+			   WHERE CASE
+			           WHEN subscription_name LIKE '%:output' AND json_valid(payload)
+			             THEN COALESCE(json_extract(payload, '$.outputPromptPhase'), 0)
+			           ELSE 0
+			         END = 0
+			 ),
+			 last_ok AS (
+			   SELECT session_id, subscription_name, MAX(ended_at) AS ok_at
+			   FROM runs
+			   WHERE status = 'completed'
+			   GROUP BY session_id, subscription_name
+			 ),
+			 streak AS (
+			   SELECT r.session_id, r.subscription_name, r.status, r.error_message, r.ended_at,
+			          COUNT(*) OVER (PARTITION BY r.session_id, r.subscription_name) AS failures,
+			          MIN(r.ended_at) OVER (PARTITION BY r.session_id, r.subscription_name) AS first_at,
+			          ROW_NUMBER() OVER (
+			            PARTITION BY r.session_id, r.subscription_name
+			            ORDER BY r.ended_at DESC, r.seq DESC
+			          ) AS newest
+			   FROM runs r
+			   LEFT JOIN last_ok l
+			     ON l.session_id = r.session_id AND l.subscription_name = r.subscription_name
+			   WHERE r.status IN ('failed', 'timeout')
+			     AND (r.error_message IS NULL OR r.error_message <> ?)
+			     AND (l.ok_at IS NULL OR r.ended_at >= l.ok_at)
+			 )
+			 SELECT session_id, subscription_name, status, error_message, ended_at, failures, first_at
+			 FROM streak
+			 WHERE newest = 1`
+		)
+		.all(orphanedMessage) as Array<{
+		session_id: string;
+		subscription_name: string;
+		status: 'failed' | 'timeout';
+		error_message: string | null;
+		ended_at: number;
+		failures: number;
+		first_at: number;
+	}>;
+	return rows.map((row) => ({
+		sessionId: row.session_id,
+		subscriptionName: row.subscription_name,
+		consecutiveFailures: row.failures,
+		firstFailedAt: row.first_at,
+		lastFailedAt: row.ended_at,
+		lastStatus: row.status,
+		lastError: row.error_message,
+	}));
 }
 
 /**
@@ -1032,7 +1747,11 @@ export function updateHeartbeat(): void {
  * Read the last-seen heartbeat timestamp, or null if none exists.
  */
 export function getLastHeartbeat(): number | null {
-	const row = getDb().prepare(`SELECT last_seen FROM cue_heartbeat WHERE id = 1`).get() as
+	return lastHeartbeatIn(getDb());
+}
+
+function lastHeartbeatIn(database: Database.Database): number | null {
+	const row = database.prepare(`SELECT last_seen FROM cue_heartbeat WHERE id = 1`).get() as
 		| { last_seen: number }
 		| undefined;
 	return row?.last_seen ?? null;
@@ -1051,6 +1770,24 @@ export function pruneCueEvents(olderThanMs: number): void {
 	if (result.changes > 0) {
 		log('info', `Pruned ${result.changes} old Cue event(s)`);
 	}
+}
+
+/**
+ * Settle every run a previous engine left `running`. Only called at engine
+ * start, while this process holds the cross-process lock, so no live engine
+ * can own one of these rows: its engine was killed (SIGKILL, crash, power
+ * loss) before the run finished. Left alone, the row reads as in progress
+ * forever. The run's own process may have outlived the engine and finished,
+ * but nothing recorded how, so `failed` with an explanation is the honest
+ * status. Returns how many rows were settled.
+ */
+export function failOrphanedRunningEvents(message: string): number {
+	const result = getDb()
+		.prepare(
+			`UPDATE cue_events SET status = 'failed', completed_at = ?, error_message = COALESCE(error_message, ?) WHERE status = 'running'`
+		)
+		.run(Date.now(), message);
+	return result.changes;
 }
 
 // ============================================================================
@@ -1216,6 +1953,61 @@ export function clearGitHubSeenForSubscription(subscriptionId: string): void {
 }
 
 // ============================================================================
+// Webhook Delivery Dedupe
+// ============================================================================
+
+let lastWebhookDeliveryPruneAt = 0;
+
+/**
+ * Claim a webhook delivery. Returns true the first time a (path, delivery id)
+ * pair is seen within {@link WEBHOOK_DELIVERY_RETENTION_MS}, false for a
+ * redelivery that must not fire again.
+ *
+ * The INSERT is the check, so two copies of one delivery racing in cannot both
+ * claim it. A row older than the retention window no longer counts, even
+ * before the periodic sweep removes it. Fails open: without a database every
+ * delivery is new, which is how webhooks behaved before this table existed.
+ */
+export function claimWebhookDelivery(path: string, deliveryId: string): boolean {
+	if (!db) return true;
+	const now = Date.now();
+	const cutoff = now - WEBHOOK_DELIVERY_RETENTION_MS;
+	const database = getDb();
+	database
+		.prepare(
+			`DELETE FROM cue_webhook_deliveries WHERE path = ? AND delivery_id = ? AND received_at < ?`
+		)
+		.run(path, deliveryId, cutoff);
+	const result = database
+		.prepare(
+			`INSERT OR IGNORE INTO cue_webhook_deliveries (path, delivery_id, received_at) VALUES (?, ?, ?)`
+		)
+		.run(path, deliveryId, now);
+	if (now - lastWebhookDeliveryPruneAt >= WEBHOOK_DELIVERY_PRUNE_INTERVAL_MS) {
+		lastWebhookDeliveryPruneAt = now;
+		database.prepare(`DELETE FROM cue_webhook_deliveries WHERE received_at < ?`).run(cutoff);
+	}
+	return result.changes > 0;
+}
+
+/**
+ * Whether a (path, delivery id) pair was already claimed within
+ * {@link WEBHOOK_DELIVERY_RETENTION_MS}. Read-only: the listener checks it on
+ * arrival and claims only after the delivery was taken, so a crash in between
+ * leaves no claim to block the sender's retry. Without a database nothing
+ * counts as claimed.
+ */
+export function isWebhookDeliveryClaimed(path: string, deliveryId: string): boolean {
+	if (!db) return false;
+	const row = getDb()
+		.prepare(
+			`SELECT 1 FROM cue_webhook_deliveries WHERE path = ? AND delivery_id = ? AND received_at >= ?`
+		)
+		.get(path, deliveryId, Date.now() - WEBHOOK_DELIVERY_RETENTION_MS);
+	return row !== undefined;
+}
+
+// ============================================================================
 // Phase 12A - Queue Persistence
 // ============================================================================
 
@@ -1236,6 +2028,14 @@ export interface CueQueuedEventRecord {
 	chainRootId: string | null;
 	/** Phase 01 - immediate parent's runId, NULL for roots. */
 	parentEventId: string | null;
+	/** Serialized `CueAutoRunConfig` for `action: autorun`, NULL for every
+	 *  other action and for rows persisted before the column existed. */
+	autoRunJson: string | null;
+	/** Serialized `CueNotifyConfig` for `action: notify`, NULL for every other
+	 *  action and for rows persisted before the column existed. */
+	notifyJson: string | null;
+	/** JSON of the subscription's `CueTurnSettings`, NULL when it sets none. */
+	turnSettingsJson: string | null;
 }
 
 /** Persist a queued event. Throws on DB failure - use safePersistQueuedEvent for
@@ -1243,11 +2043,11 @@ export interface CueQueuedEventRecord {
 export function persistQueuedEvent(record: CueQueuedEventRecord): void {
 	getDb()
 		.prepare(
-			`INSERT OR REPLACE INTO cue_event_queue
+			`INSERT OR REPLACE INTO ${cuePhysicalTable(getDb(), 'cue_event_queue')}
 			 (id, session_id, subscription_name, event_json, prompt, output_prompt,
 			  cli_output_json, action, command_json, chain_depth, queued_at,
-			  chain_root_id, parent_event_id)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+			  chain_root_id, parent_event_id, auto_run_json, notify_json, turn_settings_json)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 		)
 		.run(
 			record.id,
@@ -1262,14 +2062,19 @@ export function persistQueuedEvent(record: CueQueuedEventRecord): void {
 			record.chainDepth,
 			record.queuedAt,
 			record.chainRootId,
-			record.parentEventId
+			record.parentEventId,
+			record.autoRunJson,
+			record.notifyJson,
+			record.turnSettingsJson ?? null
 		);
 }
 
 /** Remove a persisted queued event by id. Missing rows are a no-op (matches
  *  the in-memory queue's tolerance for races between persist and drain). */
 export function removeQueuedEvent(id: string): void {
-	getDb().prepare(`DELETE FROM cue_event_queue WHERE id = ?`).run(id);
+	getDb()
+		.prepare(`DELETE FROM ${cuePhysicalTable(getDb(), 'cue_event_queue')} WHERE id = ?`)
+		.run(id);
 }
 
 /** Fetch persisted queue entries. Scoped to a session if provided, or the full
@@ -1279,9 +2084,15 @@ export function getQueuedEvents(sessionId?: string): CueQueuedEventRecord[] {
 	const rows = (
 		sessionId
 			? getDb()
-					.prepare(`SELECT * FROM cue_event_queue WHERE session_id = ? ORDER BY queued_at ASC`)
+					.prepare(
+						`SELECT * FROM ${cuePhysicalTable(getDb(), 'cue_event_queue')} WHERE session_id = ? ORDER BY queued_at ASC`
+					)
 					.all(sessionId)
-			: getDb().prepare(`SELECT * FROM cue_event_queue ORDER BY queued_at ASC`).all()
+			: getDb()
+					.prepare(
+						`SELECT * FROM ${cuePhysicalTable(getDb(), 'cue_event_queue')} ORDER BY queued_at ASC`
+					)
+					.all()
 	) as Array<{
 		id: string;
 		session_id: string;
@@ -1296,6 +2107,9 @@ export function getQueuedEvents(sessionId?: string): CueQueuedEventRecord[] {
 		queued_at: number;
 		chain_root_id: string | null;
 		parent_event_id: string | null;
+		auto_run_json: string | null;
+		notify_json: string | null;
+		turn_settings_json: string | null;
 	}>;
 
 	return rows.map((row) => ({
@@ -1312,6 +2126,9 @@ export function getQueuedEvents(sessionId?: string): CueQueuedEventRecord[] {
 		queuedAt: row.queued_at,
 		chainRootId: row.chain_root_id,
 		parentEventId: row.parent_event_id,
+		autoRunJson: row.auto_run_json ?? null,
+		notifyJson: row.notify_json ?? null,
+		turnSettingsJson: row.turn_settings_json ?? null,
 	}));
 }
 
@@ -1320,9 +2137,13 @@ export function getQueuedEvents(sessionId?: string): CueQueuedEventRecord[] {
  *  in-memory queue from disk. */
 export function clearPersistedQueue(sessionId?: string): void {
 	if (sessionId) {
-		getDb().prepare(`DELETE FROM cue_event_queue WHERE session_id = ?`).run(sessionId);
+		getDb()
+			.prepare(`DELETE FROM ${cuePhysicalTable(getDb(), 'cue_event_queue')} WHERE session_id = ?`)
+			.run(sessionId);
 	} else {
-		getDb().prepare(`DELETE FROM cue_event_queue`).run();
+		getDb()
+			.prepare(`DELETE FROM ${cuePhysicalTable(getDb(), 'cue_event_queue')}`)
+			.run();
 	}
 }
 
@@ -1349,6 +2170,116 @@ export function safePersistQueuedEvent(record: CueQueuedEventRecord): void {
 			eventJsonLen: record.eventJson.length,
 		};
 		captureException(err, { operation: 'safePersistQueuedEvent', record: sanitized });
+	}
+}
+
+/** One completed source of a fan-in still waiting on others (`cue_fan_in_state`). */
+export interface CueFanInStateRecord {
+	ownerSessionId: string;
+	subscriptionName: string;
+	sourceSessionId: string;
+	sourceSessionName: string;
+	output: string;
+	truncated: boolean;
+	chainDepth: number;
+	/** When the fan-in's FIRST source completed; its timeout counts from here. */
+	startedAt: number;
+	completedAt: number;
+}
+
+/** Upsert one completed fan-in source. Throws on DB failure; see the safe wrapper. */
+export function persistFanInSource(record: CueFanInStateRecord): void {
+	getDb()
+		.prepare(
+			`INSERT OR REPLACE INTO cue_fan_in_state
+			 (owner_session_id, subscription_name, source_session_id, source_session_name,
+			  output, truncated, chain_depth, started_at, completed_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+		)
+		.run(
+			record.ownerSessionId,
+			record.subscriptionName,
+			record.sourceSessionId,
+			record.sourceSessionName,
+			record.output,
+			record.truncated ? 1 : 0,
+			record.chainDepth,
+			record.startedAt,
+			record.completedAt
+		);
+}
+
+/** Delete every persisted source of one fan-in. */
+export function removeFanInState(ownerSessionId: string, subscriptionName: string): void {
+	getDb()
+		.prepare(`DELETE FROM cue_fan_in_state WHERE owner_session_id = ? AND subscription_name = ?`)
+		.run(ownerSessionId, subscriptionName);
+}
+
+/** Every persisted fan-in source, oldest first. */
+export function getFanInState(): CueFanInStateRecord[] {
+	const rows = getDb()
+		.prepare(`SELECT * FROM cue_fan_in_state ORDER BY started_at ASC, completed_at ASC`)
+		.all() as Array<{
+		owner_session_id: string;
+		subscription_name: string;
+		source_session_id: string;
+		source_session_name: string;
+		output: string;
+		truncated: number;
+		chain_depth: number;
+		started_at: number;
+		completed_at: number;
+	}>;
+	return rows.map((row) => ({
+		ownerSessionId: row.owner_session_id,
+		subscriptionName: row.subscription_name,
+		sourceSessionId: row.source_session_id,
+		sourceSessionName: row.source_session_name,
+		output: row.output,
+		truncated: row.truncated === 1,
+		chainDepth: row.chain_depth,
+		startedAt: row.started_at,
+		completedAt: row.completed_at,
+	}));
+}
+
+/** Safe wrapper: persist a fan-in source; a failure degrades to in-memory only. */
+export function safePersistFanInSource(record: CueFanInStateRecord): void {
+	try {
+		persistFanInSource(record);
+	} catch (err) {
+		log(
+			'warn',
+			`Failed to persist fan-in progress (${record.subscriptionName}): ${err instanceof Error ? err.message : String(err)}`
+		);
+		// Ids and sizes only: the output may carry user content.
+		captureException(err, {
+			operation: 'safePersistFanInSource',
+			record: {
+				ownerSessionId: record.ownerSessionId,
+				subscriptionName: record.subscriptionName,
+				sourceSessionId: record.sourceSessionId,
+				outputLen: record.output.length,
+			},
+		});
+	}
+}
+
+/** Safe wrapper: delete one fan-in's persisted sources; non-throwing. */
+export function safeRemoveFanInState(ownerSessionId: string, subscriptionName: string): void {
+	try {
+		removeFanInState(ownerSessionId, subscriptionName);
+	} catch (err) {
+		log(
+			'warn',
+			`Failed to remove fan-in progress (${subscriptionName}): ${err instanceof Error ? err.message : String(err)}`
+		);
+		captureException(err, {
+			operation: 'safeRemoveFanInState',
+			ownerSessionId,
+			subscriptionName,
+		});
 	}
 }
 
@@ -1577,4 +2508,285 @@ export function pruneSusFactorBlocks(olderThanMs: number): void {
 	getDb()
 		.prepare(`DELETE FROM cue_susfactor_blocks WHERE blocked_at < ?`)
 		.run(Date.now() - olderThanMs);
+}
+
+/** Durable deduplication receipts for generic authenticated plugin sources. No automatic eviction. */
+function pluginReceiptTable(db: Database.Database = getDb()): Database.Database {
+	registerCueReceiptReader(db);
+	db.exec(`CREATE TABLE IF NOT EXISTS ${cuePhysicalTable(db, 'cue_plugin_receipts')} (
+  plugin_id TEXT NOT NULL, event_key TEXT NOT NULL, receipt_id TEXT NOT NULL,
+  payload_hash TEXT NOT NULL, proof TEXT NOT NULL, PRIMARY KEY(plugin_id, event_key))`);
+	db.exec(`CREATE TABLE IF NOT EXISTS ${cuePhysicalTable(db, 'cue_plugin_legacy_receipts')} (
+ plugin_id TEXT NOT NULL, event_key TEXT NOT NULL, receipt_id TEXT NOT NULL,
+ payload_hash TEXT NOT NULL, proof TEXT NOT NULL, identity_json TEXT NOT NULL,
+ PRIMARY KEY(plugin_id,event_key))`);
+	return db;
+}
+
+/** Checkpoint only HMAC-authenticated old receipts, before their sealed identity is replaced.
+ * Unknown/malformed history remains untouched and continues to block that owner.
+ * Keeping the old key and proof avoids inventing digest preimages or changing grants.
+ */
+export function checkpointPluginEventReceipts(pluginId: string, store: AuthorizationStore): number {
+	const receiptPath = path.join(resolveUserDataDir(), 'cue.db');
+	if (!db && !fs.existsSync(receiptPath)) return 0;
+	const connection = db ?? new Database(receiptPath, { fileMustExist: true });
+	try {
+		const receiptDb = pluginReceiptTable(connection);
+		const identity = store.entryIdentity(pluginId);
+		if (!identity) return 0;
+		return receiptDb.transaction(() => {
+			const rows = receiptDb
+				.prepare(
+					`SELECT event_key AS id, receipt_id AS receiptId,
+   payload_hash AS payloadHash, proof FROM ${cuePhysicalTable(receiptDb, 'cue_plugin_receipts')}
+   WHERE plugin_id=? AND length(event_key)=64 AND event_key NOT GLOB '*[^0-9a-f]*' LIMIT 4097`
+				)
+				.all(pluginId) as { id: string; receiptId: string; payloadHash: string; proof: string }[];
+			if (rows.length > 4096) throw new PluginAuthorityError('PLUGIN_LIMIT');
+			let migrated = 0;
+			for (const row of rows) {
+				if (!store.authenticateHistoricalPluginReceipt(pluginId, identity, row.id, row)) continue;
+				const previous = receiptDb
+					.prepare(
+						`SELECT receipt_id AS receiptId,payload_hash AS payloadHash,proof,identity_json AS identity FROM ${cuePhysicalTable(receiptDb, 'cue_plugin_legacy_receipts')} WHERE plugin_id=? AND event_key=?`
+					)
+					.get(pluginId, row.id);
+				if (previous) {
+					const old = previous as {
+						receiptId: string;
+						payloadHash: string;
+						proof: string;
+						identity: string;
+					};
+					if (
+						old.receiptId !== row.receiptId ||
+						old.payloadHash !== row.payloadHash ||
+						old.proof !== row.proof ||
+						canonicalJson(JSON.parse(old.identity)) !== canonicalJson(identity)
+					)
+						throw new PluginAuthorityError('PLUGIN_CONFLICT');
+					continue;
+				}
+				receiptDb
+					.prepare(
+						`INSERT INTO ${cuePhysicalTable(receiptDb, 'cue_plugin_legacy_receipts')} VALUES (?,?,?,?,?,?)`
+					)
+					.run(
+						pluginId,
+						row.id,
+						row.receiptId,
+						row.payloadHash,
+						row.proof,
+						JSON.stringify(identity)
+					);
+				// Keep v1 originals: older hosts must still refuse admission on code rollback.
+				migrated++;
+			}
+			return migrated;
+		})();
+	} finally {
+		if (connection !== db) connection.close();
+	}
+}
+
+/** Recover exact old tuple lookups; historical identity grants no execution rights. */
+export function readHistoricalPluginEventReceipt(
+	pluginId: string,
+	current: AuthIdentity,
+	consumerId: string,
+	eventId: string,
+	payloadHash: string,
+	store: AuthorizationStore
+): string | null {
+	store.assertPluginPersistent(pluginId, current);
+	const db = pluginReceiptTable();
+	const rows = db
+		.prepare(
+			`SELECT event_key AS id, receipt_id AS receiptId,
+  payload_hash AS payloadHash, proof, identity_json FROM ${cuePhysicalTable(db, 'cue_plugin_legacy_receipts')} WHERE plugin_id=? LIMIT 4097`
+		)
+		.all(pluginId) as {
+		id: string;
+		receiptId: string;
+		payloadHash: string;
+		proof: string;
+		identity_json: string;
+	}[];
+	if (rows.length > 4096) throw new PluginAuthorityError('PLUGIN_LIMIT');
+	let receiptId: string | null = null;
+	for (const row of rows) {
+		const identity = JSON.parse(row.identity_json) as AuthIdentity;
+		// Validate every checkpoint before admission, including nonmatching tuples:
+		// changing stored identity must never turn an existing receipt into a miss.
+		if (!store.authenticateHistoricalPluginReceipt(pluginId, identity, row.id, row))
+			throw new PluginAuthorityError('PLUGIN_INTEGRITY');
+		if (identity.signerKey !== current.signerKey) continue;
+		const id = createHash('sha256')
+			.update(canonicalJson([pluginId, identity, consumerId, eventId]))
+			.digest('hex');
+		if (id !== row.id) continue;
+		if (row.payloadHash !== payloadHash) throw new PluginAuthorityError('PLUGIN_CONFLICT');
+		if (receiptId && receiptId !== row.receiptId) throw new PluginAuthorityError('PLUGIN_CONFLICT');
+		receiptId = row.receiptId;
+	}
+	store.assertPluginPersistent(pluginId, current);
+	return receiptId;
+}
+
+export function readPluginEventReceipt(
+	pluginId: string,
+	id: string
+): { receiptId: string; payloadHash: string; proof: string } | null {
+	const db = pluginReceiptTable();
+	const row = db
+		.prepare(
+			`SELECT receipt_id AS receiptId, payload_hash AS payloadHash, proof FROM ${cuePhysicalTable(db, 'cue_plugin_receipts')} WHERE plugin_id=? AND event_key=?`
+		)
+		.get(pluginId, id);
+	return (row as { receiptId: string; payloadHash: string; proof: string } | undefined) ?? null;
+}
+export function writePluginEventReceipt(
+	pluginId: string,
+	id: string,
+	row: { receiptId: string; payloadHash: string; proof: string }
+): void {
+	const db = pluginReceiptTable();
+	db.transaction(() => {
+		const stableFormatOnly = id.startsWith(PLUGIN_RECEIPT_KEY_PREFIX);
+		if (stableFormatOnly && !/^[0-9a-f]{64}$/.test(id.slice(PLUGIN_RECEIPT_KEY_PREFIX.length)))
+			throw new PluginAuthorityError('PLUGIN_UNAVAILABLE');
+		if (!pluginEventReceiptCapacityAvailable(pluginId, { stableFormatOnly }))
+			throw new PluginAuthorityError('PLUGIN_LIMIT');
+		db.prepare(
+			`INSERT INTO ${cuePhysicalTable(db, 'cue_plugin_receipts')} (plugin_id,event_key,receipt_id,payload_hash,proof) VALUES (?,?,?,?,?)`
+		).run(pluginId, id, row.receiptId, row.payloadHash, row.proof);
+	})();
+}
+
+export function pluginEventReceiptCapacityAvailable(
+	pluginId: string,
+	options: { stableFormatOnly?: boolean } = {}
+): boolean {
+	const db = pluginReceiptTable();
+	// v1 hashes omitted the original signer/consumer/event identity. Never guess a
+	// migration or dispatch again: retain the namespace and require explicit migration.
+	if (
+		options.stableFormatOnly &&
+		db
+			.prepare(
+				`SELECT 1 FROM ${cuePhysicalTable(db, 'cue_plugin_receipts')} AS r WHERE plugin_id=? AND
+		(event_key NOT GLOB ? OR length(event_key) != ? OR substr(event_key, ?) GLOB '*[^0-9a-f]*')
+ AND NOT EXISTS(SELECT 1 FROM ${cuePhysicalTable(db, 'cue_plugin_legacy_receipts')} AS c WHERE c.plugin_id=r.plugin_id AND c.event_key=r.event_key AND c.receipt_id=r.receipt_id AND c.payload_hash=r.payload_hash AND c.proof=r.proof) LIMIT 1`
+			)
+			.get(
+				pluginId,
+				PLUGIN_RECEIPT_KEY_PREFIX + '*',
+				PLUGIN_RECEIPT_KEY_PREFIX.length + 64,
+				PLUGIN_RECEIPT_KEY_PREFIX.length + 1
+			)
+	)
+		throw new PluginAuthorityError('PLUGIN_UNAVAILABLE');
+	const count = db
+		.prepare(
+			`SELECT COUNT(*) AS n FROM (SELECT plugin_id,event_key FROM ${cuePhysicalTable(db, 'cue_plugin_receipts')} UNION SELECT plugin_id,event_key FROM ${cuePhysicalTable(db, 'cue_plugin_legacy_receipts')})`
+		)
+		.get() as { n: number };
+	const own = db
+		.prepare(
+			`SELECT COUNT(*) AS n FROM (SELECT event_key FROM ${cuePhysicalTable(db, 'cue_plugin_receipts')} WHERE plugin_id=? UNION SELECT event_key FROM ${cuePhysicalTable(db, 'cue_plugin_legacy_receipts')} WHERE plugin_id=?)`
+		)
+		.get(pluginId, pluginId) as { n: number };
+	return count.n < 100000 && own.n < 4096;
+}
+
+/** Uninstall cleans legacy SQL rows even when Cue is stopped. Independent replay
+ * fences remain permanent and are not part of this namespace cleanup. */
+export function purgePluginEventReceipts(pluginId: string, dbPathOverride?: string): void {
+	const receiptPath = dbPathOverride ?? path.join(resolveUserDataDir(), 'cue.db');
+	if (!db && !fs.existsSync(receiptPath)) return;
+	const receiptDb = db ?? new Database(receiptPath, { fileMustExist: true });
+	try {
+		for (const name of ['cue_plugin_receipts', 'cue_plugin_legacy_receipts'] as const) {
+			const physical = cuePhysicalTable(receiptDb, name);
+			if (
+				receiptDb.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(physical)
+			)
+				receiptDb.prepare(`DELETE FROM ${physical} WHERE plugin_id=?`).run(pluginId);
+		}
+	} finally {
+		if (receiptDb !== db) receiptDb.close();
+	}
+}
+
+/** Retained authenticated contents, never a claim of complete pre-cutover history. */
+export async function authenticatedPluginReceiptBaseline(
+	pluginId: string,
+	store: AuthorizationStore
+): Promise<CueReceiptBaseline> {
+	const receiptPath = path.join(resolveUserDataDir(), 'cue.db');
+	const connection = db ?? new Database(receiptPath, { fileMustExist: true });
+	try {
+		const receiptDb = pluginReceiptTable(connection);
+		const identity = store.entryIdentity(pluginId);
+		if (!identity) throw new PluginAuthorityError('PLUGIN_DENIED');
+		store.assertPluginPersistent(pluginId, identity);
+		const originals = receiptDb
+			.prepare(
+				`SELECT event_key AS key,receipt_id AS receiptId,payload_hash AS payloadHash,proof FROM ${cuePhysicalTable(receiptDb, 'cue_plugin_receipts')} WHERE plugin_id=? LIMIT 4097`
+			)
+			.all(pluginId) as { key: string; receiptId: string; payloadHash: string; proof: string }[];
+		const legacy = receiptDb
+			.prepare(
+				`SELECT event_key AS key,receipt_id AS receiptId,payload_hash AS payloadHash,proof,identity_json AS identityJson FROM ${cuePhysicalTable(receiptDb, 'cue_plugin_legacy_receipts')} WHERE plugin_id=? LIMIT 4097`
+			)
+			.all(pluginId) as {
+			key: string;
+			receiptId: string;
+			payloadHash: string;
+			proof: string;
+			identityJson: string;
+		}[];
+		if (originals.length > 4096 || legacy.length > 4096)
+			throw new PluginAuthorityError('PLUGIN_LIMIT');
+		const rows = new Map<string, CueReceiptBaseline['rows'][number]>();
+		const evidence: Parameters<AuthorizationStore['authenticatePluginReceiptRows']>[2] = [];
+		for (const item of legacy) {
+			const oldIdentity = JSON.parse(item.identityJson) as AuthIdentity;
+			const row = { receiptId: item.receiptId, payloadHash: item.payloadHash, proof: item.proof };
+			rows.set(item.key, { key: 'legacy:' + item.key, row, identity: oldIdentity });
+			evidence.push({ id: item.key, row, identity: oldIdentity, purpose: 'event' });
+		}
+		for (const item of originals) {
+			const row = { receiptId: item.receiptId, payloadHash: item.payloadHash, proof: item.proof };
+			const checkpoint = rows.get(item.key);
+			if (checkpoint) {
+				if (canonicalJson(checkpoint.row) !== canonicalJson(row))
+					throw new PluginAuthorityError('PLUGIN_CONFLICT');
+				continue;
+			}
+			const stable =
+				item.key.startsWith(PLUGIN_RECEIPT_KEY_PREFIX) &&
+				/^[0-9a-f]{64}$/.test(item.key.slice(PLUGIN_RECEIPT_KEY_PREFIX.length));
+			if (!stable && !/^[0-9a-f]{64}$/.test(item.key))
+				throw new PluginAuthorityError('PLUGIN_UNAVAILABLE');
+			rows.set(item.key, {
+				key: stable ? item.key : 'legacy:' + item.key,
+				row,
+				...(!stable ? { identity } : {}),
+			});
+			evidence.push({
+				id: item.key,
+				row,
+				...(!stable ? { identity } : {}),
+				purpose: stable ? 'receipt' : 'event',
+			});
+		}
+		if (rows.size > 4096) throw new PluginAuthorityError('PLUGIN_LIMIT');
+		const verified = await store.authenticatePluginReceiptRows(pluginId, identity, evidence);
+		if (verified.some((value) => !value)) throw new PluginAuthorityError('PLUGIN_UNAVAILABLE');
+		return { rows: [...rows.values()], coverage: 'retained-authenticated-only' };
+	} finally {
+		if (connection !== db) connection.close();
+	}
 }

@@ -4,7 +4,7 @@
  * and the watch loop (with the WebSocket client and dispatch mocked).
  */
 
-import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi, beforeEach, onTestFinished, type MockInstance } from 'vitest';
 import type { PianolaRule } from '../../../shared/pianola/types';
 
 const { connectMock, sendCommandMock, disconnectMock, runDispatchMock } = vi.hoisted(() => ({
@@ -20,6 +20,7 @@ vi.mock('../../../cli/services/pianola-store', () => ({
 	readPianolaRulesResult: vi.fn(() => ({ rules: [], malformed: false })),
 	appendPianolaDecision: vi.fn(),
 	readPianolaDecisions: vi.fn(() => []),
+	getPianolaProfile: vi.fn(() => ({ source: 'none', entry: null })),
 }));
 vi.mock('../../../cli/services/maestro-client', () => ({
 	MaestroClient: class {
@@ -30,7 +31,16 @@ vi.mock('../../../cli/services/maestro-client', () => ({
 }));
 vi.mock('../../../cli/commands/dispatch', () => ({ runDispatch: runDispatchMock }));
 
-import { pianolaRules, pianolaLog, pianolaWatch } from '../../../cli/commands/pianola';
+import {
+	pianolaRules,
+	pianolaLog,
+	pianolaWatch,
+	readPianolaScopeSnapshot,
+} from '../../../cli/commands/pianola';
+import {
+	PIANOLA_WATCH_RETIRED_EXIT_CODE,
+	WATCH_TAB_GONE_GRACE_MS,
+} from '../../../shared/pianola/pianola-watcher';
 import { readSettingValue } from '../../../cli/services/storage';
 import {
 	readPianolaRules,
@@ -86,7 +96,7 @@ describe('pianola command gating', () => {
 	it('blocks rules when the pianola Encore flag is off', () => {
 		vi.mocked(readSettingValue).mockReturnValue({ pianola: false });
 		expect(() => pianolaRules({})).toThrow('__exit__');
-		expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('encore set pianola on'));
+		expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('encore enable pianola'));
 		expect(readPianolaRules).not.toHaveBeenCalled();
 		expect(exitSpy).toHaveBeenCalledWith(1);
 	});
@@ -135,13 +145,18 @@ describe('pianola watch', () => {
 		expect(connectMock).not.toHaveBeenCalled();
 	});
 
-	it('escalates a question with no matching rule and records it, without dispatching', async () => {
-		sendCommandMock.mockResolvedValue(questionResponse());
-		await pianolaWatch('tab-1', { once: true });
-		expect(appendPianolaDecision).toHaveBeenCalledTimes(1);
-		expect(runDispatchMock).not.toHaveBeenCalled();
-		expect(disconnectMock).toHaveBeenCalled();
-	});
+	it.each([undefined, 'fixture-manager'])(
+		'escalates a question with no matching rule without dispatching (manager: %s)',
+		async (manager) => {
+			vi.stubEnv('MAESTRO_AGENT_ID', manager);
+			onTestFinished(() => vi.unstubAllEnvs());
+			sendCommandMock.mockResolvedValue(questionResponse());
+			await pianolaWatch('tab-1', { once: true });
+			expect(appendPianolaDecision).toHaveBeenCalledTimes(1);
+			expect(runDispatchMock).not.toHaveBeenCalled();
+			expect(disconnectMock).toHaveBeenCalled();
+		}
+	);
 
 	it('auto-answers via runDispatch when a rule matches', async () => {
 		vi.mocked(readPianolaRules).mockReturnValue([autoAnswerRule()]);
@@ -168,9 +183,87 @@ describe('pianola watch', () => {
 		expect(disconnectMock).toHaveBeenCalled();
 	});
 
+	it('retires with the retired exit code once the tab stays missing past the grace period', async () => {
+		vi.useFakeTimers();
+		try {
+			sendCommandMock.mockResolvedValue({
+				success: false,
+				error: 'Tab not found: tab-1',
+				code: 'TAB_NOT_FOUND',
+			});
+			const run = pianolaWatch('tab-1', { interval: '30' });
+			await vi.advanceTimersByTimeAsync(WATCH_TAB_GONE_GRACE_MS + 60_000);
+			await run;
+			expect(process.exitCode).toBe(PIANOLA_WATCH_RETIRED_EXIT_CODE);
+			// Polled through the grace period rather than retiring on the first miss.
+			expect(sendCommandMock.mock.calls.length).toBeGreaterThan(1);
+			expect(disconnectMock).toHaveBeenCalled();
+		} finally {
+			vi.useRealTimers();
+			process.exitCode = undefined;
+		}
+	});
+
+	it('does not retire on a transient tab miss', async () => {
+		sendCommandMock.mockResolvedValue({ success: false, code: 'TAB_NOT_FOUND' });
+		await pianolaWatch('tab-1', { once: true });
+		expect(process.exitCode).toBeUndefined();
+	});
+
+	it('retires an idle tab with nothing in flight', async () => {
+		sendCommandMock.mockResolvedValue(
+			questionResponse({
+				messages: [
+					{
+						id: 'm1',
+						role: 'user',
+						source: 'user',
+						content: 'thanks',
+						timestamp: '2026-01-01T00:00:00.000Z',
+					},
+				],
+			})
+		);
+		try {
+			// A 1-second idle window is already exceeded by a message from January.
+			await pianolaWatch('tab-1', { idleHours: String(1 / 3600) });
+			expect(process.exitCode).toBe(PIANOLA_WATCH_RETIRED_EXIT_CODE);
+		} finally {
+			process.exitCode = undefined;
+		}
+	});
+
 	it('exits when the connection cannot be established', async () => {
 		connectMock.mockRejectedValue(new Error('no server'));
 		await expect(pianolaWatch('tab-1', { once: true })).rejects.toThrow('__exit__');
 		expect(exitSpy).toHaveBeenCalledWith(1);
+	});
+});
+
+describe('Pianola native scope discovery', () => {
+	it('reads the native versioned census through the existing CLI transport', async () => {
+		sendCommandMock.mockResolvedValue({
+			success: true,
+			supervisionVersion: 1,
+			complete: true,
+			capturedAt: 100,
+			owners: [
+				{ id: 'tabless', cwd: '/project', parentSessionId: null, isPianola: false, remote: false },
+			],
+			sessions: [],
+		});
+		const snapshot = await readPianolaScopeSnapshot({ sendCommand: sendCommandMock });
+		expect(snapshot).toMatchObject({ capturedAt: 100, owners: [{ id: 'tabless' }], tabs: [] });
+		expect(sendCommandMock).toHaveBeenCalledWith(
+			{ type: 'list_desktop_sessions' },
+			'desktop_sessions_list'
+		);
+	});
+
+	it('rejects a successful old host response instead of treating it as an empty scope', async () => {
+		sendCommandMock.mockResolvedValue({ success: true, sessions: [] });
+		await expect(readPianolaScopeSnapshot({ sendCommand: sendCommandMock })).rejects.toThrow(
+			'census'
+		);
 	});
 });

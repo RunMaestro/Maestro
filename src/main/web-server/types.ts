@@ -1,14 +1,63 @@
+import type {
+	GroupChatWorkflowAction,
+	GroupChatWorkflowActionResult,
+} from '../../shared/group-chat-workflow-types';
+import type { QueuedItemSnapshot } from '../../shared/queueSnapshot';
+import type { PianolaQueueControl } from '../../shared/pianola/pianola-dispatch';
+import type { TranslationReport } from '../../shared/maestro-lib/translation/types';
+import type {
+	QueuedTurnEdit,
+	TurnAgentText,
+	TurnOverrides,
+} from '../../shared/maestro-lib/client/types';
 /**
  * Shared type definitions for the web server module.
  * All web server components should import types from this file to avoid duplication.
  */
 
 import type { AutoRunBroadcastState } from '../../shared/autoRunBroadcast';
-import type { DesktopTabEntry } from '../../shared/desktopTabs';
+import type { QueueSteerResult } from '../../shared/chatSteering';
+import type { RemoteAskerContext } from '../../shared/crossAgentTypes';
+import type { InterruptTurnResult } from '../../shared/turnInterrupt';
+import type { GroupChatSteerResult } from '../../shared/groupChatSteering';
+import type { GroupChatQueueEditOutcome } from '../../shared/groupChatQueueModel';
+import type { DesktopTabEntry, DesktopSessionsSnapshot } from '../../shared/desktopTabs';
 import type { SnoozeCommandRequest, SnoozeCommandResult } from '../../shared/snoozeCommands';
-import type { UsageStats } from '../../shared/types';
+import type {
+	ClosedTabCommandRequest,
+	ClosedTabCommandResult,
+} from '../../shared/closedTabCommands';
+import type {
+	MessagePinCommandRequest,
+	MessagePinCommandResult,
+} from '../../shared/messagePinCommands';
+import type { TabContextOpRequest, TabContextOpResult } from '../../shared/tabContextOps';
+import type {
+	SteeringCommandRequest,
+	SteeringCommandResult,
+} from '../../shared/autoRunSteeringCommands';
+import type {
+	DiffReviewCommandRequest,
+	DiffReviewCommandResult,
+} from '../../shared/diffReviewCommands';
+import type { WindowCommandRequest, WindowCommandResult } from '../../shared/windowCommands';
+import type {
+	ThroughputGaugeCommandRequest,
+	ThroughputGaugeCommandResult,
+} from '../../shared/throughputGaugeCommands';
+import type {
+	DesignPickCommandRequest,
+	DesignPickCommandResult,
+} from '../../shared/designPickCommands';
+import type { BrowserPickTarget } from '../../shared/coworkingBrowser';
+import type { BrowserViewportPreset } from '../../shared/browserViewport';
+import type { AdditionalDirectory, UsageStats } from '../../shared/types';
+import type { CodexTransport } from '../../shared/codexTransport';
+import type { HarnessControlMode } from '../../shared/maestro-lib/providers/native-control';
 import type { RemoteGroupChatMessage, RemoteGroupChatState } from '../../shared/groupChatRemote';
 import type { ToastClickAction } from '../../shared/toastClickAction';
+import type { CueTurnSettings } from '../../shared/cue/turn-settings';
+import type { CueFailureStreak, CueSubscriptionHealth } from '../../shared/cue/failure-streak';
 import type { GroupAppearance, GroupUpdateRequest } from '../../shared/groupAppearance';
 import type { WebSocket } from 'ws';
 import type { Theme } from '../../shared/theme-types';
@@ -16,6 +65,7 @@ import type { Shortcut } from '../../shared/shortcut-types';
 import type { CadenzaPayload } from '../../shared/cadenza-types';
 import type { MovementPayload, MovementStateSnapshot } from '../../shared/movement-types';
 import type { AgentDelegationNotice } from '../../shared/agentDelegation';
+import type { MentionRouting } from '../../shared/crossAgentContext';
 import type { WebActingUser } from '../../shared/webLogin';
 import type {
 	ConcertoDesignerAction,
@@ -69,6 +119,8 @@ export interface AITabData {
 	createdAt: number;
 	state: 'idle' | 'busy';
 	thinkingStartTime?: number | null;
+	/** This desktop's own Agent Resilience holds the tab's failed turn for a resend (R56). */
+	retryPending?: boolean;
 	hasUnread?: boolean;
 }
 
@@ -220,6 +272,15 @@ export interface WebClient {
 	id: string;
 	connectedAt: number;
 	subscribedSessionId?: string;
+	/** Set only from the verified per-boot CLI secret on WebSocket upgrade. */
+	cliAuthenticated?: boolean;
+	/**
+	 * The upgrade said this client reads queue changes (`QUEUE_CHANGES_QUERY_PARAM`, M28): its
+	 * `queue_changed` frames carry the change only. Read only for a client the CLI secret admitted.
+	 */
+	readsQueueChanges?: boolean;
+	/** Revalidate the upgrade session/current login policy before commands and delivery. */
+	isAuthorized?: (context?: import('./auth/web-login-policy').WebLoginPolicyContext) => boolean;
 	/**
 	 * The Web Login account behind this socket, resolved once at the upgrade
 	 * from the session cookie. Undefined when the gate is off and for
@@ -234,6 +295,13 @@ export interface WebClient {
 	 * while the account stays, and the socket must still go.
 	 */
 	sessionId?: string;
+	/**
+	 * True when the upgrade presented this boot's CLI secret (`maestro-cli`).
+	 * A browser cannot set custom headers on a WebSocket upgrade, so this is
+	 * how a handler tells the CLI from a web client. Handlers for data a
+	 * browser must never touch (Computer History) refuse sockets without it.
+	 */
+	cli?: boolean;
 }
 
 /**
@@ -261,6 +329,14 @@ export interface WebClientMessage {
 	callbackTimeout?: number;
 	/** Placement for a view-moving verb. See shared/focusPlacement.ts. */
 	background?: boolean;
+	/** new_ai_tab_with_prompt only: create the tab with no chip in the strip. */
+	hidden?: boolean;
+	/**
+	 * `dispatch --routing`: how the prompt's `@mentions` run, as if the composer's
+	 * routing strip had been set. Accepted on send_command, new_ai_tab_with_prompt
+	 * and enqueue_command; untrusted until `parseMentionRoutingField` reads it.
+	 */
+	mentionRouting?: unknown;
 	/** open_file_tab only: the older, weaker `--no-switch` ask. */
 	switchToAgent?: boolean;
 	/** open_file_tab only: `'queue'` adds audio/video to the player paused. */
@@ -311,14 +387,36 @@ export type ExecuteCommandCallback = (
 	 * (the renderer selects it "for visual feedback"), so the web/mobile client and
 	 * every in-app caller keep focusing exactly as they do now.
 	 */
-	background?: boolean
-) => Promise<boolean>;
+	background?: boolean,
+	/** `dispatch --routing`: the `@mention` routing the composer strip would set. */
+	mentionRouting?: MentionRouting,
+	/** Throw on a missing/malformed receipt instead of reporting a rejection. */
+	requireDeliveryReceipt?: boolean,
+	pianolaDispatchId?: string
+) => Promise<ExecuteCommandOutcome>;
 
 /**
- * Callback type for interrupting a session through the desktop's existing logic.
- * This forwards to the renderer which handles state updates and broadcasts.
+ * An accepted command that did not start: a hosted agent's Federation host put it in its
+ * execution queue behind the running turn (a host has no `--force`). Truthy, so a caller that only
+ * asks "accepted?" reads it as accepted; `send_command` answers it as `queued` with the item.
  */
-export type InterruptSessionCallback = (sessionId: string) => Promise<boolean>;
+export interface ExecuteCommandQueued {
+	queued: true;
+	itemId: string;
+	queuePosition: number;
+}
+
+/** `true`: accepted; `false`: refused; an object: accepted and queued (`ExecuteCommandQueued`). */
+export type ExecuteCommandOutcome = boolean | ExecuteCommandQueued;
+
+/**
+ * Stop a running turn through the renderer's `interruptTurn()`: the whole agent,
+ * or one tab when `tabId` is given. Resolves with what the stop did.
+ */
+export type InterruptSessionCallback = (
+	sessionId: string,
+	tabId?: string
+) => Promise<InterruptTurnResult>;
 
 /**
  * Callback type for switching session input mode through the desktop's existing logic.
@@ -347,7 +445,13 @@ export type SelectSessionCallback = (
 export type SelectTabCallback = (sessionId: string, tabId: string) => Promise<boolean>;
 export type NewTabCallback = (
 	sessionId: string,
-	background?: boolean
+	background?: boolean,
+	/** The id the tab takes when no tab of the agent has it (a Federation client's, R15). */
+	tabId?: string
+) => Promise<{ tabId: string } | null>;
+export type ReopenTabCallback = (
+	sessionId: string,
+	tabId: string
 ) => Promise<{ tabId: string } | null>;
 export type CloseTabCallback = (sessionId: string, tabId: string) => Promise<boolean>;
 export interface RenameTabResult {
@@ -386,6 +490,54 @@ export type StarTabCallback = (
  * thrown error there reads as a broken command instead of "no such snooze".
  */
 export type SnoozeCommandCallback = (request: SnoozeCommandRequest) => Promise<SnoozeCommandResult>;
+/**
+ * One closed-tab verb (`maestro-cli tab closed` / `tab reopen`), forwarded to
+ * the renderer that owns the agent - it holds the live closed-tab stack - and
+ * answered with what it found or restored. Resolves rather than rejects on a
+ * miss, for the same reason `SnoozeCommandCallback` does.
+ */
+export type ClosedTabCommandCallback = (
+	request: ClosedTabCommandRequest
+) => Promise<ClosedTabCommandResult>;
+/**
+ * One message-pin verb (`maestro-cli tab pins ...`), forwarded to the renderer
+ * that owns the agent - pins live on its tab - and answered with the tab's
+ * pins after the verb ran. Resolves rather than rejects on a miss.
+ */
+export type MessagePinCommandCallback = (
+	request: MessagePinCommandRequest
+) => Promise<MessagePinCommandResult>;
+/**
+ * One Auto Run steering verb, forwarded to the renderer - which holds the notes
+ * its run loop reads - and answered with whatever it did. Resolves rather than
+ * rejects on a miss, for the same reason `SnoozeCommandCallback` does.
+ */
+export type AutoRunSteeringCommandCallback = (
+	request: SteeringCommandRequest
+) => Promise<SteeringCommandResult>;
+
+/**
+ * One Git Diff review verb, forwarded to the renderer - which holds the pending
+ * comments the viewer draws - and answered with whatever it did. Resolves
+ * rather than rejects on a miss, for the same reason `SnoozeCommandCallback` does.
+ */
+export type DiffReviewCommandCallback = (
+	request: DiffReviewCommandRequest
+) => Promise<DiffReviewCommandResult>;
+/**
+ * `maestro-cli window` - list windows, or move an agent or a whole group
+ * between them. Answered by the primary window through the same WindowContext
+ * methods the Left Bar menus call. Resolves rather than rejects on a miss.
+ */
+export type WindowCommandCallback = (request: WindowCommandRequest) => Promise<WindowCommandResult>;
+/**
+ * `maestro-cli throughput-gauge` - show, hide, configure, or read the gauge.
+ * Answered by the primary window, which owns the live rates. Resolves rather
+ * than rejects on a miss, for the same reason `SnoozeCommandCallback` does.
+ */
+export type ThroughputGaugeCommandCallback = (
+	request: ThroughputGaugeCommandRequest
+) => Promise<ThroughputGaugeCommandResult>;
 export type ReorderTabCallback = (
 	sessionId: string,
 	fromIndex: number,
@@ -449,7 +601,7 @@ export type OpenModalCallback = (params: OpenModalParams) => Promise<boolean>;
  * of streaming it into a chat bubble, because the caller here is an agent
  * waiting on a tool result rather than a human reading a transcript.
  */
-export type ConsultAgentParams = {
+export type ConsultAgentParams = RemoteAskerContext & {
 	targetSessionId: string;
 	question: string;
 	/** The calling agent, when it named itself. Attribution + continuity. */
@@ -458,6 +610,13 @@ export type ConsultAgentParams = {
 	fromTabId?: string;
 	/** Forward the caller's transcript as context (off by default). */
 	withContext?: boolean;
+	/**
+	 * Ask a `/btw` side question instead of consulting: the answer comes from a
+	 * throwaway fork of one of the target's tabs, which is never written to.
+	 */
+	sideQuestion?: boolean;
+	/** The target's tab a side question forks. Defaults to its active tab. */
+	targetTabId?: string;
 	/** How long the caller is willing to wait, already clamped by the CLI. */
 	timeoutMs: number;
 };
@@ -483,17 +642,10 @@ export type NoteAgentDelegationCallback = (notice: AgentDelegationNotice) => voi
  * a refusal, so the CLI can report what actually happened instead of inferring
  * one from a missing tab id.
  */
-export type NewAITabWithPromptResult = {
-	success: boolean;
-	tabId?: string;
-	queued?: boolean;
-	error?: string;
-};
-export type NewAITabWithPromptCallback = (
-	sessionId: string,
-	prompt: string,
-	background?: boolean
-) => Promise<NewAITabWithPromptResult>;
+export type {
+	NewAITabWithPromptResult,
+	NewAITabWithPromptCallback,
+} from '../../shared/pianola/pianola-dispatch';
 /**
  * Result of enqueuing (or immediately dispatching) a CLI prompt into the
  * renderer's authoritative execution queue. When the target session is busy the
@@ -513,6 +665,11 @@ export type EnqueueCommandResult = {
 	queueLength?: number;
 	/** Id of the queued item, for later tracking or removal. */
 	itemId?: string;
+	/**
+	 * True when the text was one of Maestro's own commands (`/history`, `/skills`) and the renderer
+	 * ran it for the tab, as the composer does, instead of starting a turn.
+	 */
+	ran?: boolean;
 	error?: string;
 	/**
 	 * Machine-readable cause of a failure, so callers can react to a specific
@@ -528,23 +685,29 @@ export type EnqueueCommandCallback = (
 	inputMode?: 'ai' | 'terminal',
 	tabId?: string,
 	images?: string[],
-	background?: boolean
+	background?: boolean,
+	/** Queue Held: always queue, paused, even on an idle agent. */
+	held?: boolean,
+	/** `dispatch --routing`: the `@mention` routing the composer strip would set. */
+	mentionRouting?: MentionRouting,
+	/**
+	 * The prompt is a `dispatch --notify-on-complete` wake, sent by main. The
+	 * queued item is marked so it can never be steered into a running turn.
+	 */
+	dispatchCallback?: boolean,
+	control?: PianolaQueueControl,
+	/**
+	 * The sender's own tab chips for this one message (`TurnInput.overrides`, Federation): the
+	 * queued item runs under them. Never written to the tab.
+	 */
+	turnOverrides?: TurnOverrides,
+	/** A Federation client's agent-only text for this turn (`TurnInput.agentContext`, `agentNotes`). */
+	agentText?: TurnAgentText,
+	/** The id a Federation client named for the message's entry (`TurnInput.entryId`). */
+	entryId?: string
 ) => Promise<EnqueueCommandResult>;
-/**
- * A single queued item, mirrored from the renderer's executionQueue for CLI
- * inspection (`maestro-cli queue list`). Tracks the renderer QueuedItem shape.
- */
-export interface QueuedItemSnapshot {
-	id: string;
-	timestamp: number;
-	tabId: string;
-	type: 'message' | 'command';
-	text?: string;
-	command?: string;
-	commandArgs?: string;
-	tabName?: string;
-	paused?: boolean;
-}
+/** A single queued item, mirrored from the renderer's executionQueue (`src/shared/queueSnapshot.ts`). */
+export type { QueuedItemSnapshot };
 /**
  * Per-session queue snapshot returned by the list_queue round-trip. Carries the
  * session state alongside the queued items so `maestro-cli queue list` can show
@@ -567,6 +730,56 @@ export type RemoveQueueItemCallback = (
 	sessionId: string,
 	itemId: string
 ) => Promise<RemoveQueueItemResult>;
+/** `maestro-cli queue hold|resume`: whether the item was found, and its paused state after. */
+export type SetQueueItemPausedResult = {
+	success: boolean;
+	found: boolean;
+	paused?: boolean;
+	error?: string;
+};
+export type SetQueueItemPausedCallback = (
+	sessionId: string,
+	itemId: string,
+	paused: boolean
+) => Promise<SetQueueItemPausedResult>;
+/** `maestro-cli queue merge`: whether the item was merged, and the item it was folded into. */
+export type MergeQueueItemResult = {
+	success: boolean;
+	merged: boolean;
+	mergedIntoId?: string;
+	error?: string;
+};
+export type MergeQueueItemCallback = (
+	sessionId: string,
+	itemId: string
+) => Promise<MergeQueueItemResult>;
+/** `maestro-cli queue edit`: whether a waiting item had that id to rewrite. */
+export type EditQueueItemResult = { success: boolean; found: boolean; error?: string };
+export type EditQueueItemCallback = (
+	sessionId: string,
+	itemId: string,
+	edit: QueuedTurnEdit
+) => Promise<EditQueueItemResult>;
+/** `maestro-cli queue move`: whether a waiting item had that id and the place was in range. */
+export type MoveQueueItemResult = { success: boolean; moved: boolean; error?: string };
+export type MoveQueueItemCallback = (
+	sessionId: string,
+	itemId: string,
+	toIndex: number,
+	tabId?: string
+) => Promise<MoveQueueItemResult>;
+/** `maestro-cli queue send-now`: whether the waiting item was dispatched out of turn. */
+export type SendQueueItemNowResult = { success: boolean; sent: boolean; error?: string };
+export type SendQueueItemNowCallback = (
+	sessionId: string,
+	itemId: string
+) => Promise<SendQueueItemNowResult>;
+/** `maestro-cli queue steer`: the renderer's own steer outcome, plus transport failure. */
+export type SteerQueueItemResult = { success: boolean; result?: QueueSteerResult; error?: string };
+export type SteerQueueItemCallback = (
+	sessionId: string,
+	itemId: string
+) => Promise<SteerQueueItemResult>;
 /**
  * Opens a URL as a browser tab in the desktop app.
  *
@@ -593,7 +806,86 @@ export type OpenBrowserTabCallback = (
  * callers only need the tab id returned by `OpenBrowserTabCallback`.
  */
 export type CloseBrowserTabCallback = (tabId: string) => Promise<boolean>;
+
+/**
+ * Design Mode by selector or by region (`maestro-cli browser-pick`). Names an
+ * element (`selector`) or a region in guest CSS px (`rect`), exactly one.
+ * `tab` is either the tab id `open-browser` returned or the tab's Coworking id
+ * (`browser:N`), resolved against `sessionId`. The pick runs through the
+ * Coworking browser resolver, so it reaches the same renderer code a click or a
+ * drag in Design Mode does.
+ */
+export type PickBrowserElementRequest = BrowserPickTarget & {
+	sessionId: string;
+	tab: string;
+	note?: string;
+	background?: boolean;
+	/** True queues the pick as its own message instead of staging a chip. */
+	queue?: boolean;
+	/** The AI tab the pick goes to; left out, the agent's composer target. */
+	aiTabId?: string;
+};
+export interface PickBrowserElementResult {
+	success: boolean;
+	error?: string;
+	/** Renderer browser tab id the element was picked from. */
+	tabId?: string;
+	/** Coworking id of that tab, when Coworking knows it and the tab is visible to agents. */
+	browserId?: string;
+	/** The block the chip (or the queued message) carries, note included. */
+	text?: string;
+	/** Whether the pick carries a cropped screenshot. */
+	screenshot: boolean;
+	/** The AI tab whose composer holds the chip, or whose queue holds the message. */
+	aiTabId?: string;
+	/** The staged chip's id, for `browser-picks --remove`. Not set when queued. */
+	pickId?: string;
+	/** The queued message's id, for `queue remove`. Only set when queued. */
+	queueItemId?: string;
+}
+export type PickBrowserElementCallback = (
+	request: PickBrowserElementRequest
+) => Promise<PickBrowserElementResult>;
+/**
+ * Set or read a browser tab's viewport preset (`maestro-cli browser-viewport`).
+ * `tab` is either the tab id `open-browser` returned or the tab's Coworking id
+ * (`browser:N`), resolved against `sessionId`, as `PickBrowserElementRequest`'s
+ * is. With `preset` the tab is set to it; without, it is only read. Runs through
+ * the Coworking browser resolver as the host-only `viewport` op, so it reaches
+ * the same store write the toolbar's viewport control ends in.
+ */
+export interface BrowserViewportRequest {
+	sessionId: string;
+	tab: string;
+	preset?: BrowserViewportPreset;
+}
+export interface BrowserViewportResult {
+	success: boolean;
+	error?: string;
+	/** Renderer browser tab id. */
+	tabId?: string;
+	/** Coworking id of that tab, when Coworking knows it and the tab is visible to agents. */
+	browserId?: string;
+	/** The preset the tab shows after the call. */
+	preset?: BrowserViewportPreset;
+	/** The preset it showed before the call (the same, when nothing changed). */
+	previous?: BrowserViewportPreset;
+}
+export type BrowserViewportCallback = (
+	request: BrowserViewportRequest
+) => Promise<BrowserViewportResult>;
+/**
+ * One Design Mode chip verb (`maestro-cli browser-picks`), forwarded to the
+ * renderer that holds the chips staged in the agent's composer and answered
+ * with what it found or removed. Resolves rather than rejects on a miss, for
+ * the same reason `SnoozeCommandCallback` does.
+ */
+export type DesignPickCommandCallback = (
+	request: DesignPickCommandRequest
+) => Promise<DesignPickCommandResult>;
 export interface OpenTerminalTabConfig {
+	/** Explicit signal that the agent is waiting for a person at this terminal. */
+	inputRequired?: boolean;
 	cwd?: string;
 	shell?: string;
 	name?: string | null;
@@ -752,7 +1044,7 @@ export interface NotifyToastParams {
 	message: string;
 	/** One of the 5 canonical colors. Default: `'theme'`. */
 	color: NotifyToastColor;
-	/** Auto-dismiss seconds; ignored when `dismissible: true`. */
+	/** Normalized auto-dismiss milliseconds; the raw WebSocket duration remains seconds. */
 	duration?: number;
 	/**
 	 * Sticky toast - no auto-dismiss, requires the user to click the close
@@ -923,6 +1215,7 @@ export interface SessionHistoryMessage {
 }
 
 export interface SessionHistoryResult {
+	currentTurn?: import('../../shared/currentTurn').CurrentTurnRead;
 	tabId: string;
 	sessionId: string;
 	agentId: string;
@@ -933,6 +1226,14 @@ export interface SessionHistoryResult {
 }
 
 export interface GetSessionHistoryOptions {
+	/** Explicit full native current-turn observation; legacy filters do not apply. */
+	currentTurn?: boolean;
+	/** Internal reads do not establish generic capture interest. Grants no send authority. */
+	currentTurnInterest?: 'pianola';
+	/** Host-only socket identity; never populated from a payload. */
+	observationClient?: { once(event: 'close', listener: () => void): unknown };
+	expectedCursor?: import('../../shared/currentTurn').CurrentTurnCursor;
+	deltaBase?: import('../../shared/currentTurn').CurrentTurnCursor;
 	/** Drop messages with timestamp ≤ this epoch ms. Use for poll-friendly cursoring. */
 	sinceMs?: number;
 	/** After other filters, keep only the last N messages. */
@@ -940,7 +1241,7 @@ export interface GetSessionHistoryOptions {
 }
 
 /** Callback to enumerate all open AI tabs across all desktop agents. */
-export type ListDesktopSessionsCallback = () => DesktopSessionEntry[];
+export type ListDesktopSessionsCallback = () => DesktopSessionEntry[] | DesktopSessionsSnapshot;
 
 /** Callback to fetch a tab's full conversation history by tabId. */
 export type GetSessionHistoryCallback = (
@@ -977,6 +1278,7 @@ export type SettingValue = string | number | boolean | null;
  * Curated subset of settings exposed to the web interface.
  */
 export interface WebSettings {
+	relayArchiveHours: number;
 	theme: string;
 	fontSize: number;
 	enterToSendAI: boolean;
@@ -1170,6 +1472,23 @@ export interface CreateSessionConfig {
 		workingDirOverride?: string;
 	};
 	autoRunFolderPath?: string;
+	/** Extra directories granted beyond the working directory. */
+	additionalDirectories?: AdditionalDirectory[];
+	/** Adaptive Mode (Claude token source). Absent means the agent's default. */
+	enableMaestroP?: boolean;
+	/** Only meaningful with {@link enableMaestroP} on. */
+	maestroPMode?: 'interactive' | 'dynamic';
+	/** Only meaningful with {@link enableMaestroP} on. */
+	maestroPPath?: string;
+	/** Agent Resilience toggles; absent means ON. */
+	retryOnAvailabilityErrors?: boolean;
+	retryOnTokenExhaustion?: boolean;
+	/** Codex only: spend a reset credit on quota exhaustion. Absent means off. */
+	codexAutoResetOnExhaustion?: boolean;
+	/** Codex only: chat-turn transport. Absent means `exec`. */
+	codexTransport?: CodexTransport;
+	/** Optional native protocol mode. Absent means current. */
+	harnessControlMode?: HarnessControlMode;
 }
 
 export type CreateSessionCallback = (
@@ -1215,15 +1534,15 @@ export type UpdateSessionSshCallback = (
  * Update an agent's editable per-session config from the CLI/web. `configPatch`
  * is a partial bag of the fields the Edit Agent modal exposes (nudge / new
  * session message, custom binary path / args / env vars, model, effort, context
- * window, and the Claude token-source tri-state `enableMaestroP` /
- * `maestroPMode` / `maestroPPath`). Only the provided keys are applied; a key
+ * window, the Codex transport `codexTransport`, and the Claude token-source
+ * tri-state `enableMaestroP` / `maestroPMode` / `maestroPPath`). Only the provided keys are applied; a key
  * present with value `null` clears that field to undefined. Typed as a plain
  * record because the payload crosses the IPC bridge to the renderer.
  */
 export type UpdateSessionConfigCallback = (
 	sessionId: string,
 	configPatch: Record<string, unknown>
-) => Promise<{ success: boolean; error?: string }>;
+) => Promise<TranslationReport>;
 export type GetAutoRunDocsCallback = (sessionId: string) => Promise<AutoRunDocument[]>;
 export type GetAutoRunDocContentCallback = (sessionId: string, filename: string) => Promise<string>;
 export type SaveAutoRunDocCallback = (
@@ -1339,22 +1658,54 @@ export type StartGroupChatCallback = (
 ) => Promise<StartGroupChatResult | null>;
 export type GetGroupChatStateCallback = (chatId: string) => Promise<GroupChatState | null>;
 export type StopGroupChatCallback = (chatId: string) => Promise<boolean>;
+export type ArchiveGroupChatCallback = (chatId: string, archived: boolean) => Promise<boolean>;
+export type SetGroupChatUnreadCallback = (chatId: string, unread: boolean) => Promise<boolean>;
+export interface AddGroupChatParticipantResult {
+	success: boolean;
+	/** The participant's name in the chat. */
+	participantName?: string;
+	/** True when the agent was already a participant; nothing changed. */
+	alreadyMember?: boolean;
+	error?: string;
+}
+/** Add the agent with this exact GUID to a group chat. */
+export type AddGroupChatParticipantCallback = (
+	chatId: string,
+	agentId: string
+) => Promise<AddGroupChatParticipantResult>;
 export type SendGroupChatMessageCallback = (chatId: string, message: string) => Promise<boolean>;
+/** What to steer into a chat's running round: a queued message by id, or new text. */
+export interface SteerGroupChatRequest {
+	itemId?: string;
+	message?: string;
+	readOnly?: boolean;
+}
+export type SteerGroupChatCallback = (
+	chatId: string,
+	request: SteerGroupChatRequest
+) => Promise<GroupChatSteerResult>;
+/** Edit the text of one queued message (`edit_group_chat_queued_item`). */
+export type EditGroupChatQueuedItemCallback = (
+	chatId: string,
+	itemId: string,
+	text: string
+) => Promise<{ outcome: GroupChatQueueEditOutcome }>;
 export type GetGroupChatsCallback = () => Promise<GroupChatState[]>;
+/** Read, approve, or cancel a chat's staged workflow run (`group_chat_workflow`). */
+export type GroupChatWorkflowCallback = (
+	chatId: string,
+	action: GroupChatWorkflowAction
+) => Promise<GroupChatWorkflowActionResult>;
 
 // =============================================================================
 // Context Management Callback Types
 // =============================================================================
 
-export type MergeContextCallback = (
-	sourceSessionId: string,
-	targetSessionId: string
-) => Promise<boolean>;
-export type TransferContextCallback = (
-	sourceSessionId: string,
-	targetSessionId: string
-) => Promise<boolean>;
-export type SummarizeContextCallback = (sessionId: string) => Promise<boolean>;
+/**
+ * One overlay-menu context operation (Compact, Merge Into, Send to Agent),
+ * answered by the renderer that owns the source agent.
+ */
+export type TabContextOpCallback = (request: TabContextOpRequest) => Promise<TabContextOpResult>;
 export type CreateGistCallback = (
 	sessionId: string,
 	description: string,
@@ -1384,7 +1735,28 @@ export interface CueSubscriptionInfo {
 	enabled: boolean;
 	lastTriggered?: number;
 	triggerCount: number;
+	/** The run's model choice, when the subscription sets one. */
+	tier?: CueTurnSettings['tier'];
+	model?: string;
+	effort?: CueTurnSettings['effort'];
+	/** `failing` once the subscription failed `failure_alert_threshold` runs in
+	 *  a row on this agent; back to `ok` when a run succeeds. */
+	health: CueSubscriptionHealth;
+	/** The current run of consecutive failures, present from the first failure
+	 *  (so a streak still below the threshold is visible too). */
+	failureStreak?: CueSubscriptionFailureStreakInfo;
 }
+
+/** `cue list` view of a {@link CueFailureStreak}. */
+export type CueSubscriptionFailureStreakInfo = Pick<
+	CueFailureStreak,
+	| 'consecutiveFailures'
+	| 'firstFailedAt'
+	| 'lastFailedAt'
+	| 'lastStatus'
+	| 'lastError'
+	| 'alertThreshold'
+>;
 
 /** Web-specific Cue activity log entry (simplified from engine types) */
 export interface CueActivityEntry {
@@ -1422,26 +1794,6 @@ export type TriggerCueSubscriptionCallback = (
 // Usage Dashboard Types
 // =============================================================================
 
-/** Usage dashboard aggregate data for web interface */
-export interface UsageDashboardData {
-	totalTokensIn: number;
-	totalTokensOut: number;
-	totalCost: number;
-	sessionBreakdown: Array<{
-		sessionId: string;
-		sessionName: string;
-		tokensIn: number;
-		tokensOut: number;
-		cost: number;
-	}>;
-	dailyUsage: Array<{
-		date: string;
-		tokensIn: number;
-		tokensOut: number;
-		cost: number;
-	}>;
-}
-
 /** Achievement data for web interface */
 export interface AchievementData {
 	id: string;
@@ -1457,9 +1809,6 @@ export interface AchievementData {
 // Usage Dashboard Callback Types
 // =============================================================================
 
-export type GetUsageDashboardCallback = (
-	timeRange: 'day' | 'week' | 'month' | 'all'
-) => Promise<UsageDashboardData>;
 export type GetAchievementsCallback = () => Promise<AchievementData[]>;
 
 // =============================================================================

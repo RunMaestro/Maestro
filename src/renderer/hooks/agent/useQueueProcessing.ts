@@ -28,10 +28,15 @@ import type {
 } from '../../types';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useAgentStore, type ProcessQueuedItemDeps } from '../../stores/agentStore';
-import { markTabRunningQueuedItem, resolveQueuedItemTarget } from '../../utils/tabHelpers';
 import {
-	hasRunnableQueueItem,
-	nextRunnableQueueItem,
+	isAwaitingComeHome,
+	isQueuedItemTargetBusy,
+	markTabRunningQueuedItem,
+	resolveQueuedItemTarget,
+} from '../../utils/tabHelpers';
+import {
+	nextQueueDrainItem,
+	spawnCollisionCooldownMs,
 	takeNextRunnableQueueItem,
 } from '../../utils/executionQueue';
 import {
@@ -41,6 +46,8 @@ import {
 } from '../../stores/retryStore';
 import { queueIsHeldByRetry } from './internal/helpers/exitDequeue';
 import { logger } from '../../utils/logger';
+import { onHostedTabLineChanged } from '../../utils/hostedTabLine';
+import { useOwnedSideEffectGate } from './internal/useOwnedSessionGate';
 
 // ============================================================================
 // Dependencies interface
@@ -98,9 +105,14 @@ const QUEUE_DRAIN_RECHECK_MS = 4000;
  */
 export function selectIdleQueuedSignature(state: { sessions: Session[] }): string {
 	return state.sessions
-		.filter((sess) => sess.state === 'idle' && hasRunnableQueueItem(sess.executionQueue ?? []))
+		.filter(
+			(sess) =>
+				sess.state === 'idle' &&
+				!isAwaitingComeHome(sess) &&
+				nextQueueDrainItem(sess.executionQueue ?? [])
+		)
 		.map((sess) => {
-			const item = nextRunnableQueueItem(sess.executionQueue ?? []);
+			const item = nextQueueDrainItem(sess.executionQueue ?? []);
 			return `${sess.id}:${item?.id ?? ''}`;
 		})
 		.join('|');
@@ -124,6 +136,7 @@ function buildDispatchDeps(d: UseQueueProcessingDeps): ProcessQueuedItemDeps {
 export function useQueueProcessing(deps: UseQueueProcessingDeps): UseQueueProcessingReturn {
 	const depsRef = useRef(deps);
 	depsRef.current = deps;
+	const sideEffectGate = useOwnedSideEffectGate();
 
 	// --- Narrow reactive subscriptions (not the full sessions array) ---
 	const sessionsLoaded = useSessionStore((s) => s.sessionsLoaded);
@@ -135,12 +148,20 @@ export function useQueueProcessing(deps: UseQueueProcessingDeps): UseQueueProces
 	const retries = useRetryStore((s) => s.retries);
 
 	// --- Refs ---
+	const admissionInFlight = useRef(new Set<string>());
 	const processQueuedItemRef = useRef<
 		((sessionId: string, item: QueuedItem) => Promise<void>) | null
 	>(null);
 
 	// Process a queued item - delegates to agentStore action.
 	// Stable identity: conductor profile + command refs read from depsRef.
+	//
+	// NOT side-effect gated. Every caller has already taken the item out of the
+	// queue and drawn its card (Force Send, an idle slash command, Quick Actions
+	// release), so returning here loses the message: in a browser client it
+	// vanished, and the owning desktop renderer had nothing left to send. The
+	// paths every client sees gate BEFORE they dequeue instead: the drain below,
+	// the exit listener (`ownsSideEffects`), and Stop (`ownsQueue`).
 	const processQueuedItem = useCallback(async (sessionId: string, item: QueuedItem) => {
 		await useAgentStore
 			.getState()
@@ -169,12 +190,20 @@ export function useQueueProcessing(deps: UseQueueProcessingDeps): UseQueueProces
 	// back. `drainIdleQueues` does exactly that.
 	const dispatchQueuedItem = useCallback(
 		(session: { id: string; executionQueue: QueuedItem[] }): boolean => {
+			if (!sideEffectGate.current?.(session.id)) return false;
 			const { setSessions } = useSessionStore.getState();
 
 			// Skip paused items: dispatch the first runnable one. If all items are
 			// held, there's nothing to do.
-			const firstItem = nextRunnableQueueItem(session.executionQueue);
+			const firstItem = nextQueueDrainItem(session.executionQueue);
 			if (!firstItem) return false;
+
+			// The last dispatch of this item was refused because its tab's previous
+			// process still owned the key. A refused dispatch restores exactly the
+			// state this poll fires on, so without a wait it re-dispatches into the
+			// same refusal on every render. The real exit (or Stop, or Force Send)
+			// dispatches without this wait; the poll looks back once it has passed.
+			if (spawnCollisionCooldownMs(firstItem.id) > 0) return false;
 
 			// Agent Resilience owns the queue while a retry counts down. The exit path
 			// already holds it (chooseNextQueuedItem returns 'wait'), which leaves the
@@ -186,6 +215,26 @@ export function useQueueProcessing(deps: UseQueueProcessingDeps): UseQueueProces
 			// whole agent dry in seconds and left the user re-typing every one of them.
 			// Hold instead; the queue drains in order once the retry lands.
 			if (queueIsHeldByRetry(session, undefined, (tabId) => hasPendingRetry(session.id, tabId))) {
+				return false;
+			}
+			if (firstItem.pendingAdmissionId) {
+				if (hasPendingRetry(session.id, firstItem.tabId)) return false;
+				if (
+					isQueuedItemTargetBusy(
+						useSessionStore.getState().sessions.find((s) => s.id === session.id)!,
+						firstItem
+					)
+				)
+					return false;
+				if (admissionInFlight.current.has(firstItem.id)) return false;
+				admissionInFlight.current.add(firstItem.id);
+				// D01 needs the held row and idle state until the final native guard.
+				// Never dequeue it or mark the tab busy before the host consumes it.
+				void processQueuedItem(session.id, firstItem)
+					.catch((error) => {
+						logger.error('[QueueProcessing] Managed queue admission blocked', undefined, error);
+					})
+					.finally(() => admissionInFlight.current.delete(firstItem.id));
 				return false;
 			}
 
@@ -228,10 +277,7 @@ export function useQueueProcessing(deps: UseQueueProcessingDeps): UseQueueProces
 					// Resolved-target lookup rather than `getQueueBusyContext`: that helper
 					// keys off `item.tabId` alone, which misses both the active-tab
 					// fallback and orphan tabs that `resolveQueuedItemTarget` handles.
-					const targetTab =
-						s.aiTabs.find((t) => t.id === target.tabId) ??
-						s.orphanedThinkingTabs?.find((t) => t.id === target.tabId);
-					if (targetTab?.state === 'busy') return s;
+					if (isQueuedItemTargetBusy(s, firstItem)) return s;
 
 					const updatedAiTabs = s.aiTabs.map((tab) =>
 						tab.id === target.tabId ? markTabRunningQueuedItem(tab, firstItem, s) : tab
@@ -304,8 +350,11 @@ export function useQueueProcessing(deps: UseQueueProcessingDeps): UseQueueProces
 		let stillStuck = false;
 
 		for (const session of useSessionStore.getState().sessions) {
-			if (session.state !== 'idle' || !hasRunnableQueueItem(session.executionQueue ?? [])) continue;
-			const head = nextRunnableQueueItem(session.executionQueue);
+			if (session.state !== 'idle' || !nextQueueDrainItem(session.executionQueue ?? [])) continue;
+			// Still moved onto a host: held, not stuck. The restore that brings it home changes
+			// `idleQueuedSignature`, which drains it then, so no poll is kept alive for it.
+			if (isAwaitingComeHome(session)) continue;
+			const head = nextQueueDrainItem(session.executionQueue);
 			if (loggedStuckHeadRef.current.get(session.id) !== head?.id) {
 				loggedStuckHeadRef.current.set(session.id, head?.id ?? '');
 				logger.info(
@@ -365,6 +414,18 @@ export function useQueueProcessing(deps: UseQueueProcessingDeps): UseQueueProces
 		}, 500);
 		return () => clearTimeout(startupTimerId);
 	}, [sessionsLoaded]);
+
+	// A hosted tab that let go of its line (its turn reached the host, or a consult's turn started
+	// there) can take its next item now. Nothing in the store has to change for that, so the drain
+	// is told directly rather than waiting out its recheck poll. A line taken changes nothing here:
+	// the pass finds the tab busy.
+	useEffect(
+		() =>
+			onHostedTabLineChanged(() => {
+				if (sessionsLoaded && startupRecoveryComplete.current) drainIdleQueuesRef.current();
+			}),
+		[sessionsLoaded]
+	);
 
 	// Runtime queue recovery: process queued items when sessions transition to idle
 	// while items remain in the queue. This handles cases where onExit skipped queue

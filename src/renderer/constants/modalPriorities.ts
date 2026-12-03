@@ -42,8 +42,17 @@ export const MODAL_PRIORITIES = {
 	/** Quit confirmation modal - highest priority, blocks app quit */
 	QUIT_CONFIRM: 1020,
 
+	/** Provider CLI install terminal - above the agent error modal it replaces */
+	PROVIDER_INSTALL: 1016,
+
 	/** Provider re-authentication terminal - above the agent error modal it replaces */
 	REAUTH: 1015,
+
+	/**
+	 * An SSH remote stopped answering. Above the per-agent error modal, whose
+	 * failures on that remote it reports in one place.
+	 */
+	SSH_UNREACHABLE: 1012,
 
 	/** Agent error modal - critical, shows recovery options */
 	AGENT_ERROR: 1010,
@@ -62,6 +71,11 @@ export const MODAL_PRIORITIES = {
 	 * above all of them and Escape closes it first. */
 	ZOOM_VIEWER: 990,
 
+	/** Folder or file picker for an agent whose paths live on a remote (`pickDirectory()`).
+	 * Opens from inside other modals (Edit Agent, Auto Run setup, worktree config), so it
+	 * sits above all of them and Escape closes it first. */
+	PATH_PICKER: 985,
+
 	/** Gist publish confirmation modal - high priority */
 	GIST_PUBLISH: 980,
 
@@ -70,6 +84,14 @@ export const MODAL_PRIORITIES = {
 
 	/** Playbook name input modal - appears on top of BatchRunner */
 	PLAYBOOK_NAME: 940,
+
+	/**
+	 * Usage-data scan progress (a version upgrade re-reading session history).
+	 * The scan is started by opening the Usage Dashboard, About, or the Agent
+	 * Sessions browser, so it must land above all of them; it stays below the
+	 * confirmations, which ask about something the user is doing right now.
+	 */
+	STATS_INDEXING: 930,
 
 	/** Rename instance modal */
 	RENAME_INSTANCE: 900,
@@ -98,6 +120,21 @@ export const MODAL_PRIORITIES = {
 
 	/** Rename group modal */
 	RENAME_GROUP: 850,
+
+	/** Export Agent modal (Left Bar right-click on an agent) */
+	AGENT_EXPORT: 830,
+
+	/** Import Agent modal (Left Bar right-click on a group) */
+	AGENT_IMPORT: 829,
+
+	/** Move to Host modal (Federation lift: Left Bar right-click or palette on an SSH agent) */
+	MOVE_TO_HOST: 828,
+
+	/** Federation settings conflicts: fields a hosted agent's host and this machine both changed */
+	FEDERATION_SETTINGS_CONFLICTS: 827,
+
+	/** Add Hosted Agent: show an agent a Federation host runs in the Left Bar */
+	ADD_HOSTED_AGENT: 826,
 
 	/** Create new group modal */
 	CREATE_GROUP: 800,
@@ -174,6 +211,9 @@ export const MODAL_PRIORITIES = {
 	 * closed the list instead, which unmounted the history with it.
 	 */
 	SNOOZE_HISTORY: 704,
+
+	/** Prompt Links window (Opt+Cmd+Shift+L): create, copy, and revoke maestro://run links */
+	PROMPT_LINKS: 713,
 
 	/** Prompt composer modal for long prompts */
 	PROMPT_COMPOSER: 725,
@@ -284,6 +324,9 @@ export const MODAL_PRIORITIES = {
 	/** Document Graph modal */
 	DOCUMENT_GRAPH: 545,
 
+	/** Computer History viewer (destination surface) */
+	COMPUTER_HISTORY: 547,
+
 	/** Usage Dashboard modal */
 	USAGE_DASHBOARD: 540,
 
@@ -332,6 +375,13 @@ export const MODAL_PRIORITIES = {
 	 *  461 is taken by PIANOLA_RULE_EDITOR, so this sits at 462. */
 	CUE_SCHEDULED_TASK_FILTER: 462,
 
+	/** The Pipeline Graph's pipeline / agent picker, while its menu is open.
+	 *  Same reasoning as CUE_SCHEDULED_TASK_FILTER: the menu holds a filter box,
+	 *  and only a layer above CUE_MODAL can keep Escape from closing the whole
+	 *  Cue modal. No Cue sub-modal can be open while this menu is, so the free
+	 *  slot above them is safe. */
+	CUE_PIPELINE_SELECTOR: 467,
+
 	/** Maestro Cue dashboard modal */
 	CUE_MODAL: 460,
 
@@ -373,6 +423,14 @@ export const MODAL_PRIORITIES = {
 	/** Header git pill dropdown - above the modals it launches so Escape closes
 	 * the menu first. */
 	GIT_PILL_MENU: 220,
+
+	/** Header notification center popover - same tier as the git pill menu:
+	 * Escape closes the popover before anything underneath it. */
+	NOTIFICATION_CENTER: 221,
+
+	/** Files panel directory switcher (the `⋯` beside the path) - a small
+	 * dropdown, so Escape closes it before anything underneath. */
+	FILE_TREE_ROOT_MENU: 222,
 
 	/** Branch switcher (fuzzy branch picker from the header git pill) - above the
 	 * git viewers so it layers on top when opened while one is showing. 205, not
@@ -418,10 +476,15 @@ export const MODAL_PRIORITIES = {
 	 * lightbox and annotator, both of which open from inside it. */
 	STAGED_IMAGES_ORGANIZER: 143,
 
+	/** A Design Mode chip's popover in the composer (its block and note). Beside
+	 * the staged-images organizer, its neighbour above the composer; nothing
+	 * opens from inside it. */
+	DESIGN_PICK_POPOVER: 144,
+
 	/**
-	 * Record view for one row of a tabular preview - CSV/TSV and parquet both
-	 * open `<RecordDetailModal>` from the file preview beneath them. One
-	 * constant rather than one per format: they are the same surface at the
+	 * Record view for one row of a tabular preview - CSV/TSV, parquet, and
+	 * SQLite all open `<RecordDetailModal>` from the file preview beneath them.
+	 * One constant rather than one per format: they are the same surface at the
 	 * same tier, and two names at the same number is a distinction the layer
 	 * stack cannot act on.
 	 */

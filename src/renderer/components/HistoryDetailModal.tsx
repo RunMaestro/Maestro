@@ -1,9 +1,8 @@
-import { useEffect, useRef, useState, useCallback, useMemo } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, useCallback, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import {
 	X,
 	Copy,
-	Check,
 	CheckCircle,
 	XCircle,
 	Trash2,
@@ -16,6 +15,7 @@ import {
 	AlertTriangle,
 	Server,
 	User,
+	Check,
 } from 'lucide-react';
 import type { Theme, HistoryEntry, ToolType } from '../types';
 import type { FileNode } from '../types/fileTree';
@@ -37,8 +37,11 @@ import { getContextColor } from '../utils/theme';
 import { DoubleCheck, getPillColor, getEntryIcon, hasRunOutcome } from './History';
 import { HoverTooltip } from './ui/HoverTooltip';
 import { safeClipboardWrite } from '../utils/clipboard';
+import { flashCopiedToClipboard } from '../utils/flashCopiedToClipboard';
 import { ResizeHandles } from './ui/ResizeHandles';
 import { useSettingsStore } from '../stores/settingsStore';
+import type { HistoryEntryItemProps } from './History/HistoryEntryItem';
+import { clampHistoryEntry } from '../../shared/history';
 
 interface HistoryDetailModalProps {
 	theme: Theme;
@@ -50,7 +53,7 @@ interface HistoryDetailModalProps {
 	 * the entry displays; without it the restored tab falls back to the id octet
 	 * even though the modal it was launched from was showing the real name.
 	 */
-	onResumeSession?: (agentSessionId: string, projectPath?: string, sessionName?: string) => void;
+	onResumeSession?: HistoryEntryItemProps['onOpenSessionAsTab'];
 	onDelete?: (entryId: string) => void;
 	onUpdate?: (entryId: string, updates: { validated?: boolean }) => Promise<boolean>;
 	// Navigation props for prev/next
@@ -91,9 +94,31 @@ export function HistoryDetailModal({
 	const showProviderModePill = useSettingsStore((s) => s.showProviderModePill);
 	const onCloseRef = useRef(onClose);
 	onCloseRef.current = onClose;
-	const [copiedSessionId, setCopiedSessionId] = useState(false);
 	const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
 	const deleteButtonRef = useRef<HTMLButtonElement>(null);
+	const resumeRequestRef = useRef(0);
+	useLayoutEffect(() => {
+		return () => {
+			// Navigation or unmount must not let an old resume close a new selection.
+			resumeRequestRef.current++;
+		};
+	}, [entry]);
+	const handleResume = useCallback(async () => {
+		if (!onResumeSession || !entry.agentSessionId) return;
+		const request = ++resumeRequestRef.current;
+		const resumed = await onResumeSession(
+			entry.agentSessionId,
+			entry.projectPath,
+			entry.sessionName,
+			{
+				targetSessionId: entry.sessionId,
+				nativeSessionBinding: entry.nativeSessionBinding
+					? structuredClone(entry.nativeSessionBinding)
+					: undefined,
+			}
+		);
+		if (resumed === true && resumeRequestRef.current === request) onCloseRef.current();
+	}, [entry, onResumeSession]);
 
 	// Generate prose styles for consistent markdown rendering (same as TerminalOutput)
 	const proseStyles = useMemo(
@@ -154,8 +179,7 @@ export function HistoryDetailModal({
 			if (!onResumeSession || !entry.agentSessionId) return;
 			ke.preventDefault();
 			trackShortcutUsage('historyJumpToSession');
-			onResumeSession(entry.agentSessionId, entry.projectPath, entry.sessionName);
-			onClose();
+			void handleResume();
 		}
 	});
 
@@ -190,7 +214,10 @@ export function HistoryDetailModal({
 	// For USER entries:
 	//   - summary = the synopsis text
 	//   - fullResponse = may contain more context
-	const rawResponse = entry.fullResponse || entry.summary || '';
+	// Clamp first: an entry written before the storage caps existed can hold
+	// megabytes, and this text goes through markdown rendering.
+	const shown = clampHistoryEntry(entry);
+	const rawResponse = shown.fullResponse || shown.summary || '';
 	// Strip ANSI, then the internal `<!-- maestro:... -->` control markers the Auto
 	// Run engine reads (progress/goal-complete/deadlock/halt) - users shouldn't see them.
 	const cleanResponse = stripMaestroMarkers(stripAnsiCodes(rawResponse));
@@ -381,9 +408,9 @@ export function HistoryDetailModal({
 									{/* Copy button */}
 									<button
 										onClick={async () => {
-											await safeClipboardWrite(entry.agentSessionId!);
-											setCopiedSessionId(true);
-											setTimeout(() => setCopiedSessionId(false), 2000);
+											if (await safeClipboardWrite(entry.agentSessionId!)) {
+												flashCopiedToClipboard(entry.agentSessionId!, 'Session ID Copied');
+											}
 										}}
 										className="flex items-center gap-1 px-2 py-0.5 rounded-full text-2xs font-mono font-bold uppercase transition-colors hover:opacity-80"
 										style={{
@@ -394,23 +421,12 @@ export function HistoryDetailModal({
 										title={`Copy session ID: ${entry.agentSessionId}`}
 									>
 										{entry.agentSessionId.split('-')[0].toUpperCase()}
-										{copiedSessionId ? (
-											<Check className="w-2.5 h-2.5" />
-										) : (
-											<Copy className="w-2.5 h-2.5" />
-										)}
+										<Copy className="w-2.5 h-2.5" />
 									</button>
 									{/* Resume button - styled with same padding as other pills */}
 									{onResumeSession && (
 										<button
-											onClick={() => {
-												onResumeSession(
-													entry.agentSessionId!,
-													entry.projectPath,
-													entry.sessionName
-												);
-												onClose();
-											}}
+											onClick={handleResume}
 											className="flex items-center gap-1 px-2 py-0.5 rounded-full text-2xs font-bold uppercase transition-colors hover:opacity-80"
 											style={{
 												backgroundColor: theme.colors.success + '20',

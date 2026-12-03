@@ -1,3 +1,19 @@
+import type { PianolaQueueControl } from '../shared/pianola/pianola-dispatch';
+import type {
+	TranslationRequest,
+	TranslationReport,
+} from '../shared/maestro-lib/translation/types';
+import type {
+	HarnessInteractionRequest,
+	HarnessInteractionResolveResult,
+	HarnessInteractionResponse,
+	HarnessInteractionSettledEvent,
+} from '../shared/harness-control/types';
+import type { NativeSessionLaunch } from '../main/process-manager/types';
+import type { ProcessSpawnAttempt } from '../main/preload/process/core';
+import type { GrokCommandDiscoveryResult } from '../main/agents/grok-skills';
+import type { GrokSpawnSelectionFingerprint } from '../shared/grokSpawnSelection';
+import type { AgentDiscoveryRequest, AgentDiscoveryResult } from '../shared/types';
 /* eslint-disable @typescript-eslint/no-unused-vars */
 /**
  * Global type declarations for the renderer process.
@@ -51,7 +67,12 @@ type LocalFileScanNode = {
 };
 
 interface ProcessConfig {
+	/** Native submitted transcript boundary, checked against owner commits by the host. */
+	transcriptBoundaryId?: string;
 	sessionId: string;
+	pianolaDispatchId?: string;
+	pianolaQueueStepId?: string;
+	pianolaQueueItemId?: string;
 	toolType: string;
 	cwd: string;
 	command: string;
@@ -61,10 +82,23 @@ interface ProcessConfig {
 	images?: string[];
 	// Agent-specific spawn options (used to build args via agent config)
 	agentSessionId?: string;
+	/** Ephemeral enqueue configuration check, never a native binding or admission.
+	 *  Omitted for unguarded turns; null means guarded but evidence unavailable.
+	 *  A guarded request must refuse missing/stale evidence before preparation. */
+	expectedGrokSpawnSelection?: GrokSpawnSelectionFingerprint | null;
+	/** One ACP-advertised native Grok command the person picked (the command intent),
+	 *  riding this same request: there is no second queue. It authorizes nothing;
+	 *  `prompt` must be its exact text, the turn must resume its native session on
+	 *  its tab, and the newly admitted process must advertise the same entry before
+	 *  submission. A request carrying it is refused, never run as an ordinary prompt,
+	 *  when any of that cannot hold. Grok only. */
+	grokNativeCommand?: import('../shared/maestro-lib/grok/acp-turn').GrokAcpNativeCommandIntent;
 	readOnlyMode?: boolean;
 	modelId?: string;
 	yoloMode?: boolean;
 	permissionMode?: 'full' | 'standard' | 'readonly';
+	/** Optional provider-native protocol mode for this turn. */
+	harnessControlMode?: import('../shared/maestro-lib/providers/native-control').HarnessControlMode;
 	// Per-session overrides (take precedence over agent-level config)
 	sessionCustomPath?: string;
 	sessionCustomArgs?: string;
@@ -91,12 +125,20 @@ interface ProcessConfig {
 	 *  the spawned process env as MAESTRO_QUERY_SOURCE. Cue runs never come through
 	 *  this IPC path - they spawn in the main process and mark themselves 'cue'. */
 	querySource?: 'user' | 'auto';
+	/** The Auto Run this spawn is a task of. Stamped as MAESTRO_CALLER_AUTORUN_ID so a
+	 *  `maestro-cli dispatch` it runs reports its result back to the run. */
+	autoRunId?: string;
 	// Claude token-source selection. Normally resolved server-side from the
 	// persisted session by sessionId, but spawns using a synthetic sessionId
 	// (e.g. background synopsis) forward these inline so the handler can resolve.
 	enableMaestroP?: boolean;
 	maestroPMode?: 'interactive' | 'dynamic';
+	/** Codex transport fallback when the session has not yet flushed to disk. */
+	codexTransport?: import('../shared/codexTransport').CodexTransport;
 	maestroPPath?: string;
+	/** maestro-p idle cap (`--max-wait`) for a TUI turn. Unset keeps maestro-p's
+	 *  300s default; Auto Run raises it to its own inactivity budget. */
+	maestroPMaxWaitSeconds?: number;
 }
 
 type AgentConfigOption = import('../shared/types').AgentConfigOption;
@@ -107,6 +149,7 @@ type DirectoryEntry = import('../shared/types').DirectoryEntry;
 type ShellInfo = import('../shared/types').ShellInfo;
 
 type UsageStats = import('../shared/types').UsageStats;
+type CallUsage = import('../shared/types').CallUsage;
 
 type HistoryEntryType = import('../shared/types').HistoryEntryType;
 
@@ -182,10 +225,23 @@ import type {
 } from '../shared/gitCheckpoints';
 import type { CueGraphSession, CueRunResult, CueSessionStatus, CueSettings } from '../shared/cue';
 import type { CueLogPayload } from '../shared/cue-log-types';
-import type { CueStatsAggregation, CueStatsTimeRange } from '../shared/cue-stats-types';
-import type { QueryEvent, StatsAggregation } from '../shared/stats-types';
+import type {
+	CueStatsAggregation,
+	CueStatsSourceTotals,
+	CueStatsTimeRange,
+} from '../shared/cue-stats-types';
+import type { AutoRunKind, QueryEvent, StatsAggregation } from '../shared/stats-types';
 import type { MaestroCliStatus, MaestroCliInstallResult } from '../shared/maestro-cli';
-import type { DebugPackageOptions } from '../shared/debugPackage';
+import type { LiveModeSetResult, LiveModeStateEvent, LiveModeStatus } from '../shared/liveMode';
+import type {
+	CotAgentConfig,
+	CotAgentStatus,
+	CotChainVerifyResult,
+	CotFolderValidation,
+	CotSetResult,
+} from '../shared/cotExport/types';
+import type { AutoRunSnapshotReply, DebugPackageOptions } from '../shared/debugPackage';
+import type { QueueSteerResult, SteeringResultFrame } from '../shared/chatSteering';
 import type {
 	ParquetFetchProgress,
 	ParquetFileInfo,
@@ -193,6 +249,43 @@ import type {
 	ParquetQueryResult,
 	ParquetSortSpec,
 } from '../shared/parquet/types';
+import type {
+	SqliteBlobRequest,
+	SqliteBlobSaved,
+	SqliteCellUpdateRequest,
+	SqliteCellUpdateResult,
+	SqliteColumnCatalog,
+	SqliteCountRequest,
+	SqliteDatabaseInfo,
+	SqliteDatabaseSummary,
+	SqliteEditingGrant,
+	SqliteIntegrityMode,
+	SqliteIntegrityResult,
+	SqliteObjectKind,
+	SqliteObjectList,
+	SqliteObjectSchema,
+	SqliteObjectStats,
+	SqliteQueryExported,
+	SqliteQueryExportRequest,
+	SqliteQueryHistory,
+	SqliteQueryRequest,
+	SqliteQueryResult,
+	SqliteRowCount,
+	SqliteRowDeleteRequest,
+	SqliteRowDeleteResult,
+	SqliteRowInsertRequest,
+	SqliteRowInsertResult,
+	SqliteRowsPage,
+	SqliteRowsRequest,
+	SqliteStatementLog,
+	SqliteTransactionEnd,
+	SqliteTransactionEndRequest,
+	SqliteTransactionRequest,
+	SqliteTransactionState,
+	SqliteTransactionStatus,
+	SqliteUndoRequest,
+	SqliteUndoResult,
+} from '../shared/sqlite/types';
 import type {
 	GitWorktreeSetupResult,
 	GitWorktreeCheckoutResult,
@@ -218,10 +311,38 @@ import type { AggregatedContributions as PluginContributions } from '../shared/p
 import type { FirstPartyBridgeState } from '../main/plugins/first-party-bridge';
 import type { FirstPartyEncoreFlag } from '../shared/plugins/first-party';
 import type { AgentRunApi } from '../main/preload/agentRun';
+import type { QuickChatApi } from '../main/preload/quickChat';
+import type { FloatingWidgetsApi } from '../main/preload/floatingWidgets';
+import type { MemoryApi } from '../main/preload/memory';
 import type { BrowserOp } from '../shared/coworkingBrowser';
 import type { HistoryEntry } from '../shared/types';
 import type { SnoozeCommandRequest, SnoozeCommandResult } from '../shared/snoozeCommands';
+import type { ClosedTabCommandRequest, ClosedTabCommandResult } from '../shared/closedTabCommands';
+import type {
+	MessagePinCommandRequest,
+	MessagePinCommandResult,
+} from '../shared/messagePinCommands';
+import type { TabContextOpRequest, TabContextOpResult } from '../shared/tabContextOps';
+import type {
+	ThroughputGaugeCommandRequest,
+	ThroughputGaugeCommandResult,
+} from '../shared/throughputGaugeCommands';
+import type {
+	SteeringCommandRequest,
+	SteeringCommandResult,
+} from '../shared/autoRunSteeringCommands';
+import type { WindowCommandRequest, WindowCommandResult } from '../shared/windowCommands';
 import type { WebUserPublic } from '../shared/webLogin';
+import type { ComputerHistoryApi } from '../main/preload/computerHistory';
+import type { FederationApi } from '../main/preload/federation';
+import type { MaestroRunApi } from '../main/preload/maestroRun';
+import type { JourneyApi } from '../main/preload/journey';
+import type { DataviewApi } from '../main/preload/dataview';
+import type {
+	PromptLinkCreateInput,
+	PromptLinkCreated,
+	PromptLinkPublic,
+} from '../shared/promptLinks';
 
 interface MaestroAPI {
 	// Context merging API (for session context transfer and grooming)
@@ -231,7 +352,7 @@ interface MaestroAPI {
 			projectRoot: string,
 			sessionId: string
 		) => Promise<SessionMessagesResult | null>;
-		// NEW: Single-call grooming (recommended) - spawns batch process and returns response
+		// Single-call grooming: spawns a batch process and returns its response
 		groomContext: (
 			projectRoot: string,
 			agentType: string,
@@ -252,24 +373,32 @@ interface MaestroAPI {
 				// grooming or transfer - their output becomes the context every later
 				// turn reads, so a cheap compaction compounds silently.
 				cheapTurn?: boolean;
+				// For a turn that only answers (a classification): no tools, no
+				// writes, and a deadline shorter than the grooming default.
+				readOnly?: boolean;
+				disableTools?: boolean;
+				timeoutMs?: number;
+				// The agent's Claude token source: a TUI agent runs this turn through maestro-p.
+				claudeTokenSource?: import('../shared/claudeTokenMode').ClaudeTokenSourceFields;
 			}
 		) => Promise<string>;
 		// Cancel all active grooming sessions
 		cancelGrooming: () => Promise<void>;
-		// DEPRECATED: Use groomContext instead
-		createGroomingSession: (projectRoot: string, agentType: string) => Promise<string>;
-		sendGroomingPrompt: (sessionId: string, prompt: string) => Promise<string>;
-		cleanupGroomingSession: (sessionId: string) => Promise<void>;
 	};
 	settings: {
 		get: (key: string) => Promise<unknown>;
 		set: (key: string, value: unknown) => Promise<boolean>;
 		getAll: () => Promise<Record<string, unknown>>;
+		getMediaStatus?: () => Promise<import('../shared/plugins/media-tools').MediaToolStatus>;
 		onExternalChange: (handler: () => void) => () => void;
 	};
 	sessions: {
 		getAll: () => Promise<any[]>;
-		getBootstrap: () => Promise<any[]>;
+		getBootstrap: () => Promise<
+			(import('./types').Session & {
+				transcriptSnapshots?: import('../shared/sessionTranscript').SessionRuntimeSnapshot[];
+			})[]
+		>;
 		getDeferredContent: (
 			sessionId: string,
 			tabId: string | null,
@@ -279,17 +408,39 @@ interface MaestroAPI {
 			shellLogs?: import('./types').LogEntry[];
 			agentCommands?: NonNullable<import('./types').Session['agentCommands']>;
 			aiCommandHistory?: string[];
+			transcriptSnapshots?: import('../shared/sessionTranscript').SessionRuntimeSnapshot[];
 		}>;
-		setAll: (sessions: any[]) => Promise<boolean>;
+		setAll: (sessions: any[], baselines?: any[]) => Promise<boolean>;
 		/**
 		 * Incremental persistence: merge `updates` into the stored sessions and
 		 * remove any whose id is in `removeIds`. Preferred over `setAll` for
 		 * debounced flushes - avoids cloning + serializing the entire sessions
 		 * tree on every change.
 		 */
-		setMany: (updates: any[], removeIds?: string[]) => Promise<boolean>;
+		setMany: (updates: any[], removeIds?: string[], baselines?: any[]) => Promise<boolean>;
 		getActiveSessionId: () => Promise<string>;
 		setActiveSessionId: (id: string) => Promise<void>;
+		publishTranscript: (
+			patch: import('../shared/sessionTranscript').SessionTranscriptPatch<
+				import('./types').LogEntry
+			>,
+			requestId?: string
+		) => Promise<boolean>;
+		onTranscriptSync: (
+			handler: (
+				patch: import('../shared/sessionTranscript').SessionTranscriptPatch<
+					import('./types').LogEntry
+				>
+			) => void
+		) => () => void;
+		onTranscriptRequest: (
+			handler: (request: {
+				sessionId: string;
+				tabId: string;
+				requestId: string;
+				metadataOnly?: boolean;
+			}) => void
+		) => () => void;
 		/**
 		 * Listen for main-side focus requests emitted by the plugin `sessions.focus`
 		 * verb. The renderer applies the jump through its canonical helpers because
@@ -304,15 +455,46 @@ interface MaestroAPI {
 		 * follows along instead of only finding out on reload.
 		 */
 		onLifecycleSync: (
-			handler: (payload: { added: any[]; removedIds: string[] }) => void
+			handler: (payload: {
+				added: any[];
+				removedIds: string[];
+				updated?: any[];
+				baselines?: any[];
+			}) => void
 		) => () => void;
 	};
 	groups: {
 		getAll: () => Promise<any[]>;
-		setAll: (groups: any[]) => Promise<boolean>;
+		setAll: (
+			groups: import('../shared/types').Group[],
+			baseline: import('../shared/types').Group[]
+		) => Promise<boolean>;
 	};
 	process: {
-		spawn: (config: ProcessConfig) => Promise<{ pid: number; success: boolean }>;
+		onRemoteStartAutoRun: (
+			callback: (
+				sessionId: string,
+				config: import('./types').BatchRunConfig,
+				folderPath: string,
+				responseChannel: string
+			) => void
+		) => () => void;
+		onRemoteControlAutoRun: (
+			callback: (
+				sessionId: string,
+				control: import('../shared/autoRunRemote').AutoRunRemoteControl,
+				responseChannel: string
+			) => void
+		) => () => void;
+		sendRemoteAutoRunResponse: (
+			responseChannel: string,
+			result: import('../shared/autoRunRemote').AutoRunRemoteResult
+		) => void;
+		spawn: (
+			config: ProcessConfig
+		) => Promise<import('../main/preload/process/core').ProcessSpawnResponse>;
+		/** Desktop-only, synchronous before spawn IPC; absent on older/web bridges. */
+		onSpawnAttempt?: (callback: (attempt: ProcessSpawnAttempt) => void) => () => void;
 		spawnTerminalTab: (config: {
 			sessionId: string;
 			cwd: string;
@@ -329,8 +511,17 @@ interface MaestroAPI {
 				workingDirOverride?: string;
 				syncHistory?: boolean;
 			};
-		}) => Promise<{ pid: number; success: boolean }>;
+		}) => Promise<{ pid: number; success: boolean; attached?: boolean }>;
 		write: (sessionId: string, data: string) => Promise<boolean>;
+		/**
+		 * Steer a Claude turn that is already running (chat steering). The verdict is
+		 * the point: only `absorbed` means the turn in flight changed course, and
+		 * `refused` means the message was NOT delivered and is still the caller's to
+		 * send. Aliases the canonical shared type rather than restating the shape - a
+		 * declaration that spells its own union compiles fine and then hands the UI a
+		 * verdict nothing branches on.
+		 */
+		steer: (sessionId: string, text: string) => Promise<SteeringResultFrame>;
 		broadcastUserInput: (payload: {
 			originId: string;
 			sessionId: string;
@@ -346,8 +537,10 @@ interface MaestroAPI {
 				forceParallel?: boolean;
 			};
 		}) => Promise<void>;
+		broadcastTranscriptChanged: (sessionId: string, tabId: string) => Promise<void>;
 		interrupt: (sessionId: string) => Promise<boolean>;
 		kill: (sessionId: string) => Promise<boolean>;
+		closeAgent: (agentId: string) => Promise<boolean>;
 		resize: (sessionId: string, cols: number, rows: number) => Promise<boolean>;
 		runCommand: (config: {
 			sessionId: string;
@@ -363,10 +556,20 @@ interface MaestroAPI {
 		}) => Promise<{ exitCode: number }>;
 		/** Terminate an in-flight `runCommand`. False when nothing is running under that id. */
 		cancelCommand: (sessionId: string) => Promise<boolean>;
-		getActiveProcesses: (options?: { includeChildProcesses?: boolean }) => Promise<
+		getHeadlessActivity: () => Promise<
+			import('../shared/headlessAgentActivity').HeadlessAgentActivity
+		>;
+		onHeadlessActivity: (
+			handler: (activity: import('../shared/headlessAgentActivity').HeadlessAgentActivity) => void
+		) => () => void;
+		getActiveProcesses: (options?: {
+			includeChildProcesses?: boolean;
+			includeUnsentAnswer?: boolean;
+		}) => Promise<
 			Array<{
 				sessionId: string;
 				toolType: string;
+				/** OS PID, or 0 for a Host-owned Relay turn cancelled by session ID. */
 				pid: number;
 				cwd: string;
 				isTerminal: boolean;
@@ -380,6 +583,10 @@ interface MaestroAPI {
 				cueSubscriptionName?: string;
 				cueEventType?: string;
 				childProcesses?: Array<{ pid: number; command: string }>;
+				/** With `includeUnsentAnswer`: the answer text main holds until the turn ends. */
+				unsentAnswer?: string;
+				/** With `includeUnsentAnswer`: a durable SSH turn a quit leaves running on its remote. */
+				outlivesQuit?: boolean;
 			}>
 		>;
 		isTerminalBusy: (sessionId: string) => Promise<boolean>;
@@ -403,6 +610,12 @@ interface MaestroAPI {
 		) => () => void;
 		/** `signal` is set only when the process was killed by a signal, never on a clean exit. */
 		onExit: (callback: (sessionId: string, code: number, signal?: number) => void) => () => void;
+		getPendingPermissions: () => Promise<
+			import('../shared/pendingPermissions').PendingPermissionSnapshot
+		>;
+		onPendingPermissionsChanged: (
+			callback: (snapshot: import('../shared/pendingPermissions').PendingPermissionSnapshot) => void
+		) => () => void;
 		onPermissionRequest: (
 			callback: (request: {
 				requestId: string;
@@ -426,8 +639,29 @@ interface MaestroAPI {
 				| { behavior: 'allow'; updatedInput?: Record<string, unknown> }
 				| { behavior: 'deny'; message: string }
 		) => Promise<boolean>;
-		onSessionId: (callback: (sessionId: string, agentSessionId: string) => void) => () => void;
+		onHarnessInteractionRequest: (
+			callback: (request: HarnessInteractionRequest) => void
+		) => () => void;
+		onHarnessInteractionSettled: (
+			callback: (event: HarnessInteractionSettledEvent) => void
+		) => () => void;
+		listHarnessInteractions: () => Promise<HarnessInteractionRequest[]>;
+		respondHarnessInteraction: (
+			response: HarnessInteractionResponse
+		) => Promise<HarnessInteractionResolveResult>;
+		/** Native ownership is captured at launch; missing receipts remain unobserved. */
+		onSessionId: (
+			callback: (
+				sessionId: string,
+				agentSessionId: string,
+				nativeSessionLaunch?: NativeSessionLaunch
+			) => void
+		) => () => void;
 		onSlashCommands: (callback: (sessionId: string, slashCommands: string[]) => void) => () => void;
+		/** The later, transcript-observed outcome of a steer that `steer()` reported `delivered`. */
+		onSteeringVerdict: (
+			callback: (sessionId: string, verdict: SteeringResultFrame) => void
+		) => () => void;
 		onThinkingChunk: (callback: (sessionId: string, content: string) => void) => () => void;
 		onToolExecution: (
 			callback: (
@@ -448,6 +682,7 @@ interface MaestroAPI {
 					mode: 'interactive' | 'api';
 					reason: 'auto' | 'limit';
 					configDirKey: string;
+					steeringUnavailable?: import('../shared/chatSteering').SteeringUnavailableReason;
 				}
 			) => void
 		) => () => void;
@@ -460,17 +695,33 @@ interface MaestroAPI {
 				force?: boolean,
 				images?: string[],
 				background?: boolean,
-				receiptChannel?: string
+				mentionRouting?: import('../shared/crossAgentContext').MentionRouting,
+				receiptChannel?: string,
+				pianolaDispatchId?: string
 			) => void
 		) => () => void;
 		/** Answer a `remote:executeCommand` receipt channel. `accepted: true`
 		 *  means the command reached the spawn/queue logic, not that it
-		 *  completed. Drives the CLI's `dispatch` success flag. */
-		sendRemoteCommandReceipt: (receiptChannel: string, accepted: boolean, reason?: string) => void;
+		 *  completed. Drives the CLI's `dispatch` success flag. `queued`: a hosted
+		 *  agent's host queued it behind the running turn. */
+		sendRemoteCommandReceipt: (
+			receiptChannel: string,
+			accepted: boolean,
+			reason?: string,
+			queued?: { itemId: string; position: number }
+		) => void;
 		onRemoteSwitchMode: (
 			callback: (sessionId: string, mode: 'ai' | 'terminal', background?: boolean) => void
 		) => () => void;
-		onRemoteInterrupt: (callback: (sessionId: string) => void) => () => void;
+		/** A remote stop. `tabId` narrows it to one tab; answer `responseChannel` when given. */
+		onRemoteInterrupt: (
+			callback: (sessionId: string, tabId?: string, responseChannel?: string) => void
+		) => () => void;
+		/** Answer a `remote:interrupt` channel with what the stop did. */
+		sendRemoteInterruptResponse: (
+			responseChannel: string,
+			result: import('../shared/turnInterrupt').InterruptTurnResult
+		) => void;
 		onRemoteSelectSession: (callback: (sessionId: string) => void) => () => void;
 		onRemoteSelectTab: (
 			callback: (
@@ -480,10 +731,25 @@ interface MaestroAPI {
 			) => void
 		) => () => void;
 		onRemoteNewTab: (
-			callback: (sessionId: string, responseChannel: string, background?: boolean) => void
+			callback: (
+				sessionId: string,
+				responseChannel: string,
+				background?: boolean,
+				tabId?: string
+			) => void
 		) => () => void;
 		sendRemoteNewTabResponse: (responseChannel: string, result: { tabId: string } | null) => void;
-		onRemoteCloseTab: (callback: (sessionId: string, tabId: string) => void) => () => void;
+		onRemoteCloseTab: (
+			callback: (sessionId: string, tabId: string, responseChannel: string) => void
+		) => () => void;
+		sendRemoteCloseTabResponse: (responseChannel: string, closed: boolean) => void;
+		onRemoteReopenTab: (
+			callback: (sessionId: string, tabId: string, responseChannel: string) => void
+		) => () => void;
+		sendRemoteReopenTabResponse: (
+			responseChannel: string,
+			result: { tabId: string } | null
+		) => void;
 		onRemoteRenameTab: (
 			callback: (sessionId: string, tabId: string, newName: string, responseChannel: string) => void
 		) => () => void;
@@ -498,6 +764,50 @@ interface MaestroAPI {
 			callback: (request: SnoozeCommandRequest, responseChannel: string) => void
 		) => () => void;
 		sendRemoteSnoozeCommandResponse: (responseChannel: string, result: SnoozeCommandResult) => void;
+		// `maestro-cli tab closed` / `tab reopen` requests; returns unsubscribe.
+		onRemoteClosedTabCommand: (
+			callback: (request: ClosedTabCommandRequest, responseChannel: string) => void
+		) => () => void;
+		sendRemoteClosedTabCommandResponse: (
+			responseChannel: string,
+			result: ClosedTabCommandResult
+		) => void;
+		// `maestro-cli tab pins ...` requests; returns unsubscribe.
+		onRemoteMessagePinCommand: (
+			callback: (request: MessagePinCommandRequest, responseChannel: string) => void
+		) => () => void;
+		sendRemoteMessagePinCommandResponse: (
+			responseChannel: string,
+			result: MessagePinCommandResult
+		) => void;
+		// `maestro-cli tab compact|merge|transfer` (the overlay menu's Context items);
+		// each returns unsubscribe and is answered with a TabContextOpResult.
+		onRemoteSummarizeContext: (
+			callback: (request: TabContextOpRequest, responseChannel: string) => void
+		) => () => void;
+		sendRemoteSummarizeContextResponse: (
+			responseChannel: string,
+			result: TabContextOpResult
+		) => void;
+		onRemoteMergeContext: (
+			callback: (request: TabContextOpRequest, responseChannel: string) => void
+		) => () => void;
+		sendRemoteMergeContextResponse: (responseChannel: string, result: TabContextOpResult) => void;
+		onRemoteTransferContext: (
+			callback: (request: TabContextOpRequest, responseChannel: string) => void
+		) => () => void;
+		sendRemoteTransferContextResponse: (
+			responseChannel: string,
+			result: TabContextOpResult
+		) => void;
+		// `maestro-cli throughput-gauge` requests (primary window only); returns unsubscribe.
+		onRemoteThroughputGaugeCommand: (
+			callback: (request: ThroughputGaugeCommandRequest, responseChannel: string) => void
+		) => () => void;
+		sendRemoteThroughputGaugeCommandResponse: (
+			responseChannel: string,
+			result: ThroughputGaugeCommandResult
+		) => void;
 		onRemoteReorderTab: (
 			callback: (sessionId: string, fromIndex: number, toIndex: number) => void
 		) => () => void;
@@ -512,6 +822,13 @@ interface MaestroAPI {
 					mediaMode: import('../shared/mediaTypes').MediaOpenMode;
 				}
 			) => void
+		) => () => void;
+		onRemoteNotificationInbox: (
+			callback: (
+				request: import('../shared/notificationInbox').NotificationInboxRequest
+			) =>
+				| import('../shared/notificationInbox').NotificationInboxResult
+				| Promise<import('../shared/notificationInbox').NotificationInboxResult>
 		) => () => void;
 		onRemoteOpenModal: (
 			callback: (params: { surface: string; tab?: string }) => void
@@ -650,7 +967,13 @@ interface MaestroAPI {
 		onRemoteOpenTerminalTab: (
 			callback: (
 				sessionId: string,
-				config: { cwd?: string; shell?: string; name?: string | null; command?: string },
+				config: {
+					cwd?: string;
+					shell?: string;
+					name?: string | null;
+					command?: string;
+					inputRequired?: boolean;
+				},
 				responseChannel: string,
 				options: { background?: boolean }
 			) => void
@@ -724,6 +1047,14 @@ interface MaestroAPI {
 			callback: (chatId: string, responseChannel: string) => void
 		) => () => void;
 		sendRemoteStopGroupChatResponse: (responseChannel: string, success: boolean) => void;
+		onRemoteArchiveGroupChat: (
+			callback: (chatId: string, archived: boolean, responseChannel: string) => void
+		) => () => void;
+		sendRemoteArchiveGroupChatResponse: (responseChannel: string, success: boolean) => void;
+		onRemoteSetGroupChatUnread: (
+			callback: (chatId: string, unread: boolean, responseChannel: string) => void
+		) => () => void;
+		sendRemoteSetGroupChatUnreadResponse: (responseChannel: string, success: boolean) => void;
 		onRemoteSendGroupChatMessage: (
 			callback: (chatId: string, message: string, responseChannel: string) => void
 		) => () => void;
@@ -733,7 +1064,10 @@ interface MaestroAPI {
 				sessionId: string,
 				prompt: string,
 				responseChannel: string,
-				background?: boolean
+				background?: boolean,
+				hidden?: boolean,
+				mentionRouting?: import('../shared/crossAgentContext').MentionRouting,
+				control?: import('../shared/pianola/pianola-dispatch').PianolaNewTabControl
 			) => void
 		) => () => void;
 		sendRemoteNewAITabWithPromptResponse: (
@@ -750,7 +1084,10 @@ interface MaestroAPI {
 					fromSessionId?: string;
 					fromTabId?: string;
 					withContext?: boolean;
-				},
+					/** `ask --btw`: answer from a throwaway fork of `targetTabId`. */
+					sideQuestion?: boolean;
+					targetTabId?: string;
+				} & import('../shared/crossAgentTypes').RemoteAskerContext,
 				responseChannel: string
 			) => void
 		) => () => void;
@@ -777,7 +1114,14 @@ interface MaestroAPI {
 				inputMode?: 'ai' | 'terminal',
 				tabId?: string,
 				images?: string[],
-				background?: boolean
+				background?: boolean,
+				held?: boolean,
+				mentionRouting?: import('../shared/crossAgentContext').MentionRouting,
+				dispatchCallback?: boolean,
+				control?: PianolaQueueControl,
+				turnOverrides?: import('../shared/maestro-lib/client/types').TurnOverrides,
+				agentText?: import('../shared/maestro-lib/client/types').TurnAgentText,
+				entryId?: string
 			) => void
 		) => () => void;
 		sendRemoteEnqueueCommandResponse: (
@@ -789,6 +1133,8 @@ interface MaestroAPI {
 				queuePosition?: number;
 				queueLength?: number;
 				itemId?: string;
+				/** The text was one of Maestro's own commands, run for the tab: no turn started. */
+				ran?: boolean;
 				error?: string;
 				/** Machine-readable failure cause, so main can react to a specific one
 				 *  (dispatch callbacks retry agent-level on `tab-not-found`). */
@@ -808,6 +1154,64 @@ interface MaestroAPI {
 		sendRemoteRemoveQueueItemResponse: (
 			responseChannel: string,
 			result: { success: boolean; removed: boolean; error?: string }
+		) => void;
+		onRemoteSetQueueItemPaused: (
+			callback: (
+				sessionId: string,
+				itemId: string,
+				paused: boolean,
+				responseChannel: string
+			) => void
+		) => () => void;
+		sendRemoteSetQueueItemPausedResponse: (
+			responseChannel: string,
+			result: { success: boolean; found: boolean; paused?: boolean; error?: string }
+		) => void;
+		onRemoteMergeQueueItem: (
+			callback: (sessionId: string, itemId: string, responseChannel: string) => void
+		) => () => void;
+		sendRemoteMergeQueueItemResponse: (
+			responseChannel: string,
+			result: { success: boolean; merged: boolean; mergedIntoId?: string; error?: string }
+		) => void;
+		onRemoteEditQueueItem: (
+			callback: (
+				sessionId: string,
+				itemId: string,
+				edit: import('../shared/maestro-lib/client/types').QueuedTurnEdit,
+				responseChannel: string
+			) => void
+		) => () => void;
+		sendRemoteEditQueueItemResponse: (
+			responseChannel: string,
+			result: { success: boolean; found: boolean; error?: string }
+		) => void;
+		onRemoteMoveQueueItem: (
+			callback: (
+				sessionId: string,
+				itemId: string,
+				toIndex: number,
+				tabId: string | null,
+				responseChannel: string
+			) => void
+		) => () => void;
+		sendRemoteMoveQueueItemResponse: (
+			responseChannel: string,
+			result: { success: boolean; moved: boolean; error?: string }
+		) => void;
+		onRemoteSendQueueItemNow: (
+			callback: (sessionId: string, itemId: string, responseChannel: string) => void
+		) => () => void;
+		sendRemoteSendQueueItemNowResponse: (
+			responseChannel: string,
+			result: { success: boolean; sent: boolean; error?: string }
+		) => void;
+		onRemoteSteerQueueItem: (
+			callback: (sessionId: string, itemId: string, responseChannel: string) => void
+		) => () => void;
+		sendRemoteSteerQueueItemResponse: (
+			responseChannel: string,
+			result: { success: boolean; result?: QueueSteerResult; error?: string }
 		) => void;
 		onRemoteRefreshAutoRunDocs: (
 			callback: (sessionId: string, background?: boolean) => void
@@ -893,6 +1297,28 @@ interface MaestroAPI {
 			) => void
 		) => () => void;
 		onRemoteStopAutoRun: (callback: (sessionId: string) => void) => () => void;
+		onRemoteAutoRunSteeringCommand: (
+			callback: (request: SteeringCommandRequest, responseChannel: string) => void
+		) => () => void;
+		sendRemoteAutoRunSteeringCommandResponse: (
+			responseChannel: string,
+			result: SteeringCommandResult
+		) => void;
+		onRemoteDiffReviewCommand: (
+			callback: (
+				request: import('../shared/diffReviewCommands').DiffReviewCommandRequest,
+				responseChannel: string
+			) => void
+		) => () => void;
+		sendRemoteDiffReviewCommandResponse: (
+			responseChannel: string,
+			result: import('../shared/diffReviewCommands').DiffReviewCommandResult
+		) => void;
+		onRemoteDesignPickCommand: (
+			callback: (
+				request: import('../shared/designPickCommands').DesignPickCommandRequest
+			) => import('../shared/designPickCommands').DesignPickCommandResult
+		) => () => void;
 		onRemoteResetAutoRunDocTasks: (
 			callback: (sessionId: string, filename: string, responseChannel: string) => void
 		) => () => void;
@@ -981,7 +1407,7 @@ interface MaestroAPI {
 		) => () => void;
 		sendRemoteUpdateSessionConfigResponse: (
 			responseChannel: string,
-			result: { success: boolean; error?: string }
+			result: TranslationReport
 		) => void;
 		onRemoteCreateGroup: (
 			callback: (
@@ -1043,6 +1469,7 @@ interface MaestroAPI {
 		onStderr: (callback: (sessionId: string, data: string) => void) => () => void;
 		onCommandExit: (callback: (sessionId: string, code: number) => void) => () => void;
 		onUsage: (callback: (sessionId: string, usageStats: UsageStats) => void) => () => void;
+		onCallUsage: (callback: (sessionId: string, usage: CallUsage) => void) => () => void;
 		onAgentError: (
 			callback: (
 				sessionId: string,
@@ -1060,6 +1487,10 @@ interface MaestroAPI {
 						errorLine?: string;
 					};
 					parsedJson?: unknown;
+					/** The agent's last terminal screen, for the error modal only. */
+					failureScreen?: string;
+					/** Set when the failing process ran over SSH. */
+					sshRemoteId?: string;
 				}
 			) => void
 		) => () => void;
@@ -1106,6 +1537,7 @@ interface MaestroAPI {
 			attachments?: Array<{ name: string; dataUrl: string }>;
 			includeDebugPackage?: boolean;
 			performanceTracePath?: string;
+			reviewedFingerprint?: string;
 		}) => Promise<import('../shared/feedback').FeedbackSubmitResponse>;
 		searchIssues: (query: string) => Promise<{
 			issues: Array<{
@@ -1270,9 +1702,36 @@ interface MaestroAPI {
 		) => Promise<{ success: boolean }>;
 	};
 	web: {
-		claimAutoRunStart: (sessionId: string) => Promise<boolean>;
+		getAutoRunStates: () => Promise<
+			Record<string, import('../shared/autoRunBroadcast').AutoRunBroadcastState>
+		>;
+		onLiteReady: (getReady: () => boolean) => () => void;
+		startAutoRun: (
+			sessionId: string,
+			config: import('./types').BatchRunConfig,
+			folderPath: string
+		) => Promise<import('../shared/autoRunRemote').AutoRunRemoteResult>;
+		controlAutoRun: (
+			sessionId: string,
+			control: import('../shared/autoRunRemote').AutoRunRemoteControl
+		) => Promise<import('../shared/autoRunRemote').AutoRunRemoteResult>;
+		claimAutoRunStart: (
+			sessionId: string,
+			owner?: import('../shared/autoRunBroadcast').AutoRunOwner<import('./types').BatchRunConfig>
+		) => Promise<boolean>;
 		releaseAutoRunStartClaim: (sessionId: string) => Promise<boolean>;
+		takeOrphanedAutoRuns: (
+			instanceId: string
+		) => Promise<
+			import('../shared/autoRunBroadcast').OrphanedAutoRun<
+				Partial<import('../shared/autoRunBroadcast').AutoRunBroadcastState>,
+				import('./types').BatchRunConfig
+			>[]
+		>;
+		abandonAutoRunReclaim: (sessionId: string, instanceId: string) => Promise<boolean>;
 		requestNewTab: (sessionId: string, background?: boolean) => Promise<{ tabId: string } | null>;
+		requestCloseTab: (sessionId: string, tabId: string) => Promise<boolean>;
+		requestReopenTab: (sessionId: string, tabId: string) => Promise<{ tabId: string } | null>;
 		broadcastUserInput: (
 			sessionId: string,
 			command: string,
@@ -1305,7 +1764,7 @@ interface MaestroAPI {
 			cwd: string,
 			sshRemoteId?: string,
 			remoteCwd?: string
-		) => Promise<{ stdout: string; stderr: string }>;
+		) => Promise<{ stdout: string; stderr: string; timedOut?: boolean }>;
 		diff: (
 			cwd: string,
 			file?: string,
@@ -1328,12 +1787,12 @@ interface MaestroAPI {
 			cwd: string,
 			sshRemoteId?: string,
 			remoteCwd?: string
-		) => Promise<{ stdout: string; stderr: string }>;
+		) => Promise<{ stdout: string; stderr: string; timedOut?: boolean }>;
 		branch: (
 			cwd: string,
 			sshRemoteId?: string,
 			remoteCwd?: string
-		) => Promise<{ stdout: string; stderr: string }>;
+		) => Promise<{ stdout: string; stderr: string; timedOut?: boolean }>;
 		/**
 		 * Get list of all branches
 		 */
@@ -1364,6 +1823,8 @@ interface MaestroAPI {
 			behind: number;
 			ahead: number;
 			uncommittedChanges: number;
+			/** One of the underlying queries timed out; the zero/empty fields are placeholders. */
+			timedOut?: boolean;
 		}>;
 		log: (
 			cwd: string,
@@ -1448,7 +1909,10 @@ interface MaestroAPI {
 			ref: string,
 			filePath: string
 		) => Promise<{ content?: string; error?: string }>;
-		checkGhCli: (ghPath?: string) => Promise<{ installed: boolean; authenticated: boolean }>;
+		checkGhCli: (
+			ghPath?: string,
+			sshRemoteId?: string
+		) => Promise<{ installed: boolean; authenticated: boolean }>;
 		createGist: (
 			filename: string,
 			content: string,
@@ -1529,28 +1993,48 @@ interface MaestroAPI {
 			baseBranch: string,
 			title: string,
 			body: string,
-			ghPath?: string
+			ghPath?: string,
+			sshRemoteId?: string
 		) => Promise<{
 			success: boolean;
 			prUrl?: string;
 			error?: string;
 		}>;
-		getDefaultBranch: (cwd: string) => Promise<{
+		getDefaultBranch: (
+			cwd: string,
+			sshRemoteId?: string
+		) => Promise<{
 			success: boolean;
 			branch?: string;
 			error?: string;
 		}>;
-		checkGhCli: (ghPath?: string) => Promise<{
+		checkGhCli: (
+			ghPath?: string,
+			sshRemoteId?: string
+		) => Promise<{
 			installed: boolean;
 			authenticated: boolean;
 		}>;
 		// Supports SSH remote execution via optional sshRemoteId parameter
 		listWorktrees: (
 			cwd: string,
-			sshRemoteId?: string
+			sshRemoteId?: string,
+			basePath?: string,
+			sessionPaths?: string[]
 		) => Promise<{
+			resolvedCwd?: string;
+			resolvedBasePath?: string;
+			resolvedSessionPaths?: Record<string, string>;
+			// Missing candidates are safe to reconcile only after a successful registry read.
+			missingSessionPaths?: string[];
+			/** Individual aliases that could not be resolved; keep their existing sessions. */
+			unresolvedSessionPaths?: string[];
 			worktrees: Array<{
 				path: string;
+				resolvedPath?: string;
+				pathUnresolved?: boolean;
+				pathMissing?: boolean;
+				isPrunable?: boolean;
 				head: string;
 				branch: string | null;
 				isBare: boolean;
@@ -1568,6 +2052,8 @@ interface MaestroAPI {
 				repoRoot: string | null;
 			}>;
 			scanFailed?: boolean;
+			/** Uncertain candidate or group roots whose existing sessions must be preserved. */
+			unresolvedPaths?: string[];
 		}>;
 		// File watching is not available for SSH remote sessions.
 		// For remote sessions, returns isRemote: true indicating polling should be used instead.
@@ -1623,6 +2109,45 @@ interface MaestroAPI {
 		close: (handle: string) => Promise<void>;
 		onFetchProgress: (callback: (progress: ParquetFetchProgress) => void) => () => void;
 	};
+	/**
+	 * SQLite preview. The database stays open read-only in the main process
+	 * and only names and numbers cross this bridge - see
+	 * src/shared/sqlite/preview.ts for why a SQLite read returns a marker.
+	 */
+	sqlite: {
+		open: (filePath: string) => Promise<SqliteDatabaseInfo>;
+		readSummary: (handle: string) => Promise<SqliteDatabaseSummary>;
+		checkIntegrity: (handle: string, mode: SqliteIntegrityMode) => Promise<SqliteIntegrityResult>;
+		listObjects: (handle: string) => Promise<SqliteObjectList>;
+		readObjectStats: (handle: string, names: string[]) => Promise<SqliteObjectStats[]>;
+		readSchema: (
+			handle: string,
+			name: string,
+			kind?: SqliteObjectKind
+		) => Promise<SqliteObjectSchema>;
+		readColumns: (handle: string) => Promise<SqliteColumnCatalog>;
+		readRows: (request: SqliteRowsRequest) => Promise<SqliteRowsPage>;
+		countRows: (request: SqliteCountRequest) => Promise<SqliteRowCount>;
+		runQuery: (request: SqliteQueryRequest) => Promise<SqliteQueryResult>;
+		cancelQuery: (queryId: string) => Promise<boolean>;
+		exportQuery: (request: SqliteQueryExportRequest) => Promise<SqliteQueryExported>;
+		readQueryHistory: (handle: string) => Promise<SqliteQueryHistory>;
+		forgetQueryHistory: (handle: string, entryId: string | null) => Promise<SqliteQueryHistory>;
+		readStatementLog: (handle: string) => Promise<SqliteStatementLog>;
+		clearStatementLog: (handle: string) => Promise<SqliteStatementLog>;
+		onStatementLogged: (callback: (databasePath: string) => void) => () => void;
+		saveBlob: (request: SqliteBlobRequest) => Promise<SqliteBlobSaved>;
+		enableEditing: (handle: string) => Promise<SqliteEditingGrant>;
+		disableEditing: (handle: string, editToken: string) => Promise<boolean>;
+		updateCell: (request: SqliteCellUpdateRequest) => Promise<SqliteCellUpdateResult>;
+		insertRow: (request: SqliteRowInsertRequest) => Promise<SqliteRowInsertResult>;
+		deleteRow: (request: SqliteRowDeleteRequest) => Promise<SqliteRowDeleteResult>;
+		undoEdit: (request: SqliteUndoRequest) => Promise<SqliteUndoResult>;
+		beginTransaction: (request: SqliteTransactionRequest) => Promise<SqliteTransactionState>;
+		readTransaction: (request: SqliteTransactionRequest) => Promise<SqliteTransactionStatus>;
+		endTransaction: (request: SqliteTransactionEndRequest) => Promise<SqliteTransactionEnd>;
+		close: (handle: string) => Promise<void>;
+	};
 	fs: {
 		homeDir: () => Promise<string>;
 		readDir: (dirPath: string, sshRemoteId?: string) => Promise<DirectoryEntry[]>;
@@ -1667,6 +2192,14 @@ interface MaestroAPI {
 			sshRemoteId: string,
 			localDestPath?: string
 		) => Promise<{ success: boolean; path: string }>;
+		watchRemoteCopy: (
+			remotePath: string,
+			sshRemoteId: string
+		) => Promise<import('../shared/types').RemoteCopyWatchResult>;
+		downloadRemoteFolder: (
+			remotePath: string,
+			sshRemoteId: string
+		) => Promise<{ success: boolean; path: string; fileCount: number }>;
 		writeFile: (
 			filePath: string,
 			content: string,
@@ -1697,6 +2230,7 @@ interface MaestroAPI {
 			totalSize: number;
 			fileCount: number;
 			folderCount: number;
+			fileCountCapped?: boolean;
 		}>;
 		fetchImageAsBase64: (url: string) => Promise<string | null>;
 		rename: (
@@ -1734,6 +2268,7 @@ interface MaestroAPI {
 		getPathForFile: (file: File) => string;
 	};
 	webserver: {
+		openLitePairing: () => Promise<void>;
 		getUrl: () => Promise<string>;
 		getConnectedClients: () => Promise<number>;
 	};
@@ -1749,12 +2284,18 @@ interface MaestroAPI {
 		>;
 		broadcastActiveSession: (sessionId: string) => Promise<void>;
 		disableAll: () => Promise<{ success: boolean; count: number }>;
+		/** Live mode as main sees it. */
+		getState: () => Promise<LiveModeStatus>;
+		/** Turn Live mode on or off (idempotent). */
+		set: (live: boolean) => Promise<LiveModeSetResult>;
 		startServer: () => Promise<{ success: boolean; url?: string; error?: string }>;
 		stopServer: () => Promise<{ success: boolean; error?: string }>;
 		persistCurrentToken: () => Promise<{ success: boolean; message?: string }>;
 		clearPersistentToken: () => Promise<{ success: boolean; message?: string }>;
 		/** Fires when a network change moves the LAN address in the web URL. */
 		onUrlChanged: (handler: (data: { url: string }) => void) => () => void;
+		/** Fires after every Live or Remote Control switch, wherever it came from. */
+		onStateChanged: (handler: (state: LiveModeStateEvent) => void) => () => void;
 	};
 	/**
 	 * Web Login accounts. Desktop-only: the web-desktop bridge refuses every
@@ -1773,7 +2314,41 @@ interface MaestroAPI {
 		setDisabled: (id: string, disabled: boolean) => Promise<WebUserPublic>;
 		deleteUser: (id: string) => Promise<void>;
 	};
+	/**
+	 * Computer History (the recorder's status, config, rules, pause, clear,
+	 * permission flow, and recent-activity query). Desktop-only: the web-desktop
+	 * bridge refuses every `computerHistory:*` channel (D15).
+	 */
+	computerHistory: ComputerHistoryApi;
+	/**
+	 * Federation peer mirror (FED-SSH-05): the peers this desktop mirrors, their agents, a tab's
+	 * transcript, and the change pushes. Read-only. Desktop-only: no `federation:*` channel is on
+	 * the web-desktop allowlist, so in the browser build every call is refused.
+	 */
+	federation: FederationApi;
+	/**
+	 * MaestroRun (macOS launcher install, the Full Disk Access walkthrough, and
+	 * the readiness that gates its system-prompt section).
+	 */
+	maestroRun: MaestroRunApi;
+	/**
+	 * Dataview (DQL queries against the main-process vault index, index status and
+	 * rebuild, and the `dataview:changed` push). The web-desktop bridge forwards it.
+	 */
+	dataview: DataviewApi;
+	/**
+	 * Prompt Links (`maestro://run/<token>`). Desktop-only: the web-desktop
+	 * bridge refuses every `promptLinks:*` channel. `create` returns the URL
+	 * once; only a hash of its token is stored.
+	 */
+	promptLinks: {
+		list: () => Promise<PromptLinkPublic[]>;
+		create: (input: PromptLinkCreateInput) => Promise<PromptLinkCreated>;
+		revoke: (id: string) => Promise<PromptLinkPublic>;
+		rendererReady: () => Promise<void>;
+	};
 	agents: {
+		translateProvider: (request: TranslationRequest) => Promise<TranslationReport>;
 		detect: (sshRemoteId?: string) => Promise<AgentConfig[]>;
 		refresh: (
 			agentId?: string,
@@ -1811,23 +2386,33 @@ interface MaestroAPI {
 		) => Promise<boolean>;
 		getCustomEnvVars: (agentId: string) => Promise<Record<string, string> | null>;
 		getAllCustomEnvVars: () => Promise<Record<string, Record<string, string>>>;
-		getKnownAuthDirs: () => Promise<{ claudeConfigDirs: string[]; codexHomes: string[] }>;
+		getKnownAuthDirs: () => Promise<import('../shared/authPaths').KnownAuthDirs>;
 		getKnownEnvVarKeys: () => Promise<{
 			byProvider: Record<string, string[]>;
 			global: string[];
 		}>;
-		getModels: (agentId: string, forceRefresh?: boolean, sshRemoteId?: string) => Promise<string[]>;
-		getConfigOptions: (
-			agentId: string,
-			optionKey: string,
-			forceRefresh?: boolean
-		) => Promise<string[]>;
-		discoverSlashCommands: (
-			agentId: string,
-			cwd: string,
-			customPath?: string,
-			sshRemoteId?: string
-		) => Promise<{ name: string; prompt?: string; description?: string }[] | null>;
+		getModels: {
+			(request: AgentDiscoveryRequest): Promise<AgentDiscoveryResult>;
+			(agentId: string, forceRefresh?: boolean, sshRemoteId?: string): Promise<string[]>;
+		};
+		onModelsRefreshed: (
+			callback: (payload: import('../shared/agentModelsRefresh').ModelsRefreshedPayload) => void
+		) => () => void;
+		getConfigOptions: {
+			(request: AgentDiscoveryRequest, optionKey: string): Promise<AgentDiscoveryResult>;
+			(agentId: string, optionKey: string, forceRefresh?: boolean): Promise<string[]>;
+		};
+		/** Grok catalogs retain native binding for dispatch revalidation; legacy Grok calls return null. */
+		discoverSlashCommands: {
+			(request: AgentDiscoveryRequest): Promise<GrokCommandDiscoveryResult | null>;
+			(
+				agentId: string,
+				cwd: string,
+				customPath?: string,
+				sshRemoteId?: string,
+				customEnvVars?: Record<string, string>
+			): Promise<{ name: string; prompt?: string; description?: string }[] | null>;
+		};
 
 		// Capability snapshots - persisted per-agent readiness + version info.
 		getSnapshot: (
@@ -1856,7 +2441,7 @@ interface MaestroAPI {
 					accountEmail?: string;
 					accountUuid?: string;
 					organizationName?: string;
-					session: { percent: number; resetsAt?: string };
+					session?: { percent: number; resetsAt?: string };
 					weekAllModels: { percent: number; resetsAt?: string };
 					weekSonnetOnly: { percent: number; resetsAt?: string; label?: string };
 				}
@@ -1908,7 +2493,8 @@ interface MaestroAPI {
 		list: (
 			agentId: string,
 			projectPath: string,
-			sshRemoteId?: string
+			sshRemoteId?: string,
+			ownerAgentId?: string
 		) => Promise<
 			Array<{
 				sessionId: string;
@@ -1929,7 +2515,7 @@ interface MaestroAPI {
 		listPaginated: (
 			agentId: string,
 			projectPath: string,
-			options?: { cursor?: string; limit?: number },
+			options?: { cursor?: string; limit?: number; ownerAgentId?: string },
 			sshRemoteId?: string
 		) => Promise<{
 			sessions: Array<{
@@ -1958,26 +2544,19 @@ interface MaestroAPI {
 			agentId: string,
 			projectPath: string,
 			sessionId: string,
-			options?: { offset?: number; limit?: number },
+			/** The owner selects its account/host; unavailable or conflicting scope rejects the read. */
+			options?: import('../main/agents/session-storage').SessionReadOptions & {
+				ownerAgentId?: string;
+			},
 			sshRemoteId?: string
-		) => Promise<{
-			messages: Array<{
-				type: string;
-				role?: string;
-				content: string;
-				timestamp: string;
-				uuid: string;
-				toolUse?: unknown;
-			}>;
-			total: number;
-			hasMore: boolean;
-		}>;
+		) => Promise<import('../main/agents/session-storage').SessionMessagesResult>;
 		search: (
 			agentId: string,
 			projectPath: string,
 			query: string,
 			searchMode: 'title' | 'user' | 'assistant' | 'all',
-			sshRemoteId?: string
+			sshRemoteId?: string,
+			ownerAgentId?: string
 		) => Promise<
 			Array<{
 				sessionId: string;
@@ -1990,19 +2569,24 @@ interface MaestroAPI {
 			agentId: string,
 			projectPath: string,
 			sessionId: string,
-			sshRemoteId?: string
+			sshRemoteId?: string,
+			ownerAgentId?: string
 		) => Promise<string | null>;
-		// Delete a message pair from a session (not supported for SSH remote sessions)
+		// Delete a message pair from a session (local, or on the agent's SSH remote)
 		deleteMessagePair: (
 			agentId: string,
 			projectPath: string,
 			sessionId: string,
 			userMessageUuid: string,
-			fallbackContent?: string
+			fallbackContent?: string,
+			sshRemoteId?: string,
+			ownerAgentId?: string
 		) => Promise<{
 			success: boolean;
 			error?: string;
 			linesRemoved?: number;
+			/** The provider never recorded this message: nothing was in its context to remove. */
+			notInTranscript?: boolean;
 		}>;
 		hasStorage: (agentId: string) => Promise<boolean>;
 		getAvailableStorages: () => Promise<string[]>;
@@ -2080,8 +2664,22 @@ interface MaestroAPI {
 			agentId: string,
 			projectPath: string
 		) => Promise<
-			Record<string, { origin?: 'user' | 'auto'; sessionName?: string; starred?: boolean }>
+			Record<
+				string,
+				{
+					origin?: 'user' | 'auto' | 'relay';
+					sessionName?: string;
+					starred?: boolean;
+					pinnedMessages?: unknown;
+				}
+			>
 		>;
+		setSessionPins: (
+			agentId: string,
+			projectPath: string,
+			sessionId: string,
+			pins: import('../shared/messagePins').MessagePin[]
+		) => Promise<void>;
 		setSessionName: (
 			agentId: string,
 			projectPath: string,
@@ -2109,6 +2707,10 @@ interface MaestroAPI {
 	};
 	dialog: {
 		selectFolder: () => Promise<string | null>;
+		selectFile: (options: {
+			filters?: Array<{ name: string; extensions: string[] }>;
+			title?: string;
+		}) => Promise<string | null>;
 		saveFile: (options: {
 			defaultPath?: string;
 			filters?: Array<{ name: string; extensions: string[] }>;
@@ -2222,6 +2824,20 @@ interface MaestroAPI {
 			error?: string;
 			configPath: string;
 		}>;
+		getReachability: () => Promise<{
+			success: boolean;
+			unreachable?: import('../shared/sshConnection').SshReachabilityEvent[];
+			error?: string;
+		}>;
+		checkReachability: (remoteId: string) => Promise<{
+			success: boolean;
+			reachable?: boolean;
+			event?: import('../shared/sshConnection').SshReachabilityEvent;
+			error?: string;
+		}>;
+		onReachability: (
+			callback: (event: import('../shared/sshConnection').SshReachabilityEvent) => void
+		) => () => void;
 	};
 	devtools: {
 		open: () => Promise<void>;
@@ -2355,7 +2971,10 @@ interface MaestroAPI {
 				isComplete: boolean;
 			}) => void
 		) => () => void;
-		getProjectStats: (projectPath: string) => Promise<{
+		getProjectStats: (
+			projectPath: string,
+			ownerAgentId?: string
+		) => Promise<{
 			totalSessions: number;
 			totalMessages: number;
 			totalCostUsd: number;
@@ -2368,6 +2987,15 @@ interface MaestroAPI {
 				totalSessions: number;
 				totalMessages: number;
 				totalTokens: number;
+				/** `totalTokens` by kind, over the sessions that recorded one. */
+				tokenSplit?: {
+					inputTokens: number;
+					outputTokens: number;
+					cacheReadTokens: number;
+					cacheCreationTokens: number;
+				};
+				/** Archived tokens counted in `totalTokens` with no record of their kind. */
+				unsplitTokens?: number;
 				totalCostUsd: number;
 				totalSizeBytes: number;
 				oldestTimestamp: string | null;
@@ -2443,11 +3071,13 @@ interface MaestroAPI {
 				string,
 				| 'user'
 				| 'auto'
+				| 'relay'
 				| {
-						origin: 'user' | 'auto';
+						origin: 'user' | 'auto' | 'relay';
 						sessionName?: string;
 						starred?: boolean;
 						contextUsage?: number;
+						pinnedMessages?: unknown;
 				  }
 			>
 		>;
@@ -2611,12 +3241,35 @@ interface MaestroAPI {
 		reload: () => Promise<boolean>;
 	};
 	notification: {
+		changeHistory: (
+			change: import('../shared/notificationHistory').NotificationHistoryChange
+		) => Promise<import('../shared/notificationHistory').NotificationHistorySnapshot>;
+		onHistoryChanged: (
+			callback: (
+				snapshot: import('../shared/notificationHistory').NotificationHistorySnapshot
+			) => void
+		) => () => void;
+		navigateToSource: (
+			sessionId: string,
+			tabId?: string,
+			action?: import('../shared/toastClickAction').ToastClickAction
+		) => Promise<{ success: boolean }>;
+		onActivateAction: (
+			callback: (
+				action: import('../shared/toastClickAction').ToastClickAction
+			) => boolean | Promise<boolean>
+		) => () => void;
+
 		show: (
 			title: string,
 			body: string,
 			sessionId?: string,
-			tabId?: string
+			tabId?: string,
+			clickAction?: import('../shared/toastClickAction').ToastClickAction
 		) => Promise<{ success: boolean; error?: string }>;
+		onClickAction: (
+			handler: (action: import('../shared/toastClickAction').ToastClickAction) => void
+		) => () => void;
 		speak: (
 			text: string,
 			command?: string,
@@ -2747,12 +3400,21 @@ interface MaestroAPI {
 			message?: string;
 		}>;
 		unwatchStatus: (projectPath: string, subscriberId: string) => Promise<Record<string, never>>;
+		// Auto Runs saved across an update restart. `take` reads and deletes.
+		saveRestartResume: (
+			entries: import('../shared/autorunRestartResume').AutoRunRestartEntry[]
+		) => Promise<number>;
+		takeRestartResume: () => Promise<
+			import('../shared/autorunRestartResume').AutoRunRestartEntry[]
+		>;
 		onStatusChanged: (
 			handler: (data: {
 				projectPath: string;
 				status: import('../shared/types').PlaybookStatus | null;
 			}) => void
 		) => () => void;
+		/** Auto Run delegation lifecycle; narrow with `parseAutoRunDelegationEvent`. */
+		onDelegation: (handler: (event: unknown) => void) => () => void;
 	};
 	// Playbooks API (saved batch run configurations)
 	playbooks: {
@@ -2938,7 +3600,15 @@ interface MaestroAPI {
 			error?: string;
 		}>;
 		checkin: () => Promise<void>;
-		download: (targetTag?: string) => Promise<{ success: boolean; error?: string }>;
+		download: (
+			targetTag?: string
+		) => Promise<{ success: boolean; version?: string; error?: string }>;
+		listRollbackTargets: (
+			includePrerelease?: boolean
+		) => Promise<import('../shared/updateRollback').RollbackTargetsResult>;
+		rollback: (
+			targetTag: string
+		) => Promise<{ success: boolean; version?: string; error?: string }>;
 		install: () => Promise<void>;
 		getStatus: () => Promise<{
 			status:
@@ -3056,6 +3726,7 @@ interface MaestroAPI {
 			bufferExhausted?: boolean;
 			error?: string;
 		}>;
+		profilingRunInBackground: () => Promise<{ success: boolean }>;
 		// Stop + bundle to a temp .zip without a save dialog (for feedback attach)
 		stopProfilingToFile: () => Promise<{
 			success: boolean;
@@ -3067,6 +3738,9 @@ interface MaestroAPI {
 		}>;
 		// Delete an abandoned temp trace zip from stopProfilingToFile
 		discardTrace: (filePath: string) => Promise<{ success: boolean }>;
+		// Answer main's request for this window's Auto Run snapshots (CLI-built packages)
+		onAutoRunSnapshotRequest: (callback: (responseChannel: string) => void) => () => void;
+		sendAutoRunSnapshotResponse: (responseChannel: string, reply: AutoRunSnapshotReply) => void;
 		onProfilingProgress: (
 			handler: (event: {
 				phase: 'stopping' | 'awaiting-save' | 'compressing' | 'done' | 'cancelled' | 'error';
@@ -3128,18 +3802,7 @@ interface MaestroAPI {
 		onActivityChange: (handler: () => void) => () => void;
 	};
 	// Cross-Agent Dispatch API (@mentions)
-	crossAgent: {
-		/** Dispatch a cross-agent request; response streams back via onChunk. */
-		send: (
-			request: import('../shared/crossAgentTypes').CrossAgentSendRequest
-		) => Promise<{ requestId: string }>;
-		/** Stop every consult this source agent still has in flight (Stop button). */
-		cancel: (sourceSessionId: string) => Promise<{ canceled: number }>;
-		/** Subscribe to streamed cross-agent response chunks. Returns a cleanup fn. */
-		onChunk: (
-			handler: (chunk: import('../shared/crossAgentTypes').CrossAgentResponseChunk) => void
-		) => () => void;
-	};
+	crossAgent: import('../main/preload/crossAgent').CrossAgentApi;
 	// Group Chat API (multi-agent coordination)
 	groupChat: {
 		// Shared return shape for group chat methods (mirrors GroupChat from shared/group-chat-types.ts)
@@ -3227,6 +3890,23 @@ interface MaestroAPI {
 			refused: boolean;
 		}>;
 		queueResume: (id: string) => Promise<import('../shared/group-chat-types').GroupChatQueueState>;
+		queueSteer: (
+			id: string,
+			itemId: string
+		) => Promise<import('../shared/groupChatSteering').GroupChatSteerResult>;
+		steerNew: (
+			id: string,
+			text: string,
+			readOnly?: boolean
+		) => Promise<import('../shared/groupChatSteering').GroupChatSteerResult>;
+		queueEdit: (
+			id: string,
+			itemId: string,
+			patch: import('../shared/groupChatQueueModel').GroupChatQueueItemPatch
+		) => Promise<{
+			state: import('../shared/group-chat-types').GroupChatQueueState;
+			outcome: import('../shared/groupChatQueueModel').GroupChatQueueEditOutcome;
+		}>;
 		onQueueState: (
 			callback: (
 				groupChatId: string,
@@ -3241,6 +3921,11 @@ interface MaestroAPI {
 			summary: string
 		) => Promise<void>;
 		getModeratorSessionId: (id: string) => Promise<string | null>;
+		// Staged workflow runs
+		workflowAction: (
+			id: string,
+			action: import('../shared/group-chat-workflow-types').GroupChatWorkflowAction
+		) => Promise<import('../shared/group-chat-workflow-types').GroupChatWorkflowActionResult>;
 		// Participants
 		addParticipant: (
 			id: string,
@@ -3373,8 +4058,19 @@ interface MaestroAPI {
 		onModeratorSessionIdChanged: (
 			callback: (groupChatId: string, sessionId: string) => void
 		) => () => void;
+		onWorkflowRunChanged: (
+			callback: (
+				groupChatId: string,
+				run: import('../shared/group-chat-workflow-types').GroupChatWorkflowRun | null
+			) => void
+		) => () => void;
 		onAutoRunTriggered: (
-			callback: (groupChatId: string, participantName: string, filename?: string) => void
+			callback: (
+				groupChatId: string,
+				participantName: string,
+				filename?: string,
+				agentId?: string
+			) => void
 		) => () => void;
 		onAutoRunBatchComplete: (
 			callback: (groupChatId: string, participantName: string) => void
@@ -3400,6 +4096,7 @@ interface MaestroAPI {
 			longestRunMs?: number;
 			longestRunDate?: string;
 			currentRunMs?: number;
+			currentRunKind?: AutoRunKind;
 			theme?: string;
 			clientToken?: string;
 			authToken?: string;
@@ -3449,6 +4146,7 @@ interface MaestroAPI {
 		pollAuthStatus: (clientToken: string) => Promise<{
 			status: 'pending' | 'confirmed' | 'expired' | 'error';
 			authToken?: string;
+			email?: string;
 			message?: string;
 			error?: string;
 		}>;
@@ -3696,9 +4394,15 @@ interface MaestroAPI {
 			startTime: number;
 			tasksTotal?: number;
 			projectPath?: string;
+			kind?: AutoRunKind;
 		}) => Promise<string>;
 		// End an Auto Run session (update duration and completed count)
-		endAutoRun: (id: string, duration: number, tasksCompleted: number) => Promise<boolean>;
+		endAutoRun: (
+			id: string,
+			duration: number,
+			tasksCompleted: number,
+			tasksTotal?: number
+		) => Promise<boolean>;
 		// Record an Auto Run task completion
 		recordAutoTask: (task: {
 			autoRunSessionId: string;
@@ -3745,26 +4449,23 @@ interface MaestroAPI {
 				projectPath?: string;
 			}>
 		>;
-		// Get tasks for a specific Auto Run session
-		getAutoRunTasks: (autoRunSessionId: string) => Promise<
-			Array<{
-				id: string;
-				autoRunSessionId: string;
-				sessionId: string;
-				agentType: string;
-				taskIndex: number;
-				taskContent?: string;
-				startTime: number;
-				duration: number;
-				success: boolean;
-			}>
-		>;
+		// Auto Run agent turns per local hour of day (24 entries, zero-filled)
+		getAutoRunTurnsByHour: (
+			range: 'day' | 'week' | 'month' | 'quarter' | 'year' | 'all'
+		) => Promise<Array<{ hour: number; count: number; successCount: number }>>;
 		// Token & cost usage aggregate for the Tokens tab. Reads agent session
-		// transcripts; `force` bypasses the accessor's in-memory memo.
+		// transcripts; `force` bypasses the accessor's in-memory memo;
+		// `waitForRemote` resolves once agents on another computer are counted.
 		getTokenUsage: (
 			query?: import('../shared/tokenUsage').TokenUsageQuery,
-			force?: boolean
+			force?: boolean,
+			waitForRemote?: boolean
 		) => Promise<import('../shared/tokenUsage').TokenUsageAggregate>;
+		// Progress of the long transcript scans behind the usage caches
+		getIndexingState: () => Promise<import('../shared/statsIndexing').StatsIndexingState>;
+		onIndexingUpdate: (
+			callback: (state: import('../shared/statsIndexing').StatsIndexingState) => void
+		) => () => void;
 		// Get aggregated stats for dashboard display
 		getAggregation: (
 			range: 'day' | 'week' | 'month' | 'quarter' | 'year' | 'all'
@@ -3785,24 +4486,16 @@ interface MaestroAPI {
 			filePath: string
 		) => Promise<import('../shared/stats-types').UsageExportResult>;
 		// Subscribe to stats updates (for real-time dashboard refresh)
-		onStatsUpdate: (callback: () => void) => () => void;
-		// Clear old stats data (older than specified number of days)
-		clearOldData: (olderThanDays: number) => Promise<{
-			success: boolean;
-			deletedQueryEvents: number;
-			deletedAutoRunSessions: number;
-			deletedAutoRunTasks: number;
-			deletedSessionLifecycle: number;
-			error?: string;
-		}>;
+		onStatsUpdate: (
+			callback: (table?: import('../shared/stats-types').StatsTable) => void
+		) => () => void;
 		// Get database size in bytes
 		getDatabaseSize: () => Promise<number>;
-		// Get earliest stat timestamp (null if no entries exist)
-		getEarliestTimestamp: () => Promise<number | null>;
 		// Record an image annotation save event
 		recordImageAnnotation: (createdAt: number) => Promise<string | null>;
 		// Record a keyboard shortcut firing (buckets into local-time day)
-		recordShortcutUsage: (firedAt: number) => Promise<string | null>;
+		// `shortcutId` also bumps that shortcut's own counter
+		recordShortcutUsage: (firedAt: number, shortcutId?: string) => Promise<string | null>;
 		// Get per-day shortcut usage counts within a time range
 		getShortcutUsageByDay: (
 			range: 'day' | 'week' | 'month' | 'quarter' | 'year' | 'all'
@@ -3811,7 +4504,11 @@ interface MaestroAPI {
 		getShortcutUsageTotal: (
 			range: 'day' | 'week' | 'month' | 'quarter' | 'year' | 'all'
 		) => Promise<number>;
-		// Record session creation (launched)
+		// Firings per shortcut id within a time range, most used first
+		getShortcutUsageByShortcut: (
+			range: 'day' | 'week' | 'month' | 'quarter' | 'year' | 'all'
+		) => Promise<Array<{ shortcutId: string; count: number }>>;
+		// Record a resolved Agent Resilience outage
 		recordResilience: (event: {
 			id: string;
 			sessionId: string;
@@ -3913,6 +4610,9 @@ interface MaestroAPI {
 			range: CueStatsTimeRange,
 			excludeTriggerTypes?: string[]
 		) => Promise<CueStatsAggregation>;
+		// Runs, completed-run time and tokens only (the Overview's source chart).
+		// Throws 'CueStatsDisabled' under the same gate as getAggregation.
+		getSourceTotals: (range: CueStatsTimeRange) => Promise<CueStatsSourceTotals>;
 		// Conductor time (ms) the retained Cue run history would have credited.
 		// Ungated, unlike getAggregation; resolves 0 when there is no history.
 		getHistoricalConductorCredit: () => Promise<number>;
@@ -4283,6 +4983,7 @@ interface MaestroAPI {
 	tabNaming: {
 		generateTabName: (config: {
 			userMessage: string;
+			ownerAgentId?: string;
 			agentType: string;
 			cwd: string;
 			sessionSshRemoteConfig?: {
@@ -4293,6 +4994,8 @@ interface MaestroAPI {
 			};
 			// Session-level custom env vars, forwarded so naming inherits the same provider auth as the chat.
 			sessionCustomEnvVars?: Record<string, string>;
+			// The agent's own binary (Session.customPath), so naming runs what the chat runs.
+			sessionCustomPath?: string;
 			// Claude token-source selection, forwarded so tab naming honors TUI/Dynamic/API.
 			enableMaestroP?: boolean;
 			maestroPMode?: 'interactive' | 'dynamic';
@@ -4306,12 +5009,18 @@ interface MaestroAPI {
 		// running as an orphan). Main retires anything scoped to that tab, e.g. an
 		// armed dispatch callback that would otherwise time out an hour later.
 		notifyAiTabClosed: (agentId: string, tabId: string) => void;
+		notifyAiTabRetryState: (agentId: string, tabId: string, pending: boolean) => void;
 	};
+
+	// User Journey API (per-agent log of user actions inside Maestro). Record
+	// through recordJourney() in src/renderer/services/userJourney.ts.
+	journey: JourneyApi;
 
 	// AI Command API (plain-English request -> one shell command line)
 	aiCommand: {
 		suggest: (config: {
 			request: string;
+			ownerAgentId?: string;
 			agentType: string;
 			cwd: string;
 			isGitRepo?: boolean;
@@ -4326,12 +5035,34 @@ interface MaestroAPI {
 			customEnvVars?: Record<string, string>;
 			customModel?: string;
 			customEffort?: string;
+			claudeTokenSource?: import('../shared/claudeTokenMode').ClaudeTokenSourceFields;
 			recentCommands?: {
 				command: string;
 				exitCode?: number;
 				status?: 'running' | 'finished' | 'cancelled';
 			}[];
 		}) => Promise<{ success: boolean; command?: string; error?: string }>;
+	};
+
+	// Side question API (`/btw`: ask about a tab through a throwaway session fork)
+	sideQuestion: {
+		ask: (config: {
+			question: string;
+			ownerAgentId?: string;
+			agentType: string;
+			cwd: string;
+			agentSessionId?: string;
+			sessionSshRemoteConfig?: {
+				enabled: boolean;
+				remoteId: string | null;
+				workingDirOverride?: string;
+			};
+			customPath?: string;
+			customArgs?: string;
+			customEnvVars?: Record<string, string>;
+			customModel?: string;
+			customEffort?: string;
+		}) => Promise<{ success: boolean; answer?: string; error?: string }>;
 	};
 
 	// Director's Notes API (unified history + synopsis generation)
@@ -4342,6 +5073,7 @@ interface MaestroAPI {
 			limit?: number;
 			offset?: number;
 			graphBucketCount?: number;
+			search?: string;
 		}) => Promise<{
 			entries: Array<{
 				id: string;
@@ -4545,13 +5277,14 @@ interface MaestroAPI {
 			projectRoot: string,
 			name: string
 		) => Promise<{ removed: boolean; reason?: string }>;
-		readYaml: (projectRoot: string) => Promise<string | null>;
+		readYaml: (projectRoot: string, sessionId?: string) => Promise<string | null>;
 		writeYaml: (
 			projectRoot: string,
 			content: string,
-			promptFiles?: Record<string, string>
+			promptFiles?: Record<string, string>,
+			sessionId?: string
 		) => Promise<{ changed: boolean }>;
-		deleteYaml: (projectRoot: string) => Promise<boolean>;
+		deleteYaml: (projectRoot: string, sessionId?: string) => Promise<boolean>;
 		renamePipeline: (
 			oldName: string,
 			newName: string
@@ -4589,13 +5322,49 @@ interface MaestroAPI {
 		delete: (filePath: string) => Promise<void>;
 	};
 
+	// Cue Bundle API (export / import a pipeline or an agent as a portable zip)
+	cueBundle: import('../main/preload/cueBundle').CueBundleApi;
+
 	// Pianola API (autonomous manager: rules + decision log)
 	// All channels reject with 'PianolaDisabled' when the Encore flag is off.
 	pianola: {
+		memory: (request: import('../shared/pianola/memory').MemoryRequest) => Promise<unknown>;
 		getRules: () => Promise<RulesLoadResult>;
 		saveRules: (rules: PianolaRule[]) => Promise<PianolaRule[]>;
 		getDecisions: (limit?: number) => Promise<PianolaDecisionRecord[]>;
+		resolveDecision: (
+			resolution: import('../shared/pianola/pianola-decision-lifecycle').PianolaDecisionResolution
+		) => Promise<import('../shared/pianola/pianola-scope-cycle').PianolaScopeDeliveryResult>;
+		getPrograms: () => Promise<import('../shared/pianola/pianola-programs').PianolaProgram[]>;
+		superviseProgram: (programId: string) => Promise<void>;
+		setProgramStatus: (
+			programId: string,
+			status: import('../shared/pianola/pianola-programs').PianolaProgramStatus
+		) => Promise<void>;
+		getAsks: (
+			status?: import('../shared/pianola/pianola-programs').PianolaAskStatus
+		) => Promise<import('../shared/pianola/pianola-programs').PianolaAsk[]>;
+		resolveAsk: (
+			id: string,
+			option: string,
+			note?: string
+		) => Promise<import('../shared/pianola/pianola-programs').PianolaAsk>;
+		dismissAsk: (id: string) => Promise<import('../shared/pianola/pianola-programs').PianolaAsk>;
+		getBrief: () => Promise<import('../shared/pianola/pianola-programs').PianolaBrief>;
+		revisePlanTask: (
+			planId: string,
+			taskId: string,
+			prompt?: string
+		) => Promise<import('../shared/pianola/pianola-tasks').PianolaPlan>;
+		skipPlanTask: (
+			planId: string,
+			taskId: string
+		) => Promise<import('../shared/pianola/pianola-tasks').PianolaPlan>;
 		getSuggestions: () => Promise<PianolaSuggestionsFile>;
+		confirmDesktopOwner: () => Promise<void>;
+		reviewSuggestion: (
+			review: import('../shared/pianola/storage').PianolaSuggestionReview
+		) => Promise<{ rules: PianolaRule[]; suggestions: PianolaSuggestionsFile }>;
 		applySuggestion: (payload: {
 			rule?: PianolaRule;
 			profile?: { text: string; projectPath?: string };
@@ -4619,8 +5388,8 @@ interface MaestroAPI {
 			flag: FirstPartyEncoreFlag,
 			enabled: boolean
 		) => Promise<FirstPartyBridgeState>;
-		install: (sourceDir: string) => Promise<PluginInstallResult>;
-		update: (sourceDir: string) => Promise<PluginListSnapshot>;
+		install: (sourcePath: string) => Promise<PluginInstallResult>;
+		update: (sourcePath: string, expectedId?: string) => Promise<PluginListSnapshot>;
 		uninstall: (id: string) => Promise<{ success: boolean; error?: string }>;
 		contributions: () => Promise<PluginContributions>;
 		getGrants: (id: string) => Promise<PluginGrantsSnapshot>;
@@ -4631,7 +5400,7 @@ interface MaestroAPI {
 		invokeTool: (toolId: string, args?: unknown) => Promise<{ result: unknown }>;
 		getActivity: () => Promise<PluginActivityMap>;
 		getGroupings: () => Promise<PluginGroupingSnapshot>;
-		onChanged: (callback: () => void) => () => void;
+		onChanged: (callback: (activePanelIds?: string[]) => void) => () => void;
 		onGroupingsChanged: (callback: () => void) => () => void;
 		onPanelData: (
 			callback: (payload: { pluginId: string; panelId: string; data: unknown }) => void
@@ -4682,6 +5451,11 @@ interface MaestroAPI {
 			id: string
 		) => Promise<{ success: boolean; content?: string; error?: string }>;
 		getPath: () => Promise<{ success: boolean; path?: string; error?: string }>;
+		getSystemPromptPaths: () => Promise<{
+			success: boolean;
+			computerHistoryDir?: string;
+			error?: string;
+		}>;
 		listFiles: () => Promise<{
 			success: boolean;
 			files?: Array<{ name: string; filename: string; isCatalog: boolean }>;
@@ -4705,74 +5479,8 @@ interface MaestroAPI {
 		clearCaptures: (sessionId: string | null) => Promise<{ success: boolean; error?: string }>;
 	};
 
-	// Per-project memory API (Claude Code memory viewer)
-	memory: {
-		list: (
-			projectPath: string,
-			agentId?: string
-		) => Promise<{
-			success: boolean;
-			directoryPath?: string;
-			exists?: boolean;
-			entries?: Array<{
-				name: string;
-				size: number;
-				createdAt: string;
-				modifiedAt: string;
-			}>;
-			stats?: {
-				fileCount: number;
-				firstCreatedAt: string | null;
-				lastModifiedAt: string | null;
-				totalBytes: number;
-			};
-			error?: string;
-		}>;
-		read: (
-			projectPath: string,
-			filename: string,
-			agentId?: string
-		) => Promise<{ success: boolean; content?: string; error?: string }>;
-		write: (
-			projectPath: string,
-			filename: string,
-			content: string,
-			agentId?: string
-		) => Promise<{ success: boolean; error?: string }>;
-		create: (
-			projectPath: string,
-			filename: string,
-			content: string,
-			agentId?: string
-		) => Promise<{ success: boolean; error?: string }>;
-		delete: (
-			projectPath: string,
-			filename: string,
-			agentId?: string
-		) => Promise<{ success: boolean; error?: string }>;
-		search: (
-			projectPath: string,
-			query: string,
-			agentId?: string
-		) => Promise<{
-			success: boolean;
-			matches?: Array<{ name: string; matchedName: boolean; snippet?: string }>;
-			error?: string;
-		}>;
-		orphans: (
-			projectPath: string,
-			agentId?: string
-		) => Promise<{
-			success: boolean;
-			orphans?: string[];
-			brokenLinks?: { source: string; target: string }[];
-			error?: string;
-		}>;
-		getPath: (
-			projectPath: string,
-			agentId?: string
-		) => Promise<{ success: boolean; path?: string; error?: string }>;
-	};
+	// Agent memory API (Memory Viewer: Claude Code per project, Codex per account)
+	memory: MemoryApi;
 
 	// Coworking API (per-agent MCP installer + terminal registry sync)
 	coworking: {
@@ -4813,6 +5521,8 @@ interface MaestroAPI {
 			agentType?: string,
 			confirmPolicy?: 'off' | 'dangerous' | 'all'
 		) => Promise<void>;
+		/** Coworking `browser:N` id of a browser tab, or null (unknown or hidden from agents). */
+		getBrowserId: (sessionId: string, tabUuid: string) => Promise<string | null>;
 		onRequestBrowserOp: (
 			callback: (
 				tabUuid: string,
@@ -4835,9 +5545,7 @@ interface MaestroAPI {
 	};
 
 	// Browser Session API (clear per-partition browsing data of embedded browser tabs)
-	browserSession: {
-		clearSessionData: (partition: string) => Promise<{ ok: boolean; error?: string }>;
-	};
+	browserSession: import('../main/preload/browserSession').BrowserSessionApi;
 	// Multi-window API - enumerate/create/focus/close windows and inspect or
 	// move the agents (sessions) each window owns. `sessionIds` are agent IDs.
 	windows: {
@@ -4923,6 +5631,11 @@ interface MaestroAPI {
 		onHighlightDropZone: (
 			callback: (payload: { windowId: string; active: boolean }) => void
 		) => () => void;
+		// Subscribe to `maestro-cli window` requests (primary window only); returns unsubscribe.
+		onRemoteCommand: (
+			callback: (request: WindowCommandRequest, responseChannel: string) => void
+		) => () => void;
+		sendRemoteCommandResponse: (responseChannel: string, result: WindowCommandResult) => void;
 	};
 	/**
 	 * Session Images API. Pasted transcript images are stored content-addressed
@@ -4933,6 +5646,34 @@ interface MaestroAPI {
 	 */
 	images: {
 		resolve: (ref: string) => Promise<string | null>;
+	};
+	/**
+	 * Chain of thought export, operated only from the Edit Agent dialog. The
+	 * handlers refuse every sender that is not the desktop window. Mirrors
+	 * `src/main/preload/cotExport.ts`.
+	 */
+	cotExport: {
+		get: (agentId: string) => Promise<CotAgentConfig>;
+		set: (
+			agentId: string,
+			choice: { enabled: boolean; folder: string | null }
+		) => Promise<CotSetResult>;
+		status: (agentId: string) => Promise<CotAgentStatus>;
+		validateFolder: (agentId: string, folder: string) => Promise<CotFolderValidation>;
+		verify: (agentId: string) => Promise<CotChainVerifyResult[]>;
+	};
+	/** Quick Chat: the floating chat window and the engine that runs it. */
+	quickChat: QuickChatApi;
+	/** Floating widgets: always-on-top desktop windows and the state relay between them. */
+	floatingWidgets: FloatingWidgetsApi;
+	/**
+	 * Codex `visualize` content references. `load` builds the isolated document
+	 * for one fragment and returns the id/revision to frame it by.
+	 */
+	codexVisualization: {
+		load: (
+			request: import('../shared/codexVisualization').CodexVisualizationLoadRequest
+		) => Promise<import('../shared/codexVisualization').CodexVisualizationLoadResult>;
 	};
 }
 

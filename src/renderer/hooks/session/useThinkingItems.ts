@@ -5,8 +5,13 @@
  * `useStoreWithEqualityFn` so MaestroConsoleInner / MainPanel are not
  * re-rendered on log streaming; only the leaf that paints the pill updates
  * when busy/orphan/token fields that the pill displays actually change.
+ *
+ * A hosted agent is its own Left Bar record, kept in step with its host
+ * (`startHostedAgentSync()`), so its busy tabs are listed here like any agent's,
+ * and Stop reaches the host through `interruptTurn()`.
  */
 
+import { useMemo } from 'react';
 import { useStoreWithEqualityFn } from 'zustand/traditional';
 import type { Session, ThinkingItem } from '../../types';
 import { useSessionStore } from '../../stores/sessionStore';
@@ -84,5 +89,5 @@ export function useThinkingItems(ownsSession?: (sessionId: string) => boolean): 
 		(s) => s.sessions,
 		thinkingSessionsEquality
 	);
-	return buildThinkingItems(sessions, ownsSession);
+	return useMemo(() => buildThinkingItems(sessions, ownsSession), [sessions, ownsSession]);
 }

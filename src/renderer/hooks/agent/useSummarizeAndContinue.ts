@@ -20,11 +20,15 @@ import type { Session, LogEntry } from '../../types';
 import type { SummarizeProgress, SummarizeResult } from '../../types/contextMerge';
 import { contextSummarizationService } from '../../services/contextSummarizer';
 import { createTabAtPosition } from '../../utils/tabHelpers';
+import { formatLogsForContextInjection } from '../../utils/contextExtractor';
 import { useOperationStore, selectIsAnySummarizing } from '../../stores/operationStore';
-import { useSessionStore, selectActiveSession } from '../../stores/sessionStore';
+import { useSessionStore, selectActiveSession, selectSessionById } from '../../stores/sessionStore';
 import { notifyToast } from '../../stores/notificationStore';
 import type { SummarizeState, TabSummarizeState } from '../../stores/operationStore';
 import { logger } from '../../utils/logger';
+import { getClaudeTokenSourceFields } from '../../../shared/claudeTokenMode';
+import type { TabContextOpResult } from '../../../shared/tabContextOps';
+import { hostedTargetOf, startHostedConversation } from '../../services/hostedTurns';
 
 // Re-export types from the canonical store location
 export type { SummarizeState, TabSummarizeState } from '../../stores/operationStore';
@@ -47,8 +51,15 @@ export interface UseSummarizeAndContinueResult {
 	getTabSummarizeState: (tabId: string) => TabSummarizeState | null;
 	/** Check if any tab is currently summarizing */
 	isAnySummarizing: boolean;
-	/** Start the summarization process for a specific tab */
-	startSummarize: (sourceTabId: string) => Promise<{
+	/**
+	 * Start the summarization process for a specific tab of `sessionId`
+	 * (default: the active agent). `background` opens the compacted tab without showing it.
+	 */
+	startSummarize: (
+		sourceTabId: string,
+		sessionId?: string,
+		options?: { background?: boolean }
+	) => Promise<{
 		newTabId: string;
 		updatedSession: Session;
 		systemLogEntry: LogEntry;
@@ -65,6 +76,17 @@ export interface UseSummarizeAndContinueResult {
 	minContextUsagePercent: number;
 	/** High-level handler: validates, summarizes, updates session, shows toast (Tier 3E) */
 	handleSummarizeAndContinue: (tabId?: string) => void;
+	/**
+	 * Context: Compact for one tab of any agent - the body behind
+	 * `handleSummarizeAndContinue`, also run by `maestro-cli tab compact`.
+	 * Resolves once the compacted tab exists (or the attempt failed); never throws.
+	 * `background` keeps the source tab selected and skips the success toast.
+	 */
+	summarizeTab: (
+		sessionId: string,
+		tabId: string,
+		options?: { background?: boolean }
+	) => Promise<TabContextOpResult>;
 }
 
 /**
@@ -159,13 +181,15 @@ export function useSummarizeAndContinue(): UseSummarizeAndContinueResult {
 	 */
 	const startSummarize = useCallback(
 		async (
-			sourceTabId: string
+			sourceTabId: string,
+			sessionId?: string,
+			options: { background?: boolean } = {}
 		): Promise<{ newTabId: string; updatedSession: Session; systemLogEntry: LogEntry } | null> => {
-			const session = selectActiveSession(useSessionStore.getState());
+			const state = useSessionStore.getState();
+			const session = sessionId ? selectSessionById(sessionId)(state) : selectActiveSession(state);
 			if (!session) {
 				return null;
 			}
-
 			const sourceTab = session.aiTabs.find((t) => t.id === sourceTabId);
 			if (!sourceTab) {
 				return null;
@@ -209,6 +233,7 @@ export function useSummarizeAndContinue(): UseSummarizeAndContinueResult {
 						customPath: session.customPath,
 						customArgs: session.customArgs,
 						customEnvVars: session.customEnvVars,
+						claudeTokenSource: getClaudeTokenSourceFields(session),
 					},
 					sourceTab.logs,
 					(p) => {
@@ -228,22 +253,61 @@ export function useSummarizeAndContinue(): UseSummarizeAndContinueResult {
 
 				// Create the new compacted tab
 				const compactedTabName = contextSummarizationService.formatCompactedTabName(sourceTab.name);
+				// The compacted tab starts a new provider session, so the summary has to reach the
+				// provider as context on its first turn, the way merge and recovery hand theirs over
+				// (`pendingMergedContext`). A local send prepends it; a hosted send hands it to the host.
+				const summaryText = formatLogsForContextInjection(summarizeResult.summarizedLogs).text;
+				const pendingMergedContext = summaryText
+					? `Summary of the earlier conversation this tab continues:\n\n${summaryText}`
+					: undefined;
 
-				const tabResult = createTabAtPosition(session, {
-					afterTabId: sourceTabId,
-					name: compactedTabName,
-					logs: summarizeResult.summarizedLogs,
-					saveToHistory: sourceTab.saveToHistory,
-				});
+				// A hosted agent's tab lives on its host: the host opens it right after the source and
+				// takes its name, and the summary draws here as the tab's transcript, as it does in a
+				// local tab (`startHostedConversation()`). A refusal (host down) toasts; nothing opens.
+				let newTabId: string;
+				let updatedSession: Session;
+				if (hostedTargetOf(session)) {
+					const hostTabId = await startHostedConversation(session, {
+						afterTabId: sourceTabId,
+						name: compactedTabName,
+						fields: {
+							logs: summarizeResult.summarizedLogs,
+							saveToHistory: sourceTab.saveToHistory,
+							...(pendingMergedContext ? { pendingMergedContext } : {}),
+						},
+						...(options.background ? { background: true } : {}),
+					});
+					if (!hostTabId) {
+						throw new Error(`The host did not open the compacted tab for ${session.name}.`);
+					}
+					newTabId = hostTabId;
+					updatedSession = selectSessionById(session.id)(useSessionStore.getState()) ?? session;
+				} else {
+					const tabResult = createTabAtPosition(session, {
+						afterTabId: sourceTabId,
+						name: compactedTabName,
+						logs: summarizeResult.summarizedLogs,
+						saveToHistory: sourceTab.saveToHistory,
+					});
 
-				if (!tabResult) {
-					throw new Error('Failed to create compacted tab');
+					if (!tabResult) {
+						throw new Error('Failed to create compacted tab');
+					}
+					newTabId = tabResult.tab.id;
+					updatedSession = pendingMergedContext
+						? {
+								...tabResult.session,
+								aiTabs: tabResult.session.aiTabs.map((tab) =>
+									tab.id === newTabId ? { ...tab, pendingMergedContext } : tab
+								),
+							}
+						: tabResult.session;
 				}
 
 				// Calculate final result
 				const finalResult: SummarizeResult = {
 					success: true,
-					newTabId: tabResult.tab.id,
+					newTabId,
 					originalTokens: summarizeResult.originalTokens,
 					compactedTokens: summarizeResult.compactedTokens,
 					reductionPercent: Math.round(
@@ -271,10 +335,10 @@ export function useSummarizeAndContinue(): UseSummarizeAndContinueResult {
 				);
 
 				return {
-					newTabId: tabResult.tab.id,
+					newTabId,
 					updatedSession: {
-						...tabResult.session,
-						activeTabId: tabResult.tab.id, // Switch to the new tab
+						...updatedSession,
+						activeTabId: newTabId, // Switch to the new tab
 					},
 					systemLogEntry,
 				};
@@ -340,113 +404,139 @@ export function useSummarizeAndContinue(): UseSummarizeAndContinueResult {
 	}, []);
 
 	/**
-	 * High-level handler: validates, runs summarization, updates session state,
-	 * shows toast notification. Extracted from App.tsx wrapper (Tier 3E).
+	 * Compact one tab of one agent: validates, runs summarization, inserts the
+	 * compacted tab, shows the toasts. The overlay menu, palette, shortcut and
+	 * composer reach it through `handleSummarizeAndContinue`; the CLI calls it
+	 * directly with an explicit agent and tab.
+	 */
+	const summarizeTab = useCallback(
+		async (
+			sessionId: string,
+			targetTabId: string,
+			options: { background?: boolean } = {}
+		): Promise<TabContextOpResult> => {
+			const session = selectSessionById(sessionId)(useSessionStore.getState());
+			if (!session) return { success: false, error: `Agent not found: ${sessionId}` };
+			const targetTab = session.aiTabs.find((t) => t.id === targetTabId);
+			const subject = { sessionId, tabId: targetTabId };
+			if (!targetTab || !canSummarize(session.contextUsage, targetTab.logs)) {
+				const message = `Context too small. Need at least ${contextSummarizationService.getMinContextUsagePercent()}% usage, ~2k tokens, or 8+ messages to compact.`;
+				notifyToast({
+					type: 'warning',
+					title: 'Cannot Compact',
+					message,
+					sessionId,
+					tabId: targetTabId,
+				});
+				return {
+					success: false,
+					error: targetTab ? message : `Tab not found: ${targetTabId}`,
+					...subject,
+				};
+			}
+
+			// Store session info for toast navigation
+			const sourceSessionName = session.name;
+			const { setSessions } = useSessionStore.getState();
+
+			try {
+				const result = await startSummarize(targetTabId, sessionId, options);
+				if (!result) {
+					// startSummarize returned null after setting an error state in
+					// operationStore. Pull the actual error so the toast can
+					// surface it directly instead of pointing users at a "tab"
+					// that never renders details.
+					const tabState = useOperationStore.getState().summarizeStates.get(targetTabId);
+					const detail =
+						tabState?.state === 'summarizing'
+							? 'This tab is already being compacted.'
+							: tabState?.error?.trim();
+					const message = detail
+						? `Failed to compact context: ${detail}`
+						: 'Failed to compact context.';
+					notifyToast({
+						type: 'error',
+						title: 'Compaction Failed',
+						message,
+						sessionId,
+						tabId: targetTabId,
+					});
+					return { success: false, error: message, ...subject };
+				}
+
+				// Apply only deterministic deltas to the live session (avoid stale snapshot spread)
+				setSessions((prev) =>
+					prev.map((s) => {
+						if (s.id !== sessionId) return s;
+						// Insert the new tab if not already present
+						const newTab = result.updatedSession.aiTabs.find((t) => t.id === result.newTabId);
+						const hasNewTab = s.aiTabs.some((t) => t.id === result.newTabId);
+						// Find insertion point: right after the source tab
+						let updatedTabs = s.aiTabs;
+						if (newTab && !hasNewTab) {
+							const sourceIdx = s.aiTabs.findIndex((t) => t.id === targetTabId);
+							const insertIdx = sourceIdx >= 0 ? sourceIdx + 1 : s.aiTabs.length;
+							updatedTabs = [...s.aiTabs.slice(0, insertIdx), newTab, ...s.aiTabs.slice(insertIdx)];
+						}
+						return {
+							...s,
+							activeTabId: options.background ? s.activeTabId : result.newTabId,
+							aiTabs: updatedTabs.map((tab) =>
+								tab.id === targetTabId
+									? { ...tab, logs: [...tab.logs, result.systemLogEntry] }
+									: tab
+							),
+						};
+					})
+				);
+
+				const reductionPercent = Number(result.systemLogEntry.text.match(/(\d+)%/)?.[1] ?? '0');
+				if (!options.background) {
+					// Show success notification with click-to-navigate
+					notifyToast({
+						type: 'success',
+						title: 'Context Compacted',
+						message: `Reduced context by ${reductionPercent}%. Click to view the new tab.`,
+						sessionId,
+						tabId: result.newTabId,
+						project: sourceSessionName,
+					});
+				}
+
+				// Clear the summarization state for this tab
+				clearTabState(targetTabId);
+				return { success: true, ...subject, newTabId: result.newTabId, reductionPercent };
+			} catch (err) {
+				logger.error('[summarizeTab] Unexpected error:', undefined, err);
+				const detail = err instanceof Error ? err.message : String(err);
+				const message = detail
+					? `An unexpected error occurred during compaction: ${detail}`
+					: 'An unexpected error occurred during compaction.';
+				notifyToast({
+					type: 'error',
+					title: 'Compaction Failed',
+					message,
+					sessionId,
+					tabId: targetTabId,
+				});
+				clearTabState(targetTabId);
+				return { success: false, error: message, ...subject };
+			}
+		},
+		[canSummarize, startSummarize, clearTabState]
+	);
+
+	/**
+	 * High-level handler: compacts a tab of the active agent (default: its
+	 * active tab). Extracted from App.tsx wrapper (Tier 3E).
 	 */
 	const handleSummarizeAndContinue = useCallback(
 		(tabId?: string) => {
 			const session = selectActiveSession(useSessionStore.getState());
 			if (!session || session.inputMode !== 'ai') return;
-
-			const targetTabId = tabId || session.activeTabId;
-			const targetTab = session.aiTabs.find((t) => t.id === targetTabId);
-
-			if (!targetTab || !canSummarize(session.contextUsage, targetTab.logs)) {
-				notifyToast({
-					type: 'warning',
-					title: 'Cannot Compact',
-					message: `Context too small. Need at least ${contextSummarizationService.getMinContextUsagePercent()}% usage, ~2k tokens, or 8+ messages to compact.`,
-					sessionId: session.id,
-					tabId: targetTabId,
-				});
-				return;
-			}
-
-			// Store session info for toast navigation
-			const sourceSessionId = session.id;
-			const sourceSessionName = session.name;
-			const { setSessions } = useSessionStore.getState();
-
-			startSummarize(targetTabId)
-				.then((result) => {
-					if (result) {
-						// Apply only deterministic deltas to the live session (avoid stale snapshot spread)
-						setSessions((prev) =>
-							prev.map((s) => {
-								if (s.id !== sourceSessionId) return s;
-								// Insert the new tab if not already present
-								const newTab = result.updatedSession.aiTabs.find((t) => t.id === result.newTabId);
-								const hasNewTab = s.aiTabs.some((t) => t.id === result.newTabId);
-								// Find insertion point: right after the source tab
-								let updatedTabs = s.aiTabs;
-								if (newTab && !hasNewTab) {
-									const sourceIdx = s.aiTabs.findIndex((t) => t.id === targetTabId);
-									const insertIdx = sourceIdx >= 0 ? sourceIdx + 1 : s.aiTabs.length;
-									updatedTabs = [
-										...s.aiTabs.slice(0, insertIdx),
-										newTab,
-										...s.aiTabs.slice(insertIdx),
-									];
-								}
-								return {
-									...s,
-									activeTabId: result.newTabId,
-									aiTabs: updatedTabs.map((tab) =>
-										tab.id === targetTabId
-											? { ...tab, logs: [...tab.logs, result.systemLogEntry] }
-											: tab
-									),
-								};
-							})
-						);
-
-						// Show success notification with click-to-navigate
-						const reductionPercent = result.systemLogEntry.text.match(/(\d+)%/)?.[1] ?? '0';
-						notifyToast({
-							type: 'success',
-							title: 'Context Compacted',
-							message: `Reduced context by ${reductionPercent}%. Click to view the new tab.`,
-							sessionId: sourceSessionId,
-							tabId: result.newTabId,
-							project: sourceSessionName,
-						});
-
-						// Clear the summarization state for this tab
-						clearTabState(targetTabId);
-					} else {
-						// startSummarize returned null after setting an error state in
-						// operationStore. Pull the actual error so the toast can
-						// surface it directly instead of pointing users at a "tab"
-						// that never renders details.
-						const tabState = useOperationStore.getState().summarizeStates.get(targetTabId);
-						const detail = tabState?.error?.trim();
-						notifyToast({
-							type: 'error',
-							title: 'Compaction Failed',
-							message: detail
-								? `Failed to compact context: ${detail}`
-								: 'Failed to compact context.',
-							sessionId: sourceSessionId,
-							tabId: targetTabId,
-						});
-					}
-				})
-				.catch((err) => {
-					logger.error('[handleSummarizeAndContinue] Unexpected error:', undefined, err);
-					const detail = err instanceof Error ? err.message : String(err);
-					notifyToast({
-						type: 'error',
-						title: 'Compaction Failed',
-						message: detail
-							? `An unexpected error occurred during compaction: ${detail}`
-							: 'An unexpected error occurred during compaction.',
-						sessionId: sourceSessionId,
-						tabId: targetTabId,
-					});
-					clearTabState(targetTabId);
-				});
+			void summarizeTab(session.id, tabId || session.activeTabId);
 		},
-		[canSummarize, startSummarize, clearTabState]
+		[summarizeTab]
 	);
 
 	return {
@@ -467,6 +557,7 @@ export function useSummarizeAndContinue(): UseSummarizeAndContinueResult {
 		canSummarize,
 		minContextUsagePercent: contextSummarizationService.getMinContextUsagePercent(),
 		handleSummarizeAndContinue,
+		summarizeTab,
 	};
 }
 

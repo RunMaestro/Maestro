@@ -11,9 +11,12 @@ import { selectActiveSession, useSessionStore } from '../../stores/sessionStore'
 import { useUIStore } from '../../stores/uiStore';
 import { generateId } from '../../utils/ids';
 import { isAbsolutePath } from '../../../shared/formatters';
+import { resolveFileTreeRoot } from '../../../shared/fileTreeRoot';
 import { closeFileTab as closeFileTabHelper } from '../../utils/tabHelpers';
 import type { MediaOpenMode } from '../tabs/internal/types';
 import { logger } from '../../utils/logger';
+import { notifyToast } from '../../stores/notificationStore';
+import { openFileInDefaultApp, resolveOpenSource } from '../../services/fileActions';
 
 /**
  * If a remote-file loading tab is still in flight in the target session,
@@ -352,11 +355,11 @@ export function useAppHandlers(deps: UseAppHandlersDeps): UseAppHandlersReturn {
 			if (node.type !== 'file') return;
 
 			// An already-absolute `path` (e.g. from the Fuzzy File Search absolute-path
-			// open) is used verbatim. Otherwise the file tree is rooted at projectRoot,
-			// so a relative path is resolved against it (not fullPath, which can diverge
-			// from the file tree root).
+			// open) is used verbatim. Otherwise the path is relative to the directory
+			// the Files panel shows (the working directory or an additional one), so
+			// it is resolved against that root.
 			const isAbsoluteInput = isAbsolutePath(path);
-			const treeRoot = activeSession.projectRoot || activeSession.fullPath;
+			const treeRoot = resolveFileTreeRoot(activeSession);
 			const fullPath = isAbsoluteInput ? path : `${treeRoot}/${path}`;
 
 			// Get SSH remote ID - use sshRemoteId (set after AI spawns) or fall back to sessionSshRemoteConfig
@@ -374,17 +377,39 @@ export function useAppHandlers(deps: UseAppHandlersDeps): UseAppHandlersReturn {
 				activeSession.sshRemoteId || activeSession.sessionSshRemoteConfig?.remoteId || undefined;
 			const sshRemoteId = isAbsoluteInput && !sessionSshRemoteId ? undefined : sessionSshRemoteId;
 
-			// Check if file should be opened externally (only for local files)
-			if (!sshRemoteId && shouldOpenExternally(node.name)) {
-				// Show confirmation modal before opening externally (use openModal atomically)
+			// A file Maestro cannot preview opens in this machine's default app,
+			// after the same confirmation in every mode. A remote file is fetched
+			// first (openFileInDefaultApp), so the prompt means the same thing.
+			if (shouldOpenExternally(node.name)) {
 				useModalStore.getState().openModal('confirm', {
 					message: `Open "${node.name}" in external application?`,
 					onConfirm: async () => {
-						await window.maestro.shell.openPath(fullPath);
+						await openFileInDefaultApp({ path: fullPath, sshRemoteId });
 					},
 				});
 				return;
 			}
+
+			// Media plays from this disk only, so a remote media file is fetched and
+			// handed to the player as its local copy. Everything else reads in place.
+			const source = await resolveOpenSource({ path: fullPath, sshRemoteId }, node.name).catch(
+				(error) => {
+					logger.error(
+						`Failed to fetch file: ${error instanceof Error ? error.message : String(error)}`,
+						undefined,
+						error
+					);
+					notifyToast({
+						color: 'red',
+						title: 'Open failed',
+						message: error instanceof Error ? error.message : 'Could not fetch the remote file',
+					});
+					return null;
+				}
+			);
+			if (!source) return;
+			const readPath = source.path;
+			const readRemoteId = source.sshRemoteId;
 
 			// Pin the originating session so the loading tab and final content
 			// land in the agent the user clicked from, even if they switch agents
@@ -396,14 +421,14 @@ export function useAppHandlers(deps: UseAppHandlersDeps): UseAppHandlersReturn {
 			// the user switches agents). The tab also carries the requestId we
 			// use to cancel the SSH read if the user closes it mid-load.
 			let loadRequestId: string | undefined;
-			if (sshRemoteId) {
+			if (readRemoteId) {
 				loadRequestId = generateId();
 				onOpenFileTab?.(
 					{
-						path: fullPath,
+						path: readPath,
 						name: node.name,
 						content: '',
-						sshRemoteId,
+						sshRemoteId: readRemoteId,
 						isLoading: true,
 						loadRequestId,
 					},
@@ -419,8 +444,8 @@ export function useAppHandlers(deps: UseAppHandlersDeps): UseAppHandlersReturn {
 				// Promise.all and the catch path would log "Failed to read
 				// file:" with the read content thrown away).
 				const [contentResult, statResult] = await Promise.allSettled([
-					window.maestro.fs.readFile(fullPath, sshRemoteId, loadRequestId),
-					window.maestro.fs.stat(fullPath, sshRemoteId),
+					window.maestro.fs.readFile(readPath, readRemoteId, loadRequestId),
+					window.maestro.fs.stat(readPath, readRemoteId),
 				]);
 
 				if (contentResult.status === 'rejected') {
@@ -434,7 +459,7 @@ export function useAppHandlers(deps: UseAppHandlersDeps): UseAppHandlersReturn {
 						contentResult.reason
 					);
 					if (loadRequestId) {
-						closeLoadingTabIfStillLoading(targetSessionId, fullPath, loadRequestId);
+						closeLoadingTabIfStillLoading(targetSessionId, readPath, loadRequestId);
 					}
 					return;
 				}
@@ -447,7 +472,7 @@ export function useAppHandlers(deps: UseAppHandlersDeps): UseAppHandlersReturn {
 				// closure for the loading tab if it's still hanging around.
 				if (content === null) {
 					if (loadRequestId) {
-						closeLoadingTabIfStillLoading(targetSessionId, fullPath, loadRequestId);
+						closeLoadingTabIfStillLoading(targetSessionId, readPath, loadRequestId);
 					}
 					return;
 				}
@@ -456,7 +481,7 @@ export function useAppHandlers(deps: UseAppHandlersDeps): UseAppHandlersReturn {
 				if (statResult.status === 'rejected') {
 					// Non-fatal - content is fine, just log so the failure is visible.
 					logger.warn(
-						`fs.stat failed for ${fullPath}: ${
+						`fs.stat failed for ${readPath}: ${
 							statResult.reason instanceof Error
 								? statResult.reason.message
 								: String(statResult.reason)
@@ -471,10 +496,10 @@ export function useAppHandlers(deps: UseAppHandlersDeps): UseAppHandlersReturn {
 				// flips isLoading off; for local files it opens the tab fresh.
 				onOpenFileTab?.(
 					{
-						path: fullPath,
+						path: readPath,
 						name: node.name,
 						content,
-						sshRemoteId,
+						sshRemoteId: readRemoteId,
 						lastModified,
 					},
 					{ targetSessionId, mediaMode: options?.mediaMode }
@@ -488,7 +513,7 @@ export function useAppHandlers(deps: UseAppHandlersDeps): UseAppHandlersReturn {
 				);
 				// Don't strand a loading tab if the SSH read errored out.
 				if (loadRequestId) {
-					closeLoadingTabIfStillLoading(targetSessionId, fullPath, loadRequestId);
+					closeLoadingTabIfStillLoading(targetSessionId, readPath, loadRequestId);
 				}
 			}
 		},

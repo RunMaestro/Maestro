@@ -5,9 +5,9 @@
  * dropdown but acts on the right-clicked agent rather than the active one.
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import React from 'react';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { cleanup, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { SessionContextMenu } from '../../../../renderer/components/SessionList/SessionContextMenu';
 import {
 	gitRunKey,
@@ -17,6 +17,19 @@ import {
 import { usePRCreationStore, prRunKey } from '../../../../renderer/stores/prCreationStore';
 import type { Session } from '../../../../renderer/types';
 import { mockTheme } from '../../../helpers/mockTheme';
+import {
+	requestMoveBackFromHost,
+	requestMoveToHost,
+} from '../../../../renderer/services/agentLift';
+import { usePeerMirrorStore } from '../../../../renderer/stores/peerMirrorStore';
+import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
+import {
+	createMirroredPeer,
+	replacePeerAgents,
+	setPeerConnection,
+	type PeerMirrorConnection,
+} from '../../../../shared/maestro-lib/client/peer-mirror';
+import { resetStores } from '../../../helpers';
 
 const DEFAULT_BRANCH_INFO = { branch: 'feature/login', remote: '', ahead: 2, behind: 3 };
 const mockGetBranchInfo = vi.fn(() => DEFAULT_BRANCH_INFO);
@@ -40,7 +53,10 @@ vi.mock('../../../../renderer/services/git', () => ({
 	gitService: { getDiff: vi.fn().mockResolvedValue({ diff: 'diff --git a/x b/x' }) },
 }));
 
-vi.mock('../../../../renderer/stores/centerFlashStore', () => ({
+// Spread the real module: `resetStores` (from the helpers) imports the store
+// itself, so a factory that only returns `notifyCenterFlash` throws at import.
+vi.mock('../../../../renderer/stores/centerFlashStore', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../../renderer/stores/centerFlashStore')>()),
 	notifyCenterFlash: vi.fn(),
 }));
 
@@ -54,6 +70,11 @@ vi.mock('../../../../renderer/stores/modalStore', async (importOriginal) => ({
 		vi.fn((selector) => selector({ openModal: mockOpenModal })),
 		{ getState: () => ({ openModal: mockOpenModal }) }
 	),
+}));
+
+vi.mock('../../../../renderer/services/agentLift', () => ({
+	requestMoveToHost: vi.fn(),
+	requestMoveBackFromHost: vi.fn(),
 }));
 
 function makeSession(overrides: Partial<Session> = {}): Session {
@@ -103,6 +124,19 @@ describe('SessionContextMenu', () => {
 			modifiedCount: 5,
 		});
 		mockGetFileCount.mockReturnValue(5);
+	});
+
+	it('offers Export Agent only when a handler is given, and fires it', () => {
+		const onExport = vi.fn();
+		const props = renderMenu({ onExport });
+		fireEvent.click(screen.getByText('Export Agent...'));
+		expect(onExport).toHaveBeenCalledTimes(1);
+		expect(props.onDismiss).toHaveBeenCalled();
+	});
+
+	it('hides Export Agent without a handler', () => {
+		renderMenu();
+		expect(screen.queryByText('Export Agent...')).not.toBeInTheDocument();
 	});
 
 	it('renders the git actions for a git agent', () => {
@@ -441,6 +475,165 @@ describe('SessionContextMenu', () => {
 			fireEvent.mouseDown(document.body);
 
 			expect(props.onDismiss).toHaveBeenCalled();
+		});
+	});
+
+	describe('Federation (Move to Host)', () => {
+		const sshSession = (overrides: Partial<Session> = {}) =>
+			makeSession({
+				sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' },
+				...overrides,
+			});
+
+		function mirror(connection: PeerMirrorConnection = 'connected') {
+			const { peer } = replacePeerAgents(
+				createMirroredPeer({ peerId: 'box', remoteId: 'r1', name: 'Build Box' }),
+				[{ id: 'h1', name: 'Docs', toolType: 'claude-code', aiTabs: [] }],
+				[],
+				1
+			);
+			usePeerMirrorStore.getState().hydrate([setPeerConnection(peer, connection).peer]);
+		}
+
+		beforeEach(() => {
+			resetStores(usePeerMirrorStore);
+			// Hosting is opt-in: these cases run with it switched on.
+			useSettingsStore.setState({ federationHostedAgents: true });
+		});
+
+		afterEach(() => {
+			useSettingsStore.setState({ federationHostedAgents: false });
+		});
+
+		it('offers Move Back for a moved agent with hosting off and no mirror running', () => {
+			for (const hosting of [false, undefined as unknown as boolean]) {
+				useSettingsStore.setState({ federationHostedAgents: hosting });
+				renderMenu({ session: sshSession({ liftedTo: { peer: 'box', agentId: 'h1', at: 1 } }) });
+				// No mirror: the peer id names the host.
+				const item = screen.getByTestId('session-menu-move-back-from-host');
+				expect(item).toHaveTextContent('Move Back from Host (box)...');
+				fireEvent.click(item);
+				expect(requestMoveBackFromHost).toHaveBeenLastCalledWith('session-1', 'Test Agent', 'box');
+				// It stays a moved agent: no Move to Host beside it.
+				expect(screen.queryByText(/Move to Host/)).not.toBeInTheDocument();
+				cleanup();
+			}
+		});
+
+		it('offers nothing before the mirror knows the remote (opted out, or not loaded yet)', () => {
+			renderMenu({ session: sshSession() });
+			expect(screen.queryByText(/Move to Host/)).not.toBeInTheDocument();
+		});
+
+		it('offers Move to Host for an SSH agent whose remote runs no host (it sets one up first)', () => {
+			mirror('not-installed');
+			const props = renderMenu({ session: sshSession() });
+			const item = screen.getByTestId('session-menu-move-to-host');
+			expect(item).toHaveTextContent('Move to Host (Build Box)...');
+			expect(item.getAttribute('title')).toMatch(/^Set up a Maestro host on Build Box/);
+			fireEvent.click(item);
+			expect(requestMoveToHost).toHaveBeenCalledWith('session-1');
+			expect(props.onDismiss).toHaveBeenCalled();
+		});
+
+		it('offers Move to Host for an SSH agent whose remote is a connected peer', () => {
+			mirror();
+			const props = renderMenu({ session: sshSession() });
+			const item = screen.getByTestId('session-menu-move-to-host');
+			expect(item.getAttribute('title')).toMatch(
+				/^Run this agent on the Maestro host on Build Box/
+			);
+			fireEvent.click(item);
+			expect(requestMoveToHost).toHaveBeenCalledWith('session-1');
+			expect(props.onDismiss).toHaveBeenCalled();
+		});
+
+		it('offers one Move to Host when the peer is not connected, and none for a local agent', () => {
+			mirror('lost');
+			renderMenu({ session: sshSession() });
+			// A host that went away is set up again through the same action.
+			expect(screen.getAllByText(/Move to Host/)).toHaveLength(1);
+			cleanup();
+			renderMenu({ session: makeSession() });
+			expect(screen.queryByText(/Move to Host/)).not.toBeInTheDocument();
+		});
+
+		it('offers Move Back from Host for a hosted agent, connected or not', () => {
+			for (const connection of [undefined, 'lost'] as const) {
+				mirror(connection);
+				const props = renderMenu({
+					session: sshSession({ liftedTo: { peer: 'box', agentId: 'h1', at: 1 } }),
+				});
+				const item = screen.getByTestId('session-menu-move-back-from-host');
+				expect(item).toHaveTextContent('Move Back from Host (Build Box)...');
+				fireEvent.click(item);
+				expect(requestMoveBackFromHost).toHaveBeenLastCalledWith(
+					'session-1',
+					'Test Agent',
+					'Build Box'
+				);
+				expect(props.onDismiss).toHaveBeenCalled();
+				cleanup();
+			}
+		});
+
+		it('offers no Move Back for an SSH or a local agent', () => {
+			mirror();
+			renderMenu({ session: sshSession() });
+			expect(screen.queryByTestId('session-menu-move-back-from-host')).not.toBeInTheDocument();
+			cleanup();
+			renderMenu({ session: makeSession() });
+			expect(screen.queryByTestId('session-menu-move-back-from-host')).not.toBeInTheDocument();
+		});
+
+		it('local, SSH, and hosted agents get the same rows, but for the one transport toggle', () => {
+			mirror();
+			const transportToggles = new Set([
+				'session-menu-move-to-host',
+				'session-menu-move-back-from-host',
+			]);
+			const rowsFor = (session: Session) => {
+				renderMenu({
+					session: { ...session, worktreeConfig: { basePath: '/test/wt', watchEnabled: false } },
+					onExport: vi.fn(),
+					onQuickCreateWorktree: vi.fn(),
+					onConfigureWorktrees: vi.fn(),
+					onConfigureCue: vi.fn(),
+				});
+				const menu = screen.getByTestId('session-context-menu');
+				const rows = Array.from(menu.querySelectorAll('button'))
+					.filter((button) => !transportToggles.has(button.getAttribute('data-testid') ?? ''))
+					.map((button) => button.textContent?.trim());
+				const toggles = Array.from(menu.querySelectorAll('button')).filter((button) =>
+					transportToggles.has(button.getAttribute('data-testid') ?? '')
+				);
+				cleanup();
+				return { rows, toggles: toggles.length };
+			};
+			const local = rowsFor(makeSession());
+			const ssh = rowsFor(sshSession());
+			const hosted = rowsFor(sshSession({ liftedTo: { peer: 'box', agentId: 'h1', at: 1 } }));
+			expect(local.rows).toContain('Rename');
+			expect(local.rows).toContain('Create Worktree');
+			expect(local.rows).toContain('Configure Maestro Cue');
+			expect(ssh.rows).toEqual(local.rows);
+			expect(hosted.rows).toEqual(local.rows);
+			// The toggle is the transport switch itself: none for local, one for SSH and hosted.
+			expect([local.toggles, ssh.toggles, hosted.toggles]).toEqual([0, 1, 1]);
+		});
+
+		it("gives a hosted agent a local agent's menu: no address, Reconnect, or Start Host rows", () => {
+			for (const connection of [undefined, 'lost'] as const) {
+				mirror(connection);
+				renderMenu({ session: sshSession({ liftedTo: { peer: 'box', agentId: 'h1', at: 1 } }) });
+				expect(screen.queryByText(/Move to Host/)).not.toBeInTheDocument();
+				expect(screen.queryByText(/^Copy box:/)).not.toBeInTheDocument();
+				expect(screen.queryByText(/Reconnect/)).not.toBeInTheDocument();
+				expect(screen.queryByText(/Start Host/)).not.toBeInTheDocument();
+				expect(screen.getByText('Rename')).toBeInTheDocument();
+				expect(screen.getByText('Edit Agent...')).toBeInTheDocument();
+				cleanup();
+			}
 		});
 	});
 });

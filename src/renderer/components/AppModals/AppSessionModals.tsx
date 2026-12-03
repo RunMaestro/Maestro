@@ -1,5 +1,5 @@
 import { memo } from 'react';
-import type { AdditionalDirectory, Theme, Session, ToolType } from '../../types';
+import type { AdditionalDirectory, ModalSaveOutcome, Theme, Session, ToolType } from '../../types';
 
 // Session Management Modal Components
 import { NewInstanceModal, EditAgentModal } from '../NewInstanceModal';
@@ -12,6 +12,8 @@ import { getTerminalTabDisplayName } from '../../utils/terminalTabHelpers';
 import { useModalStore, selectModalOpen, selectModalData } from '../../stores/modalStore';
 import { useTabStore } from '../../stores/tabStore';
 import { useSessionStore } from '../../stores/sessionStore';
+import type { CodexTransport } from '../../../shared/codexTransport';
+import type { HarnessControlMode } from '../../../shared/maestro-lib/providers/native-control';
 
 /**
  * Props for the AppSessionModals component
@@ -51,12 +53,16 @@ export interface AppSessionModalsProps {
 		retryOnTokenExhaustion?: boolean,
 		additionalDirectories?: AdditionalDirectory[],
 		/** Codex only: spend a reset credit automatically on quota exhaustion. Defaults off. */
-		codexAutoResetOnExhaustion?: boolean
+		codexAutoResetOnExhaustion?: boolean,
+		/** Codex only: which transport chat turns use. `undefined` means `exec`. */
+		codexTransport?: CodexTransport,
+		harnessControlMode?: HarnessControlMode
 	) => void;
 	existingSessions: Session[];
 	sourceSession?: Session; // For agent duplication
 	newInstancePresetGroupId?: string | null; // Group to place the new agent in
 	newInstancePresetWorkingDir?: string | null; // Working directory to seed the new agent with
+	newInstancePresetSshRemoteId?: string | null; // SSH remote the seeded working directory is on
 
 	// EditAgentModal
 	editAgentModalOpen: boolean;
@@ -90,7 +96,10 @@ export interface AppSessionModalsProps {
 		customEnvVarsDisabled?: Record<string, string>,
 		workingDirectory?: string,
 		/** Codex only: spend a reset credit automatically on quota exhaustion. Defaults off. */
-		codexAutoResetOnExhaustion?: boolean
+		codexAutoResetOnExhaustion?: boolean,
+		/** Codex only: which transport chat turns use. `undefined` means `exec`. */
+		codexTransport?: CodexTransport,
+		harnessControlMode?: HarnessControlMode
 	) => void;
 	editAgentSession: Session | null;
 
@@ -108,7 +117,7 @@ export interface AppSessionModalsProps {
 	renameTabId: string | null;
 	renameTabInitialName: string;
 	onCloseRenameTabModal: () => void;
-	onRenameTab: (newName: string) => void;
+	onRenameTab: (newName: string) => Promise<ModalSaveOutcome>;
 	onAutoNameTab: () => void;
 
 	// NewAgentChoiceModal
@@ -139,6 +148,7 @@ export const AppSessionModals = memo(function AppSessionModals({
 	sourceSession,
 	newInstancePresetGroupId,
 	newInstancePresetWorkingDir,
+	newInstancePresetSshRemoteId,
 	// EditAgentModal
 	editAgentModalOpen,
 	onCloseEditAgentModal,
@@ -208,6 +218,7 @@ export const AppSessionModals = memo(function AppSessionModals({
 					sourceSession={sourceSession}
 					presetGroupId={newInstancePresetGroupId}
 					presetWorkingDir={newInstancePresetWorkingDir}
+					presetSshRemoteId={newInstancePresetSshRemoteId}
 				/>
 			)}
 

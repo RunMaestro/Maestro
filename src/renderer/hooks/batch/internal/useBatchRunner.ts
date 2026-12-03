@@ -25,6 +25,7 @@ import {
 	type HaltMarker,
 } from '../../../../shared/autorunMarkers';
 import { resolveAutoResumePolicy } from '../../../../shared/autorunAutoResume';
+import { historySummaryLine } from '../../../../shared/history';
 import { clearAutoResume } from '../../../stores/autoRunResumeStore';
 import { DEFAULT_BATCH_STATE, type BatchAction } from '../batchReducer';
 import { createLoopSummaryEntry } from './batchLoopSummary';
@@ -41,10 +42,30 @@ import {
 import { createProgressPoll } from './batchProgressPoll';
 import { claimFlushState, type AutoRunFlushStateRefs } from './batchFlushState';
 import { beginSleepAwareSpan } from '../../../services/systemSleep';
+import { getClientInstanceId } from '../../../utils/clientInstance';
 import {
+	noteAutoRunWorkingCopy,
+	trackAutoRunLaunch,
+	untrackAutoRunLaunch,
+} from '../../../services/autoRunRestartResume';
+import {
+	clearPendingSteeringNotes,
 	clearSteeringNotes,
+	recordSteeringResponse,
 	takeSteeringNotesForDispatch,
 } from '../../../services/autoRunSteering';
+import {
+	awaitDelegationsBeforeTurn,
+	beginAutoRunDelegations,
+	endAutoRunDelegations,
+	pendingDelegationsUpdater,
+	settleDelegationsAtRunEnd,
+	type WaitForDelegationsOptions,
+} from '../../../services/autoRunDelegations';
+import {
+	formatDelegationHistory,
+	type AutoRunDelegation,
+} from '../../../../shared/autoRunDelegation';
 import type { ErrorResolutionEntry } from './useBatchControlActions';
 import type { BatchCompleteInfo, PRResultInfo } from '../useBatchProcessor';
 import type { UseTimeTrackingReturn } from '../useTimeTracking';
@@ -213,8 +234,15 @@ export function useBatchRunner({
 				);
 				return;
 			}
-
 			const { documents, prompt, loopEnabled, maxLoops, taskSelectionMode, worktree } = config;
+
+			// Continuing a run the app quit in the middle of (an update restart). A
+			// point past the end of the playbook means the documents changed since
+			// it was saved; start from the top rather than skip the whole run.
+			const resumeFrom =
+				config.resumeFrom && config.resumeFrom.documentIndex < documents.length
+					? config.resumeFrom
+					: undefined;
 
 			// Run-scoped model/effort override, built only when the run picked one so
 			// default runs pass no spawn options at all. An absent override means the
@@ -244,7 +272,13 @@ export function useBatchRunner({
 			// and browser clients, but every renderer shares this main-process claim.
 			let claimedStart = false;
 			try {
-				claimedStart = await window.maestro.web.claimAutoRunStart(sessionId);
+				// The owner record is what lets this tab pick the run back up if the
+				// page reloads mid-run (#1470).
+				claimedStart = await window.maestro.web.claimAutoRunStart(sessionId, {
+					instanceId: getClientInstanceId(),
+					config,
+					folderPath,
+				});
 			} catch (error) {
 				window.maestro.logger.log('error', 'Failed to claim Auto Run start', 'BatchProcessor', {
 					sessionId,
@@ -395,6 +429,9 @@ export function useBatchRunner({
 				// must not open the first task of this one.
 				clearSteeringNotes(sessionId);
 
+				// Report the launch so an update restart can save this run's place.
+				trackAutoRunLaunch(sessionId, config, folderPath);
+
 				// Initialize batch run state using START_BATCH action directly
 				// (not updateBatchStateAndBroadcast which only supports UPDATE_PROGRESS)
 				const lockedDocuments = documents.map((d) => d.filename);
@@ -408,6 +445,7 @@ export function useBatchRunner({
 						completedTasksAcrossAllDocs: initialCheckedTasks,
 						loopEnabled,
 						maxLoops,
+						loopIteration: resumeFrom?.loopIteration,
 						folderPath,
 						worktreeActive,
 						worktreePath,
@@ -444,8 +482,9 @@ export function useBatchRunner({
 					currentDocTasksCompleted: 0,
 					totalTasksAcrossAllDocs: initialTotalTasks,
 					completedTasksAcrossAllDocs: initialCheckedTasks,
+					initialCompletedTasks: initialCheckedTasks,
 					loopEnabled,
-					loopIteration: 0,
+					loopIteration: resumeFrom?.loopIteration ?? 0,
 					maxLoops,
 					folderPath,
 					worktreeActive,
@@ -475,6 +514,7 @@ export function useBatchRunner({
 						);
 					}
 					timeTracking.stopTracking(sessionId);
+					untrackAutoRunLaunch(sessionId);
 				}
 			}
 
@@ -486,14 +526,17 @@ export function useBatchRunner({
 				maxLoops: maxLoops ?? 'unlimited',
 			});
 
-			// Notify user that Auto Run has started
-			notifyToast({
-				type: 'info',
-				title: 'Auto Run Started',
-				message: `${initialTotalTasks} ${initialTotalTasks === 1 ? 'task' : 'tasks'} across ${documents.length} ${documents.length === 1 ? 'document' : 'documents'}`,
-				project: session.name,
-				sessionId,
-			});
+			// Notify user that Auto Run has started. A resumed run gets one summary
+			// toast from the restart service instead.
+			if (!resumeFrom) {
+				notifyToast({
+					type: 'info',
+					title: 'Auto Run Started',
+					message: `${initialTotalTasks} ${initialTotalTasks === 1 ? 'task' : 'tasks'} across ${documents.length} ${documents.length === 1 ? 'document' : 'documents'}`,
+					project: session.name,
+					sessionId,
+				});
+			}
 
 			// Add initial history entry when using worktree
 			if (worktreeActive && worktreePath && worktreeBranch) {
@@ -573,16 +616,38 @@ export function useBatchRunner({
 					startTime: batchStartTime,
 					tasksTotal: initialTotalTasks,
 					projectPath: session.cwd,
+					kind: 'spec-driven',
 				});
 			} catch (statsError) {
 				// Don't fail the batch if stats tracking fails
 				logger.warn('[BatchProcessor] Failed to start stats tracking:', undefined, statsError);
 			}
 
+			// Work tasks hand to other agents with `maestro-cli dispatch` reports back
+			// to this run: no task starts while some of it is still running, and the
+			// next task's prompt carries what came back (services/autoRunDelegations).
+			const delegationRunId = beginAutoRunDelegations();
+			// Results handed to a task that then failed (a limit pause retries it,
+			// an error moves on): the next task gets them again rather than never.
+			let carriedDelegationResults: AutoRunDelegation[] = [];
+			const delegationWait: WaitForDelegationsOptions = {
+				isStopRequested: () => stopRequestedRefs.current[sessionId] === true,
+				onPendingChange: (pending) =>
+					updateBatchStateAndBroadcastRef.current!(
+						sessionId,
+						pendingDelegationsUpdater(sessionId, pending),
+						true
+					),
+			};
+
 			// Collect Claude session IDs and track completion
 			const agentSessionIds: string[] = [];
 			let totalCompletedTasks = 0;
-			let loopIteration = 0;
+			// Agent invocations recorded to auto_run_tasks, productive or not.
+			let agentTurnIndex = 0;
+			let loopIteration = resumeFrom?.loopIteration ?? 0;
+			// Consumed by the first pass only; every later pass starts at the top.
+			let pendingResume = resumeFrom ?? null;
 
 			// Register this Auto Run for emergency stats/history flush on force-kill.
 			// Populated even if startAutoRun failed (statsAutoRunId null) so killBatchRun can
@@ -597,6 +662,7 @@ export function useBatchRunner({
 				getOutputTokens: () => totalOutputTokens,
 				getTotalCost: () => totalCost,
 				getDocumentsProcessed: () => documents.length,
+				kind: 'spec-driven',
 			};
 
 			// Per-loop tracking for loop summary. The span is sleep-aware so a
@@ -677,11 +743,18 @@ export function useBatchRunner({
 					break;
 				}
 
+				// A resumed pass starts part way through. The documents before its
+				// start point were worked before the restart, so the pass counts as
+				// productive even if nothing is left to do after it.
+				const firstDocIndex = pendingResume?.documentIndex ?? 0;
+				const resumeWorkingCopy = pendingResume?.workingCopyPath;
+				pendingResume = null;
+
 				// Track if any tasks were processed in this iteration
-				let anyTasksProcessedThisIteration = false;
+				let anyTasksProcessedThisIteration = firstDocIndex > 0 || Boolean(resumeWorkingCopy);
 
 				// Process each document in order
-				for (let docIndex = 0; docIndex < documents.length; docIndex++) {
+				for (let docIndex = firstDocIndex; docIndex < documents.length; docIndex++) {
 					// Check for stop request before each document
 					if (stopRequestedRefs.current[sessionId]) {
 						break;
@@ -732,9 +805,26 @@ export function useBatchRunner({
 					// The actual filename to process (may be working copy for reset-on-completion docs)
 					let effectiveFilename = docEntry.filename;
 
-					// Create working copy for reset-on-completion documents
-					// Working copies are stored in /Runs/ and the original is never modified
-					if (docEntry.resetOnCompletion) {
+					// A run resumed after a restart keeps working in the copy it had
+					// already started, so the tasks it checked off there stay done.
+					// A missing copy reads as empty and falls through to a fresh one.
+					const resumedCopy =
+						docEntry.resetOnCompletion && docIndex === firstDocIndex && resumeWorkingCopy
+							? await readDocAndCountTasks(folderPath, resumeWorkingCopy, sshRemoteId)
+							: null;
+					if (resumeWorkingCopy && resumedCopy?.content) {
+						workingCopies.set(docEntry.filename, resumeWorkingCopy);
+						effectiveFilename = resumeWorkingCopy;
+						remainingTasks = resumedCopy.taskCount;
+						docContent = resumedCopy.content;
+						docCheckedCount = resumedCopy.checkedCount;
+						docTasksTotal = remainingTasks;
+						noteAutoRunWorkingCopy(sessionId, docIndex, loopIteration, effectiveFilename);
+						// This pass had already finished the document before the restart.
+						if (remainingTasks === 0) continue;
+					} else if (docEntry.resetOnCompletion) {
+						// Create working copy for reset-on-completion documents
+						// Working copies are stored in /Runs/ and the original is never modified
 						try {
 							const { workingCopyPath } = await window.maestro.autorun.createWorkingCopy(
 								folderPath,
@@ -744,6 +834,7 @@ export function useBatchRunner({
 							);
 							workingCopies.set(docEntry.filename, workingCopyPath);
 							effectiveFilename = workingCopyPath;
+							noteAutoRunWorkingCopy(sessionId, docIndex, loopIteration, workingCopyPath);
 
 							// Re-read the working copy for task counting
 							const workingCopyResult = await readDocAndCountTasks(
@@ -922,6 +1013,13 @@ export function useBatchRunner({
 						// gate on a different line is treated as a fresh notification.
 						activeHitlGateLine = null;
 
+						// Work an earlier task delegated must finish before this one
+						// starts: this task may be the one that integrates it.
+						const delegated = await awaitDelegationsBeforeTurn(delegationRunId, delegationWait);
+						if (delegated.stopped) break;
+						const delegationResults = [...carriedDelegationResults, ...delegated.results];
+						carriedDelegationResults = [];
+
 						// Use extracted document processor hook for task processing
 						// This handles: template substitution, document expansion, agent spawning,
 						// session registration, re-reading document, and synopsis generation
@@ -946,6 +1044,13 @@ export function useBatchRunner({
 						});
 						await progressPoll.start();
 
+						// Consumed here rather than inside processTask so the take
+						// happens exactly once per dispatch: a note the operator sends
+						// after this line belongs to the NEXT task, not to a prompt that
+						// has already been built. Held outside the try so a task that
+						// throws can still report back to the notes it took.
+						const steeringNotes = takeSteeringNotesForDispatch(sessionId);
+
 						try {
 							const taskResult = await documentProcessor.processTask(
 								{
@@ -959,11 +1064,9 @@ export function useBatchRunner({
 									taskSelectionMode,
 									sshRemoteId,
 									runOverrides,
-									// Consumed here rather than inside processTask so the take
-									// happens exactly once per dispatch: a note the operator
-									// sends after this line belongs to the NEXT task, not to a
-									// prompt that has already been built.
-									steeringNotes: takeSteeringNotesForDispatch(sessionId),
+									steeringNotes,
+									autoRunId: delegationRunId,
+									delegationResults,
 								},
 								effectiveFilename, // Use working copy path for reset-on-completion docs
 								docCheckedCount,
@@ -975,6 +1078,14 @@ export function useBatchRunner({
 							);
 
 							progressPoll.stop();
+							if (!taskResult.success) carriedDelegationResults = delegationResults;
+
+							// Bring the task's reply back to the notes it was steered by.
+							recordSteeringResponse(sessionId, steeringNotes, {
+								summary: taskResult.shortSummary,
+								text: taskResult.fullSynopsis,
+								success: taskResult.success,
+							});
 
 							// Track agent session IDs
 							if (taskResult.agentSessionId) {
@@ -1083,14 +1194,18 @@ export function useBatchRunner({
 								});
 							}
 
-							// Record this task in stats database (if stats tracking is active)
-							if (statsAutoRunId && tasksCompletedThisRun > 0) {
+							// Record this agent TURN in the stats database (if stats tracking
+							// is active). Every invocation is recorded, including turns that
+							// ticked no checkbox, so the dashboard's turn durations and
+							// time-of-day chart see stalled turns too; checkbox counts come
+							// from the run row, not from here.
+							if (statsAutoRunId) {
 								try {
 									await window.maestro.stats.recordAutoTask({
 										autoRunSessionId: statsAutoRunId,
 										sessionId: sessionId,
 										agentType: session.toolType,
-										taskIndex: totalCompletedTasks - 1, // 0-indexed
+										taskIndex: agentTurnIndex++, // 0-indexed turn within the run
 										taskContent: shortSummary || undefined,
 										startTime: Date.now() - elapsedTimeMs,
 										duration: elapsedTimeMs,
@@ -1117,8 +1232,13 @@ export function useBatchRunner({
 								totalCost += usageStats.totalCostUsd || 0;
 							}
 
-							// Update Symphony contribution with real-time progress
-							if (session.symphonyMetadata?.isSymphonySession) {
+							// Update Symphony contribution with real-time progress (only while
+							// the Symphony Encore Feature is on - a disabled feature has no
+							// footprint, so no IPC either).
+							if (
+								session.symphonyMetadata?.isSymphonySession &&
+								useSettingsStore.getState().encoreFeatures?.symphony === true
+							) {
 								window.maestro.symphony
 									.updateStatus({
 										contributionId: session.symphonyMetadata.contributionId,
@@ -1214,6 +1334,20 @@ export function useBatchRunner({
 								logger.warn('[BatchProcessor] Failed to add task history entry:', undefined, {
 									sessionId,
 									error: historyError,
+								});
+							}
+
+							// Optional per-task inbox entries never alter the existing popup/audio policy.
+							if (useSettingsStore.getState().notificationHistoryAutoRunTasks) {
+								notifyToast({
+									type: success ? 'success' : 'error',
+									title: success ? 'Auto Run task complete' : 'Auto Run task failed',
+									message: fullSynopsis || shortSummary,
+									project: session.name,
+									agentSessionId,
+									sessionId,
+									taskDuration: elapsedTimeMs,
+									historyOnly: true,
 								});
 							}
 
@@ -1333,11 +1467,17 @@ export function useBatchRunner({
 							}
 						} catch (error) {
 							progressPoll.stop();
+							carriedDelegationResults = delegationResults;
 							logger.error(
 								`[BatchProcessor] Error running task in ${docEntry.filename} for session ${sessionId}:`,
 								undefined,
 								error
 							);
+							recordSteeringResponse(sessionId, steeringNotes, {
+								summary: `[${docEntry.filename}] Task failed`,
+								text: error instanceof Error ? error.message : String(error),
+								success: false,
+							});
 
 							// Check if an error resolution promise was created (e.g., by onAgentError → pauseBatchOnError)
 							// This handles the case where the agent error (e.g., context limit) triggered a pause,
@@ -1574,6 +1714,23 @@ export function useBatchRunner({
 				}));
 			}
 
+			// Delegated work still running after the last task is waited for, and
+			// whatever no task received is recorded, so the run's History says what
+			// its delegates did.
+			const lateDelegations = await settleDelegationsAtRunEnd(delegationRunId, delegationWait);
+			endAutoRunDelegations(delegationRunId);
+			if (lateDelegations.length > 0) {
+				void onAddHistoryEntry({
+					type: 'AUTO',
+					timestamp: Date.now(),
+					summary: `${lateDelegations.length} delegated ${lateDelegations.length === 1 ? 'task' : 'tasks'} finished after the last task`,
+					fullResponse: formatDelegationHistory(lateDelegations),
+					projectPath: effectiveCwd,
+					sessionId,
+					success: lateDelegations.every((d) => d.status === 'completed'),
+				});
+			}
+
 			// Working copy approach: no cleanup needed
 			// - Original documents are never modified
 			// - Working copies in /Runs/ serve as audit logs and are kept
@@ -1590,14 +1747,21 @@ export function useBatchRunner({
 				worktreePath
 			) {
 				// For worktree-dispatched runs, the main repo is the parent session's cwd
-				const mainRepoCwd = config.worktreeTarget
-					? getSessions().find((s) => s.id === session.parentSessionId)?.cwd || session.cwd
-					: session.cwd;
+				const parentSession = config.worktreeTarget
+					? getSessions().find((s) => s.id === session.parentSessionId)
+					: undefined;
+				const mainRepoCwd = parentSession?.cwd || session.cwd;
+				// config.worktree never carries the SSH remote; without it the push runs locally
+				const prSshRemoteId =
+					sshRemoteId ||
+					parentSession?.sshRemoteId ||
+					parentSession?.sessionSshRemoteConfig?.remoteId ||
+					undefined;
 
 				const prResult = await worktreeManager.createPR({
 					worktreePath,
 					mainRepoCwd,
-					worktree,
+					worktree: { ...worktree, sshRemoteId: prSshRemoteId },
 					documents,
 					totalCompletedTasks,
 				});
@@ -1612,13 +1776,15 @@ export function useBatchRunner({
 					});
 				}
 
-				// Record PR result in history so it's visible in the worktree agent's history panel
+				// Record PR result in history so it's visible in the worktree agent's history panel.
+				// A failed push's error is its whole pre-push log (megabytes), so the
+				// summary takes one line of it and the full text stays in fullResponse.
 				onAddHistoryEntry({
 					type: 'AUTO',
 					timestamp: Date.now(),
 					summary: prResult.success
 						? `PR created: ${prResult.prUrl}`
-						: `PR creation failed: ${prResult.error || 'Unknown error'}`,
+						: `PR creation failed: ${historySummaryLine(prResult.error || 'Unknown error')}`,
 					fullResponse: prResult.success
 						? `**Pull Request Created**\n\n- **URL:** ${prResult.prUrl}\n- **Branch:** \`${worktreeBranch}\`\n- **Target:** \`${prResult.targetBranch || 'unknown'}\`\n- **Tasks Completed:** ${totalCompletedTasks}`
 						: `**Pull Request Creation Failed**\n\n- **Error:** ${prResult.error || 'Unknown error'}\n- **Branch:** \`${worktreeBranch}\`\n- **Target:** \`${prResult.targetBranch || 'unknown'}\``,
@@ -1711,10 +1877,14 @@ export function useBatchRunner({
 				// End stats tracking for this Auto Run session
 				if (statsAutoRunId) {
 					try {
+						// A looping run ticks the same checkboxes once per loop, so its
+						// completions can pass the start-time total; report the larger
+						// figure (the same one the run's own summary shows).
 						await window.maestro.stats.endAutoRun(
 							statsAutoRunId,
 							finalTotals.totalElapsedMs,
-							finalTotals.totalCompletedTasks
+							finalTotals.totalCompletedTasks,
+							Math.max(initialTotalTasks, finalTotals.totalCompletedTasks)
 						);
 					} catch (statsError) {
 						// Don't fail cleanup if stats tracking fails
@@ -1729,8 +1899,10 @@ export function useBatchRunner({
 			flushDebouncedUpdate(sessionId);
 
 			// The run is over, so there is no next task to deliver a note to. Drop
-			// anything still pending rather than letting it ambush a future run.
-			clearSteeringNotes(sessionId);
+			// anything still pending rather than letting it ambush a future run. The
+			// delivered notes stay until the next run starts: the reply to the last
+			// one has only just landed, and it is the one the operator is waiting on.
+			clearPendingSteeringNotes(sessionId);
 
 			// Reset state for this session using COMPLETE_BATCH action
 			// (not updateBatchStateAndBroadcast which only supports UPDATE_PROGRESS)
@@ -1758,6 +1930,8 @@ export function useBatchRunner({
 					outputTokens: finalTotals.totalOutputTokens,
 					totalCostUsd: finalTotals.totalCost,
 					documentsProcessed: documents.length,
+					kind: 'spec-driven',
+					result: finalDetails,
 				});
 			}
 
@@ -1780,6 +1954,7 @@ export function useBatchRunner({
 
 			// Allow system to sleep now that Auto Run is complete
 			window.maestro.power.removeReason(`autorun:${sessionId}`);
+			untrackAutoRunLaunch(sessionId);
 
 			// Release this run's claim on the STATUS.json watcher. The main-process
 			// watcher only closes once every subscriber has released it, so a sibling

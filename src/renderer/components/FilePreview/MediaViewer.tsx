@@ -28,17 +28,26 @@ import { GhostIconButton } from '../ui/GhostIconButton';
 import { Spinner } from '../ui/Spinner';
 import { formatMediaTime } from '../../utils/mediaItems';
 import { resolveMediaStreamSrc } from '../../utils/mediaStreamSrc';
-import { MEDIA_PLAYBACK_RATES, isMediaStreamUrl, type MediaKind } from '../../../shared/mediaTypes';
+import {
+	MEDIA_PLAYBACK_RATES,
+	isMediaStreamUrl,
+	isRemoteMediaUrl,
+	type MediaKind,
+} from '../../../shared/mediaTypes';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useEventListener } from '../../hooks/utils/useEventListener';
 import { useAnchoredMenuPosition } from '../../hooks/ui/useAnchoredMenuPosition';
+import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
 
 interface MediaViewerProps {
 	/** Whether to mount an <audio> or a <video> element. */
 	kind: MediaKind;
 	/** File name, used for the audio placeholder label. */
 	name: string;
-	/** Absolute path. Re-resolved into a fresh stream URL, and the "open externally" target. */
+	/**
+	 * Absolute path, re-resolved into a fresh stream URL; or an http(s) URL the
+	 * element loads directly. Also the "open externally" target either way.
+	 */
 	path: string;
 	/** Start playing as soon as the file is ready. Set for tabs the user just opened. */
 	autoplay?: boolean;
@@ -80,6 +89,12 @@ interface MediaViewerProps {
 	 * measured here rather than assumed by the frame.
 	 */
 	onTransportHeightChange?: (height: number) => void;
+	/**
+	 * Narrowest the transport can be without clipping a control. The floating
+	 * frame uses it as its width floor; the set of buttons varies (prev/next,
+	 * fullscreen, the speed label), so no fixed minimum is right for all of them.
+	 */
+	onTransportMinWidthChange?: (width: number) => void;
 	/** Widget navigation. Rendered inside the transport when provided. */
 	onPrev?: () => void;
 	onNext?: () => void;
@@ -96,6 +111,25 @@ interface MediaViewerProps {
 const SKIP_SECONDS = 10;
 /** Seconds jumped by shift+arrow, for fine scrubbing. */
 const FINE_SKIP_SECONDS = 5;
+
+/**
+ * Width the transport needs to show every control, whatever width it has now.
+ *
+ * The controls row pushes loop/speed/open right with a `flex-1` spacer, so the
+ * row's content width is its scroll width minus whatever the spacer absorbed:
+ * with room to spare the spacer holds the slack, and in a row too narrow for its
+ * buttons the spacer is zero and the scroll width is the overflowing content.
+ * The transport's own padding and border are added back on top.
+ */
+function transportMinWidth(
+	transport: HTMLElement,
+	controls: HTMLElement,
+	spacer: HTMLElement
+): number {
+	const rowContent = controls.scrollWidth - spacer.getBoundingClientRect().width;
+	const transportInset = transport.offsetWidth - controls.clientWidth;
+	return Math.ceil(rowContent + transportInset);
+}
 
 interface PlaybackRateMenuProps {
 	/** The speed button the list hangs above. */
@@ -133,13 +167,12 @@ const PlaybackRateMenu = memo(function PlaybackRateMenu({
 			data-testid="playback-rate-menu"
 			// Above the floating player (60) and its docked frame (5), far below
 			// modals (9999) so it can never cover an overlay.
-			className="fixed z-[100] py-1 rounded shadow-xl border max-h-64 overflow-y-auto select-none"
+			className="fixed z-[100] py-1 rounded max-h-64 overflow-y-auto select-none"
 			style={{
 				left,
 				top,
 				opacity: ready ? 1 : 0,
-				backgroundColor: theme.colors.bgActivity,
-				borderColor: theme.colors.border,
+				...elevatedSurfaceStyle(theme),
 			}}
 		>
 			{MEDIA_PLAYBACK_RATES.map((option) => (
@@ -185,6 +218,7 @@ export const MediaViewer = memo(function MediaViewer({
 	onAspectChange,
 	onDurationKnown,
 	onTransportHeightChange,
+	onTransportMinWidthChange,
 	onPrev,
 	onNext,
 	toggleRequest = 0,
@@ -193,6 +227,8 @@ export const MediaViewer = memo(function MediaViewer({
 	const mediaRef = useRef<HTMLMediaElement | null>(null);
 	const containerRef = useRef<HTMLDivElement>(null);
 	const transportRef = useRef<HTMLDivElement>(null);
+	const controlsRowRef = useRef<HTMLDivElement>(null);
+	const controlsSpacerRef = useRef<HTMLDivElement>(null);
 	const rateButtonRef = useRef<HTMLButtonElement>(null);
 	const rateMenuRef = useRef<HTMLDivElement>(null);
 
@@ -255,6 +291,13 @@ export const MediaViewer = memo(function MediaViewer({
 		autoplayPendingRef.current = autoplayRequestedRef.current;
 		resumeRef.current = resumeRequestedRef.current;
 
+		// A remote URL is already something the element can load: there is no file
+		// to read, no capability token to mint, and no web-desktop route to map.
+		if (isRemoteMediaUrl(path)) {
+			setSrc(path);
+			return;
+		}
+
 		void (async () => {
 			try {
 				const resolved = await window.maestro.fs.readFile(path);
@@ -289,24 +332,45 @@ export const MediaViewer = memo(function MediaViewer({
 		onPlayingChange?.(playing);
 	}, [playing, onPlayingChange]);
 
-	// Measure the transport for the floating frame's height math. Measured, not
-	// assumed: the strip's height comes out of font metrics, so it differs
-	// between platforms and any hard-coded number would letterbox video on the
-	// ones it was not tuned on. Observed rather than read once, since the row
-	// gains buttons (prev/next, fullscreen) depending on the queue and the file.
+	// Measure the transport for the floating frame's size math. Measured, not
+	// assumed: the strip's height and the width its controls need both come out
+	// of font metrics, so they differ between platforms and any hard-coded number
+	// would letterbox video or clip buttons on the ones it was not tuned on.
+	// Observed rather than read once, since the row gains buttons (prev/next,
+	// fullscreen) depending on the queue and the file.
+	const hasPrev = Boolean(onPrev);
+	const hasNext = Boolean(onNext);
 	useEffect(() => {
-		const element = transportRef.current;
-		if (!element || !onTransportHeightChange) return;
+		const transport = transportRef.current;
+		const controls = controlsRowRef.current;
+		const spacer = controlsSpacerRef.current;
+		if (!transport || (!onTransportHeightChange && !onTransportMinWidthChange)) return;
 		const report = () => {
-			const height = element.getBoundingClientRect().height;
-			if (height > 0) onTransportHeightChange(height);
+			const height = transport.getBoundingClientRect().height;
+			if (height > 0) onTransportHeightChange?.(height);
+			if (controls && spacer && onTransportMinWidthChange) {
+				const minWidth = transportMinWidth(transport, controls, spacer);
+				if (minWidth > 0) onTransportMinWidthChange(minWidth);
+			}
 		};
 		report();
 		if (typeof ResizeObserver === 'undefined') return;
 		const observer = new ResizeObserver(report);
-		observer.observe(element);
+		observer.observe(transport);
+		// The spacer shrinks when a button joins a row that still fits, which the
+		// transport's own box never reports. A row that already overflows has a
+		// zero-width spacer, so the deps below cover that case.
+		if (spacer) observer.observe(spacer);
 		return () => observer.disconnect();
-	}, [onTransportHeightChange]);
+	}, [
+		onTransportHeightChange,
+		onTransportMinWidthChange,
+		hasPrev,
+		hasNext,
+		isVideo,
+		playbackRate,
+		loadState,
+	]);
 
 	// Report position continuously rather than only on unmount: React gives no
 	// "about to unmount with fresh DOM state" hook, and the element is gone by
@@ -375,6 +439,8 @@ export const MediaViewer = memo(function MediaViewer({
 	// in Default App" escape hatch on screen for the case where it helps.
 	const handleMediaError = useCallback(() => {
 		setLoadState('error');
+		// A URL has no disk to ask; the error card speaks for it.
+		if (isRemoteMediaUrl(path)) return;
 		const forPath = path;
 		void window.maestro.fs
 			.stat(forPath)
@@ -466,8 +532,10 @@ export const MediaViewer = memo(function MediaViewer({
 		if (el && 'requestFullscreen' in el) void el.requestFullscreen().catch(() => undefined);
 	}, []);
 
+	const isRemote = isRemoteMediaUrl(path);
 	const openExternally = useCallback(() => {
-		void window.maestro.shell.openPath(path);
+		if (isRemoteMediaUrl(path)) void window.maestro.shell.openExternal(path);
+		else void window.maestro.shell.openPath(path);
 	}, [path]);
 
 	// Close the speed menu on any outside click. Both the button and the portaled
@@ -602,10 +670,12 @@ export const MediaViewer = memo(function MediaViewer({
 				<AlertTriangle className="w-12 h-12" style={{ color: theme.colors.textDim }} />
 				<div className="text-center">
 					<p className="text-lg font-medium" style={{ color: theme.colors.textMain }}>
-						Cannot Play This File
+						{isRemote ? 'Cannot Play This Stream' : 'Cannot Play This File'}
 					</p>
 					<p className="text-sm mt-1" style={{ color: theme.colors.textDim }}>
-						The codec inside this container is not supported.
+						{isRemote
+							? 'The URL did not return playable media, the server refused the request, or the format is not a progressive MP4 / plain audio file.'
+							: 'The codec inside this container is not supported.'}
 					</p>
 					<button
 						onClick={openExternally}
@@ -613,7 +683,7 @@ export const MediaViewer = memo(function MediaViewer({
 						style={{ backgroundColor: theme.colors.accent, color: theme.colors.accentForeground }}
 					>
 						<ExternalLink className="w-4 h-4" />
-						Open in Default App
+						{isRemote ? 'Open in Browser' : 'Open in Default App'}
 					</button>
 				</div>
 			</div>
@@ -706,7 +776,7 @@ export const MediaViewer = memo(function MediaViewer({
 				</div>
 
 				{/* Controls */}
-				<div className="flex items-center gap-1">
+				<div ref={controlsRowRef} className="flex items-center gap-1">
 					{onPrev && (
 						<GhostIconButton
 							onClick={onPrev}
@@ -778,7 +848,7 @@ export const MediaViewer = memo(function MediaViewer({
 						/>
 					</div>
 
-					<div className="flex-1" />
+					<div ref={controlsSpacerRef} className="flex-1" />
 
 					<GhostIconButton
 						onClick={toggleLoop}
@@ -830,8 +900,8 @@ export const MediaViewer = memo(function MediaViewer({
 
 					<GhostIconButton
 						onClick={openExternally}
-						title="Open in default app"
-						ariaLabel="Open in default app"
+						title={isRemote ? 'Open in browser' : 'Open in default app'}
+						ariaLabel={isRemote ? 'Open in browser' : 'Open in default app'}
 						color={theme.colors.textDim}
 					>
 						<ExternalLink className="w-4 h-4" />

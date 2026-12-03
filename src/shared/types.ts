@@ -4,6 +4,10 @@
 // Re-export agent ID constants and types from the single source of truth
 export { AGENT_IDS, isValidAgentId } from './agentIds';
 export type { AgentId } from './agentIds';
+import type { LiftedToPointer } from './maestro-lib/agents/lift-pointer';
+import type { CodexTransport } from './codexTransport';
+import type { HarnessControlMode } from './maestro-lib/providers/native-control';
+import type { NativeSessionBinding } from './maestro-lib/agents/providerSwap';
 
 /**
  * Union type of all valid agent IDs.
@@ -50,6 +54,45 @@ export function nextThinkingMode(mode: ThinkingMode | undefined): ThinkingMode {
 /** Narrow an unknown value to a {@link ThinkingMode}, or `undefined` if it isn't one. */
 export function asThinkingMode(value: unknown): ThinkingMode | undefined {
 	return THINKING_MODES.includes(value as ThinkingMode) ? (value as ThinkingMode) : undefined;
+}
+
+/**
+ * The exit clearing point of {@link ThinkingMode}: what a tab's transcript keeps once its turn
+ * ends. 'sticky' keeps the `thinking` and `tool` entries; 'on' and 'off' drop them. One rule for
+ * the desktop's exit cleanup (`cleanupExitedTabLogs()`) and a headless host's turn record
+ * (`buildTurnTranscript()`), so a sticky tab reads the same in every mode. Returns `logs` itself
+ * when nothing is dropped.
+ */
+export function logsKeptAtTurnEnd<T extends { source: string }>(logs: T[], mode: unknown): T[] {
+	if (mode === 'sticky') return logs;
+	const kept = logs.filter((log) => log.source !== 'thinking' && log.source !== 'tool');
+	return kept.length === logs.length ? logs : kept;
+}
+
+/**
+ * The mid-turn clearing points of {@link ThinkingMode}: what a turn that is still running shows.
+ * 'off' shows no `thinking` entry (the desktop drops the chunk, `useAgentThinkingListener`); once
+ * answer text arrived, 'on' and 'off' show no `thinking` or `tool` entry from before it (the
+ * inline clear point of `useBatchedSessionUpdates`); 'sticky' shows them all. For the live tail of
+ * a turn another Maestro runs (`projectHostedSession()`), so it draws what a local turn draws.
+ * Returns `logs` itself when nothing is dropped.
+ */
+export function logsShownMidTurn<T extends { source: string }>(logs: T[], mode: unknown): T[] {
+	if (mode === 'sticky') return logs;
+	const showsThinking = !!mode && mode !== 'off';
+	let answerAt = -1;
+	for (let i = logs.length - 1; i >= 0; i--) {
+		if (logs[i].source === 'stdout') {
+			answerAt = i;
+			break;
+		}
+	}
+	const kept = logs.filter((log, i) => {
+		if (log.source !== 'thinking' && log.source !== 'tool') return true;
+		if (i < answerAt) return false;
+		return log.source === 'tool' || showsThinking;
+	});
+	return kept.length === logs.length ? logs : kept;
 }
 
 /**
@@ -153,8 +196,10 @@ export interface AgentCapabilities {
 	supportsAppendSystemPrompt: boolean;
 
 	/**
-	 * Agent maintains a per-project persistent memory store on disk that Maestro
-	 * can browse and edit. Claude Code does this at ~/.claude/projects/<path>/memory/.
+	 * Agent maintains a persistent memory store on disk that Maestro can browse
+	 * and edit in the Memory Viewer. Claude Code keeps one per project
+	 * (`~/.claude/projects/<path>/memory/`), Codex one per account
+	 * (`$CODEX_HOME/memories/`). Layouts live in `src/main/memory-manager.ts`.
 	 */
 	supportsProjectMemory: boolean;
 
@@ -171,12 +216,34 @@ export interface AgentCapabilities {
 	supportsAdditionalDirectories: boolean;
 
 	/**
+	 * Where this agent's token speed (input and output tokens per second, per
+	 * model API call) is measured from. Every agent MUST declare it, so a new
+	 * harness cannot ship without deciding how its throughput is read.
+	 *
+	 * - `'transcript'`: its on-disk transcript times each call (Claude Code,
+	 *   Codex). The live stream is used only when the agent runs on an SSH host,
+	 *   whose transcript Maestro cannot read, and only if its parser implements
+	 *   `extractCallTiming`.
+	 * - `'stream'`: its live JSON stream marks each call; the parser implements
+	 *   `AgentOutputParser.extractCallTiming` and the main process times calls
+	 *   as the events arrive. Recorded from the day it ships, local or SSH.
+	 * - `'none'`: the provider reports no per-call usage (only per-turn totals,
+	 *   or nothing). Say why next to the value.
+	 *
+	 * See `TokenSpeedMeasurement` and PROVIDER-SUPPORT.md "Token speed".
+	 */
+	tokenSpeedMeasurement: TokenSpeedMeasurement;
+
+	/**
 	 * How images should be handled on resume when -i flag is not available.
 	 * 'prompt-embed': Save images to temp files and embed file paths in the prompt text.
 	 * undefined: Use default image handling (or no special resume handling needed).
 	 */
 	imageResumeMode?: 'prompt-embed';
 }
+
+/** Where an agent's per-call token speed comes from (see `AgentCapabilities.tokenSpeedMeasurement`). */
+export type TokenSpeedMeasurement = 'transcript' | 'stream' | 'none';
 
 /**
  * Default capabilities - safe defaults for unknown agents.
@@ -210,6 +277,7 @@ export const DEFAULT_CAPABILITIES: AgentCapabilities = {
 	supportsAppendSystemPrompt: false,
 	supportsProjectMemory: false,
 	supportsAdditionalDirectories: false,
+	tokenSpeedMeasurement: 'none',
 };
 
 // Session group
@@ -222,6 +290,14 @@ export interface Group {
 	color?: string;
 	parentGroupId?: string;
 	collapsed: boolean;
+	/**
+	 * Parked out of the Left Bar. A middle ground between keeping a group on
+	 * screen and deleting it: hiding SUPPRESSES the group from the list, it
+	 * never restricts access, so the agents inside stay reachable through
+	 * search, the Cmd+O switcher, and every other surface. Optional because
+	 * every group written before this field existed reads back as visible.
+	 */
+	hidden?: boolean;
 }
 
 export function isWorktreeGroup(group: Group): boolean {
@@ -253,9 +329,13 @@ export interface SessionInfo {
 	toolType: ToolType;
 	cwd: string;
 	projectRoot: string;
+	/** The agent's original working directory, persisted by the desktop app. Older records may lack it. */
+	fullPath?: string;
 	autoRunFolderPath?: string;
 	/** Extra directories granted beyond the working directory (prompt-level grants). */
 	additionalDirectories?: AdditionalDirectory[];
+	/** The Additional Directory the Files panel is browsing (see src/shared/fileTreeRoot.ts). */
+	fileTreeRoot?: string;
 	/**
 	 * Per-agent worktree settings (Worktree Directory, watcher, setup script).
 	 * Set on parent agents from the Git menu's Configure Worktrees dialog.
@@ -263,6 +343,8 @@ export interface SessionInfo {
 	worktreeConfig?: SessionWorktreeConfig;
 	/** Left Bar bookmark - pins the agent to the Bookmarks section at the top. */
 	bookmarked?: boolean;
+	/** The pinned Pianola manager agent; its system prompt gets the Pianola role section. */
+	isPianola?: boolean;
 	/** Per-session model override (wins over agent-level `model` config option). */
 	customModel?: string;
 	/** Per-session effort/reasoning override (wins over agent-level config). */
@@ -279,6 +361,15 @@ export interface SessionInfo {
 	 * can be turned back on without retyping its value.
 	 */
 	customEnvVarsDisabled?: Record<string, string>;
+	/**
+	 * Secret env var NAMES this agent needs but whose values are never stored:
+	 * written by bundle import from the bundle's `env.required`. The CLI and
+	 * Cue resolve each one at launch from `$CREDENTIALS_DIRECTORY/<NAME>`,
+	 * `/run/secrets/<NAME>` or the environment (`src/shared/serverSecrets.ts`)
+	 * and hand it to this agent alone. The desktop carries the field unchanged
+	 * and never reads it; bundle export writes it back into `env.required`.
+	 */
+	requiredSecrets?: string[];
 	/** Prefixed to the first message of every new session (not shown in chat). */
 	newSessionMessage?: string;
 	/** Appended to every message sent to the agent (not shown in chat). */
@@ -293,6 +384,15 @@ export interface SessionInfo {
 	maestroPMode?: 'interactive' | 'dynamic';
 	/** Per-session override of the maestro-p binary path. */
 	maestroPPath?: string;
+	/**
+	 * Codex transport preference: `'app-server'` (default when absent) runs interactive
+	 * chat turns (locally or over SSH) on `codex app-server` so reasoning streams and
+	 * turns can be steered mid-turn; `'exec'` explicitly opts out to `codex exec`.
+	 * Resolve with `resolveCodexTransport` in shared/codexTransport.
+	 */
+	codexTransport?: CodexTransport;
+	/** Optional native protocol control mode. Absent means the current transport. */
+	harnessControlMode?: HarnessControlMode;
 	/**
 	 * Agent Resilience: auto-resend the failed prompt on transient upstream
 	 * availability errors (Overloaded / 529 / 5xx / throttling) using exponential
@@ -316,6 +416,120 @@ export interface SessionInfo {
 	codexAutoResetOnExhaustion?: boolean;
 	/** Per-session SSH remote config - when enabled, CLI spawns via SSH. */
 	sessionSshRemoteConfig?: AgentSshRemoteConfig;
+	/**
+	 * Federation: set once this SSH agent was lifted onto its remote's host. The agent keeps every
+	 * tab and transcript, but its sends are refused with a pointer at `peer:agentId`. Read it
+	 * through `readLiftedTo()` / `liftedSendRefusal()` in `src/shared/maestro-lib/agents/lift-pointer.ts`.
+	 */
+	liftedTo?: LiftedToPointer;
+	/** Federation: the host's copy a move back left behind. Read it through `readLeftOnHost()`. */
+	leftOnHost?: LiftedToPointer;
+	/** Federation, on a host: the id of the agent this record was lifted from (`planAgentImport()`). */
+	liftedFromAgentId?: string;
+}
+
+/**
+ * A reported USD amount. Tick strings are canonical nonnegative decimal integers
+ * at 10^10 ticks/USD, validated BEFORE numeric coercion. Never reconstruct them
+ * from an unsafe JS number. `costUsd` is a display approximation when ticks exist.
+ * Strings keep exact amounts JSON-safe across IPC, persistence and web clients.
+ */
+export type UsageCostAmount =
+	| { costUsd: number; costUsdTicks?: string }
+	| { costUsd?: number; costUsdTicks: string };
+
+/**
+ * Completeness of a cost observation.
+ * Exact runtime ticks still have source `runtime-stream`, not provider billing
+ * authority. An exact zero requires explicit complete provider cost evidence.
+ */
+export type UsageCost =
+	| { status: 'unknown'; reason?: string }
+	| ({ status: 'exact' } & UsageCostAmount)
+	| { status: 'partial'; costUsd?: number; costUsdTicks?: string; reason?: string }
+	| {
+			status: 'estimated';
+			costUsd: number;
+			model: string;
+			pricingRevision: string;
+			completeness: 'complete' | 'partial' | 'unknown';
+	  };
+
+/** Model/child detail uses the same disjoint buckets as the shared totals. */
+export interface UsageBreakdown extends Partial<
+	Pick<
+		UsageStats,
+		| 'inputTokens'
+		| 'outputTokens'
+		| 'cacheReadInputTokens'
+		| 'cacheCreationInputTokens'
+		| 'reasoningTokens'
+	>
+> {
+	model?: string;
+	callCount?: number;
+	mainAgentRounds?: number;
+	completeness: 'complete' | 'partial' | 'unknown';
+	cost: UsageCost;
+}
+
+/** Where a usage figure was read: a gateway's meter, the provider's billing record, this host's own stream, nowhere. */
+export type UsageSourceKind = 'gateway' | 'provider-billing' | 'runtime-stream' | 'none';
+
+/** Whether cached input tokens were counted inside `inputTokens` (OpenAI) or beside it (Anthropic). */
+export type CacheReadCounting = 'beside-input' | 'inside-input' | 'unknown';
+
+/**
+ * Accounting facts carried unchanged at the parsed/shared usage boundary.
+ * Optional on legacy events; absence means unspecified, never complete/free.
+ * Context occupancy stays in `absoluteUsage`, separate from all spend scopes.
+ */
+export interface UsageAccounting {
+	source: UsageSourceKind;
+	/** Provider selected by the executing host, independent of later agent/provider swaps. */
+	providerId?: string;
+	/** Producer protocol route (for example native-headless or acp), not policy qualification. */
+	route?: string;
+	scope: 'response' | 'turn' | 'process-session' | 'native-session' | 'child';
+	/** A snapshot replaces its scope's prior observations; it is not another delta. */
+	reporting: 'delta' | 'snapshot';
+	/** Opaque account/host scope; native session IDs alone need not be globally unique. */
+	scopeId?: string;
+	providerSessionId?: string;
+	/** Process-session totals reset on a new process, including after resume. */
+	processGeneration?: string;
+	turnId?: string;
+	requestId?: string | number;
+	responseId?: string;
+	/** Final for this scope only. Final does not imply complete usage or success. */
+	final?: boolean;
+	/**
+	 * Describe the accompanying top-level input bucket. Native uncached input uses
+	 * beside-input for both; raw ACP full input uses inside-input for both. After
+	 * normalization both become beside-input. Never subtract a cache bucket twice.
+	 */
+	cacheReadCounting: CacheReadCounting;
+	cacheCreationCounting: CacheReadCounting;
+	completeness: 'complete' | 'partial' | 'unknown';
+	cost: UsageCost;
+	/** An optional estimate must not overwrite a known partial reported ledger. */
+	estimatedCost?: Extract<UsageCost, { status: 'estimated' }>;
+	/** Whether the parent's totals already include completed or still-running children. */
+	childInclusion: 'excluded' | 'completed' | 'all' | 'unknown';
+	childCompleteness: 'complete' | 'partial' | 'unknown';
+	callCount?: number;
+	mainAgentRounds?: number;
+	/** Detail of the same totals, not additional amounts to sum into them. */
+	models?: Array<UsageBreakdown & { model: string }>;
+	children?: Array<
+		UsageBreakdown & {
+			providerSessionId?: string;
+			parentToolUseId?: string;
+			status: 'running' | 'completed' | 'cancelled' | 'failed' | 'unknown';
+			includedInParent: boolean | 'unknown';
+			models?: Array<UsageBreakdown & { model: string }>;
+		}
+	>;
 }
 
 // Usage statistics from AI agent CLI (Claude Code, Codex, etc.)
@@ -324,7 +538,9 @@ export interface UsageStats {
 	outputTokens: number;
 	cacheReadInputTokens: number;
 	cacheCreationInputTokens: number;
+	/** Legacy numeric projection; consult accounting.cost before treating zero as free. */
 	totalCostUsd: number;
+	accounting?: UsageAccounting;
 	contextWindow: number;
 	/**
 	 * True when `contextWindow` is an authoritative, runtime-resolved value (the
@@ -400,6 +616,19 @@ export interface UsageStats {
 }
 
 /**
+ * Tokens one internal API call spent that no earlier event of its turn
+ * reported (`process:call-usage`). A live progress signal for tokens per
+ * second, never a usage report: the turn's `UsageStats` still counts the whole
+ * turn, these included. Only claude-code sends it today.
+ */
+export interface CallUsage {
+	inputTokens: number;
+	outputTokens: number;
+	cacheReadInputTokens: number;
+	cacheCreationInputTokens: number;
+}
+
+/**
  * History entry types for the History panel.
  *
  * - `USER`  - an interactive turn the user typed themselves.
@@ -415,7 +644,7 @@ export interface UsageStats {
  * Adding a member here? `ALL_HISTORY_ENTRY_TYPES` (shared/history.ts) is the
  * single list every filter/validator iterates - update it, not a local copy.
  */
-export type HistoryEntryType = 'AUTO' | 'USER' | 'CUE' | 'AGENT';
+export type HistoryEntryType = 'AUTO' | 'USER' | 'CUE' | 'AGENT' | 'RELAY';
 
 export interface HistoryEntry {
 	id: string;
@@ -424,6 +653,8 @@ export interface HistoryEntry {
 	summary: string;
 	fullResponse?: string;
 	agentSessionId?: string;
+	/** Observed native ownership for this turn; absent legacy scope remains unknown. */
+	nativeSessionBinding?: NativeSessionBinding;
 	sessionName?: string;
 	projectPath: string;
 	sessionId?: string;
@@ -528,6 +759,11 @@ export interface PlaybookDocumentEntry {
 // Omitted on legacy playbooks → treated as 'task' (the historical behavior).
 export type TaskSelectionMode = 'task' | 'document';
 
+/** Whether an untyped value (a manifest field, a YAML key) is a {@link TaskSelectionMode}. */
+export function isTaskSelectionMode(value: unknown): value is TaskSelectionMode {
+	return value === 'task' || value === 'document';
+}
+
 // A saved Playbook configuration
 export interface Playbook {
 	id: string;
@@ -613,6 +849,8 @@ export interface WorktreeConfig {
 	branchName: string;
 	createPROnCompletion: boolean;
 	prTargetBranch: string;
+	/** Custom GitHub CLI binary used for this run's pull request. */
+	ghPath?: string;
 }
 
 // Per-agent worktree settings, stored on parent sessions as `worktreeConfig`.
@@ -651,6 +889,22 @@ export interface BatchRunConfig {
 	taskSelectionMode?: TaskSelectionMode;
 	worktree?: WorktreeConfig;
 	worktreeTarget?: WorktreeRunTarget;
+	/** Per-run overrides; never change the session's interactive settings. */
+	model?: string;
+	effort?: string;
+	ignoreModelHints?: boolean;
+	/** Missing auto-resume fields use resolveAutoResumePolicy's defaults. */
+	autoResumeOnError?: boolean;
+	autoResumeAfterMin?: number;
+	maxAutoResumes?: number;
+	/** Presence selects goal-driven rather than document/task-driven mode. */
+	goalConfig?: import('./goalDriven/types').GoalRunConfig;
+	/**
+	 * Set only when this launch CONTINUES a run the app quit in the middle of
+	 * (an update restart): the first pass starts at this document and loop pass
+	 * instead of the top. Never set by a launch modal. See autorunRestartResume.ts.
+	 */
+	resumeFrom?: import('./autorunRestartResume').AutoRunResumePoint;
 }
 
 // ============================================================================
@@ -668,6 +922,53 @@ export interface AgentConfigOption {
 	default: any;
 	options?: string[];
 	dynamic?: boolean; // If true, options are fetched at runtime via agents:getConfigOptions IPC
+	/** Display text per select option value; a value without an entry shows as itself. */
+	optionLabels?: Record<string, string>;
+}
+
+/** Selected values only, never a resolved process environment. */
+export interface AgentDiscoverySelection {
+	/** Required for discovery; absence means the UI has not selected a workspace yet. */
+	cwd?: string;
+	customPath?: string;
+	/** An explicit empty record replaces the provider environment. Blanks unset keys. */
+	customEnvVars?: Record<string, string>;
+	model?: string;
+	effort?: string;
+	sessionSshRemoteConfig?: AgentSshRemoteConfig;
+	/** Observed host identity for an existing remote agent. */
+	sshRemoteId?: string;
+}
+
+/** Serializable input to model/config discovery. The host reads all other layers. */
+export interface AgentDiscoveryRequest {
+	providerId: string;
+	forceRefresh?: boolean;
+	context:
+		| {
+				kind: 'agent';
+				sessionId: string;
+				/** Optional current tab/run selections, above the stored agent defaults. */
+				model?: string;
+				effort?: string;
+		  }
+		| (AgentDiscoverySelection & { kind: 'draft' | 'provider-settings' });
+}
+
+export interface AgentDiscoveryResult {
+	status: 'discovered' | 'unavailable' | 'configured-fallback';
+	/** Includes the configured value when present; omission is never proof of invalidity. */
+	options: string[];
+	configuredValue?: string;
+	/** Fixed diagnostics only: no environment, account paths, cache keys or native errors. */
+	reason?:
+		| 'missing-context'
+		| 'invalid-context'
+		| 'remote-unresolved'
+		| 'remote-unqualified'
+		| 'executable-context-unavailable'
+		| 'metadata-unavailable'
+		| 'discovery-unavailable';
 }
 
 // Agent configuration (serializable subset shared across processes)
@@ -717,6 +1018,7 @@ export type AgentErrorType =
 	| 'rate_limited' // Too many requests, quota exceeded
 	| 'network_error' // Connection failed, timeout
 	| 'agent_crashed' // Process exited unexpectedly
+	| 'agent_not_installed' // Provider CLI not found on PATH, or its runtime (Node) missing
 	| 'permission_denied' // Agent lacks required permissions
 	| 'session_not_found' // Session was deleted or doesn't exist
 	| 'hitl_gate' // Playbook reached a human-in-the-loop review marker
@@ -729,6 +1031,13 @@ export type AgentErrorType =
 export interface AgentError {
 	/** The category of error */
 	type: AgentErrorType;
+
+	/**
+	 * `host-supervision`: set only when the host supervisor terminates the turn; overrides a
+	 * successful process exit. `host-link`: a hosted turn drawn ended here because the link to its
+	 * Federation host was lost; it clears when the host reports again.
+	 */
+	source?: 'host-supervision' | 'host-link';
 
 	/** Human-readable error message for display */
 	message: string;
@@ -763,6 +1072,14 @@ export interface AgentError {
 
 	/** Parsed JSON error details (if the error contains structured JSON) */
 	parsedJson?: unknown;
+
+	/**
+	 * The last screen of a terminal UI the agent ran in (maestro-p's
+	 * `last_screen`), already cleaned by `formatFailureScreen()`. Evidence for
+	 * the error modal only: never part of `message`, never shown inline, never
+	 * read to classify the error.
+	 */
+	failureScreen?: string;
 
 	/**
 	 * For limit/credit/rate-limit errors: epoch ms when the provider window is
@@ -940,6 +1257,13 @@ export interface SshRemoteConfig {
 	 */
 	sshOptionsDisabled?: Record<string, string>;
 
+	/**
+	 * Host path at which this remote's filesystem root is also visible locally
+	 * (`\\wsl.localhost\Ubuntu` for a WSL distro, an SMB or sshfs mount). Lets
+	 * host-side readers such as Cue open an agent's remote project root.
+	 */
+	hostMountRoot?: string;
+
 	/** Enable this remote configuration */
 	enabled: boolean;
 
@@ -955,6 +1279,23 @@ export interface SshRemoteConfig {
 	 * Used for display purposes to show where the config came from.
 	 */
 	sshConfigHost?: string;
+
+	/**
+	 * Federation for this remote. Federation is opportunistic: absent (or true)
+	 * means Maestro looks for a `maestro-cli host` on the remote, one remote at a
+	 * time, and mirrors its agents when one runs. `false` opts the remote out:
+	 * Maestro never probes it for a host. See `isFederationRemote()`.
+	 */
+	federation?: boolean;
+
+	/**
+	 * "Keep turns running when the connection drops". When true, an agent's
+	 * turn on this remote runs under a supervisor that outlives the ssh
+	 * channel, and Maestro reattaches to it after a lost link. Absent or false
+	 * (the default): every byte on the wire and every file on the remote is as
+	 * before. See `src/shared/maestro-lib/control/ssh-durable-turn.ts`.
+	 */
+	keepTurnsOnDisconnect?: boolean;
 }
 
 /**
@@ -1035,7 +1376,7 @@ export interface AgentSshRemoteConfig {
  */
 export interface ParsedDeepLink {
 	/** The type of navigation action */
-	action: 'focus' | 'session' | 'group' | 'file';
+	action: 'focus' | 'session' | 'group' | 'file' | 'run';
 	/** Maestro session ID (for action: 'session' and 'file') */
 	sessionId?: string;
 	/** Tab ID within the session (for action: 'session') */
@@ -1046,11 +1387,26 @@ export interface ParsedDeepLink {
 	filePath?: string;
 	/** 1-based line number within the file (for action: 'file', optional) */
 	line?: number;
+	/**
+	 * Prompt Link token (for action: 'run'). Handled entirely in the main
+	 * process; a 'run' link is never forwarded to the renderer.
+	 */
+	token?: string;
 }
 
 // ============================================================================
 // Global Agent Statistics Types
 // ============================================================================
+
+/**
+ * How much of a stats cost total is backed by reported cost evidence.
+ * `complete`: every counted session reported an exact cost. `partial`: some
+ * amount is known but at least one session's cost is partial or unknown, so the
+ * total is a floor. `unknown`: sessions were counted but none reported a cost,
+ * which is never the same as a free (zero) total. Independent of
+ * `GlobalAgentStats.isComplete`, which only says the calculation finished.
+ */
+export type StatsCostCoverage = 'complete' | 'partial' | 'unknown';
 
 /**
  * Per-provider statistics breakdown
@@ -1060,8 +1416,17 @@ export interface ProviderStats {
 	messages: number;
 	inputTokens: number;
 	outputTokens: number;
+	/** Legacy numeric projection; read `costCoverage` before treating it as a full total. */
 	costUsd: number;
 	hasCostData: boolean;
+	/**
+	 * Present for providers whose stored history carries its own cost observation
+	 * (Grok's `usage.json` ledger). Absent on providers whose cost is derived by
+	 * the legacy rule (`hasCostData` alone decides), so older payloads still read.
+	 */
+	costCoverage?: StatsCostCoverage;
+	/** Exact amount in 10^10 ticks per USD when every summed amount was tick-exact. */
+	costUsdTicks?: string;
 }
 
 /**
@@ -1080,8 +1445,18 @@ export interface GlobalAgentStats {
 	/** Whether any provider contributed cost data */
 	hasCostData: boolean;
 	totalSizeBytes: number;
-	/** Whether stats calculation is complete (used for progressive updates) */
+	/**
+	 * Whether stats calculation is complete (used for progressive updates). Says
+	 * nothing about cost evidence: a finished calculation can still hold a
+	 * partial or unknown cost, which `costCoverage` reports.
+	 */
 	isComplete: boolean;
+	/**
+	 * Coverage of `totalCostUsd` across the providers that report one
+	 * (`ProviderStats.costCoverage`). Absent when no counted provider reports
+	 * coverage, in which case the legacy `hasCostData` reading applies.
+	 */
+	costCoverage?: StatsCostCoverage;
 	/** Per-provider breakdown */
 	byProvider: Record<string, ProviderStats>;
 }
@@ -1111,6 +1486,16 @@ export interface DirectoryEntry {
 	path: string;
 }
 
+/** The answer of `fs:watchRemoteCopy`: where the copy is, and whether it saves back. */
+export interface RemoteCopyWatchResult {
+	/** The copy's path on this machine. */
+	path: string;
+	/** False when the copy is not watched, so a change saved in it stays here. */
+	savesBack: boolean;
+	/** Why it does not save back, in words for the user (set when `savesBack` is false). */
+	reason?: string;
+}
+
 /**
  * Update status from electron-updater (serializable subset for IPC).
  */
@@ -1126,4 +1511,14 @@ export interface UpdateStatus {
 	info?: { version: string };
 	progress?: { percent: number; bytesPerSecond: number; total: number; transferred: number };
 	error?: string;
+}
+
+/** Persisted peer access, shared with the native roster resolver. */
+export interface PeerAccess {
+	read: boolean;
+	write: boolean;
+}
+export interface PeerAgent extends PeerAccess {
+	sessionId: string;
+	description?: string;
 }

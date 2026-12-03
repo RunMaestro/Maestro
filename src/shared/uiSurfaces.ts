@@ -19,6 +19,8 @@ export interface UiSurfaceTab {
 	id: string;
 	/** Label as it reads in the app. */
 	label: string;
+	/** Encore Feature that must be on for this tab to exist. */
+	encore?: UiSurfaceEncoreFlag;
 }
 
 /** Encore Feature flag that must be on for a surface to exist. */
@@ -27,7 +29,11 @@ export type UiSurfaceEncoreFlag =
 	| 'usageStats'
 	| 'symphony'
 	| 'maestroCue'
-	| 'concerto';
+	| 'concerto'
+	| 'computerHistory'
+	| 'quickChat'
+	| 'throughputGauge'
+	| 'promptLinks';
 
 export interface UiSurface {
 	/** CLI name (kebab-case), and the wire value on the `open_modal` message. */
@@ -62,6 +68,27 @@ export const CUE_MODAL_TABS: UiSurfaceTab[] = [
 ];
 
 export const UI_SURFACES: UiSurface[] = [
+	{
+		id: 'notification-center',
+		shortcutId: 'openNotificationCenter',
+		label: 'Notification Center',
+		aliases: ['inbox'],
+		modal: 'notificationCenter',
+		description: 'Persistent notification history and unread entries.',
+		commandPalette: 'Open Notification Center',
+		click: 'the bell in the Left Bar header (Settings → Notifications → Notification center)',
+	},
+	{
+		id: 'prompt-links',
+		label: 'Prompt Links',
+		aliases: ['prompt-link', 'run-links'],
+		modal: 'promptLinks',
+		description: 'Create, copy, and revoke maestro://run links that send a prompt to an agent.',
+		shortcutId: 'openPromptLinks',
+		commandPalette: 'Prompt Links',
+		click: 'Prompt Links in the Left Bar hamburger menu, or Create Prompt Link in an AI tab menu',
+		encore: 'promptLinks',
+	},
 	{
 		id: 'concerto',
 		label: 'Concerto',
@@ -113,10 +140,14 @@ export const UI_SURFACES: UiSurface[] = [
 			{ id: 'overview', label: 'Overview' },
 			{ id: 'agent-overview', label: 'Agent Overview' },
 			{ id: 'agents', label: 'Agents' },
+			{ id: 'groups', label: 'Groups' },
+			{ id: 'tokens', label: 'Tokens' },
 			{ id: 'activity', label: 'Activity' },
 			{ id: 'autorun', label: 'Auto Run' },
-			{ id: 'cue', label: 'Cue' },
+			{ id: 'cue', label: 'Cue', encore: 'maestroCue' },
 			{ id: 'shortcuts', label: 'Shortcuts' },
+			{ id: 'anthropic-usage', label: 'Anthropic Usage' },
+			{ id: 'codex-usage', label: 'OpenAI Usage' },
 		],
 		shortcutId: 'usageDashboard',
 		commandPalette: 'Usage Dashboard',
@@ -132,6 +163,18 @@ export const UI_SURFACES: UiSurface[] = [
 		shortcutId: 'directorNotes',
 		commandPalette: "Director's Notes",
 		encore: 'directorNotes',
+	},
+	{
+		id: 'computer-history',
+		label: 'Computer History',
+		aliases: ['history-viewer', 'screen-history'],
+		modal: 'computerHistory',
+		description:
+			'Browse and search what Computer History recorded: app timeline, typed text, selections, digests, and which apps are recorded.',
+		shortcutId: 'computerHistory',
+		commandPalette: 'Computer History',
+		click: 'the hamburger menu > Computer History',
+		encore: 'computerHistory',
 	},
 	{
 		id: 'symphony',
@@ -192,7 +235,8 @@ export const UI_SURFACES: UiSurface[] = [
 		label: 'Memory Viewer',
 		aliases: ['memory'],
 		modal: 'memoryViewer',
-		description: "The active agent's CLAUDE.md / AGENTS.md memory files.",
+		description:
+			"The active agent's persistent memory files (Claude Code per project, Codex per account).",
 		shortcutId: 'openMemoryViewer',
 		commandPalette: 'Memory',
 	},
@@ -240,6 +284,33 @@ export const UI_SURFACES: UiSurface[] = [
 		shortcutId: 'quickAction',
 	},
 	{
+		// Not a modal: Quick Chat is its own floating window, opened through the
+		// main process (see openUiSurface). Its hotkey is system-wide and lives in
+		// the Quick Chat settings rather than DEFAULT_SHORTCUTS, so no shortcutId.
+		id: 'quick-chat',
+		label: 'Quick Chat',
+		aliases: ['quickchat'],
+		modal: 'quickChat',
+		description:
+			'The floating chat window with one agent, also summoned from any app by its system-wide hotkey.',
+		commandPalette: 'Open Quick Chat',
+		click: 'Quick Chat in the Left Bar hamburger menu',
+		encore: 'quickChat',
+	},
+	{
+		// Not a modal: the gauge is a floating card owned by its own store, shown
+		// through that store (see openUiSurface) so it never takes focus.
+		id: 'throughput-gauge',
+		label: 'Throughput Gauge',
+		aliases: ['gauge', 'tokens-per-second', 'tps'],
+		modal: 'throughputGauge',
+		description: 'The floating gauge of live tokens per second across your agents.',
+		shortcutId: 'toggleThroughputGauge',
+		commandPalette: 'Show Throughput Gauge',
+		click: 'Throughput Gauge in the Left Bar hamburger menu',
+		encore: 'throughputGauge',
+	},
+	{
 		id: 'feedback',
 		label: 'Send Feedback',
 		aliases: ['send-feedback', 'bug-report'],
@@ -249,12 +320,41 @@ export const UI_SURFACES: UiSurface[] = [
 		click: 'the Feedback button at the bottom of the Left Bar',
 	},
 	{
+		id: 'updates',
+		label: 'Check for Updates or Rollback',
+		aliases: ['update', 'update-check', 'rollback'],
+		modal: 'updateCheck',
+		description: 'Install a newer release, or roll back to an earlier one.',
+		commandPalette: 'Check for Updates or Rollback',
+		click: 'the Maestro menu → Check for Updates or Rollback',
+	},
+	{
 		id: 'about',
 		label: 'About Maestro',
 		modal: 'about',
 		description: 'Version, build info, and lifetime stats.',
 		commandPalette: 'About',
 		click: 'the Maestro menu → About Maestro',
+	},
+	{
+		id: 'federation-conflicts',
+		label: 'Federation Settings Conflicts',
+		aliases: ['settings-conflicts', 'hosted-settings-conflicts'],
+		modal: 'federationSettingsConflicts',
+		description:
+			"Settings a hosted agent's host and this machine both changed: take the host, keep yours, or merge.",
+		commandPalette: 'Review Federation Settings Conflicts',
+		click: 'the conflict toast, or Federation Settings Conflicts in the Left Bar hamburger menu',
+	},
+	{
+		id: 'add-hosted-agent',
+		label: 'Add Hosted Agent',
+		aliases: ['hosted-agents'],
+		modal: 'addHostedAgent',
+		description:
+			'Show an agent a Federation host runs in your Left Bar. A host agent stays out of the Left Bar until you add it.',
+		commandPalette: 'Add Hosted Agent...',
+		click: 'Add Hosted Agent in the Left Bar hamburger menu',
 	},
 ];
 
@@ -290,6 +390,27 @@ export function resolveUiSurfaceTab(surface: UiSurface, tab: string): UiSurfaceT
 			(entry) => entry.id.toLowerCase() === needle || entry.label.toLowerCase() === needle
 		) ?? null
 	);
+}
+
+/**
+ * Why a surface (or one of its tabs) cannot open right now, or `null` when it
+ * can. A surface or tab behind a switched-off Encore Feature does not exist for
+ * the user, so opening it is refused - never silently, never by flipping the
+ * setting. The message goes back to the caller only: an in-app toast would
+ * advertise the disabled feature to someone who turned it off.
+ */
+export function uiSurfaceRefusal(
+	surface: UiSurface,
+	tab: UiSurfaceTab | null | undefined,
+	encoreFeatures: Partial<Record<UiSurfaceEncoreFlag, boolean>>
+): string | null {
+	if (surface.encore && encoreFeatures[surface.encore] !== true) {
+		return `${surface.label} is turned off. Turn it on in Settings → Plugins.`;
+	}
+	if (tab?.encore && encoreFeatures[tab.encore] !== true) {
+		return `The ${tab.label} tab of ${surface.label} is turned off. Turn it on in Settings → Plugins.`;
+	}
+	return null;
 }
 
 /**

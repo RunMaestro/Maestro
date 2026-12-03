@@ -4,6 +4,13 @@ import type { WebServer } from '../WebServer';
 import type { WebServerFactoryDependencies } from '../web-server-factory';
 import { logger } from '../../utils/logger';
 import { isWebContentsAvailable } from '../../utils/safe-send';
+import {
+	editQueuedItem,
+	steerNewMessage,
+	steerQueuedItem,
+} from '../../group-chat/group-chat-queue';
+import { runDesktopGroupChatWorkflowAction } from '../../group-chat/group-chat-workflow';
+import { requestFromRenderer } from './remoteRequest';
 
 export function registerGroupChatCallbacks(
 	server: WebServer,
@@ -172,6 +179,61 @@ export function registerGroupChatCallbacks(
 		});
 	});
 
+	// Archive or restore a group chat - uses IPC request-response pattern, so
+	// the renderer's store (the Left Bar list) changes with the file on disk.
+	server.setArchiveGroupChatCallback(async (chatId: string, archived: boolean) => {
+		const mainWindow = getMainWindow();
+		if (!mainWindow) {
+			logger.warn('mainWindow is null for archiveGroupChat', 'WebServer');
+			return false;
+		}
+
+		return new Promise((resolve) => {
+			const responseChannel = `remote:archiveGroupChat:response:${randomUUID()}`;
+			let resolved = false;
+
+			const handleResponse = (_event: Electron.IpcMainEvent, result: any) => {
+				if (resolved) return;
+				resolved = true;
+				clearTimeout(timeoutId);
+				resolve(result ?? false);
+			};
+
+			ipcMain.once(responseChannel, handleResponse);
+			if (!isWebContentsAvailable(mainWindow)) {
+				logger.warn('webContents is not available for archiveGroupChat', 'WebServer');
+				ipcMain.removeListener(responseChannel, handleResponse);
+				resolve(false);
+				return;
+			}
+			mainWindow.webContents.send('remote:archiveGroupChat', chatId, archived, responseChannel);
+
+			const timeoutId = setTimeout(() => {
+				if (resolved) return;
+				resolved = true;
+				ipcMain.removeListener(responseChannel, handleResponse);
+				logger.warn(`archiveGroupChat callback timed out for chat ${chatId}`, 'WebServer');
+				resolve(false);
+			}, 10000);
+		});
+	});
+
+	// Set or clear a chat's unread dot. The flag lives only in the renderer's
+	// group chat store (per-boot, like tab unread), so main just relays.
+	server.setSetGroupChatUnreadCallback(async (chatId: string, unread: boolean) => {
+		const mainWindow = getMainWindow();
+		if (!mainWindow || !isWebContentsAvailable(mainWindow)) {
+			logger.warn('mainWindow is not available for setGroupChatUnread', 'WebServer');
+			return false;
+		}
+		return requestFromRenderer<boolean>(mainWindow, 'remote:setGroupChatUnread', {
+			fallback: false,
+			parse: (raw) => raw === true,
+			timeoutMs: 10000,
+			args: [chatId, unread],
+		});
+	});
+
 	// Send message to group chat - uses IPC request-response pattern
 	server.setSendGroupChatMessageCallback(async (chatId: string, message: string) => {
 		const mainWindow = getMainWindow();
@@ -209,4 +271,24 @@ export function registerGroupChatCallbacks(
 			}, 10000);
 		});
 	});
+
+	// Steer into a running round. Answered by MAIN directly, unlike the relays
+	// above: the queue and the running turns both live here, so the CLI reaches
+	// the same function the Steer button does.
+	server.setSteerGroupChatCallback(async (chatId, request) =>
+		request.itemId
+			? steerQueuedItem(chatId, request.itemId)
+			: steerNewMessage(chatId, request.message ?? '', request.readOnly)
+	);
+
+	// Edit a queued message's text. Answered by MAIN directly, like steering: the
+	// queue lives here, so the CLI reaches the function the pencil on a card does.
+	server.setEditGroupChatQueuedItemCallback(async (chatId, itemId, text) => {
+		const { outcome } = await editQueuedItem(chatId, itemId, { text });
+		return { outcome };
+	});
+
+	// A chat's staged workflow run. Answered by MAIN directly, as steering is: the
+	// engine holds the run, so the CLI reaches the function the Stage Strip calls.
+	server.setGroupChatWorkflowCallback(runDesktopGroupChatWorkflowAction);
 }

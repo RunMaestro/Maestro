@@ -21,6 +21,7 @@ import React from 'react';
 import type { Theme } from '../types';
 import { REMARK_GFM_PLUGINS } from '../../shared/markdownPlugins';
 import { extractHexColor } from '../../shared/hexColor';
+import { strictCssColors } from '../../shared/cssColor';
 import { openUrl } from './openUrl';
 import { BionifyText, getBionifyReadingModeStyles } from './bionifyReadingMode';
 import { AlertCallout } from '../components/Markdown/components/AlertCallout';
@@ -37,6 +38,8 @@ import { createMarkdownLink } from '../components/Markdown/components/MarkdownLi
 import { createPrismCodeBlock } from '../components/Markdown/components/PrismCodeBlock';
 import { InlineCode } from '../components/Markdown/components/InlineCode';
 import { CopyablePre } from '../components/CodeFence/CodeCopyButton';
+import { isWebUrl } from '../../shared/urlRoutingHint';
+import { HEADING_DEFAULT_SCALE, headingFontCss } from '../../shared/typography';
 
 // ============================================================================
 // Types
@@ -99,6 +102,13 @@ export interface MarkdownComponentsOptions {
 	 * option to keep the read-only checkboxes react-markdown emits by default.
 	 */
 	onTaskToggle?: (sourceLine: number) => Promise<boolean>;
+	/**
+	 * Takes over chosen inline code spans (Dataview's `` `= expr` ``). Called with
+	 * the span's raw text, read from the hast node so search-highlight marks never
+	 * leak in, and the default `InlineCode` element; return null to keep the
+	 * default. Omit it everywhere a span should stay plain code.
+	 */
+	renderInlineCode?: (code: string, fallback: React.ReactElement) => React.ReactNode | null;
 }
 
 /**
@@ -131,7 +141,10 @@ export function generateProseStyles(options: ProseStylesOptions): string {
 		includeCheckboxStyles = true,
 		scopeSelector = '',
 	} = options;
-	const colors = theme.colors;
+	// The colors are spliced into CSS text, so a value that is not a plain color
+	// (a plugin theme's `red;} * { ... }`) is written as nothing, never as CSS.
+	// Every CSS generator in this file does the same.
+	const colors = strictCssColors(theme.colors);
 
 	// Build selector prefix - if scopeSelector provided, prefix .prose with it
 	const s = scopeSelector ? `${scopeSelector} .prose` : '.prose';
@@ -156,12 +169,12 @@ export function generateProseStyles(options: ProseStylesOptions): string {
     ${compactSpacing ? `${s} > *:first-child { margin-top: 0 !important; }` : ''}
     ${compactSpacing ? `${s} > *:last-child { margin-bottom: 0 !important; }` : ''}
     ${compactSpacing ? `${s} * { margin-top: 0; margin-bottom: 0; }` : ''}
-    ${s} h1 { color: ${h1Color}; font-size: 2em; font-weight: bold; margin: ${headingMargin} !important; line-height: 1.4; }
-    ${s} h2 { color: ${h2Color}; font-size: 1.5em; font-weight: bold; margin: ${headingMargin} !important; line-height: 1.4; }
-    ${s} h3 { color: ${h3Color}; font-size: 1.17em; font-weight: bold; margin: ${headingMarginSmall} !important; line-height: 1.4; }
-    ${s} h4 { color: ${h4Color}; font-size: 1em; font-weight: bold; margin: ${headingMarginSmall} !important; line-height: 1.4; }
-    ${s} h5 { color: ${h5Color}; font-size: 0.83em; font-weight: bold; margin: ${headingMarginSmall} !important; line-height: 1.4; }
-    ${s} h6 { color: ${h6Color}; font-size: 0.67em; font-weight: bold; margin: ${headingMarginSmall} !important; line-height: 1.4; }
+    ${s} h1 { color: ${h1Color}; ${headingFontCss('h1', '2em')} font-weight: bold; margin: ${headingMargin} !important; line-height: 1.4; }
+    ${s} h2 { color: ${h2Color}; ${headingFontCss('h2', '1.5em')} font-weight: bold; margin: ${headingMargin} !important; line-height: 1.4; }
+    ${s} h3 { color: ${h3Color}; ${headingFontCss('h3', '1.17em')} font-weight: bold; margin: ${headingMarginSmall} !important; line-height: 1.4; }
+    ${s} h4 { color: ${h4Color}; ${headingFontCss('h4', '1em')} font-weight: bold; margin: ${headingMarginSmall} !important; line-height: 1.4; }
+    ${s} h5 { color: ${h5Color}; ${headingFontCss('h5', '0.83em')} font-weight: bold; margin: ${headingMarginSmall} !important; line-height: 1.4; }
+    ${s} h6 { color: ${h6Color}; ${headingFontCss('h6', '0.67em')} font-weight: bold; margin: ${headingMarginSmall} !important; line-height: 1.4; }
     ${s} p { color: ${colors.textMain}; margin: ${paragraphMargin} !important; line-height: 1.4; }
     ${compactSpacing ? `${s} p + p { margin-top: 0.5em !important; }` : ''}
     ${compactSpacing ? `${s} p:empty { display: none; }` : ''}
@@ -385,6 +398,14 @@ export function applyReadableTextTransforms(
 	});
 }
 
+/** The text content of a hast node (its text descendants, in order). */
+function hastText(node: unknown): string {
+	if (!node || typeof node !== 'object') return '';
+	const { type, value, children } = node as { type?: string; value?: unknown; children?: unknown };
+	if (type === 'text' && typeof value === 'string') return value;
+	return Array.isArray(children) ? children.map(hastText).join('') : '';
+}
+
 export function createMarkdownComponents(options: MarkdownComponentsOptions): Partial<Components> {
 	const {
 		theme,
@@ -400,6 +421,7 @@ export function createMarkdownComponents(options: MarkdownComponentsOptions): Pa
 		bionifyIntensity,
 		bionifyAlgorithm,
 		onTaskToggle,
+		renderInlineCode,
 	} = options;
 
 	// Reset match counter at start of each render
@@ -475,8 +497,15 @@ export function createMarkdownComponents(options: MarkdownComponentsOptions): Pa
 		// language renderers like mermaid + theme-aware syntax highlighting).
 		pre: createPrismCodeBlock({ theme, customLanguageRenderers, codeBlockStyle }),
 		// Inline code only - block code is handled by the pre component above.
-		code: ({ node: _node, className, children, style, ...props }: any) =>
-			React.createElement(InlineCode, { className, style, passthrough: props, children }),
+		code: ({ node, className, children, style, ...props }: any) => {
+			const fallback = React.createElement(InlineCode, {
+				className,
+				style,
+				passthrough: props,
+				children,
+			});
+			return renderInlineCode ? (renderInlineCode(hastText(node), fallback) ?? fallback) : fallback;
+		},
 	};
 
 	// Custom image renderer if provided
@@ -572,7 +601,7 @@ export function generateInlineWizardPreviewProseStyles(
 	scopeSelector: string,
 	variant: InlineWizardPreviewVariant
 ): string {
-	const c = theme.colors;
+	const c = strictCssColors(theme.colors);
 	const s = scopeSelector ? `${scopeSelector}.prose, ${scopeSelector} .prose` : '.prose';
 	const bionifySelector = scopeSelector ? `${scopeSelector} .prose` : '.prose';
 	const isStreaming = variant === 'streaming';
@@ -598,9 +627,9 @@ export function generateInlineWizardPreviewProseStyles(
 	const checkHeight = isStreaming ? '8px' : '9px';
 
 	return `
-    ${s} h1 { color: ${c.textMain}; font-size: ${heading1Size}; font-weight: bold; margin: ${headingMargin}; }
-    ${s} h2 { color: ${c.textMain}; font-size: ${heading2Size}; font-weight: bold; margin: ${headingMargin}; }
-    ${s} h3 { color: ${c.textMain}; font-size: ${heading3Size}; font-weight: bold; margin: ${headingMargin}; }
+    ${s} h1 { color: ${c.textMain}; ${headingFontCss('h1', heading1Size)} font-weight: bold; margin: ${headingMargin}; }
+    ${s} h2 { color: ${c.textMain}; ${headingFontCss('h2', heading2Size)} font-weight: bold; margin: ${headingMargin}; }
+    ${s} h3 { color: ${c.textMain}; ${headingFontCss('h3', heading3Size)} font-weight: bold; margin: ${headingMargin}; }
     ${s} p { color: ${c.textMain}; margin: ${paragraphMargin}; }
     ${s} ul, ${s} ol { color: ${c.textMain}; margin: ${listMargin}; padding-left: 1.5em; }
     ${s} ul { list-style-type: disc; }
@@ -651,95 +680,6 @@ export function generateInlineWizardPreviewProseStyles(
     }
     ${getBionifyReadingModeStyles(bionifySelector, theme)}
   `;
-}
-
-/**
- * Shared markdown component overrides for wizard chat bubbles
- * (ConversationScreen + WizardMessageBubble).
- */
-export function createWizardBubbleMarkdownComponents(theme: Theme): Partial<Components> {
-	return {
-		p: ({ children }: any) => React.createElement('p', { className: 'mb-2 last:mb-0' }, children),
-		ul: ({ children }: any) =>
-			React.createElement('ul', { className: 'list-disc ml-4 mb-2' }, children),
-		ol: ({ children }: any) =>
-			React.createElement('ol', { className: 'list-decimal ml-4 mb-2' }, children),
-		li: ({ children }: any) => React.createElement('li', { className: 'mb-1' }, children),
-		strong: ({ children }: any) =>
-			React.createElement('strong', { className: 'font-semibold' }, children),
-		em: ({ children }: any) => React.createElement('em', { className: 'italic' }, children),
-		code: ({ children, className }: any) => {
-			const isInline = !className;
-			if (isInline) {
-				const hexColor = extractHexColor(children);
-				return React.createElement(
-					'code',
-					{
-						className: 'px-1 py-0.5 rounded text-xs font-mono',
-						style: { backgroundColor: `${theme.colors.bgMain}80`, ...INLINE_CODE_CLICK_STYLE },
-						...INLINE_CODE_CLICK_PROPS,
-						...buildInlineCodeHandlers(children),
-					},
-					hexColor
-						? React.createElement('span', {
-								style: {
-									display: 'inline-block',
-									width: '0.75em',
-									height: '0.75em',
-									backgroundColor: hexColor,
-									borderRadius: '2px',
-									marginRight: '0.35em',
-									verticalAlign: 'middle',
-									border: '1px solid rgba(128, 128, 128, 0.3)',
-								},
-							})
-						: null,
-					children
-				);
-			}
-			return React.createElement('code', { className }, children);
-		},
-		pre: ({ children }: any) =>
-			React.createElement(
-				CopyablePre,
-				{
-					theme,
-					className: 'p-2 rounded text-xs font-mono overflow-x-auto mb-2',
-					style: { backgroundColor: theme.colors.bgMain },
-				},
-				children
-			),
-		a: ({ href, children }: any) =>
-			React.createElement(
-				'button',
-				{
-					type: 'button',
-					className: 'underline',
-					style: { color: theme.colors.accent },
-					onClick: (e: React.MouseEvent) => {
-						if (href && /^https?:\/\/|^mailto:/.test(href)) {
-							openUrl(href, { ctrlKey: e.metaKey || e.ctrlKey });
-						}
-					},
-				},
-				children
-			),
-		h1: ({ children }: any) =>
-			React.createElement('h1', { className: 'text-lg font-bold mb-2' }, children),
-		h2: ({ children }: any) =>
-			React.createElement('h2', { className: 'text-base font-bold mb-2' }, children),
-		h3: ({ children }: any) =>
-			React.createElement('h3', { className: 'text-sm font-bold mb-1' }, children),
-		blockquote: ({ children }: any) =>
-			React.createElement(
-				'blockquote',
-				{
-					className: 'border-l-2 pl-2 mb-2 italic',
-					style: { borderColor: theme.colors.border },
-				},
-				children
-			),
-	};
 }
 
 /**
@@ -837,7 +777,7 @@ export function createReleaseNotesMarkdownComponents(theme: Theme): Partial<Comp
 					href,
 					onClick: (e: React.MouseEvent) => {
 						e.preventDefault();
-						if (href && /^https?:\/\/|^mailto:/.test(href)) {
+						if (href && (isWebUrl(href) || /^mailto:/.test(href))) {
 							openUrl(href, { ctrlKey: e.metaKey || e.ctrlKey });
 						}
 					},
@@ -876,7 +816,7 @@ export function generateAutoRunProseStyles(theme: Theme): string {
  * @param scopeSelector CSS selector to scope styles (e.g., '.terminal-output' or '.group-chat-messages')
  */
 export function generateTerminalProseStyles(theme: Theme, scopeSelector: string): string {
-	const c = theme.colors;
+	const c = strictCssColors(theme.colors);
 	const s = `${scopeSelector} .prose`;
 
 	return `
@@ -884,12 +824,12 @@ export function generateTerminalProseStyles(theme: Theme, scopeSelector: string)
     ${s} > *:first-child { margin-top: 0 !important; }
     ${s} > *:last-child { margin-bottom: 0 !important; }
     ${s} * { margin-top: 0; margin-bottom: 0; }
-    ${s} h1 { color: ${c.accent}; font-size: 2em; font-weight: bold; margin: 0.25em 0 !important; line-height: 1.4; }
-    ${s} h2 { color: ${c.success}; font-size: 1.75em; font-weight: bold; margin: 0.25em 0 !important; line-height: 1.4; }
-    ${s} h3 { color: ${c.warning}; font-size: 1.5em; font-weight: bold; margin: 0.25em 0 !important; line-height: 1.4; }
-    ${s} h4 { color: ${c.textMain}; font-size: 1.35em; font-weight: bold; margin: 0.2em 0 !important; line-height: 1.4; }
-    ${s} h5 { color: ${c.textMain}; font-size: 1.2em; font-weight: bold; margin: 0.2em 0 !important; line-height: 1.4; }
-    ${s} h6 { color: ${c.textDim}; font-size: 1.1em; font-weight: bold; margin: 0.2em 0 !important; line-height: 1.4; }
+    ${s} h1 { color: ${c.accent}; ${headingFontCss('h1', `${HEADING_DEFAULT_SCALE.h1}em`)} font-weight: bold; margin: 0.25em 0 !important; line-height: 1.4; }
+    ${s} h2 { color: ${c.success}; ${headingFontCss('h2', `${HEADING_DEFAULT_SCALE.h2}em`)} font-weight: bold; margin: 0.25em 0 !important; line-height: 1.4; }
+    ${s} h3 { color: ${c.warning}; ${headingFontCss('h3', `${HEADING_DEFAULT_SCALE.h3}em`)} font-weight: bold; margin: 0.25em 0 !important; line-height: 1.4; }
+    ${s} h4 { color: ${c.textMain}; ${headingFontCss('h4', `${HEADING_DEFAULT_SCALE.h4}em`)} font-weight: bold; margin: 0.2em 0 !important; line-height: 1.4; }
+    ${s} h5 { color: ${c.textMain}; ${headingFontCss('h5', `${HEADING_DEFAULT_SCALE.h5}em`)} font-weight: bold; margin: 0.2em 0 !important; line-height: 1.4; }
+    ${s} h6 { color: ${c.textDim}; ${headingFontCss('h6', `${HEADING_DEFAULT_SCALE.h6}em`)} font-weight: bold; margin: 0.2em 0 !important; line-height: 1.4; }
     ${s} p { color: ${c.textMain}; margin: 0 !important; line-height: 1.4; }
     ${s} p + p { margin-top: 0.5em !important; }
     ${s} p:empty { display: none; }
@@ -926,7 +866,7 @@ export function generateTerminalProseStyles(theme: Theme, scopeSelector: string)
  * @returns CSS string to be injected via <style> tag
  */
 export function generateDiffViewStyles(theme: Theme, colorBlindMode: boolean = false): string {
-	const c = theme.colors;
+	const c = strictCssColors(theme.colors);
 
 	const insertGutter = colorBlindMode
 		? COLORBLIND_DIFF_COLORS.insertGutter

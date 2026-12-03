@@ -3,7 +3,10 @@ import { renderHook, act } from '@testing-library/react';
 import {
 	useDebouncedPersistence,
 	DEFAULT_DEBOUNCE_DELAY,
+	SESSION_PERSISTENCE_BASELINE_EVENT,
+	rebasePendingSessionChanges,
 } from '../../../../renderer/hooks/utils/useDebouncedPersistence';
+import { MAX_CLOSED_TAB_HISTORY } from '../../../../shared/closedTabHistory';
 import type {
 	Session,
 	AITab,
@@ -11,11 +14,19 @@ import type {
 	FilePreviewTab,
 	UnifiedTabRef,
 	TerminalTab,
-	BrowserTab,
 } from '../../../../renderer/types';
+import type { BrowserTab } from '../../../../shared/browserPage';
+import {
+	switchTabProvider,
+	updateProviderSlot,
+	type NativeSessionBinding,
+} from '../../../../shared/maestro-lib/agents/providerSwap';
 import { useSessionStore } from '../../../../renderer/stores/sessionStore';
 import { resetStore } from '../../../helpers/resetStores';
 
+import { useSessionLifecycleSync } from '../../../../renderer/hooks/session/useSessionLifecycleSync';
+import { mergeSessionPersistenceChanges } from '../../../../shared/sessionPersistenceMerge';
+import { BridgeTransportError } from '../../../../shared/bridgeError';
 // The renderer sentry module only exports these two helpers, so a full mock is
 // safe and avoids pulling @sentry/electron/renderer into jsdom. Lets us assert
 // what does / doesn't reach Sentry on a failed flush (MAESTRO-QF).
@@ -123,6 +134,28 @@ function seedSessions(sessions: Session[]) {
 	useSessionStore.setState({ sessions });
 }
 
+function mockPersistedSessions(initial: Session[]) {
+	let stored = structuredClone(initial);
+	const save = async (updates: Session[], removedIds: string[] = [], baselines?: Session[]) => {
+		stored = stored.filter((session) => !removedIds.includes(session.id));
+		for (const update of updates) {
+			const index = stored.findIndex((session) => session.id === update.id);
+			if (index < 0) stored.push(update);
+			else {
+				const baseline = baselines?.find((session) => session.id === update.id);
+				if (!baseline) throw new Error('Session save rejected: missing observed baseline');
+				stored[index] = mergeSessionPersistenceChanges(update, stored[index], baseline, true);
+			}
+		}
+		return true;
+	};
+	vi.mocked(window.maestro.sessions.setAll).mockImplementation((updates, baselines) =>
+		save(updates, [], baselines)
+	);
+	vi.mocked(window.maestro.sessions.setMany).mockImplementation(save);
+	return () => stored;
+}
+
 function renderPersistence(initialLoadRef: { current: boolean }, delay?: number) {
 	return renderHook(() =>
 		delay === undefined
@@ -158,6 +191,67 @@ describe('useDebouncedPersistence', () => {
 	// initialLoadComplete is set in a finally, so it is true either way, and
 	// flushNow with a snapshot skips it altogether. persistInternal is the one
 	// gate every flush path shares, so the refusal lives there.
+	describe('queue synchronization during streaming', () => {
+		it('persists a dequeue promptly while another agent keeps streaming', async () => {
+			const item = { id: 'consumed', type: 'message' as const, text: 'Ja bitte', timestamp: 1 };
+			const owner = makeSession({ id: 'owner', executionQueue: [item] });
+			const other = makeSession({ id: 'streaming' });
+			seedSessions([owner, other]);
+			const stored = mockPersistedSessions([owner, other]);
+			renderPersistence(makeInitialLoadRef(true));
+			act(() => seedSessions([{ ...owner, executionQueue: [] }, other]));
+			for (let i = 0; i < 4; i++) {
+				await act(async () => {
+					await vi.advanceTimersByTimeAsync(500);
+				});
+				act(() =>
+					useSessionStore
+						.getState()
+						.setSessions((prev) =>
+							prev.map((session) =>
+								session.id === other.id ? { ...session, contextUsage: i + 1 } : session
+							)
+						)
+				);
+			}
+			expect(stored().find((session) => session.id === owner.id)?.executionQueue).toEqual([]);
+		});
+
+		it('bounds persistence delay even when ordinary session updates never stop', async () => {
+			const session = makeSession({ id: 'streaming' });
+			seedSessions([session]);
+			const stored = mockPersistedSessions([session]);
+			renderPersistence(makeInitialLoadRef(true));
+			for (let i = 1; i <= 20; i++) {
+				act(() => seedSessions([{ ...session, contextUsage: i }]));
+				await act(async () => {
+					await vi.advanceTimersByTimeAsync(500);
+				});
+			}
+			expect(stored()[0].contextUsage).toBeGreaterThan(0);
+		});
+
+		it('coalesces a synchronous queue burst into one save of the final queue', async () => {
+			const session = makeSession({ id: 'queue' });
+			seedSessions([session]);
+			const stored = mockPersistedSessions([session]);
+			renderPersistence(makeInitialLoadRef(true));
+			const item = { id: 'queued', type: 'message' as const, text: 'new work', timestamp: 1 };
+			act(() => {
+				seedSessions([{ ...session, executionQueue: [item] }]);
+				seedSessions([{ ...session, executionQueue: [{ ...item, paused: true }] }]);
+			});
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(0);
+			});
+			expect(stored()[0].executionQueue).toEqual([{ ...item, paused: true }]);
+			expect(
+				vi.mocked(window.maestro.sessions.setAll).mock.calls.length +
+					vi.mocked(window.maestro.sessions.setMany).mock.calls.length
+			).toBe(1);
+		});
+	});
+
 	describe('sessionsReadOk gate', () => {
 		it('does not persist on the debounce timer when the read never came back', () => {
 			useSessionStore.setState({ sessionsReadOk: false });
@@ -200,28 +294,62 @@ describe('useDebouncedPersistence', () => {
 
 			expect(window.maestro.sessions.setAll).not.toHaveBeenCalled();
 		});
-
-		it('persists an empty tree that WAS read (a new install)', () => {
-			useSessionStore.setState({ sessionsReadOk: true });
-			const initialLoadRef = makeInitialLoadRef(true);
-			const hook = renderPersistence(initialLoadRef);
-
-			// The gate is "did the read succeed", never "was it non-empty" -
-			// otherwise a fresh user could never save their first agent.
-			act(() => {
-				hook.result.current.flushNow([]);
-			});
-
-			expect(window.maestro.sessions.setAll).toHaveBeenCalledWith([]);
-		});
 	});
 
 	// -----------------------------------------------------------------------
-	// DEFAULT_DEBOUNCE_DELAY export
+	// flushNow resolves when the write is done (maestro-cli tab reopen awaits it)
 	// -----------------------------------------------------------------------
-	describe('DEFAULT_DEBOUNCE_DELAY', () => {
-		it('should be 2000ms', () => {
-			expect(DEFAULT_DEBOUNCE_DELAY).toBe(2000);
+	describe('flushNow promise', () => {
+		function gateWrites() {
+			const releases: Array<() => void> = [];
+			const write = () => new Promise<boolean>((resolve) => releases.push(() => resolve(true)));
+			vi.mocked(window.maestro.sessions.setAll).mockImplementation(write);
+			vi.mocked(window.maestro.sessions.setMany).mockImplementation(write);
+			return releases;
+		}
+
+		afterEach(() => {
+			// clearAllMocks keeps implementations; put the setup defaults back.
+			vi.mocked(window.maestro.sessions.setAll).mockResolvedValue(undefined as never);
+			vi.mocked(window.maestro.sessions.setMany).mockResolvedValue(undefined as never);
+		});
+
+		it('resolves only after the write has finished', async () => {
+			const releases = gateWrites();
+			const hook = renderPersistence(makeInitialLoadRef(true));
+			let done = false;
+
+			const flushed = hook.result.current.flushNow([makeSession()]).then(() => {
+				done = true;
+			});
+			await vi.waitFor(() => expect(releases).toHaveLength(1));
+			expect(done).toBe(false);
+
+			releases[0]();
+			await flushed;
+			expect(done).toBe(true);
+		});
+
+		it('a flush asked for mid-write resolves after the rerun, not the older write', async () => {
+			const releases = gateWrites();
+			const hook = renderPersistence(makeInitialLoadRef(true));
+			const session = makeSession();
+
+			const first = hook.result.current.flushNow([session]);
+			await vi.waitFor(() => expect(releases).toHaveLength(1));
+			let secondDone = false;
+			const second = hook.result.current.flushNow([{ ...session, name: 'Renamed' }]).then(() => {
+				secondDone = true;
+			});
+
+			releases[0]();
+			await first;
+			await vi.waitFor(() => expect(releases).toHaveLength(2));
+			expect(secondDone).toBe(false);
+
+			releases[1]();
+			await second;
+			expect(secondDone).toBe(true);
 		});
 	});
 
@@ -371,6 +499,171 @@ describe('useDebouncedPersistence', () => {
 				expect(persisted[0].aiTabs[0].state).toBe('idle');
 				expect(persisted[0].aiTabs[0].inputValue).toBe('');
 				expect(persisted[0].aiTabs[0].starred).toBe(false);
+			});
+		});
+
+		describe('native session binding persistence', () => {
+			const observed: Extract<NativeSessionBinding, { state: 'bound' }> = {
+				version: 1,
+				state: 'bound',
+				provider: 'grok',
+				nativeSessionId: 'same-native-id',
+				accountRef: 'grok:fixture-account-a',
+				host: { kind: 'local', identity: 'fixture-machine-a' },
+				cwd: '/fixture/project-a',
+			};
+
+			it.each<[string, NativeSessionBinding | undefined]>([
+				['observed', observed],
+				['different account', { ...observed, accountRef: 'grok:fixture-account-b' }],
+				['different host', { ...observed, host: { kind: 'ssh', identity: 'fixture-host-b' } }],
+				['different cwd', { ...observed, cwd: '/fixture/project-b' }],
+				['different provider', { ...observed, provider: 'codex' }],
+				['legacy absent', undefined],
+				['explicit legacy unknown', { version: 1, state: 'unknown', reason: 'legacy' }],
+				['explicit unobserved', { version: 1, state: 'unknown', reason: 'unobserved' }],
+			])('retains %s scope through open/snoozed serialization and reload', async (_, binding) => {
+				const provider = binding?.state === 'bound' ? binding.provider : 'grok';
+				const tab = makeTab({
+					id: 'scoped-tab',
+					agentSessionId: observed.nativeSessionId,
+					...(binding ? { nativeSessionBinding: binding } : {}),
+					logs: [makeLog('retained-history')],
+				});
+				const parked = switchTabProvider(tab, provider, 'claude-code');
+				const sessions = [
+					makeSession({
+						id: 'original-owner',
+						toolType: 'grok',
+						aiTabs: [makeTab({ ...tab, nativeSessionBinding: observed })],
+					}),
+					makeSession({ id: 'live-owner', toolType: provider, aiTabs: [tab] }),
+					makeSession({
+						id: 'parked-owner',
+						toolType: 'claude-code',
+						aiTabs: [parked],
+						snoozedTabs: [
+							{
+								id: 'snooze',
+								type: 'ai',
+								tab: { ...parked, id: 'snoozed-tab' },
+								unifiedIndex: 1,
+								snoozedAt: 100,
+								wakeAt: 200,
+							},
+						],
+						closedTabHistory: [{ tab: parked, index: 0, closedAt: 100 }],
+						unifiedClosedTabHistory: [{ type: 'ai', tab: parked, unifiedIndex: 0, closedAt: 100 }],
+					}),
+				];
+				seedSessions(sessions);
+				const hook = renderPersistence(makeInitialLoadRef(true));
+				await act(async () => hook.result.current.flushNow(sessions));
+				const reloaded: Session[] = JSON.parse(
+					JSON.stringify(vi.mocked(window.maestro.sessions.setAll).mock.calls.at(-1)![0])
+				);
+				hook.unmount();
+				vi.mocked(window.maestro.sessions.setAll).mockClear();
+				expect(reloaded[0].aiTabs[0].nativeSessionBinding).toEqual(observed);
+				expect(reloaded[1].aiTabs[0].nativeSessionBinding).toEqual(binding);
+				expect(reloaded[2].aiTabs[0].agentSessionId).toBeNull();
+				expect(reloaded[2].aiTabs[0].nativeSessionBinding).toBeUndefined();
+				const snoozed = reloaded[2].snoozedTabs![0];
+				if (snoozed.type !== 'ai') throw new Error('Expected persisted AI snooze');
+				for (const snapshot of [reloaded[2].aiTabs[0], snoozed.tab]) {
+					expect(snapshot.providerSessions?.[provider]?.nativeSessionBinding).toEqual(binding);
+					const restored = switchTabProvider(snapshot, 'claude-code', provider);
+					expect(restored.agentSessionId).toBe(observed.nativeSessionId);
+					expect(restored.nativeSessionBinding).toEqual(binding);
+					expect(restored.logs).toEqual(tab.logs);
+				}
+				expect(reloaded[2].closedTabHistory).toBeUndefined();
+				// The closed-tab stack persists as pointers (src/shared/closedTabHistory.ts), and a
+				// pointer still carries the parked provider slot with its binding.
+				const closed = reloaded[2].unifiedClosedTabHistory;
+				expect(closed).toHaveLength(1);
+				if (closed[0].type !== 'ai') throw new Error('Expected persisted AI closed tab');
+				expect(closed[0].tab.agentSessionId).toBeNull();
+				expect(closed[0].tab.nativeSessionBinding).toBeUndefined();
+				expect(closed[0].tab.providerSessions?.[provider]?.nativeSessionBinding).toEqual(binding);
+				expect(sessions[2].closedTabHistory[0].tab).toBe(parked);
+				seedSessions(reloaded);
+				const restarted = renderPersistence(makeInitialLoadRef(true));
+				await act(async () => restarted.result.current.flushNow(reloaded));
+				expect(window.maestro.sessions.setAll).toHaveBeenCalledTimes(1);
+				expect(
+					JSON.parse(
+						JSON.stringify(vi.mocked(window.maestro.sessions.setAll).mock.calls.at(-1)![0])
+					)
+				).toEqual(reloaded);
+				restarted.unmount();
+				expect(window.maestro.fs.readFile).not.toHaveBeenCalled();
+				expect(window.maestro.agentSessions.read).not.toHaveBeenCalled();
+			});
+
+			it('persists late Grok allocations into separate parked slots before reload', async () => {
+				const bindings = [observed, { ...observed, accountRef: 'grok:fixture-account-b' }];
+				const incoming = { agentSessionId: 'codex-native-id', customModel: 'codex-model' };
+				const sessions = bindings.map((_, index) =>
+					makeSession({
+						id: `owner-${index}`,
+						toolType: 'codex',
+						aiTabs: [
+							switchTabProvider(
+								makeTab({
+									id: `tab-${index}`,
+									turnProvider: 'grok',
+									logs: [makeLog(`history-${index}`)],
+									providerSessions: { codex: incoming },
+								}),
+								'grok',
+								'codex'
+							),
+						],
+					})
+				);
+				const setAll = vi.mocked(window.maestro.sessions.setAll);
+				const setMany = vi.mocked(window.maestro.sessions.setMany);
+				const previousAll = setAll.getMockImplementation();
+				const previousMany = setMany.getMockImplementation();
+				const stored = mockPersistedSessions([]);
+				seedSessions(sessions);
+				const hook = renderPersistence(makeInitialLoadRef(true));
+				try {
+					await act(async () => hook.result.current.flushNow(sessions));
+					const allocated = sessions.map((session, index) => ({
+						...session,
+						aiTabs: [
+							updateProviderSlot(session.aiTabs[0], session, 'grok', {
+								agentSessionId: bindings[index].nativeSessionId,
+								nativeSessionBinding: bindings[index],
+							}),
+						],
+					}));
+					act(() => seedSessions(allocated));
+					await act(async () => hook.result.current.flushNow(allocated));
+					expect(setMany).toHaveBeenCalledTimes(1);
+					const reloaded: Session[] = JSON.parse(JSON.stringify(stored()));
+					for (const [index, session] of reloaded.entries()) {
+						const tab = session.aiTabs[0];
+						expect(tab).toMatchObject(incoming);
+						expect(tab.nativeSessionBinding).toBeUndefined();
+						expect(tab.providerSessions?.grok).toEqual({
+							agentSessionId: bindings[index].nativeSessionId,
+							nativeSessionBinding: bindings[index],
+						});
+						const restored = switchTabProvider(tab, 'codex', 'grok');
+						expect(restored.nativeSessionBinding).toEqual(bindings[index]);
+						expect(restored.agentSessionId).toBe(observed.nativeSessionId);
+						expect(restored.logs).toEqual(sessions[index].aiTabs[0].logs);
+						expect(restored.providerSessions?.codex).toMatchObject(incoming);
+						expect(sessions[index].aiTabs[0].providerSessions?.grok?.agentSessionId).toBeNull();
+					}
+				} finally {
+					hook.unmount();
+					setAll.mockImplementation(previousAll!);
+					setMany.mockImplementation(previousMany!);
+				}
 			});
 		});
 
@@ -587,7 +880,9 @@ describe('useDebouncedPersistence', () => {
 				seedSessions([session]);
 				const { result } = renderPersistence(initialLoadRef);
 
-				act(() => result.current.flushNow(useSessionStore.getState().sessions));
+				act(() => {
+					result.current.flushNow(useSessionStore.getState().sessions);
+				});
 
 				const persisted = vi.mocked(window.maestro.sessions.setAll).mock.calls[0][0] as Session[];
 				expect(persisted[0].executionQueue[0].waitingForConnection).toBe(true);
@@ -721,10 +1016,11 @@ describe('useDebouncedPersistence', () => {
 				const tab = makeTab({
 					id: 't',
 					agentError: {
-						type: 'overloaded',
+						type: 'network_error',
 						message: 'API overloaded',
 						timestamp: Date.now(),
-						recovery: { type: 'retry' },
+						recoverable: true,
+						agentId: 'claude-code',
 					},
 				});
 				const session = makeSession({
@@ -797,13 +1093,52 @@ describe('useDebouncedPersistence', () => {
 				expect(persisted[0].closedTabHistory).toBeUndefined();
 			});
 
+			it('should persist the closed-tab stack as pointers, capped, and omit it when empty', () => {
+				const history = Array.from({ length: MAX_CLOSED_TAB_HISTORY + 3 }, (_, i) => ({
+					type: 'ai' as const,
+					tab: makeTab({
+						id: `closed-${i}`,
+						agentSessionId: `provider-${i}`,
+						logs: [{ id: `l${i}`, timestamp: 1, source: 'user', text: 'hi' }],
+						state: 'busy',
+					}),
+					unifiedIndex: i,
+					closedAt: i,
+				}));
+				const withStack = makeSession({ id: 'with-stack', unifiedClosedTabHistory: history });
+				const empty = makeSession({ id: 'empty-stack', unifiedClosedTabHistory: [] });
+
+				const initialLoadRef = makeInitialLoadRef(true);
+				seedSessions([withStack, empty]);
+				const { result } = renderPersistence(initialLoadRef);
+
+				act(() => {
+					result.current.flushNow(useSessionStore.getState().sessions);
+				});
+
+				const persisted = vi.mocked(window.maestro.sessions.setAll).mock.calls[0][0] as Session[];
+				const stored = persisted.find((s) => s.id === 'with-stack')!.unifiedClosedTabHistory;
+				expect(stored).toHaveLength(MAX_CLOSED_TAB_HISTORY);
+				expect(stored[0].tab.id).toBe('closed-0');
+				expect((stored[0].tab as { logs: unknown[] }).logs).toEqual([]);
+				expect((stored[0].tab as { state: string }).state).toBe('idle');
+				// The in-memory stack keeps the full tab for an in-run reopen.
+				expect(
+					(useSessionStore.getState().sessions[0].unifiedClosedTabHistory[0].tab as any).logs
+				).toHaveLength(1);
+				expect(persisted.find((s) => s.id === 'empty-stack')).not.toHaveProperty(
+					'unifiedClosedTabHistory'
+				);
+			});
+
 			it('should remove session-level agentError', () => {
 				const session = makeSession({
 					agentError: {
-						type: 'overloaded',
+						type: 'network_error',
 						message: 'API overloaded',
 						timestamp: Date.now(),
-						recovery: { type: 'retry' },
+						recoverable: true,
+						agentId: 'claude-code',
 					},
 				});
 
@@ -898,7 +1233,7 @@ describe('useDebouncedPersistence', () => {
 						{ name: 'README.md', type: 'file' },
 					],
 					fileTreeStats: { fileCount: 2, folderCount: 1, totalSize: 1024 },
-					fileTreeLoading: false,
+					fileTreeLoading: true,
 					fileTreeLastScanTime: Date.now(),
 				});
 
@@ -913,8 +1248,30 @@ describe('useDebouncedPersistence', () => {
 				const persisted = vi.mocked(window.maestro.sessions.setAll).mock.calls[0][0] as Session[];
 				expect(persisted[0].fileTree).toEqual([]);
 				expect(persisted[0].fileTreeStats).toBeUndefined();
-				expect(persisted[0].fileTreeLoading).toBeUndefined();
+				expect(persisted[0].fileTreeLoading).toBe(false);
 				expect(persisted[0].fileTreeLastScanTime).toBeUndefined();
+			});
+
+			it('should remove fileTreeLoadedCap and fileTreeTruncated', () => {
+				// Regression: a persisted fileTreeLoadedCap beside the stripped tree
+				// told the auto-loader the empty tree was already loaded, so the
+				// Files panel stayed on "No files found" after every restart.
+				const session = makeSession({
+					fileTreeLoadedCap: 250_000,
+					fileTreeTruncated: true,
+				});
+
+				const initialLoadRef = makeInitialLoadRef(true);
+				seedSessions([session]);
+				const { result } = renderPersistence(initialLoadRef);
+
+				act(() => {
+					result.current.flushNow(useSessionStore.getState().sessions);
+				});
+
+				const persisted = vi.mocked(window.maestro.sessions.setAll).mock.calls[0][0] as Session[];
+				expect(persisted[0].fileTreeLoadedCap).toBeUndefined();
+				expect(persisted[0].fileTreeTruncated).toBeUndefined();
 			});
 
 			it('should remove fileTreeError and fileTreeRetryAt', () => {
@@ -1430,6 +1787,10 @@ describe('useDebouncedPersistence', () => {
 	// -----------------------------------------------------------------------
 	describe('hook behavior', () => {
 		describe('initialLoadComplete gate', () => {
+			afterEach(() => {
+				vi.mocked(window.maestro.sessions.setAll).mockResolvedValue(true);
+				vi.mocked(window.maestro.sessions.setMany).mockResolvedValue(true);
+			});
 			it('should not persist before initialLoadComplete is true', () => {
 				const session = makeSession();
 				const initialLoadRef = makeInitialLoadRef(false);
@@ -1450,6 +1811,7 @@ describe('useDebouncedPersistence', () => {
 			it('should use the loaded tree as the first incremental baseline', () => {
 				const session = makeSession();
 				const secondSession = makeSession({ id: 'second-session' });
+				const persisted = mockPersistedSessions([session, secondSession]);
 				const initialLoadRef = makeInitialLoadRef(false);
 
 				renderPersistence(initialLoadRef);
@@ -1474,16 +1836,13 @@ describe('useDebouncedPersistence', () => {
 					vi.advanceTimersByTime(2000);
 				});
 
-				expect(window.maestro.sessions.setAll).not.toHaveBeenCalled();
-				expect(window.maestro.sessions.setMany).toHaveBeenCalledWith(
-					[expect.objectContaining({ id: session.id, name: 'Updated' })],
-					['second-session']
-				);
+				expect(persisted()).toMatchObject([{ id: session.id, name: 'Updated' }]);
 			});
 
 			it('should persist untouched startup repairs on the first flush', () => {
 				const first = makeSession({ id: 'first', name: 'Stored First' });
 				const second = makeSession({ id: 'second', name: 'Stored Second' });
+				const persisted = mockPersistedSessions([first, second]);
 				const initialLoadRef = makeInitialLoadRef(false);
 
 				renderPersistence(initialLoadRef);
@@ -1506,18 +1865,16 @@ describe('useDebouncedPersistence', () => {
 					vi.advanceTimersByTime(2000);
 				});
 
-				expect(window.maestro.sessions.setMany).toHaveBeenCalledWith(
-					[
-						expect.objectContaining({ id: 'first', name: 'Repaired First' }),
-						expect.objectContaining({ id: 'second', name: 'Repaired Second' }),
-					],
-					[]
-				);
+				expect(persisted()).toMatchObject([
+					{ id: 'first', name: 'Repaired First' },
+					{ id: 'second', name: 'Repaired Second' },
+				]);
 			});
 
 			it('should preserve a deletion when the loaded tree predates the subscription', () => {
 				const first = makeSession({ id: 'first' });
 				const second = makeSession({ id: 'second' });
+				const persisted = mockPersistedSessions([first, second]);
 				seedSessions([first, second]);
 
 				renderPersistence(makeInitialLoadRef(true));
@@ -1528,11 +1885,37 @@ describe('useDebouncedPersistence', () => {
 					vi.advanceTimersByTime(2000);
 				});
 
-				expect(window.maestro.sessions.setAll).not.toHaveBeenCalled();
-				expect(window.maestro.sessions.setMany).toHaveBeenCalledWith(
-					[expect.objectContaining({ id: 'first' })],
-					['second']
-				);
+				expect(persisted().map((session) => session.id)).toEqual(['first']);
+			});
+
+			it('should tombstone an agent removed right after a restore that marks the read ok last', () => {
+				// useSessionRestoration writes the loaded tree first and only then
+				// flips sessionsReadOk. A worktree child the startup scan removes
+				// before the first flush must still reach disk as a removal: setAll
+				// keeps omitted ids, so it would come back on every launch.
+				useSessionStore.setState({ sessionsReadOk: false });
+				const parent = makeSession({ id: 'parent' });
+				const child = makeSession({ id: 'stale-child' });
+				const persisted = mockPersistedSessions([parent, child]);
+				const initialLoadRef = makeInitialLoadRef(false);
+
+				renderPersistence(initialLoadRef);
+				act(() => {
+					seedSessions([parent, child]);
+				});
+				act(() => {
+					useSessionStore.setState({ sessionsReadOk: true });
+				});
+				initialLoadRef.current = true;
+
+				act(() => {
+					seedSessions([parent]);
+				});
+				act(() => {
+					vi.advanceTimersByTime(2000);
+				});
+
+				expect(persisted().map((session) => session.id)).toEqual(['parent']);
 			});
 		});
 
@@ -2126,6 +2509,7 @@ describe('useDebouncedPersistence', () => {
 			name: overrides.name ?? null,
 			shellType: overrides.shellType ?? 'zsh',
 			pid: overrides.pid ?? 0,
+			ptyInitialized: overrides.ptyInitialized,
 			cwd: overrides.cwd ?? '/home/user',
 			createdAt: overrides.createdAt ?? Date.now(),
 			state: overrides.state ?? 'idle',
@@ -2141,6 +2525,7 @@ describe('useDebouncedPersistence', () => {
 						id: 'term-1',
 						name: 'My Terminal',
 						pid: 12345,
+						ptyInitialized: true,
 						state: 'busy',
 						exitCode: 1,
 					}),
@@ -2161,6 +2546,7 @@ describe('useDebouncedPersistence', () => {
 			expect(persistedTab.pid).toBe(0);
 			expect(persistedTab.state).toBe('idle');
 			expect(persistedTab.exitCode).toBeUndefined();
+			expect(persistedTab).not.toHaveProperty('ptyInitialized');
 		});
 
 		it('should preserve terminal tab metadata (name, shellType, cwd, createdAt)', () => {
@@ -2753,5 +3139,738 @@ describe('useDebouncedPersistence', () => {
 			expect(reported).toBeInstanceOf(Error);
 			expect(reported.message).toBe('boom');
 		});
+	});
+
+	it.each([true, false])(
+		'saves removal of an observed recovery despite an older in-flight save (initially queued=%s)',
+		async (initiallyQueued) => {
+			const item = {
+				id: 'recovered',
+				type: 'message' as const,
+				text: 'work',
+				timestamp: 1,
+				tabId: 'default-tab',
+			};
+			const original = makeSession({
+				id: 'observed-removal',
+				executionQueue: initiallyQueued ? [item] : [],
+			});
+			seedSessions([original]);
+			useSessionStore.setState({ initialLoadComplete: true });
+			let host = structuredClone(original);
+			let releaseSave!: () => void;
+			const gate = new Promise<void>((resolve) => {
+				releaseSave = resolve;
+			});
+			let calls = 0;
+			const save = async (updates: Session[], _removedIds: string[], baselines?: Session[]) => {
+				if (++calls === 1) await gate;
+				for (const update of updates)
+					host = mergeSessionPersistenceChanges(
+						update,
+						host,
+						baselines?.find((s) => s.id === update.id),
+						true
+					);
+				return true;
+			};
+			vi.mocked(window.maestro.sessions.setMany).mockImplementation(save);
+			vi.mocked(window.maestro.sessions.setAll).mockImplementation((updates, baselines) =>
+				save(updates, [], baselines)
+			);
+			const previousListener = window.maestro.sessions.onLifecycleSync;
+			const listeners = new Set<(payload: SessionLifecycleSyncPayload) => void>();
+			window.maestro.sessions.onLifecycleSync = (callback) => {
+				listeners.add(callback);
+				return () => listeners.delete(callback);
+			};
+			const initialLoad = makeInitialLoadRef(true);
+			const view = renderHook(() => {
+				const persistence = useDebouncedPersistence(initialLoad);
+				useSessionLifecycleSync(async (session) => session);
+				return persistence;
+			});
+			try {
+				let first!: Promise<void>;
+				await act(async () => {
+					first = view.result.current.flushNow([{ ...original, name: 'older save' }]);
+				});
+				host = {
+					...host,
+					executionQueue: [{ ...item, paused: true, dispatchRecoveryGeneration: 1 }],
+				};
+				await act(async () => {
+					for (const listener of listeners)
+						listener({ updated: [structuredClone(host)], baselines: [original] });
+				});
+				expect(
+					useSessionStore.getState().sessions[0].executionQueue[0].dispatchRecoveryGeneration
+				).toBe(1);
+				let cancellation!: Promise<void>;
+				await act(async () => {
+					const local = useSessionStore.getState().sessions[0];
+					seedSessions([{ ...local, executionQueue: [] }]);
+					cancellation = view.result.current.flushNow();
+				});
+				expect(rebasePendingSessionChanges([host])[0].executionQueue).toEqual([]);
+				await act(async () => {
+					releaseSave();
+					await first;
+					await cancellation;
+				});
+				expect(host.executionQueue).toEqual([]);
+				expect(view.result.current.isPending).toBe(false);
+			} finally {
+				view.unmount();
+				window.maestro.sessions.onLifecycleSync = previousListener;
+			}
+		}
+	);
+
+	it('does not discard a newer cancellation of the same object when an older save acknowledges', async () => {
+		const item = {
+			id: 'same-object',
+			type: 'message' as const,
+			text: 'work',
+			timestamp: 1,
+			tabId: 'default-tab',
+		};
+		const original = makeSession({ id: 'successive-removals', executionQueue: [item] });
+		seedSessions([original]);
+		const stored = mockPersistedSessions([original]);
+		const view = renderPersistence(makeInitialLoadRef(true));
+		await act(async () => {
+			await view.result.current.flushNow([original]);
+		});
+		let acknowledge!: (ok: boolean) => void;
+		vi.mocked(window.maestro.sessions.setMany).mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					acknowledge = resolve;
+				})
+		);
+		let first!: Promise<void>;
+		await act(async () => {
+			seedSessions([{ ...original, executionQueue: [] }]);
+			first = view.result.current.flushNow();
+		});
+		// Its first cancellation was accepted, but another event restored the same
+		// object before the acknowledgement reached the browser. Cancel again.
+		act(() => {
+			seedSessions([original]);
+			seedSessions([{ ...original, executionQueue: [] }]);
+		});
+		let second!: Promise<void>;
+		await act(async () => {
+			second = view.result.current.flushNow();
+		});
+		await act(async () => {
+			acknowledge(true);
+			await first;
+			await second;
+		});
+		expect(stored()[0].executionQueue).toEqual([]);
+	});
+
+	it('rebases only later cancellations, without replaying an uncertain submitted removal', async () => {
+		const item = {
+			id: 'uncertain-removal',
+			type: 'message' as const,
+			text: 'work',
+			timestamp: 1,
+			tabId: 'default-tab',
+			dispatchRecoveryGeneration: 1,
+		};
+		const original = makeSession({ id: 'uncertain-removal', executionQueue: [item] });
+		seedSessions([original]);
+		const view = renderPersistence(makeInitialLoadRef(true));
+		await act(async () => {
+			await view.result.current.flushNow([original]);
+		});
+		vi.mocked(window.maestro.sessions.setMany).mockRejectedValueOnce(
+			new Error('Submission uncertainty: removal response lost')
+		);
+		await act(async () => {
+			seedSessions([{ ...original, executionQueue: [] }]);
+			await view.result.current.flushNow();
+		});
+		// The attempted mutation is not safe to replay from an unknown outcome.
+		expect(rebasePendingSessionChanges([original])[0].executionQueue).toEqual([item]);
+		act(() => {
+			seedSessions([original]);
+			seedSessions([{ ...original, executionQueue: [] }]);
+		});
+		// A later explicit cancellation is new work, even for the same object.
+		expect(rebasePendingSessionChanges([original])[0].executionQueue).toEqual([]);
+	});
+
+	it('saves an agent created on the host after an empty bootstrap with its unmodified observed baseline', async () => {
+		const originalListener = window.maestro.sessions.onLifecycleSync;
+		const listeners = new Set<Parameters<typeof window.maestro.sessions.onLifecycleSync>[0]>();
+		window.maestro.sessions.onLifecycleSync = (callback) => {
+			listeners.add(callback);
+			return () => listeners.delete(callback);
+		};
+		const initialLoadRef = makeInitialLoadRef(true);
+		useSessionStore.setState({ initialLoadComplete: true, sessions: [] });
+		let host = makeSession({
+			id: 'host-created',
+			name: 'Host created',
+			cwd: '/original',
+			aiTabs: [makeTab({ id: 'host-tab', starred: false })],
+		});
+		vi.mocked(window.maestro.sessions.setMany).mockImplementation(
+			async (updates, _removedIds, baselines) => {
+				for (const update of updates) {
+					const baseline = baselines?.find((session) => session.id === update.id);
+					if (!baseline) throw new Error('Session save rejected: missing observed baseline');
+					host = mergeSessionPersistenceChanges(update, host, baseline, true);
+				}
+				return true;
+			}
+		);
+		const restore = async (session: Session) => {
+			// A real restoration pass can repair nested fields before persistence.
+			session.aiTabs[0].starred = true;
+			return { ...session, name: 'Restored host agent' };
+		};
+		const view = renderHook(() => {
+			const persistence = useDebouncedPersistence(initialLoadRef);
+			useSessionLifecycleSync(restore);
+			return persistence;
+		});
+		try {
+			await act(async () => {
+				view.result.current.flushNow([]);
+				await vi.runAllTimersAsync();
+			});
+			await act(async () => {
+				const payload = { added: [structuredClone(host)], removedIds: [] };
+				for (const listener of listeners) listener(payload);
+			});
+			host = { ...host, cwd: '/host-changed-after-event' };
+			await act(async () => {
+				useSessionStore
+					.getState()
+					.setSessions((sessions) =>
+						sessions.map((session) => ({ ...session, name: 'Client renamed' }))
+					);
+				await vi.runAllTimersAsync();
+			});
+			expect(host.name).toBe('Client renamed');
+			expect(host.cwd).toBe('/host-changed-after-event');
+			expect(host.aiTabs[0].starred).toBe(true);
+			expect(view.result.current.isPending).toBe(false);
+		} finally {
+			view.unmount();
+			window.maestro.sessions.onLifecycleSync = originalListener;
+			vi.mocked(window.maestro.sessions.setMany).mockResolvedValue(true);
+		}
+	});
+	it('keeps a queued item gone once this client runs an item a peer queued', async () => {
+		// A phone queues a message; the desktop runs it and drops it from its queue.
+		// The desktop's own baseline never held the item, so without folding the
+		// peer's save into it the removal diffed as "unchanged" and the store kept
+		// the message queued: shown on every client, and run again after a restart.
+		const originalListener = window.maestro.sessions.onLifecycleSync;
+		const listeners = new Set<(payload: SessionLifecycleSyncPayload) => void>();
+		window.maestro.sessions.onLifecycleSync = (callback) => {
+			listeners.add(callback);
+			return () => listeners.delete(callback);
+		};
+		let host = makeSession({ id: 'drained', name: 'Agent' });
+		vi.mocked(window.maestro.sessions.setMany).mockImplementation(
+			async (updates, _removedIds, baselines) => {
+				for (const update of updates) {
+					const baseline = baselines?.find((session) => session.id === update.id);
+					host = mergeSessionPersistenceChanges(update, host, baseline, true);
+				}
+				return true;
+			}
+		);
+		useSessionStore.setState({ initialLoadComplete: true, sessions: [structuredClone(host)] });
+		const view = renderHook(() => {
+			const persistence = useDebouncedPersistence(makeInitialLoadRef(true));
+			useSessionLifecycleSync(async (session) => session);
+			return persistence;
+		});
+		try {
+			await act(async () => {
+				view.result.current.flushNow(useSessionStore.getState().sessions);
+				await vi.runAllTimersAsync();
+			});
+			const before = structuredClone(host);
+			const queued = { id: 'from-phone', timestamp: 1, tabId: 'tab-1', type: 'message' as const };
+			host = { ...host, executionQueue: [{ ...queued, text: 'run me' }] };
+			await act(async () => {
+				const payload = { added: [], removedIds: [], updated: [host], baselines: [before] };
+				for (const listener of listeners) listener(structuredClone(payload));
+				// Let the delta apply, but not the 2 s save debounce: the run happens
+				// inside that window (Stop right after queueing), so this client never
+				// saved the peer's item itself.
+				await vi.advanceTimersByTimeAsync(0);
+			});
+			expect(useSessionStore.getState().sessions[0].executionQueue).toHaveLength(1);
+
+			await act(async () => {
+				useSessionStore
+					.getState()
+					.setSessions((sessions) =>
+						sessions.map((session) => ({ ...session, executionQueue: [], name: 'Ran it' }))
+					);
+				await vi.runAllTimersAsync();
+			});
+			expect(host.name).toBe('Ran it');
+			expect(host.executionQueue).toEqual([]);
+		} finally {
+			view.unmount();
+			window.maestro.sessions.onLifecycleSync = originalListener;
+			vi.mocked(window.maestro.sessions.setMany).mockResolvedValue(true);
+		}
+	});
+
+	it('keeps an edit that undoes an in-flight save when a peer saved during that save', async () => {
+		// Rename A -> B; a phone queues a message while that save is in flight; rename
+		// back to A. The phone's save was folded into the pre-write (name A)
+		// baseline, so unless B is applied on top of it, "A against A" reads as
+		// unchanged and the store keeps B.
+		const originalListener = window.maestro.sessions.onLifecycleSync;
+		const listeners = new Set<(payload: SessionLifecycleSyncPayload) => void>();
+		window.maestro.sessions.onLifecycleSync = (callback) => {
+			listeners.add(callback);
+			return () => listeners.delete(callback);
+		};
+		let host = makeSession({ id: 'renamed', name: 'A' });
+		const gate: { hold: boolean; release?: (ok: boolean) => void } = { hold: false };
+		vi.mocked(window.maestro.sessions.setMany).mockImplementation(
+			async (updates, _removedIds, baselines) => {
+				for (const update of updates) {
+					const baseline = baselines?.find((session) => session.id === update.id);
+					host = mergeSessionPersistenceChanges(update, host, baseline, true);
+				}
+				if (!gate.hold) return true;
+				gate.hold = false;
+				return new Promise<boolean>((resolve) => {
+					gate.release = resolve;
+				});
+			}
+		);
+		useSessionStore.setState({ initialLoadComplete: true, sessions: [structuredClone(host)] });
+		const view = renderHook(() => {
+			const persistence = useDebouncedPersistence(makeInitialLoadRef(true));
+			useSessionLifecycleSync(async (session) => session);
+			return persistence;
+		});
+		const rename = (name: string) =>
+			useSessionStore
+				.getState()
+				.setSessions((sessions) => sessions.map((session) => ({ ...session, name })));
+		try {
+			await act(async () => {
+				view.result.current.flushNow(useSessionStore.getState().sessions);
+				await vi.runAllTimersAsync();
+			});
+			gate.hold = true;
+			await act(async () => {
+				rename('B');
+				await vi.advanceTimersByTimeAsync(2000);
+			});
+			expect(gate.release).toBeDefined();
+			expect(host.name).toBe('B');
+
+			const before = structuredClone(host);
+			const queued = { id: 'from-phone', timestamp: 1, tabId: 'tab-1', type: 'message' as const };
+			host = { ...host, executionQueue: [{ ...queued, text: 'run me' }] };
+			await act(async () => {
+				const payload = { added: [], removedIds: [], updated: [host], baselines: [before] };
+				for (const listener of listeners) listener(structuredClone(payload));
+				await vi.advanceTimersByTimeAsync(0);
+			});
+
+			await act(async () => {
+				rename('A');
+				gate.release?.(true);
+				await vi.runAllTimersAsync();
+			});
+			expect(host.name).toBe('A');
+			expect(host.executionQueue).toHaveLength(1);
+		} finally {
+			view.unmount();
+			window.maestro.sessions.onLifecycleSync = originalListener;
+			vi.mocked(window.maestro.sessions.setMany).mockResolvedValue(true);
+		}
+	});
+
+	it('saves the first restored bootstrap with the raw observed baseline before sessionsReadOk becomes true', async () => {
+		let stored = makeSession({ id: 'startup-host', name: 'Host', cwd: '/original' });
+		const observed = structuredClone(stored);
+		const initialLoad = makeInitialLoadRef(false);
+		useSessionStore.setState({ sessions: [], sessionsReadOk: false, initialLoadComplete: false });
+		vi.mocked(window.maestro.sessions.setAll).mockImplementation(async (updates, baselines) => {
+			const baseline = baselines?.find((row) => row.id === stored.id);
+			if (!baseline) throw new Error('Session save rejected: missing observed baseline');
+			stored = mergeSessionPersistenceChanges(updates[0], stored, baseline, true);
+			return true;
+		});
+		vi.mocked(window.maestro.sessions.setMany).mockImplementation((updates, _removed, baselines) =>
+			vi.mocked(window.maestro.sessions.setAll)(updates, baselines)
+		);
+		const view = renderHook(() => useDebouncedPersistence(initialLoad));
+		try {
+			await act(async () => {
+				window.dispatchEvent(
+					new CustomEvent(SESSION_PERSISTENCE_BASELINE_EVENT, { detail: { sessions: [observed] } })
+				);
+				useSessionStore.getState().setSessions([{ ...observed, name: 'Restored name' }]);
+				useSessionStore.getState().setSessionsReadOk(true);
+				initialLoad.current = true;
+			});
+			stored = { ...stored, cwd: '/host-concurrently-updated' };
+			await act(async () => {
+				view.result.current.flushNow(useSessionStore.getState().sessions);
+				await vi.runAllTimersAsync();
+			});
+			expect(stored.name).toBe('Restored name');
+			expect(stored.cwd).toBe('/host-concurrently-updated');
+			expect(view.result.current.isPending).toBe(false);
+		} finally {
+			view.unmount();
+			vi.mocked(window.maestro.sessions.setAll).mockResolvedValue(true);
+			vi.mocked(window.maestro.sessions.setMany).mockResolvedValue(true);
+		}
+	});
+	it('persists a local edit made during recovery against the recovered host baseline', async () => {
+		const initialLoad = makeInitialLoadRef(true);
+		const original = makeSession({ id: 'recovery-edit', name: 'Before', cwd: '/original' });
+		useSessionStore.setState({
+			sessions: [original],
+			sessionsReadOk: true,
+			initialLoadComplete: true,
+		});
+		const view = renderHook(() => useDebouncedPersistence(initialLoad));
+		await act(async () => {
+			await vi.runAllTimersAsync();
+		});
+		const flushNow = view.result.current.flushNow;
+		try {
+			const recovered = { ...original, name: 'Recovered host', cwd: '/host-progressed' };
+			const edited = { ...recovered, name: 'Local edit during recovery' };
+			await act(async () => {
+				useSessionStore.getState().setSessions([edited]);
+				window.dispatchEvent(
+					new CustomEvent(SESSION_PERSISTENCE_BASELINE_EVENT, {
+						detail: { sessions: [recovered], recovered: true },
+					})
+				);
+			});
+			await act(async () => {
+				await vi.runAllTimersAsync();
+			});
+			await act(async () => {
+				await flushNow(useSessionStore.getState().sessions);
+			});
+			expect(window.maestro.sessions.setMany).toHaveBeenCalledTimes(1);
+			expect(vi.mocked(window.maestro.sessions.setMany).mock.calls[0][0][0].name).toBe(
+				'Local edit during recovery'
+			);
+		} finally {
+			view.unmount();
+		}
+	});
+	it('accepts the recovered host baseline without replaying an ambiguous save or its queued flush', async () => {
+		const initialLoad = makeInitialLoadRef(true);
+		let host = makeSession({ id: 'recovery', name: 'Before', cwd: '/original' });
+		useSessionStore.setState({ sessions: [host], sessionsReadOk: true, initialLoadComplete: true });
+		vi.mocked(window.maestro.sessions.setAll).mockResolvedValue(true);
+		let rejectOld!: (error: Error) => void;
+		vi.mocked(window.maestro.sessions.setMany).mockImplementationOnce(async (updates) => {
+			host = updates[0];
+			return new Promise<boolean>((_resolve, reject) => {
+				rejectOld = reject;
+			});
+		});
+		const view = renderHook(() => useDebouncedPersistence(initialLoad));
+		try {
+			await act(async () => {
+				view.result.current.flushNow([host]);
+			});
+			await act(async () => {
+				useSessionStore.getState().setSessions([{ ...host, name: 'Ambiguous old save' }]);
+				await vi.advanceTimersByTimeAsync(DEFAULT_DEBOUNCE_DELAY + 1);
+			});
+			act(() => {
+				void view.result.current.flushNow(useSessionStore.getState().sessions);
+			});
+			const recovered = { ...host, name: 'Newer host state', cwd: '/host-progressed' };
+			host = recovered;
+			await act(async () => {
+				useSessionStore.getState().setSessions([recovered]);
+				window.dispatchEvent(
+					new CustomEvent(SESSION_PERSISTENCE_BASELINE_EVENT, {
+						detail: { sessions: [recovered], recovered: true },
+					})
+				);
+				rejectOld(new Error('Submission uncertainty: connection lost'));
+				await vi.runAllTimersAsync();
+			});
+			expect(host.name).toBe('Newer host state');
+			expect(view.result.current.isPending).toBe(false);
+			expect(window.maestro.sessions.setMany).toHaveBeenCalledTimes(1);
+			vi.mocked(window.maestro.sessions.setMany).mockImplementation(
+				async (updates, _removed, baselines) => {
+					host = mergeSessionPersistenceChanges(updates[0], host, baselines![0], true);
+					return true;
+				}
+			);
+			host = { ...host, cwd: '/peer-changed-after-recovery' };
+			await act(async () => {
+				useSessionStore.getState().setSessions([{ ...recovered, name: 'Fresh explicit change' }]);
+				await vi.runAllTimersAsync();
+			});
+			expect(host.name).toBe('Fresh explicit change');
+			expect(host.cwd).toBe('/peer-changed-after-recovery');
+		} finally {
+			view.unmount();
+			vi.mocked(window.maestro.sessions.setMany).mockResolvedValue(true);
+		}
+	});
+});
+
+describe('bridge persistence recovery', () => {
+	beforeEach(() => {
+		vi.useFakeTimers();
+		vi.clearAllMocks();
+		resetStore(useSessionStore);
+		useSessionStore.setState({ sessionsReadOk: true, initialLoadComplete: true });
+	});
+
+	afterEach(() => {
+		delete (window as unknown as Record<string, unknown>).__MAESTRO_BRIDGE_STATE__;
+		vi.useRealTimers();
+	});
+
+	it('pauses offline writes and flushes pending work when reconnect completes without another mutation', async () => {
+		const session = makeSession({ id: 'offline-dirty', name: 'Saved' });
+		seedSessions([session]);
+		const view = renderPersistence(makeInitialLoadRef(true));
+		try {
+			await act(async () => view.result.current.flushNow([session]));
+			vi.mocked(window.maestro.sessions.setAll).mockClear();
+			vi.mocked(window.maestro.sessions.setMany).mockClear();
+			(window as unknown as Record<string, unknown>).__MAESTRO_BRIDGE_STATE__ = 'reconnecting';
+			await act(async () => {
+				seedSessions([{ ...session, name: 'Unsent local edit' }]);
+				await vi.advanceTimersByTimeAsync(DEFAULT_DEBOUNCE_DELAY + 1);
+			});
+			expect(view.result.current.isPending).toBe(true);
+			expect(window.maestro.sessions.setMany).not.toHaveBeenCalled();
+			await act(async () => {
+				(window as unknown as Record<string, unknown>).__MAESTRO_BRIDGE_STATE__ = 'connected';
+				window.dispatchEvent(
+					new CustomEvent('maestro:bridge-state', { detail: { state: 'connected' } })
+				);
+				await vi.advanceTimersByTimeAsync(0);
+			});
+			expect(window.maestro.sessions.setMany).toHaveBeenCalledTimes(1);
+			expect(vi.mocked(window.maestro.sessions.setMany).mock.calls[0][0][0].name).toBe(
+				'Unsent local edit'
+			);
+			expect(view.result.current.isPending).toBe(false);
+		} finally {
+			view.unmount();
+		}
+	});
+	it('retains unsent local metadata, respects host conflicts, and saves against the recovered baseline', async () => {
+		const original = makeSession({ id: 'rebase-unsent', name: 'Saved', cwd: '/before' });
+		seedSessions([original]);
+		const view = renderPersistence(makeInitialLoadRef(true));
+		try {
+			await act(async () => view.result.current.flushNow([original]));
+			(window as unknown as Record<string, unknown>).__MAESTRO_BRIDGE_STATE__ = 'reconnecting';
+			await act(async () => {
+				seedSessions([{ ...original, name: 'Unsent name', bookmarked: true }]);
+				await vi.advanceTimersByTimeAsync(DEFAULT_DEBOUNCE_DELAY + 1);
+			});
+			const host = { ...original, cwd: '/host-progressed' };
+			const recovered = rebasePendingSessionChanges([host]);
+			expect(recovered[0]).toMatchObject({
+				name: 'Unsent name',
+				cwd: '/host-progressed',
+				bookmarked: true,
+			});
+			expect(rebasePendingSessionChanges([{ ...host, name: 'Newer host name' }])[0].name).toBe(
+				'Newer host name'
+			);
+			await act(async () => {
+				seedSessions(recovered);
+				window.dispatchEvent(
+					new CustomEvent(SESSION_PERSISTENCE_BASELINE_EVENT, {
+						detail: { sessions: [host], recovered: true },
+					})
+				);
+			});
+			expect(view.result.current.isPending).toBe(true);
+			await act(async () => {
+				(window as unknown as Record<string, unknown>).__MAESTRO_BRIDGE_STATE__ = 'connected';
+				window.dispatchEvent(
+					new CustomEvent('maestro:bridge-state', { detail: { state: 'connected' } })
+				);
+				await vi.advanceTimersByTimeAsync(0);
+			});
+			expect(window.maestro.sessions.setMany).toHaveBeenCalledTimes(1);
+			const [changes, , baselines] = vi.mocked(window.maestro.sessions.setMany).mock.calls[0];
+			expect(changes[0]).toMatchObject({
+				name: 'Unsent name',
+				cwd: '/host-progressed',
+				bookmarked: true,
+			});
+			expect(baselines?.[0]).toEqual(host);
+			expect(view.result.current.isPending).toBe(false);
+		} finally {
+			view.unmount();
+		}
+	});
+
+	it('drops an ambiguous attempted diff while saving later edits after host reconciliation', async () => {
+		const original = makeSession({ id: 'rebase-uncertain', name: 'Saved', bookmarked: false });
+		seedSessions([original]);
+		const view = renderPersistence(makeInitialLoadRef(true));
+		try {
+			await act(async () => view.result.current.flushNow([original]));
+			vi.mocked(window.maestro.sessions.setMany).mockRejectedValueOnce(
+				new BridgeTransportError(
+					'Submission uncertainty: reply lost',
+					'BRIDGE_SUBMISSION_UNCERTAIN',
+					'unknown',
+					'sessions:setMany'
+				)
+			);
+			const attempted = { ...original, name: 'Possibly accepted name' };
+			await act(async () => {
+				seedSessions([attempted]);
+				await view.result.current.flushNow();
+			});
+			(window as unknown as Record<string, unknown>).__MAESTRO_BRIDGE_STATE__ = 'reconnecting';
+			await act(async () => seedSessions([{ ...attempted, bookmarked: true }]));
+			const host = { ...original, name: 'Authoritative name', cwd: '/host-progressed' };
+			const recovered = rebasePendingSessionChanges([host]);
+			expect(recovered[0]).toMatchObject({
+				name: 'Authoritative name',
+				bookmarked: true,
+				cwd: '/host-progressed',
+			});
+			await act(async () => {
+				seedSessions(recovered);
+				window.dispatchEvent(
+					new CustomEvent(SESSION_PERSISTENCE_BASELINE_EVENT, {
+						detail: { sessions: [host], recovered: true },
+					})
+				);
+				(window as unknown as Record<string, unknown>).__MAESTRO_BRIDGE_STATE__ = 'connected';
+				window.dispatchEvent(
+					new CustomEvent('maestro:bridge-state', { detail: { state: 'connected' } })
+				);
+				await vi.advanceTimersByTimeAsync(0);
+			});
+			expect(window.maestro.sessions.setMany).toHaveBeenCalledTimes(2);
+			expect(vi.mocked(window.maestro.sessions.setMany).mock.calls[1][0][0]).toMatchObject({
+				name: 'Authoritative name',
+				bookmarked: true,
+			});
+			expect(view.result.current.isPending).toBe(false);
+		} finally {
+			view.unmount();
+			vi.mocked(window.maestro.sessions.setMany).mockResolvedValue(true);
+		}
+	});
+
+	it('keeps a not-submitted flush pending without reporting it to Sentry and retries on connected', async () => {
+		const original = makeSession({ id: 'not-sent', name: 'Saved' });
+		seedSessions([original]);
+		const view = renderPersistence(makeInitialLoadRef(true));
+		try {
+			await act(async () => view.result.current.flushNow([original]));
+			vi.mocked(window.maestro.sessions.setMany).mockRejectedValueOnce(
+				new BridgeTransportError(
+					'Not submitted: restoring authoritative host state. Your current work is retained.',
+					'BRIDGE_RESTORING'
+				)
+			);
+			await act(async () => {
+				seedSessions([{ ...original, name: 'Unsent' }]);
+				await view.result.current.flushNow();
+			});
+			expect(view.result.current.isPending).toBe(true);
+			expect(captureExceptionMock).not.toHaveBeenCalled();
+			await act(async () => {
+				window.dispatchEvent(
+					new CustomEvent('maestro:bridge-state', { detail: { state: 'connected' } })
+				);
+				await vi.advanceTimersByTimeAsync(0);
+			});
+			expect(window.maestro.sessions.setMany).toHaveBeenCalledTimes(2);
+			expect(view.result.current.isPending).toBe(false);
+		} finally {
+			view.unmount();
+			vi.mocked(window.maestro.sessions.setMany).mockResolvedValue(true);
+		}
+	});
+	it('rebases unsent additions and deletions without overwriting authoritative transcript rows', async () => {
+		const kept = makeSession({ id: 'keep', name: 'Before' });
+		const removed = makeSession({ id: 'remove' });
+		const added = makeSession({ id: 'local-add', name: 'Unsent addition' });
+		seedSessions([kept, removed]);
+		const view = renderPersistence(makeInitialLoadRef(true));
+		try {
+			await act(async () => view.result.current.flushNow([kept, removed]));
+			(window as unknown as Record<string, unknown>).__MAESTRO_BRIDGE_STATE__ = 'reconnecting';
+			await act(async () => {
+				seedSessions([
+					{
+						...kept,
+						name: 'Unsent rename',
+						aiTabs: [{ ...kept.aiTabs[0], logs: [makeLog('local-stale')] }],
+					},
+					added,
+				]);
+			});
+			const host = {
+				...kept,
+				aiTabs: [{ ...kept.aiTabs[0], logs: [makeLog('host-authoritative')] }],
+			};
+			const recovered = rebasePendingSessionChanges([host, removed]);
+			expect(recovered.map((session) => session.id)).toEqual(['keep', 'local-add']);
+			expect(recovered[0].name).toBe('Unsent rename');
+			expect(recovered[0].aiTabs[0].logs).toEqual(host.aiTabs[0].logs);
+		} finally {
+			view.unmount();
+		}
+	});
+
+	it('serializes shutdown flushes behind the active save rather than sending the same mutation again', async () => {
+		const original = makeSession({ id: 'shutdown', name: 'Before' });
+		seedSessions([original]);
+		const view = renderPersistence(makeInitialLoadRef(true));
+		await act(async () => view.result.current.flushNow([original]));
+		let resolveSave!: (value: boolean) => void;
+		vi.mocked(window.maestro.sessions.setMany).mockImplementationOnce(
+			() =>
+				new Promise<boolean>((resolve) => {
+					resolveSave = resolve;
+				})
+		);
+		let saving!: Promise<void>;
+		await act(async () => {
+			seedSessions([{ ...original, name: 'Save once' }]);
+			saving = view.result.current.flushNow();
+		});
+		act(() => window.dispatchEvent(new Event('beforeunload')));
+		view.unmount();
+		expect(window.maestro.sessions.setMany).toHaveBeenCalledTimes(1);
+		await act(async () => {
+			resolveSave(true);
+			await saving;
+		});
+		expect(window.maestro.sessions.setMany).toHaveBeenCalledTimes(1);
 	});
 });

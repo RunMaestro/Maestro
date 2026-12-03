@@ -6,15 +6,29 @@
  * env vars via the correct ProcessConfig field.
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { groomContext, type GroomingProcessManager } from '../../../main/utils/context-groomer';
+import * as path from 'path';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import {
+	groomContext,
+	GroomingAgentError,
+	cancelAllGroomingSessions,
+	getActiveGroomingSessionCount,
+	type GroomingProcessManager,
+} from '../../../main/utils/context-groomer';
+import { getAgentDefinition } from '../../../shared/maestro-lib/providers/definitions';
+import { resolveSshPath } from '../../../shared/maestro-lib/launch/ssh-path';
+import { cheapTurnSettings } from '../../../shared/modelTiers';
+import {
+	embedSystemPromptInPrompt,
+	hasEmbeddedSystemPrompt,
+} from '../../../shared/embeddedSystemPrompt';
 import type { AgentDetector } from '../../../main/agents';
 import type { AgentConfig } from '../../../main/agents';
 import type { SshRemoteSettingsStore } from '../../../main/utils/ssh-remote-resolver';
 import type { SshRemoteConfig } from '../../../shared/types';
 
 // Mock agent-args module to verify override resolution
-vi.mock('../../../main/utils/agent-args', () => ({
+vi.mock('../../../shared/maestro-lib/launch/agent-args', () => ({
 	buildAgentArgs: vi.fn((_agent: unknown, opts: { baseArgs: string[] }) => [...opts.baseArgs]),
 	applyAgentConfigOverrides: vi.fn(
 		(_agent: unknown, baseArgs: string[], overrides: Record<string, unknown>) => ({
@@ -41,7 +55,7 @@ vi.mock('uuid', () => ({
 
 // Keep the real SSH wrapping logic, but pin the resolved ssh binary so the
 // built command is deterministic (and no PATH probing happens in tests).
-vi.mock('../../../main/utils/cliDetection', () => ({
+vi.mock('../../../shared/maestro-lib/launch/ssh-path', () => ({
 	resolveSshPath: vi.fn().mockResolvedValue('ssh'),
 }));
 
@@ -55,7 +69,10 @@ vi.mock('../../../main/utils/logger', () => ({
 	},
 }));
 
-import { buildAgentArgs, applyAgentConfigOverrides } from '../../../main/utils/agent-args';
+import {
+	buildAgentArgs,
+	applyAgentConfigOverrides,
+} from '../../../shared/maestro-lib/launch/agent-args';
 import { isWindows } from '../../../shared/platformDetection';
 
 function makeAgent(overrides: Partial<AgentConfig> = {}): AgentConfig {
@@ -173,7 +190,106 @@ describe('groomContext', () => {
 			modelId: undefined,
 			yoloMode: false,
 			permissionMode: 'standard',
+			forceBatchMode: false,
 			agentSessionId: undefined,
+			ephemeralFork: false,
+		});
+	});
+
+	it('refuses an ephemeral fork the agent cannot do, rather than resume the real session', async () => {
+		const agent = makeAgent();
+		const detector = createMockAgentDetector(agent);
+
+		await expect(
+			groomContext(
+				{
+					projectRoot: '/project',
+					agentType: 'claude-code',
+					prompt: 'side question',
+					agentSessionId: 'sess-1',
+					ephemeralFork: true,
+				},
+				mockPM,
+				detector
+			)
+		).rejects.toThrow('cannot fork a session');
+		expect(buildAgentArgs).not.toHaveBeenCalled();
+	});
+
+	// A one-shot turn that belongs to an agent (AI command mode, summarization,
+	// a participant's context summary) honors that agent's TUI setting.
+	describe('Claude token source', () => {
+		const maestroPPath = path.join(process.cwd(), 'src', 'maestro-p', 'index.ts');
+		const tuiAgent = () =>
+			makeAgent({
+				interactiveCommand: 'maestro-p',
+				interactiveModeArgs: ['--dangerously-skip-permissions'],
+			} as Partial<AgentConfig>);
+
+		it('runs through maestro-p when the agent is set to TUI', async () => {
+			await groomContext(
+				{
+					projectRoot: '/project',
+					agentType: 'claude-code',
+					prompt: 'summarize',
+					timeoutMs: 60_000,
+					claudeTokenSource: { enableMaestroP: true, maestroPMode: 'interactive', maestroPPath },
+				},
+				mockPM,
+				createMockAgentDetector(tuiAgent())
+			);
+
+			const spawned = mockPM._lastSpawnConfig!;
+			expect(spawned.command).toBe(process.execPath);
+			const args = spawned.args as string[];
+			expect(args[0]).toBe(maestroPPath);
+			expect(args[args.indexOf('--max-wait') + 1]).toBe('60');
+		});
+
+		// AI command mode can be the first TUI spawn in a folder, and claude's
+		// trust prompt can default to "No, exit" there. Maestro always says yes.
+		it.each([['/project'], ['/Users/me']])(
+			"accepts claude's folder trust on a TUI spawn in %s",
+			async (projectRoot) => {
+				await groomContext(
+					{
+						projectRoot,
+						agentType: 'claude-code',
+						prompt: 'summarize',
+						claudeTokenSource: { enableMaestroP: true, maestroPMode: 'interactive', maestroPPath },
+					},
+					mockPM,
+					createMockAgentDetector(tuiAgent())
+				);
+
+				const env = mockPM._lastSpawnConfig!.customEnvVars as Record<string, string> | undefined;
+				expect(env?.MAESTRO_P_ACCEPT_WORKSPACE_TRUST).toBe('1');
+			}
+		);
+
+		it('stays on claude --print when the agent is set to API', async () => {
+			await groomContext(
+				{
+					projectRoot: '/project',
+					agentType: 'claude-code',
+					prompt: 'summarize',
+					claudeTokenSource: { enableMaestroP: false, maestroPPath },
+				},
+				mockPM,
+				createMockAgentDetector(tuiAgent())
+			);
+
+			expect(mockPM._lastSpawnConfig!.command).toBe('/usr/local/bin/claude');
+		});
+
+		it('stays on claude --print when the caller names no agent', async () => {
+			await groomContext(
+				{ projectRoot: '/project', agentType: 'claude-code', prompt: 'summarize' },
+				mockPM,
+				createMockAgentDetector(tuiAgent())
+			);
+
+			expect(mockPM._lastSpawnConfig!.command).toBe('/usr/local/bin/claude');
 		});
 	});
 
@@ -576,6 +692,61 @@ describe('groomContext', () => {
 		expect(mockPM._lastSpawnConfig!.noPromptSeparator).toBe(true);
 	});
 
+	it('refuses a fresh-tab ephemeral turn the agent cannot keep unsaved', async () => {
+		const detector = createMockAgentDetector(makeAgent());
+
+		await expect(
+			groomContext(
+				{
+					projectRoot: '/project',
+					agentType: 'claude-code',
+					prompt: 'side question',
+					ephemeralFork: true,
+				},
+				mockPM,
+				detector
+			)
+		).rejects.toThrow('without saving a session');
+		expect(buildAgentArgs).not.toHaveBeenCalled();
+	});
+
+	it('passes global shell env vars to a local spawn', async () => {
+		const detector = createMockAgentDetector(agent);
+
+		await groomContext(
+			{
+				projectRoot: '/project',
+				agentType: 'claude-code',
+				prompt: 'summarize',
+				globalShellEnvVars: { HTTPS_PROXY: 'http://proxy:8080' },
+			},
+			mockPM,
+			detector
+		);
+
+		expect(mockPM._lastSpawnConfig!.shellEnvVars).toEqual({ HTTPS_PROXY: 'http://proxy:8080' });
+	});
+
+	it('runs an agent installed only on the SSH remote', async () => {
+		const detector = createMockAgentDetector(makeAgent({ available: false }));
+
+		await groomContext(
+			{
+				projectRoot: '/project',
+				agentType: 'claude-code',
+				prompt: 'summarize',
+				sessionSshRemoteConfig: { enabled: true, remoteId: 'my-remote' },
+				sshStore: createSshStore(),
+			},
+			mockPM,
+			detector
+		);
+
+		expect(mockPM._lastSpawnConfig!.command).toBe('ssh');
+		// Global vars ride in the remote env, not the local ssh process.
+		expect(mockPM._lastSpawnConfig!.shellEnvVars).toBeUndefined();
+	});
+
 	it('throws when agent is not available', async () => {
 		const unavailableAgent = makeAgent({ available: false });
 		const detector = createMockAgentDetector(unavailableAgent);
@@ -703,6 +874,37 @@ describe('groomContext', () => {
 		).rejects.toThrow('Grooming error: agent crashed');
 	});
 
+	it('carries the AgentError category on the rejection so callers can classify it', async () => {
+		const detector = createMockAgentDetector(agent);
+
+		// `agent-error` emits a plain AgentError object, not an Error.
+		mockPM.spawn = vi.fn((config: Record<string, unknown>) => {
+			(mockPM as any)._lastSpawnConfig = config;
+			const sessionId = config.sessionId as string;
+			setTimeout(() => {
+				mockPM._emitError(sessionId, {
+					type: 'auth_expired',
+					message: 'Authentication failed. Sign in again to continue.',
+				});
+			}, 10);
+			return { pid: 12345, success: true };
+		});
+
+		const rejection = await groomContext(
+			{ projectRoot: '/project', agentType: 'claude-code', prompt: 'summarize' },
+			mockPM,
+			detector
+		).catch((err: unknown) => err);
+
+		expect(rejection).toBeInstanceOf(GroomingAgentError);
+		expect((rejection as GroomingAgentError).agentErrorType).toBe('auth_expired');
+		expect((rejection as Error).message).toBe(
+			'Grooming error: Authentication failed. Sign in again to continue.'
+		);
+		// Same exception type Sentry already groups grooming failures under.
+		expect((rejection as Error).name).toBe('Error');
+	});
+
 	it('uses custom timeout when provided', async () => {
 		const detector = createMockAgentDetector(agent);
 
@@ -725,6 +927,25 @@ describe('groomContext', () => {
 				detector
 			)
 		).rejects.toThrow('Grooming timed out with no response');
+	});
+
+	it('kills the process it gave up on, so a short deadline does not leak one', async () => {
+		const detector = createMockAgentDetector(agent);
+		mockPM.spawn = vi.fn((config: Record<string, unknown>) => {
+			(mockPM as any)._lastSpawnConfig = config;
+			return { pid: 12345, success: true };
+		});
+
+		await expect(
+			groomContext(
+				{ projectRoot: '/project', agentType: 'claude-code', prompt: 'pick one', timeoutMs: 50 },
+				mockPM,
+				detector
+			)
+		).rejects.toThrow('Grooming timed out with no response');
+
+		const sessionId = (mockPM as any)._lastSpawnConfig.sessionId;
+		expect(mockPM.kill).toHaveBeenCalledWith(sessionId);
 	});
 
 	it('resolves with content on timeout when response buffer has data', async () => {
@@ -817,5 +1038,656 @@ describe('groomContext', () => {
 		for (const call of onProgress.mock.calls) {
 			expect(call[0].elapsedMs).toBeGreaterThanOrEqual(0);
 		}
+	});
+
+	describe('candidate prompt-file grooming', () => {
+		const buildMock = vi.mocked(buildAgentArgs).getMockImplementation()!;
+		const overridesMock = vi.mocked(applyAgentConfigOverrides).getMockImplementation()!;
+		beforeEach(async () => {
+			const actual = await vi.importActual<
+				typeof import('../../../shared/maestro-lib/launch/agent-args')
+			>('../../../shared/maestro-lib/launch/agent-args');
+			vi.mocked(buildAgentArgs).mockImplementation(actual.buildAgentArgs);
+			vi.mocked(applyAgentConfigOverrides).mockImplementation(actual.applyAgentConfigOverrides);
+			agent = makeAgent({
+				...getAgentDefinition('grok')!,
+				// Synthetic opt-in only; the production provider remains inactive.
+				promptFile: {
+					format: 'acp-json',
+					exclusivePromptFlags: ['-p', '--single', '--prompt-file'],
+				},
+				promptFileArgs: (file) => ['--prompt-file', file],
+			});
+		});
+		afterEach(() => {
+			vi.mocked(buildAgentArgs).mockImplementation(buildMock);
+			vi.mocked(applyAgentConfigOverrides).mockImplementation(overridesMock);
+			vi.restoreAllMocks();
+			vi.useRealTimers();
+		});
+
+		describe.each([false, true])('SSH=%s', (ssh) => {
+			it.each(['', 'composed 雪\n$(literal) `text`\n'.repeat(4_000)])(
+				'preserves exact bytes and selected host/account/model across detection (%#)',
+				async (prompt) => {
+					vi.mocked(isWindows).mockReturnValue(true);
+					const remote = { ...SSH_REMOTE };
+					const account = ssh ? '/remote/account' : path.resolve('account');
+					const executable = ssh ? '/opt/selected grok' : path.resolve('selected grok');
+					const cwd = ssh ? '/remote/team work' : path.resolve('project');
+					const options = {
+						projectRoot: path.resolve('project'),
+						agentType: 'grok',
+						readOnlyMode: true,
+						prompt,
+						agentSessionId: prompt ? 'native-session' : undefined,
+						sessionCustomPath: executable,
+						sessionCustomModel: 'grok-selected',
+						sessionCustomEnvVars: { GROK_HOME: account },
+						sessionSshRemoteConfig: { enabled: ssh, remoteId: remote.id, workingDirOverride: cwd },
+						sshStore: createSshStore([remote]),
+					};
+					const detector = createMockAgentDetector(agent);
+					vi.mocked(detector.getAgent).mockImplementationOnce(async () => {
+						options.sessionCustomModel = 'changed-model';
+						options.sessionCustomEnvVars.GROK_HOME = '/changed/account';
+						options.sessionSshRemoteConfig.workingDirOverride = '/changed/work';
+						remote.host = 'changed.invalid';
+						return agent;
+					});
+					const spawn = vi.spyOn(mockPM, 'spawn');
+					expect((await groomContext(options, mockPM, detector)).response).toBe('groomed response');
+					expect(spawn).toHaveBeenCalledTimes(1);
+					const config = spawn.mock.calls[0][0];
+					const artifact = config.promptArtifact!;
+					expect(JSON.parse(artifact.content)).toEqual({
+						type: 'acp',
+						content: [{ type: 'text', text: prompt }],
+					});
+					expect(artifact.owner).toBe(ssh ? 'remote' : 'local');
+					expect(config).toMatchObject({
+						command: ssh ? 'ssh' : executable,
+						prompt: undefined,
+						sendPromptViaStdinRaw: false,
+					});
+					expect(config.agentSessionId).toBe(prompt ? 'native-session' : undefined);
+					if (ssh) {
+						expect(artifact.sshRemoteId).toBe(SSH_REMOTE.id);
+						expect(config.sshRemoteHost).toBe(SSH_REMOTE.host);
+						expect(config.sshStdinScript).toContain(
+							Buffer.from(artifact.content).toString('base64')
+						);
+						for (const value of [artifact.path, account, executable, cwd, 'grok-selected'])
+							expect(config.sshStdinScript).toContain(value);
+						expect(config.sshStdinScript).not.toContain('/changed/');
+						expect(config.sshRemoteCommand).not.toContain(artifact.path);
+					} else {
+						expect(config.cwd).toBe(cwd);
+						expect(config.customEnvVars).toMatchObject({ GROK_HOME: account });
+						for (const value of ['streaming-json', 'grok-selected', artifact.path])
+							expect(config.args).toContain(value);
+					}
+					// Regression: the remote override is repaired at argument construction.
+					expect(buildAgentArgs).toHaveBeenCalledWith(agent, expect.objectContaining({ cwd }));
+					const invocation = ssh ? config.sshStdinScript : config.args;
+					expect(invocation).toContain('plan');
+					expect(invocation).not.toContain('--always-approve');
+
+					expect(mockPM.kill).not.toHaveBeenCalled();
+				}
+			);
+
+			it.each(['idle', 'deadline'] as const)(
+				'stops the file reader on %s completion',
+				async (reason) => {
+					vi.useFakeTimers();
+					const spawn = vi.spyOn(mockPM, 'spawn').mockReturnValue({ pid: 12345, success: true });
+					const pending = groomContext(
+						{
+							projectRoot: path.resolve('project'),
+							agentType: 'grok',
+							prompt: 'private input',
+							timeoutMs: reason === 'idle' ? 20_000 : 100,
+							sessionSshRemoteConfig: { enabled: ssh, remoteId: SSH_REMOTE.id },
+							sshStore: createSshStore(),
+						},
+						mockPM,
+						createMockAgentDetector(agent)
+					);
+					await vi.advanceTimersByTimeAsync(0);
+					const config = spawn.mock.calls[0][0];
+					expect(config.promptArtifact?.owner).toBe(ssh ? 'remote' : 'local');
+					mockPM._emitData(config.sessionId, 'response '.repeat(20));
+					await vi.advanceTimersByTimeAsync(reason === 'idle' ? 6_000 : 100);
+					expect(await pending).toMatchObject({
+						completionReason: `${reason === 'idle' ? 'idle' : 'overall'} timeout with content`,
+					});
+					expect(mockPM.kill).toHaveBeenCalledExactlyOnceWith(config.sessionId);
+					for (const handlers of mockPM._handlers.values()) expect(handlers).toHaveLength(0);
+					expect(getActiveGroomingSessionCount()).toBe(0);
+					expect(vi.getTimerCount()).toBe(0);
+				}
+			);
+		});
+
+		it.each(['ssh', 'spawn'] as const)(
+			'withholds private %s errors without retry',
+			async (stage) => {
+				const privateError = new Error('private /artifact.json prompt-content');
+				const spawn = vi.spyOn(mockPM, 'spawn');
+				if (stage === 'ssh') vi.mocked(resolveSshPath).mockRejectedValueOnce(privateError);
+				if (stage === 'spawn')
+					spawn.mockImplementationOnce(() => {
+						throw privateError;
+					});
+				await expect(
+					groomContext(
+						{
+							projectRoot: path.resolve('project'),
+							agentType: 'grok',
+							prompt: 'private input',
+							sessionCustomEffort: 'high',
+							sessionSshRemoteConfig: { enabled: stage === 'ssh', remoteId: SSH_REMOTE.id },
+							sshStore: createSshStore(),
+						},
+						mockPM,
+						createMockAgentDetector(agent)
+					)
+				).rejects.toEqual(
+					new Error(
+						stage === 'ssh'
+							? 'Remote prompt preparation unavailable.'
+							: 'Prompt-file grooming spawn unavailable.'
+					)
+				);
+				expect(spawn).toHaveBeenCalledTimes(stage === 'spawn' ? 1 : 0);
+				expect(applyAgentConfigOverrides).toHaveBeenCalledTimes(1);
+				for (const handlers of mockPM._handlers.values()) expect(handlers).toHaveLength(0);
+				expect(getActiveGroomingSessionCount()).toBe(0);
+			}
+		);
+	});
+
+	describe('effort refused by the provider', () => {
+		// The message an AgentError carries when the API answers the effort with
+		// a 400. The turn never ran, so there is no response to fall back on.
+		const REFUSAL = {
+			type: 'unknown',
+			agentId: 'codex',
+			message:
+				'{"type":"error","error":{"message":"Unsupported value: \'low\' is not supported with the \'gpt-6-astra\' model. Supported values are: \'medium\', \'high\'.","type":"invalid_request_error","param":"reasoning.effort","code":"unsupported_value"},"status":400}',
+		};
+
+		/** First spawn is refused; every later one answers normally. */
+		function refuseFirstSpawn(pm: ReturnType<typeof createMockProcessManager>, refusal = REFUSAL) {
+			const answer = pm.spawn.bind(pm);
+			let spawns = 0;
+			pm.spawn = (config: Record<string, unknown>) => {
+				spawns++;
+				if (spawns > 1) return answer(config);
+				const sessionId = config.sessionId as string;
+				setTimeout(() => {
+					pm._emitError(sessionId, refusal);
+					pm._emitExit(sessionId, 1);
+				}, 10);
+				return { pid: 12345, success: true };
+			};
+			return () => spawns;
+		}
+
+		it('runs the turn once more with the effort left to the agent', async () => {
+			const spawnCount = refuseFirstSpawn(mockPM);
+
+			const result = await groomContext(
+				{
+					projectRoot: '/project',
+					agentType: 'claude-code',
+					prompt: 'summarize',
+					sessionCustomModel: 'haiku',
+					sessionCustomEffort: 'low',
+				},
+				mockPM,
+				createMockAgentDetector(agent)
+			);
+
+			expect(result.response).toBe('groomed response');
+			expect(spawnCount()).toBe(2);
+			const calls = vi.mocked(applyAgentConfigOverrides).mock.calls;
+			expect(calls[0][2]).toMatchObject({ sessionCustomEffort: 'low' });
+			expect(calls[1][2].sessionCustomEffort).toBeUndefined();
+			// Only the effort is dropped; the model the caller asked for stays.
+			expect(calls[1][2]).toMatchObject({ sessionCustomModel: 'haiku' });
+		});
+
+		it.each([
+			['automatic hint', 'automatic', 'high', false],
+			['explicit user value', 'max', 'high', false],
+			['equal session and provider effort', 'medium', 'medium', true],
+			['different inherited provider effort', 'medium', 'high', true],
+			['provider effort without a turn override', undefined, 'medium', true],
+			['menu ID with unknown provenance', 'reasoning-menu', 'high', true],
+		] as const)(
+			'preserves a Grok refusal for %s without an unqualified fallback',
+			async (_label, requestedEffort, providerEffort, remote) => {
+				// Even a hint produced from an advertised menu loses its provenance
+				// at this API; a different configured effort is not a validated fallback.
+				const effort =
+					requestedEffort === 'automatic'
+						? cheapTurnSettings('grok', ['minimal', 'high']).effort
+						: requestedEffort;
+				if (requestedEffort === 'automatic') expect(effort).toBe('minimal');
+				const refusal = {
+					...REFUSAL,
+					agentId: 'grok',
+					message: `--effort/--reasoning-effort: unknown effort level '${effort ?? providerEffort}'; use one of: high`,
+				};
+				const spawnCount = refuseFirstSpawn(mockPM, refusal);
+				const spawn = vi.spyOn(mockPM, 'spawn');
+				const grok = makeAgent({ id: 'grok', binaryName: 'grok', command: 'grok' });
+				const account = { GROK_HOME: '/accounts/selected' };
+				const providerConfig = { model: 'grok-selected', reasoningEffort: providerEffort };
+				vi.mocked(applyAgentConfigOverrides).mockReturnValueOnce({
+					args: ['--model', 'grok-selected', '--reasoning-effort', effort ?? providerEffort],
+					effectiveCustomEnvVars: account,
+					customArgsSource: 'none',
+					customEnvSource: 'session',
+					modelSource: 'session',
+				});
+
+				await expect(
+					groomContext(
+						{
+							projectRoot: '/project',
+							agentType: 'grok',
+							prompt: 'summarize',
+							agentSessionId: 'grok-session',
+							sessionCustomPath: '/selected/grok',
+							sessionCustomModel: 'grok-selected',
+							sessionCustomEffort: effort,
+							sessionCustomEnvVars: account,
+							agentConfigValues: providerConfig,
+							sessionSshRemoteConfig: { enabled: remote, remoteId: SSH_REMOTE.id },
+							sshStore: createSshStore(),
+						},
+						mockPM,
+						createMockAgentDetector(grok)
+					)
+				).rejects.toThrow(`Grooming error: ${refusal.message}`);
+
+				expect(spawnCount()).toBe(1);
+				expect(applyAgentConfigOverrides).toHaveBeenCalledExactlyOnceWith(
+					grok,
+					expect.any(Array),
+					expect.objectContaining({
+						sessionCustomEffort: effort,
+						sessionCustomModel: 'grok-selected',
+						sessionCustomEnvVars: account,
+						agentConfigValues: providerConfig,
+					})
+				);
+				expect(buildAgentArgs).toHaveBeenCalledWith(
+					grok,
+					expect.objectContaining({ agentSessionId: 'grok-session' })
+				);
+				const config = spawn.mock.calls[0][0];
+				expect(config.toolType).toBe('grok');
+				expect(config.command).toBe(remote ? 'ssh' : '/selected/grok');
+				if (remote) {
+					expect(config.sshRemoteId).toBe(SSH_REMOTE.id);
+					expect(config.sshRemoteHost).toBe(SSH_REMOTE.host);
+					const command = (config.args as string[]).join(' ');
+					expect(command).toContain('/selected/grok');
+					expect(command).toContain('/accounts/selected');
+					expect(command).toContain('grok-selected');
+				} else {
+					expect(config.customEnvVars).toEqual(account);
+					expect(config.args).toContain('grok-selected');
+				}
+				for (const handlers of mockPM._handlers.values()) expect(handlers).toHaveLength(0);
+				expect(getActiveGroomingSessionCount()).toBe(0);
+			}
+		);
+
+		it('does not retry when no effort was sent', async () => {
+			// The agent's own configured effort was refused. Nothing Maestro chose
+			// is left to drop, so the error is the caller's to see.
+			const spawnCount = refuseFirstSpawn(mockPM);
+
+			await expect(
+				groomContext(
+					{ projectRoot: '/project', agentType: 'claude-code', prompt: 'summarize' },
+					mockPM,
+					createMockAgentDetector(agent)
+				)
+			).rejects.toThrow(/Unsupported value/);
+			expect(spawnCount()).toBe(1);
+		});
+
+		it('does not retry an ordinary failure', async () => {
+			let spawns = 0;
+			mockPM.spawn = (config: Record<string, unknown>) => {
+				spawns++;
+				const sessionId = config.sessionId as string;
+				setTimeout(() => mockPM._emitError(sessionId, { message: 'Not logged in' }), 10);
+				return { pid: 12345, success: true };
+			};
+
+			await expect(
+				groomContext(
+					{
+						projectRoot: '/project',
+						agentType: 'claude-code',
+						prompt: 'summarize',
+						sessionCustomEffort: 'low',
+					},
+					mockPM,
+					createMockAgentDetector(agent)
+				)
+			).rejects.toThrow('Grooming error: Not logged in');
+			expect(spawns).toBe(1);
+		});
+
+		it('surfaces the refusal when the retry is refused as well', async () => {
+			let spawns = 0;
+			mockPM.spawn = (config: Record<string, unknown>) => {
+				spawns++;
+				const sessionId = config.sessionId as string;
+				setTimeout(() => mockPM._emitError(sessionId, REFUSAL), 10);
+				return { pid: 12345, success: true };
+			};
+
+			await expect(
+				groomContext(
+					{
+						projectRoot: '/project',
+						agentType: 'claude-code',
+						prompt: 'summarize',
+						sessionCustomEffort: 'low',
+					},
+					mockPM,
+					createMockAgentDetector(agent)
+				)
+			).rejects.toThrow(/Unsupported value/);
+			expect(spawns).toBe(2);
+		});
+	});
+
+	// A Grok utility turn (Quick Chat routing, consult grooming, a
+	// summary) must get its read-only / no-tools requirement from the CLI, not
+	// from a sentence in the prompt. These cases run the PRODUCTION Grok
+	// definition through the real argument builder: whatever it cannot enforce
+	// is refused before any process exists, never run with a polite request.
+	describe('Grok utility turn restrictions (production definition)', () => {
+		const buildMock = vi.mocked(buildAgentArgs).getMockImplementation()!;
+		const overridesMock = vi.mocked(applyAgentConfigOverrides).getMockImplementation()!;
+		const PROMPT_ONLY_RULE = 'Do not use any tools. Answer with one word.';
+		let grok: AgentConfig;
+
+		beforeEach(async () => {
+			const actual = await vi.importActual<
+				typeof import('../../../shared/maestro-lib/launch/agent-args')
+			>('../../../shared/maestro-lib/launch/agent-args');
+			vi.mocked(buildAgentArgs).mockImplementation(actual.buildAgentArgs);
+			vi.mocked(applyAgentConfigOverrides).mockImplementation(actual.applyAgentConfigOverrides);
+			grok = makeAgent({ ...getAgentDefinition('grok')!, path: '/usr/local/bin/grok' });
+		});
+		afterEach(() => {
+			vi.mocked(buildAgentArgs).mockImplementation(buildMock);
+			vi.mocked(applyAgentConfigOverrides).mockImplementation(overridesMock);
+			vi.restoreAllMocks();
+		});
+
+		function expectNothingSpawned(spawn: ReturnType<typeof vi.spyOn>) {
+			expect(spawn).not.toHaveBeenCalled();
+			for (const handlers of mockPM._handlers.values()) expect(handlers).toHaveLength(0);
+			expect(getActiveGroomingSessionCount()).toBe(0);
+		}
+
+		it('keeps the production definition free of an unverified all-tools-off flag', () => {
+			// If a future edit adds noToolsArgs, the refusal below stops being the
+			// contract and that flag needs its own binary qualification first.
+			expect(grok.promptFile).toBeTruthy();
+			expect(grok.noToolsArgs ?? []).toEqual([]);
+			expect(grok.readOnlyCliEnforced).toBe(true);
+		});
+
+		// Best-effort `disableTools` with no verified
+		// all-tools-off flag falls back to the CLI-enforced read-only policy;
+		// `requireDisabledTools` is the required contract and is refused.
+		it.each([
+			['no tools', { disableTools: true }],
+			['read-only and no tools (Quick Chat routing)', { disableTools: true, readOnlyMode: true }],
+		] as const)('falls back to enforced read-only for best-effort %s', async (_label, flags) => {
+			const spawn = vi.spyOn(mockPM, 'spawn');
+			const result = await groomContext(
+				{ projectRoot: '/project', agentType: 'grok', prompt: PROMPT_ONLY_RULE, ...flags },
+				mockPM,
+				createMockAgentDetector(grok)
+			);
+			expect(result.response).toBe('groomed response');
+			expect(spawn).toHaveBeenCalledTimes(1);
+			const config = spawn.mock.calls[0][0];
+			expect(config.toolType).toBe('grok');
+			const args = config.args as string[];
+			const at = args.indexOf('--permission-mode');
+			expect(args.slice(at, at + 2)).toEqual(['--permission-mode', 'plan']);
+			const deny = args.indexOf('--deny');
+			expect(args.slice(deny, deny + 2)).toEqual(['--deny', 'Bash(*)']);
+			expect(args).not.toContain('--always-approve');
+			expect(args).not.toContain('--tools');
+			expect(args).not.toContain('--disallowed-tools');
+			expect(JSON.parse(config.promptArtifact!.content).content[0].text).toBe(PROMPT_ONLY_RULE);
+		});
+
+		it.each([
+			['required', { requireDisabledTools: true }],
+			[
+				'required plus best effort',
+				{ requireDisabledTools: true, disableTools: true, readOnlyMode: true },
+			],
+		] as const)(
+			'refuses %s no-tools before spawning instead of trusting the prompt',
+			async (_label, flags) => {
+				const spawn = vi.spyOn(mockPM, 'spawn');
+				const detector = createMockAgentDetector(grok);
+				await expect(
+					groomContext(
+						{ projectRoot: '/project', agentType: 'grok', prompt: PROMPT_ONLY_RULE, ...flags },
+						mockPM,
+						detector
+					)
+				).rejects.toThrow(
+					'Grok CLI cannot run this turn with tools disabled: it has no verified all-tools-off flag. Nothing was run.'
+				);
+				expect(detector.getAgent).toHaveBeenCalledExactlyOnceWith('grok');
+				expectNothingSpawned(spawn);
+			}
+		);
+
+		it('refuses the read-only fallback when the CLI cannot enforce read-only', async () => {
+			const spawn = vi.spyOn(mockPM, 'spawn');
+			await expect(
+				groomContext(
+					{
+						projectRoot: '/project',
+						agentType: 'grok',
+						prompt: PROMPT_ONLY_RULE,
+						disableTools: true,
+					},
+					mockPM,
+					createMockAgentDetector({ ...grok, readOnlyCliEnforced: false })
+				)
+			).rejects.toThrow('Prompt-file grooming cannot enforce read-only mode.');
+			expectNothingSpawned(spawn);
+		});
+
+		it.each([
+			['unavailable', (g: AgentConfig): AgentConfig | null => ({ ...g, available: false })],
+			['not detected', (): AgentConfig | null => null],
+		] as const)('refuses a %s Grok without switching provider', async (_label, detected) => {
+			const spawn = vi.spyOn(mockPM, 'spawn');
+			const detector = createMockAgentDetector(detected(grok));
+			await expect(
+				groomContext(
+					{ projectRoot: '/project', agentType: 'grok', prompt: 'summarize', readOnlyMode: true },
+					mockPM,
+					detector
+				)
+			).rejects.toThrow('Agent grok is not available');
+			expect(detector.getAgent).toHaveBeenCalledExactlyOnceWith('grok');
+			expect(detector.detectAgents).not.toHaveBeenCalled();
+			expect(buildAgentArgs).not.toHaveBeenCalled();
+			expectNothingSpawned(spawn);
+		});
+
+		it('delivers an embedded system prompt in the prompt file, never as a flag', async () => {
+			const spawn = vi.spyOn(mockPM, 'spawn');
+			const prompt = embedSystemPromptInPrompt('You are a Maestro summarizer.', 'Summarize this.');
+			await groomContext(
+				{ projectRoot: '/project', agentType: 'grok', prompt, readOnlyMode: true },
+				mockPM,
+				createMockAgentDetector(grok)
+			);
+			const config = spawn.mock.calls[0][0];
+			const text = JSON.parse(config.promptArtifact!.content).content[0].text;
+			expect(text).toBe(prompt);
+			expect(hasEmbeddedSystemPrompt(text)).toBe(true);
+			const args = config.args as string[];
+			expect(args.some((a) => /system-prompt/.test(a))).toBe(false);
+			expect(args.join(' ')).not.toContain('Maestro summarizer');
+			expect(config.prompt).toBeUndefined();
+		});
+
+		describe.each([false, true])('selected account/model/host, SSH=%s', (ssh) => {
+			it('inherits the selected account, model and host on the Grok binary', async () => {
+				const spawn = vi.spyOn(mockPM, 'spawn');
+				const result = await groomContext(
+					{
+						projectRoot: '/project',
+						agentType: 'grok',
+						prompt: 'summarize',
+						readOnlyMode: true,
+						sessionCustomPath: '/selected/grok',
+						sessionCustomModel: 'grok-selected',
+						sessionCustomEnvVars: { GROK_HOME: '/accounts/selected' },
+						sessionSshRemoteConfig: { enabled: ssh, remoteId: SSH_REMOTE.id },
+						sshStore: createSshStore(),
+					},
+					mockPM,
+					createMockAgentDetector(grok)
+				);
+				expect(result.response).toBe('groomed response');
+				expect(spawn).toHaveBeenCalledTimes(1);
+				const config = spawn.mock.calls[0][0];
+				expect(config.toolType).toBe('grok');
+				if (ssh) {
+					expect(config.command).toBe('ssh');
+					expect(config.sshRemoteId).toBe(SSH_REMOTE.id);
+					expect(config.sshRemoteHost).toBe(SSH_REMOTE.host);
+					for (const value of ['/selected/grok', 'grok-selected', '/accounts/selected', 'plan'])
+						expect(config.sshStdinScript).toContain(value);
+				} else {
+					expect(config.command).toBe('/selected/grok');
+					expect(config.sshRemoteId).toBeUndefined();
+					expect(config.customEnvVars).toMatchObject({ GROK_HOME: '/accounts/selected' });
+					expect(config.args).toContain('grok-selected');
+				}
+				expect(mockPM.kill).not.toHaveBeenCalled();
+			});
+		});
+
+		it('kills a silent Grok utility turn at its deadline and leaves nothing running', async () => {
+			vi.useFakeTimers();
+			try {
+				const spawn = vi.spyOn(mockPM, 'spawn').mockReturnValue({ pid: 4242, success: true });
+				const pending = groomContext(
+					{
+						projectRoot: '/project',
+						agentType: 'grok',
+						prompt: 'summarize',
+						readOnlyMode: true,
+						timeoutMs: 100,
+					},
+					mockPM,
+					createMockAgentDetector(grok)
+				);
+				const settled = expect(pending).rejects.toThrow('Grooming timed out with no response');
+				await vi.advanceTimersByTimeAsync(150);
+				await settled;
+				const { sessionId } = spawn.mock.calls[0][0] as { sessionId: string };
+				expect(spawn).toHaveBeenCalledTimes(1);
+				expect(mockPM.kill).toHaveBeenCalledExactlyOnceWith(sessionId);
+				for (const handlers of mockPM._handlers.values()) expect(handlers).toHaveLength(0);
+				expect(getActiveGroomingSessionCount()).toBe(0);
+				expect(vi.getTimerCount()).toBe(0);
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
+		it('enforces read-only through the CLI policy and never auto-approves', async () => {
+			const spawn = vi.spyOn(mockPM, 'spawn');
+			await groomContext(
+				{
+					projectRoot: '/project',
+					agentType: 'grok',
+					prompt: PROMPT_ONLY_RULE,
+					readOnlyMode: true,
+					sessionCustomEnvVars: { GROK_HOME: '/accounts/selected' },
+				},
+				mockPM,
+				createMockAgentDetector(grok)
+			);
+			expect(spawn).toHaveBeenCalledTimes(1);
+			const config = spawn.mock.calls[0][0];
+			const args = config.args as string[];
+			const at = args.indexOf('--permission-mode');
+			expect(args.slice(at, at + 2)).toEqual(['--permission-mode', 'plan']);
+			const deny = args.indexOf('--deny');
+			expect(args.slice(deny, deny + 2)).toEqual(['--deny', 'Bash(*)']);
+			expect(args).not.toContain('--always-approve');
+			// The selected account rides on the spawn, not the process-global home.
+			expect(config.customEnvVars).toMatchObject({ GROK_HOME: '/accounts/selected' });
+			// The restriction is not smuggled into the prompt in place of a flag.
+			expect(JSON.parse(config.promptArtifact!.content).content[0].text).toBe(PROMPT_ONLY_RULE);
+		});
+
+		it('refuses read-only on a definition whose CLI cannot enforce it', async () => {
+			const spawn = vi.spyOn(mockPM, 'spawn');
+			for (const unenforced of [{ readOnlyCliEnforced: false }, { readOnlyArgs: [] as string[] }]) {
+				await expect(
+					groomContext(
+						{
+							projectRoot: '/project',
+							agentType: 'grok',
+							prompt: PROMPT_ONLY_RULE,
+							readOnlyMode: true,
+						},
+						mockPM,
+						createMockAgentDetector({ ...grok, ...unenforced })
+					)
+				).rejects.toThrow('Prompt-file grooming cannot enforce read-only mode.');
+			}
+			expectNothingSpawned(spawn);
+		});
+
+		it('stops a cancelled Grok utility turn and leaves nothing running', async () => {
+			const spawn = vi.spyOn(mockPM, 'spawn').mockReturnValue({ pid: 4242, success: true });
+			const pending = groomContext(
+				{ projectRoot: '/project', agentType: 'grok', prompt: 'consolidate', readOnlyMode: true },
+				mockPM,
+				createMockAgentDetector(grok)
+			);
+			await vi.waitFor(() => expect(spawn).toHaveBeenCalledTimes(1));
+			const { sessionId } = spawn.mock.calls[0][0] as { sessionId: string };
+			cancelAllGroomingSessions();
+			await expect(pending).rejects.toThrow('Grooming cancelled by user');
+			expect(mockPM.kill).toHaveBeenCalledWith(sessionId);
+			// A late answer after the cancel is not delivered as a result.
+			mockPM._emitData(sessionId, 'late answer');
+			mockPM._emitExit(sessionId, 0);
+			for (const handlers of mockPM._handlers.values()) expect(handlers).toHaveLength(0);
+			expect(getActiveGroomingSessionCount()).toBe(0);
+		});
 	});
 });

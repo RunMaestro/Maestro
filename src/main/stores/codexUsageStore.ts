@@ -13,6 +13,7 @@ import os from 'os';
 import path from 'path';
 import Store from 'electron-store';
 
+import type { CodexCreditBalance } from '../../shared/codexCredits';
 import type { CodexResetCreditCounts } from '../../shared/codexResetCredits';
 import { partitionSnapshotsByAge, SNAPSHOT_RETENTION_MS } from './usageSnapshotRetention';
 
@@ -50,6 +51,8 @@ export interface CodexUsageSnapshot {
 	session?: CodexUsageWindow;
 	weekly?: CodexUsageWindow;
 	additionalLimits?: CodexAdditionalLimit[];
+	/** Additional usage credits; absent when the endpoint does not report a usable balance. */
+	credits?: CodexCreditBalance;
 	/**
 	 * Reset-credit inventory, which the usage payload carries for free. The
 	 * per-credit list lives behind `fetchCodexResetCredits()`; this is only the
@@ -113,6 +116,19 @@ export function getAllCodexUsageSnapshots(): Record<string, CodexUsageSnapshot> 
  */
 export function getRetainedCodexUsageSnapshots(): Record<string, CodexUsageSnapshot> {
 	return readPartitioned(Date.now()).retained;
+}
+
+/** Drop the snapshots stored under `keys` (no-op for keys with no snapshot). */
+export function forgetCodexUsageSnapshots(keys: Iterable<string>): void {
+	const drop = new Set(keys);
+	if (drop.size === 0) return;
+	const { retained } = readPartitioned(Date.now());
+	if (!Object.keys(retained).some((key) => drop.has(key))) return;
+	const next: Record<string, CodexUsageSnapshot> = {};
+	for (const [key, snapshot] of Object.entries(retained)) {
+		if (!drop.has(key)) next[key] = snapshot;
+	}
+	getStore().set('snapshots', next);
 }
 
 export function clearCodexUsageSnapshots(): void {
