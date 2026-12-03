@@ -63,9 +63,10 @@ export type ClaudeOAuthUsageResult =
 
 export async function fetchClaudeOAuthUsage(
 	configDirKey: string,
-	timeoutMs = DEFAULT_TIMEOUT_MS
+	timeoutMs = DEFAULT_TIMEOUT_MS,
+	explicitConfigDir?: boolean
 ): Promise<ClaudeOAuthUsageResult> {
-	const credentials = await readClaudeOAuthCredentials(configDirKey);
+	const credentials = await readClaudeOAuthCredentials(configDirKey, undefined, explicitConfigDir);
 	if (!credentials.ok) return { ok: false, reason: credentials.reason };
 
 	let response: Response;

@@ -56,8 +56,14 @@ describe('claude-reset-grants', () => {
 
 			const result = await fetchClaudeResetGrants(CONFIG_DIR);
 
-			expect(fetchUsageMock).toHaveBeenCalledWith(CONFIG_DIR);
+			expect(fetchUsageMock).toHaveBeenCalledWith(CONFIG_DIR, undefined, undefined);
 			expect(result).toEqual({ ok: true, detail: resetGrants });
+		});
+
+		it('forwards explicitConfigDir to the usage read', async () => {
+			fetchUsageMock.mockResolvedValue({ ok: true, usage: { resetGrants: undefined } });
+			await fetchClaudeResetGrants(CONFIG_DIR, true);
+			expect(fetchUsageMock).toHaveBeenCalledWith(CONFIG_DIR, undefined, true);
 		});
 
 		it('reads an absent block as an ineligible empty list', async () => {

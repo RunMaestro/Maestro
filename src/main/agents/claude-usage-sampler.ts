@@ -205,6 +205,8 @@ export async function sampleUsage(opts: SampleUsageOptions): Promise<UsageSnapsh
 	// home-directory key - one broken account would then mute the other's reports
 	// and name the wrong directory in the breadcrumb.
 	const configDirKey = resolveConfigDirKey(childEnv);
+	const explicitConfigDir =
+		childEnv.CLAUDE_CONFIG_DIR !== undefined && !isBlankEnvValue(childEnv.CLAUDE_CONFIG_DIR);
 
 	// First choice: Anthropic's OAuth usage endpoint, using the sign-in Claude
 	// Code stored for this dir. Sub-second, no TUI, and it carries the reset
@@ -214,8 +216,8 @@ export async function sampleUsage(opts: SampleUsageOptions): Promise<UsageSnapsh
 	// Skipped when the agent's env supplies its own credential: the stored
 	// sign-in could then be a different account than the one the agent uses.
 	if (!hasEnvCredential(childEnv)) {
-		const api = await fetchClaudeOAuthUsage(configDirKey);
-		if (api.ok) return toApiSnapshot(configDirKey, api.usage);
+		const api = await fetchClaudeOAuthUsage(configDirKey, undefined, explicitConfigDir);
+		if (api.ok) return toApiSnapshot(configDirKey, api.usage, explicitConfigDir);
 	}
 
 	// Start claude in the private probe folder, and let maestro-p answer the
@@ -307,6 +309,7 @@ export async function sampleUsage(opts: SampleUsageOptions): Promise<UsageSnapsh
 		sampledAt: new Date().toISOString(),
 		configDirKey,
 		source: 'probe',
+		explicitConfigDir,
 		authState: parsed.auth_state ?? 'authenticated',
 		...(identity?.email ? { accountEmail: identity.email } : {}),
 		...(identity?.accountUuid ? { accountUuid: identity.accountUuid } : {}),
@@ -336,13 +339,15 @@ function hasEnvCredential(env: NodeJS.ProcessEnv): boolean {
 /** An OAuth usage reading as a store snapshot, stamped with the dir's identity. */
 async function toApiSnapshot(
 	configDirKey: string,
-	usage: ClaudeOAuthUsage
+	usage: ClaudeOAuthUsage,
+	explicitConfigDir: boolean
 ): Promise<UsageSnapshot> {
 	const identity = await readClaudeAccountIdentity(configDirKey);
 	return {
 		sampledAt: new Date().toISOString(),
 		configDirKey,
 		source: 'api',
+		explicitConfigDir,
 		authState: 'authenticated',
 		...(identity?.email ? { accountEmail: identity.email } : {}),
 		...(identity?.accountUuid ? { accountUuid: identity.accountUuid } : {}),

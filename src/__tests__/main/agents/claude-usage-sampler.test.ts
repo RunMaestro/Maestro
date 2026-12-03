@@ -367,6 +367,7 @@ describe('claude-usage-sampler', () => {
 				sampledAt: new Date(FROZEN_NOW).toISOString(),
 				configDirKey: canonKey(path.join(os.homedir(), '.claude')),
 				source: 'api',
+				explicitConfigDir: false,
 				authState: 'authenticated',
 				accountEmail: 'a@b.com',
 				accountUuid: 'u-1',
@@ -411,7 +412,11 @@ describe('claude-usage-sampler', () => {
 
 			await sampleUsage({ binPath: '/bin/maestro-p.js', configDir: '/Users/test/.claude-work' });
 
-			expect(fetchOAuthUsageMock).toHaveBeenCalledWith(canonKey('/Users/test/.claude-work'));
+			expect(fetchOAuthUsageMock).toHaveBeenCalledWith(
+				canonKey('/Users/test/.claude-work'),
+				undefined,
+				true
+			);
 		});
 	});
 
@@ -425,6 +430,7 @@ describe('claude-usage-sampler', () => {
 				sampledAt: new Date(FROZEN_NOW).toISOString(),
 				configDirKey: canonKey(path.join(os.homedir(), '.claude')),
 				source: 'probe',
+				explicitConfigDir: false,
 				authState: 'authenticated',
 				session: { percent: 42, resetsAt: '2026-05-15T17:00:00.000Z' },
 				weekAllModels: { percent: 73, resetsAt: '2026-05-22T12:00:00.000Z' },

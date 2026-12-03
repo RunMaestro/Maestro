@@ -56,9 +56,10 @@ export interface ClaudeResetGrantsReadResult {
 
 /** READ: every reset grant this account holds. Resolves on every outcome. */
 export async function fetchClaudeResetGrants(
-	configDirKey: string
+	configDirKey: string,
+	explicitConfigDir?: boolean
 ): Promise<ClaudeResetGrantsReadResult> {
-	const result = await fetchClaudeOAuthUsage(configDirKey);
+	const result = await fetchClaudeOAuthUsage(configDirKey, undefined, explicitConfigDir);
 	if (!result.ok) return { ok: false, error: describeReadFailure(result.reason) };
 	if (!result.usage.resetGrants) {
 		return { ok: true, detail: { eligible: false, atLimit: false, grants: [] } };
@@ -71,6 +72,8 @@ export interface ConsumeClaudeResetGrantOptions {
 	grantId: string;
 	/** Stable per logical spend; minted here when omitted. */
 	idempotencyKey?: string;
+	/** Whether CLAUDE_CONFIG_DIR was explicitly set for this dir's account. */
+	explicitConfigDir?: boolean;
 }
 
 /**
@@ -99,7 +102,11 @@ export async function consumeClaudeResetGrant(
 		return fail('error', 'That reset could not be identified.');
 	}
 
-	const credentials = await readClaudeOAuthCredentials(opts.configDirKey);
+	const credentials = await readClaudeOAuthCredentials(
+		opts.configDirKey,
+		undefined,
+		opts.explicitConfigDir
+	);
 	if (!credentials.ok) return fail('auth_error', describeReadFailure(credentials.reason));
 	const identity = await readClaudeAccountIdentity(opts.configDirKey);
 	if (!identity?.organizationUuid) {

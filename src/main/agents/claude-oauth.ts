@@ -6,9 +6,9 @@
  *
  *  - **macOS Keychain**, generic password, account `$USER`, service
  *    `Claude Code-credentials`, plus `-<first 8 hex of sha256(configDir)>`
- *    when `CLAUDE_CONFIG_DIR` is set. Maestro cannot see whether an agent set
- *    the variable to the default `~/.claude`, so for that dir both names are
- *    tried.
+ *    when `CLAUDE_CONFIG_DIR` is set. Env-aware callers pass `explicitConfigDir`
+ *    to pick the exact service; dir-only IPC callers pass `undefined` (or read
+ *    the cached snapshot's flag) and fall back to trying both for `~/.claude`.
  *  - **`<configDir>/.credentials.json`** on Linux and Windows, and on macOS
  *    when the Keychain is unavailable (older Claude Code releases too).
  *
@@ -62,14 +62,22 @@ interface StoredClaudeOAuth {
 }
 
 /** Keychain service names that may hold this dir's login, most specific first. */
-export function claudeKeychainServices(configDirKey: string, homeDir = os.homedir()): string[] {
+export function claudeKeychainServices(
+	configDirKey: string,
+	homeDir = os.homedir(),
+	explicitConfigDir?: boolean
+): string[] {
 	const hashed = `${KEYCHAIN_SERVICE}-${createHash('sha256')
 		.update(configDirKey.normalize('NFC'))
 		.digest('hex')
 		.substring(0, 8)}`;
+	if (explicitConfigDir === true) return [hashed];
 	const isDefaultDir = path.resolve(configDirKey) === path.resolve(homeDir, '.claude');
-	// The default dir is almost always reached WITHOUT CLAUDE_CONFIG_DIR, which
-	// is the unsuffixed name, so try that one first there.
+	if (explicitConfigDir === false) {
+		return isDefaultDir ? [KEYCHAIN_SERVICE] : [hashed];
+	}
+	// Unknown whether CLAUDE_CONFIG_DIR was set (e.g. cold IPC read before any
+	// sample): for the default dir, try unsuffixed first then hashed.
 	return isDefaultDir ? [KEYCHAIN_SERVICE, hashed] : [hashed];
 }
 
@@ -80,9 +88,11 @@ export function claudeKeychainServices(configDirKey: string, homeDir = os.homedi
  */
 export async function readClaudeOAuthCredentials(
 	configDirKey: string,
-	now = Date.now()
+	now = Date.now(),
+	explicitConfigDir?: boolean
 ): Promise<ClaudeOAuthCredentials> {
-	const stored = (await readFromKeychain(configDirKey)) ?? (await readFromFile(configDirKey));
+	const stored =
+		(await readFromKeychain(configDirKey, explicitConfigDir)) ?? (await readFromFile(configDirKey));
 	if (!stored || typeof stored.accessToken !== 'string' || stored.accessToken === '') {
 		return { ok: false, reason: 'missing' };
 	}
@@ -110,10 +120,13 @@ export function claudeOAuthHeaders(
 	};
 }
 
-async function readFromKeychain(configDirKey: string): Promise<StoredClaudeOAuth | null> {
+async function readFromKeychain(
+	configDirKey: string,
+	explicitConfigDir?: boolean
+): Promise<StoredClaudeOAuth | null> {
 	if (!isMacOS()) return null;
 	const account = process.env.USER || safeUsername();
-	for (const service of claudeKeychainServices(configDirKey)) {
+	for (const service of claudeKeychainServices(configDirKey, os.homedir(), explicitConfigDir)) {
 		const args = ['find-generic-password', '-s', service, '-w'];
 		if (account) args.splice(1, 0, '-a', account);
 		const result = await execFileNoThrow('security', args, undefined, {

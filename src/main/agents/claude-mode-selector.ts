@@ -76,6 +76,13 @@ export interface UsageSnapshot {
 	 * persisted before the API path existed, which were all probe readings.
 	 */
 	source?: 'api' | 'probe';
+	/**
+	 * Whether `CLAUDE_CONFIG_DIR` was explicitly set in the spawn env that
+	 * produced this snapshot. On macOS, Claude Code stores its Keychain login
+	 * under the hashed service when `CLAUDE_CONFIG_DIR` is set (even when it
+	 * points at `~/.claude`) and under the unsuffixed service only when unset.
+	 */
+	explicitConfigDir?: boolean;
 }
 
 export interface SelectModeInput {
