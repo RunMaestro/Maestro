@@ -242,4 +242,65 @@ describe('ClaudeResetGrants', () => {
 		expect(getClaudeResetGrantsMock).toHaveBeenCalledTimes(2);
 		expect(screen.queryByRole('button', { name: /reset/i })).toBeNull();
 	});
+
+	it('retries a failed reload after a zero-availability sample with backoff and stops at 3 attempts', async () => {
+		getClaudeResetGrantsMock
+			.mockResolvedValueOnce({
+				ok: true,
+				detail: makeDetail([makeGrant({ usableNow: true })]),
+			})
+			.mockResolvedValue({
+				ok: false,
+				error: 'Could not reach Claude to read reset grants.',
+			});
+
+		const { rerender } = render(
+			<ClaudeResetGrants
+				configDirKey={CONFIG_DIR}
+				accountLabel="default"
+				snapshotCounts={{ available: 1, usableNow: 1 }}
+				snapshotSampledAt="2026-12-01T12:00:00Z"
+				theme={theme}
+				testIdPrefix="claude-plan-default"
+			/>
+		);
+
+		await act(async () => {
+			await Promise.resolve();
+		});
+		expect(getClaudeResetGrantsMock).toHaveBeenCalledTimes(1);
+
+		rerender(
+			<ClaudeResetGrants
+				configDirKey={CONFIG_DIR}
+				accountLabel="default"
+				snapshotCounts={{ available: 0, usableNow: 0 }}
+				snapshotSampledAt="2026-12-01T12:05:00Z"
+				theme={theme}
+				testIdPrefix="claude-plan-default"
+			/>
+		);
+
+		// Initial failed reload for the zero-available sample.
+		await act(async () => {
+			await Promise.resolve();
+		});
+		expect(getClaudeResetGrantsMock).toHaveBeenCalledTimes(2);
+
+		// Retry 1 at 2s, retry 2 at 5s, then stops at 3 attempts for that sample.
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(2_000);
+		});
+		expect(getClaudeResetGrantsMock).toHaveBeenCalledTimes(3);
+
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(5_000);
+		});
+		expect(getClaudeResetGrantsMock).toHaveBeenCalledTimes(4);
+
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(60_000);
+		});
+		expect(getClaudeResetGrantsMock).toHaveBeenCalledTimes(4);
+	});
 });

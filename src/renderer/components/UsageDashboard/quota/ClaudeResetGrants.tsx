@@ -90,7 +90,7 @@ export const ClaudeResetGrants = memo(function ClaudeResetGrants({
 			void load(configDirKey, snapshotSampledAt);
 			return;
 		}
-		if (snapshotAvailable <= 0) return;
+		if (snapshotAvailable <= 0 && !entry.error) return;
 		const failures = entry.consecutiveFailures ?? 0;
 		if (entry.error && failures < MAX_FAILED_READ_ATTEMPTS) {
 			const delayMs =
