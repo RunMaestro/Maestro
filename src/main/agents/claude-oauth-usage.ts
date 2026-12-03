@@ -20,7 +20,7 @@ import {
 	parseClaudeResetGrants,
 	type ClaudeResetGrantsDetail,
 } from '../../shared/claudeResetGrants';
-import { fetchWithTimeout } from '../utils/fetchWithTimeout';
+import { fetchWithBodyTimeout } from '../utils/fetchWithTimeout';
 import {
 	CLAUDE_API_BASE_URL,
 	claudeOAuthHeaders,
@@ -29,7 +29,7 @@ import {
 } from './claude-oauth';
 
 const USAGE_ENDPOINT = `${CLAUDE_API_BASE_URL}/api/oauth/usage?cedar_ember=1&skip_spend=1`;
-const DEFAULT_TIMEOUT_MS = 10_000;
+export const CLAUDE_OAUTH_USAGE_DEFAULT_TIMEOUT_MS = 10_000;
 
 export interface ClaudeOAuthUsageWindow {
 	percent: number;
@@ -63,38 +63,39 @@ export type ClaudeOAuthUsageResult =
 
 export async function fetchClaudeOAuthUsage(
 	configDirKey: string,
-	timeoutMs = DEFAULT_TIMEOUT_MS,
+	timeoutMs = CLAUDE_OAUTH_USAGE_DEFAULT_TIMEOUT_MS,
 	explicitConfigDir?: boolean
 ): Promise<ClaudeOAuthUsageResult> {
 	const credentials = await readClaudeOAuthCredentials(configDirKey, undefined, explicitConfigDir);
 	if (!credentials.ok) return { ok: false, reason: credentials.reason };
 
-	let response: Response;
 	try {
-		response = await fetchWithTimeout(
+		return await fetchWithBodyTimeout(
 			USAGE_ENDPOINT,
+			async (response) => {
+				if (!response.ok) {
+					return {
+						ok: false,
+						reason: response.status === 401 || response.status === 403 ? 'rejected' : 'http',
+						status: response.status,
+					};
+				}
+
+				let body: unknown;
+				try {
+					body = await response.json();
+				} catch {
+					return { ok: false, reason: 'malformed' };
+				}
+				const usage = parseClaudeOAuthUsage(body);
+				return usage ? { ok: true, usage } : { ok: false, reason: 'malformed' };
+			},
 			{ headers: claudeOAuthHeaders(credentials.accessToken) },
 			timeoutMs
 		);
 	} catch {
 		return { ok: false, reason: 'network' };
 	}
-	if (!response.ok) {
-		return {
-			ok: false,
-			reason: response.status === 401 || response.status === 403 ? 'rejected' : 'http',
-			status: response.status,
-		};
-	}
-
-	let body: unknown;
-	try {
-		body = await response.json();
-	} catch {
-		return { ok: false, reason: 'malformed' };
-	}
-	const usage = parseClaudeOAuthUsage(body);
-	return usage ? { ok: true, usage } : { ok: false, reason: 'malformed' };
 }
 
 /**

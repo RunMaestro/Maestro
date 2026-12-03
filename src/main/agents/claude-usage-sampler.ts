@@ -70,7 +70,11 @@ import { isWindows } from '../../shared/platformDetection';
 import { captureMessage } from '../utils/sentry';
 import { getSnapshot, resolveConfigDirKey, type UsageSnapshot } from '../stores/claudeUsageStore';
 import { readClaudeAccountIdentity } from './claude-account-identity';
-import { fetchClaudeOAuthUsage, type ClaudeOAuthUsage } from './claude-oauth-usage';
+import {
+	CLAUDE_OAUTH_USAGE_DEFAULT_TIMEOUT_MS,
+	fetchClaudeOAuthUsage,
+	type ClaudeOAuthUsage,
+} from './claude-oauth-usage';
 import { countClaudeResetGrants } from '../../shared/claudeResetGrants';
 import { isBlankEnvValue } from '../../shared/agentEnvironment';
 
@@ -172,6 +176,7 @@ export async function ensureUsageProbeDir(baseDir = os.tmpdir()): Promise<string
  */
 export async function sampleUsage(opts: SampleUsageOptions): Promise<UsageSnapshot | null> {
 	const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+	const deadlineMs = Date.now() + timeoutMs;
 	const childEnv: NodeJS.ProcessEnv = { ...process.env, ...(opts.customEnvVars ?? {}) };
 	if (opts.configDir !== undefined) {
 		childEnv.CLAUDE_CONFIG_DIR = opts.configDir;
@@ -216,7 +221,13 @@ export async function sampleUsage(opts: SampleUsageOptions): Promise<UsageSnapsh
 	// Skipped when the agent's env supplies its own credential: the stored
 	// sign-in could then be a different account than the one the agent uses.
 	if (!hasEnvCredential(childEnv)) {
-		const api = await fetchClaudeOAuthUsage(configDirKey, undefined, explicitConfigDir);
+		const apiRemainingMs = deadlineMs - Date.now();
+		if (apiRemainingMs <= 0) {
+			void reportFailure('spawn', opts, configDirKey, 'timeout');
+			return null;
+		}
+		const apiBudgetMs = Math.min(apiRemainingMs, CLAUDE_OAUTH_USAGE_DEFAULT_TIMEOUT_MS);
+		const api = await fetchClaudeOAuthUsage(configDirKey, apiBudgetMs, explicitConfigDir);
 		if (api.ok) return toApiSnapshot(configDirKey, api.usage, explicitConfigDir);
 	}
 
@@ -252,6 +263,12 @@ export async function sampleUsage(opts: SampleUsageOptions): Promise<UsageSnapsh
 			: asarModules;
 	}
 
+	const probeRemainingMs = deadlineMs - Date.now();
+	if (probeRemainingMs <= 0) {
+		void reportFailure('spawn', opts, configDirKey, 'timeout');
+		return null;
+	}
+
 	let stdout: string;
 	try {
 		const result = await execFileAsync(process.execPath, [opts.binPath, '--status'], {
@@ -259,7 +276,7 @@ export async function sampleUsage(opts: SampleUsageOptions): Promise<UsageSnapsh
 			env: childEnv,
 			encoding: 'utf8',
 			maxBuffer: MAX_BUFFER_BYTES,
-			timeout: timeoutMs,
+			timeout: probeRemainingMs,
 		});
 		stdout = result.stdout;
 	} catch (err) {

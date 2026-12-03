@@ -33,7 +33,7 @@ import {
 	type ClaudeResetGrantConsumeResult,
 	type ClaudeResetGrantsDetail,
 } from '../../shared/claudeResetGrants';
-import { fetchWithTimeout } from '../utils/fetchWithTimeout';
+import { fetchWithBodyTimeout } from '../utils/fetchWithTimeout';
 import { logger } from '../utils/logger';
 import { captureMessage } from '../utils/sentry';
 import { readClaudeAccountIdentity } from './claude-account-identity';
@@ -116,10 +116,66 @@ export async function consumeClaudeResetGrant(
 		);
 	}
 
-	let response: Response;
 	try {
-		response = await fetchWithTimeout(
+		return await fetchWithBodyTimeout(
 			`${CLAUDE_API_BASE_URL}/api/organizations/${encodeURIComponent(identity.organizationUuid)}/reset_rate_limits`,
+			async (response) => {
+				if (!response.ok) {
+					if (response.status === 401 || response.status === 403) return fail('auth_error');
+					if (response.status === 429) return fail('rate_limited');
+					if (response.status < 500) {
+						void captureMessage('claude reset-grant claim refused', 'warning', {
+							status: response.status,
+						});
+					}
+					return fail('error', `Claude reset request returned HTTP ${response.status}.`);
+				}
+
+				let raw: unknown;
+				try {
+					raw = await response.json();
+				} catch {
+					return fail('error', 'Claude returned an unreadable response to the reset.');
+				}
+				if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+					return fail('error', 'Claude returned an unreadable response to the reset.');
+				}
+				const body = raw as Record<string, unknown>;
+
+				const result = asClaudeResetClaimResult(body.result);
+				const cleared = Array.isArray(body.cleared)
+					? body.cleared.filter((c): c is string => typeof c === 'string')
+					: [];
+				const resetsLeft =
+					typeof body.resets_left === 'number' && Number.isInteger(body.resets_left)
+						? body.resets_left
+						: undefined;
+
+				if (result === 'reset') {
+					logger.info('Redeemed Claude reset grant', LOG_CONTEXT, {
+						configDirKey: opts.configDirKey,
+						cleared,
+					});
+					return {
+						ok: true,
+						result,
+						cleared,
+						...(resetsLeft !== undefined ? { resetsLeft } : {}),
+						message: describeClaudeClaimResult(result),
+					};
+				}
+				logger.warn('Claude reset grant was not applied', LOG_CONTEXT, {
+					configDirKey: opts.configDirKey,
+					result,
+				});
+				return {
+					ok: false,
+					result,
+					cleared,
+					...(resetsLeft !== undefined ? { resetsLeft } : {}),
+					message: describeClaudeClaimResult(result),
+				};
+			},
 			{
 				method: 'POST',
 				headers: claudeOAuthHeaders(credentials.accessToken, {
@@ -137,58 +193,6 @@ export async function consumeClaudeResetGrant(
 		// The request may have landed: the outcome is undecided, not failed.
 		return fail('error');
 	}
-
-	if (!response.ok) {
-		if (response.status === 401 || response.status === 403) return fail('auth_error');
-		if (response.status === 429) return fail('rate_limited');
-		if (response.status < 500) {
-			void captureMessage('claude reset-grant claim refused', 'warning', {
-				status: response.status,
-			});
-		}
-		return fail('error', `Claude reset request returned HTTP ${response.status}.`);
-	}
-
-	let body: Record<string, unknown>;
-	try {
-		body = (await response.json()) as Record<string, unknown>;
-	} catch {
-		return fail('error', 'Claude returned an unreadable response to the reset.');
-	}
-
-	const result = asClaudeResetClaimResult(body.result);
-	const cleared = Array.isArray(body.cleared)
-		? body.cleared.filter((c): c is string => typeof c === 'string')
-		: [];
-	const resetsLeft =
-		typeof body.resets_left === 'number' && Number.isInteger(body.resets_left)
-			? body.resets_left
-			: undefined;
-
-	if (result === 'reset') {
-		logger.info('Redeemed Claude reset grant', LOG_CONTEXT, {
-			configDirKey: opts.configDirKey,
-			cleared,
-		});
-		return {
-			ok: true,
-			result,
-			cleared,
-			...(resetsLeft !== undefined ? { resetsLeft } : {}),
-			message: describeClaudeClaimResult(result),
-		};
-	}
-	logger.warn('Claude reset grant was not applied', LOG_CONTEXT, {
-		configDirKey: opts.configDirKey,
-		result,
-	});
-	return {
-		ok: false,
-		result,
-		cleared,
-		...(resetsLeft !== undefined ? { resetsLeft } : {}),
-		message: describeClaudeClaimResult(result),
-	};
 }
 
 /** Why a read could not happen, in the user's terms. */

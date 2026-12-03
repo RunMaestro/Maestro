@@ -91,6 +91,7 @@ vi.mock('../../../main/agents/claude-account-identity', () => ({
 // The OAuth usage read is the sampler's first choice; it has its own test file.
 // Unavailable by default so every probe-path assertion below still holds.
 vi.mock('../../../main/agents/claude-oauth-usage', () => ({
+	CLAUDE_OAUTH_USAGE_DEFAULT_TIMEOUT_MS: 10_000,
 	fetchClaudeOAuthUsage: fetchOAuthUsageMock,
 }));
 
@@ -414,9 +415,36 @@ describe('claude-usage-sampler', () => {
 
 			expect(fetchOAuthUsageMock).toHaveBeenCalledWith(
 				canonKey('/Users/test/.claude-work'),
-				undefined,
+				expect.any(Number),
 				true
 			);
+		});
+
+		it('gives the probe only the remaining budget after the OAuth read fails', async () => {
+			fetchOAuthUsageMock.mockImplementation(async () => {
+				vi.advanceTimersByTime(400);
+				return { ok: false, reason: 'network' };
+			});
+			primeSuccess(wireEnvelope());
+
+			const snap = await sampleUsage({ binPath: '/bin/maestro-p.js', timeoutMs: 1_000 });
+
+			expect(fetchOAuthUsageMock).toHaveBeenCalledWith(expect.any(String), 1_000, false);
+			expect(snap?.source).toBe('probe');
+			expect(mockExecFile.mock.calls[0][2]).toMatchObject({ timeout: 600 });
+		});
+
+		it('caps the OAuth read at its own default and skips the probe when the budget is exhausted', async () => {
+			fetchOAuthUsageMock.mockImplementation(async () => {
+				vi.advanceTimersByTime(10_000);
+				return { ok: false, reason: 'network' };
+			});
+
+			const snap = await sampleUsage({ binPath: '/bin/maestro-p.js', timeoutMs: 10_000 });
+
+			expect(fetchOAuthUsageMock).toHaveBeenCalledWith(expect.any(String), 10_000, false);
+			expect(mockExecFile).not.toHaveBeenCalled();
+			expect(snap).toBeNull();
 		});
 	});
 

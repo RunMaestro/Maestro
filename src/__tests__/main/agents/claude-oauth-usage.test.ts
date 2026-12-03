@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { readCredentialsMock, fetchMock } = vi.hoisted(() => ({
 	readCredentialsMock: vi.fn(),
@@ -9,7 +9,6 @@ vi.mock('../../../main/agents/claude-oauth', async (importOriginal) => ({
 	...(await importOriginal<typeof import('../../../main/agents/claude-oauth')>()),
 	readClaudeOAuthCredentials: readCredentialsMock,
 }));
-vi.mock('../../../main/utils/fetchWithTimeout', () => ({ fetchWithTimeout: fetchMock }));
 
 import {
 	fetchClaudeOAuthUsage,
@@ -101,9 +100,16 @@ describe('parseClaudeOAuthUsage', () => {
 });
 
 describe('fetchClaudeOAuthUsage', () => {
+	const originalFetch = global.fetch;
+
 	beforeEach(() => {
 		readCredentialsMock.mockReset();
 		fetchMock.mockReset();
+		global.fetch = fetchMock as unknown as typeof fetch;
+	});
+
+	afterEach(() => {
+		global.fetch = originalFetch;
 	});
 
 	it('reports why when no usable sign-in is stored, without a request', async () => {
@@ -147,5 +153,19 @@ describe('fetchClaudeOAuthUsage', () => {
 		readCredentialsMock.mockResolvedValue({ ok: true, accessToken: 'tok' });
 		fetchMock.mockResolvedValue(jsonResponse(200, { unrelated: true }));
 		await expect(fetchClaudeOAuthUsage('/k')).resolves.toEqual({ ok: false, reason: 'malformed' });
+	});
+
+	it('aborts and returns network when the response body never finishes arriving', async () => {
+		readCredentialsMock.mockResolvedValue({ ok: true, accessToken: 'tok' });
+		fetchMock.mockResolvedValue({
+			ok: true,
+			status: 200,
+			json: () => new Promise(() => {}),
+		} as Response);
+
+		await expect(fetchClaudeOAuthUsage('/k', 15)).resolves.toEqual({
+			ok: false,
+			reason: 'network',
+		});
 	});
 });
