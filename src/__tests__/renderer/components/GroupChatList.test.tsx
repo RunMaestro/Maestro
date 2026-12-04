@@ -136,6 +136,17 @@ describe('GroupChatList', () => {
 		expect(useGroupChatStore.getState().unreadGroupChatIds.has('gc-1')).toBe(false);
 	});
 
+	it('draws the Mark as Read / Unread icon in the same accent as the other menu icons', () => {
+		useGroupChatStore.setState({ unreadGroupChatIds: new Set() });
+		const { container, getByText } = renderList();
+		openContextMenu(container);
+		const iconStyleOf = (label: string) =>
+			getByText(label).closest('button')?.querySelector('svg')?.getAttribute('style');
+		const renameIconStyle = iconStyleOf('Rename');
+		expect(renameIconStyle).toBeTruthy();
+		expect(iconStyleOf('Mark as Unread')).toBe(renameIconStyle);
+	});
+
 	it('stays collapsed when a new chat is added', () => {
 		const onExpandedChange = vi.fn();
 		const secondChat: GroupChat = { ...baseChat, id: 'gc-2', name: 'Second Chat' };

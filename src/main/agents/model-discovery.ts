@@ -11,6 +11,11 @@
 import { AGENT_DEFINITIONS } from './definitions';
 import { parseOpenCodeConfig, extractModelsFromConfig } from './opencode-config';
 import type { AgentDetector } from './detector';
+import {
+	CLAUDE_CATALOG_SUBDIR,
+	CLAUDE_MODEL_ALIASES,
+	claudeCatalogModelIds,
+} from './claude-model-catalog';
 import { logger } from '../utils/logger';
 import {
 	buildSshCommand,
@@ -21,6 +26,13 @@ import { stripAnsi } from '../utils/stripAnsi';
 import type { SshRemoteConfig } from '../../shared/types';
 import { parseJsonWithBom } from '../../shared/jsonUtils';
 import { parseAntigravityModelList } from '../../shared/antigravityModels';
+import { parseCodexModelsCache } from '../../shared/modelTiers';
+import {
+	COPILOT_CONFIG_FILE,
+	copilotModelList,
+	fetchCopilotModelsFromApi,
+	parseCopilotConfiguredModel,
+} from './copilot-model-catalog';
 import {
 	MODELS_REFRESHED_CHANNEL,
 	type ModelsRefreshedPayload,
@@ -33,94 +45,196 @@ const remoteModelCache = new Map<string, { models: string[]; timestamp: number }
 const REMOTE_MODEL_CACHE_TTL_MS = 5 * 60 * 1000;
 export const SSH_MODEL_TIMEOUT_MS = 10000;
 
+const REMOTE_FILE_START = '___MAESTRO_REMOTE_FILE_START___';
+const REMOTE_FILE_END = '___MAESTRO_REMOTE_FILE_END___';
+
+/** One file read off an SSH remote: the path the remote shell expanded, and its text. */
+interface RemoteTextFile {
+	path: string;
+	text: string;
+}
+
+/**
+ * Read text files off an SSH remote in one round trip.
+ *
+ * Each pattern is a shell word the REMOTE shell expands (`~`, `$VAR`, a glob),
+ * so one pattern may name several files and the remote's own home and
+ * environment decide where they are. A pattern that matches nothing, or names a
+ * file that does not exist, contributes nothing.
+ *
+ * Fails soft by design: a timeout, a non-zero exit or an ssh failure returns
+ * what it has (usually nothing) and logs, because every caller treats remote
+ * files as an optional source next to a list that is usable without them.
+ */
+async function readRemoteTextFiles(
+	sshRemote: SshRemoteConfig,
+	patterns: readonly string[],
+	what: string
+): Promise<RemoteTextFile[]> {
+	const script = `for f in ${patterns.join(' ')}; do [ -f "$f" ] || continue; echo "${REMOTE_FILE_START} $f"; cat "$f"; echo; echo "${REMOTE_FILE_END}"; done`;
+	const remoteOptions: RemoteCommandOptions = {
+		command: 'sh',
+		args: ['-c', script],
+		env: sshRemote.remoteEnv,
+	};
+
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		const sshCommand = await buildSshCommand(sshRemote, remoteOptions);
+		const timeout = new Promise<never>((_, reject) => {
+			timer = setTimeout(() => reject(new Error(`${what} read timed out`)), SSH_MODEL_TIMEOUT_MS);
+		});
+		const result = await Promise.race([execSshCommand(sshRemote, sshCommand), timeout]);
+		if (result.exitCode !== 0) {
+			logger.warn(
+				`Reading ${what} on ${sshRemote.host} exited with ${result.exitCode}`,
+				LOG_CONTEXT,
+				{
+					stderr: result.stderr,
+				}
+			);
+			return [];
+		}
+
+		const files: RemoteTextFile[] = [];
+		for (const block of result.stdout.split(REMOTE_FILE_START).slice(1)) {
+			const newline = block.indexOf('\n');
+			if (newline < 0) continue;
+			const endIdx = block.indexOf(REMOTE_FILE_END, newline);
+			files.push({
+				path: block.slice(0, newline).trim(),
+				text: (endIdx >= 0 ? block.slice(newline + 1, endIdx) : block.slice(newline + 1)).trim(),
+			});
+		}
+		return files;
+	} catch (error) {
+		logger.warn(`Failed to read ${what} on ${sshRemote.host}`, LOG_CONTEXT, { error });
+		return [];
+	} finally {
+		if (timer) clearTimeout(timer);
+	}
+}
+
 /**
  * Read OpenCode config files from a remote SSH host and extract model IDs.
  *
  * Probes the same config paths OpenCode uses on POSIX systems:
  *   ~/.opencode/opencode.json, ~/.opencode.json, ~/.config/opencode/opencode.json
  *
- * Uses a single SSH command with a shell script that cats each file, avoiding
- * multiple round-trips. Returns unique model IDs in provider/model format.
+ * Returns unique model IDs in provider/model format.
  */
 async function discoverModelsFromRemoteConfigs(sshRemote: SshRemoteConfig): Promise<string[]> {
-	// Shell script that probes each config path and prints its content with delimiters.
-	// We use a delimiter so we can split multiple config files from a single stdout.
-	const configPaths = [
-		'~/.opencode/opencode.json',
-		'~/.opencode.json',
-		'${XDG_CONFIG_HOME:-$HOME/.config}/opencode/opencode.json',
-	];
+	const files = await readRemoteTextFiles(
+		sshRemote,
+		[
+			'~/.opencode/opencode.json',
+			'~/.opencode.json',
+			'${XDG_CONFIG_HOME:-$HOME/.config}/opencode/opencode.json',
+		],
+		'remote OpenCode configs'
+	);
 
-	// Build a script that cats each config file if it exists
-	const catScript = configPaths
-		.map(
-			(p) =>
-				`if [ -f ${p} ]; then echo "___OPENCODE_CONFIG_START___"; cat ${p}; echo "___OPENCODE_CONFIG_END___"; fi`
-		)
-		.join('; ');
-
-	const remoteOptions: RemoteCommandOptions = {
-		command: 'sh',
-		args: ['-c', catScript],
-		env: sshRemote.remoteEnv,
-	};
-
-	try {
-		const sshCommand = await buildSshCommand(sshRemote, remoteOptions);
-		const resultPromise = execSshCommand(sshRemote, sshCommand);
-		const timeoutPromise = new Promise<{ exitCode: number; stdout: string; stderr: string }>(
-			(_, reject) => {
-				setTimeout(() => reject(new Error('SSH config read timed out')), SSH_MODEL_TIMEOUT_MS);
-			}
-		);
-
-		const result = await Promise.race([resultPromise, timeoutPromise]);
-
-		if (result.exitCode !== 0 || !result.stdout.includes('___OPENCODE_CONFIG_START___')) {
-			return [];
-		}
-
-		// Parse delimited config blocks from stdout
-		const seen = new Set<string>();
-		const models: string[] = [];
-		const blocks = result.stdout.split('___OPENCODE_CONFIG_START___').slice(1);
-
-		for (const block of blocks) {
-			const endIdx = block.indexOf('___OPENCODE_CONFIG_END___');
-			const jsonStr = endIdx >= 0 ? block.slice(0, endIdx).trim() : block.trim();
-			if (!jsonStr) continue;
-
-			const config = parseOpenCodeConfig(jsonStr);
-			if (!config) continue;
-
-			for (const modelId of extractModelsFromConfig(config)) {
-				if (!seen.has(modelId)) {
-					seen.add(modelId);
-					models.push(modelId);
-				}
+	const seen = new Set<string>();
+	const models: string[] = [];
+	for (const { text } of files) {
+		if (!text) continue;
+		const config = parseOpenCodeConfig(text);
+		if (!config) continue;
+		for (const modelId of extractModelsFromConfig(config)) {
+			if (!seen.has(modelId)) {
+				seen.add(modelId);
+				models.push(modelId);
 			}
 		}
-
-		if (models.length > 0) {
-			logger.info(
-				`Extracted ${models.length} models from remote OpenCode configs on ${sshRemote.host}`,
-				LOG_CONTEXT,
-				{ models }
-			);
-		}
-
-		return models;
-	} catch (error) {
-		if (error instanceof Error && error.message.includes('timed out')) {
-			logger.warn(`Timed out reading remote OpenCode configs on ${sshRemote.host}`, LOG_CONTEXT);
-			return [];
-		}
-		// Non-fatal: config reading failure shouldn't block CLI-based discovery
-		logger.warn(`Failed to read remote OpenCode configs on ${sshRemote.host}`, LOG_CONTEXT, {
-			error,
-		});
-		return [];
 	}
+
+	if (models.length > 0) {
+		logger.info(
+			`Extracted ${models.length} models from remote OpenCode configs on ${sshRemote.host}`,
+			LOG_CONTEXT,
+			{ models }
+		);
+	}
+	return models;
+}
+
+/**
+ * Claude Code's models on an SSH remote.
+ *
+ * Claude Code has no `models` subcommand, so the generic `<binary> models`
+ * probe can only fail (or worse, read `models` as a prompt). Local discovery
+ * assembles the list from the aliases plus the catalog the CLI caches; this is
+ * the same list for the remote, with the catalog read from the REMOTE's config
+ * dir (`$CLAUDE_CONFIG_DIR`, else `~/.claude`) and parsed by the same rules.
+ * The aliases alone are always a usable list, so an unreachable remote or a
+ * missing cache still offers them.
+ */
+async function discoverClaudeModelsRemote(sshRemote: SshRemoteConfig): Promise<string[]> {
+	const catalogDir = `"\${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/${CLAUDE_CATALOG_SUBDIR.join('/')}`;
+	const files = await readRemoteTextFiles(
+		sshRemote,
+		[`${catalogDir}/*.json`],
+		'remote Claude model catalog'
+	);
+	const models = [...CLAUDE_MODEL_ALIASES];
+	for (const id of claudeCatalogModelIds(
+		files.map(({ path, text }) => ({ name: path.slice(path.lastIndexOf('/') + 1), text }))
+	)) {
+		if (!models.includes(id)) models.push(id);
+	}
+	return models;
+}
+
+/**
+ * Codex's models on an SSH remote.
+ *
+ * Codex has no `models` subcommand: `codex models` reads `models` as a prompt
+ * and, with no terminal on stdin, exits with an error, so the generic probe
+ * always came back empty and the composer offered no models for a remote
+ * Codex agent. Local discovery reads the catalogue the CLI keeps in
+ * `$CODEX_HOME/models_cache.json`; this reads the REMOTE's copy and parses it
+ * by the same rules. Empty when the file is missing or unreadable.
+ */
+async function discoverCodexModelsRemote(sshRemote: SshRemoteConfig): Promise<string[]> {
+	const files = await readRemoteTextFiles(
+		sshRemote,
+		['"${CODEX_HOME:-$HOME/.codex}"/models_cache.json'],
+		'remote Codex model catalog'
+	);
+	for (const { text } of files) {
+		const catalog = parseCodexModelsCache(text);
+		if (catalog) return catalog.map((model) => model.id);
+	}
+	return [];
+}
+
+/** Agents whose CLI lists its models with a `models` subcommand. */
+const REMOTE_MODELS_SUBCOMMAND_AGENTS: ReadonlySet<string> = new Set([
+	'opencode',
+	'kilo',
+	'omp',
+	'antigravity',
+]);
+
+/**
+ * Copilot CLI's models for an agent on an SSH remote.
+ *
+ * Copilot has no `models` subcommand either, so the generic probe came back
+ * empty. The catalogue is the same models.dev list local discovery uses (a
+ * network read, not a host fact); only the configured model is the remote's,
+ * read from its `config.json`.
+ */
+async function discoverCopilotModelsRemote(sshRemote: SshRemoteConfig): Promise<string[]> {
+	const [apiModels, files] = await Promise.all([
+		fetchCopilotModelsFromApi(),
+		readRemoteTextFiles(
+			sshRemote,
+			[`"\${COPILOT_CONFIG_DIR:-$HOME/.copilot}"/${COPILOT_CONFIG_FILE}`],
+			'remote Copilot CLI config'
+		),
+	]);
+	const userModel = files.map(({ text }) => parseCopilotConfiguredModel(text)).find(Boolean);
+	return copilotModelList(apiModels, userModel ?? null);
 }
 
 /**
@@ -144,6 +258,39 @@ export async function discoverModelsRemote(
 			logger.info(`Using cached remote models for ${agentId} on ${sshRemote.host}`, LOG_CONTEXT);
 			return cached.models;
 		}
+	}
+
+	if (agentId === 'claude-code') {
+		const models = await discoverClaudeModelsRemote(sshRemote);
+		logger.info(
+			`Discovered ${models.length} models for Claude Code on remote ${sshRemote.host}`,
+			LOG_CONTEXT
+		);
+		remoteModelCache.set(cacheKey, { models, timestamp: Date.now() });
+		return models;
+	}
+
+	if (agentId === 'codex' || agentId === 'copilot-cli') {
+		const models =
+			agentId === 'codex'
+				? await discoverCodexModelsRemote(sshRemote)
+				: await discoverCopilotModelsRemote(sshRemote);
+		logger.info(
+			`Discovered ${models.length} models for ${agentId} on remote ${sshRemote.host}`,
+			LOG_CONTEXT
+		);
+		// An empty read is usually a transient ssh failure or a catalogue Codex
+		// has not written yet; caching it would hide the list for the whole TTL.
+		if (models.length > 0) remoteModelCache.set(cacheKey, { models, timestamp: Date.now() });
+		return models;
+	}
+
+	// Only CLIs with a real `models` subcommand are asked, the same set local
+	// discovery asks. Any other CLI would read `models` as a prompt and run a
+	// turn over ssh, so it lists nothing here, as it does locally.
+	if (!REMOTE_MODELS_SUBCOMMAND_AGENTS.has(agentId)) {
+		logger.debug(`No remote model discovery for ${agentId}`, LOG_CONTEXT);
+		return [];
 	}
 
 	// Look up the agent's binary name

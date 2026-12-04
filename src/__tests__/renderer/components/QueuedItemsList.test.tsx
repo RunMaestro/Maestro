@@ -57,6 +57,28 @@ describe('QueuedItemsList pause/hold', () => {
 		expect(props.onTogglePauseQueuedItem).toHaveBeenCalledWith('q1');
 	});
 
+	it('says why a message waits on a translation review and opens it from the card', () => {
+		const held = item({
+			paused: true,
+			translationHold: { provider: 'codex', reason: 'Review context translation first.' },
+		});
+		const onReviewTranslation = vi.fn();
+		setup({ executionQueue: [held], onReviewTranslation });
+		// With toasts off this card is the only place the hold shows, so it says why in words.
+		expect(screen.getByText('NEEDS TRANSLATION REVIEW')).toBeTruthy();
+		expect(screen.getByTestId('queued-translation-hold-reason')).toHaveTextContent(
+			'Review context translation first.'
+		);
+		fireEvent.click(screen.getByTestId('queued-review-translation'));
+		expect(onReviewTranslation).toHaveBeenCalledWith(held);
+	});
+
+	it('offers no review for an item that is not held on one', () => {
+		setup({ executionQueue: [item({ paused: true })], onReviewTranslation: vi.fn() });
+		expect(screen.queryByTestId('queued-review-translation')).toBeNull();
+		expect(screen.queryByText('NEEDS TRANSLATION REVIEW')).toBeNull();
+	});
+
 	it('explains when an item is waiting for the connection', () => {
 		setup({ executionQueue: [item({ waitingForConnection: true })] });
 		expect(screen.getByText('WAITING FOR CONNECTION')).toHaveAttribute(

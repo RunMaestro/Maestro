@@ -38,6 +38,8 @@ const REPO_ROOT = path.resolve(SRC, '../../..');
  * wiring drops is a feature quietly turned off in a shipped build.
  */
 const INTENTIONALLY_OMITTED: Record<string, string> = {
+	'registerACappellaHandlers.getDefaultScope':
+		'test seam; absent, a hotkey or remote-button press with no explicit scope binds the Conductor',
 	'registerPersistenceHandlers.cancelQueueItem':
 		'test seam; absent, the handler cancels through cancelPianolaQueueItem() on the live store',
 	'registerPianolaHandlers.confirmScopeConfiguration':
@@ -194,10 +196,13 @@ describe('IPC handler wiring parity', () => {
 
 	it('uses the composed post-flush Pianola consumer in the live bootstrap', () => {
 		const source = stripComments(readFileSync(BOOTSTRAP_INDEX, 'utf8'));
-		// Parity R17: wrapped so a Move Back drops its host outage at once (`withHostedAgentsNote()`).
-		expect(source).toMatch(
-			/onSessionsPersisted: withHostedAgentsNote\(\s*pianolaPersistenceConsumer\(deps\.getPianolaSupervisor\),\s*noteHostedAgentsChanged\s*\)/
+		// Parity R17: wrapped so a Move Back drops its host outage at once (`withHostedAgentsNote()`),
+		// around the Pianola consumer and the token proxy sync.
+		expect(source).toMatch(/onSessionsPersisted: withHostedAgentsNote\(/);
+		expect(source).toContain(
+			'await pianolaPersistenceConsumer(deps.getPianolaSupervisor)(added, current, removedIds)'
 		);
+		expect(source).toMatch(/void syncTokenProxy\(\);\s*\},\s*noteHostedAgentsChanged\s*\)/);
 		expect(source).toContain("from './pianola-persistence'");
 		expect(source).toContain("from './sessions-persisted'");
 	});
