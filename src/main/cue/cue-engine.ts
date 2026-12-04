@@ -807,6 +807,11 @@ export class CueEngine {
 				this.leaseAcquired = true;
 				return true;
 			}
+			if (result.unreadable) {
+				// Still unreadable. Keep running, exactly as the start did.
+				this.meteredOnLog('warn', `[CUE] Engine lease still unavailable: ${result.reason}`);
+				return true;
+			}
 			this.meteredOnLog(
 				'warn',
 				`[CUE] Stopping: ${result.reason}. This engine had been running without the lease.`

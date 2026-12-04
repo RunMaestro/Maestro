@@ -244,6 +244,63 @@ describe('cue-engine-lease', () => {
 			}
 		});
 
+		it('returns retryable unreadable result when an existing lease file hits EBUSY', () => {
+			const other = otherProcess();
+			writeHolder({ pid: other.pid! });
+			const realReadFileSync = fs.readFileSync;
+			let busyOnce = true;
+			const spy = vi.spyOn(fs, 'readFileSync').mockImplementation((p, options) => {
+				if (p === lockPath && busyOnce) {
+					busyOnce = false;
+					throw Object.assign(new Error('resource busy'), { code: 'EBUSY' });
+				}
+				return realReadFileSync(p, options as any);
+			});
+
+			try {
+				const lease = createCueEngineLease({ lockPath });
+				const first = lease.acquire();
+				expect(first).toEqual({
+					ok: false,
+					holder: null,
+					unreadable: true,
+					reason: 'Could not read the Cue engine lease (EBUSY), retrying',
+				});
+
+				// Once EBUSY clears, the live peer is seen normally.
+				const second = lease.acquire();
+				expect(second.ok).toBe(false);
+				if (!second.ok) {
+					expect(second.unreadable).toBeUndefined();
+					expect(second.holder?.pid).toBe(other.pid);
+				}
+			} finally {
+				spy.mockRestore();
+			}
+		});
+
+		it('refuses a live peer even when temp-file publication fails (ENOSPC)', () => {
+			const other = otherProcess();
+			writeHolder({ pid: other.pid! });
+			const realWriteFileSync = fs.writeFileSync;
+			const spy = vi.spyOn(fs, 'writeFileSync').mockImplementation((p, data, options) => {
+				if (typeof p === 'string' && p.startsWith(`${lockPath}.`)) {
+					throw Object.assign(new Error('no space left'), { code: 'ENOSPC' });
+				}
+				return realWriteFileSync(p, data, options as any);
+			});
+
+			try {
+				const result = createCueEngineLease({ lockPath }).acquire();
+				expect(result.ok).toBe(false);
+				if (!result.ok) {
+					expect(result.holder?.pid).toBe(other.pid);
+				}
+			} finally {
+				spy.mockRestore();
+			}
+		});
+
 		it('retries when the guard lock hits transient EPERM (Windows delete-pending) and succeeds', () => {
 			const guardPath = `${lockPath}.guard`;
 			const realOpenSync = fs.openSync;

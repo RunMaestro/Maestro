@@ -233,4 +233,30 @@ describe('CueDashboard', () => {
 		render(<CueDashboard {...makeProps({ activityLog: log })} />);
 		expect(statsSpy.mock.calls[0]![0].averageRuntimeMs).toBeNull();
 	});
+
+	it('appends takeover sentence when lease is blocked by another process', () => {
+		render(
+			<CueDashboard
+				{...makeProps({
+					leaseBlockedReason: 'Cue engine lease is held by another Maestro process (pid 123)',
+				})}
+			/>
+		);
+		expect(screen.getByTestId('cue-lease-blocked-notice')).toHaveTextContent(
+			'Cue engine lease is held by another Maestro process (pid 123). This window will take over automatically when that process stops.'
+		);
+	});
+
+	it('omits takeover sentence when lease file could not be read', () => {
+		render(
+			<CueDashboard
+				{...makeProps({
+					leaseBlockedReason: 'Could not read the Cue engine lease (EBUSY), retrying',
+				})}
+			/>
+		);
+		const notice = screen.getByTestId('cue-lease-blocked-notice');
+		expect(notice).toHaveTextContent('Could not read the Cue engine lease (EBUSY), retrying');
+		expect(notice.textContent).not.toContain('when that process stops');
+	});
 });

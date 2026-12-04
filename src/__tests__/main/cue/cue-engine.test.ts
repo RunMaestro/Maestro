@@ -4347,6 +4347,37 @@ describe('CueEngine', () => {
 			engine.stop();
 		});
 
+		it('keeps a fail-open engine running when retry sees an unreadable lease file', () => {
+			const acquire = vi
+				.fn<CueEngineLease['acquire']>()
+				.mockImplementationOnce(() => {
+					throw Object.assign(new Error('ENOSPC: no space left'), { code: 'ENOSPC' });
+				})
+				.mockImplementationOnce(() => ({
+					ok: false as const,
+					holder: null,
+					unreadable: true,
+					reason: 'Could not read the Cue engine lease (EBUSY), retrying',
+				}))
+				.mockImplementation(() => ({ ok: true }));
+			const lease = createLease({ acquire });
+			const deps = createMockDeps({ engineLease: lease });
+			const engine = new CueEngine(deps);
+
+			engine.start();
+			expect(engine.isEnabled()).toBe(true);
+
+			// Heartbeat retry hits unreadable lease -> stays running.
+			vi.advanceTimersByTime(30_000);
+			expect(engine.isEnabled()).toBe(true);
+			expect(engine.getLeaseBlockedReason()).toBeNull();
+
+			// Next heartbeat acquires the lease cleanly.
+			vi.advanceTimersByTime(30_000);
+			expect(engine.isEnabled()).toBe(true);
+			engine.stop();
+		});
+
 		it('renews the lease on each heartbeat tick', () => {
 			const lease = createLease();
 			const engine = new CueEngine(createMockDeps({ engineLease: lease }));

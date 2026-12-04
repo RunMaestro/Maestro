@@ -183,7 +183,9 @@ export function CueDashboard({
 				>
 					<AlertTriangle className="w-3.5 h-3.5 flex-shrink-0" />
 					<span className="flex-1">
-						{leaseBlockedReason}. This window will take over automatically when that process stops.
+						{leaseBlockedReason.startsWith('Could not read the Cue engine lease')
+							? leaseBlockedReason
+							: `${leaseBlockedReason}. This window will take over automatically when that process stops.`}
 					</span>
 				</div>
 			)}

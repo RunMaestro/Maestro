@@ -83,7 +83,7 @@ export interface CueEngineLeaseRecord extends ProcessIdentity {
 
 export type CueEngineLeaseResult =
 	| { ok: true }
-	| { ok: false; holder: CueEngineLeaseRecord | null; reason: string };
+	| { ok: false; holder: CueEngineLeaseRecord | null; reason: string; unreadable?: boolean };
 
 export interface CueEngineLease {
 	/** Take the lease, or report who holds it. Idempotent while held. */
@@ -248,15 +248,48 @@ export function createCueEngineLease(options: CueEngineLeaseOptions): CueEngineL
 		return 'live';
 	}
 
+	function tryReadLease():
+		| { ok: true; holder: CueEngineLeaseRecord | null }
+		| { ok: false; reason: string } {
+		try {
+			return { ok: true, holder: readLease(lockPath) };
+		} catch (err) {
+			const code = (err as NodeJS.ErrnoException).code;
+			const detail = code ?? (err instanceof Error ? err.message : String(err));
+			return {
+				ok: false,
+				reason: `Could not read the Cue engine lease (${detail}), retrying`,
+			};
+		}
+	}
+
 	function acquire(): CueEngineLeaseResult {
 		try {
 			return withFileLockSync(
 				guardPath,
 				() => {
-					if (held && readLease(lockPath)?.instanceId === held.instanceId) {
-						return { ok: true };
+					if (held) {
+						const check = tryReadLease();
+						if (!check.ok) {
+							return { ok: false, holder: null, reason: check.reason, unreadable: true };
+						}
+						if (check.holder?.instanceId === held.instanceId) {
+							return { ok: true };
+						}
+						held = null;
 					}
-					held = null;
+
+					const preCheck = tryReadLease();
+					if (!preCheck.ok) {
+						return { ok: false, holder: null, reason: preCheck.reason, unreadable: true };
+					}
+					if (preCheck.holder !== null && holderVerdict(preCheck.holder) === 'live') {
+						return {
+							ok: false,
+							holder: preCheck.holder,
+							reason: `Cue engine lease is held by another Maestro process (${describeHolder(preCheck.holder)})`,
+						};
+					}
 
 					const now = Date.now();
 					const record: CueEngineLeaseRecord = {
@@ -272,15 +305,18 @@ export function createCueEngineLease(options: CueEngineLeaseOptions): CueEngineL
 						return { ok: true };
 					}
 
-					const holder = readLease(lockPath);
-					if (holder === null && !fs.existsSync(lockPath)) {
+					const postCheck = tryReadLease();
+					if (!postCheck.ok) {
+						return { ok: false, holder: null, reason: postCheck.reason, unreadable: true };
+					}
+					if (postCheck.holder === null && !fs.existsSync(lockPath)) {
 						if (tryPublishLease(lockPath, record)) {
 							held = record;
 							return { ok: true };
 						}
 					}
 
-					const currentHolder = holder ?? readLease(lockPath);
+					const currentHolder = postCheck.holder;
 					if (holderVerdict(currentHolder) === 'live' && currentHolder) {
 						return {
 							ok: false,
