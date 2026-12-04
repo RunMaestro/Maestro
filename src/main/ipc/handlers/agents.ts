@@ -2265,6 +2265,23 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 					);
 					return discoverCodexSlashCommands(cwd, commandPath, env);
 				}
+				// Antigravity answers `/skills` itself, without a model turn; see antigravity-skills.ts.
+				// Like Codex, an agy found only at the agent's custom path still counts.
+				if (agentId === 'antigravity') {
+					let commandPath = agent?.available ? agent.path || agent.command : undefined;
+					if (customPath) {
+						const detection = await checkCustomPath(customPath);
+						if (detection.exists && detection.path) commandPath = detection.path;
+					}
+					if (!commandPath) {
+						logger.warn(`Agent ${agentId} not available for slash command discovery`, LOG_CONTEXT);
+						return null;
+					}
+					const skills = await probeAntigravitySkillsCached(commandPath, cwd);
+					if (!skills) return null;
+					logger.info(`Discovered ${skills.length} skills for ${agentId}`, LOG_CONTEXT);
+					return skills;
+				}
 				if (!agent?.available) {
 					logger.warn(`Agent ${agentId} not available for slash command discovery`, LOG_CONTEXT);
 					return null;
@@ -2277,15 +2294,6 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 
 				if (agentId === 'copilot-cli') {
 					return discoverCopilotSlashCommands();
-				}
-
-				// Antigravity answers `/skills` itself, without a model turn; see antigravity-skills.ts.
-				if (agentId === 'antigravity') {
-					const commandPath = customPath || agent.path || agent.command;
-					const skills = await probeAntigravitySkillsCached(commandPath, cwd);
-					if (!skills) return null;
-					logger.info(`Discovered ${skills.length} skills for ${agentId}`, LOG_CONTEXT);
-					return skills;
 				}
 
 				// Only Claude Code supports slash command discovery via init message

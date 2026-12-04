@@ -19,6 +19,16 @@ import {
 	antigravitySkillPrompt,
 	clearAntigravitySkillsCache,
 } from '../../../../main/agents/antigravity-skills';
+
+/**
+ * agy answering through the mocked execFileNoThrow, locally or as the ssh command:
+ * `--version` reports 1.5.24, anything else (the `/skills` probe) gets `result`.
+ */
+function answerAgy(result: { stdout: string; stderr: string; exitCode: number }) {
+	vi.mocked(execFileNoThrow).mockImplementation(async (_command, args) =>
+		args?.includes('--version') ? { stdout: '1.5.24\n', stderr: '', exitCode: 0 } : result
+	);
+}
 import { AGENT_MODES, type AgentMode } from '../../../helpers/mockSession';
 import * as agentCapabilities from '../../../../main/agents';
 import { discoverCodexSkills } from '../../../../main/agents/codex-skills';
@@ -3495,7 +3505,7 @@ describe('agents IPC handlers', () => {
 			});
 
 			it('runs the Antigravity /skills probe on the remote, in the folder there', async () => {
-				vi.mocked(execFileNoThrow).mockResolvedValue({
+				answerAgy({
 					exitCode: 0,
 					stdout:
 						JSON.stringify({
@@ -3727,7 +3737,7 @@ describe('agents IPC handlers', () => {
 				path: '/usr/local/bin/agy',
 				command: 'agy',
 			});
-			vi.mocked(execFileNoThrow).mockResolvedValue({
+			answerAgy({
 				stdout: agySkills([
 					{
 						name: 'release-notes',
@@ -3766,7 +3776,7 @@ describe('agents IPC handlers', () => {
 				available: true,
 				path: '/usr/local/bin/agy',
 			});
-			vi.mocked(execFileNoThrow).mockResolvedValue({
+			answerAgy({
 				stdout: agySkills([]),
 				stderr: '',
 				exitCode: 0,
@@ -3788,7 +3798,7 @@ describe('agents IPC handlers', () => {
 				available: true,
 				path: '/usr/local/bin/agy',
 			});
-			vi.mocked(execFileNoThrow).mockResolvedValue({
+			answerAgy({
 				stdout: JSON.stringify({ status: 'SUCCESS', response: 'Here are my skills', num_turns: 1 }),
 				stderr: '',
 				exitCode: 0,
@@ -3796,6 +3806,58 @@ describe('agents IPC handlers', () => {
 
 			const handler = handlers.get('agents:discoverSlashCommands');
 			expect(await handler!({} as any, 'antigravity', '/test')).toBeNull();
+		});
+
+		// The agent runs with its custom path even when no agy is on PATH, so its
+		// skills must not depend on the detector finding one.
+		it('probes an agy found only at the custom path', async () => {
+			mockAgentDetector.getAgent.mockResolvedValue({ id: 'antigravity', available: false });
+			answerAgy({ stdout: agySkills([]), stderr: '', exitCode: 0 });
+
+			const handler = handlers.get('agents:discoverSlashCommands');
+			expect(await handler!({} as any, 'antigravity', '/test', '/opt/agy')).toEqual([]);
+			expect(checkCustomPath).toHaveBeenCalledWith('/opt/agy');
+			expect(execFileNoThrow).toHaveBeenCalledWith(
+				'/opt/agy',
+				['-p', '/skills', '--output-format', 'json'],
+				'/test',
+				expect.anything()
+			);
+		});
+
+		it('keeps the detected agy when the custom path does not exist', async () => {
+			mockAgentDetector.getAgent.mockResolvedValue({
+				id: 'antigravity',
+				available: true,
+				path: '/usr/local/bin/agy',
+			});
+			vi.mocked(checkCustomPath).mockResolvedValue({ exists: false } as any);
+			answerAgy({ stdout: agySkills([]), stderr: '', exitCode: 0 });
+
+			const handler = handlers.get('agents:discoverSlashCommands');
+			await handler!({} as any, 'antigravity', '/test', '/missing/agy');
+			for (const [command] of vi.mocked(execFileNoThrow).mock.calls) {
+				expect(command).toBe('/usr/local/bin/agy');
+			}
+		});
+
+		it('never sends /skills to an agy too old to answer it without a turn', async () => {
+			mockAgentDetector.getAgent.mockResolvedValue({
+				id: 'antigravity',
+				available: true,
+				path: '/usr/local/bin/agy',
+			});
+			vi.mocked(execFileNoThrow).mockImplementation(async (_command, args) =>
+				args?.includes('--version')
+					? { stdout: '1.0.9\n', stderr: '', exitCode: 0 }
+					: { stdout: agySkills([]), stderr: '', exitCode: 0 }
+			);
+
+			const handler = handlers.get('agents:discoverSlashCommands');
+			expect(await handler!({} as any, 'antigravity', '/test')).toBeNull();
+			expect(vi.mocked(execFileNoThrow).mock.calls.map(([, args]) => args)).toEqual([
+				['--version'],
+			]);
 		});
 
 		it('does not probe an Antigravity that is not installed', async () => {

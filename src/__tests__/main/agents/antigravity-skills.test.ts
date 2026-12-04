@@ -37,8 +37,10 @@ import {
 	ANTIGRAVITY_SKILLS_FAILURE_TTL_MS,
 	antigravitySkillPrompt,
 	clearAntigravitySkillsCache,
+	MIN_AGY_SKILLS_VERSION,
 	parseAntigravitySkillList,
 	probeAntigravitySkills,
+	readAgyVersion,
 	probeAntigravitySkillsCached,
 	probeAntigravitySkillsRemoteCached,
 } from '../../../main/agents/antigravity-skills';
@@ -84,6 +86,31 @@ beforeEach(() => {
 	vi.mocked(buildSshCommand).mockClear();
 	clearAntigravitySkillsCache();
 });
+
+type Answer = { stdout: string; stderr: string; exitCode: number | string };
+const versionAnswer = (version: string): Answer => ({
+	stdout: `${version}\n`,
+	stderr: '',
+	exitCode: 0,
+});
+
+/** agy on this machine: `--version` answers `version`, anything else answers `result`. */
+function answerLocal(result: Answer, version = '1.5.24') {
+	vi.mocked(execFileNoThrow).mockImplementation(async (_command, args) =>
+		args?.[0] === '--version' ? versionAnswer(version) : result
+	);
+}
+
+/** agy on the remote, through the faked ssh command (`['box', binary, ...args]`). */
+function answerRemote(result: Answer, version = '1.5.24') {
+	vi.mocked(execSshCommand).mockImplementation(async (_remote, sshCommand) =>
+		sshCommand.args.includes('--version') ? versionAnswer(version) : result
+	);
+}
+
+/** How many `/skills` probes ran here (the `--version` reads are not counted). */
+const localProbeCount = () =>
+	vi.mocked(execFileNoThrow).mock.calls.filter(([, args]) => args?.[0] === '-p').length;
 
 describe('antigravitySkillPrompt', () => {
 	// agy loads a skill natively only when the message STARTS with `/<skill>`, and a
@@ -175,9 +202,17 @@ describe('parseAntigravitySkillList', () => {
 	});
 });
 
+describe('readAgyVersion', () => {
+	it('reads the version agy prints', () => {
+		expect(readAgyVersion('1.5.24\n')).toBe('1.5.24');
+		expect(readAgyVersion('agy version 1.1.11 (linux/amd64)')).toBe('1.1.11');
+		expect(readAgyVersion('')).toBeNull();
+	});
+});
+
 describe('probeAntigravitySkills', () => {
 	it('asks agy for /skills as JSON in the agent folder, with a timeout', async () => {
-		vi.mocked(execFileNoThrow).mockResolvedValue({
+		answerLocal({
 			stdout: skillsResult([PROJECT]),
 			stderr: '',
 			exitCode: 0,
@@ -194,8 +229,50 @@ describe('probeAntigravitySkills', () => {
 		);
 	});
 
+	it('reads the version first, with a short timeout', async () => {
+		answerLocal({ stdout: skillsResult([PROJECT]), stderr: '', exitCode: 0 });
+
+		await probeAntigravitySkills('/bin/agy', '/proj');
+
+		expect(vi.mocked(execFileNoThrow).mock.calls[0]).toEqual([
+			'/bin/agy',
+			['--version'],
+			'/proj',
+			{ timeout: 10_000 },
+		]);
+	});
+
+	// An older agy sends `/skills` to the model, so probing it would start a real
+	// turn (and spend quota) every time the agent is selected.
+	it.each([
+		['older than the first agy that answers /skills itself', '1.1.10'],
+		['unreadable', 'agy (dev build)'],
+	])('never sends /skills to an agy whose version is %s', async (_label, version) => {
+		answerLocal({ stdout: skillsResult([PROJECT]), stderr: '', exitCode: 0 }, version);
+
+		await expect(probeAntigravitySkills('/bin/agy', '/proj')).resolves.toBeNull();
+		expect(localProbeCount()).toBe(0);
+	});
+
+	it('never sends /skills when the version cannot be read', async () => {
+		vi.mocked(execFileNoThrow).mockResolvedValue({ stdout: '', stderr: 'boom', exitCode: 1 });
+
+		await expect(probeAntigravitySkills('/bin/agy', '/proj')).resolves.toBeNull();
+		expect(localProbeCount()).toBe(0);
+	});
+
+	it(`probes from ${MIN_AGY_SKILLS_VERSION} on`, async () => {
+		answerLocal(
+			{ stdout: skillsResult([PROJECT]), stderr: '', exitCode: 0 },
+			MIN_AGY_SKILLS_VERSION
+		);
+
+		const skills = await probeAntigravitySkills('/bin/agy', '/proj');
+		expect(skills?.map((s) => s.name)).toEqual(['release-notes']);
+	});
+
 	it('returns null when agy could not run', async () => {
-		vi.mocked(execFileNoThrow).mockResolvedValue({
+		answerLocal({
 			stdout: '',
 			stderr: 'agy: not found',
 			exitCode: 127,
@@ -207,7 +284,7 @@ describe('probeAntigravitySkills', () => {
 
 describe('probeAntigravitySkillsCached', () => {
 	it('probes once per binary and folder', async () => {
-		vi.mocked(execFileNoThrow).mockResolvedValue({
+		answerLocal({
 			stdout: skillsResult([PROJECT]),
 			stderr: '',
 			exitCode: 0,
@@ -218,16 +295,16 @@ describe('probeAntigravitySkillsCached', () => {
 			probeAntigravitySkillsCached('/bin/agy', '/proj'),
 		]);
 		await probeAntigravitySkillsCached('/bin/agy', '/proj');
-		expect(execFileNoThrow).toHaveBeenCalledTimes(1);
+		expect(localProbeCount()).toBe(1);
 
 		await probeAntigravitySkillsCached('/bin/agy', '/other');
-		expect(execFileNoThrow).toHaveBeenCalledTimes(2);
+		expect(localProbeCount()).toBe(2);
 	});
 
 	it('probes again after five minutes, so an added skill shows up', async () => {
 		vi.useFakeTimers();
 		try {
-			vi.mocked(execFileNoThrow).mockResolvedValue({
+			answerLocal({
 				stdout: skillsResult([PROJECT]),
 				stderr: '',
 				exitCode: 0,
@@ -235,17 +312,17 @@ describe('probeAntigravitySkillsCached', () => {
 			await probeAntigravitySkillsCached('/bin/agy', '/proj');
 			vi.advanceTimersByTime(4 * 60 * 1000);
 			await probeAntigravitySkillsCached('/bin/agy', '/proj');
-			expect(execFileNoThrow).toHaveBeenCalledTimes(1);
+			expect(localProbeCount()).toBe(1);
 
 			vi.advanceTimersByTime(60 * 1000 + 1);
-			vi.mocked(execFileNoThrow).mockResolvedValue({
+			answerLocal({
 				stdout: skillsResult([PROJECT, BUILTIN]),
 				stderr: '',
 				exitCode: 0,
 			});
 			const skills = await probeAntigravitySkillsCached('/bin/agy', '/proj');
 			expect(skills?.map((s) => s.name)).toEqual(['release-notes', 'agy-customizations']);
-			expect(execFileNoThrow).toHaveBeenCalledTimes(2);
+			expect(localProbeCount()).toBe(2);
 		} finally {
 			vi.useRealTimers();
 		}
@@ -254,20 +331,20 @@ describe('probeAntigravitySkillsCached', () => {
 	it('keeps a failed probe only briefly', async () => {
 		vi.useFakeTimers();
 		try {
-			vi.mocked(execFileNoThrow).mockResolvedValue({ stdout: '', stderr: '', exitCode: 1 });
+			answerLocal({ stdout: '', stderr: '', exitCode: 1 });
 			await expect(probeAntigravitySkillsCached('/bin/agy', '/proj')).resolves.toBeNull();
 			await probeAntigravitySkillsCached('/bin/agy', '/proj');
-			expect(execFileNoThrow).toHaveBeenCalledTimes(1);
+			expect(localProbeCount()).toBe(1);
 
 			vi.advanceTimersByTime(ANTIGRAVITY_SKILLS_FAILURE_TTL_MS + 1);
-			vi.mocked(execFileNoThrow).mockResolvedValue({
+			answerLocal({
 				stdout: skillsResult([PROJECT]),
 				stderr: '',
 				exitCode: 0,
 			});
 			const skills = await probeAntigravitySkillsCached('/bin/agy', '/proj');
 			expect(skills?.map((s) => s.name)).toEqual(['release-notes']);
-			expect(execFileNoThrow).toHaveBeenCalledTimes(2);
+			expect(localProbeCount()).toBe(2);
 		} finally {
 			vi.useRealTimers();
 		}
@@ -276,7 +353,7 @@ describe('probeAntigravitySkillsCached', () => {
 
 describe('probeAntigravitySkillsRemoteCached', () => {
 	it('runs the probe on the remote, in the agent folder there, and strips terminal codes', async () => {
-		vi.mocked(execSshCommand).mockResolvedValue({
+		answerRemote({
 			stdout: '\u001b[?25l' + skillsResult([PROJECT]) + '\u001b[?25h',
 			stderr: '',
 			exitCode: 0,
@@ -298,13 +375,23 @@ describe('probeAntigravitySkillsRemoteCached', () => {
 		expect(execFileNoThrow).not.toHaveBeenCalled();
 	});
 
+	it('checks the version on the remote too', async () => {
+		answerRemote({ stdout: skillsResult([PROJECT]), stderr: '', exitCode: 0 }, '1.0.3');
+
+		await expect(
+			probeAntigravitySkillsRemoteCached(remote, 'agy', '/srv/proj')
+		).resolves.toBeNull();
+		const sent = vi.mocked(buildSshCommand).mock.calls.map(([, options]) => options.args);
+		expect(sent).toEqual([['--version']]);
+	});
+
 	it('keeps each remote list apart from the local one', async () => {
-		vi.mocked(execSshCommand).mockResolvedValue({
+		answerRemote({
 			stdout: skillsResult([PROJECT]),
 			stderr: '',
 			exitCode: 0,
 		});
-		vi.mocked(execFileNoThrow).mockResolvedValue({
+		answerLocal({
 			stdout: skillsResult([BUILTIN]),
 			stderr: '',
 			exitCode: 0,

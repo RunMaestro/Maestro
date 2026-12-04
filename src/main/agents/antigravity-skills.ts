@@ -18,6 +18,11 @@
  * resumed turns keep agy's native loading, and a first turn still names the file,
  * which also keeps a skill's relative resources reachable.
  *
+ * An agy older than 1.1.11 does not answer `/skills` itself: it sends it to the
+ * model as a prompt, which would start a real turn every time the agent is
+ * selected. So `agy --version` is read first and the probe runs only on 1.1.11
+ * or newer.
+ *
  * The probe runs where the agent runs: on an SSH remote it runs there, in the
  * agent's folder, and never falls back to this machine.
  */
@@ -28,13 +33,24 @@ import { agentEnvOverRemote, buildSshCommand, execSshCommand } from '../utils/ss
 import { stripAnsi } from '../utils/stripAnsi';
 import { logger } from '../utils/logger';
 import { createTtlPromiseCache } from '../utils/ttl-promise-cache';
+import { compareVersions } from '../../shared/pathUtils';
 
 const LOG_CONTEXT = '[AntigravitySkills]';
 
 const PROBE_ARGS = ['-p', '/skills', '--output-format', 'json'];
+const VERSION_ARGS = ['--version'];
+
+/**
+ * The first agy that answers `/skills` in print mode without starting a turn
+ * (changelog 1.1.11: "without starting an agent turn, spending quota, or leaving
+ * a conversation behind").
+ */
+export const MIN_AGY_SKILLS_VERSION = '1.1.11';
 
 /** agy takes 6 to 12 seconds to start and answer on a warm machine. */
 const PROBE_TIMEOUT_MS = 30_000;
+/** `agy --version` answers in well under a second. */
+const VERSION_TIMEOUT_MS = 10_000;
 
 // The renderer asks again every time the agent is selected (no turn reports
 // agy's skills), so this window is what keeps an agent switch from starting agy
@@ -99,8 +115,32 @@ export function parseAntigravitySkillList(stdout: string): AntigravitySkillComma
 	return [...skills.values()];
 }
 
-function readProbe(result: ExecResult): AntigravitySkillCommand[] | null {
-	const skills = parseAntigravitySkillList(result.stdout ?? '');
+/** The version in `agy --version` output (`1.5.24`), or null. */
+export function readAgyVersion(stdout: string): string | null {
+	return stdout.match(/\b(\d+\.\d+\.\d+)\b/)?.[1] ?? null;
+}
+
+/**
+ * Read agy's version, then ask it for its skills only when it answers `/skills`
+ * itself. `run` executes agy with the given args where the agent runs.
+ */
+async function runProbe(
+	run: (args: string[], timeout: number) => Promise<ExecResult>
+): Promise<AntigravitySkillCommand[] | null> {
+	const versionResult = await run(VERSION_ARGS, VERSION_TIMEOUT_MS);
+	const version =
+		versionResult.exitCode === 0 ? readAgyVersion(stripAnsi(versionResult.stdout ?? '')) : null;
+	if (!version || compareVersions(version, MIN_AGY_SKILLS_VERSION) < 0) {
+		logger.info(
+			`Skipping the Antigravity skill probe: agy ${version ?? 'version unknown'} does not answer /skills without a turn (needs ${MIN_AGY_SKILLS_VERSION})`,
+			LOG_CONTEXT,
+			{ exitCode: versionResult.exitCode }
+		);
+		return null;
+	}
+	const result = await run(PROBE_ARGS, PROBE_TIMEOUT_MS);
+	// A forced TTY over SSH can paint escape sequences around the JSON.
+	const skills = parseAntigravitySkillList(stripAnsi(result.stdout ?? ''));
 	if (!skills) {
 		logger.warn('Antigravity skill probe gave no skill list', LOG_CONTEXT, {
 			exitCode: result.exitCode,
@@ -115,9 +155,7 @@ export async function probeAntigravitySkills(
 	commandPath: string,
 	cwd: string
 ): Promise<AntigravitySkillCommand[] | null> {
-	return readProbe(
-		await execFileNoThrow(commandPath, PROBE_ARGS, cwd, { timeout: PROBE_TIMEOUT_MS })
-	);
+	return runProbe((args, timeout) => execFileNoThrow(commandPath, args, cwd, { timeout }));
 }
 
 /**
@@ -131,15 +169,15 @@ export async function probeAntigravitySkillsRemote(
 ): Promise<AntigravitySkillCommand[] | null> {
 	// The remote's own environment, as the agent's turns get it there.
 	const target = agentEnvOverRemote(sshRemote);
-	const sshCommand = await buildSshCommand(target.config, {
-		command: binary,
-		args: PROBE_ARGS,
-		cwd,
-		env: target.env,
+	return runProbe(async (args, timeout) => {
+		const sshCommand = await buildSshCommand(target.config, {
+			command: binary,
+			args,
+			cwd,
+			env: target.env,
+		});
+		return execSshCommand(sshRemote, sshCommand, { timeout });
 	});
-	const result = await execSshCommand(sshRemote, sshCommand, { timeout: PROBE_TIMEOUT_MS });
-	// A forced TTY can paint escape sequences around the JSON.
-	return readProbe({ ...result, stdout: stripAnsi(result.stdout ?? '') });
 }
 
 const cache = createTtlPromiseCache<AntigravitySkillCommand[] | null>(

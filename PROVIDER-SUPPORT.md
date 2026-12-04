@@ -1597,7 +1597,8 @@ mirror: the mirror copies one file, and a WAL store's newest steps can still sit
 - **Slash commands are skills only.** `agy -p /skills --output-format json` is answered by
   the CLI itself (no model turn, no conversation left behind) and lists every skill agy would
   load in the folder: built-in, `~/.gemini/config/skills`, plugins and `.agents/skills`
-  (`disable-slash-command` skills are already left out). `src/main/agents/antigravity-skills.ts`
+  (`disable-slash-command` skills are already left out). It runs only on agy 1.1.11 or newer
+  (read from `agy --version`): an older agy sends `/skills` to the model as a prompt. `src/main/agents/antigravity-skills.ts`
   runs it, locally or over SSH, cached per folder for 5 minutes; the list is asked for
   again (and replaced whole) whenever the agent is selected, so an added skill shows up. agy expands `/<skill> args` itself only when
   the message starts with it, and a tab's first turn starts with Maestro's embedded system
