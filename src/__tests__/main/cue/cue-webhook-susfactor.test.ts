@@ -23,6 +23,7 @@ vi.mock('../../../main/cue/cue-db', () => ({
 	getSusFactorBlock: (...a: unknown[]) => getSusFactorBlock(...a),
 	recordSusFactorBlock: (...a: unknown[]) => recordSusFactorBlock(...a),
 	markSusFactorNotified: (...a: unknown[]) => markSusFactorNotified(...a),
+	isCueDbReady: () => false,
 }));
 
 import {

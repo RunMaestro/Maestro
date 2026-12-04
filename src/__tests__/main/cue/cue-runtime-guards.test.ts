@@ -546,20 +546,28 @@ describe('CB-03-02: File watcher self-edit loop guard, default ignores & realpat
 			// 3. Symlink pointing outside projectRoot -> dropped by realpath containment
 			const outsideFile = path.join(outsideDir, 'secret.md');
 			fs.writeFileSync(outsideFile, 'outside secret');
-			fs.symlinkSync(outsideFile, path.join(tmpDir, 'escape.md'));
+			let symlinkCreated = false;
+			if (process.platform !== 'win32') {
+				fs.symlinkSync(outsideFile, path.join(tmpDir, 'escape.md'));
+				symlinkCreated = true;
+			}
 
 			await new Promise((r) => setTimeout(r, 450));
 			expect(received).toEqual([]);
 
 			// 4. Lift suppression: normal inside file fires; outside symlink still dropped
 			suppressed = false;
-			fs.writeFileSync(path.join(tmpDir, 'escape.md'), 'outside secret updated');
+			if (symlinkCreated) {
+				fs.writeFileSync(path.join(tmpDir, 'escape.md'), 'outside secret updated');
+			}
 			fs.writeFileSync(path.join(tmpDir, 'allowed.md'), 'user edit');
 
 			await vi.waitFor(() => expect(received.some((p) => p.endsWith('allowed.md'))).toBe(true), {
 				timeout: 3000,
 			});
-			expect(received.some((p) => p.endsWith('escape.md'))).toBe(false);
+			if (symlinkCreated) {
+				expect(received.some((p) => p.endsWith('escape.md'))).toBe(false);
+			}
 			expect(received.some((p) => p.includes('.git') || p.includes('.maestro'))).toBe(false);
 		} finally {
 			stop();

@@ -15,6 +15,7 @@ import * as path from 'node:path';
 import type { Command } from 'commander';
 import {
 	CUE_WAIVER_SCOPES,
+	CuePolicyError,
 	type CueActorSurface,
 	type CuePolicyBlockedCliPayload,
 	type CuePolicyErrorCode,
@@ -25,22 +26,15 @@ import {
 } from '../../shared/cue/policy-contracts';
 import { isCliServerRunning } from '../../shared/cli-server-discovery';
 import { resolveUserDataDir } from '../../shared/userDataDir';
-import {
-	createCuePolicyServiceForDataDir,
-	createSettingsFilePresetStore,
-	getExplicitCueEscalationGateAdapter,
-	getCueSusFactorAdapter,
-	type CueEscalationGateAdapter,
-	type CueSusFactorAdapter,
+import type {
+	CueEscalationGateAdapter,
+	CueSusFactorAdapter,
 } from '../../main/cue/policy/cue-policy-runtime';
-import { CueEscalationGate } from '../../main/cue/policy/cue-escalation-gate';
-import { getCueDbHandle } from '../../main/cue/cue-db';
-import { CuePolicyError } from '../../main/cue/policy/cue-policy-receipt-ledger';
 import type { CuePolicyReceiptBackend } from '../../main/cue/policy/cue-policy-receipt-store';
-import {
+import type {
 	CuePolicyService,
-	type CueEvaluateConfigInput,
-	type CueGrantWaiverRequest,
+	CueEvaluateConfigInput,
+	CueGrantWaiverRequest,
 } from '../../main/cue/policy/cue-policy-service';
 import { ExitCode, PolicyBlockedError, isPolicyBlockedError } from '../exit-codes';
 import { applyDataDirOption, requireDataDirOrExit } from './data-dir-option';
@@ -346,6 +340,19 @@ export async function withOfflineCuePolicyService<T>(
 	const policyKeyFilePath = options.policyKeyFile
 		? resolveCliPath(options.policyKeyFile)
 		: undefined;
+	const [
+		{
+			createCuePolicyServiceForDataDir,
+			getExplicitCueEscalationGateAdapter,
+			getCueSusFactorAdapter,
+		},
+		{ CueEscalationGate },
+		{ getCueDbHandle },
+	] = await Promise.all([
+		import('../../main/cue/policy/cue-policy-runtime'),
+		import('../../main/cue/policy/cue-escalation-gate'),
+		import('../../main/cue/cue-db'),
+	]);
 	const runtime = await createCuePolicyServiceForDataDir({
 		dataDir,
 		policyKeyFilePath,
@@ -482,6 +489,10 @@ export async function evaluateConfigReadOnlyInMemory(
 	input: CueEvaluateConfigInput,
 	dataDir?: string
 ): Promise<CuePolicyEvaluation> {
+	const [{ createSettingsFilePresetStore }, { CuePolicyService }] = await Promise.all([
+		import('../../main/cue/policy/cue-policy-runtime'),
+		import('../../main/cue/policy/cue-policy-service'),
+	]);
 	const presetStore = dataDir ? createSettingsFilePresetStore(dataDir) : undefined;
 	const service = new CuePolicyService({
 		receipts: READONLY_EMPTY_RECEIPT_BACKEND,

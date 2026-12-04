@@ -522,12 +522,17 @@ async function deliverTo(
 	};
 	try {
 		const pending = reg.onDelivery(delivery, accepted);
-		if (pending) {
+		const isPromiseLike =
+			pending !== null &&
+			pending !== undefined &&
+			typeof (pending as PromiseLike<void>).then === 'function';
+		if (isPromiseLike) {
+			const pendingPromise = Promise.resolve(pending);
 			const budgetMs = reg.syncScoreBudgetMs ?? WEBHOOK_SYNC_SCORE_BUDGET_MS;
 			if (isCueDbReady() && Number.isFinite(budgetMs) && budgetMs >= 0) {
 				let timer: ReturnType<typeof setTimeout> | null = null;
 				const raceResult = await Promise.race([
-					pending.then(
+					pendingPromise.then(
 						() => ({ kind: 'settled' as const }),
 						(err) => ({ kind: 'rejected' as const, err })
 					),
@@ -559,7 +564,7 @@ async function deliverTo(
 						`[CUE] webhook delivery ${delivery.deliveryId} to "/cue/${path}" exceeded ${budgetMs}ms sync scoring budget - persisted in cue_webhook_pending_scores before 202 Accepted`
 					);
 					trackBackgroundScore(
-						pending,
+						pendingPromise,
 						reg,
 						path,
 						delivery.deliveryId,
@@ -569,7 +574,7 @@ async function deliverTo(
 					return 'accepted';
 				}
 			} else {
-				await pending;
+				await pendingPromise;
 			}
 		}
 		accepted();

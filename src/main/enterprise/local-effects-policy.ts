@@ -11,7 +11,7 @@
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { CuePolicyError } from '../cue/policy/cue-policy-receipt-ledger';
+import { CuePolicyError } from '../../shared/cue/policy-contracts';
 
 export type BrowserEffectActor =
 	| { actor: 'desktop' }

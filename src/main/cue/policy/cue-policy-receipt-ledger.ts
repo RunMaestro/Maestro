@@ -15,15 +15,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { canonicalJson } from '../../../shared/canonicalJson';
-import type {
-	CueActorSurface,
-	CuePolicyAuditEvent,
-	CuePolicyAuditEventKind,
-	CuePolicyChokePoint,
-	CuePolicyErrorCode,
-	CuePolicyTier,
-	CueReceiptAnchorKind,
-	CueWaiverRecord,
+import {
+	CuePolicyError,
+	type CueActorSurface,
+	type CuePolicyAuditEvent,
+	type CuePolicyAuditEventKind,
+	type CuePolicyChokePoint,
+	type CuePolicyTier,
+	type CueReceiptAnchorKind,
+	type CueWaiverRecord,
 } from '../../../shared/cue/policy-contracts';
 import type { Anchor, AnchorStore } from '../../utils/keyring-anchor';
 import { installCueReceiptReaderFloor } from '../cue-receipt-schema';
@@ -42,18 +42,7 @@ const DEFAULT_LOCAL_KEY_FILENAME = 'cue-policy-anchor.key';
 
 const VALID_ANCHOR_KINDS = new Set<CueReceiptAnchorKind>(['keyring', 'managed-host', 'local-file']);
 
-/** Structured policy error carrying a canonical `CuePolicyErrorCode`. */
-export class CuePolicyError extends Error {
-	readonly code: CuePolicyErrorCode;
-	readonly details?: Record<string, unknown>;
-
-	constructor(code: CuePolicyErrorCode, message: string, details?: Record<string, unknown>) {
-		super(message);
-		this.name = 'CuePolicyError';
-		this.code = code;
-		this.details = details;
-	}
-}
+export { CuePolicyError };
 
 export interface CuePolicyReceiptLedgerLimits {
 	/** Total authenticated entries allowed across waivers, audit events, and metadata. */

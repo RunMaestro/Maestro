@@ -502,3 +502,16 @@ export function canonicalContentHashPayload(text: string, maxChars: number): str
 	const boundedMax = Number.isFinite(maxChars) && maxChars > 0 ? Math.floor(maxChars) : 0;
 	return text.slice(0, boundedMax);
 }
+
+/** Structured policy error carrying a canonical `CuePolicyErrorCode`. */
+export class CuePolicyError extends Error {
+	readonly code: CuePolicyErrorCode;
+	readonly details?: Record<string, unknown>;
+
+	constructor(code: CuePolicyErrorCode, message: string, details?: Record<string, unknown>) {
+		super(message);
+		this.name = 'CuePolicyError';
+		this.code = code;
+		this.details = details;
+	}
+}
