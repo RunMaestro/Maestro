@@ -364,6 +364,8 @@ The mastery figure counts only shortcuts that have a key bound to them. An actio
 
 One row for each Claude account (`CLAUDE_CONFIG_DIR`), with a bar for each quota window: **Session window** (when Claude reports one), **Week (all models)**, and the weekly window for the model tier that Claude meters separately (for example, **Week (Opus)**). Each bar shows when the window resets. Accounts that log in to the same Anthropic account share one quota, and a chip says so.
 
+Maestro reads these numbers from Anthropic with the sign-in that Claude Code stored for the account, which takes less than a second. When it cannot (the account uses an API key or an environment token, or its sign-in has expired), it starts Claude Code in the background and reads its `/usage` screen instead. Maestro never renews a sign-in itself: that would sign Claude Code out of the account.
+
 ### OpenAI Usage
 
 One row for each Codex account (`CODEX_HOME`), with its plan badge, its email, and a bar for each quota window: **Session (5h)**, **Weekly**, and any per-model limits that the account reports. Each bar shows when the window resets.
@@ -394,6 +396,8 @@ A reset credit opens again only the windows that are used now. If you redeem one
 </Warning>
 
 An account with no credits shows no block.
+
+Anthropic also gives some Claude plans **limit resets** (for example, one full reset a month). When Anthropic reports them for an account, the Anthropic Usage tab shows the same **Usage resets** block: each reset with what it clears (the session limit, the weekly limit, or all limits), when it lapses, and a **Reset now** button. A reset that Anthropic accepts only while the account is at a limit has its button turned off until then, and its tooltip says why. The same rules apply: Maestro asks first, warns when the reset would clear nothing, and reads your usage again after the reset.
 
 #### Automatic resets
 

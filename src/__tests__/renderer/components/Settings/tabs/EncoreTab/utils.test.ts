@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
 	canonicalizeRegistryUrl,
+	commandLaneInputText,
 	mergeCueSettings,
+	parseCommandLaneInput,
 	parseMaxConcurrentInput,
 	parseQueueSizeInput,
 	parseTimeoutMinutesInput,
@@ -61,6 +63,21 @@ describe('EncoreTab utils', () => {
 			expect(parseMaxConcurrentInput('99')).toBe(10);
 			expect(parseMaxConcurrentInput('-5')).toBe(1);
 			expect(parseMaxConcurrentInput('abc')).toBe(1);
+		});
+
+		it('maps the command lane field: empty is an explicit off (0), numbers clamp to 0-10', () => {
+			expect(parseCommandLaneInput('')).toBe(0);
+			expect(parseCommandLaneInput('  ')).toBe(0);
+			expect(parseCommandLaneInput('4')).toBe(4);
+			expect(parseCommandLaneInput('99')).toBe(10);
+			expect(parseCommandLaneInput('-3')).toBe(0);
+			expect(parseCommandLaneInput('abc')).toBeNull();
+		});
+
+		it('shows the command lane as empty when it is off', () => {
+			expect(commandLaneInputText({})).toBe('');
+			expect(commandLaneInputText({ max_concurrent_commands: 0 })).toBe('');
+			expect(commandLaneInputText({ max_concurrent_commands: 6 })).toBe('6');
 		});
 
 		it('normalizes queue size inputs while allowing invalid typing to be ignored', () => {

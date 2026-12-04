@@ -49,12 +49,15 @@ export interface CueSettingsState {
 	cueSettingsLoaded: boolean;
 	cueSettingsSaveState: CueSettingsSaveState;
 	cueQueueSizeStr: string;
+	cueCommandLaneStr: string;
 	updateCueSettings: (patch: Partial<CueSettings>) => void;
 	handleTimeoutMinutesChange: (value: string) => void;
 	handleTimeoutOnFailChange: (value: CueSettings['timeout_on_fail']) => void;
 	handleMaxConcurrentChange: (value: string) => void;
 	handleQueueSizeChange: (value: string) => void;
 	handleQueueSizeBlur: () => void;
+	handleCommandLaneChange: (value: string) => void;
+	handleCommandLaneBlur: () => void;
 }
 
 export interface DirectorNotesTile {

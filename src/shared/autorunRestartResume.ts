@@ -14,6 +14,11 @@
  * A goal run has no on-disk cursor at all, so it resumes as a new goal loop
  * with the iterations it already spent taken off its budget.
  *
+ * Both kinds carry the active time already spent and the Usage Dashboard row
+ * they were recording into, so the resumed run is the SAME run to the clock,
+ * the longest-run record and the dashboard: the time the app was down is not
+ * counted, and nothing before the quit is lost.
+ *
  * The entry is written by the renderer that owns the run and read once by the
  * next launch. The run's config is opaque here (it is the renderer's
  * `BatchRunConfig`); main stores it as JSON and never looks inside.
@@ -34,6 +39,17 @@ export interface AutoRunResumePoint {
 	workingCopyPath?: string;
 }
 
+/**
+ * What a resumed run inherits from the launch it continues, so the quit leaves
+ * no seam in its totals. Set on the resumed launch's config only.
+ */
+export interface AutoRunCarryOver {
+	/** Active elapsed ms (pauses and sleep already out) spent before the quit. */
+	elapsedMs: number;
+	/** Usage Dashboard row the run was recording into, continued instead of a new one. */
+	statsAutoRunId?: string;
+}
+
 /** Why the app quit with the run going. Decides how long the entry is kept. */
 export type AutoRunRestartReason = 'update' | 'quit';
 
@@ -51,6 +67,10 @@ export interface AutoRunRestartEntry<TConfig = unknown> {
 	resumeFrom: AutoRunResumePoint;
 	/** Goal iterations already finished, for goal runs only. */
 	goalIterationsCompleted?: number;
+	/** Active elapsed ms at the quit. Absent in entries written before it was saved. */
+	elapsedMs?: number;
+	/** Usage Dashboard row of the run, when stats collection gave it one. */
+	statsAutoRunId?: string;
 	/** Why the app quit. Absent in entries written before quits were saved. */
 	reason?: AutoRunRestartReason;
 	/** Epoch ms the entry was written. */
@@ -109,6 +129,24 @@ function isNonNegativeInteger(value: unknown): value is number {
 	return typeof value === 'number' && Number.isInteger(value) && value >= 0;
 }
 
+function isNonNegativeFinite(value: unknown): value is number {
+	return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
+/**
+ * What the resumed launch inherits from a saved entry, or undefined when the
+ * entry carries nothing (one written before these fields existed).
+ */
+export function carryOverFromEntry(
+	entry: Pick<AutoRunRestartEntry, 'elapsedMs' | 'statsAutoRunId'>
+): AutoRunCarryOver | undefined {
+	if (entry.elapsedMs === undefined && entry.statsAutoRunId === undefined) return undefined;
+	return {
+		elapsedMs: entry.elapsedMs ?? 0,
+		...(entry.statsAutoRunId && { statsAutoRunId: entry.statsAutoRunId }),
+	};
+}
+
 /**
  * Validate entries read back from disk. Anything malformed is dropped rather
  * than thrown on: a bad file must not stop the app from launching, and an
@@ -148,6 +186,9 @@ export function parseRestartEntries(raw: unknown): AutoRunRestartEntry[] {
 			...(isNonNegativeInteger(candidate.goalIterationsCompleted) && {
 				goalIterationsCompleted: candidate.goalIterationsCompleted,
 			}),
+			...(isNonNegativeFinite(candidate.elapsedMs) && { elapsedMs: candidate.elapsedMs }),
+			...(typeof candidate.statsAutoRunId === 'string' &&
+				candidate.statsAutoRunId !== '' && { statsAutoRunId: candidate.statsAutoRunId }),
 			...((candidate.reason === 'update' || candidate.reason === 'quit') && {
 				reason: candidate.reason,
 			}),

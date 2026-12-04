@@ -240,6 +240,45 @@ describe('EncoreTab hooks', () => {
 				max_concurrent: 3,
 			});
 			expect(result.current.cueQueueSizeStr).toBe(String(DEFAULT_CUE_SETTINGS.queue_size));
+			expect(result.current.cueCommandLaneStr).toBe('');
+		});
+
+		it('shows a loaded command lane and saves an emptied field as an explicit 0', async () => {
+			vi.mocked(cueService.getSettings).mockResolvedValue({
+				...DEFAULT_CUE_SETTINGS,
+				max_concurrent_commands: 6,
+			});
+			const { result } = renderHook(() =>
+				useCueSettingsState({ isOpen: true, maestroCueEnabled: true })
+			);
+			await flushPromises();
+			expect(result.current.cueCommandLaneStr).toBe('6');
+
+			act(() => {
+				result.current.handleCommandLaneChange('');
+			});
+			expect(result.current.cueCommandLaneStr).toBe('');
+			expect(result.current.cueSettings.max_concurrent_commands).toBe(0);
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(400);
+			});
+			expect(cueService.saveSettings).toHaveBeenLastCalledWith(
+				expect.objectContaining({ max_concurrent_commands: 0 })
+			);
+
+			act(() => {
+				result.current.handleCommandLaneChange('abc');
+			});
+			expect(result.current.cueSettings.max_concurrent_commands).toBe(0);
+			act(() => {
+				result.current.handleCommandLaneBlur();
+			});
+			expect(result.current.cueCommandLaneStr).toBe('');
+
+			act(() => {
+				result.current.handleCommandLaneChange('3');
+			});
+			expect(result.current.cueSettings.max_concurrent_commands).toBe(3);
 		});
 
 		it('skips Cue setting load while hidden or disabled', () => {

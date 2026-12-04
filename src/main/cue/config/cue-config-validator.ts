@@ -5,6 +5,7 @@ import {
 	CUE_GITHUB_LABEL_TARGETS,
 	CUE_GITHUB_STATES,
 	CUE_SCHEDULE_DAYS,
+	MAX_CUE_CONCURRENT_COMMANDS,
 	MAX_CUE_FAILURE_ALERT_THRESHOLD,
 	type CueGitHubLabelTarget,
 	type CueGitHubState,
@@ -890,6 +891,18 @@ export function validateSettings(rawSettings: unknown): string[] {
 			settings.max_concurrent > 10
 		) {
 			errors.push('"settings.max_concurrent" must be a positive integer between 1 and 10');
+		}
+	}
+	if (settings.max_concurrent_commands !== undefined) {
+		if (
+			typeof settings.max_concurrent_commands !== 'number' ||
+			!Number.isInteger(settings.max_concurrent_commands) ||
+			settings.max_concurrent_commands < 0 ||
+			settings.max_concurrent_commands > MAX_CUE_CONCURRENT_COMMANDS
+		) {
+			errors.push(
+				`"settings.max_concurrent_commands" must be an integer between 0 and ${MAX_CUE_CONCURRENT_COMMANDS} (0 or unset shares the max_concurrent slots)`
+			);
 		}
 	}
 	if (settings.queue_size !== undefined) {

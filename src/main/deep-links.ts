@@ -128,14 +128,19 @@ function processDeepLink(url: string, getMainWindow: () => BrowserWindow | null)
  * MUST be called synchronously before app.whenReady() because
  * requestSingleInstanceLock() only works before the app is ready.
  *
+ * @param options - Require a single writer for profile-local diagnostics in development
  * @returns false if another instance is already running (caller should app.quit())
  */
-export function setupDeepLinkHandling(getMainWindow: () => BrowserWindow | null): boolean {
+export function setupDeepLinkHandling(
+	getMainWindow: () => BrowserWindow | null,
+	{ requireSingleInstance = false } = {}
+): boolean {
 	// Register as handler for maestro:// URLs
 	// In dev mode, skip registration to avoid clobbering the production app's registration
 	const isDev = !app.isPackaged;
 	const shouldUseSingleInstanceLock =
 		!isDev ||
+		requireSingleInstance ||
 		process.env.REGISTER_DEEP_LINKS_IN_DEV === '1' ||
 		process.env.ENFORCE_SINGLE_INSTANCE_IN_DEV === '1';
 

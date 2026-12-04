@@ -27,8 +27,12 @@ export {
 	getDispatchCallbackRegistry,
 	disposeDispatchCallbacks,
 	buildAutoRunDelegationEvent,
+	selectDispatchTargetOutput,
 } from './dispatch-callback-service';
-export type { DispatchCallbackServiceDeps } from './dispatch-callback-service';
+export type {
+	DispatchCallbackServiceDeps,
+	DispatchTargetOutputScope,
+} from './dispatch-callback-service';
 export type {
 	DispatchCallbackEntry,
 	DispatchCallbackFire,
