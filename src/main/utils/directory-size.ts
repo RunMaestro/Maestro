@@ -4,7 +4,7 @@
  * is remembered so the footer never waits on a large directory twice.
  *
  * A walk costs whatever the directory holds: milliseconds for a repo, minutes
- * for the root of a large volume. Three rules keep that from reaching the user:
+ * for the root of a large volume. Four rules keep that from reaching the user:
  *
  * - A walk still running is joined, never started again.
  * - A directory is walked again no sooner than ten times its last walk's
@@ -12,6 +12,8 @@
  * - A directory that was slow last time answers with its last totals at once
  *   and refreshes in the background. Those totals are saved to disk, so the
  *   footer is immediate after a restart too.
+ * - At most {@link DIRECTORY_SIZE_MAX_CONCURRENT_WALKS} walks run at once;
+ *   the rest queue.
  */
 
 import path from 'path';
@@ -21,6 +23,7 @@ import { Worker } from 'worker_threads';
 import { atomicWriteJson } from './atomic-json-store';
 import { getAppUserDataDir } from './app-user-data';
 import { captureException } from './sentry';
+import { ConcurrencyLimiter } from './concurrency';
 import type { DirectorySizeLimits, DirectorySizeResult } from './directory-size-walk';
 
 /**
@@ -44,6 +47,14 @@ const DIRECTORY_SIZE_REWALK_FACTOR = 10;
  * footer on a later request. Faster directories wait for the walk.
  */
 const DIRECTORY_SIZE_SLOW_WALK_MS = 3_000;
+
+/**
+ * Most walks running at once across every directory. Each walk is a worker
+ * thread that can read a whole volume for minutes, so several agents on large
+ * folders would otherwise compete for the same disk. Later walks queue; a
+ * queued walk is still joined by every request for its directory.
+ */
+export const DIRECTORY_SIZE_MAX_CONCURRENT_WALKS = 2;
 
 /** Most slow directories kept in the cache file. */
 const DIRECTORY_SIZE_PERSISTED_ENTRIES = 64;
@@ -144,6 +155,7 @@ export function createDirectorySizeReader(
 	const { limits } = options;
 	const walk = options.walk ?? walkOnWorkerThread;
 	const entries = new Map<string, CacheEntry>();
+	const walkSlots = new ConcurrencyLimiter(DIRECTORY_SIZE_MAX_CONCURRENT_WALKS);
 	const cacheFile = () =>
 		options.cacheFile ?? path.join(getAppUserDataDir(), 'directory-size-cache.json');
 
@@ -201,8 +213,13 @@ export function createDirectorySizeReader(
 		dirPath: string,
 		ignorePatterns: string[]
 	): Promise<DirectorySizeResult> => {
-		const startedAt = Date.now();
-		const running = walk(dirPath, ignorePatterns, limits);
+		// Timed from when the walk gets a slot, so time spent queued does not
+		// make a fast directory look slow.
+		let startedAt = Date.now();
+		const running = walkSlots.run(() => {
+			startedAt = Date.now();
+			return walk(dirPath, ignorePatterns, limits);
+		});
 		entry.running = running;
 		running.then(
 			(result) => {

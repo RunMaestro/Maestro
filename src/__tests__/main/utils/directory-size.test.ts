@@ -43,7 +43,10 @@ vi.mock('worker_threads', async () => {
 	return { Worker };
 });
 
-import { createDirectorySizeReader } from '../../../main/utils/directory-size';
+import {
+	createDirectorySizeReader,
+	DIRECTORY_SIZE_MAX_CONCURRENT_WALKS,
+} from '../../../main/utils/directory-size';
 import type {
 	DirectorySizeLimits,
 	DirectorySizeResult,
@@ -131,14 +134,40 @@ describe('createDirectorySizeReader', () => {
 		const one = read('/one', ['x']);
 		const two = read('/two', ['x']);
 		const twoOtherPatterns = read('/two', ['y']);
-		await started(3);
+		await started(2);
 		walks.find((w) => w.dirPath === '/one')!.finish(totals(1), 5);
 		walks.find((w) => w.dirPath === '/two' && w.ignorePatterns[0] === 'x')!.finish(totals(2), 5);
+		await started(3);
 		walks.find((w) => w.dirPath === '/two' && w.ignorePatterns[0] === 'y')!.finish(totals(3), 5);
 
 		expect((await one).fileCount).toBe(1);
 		expect((await two).fileCount).toBe(2);
 		expect((await twoOtherPatterns).fileCount).toBe(3);
+	});
+
+	// Several agents on large volumes must not read the same disk all at once.
+	it('runs at most DIRECTORY_SIZE_MAX_CONCURRENT_WALKS walks, and times a queued walk from its start', async () => {
+		const { read, walk, walks, started } = readerWithControlledWalks();
+
+		const answers = ['/v1', '/v2', '/v3'].map((dir) => read(dir, []));
+		await started(DIRECTORY_SIZE_MAX_CONCURRENT_WALKS);
+		await new Promise((resolve) => setTimeout(resolve, 10));
+		expect(walk).toHaveBeenCalledTimes(DIRECTORY_SIZE_MAX_CONCURRENT_WALKS);
+
+		// The queued walk waits ten seconds for a slot, then runs in 50ms.
+		walks[0].finish(totals(1), 10_000);
+		await started(3);
+		walks[2].finish(totals(3), 50);
+		walks[1].finish(totals(2), 5);
+		expect((await Promise.all(answers)).map((r) => r.fileCount)).toEqual([1, 2, 3]);
+
+		// Quick, so it is walked again after the short reuse window rather than
+		// answered from stale totals as a slow directory would be.
+		now += 2_000;
+		const again = read('/v3', []);
+		await started(4);
+		walks[3].finish(totals(4), 5);
+		expect(await again).toEqual(totals(4));
 	});
 
 	// A walk of a huge directory runs for minutes. Every refresh in that time
