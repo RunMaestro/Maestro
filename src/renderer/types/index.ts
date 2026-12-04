@@ -628,6 +628,11 @@ export interface BatchRunConfig {
 	// document and loop pass instead of the top. Never set by a launch modal.
 	// See src/shared/autorunRestartResume.ts.
 	resumeFrom?: import('../../shared/autorunRestartResume').AutoRunResumePoint;
+	// Set only on a launch that continues a run the app quit in the middle of,
+	// document or goal: the active time already spent and the Usage Dashboard
+	// row to keep recording into, so the quit leaves no seam in the run's clock
+	// or its longest-run record. Never set by a launch modal.
+	carryOver?: import('../../shared/autorunRestartResume').AutoRunCarryOver;
 }
 
 // Import BatchProcessingState for state machine integration

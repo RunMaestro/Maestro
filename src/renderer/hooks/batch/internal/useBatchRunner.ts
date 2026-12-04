@@ -43,6 +43,7 @@ import { claimFlushState, type AutoRunFlushStateRefs } from './batchFlushState';
 import { beginSleepAwareSpan } from '../../../services/systemSleep';
 import {
 	noteAutoRunWorkingCopy,
+	noteAutoRunStatsId,
 	trackAutoRunLaunch,
 	untrackAutoRunLaunch,
 } from '../../../services/autoRunRestartResume';
@@ -279,6 +280,11 @@ export function useBatchRunner({
 
 			// Track batch start time for completion notification
 			const batchStartTime = Date.now();
+			// A run resumed after an app quit continues its clock: the active time it
+			// already spent is the tracker's starting point, and the run reads as
+			// having started that long ago. The downtime itself is never counted.
+			const carriedElapsedMs = Math.max(0, config.carryOver?.elapsedMs ?? 0);
+			const runStartTime = batchStartTime - carriedElapsedMs;
 			const sshRemoteId =
 				session.sshRemoteId || session.sessionSshRemoteConfig?.remoteId || undefined;
 			let effectiveCwd = session.cwd;
@@ -294,7 +300,7 @@ export function useBatchRunner({
 
 			try {
 				// Initialize visibility-based time tracking for this session using the extracted hook
-				timeTracking.startTracking(sessionId);
+				timeTracking.startTracking(sessionId, carriedElapsedMs);
 
 				// Reset stop flag for this session
 				stopRequestedRefs.current[sessionId] = false;
@@ -441,10 +447,10 @@ export function useBatchRunner({
 						// Resolved once, here, so the run keeps the auto-resume terms it was
 						// launched under even if the user edits the defaults mid-run.
 						autoResumePolicy: resolveAutoResumePolicy(config),
-						startTime: batchStartTime,
+						startTime: runStartTime,
 						// Time tracking
 						cumulativeTaskTimeMs: 0, // Sum of actual task durations (most accurate)
-						accumulatedElapsedMs: 0, // Visibility-based time (excludes sleep/suspend)
+						accumulatedElapsedMs: carriedElapsedMs, // Active time (excludes sleep/suspend)
 						lastActiveTimestamp: batchStartTime,
 					},
 				});
@@ -477,8 +483,8 @@ export function useBatchRunner({
 					originalContent: '',
 					customPrompt: prompt !== '' ? prompt : undefined,
 					sessionIds: [],
-					startTime: batchStartTime,
-					accumulatedElapsedMs: 0,
+					startTime: runStartTime,
+					accumulatedElapsedMs: carriedElapsedMs,
 					lastActiveTimestamp: batchStartTime,
 				});
 				startPublished = true;
@@ -587,10 +593,12 @@ export function useBatchRunner({
 				// STATUS.json watching is optional - don't fail the batch.
 			}
 
-			// Start stats tracking for this Auto Run session
-			let statsAutoRunId: string | null = null;
+			// Start stats tracking for this Auto Run session. A run resumed after an
+			// app quit keeps recording into the row it started before the quit, so
+			// the Usage Dashboard shows one run, not an unfinished one plus a new one.
+			let statsAutoRunId: string | null = config.carryOver?.statsAutoRunId ?? null;
 			try {
-				statsAutoRunId = await window.maestro.stats.startAutoRun({
+				statsAutoRunId ??= await window.maestro.stats.startAutoRun({
 					sessionId: sessionId,
 					agentType: session.toolType,
 					documentPath: documents.map((d) => d.filename).join(', '),
@@ -602,6 +610,7 @@ export function useBatchRunner({
 				// Don't fail the batch if stats tracking fails
 				logger.warn('[BatchProcessor] Failed to start stats tracking:', undefined, statsError);
 			}
+			noteAutoRunStatsId(sessionId, statsAutoRunId);
 
 			// Collect Claude session IDs and track completion
 			const agentSessionIds: string[] = [];
