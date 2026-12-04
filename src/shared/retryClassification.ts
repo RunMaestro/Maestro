@@ -286,6 +286,37 @@ function classifiableTexts(error: ClassifiableError): string[] {
 }
 
 /**
+ * maestro-p failure codes that mean Claude Code never started the turn on the
+ * machine that ran it: it did not reach its input prompt (`ready_timeout`), or
+ * it took the prompt and never began (`first_byte_timeout`). Both are retried
+ * on the availability backoff (the parser types them `network_error`), but they
+ * are not a provider wall: nothing reached the provider, and another tab of the
+ * same agent can be working fine. A startup modal maestro-p cannot answer makes
+ * them repeat on every attempt, so the outage card names them for what they are.
+ */
+const LOCAL_STARTUP_FAILURE_CODES: ReadonlySet<string> = new Set([
+	'ready_timeout',
+	'first_byte_timeout',
+]);
+
+/**
+ * Whether this error is a local startup failure (see
+ * {@link LOCAL_STARTUP_FAILURE_CODES}). Read from the failed `result` envelope
+ * the parser keeps on `parsedJson`, never from prose, so a curated rewrite of
+ * the message cannot change the answer.
+ */
+export function isLocalStartupFailure(error: Pick<ClassifiableError, 'parsedJson'>): boolean {
+	const json = error.parsedJson;
+	if (!json || typeof json !== 'object' || Array.isArray(json)) return false;
+	const obj = json as Record<string, unknown>;
+	return (
+		obj.type === 'result' &&
+		typeof obj.error === 'string' &&
+		LOCAL_STARTUP_FAILURE_CODES.has(obj.error.trim())
+	);
+}
+
+/**
  * Decide which retry strategy (if any) applies to an error. Returns `null` when
  * the error should NOT be auto-retried (non-recoverable, needs human action, or
  * doesn't match a known transient pattern) - the caller then falls back to the
