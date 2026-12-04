@@ -279,6 +279,8 @@ const setupMaestroMocks = () => {
 		},
 		agents: {
 			discoverSlashCommands: vi.fn().mockResolvedValue([]),
+			// Provider-level env vars: none unless a test sets them.
+			getCustomEnvVars: vi.fn().mockResolvedValue(null),
 			get: vi.fn().mockResolvedValue({ id: 'claude-code', name: 'Claude Code' }),
 		},
 		stats: {
@@ -1352,6 +1354,66 @@ describe('useWizardHandlers', () => {
 
 			expect(discover).toHaveBeenCalledOnce();
 			expect(useSessionStore.getState().sessions[0].agentCommands).toEqual([]);
+		});
+
+		// The agent has no vars of its own, so discovery runs with the provider's.
+		it('drops a restored list once the provider-level vars change, even if every lookup fails', async () => {
+			const agents = (window as any).maestro.agents;
+			agents.getCustomEnvVars.mockResolvedValue({ GEMINI_CLI_HOME: '/account-a' });
+			const restored = [{ command: '/a-skill', description: 'Account A skill' }];
+			const session = createMockSession({
+				toolType: 'antigravity' as any,
+				agentCommands: restored,
+			});
+			const other = createMockSession({ id: 'session-2', toolType: 'terminal' as any });
+			useSessionStore.setState({ sessions: [session, other], activeSessionId: 'session-1' });
+			agents.discoverSlashCommands.mockResolvedValue(null);
+
+			renderHook(() => useWizardHandlers(createMockDeps()));
+			await act(async () => {});
+			expect(agents.getCustomEnvVars).toHaveBeenCalledWith('antigravity');
+			expect(useSessionStore.getState().sessions[0].agentCommands).toEqual(restored);
+
+			// The provider's vars change while another agent is selected; then come back.
+			agents.getCustomEnvVars.mockResolvedValue({ GEMINI_CLI_HOME: '/account-b' });
+			agents.discoverSlashCommands.mockClear();
+			await act(async () => useSessionStore.setState({ activeSessionId: 'session-2' }));
+			await act(async () => useSessionStore.setState({ activeSessionId: 'session-1' }));
+
+			expect(agents.discoverSlashCommands).toHaveBeenCalledOnce();
+			expect(useSessionStore.getState().sessions[0].agentCommands).toEqual([]);
+		});
+
+		it('waits for the provider-level vars before asking, and skips the read when the agent has its own', async () => {
+			const agents = (window as any).maestro.agents;
+			let finishRead!: (env: Record<string, string> | null) => void;
+			agents.getCustomEnvVars.mockReturnValue(new Promise((resolve) => (finishRead = resolve)));
+			const session = createMockSession({
+				toolType: 'antigravity' as any,
+				agentCommands: undefined,
+			});
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+			agents.discoverSlashCommands.mockResolvedValue([]);
+
+			renderHook(() => useWizardHandlers(createMockDeps()));
+			await act(async () => {});
+			expect(agents.discoverSlashCommands).not.toHaveBeenCalled();
+
+			await act(async () => finishRead({ GEMINI_CLI_HOME: '/account-a' }));
+			expect(agents.discoverSlashCommands).toHaveBeenCalledOnce();
+
+			agents.getCustomEnvVars.mockClear();
+			agents.discoverSlashCommands.mockClear();
+			await act(async () =>
+				useSessionStore.setState((state) => ({
+					sessions: state.sessions.map((s) => ({
+						...s,
+						customEnvVars: { GEMINI_CLI_HOME: '/own' },
+					})),
+				}))
+			);
+			expect(agents.getCustomEnvVars).not.toHaveBeenCalled();
+			expect(agents.discoverSlashCommands).toHaveBeenCalledOnce();
 		});
 
 		it('keeps its list when a lookup under the same vars fails', async () => {

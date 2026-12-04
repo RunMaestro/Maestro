@@ -403,6 +403,51 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 	// ========================================================================
 	// Slash command discovery effect
 	// ========================================================================
+	// The provider-level vars (set per provider, not per agent) that discovery
+	// runs with when the agent has none of its own: main uses
+	// `effectiveAgentCustomEnvVars(agentEnv, providerEnv)`, the agent's set or else
+	// the provider's. They can point the CLI at another account, so they are part
+	// of where a list was found. Read again on every selection; discovery waits for
+	// the read made for the current one (`read` matches `providerEnvReadRef`).
+	const providerEnvReadRef = useRef(0);
+	const [providerEnv, setProviderEnv] = useState<{
+		read: number;
+		env: Record<string, string>;
+	} | null>(null);
+	const providerEnvTool =
+		activeToolType && discoversWithAgentEnv(activeToolType) && activeCodexEnv === undefined
+			? activeToolType
+			: undefined;
+	useEffect(() => {
+		if (!providerEnvTool) return;
+		const read = ++providerEnvReadRef.current;
+		let cancelled = false;
+		const agents = window.maestro?.agents;
+		const pending =
+			typeof agents?.getCustomEnvVars === 'function'
+				? agents.getCustomEnvVars(providerEnvTool)
+				: Promise.resolve(null);
+		pending
+			.then((env) => {
+				if (!cancelled) setProviderEnv({ read, env: env ?? {} });
+			})
+			.catch((error) => {
+				if (cancelled) return;
+				if (!isExpectedBridgeError(error)) {
+					logger.warn(
+						'[SlashCommandDiscovery] Could not read provider env vars:',
+						undefined,
+						error
+					);
+				}
+				// Keyed as before, without them: discovery still runs.
+				setProviderEnv({ read, env: {} });
+			});
+		return () => {
+			cancelled = true;
+		};
+	}, [activeSessionId, providerEnvTool]);
+
 	// Keep reconnects on the current effect's cancellable discovery operation.
 	const discoverCommandsRef = useRef<(() => void) | null>(null);
 	useEventListener(WEB_BRIDGE_STATE_EVENT, () => discoverCommandsRef.current?.());
@@ -426,9 +471,15 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 		// agent that also drops commands an older build collected on this machine.
 		const replacesStored = refreshesStoredCommands(currentSession);
 		const sessionId = currentSession.id;
+		const usesProviderEnv =
+			discoversWithAgentEnv(currentSession.toolType) && currentSession.customEnvVars === undefined;
+		// Wait for this selection's read of the provider vars, or the list's origin
+		// would be taken under the wrong vars.
+		if (usesProviderEnv && providerEnv?.read !== providerEnvReadRef.current) return;
 		const foundOn = `${activeSshRemoteId ?? 'local'}\0${canonicalJson(
-			(discoversWithAgentEnv(currentSession.toolType) ? currentSession.customEnvVars : undefined) ??
-				{}
+			(discoversWithAgentEnv(currentSession.toolType)
+				? (currentSession.customEnvVars ?? providerEnv?.env)
+				: undefined) ?? {}
 		)}${
 			// Only a local probe gets the global shell vars; a remote keeps its own env.
 			activeSshRemoteId === undefined && discoveryShellEnv
@@ -613,6 +664,7 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 		activeAgentCommands,
 		activeCodexEnv,
 		discoveryShellEnv,
+		providerEnv,
 		activeSshRemoteId,
 		activeSshEnabled,
 		activeProjectRoot,
