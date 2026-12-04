@@ -148,7 +148,15 @@ export function collectTerminalScrollbackKeys(sessions: readonly Session[]): str
 			keys.push(getTerminalSessionId(session.id, tab.id));
 		}
 		for (const entry of session.snoozedTabs ?? []) {
-			if (entry.type === 'terminal') keys.push(getTerminalSessionId(session.id, entry.tab.id));
+			if (entry.type === 'terminal') {
+				keys.push(getTerminalSessionId(session.id, entry.tab.id));
+			} else if (entry.type === 'group') {
+				for (const member of entry.members) {
+					if (member.type === 'terminal') {
+						keys.push(getTerminalSessionId(session.id, member.tab.id));
+					}
+				}
+			}
 		}
 	}
 	return keys;

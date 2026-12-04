@@ -32,8 +32,11 @@ export function registerTerminalScrollbackHandlers(): void {
 
 	ipcMain.handle(
 		'terminalScrollback:prune',
-		withIpcErrorLogging({ context: LOG_CONTEXT, operation: 'prune' }, (keepKeys: string[]) =>
-			pruneTerminalScrollback(Array.isArray(keepKeys) ? keepKeys : [])
-		)
+		withIpcErrorLogging({ context: LOG_CONTEXT, operation: 'prune' }, (keepKeys: unknown) => {
+			// A malformed request must not reach the prune: an empty keep list
+			// would delete every snapshot on disk.
+			if (!Array.isArray(keepKeys)) throw new Error('terminalScrollback:prune expects an array');
+			return pruneTerminalScrollback(keepKeys);
+		})
 	);
 }

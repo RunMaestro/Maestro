@@ -356,6 +356,7 @@ Grep-verified 2026-11-05 (`npm run docs:verify` re-checks every path). This is t
 - **Lifetime counters that must never go down (`usageStats`, `autoRunStats`):** `mergeUsagePeaks()` in `src/shared/usagePeaks.ts`, `mergeAutoRunStats()` in `src/shared/autoRunStatsMerge.ts`, enforced in `settings:set`
 - **Whether this renderer owns an app-wide side effect:** `useIsLifecycleOwner()` in `src/renderer/contexts/WindowContext.tsx` (primary desktop window only; a web-desktop tab also reads as `isMainWindow`)
 - **Context and grouping on Sentry events:** `v8OomFingerprint()` in `src/shared/sentryGrouping.ts` (one issue per process for V8 OOM minidumps, `['v8-oom', <process>]`, plus tag `native.crash: v8-oom`).
+- **Terminal scrollback persistence:** `serializeScrollbackWithinCap()`, `scrollbackByteLength()`, `TERMINAL_SCROLLBACK_MAX_BYTES`, `isValidTerminalScrollbackKey()` in `src/shared/terminalScrollback.ts`; file store in `src/main/terminal-scrollback-store.ts`; keys from open and snoozed tabs via `collectTerminalScrollbackKeys()` in `src/renderer/utils/terminalTabHelpers.ts`.
 
 If your use case does NOT match an existing utility, prefer extending the canonical file over creating a new one. If you genuinely need something new, add the full entry to [CANONICAL-UTILITIES.md](docs/agent-guides/CANONICAL-UTILITIES.md) and a one-line index entry above so the next person can find it.
 

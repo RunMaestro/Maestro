@@ -481,6 +481,8 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 			},
 			clear() {
 				terminalRef.current?.clear();
+				// Without a save here, the pre-clear snapshot on disk would come back on restart.
+				scheduleScrollbackSave();
 			},
 			scrollToBottom() {
 				terminalRef.current?.scrollToBottom();
@@ -557,7 +559,7 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 				pushPtySizeRef.current();
 			},
 		}),
-		[writeToTerminal]
+		[writeToTerminal, scheduleScrollbackSave]
 	);
 
 	// Tell the PTY what the visible grid is. Cheap to call as often as you like: a
@@ -987,8 +989,10 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 			resizeObserver.disconnect();
 			if (resizeTimerRef.current) clearTimeout(resizeTimerRef.current);
 			if (selectionCopyTimerRef.current) clearTimeout(selectionCopyTimerRef.current);
-			if (scrollbackSaveTimerRef.current) clearTimeout(scrollbackSaveTimerRef.current);
-			scrollbackSaveTimerRef.current = null;
+			// Flush rather than drop a pending save: closing or snoozing the tab
+			// unmounts this terminal, and its output must reach disk before the
+			// xterm instance goes away.
+			if (scrollbackSaveTimerRef.current) saveScrollbackNow();
 			serializeAddonRef.current = null;
 			webglCtxLossDisposableRef.current?.dispose();
 			webglCtxLossDisposableRef.current = null;

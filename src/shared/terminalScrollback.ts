@@ -13,11 +13,16 @@
 export const TERMINAL_SCROLLBACK_MAX_ROWS = 5000;
 
 /**
- * Largest snapshot accepted, in UTF-16 code units (the renderer halves the row
- * count until it fits). Serialized output carries SGR color codes, so a
- * colorful buffer is far bigger than its plain text.
+ * Largest snapshot accepted, in UTF-8 bytes - the size of the file on disk (the
+ * renderer halves the row count until it fits). Serialized output carries SGR
+ * color codes, so a colorful buffer is far bigger than its plain text.
  */
-export const TERMINAL_SCROLLBACK_MAX_CHARS = 1024 * 1024;
+export const TERMINAL_SCROLLBACK_MAX_BYTES = 1024 * 1024;
+
+/** UTF-8 byte length of a string, the unit TERMINAL_SCROLLBACK_MAX_BYTES counts in. */
+export function scrollbackByteLength(text: string): number {
+	return new TextEncoder().encode(text).length;
+}
 
 /** Quiet period after output before a snapshot is written. */
 export const TERMINAL_SCROLLBACK_SAVE_DELAY_MS = 5000;
@@ -31,17 +36,17 @@ export const TERMINAL_SCROLLBACK_MAX_SAVE_WAIT_MS = 60_000;
 /**
  * Serialize the newest rows that fit under the size cap. `serializeRows(n)`
  * returns the buffer with `n` rows of scrollback above the viewport; the row
- * count is halved until the result fits. Returns '' when even one row is too
+ * count is halved until the result fits in `maxBytes`. Returns '' when even one row is too
  * big, which the store treats as "no snapshot".
  */
 export function serializeScrollbackWithinCap(
 	serializeRows: (rows: number) => string,
 	maxRows: number = TERMINAL_SCROLLBACK_MAX_ROWS,
-	maxChars: number = TERMINAL_SCROLLBACK_MAX_CHARS
+	maxBytes: number = TERMINAL_SCROLLBACK_MAX_BYTES
 ): string {
 	for (let rows = maxRows; rows >= 1; rows = Math.floor(rows / 2)) {
 		const serialized = serializeRows(rows);
-		if (serialized.length <= maxChars) return serialized;
+		if (scrollbackByteLength(serialized) <= maxBytes) return serialized;
 	}
 	return '';
 }

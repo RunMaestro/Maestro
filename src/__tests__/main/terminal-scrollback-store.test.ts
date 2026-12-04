@@ -14,7 +14,7 @@ import {
 	pruneTerminalScrollback,
 	saveTerminalScrollback,
 } from '../../main/terminal-scrollback-store';
-import { TERMINAL_SCROLLBACK_MAX_CHARS } from '../../shared/terminalScrollback';
+import { TERMINAL_SCROLLBACK_MAX_BYTES } from '../../shared/terminalScrollback';
 
 const KEY_A = 'agent-1-terminal-tab-a';
 const KEY_B = 'agent-1-terminal-tab-b';
@@ -56,8 +56,16 @@ describe('terminal-scrollback-store', () => {
 	});
 
 	it('refuses a snapshot over the size cap', async () => {
-		const oversized = 'x'.repeat(TERMINAL_SCROLLBACK_MAX_CHARS + 1);
+		const oversized = 'x'.repeat(TERMINAL_SCROLLBACK_MAX_BYTES + 1);
 		await expect(saveTerminalScrollback(KEY_A, oversized)).resolves.toBe(false);
+		expect(scrollbackFiles()).toEqual([]);
+	});
+
+	it('counts the cap in UTF-8 bytes, not UTF-16 code units', async () => {
+		// Each '€' is one code unit but three bytes on disk.
+		const multibyte = '€'.repeat(Math.ceil(TERMINAL_SCROLLBACK_MAX_BYTES / 3) + 1);
+		expect(multibyte.length).toBeLessThan(TERMINAL_SCROLLBACK_MAX_BYTES);
+		await expect(saveTerminalScrollback(KEY_A, multibyte)).resolves.toBe(false);
 		expect(scrollbackFiles()).toEqual([]);
 	});
 

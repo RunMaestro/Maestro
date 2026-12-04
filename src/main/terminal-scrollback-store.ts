@@ -16,7 +16,7 @@ import * as path from 'path';
 import { app } from 'electron';
 import { atomicWriteFile, createKeyedWriteQueue } from './utils/atomic-json-store';
 import {
-	TERMINAL_SCROLLBACK_MAX_CHARS,
+	TERMINAL_SCROLLBACK_MAX_BYTES,
 	isValidTerminalScrollbackKey,
 } from '../shared/terminalScrollback';
 
@@ -50,7 +50,7 @@ function isMissing(err: unknown): boolean {
  */
 export async function saveTerminalScrollback(key: string, data: string): Promise<boolean> {
 	if (!isValidTerminalScrollbackKey(key) || typeof data !== 'string') return false;
-	if (data.length > TERMINAL_SCROLLBACK_MAX_CHARS) return false;
+	if (Buffer.byteLength(data, 'utf-8') > TERMINAL_SCROLLBACK_MAX_BYTES) return false;
 	return writeQueue.enqueue(key, async () => {
 		if (data.length === 0) {
 			await fsp.rm(scrollbackPath(key), { force: true });
