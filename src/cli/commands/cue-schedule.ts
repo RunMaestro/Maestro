@@ -55,8 +55,14 @@ import type {
 import { parseCueAutoRunWorktree } from '../../shared/cue/autorun-worktree';
 import { formatCueTurnSettings, parseCueTurnSettingsInput } from '../../shared/cue/turn-settings';
 import type { SessionInfo } from '../../shared/types';
+import type { CueSubscriptionPolicyInput } from '../../main/cue/policy/cue-policy-service';
+import { applyDataDirOption } from '../services/data-dir-option';
+import {
+	enforceConfigPolicyWithInlineFlags,
+	type InlineCuePolicyOptions,
+} from '../services/cue-policy-cli';
 
-export interface CueScheduleOptions {
+export interface CueScheduleOptions extends InlineCuePolicyOptions {
 	in?: string;
 	at?: string;
 	every?: string;
@@ -767,6 +773,9 @@ function resolveTargetTab(options: CueScheduleOptions): {
 }
 
 async function runCreate(options: CueScheduleOptions): Promise<void> {
+	if (options.dataDir !== undefined) {
+		applyDataDirOption(options.dataDir);
+	}
 	const timing = parseTiming(options);
 	const target = resolveTargetTab(options);
 
@@ -911,6 +920,29 @@ async function runCreate(options: CueScheduleOptions): Promise<void> {
 		effort,
 		tabId,
 	};
+
+	const candidateEvent =
+		timing.kind === 'once'
+			? 'time.once'
+			: timing.kind === 'daily'
+				? 'time.scheduled'
+				: 'time.heartbeat';
+	const candidateSub: CueSubscriptionPolicyInput = {
+		name: options.name ?? `scheduled-${timing.kind}`,
+		event: candidateEvent,
+		action: autoRun ? 'autorun' : hasPrompt ? 'prompt' : 'notify',
+		...(timing.intervalMinutes !== undefined ? { interval_minutes: timing.intervalMinutes } : {}),
+		...(autoRun ? { auto_run: autoRun } : {}),
+		...(hasPrompt ? { prompt: promptText } : {}),
+	};
+	await enforceConfigPolicyWithInlineFlags(
+		{
+			config: { subscriptions: [candidateSub] },
+			projectRoot: agent.projectRoot,
+			chokePoint: 'config-save',
+		},
+		options
+	);
 
 	let names: string[];
 	try {

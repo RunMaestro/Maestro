@@ -10,7 +10,9 @@
 
 import { describe, it, expect } from 'vitest';
 import {
+	isRemoteEventAllowed,
 	isRemoteMethodAllowed,
+	isRemoteSettingWritable,
 	remoteDeniedChannelError,
 } from '../../../../main/web-server/handlers/bridgeDenyList';
 
@@ -24,5 +26,46 @@ describe('remote method inventory', () => {
 
 	it('names the channel in its refusal', () => {
 		expect(remoteDeniedChannelError('updates:rollback')).toContain('updates:rollback');
+	});
+
+	describe('Cue policy & SusFactor remote security split (PM-04)', () => {
+		it.each([
+			'cuePolicy:listRules',
+			'cuePolicy:evaluateConfig',
+			'cuePolicy:listWaivers',
+			'cuePolicy:listAudit',
+			'cuePolicy:queryAudit',
+			'cuePolicy:getPreset',
+			'cuePolicy:grantTier1Waiver',
+			'cuePolicy:revokeWaiver',
+			'cuePolicy:listEscalations',
+			'cuePolicy:abortEscalation',
+			'cueSusFactor:listBlocks',
+		])('allows remote-safe channel %s', (channel) => {
+			expect(isRemoteMethodAllowed(channel)).toBe(true);
+		});
+
+		it.each([
+			'cuePolicy:grantWaiver',
+			'cuePolicy:batchGrantWaivers',
+			'cuePolicy:revokeAllWaivers',
+			'cuePolicy:approveEscalation',
+			'cuePolicy:setPreset',
+			'cueSusFactor:allowBlock',
+			'cueSusFactor:dismissBlock',
+		])('denies Desktop/CLI-only mutating channel %s from remote web-desktop', (channel) => {
+			expect(isRemoteMethodAllowed(channel)).toBe(false);
+		});
+
+		it.each(['cuePolicy:escalationOpened', 'cuePolicy:escalationResolved'])(
+			'allows escalation push event %s for remote display',
+			(eventChannel) => {
+				expect(isRemoteEventAllowed(eventChannel)).toBe(true);
+			}
+		);
+
+		it('prevents remote clients from mutating cueBoundaryPreset via settings:set', () => {
+			expect(isRemoteSettingWritable('cueBoundaryPreset')).toBe(false);
+		});
 	});
 });

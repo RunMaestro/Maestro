@@ -11,6 +11,7 @@
 // reader are loaded with a dynamic `import()` so archiver, js-yaml, and the
 // Cue config reader stay out of every other command's startup path.
 
+import * as fs from 'node:fs';
 import { assertUserDataDirExists, resolveUserDataDir } from '../../shared/userDataDir';
 import { resolveAgentId, resolveGroupId } from '../services/storage';
 import { readSessionsStoreFile } from '../../main/stores/sessions-store-file';
@@ -19,6 +20,10 @@ import { ExitCode } from '../exit-codes';
 import { isCliServerRunning } from '../../shared/cli-server-discovery';
 import { withMaestroClient } from '../services/maestro-client';
 import { formatSize } from '../../shared/formatters';
+import {
+	enforceConfigPolicyWithInlineFlags,
+	type InlineCuePolicyOptions,
+} from '../services/cue-policy-cli';
 import {
 	bundleFileName,
 	type CueBundleClaudeAssetSelection,
@@ -404,7 +409,7 @@ export async function bundleInspect(
 	console.log(lines.join('\n'));
 }
 
-export interface BundleImportOptions {
+export interface BundleImportOptions extends InlineCuePolicyOptions {
 	/** `key=path`, one per bundle workspace. */
 	workspace?: string[];
 	/** `tool=path`, provider binary overrides. */
@@ -710,6 +715,51 @@ export async function bundleImport(
 	const allowMcpCommands = options.allowMcp === true;
 	const allowExecutables = options.allowExecutables === true;
 	const startPaused = options.startActive !== true;
+
+	// Evaluate bundled cue.yaml configs against CuePolicyService before writing.
+	// `--force` only applies to merge conflicts and NEVER satisfies Tier 2/3 risk
+	// acknowledgements (`--acknowledge-risk` / `--override` / `--confirm-phrase`).
+	if (!options.dryRun) {
+		const resolvedBundlePath = resolveCliPath(bundlePath);
+		if (fs.existsSync(resolvedBundlePath)) {
+			const cueYamlEntryRegex = /^workspaces\/([^/]+)\/(?:\.maestro\/cue\.yaml|cue\.yaml)$/;
+			let cueEntries: Array<{ workspaceKey: string; yamlText: string }> = [];
+			try {
+				const { readZipArchive } = await import('../../main/utils/zip-archive');
+				const archive = readZipArchive(resolvedBundlePath, {
+					filter: (file) => cueYamlEntryRegex.test(file.name),
+				});
+				cueEntries = archive
+					.getEntries()
+					.map((entry) => {
+						const match = cueYamlEntryRegex.exec(entry.entryName);
+						if (!match) return null;
+						return {
+							workspaceKey: match[1],
+							yamlText: entry.getData().toString('utf8'),
+						};
+					})
+					.filter((item): item is { workspaceKey: string; yamlText: string } => item !== null);
+			} catch {
+				// Let the bundle importer report malformed/unreadable archives with its own codes.
+			}
+			for (const entry of cueEntries) {
+				await enforceConfigPolicyWithInlineFlags(
+					{
+						yamlText: entry.yamlText,
+						projectRoot: workspaces[entry.workspaceKey],
+						chokePoint: 'config-save',
+					},
+					{
+						...options,
+						dataDir,
+						createDataDir: true,
+						forceOffline: !shouldGoThroughApp(options),
+					}
+				);
+			}
+		}
+	}
 
 	if (shouldGoThroughApp(options)) {
 		if (Object.keys(agentPaths).length > 0) {

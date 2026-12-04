@@ -16,6 +16,8 @@
  * `status` reports that port from the lock file.
  */
 
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import {
 	describeCueEngineLockHolder,
 	isCueEngineLockInForeignPidNamespace,
@@ -58,8 +60,12 @@ import {
 } from '../../shared/cue/readiness';
 import { getAgentDisplayName } from '../../shared/agentMetadata';
 import { humanizeDuration } from '../../shared/duration';
+import {
+	enforceConfigPolicyWithInlineFlags,
+	type InlineCuePolicyOptions,
+} from '../services/cue-policy-cli';
 
-export interface CueEngineStartOptions {
+export interface CueEngineStartOptions extends InlineCuePolicyOptions {
 	json?: boolean;
 	/**
 	 * Refuse to start, before the lock or any trigger is armed, when the
@@ -252,6 +258,40 @@ export async function cueEngineStart(options: CueEngineStartOptions = {}): Promi
 	}
 	log('info', `Data directory: ${dataDir.dir} (from ${describeDataDirSource(dataDir.source)})`);
 	await requireSqliteOrExit(options, log);
+
+	// Policy pre-flight across every live session's cue.yaml before arming any
+	// trigger or acquiring the lock (fails closed with ExitCode.PolicyBlocked = 6
+	// unless waived or satisfied by explicit inline --override / --acknowledge-risk).
+	const seenProjectRoots = new Set<string>();
+	for (const session of readLiveSessions()) {
+		if (!session.projectRoot || seenProjectRoots.has(session.projectRoot)) continue;
+		seenProjectRoots.add(session.projectRoot);
+		const candidates = [
+			path.join(session.projectRoot, '.maestro', 'cue.yaml'),
+			path.join(session.projectRoot, 'maestro-cue.yaml'),
+		];
+		const configPath = candidates.find((p) => fs.existsSync(p));
+		if (!configPath) continue;
+		let yamlText: string;
+		try {
+			yamlText = fs.readFileSync(configPath, 'utf8');
+		} catch {
+			continue;
+		}
+		await enforceConfigPolicyWithInlineFlags(
+			{
+				yamlText,
+				projectRoot: session.projectRoot,
+				chokePoint: 'config-load',
+			},
+			{
+				...options,
+				dataDir: dataDir.dir,
+				actorSurface: 'standalone-engine',
+				forceOffline: true,
+			}
+		);
+	}
 
 	// Readiness, before the lock, the trigger inbox or any trigger is armed.
 	// Always computed (a server's status endpoint reports it); only

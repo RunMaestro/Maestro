@@ -199,3 +199,15 @@ export function createCueApi() {
 }
 
 export type CueApi = ReturnType<typeof createCueApi>;
+export {
+	createCuePolicyApi,
+	createCueSusFactorApi,
+	type CuePolicyApi,
+	type CueSusFactorApi,
+	type CuePolicyGrantRequest,
+	type CuePolicyApproveEscalationInput,
+	type CuePolicyAbortEscalationInput,
+	type CueSusFactorAllowRequest,
+	type CueSusFactorDismissRequest,
+	type CueEscalationResolvedEvent,
+} from './cuePolicy';

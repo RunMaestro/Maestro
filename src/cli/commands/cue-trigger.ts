@@ -1,23 +1,77 @@
 // Cue trigger command - manually trigger a Cue subscription by name
 
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import * as yaml from 'js-yaml';
 import { withMaestroClient } from '../services/maestro-client';
 import { MaestroNotRunningError } from '../services/maestro-not-running';
 import { submitCueTrigger } from '../services/cue-trigger-inbox';
 import { isCueEngineLockOwnedBy, readCueEngineLock } from '../../main/cue/cue-engine-lock';
 import { readCliServerInfo } from '../../shared/cli-server-discovery';
+import type { CueSubscriptionPolicyInput } from '../../main/cue/policy/cue-policy-service';
 import {
 	errorFrameMessage,
 	exitIfMaestroNotRunning,
 	failCommand,
 } from '../services/session-command';
 import { applyDataDirOption, requireDataDirOrExit } from '../services/data-dir-option';
+import { readLiveSessions } from '../services/storage';
+import {
+	enforceConfigPolicyWithInlineFlags,
+	type InlineCuePolicyOptions,
+} from '../services/cue-policy-cli';
 
-interface CueTriggerOptions {
+export interface CueTriggerOptions extends InlineCuePolicyOptions {
 	prompt?: string;
 	json?: boolean;
 	sourceAgentId?: string;
 	/** Explicit data directory; decides which engine lock and inbox (or desktop discovery file) is used. */
 	dataDir?: string;
+}
+
+function findLocalCueSubscription(subscriptionName: string): {
+	projectRoot: string;
+	settings?: Record<string, unknown>;
+	subscription: CueSubscriptionPolicyInput;
+} | null {
+	let sessions: ReturnType<typeof readLiveSessions>;
+	try {
+		sessions = readLiveSessions();
+	} catch {
+		return null;
+	}
+	const seen = new Set<string>();
+	for (const session of sessions) {
+		if (!session.projectRoot || seen.has(session.projectRoot)) continue;
+		seen.add(session.projectRoot);
+		const candidates = [
+			path.join(session.projectRoot, '.maestro', 'cue.yaml'),
+			path.join(session.projectRoot, 'maestro-cue.yaml'),
+		];
+		for (const filePath of candidates) {
+			if (!fs.existsSync(filePath)) continue;
+			try {
+				const parsed = yaml.load(fs.readFileSync(filePath, 'utf8'));
+				if (!parsed || typeof parsed !== 'object') continue;
+				const doc = parsed as { settings?: Record<string, unknown>; subscriptions?: unknown };
+				if (!Array.isArray(doc.subscriptions)) continue;
+				const match = doc.subscriptions.find(
+					(sub) =>
+						sub && typeof sub === 'object' && (sub as { name?: unknown }).name === subscriptionName
+				);
+				if (match && typeof match === 'object') {
+					return {
+						projectRoot: session.projectRoot,
+						settings: doc.settings,
+						subscription: match as CueSubscriptionPolicyInput,
+					};
+				}
+			} catch {
+				// Ignore malformed YAML here; the engine will report parse errors.
+			}
+		}
+	}
+	return null;
 }
 
 export async function cueTrigger(
@@ -31,6 +85,20 @@ export async function cueTrigger(
 	if (options.dataDir !== undefined) {
 		applyDataDirOption(options.dataDir);
 		requireDataDirOrExit({ json: options.json });
+	}
+	const localSub = findLocalCueSubscription(subscriptionName);
+	if (localSub) {
+		await enforceConfigPolicyWithInlineFlags(
+			{
+				config: {
+					settings: localSub.settings,
+					subscriptions: [localSub.subscription],
+				},
+				projectRoot: localSub.projectRoot,
+				chokePoint: 'config-load',
+			},
+			options
+		);
 	}
 	try {
 		// Whoever holds the engine lock is the engine that will run it. A
