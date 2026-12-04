@@ -68,6 +68,8 @@ import {
 } from '../../utils/remote-fs';
 import type { RemoteCopyWatchResult, SshRemoteConfig } from '../../../shared/types';
 import { resolveDirentType } from '../../utils/dirent-utils';
+import { createDirectorySizeReader } from '../../utils/directory-size';
+import type { DirectorySizeResult } from '../../utils/directory-size-walk';
 import { walkLocalFileTree } from '../../utils/file-tree-walk';
 import { getDragOutIcon } from '../../utils/drag-out-icon';
 import { getSshRemoteById } from '../../stores';
@@ -486,23 +488,15 @@ async function downloadRemoteDirToLocal(
  */
 const IMAGE_EXTENSIONS = ['png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp', 'svg', 'ico'];
 
-/** Directory-size result shape shared by the local and SSH branches. */
-interface DirectorySizeResult {
-	totalSize: number;
-	fileCount: number;
-	folderCount: number;
-	/** The walk stopped counting files at {@link DIRECTORY_SIZE_MAX_FILES}: the count and size are at least these. */
-	fileCountCapped: boolean;
-}
-
 /**
- * How long a settled `fs:directorySize` answer stays reusable.
+ * How long a settled remote `fs:directorySize` answer stays reusable.
  *
  * Deliberately short. This backs the Files panel footer ("N files, M folders,
  * 1.2 GB"), so a stale value is invisible for a moment and correct again on the
  * next refresh - whereas recomputing it for every caller in a refresh cycle
- * costs a full recursive stat of the working directory each time. The window
- * only has to outlive one burst of callers, not act as a real cache.
+ * costs a full listing of the working directory each time. The window only has
+ * to outlive one burst of callers, not act as a real cache. A local directory is
+ * remembered by its own reader (`createDirectorySizeReader()`).
  */
 const DIRECTORY_SIZE_CACHE_MS = 2_000;
 
@@ -510,9 +504,10 @@ const DIRECTORY_SIZE_CACHE_MS = 2_000;
 const DIRECTORY_SIZE_MAX_DEPTH = 10;
 
 /**
- * The most files the Files panel's size walk counts, in every mode. A remote
+ * The most files the Files panel's size walk counts on an SSH remote. A remote
  * walk lists every file over SSH, so a huge tree would send megabytes of
- * paths; past the cap the footer shows the count as "N+".
+ * paths; past the cap the footer shows the count as "N+". A local walk has
+ * nothing to send and runs off the main thread, so it counts every file.
  */
 export const DIRECTORY_SIZE_MAX_FILES = 50_000;
 
@@ -1159,8 +1154,15 @@ export function registerFilesystemHandlers(deps: FilesystemHandlerDependencies =
 		}
 	});
 
-	// In-flight and just-settled directory-size walks, keyed by request. Scoped to
-	// the registration rather than the module so a re-registration starts clean.
+	// Local directory totals: walked on a worker thread and remembered, to the
+	// same depth as the remote walk. Scoped to the registration rather than the
+	// module so a re-registration starts clean.
+	const readLocalDirectorySize = createDirectorySizeReader({
+		limits: { maxDepth: DIRECTORY_SIZE_MAX_DEPTH },
+	});
+
+	// In-flight and just-settled remote directory-size walks, keyed by request.
+	// Scoped to the registration for the same reason.
 	const directorySizeCache = new Map<
 		string,
 		{ startedAt: number; result: Promise<DirectorySizeResult> }
@@ -1184,14 +1186,31 @@ export function registerFilesystemHandlers(deps: FilesystemHandlerDependencies =
 				throw new Error(`SSH remote not found: ${sshRemoteId}`);
 			}
 
+			// Local: the reader owns the walk, on a worker thread, and what it
+			// remembers. The handler's part is the patterns (same logic as loadFileTree).
+			if (!sshConfig) {
+				let effectivePatterns = ignorePatterns ?? LOCAL_IGNORE_DEFAULTS;
+				if (honorGitignore) {
+					try {
+						const gitignorePath = path.join(dirPath, '.gitignore');
+						const content = await fs.readFile(gitignorePath, 'utf-8');
+						if (content) {
+							effectivePatterns = [...effectivePatterns, ...parseGitignoreContent(content)];
+						}
+					} catch {
+						// .gitignore may not exist or be readable - not an error
+					}
+				}
+				return readLocalDirectorySize(dirPath, effectivePatterns);
+			}
+
 			// The Files panel asks for this from several places that all fire inside
 			// one refresh cycle (tree load, git refresh, auto-refresh tick), and the
-			// answer is a full recursive stat of the working directory - the single
-			// most expensive thing the main process does on a large repo. Collapse
+			// answer is a full listing of the working directory over SSH. Collapse
 			// those into one walk: a request that arrives while a matching walk is
 			// still running joins it, and the settled answer is reused for a beat
 			// afterwards so the back-to-back callers do not each pay for it.
-			const cacheKey = `${sshRemoteId ?? ''}\u0000${dirPath}\u0000${honorGitignore ? 1 : 0}\u0000${(
+			const cacheKey = `${sshRemoteId}\u0000${dirPath}\u0000${honorGitignore ? 1 : 0}\u0000${(
 				ignorePatterns ?? LOCAL_IGNORE_DEFAULTS
 			).join('\u0001')}`;
 			const cached = directorySizeCache.get(cacheKey);
@@ -1199,7 +1218,7 @@ export function registerFilesystemHandlers(deps: FilesystemHandlerDependencies =
 				return cached.result;
 			}
 
-			const pending = sshConfig ? computeRemoteDirectorySize(sshConfig) : computeDirectorySize();
+			const pending = computeRemoteDirectorySize(sshConfig);
 			const now = Date.now();
 			// Prune while we are here so a long-lived session cannot accumulate one
 			// entry per directory the user ever opened.
@@ -1258,103 +1277,6 @@ export function registerFilesystemHandlers(deps: FilesystemHandlerDependencies =
 					fileCount,
 					folderCount: directories.filter(kept).length,
 					fileCountCapped: truncated,
-				};
-			}
-
-			async function computeDirectorySize(): Promise<DirectorySizeResult> {
-				// Build effective ignore patterns (same logic as loadFileTree)
-				let effectivePatterns = ignorePatterns ?? LOCAL_IGNORE_DEFAULTS;
-
-				if (honorGitignore) {
-					try {
-						const gitignorePath = path.join(dirPath, '.gitignore');
-						const content = await fs.readFile(gitignorePath, 'utf-8');
-						if (content) {
-							effectivePatterns = [...effectivePatterns, ...parseGitignoreContent(content)];
-						}
-					} catch {
-						// .gitignore may not exist or be readable - not an error
-					}
-				}
-
-				// Local: use standard fs operations
-				let totalSize = 0;
-				let fileCount = 0;
-				let folderCount = 0;
-				let fileCountCapped = false;
-
-				const calculateSize = async (currentPath: string, depth: number = 0): Promise<void> => {
-					// Limit recursion depth to match file tree loading
-					if (depth >= DIRECTORY_SIZE_MAX_DEPTH) return;
-
-					try {
-						const entries = await fs.readdir(currentPath, { withFileTypes: true });
-
-						// Child paths by concatenation, not `path.join`. join() re-normalizes
-						// the whole string every call, and a field trace attributed ~625ms of
-						// main-process CPU in one 58-second window to this loop's joins alone.
-						// `currentPath` is already a real path and a dirent name cannot
-						// contain a separator, so the only thing join was fixing was the
-						// trailing-separator seam - handled once per directory here.
-						const childPrefix = currentPath.endsWith(path.sep)
-							? currentPath
-							: currentPath + path.sep;
-
-						// Files are stat'd as a batch AFTER the directory listing rather than
-						// one-at-a-time inside it. Awaiting each stat in turn leaves libuv's
-						// threadpool idle between calls, which is why the same trace showed
-						// 1.5s of main-thread time sitting in `stat` for a single walk.
-						const filePaths: string[] = [];
-
-						for (const entry of entries) {
-							if (shouldIgnore(entry.name, effectivePatterns)) {
-								continue;
-							}
-
-							// A symlink counts as its target, as the Files panel tree draws it
-							// and as the remote walk (`find -L`) counts it; the depth bound
-							// ends a link loop, as it does in the tree.
-							const childPath = childPrefix + entry.name;
-							const kind = entry.isSymbolicLink()
-								? await resolveDirentType(entry, childPath)
-								: { isDirectory: entry.isDirectory(), isFile: entry.isFile() };
-							if (kind.isDirectory) {
-								folderCount++;
-								await calculateSize(childPath, depth + 1);
-							} else if (kind.isFile) {
-								// The remote walk's cap, so a huge tree reads "N+" in every mode.
-								if (fileCount >= DIRECTORY_SIZE_MAX_FILES) {
-									fileCountCapped = true;
-									continue;
-								}
-								fileCount++;
-								filePaths.push(childPath);
-							}
-						}
-
-						const sizes = await Promise.all(
-							filePaths.map((filePath) =>
-								// A file we cannot stat (permissions, a race with a delete)
-								// contributes nothing rather than failing the whole walk.
-								fs.stat(filePath).then(
-									(stats) => stats.size,
-									() => 0
-								)
-							)
-						);
-						for (const size of sizes) totalSize += size;
-					} catch {
-						// Skip directories we can't read
-					}
-				};
-
-				await calculateSize(dirPath);
-
-				return {
-					totalSize,
-					fileCount,
-					folderCount,
-					fileCountCapped,
 				};
 			}
 		}

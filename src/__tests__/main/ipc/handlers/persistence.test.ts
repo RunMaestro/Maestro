@@ -6543,6 +6543,183 @@ describe('persistence IPC handlers', () => {
 			}
 		);
 
+		// `create-worktree` confirms the child it returns with a save whose baseline
+		// is that same record: "this window changed nothing". The reply waits on
+		// this contract, so it is pinned here at the handler.
+		describe('a save whose baseline is the record itself', () => {
+			const child = { ...baseSession, id: 'child', name: 'feature/x' };
+
+			it('writes a record that is not stored yet', async () => {
+				mockSessionsStore.get.mockReturnValue([baseSession]);
+
+				const result = await handlers.get('sessions:setMany')!({}, [child], [], [child]);
+
+				expect(result).toBe(true);
+				const saved = mockSessionsStore.set.mock.calls.at(-1)![1] as (typeof child)[];
+				expect(saved.map((session) => session.id)).toEqual(['s1', 'child']);
+			});
+
+			// Another window renamed the child a moment ago. This window still holds
+			// the older name, and its confirmation must not put it back.
+			it('keeps every stored field of a record that is stored already', async () => {
+				const renamedElsewhere = { ...child, name: 'Renamed in another window' };
+				mockSessionsStore.get.mockReturnValue([baseSession, renamedElsewhere]);
+
+				const result = await handlers.get('sessions:setMany')!({}, [child], [], [child]);
+
+				expect(result).toBe(true);
+				const saved = mockSessionsStore.set.mock.calls.at(-1)![1] as (typeof child)[];
+				expect(saved.find((session) => session.id === 'child')!.name).toBe(
+					'Renamed in another window'
+				);
+			});
+
+			// The same save with no baseline replaces the stored record whole.
+			it('differs from a save with no baseline, which takes the incoming record', async () => {
+				const renamedElsewhere = { ...child, name: 'Renamed in another window' };
+				mockSessionsStore.get.mockReturnValue([baseSession, renamedElsewhere]);
+
+				await handlers.get('sessions:setMany')!({}, [child], []);
+
+				const saved = mockSessionsStore.set.mock.calls.at(-1)![1] as (typeof child)[];
+				expect(saved.find((session) => session.id === 'child')!.name).toBe('feature/x');
+			});
+		});
+
+		describe.each(['sessions:setAll', 'sessions:setMany'])(
+			'%s and a !command card both sides hold',
+			(channel) => {
+				const row = (id: string, timestamp: number) => ({
+					id,
+					timestamp,
+					source: 'stdout',
+					text: id,
+				});
+				const card = (status: string) => ({
+					...row('card', 200),
+					shellCommand: { command: 'make', status },
+				});
+				const save = async (host: unknown[], seen: unknown[], sent: unknown[]) => {
+					const withLogs = (logs: unknown[]) => ({ ...baseSession, aiTabs: [{ id: 't1', logs }] });
+					mockSessionsStore.get.mockReturnValue([withLogs(host)]);
+					const handler = handlers.get(channel)!;
+					const result =
+						channel === 'sessions:setAll'
+							? await handler({ type: 'bridge' } as any, [withLogs(sent)], [withLogs(seen)])
+							: await handler({ type: 'bridge' } as any, [withLogs(sent)], [], [withLogs(seen)]);
+					expect(result).toBe(true);
+					const saved = mockSessionsStore.set.mock.calls.at(-1)![1] as ReturnType<
+						typeof withLogs
+					>[];
+					return saved[0].aiTabs[0].logs;
+				};
+
+				// The browser loaded the card while it ran, the host finished it, and the
+				// browser's next save still carried the copy it loaded.
+				it('keeps the host copy when this browser did not change the card', async () => {
+					const logs = await save(
+						[row('h1', 100), card('done')],
+						[row('h1', 100), card('running')],
+						[row('h1', 100), card('running')]
+					);
+					expect(logs).toEqual([row('h1', 100), card('done')]);
+				});
+
+				it('keeps the host copy of a card this browser never saved', async () => {
+					const logs = await save(
+						[row('h1', 100), card('done')],
+						[row('h1', 100)],
+						[row('h1', 100), card('running')]
+					);
+					expect(logs).toEqual([row('h1', 100), card('done')]);
+				});
+
+				// The browser saved the card, then the host removed it. The browser's next
+				// save still carries its copy, changed or not.
+				it.each(['running', 'done'])(
+					'does not bring back a card the host removed (browser copy now %s)',
+					async (status) => {
+						const logs = await save(
+							[row('h1', 100)],
+							[row('h1', 100), card('running')],
+							[row('h1', 100), card(status)]
+						);
+						expect(logs).toEqual([row('h1', 100)]);
+					}
+				);
+
+				// The card was the tab's only row, so there is no host row to date it by.
+				it('does not bring back a removed card when the host holds no row at all', async () => {
+					const logs = await save([], [card('running')], [card('running')]);
+					expect(logs).toEqual([]);
+				});
+
+				it('keeps a card that is new to both sides', async () => {
+					const logs = await save(
+						[row('h1', 100)],
+						[row('h1', 100)],
+						[row('h1', 100), card('done')]
+					);
+					expect(logs).toEqual([row('h1', 100), card('done')]);
+				});
+
+				// Its own card, run to the end since its last save.
+				it('takes the change this browser made to the card', async () => {
+					const logs = await save(
+						[row('h1', 100), card('running')],
+						[row('h1', 100), card('running')],
+						[row('h1', 100), card('done')]
+					);
+					expect(logs).toEqual([row('h1', 100), card('done')]);
+				});
+			}
+		);
+
+		it.each(['sessions:setAll', 'sessions:setMany'])(
+			'%s keeps the host transcript when a phone saves a stale copy',
+			async (channel) => {
+				const row = (id: string, timestamp: number, extra: Record<string, unknown> = {}) => ({
+					id,
+					timestamp,
+					source: 'stdout',
+					text: id,
+					...extra,
+				});
+				const card = row('card', 250, { shellCommand: { command: 'ls', status: 'done' } });
+				const stored = {
+					...baseSession,
+					aiTabs: [{ id: 't1', logs: [row('h1', 100), row('h2', 200), row('h3', 300)] }],
+				};
+				const baseline = structuredClone(stored);
+				const incoming = {
+					...stored,
+					aiTabs: [
+						{
+							id: 't1',
+							// h1 deleted on the phone, h2 edited, a stale row and an old card it
+							// kept while asleep, and a `!command` card it just ran.
+							logs: [
+								row('stale', 50),
+								row('old-card', 40, { shellCommand: { command: 'pwd', status: 'done' } }),
+								{ ...row('h2', 200), text: 'phone copy' },
+								card,
+								row('h3', 300),
+							],
+						},
+					],
+				};
+				mockSessionsStore.get.mockReturnValue([stored]);
+				const handler = handlers.get(channel)!;
+				const result =
+					channel === 'sessions:setAll'
+						? await handler({ type: 'bridge' } as any, [incoming], [baseline])
+						: await handler({ type: 'bridge' } as any, [incoming], [], [baseline]);
+				expect(result).toBe(true);
+				const saved = mockSessionsStore.set.mock.calls.at(-1)![1] as (typeof stored)[];
+				expect(saved[0].aiTabs[0].logs).toEqual([row('h2', 200), card, row('h3', 300)]);
+			}
+		);
+
 		it('notifies Pianola of added and removed agents only after a durable write', async () => {
 			const onSessionsPersisted = vi.fn(() => {
 				expect(mockFlushSessionWrites).toHaveBeenCalledOnce();

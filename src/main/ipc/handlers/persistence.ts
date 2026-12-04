@@ -58,6 +58,7 @@ import { compactSessionToolOutputs } from '../../../shared/toolOutput';
 import { holdsFileTreeCache, withoutFileTreeCache } from '../../../shared/fileTreeCache';
 import { normalizeStoredClosedTabs } from '../../../shared/closedTabHistory';
 import {
+	keepHostTabLogs,
 	mergeDeferredSessionContent,
 	projectWebSession,
 	readDeferredContent,
@@ -1132,7 +1133,10 @@ export function registerPersistenceHandlers(
 							);
 						merged.push(
 							mergeSessionPersistenceChanges(
-								mergeDeferredSessionContent(update, prev),
+								mergeDeferredSessionContent(
+									remote ? keepHostTabLogs(update, prev, baselineMap.get(prev.id)) : update,
+									prev
+								),
 								prev,
 								baselineMap.get(prev.id),
 								remote,
@@ -1385,7 +1389,16 @@ export function registerPersistenceHandlers(
 							compactSessionToolOutputs(
 								normalizeStoredClosedTabs(
 									mergeSessionPersistenceChanges(
-										mergeDeferredSessionContent(session, previousSessionMap.get(session.id)),
+										mergeDeferredSessionContent(
+											remote
+												? keepHostTabLogs(
+														session,
+														previousSessionMap.get(session.id),
+														baselineMap.get(session.id)
+													)
+												: session,
+											previousSessionMap.get(session.id)
+										),
 										previousSessionMap.get(session.id),
 										baselineMap.get(session.id),
 										remote,

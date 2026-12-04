@@ -6,6 +6,7 @@ import {
 import { buildWindowMoveTargets } from '../../../renderer/utils/windowTargets';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { createMockSession } from '../../helpers/mockSession';
+import { registerSessionPersistenceFlush } from '../../../renderer/services/sessionPersistenceFlush';
 import type { WindowInfo } from '../../../shared/window-types';
 
 const windows: WindowInfo[] = [
@@ -50,6 +51,69 @@ describe('runRemoteWindowCommand', () => {
 		const ctx = { ...makeCtx(), windows: [] };
 		const result = await runRemoteWindowCommand({ action: 'list' }, ctx);
 		expect(result.success).toBe(false);
+	});
+
+	it('resolves the live roster including a newly mounted worktree child', async () => {
+		useSessionStore.setState({
+			sessions: [createMockSession({ id: 'child', name: 'Worker', parentSessionId: 'a' })],
+		});
+		await expect(runRemoteWindowCommand({ action: 'agent-roster' }, makeCtx())).resolves.toEqual({
+			success: true,
+			agents: [{ id: 'child', name: 'Worker' }],
+		});
+	});
+
+	// The caller's next command (a send, a new tab) reads the saved roster, so the
+	// ids handed back must already be on disk.
+	it('saves pending edits before it answers with the live roster', async () => {
+		const order: string[] = [];
+		const flush = vi.fn(async () => {
+			await Promise.resolve();
+			order.push('saved');
+		});
+		registerSessionPersistenceFlush(flush);
+		try {
+			useSessionStore.setState({ sessions: [createMockSession({ id: 'a', name: 'Lead' })] });
+			const result = await runRemoteWindowCommand({ action: 'agent-roster' }, makeCtx());
+			order.push('answered');
+
+			expect(result).toEqual({ success: true, agents: [{ id: 'a', name: 'Lead' }] });
+			expect(order).toEqual(['saved', 'answered']);
+			// The store's own list: an agent added a moment ago may not have reached
+			// the persistence hook through a render yet.
+			expect(flush).toHaveBeenCalledWith(useSessionStore.getState().sessions);
+		} finally {
+			registerSessionPersistenceFlush(null);
+		}
+	});
+
+	// Every id in the answer has to be saved, so an agent that appears while the
+	// save is in flight waits for the next ask.
+	it('leaves out an agent added while the save was in flight', async () => {
+		const lead = createMockSession({ id: 'a', name: 'Lead' });
+		registerSessionPersistenceFlush(async () => {
+			useSessionStore.setState({
+				sessions: [lead, createMockSession({ id: 'late', name: 'Late' })],
+			});
+		});
+		try {
+			useSessionStore.setState({ sessions: [lead] });
+
+			await expect(runRemoteWindowCommand({ action: 'agent-roster' }, makeCtx())).resolves.toEqual({
+				success: true,
+				agents: [{ id: 'a', name: 'Lead' }],
+			});
+		} finally {
+			registerSessionPersistenceFlush(null);
+		}
+	});
+
+	// A client with no multi-window support still knows its agents.
+	it('answers the live roster with no windows to move between', async () => {
+		useSessionStore.setState({ sessions: [createMockSession({ id: 'a', name: 'Lead' })] });
+		await expect(
+			runRemoteWindowCommand({ action: 'agent-roster' }, { ...makeCtx(), windows: [] })
+		).resolves.toEqual({ success: true, agents: [{ id: 'a', name: 'Lead' }] });
 	});
 
 	it('routes "new" to the new-window mover', async () => {
