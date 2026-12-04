@@ -286,8 +286,10 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 		const session = selectActiveSession(s);
 		return session && discoversWithAgentEnv(session.toolType) ? session.customEnvVars : undefined;
 	});
-	const codexShellEnv = useSettingsStore((s) =>
-		activeToolType === 'codex' ? s.shellEnvVars : undefined
+	// The global shell vars go to a local probe too (main builds its env with them),
+	// so they can pick the account as well.
+	const discoveryShellEnv = useSettingsStore((s) =>
+		activeToolType === 'codex' || activeToolType === 'antigravity' ? s.shellEnvVars : undefined
 	);
 	const activeSshRemoteId = useSessionStore((s) => {
 		const session = selectActiveSession(s);
@@ -427,7 +429,12 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 		const foundOn = `${activeSshRemoteId ?? 'local'}\0${canonicalJson(
 			(discoversWithAgentEnv(currentSession.toolType) ? currentSession.customEnvVars : undefined) ??
 				{}
-		)}`;
+		)}${
+			// Only a local probe gets the global shell vars; a remote keeps its own env.
+			activeSshRemoteId === undefined && discoveryShellEnv
+				? `\0${canonicalJson(discoveryShellEnv)}`
+				: ''
+		}`;
 		const storedFoundOn = commandsFoundOnRef.current.get(sessionId);
 		if (replacesStored) {
 			// SSH is on but no remote is picked: there is nowhere to ask, and this
@@ -595,7 +602,7 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 		activeCustomPath,
 		activeAgentCommands,
 		activeCodexEnv,
-		codexShellEnv,
+		discoveryShellEnv,
 		activeSshRemoteId,
 		activeSshEnabled,
 		activeProjectRoot,

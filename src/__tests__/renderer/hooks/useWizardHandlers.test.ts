@@ -1306,6 +1306,51 @@ describe('useWizardHandlers', () => {
 			expect(useSessionStore.getState().sessions[0].agentCommands).toEqual([]);
 		});
 
+		it('drops skills found under other global shell vars, even if agy now gives none', async () => {
+			useSettingsStore.setState({ shellEnvVars: { GEMINI_CLI_HOME: '/account-a' } });
+			const session = createMockSession({
+				toolType: 'antigravity' as any,
+				agentCommands: undefined,
+			});
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+			const discover = (window as any).maestro.agents.discoverSlashCommands;
+			discover.mockResolvedValue([{ name: 'a-skill', prompt: '/a-skill $ARGUMENTS' }]);
+
+			renderHook(() => useWizardHandlers(createMockDeps()));
+			await act(async () => {});
+			expect(useSessionStore.getState().sessions[0].agentCommands).toHaveLength(1);
+
+			discover.mockClear().mockResolvedValue(null);
+			await act(async () => {
+				useSettingsStore.setState({ shellEnvVars: { GEMINI_CLI_HOME: '/account-b' } });
+			});
+
+			expect(discover).toHaveBeenCalledOnce();
+			expect(useSessionStore.getState().sessions[0].agentCommands).toEqual([]);
+		});
+
+		it('keeps its list when a lookup under the same vars fails', async () => {
+			useSettingsStore.setState({ shellEnvVars: { GEMINI_CLI_HOME: '/account-a' } });
+			const session = createMockSession({
+				toolType: 'antigravity' as any,
+				agentCommands: undefined,
+			});
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+			const discover = (window as any).maestro.agents.discoverSlashCommands;
+			discover.mockResolvedValue([{ name: 'a-skill', prompt: '/a-skill $ARGUMENTS' }]);
+
+			const { rerender } = renderHook(() => useWizardHandlers(createMockDeps()));
+			await act(async () => {});
+
+			discover.mockClear().mockResolvedValue(null);
+			await act(async () => {
+				useSettingsStore.setState({ shellEnvVars: { GEMINI_CLI_HOME: '/account-a' } });
+				rerender();
+			});
+
+			expect(useSessionStore.getState().sessions[0].agentCommands).toHaveLength(1);
+		});
+
 		it('ignores a lookup on this machine that finishes after SSH is turned on', async () => {
 			const session = createMockSession({
 				toolType: 'antigravity' as any,
