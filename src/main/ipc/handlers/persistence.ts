@@ -13,6 +13,7 @@ import { getDispatchCallbackRegistry } from '../../dispatch-callbacks';
  * Extracted from main/index.ts to improve code organization.
  */
 
+import { markTipSeen, getTipById } from '../../../shared/didYouKnow';
 import { ipcMain, app, BrowserWindow } from 'electron';
 import Store from 'electron-store';
 import * as path from 'path';
@@ -672,6 +673,20 @@ export function registerPersistenceHandlers(
 	ipcMain.handle('settings:mediaStatus', async () =>
 		getMediaToolStatus(await resolveMediaRuntime(settingsStore.get('mediaModelDirectory')))
 	);
+
+	// Read/modify/write is synchronous in main, so different windows cannot
+	// overwrite each other's additions. Reset remains the explicit settings:set.
+	ipcMain.handle('settings:markDidYouKnowTipSeen', (event, id: unknown) => {
+		if (typeof id !== 'string' || !getTipById(id)) throw new Error('Unknown discovery tip');
+		const stored = settingsStore.get('didYouKnowSeenTipIds');
+		const seenIds = Array.isArray(stored) ? stored : [];
+		const next = markTipSeen(seenIds, id);
+		if (next !== seenIds) {
+			settingsStore.set('didYouKnowSeenTipIds', next);
+			notifyPeerWindows(event?.sender?.id);
+		}
+		return next;
+	});
 
 	ipcMain.handle('settings:set', async (event, key: string, value: any) => {
 		if (key.startsWith('mediaModelDirectory.')) return false;

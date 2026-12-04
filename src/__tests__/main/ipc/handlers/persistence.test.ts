@@ -5046,6 +5046,35 @@ describe('persistence IPC handlers', () => {
 		expect(getMediaToolStatus).toHaveBeenCalledWith(runtime);
 	});
 
+	describe('settings:markDidYouKnowTipSeen', () => {
+		it('merges observations from stale windows and keeps reset separate', async () => {
+			const data: Record<string, unknown> = { didYouKnowSeenTipIds: [] };
+			mockSettingsStore.get.mockImplementation((key: string) => data[key]);
+			mockSettingsStore.set.mockImplementation((key: string, value: unknown) => {
+				data[key] = value;
+			});
+			const mark = handlers.get('settings:markDidYouKnowTipSeen')!;
+			await Promise.all([
+				mark({ sender: { id: 1 } }, 'maestro-cue'),
+				mark({ sender: { id: 2 } }, 'auto-run'),
+			]);
+			expect(data.didYouKnowSeenTipIds).toEqual(['maestro-cue', 'auto-run']);
+			await mark({}, 'maestro-cue');
+			expect(data.didYouKnowSeenTipIds).toEqual(['maestro-cue', 'auto-run']);
+			await handlers.get('settings:set')!({}, 'didYouKnowSeenTipIds', []);
+			expect(data.didYouKnowSeenTipIds).toEqual([]);
+			await mark({}, 'group-chat');
+			expect(data.didYouKnowSeenTipIds).toEqual(['group-chat']);
+		});
+
+		it('rejects unknown tip ids without writing', () => {
+			expect(() => handlers.get('settings:markDidYouKnowTipSeen')!({}, 'unknown-tip')).toThrow(
+				'Unknown discovery tip'
+			);
+			expect(mockSettingsStore.set).not.toHaveBeenCalled();
+		});
+	});
+
 	describe('settings:set', () => {
 		it.each(['mediaModelDirectory.child', 'mediaModelDirectory.child.deep'])(
 			'rejects nested media key %s without overwriting the directory',

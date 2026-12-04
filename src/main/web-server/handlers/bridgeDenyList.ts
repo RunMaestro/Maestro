@@ -75,7 +75,7 @@ const METHODS: Record<string, string> = {
 		'get getAll getAllIds getBundledDefault getPath getSystemPromptPaths listFiles reset save',
 	sessions:
 		'getActiveSessionId getAll getBootstrap getDeferredContent setActiveSessionId setAll setMany',
-	settings: 'get getAll set',
+	settings: 'get getAll set markDidYouKnowTipSeen',
 	shell: 'trashItem',
 	shells: 'detect',
 	speckit: 'getCommand getMetadata getPrompts refresh resetPrompt savePrompt',
