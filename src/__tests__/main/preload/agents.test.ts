@@ -448,6 +448,16 @@ describe('Agents Preload API', () => {
 			expect(result).toEqual(accounts);
 		});
 
+		it('should invoke agents:resolveAccountDir', async () => {
+			mockInvoke.mockResolvedValue('/Users/me/.claude-work');
+			const input = { toolType: 'claude-code', customEnvVars: { KEEP: '1' } };
+
+			const result = await api.resolveAccountDir(input);
+
+			expect(mockInvoke).toHaveBeenCalledWith('agents:resolveAccountDir', input);
+			expect(result).toBe('/Users/me/.claude-work');
+		});
+
 		it('should invoke agents:carryProviderSession', async () => {
 			const req = {
 				toolType: 'claude-code',

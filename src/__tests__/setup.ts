@@ -428,6 +428,7 @@ const mockMaestro = {
 		getCodexUsageSnapshots: vi.fn().mockResolvedValue({}),
 		getCodexUsageAccountKeys: vi.fn().mockResolvedValue([]),
 		getProviderAccounts: vi.fn().mockResolvedValue([]),
+		resolveAccountDir: vi.fn().mockResolvedValue(null),
 		carryProviderSession: vi.fn().mockResolvedValue('shared'),
 		getKnownAuthDirs: vi.fn().mockResolvedValue({ claudeConfigDirs: [], codexHomes: [] }),
 		refreshClaudeUsageSnapshots: vi.fn().mockResolvedValue({ refreshed: 0 }),

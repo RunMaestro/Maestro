@@ -2005,6 +2005,12 @@ interface MaestroAPI {
 		refreshClaudeUsageSnapshots: () => Promise<{ refreshed: number }>;
 		refreshCodexUsageSnapshots: () => Promise<{ refreshed: number }>;
 		getProviderAccounts: (toolType: string) => Promise<ProviderAccountIdentity[]>;
+		/** The account dir an agent's spawn runs under, including inherited env. Null when none resolves. */
+		resolveAccountDir: (input: {
+			toolType: string;
+			customEnvVars?: Record<string, string>;
+			sshRemote?: boolean;
+		}) => Promise<string | null>;
 		carryProviderSession: (req: CarryProviderSessionRequest) => Promise<CarryProviderSessionResult>;
 	};
 	// Agent Sessions API - all methods accept optional sshRemoteId for SSH remote session storage access

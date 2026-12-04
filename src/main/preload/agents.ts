@@ -396,6 +396,13 @@ export function createAgentsApi() {
 		getProviderAccounts: (toolType: string): Promise<ProviderAccountIdentity[]> =>
 			ipcRenderer.invoke('agents:getProviderAccounts', toolType),
 
+		/** The account dir an agent's spawn runs under, read from the same layers the spawner uses. */
+		resolveAccountDir: (input: {
+			toolType: string;
+			customEnvVars?: Record<string, string>;
+			sshRemote?: boolean;
+		}): Promise<string | null> => ipcRenderer.invoke('agents:resolveAccountDir', input),
+
 		/**
 		 * Make a tab's provider session resumable from the account an agent is
 		 * switching to, copying the transcript when the two accounts do not share

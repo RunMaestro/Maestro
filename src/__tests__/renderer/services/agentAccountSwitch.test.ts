@@ -54,6 +54,12 @@ beforeEach(() => {
 			{ accountKey: `${HOME}/.claude-b`, signedIn: true },
 			{ accountKey: `${HOME}/.claude-z`, signedIn: true },
 		]);
+	// The main process resolves the live account; by default it reads the session's own var.
+	vi.mocked(window.maestro.agents.resolveAccountDir)
+		.mockReset()
+		.mockImplementation(
+			async ({ customEnvVars }) => customEnvVars?.CLAUDE_CONFIG_DIR ?? `${HOME}/.claude`
+		);
 	useSettingsStore.setState({ shellEnvVars: {} });
 	useRetryStore.setState({ retries: {}, outages: {} });
 });
@@ -174,6 +180,8 @@ describe('switchAgentAccount hardening', () => {
 
 	it('expands a home-relative configured dir before comparing it with the target', async () => {
 		seed({ customEnvVars: { CLAUDE_CONFIG_DIR: '~/.claude-b', KEEP: '1' } });
+		// The main process expands `~` when it resolves the live account dir.
+		vi.mocked(window.maestro.agents.resolveAccountDir).mockResolvedValue(`${HOME}/.claude-b`);
 		const result = await switchAgentAccount('s1', `${HOME}/.claude-b`);
 		expect(result).toEqual({ ok: true, unchanged: true, missingConversations: 0 });
 	});
@@ -183,6 +191,48 @@ describe('switchAgentAccount hardening', () => {
 		vi.mocked(window.maestro.agents.carryProviderSession).mockResolvedValue('missing');
 		await switchAgentAccount('s1', `${HOME}/.claude-b`);
 		expect(current().aiTabs.map((tab) => tab.agentSessionId)).toEqual([null, null, null]);
+	});
+
+	it('carries transcripts when the agent inherits a nondefault account from the launch env', async () => {
+		seed({
+			customEnvVars: { KEEP: '1' },
+			aiTabs: [createMockAITab({ id: 't1', agentSessionId: 'conv-inherited' })],
+		});
+		vi.mocked(window.maestro.agents.resolveAccountDir).mockResolvedValue(`${HOME}/.claude-a`);
+		const result = await switchAgentAccount('s1', `${HOME}/.claude-b`);
+		expect(result).toEqual({ ok: true, missingConversations: 0 });
+		expect(window.maestro.agents.carryProviderSession).toHaveBeenCalledWith(
+			expect.objectContaining({
+				fromAccountKey: `${HOME}/.claude-a`,
+				toAccountKey: `${HOME}/.claude-b`,
+				sessionId: 'conv-inherited',
+			})
+		);
+	});
+
+	it('clears a missing conversation held by an AI member of a snoozed group', async () => {
+		seed({
+			aiTabs: [],
+			snoozedTabs: [
+				{
+					type: 'group',
+					id: 'grp',
+					unifiedIndex: 0,
+					snoozedAt: 1,
+					wakeAt: 2,
+					members: [
+						{ type: 'ai', tab: createMockAITab({ id: 'g-ai', agentSessionId: 'conv-gone' }) },
+					],
+				} as never,
+			],
+		});
+		vi.mocked(window.maestro.agents.carryProviderSession).mockResolvedValueOnce('missing');
+		const result = await switchAgentAccount('s1', `${HOME}/.claude-b`);
+		expect(result).toEqual({ ok: true, missingConversations: 1 });
+		const group = current().snoozedTabs?.[0] as unknown as {
+			members: Array<{ tab: { agentSessionId: string | null } }>;
+		};
+		expect(group.members[0].tab.agentSessionId).toBeNull();
 	});
 
 	it('carries the conversation of a snoozed AI tab too', async () => {

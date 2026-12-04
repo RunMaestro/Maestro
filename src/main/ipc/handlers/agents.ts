@@ -16,6 +16,7 @@ import {
 	parseCodexMarkdownDoc,
 } from '../../agents';
 import { capabilitySnapshots } from '../../agents/capability-snapshot';
+import { resolveLiveAgentAccountDir } from '../../agents/provider-account-dirs';
 import type { AgentCapabilitiesSnapshotMap } from '../../../shared/agentCapabilities';
 import { probeRemoteMaestroP, ensureRemoteMaestroPProbed } from '../../agents/probeRemoteMaestroP';
 import { execFileNoThrow } from '../../utils/execFile';
@@ -1967,6 +1968,21 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 							: [];
 				return readProviderAccountIdentities(toolType, keys, os.homedir());
 			}
+		)
+	);
+
+	// The account a live agent's spawn runs under. Read here, not in the renderer:
+	// an inherited CLAUDE_CONFIG_DIR / CODEX_HOME lives in Maestro's process env,
+	// which only this side can see.
+	ipcMain.handle(
+		'agents:resolveAccountDir',
+		withIpcErrorLogging(
+			handlerOpts('resolveAccountDir'),
+			async (input: {
+				toolType: string;
+				customEnvVars?: Record<string, string>;
+				sshRemote?: boolean;
+			}): Promise<string | null> => resolveLiveAgentAccountDir(input) ?? null
 		)
 	);
 

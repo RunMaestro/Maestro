@@ -212,6 +212,7 @@ describe('agents IPC handlers', () => {
 				'agents:consumeClaudeResetGrant',
 				'codex:usage:refresh-all',
 				'agents:getProviderAccounts',
+				'agents:resolveAccountDir',
 				'agents:carryProviderSession',
 			];
 

@@ -20,11 +20,9 @@ import { useCodexUsageStore } from '../stores/codexUsageStore';
 import { getRetryEntry } from '../stores/retryStore';
 import { beginAccountSwitch } from '../stores/accountSwitchInFlight';
 import { resolveHomeDir } from '../utils/homeDir';
-import { collectSnoozedAiTabs } from '../utils/snoozeHelpers';
+import { collectSnoozedAiTabs, isSnoozedGroup } from '../utils/snoozeHelpers';
 import { resolveAgentEnvironment } from '../../shared/agentEnvironment';
-import { expandTilde } from '../../shared/pathUtils';
 import {
-	effectiveAgentCustomEnvVars,
 	getAccountKeyHelpers,
 	getProviderProfileConfig,
 	resolveAgentAccountKey,
@@ -34,7 +32,7 @@ import {
 	accountSwitchEnv,
 	type ProviderAccountIdentity,
 } from '../../shared/providerAccountSwitch';
-import type { AITab, Session } from '../types';
+import type { AITab, Session, SnoozedTabEntry } from '../types';
 
 export interface AgentAccountContext {
 	/** Why this agent cannot switch accounts, or null when it can. */
@@ -49,22 +47,18 @@ async function readProviderEnv(toolType: string): Promise<Record<string, string>
 	return (await window.maestro.agents.getCustomEnvVars(toolType)) ?? {};
 }
 
-/** The account the agent's process is pointed at, from the env the spawner builds. */
-function currentAccountKey(
-	session: Session,
-	providerEnv: Record<string, string>,
-	homeDir: string
-): string | null {
-	const env: Record<string, string> = {
-		...useSettingsStore.getState().shellEnvVars,
-		...effectiveAgentCustomEnvVars(session.customEnvVars, providerEnv),
-	};
-	// The spawner expands a leading `~` before the provider starts, so the account
-	// the agent is on is the expanded path. Comparing the literal would read a
-	// `~/.claude-work` account as a directory that does not exist.
-	const envVar = getProviderProfileConfig(session.toolType)?.envVar;
-	if (envVar && env[envVar] && homeDir) env[envVar] = expandTilde(env[envVar], homeDir);
-	return resolveAgentAccountKey(session.toolType, env, homeDir || undefined);
+/**
+ * The account the agent's process is pointed at. Resolved in the main process
+ * from the same layers the spawner reads, so an inherited CLAUDE_CONFIG_DIR /
+ * CODEX_HOME (set in Maestro's launch env, invisible to the renderer) counts.
+ */
+async function currentAccountKey(session: Session): Promise<string | null> {
+	const dir = await window.maestro.agents.resolveAccountDir({
+		toolType: session.toolType,
+		customEnvVars: session.customEnvVars,
+		sshRemote: Boolean(session.sessionSshRemoteConfig?.enabled),
+	});
+	return dir ? getAccountKeyHelpers(session.toolType)!.normalizeKey(dir) : null;
 }
 
 function blockerFor(session: Session, providerEnv: Record<string, string>): string | null {
@@ -105,16 +99,12 @@ function runningTurn(session: Session): boolean {
 
 /** Everything the Switch Account modal needs that is not already in a store. */
 export async function loadAgentAccountContext(session: Session): Promise<AgentAccountContext> {
-	const [providerEnv, homeDir] = await Promise.all([
-		readProviderEnv(session.toolType),
-		resolveHomeDir().then((dir) => dir ?? ''),
-	]);
-	const blocker = blockerFor(session, providerEnv);
+	const blocker = blockerFor(session, await readProviderEnv(session.toolType));
 	if (blocker) return { blocker, currentAccountKey: null, identities: [] };
 	const identities = await window.maestro.agents.getProviderAccounts(session.toolType);
 	return {
 		blocker: null,
-		currentAccountKey: currentAccountKey(session, providerEnv, homeDir),
+		currentAccountKey: await currentAccountKey(session),
 		identities,
 	};
 }
@@ -147,6 +137,23 @@ function forgetMissingConversation(tab: AITab, missing: Set<string>): AITab {
 	return tab.agentSessionId && missing.has(tab.agentSessionId)
 		? { ...tab, agentSessionId: null }
 		: tab;
+}
+
+/** Clears a missing conversation wherever a snoozed entry holds it: standalone or inside a group. */
+function forgetMissingInSnoozed(entry: SnoozedTabEntry, missing: Set<string>): SnoozedTabEntry {
+	if (isSnoozedGroup(entry)) {
+		return {
+			...entry,
+			members: entry.members.map((member) =>
+				member.type === 'ai'
+					? { ...member, tab: forgetMissingConversation(member.tab, missing) }
+					: member
+			),
+		};
+	}
+	return entry.type === 'ai'
+		? { ...entry, tab: forgetMissingConversation(entry.tab, missing) }
+		: entry;
 }
 
 /**
@@ -188,7 +195,7 @@ async function moveAgentToAccount(
 	if (runningTurn(session)) return busyError(session);
 
 	const target = getAccountKeyHelpers(session.toolType)!.normalizeKey(targetAccountKey);
-	const fromAccountKey = currentAccountKey(session, providerEnv, homeDir);
+	const fromAccountKey = await currentAccountKey(session);
 	// An inherited CLAUDE_CONFIG_DIR / CODEX_HOME is invisible to `currentAccountKey`,
 	// so a reported default can still run on a nondefault dir. Selecting the default
 	// always writes the blank override instead of short-circuiting.
@@ -282,11 +289,7 @@ async function moveAgentToAccount(
 				: s.aiTabs,
 			snoozedTabs:
 				missing.size && s.snoozedTabs
-					? s.snoozedTabs.map((entry) =>
-							entry.type === 'ai'
-								? { ...entry, tab: forgetMissingConversation(entry.tab, missing) }
-								: entry
-						)
+					? s.snoozedTabs.map((entry) => forgetMissingInSnoozed(entry, missing))
 					: s.snoozedTabs,
 			// Both fields describe the account being left. The header's quota bars
 			// prefer the stamped snapshot key, so a stale one keeps drawing the old
