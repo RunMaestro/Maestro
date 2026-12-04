@@ -13,6 +13,9 @@ export type {
 	CueEscalationDrawerSusFactorNotice,
 } from './CueEscalationDrawer';
 
+export { CuePolicyFloorNotice } from './CuePolicyFloorNotice';
+export type { CuePolicyFloorNoticeProps } from './CuePolicyFloorNotice';
+
 export {
 	buildScopeChoices,
 	copyCliRemediation,

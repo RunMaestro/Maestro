@@ -43,6 +43,8 @@ import { ActivityLog } from './ActivityLog';
 import { PipelineListTab } from './PipelineListTab';
 import { ScheduledTasksTab } from './ScheduledTasksTab';
 import { BackupTab } from './BackupTab';
+import { CueSafetyTab } from './CueSafetyTab';
+import { CueRuntimeAlertBanner } from './CueRuntimeAlertBanner';
 import { ResizeHandles } from '../ui/ResizeHandles';
 
 // In-memory only - last tab the user was on. Reopening the modal lands here
@@ -151,23 +153,35 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 	const layerStackRef = useRef(layerStack);
 	layerStackRef.current = layerStack;
 
-	// Activity Log search state - lifted here so the modal layer escape handler
-	// can clear it before the layer stack closes the modal.
+	// Activity Log & Safety Audit search state - lifted here so the modal layer
+	// escape handler clears an active filter before closing the modal.
 	const [activitySearchQuery, setActivitySearchQuery] = useState('');
 	const activitySearchInputRef = useRef<HTMLInputElement>(null);
 	const activitySearchQueryRef = useRef(activitySearchQuery);
 	activitySearchQueryRef.current = activitySearchQuery;
 
+	const [auditSearchQuery, setAuditSearchQuery] = useState('');
+	const auditSearchInputRef = useRef<HTMLInputElement>(null);
+	const auditSearchQueryRef = useRef(auditSearchQuery);
+	auditSearchQueryRef.current = auditSearchQuery;
+
 	useModalLayer(MODAL_PRIORITIES.CUE_MODAL, undefined, () => {
 		// The help guide registers its own layer above this one (CUE_HELP), so
 		// Escape while the guide is open is handled there - it never reaches here.
-		// If Activity Log search is focused with text, clear it instead of closing.
-		// First Escape clears, second Escape (now with empty input) closes the modal.
+		// If Activity Log or Safety Audit search is focused with text, clear it
+		// instead of closing. First Escape clears, second Escape closes the modal.
 		if (
 			document.activeElement === activitySearchInputRef.current &&
 			activitySearchQueryRef.current.length > 0
 		) {
 			setActivitySearchQuery('');
+			return;
+		}
+		if (
+			document.activeElement === auditSearchInputRef.current &&
+			auditSearchQueryRef.current.length > 0
+		) {
+			setAuditSearchQuery('');
 			return;
 		}
 		// Skip the dirty-changes confirmation when a save is already in flight -
@@ -390,10 +404,29 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 
 	const handleOpenHelp = useCallback(() => setShowHelp(true), []);
 	const handleCloseHelp = useCallback(() => setShowHelp(false), []);
+	const handleOpenEscalationDrawer = useCallback((escalationId?: string) => {
+		if (escalationId) {
+			setFocusedEscalationId(escalationId);
+		}
+		setEscalationDrawerOpen(true);
+	}, []);
 	const handleCloseEscalationDrawer = useCallback(() => {
 		setEscalationDrawerOpen(false);
 		setFocusedEscalationId(null);
 	}, []);
+	const handleOpenPolicyReceipt = useCallback(
+		(receiptId: string) => {
+			setAuditSearchQuery(receiptId);
+			handleSetActiveTab('safety');
+		},
+		[handleSetActiveTab]
+	);
+
+	const pendingEscalationCount = useMemo(
+		() => cuePolicy.escalations.filter((e) => e.status === 'pending').length,
+		[cuePolicy.escalations]
+	);
+	const susFactorFailOpen = cuePolicy.presetState?.config.susfactor_fail_mode_desktop === 'open';
 
 	// Retry re-fetches both streams so a transient graph-fetch failure and a
 	// main Cue status failure both clear on one click.
@@ -450,6 +483,22 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 							handleToggle={handleToggle}
 							onOpenHelp={handleOpenHelp}
 							onClose={handleCloseWithConfirm}
+							safetyPresetLabel={cuePolicy.presetState?.config.label ?? 'Balanced'}
+							safetyWaivers={cuePolicy.waivers}
+							safetyEscalations={cuePolicy.escalations}
+							safetyNowMs={cuePolicy.nowMs}
+							susFactorFailOpen={susFactorFailOpen}
+							onOpenEscalations={() => handleOpenEscalationDrawer()}
+						/>
+
+						<CueRuntimeAlertBanner
+							theme={theme}
+							escalations={cuePolicy.escalations}
+							susFactorFailOpen={susFactorFailOpen}
+							onInspectEscalations={handleOpenEscalationDrawer}
+							onApproveEscalation={cuePolicy.approveEscalation}
+							onAbortEscalation={cuePolicy.abortEscalation}
+							onSwitchFailClosed={() => cuePolicy.setPreset('balanced').then(() => undefined)}
 						/>
 
 						{/* Body */}
@@ -510,6 +559,7 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 									searchQuery={activitySearchQuery}
 									setSearchQuery={setActivitySearchQuery}
 									searchInputRef={activitySearchInputRef}
+									onOpenPolicyReceipt={handleOpenPolicyReceipt}
 								/>
 							</div>
 						) : activeTab === 'backup' ? (
@@ -517,46 +567,29 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 								<BackupTab theme={theme} />
 							</div>
 						) : activeTab === 'safety' ? (
-							<div
-								className="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-4"
-								data-testid="cue-safety-tab-shell"
-							>
-								<div
-									className="rounded-lg border p-4 flex flex-wrap items-center justify-between gap-3"
-									style={{
-										backgroundColor: theme.colors.bgActivity,
-										borderColor: theme.colors.border,
-									}}
-								>
-									<div>
-										<h3 className="text-sm font-semibold" style={{ color: theme.colors.textMain }}>
-											Safety Posture &amp; Pending Escalations
-										</h3>
-										<p className="text-xs mt-0.5" style={{ color: theme.colors.textDim }}>
-											Preset: {cuePolicy.presetState?.config.label ?? 'Balanced'} ·{' '}
-											{cuePolicy.waivers.length} active{' '}
-											{cuePolicy.waivers.length === 1 ? 'override' : 'overrides'} ·{' '}
-											{cuePolicy.escalations.filter((e) => e.status === 'pending').length} pending{' '}
-											{cuePolicy.escalations.filter((e) => e.status === 'pending').length === 1
-												? 'escalation'
-												: 'escalations'}
-										</p>
-									</div>
-									<button
-										type="button"
-										onClick={() => setEscalationDrawerOpen(true)}
-										className="px-3 py-1.5 rounded border text-xs font-medium transition-colors cursor-pointer"
-										style={{
-											backgroundColor: theme.colors.bgMain,
-											borderColor: theme.colors.border,
-											color: theme.colors.textMain,
-										}}
-										data-testid="open-escalation-drawer-btn"
-									>
-										Inspect Escalations
-									</button>
-								</div>
-							</div>
+							<CueSafetyTab
+								theme={theme}
+								presetState={cuePolicy.presetState}
+								waivers={cuePolicy.waivers}
+								susFactorBlocks={cuePolicy.susFactorBlocks}
+								auditEvents={cuePolicy.auditEvents}
+								auditNextCursor={cuePolicy.auditNextCursor}
+								pendingEscalationCount={pendingEscalationCount}
+								loading={cuePolicy.loading}
+								error={cuePolicy.error}
+								nowMs={cuePolicy.nowMs}
+								onRefresh={cuePolicy.refresh}
+								onSetPreset={cuePolicy.setPreset}
+								onRevokeWaiver={cuePolicy.revokeWaiver}
+								onRevokeAllWaivers={cuePolicy.revokeAllWaivers}
+								onAllowSusFactorBlock={cuePolicy.allowSusFactorBlock}
+								onDismissSusFactorBlock={cuePolicy.dismissSusFactorBlock}
+								onLoadMoreAudit={() => cuePolicy.loadMoreAudit()}
+								onOpenEscalations={() => handleOpenEscalationDrawer()}
+								auditSearchQuery={auditSearchQuery}
+								setAuditSearchQuery={setAuditSearchQuery}
+								auditSearchInputRef={auditSearchInputRef}
+							/>
 						) : (
 							<CuePipelineEditor
 								sessions={sessionInfoList}

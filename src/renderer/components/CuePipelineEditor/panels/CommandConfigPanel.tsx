@@ -13,6 +13,7 @@
 
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { ExternalLink, Send, Terminal } from 'lucide-react';
+import type { CuePolicyViolation } from '../../../../shared/cue/policy-contracts';
 import type { Theme } from '../../../types';
 import {
 	CUE_COLOR,
@@ -23,8 +24,15 @@ import {
 } from '../../../../shared/cue-pipeline-types';
 import { useDebouncedCallback } from '../../../hooks/utils';
 import { registerPendingEdit } from '../../../hooks/cue/pendingEditsRegistry';
+import { CuePolicyFloorNotice } from '../../CueModal/policy/CuePolicyFloorNotice';
 import { getInputStyle, getLabelStyle } from './triggers/triggerConfigStyles';
 import { CueSelect } from './CueSelect';
+
+const RAW_SHELL_TEMPLATE_REGEX = /\{\{\s*(CUE_[A-Z0-9_]+)\s*\}\}/g;
+
+function rewriteShellTemplateVarsToEnv(shell: string): string {
+	return shell.replace(RAW_SHELL_TEMPLATE_REGEX, (_match, varName: string) => `"$${varName}"`);
+}
 
 interface CommandConfigPanelProps {
 	node: PipelineNode;
@@ -364,13 +372,60 @@ export function CommandConfigPanel({
 						minHeight: 0,
 						display: 'flex',
 						flexDirection: 'column',
+						gap: 6,
 					}}
 				>
+					{(() => {
+						const matches = Array.from(localShell.matchAll(RAW_SHELL_TEMPLATE_REGEX)).map(
+							(m) => m[1]
+						);
+						if (matches.length === 0) return null;
+						const firstVar = matches[0];
+						const fixedCommand = rewriteShellTemplateVarsToEnv(localShell);
+						const floorViolation: CuePolicyViolation = {
+							policyId: 'cue.floor.shell-arg-safety',
+							tier: 0,
+							outcome: 'block',
+							code: 'CUE_SAFETY_FLOOR_VIOLATION',
+							message: `Raw {{${firstVar}}} inside a shell string lets external filenames or event text execute arbitrary shell syntax.`,
+							overridable: false,
+							allowedScopes: [],
+							maxDurationMs: null,
+							requireConfirmPhrase: false,
+							requireReason: false,
+							enterpriseLocked: false,
+							safeFix: {
+								label: `Replace with "$${firstVar}" env var`,
+								patch: { shell: fixedCommand },
+							},
+							blastRadius: {
+								summary: 'Shell command interpolates untrusted template values directly.',
+								affectedAgents: data.owningSessionName ? [data.owningSessionName] : [],
+								affectedSubscriptions: [localName || 'command'],
+								shellCommands: [localShell],
+							},
+							remediation: {
+								summary: `Reference the sanitized environment variable "$${firstVar}" instead of raw {{${firstVar}}} interpolation.`,
+							},
+						};
+						return (
+							<CuePolicyFloorNotice
+								theme={theme}
+								violation={floorViolation}
+								compact
+								testId="command-shell-floor-notice"
+								onApplySafeFix={() => {
+									setLocalShell(fixedCommand);
+									onUpdateNode(node.id, { shell: fixedCommand });
+								}}
+							/>
+						);
+					})()}
 					<label style={themedLabelStyle}>Shell command</label>
 					<textarea
 						value={localShell}
 						onChange={handleShellChange}
-						placeholder="e.g. npm run lint -- {{CUE_FILE_PATH}}"
+						placeholder='e.g. npm run lint -- "$CUE_FILE_PATH"'
 						spellCheck={false}
 						style={{
 							...themedInputStyle,
@@ -385,13 +440,14 @@ export function CommandConfigPanel({
 						style={{
 							color: theme.colors.textDim,
 							fontSize: 10,
-							marginTop: 4,
+							marginTop: 2,
 							flexShrink: 0,
 						}}
 					>
-						Runs through the user&apos;s shell so PATH and quoting/pipes/globs work as in a
-						terminal. Cue template variables ({'{{CUE_FILE_PATH}}'}, {'{{CUE_FROM_AGENT}}'},{' '}
-						{'{{CUE_SOURCE_OUTPUT}}'}, etc.) are substituted before spawn.
+						Runs through the user&apos;s shell in the owning agent&apos;s project root. Reference
+						Cue values via sanitized environment variables (<code>&quot;$CUE_FILE_PATH&quot;</code>,{' '}
+						<code>&quot;$CUE_FROM_AGENT&quot;</code>, <code>&quot;$CUE_SOURCE_OUTPUT&quot;</code>)
+						rather than raw <code>{'{{CUE_*}}'}</code> interpolation to prevent shell injection.
 					</div>
 				</div>
 			) : (

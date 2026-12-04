@@ -8,7 +8,6 @@
 
 import { memo } from 'react';
 import {
-	X,
 	Zap,
 	HelpCircle,
 	LayoutDashboard,
@@ -19,9 +18,15 @@ import {
 	ListChecks,
 	Shield,
 } from 'lucide-react';
+import type {
+	CuePendingEscalationSummary,
+	CueWaiverRecord,
+} from '../../../shared/cue/policy-contracts';
 import type { Theme } from '../../types';
 import { ToggleSwitchTrack } from '../ui/ToggleSwitch';
+import { EscCloseButton } from '../ui/EscCloseButton';
 import { CUE_COLOR } from '../../../shared/cue-pipeline-types';
+import { CueSafetyHeaderPill } from './CueSafetyHeaderPill';
 
 /** Tab ids. Kept in sync with the `cue` entry in `shared/uiSurfaces.ts`, which
  *  is what `maestro-cli open cue --tab <id>` deep-links against.
@@ -61,6 +66,13 @@ export interface CueModalHeaderProps {
 	handleToggle: () => void;
 	onOpenHelp: () => void;
 	onClose: () => void;
+	/** Optional safety header pill state (omitted in isolated header tests). */
+	safetyPresetLabel?: string;
+	safetyWaivers?: CueWaiverRecord[];
+	safetyEscalations?: CuePendingEscalationSummary[];
+	safetyNowMs?: number;
+	susFactorFailOpen?: boolean;
+	onOpenEscalations?: () => void;
 }
 
 function CueModalHeaderInner({
@@ -72,6 +84,12 @@ function CueModalHeaderInner({
 	handleToggle,
 	onOpenHelp,
 	onClose,
+	safetyPresetLabel,
+	safetyWaivers,
+	safetyEscalations,
+	safetyNowMs,
+	susFactorFailOpen,
+	onOpenEscalations,
 }: CueModalHeaderProps) {
 	return (
 		<div className="shrink-0">
@@ -97,6 +115,20 @@ function CueModalHeaderInner({
 					</button>
 				</div>
 				<div className="flex items-center gap-3">
+					{/* Safety posture / active overrides / pending escalations pill */}
+					{safetyPresetLabel !== undefined && (
+						<CueSafetyHeaderPill
+							theme={theme}
+							presetLabel={safetyPresetLabel}
+							waivers={safetyWaivers ?? []}
+							escalations={safetyEscalations ?? []}
+							nowMs={safetyNowMs ?? Date.now()}
+							susFactorFailOpen={susFactorFailOpen}
+							onOpenSafety={() => setActiveTab('safety')}
+							onOpenEscalations={onOpenEscalations ?? (() => setActiveTab('safety'))}
+						/>
+					)}
+
 					{/* Master toggle */}
 					<button
 						onClick={handleToggle}
@@ -121,15 +153,7 @@ function CueModalHeaderInner({
 					</button>
 
 					{/* Close button */}
-					<button
-						onClick={onClose}
-						className="p-1.5 rounded-md hover:bg-white/10 transition-colors"
-						style={{ color: theme.colors.textDim }}
-						aria-label="Close"
-						title="Close"
-					>
-						<X className="w-4 h-4" />
-					</button>
+					<EscCloseButton theme={theme} onClose={onClose} label="Close (Esc)" />
 				</div>
 			</div>
 

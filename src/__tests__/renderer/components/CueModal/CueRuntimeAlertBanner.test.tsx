@@ -1,0 +1,337 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, fireEvent, waitFor, renderHook, act } from '@testing-library/react';
+import { CueRuntimeAlertBanner } from '../../../../renderer/components/CueModal/CueRuntimeAlertBanner';
+import { CueSafetyHeaderPill } from '../../../../renderer/components/CueModal/CueSafetyHeaderPill';
+import { ActivityLog } from '../../../../renderer/components/CueModal/ActivityLog';
+import { useCuePolicyNotifications } from '../../../../renderer/hooks/cue/useCuePolicyNotifications';
+import { useModalStore } from '../../../../renderer/stores/modalStore';
+import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
+import { notifyToast } from '../../../../renderer/stores/notificationStore';
+import type {
+	CuePendingEscalationSummary,
+	CueWaiverRecord,
+} from '../../../../shared/cue/policy-contracts';
+import type { CueRunResult } from '../../../../shared/cue/contracts';
+import type { EncoreFeatureFlags } from '../../../../renderer/types';
+import { mockTheme } from '../../../helpers/mockTheme';
+
+vi.mock('../../../../renderer/stores/notificationStore', () => ({
+	notifyToast: vi.fn(),
+}));
+
+const NOW = 1_760_000_000_000;
+
+function makeEscalation(
+	overrides: Partial<CuePendingEscalationSummary> = {}
+): CuePendingEscalationSummary {
+	return {
+		escalationId: 'esc-1',
+		correlationToken: 'tok-123',
+		policyId: 'cue.guard.chain-depth',
+		tier: 1,
+		chokePoint: 'dispatch',
+		sessionId: 'sess-1',
+		subscriptionName: 'ci-loop',
+		pipelineName: 'ci-loop',
+		status: 'pending',
+		violation: {
+			policyId: 'cue.guard.chain-depth',
+			tier: 1,
+			outcome: 'escalate',
+			code: 'CUE_POLICY_BLOCKED',
+			message: 'Pipeline "ci-loop" hit its 25-run chain cap.',
+			overridable: true,
+			allowedScopes: ['once', 'duration'],
+			maxDurationMs: 86_400_000,
+			requireConfirmPhrase: false,
+			requireReason: false,
+			currentValue: 25,
+			limitValue: 25,
+			enterpriseLocked: false,
+			blastRadius: {
+				summary: 'Chain run cap reached.',
+				affectedAgents: ['repo-agent'],
+				affectedSubscriptions: ['ci-loop'],
+			},
+			remediation: {
+				summary: 'Allow +25 more runs or stop the chain.',
+				cliCommand: 'maestro-cli cue policy resolve esc-1 --approve --token tok-123',
+			},
+		},
+		createdAt: NOW - 5_000,
+		expiresAt: NOW + 895_000,
+		...overrides,
+	};
+}
+
+describe('CueRuntimeAlertBanner', () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+	});
+
+	it('renders nothing when there are no pending escalations and SusFactor is not fail-open', () => {
+		const { container } = render(
+			<CueRuntimeAlertBanner
+				theme={mockTheme}
+				escalations={[]}
+				onInspectEscalations={vi.fn()}
+				onApproveEscalation={vi.fn()}
+				onAbortEscalation={vi.fn()}
+			/>
+		);
+		expect(container.firstChild).toBeNull();
+	});
+
+	it('renders single-click [Allow +25] and [Stop Chain] for Tier 1 chain cap hit', async () => {
+		const onApprove = vi.fn().mockResolvedValue({ ok: true });
+		const onAbort = vi.fn().mockResolvedValue({ ok: true });
+		const esc = makeEscalation();
+
+		render(
+			<CueRuntimeAlertBanner
+				theme={mockTheme}
+				escalations={[esc]}
+				onInspectEscalations={vi.fn()}
+				onApproveEscalation={onApprove}
+				onAbortEscalation={onAbort}
+				webDesktopOverride={false}
+			/>
+		);
+
+		const banner = screen.getByTestId('cue-runtime-alert-banner');
+		expect(banner).toHaveAttribute('role', 'status');
+		expect(banner).toHaveAttribute('aria-live', 'polite');
+
+		fireEvent.click(screen.getByTestId('banner-allow-plus-25'));
+		await waitFor(() =>
+			expect(onApprove).toHaveBeenCalledWith(
+				expect.objectContaining({
+					escalationId: 'esc-1',
+					correlationToken: 'tok-123',
+					overrideValue: { max_chain_runs: 50 },
+				})
+			)
+		);
+
+		fireEvent.click(screen.getByTestId('banner-stop-chain'));
+		await waitFor(() =>
+			expect(onAbort).toHaveBeenCalledWith(
+				expect.objectContaining({
+					escalationId: 'esc-1',
+					correlationToken: 'tok-123',
+				})
+			)
+		);
+	});
+
+	it('escalates to role="alert" + assertive aria-live on SusFactor fail-open and calls onSwitchFailClosed', async () => {
+		const onSwitch = vi.fn().mockResolvedValue(undefined);
+		render(
+			<CueRuntimeAlertBanner
+				theme={mockTheme}
+				escalations={[]}
+				susFactorFailOpen
+				onInspectEscalations={vi.fn()}
+				onApproveEscalation={vi.fn()}
+				onAbortEscalation={vi.fn()}
+				onSwitchFailClosed={onSwitch}
+				webDesktopOverride={false}
+			/>
+		);
+
+		const banner = screen.getByTestId('cue-runtime-alert-banner');
+		expect(banner).toHaveAttribute('role', 'alert');
+		expect(banner).toHaveAttribute('aria-live', 'assertive');
+
+		fireEvent.click(screen.getByTestId('banner-switch-fail-closed'));
+		await waitFor(() => expect(onSwitch).toHaveBeenCalledTimes(1));
+	});
+});
+
+describe('CueSafetyHeaderPill', () => {
+	it('shows calm preset pill when clean, amber overrides pill when waivers active, and red pending pill', () => {
+		const onOpenSafety = vi.fn();
+		const onOpenEscalations = vi.fn();
+		const { rerender } = render(
+			<CueSafetyHeaderPill
+				theme={mockTheme}
+				presetLabel="Balanced"
+				waivers={[]}
+				escalations={[]}
+				nowMs={NOW}
+				onOpenSafety={onOpenSafety}
+				onOpenEscalations={onOpenEscalations}
+			/>
+		);
+
+		fireEvent.click(screen.getByTestId('cue-safety-preset-pill'));
+		expect(onOpenSafety).toHaveBeenCalledTimes(1);
+
+		const waiver: CueWaiverRecord = {
+			waiverId: 'w1',
+			receiptId: 'r1',
+			policyId: 'cue.risk.outbound-webhook-target',
+			tier: 2,
+			scope: 'duration',
+			managedPolicyRevision: null,
+			actorSurface: 'desktop-ui',
+			reason: 'test',
+			confirmPhraseVerified: false,
+			anchorKind: 'local-file',
+			createdAt: NOW - 1000,
+			expiresAt: NOW + 30 * 60_000,
+			remainingUses: null,
+			revokedAt: null,
+		};
+
+		rerender(
+			<CueSafetyHeaderPill
+				theme={mockTheme}
+				presetLabel="Balanced"
+				waivers={[waiver]}
+				escalations={[makeEscalation()]}
+				nowMs={NOW}
+				onOpenSafety={onOpenSafety}
+				onOpenEscalations={onOpenEscalations}
+			/>
+		);
+
+		expect(screen.getByTestId('cue-safety-overrides-pill')).toHaveTextContent(
+			'1 Active Override · 30m'
+		);
+		fireEvent.click(screen.getByTestId('cue-safety-pending-pill'));
+		expect(onOpenEscalations).toHaveBeenCalledTimes(1);
+	});
+});
+
+describe('ActivityLog policy statuses', () => {
+	it('renders paused_policy ("Paused by Guardrail") and blocked_policy ("Blocked by Policy") with linked policyReceiptId', () => {
+		const onOpenReceipt = vi.fn();
+		const baseEvent = {
+			id: 'e1',
+			type: 'github.pull_request' as const,
+			timestamp: new Date(NOW).toISOString(),
+			triggerName: 'pr-triage',
+			payload: { number: 418, title: 'Untrusted PR' },
+		};
+		const log: CueRunResult[] = [
+			{
+				runId: 'run-paused',
+				sessionId: 's1',
+				sessionName: 'Agent A',
+				subscriptionName: 'ci-loop',
+				event: baseEvent,
+				status: 'paused_policy',
+				stdout: '',
+				stderr: '',
+				exitCode: null,
+				durationMs: 0,
+				startedAt: new Date(NOW).toISOString(),
+				endedAt: '',
+				policyReceiptId: 'rcpt_pause_01',
+				policyId: 'cue.guard.chain-depth',
+			},
+			{
+				runId: 'run-blocked',
+				sessionId: 's1',
+				sessionName: 'Agent A',
+				subscriptionName: 'pr-triage',
+				event: baseEvent,
+				status: 'blocked_policy',
+				stdout: '',
+				stderr: '',
+				exitCode: null,
+				durationMs: 0,
+				startedAt: new Date(NOW - 5000).toISOString(),
+				endedAt: new Date(NOW - 4000).toISOString(),
+				policyReceiptId: 'rcpt_block_99',
+				policyId: 'cue.risk.susfactor-bypass',
+			},
+		];
+
+		render(
+			<ActivityLog
+				log={log}
+				theme={mockTheme}
+				subscriptionPipelineMap={new Map()}
+				searchQuery=""
+				setSearchQuery={vi.fn()}
+				searchInputRef={{ current: null }}
+				onOpenPolicyReceipt={onOpenReceipt}
+			/>
+		);
+
+		expect(screen.getByTestId('activity-status-paused-policy')).toHaveTextContent(
+			'Paused by Guardrail'
+		);
+		expect(screen.getByTestId('activity-status-blocked-policy')).toHaveTextContent(
+			'Blocked by Policy'
+		);
+
+		// Expand blocked row to inspect receipt and jump to Safety Audit
+		fireEvent.click(screen.getByTestId('activity-status-blocked-policy'));
+		expect(screen.getByTestId('activity-policy-receipt-id')).toHaveTextContent('rcpt_block_99');
+		fireEvent.click(screen.getByRole('button', { name: 'View in Safety Audit' }));
+		expect(onOpenReceipt).toHaveBeenCalledWith('rcpt_block_99');
+	});
+});
+
+describe('useCuePolicyNotifications', () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+		useSettingsStore.setState({
+			encoreFeatures: { maestroCue: true } as unknown as EncoreFeatureFlags,
+		});
+		useModalStore.setState({ modals: new Map() });
+	});
+
+	it('emits deduplicated non-intrusive toast with open-surface clickAction when CueModal is closed', () => {
+		let capturedOpened: ((esc: CuePendingEscalationSummary) => void) | null = null;
+		const existing = (window as unknown as Record<string, unknown>).maestro as
+			| Record<string, unknown>
+			| undefined;
+		(window as unknown as Record<string, unknown>).maestro = {
+			...existing,
+			cuePolicy: {
+				...(existing?.cuePolicy as Record<string, unknown> | undefined),
+				onEscalationOpened: (cb: (esc: CuePendingEscalationSummary) => void) => {
+					capturedOpened = cb;
+					return () => {};
+				},
+			},
+		};
+
+		renderHook(() => useCuePolicyNotifications());
+		expect(capturedOpened).toBeTruthy();
+
+		const esc = makeEscalation({ tier: 2, policyId: 'cue.risk.susfactor-bypass' });
+		act(() => {
+			capturedOpened!(esc);
+			// Duplicate within 60s coalesced
+			capturedOpened!(esc);
+		});
+
+		expect(notifyToast).toHaveBeenCalledTimes(1);
+		expect(notifyToast).toHaveBeenCalledWith(
+			expect.objectContaining({
+				color: 'red',
+				clickAction: {
+					kind: 'open-surface',
+					surface: 'cue',
+					tab: 'safety',
+					escalationId: 'esc-1',
+				},
+			})
+		);
+
+		// Suppressed while CueModal is open
+		vi.mocked(notifyToast).mockClear();
+		useModalStore.setState({
+			modals: new Map([['cueModal', { open: true, data: undefined }]]),
+		});
+		act(() => {
+			capturedOpened!(makeEscalation({ escalationId: 'esc-2', subscriptionName: 'other-sub' }));
+		});
+		expect(notifyToast).not.toHaveBeenCalled();
+	});
+});

@@ -53,7 +53,7 @@ vi.mock('../../../renderer/components/ui/Modal', () => ({
 		onConfirm: () => void;
 		confirmLabel: string;
 		cancelLabel?: string;
-		confirmDisabled: boolean;
+		confirmDisabled?: boolean;
 		theme: Theme;
 	}) => (
 		<>
@@ -63,6 +63,8 @@ vi.mock('../../../renderer/components/ui/Modal', () => ({
 			</button>
 		</>
 	),
+	MODAL_BUTTON_BASE_CLASS: 'px-3 py-1.5 rounded text-xs',
+	MODAL_BUTTON_SECONDARY_CLASS: 'border',
 }));
 
 // Mock modal priorities
@@ -70,6 +72,9 @@ vi.mock('../../../renderer/constants/modalPriorities', () => ({
 	MODAL_PRIORITIES: {
 		CUE_YAML_EDITOR: 463,
 		CUE_PATTERN_PREVIEW: 464,
+		CONFIRM: 1000,
+		CUE_POLICY_RISK_REVIEW: 1006,
+		CUE_POLICY_CRITICAL_CONFIRM: 1007,
 	},
 }));
 
@@ -723,8 +728,8 @@ describe('CueYamlEditor', () => {
 			expect(defaultProps.onClose).toHaveBeenCalledOnce();
 		});
 
-		it('should prompt for confirmation when Exit is clicked with dirty content', async () => {
-			const mockConfirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+		it('should prompt for confirmation via ConfirmModal when Exit is clicked with dirty content (no window.confirm)', async () => {
+			const mockWindowConfirm = vi.spyOn(window, 'confirm');
 			mockReadYaml.mockResolvedValue('original');
 
 			render(<CueYamlEditor {...defaultProps} />);
@@ -739,14 +744,15 @@ describe('CueYamlEditor', () => {
 
 			fireEvent.click(screen.getByText('Exit'));
 
-			expect(mockConfirm).toHaveBeenCalledWith('You have unsaved changes. Discard them?');
+			expect(mockWindowConfirm).not.toHaveBeenCalled();
+			expect(screen.getByText('You have unsaved changes. Discard them?')).toBeInTheDocument();
+			fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
 			expect(defaultProps.onClose).not.toHaveBeenCalled();
 
-			mockConfirm.mockRestore();
+			mockWindowConfirm.mockRestore();
 		});
 
-		it('should close when user confirms discard on Exit', async () => {
-			const mockConfirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+		it('should close when user confirms discard in ConfirmModal on Exit', async () => {
 			mockReadYaml.mockResolvedValue('original');
 
 			render(<CueYamlEditor {...defaultProps} />);
@@ -760,10 +766,10 @@ describe('CueYamlEditor', () => {
 			});
 
 			fireEvent.click(screen.getByText('Exit'));
+			expect(screen.getByText('You have unsaved changes. Discard them?')).toBeInTheDocument();
+			fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
 
 			expect(defaultProps.onClose).toHaveBeenCalledOnce();
-
-			mockConfirm.mockRestore();
 		});
 	});
 
@@ -818,9 +824,9 @@ describe('CueYamlEditor', () => {
 			expect(mockOpenCueModalWithTab).toHaveBeenCalledWith('pipeline');
 		});
 
-		it('should prompt for confirmation when navigating with unsaved changes', async () => {
+		it('should prompt for confirmation via ConfirmModal when navigating with unsaved changes', async () => {
 			mockCueModalOpen = false;
-			const mockConfirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+			const mockWindowConfirm = vi.spyOn(window, 'confirm');
 			mockReadYaml.mockResolvedValue('original');
 
 			render(<CueYamlEditor {...defaultProps} />);
@@ -835,11 +841,92 @@ describe('CueYamlEditor', () => {
 
 			fireEvent.click(screen.getByText('Dashboard'));
 
-			expect(mockConfirm).toHaveBeenCalledWith('You have unsaved changes. Discard them?');
+			expect(mockWindowConfirm).not.toHaveBeenCalled();
+			expect(screen.getByText('You have unsaved changes. Discard them?')).toBeInTheDocument();
+			fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
 			expect(defaultProps.onClose).not.toHaveBeenCalled();
 			expect(mockOpenCueModalWithTab).not.toHaveBeenCalled();
 
-			mockConfirm.mockRestore();
+			mockWindowConfirm.mockRestore();
+		});
+	});
+
+	describe('policy diagnostics & 1-click safe fixes', () => {
+		it('displays YamlPolicyPanel for Tier 0 floors, disables Save, and applies 1-click safeFix', async () => {
+			const mockEvaluateConfig = vi
+				.fn()
+				.mockResolvedValueOnce({
+					ok: false,
+					outcome: 'block',
+					chokePoint: 'config-save',
+					preset: 'balanced',
+					managedPolicyRevision: null,
+					appliedWaivers: [],
+					evaluatedAt: Date.now(),
+					violations: [
+						{
+							policyId: 'cue.floor.shell-arg-safety',
+							tier: 0,
+							outcome: 'block',
+							code: 'CUE_SAFETY_FLOOR_VIOLATION',
+							message: 'Raw {{CUE_FILE_PATH}} inside shell command.',
+							overridable: false,
+							allowedScopes: [],
+							maxDurationMs: null,
+							requireConfirmPhrase: false,
+							requireReason: false,
+							enterpriseLocked: false,
+							line: 3,
+							safeFix: {
+								label: 'Use "$CUE_FILE_PATH"',
+								patch: { shell_arg_mode: 'env-only' },
+							},
+							blastRadius: {
+								summary: 'Shell injection',
+								affectedAgents: ['Agent'],
+								affectedSubscriptions: ['lint'],
+							},
+							remediation: {
+								summary: 'Use "$CUE_FILE_PATH" instead.',
+							},
+						},
+					],
+				})
+				.mockResolvedValue({
+					ok: true,
+					outcome: 'allow',
+					chokePoint: 'config-save',
+					preset: 'balanced',
+					managedPolicyRevision: null,
+					appliedWaivers: [],
+					evaluatedAt: Date.now(),
+					violations: [],
+				});
+
+			(window as unknown as Record<string, Record<string, unknown>>).maestro.cuePolicy = {
+				evaluateConfig: mockEvaluateConfig,
+			};
+
+			mockReadYaml.mockResolvedValue(
+				'subscriptions:\n  - name: lint\n    command: "eslint {{CUE_FILE_PATH}}"'
+			);
+
+			render(<CueYamlEditor {...defaultProps} />);
+
+			expect(await screen.findByTestId('yaml-policy-panel')).toBeInTheDocument();
+			expect(screen.getByText(/1 Hard Floor \(blocks save\)/i)).toBeInTheDocument();
+			expect(screen.getByRole('button', { name: 'Fix 1 hard floor to save' })).toBeDisabled();
+
+			// Apply 1-click safe fix rewrites {{CUE_FILE_PATH}} -> "$CUE_FILE_PATH"
+			fireEvent.click(screen.getByTestId('yaml-policy-fix-cue.floor.shell-arg-safety'));
+			await waitFor(() => {
+				expect((screen.getByTestId('yaml-editor') as HTMLTextAreaElement).value).toContain(
+					'"$CUE_FILE_PATH"'
+				);
+			});
+			await waitFor(() => {
+				expect(screen.queryByTestId('yaml-policy-panel')).not.toBeInTheDocument();
+			});
 		});
 	});
 

@@ -799,7 +799,7 @@ describe('CueModal', () => {
 				useCueDirtyStore.getState().setPipelineSaving(true);
 			});
 
-			const closeButton = screen.getByLabelText('Close');
+			const closeButton = screen.getByLabelText('Close (Esc)');
 			fireEvent.click(closeButton);
 
 			expect(mockShowConfirmation).not.toHaveBeenCalled();
@@ -974,14 +974,14 @@ describe('CueModal', () => {
 			mockCueModalData.value = { initialTab: 'dashboard' };
 
 			const { rerender } = render(<CueModal theme={mockTheme} onClose={mockOnClose} />);
-			expect(screen.queryByTestId('cue-safety-tab-shell')).not.toBeInTheDocument();
+			expect(screen.queryByTestId('cue-safety-tab')).not.toBeInTheDocument();
 			expect(screen.queryByTestId('cue-escalation-drawer')).not.toBeInTheDocument();
 
 			// Simulate toast click or CLI deep-link updating cueModalData while mounted
 			mockCueModalData.value = { initialTab: 'safety', escalationId: 'esc-live-99' };
 			rerender(<CueModal theme={mockTheme} onClose={mockOnClose} />);
 
-			expect(screen.getByTestId('cue-safety-tab-shell')).toBeInTheDocument();
+			expect(screen.getByTestId('cue-safety-tab')).toBeInTheDocument();
 			expect(screen.getByTestId('cue-escalation-drawer')).toBeInTheDocument();
 		});
 
@@ -990,14 +990,14 @@ describe('CueModal', () => {
 			mockCueModalData.value = { initialTab: 'safety' };
 
 			render(<CueModal theme={mockTheme} onClose={mockOnClose} />);
-			expect(screen.getByTestId('cue-safety-tab-shell')).toBeInTheDocument();
+			expect(screen.getByTestId('cue-safety-tab')).toBeInTheDocument();
 
 			// Open escalation drawer: Cmd+Shift+] must NOT switch away from Safety
 			fireEvent.click(screen.getByTestId('open-escalation-drawer-btn'));
 			expect(screen.getByTestId('cue-escalation-drawer')).toBeInTheDocument();
 
 			fireEvent.keyDown(window, { key: ']', metaKey: true, shiftKey: true });
-			expect(screen.getByTestId('cue-safety-tab-shell')).toBeInTheDocument();
+			expect(screen.getByTestId('cue-safety-tab')).toBeInTheDocument();
 
 			// Close escalation drawer, then simulate Tier 2 risk review modal on top of layer stack
 			fireEvent.click(screen.getByTestId('escalation-drawer-close'));
@@ -1005,12 +1005,12 @@ describe('CueModal', () => {
 
 			mockGetTopLayer.mockReturnValue({ priority: 1006 });
 			fireEvent.keyDown(window, { key: ']', metaKey: true, shiftKey: true });
-			expect(screen.getByTestId('cue-safety-tab-shell')).toBeInTheDocument();
+			expect(screen.getByTestId('cue-safety-tab')).toBeInTheDocument();
 
 			// Restore CueModal as top layer: Cmd+Shift+] now cycles forward to Dashboard
 			mockGetTopLayer.mockReturnValue({ priority: 460 });
 			fireEvent.keyDown(window, { key: ']', metaKey: true, shiftKey: true });
-			expect(screen.queryByTestId('cue-safety-tab-shell')).not.toBeInTheDocument();
+			expect(screen.queryByTestId('cue-safety-tab')).not.toBeInTheDocument();
 		});
 	});
 });

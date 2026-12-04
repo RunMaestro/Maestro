@@ -1,28 +1,41 @@
 /**
- * BundleImportPanel - import a bundle into the running app.
+ * BundleImportPanel - Safe-by-default bundle importer inside Import Agent modal.
  *
- * Choose a bundle, see what it holds, map each of its workspaces to a local
- * folder, review the dry run (agents, files, conflicts, secrets, shell
- * commands), then import. Same importer as `maestro-cli bundle import`;
- * agents land in the Left Bar through the renderer (`useCueBundleAgentSync`).
- *
- * Shown by the Left Bar's Import Agent modal, which passes the group the
- * agents go in. It imports any bundle, an agent or a pipeline. An exact copy (an export
- * with "Exact copy" on) restores its machine settings and suggests the
- * folders it came from, unless the user turns that off.
+ * Defaults every risky capability OFF (`refuseShellCommands: true`,
+ * `useLocal: false`, `allowMcpCommands: false`, `allowExecutables: false`,
+ * `startPaused: true`). Surfaces exact shell commands, `.mcp.json` launch
+ * commands, executable scripts, `local.json` overrides, and Tier 0 forbidden
+ * paths via `BundleConsentChecklist`, escalating opted-in Tier 2 capabilities
+ * through `CuePolicyRiskModal` pinned to `bundleSha256`.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { FileArchive, FolderOpen, PackagePlus } from 'lucide-react';
+import {
+	Copy,
+	FileArchive,
+	FolderOpen,
+	Hash,
+	PackagePlus,
+	RefreshCw,
+	ShieldAlert,
+} from 'lucide-react';
 import type { Theme } from '../../types';
 import type { CueBundleManifest } from '../../../shared/cue-bundle-types';
+import type { CuePolicyViolation } from '../../../shared/cue/policy-contracts';
 import type { CueBundleFailure, CueBundleInspectOutcome } from '../../../main/cue-bundle-service';
 import type { CueBundleImportPlan } from '../../../main/cue/bundle/cue-bundle-importer';
 import { cueBundleService } from '../../services/cueBundle';
 import { notifyToast } from '../../stores/notificationStore';
 import { captureException } from '../../utils/sentry';
 import { Spinner } from '../ui/Spinner';
-import { BundleNotice, BundleOption, ChipList } from './bundleUi';
+import { BundleNotice, ChipList } from './bundleUi';
+import {
+	BundleConsentChecklist,
+	DEFAULT_BUNDLE_CONSENT_STATE,
+	type BundleConsentState,
+} from './BundleConsentChecklist';
+import { CuePolicyRiskModal } from '../CueModal/policy/CuePolicyRiskModal';
+import { copyCliRemediation, shortHash } from '../CueModal/policy/policyUiHelpers';
 
 type Inspection = Extract<CueBundleInspectOutcome, { ok: true }>;
 
@@ -61,6 +74,81 @@ function claudeSummary(manifest: CueBundleManifest): string[] {
 	return lines;
 }
 
+function buildBundleCliCommand(
+	bundlePath: string,
+	consent: BundleConsentState,
+	isExactCopy: boolean
+): string {
+	const flags: string[] = [];
+	if (!consent.refuseShellCommands) flags.push('--allow-shell');
+	if (consent.allowMcpCommands) flags.push('--allow-mcp');
+	if (consent.allowExecutables) flags.push('--allow-executables');
+	if (isExactCopy && consent.useLocal) flags.push('--use-local');
+	if (!consent.startPaused) flags.push('--start-active');
+	return `maestro-cli bundle import ${JSON.stringify(bundlePath)}${flags.length ? ` ${flags.join(' ')}` : ''}`;
+}
+
+function buildBundleRiskViolation(
+	bundlePath: string,
+	plan: CueBundleImportPlan,
+	consent: BundleConsentState,
+	isExactCopy: boolean
+): CuePolicyViolation {
+	const optedShell = !consent.refuseShellCommands ? plan.shellCommands : [];
+	const optedMcp = consent.allowMcpCommands ? plan.mcpServers : [];
+	const optedExec = consent.allowExecutables ? plan.executables : [];
+	const optedLocal = isExactCopy && consent.useLocal;
+
+	const enabledLabels: string[] = [];
+	if (optedShell.length > 0) enabledLabels.push(`${optedShell.length} shell command(s)`);
+	if (optedMcp.length > 0) enabledLabels.push(`${optedMcp.length} MCP server(s)`);
+	if (optedExec.length > 0) enabledLabels.push(`${optedExec.length} executable file(s)`);
+	if (optedLocal) enabledLabels.push('local.json machine settings & secrets');
+
+	return {
+		policyId: 'cue.risk.bundle-unverified-import',
+		tier: 2,
+		outcome: 'escalate',
+		code: 'CUE_POLICY_BLOCKED',
+		message: `Importing "${plan.bundle.name}" with elevated capabilities enabled: ${enabledLabels.join(', ')}.`,
+		overridable: true,
+		allowedScopes: ['once'],
+		maxDurationMs: null,
+		requireConfirmPhrase: false,
+		requireReason: false,
+		enterpriseLocked: false,
+		bundleHash: plan.bundleSha256,
+		safeFix: {
+			label: 'Import Safely Without Risky Items',
+			patch: {
+				refuseShellCommands: true,
+				allowMcpCommands: false,
+				allowExecutables: false,
+				useLocal: false,
+				startPaused: true,
+			},
+		},
+		blastRadius: {
+			summary: `Archive SHA-256 ${shortHash(plan.bundleSha256) ?? 'unknown'} will apply ${enabledLabels.join(', ')} to ${plan.agents.length} agent(s).`,
+			affectedAgents: plan.agents.map((a) => `${a.name} (${a.toolType})`),
+			affectedSubscriptions: plan.cueConfigs.flatMap((c) => [...c.added, ...c.replaced]),
+			shellCommands: optedShell.map((c) => `${c.subscription}: ${c.command}`),
+			mcpServers: optedMcp.map((m) =>
+				m.command ? `${m.name}: ${m.command} ${(m.args ?? []).join(' ')}`.trim() : m.name
+			),
+			executables: optedExec.map((e) => e.source),
+			pausedTriggers: consent.startPaused
+				? plan.pausedSubscriptions.map((p) => p.subscription)
+				: undefined,
+		},
+		remediation: {
+			summary:
+				'Review every shell command, MCP server, and executable script before confirming, or import safely with elevated capabilities disabled.',
+			cliCommand: buildBundleCliCommand(bundlePath, consent, isExactCopy),
+		},
+	};
+}
+
 export function BundleImportPanel({
 	theme,
 	onImported,
@@ -69,37 +157,50 @@ export function BundleImportPanel({
 }: BundleImportPanelProps) {
 	const [inspection, setInspection] = useState<Inspection | null>(null);
 	const [folders, setFolders] = useState<Record<string, string>>({});
-	const [useLocal, setUseLocal] = useState(true);
+	const [consent, setConsent] = useState<BundleConsentState>({ ...DEFAULT_BUNDLE_CONSENT_STATE });
 	const [plan, setPlan] = useState<CueBundleImportPlan | null>(null);
 	const [failure, setFailure] = useState<CueBundleFailure | null>(null);
 	const [force, setForce] = useState(false);
 	const [busy, setBusy] = useState<'inspect' | 'plan' | 'import' | null>(null);
 	const [imported, setImported] = useState<CueBundleImportPlan | null>(null);
+	const [reviewingRisk, setReviewingRisk] = useState(false);
 
 	const manifest = inspection?.manifest;
 	const isExactCopy = !!manifest?.local;
-	/** The folders an exact copy came from that exist here, suggested until the user picks another. */
+	const forbiddenIssues = useMemo(() => {
+		if (!inspection) return [];
+		return [...inspection.errors, ...inspection.warnings].filter(
+			(i) => i.code === 'FORBIDDEN_ENTRY' || i.code === 'PATH_ESCAPE'
+		);
+	}, [inspection]);
+
+	/** The folders an exact copy came from that exist here, suggested only when useLocal is opted in. */
 	const suggested = useMemo(() => {
 		const out: Record<string, string> = {};
-		if (!useLocal) return out;
+		if (!consent.useLocal) return out;
 		for (const [key, folder] of Object.entries(inspection?.localWorkspaces ?? {})) {
 			if (folder.exists) out[key] = folder.path;
 		}
 		return out;
-	}, [inspection, useLocal]);
+	}, [inspection, consent.useLocal]);
 	const effectiveFolders = useMemo(() => ({ ...suggested, ...folders }), [suggested, folders]);
 	const allMapped = useMemo(
 		() => !!manifest && manifest.workspaces.every((ws) => !!effectiveFolders[ws.key]),
 		[manifest, effectiveFolders]
 	);
 
-	/** Fields every plan and import request carries beyond the folders. */
+	/** Safe-by-default flags threaded identically to dry-run plan and apply. */
 	const requestExtras = useMemo(
 		() => ({
 			...(groupId ? { groupId } : {}),
-			...(isExactCopy ? { useLocal } : {}),
+			refuseShellCommands: consent.refuseShellCommands,
+			allowShellCommands: !consent.refuseShellCommands,
+			allowMcpCommands: consent.allowMcpCommands,
+			allowExecutables: consent.allowExecutables,
+			startPaused: consent.startPaused,
+			...(isExactCopy ? { useLocal: consent.useLocal } : {}),
 		}),
-		[groupId, isExactCopy, useLocal]
+		[groupId, isExactCopy, consent]
 	);
 
 	const reset = () => {
@@ -107,15 +208,14 @@ export function BundleImportPanel({
 		setFailure(null);
 		setForce(false);
 		setImported(null);
+		setReviewingRisk(false);
 	};
 
-	const handleChoose = useCallback(async () => {
-		const bundlePath = await cueBundleService.chooseFile();
-		if (!bundlePath) return;
+	const inspectPath = useCallback(async (bundlePath: string) => {
 		reset();
 		setInspection(null);
 		setFolders({});
-		setUseLocal(true);
+		setConsent({ ...DEFAULT_BUNDLE_CONSENT_STATE });
 		setBusy('inspect');
 		try {
 			const outcome = await cueBundleService.inspect(bundlePath);
@@ -128,6 +228,12 @@ export function BundleImportPanel({
 			setBusy(null);
 		}
 	}, []);
+
+	const handleChoose = useCallback(async () => {
+		const bundlePath = await cueBundleService.chooseFile();
+		if (!bundlePath) return;
+		await inspectPath(bundlePath);
+	}, [inspectPath]);
 
 	const choseOnMount = useRef(false);
 	useEffect(() => {
@@ -144,10 +250,12 @@ export function BundleImportPanel({
 
 	// Dry run whenever the bundle and its folders are all known.
 	useEffect(() => {
-		if (!inspection?.valid || !allMapped) return;
+		if (!inspection?.valid || !allMapped) {
+			setPlan(null);
+			return;
+		}
 		let cancelled = false;
 		setBusy('plan');
-		setPlan(null);
 		setFailure(null);
 		setImported(null);
 		// Approval to overwrite covers the conflicts the user saw, not a new plan's.
@@ -172,44 +280,76 @@ export function BundleImportPanel({
 		};
 	}, [inspection, allMapped, effectiveFolders, requestExtras]);
 
-	const handleImport = useCallback(async () => {
-		if (!inspection) return;
-		setBusy('import');
-		setFailure(null);
-		try {
-			const outcome = await cueBundleService.import({
-				bundlePath: inspection.bundlePath,
-				workspaces: effectiveFolders,
-				force,
-				...requestExtras,
-			});
-			if (!outcome.ok) {
-				setFailure(outcome);
-				return;
+	const executeImport = useCallback(
+		async (overrideConsent?: BundleConsentState) => {
+			if (!inspection) return;
+			const activeConsent = overrideConsent ?? consent;
+			const extras = {
+				...(groupId ? { groupId } : {}),
+				refuseShellCommands: activeConsent.refuseShellCommands,
+				allowShellCommands: !activeConsent.refuseShellCommands,
+				allowMcpCommands: activeConsent.allowMcpCommands,
+				allowExecutables: activeConsent.allowExecutables,
+				startPaused: activeConsent.startPaused,
+				...(isExactCopy ? { useLocal: activeConsent.useLocal } : {}),
+			};
+			setBusy('import');
+			setFailure(null);
+			try {
+				const outcome = await cueBundleService.import({
+					bundlePath: inspection.bundlePath,
+					workspaces: effectiveFolders,
+					force,
+					...extras,
+				});
+				if (!outcome.ok) {
+					setFailure(outcome);
+					return;
+				}
+				setImported(outcome.plan);
+				setPlan(null);
+				notifyToast({
+					color: 'green',
+					title: 'Bundle imported',
+					message: `${outcome.plan.bundle.name}: ${count(outcome.plan.agents.length, 'agent')}`,
+				});
+				onImported?.(outcome.plan);
+			} catch (error) {
+				captureException(error, { extra: { context: 'BundleImportPanel.import' } });
+				setFailure(asFailure(error, 'WRITE_FAILED'));
+			} finally {
+				setBusy(null);
 			}
-			setImported(outcome.plan);
-			setPlan(null);
-			notifyToast({
-				color: 'green',
-				title: 'Bundle imported',
-				message: `${outcome.plan.bundle.name}: ${count(outcome.plan.agents.length, 'agent')}`,
-			});
-			onImported?.(outcome.plan);
-		} catch (error) {
-			captureException(error, { extra: { context: 'BundleImportPanel.import' } });
-			setFailure(asFailure(error, 'WRITE_FAILED'));
-		} finally {
-			setBusy(null);
+		},
+		[inspection, consent, groupId, isExactCopy, effectiveFolders, force, onImported]
+	);
+
+	const riskyOptInCount = useMemo(() => {
+		let countRisky = 0;
+		if (!consent.refuseShellCommands && (plan?.shellCommands.length ?? 0) > 0) countRisky += 1;
+		if (consent.allowMcpCommands && (plan?.mcpServers.length ?? 0) > 0) countRisky += 1;
+		if (consent.allowExecutables && (plan?.executables.length ?? 0) > 0) countRisky += 1;
+		if (isExactCopy && consent.useLocal) countRisky += 1;
+		return countRisky;
+	}, [consent, plan, isExactCopy]);
+
+	const handleImportClick = useCallback(() => {
+		if (!plan || !inspection) return;
+		if (riskyOptInCount > 0) {
+			setReviewingRisk(true);
+			return;
 		}
-	}, [inspection, effectiveFolders, force, requestExtras, onImported]);
+		void executeImport();
+	}, [plan, inspection, riskyOptInCount, executeImport]);
 
 	const conflicts = plan?.conflicts ?? [];
 	const canImport =
 		!!plan && !busy && inspection?.valid === true && (conflicts.length === 0 || force);
+	const shaBadge = shortHash(plan?.bundleSha256);
 
 	return (
-		<div className="space-y-3">
-			<div className="flex items-center gap-3">
+		<div className="space-y-3" data-testid="bundle-import-panel">
+			<div className="flex flex-wrap items-center gap-3">
 				<button
 					onClick={handleChoose}
 					disabled={busy !== null}
@@ -228,7 +368,28 @@ export function BundleImportPanel({
 						{inspection.bundlePath}
 					</span>
 				)}
+				{shaBadge && (
+					<span
+						className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded font-mono text-2xs"
+						style={{
+							backgroundColor: theme.colors.bgActivity,
+							color: theme.colors.textDim,
+						}}
+						title={`Archive SHA-256: ${plan?.bundleSha256}`}
+						data-testid="bundle-sha256-badge"
+					>
+						<Hash className="w-2.5 h-2.5" aria-hidden="true" />
+						SHA-256: {shaBadge}
+					</span>
+				)}
 			</div>
+
+			{!inspection && !busy && !failure && (
+				<div className="text-xs" style={{ color: theme.colors.textDim }}>
+					Choose a .zip bundle to inspect its workspaces, triggers, and permissions before
+					importing.
+				</div>
+			)}
 
 			{manifest && (
 				<div className="space-y-2 text-sm select-text" style={{ color: theme.colors.textMain }}>
@@ -263,23 +424,7 @@ export function BundleImportPanel({
 				</BundleNotice>
 			)}
 
-			{isExactCopy && inspection?.valid && (
-				<BundleNotice theme={theme} tone="warning" title="Exact copy">
-					<div className="text-xs">
-						Holds secret values, binary paths, SSH settings and the folders its agents lived in.
-						Restore them only from a bundle you exported yourself.
-					</div>
-					<BundleOption
-						theme={theme}
-						label="Restore machine settings"
-						hint="env values, binaries, SSH, other providers' settings, folders"
-						checked={useLocal}
-						onChange={setUseLocal}
-						disabled={busy === 'import'}
-					/>
-				</BundleNotice>
-			)}
-
+			{/* Workspaces mapping */}
 			{manifest && inspection?.valid && (
 				<div className="space-y-2">
 					<div className="text-xs" style={{ color: theme.colors.textDim }}>
@@ -314,6 +459,19 @@ export function BundleImportPanel({
 				</div>
 			)}
 
+			{/* Safe-by-default granular capability consent checklist */}
+			{inspection?.valid && (isExactCopy || plan || forbiddenIssues.length > 0) && (
+				<BundleConsentChecklist
+					theme={theme}
+					plan={plan}
+					isExactCopy={isExactCopy}
+					forbiddenIssues={forbiddenIssues}
+					consent={consent}
+					onChange={setConsent}
+					disabled={busy === 'import'}
+				/>
+			)}
+
 			{busy === 'plan' && (
 				<div className="flex items-center gap-2 text-xs" style={{ color: theme.colors.textDim }}>
 					<Spinner size={14} />
@@ -321,7 +479,7 @@ export function BundleImportPanel({
 				</div>
 			)}
 
-			{plan && <PlanSummary theme={theme} plan={plan} />}
+			{plan && <PlanSummary theme={theme} plan={plan} startPaused={consent.startPaused} />}
 
 			{conflicts.length > 0 && (
 				<BundleNotice theme={theme} tone="warning" title={count(conflicts.length, 'conflict')}>
@@ -332,14 +490,31 @@ export function BundleImportPanel({
 					</ul>
 					<label className="flex items-center gap-2 text-xs cursor-pointer">
 						<input type="checkbox" checked={force} onChange={(e) => setForce(e.target.checked)} />
-						Overwrite them with the bundle's version
+						Overwrite them with the bundle&apos;s version
 					</label>
 				</BundleNotice>
 			)}
 
 			{failure && (
 				<BundleNotice theme={theme} tone="error" title="Import refused">
-					{failure.message}
+					<div className="space-y-2">
+						<div>{failure.message}</div>
+						{failure.code === 'BUNDLE_CHANGED' && inspection?.bundlePath && (
+							<button
+								type="button"
+								onClick={() => void inspectPath(inspection.bundlePath)}
+								className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border text-xs font-medium cursor-pointer"
+								style={{
+									backgroundColor: theme.colors.bgMain,
+									borderColor: theme.colors.border,
+									color: theme.colors.textMain,
+								}}
+							>
+								<RefreshCw className="w-3 h-3" />
+								Re-Inspect Archive
+							</button>
+						)}
+					</div>
 				</BundleNotice>
 			)}
 
@@ -347,29 +522,98 @@ export function BundleImportPanel({
 				<BundleNotice theme={theme} tone="success" title={`Imported ${imported.bundle.name}`}>
 					{count(imported.agents.length, 'agent')} added or updated.
 					{imported.cueConfigs.some((c) => c.added.length > 0 || c.replaced.length > 0)
-						? ' Their Cue subscriptions are active now.'
+						? consent.startPaused
+							? ' Their Cue subscriptions were imported paused so you can inspect them before enabling.'
+							: ' Their Cue subscriptions are active now.'
 						: ''}
 				</BundleNotice>
 			)}
 
-			{plan && (
-				<div>
+			{plan && inspection && (
+				<div className="flex flex-wrap items-center justify-between gap-2 pt-1">
 					<button
-						onClick={handleImport}
-						disabled={!canImport}
-						className="flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium transition-colors disabled:opacity-50"
-						style={{ backgroundColor: theme.colors.accent, color: theme.colors.bgMain }}
+						type="button"
+						onClick={() =>
+							void copyCliRemediation(
+								buildBundleCliCommand(inspection.bundlePath, consent, isExactCopy)
+							)
+						}
+						className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs font-medium cursor-pointer"
+						style={{
+							backgroundColor: theme.colors.bgActivity,
+							borderColor: theme.colors.border,
+							color: theme.colors.textDim,
+						}}
+						data-testid="bundle-copy-cli-btn"
 					>
-						{busy === 'import' ? <Spinner size={16} /> : <PackagePlus className="w-4 h-4" />}
-						{busy === 'import' ? 'Importing…' : 'Import'}
+						<Copy className="w-3.5 h-3.5" />
+						Copy CLI
+					</button>
+
+					<button
+						type="button"
+						onClick={handleImportClick}
+						disabled={!canImport}
+						className="flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium transition-colors disabled:opacity-50 cursor-pointer"
+						style={
+							riskyOptInCount > 0
+								? {
+										backgroundColor: `${theme.colors.warning}20`,
+										border: `1px solid ${theme.colors.warning}`,
+										color: theme.colors.warning,
+									}
+								: {
+										backgroundColor: theme.colors.accent,
+										color: theme.colors.accentForeground ?? theme.colors.bgMain,
+									}
+						}
+						data-testid="bundle-import-submit-btn"
+					>
+						{busy === 'import' ? (
+							<Spinner size={16} />
+						) : riskyOptInCount > 0 ? (
+							<ShieldAlert className="w-4 h-4" />
+						) : (
+							<PackagePlus className="w-4 h-4" />
+						)}
+						{busy === 'import'
+							? 'Importing…'
+							: riskyOptInCount > 0
+								? `Review & Import (${riskyOptInCount} Risky ${riskyOptInCount === 1 ? 'Opt-In' : 'Opt-Ins'})...`
+								: 'Import Safely (Paused, No Shell)'}
 					</button>
 				</div>
+			)}
+
+			{reviewingRisk && plan && inspection && (
+				<CuePolicyRiskModal
+					theme={theme}
+					violations={[buildBundleRiskViolation(inspection.bundlePath, plan, consent, isExactCopy)]}
+					targetLabel={plan.bundle.name}
+					onApplySaferAlternative={() => {
+						setConsent({ ...DEFAULT_BUNDLE_CONSENT_STATE });
+						setReviewingRisk(false);
+					}}
+					onConfirm={async () => {
+						setReviewingRisk(false);
+						await executeImport();
+					}}
+					onClose={() => setReviewingRisk(false)}
+				/>
 			)}
 		</div>
 	);
 }
 
-function PlanSummary({ theme, plan }: { theme: Theme; plan: CueBundleImportPlan }) {
+function PlanSummary({
+	theme,
+	plan,
+	startPaused,
+}: {
+	theme: Theme;
+	plan: CueBundleImportPlan;
+	startPaused: boolean;
+}) {
 	const byAction = (action: 'create' | 'overwrite' | 'unchanged') =>
 		plan.files.filter((f) => f.action === action).length;
 	const unsetSecrets = plan.secrets.filter((s) => !s.set);
@@ -396,6 +640,7 @@ function PlanSummary({ theme, plan }: { theme: Theme; plan: CueBundleImportPlan 
 					<li>
 						Subscriptions: {added.length} added
 						{replaced.length > 0 ? `, ${replaced.length} replaced` : ''}
+						{startPaused ? ' (paused)' : ' (active)'}
 					</li>
 				)}
 				{plan.pipeline && <li>Pipeline layout: {plan.pipeline.name}</li>}
@@ -407,18 +652,6 @@ function PlanSummary({ theme, plan }: { theme: Theme; plan: CueBundleImportPlan 
 						{binaries.map((b) => (
 							<li key={b} className="break-all">
 								{b}
-							</li>
-						))}
-					</ul>
-				</BundleNotice>
-			)}
-
-			{plan.shellCommands.length > 0 && (
-				<BundleNotice theme={theme} tone="warning" title="Runs shell commands on this machine">
-					<ul className="text-xs font-mono space-y-0.5">
-						{plan.shellCommands.map((c) => (
-							<li key={`${c.workspace}:${c.subscription}`} className="break-all">
-								{c.subscription}: {c.command}
 							</li>
 						))}
 					</ul>

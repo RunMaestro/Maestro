@@ -73,6 +73,7 @@ interface GraphSessionInput {
 		tier?: ModelTier;
 		model?: string;
 		effort?: EffortLevel;
+		permission_mode?: import('../../../../shared/cue/policy-contracts').CuePermissionMode;
 	}>;
 }
 
@@ -762,6 +763,9 @@ export function subscriptionsToPipelines(
 						}
 						// A fan-out sub's one model choice belongs to every target.
 						Object.assign(agentNode.data, cueTurnSettingsOf(sub));
+						if (sub.permission_mode) {
+							(agentNode.data as AgentNodeData).permissionMode = sub.permission_mode;
+						}
 
 						// Store per-edge prompt when fan_out_prompts differ from shared prompt
 						const edgePrompt =
@@ -868,6 +872,9 @@ export function subscriptionsToPipelines(
 						(agentNode.data as AgentNodeData).outputPrompt = sub.output_prompt;
 					}
 					Object.assign(agentNode.data, cueTurnSettingsOf(sub));
+					if (sub.permission_mode) {
+						(agentNode.data as AgentNodeData).permissionMode = sub.permission_mode;
+					}
 
 					// `edge.prompt` is the single source of truth for every
 					// trigger→agent edge. Always emit the subscription's prompt
@@ -1164,6 +1171,9 @@ export function subscriptionsToPipelines(
 					(targetNode.data as AgentNodeData).outputPrompt = sub.output_prompt;
 				}
 				Object.assign(targetNode.data, cueTurnSettingsOf(sub));
+				if (sub.permission_mode) {
+					(targetNode.data as AgentNodeData).permissionMode = sub.permission_mode;
+				}
 				// Fan-in timeout settings
 				if (typeof sub.fan_in_timeout_minutes === 'number') {
 					(targetNode.data as AgentNodeData).fanInTimeoutMinutes = sub.fan_in_timeout_minutes;

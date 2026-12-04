@@ -284,6 +284,7 @@ function populateTargetWork(
 		const agentData = target.data as AgentNodeData;
 		sub.prompt = edge?.prompt ?? agentData.inputPrompt ?? '';
 		if (agentData.outputPrompt) sub.output_prompt = agentData.outputPrompt;
+		if (agentData.permissionMode) sub.permission_mode = agentData.permissionMode;
 		Object.assign(sub, cueTurnSettingsOf(agentData));
 	}
 	const targetKey = getNodeKey(target);
@@ -479,7 +480,9 @@ export function pipelineToYamlSubscriptions(
 
 			const fanOutAgents = workTargets;
 			sub.fan_out = fanOutAgents.map((a) => (a.data as AgentNodeData).sessionName);
-			Object.assign(sub, cueTurnSettingsOf(fanOutAgents[0].data as AgentNodeData));
+			const fanOutFirstData = fanOutAgents[0].data as AgentNodeData;
+			if (fanOutFirstData.permissionMode) sub.permission_mode = fanOutFirstData.permissionMode;
+			Object.assign(sub, cueTurnSettingsOf(fanOutFirstData));
 			// Stable-id mirror so the dispatcher can resolve a target after
 			// it's been renamed. The dispatcher prefers `fan_out_ids[i]` over
 			// `fan_out[i]`; without this, a rename silently drops the target.
@@ -777,6 +780,7 @@ function buildChain(
 					? ensureSourceOutputVariable(targetData.inputPrompt ?? '')
 					: (targetData.inputPrompt ?? ''),
 				output_prompt: targetData.outputPrompt || undefined,
+				...(targetData.permissionMode ? { permission_mode: targetData.permissionMode } : {}),
 				...cueTurnSettingsOf(targetData),
 			};
 
@@ -1001,6 +1005,7 @@ export function pipelinesToSubscriptionRecords(
 			if (sub.forward_output_from != null) record.forward_output_from = sub.forward_output_from;
 			if (sub.target_node_key != null) record.target_node_key = sub.target_node_key;
 			if (sub.fan_out_node_keys != null) record.fan_out_node_keys = sub.fan_out_node_keys;
+			if (sub.permission_mode != null) record.permission_mode = sub.permission_mode;
 			Object.assign(record, cueTurnSettingsOf(sub));
 
 			// Command action: emit `action: command` + the structured `command`

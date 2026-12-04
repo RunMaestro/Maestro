@@ -684,6 +684,10 @@ export interface CueRunResult {
 	 * output never produced one.
 	 */
 	usage?: UsageStats | null;
+	/** Authenticated receipt ID from `policy-receipts.sqlite` when a policy event governed this run. */
+	policyReceiptId?: string | null;
+	/** Canonical `policyId` associated with a `paused_policy`, `blocked_policy`, or waived run. */
+	policyId?: string | null;
 }
 
 /** Status summary for a Cue-enabled session */
