@@ -58,8 +58,9 @@ import { withoutPerRootCueSettings } from '../../shared/cue/contracts';
 import type { CueActivityLog } from './cue-activity-log';
 import { createCueHeartbeat } from './cue-heartbeat';
 import type { CueHeartbeat } from './cue-heartbeat';
-import { createCueFanInTracker } from './cue-fan-in-tracker';
+import { createCueFanInTracker, parseFanInKey } from './cue-fan-in-tracker';
 import type { CueFanInTracker } from './cue-fan-in-tracker';
+import { CueRuntimeGuards } from './policy/cue-runtime-guards';
 import { createCueRunManager } from './cue-run-manager';
 import type {
 	CueCliRouteSupportRequest,
@@ -299,6 +300,9 @@ export class CueEngine {
 	private sessionRuntimeService: CueSessionRuntimeService;
 	private recoveryService: CueRecoveryService;
 	private cleanupService: CueCleanupService;
+	private runtimeGuards: CueRuntimeGuards = new CueRuntimeGuards();
+	/** Tracks projectRoot per active runId so markRunStartedInRoot/Ended always balance. */
+	private activeRunRoots = new Map<string, string>();
 	private metrics: CueMetricsCollector = createCueMetrics();
 	private queuePersistence: CueQueuePersistence;
 	/** Only rejected restore rows: accepted live queue rows must never be replayed. */
@@ -433,13 +437,53 @@ export class CueEngine {
 			onCueRun: deps.onCueRun,
 			onStopCueRun: deps.onStopCueRun,
 			onLog: meteredOnLog,
-			onRunStarted: (info) =>
+			runtimeGuards: this.runtimeGuards,
+			getGlobalMaxConcurrent: () => {
+				let strictest: number | undefined;
+				for (const state of this.registry.snapshot().values()) {
+					const val = state.config.settings?.max_global_concurrent;
+					if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+						strictest = strictest === undefined ? val : Math.min(strictest, val);
+					}
+				}
+				return strictest;
+			},
+			getDailyBudgetLimits: () => {
+				let maxCostUsdPerDay: number | undefined;
+				let maxTokensPerDay: number | undefined;
+				for (const state of this.registry.snapshot().values()) {
+					const usd = state.config.settings?.max_cost_usd_per_day;
+					if (typeof usd === 'number' && Number.isFinite(usd) && usd > 0) {
+						maxCostUsdPerDay =
+							maxCostUsdPerDay === undefined ? usd : Math.min(maxCostUsdPerDay, usd);
+					}
+					const tokens = state.config.settings?.max_tokens_per_day;
+					if (typeof tokens === 'number' && Number.isFinite(tokens) && tokens > 0) {
+						maxTokensPerDay =
+							maxTokensPerDay === undefined ? tokens : Math.min(maxTokensPerDay, tokens);
+					}
+				}
+				if (maxCostUsdPerDay === undefined && maxTokensPerDay === undefined) return undefined;
+				return { maxCostUsdPerDay, maxTokensPerDay };
+			},
+			onRunStarted: (info) => {
+				const session = deps.getSessions().find((s) => s.id === info.sessionId);
+				if (session?.projectRoot) {
+					this.activeRunRoots.set(info.runId, session.projectRoot);
+					this.runtimeGuards.markRunStartedInRoot(session.projectRoot);
+				}
 				this.safeEmitPluginEvent({
 					topic: 'cue.runStarted',
 					at: new Date().toISOString(),
 					payload: info,
-				}),
+				});
+			},
 			onRunCompleted: (sessionId, result, subscriptionName, chainDepth, chainRootId) => {
+				const startedRoot = this.activeRunRoots.get(result.runId);
+				if (startedRoot) {
+					this.activeRunRoots.delete(result.runId);
+					this.runtimeGuards.markRunEndedInRoot(startedRoot);
+				}
 				this.pushActivityLog(result);
 				this.recordFailureStreak(result);
 				this.safeEmitPluginEvent({
@@ -499,6 +543,11 @@ export class CueEngine {
 				});
 			},
 			onRunStopped: (result) => {
+				const startedRoot = this.activeRunRoots.get(result.runId);
+				if (startedRoot) {
+					this.activeRunRoots.delete(result.runId);
+					this.runtimeGuards.markRunEndedInRoot(startedRoot);
+				}
 				this.pushActivityLog(result);
 				this.safeEmitPluginEvent({
 					topic: 'cue.runFinished',
@@ -641,6 +690,8 @@ export class CueEngine {
 			// and run-completion self-destructs on the same cue.yaml.
 			selfDestruct: (projectRoot, subscriptionName) =>
 				this.selfDestructSubscription(projectRoot, subscriptionName),
+			isSelfEditSuppressed: (projectRoot, cooldownMs) =>
+				this.runtimeGuards.isSelfEditSuppressed(projectRoot, cooldownMs),
 		});
 		this.completionService = createCueCompletionService({
 			enabled: () => this.enabled,
@@ -710,6 +761,13 @@ export class CueEngine {
 			getSessionTimeoutMs: (sessionId) => {
 				const state = this.registry.get(sessionId);
 				return (state?.config.settings?.timeout_minutes ?? 30) * 60 * 1000;
+			},
+			getFanInTimeoutMs: (ownerSessionId, subscriptionName) => {
+				const state = this.registry.get(ownerSessionId);
+				const sub = state?.config.subscriptions?.find((s) => s.name === subscriptionName);
+				const minutes =
+					sub?.fan_in_timeout_minutes ?? state?.config.settings?.timeout_minutes ?? 30;
+				return minutes * 60 * 1000;
 			},
 			getCurrentMinute: () => {
 				const now = new Date();
@@ -1009,6 +1067,8 @@ export class CueEngine {
 
 		this.runManager.reset();
 		this.fanInTracker.reset();
+		this.runtimeGuards.reset();
+		this.activeRunRoots.clear();
 		// The next start() re-seeds from cue_events, so nothing is lost.
 		this.failureStreaks.clear();
 
@@ -1715,10 +1775,9 @@ export class CueEngine {
 		return this.fanInTracker.checkHealth({
 			sessions: this.deps.getSessions(),
 			lookupSubscription: (key: string) => {
-				const colonIdx = key.indexOf(':');
-				if (colonIdx === -1) return null;
-				const ownerSessionId = key.slice(0, colonIdx);
-				const subName = key.slice(colonIdx + 1);
+				const parsed = parseFanInKey(key);
+				if (!parsed) return null;
+				const { ownerSessionId, subscriptionName: subName } = parsed;
 				const state = this.registry.get(ownerSessionId);
 				if (!state) return null;
 				const sub = state.config.subscriptions?.find((s) => s.name === subName);
@@ -1856,7 +1915,8 @@ export class CueEngine {
 	triggerSubscription(
 		subscriptionName: string,
 		promptOverride?: string,
-		sourceAgentId?: string
+		sourceAgentId?: string,
+		options?: { allowDisabled?: boolean }
 	): boolean {
 		// A draining engine accepts no new work.
 		if (this.drainInProgress) return false;
@@ -1866,14 +1926,16 @@ export class CueEngine {
 			sub: CueSubscription;
 		};
 
-		// Collect every sub the current session scope owns. A sub is owned
-		// by its `agent_id` session when set; unbound subs are owned by
-		// whichever registry entry contains them (filter preserves
-		// existing semantics).
+		// Collect every sub the current session scope owns (`F-15`). A sub with an
+		// explicit `agent_id` is owned by that session; unbound subs are owned only
+		// by the config owner (skip sessions with `ownershipWarning`). Disabled
+		// subscriptions are skipped unless `options?.allowDisabled` is explicitly set.
 		const ownedSubs: OwnedSub[] = [];
 		for (const [sessionId, state] of this.registry.snapshot()) {
 			for (const sub of state.config.subscriptions) {
 				if (sub.agent_id && sub.agent_id !== sessionId) continue;
+				if (state.ownershipWarning && !sub.agent_id) continue;
+				if (!options?.allowDisabled && sub.enabled === false) continue;
 				ownedSubs.push({ ownerSessionId: sessionId, state, sub });
 			}
 		}

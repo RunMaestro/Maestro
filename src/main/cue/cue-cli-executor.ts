@@ -41,8 +41,12 @@ import { sanitizeInheritedEnv } from './cue-env-sanitizer';
 import { QUERY_SOURCE_ENV_VAR } from '../../shared/querySource';
 import { buildCallerIdentityEnv } from '../../shared/agentDelegation';
 
-/** Timeout for a single maestro-cli send invocation. */
+/** Default timeout for a single maestro-cli send invocation when unset. */
 const CLI_SEND_TIMEOUT_MS = 30_000;
+/** Hard upper bound for configurable CLI send timeout (120s). */
+export const MAX_CLI_SEND_TIMEOUT_MS = 120_000;
+/** Minimum configurable CLI send timeout (5s). */
+export const MIN_CLI_SEND_TIMEOUT_MS = 5_000;
 /**
  * Cap on how much of the source output we forward - protects the CLI argv.
  *
@@ -510,18 +514,24 @@ export async function executeCueCli(config: CueCliExecutionConfig): Promise<CueR
 	);
 
 	try {
-		// Treat <=0 as "no explicit cap - use default" rather than clamping to
-		// 1ms (which would kill the process almost immediately). When the
-		// caller-supplied timeout exceeds our hard cap, log it so the clamp is
-		// observable - a silent reduction would mask a surprising kill.
-		if (timeoutMs > CLI_SEND_TIMEOUT_MS) {
+		// Respect subscription-configured `cli_send_timeout_ms` or caller-supplied
+		// subscription timeout (clamped to MAX_CLI_SEND_TIMEOUT_MS = 120s instead
+		// of the old rigid 30s ceiling). Treat <=0 as default 30s.
+		const requestedTimeout =
+			typeof subscription.cli_send_timeout_ms === 'number' &&
+			Number.isFinite(subscription.cli_send_timeout_ms) &&
+			subscription.cli_send_timeout_ms > 0
+				? Math.max(MIN_CLI_SEND_TIMEOUT_MS, Math.floor(subscription.cli_send_timeout_ms))
+				: timeoutMs > 0
+					? timeoutMs
+					: CLI_SEND_TIMEOUT_MS;
+		if (requestedTimeout > MAX_CLI_SEND_TIMEOUT_MS) {
 			onLog(
 				'warn',
-				`[CUE] "${subscription.name}" cli timeout ${timeoutMs}ms clamped to ${CLI_SEND_TIMEOUT_MS}ms`
+				`[CUE] "${subscription.name}" cli timeout ${requestedTimeout}ms clamped to ${MAX_CLI_SEND_TIMEOUT_MS}ms`
 			);
 		}
-		const clampedTimeout =
-			timeoutMs > 0 ? Math.min(timeoutMs, CLI_SEND_TIMEOUT_MS) : CLI_SEND_TIMEOUT_MS;
+		const clampedTimeout = Math.min(requestedTimeout, MAX_CLI_SEND_TIMEOUT_MS);
 		// Last check before the spawn: runMaestroCliSend spawns synchronously.
 		if (isLaunchCancelled(signal)) {
 			return stoppedBeforeLaunchResult({

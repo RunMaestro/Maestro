@@ -18,11 +18,46 @@ import {
 } from './cue-types';
 import {
 	buildFilteredOutputs,
+	resolveSourceOutputMaxChars,
 	SOURCE_OUTPUT_MAX_CHARS,
 	type FanInSourceCompletion,
 } from './cue-output-filter';
+import { describeFilter, matchesFilter } from './cue-filter';
 import { sliceTailByChars } from './cue-text-utils';
 import type { CueFanInPersistence, CueFanInStateRecord } from './cue-fan-in-persistence';
+
+/**
+ * Unambiguous separator for internal fan-in tracker keys (`PM-08`, `F-12`).
+ * Replaces `:` so subscription names or session IDs containing colons never
+ * mis-key health lookups or cleanup sweeps.
+ */
+export const FAN_IN_KEY_SEPARATOR = '\u0000';
+
+export function makeFanInKey(ownerSessionId: string, subscriptionName: string): string {
+	return `${ownerSessionId}${FAN_IN_KEY_SEPARATOR}${subscriptionName}`;
+}
+
+/**
+ * Split a fan-in tracker key into `{ ownerSessionId, subscriptionName }`.
+ * Prefers `\u0000` and falls back to the first `:` for legacy keys.
+ */
+export function parseFanInKey(key: string): { ownerSessionId: string; subscriptionName: string } {
+	const sepIdx = key.indexOf(FAN_IN_KEY_SEPARATOR);
+	if (sepIdx !== -1) {
+		return {
+			ownerSessionId: key.slice(0, sepIdx),
+			subscriptionName: key.slice(sepIdx + 1),
+		};
+	}
+	const colonIdx = key.indexOf(':');
+	if (colonIdx !== -1) {
+		return {
+			ownerSessionId: key.slice(0, colonIdx),
+			subscriptionName: key.slice(colonIdx + 1),
+		};
+	}
+	return { ownerSessionId: key, subscriptionName: '' };
+}
 
 // Re-exports preserve call-site compatibility for existing importers.
 export { SOURCE_OUTPUT_MAX_CHARS, type FanInSourceCompletion };
@@ -165,6 +200,26 @@ export function createCueFanInTracker(deps: CueFanInDeps): CueFanInTracker {
 		return (sub.fan_in_timeout_minutes ?? settings.timeout_minutes ?? 30) * 60 * 1000;
 	}
 
+	function resolveMergedLineage(completions: readonly FanInSourceCompletion[]): {
+		chainRootId?: string;
+		parentEventId?: string;
+	} {
+		const withRoot = completions.find((c) => c.chainRootId);
+		const withParent = [...completions].reverse().find((c) => c.parentEventId);
+		return {
+			...(withRoot?.chainRootId ? { chainRootId: withRoot.chainRootId } : {}),
+			...(withParent?.parentEventId ? { parentEventId: withParent.parentEventId } : {}),
+		};
+	}
+
+	/** Derive aggregate fan-in status so `sub.filter: { status: 'completed' }` works identically to single-source chains. */
+	function aggregateFanInStatus(completions: readonly FanInSourceCompletion[]): string {
+		if (completions.some((c) => c.status === 'failed')) return 'failed';
+		if (completions.some((c) => c.status === 'timeout')) return 'timeout';
+		if (completions.some((c) => c.status === 'stopped')) return 'stopped';
+		return 'completed';
+	}
+
 	/** Every source has completed: drop the tracker (rows first: at most once) and dispatch. */
 	function fireComplete(key: string, ownerSessionId: string, sub: CueSubscription): void {
 		const tracker = fanInTrackers.get(key);
@@ -178,21 +233,36 @@ export function createCueFanInTracker(deps: CueFanInDeps): CueFanInTracker {
 		const event = createCueEvent('agent.completed', sub.name, {
 			completedSessions: completions.map((c) => c.sessionId),
 			sourceSession: completions.map((c) => c.sessionName).join(', '),
+			status: aggregateFanInStatus(completions),
 			sourceOutput: outputCompletions.map((c) => c.output).join('\n---\n'),
 			outputTruncated: outputCompletions.some((c) => c.truncated),
 			perSourceOutputs,
 			...(Object.keys(perSourceCompletions).length > 0 ? { perSourceCompletions } : {}),
 			...(Object.keys(forwardedOutputs).length > 0 ? { forwardedOutputs } : {}),
 		});
+
+		// Evaluate `sub.filter` on merged fan-in payload before dispatch (F-12).
+		if (sub.filter && !matchesFilter(event.payload, sub.filter)) {
+			deps.onLog(
+				'cue',
+				`[CUE] "${sub.name}" fan-in filter not matched (${describeFilter(sub.filter)})`
+			);
+			return;
+		}
+
 		const maxChainDepth =
 			completions.length > 0 ? Math.max(...completions.map((c) => c.chainDepth)) : 0;
+		const { chainRootId, parentEventId } = resolveMergedLineage(completions);
 		deps.onLog('cue', `[CUE] "${sub.name}" triggered (agent.completed, fan-in complete)`);
 		deps.dispatchSubscription(
 			ownerSessionId,
 			sub,
 			event,
 			completions.map((c) => c.sessionName).join(', '),
-			maxChainDepth
+			maxChainDepth,
+			undefined,
+			chainRootId,
+			parentEventId
 		);
 	}
 
@@ -260,6 +330,7 @@ export function createCueFanInTracker(deps: CueFanInDeps): CueFanInTracker {
 				completedSessions: completions.map((c) => c.sessionId),
 				timedOutSessions: timedOutSources,
 				sourceSession: completions.map((c) => c.sessionName).join(', '),
+				status: aggregateFanInStatus(completions),
 				sourceOutput: outputCompletions.map((c) => c.output).join('\n---\n'),
 				outputTruncated: outputCompletions.some((c) => c.truncated),
 				perSourceOutputs,
@@ -267,8 +338,16 @@ export function createCueFanInTracker(deps: CueFanInDeps): CueFanInTracker {
 				...(Object.keys(forwardedOutputs).length > 0 ? { forwardedOutputs } : {}),
 				partial: true,
 			});
+			if (sub.filter && !matchesFilter(event.payload, sub.filter)) {
+				deps.onLog(
+					'cue',
+					`[CUE] "${sub.name}" partial fan-in filter not matched (${describeFilter(sub.filter)})`
+				);
+				return;
+			}
 			const maxChainDepth =
 				completions.length > 0 ? Math.max(...completions.map((c) => c.chainDepth)) : 0;
+			const { chainRootId, parentEventId } = resolveMergedLineage(completions);
 			deps.onLog(
 				'cue',
 				`[CUE] Fan-in "${sub.name}" timed out (continue mode) - firing with ${completedNames.length}/${totalSources} sources`
@@ -278,7 +357,10 @@ export function createCueFanInTracker(deps: CueFanInDeps): CueFanInTracker {
 				sub,
 				event,
 				completedNames.join(', '),
-				maxChainDepth
+				maxChainDepth,
+				undefined,
+				chainRootId,
+				parentEventId
 			);
 		} else {
 			// 'break' mode - log failure and clear
@@ -300,7 +382,7 @@ export function createCueFanInTracker(deps: CueFanInDeps): CueFanInTracker {
 			completedSessionName: string,
 			completionData?: AgentCompletionData
 		): void {
-			const key = `${ownerSessionId}:${sub.name}`;
+			const key = makeFanInKey(ownerSessionId, sub.name);
 
 			if (!fanInTrackers.has(key)) {
 				fanInTrackers.set(key, new Map());
@@ -308,6 +390,9 @@ export function createCueFanInTracker(deps: CueFanInDeps): CueFanInTracker {
 			const tracker = fanInTrackers.get(key)!;
 			fanInOwners.set(key, { ownerSessionId, subscriptionName: sub.name });
 			const rawOutput = completionData?.stdout ?? '';
+			const outputLimit = resolveSourceOutputMaxChars(sub);
+			const childChainRootId = completionData?.chainRootId ?? completionData?.parentRunId;
+			const childParentEventId = completionData?.parentRunId;
 			const completion: FanInSourceCompletion = {
 				sessionId: completedSessionId,
 				sessionName: completedSessionName,
@@ -315,9 +400,12 @@ export function createCueFanInTracker(deps: CueFanInDeps): CueFanInTracker {
 					? { sourceProcessId: completionData.sourceProcessId }
 					: {}),
 				...(completionData?.sourceTabId ? { sourceTabId: completionData.sourceTabId } : {}),
-				output: sliceTailByChars(rawOutput, SOURCE_OUTPUT_MAX_CHARS),
-				truncated: rawOutput.length > SOURCE_OUTPUT_MAX_CHARS,
+				output: sliceTailByChars(rawOutput, outputLimit),
+				truncated: rawOutput.length > outputLimit,
 				chainDepth: completionData?.chainDepth ?? 0,
+				...(completionData?.status ? { status: completionData.status } : {}),
+				...(childChainRootId ? { chainRootId: childChainRootId } : {}),
+				...(childParentEventId ? { parentEventId: childParentEventId } : {}),
 			};
 			tracker.set(completedSessionId, completion);
 
@@ -372,7 +460,7 @@ export function createCueFanInTracker(deps: CueFanInDeps): CueFanInTracker {
 
 		clearForSession(sessionId: string): void {
 			for (const key of [...fanInTrackers.keys()]) {
-				if (key.startsWith(`${sessionId}:`)) forgetTracker(key);
+				if (parseFanInKey(key).ownerSessionId === sessionId) forgetTracker(key);
 			}
 		},
 
@@ -399,7 +487,7 @@ export function createCueFanInTracker(deps: CueFanInDeps): CueFanInTracker {
 			const result: FanInRestoreResult = { resumed: 0, expired: 0, completed: 0, invalid: 0 };
 			const groups = new Map<string, CueFanInStateRecord[]>();
 			for (const row of rows) {
-				const key = `${row.ownerSessionId}:${row.subscriptionName}`;
+				const key = makeFanInKey(row.ownerSessionId, row.subscriptionName);
 				const group = groups.get(key) ?? [];
 				group.push(row);
 				groups.set(key, group);
@@ -515,11 +603,11 @@ export function createCueFanInTracker(deps: CueFanInDeps): CueFanInTracker {
 					if (!completedIds.has(id)) pendingSourceIds.push(id);
 				}
 
-				const [ownerSessionId, ...subNameParts] = key.split(':');
+				const { ownerSessionId, subscriptionName } = parseFanInKey(key);
 				out.push({
 					key,
 					ownerSessionId,
-					subscriptionName: subNameParts.join(':'),
+					subscriptionName,
 					completedCount: tracker.size,
 					expectedCount: resolvedExpected.size,
 					elapsedMs,

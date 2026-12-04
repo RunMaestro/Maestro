@@ -221,6 +221,9 @@ const ghEnv = getExpandedEnv();
  * nothing downstream (logs, Sentry, the Cue database) can carry one.
  * `onTokenProblems` receives the unusable token files, by name and path.
  */
+/** Raised stdout/stderr cap for `gh` CLI JSON responses (F-16). */
+export const GITHUB_CLI_MAX_BUFFER_BYTES = 16 * 1024 * 1024;
+
 function execFileAsync(
 	cmd: string,
 	args: string[],
@@ -230,13 +233,18 @@ function execFileAsync(
 	const { env, tokens, problems } = buildGhEnv(ghEnv);
 	onTokenProblems?.(problems);
 	return new Promise((resolve, reject) => {
-		cpExecFile(cmd, args, { ...opts, env }, (error, stdout, stderr) => {
-			if (error) {
-				reject(scrubGhError(error, tokens));
-			} else {
-				resolve({ stdout: stdout.toString(), stderr: stderr.toString() });
+		cpExecFile(
+			cmd,
+			args,
+			{ maxBuffer: GITHUB_CLI_MAX_BUFFER_BYTES, ...opts, env },
+			(error, stdout, stderr) => {
+				if (error) {
+					reject(scrubGhError(error, tokens));
+				} else {
+					resolve({ stdout: stdout.toString(), stderr: stderr.toString() });
+				}
 			}
-		});
+		);
 	});
 }
 

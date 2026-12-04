@@ -11,7 +11,7 @@
  */
 
 import type { MainLogLevel } from '../../shared/logger-types';
-import type { CueFanInTracker } from './cue-fan-in-tracker';
+import { parseFanInKey, type CueFanInTracker } from './cue-fan-in-tracker';
 import type { CueSessionRegistry } from './cue-session-registry';
 
 /** Number of heartbeat ticks between sweeps (10 × 30 s = 5 minutes). */
@@ -24,6 +24,8 @@ export interface CueCleanupServiceDeps {
 	getSessions: () => { id: string }[];
 	/** Returns the configured timeout in milliseconds for a session. */
 	getSessionTimeoutMs: (sessionId: string) => number;
+	/** Optional per-subscription fan-in timeout override (`sub.fan_in_timeout_minutes`, F-12). */
+	getFanInTimeoutMs?: (ownerSessionId: string, subscriptionName: string) => number | undefined;
 	/** Returns the current wall-clock minute as "HH:MM". */
 	getCurrentMinute: () => string;
 	onLog: (level: MainLogLevel, message: string) => void;
@@ -44,9 +46,8 @@ export function createCueCleanupService(deps: CueCleanupServiceDeps): CueCleanup
 		const activeSessions = new Set(deps.getSessions().map((s) => s.id));
 
 		for (const key of deps.fanInTracker.getActiveTrackerKeys()) {
-			// key format: "${ownerSessionId}:${subName}"
-			const colonIdx = key.indexOf(':');
-			const ownerSessionId = colonIdx === -1 ? key : key.substring(0, colonIdx);
+			// key format: "${ownerSessionId}\u0000${subName}" (with legacy ":" fallback)
+			const { ownerSessionId, subscriptionName } = parseFanInKey(key);
 
 			// Evict if the owning session is no longer registered
 			if (!activeSessions.has(ownerSessionId)) {
@@ -56,10 +57,13 @@ export function createCueCleanupService(deps: CueCleanupServiceDeps): CueCleanup
 				continue;
 			}
 
-			// Evict if the tracker has been open longer than 2× the session's timeout
+			// Evict if the tracker has been open longer than 2x its fan-in timeout
+			// (honoring sub.fan_in_timeout_minutes when configured, falling back to session timeout).
 			const createdAt = deps.fanInTracker.getTrackerCreatedAt(key);
 			if (createdAt !== undefined) {
-				const timeoutMs = deps.getSessionTimeoutMs(ownerSessionId);
+				const timeoutMs =
+					deps.getFanInTimeoutMs?.(ownerSessionId, subscriptionName) ??
+					deps.getSessionTimeoutMs(ownerSessionId);
 				const ageMs = Date.now() - createdAt;
 				if (ageMs > 2 * timeoutMs) {
 					deps.fanInTracker.expireTracker(key);

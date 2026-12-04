@@ -715,7 +715,31 @@ export function validateCueBundleArchive(
 			);
 			continue;
 		}
+		const colonNameIndices = new Set<number>();
+		const subMinuteHeartbeatIndices = new Set<number>();
+		if (isRecord(doc) && Array.isArray(doc.subscriptions)) {
+			for (let idx = 0; idx < doc.subscriptions.length; idx++) {
+				const raw = doc.subscriptions[idx];
+				if (!isRecord(raw)) continue;
+				if (typeof raw.name === 'string' && raw.name.includes(':')) colonNameIndices.add(idx);
+				if (typeof raw.interval_minutes === 'number' && raw.interval_minutes < 1) {
+					subMinuteHeartbeatIndices.add(idx);
+				}
+			}
+		}
 		for (const message of validateCueConfigDocument(doc).errors) {
+			const idxMatch = /^subscriptions\[(\d+)\]:/.exec(message);
+			const subIdx = idxMatch ? Number(idxMatch[1]) : -1;
+			// Dedicated bundle error codes (`name-has-colon`, `sub-minute-heartbeat`)
+			// emit structured diagnostics for these two checks below; avoid reporting
+			// the same issue twice under `cue-config-invalid`.
+			if (
+				subIdx >= 0 &&
+				((colonNameIndices.has(subIdx) && message.includes('must not contain ":"')) ||
+					(subMinuteHeartbeatIndices.has(subIdx) && message.includes('"interval_minutes"')))
+			) {
+				continue;
+			}
 			error('cue-config-invalid', message, cuePath);
 		}
 		if (isRecord(doc)) configs.push({ key: String(ws.key), cuePath, doc });

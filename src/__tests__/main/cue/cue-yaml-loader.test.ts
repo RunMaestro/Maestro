@@ -1129,10 +1129,10 @@ subscriptions:
 			);
 		});
 
-		it('rejects max_concurrent above 10', () => {
+		it('rejects max_concurrent above 16', () => {
 			const result = validateCueConfig({
 				subscriptions: [],
-				settings: { max_concurrent: 11 },
+				settings: { max_concurrent: 17 },
 			});
 			expect(result.valid).toBe(false);
 			expect(result.errors).toEqual(

@@ -13,6 +13,20 @@ import { isMacOS, isWindows } from '../../shared/platformDetection';
 import { createCueEvent, type CueEvent } from './cue-types';
 import { LOCAL_IGNORE_DEFAULTS } from '../../shared/globUtils';
 import { SHALLOW_WATCH_OPTIONS, ignoreUnderRoot } from '../utils/watcher-ignore';
+import { foldPathCase, isPathWithin } from '../utils/real-path-containment';
+
+export const MIN_FILE_DEBOUNCE_MS = 250;
+export const MAX_FILE_DEBOUNCE_MS = 60_000;
+
+export function resolveFileWatcherDebounceMs(
+	configured: number | undefined,
+	fallback: number = 5000
+): number {
+	if (typeof configured === 'number' && Number.isFinite(configured)) {
+		return Math.max(MIN_FILE_DEBOUNCE_MS, Math.min(MAX_FILE_DEBOUNCE_MS, Math.floor(configured)));
+	}
+	return fallback;
+}
 
 export interface CueFileWatcherConfig {
 	watchGlob: string;
@@ -30,6 +44,16 @@ export interface CueFileWatcherConfig {
 	 * always-active when omitted.
 	 */
 	isActive?: () => boolean;
+	/** Additional ignore globs merged with default ignores (.git/**, node_modules/**, .maestro/**). */
+	watchIgnore?: string[];
+	/**
+	 * Self-edit suppression predicate: when true (active Cue run in projectRoot
+	 * or within post-run cooldown) and `allowSelfRetrigger` is not true, file
+	 * events are dropped to prevent infinite edit-trigger loops (`F-05`).
+	 */
+	isSelfEditSuppressed?: () => boolean;
+	/** Explicit opt-in waiver permitting self-retriggering edits during/right after runs. */
+	allowSelfRetrigger?: boolean;
 }
 
 /**
@@ -56,6 +80,7 @@ export function staticWatchBase(watchGlob: string): string {
 export const CUE_WATCH_SKIPPED_DIR_NAMES: readonly string[] = [
 	...LOCAL_IGNORE_DEFAULTS,
 	'.git',
+	'.maestro',
 	'.next',
 ];
 
@@ -78,7 +103,8 @@ export const CUE_WATCH_SKIPPED_DIR_NAMES: readonly string[] = [
  */
 export function cueGlobIgnored(
 	watchGlob: string,
-	projectRoot: string
+	projectRoot: string,
+	watchIgnore?: readonly string[]
 ): (testPath: string, stats?: { isFile(): boolean }) => boolean {
 	const rootAbs = path.resolve(projectRoot);
 	const named = new Set(
@@ -94,6 +120,10 @@ export function cueGlobIgnored(
 		// `**/target/**/*.py` names `target`, so a tagged `target` is kept.
 		keepTaggedDirNames: [...named],
 	};
+	const extraMatchers = (watchIgnore ?? [])
+		.map((pattern) => pattern.trim())
+		.filter(Boolean)
+		.map((pattern) => picomatch(pattern, { dot: true }));
 	const baseAbs = path.resolve(rootAbs, ...staticWatchBase(watchGlob).split('/').filter(Boolean));
 	// Below the static folder only what lies under it decides, so a glob rooted
 	// inside a tagged folder still watches. Anything else answers from the root.
@@ -106,6 +136,12 @@ export function cueGlobIgnored(
 	};
 	return (testPath, stats) => {
 		const absPath = path.resolve(rootAbs, testPath);
+		if (extraMatchers.length > 0) {
+			const relPosix = path.relative(rootAbs, absPath).split(path.sep).join('/');
+			if (relPosix && !relPosix.startsWith('..') && extraMatchers.some((m) => m(relPosix))) {
+				return true;
+			}
+		}
 		// The static folder itself or one of its ancestors: never skipped.
 		if (isUnder(absPath, baseAbs)) return false;
 		return isUnder(baseAbs, absPath)
@@ -182,12 +218,39 @@ export function createCueFileWatcher(config: CueFileWatcherConfig): () => void {
 	const isActive = config.isActive ?? (() => true);
 	const debounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
-	// Pre-compute the normalized project root (with trailing separator) so the
-	// per-event guard below can do a cheap prefix check. `path.resolve` does not
-	// follow symlinks - a link inside projectRoot pointing outside would slip
-	// through this guard. That is an accepted project-trust limitation, not a
-	// Cue concern (the validator already rejects `../` patterns up-front).
 	const normalizedRoot = path.resolve(projectRoot) + path.sep;
+	const resolveRealRoot = (): string => {
+		try {
+			return fs.realpathSync(projectRoot);
+		} catch {
+			return path.resolve(projectRoot);
+		}
+	};
+	const isRealPathContained = (
+		absolutePath: string,
+		changeType: 'change' | 'add' | 'unlink'
+	): boolean => {
+		const realRoot = foldPathCase(resolveRealRoot());
+		if (changeType === 'unlink') {
+			try {
+				const realParent = fs.realpathSync(path.dirname(absolutePath));
+				const candidate = foldPathCase(path.join(realParent, path.basename(absolutePath)));
+				return isPathWithin(candidate, realRoot);
+			} catch {
+				return isPathWithin(foldPathCase(absolutePath), realRoot);
+			}
+		}
+		try {
+			const realTarget = foldPathCase(fs.realpathSync(absolutePath));
+			return isPathWithin(realTarget, realRoot);
+		} catch (err) {
+			// ENOENT occurs in virtual/mocked tests or raced deletes; lexical check above still applies.
+			if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+				return isPathWithin(foldPathCase(absolutePath), realRoot);
+			}
+			return false;
+		}
+	};
 
 	const handleEvent = (changeType: 'change' | 'add' | 'unlink') => (filePath: string) => {
 		const existingTimer = debounceTimers.get(filePath);
@@ -205,14 +268,24 @@ export function createCueFileWatcher(config: CueFileWatcherConfig): () => void {
 				// can be re-discovered on resume via re-scan paths.
 				if (!isActive()) return;
 
+				// Self-edit loop guard (F-05): suppress file events triggered during
+				// an active Cue run in this projectRoot (plus post-run cooldown)
+				// unless `allow_self_retrigger: true` was explicitly configured.
+				if (!config.allowSelfRetrigger && config.isSelfEditSuppressed?.()) {
+					config.onLog?.(
+						'cue',
+						`[CUE] Suppressed self-retriggering file event (${changeType}: ${filePath}) during active run/cooldown (trigger: ${triggerName})`
+					);
+					return;
+				}
+
 				const absolutePath = path.resolve(projectRoot, filePath);
 
-				// Defense-in-depth: even if the validator rejected `../` patterns,
-				// a misconfigured watch glob combined with chokidar's symlink
-				// following could produce an event whose resolved path escapes the
-				// project root. Drop those events with a warn log instead of
-				// dispatching an arbitrary-file trigger.
-				if (!absolutePath.startsWith(normalizedRoot)) {
+				// Defense-in-depth lexical + realpath symlink containment (F-16).
+				if (
+					!absolutePath.startsWith(normalizedRoot) ||
+					!isRealPathContained(absolutePath, changeType)
+				) {
 					if (config.onLog) {
 						config.onLog(
 							'warn',
@@ -283,7 +356,7 @@ export function createCueFileWatcher(config: CueFileWatcherConfig): () => void {
 		currentGlob = glob;
 		const globWatcher = chokidar.watch(glob, {
 			cwd: projectRoot,
-			ignored: cueGlobIgnored(glob, projectRoot),
+			ignored: cueGlobIgnored(glob, projectRoot, config.watchIgnore),
 			ignoreInitial,
 			persistent: true,
 			...pollingOptions(),

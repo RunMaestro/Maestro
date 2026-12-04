@@ -728,4 +728,33 @@ describe('PR-0A CLI executor hardening (F-09, F-11, PM-07)', () => {
 		const stopped = await running;
 		expect(stopped).toMatchObject({ ok: false, cancelled: true });
 	});
+
+	it('honors subscription cli_send_timeout_ms up to 120s instead of clamping at 30s (CB-03-02)', async () => {
+		vi.useFakeTimers();
+		try {
+			const onLog = vi.fn();
+			const promise = executeCueCli(
+				createConfig({
+					subscription: {
+						name: 'slow-dispatch',
+						event: 'agent.completed',
+						enabled: true,
+						prompt: '',
+						cli_send_timeout_ms: 90_000,
+					},
+					timeoutMs: 30_000,
+					onLog,
+				})
+			);
+			await vi.advanceTimersByTimeAsync(45_000);
+			// Still alive past the old 30s ceiling!
+			expect(mockChild.killed).toBe(false);
+			expect(onLog).not.toHaveBeenCalledWith('warn', expect.stringContaining('clamped'));
+			mockChild.emit('close', 0);
+			const res = await promise;
+			expect(res.status).toBe('completed');
+		} finally {
+			vi.useRealTimers();
+		}
+	});
 });
