@@ -13,7 +13,7 @@ import {
 	loadAgentAccountContext,
 	switchAgentAccount,
 } from '../../../renderer/services/agentAccountSwitch';
-import { useSessionStore } from '../../../renderer/stores/sessionStore';
+import { updateSessionWith, useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { useRetryStore, type RetryEntry } from '../../../renderer/stores/retryStore';
 import { createMockAITab, createMockSession } from '../../helpers';
@@ -202,5 +202,27 @@ describe('switchAgentAccount hardening', () => {
 		expect(window.maestro.agents.carryProviderSession).toHaveBeenCalledWith(
 			expect.objectContaining({ sessionId: 'conv-snoozed' })
 		);
+	});
+
+	it('writes the blank default override even when the reported account already matches', async () => {
+		seed({ customEnvVars: { CLAUDE_CONFIG_DIR: '', KEEP: '1' } });
+		const result = await switchAgentAccount('s1', `${HOME}/.claude`);
+		expect(result).toEqual({ ok: true, missingConversations: 0 });
+		expect(current().customEnvVars).toEqual({ CLAUDE_CONFIG_DIR: '', KEEP: '1' });
+	});
+
+	it('refuses to commit a conversation that started during the copies', async () => {
+		seed();
+		vi.mocked(window.maestro.agents.carryProviderSession).mockImplementation(async () => {
+			// A resume that starts while the transcripts copy adds a conversation the copy never saw.
+			updateSessionWith('s1', (s) => ({
+				...s,
+				aiTabs: [...s.aiTabs, createMockAITab({ id: 't4', agentSessionId: 'conv-late' })],
+			}));
+			return 'copied';
+		});
+		const result = await switchAgentAccount('s1', `${HOME}/.claude-b`);
+		expect(result.ok).toBe(false);
+		expect(current().customEnvVars?.CLAUDE_CONFIG_DIR).toBe(`${HOME}/.claude-a`);
 	});
 });

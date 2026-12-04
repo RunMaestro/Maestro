@@ -20,6 +20,7 @@ import { useCodexUsageStore } from '../stores/codexUsageStore';
 import { getRetryEntry } from '../stores/retryStore';
 import { beginAccountSwitch } from '../stores/accountSwitchInFlight';
 import { resolveHomeDir } from '../utils/homeDir';
+import { collectSnoozedAiTabs } from '../utils/snoozeHelpers';
 import { resolveAgentEnvironment } from '../../shared/agentEnvironment';
 import { expandTilde } from '../../shared/pathUtils';
 import {
@@ -137,9 +138,7 @@ export type SwitchAgentAccountResult =
 
 /** Every conversation the agent can resume: open AI tabs and snoozed AI tabs. */
 function conversationTabs(session: Session): AITab[] {
-	const snoozed = (session.snoozedTabs ?? []).flatMap((entry) =>
-		entry.type === 'ai' ? [entry.tab] : []
-	);
+	const snoozed = (session.snoozedTabs ?? []).flatMap((entry) => collectSnoozedAiTabs(entry));
 	return [...session.aiTabs, ...snoozed];
 }
 
@@ -190,7 +189,11 @@ async function moveAgentToAccount(
 
 	const target = getAccountKeyHelpers(session.toolType)!.normalizeKey(targetAccountKey);
 	const fromAccountKey = currentAccountKey(session, providerEnv, homeDir);
-	if (fromAccountKey === target) {
+	// An inherited CLAUDE_CONFIG_DIR / CODEX_HOME is invisible to `currentAccountKey`,
+	// so a reported default can still run on a nondefault dir. Selecting the default
+	// always writes the blank override instead of short-circuiting.
+	const targetIsDefault = target === resolveAgentAccountKey(session.toolType, {}, homeDir);
+	if (fromAccountKey === target && !targetIsDefault) {
 		return { ok: true, unchanged: true, missingConversations: 0 };
 	}
 	// Only a directory Maestro lists is a switch target. Anything else would point
@@ -203,14 +206,15 @@ async function moveAgentToAccount(
 	// Carry before writing the env: if a copy fails, the agent stays on the
 	// account whose transcripts it can still resume.
 	const missing = new Set<string>();
-	if (fromAccountKey) {
-		const sessionIds = new Set(
-			conversationTabs(session)
-				.map((tab) => tab.agentSessionId)
-				.filter((id): id is string => !!id)
-		);
+	const carried = new Set(
+		conversationTabs(session)
+			.map((tab) => tab.agentSessionId)
+			.filter((id): id is string => !!id)
+	);
+	const movingAccount = !!fromAccountKey && fromAccountKey !== target;
+	if (movingAccount) {
 		try {
-			for (const providerSessionId of sessionIds) {
+			for (const providerSessionId of carried) {
 				const result = await window.maestro.agents.carryProviderSession({
 					toolType: session.toolType,
 					fromAccountKey,
@@ -232,9 +236,24 @@ async function moveAgentToAccount(
 
 	// The copies awaited above. A turn that started meanwhile wrote to the account
 	// being left, so switching now would strand it. Read the live session again.
+	// Everything from this read to the commit below is synchronous, so no resume
+	// can land between the check and the write.
 	const current = selectSessionById(sessionId)(useSessionStore.getState());
 	if (!current) return { ok: false, error: 'That agent no longer exists.' };
 	if (runningTurn(current)) return busyError(current);
+	// A conversation that started during the copies was never carried. Committing
+	// its ID would point the new account at a transcript it does not have.
+	if (movingAccount) {
+		const uncarried = conversationTabs(current).some(
+			(tab) => !!tab.agentSessionId && !carried.has(tab.agentSessionId)
+		);
+		if (uncarried) {
+			return {
+				ok: false,
+				error: `${current.name} started a conversation during the switch. Switch again.`,
+			};
+		}
+	}
 
 	updateSessionWith(sessionId, (s) => {
 		// The new account decides its key outright, including the default account.
