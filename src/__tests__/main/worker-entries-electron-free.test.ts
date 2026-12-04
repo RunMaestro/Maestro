@@ -24,6 +24,7 @@ const WORKER_ENTRIES = [
 	'main/pianola/memory-worker.ts',
 	'main/transcript-parse/transcript-parse-worker.ts',
 	'main/cue/cue-receipt-worker.ts',
+	'main/cue/policy/cue-policy-receipt-worker.ts',
 	'main/plugins/plugin-scan-worker.ts',
 	'main/plugins/relay-ledger-worker.ts',
 	'main/dataview/dataview-query-worker.ts',

@@ -18,6 +18,7 @@ import { captureException } from '../utils/sentry';
 import { resolveUserDataDir } from '../../shared/userDataDir';
 import { buildCuePersistedOutput } from './cue-text-utils';
 import { PLUGIN_RECEIPT_KEY_PREFIX } from '../../shared/plugins/primitives';
+import type { CueWaiverRecord } from '../../shared/cue/policy-contracts';
 import { PluginAuthorityError } from '../plugins/plugin-authority';
 import type { AuthIdentity, AuthorizationStore } from '../plugins/authorization-ledger';
 
@@ -84,6 +85,10 @@ export interface CueEventRecord {
 	 * reach a session file that lives on the remote host.
 	 */
 	streamUsageJson?: string | null;
+	/** Authenticated receipt ID from `policy-receipts.sqlite` when a policy waiver or escalation authorized/governed this event. */
+	policyReceiptId?: string | null;
+	/** Canonical `policyId` associated with a policy-blocked, policy-paused, or waived event. */
+	policyId?: string | null;
 }
 
 // ============================================================================
@@ -109,7 +114,9 @@ const CREATE_CUE_EVENTS_SQL = `
     exit_code INTEGER,
     output_excerpt TEXT,
     full_output TEXT,
-    stream_usage_json TEXT
+    stream_usage_json TEXT,
+    policy_receipt_id TEXT,
+    policy_id TEXT
   )
 `;
 
@@ -137,6 +144,8 @@ const CUE_EVENTS_ADDITIVE_COLUMNS = [
 	{ name: 'output_excerpt', type: 'TEXT' },
 	{ name: 'full_output', type: 'TEXT' },
 	{ name: 'stream_usage_json', type: 'TEXT' },
+	{ name: 'policy_receipt_id', type: 'TEXT' },
+	{ name: 'policy_id', type: 'TEXT' },
 ] as const;
 
 const CREATE_CUE_EVENTS_INDEXES_SQL = `
@@ -453,6 +462,97 @@ function prepareCueDb(database: Database.Database, dbPath: string): void {
 	database.prepare(CREATE_CUE_SUSFACTOR_BLOCKS_INDEX_SQL).run();
 	database.prepare(CREATE_CUE_WEBHOOK_DELIVERIES_SQL).run();
 	database.prepare(CREATE_CUE_WEBHOOK_DELIVERIES_INDEX_SQL).run();
+	// Ensure all four CUE_RECEIPT_GUARDED_TABLES exist physically before any
+	// `installCueReceiptReaderFloor(db)` call runs, on both plugin-free and
+	// plugin-enabled installs (PM-02 boot order lock).
+	ensureGuardedReceiptTables(database);
+}
+
+/**
+ * Ensure the physical backing tables and indexes for `cue_plugin_receipts`,
+ * `cue_plugin_legacy_receipts`, and `cue_policy_waivers` exist. Every DDL
+ * statement routes through `cuePhysicalTable(...)` so re-running after
+ * `installCueReceiptReaderFloor(db)` never attempts DDL on a SQLite VIEW.
+ */
+export function ensureGuardedReceiptTables(database: Database.Database): void {
+	const pluginReceiptsTable = cuePhysicalTable(database, 'cue_plugin_receipts');
+	database
+		.prepare(
+			`CREATE TABLE IF NOT EXISTS "${pluginReceiptsTable}" (
+    plugin_id TEXT NOT NULL,
+    event_key TEXT NOT NULL,
+    receipt_id TEXT NOT NULL,
+    payload_hash TEXT NOT NULL,
+    proof TEXT NOT NULL,
+    PRIMARY KEY (plugin_id, event_key)
+  )`
+		)
+		.run();
+
+	const legacyReceiptsTable = cuePhysicalTable(database, 'cue_plugin_legacy_receipts');
+	database
+		.prepare(
+			`CREATE TABLE IF NOT EXISTS "${legacyReceiptsTable}" (
+    plugin_id TEXT NOT NULL,
+    event_key TEXT NOT NULL,
+    receipt_id TEXT NOT NULL,
+    payload_hash TEXT NOT NULL,
+    proof TEXT NOT NULL,
+    identity_json TEXT NOT NULL,
+    PRIMARY KEY (plugin_id, event_key)
+  )`
+		)
+		.run();
+
+	ensureCuePolicyWaiversSchema(database);
+}
+
+/**
+ * Ensure the physical `cue_policy_waivers` mirror table and lookup index exist.
+ * Routes all DDL through `cuePhysicalTable(database, 'cue_policy_waivers')` so
+ * SQLite never attempts CREATE TABLE or CREATE INDEX on the guarded VIEW.
+ */
+export function ensureCuePolicyWaiversSchema(database: Database.Database): void {
+	const waiversTable = cuePhysicalTable(database, 'cue_policy_waivers');
+	database
+		.prepare(
+			`CREATE TABLE IF NOT EXISTS "${waiversTable}" (
+    waiver_id TEXT PRIMARY KEY,
+    receipt_id TEXT NOT NULL,
+    policy_id TEXT NOT NULL,
+    tier INTEGER NOT NULL,
+    scope TEXT NOT NULL,
+    project_root TEXT,
+    session_id TEXT,
+    subscription_name TEXT,
+    pipeline_name TEXT,
+    config_hash TEXT,
+    subscription_hash TEXT,
+    bundle_hash TEXT,
+    content_hash TEXT,
+    managed_policy_revision INTEGER,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER,
+    remaining_uses INTEGER,
+    revoked_at INTEGER,
+    record_json TEXT NOT NULL
+  )`
+		)
+		.run();
+	database
+		.prepare(
+			`CREATE INDEX IF NOT EXISTS idx_cue_policy_waivers_lookup ON "${waiversTable}"(policy_id, revoked_at, expires_at)`
+		)
+		.run();
+}
+
+/**
+ * Return the initialized Cue SQLite handle (or null before `initCueDb()`).
+ * Used by sibling main-process modules (`CueWaiverStore`, `CuePolicyService`)
+ * that share `cue.db` without duplicating connection management.
+ */
+export function getCueDbHandle(): Database.Database | null {
+	return db;
 }
 
 /**
@@ -878,11 +978,13 @@ export function recordCueEvent(event: {
 	pipelineId?: string | null;
 	chainRootId?: string | null;
 	parentEventId?: string | null;
+	policyReceiptId?: string | null;
+	policyId?: string | null;
 }): void {
 	getDb()
 		.prepare(
-			`INSERT OR REPLACE INTO cue_events (id, type, trigger_name, session_id, subscription_name, status, created_at, payload, pipeline_id, chain_root_id, parent_event_id)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+			`INSERT OR REPLACE INTO cue_events (id, type, trigger_name, session_id, subscription_name, status, created_at, payload, pipeline_id, chain_root_id, parent_event_id, policy_receipt_id, policy_id)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 		)
 		.run(
 			event.id,
@@ -895,7 +997,9 @@ export function recordCueEvent(event: {
 			event.payload ?? null,
 			event.pipelineId ?? null,
 			event.chainRootId ?? null,
-			event.parentEventId ?? null
+			event.parentEventId ?? null,
+			event.policyReceiptId ?? null,
+			event.policyId ?? null
 		);
 }
 
@@ -916,6 +1020,10 @@ export interface CueEventCompletionInfo {
 	fullOutput?: string | null;
 	/** Serialized `UsageStats` from the stdout stream; null when the run produced no usage events. See {@link CueEventRecord.streamUsageJson}. */
 	streamUsageJson?: string | null;
+	/** Optional policy receipt ID stamped when policy evaluation authorized or blocked the run. */
+	policyReceiptId?: string | null;
+	/** Optional canonical policyId associated with this event. */
+	policyId?: string | null;
 }
 
 /**
@@ -961,6 +1069,14 @@ export function updateCueEventStatus(
 		values.push(completion.fullOutput ?? null);
 		columns.push('stream_usage_json = ?');
 		values.push(completion.streamUsageJson ?? null);
+		if (completion.policyReceiptId !== undefined) {
+			columns.push('policy_receipt_id = ?');
+			values.push(completion.policyReceiptId);
+		}
+		if (completion.policyId !== undefined) {
+			columns.push('policy_id = ?');
+			values.push(completion.policyId);
+		}
 	}
 
 	values.push(id);
@@ -1072,6 +1188,8 @@ interface CueEventRow {
 	output_excerpt: string | null;
 	full_output: string | null;
 	stream_usage_json: string | null;
+	policy_receipt_id?: string | null;
+	policy_id?: string | null;
 }
 
 /** Single mapping from the on-disk row to {@link CueEventRecord}. */
@@ -1095,6 +1213,8 @@ function rowToCueEventRecord(row: CueEventRow): CueEventRecord {
 		outputExcerpt: row.output_excerpt,
 		fullOutput: row.full_output,
 		streamUsageJson: row.stream_usage_json,
+		policyReceiptId: row.policy_receipt_id,
+		policyId: row.policy_id,
 	};
 }
 
@@ -2789,4 +2909,125 @@ export async function authenticatedPluginReceiptBaseline(
 	} finally {
 		if (connection !== db) connection.close();
 	}
+}
+
+// ============================================================================
+// Guarded Policy Waivers Mirror (`cue_policy_waivers`)
+// ============================================================================
+
+/**
+ * Upsert a policy waiver mirror row into the physical `cue_policy_waivers`
+ * backing table (`cuePhysicalTable`), never targeting the guarded VIEW.
+ * Authoritative verification always happens against `policy-receipts.sqlite`.
+ */
+export function upsertCuePolicyWaiverRow(
+	record: CueWaiverRecord,
+	database: Database.Database = getDb()
+): void {
+	const table = cuePhysicalTable(database, 'cue_policy_waivers');
+	database
+		.prepare(
+			`INSERT OR REPLACE INTO "${table}" (
+				waiver_id, receipt_id, policy_id, tier, scope,
+				project_root, session_id, subscription_name, pipeline_name,
+				config_hash, subscription_hash, bundle_hash, content_hash,
+				managed_policy_revision, created_at, expires_at, remaining_uses,
+				revoked_at, record_json
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+		)
+		.run(
+			record.waiverId,
+			record.receiptId,
+			record.policyId,
+			record.tier,
+			record.scope,
+			record.projectRoot ?? null,
+			record.sessionId ?? null,
+			record.subscriptionName ?? null,
+			record.pipelineName ?? null,
+			record.configHash ?? null,
+			record.subscriptionHash ?? null,
+			record.bundleHash ?? null,
+			record.contentHash ?? null,
+			record.managedPolicyRevision,
+			record.createdAt,
+			record.expiresAt,
+			record.remainingUses,
+			record.revokedAt,
+			canonicalJson(record)
+		);
+}
+
+/**
+ * Delete a policy waiver mirror row from the physical `cue_policy_waivers`
+ * backing table.
+ */
+export function deleteCuePolicyWaiverRow(
+	waiverId: string,
+	database: Database.Database = getDb()
+): void {
+	const table = cuePhysicalTable(database, 'cue_policy_waivers');
+	database.prepare(`DELETE FROM "${table}" WHERE waiver_id = ?`).run(waiverId);
+}
+
+/**
+ * Read a single policy waiver mirror row through the guarded `cue_policy_waivers`
+ * view (enforcing `maestro_cue_receipt_reader() = 1` once the floor is installed).
+ */
+export function getCuePolicyWaiverRow(
+	waiverId: string,
+	database: Database.Database = getDb()
+): CueWaiverRecord | null {
+	const row = database
+		.prepare(`SELECT record_json FROM cue_policy_waivers WHERE waiver_id = ?`)
+		.get(waiverId) as { record_json: string } | undefined;
+	return row ? (JSON.parse(row.record_json) as CueWaiverRecord) : null;
+}
+
+/**
+ * List policy waiver mirror rows through the guarded `cue_policy_waivers` view.
+ */
+export function listCuePolicyWaiverRows(
+	filters: {
+		policyId?: string;
+		tier?: 1 | 2 | 3;
+		projectRoot?: string;
+		subscriptionName?: string;
+		activeOnly?: boolean;
+		now?: number;
+	} = {},
+	database: Database.Database = getDb()
+): CueWaiverRecord[] {
+	const clauses: string[] = [];
+	const params: Array<string | number> = [];
+
+	if (filters.policyId !== undefined) {
+		clauses.push('policy_id = ?');
+		params.push(filters.policyId);
+	}
+	if (filters.tier !== undefined) {
+		clauses.push('tier = ?');
+		params.push(filters.tier);
+	}
+	if (filters.projectRoot !== undefined) {
+		clauses.push('project_root = ?');
+		params.push(filters.projectRoot);
+	}
+	if (filters.subscriptionName !== undefined) {
+		clauses.push('subscription_name = ?');
+		params.push(filters.subscriptionName);
+	}
+	if (filters.activeOnly) {
+		const now = filters.now ?? Date.now();
+		clauses.push('revoked_at IS NULL');
+		clauses.push('(expires_at IS NULL OR expires_at > ?)');
+		params.push(now);
+		clauses.push('(remaining_uses IS NULL OR remaining_uses > 0)');
+	}
+
+	const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+	const rows = database
+		.prepare(`SELECT record_json FROM cue_policy_waivers ${whereSql} ORDER BY created_at DESC`)
+		.all(...params) as Array<{ record_json: string }>;
+	return rows.map((row) => JSON.parse(row.record_json) as CueWaiverRecord);
 }
