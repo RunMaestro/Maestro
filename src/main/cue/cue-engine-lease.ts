@@ -14,9 +14,10 @@
  * `{ pid, startToken, instanceId, acquiredAt, heartbeatAt, version }`.
  *
  * - **Acquire** writes the full record to a unique sibling temp file and
- *   publishes it with `fs.linkSync` (no-replace on POSIX and NTFS, falling back
- *   to `O_CREAT | O_EXCL` on filesystems without hard links), so a lease file
- *   is either absent or complete.
+ *   publishes it with `fs.linkSync` (no-replace on POSIX and NTFS, so a
+ *   hard-linked lease file is either absent or complete; filesystems without
+ *   hard links fall back to `O_CREAT | O_EXCL` under the guard lock, which
+ *   serializes cooperating callers but is not atomic across an abrupt exit).
  * - **Reclaim** only from a holder that cannot be running an engine: its
  *   process is proven dead (ESRCH, or the pid was recycled - see
  *   `processIdentity.ts`), it is this same process (a leftover from an earlier
@@ -50,9 +51,9 @@
  *   `unlinkWithRetry` retries).
  * - **Release on guard timeout:** if `release()` still times out on the guard
  *   after 2,000ms when Cue is switched off at runtime (while the process stays
- *   alive), it skips the unlink so it never throws; the lease remains on disk
- *   naming this live process and blocks other instances until this process
- *   exits.
+ *   alive), it skips the unlink so it never throws; a verified-token lease
+ *   remains on disk blocking other instances until this process exits, whereas
+ *   a tokenless lease (Windows) becomes reclaimable once `leaseTtlMs` expires.
  * - **Windows TTL:** on Windows without a `startToken`, an engine paused past
  *   `leaseTtlMs` can still be reclaimed by a peer and discover the loss on its
  *   next `renew()`, at most one heartbeat window later.
@@ -175,8 +176,9 @@ function tryCreateWx(lockPath: string, contents: string): boolean {
 /**
  * Publish a complete lease record without replacing an existing file.
  * Writes to a unique sibling temp file and hard-links it to `lockPath`
- * (atomic no-replace on POSIX and NTFS); falls back to `wx` on filesystems
- * without hard links (safe while holding the guard lock).
+ * (atomic no-replace on POSIX and NTFS, guaranteeing absent-or-complete).
+ * Falls back to `wx` on filesystems without hard links, which creates the file
+ * before writing and relies on the guard lock to serialize cooperating callers.
  */
 function tryPublishLease(lockPath: string, record: CueEngineLeaseRecord): boolean {
 	const contents = JSON.stringify(record);
