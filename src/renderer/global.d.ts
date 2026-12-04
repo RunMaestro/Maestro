@@ -5042,6 +5042,11 @@ interface MaestroAPI {
 			request: import('../shared/codexVisualization').CodexVisualizationLoadRequest
 		) => Promise<import('../shared/codexVisualization').CodexVisualizationLoadResult>;
 	};
+	terminalScrollback: {
+		save: (key: string, data: string) => Promise<boolean>;
+		load: (key: string) => Promise<string | null>;
+		prune: (keepKeys: string[]) => Promise<number>;
+	};
 }
 
 declare global {

@@ -32,6 +32,7 @@ import {
 	resolveActiveTabRef,
 } from '../../utils/panelLayout';
 import { migrateLegacySnoozedTabs } from '../../utils/snoozeHelpers';
+import { collectTerminalScrollbackKeys } from '../../utils/terminalTabHelpers';
 import { isMediaStreamUrl } from '../../../shared/mediaTypes';
 import { PLAYBOOKS_DIR } from '../../../shared/maestro-paths';
 import { logger } from '../../utils/logger';
@@ -82,35 +83,6 @@ function withArrayTabCollections(session: Session): Session {
 		repaired = { ...(repaired ?? session), [field]: [] };
 	}
 	return repaired ?? session;
-}
-
-/** Ids of the terminal tabs that are tiled into one of the session's tab groups. */
-function collectGroupedTerminalIds(session: { tabGroups?: Session['tabGroups'] }): Set<string> {
-	const ids = new Set<string>();
-	for (const g of session.tabGroups ?? []) {
-		for (const ref of collectLeafTabRefs(g.layout)) {
-			if (ref.type === 'terminal') ids.add(ref.id);
-		}
-	}
-	return ids;
-}
-
-/**
- * Whether a persisted terminal tab is still there after a restart.
- *
- * Tabs carrying a startup command are durable - the command re-runs on relaunch,
- * which is the point of them. Group-tiled terminals are durable too: the tile is
- * part of a layout the user deliberately built, so it comes back with a fresh
- * shell rather than letting normalizeTabGroups prune the dangling leaf and
- * dissolve the group. Restoration and the zero-tab corruption check both go
- * through this so they cannot disagree about how many tabs an agent is about to
- * have.
- */
-function terminalTabSurvivesRestart(
-	tab: { id: string; startupCommand?: string },
-	groupedTerminalIds: Set<string>
-): boolean {
-	return (tab.startupCommand ?? '').trim() !== '' || groupedTerminalIds.has(tab.id);
 }
 
 // ============================================================================
@@ -490,19 +462,10 @@ export function useSessionRestoration(): SessionRestorationReturn {
 			// is still open (the user closed the last chat but kept a terminal around).
 			// Only a session with no tabs whatsoever is treated as data corruption -
 			// recovering the zero-AI-tab case would wipe the tabs the user still has.
-			//
-			// Terminal tabs are counted through `terminalTabSurvivesRestart` because
-			// restoration below drops the ones that are neither startup-command tabs
-			// nor group-tiled. Counting the raw array would let an agent whose sole
-			// tab is a plain terminal skip recovery here and then lose that terminal,
-			// landing on zero tabs.
-			const survivingTerminalIds = collectGroupedTerminalIds(session);
 			const restoredTabCount =
 				(session.aiTabs?.length ?? 0) +
 				(session.filePreviewTabs?.length ?? 0) +
-				(session.terminalTabs ?? []).filter((tab) =>
-					terminalTabSurvivesRestart(tab, survivingTerminalIds)
-				).length +
+				(session.terminalTabs?.length ?? 0) +
 				(session.browserTabs?.length ?? 0);
 			if (restoredTabCount === 0) {
 				logger.error(
@@ -704,22 +667,15 @@ export function useSessionRestoration(): SessionRestorationReturn {
 				isGeneratingName: false,
 			}));
 
-			// Terminal tabs don't persist across app restart UNLESS they either carry a
-			// startup command (intentionally durable so their command re-runs on relaunch)
-			// OR are tiled into a group. A grouped terminal is part of a layout the user
-			// deliberately built, so we honor that arrangement across restarts - the tile
-			// comes back with a fresh shell (scrollback isn't persisted). Keeping the tab
-			// also stops normalizeTabGroups from pruning its now-dangling leaf and
-			// dissolving the group. Collect the group-tiled terminal ids first.
-			const groupedTerminalIds = collectGroupedTerminalIds(correctedSession);
-			const resetTerminalTabs = (correctedSession.terminalTabs || [])
-				.filter((tab) => terminalTabSurvivesRestart(tab, groupedTerminalIds))
-				.map((tab) => ({
-					...tab,
-					pid: 0,
-					state: 'idle' as const,
-					exitCode: undefined,
-				}));
+			// Every terminal tab survives a restart: the shell is respawned fresh at
+			// its cwd (re-running any startup command), and XTerminal writes the
+			// saved scrollback back in above it. Only the PTY runtime state resets.
+			const resetTerminalTabs = (correctedSession.terminalTabs || []).map((tab) => ({
+				...tab,
+				pid: 0,
+				state: 'idle' as const,
+				exitCode: undefined,
+			}));
 			// Ephemeral (incognito) tabs are never persisted, but drop any that leak
 			// through anyway (older snapshots): their in-memory partition did not
 			// survive the restart, so rehydrating them would produce a blank tab.
@@ -879,6 +835,15 @@ export function useSessionRestoration(): SessionRestorationReturn {
 				if (savedSessions && savedSessions.length > 0) {
 					const restoredSessions = await Promise.all(savedSessions.map((s) => restoreSession(s)));
 					setSessions(restoredSessions);
+
+					// Drop saved scrollback for terminals that no longer exist (closed
+					// tabs, deleted agents). Only after a successful load - pruning
+					// against an empty list would wipe every snapshot.
+					window.maestro.terminalScrollback
+						.prune(collectTerminalScrollbackKeys(restoredSessions))
+						.catch((err) => {
+							logger.warn('[Restore] Failed to prune terminal scrollback:', undefined, err);
+						});
 
 					// Restore persisted active session ID, falling back to first session.
 					// Read through the helper: a web-desktop client remembers its OWN
