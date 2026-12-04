@@ -15,6 +15,8 @@
  * clear error instead of a toast that silently does nothing when clicked.
  */
 
+import { CUE_MODAL_TABS, type CueSurfaceTabId } from './uiSurfaces';
+
 /**
  * Data-driven click intent for a toast. Every variant that targets a surface
  * inside an agent carries `sessionId`, because a tab is only addressable
@@ -25,6 +27,7 @@
  *   open-terminal - switch to the agent and focus one of its terminal tabs
  *   open-browser  - focus an existing in-app browser tab, or open `url` in a new one
  *   open-url      - open a URL in the system browser (no agent involved)
+ *   open-surface  - open an in-app surface (e.g. Cue modal on a specific tab / escalation)
  */
 export type ToastClickAction =
 	| { kind: 'jump-session'; sessionId: string; tabId?: string }
@@ -50,7 +53,8 @@ export type ToastClickAction =
 			 */
 			url?: string;
 	  }
-	| { kind: 'open-url'; url: string };
+	| { kind: 'open-url'; url: string }
+	| { kind: 'open-surface'; surface: 'cue'; tab?: CueSurfaceTabId; escalationId?: string };
 
 /** Every valid `kind`, for validation messages and CLI help. */
 export const TOAST_CLICK_ACTION_KINDS = [
@@ -59,7 +63,10 @@ export const TOAST_CLICK_ACTION_KINDS = [
 	'open-terminal',
 	'open-browser',
 	'open-url',
+	'open-surface',
 ] as const;
+
+const VALID_CUE_TABS = new Set<string>(CUE_MODAL_TABS.map((t) => t.id));
 
 export type ToastClickActionKind = (typeof TOAST_CLICK_ACTION_KINDS)[number];
 
@@ -118,6 +125,30 @@ export function parseToastClickAction(raw: unknown): {
 			const url = str(obj, 'url');
 			if (!url) return { error: "clickAction kind 'open-url' requires url" };
 			return { action: { kind, url } };
+		}
+		case 'open-surface': {
+			const surface = str(obj, 'surface');
+			if (surface !== 'cue') {
+				return { error: "clickAction kind 'open-surface' requires surface 'cue'" };
+			}
+			const rawTab = obj.tab;
+			let tab: CueSurfaceTabId | undefined;
+			if (rawTab !== undefined && rawTab !== null && rawTab !== '') {
+				if (typeof rawTab !== 'string' || !VALID_CUE_TABS.has(rawTab)) {
+					return {
+						error: `clickAction kind 'open-surface' has invalid tab '${String(rawTab)}' for surface 'cue'`,
+					};
+				}
+				tab = rawTab as CueSurfaceTabId;
+			}
+			return {
+				action: {
+					kind,
+					surface: 'cue',
+					tab,
+					escalationId: str(obj, 'escalationId'),
+				},
+			};
 		}
 		default:
 			return {

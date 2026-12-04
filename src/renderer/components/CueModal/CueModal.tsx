@@ -16,10 +16,13 @@ import type { Theme } from '../../types';
 import type { SshRemoteConfig } from '../../../shared/types';
 import { hostVisibleProjectRoot } from '../../../shared/hostVisibleProjectRoot';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
+import { useLayerStack } from '../../contexts/LayerStackContext';
 import { useResizableModal } from '../../hooks/ui/useResizableModal';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { useCue } from '../../hooks/useCue';
 import type { CueSessionStatus } from '../../hooks/useCue';
+import { useCuePolicy } from '../../hooks/cue/useCuePolicy';
+import { CueEscalationDrawer } from './policy';
 import { CueHelpModal } from '../CueHelpModal';
 import { CuePipelineEditor } from '../CuePipelineEditor';
 import type { CueGraphTarget } from '../CuePipelineEditor/CuePipelineEditor';
@@ -142,6 +145,12 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 	const showHelpRef = useRef(false);
 	showHelpRef.current = showHelp;
 
+	// Policy state & runtime escalation slide-over drawer
+	const cuePolicy = useCuePolicy();
+	const layerStack = useLayerStack();
+	const layerStackRef = useRef(layerStack);
+	layerStackRef.current = layerStack;
+
 	// Activity Log search state - lifted here so the modal layer escape handler
 	// can clear it before the layer stack closes the modal.
 	const [activitySearchQuery, setActivitySearchQuery] = useState('');
@@ -185,11 +194,47 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 	const [activeTab, setActiveTab] = useState<CueModalTab>(
 		() => cueModalData?.initialTab ?? lastOpenCueTab ?? 'dashboard'
 	);
+	const [escalationDrawerOpen, setEscalationDrawerOpen] = useState<boolean>(() =>
+		Boolean(cueModalData?.escalationId)
+	);
+	const [focusedEscalationId, setFocusedEscalationId] = useState<string | null>(
+		() => cueModalData?.escalationId ?? null
+	);
+	const escalationDrawerOpenRef = useRef(escalationDrawerOpen);
+	escalationDrawerOpenRef.current = escalationDrawerOpen;
 
 	// Remember the tab for the next open.
 	useEffect(() => {
 		lastOpenCueTab = activeTab;
 	}, [activeTab]);
+
+	// Live deep-link handler while CueModal is already mounted (e.g., clicking
+	// an escalation toast or running `maestro-cli open cue --tab safety`).
+	const prevDeepLinkRef = useRef<{
+		initialTab?: CueModalTab;
+		escalationId?: string;
+	}>({
+		initialTab: cueModalData?.initialTab,
+		escalationId: cueModalData?.escalationId,
+	});
+	useEffect(() => {
+		const nextTab = cueModalData?.initialTab;
+		const nextEscalationId = cueModalData?.escalationId;
+		const prev = prevDeepLinkRef.current;
+
+		if (nextTab && nextTab !== prev.initialTab) {
+			if (nextTab !== 'pipeline') setPendingGraphTarget(null);
+			setActiveTab(nextTab);
+		}
+		if (nextEscalationId && nextEscalationId !== prev.escalationId) {
+			setFocusedEscalationId(nextEscalationId);
+			setEscalationDrawerOpen(true);
+		}
+		prevDeepLinkRef.current = {
+			initialTab: nextTab,
+			escalationId: nextEscalationId,
+		};
+	}, [cueModalData?.initialTab, cueModalData?.escalationId]);
 
 	// Graph data (owned by hook: fetch on mount + tab change, cancellation race guard, refreshGraphData)
 	const {
@@ -313,8 +358,9 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 		setActiveTab(tab);
 	}, []);
 
-	// Cmd/Ctrl+Shift+[/] cycles between tabs. Disabled while help is open
-	// so the help view's keyboard handlers stay in charge.
+	// Cmd/Ctrl+Shift+[/] cycles between tabs. Disabled while help, the escalation
+	// drawer, or any higher-priority policy/confirmation modal is open so those
+	// surfaces keep full ownership of keyboard navigation.
 	const tabsRef = useRef<readonly CueModalTab[]>([
 		'dashboard',
 		'scheduled',
@@ -322,10 +368,13 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 		'pipeline-list',
 		'activity',
 		'backup',
+		'safety',
 	]);
 	useEffect(() => {
 		const handleTabCycle = (e: KeyboardEvent) => {
-			if (showHelpRef.current) return;
+			if (showHelpRef.current || escalationDrawerOpenRef.current) return;
+			const topLayer = layerStackRef.current.getTopLayer?.();
+			if (topLayer && topLayer.priority > MODAL_PRIORITIES.CUE_MODAL) return;
 			if (!(e.metaKey || e.ctrlKey) || !e.shiftKey) return;
 			if (e.key !== '[' && e.key !== ']') return;
 			e.preventDefault();
@@ -341,6 +390,10 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 
 	const handleOpenHelp = useCallback(() => setShowHelp(true), []);
 	const handleCloseHelp = useCallback(() => setShowHelp(false), []);
+	const handleCloseEscalationDrawer = useCallback(() => {
+		setEscalationDrawerOpen(false);
+		setFocusedEscalationId(null);
+	}, []);
 
 	// Retry re-fetches both streams so a transient graph-fetch failure and a
 	// main Cue status failure both clear on one click.
@@ -463,6 +516,47 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 							<div className="flex-1 min-h-0 flex flex-col">
 								<BackupTab theme={theme} />
 							</div>
+						) : activeTab === 'safety' ? (
+							<div
+								className="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-4"
+								data-testid="cue-safety-tab-shell"
+							>
+								<div
+									className="rounded-lg border p-4 flex flex-wrap items-center justify-between gap-3"
+									style={{
+										backgroundColor: theme.colors.bgActivity,
+										borderColor: theme.colors.border,
+									}}
+								>
+									<div>
+										<h3 className="text-sm font-semibold" style={{ color: theme.colors.textMain }}>
+											Safety Posture &amp; Pending Escalations
+										</h3>
+										<p className="text-xs mt-0.5" style={{ color: theme.colors.textDim }}>
+											Preset: {cuePolicy.presetState?.config.label ?? 'Balanced'} ·{' '}
+											{cuePolicy.waivers.length} active{' '}
+											{cuePolicy.waivers.length === 1 ? 'override' : 'overrides'} ·{' '}
+											{cuePolicy.escalations.filter((e) => e.status === 'pending').length} pending{' '}
+											{cuePolicy.escalations.filter((e) => e.status === 'pending').length === 1
+												? 'escalation'
+												: 'escalations'}
+										</p>
+									</div>
+									<button
+										type="button"
+										onClick={() => setEscalationDrawerOpen(true)}
+										className="px-3 py-1.5 rounded border text-xs font-medium transition-colors cursor-pointer"
+										style={{
+											backgroundColor: theme.colors.bgMain,
+											borderColor: theme.colors.border,
+											color: theme.colors.textMain,
+										}}
+										data-testid="open-escalation-drawer-btn"
+									>
+										Inspect Escalations
+									</button>
+								</div>
+							</div>
 						) : (
 							<CuePipelineEditor
 								sessions={sessionInfoList}
@@ -485,6 +579,22 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 
 			{showHelp && (
 				<CueHelpModal theme={theme} onClose={handleCloseHelp} cueShortcutKeys={cueShortcutKeys} />
+			)}
+
+			{escalationDrawerOpen && (
+				<CueEscalationDrawer
+					theme={theme}
+					escalations={cuePolicy.escalations}
+					resolvedEscalations={cuePolicy.resolvedEscalations}
+					focusedEscalationId={focusedEscalationId}
+					loading={cuePolicy.loading}
+					nowMs={cuePolicy.nowMs}
+					onApproveEscalation={cuePolicy.approveEscalation}
+					onAbortEscalation={cuePolicy.abortEscalation}
+					onGrantTier1Waiver={cuePolicy.grantTier1Waiver}
+					onOpenAuditTrail={() => handleSetActiveTab('safety')}
+					onClose={handleCloseEscalationDrawer}
+				/>
 			)}
 		</>
 	);

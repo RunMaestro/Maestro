@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import {
 	Bell,
 	Wand2,
@@ -17,6 +18,7 @@ import {
 	Music,
 	Command,
 	Zap,
+	Shield,
 	Music2,
 	LogOut,
 	MessageCircle,
@@ -80,6 +82,7 @@ export function HamburgerMenuContent({
 		setSymphonyModalOpen,
 		setDirectorNotesOpen,
 		setCueModalOpen,
+		openCueModalWithTab,
 		setPianolaModalOpen,
 		setComputerHistoryOpen,
 		setConcertoStageOpen,
@@ -87,6 +90,30 @@ export function HamburgerMenuContent({
 		setAboutModalOpen,
 		setQuickActionOpen,
 	} = getModalActions();
+
+	const [pendingCueEscalations, setPendingCueEscalations] = useState(0);
+	useEffect(() => {
+		if (!encoreFeatures.maestroCue) {
+			setPendingCueEscalations(0);
+			return;
+		}
+		const cuePolicyApi = typeof window !== 'undefined' ? window.maestro?.cuePolicy : undefined;
+		if (!cuePolicyApi?.listEscalations) return;
+		let cancelled = false;
+		void cuePolicyApi
+			.listEscalations()
+			.then((items) => {
+				if (!cancelled && Array.isArray(items)) {
+					setPendingCueEscalations(items.filter((e) => e.status === 'pending').length);
+				}
+			})
+			.catch(() => {
+				// Best-effort badge only; HamburgerMenu never blocks on policy fetch.
+			});
+		return () => {
+			cancelled = true;
+		};
+	}, [encoreFeatures.maestroCue]);
 
 	return (
 		<div className="p-1">
@@ -339,14 +366,46 @@ export function HamburgerMenuContent({
 				>
 					<Zap className="w-5 h-5" style={{ color: theme.colors.accent }} />
 					<div className="flex-1">
-						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-							Maestro Cue
+						<div className="flex items-center gap-1.5">
+							<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
+								Maestro Cue
+							</div>
+							{pendingCueEscalations > 0 && (
+								<span
+									className="w-2 h-2 rounded-full shrink-0"
+									style={{ backgroundColor: theme.colors.warning }}
+									aria-label={`${pendingCueEscalations} pending Cue escalations`}
+									data-testid="hamburger-cue-escalation-dot"
+								/>
+							)}
 						</div>
 						<div className="text-xs" style={{ color: theme.colors.textDim }}>
 							Event-driven automation
 						</div>
 					</div>
 					{shortcuts.openCue && <ShortcutHint theme={theme} keys={shortcuts.openCue?.keys ?? []} />}
+				</button>
+			)}
+			{encoreFeatures.maestroCue && (
+				<button
+					onClick={() => {
+						openCueModalWithTab('safety');
+						setMenuOpen(false);
+					}}
+					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+				>
+					<Shield className="w-5 h-5" style={{ color: theme.colors.accent }} />
+					<div className="flex-1">
+						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
+							Maestro Cue Safety
+						</div>
+						<div className="text-xs" style={{ color: theme.colors.textDim }}>
+							Boundary presets, waivers &amp; escalations
+						</div>
+					</div>
+					{shortcuts.openCueSafety && (
+						<ShortcutHint theme={theme} keys={shortcuts.openCueSafety?.keys ?? []} />
+					)}
 				</button>
 			)}
 			{encoreFeatures.symphony && (

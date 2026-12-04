@@ -102,6 +102,26 @@ describe('modalPriorities', () => {
 			// SSH Remote config opens from Settings modal
 			expect(MODAL_PRIORITIES.SSH_REMOTE).toBeGreaterThan(MODAL_PRIORITIES.SETTINGS);
 		});
+
+		it('Cue safety drawer and Tier 2/3 policy modals follow guaranteed escape order', () => {
+			expect(MODAL_PRIORITIES.CUE_ESCALATION_DRAWER).toBe(471);
+			expect(MODAL_PRIORITIES.CUE_ESCALATION_DRAWER).toBeGreaterThan(MODAL_PRIORITIES.CUE_MODAL);
+			expect(MODAL_PRIORITIES.CUE_ESCALATION_DRAWER).toBeGreaterThan(
+				MODAL_PRIORITIES.CUE_BACKUP_DIFF
+			);
+			expect(MODAL_PRIORITIES.CUE_POLICY_RISK_REVIEW).toBe(1006);
+			expect(MODAL_PRIORITIES.CUE_POLICY_RISK_REVIEW).toBeGreaterThan(
+				MODAL_PRIORITIES.AGENT_IMPORT
+			);
+			expect(MODAL_PRIORITIES.CUE_POLICY_RISK_REVIEW).toBeGreaterThan(MODAL_PRIORITIES.CONFIRM);
+			expect(MODAL_PRIORITIES.CUE_POLICY_CRITICAL_CONFIRM).toBe(1007);
+			expect(MODAL_PRIORITIES.CUE_POLICY_CRITICAL_CONFIRM).toBeGreaterThan(
+				MODAL_PRIORITIES.CUE_POLICY_RISK_REVIEW
+			);
+			expect(MODAL_PRIORITIES.CUE_POLICY_CRITICAL_CONFIRM).toBeLessThan(
+				MODAL_PRIORITIES.PERMISSION_PROMPT
+			);
+		});
 	});
 
 	describe('confirmation dialog priorities', () => {

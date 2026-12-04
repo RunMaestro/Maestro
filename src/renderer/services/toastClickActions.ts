@@ -17,6 +17,8 @@
 import type { ToastClickAction } from '../../shared/toastClickAction';
 import { useSessionStore, updateSessionWith } from '../stores/sessionStore';
 import { useFileExplorerStore } from '../stores/fileExplorerStore';
+import { getModalActions } from '../stores/modalStore';
+import { useSettingsStore } from '../stores/settingsStore';
 import { notifyToast, type Toast } from '../stores/notificationStore';
 import { resolveTerminalTab } from '../utils/terminalTabHelpers';
 import { browserTabFocusFields, terminalTabFocusFields } from '../utils/tabFocusFields';
@@ -160,6 +162,22 @@ export function dispatchToastClickAction(
 		case 'open-url':
 			openUrl(action.url);
 			return true;
+
+		case 'open-surface': {
+			if (action.surface === 'cue') {
+				if (useSettingsStore.getState().encoreFeatures?.maestroCue !== true) {
+					return false;
+				}
+				const actions = getModalActions();
+				if (action.tab || action.escalationId) {
+					actions.openCueModalWithTab(action.tab ?? 'safety', undefined, action.escalationId);
+				} else {
+					actions.setCueModalOpen(true);
+				}
+				return true;
+			}
+			return false;
+		}
 
 		default: {
 			// Exhaustiveness guard: a new kind added to the shared type without a

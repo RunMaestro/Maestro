@@ -283,7 +283,14 @@ export interface CueModalData {
 	/** Tab the modal opens on. Values match `CueModalTab` in
 	 *  `components/CueModal/CueModalHeader.tsx` and the `cue` entry in
 	 *  `shared/uiSurfaces.ts`. */
-	initialTab?: 'dashboard' | 'scheduled' | 'pipeline' | 'pipeline-list' | 'activity' | 'backup';
+	initialTab?:
+		| 'dashboard'
+		| 'scheduled'
+		| 'pipeline'
+		| 'pipeline-list'
+		| 'activity'
+		| 'backup'
+		| 'safety';
 	/**
 	 * Agent to highlight and scroll to in the dashboard's session table.
 	 *
@@ -301,6 +308,8 @@ export interface CueModalData {
 	 * disambiguate.
 	 */
 	focusSessionId?: string;
+	/** Optional runtime escalation ID to focus in CueEscalationDrawer when deep-linking. */
+	escalationId?: string;
 }
 
 /** Cue YAML editor data */
@@ -1294,8 +1303,11 @@ export function getModalActions() {
 
 		// Maestro Cue Modal
 		setCueModalOpen: (open: boolean) => (open ? openModal('cueModal') : closeModal('cueModal')),
-		openCueModalWithTab: (tab: NonNullable<CueModalData['initialTab']>, focusSessionId?: string) =>
-			openModal('cueModal', { initialTab: tab, focusSessionId }),
+		openCueModalWithTab: (
+			tab: NonNullable<CueModalData['initialTab']>,
+			focusSessionId?: string,
+			escalationId?: string
+		) => openModal('cueModal', { initialTab: tab, focusSessionId, escalationId }),
 
 		// Maestro Cue YAML Editor (standalone, bypasses CueModal dashboard)
 		openCueYamlEditor: (sessionId: string, projectRoot: string) =>

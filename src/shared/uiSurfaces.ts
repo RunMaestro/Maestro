@@ -65,7 +65,17 @@ export const CUE_MODAL_TABS: UiSurfaceTab[] = [
 	{ id: 'pipeline-list', label: 'Pipeline List' },
 	{ id: 'activity', label: 'Activity Log' },
 	{ id: 'backup', label: 'Backup' },
+	{ id: 'safety', label: 'Safety' },
 ];
+
+export type CueSurfaceTabId =
+	| 'dashboard'
+	| 'scheduled'
+	| 'pipeline'
+	| 'pipeline-list'
+	| 'activity'
+	| 'backup'
+	| 'safety';
 
 export const UI_SURFACES: UiSurface[] = [
 	{
