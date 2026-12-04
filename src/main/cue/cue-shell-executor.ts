@@ -16,6 +16,7 @@
 
 import { spawn, type ChildProcess } from 'child_process';
 import type { CueEvent, CueRunResult, CueRunStatus, CueSubscription } from './cue-types';
+import type { CueShellArgMode } from '../../shared/cue/contracts';
 import type { AgentSshRemoteConfig, SessionInfo } from '../../shared/types';
 import {
 	findCueUntrustedTemplateVariables,
@@ -24,10 +25,12 @@ import {
 } from '../../shared/templateVariables';
 import {
 	ShellTemplateError,
+	substitutePosixQuotedShellTemplateVariables,
 	substituteShellTemplateVariables,
 } from '../../shared/shellTemplateVariables';
 import { isWindows } from '../../shared/platformDetection';
-import { buildCueTemplateContext } from './cue-template-context-builder';
+import { buildCueEnvVars, buildCueTemplateContext } from './cue-template-context-builder';
+import { sanitizeInheritedEnv } from './cue-env-sanitizer';
 import { captureException, captureMessage } from '../utils/sentry';
 import {
 	wrapSpawnWithSsh,
@@ -69,10 +72,33 @@ export interface CueShellExecutionConfig {
 	signal?: AbortSignal;
 }
 
+const WINDOWS_CMD_UNSAFE_VALUE_REGEX = /[%&|<>^\r\n\0]/;
+
+/**
+ * Pick only the `CUE_*` environment variables explicitly referenced as
+ * `$CUE_*` or `${CUE_*}` in `command`, so SSH commands can use direct env-only
+ * references without exporting dozens of unused variables over the SSH line.
+ */
+function pickReferencedCueEnvVars(
+	command: string,
+	cueEnvVars: Record<string, string>
+): Record<string, string> {
+	const referenced: Record<string, string> = {};
+	const pattern = /\$(?:\{)?(CUE_[A-Z0-9_]+)\b/g;
+	let match: RegExpExecArray | null;
+	while ((match = pattern.exec(command)) !== null) {
+		const name = match[1];
+		if (Object.prototype.hasOwnProperty.call(cueEnvVars, name)) {
+			referenced[name] = cueEnvVars[name];
+		}
+	}
+	return referenced;
+}
+
 /**
  * Execute a Cue-triggered shell command. Spawns via `shell: true` in
  * `projectRoot`, captures stdout/stderr/exitCode, and enforces timeout
- * (SIGTERM → SIGKILL after 5s).
+ * (SIGTERM -> SIGKILL after 5s).
  */
 export async function executeCueShell(config: CueShellExecutionConfig): Promise<CueRunResult> {
 	const {
@@ -94,7 +120,8 @@ export async function executeCueShell(config: CueShellExecutionConfig): Promise<
 	const startedAt = new Date().toISOString();
 	const startTime = Date.now();
 
-	const failedResult = (message: string): CueRunResult => ({
+	const failedResult = (message: string, executionStarted = false): CueRunResult => ({
+		executionStarted,
 		runId,
 		sessionId: session.id,
 		sessionName: session.name,
@@ -118,28 +145,82 @@ export async function executeCueShell(config: CueShellExecutionConfig): Promise<
 	}
 
 	templateContext.cue = buildCueTemplateContext(event, subscription, runId);
+	const cueEnvVars = buildCueEnvVars(templateContext.cue);
 
 	const runsOnRemote = !!(sshRemoteConfig?.enabled && sshStore);
+	const shellArgMode: CueShellArgMode =
+		subscription.shell_arg_mode ??
+		(subscription.command?.mode === 'shell' ? subscription.command.shell_arg_mode : undefined) ??
+		'env-only';
+
+	// Tier 0 hard floor (`cue.floor.shell-arg-safety`):
+	// `posix-quoted` relies on POSIX single-quoting, which does NOT protect
+	// `%VAR%`, `^`, `&`, or `|` in Windows `cmd.exe`. Always fail closed locally
+	// on Windows.
+	if (shellArgMode === 'posix-quoted' && !runsOnRemote && isWindows()) {
+		const message =
+			`Cue subscription "${subscription.name}" not started (cue.floor.shell-arg-safety): ` +
+			`shell_arg_mode "posix-quoted" is forbidden on Windows cmd.exe because single quotes ` +
+			`do not prevent %VAR%, ^, &, or | expansion. Use shell_arg_mode "env-only" or run on an SSH remote.`;
+		onLog('error', `[CUE] ${message}`);
+		return failedResult(message);
+	}
+
+	if (shellArgMode === 'raw-legacy') {
+		const message =
+			`Cue subscription "${subscription.name}" not started (cue.floor.shell-arg-safety): ` +
+			`shell_arg_mode "raw-legacy" is refused without an active policy waiver. ` +
+			`Use "env-only" (default) or "posix-quoted" on POSIX shells.`;
+		onLog('error', `[CUE] ${message}`);
+		return failedResult(message);
+	}
+
 	let substitutedCommand: string;
 	/** The template values, under the names `substitutedCommand` expands. */
 	let templateEnv: Record<string, string> = {};
-	if (!runsOnRemote && isWindows()) {
+	if (shellArgMode === 'posix-quoted') {
+		try {
+			substitutedCommand = substitutePosixQuotedShellTemplateVariables(trimmed, templateContext);
+		} catch (err) {
+			if (!(err instanceof ShellTemplateError)) throw err;
+			const message = `Cue subscription "${subscription.name}" not started: ${err.message}`;
+			onLog('error', `[CUE] ${message}`);
+			return failedResult(message);
+		}
+	} else if (!runsOnRemote && isWindows()) {
 		// Passing values as variables needs a POSIX shell. cmd.exe expands
 		// `%NAME%` before it parses the line, and no quoting holds outside text
-		// there, so a local Windows command keeps the plain substitution and
-		// refuses the variables that carry text from GitHub, a webhook, a task
-		// file or a plugin.
+		// there, so a local Windows command refuses variables that carry outside
+		// text as well as any interpolated value containing cmd.exe metacharacters.
 		const untrusted = findCueUntrustedTemplateVariables([trimmed]);
 		if (untrusted.length > 0) {
 			const names = untrusted.map((entry) => `{{${entry.variable}}}`).join(', ');
 			const message =
-				`Cue subscription "${subscription.name}" not started: a local Windows shell command ` +
-				`cannot safely quote text from outside this machine, and this one uses ${names}. ` +
-				`Use a prompt instead, or run the command on an SSH remote.`;
+				`Cue subscription "${subscription.name}" not started (cue.floor.shell-arg-safety): ` +
+				`a local Windows shell command cannot safely quote text from outside this machine, ` +
+				`and this one uses ${names}. Read the sanitized CUE_* environment variables directly, ` +
+				`use a prompt instead, or run the command on an SSH remote.`;
 			onLog('error', `[CUE] ${message}`);
 			return failedResult(message);
 		}
-		substitutedCommand = substituteTemplateVariables(trimmed, templateContext);
+		let unsafeWindowsVar: string | null = null;
+		substitutedCommand = substituteTemplateVariables(trimmed, templateContext, {
+			renderValue: (value, name) => {
+				if (name === 'MAESTRO_CLI_PATH') return value;
+				if (WINDOWS_CMD_UNSAFE_VALUE_REGEX.test(value)) {
+					unsafeWindowsVar = unsafeWindowsVar ?? name;
+				}
+				return value;
+			},
+		});
+		if (unsafeWindowsVar) {
+			const message =
+				`Cue subscription "${subscription.name}" not started (cue.floor.shell-arg-safety): ` +
+				`{{${unsafeWindowsVar}}} contains Windows cmd.exe metacharacters (%, &, |, <, >, ^, newline, or NUL) ` +
+				`and cannot be interpolated safely. Read the sanitized CUE_* environment variable instead.`;
+			onLog('error', `[CUE] ${message}`);
+			return failedResult(message);
+		}
 	} else {
 		try {
 			({ command: substitutedCommand, env: templateEnv } = substituteShellTemplateVariables(
@@ -156,7 +237,7 @@ export async function executeCueShell(config: CueShellExecutionConfig): Promise<
 
 	onLog(
 		'cue',
-		`[CUE] Executing shell run ${runId}: "${subscription.name}" → ${substitutedCommand} (${event.type})`
+		`[CUE] Executing shell run ${runId}: "${subscription.name}" -> ${substitutedCommand} (${event.type})`
 	);
 
 	// Resolve spawn parameters. For SSH-remote sessions, wrap the command so it
@@ -167,16 +248,26 @@ export async function executeCueShell(config: CueShellExecutionConfig): Promise<
 	let spawnArgs: string[] = [];
 	let spawnCwd = projectRoot;
 	// In server mode the command sees only the allowlisted part of the engine's
-	// environment, the same cut the Cue agent spawn makes.
-	const inheritedEnv = isServerModeActive(isServerMode)
+	// environment, the same cut the Cue agent spawn makes. Always strip inherited
+	// loader/hook vars (`BLOCKED_INHERITED_LOADER_VARS`) while keeping PATH/HOME/COMSPEC.
+	const rawInheritedEnv = isServerModeActive(isServerMode)
 		? filterServerProcessEnv(process.env)
 		: process.env;
-	let spawnEnv = { ...inheritedEnv, ...templateEnv } as Record<string, string>;
+	const inheritedEnv = sanitizeInheritedEnv(rawInheritedEnv).sanitized;
+	let spawnEnv: Record<string, string> = {
+		...inheritedEnv,
+		...cueEnvVars,
+		...templateEnv,
+	};
 	let useLocalShell = true;
 	/** The remote this run goes through, for the reachability tracker. */
 	let sshRemoteId: string | undefined;
 
 	if (sshRemoteConfig?.enabled && sshStore) {
+		const sshCustomEnvVars = {
+			...pickReferencedCueEnvVars(substitutedCommand, cueEnvVars),
+			...templateEnv,
+		};
 		let wrapped: SshSpawnWrapResult;
 		try {
 			wrapped = await wrapSpawnWithSsh(
@@ -186,7 +277,7 @@ export async function executeCueShell(config: CueShellExecutionConfig): Promise<
 					cwd: projectRoot,
 					// Exported on the remote command line, each value single-quoted,
 					// in front of `bash -c`.
-					customEnvVars: templateEnv,
+					customEnvVars: sshCustomEnvVars,
 				},
 				sshRemoteConfig,
 				sshStore

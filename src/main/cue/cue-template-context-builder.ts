@@ -203,6 +203,103 @@ enricherRegistry.set('webhook.received', (event) => {
 
 // ─── Public API ──────────────────────────────────────────────────────────────
 
+/** Cap on each CUE_* environment variable exported to shell commands (32 KB). */
+export const MAX_CUE_ENV_VAR_CHARS = 32 * 1024;
+
+/**
+ * Strip NUL bytes (which make Node's `child_process.spawn` throw
+ * ERR_INVALID_ARG_VALUE) and bound length to prevent E2BIG / ARG_MAX overflow.
+ */
+export function sanitizeCueEnvValue(value: string, maxChars = MAX_CUE_ENV_VAR_CHARS): string {
+	const withoutNul = value.includes('\0') ? value.replace(/\0/g, '') : value;
+	return withoutNul.length > maxChars ? withoutNul.slice(0, maxChars) : withoutNul;
+}
+
+/**
+ * Canonical mapping from `CueTemplateContext` keys to `CUE_*` environment
+ * variable names, matching `substituteTemplateVariables` in
+ * `src/shared/templateVariables.ts`.
+ */
+const CUE_CONTEXT_TO_ENV_NAME: ReadonlyArray<readonly [keyof CueTemplateContext, string]> = [
+	['pluginId', 'CUE_PLUGIN_ID'],
+	['pluginTopic', 'CUE_PLUGIN_TOPIC'],
+	['pluginEventId', 'CUE_PLUGIN_EVENT_ID'],
+	['pluginMetadata', 'CUE_PLUGIN_METADATA'],
+	['eventType', 'CUE_EVENT_TYPE'],
+	['eventTimestamp', 'CUE_EVENT_TIMESTAMP'],
+	['triggerName', 'CUE_TRIGGER_NAME'],
+	['runId', 'CUE_RUN_ID'],
+	['filePath', 'CUE_FILE_PATH'],
+	['fileName', 'CUE_FILE_NAME'],
+	['fileDir', 'CUE_FILE_DIR'],
+	['fileExt', 'CUE_FILE_EXT'],
+	['fileChangeType', 'CUE_FILE_CHANGE_TYPE'],
+	['sourceSession', 'CUE_SOURCE_SESSION'],
+	['sourceOutput', 'CUE_SOURCE_OUTPUT'],
+	['sourceStatus', 'CUE_SOURCE_STATUS'],
+	['sourceExitCode', 'CUE_SOURCE_EXIT_CODE'],
+	['sourceDuration', 'CUE_SOURCE_DURATION'],
+	['sourceTriggeredBy', 'CUE_SOURCE_TRIGGERED_BY'],
+	['taskFile', 'CUE_TASK_FILE'],
+	['taskFileName', 'CUE_TASK_FILE_NAME'],
+	['taskFileDir', 'CUE_TASK_FILE_DIR'],
+	['taskCount', 'CUE_TASK_COUNT'],
+	['taskList', 'CUE_TASK_LIST'],
+	['taskContent', 'CUE_TASK_CONTENT'],
+	['ghType', 'CUE_GH_TYPE'],
+	['ghNumber', 'CUE_GH_NUMBER'],
+	['ghTitle', 'CUE_GH_TITLE'],
+	['ghAuthor', 'CUE_GH_AUTHOR'],
+	['ghUrl', 'CUE_GH_URL'],
+	['ghBody', 'CUE_GH_BODY'],
+	['ghLabels', 'CUE_GH_LABELS'],
+	['ghState', 'CUE_GH_STATE'],
+	['ghRepo', 'CUE_GH_REPO'],
+	['ghBranch', 'CUE_GH_BRANCH'],
+	['ghBaseBranch', 'CUE_GH_BASE_BRANCH'],
+	['ghAssignees', 'CUE_GH_ASSIGNEES'],
+	['ghMergedAt', 'CUE_GH_MERGED_AT'],
+	['ghLabel', 'CUE_GH_LABEL'],
+	['ghLabelActor', 'CUE_GH_LABEL_ACTOR'],
+	['ghLabeledAt', 'CUE_GH_LABELED_AT'],
+	['ghNewComments', 'CUE_NEW_COMMENTS'],
+	['ghIsRetrigger', 'CUE_GH_IS_RETRIGGER'],
+	['ghRetriggerCount', 'CUE_GH_RETRIGGER_COUNT'],
+	['cliPrompt', 'CUE_CLI_PROMPT'],
+	['sourceAgentId', 'CUE_SOURCE_AGENT_ID'],
+	['fromAgent', 'CUE_FROM_AGENT'],
+	['fireAt', 'CUE_FIRE_AT'],
+	['webhookPath', 'CUE_WEBHOOK_PATH'],
+	['webhookEvent', 'CUE_WEBHOOK_EVENT'],
+	['webhookDeliveryId', 'CUE_WEBHOOK_DELIVERY_ID'],
+	['webhookBody', 'CUE_WEBHOOK_BODY'],
+	['webhookHeaders', 'CUE_WEBHOOK_HEADERS'],
+];
+
+/**
+ * Project a built `CueTemplateContext` into sanitized `CUE_*` environment
+ * variables (NUL-stripped, capped at 32 KB each). Non-empty values only so
+ * scripts see clean unset checks for fields unrelated to the triggering event.
+ */
+export function buildCueEnvVars(cue: CueTemplateContext | undefined): Record<string, string> {
+	if (!cue) return {};
+	const env: Record<string, string> = {};
+	for (const [key, envName] of CUE_CONTEXT_TO_ENV_NAME) {
+		const raw = cue[key];
+		if (typeof raw === 'string' && raw.length > 0) {
+			env[envName] = sanitizeCueEnvValue(raw);
+		}
+	}
+	for (const [key, raw] of Object.entries(cue as Record<string, unknown>)) {
+		if (typeof raw !== 'string' || raw.length === 0) continue;
+		if (key.startsWith('output_') || key.startsWith('forwarded_')) {
+			const safeSuffix = key.toUpperCase().replace(/[^A-Z0-9_]/g, '_');
+			env[`CUE_${safeSuffix}`] = sanitizeCueEnvValue(raw);
+		}
+	}
+	return env;
+}
+
 /**
  * Build the `templateContext.cue` object for a given event.
  *

@@ -5,6 +5,7 @@ import {
 	CUE_GITHUB_LABEL_TARGETS,
 	CUE_GITHUB_STATES,
 	CUE_SCHEDULE_DAYS,
+	CUE_SHELL_ARG_MODES,
 	MAX_CUE_FAILURE_ALERT_THRESHOLD,
 	type CueGitHubLabelTarget,
 	type CueGitHubState,
@@ -68,6 +69,15 @@ function validateCommandField(value: unknown, prefix: string, errors: string[]):
 		if (typeof cmd.shell !== 'string' || cmd.shell.trim().length === 0) {
 			errors.push(
 				`${prefix}: "command.shell" is required and must be a non-empty string when command.mode is "shell"`
+			);
+		}
+		if (
+			cmd.shell_arg_mode !== undefined &&
+			(typeof cmd.shell_arg_mode !== 'string' ||
+				!(CUE_SHELL_ARG_MODES as readonly string[]).includes(cmd.shell_arg_mode))
+		) {
+			errors.push(
+				`${prefix}: "command.shell_arg_mode" must be one of: ${CUE_SHELL_ARG_MODES.join(', ')}`
 			);
 		}
 	} else if (mode === 'cli') {
@@ -237,6 +247,14 @@ export function validateSubscription(sub: unknown, prefix: string): string[] {
 		errors.push(
 			`${prefix}: "action" must be "prompt", "command", "notify", or "autorun" when provided`
 		);
+	}
+
+	if (
+		subRecord.shell_arg_mode !== undefined &&
+		(typeof subRecord.shell_arg_mode !== 'string' ||
+			!(CUE_SHELL_ARG_MODES as readonly string[]).includes(subRecord.shell_arg_mode))
+	) {
+		errors.push(`${prefix}: "shell_arg_mode" must be one of: ${CUE_SHELL_ARG_MODES.join(', ')}`);
 	}
 
 	const isCommand = action === 'command';

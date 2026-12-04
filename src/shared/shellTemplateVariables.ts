@@ -22,9 +22,20 @@
  */
 
 import { substituteTemplateVariables, type TemplateContext } from './templateVariables';
+import { shellEscape } from './maestro-lib/launch/shell-escape';
 
 /** Every value's environment variable starts with this. */
 export const SHELL_TEMPLATE_ENV_PREFIX = 'MAESTRO_VAR_';
+
+/** Max characters per `MAESTRO_VAR_*` shell template env value (32 KB). */
+const MAX_SHELL_TEMPLATE_ENV_CHARS = 32 * 1024;
+
+function sanitizeShellEnvValue(value: string): string {
+	const withoutNul = value.includes('\0') ? value.replace(/\0/g, '') : value;
+	return withoutNul.length > MAX_SHELL_TEMPLATE_ENV_CHARS
+		? withoutNul.slice(0, MAX_SHELL_TEMPLATE_ENV_CHARS)
+		: withoutNul;
+}
 
 /**
  * Variables whose value IS shell syntax, written by Maestro itself.
@@ -106,9 +117,10 @@ export function substituteShellTemplateVariables(
 			// unquoted and nothing inside quotes. Inside an unquoted heredoc, keep an
 			// explicit expansion so deleting the placeholder cannot turn a line like
 			// `{{VAR}}EOF` into the heredoc terminator `EOF`.
-			if (value === '' && where !== 'heredoc') return where === 'plain' ? `${lead}''` : lead;
+			const safeValue = sanitizeShellEnvValue(value);
+			if (safeValue === '' && where !== 'heredoc') return where === 'plain' ? `${lead}''` : lead;
 			const envName = envNameFor(name);
-			env[envName] = value;
+			env[envName] = safeValue;
 			const ref = `\${${envName}}`;
 			if (where === 'plain') return `${lead}"${ref}"`;
 			// Close the author's quote, expand inside double quotes, reopen it.
@@ -121,6 +133,57 @@ export function substituteShellTemplateVariables(
 	});
 
 	return { command, env };
+}
+
+/**
+ * Substitute template variables into a POSIX shell command using strict POSIX
+ * single-quoting (`'...'` with `'` escaped as `'\''`) so substituted values
+ * cannot inject shell syntax (`$()`, backticks, `;`, pipes, newlines).
+ *
+ * POSIX shells ONLY (`sh -c`, `bash -c`, SSH remote). NEVER use on Windows
+ * `cmd.exe`, where single quotes do not prevent `%VAR%`, `^`, `&`, or `|`.
+ *
+ * @throws {ShellTemplateError} when a placeholder sits in a heredoc body,
+ * heredoc delimiter, or shell arithmetic expression (`$((...))` / `((...))`).
+ */
+export function substitutePosixQuotedShellTemplateVariables(
+	template: string,
+	context: TemplateContext
+): string {
+	const tracker = new ShellQuoteTracker(template);
+
+	return substituteTemplateVariables(template, context, {
+		renderValue: (value, name, span) => {
+			tracker.advanceTo(span.start);
+			tracker.skipTo(span.end);
+			const placeholder = template.slice(span.start, span.end);
+			const { where, escaped } = tracker.placeholder(placeholder);
+
+			if (where === 'comment') return placeholder;
+			if (where === 'quoted-heredoc' || where === 'heredoc') {
+				throw new ShellTemplateError(
+					`${placeholder} is inside a heredoc, where POSIX single-quoting cannot safely protect the value. Use shell_arg_mode: env-only instead.`
+				);
+			}
+			if (where === 'arithmetic') {
+				throw new ShellTemplateError(
+					`${placeholder} is inside a shell arithmetic expression ($((...)) or ((...))), where values are evaluated as syntax rather than literal data.`
+				);
+			}
+			if (SHELL_SYNTAX_VARIABLES.has(name)) return value;
+			const safeValue = sanitizeShellEnvValue(value);
+			const lead = escaped ? '\\' : '';
+			const quoted = shellEscape(safeValue);
+			if (where === 'plain') return `${lead}${quoted}`;
+			// Already inside an open single-quoted string: escape embedded single quotes
+			// without breaking out into unquoted syntax.
+			if (where === 'single') return safeValue.replace(/'/g, "'\\''");
+			// Close the open double quote, emit a strictly single-quoted literal, reopen.
+			if (where === 'double') return `${lead}"${quoted}"`;
+			// Close the open $'...' ANSI-C string, emit single-quoted literal, reopen $'.
+			return `${lead}'${quoted}$'`;
+		},
+	});
 }
 
 /** Where a placeholder sits in a shell command. */

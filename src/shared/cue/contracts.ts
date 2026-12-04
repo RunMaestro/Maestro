@@ -123,6 +123,21 @@ export type CueAction = 'prompt' | 'command' | 'notify' | 'autorun';
 export type CueCommandMode = 'shell' | 'cli';
 
 /**
+ * How `{{CUE_*}}` template values are delivered to `action: command` (`mode: 'shell'`).
+ * Default is `'env-only'` (Tier 0 `cue.floor.shell-arg-safety`): values travel in
+ * sanitized environment variables and never as raw shell syntax. `'posix-quoted'`
+ * applies strict POSIX single-quoting on POSIX shells and is forbidden on Windows `cmd.exe`.
+ */
+export type CueShellArgMode = 'env-only' | 'posix-quoted' | 'raw-legacy';
+
+/** All valid `shell_arg_mode` values. */
+export const CUE_SHELL_ARG_MODES: readonly CueShellArgMode[] = [
+	'env-only',
+	'posix-quoted',
+	'raw-legacy',
+] as const;
+
+/**
  * Toast notification config for `action: 'notify'` subscriptions.
  * Notify subscriptions surface a toast in the desktop UI via the owning
  * agent - clicking the toast jumps to that agent.
@@ -249,7 +264,9 @@ export interface CueCommandCliCall {
  * A `command` action - either an arbitrary shell command (PATH-aware, runs in
  * the owning session's project root) or a structured maestro-cli call.
  */
-export type CueCommand = { mode: 'shell'; shell: string } | { mode: 'cli'; cli: CueCommandCliCall };
+export type CueCommand =
+	| { mode: 'shell'; shell: string; shell_arg_mode?: CueShellArgMode }
+	| { mode: 'cli'; cli: CueCommandCliCall };
 
 /**
  * A Cue subscription defines a trigger-action pairing.
@@ -292,6 +309,11 @@ export interface CueSubscription {
 	action?: CueAction;
 	/** Required when `action === 'command'`. */
 	command?: CueCommand;
+	/**
+	 * How `{{CUE_*}}` values are delivered to `action: command` (`mode: 'shell'`).
+	 * Default `'env-only'`. `'posix-quoted'` is forbidden on Windows `cmd.exe`.
+	 */
+	shell_arg_mode?: CueShellArgMode;
 	interval_minutes?: number;
 	schedule_times?: string[];
 	schedule_days?: CueScheduleDay[];

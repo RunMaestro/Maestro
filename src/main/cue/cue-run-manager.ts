@@ -42,6 +42,7 @@ import { captureException } from '../utils/sentry';
 import { substituteTemplateVariables, type TemplateContext } from '../../shared/templateVariables';
 import { buildCueTemplateContext } from './cue-template-context-builder';
 import { runMaestroCliSend } from './cue-cli-executor';
+import { buildCallerIdentityEnv } from '../../shared/agentDelegation';
 import type { CueTurnSettings } from '../../shared/cue/turn-settings';
 import { CUE_DROP_COALESCE_WINDOW_MS, createCueDropCoalescer } from './cue-drop-coalescer';
 
@@ -142,6 +143,45 @@ export interface QueuedEvent {
 	parentEventId?: string;
 }
 
+/** Request passed to managed CLI route admission checks for legacy `cli_output` Phase 3. */
+export interface CueCliRouteSupportRequest {
+	sessionId: string;
+	target: string;
+	subscriptionName: string;
+	runId: string;
+}
+
+/** Admission decision for legacy `cli_output` Phase 3 CLI delivery. */
+export interface CueCliRouteSupportResult {
+	supported: boolean;
+	reason?: string;
+}
+
+/**
+ * Default managed admission check for legacy `cli_output` Phase 3 delivery.
+ * Rejects empty, option-injected (leading `-`), or control-character targets
+ * before spawning `maestro-cli`. Callers can inject a stricter
+ * `deps.cueCliRouteSupport` hook for runner-mode or enterprise policy gating.
+ */
+export function cueCliRouteSupport(request: CueCliRouteSupportRequest): CueCliRouteSupportResult {
+	if (!request.target || request.target.trim().length === 0) {
+		return { supported: false, reason: 'target resolved to empty string' };
+	}
+	if (request.target.startsWith('-')) {
+		return {
+			supported: false,
+			reason: `target "${request.target}" must not start with "-" (option injection blocked)`,
+		};
+	}
+	if (/[\0\r\n]/.test(request.target)) {
+		return {
+			supported: false,
+			reason: 'target contains invalid control characters',
+		};
+	}
+	return { supported: true };
+}
+
 export interface CueRunManagerDeps {
 	getSessions: () => { id: string; name: string }[];
 	getSessionSettings: (sessionId: string) => CueSettings | undefined;
@@ -216,6 +256,14 @@ export interface CueRunManagerDeps {
 	 * the engine; when omitted, defaults to off (no stats writes).
 	 */
 	getUsageStatsEnabled?: () => boolean;
+	/**
+	 * Optional managed admission gate for legacy `cli_output` Phase 3 delivery.
+	 * Runs after the built-in {@link cueCliRouteSupport} validation; returning
+	 * `{ supported: false }` blocks spawning `maestro-cli`.
+	 */
+	cueCliRouteSupport?: (request: CueCliRouteSupportRequest) => CueCliRouteSupportResult;
+	/** Inherit only the server-mode env allowlist when spawning legacy `cli_output` CLI calls. */
+	isServerMode?: boolean;
 }
 
 export interface CueRunManager {
@@ -973,12 +1021,15 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 			if (!(event.type === 'plugin.event' ? await prepareAndRetainAuthority() : retainAuthority()))
 				return;
 
-			// Phase 3: legacy cli_output delivery - shell out to maestro-cli send --live.
+			// Phase 3: legacy cli_output delivery - shell out to maestro-cli dispatch.
 			// New code should use a downstream `action: command` subscription with
 			// `command.mode: 'cli'` instead; this path remains for YAML files that
 			// haven't been re-saved through the editor yet. Skipped for command actions
 			// (the action itself is the work, not a side effect).
 			if (cliOutput && result.status === 'completed' && action !== 'command') {
+				if (abortController.signal.aborted || !activeRuns.has(runId)) {
+					return;
+				}
 				deps.onLog(
 					'cue',
 					`[CUE] "${subscriptionName}" Phase 3: delivering CLI output to target="${cliOutput.target}" (stdout length=${result.stdout.length})`
@@ -1008,29 +1059,70 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 							`[CUE] "${subscriptionName}" CLI output target resolved to empty string (raw="${cliOutput.target}") - skipping delivery`
 						);
 					} else {
-						if (
-							!(event.type === 'plugin.event'
-								? await prepareAndRetainAuthority()
-								: retainAuthority())
-						)
-							return;
-						const sendResult = await runMaestroCliSend(resolvedTarget, result.stdout);
-						if (
-							!(event.type === 'plugin.event'
-								? await prepareAndRetainAuthority()
-								: retainAuthority())
-						)
-							return;
-						if (!sendResult.ok) {
-							throw new Error(`CLI exited with code ${sendResult.exitCode}: ${sendResult.stderr}`);
+						const routeRequest: CueCliRouteSupportRequest = {
+							sessionId,
+							target: resolvedTarget,
+							subscriptionName,
+							runId,
+						};
+						const baseAdmission = cueCliRouteSupport(routeRequest);
+						const admission = baseAdmission.supported
+							? (deps.cueCliRouteSupport?.(routeRequest) ?? baseAdmission)
+							: baseAdmission;
+						if (!admission.supported) {
+							deps.onLog(
+								'warn',
+								`[CUE] "${subscriptionName}" CLI output delivery refused by admission: ${admission.reason ?? 'CLI route unsupported'}`
+							);
+						} else {
+							if (
+								abortController.signal.aborted ||
+								!activeRuns.has(runId) ||
+								!(event.type === 'plugin.event'
+									? await prepareAndRetainAuthority()
+									: retainAuthority())
+							)
+								return;
+							// Track the Phase 3 CLI process under `runId` so Process Monitor
+							// lists it and `stopRun(runId)` / `stopAll()` / `drain()` reach it.
+							const activeRun = activeRuns.get(runId);
+							if (activeRun) activeRun.processRunId = runId;
+							const sendResult = await runMaestroCliSend(
+								resolvedTarget,
+								result.stdout,
+								undefined,
+								runId,
+								undefined,
+								{
+									signal: abortController.signal,
+									isServerMode: deps.isServerMode,
+									extraEnv: buildCallerIdentityEnv(sessionId),
+								}
+							);
+							if (
+								abortController.signal.aborted ||
+								!activeRuns.has(runId) ||
+								sendResult.cancelled ||
+								!(event.type === 'plugin.event'
+									? await prepareAndRetainAuthority()
+									: retainAuthority())
+							)
+								return;
+							if (!sendResult.ok) {
+								throw new Error(
+									`CLI exited with code ${sendResult.exitCode}: ${sendResult.stderr}`
+								);
+							}
+							deps.onLog(
+								'cue',
+								`[CUE] "${subscriptionName}" CLI output delivered to ${resolvedTarget}`
+							);
 						}
-						deps.onLog(
-							'cue',
-							`[CUE] "${subscriptionName}" CLI output delivered to ${resolvedTarget}`
-						);
 					}
 				} catch (cliError) {
 					if (
+						abortController.signal.aborted ||
+						!activeRuns.has(runId) ||
 						!(event.type === 'plugin.event' ? await prepareAndRetainAuthority() : retainAuthority())
 					)
 						return;

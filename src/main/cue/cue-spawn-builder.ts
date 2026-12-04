@@ -27,7 +27,7 @@ import {
 import { isWindows } from '../../shared/platformDetection';
 import { QUERY_SOURCE_ENV_VAR } from '../../shared/querySource';
 import { ensureRemoteMaestroPProbed } from '../agents/probeRemoteMaestroP';
-import { sanitizeCustomEnvVars } from './cue-env-sanitizer';
+import { sanitizeCustomEnvVars, sanitizeInheritedEnv } from './cue-env-sanitizer';
 import {
 	resolveClaudeSpawnMode,
 	applyClaudeSpawnDecision,
@@ -265,7 +265,10 @@ export async function buildSpawnSpec(
 	let command = plan.command;
 	let spawnArgs = plan.args;
 	let spawnCwd = plan.cwd;
-	let spawnEnv: Record<string, string> = (plan.env ?? { ...process.env }) as Record<string, string>;
+	// Strip inherited loader/hook env vars (LD_*, DYLD_*, BASH_ENV,
+	// NODE_OPTIONS, ELECTRON_RUN_AS_NODE, etc.) while preserving PATH/HOME/COMSPEC
+	// and before applyClaudeSpawnDecision stamps Maestro's own maestro-p env.
+	let spawnEnv: Record<string, string> = sanitizeInheritedEnv(plan.env ?? process.env).sanitized;
 	let sshStdinScript: string | undefined;
 	let sshRemoteCommand: string | undefined;
 	let stdinPrompt: string | undefined = plan.stdin;
@@ -363,9 +366,10 @@ export async function buildSpawnSpec(
 		spawnArgs = sshResult.args;
 		spawnCwd = sshResult.cwd;
 		// The local ssh client inherits this process's env (SSH_AUTH_SOCK and the
-		// like); the agent's own vars travel inside the ssh command or script.
+		// like) with loader/hook vars stripped; the agent's own vars travel inside
+		// the ssh command or script.
 		spawnEnv = {
-			...process.env,
+			...sanitizeInheritedEnv(process.env).sanitized,
 			PATH: buildSpawnPath(),
 			...(sshResult.customEnvVars ?? {}),
 			[QUERY_SOURCE_ENV_VAR]: 'cue',

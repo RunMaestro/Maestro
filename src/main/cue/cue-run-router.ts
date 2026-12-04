@@ -325,6 +325,9 @@ export async function executeCueRunAction(
 			prompt,
 			action,
 			command,
+			...(command.mode === 'shell' && command.shell_arg_mode
+				? { shell_arg_mode: command.shell_arg_mode }
+				: {}),
 		};
 		// History reads Cue runs from `cue_events`, not the JSONL file -
 		// see the note on the notify path above.
@@ -363,6 +366,7 @@ export async function executeCueRunAction(
 					// sessions managed by this app), so SSH wrapping would
 					// point at the wrong daemon and `maestro-cli.js` may not
 					// exist on the remote host.
+					isServerMode: deps.isServerMode,
 					signal,
 				});
 	}

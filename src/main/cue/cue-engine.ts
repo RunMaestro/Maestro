@@ -60,7 +60,11 @@ import type { CueHeartbeat } from './cue-heartbeat';
 import { createCueFanInTracker } from './cue-fan-in-tracker';
 import type { CueFanInTracker } from './cue-fan-in-tracker';
 import { createCueRunManager } from './cue-run-manager';
-import type { CueRunManager } from './cue-run-manager';
+import type {
+	CueCliRouteSupportRequest,
+	CueCliRouteSupportResult,
+	CueRunManager,
+} from './cue-run-manager';
 import { createCueDispatchService } from './cue-dispatch-service';
 import type { CueDispatchService } from './cue-dispatch-service';
 import { createCueCompletionService } from './cue-completion-service';
@@ -203,6 +207,10 @@ export interface CueEngineDeps {
 	 * STATUS=. Metadata only: counts and phase names, no run content.
 	 */
 	onDrainPhase?: (phase: CueDrainPhase, message: string) => void;
+	/** Optional managed admission gate for legacy `cli_output` Phase 3 delivery. */
+	cueCliRouteSupport?: (request: CueCliRouteSupportRequest) => CueCliRouteSupportResult;
+	/** Forwarded to legacy `cli_output` CLI sends so server-mode env filtering stays active. */
+	isServerMode?: boolean;
 }
 
 /** One phase of `CueEngine.drain`, as logged (`engineDrain` payload). */
@@ -527,6 +535,8 @@ export class CueEngine {
 			queuePersistence: this.queuePersistence,
 			// Phase 01: gate cue_events stats lineage writes on the Encore flag.
 			getUsageStatsEnabled: deps.getUsageStatsEnabled,
+			cueCliRouteSupport: deps.cueCliRouteSupport,
+			isServerMode: deps.isServerMode,
 		});
 		this.fanInPersistence =
 			deps.runnerMode === 'standalone'

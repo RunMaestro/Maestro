@@ -12,11 +12,13 @@ import {
 	type CueNotifyConfig,
 	type CueScheduleDay,
 	type CueSettings,
+	type CueShellArgMode,
 	type CueSubscription,
 	type CueWebhookConfig,
 	CUE_GITHUB_LABEL_TARGETS,
 	CUE_GITHUB_STATES,
 	CUE_SCHEDULE_DAYS,
+	CUE_SHELL_ARG_MODES,
 	DEFAULT_CUE_SETTINGS,
 	resolveFailureAlertThreshold,
 } from '../../../shared/cue';
@@ -176,7 +178,16 @@ function normalizeWebhook(webhookValue: unknown): CueWebhookConfig | undefined {
  * CueCommand or undefined if the field is missing or shaped incorrectly (the
  * validator will flag invalid shapes; we just don't surface garbage).
  */
-function normalizeCommand(rawCommand: unknown): CueCommand | undefined {
+function asShellArgMode(value: unknown): CueShellArgMode | undefined {
+	return typeof value === 'string' && (CUE_SHELL_ARG_MODES as readonly string[]).includes(value)
+		? (value as CueShellArgMode)
+		: undefined;
+}
+
+function normalizeCommand(
+	rawCommand: unknown,
+	subscriptionShellArgMode?: CueShellArgMode
+): CueCommand | undefined {
 	if (!rawCommand || typeof rawCommand !== 'object' || Array.isArray(rawCommand)) {
 		return undefined;
 	}
@@ -186,7 +197,12 @@ function normalizeCommand(rawCommand: unknown): CueCommand | undefined {
 		// validator. Without this, a normalized `{ mode: 'shell', shell: '' }`
 		// could reach the executor and fail with a generic "no shell command"
 		// error after validation has already passed.
-		return { mode: 'shell', shell: cmd.shell };
+		const shellArgMode = subscriptionShellArgMode ?? asShellArgMode(cmd.shell_arg_mode);
+		return {
+			mode: 'shell',
+			shell: cmd.shell,
+			...(shellArgMode ? { shell_arg_mode: shellArgMode } : {}),
+		};
 	}
 	if (cmd.mode === 'cli' && cmd.cli && typeof cmd.cli === 'object' && !Array.isArray(cmd.cli)) {
 		const cli = cmd.cli as Record<string, unknown>;
@@ -314,7 +330,8 @@ function normalizeSubscription(
 		sub.action === 'autorun'
 			? (sub.action as CueAction)
 			: undefined;
-	const command = normalizeCommand(sub.command);
+	const shellArgMode = asShellArgMode(sub.shell_arg_mode);
+	const command = normalizeCommand(sub.command, shellArgMode);
 	const notify = normalizeNotify(sub.notify);
 	const autoRun = normalizeAutoRun(sub.auto_run);
 
@@ -382,6 +399,7 @@ function normalizeSubscription(
 		output_prompt: outputPrompt,
 		action,
 		command,
+		...(shellArgMode ? { shell_arg_mode: shellArgMode } : {}),
 		auto_run: autoRun,
 		interval_minutes: typeof sub.interval_minutes === 'number' ? sub.interval_minutes : undefined,
 		schedule_times:
