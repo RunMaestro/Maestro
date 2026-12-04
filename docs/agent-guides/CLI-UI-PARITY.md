@@ -616,6 +616,7 @@ Notification center history uses the live desktop `notificationStore` over a req
 | Export a pipeline (CLI only; the Cue modal has no Bundles tab)                                                                                  | `bundle export --pipeline <name>` [`--no-claude-skills` `--no-claude-mcp` `--no-claude-memory`]                                                                    |
 | Usage-data scan progress (modal / corner card)                                                                                                  | `stats-indexing [--wait] [--timeout <s>] [--json]` (Hide / background are view-only)                                                                               |
 | Left Bar: Archive / Unarchive a group chat                                                                                                      | `group-chat archive <chat>` / `--restore` (read back with `group-chat list --all`)                                                                                 |
+| New Group Chat: moderator SSH Remote Execution                                                                                                  | `group-chat start <name> --moderator-ssh-remote <id>`                                                                                                              |
 | Group chat: add an agent by @mention in a message                                                                                               | `group-chat add <chat> <agent>` (ID, ID prefix or name; read back with `group-chat status`)                                                                        |
 | Group chat Stage Strip: Start a staged workflow plan, Discard it, Cancel a running workflow                                                     | `group-chat workflow <chat> --approve` / `--cancel`; read back with `group-chat workflow <chat>` (`--json` for the run)                                            |
 | Browser Design Mode: add a picked element to the message (pick card)                                                                            | `browser-pick <tab> -s <css> [--note]`; read: `browser-picks`, its `--json` text and `pickId`                                                                      |
@@ -815,6 +816,15 @@ pipeline` reaches the graph but cannot name what it shows. Pure view state
     messages, where the desktop persists `executionQueue`. Closing it needs a
     write of each agent's waiting items through the repository, and a
     Federation decision for the field.
+11. **List and redeem usage resets** (Usage Dashboard quota rows, **Usage
+    resets** block, **Reset now**). Neither the Codex reset credits
+    (`agents:getCodexResetCredits` / `agents:consumeCodexResetCredit`) nor the
+    Claude reset grants (`agents:getClaudeResetGrants` /
+    `agents:consumeClaudeResetGrant`) have a `maestro-cli` verb. The main-process
+    primitives take a plain account dir, so a verb is a thin WS route over
+    `codex-reset-credits.ts` / `claude-reset-grants.ts`. It must keep the
+    renderer's guards: one claim at a time per account, and a confirmation (an
+    explicit `--yes`) because a reset is finite and cannot be undone.
 
 ### Acappella-specific audit notes
 

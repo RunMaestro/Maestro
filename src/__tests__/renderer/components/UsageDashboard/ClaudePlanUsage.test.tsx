@@ -918,3 +918,83 @@ describe('ClaudePlanUsage - window whose reset has passed', () => {
 		);
 	});
 });
+
+describe('ClaudePlanUsage - reset grants', () => {
+	const ACCOUNT = '/Users/me/.claude';
+	const baseSnapshot = {
+		sampledAt: '2026-05-15T00:00:00.000Z',
+		configDirKey: ACCOUNT,
+		weekAllModels: { percent: 60, resetsAt: '2026-05-22T00:00:00.000Z' },
+		weekSonnetOnly: { percent: 0, resetsAt: '2026-05-22T00:00:00.000Z' },
+	};
+	const grant = (overrides: Record<string, unknown> = {}) => ({
+		id: 'full-reset',
+		label: 'One full limit reset',
+		resetsTotal: 1,
+		resetsLeft: 1,
+		clears: ['seven_day'],
+		paused: false,
+		usableNow: true,
+		useRequiresLimit: false,
+		percentUsed: { seven_day: 60 },
+		type: 'full',
+		givesBackWeekly: false,
+		...overrides,
+	});
+	let getClaudeResetGrantsMock: ReturnType<typeof vi.fn>;
+
+	beforeEach(async () => {
+		const { useClaudeResetGrantsStore } =
+			await import('../../../../renderer/stores/claudeResetGrantsStore');
+		useClaudeResetGrantsStore.getState().__resetForTests();
+		getClaudeResetGrantsMock = vi.fn().mockResolvedValue({
+			ok: true,
+			detail: { eligible: true, atLimit: false, grants: [grant()] },
+		});
+		(window as any).maestro.agents.getClaudeResetGrants = getClaudeResetGrantsMock;
+	});
+
+	it('draws nothing for a probe sample, which carries no grant count', () => {
+		seedSnapshots({ [ACCOUNT]: baseSnapshot });
+
+		render(<ClaudePlanUsage theme={theme} />);
+
+		expect(screen.queryByTestId('claude-plan-default-reset-credits')).toBeNull();
+		expect(getClaudeResetGrantsMock).not.toHaveBeenCalled();
+	});
+
+	it('reads the list when the snapshot reports grants, and confirms before a claim', async () => {
+		seedSnapshots({
+			[ACCOUNT]: { ...baseSnapshot, source: 'api', resetGrants: { available: 1, usableNow: 1 } },
+		});
+
+		render(<ClaudePlanUsage theme={theme} />);
+
+		const redeem = await screen.findByTestId('claude-plan-default-reset-credit-redeem-full-reset');
+		expect(getClaudeResetGrantsMock).toHaveBeenCalledWith(ACCOUNT);
+		expect(screen.getByText('One full limit reset')).toBeInTheDocument();
+
+		fireEvent.click(redeem);
+		expect(useModalStore.getState().isOpen('confirm')).toBe(true);
+	});
+
+	it('disables the button on a grant that needs the account at a limit', async () => {
+		getClaudeResetGrantsMock.mockResolvedValue({
+			ok: true,
+			detail: {
+				eligible: true,
+				atLimit: false,
+				grants: [grant({ usableNow: false, useRequiresLimit: true })],
+			},
+		});
+		seedSnapshots({
+			[ACCOUNT]: { ...baseSnapshot, source: 'api', resetGrants: { available: 1, usableNow: 0 } },
+		});
+
+		render(<ClaudePlanUsage theme={theme} />);
+
+		const redeem = await screen.findByTestId('claude-plan-default-reset-credit-redeem-full-reset');
+		expect(redeem).toBeDisabled();
+		expect(redeem.getAttribute('title')).toContain('reaches a limit');
+	});
+});

@@ -567,7 +567,9 @@ describe('prepareMaestroSystemPromptCli', () => {
 
 			it('is never given to an SSH remote agent, and the desktop is not asked', async () => {
 				const result = await prepareMaestroSystemPromptCli(mockSession({ name: 'A', ...SSH }));
-				expect(result).toBe('BASE A');
+				// The SSH remote section only: no System One.
+				expect(result).toBe('BASE A\n\n---\n\nSSH');
+				expect(result).not.toContain(SECTION);
 				expect(withMaestroClient).not.toHaveBeenCalled();
 			});
 

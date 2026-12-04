@@ -127,3 +127,12 @@ export function parseGitignoreContent(content: string): string[] {
 
 /** Default local ignore patterns (used when no user-configured patterns are provided) */
 export const LOCAL_IGNORE_DEFAULTS = ['node_modules', '__pycache__'];
+
+/**
+ * Hard ceiling on the file entries a Files tree scan loads from always-visible
+ * directories (`.maestro`). Those directories skip the user's entry cap so
+ * playbooks and Cue files are never truncated away, but without a ceiling a
+ * `.maestro` holding a million entries is walked and shipped to the renderer
+ * in full on every refresh, which exhausts the renderer heap (issue #2208).
+ */
+export const ALWAYS_VISIBLE_MAX_ENTRIES = 20_000;

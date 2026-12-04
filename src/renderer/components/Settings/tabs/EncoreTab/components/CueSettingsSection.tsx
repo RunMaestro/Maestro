@@ -135,6 +135,37 @@ export function CueSettingsSection({ theme, cueState }: CueSettingsSectionProps)
 						</p>
 					</div>
 
+					<div data-setting-id="encore-cue-command-lane">
+						<label
+							htmlFor="cue-max-concurrent-commands"
+							className="block text-xs-plus font-medium mb-1"
+							style={{ color: theme.colors.textDim }}
+						>
+							Max concurrent commands
+						</label>
+						<input
+							id="cue-max-concurrent-commands"
+							type="number"
+							min={0}
+							max={10}
+							placeholder="Shared with runs"
+							value={cueState.cueCommandLaneStr}
+							onChange={(event) => cueState.handleCommandLaneChange(event.target.value)}
+							onBlur={cueState.handleCommandLaneBlur}
+							className="w-full px-3 py-2 rounded-lg border outline-none text-sm"
+							style={{
+								backgroundColor: theme.colors.bgMain,
+								borderColor: theme.colors.border,
+								color: theme.colors.textMain,
+							}}
+						/>
+						<p className="text-2xs mt-1 opacity-70">
+							Optional separate limit (1-10) for shell and CLI command subscriptions. When set,
+							commands run in their own lane and Max Concurrent Runs covers only agent prompts, so a
+							long prompt cannot delay a scheduled command. Leave empty to share the slots above.
+						</p>
+					</div>
+
 					<div>
 						<label
 							htmlFor="cue-queue-size"

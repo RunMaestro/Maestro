@@ -29,6 +29,8 @@ import type { AddParticipantByAgentIdResult } from '../../shared/maestro-lib/gro
 import type { GroupChatWorkflowRun } from '../../shared/group-chat-workflow-types';
 
 export {
+	canSpawnGroupChatAgent,
+	moderatorCwd,
 	extractMentions,
 	extractAllMentions,
 	extractAutoRunDirectives,

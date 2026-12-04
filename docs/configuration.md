@@ -332,6 +332,7 @@ When an update is available, you'll see:
 
 You do not have to wait for an Auto Run to finish before you update. When you click **Restart to Update** while an Auto Run is going, choose **Restart and Resume Auto Run**. Maestro saves the place of each run, restarts into the new version, and continues each run at the document and loop pass it was on. The task in progress when the app quit starts over from the top, because its checkbox was not ticked yet.
 
+- The run's clock continues from where it stopped. The time Maestro was closed is not counted, so a resumed run still counts as one run for your longest-run record and in the Usage Dashboard.
 - A goal-driven run continues with the iterations it already used taken off its limit.
 - A reset-on-completion document continues in the working copy it was using, so the tasks it already checked off in that pass stay done.
 - A run you already asked to stop does not resume.

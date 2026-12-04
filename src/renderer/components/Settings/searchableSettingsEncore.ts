@@ -83,6 +83,26 @@ export const ENCORE_SETTINGS: SearchableSetting[] = [
 		],
 	},
 	{
+		id: 'encore-cue-command-lane',
+		tab: 'encore',
+		tabLabel: 'Plugins',
+		label: 'Max concurrent commands',
+		description:
+			'Give Maestro Cue command subscriptions their own concurrency lane so a long agent prompt cannot delay a scheduled shell job',
+		keywords: [
+			'cue',
+			'command',
+			'commands',
+			'shell',
+			'lane',
+			'concurrency',
+			'concurrent',
+			'parallel',
+			'max_concurrent_commands',
+			'schedule',
+		],
+	},
+	{
 		id: 'cue-history-retention',
 		requiresEncore: 'maestroCue',
 		tab: 'encore',

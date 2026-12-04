@@ -266,6 +266,9 @@ describe('agents IPC handlers', () => {
 				// Codex rate-limit reset credits: READ the list, WRITE one back.
 				'agents:getCodexResetCredits',
 				'agents:consumeCodexResetCredit',
+				// Claude usage-limit reset grants: READ the list, WRITE one back.
+				'agents:getClaudeResetGrants',
+				'agents:consumeClaudeResetGrant',
 				'codex:usage:refresh-all',
 			];
 

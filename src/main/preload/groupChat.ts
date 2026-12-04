@@ -14,21 +14,11 @@ import type {
 	GroupChatWorkflowActionResult,
 	GroupChatWorkflowRun,
 } from '../../shared/group-chat-workflow-types';
+import type { ModeratorConfig } from '../../shared/group-chat-types';
 
-/**
- * Moderator configuration
- */
-export interface ModeratorConfig {
-	customPath?: string;
-	customArgs?: string;
-	customEnvVars?: Record<string, string>;
-	/** Claude token-source opt-in (Claude Code moderator only). */
-	enableMaestroP?: boolean;
-	/** Refines enableMaestroP: 'interactive' (always TUI) vs 'dynamic' (auto-switch). */
-	maestroPMode?: 'interactive' | 'dynamic';
-	/** Optional maestro-p script override. */
-	maestroPPath?: string;
-}
+// One definition for the moderator config, shared with the main process and
+// the renderer; a local copy here drifted and dropped sshRemoteConfig (#1895).
+export type { ModeratorConfig };
 
 /**
  * Participant definition

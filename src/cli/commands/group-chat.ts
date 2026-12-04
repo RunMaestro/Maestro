@@ -8,7 +8,7 @@
 
 import * as fs from 'fs';
 import { withMaestroClient, type MaestroClient } from '../services/maestro-client';
-import { resolveAgentId } from '../services/storage';
+import { resolveAgentId, resolveSshRemoteId } from '../services/storage';
 import type { RemoteGroupChatState } from '../../shared/groupChatRemote';
 import { ExitCode, exitWith } from '../exit-codes';
 import { formatError } from '../output/formatter';
@@ -37,6 +37,7 @@ interface JsonOption {
 interface StartOptions extends JsonOption {
 	participant?: string[];
 	moderator?: string;
+	moderatorSshRemote?: string;
 	message?: string;
 	messageFile?: string;
 }
@@ -144,8 +145,12 @@ export async function groupChatStart(name: string, options: StartOptions): Promi
 	}
 
 	let participantIds: string[];
+	let moderatorSshRemoteId: string | undefined;
 	try {
 		participantIds = refs.map((ref) => resolveAgentId(ref));
+		if (options.moderatorSshRemote) {
+			moderatorSshRemoteId = resolveSshRemoteId(options.moderatorSshRemote);
+		}
 	} catch (error) {
 		failFromError(error, options.json);
 	}
@@ -158,6 +163,7 @@ export async function groupChatStart(name: string, options: StartOptions): Promi
 					topic: name,
 					participantIds,
 					moderatorAgentId: options.moderator,
+					moderatorSshRemoteId,
 					message,
 				},
 				'start_group_chat_result',

@@ -40,7 +40,11 @@ import { logger } from '../../../utils/logger';
 import { notifyToast } from '../../../stores/notificationStore';
 import { useSessionStore, selectSessionById } from '../../../stores/sessionStore';
 import { useBatchStore } from '../../../stores/batchStore';
-import { trackAutoRunLaunch, untrackAutoRunLaunch } from '../../../services/autoRunRestartResume';
+import {
+	noteAutoRunStatsId,
+	trackAutoRunLaunch,
+	untrackAutoRunLaunch,
+} from '../../../services/autoRunRestartResume';
 import { useSettingsStore } from '../../../stores/settingsStore';
 import { extractGoalSynopsis } from '../../../../shared/maestro-lib/autorun/synopsis';
 import type { BatchAction } from '../batchReducer';
@@ -262,6 +266,9 @@ export function useGoalRunner({
 
 			const sessionName = session.name || session.cwd.split('/').pop() || 'Unknown';
 			const goalStartTime = Date.now();
+			// A goal run resumed after an app quit continues its clock from the active
+			// time it already spent; the downtime itself is never counted.
+			const carriedElapsedMs = Math.max(0, config.carryOver?.elapsedMs ?? 0);
 
 			// Load the goal-driven system prompt template up front. Failing here means
 			// we cannot build a meaningful per-iteration prompt, so bail before any
@@ -289,7 +296,7 @@ export function useGoalRunner({
 			}
 
 			// Initialize visibility-based time tracking and reset the stop flag.
-			timeTracking.startTracking(sessionId);
+			timeTracking.startTracking(sessionId, carriedElapsedMs);
 			stopRequestedRefs.current[sessionId] = false;
 
 			// Goal mode has no worktree - the agent runs in its own cwd. SSH remains
@@ -365,9 +372,9 @@ export function useGoalRunner({
 						worktreePath: undefined,
 						worktreeBranch: undefined,
 						customPrompt: undefined,
-						startTime: goalStartTime,
+						startTime: goalStartTime - carriedElapsedMs,
 						cumulativeTaskTimeMs: 0,
-						accumulatedElapsedMs: 0,
+						accumulatedElapsedMs: carriedElapsedMs,
 						lastActiveTimestamp: goalStartTime,
 					},
 				});
@@ -471,9 +478,11 @@ export function useGoalRunner({
 			// `Goal: ` prefix (trimmed to a readable length) so the run is
 			// recognizable - and distinguishable from document runs - in the Usage
 			// Dashboard; progress maps onto the 0-100 task scale.
-			let statsAutoRunId: string | null = null;
+			// A run resumed after an app quit keeps recording into the row it started
+			// before the quit, so the dashboard shows one run rather than two.
+			let statsAutoRunId: string | null = config.carryOver?.statsAutoRunId ?? null;
 			try {
-				statsAutoRunId = await window.maestro.stats.startAutoRun({
+				statsAutoRunId ??= await window.maestro.stats.startAutoRun({
 					sessionId,
 					agentType: session.toolType,
 					documentPath: formatGoalRunDocumentPath(goalConfig.goal),
@@ -485,6 +494,7 @@ export function useGoalRunner({
 			} catch (statsError) {
 				logger.warn('[GoalRunner] Failed to start stats tracking:', undefined, statsError);
 			}
+			noteAutoRunStatsId(sessionId, statsAutoRunId);
 
 			// Register for emergency stats/history flush on force-kill. Getters read the
 			// live cumulative counters above so killBatchRun records accurate numbers.

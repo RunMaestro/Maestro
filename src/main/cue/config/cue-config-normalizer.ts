@@ -21,6 +21,7 @@ import {
 	CUE_SCHEDULE_DAYS,
 	DEFAULT_CUE_SETTINGS,
 	cueInjectionThresholdProblem,
+	resolveCommandLaneCap,
 	resolveFailureAlertThreshold,
 } from '../../../shared/cue';
 import { parseCueAutoRunWorktree } from '../../../shared/cue/autorun-worktree';
@@ -563,6 +564,7 @@ function normalizeSubscription(
 
 /** Normalizes settings independently of subscription validity, including config ownership. */
 export function normalizeSettings(rawSettings: Record<string, unknown> | undefined): CueSettings {
+	const commandLaneCap = resolveCommandLaneCap(rawSettings?.max_concurrent_commands);
 	return {
 		// Reject non-positive / non-finite / non-integer values defensively. The
 		// validator rejects them too, but `loadCueConfig` (the legacy entry point)
@@ -583,6 +585,9 @@ export function normalizeSettings(rawSettings: Record<string, unknown> | undefin
 			typeof rawSettings?.max_concurrent === 'number'
 				? rawSettings.max_concurrent
 				: DEFAULT_CUE_SETTINGS.max_concurrent,
+		// Opt-in command lane. Spread so the key is ABSENT when off (unset, 0,
+		// or out of range; `loadCueConfig` skips validation).
+		...(commandLaneCap === undefined ? {} : { max_concurrent_commands: commandLaneCap }),
 		queue_size:
 			typeof rawSettings?.queue_size === 'number'
 				? rawSettings.queue_size
