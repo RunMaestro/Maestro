@@ -1582,6 +1582,12 @@ export interface CueActivityEntry {
 // Cue Automation Callback Types
 // =============================================================================
 
+export interface CueEngineStatusInfo {
+	enabled: boolean;
+	leaseBlockedReason: string | null;
+}
+
+export type GetCueStatusCallback = () => Promise<CueEngineStatusInfo>;
 export type GetCueSubscriptionsCallback = (sessionId?: string) => Promise<CueSubscriptionInfo[]>;
 export type ToggleCueSubscriptionCallback = (
 	subscriptionId: string,

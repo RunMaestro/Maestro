@@ -83,6 +83,8 @@ export interface WebServerFactoryDependencies {
 		prompt?: string,
 		sourceAgentId?: string
 	) => boolean;
+	/** Direct CUE engine status (enabled + leaseBlockedReason) - bypasses renderer IPC round-trip. */
+	getCueStatus?: () => { enabled: boolean; leaseBlockedReason: string | null };
 	/** Direct CUE graph-data snapshot - bypasses renderer IPC round-trip.
 	 *  Required by `setGetCueSubscriptionsCallback` to answer the CLI's
 	 *  `get_cue_subscriptions` message in-process instead of forwarding it
