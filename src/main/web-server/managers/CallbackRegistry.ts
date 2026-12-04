@@ -27,6 +27,7 @@ import type {
 	StarTabCallback,
 	ReopenClosedTabCallback,
 	SnoozeCommandCallback,
+	AccountCommandCallback,
 	AutoRunSteeringCommandCallback,
 	DiffReviewCommandCallback,
 	WindowCommandCallback,
@@ -169,6 +170,10 @@ import type {
 	SessionHistoryResult,
 } from '../types';
 import type { SnoozeCommandRequest, SnoozeCommandResult } from '../../../shared/snoozeCommands';
+import type {
+	AccountCommandRequest,
+	AccountCommandResult,
+} from '../../../shared/agentAccountCommands';
 import type { ReopenClosedTabResult } from '../../../shared/reopenClosedTab';
 import type {
 	SteeringCommandRequest,
@@ -210,6 +215,7 @@ export interface WebServerCallbacks {
 	starTab: StarTabCallback | null;
 	reopenClosedTab: ReopenClosedTabCallback | null;
 	snoozeCommand: SnoozeCommandCallback | null;
+	accountCommand: AccountCommandCallback | null;
 	autoRunSteeringCommand: AutoRunSteeringCommandCallback | null;
 	diffReviewCommand: DiffReviewCommandCallback | null;
 	windowCommand: WindowCommandCallback | null;
@@ -326,6 +332,7 @@ export class CallbackRegistry {
 		starTab: null,
 		reopenClosedTab: null,
 		snoozeCommand: null,
+		accountCommand: null,
 		autoRunSteeringCommand: null,
 		diffReviewCommand: null,
 		windowCommand: null,
@@ -520,6 +527,13 @@ export class CallbackRegistry {
 			return { success: false, error: 'Reopen closed tab is not configured' };
 		}
 		return this.callbacks.reopenClosedTab(sessionId, background);
+	}
+
+	async accountCommand(request: AccountCommandRequest): Promise<AccountCommandResult> {
+		if (!this.callbacks.accountCommand) {
+			return { success: false, error: 'Account switching is not configured' };
+		}
+		return this.callbacks.accountCommand(request);
 	}
 
 	async snoozeCommand(request: SnoozeCommandRequest): Promise<SnoozeCommandResult> {
@@ -1264,6 +1278,10 @@ export class CallbackRegistry {
 
 	setReopenClosedTabCallback(callback: ReopenClosedTabCallback): void {
 		this.callbacks.reopenClosedTab = callback;
+	}
+
+	setAccountCommandCallback(callback: AccountCommandCallback): void {
+		this.callbacks.accountCommand = callback;
 	}
 
 	setSnoozeCommandCallback(callback: SnoozeCommandCallback): void {
