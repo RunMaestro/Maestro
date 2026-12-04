@@ -28,11 +28,13 @@ import { resolveUserDataDir } from '../../shared/userDataDir';
 import {
 	createCuePolicyServiceForDataDir,
 	createSettingsFilePresetStore,
-	getCueEscalationGateAdapter,
+	getExplicitCueEscalationGateAdapter,
 	getCueSusFactorAdapter,
 	type CueEscalationGateAdapter,
 	type CueSusFactorAdapter,
 } from '../../main/cue/policy/cue-policy-runtime';
+import { CueEscalationGate } from '../../main/cue/policy/cue-escalation-gate';
+import { getCueDbHandle } from '../../main/cue/cue-db';
 import { CuePolicyError } from '../../main/cue/policy/cue-policy-receipt-ledger';
 import type { CuePolicyReceiptBackend } from '../../main/cue/policy/cue-policy-receipt-store';
 import {
@@ -352,7 +354,13 @@ export async function withOfflineCuePolicyService<T>(
 		initCueDb: fs.existsSync(path.join(dataDir, 'cue.db')) || options.createDataDir === true,
 	});
 	try {
-		const escalations = getCueEscalationGateAdapter();
+		const escalations =
+			getExplicitCueEscalationGateAdapter() ??
+			new CueEscalationGate({
+				policyService: runtime.service,
+				getDb: getCueDbHandle,
+				headless: false,
+			});
 		const susFactor = getCueSusFactorAdapter(async () => runtime.service);
 		return await fn({
 			service: runtime.service,

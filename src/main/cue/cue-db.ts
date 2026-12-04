@@ -18,7 +18,11 @@ import { captureException } from '../utils/sentry';
 import { resolveUserDataDir } from '../../shared/userDataDir';
 import { buildCuePersistedOutput } from './cue-text-utils';
 import { PLUGIN_RECEIPT_KEY_PREFIX } from '../../shared/plugins/primitives';
-import type { CueWaiverRecord } from '../../shared/cue/policy-contracts';
+import type {
+	CuePendingEscalationStatus,
+	CuePolicyChokePoint,
+	CueWaiverRecord,
+} from '../../shared/cue/policy-contracts';
 import { PluginAuthorityError } from '../plugins/plugin-authority';
 import type { AuthIdentity, AuthorizationStore } from '../plugins/authorization-ledger';
 
@@ -361,6 +365,64 @@ const CREATE_CUE_WEBHOOK_DELIVERIES_INDEX_SQL = `
   CREATE INDEX IF NOT EXISTS idx_cue_webhook_deliveries_received ON cue_webhook_deliveries(received_at)
 `;
 
+/**
+ * Parked runtime policy escalations (CP5, PM-03).
+ *
+ * Runtime boundary hits park durably here with a single-use correlation token
+ * and a 15-minute TTL without holding any HTTP socket, concurrency slot,
+ * activeRootKeys lock, or drain barrier. Approval uses a 2-phase CAS
+ * (`pending -> approving -> approved`) coordinated with `policy-receipts.sqlite`.
+ */
+const CREATE_CUE_PENDING_ESCALATIONS_SQL = `
+  CREATE TABLE IF NOT EXISTS cue_pending_escalations (
+    escalation_id TEXT PRIMARY KEY,
+    correlation_token TEXT NOT NULL UNIQUE,
+    policy_id TEXT NOT NULL,
+    tier INTEGER NOT NULL,
+    choke_point TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    subscription_name TEXT NOT NULL,
+    pipeline_name TEXT,
+    status TEXT NOT NULL,
+    pending_waiver_id TEXT,
+    event_json TEXT NOT NULL,
+    dispatch_context_json TEXT NOT NULL,
+    violation_json TEXT NOT NULL,
+    config_hash TEXT,
+    subscription_hash TEXT,
+    content_hash TEXT,
+    policy_receipt_id TEXT,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    resolved_at INTEGER
+  )
+`;
+
+const CREATE_CUE_PENDING_ESCALATIONS_INDEX_SQL = `
+  CREATE INDEX IF NOT EXISTS idx_cue_escalations_status ON cue_pending_escalations(status, expires_at)
+`;
+
+/**
+ * Authenticated webhook deliveries whose SusFactor scoring exceeded the 4s
+ * synchronous response budget (`WEBHOOK_SYNC_SCORE_BUDGET_MS`, PM-03 / F-08).
+ *
+ * Persisted in the same SQLite transaction as `cue_webhook_deliveries` BEFORE
+ * replying `202 Accepted`, and deleted only after background scoring reaches a
+ * terminal outcome (`emitted`, `filtered`, `blocked`, or `escalated`). Any rows
+ * left behind by a crash or drain are replayed on the next engine start.
+ */
+const CREATE_CUE_WEBHOOK_PENDING_SCORES_SQL = `
+  CREATE TABLE IF NOT EXISTS cue_webhook_pending_scores (
+    path TEXT NOT NULL,
+    delivery_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    subscription_name TEXT NOT NULL,
+    delivery_json TEXT NOT NULL,
+    received_at INTEGER NOT NULL,
+    PRIMARY KEY (path, delivery_id, session_id, subscription_name)
+  )
+`;
+
 /** How long a webhook delivery id is remembered. */
 export const WEBHOOK_DELIVERY_RETENTION_MS = 24 * 60 * 60 * 1000;
 
@@ -488,6 +550,9 @@ function prepareCueDb(database: Database.Database, dbPath: string): void {
 	database.prepare(CREATE_CUE_SUSFACTOR_BLOCKS_INDEX_SQL).run();
 	database.prepare(CREATE_CUE_WEBHOOK_DELIVERIES_SQL).run();
 	database.prepare(CREATE_CUE_WEBHOOK_DELIVERIES_INDEX_SQL).run();
+	database.prepare(CREATE_CUE_PENDING_ESCALATIONS_SQL).run();
+	database.prepare(CREATE_CUE_PENDING_ESCALATIONS_INDEX_SQL).run();
+	database.prepare(CREATE_CUE_WEBHOOK_PENDING_SCORES_SQL).run();
 	// Ensure all four CUE_RECEIPT_GUARDED_TABLES exist physically before any
 	// `installCueReceiptReaderFloor(db)` call runs, on both plugin-free and
 	// plugin-enabled installs (PM-02 boot order lock).
@@ -2306,6 +2371,51 @@ export function persistQueuedEvent(record: CueQueuedEventRecord): void {
 		);
 }
 
+/**
+ * Insert a queued event into `cuePhysicalTable(database, 'cue_event_queue')`
+ * if its `id` is not already present. Designed for idempotent Phase 3
+ * escalation commits inside an existing `database.transaction(...)` block.
+ */
+export function insertQueuedEventIfAbsent(
+	record: CueQueuedEventRecord,
+	database: Database.Database = getDb()
+): { inserted: boolean; rowId: number } {
+	const table = cuePhysicalTable(database, 'cue_event_queue');
+	const info = database
+		.prepare(
+			`INSERT OR IGNORE INTO "${table}"
+			 (id, session_id, subscription_name, event_json, prompt, output_prompt,
+			  cli_output_json, action, command_json, chain_depth, queued_at,
+			  chain_root_id, parent_event_id, auto_run_json, notify_json, turn_settings_json)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+		)
+		.run(
+			record.id,
+			record.sessionId,
+			record.subscriptionName,
+			record.eventJson,
+			record.prompt,
+			record.outputPrompt,
+			record.cliOutputJson,
+			record.action,
+			record.commandJson,
+			record.chainDepth,
+			record.queuedAt,
+			record.chainRootId,
+			record.parentEventId,
+			record.autoRunJson,
+			record.notifyJson,
+			record.turnSettingsJson ?? null
+		);
+	if (info.changes > 0) {
+		return { inserted: true, rowId: Number(info.lastInsertRowid) };
+	}
+	const existing = database.prepare(`SELECT rowid FROM "${table}" WHERE id = ?`).get(record.id) as
+		| { rowid: number }
+		| undefined;
+	return { inserted: false, rowId: existing ? Number(existing.rowid) : 0 };
+}
+
 /** Remove a persisted queued event by id. Missing rows are a no-op (matches
  *  the in-memory queue's tolerance for races between persist and drain). */
 export function removeQueuedEvent(id: string): void {
@@ -3267,4 +3377,284 @@ export function listCuePolicyWaiverRows(
 		.prepare(`SELECT record_json FROM cue_policy_waivers ${whereSql} ORDER BY created_at DESC`)
 		.all(...params) as Array<{ record_json: string }>;
 	return rows.map((row) => JSON.parse(row.record_json) as CueWaiverRecord);
+}
+
+// ============================================================================
+// Pending Policy Escalations (`cue_pending_escalations`, CP5 / PM-03)
+// ============================================================================
+
+export interface CuePendingEscalationRecord {
+	escalationId: string;
+	correlationToken: string;
+	policyId: string;
+	tier: 1 | 2 | 3;
+	chokePoint: CuePolicyChokePoint;
+	sessionId: string;
+	subscriptionName: string;
+	pipelineName: string | null;
+	status: CuePendingEscalationStatus;
+	pendingWaiverId: string | null;
+	eventJson: string;
+	dispatchContextJson: string;
+	violationJson: string;
+	configHash: string | null;
+	subscriptionHash: string | null;
+	contentHash: string | null;
+	policyReceiptId: string | null;
+	createdAt: number;
+	expiresAt: number;
+	resolvedAt: number | null;
+}
+
+interface CuePendingEscalationDbRow {
+	escalation_id: string;
+	correlation_token: string;
+	policy_id: string;
+	tier: number;
+	choke_point: string;
+	session_id: string;
+	subscription_name: string;
+	pipeline_name: string | null;
+	status: string;
+	pending_waiver_id: string | null;
+	event_json: string;
+	dispatch_context_json: string;
+	violation_json: string;
+	config_hash: string | null;
+	subscription_hash: string | null;
+	content_hash: string | null;
+	policy_receipt_id: string | null;
+	created_at: number;
+	expires_at: number;
+	resolved_at: number | null;
+}
+
+function rowToPendingEscalationRecord(row: CuePendingEscalationDbRow): CuePendingEscalationRecord {
+	return {
+		escalationId: row.escalation_id,
+		correlationToken: row.correlation_token,
+		policyId: row.policy_id,
+		tier: row.tier as 1 | 2 | 3,
+		chokePoint: row.choke_point as CuePolicyChokePoint,
+		sessionId: row.session_id,
+		subscriptionName: row.subscription_name,
+		pipelineName: row.pipeline_name,
+		status: row.status as CuePendingEscalationStatus,
+		pendingWaiverId: row.pending_waiver_id,
+		eventJson: row.event_json,
+		dispatchContextJson: row.dispatch_context_json,
+		violationJson: row.violation_json,
+		configHash: row.config_hash,
+		subscriptionHash: row.subscription_hash,
+		contentHash: row.content_hash,
+		policyReceiptId: row.policy_receipt_id,
+		createdAt: row.created_at,
+		expiresAt: row.expires_at,
+		resolvedAt: row.resolved_at,
+	};
+}
+
+export function insertPendingEscalation(
+	record: CuePendingEscalationRecord,
+	database: Database.Database = getDb()
+): void {
+	database
+		.prepare(
+			`INSERT INTO cue_pending_escalations (
+				escalation_id, correlation_token, policy_id, tier, choke_point,
+				session_id, subscription_name, pipeline_name, status, pending_waiver_id,
+				event_json, dispatch_context_json, violation_json,
+				config_hash, subscription_hash, content_hash, policy_receipt_id,
+				created_at, expires_at, resolved_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+		)
+		.run(
+			record.escalationId,
+			record.correlationToken,
+			record.policyId,
+			record.tier,
+			record.chokePoint,
+			record.sessionId,
+			record.subscriptionName,
+			record.pipelineName,
+			record.status,
+			record.pendingWaiverId,
+			record.eventJson,
+			record.dispatchContextJson,
+			record.violationJson,
+			record.configHash,
+			record.subscriptionHash,
+			record.contentHash,
+			record.policyReceiptId,
+			record.createdAt,
+			record.expiresAt,
+			record.resolvedAt
+		);
+}
+
+export function getPendingEscalation(
+	escalationId: string,
+	database: Database.Database = getDb()
+): CuePendingEscalationRecord | null {
+	const row = database
+		.prepare(`SELECT * FROM cue_pending_escalations WHERE escalation_id = ?`)
+		.get(escalationId) as CuePendingEscalationDbRow | undefined;
+	return row ? rowToPendingEscalationRecord(row) : null;
+}
+
+export function listPendingEscalationRows(
+	options: {
+		status?: CuePendingEscalationStatus;
+		unexpiredAt?: number;
+	} = {},
+	database: Database.Database = getDb()
+): CuePendingEscalationRecord[] {
+	const clauses: string[] = [];
+	const params: Array<string | number> = [];
+	if (options.status !== undefined) {
+		clauses.push('status = ?');
+		params.push(options.status);
+	}
+	if (options.unexpiredAt !== undefined) {
+		clauses.push('expires_at > ?');
+		params.push(options.unexpiredAt);
+	}
+	const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+	const rows = database
+		.prepare(`SELECT * FROM cue_pending_escalations ${whereSql} ORDER BY created_at DESC`)
+		.all(...params) as CuePendingEscalationDbRow[];
+	return rows.map(rowToPendingEscalationRecord);
+}
+
+export function expireStalePendingEscalations(
+	now: number = Date.now(),
+	database: Database.Database = getDb()
+): CuePendingEscalationRecord[] {
+	return database.transaction(() => {
+		const stale = database
+			.prepare(
+				`SELECT * FROM cue_pending_escalations WHERE status = 'pending' AND expires_at <= ? ORDER BY created_at ASC`
+			)
+			.all(now) as CuePendingEscalationDbRow[];
+		if (stale.length === 0) return [];
+		database
+			.prepare(
+				`UPDATE cue_pending_escalations
+				 SET status = 'expired', resolved_at = ?
+				 WHERE status = 'pending' AND expires_at <= ?`
+			)
+			.run(now, now);
+		return stale.map((row) => ({
+			...rowToPendingEscalationRecord(row),
+			status: 'expired' as const,
+			resolvedAt: now,
+		}));
+	})();
+}
+
+// ============================================================================
+// Durable Async Webhook Pending Scores (`cue_webhook_pending_scores`, PM-03)
+// ============================================================================
+
+export interface CueWebhookPendingScoreRecord {
+	path: string;
+	deliveryId: string;
+	sessionId: string;
+	subscriptionName: string;
+	deliveryJson: string;
+	receivedAt: number;
+}
+
+/**
+ * Atomically claim the webhook delivery in `cue_webhook_deliveries` AND persist
+ * its raw payload in `cue_webhook_pending_scores` inside a single SQLite
+ * transaction. Called BEFORE replying `202 Accepted` when synchronous SusFactor
+ * scoring exceeds `WEBHOOK_SYNC_SCORE_BUDGET_MS` (4s), ensuring no acknowledged
+ * delivery can vanish on crash.
+ */
+export function claimWebhookDeliveryAndPersistPendingScore(
+	scope: string,
+	deliveryId: string,
+	pending: CueWebhookPendingScoreRecord,
+	database: Database.Database = getDb()
+): boolean {
+	const now = Date.now();
+	const cutoff = now - WEBHOOK_DELIVERY_RETENTION_MS;
+	return database.transaction(() => {
+		database
+			.prepare(
+				`DELETE FROM cue_webhook_deliveries WHERE path = ? AND delivery_id = ? AND received_at < ?`
+			)
+			.run(scope, deliveryId, cutoff);
+		const claimRes = database
+			.prepare(
+				`INSERT OR IGNORE INTO cue_webhook_deliveries (path, delivery_id, received_at) VALUES (?, ?, ?)`
+			)
+			.run(scope, deliveryId, now);
+		database
+			.prepare(
+				`INSERT OR REPLACE INTO cue_webhook_pending_scores
+				 (path, delivery_id, session_id, subscription_name, delivery_json, received_at)
+				 VALUES (?, ?, ?, ?, ?, ?)`
+			)
+			.run(
+				pending.path,
+				pending.deliveryId,
+				pending.sessionId,
+				pending.subscriptionName,
+				pending.deliveryJson,
+				pending.receivedAt
+			);
+		return claimRes.changes > 0;
+	})();
+}
+
+export function deleteWebhookPendingScore(
+	webhookPath: string,
+	deliveryId: string,
+	sessionId: string,
+	subscriptionName: string,
+	database: Database.Database = getDb()
+): void {
+	database
+		.prepare(
+			`DELETE FROM cue_webhook_pending_scores
+			 WHERE path = ? AND delivery_id = ? AND session_id = ? AND subscription_name = ?`
+		)
+		.run(webhookPath, deliveryId, sessionId, subscriptionName);
+}
+
+export function listWebhookPendingScores(
+	filter: { sessionId?: string; subscriptionName?: string } = {},
+	database: Database.Database = getDb()
+): CueWebhookPendingScoreRecord[] {
+	const clauses: string[] = [];
+	const params: string[] = [];
+	if (filter.sessionId !== undefined) {
+		clauses.push('session_id = ?');
+		params.push(filter.sessionId);
+	}
+	if (filter.subscriptionName !== undefined) {
+		clauses.push('subscription_name = ?');
+		params.push(filter.subscriptionName);
+	}
+	const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+	const rows = database
+		.prepare(`SELECT * FROM cue_webhook_pending_scores ${whereSql} ORDER BY received_at ASC`)
+		.all(...params) as Array<{
+		path: string;
+		delivery_id: string;
+		session_id: string;
+		subscription_name: string;
+		delivery_json: string;
+		received_at: number;
+	}>;
+	return rows.map((row) => ({
+		path: row.path,
+		deliveryId: row.delivery_id,
+		sessionId: row.session_id,
+		subscriptionName: row.subscription_name,
+		deliveryJson: row.delivery_json,
+		receivedAt: row.received_at,
+	}));
 }

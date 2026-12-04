@@ -34,15 +34,26 @@ import {
 	resolveSusFactorMaxChars,
 	wouldScoreText,
 	type GuardGitHubEventParams,
+	type SusFactorEscalationNotice,
 	type SusFactorScanRequirement,
 } from '../cue-susfactor';
-import { getDesktopCuePolicyService } from '../policy/cue-policy-runtime';
+import {
+	getActiveCueEscalationGate,
+	getDesktopCuePolicyService,
+} from '../policy/cue-policy-runtime';
+import { buildRuntimeEscalationViolation } from '../policy/cue-escalation-gate';
 import { DEFAULT_CUE_SETTINGS, type CueEvent } from '../cue-types';
 import { captureException } from '../../utils/sentry';
 import { passesFilter } from './cue-trigger-filter';
 import type { CueTriggerSourceContext } from './cue-trigger-source';
 
-export type CueEmitOutcome = 'emitted' | 'filtered' | 'blocked' | 'not-running' | 'dispatch-failed';
+export type CueEmitOutcome =
+	| 'emitted'
+	| 'filtered'
+	| 'blocked'
+	| 'escalated'
+	| 'not-running'
+	| 'dispatch-failed';
 
 /** True for an outcome after which the event must not be fired again. */
 export function isFinalEmitOutcome(outcome: CueEmitOutcome): boolean {
@@ -154,6 +165,7 @@ export function createCueGuardedEmitter(ctx: CueTriggerSourceContext): CueGuarde
 				return Promise.resolve(dispatch(eventToEmit, options));
 			}
 
+			let escalatedNotice: SusFactorEscalationNotice | null = null;
 			const work = options
 				.guard({
 					event: eventToEmit,
@@ -166,10 +178,69 @@ export function createCueGuardedEmitter(ctx: CueTriggerSourceContext): CueGuarde
 					failMode,
 					requirement,
 					maxScoredChars,
+					onEscalate: (notice) => {
+						escalatedNotice = notice;
+					},
 					onLog: (level, message) => ctx.onLog(level as MainLogLevel, message),
 				})
 				.catch(() => failMode === 'open' && requirement !== 'required')
-				.then((allowed) => (allowed ? dispatch(eventToEmit, options) : finish('blocked', options)))
+				.then(async (allowed): Promise<CueEmitOutcome> => {
+					if (allowed) {
+						return dispatch(eventToEmit, options);
+					}
+					if (escalatedNotice) {
+						const gate = getActiveCueEscalationGate();
+						if (gate) {
+							const notice = escalatedNotice;
+							const violation = buildRuntimeEscalationViolation({
+								policyId: 'cue.risk.susfactor-bypass',
+								message: `SusFactor unavailable (${notice.reason}) for ${notice.itemRef}${notice.detail ? `: ${notice.detail}` : ''}`,
+								subscriptionName: ctx.subscription.name,
+								sessionName: ctx.session.name,
+								triggerSource: eventToEmit.type,
+								contentHash: notice.contentHash,
+								remediationSummary:
+									'Approve this delivery once via the Escalation Drawer or configure ODIN_API_TOKEN.',
+							});
+							try {
+								const result = await gate.parkOrBlock({
+									policyId: 'cue.risk.susfactor-bypass',
+									tier: 2,
+									chokePoint: 'trigger-admit',
+									sessionId: ctx.session.id,
+									sessionName: ctx.session.name,
+									toolType: ctx.session.toolType,
+									subscriptionName: ctx.subscription.name,
+									pipelineName: ctx.subscription.pipeline_name,
+									projectRoot: ctx.session.projectRoot,
+									event: eventToEmit,
+									dispatchContext: {
+										prompt: ctx.subscription.prompt ?? '',
+										outputPrompt: ctx.subscription.output_prompt,
+										cliOutput: ctx.subscription.cli_output,
+										action: ctx.subscription.action,
+										command: ctx.subscription.command,
+										notify: ctx.subscription.notify,
+										autoRun: ctx.subscription.auto_run,
+										projectRoot: ctx.session.projectRoot,
+										guardKind: 'susfactor',
+									},
+									violation,
+									contentHash: notice.contentHash,
+									guardKind: 'susfactor',
+								});
+								return finish(result.outcome === 'escalated' ? 'escalated' : 'blocked', options);
+							} catch (err) {
+								ctx.onLog(
+									'error',
+									`[CUE] "${ctx.subscription.name}" failed to park SusFactor escalation: ${err instanceof Error ? err.message : String(err)}`
+								);
+								return finish('blocked', options);
+							}
+						}
+					}
+					return finish('blocked', options);
+				})
 				.finally(() => {
 					pending.delete(work);
 				});

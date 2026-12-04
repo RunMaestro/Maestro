@@ -162,6 +162,8 @@ export interface CueGrantWaiverRequest {
 	/** TTL in milliseconds for `'duration'` scope (and mandatory for Tier 3 `'subscription'` scope). */
 	durationMs?: number;
 	overrideValue?: unknown;
+	/** Optional bounds selector for multi-metric rules (e.g. `max_chain_runs` up to 250 on `cue.guard.chain-depth`). */
+	overrideBoundsKind?: 'chain-runs';
 	projectRoot?: string;
 	sessionId?: string;
 	subscriptionName?: string;
@@ -2841,7 +2843,19 @@ export class CuePolicyService {
 		}
 
 		// Override value validation against composed bounds.
-		if (request.overrideValue !== undefined && composed.bounds) {
+		const effectiveBounds =
+			request.overrideBoundsKind === 'chain-runs' &&
+			(composed.policyId === 'cue.guard.chain-depth' ||
+				composed.policyId === 'cue.risk.high-fanout-amplification')
+				? {
+						...CUE_CHAIN_RUNS_BOUNDS,
+						maxAllowed: Math.min(
+							CUE_CHAIN_RUNS_BOUNDS.maxAllowed,
+							enterprise.ceiling?.rules?.[composed.policyId]?.maxValue ?? Infinity
+						),
+					}
+				: composed.bounds;
+		if (request.overrideValue !== undefined && effectiveBounds) {
 			if (typeof request.overrideValue !== 'number' || !Number.isFinite(request.overrideValue)) {
 				throw new CuePolicyError(
 					'CUE_WAIVER_INVALID',
@@ -2849,12 +2863,12 @@ export class CuePolicyService {
 				);
 			}
 			if (
-				request.overrideValue < composed.bounds.minAllowed ||
-				request.overrideValue > composed.bounds.maxAllowed
+				request.overrideValue < effectiveBounds.minAllowed ||
+				request.overrideValue > effectiveBounds.maxAllowed
 			) {
 				throw new CuePolicyError(
 					composed.enterpriseLocked ? 'CUE_MANAGED_CEILING_EXCEEDED' : 'CUE_WAIVER_INVALID',
-					`overrideValue ${request.overrideValue} for ${composed.policyId} is outside allowed bounds (${composed.bounds.minAllowed}..${composed.bounds.maxAllowed}).`
+					`overrideValue ${request.overrideValue} for ${composed.policyId} is outside allowed bounds (${effectiveBounds.minAllowed}..${effectiveBounds.maxAllowed}).`
 				);
 			}
 		}
@@ -2985,6 +2999,70 @@ export class CuePolicyService {
 			composed,
 			chokePoint: request.chokePoint ?? composed.chokePoints[0] ?? 'config-save',
 		};
+	}
+
+	/**
+	 * Validate a waiver request (enterprise ceiling, remote actor restriction,
+	 * scope, TTL, override bounds, reason, Tier 3 confirm phrase, anchor strength)
+	 * and build the deterministic `CueWaiverRecord` without persisting it yet.
+	 * Used by CP5 `CueEscalationGate` before Phase 1 CAS.
+	 */
+	async prepareWaiver(request: CueGrantWaiverRequest): Promise<{
+		record: CueWaiverRecord;
+		composed: ComposedCuePolicyRule;
+		chokePoint: CuePolicyChokePoint;
+	}> {
+		return this.validateAndPrepareWaiver(request);
+	}
+
+	/**
+	 * Phase 2 helper for CP5 `CueEscalationGate`: persist a prepared waiver
+	 * idempotently to `policy-receipts.sqlite` ONLY. Phase 3 then mirrors it
+	 * into `cuePhysicalTable(db, 'cue_policy_waivers')` in the same SQLite
+	 * transaction as `approving -> approved` and `cue_event_queue` insertion.
+	 */
+	async putWaiverLedgerOnly(record: CueWaiverRecord): Promise<CueWaiverRecord> {
+		return this.receipts.putWaiver(record);
+	}
+
+	/**
+	 * Read an authoritative waiver directly from `policy-receipts.sqlite`
+	 * (used by CP5 `CueEscalationGate.reconcileInFlight()` during crash recovery).
+	 */
+	async getLedgerWaiver(waiverId: string): Promise<CueWaiverRecord | null> {
+		return this.receipts.getWaiver(waiverId);
+	}
+
+	/**
+	 * Append a hash-chained policy audit event to `policy-receipts.sqlite`.
+	 */
+	async appendPolicyAudit(input: {
+		kind: CuePolicyAuditEventKind;
+		policyId: string;
+		tier: CuePolicyTier;
+		chokePoint: CuePolicyChokePoint;
+		actorSurface: CueActorSurface;
+		waiverId?: string;
+		escalationId?: string;
+		runId?: string;
+		sessionId?: string;
+		subscriptionName?: string;
+		managedPolicyRevision?: number | null;
+		details?: Record<string, string | number | boolean | null>;
+	}): Promise<CuePolicyAuditEvent> {
+		const enterprise = this.getEnterpriseCeiling();
+		return this.receipts.appendAudit({
+			...input,
+			managedPolicyRevision:
+				input.managedPolicyRevision !== undefined
+					? input.managedPolicyRevision
+					: enterprise.policyRevision,
+		});
+	}
+
+	/** Return the current resolved enterprise ceiling state. */
+	getResolvedEnterpriseCeiling(): ResolvedCueEnterpriseCeiling {
+		return this.getEnterpriseCeiling();
 	}
 
 	/** Grant a single verified waiver, writing the ledger receipt BEFORE returning. */

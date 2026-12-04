@@ -28,20 +28,28 @@ export interface CueCleanupServiceDeps {
 	getFanInTimeoutMs?: (ownerSessionId: string, subscriptionName: string) => number | undefined;
 	/** Returns the current wall-clock minute as "HH:MM". */
 	getCurrentMinute: () => string;
+	/** Optional CP5 escalation expiry sweep (`PM-03`). Called every 10 ticks (~5m). */
+	sweepExpiredEscalations?: () => number;
 	onLog: (level: MainLogLevel, message: string) => void;
+}
+
+export interface CueCleanupSweepResult {
+	fanInEvicted: number;
+	scheduledKeysEvicted: number;
+	escalationsExpired?: number;
 }
 
 export interface CueCleanupService {
 	/** Increment tick counter; triggers a sweep every CLEANUP_INTERVAL_TICKS ticks. */
 	onTick(): void;
 	/** Run a sweep immediately (useful for testing or on-demand maintenance). */
-	sweep(): { fanInEvicted: number; scheduledKeysEvicted: number };
+	sweep(): CueCleanupSweepResult;
 }
 
 export function createCueCleanupService(deps: CueCleanupServiceDeps): CueCleanupService {
 	let tickCount = 0;
 
-	function sweep(): { fanInEvicted: number; scheduledKeysEvicted: number } {
+	function sweep(): CueCleanupSweepResult {
 		let fanInEvicted = 0;
 		const activeSessions = new Set(deps.getSessions().map((s) => s.id));
 
@@ -80,6 +88,15 @@ export function createCueCleanupService(deps: CueCleanupServiceDeps): CueCleanup
 		const scheduledKeysEvicted = deps.registry.sweepStaleScheduledKeys(deps.getCurrentMinute());
 		if (scheduledKeysEvicted > 0) {
 			deps.onLog('info', `[CUE] Swept ${scheduledKeysEvicted} stale scheduled key(s)`);
+		}
+
+		// Sweep expired CP5 pending escalations (PM-03) alongside read-time expiry checks.
+		if (deps.sweepExpiredEscalations) {
+			const escalationsExpired = deps.sweepExpiredEscalations();
+			if (escalationsExpired > 0) {
+				deps.onLog('info', `[CUE] Swept ${escalationsExpired} expired policy escalation(s)`);
+			}
+			return { fanInEvicted, scheduledKeysEvicted, escalationsExpired };
 		}
 
 		return { fanInEvicted, scheduledKeysEvicted };

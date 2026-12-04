@@ -32,7 +32,14 @@ import * as http from 'http';
 import { normalizeWebhookPath } from '../../shared/cue';
 import type { MainLogLevel } from '../../shared/logger-types';
 import { captureException } from '../utils/sentry';
-import { claimWebhookDelivery, isWebhookDeliveryClaimed } from './cue-db';
+import {
+	claimWebhookDelivery,
+	claimWebhookDeliveryAndPersistPendingScore,
+	deleteWebhookPendingScore,
+	isCueDbReady,
+	isWebhookDeliveryClaimed,
+	listWebhookPendingScores,
+} from './cue-db';
 
 /** Default port for the Cue webhook listener. Override with `MAESTRO_CUE_WEBHOOK_PORT`. */
 export const DEFAULT_CUE_WEBHOOK_PORT = 17997;
@@ -71,6 +78,14 @@ const MAX_STORED_RAW_BODY = 64 * 1024;
 /** `Retry-After` on a 503: how soon a sender should try again while Cue is
  *  off or stopping. Short, since a restart is usually quick. */
 export const WEBHOOK_RETRY_AFTER_SECONDS = 30;
+
+/**
+ * Maximum synchronous wait for SusFactor scoring before durably persisting
+ * the authenticated delivery in `cue_webhook_pending_scores` (in the same
+ * SQLite transaction as `cue_webhook_deliveries`) and returning `202 Accepted`
+ * (`PM-03` / `F-08`).
+ */
+export const WEBHOOK_SYNC_SCORE_BUDGET_MS = 4_000;
 
 /**
  * Thrown by a subscriber that cannot take a delivery because Cue is not
@@ -130,12 +145,16 @@ export interface CueWebhookDelivery {
 
 /** What a `webhook.received` subscription registers with the shared server. */
 export interface CueWebhookRegistration {
-	/**
-	 * Stable identity of the subscriber (its subscription id). Redelivery
-	 * dedupe is kept per subscriber, so a retry reaches only the ones that
-	 * failed the first time.
-	 */
+	/** Stable identity of the subscriber (its subscription id). Redelivery
+	 *  dedupe is kept per subscriber, so a retry reaches only the ones that
+	 *  failed the first time. */
 	id: string;
+	/** Optional owning session ID (defaults to prefix of `id` before `:`). */
+	sessionId?: string;
+	/** Optional subscription name (defaults to suffix of `id` after `:`). */
+	subscriptionName?: string;
+	/** Optional override for synchronous scoring budget before durable async handoff (default 4000ms). */
+	syncScoreBudgetMs?: number;
 	/** Path segment under `/cue/`. Already normalized by the caller. */
 	path: string;
 	/** Shared secret this registration authenticates with. */
@@ -376,6 +395,72 @@ function claimScope(path: string, reg: CueWebhookRegistration): string {
  */
 const inFlightDeliveries = new Map<string, Promise<void>>();
 
+/**
+ * Background webhook scoring tasks handed off after exceeding
+ * {@link WEBHOOK_SYNC_SCORE_BUDGET_MS}. Awaited by {@link settleWebhookAsyncScores}
+ * during `CueEngine.drain()` and trigger source `settle()`.
+ */
+const inFlightAsyncScores = new Set<Promise<void>>();
+
+function resolveRegistrationOwner(reg: CueWebhookRegistration): {
+	sessionId: string;
+	subscriptionName: string;
+} {
+	if (reg.sessionId && reg.subscriptionName) {
+		return { sessionId: reg.sessionId, subscriptionName: reg.subscriptionName };
+	}
+	const sep = reg.id.indexOf(':');
+	if (sep > 0) {
+		return {
+			sessionId: reg.id.slice(0, sep),
+			subscriptionName: reg.id.slice(sep + 1),
+		};
+	}
+	return { sessionId: reg.id, subscriptionName: reg.path };
+}
+
+function trackBackgroundScore(
+	pending: Promise<void>,
+	reg: CueWebhookRegistration,
+	path: string,
+	deliveryId: string,
+	sessionId: string,
+	subscriptionName: string
+): void {
+	const bg = Promise.resolve(pending)
+		.then(
+			() => {
+				try {
+					if (isCueDbReady()) {
+						deleteWebhookPendingScore(path, deliveryId, sessionId, subscriptionName);
+					}
+				} catch (err) {
+					void captureException(err, { operation: 'cueWebhookDeletePendingScore', path });
+				}
+			},
+			(err) => {
+				if (err instanceof CueWebhookUnavailableError) {
+					// Engine stopped or drained before scoring finished: keep the durable
+					// row in `cue_webhook_pending_scores` so the next start replays it.
+					reg.onLog(
+						'warn',
+						`[CUE] webhook delivery ${deliveryId} to "/cue/${path}" deferred during stop/drain - retained in cue_webhook_pending_scores for next start`
+					);
+					return;
+				}
+				reg.onLog(
+					'error',
+					`[CUE] background webhook scoring for ${deliveryId} on "/cue/${path}" failed: ${err instanceof Error ? err.message : String(err)}`
+				);
+				void captureException(err, { operation: 'cueWebhookAsyncScore', path });
+			}
+		)
+		.finally(() => {
+			inFlightAsyncScores.delete(bg);
+		});
+	inFlightAsyncScores.add(bg);
+}
+
 /** True when this subscriber already took this delivery. A failing database
  *  must not drop deliveries, so an error counts as not taken and is reported. */
 function wasDeliveryTaken(scope: string, deliveryId: string): boolean {
@@ -437,7 +522,56 @@ async function deliverTo(
 	};
 	try {
 		const pending = reg.onDelivery(delivery, accepted);
-		if (pending) await pending;
+		if (pending) {
+			const budgetMs = reg.syncScoreBudgetMs ?? WEBHOOK_SYNC_SCORE_BUDGET_MS;
+			if (isCueDbReady() && Number.isFinite(budgetMs) && budgetMs >= 0) {
+				let timer: ReturnType<typeof setTimeout> | null = null;
+				const raceResult = await Promise.race([
+					pending.then(
+						() => ({ kind: 'settled' as const }),
+						(err) => ({ kind: 'rejected' as const, err })
+					),
+					new Promise<{ kind: 'budget-exceeded' }>((resolve) => {
+						timer = setTimeout(() => resolve({ kind: 'budget-exceeded' }), budgetMs);
+						timer.unref?.();
+					}),
+				]);
+				if (timer) clearTimeout(timer);
+
+				if (raceResult.kind === 'rejected') {
+					throw raceResult.err;
+				}
+				if (raceResult.kind === 'budget-exceeded') {
+					const { sessionId, subscriptionName } = resolveRegistrationOwner(reg);
+					// Durably commit BOTH `cue_webhook_deliveries` and `cue_webhook_pending_scores`
+					// in a single SQLite transaction BEFORE returning `202 Accepted`.
+					claimWebhookDeliveryAndPersistPendingScore(scope, delivery.deliveryId, {
+						path,
+						deliveryId: delivery.deliveryId,
+						sessionId,
+						subscriptionName,
+						deliveryJson: JSON.stringify(delivery),
+						receivedAt: Date.now(),
+					});
+					recorded = true;
+					reg.onLog(
+						'info',
+						`[CUE] webhook delivery ${delivery.deliveryId} to "/cue/${path}" exceeded ${budgetMs}ms sync scoring budget - persisted in cue_webhook_pending_scores before 202 Accepted`
+					);
+					trackBackgroundScore(
+						pending,
+						reg,
+						path,
+						delivery.deliveryId,
+						sessionId,
+						subscriptionName
+					);
+					return 'accepted';
+				}
+			} else {
+				await pending;
+			}
+		}
 		accepted();
 		return 'accepted';
 	} catch (err) {
@@ -828,6 +962,66 @@ export function holdCueWebhookListener(): () => void {
 	};
 }
 
+/**
+ * Await every background webhook scoring task that overflowed the 4s sync
+ * budget (`PM-03`). Called by `CueEngine.drain()` and webhook trigger `settle()`.
+ */
+export async function settleWebhookAsyncScores(): Promise<void> {
+	while (inFlightAsyncScores.size > 0) {
+		await Promise.allSettled([...inFlightAsyncScores]);
+	}
+}
+
+/**
+ * Replay any authenticated webhook deliveries left in `cue_webhook_pending_scores`
+ * after a crash or shutdown (`PM-03`). Invokes the matching live registration's
+ * `onDelivery` and deletes each pending row once scoring reaches a terminal outcome.
+ */
+export async function replayPendingWebhookScores(): Promise<number> {
+	if (!isCueDbReady()) return 0;
+	let rows;
+	try {
+		rows = listWebhookPendingScores();
+	} catch (err) {
+		void captureException(err, { operation: 'cueWebhookReplayPendingScores' });
+		return 0;
+	}
+	let replayed = 0;
+	for (const row of rows) {
+		const match = [...registrations].find((reg) => {
+			if (standIns.has(reg) || reg.path !== row.path) return false;
+			const owner = resolveRegistrationOwner(reg);
+			return owner.sessionId === row.sessionId && owner.subscriptionName === row.subscriptionName;
+		});
+		if (!match) continue;
+
+		let delivery: CueWebhookDelivery;
+		try {
+			delivery = JSON.parse(row.deliveryJson) as CueWebhookDelivery;
+		} catch {
+			// Corrupt row: drop so it does not loop on every restart.
+			try {
+				deleteWebhookPendingScore(row.path, row.deliveryId, row.sessionId, row.subscriptionName);
+			} catch {
+				/* best-effort cleanup */
+			}
+			continue;
+		}
+
+		replayed++;
+		const pending = Promise.resolve().then(() => match.onDelivery(delivery, () => {}));
+		trackBackgroundScore(
+			pending,
+			match,
+			row.path,
+			row.deliveryId,
+			row.sessionId,
+			row.subscriptionName
+		);
+	}
+	return replayed;
+}
+
 /** Test-only: inspect the active HTTP server instance (for timeout assertions). */
 export function getCueWebhookServerForTests(): http.Server | null {
 	return server;
@@ -840,6 +1034,7 @@ export function resetCueWebhookServerForTests(): void {
 	rateLimitBuckets.clear();
 	holds = 0;
 	inFlightDeliveries.clear();
+	inFlightAsyncScores.clear();
 	bindFailed = false;
 	boundPort = null;
 	if (server) {

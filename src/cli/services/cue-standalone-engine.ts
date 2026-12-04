@@ -63,6 +63,7 @@
 // broke a real docker-based smoke test of an UNRELATED command). Dynamic
 // imports defer that whole graph to the moment a subscription actually fires.
 import type { CueEngine, CueEngineDeps } from '../../main/cue/cue-engine';
+import type { CueEscalationGate } from '../../main/cue/policy/cue-escalation-gate';
 import type { CueAutoRunLaunchParams } from '../../main/cue/cue-autorun-executor';
 import type { SshRemoteSettingsStore } from '../../main/utils/ssh-remote-resolver';
 // The one static VALUE import from that graph, and safe: the router takes
@@ -422,6 +423,8 @@ export interface StandaloneCueEngineOptions {
 	 * inline with the run.
 	 */
 	onExternalNotification?: (notification: CueExternalNotification) => void;
+	/** Optional pre-built CP5 escalation gate override (primarily for tests). */
+	escalationGate?: CueEscalationGate;
 	/** How an `action: autorun` subscription runs. Absent means it cannot: the run fails and says why. */
 	runAutoRun?: StandaloneCueAutoRun;
 }
@@ -459,6 +462,7 @@ export function buildStandaloneCueEngineDeps(
 		...(options.onDrainPhase ? { onDrainPhase: options.onDrainPhase } : {}),
 		...(options.onPreventSleep ? { onPreventSleep: options.onPreventSleep } : {}),
 		...(options.onAllowSleep ? { onAllowSleep: options.onAllowSleep } : {}),
+		...(options.escalationGate ? { escalationGate: options.escalationGate } : {}),
 		// The drain's process accounting. Before the first run fires the
 		// executors are not loaded, so there is nothing alive to count or kill.
 		countLiveCueProcesses: () => settledExecutors?.countLiveCueProcesses() ?? 0,
@@ -480,8 +484,53 @@ export async function createStandaloneCueEngine(
 	// for something else entirely (`cue schedule`, `cue list`) should not pay
 	// the load cost for. Every `cue-engine` subcommand is the one place that
 	// cost is worth paying.
-	const { CueEngine: CueEngineCtor } = await import('../../main/cue/cue-engine');
-	return new CueEngineCtor(buildStandaloneCueEngineDeps(options));
+	const [
+		{ CueEngine: CueEngineCtor },
+		{ CueEscalationGate: CueEscalationGateCtor },
+		policyRuntime,
+	] = await Promise.all([
+		import('../../main/cue/cue-engine'),
+		import('../../main/cue/policy/cue-escalation-gate'),
+		import('../../main/cue/policy/cue-policy-runtime'),
+	]);
+
+	const onLog = options.onLog ?? consoleCueLog;
+	let engineRef: CueEngine | null = null;
+	let policyServicePromise: ReturnType<
+		typeof policyRuntime.createCuePolicyServiceForDataDir
+	> | null = null;
+	const resolveStandalonePolicyService = async () => {
+		if (!policyServicePromise) {
+			policyServicePromise = policyRuntime.createCuePolicyServiceForDataDir({
+				useWorker: false,
+				headless: true,
+			});
+		}
+		const runtime = await policyServicePromise;
+		return runtime.service;
+	};
+
+	// Standalone headless runner ALWAYS fails closed on runtime boundary hits
+	// (never parks interactive escalations) and forwards structured escalation
+	// metadata to `--notify-webhook` (PM-03 / PR-3A).
+	const escalationGate =
+		options.escalationGate ??
+		new CueEscalationGateCtor({
+			policyService: resolveStandalonePolicyService,
+			headless: true,
+			isDraining: () => engineRef?.isDraining() ?? false,
+			onLog: (level, message, data) => onLog(level, message, data),
+			onExternalNotification: options.onExternalNotification,
+		});
+	policyRuntime.setActiveCueEscalationGate(escalationGate);
+
+	engineRef = new CueEngineCtor(
+		buildStandaloneCueEngineDeps({
+			...options,
+			escalationGate,
+		})
+	);
+	return engineRef;
 }
 
 /** A stopped child is given SIGTERM and then, after the stop ladder's grace period, SIGKILL. This outlasts both. */

@@ -61,6 +61,11 @@ import type { CueHeartbeat } from './cue-heartbeat';
 import { createCueFanInTracker, parseFanInKey } from './cue-fan-in-tracker';
 import type { CueFanInTracker } from './cue-fan-in-tracker';
 import { CueRuntimeGuards } from './policy/cue-runtime-guards';
+import {
+	buildRuntimeEscalationViolation,
+	type CueEscalationApprovedQueueInfo,
+	type CueEscalationGate,
+} from './policy/cue-escalation-gate';
 import { createCueRunManager } from './cue-run-manager';
 import type {
 	CueCliRouteSupportRequest,
@@ -97,7 +102,11 @@ import {
 import { countCueEvents, getCueFailureStreakRecords, getRecentCueEvents } from './cue-db';
 import { CUE_ACTIVITY_LOG_MAX, cueEventRecordsToRunResults } from './cue-activity-entries';
 import { loadCueConfigDetailed } from './cue-yaml-loader';
-import { holdCueWebhookListener } from './cue-webhook-server';
+import {
+	holdCueWebhookListener,
+	replayPendingWebhookScores,
+	settleWebhookAsyncScores,
+} from './cue-webhook-server';
 import { readCueConfigFile, writeCueConfigFile } from './config/cue-config-repository';
 import { removeSubscriptionFromYaml, type SelfDestructResult } from './cue-self-destruct';
 import * as yaml from 'js-yaml';
@@ -218,6 +227,8 @@ export interface CueEngineDeps {
 	cueCliRouteSupport?: (request: CueCliRouteSupportRequest) => CueCliRouteSupportResult;
 	/** Forwarded to legacy `cli_output` CLI sends so server-mode env filtering stays active. */
 	isServerMode?: boolean;
+	/** Optional CP5 non-blocking escalation gate (Desktop parks; standalone fails closed). */
+	escalationGate?: CueEscalationGate;
 }
 
 /** One phase of `CueEngine.drain`, as logged (`engineDrain` payload). */
@@ -584,6 +595,63 @@ export class CueEngine {
 			getUsageStatsEnabled: deps.getUsageStatsEnabled,
 			cueCliRouteSupport: deps.cueCliRouteSupport,
 			isServerMode: deps.isServerMode,
+			...(deps.escalationGate
+				? {
+						onRuntimeGuardHit: (hit) => {
+							const gate = deps.escalationGate;
+							if (!gate) return;
+							const session = deps.getSessions().find((s) => s.id === hit.sessionId);
+							const policyId =
+								hit.guardKind === 'max_chain_runs'
+									? 'cue.guard.chain-depth'
+									: 'cue.risk.cost-or-rate-cap-bypass';
+							const tier: 1 | 2 = hit.guardKind === 'max_chain_runs' ? 1 : 2;
+							const violation = buildRuntimeEscalationViolation({
+								policyId,
+								message: hit.reason,
+								subscriptionName: hit.subscriptionName,
+								sessionName: session?.name ?? hit.sessionId,
+								triggerSource: hit.event.type,
+							});
+							void gate
+								.parkOrBlock({
+									policyId,
+									tier,
+									chokePoint: 'execute',
+									sessionId: hit.sessionId,
+									sessionName: session?.name ?? hit.sessionId,
+									toolType: session?.toolType,
+									subscriptionName: hit.subscriptionName,
+									pipelineName: hit.pipelineName,
+									projectRoot: session?.projectRoot,
+									event: hit.event,
+									dispatchContext: {
+										prompt: hit.prompt,
+										outputPrompt: hit.outputPrompt,
+										cliOutput: hit.cliOutput,
+										action: hit.action,
+										command: hit.command,
+										chainDepth: hit.chainDepth,
+										chainRootId: hit.chainRootId,
+										parentEventId: hit.parentEventId,
+										notify: hit.notify,
+										autoRun: hit.autoRun,
+										turnSettings: hit.turnSettings,
+										projectRoot: session?.projectRoot,
+										guardKind: hit.guardKind,
+									},
+									violation,
+									guardKind: hit.guardKind,
+								})
+								.catch((err) => {
+									meteredOnLog(
+										'error',
+										`[CUE] Failed to record policy escalation for "${hit.subscriptionName}": ${err instanceof Error ? err.message : String(err)}`
+									);
+								});
+						},
+					}
+				: {}),
 		});
 		this.fanInPersistence =
 			deps.runnerMode === 'standalone'
@@ -773,6 +841,9 @@ export class CueEngine {
 				const now = new Date();
 				return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
 			},
+			...(deps.escalationGate
+				? { sweepExpiredEscalations: () => deps.escalationGate!.expireStale() }
+				: {}),
 			onLog: meteredOnLog,
 		});
 		this.heartbeat = createCueHeartbeat({
@@ -881,6 +952,26 @@ export class CueEngine {
 			type: 'engineStarted',
 		} satisfies CueLogPayload);
 
+		// Reconcile any CP5 `'approving'` escalations interrupted by a crash
+		// BEFORE snapshotting `cue_event_queue` so newly committed Phase 3 rows
+		// are picked up by the normal startup queue restore below (PM-03).
+		if (this.deps.escalationGate) {
+			try {
+				const reconciled = await this.deps.escalationGate.reconcileInFlight();
+				if (reconciled.completed > 0 || reconciled.reverted > 0 || reconciled.expired > 0) {
+					this.meteredOnLog(
+						'info',
+						`[CUE] Reconciled pending escalations on startup: ${reconciled.completed} completed, ${reconciled.reverted} reverted, ${reconciled.expired} expired`
+					);
+				}
+			} catch (err) {
+				this.meteredOnLog(
+					'warn',
+					`[CUE] Pending escalation startup reconciliation failed: ${err instanceof Error ? err.message : String(err)}`
+				);
+			}
+		}
+
 		// Snapshot what a PREVIOUS run left in the queue before any session
 		// initializes: initSession can enqueue this boot's own app.startup or
 		// initial heartbeat behind a busy slot, and that enqueue persists a row
@@ -911,6 +1002,15 @@ export class CueEngine {
 		// helper's session-missing drop path (if applicable), or is discarded
 		// implicitly on re-enqueue since we never reuse the old id.
 		this.retryPendingPluginEvents();
+
+		// Replay any authenticated >4s webhook deliveries that were durably
+		// persisted in `cue_webhook_pending_scores` before a crash or drain (PM-03).
+		void replayPendingWebhookScores().catch((err) => {
+			this.meteredOnLog(
+				'warn',
+				`[CUE] Failed to replay pending webhook scores: ${err instanceof Error ? err.message : String(err)}`
+			);
+		});
 
 		// Partial fan-ins a previous run left on disk (standalone only). After
 		// sessions init, so the subscriptions they belong to can be looked up.
@@ -1151,6 +1251,50 @@ export class CueEngine {
 		return this.drainInProgress;
 	}
 
+	/** Whether `CueEngine.drain()` is currently active (used by CP5 `CueEscalationGate`). */
+	isDraining(): boolean {
+		return this.drainInProgress !== null;
+	}
+
+	/**
+	 * Apply any runtime guard override (e.g. +25 chain runs, budget bump, breaker reset)
+	 * and dispatch an approved CP5 escalation row from `cue_event_queue`.
+	 * Skipped cleanly when the engine is stopped or draining (the durable queue row
+	 * will replay automatically on next start).
+	 */
+	resumeApprovedEscalation(info: CueEscalationApprovedQueueInfo): void {
+		const subKey = `${info.sessionId}\u0000${info.subscriptionName}`;
+		const numericOverride =
+			typeof info.overrideValue === 'number' && Number.isFinite(info.overrideValue)
+				? info.overrideValue
+				: undefined;
+
+		if (info.guardKind === 'max_chain_runs' && info.chainRootId) {
+			this.runtimeGuards.grantExtraChainRuns(info.chainRootId, numericOverride ?? 25);
+		} else if (info.guardKind === 'circuit_breaker') {
+			this.runtimeGuards.resetCircuitBreaker(subKey);
+		} else if (info.guardKind === 'rate_limit') {
+			this.runtimeGuards.grantRateLimitBump(subKey, numericOverride ?? 10, info.durationMs);
+		} else if (info.guardKind === 'cost_cap') {
+			if (numericOverride !== undefined && numericOverride > 0) {
+				this.runtimeGuards.grantDailyBudgetBump({
+					extraCostUsd: numericOverride,
+					ttlMs: info.durationMs,
+				});
+			}
+		}
+
+		if (!this.enabled || this.drainInProgress) return;
+
+		const restored = this.queuePersistence.restoreAll(new Set([info.queueRowId]));
+		if (!restored) return;
+		for (const [sessionId, entries] of restored) {
+			for (const entry of entries) {
+				this.restoreQueueEntry(sessionId, entry);
+			}
+		}
+	}
+
 	/**
 	 * A second shutdown signal: stop every run and kill every Cue process tree
 	 * immediately, persist the queue, release the lock and close the database.
@@ -1221,7 +1365,11 @@ export class CueEngine {
 					inFlight
 				);
 				await Promise.race([
-					Promise.all([this.runManager.whenIdle(), this.sessionRuntimeService.settleAll()]),
+					Promise.all([
+						this.runManager.whenIdle(),
+						this.sessionRuntimeService.settleAll(),
+						settleWebhookAsyncScores(),
+					]),
 					after(timeoutMs),
 					forcedSignal,
 				]);

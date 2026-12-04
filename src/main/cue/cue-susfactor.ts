@@ -40,6 +40,8 @@ const SUS_URL = 'https://defense.0din.ai/api/v1/sus';
 const SUS_TIMEOUT_MS = 3_000;
 /** The token exchange is on the critical path too, but it happens once per 750s. */
 const TOKEN_TIMEOUT_MS = 5_000;
+/** Total wall-clock budget for a SusFactor scoring pass (`PM-03` / `F-08`). */
+export const SUSFACTOR_TOTAL_BUDGET_MS = 8_000;
 
 /**
  * Refresh the JWT this long after issue. The endpoint reports `expires_in: 900`
@@ -947,7 +949,24 @@ async function guardScoredTextInner(
 		};
 	}
 
-	const scoreResult = await scoreSusFactorDetailed(scoredText, threshold, onLog, context, maxChars);
+	const scoreWork = scoreSusFactorDetailed(scoredText, threshold, onLog, context, maxChars);
+	let budgetTimer: ReturnType<typeof setTimeout> | null = null;
+	const scoreResult = await Promise.race<ScoreDetailedResult>([
+		scoreWork,
+		new Promise<ScoreDetailedResult>((resolve) => {
+			budgetTimer = setTimeout(
+				() =>
+					resolve({
+						ok: false,
+						reason: 'api-error',
+						detail: `SusFactor total scoring budget (${SUSFACTOR_TOTAL_BUDGET_MS}ms) exceeded`,
+					}),
+				SUSFACTOR_TOTAL_BUDGET_MS
+			);
+			budgetTimer.unref?.();
+		}),
+	]);
+	if (budgetTimer) clearTimeout(budgetTimer);
 	if (!scoreResult.ok) {
 		return handleUnavailable(
 			params,

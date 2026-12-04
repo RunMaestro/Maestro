@@ -26,22 +26,35 @@ export const WEBHOOK_MAX_IN_FLIGHT = 4;
 export const WEBHOOK_MAX_QUEUED = 100;
 export const WEBHOOK_TIMEOUT_MS = 5_000;
 
+/** Structured metadata emitted on headless fail-closed policy blocks (never prompt, payload, output, or env). */
+export interface CueExternalEscalationMetadata {
+	policyId: string;
+	tier: 1 | 2 | 3;
+	chokePoint: string;
+	guardKind?: string;
+	overridable: boolean;
+	policyReceiptId?: string;
+	cliCommand?: string;
+}
+
 /** What the standalone runner reports. Everything here ends up in the body. */
 export interface CueExternalNotification {
-	type: 'cue.notify' | 'agent.auth_expired';
+	type: 'cue.notify' | 'agent.auth_expired' | 'cue.policy_blocked';
 	agent: { id: string; name: string; toolType: string };
 	subscription: string;
 	pipeline: string | null;
 	runId: string;
-	/** `cue.notify`: the toast title (the agent's name). `agent.auth_expired`: "<agent>: login expired". */
+	/** `cue.notify`: the toast title (the agent's name). `agent.auth_expired`: "<agent>: login expired". `cue.policy_blocked`: "<agent>: policy blocked". */
 	title: string;
 	/**
 	 * `cue.notify`: the toast text the notify action defines (`notify.message`,
 	 * then `label`, then the notify subscription's own `prompt` field, then its
 	 * name). `agent.auth_expired`: the error bank's fixed classification.
+	 * `cue.policy_blocked`: policy rule violation message.
 	 */
 	message: string;
 	sticky: boolean;
+	escalation?: CueExternalEscalationMetadata;
 }
 
 export interface NotifyWebhookBody extends CueExternalNotification {
@@ -426,6 +439,25 @@ export function buildNotifyWebhookBody(
 		title: notification.title,
 		message: notification.message,
 		sticky: notification.sticky,
+		...(notification.escalation
+			? {
+					escalation: {
+						policyId: notification.escalation.policyId,
+						tier: notification.escalation.tier,
+						chokePoint: notification.escalation.chokePoint,
+						...(notification.escalation.guardKind !== undefined
+							? { guardKind: notification.escalation.guardKind }
+							: {}),
+						overridable: notification.escalation.overridable,
+						...(notification.escalation.policyReceiptId !== undefined
+							? { policyReceiptId: notification.escalation.policyReceiptId }
+							: {}),
+						...(notification.escalation.cliCommand !== undefined
+							? { cliCommand: notification.escalation.cliCommand }
+							: {}),
+					},
+				}
+			: {}),
 	};
 }
 

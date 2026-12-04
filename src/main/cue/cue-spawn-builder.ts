@@ -59,7 +59,11 @@ import { resolveSshLaunchTarget } from '../../shared/maestro-lib/launch/ssh-remo
 import { newRemotePromptFileDestination } from '../../shared/maestro-lib/launch/ssh-command-builder';
 import type { TurnProcessSpec } from '../../shared/maestro-lib/run/start-turn';
 import type { CuePermissionMode } from '../../shared/cue/policy-contracts';
-import { getDesktopCuePolicyService } from './policy/cue-policy-runtime';
+import {
+	getActiveCueEscalationGate,
+	getDesktopCuePolicyService,
+} from './policy/cue-policy-runtime';
+import { buildRuntimeEscalationViolation } from './policy/cue-escalation-gate';
 
 const UNTRUSTED_EXTERNAL_TRIGGER_PREFIXES = ['github.', 'webhook.', 'plugin.'] as const;
 
@@ -167,9 +171,57 @@ export async function resolveCueSpawnPermissionMode(
 	});
 
 	if (!decision.allowed) {
+		const primaryViolation = decision.evaluation.violations[0];
 		const reason =
-			decision.evaluation.violations[0]?.message ??
+			primaryViolation?.message ??
 			`External trigger "${eventType}" on "${config.subscription.name}" requires an active Tier 3 cue.critical.unattended-full-access waiver for permission_mode: 'full'.`;
+
+		// Route runtime unattended-full-access block to CP5 escalation gate (parks on Desktop,
+		// fails closed + notifies webhook on standalone headless) without ever spawning unguarded.
+		const gate = getActiveCueEscalationGate();
+		if (gate && primaryViolation && !primaryViolation.enterpriseLocked && config.event) {
+			const violation = primaryViolation.remediation
+				? primaryViolation
+				: buildRuntimeEscalationViolation({
+						policyId: 'cue.critical.unattended-full-access',
+						message: reason,
+						subscriptionName: config.subscription.name,
+						sessionName: config.session.name,
+						triggerSource: eventType,
+						subscriptionHash,
+					});
+			await gate
+				.parkOrBlock({
+					policyId: 'cue.critical.unattended-full-access',
+					tier: 3,
+					chokePoint: 'execute',
+					sessionId: config.session.id,
+					sessionName: config.session.name,
+					toolType: config.session.toolType,
+					subscriptionName: config.subscription.name,
+					pipelineName: config.subscription.pipeline_name,
+					projectRoot: config.projectRoot,
+					event: config.event,
+					dispatchContext: {
+						prompt: config.subscription.prompt ?? '',
+						outputPrompt: config.subscription.output_prompt,
+						cliOutput: config.subscription.cli_output,
+						action: config.subscription.action,
+						command: config.subscription.command,
+						notify: config.subscription.notify,
+						autoRun: config.subscription.auto_run,
+						projectRoot: config.projectRoot,
+						guardKind: 'unattended_full_access',
+					},
+					violation,
+					subscriptionHash,
+					guardKind: 'unattended_full_access',
+				})
+				.catch(() => {
+					/* never fail open if escalation recording fails */
+				});
+		}
+
 		return { ok: false, message: reason };
 	}
 

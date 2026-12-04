@@ -70,13 +70,19 @@ function normalizeRootKey(projectRoot: string): string {
 
 export class CueRuntimeGuards {
 	private readonly chainRuns = new Map<string, { count: number; updatedAt: number }>();
+	private readonly chainRunBonus = new Map<string, number>();
 	private readonly hourlyStarts = new Map<string, number[]>();
+	private readonly rateLimitBonus = new Map<string, { extra: number; expiresAt: number }>();
 	private readonly circuitBreakers = new Map<string, CircuitBreakerState>();
 	private readonly dailyUsage: Array<{
 		timestamp: number;
 		costUsd: number | null;
 		totalTokens: number;
 	}> = [];
+	private dailyCostBumpUsd = 0;
+	private dailyCostBumpExpiresAt = 0;
+	private dailyTokenBump = 0;
+	private dailyTokenBumpExpiresAt = 0;
 	private readonly activeRunsByRoot = new Map<string, number>();
 	private readonly lastRunEndedByRoot = new Map<string, number>();
 
@@ -117,15 +123,23 @@ export class CueRuntimeGuards {
 		this.pruneStaleChains(now);
 		const entry = this.chainRuns.get(chainRootId);
 		const current = entry ? entry.count : 0;
-		if (current >= maxChainRuns) {
+		const effectiveMax = maxChainRuns + (this.chainRunBonus.get(chainRootId) ?? 0);
+		if (current >= effectiveMax) {
 			return {
 				allowed: false,
 				code: 'MAX_CHAIN_RUNS',
-				reason: `Chain "${chainRootId}" reached max_chain_runs (${maxChainRuns}) - pausing further dispatches`,
+				reason: `Chain "${chainRootId}" reached max_chain_runs (${effectiveMax}) - pausing further dispatches`,
 			};
 		}
 		this.chainRuns.set(chainRootId, { count: current + 1, updatedAt: now });
 		return { allowed: true };
+	}
+
+	/** Grant additional chain runs to `chainRootId` after an approved escalation (e.g. +25 runs). */
+	grantExtraChainRuns(chainRootId: string, extraRuns: number): void {
+		if (!chainRootId || !Number.isFinite(extraRuns) || extraRuns <= 0) return;
+		const prev = this.chainRunBonus.get(chainRootId) ?? 0;
+		this.chainRunBonus.set(chainRootId, prev + Math.floor(extraRuns));
 	}
 
 	getChainRunCount(chainRootId: string): number {
@@ -171,14 +185,36 @@ export class CueRuntimeGuards {
 		} else {
 			this.hourlyStarts.set(subKey, recent);
 		}
-		if (recent.length >= maxRunsPerHour) {
+		const bonus = this.rateLimitBonus.get(subKey);
+		const extraRuns = bonus && bonus.expiresAt > now ? bonus.extra : 0;
+		if (bonus && bonus.expiresAt <= now) {
+			this.rateLimitBonus.delete(subKey);
+		}
+		const effectiveLimit = maxRunsPerHour + extraRuns;
+		if (recent.length >= effectiveLimit) {
 			return {
 				allowed: false,
 				code: 'RATE_LIMIT_EXCEEDED',
-				reason: `Subscription rate limit exceeded (${recent.length}/${maxRunsPerHour} runs in the last hour)`,
+				reason: `Subscription rate limit exceeded (${recent.length}/${effectiveLimit} runs in the last hour)`,
 			};
 		}
 		return { allowed: true };
+	}
+
+	/** Grant temporary extra hourly runs to `subKey` after an approved escalation. */
+	grantRateLimitBump(
+		subKey: string,
+		extraRuns: number,
+		ttlMs: number = ONE_HOUR_MS,
+		now: number = Date.now()
+	): void {
+		if (!subKey || !Number.isFinite(extraRuns) || extraRuns <= 0) return;
+		const prev = this.rateLimitBonus.get(subKey);
+		const activePrev = prev && prev.expiresAt > now ? prev.extra : 0;
+		this.rateLimitBonus.set(subKey, {
+			extra: activePrev + Math.floor(extraRuns),
+			expiresAt: Math.max(prev?.expiresAt ?? 0, now + Math.max(60_000, ttlMs)),
+		});
 	}
 
 	recordSubscriptionRunStart(subKey: string, now: number = Date.now()): void {
@@ -317,16 +353,20 @@ export class CueRuntimeGuards {
 		const now = limits.now ?? Date.now();
 		const totals = this.getDailyUsageTotals(now);
 
+		const costBump = this.dailyCostBumpExpiresAt > now ? this.dailyCostBumpUsd : 0;
+		const tokenBump = this.dailyTokenBumpExpiresAt > now ? this.dailyTokenBump : 0;
+
 		if (
 			typeof limits.maxCostUsdPerDay === 'number' &&
 			Number.isFinite(limits.maxCostUsdPerDay) &&
 			limits.maxCostUsdPerDay > 0 &&
-			totals.totalCostUsd >= limits.maxCostUsdPerDay
+			totals.totalCostUsd >= limits.maxCostUsdPerDay + costBump
 		) {
+			const effectiveUsd = limits.maxCostUsdPerDay + costBump;
 			return {
 				allowed: false,
 				code: 'DAILY_COST_CAP_EXCEEDED',
-				reason: `Daily Cue spend cap reached ($${totals.totalCostUsd.toFixed(2)} / $${limits.maxCostUsdPerDay.toFixed(2)})`,
+				reason: `Daily Cue spend cap reached ($${totals.totalCostUsd.toFixed(2)} / $${effectiveUsd.toFixed(2)})`,
 			};
 		}
 
@@ -334,16 +374,43 @@ export class CueRuntimeGuards {
 			typeof limits.maxTokensPerDay === 'number' &&
 			Number.isFinite(limits.maxTokensPerDay) &&
 			limits.maxTokensPerDay > 0 &&
-			totals.totalTokens >= limits.maxTokensPerDay
+			totals.totalTokens >= limits.maxTokensPerDay + tokenBump
 		) {
+			const effectiveTokens = limits.maxTokensPerDay + tokenBump;
 			return {
 				allowed: false,
 				code: 'DAILY_TOKEN_CAP_EXCEEDED',
-				reason: `Daily Cue token budget cap reached (${totals.totalTokens.toLocaleString()} / ${limits.maxTokensPerDay.toLocaleString()} tokens)`,
+				reason: `Daily Cue token budget cap reached (${totals.totalTokens.toLocaleString()} / ${effectiveTokens.toLocaleString()} tokens)`,
 			};
 		}
 
 		return { allowed: true };
+	}
+
+	/** Grant a temporary rolling-24h USD and/or token budget bump after an approved escalation. */
+	grantDailyBudgetBump(
+		bump: { extraCostUsd?: number; extraTokens?: number; ttlMs?: number },
+		now: number = Date.now()
+	): void {
+		const ttl = Math.max(60_000, bump.ttlMs ?? ONE_DAY_MS);
+		if (
+			typeof bump.extraCostUsd === 'number' &&
+			Number.isFinite(bump.extraCostUsd) &&
+			bump.extraCostUsd > 0
+		) {
+			const active = this.dailyCostBumpExpiresAt > now ? this.dailyCostBumpUsd : 0;
+			this.dailyCostBumpUsd = active + bump.extraCostUsd;
+			this.dailyCostBumpExpiresAt = Math.max(this.dailyCostBumpExpiresAt, now + ttl);
+		}
+		if (
+			typeof bump.extraTokens === 'number' &&
+			Number.isFinite(bump.extraTokens) &&
+			bump.extraTokens > 0
+		) {
+			const active = this.dailyTokenBumpExpiresAt > now ? this.dailyTokenBump : 0;
+			this.dailyTokenBump = active + Math.floor(bump.extraTokens);
+			this.dailyTokenBumpExpiresAt = Math.max(this.dailyTokenBumpExpiresAt, now + ttl);
+		}
 	}
 
 	private pruneOldUsage(now: number): void {
@@ -390,9 +457,15 @@ export class CueRuntimeGuards {
 
 	reset(): void {
 		this.chainRuns.clear();
+		this.chainRunBonus.clear();
 		this.hourlyStarts.clear();
+		this.rateLimitBonus.clear();
 		this.circuitBreakers.clear();
 		this.dailyUsage.length = 0;
+		this.dailyCostBumpUsd = 0;
+		this.dailyCostBumpExpiresAt = 0;
+		this.dailyTokenBump = 0;
+		this.dailyTokenBumpExpiresAt = 0;
 		this.activeRunsByRoot.clear();
 		this.lastRunEndedByRoot.clear();
 	}

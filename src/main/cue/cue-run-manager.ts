@@ -44,6 +44,7 @@ import {
 	type CueDailyBudgetLimits,
 	type CueRuntimeGuards,
 } from './policy/cue-runtime-guards';
+import type { CueEscalationGuardKind } from './policy/cue-escalation-gate';
 import { extractRunBudgetContribution } from './stats/cue-token-accessor';
 import { captureException } from '../utils/sentry';
 import { substituteTemplateVariables, type TemplateContext } from '../../shared/templateVariables';
@@ -296,6 +297,32 @@ export interface CueRunManagerDeps {
 		consecutiveFailures: number;
 		cooldownUntil: number | null;
 	}) => void;
+	/**
+	 * Optional CP5 escalation hook fired when a runtime runaway/rate/budget/circuit-breaker
+	 * guard pauses a run. Runs non-blocking with zero held concurrency slots or locks.
+	 */
+	onRuntimeGuardHit?: (hit: {
+		guardKind: Extract<
+			CueEscalationGuardKind,
+			'max_chain_runs' | 'cost_cap' | 'rate_limit' | 'circuit_breaker'
+		>;
+		reason: string;
+		sessionId: string;
+		subscriptionName: string;
+		pipelineName?: string;
+		event: CueEvent;
+		prompt: string;
+		outputPrompt?: string;
+		cliOutput?: { target: string };
+		action?: CueSubscription['action'];
+		command?: CueCommand;
+		chainDepth?: number;
+		chainRootId?: string;
+		parentEventId?: string;
+		notify?: CueNotifyConfig;
+		autoRun?: CueAutoRunConfig;
+		turnSettings?: CueTurnSettings;
+	}) => void;
 }
 
 export interface CueRunManager {
@@ -518,47 +545,61 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 	/**
 	 * Evaluate hard pause/refusal guards before admitting a run (circuit breaker,
 	 * rolling 24h USD/token budget, per-subscription hourly rate limit).
-	 * Returns true when admitted, false when paused/refused.
+	 * Returns null when admitted, or the guard hit descriptor when paused/refused.
 	 */
 	function checkExecutionAdmissionGuards(
 		sessionId: string,
 		subscriptionName: string,
 		event: CueEvent,
 		settings?: CueSettings
-	): boolean {
+	): {
+		guardKind: 'circuit_breaker' | 'cost_cap' | 'rate_limit';
+		reason: string;
+	} | null {
 		const guards = deps.runtimeGuards;
-		if (!guards) return true;
+		if (!guards) return null;
+
+		const approvedGuard =
+			event.payload?.escalationApproved === true &&
+			typeof event.payload?.approvedGuardKind === 'string'
+				? event.payload.approvedGuardKind
+				: null;
 
 		const subKey = subscriptionGuardKey(sessionId, subscriptionName);
-		// Manual triggers (`Run Now` / `cue trigger`) bypass circuit-breaker
-		// cooldown so operators can probe recovery; terminal outcomes still
-		// update the breaker (a manual success resets it).
-		if (event.payload?.manual !== true) {
+		// Manual triggers (`Run Now` / `cue trigger`) and explicitly approved escalations
+		// bypass circuit-breaker cooldown so operators can probe recovery; terminal outcomes
+		// still update the breaker (a manual/approved success resets it).
+		if (event.payload?.manual !== true && approvedGuard !== 'circuit_breaker') {
 			const breakerDecision = guards.checkCircuitBreaker(subKey);
 			if (!breakerDecision.allowed) {
-				deps.onLog('warn', `[CUE] "${subscriptionName}" paused: ${breakerDecision.reason}`);
-				return false;
+				const reason = breakerDecision.reason ?? 'Subscription paused by circuit breaker';
+				deps.onLog('warn', `[CUE] "${subscriptionName}" paused: ${reason}`);
+				return { guardKind: 'circuit_breaker', reason };
 			}
 		}
 
 		const budgetLimits = getEffectiveDailyBudgetLimits(settings);
-		if (budgetLimits) {
+		if (budgetLimits && approvedGuard !== 'cost_cap') {
 			const budgetDecision = guards.checkDailyBudget(budgetLimits);
 			if (!budgetDecision.allowed) {
-				deps.onLog('warn', `[CUE] "${subscriptionName}" paused: ${budgetDecision.reason}`);
-				return false;
+				const reason = budgetDecision.reason ?? 'Daily Cue budget cap reached';
+				deps.onLog('warn', `[CUE] "${subscriptionName}" paused: ${reason}`);
+				return { guardKind: 'cost_cap', reason };
 			}
 		}
 
 		const liveSub = deps.getSubscription?.(sessionId, subscriptionName);
 		const maxRunsPerHour = liveSub?.max_runs_per_hour ?? settings?.max_runs_per_hour;
-		const rateDecision = guards.checkRateLimit(subKey, maxRunsPerHour);
-		if (!rateDecision.allowed) {
-			deps.onLog('warn', `[CUE] "${subscriptionName}" rate limited: ${rateDecision.reason}`);
-			return false;
+		if (approvedGuard !== 'rate_limit') {
+			const rateDecision = guards.checkRateLimit(subKey, maxRunsPerHour);
+			if (!rateDecision.allowed) {
+				const reason = rateDecision.reason ?? 'Subscription hourly rate limit exceeded';
+				deps.onLog('warn', `[CUE] "${subscriptionName}" rate limited: ${reason}`);
+				return { guardKind: 'rate_limit', reason };
+			}
 		}
 
-		return true;
+		return null;
 	}
 
 	/** Drain the completing session first, then any other sessions waiting on a global concurrency slot. */
@@ -708,9 +749,13 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 				continue;
 			}
 
-			if (
-				!checkExecutionAdmissionGuards(sessionId, entry.subscriptionName, entry.event, settings)
-			) {
+			const guardHit = checkExecutionAdmissionGuards(
+				sessionId,
+				entry.subscriptionName,
+				entry.event,
+				settings
+			);
+			if (guardHit) {
 				i++;
 				continue;
 			}
@@ -912,6 +957,10 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 			parentEventId,
 			pipelineName,
 		});
+		const eventPolicyReceiptId =
+			typeof event.payload?.policyReceiptId === 'string' ? event.payload.policyReceiptId : null;
+		const eventPolicyId =
+			typeof event.payload?.policyId === 'string' ? event.payload.policyId : null;
 		safeRecordCueEvent({
 			id: runId,
 			type: event.type,
@@ -921,6 +970,8 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 			status: 'running',
 			payload: JSON.stringify(event.payload),
 			...parentLineage,
+			...(eventPolicyReceiptId ? { policyReceiptId: eventPolicyReceiptId } : {}),
+			...(eventPolicyId ? { policyId: eventPolicyId } : {}),
 		});
 		deps.onLog('cue', `[CUE] Run started: ${subscriptionName}`, {
 			type: 'runStarted',
@@ -1358,7 +1409,14 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 							if (breakerOutcome.tripped) {
 								deps.onLog(
 									'error',
-									`[CUE] "${subscriptionName}" auto-paused by circuit breaker after ${breakerOutcome.consecutiveFailures} consecutive failures`
+									`[CUE] "${subscriptionName}" auto-paused by circuit breaker after ${breakerOutcome.consecutiveFailures} consecutive failures`,
+									{
+										type: 'circuitBreakerTripped',
+										sessionId,
+										subscriptionName,
+										consecutiveFailures: breakerOutcome.consecutiveFailures,
+										cooldownUntil: breakerOutcome.cooldownUntil ?? Date.now(),
+									} satisfies CueLogPayload
 								);
 								deps.onCircuitBreakerTripped?.({
 									sessionId,
@@ -1469,14 +1527,66 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 			// Enforce non-queueable runtime guards before buffering or starting
 			// (skip during drain/restore deferral so persisted work is not lost).
 			if (!draining && exemptFromQueueCap !== true && deps.runtimeGuards) {
-				if (!checkExecutionAdmissionGuards(sessionId, subscriptionName, event, settings)) {
+				const guardHit = checkExecutionAdmissionGuards(
+					sessionId,
+					subscriptionName,
+					event,
+					settings
+				);
+				if (guardHit) {
+					deps.onRuntimeGuardHit?.({
+						guardKind: guardHit.guardKind,
+						reason: guardHit.reason,
+						sessionId,
+						subscriptionName,
+						pipelineName,
+						event,
+						prompt,
+						outputPrompt,
+						cliOutput,
+						action,
+						command,
+						chainDepth,
+						chainRootId,
+						parentEventId,
+						notify,
+						autoRun,
+						turnSettings,
+					});
 					return false;
 				}
 				if (chainRootId) {
+					const approvedMaxChain =
+						event.payload?.escalationApproved === true &&
+						event.payload?.approvedGuardKind === 'max_chain_runs';
 					const maxChainRuns = settings?.max_chain_runs ?? DEFAULT_MAX_CHAIN_RUNS;
-					const chainDecision = deps.runtimeGuards.tryConsumeChainRun(chainRootId, maxChainRuns);
+					const chainDecision = approvedMaxChain
+						? { allowed: true }
+						: deps.runtimeGuards.tryConsumeChainRun(chainRootId, maxChainRuns);
 					if (!chainDecision.allowed) {
-						deps.onLog('error', `[CUE] "${subscriptionName}" blocked: ${chainDecision.reason}`);
+						const reason =
+							chainDecision.reason ??
+							`Chain "${chainRootId}" reached max_chain_runs (${maxChainRuns})`;
+						deps.onLog('error', `[CUE] "${subscriptionName}" blocked: ${reason}`);
+						deps.onRuntimeGuardHit?.({
+							guardKind: 'max_chain_runs',
+							reason,
+							sessionId,
+							subscriptionName,
+							pipelineName,
+							event,
+							prompt,
+							outputPrompt,
+							cliOutput,
+							action,
+							command,
+							chainDepth,
+							chainRootId,
+							parentEventId,
+							notify,
+							autoRun,
+							turnSettings,
+						});
 						return false;
 					}
 				}

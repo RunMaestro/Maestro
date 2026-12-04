@@ -37,6 +37,7 @@ import {
 	type CuePolicyReceiptBackend,
 } from './cue-policy-receipt-store';
 import { CuePolicyService, type CuePresetStore } from './cue-policy-service';
+import type { CueEscalationGate } from './cue-escalation-gate';
 
 export const CUE_BOUNDARY_PRESET_SETTING_KEY = 'cueBoundaryPreset';
 
@@ -256,6 +257,7 @@ export async function createCuePolicyServiceForDataDir(
 let desktopPolicyService: CuePolicyService | null = null;
 let desktopPolicyServiceInit: Promise<CuePolicyService> | null = null;
 let escalationGateAdapter: CueEscalationGateAdapter | null = null;
+let activeEscalationGate: CueEscalationGate | null = null;
 let susFactorAdapter: CueSusFactorAdapter | null = null;
 
 const DEFAULT_ESCALATION_GATE_ADAPTER: CueEscalationGateAdapter = {
@@ -351,8 +353,20 @@ export function setCueEscalationGateAdapter(adapter: CueEscalationGateAdapter | 
 	escalationGateAdapter = adapter;
 }
 
+export function getExplicitCueEscalationGateAdapter(): CueEscalationGateAdapter | null {
+	return escalationGateAdapter;
+}
+
+export function setActiveCueEscalationGate(gate: CueEscalationGate | null): void {
+	activeEscalationGate = gate;
+}
+
+export function getActiveCueEscalationGate(): CueEscalationGate | null {
+	return activeEscalationGate;
+}
+
 export function getCueEscalationGateAdapter(): CueEscalationGateAdapter {
-	return escalationGateAdapter ?? DEFAULT_ESCALATION_GATE_ADAPTER;
+	return escalationGateAdapter ?? activeEscalationGate ?? DEFAULT_ESCALATION_GATE_ADAPTER;
 }
 
 export function setCueSusFactorAdapter(adapter: CueSusFactorAdapter | null): void {

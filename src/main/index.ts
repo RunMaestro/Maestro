@@ -67,6 +67,12 @@ import {
 	disposeGlobalHotkey,
 } from './global-hotkey-manager';
 import { CueEngine } from './cue/cue-engine';
+import { CueEscalationGate } from './cue/policy/cue-escalation-gate';
+import {
+	createSettingsStorePresetAdapter,
+	ensureDesktopCuePolicyService,
+	setActiveCueEscalationGate,
+} from './cue/policy/cue-policy-runtime';
 import { hostVisibleProjectRoot } from '../shared/hostVisibleProjectRoot';
 import type { SshRemoteConfig } from '../shared/types';
 import { getCueSubscriptionTriggerStats } from './cue/cue-db';
@@ -1753,7 +1759,34 @@ app
 
 		// Initialize Cue Engine for event-driven automation
 		const cueHealthToastAt = new Map<string, number>();
+		const desktopCueEscalationGate = new CueEscalationGate({
+			policyService: () =>
+				ensureDesktopCuePolicyService({
+					useWorker: true,
+					presetStore: createSettingsStorePresetAdapter(store),
+				}),
+			headless: false,
+			isDraining: () => cueEngine?.isDraining() ?? false,
+			onLog: (_level, message, data) => {
+				logger.cue(message, 'Cue', data);
+				if (data) {
+					safeSend('cue:activityUpdate', data);
+				}
+			},
+			onEscalationOpened: (escalation) => {
+				safeSend('cuePolicy:escalationOpened', escalation);
+			},
+			onEscalationResolved: (event) => {
+				safeSend('cuePolicy:escalationResolved', event);
+			},
+			onApprovedQueued: (info) => {
+				cueEngine?.resumeApprovedEscalation(info);
+			},
+		});
+		setActiveCueEscalationGate(desktopCueEscalationGate);
+
 		cueEngine = new CueEngine({
+			escalationGate: desktopCueEscalationGate,
 			hasStoredSession: (id) => {
 				const stored = getSessionsStore().get('sessions', []);
 				return !Array.isArray(stored) || stored.some((session) => session.id === id);

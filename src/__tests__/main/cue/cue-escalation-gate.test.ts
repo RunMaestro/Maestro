@@ -1,0 +1,1019 @@
+/**
+ * CP5 Non-Blocking `CueEscalationGate`, 2-Phase Crash Recovery, Durable >4s
+ * Async Webhook Scoring, and Standalone Headless Fail-Closed Tests (`PM-03`, PR-3A).
+ */
+
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import type * as http from 'node:http';
+import { EventEmitter } from 'node:events';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+	closeCueDb,
+	getCueDbHandle,
+	getCuePolicyWaiverRow,
+	getPendingEscalation,
+	getQueuedEvents,
+	getRecentCueEvents,
+	initCueDb,
+	isWebhookDeliveryClaimed,
+	listWebhookPendingScores,
+} from '../../../main/cue/cue-db';
+import {
+	CueEscalationGate,
+	ESCALATION_DEFAULT_TTL_MS,
+	buildRuntimeEscalationViolation,
+	computeDeterministicEscalationWaiverId,
+	escalationQueueRowId,
+	type CueEscalationParkInput,
+} from '../../../main/cue/policy/cue-escalation-gate';
+import {
+	CuePolicyReceiptLedger,
+	CuePolicyError,
+} from '../../../main/cue/policy/cue-policy-receipt-ledger';
+import { InProcessCuePolicyReceiptStore } from '../../../main/cue/policy/cue-policy-receipt-store';
+import { CuePolicyService } from '../../../main/cue/policy/cue-policy-service';
+import {
+	getCueEscalationGateAdapter,
+	setActiveCueEscalationGate,
+	setCueEscalationGateAdapter,
+	setDesktopCuePolicyService,
+} from '../../../main/cue/policy/cue-policy-runtime';
+import {
+	CueWebhookUnavailableError,
+	handleCueWebhookRequest,
+	registerCueWebhook,
+	replayPendingWebhookScores,
+	resetCueWebhookServerForTests,
+	settleWebhookAsyncScores,
+	type CueWebhookDelivery,
+} from '../../../main/cue/cue-webhook-server';
+import {
+	CLEANUP_INTERVAL_TICKS,
+	createCueCleanupService,
+} from '../../../main/cue/cue-cleanup-service';
+import {
+	buildNotifyWebhookBody,
+	type CueExternalNotification,
+} from '../../../main/cue/cue-notify-webhook';
+import { createCueEvent } from '../../../main/cue/cue-types';
+import { CueEngine } from '../../../main/cue/cue-engine';
+import { createCueGuardedEmitter } from '../../../main/cue/triggers/cue-guarded-emit';
+import { createCueSessionRegistry } from '../../../main/cue/cue-session-registry';
+import type { CueTriggerSourceContext } from '../../../main/cue/triggers/cue-trigger-source';
+
+function makeTempDir(): string {
+	return fs.mkdtempSync(path.join(os.tmpdir(), 'maestro-cue-escalation-'));
+}
+
+function makeFakeReqRes(opts: {
+	method?: string;
+	url: string;
+	headers?: Record<string, string>;
+	body?: string;
+}): {
+	req: http.IncomingMessage;
+	res: http.ServerResponse;
+	response: () => { status: number; headers: Record<string, unknown>; json: unknown };
+} {
+	const reqEmitter = new EventEmitter() as http.IncomingMessage & EventEmitter;
+	reqEmitter.method = opts.method ?? 'POST';
+	reqEmitter.url = opts.url;
+	reqEmitter.headers = Object.fromEntries(
+		Object.entries(opts.headers ?? {}).map(([k, v]) => [k.toLowerCase(), v])
+	);
+	(reqEmitter as { socket: { remoteAddress: string } }).socket = { remoteAddress: '127.0.0.1' };
+	(reqEmitter as { destroy: () => void }).destroy = () => {};
+
+	let status = 0;
+	let resHeaders: Record<string, unknown> = {};
+	let resBody = '';
+	const res = {
+		writeHead(code: number, headers: Record<string, unknown>) {
+			status = code;
+			resHeaders = headers;
+			return res;
+		},
+		end(chunk?: string | Buffer) {
+			if (chunk !== undefined) {
+				resBody += Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk);
+			}
+		},
+	} as unknown as http.ServerResponse;
+
+	queueMicrotask(() => {
+		if (opts.body !== undefined && opts.body.length > 0) {
+			reqEmitter.emit('data', Buffer.from(opts.body, 'utf8'));
+		}
+		reqEmitter.emit('end');
+	});
+
+	return {
+		req: reqEmitter,
+		res,
+		response: () => ({
+			status,
+			headers: resHeaders,
+			json: resBody ? JSON.parse(resBody) : null,
+		}),
+	};
+}
+
+describe('CP5 CueEscalationGate & Durable Async Webhook Scoring (PR-3A)', () => {
+	let tempDir: string;
+	let cueDbPath: string;
+	let policyService: CuePolicyService;
+	let clockMs: number;
+	let prevUserDataEnv: string | undefined;
+
+	async function createPolicyService(baseDir: string, dbPath: string): Promise<CuePolicyService> {
+		const keyFile = path.join(baseDir, 'test-policy.key');
+		const ledger = new CuePolicyReceiptLedger({
+			baseDir,
+			cueDbPath: dbPath,
+			policyKeyFilePath: keyFile,
+		});
+		const receipts = new InProcessCuePolicyReceiptStore(ledger);
+		const svc = new CuePolicyService({
+			receipts,
+			getDb: getCueDbHandle,
+			cueDbPath: dbPath,
+			now: () => clockMs,
+		});
+		await svc.init();
+		return svc;
+	}
+
+	function buildSampleParkInput(
+		overrides: Partial<CueEscalationParkInput> = {}
+	): CueEscalationParkInput {
+		const policyId = overrides.policyId ?? 'cue.guard.chain-depth';
+		const tier = overrides.tier ?? 1;
+		const subscriptionName = overrides.subscriptionName ?? 'chain-worker';
+		const event =
+			overrides.event ??
+			createCueEvent('agent.completed', subscriptionName, {
+				sourceSession: 'agent-1',
+				status: 'completed',
+			});
+		const violation =
+			overrides.violation ??
+			buildRuntimeEscalationViolation({
+				policyId,
+				message: `Chain "root-1" reached max_chain_runs (25)`,
+				subscriptionName,
+				sessionName: 'Builder',
+				triggerSource: event.type,
+				currentValue: 25,
+				limitValue: 25,
+			});
+
+		return {
+			policyId,
+			tier,
+			chokePoint: 'execute',
+			sessionId: 'session-1',
+			sessionName: 'Builder',
+			toolType: 'claude-code',
+			subscriptionName,
+			pipelineName: 'CI Pipeline',
+			projectRoot: tempDir,
+			event,
+			dispatchContext: {
+				prompt: 'Continue chain step',
+				chainDepth: 3,
+				chainRootId: 'root-1',
+				parentEventId: 'parent-run-2',
+				projectRoot: tempDir,
+				guardKind: 'max_chain_runs',
+			},
+			violation,
+			guardKind: 'max_chain_runs',
+			...overrides,
+		};
+	}
+
+	beforeEach(async () => {
+		tempDir = makeTempDir();
+		prevUserDataEnv = process.env.MAESTRO_USER_DATA;
+		process.env.MAESTRO_USER_DATA = tempDir;
+		cueDbPath = path.join(tempDir, 'cue.db');
+		clockMs = Date.now();
+		closeCueDb();
+		initCueDb(undefined, cueDbPath);
+		policyService = await createPolicyService(path.join(tempDir, 'policy-receipts'), cueDbPath);
+	});
+
+	afterEach(async () => {
+		setActiveCueEscalationGate(null);
+		setCueEscalationGateAdapter(null);
+		setDesktopCuePolicyService(null);
+		resetCueWebhookServerForTests();
+		await policyService.dispose();
+		closeCueDb();
+		if (prevUserDataEnv === undefined) {
+			delete process.env.MAESTRO_USER_DATA;
+		} else {
+			process.env.MAESTRO_USER_DATA = prevUserDataEnv;
+		}
+		fs.rmSync(tempDir, { recursive: true, force: true });
+	});
+
+	it('parks escalations durably without holding locks, emits IPC/log events, and completes 2-phase approval atomically', async () => {
+		const openedEvents: unknown[] = [];
+		const resolvedEvents: unknown[] = [];
+		const approvedQueued: unknown[] = [];
+		const logPayloads: unknown[] = [];
+
+		const gate = new CueEscalationGate({
+			policyService,
+			now: () => clockMs,
+			onLog: (_level, _msg, data) => {
+				if (data) logPayloads.push(data);
+			},
+			onEscalationOpened: (summary) => openedEvents.push(summary),
+			onEscalationResolved: (ev) => resolvedEvents.push(ev),
+			onApprovedQueued: (info) => approvedQueued.push(info),
+		});
+
+		const parked = await gate.parkOrBlock(buildSampleParkInput());
+		expect(parked.outcome).toBe('escalated');
+		if (parked.outcome !== 'escalated') throw new Error('expected escalated');
+
+		const esc = parked.escalation;
+		expect(esc.status).toBe('pending');
+		expect(esc.expiresAt).toBe(clockMs + ESCALATION_DEFAULT_TTL_MS);
+		expect(esc.correlationToken.length).toBeGreaterThanOrEqual(32);
+		expect(openedEvents).toHaveLength(1);
+		expect(logPayloads).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					type: 'policyEscalation',
+					escalation: expect.objectContaining({ escalationId: esc.escalationId }),
+				}),
+			])
+		);
+
+		// Verify paused_policy event row was recorded in cue_events
+		const pausedEvents = getRecentCueEvents(10);
+		expect(
+			pausedEvents.some(
+				(e) => e.status === 'paused_policy' && e.policyId === 'cue.guard.chain-depth'
+			)
+		).toBe(true);
+
+		// List pending returns the live escalation
+		const pendingList = await gate.listPending();
+		expect(pendingList).toHaveLength(1);
+		expect(pendingList[0].escalationId).toBe(esc.escalationId);
+
+		// Approve with optional overrideValue (+25 chain runs)
+		const expectedWaiverId = computeDeterministicEscalationWaiverId(
+			esc.escalationId,
+			esc.correlationToken
+		);
+		const result = await gate.approveEscalation({
+			escalationId: esc.escalationId,
+			correlationToken: esc.correlationToken,
+			scope: 'once',
+			actorSurface: 'desktop-ui',
+			overrideValue: 25,
+			reason: 'Allow 25 more runs for release pipeline',
+		});
+
+		expect(result.ok).toBe(true);
+		expect(result.status).toBe('approved');
+		expect(result.waiverId).toBe(expectedWaiverId);
+		expect(result.policyReceiptId).toBeTruthy();
+		expect(result.queuedEntryId).toBeGreaterThan(0);
+
+		// Waiver persisted to policy-receipts.sqlite AND mirrored in guarded cue_policy_waivers view
+		const ledgerWaiver = await policyService.getLedgerWaiver(expectedWaiverId);
+		expect(ledgerWaiver?.receiptId).toBe(result.policyReceiptId);
+		expect(ledgerWaiver?.overrideValue).toBe(25);
+		const mirrorWaiver = getCuePolicyWaiverRow(expectedWaiverId);
+		expect(mirrorWaiver?.receiptId).toBe(result.policyReceiptId);
+
+		// Escalation row updated to approved
+		const dbRow = getPendingEscalation(esc.escalationId);
+		expect(dbRow?.status).toBe('approved');
+		expect(dbRow?.policyReceiptId).toBe(result.policyReceiptId);
+
+		// Approved event atomically inserted into cue_event_queue with lineage & policyReceiptId
+		const queueRows = getQueuedEvents('session-1');
+		expect(queueRows).toHaveLength(1);
+		expect(queueRows[0].id).toBe(escalationQueueRowId(esc.escalationId));
+		expect(queueRows[0].chainRootId).toBe('root-1');
+		expect(queueRows[0].parentEventId).toBe('parent-run-2');
+		expect(queueRows[0].chainDepth).toBe(3);
+		const queuedPayload = JSON.parse(queueRows[0].eventJson).payload as Record<string, unknown>;
+		expect(queuedPayload.escalationApproved).toBe(true);
+		expect(queuedPayload.policyReceiptId).toBe(result.policyReceiptId);
+		expect(queuedPayload.policyOverrideValue).toBe(25);
+
+		expect(approvedQueued).toHaveLength(1);
+		expect(resolvedEvents).toEqual([
+			{
+				escalationId: esc.escalationId,
+				status: 'approved',
+				policyReceiptId: result.policyReceiptId,
+			},
+		]);
+		expect(await gate.listPending()).toEqual([]);
+	});
+
+	it('rejects concurrent double-resolve via 2-phase CAS and enforces single-use correlation tokens', async () => {
+		const gate = new CueEscalationGate({
+			policyService,
+			now: () => clockMs,
+		});
+
+		const parked = await gate.parkEscalation(buildSampleParkInput());
+		const esc = parked.escalation;
+
+		// Wrong token rejected
+		await expect(
+			gate.approveEscalation({
+				escalationId: esc.escalationId,
+				correlationToken: 'wrong-token',
+				scope: 'once',
+				actorSurface: 'desktop-ui',
+			})
+		).rejects.toMatchObject({ code: 'CUE_ESCALATION_CONFLICT' });
+
+		// Concurrent double-approve: exactly one succeeds, the other gets CUE_ESCALATION_CONFLICT
+		const [r1, r2] = await Promise.allSettled([
+			gate.approveEscalation({
+				escalationId: esc.escalationId,
+				correlationToken: esc.correlationToken,
+				scope: 'once',
+				actorSurface: 'desktop-ui',
+			}),
+			gate.approveEscalation({
+				escalationId: esc.escalationId,
+				correlationToken: esc.correlationToken,
+				scope: 'once',
+				actorSurface: 'cli-ws',
+			}),
+		]);
+
+		const fulfilled = [r1, r2].filter((r) => r.status === 'fulfilled');
+		const rejected = [r1, r2].filter((r) => r.status === 'rejected');
+		expect(fulfilled).toHaveLength(1);
+		expect(rejected).toHaveLength(1);
+		expect((rejected[0] as PromiseRejectedResult).reason).toBeInstanceOf(CuePolicyError);
+		expect(((rejected[0] as PromiseRejectedResult).reason as CuePolicyError).code).toBe(
+			'CUE_ESCALATION_CONFLICT'
+		);
+
+		// Exactly one queue row inserted (no duplicate dispatch)
+		expect(getQueuedEvents('session-1')).toHaveLength(1);
+	});
+
+	it('recovers deterministically via reconcileInFlight() after a crash between Phase 2 (approving) and Phase 3 (approved)', async () => {
+		const crashingGate = new CueEscalationGate({
+			policyService,
+			now: () => clockMs,
+			beforePhase3Commit: () => {
+				throw new Error('SIMULATED_CRASH_BEFORE_PHASE_3');
+			},
+		});
+
+		const parked = await crashingGate.parkEscalation(buildSampleParkInput());
+		const esc = parked.escalation;
+		const expectedWaiverId = computeDeterministicEscalationWaiverId(
+			esc.escalationId,
+			esc.correlationToken
+		);
+
+		await expect(
+			crashingGate.approveEscalation({
+				escalationId: esc.escalationId,
+				correlationToken: esc.correlationToken,
+				scope: 'once',
+				actorSurface: 'desktop-ui',
+				overrideValue: 25,
+			})
+		).rejects.toThrow('SIMULATED_CRASH_BEFORE_PHASE_3');
+
+		// Confirm crashed state: row stuck in 'approving', receipt exists in ledger, cue_event_queue is empty
+		const stuck = getPendingEscalation(esc.escalationId);
+		expect(stuck?.status).toBe('approving');
+		expect(stuck?.pendingWaiverId).toBe(expectedWaiverId);
+		expect(await policyService.getLedgerWaiver(expectedWaiverId)).not.toBeNull();
+		expect(getQueuedEvents('session-1')).toHaveLength(0);
+
+		// Startup recovery on a fresh CueEscalationGate completes Phase 3 idempotently
+		const resolvedEvents: unknown[] = [];
+		const recoveredGate = new CueEscalationGate({
+			policyService,
+			now: () => clockMs + 5_000,
+			onEscalationResolved: (ev) => resolvedEvents.push(ev),
+		});
+
+		const summary = await recoveredGate.reconcileInFlight();
+		expect(summary).toEqual({ completed: 1, reverted: 0, expired: 0 });
+
+		const afterRow = getPendingEscalation(esc.escalationId);
+		expect(afterRow?.status).toBe('approved');
+		expect(afterRow?.policyReceiptId).toBeTruthy();
+		expect(getCuePolicyWaiverRow(expectedWaiverId)?.receiptId).toBe(afterRow?.policyReceiptId);
+		expect(getQueuedEvents('session-1')).toHaveLength(1);
+		expect(resolvedEvents).toHaveLength(1);
+
+		// Running reconcileInFlight again is a safe no-op with zero duplicate queue rows
+		const secondPass = await recoveredGate.reconcileInFlight();
+		expect(secondPass).toEqual({ completed: 0, reverted: 0, expired: 0 });
+		expect(getQueuedEvents('session-1')).toHaveLength(1);
+	});
+
+	it('reverts an interrupted approving row to pending (or expired) when Phase 2 never reached policy-receipts.sqlite', async () => {
+		const gate = new CueEscalationGate({
+			policyService,
+			now: () => clockMs,
+		});
+
+		const parked1 = await gate.parkEscalation(buildSampleParkInput());
+		const parked2 = await gate.parkEscalation(buildSampleParkInput({ ttlMs: 1_000 }));
+		const db = getCueDbHandle()!;
+
+		// Simulate crash right after Phase 1 CAS (no waiver written to ledger)
+		db.prepare(
+			`UPDATE cue_pending_escalations SET status = 'approving', pending_waiver_id = 'missing-waiver-1' WHERE escalation_id = ?`
+		).run(parked1.escalation.escalationId);
+		db.prepare(
+			`UPDATE cue_pending_escalations SET status = 'approving', pending_waiver_id = 'missing-waiver-2' WHERE escalation_id = ?`
+		).run(parked2.escalation.escalationId);
+
+		// Advance clock past parked2's TTL but before parked1's TTL
+		clockMs += 5_000;
+		const summary = await gate.reconcileInFlight();
+		expect(summary).toEqual({ completed: 0, reverted: 1, expired: 1 });
+
+		expect(getPendingEscalation(parked1.escalation.escalationId)?.status).toBe('pending');
+		expect(getPendingEscalation(parked1.escalation.escalationId)?.pendingWaiverId).toBeNull();
+		expect(getPendingEscalation(parked2.escalation.escalationId)?.status).toBe('expired');
+
+		// Reverted escalation can now be approved cleanly
+		const approved = await gate.approveEscalation({
+			escalationId: parked1.escalation.escalationId,
+			correlationToken: parked1.escalation.correlationToken,
+			scope: 'once',
+			actorSurface: 'desktop-ui',
+		});
+		expect(approved.status).toBe('approved');
+	});
+
+	it('refuses escalation approval while CueEngine is draining without losing pending work', async () => {
+		let draining = false;
+		const gate = new CueEscalationGate({
+			policyService,
+			now: () => clockMs,
+			isDraining: () => draining,
+		});
+
+		const parked = await gate.parkEscalation(buildSampleParkInput());
+		draining = true;
+
+		await expect(
+			gate.approveEscalation({
+				escalationId: parked.escalation.escalationId,
+				correlationToken: parked.escalation.correlationToken,
+				scope: 'once',
+				actorSurface: 'desktop-ui',
+			})
+		).rejects.toMatchObject({ code: 'CUE_ESCALATION_CONFLICT' });
+
+		// Escalation remains pending and untouched; no waiver or queue row written
+		expect(getPendingEscalation(parked.escalation.escalationId)?.status).toBe('pending');
+		expect(getQueuedEvents('session-1')).toHaveLength(0);
+
+		// Once drain ends (or after restart), approval succeeds cleanly
+		draining = false;
+		const ok = await gate.approveEscalation({
+			escalationId: parked.escalation.escalationId,
+			correlationToken: parked.escalation.correlationToken,
+			scope: 'once',
+			actorSurface: 'desktop-ui',
+		});
+		expect(ok.status).toBe('approved');
+	});
+
+	it('enforces read-time expires_at > now expiry and sweeps expired rows via CueCleanupService every 10 ticks', async () => {
+		const resolved: unknown[] = [];
+		const gate = new CueEscalationGate({
+			policyService,
+			now: () => clockMs,
+			onEscalationResolved: (ev) => resolved.push(ev),
+		});
+
+		const parked1 = await gate.parkEscalation(buildSampleParkInput({ ttlMs: 60_000 }));
+		const parked2 = await gate.parkEscalation(buildSampleParkInput({ ttlMs: 60_000 }));
+
+		// Advance clock past TTL
+		clockMs += 60_001;
+
+		// Read-time filter immediately rejects expired escalation on approve & abort
+		await expect(
+			gate.approveEscalation({
+				escalationId: parked1.escalation.escalationId,
+				correlationToken: parked1.escalation.correlationToken,
+				scope: 'once',
+				actorSurface: 'desktop-ui',
+			})
+		).rejects.toMatchObject({ code: 'CUE_ESCALATION_EXPIRED' });
+
+		await expect(
+			gate.abortEscalation({
+				escalationId: parked2.escalation.escalationId,
+				correlationToken: parked2.escalation.correlationToken,
+				actorSurface: 'web-desktop',
+			})
+		).rejects.toMatchObject({ code: 'CUE_ESCALATION_EXPIRED' });
+
+		expect(await gate.listPending()).toEqual([]);
+		expect(getPendingEscalation(parked1.escalation.escalationId)?.status).toBe('expired');
+		expect(getPendingEscalation(parked2.escalation.escalationId)?.status).toBe('expired');
+
+		// Verify CueCleanupService 10-tick periodic sweep expires stale escalations
+		const parked3 = await gate.parkEscalation(buildSampleParkInput({ ttlMs: 10_000 }));
+		clockMs += 15_000;
+
+		const cleanup = createCueCleanupService({
+			fanInTracker: {
+				getActiveTrackerKeys: () => [],
+				expireTracker: () => {},
+				getTrackerCreatedAt: () => undefined,
+			} as never,
+			registry: {
+				sweepStaleScheduledKeys: () => 0,
+			} as never,
+			getSessions: () => [],
+			getSessionTimeoutMs: () => 30 * 60_000,
+			getCurrentMinute: () => '12:00',
+			sweepExpiredEscalations: () => gate.expireStale(),
+			onLog: () => {},
+		});
+
+		for (let t = 1; t < CLEANUP_INTERVAL_TICKS; t++) {
+			cleanup.onTick();
+		}
+		expect(getPendingEscalation(parked3.escalation.escalationId)?.status).toBe('pending');
+
+		cleanup.onTick(); // 10th tick triggers sweep
+		expect(getPendingEscalation(parked3.escalation.escalationId)?.status).toBe('expired');
+		expect(resolved.length).toBeGreaterThanOrEqual(3);
+	});
+
+	it('supports abortEscalation from remote web-desktop while enforcing Tier 3 confirmation phrase & desktop-only approval', async () => {
+		const gate = new CueEscalationGate({
+			policyService,
+			now: () => clockMs,
+		});
+
+		const tier3Input = buildSampleParkInput({
+			policyId: 'cue.critical.unattended-full-access',
+			tier: 3,
+			subscriptionName: 'pr-triage',
+			guardKind: 'unattended_full_access',
+		});
+
+		const parkedA = await gate.parkEscalation(tier3Input);
+		// Remote web-desktop cannot approve Tier 3
+		await expect(
+			gate.approveEscalation({
+				escalationId: parkedA.escalation.escalationId,
+				correlationToken: parkedA.escalation.correlationToken,
+				scope: 'once',
+				actorSurface: 'web-desktop',
+				reason: 'Attempt from browser',
+				confirmPhrase: 'ALLOW FULL ACCESS pr-triage',
+			})
+		).rejects.toMatchObject({ code: 'CUE_REMOTE_ACTOR_FORBIDDEN' });
+
+		// Desktop without exact Tier 3 confirm phrase or short reason rejected, row stays pending
+		await expect(
+			gate.approveEscalation({
+				escalationId: parkedA.escalation.escalationId,
+				correlationToken: parkedA.escalation.correlationToken,
+				scope: 'once',
+				actorSurface: 'desktop-ui',
+				reason: 'short',
+				confirmPhrase: 'ALLOW FULL ACCESS pr-triage',
+			})
+		).rejects.toMatchObject({ code: 'CUE_WAIVER_INVALID' });
+
+		await expect(
+			gate.approveEscalation({
+				escalationId: parkedA.escalation.escalationId,
+				correlationToken: parkedA.escalation.correlationToken,
+				scope: 'once',
+				actorSurface: 'desktop-ui',
+				reason: 'Trusted internal repository triage',
+				confirmPhrase: 'WRONG PHRASE',
+			})
+		).rejects.toMatchObject({ code: 'CUE_WAIVER_INVALID' });
+
+		expect(getPendingEscalation(parkedA.escalation.escalationId)?.status).toBe('pending');
+
+		// Valid Desktop Tier 3 approval succeeds
+		const approved = await gate.approveEscalation({
+			escalationId: parkedA.escalation.escalationId,
+			correlationToken: parkedA.escalation.correlationToken,
+			scope: 'once',
+			actorSurface: 'desktop-ui',
+			reason: 'Trusted internal repository triage',
+			confirmPhrase: 'ALLOW FULL ACCESS pr-triage',
+		});
+		expect(approved.status).toBe('approved');
+
+		// Abort is allowed from remote web-desktop
+		const parkedB = await gate.parkEscalation(tier3Input);
+		const aborted = await gate.abortEscalation({
+			escalationId: parkedB.escalation.escalationId,
+			correlationToken: parkedB.escalation.correlationToken,
+			actorSurface: 'web-desktop',
+			reason: 'Operator cancelled from mobile',
+		});
+		expect(aborted.status).toBe('aborted');
+		expect(aborted.policyReceiptId).toBeTruthy();
+		expect(getPendingEscalation(parkedB.escalation.escalationId)?.status).toBe('aborted');
+	});
+
+	it('fails closed immediately on standalone headless hosts and emits structured --notify-webhook metadata', async () => {
+		const notifications: CueExternalNotification[] = [];
+		const logs: Array<{ level: string; message: string; data?: unknown }> = [];
+
+		const headlessGate = new CueEscalationGate({
+			policyService,
+			headless: true,
+			now: () => clockMs,
+			onLog: (level, message, data) => logs.push({ level, message, data }),
+			onExternalNotification: (n) => notifications.push(n),
+		});
+
+		const result = await headlessGate.parkOrBlock(
+			buildSampleParkInput({
+				policyId: 'cue.risk.cost-or-rate-cap-bypass',
+				tier: 2,
+				guardKind: 'cost_cap',
+				dispatchContext: {
+					prompt: 'SUPER_SECRET_PROMPT_DO_NOT_LEAK',
+					guardKind: 'cost_cap',
+				},
+			})
+		);
+
+		expect(result.outcome).toBe('blocked');
+		expect(result.policyReceiptId).toBeTruthy();
+
+		// Never parks a pending escalation on headless hosts
+		expect(await headlessGate.listPending()).toEqual([]);
+
+		// Records blocked_policy in cue_events with policyReceiptId
+		const events = getRecentCueEvents(10);
+		expect(
+			events.some(
+				(e) =>
+					e.status === 'blocked_policy' &&
+					e.policyId === 'cue.risk.cost-or-rate-cap-bypass' &&
+					e.policyReceiptId === result.policyReceiptId
+			)
+		).toBe(true);
+
+		// Emits structured policyBlocked log payload
+		expect(
+			logs.some((l) => (l.data as { type?: string } | undefined)?.type === 'policyBlocked')
+		).toBe(true);
+
+		// Fires --notify-webhook with structured escalation metadata and NEVER leaks prompt text
+		expect(notifications).toHaveLength(1);
+		const body = buildNotifyWebhookBody(notifications[0]);
+		expect(body.type).toBe('cue.policy_blocked');
+		expect(body.escalation).toMatchObject({
+			policyId: 'cue.risk.cost-or-rate-cap-bypass',
+			tier: 2,
+			chokePoint: 'execute',
+			guardKind: 'cost_cap',
+			overridable: true,
+			policyReceiptId: result.policyReceiptId,
+		});
+		expect(JSON.stringify(body)).not.toContain('SUPER_SECRET_PROMPT_DO_NOT_LEAK');
+	});
+
+	it('routes SusFactor escalate fail-mode through CueEscalationGate and returns CueEmitOutcome="escalated"', async () => {
+		const gate = new CueEscalationGate({
+			policyService,
+			headless: false,
+			now: () => clockMs,
+		});
+		setDesktopCuePolicyService(policyService);
+		setActiveCueEscalationGate(gate);
+
+		const registry = createCueSessionRegistry();
+		const ctx: CueTriggerSourceContext = {
+			session: {
+				id: 'session-sf',
+				name: 'TriageBot',
+				toolType: 'claude-code',
+				projectRoot: tempDir,
+			},
+			subscription: {
+				name: 'pr-hook',
+				event: 'webhook.received',
+				enabled: true,
+				prompt: 'Review PR',
+			},
+			registry,
+			enabled: () => true,
+			emit: vi.fn(),
+			onLog: vi.fn(),
+		};
+
+		const emitter = createCueGuardedEmitter(ctx);
+		const event = createCueEvent('webhook.received', 'pr-hook', { body: { text: 'hello' } });
+		const onOutcome = vi.fn();
+
+		const outcome = await emitter.emit(event, {
+			label: 'webhook.received',
+			scorableText: 'hello suspicious?',
+			guard: async (params) => {
+				params.onEscalate?.({
+					sessionId: params.sessionId,
+					subscriptionId: params.subscriptionId,
+					subscriptionName: params.subscriptionName,
+					event: params.event,
+					itemRef: 'owner/repo#99',
+					contentHash: 'deadbeef'.repeat(8),
+					reason: 'api-error',
+					detail: '0DIN unreachable',
+				});
+				return false;
+			},
+			onOutcome,
+		});
+
+		expect(outcome).toBe('escalated');
+		expect(onOutcome).toHaveBeenCalledWith('escalated');
+		expect(ctx.emit).not.toHaveBeenCalled();
+
+		const pending = await gate.listPending();
+		expect(pending).toHaveLength(1);
+		expect(pending[0].policyId).toBe('cue.risk.susfactor-bypass');
+		expect(pending[0].subscriptionName).toBe('pr-hook');
+	});
+
+	it('durably persists >4s slow webhook scoring in cue_webhook_pending_scores + cue_webhook_deliveries BEFORE 202 Accepted and replays on restart', async () => {
+		let finishSlowScore!: () => void;
+		const slowDeliveryStarted = new Promise<void>((resolve) => {
+			registerCueWebhook({
+				id: 'session-wh:slow-sub',
+				sessionId: 'session-wh',
+				subscriptionName: 'slow-sub',
+				path: 'slow-hook',
+				secret: 'a-very-long-webhook-secret-123456',
+				syncScoreBudgetMs: 30,
+				onLog: () => {},
+				onDelivery: async (_delivery, _accepted) => {
+					resolve();
+					await new Promise<void>((done) => {
+						finishSlowScore = done;
+					});
+				},
+			});
+		});
+
+		const { req, res, response } = makeFakeReqRes({
+			url: '/cue/slow-hook',
+			headers: {
+				'x-maestro-cue-secret': 'a-very-long-webhook-secret-123456',
+				'x-maestro-delivery': 'deliv-slow-1',
+			},
+			body: JSON.stringify({ action: 'opened', title: 'Slow PR' }),
+		});
+
+		await handleCueWebhookRequest(req, res);
+		await slowDeliveryStarted;
+
+		// 202 Accepted already sent after 30ms sync budget, BEFORE scoring finished
+		expect(response().status).toBe(202);
+		expect(response().json).toEqual({ accepted: 1 });
+
+		// BOTH cue_webhook_deliveries and cue_webhook_pending_scores were atomically persisted before 202
+		expect(isWebhookDeliveryClaimed('slow-hook#session-wh:slow-sub', 'deliv-slow-1')).toBe(true);
+		const pendingBefore = listWebhookPendingScores();
+		expect(pendingBefore).toHaveLength(1);
+		expect(pendingBefore[0].deliveryId).toBe('deliv-slow-1');
+		expect(pendingBefore[0].sessionId).toBe('session-wh');
+		expect(pendingBefore[0].subscriptionName).toBe('slow-sub');
+
+		// Duplicate redelivery arriving while scoring is still in flight is recognized as duplicate
+		const dup = makeFakeReqRes({
+			url: '/cue/slow-hook',
+			headers: {
+				'x-maestro-cue-secret': 'a-very-long-webhook-secret-123456',
+				'x-maestro-delivery': 'deliv-slow-1',
+			},
+			body: JSON.stringify({ action: 'opened', title: 'Slow PR' }),
+		});
+		await handleCueWebhookRequest(dup.req, dup.res);
+		expect(dup.response().status).toBe(200);
+		expect(dup.response().json).toEqual({ accepted: 0, duplicate: true });
+
+		// settleWebhookAsyncScores waits for background scoring and deletes pending row on completion
+		let settled = false;
+		const settlePromise = settleWebhookAsyncScores().then(() => {
+			settled = true;
+		});
+		await new Promise((r) => setTimeout(r, 10));
+		expect(settled).toBe(false);
+
+		finishSlowScore();
+		await settlePromise;
+		expect(settled).toBe(true);
+		expect(listWebhookPendingScores()).toHaveLength(0);
+	});
+
+	it('retains cue_webhook_pending_scores on stop/drain (CueWebhookUnavailableError) and replays cleanly on next start', async () => {
+		let failWithUnavailable!: () => void;
+		const unregister1 = registerCueWebhook({
+			id: 'session-wh:replay-sub',
+			sessionId: 'session-wh',
+			subscriptionName: 'replay-sub',
+			path: 'replay-hook',
+			secret: 'a-very-long-webhook-secret-999999',
+			syncScoreBudgetMs: 25,
+			onLog: () => {},
+			onDelivery: async () => {
+				await new Promise<void>((_resolve, reject) => {
+					failWithUnavailable = () => reject(new CueWebhookUnavailableError('Cue is stopping'));
+				});
+			},
+		});
+
+		const { req, res, response } = makeFakeReqRes({
+			url: '/cue/replay-hook',
+			headers: {
+				'x-maestro-cue-secret': 'a-very-long-webhook-secret-999999',
+				'x-maestro-delivery': 'deliv-replay-1',
+			},
+			body: JSON.stringify({ hello: 'world' }),
+		});
+
+		await handleCueWebhookRequest(req, res);
+		expect(response().status).toBe(202);
+		expect(listWebhookPendingScores()).toHaveLength(1);
+
+		// Simulate engine stopping mid-background-score
+		failWithUnavailable();
+		await settleWebhookAsyncScores();
+		unregister1();
+
+		// Pending score row MUST still be on disk for next startup replay
+		expect(listWebhookPendingScores()).toHaveLength(1);
+
+		// Next engine start re-registers the webhook and replays pending scores
+		const replayedDeliveries: CueWebhookDelivery[] = [];
+		const unregister2 = registerCueWebhook({
+			id: 'session-wh:replay-sub',
+			sessionId: 'session-wh',
+			subscriptionName: 'replay-sub',
+			path: 'replay-hook',
+			secret: 'a-very-long-webhook-secret-999999',
+			onLog: () => {},
+			onDelivery: async (delivery) => {
+				replayedDeliveries.push(delivery);
+			},
+		});
+
+		const count = await replayPendingWebhookScores();
+		await settleWebhookAsyncScores();
+		unregister2();
+
+		expect(count).toBe(1);
+		expect(replayedDeliveries).toHaveLength(1);
+		expect(replayedDeliveries[0].deliveryId).toBe('deliv-replay-1');
+		expect(replayedDeliveries[0].body).toEqual({ hello: 'world' });
+		expect(listWebhookPendingScores()).toHaveLength(0);
+	});
+
+	it('CueEngine.resumeApprovedEscalation applies +25 chain runs override and dispatches approved queue row', async () => {
+		const runCalls: Array<{ subscriptionName: string; event: unknown }> = [];
+		let engineRef: CueEngine | null = null;
+
+		const gate = new CueEscalationGate({
+			policyService,
+			now: () => clockMs,
+			isDraining: () => engineRef?.isDraining() ?? false,
+			onApprovedQueued: (info) => engineRef?.resumeApprovedEscalation(info),
+		});
+
+		const projectDir = path.join(tempDir, 'proj');
+		fs.mkdirSync(path.join(projectDir, '.maestro'), { recursive: true });
+		fs.writeFileSync(
+			path.join(projectDir, '.maestro', 'cue.yaml'),
+			`settings:
+  max_concurrent: 2
+  max_chain_runs: 1
+subscriptions:
+  - name: chain-worker
+    event: agent.completed
+    source_session: Builder
+    prompt: "Continue chain"
+`,
+			'utf8'
+		);
+
+		engineRef = new CueEngine({
+			getSessions: () => [
+				{
+					id: 'session-1',
+					name: 'Builder',
+					toolType: 'claude-code',
+					cwd: projectDir,
+					projectRoot: projectDir,
+				},
+			],
+			onCueRun: async (req) => {
+				runCalls.push({ subscriptionName: req.subscriptionName, event: req.event });
+				return {
+					runId: req.runId,
+					sessionId: req.sessionId,
+					sessionName: 'Builder',
+					subscriptionName: req.subscriptionName,
+					event: req.event,
+					status: 'completed',
+					stdout: 'ok',
+					stderr: '',
+					exitCode: 0,
+					durationMs: 10,
+					startedAt: new Date(clockMs).toISOString(),
+					endedAt: new Date(clockMs + 10).toISOString(),
+				};
+			},
+			onLog: () => {},
+			escalationGate: gate,
+		});
+
+		await engineRef.start('user-toggle');
+		try {
+			const parked = await gate.parkEscalation(buildSampleParkInput({ projectRoot: projectDir }));
+			const approved = await gate.approveEscalation({
+				escalationId: parked.escalation.escalationId,
+				correlationToken: parked.escalation.correlationToken,
+				scope: 'once',
+				actorSurface: 'desktop-ui',
+				overrideValue: 25,
+			});
+
+			expect(approved.status).toBe('approved');
+			// Wait for async onCueRun chain to settle
+			await new Promise((r) => setTimeout(r, 40));
+
+			// With max_chain_runs: 1 + granted overrideValue: 25, the self-chaining
+			// subscription advances from depth 3 through depth 9 (7 runs total)
+			// instead of being halted after 1 run.
+			expect(runCalls.length).toBeGreaterThan(1);
+			expect(runCalls[0].subscriptionName).toBe('chain-worker');
+			const firstPayload = (runCalls[0].event as { payload: Record<string, unknown> }).payload;
+			expect(firstPayload.policyReceiptId).toBe(approved.policyReceiptId);
+		} finally {
+			engineRef.stop();
+		}
+	});
+
+	it('wires active CueEscalationGate through getCueEscalationGateAdapter for IPC/WS list, approve, and abort', async () => {
+		const gate = new CueEscalationGate({
+			policyService,
+			now: () => clockMs,
+		});
+		setActiveCueEscalationGate(gate);
+
+		const adapter = getCueEscalationGateAdapter();
+		const parked1 = await gate.parkEscalation(buildSampleParkInput());
+		const parked2 = await gate.parkEscalation(buildSampleParkInput({ subscriptionName: 'sub-2' }));
+
+		const listed = await adapter.listPending();
+		expect(listed.map((e) => e.escalationId)).toEqual(
+			expect.arrayContaining([parked1.escalation.escalationId, parked2.escalation.escalationId])
+		);
+
+		const approved = await adapter.approveEscalation({
+			escalationId: parked1.escalation.escalationId,
+			correlationToken: parked1.escalation.correlationToken,
+			scope: 'once',
+			actorSurface: 'cli-ws',
+			overrideValue: 25,
+		});
+		expect(approved.status).toBe('approved');
+
+		const aborted = await adapter.abortEscalation({
+			escalationId: parked2.escalation.escalationId,
+			correlationToken: parked2.escalation.correlationToken,
+			actorSurface: 'web-desktop',
+		});
+		expect(aborted.status).toBe('aborted');
+		expect(await adapter.listPending()).toEqual([]);
+	});
+});
