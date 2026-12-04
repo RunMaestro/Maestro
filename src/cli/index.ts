@@ -95,6 +95,7 @@ import {
 	cuePipelineGet,
 	cuePipelineList,
 	cuePipelineRemove,
+	cuePipelineRename,
 	cuePipelineReplace,
 } from './commands/cue-pipeline';
 import {
@@ -103,6 +104,8 @@ import {
 	cueEngineStop,
 	cueEngineStatus,
 	cueEngineInspect,
+	cueEngineEnable,
+	cueEngineDisable,
 } from './commands/cue-engine';
 import {
 	cuePolicyAudit,
@@ -115,6 +118,17 @@ import {
 	cuePolicyWaivers,
 } from './commands/cue-policy';
 import { cueSusFactorAllow, cueSusFactorDismiss, cueSusFactorList } from './commands/cue-susfactor';
+import { cueSettingsGet, cueSettingsSet } from './commands/cue-settings';
+import { cueRunList, cueRunStop, cueRunStopAll } from './commands/cue-run';
+import {
+	cueBackupCreate,
+	cueBackupDelete,
+	cueBackupDiff,
+	cueBackupInspect,
+	cueBackupList,
+	cueBackupRestore,
+} from './commands/cue-backup';
+import { cueConfigShow, cueConfigValidate } from './commands/cue-config';
 import { addInlinePolicyOptions } from './services/cue-policy-cli';
 import { bundleExport, bundleImport, bundleInspect, bundleValidate } from './commands/bundle';
 import { hostEndpoint, hostStart, hostStatus, hostStop } from './commands/host';
@@ -2055,6 +2069,16 @@ cuePipeline
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(cuePipelineRemove);
 
+cuePipeline
+	.command('rename <old-name> <new-name>')
+	.description('Rename a Cue pipeline across every participating .maestro/cue.yaml and layout file')
+	.option(
+		'--data-dir <path>',
+		'Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(cuePipelineRename);
+
 // Cue engine subcommands - run Maestro Cue unattended, without the desktop
 // app, and inspect/control that runner. See `cue-engine.ts` for what the
 // standalone engine can and cannot do relative to the desktop app's own
@@ -2164,6 +2188,28 @@ cueEngine
 		'Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)'
 	)
 	.action(cueEngineInspect);
+
+cueEngine
+	.command('enable')
+	.description('Start the Cue engine inside the running Maestro desktop app')
+	.option(
+		'--data-dir <path>',
+		'Maestro data directory whose desktop app is targeted (must already exist)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(cueEngineEnable);
+
+allowWhileEncoreOff(
+	cueEngine
+		.command('disable')
+		.description('Stop the Cue engine inside the running Maestro desktop app')
+		.option(
+			'--data-dir <path>',
+			'Maestro data directory whose desktop app is targeted (must already exist)'
+		)
+		.option('--json', 'Output as JSON (for scripting)')
+		.action(cueEngineDisable)
+);
 
 // Cue boundary policy & waiver ledger management (PR-1C)
 const cuePolicy = cue
@@ -2352,6 +2398,200 @@ cueSusFactor
 	)
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(cueSusFactorDismiss);
+
+// Cue global settings management (PR-4)
+const cueSettings = cue
+	.command('settings')
+	.description('Read and update global Maestro Cue settings across participating cue.yaml files');
+
+cueSettings
+	.command('get')
+	.description('Show merged global Cue settings')
+	.option(
+		'--data-dir <path>',
+		'Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(cueSettingsGet);
+
+addInlinePolicyOptions(
+	cueSettings
+		.command('set')
+		.description('Update global Cue settings (policy-gated via CuePolicyService)')
+		.option('--timeout-minutes <n>', 'Run timeout in minutes')
+		.option('--timeout-on-fail <mode>', 'Fan-in timeout behavior: break or continue')
+		.option('--max-concurrent <n>', 'Max concurrent runs per session')
+		.option('--queue-size <n>', 'Per-session queue capacity (0 = no buffering)')
+		.option('--max-global-concurrent <n>', 'Max concurrent Cue runs across all agents')
+		.option('--max-chain-depth <n>', 'Max chain propagation hops from root trigger')
+		.option('--max-chain-runs <n>', 'Max total runs spawned per chain root')
+		.option('--max-runs-per-hour <n>', 'Sliding-window runs per hour cap per subscription')
+		.option(
+			'--circuit-breaker-failures <n>',
+			'Consecutive failures before tripping circuit breaker'
+		)
+		.option(
+			'--circuit-breaker-cooldown-minutes <n>',
+			'Cooldown in minutes after circuit breaker trips'
+		)
+		.option('--max-cost-usd-per-day <usd>', 'Rolling 24h USD spend cap across Cue runs')
+		.option('--max-tokens-per-day <n>', 'Rolling 24h token cap fallback when USD is omitted')
+		.option('--susfactor-enabled <bool>', 'Enable or disable 0DIN SusFactor scanning (true|false)')
+		.option('--susfactor-threshold <n>', 'SusFactor block threshold (0..1)')
+		.option('--susfactor-fail-mode <mode>', 'SusFactor fail mode: open, closed, or escalate')
+		.option('--susfactor-max-chars <n>', 'Max characters scored and injected for external bodies')
+		.option(
+			'--data-dir <path>',
+			'Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)'
+		)
+		.option('--json', 'Output as JSON (for scripting)')
+).action(cueSettingsSet);
+
+// Cue live run management (PR-4)
+const cueRun = cue
+	.command('run')
+	.description('List and stop active Cue runs in the running Maestro desktop engine');
+
+cueRun
+	.command('list')
+	.description('List currently active Cue runs')
+	.option(
+		'--data-dir <path>',
+		'Maestro data directory whose desktop app is targeted (must already exist)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(cueRunList);
+
+allowWhileEncoreOff(
+	cueRun
+		.command('stop <run-id>')
+		.description('Stop a specific active Cue run by ID')
+		.option(
+			'--data-dir <path>',
+			'Maestro data directory whose desktop app is targeted (must already exist)'
+		)
+		.option('--json', 'Output as JSON (for scripting)')
+		.action(cueRunStop)
+);
+
+allowWhileEncoreOff(
+	cueRun
+		.command('stop-all')
+		.description('Stop all currently active Cue runs')
+		.option(
+			'--data-dir <path>',
+			'Maestro data directory whose desktop app is targeted (must already exist)'
+		)
+		.option('--json', 'Output as JSON (for scripting)')
+		.action(cueRunStopAll)
+);
+
+// Cue backup snapshot management (PR-4, Electron-free cue-backup-manager)
+const cueBackup = cue
+	.command('backup')
+	.description('Create, list, inspect, diff, restore, and delete Cue configuration backups');
+
+allowWhileEncoreOff(
+	cueBackup
+		.command('create')
+		.description('Create a new zip backup of every workspace .maestro/cue.yaml and prompts')
+		.option(
+			'--data-dir <path>',
+			'Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)'
+		)
+		.option('--json', 'Output as JSON (for scripting)')
+		.action(cueBackupCreate)
+);
+
+allowWhileEncoreOff(
+	cueBackup
+		.command('list')
+		.description('List Cue backups in the data directory, newest first')
+		.option(
+			'--data-dir <path>',
+			'Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)'
+		)
+		.option('--json', 'Output as JSON (for scripting)')
+		.action(cueBackupList)
+);
+
+allowWhileEncoreOff(
+	cueBackup
+		.command('inspect <id>')
+		.description('Inspect a backup manifest (accepts filename, unique prefix, or path)')
+		.option(
+			'--data-dir <path>',
+			'Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)'
+		)
+		.option('--json', 'Output as JSON (for scripting)')
+		.action(cueBackupInspect)
+);
+
+allowWhileEncoreOff(
+	cueBackup
+		.command('diff <id>')
+		.description('Compare every file in a backup against its live counterpart on disk')
+		.option(
+			'--data-dir <path>',
+			'Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)'
+		)
+		.option('--json', 'Output as JSON (for scripting)')
+		.action(cueBackupDiff)
+);
+
+allowWhileEncoreOff(
+	cueBackup
+		.command('restore <id>')
+		.description('Restore a single file (--file <rel>) or all files (--all) from a backup')
+		.option('--file <rel>', 'Relative path inside .maestro/ to restore (e.g. cue.yaml)')
+		.option('--workspace <id>', 'Workspace ID when --file appears in multiple workspaces')
+		.option('--all', 'Restore every file in the backup (default when --file is omitted)')
+		.option(
+			'--data-dir <path>',
+			'Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)'
+		)
+		.option('--json', 'Output as JSON (for scripting)')
+		.action(cueBackupRestore)
+);
+
+allowWhileEncoreOff(
+	cueBackup
+		.command('delete <id>')
+		.description('Delete a backup zip from the cue-backups directory')
+		.option(
+			'--data-dir <path>',
+			'Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)'
+		)
+		.option('--json', 'Output as JSON (for scripting)')
+		.action(cueBackupDelete)
+);
+
+// Cue YAML config inspection and validation (PR-4)
+const cueConfig = cue
+	.command('config')
+	.description('Show and validate .maestro/cue.yaml files against schema and boundary policies');
+
+cueConfig
+	.command('show [agent-or-path]')
+	.description('Print the raw .maestro/cue.yaml for an agent or project directory')
+	.option('-a, --agent <id-or-name>', 'Agent ID or name whose cue.yaml to display')
+	.option(
+		'--data-dir <path>',
+		'Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(cueConfigShow);
+
+cueConfig
+	.command('validate [path-or-agent]')
+	.description('Validate a .maestro/cue.yaml file against Cue schema and boundary policies')
+	.option('-a, --agent <id-or-name>', 'Agent ID or name whose cue.yaml to validate')
+	.option(
+		'--data-dir <path>',
+		'Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(cueConfigValidate);
 
 // Bundle commands - pack a Cue pipeline or one agent into a portable zip, and
 // import one. With the app running (and no --data-dir), export and import go

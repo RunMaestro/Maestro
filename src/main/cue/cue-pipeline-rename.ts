@@ -88,7 +88,8 @@ export function validatePipelineName(name: string): { ok: true } | { ok: false; 
 export async function renamePipelineOnDisk(
 	projectRoots: string[],
 	oldName: string,
-	newName: string
+	newName: string,
+	options?: { dataDir?: string }
 ): Promise<RenamePipelineResult> {
 	const warnings: string[] = [];
 	const filesWritten: string[] = [];
@@ -196,7 +197,7 @@ export async function renamePipelineOnDisk(
 		};
 	}
 
-	const layoutWarning = renamePipelineInLayout(oldName, trimmedNew);
+	const layoutWarning = renamePipelineInLayout(oldName, trimmedNew, options?.dataDir);
 	if (layoutWarning) warnings.push(layoutWarning);
 
 	return { renamed: true, subscriptionsUpdated, filesWritten, warnings };
@@ -234,20 +235,23 @@ export function renamePipelineCommentHeader(
  * already succeeded at this point, and losing node positions is a far smaller
  * problem than reporting the whole rename as failed when it did happen.
  */
-function renamePipelineInLayout(oldName: string, newName: string): string | null {
+function renamePipelineInLayout(oldName: string, newName: string, dataDir?: string): string | null {
 	try {
-		const layout = loadPipelineLayout();
+		const layout = loadPipelineLayout(dataDir);
 		if (!layout) return null;
 		const entry = layout.pipelines.find(
 			(p) => p.name === oldName || p.id === `pipeline-${oldName}`
 		);
 		if (!entry) return null;
-		savePipelineLayout({
-			...layout,
-			pipelines: layout.pipelines.map((p) =>
-				p === entry ? { ...p, id: `pipeline-${newName}`, name: newName } : p
-			),
-		});
+		savePipelineLayout(
+			{
+				...layout,
+				pipelines: layout.pipelines.map((p) =>
+					p === entry ? { ...p, id: `pipeline-${newName}`, name: newName } : p
+				),
+			},
+			dataDir
+		);
 		return null;
 	} catch (err) {
 		return `pipeline renamed, but saved node positions could not be moved: ${errText(err)}`;

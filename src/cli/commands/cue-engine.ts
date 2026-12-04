@@ -64,6 +64,8 @@ import {
 	enforceConfigPolicyWithInlineFlags,
 	type InlineCuePolicyOptions,
 } from '../services/cue-policy-cli';
+import { withMaestroClient } from '../services/maestro-client';
+import { exitIfMaestroNotRunning, failCommand } from '../services/session-command';
 
 export interface CueEngineStartOptions extends InlineCuePolicyOptions {
 	json?: boolean;
@@ -772,4 +774,57 @@ export async function cueEngineInspect(options: CueEngineInspectOptions = {}): P
 			console.log(`      ! ${warning}`);
 		}
 	}
+}
+
+export interface CueEngineToggleOptions {
+	dataDir?: string;
+	json?: boolean;
+}
+
+async function toggleDesktopCueEngine(
+	enable: boolean,
+	options: CueEngineToggleOptions
+): Promise<void> {
+	if (options.dataDir !== undefined) {
+		applyDataDirOption(options.dataDir);
+		requireDataDirOrExit({ json: options.json });
+	}
+	const action = enable ? 'cue_engine_enable' : 'cue_engine_disable';
+	let data: { enabled: boolean };
+	try {
+		const response = await withMaestroClient((client) =>
+			client.sendCommand<{
+				type: string;
+				ok: boolean;
+				data?: { enabled: boolean };
+				error?: string;
+			}>({ type: action }, `${action}_result`, 15_000)
+		);
+		if (!response.ok) {
+			failCommand(
+				response.error || `Failed to ${enable ? 'enable' : 'disable'} the Cue engine`,
+				options.json
+			);
+		}
+		data = response.data ?? { enabled: enable };
+	} catch (error) {
+		exitIfMaestroNotRunning(error, { json: options.json });
+		failCommand(error instanceof Error ? error.message : String(error), options.json);
+	}
+
+	if (options.json) {
+		console.log(JSON.stringify({ ok: true, enabled: data.enabled }, null, 2));
+		return;
+	}
+	console.log(`Cue engine ${data.enabled ? 'enabled' : 'disabled'}.`);
+}
+
+/** `maestro-cli cue engine enable [--json]` - desktop-connected Cue engine start toggle. */
+export async function cueEngineEnable(options: CueEngineToggleOptions): Promise<void> {
+	return toggleDesktopCueEngine(true, options);
+}
+
+/** `maestro-cli cue engine disable [--json]` - desktop-connected Cue engine stop toggle. */
+export async function cueEngineDisable(options: CueEngineToggleOptions): Promise<void> {
+	return toggleDesktopCueEngine(false, options);
 }

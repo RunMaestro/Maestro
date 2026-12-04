@@ -509,6 +509,12 @@ export interface MessageHandlerCallbacks {
 		payload: Record<string, unknown>,
 		actor: { cli: boolean; clientId?: string }
 	) => Promise<unknown>;
+	/** Unified Cue CLI parity WS dispatcher for settings, engine toggle, runs, backups, rename, config. */
+	cueParityAction?: (
+		action: string,
+		payload: Record<string, unknown>,
+		actor: { cli: boolean; clientId?: string }
+	) => Promise<unknown>;
 	getAchievements: () => Promise<AchievementData[]>;
 	generateDirectorNotesSynopsis: (
 		lookbackDays: number,

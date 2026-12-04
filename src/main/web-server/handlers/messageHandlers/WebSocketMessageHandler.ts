@@ -225,6 +225,7 @@ import {
 	handleCueBundleExport,
 	handleCueBundleImport,
 	handleCuePolicyMessage,
+	handleCueParityMessage,
 } from './cue';
 import {
 	handleEnqueueCommand,
@@ -938,6 +939,25 @@ export class WebSocketMessageHandler {
 			case 'cue_susfactor_allow':
 			case 'cue_susfactor_dismiss':
 				handleCuePolicyMessage(this.ctx, client, message);
+				break;
+
+			case 'cue_settings_get':
+			case 'cue_settings_set':
+			case 'cue_engine_enable':
+			case 'cue_engine_disable':
+			case 'cue_run_list':
+			case 'cue_run_stop':
+			case 'cue_run_stop_all':
+			case 'cue_backup_create':
+			case 'cue_backup_list':
+			case 'cue_backup_inspect':
+			case 'cue_backup_diff':
+			case 'cue_backup_restore':
+			case 'cue_backup_delete':
+			case 'cue_pipeline_rename':
+			case 'cue_config_validate':
+			case 'cue_config_show':
+				handleCueParityMessage(this.ctx, client, message);
 				break;
 
 			case 'get_achievements':

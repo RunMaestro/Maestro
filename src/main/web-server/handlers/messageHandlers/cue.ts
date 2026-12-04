@@ -479,3 +479,65 @@ export function handleCuePolicyMessage(
 			});
 		});
 }
+
+/**
+ * Handle Cue CLI parity WebSocket actions (`cue_settings_*`, `cue_engine_*`,
+ * `cue_run_*`, `cue_backup_*`, `cue_pipeline_rename`, `cue_config_*`).
+ * Delegates 1:1 to main-process Cue services shared with Electron IPC handlers.
+ */
+export function handleCueParityMessage(
+	ctx: MessageHandlerContext,
+	client: WebClient,
+	message: WebClientMessage
+): void {
+	const action = message.type;
+	const resultType = `${action}_result`;
+
+	const handler = ctx.callbacks.cueParityAction;
+	if (!handler) {
+		ctx.send(client, {
+			type: resultType,
+			ok: false,
+			error: 'Cue parity service is not available',
+			requestId: message.requestId,
+			timestamp: Date.now(),
+		});
+		return;
+	}
+
+	handler(action, message as Record<string, unknown>, {
+		cli: client.cli === true,
+		clientId: client.id,
+	})
+		.then((data) => {
+			ctx.send(client, {
+				type: resultType,
+				ok: true,
+				data,
+				requestId: message.requestId,
+				timestamp: Date.now(),
+			});
+		})
+		.catch((error: unknown) => {
+			const err = error instanceof Error ? error : new Error(String(error));
+			const code =
+				typeof (error as { code?: unknown })?.code === 'string'
+					? (error as { code: string }).code
+					: undefined;
+			const details =
+				(error as { details?: unknown })?.details &&
+				typeof (error as { details?: unknown }).details === 'object'
+					? (error as { details: Record<string, unknown> }).details
+					: undefined;
+			logger.error(`Cue parity action ${action} failed: ${err.message}`, 'WebSocket');
+			ctx.send(client, {
+				type: resultType,
+				ok: false,
+				...(code ? { code } : {}),
+				...(details ? { details } : {}),
+				error: err.message,
+				requestId: message.requestId,
+				timestamp: Date.now(),
+			});
+		});
+}

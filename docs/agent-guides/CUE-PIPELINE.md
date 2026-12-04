@@ -14,17 +14,23 @@ Cue is an event-driven automation system that triggers AI agent prompts in respo
 
 ### Supported Trigger Types
 
-| Event Type            | Description                                               | Source Module                                  |
-| --------------------- | --------------------------------------------------------- | ---------------------------------------------- |
-| `app.startup`         | Fires once per process lifecycle on Electron launch       | `cue-session-runtime-service` (runtime loop)   |
-| `time.heartbeat`      | Periodic interval timer ("run every N minutes")           | `triggers/cue-heartbeat-trigger-source.ts`     |
-| `time.scheduled`      | Cron-like triggers (specific times/days)                  | `triggers/cue-scheduled-trigger-source.ts`     |
-| `file.changed`        | File system change via chokidar watcher                   | `triggers/cue-file-watcher-trigger-source.ts`  |
-| `agent.completed`     | Fires when another agent finishes                         | `cue-engine` (reactive)                        |
-| `github.pull_request` | New PRs detected via `gh` CLI polling                     | `triggers/cue-github-poller-trigger-source.ts` |
-| `github.issue`        | New issues detected via `gh` CLI polling                  | `triggers/cue-github-poller-trigger-source.ts` |
-| `github.label`        | A label added to a PR or issue (repo issue-event feed)    | `triggers/cue-github-poller-trigger-source.ts` |
-| `task.pending`        | Unchecked markdown tasks (`- [ ]`) found in watched files | `triggers/cue-task-scanner-trigger-source.ts`  |
+All 13 trigger types defined in `CUE_EVENT_TYPES` (`src/shared/cue/contracts.ts`):
+
+| Event Type            | Description                                                   | Source Module                                  |
+| --------------------- | ------------------------------------------------------------- | ---------------------------------------------- |
+| `app.startup`         | Fires once per process lifecycle on Electron launch           | `cue-session-runtime-service` (runtime loop)   |
+| `time.heartbeat`      | Periodic interval timer ("run every N minutes")               | `triggers/cue-heartbeat-trigger-source.ts`     |
+| `time.scheduled`      | Cron-like triggers (specific times/days)                      | `triggers/cue-scheduled-trigger-source.ts`     |
+| `time.once`           | One-shot wall-clock trigger (`fire_at`, self-destructs after) | `triggers/cue-once-trigger-source.ts`          |
+| `file.changed`        | File system change via chokidar watcher                       | `triggers/cue-file-watcher-trigger-source.ts`  |
+| `agent.completed`     | Fires when another agent finishes                             | `cue-completion-service.ts` (reactive)         |
+| `github.pull_request` | New PRs detected via `gh` CLI polling / optional webhook      | `triggers/cue-github-poller-trigger-source.ts` |
+| `github.issue`        | New issues detected via `gh` CLI polling / optional webhook   | `triggers/cue-github-poller-trigger-source.ts` |
+| `github.label`        | A label added to a PR or issue (repo issue-event feed)        | `triggers/cue-github-poller-trigger-source.ts` |
+| `task.pending`        | Unchecked markdown tasks (`- [ ]`) found in watched files     | `triggers/cue-task-scanner-trigger-source.ts`  |
+| `cli.trigger`         | Manually fired via `maestro-cli cue trigger`                  | `cue-engine.ts` (`triggerSubscription`)        |
+| `webhook.received`    | Inbound authenticated HTTP delivery on local webhook listener | `triggers/cue-webhook-trigger-source.ts`       |
+| `plugin.event`        | Durable plugin event emitted through the plugin runtime       | `triggers/cue-plugin-trigger-source.ts`        |
 
 ### Execution Patterns
 
@@ -43,7 +49,7 @@ Thin re-export shim. Most type definitions have moved to `src/shared/cue/` (cano
 
 Canonical types now live in `src/shared/cue/contracts.ts` (re-exported via `src/shared/cue/index.ts`):
 
-- `CueEventType` - Union of all 8 trigger types (including `app.startup`)
+- `CueEventType` - Union of all 13 trigger types (including `app.startup`, `time.once`, `cli.trigger`, `webhook.received`, and `plugin.event`)
 - `CueSubscription` - A trigger-prompt pairing with optional filter, fan-out, schedule, watch pattern, etc.
 - `CueSettings` - Global config: `timeout_minutes` (default 30), `timeout_on_fail` ("break"/"continue"), `max_concurrent` (default 1), `queue_size` (default 512, max 10000)
 - `CueConfig` - Top-level parsed YAML: `{ subscriptions, settings }`
@@ -135,10 +141,13 @@ The `cue-subscription-setup.ts` module was deleted on rc. Each event source is n
 | `cue-guarded-emit.ts`                 | Filter, SusFactor and emit with an outcome; `settle()` for drains   |
 | `cue-heartbeat-trigger-source.ts`     | `time.heartbeat` interval timer                                     |
 | `cue-scheduled-trigger-source.ts`     | `time.scheduled` cron-like firing                                   |
+| `cue-once-trigger-source.ts`          | `time.once` one-shot wall-clock firing                              |
 | `cue-schedule-utils.ts`               | Next-occurrence calculation (replaces `calculateNextScheduledTime`) |
 | `cue-file-watcher-trigger-source.ts`  | `file.changed` chokidar wrapper                                     |
 | `cue-github-poller-trigger-source.ts` | `github.pull_request` / `github.issue` / `github.label` poller      |
 | `cue-task-scanner-trigger-source.ts`  | `task.pending` markdown scanner                                     |
+| `cue-webhook-trigger-source.ts`       | `webhook.received` inbound HTTP listener adapter                    |
+| `cue-plugin-trigger-source.ts`        | `plugin.event` durable plugin event trigger source                  |
 
 ### cue-run-manager.ts (~452 lines)
 
@@ -202,7 +211,7 @@ Heartbeat writer and sleep/wake detection.
 
 - Writes timestamp to SQLite every 30 seconds
 - On engine start, checks gap since last heartbeat; if > 2 minutes, triggers reconciler
-- 7-day event prune age
+- Event history retention is governed by `cueHistoryRetentionDays` (14-day default; options 7/14/30/60/90/365 in `src/shared/cue/retention.ts`)
 
 ### cue-reconciler.ts (~67 lines)
 
@@ -254,43 +263,128 @@ The engine orchestration logic was split into focused services on rc:
 | `cue-session-state.ts`           | Immutable session state model                                        |
 | `pipeline-layout-store.ts`       | Persistence for the visual pipeline editor layout (nodes + viewport) |
 
-### cue-db.ts (~320 lines)
+### cue-db.ts
 
 SQLite persistence using `better-sqlite3` with WAL mode.
 
 **Tables:**
 
-- `cue_events` - Event journal (id, type, trigger_name, session_id, subscription_name, status, created_at, completed_at, payload). Indexed on `created_at` and `session_id`.
-- `cue_heartbeat` - Single-row table (id=1, last_seen) for sleep detection.
-- `cue_github_seen` - Tracks seen GitHub items per subscription (subscription_id, item_key, seen_at). Indexed on `seen_at`.
+- `cue_events` - Event journal (`id`, `type`, `trigger_name`, `session_id`, `subscription_name`, `status`, `created_at`, `completed_at`, `payload`, plus additive `policy_receipt_id` and `policy_id`). Statuses include `paused_policy` and `blocked_policy`. Retention defaults to 14 days (`cueHistoryRetentionDays`).
+- `cue_event_queue` - Persisted execution queue (guarded physical table via `cuePhysicalTable`).
+- `cue_heartbeat` - Single-row table (`id=1`, `last_seen`) for sleep detection.
+- `cue_github_seen` - Tracks seen GitHub items per subscription (`subscription_id`, `item_key`, `seen_at`). 30-day retention.
+- `cue_telemetry_outbox` - Pending Cue telemetry outbox events.
+- `cue_susfactor_blocks` - Quarantined 0DIN SusFactor prompt-injection blocks keyed by `(subscription_id, content_hash)` with `policy_receipt_id`, `allowed`, and `dismissed` tracking.
+- `cue_fan_in_state` - Durable partial fan-in progress (standalone engine).
+- `cue_webhook_deliveries` - Per-subscriber webhook delivery deduplication (24-hour retention).
+- `cue_webhook_pending_scores` - Durable async webhook SusFactor scoring queue written before `202 Accepted` when scoring exceeds 4s.
+- `cue_policy_waivers` - Query mirror of active policy waivers (guarded view over `cuePhysicalTable(db, 'cue_policy_waivers')`; authoritative records live in `policy-receipts.sqlite`).
+- `cue_pending_escalations` - Non-blocking parked CP5 runtime escalations (`pending` -> `approving` -> `approved` | `aborted` | `expired`) with single-use `correlation_token` and 15m TTL.
+
+### 4-Tier Cue Boundary Policy & `CueEscalationGate` (`src/main/cue/policy/`)
+
+All entry surfaces (Desktop IPC, `maestro-cli`, WebSocket bridge, standalone engine) evaluate Cue boundaries through the Electron-free `CuePolicyService` (`src/main/cue/policy/cue-policy-service.ts`) backed by the pure frozen registry (`src/shared/cue/policy-registry.ts`, `src/shared/cue/policy-contracts.ts`):
+
+- **Tier 0 (Hard Floors, unwaivable):** Path containment (`realpath` + symlink refusal + bounded zip limits), secret redaction, webhook auth/timeouts/rate limits, receipt integrity (`policy-receipts.sqlite` + `cuePhysicalTable` + shared `withCueYamlLock`), IPC/managed fence, split env loader blocklist, subscription name identity (no `:`), bounded live ring buffers, and shell argument safety (`env-only` default; `posix-quoted` banned on Windows `cmd.exe`).
+- **Tier 1 (Guardrails):** Configurable bounds for heartbeat/poll intervals, per-session & global concurrency, queue size, chain depth/runs, timeouts, payload/debounce limits. Waivable with optional reason (including from remote web-desktop).
+- **Tier 2 (Risky Actions):** Shell commands on external triggers, outbound webhook SSRF targets (DNS IP pinned), non-loopback webhook bind, unverified bundle imports (safe defaults: `refuseShellCommands: true`, `useLocal: false`, all triggers paused), SusFactor allow/dismiss, high fan-out, cost/rate cap overrides, external Auto Run docs, broad file-watcher globs. Desktop + local CLI only.
+- **Tier 3 (Critical Actions):** Unattended `permission_mode: 'full'` on external triggers, destructive actions, raw env passthrough, combined rate-limit disable. Requires typed confirmation phrase (`expectedConfirmPhrase`) + mandatory reason (`>= 8` chars); Desktop + local CLI only.
+- **Host Presets & Enterprise Ceilings:** `strict` | `balanced` (default) | `power-user` | `custom`, monotonically bounded by `src/main/enterprise/cue-policy.ts` (`policyRevision` invalidates older waivers).
+- **Tamper-Evident Policy Ledger:** Dedicated `CuePolicyReceiptLedger` (`src/main/cue/policy/cue-policy-receipt-ledger.ts` + `cue-policy-receipt-worker.ts` + `cue-policy-receipt-store.ts`) backed by `<dataDir>/policy-receipts/policy-receipts.sqlite` with immutable `anchor.meta.json` anti-downgrade sentinel.
+- **CP5 `CueEscalationGate` (`src/main/cue/policy/cue-escalation-gate.ts`):** Parks runtime Tier 1/2/3 boundary hits in `cue_pending_escalations` without holding HTTP sockets, concurrency slots, `activeRootKeys`, or drain barriers. Approval runs a crash-safe 2-phase commit (`pending -> approving` CAS with deterministic `waiverId` -> idempotent `policy-receipts.sqlite` write -> atomic `cue.db` tx mirroring waiver, marking `approved`, and inserting into `cue_event_queue`), with startup `reconcileInFlight()` recovery and immediate fail-closed behavior on standalone headless hosts.
+- **Runtime Runaway Guards (`src/main/cue/policy/cue-runtime-guards.ts`):** Enforces global concurrency semaphore, per-`chainRootId` `max_chain_runs`, sliding-window `max_runs_per_hour`, consecutive-failure circuit breaker, rolling 24h USD spend + `max_tokens_per_day` fallback, and file-watcher self-edit cooldown.
 
 ---
 
 ## IPC Handlers
 
-Registered in `src/main/ipc/handlers/cue.ts` via `registerCueHandlers()`.
+### Core Cue (`src/main/ipc/handlers/cue.ts`, `registerCueHandlers()`)
 
-| Channel                   | Description                                        |
-| ------------------------- | -------------------------------------------------- |
-| `cue:getSettings`         | Get merged Cue settings                            |
-| `cue:getStatus`           | Get status of all Cue-enabled sessions             |
-| `cue:getActiveRuns`       | Get currently running executions                   |
-| `cue:getActivityLog`      | Get recent completed/failed runs                   |
-| `cue:enable`              | Start the engine                                   |
-| `cue:disable`             | Stop the engine                                    |
-| `cue:stopRun`             | Stop a specific running execution                  |
-| `cue:stopAll`             | Stop all running executions                        |
-| `cue:triggerSubscription` | Manual "Run Now" by name                           |
-| `cue:getQueueStatus`      | Get queue depth per session                        |
-| `cue:refreshSession`      | Re-read YAML for a session                         |
-| `cue:removeSession`       | Remove a session from tracking                     |
-| `cue:getGraphData`        | Get sessions+subscriptions for graph visualization |
-| `cue:readYaml`            | Read raw YAML content                              |
-| `cue:writeYaml`           | Write YAML + optional prompt files to `.maestro/`  |
-| `cue:deleteYaml`          | Delete cue config file                             |
-| `cue:validateYaml`        | Validate YAML as Cue config                        |
-| `cue:savePipelineLayout`  | Save visual pipeline editor layout                 |
-| `cue:loadPipelineLayout`  | Load saved pipeline layout                         |
+| Channel                   | Description                                            |
+| ------------------------- | ------------------------------------------------------ |
+| `cue:getSettings`         | Get merged global Cue settings                         |
+| `cue:saveSettings`        | Validate and persist global Cue settings across roots  |
+| `cue:getStatus`           | Get status of all Cue-enabled sessions                 |
+| `cue:getActiveRuns`       | Get currently running executions                       |
+| `cue:getRunLiveOutput`    | Get bounded live stdout/stderr tail for an active run  |
+| `cue:getActivityLog`      | Get recent completed/failed/policy runs                |
+| `cue:getEventCount`       | Get lifetime Cue event count                           |
+| `cue:enable`              | Start the Cue engine                                   |
+| `cue:disable`             | Stop the Cue engine                                    |
+| `cue:setActive`           | Visibility-aware pause/resume for background scanners  |
+| `cue:stopRun`             | Stop a specific running execution                      |
+| `cue:stopAll`             | Stop all running executions                            |
+| `cue:triggerSubscription` | Manual "Run Now" by name                               |
+| `cue:getQueueStatus`      | Get queue depth per session                            |
+| `cue:getMetrics`          | Get engine metrics snapshot                            |
+| `cue:getFanInHealth`      | Get stalled fan-in tracker diagnostics                 |
+| `cue:refreshSession`      | Re-read YAML for a session                             |
+| `cue:removeSession`       | Remove a session from tracking                         |
+| `cue:getGraphData`        | Get sessions+subscriptions for graph visualization     |
+| `cue:listScheduledTasks`  | List all clock-driven scheduled tasks                  |
+| `cue:createScheduledTask` | Create a scheduled task (`time.once`/`scheduled`/etc.) |
+| `cue:updateScheduledTask` | Update a scheduled task in place                       |
+| `cue:cancelScheduledTask` | Cancel/remove a scheduled task                         |
+| `cue:readYaml`            | Read raw YAML content                                  |
+| `cue:writeYaml`           | Validate and atomically write YAML + prompt files      |
+| `cue:deleteYaml`          | Delete cue config file and prune orphaned prompts      |
+| `cue:renamePipeline`      | Rename a pipeline across all participating YAML files  |
+| `cue:validateYaml`        | Validate YAML as Cue config                            |
+| `cue:savePipelineLayout`  | Save visual pipeline editor layout                     |
+| `cue:loadPipelineLayout`  | Load saved pipeline layout                             |
+
+### Policy & SusFactor (`src/main/ipc/handlers/cue-policy.ts`, `registerCuePolicyHandlers()`)
+
+Desktop/CLI-only mutating channels are marked desktop-only and guard synchronously via `callingLocalEffectActor()` before their first `await`.
+
+| Channel                        | Remote Web-Desktop | Description                                           |
+| ------------------------------ | ------------------ | ----------------------------------------------------- |
+| `cuePolicy:listRules`          | Allowed            | List composed policy rules + enterprise ceiling       |
+| `cuePolicy:evaluateConfig`     | Allowed            | Dry-run CP1 evaluation of YAML / `CueSettings`        |
+| `cuePolicy:listWaivers`        | Allowed            | List active (or all) policy waivers                   |
+| `cuePolicy:listAudit`          | Allowed            | Query hash-chained policy audit events                |
+| `cuePolicy:queryAudit`         | Allowed            | Alias of `cuePolicy:listAudit`                        |
+| `cuePolicy:getPreset`          | Allowed            | Get active preset + enterprise ceiling clamp info     |
+| `cuePolicy:grantTier1Waiver`   | Allowed            | Grant Tier 1 guardrail waiver only (rejects Tier 2/3) |
+| `cuePolicy:revokeWaiver`       | Allowed            | Revoke one waiver by ID                               |
+| `cuePolicy:listEscalations`    | Allowed            | List live (`expires_at > now`) parked escalations     |
+| `cuePolicy:abortEscalation`    | Allowed            | Abort a parked escalation via `correlationToken`      |
+| `cuePolicy:grantWaiver`        | Desktop/CLI only   | Grant Tier 1/2/3 scoped waiver                        |
+| `cuePolicy:batchGrantWaivers`  | Desktop/CLI only   | Atomically grant batched waivers for Save/Bundle      |
+| `cuePolicy:revokeAllWaivers`   | Desktop/CLI only   | Revoke all active waivers (optional project/tier)     |
+| `cuePolicy:approveEscalation`  | Desktop/CLI only   | Approve parked escalation (2-phase CAS + queue)       |
+| `cuePolicy:setPreset`          | Desktop/CLI only   | Change host boundary preset                           |
+| `cuePolicy:escalationOpened`   | Push (display)     | Main -> Renderer notification on parked escalation    |
+| `cuePolicy:escalationResolved` | Push (display)     | Main -> Renderer notification on resolved escalation  |
+| `cueSusFactor:listBlocks`      | Allowed            | List quarantined SusFactor blocks                     |
+| `cueSusFactor:allowBlock`      | Desktop/CLI only   | Allow `(subscriptionId, contentHash)` with receipt    |
+| `cueSusFactor:dismissBlock`    | Desktop/CLI only   | Dismiss quarantined SusFactor block with audit        |
+
+### Backups (`src/main/ipc/handlers/cue-backup.ts`, `registerCueBackupHandlers()`)
+
+| Channel                   | Description                                         |
+| ------------------------- | --------------------------------------------------- |
+| `cueBackup:create`        | Create a zip snapshot of all workspace Cue configs  |
+| `cueBackup:list`          | List available backup zips, newest first            |
+| `cueBackup:inspect`       | Read manifest of a backup zip                       |
+| `cueBackup:readFile`      | Read a single file from a backup zip                |
+| `cueBackup:readLive`      | Read the live disk counterpart for diffing          |
+| `cueBackup:restoreFile`   | Restore one file from a backup zip                  |
+| `cueBackup:restoreAll`    | Restore all files from a backup zip                 |
+| `cueBackup:getDiffStatus` | Compute per-file changed/unchanged/missing-live map |
+| `cueBackup:delete`        | Delete a backup zip                                 |
+
+### Bundles & Stats (`src/main/ipc/handlers/cue-bundle.ts`, `cue-stats.ts`)
+
+| Channel                                     | Description                                            |
+| ------------------------------------------- | ------------------------------------------------------ |
+| `cueBundle:export`                          | Export an agent or pipeline to a portable bundle zip   |
+| `cueBundle:chooseFile`                      | Open file dialog to choose a bundle zip                |
+| `cueBundle:inspect`                         | Inspect bundle contents, blast radius, and policy plan |
+| `cueBundle:import`                          | Import bundle with safe-by-default consent flags       |
+| `cue-stats:get-aggregation`                 | Cue tab aggregation stats for Usage Dashboard          |
+| `cue-stats:get-source-totals`               | Overview source chart Cue totals                       |
+| `cue-stats:get-historical-conductor-credit` | Historical Cue conductor credit backfill               |
 
 ---
 

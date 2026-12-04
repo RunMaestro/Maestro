@@ -8,8 +8,19 @@
 // save. Surface to the user via documentation; we don't gate here.
 
 import * as fs from 'fs';
-import { withMaestroClient, type MaestroClient } from '../services/maestro-client';
+import {
+	renamePipelineOnDisk,
+	type RenamePipelineResult,
+} from '../../main/cue/cue-pipeline-rename';
+import {
+	MaestroNotRunningError,
+	withMaestroClient,
+	type MaestroClient,
+} from '../services/maestro-client';
 import { diskFallbackPeer, exitIfMaestroNotRunning } from '../services/session-command';
+import { applyDataDirOption, requireDataDirOrExit } from '../services/data-dir-option';
+import { readSessions } from '../services/storage';
+import { resolvePolicyDataDir, shouldUseDesktopPolicyBridge } from '../services/cue-policy-cli';
 
 interface CommonOptions {
 	json?: boolean;
@@ -23,6 +34,9 @@ interface ReplaceOptions extends CommonOptions {
 }
 interface RemoveOptions extends CommonOptions {
 	force?: boolean;
+}
+export interface RenameOptions extends CommonOptions {
+	dataDir?: string;
 }
 
 interface PipelineEntry {
@@ -239,5 +253,89 @@ export async function cuePipelineRemove(name: string, options: RemoveOptions): P
 		reportError(`${result.message} (${result.code})`, options);
 	} catch (error) {
 		reportBridgeError(error, options);
+	}
+}
+
+/**
+ * `maestro-cli cue pipeline rename <old> <new> [--data-dir <path>] [--json]`
+ *
+ * Renames a pipeline across every participating `.maestro/cue.yaml` file and
+ * re-keys its saved layout entry via `renamePipelineOnDisk()` (under
+ * `withCueYamlLock`). Routes through the running desktop app when available
+ * and no `--data-dir` is given; falls back to offline `renamePipelineOnDisk`
+ * using the data directory's stored sessions when the desktop app is closed.
+ */
+export async function cuePipelineRename(
+	oldName: string,
+	newName: string,
+	options: RenameOptions
+): Promise<void> {
+	if (options.dataDir !== undefined) {
+		applyDataDirOption(options.dataDir);
+		requireDataDirOrExit({ json: options.json });
+	}
+
+	const runOffline = async (): Promise<RenamePipelineResult> => {
+		const dataDir = resolvePolicyDataDir({
+			dataDir: options.dataDir,
+			createDataDir: false,
+			json: options.json,
+		});
+		const roots = Array.from(
+			new Set(
+				readSessions()
+					.map((s) => s.projectRoot || s.cwd)
+					.filter((root): root is string => typeof root === 'string' && root.length > 0)
+			)
+		);
+		return renamePipelineOnDisk(roots, oldName, newName, { dataDir });
+	};
+
+	let result: RenamePipelineResult;
+	let via: 'app' | 'offline' = 'offline';
+	try {
+		if (shouldUseDesktopPolicyBridge({ dataDir: options.dataDir, json: options.json })) {
+			try {
+				const response = await withMaestroClient((client) =>
+					client.sendCommand<{
+						type: string;
+						ok: boolean;
+						data?: RenamePipelineResult;
+						error?: string;
+					}>(
+						{ type: 'cue_pipeline_rename', oldName, newName },
+						'cue_pipeline_rename_result',
+						15_000
+					)
+				);
+				if (!response.ok) {
+					throw new Error(response.error || 'Failed to rename pipeline');
+				}
+				result = response.data!;
+				via = 'app';
+			} catch (error) {
+				if (!(error instanceof MaestroNotRunningError)) throw error;
+				result = await runOffline();
+			}
+		} else {
+			result = await runOffline();
+		}
+	} catch (error) {
+		reportError(error instanceof Error ? error.message : String(error), options);
+	}
+
+	if (options.json) {
+		console.log(JSON.stringify({ ok: result.renamed, via, oldName, newName, ...result }, null, 2));
+		if (!result.renamed) process.exit(1);
+		return;
+	}
+	if (!result.renamed) {
+		reportError(result.reason || `Could not rename pipeline "${oldName}"`, options);
+	}
+	console.log(
+		`Renamed pipeline "${oldName}" to "${newName}" (${result.subscriptionsUpdated} subscription(s) across ${result.filesWritten.length} file(s)).`
+	);
+	for (const warning of result.warnings) {
+		console.error(`Warning: ${warning}`);
 	}
 }

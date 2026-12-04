@@ -360,6 +360,41 @@ function assertBackupPath(filePath: string, options?: CueBackupOptions): string 
 	return realTarget;
 }
 
+/**
+ * Resolve a user-supplied backup identifier (full zip path inside `cue-backups/`,
+ * exact filename, stem without `.zip`, or unique filename prefix) to a verified
+ * absolute path inside the backup directory. Enforces Tier 0 path containment.
+ */
+export function resolveCueBackupIdentifier(idOrPath: string, options?: CueBackupOptions): string {
+	const trimmed = idOrPath.trim();
+	if (!trimmed || trimmed.includes('\0')) {
+		throw new Error('Backup identifier must be a non-empty filename, prefix, or path');
+	}
+	if (path.isAbsolute(trimmed) || trimmed.includes('/') || trimmed.includes('\\')) {
+		const verified = assertBackupPath(trimmed, options);
+		if (!fs.existsSync(verified)) {
+			throw new Error(`Backup not found: ${idOrPath}`);
+		}
+		return verified;
+	}
+	if (trimmed === '.' || trimmed === '..' || trimmed.includes('..')) {
+		throw new Error('Backup path must be inside the cue-backups directory');
+	}
+	const backups = listCueBackups(options);
+	const exact = backups.find((b) => b.fileName === trimmed || b.fileName === `${trimmed}.zip`);
+	if (exact) return assertBackupPath(exact.filePath, options);
+
+	const prefixMatches = backups.filter((b) => b.fileName.startsWith(trimmed));
+	if (prefixMatches.length === 1) {
+		return assertBackupPath(prefixMatches[0].filePath, options);
+	}
+	if (prefixMatches.length > 1) {
+		const names = prefixMatches.map((b) => b.fileName).join(', ');
+		throw new Error(`Backup identifier "${idOrPath}" is ambiguous (${names})`);
+	}
+	throw new Error(`Backup "${idOrPath}" not found`);
+}
+
 /** Read the manifest of a specific backup zip. */
 export function inspectCueBackup(filePath: string, options?: CueBackupOptions): CueBackupManifest {
 	const safePath = assertBackupPath(filePath, options);

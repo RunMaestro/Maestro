@@ -1044,6 +1044,7 @@ const createWebServer = createWebServerFactory({
 	getWindowForSession: resolveWindowForSession,
 	deliverCadenza,
 	getProcessManager: () => processManager,
+	getCueEngine: () => cueEngine,
 	// Cue writes refuse while Maestro Cue is off (the IPC handlers do the same),
 	// so `maestro-cli cue trigger|enable|disable` cannot act on a disabled
 	// feature. The web handler reports the thrown message to the caller.

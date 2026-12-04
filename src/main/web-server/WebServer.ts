@@ -229,6 +229,7 @@ import type {
 	ToggleCueSubscriptionCallback,
 	TriggerCueSubscriptionCallback,
 	GetCueActivityCallback,
+	CueParityActionCallback,
 	CueActivityEntry,
 	CueSubscriptionInfo,
 	GetAchievementsCallback,
@@ -1129,6 +1130,10 @@ export class WebServer {
 		this.callbackRegistry.setTriggerCueSubscriptionCallback(callback);
 	}
 
+	setCueParityActionCallback(callback: CueParityActionCallback): void {
+		this.callbackRegistry.setCueParityActionCallback(callback);
+	}
+
 	setGetCueActivityCallback(callback: GetCueActivityCallback): void {
 		this.callbackRegistry.setGetCueActivityCallback(callback);
 	}
@@ -1781,6 +1786,8 @@ export class WebServer {
 				prompt?: string,
 				sourceAgentId?: string
 			) => this.callbackRegistry.triggerCueSubscription(subscriptionName, prompt, sourceAgentId),
+			cueParityAction: async (action, payload, actor) =>
+				this.callbackRegistry.cueParityAction(action, payload, actor),
 			// Cue pipeline-layout mutations operate directly on the
 			// main-process layout file via the mutation primitives - no
 			// renderer round-trip needed. The Pipeline Graph (when open)
