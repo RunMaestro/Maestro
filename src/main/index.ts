@@ -733,6 +733,10 @@ const createWebServer = createWebServerFactory({
 		if (!cueEngine) return false;
 		return cueEngine.triggerSubscription(subscriptionName, prompt, sourceAgentId);
 	},
+	getCueStatus: () => ({
+		enabled: cueEngine?.isEnabled() ?? false,
+		leaseBlockedReason: cueEngine?.getLeaseBlockedReason() ?? null,
+	}),
 	getCueGraphData: () => {
 		if (!cueEngine) return [];
 		return cueEngine.getGraphData();
