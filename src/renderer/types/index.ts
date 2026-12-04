@@ -1615,6 +1615,12 @@ export interface Session {
 	fileTreeTruncated?: boolean;
 	/** Entry cap that was in effect when the file tree was last loaded. */
 	fileTreeLoadedCap?: number;
+	/**
+	 * When the scan stopped solely at the `.maestro` always-visible ceiling
+	 * rather than `fileTreeLoadedCap`, holds that `.maestro` cap so the banner
+	 * reports the actual limit and Load more raises past it.
+	 */
+	fileTreeMaestroTruncatedCap?: number;
 	/** Loading progress for file tree (shown during slow SSH connections) */
 	fileTreeLoadingProgress?: {
 		directoriesScanned: number;
