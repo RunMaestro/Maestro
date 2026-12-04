@@ -237,9 +237,12 @@ export function createCueEngineLease(options: CueEngineLeaseOptions): CueEngineL
 		// single-instance lock too, so ownsDataDirectory() cannot distinguish a
 		// live dev engine from a recycled pid. Fall back to the heartbeat TTL even
 		// when we own the data directory: a live engine renews every heartbeat,
-		// and a crashed one expires within one TTL.
+		// and a crashed one expires within one TTL. A heartbeat stamped in the
+		// future past `now + leaseTtlMs` (clock skew) also counts as stale so it
+		// cannot pin a dead holder as live.
 		if (liveness === 'alive') {
-			return Date.now() - holder.heartbeatAt > leaseTtlMs ? 'stale' : 'live';
+			const age = Date.now() - holder.heartbeatAt;
+			return age > leaseTtlMs || age < -leaseTtlMs ? 'stale' : 'live';
 		}
 
 		// Inconclusive probe (liveness === 'unknown'): owning the data directory

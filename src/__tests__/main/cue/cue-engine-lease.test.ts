@@ -202,14 +202,34 @@ describe('cue-engine-lease', () => {
 			expect(readRecord(lockPath).pid).toBe(process.pid);
 		});
 
-		it('does not throw when a live holder has an out-of-range heartbeatAt', () => {
-			const other = otherProcess();
-			writeHolder({ pid: other.pid!, heartbeatAt: 8640000000000001 });
-			const result = createCueEngineLease({ lockPath }).acquire();
-			expect(result.ok).toBe(false);
-			if (!result.ok) {
-				expect(result.reason).toContain(`pid ${other.pid}`);
+		it.runIf(process.platform !== 'win32')(
+			'does not throw when a live verified holder has an out-of-range heartbeatAt',
+			() => {
+				const other = otherProcess();
+				writeHolder({
+					pid: other.pid!,
+					startToken: readProcessStartToken(other.pid!) ?? undefined,
+					heartbeatAt: 8640000000000001,
+				});
+				const result = createCueEngineLease({ lockPath }).acquire();
+				expect(result.ok).toBe(false);
+				if (!result.ok) {
+					expect(result.reason).toContain(`pid ${other.pid}`);
+				}
 			}
+		);
+
+		it('treats a tokenless holder with a future-dated heartbeatAt past leaseTtlMs as stale', () => {
+			const other = otherProcess();
+			writeHolder({
+				pid: other.pid!,
+				startToken: undefined,
+				heartbeatAt: Date.now() + 120_000,
+			});
+			expect(createCueEngineLease({ lockPath, leaseTtlMs: 60_000 }).acquire()).toEqual({
+				ok: true,
+			});
+			expect(readRecord(lockPath).pid).toBe(process.pid);
 		});
 
 		it('falls back to O_CREAT|O_EXCL when hard links are unsupported', () => {
