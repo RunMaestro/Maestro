@@ -1689,7 +1689,7 @@ app
 						: 'Cue prompt-injection check is failing',
 				message:
 					notice.kind === 'unconfigured'
-						? `SusFactor is enabled but no ODIN_API_TOKEN was found in the environment or the OS credential store (service "${ODIN_TOKEN_KEYRING_SERVICE}"). GitHub and webhook text from "${notice.subscriptionName}" is reaching agents unscored.`
+						? `SusFactor is enabled but no ODIN_API_TOKEN was found in the environment or the OS credential store (service "${ODIN_TOKEN_KEYRING_SERVICE}", account = your OS user). GitHub and webhook text from "${notice.subscriptionName}" is reaching agents unscored.`
 						: `The last ${FAIL_OPEN_STREAK_NOTICE} 0DIN SusFactor checks failed, so items from "${notice.subscriptionName}" are reaching agents unscored.${notice.detail ? ` Last error: ${notice.detail}` : ''}`,
 				sticky: true,
 				color: 'orange',

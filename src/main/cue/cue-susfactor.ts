@@ -45,7 +45,7 @@ import * as crypto from 'crypto';
 import * as os from 'os';
 import { mapWithConcurrency } from '../utils/concurrency';
 import { fetchWithTimeout } from '../utils/fetchWithTimeout';
-import { createKeyringEntry } from '../utils/keyring';
+import { createAsyncKeyringEntry } from '../utils/keyring';
 
 const ACCESS_TOKEN_URL = 'https://0din.ai/api/v1/access_tokens';
 const SUS_URL = 'https://defense.0din.ai/api/v1/sus';
@@ -185,6 +185,7 @@ export function resetSusFactorTokenCache(): void {
 	cachedJwtAt = 0;
 	keyringToken = null;
 	keyringCheckedAt = Number.NEGATIVE_INFINITY;
+	keyringRead = null;
 }
 
 /** Credential-store service the token is read from when the environment has none. */
@@ -198,21 +199,22 @@ export const ODIN_TOKEN_KEYRING_SERVICE = 'ODIN_API_TOKEN';
 const KEYRING_MISS_RECHECK_MS = 5 * 60_000;
 
 /** Null until the host opts in, so unit tests never touch the real store. */
-let keyringReader: (() => string | null) | null = null;
+let keyringReader: (() => Promise<string | null>) | null = null;
 let keyringToken: string | null = null;
 let keyringCheckedAt = Number.NEGATIVE_INFINITY;
+let keyringRead: Promise<void> | null = null;
 
-function readTokenFromKeyring(): string | null {
+async function readTokenFromKeyring(): Promise<string | null> {
 	let account: string;
 	try {
 		account = os.userInfo().username;
 	} catch {
 		return null;
 	}
-	const entry = createKeyringEntry(ODIN_TOKEN_KEYRING_SERVICE, account);
+	const entry = createAsyncKeyringEntry(ODIN_TOKEN_KEYRING_SERVICE, account);
 	if (!entry) return null;
 	try {
-		return entry.getPassword();
+		return (await entry.getPassword()) ?? null;
 	} catch {
 		// Locked keychain, no keyring daemon, or access denied: same as unset.
 		return null;
@@ -220,27 +222,59 @@ function readTokenFromKeyring(): string | null {
 }
 
 /**
+ * Read the credential store in the background. The read is async on purpose:
+ * an item created outside Maestro (`security add-generic-password` without
+ * `-T`) makes macOS ask before Maestro may read it, and a synchronous read
+ * would hold the main process until someone answers. Callers never wait on
+ * it; {@link readKeyringToken} serves whatever the last read found. Resolves
+ * when the read settles (tests await it).
+ */
+export function refreshSusFactorKeyringToken(): Promise<void> {
+	if (!keyringReader) return Promise.resolve();
+	if (keyringRead) return keyringRead;
+	const reader = keyringReader;
+	keyringCheckedAt = Date.now();
+	keyringRead = reader()
+		.catch(() => null)
+		.then((raw) => {
+			// A newer opt-in (or opt-out) replaced the reader: drop this answer.
+			if (keyringReader !== reader) return;
+			keyringToken = raw && raw.trim() !== '' ? raw.trim() : null;
+		})
+		.finally(() => {
+			keyringRead = null;
+		});
+	return keyringRead;
+}
+
+/**
  * Let the token come from the OS credential store when `ODIN_API_TOKEN` is not
- * in the environment. The desktop main process calls this once at startup.
- * `reader` is injectable for tests; pass null to turn the fallback off.
+ * in the environment. The desktop main process calls this once at startup,
+ * which starts the first read right away. `reader` is injectable for tests;
+ * pass null to turn the fallback off.
  */
 export function enableSusFactorKeyringFallback(
-	reader: (() => string | null) | null = readTokenFromKeyring
+	reader: (() => Promise<string | null>) | null = readTokenFromKeyring
 ): void {
 	keyringReader = reader;
 	keyringToken = null;
 	keyringCheckedAt = Number.NEGATIVE_INFINITY;
+	keyringRead = null;
+	if (reader && !process.env.ODIN_API_TOKEN?.trim()) void refreshSusFactorKeyringToken();
+}
+
+/** True while the first credential-store read has not answered yet. */
+function keyringReadPending(): boolean {
+	return keyringRead !== null && keyringToken === null;
 }
 
 function readKeyringToken(): string | null {
 	if (!keyringReader) return null;
 	if (keyringToken) return keyringToken;
-	const now = Date.now();
-	if (now - keyringCheckedAt < KEYRING_MISS_RECHECK_MS) return null;
-	keyringCheckedAt = now;
-	const raw = keyringReader();
-	keyringToken = raw && raw.trim() !== '' ? raw.trim() : null;
-	return keyringToken;
+	if (Date.now() - keyringCheckedAt >= KEYRING_MISS_RECHECK_MS) {
+		void refreshSusFactorKeyringToken();
+	}
+	return null;
 }
 
 function readApiToken(): string | null {
@@ -612,6 +646,9 @@ export function noteSusFactorUnconfigured(params: {
 	onLog: Logger;
 }): void {
 	if (unconfiguredNoticeRaised) return;
+	// The credential store has not answered yet (it may be waiting on a macOS
+	// access prompt). That is not "no token"; the next item asks again.
+	if (keyringReadPending()) return;
 	unconfiguredNoticeRaised = true;
 	params.onLog(
 		'warn',

@@ -27,6 +27,7 @@ import {
 	extractGitHubScorableText,
 	guardGitHubEvent,
 	enableSusFactorKeyringFallback,
+	refreshSusFactorKeyringToken,
 	FAIL_OPEN_STREAK_NOTICE,
 	noteSusFactorUnconfigured,
 	resetSusFactorStatus,
@@ -255,7 +256,8 @@ describe('guardGitHubEvent', () => {
 describe('token from the OS credential store', () => {
 	it('uses the credential store when ODIN_API_TOKEN is unset', async () => {
 		delete process.env.ODIN_API_TOKEN;
-		enableSusFactorKeyringFallback(() => 'keyring-token');
+		enableSusFactorKeyringFallback(async () => 'keyring-token');
+		await refreshSusFactorKeyringToken();
 		mockApi(() => 0.1);
 
 		await guardGitHubEvent(guardParams({ body: 'text', repo: 'o/r', number: 30 }));
@@ -265,7 +267,7 @@ describe('token from the OS credential store', () => {
 	});
 
 	it('prefers the environment over the credential store', async () => {
-		const reader = vi.fn(() => 'keyring-token');
+		const reader = vi.fn(async () => 'keyring-token');
 		enableSusFactorKeyringFallback(reader);
 		mockApi(() => 0.1);
 
@@ -278,14 +280,40 @@ describe('token from the OS credential store', () => {
 
 	it('does not re-read the store on every event after a miss', async () => {
 		delete process.env.ODIN_API_TOKEN;
-		const reader = vi.fn(() => null);
+		const reader = vi.fn(async () => null);
 		enableSusFactorKeyringFallback(reader);
+		await refreshSusFactorKeyringToken();
 
 		await guardGitHubEvent(guardParams({ body: 'a', repo: 'o/r', number: 32 }));
 		await guardGitHubEvent(guardParams({ body: 'b', repo: 'o/r', number: 33 }));
 
 		expect(reader).toHaveBeenCalledTimes(1);
 		expect(fetchWithTimeout).not.toHaveBeenCalled();
+	});
+
+	it('never waits on the store: an unanswered read emits unscored, with no unconfigured notice', async () => {
+		delete process.env.ODIN_API_TOKEN;
+		const status = vi.fn();
+		setSusFactorStatusNotifier(status);
+		let answer: (token: string | null) => void = () => {};
+		enableSusFactorKeyringFallback(
+			() =>
+				new Promise<string | null>((resolve) => {
+					answer = resolve;
+				})
+		);
+
+		const allowed = await guardGitHubEvent(guardParams({ body: 'a', repo: 'o/r', number: 35 }));
+		expect(allowed).toBe(true);
+		expect(fetchWithTimeout).not.toHaveBeenCalled();
+		expect(status).not.toHaveBeenCalled();
+
+		answer('keyring-token');
+		await refreshSusFactorKeyringToken();
+		mockApi(() => 0.1);
+		await guardGitHubEvent(guardParams({ body: 'b', repo: 'o/r', number: 36 }));
+		const exchange = fetchWithTimeout.mock.calls.find((c) => c[0] === TOKEN_URL);
+		expect(exchange?.[1]).toMatchObject({ headers: { Authorization: 'keyring-token' } });
 	});
 
 	it('is off until the host opts in', async () => {
