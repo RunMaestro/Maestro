@@ -18,6 +18,7 @@ import {
 	TARGET_OFF_HOST_CODE,
 } from '../../shared/maestro-lib/agents/lift-pointer';
 import { withMaestroClient, UnsupportedCommandError } from '../services/maestro-client';
+import { resolveDesktopAgentId } from '../services/session-command';
 import { MaestroNotRunningError, MAESTRO_NOT_RUNNING_CODE } from '../services/maestro-not-running';
 import { getSettingDefault } from '../../shared/settingsMetadata';
 import { resolveBackgroundFlag } from '../../shared/focusPlacement';
@@ -518,7 +519,7 @@ export async function runDispatch(
 
 	let agentId: string;
 	try {
-		agentId = resolveAgentId(agentIdArg);
+		agentId = await resolveDesktopAgentId(agentIdArg);
 	} catch (error) {
 		const offHost = hostedTurnTargetRefusal(agentIdArg, process.env);
 		if (offHost) return { success: false, error: offHost, code: TARGET_OFF_HOST_CODE };

@@ -17,6 +17,7 @@
 import { withMaestroClient, resolveTargetSessionId } from '../services/maestro-client';
 import { resolveBackgroundFlag } from '../../shared/focusPlacement';
 import { ExitCode, exitWith } from '../exit-codes';
+import { AGENT_CREATION_CLI_TIMEOUT_MS } from '../../shared/agentConstants';
 import { exitIfMaestroNotRunning } from '../services/session-command';
 
 interface CreateWorktreeOptions {
@@ -66,7 +67,8 @@ export async function createWorktree(options: CreateWorktreeOptions): Promise<vo
 					baseBranch: options.baseBranch?.trim() || undefined,
 					background,
 				},
-				'create_worktree_session_result'
+				'create_worktree_session_result',
+				AGENT_CREATION_CLI_TIMEOUT_MS
 			);
 
 			// Deliver the optional initial prompt on the same connection, using the

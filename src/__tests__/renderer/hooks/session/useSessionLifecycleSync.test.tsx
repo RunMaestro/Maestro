@@ -333,6 +333,22 @@ describe('useSessionLifecycleSync', () => {
 		(window as unknown as { maestro: unknown }).maestro = { sessions: {} };
 		expect(() => renderHook(() => useSessionLifecycleSync(restoreSession))).not.toThrow();
 	});
+	it("moves focus when a peer closes this client's selected tab", async () => {
+		const remaining = createMockAITab({ id: 'remaining' });
+		const baseline = createMockSession({
+			activeTabId: 'closed',
+			aiTabs: [createMockAITab({ id: 'closed' }), remaining],
+		});
+		useSessionStore.setState({ sessions: [baseline] });
+		renderHook(() => useSessionLifecycleSync(restoreSession));
+		handler!({
+			baselines: [baseline],
+			updated: [{ ...baseline, activeTabId: remaining.id, aiTabs: [remaining] }],
+		});
+		await waitFor(() => expect(useSessionStore.getState().sessions[0].aiTabs).toHaveLength(1));
+		expect(useSessionStore.getState().sessions[0].activeTabId).toBe(remaining.id);
+	});
+
 	it('converges peer queue and tab updates without stealing focus, drafts or a live turn', async () => {
 		const baseline = createMockSession({
 			id: 'shared',
@@ -344,7 +360,10 @@ describe('useSessionLifecycleSync', () => {
 			...baseline,
 			activeTabId: 'mine',
 			state: 'busy' as const,
-			aiTabs: [{ ...baseline.aiTabs[0], inputValue: 'my unsent draft' }],
+			aiTabs: [
+				{ ...baseline.aiTabs[0], inputValue: 'my unsent draft' },
+				createMockAITab({ id: 'mine' }),
+			],
 		};
 		useSessionStore.setState({ sessions: [local], activeSessionId: 'shared' });
 		renderHook(() => useSessionLifecycleSync(restoreSession));

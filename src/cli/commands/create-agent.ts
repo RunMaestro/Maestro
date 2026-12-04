@@ -13,6 +13,7 @@ import * as path from 'path';
 import { withMaestroClient } from '../services/maestro-client';
 import { formatError, formatSuccess } from '../output/formatter';
 import { AGENT_IDS } from '../../shared/agentIds';
+import { AGENT_CREATION_CLI_TIMEOUT_MS } from '../../shared/agentConstants';
 import {
 	CODEX_TRANSPORTS,
 	isCodexTransport,
@@ -109,7 +110,11 @@ export async function sendCreateSession(
 				sessionId?: string;
 				error?: string;
 			} & Partial<GroupSeededCreateReport>
-		>({ ...payload, type: 'create_session' }, 'create_session_result')
+		>(
+			{ ...payload, type: 'create_session' },
+			'create_session_result',
+			AGENT_CREATION_CLI_TIMEOUT_MS
+		)
 	);
 }
 

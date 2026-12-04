@@ -9,6 +9,7 @@ import { UnsupportedCommandError, withMaestroClient } from './maestro-client';
 import { MaestroNotRunningError } from './maestro-not-running';
 import { resolveAgentId, readActiveAgentId } from './storage';
 import type { DesktopTabEntry } from '../../shared/desktopTabs';
+import type { WindowCommandResult } from '../../shared/windowCommands';
 
 export type { DesktopTabEntry };
 import { formatError, formatSuccess } from '../output/formatter';
@@ -198,6 +199,35 @@ export function resolveAgentOrFail(agentId: string, json?: boolean): string {
 		return resolveAgentId(agentId);
 	} catch (error) {
 		return failFromError(error, json);
+	}
+}
+
+/**
+ * Resolve an agent for a verb that then drives the desktop (`dispatch`, `tab new`).
+ *
+ * The saved roster is read first, as `resolveAgentId()` always has. An agent
+ * the desktop created a moment ago (a worktree child, an agent made in the app)
+ * can be on screen before that file has it, so a miss asks the running desktop
+ * for its live roster, which saves its pending edits before it answers: the
+ * verb's next step reads the saved roster too. With no desktop to ask, or one
+ * too old to know the question, the miss stands as it was reported.
+ */
+export async function resolveDesktopAgentId(ref: string): Promise<string> {
+	try {
+		return resolveAgentId(ref);
+	} catch (notSaved) {
+		if ((notSaved as NodeJS.ErrnoException)?.code !== 'AGENT_NOT_FOUND') throw notSaved;
+		let roster: WindowCommandResult;
+		try {
+			roster = await sendSimpleCommand<WindowCommandResult>(
+				{ type: 'window_command', action: 'agent-roster' },
+				'window_command_result'
+			);
+		} catch {
+			throw notSaved;
+		}
+		if (!roster.success || !roster.agents) throw notSaved;
+		return resolveAgentId(ref, roster.agents);
 	}
 }
 

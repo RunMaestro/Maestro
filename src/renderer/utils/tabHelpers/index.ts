@@ -842,6 +842,58 @@ export function getActiveTab(session: Pick<Session, 'aiTabs' | 'activeTabId'>): 
 }
 
 /**
+ * Keep this client's selection valid after replacing or merging its tab
+ * inventory. A selection whose tab is gone is dropped, in the precedence the
+ * `*FocusFields` helpers write (terminal, file, browser, AI). When that leaves
+ * nothing in front and there is no visible AI tab to fall back to, it lands on
+ * a tab that is still there, as closing a tab does.
+ */
+export function getValidTabSelection(session: Session) {
+	const terminalMode = session.inputMode === 'terminal';
+	let activeFileTabId =
+		!terminalMode && session.filePreviewTabs?.some((tab) => tab.id === session.activeFileTabId)
+			? session.activeFileTabId
+			: null;
+	let activeBrowserTabId =
+		!terminalMode &&
+		!activeFileTabId &&
+		session.browserTabs?.some((tab) => tab.id === session.activeBrowserTabId)
+			? session.activeBrowserTabId
+			: null;
+	let activeTerminalTabId = session.terminalTabs?.some(
+		(tab) => tab.id === session.activeTerminalTabId
+	)
+		? session.activeTerminalTabId
+		: null;
+	let inputMode = terminalMode && !activeTerminalTabId ? ('ai' as const) : session.inputMode;
+
+	const aiTab = getActiveTab(session);
+	const nothingInFront =
+		inputMode !== 'terminal' &&
+		!activeFileTabId &&
+		!activeBrowserTabId &&
+		(!aiTab || isAiTabHidden(aiTab));
+	if (nothingInFront) {
+		if (session.filePreviewTabs?.[0]) {
+			activeFileTabId = session.filePreviewTabs[0].id;
+		} else if (session.browserTabs?.[0]) {
+			activeBrowserTabId = session.browserTabs[0].id;
+		} else if (session.terminalTabs?.[0]) {
+			activeTerminalTabId = session.terminalTabs[0].id;
+			inputMode = 'terminal';
+		}
+	}
+
+	return {
+		activeTabId: aiTab?.id ?? '',
+		activeFileTabId,
+		activeBrowserTabId,
+		activeTerminalTabId,
+		inputMode,
+	};
+}
+
+/**
  * Where a dequeued execution-queue item should run.
  *
  * - `'aiTab'`  - the tab it was queued against is still open (normal foreground send).

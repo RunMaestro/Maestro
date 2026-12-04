@@ -2,7 +2,7 @@
  * @file session-command-resolve.test.ts
  * @description Tests for the agent resolution helpers desktop-driving CLI
  * verbs share: `resolveAgentOrActive` and the `active` keyword of
- * `resolveTabEntry`, which is built on it.
+ * `resolveTabEntry`, which is built on it, and `resolveDesktopAgentId`.
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -16,7 +16,11 @@ vi.mock('../../../cli/services/storage', () => ({
 	readActiveAgentId: vi.fn((): string | null => 'active-agent'),
 }));
 
-import { resolveAgentOrActive, resolveTabEntry } from '../../../cli/services/session-command';
+import {
+	resolveAgentOrActive,
+	resolveDesktopAgentId,
+	resolveTabEntry,
+} from '../../../cli/services/session-command';
 import { withMaestroClient } from '../../../cli/services/maestro-client';
 import { readActiveAgentId, resolveAgentId } from '../../../cli/services/storage';
 
@@ -80,5 +84,74 @@ describe('resolveTabEntry with the active keyword', () => {
 		await expect(resolveTabEntry('active')).rejects.toThrow(
 			'No active agent recorded. Pass --agent <id> to say whose active tab you mean.'
 		);
+	});
+});
+
+describe('resolveDesktopAgentId', () => {
+	const notSaved = () =>
+		Object.assign(new Error('Agent not found: fresh'), { code: 'AGENT_NOT_FOUND' });
+	const stubRoster = (reply: unknown) => {
+		const sendCommand = vi.fn(async () => reply);
+		vi.mocked(withMaestroClient).mockImplementation(async (fn) => fn({ sendCommand } as never));
+		return sendCommand;
+	};
+
+	it('answers from the saved roster without asking the desktop', async () => {
+		await expect(resolveDesktopAgentId('agent-7')).resolves.toBe('resolved-agent-7');
+		expect(withMaestroClient).not.toHaveBeenCalled();
+	});
+
+	// A worktree child, or an agent made in the app a moment ago, can be on
+	// screen before the saved roster has it.
+	it('asks the desktop for its live roster when the saved one has no such agent', async () => {
+		vi.mocked(resolveAgentId).mockImplementationOnce(() => {
+			throw notSaved();
+		});
+		const sendCommand = stubRoster({ success: true, agents: [{ id: 'fresh-id', name: 'fresh' }] });
+
+		await expect(resolveDesktopAgentId('fresh')).resolves.toBe('resolved-fresh');
+		expect(sendCommand).toHaveBeenCalledWith(
+			{ type: 'window_command', action: 'agent-roster' },
+			'window_command_result'
+		);
+		expect(resolveAgentId).toHaveBeenLastCalledWith('fresh', [{ id: 'fresh-id', name: 'fresh' }]);
+	});
+
+	it('reports the agent as not found when the live roster has none either', async () => {
+		vi.mocked(resolveAgentId)
+			.mockImplementationOnce(() => {
+				throw notSaved();
+			})
+			.mockImplementationOnce(() => {
+				throw notSaved();
+			});
+		stubRoster({ success: true, agents: [] });
+
+		await expect(resolveDesktopAgentId('fresh')).rejects.toThrow('Agent not found: fresh');
+	});
+
+	it.each([
+		['the desktop is not running', new Error('Maestro desktop app is not running')],
+		['an older desktop does not know the question', { success: false, error: 'Invalid action' }],
+		['the reply carries no roster', { success: true }],
+	])('keeps the not-found answer when %s', async (_case, reply) => {
+		vi.mocked(resolveAgentId).mockImplementationOnce(() => {
+			throw notSaved();
+		});
+		if (reply instanceof Error) vi.mocked(withMaestroClient).mockRejectedValueOnce(reply);
+		else stubRoster(reply);
+
+		await expect(resolveDesktopAgentId('fresh')).rejects.toThrow('Agent not found: fresh');
+		expect(resolveAgentId).toHaveBeenCalledTimes(1);
+	});
+
+	// An ambiguous name, a dormant agent: not a miss the desktop could settle.
+	it('lets any other resolution error through without asking the desktop', async () => {
+		vi.mocked(resolveAgentId).mockImplementationOnce(() => {
+			throw new Error("Ambiguous agent ID 'a'");
+		});
+
+		await expect(resolveDesktopAgentId('a')).rejects.toThrow("Ambiguous agent ID 'a'");
+		expect(withMaestroClient).not.toHaveBeenCalled();
 	});
 });

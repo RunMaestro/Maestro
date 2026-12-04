@@ -163,11 +163,17 @@ export function handleCreateSession(
 				sessionId: result?.sessionId,
 				seededFromGroup: result?.seededFromGroup ?? null,
 				skipped: result?.skipped ?? [],
+				...(!result && { error: 'Maestro did not confirm that the new agent was saved.' }),
 				requestId: message.requestId,
 			});
 		})
 		.catch((error) => {
-			ctx.sendError(client, `Failed to create session: ${error.message}`);
+			ctx.send(client, {
+				type: 'create_session_result',
+				success: false,
+				error: error.message,
+				requestId: message.requestId,
+			});
 		});
 }
 

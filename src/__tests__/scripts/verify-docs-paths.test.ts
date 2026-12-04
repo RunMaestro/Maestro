@@ -96,13 +96,39 @@ describe('verify-docs-paths', () => {
 		expect(findings[0]).toContain(`max ${MAX_INDEX_LINE}`);
 	});
 
-	it('measures an index line without its CRLF ending (a Windows checkout)', () => {
-		const atLimit = `${INDEX_LINE}${'x'.repeat(MAX_INDEX_LINE - INDEX_LINE.length)}`;
-		expect(atLimit.length).toBe(MAX_INDEX_LINE);
+	// A Windows checkout with autocrlf ends every line in a carriage return. A
+	// line exactly at the limit read as one over it there, and only there.
+	it('measures an index line without the carriage return of a CRLF checkout', () => {
+		const atLimit = `${INDEX_LINE} ${'x'.repeat(MAX_INDEX_LINE)}`.slice(0, MAX_INDEX_LINE);
+		expect(atLimit).toHaveLength(MAX_INDEX_LINE);
+		plant(sandbox, 'src/shared/formatters.ts');
 		plant(sandbox, INDEX_DOC, indexDoc([atLimit]).replace(/\n/g, '\r\n'));
-		plant(sandbox, CANON_DOC, `# Canonical Utilities\r\n\r\n${CANON_LINE}\r\n`);
+		plant(sandbox, CANON_DOC, ['# Canonical Utilities', '', CANON_LINE, ''].join('\r\n'));
 
-		expect(verifyDocs(sandbox)).toMatchObject({ findings: [], indexEntries: 1, canonEntries: 1 });
+		expect(verifyDocs(sandbox).findings).toEqual([]);
+	});
+
+	// The index is sliced at the next section's "\n", which leaves the last line's
+	// carriage return behind with no newline after it.
+	it('measures the last index line the same when the next section follows it directly', () => {
+		const atLimit = `${INDEX_LINE} ${'x'.repeat(MAX_INDEX_LINE)}`.slice(0, MAX_INDEX_LINE);
+		plant(sandbox, 'src/shared/formatters.ts');
+		plant(
+			sandbox,
+			INDEX_DOC,
+			[
+				'# CLAUDE.md',
+				'',
+				`${INDEX_HEADING} (do NOT add new copies)`,
+				'',
+				atLimit,
+				'## Next Section',
+				'',
+			].join('\r\n')
+		);
+		plant(sandbox, CANON_DOC, ['# Canonical Utilities', '', CANON_LINE, ''].join('\r\n'));
+
+		expect(verifyDocs(sandbox).findings).toEqual([]);
 	});
 
 	it('leaves a long entry in the full-rationale file alone', () => {

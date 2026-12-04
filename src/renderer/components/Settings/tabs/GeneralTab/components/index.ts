@@ -18,6 +18,7 @@ export { SpellCheckSection } from './SpellCheckSection';
 export { StorageLocationSection } from './StorageLocationSection';
 export { TabBehaviorSection } from './TabBehaviorSection';
 export { ThinkingModeSection } from './ThinkingModeSection';
+export { DiscoverySection } from './DiscoverySection';
 export { UpdatesSection } from './UpdatesSection';
 export { PrimaryAgentSection } from './PrimaryAgentSection';
 export { WebInterfaceSection } from './WebInterfaceSection';

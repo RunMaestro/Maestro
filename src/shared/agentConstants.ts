@@ -9,6 +9,21 @@ import type { AgentId } from './agentIds';
 import type { AgentCapabilitiesSnapshot } from './agentCapabilities';
 
 /**
+ * How long the desktop waits for its renderer to confirm a new agent
+ * (`create_session`, `create_worktree_session`). Creating a checkout or saving
+ * a large roster can outlast an ordinary bridge request; giving up sooner
+ * reports a failure for an agent that is then created.
+ */
+export const AGENT_CREATION_REPLY_MS = 60_000;
+
+/**
+ * How long the CLI waits for that answer. Longer than the desktop's own wait,
+ * so the desktop's "creation is unconfirmed" reply, which names what to check,
+ * arrives before the CLI gives up on its own.
+ */
+export const AGENT_CREATION_CLI_TIMEOUT_MS = AGENT_CREATION_REPLY_MS + 5_000;
+
+/**
  * Default context window sizes for different agents.
  * Used as fallback when the agent doesn't report its context window size.
  * An explicit 0 keeps an unknown window from using the generic fallback.

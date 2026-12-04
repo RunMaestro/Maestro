@@ -159,6 +159,13 @@ let mockUseSettingsOverrides: Record<string, any> = {};
 vi.mock('../../../renderer/hooks/settings/useSettings', () => {
 	// Sections read settings through useSettingsValues; both return the same mock.
 	const useSettings = () => ({
+		// Discovery settings
+		didYouKnowEnabled: true,
+		didYouKnowSeenTipIds: [],
+		didYouKnowSeed: 0,
+		setDidYouKnowEnabled: vi.fn(),
+		setDidYouKnowSeenTipIds: vi.fn(),
+		setDidYouKnowSeed: vi.fn(),
 		// Theme settings
 		activeThemeId: 'dracula',
 		setActiveThemeId: mockSetActiveThemeId,

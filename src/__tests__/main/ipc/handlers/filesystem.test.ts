@@ -61,7 +61,35 @@ vi.mock('fs', () => {
 			if (event === 'close') setTimeout(cb, 0);
 		},
 	}));
-	return { existsSync, createWriteStream, default: { existsSync, createWriteStream } };
+	// The local directory-size walk reads through these (see the mock below).
+	const readdirSync = vi.fn();
+	const statSync = vi.fn();
+	return {
+		existsSync,
+		createWriteStream,
+		readdirSync,
+		statSync,
+		default: { existsSync, createWriteStream, readdirSync, statSync },
+	};
+});
+
+// `fs:directorySize` counts a local directory on a worker thread. Here the same
+// reader runs the same walk in this thread, over the mocked `fs` above, so these
+// tests still cover the handler, the reader and the counting rule together. The
+// worker hand-off itself is covered in `utils/directory-size.test.ts`.
+vi.mock('../../../../main/utils/directory-size', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('../../../../main/utils/directory-size')>();
+	const { walkDirectorySize } = await import('../../../../main/utils/directory-size-walk');
+	return {
+		...actual,
+		createDirectorySizeReader: (options: Parameters<typeof actual.createDirectorySizeReader>[0]) =>
+			actual.createDirectorySizeReader({
+				...options,
+				cacheFile: '/unused/directory-size-cache.json',
+				walk: async (dirPath, ignorePatterns, limits) =>
+					walkDirectorySize(dirPath, ignorePatterns, limits),
+			}),
+	};
 });
 
 // Mock archiver - the compress handler only needs pipe/directory/finalize.
@@ -171,7 +199,7 @@ import {
 	existsRemote,
 	compressFolderRemote,
 } from '../../../../main/utils/remote-fs';
-import { existsSync } from 'fs';
+import mockFsSync, { existsSync } from 'fs';
 import path from 'path';
 import { createHash } from 'crypto';
 import { withPlatform } from '../../../helpers/pathExpect';
@@ -2012,7 +2040,7 @@ describe('filesystem handlers', () => {
 					if (String(filePath).endsWith('.gitignore')) return 'dist\n';
 					throw new Error('ENOENT');
 				});
-				vi.mocked(mockFs.readdir).mockImplementation(async (dirPath: any) => {
+				vi.mocked(mockFsSync.readdirSync).mockImplementation(((dirPath: any) => {
 					const p = String(dirPath).replace(/\\/g, '/');
 					const entry = (name: string, kind: 'dir' | 'file' | 'link') => ({
 						name,
@@ -2036,11 +2064,13 @@ describe('filesystem handlers', () => {
 					if (p.endsWith('/.git')) return [file('HEAD')] as any;
 					if (p.endsWith('/dist')) return [file('out.js')] as any;
 					return [];
-				});
-				vi.mocked(mockFs.stat).mockImplementation(async (filePath: any) => {
+				}) as any);
+				// One device throughout: the walk does not enter a folder on another one.
+				vi.mocked(mockFsSync.statSync).mockImplementation(((filePath: any) => {
 					const p = String(filePath).replace(/\\/g, '/');
 					// The link resolves to a folder; every other path is a file.
-					if (p.endsWith('/lib')) return { isDirectory: () => true, isFile: () => false } as any;
+					if (p.endsWith('/lib'))
+						return { isDirectory: () => true, isFile: () => false, dev: 1 } as any;
 					const sizes: Record<string, number> = {
 						'util.ts': 2,
 						'index.ts': 10,
@@ -2048,8 +2078,8 @@ describe('filesystem handlers', () => {
 						'out.js': 7,
 						'app.ts': 3,
 					};
-					return { size: sizes[p.split('/').pop()!] ?? 0 } as any;
-				});
+					return { size: sizes[p.split('/').pop()!] ?? 0, dev: 1 } as any;
+				}) as any);
 			};
 			const mockRemoteTree = () => {
 				vi.mocked(getSshRemoteById).mockReturnValue({ id: 'r1', host: 'box' } as any);
@@ -2093,7 +2123,10 @@ describe('filesystem handlers', () => {
 				expect(results.hosted).toEqual(results.local);
 			});
 
-			it('stops counting a huge tree at the same cap in every mode, and says so', async () => {
+			// A remote walk lists every path over SSH, so it stops at the cap and the
+			// footer reads "N+". A local walk has nothing to send and runs off the main
+			// thread, so it counts the whole tree.
+			it('stops counting a huge remote tree at the cap and says so, and counts a local one in full', async () => {
 				const handler = registeredHandlers.get('fs:directorySize');
 				const total = DIRECTORY_SIZE_MAX_FILES + 5;
 				const names = Array.from({ length: total }, (_, i) => `f${i}.txt`);
@@ -2102,7 +2135,7 @@ describe('filesystem handlers', () => {
 					if (mode === 'local') {
 						const mockFs = (await import('fs/promises')).default;
 						vi.mocked(mockFs.readFile).mockRejectedValue(new Error('ENOENT'));
-						vi.mocked(mockFs.readdir).mockImplementation(async (dirPath: any) =>
+						vi.mocked(mockFsSync.readdirSync).mockImplementation(((dirPath: any) =>
 							String(dirPath).replace(/\\/g, '/') === '/srv/huge'
 								? (names.map((name) => ({
 										name,
@@ -2110,9 +2143,8 @@ describe('filesystem handlers', () => {
 										isFile: () => true,
 										isSymbolicLink: () => false,
 									})) as any)
-								: []
-						);
-						vi.mocked(mockFs.stat).mockResolvedValue({ size: 1 } as any);
+								: []) as any);
+						vi.mocked(mockFsSync.statSync).mockReturnValue({ size: 1, dev: 1 } as any);
 					} else {
 						vi.mocked(getSshRemoteById).mockReturnValue({ id: 'r1', host: 'box' } as any);
 						// The listing itself is capped on the remote (`head`), and says it was.
@@ -2135,13 +2167,18 @@ describe('filesystem handlers', () => {
 					);
 				}
 				expect(results.local).toEqual({
+					totalSize: total,
+					fileCount: total,
+					folderCount: 0,
+					fileCountCapped: false,
+				});
+				expect(results.ssh).toEqual({
 					totalSize: DIRECTORY_SIZE_MAX_FILES,
 					fileCount: DIRECTORY_SIZE_MAX_FILES,
 					folderCount: 0,
 					fileCountCapped: true,
 				});
-				expect(results.ssh).toEqual(results.local);
-				expect(results.hosted).toEqual(results.local);
+				expect(results.hosted).toEqual(results.ssh);
 				expect(listTreeRemote).toHaveBeenCalledWith(
 					'/srv/huge',
 					expect.objectContaining({ maxFiles: DIRECTORY_SIZE_MAX_FILES }),
@@ -2174,22 +2211,19 @@ describe('filesystem handlers', () => {
 				vi.mocked(getSshRemoteById).mockReturnValue({ id: 'r1', host: 'box' } as any);
 				vi.mocked(listTreeRemote).mockResolvedValue({ success: false, error: 'ssh: timed out' });
 				const mockFs = (await import('fs/promises')).default;
-				vi.mocked(mockFs.readdir).mockClear();
+				vi.mocked(mockFsSync.readdirSync).mockClear();
 
 				const handler = registeredHandlers.get('fs:directorySize');
 				await expect(handler!({}, '/srv/down', 'r1', [], false)).rejects.toThrow('ssh: timed out');
-				expect(mockFs.readdir).not.toHaveBeenCalled();
+				expect(mockFsSync.readdirSync).not.toHaveBeenCalled();
 			});
 		});
 
-		// A full recursive stat of the working directory is the most expensive thing
-		// the main process does, and the Files panel asks for it from several places
-		// inside one refresh cycle. Identical back-to-back requests must collapse
-		// into a single walk.
+		// A full count of the working directory is expensive, and the Files panel
+		// asks for it from several places inside one refresh cycle. Identical
+		// back-to-back requests must collapse into a single walk.
 		it('collapses identical back-to-back local requests into one walk', async () => {
-			const mockFs = (await import('fs/promises')).default;
-
-			vi.mocked(mockFs.readdir).mockImplementation(async (dirPath: any) => {
+			vi.mocked(mockFsSync.readdirSync).mockImplementation(((dirPath: any) => {
 				if (dirPath === '/dedupe') {
 					return [
 						{
@@ -2201,8 +2235,8 @@ describe('filesystem handlers', () => {
 					] as any;
 				}
 				return [];
-			});
-			vi.mocked(mockFs.stat).mockResolvedValue({ size: 7 } as any);
+			}) as any);
+			vi.mocked(mockFsSync.statSync).mockReturnValue({ size: 7, dev: 1 } as any);
 
 			const handler = registeredHandlers.get('fs:directorySize');
 			const patterns = ['node_modules'];
@@ -2216,13 +2250,11 @@ describe('filesystem handlers', () => {
 			expect(a).toEqual({ totalSize: 7, fileCount: 1, folderCount: 0, fileCountCapped: false });
 			expect(b).toEqual(a);
 			expect(c).toEqual(a);
-			expect(vi.mocked(mockFs.readdir)).toHaveBeenCalledTimes(1);
+			expect(vi.mocked(mockFsSync.readdirSync)).toHaveBeenCalledTimes(1);
 		});
 
 		it('does not reuse one directory answer for a different request', async () => {
-			const mockFs = (await import('fs/promises')).default;
-
-			vi.mocked(mockFs.readdir).mockImplementation(async (dirPath: any) => {
+			vi.mocked(mockFsSync.readdirSync).mockImplementation(((dirPath: any) => {
 				if (dirPath === '/one') {
 					return [
 						{
@@ -2250,8 +2282,8 @@ describe('filesystem handlers', () => {
 					] as any;
 				}
 				return [];
-			});
-			vi.mocked(mockFs.stat).mockResolvedValue({ size: 10 } as any);
+			}) as any);
+			vi.mocked(mockFsSync.statSync).mockReturnValue({ size: 10, dev: 1 } as any);
 
 			const handler = registeredHandlers.get('fs:directorySize');
 
@@ -2260,14 +2292,12 @@ describe('filesystem handlers', () => {
 			expect((await handler!({}, '/two', undefined, ['x'], false)).fileCount).toBe(2);
 			// Same directory, different ignore patterns.
 			expect((await handler!({}, '/two', undefined, ['y'], false)).fileCount).toBe(2);
-			expect(vi.mocked(mockFs.readdir).mock.calls.length).toBeGreaterThanOrEqual(3);
+			expect(vi.mocked(mockFsSync.readdirSync).mock.calls.length).toBeGreaterThanOrEqual(3);
 		});
 
 		it('should respect custom ignore patterns for local directories', async () => {
-			const mockFs = (await import('fs/promises')).default;
-
 			// Root has: src/ (dir), .git/ (dir), file.txt (file)
-			vi.mocked(mockFs.readdir).mockImplementation(async (dirPath: any) => {
+			vi.mocked(mockFsSync.readdirSync).mockImplementation(((dirPath: any) => {
 				const p = String(dirPath).replace(/\\/g, '/');
 				if (p === '/project') {
 					return [
@@ -2302,8 +2332,8 @@ describe('filesystem handlers', () => {
 					] as any;
 				}
 				return [];
-			});
-			vi.mocked(mockFs.stat).mockResolvedValue({ size: 100 } as any);
+			}) as any);
+			vi.mocked(mockFsSync.statSync).mockReturnValue({ size: 100, dev: 1 } as any);
 
 			const handler = registeredHandlers.get('fs:directorySize');
 
@@ -2314,7 +2344,7 @@ describe('filesystem handlers', () => {
 			expect(resultNoIgnore.fileCount).toBe(2); // file.txt + index.ts
 
 			// With .git in ignore patterns - .git is excluded
-			vi.mocked(mockFs.readdir).mockImplementation(async (dirPath: any) => {
+			vi.mocked(mockFsSync.readdirSync).mockImplementation(((dirPath: any) => {
 				const p = String(dirPath).replace(/\\/g, '/');
 				if (p === '/project') {
 					return [
@@ -2349,7 +2379,7 @@ describe('filesystem handlers', () => {
 					] as any;
 				}
 				return [];
-			});
+			}) as any);
 
 			const resultWithIgnore = await handler!(
 				{},
@@ -2373,7 +2403,7 @@ describe('filesystem handlers', () => {
 				throw new Error('ENOENT');
 			});
 
-			vi.mocked(mockFs.readdir).mockImplementation(async (dirPath: any) => {
+			vi.mocked(mockFsSync.readdirSync).mockImplementation(((dirPath: any) => {
 				const p = String(dirPath).replace(/\\/g, '/');
 				if (p === '/project') {
 					return [
@@ -2414,8 +2444,8 @@ describe('filesystem handlers', () => {
 					] as any;
 				}
 				return [];
-			});
-			vi.mocked(mockFs.stat).mockResolvedValue({ size: 50 } as any);
+			}) as any);
+			vi.mocked(mockFsSync.statSync).mockReturnValue({ size: 50, dev: 1 } as any);
 
 			const handler = registeredHandlers.get('fs:directorySize');
 			const result = await handler!(

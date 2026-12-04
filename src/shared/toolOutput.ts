@@ -132,25 +132,65 @@ function compactLogs(value: unknown): CompactedValue<unknown> {
 }
 
 /**
- * Compact one AI tab: its tool results and inputs, and its transcript tail to
- * the newest {@link MAX_PERSISTED_SESSION_LOGS} entries. The renderer trims the
- * tail before it saves, but rows written by any other path (or before the cap
- * existed) kept every entry. A document chat (`documentOrigin`) keeps its whole
+ * A stale client can persist activity after the owner has cleared it. Its
+ * metadata-only baseline lacked those rows, so the merge appends them as
+ * additions. In a non-sticky tab, activity older than the completed reply it
+ * directly trails is transient. Stop at a new message or fresh activity.
+ */
+function discardStaleTurnActivity(logs: unknown[], showThinking: unknown): unknown[] {
+	if (showThinking === 'sticky') return logs;
+
+	let replyAt: number | undefined;
+	let kept: unknown[] | undefined;
+	for (const [index, entry] of logs.entries()) {
+		const log = entry as { source?: string; timestamp?: number; turnEnded?: boolean } | null;
+		const isActivity = log?.source === 'thinking' || log?.source === 'tool';
+		if (
+			replyAt !== undefined &&
+			isActivity &&
+			typeof log?.timestamp === 'number' &&
+			log.timestamp < replyAt
+		) {
+			kept ??= logs.slice(0, index);
+			continue;
+		}
+		replyAt =
+			(log?.source === 'stdout' || log?.source === 'ai') &&
+			log.turnEnded === true &&
+			typeof log.timestamp === 'number' &&
+			Number.isFinite(log.timestamp)
+				? log.timestamp
+				: undefined;
+		kept?.push(entry);
+	}
+	return kept ?? logs;
+}
+
+/**
+ * Normalize one AI tab before saving the merged transcript or loading it
+ * back: its tool results and inputs, and its transcript tail to the newest
+ * {@link MAX_PERSISTED_SESSION_LOGS} entries. The renderer trims the tail before
+ * it saves, but rows written by any other path (or before the cap existed) kept
+ * every entry. Remove stale activity before applying the tail cap so it cannot
+ * evict the prompt or reply. A document chat (`documentOrigin`) keeps its whole
  * transcript: reopening the chat reads its history from this saved copy.
  */
 function compactTab(value: unknown): CompactedValue<unknown> {
 	if (!value || typeof value !== 'object') return { value, count: 0 };
 	const tab = value as Record<string, unknown>;
+	const logs = Array.isArray(tab.logs)
+		? discardStaleTurnActivity(tab.logs, tab.showThinking)
+		: tab.logs;
 	const overCap =
-		!tab.documentOrigin && Array.isArray(tab.logs) && tab.logs.length > MAX_PERSISTED_SESSION_LOGS;
-	const tail = overCap ? (tab.logs as unknown[]).slice(-MAX_PERSISTED_SESSION_LOGS) : tab.logs;
+		!tab.documentOrigin && Array.isArray(logs) && logs.length > MAX_PERSISTED_SESSION_LOGS;
+	const tail = overCap ? logs.slice(-MAX_PERSISTED_SESSION_LOGS) : logs;
 	const compacted = compactLogs(tail);
-	const count = compacted.count + (overCap ? 1 : 0);
+	const count = compacted.count + (tail !== tab.logs ? 1 : 0);
 	return count > 0 ? { value: { ...tab, logs: compacted.value }, count } : { value, count: 0 };
 }
 
 /**
- * Compact tool results and inputs, and trim each transcript to its stored tail,
+ * Compact tool results and inputs, and normalize each stored transcript,
  * in live, snoozed, and closed AI tabs without changing the input. `compacted`
  * counts the entries and tabs changed. The generic return keeps the caller's
  * full session shape intact.

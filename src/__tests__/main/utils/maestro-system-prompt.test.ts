@@ -202,6 +202,23 @@ describe('buildMaestroSystemPromptForSession', () => {
 		expect(remote).not.toContain('HISTORY');
 	});
 
+	// Cue runs build this prompt: an SSH agent's shell reaches a maestro-cli on the
+	// remote host, which drives another Maestro install.
+	it('appends the SSH remote section for an SSH agent (sshRemoteId too), never a local one', async () => {
+		prompts['ssh-remote-system'] = 'SSH';
+		expect(await buildMaestroSystemPromptForSession('agent-1')).not.toContain('SSH');
+
+		storedSessions = [agent({ sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' } })];
+		expect((await buildMaestroSystemPromptForSession('agent-1'))?.endsWith('\n\n---\n\nSSH')).toBe(
+			true
+		);
+
+		storedSessions = [agent({ sshRemoteId: 'r1' })];
+		expect((await buildMaestroSystemPromptForSession('agent-1'))?.endsWith('\n\n---\n\nSSH')).toBe(
+			true
+		);
+	});
+
 	it('skips a section whose prompt is missing instead of failing', async () => {
 		settings.encoreFeatures = { computerHistory: true };
 		delete prompts['computer-history-system'];

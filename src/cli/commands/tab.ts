@@ -39,6 +39,7 @@ import {
 	reportResult,
 	failCommand,
 	resolveAgentOrFail,
+	resolveDesktopAgentId,
 	resolveTabEntry,
 	resolveTabOwner,
 	listDesktopTabs,
@@ -191,7 +192,6 @@ export async function tabNew(options: TabNewOptions): Promise<void> {
 			(result) => `Opened new tab ${'tabId' in result ? result.tabId : ''}`.trim()
 		);
 	}
-	const sessionId = resolveAgentOrFail(options.agent, options.json);
 	const prompt = options.prompt?.trim();
 	// Keyed by VERB, not by message. `tab new --prompt` sends the same
 	// `new_ai_tab_with_prompt` as `dispatch --new-tab` but has always focused,
@@ -200,6 +200,7 @@ export async function tabNew(options: TabNewOptions): Promise<void> {
 	const background = resolveBackgroundFlag(options, 'tab-new');
 
 	try {
+		const sessionId = await resolveDesktopAgentId(options.agent);
 		const payload = prompt
 			? { type: 'new_ai_tab_with_prompt', sessionId, prompt, background }
 			: { type: 'new_tab', sessionId, background };

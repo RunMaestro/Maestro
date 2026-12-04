@@ -75,6 +75,7 @@ import { applySeededTokenProxy } from '../../services/groupDefaultsPublish';
 import { applyDefaultAgentTokenProxy } from '../../services/agentGateway';
 import { seedRemoteCreate } from '../../services/groupSeededCreate';
 import type { GroupDefaultsCreateFields } from '../../../shared/groupAgentDefaults';
+import { flushSessionPersistenceNow } from '../../services/sessionPersistenceFlush';
 import { readPathForOpen, revealPathInFileTree } from '../../services/fileTreeReveal';
 import { requestDocumentChatPanel } from '../../services/documentChatPanel';
 import { useTabStore } from '../../stores/tabStore';
@@ -1228,6 +1229,41 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				return;
 			}
 
+			// Confirm the child is saved before its id is handed back, as `create-agent`
+			// does: the caller's next command reads the saved roster. The helper is
+			// shared with Auto Run, which starts its run in this window and leaves the
+			// save to the debounce, so the save is made here.
+			//
+			// Every returned child is confirmed, not only one this request created: a
+			// child whose first save was refused is in the store on the retry and
+			// would otherwise pass for saved. The tracked flush goes first, then a
+			// direct save with the child as its own baseline. That baseline says this
+			// window changed nothing, so a child already stored keeps every stored
+			// field (a rename another window saved a moment ago included), and only
+			// a child with no stored record is written.
+			//
+			// The worktree and the agent exist either way, and a retry reuses them,
+			// so a save that is refused, or that throws, answers with the id to check.
+			// A throw is unexpected, so it is reported as well.
+			let saved = false;
+			try {
+				await flushSessionPersistenceNow(useSessionStore.getState().sessions);
+				const child = selectSessionById(newSessionId)(useSessionStore.getState());
+				saved = !!child && (await window.maestro.sessions.setMany([child], [], [child])) !== false;
+			} catch (saveError) {
+				captureException(saveError, {
+					extra: { event: 'maestro:createWorktreeSession', newSessionId },
+				});
+				logger.error('[Remote] Failed to save new worktree agent:', undefined, saveError);
+			}
+			if (!saved) {
+				window.maestro.process.sendRemoteCreateWorktreeSessionResponse(responseChannel, {
+					success: false,
+					error: `Worktree agent ${newSessionId} was created but is not saved yet. Check that ID before retrying.`,
+				});
+				return;
+			}
+
 			// spawnWorktreeAgentAndDispatch does not select the child on its own
 			// (unlike the desktop worktree flows, where a human clicked Create), so
 			// background placement is already the behaviour here and `--focus` is
@@ -1645,7 +1681,12 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			}
 
 			const currentDefaults = useSettingsStore.getState();
-			const newId = generateId();
+			// The host names the agent before it asks (`sessionCrudCallbacks.ts`), so a
+			// reply it never receives can still say which agent to look for.
+			const newId =
+				typeof config?.newAgentId === 'string' && config.newAgentId
+					? config.newAgentId
+					: generateId();
 
 			// Probe git repo state for the cwd so the header badge shows the branch
 			// instead of "LOCAL". Mirrors the GUI's useSessionCrud flow. For SSH
@@ -1734,7 +1775,19 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				claudeInteractive: newAgentClaudeInteractive(toolType),
 			};
 
-			setSessions((prev: Session[]) => [...prev, newSession]);
+			// Save before the agent is shown or its id handed back. A CLI caller runs
+			// `create-agent` and then `send` or `list agents` at once, and those read
+			// the saved roster (issue #1013). A save that is refused or throws answers
+			// as a failed create: an id handed back for an agent that was never saved
+			// reads as AGENT_NOT_FOUND on the very next command.
+			if ((await window.maestro.sessions.setMany([newSession], [])) === false) {
+				window.maestro.process.sendRemoteCreateSessionResponse(responseChannel, null);
+				return;
+			}
+			// The save's own lifecycle broadcast can deliver the agent first.
+			setSessions((prev: Session[]) =>
+				prev.some((session) => session.id === newId) ? prev : [...prev, newSession]
+			);
 			// Finish routing before the CLI can send the new agent its first turn.
 			if (seeded.extras.tokenProxyMode) {
 				await applySeededTokenProxy(newId, seeded.extras);
@@ -1755,17 +1808,14 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				isRemote: false,
 			});
 
-			// Persist the new agent to disk synchronously before responding. The
-			// renderer's debounced persistence path (useDebouncedPersistence) is
-			// driven by React render cycles and a 2s timer, so a CLI consumer that
-			// runs `create-agent` and then immediately `list agents` / `send` would
-			// otherwise hit the disk-backed CLI storage layer before the in-memory
-			// session has been flushed - surfacing as `AGENT_NOT_FOUND` (issue #1013).
-			// `setMany` is incremental and idempotent: the debounced flush that
-			// follows simply rewrites the same row.
+			// The agent is saved; the routing above may have changed its record since.
+			// Save that row too, so a CLI caller that sends its first turn at once
+			// reads the routed agent. `setMany` is incremental and idempotent.
 			try {
 				const currentSession = useSessionStore.getState().sessions.find((s) => s.id === newId);
-				if (currentSession) await window.maestro.sessions.setMany([currentSession], []);
+				if (currentSession && currentSession !== newSession) {
+					await window.maestro.sessions.setMany([currentSession], []);
+				}
 			} catch (persistErr) {
 				logger.error('[Remote] Failed to persist new CLI-created session:', undefined, persistErr);
 			}
@@ -1780,6 +1830,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				skipped: seeded.skipped,
 			});
 		} catch (error) {
+			captureException(error, { extra: { event: 'maestro:remoteCreateSession' } });
 			logger.error('[Remote] Failed to create session:', undefined, error);
 			window.maestro.process.sendRemoteCreateSessionResponse(responseChannel, null);
 		}

@@ -36,3 +36,20 @@ export function mergeDeferredItems<T>(
 	}
 	return limit === undefined ? merged : merged.slice(-limit);
 }
+
+/**
+ * Merge two copies of one tab's transcript, matched by log id, in time order.
+ * A phone that slept still holds rows OLDER than the host window it merges
+ * into; appending them put that stale tail after the newest turn, and a later
+ * `limit` cut dropped real rows instead.
+ */
+export function mergeDeferredLogs<T extends { id?: string; timestamp?: number }>(
+	stored: T[] | undefined,
+	incoming: T[] | undefined,
+	limit?: number
+): T[] {
+	const merged = mergeDeferredItems(stored, incoming, (log) => log.id);
+	// Stable sort: rows sharing a timestamp keep their merge order.
+	merged.sort((a, b) => (a.timestamp ?? 0) - (b.timestamp ?? 0));
+	return limit === undefined ? merged : merged.slice(-limit);
+}

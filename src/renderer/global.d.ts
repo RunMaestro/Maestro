@@ -399,6 +399,7 @@ interface MaestroAPI {
 		cancelGrooming: () => Promise<void>;
 	};
 	settings: {
+		markDidYouKnowTipSeen: (id: string) => Promise<string[]>;
 		get: (key: string) => Promise<unknown>;
 		set: (key: string, value: unknown) => Promise<boolean>;
 		getAll: () => Promise<Record<string, unknown>>;

@@ -22,6 +22,7 @@ import { logger } from './logger';
 import { resolveSshPath } from './cliDetection';
 import { describeSshUnreachable, isSshConnectionFailure } from '../../shared/sshConnection';
 import { noteSshExit } from '../ssh-reachability';
+import { ConcurrencyLimiter } from './concurrency';
 
 /**
  * File or directory entry returned from readDir operations.
@@ -160,37 +161,8 @@ const SSH_COMMAND_TIMEOUT_MS = 30000;
  */
 const MAX_CONCURRENT_SSH_PER_HOST = 4;
 
-/**
- * Per-host async semaphore. Caps in-flight SSH commands so a runaway scan on
- * one host can't exhaust the SSH transport for unrelated callers (agents,
- * terminals, git).
- */
-class HostLimiter {
-	private inFlight = 0;
-	private readonly waiters: Array<() => void> = [];
-
-	constructor(private readonly max: number) {}
-
-	async acquire(): Promise<void> {
-		if (this.inFlight < this.max) {
-			this.inFlight++;
-			return;
-		}
-		await new Promise<void>((resolve) => {
-			this.waiters.push(resolve);
-		});
-		this.inFlight++;
-	}
-
-	release(): void {
-		this.inFlight--;
-		const next = this.waiters.shift();
-		if (next) next();
-	}
-}
-
 /** Limiters keyed by stable host identifier - see {@link sshHostKey}. */
-const hostLimiters = new Map<string, HostLimiter>();
+const hostLimiters = new Map<string, ConcurrencyLimiter>();
 
 /** Stable key for per-host limiting. Different users/ports on the same host get separate limiters. */
 function sshHostKey(config: SshRemoteConfig): string {
@@ -198,11 +170,11 @@ function sshHostKey(config: SshRemoteConfig): string {
 	return `${user}@${config.host}:${config.port}`;
 }
 
-function getHostLimiter(config: SshRemoteConfig): HostLimiter {
+function getHostLimiter(config: SshRemoteConfig): ConcurrencyLimiter {
 	const key = sshHostKey(config);
 	let limiter = hostLimiters.get(key);
 	if (!limiter) {
-		limiter = new HostLimiter(MAX_CONCURRENT_SSH_PER_HOST);
+		limiter = new ConcurrencyLimiter(MAX_CONCURRENT_SSH_PER_HOST);
 		hostLimiters.set(key, limiter);
 	}
 	return limiter;

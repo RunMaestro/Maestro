@@ -49,6 +49,10 @@ import { withMaestroClient } from '../../../cli/services/maestro-client';
 import { readGroups, readHarnessTierDefaults, resolveGroupId } from '../../../cli/services/storage';
 import { formatError, formatSuccess } from '../../../cli/output/formatter';
 import { resolveSshRemoteId } from '../../../cli/services/storage';
+import {
+	AGENT_CREATION_CLI_TIMEOUT_MS,
+	AGENT_CREATION_REPLY_MS,
+} from '../../../shared/agentConstants';
 
 describe('create-agent command', () => {
 	let consoleSpy: MockInstance;
@@ -63,6 +67,30 @@ describe('create-agent command', () => {
 	});
 
 	describe('successful creation', () => {
+		// Saving a large roster can outlast an ordinary bridge request. Giving up
+		// first reports a failure for an agent that is then created, and a retry
+		// makes a second one. The CLI outwaits the desktop, so the desktop's own
+		// "unconfirmed" answer (with the agent id) is the one the caller reads.
+		it('waits longer than the desktop does for the new agent', async () => {
+			const sendCommand = vi.fn().mockResolvedValue({
+				type: 'create_session_result',
+				success: true,
+				sessionId: 'new-id-123',
+			});
+			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+				action({ sendCommand } as never)
+			);
+
+			await createAgent('My Agent', { cwd: '/tmp/project', type: 'claude-code' });
+
+			expect(sendCommand).toHaveBeenCalledWith(
+				expect.objectContaining({ type: 'create_session' }),
+				'create_session_result',
+				AGENT_CREATION_CLI_TIMEOUT_MS
+			);
+			expect(AGENT_CREATION_CLI_TIMEOUT_MS).toBeGreaterThan(AGENT_CREATION_REPLY_MS);
+		});
+
 		it('should create an agent with required options', async () => {
 			vi.mocked(withMaestroClient).mockImplementation(async (action) => {
 				const mockClient = {

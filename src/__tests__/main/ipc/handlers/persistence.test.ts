@@ -26,6 +26,8 @@ import {
 	type PianolaScopeCycleDeps,
 	type PianolaScopeSnapshot,
 } from '../../../../shared/pianola/pianola-scope-cycle';
+import { cleanupExitedTabLogs } from '../../../../renderer/hooks/agent/internal/helpers/exitTabCleanup';
+import type { LogEntry } from '../../../../renderer/types';
 import { currentTurnMessages } from '../../../../shared/currentTurn';
 vi.mock('../../../../main/cue/cue-cli-executor', () => ({
 	resolveMaestroCliScriptPath: () => '/fixture/cli.js',
@@ -5044,6 +5046,35 @@ describe('persistence IPC handlers', () => {
 		expect(getMediaToolStatus).toHaveBeenCalledWith(runtime);
 	});
 
+	describe('settings:markDidYouKnowTipSeen', () => {
+		it('merges observations from stale windows and keeps reset separate', async () => {
+			const data: Record<string, unknown> = { didYouKnowSeenTipIds: [] };
+			mockSettingsStore.get.mockImplementation((key: string) => data[key]);
+			mockSettingsStore.set.mockImplementation((key: string, value: unknown) => {
+				data[key] = value;
+			});
+			const mark = handlers.get('settings:markDidYouKnowTipSeen')!;
+			await Promise.all([
+				mark({ sender: { id: 1 } }, 'maestro-cue'),
+				mark({ sender: { id: 2 } }, 'auto-run'),
+			]);
+			expect(data.didYouKnowSeenTipIds).toEqual(['maestro-cue', 'auto-run']);
+			await mark({}, 'maestro-cue');
+			expect(data.didYouKnowSeenTipIds).toEqual(['maestro-cue', 'auto-run']);
+			await handlers.get('settings:set')!({}, 'didYouKnowSeenTipIds', []);
+			expect(data.didYouKnowSeenTipIds).toEqual([]);
+			await mark({}, 'group-chat');
+			expect(data.didYouKnowSeenTipIds).toEqual(['group-chat']);
+		});
+
+		it('rejects unknown tip ids without writing', () => {
+			expect(() => handlers.get('settings:markDidYouKnowTipSeen')!({}, 'unknown-tip')).toThrow(
+				'Unknown discovery tip'
+			);
+			expect(mockSettingsStore.set).not.toHaveBeenCalled();
+		});
+	});
+
 	describe('settings:set', () => {
 		it.each(['mediaModelDirectory.child', 'mediaModelDirectory.child.deep'])(
 			'rejects nested media key %s without overwriting the directory',
@@ -6509,6 +6540,183 @@ describe('persistence IPC handlers', () => {
 				]);
 				expect(stored.executionQueue).toEqual([item, untouched]);
 				expect(baseline.executionQueue).toEqual([item, untouched]);
+			}
+		);
+
+		// `create-worktree` confirms the child it returns with a save whose baseline
+		// is that same record: "this window changed nothing". The reply waits on
+		// this contract, so it is pinned here at the handler.
+		describe('a save whose baseline is the record itself', () => {
+			const child = { ...baseSession, id: 'child', name: 'feature/x' };
+
+			it('writes a record that is not stored yet', async () => {
+				mockSessionsStore.get.mockReturnValue([baseSession]);
+
+				const result = await handlers.get('sessions:setMany')!({}, [child], [], [child]);
+
+				expect(result).toBe(true);
+				const saved = mockSessionsStore.set.mock.calls.at(-1)![1] as (typeof child)[];
+				expect(saved.map((session) => session.id)).toEqual(['s1', 'child']);
+			});
+
+			// Another window renamed the child a moment ago. This window still holds
+			// the older name, and its confirmation must not put it back.
+			it('keeps every stored field of a record that is stored already', async () => {
+				const renamedElsewhere = { ...child, name: 'Renamed in another window' };
+				mockSessionsStore.get.mockReturnValue([baseSession, renamedElsewhere]);
+
+				const result = await handlers.get('sessions:setMany')!({}, [child], [], [child]);
+
+				expect(result).toBe(true);
+				const saved = mockSessionsStore.set.mock.calls.at(-1)![1] as (typeof child)[];
+				expect(saved.find((session) => session.id === 'child')!.name).toBe(
+					'Renamed in another window'
+				);
+			});
+
+			// The same save with no baseline replaces the stored record whole.
+			it('differs from a save with no baseline, which takes the incoming record', async () => {
+				const renamedElsewhere = { ...child, name: 'Renamed in another window' };
+				mockSessionsStore.get.mockReturnValue([baseSession, renamedElsewhere]);
+
+				await handlers.get('sessions:setMany')!({}, [child], []);
+
+				const saved = mockSessionsStore.set.mock.calls.at(-1)![1] as (typeof child)[];
+				expect(saved.find((session) => session.id === 'child')!.name).toBe('feature/x');
+			});
+		});
+
+		describe.each(['sessions:setAll', 'sessions:setMany'])(
+			'%s and a !command card both sides hold',
+			(channel) => {
+				const row = (id: string, timestamp: number) => ({
+					id,
+					timestamp,
+					source: 'stdout',
+					text: id,
+				});
+				const card = (status: string) => ({
+					...row('card', 200),
+					shellCommand: { command: 'make', status },
+				});
+				const save = async (host: unknown[], seen: unknown[], sent: unknown[]) => {
+					const withLogs = (logs: unknown[]) => ({ ...baseSession, aiTabs: [{ id: 't1', logs }] });
+					mockSessionsStore.get.mockReturnValue([withLogs(host)]);
+					const handler = handlers.get(channel)!;
+					const result =
+						channel === 'sessions:setAll'
+							? await handler({ type: 'bridge' } as any, [withLogs(sent)], [withLogs(seen)])
+							: await handler({ type: 'bridge' } as any, [withLogs(sent)], [], [withLogs(seen)]);
+					expect(result).toBe(true);
+					const saved = mockSessionsStore.set.mock.calls.at(-1)![1] as ReturnType<
+						typeof withLogs
+					>[];
+					return saved[0].aiTabs[0].logs;
+				};
+
+				// The browser loaded the card while it ran, the host finished it, and the
+				// browser's next save still carried the copy it loaded.
+				it('keeps the host copy when this browser did not change the card', async () => {
+					const logs = await save(
+						[row('h1', 100), card('done')],
+						[row('h1', 100), card('running')],
+						[row('h1', 100), card('running')]
+					);
+					expect(logs).toEqual([row('h1', 100), card('done')]);
+				});
+
+				it('keeps the host copy of a card this browser never saved', async () => {
+					const logs = await save(
+						[row('h1', 100), card('done')],
+						[row('h1', 100)],
+						[row('h1', 100), card('running')]
+					);
+					expect(logs).toEqual([row('h1', 100), card('done')]);
+				});
+
+				// The browser saved the card, then the host removed it. The browser's next
+				// save still carries its copy, changed or not.
+				it.each(['running', 'done'])(
+					'does not bring back a card the host removed (browser copy now %s)',
+					async (status) => {
+						const logs = await save(
+							[row('h1', 100)],
+							[row('h1', 100), card('running')],
+							[row('h1', 100), card(status)]
+						);
+						expect(logs).toEqual([row('h1', 100)]);
+					}
+				);
+
+				// The card was the tab's only row, so there is no host row to date it by.
+				it('does not bring back a removed card when the host holds no row at all', async () => {
+					const logs = await save([], [card('running')], [card('running')]);
+					expect(logs).toEqual([]);
+				});
+
+				it('keeps a card that is new to both sides', async () => {
+					const logs = await save(
+						[row('h1', 100)],
+						[row('h1', 100)],
+						[row('h1', 100), card('done')]
+					);
+					expect(logs).toEqual([row('h1', 100), card('done')]);
+				});
+
+				// Its own card, run to the end since its last save.
+				it('takes the change this browser made to the card', async () => {
+					const logs = await save(
+						[row('h1', 100), card('running')],
+						[row('h1', 100), card('running')],
+						[row('h1', 100), card('done')]
+					);
+					expect(logs).toEqual([row('h1', 100), card('done')]);
+				});
+			}
+		);
+
+		it.each(['sessions:setAll', 'sessions:setMany'])(
+			'%s keeps the host transcript when a phone saves a stale copy',
+			async (channel) => {
+				const row = (id: string, timestamp: number, extra: Record<string, unknown> = {}) => ({
+					id,
+					timestamp,
+					source: 'stdout',
+					text: id,
+					...extra,
+				});
+				const card = row('card', 250, { shellCommand: { command: 'ls', status: 'done' } });
+				const stored = {
+					...baseSession,
+					aiTabs: [{ id: 't1', logs: [row('h1', 100), row('h2', 200), row('h3', 300)] }],
+				};
+				const baseline = structuredClone(stored);
+				const incoming = {
+					...stored,
+					aiTabs: [
+						{
+							id: 't1',
+							// h1 deleted on the phone, h2 edited, a stale row and an old card it
+							// kept while asleep, and a `!command` card it just ran.
+							logs: [
+								row('stale', 50),
+								row('old-card', 40, { shellCommand: { command: 'pwd', status: 'done' } }),
+								{ ...row('h2', 200), text: 'phone copy' },
+								card,
+								row('h3', 300),
+							],
+						},
+					],
+				};
+				mockSessionsStore.get.mockReturnValue([stored]);
+				const handler = handlers.get(channel)!;
+				const result =
+					channel === 'sessions:setAll'
+						? await handler({ type: 'bridge' } as any, [incoming], [baseline])
+						: await handler({ type: 'bridge' } as any, [incoming], [], [baseline]);
+				expect(result).toBe(true);
+				const saved = mockSessionsStore.set.mock.calls.at(-1)![1] as (typeof stored)[];
+				expect(saved[0].aiTabs[0].logs).toEqual([row('h2', 200), card, row('h3', 300)]);
 			}
 		);
 
@@ -8155,6 +8363,89 @@ describe('persistence IPC handlers', () => {
 		});
 	});
 	describe('multi-client observed writes', () => {
+		it.each(['sessions:setMany', 'sessions:setAll'])(
+			'keeps an ended turn clear when a stale web transcript is saved after it (%s)',
+			async (channel) => {
+				let stored: StoredSession[] = [];
+				mockSessionsStore.get.mockImplementation((key) => (key === 'sessions' ? stored : ''));
+				mockSessionsStore.set.mockImplementation((key, value) => {
+					if (key === 'sessions') stored = value;
+				});
+				const session = (logs: LogEntry[]): StoredSession => ({
+					id: 'shared',
+					name: 'Agent',
+					toolType: 'codex',
+					cwd: '/host',
+					aiTabs: [{ id: 'tab', showThinking: 'on', logs }],
+				});
+				const user: LogEntry = { id: 'prompt', source: 'user', text: 'Work', timestamp: 1 };
+				const tool: LogEntry = { id: 'tool', source: 'tool', text: 'Read', timestamp: 2 };
+				const thinking: LogEntry = {
+					id: 'thinking',
+					source: 'thinking',
+					text: 'Working',
+					timestamp: 3,
+				};
+				const running = session([user, tool, thinking]);
+				const save = (event: object, update: StoredSession, baseline: StoredSession[] = []) =>
+					channel === 'sessions:setMany'
+						? handlers.get(channel)!(event, [update], [], baseline)
+						: handlers.get(channel)!(event, [update], baseline);
+				expect(await save({}, running)).toBe(true);
+				const [browserBaseline] = await handlers.get('sessions:getBootstrap')!({});
+				expect(browserBaseline.aiTabs[0].logs).toEqual([]);
+
+				const reply: LogEntry = { id: 'reply', source: 'stdout', text: 'Done', timestamp: 4 };
+				const ended = session(
+					cleanupExitedTabLogs([user, tool, thinking, reply], 'tab', { showThinking: 'on' })
+				);
+				expect(await save({}, ended, [running])).toBe(true);
+				expect(stored[0].aiTabs[0].logs.map((log: LogEntry) => log.id)).toEqual([
+					'prompt',
+					'reply',
+				]);
+				expect(stored[0].aiTabs[0].logs[1].turnEnded).toBe(true);
+
+				// A browser's first hydrated snapshot can still hold cards that the owner
+				// has since cleared. Its baseline is the metadata-only bootstrap record.
+				expect(
+					await save({ type: 'bridge' }, { ...running, name: 'Renamed' }, [browserBaseline])
+				).toBe(true);
+				expect(stored[0].name).toBe('Renamed');
+				expect(stored[0].aiTabs[0].logs.map((log: LogEntry) => log.id)).toEqual([
+					'prompt',
+					'reply',
+				]);
+			}
+		);
+
+		it('repairs a saved non-sticky turn without changing sticky or following activity', async () => {
+			const logs = [
+				{ id: 'prompt', source: 'user', timestamp: 10 },
+				{ id: 'legitimate-tool', source: 'tool', timestamp: 20 },
+				{ id: 'reply', source: 'stdout', timestamp: 50, turnEnded: true },
+				{ id: 'resent-tool', source: 'tool', timestamp: 40 },
+				{ id: 'resent-thinking', source: 'thinking', timestamp: 30 },
+				{ id: 'next-prompt', source: 'user', timestamp: 60 },
+				{ id: 'next-tool', source: 'tool', timestamp: 70 },
+				{ id: 'next-answer', source: 'stdout', timestamp: 80 },
+				{ id: 'next-thinking', source: 'thinking', timestamp: 90 },
+			];
+			mockSessionsStore.get.mockReturnValue([
+				{
+					id: 'agent',
+					aiTabs: [
+						{ id: 'non-sticky', showThinking: 'on', logs },
+						{ id: 'sticky', showThinking: 'sticky', logs },
+					],
+				},
+			]);
+
+			const [restored] = await handlers.get('sessions:getAll')!({});
+			expect(restored.aiTabs[0].logs).toEqual(logs.filter((log) => !log.id.startsWith('resent-')));
+			expect(restored.aiTabs[1].logs).toEqual(logs);
+		});
+
 		it.each(['sessions:setMany', 'sessions:setAll'])(
 			'clears a sent image whose baseline still holds it inline (%s)',
 			async (channel) => {
