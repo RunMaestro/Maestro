@@ -19,7 +19,11 @@ import * as path from 'path';
 import { createHash } from 'crypto';
 import { execFileNoThrow } from '../utils/execFile';
 import { logger } from '../utils/logger';
-import { fetchWithTimeout } from '../utils/fetchWithTimeout';
+import {
+	copilotModelList,
+	fetchCopilotModelsFromApi,
+	readCopilotConfiguredModel,
+} from './copilot-model-catalog';
 import { captureException } from '../utils/sentry';
 import { getAgentCapabilities } from './capabilities';
 import {
@@ -71,24 +75,6 @@ import {
 } from '../../shared/antigravityModels';
 
 const LOG_CONTEXT = 'AgentDetector';
-
-const MODELS_DEV_API_URL = 'https://models.dev/api.json';
-const MODELS_DEV_FETCH_TIMEOUT_MS = 3000;
-
-/** Read the user's configured Copilot CLI model from ~/.copilot/config.json (if present). */
-function readCopilotConfiguredModel(): string | null {
-	try {
-		const configPath = path.join(os.homedir(), '.copilot', 'config.json');
-		const configContent = fs.readFileSync(configPath, 'utf8');
-		const config = JSON.parse(configContent);
-		if (typeof config?.model === 'string' && config.model.length > 0) {
-			return config.model;
-		}
-	} catch {
-		// Config may not exist or be malformed - fall through to null.
-	}
-	return null;
-}
 
 /** A record's own entry, never one inherited from `Object.prototype`. */
 function ownEntry<T>(record: Record<string, T>, key: string): T | undefined {
@@ -197,34 +183,6 @@ export function recordGrokAccountContextWindows(
 		{ accountModelContextWindows: Object.keys(all).length > 0 ? all : undefined },
 		remoteId
 	);
-}
-
-/**
- * Fetch the list of Copilot CLI models from the models.dev catalog.
- * Returns null when the request fails or the schema doesn't match; callers
- * should fall back to the user-configured model in that case.
- */
-async function fetchCopilotModelsFromApi(): Promise<string[] | null> {
-	try {
-		const response = await fetchWithTimeout(MODELS_DEV_API_URL, {}, MODELS_DEV_FETCH_TIMEOUT_MS);
-		if (!response.ok) {
-			return null;
-		}
-		const data = (await response.json()) as Record<string, unknown>;
-		const copilotProvider = data?.['github-copilot'] as
-			| { models?: Record<string, unknown> }
-			| undefined;
-		const models = copilotProvider?.models;
-		if (models && typeof models === 'object') {
-			return Object.keys(models).sort();
-		}
-		return null;
-	} catch (err) {
-		logger.warn('Failed to fetch models from models.dev for copilot-cli', LOG_CONTEXT, {
-			error: String(err),
-		});
-		return null;
-	}
 }
 
 // ============ Codex model discovery ============
@@ -1117,22 +1075,15 @@ export class AgentDetector {
 					// provider) and merge with the user's configured model from
 					// ~/.copilot/config.json. Falls back to just the configured model if the
 					// API is unavailable.
-					const userModel = readCopilotConfiguredModel();
 					const apiModels = await fetchCopilotModelsFromApi();
-
+					const models = copilotModelList(apiModels, readCopilotConfiguredModel());
 					if (apiModels !== null) {
-						const models = [...apiModels];
-						if (userModel && !models.includes(userModel)) {
-							models.unshift(userModel);
-						}
 						logger.info(
 							`Discovered ${models.length} models for ${agentId} from models.dev`,
 							LOG_CONTEXT
 						);
-						return models;
 					}
-
-					return userModel ? [userModel] : [];
+					return models;
 				}
 
 				case 'omp': {

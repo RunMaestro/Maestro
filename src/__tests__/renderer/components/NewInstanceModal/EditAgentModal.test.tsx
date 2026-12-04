@@ -444,6 +444,36 @@ describe('EditAgentModal', () => {
 		expect(onSave).not.toHaveBeenCalled();
 	});
 
+	it("lists an SSH agent's models from its remote, never this machine", async () => {
+		vi.mocked(window.maestro.agents.detect).mockResolvedValue([
+			{
+				...getAgentDefinition('codex')!,
+				capabilities: getAgentCapabilities('codex'),
+				available: true,
+			} as AgentConfig,
+		]);
+		vi.mocked(window.maestro.agents.getModels).mockResolvedValue(['gpt-6.2-sol']);
+
+		render(
+			<EditAgentModal
+				isOpen={true}
+				onClose={onClose}
+				onSave={onSave}
+				theme={theme}
+				session={createSession({
+					toolType: 'codex',
+					sessionSshRemoteConfig: { enabled: true, remoteId: 'remote-1' },
+				})}
+				existingSessions={[]}
+			/>
+		);
+
+		await waitFor(() => {
+			expect(window.maestro.agents.getModels).toHaveBeenCalledWith('codex', false, 'remote-1');
+		});
+		expect(window.maestro.agents.getModels).not.toHaveBeenCalledWith('codex', false, undefined);
+	});
+
 	it('should lock the working directory while the agent is busy', async () => {
 		render(
 			<EditAgentModal
@@ -1469,7 +1499,11 @@ describe('EditAgentModal', () => {
 				await act(async () => {});
 				await act(() => vi.advanceTimersByTimeAsync(300));
 				if (change === 'provider') {
-					expect(window.maestro.agents.getModels).toHaveBeenLastCalledWith('claude-code');
+					expect(window.maestro.agents.getModels).toHaveBeenLastCalledWith(
+						'claude-code',
+						false,
+						undefined
+					);
 					expect(window.maestro.agents.getConfigOptions).toHaveBeenCalledWith(
 						'claude-code',
 						'effort'

@@ -18,6 +18,7 @@ import { clearClaudeSlashCommandCache } from '../../../../main/agents/claude-sla
 import { AGENT_MODES, type AgentMode } from '../../../helpers/mockSession';
 import * as agentCapabilities from '../../../../main/agents';
 import { discoverCodexSkills } from '../../../../main/agents/codex-skills';
+import { fetchCopilotModelsFromApi } from '../../../../main/agents/copilot-model-catalog';
 import { makeGrokCommandObservation } from '../../../fixtures/grok-command-observation';
 import * as spawnPath from '../../../../shared/maestro-lib/launch/spawn-path';
 import { checkCustomPath } from '../../../../main/agents/path-prober';
@@ -132,6 +133,12 @@ vi.mock('../../../../main/utils/ssh-command-builder', async (importOriginal) => 
 	...(await importOriginal<typeof import('../../../../main/utils/ssh-command-builder')>()),
 	buildSshCommand: vi.fn().mockResolvedValue({ command: 'ssh', args: ['mock'] }),
 	buildSshCommandWithStdin: vi.fn(),
+}));
+
+// The models.dev catalogue is a network read; tests hand it a list instead.
+vi.mock('../../../../main/agents/copilot-model-catalog', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../../main/agents/copilot-model-catalog')>()),
+	fetchCopilotModelsFromApi: vi.fn().mockResolvedValue(null),
 }));
 
 // Mock stripAnsi (pass through by default)
@@ -2747,6 +2754,56 @@ describe('agents IPC handlers', () => {
 					'gpt-6.2-sol',
 				]);
 			});
+
+			it("lists Copilot CLI models on SSH with the remote's configured model first, never `copilot models`", async () => {
+				mockSettingsStore.get.mockReturnValue([
+					{ id: 'remote-copilot', host: 'copilot.example.com', user: 'dev', enabled: true },
+				]);
+				vi.mocked(fetchCopilotModelsFromApi).mockResolvedValueOnce([
+					'gpt-6.1-terra',
+					'gpt-6.2-sol',
+				]);
+				vi.mocked(buildSshCommand).mockResolvedValue({
+					command: 'ssh',
+					args: ['dev@copilot.example.com', 'sh -c ...'],
+				});
+				vi.mocked(execFileNoThrow).mockResolvedValue({
+					exitCode: 0,
+					stdout: [
+						'___MAESTRO_REMOTE_FILE_START___ /home/dev/.copilot/config.json',
+						JSON.stringify({ model: 'remote-only-model' }),
+						'___MAESTRO_REMOTE_FILE_END___',
+						'',
+					].join('\n'),
+					stderr: '',
+				});
+
+				const handler = handlers.get('agents:getModels');
+				const result = await handler!({} as any, 'copilot-cli', false, 'remote-copilot');
+
+				expect(buildSshCommand).toHaveBeenCalledTimes(1);
+				const remoteOptions = vi.mocked(buildSshCommand).mock.calls[0][1];
+				expect(remoteOptions).toMatchObject({ command: 'sh' });
+				expect(remoteOptions.args?.[1]).toContain(
+					'"${COPILOT_CONFIG_DIR:-$HOME/.copilot}"/config.json'
+				);
+				expect(result).toEqual(['remote-only-model', 'gpt-6.1-terra', 'gpt-6.2-sol']);
+				expect(mockAgentDetector.discoverModels).not.toHaveBeenCalled();
+			});
+
+			it.each(['qwen3-coder', 'pi', 'hermes', 'factory-droid'])(
+				'runs nothing on SSH for %s, whose CLI has no `models` subcommand',
+				async (agentId) => {
+					mockSettingsStore.get.mockReturnValue([
+						{ id: 'remote-plain', host: 'plain.example.com', user: 'dev', enabled: true },
+					]);
+
+					const handler = handlers.get('agents:getModels');
+					expect(await handler!({} as any, agentId, false, 'remote-plain')).toEqual([]);
+					expect(buildSshCommand).not.toHaveBeenCalled();
+					expect(execFileNoThrow).not.toHaveBeenCalled();
+				}
+			);
 
 			it('still offers the Claude Code aliases when the SSH remote cannot be read', async () => {
 				mockSettingsStore.get.mockReturnValue([

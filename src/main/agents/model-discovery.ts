@@ -28,6 +28,12 @@ import { parseJsonWithBom } from '../../shared/jsonUtils';
 import { parseAntigravityModelList } from '../../shared/antigravityModels';
 import { parseCodexModelsCache } from '../../shared/modelTiers';
 import {
+	COPILOT_CONFIG_FILE,
+	copilotModelList,
+	fetchCopilotModelsFromApi,
+	parseCopilotConfiguredModel,
+} from './copilot-model-catalog';
+import {
 	MODELS_REFRESHED_CHANNEL,
 	type ModelsRefreshedPayload,
 } from '../../shared/agentModelsRefresh';
@@ -202,6 +208,35 @@ async function discoverCodexModelsRemote(sshRemote: SshRemoteConfig): Promise<st
 	return [];
 }
 
+/** Agents whose CLI lists its models with a `models` subcommand. */
+const REMOTE_MODELS_SUBCOMMAND_AGENTS: ReadonlySet<string> = new Set([
+	'opencode',
+	'kilo',
+	'omp',
+	'antigravity',
+]);
+
+/**
+ * Copilot CLI's models for an agent on an SSH remote.
+ *
+ * Copilot has no `models` subcommand either, so the generic probe came back
+ * empty. The catalogue is the same models.dev list local discovery uses (a
+ * network read, not a host fact); only the configured model is the remote's,
+ * read from its `config.json`.
+ */
+async function discoverCopilotModelsRemote(sshRemote: SshRemoteConfig): Promise<string[]> {
+	const [apiModels, files] = await Promise.all([
+		fetchCopilotModelsFromApi(),
+		readRemoteTextFiles(
+			sshRemote,
+			[`"\${COPILOT_CONFIG_DIR:-$HOME/.copilot}"/${COPILOT_CONFIG_FILE}`],
+			'remote Copilot CLI config'
+		),
+	]);
+	const userModel = files.map(({ text }) => parseCopilotConfiguredModel(text)).find(Boolean);
+	return copilotModelList(apiModels, userModel ?? null);
+}
+
 /**
  * Discover available models for an agent on a remote SSH host.
  * Uses the agent's `models` subcommand over SSH, supplemented by models
@@ -235,16 +270,27 @@ export async function discoverModelsRemote(
 		return models;
 	}
 
-	if (agentId === 'codex') {
-		const models = await discoverCodexModelsRemote(sshRemote);
+	if (agentId === 'codex' || agentId === 'copilot-cli') {
+		const models =
+			agentId === 'codex'
+				? await discoverCodexModelsRemote(sshRemote)
+				: await discoverCopilotModelsRemote(sshRemote);
 		logger.info(
-			`Discovered ${models.length} models for Codex on remote ${sshRemote.host}`,
+			`Discovered ${models.length} models for ${agentId} on remote ${sshRemote.host}`,
 			LOG_CONTEXT
 		);
 		// An empty read is usually a transient ssh failure or a catalogue Codex
 		// has not written yet; caching it would hide the list for the whole TTL.
 		if (models.length > 0) remoteModelCache.set(cacheKey, { models, timestamp: Date.now() });
 		return models;
+	}
+
+	// Only CLIs with a real `models` subcommand are asked, the same set local
+	// discovery asks. Any other CLI would read `models` as a prompt and run a
+	// turn over ssh, so it lists nothing here, as it does locally.
+	if (!REMOTE_MODELS_SUBCOMMAND_AGENTS.has(agentId)) {
+		logger.debug(`No remote model discovery for ${agentId}`, LOG_CONTEXT);
+		return [];
 	}
 
 	// Look up the agent's binary name

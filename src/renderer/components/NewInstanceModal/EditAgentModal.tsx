@@ -438,22 +438,6 @@ export function EditAgentModal({
 				const foundAgent = agents.find((a) => a.id === activeToolType);
 				setAgent(foundAgent || null);
 
-				// Load models if agent supports model selection
-				if (activeToolType !== 'grok' && foundAgent?.capabilities?.supportsModelSelection) {
-					setLoadingModels(true);
-					window.maestro.agents
-						.getModels(activeToolType)
-						.then((models) => {
-							if (!stale) setAvailableModels(models);
-						})
-						.catch((err) => logger.error('Failed to load models:', undefined, err))
-						.finally(() => {
-							if (!stale) setLoadingModels(false);
-						});
-				} else {
-					setAvailableModels([]);
-				}
-
 				// Load dynamic config options
 				const dynamicSelects = foundAgent?.configOptions?.filter(
 					(opt: any) => opt.type === 'select' && opt.dynamic
@@ -521,11 +505,7 @@ export function EditAgentModal({
 			})
 			.catch((err) => {
 				logger.error('Failed to detect agents:', undefined, err);
-				if (!stale) {
-					setAgent(null);
-					setAvailableModels([]);
-					setLoadingModels(false);
-				}
+				if (!stale) setAgent(null);
 			});
 
 		// Load SSH remote config from session (per-session, not global).
@@ -657,6 +637,36 @@ export function EditAgentModal({
 		const remoteId = sshRemoteConfig?.remoteId ?? undefined;
 		return sshRemotes.find((r) => r.id === remoteId)?.name ?? remoteId;
 	}, [isSshEnabled, sshRemoteConfig?.remoteId, sshRemotes]);
+
+	// Models are discovered where the agent runs: an SSH agent's list comes from
+	// its remote, exactly as the composer's model pill asks for it. An enabled
+	// SSH draft with no remote chosen yet lists nothing rather than this
+	// machine's models, which the agent would not run with.
+	const modelHostId = isSshEnabled ? sshRemoteConfig?.remoteId || null : undefined;
+	const modelHostIdRef = useRef(modelHostId);
+	modelHostIdRef.current = modelHostId;
+	const supportsModelSelection = !!agent?.capabilities?.supportsModelSelection;
+	useEffect(() => {
+		if (!isOpen || selectedToolType === 'grok' || !supportsModelSelection || modelHostId === null) {
+			setAvailableModels([]);
+			setLoadingModels(false);
+			return;
+		}
+		let stale = false;
+		setLoadingModels(true);
+		window.maestro.agents
+			.getModels(selectedToolType, false, modelHostId)
+			.then((models) => {
+				if (!stale) setAvailableModels(models);
+			})
+			.catch((err) => logger.error('Failed to load models:', undefined, err))
+			.finally(() => {
+				if (!stale) setLoadingModels(false);
+			});
+		return () => {
+			stale = true;
+		};
+	}, [isOpen, selectedToolType, supportsModelSelection, modelHostId]);
 
 	const trimmedWorkingDir = workingDir.trim();
 	// Compared as directories, so a trailing slash is not a move.
@@ -1140,16 +1150,20 @@ export function EditAgentModal({
 			}
 			return;
 		}
+		if (modelHostId === null) return;
+		// The list must still belong to the provider and host on screen when it lands.
+		const isCurrent = () =>
+			selectedToolTypeRef.current === selectedToolType && modelHostIdRef.current === modelHostId;
 		setLoadingModels(true);
 		try {
-			const models = await window.maestro.agents.getModels(selectedToolType, true);
-			if (selectedToolTypeRef.current === selectedToolType) setAvailableModels(models);
+			const models = await window.maestro.agents.getModels(selectedToolType, true, modelHostId);
+			if (isCurrent()) setAvailableModels(models);
 		} catch (err) {
 			logger.error('Failed to refresh models:', undefined, err);
 		} finally {
-			if (selectedToolTypeRef.current === selectedToolType) setLoadingModels(false);
+			if (isCurrent()) setLoadingModels(false);
 		}
-	}, [selectedToolType, agent, grokDiscoveryContext]);
+	}, [selectedToolType, agent, grokDiscoveryContext, modelHostId]);
 
 	// Refresh agent detection
 	const handleRefreshAgent = useCallback(async () => {
