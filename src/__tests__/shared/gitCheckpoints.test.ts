@@ -128,6 +128,27 @@ describe('formatCheckpointCommitMessage / parseCheckpointRef', () => {
 		expect(parsed?.includesIgnored).toBe(false);
 		expect(parsed?.origin).toBe('manual');
 		expect(filterCheckpointsForWorktree([parsed!], worktreePath)).toHaveLength(1);
+		expect(parsed?.worktreePath).toBe(worktreePath);
+	});
+
+	it('keeps two worktree paths apart when they differ only in a newline or a space', () => {
+		const withNewline = parse(
+			formatCheckpointCommitMessage({ ...BASE, worktreePath: '/repo/a\nb' })
+		)!;
+		const withSpace = parse(formatCheckpointCommitMessage({ ...BASE, worktreePath: '/repo/a b' }))!;
+		expect(filterCheckpointsForWorktree([withNewline, withSpace], '/repo/a\nb')).toEqual([
+			withNewline,
+		]);
+		expect(filterCheckpointsForWorktree([withNewline, withSpace], '/repo/a b')).toEqual([
+			withSpace,
+		]);
+	});
+
+	it('round-trips percent signs, tabs and edge spaces in a worktree path', () => {
+		for (const worktreePath of ['/repo/100%0A', '/repo/a\tb', ' /repo/trailing ', '/repo/%25']) {
+			const parsed = parse(formatCheckpointCommitMessage({ ...BASE, worktreePath }));
+			expect(parsed?.worktreePath).toBe(worktreePath);
+		}
 	});
 
 	it('round-trips the ignored-files flag', () => {

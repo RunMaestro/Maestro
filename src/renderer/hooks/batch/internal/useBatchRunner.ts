@@ -1184,6 +1184,9 @@ export function useBatchRunner({
 							// and deliberately not guarded by `success`: a task that failed
 							// halfway is exactly the state worth being able to return to.
 							// Never throws - see autoRunCheckpoint.ts.
+							// The turn's end is read first: the stats row below dates the
+							// turn from it, and the checkpoint can take a while.
+							const turnEndedAt = Date.now();
 							if (tasksCompletedThisRun > 0) {
 								await maybeCheckpointAfterTask({
 									cwd: effectiveCwd,
@@ -1212,7 +1215,7 @@ export function useBatchRunner({
 										agentType: session.toolType,
 										taskIndex: agentTurnIndex++, // 0-indexed turn within the run
 										taskContent: shortSummary || undefined,
-										startTime: Date.now() - elapsedTimeMs,
+										startTime: turnEndedAt - elapsedTimeMs,
 										duration: elapsedTimeMs,
 										success: success,
 									});

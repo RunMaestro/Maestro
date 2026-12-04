@@ -133,7 +133,20 @@ export function CheckpointsModal({ theme, data, onClose }: CheckpointsModalProps
 						);
 						setBusy(null);
 						if (!result.success) {
-							setError(result.error || 'Failed to restore checkpoint');
+							const failure = result.error || 'Failed to restore checkpoint';
+							// No safety checkpoint means the restore stopped before it
+							// changed anything. With one, a later step failed and the tree
+							// may be partly restored: refresh what shows it, and name the
+							// checkpoint that puts it back.
+							if (!result.safetyCheckpoint) {
+								setError(failure);
+								return;
+							}
+							await reload();
+							await refreshGitStatus();
+							setError(
+								`${failure}. The working tree may be partly restored. Restore "${result.safetyCheckpoint.label}" (${result.safetyCheckpoint.id}) to put it back.`
+							);
 							return;
 						}
 						await reload();
@@ -271,8 +284,9 @@ export function CheckpointsModal({ theme, data, onClose }: CheckpointsModalProps
 				</div>
 			)}
 
-			{/* The filter only earns its row once the list is long enough to need it. */}
-			{checkpoints.length > 8 && (
+			{/* The filter only earns its row once the list is long enough to need it.
+			    It stays while a query is active, so a query can always be cleared. */}
+			{(checkpoints.length > 8 || query !== '') && (
 				<div className="px-2 shrink-0 border-b" style={{ borderColor: theme.colors.border }}>
 					<FilterInput
 						theme={theme}

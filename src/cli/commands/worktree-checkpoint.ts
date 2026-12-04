@@ -76,13 +76,22 @@ function resolveCheckpointAgent(options: CheckpointOptions): string {
 	return resolved.agent.id;
 }
 
-/** A timed-out write may still be running on the desktop; say so, and how to check. */
-function describeWriteFailure(error: unknown): string {
+/**
+ * A timed-out write may still be running on the desktop; say so, and how to
+ * check. The `list` command names the agent the write was for: run from another
+ * agent's directory, a bare `list` would show that agent's checkpoints instead.
+ */
+function describeWriteFailure(error: unknown, sessionId: string): string {
 	const message = error instanceof Error ? error.message : String(error);
 	if (error instanceof Error && error.name === 'CommandTimeoutError') {
-		return `${message}. The desktop may still be working on it: run "maestro-cli worktree checkpoint list" to see whether it finished.`;
+		return `${message}. The desktop may still be working on it: run "maestro-cli worktree checkpoint list --agent ${sessionId}" to see whether it finished.`;
 	}
 	return message;
+}
+
+/** The command that restores a safety checkpoint, aimed at the agent it belongs to. */
+function undoCommand(safetyCheckpointId: string, sessionId: string): string {
+	return `maestro-cli worktree checkpoint restore ${safetyCheckpointId} --agent ${sessionId}`;
 }
 
 function formatCheckpointLine(checkpoint: GitCheckpoint): string {
@@ -125,7 +134,7 @@ export async function worktreeCheckpointCreate(options: CheckpointOptions): Prom
 			}
 		}
 	} catch (error) {
-		return fail(json, describeWriteFailure(error));
+		return fail(json, describeWriteFailure(error, sessionId));
 	}
 }
 
@@ -199,7 +208,26 @@ export async function worktreeCheckpointRestore(
 		);
 
 		if (!result.success) {
-			return fail(json, result.error || 'Failed to restore checkpoint');
+			const error = result.error || 'Failed to restore checkpoint';
+			// A failure after the safety checkpoint was taken may have changed the
+			// tree already. The safety checkpoint is then the way back, so it is
+			// reported with the error, not dropped.
+			if (result.safetyCheckpoint) {
+				const safetyId = result.safetyCheckpoint.id;
+				if (json) {
+					console.log(
+						JSON.stringify({ success: false, error, safetyCheckpoint: result.safetyCheckpoint })
+					);
+				} else {
+					console.error(`Error: ${error}`);
+					console.error(
+						`  The working tree may be partly restored. Its previous state is ${safetyId}`
+					);
+					console.error(`  Put it back with: ${undoCommand(safetyId, sessionId)}`);
+				}
+				process.exit(1);
+			}
+			return fail(json, error);
 		}
 
 		if (json) {
@@ -217,9 +245,7 @@ export async function worktreeCheckpointRestore(
 			// act on that if they are told the id.
 			if (result.safetyCheckpoint) {
 				console.log(`  Previous state saved as ${result.safetyCheckpoint.id}`);
-				console.log(
-					`  Undo with: maestro-cli worktree checkpoint restore ${result.safetyCheckpoint.id}`
-				);
+				console.log(`  Undo with: ${undoCommand(result.safetyCheckpoint.id, sessionId)}`);
 			}
 			const kept = result.keptNestedRepositories ?? [];
 			if (kept.length > 0) {
@@ -229,7 +255,7 @@ export async function worktreeCheckpointRestore(
 			}
 		}
 	} catch (error) {
-		return fail(json, describeWriteFailure(error));
+		return fail(json, describeWriteFailure(error, sessionId));
 	}
 }
 

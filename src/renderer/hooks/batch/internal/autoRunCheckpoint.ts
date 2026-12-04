@@ -2,8 +2,9 @@
  * Auto Run task-boundary checkpoints.
  *
  * When `autoRunCheckpointsEnabled` is on, Auto Run snapshots the working tree
- * each time a task completes, so a playbook left running overnight can be
- * rewound to any finished step rather than only to the last commit.
+ * after each pass that completes a task, so a playbook left running overnight
+ * can be rewound to the end of any such pass rather than only to the last
+ * commit.
  *
  * The whole thing is opt-in and best-effort, and both of those are load-bearing:
  *

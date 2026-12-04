@@ -31,22 +31,26 @@
  *   0. Check that both trees still exist, before anything is touched.
  *   1. Take a safety checkpoint first, so the restore is itself undoable. It
  *      also force-captures any ignored file the restore would overwrite.
- *   2. `read-tree --reset -u <treeSha>` rewrites the index AND the working tree
+ *   2. `clean -fd` removes the untracked files. Nothing in step 3 would delete
+ *      a file created after the checkpoint: it is untracked, so no index entry
+ *      ever referred to it. A file the snapshot also holds is written back by
+ *      step 3.
+ *   3. `read-tree --reset -u <treeSha>` rewrites the index AND the working tree
  *      to the snapshot. This is `reset --hard` minus the part that moves the
  *      branch - a checkpoint restores a TREE, it does not rewrite history.
- *   3. `clean -fd` removes files created after the checkpoint. Nothing in step 2
- *      deletes them: they are untracked, so no index entry ever referred to them.
  *   4. `read-tree <indexTreeSha>` rewinds the staging area, which puts the
  *      files that were untracked at checkpoint time back to untracked rather
  *      than leaving the user's `.env` staged.
  *
- * Step 3 is the one that can destroy data, which is why step 1 is not optional
+ * Step 2 is the one that can destroy data, which is why step 1 is not optional
  * in practice and why `-x` is only ever passed for a checkpoint that actually
  * captured ignored files. Passing `-x` against a checkpoint that did not would
- * delete the `.env` and `node_modules` the snapshot never contained. For the
- * same reason, every path ignored BEFORE the restore is passed to `clean` as an
- * `-e` exclude: step 2 can bring back an older `.gitignore` that no longer
- * ignores a file, and `clean -fd` would then delete it.
+ * delete the `.env` and `node_modules` the snapshot never contained. Step 2
+ * runs BEFORE step 3 on purpose: it then reads the `.gitignore` the user has
+ * now, so a file ignored before the restore stays, even when the snapshot
+ * brings back an older `.gitignore` that no longer ignores it. Cleaning after
+ * step 3 would need every such path passed as an exclude, and that argument
+ * list has no upper bound.
  *
  * Creating and restoring hold a per-tree lock (host plus worktree root), so two
  * windows, two CLI calls, or an Auto Run boundary can never interleave their
@@ -569,10 +573,9 @@ async function restoreAtRoot(
 		}
 	}
 
-	// What is ignored NOW. Step 2 can bring back an older `.gitignore`, and a
-	// file it no longer ignores would look like an ordinary new file to
-	// `clean -fd`, which would delete it. A checkpoint that captured ignored
-	// files runs `clean -x` and its safety snapshot holds them, so it needs none.
+	// What is ignored NOW, to find the ignored files the snapshot overwrites. A
+	// checkpoint that captured ignored files takes an ignored-inclusive safety
+	// snapshot, which holds them all, so it needs no list.
 	const ignoredNow = checkpoint.includesIgnored ? [] : await listIgnoredPaths(root);
 	if (ignoredNow === null) {
 		return { success: false, error: 'Could not list ignored files; nothing was changed.' };
@@ -607,26 +610,13 @@ async function restoreAtRoot(
 	}
 	const safetyCheckpoint: GitCheckpoint = safety.checkpoint;
 
-	// Index + working tree to the snapshot. `--reset` discards conflicting
-	// entries instead of refusing, which is what makes this work on a dirty tree
-	// (the only kind anyone ever restores).
-	const readTree = await run(root, ['read-tree', '--reset', '-u', checkpoint.treeSha]);
-	if (readTree.exitCode !== 0) {
-		return {
-			success: false,
-			safetyCheckpoint,
-			error: failureText(readTree, 'git read-tree failed'),
-		};
-	}
-
-	// Remove files created since the checkpoint. `-x` ONLY when the checkpoint
-	// captured ignored files - otherwise this would delete the .env and build
-	// output the snapshot never contained and cannot put back. The `-e` excludes
-	// keep what was ignored before the restore, whatever `.gitignore` says now.
-	const cleanFlags = [
-		...(checkpoint.includesIgnored ? ['-x'] : []),
-		...ignoredNow.flatMap((entry) => ['-e', literalIgnorePattern(entry)]),
-	];
+	// Remove the untracked files, before the snapshot comes back: the
+	// `.gitignore` read here is the user's current one, so what is ignored now
+	// stays. `-x` ONLY when the checkpoint captured ignored files - otherwise
+	// this would delete the .env and build output the snapshot never contained
+	// and cannot put back. The argument list is fixed, so no repository can
+	// grow it past the command-line limit.
+	const cleanFlags = checkpoint.includesIgnored ? ['-x'] : [];
 	const clean = await run(root, ['clean', '-fd', ...cleanFlags]);
 	if (clean.exitCode !== 0) {
 		return { success: false, safetyCheckpoint, error: failureText(clean, 'git clean failed') };
@@ -646,6 +636,18 @@ async function restoreAtRoot(
 			checkpointId: id,
 			keptNestedRepositories,
 		});
+	}
+
+	// Index + working tree to the snapshot. `--reset` discards conflicting
+	// entries instead of refusing, which is what makes this work on a dirty tree
+	// (the only kind anyone ever restores).
+	const readTree = await run(root, ['read-tree', '--reset', '-u', checkpoint.treeSha]);
+	if (readTree.exitCode !== 0) {
+		return {
+			success: false,
+			safetyCheckpoint,
+			error: failureText(readTree, 'git read-tree failed'),
+		};
 	}
 
 	// Rewind the staging area. Without this every file that was untracked at
@@ -691,9 +693,10 @@ async function listIgnoredPaths(root: CheckpointTarget): Promise<string[] | null
 }
 
 /**
- * The ignored entries a tree would overwrite: a file the tree also holds, or a
- * directory with a path of the tree inside it (or the reverse: a file where
- * the tree has a directory). Null when the tree could not be listed.
+ * The ignored entries a tree would overwrite: a file the tree also holds, a
+ * directory with a path of the tree inside it, or an entry under a path the
+ * tree holds as a FILE (the restore replaces that directory with the file, and
+ * the ignored files in it go too). Null when the tree could not be listed.
  */
 async function ignoredPathsInTree(
 	root: CheckpointTarget,
@@ -708,23 +711,12 @@ async function ignoredPathsInTree(
 	return ignored.filter((entry) => {
 		const bare = entry.replace(/\/$/, '');
 		if (treeSet.has(bare)) return true;
+		for (let slash = bare.indexOf('/'); slash !== -1; slash = bare.indexOf('/', slash + 1)) {
+			if (treeSet.has(bare.slice(0, slash))) return true;
+		}
 		const prefix = `${bare}/`;
 		return treePaths.some((treePath) => treePath.startsWith(prefix));
 	});
-}
-
-/**
- * A path as a gitignore pattern that matches exactly that path: anchored at
- * the root, with every wildcard and escape character escaped, and trailing
- * spaces kept. A `dir/` entry stays a directory-only pattern.
- */
-export function literalIgnorePattern(entry: string): string {
-	const isDir = entry.endsWith('/');
-	const body = isDir ? entry.slice(0, -1) : entry;
-	const escaped = body
-		.replace(/[\\*?[\]!#]/g, '\\$&')
-		.replace(/ +$/, (spaces) => spaces.replace(/ /g, '\\ '));
-	return `/${escaped}${isDir ? '/' : ''}`;
 }
 
 /** A path as a pathspec that git reads literally (no globbing), slash dropped. */

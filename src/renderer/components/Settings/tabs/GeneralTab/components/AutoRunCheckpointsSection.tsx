@@ -36,8 +36,9 @@ export function AutoRunCheckpointsSection({
 				icon={Camera}
 				description={
 					<>
-						Snapshot the working tree each time an Auto Run task completes, so a long playbook can
-						be rewound to any finished step. Snapshots are git objects stored under
+						Snapshot the working tree after each Auto Run pass that completes a task, so a long
+						playbook can be rewound to the end of any such pass. Snapshots are git objects stored
+						under
 						<span className="font-mono"> refs/maestro/checkpoints</span>, not copies of your files,
 						and they never move your branch. Browse and restore them from the branch pill&apos;s
 						Checkpoints view or with{' '}

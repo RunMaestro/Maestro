@@ -414,12 +414,26 @@ describe('restoreCheckpoint', () => {
 	});
 
 	it('refuses a checkpoint whose staging tree is gone, before changing anything', async () => {
+		// Staged contents differ from the working tree, so the staging tree is a
+		// different object from the full tree. Otherwise the rewrite below would
+		// hit the commit's `tree` header and only test the full-tree check.
+		write('tracked.txt', 'staged\n');
+		git('add', 'tracked.txt');
+		write('tracked.txt', 'unstaged\n');
 		const created = await createCheckpoint({ cwd: repo });
+		const { treeSha, indexTreeSha } = created.checkpoint!;
+		expect(indexTreeSha).not.toBe(treeSha);
 		const ref = `refs/maestro/checkpoints/${created.checkpoint!.id}`;
 		// Rewrite the checkpoint commit so its message names a staging tree git
 		// does not have - what an older checkpoint looks like after `gc`.
 		const missing = 'f'.repeat(40);
-		const body = git('cat-file', 'commit', ref).replace(created.checkpoint!.indexTreeSha, missing);
+		const original = git('cat-file', 'commit', ref);
+		const body = original.replace(
+			`Maestro-Checkpoint-Index-Tree: ${indexTreeSha}`,
+			`Maestro-Checkpoint-Index-Tree: ${missing}`
+		);
+		expect(body).not.toBe(original);
+		expect(body).toContain(`tree ${treeSha}`);
 		const forged = execFileSync('git', ['hash-object', '-t', 'commit', '-w', '--stdin'], {
 			cwd: repo,
 			input: body,
@@ -434,6 +448,25 @@ describe('restoreCheckpoint', () => {
 		expect(result.error).toContain('incomplete');
 		expect(result.safetyCheckpoint).toBeUndefined();
 		expect(read('tracked.txt')).toBe('work in progress\n');
+	});
+
+	it('saves an ignored file inside a directory the restore replaces with a file', async () => {
+		write('cache', 'a file in the checkpoint\n');
+		const created = await createCheckpoint({ cwd: repo });
+		// Later `cache` becomes a directory holding an ignored file next to an
+		// ordinary one, so git lists the ignored file on its own, not `cache/`.
+		fs.rmSync(path.join(repo, 'cache'));
+		write('.gitignore', 'ignored.txt\n*.env\n');
+		write('cache/private.env', 'secret\n');
+		write('cache/notes.txt', 'notes\n');
+
+		const result = await restoreCheckpoint({ cwd: repo }, created.checkpoint!.id);
+
+		expect(result.success).toBe(true);
+		expect(read('cache')).toBe('a file in the checkpoint\n');
+		const safetyRef = `refs/maestro/checkpoints/${result.safetyCheckpoint!.id}`;
+		expect(git('show', `${safetyRef}:cache/private.env`)).toBe('secret\n');
+		expect(git('show', `${safetyRef}:cache/notes.txt`)).toBe('notes\n');
 	});
 
 	it('runs overlapping restores of the same tree one after the other', async () => {

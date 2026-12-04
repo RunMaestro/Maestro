@@ -214,14 +214,40 @@ export interface CheckpointCommitMessageInput {
  * stale the instant someone deleted the ref with plain git.
  */
 /**
- * Keep a free-form trailer value on one line. A worktree path may legally
- * contain a newline, and a raw one would split the trailer block: the path
- * would read back truncated, and the text after it would parse as a trailer of
- * its own (an injected `Maestro-Checkpoint-Includes-Ignored: true` would make a
- * restore run `clean -x` for a snapshot that never held the ignored files).
+ * Keep a free-form trailer value on one line, reversibly. A worktree path may
+ * legally contain a newline, and a raw one would split the trailer block: the
+ * path would read back truncated, and the text after it would parse as a
+ * trailer of its own (an injected `Maestro-Checkpoint-Includes-Ignored: true`
+ * would make a restore run `clean -x` for a snapshot that never held the
+ * ignored files).
+ *
+ * Percent-encoding, not a substitute character: `/repo/a\nb` and `/repo/a b`
+ * are two worktrees, and a lossy encoding would give both one trailer value,
+ * so each would list (and restore) the other's checkpoints. Only `%`, CR, LF
+ * and tab are encoded everywhere, plus spaces at either end (the trailer reader
+ * trims), so an ordinary path stays readable in `git log`.
  */
-export function singleLineTrailerValue(value: string): string {
-	return value.replace(/[\r\n]+/g, ' ');
+export function encodeTrailerValue(value: string): string {
+	const encoded = value
+		.replace(/%/g, '%25')
+		.replace(/\r/g, '%0D')
+		.replace(/\n/g, '%0A')
+		.replace(/\t/g, '%09');
+	return encoded
+		.replace(/^ +/, (spaces) => '%20'.repeat(spaces.length))
+		.replace(/ +$/, (spaces) => '%20'.repeat(spaces.length));
+}
+
+/** The inverse of `encodeTrailerValue`. */
+export function decodeTrailerValue(value: string): string {
+	const decoded: Record<string, string> = {
+		'%25': '%',
+		'%0D': '\r',
+		'%0A': '\n',
+		'%09': '\t',
+		'%20': ' ',
+	};
+	return value.replace(/%(?:25|0D|0A|09|20)/gi, (code) => decoded[code.toUpperCase()]);
 }
 
 export function formatCheckpointCommitMessage(input: CheckpointCommitMessageInput): string {
@@ -231,8 +257,8 @@ export function formatCheckpointCommitMessage(input: CheckpointCommitMessageInpu
 		`${t.id}: ${input.id}`,
 		`${t.indexTree}: ${input.indexTreeSha}`,
 		`${t.head}: ${input.headSha ?? ''}`,
-		`${t.branch}: ${singleLineTrailerValue(input.branch ?? '')}`,
-		`${t.worktree}: ${singleLineTrailerValue(input.worktreePath)}`,
+		`${t.branch}: ${encodeTrailerValue(input.branch ?? '')}`,
+		`${t.worktree}: ${encodeTrailerValue(input.worktreePath)}`,
 		`${t.includesIgnored}: ${input.includesIgnored ? 'true' : 'false'}`,
 		`${t.origin}: ${input.origin}`,
 		`${t.created}: ${input.createdAt}`,
@@ -310,8 +336,10 @@ export function parseCheckpointRef(input: ParseCheckpointInput): GitCheckpoint |
 		treeSha: input.treeSha,
 		indexTreeSha,
 		headSha: head ? head : null,
-		branch: branch ? branch : null,
-		worktreePath: readTrailer(input.message, CHECKPOINT_TRAILERS.worktree) || '',
+		branch: branch ? decodeTrailerValue(branch) : null,
+		worktreePath: decodeTrailerValue(
+			readTrailer(input.message, CHECKPOINT_TRAILERS.worktree) || ''
+		),
 		includesIgnored: readTrailer(input.message, CHECKPOINT_TRAILERS.includesIgnored) === 'true',
 		origin: isCheckpointOrigin(origin) ? origin : 'manual',
 		createdAt: readCreatedAt(input),
@@ -351,9 +379,9 @@ export function filterCheckpointsForWorktree(
 	// --show-toplevel`, which spells a path the same way every time, and a
 	// case-sensitive filesystem can hold `/repo/App` and `/repo/app` as two
 	// worktrees: folding case would offer one tree's checkpoints for restore
-	// over the other. The target goes through `singleLineTrailerValue` because
-	// that is how the stored side was written.
-	const target = normalizeWorktreePath(singleLineTrailerValue(worktreePath));
+	// over the other. The stored side was decoded when it was parsed, so both
+	// sides are the real path.
+	const target = normalizeWorktreePath(worktreePath);
 	return checkpoints.filter((c) => normalizeWorktreePath(c.worktreePath) === target);
 }
 
