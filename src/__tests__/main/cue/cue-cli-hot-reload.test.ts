@@ -73,6 +73,8 @@ const SUITE_OPTIONS = { timeout: 3 * NATIVE_EVENT_MS };
 
 describe('CLI interval hot reload in a running desktop runtime', SUITE_OPTIONS, () => {
 	let root: string;
+	let userDataDir: string;
+	let prevUserData: string | undefined;
 	let runtime: ReturnType<typeof createCueSessionRuntimeService>;
 	let registry: ReturnType<typeof createCueSessionRegistry>;
 	let intervals: ReturnType<typeof vi.spyOn<typeof globalThis, 'setInterval'>>;
@@ -87,6 +89,10 @@ describe('CLI interval hot reload in a running desktop runtime', SUITE_OPTIONS, 
 		intervals = vi.spyOn(globalThis, 'setInterval');
 		fs.mkdirSync('.build', { recursive: true });
 		root = fs.mkdtempSync(path.resolve('.build/cue-reload-test-'));
+		userDataDir = path.join(root, '.user-data');
+		fs.mkdirSync(userDataDir, { recursive: true });
+		prevUserData = process.env.MAESTRO_USER_DATA;
+		process.env.MAESTRO_USER_DATA = userDataDir;
 		fs.mkdirSync(path.join(root, '.maestro'));
 		fs.writeFileSync(path.join(root, '.maestro/cue.yaml'), 'subscriptions: []\n');
 		// Shared-root topology: another agent precedes the explicitly targeted agent.
@@ -123,6 +129,11 @@ describe('CLI interval hot reload in a running desktop runtime', SUITE_OPTIONS, 
 		vi.useRealTimers();
 		vi.restoreAllMocks();
 		vi.clearAllMocks();
+		if (prevUserData === undefined) {
+			delete process.env.MAESTRO_USER_DATA;
+		} else {
+			process.env.MAESTRO_USER_DATA = prevUserData;
+		}
 		fs.rmSync(root, { recursive: true, force: true });
 	});
 

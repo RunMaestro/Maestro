@@ -380,10 +380,20 @@ export async function withOfflineCuePolicyService<T>(
 	}
 }
 
+function isBridgeUnavailableOrUnsupportedError(error: unknown): boolean {
+	if (error instanceof MaestroNotRunningError) return true;
+	if (error instanceof CuePolicyError) return false;
+	const message = error instanceof Error ? error.message : String(error);
+	return /unknown message type|unsupported|not supported|timed out|timeout|econnrefused|socket hang up|connection closed|not connected/i.test(
+		message
+	);
+}
+
 /**
  * Call a `cue_policy_*` or `cue_susfactor_*` action through the live Desktop
  * WebSocket bridge when running, transparently falling back to the Electron-free
- * in-process `CuePolicyService` when the desktop app is closed or `--data-dir` is set.
+ * in-process `CuePolicyService` when the desktop app is closed, older than the
+ * CLI, or `--data-dir` is set.
  */
 export async function callCuePolicyBackend<T>(
 	action: string,
@@ -412,10 +422,11 @@ export async function callCuePolicyBackend<T>(
 			}
 			return { data: response.data as T, via: 'app' };
 		} catch (error) {
-			if (!(error instanceof MaestroNotRunningError)) {
+			if (!isBridgeUnavailableOrUnsupportedError(error)) {
 				throw error;
 			}
-			// App exited between discovery check and connect; fall through to offline mode.
+			// App exited between discovery check and connect, or is an older build
+			// without `cue_policy_*` WS handlers; fall through to offline mode.
 		}
 	}
 
@@ -706,7 +717,7 @@ export async function enforceConfigPolicyWithInlineFlags(
 						).data
 				);
 			} catch (error) {
-				if (!(error instanceof MaestroNotRunningError)) {
+				if (!isBridgeUnavailableOrUnsupportedError(error)) {
 					throw error;
 				}
 				result = await withOfflineCuePolicyService(transportOpts, async ({ service }) =>
@@ -726,10 +737,12 @@ export async function enforceConfigPolicyWithInlineFlags(
 		}
 	} catch (error) {
 		reportPolicyErrorAndExit(error, options);
+		return undefined as never;
 	}
 
 	if (result.blocked) {
 		emitPolicyBlockedAndExit(result.primary, options, result.allBlocking);
+		return undefined as never;
 	}
 	return { evaluation: result.evaluation, grantedWaivers: result.grantedWaivers };
 }

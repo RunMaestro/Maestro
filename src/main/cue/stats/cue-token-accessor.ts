@@ -37,7 +37,7 @@
  */
 
 import type Database from 'better-sqlite3';
-import type { UsageAccounting, UsageStats } from '../../../shared/types';
+import type { UsageAccounting } from '../../../shared/types';
 import type { AgentSessionInfo } from '../../agents';
 import { getSessionStorage } from '../../agents';
 import { getStatsDB } from '../../stats';
@@ -413,73 +413,10 @@ export function getAgentTypesForSessions(maestroSessionIds: string[]): Map<strin
 	return result;
 }
 
-/**
- * Deterministic daily-budget contribution extracted from either live
- * `UsageStats` (from `CueRunResult.usage`) or a `SessionTokenSummary`.
- *
- * When a provider omits `totalCostUsd` (local models, Codex, Claude TUI, SSH
- * streams without USD), `costUsd` is `null` and `totalTokens` still feeds the
- * deterministic `max_tokens_per_day` fallback cap (`PM-08`).
- */
-export interface CueRunBudgetContribution {
-	costUsd: number | null;
-	totalTokens: number;
-}
-
-export function extractRunBudgetContribution(
-	usage: Partial<UsageStats> | Partial<SessionTokenSummary> | null | undefined
-): CueRunBudgetContribution {
-	if (!usage) {
-		return { costUsd: null, totalTokens: 0 };
-	}
-
-	const rawCost =
-		'totalCostUsd' in usage ? usage.totalCostUsd : 'costUsd' in usage ? usage.costUsd : undefined;
-	const costUsd =
-		typeof rawCost === 'number' && Number.isFinite(rawCost) && rawCost >= 0 ? rawCost : null;
-
-	const inputTokens =
-		typeof usage.inputTokens === 'number' &&
-		Number.isFinite(usage.inputTokens) &&
-		usage.inputTokens > 0
-			? usage.inputTokens
-			: 0;
-	const outputTokens =
-		typeof usage.outputTokens === 'number' &&
-		Number.isFinite(usage.outputTokens) &&
-		usage.outputTokens > 0
-			? usage.outputTokens
-			: 0;
-	const cacheRead =
-		'cacheReadInputTokens' in usage &&
-		typeof usage.cacheReadInputTokens === 'number' &&
-		Number.isFinite(usage.cacheReadInputTokens) &&
-		usage.cacheReadInputTokens > 0
-			? usage.cacheReadInputTokens
-			: 'cacheReadTokens' in usage &&
-				  typeof usage.cacheReadTokens === 'number' &&
-				  Number.isFinite(usage.cacheReadTokens) &&
-				  usage.cacheReadTokens > 0
-				? usage.cacheReadTokens
-				: 0;
-	const cacheCreation =
-		'cacheCreationInputTokens' in usage &&
-		typeof usage.cacheCreationInputTokens === 'number' &&
-		Number.isFinite(usage.cacheCreationInputTokens) &&
-		usage.cacheCreationInputTokens > 0
-			? usage.cacheCreationInputTokens
-			: 'cacheCreationTokens' in usage &&
-				  typeof usage.cacheCreationTokens === 'number' &&
-				  Number.isFinite(usage.cacheCreationTokens) &&
-				  usage.cacheCreationTokens > 0
-				? usage.cacheCreationTokens
-				: 0;
-
-	return {
-		costUsd,
-		totalTokens: Math.floor(inputTokens + outputTokens + cacheRead + cacheCreation),
-	};
-}
+export {
+	extractRunBudgetContribution,
+	type CueRunBudgetContribution,
+} from '../policy/cue-runtime-guards';
 
 /**
  * Clear the in-memory token-summary cache. Intended for tests and explicit

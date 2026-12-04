@@ -29,6 +29,7 @@ import { Modal, MODAL_BUTTON_BASE_CLASS, MODAL_BUTTON_SECONDARY_CLASS } from '..
 import { EscCloseButton } from '../../ui/EscCloseButton';
 import { SegmentedControl } from '../../ui/SegmentedControl';
 import { isWebDesktop } from '../../../utils/runtimeContext';
+import { isImeComposing } from '../../../utils/ime';
 import { isCoarsePointer } from '../../../utils/touch';
 import { CueBlastRadiusCard, type CueBlastRadiusSusFactorInfo } from './CueBlastRadiusCard';
 import { buildScopeChoices, copyCliRemediation, type ScopeChoice } from './policyUiHelpers';
@@ -667,6 +668,7 @@ export function CuePolicyRiskModal({
 							value={reason}
 							onChange={(e) => setReason(e.target.value)}
 							onKeyDown={(e) => {
+								if (isImeComposing(e)) return;
 								if (e.key === 'Enter') {
 									e.preventDefault();
 								}

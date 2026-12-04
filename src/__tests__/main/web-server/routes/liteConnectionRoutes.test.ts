@@ -70,6 +70,15 @@ async function fixture() {
 	);
 	const server = Fastify();
 	await server.register(websocket);
+	// @fastify/websocket@11.3.3 injectWS() sends numeric `sec-websocket-version: 13`,
+	// which ws@8.23.1 rejects unless coerced to a string ('13').
+	const origHandleUpgrade = server.websocketServer.handleUpgrade.bind(server.websocketServer);
+	server.websocketServer.handleUpgrade = ((req, socket, head, cb) => {
+		if (typeof req.headers['sec-websocket-version'] === 'number') {
+			req.headers['sec-websocket-version'] = String(req.headers['sec-websocket-version']);
+		}
+		return origHandleUpgrade(req, socket, head, cb);
+	}) as typeof server.websocketServer.handleUpgrade;
 	server.addHook('preHandler', webLoginPreHandler('legacy-secret'));
 	server.get('/', async () => 'unrelated-root');
 	registerPairingRoutes(

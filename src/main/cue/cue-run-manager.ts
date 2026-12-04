@@ -42,11 +42,11 @@ import { buildCuePersistedOutput, sliceHeadByChars } from './cue-text-utils';
 import {
 	DEFAULT_CIRCUIT_BREAKER_FAILURES,
 	DEFAULT_MAX_CHAIN_RUNS,
+	extractRunBudgetContribution,
 	type CueDailyBudgetLimits,
 	type CueRuntimeGuards,
 } from './policy/cue-runtime-guards';
 import type { CueEscalationGuardKind } from './policy/cue-escalation-gate';
-import { extractRunBudgetContribution } from './stats/cue-token-accessor';
 import { captureException } from '../utils/sentry';
 import { substituteTemplateVariables, type TemplateContext } from '../../shared/templateVariables';
 import { buildCueTemplateContext } from './cue-template-context-builder';

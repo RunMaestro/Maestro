@@ -839,6 +839,9 @@ describe('CB-03-02: Fan-in filter, lineage, \\u0000 keys, filter prototype safet
 	});
 
 	it('enforces ownershipWarning and sub.enabled in CueEngine.triggerSubscription (F-15)', async () => {
+		const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cue-runtime-guards-userdata-'));
+		const prevUserData = process.env.MAESTRO_USER_DATA;
+		process.env.MAESTRO_USER_DATA = userDataDir;
 		const sharedRoot = '/tmp/shared-cue-root';
 		const sessions = [
 			createMockSession({ id: 'owner-session', name: 'Owner', projectRoot: sharedRoot }),
@@ -889,6 +892,12 @@ describe('CB-03-02: Fan-in filter, lineage, \\u0000 keys, filter prototype safet
 			engine.stop();
 			loadSpy.mockRestore();
 			watchSpy.mockRestore();
+			if (prevUserData === undefined) {
+				delete process.env.MAESTRO_USER_DATA;
+			} else {
+				process.env.MAESTRO_USER_DATA = prevUserData;
+			}
+			fs.rmSync(userDataDir, { recursive: true, force: true });
 		}
 	});
 
