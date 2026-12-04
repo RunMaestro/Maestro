@@ -181,6 +181,15 @@ describe('thinking entries from one provider stream (T2)', () => {
 		expect(partialTextRoute('claude-code', undefined)).toEqual({ thinking: true, answer: true });
 		expect(partialTextRoute('codex', undefined)).toEqual({ thinking: false, answer: true });
 		expect(partialTextRoute('codex', true)).toEqual({ thinking: true, answer: false });
+		expect(partialTextRoute('codex', undefined, 'commentary')).toEqual({
+			thinking: true,
+			answer: true,
+		});
+		// Only Codex reads the label; another tagged provider still needs isReasoning.
+		expect(partialTextRoute('grok', undefined, 'commentary')).toEqual({
+			thinking: false,
+			answer: true,
+		});
 		expect(partialTextRoute('copilot-cli', true)).toEqual({ thinking: false, answer: false });
 	});
 

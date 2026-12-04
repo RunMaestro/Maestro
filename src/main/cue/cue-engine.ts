@@ -27,6 +27,8 @@ import { isDurableCueEvent } from './triggers/cue-plugin-trigger-source';
 
 import type { MainLogLevel } from '../../shared/logger-types';
 import type { CueLogPayload } from '../../shared/cue-log-types';
+
+type QueueOverflowReport = Omit<Extract<CueLogPayload, { type: 'queueOverflow' }>, 'type'>;
 import type { SessionInfo } from '../../shared/types';
 import {
 	createCueEvent,
@@ -79,6 +81,7 @@ import {
 } from './cue-recovery-service';
 import { createCueCleanupService, type CueCleanupService } from './cue-cleanup-service';
 import { createCueMetrics, type CueMetrics, type CueMetricsCollector } from './cue-metrics';
+import { CUE_DROP_COALESCE_WINDOW_MS, createCueDropCoalescer } from './cue-drop-coalescer';
 import {
 	createCueQueuePersistence,
 	type CueQueuePersistence,
@@ -383,6 +386,20 @@ export class CueEngine {
 		}
 	}
 
+	private readonly overflowCoalescer = createCueDropCoalescer<QueueOverflowReport>(
+		(payload, count) => {
+			const message =
+				count > 1
+					? `[CUE] Queue overflow in "${payload.sessionName}": ${count} more "${payload.subscriptionName}" events dropped in the last ${CUE_DROP_COALESCE_WINDOW_MS / 1000}s`
+					: `[CUE] Queue overflow in "${payload.sessionName}"`;
+			this.meteredOnLog('warn', message, {
+				type: 'queueOverflow',
+				...payload,
+				...(count > 1 ? { droppedCount: count } : {}),
+			} satisfies CueLogPayload);
+		}
+	);
+
 	private meteredOnLog: CueEngineDeps['onLog'] = (level, message, data) => {
 		this.recordMetricFromPayload(data);
 		// Preserve original arity: omit `data` when it's undefined so vi.fn() mocks
@@ -528,11 +545,14 @@ export class CueEngine {
 			onAllowSleep: deps.onAllowSleep,
 			// Phase 12B: surface queue overflow through the same typed-log channel
 			// so the renderer's activity-update listener can toast the user.
+			// A trigger storm can overflow hundreds of thousands of times; each
+			// report is a log line, an IPC send and a renderer toast, so bursts
+			// are coalesced per subscription and outcome.
 			onQueueOverflow: (payload) => {
-				meteredOnLog('warn', `[CUE] Queue overflow in "${payload.sessionName}"`, {
-					type: 'queueOverflow',
-					...payload,
-				} satisfies CueLogPayload);
+				this.overflowCoalescer.record(
+					`${payload.sessionId}\0${payload.subscriptionName}\0${payload.outcome ?? ''}`,
+					payload
+				);
 			},
 			// Phase 12A: queue rows survive app crash / quit.
 			queuePersistence: this.queuePersistence,
@@ -1049,6 +1069,8 @@ export class CueEngine {
 
 		this.startGeneration++;
 		this.enabled = false;
+		// Report drops still inside a coalescing window before going quiet.
+		this.overflowCoalescer.flush();
 		this.pendingPluginRestoreIds = new Set();
 		this.deferredPluginRestoreOwners.clear();
 		this.confirmedRemovedCueOwners.clear();
@@ -1294,6 +1316,9 @@ export class CueEngine {
 	 * `clearQueue` / `clearFanInState` find nothing to delete.
 	 */
 	private finishDrain(): void {
+		// Report drops still inside a coalescing window before metrics reset and
+		// the process exits, as stop() does.
+		this.overflowCoalescer.flush();
 		this.enabled = false;
 		this.startReason = null;
 		if (this.lockHeartbeat) {
@@ -1991,7 +2016,12 @@ export class CueEngine {
 		if (!data || typeof data !== 'object') return;
 		const payload = data as { type?: unknown };
 		if (typeof payload.type !== 'string') return;
-		const typed = payload as { type: string; status?: string; count?: number };
+		const typed = payload as {
+			type: string;
+			status?: string;
+			count?: number;
+			droppedCount?: number;
+		};
 
 		switch (typed.type) {
 			case 'runStarted':
@@ -2013,7 +2043,7 @@ export class CueEngine {
 				this.metrics.increment('runsBlocked');
 				break;
 			case 'queueOverflow':
-				this.metrics.increment('eventsDropped');
+				this.metrics.increment('eventsDropped', typed.droppedCount ?? 1);
 				break;
 			case 'queueRestored':
 				this.metrics.increment('queueRestored', typed.count ?? 0);

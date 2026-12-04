@@ -1094,6 +1094,8 @@ export interface AgentConfigOption {
 	default: any;
 	options?: string[];
 	dynamic?: boolean; // If true, options are fetched at runtime via agents:getConfigOptions IPC
+	/** Display text per select option value; a value without an entry shows as itself. */
+	optionLabels?: Record<string, string>;
 }
 
 /** Selected values only, never a resolved process environment. */

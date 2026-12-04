@@ -653,6 +653,39 @@ describe('autorun IPC handlers', () => {
 			// Only the root was read: neither skipped tree was opened.
 			expect(vi.mocked(fs.readdir)).toHaveBeenCalledTimes(1);
 		});
+
+		it('stops at a folder holding a CACHEDIR.TAG, but not at the root', async () => {
+			// A playbook's scratch folder held cargo build caches (a CARGO_HOME and a
+			// target/, both tagged): over a million files walked on every load.
+			vi.mocked(fs.stat).mockResolvedValue({
+				isDirectory: () => true,
+				isFile: () => false,
+			} as any);
+			const dir = (name: string) => ({
+				name,
+				isDirectory: () => true,
+				isFile: () => false,
+				isSymbolicLink: () => false,
+			});
+			const file = (name: string) => ({
+				name,
+				isDirectory: () => false,
+				isFile: () => true,
+				isSymbolicLink: () => false,
+			});
+			const tree: Record<string, unknown[]> = {
+				'/test/folder': [file('CACHEDIR.TAG'), file('plan.md'), dir('Working')],
+				[path.join('/test/folder', 'Working')]: [file('REPORT.md'), dir('target')],
+				[path.join('/test/folder', 'Working', 'target')]: [file('CACHEDIR.TAG'), file('README.md')],
+			};
+			vi.mocked(fs.readdir).mockImplementation((async (p: string) => tree[p] ?? []) as any);
+
+			const handler = handlers.get('autorun:listDocs');
+			const result = await handler!({} as any, '/test/folder');
+
+			// The root's own tag is ignored; the tagged target/ contributes nothing.
+			expect(result.files).toEqual(['Working/REPORT', 'plan']);
+		});
 	});
 
 	describe('autorun:listDocs SSH', () => {
@@ -680,6 +713,22 @@ describe('autorun IPC handlers', () => {
 				expect.objectContaining({ ignorePatterns: ['.*', 'node_modules', '__pycache__'] }),
 				sampleSshRemote
 			);
+		});
+
+		it('drops documents inside a folder holding a CACHEDIR.TAG', async () => {
+			mockListTreeRemote.mockResolvedValue(
+				listTreeOk([
+					'plan.md',
+					'Working/REPORT.md',
+					'Working/cargo-home/registry/CACHEDIR.TAG',
+					'Working/cargo-home/registry/src/serde/README.md',
+				])
+			);
+
+			const handler = handlers.get('autorun:listDocs');
+			const result = await handler!({} as any, '/remote/folder', 'ssh-remote-1');
+
+			expect(result.files).toEqual(['Working/REPORT', 'plan']);
 		});
 
 		it('should build folders before files and drop the .md extension', async () => {
@@ -851,6 +900,42 @@ describe('autorun IPC handlers', () => {
 
 			expect(result.success).toBe(true);
 			expect(result.hasDocuments).toBe(true);
+		});
+
+		it('does not count documents inside a tagged cache folder', async () => {
+			vi.mocked(fs.stat).mockResolvedValue({
+				isDirectory: () => true,
+				isFile: () => false,
+			} as any);
+			vi.mocked(fs.readdir)
+				.mockResolvedValueOnce([
+					{
+						name: 'cargo-home',
+						isDirectory: () => true,
+						isFile: () => false,
+						isSymbolicLink: () => false,
+					},
+				] as any)
+				.mockResolvedValueOnce([
+					{
+						name: 'CACHEDIR.TAG',
+						isDirectory: () => false,
+						isFile: () => true,
+						isSymbolicLink: () => false,
+					},
+					{
+						name: 'README.md',
+						isDirectory: () => false,
+						isFile: () => true,
+						isSymbolicLink: () => false,
+					},
+				] as any);
+
+			const handler = handlers.get('autorun:hasDocuments');
+			const result = await handler!({} as any, '/test/folder');
+
+			expect(result.success).toBe(true);
+			expect(result.hasDocuments).toBe(false);
 		});
 
 		it('should skip dotfiles and dot directories', async () => {

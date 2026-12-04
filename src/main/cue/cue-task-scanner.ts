@@ -12,6 +12,7 @@ import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import picomatch from 'picomatch';
+import { cueGlobIgnored, staticWatchBase } from './cue-file-watcher';
 import { createCueEvent, type CueEvent } from './cue-types';
 
 export interface CueTaskScannerConfig {
@@ -83,32 +84,73 @@ export function buildTaskPendingPayload(
 	};
 }
 
+const DIRECTORY_STATS = { isFile: () => false };
+
 /**
- * Recursively walk a directory and return all file paths (relative to root).
+ * Every file under `projectRoot` that `watchGlob` matches, as root-relative
+ * paths.
+ *
+ * The walk starts at the glob's static folder and prunes the same folders a
+ * `file.changed` watcher skips ({@link cueGlobIgnored}: dependency trees,
+ * `.git`, and tagged caches such as Cargo's `target/` and registry) unless the
+ * glob names them. It used to list every file in the project on each poll and
+ * filter afterwards, which on a Rust project meant a synchronous walk of a
+ * 900k-file `target/` on the main thread every `poll_minutes`.
+ *
+ * Throws when the project root cannot be read. A static folder that does not
+ * exist yet, or that lies outside the project, matches nothing.
  */
-function walkDir(dir: string, root: string): string[] {
-	const results: string[] = [];
-	let entries: fs.Dirent[];
-	try {
-		entries = fs.readdirSync(dir, { withFileTypes: true });
-	} catch (err) {
-		if (dir === root) throw err;
+interface MatchingFiles {
+	files: string[];
+	/**
+	 * Root-relative folders that could not be listed (a permission error, a
+	 * folder swapped out mid-walk). What lies below them is unknown, not gone.
+	 */
+	unreadableDirs: string[];
+}
+
+function listMatchingFiles(projectRoot: string, watchGlob: string): MatchingFiles {
+	const rootAbs = path.resolve(projectRoot);
+	const isMatch = picomatch(watchGlob);
+	const ignored = cueGlobIgnored(watchGlob, rootAbs);
+	const base = staticWatchBase(watchGlob);
+	const startAbs = base ? path.resolve(rootAbs, ...base.split('/')) : rootAbs;
+	const results: MatchingFiles = { files: [], unreadableDirs: [] };
+
+	// A glob such as `../other/*.md` must not walk outside the project. Only a
+	// leading `..` SEGMENT escapes; a folder named `..notes` is inside.
+	const fromRoot = path.relative(rootAbs, startAbs);
+	if (fromRoot === '..' || fromRoot.startsWith(`..${path.sep}`) || path.isAbsolute(fromRoot)) {
+		fs.readdirSync(rootAbs);
 		return results;
 	}
 
-	for (const entry of entries) {
-		const fullPath = path.join(dir, entry.name);
-		if (entry.isDirectory()) {
-			// Skip common non-content directories
-			if (entry.name === 'node_modules' || entry.name === '.git' || entry.name === '.next') {
-				continue;
+	const walk = (dir: string): void => {
+		let entries: fs.Dirent[];
+		try {
+			entries = fs.readdirSync(dir, { withFileTypes: true });
+		} catch (err) {
+			if (dir === rootAbs) throw err;
+			// A static folder that does not exist yet holds nothing to remember.
+			if (dir !== startAbs || (err as NodeJS.ErrnoException).code !== 'ENOENT') {
+				results.unreadableDirs.push(path.relative(rootAbs, dir));
 			}
-			results.push(...walkDir(fullPath, root));
-		} else if (entry.isFile()) {
-			results.push(path.relative(root, fullPath));
+			return;
 		}
-	}
+		for (const entry of entries) {
+			const fullPath = path.join(dir, entry.name);
+			if (entry.isDirectory()) {
+				if (ignored(fullPath, DIRECTORY_STATS)) continue;
+				walk(fullPath);
+			} else if (entry.isFile()) {
+				const relPath = path.relative(rootAbs, fullPath);
+				// Globs use forward slashes; keep native paths for reads and hash tracking.
+				if (isMatch(relPath.split(path.sep).join('/'))) results.files.push(relPath);
+			}
+		}
+	};
 
+	walk(startAbs);
 	return results;
 }
 
@@ -131,12 +173,9 @@ export interface ScannedTaskFile {
  * regardless of whether the polling scanner has already seen the file.
  */
 export function scanTaskFilesNow(projectRoot: string, watchGlob: string): ScannedTaskFile[] {
-	const isMatch = picomatch(watchGlob);
 	const results: ScannedTaskFile[] = [];
 
-	for (const relPath of walkDir(projectRoot, projectRoot)) {
-		if (!isMatch(relPath)) continue;
-
+	for (const relPath of listMatchingFiles(projectRoot, watchGlob).files) {
 		const absPath = path.resolve(projectRoot, relPath);
 		let content: string;
 		try {
@@ -168,8 +207,7 @@ export function createCueTaskScanner(config: CueTaskScannerConfig): () => void {
 
 	// Track content hashes per file to only trigger on changes
 	const fileHashes = new Map<string, string>();
-
-	const isMatch = picomatch(watchGlob);
+	let initialScanComplete = false;
 
 	function hashContent(content: string): string {
 		return crypto.createHash('sha256').update(content).digest('hex');
@@ -183,8 +221,19 @@ export function createCueTaskScanner(config: CueTaskScannerConfig): () => void {
 		if (!isActive()) return;
 
 		try {
-			const allFiles = walkDir(projectRoot, projectRoot);
-			const matchedFiles = allFiles.filter((f) => isMatch(f));
+			const { files: matchedFiles, unreadableDirs } = listMatchingFiles(projectRoot, watchGlob);
+
+			// Forget files that no longer match so the hash map cannot only grow.
+			// A file under a folder that could not be listed this time keeps its
+			// hash: after a transient error, unchanged files must stay quiet and
+			// changed files must still compare against their previous contents.
+			const present = new Set(matchedFiles);
+			const unknownPrefixes = unreadableDirs.map((dir) => dir + path.sep);
+			for (const relPath of fileHashes.keys()) {
+				if (present.has(relPath)) continue;
+				if (unknownPrefixes.some((prefix) => relPath.startsWith(prefix))) continue;
+				fileHashes.delete(relPath);
+			}
 
 			for (const relPath of matchedFiles) {
 				if (stopped) return;
@@ -208,8 +257,9 @@ export function createCueTaskScanner(config: CueTaskScannerConfig): () => void {
 
 				fileHashes.set(relPath, hash);
 
-				// On first scan, seed the hash but don't fire events
-				if (prevHash === undefined) {
+				// Seed only at startup. New or returning files after that must fire
+				// when they have pending tasks, even if their old hash was pruned.
+				if (!initialScanComplete) {
 					onLog('info', `[CUE] "${triggerName}" seeded task file: ${relPath}`);
 					continue;
 				}
@@ -228,6 +278,7 @@ export function createCueTaskScanner(config: CueTaskScannerConfig): () => void {
 
 				onEvent(event);
 			}
+			initialScanComplete = true;
 		} catch (err) {
 			const message = err instanceof Error ? err.message : String(err);
 			onLog('error', `[CUE] Task scan error for "${triggerName}": ${message}`);

@@ -1367,7 +1367,7 @@ export function AgentConfigOptions({
 												value={opt}
 												style={{ backgroundColor: theme.colors.bgMain }}
 											>
-												{opt || '(default)'}
+												{option.optionLabels?.[opt] ?? (opt || '(default)')}
 											</option>
 										))}
 									</select>

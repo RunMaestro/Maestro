@@ -151,15 +151,20 @@ export function useCue(options?: UseCueOptions): UseCueReturn {
 				// Append the queuedAt timestamp suffix so back-to-back drops
 				// produce distinct toast titles rather than collapsing into
 				// one - the user needs to see every drop.
+				// A burst arrives as its first drop plus one summary per window
+				// with `droppedCount` (the main process coalesces them).
 				const queuedDate = new Date(payload.queuedAt);
 				const stamp = `${queuedDate.toLocaleTimeString()}.${queuedDate.getMilliseconds()}ms`;
+				const count = payload.droppedCount ?? 1;
 				notifyToast({
 					type: 'warning',
 					title: `Cue queue overflow: ${payload.sessionName} (${stamp})`,
 					message:
-						payload.outcome === 'incoming-rejected'
-							? `Incoming "${payload.subscriptionName}" event was not admitted - existing queued events were kept. Increase queue_size or max_concurrent to allow more work.`
-							: `Oldest queued "${payload.subscriptionName}" event was dropped - raise queue_size or max_concurrent to avoid loss.`,
+						count > 1
+							? `${count} more "${payload.subscriptionName}" events were dropped or not admitted in the last few seconds - raise queue_size or max_concurrent, or narrow the trigger.`
+							: payload.outcome === 'incoming-rejected'
+								? `Incoming "${payload.subscriptionName}" event was not admitted - existing queued events were kept. Increase queue_size or max_concurrent to allow more work.`
+								: `Oldest queued "${payload.subscriptionName}" event was dropped - raise queue_size or max_concurrent to avoid loss.`,
 				});
 			}
 			refresh();

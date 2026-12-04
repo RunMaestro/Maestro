@@ -223,7 +223,8 @@ export interface PartialTextRoute {
  * SSH turn) and by `createTurnEventMapper()` (a Federation host's turn).
  *
  * - Copilot: never a thinking chunk (its deltas accumulate and flush once at exit).
- * - The `REASONING_TAGGED_PROVIDERS`: a thinking chunk only when tagged `isReasoning`.
+ * - The `REASONING_TAGGED_PROVIDERS`: a thinking chunk only when tagged `isReasoning`, or when it
+ *   is Codex narration labeled `commentary` (see `isLabeledCommentary()`).
  * - Claude Code, Factory Droid and the rest: EVERY partial is a thinking chunk. Claude's assistant
  *   text arrives as partials with `isReasoning` unset, and that live preview is what drives the
  *   thinking display during a turn; a sticky tab keeps it after the turn.
@@ -232,13 +233,33 @@ export interface PartialTextRoute {
  */
 export function partialTextRoute(
 	provider: string,
-	isReasoning: boolean | undefined
+	isReasoning: boolean | undefined,
+	responsePhase?: ParsedEvent['responsePhase']
 ): PartialTextRoute {
 	return {
 		thinking:
-			provider !== 'copilot-cli' && (!REASONING_TAGGED_PROVIDERS.has(provider) || !!isReasoning),
+			provider !== 'copilot-cli' &&
+			(!REASONING_TAGGED_PROVIDERS.has(provider) ||
+				!!isReasoning ||
+				isLabeledCommentary(provider, responsePhase)),
 		answer: !isReasoning,
 	};
+}
+
+/**
+ * Codex's progress narration ("I'll check X", "the cause is confirmed"), which Codex itself
+ * labels `phase: "commentary"` on the app-server transport. It is a thinking chunk as well as
+ * answer text, the same as a Claude preview: it streams to the thinking display, the turn's
+ * `final_answer` replaces it, and a turn cut before that answer keeps it as the reply. Without
+ * this the app-server default left every commentary message unseen on a normal turn. `codex
+ * exec --json` sends no phase, so its unlabeled messages are answer candidates and stay as they
+ * were.
+ */
+function isLabeledCommentary(
+	provider: string,
+	responsePhase: ParsedEvent['responsePhase'] | undefined
+): boolean {
+	return provider === 'codex' && responsePhase === 'commentary';
 }
 
 export function createTurnEventMapper(options: TurnEventMapperOptions): TurnEventMapper {
@@ -282,7 +303,11 @@ export function createTurnEventMapper(options: TurnEventMapperOptions): TurnEven
 				case 'text': {
 					if (event.isPartial) {
 						if (event.text) {
-							const route = partialTextRoute(options.agentId, event.isReasoning);
+							const route = partialTextRoute(
+								options.agentId,
+								event.isReasoning,
+								event.responsePhase
+							);
 							if (route.thinking) {
 								// A partial that is a thinking chunk is said once, as thinking, even when it is
 								// also answer text (Claude's assistant messages): the desktop streams it to the
