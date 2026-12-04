@@ -17,8 +17,14 @@ const mockHandle = vi.fn((channel: string, fn: (...args: unknown[]) => unknown) 
 	ipcHandlers.set(channel, fn);
 });
 
+const mockReleaseSingleInstanceLock = vi.fn();
+const mockRequestSingleInstanceLock = vi.fn(() => true);
 vi.mock('electron', () => ({
-	app: { getVersion: () => '1.0.4' },
+	app: {
+		getVersion: () => '1.0.4',
+		releaseSingleInstanceLock: () => mockReleaseSingleInstanceLock(),
+		requestSingleInstanceLock: () => mockRequestSingleInstanceLock(),
+	},
 	BrowserWindow: class {},
 	ipcMain: {
 		handle: (channel: string, fn: (...args: unknown[]) => unknown) => mockHandle(channel, fn),
@@ -32,6 +38,12 @@ vi.mock('../../main/utils/logger', () => ({
 		error: vi.fn(),
 		debug: vi.fn(),
 	},
+}));
+
+let mockIsLinux = false;
+vi.mock('../../shared/platformDetection', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../shared/platformDetection')>()),
+	isLinux: () => mockIsLinux,
 }));
 
 vi.mock('../../main/utils/safe-send', () => ({
@@ -62,6 +74,8 @@ const mockAutoUpdater = {
 	allowPrerelease: false,
 	allowDowngrade: false,
 	on: vi.fn(),
+	once: vi.fn(),
+	removeListener: vi.fn(),
 	checkForUpdates: vi.fn(),
 	downloadUpdate: vi.fn(),
 	quitAndInstall: vi.fn(),
@@ -74,10 +88,12 @@ describe('main/auto-updater', () => {
 		vi.resetModules();
 		ipcHandlers.clear();
 		mockAutoUpdater.quitAndInstall.mockReset();
+		mockIsLinux = false;
 	});
 
 	afterEach(() => {
 		vi.restoreAllMocks();
+		vi.unstubAllEnvs();
 	});
 
 	describe('updates:install handler', () => {
@@ -107,6 +123,25 @@ describe('main/auto-updater', () => {
 			expect(onBeforeQuitAndInstall).toHaveBeenCalledTimes(1);
 			expect(mockAutoUpdater.quitAndInstall).toHaveBeenCalledWith(false, true);
 			expect(callOrder).toEqual(['onBeforeQuitAndInstall', 'quitAndInstall']);
+		});
+
+		it('puts the platform in the log message, not the data argument the debug package drops', async () => {
+			const { initAutoUpdater, __setAutoUpdaterForTesting } =
+				await import('../../main/auto-updater');
+			const { logger } = await import('../../main/utils/logger');
+			__setAutoUpdaterForTesting(
+				mockAutoUpdater as unknown as Parameters<typeof __setAutoUpdaterForTesting>[0]
+			);
+			initAutoUpdater({} as Parameters<typeof initAutoUpdater>[0]);
+
+			await ipcHandlers.get('updates:install')!();
+
+			const installCall = vi
+				.mocked(logger.info)
+				.mock.calls.find(([message]) => String(message).startsWith('Installing update'));
+			expect(installCall).toBeTruthy();
+			expect(installCall![0]).toContain(process.platform);
+			expect(installCall).toHaveLength(2);
 		});
 
 		it('still calls quitAndInstall when no onBeforeQuitAndInstall is provided', async () => {
@@ -181,6 +216,88 @@ describe('main/auto-updater', () => {
 				expect.any(Object)
 			);
 			expect(mockAutoUpdater.quitAndInstall).toHaveBeenCalledWith(false, true);
+		});
+	});
+
+	describe('updates:install on a Linux AppImage (#2223)', () => {
+		/** Wire the mock's once/removeListener to a real 'error' listener slot. */
+		function trackErrorListener() {
+			let errorListener: (() => void) | null = null;
+			mockAutoUpdater.once.mockImplementation((event: string, fn: () => void) => {
+				if (event === 'error') errorListener = fn;
+			});
+			mockAutoUpdater.removeListener.mockImplementation((event: string, fn: () => void) => {
+				if (event === 'error' && errorListener === fn) errorListener = null;
+			});
+			return () => errorListener?.();
+		}
+
+		async function installHandlerFor() {
+			const { initAutoUpdater, __setAutoUpdaterForTesting } =
+				await import('../../main/auto-updater');
+			__setAutoUpdaterForTesting(
+				mockAutoUpdater as unknown as Parameters<typeof __setAutoUpdaterForTesting>[0]
+			);
+			initAutoUpdater({} as Parameters<typeof initAutoUpdater>[0]);
+			return ipcHandlers.get('updates:install')!;
+		}
+
+		it('releases the single-instance lock before quitAndInstall spawns the new AppImage', async () => {
+			mockIsLinux = true;
+			vi.stubEnv('APPIMAGE', '/home/user/Maestro-1.1.2.AppImage');
+			trackErrorListener();
+			const callOrder: string[] = [];
+			mockReleaseSingleInstanceLock.mockImplementation(() => callOrder.push('release'));
+			mockAutoUpdater.quitAndInstall.mockImplementation(() => callOrder.push('quitAndInstall'));
+
+			await (
+				await installHandlerFor()
+			)();
+
+			expect(callOrder).toEqual(['release', 'quitAndInstall']);
+			expect(mockRequestSingleInstanceLock).not.toHaveBeenCalled();
+			expect(mockAutoUpdater.removeListener).toHaveBeenCalledWith('error', expect.any(Function));
+		});
+
+		it('takes the lock back when the AppImage install fails and Maestro keeps running', async () => {
+			mockIsLinux = true;
+			vi.stubEnv('APPIMAGE', '/home/user/Maestro-1.1.2.AppImage');
+			const emitError = trackErrorListener();
+			// electron-updater reports an install failure by emitting 'error'
+			// synchronously inside quitAndInstall, and then does not quit.
+			mockAutoUpdater.quitAndInstall.mockImplementation(() => emitError());
+
+			await (
+				await installHandlerFor()
+			)();
+
+			expect(mockReleaseSingleInstanceLock).toHaveBeenCalledTimes(1);
+			expect(mockRequestSingleInstanceLock).toHaveBeenCalledTimes(1);
+		});
+
+		it('keeps the lock for a Linux package install, which relaunches after this process exits', async () => {
+			mockIsLinux = true;
+			vi.stubEnv('APPIMAGE', '');
+
+			await (
+				await installHandlerFor()
+			)();
+
+			expect(mockAutoUpdater.quitAndInstall).toHaveBeenCalledWith(false, true);
+			expect(mockReleaseSingleInstanceLock).not.toHaveBeenCalled();
+			expect(mockAutoUpdater.once).not.toHaveBeenCalled();
+		});
+
+		it('keeps the lock off Linux even when APPIMAGE is set', async () => {
+			mockIsLinux = false;
+			vi.stubEnv('APPIMAGE', '/home/user/Maestro-1.1.2.AppImage');
+
+			await (
+				await installHandlerFor()
+			)();
+
+			expect(mockAutoUpdater.quitAndInstall).toHaveBeenCalledWith(false, true);
+			expect(mockReleaseSingleInstanceLock).not.toHaveBeenCalled();
 		});
 	});
 

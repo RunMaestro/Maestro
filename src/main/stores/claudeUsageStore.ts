@@ -154,6 +154,17 @@ export function resolveConfigDirKey(env: NodeJS.ProcessEnv): string {
 }
 
 /**
+ * Return the stored `explicitConfigDir` mode for `configDirKey` from retained
+ * snapshots (surviving the 24h decision TTL), falling back to `true` for
+ * non-default dirs and `undefined` for an unknown `~/.claude` dir.
+ */
+export function getStoredExplicitConfigDir(configDirKey: string): boolean | undefined {
+	const stored = getRetainedSnapshots()[configDirKey]?.explicitConfigDir;
+	if (stored !== undefined) return stored;
+	return configDirKey === resolveConfigDirKey({}) ? undefined : true;
+}
+
+/**
  * Test-only hook: reset the cached singleton so the next call constructs a
  * fresh `Store`. Not exported from the module's public API.
  */

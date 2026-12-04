@@ -661,9 +661,12 @@ describe('AgentSelectionScreen hooks', () => {
 
 		vi.useFakeTimers();
 		await act(async () => {
-			fireEvent.keyDown(within(grok).getByRole('button', { name: 'Customize agent settings' }), {
-				key: 'Enter',
-			});
+			// Customize is the tile's sibling, inside the tile's wrapper (#1895).
+			const tileWrapper = grok.parentElement as HTMLElement;
+			fireEvent.keyDown(
+				within(tileWrapper).getByRole('button', { name: 'Customize agent settings' }),
+				{ key: 'Enter' }
+			);
 		});
 		await act(async () => vi.advanceTimersByTimeAsync(150));
 		expect(screen.getByRole('heading', { name: 'Configure Grok CLI' })).toBeInTheDocument();

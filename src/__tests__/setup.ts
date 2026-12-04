@@ -229,6 +229,7 @@ if (typeof window !== 'undefined') {
 // Mock window.maestro API (Electron IPC bridge)
 const mockMaestro = {
 	settings: {
+		markDidYouKnowTipSeen: vi.fn().mockResolvedValue(undefined),
 		get: vi.fn().mockResolvedValue(undefined),
 		set: vi.fn().mockResolvedValue(undefined),
 		getAll: vi.fn().mockResolvedValue({}),

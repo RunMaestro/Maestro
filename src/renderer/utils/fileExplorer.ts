@@ -6,7 +6,12 @@ import {
 import { isImageFile } from '../../shared/gitUtils';
 import { unloadedFileTreeState as sharedUnloadedFileTreeState } from '../../shared/fileTreeCache';
 import { isMediaFile } from '../../shared/mediaTypes';
-import { shouldIgnore, parseGitignoreContent, LOCAL_IGNORE_DEFAULTS } from '../../shared/globUtils';
+import {
+	shouldIgnore,
+	parseGitignoreContent,
+	LOCAL_IGNORE_DEFAULTS,
+	ALWAYS_VISIBLE_MAX_ENTRIES,
+} from '../../shared/globUtils';
 import { logger } from './logger';
 import type { Session } from '../types';
 
@@ -191,6 +196,8 @@ interface LoadingState {
 	 * sibling directories of their budget.
 	 */
 	budgetUsed: number;
+	/** Files loaded from always-visible subtrees, bounded by ALWAYS_VISIBLE_MAX_ENTRIES. */
+	alwaysVisibleUsed: number;
 	/** True once we've hit the entry cap and started skipping further files. */
 	truncated: boolean;
 	/** Optional abort signal - when aborted, the recursion stops issuing new readDir calls. */
@@ -299,7 +306,8 @@ function withFolderChildren(
  * processed before other entries at every level and walked with an unlimited
  * budget - their files do not count toward `maxEntries`. This guarantees that
  * project-critical content survives even on SSH remotes where the cap has
- * been reduced.
+ * been reduced. They still stop at the hard `ALWAYS_VISIBLE_MAX_ENTRIES`
+ * ceiling, so a runaway `.maestro` cannot flood the renderer.
  *
  * @param dirPath - The directory path to load
  * @param maxDepth - Maximum recursion depth (default: 5)
@@ -393,6 +401,7 @@ export async function loadFileTree(
 		isRemote,
 		maxEntries: maxEntries > 0 ? maxEntries : Number.POSITIVE_INFINITY,
 		budgetUsed: 0,
+		alwaysVisibleUsed: 0,
 		truncated: false,
 		signal,
 	};
@@ -425,7 +434,8 @@ async function fetchRemoteGitignorePatterns(
  *
  * @param unlimitedBudget When true, the entry cap is bypassed for this subtree
  *   and its descendants. Used to fully load always-visible directories like
- *   `.maestro` even when the SSH-reduced cap has been reached elsewhere.
+ *   `.maestro` even when the SSH-reduced cap has been reached elsewhere. The
+ *   subtree still stops at the hard ALWAYS_VISIBLE_MAX_ENTRIES ceiling.
  */
 async function loadFileTreeRecursive(
 	dirPath: string,
@@ -489,6 +499,9 @@ async function loadFileTreeRecursive(
 			// e.g. all of `.maestro/playbooks/**` survives the cap.
 			const childUnlimited =
 				unlimitedBudget || (entry.isDirectory && ALWAYS_VISIBLE_FILES.has(entry.name));
+			const hasBudget = childUnlimited
+				? state.alwaysVisibleUsed < ALWAYS_VISIBLE_MAX_ENTRIES
+				: state.budgetUsed < state.maxEntries;
 
 			if (entry.isDirectory) {
 				if (state.signal?.aborted) throw new FileTreeAbortError();
@@ -496,7 +509,7 @@ async function loadFileTreeRecursive(
 				// subdirectory (permissions, spaces in name over SSH, broken
 				// symlinks, etc.) doesn't kill the entire tree walk.
 				let children: FileTreeNode[] = [];
-				if (childUnlimited || state.budgetUsed < state.maxEntries) {
+				if (hasBudget) {
 					try {
 						children = await loadFileTreeRecursive(
 							`${dirPath}/${entry.name}`,
@@ -523,13 +536,14 @@ async function loadFileTreeRecursive(
 					children,
 				});
 			} else if (entry.isFile) {
-				if (!unlimitedBudget && state.budgetUsed >= state.maxEntries) {
+				if (!hasBudget) {
 					state.truncated = true;
 					// Stop adding files at this level; siblings in deeper dirs
 					// also short-circuit via the directory guard above.
 					continue;
 				}
-				if (!unlimitedBudget) state.budgetUsed++;
+				if (unlimitedBudget) state.alwaysVisibleUsed++;
+				else state.budgetUsed++;
 				state.filesFound++;
 				tree.push({
 					name: entry.name,
@@ -783,6 +797,7 @@ export async function loadFileTreeRemoteBatched(
 	let maestroChildren: FileTreeNode[] = [];
 	let maestroDirsScanned = 0;
 	let maestroFilesFound = 0;
+	let maestroTruncated = false;
 	try {
 		const maestroResult = await window.maestro.fs.listTreeRemote(
 			`${rootPath}/.maestro`,
@@ -790,13 +805,16 @@ export async function loadFileTreeRemoteBatched(
 			{
 				maxDepth,
 				ignorePatterns: [],
-				maxFiles: undefined,
+				// Exempt from the user's entry cap, but never unbounded: a `.maestro`
+				// holding thousands of Auto Run documents must not stall the tree.
+				maxFiles: ALWAYS_VISIBLE_MAX_ENTRIES,
 			}
 		);
 		if (signal?.aborted) throw new FileTreeAbortError();
 		maestroChildren = buildTreeFromPaths(maestroResult.directories, maestroResult.files);
 		maestroDirsScanned = maestroResult.directories.length;
 		maestroFilesFound = maestroResult.files.length;
+		maestroTruncated = maestroResult.truncated;
 		partial.maestro = maestroChildren;
 		onPhase?.('maestro', partial);
 	} catch (err) {
@@ -837,24 +855,26 @@ export async function loadFileTreeRemoteBatched(
 	let deepListings = 0;
 	let deepDirsScanned = 0;
 	let deepFilesFound = 0;
+	let deepTruncated = false;
 	for (const relPath of deepFolders) {
 		if (deepListings >= MAX_REMOTE_DEEP_FOLDER_LISTINGS) break;
 		if (!isDepthCappedFolder(finalTree, relPath, maxDepth)) continue;
 		deepListings++;
+		const inMaestro = relPath === '.maestro' || relPath.startsWith('.maestro/');
 		try {
 			const listing = await window.maestro.fs.listTreeRemote(
 				`${rootPath}/${relPath}`,
 				sshRemoteId,
 				{
 					maxDepth: 1,
-					// `.maestro` is never subject to ignore patterns, at any depth.
-					ignorePatterns:
-						relPath === '.maestro' || relPath.startsWith('.maestro/')
-							? []
-							: effectiveIgnorePatterns,
+					// `.maestro` is never subject to ignore patterns, at any depth,
+					// but it keeps the same hard ceiling as its top-level listing.
+					ignorePatterns: inMaestro ? [] : effectiveIgnorePatterns,
+					maxFiles: inMaestro ? ALWAYS_VISIBLE_MAX_ENTRIES : undefined,
 				}
 			);
 			if (signal?.aborted) throw new FileTreeAbortError();
+			if (listing.truncated) deepTruncated = true;
 			finalTree = withFolderChildren(
 				finalTree,
 				relPath.split('/'),
@@ -879,7 +899,11 @@ export async function loadFileTreeRemoteBatched(
 		});
 	}
 
-	return { tree: finalTree, truncated: restResult.truncated, filesFound: totalFiles };
+	return {
+		tree: finalTree,
+		truncated: restResult.truncated || maestroTruncated || deepTruncated,
+		filesFound: totalFiles,
+	};
 }
 
 export interface FlatTreeNode extends FileTreeNode {

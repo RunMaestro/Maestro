@@ -32,6 +32,10 @@ import type {
 	CodexResetCreditConsumeResult,
 	CodexResetCreditsDetail,
 } from '../../shared/codexResetCredits';
+import type {
+	ClaudeResetGrantConsumeResult,
+	ClaudeResetGrantsDetail,
+} from '../../shared/claudeResetGrants';
 import type { KnownAuthDirs } from '../../shared/authPaths';
 import type { KnownEnvVarKeys } from '../../shared/envVarCatalog';
 import {
@@ -404,6 +408,30 @@ export function createAgentsApi() {
 			idempotencyKey?: string
 		): Promise<CodexResetCreditConsumeResult> =>
 			ipcRenderer.invoke('agents:consumeCodexResetCredit', codexHome, creditId, idempotencyKey),
+
+		/**
+		 * READ: every usage-limit reset grant one Claude account holds.
+		 *
+		 * The COUNT rides `getClaudeUsageSnapshots()` when the sample came from
+		 * the OAuth endpoint, so call this only when a surface renders the list.
+		 */
+		getClaudeResetGrants: (
+			configDir: string
+		): Promise<{ ok: boolean; detail?: ClaudeResetGrantsDetail; error?: string }> =>
+			ipcRenderer.invoke('agents:getClaudeResetGrants', configDir),
+
+		/**
+		 * WRITE: claim one Claude reset grant, clearing that account's usage limit.
+		 *
+		 * Irreversible and finite. Pass a stable `idempotencyKey` when the caller
+		 * may retry. Main re-samples Claude usage afterwards.
+		 */
+		consumeClaudeResetGrant: (
+			configDir: string,
+			grantId: string,
+			idempotencyKey?: string
+		): Promise<ClaudeResetGrantConsumeResult> =>
+			ipcRenderer.invoke('agents:consumeClaudeResetGrant', configDir, grantId, idempotencyKey),
 
 		/**
 		 * Trigger a fresh `runStartupUsageSampling()` pass on main so every known

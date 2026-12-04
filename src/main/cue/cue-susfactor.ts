@@ -22,16 +22,27 @@
  * Configurable via `susfactor_fail_mode` (`'closed' | 'escalate' | 'open'`):
  * - `'closed'`: block delivery on timeout, 5xx, network error, or missing token.
  * - `'escalate'`: halt unguarded delivery and invoke escalation hook.
- * - `'open'`: log loudly and allow delivery.
+ * - `'open'`: log loudly and allow delivery, raising status notices (see
+ *   {@link setSusFactorStatusNotifier}) so missing tokens or sustained 0DIN
+ *   failures are never silent.
  * When scan requirement is `'required'` (e.g. enterprise policy), fail-closed
  * is forced and empty-text short-circuiting never bypasses mandatory checks.
+ *
+ * ## Where the token comes from
+ *
+ * `ODIN_API_TOKEN` in the environment wins. When it is unset, and the host has
+ * opted in with {@link enableSusFactorKeyringFallback}, the OS credential store
+ * is read (service `ODIN_API_TOKEN`, account = the OS user), so the token
+ * survives a reboot without living in a plaintext file.
  */
 
 import * as crypto from 'crypto';
+import * as os from 'os';
 import type { CueSusFactorFailMode } from '../../shared/cue/policy-contracts';
 import type { CueEvent } from './cue-types';
 import { mapWithConcurrency } from '../utils/concurrency';
 import { fetchWithTimeout } from '../utils/fetchWithTimeout';
+import { createAsyncKeyringEntry } from '../utils/keyring';
 
 const ACCESS_TOKEN_URL = 'https://0din.ai/api/v1/access_tokens';
 const SUS_URL = 'https://defense.0din.ai/api/v1/sus';
@@ -179,6 +190,56 @@ export function emitSusFactorBlockNotice(notice: SusFactorBlockNotice): void {
 	}
 }
 
+/**
+ * The check is enabled but is not actually running.
+ *
+ * - `unconfigured`: no token in the environment or the credential store.
+ * - `failing`: {@link FAIL_OPEN_STREAK_NOTICE} items in a row failed open
+ *   (timeout, 5xx, rejected token, no usable score).
+ *
+ * Each kind is raised once, then stays quiet until the check recovers: a token
+ * appears, or an item scores.
+ */
+export interface SusFactorStatusNotice {
+	kind: 'unconfigured' | 'failing';
+	/** The agent whose subscription hit the condition, for the click target. */
+	sessionId: string;
+	subscriptionName: string;
+	/** The last failure message, for `failing`. */
+	detail?: string;
+}
+
+/** Consecutive fail-open results before the `failing` notice is raised. */
+export const FAIL_OPEN_STREAK_NOTICE = 3;
+
+let statusNotifier: ((notice: SusFactorStatusNotice) => void) | null = null;
+let unconfiguredNoticeRaised = false;
+let failingNoticeRaised = false;
+let failOpenStreak = 0;
+let lastFailOpenDetail: string | null = null;
+
+export function setSusFactorStatusNotifier(
+	fn: ((notice: SusFactorStatusNotice) => void) | null
+): void {
+	statusNotifier = fn;
+}
+
+function emitStatusNotice(notice: SusFactorStatusNotice): void {
+	try {
+		statusNotifier?.(notice);
+	} catch {
+		/* notifier is best-effort */
+	}
+}
+
+/** Exposed for tests - forgets which status notices were already raised. */
+export function resetSusFactorStatus(): void {
+	unconfiguredNoticeRaised = false;
+	failingNoticeRaised = false;
+	failOpenStreak = 0;
+	lastFailOpenDetail = null;
+}
+
 // ─── Token cache ─────────────────────────────────────────────────────────────
 
 let cachedJwt: string | null = null;
@@ -188,11 +249,104 @@ let cachedJwtAt = 0;
 export function resetSusFactorTokenCache(): void {
 	cachedJwt = null;
 	cachedJwtAt = 0;
+	keyringToken = null;
+	keyringCheckedAt = Number.NEGATIVE_INFINITY;
+	keyringRead = null;
+}
+
+/** Credential-store service the token is read from when the environment has none. */
+export const ODIN_TOKEN_KEYRING_SERVICE = 'ODIN_API_TOKEN';
+
+/**
+ * How long a credential-store MISS is trusted. A hit is kept for the process
+ * lifetime; a miss is re-read this often so a token added after launch is
+ * picked up without a restart, without a native call on every poll.
+ */
+const KEYRING_MISS_RECHECK_MS = 5 * 60_000;
+
+/** Null until the host opts in, so unit tests never touch the real store. */
+let keyringReader: (() => Promise<string | null>) | null = null;
+let keyringToken: string | null = null;
+let keyringCheckedAt = Number.NEGATIVE_INFINITY;
+let keyringRead: Promise<void> | null = null;
+
+async function readTokenFromKeyring(): Promise<string | null> {
+	let account: string;
+	try {
+		account = os.userInfo().username;
+	} catch {
+		return null;
+	}
+	const entry = createAsyncKeyringEntry(ODIN_TOKEN_KEYRING_SERVICE, account);
+	if (!entry) return null;
+	try {
+		return (await entry.getPassword()) ?? null;
+	} catch {
+		// Locked keychain, no keyring daemon, or access denied: same as unset.
+		return null;
+	}
+}
+
+/**
+ * Read the credential store in the background. The read is async on purpose:
+ * an item created outside Maestro (`security add-generic-password` without
+ * `-T`) makes macOS ask before Maestro may read it, and a synchronous read
+ * would hold the main process until someone answers. Callers never wait on
+ * it; {@link readKeyringToken} serves whatever the last read found. Resolves
+ * when the read settles (tests await it).
+ */
+export function refreshSusFactorKeyringToken(): Promise<void> {
+	if (!keyringReader) return Promise.resolve();
+	if (keyringRead) return keyringRead;
+	const reader = keyringReader;
+	keyringCheckedAt = Date.now();
+	keyringRead = reader()
+		.catch(() => null)
+		.then((raw) => {
+			// A newer opt-in (or opt-out) replaced the reader: drop this answer.
+			if (keyringReader !== reader) return;
+			keyringToken = raw && raw.trim() !== '' ? raw.trim() : null;
+		})
+		.finally(() => {
+			keyringRead = null;
+		});
+	return keyringRead;
+}
+
+/**
+ * Let the token come from the OS credential store when `ODIN_API_TOKEN` is not
+ * in the environment. The desktop main process calls this once at startup,
+ * which starts the first read right away. `reader` is injectable for tests;
+ * pass null to turn the fallback off.
+ */
+export function enableSusFactorKeyringFallback(
+	reader: (() => Promise<string | null>) | null = readTokenFromKeyring
+): void {
+	keyringReader = reader;
+	keyringToken = null;
+	keyringCheckedAt = Number.NEGATIVE_INFINITY;
+	keyringRead = null;
+	if (reader && !process.env.ODIN_API_TOKEN?.trim()) void refreshSusFactorKeyringToken();
+}
+
+/** True while the first credential-store read has not answered yet. */
+function keyringReadPending(): boolean {
+	return keyringRead !== null && keyringToken === null;
+}
+
+function readKeyringToken(): string | null {
+	if (!keyringReader) return null;
+	if (keyringToken) return keyringToken;
+	if (Date.now() - keyringCheckedAt >= KEYRING_MISS_RECHECK_MS) {
+		void refreshSusFactorKeyringToken();
+	}
+	return null;
 }
 
 function readApiToken(): string | null {
 	const raw = process.env.ODIN_API_TOKEN;
-	return raw && raw.trim() !== '' ? raw.trim() : null;
+	if (raw && raw.trim() !== '') return raw.trim();
+	return readKeyringToken();
 }
 
 export function isSusFactorConfigured(): boolean {
@@ -212,6 +366,12 @@ async function getJwt(now: number, force: boolean): Promise<string | null> {
 		TOKEN_TIMEOUT_MS
 	);
 	if (!res.ok) {
+		if (res.status === 401 || res.status === 403) {
+			// A rejected stored token must not be trusted for the process
+			// lifetime; re-read the store after the miss window instead.
+			keyringToken = null;
+			keyringCheckedAt = Date.now();
+		}
 		throw new Error(`0DIN token exchange failed: HTTP ${res.status}`);
 	}
 	const body = (await res.json()) as { token?: unknown };
@@ -329,9 +489,13 @@ async function scoreSusFactorDetailed(
 
 		const usable = scores.filter((s): s is number => s !== null);
 		if (usable.length === 0) {
+			noteFailOpen('0DIN returned no usable score');
 			return { ok: false, reason: 'no-usable-score', detail: '0DIN returned no usable score' };
 		}
 
+		failOpenStreak = 0;
+		failingNoticeRaised = false;
+		lastFailOpenDetail = null;
 		const score = Math.max(...usable);
 		const verdict: SusFactorVerdict = {
 			score,
@@ -346,10 +510,12 @@ async function scoreSusFactorDetailed(
 		);
 		return { ok: true, verdict };
 	} catch (err) {
+		const detail = err instanceof Error ? err.message : String(err);
+		noteFailOpen(detail);
 		return {
 			ok: false,
 			reason: 'api-error',
-			detail: err instanceof Error ? err.message : String(err),
+			detail,
 		};
 	}
 }
@@ -377,6 +543,11 @@ export async function scoreSusFactor(
 		);
 	}
 	return null;
+}
+
+function noteFailOpen(detail: string): void {
+	failOpenStreak += 1;
+	lastFailOpenDetail = detail;
 }
 
 // ─── GitHub event guard ──────────────────────────────────────────────────────
@@ -840,10 +1011,38 @@ function handleUnavailable(
 }
 
 /**
+ * An enabled check met third-party text but has no token. Callers that emit
+ * synchronously when {@link wouldScoreText} is false call this too, so a
+ * missing token is never silent no matter which path skipped the guard.
+ */
+export function noteSusFactorUnconfigured(params: {
+	sessionId: string;
+	subscriptionName: string;
+	onLog: Logger;
+}): void {
+	if (unconfiguredNoticeRaised) return;
+	// The credential store has not answered yet (it may be waiting on a macOS
+	// access prompt). That is not "no token"; the next item asks again.
+	if (keyringReadPending()) return;
+	unconfiguredNoticeRaised = true;
+	params.onLog(
+		'warn',
+		'[CUE] SusFactor is enabled but ODIN_API_TOKEN is not set (environment or credential store) - third-party GitHub/webhook text is reaching agents UNSCORED'
+	);
+	emitStatusNotice({
+		kind: 'unconfigured',
+		sessionId: params.sessionId,
+		subscriptionName: params.subscriptionName,
+	});
+}
+
+/**
  * The one gate every scored Cue source goes through: requirement check,
  * truncation alignment, scoped `(subscriptionId, contentHash)` verdict cache,
  * scoring, configurable fail mode (`closed` | `escalate` | `open`), and the
  * `cue_susfactor_blocks` record.
+ * Each source only decides WHAT text is attacker-controllable and how to name
+ * the item.
  *
  * Never throws - unexpected errors follow the resolved `failMode`.
  */
@@ -898,6 +1097,13 @@ async function guardScoredTextInner(
 	contentHash: string
 ): Promise<SusFactorGuardDetailedResult> {
 	const { event, enabled, threshold, onLog, itemRef } = params;
+	if (!wouldScoreText(enabled, scoredText, { failMode, requirement })) {
+		if (enabled && scoredText.trim() !== '') noteSusFactorUnconfigured(params);
+		return { allowed: true, outcome: 'allow' };
+	}
+	if (isSusFactorConfigured()) {
+		unconfiguredNoticeRaised = false;
+	}
 
 	// Check mandatory scan requirement BEFORE any empty-text or disabled short-circuit (F-04).
 	if (requirement === 'required') {
@@ -954,20 +1160,31 @@ async function guardScoredTextInner(
 	const scoreResult = await Promise.race<ScoreDetailedResult>([
 		scoreWork,
 		new Promise<ScoreDetailedResult>((resolve) => {
-			budgetTimer = setTimeout(
-				() =>
-					resolve({
-						ok: false,
-						reason: 'api-error',
-						detail: `SusFactor total scoring budget (${SUSFACTOR_TOTAL_BUDGET_MS}ms) exceeded`,
-					}),
-				SUSFACTOR_TOTAL_BUDGET_MS
-			);
+			budgetTimer = setTimeout(() => {
+				const detail = `SusFactor total scoring budget (${SUSFACTOR_TOTAL_BUDGET_MS}ms) exceeded`;
+				noteFailOpen(detail);
+				resolve({
+					ok: false,
+					reason: 'api-error',
+					detail,
+				});
+			}, SUSFACTOR_TOTAL_BUDGET_MS);
 			budgetTimer.unref?.();
 		}),
 	]);
 	if (budgetTimer) clearTimeout(budgetTimer);
 	if (!scoreResult.ok) {
+		if (scoreResult.reason === 'missing-token' && failMode === 'open') {
+			noteSusFactorUnconfigured(params);
+		} else if (failOpenStreak >= FAIL_OPEN_STREAK_NOTICE && !failingNoticeRaised) {
+			failingNoticeRaised = true;
+			emitStatusNotice({
+				kind: 'failing',
+				sessionId: params.sessionId,
+				subscriptionName: params.subscriptionName,
+				detail: lastFailOpenDetail ?? scoreResult.detail ?? undefined,
+			});
+		}
 		return handleUnavailable(
 			params,
 			failMode,

@@ -14,6 +14,7 @@ import {
 	readGroups,
 } from '../services/storage';
 import { withMaestroClient, UnsupportedCommandError } from '../services/maestro-client';
+import { resolveDesktopAgentId } from '../services/session-command';
 import { ExitCode } from '../exit-codes';
 import { MaestroNotRunningError, MAESTRO_NOT_RUNNING_CODE } from '../services/maestro-not-running';
 import { getSettingDefault } from '../../shared/settingsMetadata';
@@ -500,7 +501,7 @@ export async function runDispatch(
 
 	let agentId: string;
 	try {
-		agentId = resolveAgentId(agentIdArg);
+		agentId = await resolveDesktopAgentId(agentIdArg);
 	} catch (error) {
 		const msg = error instanceof Error ? error.message : 'Unknown error';
 		return { success: false, error: msg, code: 'AGENT_NOT_FOUND' };

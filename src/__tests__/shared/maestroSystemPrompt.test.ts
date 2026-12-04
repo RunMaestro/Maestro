@@ -10,7 +10,9 @@ import {
 	assembleMaestroSystemPrompt,
 	systemPromptSectionsFor,
 	MAESTRO_SYSTEM_PROMPT_SECTION_SEPARATOR,
+	SSH_REMOTE_SECTION_REF,
 } from '../../shared/maestroSystemPrompt';
+import { CORE_PROMPTS } from '../../shared/promptDefinitions';
 import {
 	FIRST_PARTY_PLUGIN_DEFINITIONS,
 	COMPUTER_HISTORY_FIRST_PARTY_PLUGIN,
@@ -43,7 +45,10 @@ describe('systemPromptSectionsFor', () => {
 		const ids = (flags: unknown, isSsh: boolean) =>
 			systemPromptSectionsFor(flags, { isSsh }).map((ref) => ref.promptId);
 		expect(ids({ ...CUE_OFF, concerto: true }, false)).toEqual(['concerto-system']);
-		expect(ids({ ...CUE_OFF, concerto: true }, true)).toEqual(['concerto-system']);
+		expect(ids({ ...CUE_OFF, concerto: true }, true)).toEqual([
+			'concerto-system',
+			'ssh-remote-system',
+		]);
 		expect(ids({ ...CUE_OFF, concerto: false }, false)).toEqual([]);
 		expect(ids(CUE_OFF, false)).toEqual([]);
 	});
@@ -54,7 +59,7 @@ describe('systemPromptSectionsFor', () => {
 		const ids = (flags: unknown, isSsh: boolean) =>
 			systemPromptSectionsFor(flags, { isSsh }).map((ref) => ref.promptId);
 		expect(ids({ maestroCue: true }, false)).toEqual(['cue-system']);
-		expect(ids({ maestroCue: true }, true)).toEqual(['cue-system']);
+		expect(ids({ maestroCue: true }, true)).toEqual(['cue-system', 'ssh-remote-system']);
 		expect(ids(CUE_OFF, false)).toEqual([]);
 	});
 
@@ -88,8 +93,34 @@ describe('systemPromptSectionsFor', () => {
 	it('skips localOnly sections for SSH agents', () => {
 		expect(COMPUTER_HISTORY_FIRST_PARTY_PLUGIN.systemPromptSection?.localOnly).toBe(true);
 		expect(systemPromptSectionsFor({ ...CUE_OFF, computerHistory: true }, { isSsh: true })).toEqual(
-			[]
+			[SSH_REMOTE_SECTION_REF]
 		);
+	});
+
+	// An SSH agent's shell is on the remote host: the maestro-cli paths in the
+	// prompt do not exist there, and a maestro-cli on PATH drives another install.
+	describe('the SSH remote section', () => {
+		it('is a core prompt that ships with the app', () => {
+			expect(CORE_PROMPTS.map((p) => p.id)).toContain(SSH_REMOTE_SECTION_REF.promptId);
+		});
+
+		it('is given to every SSH agent, with every feature off', () => {
+			expect(systemPromptSectionsFor(CUE_OFF, { isSsh: true })).toEqual([SSH_REMOTE_SECTION_REF]);
+		});
+
+		it('comes last, after every plugin section', () => {
+			const refs = systemPromptSectionsFor({ maestroCue: true, concerto: true }, { isSsh: true });
+			expect(refs.at(-1)).toEqual(SSH_REMOTE_SECTION_REF);
+			expect(refs.length).toBeGreaterThan(1);
+		});
+
+		it('is never given to a local agent', () => {
+			expect(systemPromptSectionsFor(CUE_OFF, { isSsh: false })).toEqual([]);
+		});
+
+		it('is left out of a sections-only spawn (the Group Chat moderator)', () => {
+			expect(systemPromptSectionsFor(CUE_OFF, { isSsh: true, sectionsOnly: true })).toEqual([]);
+		});
 	});
 
 	it('only ever yields plugins that declare a section, in registry order', () => {
@@ -149,7 +180,7 @@ describe('systemPromptSectionsFor', () => {
 					{ ...CUE_OFF, maestroRun: true },
 					{ isSsh: true, readyFlags: ['maestroRun'] }
 				)
-			).toEqual([]);
+			).toEqual([SSH_REMOTE_SECTION_REF]);
 		});
 
 		it('does not gate a section that never asked for it', () => {

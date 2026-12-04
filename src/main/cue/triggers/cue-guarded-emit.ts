@@ -31,6 +31,7 @@ import {
 	currentSusFactorScanRequirement,
 	extractGitHubScorableText,
 	extractWebhookScorableText,
+	noteSusFactorUnconfigured,
 	resolveSusFactorMaxChars,
 	wouldScoreText,
 	type GuardGitHubEventParams,
@@ -162,6 +163,14 @@ export function createCueGuardedEmitter(ctx: CueTriggerSourceContext): CueGuarde
 			}
 
 			if (!wouldScoreText(enabled, scorableText, { failMode, requirement })) {
+				if (enabled && scorableText.trim() !== '') {
+					// Enabled, third-party text, no token: say so once, then fail open.
+					noteSusFactorUnconfigured({
+						sessionId: ctx.session.id,
+						subscriptionName: ctx.subscription.name,
+						onLog: (level, message) => ctx.onLog(level as MainLogLevel, message),
+					});
+				}
 				return Promise.resolve(dispatch(eventToEmit, options));
 			}
 

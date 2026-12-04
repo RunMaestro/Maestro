@@ -127,7 +127,8 @@ The `vendor-xterm` chunk is the one exception: `skip-xterm-minify` swaps in the
 unminified code after the map is built, so it drops that chunk's map rather than upload
 one that points at the wrong lines.
 
-Also starts memory monitoring for crash diagnostics (breadcrumbs every 60s, warns above 500MB heap).
+Also starts Sentry memory monitoring for crash diagnostics with breadcrumbs every
+60 seconds and a warning above 1024 MB of main-process heap.
 
 #### 8. Convenience Store References
 
@@ -162,6 +163,22 @@ quitHandler.setup();
 ```
 
 Intercepts `before-quit` to check for busy agents and run cleanup.
+
+#### 12. Local main-process diagnostics on macOS
+
+Launch a build with `MAESTRO_MAIN_RUNTIME_DIAGNOSTICS=1` to write local runtime
+samples after acquiring the profile's single-instance lock. This opt-in works
+independently of file logging and Sentry. Under the resolved `userData`
+directory, `main-runtime-diagnostics/current.json` holds the latest 20 samples
+at a 15-second cadence. Each sample contains UTC time, uptime, main V8 heap
+usage and limit, process RSS, and aggregate work counts. The snapshot header
+contains the Maestro and Electron versions and the main-process PID.
+
+On the next opted-in launch, the last complete snapshot is moved to
+`main-runtime-diagnostics/previous.json`. Use the PID and timestamps to match
+it to the incident before another opted-in launch replaces it. The snapshot is
+also written during normal runs. A fast allocation spike or a blocked event
+loop can leave the last sample behind the state at the time of exit.
 
 ### Phase 2: App Ready (`app.whenReady()`)
 
@@ -251,6 +268,8 @@ powerMonitor.on('resume', () => {
 	mainWindow.webContents.send('app:systemResume');
 });
 ```
+
+The same handler calls `gpuWakeRecovery.onResume()` from `src/main/app-lifecycle/gpu-wake-recovery.ts`. On macOS 27 with Electron 41 the GPU process can wake up mute: it keeps running but delivers no frames, so the window shows only its background color while the renderer keeps working (reproduced 2026-10-14; a quit confirmation drawn into such a window looked like a hang). After each wake the module waits 1500 ms, captures the whole primary window with a 2000 ms timeout (the whole window, because a corner can be legitimately flat under a collapsed Left Bar or a full-window overlay), and restarts the GPU process (via `app.getAppMetrics()` and `process.kill`) only when the capture times out, errors, or comes back as one flat color. Renderer state survives the restart; no page reload is involved. `recoverNow()` runs the same probe on demand. A display that sleeps and wakes while the system stays up mutes the GPU process the same way without firing `resume`, so `src/main/index.ts` also subscribes to `NSWorkspaceScreensDidWakeNotification` (macOS only) and calls `gpuWakeRecovery.onDisplayWake()`, which schedules the same probe; a system wake that fires both collapses into one probe. Two guards bound it: the probe waits until a person is at the machine (`powerMonitor.getSystemIdleState()` is neither `locked` nor `idle`; `suspend` calls `gpuWakeRecovery.onSuspend()` to cancel the wait), and restarts are budgeted to `MAX_RESTARTS_PER_WINDOW` per `RESTART_WINDOW_MS`. Both exist because on 2026-12-01 a closed lid produced six short wakes in 13 minutes, each killed the GPU process, and Chromium exited the app on the sixth (`GPU process isn't usable. Goodbye.`).
 
 ## Window Management
 
@@ -672,37 +691,38 @@ Before cleanup, the quit also starts `flushPendingRemoteWrites` (`flushRemoteCop
 
 ## Key Source Files
 
-| File                                         | Purpose                                                                                                                            |
-| -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `src/main/index.ts`                          | Entry point, startup sequence, IPC wiring                                                                                          |
-| `src/main/app-lifecycle/index.ts`            | Lifecycle module barrel                                                                                                            |
-| `src/main/app-lifecycle/window-manager.ts`   | BrowserWindow creation, crash detection, auto-updater init                                                                         |
-| `src/main/app-lifecycle/quit-handler.ts`     | Quit confirmation flow and cleanup                                                                                                 |
-| `src/main/app-lifecycle/error-handlers.ts`   | Global uncaught exception handlers                                                                                                 |
-| `src/main/app-lifecycle/cli-watcher.ts`      | CLI activity file watcher                                                                                                          |
-| `src/main/app-lifecycle/settings-watcher.ts` | External settings-file change detection                                                                                            |
-| `src/main/stores/write-tracker.ts`           | Stamps the app's own store writes so the watcher skips them                                                                        |
-| `src/main/stores/index.ts`                   | Store module barrel                                                                                                                |
-| `src/main/stores/types.ts`                   | Store type definitions                                                                                                             |
-| `src/main/stores/instances.ts`               | Store initialization                                                                                                               |
-| `src/main/stores/getters.ts`                 | Store getter functions                                                                                                             |
-| `src/main/stores/defaults.ts`                | Store default values                                                                                                               |
-| `src/main/stores/utils.ts`                   | Store utilities (early settings, custom sync path)                                                                                 |
-| `src/main/auto-updater.ts`                   | electron-updater integration                                                                                                       |
-| `src/main/power-manager.ts`                  | System sleep prevention                                                                                                            |
-| `src/main/wakatime-manager.ts`               | WakaTime heartbeat integration                                                                                                     |
-| `src/main/history-manager.ts`                | Per-session history storage and migration                                                                                          |
-| `src/main/pianola/pianola-lifecycle.ts`      | Constructs the Pianola supervisor + relearn scheduler; owns the CLI-mining and existing-rules-read pure helpers                    |
-| `src/main/process-manager/`                  | Process spawning (PTY + child_process)                                                                                             |
-| `src/main/process-listeners/`                | Process event routing                                                                                                              |
-| `src/main/process-listeners-wiring/index.ts` | Builds the process-listener deps object from index.ts module state and wires WakaTime's listener                                   |
-| `src/main/ipc/handlers/`                     | All IPC handler modules                                                                                                            |
-| `src/main/ipc/bootstrap/index.ts`            | Single-entry orchestrator for all ~45 IPC handler registrations + inline group-chat/coworking/window-registry wiring               |
-| `src/main/agents/agent-config-lookup.ts`     | Per-agent config/custom-env-var lookup, shared by IPC bootstrap and Cue construction                                               |
-| `src/main/cadenza-bridge/index.ts`           | Routes cadenza payloads to the HUD window; registers the two module-eval-time `cadenza-hud:decision`/`cadenza:flash` IPC listeners |
-| `src/main/plugin-host-view-bridge/index.ts`  | Concerto/plugin host-view forwarding gate + `PluginHostViewRegistry` construction                                                  |
-| `src/main/utils/sentry.ts`                   | Sentry utilities and memory monitoring                                                                                             |
-| `src/main/utils/logger.ts`                   | Structured logging                                                                                                                 |
+| File                                          | Purpose                                                                                                                            |
+| --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `src/main/index.ts`                           | Entry point, startup sequence, IPC wiring                                                                                          |
+| `src/main/app-lifecycle/index.ts`             | Lifecycle module barrel                                                                                                            |
+| `src/main/app-lifecycle/window-manager.ts`    | BrowserWindow creation, crash detection, auto-updater init                                                                         |
+| `src/main/app-lifecycle/quit-handler.ts`      | Quit confirmation flow and cleanup                                                                                                 |
+| `src/main/app-lifecycle/error-handlers.ts`    | Global uncaught exception handlers                                                                                                 |
+| `src/main/app-lifecycle/cli-watcher.ts`       | CLI activity file watcher                                                                                                          |
+| `src/main/app-lifecycle/settings-watcher.ts`  | External settings-file change detection                                                                                            |
+| `src/main/app-lifecycle/gpu-wake-recovery.ts` | Probe the window after sleep/wake and restart a GPU process that stopped painting (macOS)                                          |
+| `src/main/stores/write-tracker.ts`            | Stamps the app's own store writes so the watcher skips them                                                                        |
+| `src/main/stores/index.ts`                    | Store module barrel                                                                                                                |
+| `src/main/stores/types.ts`                    | Store type definitions                                                                                                             |
+| `src/main/stores/instances.ts`                | Store initialization                                                                                                               |
+| `src/main/stores/getters.ts`                  | Store getter functions                                                                                                             |
+| `src/main/stores/defaults.ts`                 | Store default values                                                                                                               |
+| `src/main/stores/utils.ts`                    | Store utilities (early settings, custom sync path)                                                                                 |
+| `src/main/auto-updater.ts`                    | electron-updater integration                                                                                                       |
+| `src/main/power-manager.ts`                   | System sleep prevention                                                                                                            |
+| `src/main/wakatime-manager.ts`                | WakaTime heartbeat integration                                                                                                     |
+| `src/main/history-manager.ts`                 | Per-session history storage and migration                                                                                          |
+| `src/main/pianola/pianola-lifecycle.ts`       | Constructs the Pianola supervisor + relearn scheduler; owns the CLI-mining and existing-rules-read pure helpers                    |
+| `src/main/process-manager/`                   | Process spawning (PTY + child_process)                                                                                             |
+| `src/main/process-listeners/`                 | Process event routing                                                                                                              |
+| `src/main/process-listeners-wiring/index.ts`  | Builds the process-listener deps object from index.ts module state and wires WakaTime's listener                                   |
+| `src/main/ipc/handlers/`                      | All IPC handler modules                                                                                                            |
+| `src/main/ipc/bootstrap/index.ts`             | Single-entry orchestrator for all ~45 IPC handler registrations + inline group-chat/coworking/window-registry wiring               |
+| `src/main/agents/agent-config-lookup.ts`      | Per-agent config/custom-env-var lookup, shared by IPC bootstrap and Cue construction                                               |
+| `src/main/cadenza-bridge/index.ts`            | Routes cadenza payloads to the HUD window; registers the two module-eval-time `cadenza-hud:decision`/`cadenza:flash` IPC listeners |
+| `src/main/plugin-host-view-bridge/index.ts`   | Concerto/plugin host-view forwarding gate + `PluginHostViewRegistry` construction                                                  |
+| `src/main/utils/sentry.ts`                    | Sentry utilities and memory monitoring                                                                                             |
+| `src/main/utils/logger.ts`                    | Structured logging                                                                                                                 |
 
 ## Electron Major-Bump Smoke Test
 

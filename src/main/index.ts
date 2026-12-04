@@ -34,6 +34,7 @@ import {
 	powerMonitor,
 	protocol,
 	safeStorage,
+	systemPreferences,
 	ipcMain,
 	dialog,
 	type OpenExternalOptions,
@@ -60,6 +61,7 @@ import { createAgentConfigLookup, customPathsFromAgentConfigs } from './agents/a
 import { shouldDropSentryEvent } from '../shared/sentryFilters';
 import { sentryUserForInstallation } from '../shared/sentryContext';
 import { v8OomFingerprint } from '../shared/sentryGrouping';
+import { serializeError } from '../shared/serializeError';
 import { getBuildProvenance } from './utils/build-provenance';
 import {
 	initGlobalHotkey,
@@ -197,7 +199,13 @@ import {
 	type CueRunActionDeps,
 	type CueRunSessionRecord,
 } from './cue/cue-run-router';
-import { setSusFactorNotifier } from './cue/cue-susfactor';
+import {
+	enableSusFactorKeyringFallback,
+	FAIL_OPEN_STREAK_NOTICE,
+	ODIN_TOKEN_KEYRING_SERVICE,
+	setSusFactorNotifier,
+	setSusFactorStatusNotifier,
+} from './cue/cue-susfactor';
 import { emitCueNotifyToast } from './cue/cue-notify-bridge';
 import { failureStreakToast } from './cue/cue-failure-streak';
 import { logger } from './utils/logger';
@@ -205,7 +213,7 @@ import { openExternalUrl } from './utils/open-local-path';
 import { tunnelManager } from './tunnel-manager';
 import { powerManager } from './power-manager';
 import { getHistoryManager } from './history-manager';
-import { initDispatchCallbacks } from './dispatch-callbacks';
+import { initDispatchCallbacks, selectDispatchTargetOutput } from './dispatch-callbacks';
 import { AUTORUN_DELEGATION_CHANNEL } from '../shared/autoRunDelegation';
 import { MAX_ENTRIES_PER_SESSION } from '../shared/history';
 import { DEFAULT_CUE_HISTORY_RETENTION_DAYS } from '../shared/cue/retention';
@@ -269,6 +277,7 @@ import { DEMO_MODE, DEMO_DATA_PATH, DEMO_SHOW_INACTIVE, resolveSharedDataPath } 
 // initAutoUpdater is now used by window-manager.ts (Phase 4 refactoring)
 import { checkWslEnvironment } from './utils/wslDetector';
 import { setupDeepLinkHandling, flushPendingDeepLink } from './deep-links';
+import { startMainRuntimeDiagnostics } from './utils/main-runtime-diagnostics';
 // Extracted modules (Phase 1 refactoring)
 import { wireProcessListeners } from './process-listeners-wiring';
 // Phase 2 refactoring - dependency injection
@@ -287,6 +296,7 @@ import {
 	createSettingsWatcher,
 	createWindowManager,
 	createQuitHandler,
+	createGpuWakeRecovery,
 	closeCadenzaHudWindow,
 	claimDataDirForDesktop,
 	type QuitHandler,
@@ -327,7 +337,10 @@ import {
 	type InteractiveReplayController,
 } from './agents/claude-interactive-replay';
 import { sampleUsage as sampleClaudeUsage } from './agents/claude-usage-sampler';
-import { setSnapshot as setClaudeUsageSnapshot } from './stores/claudeUsageStore';
+import {
+	getStoredExplicitConfigDir,
+	setSnapshot as setClaudeUsageSnapshot,
+} from './stores/claudeUsageStore';
 import { rememberQuotaAccounts } from './stores/quotaAccountsStore';
 import { getMaestroPBinPath, runStartupUsageSampling } from './agents/claude-usage-startup';
 import { UsageRefreshScheduler } from './agents/usage-refresh-scheduler';
@@ -1202,10 +1215,27 @@ function restoreWindows() {
 setupGlobalErrorHandlers();
 
 // Set up deep link protocol handling (must be before app.whenReady for requestSingleInstanceLock)
-const gotSingleInstanceLock = setupDeepLinkHandling(() => mainWindow);
+const recordMainRuntime = isMacOS() && process.env.MAESTRO_MAIN_RUNTIME_DIAGNOSTICS === '1';
+const gotSingleInstanceLock = setupDeepLinkHandling(() => mainWindow, {
+	requireSingleInstance: recordMainRuntime,
+});
 if (!gotSingleInstanceLock) {
 	app.quit();
 	process.exit(0);
+}
+
+if (recordMainRuntime) {
+	void startMainRuntimeDiagnostics(app.getPath('userData'), app.getVersion(), () => {
+		return powerManager.getStatus().reasons;
+	})
+		.then((stop) => app.once('will-quit', () => void stop()))
+		.catch((error: unknown) =>
+			logger.warn(
+				'Could not start local main runtime diagnostics',
+				'Startup',
+				serializeError(error)
+			)
+		);
 }
 
 app
@@ -1403,9 +1433,11 @@ app
 				// dashboard reflects the post-fallback quota state.
 				const binPath = getMaestroPBinPath();
 				if (!binPath) return;
+				const explicitConfigDir = getStoredExplicitConfigDir(configDirKey);
 				const snapshot = await sampleClaudeUsage({
 					binPath,
-					configDir: configDirKey,
+					...(explicitConfigDir === true ? { configDir: configDirKey } : { configDirKey }),
+					explicitConfigDir,
 				});
 				if (snapshot) {
 					setClaudeUsageSnapshot(snapshot);
@@ -1498,16 +1530,12 @@ app
 					? { success: true }
 					: { success: false, error: 'Could not open a new tab in the caller agent' };
 			},
-			getTargetOutput: async (agentId, since) => {
-				// Best-effort: the newest history entry the target wrote after the
-				// dispatch was armed. History is per agent (entries carry no tabId),
-				// so the timestamp floor is the correlation we have - the tab handle
-				// in the callback prompt is how the caller reads the real transcript.
+			getTargetOutput: async (agentId, since, scope) => {
+				// Best-effort: the newest history entry the dispatched TAB wrote after
+				// the dispatch was armed. History is per agent, so an unscoped pick
+				// returned another tab's turn (#2220).
 				const entries = await getHistoryManager().getEntries(agentId);
-				const candidate = entries
-					.filter((entry) => entry.timestamp >= since)
-					.sort((a, b) => b.timestamp - a.timestamp)[0];
-				return candidate?.fullResponse || candidate?.summary || undefined;
+				return selectDispatchTargetOutput(entries, since, scope);
 			},
 			logger: {
 				info: (msg, context) => logger.info(msg, context ?? 'DispatchCallback'),
@@ -1660,6 +1688,9 @@ app
 		// BrowserWindow in scope. Register the emitter here (the one place that
 		// holds `mainWindow`) so the block notice reuses the existing Cue toast
 		// channel instead of inventing a second notification surface.
+		// The token may also live in the OS credential store, so it survives a
+		// reboot (a `launchctl setenv` value does not).
+		enableSusFactorKeyringFallback();
 		setSusFactorNotifier((notice) => {
 			emitCueNotifyToast(mainWindow, {
 				agentId: notice.sessionId,
@@ -1672,6 +1703,23 @@ app
 				clickAction: notice.url
 					? { kind: 'open-url', url: notice.url }
 					: { kind: 'jump-session', sessionId: notice.sessionId },
+			});
+		});
+		// A check that fails open must not fail SILENTLY: one sticky toast when
+		// it is enabled but has no token, or when 0DIN keeps failing.
+		setSusFactorStatusNotifier((notice) => {
+			emitCueNotifyToast(mainWindow, {
+				agentId: notice.sessionId,
+				title:
+					notice.kind === 'unconfigured'
+						? 'Cue prompt-injection check is OFF'
+						: 'Cue prompt-injection check is failing',
+				message:
+					notice.kind === 'unconfigured'
+						? `SusFactor is enabled but no ODIN_API_TOKEN was found in the environment or the OS credential store (service "${ODIN_TOKEN_KEYRING_SERVICE}", account = your OS user). GitHub and webhook text from "${notice.subscriptionName}" is reaching agents unscored.`
+						: `The last ${FAIL_OPEN_STREAK_NOTICE} 0DIN SusFactor checks failed, so items from "${notice.subscriptionName}" are reaching agents unscored.${notice.detail ? ` Last error: ${notice.detail}` : ''}`,
+				sticky: true,
+				color: 'orange',
 			});
 		});
 
@@ -4151,6 +4199,26 @@ app
 			}
 		});
 
+		// A GPU process that wakes up mute leaves the window black while the
+		// renderer keeps working (macOS 27 + Electron 41, reproduced 2026-10-14).
+		// Probe the window after each wake and restart the GPU process if it is
+		// showing nothing. Renderer state survives; no reload is involved.
+		const gpuWakeRecovery = createGpuWakeRecovery({ getMainWindow: () => mainWindow });
+
+		// The display can sleep and wake on its own while the system stays up
+		// (an idle laptop on power). That mutes the GPU process the same way and
+		// never fires `powerMonitor` `resume` (reproduced 2026-10-26), so the
+		// screens-did-wake notification is a second trigger for the same probe.
+		if (isMacOS()) {
+			systemPreferences.subscribeWorkspaceNotification(
+				'NSWorkspaceScreensDidWakeNotification',
+				() => {
+					logger.debug('Displays woke; probing the window', 'PowerMonitor');
+					gpuWakeRecovery.onDisplayWake();
+				}
+			);
+		}
+
 		// The main process is the only place that can measure a sleep gap: the
 		// renderer is frozen through the whole suspend and its Page Visibility
 		// state never changes, so a renderer-side `Date.now()` span silently
@@ -4158,6 +4226,7 @@ app
 		powerMonitor.on('suspend', () => {
 			logger.info('System suspending', 'PowerMonitor');
 			noteSystemSuspend();
+			gpuWakeRecovery.onSuspend();
 		});
 
 		// Listen for system resume (after sleep/suspend) and notify renderer
@@ -4169,6 +4238,7 @@ app
 				`System resumed from sleep/suspend (slept ${Math.round(sleptMs / 1000)}s)`,
 				'PowerMonitor'
 			);
+			gpuWakeRecovery.onResume();
 			// Broadcast: every window runs its own Auto Run timers, so a secondary
 			// window must hear about the sleep too.
 			for (const win of BrowserWindow.getAllWindows()) {

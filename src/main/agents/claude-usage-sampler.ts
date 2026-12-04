@@ -1,9 +1,10 @@
 /**
  * Claude Usage Sampler
  *
- * Wraps a `maestro-p --status` spawn into a swallow-everything async function
- * that returns a `UsageSnapshot` (the camelCase store shape) or `null` on any
- * failure. The mode selector consults the snapshot whenever the per-agent
+ * Reads Anthropic's OAuth usage endpoint first (`claude-oauth-usage.ts`), and
+ * falls back to a `maestro-p --status` spawn when that read is unavailable.
+ * Either way it is a swallow-everything async function that returns a
+ * `UsageSnapshot` (the camelCase store shape) or `null` on any failure. The mode selector consults the snapshot whenever the per-agent
  * Batch Mode toggle is on; the snapshot store caches it per canonical
  * `CLAUDE_CONFIG_DIR` key.
  *
@@ -70,6 +71,13 @@ import { captureMessage } from '../utils/sentry';
 import { getSnapshot, resolveConfigDirKey, type UsageSnapshot } from '../stores/claudeUsageStore';
 import { readClaudeAccountIdentity } from './claude-account-identity';
 import { MAESTRO_P_ACCEPT_WORKSPACE_TRUST_ENV } from './claudeSpawnCore';
+import {
+	CLAUDE_OAUTH_USAGE_DEFAULT_TIMEOUT_MS,
+	fetchClaudeOAuthUsage,
+	type ClaudeOAuthUsage,
+} from './claude-oauth-usage';
+import { countClaudeResetGrants } from '../../shared/claudeResetGrants';
+import { isBlankEnvValue } from '../../shared/agentEnvironment';
 
 const execFileAsync = promisify(execFile);
 
@@ -87,6 +95,18 @@ export interface SampleUsageOptions {
 	 * `customEnvVars.CLAUDE_CONFIG_DIR` smuggled in via the env block.
 	 */
 	configDir?: string;
+	/**
+	 * Canonical config-dir key to sample without injecting `CLAUDE_CONFIG_DIR`
+	 * into the child env (used for remembered default `~/.claude` accounts and
+	 * default-login replays).
+	 */
+	configDirKey?: string;
+	/**
+	 * Whether `CLAUDE_CONFIG_DIR` was explicitly set by the agent. Preserved
+	 * separately from the resolved directory so default-login accounts never
+	 * flip to `true` or fall back to hashed-only Keychain lookup.
+	 */
+	explicitConfigDir?: boolean;
 	/**
 	 * Per-spawn env overrides layered onto `process.env`. The caller is
 	 * responsible for setting `MAESTRO_CLAUDE_BIN` here when the real claude
@@ -182,7 +202,20 @@ export async function ensurePrivateProbeDir(
  */
 export async function sampleUsage(opts: SampleUsageOptions): Promise<UsageSnapshot | null> {
 	const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+	const deadlineMs = Date.now() + timeoutMs;
 	const childEnv = buildMaestroPProbeEnv(opts.customEnvVars, opts.configDir);
+	// A remembered default `~/.claude` account or a default-login replay is
+	// sampled WITHOUT `CLAUDE_CONFIG_DIR`, even when Maestro's own env has one:
+	// on macOS Claude Code files the Keychain login under a different service
+	// name when the variable is set, so inheriting it would read the wrong login.
+	if (
+		opts.configDir === undefined &&
+		(opts.explicitConfigDir === false ||
+			(opts.configDirKey !== undefined && opts.explicitConfigDir !== true)) &&
+		opts.customEnvVars?.CLAUDE_CONFIG_DIR === undefined
+	) {
+		delete childEnv.CLAUDE_CONFIG_DIR;
+	}
 
 	// The canonical key for WHICH account this sample is about. Resolved before
 	// the spawn because the failure paths below need it too: `CLAUDE_CONFIG_DIR`
@@ -190,7 +223,33 @@ export async function sampleUsage(opts: SampleUsageOptions): Promise<UsageSnapsh
 	// `opts.configDir` alone collapses two such accounts onto the same
 	// home-directory key - one broken account would then mute the other's reports
 	// and name the wrong directory in the breadcrumb.
-	const configDirKey = resolveConfigDirKey(childEnv);
+	const hasExplicitEnv =
+		opts.configDir !== undefined ||
+		(childEnv.CLAUDE_CONFIG_DIR !== undefined && !isBlankEnvValue(childEnv.CLAUDE_CONFIG_DIR));
+	const explicitConfigDir: boolean | undefined =
+		'explicitConfigDir' in opts ? opts.explicitConfigDir : hasExplicitEnv;
+	const configDirKey =
+		opts.configDirKey && opts.configDir === undefined && !hasExplicitEnv
+			? opts.configDirKey
+			: resolveConfigDirKey(childEnv);
+
+	// First choice: Anthropic's OAuth usage endpoint, using the sign-in Claude
+	// Code stored for this dir. Sub-second, no TUI, and it carries the reset
+	// grants. Any failure (no stored sign-in, expired token, older store
+	// format, endpoint change) falls through to the probe below, which works
+	// on every Claude Code version and renews an expired token as it runs.
+	// Skipped when the agent's env supplies its own credential: the stored
+	// sign-in could then be a different account than the one the agent uses.
+	if (!hasEnvCredential(childEnv)) {
+		const apiRemainingMs = deadlineMs - Date.now();
+		if (apiRemainingMs <= 0) {
+			void reportFailure('spawn', opts, configDirKey, 'timeout');
+			return null;
+		}
+		const apiBudgetMs = Math.min(apiRemainingMs, CLAUDE_OAUTH_USAGE_DEFAULT_TIMEOUT_MS);
+		const api = await fetchClaudeOAuthUsage(configDirKey, apiBudgetMs, explicitConfigDir);
+		if (api.ok) return toApiSnapshot(configDirKey, api.usage, explicitConfigDir);
+	}
 
 	// Start claude in the private probe folder, where maestro-p answers the
 	// folder-trust prompt (see buildMaestroPProbeEnv). See ensureUsageProbeDir
@@ -201,6 +260,12 @@ export async function sampleUsage(opts: SampleUsageOptions): Promise<UsageSnapsh
 		return null;
 	}
 
+	const probeRemainingMs = deadlineMs - Date.now();
+	if (probeRemainingMs <= 0) {
+		void reportFailure('spawn', opts, configDirKey, 'timeout');
+		return null;
+	}
+
 	let stdout: string;
 	try {
 		const result = await execFileAsync(process.execPath, [opts.binPath, '--status'], {
@@ -208,7 +273,7 @@ export async function sampleUsage(opts: SampleUsageOptions): Promise<UsageSnapsh
 			env: childEnv,
 			encoding: 'utf8',
 			maxBuffer: MAX_BUFFER_BYTES,
-			timeout: timeoutMs,
+			timeout: probeRemainingMs,
 		});
 		stdout = result.stdout;
 	} catch (err) {
@@ -216,7 +281,7 @@ export async function sampleUsage(opts: SampleUsageOptions): Promise<UsageSnapsh
 		return null;
 	}
 
-	return parseStatusOutput(stdout, opts, configDirKey);
+	return parseStatusOutput(stdout, opts, configDirKey, explicitConfigDir);
 }
 
 /**
@@ -288,7 +353,8 @@ export function buildMaestroPProbeEnv(
 async function parseStatusOutput(
 	stdout: string,
 	opts: SampleUsageOptions,
-	configDirKey: string
+	configDirKey: string,
+	explicitConfigDir: boolean | undefined
 ): Promise<UsageSnapshot | null> {
 	if (!stdout || stdout.trim().length === 0) {
 		void reportFailure('parse', opts, configDirKey, 'empty stdout');
@@ -331,6 +397,8 @@ async function parseStatusOutput(
 	return {
 		sampledAt: new Date().toISOString(),
 		configDirKey,
+		source: 'probe',
+		...(explicitConfigDir !== undefined ? { explicitConfigDir } : {}),
 		authState: parsed.auth_state ?? 'authenticated',
 		...(identity?.email ? { accountEmail: identity.email } : {}),
 		...(identity?.accountUuid ? { accountUuid: identity.accountUuid } : {}),
@@ -340,6 +408,43 @@ async function parseStatusOutput(
 		weekSonnetOnly: parsed.week_sonnet_only.unread
 			? keepLastSecondaryWeekReading(configDirKey, parsed.week_sonnet_only)
 			: toStoreSecondaryWeek(parsed.week_sonnet_only),
+	};
+}
+
+/** Env vars that make Claude Code use a credential other than its stored sign-in. */
+const ENV_CREDENTIAL_KEYS = [
+	'CLAUDE_CODE_OAUTH_TOKEN',
+	'ANTHROPIC_API_KEY',
+	'ANTHROPIC_AUTH_TOKEN',
+];
+
+function hasEnvCredential(env: NodeJS.ProcessEnv): boolean {
+	return ENV_CREDENTIAL_KEYS.some((key) => {
+		const value = env[key];
+		return value !== undefined && !isBlankEnvValue(value);
+	});
+}
+
+/** An OAuth usage reading as a store snapshot, stamped with the dir's identity. */
+async function toApiSnapshot(
+	configDirKey: string,
+	usage: ClaudeOAuthUsage,
+	explicitConfigDir: boolean | undefined
+): Promise<UsageSnapshot> {
+	const identity = await readClaudeAccountIdentity(configDirKey);
+	return {
+		sampledAt: new Date().toISOString(),
+		configDirKey,
+		source: 'api',
+		...(explicitConfigDir !== undefined ? { explicitConfigDir } : {}),
+		authState: 'authenticated',
+		...(identity?.email ? { accountEmail: identity.email } : {}),
+		...(identity?.accountUuid ? { accountUuid: identity.accountUuid } : {}),
+		...(identity?.organizationName ? { organizationName: identity.organizationName } : {}),
+		...(usage.session ? { session: usage.session } : {}),
+		weekAllModels: usage.weekAllModels,
+		weekSonnetOnly: usage.weekSonnetOnly,
+		...(usage.resetGrants ? { resetGrants: countClaudeResetGrants(usage.resetGrants) } : {}),
 	};
 }
 

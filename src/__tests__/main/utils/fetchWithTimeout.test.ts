@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
+	fetchWithBodyTimeout,
 	fetchWithTimeout,
 	isFetchTimeoutError,
 	DEFAULT_FETCH_TIMEOUT_MS,
@@ -135,6 +136,41 @@ describe('fetchWithTimeout', () => {
 
 	it('exposes a default budget for callers with no opinion', () => {
 		expect(DEFAULT_FETCH_TIMEOUT_MS).toBe(30_000);
+	});
+});
+
+describe('fetchWithBodyTimeout', () => {
+	const originalFetch = global.fetch;
+
+	afterEach(() => {
+		global.fetch = originalFetch;
+		vi.restoreAllMocks();
+	});
+
+	it('resolves with the consumed body when headers and body arrive within budget', async () => {
+		global.fetch = vi.fn().mockResolvedValue({
+			ok: true,
+			json: async () => ({ hello: 'world' }),
+		}) as unknown as typeof fetch;
+
+		const body = await fetchWithBodyTimeout(
+			'https://example.com/api',
+			(res) => res.json(),
+			{},
+			1_000
+		);
+		expect(body).toEqual({ hello: 'world' });
+	});
+
+	it('rejects with TimeoutError when headers arrive promptly but the body stalls past the deadline', async () => {
+		global.fetch = vi.fn().mockResolvedValue({
+			ok: true,
+			json: () => new Promise(() => {}),
+		}) as unknown as typeof fetch;
+
+		await expect(
+			fetchWithBodyTimeout('https://example.com/api', (res) => res.json(), {}, 15)
+		).rejects.toSatisfy(isFetchTimeoutError);
 	});
 });
 

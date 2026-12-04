@@ -47,7 +47,12 @@ import type { MaestroSettings } from '../ipc/handlers/persistence';
 import { logger } from '../utils/logger';
 import { isMaestroPBinaryPath } from './claudeSpawnCore';
 import { sampleUsage } from './claude-usage-sampler';
-import { getAllSnapshots, resolveConfigDirKey, setSnapshot } from '../stores/claudeUsageStore';
+import {
+	getAllSnapshots,
+	getStoredExplicitConfigDir,
+	resolveConfigDirKey,
+	setSnapshot,
+} from '../stores/claudeUsageStore';
 import { getRememberedQuotaAccountKeys, rememberQuotaAccounts } from '../stores/quotaAccountsStore';
 import {
 	effectiveAgentCustomEnvVars,
@@ -96,8 +101,9 @@ export interface StartupUsageSamplingDeps {
 }
 
 interface SamplingTarget {
-	configDir: string;
+	configDir?: string;
 	configDirKey: string;
+	explicitConfigDir?: boolean;
 	customEnvVars: Record<string, string>;
 }
 
@@ -288,6 +294,7 @@ function buildTarget(
 	return {
 		configDir: explicitConfigDir,
 		configDirKey,
+		explicitConfigDir: true,
 		customEnvVars,
 	};
 }
@@ -418,10 +425,16 @@ export async function runStartupUsageSampling(deps: StartupUsageSamplingDeps): P
 					if (!(await isReadableDir(configDirKey))) continue;
 					configDir = configDirKey;
 				}
+				const explicitConfigDir = getStoredExplicitConfigDir(configDirKey);
+				const targetEnvVars = { ...agentLevelEnvVars };
+				if (explicitConfigDir !== true) {
+					delete targetEnvVars.CLAUDE_CONFIG_DIR;
+				}
 				targetsByKey.set(configDirKey, {
-					configDir,
+					...(explicitConfigDir === true ? { configDir } : {}),
 					configDirKey,
-					customEnvVars: { ...agentLevelEnvVars },
+					explicitConfigDir,
+					customEnvVars: targetEnvVars,
 				});
 			}
 		}
@@ -462,7 +475,10 @@ export async function runStartupUsageSampling(deps: StartupUsageSamplingDeps): P
 
 			const snapshot = await sampleUsage({
 				binPath,
-				configDir: target.configDir,
+				...(target.configDir !== undefined
+					? { configDir: target.configDir }
+					: { configDirKey: target.configDirKey }),
+				...('explicitConfigDir' in target ? { explicitConfigDir: target.explicitConfigDir } : {}),
 				customEnvVars: sampleEnv,
 			});
 

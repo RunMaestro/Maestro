@@ -147,6 +147,15 @@ describe('parseDeepLink', () => {
 	});
 });
 
+describe('single-instance lock', () => {
+	it('requires the profile lock when requested in an unpackaged build', () => {
+		vi.mocked(app.requestSingleInstanceLock).mockReturnValueOnce(false);
+
+		expect(setupDeepLinkHandling(() => null, { requireSingleInstance: true })).toBe(false);
+		expect(app.requestSingleInstanceLock).toHaveBeenCalled();
+	});
+});
+
 describe('run action (Prompt Links)', () => {
 	it('parses a run URL', () => {
 		expect(parseDeepLink('maestro://run/tok123')).toEqual({ action: 'run', token: 'tok123' });

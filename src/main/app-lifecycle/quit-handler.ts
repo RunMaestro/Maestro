@@ -19,7 +19,7 @@ import { stopAllCueRuns } from '../cue/cue-executor';
 import { flushTelemetry } from '../cue/cue-telemetry';
 import { captureException, captureMessage, flushSentry } from '../utils/sentry';
 import { powerManager as powerManagerInstance } from '../power-manager';
-import { isMacOS } from '../../shared/platformDetection';
+import { isLinux, isMacOS } from '../../shared/platformDetection';
 import { flushTranscriptMirrorsSync } from '../storage/starred-transcript-mirror';
 import { flushPendingSessionWritesSync } from '../stores';
 import { flushCotConfigStoreSync } from '../cot-export/config-store';
@@ -44,15 +44,18 @@ const QUIT_CONFIRMATION_TIMEOUT_MS = 5000;
 const FORCE_EXIT_GRACE_MS = 750;
 
 /**
- * Grace window for the macOS update-install path before hard-exiting.
+ * Grace window for the macOS and Linux update-install paths before hard-exiting.
  *
  * By the time before-quit fires, `autoUpdater.quitAndInstall()` has already
- * spawned Squirrel.Mac's ShipIt helper, which only waits for our PID to die
- * before swapping the .app bundle and relaunching - it needs nothing from our
- * in-process teardown. We give the spawned helper a slightly longer settle
- * window than a normal quit (the cost of a failed update is high), then
- * hardExit() to dodge the native-addon finalizer deadlock that the *graceful*
- * teardown hits (see hardExit() and the before-quit handler).
+ * done its part: on macOS it spawned Squirrel.Mac's ShipIt helper, which only
+ * waits for our PID to die before swapping the .app bundle and relaunching. On
+ * Linux the .deb/.rpm/pacman updaters ran the package manager synchronously and
+ * armed `app.relaunch()` (a helper that waits for our PID), and the AppImage
+ * updater moved the new file into place and spawned it. None of them needs our
+ * in-process teardown. We give them a slightly longer settle window than a
+ * normal quit (the cost of a failed update is high), then hardExit() to dodge
+ * the native-addon finalizer deadlock that the *graceful* teardown hits (see
+ * hardExit() and the before-quit handler).
  */
 const UPDATE_EXIT_GRACE_MS = 2000;
 
@@ -162,10 +165,9 @@ interface QuitHandlerState {
 	/** Safety timeout for quit confirmation - forces quit if renderer never responds */
 	confirmationTimeout: ReturnType<typeof setTimeout> | null;
 	/**
-	 * Whether this quit is the auto-updater installing an update. On that path we
-	 * must let Electron's graceful will-quit/quit teardown run so electron-updater
-	 * can apply the update (Squirrel.Mac install-on-quit, the Windows NSIS handoff).
-	 * The force-exit fallback is skipped when this is set.
+	 * Whether this quit is the auto-updater installing an update. On macOS and
+	 * Linux it hard-exits after {@link UPDATE_EXIT_GRACE_MS}; on Windows the
+	 * graceful will-quit/quit teardown runs for the NSIS handoff.
 	 */
 	installingUpdate: boolean;
 	/** Guards against re-entrant before-quit running cleanup / arming the timer twice. */
@@ -408,11 +410,18 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 				// through the graceful path instead reintroduced the very deadlock the
 				// hardExit() change was made to avoid, leaving "Maestro (not responding)"
 				// after "Restart to Update" until the user force-quit. So on macOS we
-				// hard-exit here too (after a longer settle window). Windows/Linux keep
-				// the graceful teardown their updater handoffs are written against.
-				const forceExitOnInstall = state.installingUpdate && isMacOS();
+				// hard-exit here too (after a longer settle window).
+				//
+				// Linux is the same: its updaters finish their work inside
+				// quitAndInstall (package manager run + app.relaunch() armed, or the
+				// new AppImage spawned). The graceful path only added ways to fail:
+				// Electron cancels the quit when any window's close is refused (a
+				// page's beforeunload), leaving the update modal open and Maestro
+				// running (#2223), and the teardown can hit the same deadlock.
+				// Windows keeps the graceful teardown its NSIS handoff is written against.
+				const forceExitOnInstall = state.installingUpdate && (isMacOS() || isLinux());
 				if (state.installingUpdate && !forceExitOnInstall) {
-					// The Windows/Linux updater already spawned its installer, which
+					// The Windows updater already spawned its installer, which
 					// waits for this process to exit. Its graceful teardown still runs,
 					// but only once the remote-copy writes land (or their bound runs
 					// out): a save in its debounce or mid-SSH would be lost otherwise.
@@ -433,7 +442,7 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 				const exit = () => {
 					logger.info(
 						forceExitOnInstall
-							? 'Hard-exiting after update-install grace window (ShipIt armed; dodging teardown deadlock)'
+							? 'Hard-exiting after update-install grace window (installer handoff armed; dodging teardown deadlock)'
 							: 'Hard-exiting after cleanup grace window',
 						'Shutdown'
 					);
@@ -456,8 +465,8 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 			// confirmQuit() is only invoked from the auto-updater's
 			// onBeforeQuitAndInstall hook (the renderer's user-quit path goes through
 			// the 'app:quitConfirmed' IPC handler instead). Mark this so the
-			// before-quit handler skips the force-exit and lets the updater apply the
-			// update via the graceful will-quit/quit teardown.
+			// before-quit handler uses the update grace window (macOS, Linux) or the
+			// graceful will-quit/quit teardown (Windows).
 			state.installingUpdate = true;
 		},
 	};

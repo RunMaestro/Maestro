@@ -509,6 +509,20 @@ export interface CueSettings {
 	timeout_minutes: number;
 	timeout_on_fail: 'break' | 'continue';
 	max_concurrent: number;
+	/**
+	 * Opt-in separate lane for `action: command` runs (1-10). When set, command
+	 * runs are counted against this cap on their own per-agent counter, and
+	 * `max_concurrent` covers only the remaining (agent prompt and notify)
+	 * runs, so a long agent prompt cannot delay a shell job that must start on
+	 * time.
+	 *
+	 * Unset (the default) keeps commands in the shared `max_concurrent` slots.
+	 * In memory the key is ABSENT when off, never `undefined`: the settings
+	 * block is dumped back to YAML and js-yaml refuses an `undefined` value.
+	 * `0` is accepted in YAML and from the Settings panel as an explicit "off";
+	 * the normalizer drops it, and `saveSettings` treats it as a clear.
+	 */
+	max_concurrent_commands?: number;
 	queue_size: number;
 	/**
 	 * When multiple agents share the same projectRoot, the config is otherwise
@@ -574,6 +588,24 @@ export interface CueSettings {
 	susfactor_fail_mode?: CueSusFactorFailMode;
 	/** Max characters scored and injected for external bodies/comments (default 20000). */
 	susfactor_max_chars?: number;
+}
+
+/** Highest accepted `settings.max_concurrent_commands`. */
+export const MAX_CUE_CONCURRENT_COMMANDS = 10;
+
+/**
+ * The command-lane cap a raw `settings.max_concurrent_commands` value turns
+ * on, or `undefined` when it leaves the lane off: unset, `0`, or anything that
+ * is not an integer in 1..`MAX_CUE_CONCURRENT_COMMANDS`. An invalid value
+ * falls back to the shared-slot behavior instead of a lane that never admits.
+ */
+export function resolveCommandLaneCap(raw: unknown): number | undefined {
+	return typeof raw === 'number' &&
+		Number.isInteger(raw) &&
+		raw >= 1 &&
+		raw <= MAX_CUE_CONCURRENT_COMMANDS
+		? raw
+		: undefined;
 }
 
 /** Default Cue settings */

@@ -9,7 +9,8 @@ import {
  * Cue Run Manager - concurrency control, queue management, and run execution.
  *
  * Manages the lifecycle of Cue run executions:
- * - Concurrency gating (max_concurrent per session)
+ * - Concurrency gating (max_concurrent per session, plus an opt-in
+ *   max_concurrent_commands lane for `action: command` runs)
  * - Event queuing when at concurrency limit
  * - Queue draining when slots free
  * - Active run tracking and stop controls
@@ -93,9 +94,19 @@ function completionInfoFromResult(
 /** Phase of a run in the state machine: running → stopping | finished */
 export type RunPhase = 'running' | 'stopping' | 'finished';
 
+/**
+ * Which concurrency counter a run occupies. Everything is `prompt` unless the
+ * session opted into `max_concurrent_commands`, in which case `action: command`
+ * runs are counted in their own `command` lane.
+ */
+export type RunLane = 'prompt' | 'command';
+
 /** Active run tracking */
 export interface ActiveRun {
 	result: CueRunResult;
+	/** Lane whose counter this run holds. Recorded at admit time so the slot is
+	 *  released from the right counter even if the setting changes mid-run. */
+	lane: RunLane;
 	abortController?: AbortController;
 	phase: RunPhase;
 	/** The runId of the currently executing child process (differs from result.runId during output prompt phase) */
@@ -432,12 +443,22 @@ export interface CueRunManager {
 		sessionId: string,
 		classify: (entry: QueuedEvent) => CueQueueDropReason | null
 	): number;
+	/**
+	 * Admit whatever queued events now fit, for every session with a queue.
+	 * Called after a settings change that can free capacity without any run
+	 * finishing (turning the command lane on, raising a cap), so queued work
+	 * starts at once instead of waiting for an unrelated run to end.
+	 */
+	drainAllQueues(): void;
 	reset(): void | boolean;
 }
 
 export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 	const activeRuns = new Map<string, ActiveRun>();
 	const activeRunCount = new Map<string, number>();
+	// Command lane counter. Only used by sessions that set
+	// `max_concurrent_commands`; without it every run counts in activeRunCount.
+	const activeCommandRunCount = new Map<string, number>();
 	const eventQueue = new Map<string, QueuedEvent[]>();
 
 	// Self-overlap guard. Holds the rootKey of every root trigger (chainDepth 0)
@@ -504,6 +525,37 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 		return `${sessionId}\u0000${subscriptionName}`;
 	}
 
+	/**
+	 * Lane a run is admitted into. `action: command` gets its own lane only when
+	 * the session set `max_concurrent_commands`; unset keeps the shared-slot
+	 * behavior. `notify` and prompt runs always use the prompt lane.
+	 */
+	function laneFor(settings: CueSettings | undefined, action?: CueSubscription['action']): RunLane {
+		return action === 'command' && settings?.max_concurrent_commands !== undefined
+			? 'command'
+			: 'prompt';
+	}
+
+	function laneCounter(lane: RunLane): Map<string, number> {
+		return lane === 'command' ? activeCommandRunCount : activeRunCount;
+	}
+
+	function laneCap(settings: CueSettings | undefined, lane: RunLane): number {
+		return lane === 'command'
+			? (settings?.max_concurrent_commands ?? 1)
+			: (settings?.max_concurrent ?? 1);
+	}
+
+	function claimLaneSlot(sessionId: string, lane: RunLane): void {
+		const counter = laneCounter(lane);
+		counter.set(sessionId, (counter.get(sessionId) ?? 0) + 1);
+	}
+
+	function releaseLaneSlot(sessionId: string, lane: RunLane): void {
+		const counter = laneCounter(lane);
+		counter.set(sessionId, Math.max(0, (counter.get(sessionId) ?? 0) - 1));
+	}
+
 	function getSessionName(sessionId: string): string {
 		return deps.getSessions().find((s) => s.id === sessionId)?.name ?? sessionId;
 	}
@@ -515,6 +567,9 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 	function getTotalActiveRunCount(): number {
 		let total = 0;
 		for (const count of activeRunCount.values()) {
+			total += count;
+		}
+		for (const count of activeCommandRunCount.values()) {
 			total += count;
 		}
 		return total;
@@ -685,18 +740,21 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 		if (!queue || queue.length === 0) return;
 
 		const settings = deps.getSessionSettings(sessionId);
-		const maxConcurrent = settings?.max_concurrent ?? 1;
 		const maxGlobalConcurrent = getEffectiveGlobalMaxConcurrent(settings);
 		const timeoutMs = (settings?.timeout_minutes ?? 30) * 60 * 1000;
 		const sessionName = getSessionName(sessionId);
+		const lanes: RunLane[] =
+			settings?.max_concurrent_commands !== undefined ? ['prompt', 'command'] : ['prompt'];
+		const laneFull = (lane: RunLane): boolean =>
+			(laneCounter(lane).get(sessionId) ?? 0) >= laneCap(settings, lane);
 
-		// Index scan (not a head-only shift): the same-root guard below may skip
-		// over a blocked entry to dispatch a later one, so we walk the queue and
-		// splice out whatever we consume rather than always taking queue[0].
+		// Index scan (not a head-only shift): the lane and same-root guards below
+		// may skip over a blocked entry to dispatch a later one, so we walk the
+		// queue and splice out whatever we consume rather than always taking
+		// queue[0].
 		let i = 0;
 		while (i < queue.length) {
-			const currentCount = activeRunCount.get(sessionId) ?? 0;
-			if (currentCount >= maxConcurrent) break;
+			if (lanes.every(laneFull)) break;
 			if (maxGlobalConcurrent !== undefined && getTotalActiveRunCount() >= maxGlobalConcurrent) {
 				break;
 			}
@@ -739,6 +797,15 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 				continue;
 			}
 
+			// Lane guard: an entry whose lane is full stays queued, but it must
+			// not hold back a later entry bound for the other lane (a queued
+			// command behind a queued prompt while the prompt slot is busy).
+			const entryLane = laneFor(settings, entry.action);
+			if (laneFull(entryLane)) {
+				i++;
+				continue;
+			}
+
 			// Same-root overlap guard: if another run of this exact root
 			// subscription is still active, leave the entry queued and try the
 			// next one. A different subscription can still claim the free slot;
@@ -773,7 +840,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 			deps.runtimeGuards?.recordSubscriptionRunStart(
 				subscriptionGuardKey(sessionId, entry.subscriptionName)
 			);
-			activeRunCount.set(sessionId, currentCount + 1);
+			claimLaneSlot(sessionId, entryLane);
 			const execution = doExecuteCueRun(
 				sessionId,
 				entry.prompt,
@@ -789,7 +856,8 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 				entry.parentEventId,
 				entry.notify,
 				entry.autoRun,
-				entry.turnSettings
+				entry.turnSettings,
+				entryLane
 			);
 			if (entry.persistId && isDurableCueEvent(entry.event))
 				void execution.then(
@@ -878,10 +946,11 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 		parentEventId?: string,
 		notify?: CueNotifyConfig,
 		autoRun?: CueAutoRunConfig,
-		turnSettings?: CueTurnSettings
+		turnSettings?: CueTurnSettings,
+		lane: RunLane = 'prompt'
 	): Promise<void> {
 		if (!authorizePluginCueEvent(event, sessionId, subscriptionName)) {
-			activeRunCount.set(sessionId, Math.max(0, (activeRunCount.get(sessionId) ?? 1) - 1));
+			releaseLaneSlot(sessionId, lane);
 			return;
 		}
 		const sessionName = getSessionName(sessionId);
@@ -946,6 +1015,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 			result,
 			abortController,
 			phase: 'running',
+			lane,
 			chainRootId: effectiveChainRootId,
 			rootKey: myRootKey ?? undefined,
 		});
@@ -1389,8 +1459,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 						activeRuns.delete(runId);
 						deps.onAllowSleep?.(`cue:run:${runId}`);
 
-						const count = activeRunCount.get(sessionId) ?? 0;
-						activeRunCount.set(sessionId, Math.max(0, count - 1));
+						releaseLaneSlot(sessionId, lane);
 						// Release the self-overlap guard BEFORE draining so a same-root
 						// sibling that was held back can now be admitted by drainQueue.
 						if (myRootKey) activeRootKeys.delete(myRootKey);
@@ -1514,13 +1583,14 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 		): void | boolean {
 			if (!authorizePluginCueEvent(event, sessionId, subscriptionName)) return false;
 			const settings = deps.getSessionSettings(sessionId);
-			const maxConcurrent = settings?.max_concurrent ?? 1;
+			const lane = laneFor(settings, action);
+			const maxConcurrent = laneCap(settings, lane);
 			const maxGlobalConcurrent = getEffectiveGlobalMaxConcurrent(settings);
 			const queueSize = settings?.queue_size ?? 0;
 			// While draining, or for a deferred event restored after a drain, the
 			// queue is a deferral rather than a buffer: never cap or drop it.
 			const uncapped = draining || exemptFromQueueCap === true;
-			const currentCount = activeRunCount.get(sessionId) ?? 0;
+			const currentCount = laneCounter(lane).get(sessionId) ?? 0;
 			const globalCount = getTotalActiveRunCount();
 			const globalAtCap = maxGlobalConcurrent !== undefined && globalCount >= maxGlobalConcurrent;
 
@@ -1760,7 +1830,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 			deps.runtimeGuards?.recordSubscriptionRunStart(
 				subscriptionGuardKey(sessionId, subscriptionName)
 			);
-			activeRunCount.set(sessionId, currentCount + 1);
+			claimLaneSlot(sessionId, lane);
 			const execution = doExecuteCueRun(
 				sessionId,
 				prompt,
@@ -1776,7 +1846,8 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 				parentEventId,
 				notify,
 				autoRun,
-				turnSettings
+				turnSettings,
+				lane
 			);
 			if (durablePersistId)
 				void execution.then(
@@ -1815,8 +1886,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 			deps.onAllowSleep?.(`cue:run:${runId}`);
 
 			// Free the concurrency slot immediately so queued events can proceed
-			const count = activeRunCount.get(run.result.sessionId) ?? 0;
-			activeRunCount.set(run.result.sessionId, Math.max(0, count - 1));
+			releaseLaneSlot(run.result.sessionId, run.lane);
 			// Release the self-overlap guard so a held-back same-root sibling can
 			// drain into the slot this stopped run just vacated.
 			if (run.rootKey) activeRootKeys.delete(run.rootKey);
@@ -1895,6 +1965,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 			}
 			activeRuns.clear();
 			activeRunCount.clear();
+			activeCommandRunCount.clear();
 			activeRootKeys.clear();
 			eventQueue.clear();
 			notifyIfIdle();
@@ -1910,6 +1981,14 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 
 		getActiveRunMap(): Map<string, ActiveRun> {
 			return activeRuns;
+		},
+
+		drainAllQueues(): void {
+			// Snapshot the keys: drainQueue deletes a session's entry once its
+			// queue empties.
+			for (const sessionId of [...eventQueue.keys()]) {
+				drainQueue(sessionId);
+			}
 		},
 
 		getQueueStatus(): Map<string, number> {
@@ -2002,6 +2081,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 			}
 			activeRuns.clear();
 			activeRunCount.clear();
+			activeCommandRunCount.clear();
 			activeRootKeys.clear();
 			// Reset clears ordinary persisted work; acknowledged plugin rows survive for restore.
 			forgetQueue();

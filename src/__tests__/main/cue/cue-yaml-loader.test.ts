@@ -231,6 +231,29 @@ subscriptions:
 			expect(result!.settings.max_concurrent).toBe(1);
 			expect(result!.settings.queue_size).toBe(512);
 			expect(result!.settings.failure_alert_threshold).toBe(3);
+			expect('max_concurrent_commands' in result!.settings).toBe(false);
+		});
+
+		it('omits max_concurrent_commands unless it is a valid opt-in', () => {
+			const load = (settingsYaml: string) => {
+				mockExistsSync.mockReturnValue(true);
+				mockReadFileSync.mockReturnValue(`
+subscriptions:
+  - name: minimal
+    event: time.heartbeat
+    prompt: Do stuff
+    interval_minutes: 5
+${settingsYaml}`);
+				return loadCueConfig('/projects/test')!.settings;
+			};
+
+			expect('max_concurrent_commands' in load('settings:\n  max_concurrent_commands: 0\n')).toBe(
+				false
+			);
+			expect('max_concurrent_commands' in load('settings:\n  max_concurrent_commands: 11\n')).toBe(
+				false
+			);
+			expect(load('settings:\n  max_concurrent_commands: 6\n').max_concurrent_commands).toBe(6);
 		});
 
 		it('keeps a valid failure_alert_threshold and falls back on an invalid one', () => {
@@ -1126,6 +1149,25 @@ subscriptions:
 			expect(result.valid).toBe(false);
 			expect(result.errors).toEqual(
 				expect.arrayContaining([expect.stringContaining('max_concurrent')])
+			);
+		});
+
+		it.each([0, 1, 6, 10])('accepts max_concurrent_commands of %p (0 means off)', (value) => {
+			const result = validateCueConfig({
+				subscriptions: [],
+				settings: { max_concurrent_commands: value },
+			});
+			expect(result.valid).toBe(true);
+		});
+
+		it.each([-1, 11, 1.5, '6'])('rejects max_concurrent_commands of %p', (value) => {
+			const result = validateCueConfig({
+				subscriptions: [],
+				settings: { max_concurrent_commands: value },
+			});
+			expect(result.valid).toBe(false);
+			expect(result.errors).toEqual(
+				expect.arrayContaining([expect.stringContaining('max_concurrent_commands')])
 			);
 		});
 
