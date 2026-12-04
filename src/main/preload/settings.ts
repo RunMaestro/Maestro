@@ -28,6 +28,8 @@ export function createSettingsApi() {
 		get: (key: string) => ipcRenderer.invoke('settings:get', key),
 		set: (key: string, value: unknown) => ipcRenderer.invoke('settings:set', key, value),
 		getAll: () => ipcRenderer.invoke('settings:getAll'),
+		markDidYouKnowTipSeen: (id: string): Promise<string[]> =>
+			ipcRenderer.invoke('settings:markDidYouKnowTipSeen', id),
 		/** Read-only host diagnostic; does not execute media tools or require a plugin grant. */
 		getMediaStatus: (): Promise<MediaToolStatus> => ipcRenderer.invoke('settings:mediaStatus'),
 		/** Listen for external settings file changes (e.g., from maestro-cli) */

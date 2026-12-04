@@ -375,6 +375,21 @@ describe('prepareMaestroSystemPrompt', () => {
 			}
 		);
 
+		// Its shell is on the remote host, where a maestro-cli drives another install.
+		it('appends the SSH remote section for an SSH agent only', async () => {
+			prompts['ssh-remote-system'] = 'SSH';
+			try {
+				const remote = await prepareMaestroSystemPrompt({
+					session: { ...baseSession, sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' } },
+				});
+				expect(remote).toBe('BASE\n\n---\n\nSSH');
+				const local = await prepareMaestroSystemPrompt({ session: baseSession });
+				expect(local).not.toContain('SSH');
+			} finally {
+				delete prompts['ssh-remote-system'];
+			}
+		});
+
 		describe('MaestroRun', () => {
 			const LAUNCHER = '/Users/me/Applications/MaestroRun.app/Contents/MacOS/maestro-run';
 			const readyPath = () =>

@@ -30,6 +30,7 @@ import { logger } from '../../utils/logger';
 import { captureException } from '../../utils/sentry';
 import { mergeSessionPersistenceChanges } from '../../../shared/sessionPersistenceMerge';
 import { isWebDesktop } from '../../utils/runtimeContext';
+import { getValidTabSelection } from '../../utils/tabHelpers';
 import { useSessionTranscriptSync } from './useSessionTranscriptSync';
 
 export interface SessionLifecycleSyncPayload {
@@ -134,6 +135,7 @@ export function useSessionLifecycleSync(
 						mergeSessionPersistenceChanges(update, session, baseline, true, true),
 						session
 					);
+					merged = { ...merged, ...getValidTabSelection(merged) };
 					if (isWebDesktop()) {
 						const previousIds = new Set(session.aiTabs.map((tab) => tab.id));
 						const tabIds = [

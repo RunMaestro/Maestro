@@ -13,10 +13,15 @@ vi.mock('../../../cli/services/maestro-client', () => ({
 
 import { createWorktree } from '../../../cli/commands/create-worktree';
 import { withMaestroClient, resolveTargetSessionId } from '../../../cli/services/maestro-client';
+import {
+	AGENT_CREATION_CLI_TIMEOUT_MS,
+	AGENT_CREATION_REPLY_MS,
+} from '../../../shared/agentConstants';
 
 interface SentCommand {
 	payload: Record<string, unknown>;
 	expected: string;
+	timeoutMs?: number;
 }
 
 /**
@@ -28,8 +33,8 @@ function mockClient(responses: Record<string, Record<string, unknown>>): SentCom
 	const sent: SentCommand[] = [];
 	vi.mocked(withMaestroClient).mockImplementation(async (action) => {
 		const fakeClient = {
-			sendCommand: vi.fn().mockImplementation((payload, expected) => {
-				sent.push({ payload, expected });
+			sendCommand: vi.fn().mockImplementation((payload, expected, timeoutMs) => {
+				sent.push({ payload, expected, timeoutMs });
 				return Promise.resolve(responses[expected] ?? {});
 			}),
 		};
@@ -71,6 +76,23 @@ describe('create-worktree command', () => {
 			});
 			expect(consoleSpy).toHaveBeenCalledWith(expect.stringContaining('wt-id-123'));
 			expect(processExitSpy).not.toHaveBeenCalled();
+		});
+
+		// A checkout plus a roster save can outlast an ordinary bridge request.
+		// Giving up first reports a failure for a worktree that is then created.
+		it('waits longer than the desktop does for the new worktree agent', async () => {
+			const sent = mockClient({
+				create_worktree_session_result: {
+					type: 'create_worktree_session_result',
+					success: true,
+					sessionId: 'wt-id-123',
+				},
+			});
+
+			await createWorktree({ agent: 'parent-1', branch: 'feature/foo' });
+
+			expect(sent[0].timeoutMs).toBe(AGENT_CREATION_CLI_TIMEOUT_MS);
+			expect(AGENT_CREATION_CLI_TIMEOUT_MS).toBeGreaterThan(AGENT_CREATION_REPLY_MS);
 		});
 
 		describe('placement', () => {

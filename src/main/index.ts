@@ -34,6 +34,7 @@ import {
 	powerMonitor,
 	protocol,
 	safeStorage,
+	systemPreferences,
 	ipcMain,
 	dialog,
 	type OpenExternalOptions,
@@ -191,7 +192,13 @@ import {
 	type CueRunActionDeps,
 	type CueRunSessionRecord,
 } from './cue/cue-run-router';
-import { setSusFactorNotifier } from './cue/cue-susfactor';
+import {
+	enableSusFactorKeyringFallback,
+	FAIL_OPEN_STREAK_NOTICE,
+	ODIN_TOKEN_KEYRING_SERVICE,
+	setSusFactorNotifier,
+	setSusFactorStatusNotifier,
+} from './cue/cue-susfactor';
 import { emitCueNotifyToast } from './cue/cue-notify-bridge';
 import { failureStreakToast } from './cue/cue-failure-streak';
 import { logger } from './utils/logger';
@@ -281,6 +288,7 @@ import {
 	createSettingsWatcher,
 	createWindowManager,
 	createQuitHandler,
+	createGpuWakeRecovery,
 	closeCadenzaHudWindow,
 	claimDataDirForDesktop,
 	type QuitHandler,
@@ -1653,6 +1661,9 @@ app
 		// BrowserWindow in scope. Register the emitter here (the one place that
 		// holds `mainWindow`) so the block notice reuses the existing Cue toast
 		// channel instead of inventing a second notification surface.
+		// The token may also live in the OS credential store, so it survives a
+		// reboot (a `launchctl setenv` value does not).
+		enableSusFactorKeyringFallback();
 		setSusFactorNotifier((notice) => {
 			emitCueNotifyToast(mainWindow, {
 				agentId: notice.sessionId,
@@ -1665,6 +1676,23 @@ app
 				clickAction: notice.url
 					? { kind: 'open-url', url: notice.url }
 					: { kind: 'jump-session', sessionId: notice.sessionId },
+			});
+		});
+		// A check that fails open must not fail SILENTLY: one sticky toast when
+		// it is enabled but has no token, or when 0DIN keeps failing.
+		setSusFactorStatusNotifier((notice) => {
+			emitCueNotifyToast(mainWindow, {
+				agentId: notice.sessionId,
+				title:
+					notice.kind === 'unconfigured'
+						? 'Cue prompt-injection check is OFF'
+						: 'Cue prompt-injection check is failing',
+				message:
+					notice.kind === 'unconfigured'
+						? `SusFactor is enabled but no ODIN_API_TOKEN was found in the environment or the OS credential store (service "${ODIN_TOKEN_KEYRING_SERVICE}", account = your OS user). GitHub and webhook text from "${notice.subscriptionName}" is reaching agents unscored.`
+						: `The last ${FAIL_OPEN_STREAK_NOTICE} 0DIN SusFactor checks failed, so items from "${notice.subscriptionName}" are reaching agents unscored.${notice.detail ? ` Last error: ${notice.detail}` : ''}`,
+				sticky: true,
+				color: 'orange',
 			});
 		});
 
@@ -4117,6 +4145,26 @@ app
 			}
 		});
 
+		// A GPU process that wakes up mute leaves the window black while the
+		// renderer keeps working (macOS 27 + Electron 41, reproduced 2026-10-14).
+		// Probe the window after each wake and restart the GPU process if it is
+		// showing nothing. Renderer state survives; no reload is involved.
+		const gpuWakeRecovery = createGpuWakeRecovery({ getMainWindow: () => mainWindow });
+
+		// The display can sleep and wake on its own while the system stays up
+		// (an idle laptop on power). That mutes the GPU process the same way and
+		// never fires `powerMonitor` `resume` (reproduced 2026-10-26), so the
+		// screens-did-wake notification is a second trigger for the same probe.
+		if (isMacOS()) {
+			systemPreferences.subscribeWorkspaceNotification(
+				'NSWorkspaceScreensDidWakeNotification',
+				() => {
+					logger.debug('Displays woke; probing the window', 'PowerMonitor');
+					gpuWakeRecovery.onDisplayWake();
+				}
+			);
+		}
+
 		// The main process is the only place that can measure a sleep gap: the
 		// renderer is frozen through the whole suspend and its Page Visibility
 		// state never changes, so a renderer-side `Date.now()` span silently
@@ -4124,6 +4172,7 @@ app
 		powerMonitor.on('suspend', () => {
 			logger.info('System suspending', 'PowerMonitor');
 			noteSystemSuspend();
+			gpuWakeRecovery.onSuspend();
 		});
 
 		// Listen for system resume (after sleep/suspend) and notify renderer
@@ -4135,6 +4184,7 @@ app
 				`System resumed from sleep/suspend (slept ${Math.round(sleptMs / 1000)}s)`,
 				'PowerMonitor'
 			);
+			gpuWakeRecovery.onResume();
 			// Broadcast: every window runs its own Auto Run timers, so a secondary
 			// window must hear about the sleep too.
 			for (const win of BrowserWindow.getAllWindows()) {

@@ -13,6 +13,7 @@ import { getDispatchCallbackRegistry } from '../../dispatch-callbacks';
  * Extracted from main/index.ts to improve code organization.
  */
 
+import { markTipSeen, getTipById } from '../../../shared/didYouKnow';
 import { ipcMain, app, BrowserWindow } from 'electron';
 import Store from 'electron-store';
 import * as path from 'path';
@@ -57,6 +58,7 @@ import { compactSessionToolOutputs } from '../../../shared/toolOutput';
 import { holdsFileTreeCache, withoutFileTreeCache } from '../../../shared/fileTreeCache';
 import { normalizeStoredClosedTabs } from '../../../shared/closedTabHistory';
 import {
+	keepHostTabLogs,
 	mergeDeferredSessionContent,
 	projectWebSession,
 	readDeferredContent,
@@ -673,6 +675,20 @@ export function registerPersistenceHandlers(
 		getMediaToolStatus(await resolveMediaRuntime(settingsStore.get('mediaModelDirectory')))
 	);
 
+	// Read/modify/write is synchronous in main, so different windows cannot
+	// overwrite each other's additions. Reset remains the explicit settings:set.
+	ipcMain.handle('settings:markDidYouKnowTipSeen', (event, id: unknown) => {
+		if (typeof id !== 'string' || !getTipById(id)) throw new Error('Unknown discovery tip');
+		const stored = settingsStore.get('didYouKnowSeenTipIds');
+		const seenIds = Array.isArray(stored) ? stored : [];
+		const next = markTipSeen(seenIds, id);
+		if (next !== seenIds) {
+			settingsStore.set('didYouKnowSeenTipIds', next);
+			notifyPeerWindows(event?.sender?.id);
+		}
+		return next;
+	});
+
 	ipcMain.handle('settings:set', async (event, key: string, value: any) => {
 		if (key.startsWith('mediaModelDirectory.')) return false;
 		if (key === 'mediaModelDirectory') {
@@ -837,7 +853,7 @@ export function registerPersistenceHandlers(
 				}
 				if (toolOutputCount > 0) {
 					logger.info(
-						`Compacted ${toolOutputCount} oversized tool call(s) or transcript tail(s) in maestro-sessions.json`,
+						`Compacted ${toolOutputCount} oversized tool call(s) or stored transcript(s) in maestro-sessions.json`,
 						'Sessions'
 					);
 				}
@@ -1117,7 +1133,10 @@ export function registerPersistenceHandlers(
 							);
 						merged.push(
 							mergeSessionPersistenceChanges(
-								mergeDeferredSessionContent(update, prev),
+								mergeDeferredSessionContent(
+									remote ? keepHostTabLogs(update, prev, baselineMap.get(prev.id)) : update,
+									prev
+								),
 								prev,
 								baselineMap.get(prev.id),
 								remote,
@@ -1370,7 +1389,16 @@ export function registerPersistenceHandlers(
 							compactSessionToolOutputs(
 								normalizeStoredClosedTabs(
 									mergeSessionPersistenceChanges(
-										mergeDeferredSessionContent(session, previousSessionMap.get(session.id)),
+										mergeDeferredSessionContent(
+											remote
+												? keepHostTabLogs(
+														session,
+														previousSessionMap.get(session.id),
+														baselineMap.get(session.id)
+													)
+												: session,
+											previousSessionMap.get(session.id)
+										),
 										previousSessionMap.get(session.id),
 										baselineMap.get(session.id),
 										remote,

@@ -1,5 +1,27 @@
 import { describe, it, expect } from 'vitest';
-import { mergeDeferredItems } from '../../shared/deferredSessionContent';
+import { mergeDeferredItems, mergeDeferredLogs } from '../../shared/deferredSessionContent';
+
+describe('mergeDeferredLogs', () => {
+	it('puts older leftover rows from a phone before the host window, so the cap drops them', () => {
+		// Seen in the field: the host held turns from 17:20 on; a phone that slept
+		// at 17:19 still held 17:08-17:19. Appending put that stale tail after the
+		// final answer, and the 100-row cut then dropped real turns.
+		const host = [3, 4, 5].map((t) => ({ id: `host-${t}`, timestamp: t }));
+		const phone = [1, 2].map((t) => ({ id: `phone-${t}`, timestamp: t }));
+		expect(mergeDeferredLogs(host, phone).map((log) => log.id)).toEqual([
+			'phone-1',
+			'phone-2',
+			'host-3',
+			'host-4',
+			'host-5',
+		]);
+		expect(mergeDeferredLogs(host, phone, 3).map((log) => log.id)).toEqual([
+			'host-3',
+			'host-4',
+			'host-5',
+		]);
+	});
+});
 
 type Item = { id?: string; v: number };
 const keyOf = (item: Item) => item.id;

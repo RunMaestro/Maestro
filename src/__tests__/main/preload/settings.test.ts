@@ -38,6 +38,12 @@ describe('Settings Preload API', () => {
 			api = createSettingsApi();
 		});
 
+		it('records one seen tip through the main process', async () => {
+			mockInvoke.mockResolvedValue(['maestro-cue', 'auto-run']);
+			expect(await api.markDidYouKnowTipSeen('auto-run')).toEqual(['maestro-cue', 'auto-run']);
+			expect(mockInvoke).toHaveBeenCalledWith('settings:markDidYouKnowTipSeen', 'auto-run');
+		});
+
 		it('exposes the read-only host media status', async () => {
 			const status = { profiles: [], models: ['base'], missing: ['ffmpeg'] };
 			mockInvoke.mockResolvedValue(status);

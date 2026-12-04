@@ -10,6 +10,7 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { HamburgerMenuContent } from '../../../../renderer/components/SessionList/HamburgerMenuContent';
 import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
 import { useThroughputGaugeStore } from '../../../../renderer/stores/throughputGaugeStore';
+import { useModalStore } from '../../../../renderer/stores/modalStore';
 import { mockTheme } from '../../../helpers/mockTheme';
 import { AGENT_MODES, createModeSession } from '../../../helpers/mockSession';
 import { useSessionStore } from '../../../../renderer/stores/sessionStore';
@@ -82,5 +83,19 @@ describe('HamburgerMenuContent - mode parity (local, SSH, hosted)', () => {
 		expect(menus[0]).not.toBe('');
 		expect(menus[1]).toBe(menus[0]);
 		expect(menus[2]).toBe(menus[0]);
+	});
+});
+
+describe('HamburgerMenuContent - discovery', () => {
+	it('opens a tip and closes the menu', () => {
+		const closeMenu = vi.fn();
+		renderMenu(closeMenu);
+		fireEvent.click(screen.getByRole('button', { name: /Did You Know/ }));
+		expect(useModalStore.getState().isOpen('didYouKnow')).toBe(true);
+		expect(useModalStore.getState().getData('didYouKnow')).toMatchObject({
+			startTipId: expect.any(String),
+		});
+		expect(closeMenu).toHaveBeenCalledWith(false);
+		useModalStore.getState().closeModal('didYouKnow');
 	});
 });

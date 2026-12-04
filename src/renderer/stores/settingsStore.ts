@@ -15,6 +15,7 @@
  */
 
 import { create } from 'zustand';
+import { markTipSeen } from '../../shared/didYouKnow';
 import type { BrowserConfirmPolicy } from '../../shared/coworkingBrowser';
 import { isWindowsPlatform } from '../utils/platformUtils';
 import { isWebDesktop } from '../utils/runtimeContext';
@@ -436,6 +437,9 @@ export interface SettingsStoreState
 	groupChatSortAlphabetical: boolean;
 	starredSessionsCollapsed: boolean;
 	tourCompleted: boolean;
+	didYouKnowEnabled: boolean;
+	didYouKnowSeenTipIds: string[];
+	didYouKnowSeed: number;
 	firstAutoRunCompleted: boolean;
 	onboardingStats: OnboardingStats;
 	leaderboardRegistration: LeaderboardRegistration | null;
@@ -575,6 +579,10 @@ export interface SettingsStoreActions
 	setGroupChatSortAlphabetical: (value: boolean) => void;
 	setStarredSessionsCollapsed: (value: boolean) => void;
 	setTourCompleted: (value: boolean) => void;
+	setDidYouKnowEnabled: (value: boolean) => void;
+	setDidYouKnowSeenTipIds: (value: string[]) => void;
+	markDidYouKnowTipSeen: (id: string) => void;
+	setDidYouKnowSeed: (value: number) => void;
 	setFirstAutoRunCompleted: (value: boolean) => void;
 	setLeaderboardRegistration: (value: LeaderboardRegistration | null) => void;
 	setPersistentWebLink: (value: boolean) => Promise<void>;
@@ -777,6 +785,8 @@ let pianolaAutoWatchAppliedRevision = 0;
 export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 	/** Monotonic counter to discard stale async completions in setPersistentWebLink */
 	let persistentWebLinkRequestSeq = 0;
+	let didYouKnowRequestSeq = 0;
+	const pendingDidYouKnow = new Map<string, { inFlight: boolean }>();
 
 	return {
 		// ============================================================================
@@ -842,6 +852,9 @@ export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 		groupChatSortAlphabetical: false,
 		starredSessionsCollapsed: false,
 		tourCompleted: false,
+		didYouKnowEnabled: true,
+		didYouKnowSeenTipIds: [],
+		didYouKnowSeed: 0,
 		firstAutoRunCompleted: false,
 		onboardingStats: DEFAULT_ONBOARDING_STATS,
 		leaderboardRegistration: null,
@@ -1226,6 +1239,54 @@ export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 		setTourCompleted: (value) => {
 			set({ tourCompleted: value });
 			window.maestro.settings.set('tourCompleted', value);
+		},
+
+		setDidYouKnowEnabled: (value) => {
+			set({ didYouKnowEnabled: value });
+			window.maestro.settings.set('didYouKnowEnabled', value);
+		},
+
+		setDidYouKnowSeenTipIds: (value) => {
+			didYouKnowRequestSeq++;
+			pendingDidYouKnow.clear();
+			set({ didYouKnowSeenTipIds: value });
+			window.maestro.settings.set('didYouKnowSeenTipIds', value);
+		},
+
+		markDidYouKnowTipSeen: (id) => {
+			const current = get().didYouKnowSeenTipIds;
+			const next = markTipSeen(current, id);
+			if (next !== current) {
+				if (!pendingDidYouKnow.has(id)) pendingDidYouKnow.set(id, { inFlight: false });
+				set({ didYouKnowSeenTipIds: next });
+			}
+			// A later observation also retries earlier failures; in-flight writes
+			// are deduplicated, including Strict Mode's effect replay.
+			for (const [tipId, pending] of pendingDidYouKnow) {
+				if (pending.inFlight) continue;
+				pending.inFlight = true;
+				const sequence = ++didYouKnowRequestSeq;
+				void window.maestro.settings
+					.markDidYouKnowTipSeen(tipId)
+					.then((saved) => {
+						if (pendingDidYouKnow.get(tipId) !== pending) return;
+						pendingDidYouKnow.delete(tipId);
+						if (sequence === didYouKnowRequestSeq && Array.isArray(saved)) {
+							// A successful write must not erase another failed observation.
+							const merged = [...pendingDidYouKnow.keys()].reduce(markTipSeen, saved);
+							set({ didYouKnowSeenTipIds: merged });
+						}
+					})
+					.catch((error) => {
+						pending.inFlight = false;
+						logger.error('Failed to record discovery tip', undefined, error);
+					});
+			}
+		},
+
+		setDidYouKnowSeed: (value) => {
+			set({ didYouKnowSeed: value });
+			window.maestro.settings.set('didYouKnowSeed', value);
 		},
 
 		setFirstAutoRunCompleted: (value) => {
@@ -2589,6 +2650,17 @@ export async function loadAllSettings(): Promise<void> {
 
 		if (allSettings['tourCompleted'] !== undefined)
 			patch.tourCompleted = allSettings['tourCompleted'] as boolean;
+
+		if (allSettings['didYouKnowEnabled'] !== undefined)
+			patch.didYouKnowEnabled = allSettings['didYouKnowEnabled'] as boolean;
+
+		if (Array.isArray(allSettings['didYouKnowSeenTipIds']))
+			patch.didYouKnowSeenTipIds = allSettings['didYouKnowSeenTipIds'] as string[];
+
+		if (allSettings['didYouKnowSeed'] !== undefined) {
+			const seed = Number(allSettings['didYouKnowSeed']);
+			patch.didYouKnowSeed = Number.isFinite(seed) ? seed : 0;
+		}
 
 		if (allSettings['firstAutoRunCompleted'] !== undefined)
 			patch.firstAutoRunCompleted = allSettings['firstAutoRunCompleted'] as boolean;

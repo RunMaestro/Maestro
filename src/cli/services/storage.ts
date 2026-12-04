@@ -698,7 +698,7 @@ export function resolveAgentId(
 	if (!sessionList && refersToDormantAgent(partialId)) {
 		throw new Error(DORMANT_PIANOLA_MESSAGE);
 	}
-	throw new Error(`Agent not found: ${partialId}`);
+	throw Object.assign(new Error(`Agent not found: ${partialId}`), { code: 'AGENT_NOT_FOUND' });
 }
 
 /**

@@ -85,6 +85,26 @@ describe('dispatch command', () => {
 		});
 	});
 
+	it('dispatches to the exact tab when the new agent is missing from disk', async () => {
+		vi.mocked(resolveAgentId)
+			.mockImplementationOnce(() => {
+				throw Object.assign(new Error('Agent not found: fresh'), { code: 'AGENT_NOT_FOUND' });
+			})
+			.mockReturnValueOnce('fresh-id');
+		const sendCommand = vi
+			.fn()
+			.mockResolvedValueOnce({ success: true, agents: [{ id: 'fresh-id', name: 'fresh' }] })
+			.mockResolvedValueOnce({ success: true, tabId: 'tab-1' });
+		vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+			action({ sendCommand } as never)
+		);
+		await dispatch('fresh', 'Hello', { tab: 'tab-1' });
+		expect(sendCommand).toHaveBeenLastCalledWith(
+			expect.objectContaining({ type: 'send_command', sessionId: 'fresh-id', tabId: 'tab-1' }),
+			'command_result'
+		);
+	});
+
 	it.each([false, true])('preserves optional supervision receipts for queue=%s', async (queue) => {
 		vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');
 		const admission = {

@@ -27,6 +27,7 @@ const WORKER_ENTRIES = [
 	'main/plugins/plugin-scan-worker.ts',
 	'main/plugins/relay-ledger-worker.ts',
 	'main/dataview/dataview-query-worker.ts',
+	'main/utils/directory-size-worker.ts',
 	// A child process run as Node, not a thread, but just as electron-free.
 	'main/sqlite/sqlite-worker.ts',
 ];
