@@ -29,6 +29,7 @@ import { EscCloseButton } from './ui/EscCloseButton';
 import { MiniBadge } from './ui/MiniBadge';
 import { FilterInput } from './ui/FilterInput';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
+import { isImeComposing } from '../utils/ime';
 import { gitService } from '../services/git';
 import { useModalStore } from '../stores/modalStore';
 import { useSessionStore } from '../stores/sessionStore';
@@ -216,7 +217,7 @@ export function CheckpointsModal({ theme, data, onClose }: CheckpointsModalProps
 						value={label}
 						onChange={(e) => setLabel(e.target.value)}
 						onKeyDown={(e) => {
-							if (e.key === 'Enter' && !busy) {
+							if (e.key === 'Enter' && !isImeComposing(e) && !busy) {
 								e.preventDefault();
 								void handleCreate();
 							}
