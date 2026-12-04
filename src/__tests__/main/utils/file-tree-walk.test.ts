@@ -432,6 +432,71 @@ describe('walkLocalFileTree', () => {
 			expect(files).toHaveLength(ALWAYS_VISIBLE_MAX_ENTRIES);
 			expect(maestro?.children?.find((n) => n.name === 'zz-nested')?.children).toEqual([]);
 			expect(result.truncated).toBe(true);
+			expect(result.alwaysVisibleTruncatedOnly).toBe(true);
+		});
+
+		it('lifts the .maestro ceiling when alwaysVisibleMaxEntries is a higher finite override', async () => {
+			const total = ALWAYS_VISIBLE_MAX_ENTRIES + 5;
+			mockTree({
+				'/project': [{ name: '.maestro', kind: 'dir' }],
+				'/project/.maestro': Array.from({ length: total }, (_, i) => ({
+					name: `f${i}.md`,
+					kind: 'file' as const,
+				})),
+			});
+
+			const result = await walkLocalFileTree('/project', {
+				maxDepth: 5,
+				maxEntries: total + 10,
+				alwaysVisibleMaxEntries: total + 10,
+			});
+
+			expect(result.tree.find((n) => n.name === '.maestro')?.children).toHaveLength(total);
+			expect(result.truncated).toBe(false);
+			expect(result.alwaysVisibleTruncatedOnly).toBeUndefined();
+		});
+
+		it('removes the .maestro ceiling when alwaysVisibleMaxEntries is null (Load all)', async () => {
+			const total = ALWAYS_VISIBLE_MAX_ENTRIES + 5;
+			mockTree({
+				'/project': [{ name: '.maestro', kind: 'dir' }],
+				'/project/.maestro': Array.from({ length: total }, (_, i) => ({
+					name: `f${i}.md`,
+					kind: 'file' as const,
+				})),
+			});
+
+			const result = await walkLocalFileTree('/project', {
+				maxDepth: 5,
+				alwaysVisibleMaxEntries: null,
+			});
+
+			expect(result.tree.find((n) => n.name === '.maestro')?.children).toHaveLength(total);
+			expect(result.truncated).toBe(false);
+			expect(result.alwaysVisibleTruncatedOnly).toBeUndefined();
+		});
+
+		it('omits alwaysVisibleTruncatedOnly when the main entry cap also truncated the scan', async () => {
+			mockTree({
+				'/project': [
+					{ name: '.maestro', kind: 'dir' },
+					{ name: 'a.txt', kind: 'file' },
+					{ name: 'b.txt', kind: 'file' },
+				],
+				'/project/.maestro': [
+					{ name: 'p1.md', kind: 'file' },
+					{ name: 'p2.md', kind: 'file' },
+				],
+			});
+
+			const result = await walkLocalFileTree('/project', {
+				maxDepth: 5,
+				maxEntries: 1,
+				alwaysVisibleMaxEntries: 1,
+			});
+
+			expect(result.truncated).toBe(true);
+			expect(result.alwaysVisibleTruncatedOnly).toBeUndefined();
 		});
 	});
 });
