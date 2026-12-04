@@ -34,6 +34,7 @@ import {
 	powerMonitor,
 	protocol,
 	safeStorage,
+	systemPreferences,
 	ipcMain,
 	dialog,
 	type OpenExternalOptions,
@@ -287,6 +288,7 @@ import {
 	createSettingsWatcher,
 	createWindowManager,
 	createQuitHandler,
+	createGpuWakeRecovery,
 	closeCadenzaHudWindow,
 	claimDataDirForDesktop,
 	type QuitHandler,
@@ -4143,6 +4145,26 @@ app
 			}
 		});
 
+		// A GPU process that wakes up mute leaves the window black while the
+		// renderer keeps working (macOS 27 + Electron 41, reproduced 2026-10-14).
+		// Probe the window after each wake and restart the GPU process if it is
+		// showing nothing. Renderer state survives; no reload is involved.
+		const gpuWakeRecovery = createGpuWakeRecovery({ getMainWindow: () => mainWindow });
+
+		// The display can sleep and wake on its own while the system stays up
+		// (an idle laptop on power). That mutes the GPU process the same way and
+		// never fires `powerMonitor` `resume` (reproduced 2026-10-26), so the
+		// screens-did-wake notification is a second trigger for the same probe.
+		if (isMacOS()) {
+			systemPreferences.subscribeWorkspaceNotification(
+				'NSWorkspaceScreensDidWakeNotification',
+				() => {
+					logger.debug('Displays woke; probing the window', 'PowerMonitor');
+					gpuWakeRecovery.onDisplayWake();
+				}
+			);
+		}
+
 		// The main process is the only place that can measure a sleep gap: the
 		// renderer is frozen through the whole suspend and its Page Visibility
 		// state never changes, so a renderer-side `Date.now()` span silently
@@ -4150,6 +4172,7 @@ app
 		powerMonitor.on('suspend', () => {
 			logger.info('System suspending', 'PowerMonitor');
 			noteSystemSuspend();
+			gpuWakeRecovery.onSuspend();
 		});
 
 		// Listen for system resume (after sleep/suspend) and notify renderer
@@ -4161,6 +4184,7 @@ app
 				`System resumed from sleep/suspend (slept ${Math.round(sleptMs / 1000)}s)`,
 				'PowerMonitor'
 			);
+			gpuWakeRecovery.onResume();
 			// Broadcast: every window runs its own Auto Run timers, so a secondary
 			// window must hear about the sleep too.
 			for (const win of BrowserWindow.getAllWindows()) {
