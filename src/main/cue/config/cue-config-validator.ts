@@ -825,6 +825,9 @@ function validateEventSpecificFields(
  * quietly start listening. `secret` and `secret_env` are mutually exclusive so
  * there is never ambiguity about which value is live.
  */
+/** Minimum length for inline `webhook.secret` values (Tier 0 secret floor). */
+export const MIN_WEBHOOK_SECRET_LENGTH = 16;
+
 function validateWebhookConfig(
 	rawWebhook: unknown,
 	subName: string,
@@ -858,6 +861,10 @@ function validateWebhookConfig(
 	} else if (hasSecret && hasSecretEnv) {
 		errors.push(
 			`${prefix}: "webhook.secret" and "webhook.secret_env" are mutually exclusive - keep the value out of cue.yaml and use "webhook.secret_env"`
+		);
+	} else if (hasSecret && (webhook.secret as string).trim().length < MIN_WEBHOOK_SECRET_LENGTH) {
+		errors.push(
+			`${prefix}: "webhook.secret" must be at least ${MIN_WEBHOOK_SECRET_LENGTH} characters`
 		);
 	}
 

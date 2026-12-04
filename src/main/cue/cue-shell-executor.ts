@@ -43,6 +43,11 @@ import { getShellPath } from '../runtime/getShellPath';
 import { buildSpawnPath } from '../utils/spawnPath';
 import { filterServerProcessEnv, isServerModeActive } from '../../shared/maestro-lib/launch/env';
 import { killCueProcess, trackCueProcess } from './cue-process-lifecycle';
+import {
+	BoundedRingBuffer,
+	CUE_LIVE_OUTPUT_IPC_MAX_BYTES,
+	CUE_LIVE_STREAM_MAX_BYTES,
+} from './cue-ring-buffer';
 import type { StopHandle } from '../../shared/maestro-lib/control/termination';
 import { isLaunchCancelled, stoppedBeforeLaunchResult } from './cue-launch-cancel';
 import { QUERY_SOURCE_ENV_VAR } from '../../shared/querySource';
@@ -365,8 +370,8 @@ export async function executeCueShell(config: CueShellExecutionConfig): Promise<
 			return;
 		}
 
-		let stdout = '';
-		let stderr = '';
+		const stdoutBuf = new BoundedRingBuffer(CUE_LIVE_STREAM_MAX_BYTES);
+		const stderrBuf = new BoundedRingBuffer(CUE_LIVE_STREAM_MAX_BYTES);
 
 		// Registered with the shared Cue registry so the Process Monitor lists
 		// the run and Stop reaches it. A shell command has no agent behind it,
@@ -378,8 +383,8 @@ export async function executeCueShell(config: CueShellExecutionConfig): Promise<
 			cwd: spawnCwd,
 			toolType: 'terminal',
 			startTime,
-			getStdout: () => stdout,
-			getStderr: () => stderr,
+			getStdout: () => stdoutBuf.tail(CUE_LIVE_OUTPUT_IPC_MAX_BYTES),
+			getStderr: () => stderrBuf.tail(CUE_LIVE_OUTPUT_IPC_MAX_BYTES),
 		});
 		let settled = false;
 		let timedOut = false;
@@ -402,8 +407,8 @@ export async function executeCueShell(config: CueShellExecutionConfig): Promise<
 				pipelineName: subscription.pipeline_name,
 				event,
 				status,
-				stdout,
-				stderr,
+				stdout: stdoutBuf.toString(),
+				stderr: stderrBuf.toString(),
 				exitCode,
 				durationMs: Date.now() - startTime,
 				startedAt,
@@ -413,12 +418,12 @@ export async function executeCueShell(config: CueShellExecutionConfig): Promise<
 
 		child.stdout?.setEncoding('utf8');
 		child.stdout?.on('data', (data: string) => {
-			stdout += data;
+			stdoutBuf.append(data);
 		});
 
 		child.stderr?.setEncoding('utf8');
 		child.stderr?.on('data', (data: string) => {
-			stderr += data;
+			stderrBuf.append(data);
 		});
 
 		// Use a `timedOut` flag rather than swapping listeners. Swapping races
@@ -442,7 +447,7 @@ export async function executeCueShell(config: CueShellExecutionConfig): Promise<
 				runId,
 				command: substitutedCommand,
 			});
-			stderr += `\nSpawn error: ${error.message}`;
+			stderrBuf.append(`\nSpawn error: ${error.message}`);
 			finish('failed', null);
 		});
 

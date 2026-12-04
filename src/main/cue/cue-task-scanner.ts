@@ -15,7 +15,20 @@ import picomatch from 'picomatch';
 import { cueGlobIgnored, staticWatchBase } from './cue-file-watcher';
 import { createCueEvent, type CueEvent } from './cue-types';
 
-export interface CueTaskScannerConfig {
+/** Hard cap on matched files scanned per pass (prevents event-loop / I/O exhaustion). */
+export const TASK_SCANNER_MAX_FILES = 500;
+
+/** Hard cap on individual file size read by the task scanner (512 KB). */
+export const TASK_SCANNER_MAX_FILE_BYTES = 512 * 1024;
+
+export interface CueTaskScannerBounds {
+	/** Maximum number of matching files scanned per pass (default 500). */
+	maxFiles?: number;
+	/** Maximum size in bytes of a single markdown file to read (default 512 KB). */
+	maxFileBytes?: number;
+}
+
+export interface CueTaskScannerConfig extends CueTaskScannerBounds {
 	watchGlob: string;
 	pollMinutes: number;
 	projectRoot: string;
@@ -107,15 +120,21 @@ interface MatchingFiles {
 	 * folder swapped out mid-walk). What lies below them is unknown, not gone.
 	 */
 	unreadableDirs: string[];
+	/** True when the walk stopped early because `maxFiles` was reached. */
+	fileCapHit: boolean;
 }
 
-function listMatchingFiles(projectRoot: string, watchGlob: string): MatchingFiles {
+function listMatchingFilesSync(
+	projectRoot: string,
+	watchGlob: string,
+	maxFiles: number
+): MatchingFiles {
 	const rootAbs = path.resolve(projectRoot);
 	const isMatch = picomatch(watchGlob);
 	const ignored = cueGlobIgnored(watchGlob, rootAbs);
 	const base = staticWatchBase(watchGlob);
 	const startAbs = base ? path.resolve(rootAbs, ...base.split('/')) : rootAbs;
-	const results: MatchingFiles = { files: [], unreadableDirs: [] };
+	const results: MatchingFiles = { files: [], unreadableDirs: [], fileCapHit: false };
 
 	// A glob such as `../other/*.md` must not walk outside the project. Only a
 	// leading `..` SEGMENT escapes; a folder named `..notes` is inside.
@@ -126,6 +145,7 @@ function listMatchingFiles(projectRoot: string, watchGlob: string): MatchingFile
 	}
 
 	const walk = (dir: string): void => {
+		if (results.fileCapHit) return;
 		let entries: fs.Dirent[];
 		try {
 			entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -138,6 +158,7 @@ function listMatchingFiles(projectRoot: string, watchGlob: string): MatchingFile
 			return;
 		}
 		for (const entry of entries) {
+			if (results.fileCapHit) return;
 			const fullPath = path.join(dir, entry.name);
 			if (entry.isDirectory()) {
 				if (ignored(fullPath, DIRECTORY_STATS)) continue;
@@ -145,12 +166,76 @@ function listMatchingFiles(projectRoot: string, watchGlob: string): MatchingFile
 			} else if (entry.isFile()) {
 				const relPath = path.relative(rootAbs, fullPath);
 				// Globs use forward slashes; keep native paths for reads and hash tracking.
-				if (isMatch(relPath.split(path.sep).join('/'))) results.files.push(relPath);
+				if (isMatch(relPath.split(path.sep).join('/'))) {
+					if (results.files.length >= maxFiles) {
+						results.fileCapHit = true;
+						return;
+					}
+					results.files.push(relPath);
+				}
 			}
 		}
 	};
 
 	walk(startAbs);
+	return results;
+}
+
+async function listMatchingFilesAsync(
+	projectRoot: string,
+	watchGlob: string,
+	maxFiles: number,
+	isStopped?: () => boolean
+): Promise<MatchingFiles> {
+	const rootAbs = path.resolve(projectRoot);
+	const isMatch = picomatch(watchGlob);
+	const ignored = cueGlobIgnored(watchGlob, rootAbs);
+	const base = staticWatchBase(watchGlob);
+	const startAbs = base ? path.resolve(rootAbs, ...base.split('/')) : rootAbs;
+	const results: MatchingFiles = { files: [], unreadableDirs: [], fileCapHit: false };
+
+	// A glob such as `../other/*.md` must not walk outside the project. Only a
+	// leading `..` SEGMENT escapes; a folder named `..notes` is inside.
+	const fromRoot = path.relative(rootAbs, startAbs);
+	if (fromRoot === '..' || fromRoot.startsWith(`..${path.sep}`) || path.isAbsolute(fromRoot)) {
+		await fs.promises.readdir(rootAbs);
+		return results;
+	}
+
+	const walk = async (dir: string): Promise<void> => {
+		if (results.fileCapHit || isStopped?.()) return;
+		let entries: fs.Dirent[];
+		try {
+			entries = await fs.promises.readdir(dir, { withFileTypes: true });
+		} catch (err) {
+			if (dir === rootAbs) throw err;
+			// A static folder that does not exist yet holds nothing to remember.
+			if (dir !== startAbs || (err as NodeJS.ErrnoException).code !== 'ENOENT') {
+				results.unreadableDirs.push(path.relative(rootAbs, dir));
+			}
+			return;
+		}
+		for (const entry of entries) {
+			if (results.fileCapHit || isStopped?.()) return;
+			const fullPath = path.join(dir, entry.name);
+			if (entry.isDirectory()) {
+				if (ignored(fullPath, DIRECTORY_STATS)) continue;
+				await walk(fullPath);
+			} else if (entry.isFile()) {
+				const relPath = path.relative(rootAbs, fullPath);
+				// Globs use forward slashes; keep native paths for reads and hash tracking.
+				if (isMatch(relPath.split(path.sep).join('/'))) {
+					if (results.files.length >= maxFiles) {
+						results.fileCapHit = true;
+						return;
+					}
+					results.files.push(relPath);
+				}
+			}
+		}
+	};
+
+	await walk(startAbs);
 	return results;
 }
 
@@ -164,7 +249,8 @@ export interface ScannedTaskFile {
 
 /**
  * Walk `projectRoot`, match files against `watchGlob`, and return every file
- * that currently has at least one pending task.
+ * that currently has at least one pending task. Enforces file-count and
+ * file-size caps so oversized trees or files cannot stall the main thread.
  *
  * Unlike the polling scanner, this does NO content-hash dedup: it always
  * reports the current task state. It is the "scan right now" primitive used by
@@ -172,13 +258,21 @@ export interface ScannedTaskFile {
  * user explicitly asked to act on whatever tasks are open this instant,
  * regardless of whether the polling scanner has already seen the file.
  */
-export function scanTaskFilesNow(projectRoot: string, watchGlob: string): ScannedTaskFile[] {
+export function scanTaskFilesNow(
+	projectRoot: string,
+	watchGlob: string,
+	bounds: CueTaskScannerBounds = {}
+): ScannedTaskFile[] {
+	const maxFiles = bounds.maxFiles ?? TASK_SCANNER_MAX_FILES;
+	const maxFileBytes = bounds.maxFileBytes ?? TASK_SCANNER_MAX_FILE_BYTES;
 	const results: ScannedTaskFile[] = [];
 
-	for (const relPath of listMatchingFiles(projectRoot, watchGlob).files) {
+	for (const relPath of listMatchingFilesSync(projectRoot, watchGlob, maxFiles).files) {
 		const absPath = path.resolve(projectRoot, relPath);
 		let content: string;
 		try {
+			const stat = fs.statSync(absPath);
+			if (stat.size > maxFileBytes) continue;
 			content = fs.readFileSync(absPath, 'utf-8');
 		} catch {
 			continue;
@@ -195,13 +289,17 @@ export function scanTaskFilesNow(projectRoot: string, watchGlob: string): Scanne
 
 /**
  * Creates a task scanner for a Cue task.pending subscription.
+ * Uses bounded async filesystem I/O so polling never blocks the main thread.
  * Returns a cleanup function to stop scanning.
  */
 export function createCueTaskScanner(config: CueTaskScannerConfig): () => void {
 	const { watchGlob, pollMinutes, projectRoot, onEvent, onLog, triggerName } = config;
 	const isActive = config.isActive ?? (() => true);
+	const maxFiles = config.maxFiles ?? TASK_SCANNER_MAX_FILES;
+	const maxFileBytes = config.maxFileBytes ?? TASK_SCANNER_MAX_FILE_BYTES;
 
 	let stopped = false;
+	let scanInProgress = false;
 	let initialTimeout: ReturnType<typeof setTimeout> | null = null;
 	let pollInterval: ReturnType<typeof setInterval> | null = null;
 
@@ -214,25 +312,42 @@ export function createCueTaskScanner(config: CueTaskScannerConfig): () => void {
 	}
 
 	async function doScan(): Promise<void> {
-		if (stopped) return;
+		if (stopped || scanInProgress) return;
 		// Visibility-aware pause: skip the entire tick when inactive.
 		// The interval keeps firing so we resume cleanly on the next visible
 		// tick - no need to tear down and re-create timers.
 		if (!isActive()) return;
 
+		scanInProgress = true;
 		try {
-			const { files: matchedFiles, unreadableDirs } = listMatchingFiles(projectRoot, watchGlob);
+			const {
+				files: matchedFiles,
+				unreadableDirs,
+				fileCapHit,
+			} = await listMatchingFilesAsync(projectRoot, watchGlob, maxFiles, () => stopped);
+			if (stopped) return;
+
+			if (fileCapHit) {
+				onLog(
+					'warn',
+					`[CUE] "${triggerName}" task scan hit max file cap (${maxFiles}); remaining matching files skipped`
+				);
+			}
 
 			// Forget files that no longer match so the hash map cannot only grow.
 			// A file under a folder that could not be listed this time keeps its
 			// hash: after a transient error, unchanged files must stay quiet and
 			// changed files must still compare against their previous contents.
-			const present = new Set(matchedFiles);
-			const unknownPrefixes = unreadableDirs.map((dir) => dir + path.sep);
-			for (const relPath of fileHashes.keys()) {
-				if (present.has(relPath)) continue;
-				if (unknownPrefixes.some((prefix) => relPath.startsWith(prefix))) continue;
-				fileHashes.delete(relPath);
+			// Likewise, if we stopped early due to the file cap, skip pruning so
+			// truncated files don't thrash their hashes on the next pass.
+			if (!fileCapHit) {
+				const present = new Set(matchedFiles);
+				const unknownPrefixes = unreadableDirs.map((dir) => dir + path.sep);
+				for (const relPath of fileHashes.keys()) {
+					if (present.has(relPath)) continue;
+					if (unknownPrefixes.some((prefix) => relPath.startsWith(prefix))) continue;
+					fileHashes.delete(relPath);
+				}
 			}
 
 			for (const relPath of matchedFiles) {
@@ -242,10 +357,19 @@ export function createCueTaskScanner(config: CueTaskScannerConfig): () => void {
 
 				let content: string;
 				try {
-					content = fs.readFileSync(absPath, 'utf-8');
+					const stat = await fs.promises.stat(absPath);
+					if (stat.size > maxFileBytes) {
+						onLog(
+							'warn',
+							`[CUE] "${triggerName}" skipped oversized task file ${relPath} (${stat.size} bytes > ${maxFileBytes} byte cap)`
+						);
+						continue;
+					}
+					content = await fs.promises.readFile(absPath, 'utf-8');
 				} catch {
 					continue;
 				}
+				if (stopped) return;
 
 				// Check if content changed since last scan
 				const hash = hashContent(content);
@@ -282,6 +406,8 @@ export function createCueTaskScanner(config: CueTaskScannerConfig): () => void {
 		} catch (err) {
 			const message = err instanceof Error ? err.message : String(err);
 			onLog('error', `[CUE] Task scan error for "${triggerName}": ${message}`);
+		} finally {
+			scanInProgress = false;
 		}
 	}
 

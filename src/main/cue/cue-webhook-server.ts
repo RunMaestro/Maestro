@@ -42,6 +42,21 @@ export const DEFAULT_CUE_WEBHOOK_PORT = 17997;
  *  balloon main-process memory before we ever check the secret. */
 const MAX_BODY_BYTES = 1024 * 1024;
 
+/** Maximum declared pre-auth upload size before forcing connection close on 401. */
+const MAX_PRE_AUTH_BODY_BYTES = 64 * 1024;
+
+/** HTTP server hardening limits, mirroring cue-status-server.ts. */
+export const WEBHOOK_REQUEST_TIMEOUT_MS = 15_000;
+export const WEBHOOK_HEADERS_TIMEOUT_MS = 10_000;
+export const WEBHOOK_KEEP_ALIVE_TIMEOUT_MS = 5_000;
+export const WEBHOOK_MAX_HEADERS_COUNT = 64;
+
+/** Per-IP / per-path token-bucket rate limit defaults (60 req/min, burst 20). */
+export const WEBHOOK_RATE_LIMIT_PER_MINUTE = 60;
+export const WEBHOOK_RATE_LIMIT_BURST = 20;
+const WEBHOOK_RATE_LIMIT_REFILL_PER_MS = WEBHOOK_RATE_LIMIT_PER_MINUTE / 60_000;
+const WEBHOOK_RATE_LIMIT_MAX_BUCKETS = 4096;
+
 /** After a 413, how much more of an oversized body we will read and throw away
  *  so the answer reaches the sender (closing a socket with unread input makes
  *  TCP reset it, which can discard the 413 in flight). Past this, or past
@@ -79,8 +94,20 @@ const REDACTED_HEADERS = new Set([
 	'authorization',
 	'proxy-authorization',
 	'cookie',
+	'set-cookie',
 	'x-maestro-cue-secret',
+	'x-api-key',
+	'x-gitlab-token',
+	'x-webhook-secret',
+	'x-hub-signature',
+	'x-hub-signature-256',
+	'x-signature',
+	'x-auth-token',
 ]);
+
+/** Catch-all pattern for vendor auth/signature/secret headers not named above. */
+const SENSITIVE_HEADER_PATTERN =
+	/(?:token|secret|signature|auth|api[-_]?key|access[-_]?key|private[-_]?key|client[-_]?key|cookie|hmac)/i;
 
 /** A single accepted webhook delivery, as handed to a trigger source. */
 export interface CueWebhookDelivery {
@@ -145,6 +172,51 @@ let holds = 0;
 /** Stand-ins for registrations released while held (see `registerCueWebhook`). */
 const standIns = new Set<CueWebhookRegistration>();
 
+interface RateLimitBucket {
+	tokens: number;
+	lastRefillMs: number;
+}
+
+/** Per-(clientIp, path) token buckets enforcing WEBHOOK_RATE_LIMIT_PER_MINUTE. */
+const rateLimitBuckets = new Map<string, RateLimitBucket>();
+
+function consumeRateLimitToken(
+	clientIp: string,
+	routeKey: string,
+	nowMs: number = Date.now()
+): { allowed: true } | { allowed: false; retryAfterSeconds: number } {
+	const key = `${clientIp}|${routeKey}`;
+	let bucket = rateLimitBuckets.get(key);
+	if (!bucket) {
+		if (rateLimitBuckets.size >= WEBHOOK_RATE_LIMIT_MAX_BUCKETS) {
+			// Evict oldest entry (Map preserves insertion order) so spoofed keys cannot grow unbounded.
+			const oldestKey = rateLimitBuckets.keys().next().value;
+			if (oldestKey !== undefined) rateLimitBuckets.delete(oldestKey);
+		}
+		bucket = { tokens: WEBHOOK_RATE_LIMIT_BURST, lastRefillMs: nowMs };
+		rateLimitBuckets.set(key, bucket);
+	} else {
+		const elapsedMs = Math.max(0, nowMs - bucket.lastRefillMs);
+		bucket.tokens = Math.min(
+			WEBHOOK_RATE_LIMIT_BURST,
+			bucket.tokens + elapsedMs * WEBHOOK_RATE_LIMIT_REFILL_PER_MS
+		);
+		bucket.lastRefillMs = nowMs;
+	}
+
+	if (bucket.tokens < 1) {
+		const missingTokens = 1 - bucket.tokens;
+		const retryAfterSeconds = Math.max(
+			1,
+			Math.ceil(missingTokens / (WEBHOOK_RATE_LIMIT_REFILL_PER_MS * 1000))
+		);
+		return { allowed: false, retryAfterSeconds };
+	}
+
+	bucket.tokens -= 1;
+	return { allowed: true };
+}
+
 /**
  * Configured listener port. Invalid env values fall back to the default.
  * `0` is honored as "let the OS pick a free port", matching the convention
@@ -199,6 +271,32 @@ function secureEquals(a: string, b: string): boolean {
  * that would produce a different digest and reject a legitimately signed
  * delivery.
  */
+function authenticatesDirectSecret(
+	reg: CueWebhookRegistration,
+	headers: http.IncomingHttpHeaders
+): boolean {
+	if (reg.signatureHeader) return false;
+
+	const direct = headers['x-maestro-cue-secret'];
+	if (typeof direct === 'string' && secureEquals(direct, reg.secret)) return true;
+
+	const auth = headers.authorization;
+	if (typeof auth === 'string' && auth.startsWith('Bearer ')) {
+		return secureEquals(auth.slice('Bearer '.length), reg.secret);
+	}
+
+	return false;
+}
+
+function hasSignatureHeader(
+	reg: CueWebhookRegistration,
+	headers: http.IncomingHttpHeaders
+): boolean {
+	if (!reg.signatureHeader) return false;
+	const presented = headers[reg.signatureHeader.toLowerCase()];
+	return typeof presented === 'string' && presented.length > 0 && presented.length <= 256;
+}
+
 function authenticates(
 	reg: CueWebhookRegistration,
 	headers: http.IncomingHttpHeaders,
@@ -214,15 +312,7 @@ function authenticates(
 		return secureEquals(stripped, digest);
 	}
 
-	const direct = headers['x-maestro-cue-secret'];
-	if (typeof direct === 'string' && secureEquals(direct, reg.secret)) return true;
-
-	const auth = headers.authorization;
-	if (typeof auth === 'string' && auth.startsWith('Bearer ')) {
-		return secureEquals(auth.slice('Bearer '.length), reg.secret);
-	}
-
-	return false;
+	return authenticatesDirectSecret(reg, headers);
 }
 
 /** Copy request headers, dropping auth material and this registration's
@@ -235,7 +325,14 @@ function sanitizeHeaders(
 	const out: Record<string, string> = {};
 	for (const [key, value] of Object.entries(headers)) {
 		if (value === undefined) continue;
-		if (REDACTED_HEADERS.has(key) || key === signature) continue;
+		const lower = key.toLowerCase();
+		if (
+			REDACTED_HEADERS.has(lower) ||
+			lower === signature ||
+			SENSITIVE_HEADER_PATTERN.test(lower)
+		) {
+			continue;
+		}
 		out[key] = Array.isArray(value) ? value.join(', ') : value;
 	}
 	return out;
@@ -461,9 +558,45 @@ export async function handleCueWebhookRequest(
 	}
 	const path = normalizeWebhookPath(decoded);
 
+	const clientIp = req.socket?.remoteAddress || 'unknown';
 	const targets = [...registrations].filter((reg) => reg.path === path);
+	const rateResult = consumeRateLimitToken(clientIp, targets.length > 0 ? path : '__unmatched__');
+	if (!rateResult.allowed) {
+		respond(
+			res,
+			429,
+			{ error: 'Too many requests' },
+			{ retryAfterSeconds: rateResult.retryAfterSeconds }
+		);
+		return;
+	}
+
 	if (targets.length === 0) {
 		respond(res, 404, { error: 'Unknown webhook path' });
+		return;
+	}
+
+	// Pre-auth gate BEFORE buffering up to 1 MiB of request body:
+	// - Direct-secret registrations can be authenticated purely from headers.
+	// - HMAC registrations must at least present a non-empty signature header.
+	// If neither succeeds, reject 401 immediately without buffering the body.
+	const directAuthenticated = targets.filter((reg) => authenticatesDirectSecret(reg, req.headers));
+	const hmacCandidates = targets.filter((reg) => hasSignatureHeader(reg, req.headers));
+	if (directAuthenticated.length === 0 && hmacCandidates.length === 0) {
+		for (const reg of targets) {
+			reg.onLog('warn', `[CUE] webhook delivery to "/cue/${path}" rejected (bad secret)`);
+		}
+		const contentLengthRaw = req.headers['content-length'];
+		const declaredLength =
+			typeof contentLengthRaw === 'string' ? Number.parseInt(contentLengthRaw, 10) : 0;
+		respond(
+			res,
+			401,
+			{ error: 'Unauthorized' },
+			Number.isFinite(declaredLength) && declaredLength > MAX_PRE_AUTH_BODY_BYTES
+				? { closeConnection: true }
+				: {}
+		);
 		return;
 	}
 
@@ -484,7 +617,10 @@ export async function handleCueWebhookRequest(
 	}
 	const rawBody = read.body;
 
-	const authenticated = targets.filter((reg) => authenticates(reg, req.headers, rawBody));
+	const hmacAuthenticated = hmacCandidates.filter((reg) =>
+		authenticates(reg, req.headers, rawBody)
+	);
+	const authenticated = [...directAuthenticated, ...hmacAuthenticated];
 	if (authenticated.length === 0) {
 		// Log against every subscription on this path: the operator needs to
 		// know which pipeline was targeted by a rejected delivery.
@@ -592,6 +728,11 @@ function ensureServerStarted(onLog: (level: MainLogLevel, message: string) => vo
 			void captureException(err, { operation: 'cueWebhookRequest' });
 		});
 	});
+	// Mirror cue-status-server.ts HTTP hardening against slowloris / header floods.
+	instance.requestTimeout = WEBHOOK_REQUEST_TIMEOUT_MS;
+	instance.headersTimeout = WEBHOOK_HEADERS_TIMEOUT_MS;
+	instance.keepAliveTimeout = WEBHOOK_KEEP_ALIVE_TIMEOUT_MS;
+	instance.maxHeadersCount = WEBHOOK_MAX_HEADERS_COUNT;
 
 	instance.on('error', (err: NodeJS.ErrnoException) => {
 		bindFailed = true;
@@ -687,10 +828,16 @@ export function holdCueWebhookListener(): () => void {
 	};
 }
 
+/** Test-only: inspect the active HTTP server instance (for timeout assertions). */
+export function getCueWebhookServerForTests(): http.Server | null {
+	return server;
+}
+
 /** Test-only: drop all registrations and close the socket. */
 export function resetCueWebhookServerForTests(): void {
 	registrations.clear();
 	standIns.clear();
+	rateLimitBuckets.clear();
 	holds = 0;
 	inFlightDeliveries.clear();
 	bindFailed = false;

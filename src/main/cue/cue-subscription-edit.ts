@@ -22,6 +22,7 @@ import {
 	type CueTurnSettings,
 	type CueTurnSettingsPatch,
 } from '../../shared/cue/turn-settings';
+import { withCueYamlLock } from './config/cue-yaml-lock';
 import { loadCueConfigDetailed, resolveCueConfigPath } from './cue-yaml-loader';
 import { extractLeadingCommentBlock, writeCueYamlAtomicSync } from './cue-yaml-write';
 
@@ -44,47 +45,50 @@ export async function patchSubscriptionInYaml(
 	name: string,
 	mutate: (target: Record<string, unknown>) => string | null
 ): Promise<SubscriptionPatchResult> {
-	const configPath = resolveCueConfigPath(projectRoot);
-	if (!configPath) return { updated: false, reason: 'cue.yaml not found' };
+	return withCueYamlLock(projectRoot, async () => {
+		const configPath = resolveCueConfigPath(projectRoot);
+		if (!configPath) return { updated: false, reason: 'cue.yaml not found' };
 
-	let raw: string;
-	try {
-		raw = await fs.promises.readFile(configPath, 'utf-8');
-	} catch (err) {
-		return { updated: false, reason: `read failed: ${errText(err)}` };
-	}
+		let raw: string;
+		try {
+			raw = await fs.promises.readFile(configPath, 'utf-8');
+		} catch (err) {
+			return { updated: false, reason: `read failed: ${errText(err)}` };
+		}
 
-	let parsed: unknown;
-	try {
-		parsed = yaml.load(raw);
-	} catch (err) {
-		return { updated: false, reason: `yaml parse failed: ${errText(err)}` };
-	}
-	if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-		return { updated: false, reason: 'cue.yaml root is not a mapping' };
-	}
+		let parsed: unknown;
+		try {
+			parsed = yaml.load(raw);
+		} catch (err) {
+			return { updated: false, reason: `yaml parse failed: ${errText(err)}` };
+		}
+		if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+			return { updated: false, reason: 'cue.yaml root is not a mapping' };
+		}
 
-	const root = parsed as Record<string, unknown>;
-	const subs = root.subscriptions;
-	if (!Array.isArray(subs)) return { updated: false, reason: 'cue.yaml has no subscriptions list' };
+		const root = parsed as Record<string, unknown>;
+		const subs = root.subscriptions;
+		if (!Array.isArray(subs))
+			return { updated: false, reason: 'cue.yaml has no subscriptions list' };
 
-	const target = subs.find(
-		(entry) =>
-			entry && typeof entry === 'object' && (entry as Record<string, unknown>).name === name
-	) as Record<string, unknown> | undefined;
-	if (!target) return { updated: false, reason: `subscription "${name}" not found` };
+		const target = subs.find(
+			(entry) =>
+				entry && typeof entry === 'object' && (entry as Record<string, unknown>).name === name
+		) as Record<string, unknown> | undefined;
+		if (!target) return { updated: false, reason: `subscription "${name}" not found` };
 
-	const refusal = mutate(target);
-	if (refusal !== null) return { updated: false, reason: refusal };
+		const refusal = mutate(target);
+		if (refusal !== null) return { updated: false, reason: refusal };
 
-	const header = extractLeadingCommentBlock(raw);
-	const dumped = yaml.dump(root, { lineWidth: -1, noRefs: true, sortKeys: false });
-	try {
-		writeCueYamlAtomicSync(configPath, header + dumped);
-	} catch (err) {
-		return { updated: false, reason: `write failed: ${errText(err)}` };
-	}
-	return { updated: true };
+		const header = extractLeadingCommentBlock(raw);
+		const dumped = yaml.dump(root, { lineWidth: -1, noRefs: true, sortKeys: false });
+		try {
+			writeCueYamlAtomicSync(configPath, header + dumped);
+		} catch (err) {
+			return { updated: false, reason: `write failed: ${errText(err)}` };
+		}
+		return { updated: true };
+	});
 }
 
 /**

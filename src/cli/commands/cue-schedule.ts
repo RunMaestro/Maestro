@@ -914,7 +914,7 @@ async function runCreate(options: CueScheduleOptions): Promise<void> {
 
 	let names: string[];
 	try {
-		names = createScheduledTask(toTaskAgent(agent), input).names;
+		names = (await createScheduledTask(toTaskAgent(agent), input)).names;
 	} catch (err) {
 		errorOut(
 			`failed to write cue.yaml: ${err instanceof Error ? err.message : String(err)}`,

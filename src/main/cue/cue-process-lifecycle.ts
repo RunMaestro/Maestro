@@ -43,6 +43,13 @@ import {
 	type TurnProcessSpec,
 } from '../../shared/maestro-lib/run/start-turn';
 import { isLaunchCancelled } from './cue-launch-cancel';
+import {
+	BoundedRingBuffer,
+	CUE_LIVE_OUTPUT_IPC_MAX_BYTES,
+	CUE_LIVE_STREAM_MAX_BYTES,
+	CUE_PARSER_FALLBACK_MAX_BYTES,
+	sliceLiveOutputTail,
+} from './cue-ring-buffer';
 import { signalRemoteAgent } from '../utils/ssh-remote-signal';
 import { guardTurn, recordRemoteAgent } from '../../shared/maestro-lib/control/turn-guard';
 
@@ -200,7 +207,7 @@ class CueRunStreamCapture {
 	 */
 	private readonly concatenatesDeltas: boolean;
 	private deltaText = '';
-	private rawFallback = '';
+	private readonly rawFallback = new BoundedRingBuffer(CUE_PARSER_FALLBACK_MAX_BYTES);
 	providerSessionId: string | null = null;
 	usage: UsageStats | null = null;
 	/**
@@ -242,9 +249,9 @@ class CueRunStreamCapture {
 		this.concatenatesDeltas = streamsTokenDeltaText(toolType);
 	}
 
-	/** A raw stdout chunk, kept for agents whose output is not parsed. */
+	/** A raw stdout chunk, kept in a bounded tail for agents whose output is not parsed. */
 	pushRaw(chunk: string): void {
-		this.rawFallback += chunk;
+		this.rawFallback.append(chunk);
 	}
 
 	/** One event from the run layer, which frames and parses the stream. */
@@ -323,12 +330,12 @@ class CueRunStreamCapture {
 		return assistantText.trim() ? assistantText : undefined;
 	}
 
-	/** Clean, human-readable text: prefers result events, then assistant text, then the raw buffer verbatim (plain-text agents, or a parser that never produced either). */
+	/** Clean, human-readable text: prefers result events, then assistant text, then the bounded raw fallback (plain-text agents, or a parser that never produced either). */
 	getCleanStdout(): string {
 		if (this.resultParts.length > 0) return this.resultParts.join('\n');
 		const deduped = this.assistantText();
 		if (deduped.length > 0) return deduped.join('\n');
-		return this.rawFallback;
+		return this.rawFallback.toString();
 	}
 
 	private assistantText(): string[] {
@@ -507,8 +514,8 @@ export async function runProcess(
 	}
 	const promptArtifact = spec.promptArtifact;
 
-	let stdout = '';
-	let stderr = '';
+	const stdoutBuf = new BoundedRingBuffer(CUE_LIVE_STREAM_MAX_BYTES);
+	const stderrBuf = new BoundedRingBuffer(CUE_LIVE_STREAM_MAX_BYTES);
 	const capture = new CueRunStreamCapture(toolType);
 
 	// What travels on stdin: the full bash script for an SSH run, else a prompt
@@ -577,12 +584,12 @@ export async function runProcess(
 			sshRemoteEnabled ? processSpec : applyWindowsShellRules(processSpec),
 			{
 				onStdout: (text) => {
-					stdout += text;
+					stdoutBuf.append(text);
 					capture.pushRaw(text);
 					onActivity?.();
 				},
 				onStderr: (text) => {
-					stderr += text;
+					stderrBuf.append(text);
 					onActivity?.();
 				},
 				onEvent: (event) => capture.handleEvent(event),
@@ -654,8 +661,8 @@ export async function runProcess(
 		...(promptArtifact?.owner === 'remote'
 			? { sshRemotePromptArtifactPath: promptArtifact.path }
 			: {}),
-		getStdout: () => stdout,
-		getStderr: () => stderr,
+		getStdout: () => stdoutBuf.tail(CUE_LIVE_OUTPUT_IPC_MAX_BYTES),
+		getStderr: () => stderrBuf.tail(CUE_LIVE_OUTPUT_IPC_MAX_BYTES),
 		requestStop: () => {
 			stopRequested = true;
 		},
@@ -679,17 +686,23 @@ export async function runProcess(
 	untrack();
 	if (timeoutTimer) clearTimeout(timeoutTimer);
 
-	const finish = (status: CueRunStatus, exitCode: number | null): ProcessRunResult => {
+	const finish = (
+		status: CueRunStatus,
+		exitCode: number | null,
+		stderrOverride?: string
+	): ProcessRunResult => {
+		const rawStdout = stdoutBuf.toString();
+		const rawStderr = stderrOverride ?? stderrBuf.toString();
 		if (onRawStdout) {
 			try {
-				onRawStdout(stdout);
+				onRawStdout(rawStdout);
 			} catch {
 				// An observer of the raw stream must not be able to change the result.
 			}
 		}
 		return {
 			stdout: capture.getCleanStdout(),
-			stderr: extractCleanStderr(stderr, toolType),
+			stderr: extractCleanStderr(rawStderr, toolType),
 			exitCode,
 			status,
 			executionStarted: typeof turn.child.pid === 'number' || !exit.spawnError,
@@ -707,7 +720,7 @@ export async function runProcess(
 			runId,
 			command: spec.command,
 		});
-		stderr += `\nSpawn error: ${failure.message}`;
+		stderrBuf.append(`\nSpawn error: ${failure.message}`);
 		return finish('failed', null);
 	}
 
@@ -719,13 +732,15 @@ export async function runProcess(
 	// chat and the CLI on what finished a turn.
 	const answerText = capture.getAnswerText();
 	const parser = capture.parser;
+	const stdoutText = stdoutBuf.toString();
+	let stderrText = stderrBuf.toString();
 	const { outcome, error: resolvedError } = resolveTurnOutcome(
 		{
 			exitCode: exit.exitCode,
 			signal: exit.signal,
 			interrupted: stopRequested || exit.interrupted,
-			stderrText: stderr,
-			stdoutText: stdout,
+			stderrText,
+			stdoutText,
 			explicitError: capture.inBandError,
 			stdinError: exit.stdinError,
 			capturedAnswerText: answerText,
@@ -733,9 +748,9 @@ export async function runProcess(
 		},
 		{
 			// Plain-text agents and command runs have no exit heuristic.
-			detectErrorFromExit: (exitCode, stderrText, stdoutText) =>
+			detectErrorFromExit: (exitCode, errText, outText) =>
 				typeof parser?.detectErrorFromExit === 'function'
-					? (parser.detectErrorFromExit(exitCode, stderrText, stdoutText) ?? null)
+					? (parser.detectErrorFromExit(exitCode, errText, outText) ?? null)
 					: null,
 		},
 		{ providerId: toolType, sessionId: runId }
@@ -755,25 +770,25 @@ export async function runProcess(
 	// fails a stream that carried native records and then stopped short.
 	if (toolType === 'grok' && status === 'completed' && !capture.resultMessageSeen) {
 		status = 'failed';
-		if (!stderr.includes(GROK_NO_TERMINAL_MESSAGE)) {
-			stderr += `${stderr ? '\n' : ''}${GROK_NO_TERMINAL_MESSAGE}`;
+		if (!stderrText.includes(GROK_NO_TERMINAL_MESSAGE)) {
+			stderrText += `${stderrText ? '\n' : ''}${GROK_NO_TERMINAL_MESSAGE}`;
 		}
 	}
 	// An in-band failure has no stderr of its own, so name it there: that is
 	// where a failed run's reason is read from.
 	const inBandMessage = capture.inBandError?.message;
-	if (status === 'failed' && inBandMessage && !stderr.includes(inBandMessage)) {
-		stderr += `${stderr ? '\n' : ''}${inBandMessage}`;
+	if (status === 'failed' && inBandMessage && !stderrText.includes(inBandMessage)) {
+		stderrText += `${stderrText ? '\n' : ''}${inBandMessage}`;
 	}
 	// A native Grok stream that streamed answer deltas and then exited without
 	// its `end` record is failed by the parser, not by the no-terminal rule
 	// above, and carries no stderr of its own. Name the parser's reason (the
 	// resolver already holds it), or the CLI's wording when it supplied none, so
 	// Cue history and the auth classifier read why the turn did not finish.
-	if (toolType === 'grok' && status === 'failed' && !stderr.trim()) {
-		stderr = resolvedError?.message || GROK_NO_TERMINAL_MESSAGE;
+	if (toolType === 'grok' && status === 'failed' && !stderrText.trim()) {
+		stderrText = resolvedError?.message || GROK_NO_TERMINAL_MESSAGE;
 	}
-	return finish(status, exit.exitCode);
+	return finish(status, exit.exitCode, stderrText);
 }
 
 /**
@@ -822,7 +837,10 @@ export function getActiveProcessMap(): Map<string, CueActiveProcess> {
 export function getActiveProcessOutput(runId: string): { stdout: string; stderr: string } | null {
 	const entry = activeProcesses.get(runId);
 	if (!entry) return null;
-	return { stdout: entry.getStdout(), stderr: entry.getStderr() };
+	return {
+		stdout: sliceLiveOutputTail(entry.getStdout(), CUE_LIVE_OUTPUT_IPC_MAX_BYTES),
+		stderr: sliceLiveOutputTail(entry.getStderr(), CUE_LIVE_OUTPUT_IPC_MAX_BYTES),
+	};
 }
 
 /**

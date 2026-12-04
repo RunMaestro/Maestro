@@ -11,12 +11,23 @@ vi.mock('path', async () => {
 });
 
 vi.mock('fs', () => {
-	const mod = {
-		readdirSync: vi.fn(),
-		readFileSync: vi.fn(),
-		statSync: vi.fn(() => {
+	const readdirSync = vi.fn();
+	const readFileSync = vi.fn();
+	const statSync = vi.fn((targetPath: unknown) => {
+		if (String(targetPath).includes('CACHEDIR.TAG')) {
 			throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
-		}),
+		}
+		return { size: 64 };
+	});
+	const mod = {
+		readdirSync,
+		readFileSync,
+		statSync,
+		promises: {
+			readdir: (...args: unknown[]) => Promise.resolve(readdirSync(...args)),
+			readFile: (...args: unknown[]) => Promise.resolve(readFileSync(...args)),
+			stat: (targetPath: unknown) => Promise.resolve(statSync(targetPath)),
+		},
 	};
 	return { ...mod, default: mod };
 });

@@ -114,7 +114,7 @@ beforeEach(() => {
 	mockWriteCueConfigFile.mockReturnValue('/written');
 });
 
-function startEngineWithSessions(
+async function startEngineWithSessions(
 	sessions: Array<{ id: string; projectRoot: string; config: CueConfig | null }>
 ) {
 	const sessionInfos = sessions.map((s) =>
@@ -124,15 +124,15 @@ function startEngineWithSessions(
 	mockLoadCueConfig.mockImplementation((root: string) => configByRoot.get(root) ?? null);
 	const deps = createMockDeps({ getSessions: vi.fn(() => sessionInfos) });
 	const engine = new CueEngine(deps);
-	engine.start();
+	await engine.start();
 	return engine;
 }
 
 describe('CueEngine.saveSettings', () => {
-	it('writes the settings block to every unique config root', () => {
+	it('writes the settings block to every unique config root', async () => {
 		const cfg1 = createMockConfig();
 		const cfg2 = createMockConfig();
-		const engine = startEngineWithSessions([
+		const engine = await startEngineWithSessions([
 			{ id: 's1', projectRoot: '/proj1', config: cfg1 },
 			{ id: 's2', projectRoot: '/proj2', config: cfg2 },
 		]);
@@ -150,7 +150,7 @@ describe('CueEngine.saveSettings', () => {
 			}),
 		}));
 
-		const result = engine.saveSettings({
+		const result = await engine.saveSettings({
 			timeout_minutes: 99,
 			timeout_on_fail: 'continue',
 			max_concurrent: 4,
@@ -162,9 +162,9 @@ describe('CueEngine.saveSettings', () => {
 		expect(mockWriteCueConfigFile).toHaveBeenCalledTimes(2);
 	});
 
-	it('dedupes when two sessions share the same projectRoot', () => {
+	it('dedupes when two sessions share the same projectRoot', async () => {
 		const cfg = createMockConfig();
-		const engine = startEngineWithSessions([
+		const engine = await startEngineWithSessions([
 			{ id: 's1', projectRoot: '/shared', config: cfg },
 			{ id: 's2', projectRoot: '/shared', config: cfg },
 		]);
@@ -174,7 +174,7 @@ describe('CueEngine.saveSettings', () => {
 			raw: yaml.dump({ settings: {}, subscriptions: [] }),
 		});
 
-		const result = engine.saveSettings({
+		const result = await engine.saveSettings({
 			timeout_minutes: 45,
 			timeout_on_fail: 'break',
 			max_concurrent: 2,
@@ -185,9 +185,9 @@ describe('CueEngine.saveSettings', () => {
 		expect(mockWriteCueConfigFile).toHaveBeenCalledTimes(1);
 	});
 
-	it('preserves subscriptions: in the YAML round-trip and only mutates settings:', () => {
+	it('preserves subscriptions: in the YAML round-trip and only mutates settings:', async () => {
 		const cfg = createMockConfig();
-		const engine = startEngineWithSessions([{ id: 's1', projectRoot: '/proj', config: cfg }]);
+		const engine = await startEngineWithSessions([{ id: 's1', projectRoot: '/proj', config: cfg }]);
 
 		const existingYaml = yaml.dump({
 			settings: {
@@ -206,7 +206,7 @@ describe('CueEngine.saveSettings', () => {
 			raw: existingYaml,
 		});
 
-		engine.saveSettings({
+		await engine.saveSettings({
 			timeout_minutes: 60,
 			timeout_on_fail: 'continue',
 			max_concurrent: 3,
@@ -228,14 +228,14 @@ describe('CueEngine.saveSettings', () => {
 		expect(reparsed.no_ancestor_fallback).toBe(true);
 	});
 
-	it('never propagates owner_agent_id and preserves each root’s existing one', () => {
+	it('never propagates owner_agent_id and preserves each root’s existing one', async () => {
 		// Regression: owner_agent_id is per-root. Broadcasting an incoming
 		// owner_agent_id into every cue.yaml flagged unrelated single-agent
 		// projects with a bogus "does not match any agent" warning. saveSettings
 		// must strip it from the incoming settings and leave each file's own
 		// owner_agent_id untouched via the merge.
 		const cfg = createMockConfig();
-		const engine = startEngineWithSessions([{ id: 's1', projectRoot: '/proj', config: cfg }]);
+		const engine = await startEngineWithSessions([{ id: 's1', projectRoot: '/proj', config: cfg }]);
 
 		const existingYaml = yaml.dump({
 			settings: {
@@ -254,7 +254,7 @@ describe('CueEngine.saveSettings', () => {
 			raw: existingYaml,
 		});
 
-		engine.saveSettings({
+		await engine.saveSettings({
 			timeout_minutes: 60,
 			timeout_on_fail: 'continue',
 			max_concurrent: 3,
@@ -271,11 +271,11 @@ describe('CueEngine.saveSettings', () => {
 		expect(reparsed.settings.owner_agent_id).toBe('this-roots-own-owner');
 	});
 
-	it('never propagates failure_alert_threshold, and writes none into a root that had none', () => {
+	it('never propagates failure_alert_threshold, and writes none into a root that had none', async () => {
 		// The Encore panel saves the whole settings object it read from the FIRST
 		// agent. Broadcasting this per-project value would replace another
 		// project's `0` opt-out with `3`.
-		const engine = startEngineWithSessions([
+		const engine = await startEngineWithSessions([
 			{ id: 's1', projectRoot: '/opted-out', config: createMockConfig() },
 			{ id: 's2', projectRoot: '/unset', config: createMockConfig() },
 		]);
@@ -288,7 +288,7 @@ describe('CueEngine.saveSettings', () => {
 			raw: files[root],
 		}));
 
-		engine.saveSettings({
+		await engine.saveSettings({
 			timeout_minutes: 45,
 			timeout_on_fail: 'break',
 			max_concurrent: 1,
@@ -310,7 +310,7 @@ describe('CueEngine.saveSettings', () => {
 		expect(written['/unset']).not.toHaveProperty('failure_alert_threshold');
 	});
 
-	it('mirrors new settings into in-memory state so getSettings() returns them immediately', () => {
+	it('mirrors new settings into in-memory state so getSettings() returns them immediately', async () => {
 		const cfg = createMockConfig({
 			settings: {
 				timeout_minutes: 30,
@@ -319,14 +319,14 @@ describe('CueEngine.saveSettings', () => {
 				queue_size: 10,
 			},
 		});
-		const engine = startEngineWithSessions([{ id: 's1', projectRoot: '/proj', config: cfg }]);
+		const engine = await startEngineWithSessions([{ id: 's1', projectRoot: '/proj', config: cfg }]);
 
 		mockReadCueConfigFile.mockReturnValue({
 			filePath: '/proj/.maestro/cue.yaml',
 			raw: yaml.dump({ settings: {}, subscriptions: [] }),
 		});
 
-		engine.saveSettings({
+		await engine.saveSettings({
 			timeout_minutes: 77,
 			timeout_on_fail: 'continue',
 			max_concurrent: 5,
@@ -341,12 +341,12 @@ describe('CueEngine.saveSettings', () => {
 		});
 	});
 
-	it('returns an empty writtenRoots list when no sessions are registered', () => {
+	it('returns an empty writtenRoots list when no sessions are registered', async () => {
 		// Engine constructed but never started → registry empty.
 		const deps = createMockDeps({ getSessions: vi.fn(() => []) });
 		const engine = new CueEngine(deps);
 
-		const result = engine.saveSettings({
+		const result = await engine.saveSettings({
 			timeout_minutes: 30,
 			timeout_on_fail: 'break',
 			max_concurrent: 1,
@@ -358,9 +358,9 @@ describe('CueEngine.saveSettings', () => {
 		expect(mockWriteCueConfigFile).not.toHaveBeenCalled();
 	});
 
-	it('skips a root when readCueConfigFile returns null (no yaml on disk yet)', () => {
+	it('skips a root when readCueConfigFile returns null (no yaml on disk yet)', async () => {
 		const cfg = createMockConfig();
-		const engine = startEngineWithSessions([
+		const engine = await startEngineWithSessions([
 			{ id: 's1', projectRoot: '/has-yaml', config: cfg },
 			{ id: 's2', projectRoot: '/no-yaml', config: cfg },
 		]);
@@ -373,7 +373,7 @@ describe('CueEngine.saveSettings', () => {
 			};
 		});
 
-		const result = engine.saveSettings({
+		const result = await engine.saveSettings({
 			timeout_minutes: 30,
 			timeout_on_fail: 'break',
 			max_concurrent: 1,
@@ -385,9 +385,9 @@ describe('CueEngine.saveSettings', () => {
 		expect(mockWriteCueConfigFile).toHaveBeenCalledWith('/has-yaml', expect.any(String));
 	});
 
-	it('isolates errors per root and reports the failure to sentry', () => {
+	it('isolates errors per root and reports the failure to sentry', async () => {
 		const cfg = createMockConfig();
-		const engine = startEngineWithSessions([
+		const engine = await startEngineWithSessions([
 			{ id: 's1', projectRoot: '/good', config: cfg },
 			{ id: 's2', projectRoot: '/bad', config: cfg },
 		]);
@@ -403,7 +403,7 @@ describe('CueEngine.saveSettings', () => {
 		// Reset before exercising saveSettings - captureException may be called
 		// during engine.start() bootstrap noise we don't care about here.
 		mockCaptureException.mockClear();
-		const result = engine.saveSettings({
+		const result = await engine.saveSettings({
 			timeout_minutes: 30,
 			timeout_on_fail: 'break',
 			max_concurrent: 1,

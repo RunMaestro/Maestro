@@ -13,6 +13,7 @@ import {
 	extractLeadingCommentBlock,
 	writeCueYamlAtomicSync,
 } from '../../../main/cue/cue-yaml-write';
+import { withCueYamlLock } from '../../../main/cue/config/cue-yaml-lock';
 
 describe('extractLeadingCommentBlock', () => {
 	it('captures the leading comment + blank lines including the trailing newline', () => {
@@ -64,5 +65,62 @@ describe('writeCueYamlAtomicSync', () => {
 		expect(() => writeCueYamlAtomicSync(target, 'data\n')).toThrow();
 		expect(fs.existsSync(target)).toBe(false);
 		expect(fs.existsSync(target + '.tmp')).toBe(false);
+	});
+
+	it('writes through a unique O_EXCL 0o600 temp file without touching a pre-existing .tmp sentinel', () => {
+		const target = path.join(dir, 'cue.yaml');
+		// Pre-create the old fixed `.tmp` filename to prove writeCueYamlAtomicSync
+		// uses a unique PID+random temp path and never clobbers or collides with it.
+		const legacyTmp = target + '.tmp';
+		fs.writeFileSync(legacyTmp, 'untouched-sentinel', 'utf-8');
+
+		writeCueYamlAtomicSync(target, 'subscriptions: []\n');
+
+		expect(fs.readFileSync(target, 'utf-8')).toBe('subscriptions: []\n');
+		expect(fs.readFileSync(legacyTmp, 'utf-8')).toBe('untouched-sentinel');
+		const entries = fs.readdirSync(dir).sort();
+		expect(entries).toEqual(['cue.yaml', 'cue.yaml.tmp']);
+		if (process.platform !== 'win32') {
+			const mode = fs.statSync(target).mode & 0o777;
+			expect(mode).toBe(0o600);
+		}
+	});
+});
+
+describe('withCueYamlLock', () => {
+	it('serializes concurrent writers targeting the same projectRoot', async () => {
+		const order: string[] = [];
+		const first = withCueYamlLock('/tmp/shared-root', async () => {
+			order.push('first:start');
+			await new Promise((resolve) => setTimeout(resolve, 25));
+			order.push('first:end');
+			return 'a';
+		});
+		const second = withCueYamlLock('/tmp/shared-root/', async () => {
+			order.push('second:start');
+			order.push('second:end');
+			return 'b';
+		});
+
+		const results = await Promise.all([first, second]);
+		expect(results).toEqual(['a', 'b']);
+		expect(order).toEqual(['first:start', 'first:end', 'second:start', 'second:end']);
+	});
+
+	it('supports re-entrant nested locks on the same projectRoot without deadlocking', async () => {
+		const result = await withCueYamlLock('/tmp/reentrant-root', async () => {
+			return await withCueYamlLock('/tmp/reentrant-root', async () => 'nested-ok');
+		});
+		expect(result).toBe('nested-ok');
+	});
+
+	it('does not poison subsequent writers when an earlier writer throws', async () => {
+		const failing = withCueYamlLock('/tmp/error-root', async () => {
+			throw new Error('boom');
+		});
+		const succeeding = withCueYamlLock('/tmp/error-root', async () => 'recovered');
+
+		await expect(failing).rejects.toThrow('boom');
+		await expect(succeeding).resolves.toBe('recovered');
 	});
 });

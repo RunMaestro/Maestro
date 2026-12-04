@@ -29,6 +29,11 @@ import {
 	WINDOWS_PROMPT_ARGV_MAX_CHARS,
 } from '../../shared/maestro-lib/launch/prompt-delivery';
 import { killCueProcess, trackCueProcess } from './cue-process-lifecycle';
+import {
+	BoundedRingBuffer,
+	CUE_LIVE_OUTPUT_IPC_MAX_BYTES,
+	CUE_LIVE_STREAM_MAX_BYTES,
+} from './cue-ring-buffer';
 import type { StopHandle } from '../../shared/maestro-lib/control/termination';
 import { isLaunchCancelled, stoppedBeforeLaunchResult } from './cue-launch-cancel';
 import { filterServerProcessEnv, isServerModeActive } from '../../shared/maestro-lib/launch/env';
@@ -319,8 +324,8 @@ export async function runMaestroCliSend(
 			return;
 		}
 
-		let stdout = '';
-		let stderr = '';
+		const stdoutBuf = new BoundedRingBuffer(CUE_LIVE_STREAM_MAX_BYTES);
+		const stderrBuf = new BoundedRingBuffer(CUE_LIVE_STREAM_MAX_BYTES);
 
 		const untrack = runId
 			? trackCueProcess(runId, {
@@ -330,8 +335,8 @@ export async function runMaestroCliSend(
 					cwd: process.cwd(),
 					toolType: 'terminal',
 					startTime: Date.now(),
-					getStdout: () => stdout,
-					getStderr: () => stderr,
+					getStdout: () => stdoutBuf.tail(CUE_LIVE_OUTPUT_IPC_MAX_BYTES),
+					getStderr: () => stderrBuf.tail(CUE_LIVE_OUTPUT_IPC_MAX_BYTES),
 				})
 			: undefined;
 		let settled = false;
@@ -360,12 +365,14 @@ export async function runMaestroCliSend(
 			if (timeoutTimer) clearTimeout(timeoutTimer);
 			stopHandle?.dispose();
 			options?.signal?.removeEventListener('abort', onAbort);
-			if (sawError) stderr = stderr ? `${stderr}\n${sawError.message}` : sawError.message;
+			if (sawError) {
+				stderrBuf.append(stderrBuf.isEmpty ? sawError.message : `\n${sawError.message}`);
+			}
 			resolve({
 				ok: exitCode === 0 && !cancelled,
 				exitCode,
-				stdout,
-				stderr,
+				stdout: stdoutBuf.toString(),
+				stderr: stderrBuf.toString(),
 				resolvedTarget: target,
 				timedOut,
 				...(cancelled ? { cancelled: true } : {}),
@@ -374,11 +381,11 @@ export async function runMaestroCliSend(
 
 		child.stdout?.setEncoding('utf8');
 		child.stdout?.on('data', (data: string) => {
-			stdout += data;
+			stdoutBuf.append(data);
 		});
 		child.stderr?.setEncoding('utf8');
 		child.stderr?.on('data', (data: string) => {
-			stderr += data;
+			stderrBuf.append(data);
 		});
 
 		child.on('close', (code) => {

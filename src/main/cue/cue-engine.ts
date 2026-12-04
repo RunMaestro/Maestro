@@ -42,6 +42,7 @@ import {
 	type CueSubscription,
 } from './cue-types';
 import { getCueRunLiveOutput } from './cue-executor';
+import { withCueYamlLock } from './config/cue-yaml-lock';
 import { scanTaskFilesNow, buildTaskPendingPayload } from './cue-task-scanner';
 import { createCueActivityLog } from './cue-activity-log';
 import {
@@ -306,18 +307,6 @@ export class CueEngine {
 	/** Durable fan-in progress; standalone runner only (see cue-fan-in-persistence.ts). */
 	private fanInPersistence: CueFanInPersistence | undefined;
 	private deps: CueEngineDeps;
-	/**
-	 * Per-`projectRoot` chain of pending YAML mutations. `setSubscriptionEnabled`
-	 * does a read → mutate → write cycle that is not atomic on the filesystem;
-	 * two concurrent toggles (e.g. rapid web-UI clicks, or a toggle racing the
-	 * pipeline editor's save) would otherwise silently overwrite each other.
-	 * Each call appends to the project's pending chain, so the writes serialise
-	 * per file even under concurrent invocation. The map entry is dropped when
-	 * the chain settles to keep this from growing unbounded across the lifetime
-	 * of the engine.
-	 */
-	private yamlWriteChains: Map<string, Promise<unknown>> = new Map();
-
 	/**
 	 * Intercept all onLog calls to route structured payloads into metrics.
 	 * Subsystems stay decoupled from the metrics module - they emit the same
@@ -740,13 +729,17 @@ export class CueEngine {
 		this.recoveryService = createCueRecoveryService({
 			onLog: meteredOnLog,
 			getSessions: () => {
-				const result = new Map<string, { config: CueConfig; sessionName: string }>();
+				const result = new Map<
+					string,
+					{ config: CueConfig; sessionName: string; ownershipWarning?: string }
+				>();
 				const allSessions = deps.getSessions();
 				for (const [sessionId, state] of this.registry.snapshot()) {
 					const session = allSessions.find((s) => s.id === sessionId);
 					result.set(sessionId, {
 						config: state.config,
 						sessionName: session?.name ?? sessionId,
+						ownershipWarning: state.ownershipWarning,
 					});
 				}
 				return result;
@@ -1419,26 +1412,14 @@ export class CueEngine {
 	}
 
 	/**
-	 * Serialise a cue.yaml mutation for `projectRoot` against the per-root write
-	 * chain. Both `setSubscriptionEnabled` (remote toggle) and `time.once`
-	 * self-destruct route through here, so a self-destruct can't race a toggle
-	 * (or another self-destruct) on the same file and silently clobber the other
-	 * write. A rejected earlier job does not poison later ones - each runs
-	 * regardless of how the previous settled and reports its own pass/fail.
+	 * Serialise a cue.yaml mutation for `projectRoot` against the shared
+	 * per-root write lock (`cue-yaml-lock.ts`). Both `setSubscriptionEnabled`
+	 * (remote toggle), `saveSettings`, and `time.once` self-destruct route
+	 * through the same lock as `cue:writeYaml`, `cue-scheduled-tasks`, and
+	 * `cue-pipeline-rename` so concurrent writers never clobber each other.
 	 */
-	private async enqueueYamlWrite<T>(projectRoot: string, work: () => T | Promise<T>): Promise<T> {
-		const prev = this.yamlWriteChains.get(projectRoot) ?? Promise.resolve();
-		const next = prev.then(work, work);
-		this.yamlWriteChains.set(projectRoot, next);
-		try {
-			return await next;
-		} finally {
-			// Drop the entry once the chain has settled to ours - guard against
-			// dropping a later writer's promise that already replaced ours.
-			if (this.yamlWriteChains.get(projectRoot) === next) {
-				this.yamlWriteChains.delete(projectRoot);
-			}
-		}
+	private enqueueYamlWrite<T>(projectRoot: string, work: () => T | Promise<T>): Promise<T> {
+		return withCueYamlLock(projectRoot, work);
 	}
 
 	/**
@@ -1654,7 +1635,9 @@ export class CueEngine {
 	 * cue.yaml load wins. The renderer warns the user when the call lands in
 	 * this state by inspecting the returned `writtenRoots` array.
 	 */
-	saveSettings(settings: import('./cue-types').CueSettings): { writtenRoots: string[] } {
+	async saveSettings(
+		settings: import('./cue-types').CueSettings
+	): Promise<{ writtenRoots: string[] }> {
 		// Strip the PER-ROOT fields (`owner_agent_id`, `failure_alert_threshold`):
 		// they must never propagate across roots. Merging `owner_agent_id` into
 		// every cue.yaml here is exactly how every single-agent project ended up
@@ -1675,27 +1658,29 @@ export class CueEngine {
 
 		const writtenRoots: string[] = [];
 		for (const root of roots) {
-			try {
-				const file = readCueConfigFile(root);
-				if (!file) continue;
-				const parsed = (yaml.load(file.raw) ?? {}) as Record<string, unknown>;
-				const existingSettings = (parsed.settings ?? {}) as Record<string, unknown>;
-				parsed.settings = { ...existingSettings, ...globalSettings };
-				const dumped = yaml.dump(parsed, {
-					indent: 2,
-					lineWidth: 120,
-					noRefs: true,
-					quotingType: "'",
-					forceQuotes: false,
-				});
-				writeCueConfigFile(root, dumped);
-				writtenRoots.push(root);
-			} catch (err) {
-				void captureException(err, {
-					operation: 'cue.saveSettings',
-					extra: { root },
-				});
-			}
+			await this.enqueueYamlWrite(root, () => {
+				try {
+					const file = readCueConfigFile(root);
+					if (!file) return;
+					const parsed = (yaml.load(file.raw) ?? {}) as Record<string, unknown>;
+					const existingSettings = (parsed.settings ?? {}) as Record<string, unknown>;
+					parsed.settings = { ...existingSettings, ...globalSettings };
+					const dumped = yaml.dump(parsed, {
+						indent: 2,
+						lineWidth: 120,
+						noRefs: true,
+						quotingType: "'",
+						forceQuotes: false,
+					});
+					writeCueConfigFile(root, dumped);
+					writtenRoots.push(root);
+				} catch (err) {
+					void captureException(err, {
+						operation: 'cue.saveSettings',
+						extra: { root },
+					});
+				}
+			});
 		}
 
 		// Mirror the new settings into in-memory state so getSettings() returns

@@ -19,6 +19,7 @@ import {
 } from '../../../shared/maestro-paths';
 import { captureException } from '../../utils/sentry';
 import { logger } from '../../utils/logger';
+import { writeCueYamlAtomicSync } from '../cue-yaml-write';
 
 /**
  * Resolve the cue config file path, preferring `.maestro/cue.yaml`
@@ -94,7 +95,7 @@ export function writeCueConfigFile(projectRoot: string, content: string): string
 		fs.mkdirSync(maestroDir, { recursive: true });
 	}
 	const filePath = path.join(projectRoot, CUE_CONFIG_PATH);
-	fs.writeFileSync(filePath, content, 'utf-8');
+	writeCueYamlAtomicSync(filePath, content);
 	return filePath;
 }
 

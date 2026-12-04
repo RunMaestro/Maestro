@@ -103,7 +103,7 @@ describe('cue-pipeline-rename', () => {
 	});
 
 	describe('renamePipelineOnDisk', () => {
-		it('rewrites pipeline_name on every member', () => {
+		it('rewrites pipeline_name on every member', async () => {
 			const root = makeRoot();
 			writeConfig(
 				root,
@@ -115,7 +115,7 @@ describe('cue-pipeline-rename', () => {
 				})
 			);
 
-			const result = renamePipelineOnDisk([root], 'Old', 'New');
+			const result = await renamePipelineOnDisk([root], 'Old', 'New');
 
 			expect(result.renamed).toBe(true);
 			expect(result.subscriptionsUpdated).toBe(2);
@@ -125,7 +125,7 @@ describe('cue-pipeline-rename', () => {
 		// Subscription names are stable identities - the layout store keys trigger
 		// positions by them and `source_sub` points at them. Renaming them here
 		// would strand both, which is exactly the bug this guards.
-		it('leaves subscription names and their cross-references untouched', () => {
+		it('leaves subscription names and their cross-references untouched', async () => {
 			const root = makeRoot();
 			writeConfig(
 				root,
@@ -143,14 +143,14 @@ describe('cue-pipeline-rename', () => {
 				})
 			);
 
-			renamePipelineOnDisk([root], 'Old', 'New');
+			await renamePipelineOnDisk([root], 'Old', 'New');
 
 			const subs = readSubs(root);
 			expect(subs.map((s) => s.name)).toEqual(['Old', 'Old-chain-2']);
 			expect(subs[1].source_sub).toBe('Old');
 		});
 
-		it('preserves fields it has no business touching', () => {
+		it('preserves fields it has no business touching', async () => {
 			const root = makeRoot();
 			writeConfig(
 				root,
@@ -170,7 +170,7 @@ describe('cue-pipeline-rename', () => {
 				})
 			);
 
-			renamePipelineOnDisk([root], 'Old', 'New');
+			await renamePipelineOnDisk([root], 'Old', 'New');
 
 			const parsed = yaml.load(readRaw(root)) as Record<string, unknown>;
 			expect(parsed.settings).toEqual({ max_concurrent: 3 });
@@ -185,7 +185,7 @@ describe('cue-pipeline-rename', () => {
 
 		// A cross-agent pipeline is physically N files; renaming only the root you
 		// happened to click would split it in half.
-		it('rewrites every root the pipeline spans', () => {
+		it('rewrites every root the pipeline spans', async () => {
 			const rootA = makeRoot();
 			const rootB = makeRoot();
 			for (const root of [rootA, rootB]) {
@@ -199,7 +199,7 @@ describe('cue-pipeline-rename', () => {
 				);
 			}
 
-			const result = renamePipelineOnDisk([rootA, rootB], 'Old', 'New');
+			const result = await renamePipelineOnDisk([rootA, rootB], 'Old', 'New');
 
 			expect(result.subscriptionsUpdated).toBe(2);
 			expect(result.filesWritten).toHaveLength(2);
@@ -207,7 +207,7 @@ describe('cue-pipeline-rename', () => {
 			expect(readSubs(rootB)[0].pipeline_name).toBe('New');
 		});
 
-		it('leaves other pipelines in the same file alone', () => {
+		it('leaves other pipelines in the same file alone', async () => {
 			const root = makeRoot();
 			writeConfig(
 				root,
@@ -219,7 +219,7 @@ describe('cue-pipeline-rename', () => {
 				})
 			);
 
-			renamePipelineOnDisk([root], 'Old', 'New');
+			await renamePipelineOnDisk([root], 'Old', 'New');
 
 			expect(readSubs(root).map((s) => s.pipeline_name)).toEqual(['New', 'Other']);
 		});
@@ -227,7 +227,7 @@ describe('cue-pipeline-rename', () => {
 		// Legacy YAML groups by the `-chain-N` suffix convention when no
 		// `pipeline_name` is present. Renaming has to find those members AND stamp
 		// the field, or they would be orphaned the moment the name stops matching.
-		it('finds legacy members grouped only by name suffix, and stamps the field', () => {
+		it('finds legacy members grouped only by name suffix, and stamps the field', async () => {
 			const root = makeRoot();
 			writeConfig(
 				root,
@@ -240,7 +240,7 @@ describe('cue-pipeline-rename', () => {
 				})
 			);
 
-			const result = renamePipelineOnDisk([root], 'Old', 'New');
+			const result = await renamePipelineOnDisk([root], 'Old', 'New');
 
 			expect(result.subscriptionsUpdated).toBe(3);
 			expect(readSubs(root).map((s) => s.pipeline_name)).toEqual(['New', 'New', 'New']);
@@ -249,7 +249,7 @@ describe('cue-pipeline-rename', () => {
 			expect(readSubs(root).map((s) => s.name)).toEqual(['Old', 'Old-chain-2', 'Old-fanin']);
 		});
 
-		it('does not rewrite a file that holds no member of the pipeline', () => {
+		it('does not rewrite a file that holds no member of the pipeline', async () => {
 			const root = makeRoot();
 			const filePath = writeConfig(
 				root,
@@ -261,24 +261,24 @@ describe('cue-pipeline-rename', () => {
 			);
 			const before = fs.readFileSync(filePath, 'utf-8');
 
-			const result = renamePipelineOnDisk([root], 'Old', 'New');
+			const result = await renamePipelineOnDisk([root], 'Old', 'New');
 
 			expect(result.renamed).toBe(false);
 			expect(result.filesWritten).toEqual([]);
 			expect(fs.readFileSync(filePath, 'utf-8')).toBe(before);
 		});
 
-		it('reports a miss rather than claiming success', () => {
+		it('reports a miss rather than claiming success', async () => {
 			const root = makeRoot();
 			writeConfig(root, yaml.dump({ subscriptions: [] }));
 
-			const result = renamePipelineOnDisk([root], 'Nope', 'New');
+			const result = await renamePipelineOnDisk([root], 'Nope', 'New');
 
 			expect(result.renamed).toBe(false);
 			expect(result.reason).toContain('no subscriptions found');
 		});
 
-		it('refuses an invalid name before touching anything', () => {
+		it('refuses an invalid name before touching anything', async () => {
 			const root = makeRoot();
 			const filePath = writeConfig(
 				root,
@@ -288,13 +288,13 @@ describe('cue-pipeline-rename', () => {
 			);
 			const before = fs.readFileSync(filePath, 'utf-8');
 
-			const result = renamePipelineOnDisk([root], 'Old', '   ');
+			const result = await renamePipelineOnDisk([root], 'Old', '   ');
 
 			expect(result.renamed).toBe(false);
 			expect(fs.readFileSync(filePath, 'utf-8')).toBe(before);
 		});
 
-		it('treats an unchanged name as a no-op, not an error state', () => {
+		it('treats an unchanged name as a no-op, not an error state', async () => {
 			const root = makeRoot();
 			writeConfig(
 				root,
@@ -303,13 +303,13 @@ describe('cue-pipeline-rename', () => {
 				})
 			);
 
-			const result = renamePipelineOnDisk([root], 'Old', 'Old');
+			const result = await renamePipelineOnDisk([root], 'Old', 'Old');
 
 			expect(result.renamed).toBe(false);
 			expect(result.reason).toBe('the name is unchanged');
 		});
 
-		it('trims the new name', () => {
+		it('trims the new name', async () => {
 			const root = makeRoot();
 			writeConfig(
 				root,
@@ -318,14 +318,14 @@ describe('cue-pipeline-rename', () => {
 				})
 			);
 
-			renamePipelineOnDisk([root], 'Old', '  New  ');
+			await renamePipelineOnDisk([root], 'Old', '  New  ');
 
 			expect(readSubs(root)[0].pipeline_name).toBe('New');
 		});
 
 		// Two agents can share one project root; counting the file twice would
 		// report a subscription count the user cannot reconcile with their YAML.
-		it('does not double-count a root passed twice', () => {
+		it('does not double-count a root passed twice', async () => {
 			const root = makeRoot();
 			writeConfig(
 				root,
@@ -334,13 +334,13 @@ describe('cue-pipeline-rename', () => {
 				})
 			);
 
-			const result = renamePipelineOnDisk([root, root], 'Old', 'New');
+			const result = await renamePipelineOnDisk([root, root], 'Old', 'New');
 
 			expect(result.subscriptionsUpdated).toBe(1);
 			expect(result.filesWritten).toHaveLength(1);
 		});
 
-		it('warns and keeps going when one root is unparseable', () => {
+		it('warns and keeps going when one root is unparseable', async () => {
 			const bad = makeRoot();
 			const good = makeRoot();
 			writeConfig(bad, 'subscriptions: [oops\n  bad: : yaml');
@@ -351,14 +351,14 @@ describe('cue-pipeline-rename', () => {
 				})
 			);
 
-			const result = renamePipelineOnDisk([bad, good], 'Old', 'New');
+			const result = await renamePipelineOnDisk([bad, good], 'Old', 'New');
 
 			expect(result.renamed).toBe(true);
 			expect(result.warnings.some((w) => w.includes('could not parse'))).toBe(true);
 			expect(readSubs(good)[0].pipeline_name).toBe('New');
 		});
 
-		it('skips a root with no cue.yaml without warning about it', () => {
+		it('skips a root with no cue.yaml without warning about it', async () => {
 			const empty = makeRoot();
 			const good = makeRoot();
 			writeConfig(
@@ -368,13 +368,13 @@ describe('cue-pipeline-rename', () => {
 				})
 			);
 
-			const result = renamePipelineOnDisk([empty, good], 'Old', 'New');
+			const result = await renamePipelineOnDisk([empty, good], 'Old', 'New');
 
 			expect(result.renamed).toBe(true);
 			expect(result.warnings).toEqual([]);
 		});
 
-		it('preserves the leading comment header', () => {
+		it('preserves the leading comment header', async () => {
 			const root = makeRoot();
 			writeConfig(
 				root,
@@ -383,7 +383,7 @@ describe('cue-pipeline-rename', () => {
 				})}`
 			);
 
-			renamePipelineOnDisk([root], 'Old', 'New');
+			await renamePipelineOnDisk([root], 'Old', 'New');
 
 			const raw = readRaw(root);
 			expect(raw).toContain('# Maestro Cue config');
@@ -395,7 +395,7 @@ describe('cue-pipeline-rename', () => {
 		// The visual pipeline id is derived from the name, so without the re-key
 		// the renamed pipeline reloads with no remembered node positions and the
 		// old entry lingers as an orphan.
-		it('re-keys the saved layout entry', () => {
+		it('re-keys the saved layout entry', async () => {
 			const root = makeRoot();
 			writeConfig(
 				root,
@@ -410,7 +410,7 @@ describe('cue-pipeline-rename', () => {
 				],
 			};
 
-			renamePipelineOnDisk([root], 'Old', 'New');
+			await renamePipelineOnDisk([root], 'Old', 'New');
 
 			expect(layoutState.saved?.pipelines).toEqual([
 				{ id: 'pipeline-New', name: 'New' },
@@ -420,7 +420,7 @@ describe('cue-pipeline-rename', () => {
 
 		// The YAML rename has already landed by then, so a layout failure is a
 		// warning about lost node positions - not a failed rename.
-		it('still reports success when the layout re-key fails', () => {
+		it('still reports success when the layout re-key fails', async () => {
 			const root = makeRoot();
 			writeConfig(
 				root,
@@ -431,7 +431,7 @@ describe('cue-pipeline-rename', () => {
 			layoutState.value = { pipelines: [{ id: 'pipeline-Old', name: 'Old' }] };
 			layoutState.throwOnSave = true;
 
-			const result = renamePipelineOnDisk([root], 'Old', 'New');
+			const result = await renamePipelineOnDisk([root], 'Old', 'New');
 
 			expect(result.renamed).toBe(true);
 			expect(result.warnings.some((w) => w.includes('node positions'))).toBe(true);
