@@ -1329,6 +1329,31 @@ describe('useWizardHandlers', () => {
 			expect(useSessionStore.getState().sessions[0].agentCommands).toEqual([]);
 		});
 
+		it('drops a restored list once the global shell vars change, even if every lookup fails', async () => {
+			useSettingsStore.setState({ shellEnvVars: { GEMINI_CLI_HOME: '/account-a' } });
+			const restored = [{ command: '/a-skill', description: 'Account A skill' }];
+			const session = createMockSession({
+				toolType: 'antigravity' as any,
+				agentCommands: restored,
+			});
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+			const discover = (window as any).maestro.agents.discoverSlashCommands;
+			discover.mockResolvedValue(null);
+
+			renderHook(() => useWizardHandlers(createMockDeps()));
+			await act(async () => {});
+			// A failed probe keeps the restored list.
+			expect(useSessionStore.getState().sessions[0].agentCommands).toEqual(restored);
+
+			discover.mockClear();
+			await act(async () => {
+				useSettingsStore.setState({ shellEnvVars: { GEMINI_CLI_HOME: '/account-b' } });
+			});
+
+			expect(discover).toHaveBeenCalledOnce();
+			expect(useSessionStore.getState().sessions[0].agentCommands).toEqual([]);
+		});
+
 		it('keeps its list when a lookup under the same vars fails', async () => {
 			useSettingsStore.setState({ shellEnvVars: { GEMINI_CLI_HOME: '/account-a' } });
 			const session = createMockSession({

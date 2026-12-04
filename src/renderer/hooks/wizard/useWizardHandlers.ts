@@ -456,6 +456,16 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 				commandsFoundOnRef.current.set(sessionId, foundOn);
 				updateSessionWith(sessionId, (s) => ({ ...s, agentCommands: [] }));
 			}
+			// A list restored from disk is taken as found where the agent is now (as
+			// below), so a failed first probe still leaves an origin to compare with.
+			// Local only: on a remote, the failure path clears a restored list instead.
+			if (
+				storedFoundOn === undefined &&
+				activeSshRemoteId === undefined &&
+				currentSession.agentCommands?.length
+			) {
+				commandsFoundOnRef.current.set(sessionId, foundOn);
+			}
 		}
 		if (!replacesStored && currentSession.agentCommands?.length) {
 			if (storedFoundOn === undefined) {
