@@ -45,7 +45,10 @@ vi.mock('chokidar', async (importOriginal) => {
 	};
 });
 vi.mock('../../../cli/services/storage', () => ({ readSessions, readLiveSessions: readSessions }));
-vi.mock('../../../main/cue/cue-db', () => ({ clearGitHubSeenForSubscription: vi.fn() }));
+vi.mock('../../../main/cue/cue-db', () => ({
+	clearGitHubSeenForSubscription: vi.fn(),
+	getCueDbHandle: () => null,
+}));
 vi.mock('../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
 
 import { cueSchedule } from '../../../cli/commands/cue-schedule';

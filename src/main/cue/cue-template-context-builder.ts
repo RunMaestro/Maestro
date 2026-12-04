@@ -14,6 +14,11 @@ import type { TemplateContext } from '../../shared/templateVariables';
 import { sanitizeVarName } from '../../shared/cue-pipeline-types';
 import type { GitHubComment } from './cue-github-poller';
 import { remoteVisiblePath, type HostMountedRemote } from '../../shared/hostVisibleProjectRoot';
+import {
+	alignGitHubPayloadToSusFactorBudget,
+	MAX_SCORED_CHARS,
+	resolveSusFactorMaxChars,
+} from './cue-susfactor';
 
 /** Keep host I/O payloads separate from paths delivered to the SSH executor. */
 export function projectCueEventPaths(event: CueEvent, remote: HostMountedRemote): CueEvent {
@@ -38,11 +43,20 @@ function formatNewCommentsForTemplate(comments: GitHubComment[]): string {
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
+/** Optional SusFactor alignment options for building template context. */
+export interface BuildCueTemplateContextOptions {
+	/** Whether SusFactor truncation alignment is active (defaults to true). */
+	susfactorEnabled?: boolean;
+	/** Max characters scored & injected when SusFactor is active (defaults to 20,000). */
+	susfactorMaxChars?: number;
+}
+
 /** A function that extracts template context fields from an event payload. */
 type CueContextEnricher = (
 	event: CueEvent,
 	subscription: CueSubscription,
-	runId: string
+	runId: string,
+	options?: BuildCueTemplateContextOptions
 ) => Record<string, string>;
 
 /** The cue sub-object of TemplateContext */
@@ -118,39 +132,67 @@ enricherRegistry.set('task.pending', (event) => ({
 	taskContent: String(event.payload.content ?? ''),
 }));
 
-/** Shared GitHub enricher for both pull_request and issue events. */
-function buildGitHubContext(event: CueEvent): Record<string, string> {
-	const newComments = Array.isArray(event.payload.new_comments)
-		? (event.payload.new_comments as GitHubComment[])
+/** Shared GitHub enricher for pull_request, issue, and label events. */
+function buildGitHubContext(
+	event: CueEvent,
+	options?: BuildCueTemplateContextOptions
+): Record<string, string> {
+	// Defense-in-depth for F-04: when SusFactor is active, ensure injected
+	// GitHub fields (`ghBody`, `ghNewComments`, `ghTitle`, `ghBranch`, `ghLabels`)
+	// are aligned to the scored character budget so unscanned tail bytes can
+	// never reach the agent even if the payload was not pre-trimmed.
+	const payloadCap =
+		typeof event.payload._susfactorMaxChars === 'number'
+			? event.payload._susfactorMaxChars
+			: undefined;
+	const susfactorActive =
+		options?.susfactorEnabled === true ||
+		options?.susfactorMaxChars !== undefined ||
+		payloadCap !== undefined;
+	const effectivePayload = susfactorActive
+		? alignGitHubPayloadToSusFactorBudget(
+				event.payload,
+				resolveSusFactorMaxChars(options?.susfactorMaxChars ?? payloadCap ?? MAX_SCORED_CHARS)
+			).payload
+		: event.payload;
+
+	const newComments = Array.isArray(effectivePayload.new_comments)
+		? (effectivePayload.new_comments as GitHubComment[])
 		: [];
 	return {
-		ghType: String(event.payload.type ?? ''),
-		ghNumber: String(event.payload.number ?? ''),
-		ghTitle: String(event.payload.title ?? ''),
-		ghAuthor: String(event.payload.author ?? ''),
-		ghUrl: String(event.payload.url ?? ''),
-		ghBody: String(event.payload.body ?? ''),
-		ghLabels: String(event.payload.labels ?? ''),
-		ghState: String(event.payload.state ?? ''),
-		ghRepo: String(event.payload.repo ?? ''),
-		ghBranch: String(event.payload.head_branch ?? ''),
-		ghBaseBranch: String(event.payload.base_branch ?? ''),
-		ghAssignees: String(event.payload.assignees ?? ''),
-		ghMergedAt: String(event.payload.merged_at ?? ''),
+		ghType: String(effectivePayload.type ?? ''),
+		ghNumber: String(effectivePayload.number ?? ''),
+		ghTitle: String(effectivePayload.title ?? ''),
+		ghAuthor: String(effectivePayload.author ?? ''),
+		ghUrl: String(effectivePayload.url ?? ''),
+		ghBody: String(effectivePayload.body ?? ''),
+		ghLabels: String(effectivePayload.labels ?? ''),
+		ghState: String(effectivePayload.state ?? ''),
+		ghRepo: String(effectivePayload.repo ?? ''),
+		ghBranch: String(effectivePayload.head_branch ?? ''),
+		ghBaseBranch: String(effectivePayload.base_branch ?? ''),
+		ghAssignees: String(effectivePayload.assignees ?? ''),
+		ghMergedAt: String(effectivePayload.merged_at ?? ''),
 		// Only github.label events carry these; other GitHub events leave the
 		// variables empty rather than absent so prompts stay substitutable.
-		ghLabel: String(event.payload.label ?? ''),
-		ghLabelActor: String(event.payload.label_actor ?? ''),
-		ghLabeledAt: String(event.payload.labeled_at ?? ''),
+		ghLabel: String(effectivePayload.label ?? ''),
+		ghLabelActor: String(effectivePayload.label_actor ?? ''),
+		ghLabeledAt: String(effectivePayload.labeled_at ?? ''),
 		ghNewComments: formatNewCommentsForTemplate(newComments),
-		ghIsRetrigger: event.payload.is_retrigger === true ? 'true' : 'false',
-		ghRetriggerCount: String(event.payload.retrigger_count ?? '0'),
+		ghIsRetrigger: effectivePayload.is_retrigger === true ? 'true' : 'false',
+		ghRetriggerCount: String(effectivePayload.retrigger_count ?? '0'),
 	};
 }
 
-enricherRegistry.set('github.pull_request', (event) => buildGitHubContext(event));
-enricherRegistry.set('github.issue', (event) => buildGitHubContext(event));
-enricherRegistry.set('github.label', (event) => buildGitHubContext(event));
+enricherRegistry.set('github.pull_request', (event, _sub, _runId, options) =>
+	buildGitHubContext(event, options)
+);
+enricherRegistry.set('github.issue', (event, _sub, _runId, options) =>
+	buildGitHubContext(event, options)
+);
+enricherRegistry.set('github.label', (event, _sub, _runId, options) =>
+	buildGitHubContext(event, options)
+);
 
 /** cli.trigger enricher - adds CLI-specific fields. */
 enricherRegistry.set('cli.trigger', (event) => ({
@@ -163,10 +205,10 @@ enricherRegistry.set('time.once', (event) => ({
 	fireAt: String(event.payload.fire_at ?? ''),
 }));
 
-/** Cap on webhook body text injected into a prompt. Matches the
- *  {{CUE_TASK_CONTENT}} budget - enough for a full PR/issue payload, small
- *  enough that a chatty CI system can't blow out the agent's context. */
+/** Cap on webhook body text injected into a prompt by default. */
 const MAX_WEBHOOK_BODY_CHARS = 10_000;
+/** Hard upper bound for configurable `webhook_body_max_chars`. */
+const MAX_CONFIGURABLE_WEBHOOK_BODY_CHARS = 100_000;
 
 /**
  * webhook.received enricher.
@@ -175,13 +217,19 @@ const MAX_WEBHOOK_BODY_CHARS = 10_000;
  * rather than the raw body: webhook senders minify, and a single-line 8 KB
  * JSON blob is materially harder for an agent to reason about than the same
  * data pretty-printed. Non-JSON bodies fall back to the raw text.
+ *
+ * Respects `subscription.webhook_body_max_chars` (up to 100K) and aligns with
+ * `susfactor_max_chars` when SusFactor is active so no unscanned tail reaches
+ * the agent (F-04).
  */
-enricherRegistry.set('webhook.received', (event) => {
+enricherRegistry.set('webhook.received', (event, subscription, _runId, options) => {
 	const body = event.payload.body;
 	const rendered =
 		body === null || body === undefined
 			? String(event.payload.raw_body ?? '')
-			: JSON.stringify(body, null, 2);
+			: typeof body === 'string'
+				? body
+				: JSON.stringify(body, null, 2);
 	const headers =
 		event.payload.headers && typeof event.payload.headers === 'object'
 			? Object.entries(event.payload.headers as Record<string, string>)
@@ -189,13 +237,35 @@ enricherRegistry.set('webhook.received', (event) => {
 					.join('\n')
 			: '';
 
+	const configuredBodyCap =
+		typeof subscription.webhook_body_max_chars === 'number' &&
+		Number.isFinite(subscription.webhook_body_max_chars) &&
+		subscription.webhook_body_max_chars >= 1
+			? Math.min(
+					MAX_CONFIGURABLE_WEBHOOK_BODY_CHARS,
+					Math.floor(subscription.webhook_body_max_chars)
+				)
+			: MAX_WEBHOOK_BODY_CHARS;
+
+	const payloadCap =
+		typeof event.payload._susfactorMaxChars === 'number'
+			? event.payload._susfactorMaxChars
+			: undefined;
+	const susfactorActive = options?.susfactorEnabled !== false || payloadCap !== undefined;
+	const effectiveCap = susfactorActive
+		? Math.min(
+				configuredBodyCap,
+				resolveSusFactorMaxChars(options?.susfactorMaxChars ?? payloadCap ?? MAX_SCORED_CHARS)
+			)
+		: configuredBodyCap;
+
 	return {
 		webhookPath: String(event.payload.path ?? ''),
 		webhookEvent: String(event.payload.webhook_event ?? ''),
 		webhookDeliveryId: String(event.payload.delivery_id ?? ''),
 		webhookBody:
-			rendered.length > MAX_WEBHOOK_BODY_CHARS
-				? `${rendered.slice(0, MAX_WEBHOOK_BODY_CHARS)}\n... (truncated)`
+			rendered.length > effectiveCap
+				? `${rendered.slice(0, effectiveCap)}\n... (truncated)`
 				: rendered,
 		webhookHeaders: headers,
 	};
@@ -310,20 +380,21 @@ export function buildCueEnvVars(cue: CueTemplateContext | undefined): Record<str
 export function buildCueTemplateContext(
 	event: CueEvent,
 	subscription: CueSubscription,
-	runId: string
+	runId: string,
+	options?: BuildCueTemplateContextOptions
 ): CueTemplateContext {
 	let context: Record<string, string> = {};
 
 	// Apply base enricher (always runs)
 	const baseEnricher = enricherRegistry.get('*');
 	if (baseEnricher) {
-		context = { ...context, ...baseEnricher(event, subscription, runId) };
+		context = { ...context, ...baseEnricher(event, subscription, runId, options) };
 	}
 
 	// Apply event-type-specific enricher (if registered)
 	const specificEnricher = enricherRegistry.get(event.type as CueEventType);
 	if (specificEnricher) {
-		context = { ...context, ...specificEnricher(event, subscription, runId) };
+		context = { ...context, ...specificEnricher(event, subscription, runId, options) };
 	}
 
 	return context as CueTemplateContext;

@@ -20,7 +20,6 @@ import {
 import { DEFAULT_CUE_BOUNDARY_PRESET } from '../../../shared/cue/policy-registry';
 import { resolveUserDataDir } from '../../../shared/userDataDir';
 import {
-	allowSusFactorBlock as allowDbSusFactorBlock,
 	getCueDbHandle,
 	initCueDb,
 	listSusFactorBlocks as listDbSusFactorBlocks,
@@ -277,13 +276,22 @@ const DEFAULT_ESCALATION_GATE_ADAPTER: CueEscalationGateAdapter = {
 	},
 };
 
+let susFactorDispatchHandler: ((block: CueSusFactorBlock) => Promise<boolean> | boolean) | null =
+	null;
+
+export function setCueSusFactorDispatchHandler(
+	handler: ((block: CueSusFactorBlock) => Promise<boolean> | boolean) | null
+): void {
+	susFactorDispatchHandler = handler;
+}
+
 export function createDefaultSusFactorAdapter(
 	getPolicyService: () => Promise<CuePolicyService>
 ): CueSusFactorAdapter {
 	return {
 		async listBlocks(filter: CueSusFactorListFilter = {}): Promise<CueSusFactorBlock[]> {
 			const limit = Math.max(1, Math.min(500, Math.floor(filter.limit ?? 50)));
-			let rows = listDbSusFactorBlocks(limit * 2);
+			let rows = listDbSusFactorBlocks(limit * 4);
 			if (filter.sessionId !== undefined) {
 				rows = rows.filter((r) => r.sessionId === filter.sessionId);
 			}
@@ -293,58 +301,21 @@ export function createDefaultSusFactorAdapter(
 			if (filter.allowed !== undefined) {
 				rows = rows.filter((r) => r.allowed === filter.allowed);
 			}
+			if (filter.dismissed !== undefined) {
+				rows = rows.filter((r) => r.dismissed === filter.dismissed);
+			}
 			return rows.slice(0, limit);
 		},
 		async allowBlock(input: CueSusFactorAllowInput): Promise<CueSusFactorActionResult> {
-			if (input.actorSurface === 'web-desktop') {
-				throw new CuePolicyError(
-					'CUE_REMOTE_ACTOR_FORBIDDEN',
-					'Allowing a quarantined SusFactor block is restricted to Desktop and local maestro-cli.'
-				);
-			}
 			const service = await getPolicyService();
-			const waiver = await service.grantWaiver({
-				policyId: 'cue.risk.susfactor-bypass',
-				scope: 'once',
-				actorSurface: input.actorSurface,
-				actorId: input.actorId,
-				subscriptionName: input.subscriptionId,
-				contentHash: input.contentHash,
-				reason: input.reason,
-				chokePoint: 'trigger-admit',
+			return service.allowSusFactorBlock({
+				...input,
+				dispatchBlockedEvent: susFactorDispatchHandler ?? undefined,
 			});
-			const block = allowDbSusFactorBlock(input.contentHash);
-			if (!block) {
-				return {
-					ok: false,
-					policyReceiptId: waiver.receiptId,
-					waiverId: waiver.waiverId,
-				};
-			}
-			return {
-				ok: true,
-				block,
-				policyReceiptId: waiver.receiptId,
-				waiverId: waiver.waiverId,
-				dispatched: false,
-			};
 		},
 		async dismissBlock(input: CueSusFactorDismissInput): Promise<CueSusFactorActionResult> {
-			if (input.actorSurface === 'web-desktop') {
-				throw new CuePolicyError(
-					'CUE_REMOTE_ACTOR_FORBIDDEN',
-					'Dismissing a quarantined SusFactor block is restricted to Desktop and local maestro-cli.'
-				);
-			}
-			const existing = listDbSusFactorBlocks(500).find(
-				(row) =>
-					row.contentHash === input.contentHash &&
-					(!input.subscriptionId || row.subscriptionId === input.subscriptionId)
-			);
-			return {
-				ok: Boolean(existing),
-				...(existing ? { block: existing } : {}),
-			};
+			const service = await getPolicyService();
+			return service.dismissSusFactorBlock(input);
 		},
 	};
 }

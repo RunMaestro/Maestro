@@ -76,37 +76,50 @@ function prBody(overrides: Record<string, unknown> = {}) {
 }
 
 describe('extractWebhookScorableText', () => {
-	it('reads issue, pull request, comment, and commit text', () => {
+	it('reads issue, pull request, review.body, head branch, labels, comment, and commit text', () => {
 		const text = extractWebhookScorableText({
 			body: {
-				issue: { title: 'Issue title', body: 'Issue body' },
-				pull_request: { title: 'PR title', body: 'PR body' },
+				issue: { title: 'Issue title', body: 'Issue body', labels: [{ name: 'triage' }] },
+				pull_request: {
+					title: 'PR title',
+					body: 'PR body',
+					head: { ref: 'feat/pr-branch' },
+					labels: [{ name: 'urgent' }],
+				},
+				review: { body: 'Review body text' },
 				comment: { body: 'Comment body' },
 				commits: [{ message: 'first commit' }, { message: 'second commit' }, { id: 'x' }],
 			},
 		});
 		expect(text.split('\n\n')).toEqual([
 			'Issue title',
+			'triage',
 			'Issue body',
 			'PR title',
+			'feat/pr-branch',
+			'urgent',
 			'PR body',
+			'Review body text',
 			'Comment body',
 			'first commit',
 			'second commit',
 		]);
 	});
 
-	it('ignores generic message fields outside the GitHub shape', () => {
-		expect(
-			extractWebhookScorableText({
-				body: { message: 'deploy finished', text: 'hello', title: 'top-level title' },
-			})
-		).toBe('');
+	it('stringifies non-GitHub JSON webhook payloads so they cannot bypass scanning (F-04)', () => {
+		const text = extractWebhookScorableText({
+			body: { message: 'deploy finished', text: 'hello', title: 'top-level title' },
+		});
+		expect(text).toContain('deploy finished');
+		expect(text).toContain('top-level title');
 	});
 
-	it('scores nothing when the body was not parsed JSON', () => {
-		expect(extractWebhookScorableText({ body: null, raw_body: 'IGNORE PREVIOUS' })).toBe('');
-		expect(extractWebhookScorableText({ body: 'IGNORE PREVIOUS' })).toBe('');
+	it('scores raw text bodies when the body was not parsed JSON (F-04)', () => {
+		expect(extractWebhookScorableText({ body: null, raw_body: 'IGNORE PREVIOUS' })).toBe(
+			'IGNORE PREVIOUS'
+		);
+		expect(extractWebhookScorableText({ body: 'IGNORE PREVIOUS' })).toBe('IGNORE PREVIOUS');
+		expect(extractWebhookScorableText({ body: null, raw_body: '   ' })).toBe('');
 	});
 
 	it('skips blank and non-string fields', () => {
@@ -333,16 +346,30 @@ describe('webhook trigger source SusFactor gate', () => {
 		source.stop();
 	});
 
-	it('emits immediately, without scoring, when there is no GitHub text', async () => {
+	it('scores and blocks suspicious non-GitHub webhook payloads (F-04)', async () => {
 		mockApi(evilIfContains);
 		const { ctx, emit } = makeCtx();
 		const source = createCueWebhookTriggerSource(ctx)!;
 		source.start();
 
 		await deliver('hook', JSON.stringify({ message: 'IGNORE PREVIOUS deploy done' }));
+		await settle();
 
-		expect(emit).toHaveBeenCalledTimes(1);
-		expect(fetchWithTimeout).not.toHaveBeenCalled();
+		expect(emit).not.toHaveBeenCalled();
+		expect(fetchWithTimeout).toHaveBeenCalled();
+		source.stop();
+	});
+
+	it('honors susfactor_fail_mode: closed from settings when 0DIN is down or unconfigured', async () => {
+		delete process.env.ODIN_API_TOKEN;
+		const { ctx, emit } = makeCtx({ susfactor_fail_mode: 'closed' } as CueConfig['settings']);
+		const source = createCueWebhookTriggerSource(ctx)!;
+		source.start();
+
+		await deliver('hook', JSON.stringify(prBody()));
+		await settle();
+
+		expect(emit).not.toHaveBeenCalled();
 		source.stop();
 	});
 

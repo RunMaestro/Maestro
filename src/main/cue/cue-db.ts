@@ -292,8 +292,8 @@ const CREATE_CUE_TELEMETRY_OUTBOX_SQL = `
  */
 const CREATE_CUE_SUSFACTOR_BLOCKS_SQL = `
   CREATE TABLE IF NOT EXISTS cue_susfactor_blocks (
-    content_hash TEXT PRIMARY KEY,
     subscription_id TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
     session_id TEXT NOT NULL,
     subscription_name TEXT NOT NULL,
     event_type TEXT NOT NULL,
@@ -305,9 +305,34 @@ const CREATE_CUE_SUSFACTOR_BLOCKS_SQL = `
     blocked_at INTEGER NOT NULL,
     notified INTEGER NOT NULL DEFAULT 0,
     allowed INTEGER NOT NULL DEFAULT 0,
-    allowed_at INTEGER
+    allowed_at INTEGER,
+    policy_receipt_id TEXT,
+    allowed_by TEXT,
+    allowed_reason TEXT,
+    dismissed INTEGER NOT NULL DEFAULT 0,
+    dismissed_at INTEGER,
+    dismissed_by TEXT,
+    PRIMARY KEY (subscription_id, content_hash)
   )
 `;
+
+const CUE_SUSFACTOR_BLOCKS_ADDITIVE_COLUMNS = [
+	{
+		name: 'policy_receipt_id',
+		sql: 'ALTER TABLE cue_susfactor_blocks ADD COLUMN policy_receipt_id TEXT',
+	},
+	{ name: 'allowed_by', sql: 'ALTER TABLE cue_susfactor_blocks ADD COLUMN allowed_by TEXT' },
+	{
+		name: 'allowed_reason',
+		sql: 'ALTER TABLE cue_susfactor_blocks ADD COLUMN allowed_reason TEXT',
+	},
+	{
+		name: 'dismissed',
+		sql: 'ALTER TABLE cue_susfactor_blocks ADD COLUMN dismissed INTEGER NOT NULL DEFAULT 0',
+	},
+	{ name: 'dismissed_at', sql: 'ALTER TABLE cue_susfactor_blocks ADD COLUMN dismissed_at INTEGER' },
+	{ name: 'dismissed_by', sql: 'ALTER TABLE cue_susfactor_blocks ADD COLUMN dismissed_by TEXT' },
+] as const;
 
 const CREATE_CUE_SUSFACTOR_BLOCKS_INDEX_SQL = `
   CREATE INDEX IF NOT EXISTS idx_cue_susfactor_blocked_at ON cue_susfactor_blocks(blocked_at)
@@ -459,6 +484,7 @@ function prepareCueDb(database: Database.Database, dbPath: string): void {
 	database.prepare(CREATE_CUE_TELEMETRY_OUTBOX_SQL).run();
 	database.prepare(CREATE_CUE_TELEMETRY_OUTBOX_INDEX_SQL).run();
 	database.prepare(CREATE_CUE_SUSFACTOR_BLOCKS_SQL).run();
+	migrateCueSusFactorBlocksTable(database);
 	database.prepare(CREATE_CUE_SUSFACTOR_BLOCKS_INDEX_SQL).run();
 	database.prepare(CREATE_CUE_WEBHOOK_DELIVERIES_SQL).run();
 	database.prepare(CREATE_CUE_WEBHOOK_DELIVERIES_INDEX_SQL).run();
@@ -948,6 +974,97 @@ function migrateCueGitHubSeenAdditiveColumns(database: Database.Database): void 
 	const existing = database.pragma('table_info(cue_github_seen)') as Array<{ name: string }>;
 	const existingNames = new Set(existing.map((row) => row.name));
 	for (const column of CUE_GITHUB_SEEN_ADDITIVE_COLUMNS) {
+		if (!existingNames.has(column.name)) {
+			database.prepare(column.sql).run();
+		}
+	}
+}
+
+/**
+ * Idempotent migration: upgrades legacy `cue_susfactor_blocks` tables (whose
+ * primary key was global `content_hash`) to composite `PRIMARY KEY
+ * (subscription_id, content_hash)` so an override on one subscription never
+ * bleeds to another, and ensures all policy-receipt and dismissal columns
+ * exist.
+ */
+function migrateCueSusFactorBlocksTable(database: Database.Database): void {
+	const existing = database.pragma('table_info(cue_susfactor_blocks)') as
+		| Array<{
+				name: string;
+				pk: number;
+		  }>
+		| undefined;
+	if (!Array.isArray(existing) || existing.length === 0) return;
+
+	const existingNames = new Set(existing.map((row) => row.name));
+	const pkColumns = existing
+		.filter((row) => row.pk > 0)
+		.sort((a, b) => a.pk - b.pk)
+		.map((row) => row.name);
+	const hasCompositePk =
+		pkColumns.length === 2 && pkColumns[0] === 'subscription_id' && pkColumns[1] === 'content_hash';
+
+	if (!hasCompositePk) {
+		const colOrNull = (name: string, fallback: string) =>
+			existingNames.has(name) ? name : fallback;
+		database.transaction(() => {
+			database.prepare(`DROP TABLE IF EXISTS cue_susfactor_blocks_v2`).run();
+			database
+				.prepare(
+					`CREATE TABLE cue_susfactor_blocks_v2 (
+            subscription_id TEXT NOT NULL,
+            content_hash TEXT NOT NULL,
+            session_id TEXT NOT NULL,
+            subscription_name TEXT NOT NULL,
+            event_type TEXT NOT NULL,
+            item_ref TEXT NOT NULL,
+            url TEXT,
+            score REAL NOT NULL,
+            threshold REAL NOT NULL,
+            event_json TEXT NOT NULL,
+            blocked_at INTEGER NOT NULL,
+            notified INTEGER NOT NULL DEFAULT 0,
+            allowed INTEGER NOT NULL DEFAULT 0,
+            allowed_at INTEGER,
+            policy_receipt_id TEXT,
+            allowed_by TEXT,
+            allowed_reason TEXT,
+            dismissed INTEGER NOT NULL DEFAULT 0,
+            dismissed_at INTEGER,
+            dismissed_by TEXT,
+            PRIMARY KEY (subscription_id, content_hash)
+          )`
+				)
+				.run();
+			database
+				.prepare(
+					`INSERT OR IGNORE INTO cue_susfactor_blocks_v2 (
+            subscription_id, content_hash, session_id, subscription_name,
+            event_type, item_ref, url, score, threshold, event_json,
+            blocked_at, notified, allowed, allowed_at,
+            policy_receipt_id, allowed_by, allowed_reason,
+            dismissed, dismissed_at, dismissed_by
+          )
+          SELECT
+            subscription_id, content_hash, session_id, subscription_name,
+            event_type, item_ref, url, score, threshold, event_json,
+            blocked_at, notified, allowed, allowed_at,
+            ${colOrNull('policy_receipt_id', 'NULL')},
+            ${colOrNull('allowed_by', 'NULL')},
+            ${colOrNull('allowed_reason', 'NULL')},
+            ${colOrNull('dismissed', '0')},
+            ${colOrNull('dismissed_at', 'NULL')},
+            ${colOrNull('dismissed_by', 'NULL')}
+          FROM cue_susfactor_blocks`
+				)
+				.run();
+			database.prepare(`DROP TABLE cue_susfactor_blocks`).run();
+			database.prepare(`ALTER TABLE cue_susfactor_blocks_v2 RENAME TO cue_susfactor_blocks`).run();
+		})();
+		return;
+	}
+
+	for (const column of CUE_SUSFACTOR_BLOCKS_ADDITIVE_COLUMNS) {
 		if (!existingNames.has(column.name)) {
 			database.prepare(column.sql).run();
 		}
@@ -2505,6 +2622,12 @@ export interface CueSusFactorBlock {
 	notified: boolean;
 	allowed: boolean;
 	allowedAt: number | null;
+	policyReceiptId: string | null;
+	allowedBy: string | null;
+	allowedReason: string | null;
+	dismissed: boolean;
+	dismissedAt: number | null;
+	dismissedBy: string | null;
 }
 
 interface SusFactorBlockRow {
@@ -2522,6 +2645,12 @@ interface SusFactorBlockRow {
 	notified: number;
 	allowed: number;
 	allowed_at: number | null;
+	policy_receipt_id: string | null;
+	allowed_by: string | null;
+	allowed_reason: string | null;
+	dismissed: number;
+	dismissed_at: number | null;
+	dismissed_by: string | null;
 }
 
 function toSusFactorBlock(row: SusFactorBlockRow): CueSusFactorBlock {
@@ -2540,29 +2669,60 @@ function toSusFactorBlock(row: SusFactorBlockRow): CueSusFactorBlock {
 		notified: row.notified === 1,
 		allowed: row.allowed === 1,
 		allowedAt: row.allowed_at,
+		policyReceiptId: row.policy_receipt_id ?? null,
+		allowedBy: row.allowed_by ?? null,
+		allowedReason: row.allowed_reason ?? null,
+		dismissed: row.dismissed === 1,
+		dismissedAt: row.dismissed_at ?? null,
+		dismissedBy: row.dismissed_by ?? null,
 	};
 }
 
 /**
- * Look up a prior verdict for this exact content. A hit means the item was
- * already scored and blocked, so the poller skips both the API call and the
- * notification - unless `allowed` is set, in which case the user overrode it.
+ * Look up a prior verdict scoped to `(subscriptionId, contentHash)` so an
+ * override on one subscription never bleeds globally across subscriptions.
  */
-export function getSusFactorBlock(contentHash: string): CueSusFactorBlock | null {
+export function getSusFactorBlock(
+	subscriptionId: string,
+	contentHash: string
+): CueSusFactorBlock | null {
 	if (!db) return null;
 	const row = getDb()
-		.prepare(`SELECT * FROM cue_susfactor_blocks WHERE content_hash = ?`)
-		.get(contentHash) as SusFactorBlockRow | undefined;
+		.prepare(`SELECT * FROM cue_susfactor_blocks WHERE subscription_id = ? AND content_hash = ?`)
+		.get(subscriptionId, contentHash) as SusFactorBlockRow | undefined;
 	return row ? toSusFactorBlock(row) : null;
 }
 
+export type RecordSusFactorBlockInput = Omit<
+	CueSusFactorBlock,
+	| 'notified'
+	| 'allowed'
+	| 'allowedAt'
+	| 'policyReceiptId'
+	| 'allowedBy'
+	| 'allowedReason'
+	| 'dismissed'
+	| 'dismissedAt'
+	| 'dismissedBy'
+> &
+	Partial<
+		Pick<
+			CueSusFactorBlock,
+			| 'policyReceiptId'
+			| 'allowedBy'
+			| 'allowedReason'
+			| 'dismissed'
+			| 'dismissedAt'
+			| 'dismissedBy'
+		>
+	>;
+
 /**
- * Persist a block. `INSERT OR IGNORE` so a concurrent re-poll cannot clobber
- * the `notified` / `allowed` flags on an existing row.
+ * Persist a block scoped to `(subscriptionId, contentHash)`. `INSERT OR IGNORE`
+ * so a concurrent re-poll cannot clobber `notified` / `allowed` / `dismissed`
+ * flags on an existing row.
  */
-export function recordSusFactorBlock(
-	block: Omit<CueSusFactorBlock, 'notified' | 'allowed' | 'allowedAt'>
-): void {
+export function recordSusFactorBlock(block: RecordSusFactorBlockInput): void {
 	if (!db) {
 		log(
 			'warn',
@@ -2573,13 +2733,14 @@ export function recordSusFactorBlock(
 	getDb()
 		.prepare(
 			`INSERT OR IGNORE INTO cue_susfactor_blocks
-			 (content_hash, subscription_id, session_id, subscription_name, event_type, item_ref, url,
-			  score, threshold, event_json, blocked_at, notified, allowed, allowed_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, NULL)`
+			 (subscription_id, content_hash, session_id, subscription_name, event_type, item_ref, url,
+			  score, threshold, event_json, blocked_at, notified, allowed, allowed_at,
+			  policy_receipt_id, allowed_by, allowed_reason, dismissed, dismissed_at, dismissed_by)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, NULL, ?, ?, ?, ?, ?, ?)`
 		)
 		.run(
-			block.contentHash,
 			block.subscriptionId,
+			block.contentHash,
 			block.sessionId,
 			block.subscriptionName,
 			block.eventType,
@@ -2588,30 +2749,106 @@ export function recordSusFactorBlock(
 			block.score,
 			block.threshold,
 			block.eventJson,
-			block.blockedAt
+			block.blockedAt,
+			block.policyReceiptId ?? null,
+			block.allowedBy ?? null,
+			block.allowedReason ?? null,
+			block.dismissed ? 1 : 0,
+			block.dismissedAt ?? null,
+			block.dismissedBy ?? null
 		);
 }
 
-/** Mark that the user has been told about this block, so we never re-toast it. */
-export function markSusFactorNotified(contentHash: string): void {
+/** Mark that the user has been told about this scoped block, so we never re-toast it. */
+export function markSusFactorNotified(subscriptionId: string, contentHash: string): void {
 	if (!db) return;
 	getDb()
-		.prepare(`UPDATE cue_susfactor_blocks SET notified = 1 WHERE content_hash = ?`)
-		.run(contentHash);
+		.prepare(
+			`UPDATE cue_susfactor_blocks SET notified = 1 WHERE subscription_id = ? AND content_hash = ?`
+		)
+		.run(subscriptionId, contentHash);
+}
+
+export interface AllowSusFactorBlockDbOptions {
+	policyReceiptId?: string | null;
+	allowedBy?: string | null;
+	allowedReason?: string | null;
 }
 
 /**
- * Override a block. Returns the row so the caller can re-dispatch the stored
- * event, or null when the hash is unknown. Idempotent.
+ * Override a scoped `(subscriptionId, contentHash)` block, stamping its
+ * authenticated `policyReceiptId` and actor metadata. Returns the updated row
+ * so the caller can optionally re-dispatch the stored event, or null when the
+ * scoped block is unknown.
  */
-export function allowSusFactorBlock(contentHash: string): CueSusFactorBlock | null {
+export function allowSusFactorBlock(
+	subscriptionId: string,
+	contentHash: string,
+	options: AllowSusFactorBlockDbOptions = {}
+): CueSusFactorBlock | null {
 	if (!db) return null;
-	const existing = getSusFactorBlock(contentHash);
+	const existing = getSusFactorBlock(subscriptionId, contentHash);
 	if (!existing) return null;
+	const now = Date.now();
 	getDb()
-		.prepare(`UPDATE cue_susfactor_blocks SET allowed = 1, allowed_at = ? WHERE content_hash = ?`)
-		.run(Date.now(), contentHash);
-	return { ...existing, allowed: true, allowedAt: Date.now() };
+		.prepare(
+			`UPDATE cue_susfactor_blocks
+			 SET allowed = 1,
+			     allowed_at = ?,
+			     policy_receipt_id = COALESCE(?, policy_receipt_id),
+			     allowed_by = COALESCE(?, allowed_by),
+			     allowed_reason = COALESCE(?, allowed_reason),
+			     dismissed = 0,
+			     dismissed_at = NULL,
+			     dismissed_by = NULL
+			 WHERE subscription_id = ? AND content_hash = ?`
+		)
+		.run(
+			now,
+			options.policyReceiptId ?? null,
+			options.allowedBy ?? null,
+			options.allowedReason ?? null,
+			subscriptionId,
+			contentHash
+		);
+	return getSusFactorBlock(subscriptionId, contentHash);
+}
+
+export interface DismissSusFactorBlockDbOptions {
+	policyReceiptId?: string | null;
+	dismissedBy?: string | null;
+}
+
+/**
+ * Permanently dismiss a quarantined `(subscriptionId, contentHash)` block
+ * without running it. Returns the updated row, or null when not found.
+ */
+export function dismissSusFactorBlock(
+	subscriptionId: string,
+	contentHash: string,
+	options: DismissSusFactorBlockDbOptions = {}
+): CueSusFactorBlock | null {
+	if (!db) return null;
+	const existing = getSusFactorBlock(subscriptionId, contentHash);
+	if (!existing) return null;
+	const now = Date.now();
+	getDb()
+		.prepare(
+			`UPDATE cue_susfactor_blocks
+			 SET dismissed = 1,
+			     dismissed_at = ?,
+			     policy_receipt_id = COALESCE(?, policy_receipt_id),
+			     dismissed_by = COALESCE(?, dismissed_by)
+			 WHERE subscription_id = ? AND content_hash = ?`
+		)
+		.run(
+			now,
+			options.policyReceiptId ?? null,
+			options.dismissedBy ?? null,
+			subscriptionId,
+			contentHash
+		);
+	return getSusFactorBlock(subscriptionId, contentHash);
 }
 
 /** Most recent blocks first - backs the review/override surface. */

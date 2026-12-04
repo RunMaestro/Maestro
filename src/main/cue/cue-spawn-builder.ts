@@ -58,6 +58,127 @@ import { applySystemPromptDelivery } from '../utils/system-prompt-delivery';
 import { resolveSshLaunchTarget } from '../../shared/maestro-lib/launch/ssh-remote-resolver';
 import { newRemotePromptFileDestination } from '../../shared/maestro-lib/launch/ssh-command-builder';
 import type { TurnProcessSpec } from '../../shared/maestro-lib/run/start-turn';
+import type { CuePermissionMode } from '../../shared/cue/policy-contracts';
+import { getDesktopCuePolicyService } from './policy/cue-policy-runtime';
+
+const UNTRUSTED_EXTERNAL_TRIGGER_PREFIXES = ['github.', 'webhook.', 'plugin.'] as const;
+
+export function isUntrustedExternalTrigger(eventType: string): boolean {
+	return UNTRUSTED_EXTERNAL_TRIGGER_PREFIXES.some((prefix) => eventType.startsWith(prefix));
+}
+
+export function normalizeCuePermissionMode(raw: unknown): CuePermissionMode | undefined {
+	if (typeof raw !== 'string') return undefined;
+	const trimmed = raw.trim().toLowerCase();
+	if (trimmed === 'readonly' || trimmed === 'read-only') return 'readonly';
+	if (trimmed === 'standard' || trimmed === 'workspace-write') return 'standard';
+	if (trimmed === 'full') return 'full';
+	return undefined;
+}
+
+export type CueSpawnPermissionResolution =
+	| { ok: true; mode: CuePermissionMode; policyReceiptId?: string }
+	| { ok: false; message: string };
+
+/**
+ * Resolve the effective `permission_mode` for a Cue prompt spawn (F-04).
+ *
+ * - Internal triggers (`file.changed`, `time.*`, `task.pending`, `app.startup`,
+ *   `agent.completed`, `cli.trigger`) honor `subscription.permission_mode` when
+ *   set and default to `'full'` for backwards compatibility.
+ * - Untrusted external triggers (`github.*`, `webhook.received`, `plugin.event`)
+ *   default to the active preset's safe non-YOLO mode (`'standard'` on
+ *   `balanced`/`power-user`, `'readonly'` on `strict`, clamped to any managed
+ *   enterprise ceiling).
+ * - Requesting `permission_mode: 'full'` on an untrusted external trigger
+ *   requires an active, verified Tier 3 `cue.critical.unattended-full-access`
+ *   waiver (and enterprise ceiling permission); otherwise spawn fails closed.
+ */
+export async function resolveCueSpawnPermissionMode(
+	config: CueExecutionConfig
+): Promise<CueSpawnPermissionResolution> {
+	const requested = normalizeCuePermissionMode(
+		config.permissionMode ?? config.subscription?.permission_mode
+	);
+	const eventType = config.event?.type ?? config.subscription?.event ?? '';
+
+	if (!isUntrustedExternalTrigger(eventType)) {
+		return { ok: true, mode: requested ?? 'full' };
+	}
+
+	const policyService = config.policyService ?? getDesktopCuePolicyService();
+	const defaults = policyService
+		? policyService.resolveExternalPermissionDefaults()
+		: {
+				defaultMode: 'standard' as CuePermissionMode,
+				maxExternalMode: 'full' as CuePermissionMode,
+			};
+
+	if (requested === undefined) {
+		return { ok: true, mode: defaults.defaultMode };
+	}
+
+	if (requested === 'readonly') {
+		return { ok: true, mode: 'readonly' };
+	}
+
+	if (requested === 'standard') {
+		const effective: CuePermissionMode =
+			defaults.maxExternalMode === 'readonly' ? 'readonly' : 'standard';
+		return { ok: true, mode: effective };
+	}
+
+	// requested === 'full' on an untrusted external trigger
+	if (defaults.maxExternalMode !== 'full') {
+		return {
+			ok: false,
+			message: `External trigger "${eventType}" on "${config.subscription.name}" requested permission_mode: 'full', which exceeds the managed ceiling ('${defaults.maxExternalMode}').`,
+		};
+	}
+
+	if (!policyService) {
+		return {
+			ok: false,
+			message: `External trigger "${eventType}" on "${config.subscription.name}" requested permission_mode: 'full' without an active Tier 3 cue.critical.unattended-full-access waiver.`,
+		};
+	}
+
+	const subscriptionHash = policyService.computeSubscriptionHash(config.subscription, {
+		projectRoot: config.projectRoot,
+	});
+	const decision = await policyService.evaluateAction({
+		policyId: 'cue.critical.unattended-full-access',
+		chokePoint: 'execute',
+		projectRoot: config.projectRoot,
+		sessionId: config.session.id,
+		subscriptionName: config.subscription.name,
+		pipelineName: config.subscription.pipeline_name,
+		subscriptionHash,
+		currentValue: 'full',
+		consumeOnceWaiver: true,
+		runId: config.runId,
+		blastRadius: {
+			summary: `Unattended external trigger "${eventType}" running with permission_mode=full on "${config.subscription.name}"`,
+			affectedAgents: [config.session.name || config.session.id],
+			affectedSubscriptions: [config.subscription.name],
+			triggerSource: eventType,
+			permissionMode: 'full',
+		},
+	});
+
+	if (!decision.allowed) {
+		const reason =
+			decision.evaluation.violations[0]?.message ??
+			`External trigger "${eventType}" on "${config.subscription.name}" requires an active Tier 3 cue.critical.unattended-full-access waiver for permission_mode: 'full'.`;
+		return { ok: false, message: reason };
+	}
+
+	return {
+		ok: true,
+		mode: 'full',
+		...(decision.policyReceiptId ? { policyReceiptId: decision.policyReceiptId } : {}),
+	};
+}
 
 // ─── Types ──────���────────────────────────────────────────────────────────────
 
@@ -80,6 +201,10 @@ export interface SpawnSpec {
 	/** Main-process proof to revoke after this Cue run. Never logged. */
 	pluginRunToken?: string;
 	pluginRunProofFile?: string;
+	/** Effective permission mode resolved for this Cue spawn. */
+	permissionMode?: CuePermissionMode;
+	/** Authenticated policy receipt ID when a Tier 3 waiver authorized `'full'` on an external trigger. */
+	policyReceiptId?: string;
 }
 
 /** Error result when the spawn spec cannot be built (e.g. unknown agent). */
@@ -134,6 +259,13 @@ export async function buildSpawnSpec(
 		return { ok: false, message: `Unknown agent type: ${toolType}` };
 	}
 
+	// 1b. Resolve subscription-aware permission_mode & external-trigger gating (F-04)
+	const permissionResolution = await resolveCueSpawnPermissionMode(config);
+	if (!permissionResolution.ok) {
+		return { ok: false, message: permissionResolution.message };
+	}
+	const effectivePermissionMode = permissionResolution.mode;
+
 	// 2. Build args following the same pipeline as process:spawn
 	const agentConfig = {
 		...agentDef,
@@ -149,8 +281,9 @@ export async function buildSpawnSpec(
 		// A Cue-triggered run is the same agent doing the same work unattended, so
 		// it gets the same directory grants an interactive turn would.
 		additionalDirectories: session?.additionalDirectories,
-		yoloMode: true, // Cue runs always use YOLO mode like Auto Run
-		permissionMode: 'full' as const,
+		yoloMode: effectivePermissionMode === 'full',
+		readOnlyMode: effectivePermissionMode === 'readonly',
+		permissionMode: effectivePermissionMode,
 		// Cue spawns with `stdio: ['ignore', 'pipe', 'pipe']` and no TTY, so the
 		// agent must run in batch mode every time. Without this, a prompt that
 		// substituted to `""` (e.g. `{{CUE_SOURCE_OUTPUT}}` when the upstream
@@ -167,6 +300,7 @@ export async function buildSpawnSpec(
 		sessionCustomEffort: customEffort,
 		sessionCustomArgs: customArgs,
 		sessionCustomEnvVars: customEnvVars,
+		readOnlyMode: effectivePermissionMode === 'readonly',
 	});
 	finalArgs = configResolution.args;
 
@@ -521,6 +655,10 @@ export async function buildSpawnSpec(
 			sshRemoteUsed,
 			pluginRunToken,
 			pluginRunProofFile,
+			permissionMode: effectivePermissionMode,
+			...(permissionResolution.policyReceiptId
+				? { policyReceiptId: permissionResolution.policyReceiptId }
+				: {}),
 		},
 	};
 }

@@ -155,6 +155,10 @@ export async function executeCueRunAction(
 		notify,
 		autoRun,
 		turnSettings,
+		permissionMode,
+		webhookBodyMaxChars,
+		susfactorEnabled,
+		susfactorMaxChars,
 		signal,
 	}: OnCueRunParams
 ): Promise<CueRunResult> {
@@ -446,6 +450,8 @@ export async function executeCueRunAction(
 			event: event.type,
 			enabled: true,
 			prompt,
+			...(permissionMode ? { permission_mode: permissionMode } : {}),
+			...(webhookBodyMaxChars !== undefined ? { webhook_body_max_chars: webhookBodyMaxChars } : {}),
 		},
 		event,
 		promptPath: prompt,
@@ -472,6 +478,9 @@ export async function executeCueRunAction(
 		onRunTranscript: deps.getOnRunTranscript?.(storedSession.id),
 		appendSystemPrompt,
 		isServerMode: deps.isServerMode,
+		permissionMode,
+		susfactorEnabled,
+		susfactorMaxChars,
 		signal,
 	});
 

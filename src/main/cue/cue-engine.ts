@@ -118,6 +118,7 @@ import {
 	type CueEngineRunnerMode,
 } from './cue-engine-lock';
 import type { CueTurnSettings } from '../../shared/cue/turn-settings';
+import type { CuePermissionMode } from '../../shared/cue/policy-contracts';
 
 const MAX_CHAIN_DEPTH = 10;
 
@@ -142,6 +143,10 @@ export interface CueEngineDeps {
 		/** The subscription's `tier` / `model` / `effort`; the host resolves it
 		 *  against the target agent (see `resolveCueTurnSettings`). */
 		turnSettings?: CueTurnSettings;
+		permissionMode?: CuePermissionMode;
+		webhookBodyMaxChars?: number;
+		susfactorEnabled?: boolean;
+		susfactorMaxChars?: number;
 	}) => Promise<CueRunResult>;
 	onStopCueRun?: (runId: string) => boolean;
 	onLog: (level: MainLogLevel, message: string, data?: unknown) => void;
@@ -406,6 +411,10 @@ export class CueEngine {
 		this.runManager = createCueRunManager({
 			getSessions: deps.getSessions,
 			getSessionSettings: (sessionId) => this.registry.get(sessionId)?.config.settings,
+			getSubscription: (sessionId, subscriptionName) =>
+				this.registry
+					.get(sessionId)
+					?.config.subscriptions.find((sub) => sub.name === subscriptionName),
 			canDrainSession: (sessionId) =>
 				this.enabled &&
 				this.registry.has(sessionId) &&

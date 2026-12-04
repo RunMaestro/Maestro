@@ -26,6 +26,7 @@ import {
 	type CueBoundaryPreset,
 	type CueBoundaryPresetConfig,
 	type CueConcreteBoundaryPreset,
+	type CuePermissionMode,
 	type CuePolicyActionOutcome,
 	type CuePolicyAuditEvent,
 	type CuePolicyAuditEventKind,
@@ -63,7 +64,13 @@ import {
 	type ResolvedCueEnterpriseCeiling,
 } from '../../enterprise/cue-policy';
 import { foldPathCase, isPathWithin } from '../../utils/real-path-containment';
-import { getCueDbHandle } from '../cue-db';
+import {
+	allowSusFactorBlock as allowDbSusFactorBlock,
+	dismissSusFactorBlock as dismissDbSusFactorBlock,
+	getCueDbHandle,
+	getSusFactorBlock as getDbSusFactorBlock,
+	type CueSusFactorBlock,
+} from '../cue-db';
 import { CUE_POLICY_AUDIT_KEY_PREFIX, CuePolicyError } from './cue-policy-receipt-ledger';
 import type { CuePolicyReceiptBackend } from './cue-policy-receipt-store';
 import { CueWaiverStore, type CueWaiverListFilter } from './cue-waiver-store';
@@ -83,12 +90,12 @@ const UNMANAGED_ENTERPRISE_STATE: ResolvedCueEnterpriseCeiling = Object.freeze({
 });
 
 /** Subscription shape accepted by CP1 evaluation and canonical hashing. */
-export type CueSubscriptionPolicyInput = Partial<CueSubscription> & {
+export type CueSubscriptionPolicyInput = Omit<Partial<CueSubscription>, 'fan_out_prompt_files'> & {
 	name: string;
 	event: string;
 	prompt_file?: string;
 	output_prompt_file?: string;
-	fan_out_prompt_files?: Record<string, string>;
+	fan_out_prompt_files?: Record<string, string> | string[];
 	promptSpec?: { inline?: string; file?: string };
 	outputPromptSpec?: { inline?: string; file?: string };
 };
@@ -207,6 +214,33 @@ export interface CuePresetStore {
 	setPreset(preset: CueBoundaryPreset): void;
 }
 
+export interface CueSusFactorAllowBlockRequest {
+	subscriptionId: string;
+	contentHash: string;
+	actorSurface: CueActorSurface;
+	actorId?: string;
+	reason?: string;
+	dispatch?: boolean;
+	/** Optional live event re-dispatcher invoked when `dispatch: true`. */
+	dispatchBlockedEvent?: (block: CueSusFactorBlock) => Promise<boolean> | boolean;
+}
+
+export interface CueSusFactorDismissBlockRequest {
+	subscriptionId: string;
+	contentHash: string;
+	actorSurface: CueActorSurface;
+	actorId?: string;
+	reason?: string;
+}
+
+export interface CueSusFactorBlockActionResult {
+	ok: boolean;
+	block?: CueSusFactorBlock;
+	policyReceiptId?: string;
+	waiverId?: string;
+	dispatched?: boolean;
+}
+
 export interface CuePolicyServiceOptions {
 	receipts: CuePolicyReceiptBackend;
 	waiverStore?: CueWaiverStore;
@@ -217,6 +251,8 @@ export interface CuePolicyServiceOptions {
 	headless?: boolean;
 	platform?: NodeJS.Platform;
 	now?: () => number;
+	/** Optional live event re-dispatcher for `allowSusFactorBlock({ dispatch: true })`. */
+	dispatchBlockedEvent?: (block: CueSusFactorBlock) => Promise<boolean> | boolean;
 }
 
 // ============================================================================
@@ -332,8 +368,12 @@ export function computeSubscriptionHash(
 	}
 
 	if (sub.fan_out_prompt_files && typeof sub.fan_out_prompt_files === 'object') {
-		for (const target of Object.keys(sub.fan_out_prompt_files).sort()) {
-			const fileRef = sub.fan_out_prompt_files[target];
+		const entries: Array<[string, string | undefined]> = Array.isArray(sub.fan_out_prompt_files)
+			? sub.fan_out_prompt_files.map((fileRef, idx) => [String(idx), fileRef])
+			: Object.keys(sub.fan_out_prompt_files)
+					.sort()
+					.map((target) => [target, (sub.fan_out_prompt_files as Record<string, string>)[target]]);
+		for (const [target, fileRef] of entries) {
 			if (typeof fileRef === 'string' && fileRef.trim().length > 0) {
 				promptFileHashes[`fan_out_prompt_file:${target}:${fileRef}`] = resolvePromptFileForHash(
 					fileRef,
@@ -824,6 +864,7 @@ export class CuePolicyService {
 	private readonly headless: boolean;
 	private readonly platform: NodeJS.Platform;
 	private readonly now: () => number;
+	private readonly dispatchBlockedEvent?: (block: CueSusFactorBlock) => Promise<boolean> | boolean;
 	private readonly reportedDrifts = new Set<string>();
 
 	constructor(options: CuePolicyServiceOptions) {
@@ -847,6 +888,7 @@ export class CuePolicyService {
 		this.headless = options.headless === true;
 		this.platform = options.platform ?? process.platform;
 		this.now = options.now ?? (() => Date.now());
+		this.dispatchBlockedEvent = options.dispatchBlockedEvent;
 	}
 
 	/**
@@ -3123,6 +3165,179 @@ export class CuePolicyService {
 	/** Alias for `listAudit` matching IPC `cuePolicy:queryAudit`. */
 	queryAudit(options?: CueAuditQueryOptions): Promise<CueAuditQueryResult> {
 		return this.listAudit(options);
+	}
+
+	/**
+	 * Resolve the effective SusFactor fail mode (`'closed' | 'escalate' | 'open'`)
+	 * for the active preset, optional per-config `settings.susfactor_fail_mode`,
+	 * and any active enterprise ceiling.
+	 */
+	resolveSusFactorFailMode(requested?: CueSusFactorFailMode): {
+		failMode: CueSusFactorFailMode;
+		required: boolean;
+	} {
+		const presetState = this.getPreset();
+		const enterprise = this.getEnterpriseCeiling();
+		const defaultMode = this.headless
+			? presetState.config.susfactor_fail_mode_headless
+			: presetState.config.susfactor_fail_mode_desktop;
+		const failMode = effectiveSusFactorFailMode(requested ?? defaultMode, enterprise.ceiling);
+		return {
+			failMode,
+			required: enterprise.ceiling?.requireSusFactorFailClosed === true,
+		};
+	}
+
+	/**
+	 * Resolve the effective external-trigger permission mode default and managed
+	 * ceiling for `cue-spawn-builder.ts`.
+	 */
+	resolveExternalPermissionDefaults(): {
+		defaultMode: CuePermissionMode;
+		maxExternalMode: CuePermissionMode;
+		preset: CueBoundaryPreset;
+	} {
+		const presetState = this.getPreset();
+		const enterprise = this.getEnterpriseCeiling();
+		const presetDefault = presetState.config.external_trigger_permission_mode;
+		const clampedDefault = clampPermissionModeToCeiling(presetDefault, enterprise.ceiling);
+		const maxExternalMode = enterprise.ceiling?.maxExternalPermissionMode ?? 'full';
+		return {
+			defaultMode: clampedDefault.effectiveMode,
+			maxExternalMode,
+			preset: presetState.preset,
+		};
+	}
+
+	/**
+	 * Approve a quarantined SusFactor block scoped to `(subscriptionId, contentHash)`.
+	 *
+	 * Backed by a `'once'` `cue.risk.susfactor-bypass` waiver receipt in
+	 * `policy-receipts.sqlite` + a `'susfactor_allowed'` audit entry, stamped onto
+	 * `cue_susfactor_blocks.policy_receipt_id`. Optionally re-dispatches the stored
+	 * event when `dispatch: true` and a live dispatcher is configured.
+	 */
+	async allowSusFactorBlock(
+		request: CueSusFactorAllowBlockRequest
+	): Promise<CueSusFactorBlockActionResult> {
+		if (request.actorSurface === 'web-desktop') {
+			throw new CuePolicyError(
+				'CUE_REMOTE_ACTOR_FORBIDDEN',
+				'Allowing a quarantined SusFactor block is restricted to Desktop and local maestro-cli.'
+			);
+		}
+
+		const existing = getDbSusFactorBlock(request.subscriptionId, request.contentHash);
+		if (!existing) {
+			return { ok: false };
+		}
+
+		const waiver = await this.grantWaiver({
+			policyId: 'cue.risk.susfactor-bypass',
+			scope: 'once',
+			actorSurface: request.actorSurface,
+			actorId: request.actorId,
+			sessionId: existing.sessionId,
+			subscriptionName: existing.subscriptionName,
+			contentHash: existing.contentHash,
+			reason: request.reason,
+			chokePoint: 'trigger-admit',
+		});
+
+		const updated = allowDbSusFactorBlock(request.subscriptionId, request.contentHash, {
+			policyReceiptId: waiver.receiptId,
+			allowedBy: request.actorId ?? request.actorSurface,
+			allowedReason: waiver.reason,
+		});
+		if (!updated) {
+			return {
+				ok: false,
+				policyReceiptId: waiver.receiptId,
+				waiverId: waiver.waiverId,
+			};
+		}
+
+		const enterprise = this.getEnterpriseCeiling();
+		let dispatched = false;
+		const dispatcher = request.dispatchBlockedEvent ?? this.dispatchBlockedEvent;
+		if (request.dispatch && dispatcher) {
+			dispatched = Boolean(await dispatcher(updated));
+		}
+
+		await this.receipts.appendAudit({
+			kind: 'susfactor_allowed',
+			policyId: 'cue.risk.susfactor-bypass',
+			tier: 2,
+			chokePoint: 'trigger-admit',
+			actorSurface: request.actorSurface,
+			waiverId: waiver.waiverId,
+			sessionId: updated.sessionId,
+			subscriptionName: updated.subscriptionName,
+			managedPolicyRevision: enterprise.policyRevision,
+			details: {
+				subscriptionId: updated.subscriptionId,
+				contentHash: updated.contentHash,
+				dispatched,
+				reason: waiver.reason,
+			},
+		});
+
+		return {
+			ok: true,
+			block: updated,
+			policyReceiptId: waiver.receiptId,
+			waiverId: waiver.waiverId,
+			dispatched,
+		};
+	}
+
+	/**
+	 * Permanently dismiss a quarantined SusFactor block scoped to
+	 * `(subscriptionId, contentHash)` without dispatching it, recording a
+	 * `'susfactor_dismissed'` audit receipt.
+	 */
+	async dismissSusFactorBlock(
+		request: CueSusFactorDismissBlockRequest
+	): Promise<CueSusFactorBlockActionResult> {
+		if (request.actorSurface === 'web-desktop') {
+			throw new CuePolicyError(
+				'CUE_REMOTE_ACTOR_FORBIDDEN',
+				'Dismissing a quarantined SusFactor block is restricted to Desktop and local maestro-cli.'
+			);
+		}
+
+		const existing = getDbSusFactorBlock(request.subscriptionId, request.contentHash);
+		if (!existing) {
+			return { ok: false };
+		}
+
+		const enterprise = this.getEnterpriseCeiling();
+		const audit = await this.receipts.appendAudit({
+			kind: 'susfactor_dismissed',
+			policyId: 'cue.risk.susfactor-bypass',
+			tier: 2,
+			chokePoint: 'trigger-admit',
+			actorSurface: request.actorSurface,
+			sessionId: existing.sessionId,
+			subscriptionName: existing.subscriptionName,
+			managedPolicyRevision: enterprise.policyRevision,
+			details: {
+				subscriptionId: existing.subscriptionId,
+				contentHash: existing.contentHash,
+				reason: request.reason?.trim() || `Dismissed via ${request.actorSurface}`,
+			},
+		});
+
+		const updated = dismissDbSusFactorBlock(request.subscriptionId, request.contentHash, {
+			policyReceiptId: audit.receiptId,
+			dismissedBy: request.actorId ?? request.actorSurface,
+		});
+
+		return {
+			ok: Boolean(updated),
+			...(updated ? { block: updated } : {}),
+			policyReceiptId: audit.receiptId,
+		};
 	}
 }
 

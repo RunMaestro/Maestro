@@ -27,12 +27,16 @@ import { createCueSessionRegistry } from '../../../../main/cue/cue-session-regis
 // test controls. Without this the guard would read ODIN_API_TOKEN from the
 // developer's environment and could make a real network call.
 let susFactorAllows = true;
-vi.mock('../../../../main/cue/cue-susfactor', () => ({
-	guardGitHubEvent: vi.fn(async () => susFactorAllows),
-	extractGitHubScorableText: () => 'third-party text',
-	// Scoring "would run", so every event goes through the async guard above.
-	wouldScoreText: () => true,
-}));
+vi.mock('../../../../main/cue/cue-susfactor', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('../../../../main/cue/cue-susfactor')>();
+	return {
+		...actual,
+		guardGitHubEvent: vi.fn(async () => susFactorAllows),
+		extractGitHubScorableText: () => 'third-party text',
+		// Scoring "would run", so every event goes through the async guard above.
+		wouldScoreText: () => true,
+	};
+});
 import type { CueEvent, CueEventType, CueSubscription } from '../../../../main/cue/cue-types';
 import type { SessionInfo } from '../../../../shared/types';
 

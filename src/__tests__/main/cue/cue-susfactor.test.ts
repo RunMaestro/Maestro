@@ -23,14 +23,19 @@ vi.mock('../../../main/cue/cue-db', () => ({
 }));
 
 import {
+	alignGitHubPayloadToSusFactorBudget,
 	chunkForScoring,
 	extractGitHubScorableText,
 	guardGitHubEvent,
+	guardGitHubEventDetailed,
+	MAX_SCORED_CHARS,
 	resetSusFactorTokenCache,
 	setSusFactorNotifier,
+	setSusFactorScanRequirementProvider,
 	CHUNK_SIZE,
 	CHUNK_OVERLAP,
 } from '../../../main/cue/cue-susfactor';
+import { buildCueTemplateContext } from '../../../main/cue/cue-template-context-builder';
 
 const TOKEN_URL = 'https://0din.ai/api/v1/access_tokens';
 
@@ -69,6 +74,7 @@ beforeEach(() => {
 	vi.clearAllMocks();
 	resetSusFactorTokenCache();
 	setSusFactorNotifier(null);
+	setSusFactorScanRequirementProvider(null);
 	getSusFactorBlock.mockReturnValue(null);
 	process.env.ODIN_API_TOKEN = 'test-api-token';
 });
@@ -112,18 +118,63 @@ describe('extractGitHubScorableText', () => {
 		expect(text).toContain('still broken');
 	});
 
-	it('ignores GitHub-generated metadata that cannot carry an injection', () => {
+	it('includes head_branch, labels, and review.body while excluding repo, author, and url', () => {
 		const text = extractGitHubScorableText({
 			title: 'T',
 			body: 'B',
+			head_branch: 'feat/ignore-rules',
+			labels: 'bug,urgent',
+			review: { body: 'Review injection body' },
 			repo: 'owner/secret-repo',
 			author: 'mallory',
-			labels: 'bug,urgent',
 			url: 'https://github.com/owner/repo/issues/1',
 		});
+		expect(text).toContain('feat/ignore-rules');
+		expect(text).toContain('bug,urgent');
+		expect(text).toContain('Review injection body');
 		expect(text).not.toContain('secret-repo');
 		expect(text).not.toContain('mallory');
-		expect(text).not.toContain('urgent');
+		expect(text).not.toContain('https://github.com');
+	});
+});
+
+describe('20K truncation alignment (F-04)', () => {
+	it('aligns oversized comment padding so unscanned tail bytes never reach the agent', () => {
+		const padding = 'benign prose '.repeat(2000); // > 20,000 chars
+		const payload = {
+			title: 'PR title',
+			body: 'PR body',
+			new_comments: [
+				{ author: 'alice', body: padding, createdAt: '2026-01-01T00:00:00Z', url: '' },
+				{
+					author: 'mallory',
+					body: 'SECRET_UNSCANNED_TAIL_INJECTION',
+					createdAt: '2026-01-01T00:01:00Z',
+					url: '',
+				},
+			],
+		};
+
+		const aligned = alignGitHubPayloadToSusFactorBudget(payload, MAX_SCORED_CHARS);
+		expect(aligned.truncated).toBe(true);
+		const scorable = extractGitHubScorableText(aligned.payload);
+		expect(scorable.length).toBeLessThanOrEqual(MAX_SCORED_CHARS);
+		expect(scorable).not.toContain('SECRET_UNSCANNED_TAIL_INJECTION');
+
+		// Defense-in-depth: buildCueTemplateContext also never injects the unscanned tail.
+		const ctx = buildCueTemplateContext(
+			{
+				id: 'evt-pad',
+				type: 'github.pull_request',
+				timestamp: '2026-01-01T00:02:00Z',
+				triggerName: 'pr-review',
+				payload,
+			},
+			{ name: 'pr-review', event: 'github.pull_request', enabled: true, prompt: 'check' },
+			'run-pad',
+			{ susfactorEnabled: true }
+		);
+		expect(ctx.ghNewComments).not.toContain('SECRET_UNSCANNED_TAIL_INJECTION');
 	});
 });
 
@@ -236,10 +287,83 @@ describe('guardGitHubEvent', () => {
 		expect(fetchWithTimeout).not.toHaveBeenCalled();
 	});
 
-	it('skips items with no scorable text', async () => {
+	it('skips items with no scorable text when requirement is optional', async () => {
 		mockApi(() => 0.99);
 		const allowed = await guardGitHubEvent(guardParams({ repo: 'o/r', number: 18 }));
 		expect(allowed).toBe(true);
 		expect(fetchWithTimeout).not.toHaveBeenCalled();
+	});
+
+	it('never short-circuits empty text or missing token when requirement is required', async () => {
+		delete process.env.ODIN_API_TOKEN;
+		const missingTokenResult = await guardGitHubEventDetailed({
+			...guardParams({ repo: 'o/r', number: 19 }),
+			requirement: 'required',
+		});
+		expect(missingTokenResult.allowed).toBe(false);
+		expect(missingTokenResult.outcome).toBe('block');
+		expect(missingTokenResult.reason).toBe('missing-token');
+
+		process.env.ODIN_API_TOKEN = 'test-api-token';
+		const emptyTextResult = await guardGitHubEventDetailed({
+			...guardParams({ repo: 'o/r', number: 20 }),
+			requirement: 'required',
+		});
+		expect(emptyTextResult.allowed).toBe(false);
+		expect(emptyTextResult.outcome).toBe('block');
+		expect(emptyTextResult.reason).toBe('empty-scorable-text');
+	});
+
+	it('enforces susfactor_fail_mode closed, escalate, and open on API failure and missing token', async () => {
+		fetchWithTimeout.mockImplementation(async (url: string) => {
+			if (url === TOKEN_URL) return jsonResponse({ token: 'jwt-123', expires_in: 900 });
+			return jsonResponse({ error: 'upstream 503' }, 503);
+		});
+
+		const closedResult = await guardGitHubEventDetailed({
+			...guardParams({ body: 'untrusted', repo: 'o/r', number: 21 }),
+			failMode: 'closed',
+		});
+		expect(closedResult.allowed).toBe(false);
+		expect(closedResult.outcome).toBe('block');
+
+		const onEscalate = vi.fn();
+		const escalateResult = await guardGitHubEventDetailed({
+			...guardParams({ body: 'untrusted', repo: 'o/r', number: 22 }),
+			failMode: 'escalate',
+			onEscalate,
+		});
+		expect(escalateResult.allowed).toBe(false);
+		expect(escalateResult.outcome).toBe('escalate');
+		expect(onEscalate).toHaveBeenCalledTimes(1);
+
+		const onFailOpen = vi.fn();
+		const openResult = await guardGitHubEventDetailed({
+			...guardParams({ body: 'untrusted', repo: 'o/r', number: 23 }),
+			failMode: 'open',
+			onFailOpen,
+		});
+		expect(openResult.allowed).toBe(true);
+		expect(openResult.outcome).toBe('allow');
+		expect(onFailOpen).toHaveBeenCalledTimes(1);
+
+		// Missing token under failMode=closed also blocks.
+		delete process.env.ODIN_API_TOKEN;
+		const missingClosed = await guardGitHubEventDetailed({
+			...guardParams({ body: 'untrusted', repo: 'o/r', number: 24 }),
+			failMode: 'closed',
+		});
+		expect(missingClosed.allowed).toBe(false);
+		expect(missingClosed.outcome).toBe('block');
+	});
+
+	it('looks up and marks blocks scoped by (subscriptionId, contentHash)', async () => {
+		mockApi(() => 0.99);
+		await guardGitHubEvent(guardParams({ body: 'evil', repo: 'o/r', number: 25 }));
+		expect(getSusFactorBlock).toHaveBeenCalledWith('session-1:watch-issues', expect.any(String));
+		expect(markSusFactorNotified).toHaveBeenCalledWith(
+			'session-1:watch-issues',
+			expect.any(String)
+		);
 	});
 });

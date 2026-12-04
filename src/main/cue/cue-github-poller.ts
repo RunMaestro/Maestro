@@ -50,6 +50,7 @@ import {
 	type GitHubLabelEventSnapshot,
 	type GitHubLabelFilters,
 } from './cue-github-items';
+import { resolveSusFactorMaxChars } from './cue-susfactor';
 
 export type { GitHubComment } from './cue-github-items';
 
@@ -311,6 +312,10 @@ export interface CueGitHubPollerConfig {
 	 * Operations". Defaults to always-active when omitted.
 	 */
 	isActive?: () => boolean;
+	/** Whether SusFactor truncation alignment is active (defaults to true). */
+	susfactorEnabled?: boolean;
+	/** Max cumulative characters scored/injected when SusFactor is active (defaults to 20,000). */
+	susfactorMaxChars?: number;
 }
 
 /**
@@ -484,7 +489,7 @@ export function createCueGitHubPoller(config: CueGitHubPollerConfig): () => void
 			const parsed = JSON.parse(stdout) as { comments?: RawGitHubComment[] };
 			const rawComments = parsed.comments ?? [];
 			const sinceMs = sinceIso ? Date.parse(sinceIso) : 0;
-			const filtered = rawComments
+			const mapped = rawComments
 				.filter((c) => {
 					if (!c.createdAt) return false;
 					if (!sinceMs) return true;
@@ -498,7 +503,29 @@ export function createCueGitHubPoller(config: CueGitHubPollerConfig): () => void
 					createdAt: c.createdAt ?? '',
 					url: c.url ?? '',
 				}));
-			return filtered;
+			if (config.susfactorEnabled === false) {
+				return mapped;
+			}
+			// Bound cumulative comment bytes to the active SusFactor scan budget
+			// so unscanned tail comments cannot ride past MAX_SCORED_CHARS (F-04).
+			let remaining = resolveSusFactorMaxChars(config.susfactorMaxChars);
+			const bounded: GitHubComment[] = [];
+			for (const comment of mapped) {
+				if (comment.body.length === 0) {
+					bounded.push(comment);
+					continue;
+				}
+				if (remaining <= 0) break;
+				if (comment.body.length <= remaining) {
+					bounded.push(comment);
+					remaining -= comment.body.length;
+				} else {
+					bounded.push({ ...comment, body: comment.body.slice(0, remaining) });
+					remaining = 0;
+					break;
+				}
+			}
+			return bounded;
 		} catch (err) {
 			if (isGitHubRateLimitError(err)) throw err;
 			const message = err instanceof Error ? err.message : String(err);

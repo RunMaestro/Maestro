@@ -40,7 +40,10 @@ export async function cueSusFactorList(options: CueSusFactorListOptions): Promis
 	const filter: CueSusFactorListFilter = {};
 	if (options.session) filter.sessionId = options.session;
 	if (options.subscription) filter.subscriptionName = options.subscription;
-	if (!options.all) filter.allowed = false;
+	if (!options.all) {
+		filter.allowed = false;
+		filter.dismissed = false;
+	}
 	if (options.limit !== undefined) {
 		const n = Number(options.limit);
 		if (!Number.isInteger(n) || n <= 0) {
@@ -83,7 +86,7 @@ export async function cueSusFactorList(options: CueSusFactorListOptions): Promis
 			b.subscriptionName,
 			b.contentHash.slice(0, 16),
 			b.score.toFixed(2),
-			b.allowed ? 'allowed' : 'blocked',
+			b.allowed ? 'allowed' : b.dismissed ? 'dismissed' : 'blocked',
 			new Date(b.blockedAt).toISOString(),
 		]);
 		console.log(
@@ -127,7 +130,7 @@ export async function cueSusFactorAllow(
 			process.exit(ExitCode.GeneralError);
 		}
 		console.log(
-			`Allowed SusFactor block ${contentHash.slice(0, 16)} for ${subscriptionId}${result.policyReceiptId ? ` (receipt: ${result.policyReceiptId})` : ''}.`
+			`Allowed SusFactor block ${contentHash.slice(0, 16)} for ${subscriptionId}${result.policyReceiptId ? ` (receipt: ${result.policyReceiptId})` : ''}${result.dispatched ? ' [dispatched]' : ''}.`
 		);
 	} catch (error) {
 		reportPolicyErrorAndExit(error, options);

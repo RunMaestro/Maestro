@@ -44,6 +44,7 @@ import { buildCueTemplateContext } from './cue-template-context-builder';
 import { runMaestroCliSend } from './cue-cli-executor';
 import { buildCallerIdentityEnv } from '../../shared/agentDelegation';
 import type { CueTurnSettings } from '../../shared/cue/turn-settings';
+import type { CuePermissionMode } from '../../shared/cue/policy-contracts';
 import { CUE_DROP_COALESCE_WINDOW_MS, createCueDropCoalescer } from './cue-drop-coalescer';
 
 /** Cap on persisted error_message length - enough to carry an agent error
@@ -185,6 +186,8 @@ export function cueCliRouteSupport(request: CueCliRouteSupportRequest): CueCliRo
 export interface CueRunManagerDeps {
 	getSessions: () => { id: string; name: string }[];
 	getSessionSettings: (sessionId: string) => CueSettings | undefined;
+	/** Optional live subscription lookup so execution inherits `permission_mode`, `webhook_body_max_chars`, etc. */
+	getSubscription?: (sessionId: string, subscriptionName: string) => CueSubscription | undefined;
 	/** Live owner and loaded runtime readiness; distinct from current plugin authority. */
 	canDrainSession?: (sessionId: string) => boolean;
 	/** Queued durable rows retained on disk after live teardown; never retries synchronously. */
@@ -210,6 +213,10 @@ export interface CueRunManagerDeps {
 		signal?: AbortSignal;
 		autoRun?: CueAutoRunConfig;
 		turnSettings?: CueTurnSettings;
+		permissionMode?: CuePermissionMode;
+		webhookBodyMaxChars?: number;
+		susfactorEnabled?: boolean;
+		susfactorMaxChars?: number;
 	}) => Promise<CueRunResult>;
 	onStopCueRun?: (runId: string) => boolean;
 	onLog: (level: MainLogLevel, message: string, data?: unknown) => void;
@@ -793,6 +800,20 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 			if (!(event.type === 'plugin.event' ? await prepareAndRetainAuthority() : retainAuthority()))
 				return;
 			executorMayHaveStarted = true;
+			const liveSub = deps.getSubscription?.(sessionId, subscriptionName);
+			const liveSettings = deps.getSessionSettings(sessionId);
+			const runPolicyHints = {
+				...(liveSub?.permission_mode ? { permissionMode: liveSub.permission_mode } : {}),
+				...(liveSub?.webhook_body_max_chars !== undefined
+					? { webhookBodyMaxChars: liveSub.webhook_body_max_chars }
+					: {}),
+				...(liveSettings?.susfactor_enabled !== undefined
+					? { susfactorEnabled: liveSettings.susfactor_enabled }
+					: {}),
+				...(liveSettings?.susfactor_max_chars !== undefined
+					? { susfactorMaxChars: liveSettings.susfactor_max_chars }
+					: {}),
+			};
 			const runResult = await deps.onCueRun({
 				runId,
 				sessionId,
@@ -805,6 +826,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 				notify,
 				autoRun,
 				turnSettings,
+				...runPolicyHints,
 				signal: abortController.signal,
 			});
 			if (runResult.executionStarted === false) executorMayHaveStarted = false;
@@ -943,6 +965,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 						// Same agent, same subscription: the follow-up runs on the
 						// model the subscription chose for the main task.
 						turnSettings,
+						...runPolicyHints,
 						// The same signal: a stop during this phase cancels its launch too.
 						signal: abortController.signal,
 					});

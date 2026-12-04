@@ -25,7 +25,18 @@
  */
 
 import type { MainLogLevel } from '../../../shared/logger-types';
-import { wouldScoreText, type GuardGitHubEventParams } from '../cue-susfactor';
+import type { CueSusFactorFailMode } from '../../../shared/cue/policy-contracts';
+import {
+	alignEventPayloadForSusFactor,
+	currentSusFactorScanRequirement,
+	extractGitHubScorableText,
+	extractWebhookScorableText,
+	resolveSusFactorMaxChars,
+	wouldScoreText,
+	type GuardGitHubEventParams,
+	type SusFactorScanRequirement,
+} from '../cue-susfactor';
+import { getDesktopCuePolicyService } from '../policy/cue-policy-runtime';
 import { DEFAULT_CUE_SETTINGS, type CueEvent } from '../cue-types';
 import { captureException } from '../../utils/sentry';
 import { passesFilter } from './cue-trigger-filter';
@@ -102,24 +113,63 @@ export function createCueGuardedEmitter(ctx: CueTriggerSourceContext): CueGuarde
 
 			const settings = ctx.registry.get(ctx.session.id)?.config.settings;
 			const enabled = settings?.susfactor_enabled !== false;
-			if (!wouldScoreText(enabled, options.scorableText)) {
-				return Promise.resolve(dispatch(event, options));
+			const maxScoredChars = resolveSusFactorMaxChars(settings?.susfactor_max_chars);
+
+			const policyService = getDesktopCuePolicyService();
+			let failMode: CueSusFactorFailMode;
+			let requirement: SusFactorScanRequirement = currentSusFactorScanRequirement();
+			if (policyService) {
+				const resolved = policyService.resolveSusFactorFailMode(settings?.susfactor_fail_mode);
+				failMode = resolved.failMode;
+				if (resolved.required) requirement = 'required';
+			} else {
+				failMode =
+					requirement === 'required' ? 'closed' : (settings?.susfactor_fail_mode ?? 'open');
+			}
+
+			// Close the >20K truncation bypass (F-04): when SusFactor is active,
+			// align the event payload to `maxScoredChars` BEFORE both scoring and
+			// emitting so the agent never receives unscanned tail bytes.
+			let eventToEmit = event;
+			let scorableText = options.scorableText;
+			if (enabled || requirement === 'required') {
+				const aligned = alignEventPayloadForSusFactor(event, maxScoredChars);
+				if (aligned.truncated) {
+					eventToEmit = aligned.event;
+					if (eventToEmit.type === 'webhook.received') {
+						scorableText = extractWebhookScorableText(eventToEmit.payload);
+					} else if (
+						eventToEmit.type === 'github.pull_request' ||
+						eventToEmit.type === 'github.issue' ||
+						eventToEmit.type === 'github.label'
+					) {
+						scorableText = extractGitHubScorableText(eventToEmit.payload);
+					} else if (scorableText.length > maxScoredChars) {
+						scorableText = scorableText.slice(0, maxScoredChars);
+					}
+				}
+			}
+
+			if (!wouldScoreText(enabled, scorableText, { failMode, requirement })) {
+				return Promise.resolve(dispatch(eventToEmit, options));
 			}
 
 			const work = options
 				.guard({
-					event,
+					event: eventToEmit,
 					sessionId: ctx.session.id,
 					subscriptionId: `${ctx.session.id}:${ctx.subscription.name}`,
 					subscriptionName: ctx.subscription.name,
 					enabled,
 					threshold:
 						settings?.susfactor_threshold ?? DEFAULT_CUE_SETTINGS.susfactor_threshold ?? 0.95,
+					failMode,
+					requirement,
+					maxScoredChars,
 					onLog: (level, message) => ctx.onLog(level as MainLogLevel, message),
 				})
-				// The guard fails open by contract; a rejection is treated the same.
-				.catch(() => true)
-				.then((allowed) => (allowed ? dispatch(event, options) : finish('blocked', options)))
+				.catch(() => failMode === 'open' && requirement !== 'required')
+				.then((allowed) => (allowed ? dispatch(eventToEmit, options) : finish('blocked', options)))
 				.finally(() => {
 					pending.delete(work);
 				});
