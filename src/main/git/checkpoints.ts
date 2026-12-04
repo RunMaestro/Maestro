@@ -10,11 +10,16 @@
  * A snapshot is built in a SCRATCH INDEX, never the repo's real one:
  *
  *   1. `rev-parse --absolute-git-dir` locates a private place to put it.
- *   2. `read-tree HEAD` seeds the scratch index, then `add -A` (plus `-f` when
- *      capturing ignored files) folds in everything on disk.
- *   3. `write-tree` turns that into a tree object.
- *   4. `commit-tree` roots it at a commit, and `update-ref` anchors the commit
- *      so `git gc` can never collect it.
+ *   2. The REAL index is written to a tree (the staged-only state), and that
+ *      tree seeds the scratch index. `add -A` (plus `-f` when capturing ignored
+ *      files) then folds in everything on disk. Seeding from the index rather
+ *      than HEAD keeps a file the user force-added past `.gitignore` tracked,
+ *      so the snapshot holds it even without `includeIgnored`.
+ *   3. `write-tree` turns the scratch index into a tree object.
+ *   4. `commit-tree` roots it at a commit whose second parent is a commit of
+ *      the staged-only tree (the shape `git stash` uses), and `update-ref`
+ *      anchors it. Both trees are then reachable from the ref, so `git gc` can
+ *      collect neither.
  *
  * The scratch index matters more than it looks. The whole point of a checkpoint
  * is to be taken WHILE an agent is working, and `git add -A` against the real
@@ -23,7 +28,9 @@
  *
  * ## Restoring
  *
- *   1. Take a safety checkpoint first, so the restore is itself undoable.
+ *   0. Check that both trees still exist, before anything is touched.
+ *   1. Take a safety checkpoint first, so the restore is itself undoable. It
+ *      also force-captures any ignored file the restore would overwrite.
  *   2. `read-tree --reset -u <treeSha>` rewrites the index AND the working tree
  *      to the snapshot. This is `reset --hard` minus the part that moves the
  *      branch - a checkpoint restores a TREE, it does not rewrite history.
@@ -36,11 +43,20 @@
  * Step 3 is the one that can destroy data, which is why step 1 is not optional
  * in practice and why `-x` is only ever passed for a checkpoint that actually
  * captured ignored files. Passing `-x` against a checkpoint that did not would
- * delete the `.env` and `node_modules` the snapshot never contained.
+ * delete the `.env` and `node_modules` the snapshot never contained. For the
+ * same reason, every path ignored BEFORE the restore is passed to `clean` as an
+ * `-e` exclude: step 2 can bring back an older `.gitignore` that no longer
+ * ignores a file, and `clean -fd` would then delete it.
+ *
+ * Creating and restoring hold a per-tree lock (host plus worktree root), so two
+ * windows, two CLI calls, or an Auto Run boundary can never interleave their
+ * index resets and cleans on the same tree.
  */
 
 import * as fsp from 'fs/promises';
 import { execGit, execShellRemote } from '../utils/remote-git';
+import { createKeyedWriteQueue } from '../utils/atomic-json-store';
+import { normalizeWorktreePath } from '../../shared/worktreePaths';
 import { shellEscape } from '../utils/shell-escape';
 import { logger } from '../utils/logger';
 import type { SshRemoteConfig } from '../../shared/types';
@@ -182,6 +198,32 @@ function atWorktreeRoot(target: CheckpointTarget, root: string): CheckpointTarge
 }
 
 /**
+ * Checkpoints are Maestro's bookkeeping, not the user's authorship, and a repo
+ * with no configured identity would otherwise fail `commit-tree` outright -
+ * which would make checkpoints unavailable exactly on the throwaway clones
+ * where they are most useful.
+ */
+const CHECKPOINT_IDENTITY_ENV = {
+	GIT_AUTHOR_NAME: 'Maestro',
+	GIT_AUTHOR_EMAIL: 'checkpoints@runmaestro.ai',
+	GIT_COMMITTER_NAME: 'Maestro',
+	GIT_COMMITTER_EMAIL: 'checkpoints@runmaestro.ai',
+};
+
+/**
+ * One lock per working tree. Every caller (IPC, the CLI's WebSocket handlers,
+ * Auto Run) runs in this process, so an in-process queue covers them all; git's
+ * own `index.lock` only guards one command, never the multi-command sequence a
+ * restore is.
+ */
+const treeLocks = createKeyedWriteQueue();
+
+function treeLockKey(target: CheckpointTarget, worktreeRoot: string): string {
+	const host = target.sshRemote ? `ssh:${target.sshRemote.id}` : 'local';
+	return `${host}\0${normalizeWorktreePath(worktreeRoot, Boolean(target.sshRemote))}`;
+}
+
+/**
  * Write a tree from the CURRENT (real) index without disturbing it.
  *
  * `write-tree` is a pure read of the index, so this is safe to run beside a
@@ -206,15 +248,32 @@ export async function createCheckpoint(
 	target: CheckpointTarget,
 	options: CreateCheckpointOptions = {}
 ): Promise<CheckpointResult> {
-	const includeIgnored = options.includeIgnored === true;
-	const origin = options.origin ?? 'manual';
-	const createdAt = Date.now();
-
 	const worktreePath = await readWorktreeRoot(target);
 	if (!worktreePath) {
 		return { success: false, error: 'Not a git repository' };
 	}
-	const root = atWorktreeRoot(target, worktreePath);
+	return treeLocks.enqueue(treeLockKey(target, worktreePath), () =>
+		createCheckpointAtRoot(atWorktreeRoot(target, worktreePath), worktreePath, options, [])
+	);
+}
+
+/**
+ * The body of `createCheckpoint`, for a caller that already holds the tree's
+ * lock and has re-anchored at its root (a restore taking its safety snapshot).
+ *
+ * `forceInclude` names ignored paths to capture even when `includeIgnored` is
+ * off: the ones a restore is about to overwrite, which would otherwise be lost
+ * with nothing to undo it from.
+ */
+async function createCheckpointAtRoot(
+	root: CheckpointTarget,
+	worktreePath: string,
+	options: CreateCheckpointOptions,
+	forceInclude: string[]
+): Promise<CheckpointResult> {
+	const includeIgnored = options.includeIgnored === true;
+	const origin = options.origin ?? 'manual';
+	const createdAt = Date.now();
 
 	const scratchIndex = await resolveScratchIndexPath(root);
 	if (!scratchIndex) {
@@ -241,14 +300,34 @@ export async function createCheckpoint(
 			};
 		}
 
-		// Seed the scratch index from HEAD so tracked-but-unmodified files carry
-		// their existing blobs. An unborn HEAD has nothing to seed from, which is
-		// fine - `add -A` below still picks up every file on disk.
-		if (headSha) {
-			const seed = await run(root, ['read-tree', headSha], env);
-			if (seed.exitCode !== 0) {
-				return { success: false, error: failureText(seed, 'git read-tree failed') };
-			}
+		// Keep the staged-only tree reachable. A tree named only in the commit
+		// message is invisible to `git gc`, which would collect it (and any
+		// staged-only blob) once the real index moves on, leaving a checkpoint
+		// that fails its last restore step. Wrapping it in a commit and making
+		// that the checkpoint's second parent is how `git stash` keeps its index.
+		const indexCommit = await run(
+			root,
+			[
+				'commit-tree',
+				indexTreeSha,
+				...(headSha ? ['-p', headSha] : []),
+				'-m',
+				'Maestro checkpoint: staging area',
+			],
+			CHECKPOINT_IDENTITY_ENV
+		);
+		const indexCommitSha = indexCommit.stdout.trim();
+		if (indexCommit.exitCode !== 0 || !indexCommitSha) {
+			return { success: false, error: failureText(indexCommit, 'git commit-tree (index) failed') };
+		}
+
+		// Seed the scratch index from the REAL index, not HEAD. Tracked-but-
+		// unmodified files carry their existing blobs either way, but a file
+		// force-added past `.gitignore` is tracked only in the index: seeded from
+		// HEAD, `add -A` would skip it as ignored and the restore would delete it.
+		const seed = await run(root, ['read-tree', indexTreeSha], env);
+		if (seed.exitCode !== 0) {
+			return { success: false, error: failureText(seed, 'git read-tree failed') };
 		}
 
 		// `--` then `.` scopes the add explicitly, so a path that happens to look
@@ -259,6 +338,16 @@ export async function createCheckpoint(
 		const add = await run(root, addArgs, env);
 		if (add.exitCode !== 0) {
 			return { success: false, error: failureText(add, 'git add failed') };
+		}
+		if (forceInclude.length > 0) {
+			const forced = await run(
+				root,
+				['add', '-f', '--', ...forceInclude.map(literalPathspec)],
+				env
+			);
+			if (forced.exitCode !== 0) {
+				return { success: false, error: failureText(forced, 'git add -f failed') };
+			}
 		}
 
 		const writeTree = await run(root, ['write-tree'], env);
@@ -286,23 +375,21 @@ export async function createCheckpoint(
 
 		// Parented on HEAD so the checkpoint reads as "the tree as of this point
 		// in history" in `git log --graph` and so its objects share history's
-		// deltas. An unborn HEAD simply yields a root commit.
+		// deltas. An unborn HEAD leaves the staging-area commit as the only parent.
 		//
 		// `-m` rather than stdin: `commit-tree` reads the message from stdin when
 		// no `-m` is given, and the SSH path has no stdin to write to, so a stdin
 		// message would hang the remote command instead of failing.
-		const commitArgs = ['commit-tree', treeSha, ...(headSha ? ['-p', headSha] : []), '-m', message];
-		const commit = await run(root, commitArgs, {
-			...env,
-			// Checkpoints are Maestro's bookkeeping, not the user's authorship, and
-			// a repo with no configured identity would otherwise fail `commit-tree`
-			// outright - which would make checkpoints unavailable exactly on the
-			// throwaway clones where they are most useful.
-			GIT_AUTHOR_NAME: 'Maestro',
-			GIT_AUTHOR_EMAIL: 'checkpoints@runmaestro.ai',
-			GIT_COMMITTER_NAME: 'Maestro',
-			GIT_COMMITTER_EMAIL: 'checkpoints@runmaestro.ai',
-		});
+		const commitArgs = [
+			'commit-tree',
+			treeSha,
+			...(headSha ? ['-p', headSha] : []),
+			'-p',
+			indexCommitSha,
+			'-m',
+			message,
+		];
+		const commit = await run(root, commitArgs, { ...env, ...CHECKPOINT_IDENTITY_ENV });
 		if (commit.exitCode !== 0) {
 			return { success: false, error: failureText(commit, 'git commit-tree failed') };
 		}
@@ -445,21 +532,73 @@ export async function restoreCheckpoint(
 		return { success: false, error: `Invalid checkpoint id: ${id}` };
 	}
 
-	const checkpoint = await getCheckpoint(target, id);
+	// `git clean` below is cwd-relative, so the whole restore runs from the
+	// worktree root. Restoring from a subdirectory would leave every file added
+	// outside it in place - a partial restore reported as a complete one.
+	const worktreeRoot = await readWorktreeRoot(target);
+	if (!worktreeRoot) {
+		return { success: false, error: 'Not a git repository' };
+	}
+	return treeLocks.enqueue(treeLockKey(target, worktreeRoot), () =>
+		restoreAtRoot(atWorktreeRoot(target, worktreeRoot), worktreeRoot, id)
+	);
+}
+
+/** The body of `restoreCheckpoint`, run under the tree's lock from its root. */
+async function restoreAtRoot(
+	root: CheckpointTarget,
+	worktreeRoot: string,
+	id: string
+): Promise<RestoreCheckpointResult> {
+	const checkpoint = await getCheckpoint(root, id);
 	if (!checkpoint) {
 		return { success: false, error: `Checkpoint not found: ${id}` };
 	}
 
+	// Both trees have to exist BEFORE anything is overwritten. A checkpoint
+	// taken by an older build anchored only its full tree, and a missing
+	// staging tree found at the last step would leave the tree replaced and
+	// cleaned with no way to finish.
+	for (const tree of [checkpoint.treeSha, checkpoint.indexTreeSha]) {
+		const present = await run(root, ['cat-file', '-e', `${tree}^{tree}`]);
+		if (present.exitCode !== 0) {
+			return {
+				success: false,
+				error: `Checkpoint ${id} is incomplete: git no longer has tree ${tree}. Nothing was changed.`,
+			};
+		}
+	}
+
+	// What is ignored NOW. Step 2 can bring back an older `.gitignore`, and a
+	// file it no longer ignores would look like an ordinary new file to
+	// `clean -fd`, which would delete it. A checkpoint that captured ignored
+	// files runs `clean -x` and its safety snapshot holds them, so it needs none.
+	const ignoredNow = checkpoint.includesIgnored ? [] : await listIgnoredPaths(root);
+	if (ignoredNow === null) {
+		return { success: false, error: 'Could not list ignored files; nothing was changed.' };
+	}
+	const overwritten = await ignoredPathsInTree(root, checkpoint.treeSha, ignoredNow);
+	if (overwritten === null) {
+		return { success: false, error: 'Could not read the checkpoint tree; nothing was changed.' };
+	}
+
 	// Taken BEFORE anything is overwritten. If this fails the restore does not
 	// proceed: an irreversible restore is not the feature that was asked for.
-	const safety = await createCheckpoint(target, {
-		label: `Before restoring "${checkpoint.label}"`,
-		// Match the checkpoint being restored. Restoring an ignored-inclusive
-		// checkpoint runs `clean -fdx` below, so the safety snapshot has to hold
-		// the ignored files that step is about to delete.
-		includeIgnored: checkpoint.includesIgnored,
-		origin: 'pre-restore',
-	});
+	const safety = await createCheckpointAtRoot(
+		root,
+		worktreeRoot,
+		{
+			label: `Before restoring "${checkpoint.label}"`,
+			// Match the checkpoint being restored. Restoring an ignored-inclusive
+			// checkpoint runs `clean -fdx` below, so the safety snapshot has to hold
+			// the ignored files that step is about to delete.
+			includeIgnored: checkpoint.includesIgnored,
+			origin: 'pre-restore',
+		},
+		// An ignored file the checkpoint tree also holds is overwritten by step 2,
+		// and nothing else would keep its current contents.
+		overwritten
+	);
 	if (!safety.success || !safety.checkpoint) {
 		return {
 			success: false,
@@ -467,15 +606,6 @@ export async function restoreCheckpoint(
 		};
 	}
 	const safetyCheckpoint: GitCheckpoint = safety.checkpoint;
-
-	// `git clean` below is cwd-relative, so the whole restore runs from the
-	// worktree root. Restoring from a subdirectory would leave every file added
-	// outside it in place - a partial restore reported as a complete one.
-	const worktreeRoot = await readWorktreeRoot(target);
-	if (!worktreeRoot) {
-		return { success: false, safetyCheckpoint, error: 'Not a git repository' };
-	}
-	const root = atWorktreeRoot(target, worktreeRoot);
 
 	// Index + working tree to the snapshot. `--reset` discards conflicting
 	// entries instead of refusing, which is what makes this work on a dirty tree
@@ -491,9 +621,13 @@ export async function restoreCheckpoint(
 
 	// Remove files created since the checkpoint. `-x` ONLY when the checkpoint
 	// captured ignored files - otherwise this would delete the .env and build
-	// output the snapshot never contained and cannot put back.
-	const ignoredFlag = checkpoint.includesIgnored ? ['-x'] : [];
-	const clean = await run(root, ['clean', '-fd', ...ignoredFlag]);
+	// output the snapshot never contained and cannot put back. The `-e` excludes
+	// keep what was ignored before the restore, whatever `.gitignore` says now.
+	const cleanFlags = [
+		...(checkpoint.includesIgnored ? ['-x'] : []),
+		...ignoredNow.flatMap((entry) => ['-e', literalIgnorePattern(entry)]),
+	];
+	const clean = await run(root, ['clean', '-fd', ...cleanFlags]);
 	if (clean.exitCode !== 0) {
 		return { success: false, safetyCheckpoint, error: failureText(clean, 'git clean failed') };
 	}
@@ -505,7 +639,7 @@ export async function restoreCheckpoint(
 	// restore them from. List what a double-force clean WOULD remove (after the
 	// clean above, that is exactly the nested repositories) and report them, so
 	// the result never claims an exact match it did not achieve.
-	const nested = await run(root, ['clean', '-n', '-ffd', ...ignoredFlag]);
+	const nested = await run(root, ['clean', '-n', '-ffd', ...cleanFlags]);
 	const keptNestedRepositories = nested.exitCode === 0 ? parseCleanDryRun(nested.stdout) : [];
 	if (keptNestedRepositories.length > 0) {
 		logger.warn('Restore left nested repositories in place', LOG_CONTEXT, {
@@ -528,7 +662,7 @@ export async function restoreCheckpoint(
 
 	logger.info(`Restored checkpoint ${id}`, LOG_CONTEXT, {
 		worktreePath: checkpoint.worktreePath,
-		safetyCheckpointId: safetyCheckpoint?.id,
+		safetyCheckpointId: safetyCheckpoint.id,
 	});
 
 	return {
@@ -536,6 +670,66 @@ export async function restoreCheckpoint(
 		safetyCheckpoint,
 		...(keptNestedRepositories.length > 0 ? { keptNestedRepositories } : {}),
 	};
+}
+
+/**
+ * Untracked paths git ignores right now, relative to the root. `--directory`
+ * collapses a wholly ignored directory to one `dir/` entry, so `node_modules`
+ * is one line, not a hundred thousand. Null when git could not answer.
+ */
+async function listIgnoredPaths(root: CheckpointTarget): Promise<string[] | null> {
+	const result = await run(root, [
+		'ls-files',
+		'-z',
+		'--others',
+		'--ignored',
+		'--exclude-standard',
+		'--directory',
+	]);
+	if (result.exitCode !== 0) return null;
+	return result.stdout.split('\0').filter((entry) => entry.length > 0);
+}
+
+/**
+ * The ignored entries a tree would overwrite: a file the tree also holds, or a
+ * directory with a path of the tree inside it (or the reverse: a file where
+ * the tree has a directory). Null when the tree could not be listed.
+ */
+async function ignoredPathsInTree(
+	root: CheckpointTarget,
+	treeSha: string,
+	ignored: string[]
+): Promise<string[] | null> {
+	if (ignored.length === 0) return [];
+	const listing = await run(root, ['ls-tree', '-r', '-z', '--name-only', treeSha]);
+	if (listing.exitCode !== 0) return null;
+	const treePaths = listing.stdout.split('\0').filter((entry) => entry.length > 0);
+	const treeSet = new Set(treePaths);
+	return ignored.filter((entry) => {
+		const bare = entry.replace(/\/$/, '');
+		if (treeSet.has(bare)) return true;
+		const prefix = `${bare}/`;
+		return treePaths.some((treePath) => treePath.startsWith(prefix));
+	});
+}
+
+/**
+ * A path as a gitignore pattern that matches exactly that path: anchored at
+ * the root, with every wildcard and escape character escaped, and trailing
+ * spaces kept. A `dir/` entry stays a directory-only pattern.
+ */
+export function literalIgnorePattern(entry: string): string {
+	const isDir = entry.endsWith('/');
+	const body = isDir ? entry.slice(0, -1) : entry;
+	const escaped = body
+		.replace(/[\\*?[\]!#]/g, '\\$&')
+		.replace(/ +$/, (spaces) => spaces.replace(/ /g, '\\ '));
+	return `/${escaped}${isDir ? '/' : ''}`;
+}
+
+/** A path as a pathspec that git reads literally (no globbing), slash dropped. */
+function literalPathspec(entry: string): string {
+	return `:(literal)${entry.replace(/\/$/, '')}`;
 }
 
 /** Paths from `git clean -n` output (`Would remove <path>`), trailing slash dropped. */

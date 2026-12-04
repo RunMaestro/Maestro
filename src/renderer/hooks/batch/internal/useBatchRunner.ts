@@ -11,6 +11,7 @@ import type {
 } from '../../../types';
 import { gitService } from '../../../services/git';
 import { maybeCheckpointAfterTask } from './autoRunCheckpoint';
+import { resolveGitRemoteCwd } from '../../git/useGitAgentActions';
 import { logger } from '../../../utils/logger';
 import { notifyToast } from '../../../stores/notificationStore';
 import { useBatchStore, isMirroredBatchRun } from '../../../stores/batchStore';
@@ -1187,6 +1188,10 @@ export function useBatchRunner({
 								await maybeCheckpointAfterTask({
 									cwd: effectiveCwd,
 									sshRemoteId,
+									// The agent's own remote path only applies to its own
+									// checkout; a worktree's cwd is already the remote path.
+									remoteCwd:
+										effectiveCwd === session.cwd ? resolveGitRemoteCwd(session) : undefined,
 									sessionName: session.name,
 									documentName: docEntry.filename,
 									taskNumber: totalCompletedTasks,

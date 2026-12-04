@@ -12,6 +12,8 @@ import { useFeedbackDraftStore } from '../../../renderer/stores/feedbackDraftSto
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { useThroughputGaugeStore } from '../../../renderer/stores/throughputGaugeStore';
 import { useNotificationStore } from '../../../renderer/stores/notificationStore';
+import { publishGitShortcutActions } from '../../../renderer/services/gitShortcutActions';
+import type { GitAgentActions } from '../../../renderer/hooks/git/useGitAgentActions';
 
 describe('openUiSurface - feedback', () => {
 	beforeEach(() => {
@@ -110,5 +112,24 @@ describe('openUiSurface - updates', () => {
 	it.each(['updates', 'rollback'])('opens Check for Updates or Rollback as %s', (name) => {
 		expect(openUiSurface(name)).toEqual({ ok: true });
 		expect(selectModalOpen('updateCheck')(useModalStore.getState())).toBe(true);
+	});
+});
+
+describe('openUiSurface - checkpoints', () => {
+	afterEach(() => publishGitShortcutActions(null));
+
+	it("opens the active agent's checkpoints through the branch-pill action", () => {
+		const viewCheckpoints = vi.fn();
+		publishGitShortcutActions({ isGitRepo: true, viewCheckpoints } as unknown as GitAgentActions);
+		expect(openUiSurface('checkpoints')).toEqual({ ok: true });
+		expect(viewCheckpoints).toHaveBeenCalledTimes(1);
+	});
+
+	it('refuses when the active agent is not a git repository', () => {
+		const viewCheckpoints = vi.fn();
+		publishGitShortcutActions({ isGitRepo: false, viewCheckpoints } as unknown as GitAgentActions);
+		const result = openUiSurface('checkpoints');
+		expect(result.ok).toBe(false);
+		expect(viewCheckpoints).not.toHaveBeenCalled();
 	});
 });

@@ -141,6 +141,36 @@ describe('createCheckpoint', () => {
 		expect(git('rev-parse', ref).trim()).toBe(result.checkpoint!.commitSha);
 	});
 
+	it('keeps the staging tree reachable from the checkpoint ref', async () => {
+		// The staged-only tree is named in the commit message, which `git gc`
+		// does not read. It has to be reachable through the ref itself.
+		write('staged-only.txt', 'staged\n');
+		git('add', 'staged-only.txt');
+		write('staged-only.txt', 'edited after staging\n');
+
+		const created = await createCheckpoint({ cwd: repo });
+		const ref = `refs/maestro/checkpoints/${created.checkpoint!.id}`;
+
+		expect(git('rev-parse', `${ref}^2^{tree}`).trim()).toBe(created.checkpoint!.indexTreeSha);
+		expect(git('show', `${ref}^2:staged-only.txt`)).toBe('staged\n');
+	});
+
+	it('captures a file force-added past .gitignore without includeIgnored', async () => {
+		// Tracked in the index, absent from HEAD, and matched by .gitignore.
+		// Seeding the snapshot from HEAD would skip it, and a restore would
+		// then delete it.
+		write('ignored.txt', 'force-added\n');
+		git('add', '-f', 'ignored.txt');
+		const created = await createCheckpoint({ cwd: repo });
+
+		write('ignored.txt', 'changed later\n');
+		const result = await restoreCheckpoint({ cwd: repo }, created.checkpoint!.id);
+
+		expect(result.success).toBe(true);
+		expect(read('ignored.txt')).toBe('force-added\n');
+		expect(status()).toEqual(['A  ignored.txt']);
+	});
+
 	it('succeeds on a clean tree', async () => {
 		// "Nothing has changed yet" is the state most worth returning to, and the
 		// Auto Run hook takes its first checkpoint from exactly here.
@@ -345,6 +375,94 @@ describe('restoreCheckpoint', () => {
 		// And it must land back as ignored, not as a tracked file the user now
 		// has to un-stage.
 		expect(status()).toEqual([]);
+	});
+
+	it('keeps a file ignored before the restore even when the old .gitignore does not ignore it', async () => {
+		// Restoring brings back the checkpoint's `.gitignore`. A file only the
+		// NEWER rules ignore would look like an ordinary new file to `clean -fd`,
+		// and the safety checkpoint (which skips ignored files) could not bring
+		// it back.
+		const created = await createCheckpoint({ cwd: repo });
+		write('.gitignore', 'ignored.txt\nlocal.txt\nlocal-dir/\n');
+		write('local.txt', 'machine-only state\n');
+		write('local-dir/cache.db', 'cache\n');
+		write('stray.txt', 'plain new file\n');
+
+		const result = await restoreCheckpoint({ cwd: repo }, created.checkpoint!.id);
+
+		expect(result.success).toBe(true);
+		expect(read('.gitignore')).toBe('ignored.txt\n');
+		expect(read('local.txt')).toBe('machine-only state\n');
+		expect(read('local-dir/cache.db')).toBe('cache\n');
+		expect(exists('stray.txt')).toBe(false);
+	});
+
+	it('saves an ignored file the restore overwrites in the safety checkpoint', async () => {
+		write('notes.txt', 'from the checkpoint\n');
+		const created = await createCheckpoint({ cwd: repo });
+		// Later the file becomes ignored and gets new contents. The restore puts
+		// the old contents back, so the new ones must be in the safety checkpoint.
+		write('.gitignore', 'ignored.txt\nnotes.txt\n');
+		write('notes.txt', 'written after the checkpoint\n');
+
+		const result = await restoreCheckpoint({ cwd: repo }, created.checkpoint!.id);
+
+		expect(result.success).toBe(true);
+		expect(read('notes.txt')).toBe('from the checkpoint\n');
+		const safetyRef = `refs/maestro/checkpoints/${result.safetyCheckpoint!.id}`;
+		expect(git('show', `${safetyRef}:notes.txt`)).toBe('written after the checkpoint\n');
+	});
+
+	it('refuses a checkpoint whose staging tree is gone, before changing anything', async () => {
+		const created = await createCheckpoint({ cwd: repo });
+		const ref = `refs/maestro/checkpoints/${created.checkpoint!.id}`;
+		// Rewrite the checkpoint commit so its message names a staging tree git
+		// does not have - what an older checkpoint looks like after `gc`.
+		const missing = 'f'.repeat(40);
+		const body = git('cat-file', 'commit', ref).replace(created.checkpoint!.indexTreeSha, missing);
+		const forged = execFileSync('git', ['hash-object', '-t', 'commit', '-w', '--stdin'], {
+			cwd: repo,
+			input: body,
+			encoding: 'utf8',
+		}).trim();
+		git('update-ref', ref, forged);
+		write('tracked.txt', 'work in progress\n');
+
+		const result = await restoreCheckpoint({ cwd: repo }, created.checkpoint!.id);
+
+		expect(result.success).toBe(false);
+		expect(result.error).toContain('incomplete');
+		expect(result.safetyCheckpoint).toBeUndefined();
+		expect(read('tracked.txt')).toBe('work in progress\n');
+	});
+
+	it('runs overlapping restores of the same tree one after the other', async () => {
+		write('tracked.txt', 'state A\n');
+		const a = await createCheckpoint({ cwd: repo }, { label: 'A' });
+		write('tracked.txt', 'state B\n');
+		write('only-in-b.txt', 'b\n');
+		const b = await createCheckpoint({ cwd: repo }, { label: 'B' });
+		write('tracked.txt', 'state C\n');
+
+		const [first, second] = await Promise.all([
+			restoreCheckpoint({ cwd: repo }, a.checkpoint!.id),
+			restoreCheckpoint({ cwd: repo }, b.checkpoint!.id),
+		]);
+
+		expect(first.success).toBe(true);
+		expect(second.success).toBe(true);
+		// Either may take the lock first. Whichever ran last must have found the
+		// other's finished tree: its safety checkpoint holds that whole state,
+		// never a half-reset index, and the tree on disk is its own target.
+		const finalState = read('tracked.txt');
+		const [last, other] = finalState === 'state B\n' ? [second, 'state A\n'] : [first, 'state B\n'];
+		expect(['state A\n', 'state B\n']).toContain(finalState);
+		expect(exists('only-in-b.txt')).toBe(finalState === 'state B\n');
+		const safetyRef = `refs/maestro/checkpoints/${last.safetyCheckpoint!.id}`;
+		expect(git('show', `${safetyRef}:tracked.txt`)).toBe(other);
+		expect(status()).toEqual(
+			finalState === 'state B\n' ? [' M tracked.txt', '?? only-in-b.txt'] : [' M tracked.txt']
+		);
 	});
 
 	it('works from a subdirectory', async () => {

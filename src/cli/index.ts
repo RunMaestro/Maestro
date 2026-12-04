@@ -2736,7 +2736,10 @@ const checkpoint = worktree
 checkpoint
 	.command('create')
 	.description("Snapshot the agent's working tree (staged, unstaged, and untracked files)")
-	.option('-a, --agent <id-or-name>', 'Target agent (defaults to the active one)')
+	.option(
+		'-a, --agent <id-or-name>',
+		'Target agent (defaults to the agent whose shell runs this, else the one whose working directory holds the current directory)'
+	)
 	.option('-m, --message <label>', 'Name for this checkpoint (defaults to a timestamp)')
 	.option(
 		'--include-ignored',
@@ -2748,7 +2751,10 @@ checkpoint
 checkpoint
 	.command('list')
 	.description("List the agent's checkpoints, newest first")
-	.option('-a, --agent <id-or-name>', 'Target agent (defaults to the active one)')
+	.option(
+		'-a, --agent <id-or-name>',
+		'Target agent (defaults to the agent whose shell runs this, else the one whose working directory holds the current directory)'
+	)
 	.option('--all-worktrees', 'Include checkpoints taken in other worktrees of the same repository')
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(worktreeCheckpointList);
@@ -2758,14 +2764,20 @@ checkpoint
 	.description(
 		'Roll the working tree back to a checkpoint. Your branch and commit history are untouched, and the pre-restore state is saved as a new checkpoint so this can be undone.'
 	)
-	.option('-a, --agent <id-or-name>', 'Target agent (defaults to the active one)')
+	.option(
+		'-a, --agent <id-or-name>',
+		'Target agent (defaults to the agent whose shell runs this, else the one whose working directory holds the current directory)'
+	)
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(worktreeCheckpointRestore);
 
 checkpoint
 	.command('delete <checkpoint-id>')
 	.description('Delete a checkpoint. Does not change the working tree.')
-	.option('-a, --agent <id-or-name>', 'Target agent (defaults to the active one)')
+	.option(
+		'-a, --agent <id-or-name>',
+		'Target agent (defaults to the agent whose shell runs this, else the one whose working directory holds the current directory)'
+	)
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(worktreeCheckpointDelete);
 

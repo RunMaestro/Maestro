@@ -2128,7 +2128,7 @@ Snapshot the agent's working tree (staged, unstaged, and untracked files)
 
 | Option                     | Description                                                                                                                                  | Default |
 | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
-| `-a, --agent <id-or-name>` | Target agent (defaults to the active one)                                                                                                    | -       |
+| `-a, --agent <id-or-name>` | Target agent (defaults to the agent whose shell runs this, else the one whose working directory holds the current directory)                 | -       |
 | `-m, --message <label>`    | Name for this checkpoint (defaults to a timestamp)                                                                                           | -       |
 | `--include-ignored`        | Also capture `.gitignore`'d files (`.env`, build output). Larger snapshot; use it when ignored files are state rather than derivable output. | -       |
 | `--json`                   | Output as JSON (for scripting)                                                                                                               | -       |
@@ -2137,11 +2137,11 @@ Snapshot the agent's working tree (staged, unstaged, and untracked files)
 
 List the agent's checkpoints, newest first
 
-| Option                     | Description                                                         | Default |
-| -------------------------- | ------------------------------------------------------------------- | ------- |
-| `-a, --agent <id-or-name>` | Target agent (defaults to the active one)                           | -       |
-| `--all-worktrees`          | Include checkpoints taken in other worktrees of the same repository | -       |
-| `--json`                   | Output as JSON (for scripting)                                      | -       |
+| Option                     | Description                                                                                                                  | Default |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------- | ------- |
+| `-a, --agent <id-or-name>` | Target agent (defaults to the agent whose shell runs this, else the one whose working directory holds the current directory) | -       |
+| `--all-worktrees`          | Include checkpoints taken in other worktrees of the same repository                                                          | -       |
+| `--json`                   | Output as JSON (for scripting)                                                                                               | -       |
 
 ## `maestro-cli worktree checkpoint restore <checkpoint-id>`
 
@@ -2149,19 +2149,19 @@ Roll the working tree back to a checkpoint. Your branch and commit history are
 untouched, and the pre-restore state is saved as a new checkpoint so this can be
 undone.
 
-| Option                     | Description                               | Default |
-| -------------------------- | ----------------------------------------- | ------- |
-| `-a, --agent <id-or-name>` | Target agent (defaults to the active one) | -       |
-| `--json`                   | Output as JSON (for scripting)            | -       |
+| Option                     | Description                                                                                                                  | Default |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------- | ------- |
+| `-a, --agent <id-or-name>` | Target agent (defaults to the agent whose shell runs this, else the one whose working directory holds the current directory) | -       |
+| `--json`                   | Output as JSON (for scripting)                                                                                               | -       |
 
 ## `maestro-cli worktree checkpoint delete <checkpoint-id>`
 
 Delete a checkpoint. Does not change the working tree.
 
-| Option                     | Description                               | Default |
-| -------------------------- | ----------------------------------------- | ------- |
-| `-a, --agent <id-or-name>` | Target agent (defaults to the active one) | -       |
-| `--json`                   | Output as JSON (for scripting)            | -       |
+| Option                     | Description                                                                                                                  | Default |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------- | ------- |
+| `-a, --agent <id-or-name>` | Target agent (defaults to the agent whose shell runs this, else the one whose working directory holds the current directory) | -       |
+| `--json`                   | Output as JSON (for scripting)                                                                                               | -       |
 
 ## `maestro-cli remove-agent <agent-id>`
 

@@ -15,6 +15,7 @@
 // ref-backed rather than a copy of the tree.
 
 import { withMaestroClient, resolveTargetSessionId } from '../services/maestro-client';
+import { resolveTargetAgent } from '../utils/owning-agent';
 import {
 	describeCheckpointOrigin,
 	type CheckpointListResult,
@@ -48,6 +49,42 @@ function fail(json: boolean, message: string): never {
 	process.exit(1);
 }
 
+/**
+ * How long a snapshot or a restore may run on the desktop before the CLI stops
+ * waiting. Both hash the whole working tree, and with `--include-ignored` that
+ * can mean every file under `node_modules`, over SSH for a remote agent. The
+ * 10s bridge default would give up mid-restore while the desktop kept going,
+ * and the caller would never see the safety checkpoint id.
+ */
+const CHECKPOINT_WRITE_TIMEOUT_MS = 10 * 60 * 1000;
+/** `list` and `delete` read or drop refs, which is quick even over SSH. */
+const CHECKPOINT_READ_TIMEOUT_MS = 60_000;
+
+/**
+ * The agent a checkpoint verb acts on.
+ *
+ * `--agent` when given (id or name). Otherwise the shared rule every
+ * path-scoped verb uses: the agent whose shell runs this command, else the
+ * agent whose working directory holds the current directory. Never "the first
+ * agent in the store": a snapshot, a restore or a delete aimed at an agent the
+ * caller did not mean is the one mistake this verb cannot make.
+ */
+function resolveCheckpointAgent(options: CheckpointOptions): string {
+	if (options.agent) return resolveTargetSessionId(options.agent);
+	const resolved = resolveTargetAgent(null, undefined);
+	if ('error' in resolved) return fail(!!options.json, resolved.error);
+	return resolved.agent.id;
+}
+
+/** A timed-out write may still be running on the desktop; say so, and how to check. */
+function describeWriteFailure(error: unknown): string {
+	const message = error instanceof Error ? error.message : String(error);
+	if (error instanceof Error && error.name === 'CommandTimeoutError') {
+		return `${message}. The desktop may still be working on it: run "maestro-cli worktree checkpoint list" to see whether it finished.`;
+	}
+	return message;
+}
+
 function formatCheckpointLine(checkpoint: GitCheckpoint): string {
 	const when = new Date(checkpoint.createdAt).toLocaleString();
 	const flags = [describeCheckpointOrigin(checkpoint.origin)];
@@ -58,7 +95,7 @@ function formatCheckpointLine(checkpoint: GitCheckpoint): string {
 
 export async function worktreeCheckpointCreate(options: CheckpointOptions): Promise<void> {
 	const json = !!options.json;
-	const sessionId = resolveTargetSessionId(options.agent);
+	const sessionId = resolveCheckpointAgent(options);
 
 	try {
 		const result = await withMaestroClient((client) =>
@@ -69,7 +106,8 @@ export async function worktreeCheckpointCreate(options: CheckpointOptions): Prom
 					label: options.message?.trim() || undefined,
 					includeIgnored: options.includeIgnored === true,
 				},
-				'worktree_checkpoint_create_result'
+				'worktree_checkpoint_create_result',
+				CHECKPOINT_WRITE_TIMEOUT_MS
 			)
 		);
 
@@ -87,13 +125,13 @@ export async function worktreeCheckpointCreate(options: CheckpointOptions): Prom
 			}
 		}
 	} catch (error) {
-		return fail(json, error instanceof Error ? error.message : String(error));
+		return fail(json, describeWriteFailure(error));
 	}
 }
 
 export async function worktreeCheckpointList(options: CheckpointOptions): Promise<void> {
 	const json = !!options.json;
-	const sessionId = resolveTargetSessionId(options.agent);
+	const sessionId = resolveCheckpointAgent(options);
 
 	try {
 		const result = await withMaestroClient((client) =>
@@ -103,7 +141,8 @@ export async function worktreeCheckpointList(options: CheckpointOptions): Promis
 					sessionId,
 					allWorktrees: options.allWorktrees === true,
 				},
-				'worktree_checkpoint_list_result'
+				'worktree_checkpoint_list_result',
+				CHECKPOINT_READ_TIMEOUT_MS
 			)
 		);
 
@@ -144,7 +183,7 @@ export async function worktreeCheckpointRestore(
 	if (!checkpointId || checkpointId.trim() === '') {
 		return fail(json, 'A checkpoint id is required (see "worktree checkpoint list")');
 	}
-	const sessionId = resolveTargetSessionId(options.agent);
+	const sessionId = resolveCheckpointAgent(options);
 
 	try {
 		const result = await withMaestroClient((client) =>
@@ -154,7 +193,8 @@ export async function worktreeCheckpointRestore(
 					sessionId,
 					checkpointId: checkpointId.trim(),
 				},
-				'worktree_checkpoint_restore_result'
+				'worktree_checkpoint_restore_result',
+				CHECKPOINT_WRITE_TIMEOUT_MS
 			)
 		);
 
@@ -189,7 +229,7 @@ export async function worktreeCheckpointRestore(
 			}
 		}
 	} catch (error) {
-		return fail(json, error instanceof Error ? error.message : String(error));
+		return fail(json, describeWriteFailure(error));
 	}
 }
 
@@ -201,7 +241,7 @@ export async function worktreeCheckpointDelete(
 	if (!checkpointId || checkpointId.trim() === '') {
 		return fail(json, 'A checkpoint id is required (see "worktree checkpoint list")');
 	}
-	const sessionId = resolveTargetSessionId(options.agent);
+	const sessionId = resolveCheckpointAgent(options);
 
 	try {
 		const result = await withMaestroClient((client) =>
@@ -211,7 +251,8 @@ export async function worktreeCheckpointDelete(
 					sessionId,
 					checkpointId: checkpointId.trim(),
 				},
-				'worktree_checkpoint_delete_result'
+				'worktree_checkpoint_delete_result',
+				CHECKPOINT_READ_TIMEOUT_MS
 			)
 		);
 

@@ -96,6 +96,7 @@ describe('maybeCheckpointAfterTask', () => {
 		expect(createCheckpoint).toHaveBeenCalledWith(
 			'/repo',
 			expect.objectContaining({ origin: 'auto-run', includeIgnored: false }),
+			undefined,
 			undefined
 		);
 	});
@@ -111,13 +112,33 @@ describe('maybeCheckpointAfterTask', () => {
 		expect(createCheckpoint).toHaveBeenCalledWith(
 			'/repo',
 			expect.objectContaining({ includeIgnored: true }),
+			undefined,
 			undefined
 		);
 	});
 
 	it('passes the SSH remote through', async () => {
 		await maybeCheckpointAfterTask({ ...CONTEXT, sshRemoteId: 'remote-1' });
-		expect(createCheckpoint).toHaveBeenCalledWith('/repo', expect.anything(), 'remote-1');
+		expect(createCheckpoint).toHaveBeenCalledWith(
+			'/repo',
+			expect.anything(),
+			'remote-1',
+			undefined
+		);
+	});
+
+	it("passes the agent's remote working directory through", async () => {
+		await maybeCheckpointAfterTask({
+			...CONTEXT,
+			sshRemoteId: 'remote-1',
+			remoteCwd: '/srv/override',
+		});
+		expect(createCheckpoint).toHaveBeenCalledWith(
+			'/repo',
+			expect.anything(),
+			'remote-1',
+			'/srv/override'
+		);
 	});
 
 	it('reads the setting at call time, so toggling it mid-run takes effect', async () => {

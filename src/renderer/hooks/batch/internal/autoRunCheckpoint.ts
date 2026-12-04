@@ -24,6 +24,12 @@ export interface AutoRunCheckpointContext {
 	/** Repo the run is operating in (already worktree- and terminal-resolved). */
 	cwd: string;
 	sshRemoteId?: string;
+	/**
+	 * The repo's path on the SSH host, when it differs from `cwd` (a per-agent
+	 * working-dir override). Undefined for a local run, and for a run in a
+	 * worktree, whose `cwd` already is the remote path.
+	 */
+	remoteCwd?: string;
 	/** Agent name, for the Auto Run log. */
 	sessionName: string;
 	/** Document the task came from, e.g. `plan.md`. */
@@ -75,7 +81,8 @@ export async function maybeCheckpointAfterTask(
 				includeIgnored: autoRunCheckpointsIncludeIgnored,
 				origin: 'auto-run',
 			},
-			context.sshRemoteId
+			context.sshRemoteId,
+			context.remoteCwd
 		);
 
 		if (!result.success || !result.checkpoint) {

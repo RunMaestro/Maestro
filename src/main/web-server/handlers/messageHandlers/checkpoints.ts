@@ -56,7 +56,11 @@ function resolveCheckpointTarget(
 	// to restore it over the right one.
 	if (!sshRemote) return { error: `SSH remote not found: ${sshRemoteId}` };
 
-	const remoteCwd: string = session.sessionSshRemoteConfig?.remoteCwd || cwd;
+	// Same order as the renderer's `resolveGitRemoteCwd`: the remote path the
+	// agent reports, then its configured working-dir override, then `cwd`.
+	// Any other order would checkpoint a different checkout than the modal does.
+	const remoteCwd: string =
+		session.remoteCwd || session.sessionSshRemoteConfig?.workingDirOverride || cwd;
 	return { target: { cwd, sshRemote, remoteCwd } };
 }
 

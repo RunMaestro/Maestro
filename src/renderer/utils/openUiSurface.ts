@@ -19,6 +19,7 @@ import { notifyToast, useNotificationStore } from '../stores/notificationStore';
 import { resolveUiSurface, resolveUiSurfaceTab, uiSurfaceRefusal } from '../../shared/uiSurfaces';
 import { isWebDesktop } from './runtimeContext';
 import { isPromptLinksEnabled, openPromptLinks } from '../services/promptLinks';
+import { getGitShortcutActions } from '../services/gitShortcutActions';
 import type { SettingsTab, UsageDashboardViewMode } from '../types';
 
 export interface OpenUiSurfaceResult {
@@ -103,6 +104,16 @@ export function openUiSurface(surfaceId: string, tabId?: string): OpenUiSurfaceR
 			// Same entry point as the hotkey: the create form starts on the active agent.
 			openPromptLinks();
 			return { ok: true };
+		case 'checkpoints': {
+			// The modal needs the agent's repo paths, so it opens through the same
+			// action the branch pill and the hotkey fire, for the active agent.
+			const git = getGitShortcutActions();
+			if (!git?.isGitRepo) {
+				return { ok: false, error: 'Checkpoints need an active agent in a git repository' };
+			}
+			git.viewCheckpoints();
+			return { ok: true };
+		}
 		case 'quick-actions':
 			actions.setQuickActionOpen(true, 'main');
 			return { ok: true };
