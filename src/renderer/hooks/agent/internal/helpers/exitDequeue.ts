@@ -15,7 +15,7 @@
  * Output is a single discriminated union so callers don't replicate the rule.
  */
 
-import type { Session, QueuedItem } from '../../../../types';
+import type { AITab, Session, QueuedItem } from '../../../../types';
 import { nextRunnableQueueItem } from '../../../../utils/executionQueue';
 import { isQueuedItemTargetBusy } from '../../../../utils/tabHelpers';
 import {
@@ -31,12 +31,27 @@ export interface QueueDecision {
 	item: QueuedItem | null;
 }
 
+/** `session` as it reads once the exiting tab's turn is over: that tab idle. */
+function withExitedTabIdle(session: Session, exitingTabId: string | undefined): Session {
+	if (!exitingTabId) return session;
+	const idle = <T extends AITab>(tabs: T[] | undefined): T[] | undefined =>
+		tabs?.map((tab) =>
+			tab.id === exitingTabId && tab.state === 'busy' ? { ...tab, state: 'idle' as const } : tab
+		);
+	return {
+		...session,
+		aiTabs: idle(session.aiTabs) ?? session.aiTabs,
+		orphanedThinkingTabs: idle(session.orphanedThinkingTabs),
+	};
+}
+
 /**
  * The hold context of the exit path: the agent's pending retries, and whether an
  * item's target tab is still mid-turn. The exiting tab counts as idle - its
  * process just ended, and the reducer marks it idle in the same update - so an
- * item queued on it can run now. No collision back-off here: a real exit proves
- * the old owner of the tab's process key is gone.
+ * item that resolves onto it (queued on it, or on a tab that is gone and falls
+ * back to the active tab) can run now. No collision back-off here: a real exit
+ * proves the old owner of the tab's process key is gone.
  *
  * Exported so the onExit reducer walks the queue with the identical predicate
  * rather than re-deriving it: if the two disagree, a tab is marked busy for a
@@ -47,9 +62,10 @@ export function exitQueueHoldContext(
 	exitingTabId: string | undefined,
 	retryHolds: QueueRetryHolds
 ): QueueHoldContext {
+	const afterExit = withExitedTabIdle(session, exitingTabId);
 	return {
 		retryHolds,
-		isTargetBusy: (item) => item.tabId !== exitingTabId && isQueuedItemTargetBusy(session, item),
+		isTargetBusy: (item) => isQueuedItemTargetBusy(afterExit, item),
 	};
 }
 
