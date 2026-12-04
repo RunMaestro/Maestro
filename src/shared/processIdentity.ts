@@ -73,7 +73,7 @@ function readLinuxStartToken(pid: number): string | null {
 
 function readDarwinStartToken(pid: number): string | null {
 	try {
-		const out = execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
+		const out = execFileSync('/bin/ps', ['-o', 'lstart=', '-p', String(pid)], {
 			encoding: 'utf-8',
 			timeout: 1_000,
 			stdio: ['ignore', 'pipe', 'ignore'],

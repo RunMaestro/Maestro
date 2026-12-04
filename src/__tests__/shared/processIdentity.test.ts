@@ -138,5 +138,28 @@ describe('processIdentity', () => {
 			});
 			expect(probeProcess({ pid: 999_999, startToken: 'x' })).toBe('unknown');
 		});
+
+		it('uses /bin/ps instead of PATH lookup on macOS', async () => {
+			const execFileSyncMock = vi.fn(() => 'Mon Dec  1 00:00:00 2026\n');
+			vi.resetModules();
+			vi.doMock('child_process', async () => {
+				const actual = await vi.importActual<typeof import('child_process')>('child_process');
+				return { ...actual, execFileSync: execFileSyncMock };
+			});
+			vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin');
+
+			try {
+				const mod = await import('../../shared/processIdentity');
+				expect(mod.readProcessStartToken(1234)).toBe('Mon Dec  1 00:00:00 2026');
+				expect(execFileSyncMock).toHaveBeenCalledWith(
+					'/bin/ps',
+					['-o', 'lstart=', '-p', '1234'],
+					expect.objectContaining({ timeout: 1_000 })
+				);
+			} finally {
+				vi.doUnmock('child_process');
+				vi.resetModules();
+			}
+		});
 	});
 });
