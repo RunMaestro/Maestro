@@ -347,6 +347,20 @@ export function createCueEngineLease(options: CueEngineLeaseOptions): CueEngineL
 					reason: 'Timed out acquiring the Cue engine lease (another process is starting Cue)',
 				};
 			}
+			// Guard creation or publication failed (e.g. ENOSPC): still check the
+			// lease directly so we never fail open alongside a live peer or an
+			// unreadable lease file. Only fail open when no live holder is known.
+			const fallbackCheck = tryReadLease();
+			if (!fallbackCheck.ok) {
+				return { ok: false, holder: null, reason: fallbackCheck.reason, unreadable: true };
+			}
+			if (fallbackCheck.holder !== null && holderVerdict(fallbackCheck.holder) === 'live') {
+				return {
+					ok: false,
+					holder: fallbackCheck.holder,
+					reason: `Cue engine lease is held by another Maestro process (${describeHolder(fallbackCheck.holder)})`,
+				};
+			}
 			throw err;
 		}
 	}

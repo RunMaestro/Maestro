@@ -322,6 +322,46 @@ describe('cue-engine-lease', () => {
 			}
 		});
 
+		it('refuses a live peer when guard file creation fails (ENOSPC)', () => {
+			const other = otherProcess();
+			writeHolder({ pid: other.pid! });
+			const guardPath = `${lockPath}.guard`;
+			const realOpenSync = fs.openSync;
+			const spy = vi.spyOn(fs, 'openSync').mockImplementation((p, flags, mode) => {
+				if (p === guardPath && flags === 'wx') {
+					throw Object.assign(new Error('no space left'), { code: 'ENOSPC' });
+				}
+				return realOpenSync(p, flags, mode);
+			});
+
+			try {
+				const result = createCueEngineLease({ lockPath }).acquire();
+				expect(result.ok).toBe(false);
+				if (!result.ok) {
+					expect(result.holder?.pid).toBe(other.pid);
+				}
+			} finally {
+				spy.mockRestore();
+			}
+		});
+
+		it('still throws (fails open) when guard file creation fails and no lease file exists', () => {
+			const guardPath = `${lockPath}.guard`;
+			const realOpenSync = fs.openSync;
+			const spy = vi.spyOn(fs, 'openSync').mockImplementation((p, flags, mode) => {
+				if (p === guardPath && flags === 'wx') {
+					throw Object.assign(new Error('no space left'), { code: 'ENOSPC' });
+				}
+				return realOpenSync(p, flags, mode);
+			});
+
+			try {
+				expect(() => createCueEngineLease({ lockPath }).acquire()).toThrow(/no space left/);
+			} finally {
+				spy.mockRestore();
+			}
+		});
+
 		it('retries when the guard lock hits transient EPERM (Windows delete-pending) and succeeds', () => {
 			const guardPath = `${lockPath}.guard`;
 			const realOpenSync = fs.openSync;
