@@ -235,13 +235,17 @@ export interface UseWizardHandlersReturn {
 
 /**
  * Whether the agent's discovered command list is refreshed every time it is
- * selected and replaced whole: Codex (its skills change with its account), and
- * Claude on an SSH remote (the list comes from the remote, cached in main, and
- * must never keep commands found on this machine).
+ * selected and replaced whole: Codex (its skills change with its account),
+ * Antigravity (no turn reports its skills, so a skill added or removed would
+ * otherwise never show; the probe is cached in main), and Claude on an SSH
+ * remote (the list comes from the remote, cached in main, and must never keep
+ * commands found on this machine).
  */
 function refreshesStoredCommands(session: Session): boolean {
 	return (
-		session.toolType === 'codex' || (session.toolType === 'claude-code' && isSessionRemote(session))
+		session.toolType === 'codex' ||
+		session.toolType === 'antigravity' ||
+		(session.toolType === 'claude-code' && isSessionRemote(session))
 	);
 }
 
@@ -406,7 +410,8 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 			currentSession.toolType !== 'claude-code' &&
 			currentSession.toolType !== 'opencode' &&
 			currentSession.toolType !== 'copilot-cli' &&
-			currentSession.toolType !== 'codex'
+			currentSession.toolType !== 'codex' &&
+			currentSession.toolType !== 'antigravity'
 		)
 			return;
 		// A list that is refreshed on focus is replaced whole. For a remote Claude

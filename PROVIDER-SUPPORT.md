@@ -1487,6 +1487,7 @@ Google's terminal coding agent, and the successor to the Gemini CLI effort above
 | Structured output  | `--json-schema <schema>` (`result.structured_output`)                                 |
 | Terminal sandbox   | `--sandbox` (terminal commands only; not a write fence)                               |
 | Headless timeout   | `--print-timeout` (CLI default none; Maestro defaults to 30m)                         |
+| Slash commands     | Skills only: `-p /skills --output-format json` lists them (`command.data.skills`)     |
 | Session Storage    | ✅ `conversation_summaries.db` + `conversations/<id>.db`                              |
 
 **Implementation Status:**
@@ -1495,7 +1496,7 @@ Google's terminal coding agent, and the successor to the Gemini CLI effort above
 - ✅ Step store reader: `src/main/parsers/antigravity-step-store.ts` (thinking and tool results, see below)
 - ✅ Error Patterns: `src/main/parsers/error-patterns.ts` (`ANTIGRAVITY_ERROR_PATTERNS`)
 - ✅ Session Storage: `src/main/storage/antigravity-session-storage.ts` (local only; SSH remotes show no history)
-- ✅ Capabilities: tool events, thinking and images checked on agy 1.2.16; read-only, no-tools, `--add-dir`, stdin input, `--json-schema`, the wizard discovery reply and per-turn usage checked on agy 1.5.16 (2026-11-24)
+- ✅ Capabilities: tool events, thinking and images checked on agy 1.2.16; read-only, no-tools, `--add-dir`, stdin input, `--json-schema`, the wizard discovery reply and per-turn usage checked on agy 1.5.16 (2026-11-24); skill discovery and expansion checked on agy 1.5.24 (2026-12-04)
 
 **Stream-JSON Event Types:**
 
@@ -1593,7 +1594,18 @@ mirror: the mirror copies one file, and a WAL store's newest steps can still sit
   rejects any block that is not text. `imagePromptBuilder` names each temp image path in the
   prompt and agy opens it with `view_file` (verified on 1.2.16, fresh and with
   `--conversation`). Each image costs one tool call.
-- **No slash commands in headless mode.** They are a TUI-only affordance.
+- **Slash commands are skills only.** `agy -p /skills --output-format json` is answered by
+  the CLI itself (no model turn, no conversation left behind) and lists every skill agy would
+  load in the folder: built-in, `~/.gemini/config/skills`, plugins and `.agents/skills`
+  (`disable-slash-command` skills are already left out). `src/main/agents/antigravity-skills.ts`
+  runs it, locally or over SSH, cached per folder for 5 minutes; the list is asked for
+  again (and replaced whole) whenever the agent is selected, so an added skill shows up. agy expands `/<skill> args` itself only when
+  the message starts with it, and a tab's first turn starts with Maestro's embedded system
+  prompt, so each skill expands to its slash text plus `Use the skill at "<SKILL.md path>".`
+  (the Codex shape): resumed turns keep native loading, and a first turn still names the file
+  (a `disable-model-invocation` skill came back empty once without it, never with it). The
+  TUI's own commands are not offered: print mode refuses `/clear` and `/skills` over
+  `--input-format stream-json`, and sends `/compact` to the model as text.
 - **Batch runs pass `--dangerously-skip-permissions`.** Without it, headless mode soft-denies
   shell commands and file edits (reported as `denied_actions`), and the turn ends without the
   work. Read-only spawns drop it and rely on the deny list instead.

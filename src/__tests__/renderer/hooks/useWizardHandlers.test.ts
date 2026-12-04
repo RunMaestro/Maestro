@@ -433,39 +433,32 @@ describe('useWizardHandlers', () => {
 				expect(result.current.grokCommandDiscovery).toBeNull();
 				expect(unsubscribe).toHaveBeenCalledOnce();
 				expect(window.maestro.settings.onExternalChange).toHaveBeenCalledOnce();
-				const expectedCalls =
-					toolType === 'antigravity'
-						? []
-						: [
-								[
-									toolType,
-									next.cwd,
-									next.customPath,
-									undefined,
-									// The agent's own vars pick its account for Codex and Claude.
-									...(toolType === 'codex' || toolType === 'claude-code'
-										? [next.customEnvVars]
-										: []),
-								],
-							];
+				const expectedCalls = [
+					[
+						toolType,
+						next.cwd,
+						next.customPath,
+						undefined,
+						// The agent's own vars pick its account for Codex and Claude.
+						...(toolType === 'codex' || toolType === 'claude-code' ? [next.customEnvVars] : []),
+					],
+				];
 				expect(discover.mock.calls).toEqual(expectedCalls);
 				expect(vi.mocked(window.maestro.claude.getCommands).mock.calls).toEqual(
 					toolType === 'claude-code' ? [[next.projectRoot]] : []
 				);
 				expect(useSessionStore.getState().sessions).toEqual([
 					session,
-					toolType === 'antigravity'
-						? next
-						: {
-								...next,
-								agentCommands: [
-									{
-										command: '/legacy-skill',
-										description: legacyCommand.description,
-										prompt: legacyCommand.prompt,
-									},
-								],
+					{
+						...next,
+						agentCommands: [
+							{
+								command: '/legacy-skill',
+								description: legacyCommand.description,
+								prompt: legacyCommand.prompt,
 							},
+						],
+					},
 				]);
 				await act(async () => window.dispatchEvent(new Event('focus')));
 				expect(result.current.grokCommandDiscovery).toBeNull();
@@ -1194,6 +1187,79 @@ describe('useWizardHandlers', () => {
 					expect.objectContaining({ command: '/model' }),
 				])
 			);
+		});
+
+		it('discovers skills for antigravity sessions and keeps their expansion', async () => {
+			const session = createMockSession({
+				toolType: 'antigravity' as any,
+				agentCommands: undefined,
+			});
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+
+			const prompt = '/release-notes $ARGUMENTS\n\nUse the skill at "/p/SKILL.md".';
+			(window as any).maestro.agents.discoverSlashCommands.mockResolvedValue([
+				{ name: 'release-notes', description: 'Draft release notes', prompt },
+			]);
+
+			const deps = createMockDeps();
+			renderHook(() => useWizardHandlers(deps));
+
+			await act(async () => {
+				await new Promise((r) => setTimeout(r, 50));
+			});
+
+			expect((window as any).maestro.claude.getCommands).not.toHaveBeenCalled();
+			expect((window as any).maestro.agents.discoverSlashCommands).toHaveBeenCalledWith(
+				'antigravity',
+				'/projects/test',
+				undefined,
+				undefined
+			);
+			expect(useSessionStore.getState().sessions[0].agentCommands).toEqual([
+				{ command: '/release-notes', description: 'Draft release notes', prompt },
+			]);
+		});
+
+		// No turn reports agy's skills, so a stored list would never learn about a
+		// skill added later: it is asked for again on selection and replaced whole.
+		it('replaces a stored antigravity skill list on selection', async () => {
+			const session = createMockSession({
+				toolType: 'antigravity' as any,
+				agentCommands: [{ command: '/removed-skill', description: 'Deleted since' }],
+			});
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+			(window as any).maestro.agents.discoverSlashCommands.mockResolvedValue([
+				{ name: 'added-skill', description: 'Added since', prompt: '/added-skill $ARGUMENTS' },
+			]);
+
+			renderHook(() => useWizardHandlers(createMockDeps()));
+			await act(async () => {});
+
+			expect((window as any).maestro.agents.discoverSlashCommands).toHaveBeenCalledOnce();
+			expect(useSessionStore.getState().sessions[0].agentCommands).toEqual([
+				{ command: '/added-skill', description: 'Added since', prompt: '/added-skill $ARGUMENTS' },
+			]);
+		});
+
+		it('drops antigravity skills found on this machine once the agent runs on a remote', async () => {
+			const session = createMockSession({
+				toolType: 'antigravity' as any,
+				sessionSshRemoteConfig: { enabled: true, remoteId: 'remote-1' },
+				agentCommands: [{ command: '/local-skill', description: 'Local skill' }],
+			});
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+			(window as any).maestro.agents.discoverSlashCommands.mockResolvedValue(null);
+
+			renderHook(() => useWizardHandlers(createMockDeps()));
+			await act(async () => {});
+
+			expect((window as any).maestro.agents.discoverSlashCommands).toHaveBeenCalledWith(
+				'antigravity',
+				session.cwd,
+				undefined,
+				'remote-1'
+			);
+			expect(useSessionStore.getState().sessions[0].agentCommands).toEqual([]);
 		});
 
 		it('discovers agent slash commands for opencode sessions', async () => {

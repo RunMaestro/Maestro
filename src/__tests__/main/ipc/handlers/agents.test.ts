@@ -15,6 +15,10 @@ import {
 	REMOTE_WHICH_COMMAND,
 } from '../../../../main/ipc/handlers/agents';
 import { clearClaudeSlashCommandCache } from '../../../../main/agents/claude-slash-command-probe';
+import {
+	antigravitySkillPrompt,
+	clearAntigravitySkillsCache,
+} from '../../../../main/agents/antigravity-skills';
 import { AGENT_MODES, type AgentMode } from '../../../helpers/mockSession';
 import * as agentCapabilities from '../../../../main/agents';
 import { discoverCodexSkills } from '../../../../main/agents/codex-skills';
@@ -68,6 +72,7 @@ vi.mock('../../../../main/agents', async () => {
 			{ id: 'opencode', name: 'OpenCode', binaryName: 'opencode', configOptions: [] },
 			{ id: 'omp', name: 'Oh My Pi', binaryName: 'omp', configOptions: [] },
 			{ id: 'grok', name: 'Grok CLI', binaryName: 'grok', configOptions: [] },
+			{ id: 'antigravity', name: 'Antigravity CLI', binaryName: 'agy', configOptions: [] },
 			{ id: 'terminal', name: 'Terminal', binaryName: 'bash', configOptions: [] },
 		],
 		DEFAULT_CAPABILITIES: {
@@ -211,6 +216,7 @@ describe('agents IPC handlers', () => {
 		registerAgentsHandlers(deps);
 		clearRemoteCodexCommandCache();
 		clearClaudeSlashCommandCache();
+		clearAntigravitySkillsCache();
 	});
 
 	afterEach(() => {
@@ -3488,6 +3494,46 @@ describe('agents IPC handlers', () => {
 				expect(mockAgentDetector.getAgent).not.toHaveBeenCalled();
 			});
 
+			it('runs the Antigravity /skills probe on the remote, in the folder there', async () => {
+				vi.mocked(execFileNoThrow).mockResolvedValue({
+					exitCode: 0,
+					stdout:
+						JSON.stringify({
+							status: 'SUCCESS',
+							command: {
+								name: 'skills',
+								data: {
+									skills: [{ name: 'deploy', path: '/srv/test/.agents/skills/deploy/SKILL.md' }],
+								},
+							},
+						}) + '\n',
+					stderr: '',
+				});
+
+				const handler = handlers.get('agents:discoverSlashCommands');
+				const result = await handler!({} as any, 'antigravity', '/srv/test', undefined, 'remote-1');
+
+				expect(result).toEqual([
+					{
+						name: 'deploy',
+						prompt: antigravitySkillPrompt('deploy', '/srv/test/.agents/skills/deploy/SKILL.md'),
+					},
+				]);
+				expect(buildSshCommand).toHaveBeenCalledWith(
+					expect.objectContaining({ id: 'remote-1' }),
+					expect.objectContaining({
+						command: 'agy',
+						args: ['-p', '/skills', '--output-format', 'json'],
+						cwd: '/srv/test',
+					})
+				);
+				// Nothing ran on this machine: only ssh was started.
+				for (const [command] of vi.mocked(execFileNoThrow).mock.calls) {
+					expect(command).toBe('ssh');
+				}
+				expect(mockAgentDetector.getAgent).not.toHaveBeenCalled();
+			});
+
 			it('runs the Claude /help probe on the remote, in the folder there', async () => {
 				vi.mocked(execFileNoThrow).mockResolvedValue({
 					exitCode: 0,
@@ -3664,6 +3710,100 @@ describe('agents IPC handlers', () => {
 
 			const handler = handlers.get('agents:discoverSlashCommands');
 			await expect(handler!({} as any, 'codex', '/test')).rejects.toThrow('EACCES');
+		});
+
+		const agySkills = (skills: Array<{ name: string; description?: string; path: string }>) =>
+			JSON.stringify({
+				conversation_id: '',
+				status: 'SUCCESS',
+				num_turns: 0,
+				command: { name: 'skills', data: { skills } },
+			}) + '\n';
+
+		it('lists Antigravity skills from `agy -p /skills`, each expanding to its slash text and file', async () => {
+			mockAgentDetector.getAgent.mockResolvedValue({
+				id: 'antigravity',
+				available: true,
+				path: '/usr/local/bin/agy',
+				command: 'agy',
+			});
+			vi.mocked(execFileNoThrow).mockResolvedValue({
+				stdout: agySkills([
+					{
+						name: 'release-notes',
+						description: 'Draft release notes',
+						path: '/test/.agents/skills/release-notes/SKILL.md',
+					},
+				]),
+				stderr: '',
+				exitCode: 0,
+			});
+
+			const handler = handlers.get('agents:discoverSlashCommands');
+			const result = await handler!({} as any, 'antigravity', '/test');
+
+			expect(result).toEqual([
+				{
+					name: 'release-notes',
+					description: 'Draft release notes',
+					prompt: antigravitySkillPrompt(
+						'release-notes',
+						'/test/.agents/skills/release-notes/SKILL.md'
+					),
+				},
+			]);
+			expect(execFileNoThrow).toHaveBeenCalledWith(
+				'/usr/local/bin/agy',
+				['-p', '/skills', '--output-format', 'json'],
+				'/test',
+				{ timeout: 30_000 }
+			);
+		});
+
+		it("probes Antigravity with the agent's custom path", async () => {
+			mockAgentDetector.getAgent.mockResolvedValue({
+				id: 'antigravity',
+				available: true,
+				path: '/usr/local/bin/agy',
+			});
+			vi.mocked(execFileNoThrow).mockResolvedValue({
+				stdout: agySkills([]),
+				stderr: '',
+				exitCode: 0,
+			});
+
+			const handler = handlers.get('agents:discoverSlashCommands');
+			expect(await handler!({} as any, 'antigravity', '/test', '/opt/agy')).toEqual([]);
+			expect(execFileNoThrow).toHaveBeenCalledWith(
+				'/opt/agy',
+				expect.any(Array),
+				'/test',
+				expect.anything()
+			);
+		});
+
+		it('returns null for Antigravity when agy gives no skill list', async () => {
+			mockAgentDetector.getAgent.mockResolvedValue({
+				id: 'antigravity',
+				available: true,
+				path: '/usr/local/bin/agy',
+			});
+			vi.mocked(execFileNoThrow).mockResolvedValue({
+				stdout: JSON.stringify({ status: 'SUCCESS', response: 'Here are my skills', num_turns: 1 }),
+				stderr: '',
+				exitCode: 0,
+			});
+
+			const handler = handlers.get('agents:discoverSlashCommands');
+			expect(await handler!({} as any, 'antigravity', '/test')).toBeNull();
+		});
+
+		it('does not probe an Antigravity that is not installed', async () => {
+			mockAgentDetector.getAgent.mockResolvedValue({ id: 'antigravity', available: false });
+
+			const handler = handlers.get('agents:discoverSlashCommands');
+			expect(await handler!({} as any, 'antigravity', '/test')).toBeNull();
+			expect(execFileNoThrow).not.toHaveBeenCalled();
 		});
 
 		it('should return null when agent is not available', async () => {
