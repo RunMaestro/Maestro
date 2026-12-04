@@ -1306,6 +1306,36 @@ describe('useWizardHandlers', () => {
 			expect(useSessionStore.getState().sessions[0].agentCommands).toEqual([]);
 		});
 
+		it('ignores a lookup on this machine that finishes after SSH is turned on', async () => {
+			const session = createMockSession({
+				toolType: 'antigravity' as any,
+				agentCommands: undefined,
+			});
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+			let finishLocal!: (skills: unknown) => void;
+			const discover = (window as any).maestro.agents.discoverSlashCommands;
+			discover.mockReturnValue(new Promise((resolve) => (finishLocal = resolve)));
+
+			renderHook(() => useWizardHandlers(createMockDeps()));
+			await act(async () => {});
+			expect(discover).toHaveBeenCalledOnce();
+
+			await act(async () => {
+				useSessionStore.setState((state) => ({
+					sessions: state.sessions.map((s) => ({
+						...s,
+						sessionSshRemoteConfig: { enabled: true, remoteId: null },
+					})),
+				}));
+			});
+			await act(async () => {
+				finishLocal([{ name: 'local-skill', prompt: '/local-skill $ARGUMENTS' }]);
+			});
+
+			expect(discover).toHaveBeenCalledOnce();
+			expect(useSessionStore.getState().sessions[0].agentCommands ?? []).toEqual([]);
+		});
+
 		it('drops skills found on a remote once the agent is back here, even if agy here gives none', async () => {
 			const remoteSkill = {
 				name: 'deploy',
