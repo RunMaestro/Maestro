@@ -65,6 +65,7 @@ import {
 	getRetainedSnapshots,
 	forgetSnapshots,
 	clear,
+	getStoredExplicitConfigDir,
 	resolveConfigDirKey,
 	SNAPSHOT_RETENTION_MS,
 	SNAPSHOT_TTL_MS,
@@ -390,6 +391,26 @@ describe('claudeUsageStore', () => {
 			expect(resolveConfigDirKey({ CLAUDE_CONFIG_DIR: undefined })).toBe(
 				canonKey(path.join(os.homedir(), '.claude'))
 			);
+		});
+	});
+
+	describe('getStoredExplicitConfigDir', () => {
+		it('preserves explicitConfigDir from retained snapshots even after the 24h TTL', () => {
+			const defaultKey = resolveConfigDirKey({});
+			const expiredAt = new Date(Date.now() - SNAPSHOT_TTL_MS - 60_000).toISOString();
+			setSnapshot({
+				...makeSnapshot({ configDirKey: defaultKey }),
+				sampledAt: expiredAt,
+				explicitConfigDir: true,
+			});
+
+			expect(getSnapshot(defaultKey)).toBeNull();
+			expect(getStoredExplicitConfigDir(defaultKey)).toBe(true);
+		});
+
+		it('returns undefined for unknown ~/.claude and true for non-default dirs', () => {
+			expect(getStoredExplicitConfigDir(resolveConfigDirKey({}))).toBeUndefined();
+			expect(getStoredExplicitConfigDir(canonKey('/Users/test/.claude-work'))).toBe(true);
 		});
 	});
 });

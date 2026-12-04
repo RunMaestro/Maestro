@@ -221,6 +221,8 @@ export function activeSessionChromeEquality(a: Session | null, b: Session | null
 		a.customModel !== b.customModel ||
 		a.customEffort !== b.customEffort ||
 		a.projectRoot !== b.projectRoot ||
+		a.fileTreeRoot !== b.fileTreeRoot ||
+		a.additionalDirectories !== b.additionalDirectories ||
 		a.fullPath !== b.fullPath ||
 		a.sshRemoteId !== b.sshRemoteId ||
 		a.sessionSshRemoteConfig?.remoteId !== b.sessionSshRemoteConfig?.remoteId ||

@@ -3,6 +3,7 @@ import {
 	collectGroupMemberTabKeys,
 	countOpenTabs,
 	countTabStrip,
+	countUnreadStripTabs,
 	dropOrphanedTabs,
 	tabStripSlotKeys,
 	tabStripVisibility,
@@ -71,6 +72,24 @@ describe('tabStripMembership', () => {
 		});
 		expect(countOpenTabs(agent())).toBe(5);
 		expect(countOpenTabs({})).toBe(0);
+	});
+
+	it('counts unread AI tabs only when the strip draws their chip', () => {
+		const record = {
+			aiTabs: [
+				{ id: 'read' },
+				{ id: 'unread', hasUnread: true },
+				{ id: 'consult', hidden: true, hasUnread: true },
+				{ id: 'orphan', hasUnread: true },
+			],
+			unifiedTabOrder: [
+				{ type: 'ai', id: 'read' },
+				{ type: 'ai', id: 'unread' },
+			],
+		};
+		expect(countUnreadStripTabs(record)).toBe(1);
+		expect(countUnreadStripTabs({ aiTabs: [{ id: 'a', hasUnread: true }] })).toBe(1);
+		expect(countUnreadStripTabs({})).toBe(0);
 	});
 
 	it('drops orphans, keeps hidden tabs, and returns the same reference when clean', () => {

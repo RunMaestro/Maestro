@@ -127,7 +127,8 @@ The `vendor-xterm` chunk is the one exception: `skip-xterm-minify` swaps in the
 unminified code after the map is built, so it drops that chunk's map rather than upload
 one that points at the wrong lines.
 
-Also starts memory monitoring for crash diagnostics (breadcrumbs every 60s, warns above 500MB heap).
+Also starts Sentry memory monitoring for crash diagnostics with breadcrumbs every
+60 seconds and a warning above 1024 MB of main-process heap.
 
 #### 8. Convenience Store References
 
@@ -162,6 +163,22 @@ quitHandler.setup();
 ```
 
 Intercepts `before-quit` to check for busy agents and run cleanup.
+
+#### 12. Local main-process diagnostics on macOS
+
+Launch a build with `MAESTRO_MAIN_RUNTIME_DIAGNOSTICS=1` to write local runtime
+samples after acquiring the profile's single-instance lock. This opt-in works
+independently of file logging and Sentry. Under the resolved `userData`
+directory, `main-runtime-diagnostics/current.json` holds the latest 20 samples
+at a 15-second cadence. Each sample contains UTC time, uptime, main V8 heap
+usage and limit, process RSS, and aggregate work counts. The snapshot header
+contains the Maestro and Electron versions and the main-process PID.
+
+On the next opted-in launch, the last complete snapshot is moved to
+`main-runtime-diagnostics/previous.json`. Use the PID and timestamps to match
+it to the incident before another opted-in launch replaces it. The snapshot is
+also written during normal runs. A fast allocation spike or a blocked event
+loop can leave the last sample behind the state at the time of exit.
 
 ### Phase 2: App Ready (`app.whenReady()`)
 

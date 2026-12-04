@@ -3,6 +3,7 @@ import type { Session } from '../../../types';
 import { captureException } from '../../../utils/sentry';
 import { isWebDesktop } from '../../../utils/runtimeContext';
 import { basenameOf, findNodeAtPath } from '../utils/pathHelpers';
+import { resolveFileTreeRoot } from '../../../../shared/fileTreeRoot';
 
 interface UseOsFileDragOutArgs {
 	session: Session;
@@ -38,6 +39,9 @@ export function useOsFileDragOut({
 	sshRemoteId,
 	onShowFlash,
 }: UseOsFileDragOutArgs): UseOsFileDragOutResult {
+	// Tree paths are relative to the directory the Files panel shows, which
+	// may be an additional directory rather than the working directory.
+	const treeRoot = resolveFileTreeRoot(session);
 	// Maps a remote workspace-relative path -> the local temp path it was
 	// downloaded to. Lives for the panel's lifetime so a second Option-drag of
 	// the same file is instant. Keyed by relative path (stable per session).
@@ -61,7 +65,7 @@ export function useOsFileDragOut({
 			e.preventDefault();
 			e.stopPropagation();
 
-			const fullPath = session.fullPath;
+			const fullPath = treeRoot;
 
 			// Local: hand the real absolute paths straight to the OS. Files and
 			// folders both drag out fine.
@@ -128,7 +132,7 @@ export function useOsFileDragOut({
 			})();
 			return true;
 		},
-		[session.fullPath, session.fileTree, sshRemoteId, onShowFlash]
+		[treeRoot, session.fileTree, sshRemoteId, onShowFlash]
 	);
 
 	return { handleOsDragStart };

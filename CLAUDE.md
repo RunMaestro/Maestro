@@ -97,7 +97,7 @@ Grep-verified 2026-11-05 (`npm run docs:verify` re-checks every path). This is t
 - **Shell escape:** `shellEscape()`, `shellEscapeArgs()`, `shellEscapeForDoubleQuotes()` in `src/main/utils/shell-escape.ts`
 - **A path handed to a REMOTE shell (`cd`, `ls`, `stat` over SSH):** `shellEscapeRemotePath()` in `src/main/utils/shell-escape.ts`.
 - **SSH connection options (`ssh -o`):** `resolveSshOptions()` / `buildSshOptionArgs()` / `validateSshOption()` in `src/shared/sshOptions.ts`.
-- **HTTP request from the main process:** `fetchWithTimeout(url, options?, timeoutMs?)` in `src/main/utils/fetchWithTimeout.ts`, with `isFetchTimeoutError()` and `DEFAULT_FETCH_TIMEOUT_MS`.
+- **HTTP request from the main process:** `fetchWithTimeout(url, options?, timeoutMs?)` and `fetchWithBodyTimeout(url, consume, options?, timeoutMs?)` in `src/main/utils/fetchWithTimeout.ts`, with `isFetchTimeoutError()` and `DEFAULT_FETCH_TIMEOUT_MS`.
 - **Timing out a supervised agent process:** `createIdleWatchdog({ idleMs, maxMs?, onIdle, onMax? })` in `src/main/utils/idle-watchdog.ts`, fed by the event list in `src/main/utils/agent-liveness.ts`.
 - **A git query the UI polls in the background:** `execGitReadOnly()`, `isGitTimeout()`, `READ_ONLY_GIT_TIMEOUT_MS` in `src/main/utils/remote-git.ts`
 - **Whether a working directory can be spawned into:** `unusableCwdReason()` in `src/main/process-manager/utils/spawnCwd.ts`.
@@ -131,6 +131,9 @@ Grep-verified 2026-11-05 (`npm run docs:verify` re-checks every path). This is t
 - **Which account dirs exist for a provider (main):** `getProviderAccountDirs(toolType, options?)` in `src/main/agents/provider-account-dirs.ts`
 - **Reading a Codex account's credentials off disk:** `readCodexAuth()`, `codexAuthHeaders()`, `extractEmailFromJwt()` in `src/main/agents/codex-auth.ts`.
 - **Codex rate-limit reset credits:** spend rules in `src/shared/codexResetCredits.ts` (`describeCreditSpend`, `shouldAutoSpendCredit`, `nextCreditToSpend`, `describeCreditExpiry`), the two primitives in `src/main/agents/codex-reset-credits.ts` (`fetchCodexResetCredits` READs, `consumeCodexResetCredit` WRITEs), renderer state in `src/renderer/stores/codexResetCreditsStore.ts`, automation in `src/renderer/services/codexAutoReset.ts`.
+- **Claude usage-limit reset grants:** spend rules in `src/shared/claudeResetGrants.ts` (`describeClaudeGrantSpend`, `nextClaudeGrantToSpend`, `listedClaudeResetGrants`, `countClaudeResetGrants`), the two primitives in `src/main/agents/claude-reset-grants.ts` (`fetchClaudeResetGrants` READs, `consumeClaudeResetGrant` WRITEs), renderer state in `src/renderer/stores/claudeResetGrantsStore.ts`.
+- **Re-sampling usage after a limit reset until the bars drop:** `createPostResetResampler()`, `peakOfPercents()` in `src/renderer/stores/postResetResample.ts`; the reset list both providers draw is `<ResetCreditsSection>` in `src/renderer/components/UsageDashboard/quota/ResetCreditsSection.tsx`.
+- **A Claude account's stored sign-in and plan usage, without the TUI:** `readClaudeOAuthCredentials()`, `claudeOAuthHeaders()` in `src/main/agents/claude-oauth.ts`, `fetchClaudeOAuthUsage()` in `src/main/agents/claude-oauth-usage.ts`.
 - **Naming the account a login acts on:** `AccountPill`, `ghAccountLabel()` in `src/renderer/components/ui/AccountPill.tsx`.
 - **Keeping a plan account on the Usage Dashboard after its agents leave:** `rememberQuotaAccounts()`, `pruneMissingQuotaAccounts()` in `src/main/stores/quotaAccountsStore.ts`.
 - **SSH remote lookup:** `getSshRemoteById()` in `src/main/stores/getters.ts`
@@ -167,7 +170,8 @@ Grep-verified 2026-11-05 (`npm run docs:verify` re-checks every path). This is t
 - **Which agent this client is looking at:** `persistActiveSessionId()` / `readPersistedActiveSessionId()` in `src/renderer/utils/activeSessionPersistence.ts`.
 - **Telling the other clients an agent appeared or went away:** `sessions:lifecycleSync`, emitted by `sessions:setMany` / `sessions:setAll` in `src/main/ipc/handlers/persistence.ts` and applied by `useSessionLifecycleSync` (`src/renderer/hooks/session/useSessionLifecycleSync.ts`).
 - **Session mutation:** `updateSessionWith(sessionId, updater)` for a whole agent, plus one single-tab updater per tab type in `src/renderer/stores/sessionStore.ts`.
-- **Moving an agent to another directory:** `withWorkingDirectory(session, dir)`, `workingDirectoryChangeBlocker(session)`, `isSameDirectory(a, b)`, `rebasePathOntoRoot()` in `src/renderer/utils/agentWorkingDirectory.ts`.
+- **Moving an agent to another directory:** `withWorkingDirectory(session, dir)`, `workingDirectoryChangeBlocker(session)`, `rebasePathOntoRoot()` in `src/renderer/utils/agentWorkingDirectory.ts`, with `isSameDirectory(a, b)` in `src/shared/sameDirectory.ts`.
+- **Which directory the Files panel shows (working dir or an Additional Directory):** `resolveFileTreeRoot()`, `fileTreeRootOptions()`, `isBrowsingAdditionalDirectory()` in `src/shared/fileTreeRoot.ts`; switch it with `withFileTreeRoot()` and give cwd-relative consumers `workingDirectoryFileTree()`, both in `src/renderer/utils/fileTreeRoot.ts`.
 - **Whether a PR is being opened right now:** `usePRCreationActive(worktreePath)` / `startPRCreation(target)` in `src/renderer/stores/prCreationStore.ts`, settled by `usePRCreationNotifier`.
 - **Ending a turn with no process exit:** `settleTabThinkingState(session, tabId)` in `src/renderer/utils/tabHelpers`.
 - **Leaving inline wizard mode:** `flattenWizardIntoTab(tab, { summary? })` in `src/renderer/utils/tabHelpers/index.ts`.
@@ -354,6 +358,7 @@ Grep-verified 2026-11-05 (`npm run docs:verify` re-checks every path). This is t
 - **Lifetime counters that must never go down (`usageStats`, `autoRunStats`):** `mergeUsagePeaks()` in `src/shared/usagePeaks.ts`, `mergeAutoRunStats()` in `src/shared/autoRunStatsMerge.ts`, enforced in `settings:set`
 - **Whether this renderer owns an app-wide side effect:** `useIsLifecycleOwner()` in `src/renderer/contexts/WindowContext.tsx` (primary desktop window only; a web-desktop tab also reads as `isMainWindow`)
 - **Context and grouping on Sentry events:** `v8OomFingerprint()` in `src/shared/sentryGrouping.ts` (one issue per process for V8 OOM minidumps, `['v8-oom', <process>]`, plus tag `native.crash: v8-oom`).
+- **Sampling main-process runtime (opt-in, macOS):** `startMainRuntimeDiagnostics(userDataPath, maestroVersion, readWorkReasons)` in `src/main/utils/main-runtime-diagnostics.ts`, snapshots under `<userData>/main-runtime-diagnostics/`.
 
 If your use case does NOT match an existing utility, prefer extending the canonical file over creating a new one. If you genuinely need something new, add the full entry to [CANONICAL-UTILITIES.md](docs/agent-guides/CANONICAL-UTILITIES.md) and a one-line index entry above so the next person can find it.
 

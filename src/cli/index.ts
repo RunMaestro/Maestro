@@ -40,6 +40,7 @@ import {
 import { openModal } from './commands/open-modal';
 import { openTerminal } from './commands/open-terminal';
 import { refreshFiles } from './commands/refresh-files';
+import { filesRoot } from './commands/files-root';
 import { refreshAutoRun } from './commands/refresh-auto-run';
 import { status } from './commands/status';
 import { version } from './commands/version';
@@ -770,6 +771,10 @@ groupChat
 		'--moderator <agent-type>',
 		"Moderator agent type (e.g. claude-code); defaults to the first participant's type"
 	)
+	.option(
+		'--moderator-ssh-remote <id>',
+		'Run the moderator on this SSH remote (ID or unique prefix) instead of this machine'
+	)
 	.option('-m, --message <text>', 'Opening message for the moderator (defaults to the name)')
 	.option('--message-file <path>', 'Read the opening message from a file')
 	.option('--json', 'Output as JSON (for scripting)')
@@ -1042,6 +1047,22 @@ program
 	)
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(refreshFiles);
+
+// Files root command - choose which directory an agent's Files panel shows
+// (mirrors the switcher beside the path in the Files panel)
+program
+	.command('files-root [directory]')
+	.description(
+		"Show or set which directory an agent's Files panel lists: its working directory or one of its Additional Directories (view only; never moves the view)"
+	)
+	.option('-a, --agent <id>', 'Target agent by ID (defaults to active)')
+	.option('--main', 'Show the working directory again')
+	.option(
+		'--background',
+		'Accepted and ignored: this switch never moves the view or shows a notice'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(filesRoot);
 
 // Refresh auto-run command - refresh Auto Run documents in the Maestro desktop app
 program

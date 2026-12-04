@@ -1,7 +1,5 @@
 import { useEffect } from 'react';
 
-import { useIsLifecycleOwner } from '../../contexts/WindowContext';
-import { notifyToast } from '../../stores/notificationStore';
 import { useSshOutageStore } from '../../stores/sshOutageStore';
 import { logger } from '../../utils/logger';
 
@@ -9,14 +7,12 @@ import { logger } from '../../utils/logger';
  * Keep `sshOutageStore` in step with the main process's reachability tracker.
  *
  * Mount once per client. It loads the remotes already down (a window opened
- * mid-outage missed the push), then applies every transition. A recovery is
- * announced with a toast so the user who dismissed the dialog still learns the
- * host is back; only the primary window raises it, so two windows do not each
- * play the toast's sound.
+ * mid-outage missed the push), then applies every transition. A recovery
+ * clears the outage dialog and banner without a toast: on a tunnelled link the
+ * toast fired for blips the user never felt. The main process logs each
+ * recovery instead.
  */
 export function useSshReachability(): void {
-	const isLifecycleOwner = useIsLifecycleOwner();
-
 	useEffect(() => {
 		let mounted = true;
 		const api = window.maestro?.sshRemote;
@@ -34,21 +30,12 @@ export function useSshReachability(): void {
 			});
 
 		const unsubscribe = api.onReachability((event) => {
-			const ended = useSshOutageStore.getState().applyReachability(event);
-			// Only an outage the user saw announces its recovery; a remote that
-			// went down and came back unnoticed stays quiet.
-			if (ended?.surfaced && isLifecycleOwner) {
-				notifyToast({
-					type: 'success',
-					title: 'SSH connection restored',
-					message: `"${event.remoteName}" is reachable again.`,
-				});
-			}
+			useSshOutageStore.getState().applyReachability(event);
 		});
 
 		return () => {
 			mounted = false;
 			unsubscribe();
 		};
-	}, [isLifecycleOwner]);
+	}, []);
 }

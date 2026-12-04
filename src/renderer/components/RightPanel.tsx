@@ -41,6 +41,8 @@ import { useWindowOwnsSession } from '../contexts/WindowContext';
 import { notifyToast } from '../stores/notificationStore';
 import { isAutoRunDocumentLocked, reconcileDiskContent } from '../utils/autoRunDraft';
 import type { FileNode } from '../types/fileTree';
+import { workingDirectoryFileTree } from '../utils/fileTreeRoot';
+import { workingDirectoryOf } from '../../shared/fileTreeRoot';
 import { StartTruncatedText } from './ui/StartTruncatedText';
 import type { FileClickOptions } from '../hooks/ui/useAppHandlers';
 import {
@@ -475,10 +477,11 @@ export const RightPanel = memo(
 			// A playbook links to notes all over the project, not just to its
 			// sibling playbooks - resolve both, and hand project hits to the same
 			// handler the Files panel uses so they open as preview tabs.
-			projectFileTree: session.fileTree as FileNode[] | undefined,
-			// Same root the Files panel tree is loaded from, so the indices and the
-			// absolute-path conversion agree.
-			projectRoot: session.projectRoot || session.cwd,
+			// Only while the tree describes the working directory: when the Files
+			// panel browses an additional directory, its tree would resolve these
+			// project links against the wrong folder.
+			projectFileTree: workingDirectoryFileTree(session),
+			projectRoot: workingDirectoryOf(session),
 			onOpenProjectFile: onFileClick,
 			content: autoRunContent,
 			contentVersion: autoRunContentVersion,

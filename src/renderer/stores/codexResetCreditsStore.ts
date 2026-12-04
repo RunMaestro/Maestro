@@ -23,7 +23,10 @@
  *  3. **A successful redemption invalidates the usage bars.** Main re-samples
  *     before answering, so this pulls both stores afterwards - otherwise the
  *     panel keeps showing the exhausted windows the user just paid to reopen,
- *     which reads as the redemption having failed.
+ *     which reads as the redemption having failed. OpenAI's usage endpoint
+ *     often still reports the pre-reset numbers for a second or two, so when
+ *     that first sample has not caught up, the store re-samples on a short
+ *     backoff until the bars drop (see `createPostResetResampler`).
  */
 
 import { create } from 'zustand';
@@ -36,10 +39,23 @@ import type {
 } from '../../shared/codexResetCredits';
 import { nextCreditToSpend } from '../../shared/codexResetCredits';
 import { useCodexUsageStore } from './codexUsageStore';
+import { createPostResetResampler, peakOfPercents } from './postResetResample';
 import { generateId } from '../utils/ids';
 import { logger } from '../utils/logger';
 
 const LOG_CONTEXT = '[CodexResetCredits]';
+
+export { POST_RESET_RESAMPLE_DELAYS_MS } from './postResetResample';
+
+const postReset = createPostResetResampler({
+	peakPercent: (codexHomeKey) => {
+		const snapshot = useCodexUsageStore.getState().snapshots[codexHomeKey];
+		return peakOfPercents([snapshot?.session?.percent, snapshot?.weekly?.percent]);
+	},
+	// Late-bound so the store's current `sample` is the one called.
+	sample: () => useCodexUsageStore.getState().sample(),
+	logContext: LOG_CONTEXT,
+});
 
 /** What we know about one account's credits, plus how that read went. */
 export interface CodexResetCreditsEntry {
@@ -140,6 +156,7 @@ export const useCodexResetCreditsStore = create<CodexResetCreditsState>((set, ge
 		}
 
 		set((s) => ({ redeeming: { ...s.redeeming, [codexHomeKey]: true } }));
+		const peakBefore = postReset.peakPercent(codexHomeKey);
 		// One key per logical spend: a retry of THIS spend reuses it, so a dropped
 		// connection cannot cost a second credit.
 		const idempotencyKey = generateId();
@@ -163,6 +180,7 @@ export const useCodexResetCreditsStore = create<CodexResetCreditsState>((set, ge
 					/* Refresh is cosmetic - never turn a good spend into a reported error. */
 				}
 			);
+			if (result.ok) postReset.schedule(codexHomeKey, peakBefore);
 			return { ...result, attempted: true };
 		} catch (error) {
 			logger.error('Codex reset credit redemption threw', LOG_CONTEXT, error);
@@ -177,7 +195,10 @@ export const useCodexResetCreditsStore = create<CodexResetCreditsState>((set, ge
 		}
 	},
 
-	__resetForTests: () => set({ ...initial }),
+	__resetForTests: () => {
+		postReset.cancelAll();
+		set({ ...initial });
+	},
 }));
 
 /**

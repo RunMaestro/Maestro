@@ -20,6 +20,7 @@ import { useSessionStore, selectActiveSession } from '../../stores/sessionStore'
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useUIStore } from '../../stores/uiStore';
 import { useFileExplorerStore } from '../../stores/fileExplorerStore';
+import { workingDirectoryFileTree } from '../../utils/fileTreeRoot';
 import { shouldOpenExternally, flattenTree, type FlatTreeNode } from '../../utils/fileExplorer';
 import { useLayerStack } from '../../contexts/LayerStackContext';
 import { captureException } from '../../utils/sentry';
@@ -102,7 +103,13 @@ export function useFileExplorerEffects(
 	// (same fallback as selectActiveSession) so jump clear / toggleFolder match
 	// the session those fields came from.
 	const activeSessionId = useSessionStore((s) => selectActiveSession(s)?.id);
-	const fileTree = useSessionStore((s) => selectActiveSession(s)?.fileTree);
+	// Chat links resolve against the working directory, so they read the tree
+	// only while it describes that directory (not an additional one the Files
+	// panel is browsing). See workingDirectoryFileTree().
+	const fileTree = useSessionStore((s) => {
+		const session = selectActiveSession(s);
+		return session ? workingDirectoryFileTree(session) : undefined;
+	});
 	const fileExplorerExpanded = useSessionStore((s) => selectActiveSession(s)?.fileExplorerExpanded);
 	const pendingJumpPath = useSessionStore((s) => selectActiveSession(s)?.pendingJumpPath);
 	const setSessions = useMemo(() => useSessionStore.getState().setSessions, []);

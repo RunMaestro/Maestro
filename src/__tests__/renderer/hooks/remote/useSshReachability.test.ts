@@ -1,10 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderHook, waitFor } from '@testing-library/react';
 
-vi.mock('../../../../renderer/contexts/WindowContext', () => ({
-	useIsLifecycleOwner: () => true,
-}));
-
 const notifyToast = vi.fn();
 vi.mock('../../../../renderer/stores/notificationStore', () => ({
 	notifyToast: (...args: unknown[]) => notifyToast(...args),
@@ -63,13 +59,13 @@ describe('useSshReachability', () => {
 		expect(useSshOutageStore.getState().outages).toEqual({});
 	});
 
-	it('announces the recovery of an outage the user saw', () => {
+	it('clears an outage the user saw without a recovery toast', () => {
 		renderHook(() => useSshReachability());
 		push(down);
 		useSshOutageStore.getState().surface('r1');
+		expect(useSshOutageStore.getState().outages.r1).toBeDefined();
 		push(up);
-		expect(notifyToast).toHaveBeenCalledWith(
-			expect.objectContaining({ type: 'success', title: 'SSH connection restored' })
-		);
+		expect(notifyToast).not.toHaveBeenCalled();
+		expect(useSshOutageStore.getState().outages).toEqual({});
 	});
 });

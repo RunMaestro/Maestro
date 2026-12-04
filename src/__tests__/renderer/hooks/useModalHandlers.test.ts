@@ -1640,6 +1640,18 @@ describe('useModalHandlers', () => {
 			expect(inputRef.current!.focus).toHaveBeenCalled();
 		});
 
+		it('LogViewer close effect cancels its pending focus on unmount', () => {
+			const inputRef = createInputRef();
+			const { unmount } = renderHook(() => useModalHandlers(inputRef, createTerminalOutputRef()));
+
+			unmount();
+			act(() => {
+				vi.advanceTimersByTime(60);
+			});
+
+			expect(inputRef.current!.focus).not.toHaveBeenCalled();
+		});
+
 		it('LogViewer close effect falls back to terminalOutputRef when inputRef is null', () => {
 			getModalActions().setLogViewerOpen(true);
 

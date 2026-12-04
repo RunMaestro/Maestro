@@ -15,11 +15,14 @@
  * No side effects. No I/O. Inputs are not mutated.
  */
 
+import type { ClaudeResetGrantCounts } from '../../shared/claudeResetGrants';
+
 export const LIMIT_THRESHOLD_PERCENT = 99;
 
 /**
  * A single usage snapshot for one canonical `CLAUDE_CONFIG_DIR` account.
- * Sourced from `maestro-p --status` and persisted in `claudeUsageStore`.
+ * Sourced from Anthropic's OAuth usage endpoint when a stored sign-in allows,
+ * otherwise from `maestro-p --status`, and persisted in `claudeUsageStore`.
  *
  * `authState` distinguishes a real measurement from a "Not logged in" stub.
  * The field is optional purely for back-compat with snapshots persisted
@@ -62,6 +65,24 @@ export interface UsageSnapshot {
 	 * to "Fable" - so `label` carries whatever the panel actually called it.
 	 */
 	weekSonnetOnly: { percent: number; resetsAt?: string; label?: string };
+	/**
+	 * Reset-grant inventory, carried free on the OAuth usage read. Absent when
+	 * the sample came from the `/usage` probe, which cannot see grants.
+	 */
+	resetGrants?: ClaudeResetGrantCounts;
+	/**
+	 * Where the reading came from: `api` (Anthropic's OAuth usage endpoint) or
+	 * `probe` (the `maestro-p --status` screen scrape). Absent on snapshots
+	 * persisted before the API path existed, which were all probe readings.
+	 */
+	source?: 'api' | 'probe';
+	/**
+	 * Whether `CLAUDE_CONFIG_DIR` was explicitly set in the spawn env that
+	 * produced this snapshot. On macOS, Claude Code stores its Keychain login
+	 * under the hashed service when `CLAUDE_CONFIG_DIR` is set (even when it
+	 * points at `~/.claude`) and under the unsuffixed service only when unset.
+	 */
+	explicitConfigDir?: boolean;
 }
 
 export interface SelectModeInput {

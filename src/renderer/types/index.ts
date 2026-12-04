@@ -628,6 +628,11 @@ export interface BatchRunConfig {
 	// document and loop pass instead of the top. Never set by a launch modal.
 	// See src/shared/autorunRestartResume.ts.
 	resumeFrom?: import('../../shared/autorunRestartResume').AutoRunResumePoint;
+	// Set only on a launch that continues a run the app quit in the middle of,
+	// document or goal: the active time already spent and the Usage Dashboard
+	// row to keep recording into, so the quit leaves no seam in the run's clock
+	// or its longest-run record. Never set by a launch modal.
+	carryOver?: import('../../shared/autorunRestartResume').AutoRunCarryOver;
 }
 
 // Import BatchProcessingState for state machine integration
@@ -1387,6 +1392,13 @@ export interface Session {
 	// working directory. Prompt-level grants: rendered into the Maestro system
 	// prompt as {{ADDITIONAL_DIRECTORIES}}, not enforced by a sandbox.
 	additionalDirectories?: AdditionalDirectory[];
+	/**
+	 * The Additional Directory the Files panel is browsing, or undefined for the
+	 * working directory. View state only: the agent still runs in `cwd`. Honored
+	 * only while it is still one of `additionalDirectories`; resolve it with
+	 * `resolveFileTreeRoot()` (src/shared/fileTreeRoot.ts), never read it raw.
+	 */
+	fileTreeRoot?: string;
 	createdAt: number; // Timestamp when the session was created
 	aiLogs: LogEntry[];
 	// DEPRECATED: Legacy shell output logs - terminal tabs use xterm.js with direct PTY streaming

@@ -23,7 +23,7 @@ import { gitService } from './git';
 import { resolveGitCwd, resolveGitSshRemoteId } from '../hooks/git/useGitAgentActions';
 import { parseGitDiff, type ParsedFileDiff } from '../utils/gitDiffParser';
 import { generateId } from '../utils/ids';
-import { isSameDirectory } from '../utils/agentWorkingDirectory';
+import { isSameDirectory } from '../../shared/sameDirectory';
 import {
 	anchorForLines,
 	findOutdatedComments,

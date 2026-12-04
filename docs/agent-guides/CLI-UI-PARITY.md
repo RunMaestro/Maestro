@@ -106,8 +106,8 @@ and the placement flags apply.
 
 ### Verbs that accept the flag and ignore it
 
-`refresh-files` renders no notice and moves no selection: the Files panel it
-refreshes is only drawn for the agent already on screen. It still accepts
+`refresh-files` and `files-root` render no notice and move no selection: the
+Files panel they touch is only drawn for the agent already on screen. It still accepts
 `--background`, and `ALREADY_QUIET_VERBS` in `shared/focusPlacement.ts` is where
 that is recorded.
 
@@ -269,6 +269,7 @@ Notification center history uses the live desktop `notificationStore` over a req
 | Side question about a tab (`/btw <question>`)                                                                             | `ask <agent> "<question>" --btw [--tab <tab-id>]`                                                |
 | Open a file / URL / terminal tab                                                                                          | `open-file`, `open-browser`, `open-terminal`                                                     |
 | Click a folder link (reveal it in the Files panel)                                                                        | `open-file <folder>` (both ride `revealPathInFileTree`)                                          |
+| Files panel `⋯` switcher: browse an Additional Directory, or Main                                                         | `files-root <dir>`, `files-root --main`; read: `files-root [--json]`                             |
 | Open a modal or dashboard                                                                                                 | `open <surface> [--tab]` (registry in `src/shared/uiSurfaces.ts`)                                |
 | Auto Run: start, stop, resume, skip, abort                                                                                | `auto-run`, `stop-auto-run`, `resume-auto-run`, ...                                              |
 | Settings, theme, Encore features                                                                                          | `settings`, `theme`, `set-theme`, `encore`                                                       |
@@ -313,6 +314,7 @@ Notification center history uses the live desktop `notificationStore` over a req
 | Usage Dashboard: Export button (JSON, or a zip of CSVs)                                                                   | `stats-export -o <path> [-f csv\|json] [-r <range>] [--json]`                                    |
 | Left Bar: Archive / Unarchive a group chat                                                                                | `group-chat archive <chat>` / `--restore` (read back with `group-chat list --all`)               |
 | Left Bar / Cmd+Shift+U: Mark a group chat unread / read                                                                   | `group-chat unread <chat>` / `group-chat read <chat>` (read back with `group-chat list`)         |
+| New Group Chat: moderator SSH Remote Execution                                                                            | `group-chat start <name> --moderator-ssh-remote <id>`                                            |
 | Group chat: add an agent by @mention in a message                                                                         | `group-chat add <chat> <agent>` (ID, ID prefix or name; read back with `group-chat status`)      |
 | Browser Design Mode: add a picked element to the message (pick card)                                                      | `browser-pick <tab> -s <css> [--note]`; read: `browser-picks`, its `--json` text and `pickId`    |
 | Browser Design Mode: queue a pick as its own message (pick card's Queue button, Alt+Enter)                                | `browser-pick <tab> -s <css> --queue`; id in `--json`; read: `queue list`; undo: `queue remove`  |
@@ -427,6 +429,15 @@ pipeline` reaches the graph but cannot name what it shows. Pure view state
     `agents:detect` or `agents:reprobe` to report detected provider binaries.
     Agents can check `command -v <binary>` (or `where <binary>` on Windows) in
     their own shell.
+16. **List and redeem usage resets** (Usage Dashboard quota rows, **Usage
+    resets** block, **Reset now**). Neither the Codex reset credits
+    (`agents:getCodexResetCredits` / `agents:consumeCodexResetCredit`) nor the
+    Claude reset grants (`agents:getClaudeResetGrants` /
+    `agents:consumeClaudeResetGrant`) have a `maestro-cli` verb. The main-process
+    primitives take a plain account dir, so a verb is a thin WS route over
+    `codex-reset-credits.ts` / `claude-reset-grants.ts`. It must keep the
+    renderer's guards: one claim at a time per account, and a confirmation (an
+    explicit `--yes`) because a reset is finite and cannot be undone.
 
 ### Audit backlog (2026-09-27)
 

@@ -16,6 +16,11 @@
  * The task in flight at the quit is not finished: its box is still unchecked,
  * so the resumed run picks it up again from the top. That is the same contract
  * as a resume after an agent error.
+ *
+ * The run's active elapsed time and its Usage Dashboard row also cross the
+ * quit, so the resumed launch continues the same clock and the same stats row:
+ * the time the app was down is not counted, and a long run can still set the
+ * longest-run record.
  */
 
 import type { BatchRunConfig } from '../types';
@@ -23,7 +28,9 @@ import { useBatchStore } from '../stores/batchStore';
 import { selectSessionById, useSessionStore } from '../stores/sessionStore';
 import { notifyToast } from '../stores/notificationStore';
 import { logger } from '../utils/logger';
+import { autoRunActiveElapsedMs } from '../hooks/batch/useTimeTracking';
 import {
+	carryOverFromEntry,
 	isRestartEntryFresh,
 	remainingGoalIterations,
 	type AutoRunRestartEntry,
@@ -33,9 +40,11 @@ import {
 const LOG_CONTEXT = '[AutoRunRestartResume]';
 
 interface TrackedLaunch {
-	/** Launch config without any resume point it was started from. */
+	/** Launch config without any resume point or carry-over it was started from. */
 	config: BatchRunConfig;
 	folderPath: string;
+	/** Usage Dashboard row the run records into, once stats gave it one. */
+	statsAutoRunId?: string;
 	/** Working copy of the reset-on-completion document now being processed. */
 	workingCopy?: { documentIndex: number; loopIteration: number; path: string };
 }
@@ -48,8 +57,16 @@ export function trackAutoRunLaunch(
 	config: BatchRunConfig,
 	folderPath: string
 ): void {
-	const { resumeFrom: _resumeFrom, ...launchConfig } = config;
+	// The saved entry recomputes both from the live run, which already includes
+	// what this launch inherited; keeping them would count the inheritance twice.
+	const { resumeFrom: _resumeFrom, carryOver: _carryOver, ...launchConfig } = config;
 	launches.set(sessionId, { config: launchConfig, folderPath });
+}
+
+/** Called by a runner once it knows the Usage Dashboard row it records into. */
+export function noteAutoRunStatsId(sessionId: string, statsAutoRunId: string | null): void {
+	const launch = launches.get(sessionId);
+	if (launch && statsAutoRunId) launch.statsAutoRunId = statsAutoRunId;
 }
 
 /** Called by the document runner when it starts work in a working copy. */
@@ -107,6 +124,7 @@ export function buildRestartEntries(
 				? workingCopy.path
 				: undefined;
 		const sessionName = selectSessionById(sessionId)(sessionState)?.name;
+		const elapsedMs = Math.max(0, Math.round(autoRunActiveElapsedMs(state, now)));
 
 		entries.push({
 			sessionId,
@@ -118,6 +136,8 @@ export function buildRestartEntries(
 				// `goalIteration` is the 1-based iteration in flight, which did not finish.
 				goalIterationsCompleted: Math.max(0, (state.goalIteration ?? 1) - 1),
 			}),
+			elapsedMs,
+			...(launch.statsAutoRunId && { statsAutoRunId: launch.statsAutoRunId }),
 			reason,
 			savedAt: now,
 		});
@@ -143,7 +163,8 @@ export async function saveAutoRunsForRestart(reason: AutoRunRestartReason): Prom
 
 /** The config a saved run is launched with on the next start. */
 export function buildResumedConfig(entry: AutoRunRestartEntry<BatchRunConfig>): BatchRunConfig {
-	const { config } = entry;
+	const carryOver = carryOverFromEntry(entry);
+	const config: BatchRunConfig = { ...entry.config, ...(carryOver && { carryOver }) };
 	if (config.goalConfig) {
 		return {
 			...config,

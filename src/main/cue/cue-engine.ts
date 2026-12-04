@@ -924,6 +924,10 @@ export class CueEngine {
 				`[CUE] Config reloaded for "${result.sessionName}" (${result.activeCount ?? 0} subscriptions)`,
 				{ type: 'configReloaded', sessionId } satisfies CueLogPayload
 			);
+			// A hand-edited cue.yaml can open capacity (command lane turned on,
+			// a cap raised) just like the Settings panel can, so admit whatever
+			// queued work now fits instead of waiting for a run to finish.
+			this.runManager.drainAllQueues();
 		} else if (result.configRemoved && result.sessionName) {
 			this.meteredOnLog('cue', `[CUE] Config removed for "${result.sessionName}"`, {
 				type: 'configRemoved',
@@ -1259,6 +1263,16 @@ export class CueEngine {
 		// with a bogus "settings.owner_agent_id ... does not match any agent"
 		// warning. Each file keeps its OWN existing values via the merge below.
 		const globalSettings = withoutPerRootCueSettings(settings);
+		// `max_concurrent_commands` is off when the key is ABSENT, so "the panel
+		// object lacks it" must not mean "turn it off": the panel reads the first
+		// root's settings, and treating absence as a clear would wipe every other
+		// root's lane whenever any unrelated field was edited. Only an explicit
+		// `0` (the panel's empty field) clears it; absence leaves each file's own
+		// value alone. The key is never written as `undefined` (yaml.dump throws).
+		const clearCommandLane = globalSettings.max_concurrent_commands === 0;
+		if (globalSettings.max_concurrent_commands === undefined || clearCommandLane) {
+			delete globalSettings.max_concurrent_commands;
+		}
 		// Dedupe by config root so two sessions sharing the same cue.yaml don't
 		// cause a double-write race. Prefer `configRoot` (config-from-ancestor
 		// case) over the session's own projectRoot.
@@ -1278,7 +1292,12 @@ export class CueEngine {
 				if (!file) continue;
 				const parsed = (yaml.load(file.raw) ?? {}) as Record<string, unknown>;
 				const existingSettings = (parsed.settings ?? {}) as Record<string, unknown>;
-				parsed.settings = { ...existingSettings, ...globalSettings };
+				const mergedSettings: Record<string, unknown> = {
+					...existingSettings,
+					...globalSettings,
+				};
+				if (clearCommandLane) delete mergedSettings.max_concurrent_commands;
+				parsed.settings = mergedSettings;
 				const dumped = yaml.dump(parsed, {
 					indent: 2,
 					lineWidth: 120,
@@ -1300,7 +1319,13 @@ export class CueEngine {
 		// the updated values immediately (without waiting for a YAML re-read).
 		for (const state of states.values()) {
 			state.config.settings = { ...state.config.settings, ...globalSettings };
+			if (clearCommandLane) delete state.config.settings.max_concurrent_commands;
 		}
+
+		// A settings change can free capacity with no run finishing (the
+		// command lane turned on, a cap raised). Admit queued work now rather
+		// than leaving it idle until some unrelated run ends.
+		this.runManager.drainAllQueues();
 
 		return { writtenRoots };
 	}

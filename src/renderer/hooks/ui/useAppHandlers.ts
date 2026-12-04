@@ -11,6 +11,7 @@ import { selectActiveSession, useSessionStore } from '../../stores/sessionStore'
 import { useUIStore } from '../../stores/uiStore';
 import { generateId } from '../../utils/ids';
 import { isAbsolutePath } from '../../../shared/formatters';
+import { resolveFileTreeRoot } from '../../../shared/fileTreeRoot';
 import { closeFileTab as closeFileTabHelper } from '../../utils/tabHelpers';
 import type { MediaOpenMode } from '../tabs/internal/types';
 import { logger } from '../../utils/logger';
@@ -352,11 +353,11 @@ export function useAppHandlers(deps: UseAppHandlersDeps): UseAppHandlersReturn {
 			if (node.type !== 'file') return;
 
 			// An already-absolute `path` (e.g. from the Fuzzy File Search absolute-path
-			// open) is used verbatim. Otherwise the file tree is rooted at projectRoot,
-			// so a relative path is resolved against it (not fullPath, which can diverge
-			// from the file tree root).
+			// open) is used verbatim. Otherwise the path is relative to the directory
+			// the Files panel shows (the working directory or an additional one), so
+			// it is resolved against that root.
 			const isAbsoluteInput = isAbsolutePath(path);
-			const treeRoot = activeSession.projectRoot || activeSession.fullPath;
+			const treeRoot = resolveFileTreeRoot(activeSession);
 			const fullPath = isAbsoluteInput ? path : `${treeRoot}/${path}`;
 
 			// Get SSH remote ID - use sshRemoteId (set after AI spawns) or fall back to sessionSshRemoteConfig

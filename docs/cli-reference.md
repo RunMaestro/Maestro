@@ -455,13 +455,14 @@ Start, message, and inspect group chats in the desktop app
 
 Create a group chat and send its moderator the opening message
 
-| Option                      | Description                                                                       | Default |
-| --------------------------- | --------------------------------------------------------------------------------- | ------- |
-| `-p, --participant <agent>` | Participant agent ID or name (repeatable; at least one)                           | `[]`    |
-| `--moderator <agent-type>`  | Moderator agent type (e.g. claude-code); defaults to the first participant's type | -       |
-| `-m, --message <text>`      | Opening message for the moderator (defaults to the name)                          | -       |
-| `--message-file <path>`     | Read the opening message from a file                                              | -       |
-| `--json`                    | Output as JSON (for scripting)                                                    | -       |
+| Option                        | Description                                                                        | Default |
+| ----------------------------- | ---------------------------------------------------------------------------------- | ------- |
+| `-p, --participant <agent>`   | Participant agent ID or name (repeatable; at least one)                            | `[]`    |
+| `--moderator <agent-type>`    | Moderator agent type (e.g. claude-code); defaults to the first participant's type  | -       |
+| `--moderator-ssh-remote <id>` | Run the moderator on this SSH remote (ID or unique prefix) instead of this machine | -       |
+| `-m, --message <text>`        | Opening message for the moderator (defaults to the name)                           | -       |
+| `--message-file <path>`       | Read the opening message from a file                                               | -       |
+| `--json`                      | Output as JSON (for scripting)                                                     | -       |
 
 ## `maestro-cli group-chat send <chat> [message]`
 
@@ -694,6 +695,17 @@ Refresh the file tree in the Maestro desktop app (never moves the view)
 | `-a, --agent <id>` | Target agent by ID (defaults to active)                                   | -       |
 | `--background`     | Accepted and ignored: this refresh never moves the view or shows a notice | -       |
 | `--json`           | Output as JSON (for scripting)                                            | -       |
+
+## `maestro-cli files-root [directory]`
+
+Show or set which directory an agent's Files panel lists: its working directory or one of its Additional Directories (view only; never moves the view)
+
+| Option             | Description                                                              | Default |
+| ------------------ | ------------------------------------------------------------------------ | ------- |
+| `-a, --agent <id>` | Target agent by ID (defaults to active)                                  | -       |
+| `--main`           | Show the working directory again                                         | -       |
+| `--background`     | Accepted and ignored: this switch never moves the view or shows a notice | -       |
+| `--json`           | Output as JSON (for scripting)                                           | -       |
 
 ## `maestro-cli refresh-auto-run`
 

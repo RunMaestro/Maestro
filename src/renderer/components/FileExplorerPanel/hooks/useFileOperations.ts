@@ -11,6 +11,7 @@ import {
 } from '../../../utils/fileExplorer';
 import { captureException } from '../../../utils/sentry';
 import type { RenameModalState, DeleteModalState, NewFileModalState } from '../types';
+import { resolveFileTreeRoot } from '../../../../shared/fileTreeRoot';
 
 interface UseFileOperationsArgs {
 	session: Session;
@@ -56,6 +57,9 @@ export function useFileOperations({
 	expandFolder,
 	onShowFlash,
 }: UseFileOperationsArgs): UseFileOperationsResult {
+	// Tree paths are relative to the directory the Files panel shows, which
+	// may be an additional directory rather than the working directory.
+	const treeRoot = resolveFileTreeRoot(session);
 	// Rename modal state
 	const [renameModal, setRenameModal] = useState<RenameModalState | null>(null);
 	const [renameValue, setRenameValue] = useState('');
@@ -73,12 +77,12 @@ export function useFileOperations({
 
 	const openRenameModal = useCallback(
 		(node: FileNode, path: string) => {
-			const absolutePath = `${session.fullPath}/${path}`;
+			const absolutePath = `${treeRoot}/${path}`;
 			setRenameModal({ node, path, absolutePath });
 			setRenameValue(node.name);
 			setRenameError(null);
 		},
-		[session.fullPath]
+		[treeRoot]
 	);
 
 	const closeRenameModal = useCallback(() => setRenameModal(null), []);
@@ -212,7 +216,7 @@ export function useFileOperations({
 	// Open delete confirmation modal
 	const openDeleteModal = useCallback(
 		async (node: FileNode, path: string) => {
-			const absolutePath = `${session.fullPath}/${path}`;
+			const absolutePath = `${treeRoot}/${path}`;
 			const modalData: DeleteModalState = { node, path, absolutePath };
 
 			if (node.type === 'folder') {
@@ -236,7 +240,7 @@ export function useFileOperations({
 
 			setDeleteModal(modalData);
 		},
-		[session.fullPath, sshRemoteId]
+		[treeRoot, sshRemoteId]
 	);
 
 	const closeDeleteModal = useCallback(() => setDeleteModal(null), []);

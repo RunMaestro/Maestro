@@ -73,6 +73,8 @@ const folderNode: FileNode = {
 const session = {
 	id: 'sess-1',
 	fullPath: '/project',
+	cwd: '/project',
+	projectRoot: '/project',
 	fileTree: [
 		fileNode,
 		{ name: 'README.md', type: 'file' },
@@ -462,7 +464,12 @@ describe('useFileContextMenu', () => {
 		const openModal = vi.fn();
 		vi.mocked(modalStore.useModalStore.getState).mockReturnValueOnce({ openModal } as any);
 
-		const winSession = { ...session, fullPath: 'C:\\Users\\Test' };
+		const winSession = {
+			...session,
+			fullPath: 'C:\\Users\\Test',
+			cwd: 'C:\\Users\\Test',
+			projectRoot: 'C:\\Users\\Test',
+		};
 		const { result } = renderHook(() =>
 			useFileContextMenu({ ...defaultArgs, session: winSession })
 		);
@@ -528,7 +535,12 @@ describe('useFileContextMenu', () => {
 
 	it('handleOpenInMaestroBrowser preserves Windows drive-letter file:// URLs', () => {
 		const onOpenBrowserTabAt = vi.fn();
-		const windowsSession = { ...session, fullPath: 'C:\\Users\\Test Project' } as any;
+		const windowsSession = {
+			...session,
+			fullPath: 'C:\\Users\\Test Project',
+			cwd: 'C:\\Users\\Test Project',
+			projectRoot: 'C:\\Users\\Test Project',
+		} as any;
 		const { result } = renderHook(() =>
 			useFileContextMenu({ ...defaultArgs, session: windowsSession, onOpenBrowserTabAt })
 		);

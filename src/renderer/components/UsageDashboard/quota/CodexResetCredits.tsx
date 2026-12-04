@@ -25,7 +25,6 @@
  */
 
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
-import { RotateCcw, Ticket } from 'lucide-react';
 
 import type { Theme } from '../../../types';
 import type { CodexResetCreditCounts } from '../../../../shared/codexResetCredits';
@@ -37,6 +36,7 @@ import {
 import { useCodexResetCreditsStore } from '../../../stores/codexResetCreditsStore';
 import { useModalStore } from '../../../stores/modalStore';
 import { notifyToast } from '../../../stores/notificationStore';
+import { ResetCreditsSection, type ResetCreditRow } from './ResetCreditsSection';
 
 interface CodexResetCreditsProps {
 	/** Canonical CODEX_HOME this list belongs to. */
@@ -136,90 +136,44 @@ export const CodexResetCredits = memo(function CodexResetCredits({
 	// row under every account is pure noise.
 	if (!hasAnything) return null;
 
+	const rows: ResetCreditRow[] = credits.map((credit) => ({
+		id: credit.id,
+		title: credit.title ?? 'Usage reset',
+		subtitle: `${describeCreditExpiry(credit, now)}${credit.grantedBy ? ` · from ${credit.grantedBy}` : ''}`,
+		// The tooltip is where the wasteful verdict earns its keep: the button
+		// looks identical either way, so the warning has to be reachable before
+		// the click, not only in the dialog after it.
+		buttonTitle: spend.reason,
+	}));
+
 	return (
-		<div
-			className="mt-2 pt-2 border-t"
-			style={{ borderColor: `${theme.colors.border}80` }}
-			data-testid={`${testIdPrefix}-reset-credits`}
-		>
-			<div className="flex items-center gap-2 mb-1.5">
-				<Ticket className="w-3.5 h-3.5" style={{ color: theme.colors.accent }} />
-				<span className="text-xs font-medium" style={{ color: theme.colors.textMain }}>
-					Usage resets
-				</span>
-				<span className="text-xs" style={{ color: theme.colors.textDim }}>
-					{counts.available} available
-					{/* Only ever spell out the applicable count when it DISAGREES with
-					    inventory. Saying "2 available, 2 usable now" on the happy path is
-					    a distinction the user does not need to think about. */}
-					{counts.applicable !== undefined && counts.applicable < counts.available
-						? ` · ${counts.applicable} would take effect now`
-						: ''}
-				</span>
-			</div>
-
-			{entry?.error && (
-				<p className="text-xs mb-1.5" style={{ color: theme.colors.warning }}>
-					{entry.error}
-				</p>
-			)}
-
-			{loading && !entry && (
-				<p className="text-xs" style={{ color: theme.colors.textDim }}>
-					Loading resets...
-				</p>
-			)}
-
-			{credits.map((credit) => (
-				<div
-					key={credit.id}
-					className="flex items-center gap-2 py-1"
-					data-testid={`${testIdPrefix}-reset-credit-${credit.id}`}
-				>
-					{/* Button first: the action is what the row is for, and parking it
-					    at the far right of a full-width panel strands it acres away
-					    from the credit it acts on. */}
-					<button
-						type="button"
-						disabled={redeeming}
-						onClick={() => handleRedeem(credit.id, credit.title ?? 'Usage reset')}
-						className="flex items-center gap-1.5 px-2 py-1 rounded text-xs font-medium transition-colors hover:opacity-80 disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
-						style={{
-							backgroundColor: `${theme.colors.accent}22`,
-							color: theme.colors.accent,
-							border: `1px solid ${theme.colors.accent}40`,
-						}}
-						// The tooltip is where the wasteful verdict earns its keep: the
-						// button looks identical either way, so the warning has to be
-						// reachable before the click, not only in the dialog after it.
-						title={spend.reason}
-						data-testid={`${testIdPrefix}-reset-credit-redeem-${credit.id}`}
-					>
-						<RotateCcw className="w-3 h-3" />
-						{redeeming ? 'Resetting...' : 'Reset now'}
-					</button>
-					<div className="flex flex-col min-w-0 flex-1">
-						<span className="text-xs truncate" style={{ color: theme.colors.textMain }}>
-							{credit.title ?? 'Usage reset'}
-						</span>
-						<span className="text-xs" style={{ color: theme.colors.textDim }}>
-							{describeCreditExpiry(credit, now)}
-							{credit.grantedBy ? ` · from ${credit.grantedBy}` : ''}
-						</span>
-					</div>
-				</div>
-			))}
-
-			{/* Inventory without a list: the detail read failed or has not landed,
-			    but the usage sample says credits exist. Say so rather than showing
-			    nothing, which would read as the account holding none. */}
-			{credits.length === 0 && snapshotAvailable > 0 && !loading && (
-				<p className="text-xs" style={{ color: theme.colors.textDim }}>
-					{entry
+		<ResetCreditsSection
+			available={counts.available}
+			// Only ever spell out the applicable count when it DISAGREES with
+			// inventory. Saying "2 available, 2 usable now" on the happy path is a
+			// distinction the user does not need to think about.
+			countNote={
+				counts.applicable !== undefined && counts.applicable < counts.available
+					? ` · ${counts.applicable} would take effect now`
+					: undefined
+			}
+			error={entry?.error}
+			loading={loading && !entry}
+			rows={rows}
+			redeeming={redeeming}
+			onRedeem={(row) => handleRedeem(row.id, row.title)}
+			// Inventory without a list: the detail read failed or has not landed,
+			// but the usage sample says credits exist. Say so rather than showing
+			// nothing, which would read as the account holding none.
+			emptyMessage={
+				snapshotAvailable > 0 && !loading
+					? entry
 						? 'No redeemable resets on this account right now.'
-						: `${snapshotAvailable} reset${snapshotAvailable === 1 ? '' : 's'} reported, details unavailable.`}
-				</p>
-			)}
-		</div>
+						: `${snapshotAvailable} reset${snapshotAvailable === 1 ? '' : 's'} reported, details unavailable.`
+					: undefined
+			}
+			theme={theme}
+			testIdPrefix={testIdPrefix}
+		/>
 	);
 });
