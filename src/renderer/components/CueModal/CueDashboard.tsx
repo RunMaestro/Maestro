@@ -13,6 +13,7 @@ import type { CuePipeline, CueGraphSession } from '../../../shared/cue-pipeline-
 import type { CueRunResult } from '../../../shared/cue/contracts';
 import { CUE_COLOR } from '../../../shared/cue-pipeline-types';
 import { compareNamesIgnoringEmojis } from '../../../shared/emojiUtils';
+import { isUnreadableLeaseReason } from '../../../shared/cue/lease-reason';
 import { SessionsTable } from './SessionsTable';
 import { ActiveRunsList } from './ActiveRunsList';
 import { CueDashboardStats } from './CueDashboardStats';
@@ -183,7 +184,7 @@ export function CueDashboard({
 				>
 					<AlertTriangle className="w-3.5 h-3.5 flex-shrink-0" />
 					<span className="flex-1">
-						{leaseBlockedReason.startsWith('Could not read the Cue engine lease')
+						{isUnreadableLeaseReason(leaseBlockedReason)
 							? leaseBlockedReason
 							: `${leaseBlockedReason}. This window will take over automatically when that process stops.`}
 					</span>

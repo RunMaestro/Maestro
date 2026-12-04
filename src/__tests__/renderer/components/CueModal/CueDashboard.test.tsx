@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { CueDashboard } from '../../../../renderer/components/CueModal/CueDashboard';
+import { formatUnreadableLeaseReason } from '../../../../shared/cue/lease-reason';
 import type { Theme } from '../../../../renderer/types';
 
 // Stub child components to isolate CueDashboard behavior
@@ -248,15 +249,10 @@ describe('CueDashboard', () => {
 	});
 
 	it('omits takeover sentence when lease file could not be read', () => {
-		render(
-			<CueDashboard
-				{...makeProps({
-					leaseBlockedReason: 'Could not read the Cue engine lease (EBUSY), retrying',
-				})}
-			/>
-		);
+		const reason = formatUnreadableLeaseReason('EBUSY');
+		render(<CueDashboard {...makeProps({ leaseBlockedReason: reason })} />);
 		const notice = screen.getByTestId('cue-lease-blocked-notice');
-		expect(notice).toHaveTextContent('Could not read the Cue engine lease (EBUSY), retrying');
+		expect(notice).toHaveTextContent(reason);
 		expect(notice.textContent).not.toContain('when that process stops');
 	});
 });

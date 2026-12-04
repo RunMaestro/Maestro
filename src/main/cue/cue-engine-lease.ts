@@ -73,6 +73,7 @@ import {
 	probeProcess,
 	type ProcessIdentity,
 } from '../../shared/processIdentity';
+import { formatUnreadableLeaseReason } from '../../shared/cue/lease-reason';
 
 export interface CueEngineLeaseRecord extends ProcessIdentity {
 	instanceId: string;
@@ -263,7 +264,7 @@ export function createCueEngineLease(options: CueEngineLeaseOptions): CueEngineL
 			const detail = code ?? (err instanceof Error ? err.message : String(err));
 			return {
 				ok: false,
-				reason: `Could not read the Cue engine lease (${detail}), retrying`,
+				reason: formatUnreadableLeaseReason(detail),
 			};
 		}
 	}

@@ -17,6 +17,7 @@ import {
 	type CueEngineLeaseRecord,
 } from '../../../main/cue/cue-engine-lease';
 import { readProcessStartToken } from '../../../shared/processIdentity';
+import { formatUnreadableLeaseReason } from '../../../shared/cue/lease-reason';
 import { bundleForChildProcess, runChildren } from '../../helpers/childProcessBundle';
 
 const tokensSupported = process.platform === 'linux' || process.platform === 'darwin';
@@ -284,7 +285,7 @@ describe('cue-engine-lease', () => {
 					ok: false,
 					holder: null,
 					unreadable: true,
-					reason: 'Could not read the Cue engine lease (EBUSY), retrying',
+					reason: formatUnreadableLeaseReason('EBUSY'),
 				});
 
 				// Once EBUSY clears, the live peer is seen normally.
