@@ -1604,7 +1604,9 @@ mirror: the mirror copies one file, and a WAL store's newest steps can still sit
   the message starts with it, and a tab's first turn starts with Maestro's embedded system
   prompt, so each skill expands to its slash text plus `Use the skill at "<SKILL.md path>".`
   (the Codex shape): resumed turns keep native loading, and a first turn still names the file
-  (a `disable-model-invocation` skill came back empty once without it, never with it). The
+  (a `disable-model-invocation` skill came back empty once without it, never with it). A
+  skill whose path contains `$ARGUMENTS` expands to the slash text alone, since argument
+  expansion would rewrite the path; it loads natively on resumed turns only. The
   TUI's own commands are not offered: print mode refuses `/clear` and `/skills` over
   `--input-format stream-json`, and sends `/compact` to the model as text.
 - **Batch runs pass `--dangerously-skip-permissions`.** Without it, headless mode soft-denies

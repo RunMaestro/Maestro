@@ -2287,13 +2287,12 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 						customEnvVars,
 						agentConfigsStore.get('configs', {}).antigravity?.customEnvVars
 					);
+					const shellEnvVars = settingsStore?.get('shellEnvVars', {}) ?? {};
 					const skills = await probeAntigravitySkillsCached(
 						commandPath,
 						cwd,
-						agentEnv,
-						Object.keys(agentEnv).length
-							? buildChildProcessEnv(agentEnv, false, settingsStore?.get('shellEnvVars', {}))
-							: undefined
+						buildChildProcessEnv(agentEnv, false, shellEnvVars),
+						{ agentEnv, shellEnvVars }
 					);
 					if (!skills) return null;
 					logger.info(`Discovered ${skills.length} skills for ${agentId}`, LOG_CONTEXT);

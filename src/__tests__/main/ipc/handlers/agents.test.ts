@@ -3766,7 +3766,7 @@ describe('agents IPC handlers', () => {
 				'/usr/local/bin/agy',
 				['-p', '/skills', '--output-format', 'json'],
 				'/test',
-				{ timeout: 30_000 }
+				expect.objectContaining({ timeout: 30_000 })
 			);
 		});
 
@@ -3827,6 +3827,32 @@ describe('agents IPC handlers', () => {
 				.mocked(execFileNoThrow)
 				.mock.calls.find(([, args]) => args?.[0] === '-p') as any[];
 			expect(probe[3].env).toEqual(expect.objectContaining({ GEMINI_CLI_HOME: '/alt' }));
+		});
+
+		// Like Codex discovery: the global shell vars apply even with no agent vars.
+		it('probes Antigravity with the global shell vars', async () => {
+			mockAgentDetector.getAgent.mockResolvedValue({
+				id: 'antigravity',
+				available: true,
+				path: '/usr/local/bin/agy',
+			});
+			const settingsStore = {
+				get: vi.fn((key: string, fallback?: unknown) =>
+					key === 'shellEnvVars' ? { GEMINI_CLI_HOME: '/shell' } : fallback
+				),
+				set: vi.fn(),
+			};
+			handlers.clear();
+			registerAgentsHandlers({ ...deps, settingsStore: settingsStore as any });
+			answerAgy({ stdout: agySkills([]), stderr: '', exitCode: 0 });
+
+			const handler = handlers.get('agents:discoverSlashCommands');
+			await handler!({} as any, 'antigravity', '/test');
+
+			const probe = vi
+				.mocked(execFileNoThrow)
+				.mock.calls.find(([, args]) => args?.[0] === '-p') as any[];
+			expect(probe[3].env).toEqual(expect.objectContaining({ GEMINI_CLI_HOME: '/shell' }));
 		});
 
 		it('probes an agy found only at the custom path', async () => {

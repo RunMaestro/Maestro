@@ -212,11 +212,12 @@ const cache = createTtlPromiseCache<AntigravitySkillCommand[] | null>(
 export function probeAntigravitySkillsCached(
 	commandPath: string,
 	cwd: string,
-	agentEnv: Record<string, string> = {},
-	env?: NodeJS.ProcessEnv
+	env?: NodeJS.ProcessEnv,
+	envLayers: Record<string, unknown> = {}
 ): Promise<AntigravitySkillCommand[] | null> {
-	// Keyed by the agent's own vars (which can move agy's config), not the full env.
-	const key = [commandPath, cwd, canonicalJson(agentEnv)].join('\0');
+	// Keyed by the vars layered over the app's env (the agent's and the global
+	// shell vars, which can move agy's config), not the whole env.
+	const key = [commandPath, cwd, canonicalJson(envLayers)].join('\0');
 	return cache.get(key, () => probeAntigravitySkills(commandPath, cwd, env));
 }
 

@@ -293,6 +293,9 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 		const session = selectActiveSession(s);
 		return isSessionRemote(session) ? getSessionSshRemoteId(session) : undefined;
 	});
+	// Turning SSH on before a remote is picked leaves the remote id unset, so it
+	// is watched on its own: the agent must drop a list found on this machine.
+	const activeSshEnabled = useSessionStore((s) => isSessionRemote(selectActiveSession(s)));
 	const activeProjectRoot = useSessionStore((s) => selectActiveSession(s)?.projectRoot);
 
 	// --- Store actions (stable) ---
@@ -594,6 +597,7 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 		activeCodexEnv,
 		codexShellEnv,
 		activeSshRemoteId,
+		activeSshEnabled,
 		activeProjectRoot,
 	]);
 
