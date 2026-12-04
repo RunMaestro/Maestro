@@ -1,7 +1,10 @@
 import React from 'react';
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
-import { FileTreeTruncatedBanner } from '../../../../../renderer/components/FileExplorerPanel/components/FileTreeTruncatedBanner';
+import {
+	FileTreeTruncatedBanner,
+	resolveNextTruncationCap,
+} from '../../../../../renderer/components/FileExplorerPanel/components/FileTreeTruncatedBanner';
 
 const theme = {
 	colors: { warning: '#F59E0B', textMain: '#fff', textDim: '#888', border: '#333', bgMain: '#111' },
@@ -22,7 +25,7 @@ describe('FileTreeTruncatedBanner', () => {
 		expect(screen.getByText(/100,000/)).toBeTruthy();
 	});
 
-	it('shows "the configured cap" when previousCap is undefined', () => {
+	it('shows "the configured cap" without stray "entries" or "Load more (more)" when previousCap is undefined', () => {
 		render(
 			<FileTreeTruncatedBanner
 				theme={theme}
@@ -32,7 +35,50 @@ describe('FileTreeTruncatedBanner', () => {
 				onCollapse={vi.fn()}
 			/>
 		);
-		expect(screen.getByText(/the configured cap/)).toBeTruthy();
+		expect(screen.getByText(/Scan stopped at the configured cap to protect memory\./)).toBeTruthy();
+		expect(screen.queryByText(/configured cap entries/)).toBeNull();
+		expect(screen.getByText('Load more')).toBeTruthy();
+		expect(screen.queryByText(/Load more \(more\)/)).toBeNull();
+	});
+
+	it('handles non-finite previousCap cleanly without broken copy or "(more)" button text', () => {
+		render(
+			<FileTreeTruncatedBanner
+				theme={theme}
+				previousCap={Number.POSITIVE_INFINITY}
+				onLoadMore={vi.fn()}
+				onLoadAll={vi.fn()}
+				isRefreshing={false}
+				onCollapse={vi.fn()}
+			/>
+		);
+		expect(screen.getByText(/Scan stopped at the configured cap to protect memory\./)).toBeTruthy();
+		expect(screen.getByText('Load more')).toBeTruthy();
+	});
+
+	it('reports the .maestro ceiling accurately and targets the configured cap for Load more', () => {
+		render(
+			<FileTreeTruncatedBanner
+				theme={theme}
+				previousCap={100000}
+				maestroTruncatedCap={20000}
+				onLoadMore={vi.fn()}
+				onLoadAll={vi.fn()}
+				isRefreshing={false}
+				onCollapse={vi.fn()}
+			/>
+		);
+		expect(
+			screen.getByText('Scan stopped at 20,000 entries inside .maestro to protect memory.')
+		).toBeTruthy();
+		expect(screen.queryByText(/Settings → Display → File Indexing/)).toBeNull();
+		expect(screen.getByText('Load more (100,000)')).toBeTruthy();
+	});
+
+	it('doubles maestroTruncatedCap when it already meets or exceeds previousCap', () => {
+		expect(resolveNextTruncationCap(100_000, 100_000)).toBe(200_000);
+		expect(resolveNextTruncationCap(10_000, 20_000)).toBe(40_000);
+		expect(resolveNextTruncationCap(Number.POSITIVE_INFINITY, undefined)).toBeUndefined();
 	});
 
 	it('displays the doubled cap in the Load more button', () => {

@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { chooseNextQueuedItem } from '../../../../../../renderer/hooks/agent/internal/helpers/exitDequeue';
+import { chooseNextQueuedItem as chooseNext } from '../../../../../../renderer/hooks/agent/internal/helpers/exitDequeue';
+import type { QueueRetryHolds } from '../../../../../../renderer/utils/queueHolds';
 import type { QueuedItem, AITab, Session } from '../../../../../../renderer/types';
 
 function item(overrides: Partial<QueuedItem> = {}): QueuedItem {
@@ -29,6 +30,11 @@ function tab(overrides: Partial<AITab> = {}): AITab {
 }
 
 type MinSession = Pick<Session, 'executionQueue' | 'state' | 'agentError' | 'aiTabs'>;
+
+/** The decision for a minimal session (the fields the rule reads, plus an id). */
+function chooseNextQueuedItem(session: MinSession, exitingTabId: string, holds?: QueueRetryHolds) {
+	return chooseNext({ id: 'session-1', ...session } as Session, exitingTabId, holds);
+}
 
 describe('chooseNextQueuedItem', () => {
 	it('returns "none" when the queue is empty', () => {
@@ -157,10 +163,10 @@ describe('chooseNextQueuedItem', () => {
 			};
 		}
 
-		/** Every tab is mid-outage. */
-		const allPending = () => true;
+		/** tab-1 is mid-outage on a provider wall, which holds the whole agent. */
+		const allPending: QueueRetryHolds = new Map([['tab-1', 'agent']]);
 		/** No tab has a retry counting down. */
-		const nonePending = () => false;
+		const nonePending: QueueRetryHolds = new Map();
 
 		it('holds the queue instead of dequeuing', () => {
 			const decision = chooseNextQueuedItem(idleSessionWithQueue(), 'tab-1', allPending);
@@ -198,6 +204,71 @@ describe('chooseNextQueuedItem', () => {
 				action: 'none',
 				item: null,
 			});
+		});
+	});
+
+	// A hold blocks only its own tab's items: the 2026-11-28 report had a user's
+	// message on an outage-free tab waiting forever behind a Cue heartbeat queued on
+	// a tab whose ready_timeout retry was counting down.
+	describe('per-tab holds', () => {
+		function threeTabSession(queue: QueuedItem[], tabs?: AITab[]): MinSession {
+			return {
+				executionQueue: queue,
+				state: 'idle',
+				agentError: undefined,
+				aiTabs: tabs ?? [tab({ id: 'tab-a' }), tab({ id: 'tab-b' }), tab({ id: 'tab-c' })],
+			};
+		}
+
+		it("dequeues another tab's item past heads held by tab-local retries", () => {
+			const session = threeTabSession([
+				item({ id: 'a1', tabId: 'tab-a' }),
+				item({ id: 'b1', tabId: 'tab-b' }),
+				item({ id: 'c1', tabId: 'tab-c' }),
+			]);
+			const holds: QueueRetryHolds = new Map([
+				['tab-a', 'tab'],
+				['tab-b', 'tab'],
+			]);
+			const decision = chooseNextQueuedItem(session, 'tab-c', holds);
+			expect(decision).toEqual({ action: 'dequeue', item: expect.objectContaining({ id: 'c1' }) });
+		});
+
+		it("keeps a held tab's order: its later items never jump its held head", () => {
+			const session = threeTabSession([
+				item({ id: 'a1', tabId: 'tab-a' }),
+				item({ id: 'a2', tabId: 'tab-a' }),
+				item({ id: 'b1', tabId: 'tab-b' }),
+			]);
+			const decision = chooseNextQueuedItem(session, 'tab-b', new Map([['tab-a', 'tab']]));
+			expect(decision.item?.id).toBe('b1');
+		});
+
+		it("an exiting tab's local retry no longer holds other tabs", () => {
+			const session = threeTabSession([item({ id: 'b1', tabId: 'tab-b' })]);
+			const decision = chooseNextQueuedItem(session, 'tab-a', new Map([['tab-a', 'tab']]));
+			expect(decision).toEqual({ action: 'dequeue', item: expect.objectContaining({ id: 'b1' }) });
+		});
+
+		it('a provider-wall retry on any tab holds every tab', () => {
+			const session = threeTabSession([
+				item({ id: 'a1', tabId: 'tab-a' }),
+				item({ id: 'c1', tabId: 'tab-c' }),
+			]);
+			const decision = chooseNextQueuedItem(session, 'tab-c', new Map([['tab-a', 'agent']]));
+			expect(decision).toEqual({ action: 'wait', item: expect.objectContaining({ id: 'a1' }) });
+		});
+
+		it("skips an item whose target tab is mid-turn and runs another tab's", () => {
+			const session = threeTabSession(
+				[
+					item({ id: 'b1', tabId: 'tab-b', readOnlyMode: true }),
+					item({ id: 'c1', tabId: 'tab-c', readOnlyMode: true }),
+				],
+				[tab({ id: 'tab-a' }), tab({ id: 'tab-b', state: 'busy' }), tab({ id: 'tab-c' })]
+			);
+			const decision = chooseNextQueuedItem(session, 'tab-a');
+			expect(decision).toEqual({ action: 'dequeue', item: expect.objectContaining({ id: 'c1' }) });
 		});
 	});
 });

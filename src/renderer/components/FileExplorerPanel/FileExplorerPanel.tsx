@@ -39,7 +39,10 @@ import { FILE_TREE_SINGLE_MIME, FILE_TREE_MULTI_MIME } from './types';
 // Sub-components
 import { RetryCountdown } from './components/RetryCountdown';
 import { FileTreeLoadingProgress } from './components/FileTreeLoadingProgress';
-import { FileTreeTruncatedBanner } from './components/FileTreeTruncatedBanner';
+import {
+	FileTreeTruncatedBanner,
+	resolveNextTruncationCap,
+} from './components/FileTreeTruncatedBanner';
 import { AutoRefreshOverlay } from './components/AutoRefreshOverlay';
 import { NewFileModal } from './components/NewFileModal';
 import { RenameFileModal } from './components/RenameFileModal';
@@ -835,10 +838,17 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 						<FileTreeTruncatedBanner
 							theme={theme}
 							previousCap={session.fileTreeLoadedCap}
+							maestroTruncatedCap={session.fileTreeMaestroTruncatedCap}
 							isRefreshing={isRefreshing}
 							pendingLoad={pendingLoad}
 							onLoadMore={() =>
-								startTruncatedTreeLoad('more', (session.fileTreeLoadedCap ?? 100_000) * 2)
+								startTruncatedTreeLoad(
+									'more',
+									resolveNextTruncationCap(
+										session.fileTreeLoadedCap,
+										session.fileTreeMaestroTruncatedCap
+									) ?? 200_000
+								)
 							}
 							onLoadAll={() => startTruncatedTreeLoad('all', Number.POSITIVE_INFINITY)}
 							onCollapse={() => setTruncationCollapsed(true)}

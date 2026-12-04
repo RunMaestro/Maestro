@@ -22,6 +22,7 @@ export type FileTreeCacheFields = Pick<
 	| 'fileTreeStats'
 	| 'fileTreeTruncated'
 	| 'fileTreeLoadedCap'
+	| 'fileTreeMaestroTruncatedCap'
 	| 'fileTreeLoading'
 	| 'fileTreeLoadingProgress'
 	| 'fileTreeLastScanTime'
@@ -190,16 +191,20 @@ interface LoadingState {
 	isRemote: boolean;
 	/** Max file entries before we stop walking. Folders do not count. */
 	maxEntries: number;
+	/** Max file entries inside always-visible subtrees (`.maestro`). */
+	alwaysVisibleMaxEntries: number;
 	/**
 	 * Files counted toward the entry cap. Files inside an always-visible subtree
 	 * (e.g. `.maestro`) are excluded so prioritized content can never starve
 	 * sibling directories of their budget.
 	 */
 	budgetUsed: number;
-	/** Files loaded from always-visible subtrees, bounded by ALWAYS_VISIBLE_MAX_ENTRIES. */
+	/** Files loaded from always-visible subtrees, bounded by alwaysVisibleMaxEntries. */
 	alwaysVisibleUsed: number;
-	/** True once we've hit the entry cap and started skipping further files. */
-	truncated: boolean;
+	/** True once we've hit the main entry cap and started skipping further files. */
+	mainTruncated: boolean;
+	/** True once we've hit the always-visible (`.maestro`) entry cap. */
+	alwaysVisibleTruncated: boolean;
 	/** Optional abort signal - when aborted, the recursion stops issuing new readDir calls. */
 	signal?: AbortSignal;
 }
@@ -221,6 +226,11 @@ export interface FileTreeLoadResult {
 	tree: FileTreeNode[];
 	/** True if the scan stopped early because the entry cap was reached. */
 	truncated: boolean;
+	/**
+	 * True when truncation was caused solely by the always-visible (`.maestro`)
+	 * cap rather than the main `maxEntries` cap.
+	 */
+	alwaysVisibleTruncatedOnly?: boolean;
 	/** Total file entries observed during the scan (may exceed maxEntries by the last batch). */
 	filesFound: number;
 }
@@ -239,6 +249,12 @@ export interface LocalFileTreeOptions {
 	 * so a folder the depth cap cut off shows its contents once it is opened.
 	 */
 	expandedPaths?: string[];
+	/**
+	 * Optional override for the always-visible (`.maestro`) file cap.
+	 * Omit for {@link ALWAYS_VISIBLE_MAX_ENTRIES}; pass a positive number for
+	 * "Load more" or `null` for unlimited ("Load all").
+	 */
+	alwaysVisibleMaxEntries?: number | null;
 }
 
 /** Find the node at a `/`-joined path relative to the tree root. */
@@ -344,6 +360,9 @@ export async function loadFileTree(
 			ignorePatterns: localOptions?.ignorePatterns,
 			honorGitignore: localOptions?.honorGitignore,
 			expandedPaths: localOptions?.expandedPaths,
+			...(localOptions?.alwaysVisibleMaxEntries !== undefined
+				? { alwaysVisibleMaxEntries: localOptions.alwaysVisibleMaxEntries }
+				: {}),
 		});
 		if (signal?.aborted) throw new FileTreeAbortError();
 		onProgress?.({
@@ -351,7 +370,12 @@ export async function loadFileTree(
 			filesFound: result.filesFound,
 			currentDirectory: dirPath,
 		});
-		return { tree: result.tree, truncated: result.truncated, filesFound: result.filesFound };
+		return {
+			tree: result.tree,
+			truncated: result.truncated,
+			...(result.alwaysVisibleTruncatedOnly ? { alwaysVisibleTruncatedOnly: true } : {}),
+			filesFound: result.filesFound,
+		};
 	}
 
 	// Build effective ignore patterns
@@ -392,6 +416,14 @@ export async function loadFileTree(
 		}
 	}
 
+	const resolvedAlwaysVisibleMaxEntries =
+		localOptions?.alwaysVisibleMaxEntries === null
+			? Number.POSITIVE_INFINITY
+			: typeof localOptions?.alwaysVisibleMaxEntries === 'number' &&
+				  localOptions.alwaysVisibleMaxEntries > 0
+				? localOptions.alwaysVisibleMaxEntries
+				: ALWAYS_VISIBLE_MAX_ENTRIES;
+
 	// Initialize loading state at the top level
 	const state: LoadingState = {
 		directoriesScanned: 0,
@@ -400,14 +432,24 @@ export async function loadFileTree(
 		ignorePatterns,
 		isRemote,
 		maxEntries: maxEntries > 0 ? maxEntries : Number.POSITIVE_INFINITY,
+		alwaysVisibleMaxEntries: resolvedAlwaysVisibleMaxEntries,
 		budgetUsed: 0,
 		alwaysVisibleUsed: 0,
-		truncated: false,
+		mainTruncated: false,
+		alwaysVisibleTruncated: false,
 		signal,
 	};
 
 	const tree = await loadFileTreeRecursive(dirPath, maxDepth, currentDepth, sshContext, state);
-	return { tree, truncated: state.truncated, filesFound: state.filesFound };
+	const truncated = state.mainTruncated || state.alwaysVisibleTruncated;
+	return {
+		tree,
+		truncated,
+		...(state.alwaysVisibleTruncated && !state.mainTruncated
+			? { alwaysVisibleTruncatedOnly: true }
+			: {}),
+		filesFound: state.filesFound,
+	};
 }
 
 /**
@@ -500,7 +542,7 @@ async function loadFileTreeRecursive(
 			const childUnlimited =
 				unlimitedBudget || (entry.isDirectory && ALWAYS_VISIBLE_FILES.has(entry.name));
 			const hasBudget = childUnlimited
-				? state.alwaysVisibleUsed < ALWAYS_VISIBLE_MAX_ENTRIES
+				? state.alwaysVisibleUsed < state.alwaysVisibleMaxEntries
 				: state.budgetUsed < state.maxEntries;
 
 			if (entry.isDirectory) {
@@ -528,7 +570,8 @@ async function loadFileTreeRecursive(
 				} else {
 					// Cap hit before we could recurse: fold this in as an empty placeholder
 					// so the user still sees that the folder exists.
-					state.truncated = true;
+					if (childUnlimited) state.alwaysVisibleTruncated = true;
+					else state.mainTruncated = true;
 				}
 				tree.push({
 					name: entry.name,
@@ -537,7 +580,8 @@ async function loadFileTreeRecursive(
 				});
 			} else if (entry.isFile) {
 				if (!hasBudget) {
-					state.truncated = true;
+					if (childUnlimited) state.alwaysVisibleTruncated = true;
+					else state.mainTruncated = true;
 					// Stop adding files at this level; siblings in deeper dirs
 					// also short-circuit via the directory guard above.
 					continue;
@@ -707,6 +751,11 @@ export interface RemoteBatchedLoadOptions {
 	maxDepth: number;
 	/** Soft cap on file entries (folders are always complete to maxDepth). */
 	maxEntries: number;
+	/**
+	 * Cap on file entries inside `.maestro`. Omit for {@link ALWAYS_VISIBLE_MAX_ENTRIES};
+	 * pass a positive number for "Load more" or `null` for unlimited ("Load all").
+	 */
+	alwaysVisibleMaxEntries?: number | null;
 	/** Glob name patterns to prune server-side via `find -name`. */
 	ignorePatterns: string[];
 	/** Whether to fetch and merge the remote root `.gitignore`. */
@@ -757,6 +806,7 @@ export async function loadFileTreeRemoteBatched(
 	const {
 		maxDepth,
 		maxEntries,
+		alwaysVisibleMaxEntries,
 		ignorePatterns,
 		honorGitignore,
 		sshRemoteId,
@@ -765,6 +815,15 @@ export async function loadFileTreeRemoteBatched(
 		onProgress,
 		onPhase,
 	} = options;
+
+	const alwaysVisibleMaxFiles =
+		alwaysVisibleMaxEntries === null
+			? undefined
+			: typeof alwaysVisibleMaxEntries === 'number' &&
+				  Number.isFinite(alwaysVisibleMaxEntries) &&
+				  alwaysVisibleMaxEntries > 0
+				? alwaysVisibleMaxEntries
+				: ALWAYS_VISIBLE_MAX_ENTRIES;
 
 	if (signal?.aborted) throw new FileTreeAbortError();
 
@@ -805,9 +864,10 @@ export async function loadFileTreeRemoteBatched(
 			{
 				maxDepth,
 				ignorePatterns: [],
-				// Exempt from the user's entry cap, but never unbounded: a `.maestro`
-				// holding thousands of Auto Run documents must not stall the tree.
-				maxFiles: ALWAYS_VISIBLE_MAX_ENTRIES,
+				// Exempt from the user's entry cap, but bounded by default so a `.maestro`
+				// holding thousands of Auto Run documents does not stall automatic scans.
+				// Explicit Load more / Load all overrides lift this ceiling.
+				maxFiles: alwaysVisibleMaxFiles,
 			}
 		);
 		if (signal?.aborted) throw new FileTreeAbortError();
@@ -855,7 +915,8 @@ export async function loadFileTreeRemoteBatched(
 	let deepListings = 0;
 	let deepDirsScanned = 0;
 	let deepFilesFound = 0;
-	let deepTruncated = false;
+	let deepMaestroTruncated = false;
+	let deepRestTruncated = false;
 	for (const relPath of deepFolders) {
 		if (deepListings >= MAX_REMOTE_DEEP_FOLDER_LISTINGS) break;
 		if (!isDepthCappedFolder(finalTree, relPath, maxDepth)) continue;
@@ -868,13 +929,16 @@ export async function loadFileTreeRemoteBatched(
 				{
 					maxDepth: 1,
 					// `.maestro` is never subject to ignore patterns, at any depth,
-					// but it keeps the same hard ceiling as its top-level listing.
+					// and shares the same ceiling as its top-level listing.
 					ignorePatterns: inMaestro ? [] : effectiveIgnorePatterns,
-					maxFiles: inMaestro ? ALWAYS_VISIBLE_MAX_ENTRIES : undefined,
+					maxFiles: inMaestro ? alwaysVisibleMaxFiles : undefined,
 				}
 			);
 			if (signal?.aborted) throw new FileTreeAbortError();
-			if (listing.truncated) deepTruncated = true;
+			if (listing.truncated) {
+				if (inMaestro) deepMaestroTruncated = true;
+				else deepRestTruncated = true;
+			}
 			finalTree = withFolderChildren(
 				finalTree,
 				relPath.split('/'),
@@ -899,9 +963,13 @@ export async function loadFileTreeRemoteBatched(
 		});
 	}
 
+	const mainTruncated = restResult.truncated || deepRestTruncated;
+	const alwaysVisibleTruncated = maestroTruncated || deepMaestroTruncated;
+
 	return {
 		tree: finalTree,
-		truncated: restResult.truncated || maestroTruncated || deepTruncated,
+		truncated: mainTruncated || alwaysVisibleTruncated,
+		...(alwaysVisibleTruncated && !mainTruncated ? { alwaysVisibleTruncatedOnly: true } : {}),
 		filesFound: totalFiles,
 	};
 }

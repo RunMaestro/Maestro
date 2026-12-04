@@ -14,6 +14,7 @@ describe('fileTreeCache', () => {
 	it('reports a cache for a scanned tree or a scan marker left beside an empty one', () => {
 		expect(holdsFileTreeCache({ fileTree: [{ name: 'src' }] })).toBe(true);
 		expect(holdsFileTreeCache({ fileTree: [], fileTreeLoadedCap: 250000 })).toBe(true);
+		expect(holdsFileTreeCache({ fileTree: [], fileTreeMaestroTruncatedCap: 20000 })).toBe(true);
 		expect(holdsFileTreeCache({ fileTree: [], fileTreeStats: { fileCount: 0 } })).toBe(true);
 		expect(holdsFileTreeCache({ fileTreeLoading: true })).toBe(true);
 	});
@@ -30,6 +31,7 @@ describe('fileTreeCache', () => {
 			fileTree: [{ name: 'src', children: [] }],
 			fileTreeStats: { fileCount: 1, folderCount: 1, totalSize: 10 },
 			fileTreeLoadedCap: 250000,
+			fileTreeMaestroTruncatedCap: 20000,
 			fileTreeTruncated: false,
 			fileTreeLastScanTime: 123,
 		});

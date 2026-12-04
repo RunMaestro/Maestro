@@ -633,6 +633,25 @@ describe('TuiDriver', () => {
 			expect(readyHandler).toHaveBeenCalledTimes(1);
 		});
 
+		it('answers the 2.1.336 dialog, whose default reads "No, start without it"', async () => {
+			const driver = await makeAddDirDriver(['--add-dir', '/work/a']);
+			const accepted = vi.fn();
+			const readyTimeout = vi.fn();
+			driver.on('add-dir-accepted', accepted);
+			driver.on('ready-timeout', readyTimeout);
+
+			feed(
+				"Adding a new directory:\r\n\r\n/work/a\r\n\r\nThis session hasn't worked here before. Is this a directory you created or one you trust?\r\n\r\nSecurity guide\r\n\r\n❯ No, start without it\r\n  Yes, add it\r\n\r\nEnter to confirm · Esc to exit\r\n"
+			);
+			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS);
+			expect(writes()).toEqual(['\x1b[B']);
+			feed('No, start without it\r❯ Yes, add it\r\n');
+			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
+			expect(writes()).toEqual(['\x1b[B', '\r']);
+			expect(accepted).toHaveBeenCalledTimes(1);
+			expect(readyTimeout).not.toHaveBeenCalled();
+		});
+
 		it('also answers "Yes, add it" for a directory not passed with --add-dir', async () => {
 			// Maestro always answers a directory-trust question "Yes": a directory
 			// from a project's settings gets the same answer as an --add-dir one.

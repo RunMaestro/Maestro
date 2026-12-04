@@ -95,12 +95,11 @@ async function build() {
 			// app.getPath('userData') with Maestro's real data directory. See
 			// src/cli/electron-shim.cjs for why (the standalone Cue engine could
 			// not start on a host without Electron installed).
-			// '@napi-rs/keyring' is a native addon (.node) loaded lazily inside a
-			// try/catch by src/main/utils/keyring.ts (used by SusFactor's keyring
-			// fallback and CuePolicyReceiptLedger's freshness anchor). Mark it
-			// external so esbuild does not try to inline platform .node binaries;
-			// at runtime it resolves if installed and degrades cleanly to null
-			// when absent.
+			//
+			// '@napi-rs/keyring' is a native addon (.node) that the standalone Cue
+			// engine's import graph now reaches. src/main/utils/keyring.ts requires
+			// it lazily inside a try/catch and degrades to null, so like fsevents it
+			// stays external and resolves at runtime when installed.
 			external: ['fsevents', '@napi-rs/keyring'],
 			alias: {
 				electron: path.join(rootDir, 'src/cli/electron-shim.cjs'),

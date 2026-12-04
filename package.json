@@ -426,7 +426,7 @@
 		"@fastify/cors": "^11.3.0",
 		"@fastify/rate-limit": "^11.2.0",
 		"@fastify/static": "^10.1.12",
-		"@fastify/websocket": "^11.3.3",
+		"@fastify/websocket": "^11.3.8",
 		"@gitgraph/core": "^1.5.0",
 		"@gitgraph/react": "^1.6.0",
 		"@github/copilot-sdk": "^1.0.26",

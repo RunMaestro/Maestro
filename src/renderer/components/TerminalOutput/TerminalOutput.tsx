@@ -15,6 +15,8 @@ import type { TerminalOutputProps } from './types';
 import { useAnsiConverter } from '../../hooks/ui/useAnsiConverter';
 import { getActiveTab, isAwaitingComeHome } from '../../utils/tabHelpers';
 import { useComeHomeWaitText } from '../../stores/federationAutoStore';
+import { useAgentRetryWallTabId } from '../../stores/retryStore';
+import { retryWallWaitText } from '../../utils/queueHolds';
 import { useTranscriptBackfill } from '../../hooks/agent/useTranscriptBackfill';
 import { useDebouncedValue, useProgressiveRenderWindow } from '../../hooks';
 import { jumpToMessageEdge, isTextInputTarget } from '../../utils/messageScrollNavigation';
@@ -131,6 +133,11 @@ export const TerminalOutput = memo(
 			session.liftedTo,
 			isAwaitingComeHome(session, hostingOn)
 		);
+		// Another tab's provider-wall retry holds this agent's whole queue: the
+		// queued cards name which tab, instead of sitting there with no reason.
+		const retryWallTabId = useAgentRetryWallTabId(session.id);
+		const queueWaitNote =
+			comeHomeWait ?? retryWallWaitText(session, session.activeTabId, retryWallTabId);
 		const globalBionifyReadingMode = useSettingsStore((s) => s.bionifyReadingMode);
 		const globalBionifyIntensity = useSettingsStore((s) => s.bionifyIntensity);
 		const publishedGists = useMessageGistStore((s) => s.published);
@@ -855,7 +862,7 @@ export const TerminalOutput = memo(
 								shortcutEnabled={forceSendShortcutEnabled}
 								activeTabId={activeTabId || undefined}
 								onOpenLightbox={setLightboxImage}
-								waitingNote={comeHomeWait}
+								waitingNote={queueWaitNote}
 							/>
 						)}
 					</div>

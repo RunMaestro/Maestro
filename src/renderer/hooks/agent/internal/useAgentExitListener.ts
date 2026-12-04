@@ -25,6 +25,7 @@ import {
 	clearRetryIfSettled,
 	hasPendingRetry,
 	noteFailedTurnExited,
+	queueRetryHolds,
 } from '../../../stores/retryStore';
 import { useSettingsStore } from '../../../stores/settingsStore';
 import { notifyToast, triggerCustomNotification } from '../../../stores/notificationStore';
@@ -40,8 +41,9 @@ import { historyEntryTabName } from '../../../../shared/maestro-lib/store/tab-di
 import { generateId } from '../../../utils/ids';
 import { logger } from '../../../utils/logger';
 import { cleanupExitedTabLogs } from './helpers/exitTabCleanup';
-import { chooseNextQueuedItem, queueIsHeldByRetry } from './helpers/exitDequeue';
+import { chooseNextQueuedItem, exitQueueHoldContext } from './helpers/exitDequeue';
 import { takeNextRunnableQueueItem } from '../../../utils/executionQueue';
+import { queueItemHeld } from '../../../utils/queueHolds';
 import { refreshGitRefsAfterTerminalExit } from './helpers/exitGitRefresh';
 import {
 	runExitSynopsis,
@@ -240,30 +242,23 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 
 			// Agent Resilience: does a given tab have a retry counting down? Read
 			// AFTER clearRetryIfSettled above, so a resend that completed cleanly has
-			// already been cleared and only a genuinely pending retry reads true. A
-			// pending retry freezes the execution queue (see chooseNextQueuedItem),
-			// which asks about both the exiting tab and the next item's target tab.
+			// already been cleared and only a genuinely pending retry reads true.
 			const isRetryPending = (tabId: string): boolean => hasPendingRetry(actualSessionId, tabId);
-			// The same answer, precomputed for the reducer below, which re-derives the
-			// dequeue decision and must stay in step with chooseNextQueuedItem.
-			const retryPending =
-				isFromAi &&
-				queueIsHeldByRetry(
-					getSessions().find((s) => s.id === actualSessionId),
-					tabIdFromSession,
-					isRetryPending
-				);
+			// The agent's pending retries, read ONCE so chooseNextQueuedItem and the
+			// reducer below walk the queue with the same holds: a retry holds its own
+			// tab's items, a provider-wall retry holds the whole agent (queueHolds.ts).
+			// If the two disagreed, a tab would be marked busy for a spawn that never
+			// happens, or an item would dequeue with nothing running it.
+			const retryHolds = queueRetryHolds(actualSessionId);
+			const exitHeld = (sess: Session) =>
+				queueItemHeld(exitQueueHoldContext(sess, tabIdFromSession, retryHolds));
 
 			// Only the full owning renderer consumes the shared queue. Attached
 			// clients mirror its persisted decisions and never execute a second turn.
 			if (isFromAi && ownsSideEffects) {
 				const currentSession = getSessions().find((s) => s.id === actualSessionId);
 				if (currentSession) {
-					const queueDecision = chooseNextQueuedItem(
-						currentSession,
-						tabIdFromSession,
-						isRetryPending
-					);
+					const queueDecision = chooseNextQueuedItem(currentSession, tabIdFromSession, retryHolds);
 					if (queueDecision.action === 'dequeue' && queueDecision.item) {
 						queuedItemToProcess = {
 							sessionId: actualSessionId,
@@ -431,7 +426,8 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 					// carries the agent session id for continuity and is a valid dispatch
 					// target - until its queued work is gone.
 					const { item: nextItem, remaining: remainingQueue } = takeNextRunnableQueueItem(
-						s.executionQueue
+						s.executionQueue,
+						exitHeld(s)
 					);
 					const otherTabsBusy = s.aiTabs?.some((tab) => tab.state === 'busy') ?? false;
 					const runNextOnOrphan =
@@ -516,7 +512,8 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 					// queuedItemToProcess keeps the reducer and the spawn perfectly in sync.
 					const orphansWithoutExited = s.orphanedThinkingTabs.filter((_, i) => i !== orphanIndex);
 					const { item: nextRunnable, remaining: remainingAfterNext } = takeNextRunnableQueueItem(
-						s.executionQueue
+						s.executionQueue,
+						exitHeld(s)
 					);
 					const dispatchesNext =
 						!!queuedItemToProcess &&
@@ -613,10 +610,11 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 						};
 					}
 
-					// Skip paused items: run the first runnable one, holding the rest
-					// (including any paused items ahead of it) in place.
+					// Skip paused and held items: run the first item whose tab is free
+					// (the same walk chooseNextQueuedItem made), holding the rest in place.
 					const { item: nextItem, remaining: remainingQueue } = takeNextRunnableQueueItem(
-						s.executionQueue
+						s.executionQueue,
+						exitHeld(s)
 					);
 					if (nextItem) {
 						// Guard: non-forceParallel, non-readOnly items must wait
@@ -624,14 +622,10 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 						const otherTabsBusy = s.aiTabs?.some(
 							(tab) => tab.id !== tabIdFromSession && tab.state === 'busy'
 						);
-						// `retryPending` holds the whole queue: the provider just refused
-						// this turn, so dispatching the next item only fails it too - and
-						// the dispatch would cancel the pending retry, losing that prompt.
-						// Mirrors the same condition in chooseNextQueuedItem, which already
-						// kept `queuedItemToProcess` null; this keeps the reducer in step so
+						// Retry holds were applied by the walk above (exitHeld), exactly as
+						// chooseNextQueuedItem applied them, so the reducer stays in step and
 						// no tab is marked busy for a spawn that never happens.
 						if (
-							retryPending ||
 							!ownsSideEffects ||
 							(!nextItem.forceParallel && !nextItem.readOnlyMode && otherTabsBusy)
 						) {

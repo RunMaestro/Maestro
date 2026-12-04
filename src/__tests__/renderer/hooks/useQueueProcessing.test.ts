@@ -79,16 +79,23 @@ vi.mock('../../../renderer/stores/sessionStore', () => ({
 
 /**
  * Agent Resilience. `pendingRetryTabs` is the set of tabs with a retry counting
- * down; `mockRetries` is the store slice the hook subscribes to so a cleared
- * retry re-runs the runtime-recovery effect.
+ * down that holds only its own tab (a local failure such as Claude Code not
+ * starting); `providerWallRetryTabs` holds tabs whose retry is on a provider wall
+ * and so holds the whole agent. `mockRetries` is the store slice the hook
+ * subscribes to so a cleared retry re-runs the runtime-recovery effect.
  */
 const pendingRetryTabs = new Set<string>();
+const providerWallRetryTabs = new Set<string>();
 let mockRetries: Record<string, unknown> = {};
 
 const mockRegisterDispatchDepsProvider = vi.fn();
 
 vi.mock('../../../renderer/stores/retryStore', () => ({
-	hasPendingRetry: (_sessionId: string, tabId: string) => pendingRetryTabs.has(tabId),
+	queueRetryHolds: () =>
+		new Map<string, 'tab' | 'agent'>([
+			...[...pendingRetryTabs].map((tabId) => [tabId, 'tab'] as const),
+			...[...providerWallRetryTabs].map((tabId) => [tabId, 'agent'] as const),
+		]),
 	registerDispatchDepsProvider: (...args: unknown[]) => mockRegisterDispatchDepsProvider(...args),
 	useRetryStore: Object.assign(
 		(selector: (s: Record<string, unknown>) => unknown) => selector({ retries: mockRetries }),
@@ -270,6 +277,7 @@ beforeEach(() => {
 	mockSessionStoreState.sessions = [];
 
 	pendingRetryTabs.clear();
+	providerWallRetryTabs.clear();
 	mockRetries = {};
 
 	// Mirror the real store: `setSessions` runs the updater exactly once,
@@ -1373,6 +1381,77 @@ describe('runtime recovery — Agent Resilience hold', () => {
 		expect(mockSetSessions).toHaveBeenCalled();
 	});
 
+	/**
+	 * The 2026-11-28 report: a Cue heartbeat queued on tab A (a ready_timeout retry
+	 * counting down) sat at the head of the queue, and the user's message on tab C,
+	 * a tab with no outage, waited behind it forever with the agent idle.
+	 */
+	function idleSessionWithHeldHead(): Session[] {
+		const heartbeatTab = createTab({ id: 'tab-heartbeat', state: 'idle' });
+		const podcastTab = createTab({ id: 'tab-podcast', state: 'idle' });
+		const userTab = createTab({ id: 'tab-user', state: 'idle' });
+		return [
+			createSession({
+				id: 'session-1',
+				state: 'idle',
+				aiTabs: [heartbeatTab, podcastTab, userTab],
+				activeTabId: 'tab-user',
+				executionQueue: [
+					createQueuedItem({ id: 'heartbeat', tabId: 'tab-heartbeat' }),
+					createQueuedItem({ id: 'podcast', tabId: 'tab-podcast' }),
+					createQueuedItem({ id: 'user-1', tabId: 'tab-user' }),
+					createQueuedItem({ id: 'heartbeat-2', tabId: 'tab-heartbeat' }),
+					createQueuedItem({ id: 'user-2', tabId: 'tab-user' }),
+				],
+			}),
+		];
+	}
+
+	it("drains another tab's item past heads held by tab-local retries", () => {
+		const rerender = primeAfterStartup();
+
+		pendingRetryTabs.add('tab-heartbeat');
+		pendingRetryTabs.add('tab-podcast');
+		mockSessionStoreState.sessions = idleSessionWithHeldHead();
+
+		let capturedUpdater: ((prev: Session[]) => Session[]) | null = null;
+		mockSetSessions.mockImplementation((updater: any) => {
+			capturedUpdater = updater;
+			updater(mockSessionStoreState.sessions);
+		});
+		act(() => {
+			rerender();
+		});
+
+		// The user's FIRST message runs (per-tab order), not the one behind it.
+		expect(mockAgentStoreProcessQueuedItem).toHaveBeenCalledTimes(1);
+		expect(mockAgentStoreProcessQueuedItem.mock.calls[0][1]).toMatchObject({ id: 'user-1' });
+		// The dequeue took exactly that item; the held tabs keep theirs, in order.
+		const [after] = capturedUpdater!(mockSessionStoreState.sessions);
+		expect(after.executionQueue.map((item) => item.id)).toEqual([
+			'heartbeat',
+			'podcast',
+			'heartbeat-2',
+			'user-2',
+		]);
+		expect(after.aiTabs.find((tab) => tab.id === 'tab-user')?.state).toBe('busy');
+		expect(after.aiTabs.find((tab) => tab.id === 'tab-heartbeat')?.state).toBe('idle');
+	});
+
+	it('holds every tab while a provider-wall retry counts down on one of them', () => {
+		const rerender = primeAfterStartup();
+
+		providerWallRetryTabs.add('tab-heartbeat');
+		mockSessionStoreState.sessions = idleSessionWithHeldHead();
+
+		act(() => {
+			rerender();
+		});
+
+		expect(mockSetSessions).not.toHaveBeenCalled();
+		expect(mockAgentStoreProcessQueuedItem).not.toHaveBeenCalled();
+	});
+
 	it('drains the held queue once the retry clears', () => {
 		const rerender = primeAfterStartup();
 
@@ -1479,21 +1558,43 @@ describe('dispatch — busy target tab', () => {
 		mockSessionStoreState.sessionsLoaded = true;
 		mockSessionStoreState.sessions = idleAgentBusyTab();
 
-		let capturedUpdater: ((prev: Session[]) => Session[]) | null = null;
-		mockSetSessions.mockImplementation((updater: any) => {
-			capturedUpdater = updater;
-			updater(mockSessionStoreState.sessions);
+		renderHook(() => useQueueProcessing(createDeps()));
+		act(() => {
+			vi.advanceTimersByTime(600);
 		});
+
+		// The hold walk refuses the item before any dequeue is attempted.
+		expect(mockSetSessions).not.toHaveBeenCalled();
+		expect(mockSessionStoreState.sessions[0].executionQueue.map((item) => item.id)).toEqual([
+			'queued-1',
+		]);
+	});
+
+	it("runs another tab's item while the head item's tab is mid-turn", () => {
+		vi.useFakeTimers();
+		mockSessionStoreState.sessionsLoaded = true;
+		const busyTab = createTab({ id: 'tab-1', state: 'busy' });
+		const freeTab = createTab({ id: 'tab-2', state: 'idle' });
+		mockSessionStoreState.sessions = [
+			createSession({
+				id: 'session-1',
+				state: 'idle',
+				aiTabs: [busyTab, freeTab],
+				activeTabId: 'tab-1',
+				executionQueue: [
+					createQueuedItem({ id: 'queued-1', tabId: 'tab-1' }),
+					createQueuedItem({ id: 'queued-2', tabId: 'tab-2' }),
+				],
+			}),
+		];
 
 		renderHook(() => useQueueProcessing(createDeps()));
 		act(() => {
 			vi.advanceTimersByTime(600);
 		});
 
-		const before = mockSessionStoreState.sessions;
-		const after = capturedUpdater!(before);
-		// Unchanged reference = the item was never taken off the queue.
-		expect(after[0]).toBe(before[0]);
+		expect(mockAgentStoreProcessQueuedItem).toHaveBeenCalledTimes(1);
+		expect(mockAgentStoreProcessQueuedItem.mock.calls[0][1]).toMatchObject({ id: 'queued-2' });
 	});
 
 	it('dispatches once the same tab goes idle', () => {
@@ -1800,6 +1901,31 @@ describe('dispatch — spawn-collision back-off', () => {
 			vi.advanceTimersByTime(4000);
 		});
 		expect(mockAgentStoreProcessQueuedItem).toHaveBeenCalledTimes(1);
+	});
+
+	it("does not hold another tab's item behind a cooling-down head", () => {
+		vi.useFakeTimers();
+		noteSpawnCollision('queued-1');
+		mockSessionStoreState.sessionsLoaded = true;
+		mockSessionStoreState.sessions = [
+			createSession({
+				id: 'session-1',
+				state: 'idle',
+				aiTabs: [createTab({ id: 'tab-1', state: 'idle' }), createTab({ id: 'tab-2' })],
+				activeTabId: 'tab-1',
+				executionQueue: [
+					createQueuedItem({ id: 'queued-1', tabId: 'tab-1' }),
+					createQueuedItem({ id: 'queued-2', tabId: 'tab-2' }),
+				],
+			}),
+		];
+
+		renderHook(() => useQueueProcessing(createDeps()));
+		act(() => {
+			vi.advanceTimersByTime(600);
+		});
+		expect(mockAgentStoreProcessQueuedItem).toHaveBeenCalledTimes(1);
+		expect(mockAgentStoreProcessQueuedItem.mock.calls[0][1]).toMatchObject({ id: 'queued-2' });
 	});
 });
 

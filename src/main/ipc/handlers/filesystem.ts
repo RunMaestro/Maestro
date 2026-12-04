@@ -845,6 +845,7 @@ export function registerFilesystemHandlers(deps: FilesystemHandlerDependencies =
 			options: {
 				maxDepth: number;
 				maxEntries?: number;
+				alwaysVisibleMaxEntries?: number | null;
 				ignorePatterns?: string[];
 				honorGitignore?: boolean;
 				expandedPaths?: string[];

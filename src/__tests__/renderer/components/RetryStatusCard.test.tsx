@@ -186,6 +186,22 @@ describe('RetryStatusCard', () => {
 		expect(screen.queryByText(/overloaded/i)).not.toBeInTheDocument();
 	});
 
+	it('names Claude Code not starting, never "Service overloaded", for a ready_timeout outage', () => {
+		setOutage({ cause: 'startup', strategy: 'availability' });
+		render(<RetryStatusCard outageId="o1" theme={mockTheme} />);
+		expect(screen.getByText('Claude Code did not start')).toBeInTheDocument();
+		expect(screen.queryByText(/overloaded/i)).not.toBeInTheDocument();
+	});
+
+	it('says Claude Code did not start when a startup retry is stopped', () => {
+		setOutage({ cause: 'startup', status: 'stopped', attempts: 9, resolvedAt: NOW + 1 });
+		render(<RetryStatusCard outageId="o1" theme={mockTheme} />);
+		expect(
+			screen.getByText(/Claude Code did not start was not resolved after 9 retries\./)
+		).toBeInTheDocument();
+		expect(screen.queryByText(/overloaded/i)).not.toBeInTheDocument();
+	});
+
 	it('disables "Try now" and shows "now…" once the timer has fired', () => {
 		setOutage({ nextRetryAt: NOW - 1_000 });
 		render(<RetryStatusCard outageId="o1" theme={mockTheme} />);
