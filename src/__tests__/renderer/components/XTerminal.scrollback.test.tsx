@@ -151,6 +151,53 @@ describe('XTerminal scrollback persistence', () => {
 		expect(window.maestro.terminalScrollback.save).toHaveBeenCalledTimes(1);
 	});
 
+	it('drops the stale restore and pre-clear output when cleared mid-restore', async () => {
+		let resolveLoad: (value: string | null) => void = () => {};
+		window.maestro.terminalScrollback.load = vi.fn(
+			() => new Promise<string | null>((resolve) => (resolveLoad = resolve))
+		);
+		const ref = createRef<XTerminalHandle>();
+		render(
+			<XTerminal ref={ref} sessionId={KEY} theme={theme} fontFamily="Menlo" persistScrollback />
+		);
+
+		act(() => emitPtyData(KEY, 'before clear'));
+		act(() => ref.current!.clear());
+		act(() => emitPtyData(KEY, 'after clear'));
+
+		resolveLoad('old history');
+		await flushPromises();
+
+		expect(writtenText()).toEqual(['after clear']);
+
+		// The cleared buffer is saved, so the pre-clear snapshot cannot come back on restart.
+		act(() => vi.advanceTimersByTime(TERMINAL_SCROLLBACK_SAVE_DELAY_MS));
+		expect(window.maestro.terminalScrollback.save).toHaveBeenCalledTimes(1);
+	});
+
+	it('hands output held back by an unmount mid-restore to the next mount', async () => {
+		const loads: Array<(value: string | null) => void> = [];
+		window.maestro.terminalScrollback.load = vi.fn(
+			() => new Promise<string | null>((resolve) => loads.push(resolve))
+		);
+		const first = render(
+			<XTerminal sessionId={KEY} theme={theme} fontFamily="Menlo" persistScrollback />
+		);
+		act(() => emitPtyData(KEY, 'held output'));
+		act(() => first.unmount());
+
+		// The first load resolves after the unmount; the next mount then restores the tab.
+		loads[0]('old history');
+		await flushPromises();
+		render(<XTerminal sessionId={KEY} theme={theme} fontFamily="Menlo" persistScrollback />);
+		loads[1]('old history');
+		await flushPromises();
+
+		const writes = mockTerminalInstances[1].write.mock.calls.map((call) => call[0] as string);
+		expect(writes[0]).toMatch(/^old history/);
+		expect(writes[1]).toBe('held output');
+	});
+
 	it('writes nothing extra when there is no saved snapshot', async () => {
 		render(<XTerminal sessionId={KEY} theme={theme} fontFamily="Menlo" persistScrollback />);
 		await flushPromises();

@@ -173,6 +173,85 @@ describe('CueEngine.saveSettings', () => {
 		expect(mockWriteCueConfigFile).toHaveBeenCalledTimes(1);
 	});
 
+	describe('max_concurrent_commands (command lane)', () => {
+		const base = {
+			timeout_minutes: 30,
+			timeout_on_fail: 'break' as const,
+			max_concurrent: 1,
+			queue_size: 10,
+		};
+
+		function writtenSettings(callIndex: number): Record<string, unknown> {
+			const written = yaml.load(mockWriteCueConfigFile.mock.calls[callIndex][1]) as {
+				settings: Record<string, unknown>;
+			};
+			return written.settings;
+		}
+
+		it('writes the cap when set and clears it on an explicit 0', () => {
+			const cfg = createMockConfig();
+			const engine = startEngineWithSessions([{ id: 's1', projectRoot: '/proj', config: cfg }]);
+			mockReadCueConfigFile.mockReturnValue({
+				filePath: '/proj/.maestro/cue.yaml',
+				raw: yaml.dump({ settings: base, subscriptions: [] }),
+			});
+
+			engine.saveSettings({ ...base, max_concurrent_commands: 6 });
+			expect(writtenSettings(0).max_concurrent_commands).toBe(6);
+			expect(engine.getSettings().max_concurrent_commands).toBe(6);
+
+			mockReadCueConfigFile.mockReturnValue({
+				filePath: '/proj/.maestro/cue.yaml',
+				raw: yaml.dump({ settings: writtenSettings(0), subscriptions: [] }),
+			});
+			engine.saveSettings({ ...base, max_concurrent_commands: 0 });
+			expect('max_concurrent_commands' in writtenSettings(1)).toBe(false);
+			expect('max_concurrent_commands' in engine.getSettings()).toBe(false);
+		});
+
+		it("an absent key never wipes another root's lane (only an explicit 0 clears)", () => {
+			const engine = startEngineWithSessions([
+				{ id: 's1', projectRoot: '/proj1', config: createMockConfig() },
+				{ id: 's2', projectRoot: '/proj2', config: createMockConfig() },
+			]);
+			// /proj1 has no lane (the panel reads this one); /proj2 opted in.
+			mockReadCueConfigFile.mockImplementation((root: string) => ({
+				filePath: `${root}/.maestro/cue.yaml`,
+				raw: yaml.dump({
+					settings: root === '/proj2' ? { ...base, max_concurrent_commands: 4 } : base,
+					subscriptions: [],
+				}),
+			}));
+
+			// Editing an unrelated field: the patch has no max_concurrent_commands.
+			engine.saveSettings({ ...base, queue_size: 99 });
+
+			const byRoot = new Map(
+				mockWriteCueConfigFile.mock.calls.map((call, i) => [call[0], writtenSettings(i)])
+			);
+			expect(byRoot.get('/proj2')?.max_concurrent_commands).toBe(4);
+			expect(byRoot.get('/proj2')?.queue_size).toBe(99);
+			expect('max_concurrent_commands' in (byRoot.get('/proj1') ?? {})).toBe(false);
+		});
+
+		it('drains queued runs after saving, so turning the lane on starts waiting commands', () => {
+			const engine = startEngineWithSessions([
+				{ id: 's1', projectRoot: '/proj', config: createMockConfig() },
+			]);
+			mockReadCueConfigFile.mockReturnValue({
+				filePath: '/proj/.maestro/cue.yaml',
+				raw: yaml.dump({ settings: base, subscriptions: [] }),
+			});
+			const runManager = (engine as unknown as { runManager: { drainAllQueues: () => void } })
+				.runManager;
+			const drainSpy = vi.spyOn(runManager, 'drainAllQueues');
+
+			engine.saveSettings({ ...base, max_concurrent_commands: 2 });
+
+			expect(drainSpy).toHaveBeenCalledTimes(1);
+		});
+	});
+
 	it('preserves subscriptions: in the YAML round-trip and only mutates settings:', () => {
 		const cfg = createMockConfig();
 		const engine = startEngineWithSessions([{ id: 's1', projectRoot: '/proj', config: cfg }]);

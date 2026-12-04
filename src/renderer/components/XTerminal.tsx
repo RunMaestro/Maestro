@@ -334,6 +334,12 @@ export interface XTerminalProps {
 const RESTORED_SCROLLBACK_MARKER =
 	'\x1b[0m\r\n\x1b[2m--- restored from previous session ---\x1b[0m\r\n';
 
+/**
+ * Output held back by a terminal that unmounted (snooze or close) before its saved
+ * scrollback loaded. The next mount of the same tab writes it after the snapshot it loads.
+ */
+const orphanedRestoreWrites = new Map<string, string[]>();
+
 // ============================================================================
 // Component
 // ============================================================================
@@ -403,6 +409,8 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 	// lands ABOVE the new shell's output and the "Starting terminal..." line
 	// rather than after them. null = not restoring (or not persisting at all).
 	const pendingWritesRef = useRef<string[] | null>(persistScrollback ? [] : null);
+	// Set when clear() ran during the restore: the snapshot is stale and must not be written.
+	const restoreClearedRef = useRef(false);
 	const scrollbackSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 	// When the oldest unsaved output arrived, so streaming output that never goes
 	// quiet still gets saved every TERMINAL_SCROLLBACK_MAX_SAVE_WAIT_MS.
@@ -481,6 +489,13 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 			},
 			clear() {
 				terminalRef.current?.clear();
+				// A restore still loading would replay the pre-clear snapshot and the output
+				// queued before this clear. Drop both; output after the clear is kept.
+				if (pendingWritesRef.current) {
+					pendingWritesRef.current = [];
+					restoreClearedRef.current = true;
+					orphanedRestoreWrites.delete(sessionId);
+				}
 				// Without a save here, the pre-clear snapshot on disk would come back on restart.
 				scheduleScrollbackSave();
 			},
@@ -1012,15 +1027,28 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 		if (!persistScrollback) return;
 		let cancelled = false;
 		const finish = (snapshot: string | null) => {
-			if (cancelled) return;
-			const pending = pendingWritesRef.current ?? [];
+			if (cancelled) {
+				// Unmounted mid-restore (snooze or close). A StrictMode remount still has a
+				// live terminal and finishes the restore itself, so only a real unmount hands off.
+				const held = pendingWritesRef.current ?? [];
+				if (!terminalRef.current && held.length > 0) {
+					orphanedRestoreWrites.set(sessionId, held);
+				}
+				return;
+			}
+			const carried = orphanedRestoreWrites.get(sessionId) ?? [];
+			orphanedRestoreWrites.delete(sessionId);
+			const pending = [...carried, ...(pendingWritesRef.current ?? [])];
 			pendingWritesRef.current = null;
 			const term = terminalRef.current;
 			if (!term) return;
-			if (snapshot) term.write(snapshot + RESTORED_SCROLLBACK_MARKER);
+			if (snapshot && !restoreClearedRef.current) {
+				term.write(snapshot + RESTORED_SCROLLBACK_MARKER);
+			}
 			for (const data of pending) term.write(data);
-			// A save that came due mid-restore was skipped; cover what was held back.
-			if (pending.length > 0) scheduleScrollbackSave();
+			// A save that came due mid-restore was skipped; cover what was held back. After a
+			// clear the save also records the cleared buffer, so the old snapshot cannot return.
+			if (pending.length > 0 || restoreClearedRef.current) scheduleScrollbackSave();
 		};
 		window.maestro.terminalScrollback.load(sessionId).then(finish, (err) => {
 			logger.warn('[XTerminal] Failed to load saved scrollback:', undefined, err);
