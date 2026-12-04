@@ -5,20 +5,26 @@ import * as yaml from 'js-yaml';
 import {
 	type CueAction,
 	type CueAutoRunConfig,
+	type CueBoundaryPreset,
 	type CueCommand,
 	type CueConfig,
 	type CueGitHubLabelTarget,
 	type CueGitHubState,
 	type CueNotifyConfig,
+	type CuePermissionMode,
 	type CueScheduleDay,
 	type CueSettings,
 	type CueShellArgMode,
 	type CueSubscription,
+	type CueSusFactorFailMode,
 	type CueWebhookConfig,
+	CUE_BOUNDARY_PRESETS,
 	CUE_GITHUB_LABEL_TARGETS,
 	CUE_GITHUB_STATES,
+	CUE_PERMISSION_MODES,
 	CUE_SCHEDULE_DAYS,
 	CUE_SHELL_ARG_MODES,
+	CUE_SUSFACTOR_FAIL_MODES,
 	DEFAULT_CUE_SETTINGS,
 	resolveFailureAlertThreshold,
 } from '../../../shared/cue';
@@ -182,6 +188,55 @@ function asShellArgMode(value: unknown): CueShellArgMode | undefined {
 	return typeof value === 'string' && (CUE_SHELL_ARG_MODES as readonly string[]).includes(value)
 		? (value as CueShellArgMode)
 		: undefined;
+}
+
+function asPermissionMode(value: unknown): CuePermissionMode | undefined {
+	return typeof value === 'string' && (CUE_PERMISSION_MODES as readonly string[]).includes(value)
+		? (value as CuePermissionMode)
+		: undefined;
+}
+
+function asBoundaryPreset(value: unknown): CueBoundaryPreset | undefined {
+	return typeof value === 'string' && (CUE_BOUNDARY_PRESETS as readonly string[]).includes(value)
+		? (value as CueBoundaryPreset)
+		: undefined;
+}
+
+function asSusFactorFailMode(value: unknown): CueSusFactorFailMode | undefined {
+	return typeof value === 'string' &&
+		(CUE_SUSFACTOR_FAIL_MODES as readonly string[]).includes(value)
+		? (value as CueSusFactorFailMode)
+		: undefined;
+}
+
+function asPositiveInteger(value: unknown): number | undefined {
+	return typeof value === 'number' &&
+		Number.isFinite(value) &&
+		Number.isInteger(value) &&
+		value >= 1
+		? value
+		: undefined;
+}
+
+function asNonNegativeInteger(value: unknown): number | undefined {
+	return typeof value === 'number' &&
+		Number.isFinite(value) &&
+		Number.isInteger(value) &&
+		value >= 0
+		? value
+		: undefined;
+}
+
+function asPositiveFinite(value: unknown): number | undefined {
+	return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
+function asStringList(value: unknown): string[] | undefined {
+	if (!Array.isArray(value) || !value.every((entry: unknown) => typeof entry === 'string')) {
+		return undefined;
+	}
+	const cleaned = (value as string[]).map((entry) => entry.trim()).filter(Boolean);
+	return cleaned.length > 0 ? cleaned : undefined;
 }
 
 function normalizeCommand(
@@ -552,6 +607,35 @@ function normalizeSubscription(
 			sub.fan_out_node_keys.every((value: unknown) => typeof value === 'string')
 				? (sub.fan_out_node_keys as string[])
 				: undefined,
+		...(() => {
+			const policyFields: Partial<CueSubscription> = {};
+			const permissionMode = asPermissionMode(sub.permission_mode);
+			if (permissionMode) policyFields.permission_mode = permissionMode;
+			const sourceOutputMaxChars = asPositiveInteger(sub.source_output_max_chars);
+			if (sourceOutputMaxChars !== undefined)
+				policyFields.source_output_max_chars = sourceOutputMaxChars;
+			const maxOutputChars = asPositiveInteger(sub.max_output_chars);
+			if (maxOutputChars !== undefined) policyFields.max_output_chars = maxOutputChars;
+			const webhookBodyMaxChars = asPositiveInteger(sub.webhook_body_max_chars);
+			if (webhookBodyMaxChars !== undefined)
+				policyFields.webhook_body_max_chars = webhookBodyMaxChars;
+			const cliSendTimeoutMs = asPositiveInteger(sub.cli_send_timeout_ms);
+			if (cliSendTimeoutMs !== undefined) policyFields.cli_send_timeout_ms = cliSendTimeoutMs;
+			const fileDebounceMs = asNonNegativeInteger(sub.file_debounce_ms);
+			if (fileDebounceMs !== undefined) policyFields.file_debounce_ms = fileDebounceMs;
+			const debounceMs = asNonNegativeInteger(sub.debounce_ms);
+			if (debounceMs !== undefined) policyFields.debounce_ms = debounceMs;
+			const watchIgnore = asStringList(sub.watch_ignore);
+			if (watchIgnore) policyFields.watch_ignore = watchIgnore;
+			const selfEditCooldownMs = asNonNegativeInteger(sub.self_edit_cooldown_ms);
+			if (selfEditCooldownMs !== undefined) policyFields.self_edit_cooldown_ms = selfEditCooldownMs;
+			if (typeof sub.allow_self_retrigger === 'boolean') {
+				policyFields.allow_self_retrigger = sub.allow_self_retrigger;
+			}
+			const maxRunsPerHour = asPositiveInteger(sub.max_runs_per_hour);
+			if (maxRunsPerHour !== undefined) policyFields.max_runs_per_hour = maxRunsPerHour;
+			return policyFields;
+		})(),
 	};
 }
 
@@ -609,6 +693,38 @@ export function normalizeSettings(rawSettings: Record<string, unknown> | undefin
 		failure_alert_threshold: resolveFailureAlertThreshold(
 			rawSettings as Partial<CueSettings> | undefined
 		),
+		...(() => {
+			const policySettings: Partial<CueSettings> = {};
+			const preset = asBoundaryPreset(rawSettings?.preset);
+			if (preset) policySettings.preset = preset;
+			const maxGlobalConcurrent = asPositiveInteger(rawSettings?.max_global_concurrent);
+			if (maxGlobalConcurrent !== undefined)
+				policySettings.max_global_concurrent = maxGlobalConcurrent;
+			const maxChainDepth = asPositiveInteger(rawSettings?.max_chain_depth);
+			if (maxChainDepth !== undefined) policySettings.max_chain_depth = maxChainDepth;
+			const maxChainRuns = asPositiveInteger(rawSettings?.max_chain_runs);
+			if (maxChainRuns !== undefined) policySettings.max_chain_runs = maxChainRuns;
+			const maxRunsPerHour = asPositiveInteger(rawSettings?.max_runs_per_hour);
+			if (maxRunsPerHour !== undefined) policySettings.max_runs_per_hour = maxRunsPerHour;
+			const circuitBreakerFailures = asPositiveInteger(rawSettings?.circuit_breaker_failures);
+			if (circuitBreakerFailures !== undefined)
+				policySettings.circuit_breaker_failures = circuitBreakerFailures;
+			const circuitBreakerCooldownMinutes = asPositiveInteger(
+				rawSettings?.circuit_breaker_cooldown_minutes
+			);
+			if (circuitBreakerCooldownMinutes !== undefined) {
+				policySettings.circuit_breaker_cooldown_minutes = circuitBreakerCooldownMinutes;
+			}
+			const maxCostUsdPerDay = asPositiveFinite(rawSettings?.max_cost_usd_per_day);
+			if (maxCostUsdPerDay !== undefined) policySettings.max_cost_usd_per_day = maxCostUsdPerDay;
+			const maxTokensPerDay = asPositiveInteger(rawSettings?.max_tokens_per_day);
+			if (maxTokensPerDay !== undefined) policySettings.max_tokens_per_day = maxTokensPerDay;
+			const susfactorFailMode = asSusFactorFailMode(rawSettings?.susfactor_fail_mode);
+			if (susfactorFailMode) policySettings.susfactor_fail_mode = susfactorFailMode;
+			const susfactorMaxChars = asPositiveInteger(rawSettings?.susfactor_max_chars);
+			if (susfactorMaxChars !== undefined) policySettings.susfactor_max_chars = susfactorMaxChars;
+			return policySettings;
+		})(),
 	};
 }
 
