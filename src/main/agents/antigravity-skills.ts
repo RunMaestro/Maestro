@@ -34,6 +34,7 @@ import { stripAnsi } from '../utils/stripAnsi';
 import { logger } from '../utils/logger';
 import { createTtlPromiseCache } from '../utils/ttl-promise-cache';
 import { compareVersions } from '../../shared/pathUtils';
+import { canonicalJson } from '../../shared/canonicalJson';
 
 const LOG_CONTEXT = '[AntigravitySkills]';
 
@@ -67,6 +68,9 @@ export interface AntigravitySkillCommand {
 
 /** What one skill expands to: agy's own slash syntax, then the file it lives in. */
 export function antigravitySkillPrompt(name: string, skillPath: string): string {
+	// `expandCommandArguments` replaces every `$ARGUMENTS` in the prompt, so a path
+	// containing it would be rewritten; such a skill keeps only agy's own loading.
+	if (skillPath.includes('$ARGUMENTS')) return `/${name} $ARGUMENTS`;
 	return `/${name} $ARGUMENTS\n\nUse the skill at ${JSON.stringify(skillPath)}.`;
 }
 
@@ -125,7 +129,8 @@ export function readAgyVersion(stdout: string): string | null {
  * itself. `run` executes agy with the given args where the agent runs.
  */
 async function runProbe(
-	run: (args: string[], timeout: number) => Promise<ExecResult>
+	run: (args: string[], timeout: number) => Promise<ExecResult>,
+	{ logStderr }: { logStderr: boolean }
 ): Promise<AntigravitySkillCommand[] | null> {
 	const versionResult = await run(VERSION_ARGS, VERSION_TIMEOUT_MS);
 	const version =
@@ -144,18 +149,28 @@ async function runProbe(
 	if (!skills) {
 		logger.warn('Antigravity skill probe gave no skill list', LOG_CONTEXT, {
 			exitCode: result.exitCode,
-			stderr: result.stderr?.substring(0, 500),
+			// Over SSH a failure with no stderr of its own carries the error message,
+			// which holds the ssh command line and so the env values it sends.
+			...(logStderr ? { stderr: result.stderr?.substring(0, 500) } : {}),
 		});
 	}
 	return skills;
 }
 
-/** Run the probe with the agy at `commandPath`, in `cwd` on this machine. */
+/**
+ * Run the probe with the agy at `commandPath`, in `cwd` on this machine. `env`
+ * is the full environment for agy (with the agent's own vars), or the app's.
+ */
 export async function probeAntigravitySkills(
 	commandPath: string,
-	cwd: string
+	cwd: string,
+	env?: NodeJS.ProcessEnv
 ): Promise<AntigravitySkillCommand[] | null> {
-	return runProbe((args, timeout) => execFileNoThrow(commandPath, args, cwd, { timeout }));
+	return runProbe(
+		(args, timeout) =>
+			execFileNoThrow(commandPath, args, cwd, env ? { timeout, env } : { timeout }),
+		{ logStderr: true }
+	);
 }
 
 /**
@@ -165,19 +180,23 @@ export async function probeAntigravitySkills(
 export async function probeAntigravitySkillsRemote(
 	sshRemote: SshRemoteConfig,
 	binary: string,
-	cwd: string
+	cwd: string,
+	env: Record<string, string> = {}
 ): Promise<AntigravitySkillCommand[] | null> {
-	// The remote's own environment, as the agent's turns get it there.
-	const target = agentEnvOverRemote(sshRemote);
-	return runProbe(async (args, timeout) => {
-		const sshCommand = await buildSshCommand(target.config, {
-			command: binary,
-			args,
-			cwd,
-			env: target.env,
-		});
-		return execSshCommand(sshRemote, sshCommand, { timeout });
-	});
+	// The remote's own environment, then the agent's vars, as its turns get them there.
+	const target = agentEnvOverRemote(sshRemote, env);
+	return runProbe(
+		async (args, timeout) => {
+			const sshCommand = await buildSshCommand(target.config, {
+				command: binary,
+				args,
+				cwd,
+				env: target.env,
+			});
+			return execSshCommand(sshRemote, sshCommand, { timeout });
+		},
+		{ logStderr: false }
+	);
 }
 
 const cache = createTtlPromiseCache<AntigravitySkillCommand[] | null>(
@@ -192,23 +211,28 @@ const cache = createTtlPromiseCache<AntigravitySkillCommand[] | null>(
  */
 export function probeAntigravitySkillsCached(
 	commandPath: string,
-	cwd: string
+	cwd: string,
+	agentEnv: Record<string, string> = {},
+	env?: NodeJS.ProcessEnv
 ): Promise<AntigravitySkillCommand[] | null> {
-	return cache.get([commandPath, cwd].join('\0'), () => probeAntigravitySkills(commandPath, cwd));
+	// Keyed by the agent's own vars (which can move agy's config), not the full env.
+	const key = [commandPath, cwd, canonicalJson(agentEnv)].join('\0');
+	return cache.get(key, () => probeAntigravitySkills(commandPath, cwd, env));
 }
 
 /**
- * {@link probeAntigravitySkillsRemote}, at most once per remote, binary and
- * folder in {@link CACHE_TTL_MS}. Keyed by the remote's id: two remotes never
+ * {@link probeAntigravitySkillsRemote}, at most once per remote, binary,
+ * folder and agent env in {@link CACHE_TTL_MS}. Keyed by the remote's id: two remotes never
  * share a list.
  */
 export function probeAntigravitySkillsRemoteCached(
 	sshRemote: SshRemoteConfig,
 	binary: string,
-	cwd: string
+	cwd: string,
+	env: Record<string, string> = {}
 ): Promise<AntigravitySkillCommand[] | null> {
-	const key = ['ssh', sshRemote.id, binary, cwd].join('\0');
-	return cache.get(key, () => probeAntigravitySkillsRemote(sshRemote, binary, cwd));
+	const key = ['ssh', sshRemote.id, binary, cwd, canonicalJson(env)].join('\0');
+	return cache.get(key, () => probeAntigravitySkillsRemote(sshRemote, binary, cwd, env));
 }
 
 /** For tests: forget every cached probe. */

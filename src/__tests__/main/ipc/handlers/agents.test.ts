@@ -3810,6 +3810,25 @@ describe('agents IPC handlers', () => {
 
 		// The agent runs with its custom path even when no agy is on PATH, so its
 		// skills must not depend on the detector finding one.
+		it("probes Antigravity with the agent's own vars", async () => {
+			mockAgentDetector.getAgent.mockResolvedValue({
+				id: 'antigravity',
+				available: true,
+				path: '/usr/local/bin/agy',
+			});
+			answerAgy({ stdout: agySkills([]), stderr: '', exitCode: 0 });
+
+			const handler = handlers.get('agents:discoverSlashCommands');
+			await handler!({} as any, 'antigravity', '/test', undefined, undefined, {
+				GEMINI_CLI_HOME: '/alt',
+			});
+
+			const probe = vi
+				.mocked(execFileNoThrow)
+				.mock.calls.find(([, args]) => args?.[0] === '-p') as any[];
+			expect(probe[3].env).toEqual(expect.objectContaining({ GEMINI_CLI_HOME: '/alt' }));
+		});
+
 		it('probes an agy found only at the custom path', async () => {
 			mockAgentDetector.getAgent.mockResolvedValue({ id: 'antigravity', available: false });
 			answerAgy({ stdout: agySkills([]), stderr: '', exitCode: 0 });

@@ -241,6 +241,11 @@ export interface UseWizardHandlersReturn {
  * remote (the list comes from the remote, cached in main, and must never keep
  * commands found on this machine).
  */
+/** Whether discovery runs with the agent's own vars, as its turns do. */
+function discoversWithAgentEnv(toolType: Session['toolType']): boolean {
+	return toolType === 'codex' || toolType === 'claude-code' || toolType === 'antigravity';
+}
+
 function refreshesStoredCommands(session: Session): boolean {
 	return (
 		session.toolType === 'codex' ||
@@ -275,13 +280,11 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 		const session = selectActiveSession(s);
 		return session && refreshesStoredCommands(session) ? undefined : session?.agentCommands;
 	});
-	// The agent's own vars pick its account (CODEX_HOME, CLAUDE_CONFIG_DIR), so
-	// discovery runs with them, on this machine or on the remote.
+	// The agent's own vars pick its account (CODEX_HOME, CLAUDE_CONFIG_DIR, or
+	// agy's config), so discovery runs with them, on this machine or on the remote.
 	const activeCodexEnv = useSessionStore((s) => {
 		const session = selectActiveSession(s);
-		return session?.toolType === 'codex' || session?.toolType === 'claude-code'
-			? session.customEnvVars
-			: undefined;
+		return session && discoversWithAgentEnv(session.toolType) ? session.customEnvVars : undefined;
 	});
 	const codexShellEnv = useSettingsStore((s) =>
 		activeToolType === 'codex' ? s.shellEnvVars : undefined
@@ -419,11 +422,31 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 		const replacesStored = refreshesStoredCommands(currentSession);
 		const sessionId = currentSession.id;
 		const foundOn = `${activeSshRemoteId ?? 'local'}\0${canonicalJson(
-			(currentSession.toolType === 'codex' || currentSession.toolType === 'claude-code'
-				? currentSession.customEnvVars
-				: undefined) ?? {}
+			(discoversWithAgentEnv(currentSession.toolType) ? currentSession.customEnvVars : undefined) ??
+				{}
 		)}`;
 		const storedFoundOn = commandsFoundOnRef.current.get(sessionId);
+		if (replacesStored) {
+			// SSH is on but no remote is picked: there is nowhere to ask, and this
+			// machine is the wrong place. Keep no list that was found anywhere else.
+			if (isSessionRemote(currentSession) && activeSshRemoteId === undefined) {
+				commandsFoundOnRef.current.delete(sessionId);
+				if (currentSession.agentCommands?.length) {
+					updateSessionWith(sessionId, (s) => ({ ...s, agentCommands: [] }));
+				}
+				return;
+			}
+			// A list found on another machine or account goes now, even if asking
+			// here comes back empty-handed: its prompts point at that machine's files.
+			if (
+				storedFoundOn !== undefined &&
+				storedFoundOn !== foundOn &&
+				currentSession.agentCommands?.length
+			) {
+				commandsFoundOnRef.current.set(sessionId, foundOn);
+				updateSessionWith(sessionId, (s) => ({ ...s, agentCommands: [] }));
+			}
+		}
 		if (!replacesStored && currentSession.agentCommands?.length) {
 			if (storedFoundOn === undefined) {
 				commandsFoundOnRef.current.set(sessionId, foundOn);
@@ -493,7 +516,7 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 					currentSession.cwd,
 					currentSession.customPath,
 					activeSshRemoteId,
-					...((currentSession.toolType === 'codex' || currentSession.toolType === 'claude-code') &&
+					...(discoversWithAgentEnv(currentSession.toolType) &&
 					currentSession.customEnvVars !== undefined
 						? [currentSession.customEnvVars]
 						: [])

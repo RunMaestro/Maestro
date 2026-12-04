@@ -2206,8 +2206,18 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 					const agentDef = AGENT_DEFINITIONS.find((a) => a.id === agentId);
 					// The agent's custom path is a path on the remote; else the remote's PATH finds it.
 					const binary = customPath || agentDef?.binaryName || agentId;
+					// The agent's own vars (its account: CLAUDE_CONFIG_DIR, CODEX_HOME), as its turns get.
+					// Kept raw: a blank value cancels the remote's own layer, and is
+					// dropped only once the layers are merged (in the probe).
+					const providerEnv = agentConfigsStore.get('configs', {})[agentId]?.customEnvVars;
+					const remoteEnv = effectiveAgentCustomEnvVars(customEnvVars, providerEnv);
 					if (agentId === 'antigravity') {
-						const skills = await probeAntigravitySkillsRemoteCached(sshRemote, binary, cwd);
+						const skills = await probeAntigravitySkillsRemoteCached(
+							sshRemote,
+							binary,
+							cwd,
+							remoteEnv
+						);
 						if (!skills) return null;
 						logger.info(
 							`Discovered ${skills.length} skills for ${agentId} on ${sshRemote.name}`,
@@ -2215,11 +2225,6 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 						);
 						return skills;
 					}
-					// The agent's own vars (its account: CLAUDE_CONFIG_DIR, CODEX_HOME), as its turns get.
-					// Kept raw: a blank value cancels the remote's own layer, and is
-					// dropped only once the layers are merged (in the probe).
-					const providerEnv = agentConfigsStore.get('configs', {})[agentId]?.customEnvVars;
-					const remoteEnv = effectiveAgentCustomEnvVars(customEnvVars, providerEnv);
 					if (agentId === 'claude-code') {
 						const names = await probeClaudeSlashCommandsRemoteCached(
 							sshRemote,
@@ -2277,7 +2282,19 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 						logger.warn(`Agent ${agentId} not available for slash command discovery`, LOG_CONTEXT);
 						return null;
 					}
-					const skills = await probeAntigravitySkillsCached(commandPath, cwd);
+					// The agent's own vars, as its turns get them (they can point agy elsewhere).
+					const agentEnv = effectiveAgentCustomEnvVars(
+						customEnvVars,
+						agentConfigsStore.get('configs', {}).antigravity?.customEnvVars
+					);
+					const skills = await probeAntigravitySkillsCached(
+						commandPath,
+						cwd,
+						agentEnv,
+						Object.keys(agentEnv).length
+							? buildChildProcessEnv(agentEnv, false, settingsStore?.get('shellEnvVars', {}))
+							: undefined
+					);
 					if (!skills) return null;
 					logger.info(`Discovered ${skills.length} skills for ${agentId}`, LOG_CONTEXT);
 					return skills;

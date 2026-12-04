@@ -30,6 +30,7 @@ vi.mock('../../../main/utils/logger', () => ({
 }));
 
 import { execFileNoThrow } from '../../../main/utils/execFile';
+import { logger } from '../../../main/utils/logger';
 import { buildSshCommand, execSshCommand } from '../../../main/utils/ssh-command-builder';
 import type { SshRemoteConfig } from '../../../shared/types';
 import { expandCommandArguments } from '../../../shared/maestro-lib/turns/prompt';
@@ -120,6 +121,11 @@ describe('antigravitySkillPrompt', () => {
 		expect(antigravitySkillPrompt('release-notes', '/proj/a b/SKILL.md')).toBe(
 			'/release-notes $ARGUMENTS\n\nUse the skill at "/proj/a b/SKILL.md".'
 		);
+	});
+
+	// Every `$ARGUMENTS` in a prompt is replaced, so the path would be rewritten.
+	it('leaves out a path that contains $ARGUMENTS', () => {
+		expect(antigravitySkillPrompt('deploy', '/p/$ARGUMENTS/SKILL.md')).toBe('/deploy $ARGUMENTS');
 	});
 
 	it('puts typed arguments on the slash line, where agy reads them', () => {
@@ -373,6 +379,33 @@ describe('probeAntigravitySkillsRemoteCached', () => {
 		expect(execSshCommand).toHaveBeenCalledWith(remote, expect.anything(), { timeout: 30_000 });
 		// Never falls back to this machine.
 		expect(execFileNoThrow).not.toHaveBeenCalled();
+	});
+
+	it("sends the agent's own vars to agy there, and keeps lists per env", async () => {
+		answerRemote({ stdout: skillsResult([PROJECT]), stderr: '', exitCode: 0 });
+
+		await probeAntigravitySkillsRemoteCached(remote, 'agy', '/srv/proj', { GEMINI_CLI_HOME: '/a' });
+		await probeAntigravitySkillsRemoteCached(remote, 'agy', '/srv/proj', { GEMINI_CLI_HOME: '/b' });
+
+		const envs = vi
+			.mocked(buildSshCommand)
+			.mock.calls.filter(([, options]) => options.args[0] === '-p')
+			.map(([, options]) => options.env?.GEMINI_CLI_HOME);
+		expect(envs).toEqual(['/a', '/b']);
+	});
+
+	// A failure with no stderr of its own carries the ssh command line, env values included.
+	it('never logs what a failed remote probe printed', async () => {
+		answerRemote({
+			stdout: '',
+			stderr: 'Command failed: ssh box GEMINI_API_KEY=secret agy -p /skills',
+			exitCode: 1,
+		});
+
+		await expect(
+			probeAntigravitySkillsRemoteCached(remote, 'agy', '/srv/proj')
+		).resolves.toBeNull();
+		expect(JSON.stringify(vi.mocked(logger.warn).mock.calls)).not.toContain('secret');
 	});
 
 	it('checks the version on the remote too', async () => {

@@ -439,8 +439,10 @@ describe('useWizardHandlers', () => {
 						next.cwd,
 						next.customPath,
 						undefined,
-						// The agent's own vars pick its account for Codex and Claude.
-						...(toolType === 'codex' || toolType === 'claude-code' ? [next.customEnvVars] : []),
+						// The agent's own vars pick its account for Codex and Claude, and agy's config.
+						...(toolType === 'codex' || toolType === 'claude-code' || toolType === 'antigravity'
+							? [next.customEnvVars]
+							: []),
 					],
 				];
 				expect(discover.mock.calls).toEqual(expectedCalls);
@@ -1239,6 +1241,75 @@ describe('useWizardHandlers', () => {
 			expect(useSessionStore.getState().sessions[0].agentCommands).toEqual([
 				{ command: '/added-skill', description: 'Added since', prompt: '/added-skill $ARGUMENTS' },
 			]);
+		});
+
+		it("asks for antigravity skills with the agent's own vars", async () => {
+			const session = createMockSession({
+				toolType: 'antigravity' as any,
+				customEnvVars: { GEMINI_CLI_HOME: '/alt' },
+			});
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+			(window as any).maestro.agents.discoverSlashCommands.mockResolvedValue([]);
+
+			renderHook(() => useWizardHandlers(createMockDeps()));
+			await act(async () => {});
+
+			expect((window as any).maestro.agents.discoverSlashCommands).toHaveBeenCalledWith(
+				'antigravity',
+				session.cwd,
+				undefined,
+				undefined,
+				{ GEMINI_CLI_HOME: '/alt' }
+			);
+		});
+
+		// SSH is on but no remote is picked: asking would run agy on this machine.
+		it('never asks this machine for the skills of an agent whose remote is not picked', async () => {
+			const session = createMockSession({
+				toolType: 'antigravity' as any,
+				sessionSshRemoteConfig: { enabled: true, remoteId: null },
+				agentCommands: [{ command: '/old-skill', description: 'Found elsewhere' }],
+			});
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+
+			renderHook(() => useWizardHandlers(createMockDeps()));
+			await act(async () => {});
+
+			expect((window as any).maestro.agents.discoverSlashCommands).not.toHaveBeenCalled();
+			expect(useSessionStore.getState().sessions[0].agentCommands).toEqual([]);
+		});
+
+		it('drops skills found on a remote once the agent is back here, even if agy here gives none', async () => {
+			const remoteSkill = {
+				name: 'deploy',
+				description: 'Remote skill',
+				prompt: '/deploy $ARGUMENTS\n\nUse the skill at "/srv/SKILL.md".',
+			};
+			const session = createMockSession({
+				toolType: 'antigravity' as any,
+				sessionSshRemoteConfig: { enabled: true, remoteId: 'remote-1' },
+				agentCommands: undefined,
+			});
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+			const discover = (window as any).maestro.agents.discoverSlashCommands;
+			discover.mockResolvedValue([remoteSkill]);
+
+			renderHook(() => useWizardHandlers(createMockDeps()));
+			await act(async () => {});
+			expect(useSessionStore.getState().sessions[0].agentCommands).toHaveLength(1);
+
+			discover.mockClear().mockResolvedValue(null);
+			await act(async () => {
+				useSessionStore.setState((state) => ({
+					sessions: state.sessions.map((s) => ({
+						...s,
+						sessionSshRemoteConfig: { enabled: false, remoteId: null },
+					})),
+				}));
+			});
+
+			expect(discover).toHaveBeenCalledWith('antigravity', session.cwd, undefined, undefined);
+			expect(useSessionStore.getState().sessions[0].agentCommands).toEqual([]);
 		});
 
 		it('drops antigravity skills found on this machine once the agent runs on a remote', async () => {
