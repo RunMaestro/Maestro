@@ -411,6 +411,9 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 	const pendingWritesRef = useRef<string[] | null>(persistScrollback ? [] : null);
 	// Set when clear() ran during the restore: the snapshot is stale and must not be written.
 	const restoreClearedRef = useRef(false);
+	// Restored writes xterm has not parsed yet. xterm parses writes asynchronously, so the
+	// buffer holds them only after their callback runs; saving before that serializes a partial buffer.
+	const restoreParsingRef = useRef(0);
 	const scrollbackSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 	// When the oldest unsaved output arrived, so streaming output that never goes
 	// quiet still gets saved every TERMINAL_SCROLLBACK_MAX_SAVE_WAIT_MS.
@@ -450,7 +453,7 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 		scrollbackDirtySinceRef.current = null;
 		const addon = serializeAddonRef.current;
 		// Saving mid-restore would overwrite the snapshot with a near-empty buffer.
-		if (!addon || pendingWritesRef.current) return;
+		if (!addon || pendingWritesRef.current || restoreParsingRef.current > 0) return;
 		const snapshot = serializeScrollbackWithinCap((rows) =>
 			addon.serialize({ scrollback: rows, excludeAltBuffer: true, excludeModes: true })
 		);
@@ -1042,10 +1045,19 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 			pendingWritesRef.current = null;
 			const term = terminalRef.current;
 			if (!term) return;
+			// Hold saves until xterm has parsed these writes, so an unmount in that window
+			// cannot replace the stored snapshot with a partial buffer.
+			const writeRestored = (data: string) => {
+				restoreParsingRef.current += 1;
+				term.write(data, () => {
+					restoreParsingRef.current -= 1;
+					if (restoreParsingRef.current === 0 && terminalRef.current) scheduleScrollbackSave();
+				});
+			};
 			if (snapshot && !restoreClearedRef.current) {
-				term.write(snapshot + RESTORED_SCROLLBACK_MARKER);
+				writeRestored(snapshot + RESTORED_SCROLLBACK_MARKER);
 			}
-			for (const data of pending) term.write(data);
+			for (const data of pending) writeRestored(data);
 			// A save that came due mid-restore was skipped; cover what was held back. After a
 			// clear the save also records the cleared buffer, so the old snapshot cannot return.
 			if (pending.length > 0 || restoreClearedRef.current) scheduleScrollbackSave();

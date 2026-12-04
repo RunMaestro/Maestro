@@ -62,7 +62,8 @@ vi.mock('@xterm/xterm', () => ({
 		registerLinkProvider = vi.fn(() => ({ dispose: vi.fn() }));
 		attachCustomKeyEventHandler = vi.fn();
 		open = vi.fn();
-		write = vi.fn();
+		// Completes the parse at once by default; a test can defer the callback to model xterm's async parse.
+		write = vi.fn((_data: string, callback?: () => void) => callback?.());
 		focus = vi.fn();
 		clear = vi.fn();
 		scrollToBottom = vi.fn();
@@ -173,6 +174,31 @@ describe('XTerminal scrollback persistence', () => {
 		// The cleared buffer is saved, so the pre-clear snapshot cannot come back on restart.
 		act(() => vi.advanceTimersByTime(TERMINAL_SCROLLBACK_SAVE_DELAY_MS));
 		expect(window.maestro.terminalScrollback.save).toHaveBeenCalledTimes(1);
+	});
+
+	it('does not save a partial buffer when unmounted before restored writes parse', async () => {
+		let resolveLoad: (value: string | null) => void = () => {};
+		window.maestro.terminalScrollback.load = vi.fn(
+			() => new Promise<string | null>((resolve) => (resolveLoad = resolve))
+		);
+		const parseCallbacks: Array<() => void> = [];
+		const ref = createRef<XTerminalHandle>();
+		const view = render(
+			<XTerminal ref={ref} sessionId={KEY} theme={theme} fontFamily="Menlo" persistScrollback />
+		);
+		// xterm parses writes asynchronously: hold each callback until the test releases it.
+		mockTerminalInstances[0].write.mockImplementation((_data: string, callback?: () => void) => {
+			if (callback) parseCallbacks.push(callback);
+		});
+
+		resolveLoad('old history');
+		await flushPromises();
+		act(() => emitPtyData(KEY, 'output during parse'));
+		act(() => view.unmount());
+
+		// The unmount flush must not serialize the buffer while the restore is still parsing.
+		act(() => vi.advanceTimersByTime(TERMINAL_SCROLLBACK_SAVE_DELAY_MS));
+		expect(window.maestro.terminalScrollback.save).not.toHaveBeenCalled();
 	});
 
 	it('hands output held back by an unmount mid-restore to the next mount', async () => {
