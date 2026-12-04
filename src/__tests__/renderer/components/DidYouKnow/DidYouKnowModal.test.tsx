@@ -465,7 +465,7 @@ describe('DidYouKnowModal', () => {
 		const openModal = vi.spyOn(useModalStore.getState(), 'openModal');
 		const onClose = vi.fn();
 		useSettingsStore.setState({
-			encoreFeatures: { ...useSettingsStore.getState().encoreFeatures, maestroCue: false },
+			encoreFeatures: { ...useSettingsStore.getState().encoreFeatures, maestroCue: true },
 		});
 		render(<DidYouKnowModal theme={mockTheme} isOpen onClose={onClose} />, {
 			wrapper: LayerStackProvider,
@@ -476,9 +476,26 @@ describe('DidYouKnowModal', () => {
 		expect(openModal).not.toHaveBeenCalled();
 		fireEvent.keyDown(window, { key: 'ArrowLeft' });
 		expect(fireEvent.keyDown(window, { key: 'Enter' })).toBe(false);
-		expect(useSettingsStore.getState().encoreFeatures.maestroCue).toBe(true);
 		expect(onClose).toHaveBeenCalledOnce();
 		expect(openModal).toHaveBeenCalledExactlyOnceWith('cueModal');
+	});
+
+	// The card takes focus at launch, possibly mid-typing in the composer. A
+	// stray Enter there must never switch an Encore Feature on.
+	it('does not turn an Encore Feature on from a bare Enter', () => {
+		const openModal = vi.spyOn(useModalStore.getState(), 'openModal');
+		const onClose = vi.fn();
+		useSettingsStore.setState({
+			encoreFeatures: { ...useSettingsStore.getState().encoreFeatures, maestroCue: false },
+		});
+		render(<DidYouKnowModal theme={mockTheme} isOpen onClose={onClose} />, {
+			wrapper: LayerStackProvider,
+		});
+		expect(screen.getByRole('button', { name: 'Turn on Maestro Cue' })).toBeInTheDocument();
+		expect(fireEvent.keyDown(window, { key: 'Enter' })).toBe(true);
+		expect(useSettingsStore.getState().encoreFeatures.maestroCue).toBe(false);
+		expect(onClose).not.toHaveBeenCalled();
+		expect(openModal).not.toHaveBeenCalled();
 	});
 
 	it('yields arrows, Enter, and Escape to a higher layer, then resumes after removal', async () => {

@@ -1,19 +1,19 @@
 import { StrictMode } from 'react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DidYouKnowModal } from '../../../renderer/components/DidYouKnow';
-import { TIP_ICONS } from '../../../renderer/components/DidYouKnow/TipArtwork';
-import { LayerStackProvider } from '../../../renderer/contexts/LayerStackContext';
-import { useSettingsStore } from '../../../renderer/stores/settingsStore';
-import { buildTipOrder, DID_YOU_KNOW_TIPS } from '../../../shared/didYouKnow';
-import { resetStore } from '../../helpers';
-import { mockTheme } from '../../helpers/mockTheme';
+import { DidYouKnowModal } from '../../../../renderer/components/DidYouKnow';
+import { TIP_ICONS } from '../../../../renderer/components/DidYouKnow/TipArtwork';
+import { LayerStackProvider } from '../../../../renderer/contexts/LayerStackContext';
+import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
+import { buildTipOrder, DID_YOU_KNOW_TIPS } from '../../../../shared/didYouKnow';
+import { resetStore } from '../../../helpers';
+import { mockTheme } from '../../../helpers/mockTheme';
 
 const order = buildTipOrder(42);
 
 describe('DidYouKnowModal discovery behavior', () => {
 	beforeEach(() => {
-		// Match DidYouKnow/DidYouKnowModal.test.tsx: reset the real reactive store
+		// Match DidYouKnowModal.test.tsx: reset the real reactive store
 		// and use the shared setup's mocked settings bridge for persistence.
 		resetStore(useSettingsStore);
 		useSettingsStore.setState({ didYouKnowSeed: 42 });

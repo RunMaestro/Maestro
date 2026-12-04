@@ -18,7 +18,7 @@ import { isImeComposing } from '../../utils/ime';
 import { isEditingTextTarget } from '../../utils/editableTarget';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
 import { useSettingsStore } from '../../stores/settingsStore';
-import { useModalStore, type ModalId } from '../../stores/modalStore';
+import { openUiSurface } from '../../utils/openUiSurface';
 import type { Theme } from '../../types';
 import { EscCloseButton } from '../ui/EscCloseButton';
 import { OrnateFrame } from './OrnateFrame';
@@ -234,7 +234,16 @@ function DidYouKnowModalContent({ theme, startTipId, onClose }: DidYouKnowModalP
 			}
 		}
 		onClose();
-		useModalStore.getState().openModal(surface.modal as ModalId);
+		// The same path as the palette and `maestro-cli open`, so a surface with its
+		// own opener (Cue, a Settings tab, the Usage Dashboard) opens as it does there.
+		const result = openUiSurface(surface.id);
+		if (!result.ok) {
+			notifyToast({
+				color: 'yellow',
+				title: `Could not open ${surface.label}`,
+				message: result.error ?? 'Unknown error',
+			});
+		}
 	};
 
 	useEventListener(
@@ -278,9 +287,14 @@ function DidYouKnowModalContent({ theme, startTipId, onClose }: DidYouKnowModalP
 				e.preventDefault();
 				navigate('back');
 			} else if (
+				// Enter opens a surface, never turns a feature on. The card can take
+				// focus at launch while someone is typing in the composer, so a stray
+				// Enter must not flip an Encore Feature: that takes a click (or Enter
+				// on the focused "Turn on" button).
 				e.key === 'Enter' &&
 				!isReading &&
 				canOpenSurface &&
+				!needsEncore &&
 				!(e.target instanceof Element && e.target.closest('button, a, [role="button"]'))
 			) {
 				e.preventDefault();
