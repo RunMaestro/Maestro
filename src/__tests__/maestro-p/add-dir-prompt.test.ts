@@ -83,6 +83,34 @@ describe('readAddDirDialog()', () => {
 		});
 	});
 
+	it('reads the 2.1.336 dialog, whose default reads "No, start without it"', () => {
+		// As captured from claude 2.1.336: the default no longer quits.
+		const screen = [
+			'────────────',
+			' Adding a new directory:',
+			'',
+			' /Users/me/Projects/sec590',
+			'',
+			" This session hasn't worked here before. Is this a directory you created or one you trust?",
+			'',
+			' Security guide',
+			'',
+			' ❯ No, start without it',
+			'   Yes, add it',
+			'',
+			' Enter to confirm · Esc to exit',
+		].join('\n');
+		expect(readAddDirDialog(screen)).toEqual({
+			kind: 'shown',
+			paths: ['/Users/me/Projects/sec590'],
+		});
+	});
+
+	it('waits while the 2.1.336 options are only half drawn', () => {
+		const screen = [' Adding a new directory:', '', ' /work/a', '', ' ❯ No, start without it'];
+		expect(readAddDirDialog(screen.join('\n'))).toEqual({ kind: 'painting' });
+	});
+
 	it('waits while the options are not drawn yet', () => {
 		expect(readAddDirDialog(DIALOG.slice(0, 6).join('\n'))).toEqual({ kind: 'painting' });
 	});
