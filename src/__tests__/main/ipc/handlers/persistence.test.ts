@@ -26,6 +26,8 @@ import {
 	type PianolaScopeCycleDeps,
 	type PianolaScopeSnapshot,
 } from '../../../../shared/pianola/pianola-scope-cycle';
+import { cleanupExitedTabLogs } from '../../../../renderer/hooks/agent/internal/helpers/exitTabCleanup';
+import type { LogEntry } from '../../../../renderer/types';
 import { currentTurnMessages } from '../../../../shared/currentTurn';
 vi.mock('../../../../main/cue/cue-cli-executor', () => ({
 	resolveMaestroCliScriptPath: () => '/fixture/cli.js',
@@ -8154,6 +8156,89 @@ describe('persistence IPC handlers', () => {
 		});
 	});
 	describe('multi-client observed writes', () => {
+		it.each(['sessions:setMany', 'sessions:setAll'])(
+			'keeps an ended turn clear when a stale web transcript is saved after it (%s)',
+			async (channel) => {
+				let stored: StoredSession[] = [];
+				mockSessionsStore.get.mockImplementation((key) => (key === 'sessions' ? stored : ''));
+				mockSessionsStore.set.mockImplementation((key, value) => {
+					if (key === 'sessions') stored = value;
+				});
+				const session = (logs: LogEntry[]): StoredSession => ({
+					id: 'shared',
+					name: 'Agent',
+					toolType: 'codex',
+					cwd: '/host',
+					aiTabs: [{ id: 'tab', showThinking: 'on', logs }],
+				});
+				const user: LogEntry = { id: 'prompt', source: 'user', text: 'Work', timestamp: 1 };
+				const tool: LogEntry = { id: 'tool', source: 'tool', text: 'Read', timestamp: 2 };
+				const thinking: LogEntry = {
+					id: 'thinking',
+					source: 'thinking',
+					text: 'Working',
+					timestamp: 3,
+				};
+				const running = session([user, tool, thinking]);
+				const save = (event: object, update: StoredSession, baseline: StoredSession[] = []) =>
+					channel === 'sessions:setMany'
+						? handlers.get(channel)!(event, [update], [], baseline)
+						: handlers.get(channel)!(event, [update], baseline);
+				expect(await save({}, running)).toBe(true);
+				const [browserBaseline] = await handlers.get('sessions:getBootstrap')!({});
+				expect(browserBaseline.aiTabs[0].logs).toEqual([]);
+
+				const reply: LogEntry = { id: 'reply', source: 'stdout', text: 'Done', timestamp: 4 };
+				const ended = session(
+					cleanupExitedTabLogs([user, tool, thinking, reply], 'tab', { showThinking: 'on' })
+				);
+				expect(await save({}, ended, [running])).toBe(true);
+				expect(stored[0].aiTabs[0].logs.map((log: LogEntry) => log.id)).toEqual([
+					'prompt',
+					'reply',
+				]);
+				expect(stored[0].aiTabs[0].logs[1].turnEnded).toBe(true);
+
+				// A browser's first hydrated snapshot can still hold cards that the owner
+				// has since cleared. Its baseline is the metadata-only bootstrap record.
+				expect(
+					await save({ type: 'bridge' }, { ...running, name: 'Renamed' }, [browserBaseline])
+				).toBe(true);
+				expect(stored[0].name).toBe('Renamed');
+				expect(stored[0].aiTabs[0].logs.map((log: LogEntry) => log.id)).toEqual([
+					'prompt',
+					'reply',
+				]);
+			}
+		);
+
+		it('repairs a saved non-sticky turn without changing sticky or following activity', async () => {
+			const logs = [
+				{ id: 'prompt', source: 'user', timestamp: 10 },
+				{ id: 'legitimate-tool', source: 'tool', timestamp: 20 },
+				{ id: 'reply', source: 'stdout', timestamp: 50, turnEnded: true },
+				{ id: 'resent-tool', source: 'tool', timestamp: 40 },
+				{ id: 'resent-thinking', source: 'thinking', timestamp: 30 },
+				{ id: 'next-prompt', source: 'user', timestamp: 60 },
+				{ id: 'next-tool', source: 'tool', timestamp: 70 },
+				{ id: 'next-answer', source: 'stdout', timestamp: 80 },
+				{ id: 'next-thinking', source: 'thinking', timestamp: 90 },
+			];
+			mockSessionsStore.get.mockReturnValue([
+				{
+					id: 'agent',
+					aiTabs: [
+						{ id: 'non-sticky', showThinking: 'on', logs },
+						{ id: 'sticky', showThinking: 'sticky', logs },
+					],
+				},
+			]);
+
+			const [restored] = await handlers.get('sessions:getAll')!({});
+			expect(restored.aiTabs[0].logs).toEqual(logs.filter((log) => !log.id.startsWith('resent-')));
+			expect(restored.aiTabs[1].logs).toEqual(logs);
+		});
+
 		it.each(['sessions:setMany', 'sessions:setAll'])(
 			'clears a sent image whose baseline still holds it inline (%s)',
 			async (channel) => {
