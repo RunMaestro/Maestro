@@ -308,6 +308,7 @@ export function HamburgerMenuContent({
 				</div>
 				{shortcuts.switchAccount?.keys.length ? (
 					<span
+						data-shortcut-hint=""
 						className="text-xs font-mono px-1.5 py-0.5 rounded"
 						style={{ backgroundColor: theme.colors.bgActivity, color: theme.colors.textDim }}
 					>

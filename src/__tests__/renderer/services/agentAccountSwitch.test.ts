@@ -46,7 +46,14 @@ function current(): Session {
 beforeEach(() => {
 	vi.mocked(window.maestro.agents.getCustomEnvVars).mockResolvedValue(null);
 	vi.mocked(window.maestro.agents.carryProviderSession).mockReset().mockResolvedValue('copied');
-	vi.mocked(window.maestro.agents.getProviderAccounts).mockReset().mockResolvedValue([]);
+	vi.mocked(window.maestro.agents.getProviderAccounts)
+		.mockReset()
+		.mockResolvedValue([
+			{ accountKey: `${HOME}/.claude`, signedIn: true },
+			{ accountKey: `${HOME}/.claude-a`, signedIn: true },
+			{ accountKey: `${HOME}/.claude-b`, signedIn: true },
+			{ accountKey: `${HOME}/.claude-z`, signedIn: true },
+		]);
 	useSettingsStore.setState({ shellEnvVars: {} });
 	useRetryStore.setState({ retries: {}, outages: {} });
 });
@@ -146,5 +153,54 @@ describe('loadAgentAccountContext', () => {
 		const context = await loadAgentAccountContext(session);
 		expect(context.blocker).toMatch(/SSH/);
 		expect(window.maestro.agents.getProviderAccounts).not.toHaveBeenCalled();
+	});
+});
+
+describe('switchAgentAccount hardening', () => {
+	it('refuses a target directory Maestro does not list', async () => {
+		seed();
+		const result = await switchAgentAccount('s1', `${HOME}/not-an-account`);
+		expect(result.ok).toBe(false);
+		expect(window.maestro.agents.carryProviderSession).not.toHaveBeenCalled();
+		expect(current().customEnvVars?.CLAUDE_CONFIG_DIR).toBe(`${HOME}/.claude-a`);
+	});
+
+	it('writes a blank config-dir var to select the default account, even with no global value', async () => {
+		seed();
+		const result = await switchAgentAccount('s1', `${HOME}/.claude`);
+		expect(result.ok).toBe(true);
+		expect(current().customEnvVars).toEqual({ CLAUDE_CONFIG_DIR: '', KEEP: '1' });
+	});
+
+	it('expands a home-relative configured dir before comparing it with the target', async () => {
+		seed({ customEnvVars: { CLAUDE_CONFIG_DIR: '~/.claude-b', KEEP: '1' } });
+		const result = await switchAgentAccount('s1', `${HOME}/.claude-b`);
+		expect(result).toEqual({ ok: true, unchanged: true, missingConversations: 0 });
+	});
+
+	it('clears the conversation of a tab whose transcript did not carry', async () => {
+		seed();
+		vi.mocked(window.maestro.agents.carryProviderSession).mockResolvedValue('missing');
+		await switchAgentAccount('s1', `${HOME}/.claude-b`);
+		expect(current().aiTabs.map((tab) => tab.agentSessionId)).toEqual([null, null, null]);
+	});
+
+	it('carries the conversation of a snoozed AI tab too', async () => {
+		seed({
+			snoozedTabs: [
+				{
+					type: 'ai',
+					id: 'snz',
+					unifiedIndex: 0,
+					snoozedAt: 1,
+					wakeAt: 2,
+					tab: createMockAITab({ id: 'snz-tab', agentSessionId: 'conv-snoozed' }),
+				} as never,
+			],
+		});
+		await switchAgentAccount('s1', `${HOME}/.claude-b`);
+		expect(window.maestro.agents.carryProviderSession).toHaveBeenCalledWith(
+			expect.objectContaining({ sessionId: 'conv-snoozed' })
+		);
 	});
 });

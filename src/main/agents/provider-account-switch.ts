@@ -29,11 +29,32 @@ import type {
 } from '../../shared/providerAccountSwitch';
 import { getProviderProfileConfig } from '../../shared/providerProfiles';
 import { readClaudeAccountIdentity } from './claude-account-identity';
-import { extractEmailFromJwt } from './codex-auth';
+import { readCodexAuth } from './codex-auth';
 
+/**
+ * Whether a transcript exists and can be read. Only a file that is not there is
+ * `false`: an access failure (EACCES, EIO) rethrows, because reporting it as
+ * missing would switch the account and leave the conversation unresumable with
+ * nothing but a count to show for it.
+ */
 async function readable(filePath: string): Promise<boolean> {
 	try {
 		await fs.promises.access(filePath, fs.constants.R_OK);
+		return true;
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
+		throw err;
+	}
+}
+
+/**
+ * Whether the implicit default Claude login exists. With CLAUDE_CONFIG_DIR
+ * unset, Claude keeps `.claude.json` in $HOME, so the `~/.claude-*` sweep never
+ * finds that account; this is how it is found.
+ */
+export async function hasDefaultClaudeLogin(homeDir: string): Promise<boolean> {
+	try {
+		await fs.promises.access(path.join(homeDir, '.claude.json'), fs.constants.R_OK);
 		return true;
 	} catch {
 		return false;
@@ -57,24 +78,14 @@ async function readClaudeIdentity(
 	return { accountKey, email: identity?.email, signedIn: identity !== null };
 }
 
+/**
+ * Same login test the Codex usage sampler applies (`readCodexAuth`): a malformed
+ * or token-less `auth.json` is signed out, so the switcher never offers an
+ * account that cannot run.
+ */
 async function readCodexIdentity(accountKey: string): Promise<ProviderAccountIdentity> {
-	let raw: string;
-	try {
-		raw = await fs.promises.readFile(path.join(accountKey, 'auth.json'), 'utf8');
-	} catch {
-		return { accountKey, signedIn: false };
-	}
-	// Same test the Codex usage sampler applies: a login is usable only when the
-	// file parses and carries an access token. A malformed or token-less file is
-	// signed out, so the switcher never offers an account that cannot run.
-	let auth: { tokens?: { id_token?: string; access_token?: string } };
-	try {
-		auth = JSON.parse(raw) as typeof auth;
-	} catch {
-		return { accountKey, signedIn: false };
-	}
-	const signedIn = typeof auth.tokens?.access_token === 'string' && auth.tokens.access_token !== '';
-	return { accountKey, email: extractEmailFromJwt(auth.tokens?.id_token), signedIn };
+	const auth = await readCodexAuth(accountKey);
+	return { accountKey, email: auth.email, signedIn: auth.ok };
 }
 
 /** Identity of each account directory. Never throws: an unreadable dir is "not signed in". */
@@ -114,8 +125,11 @@ async function findCodexTranscript(root: string, sessionId: string): Promise<str
 		let entries: fs.Dirent[];
 		try {
 			entries = await fs.promises.readdir(dir, { withFileTypes: true });
-		} catch {
-			continue;
+		} catch (err) {
+			// A folder that is not there holds no transcript; any other failure is
+			// rethrown, the same way `readable()` treats it.
+			if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue;
+			throw err;
 		}
 		for (const entry of entries) {
 			const full = path.join(dir, entry.name);
@@ -125,6 +139,9 @@ async function findCodexTranscript(root: string, sessionId: string): Promise<str
 	}
 	return null;
 }
+
+/** A provider session id, which is a UUID or a similar bare token. */
+const SAFE_SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 
 /**
  * Make `sessionId` resumable from `toAccountKey`.
@@ -140,6 +157,14 @@ export async function carryProviderSession(
 ): Promise<CarryProviderSessionResult> {
 	if (req.toolType !== 'claude-code' && req.toolType !== 'codex') {
 		throw new Error(`${req.toolType} has no per-account transcripts`);
+	}
+	// The session id becomes a file name under the account's transcript folder, so
+	// it must be a bare id: a separator or `..` would reach outside that folder.
+	if (!SAFE_SESSION_ID.test(req.sessionId)) {
+		throw new Error('Refusing to carry a conversation with an unsafe session id');
+	}
+	if (!path.isAbsolute(req.fromAccountKey) || !path.isAbsolute(req.toAccountKey)) {
+		throw new Error('Account directories must be absolute paths');
 	}
 	const fromRoot = transcriptRoot(req.toolType, req.fromAccountKey);
 	const toRoot = transcriptRoot(req.toolType, req.toAccountKey);

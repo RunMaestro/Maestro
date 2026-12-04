@@ -88,6 +88,22 @@ describe('buildSwitchableAccounts', () => {
 		expect(recommendedAccount(accounts)?.label).toBe('spare');
 	});
 
+	it('reports the reopen time as unknown when an exhausted window has no reset', () => {
+		const accounts = buildSwitchableAccounts({
+			toolType: 'claude-code',
+			identities: [{ accountKey: `${HOME}/.claude-spare`, signedIn: true }],
+			quotaByAccountKey: {
+				[`${HOME}/.claude-spare`]: [
+					{ label: 'Session', percent: 100, resetsAt: LATER },
+					{ label: 'Weekly', percent: 100 },
+				],
+			},
+			currentAccountKey: null,
+			now: NOW,
+		});
+		expect(accounts[0]).toMatchObject({ exhausted: true, reopensAt: undefined });
+	});
+
 	it('stops treating a window as spent once its reset has passed', () => {
 		const accounts = buildSwitchableAccounts({
 			toolType: 'claude-code',
@@ -131,7 +147,6 @@ describe('buildSwitchableAccounts', () => {
 describe('accountSwitchEnv', () => {
 	const base = {
 		toolType: 'claude-code',
-		globalEnv: {},
 		homeDir: HOME,
 	};
 
@@ -157,7 +172,7 @@ describe('accountSwitchEnv', () => {
 		).toEqual({ BAR: '2', CLAUDE_CONFIG_DIR: `${HOME}/.claude-b` });
 	});
 
-	it('removes the var to select the default account', () => {
+	it('blanks the var to select the default account, so an inherited value cannot survive', () => {
 		expect(
 			accountSwitchEnv({
 				...base,
@@ -165,14 +180,13 @@ describe('accountSwitchEnv', () => {
 				providerEnv: undefined,
 				targetAccountKey: `${HOME}/.claude`,
 			})
-		).toEqual({ BAR: '2' });
+		).toEqual({ BAR: '2', CLAUDE_CONFIG_DIR: '' });
 	});
 
 	it('blanks the var over a global value to select the default account', () => {
 		expect(
 			accountSwitchEnv({
 				...base,
-				globalEnv: { CLAUDE_CONFIG_DIR: `${HOME}/.claude-b` },
 				sessionEnv: undefined,
 				providerEnv: undefined,
 				targetAccountKey: `${HOME}/.claude`,

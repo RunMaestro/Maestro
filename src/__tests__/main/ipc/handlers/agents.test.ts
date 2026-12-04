@@ -2346,6 +2346,7 @@ describe('agents IPC handlers', () => {
 			// hit its limit: the sweep cannot see it (symlinked / outside $HOME /
 			// name filtered) but its row has to stay on the dashboard.
 			const claudeUsageStartup = await import('../../../../main/agents/claude-usage-startup');
+			const providerAccountSwitch = await import('../../../../main/agents/provider-account-switch');
 			const quotaAccountsStore = await import('../../../../main/stores/quotaAccountsStore');
 			// A remembered key was itself written through `resolveConfigDirKey`, so
 			// it arrives already resolved - spell both sides that way or the union
@@ -2359,6 +2360,9 @@ describe('agents IPC handlers', () => {
 			const pruneSpy = vi
 				.spyOn(quotaAccountsStore, 'pruneMissingQuotaAccounts')
 				.mockResolvedValue([discoveredKey, cappedKey]);
+			const defaultLoginSpy = vi
+				.spyOn(providerAccountSwitch, 'hasDefaultClaudeLogin')
+				.mockResolvedValue(false);
 
 			const handler = handlers.get('agents:getClaudeUsageAccountKeys')!;
 			const result = await handler({} as any);
@@ -2367,6 +2371,30 @@ describe('agents IPC handlers', () => {
 			expect(result).toEqual([discoveredKey, cappedKey]);
 			discoverSpy.mockRestore();
 			pruneSpy.mockRestore();
+			defaultLoginSpy.mockRestore();
+		});
+
+		it('lists the implicit default Claude account when its login file exists', async () => {
+			const claudeUsageStartup = await import('../../../../main/agents/claude-usage-startup');
+			const providerAccountSwitch = await import('../../../../main/agents/provider-account-switch');
+			const quotaAccountsStore = await import('../../../../main/stores/quotaAccountsStore');
+			const discoverSpy = vi
+				.spyOn(claudeUsageStartup, 'discoverClaudeConfigDirs')
+				.mockResolvedValue([]);
+			const pruneSpy = vi
+				.spyOn(quotaAccountsStore, 'pruneMissingQuotaAccounts')
+				.mockResolvedValue([]);
+			const defaultLoginSpy = vi
+				.spyOn(providerAccountSwitch, 'hasDefaultClaudeLogin')
+				.mockResolvedValue(true);
+
+			const handler = handlers.get('agents:getClaudeUsageAccountKeys')!;
+			const result = await handler({} as any);
+
+			expect(result).toEqual([path.resolve(require('os').homedir(), '.claude')]);
+			discoverSpy.mockRestore();
+			pruneSpy.mockRestore();
+			defaultLoginSpy.mockRestore();
 		});
 	});
 

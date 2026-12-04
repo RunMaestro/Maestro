@@ -7,7 +7,11 @@
 import { useSessionStore, selectSessionById } from '../stores/sessionStore';
 import { useClaudeUsageStore } from '../stores/claudeUsageStore';
 import { useCodexUsageStore } from '../stores/codexUsageStore';
-import { loadAgentAccountContext, switchAgentAccount } from './agentAccountSwitch';
+import {
+	loadAgentAccountContext,
+	loadQuotaStoreFor,
+	switchAgentAccount,
+} from './agentAccountSwitch';
 import {
 	buildSwitchableAccounts,
 	quotaWindowsByAccountKey,
@@ -27,6 +31,9 @@ export async function runRemoteAccountCommand(
 	if (request.action === 'list') {
 		const context = await loadAgentAccountContext(session);
 		if (context.blocker) return { success: false, error: context.blocker };
+		// A list sent before any surface loaded the quota store would print every
+		// account with an empty usage column.
+		await loadQuotaStoreFor(session.toolType);
 		const accounts: AccountCommandAccount[] = buildSwitchableAccounts({
 			toolType: session.toolType,
 			identities: context.identities,

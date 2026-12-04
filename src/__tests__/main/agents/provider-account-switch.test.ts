@@ -98,6 +98,21 @@ describe('readProviderAccountIdentities', () => {
 		expect(noToken).toMatchObject({ signedIn: false });
 		expect(malformed).toMatchObject({ signedIn: false });
 	});
+
+	it('treats a Codex auth file holding JSON null as signed out, without rejecting the list', async () => {
+		write(path.join(home, '.codex-work', 'auth.json'), 'null');
+		write(
+			path.join(home, '.codex', 'auth.json'),
+			JSON.stringify({ tokens: { access_token: 'tok', id_token: jwtWithEmail('ok@x.com') } })
+		);
+		const [empty, valid] = await readProviderAccountIdentities(
+			'codex',
+			[path.join(home, '.codex-work'), path.join(home, '.codex')],
+			home
+		);
+		expect(empty).toMatchObject({ signedIn: false });
+		expect(valid).toMatchObject({ signedIn: true, email: 'ok@x.com' });
+	});
 });
 
 describe('carryProviderSession', () => {
@@ -204,5 +219,29 @@ describe('carryProviderSession', () => {
 				cwd,
 			})
 		).rejects.toThrow(/no per-account transcripts/);
+	});
+
+	it('refuses a session id that is not a bare id, so it cannot reach outside the transcript folder', async () => {
+		await expect(
+			carryProviderSession({
+				toolType: 'claude-code',
+				fromAccountKey: path.join(home, '.claude'),
+				toAccountKey: path.join(home, '.claude-work'),
+				sessionId: '../../history',
+				cwd,
+			})
+		).rejects.toThrow(/unsafe session id/);
+	});
+
+	it('refuses relative account directories', async () => {
+		await expect(
+			carryProviderSession({
+				toolType: 'claude-code',
+				fromAccountKey: 'relative/.claude',
+				toAccountKey: path.join(home, '.claude-work'),
+				sessionId: 'abc',
+				cwd,
+			})
+		).rejects.toThrow(/absolute paths/);
 	});
 });

@@ -15,9 +15,13 @@
 
 import { useSessionStore, selectSessionById, updateSessionWith } from '../stores/sessionStore';
 import { useSettingsStore } from '../stores/settingsStore';
+import { useClaudeUsageStore } from '../stores/claudeUsageStore';
+import { useCodexUsageStore } from '../stores/codexUsageStore';
 import { getRetryEntry } from '../stores/retryStore';
-import { getHomeDir, getHomeDirAsync } from '../utils/homeDir';
+import { beginAccountSwitch } from '../stores/accountSwitchInFlight';
+import { resolveHomeDir } from '../utils/homeDir';
 import { resolveAgentEnvironment } from '../../shared/agentEnvironment';
+import { expandTilde } from '../../shared/pathUtils';
 import {
 	effectiveAgentCustomEnvVars,
 	getAccountKeyHelpers,
@@ -29,7 +33,7 @@ import {
 	accountSwitchEnv,
 	type ProviderAccountIdentity,
 } from '../../shared/providerAccountSwitch';
-import type { Session } from '../types';
+import type { AITab, Session } from '../types';
 
 export interface AgentAccountContext {
 	/** Why this agent cannot switch accounts, or null when it can. */
@@ -38,10 +42,6 @@ export interface AgentAccountContext {
 	currentAccountKey: string | null;
 	/** Every account dir for the provider, with who is signed into it. */
 	identities: ProviderAccountIdentity[];
-}
-
-async function resolveHomeDir(): Promise<string> {
-	return getHomeDir() ?? (await getHomeDirAsync()) ?? '';
 }
 
 async function readProviderEnv(toolType: string): Promise<Record<string, string>> {
@@ -54,10 +54,15 @@ function currentAccountKey(
 	providerEnv: Record<string, string>,
 	homeDir: string
 ): string | null {
-	const env = {
+	const env: Record<string, string> = {
 		...useSettingsStore.getState().shellEnvVars,
 		...effectiveAgentCustomEnvVars(session.customEnvVars, providerEnv),
 	};
+	// The spawner expands a leading `~` before the provider starts, so the account
+	// the agent is on is the expanded path. Comparing the literal would read a
+	// `~/.claude-work` account as a directory that does not exist.
+	const envVar = getProviderProfileConfig(session.toolType)?.envVar;
+	if (envVar && env[envVar] && homeDir) env[envVar] = expandTilde(env[envVar], homeDir);
 	return resolveAgentAccountKey(session.toolType, env, homeDir || undefined);
 }
 
@@ -101,7 +106,7 @@ function runningTurn(session: Session): boolean {
 export async function loadAgentAccountContext(session: Session): Promise<AgentAccountContext> {
 	const [providerEnv, homeDir] = await Promise.all([
 		readProviderEnv(session.toolType),
-		resolveHomeDir(),
+		resolveHomeDir().then((dir) => dir ?? ''),
 	]);
 	const blocker = blockerFor(session, providerEnv);
 	if (blocker) return { blocker, currentAccountKey: null, identities: [] };
@@ -113,13 +118,45 @@ export async function loadAgentAccountContext(session: Session): Promise<AgentAc
 	};
 }
 
+/**
+ * The quota stores start empty and fill lazily. Load the one this provider reads
+ * so a listing or the modal shows the bars instead of "No usage sampled yet".
+ */
+export async function loadQuotaStoreFor(toolType: string): Promise<void> {
+	if (toolType === 'claude-code' && !useClaudeUsageStore.getState().loaded) {
+		await useClaudeUsageStore.getState().refresh();
+	}
+	if (toolType === 'codex' && !useCodexUsageStore.getState().loaded) {
+		await useCodexUsageStore.getState().refresh();
+	}
+}
+
 export type SwitchAgentAccountResult =
 	| { ok: true; unchanged?: boolean; missingConversations: number }
 	| { ok: false; error: string };
 
+/** Every conversation the agent can resume: open AI tabs and snoozed AI tabs. */
+function conversationTabs(session: Session): AITab[] {
+	const snoozed = (session.snoozedTabs ?? []).flatMap((entry) =>
+		entry.type === 'ai' ? [entry.tab] : []
+	);
+	return [...session.aiTabs, ...snoozed];
+}
+
+/** A tab whose transcript did not carry starts a new conversation on the target account. */
+function forgetMissingConversation(tab: AITab, missing: Set<string>): AITab {
+	return tab.agentSessionId && missing.has(tab.agentSessionId)
+		? { ...tab, agentSessionId: null }
+		: tab;
+}
+
 /**
  * Point `sessionId` at `targetAccountKey`. The next turn on every tab runs on
  * the new account and resumes the conversation it was in.
+ *
+ * The agent is held for the whole switch: scheduled retries wait (see
+ * `accountSwitchInFlight.ts`), and the busy check runs again after the
+ * transcript copies, right before the env is written.
  */
 export async function switchAgentAccount(
 	sessionId: string,
@@ -127,34 +164,50 @@ export async function switchAgentAccount(
 ): Promise<SwitchAgentAccountResult> {
 	const session = selectSessionById(sessionId)(useSessionStore.getState());
 	if (!session) return { ok: false, error: 'That agent no longer exists.' };
+	const endSwitch = beginAccountSwitch(sessionId);
+	try {
+		return await moveAgentToAccount(session, sessionId, targetAccountKey);
+	} finally {
+		endSwitch();
+	}
+}
+
+async function moveAgentToAccount(
+	session: Session,
+	sessionId: string,
+	targetAccountKey: string
+): Promise<SwitchAgentAccountResult> {
 	const config = getProviderProfileConfig(session.toolType);
 
 	const [providerEnv, homeDir] = await Promise.all([
 		readProviderEnv(session.toolType),
-		resolveHomeDir(),
+		resolveHomeDir().then((dir) => dir ?? ''),
 	]);
 	const blocker = blockerFor(session, providerEnv);
 	if (blocker || !config) return { ok: false, error: blocker ?? 'This agent has no accounts.' };
 	if (!homeDir) return { ok: false, error: 'Could not resolve your home directory.' };
-	if (runningTurn(session)) {
-		return {
-			ok: false,
-			error: `${session.name} is in the middle of a turn. Switch once it finishes.`,
-		};
-	}
+	if (runningTurn(session)) return busyError(session);
 
 	const target = getAccountKeyHelpers(session.toolType)!.normalizeKey(targetAccountKey);
 	const fromAccountKey = currentAccountKey(session, providerEnv, homeDir);
 	if (fromAccountKey === target) {
 		return { ok: true, unchanged: true, missingConversations: 0 };
 	}
+	// Only a directory Maestro lists is a switch target. Anything else would point
+	// the agent at a dir with no login, and the next turn would fail to sign in.
+	const known = await window.maestro.agents.getProviderAccounts(session.toolType);
+	if (!known.some((account) => account.accountKey === target)) {
+		return { ok: false, error: `${targetAccountKey} is not one of this provider's accounts.` };
+	}
 
 	// Carry before writing the env: if a copy fails, the agent stays on the
 	// account whose transcripts it can still resume.
-	let missingConversations = 0;
+	const missing = new Set<string>();
 	if (fromAccountKey) {
 		const sessionIds = new Set(
-			session.aiTabs.map((tab) => tab.agentSessionId).filter((id): id is string => !!id)
+			conversationTabs(session)
+				.map((tab) => tab.agentSessionId)
+				.filter((id): id is string => !!id)
 		);
 		try {
 			for (const providerSessionId of sessionIds) {
@@ -165,7 +218,7 @@ export async function switchAgentAccount(
 					sessionId: providerSessionId,
 					cwd: session.cwd,
 				});
-				if (result === 'missing') missingConversations += 1;
+				if (result === 'missing') missing.add(providerSessionId);
 			}
 		} catch (err) {
 			// Reported as a result, not thrown: the caller must always get back to
@@ -177,19 +230,25 @@ export async function switchAgentAccount(
 		}
 	}
 
-	const nextEnv = accountSwitchEnv({
-		toolType: session.toolType,
-		sessionEnv: session.customEnvVars,
-		providerEnv,
-		globalEnv: useSettingsStore.getState().shellEnvVars,
-		homeDir,
-		targetAccountKey: target,
-	});
+	// The copies awaited above. A turn that started meanwhile wrote to the account
+	// being left, so switching now would strand it. Read the live session again.
+	const current = selectSessionById(sessionId)(useSessionStore.getState());
+	if (!current) return { ok: false, error: 'That agent no longer exists.' };
+	if (runningTurn(current)) return busyError(current);
 
 	updateSessionWith(sessionId, (s) => {
-		// The new account decides its key outright, including the default account,
-		// which has no value to write. A parked copy of the same var would be
-		// unreachable state that re-enabling could resurrect over the switch.
+		// The new account decides its key outright, including the default account.
+		// The env is built from the live session here, so an edit made during the
+		// copies survives the switch.
+		const nextEnv = accountSwitchEnv({
+			toolType: s.toolType,
+			sessionEnv: s.customEnvVars,
+			providerEnv,
+			homeDir,
+			targetAccountKey: target,
+		});
+		// A parked copy of the same var would be unreachable state that re-enabling
+		// could resurrect over the switch.
 		let parked = s.customEnvVarsDisabled;
 		if (parked && config.envVar in parked) {
 			parked = { ...parked };
@@ -199,6 +258,17 @@ export async function switchAgentAccount(
 			...s,
 			customEnvVars: nextEnv,
 			customEnvVarsDisabled: parked,
+			aiTabs: missing.size
+				? s.aiTabs.map((tab) => forgetMissingConversation(tab, missing))
+				: s.aiTabs,
+			snoozedTabs:
+				missing.size && s.snoozedTabs
+					? s.snoozedTabs.map((entry) =>
+							entry.type === 'ai'
+								? { ...entry, tab: forgetMissingConversation(entry.tab, missing) }
+								: entry
+						)
+					: s.snoozedTabs,
 			// Both fields describe the account being left. The header's quota bars
 			// prefer the stamped snapshot key, so a stale one keeps drawing the old
 			// account's bars; and a sticky `limit` holds API mode for as long as the
@@ -209,5 +279,12 @@ export async function switchAgentAccount(
 		};
 	});
 
-	return { ok: true, missingConversations };
+	return { ok: true, missingConversations: missing.size };
+}
+
+function busyError(session: Session): SwitchAgentAccountResult {
+	return {
+		ok: false,
+		error: `${session.name} is in the middle of a turn. Switch once it finishes.`,
+	};
 }

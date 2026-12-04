@@ -54,8 +54,10 @@ import {
 } from '../../stores/codexUsageStore';
 import {
 	carryProviderSession,
+	hasDefaultClaudeLogin,
 	readProviderAccountIdentities,
 } from '../../agents/provider-account-switch';
+import { getAccountKeyHelpers } from '../../../shared/providerProfiles';
 import type {
 	CarryProviderSessionRequest,
 	CarryProviderSessionResult,
@@ -171,6 +173,11 @@ async function listClaudeAccountKeys(): Promise<string[]> {
 	const keys = new Set(
 		configDirs.map((configDir) => resolveConfigDirKey({ CLAUDE_CONFIG_DIR: configDir }))
 	);
+	// The implicit default account needs no usage sample before it can be switched
+	// to, so it is listed as soon as its login file exists.
+	if (await hasDefaultClaudeLogin(os.homedir())) {
+		keys.add(resolveConfigDirKey({ CLAUDE_CONFIG_DIR: path.join(os.homedir(), '.claude') }));
+	}
 	for (const key of await pruneMissingQuotaAccounts('claude-code')) {
 		keys.add(key);
 	}
@@ -1968,8 +1975,18 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 		'agents:carryProviderSession',
 		withIpcErrorLogging(
 			handlerOpts('carryProviderSession'),
-			async (req: CarryProviderSessionRequest): Promise<CarryProviderSessionResult> =>
-				carryProviderSession(req)
+			async (req: CarryProviderSessionRequest): Promise<CarryProviderSessionResult> => {
+				// Copies are only ever written into an account Maestro lists, so the
+				// renderer cannot aim a copy at an arbitrary directory.
+				const known = new Set(
+					req.toolType === 'codex' ? await listCodexAccountKeys() : await listClaudeAccountKeys()
+				);
+				const target = getAccountKeyHelpers(req.toolType)?.normalizeKey(req.toAccountKey);
+				if (!target || !known.has(target)) {
+					throw new Error(`${req.toAccountKey} is not a known account`);
+				}
+				return carryProviderSession(req);
+			}
 		)
 	);
 

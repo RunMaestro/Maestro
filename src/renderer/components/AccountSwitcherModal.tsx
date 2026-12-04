@@ -26,6 +26,7 @@ import { notifyCenterFlash } from '../stores/centerFlashStore';
 import { notifyToast } from '../stores/notificationStore';
 import {
 	loadAgentAccountContext,
+	loadQuotaStoreFor,
 	switchAgentAccount,
 	type AgentAccountContext,
 	type SwitchAgentAccountResult,
@@ -80,32 +81,37 @@ function windowSummary(windows: AccountQuotaWindow[]): string {
 
 export function AccountSwitcherModal({ theme, session, onClose }: AccountSwitcherModalProps) {
 	const [context, setContext] = useState<AgentAccountContext | null>(null);
+	const [loadError, setLoadError] = useState<string | null>(null);
+	const [loadAttempt, setLoadAttempt] = useState(0);
 	const [switchingKey, setSwitchingKey] = useState<string | null>(null);
 	const [refreshing, setRefreshing] = useState(false);
 	const [now, setNow] = useState(() => Date.now());
 	const quota = useQuotaByAccount(session.toolType, now);
 	const providerName = getAgentDisplayName(session.toolType);
 
+	// Reloaded when the agent's env changes under the modal (a remote `account
+	// switch` moves the same agent), so the "Current" row cannot describe the old
+	// account. The stale rows are cleared while the new read is in flight.
 	useEffect(() => {
 		let cancelled = false;
-		void loadAgentAccountContext(session).then((next) => {
-			if (!cancelled) setContext(next);
-		});
+		setContext(null);
+		setLoadError(null);
+		loadAgentAccountContext(session).then(
+			(next) => {
+				if (!cancelled) setContext(next);
+			},
+			(err: unknown) => {
+				if (!cancelled) setLoadError(err instanceof Error ? err.message : String(err));
+			}
+		);
 		return () => {
 			cancelled = true;
 		};
-		// Loaded once per agent: the env only changes through this modal, which
-		// closes on a switch.
-	}, [session.id]);
+	}, [session.id, session.customEnvVars, loadAttempt]);
 
 	// The snapshot mirrors are filled lazily; make sure the bars are there.
 	useEffect(() => {
-		if (session.toolType === 'claude-code' && !useClaudeUsageStore.getState().loaded) {
-			void useClaudeUsageStore.getState().refresh();
-		}
-		if (session.toolType === 'codex' && !useCodexUsageStore.getState().loaded) {
-			void useCodexUsageStore.getState().refresh();
-		}
+		void loadQuotaStoreFor(session.toolType);
 	}, [session.toolType]);
 
 	// Keep "reopens in ..." honest while the modal sits open.
@@ -236,7 +242,24 @@ export function AccountSwitcherModal({ theme, session, onClose }: AccountSwitche
 					next turn on every tab runs on the account you pick and resumes the same conversation.
 				</div>
 
-				{!context && (
+				{!context && loadError && (
+					<div
+						className="flex flex-col items-center gap-2 text-sm py-6 text-center"
+						style={{ color: theme.colors.textDim }}
+					>
+						<span>Could not read this agent&apos;s accounts: {loadError}</span>
+						<button
+							type="button"
+							onClick={() => setLoadAttempt((n) => n + 1)}
+							className="px-2 py-1 rounded text-xs hover:bg-white/10 transition-colors"
+							style={{ color: theme.colors.textMain }}
+						>
+							Retry
+						</button>
+					</div>
+				)}
+
+				{!context && !loadError && (
 					<div className="text-sm py-6 text-center" style={{ color: theme.colors.textDim }}>
 						Reading accounts...
 					</div>

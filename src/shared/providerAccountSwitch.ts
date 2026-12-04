@@ -140,9 +140,13 @@ function latestReopen(windows: AccountQuotaWindow[]): string | undefined {
 	let latest: string | undefined;
 	let latestMs = -Infinity;
 	for (const window of windows) {
-		if (window.percent < EXHAUSTED_PERCENT || !window.resetsAt) continue;
-		const ms = Date.parse(window.resetsAt);
-		if (Number.isFinite(ms) && ms > latestMs) {
+		if (window.percent < EXHAUSTED_PERCENT) continue;
+		// An exhausted window with no usable reset means the account reopens at an
+		// unknown time: a later reset would otherwise hide that the account can stay
+		// blocked past it.
+		const ms = window.resetsAt ? Date.parse(window.resetsAt) : NaN;
+		if (!Number.isFinite(ms)) return undefined;
+		if (ms > latestMs) {
 			latestMs = ms;
 			latest = window.resetsAt;
 		}
@@ -238,18 +242,19 @@ export function recommendedAccount(accounts: SwitchableAccount[]): SwitchableAcc
  * had none would silently drop every provider-level var it was inheriting.
  * Copying that set in keeps the process identical apart from the account.
  *
- * The provider's default directory is selected by REMOVING the var, not by
+ * The provider's default directory is selected by BLANKING the var, not by
  * naming `~/.claude`: Claude reads `.claude.json` from `$HOME` only when
  * `CLAUDE_CONFIG_DIR` is unset, so an explicit `~/.claude` points it at a file
- * that does not exist and the default login reads as signed out. When the
- * global layer sets the var, a blank value is written instead, because a blank
- * at a higher layer is what cancels a value set lower down.
+ * that does not exist and the default login reads as signed out. A blank at the
+ * agent layer is what cancels a value inherited from the global layer or from
+ * Maestro's own process environment, so it is written even when no global
+ * value is set. Removing the key instead would let an exported
+ * `CLAUDE_CONFIG_DIR` survive into the spawn and keep the old account.
  */
 export function accountSwitchEnv(input: {
 	toolType: string;
 	sessionEnv: Record<string, string> | undefined;
 	providerEnv: Record<string, string> | undefined;
-	globalEnv: Record<string, string> | undefined;
 	homeDir: string;
 	targetAccountKey: string;
 }): Record<string, string> {
@@ -259,9 +264,7 @@ export function accountSwitchEnv(input: {
 	const defaultKey = resolveAgentAccountKey(input.toolType, {}, input.homeDir);
 	const target = getAccountKeyHelpers(input.toolType)!.normalizeKey(input.targetAccountKey);
 	if (target === defaultKey) {
-		const globalValue = input.globalEnv?.[config.envVar];
-		if (globalValue !== undefined && globalValue.trim() !== '') env[config.envVar] = '';
-		else delete env[config.envVar];
+		env[config.envVar] = '';
 	} else {
 		env[config.envVar] = target;
 	}
