@@ -121,7 +121,12 @@ export interface CueBundleImportRequest {
 	workspaces: Record<string, string>;
 	force?: boolean;
 	refuseShellCommands?: boolean;
-	/** Apply an exact copy's machine data. Defaults to on. */
+	allowShellCommands?: boolean;
+	allowMcpCommands?: boolean;
+	allowExecutables?: boolean;
+	/** Pause all imported Cue triggers (`enabled: false`). Defaults to true. */
+	startPaused?: boolean;
+	/** Apply an exact copy's machine data. Defaults to false. */
 	useLocal?: boolean;
 	/** Left Bar group the created agents go in. */
 	groupId?: string;
@@ -242,6 +247,10 @@ function importOptions(
 		runningVersion: ctx.version,
 		force: request.force,
 		refuseShellCommands: request.refuseShellCommands,
+		allowShellCommands: request.allowShellCommands,
+		allowMcpCommands: request.allowMcpCommands,
+		allowExecutables: request.allowExecutables,
+		startPaused: request.startPaused,
 		useLocal: request.useLocal,
 		groupId: request.groupId,
 		host: {

@@ -9,9 +9,14 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as crypto from 'crypto';
-import { app } from 'electron';
 import archiver from 'archiver';
-import { readZipArchive, type ZipArchive } from '../../utils/zip-archive';
+import { assertNoSymlinkOnPath, readZipArchive, type ZipArchive } from '../../utils/zip-archive';
+import {
+	foldPathCase,
+	isPathWithin,
+	realpathThroughAncestor,
+} from '../../utils/real-path-containment';
+import { resolveUserDataDir } from '../../../shared/userDataDir';
 import { CUE_CONFIG_PATH, CUE_PROMPTS_DIR, MAESTRO_DIR } from '../../../shared/maestro-paths';
 import {
 	CUE_BACKUP_MANIFEST_VERSION,
@@ -32,19 +37,63 @@ import { captureException } from '../../utils/sentry';
 const LOG_CONTEXT = '[CueBackup]';
 const BACKUP_DIR_NAME = 'cue-backups';
 const MANIFEST_NAME = 'manifest.json';
-const MANIFEST_ONLY = { names: [MANIFEST_NAME] } as const;
-/**
- * Create writes every cue.yaml and prompt with no size or entry cap.
- * Full restore / diff must cover that, so they opt out of the untrusted
- * zip-bomb defaults on `readZipArchive`. List/inspect still use those
- * defaults because they only inflate `manifest.json`.
- */
-const CUE_BACKUP_FULL_READ = {
-	maxEntries: Number.POSITIVE_INFINITY,
-	maxOriginalSize: Number.POSITIVE_INFINITY,
+
+/** Bounded zip-bomb caps enforced on every backup read (Tier 0 hard floor). */
+export const CUE_BACKUP_MAX_ENTRIES = 2048;
+export const CUE_BACKUP_MAX_ORIGINAL_SIZE = 64 * 1024 * 1024;
+export const CUE_BACKUP_MAX_ENTRY_SIZE = 2 * 1024 * 1024;
+export const CUE_BACKUP_MAX_COMPRESSION_RATIO = 100;
+
+const MANIFEST_ONLY = {
+	names: [MANIFEST_NAME],
+	maxEntries: 1,
+	maxOriginalSize: CUE_BACKUP_MAX_ENTRY_SIZE,
+	maxEntrySize: CUE_BACKUP_MAX_ENTRY_SIZE,
+	maxCompressionRatio: CUE_BACKUP_MAX_COMPRESSION_RATIO,
 } as const;
 
+const CUE_BACKUP_FULL_READ = {
+	maxEntries: CUE_BACKUP_MAX_ENTRIES,
+	maxOriginalSize: CUE_BACKUP_MAX_ORIGINAL_SIZE,
+	maxEntrySize: CUE_BACKUP_MAX_ENTRY_SIZE,
+	maxCompressionRatio: CUE_BACKUP_MAX_COMPRESSION_RATIO,
+} as const;
+
+/** Strict allowlist for prompt filenames inside `.maestro/prompts/`. */
+const BACKUP_PROMPT_RELATIVE_RE = /^prompts\/[A-Za-z0-9._-]+\.md$/;
+
+export interface CueBackupOptions {
+	/** Directory storing backup zips. Defaults to `<resolveUserDataDir()>/cue-backups`. */
+	backupsDir?: string;
+}
+
+export interface CreateCueBackupOptions extends CueBackupOptions {
+	/** App version recorded in `manifest.appVersion`. Defaults to `'unknown'`. */
+	appVersion?: string;
+}
+
+function assertValidWorkspaceId(workspaceId: string): void {
+	if (!workspaceId || workspaceId === '.' || workspaceId === '..' || /[/\\\0]/.test(workspaceId)) {
+		throw new Error(`Invalid backup workspace id: ${workspaceId}`);
+	}
+}
+
+function assertValidBackupRelativePath(relativePath: string): void {
+	if (relativePath === 'cue.yaml') return;
+	if (
+		!relativePath.includes('\0') &&
+		!relativePath.includes('\\') &&
+		!relativePath.includes('..') &&
+		BACKUP_PROMPT_RELATIVE_RE.test(relativePath)
+	) {
+		return;
+	}
+	throw new Error(`Unsupported backup relative path: ${relativePath}`);
+}
+
 function workspaceZipEntryName(workspaceId: string, relativePath: string): string {
+	assertValidWorkspaceId(workspaceId);
+	assertValidBackupRelativePath(relativePath);
 	return `workspaces/${workspaceId}/${relativePath}`;
 }
 
@@ -58,8 +107,8 @@ function readZipWorkspaceFile(
 	return entry.getData().toString('utf-8');
 }
 
-function backupsDir(): string {
-	const dir = path.join(app.getPath('userData'), BACKUP_DIR_NAME);
+function resolveBackupsDir(options?: CueBackupOptions): string {
+	const dir = options?.backupsDir ?? path.join(resolveUserDataDir(), BACKUP_DIR_NAME);
 	if (!fs.existsSync(dir)) {
 		fs.mkdirSync(dir, { recursive: true });
 	}
@@ -117,15 +166,17 @@ function collectWorkspaceFiles(
 	const cuePath = resolveCueConfigPath(cwd);
 	if (cuePath) {
 		try {
-			const stat = fs.statSync(cuePath);
-			out.push({
-				absolutePath: cuePath,
-				// Always normalize to canonical name inside the zip even if the
-				// live file is the legacy `maestro-cue.yaml` - restore will use
-				// the canonical path.
-				relativePath: 'cue.yaml',
-				size: stat.size,
-			});
+			const stat = fs.lstatSync(cuePath);
+			if (stat.isFile()) {
+				out.push({
+					absolutePath: cuePath,
+					// Always normalize to canonical name inside the zip even if the
+					// live file is the legacy `maestro-cue.yaml` - restore will use
+					// the canonical path.
+					relativePath: 'cue.yaml',
+					size: stat.size,
+				});
+			}
 		} catch (err) {
 			captureException(err, { extra: { context: 'collectWorkspaceFiles', cwd, cuePath } });
 		}
@@ -161,7 +212,8 @@ function collectWorkspaceFiles(
  * will list zero workspaces - the UI surfaces this so the user knows.
  */
 export async function createCueBackup(
-	sessions: ReadonlyArray<StoredSession>
+	sessions: ReadonlyArray<StoredSession>,
+	options?: CreateCueBackupOptions
 ): Promise<CueBackupSummary> {
 	const grouped = groupSessionsByWorkspace(sessions);
 
@@ -194,12 +246,12 @@ export async function createCueBackup(
 	const manifest: CueBackupManifest = {
 		version: CUE_BACKUP_MANIFEST_VERSION,
 		createdAt: new Date().toISOString(),
-		appVersion: app.getVersion(),
+		appVersion: options?.appVersion ?? 'unknown',
 		workspaces,
 	};
 
 	const fileName = `cue-backup-${timestampForFilename()}.zip`;
-	const filePath = path.join(backupsDir(), fileName);
+	const filePath = path.join(resolveBackupsDir(options), fileName);
 
 	await new Promise<void>((resolve, reject) => {
 		const output = fs.createWriteStream(filePath);
@@ -250,8 +302,8 @@ function readManifestFromZip(zip: ZipArchive): CueBackupManifest | null {
 }
 
 /** List every backup zip in the user-data backup directory, newest first. */
-export function listCueBackups(): CueBackupSummary[] {
-	const dir = backupsDir();
+export function listCueBackups(options?: CueBackupOptions): CueBackupSummary[] {
+	const dir = resolveBackupsDir(options);
 	const entries = fs
 		.readdirSync(dir, { withFileTypes: true })
 		.filter((e) => e.isFile() && e.name.endsWith('.zip'));
@@ -279,18 +331,39 @@ export function listCueBackups(): CueBackupSummary[] {
 	return summaries;
 }
 
-function assertBackupPath(filePath: string): void {
-	const dir = backupsDir();
-	const resolved = path.resolve(filePath);
-	if (!resolved.startsWith(path.resolve(dir) + path.sep)) {
+function assertBackupPath(filePath: string, options?: CueBackupOptions): string {
+	if (!filePath || filePath.includes('\0')) {
 		throw new Error('Backup path must be inside the cue-backups directory');
 	}
+	const dir = resolveBackupsDir(options);
+	const realDir = fs.realpathSync(dir);
+	const resolvedInput = path.resolve(filePath);
+	try {
+		if (fs.lstatSync(resolvedInput).isSymbolicLink()) {
+			throw new Error('Backup path must not be a symlink');
+		}
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+	}
+	const realTarget = realpathThroughAncestor(resolvedInput);
+	const foldedDir = foldPathCase(realDir);
+	const foldedTarget = foldPathCase(realTarget);
+	if (foldedTarget === foldedDir || !isPathWithin(foldedTarget, foldedDir)) {
+		throw new Error('Backup path must be inside the cue-backups directory');
+	}
+	const resolvedDir = path.resolve(dir);
+	if (isPathWithin(foldPathCase(resolvedInput), foldPathCase(resolvedDir))) {
+		const relFromDir = path.relative(resolvedDir, resolvedInput);
+		assertNoSymlinkOnPath(realDir, path.resolve(realDir, relFromDir));
+	}
+	assertNoSymlinkOnPath(realDir, realTarget);
+	return realTarget;
 }
 
 /** Read the manifest of a specific backup zip. */
-export function inspectCueBackup(filePath: string): CueBackupManifest {
-	assertBackupPath(filePath);
-	const zip = readZipArchive(filePath, MANIFEST_ONLY);
+export function inspectCueBackup(filePath: string, options?: CueBackupOptions): CueBackupManifest {
+	const safePath = assertBackupPath(filePath, options);
+	const zip = readZipArchive(safePath, MANIFEST_ONLY);
 	const manifest = readManifestFromZip(zip);
 	if (!manifest) {
 		throw new Error('Backup is missing or has an invalid manifest');
@@ -306,12 +379,14 @@ export function inspectCueBackup(filePath: string): CueBackupManifest {
 export function readCueBackupFile(
 	filePath: string,
 	workspaceId: string,
-	relativePath: string
+	relativePath: string,
+	options?: CueBackupOptions
 ): string | null {
-	assertBackupPath(filePath);
-	const zip = readZipArchive(filePath, {
+	const safePath = assertBackupPath(filePath, options);
+	const entryName = workspaceZipEntryName(workspaceId, relativePath);
+	const zip = readZipArchive(safePath, {
 		...CUE_BACKUP_FULL_READ,
-		names: [workspaceZipEntryName(workspaceId, relativePath)],
+		names: [entryName],
 	});
 	return readZipWorkspaceFile(zip, workspaceId, relativePath);
 }
@@ -323,22 +398,83 @@ export function readCueBackupFile(
  */
 export function readLiveCueFile(cwd: string, relativePath: string): string | null {
 	const abs = liveAbsolutePath(cwd, relativePath);
-	if (!fs.existsSync(abs)) return null;
+	let stat: fs.Stats;
+	try {
+		stat = fs.lstatSync(abs);
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+		throw err;
+	}
+	if (stat.isSymbolicLink() || !stat.isFile()) {
+		throw new Error(`Refusing to read non-regular live Cue file: ${relativePath}`);
+	}
 	return fs.readFileSync(abs, 'utf-8');
 }
 
 function liveAbsolutePath(cwd: string, relativePath: string): string {
-	if (relativePath === 'cue.yaml') {
-		return path.join(cwd, CUE_CONFIG_PATH);
+	assertValidBackupRelativePath(relativePath);
+	if (!cwd || cwd.includes('\0')) {
+		throw new Error(`Invalid workspace path: ${cwd}`);
 	}
-	if (relativePath.startsWith('prompts/')) {
-		return path.join(cwd, MAESTRO_DIR, relativePath);
+	const resolvedCwd = path.resolve(cwd);
+	if (!fs.existsSync(resolvedCwd)) {
+		return relativePath === 'cue.yaml'
+			? path.resolve(resolvedCwd, CUE_CONFIG_PATH)
+			: path.resolve(resolvedCwd, MAESTRO_DIR, relativePath);
 	}
-	throw new Error(`Unsupported backup relative path: ${relativePath}`);
+	const realCwd = fs.realpathSync(resolvedCwd);
+	const maestroDir = path.resolve(realCwd, MAESTRO_DIR);
+	const target =
+		relativePath === 'cue.yaml'
+			? path.resolve(realCwd, CUE_CONFIG_PATH)
+			: path.resolve(maestroDir, relativePath);
+
+	if (
+		!isPathWithin(foldPathCase(maestroDir), foldPathCase(realCwd)) ||
+		!isPathWithin(foldPathCase(target), foldPathCase(maestroDir)) ||
+		foldPathCase(target) === foldPathCase(maestroDir)
+	) {
+		throw new Error(`Backup path escapes .maestro directory: ${relativePath}`);
+	}
+
+	assertNoSymlinkOnPath(realCwd, target);
+
+	if (fs.existsSync(maestroDir)) {
+		const realMaestroDir = fs.realpathSync(maestroDir);
+		if (!isPathWithin(foldPathCase(realMaestroDir), foldPathCase(realCwd))) {
+			throw new Error(`Backup .maestro directory escapes workspace root: ${cwd}`);
+		}
+		const realTarget = realpathThroughAncestor(target);
+		if (
+			foldPathCase(realTarget) === foldPathCase(realMaestroDir) ||
+			!isPathWithin(foldPathCase(realTarget), foldPathCase(realMaestroDir))
+		) {
+			throw new Error(`Backup path escapes .maestro directory: ${relativePath}`);
+		}
+		return realTarget;
+	}
+
+	return target;
 }
 
 function ensureDir(dir: string): void {
 	if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+}
+
+function writeLiveCueFile(cwd: string, relativePath: string, contents: string): void {
+	const abs = liveAbsolutePath(cwd, relativePath);
+	ensureDir(path.dirname(abs));
+	// Re-verify realpath and symlink containment after creating parent directories.
+	const verifiedAbs = liveAbsolutePath(cwd, relativePath);
+	try {
+		const stat = fs.lstatSync(verifiedAbs);
+		if (stat.isSymbolicLink() || !stat.isFile()) {
+			throw new Error(`Refusing to overwrite non-regular live Cue file: ${relativePath}`);
+		}
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+	}
+	fs.writeFileSync(verifiedAbs, contents, 'utf-8');
 }
 
 /**
@@ -349,12 +485,14 @@ function ensureDir(dir: string): void {
 export function restoreCueBackupFile(
 	filePath: string,
 	workspaceId: string,
-	relativePath: string
+	relativePath: string,
+	options?: CueBackupOptions
 ): void {
-	assertBackupPath(filePath);
-	const zip = readZipArchive(filePath, {
+	const safePath = assertBackupPath(filePath, options);
+	const entryName = workspaceZipEntryName(workspaceId, relativePath);
+	const zip = readZipArchive(safePath, {
 		...CUE_BACKUP_FULL_READ,
-		names: [MANIFEST_NAME, workspaceZipEntryName(workspaceId, relativePath)],
+		names: [MANIFEST_NAME, entryName],
 	});
 	const manifest = readManifestFromZip(zip);
 	if (!manifest) {
@@ -371,9 +509,7 @@ export function restoreCueBackupFile(
 	if (contents === null) {
 		throw new Error(`File not found in backup: ${relativePath}`);
 	}
-	const abs = liveAbsolutePath(ws.cwd, relativePath);
-	ensureDir(path.dirname(abs));
-	fs.writeFileSync(abs, contents, 'utf-8');
+	writeLiveCueFile(ws.cwd, relativePath, contents);
 	logger.info('restoreCueBackupFile success', LOG_CONTEXT, {
 		workspaceId,
 		relativePath,
@@ -389,9 +525,12 @@ export function restoreCueBackupFile(
  * backup, since destructive deletion is much harder to recover from than
  * an extra orphaned prompt.
  */
-export function restoreCueBackupAll(filePath: string): CueBackupRestoreResult {
-	assertBackupPath(filePath);
-	const zip = readZipArchive(filePath, CUE_BACKUP_FULL_READ);
+export function restoreCueBackupAll(
+	filePath: string,
+	options?: CueBackupOptions
+): CueBackupRestoreResult {
+	const safePath = assertBackupPath(filePath, options);
+	const zip = readZipArchive(safePath, CUE_BACKUP_FULL_READ);
 	const manifest = readManifestFromZip(zip);
 	if (!manifest) {
 		throw new Error('Backup is missing or has an invalid manifest');
@@ -420,9 +559,7 @@ export function restoreCueBackupAll(filePath: string): CueBackupRestoreResult {
 					});
 					continue;
 				}
-				const abs = liveAbsolutePath(ws.cwd, f.relativePath);
-				ensureDir(path.dirname(abs));
-				fs.writeFileSync(abs, contents, 'utf-8');
+				writeLiveCueFile(ws.cwd, f.relativePath, contents);
 				result.written += 1;
 			} catch (err) {
 				captureException(err, {
@@ -442,7 +579,7 @@ export function restoreCueBackupAll(filePath: string): CueBackupRestoreResult {
 	}
 
 	logger.info('restoreCueBackupAll success', LOG_CONTEXT, {
-		filePath,
+		filePath: safePath,
 		written: result.written,
 		skipped: result.skipped.length,
 	});
@@ -454,9 +591,12 @@ export function restoreCueBackupAll(filePath: string): CueBackupRestoreResult {
  * Backup tab to suppress Diff/Restore actions on files that already match
  * the live state, so users only see actionable rows.
  */
-export function getCueBackupDiffStatus(filePath: string): CueBackupDiffStatusMap {
-	assertBackupPath(filePath);
-	const zip = readZipArchive(filePath, CUE_BACKUP_FULL_READ);
+export function getCueBackupDiffStatus(
+	filePath: string,
+	options?: CueBackupOptions
+): CueBackupDiffStatusMap {
+	const safePath = assertBackupPath(filePath, options);
+	const zip = readZipArchive(safePath, CUE_BACKUP_FULL_READ);
 	const manifest = readManifestFromZip(zip);
 	if (!manifest) {
 		throw new Error('Backup is missing or has an invalid manifest');
@@ -475,11 +615,19 @@ export function getCueBackupDiffStatus(filePath: string): CueBackupDiffStatusMap
 					continue;
 				}
 				const liveAbs = liveAbsolutePath(ws.cwd, f.relativePath);
-				if (!fs.existsSync(liveAbs)) {
-					result[key] = 'missing-live';
-					continue;
+				let liveStat: fs.Stats;
+				try {
+					liveStat = fs.lstatSync(liveAbs);
+				} catch (err) {
+					if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+						result[key] = 'missing-live';
+						continue;
+					}
+					throw err;
 				}
-				const liveStat = fs.statSync(liveAbs);
+				if (liveStat.isSymbolicLink() || !liveStat.isFile()) {
+					throw new Error(`Refusing to read non-regular live Cue file: ${f.relativePath}`);
+				}
 				if (liveStat.size !== entry.size) {
 					result[key] = 'changed';
 					continue;
@@ -506,9 +654,9 @@ export function getCueBackupDiffStatus(filePath: string): CueBackupDiffStatusMap
 }
 
 /** Delete a backup zip from the user-data backup directory. */
-export function deleteCueBackup(filePath: string): void {
-	assertBackupPath(filePath);
-	if (!fs.existsSync(filePath)) return;
-	fs.unlinkSync(filePath);
-	logger.info('deleteCueBackup success', LOG_CONTEXT, { filePath });
+export function deleteCueBackup(filePath: string, options?: CueBackupOptions): void {
+	const safePath = assertBackupPath(filePath, options);
+	if (!fs.existsSync(safePath)) return;
+	fs.unlinkSync(safePath);
+	logger.info('deleteCueBackup success', LOG_CONTEXT, { filePath: safePath });
 }

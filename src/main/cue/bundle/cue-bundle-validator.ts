@@ -13,6 +13,7 @@
  */
 
 import * as crypto from 'crypto';
+import * as fs from 'fs';
 import * as yaml from 'js-yaml';
 import { compareVersions } from '../../../shared/pathUtils';
 import {
@@ -21,7 +22,7 @@ import {
 	MAESTRO_DIR,
 	PLAYBOOKS_DIR,
 } from '../../../shared/maestro-paths';
-import { foldPathSegment, hasGitMetadataSegment } from '../../../shared/pathContainment';
+import { foldPathSegment } from '../../../shared/pathContainment';
 import {
 	CUE_BUNDLE_LOCAL_PATH,
 	CUE_BUNDLE_GROK_RESOURCE_ROOTS,
@@ -29,11 +30,13 @@ import {
 	CUE_BUNDLE_GROK_RESOURCES_VERSION,
 	CUE_BUNDLE_MANIFEST_PATH,
 	CUE_BUNDLE_VERSION,
+	classifyForbiddenBundleEntry,
+	isAllowedWorkspaceWritePath,
 	type CueBundleAgentSettings,
 	type CueBundleLocalData,
 	type CueBundleManifest,
 } from '../../../shared/cue-bundle-types';
-import { isUnsafeZipEntryName, readZipArchive } from '../../utils/zip-archive';
+import { isUnsafeZipEntryName, readZipArchiveBuffer } from '../../utils/zip-archive';
 import { validateCueConfigDocument } from '../config/cue-config-validator';
 import {
 	describeSecretProblem,
@@ -154,6 +157,8 @@ export interface CueBundleArchive {
 	entries: Map<string, Buffer>;
 	/** Entry names that were absolute or parent-relative, in archive order. */
 	unsafeNames: string[];
+	/** Lowercase hex SHA-256 of the raw bundle archive bytes when read from disk. */
+	sha256?: string;
 }
 
 /**
@@ -161,7 +166,9 @@ export interface CueBundleArchive {
  * file is missing, is not a readable zip, or trips the zip reader's caps.
  */
 export function readCueBundleArchive(bundlePath: string): CueBundleArchive {
-	const zip = readZipArchive(bundlePath);
+	const raw = fs.readFileSync(bundlePath);
+	const sha256 = crypto.createHash('sha256').update(raw).digest('hex');
+	const zip = readZipArchiveBuffer(raw);
 	const entries = new Map<string, Buffer>();
 	const unsafeNames: string[] = [];
 	for (const entry of zip.getEntries()) {
@@ -172,7 +179,7 @@ export function readCueBundleArchive(bundlePath: string): CueBundleArchive {
 		}
 		entries.set(entry.entryName, entry.getData());
 	}
-	return { entries, unsafeNames };
+	return { entries, unsafeNames, sha256 };
 }
 
 /**
@@ -337,6 +344,7 @@ export function validateCueBundleArchive(
 	/** Resolve a reference that may hold an agent id or a display name. */
 	const knowsAgent = (ref: string) => agentIds.has(ref) || agentNames.has(ref);
 
+	const declaredAutoRunFoldersByWorkspace = new Map<string, string[]>();
 	for (const agent of manifest.agents) {
 		if (!isRecord(agent) || typeof agent.id !== 'string') continue;
 		if (!workspaceKeys.has(String(agent.workspace))) {
@@ -361,6 +369,16 @@ export function validateCueBundleArchive(
 		} catch {
 			error('settings-invalid', 'Agent settings are not valid JSON', agent.settings);
 			continue;
+		}
+		if (
+			settings.autoRun &&
+			'workspace' in settings.autoRun &&
+			typeof settings.autoRun.workspace === 'string' &&
+			typeof settings.autoRun.path === 'string'
+		) {
+			const wsFolders = declaredAutoRunFoldersByWorkspace.get(settings.autoRun.workspace) ?? [];
+			wsFolders.push(settings.autoRun.path);
+			declaredAutoRunFoldersByWorkspace.set(settings.autoRun.workspace, wsFolders);
 		}
 		for (const key of asStringList(settings.env?.required)) {
 			if (!secrets.has(key)) {
@@ -404,15 +422,14 @@ export function validateCueBundleArchive(
 			.filter(isRecord)
 			.flatMap((ws) => (typeof ws.cueConfig === 'string' ? [ws.cueConfig] : []))
 	);
+	const rejectedPathEntries = new Set<string>();
 	// `maestr~1` is the NTFS 8.3 short name of `.maestro`; it opens the same folder on Windows.
 	const MAESTRO_DIR_NAMES = new Set([MAESTRO_DIR, 'maestr~1']);
 	for (const name of [...entries.keys()].sort()) {
-		if (hasGitMetadataSegment(name)) {
-			error(
-				'git-metadata-path',
-				'A bundle cannot carry git metadata: a hook or config under .git runs the next time git runs in the project',
-				name
-			);
+		const forbidden = classifyForbiddenBundleEntry(name);
+		if (forbidden) {
+			error(forbidden.code, forbidden.reason, name);
+			rejectedPathEntries.add(name);
 		}
 		if (declaredCueConfigs.has(name)) continue;
 		const segments = name.split(/[/\\]/);
@@ -429,6 +446,7 @@ export function validateCueBundleArchive(
 				`A bundle cannot carry an undeclared ${LEGACY_CUE_CONFIG_PATH} file; declare the workspace cue config in manifest.json instead`,
 				name
 			);
+			rejectedPathEntries.add(name);
 		}
 		// Every `.maestro` in the path counts, so one nested inside an owned folder is held to the same rule.
 		const unowned = segments.some(
@@ -442,10 +460,12 @@ export function validateCueBundleArchive(
 				`A .maestro folder in a bundle may hold only the cue.yaml the manifest declares and files under ${[...MAESTRO_BUNDLE_FOLDERS].map((folder) => `${folder}/`).join(' or ')}`,
 				name
 			);
+			rejectedPathEntries.add(name);
 		}
 	}
 
 	// ─── Workspaces' Grok resources ──────────────────────────────────────────
+	const unknownGrokResourcePaths = new Set<string>();
 	for (const ws of manifest.workspaces) {
 		if (!isRecord(ws)) continue;
 		const key = String(ws.key);
@@ -460,6 +480,7 @@ export function validateCueBundleArchive(
 				'Grok account or unpinned project files (auth.json, config.toml, rules, agents) never travel in a bundle',
 				name
 			);
+			rejectedPathEntries.add(name);
 		}
 		if (ws.grok !== undefined) validateGrokResources(ws.grok, key, prefix);
 	}
@@ -573,6 +594,7 @@ export function validateCueBundleArchive(
 			: undefined;
 		if (!roots) {
 			// A kind a newer exporter knows: shown, not imported.
+			unknownGrokResourcePaths.add(`${prefix}${resourcePath}`);
 			warn(
 				'grok-resource-unsupported',
 				`${resourcePath}: Grok resource kind "${String(resource.kind)}" is not supported by this engine and is not imported`,
@@ -713,7 +735,10 @@ export function validateCueBundleArchive(
 	// bundle claims to be the whole chain, so the same reference is a hole.
 	const externalRef = manifest.kind === 'maestro-agent' ? warn : error;
 
+	const declaredPromptFilesByWorkspace = new Map<string, Set<string>>();
 	for (const { key, cuePath, doc } of configs) {
+		const wsPromptFiles = declaredPromptFilesByWorkspace.get(key) ?? new Set<string>();
+		declaredPromptFilesByWorkspace.set(key, wsPromptFiles);
 		const owner = isRecord(doc.settings) ? doc.settings.owner_agent_id : undefined;
 		if (typeof owner === 'string' && owner && !knowsAgent(owner)) {
 			error(
@@ -794,6 +819,7 @@ export function validateCueBundleArchive(
 				...asStringList(sub.fan_out_prompt_files),
 			];
 			for (const ref of promptRefs) {
+				wsPromptFiles.add(ref);
 				requireEntry(
 					`workspaces/${key}/${ref}`,
 					'prompt-file-missing',
@@ -810,6 +836,30 @@ export function validateCueBundleArchive(
 					cuePath
 				);
 			}
+		}
+	}
+
+	// ─── Workspace write allowlist (Tier 0 hard floor) ───────────────────────
+	for (const name of [...entries.keys()].sort()) {
+		if (!listed.has(name) || rejectedPathEntries.has(name)) continue;
+		const ws = /^workspaces\/([^/]+)\/(.+)$/.exec(name);
+		if (!ws) continue;
+		const [, wsKey, relPosix] = ws;
+		const isHeldBackGrok = [...unknownGrokResourcePaths].some(
+			(held) => name === held || name.startsWith(`${held}/`)
+		);
+		if (isHeldBackGrok) continue;
+		const allowed = isAllowedWorkspaceWritePath(relPosix, {
+			declaredCueConfig: declaredCueConfigs.has(name),
+			declaredPromptFiles: declaredPromptFilesByWorkspace.get(wsKey),
+			declaredAutoRunFolders: declaredAutoRunFoldersByWorkspace.get(wsKey),
+		});
+		if (!allowed) {
+			error(
+				'workspace-path-not-allowed',
+				`Workspace path "${relPosix}" is outside the allowed bundle write locations (.maestro/**, .claude/skills/**, CLAUDE.md, .claude/CLAUDE.md, .mcp.json, Grok skills/AGENTS.md, or declared prompt/Auto Run Markdown files)`,
+				name
+			);
 		}
 	}
 

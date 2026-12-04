@@ -2213,12 +2213,32 @@ bundle
 	.option('--force', 'Overwrite conflicting agents, subscriptions, playbooks, files, and paths')
 	.option('-g, --group <id>', 'Put the agents the import creates in this Left Bar group')
 	.option(
+		'--use-local',
+		"Apply an exact copy's machine data (secret values, binary paths, SSH, folders; off by default)"
+	)
+	.option(
 		'--no-local',
-		"Ignore an exact copy's machine data (secret values, binary paths, SSH, folders)"
+		"Ignore an exact copy's machine data (secret values, binary paths, SSH, folders; default)"
+	)
+	.option(
+		'--allow-shell',
+		'Allow importing subscriptions that run shell commands (refused by default)'
 	)
 	.option(
 		'--reject-shell-commands',
-		'Refuse the import, before anything is written, if any subscription runs a shell command'
+		'Refuse the import, before anything is written, if any subscription runs a shell command (default)'
+	)
+	.option(
+		'--allow-mcp',
+		'Allow importing or merging .mcp.json MCP server definitions (refused by default)'
+	)
+	.option(
+		'--allow-executables',
+		'Allow importing skill scripts with executable (0755) permissions (refused by default)'
+	)
+	.option(
+		'--start-active',
+		'Keep imported Cue triggers enabled instead of pausing them on import (paused by default)'
 	)
 	.option('--json', 'Output as JSON (for scripting): one document, after the import')
 	.action((bundlePath, options) => bundleImport(cliVersion, bundlePath, options));

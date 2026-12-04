@@ -37,6 +37,8 @@ import type {
 import type {
 	CueBundleImportConflict,
 	CueBundleImportErrorCode,
+	CueBundleImportExecutable,
+	CueBundleImportMcpServer,
 	CueBundleImportPlan,
 } from '../../main/cue/bundle/cue-bundle-importer';
 
@@ -410,10 +412,21 @@ export interface BundleImportOptions {
 	dataDir?: string;
 	dryRun?: boolean;
 	force?: boolean;
+	/** `--allow-shell`: permit subscriptions that run shell commands (refused by default). */
+	allowShell?: boolean;
+	/** `--reject-shell-commands`: refuse shell commands (default). */
 	rejectShellCommands?: boolean;
+	/** `--allow-mcp`: permit merging `.mcp.json` MCP server definitions (refused by default). */
+	allowMcp?: boolean;
+	/** `--allow-executables`: permit setting `0o755` on skill scripts (refused by default). */
+	allowExecutables?: boolean;
+	/** `--start-active`: keep imported Cue triggers enabled instead of pausing them by default. */
+	startActive?: boolean;
 	/** Left Bar group (id or unique id prefix) the created agents go in. */
 	group?: string;
-	/** `--no-local` sets false: ignore an exact copy's machine data. */
+	/** `--use-local`: apply an exact copy's machine data (default false). */
+	useLocal?: boolean;
+	/** `--no-local` sets false: ignore an exact copy's machine data (default). */
 	local?: boolean;
 	json?: boolean;
 }
@@ -474,6 +487,19 @@ function formatShellCommands(commands: CueBundleImportPlan['shellCommands']): st
 	return commands.map((c) => `  ${c.workspace} / ${c.subscription}: ${c.command}`);
 }
 
+function formatMcpServers(servers: CueBundleImportMcpServer[]): string[] {
+	return servers.map((s) => {
+		const target = s.command
+			? `${s.command}${s.args?.length ? ` ${s.args.join(' ')}` : ''}`
+			: (s.url ?? '(no command)');
+		return `  ${s.workspace} / ${s.name}: ${target}`;
+	});
+}
+
+function formatExecutables(executables: CueBundleImportExecutable[]): string[] {
+	return executables.map((e) => `  ${e.workspace}: ${e.source}`);
+}
+
 function formatImportPlan(
 	plan: CueBundleImportPlan,
 	phase: ImportPhase,
@@ -513,7 +539,7 @@ function formatImportPlan(
 
 	if (plan.local) {
 		if (!plan.local.applied) {
-			lines.push('', 'Exact copy: machine settings ignored (--no-local).');
+			lines.push('', 'Exact copy: machine settings ignored (pass --use-local to restore them).');
 		} else {
 			lines.push('', 'Exact copy: restores machine settings.');
 			for (const [key, folder] of Object.entries(plan.local.workspaces)) {
@@ -530,6 +556,27 @@ function formatImportPlan(
 			'',
 			`Shell commands (${plan.shellCommands.length}):`,
 			...formatShellCommands(plan.shellCommands)
+		);
+	}
+	if (plan.mcpServers?.length > 0) {
+		lines.push(
+			'',
+			`MCP servers (${plan.mcpServers.length}):`,
+			...formatMcpServers(plan.mcpServers)
+		);
+	}
+	if (plan.executables?.length > 0) {
+		lines.push(
+			'',
+			`Executable files (${plan.executables.length}):`,
+			...formatExecutables(plan.executables)
+		);
+	}
+	if (plan.pausedSubscriptions?.length > 0) {
+		lines.push(
+			'',
+			`Paused triggers (${plan.pausedSubscriptions.length}, pass --start-active to keep enabled):`,
+			...plan.pausedSubscriptions.map((p) => `  ${p.workspace} / ${p.subscription} (${p.event})`)
 		);
 	}
 	const dropped = plan.env.filter((e) => e.dropped.length > 0);
@@ -601,6 +648,12 @@ function reportImportFailure(
 					| Array<{ workspace: string; subscription: string; command: string }>
 					| undefined) ?? [];
 			detail.push(...formatShellCommands(commands));
+		} else if (code === 'MCP_COMMANDS_REFUSED') {
+			const servers = (details.mcpServers as CueBundleImportMcpServer[] | undefined) ?? [];
+			detail.push(...formatMcpServers(servers));
+		} else if (code === 'EXECUTABLES_REFUSED') {
+			const execs = (details.executables as CueBundleImportExecutable[] | undefined) ?? [];
+			detail.push(...formatExecutables(execs));
 		} else if (code === 'BUNDLE_INVALID') {
 			const issues = (details.errors as CueBundleValidationIssue[] | undefined) ?? [];
 			detail.push(...issues.map(formatIssue));
@@ -652,7 +705,11 @@ export async function bundleImport(
 			);
 		}
 	}
-	const useLocal = options.local !== false;
+	const useLocal = options.useLocal === true && options.local !== false;
+	const refuseShellCommands = options.rejectShellCommands === true || options.allowShell !== true;
+	const allowMcpCommands = options.allowMcp === true;
+	const allowExecutables = options.allowExecutables === true;
+	const startPaused = options.startActive !== true;
 
 	if (shouldGoThroughApp(options)) {
 		if (Object.keys(agentPaths).length > 0) {
@@ -667,7 +724,11 @@ export async function bundleImport(
 			bundlePath: resolveCliPath(bundlePath),
 			workspaces,
 			force: options.force,
-			refuseShellCommands: options.rejectShellCommands,
+			refuseShellCommands,
+			allowShellCommands: !refuseShellCommands,
+			allowMcpCommands,
+			allowExecutables,
+			startPaused,
 			useLocal,
 			...(groupId ? { groupId } : {}),
 			dryRun: options.dryRun,
@@ -687,11 +748,15 @@ export async function bundleImport(
 		// The app plans and writes in one call, so the plan is shown first from a
 		// dry run of the same request: what it installs, shell commands included,
 		// is on screen before anything is written. Skipped when the import is
-		// going to refuse its conflicts anyway.
+		// going to refuse its conflicts or security gates anyway.
 		let preview: CueBundleImportPlan | undefined;
 		if (!options.json && !options.dryRun) {
 			const planned = await send({ ...request, dryRun: true });
-			if (planned.plan.conflicts.length === 0 || options.force) {
+			const willRefuseGate =
+				(refuseShellCommands && planned.plan.shellCommands.length > 0) ||
+				(!allowMcpCommands && (planned.plan.mcpServers?.length ?? 0) > 0) ||
+				(!allowExecutables && (planned.plan.executables?.length ?? 0) > 0);
+			if (!willRefuseGate && (planned.plan.conflicts.length === 0 || options.force)) {
 				preview = planned.plan;
 				console.log(formatImportPlan(preview, 'importing', !!options.force, true));
 			}
@@ -749,7 +814,11 @@ export async function bundleImport(
 			runningVersion: cliVersion,
 			dryRun: options.dryRun,
 			force: options.force,
-			refuseShellCommands: options.rejectShellCommands,
+			refuseShellCommands,
+			allowShellCommands: !refuseShellCommands,
+			allowMcpCommands,
+			allowExecutables,
+			startPaused,
 			useLocal,
 			groupId,
 			// The plan, shell commands included, goes out before the first write.

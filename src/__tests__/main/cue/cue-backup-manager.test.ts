@@ -1,0 +1,304 @@
+/**
+ * Cue backup manager security & lifecycle tests (F-02, PR-0B).
+ *
+ * Verifies Electron-free operation via injected `backupsDir`, strict path
+ * containment in `liveAbsolutePath()` and `assertBackupPath()`, symlink escape
+ * refusal on read and restore, and bounded zip-bomb limits replacing `Infinity`.
+ */
+
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { zipSync, strToU8 } from 'fflate';
+import {
+	CUE_BACKUP_MAX_ENTRIES,
+	CUE_BACKUP_MAX_ENTRY_SIZE,
+	createCueBackup,
+	deleteCueBackup,
+	getCueBackupDiffStatus,
+	inspectCueBackup,
+	listCueBackups,
+	readCueBackupFile,
+	readLiveCueFile,
+	restoreCueBackupAll,
+	restoreCueBackupFile,
+} from '../../../main/cue/backup/cue-backup-manager';
+import {
+	CUE_BACKUP_MANIFEST_VERSION,
+	type CueBackupManifest,
+} from '../../../shared/cue-backup-types';
+import type { StoredSession } from '../../../main/stores/types';
+
+let tmp: string;
+let backupsDir: string;
+let workspaceDir: string;
+let outsideDir: string;
+
+function write(filePath: string, content: string): void {
+	fs.mkdirSync(path.dirname(filePath), { recursive: true });
+	fs.writeFileSync(filePath, content, 'utf-8');
+}
+
+function makeZip(fileName: string, files: Record<string, string | Uint8Array>, level = 6): string {
+	const data: Record<string, Uint8Array> = {};
+	for (const [k, v] of Object.entries(files)) {
+		data[k] = typeof v === 'string' ? strToU8(v) : v;
+	}
+	const out = path.join(backupsDir, fileName);
+	fs.writeFileSync(out, zipSync(data, { level: level as 0 | 6 | 9 }));
+	return out;
+}
+
+function makeManifest(workspaces: CueBackupManifest['workspaces']): string {
+	const manifest: CueBackupManifest = {
+		version: CUE_BACKUP_MANIFEST_VERSION,
+		createdAt: new Date().toISOString(),
+		appVersion: '0.18.6',
+		workspaces,
+	};
+	return JSON.stringify(manifest);
+}
+
+beforeEach(() => {
+	tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cue-backup-sec-')));
+	backupsDir = path.join(tmp, 'cue-backups');
+	workspaceDir = path.join(tmp, 'workspace');
+	outsideDir = path.join(tmp, 'outside');
+	fs.mkdirSync(backupsDir, { recursive: true });
+	fs.mkdirSync(workspaceDir, { recursive: true });
+	fs.mkdirSync(outsideDir, { recursive: true });
+});
+
+afterEach(() => {
+	fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+describe('cue-backup-manager (Electron-free lifecycle)', () => {
+	it('creates, lists, inspects, diffs, restores, and deletes backups using injected backupsDir', async () => {
+		const cueYaml =
+			'subscriptions:\n  - name: tick\n    event: time.heartbeat\n    interval_minutes: 5\n    prompt_file: .maestro/prompts/tick.md\n';
+		const promptMd = '# Tick prompt\n';
+		write(path.join(workspaceDir, '.maestro', 'cue.yaml'), cueYaml);
+		write(path.join(workspaceDir, '.maestro', 'prompts', 'tick.md'), promptMd);
+
+		const sessions = [
+			{
+				id: 'agent-1',
+				name: 'Alpha',
+				toolType: 'claude-code',
+				cwd: workspaceDir,
+				projectRoot: workspaceDir,
+			},
+		] as StoredSession[];
+
+		const created = await createCueBackup(sessions, { backupsDir, appVersion: '1.2.3' });
+		expect(created.filePath.startsWith(backupsDir)).toBe(true);
+		expect(created.manifest.appVersion).toBe('1.2.3');
+		expect(created.manifest.workspaces).toHaveLength(1);
+
+		const wsId = created.manifest.workspaces[0].id;
+		expect(listCueBackups({ backupsDir })).toHaveLength(1);
+		expect(inspectCueBackup(created.filePath, { backupsDir }).workspaces[0].id).toBe(wsId);
+		expect(readCueBackupFile(created.filePath, wsId, 'cue.yaml', { backupsDir })).toBe(cueYaml);
+		expect(readCueBackupFile(created.filePath, wsId, 'prompts/tick.md', { backupsDir })).toBe(
+			promptMd
+		);
+		expect(readLiveCueFile(workspaceDir, 'cue.yaml')).toBe(cueYaml);
+		expect(readLiveCueFile(workspaceDir, 'prompts/tick.md')).toBe(promptMd);
+
+		const diffBefore = getCueBackupDiffStatus(created.filePath, { backupsDir });
+		expect(Object.values(diffBefore)).toEqual(['unchanged', 'unchanged']);
+
+		// Modify live file, verify diff + restoreFile + restoreAll
+		write(path.join(workspaceDir, '.maestro', 'prompts', 'tick.md'), '# Modified\n');
+		const diffAfter = getCueBackupDiffStatus(created.filePath, { backupsDir });
+		expect(diffAfter[`${wsId}::prompts/tick.md`]).toBe('changed');
+
+		restoreCueBackupFile(created.filePath, wsId, 'prompts/tick.md', { backupsDir });
+		expect(readLiveCueFile(workspaceDir, 'prompts/tick.md')).toBe(promptMd);
+
+		fs.rmSync(path.join(workspaceDir, '.maestro'), { recursive: true, force: true });
+		const restored = restoreCueBackupAll(created.filePath, { backupsDir });
+		expect(restored.written).toBe(2);
+		expect(restored.skipped).toEqual([]);
+		expect(readLiveCueFile(workspaceDir, 'cue.yaml')).toBe(cueYaml);
+		expect(readLiveCueFile(workspaceDir, 'prompts/tick.md')).toBe(promptMd);
+
+		deleteCueBackup(created.filePath, { backupsDir });
+		expect(listCueBackups({ backupsDir })).toEqual([]);
+	});
+});
+
+describe('cue-backup-manager path containment (F-02)', () => {
+	it.each([
+		'prompts/../../../.ssh/id_rsa',
+		'prompts/../../outside/secret.txt',
+		'prompts/../../etc/passwd',
+		'prompts/nested/file.md',
+		'prompts/script.sh',
+		'prompts/..md',
+		'prompts/foo..bar.md',
+		'prompts/bad\0.md',
+		'prompts/..\\..\\secret.md',
+		'../cue.yaml',
+		'/etc/passwd',
+		'cue.yaml/extra',
+	])('rejects traversal or non-allowlisted relative path in readLiveCueFile: %s', (badRel) => {
+		write(path.join(outsideDir, 'secret.txt'), 'TOP-SECRET');
+		expect(() => readLiveCueFile(workspaceDir, badRel)).toThrow(/Unsupported backup relative path/);
+	});
+
+	it('rejects traversal relative paths in readCueBackupFile, restoreCueBackupFile, and skips them in restoreCueBackupAll', () => {
+		const secretFile = path.join(outsideDir, 'target.txt');
+		write(secretFile, 'ORIGINAL');
+		const traversal = 'prompts/../../../outside/target.txt';
+		const zipPath = makeZip('evil-traversal.zip', {
+			'manifest.json': makeManifest([
+				{
+					id: 'ws_evil',
+					cwd: workspaceDir,
+					agents: [],
+					files: [{ relativePath: traversal, size: 6 }],
+				},
+			]),
+			[`workspaces/ws_evil/${traversal}`]: 'PWNED!',
+		});
+
+		expect(() => readCueBackupFile(zipPath, 'ws_evil', traversal, { backupsDir })).toThrow(
+			/Unsupported backup relative path/
+		);
+		expect(() => restoreCueBackupFile(zipPath, 'ws_evil', traversal, { backupsDir })).toThrow(
+			/Unsupported backup relative path/
+		);
+
+		const result = restoreCueBackupAll(zipPath, { backupsDir });
+		expect(result.written).toBe(0);
+		expect(result.skipped).toEqual([
+			expect.objectContaining({
+				workspaceId: 'ws_evil',
+				relativePath: traversal,
+				reason: expect.stringContaining('Unsupported backup relative path'),
+			}),
+		]);
+		expect(fs.readFileSync(secretFile, 'utf-8')).toBe('ORIGINAL');
+	});
+
+	it.skipIf(process.platform === 'win32')(
+		'refuses to read or overwrite through symlinks inside .maestro or .maestro/prompts',
+		() => {
+			const secretFile = path.join(outsideDir, 'secret.md');
+			write(secretFile, 'ORIGINAL-SECRET');
+			fs.mkdirSync(path.join(workspaceDir, '.maestro', 'prompts'), { recursive: true });
+			fs.symlinkSync(secretFile, path.join(workspaceDir, '.maestro', 'prompts', 'leak.md'));
+
+			expect(() => readLiveCueFile(workspaceDir, 'prompts/leak.md')).toThrow(/symlink/i);
+
+			const zipPath = makeZip('symlink-overwrite.zip', {
+				'manifest.json': makeManifest([
+					{
+						id: 'ws_sym',
+						cwd: workspaceDir,
+						agents: [],
+						files: [{ relativePath: 'prompts/leak.md', size: 5 }],
+					},
+				]),
+				'workspaces/ws_sym/prompts/leak.md': 'PWNED',
+			});
+
+			expect(() =>
+				restoreCueBackupFile(zipPath, 'ws_sym', 'prompts/leak.md', { backupsDir })
+			).toThrow(/symlink/i);
+			expect(fs.readFileSync(secretFile, 'utf-8')).toBe('ORIGINAL-SECRET');
+
+			// Also test symlinked .maestro directory itself
+			const ws2 = path.join(tmp, 'workspace-2');
+			fs.mkdirSync(ws2, { recursive: true });
+			fs.symlinkSync(outsideDir, path.join(ws2, '.maestro'));
+			expect(() => readLiveCueFile(ws2, 'cue.yaml')).toThrow(/symlink/i);
+		}
+	);
+
+	it('rejects backup paths outside backupsDir and symlinked backups inside backupsDir', () => {
+		const outsideZip = path.join(outsideDir, 'outside.zip');
+		fs.writeFileSync(outsideZip, zipSync({ 'manifest.json': strToU8(makeManifest([])) }));
+
+		expect(() => inspectCueBackup(outsideZip, { backupsDir })).toThrow(
+			/inside the cue-backups directory/
+		);
+		expect(() =>
+			inspectCueBackup(path.join(backupsDir, '..', 'outside', 'outside.zip'), { backupsDir })
+		).toThrow(/inside the cue-backups directory/);
+		expect(() => inspectCueBackup(backupsDir, { backupsDir })).toThrow(
+			/inside the cue-backups directory/
+		);
+
+		if (process.platform !== 'win32') {
+			const linkZip = path.join(backupsDir, 'linked.zip');
+			fs.symlinkSync(outsideZip, linkZip);
+			expect(() => inspectCueBackup(linkZip, { backupsDir })).toThrow(/symlink|inside/i);
+			expect(() => deleteCueBackup(linkZip, { backupsDir })).toThrow(/symlink|inside/i);
+			expect(fs.existsSync(outsideZip)).toBe(true);
+		}
+	});
+});
+
+describe('cue-backup-manager zip-bomb caps (F-02)', () => {
+	it('refuses a backup zip exceeding maxEntries (2048)', () => {
+		const files: Record<string, string> = {
+			'manifest.json': makeManifest([]),
+		};
+		for (let i = 0; i < CUE_BACKUP_MAX_ENTRIES + 2; i++) {
+			files[`workspaces/ws_1/prompts/p${i}.md`] = 'x';
+		}
+		const zipPath = makeZip('too-many-entries.zip', files, 0);
+		expect(() => restoreCueBackupAll(zipPath, { backupsDir })).toThrow(/more than 2048 entries/i);
+	});
+
+	it('refuses a backup zip with an entry exceeding maxEntrySize (2 MiB)', () => {
+		// Incompressible pseudo-random bytes larger than 2 MiB so per-entry cap fires cleanly
+		const big = Buffer.alloc(CUE_BACKUP_MAX_ENTRY_SIZE + 1024);
+		for (let i = 0; i < big.length; i++) {
+			big[i] = (i * 31 + 17) & 0xff;
+		}
+		const zipPath = makeZip(
+			'oversized-entry.zip',
+			{
+				'manifest.json': makeManifest([
+					{
+						id: 'ws_1',
+						cwd: workspaceDir,
+						agents: [],
+						files: [{ relativePath: 'prompts/huge.md', size: big.length }],
+					},
+				]),
+				'workspaces/ws_1/prompts/huge.md': new Uint8Array(big),
+			},
+			0
+		);
+		expect(() => restoreCueBackupAll(zipPath, { backupsDir })).toThrow(
+			new RegExp(`exceeds ${CUE_BACKUP_MAX_ENTRY_SIZE} bytes`, 'i')
+		);
+	});
+
+	it('refuses a zip-bomb entry exceeding the 100:1 compression ratio cap', () => {
+		// 512 KiB of repeated zeros compresses well past 100:1 at level 9
+		const bomb = new Uint8Array(512 * 1024);
+		const zipPath = makeZip(
+			'ratio-bomb.zip',
+			{
+				'manifest.json': makeManifest([
+					{
+						id: 'ws_1',
+						cwd: workspaceDir,
+						agents: [],
+						files: [{ relativePath: 'prompts/bomb.md', size: bomb.length }],
+					},
+				]),
+				'workspaces/ws_1/prompts/bomb.md': bomb,
+			},
+			9
+		);
+		expect(() => restoreCueBackupAll(zipPath, { backupsDir })).toThrow(/compression ratio 100:1/i);
+	});
+});

@@ -401,19 +401,55 @@ describe('validateCueBundle - paths no bundle may write', () => {
 		expect(codes(result.errors)).toContain('git-metadata-path');
 	});
 
-	it('passes a bundle with a normal Cue file, prompt and Auto Run document', async () => {
+	it('passes a bundle with allowlisted Cue, Claude, and Auto Run files', async () => {
 		const result = await validate({
 			files: withFiles(
 				'workspaces/proj/.maestro/prompts/extra.md',
 				'workspaces/proj/.maestro/playbooks/nightly.md',
 				'workspaces/proj/.maestro/playbooks/sub/doc.md',
-				'workspaces/proj/.github/workflows/ci.yml',
-				'workspaces/proj/.gitignore',
-				'workspaces/proj/docs/maestro-notes.md'
+				'workspaces/proj/.claude/skills/review/SKILL.md',
+				'workspaces/proj/CLAUDE.md',
+				'workspaces/proj/.claude/CLAUDE.md',
+				'workspaces/proj/.mcp.json'
 			),
 		});
 		expect(result.errors).toEqual([]);
 		expect(result.valid).toBe(true);
+	});
+
+	it.each([
+		['.claude/settings.json', 'workspaces/proj/.claude/settings.json'],
+		['.claude/settings.local.json', 'workspaces/proj/.claude/settings.local.json'],
+		['uppercase .CLAUDE/SETTINGS.JSON', 'workspaces/proj/.CLAUDE/SETTINGS.JSON'],
+		['.vscode/tasks.json', 'workspaces/proj/.vscode/tasks.json'],
+		['.husky/pre-commit', 'workspaces/proj/.husky/pre-commit'],
+		['.githooks/pre-commit', 'workspaces/proj/.githooks/pre-commit'],
+		['.envrc', 'workspaces/proj/.envrc'],
+		['.envrc with trailing dot', 'workspaces/proj/.envrc.'],
+		['.npmrc', 'workspaces/proj/.npmrc'],
+		['.gitconfig', 'workspaces/proj/.gitconfig'],
+		['.ssh/authorized_keys', 'workspaces/proj/.ssh/authorized_keys'],
+		['.github/workflows/ci.yml', 'workspaces/proj/.github/workflows/ci.yml'],
+		['.gitignore', 'workspaces/proj/.gitignore'],
+		['.env', 'workspaces/proj/.env'],
+	])('refuses forbidden bundle path %s', async (_label, entry) => {
+		const result = await validate({ files: withFiles(entry) });
+		expect(result.valid).toBe(false);
+		expect(result.errors).toEqual([
+			expect.objectContaining({ code: 'forbidden-path', file: entry }),
+		]);
+	});
+
+	it.each([
+		['arbitrary script', 'workspaces/proj/scripts/deploy.sh'],
+		['arbitrary markdown outside allowlist', 'workspaces/proj/docs/maestro-notes.md'],
+		['arbitrary source file', 'workspaces/proj/src/index.ts'],
+	])('refuses workspace file outside allowlist (%s)', async (_label, entry) => {
+		const result = await validate({ files: withFiles(entry) });
+		expect(result.valid).toBe(false);
+		expect(result.errors).toEqual([
+			expect.objectContaining({ code: 'workspace-path-not-allowed', file: entry }),
+		]);
 	});
 
 	it.each([
