@@ -6,10 +6,15 @@
  * CLI can bundle it directly instead of duplicating a hardcoded table).
  *
  * Pricing is keyed by canonical model ID. Cache prices follow Anthropic's standard
- * multipliers relative to the base input price (read = 0.1x, write/creation = 1.25x),
- * so a tier only needs its input/output rates. Unknown models fall back to a family
- * match (gpt/fable/opus/sonnet/haiku) and finally to the default Sonnet-tier rates,
- * so cost never silently breaks when a new model ID ships.
+ * multipliers relative to the base input price (read = 0.1x, 5-minute write =
+ * 1.25x, 1-hour write = 2x), so a tier only needs its input/output rates. Unknown
+ * models fall back to a family match (gpt/gemini/fable/opus/sonnet/haiku), then to
+ * the provider's default tier when the caller knows the agent type
+ * ({@link resolveAgentPricing}), and finally to the default Sonnet-tier rates, so
+ * cost never silently breaks when a new model ID ships.
+ *
+ * Every figure here is an API LIST-PRICE equivalent. A subscription plan bills
+ * differently, so a surface showing these numbers must say so.
  *
  * The two providers also disagree about what `input_tokens` means: Anthropic
  * reports cache reads BESIDE it, OpenAI reports them INSIDE it. That is a pricing
@@ -26,6 +31,14 @@ export interface PricingConfig {
 	CACHE_READ_PER_MILLION: number;
 	CACHE_CREATION_PER_MILLION: number;
 	/**
+	 * Rate for cache entries written with Anthropic's 1-hour TTL, which bill at
+	 * 2x input rather than the 5-minute 1.25x. Claude Code writes 1-hour entries
+	 * (its transcripts report them under `cache_creation.ephemeral_1h_input_tokens`).
+	 * Absent means the provider has no such tier: those tokens bill at
+	 * `CACHE_CREATION_PER_MILLION`.
+	 */
+	CACHE_CREATION_1H_PER_MILLION?: number;
+	/**
 	 * True when the provider reports cached input tokens as a SUBSET of
 	 * `input_tokens` rather than alongside it. OpenAI does; Anthropic does not.
 	 * Without this the cached half of a Codex turn is billed at the full input
@@ -41,11 +54,17 @@ export interface TokenCounts {
 	outputTokens: number;
 	cacheReadTokens?: number;
 	cacheCreationTokens?: number;
+	/**
+	 * The share of `cacheCreationTokens` written with the 1-hour TTL. A SUBSET of
+	 * `cacheCreationTokens`, never added on top of it.
+	 */
+	cacheCreation1hTokens?: number;
 }
 
 // Anthropic cache pricing relative to base input price.
 const CACHE_READ_MULTIPLIER = 0.1;
 const CACHE_CREATION_MULTIPLIER = 1.25;
+const CACHE_CREATION_1H_MULTIPLIER = 2;
 
 /** Round to 6 decimals to avoid floating-point noise (e.g. 3 * 0.1 = 0.30000000000000004). */
 function round6(n: number): number {
@@ -59,6 +78,7 @@ function tier(inputPerMillion: number, outputPerMillion: number): PricingConfig 
 		OUTPUT_PER_MILLION: outputPerMillion,
 		CACHE_READ_PER_MILLION: round6(inputPerMillion * CACHE_READ_MULTIPLIER),
 		CACHE_CREATION_PER_MILLION: round6(inputPerMillion * CACHE_CREATION_MULTIPLIER),
+		CACHE_CREATION_1H_PER_MILLION: round6(inputPerMillion * CACHE_CREATION_1H_MULTIPLIER),
 	};
 }
 
@@ -94,6 +114,33 @@ function openAiTier(inputPerMillion: number, outputPerMillion: number): PricingC
 const GPT5_PRICING = openAiTier(1.25, 10);
 const GPT5_MINI_PRICING = openAiTier(0.25, 2);
 const GPT5_NANO_PRICING = openAiTier(0.05, 0.4);
+
+/**
+ * Build a Gemini-shaped PricingConfig: cached input at 0.1x the input rate, no
+ * cache-write charge (implicit caching), and cache reads reported BESIDE input.
+ *
+ * "Beside" is what Antigravity's envelope reports, verified against a live
+ * `agy` 1.5.20 run: a step with a 15K-token context reported
+ * `input_tokens: 2209, cache_read_tokens: 12968, total_tokens: 2248` (total is
+ * input + output, cache outside it). That is the opposite of the raw Gemini
+ * API's `promptTokenCount`, which includes cached tokens, so do not reuse these
+ * tiers for a provider that passes the raw API counts through.
+ */
+function geminiTier(inputPerMillion: number, outputPerMillion: number): PricingConfig {
+	return {
+		INPUT_PER_MILLION: inputPerMillion,
+		OUTPUT_PER_MILLION: outputPerMillion,
+		CACHE_READ_PER_MILLION: round6(inputPerMillion * CACHE_READ_MULTIPLIER),
+		CACHE_CREATION_PER_MILLION: 0,
+	};
+}
+
+// Gemini family, resolved by size class like GPT-5: Antigravity ships model
+// names (`gemini-4-hydrogen`, `gemini-3.8-flash`) faster than Google publishes
+// prices for them. Rates are Google's published Pro (<=200K prompt) and Flash
+// list prices as of 2026-12; Flash doubles on 2027-01-01.
+const GEMINI_PRO_PRICING = geminiTier(2, 12);
+const GEMINI_FLASH_PRICING = geminiTier(0.75, 3.75);
 
 /**
  * Default pricing for unknown models. Matches the historical flat Sonnet-tier
@@ -146,11 +193,12 @@ export function normalizeModelId(modelId: string): string {
 }
 
 /**
- * Resolve a model string to its pricing. Tries an exact match, then a family
- * substring match, then the default tier.
+ * Pricing for a model string when it names a known model or family, else null.
+ * The null is what lets {@link resolveAgentPricing} tell "unknown model" apart
+ * from "a Sonnet-priced model".
  */
-export function resolveModelPricing(modelId?: string | null): PricingConfig {
-	if (!modelId) return DEFAULT_MODEL_PRICING;
+function matchModelPricing(modelId?: string | null): PricingConfig | null {
+	if (!modelId) return null;
 	const normalized = normalizeModelId(modelId);
 	const exact = MODEL_PRICING[normalized];
 	if (exact) return exact;
@@ -164,11 +212,71 @@ export function resolveModelPricing(modelId?: string | null): PricingConfig {
 		if (normalized.includes('mini')) return GPT5_MINI_PRICING;
 		return GPT5_PRICING;
 	}
+	if (normalized.startsWith('gemini')) {
+		return normalized.includes('flash') ? GEMINI_FLASH_PRICING : GEMINI_PRO_PRICING;
+	}
 	if (normalized.includes('fable') || normalized.includes('mythos')) return FABLE_PRICING;
 	if (normalized.includes('haiku')) return HAIKU_PRICING;
 	if (normalized.includes('opus')) return OPUS_PRICING;
 	if (normalized.includes('sonnet')) return SONNET_PRICING;
-	return DEFAULT_MODEL_PRICING;
+	return null;
+}
+
+/**
+ * Resolve a model string to its pricing. Tries an exact match, then a family
+ * substring match, then the default tier.
+ */
+export function resolveModelPricing(modelId?: string | null): PricingConfig {
+	return matchModelPricing(modelId) ?? DEFAULT_MODEL_PRICING;
+}
+
+/**
+ * What a provider's turns cost when the model they ran is unknown: an agent
+ * with no `customModel` runs the provider's own default, and a deleted agent
+ * leaves only its agent type in the stats rows.
+ *
+ * Without this, a Codex turn with no model priced at Anthropic Sonnet rates AND
+ * with Anthropic's cache-beside-input semantics, so its cached tokens (a subset
+ * of input for OpenAI) were billed twice, the second time at the full $3/M
+ * input rate. Claude Code has no entry: it reports its own cost, and its default
+ * model is the user's plan choice, which the agent type cannot tell us.
+ */
+const PROVIDER_DEFAULT_PRICING: Readonly<Record<string, PricingConfig>> = {
+	codex: GPT5_PRICING,
+	antigravity: GEMINI_PRO_PRICING,
+};
+
+/**
+ * Resolve pricing for a turn from its model when known, else from the agent
+ * type that ran it, else the default tier. The model wins because a provider
+ * can run another vendor's model (Antigravity offers Claude Sonnet and Opus).
+ */
+export function resolveAgentPricing(
+	modelId?: string | null,
+	agentType?: string | null
+): PricingConfig {
+	return (
+		matchModelPricing(modelId) ??
+		(agentType ? PROVIDER_DEFAULT_PRICING[agentType] : undefined) ??
+		DEFAULT_MODEL_PRICING
+	);
+}
+
+/**
+ * Input tokens billed at the full input rate: all of them when the provider
+ * reports cache reads beside input, the uncached remainder when it reports them
+ * inside (`CACHE_READ_SUBSET_OF_INPUT`). Also the right "input" for a token
+ * DISPLAY that sums input and cache, which would otherwise count an OpenAI
+ * cache hit twice.
+ */
+export function billableInputTokens(
+	tokens: Pick<TokenCounts, 'inputTokens' | 'cacheReadTokens'>,
+	pricing: PricingConfig
+): number {
+	const { inputTokens, cacheReadTokens = 0 } = tokens;
+	return pricing.CACHE_READ_SUBSET_OF_INPUT
+		? Math.max(0, inputTokens - cacheReadTokens)
+		: inputTokens;
 }
 
 /** Calculate cost (USD) for token counts against an explicit pricing config. */
@@ -176,17 +284,21 @@ export function calculateWithPricing(
 	tokens: TokenCounts,
 	pricing: PricingConfig = DEFAULT_MODEL_PRICING
 ): number {
-	const { inputTokens, outputTokens, cacheReadTokens = 0, cacheCreationTokens = 0 } = tokens;
+	const { outputTokens, cacheReadTokens = 0, cacheCreationTokens = 0 } = tokens;
 	// When the provider counts cached tokens inside `input_tokens`, only the
 	// uncached remainder is billed at the input rate.
-	const billableInput = pricing.CACHE_READ_SUBSET_OF_INPUT
-		? Math.max(0, inputTokens - cacheReadTokens)
-		: inputTokens;
+	const billableInput = billableInputTokens(tokens, pricing);
+	// 1-hour writes are a subset of all writes, clamped so a malformed record
+	// can never bill more write tokens than it reported.
+	const creation1h = Math.min(Math.max(0, tokens.cacheCreation1hTokens ?? 0), cacheCreationTokens);
+	const creation1hRate =
+		pricing.CACHE_CREATION_1H_PER_MILLION ?? pricing.CACHE_CREATION_PER_MILLION;
 	return (
 		(billableInput / TOKENS_PER_MILLION) * pricing.INPUT_PER_MILLION +
 		(outputTokens / TOKENS_PER_MILLION) * pricing.OUTPUT_PER_MILLION +
 		(cacheReadTokens / TOKENS_PER_MILLION) * pricing.CACHE_READ_PER_MILLION +
-		(cacheCreationTokens / TOKENS_PER_MILLION) * pricing.CACHE_CREATION_PER_MILLION
+		((cacheCreationTokens - creation1h) / TOKENS_PER_MILLION) * pricing.CACHE_CREATION_PER_MILLION +
+		(creation1h / TOKENS_PER_MILLION) * creation1hRate
 	);
 }
 
@@ -227,10 +339,18 @@ interface TokenBucket {
 	outputTokens: number;
 	cacheReadTokens: number;
 	cacheCreationTokens: number;
+	/** Subset of `cacheCreationTokens` written with the 1-hour TTL (billed at 2x input). */
+	cacheCreation1hTokens: number;
 }
 
 function emptyBucket(): TokenBucket {
-	return { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0 };
+	return {
+		inputTokens: 0,
+		outputTokens: 0,
+		cacheReadTokens: 0,
+		cacheCreationTokens: 0,
+		cacheCreation1hTokens: 0,
+	};
 }
 
 function toInt(value: unknown): number {
@@ -307,6 +427,14 @@ export function createClaudeUsageAccumulator(): ClaudeUsageAccumulator {
 		const output = toInt(usage.output_tokens);
 		const cacheRead = toInt(usage.cache_read_input_tokens);
 		const cacheCreation = toInt(usage.cache_creation_input_tokens);
+		// Claude Code writes 1-hour cache entries, which bill at 2x input rather
+		// than the 5-minute 1.25x. The split rides in `cache_creation`; a line
+		// without it (older CLI) prices every write at the 5-minute rate.
+		const creationSplit = usage.cache_creation as Record<string, unknown> | undefined;
+		const cacheCreation1h =
+			creationSplit && typeof creationSplit === 'object'
+				? toInt(creationSplit.ephemeral_1h_input_tokens)
+				: 0;
 		if (input === 0 && output === 0 && cacheRead === 0 && cacheCreation === 0) return;
 
 		const messageId = entry.message?.id;
@@ -321,6 +449,7 @@ export function createClaudeUsageAccumulator(): ClaudeUsageAccumulator {
 		totals.outputTokens += output;
 		totals.cacheReadTokens += cacheRead;
 		totals.cacheCreationTokens += cacheCreation;
+		totals.cacheCreation1hTokens += cacheCreation1h;
 
 		const rawModel = entry.message?.model ?? entry.model;
 		const model = typeof rawModel === 'string' ? rawModel : '';
@@ -333,6 +462,7 @@ export function createClaudeUsageAccumulator(): ClaudeUsageAccumulator {
 		bucket.outputTokens += output;
 		bucket.cacheReadTokens += cacheRead;
 		bucket.cacheCreationTokens += cacheCreation;
+		bucket.cacheCreation1hTokens += cacheCreation1h;
 	};
 
 	const add = (content: string): void => {

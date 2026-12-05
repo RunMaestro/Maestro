@@ -12,6 +12,8 @@ import {
 	createClaudeUsageAccumulator,
 	DEFAULT_MODEL_PRICING,
 	MODEL_PRICING,
+	resolveAgentPricing,
+	billableInputTokens,
 } from '../../shared/modelPricing';
 
 describe('resolveModelPricing', () => {
@@ -357,5 +359,112 @@ describe('MODEL_PRICING table', () => {
 		]) {
 			expect(MODEL_PRICING[id]).toBeDefined();
 		}
+	});
+});
+
+describe('1-hour cache writes', () => {
+	it('bills 1-hour writes at 2x input and the rest at 1.25x', () => {
+		const cost = calculateModelCost(
+			{
+				inputTokens: 0,
+				outputTokens: 0,
+				cacheCreationTokens: 1_000_000,
+				cacheCreation1hTokens: 400_000,
+			},
+			'claude-opus-4-8'
+		);
+		// 600K at $6.25/M (5m) + 400K at $10/M (1h).
+		expect(cost).toBeCloseTo(3.75 + 4, 10);
+	});
+
+	it('never bills more 1-hour tokens than were written', () => {
+		const clamped = calculateModelCost(
+			{ inputTokens: 0, outputTokens: 0, cacheCreationTokens: 100, cacheCreation1hTokens: 999 },
+			'claude-sonnet-4-6'
+		);
+		const allOneHour = calculateModelCost(
+			{ inputTokens: 0, outputTokens: 0, cacheCreationTokens: 100, cacheCreation1hTokens: 100 },
+			'claude-sonnet-4-6'
+		);
+		expect(clamped).toBe(allOneHour);
+	});
+
+	it("prices a Claude transcript's ephemeral_1h writes at the 1-hour rate", () => {
+		// Claude Code reports the TTL split under usage.cache_creation.
+		const line = JSON.stringify({
+			type: 'assistant',
+			message: {
+				id: 'msg_1',
+				model: 'claude-opus-4-8',
+				usage: {
+					input_tokens: 0,
+					output_tokens: 0,
+					cache_read_input_tokens: 0,
+					cache_creation_input_tokens: 1_000_000,
+					cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 1_000_000 },
+				},
+			},
+		});
+		expect(computeClaudeUsageCost(line).costUsd).toBeCloseTo(10, 10);
+	});
+
+	it('prices a transcript line without the split at the 5-minute rate', () => {
+		const line = JSON.stringify({
+			type: 'assistant',
+			message: {
+				model: 'claude-opus-4-8',
+				usage: { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 1_000_000 },
+			},
+		});
+		expect(computeClaudeUsageCost(line).costUsd).toBeCloseTo(6.25, 10);
+	});
+});
+
+describe('Gemini pricing', () => {
+	it('resolves gemini slugs by size class instead of the Sonnet default', () => {
+		expect(resolveModelPricing('gemini-4-hydrogen-low').INPUT_PER_MILLION).toBe(2);
+		expect(resolveModelPricing('gemini-3.8-flash').INPUT_PER_MILLION).toBe(0.75);
+	});
+
+	it('reports cache reads beside input and charges nothing to write them', () => {
+		const pro = resolveModelPricing('gemini-4-hydrogen');
+		expect(pro.CACHE_READ_SUBSET_OF_INPUT).toBeFalsy();
+		expect(pro.CACHE_CREATION_PER_MILLION).toBe(0);
+		expect(pro.CACHE_READ_PER_MILLION).toBeCloseTo(0.2, 10);
+	});
+});
+
+describe('resolveAgentPricing', () => {
+	it('uses the model when it is known, whatever the provider', () => {
+		expect(resolveAgentPricing('claude-sonnet-4-6', 'antigravity')).toBe(
+			resolveModelPricing('claude-sonnet-4-6')
+		);
+	});
+
+	it('falls back to the provider default when the model is unknown', () => {
+		expect(resolveAgentPricing(undefined, 'codex')).toBe(resolveModelPricing('gpt-5'));
+		expect(resolveAgentPricing('some-new-model', 'codex')).toBe(resolveModelPricing('gpt-5'));
+		expect(resolveAgentPricing(undefined, 'antigravity')).toBe(
+			resolveModelPricing('gemini-4-hydrogen')
+		);
+	});
+
+	it('takes the default tier for a provider with no default of its own', () => {
+		expect(resolveAgentPricing(undefined, 'claude-code')).toBe(DEFAULT_MODEL_PRICING);
+		expect(resolveAgentPricing(undefined, undefined)).toBe(DEFAULT_MODEL_PRICING);
+	});
+});
+
+describe('billableInputTokens', () => {
+	it('takes cache reads out of input only for providers that report them inside', () => {
+		const tokens = { inputTokens: 1000, cacheReadTokens: 900 };
+		expect(billableInputTokens(tokens, resolveModelPricing('gpt-5'))).toBe(100);
+		expect(billableInputTokens(tokens, resolveModelPricing('claude-opus-4-8'))).toBe(1000);
+	});
+
+	it('never goes negative', () => {
+		expect(
+			billableInputTokens({ inputTokens: 10, cacheReadTokens: 50 }, resolveModelPricing('gpt-5'))
+		).toBe(0);
 	});
 });

@@ -23,6 +23,7 @@
  */
 
 import type { StatsAggregation } from './stats-types';
+import { resolveSessionRangeUsage } from './usageStats';
 
 /** Synthetic group id for agents with no `groupId`. Not a real group. */
 export const UNGROUPED_ID = '__ungrouped__';
@@ -198,11 +199,14 @@ export function rollUpGroup(
 
 		const usage = data.bySessionTokens?.[session.id];
 		if (usage) {
-			tokens.inputTokens += usage.inputTokens;
-			tokens.outputTokens += usage.outputTokens;
-			tokens.cacheReadTokens += usage.cacheReadTokens;
-			tokens.cacheCreationTokens += usage.cacheCreationTokens;
-			tokens.costUsd += usage.costUsd;
+			// Normalized like the Overview cards (cached input counted once);
+			// cost stays provider-reported, as this rollup has always shown it.
+			const resolved = resolveSessionRangeUsage(usage, undefined, { estimate: false });
+			tokens.inputTokens += resolved.inputTokens;
+			tokens.outputTokens += resolved.outputTokens;
+			tokens.cacheReadTokens += resolved.cacheReadTokens;
+			tokens.cacheCreationTokens += resolved.cacheCreationTokens;
+			tokens.costUsd += resolved.costUsd;
 			tokens.pricedQueries += usage.pricedQueries;
 		}
 	}

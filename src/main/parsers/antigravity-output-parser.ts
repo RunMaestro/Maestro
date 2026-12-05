@@ -278,6 +278,14 @@ export class AntigravityOutputParser implements AgentOutputParser {
 	 * The terminal envelope. `error` is documented as present only on failure, so
 	 * its presence - not the free-form `status` string - is what reclassifies the
 	 * result as an error event.
+	 *
+	 * The envelope's `usage` is deliberately NOT surfaced. It is the SUM of the
+	 * per-step usage already emitted on each `step_update` (verified on a live
+	 * `agy` 1.5.20 run: four steps summing to 21790 in / 398 out / 39362 cache,
+	 * and a result reporting exactly that). Every usage event is folded into the
+	 * turn's stats row (`turnUsageLedger`), so surfacing both recorded each
+	 * Antigravity turn at twice its real token count, and handed the context
+	 * meter a turn-wide sum instead of the last step's real occupancy.
 	 */
 	private parseResult(
 		result: AntigravityResult | undefined,
@@ -289,7 +297,6 @@ export class AntigravityOutputParser implements AgentOutputParser {
 				type: 'error',
 				sessionId: result?.conversation_id,
 				text: errorText,
-				usage: this.normalizeUsage(result?.usage),
 				raw,
 			};
 		}
@@ -298,7 +305,6 @@ export class AntigravityOutputParser implements AgentOutputParser {
 			type: 'result',
 			sessionId: result?.conversation_id,
 			text: result?.response ?? '',
-			usage: this.normalizeUsage(result?.usage),
 			raw,
 		};
 	}
