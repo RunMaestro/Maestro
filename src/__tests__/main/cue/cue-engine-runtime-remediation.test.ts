@@ -71,9 +71,13 @@ function makeTempDir(prefix: string): string {
 
 describe('PR #2252 engine-runtime remediation regressions', () => {
 	let tmpDir: string;
+	let prevUserData: string | undefined;
 
 	beforeEach(() => {
 		tmpDir = makeTempDir('cue-remediation-');
+		prevUserData = process.env.MAESTRO_USER_DATA;
+		process.env.MAESTRO_USER_DATA = path.join(tmpDir, 'user-data');
+		fs.mkdirSync(process.env.MAESTRO_USER_DATA, { recursive: true });
 	});
 
 	afterEach(() => {
@@ -81,6 +85,11 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 		resetCueWebhookServerForTests();
 		setActiveCueEscalationGate(null);
 		vi.useRealTimers();
+		if (prevUserData === undefined) {
+			delete process.env.MAESTRO_USER_DATA;
+		} else {
+			process.env.MAESTRO_USER_DATA = prevUserData;
+		}
 		fs.rmSync(tmpDir, { recursive: true, force: true });
 	});
 
@@ -1143,6 +1152,7 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 			const dataDir = path.join(tmpDir, 'eng-data');
 			fs.mkdirSync(path.join(projectDir, '.maestro'), { recursive: true });
 			fs.mkdirSync(dataDir, { recursive: true });
+			process.env.MAESTRO_USER_DATA = dataDir;
 			const dbPath = path.join(dataDir, 'cue.db');
 			initCueDb(undefined, dbPath);
 
