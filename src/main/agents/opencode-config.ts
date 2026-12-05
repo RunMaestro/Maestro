@@ -19,13 +19,14 @@ const LOG_CONTEXT = 'OpenCodeConfig';
 // ────────────────────────────────────────────────────
 
 /**
- * Expand each config path whose file name is `opencode.json` into its `.json` and
- * `.jsonc` variants, keeping order. OpenCode reads both names in every config
- * location. Other paths (an explicit OPENCODE_CONFIG,
- * `~/.opencode.json`) pass through unchanged.
+ * Expand each config path whose file name is `opencode.json` into its `.jsonc`
+ * and `.json` variants, keeping order. OpenCode reads both names in every config
+ * location and merges the `.jsonc` file after the `.json` one, so the `.jsonc`
+ * definition wins. First-wins callers must probe it first. Other paths (an
+ * explicit OPENCODE_CONFIG, `~/.opencode.json`) pass through unchanged.
  */
 export function withOpenCodeJsoncVariants(paths: string[]): string[] {
-	return paths.flatMap((p) => (/(^|[\\/])opencode\.json$/.test(p) ? [p, `${p}c`] : [p]));
+	return paths.flatMap((p) => (/(^|[\\/])opencode\.json$/.test(p) ? [`${p}c`, p] : [p]));
 }
 
 /**
@@ -119,7 +120,9 @@ export function getOpenCodeCommandDirs(cwd?: string): string[] {
 /**
  * Turn JSONC text into plain JSON: drop `//` and `/* *\/` comments and
  * trailing commas before `}` or `]`. String literals are copied verbatim, so
- * a URL such as `"https://opencode.ai/config.json"` keeps its `//`.
+ * a URL such as `"https://opencode.ai/config.json"` keeps its `//`. A line
+ * comment ends at LF or CR, as JSONC allows. Throws a SyntaxError on an
+ * unterminated block comment.
  */
 export function stripJsonc(content: string): string {
 	let out = '';
@@ -138,12 +141,13 @@ export function stripJsonc(content: string): string {
 			continue;
 		}
 		if (ch === '/' && content[i + 1] === '/') {
-			while (i < n && content[i] !== '\n') i++;
+			while (i < n && content[i] !== '\n' && content[i] !== '\r') i++;
 			continue;
 		}
 		if (ch === '/' && content[i + 1] === '*') {
 			const end = content.indexOf('*/', i + 2);
-			i = end === -1 ? n : end + 2;
+			if (end === -1) throw new SyntaxError('Unterminated block comment');
+			i = end + 2;
 			continue;
 		}
 		if (ch === ',') {
@@ -152,10 +156,11 @@ export function stripJsonc(content: string): string {
 			for (;;) {
 				while (j < n && /\s/.test(content[j])) j++;
 				if (content[j] === '/' && content[j + 1] === '/') {
-					while (j < n && content[j] !== '\n') j++;
+					while (j < n && content[j] !== '\n' && content[j] !== '\r') j++;
 				} else if (content[j] === '/' && content[j + 1] === '*') {
 					const end = content.indexOf('*/', j + 2);
-					j = end === -1 ? n : end + 2;
+					if (end === -1) throw new SyntaxError('Unterminated block comment');
+					j = end + 2;
 				} else {
 					break;
 				}

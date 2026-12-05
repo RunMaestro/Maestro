@@ -80,6 +80,15 @@ describe('opencode-config', () => {
 		it('should still return null for JSONC that is broken after stripping', () => {
 			expect(parseOpenCodeConfig('{ // open\n "a": }')).toBeNull();
 		});
+
+		it('should end a line comment at a lone CR', () => {
+			const config = parseOpenCodeConfig('{\r// note\r"model":"testprov/testmodel"\r}');
+			expect(config?.model).toBe('testprov/testmodel');
+		});
+
+		it('should return null for an unterminated block comment', () => {
+			expect(parseOpenCodeConfig('{"command":{"review":"incomplete"}} /* unfinished')).toBeNull();
+		});
 	});
 
 	describe('stripJsonc', () => {
@@ -103,10 +112,10 @@ describe('opencode-config', () => {
 	});
 
 	describe('withOpenCodeJsoncVariants', () => {
-		it('should add a .jsonc sibling only for opencode.json paths', () => {
+		it('should add a .jsonc variant before .json only for opencode.json paths', () => {
 			expect(
 				withOpenCodeJsoncVariants(['/a/opencode.json', '/home/.opencode.json', '/custom.json'])
-			).toEqual(['/a/opencode.json', '/a/opencode.jsonc', '/home/.opencode.json', '/custom.json']);
+			).toEqual(['/a/opencode.jsonc', '/a/opencode.json', '/home/.opencode.json', '/custom.json']);
 		});
 	});
 
@@ -193,15 +202,15 @@ describe('opencode-config', () => {
 			// values through the same primitive to stay platform-symmetric (`\`
 			// separators on Windows, `/` on POSIX).
 			expect(paths).toEqual([
-				path.join('/project', '.opencode', 'opencode.json'),
 				path.join('/project', '.opencode', 'opencode.jsonc'),
-				path.join('/project', 'opencode.json'),
+				path.join('/project', '.opencode', 'opencode.json'),
 				path.join('/project', 'opencode.jsonc'),
-				expect.stringContaining(path.join('.opencode', 'opencode.json')),
+				path.join('/project', 'opencode.json'),
 				expect.stringContaining(path.join('.opencode', 'opencode.jsonc')),
+				expect.stringContaining(path.join('.opencode', 'opencode.json')),
 				expect.stringContaining('.opencode.json'),
-				expect.stringContaining(path.join('.config', 'opencode', 'opencode.json')),
 				expect.stringContaining(path.join('.config', 'opencode', 'opencode.jsonc')),
+				expect.stringContaining(path.join('.config', 'opencode', 'opencode.json')),
 			]);
 		});
 
