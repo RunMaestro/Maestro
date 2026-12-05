@@ -193,7 +193,8 @@ export const AGENT_ARTIFACTS: Partial<Record<ToolType, string[]>> = {
 		'gemini-4-argon',
 		'gpt-oss-120b',
 		// Session and headless-turn terms (definition, AntigravitySessionStorage).
-		// No slash commands: supportsSlashCommands is false in headless runs.
+		// Skill names are discovered per folder (`agy -p /skills`), so there is no
+		// fixed list to scrub.
 		'~/.gemini/antigravity-cli',
 		'--conversation',
 		'--dangerously-skip-permissions',
@@ -252,8 +253,9 @@ export const AGENT_TARGET_NOTES: Partial<Record<ToolType, string>> = {
     Maestro drives it headless: one prompt per turn, chained by resuming the same conversation.
     It can read and edit files, run terminal commands, and search code.
     It accepts images referenced by file path and supports model and reasoning-effort selection.
-    It has no slash commands or appended system rules here,
-    so put every instruction and piece of context directly in the transferred message.
+    Its slash commands here are only its skills; it has no session commands (/clear, /compact)
+    or appended system rules, so put every instruction and piece of context directly in the
+    transferred message.
   `,
 	terminal: `
     Terminal is a raw shell interface.

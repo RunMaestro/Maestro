@@ -304,6 +304,11 @@ describe('agent-capabilities', () => {
 			expect(hasCapability('unknown-agent', 'supportsPromptViaStdin')).toBe(false);
 		});
 
+		it('offers Antigravity skills as slash commands', () => {
+			// `agy -p /skills` lists them without a model turn (antigravity-skills.ts).
+			expect(hasCapability('antigravity', 'supportsSlashCommands')).toBe(true);
+		});
+
 		it('should return correct values for new capability flags', () => {
 			// supportsWizard
 			expect(hasCapability('claude-code', 'supportsWizard')).toBe(true);
