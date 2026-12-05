@@ -16,8 +16,14 @@ import type { CueDispatchPolicyContext } from './cue-queue-persistence';
 
 export type { CueDispatchPolicyContext };
 
+export interface CueDispatchSession {
+	id: string;
+	name: string;
+	projectRoot?: string;
+}
+
 export interface CueDispatchServiceDeps {
-	getSessions: () => Array<{ id: string; name: string; projectRoot?: string }>;
+	getSessions: () => CueDispatchSession[];
 	getSessionSettings?: (sessionId: string) => CueSettings | undefined;
 	executeRun: (
 		sessionId: string,
@@ -120,6 +126,7 @@ export function createCueDispatchService(deps: CueDispatchServiceDeps): CueDispa
 			const allSessions = deps.getSessions();
 			const ownerSession = allSessions.find((s) => s.id === ownerSessionId);
 			const ownerSettings = deps.getSessionSettings?.(ownerSessionId);
+			const effectiveMaxRunsPerHour = sub.max_runs_per_hour ?? ownerSettings?.max_runs_per_hour;
 			const baseDispatchPolicy: CueDispatchPolicyContext = {
 				sourceSessionId: ownerSessionId,
 				...(ownerSession?.projectRoot ? { sourceProjectRoot: ownerSession.projectRoot } : {}),
@@ -127,7 +134,9 @@ export function createCueDispatchService(deps: CueDispatchServiceDeps): CueDispa
 				...(sub.webhook_body_max_chars !== undefined
 					? { webhookBodyMaxChars: sub.webhook_body_max_chars }
 					: {}),
-				...(sub.max_runs_per_hour !== undefined ? { maxRunsPerHour: sub.max_runs_per_hour } : {}),
+				...(effectiveMaxRunsPerHour !== undefined
+					? { maxRunsPerHour: effectiveMaxRunsPerHour }
+					: {}),
 				...(sub.source_output_max_chars !== undefined
 					? { sourceOutputMaxChars: sub.source_output_max_chars }
 					: sub.max_output_chars !== undefined
@@ -255,42 +264,27 @@ export function createCueDispatchService(deps: CueDispatchServiceDeps): CueDispa
 					return 0;
 				}
 			}
-			const accepted = hasExplicitPolicy
-				? deps.executeRun(
-						ownerSessionId,
-						prompt,
-						event,
-						sub.name,
-						sub.pipeline_name,
-						sub.output_prompt,
-						chainDepth,
-						sub.cli_output,
-						sub.action,
-						sub.command,
-						chainRootId,
-						parentEventId,
-						resolvedNotify,
-						resolvedAutoRun,
-						turnSettings,
-						baseDispatchPolicy
-					)
-				: deps.executeRun(
-						ownerSessionId,
-						prompt,
-						event,
-						sub.name,
-						sub.pipeline_name,
-						sub.output_prompt,
-						chainDepth,
-						sub.cli_output,
-						sub.action,
-						sub.command,
-						chainRootId,
-						parentEventId,
-						resolvedNotify,
-						resolvedAutoRun,
-						turnSettings
-					);
+			const executeArgs: Parameters<CueDispatchServiceDeps['executeRun']> = [
+				ownerSessionId,
+				prompt,
+				event,
+				sub.name,
+				sub.pipeline_name,
+				sub.output_prompt,
+				chainDepth,
+				sub.cli_output,
+				sub.action,
+				sub.command,
+				chainRootId,
+				parentEventId,
+				resolvedNotify,
+				resolvedAutoRun,
+				turnSettings,
+			];
+			if (hasExplicitPolicy) {
+				executeArgs.push(baseDispatchPolicy);
+			}
+			const accepted = deps.executeRun(...executeArgs);
 			return isDurableCueEvent(event) ? (accepted === true ? 1 : 0) : accepted === false ? 0 : 1;
 		},
 	};

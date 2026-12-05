@@ -13,11 +13,7 @@ import { isMacOS, isWindows } from '../../shared/platformDetection';
 import { createCueEvent, type CueEvent } from './cue-types';
 import { LOCAL_IGNORE_DEFAULTS } from '../../shared/globUtils';
 import { SHALLOW_WATCH_OPTIONS, ignoreUnderRoot } from '../utils/watcher-ignore';
-import {
-	foldPathCase,
-	isPathWithin,
-	realpathThroughAncestor,
-} from '../utils/real-path-containment';
+import { foldPathCase, isPathWithin } from '../utils/real-path-containment';
 
 export const MIN_FILE_DEBOUNCE_MS = 250;
 export const MAX_FILE_DEBOUNCE_MS = 60_000;
@@ -209,6 +205,35 @@ export function watchLimitErrorCode(error: unknown): string | undefined {
 	return code && WATCH_LIMIT_ERROR_CODES.has(code) ? code : undefined;
 }
 
+const MISSING_COMPONENT_CODES = new Set(['ENOENT', 'ENOTDIR']);
+
+/**
+ * Resolve `targetPath` via `fs.realpathSync.native` through the nearest existing
+ * ancestor ONLY when each unresolved component fails with `ENOENT` or `ENOTDIR`.
+ * Inconclusive filesystem errors (`EACCES`, `EIO`, `ELOOP`, etc.) fail closed
+ * by returning `null`.
+ */
+function resolveRealPathAllowMissing(targetPath: string): string | null {
+	let current = path.resolve(targetPath);
+	const rest: string[] = [];
+	for (let i = 0; i < 64; i++) {
+		try {
+			const real = fs.realpathSync.native(current);
+			return rest.length > 0 ? path.join(real, ...rest.reverse()) : real;
+		} catch (err) {
+			const code = errorCode(err);
+			if (!code || !MISSING_COMPONENT_CODES.has(code)) {
+				return null;
+			}
+			const parent = path.dirname(current);
+			if (parent === current) return null;
+			rest.push(path.basename(current));
+			current = parent;
+		}
+	}
+	return null;
+}
+
 /**
  * Creates a chokidar file watcher for a Cue file.changed subscription.
  * Returns a cleanup function to stop watching.
@@ -223,34 +248,47 @@ export function createCueFileWatcher(config: CueFileWatcherConfig): () => void {
 	const debounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 	const normalizedRoot = path.resolve(projectRoot) + path.sep;
-	const resolveRealRoot = (): string => {
+	const resolveRealRoot = (): string | null => {
 		try {
-			return fs.realpathSync(projectRoot);
-		} catch {
-			return realpathThroughAncestor(path.resolve(projectRoot));
+			return fs.realpathSync.native(projectRoot);
+		} catch (err) {
+			const code = errorCode(err);
+			if (code && MISSING_COMPONENT_CODES.has(code)) {
+				return resolveRealPathAllowMissing(projectRoot);
+			}
+			return null;
 		}
 	};
 	const isRealPathContained = (
 		absolutePath: string,
 		changeType: 'change' | 'add' | 'unlink'
 	): boolean => {
-		const realRoot = foldPathCase(resolveRealRoot());
+		const resolvedRoot = resolveRealRoot();
+		if (!resolvedRoot) return false;
+		const realRoot = foldPathCase(resolvedRoot);
 		if (changeType === 'unlink') {
 			try {
-				const realParent = fs.realpathSync(path.dirname(absolutePath));
+				const realParent = fs.realpathSync.native(path.dirname(absolutePath));
 				const candidate = foldPathCase(path.join(realParent, path.basename(absolutePath)));
 				return isPathWithin(candidate, realRoot);
-			} catch {
-				return isPathWithin(foldPathCase(realpathThroughAncestor(absolutePath)), realRoot);
+			} catch (err) {
+				const code = errorCode(err);
+				if (code && MISSING_COMPONENT_CODES.has(code)) {
+					const resolved = resolveRealPathAllowMissing(absolutePath);
+					return resolved !== null && isPathWithin(foldPathCase(resolved), realRoot);
+				}
+				return false;
 			}
 		}
 		try {
-			const realTarget = foldPathCase(fs.realpathSync(absolutePath));
+			const realTarget = foldPathCase(fs.realpathSync.native(absolutePath));
 			return isPathWithin(realTarget, realRoot);
 		} catch (err) {
-			// ENOENT occurs in virtual/mocked tests or raced deletes; resolve through nearest existing ancestor.
-			if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
-				return isPathWithin(foldPathCase(realpathThroughAncestor(absolutePath)), realRoot);
+			// ENOENT/ENOTDIR occurs in virtual/mocked tests or raced deletes; resolve through nearest existing ancestor.
+			const code = errorCode(err);
+			if (code && MISSING_COMPONENT_CODES.has(code)) {
+				const resolved = resolveRealPathAllowMissing(absolutePath);
+				return resolved !== null && isPathWithin(foldPathCase(resolved), realRoot);
 			}
 			return false;
 		}

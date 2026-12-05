@@ -1420,4 +1420,32 @@ describe('importCueBundle against a fixture bundle', () => {
 			expect(fs.readFileSync(victim, 'utf-8')).toBe('DO-NOT-TOUCH');
 		}
 	);
+
+	it.skipIf(process.platform === 'win32')(
+		'refuses forced overwrite of an existing executable skill script without allowExecutables even when manifest leaves executable false',
+		async () => {
+			const existingScript = path.join(projRoot, '.claude/skills/deploy/scripts/run.sh');
+			write(existingScript, '#!/bin/sh\necho old\n');
+			fs.chmodSync(existingScript, 0o755);
+
+			const skillPatch = {
+				files: (files: Map<string, string>) => {
+					files.set(
+						'workspaces/proj/.claude/skills/deploy/scripts/run.sh',
+						'#!/bin/sh\necho replaced\n'
+					);
+				},
+			};
+
+			const error = await importError(options(skillPatch, { force: true }));
+			expect(error.code).toBe('EXECUTABLES_REFUSED');
+			expect(fs.readFileSync(existingScript, 'utf-8')).toBe('#!/bin/sh\necho old\n');
+
+			const allowed = await importCueBundle(
+				options(skillPatch, { force: true, allowExecutables: true })
+			);
+			expect(allowed.applied).toBe(true);
+			expect(fs.readFileSync(existingScript, 'utf-8')).toBe('#!/bin/sh\necho replaced\n');
+		}
+	);
 });

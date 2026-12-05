@@ -74,17 +74,19 @@ function normalizeRootKey(projectRoot: string): string {
 	return path.resolve(projectRoot);
 }
 
+interface StoredDailyUsageSample {
+	timestamp: number;
+	costUsd: number | null;
+	totalTokens: number;
+}
+
 export class CueRuntimeGuards {
 	private readonly chainRuns = new Map<string, { count: number; updatedAt: number }>();
 	private readonly chainRunBonus = new Map<string, number>();
 	private readonly hourlyStarts = new Map<string, number[]>();
 	private readonly rateLimitBonus = new Map<string, { extra: number; expiresAt: number }>();
 	private readonly circuitBreakers = new Map<string, CircuitBreakerState>();
-	private readonly dailyUsage: Array<{
-		timestamp: number;
-		costUsd: number | null;
-		totalTokens: number;
-	}> = [];
+	private readonly dailyUsage: StoredDailyUsageSample[] = [];
 	private dailyCostBumpUsd = 0;
 	private dailyCostBumpExpiresAt = 0;
 	private dailyTokenBump = 0;
@@ -244,14 +246,20 @@ export class CueRuntimeGuards {
 		subKey: string,
 		extraRuns: number,
 		ttlMs: number = ONE_HOUR_MS,
-		now: number = Date.now()
+		now: number = Date.now(),
+		expiresAtOverride?: number
 	): void {
 		if (!subKey || !Number.isFinite(extraRuns) || extraRuns <= 0) return;
+		const targetExpiry =
+			typeof expiresAtOverride === 'number' && Number.isFinite(expiresAtOverride)
+				? expiresAtOverride
+				: now + Math.max(60_000, ttlMs);
+		if (targetExpiry <= now) return;
 		const prev = this.rateLimitBonus.get(subKey);
 		const activePrev = prev && prev.expiresAt > now ? prev.extra : 0;
 		this.rateLimitBonus.set(subKey, {
 			extra: activePrev + Math.floor(extraRuns),
-			expiresAt: Math.max(prev?.expiresAt ?? 0, now + Math.max(60_000, ttlMs)),
+			expiresAt: Math.max(prev?.expiresAt ?? 0, targetExpiry),
 		});
 	}
 
@@ -448,10 +456,14 @@ export class CueRuntimeGuards {
 
 	/** Grant a temporary rolling-24h USD and/or token budget bump after an approved escalation. */
 	grantDailyBudgetBump(
-		bump: { extraCostUsd?: number; extraTokens?: number; ttlMs?: number },
+		bump: { extraCostUsd?: number; extraTokens?: number; ttlMs?: number; expiresAt?: number },
 		now: number = Date.now()
 	): void {
-		const ttl = Math.max(60_000, bump.ttlMs ?? ONE_DAY_MS);
+		const targetExpiry =
+			typeof bump.expiresAt === 'number' && Number.isFinite(bump.expiresAt)
+				? bump.expiresAt
+				: now + Math.max(60_000, bump.ttlMs ?? ONE_DAY_MS);
+		if (targetExpiry <= now) return;
 		if (
 			typeof bump.extraCostUsd === 'number' &&
 			Number.isFinite(bump.extraCostUsd) &&
@@ -459,7 +471,7 @@ export class CueRuntimeGuards {
 		) {
 			const active = this.dailyCostBumpExpiresAt > now ? this.dailyCostBumpUsd : 0;
 			this.dailyCostBumpUsd = active + bump.extraCostUsd;
-			this.dailyCostBumpExpiresAt = Math.max(this.dailyCostBumpExpiresAt, now + ttl);
+			this.dailyCostBumpExpiresAt = Math.max(this.dailyCostBumpExpiresAt, targetExpiry);
 		}
 		if (
 			typeof bump.extraTokens === 'number' &&
@@ -468,12 +480,12 @@ export class CueRuntimeGuards {
 		) {
 			const active = this.dailyTokenBumpExpiresAt > now ? this.dailyTokenBump : 0;
 			this.dailyTokenBump = active + Math.floor(bump.extraTokens);
-			this.dailyTokenBumpExpiresAt = Math.max(this.dailyTokenBumpExpiresAt, now + ttl);
+			this.dailyTokenBumpExpiresAt = Math.max(this.dailyTokenBumpExpiresAt, targetExpiry);
 		}
 	}
 
 	private findOldestUsageTimestamp(
-		predicate: (item: { timestamp: number; costUsd: number | null; totalTokens: number }) => boolean
+		predicate: (item: StoredDailyUsageSample) => boolean
 	): number | undefined {
 		let oldestMatching: number | undefined;
 		let oldestAny: number | undefined;

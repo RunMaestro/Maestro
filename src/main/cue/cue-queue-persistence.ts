@@ -106,7 +106,7 @@ export interface RestoredQueueEntry extends PersistableQueueEntry {
  * and strips the key before the event reaches anything else.
  */
 const DRAINED_AT_KEY = 'maestroDrainedAt';
-const DISPATCH_POLICY_KEY = 'maestroDispatchPolicy';
+export const DISPATCH_POLICY_KEY = 'maestroDispatchPolicy';
 
 export interface CueQueuePersistence {
 	persist(sessionId: string, persistId: string, entry: PersistableQueueEntry): void | boolean;

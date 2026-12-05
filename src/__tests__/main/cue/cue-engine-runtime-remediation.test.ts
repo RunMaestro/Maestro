@@ -28,6 +28,8 @@ import { createCueDispatchService } from '../../../main/cue/cue-dispatch-service
 import { createCueQueuePersistence } from '../../../main/cue/cue-queue-persistence';
 import { createCueFanInTracker } from '../../../main/cue/cue-fan-in-tracker';
 import { resolveCueSpawnPermissionMode } from '../../../main/cue/cue-spawn-builder';
+import { executeCueRunAction } from '../../../main/cue/cue-run-router';
+import { CueEscalationGate } from '../../../main/cue/policy/cue-escalation-gate';
 import {
 	createCuePolicyServiceForDataDir,
 	createDefaultSusFactorAdapter,
@@ -1332,6 +1334,70 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 			expect(
 				tokenGuards.checkDailyBudget({ maxTokensPerDay: 1_000, now: baseNow + 3_000 }).allowed
 			).toBe(true);
+
+			// Exercise live CueRunManager drainQueue wakeup when oldest daily budget sample expires
+			vi.useFakeTimers();
+			try {
+				vi.setSystemTime(baseNow);
+				const rmGuards = new CueRuntimeGuards();
+				rmGuards.recordUsage(
+					{ costUsd: 6, totalTokens: 100, timestamp: baseNow - dayMs + 5_000 },
+					baseNow
+				);
+				let finishFirstRun!: () => void;
+				const startedPrompts: string[] = [];
+				const rm = createCueRunManager({
+					getSessions: () => [{ id: 's-budget', name: 'Budget Agent', projectRoot: '/tmp/b' }],
+					getSessionSettings: () => ({
+						max_concurrent: 1,
+						queue_size: 10,
+						max_cost_usd_per_day: 10,
+					}),
+					onCueRun: vi.fn(async (req) => {
+						startedPrompts.push(req.prompt);
+						if (req.prompt === 'first') {
+							await new Promise<void>((resolve) => {
+								finishFirstRun = resolve;
+							});
+						}
+						return {
+							runId: req.runId,
+							sessionId: req.sessionId,
+							sessionName: 'Budget Agent',
+							subscriptionName: req.subscriptionName,
+							event: req.event,
+							status: 'completed' as const,
+							stdout: 'ok',
+							stderr: '',
+							exitCode: 0,
+							durationMs: 1,
+							startedAt: new Date().toISOString(),
+							endedAt: new Date().toISOString(),
+							usage: req.prompt === 'first' ? { totalCostUsd: 5 } : undefined,
+						};
+					}),
+					onLog: vi.fn(),
+					onRunCompleted: vi.fn(),
+					onRunStopped: vi.fn(),
+					runtimeGuards: rmGuards,
+				});
+
+				// First run starts (6 < 10); second run queues behind concurrency slot
+				rm.execute('s-budget', 'first', createCueEvent('time.heartbeat', 'hb', {}), 'hb');
+				rm.execute('s-budget', 'second', createCueEvent('time.heartbeat', 'hb', {}), 'hb');
+				expect(startedPrompts).toEqual(['first']);
+
+				// Complete first run (+$5 -> total $11 >= $10 cap). drainQueue must leave 'second' queued and schedule wakeup.
+				finishFirstRun();
+				await vi.advanceTimersByTimeAsync(0);
+				expect(startedPrompts).toEqual(['first']);
+
+				// Advance clock past the 5_000ms expiration of the oldest $6 sample -> waiting run starts automatically!
+				await vi.advanceTimersByTimeAsync(5_100);
+				expect(startedPrompts).toEqual(['first', 'second']);
+			} finally {
+				vi.useRealTimers();
+			}
 		});
 
 		it('drainQueue parks or drops untimed runtime guard hits instead of stranding queued entries', async () => {
@@ -1707,11 +1773,16 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 			);
 
 			let resolveFirstReconcile!: () => void;
+			let signalReconcileEntered!: () => void;
+			const reconcileEntered = new Promise<void>((resolve) => {
+				signalReconcileEntered = resolve;
+			});
 			let reconcileCalls = 0;
 			const fakeGate = {
 				reconcileInFlight: vi.fn(async () => {
 					reconcileCalls++;
 					if (reconcileCalls === 1) {
+						signalReconcileEntered();
 						await new Promise<void>((resolve) => {
 							resolveFirstReconcile = resolve;
 						});
@@ -1755,9 +1826,13 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 
 			try {
 				const firstStart = engine.start('user-toggle');
-				// Wait until first start is suspended inside reconcileInFlight()
-				while (reconcileCalls < 1) {
-					await new Promise<void>((resolve) => setImmediate(resolve));
+				// Race reconciliation entry against early start() exit so we fail fast if start() returns early
+				const entered = await Promise.race([
+					reconcileEntered.then(() => 'entered' as const),
+					firstStart.then(() => 'exited-early' as const),
+				]);
+				if (entered !== 'entered') {
+					throw new Error('CueEngine.start() returned before entering reconcileInFlight()');
 				}
 
 				// Stop and start a new engine generation while first start is still awaiting reconcileInFlight
@@ -1777,6 +1852,7 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 		});
 
 		it('retries persisted pending webhook scores once a late-loading session becomes live without double-scoring', async () => {
+			const prevWebhookPort = process.env.MAESTRO_CUE_WEBHOOK_PORT;
 			const lateDir = path.join(tmpDir, 'late-webhook-proj');
 			const dataDir = path.join(tmpDir, 'late-webhook-data');
 			fs.mkdirSync(path.join(lateDir, '.maestro'), { recursive: true });
@@ -1879,7 +1955,8 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 				expect(ranDeliveries).toEqual(['deliv-1']);
 			} finally {
 				engine.stop();
-				delete process.env.MAESTRO_CUE_WEBHOOK_PORT;
+				if (prevWebhookPort === undefined) delete process.env.MAESTRO_CUE_WEBHOOK_PORT;
+				else process.env.MAESTRO_CUE_WEBHOOK_PORT = prevWebhookPort;
 			}
 		});
 
@@ -1949,6 +2026,563 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 			});
 
 			expect(dispatched).toEqual([{ chainRootId: 'root-chain-B', parentEventId: 'run-chain-B' }]);
+
+			// Also verify when the newer completion supplies ONLY chainRootId (no parentRunId):
+			// dispatch MUST inherit that root with parentEventId === undefined (not the older completion's parent).
+			dispatched.length = 0;
+			tracker.handleCompletion('owner', {}, sub, ['Source 1', 'Source 2'], 'src-1', 'Source 1', {
+				sessionName: 'Source 1',
+				status: 'completed',
+				exitCode: 0,
+				durationMs: 10,
+				stdout: 'older with parent',
+				chainDepth: 1,
+				chainRootId: 'root-older',
+				parentRunId: 'parent-older',
+			});
+			tracker.handleCompletion('owner', {}, sub, ['Source 1', 'Source 2'], 'src-2', 'Source 2', {
+				sessionName: 'Source 2',
+				status: 'completed',
+				exitCode: 0,
+				durationMs: 10,
+				stdout: 'newer root only',
+				chainDepth: 1,
+				chainRootId: 'root-newer-only',
+			});
+			expect(dispatched).toEqual([{ chainRootId: 'root-newer-only', parentEventId: undefined }]);
+		});
+	});
+
+	describe('Round 4 review fixes', () => {
+		it('applies stricter post-dispatch permission_mode tightening to queued runs', async () => {
+			let finishBlocker!: () => void;
+			let livePermissionMode: 'full' | 'readonly' = 'full';
+			const observedModes: Array<string | undefined> = [];
+
+			const rm = createCueRunManager({
+				getSessions: () => [{ id: 'sess-a', name: 'Agent A', projectRoot: '/tmp/proj-a' }],
+				getSessionSettings: () => ({ max_concurrent: 1, queue_size: 10 }),
+				getSubscription: (_sid, name) =>
+					name === 'watch-pr'
+						? {
+								name: 'watch-pr',
+								event: 'file.changed',
+								prompt: 'run',
+								enabled: true,
+								permission_mode: livePermissionMode,
+							}
+						: undefined,
+				onCueRun: vi.fn(async (req) => {
+					observedModes.push(req.permissionMode);
+					if (req.prompt === 'blocker') {
+						await new Promise<void>((resolve) => {
+							finishBlocker = resolve;
+						});
+					}
+					return {
+						runId: req.runId,
+						sessionId: req.sessionId,
+						sessionName: 'Agent A',
+						subscriptionName: req.subscriptionName,
+						event: req.event,
+						status: 'completed' as const,
+						stdout: 'ok',
+						stderr: '',
+						exitCode: 0,
+						durationMs: 1,
+						startedAt: new Date().toISOString(),
+						endedAt: new Date().toISOString(),
+					};
+				}),
+				onLog: vi.fn(),
+				onRunCompleted: vi.fn(),
+				onRunStopped: vi.fn(),
+			});
+
+			rm.execute(
+				'sess-a',
+				'blocker',
+				createCueEvent('file.changed', 'watch-pr', {}),
+				'watch-pr',
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				{ sourceSessionId: 'sess-a', permissionMode: 'full' }
+			);
+			rm.execute(
+				'sess-a',
+				'queued-work',
+				createCueEvent('file.changed', 'watch-pr', {}),
+				'watch-pr',
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				{ sourceSessionId: 'sess-a', permissionMode: 'full' }
+			);
+
+			// Tighten subscription to readonly BEFORE the queued run starts
+			livePermissionMode = 'readonly';
+			finishBlocker();
+			await new Promise<void>((resolve) => setTimeout(resolve, 20));
+
+			expect(observedModes).toEqual(['full', 'readonly']);
+		});
+
+		it('rechecks lowered live max_runs_per_hour, preserves session-level cap fallback, and scopes hourly rate accounting to source subscription identity', async () => {
+			// 1. Dispatch service captures session-level max_runs_per_hour when subscription has no override
+			const capturedPolicies: Array<Record<string, unknown> | undefined> = [];
+			const dispatcher = createCueDispatchService({
+				getSessions: () => [
+					{ id: 'sess-a', name: 'Agent A', projectRoot: '/tmp/a' },
+					{ id: 'sess-b', name: 'Agent B', projectRoot: '/tmp/b' },
+				],
+				getSessionSettings: (id) => (id === 'sess-a' ? { max_runs_per_hour: 1 } : {}),
+				executeRun: (
+					_sid,
+					_prompt,
+					_event,
+					_subName,
+					_pipeline,
+					_outPrompt,
+					_depth,
+					_cliOut,
+					_action,
+					_cmd,
+					_root,
+					_parent,
+					_notify,
+					_autoRun,
+					_turn,
+					dispatchPolicy
+				) => {
+					capturedPolicies.push(dispatchPolicy as Record<string, unknown> | undefined);
+					return true;
+				},
+				onLog: vi.fn(),
+			});
+			dispatcher.dispatchSubscription(
+				'sess-a',
+				{
+					name: 'review',
+					event: 'file.changed',
+					prompt: 'check',
+					enabled: true,
+					fan_out: ['Agent B'],
+				},
+				createCueEvent('file.changed', 'review', {}),
+				'Agent A'
+			);
+			expect(capturedPolicies[0]).toMatchObject({
+				sourceSessionId: 'sess-a',
+				maxRunsPerHour: 1,
+			});
+
+			// 2. Live lowered cap (10 -> 1) blocks queued second run; source A and source B targeting C have separate hourly counters
+			const guards = new CueRuntimeGuards();
+			let liveCapA = 10;
+			const started: string[] = [];
+			let finishRun1!: () => void;
+			const rm = createCueRunManager({
+				getSessions: () => [
+					{ id: 'sess-a', name: 'Agent A', projectRoot: '/tmp/a' },
+					{ id: 'sess-b', name: 'Agent B', projectRoot: '/tmp/b' },
+					{ id: 'sess-c', name: 'Agent C', projectRoot: '/tmp/c' },
+				],
+				getSessionSettings: () => ({ max_concurrent: 1, queue_size: 10 }),
+				getSubscription: (sid, name) => {
+					if (name !== 'review') return undefined;
+					if (sid === 'sess-a') {
+						return {
+							name: 'review',
+							event: 'file.changed',
+							prompt: 'from A',
+							enabled: true,
+							max_runs_per_hour: liveCapA,
+						};
+					}
+					if (sid === 'sess-b') {
+						return {
+							name: 'review',
+							event: 'file.changed',
+							prompt: 'from B',
+							enabled: true,
+							max_runs_per_hour: 1,
+						};
+					}
+					return undefined;
+				},
+				onCueRun: vi.fn(async (req) => {
+					started.push(req.prompt);
+					if (req.prompt === 'A-1') {
+						await new Promise<void>((resolve) => {
+							finishRun1 = resolve;
+						});
+					}
+					return {
+						runId: req.runId,
+						sessionId: req.sessionId,
+						sessionName: 'Agent C',
+						subscriptionName: req.subscriptionName,
+						event: req.event,
+						status: 'completed' as const,
+						stdout: 'ok',
+						stderr: '',
+						exitCode: 0,
+						durationMs: 1,
+						startedAt: new Date().toISOString(),
+						endedAt: new Date().toISOString(),
+					};
+				}),
+				onLog: vi.fn(),
+				onRunCompleted: vi.fn(),
+				onRunStopped: vi.fn(),
+				runtimeGuards: guards,
+			});
+
+			// A starts #1 targeting C (cap 10), queues #2 targeting C with snapshot cap 10
+			rm.execute(
+				'sess-c',
+				'A-1',
+				createCueEvent('file.changed', 'review', {}),
+				'review',
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				{ sourceSessionId: 'sess-a', maxRunsPerHour: 10 }
+			);
+			rm.execute(
+				'sess-c',
+				'A-2',
+				createCueEvent('file.changed', 'review', {}),
+				'review',
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				{ sourceSessionId: 'sess-a', maxRunsPerHour: 10 }
+			);
+			// Lower A's live cap to 1 before A-1 completes -> A-2 must wait instead of running!
+			liveCapA = 1;
+			finishRun1();
+			await new Promise<void>((resolve) => setTimeout(resolve, 20));
+			expect(started).toEqual(['A-1']);
+
+			// B also owns 'review' with cap 1 targeting C -> A-1 must NOT have exhausted B's allowance!
+			rm.execute(
+				'sess-c',
+				'B-1',
+				createCueEvent('file.changed', 'review', {}),
+				'review',
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				{ sourceSessionId: 'sess-b', maxRunsPerHour: 1 }
+			);
+			await new Promise<void>((resolve) => setTimeout(resolve, 20));
+			expect(started).toEqual(['A-1', 'B-1']);
+		});
+
+		it('evaluates unattended full-access waiver against the dispatching agent identity during cross-project fan-out', async () => {
+			const dirA = path.join(tmpDir, 'fanout-waiver-a');
+			const dirB = path.join(tmpDir, 'fanout-waiver-b');
+			const dataDir = path.join(tmpDir, 'fanout-waiver-data');
+			fs.mkdirSync(path.join(dirA, '.maestro'), { recursive: true });
+			fs.mkdirSync(path.join(dirB, '.maestro'), { recursive: true });
+			fs.mkdirSync(dataDir, { recursive: true });
+			process.env.MAESTRO_USER_DATA = dataDir;
+			initCueDb(undefined, path.join(dataDir, 'cue.db'));
+
+			const subDef: CueSubscription = {
+				name: 'gh-fanout',
+				event: 'github.pull_request',
+				permission_mode: 'full',
+				prompt: 'review pr',
+				enabled: true,
+			};
+			fs.writeFileSync(
+				path.join(dirA, '.maestro', 'cue.yaml'),
+				[
+					'subscriptions:',
+					'  - name: gh-fanout',
+					'    event: github.pull_request',
+					'    permission_mode: full',
+					'    prompt: "review pr"',
+					'',
+				].join('\n'),
+				'utf-8'
+			);
+
+			const runtime = await createCuePolicyServiceForDataDir({
+				dataDir,
+				policyKeyFilePath: path.join(dataDir, 'policy.key'),
+				useWorker: false,
+			});
+			try {
+				const subHash = runtime.service.computeSubscriptionHash(subDef, { projectRoot: dirA });
+				await runtime.service.grantWaiver({
+					policyId: 'cue.critical.unattended-full-access',
+					scope: 'subscription',
+					durationMs: 60 * 60_000,
+					actorSurface: 'desktop-ui',
+					reason: 'Explicit approval for agent A fan-out subscription',
+					confirmPhrase: 'ALLOW FULL ACCESS gh-fanout',
+					projectRoot: dirA,
+					sessionId: 'sess-a',
+					subscriptionName: 'gh-fanout',
+					subscriptionHash: subHash,
+				});
+
+				const capturedPromptConfigs: Array<Record<string, unknown>> = [];
+				await executeCueRunAction(
+					{
+						executeCuePrompt: vi.fn(async (cfg) => {
+							capturedPromptConfigs.push(cfg as unknown as Record<string, unknown>);
+							const perm = await resolveCueSpawnPermissionMode({
+								...cfg,
+								policyService: runtime.service,
+							});
+							expect(perm).toMatchObject({ ok: true, mode: 'full' });
+							return {
+								runId: cfg.runId,
+								sessionId: cfg.session.id,
+								sessionName: cfg.session.name,
+								subscriptionName: cfg.subscription.name,
+								event: cfg.event,
+								status: 'completed' as const,
+								stdout: 'ok',
+								stderr: '',
+								exitCode: 0,
+								durationMs: 1,
+								startedAt: new Date().toISOString(),
+								endedAt: new Date().toISOString(),
+							};
+						}),
+						executeCueShell: vi.fn(),
+						executeCueCli: vi.fn(),
+						stopCueRun: vi.fn(),
+						findSession: (id) =>
+							id === 'sess-a'
+								? {
+										id: 'sess-a',
+										name: 'Owner A',
+										toolType: 'claude-code',
+										cwd: dirA,
+										projectRoot: dirA,
+									}
+								: id === 'sess-b'
+									? {
+											id: 'sess-b',
+											name: 'Target B',
+											toolType: 'claude-code',
+											cwd: dirB,
+											projectRoot: dirB,
+										}
+									: undefined,
+						sshStore: { getSshRemotes: () => [] },
+						getAgentConfigValues: () => ({}),
+						onLog: vi.fn(),
+						onNotify: vi.fn(),
+					},
+					{
+						runId: 'run-fanout-waiver',
+						sessionId: 'sess-b',
+						prompt: 'review pr',
+						subscriptionName: 'gh-fanout',
+						event: createCueEvent('github.pull_request', 'gh-fanout', { number: 12 }),
+						timeoutMs: 30_000,
+						permissionMode: 'full',
+						sourceSessionId: 'sess-a',
+						sourceProjectRoot: dirA,
+					}
+				);
+
+				expect(capturedPromptConfigs).toHaveLength(1);
+				expect(capturedPromptConfigs[0].projectRoot).toBe(dirB);
+				expect(capturedPromptConfigs[0].policySessionId).toBe('sess-a');
+				expect(capturedPromptConfigs[0].policyProjectRoot).toBe(dirA);
+			} finally {
+				await runtime.dispose();
+			}
+		});
+
+		it('applies captured sourceOutputMaxChars before falling back to liveSub when liveSub loses its cap', async () => {
+			const promptsSeen: string[] = [];
+			const rm = createCueRunManager({
+				getSessions: () => [{ id: 'sess-o', name: 'Output Agent', projectRoot: '/tmp/o' }],
+				getSessionSettings: () => ({ max_concurrent: 2 }),
+				getSubscription: () => ({
+					name: 'out-sub',
+					event: 'file.changed',
+					prompt: 'main',
+					enabled: true,
+					// Live subscription lost its explicit source_output_max_chars cap
+				}),
+				onCueRun: vi.fn(async (req) => {
+					promptsSeen.push(req.prompt);
+					return {
+						runId: req.runId,
+						sessionId: req.sessionId,
+						sessionName: 'Output Agent',
+						subscriptionName: req.subscriptionName,
+						event: req.event,
+						status: 'completed' as const,
+						stdout: 'X'.repeat(500),
+						stderr: '',
+						exitCode: 0,
+						durationMs: 1,
+						startedAt: new Date().toISOString(),
+						endedAt: new Date().toISOString(),
+					};
+				}),
+				onLog: vi.fn(),
+				onRunCompleted: vi.fn(),
+				onRunStopped: vi.fn(),
+			});
+
+			rm.execute(
+				'sess-o',
+				'main',
+				createCueEvent('file.changed', 'out-sub', {}),
+				'out-sub',
+				'summarize output',
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				{ sourceSessionId: 'sess-o', sourceOutputMaxChars: 40 }
+			);
+
+			await new Promise<void>((resolve) => setTimeout(resolve, 30));
+			expect(promptsSeen).toHaveLength(2);
+			expect(promptsSeen[1]).toContain('X'.repeat(40));
+			expect(promptsSeen[1]).not.toContain('X'.repeat(60));
+		});
+
+		it('carries hit.dispatchPolicy through escalation park, approval, and queue restore', async () => {
+			const dataDir = path.join(tmpDir, 'esc-policy-data');
+			fs.mkdirSync(dataDir, { recursive: true });
+			process.env.MAESTRO_USER_DATA = dataDir;
+			initCueDb(undefined, path.join(dataDir, 'cue.db'));
+			const runtime = await createCuePolicyServiceForDataDir({
+				dataDir,
+				policyKeyFilePath: path.join(dataDir, 'policy.key'),
+				useWorker: false,
+			});
+			try {
+				const gate = new CueEscalationGate({ policyService: runtime.service });
+				const parked = await gate.parkEscalation({
+					policyId: 'cue.risk.cost-or-rate-cap-bypass',
+					tier: 2,
+					chokePoint: 'execute',
+					sessionId: 'sess-b',
+					subscriptionName: 'fanout-readonly',
+					projectRoot: '/tmp/proj-a',
+					event: createCueEvent('file.changed', 'fanout-readonly', {}),
+					dispatchContext: {
+						prompt: 'do readonly work',
+						projectRoot: '/tmp/proj-a',
+						guardKind: 'rate_limit',
+						dispatchPolicy: {
+							sourceSessionId: 'sess-a',
+							sourceProjectRoot: '/tmp/proj-a',
+							permissionMode: 'readonly',
+						},
+					},
+					violation: {
+						policyId: 'cue.risk.cost-or-rate-cap-bypass',
+						tier: 2,
+						chokePoint: 'execute',
+						message: 'Rate limit exceeded',
+						overridable: true,
+						allowedScopes: ['once', 'duration'],
+						requireConfirmPhrase: false,
+						requireReason: false,
+					},
+					guardKind: 'rate_limit',
+				});
+				const approved = await gate.approveEscalation({
+					escalationId: parked.escalation.escalationId,
+					correlationToken: parked.escalation.correlationToken,
+					scope: 'once',
+					actorSurface: 'desktop-ui',
+				});
+				expect(approved.ok).toBe(true);
+
+				const persistence = createCueQueuePersistence({
+					onLog: vi.fn(),
+					getSessionTimeoutMs: () => 30 * 60_000,
+					knownSessionIds: () => new Set(['sess-a', 'sess-b']),
+				});
+				const restored = persistence.restoreAll(
+					new Set([`esc-q-${parked.escalation.escalationId}`])
+				);
+				const entries = restored?.get('sess-b') ?? [];
+				expect(entries).toHaveLength(1);
+				expect(entries[0].dispatchPolicy).toEqual({
+					sourceSessionId: 'sess-a',
+					sourceProjectRoot: '/tmp/proj-a',
+					permissionMode: 'readonly',
+				});
+			} finally {
+				await runtime.dispose();
+			}
 		});
 	});
 });

@@ -512,11 +512,26 @@ describe('CueEngine.saveSettings', () => {
 		});
 	});
 
-	it('isolates YAML lock acquisition failures per root and continues saving remaining roots', async () => {
-		const cfg = createMockConfig();
+	it('isolates YAML lock acquisition failures per root and leaves failed roots on their previous live settings', async () => {
+		const lockedCfg = createMockConfig({
+			settings: {
+				timeout_minutes: 30,
+				timeout_on_fail: 'break',
+				max_concurrent: 1,
+				queue_size: 10,
+			},
+		});
+		const goodCfg = createMockConfig({
+			settings: {
+				timeout_minutes: 30,
+				timeout_on_fail: 'break',
+				max_concurrent: 1,
+				queue_size: 10,
+			},
+		});
 		const engine = await startEngineWithSessions([
-			{ id: 's1', projectRoot: '/locked-root', config: cfg },
-			{ id: 's2', projectRoot: '/good-root', config: cfg },
+			{ id: 's1', projectRoot: '/locked-root', config: lockedCfg },
+			{ id: 's2', projectRoot: '/good-root', config: goodCfg },
 		]);
 
 		mockWithCueYamlLock.mockImplementation(async <T>(root: string, work: () => T | Promise<T>) => {
@@ -549,5 +564,15 @@ describe('CueEngine.saveSettings', () => {
 			operation: 'cue.saveSettings',
 			extra: { root: '/locked-root' },
 		});
+		// Failed root retains its prior live settings; succeeded root updates.
+		const registry = (
+			engine as unknown as {
+				registry: { get: (id: string) => { config: CueConfig } | undefined };
+			}
+		).registry;
+		expect(registry.get('s1')?.config.settings.timeout_minutes).toBe(30);
+		expect(registry.get('s1')?.config.settings.max_concurrent).toBe(1);
+		expect(registry.get('s2')?.config.settings.timeout_minutes).toBe(45);
+		expect(registry.get('s2')?.config.settings.max_concurrent).toBe(2);
 	});
 });

@@ -53,13 +53,50 @@ import {
 	type CueRuntimeGuards,
 } from './policy/cue-runtime-guards';
 import type { CueEscalationGuardKind } from './policy/cue-escalation-gate';
+import {
+	isUntrustedExternalTrigger,
+	type CuePermissionMode,
+} from '../../shared/cue/policy-contracts';
+
+const PERMISSION_MODE_RANK: Record<CuePermissionMode, number> = {
+	readonly: 0,
+	standard: 1,
+	full: 2,
+};
+
+/**
+ * Resolve effective permission_mode for a queued/restored run so a stricter
+ * restriction saved after dispatch always applies (never overridden by a looser
+ * dispatch-time snapshot), while still preserving a stricter snapshot or
+ * cross-project fallback when the live source subscription cannot be loaded.
+ */
+function resolveEffectivePermissionMode(
+	liveSub: CueSubscription | undefined,
+	snapshotMode: CuePermissionMode | undefined,
+	eventType: string
+): CuePermissionMode | undefined {
+	if (!liveSub) return snapshotMode;
+	const liveMode = liveSub.permission_mode;
+	if (liveMode && snapshotMode) {
+		return PERMISSION_MODE_RANK[liveMode] <= PERMISSION_MODE_RANK[snapshotMode]
+			? liveMode
+			: snapshotMode;
+	}
+	if (liveMode) return liveMode;
+	// liveSub exists with no explicit permission_mode: on untrusted external
+	// triggers, removing `permission_mode: full` tightens back to the safe
+	// default, so never let a stale `'full'` snapshot override it.
+	if (snapshotMode === 'full' && isUntrustedExternalTrigger(eventType)) {
+		return undefined;
+	}
+	return snapshotMode;
+}
 import { captureException } from '../utils/sentry';
 import { substituteTemplateVariables, type TemplateContext } from '../../shared/templateVariables';
 import { buildCueTemplateContext } from './cue-template-context-builder';
 import { runMaestroCliSend } from './cue-cli-executor';
 import { buildCallerIdentityEnv } from '../../shared/agentDelegation';
 import type { CueTurnSettings } from '../../shared/cue/turn-settings';
-import type { CuePermissionMode } from '../../shared/cue/policy-contracts';
 import { CUE_DROP_COALESCE_WINDOW_MS, createCueDropCoalescer } from './cue-drop-coalescer';
 
 /** Cap on persisted error_message length - enough to carry an agent error
@@ -337,6 +374,12 @@ export interface CueRunManagerDeps {
 	getGlobalMaxConcurrent?: () => number | undefined;
 	/** Optional engine-wide rolling 24h spend/token budget limits (combined with session settings). */
 	getDailyBudgetLimits?: () => CueDailyBudgetLimits | undefined;
+	/** Optional verifier confirming whether an escalation-approved guard bypass is still backed by an active waiver. */
+	isGuardBypassValid?: (info: {
+		escalationId?: string;
+		waiverId?: string;
+		approvedWaiverExpiresAt?: number;
+	}) => boolean;
 	/** Optional callback fired when a subscription's consecutive-failure circuit breaker trips. */
 	onCircuitBreakerTripped?: (info: {
 		sessionId: string;
@@ -664,6 +707,40 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 		}
 	}
 
+	function resolveActiveApprovedGuard(event: CueEvent): string | null {
+		const rawApprovedGuard =
+			event.payload?.escalationApproved === true &&
+			typeof event.payload?.approvedGuardKind === 'string'
+				? event.payload.approvedGuardKind
+				: null;
+		if (rawApprovedGuard === null) return null;
+		const approvedWaiverExpiresAt =
+			typeof event.payload?.approvedWaiverExpiresAt === 'number'
+				? event.payload.approvedWaiverExpiresAt
+				: undefined;
+		if (approvedWaiverExpiresAt !== undefined && approvedWaiverExpiresAt <= Date.now()) {
+			return null;
+		}
+		if (deps.isGuardBypassValid) {
+			const approvedEscalationId =
+				typeof event.payload?.approvedEscalationId === 'string'
+					? event.payload.approvedEscalationId
+					: undefined;
+			const approvedWaiverId =
+				typeof event.payload?.waiverId === 'string' ? event.payload.waiverId : undefined;
+			if (
+				!deps.isGuardBypassValid({
+					escalationId: approvedEscalationId,
+					waiverId: approvedWaiverId,
+					approvedWaiverExpiresAt,
+				})
+			) {
+				return null;
+			}
+		}
+		return rawApprovedGuard;
+	}
+
 	/**
 	 * Evaluate hard pause/refusal guards before admitting a run (circuit breaker,
 	 * rolling 24h USD/token budget, per-subscription hourly rate limit).
@@ -683,11 +760,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 		const guards = deps.runtimeGuards;
 		if (!guards) return null;
 
-		const approvedGuard =
-			event.payload?.escalationApproved === true &&
-			typeof event.payload?.approvedGuardKind === 'string'
-				? event.payload.approvedGuardKind
-				: null;
+		const approvedGuard = resolveActiveApprovedGuard(event);
 
 		const subKey = subscriptionGuardKey(sessionId, subscriptionName);
 		// Manual triggers (`Run Now` / `cue trigger`) and explicitly approved escalations
@@ -725,16 +798,17 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 		}
 
 		const policySessionId = dispatchPolicy?.sourceSessionId ?? sessionId;
+		const rateSubKey = subscriptionGuardKey(policySessionId, subscriptionName);
 		const liveSub = deps.getSubscription?.(policySessionId, subscriptionName);
 		const policySettings =
 			policySessionId === sessionId ? settings : deps.getSessionSettings(policySessionId);
 		const maxRunsPerHour =
-			dispatchPolicy?.maxRunsPerHour ??
 			liveSub?.max_runs_per_hour ??
 			policySettings?.max_runs_per_hour ??
+			dispatchPolicy?.maxRunsPerHour ??
 			settings?.max_runs_per_hour;
 		if (approvedGuard !== 'rate_limit') {
-			const rateDecision = guards.checkRateLimit(subKey, maxRunsPerHour);
+			const rateDecision = guards.checkRateLimit(rateSubKey, maxRunsPerHour);
 			if (!rateDecision.allowed) {
 				const reason = rateDecision.reason ?? 'Subscription hourly rate limit exceeded';
 				deps.onLog('warn', `[CUE] "${subscriptionName}" rate limited: ${reason}`);
@@ -990,7 +1064,10 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 			if (entry.persistId && !isDurableCueEvent(entry.event))
 				deps.queuePersistence?.remove(entry.persistId);
 			deps.runtimeGuards?.recordSubscriptionRunStart(
-				subscriptionGuardKey(sessionId, entry.subscriptionName)
+				subscriptionGuardKey(
+					entry.dispatchPolicy?.sourceSessionId ?? sessionId,
+					entry.subscriptionName
+				)
 			);
 			claimLaneSlot(sessionId, entryLane);
 			const execution = doExecuteCueRun(
@@ -1188,6 +1265,10 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 			typeof event.payload?.policyReceiptId === 'string' ? event.payload.policyReceiptId : null;
 		const eventPolicyId =
 			typeof event.payload?.policyId === 'string' ? event.payload.policyId : null;
+		const persistedEventPayload =
+			dispatchPolicy?.sourceSessionId && dispatchPolicy.sourceSessionId !== sessionId
+				? { ...(event.payload ?? {}), sourceSessionId: dispatchPolicy.sourceSessionId }
+				: event.payload;
 		safeRecordCueEvent({
 			id: runId,
 			type: event.type,
@@ -1195,7 +1276,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 			sessionId,
 			subscriptionName,
 			status: 'running',
-			payload: JSON.stringify(event.payload),
+			payload: JSON.stringify(persistedEventPayload),
 			...parentLineage,
 			...(eventPolicyReceiptId ? { policyReceiptId: eventPolicyReceiptId } : {}),
 			...(eventPolicyId ? { policyId: eventPolicyId } : {}),
@@ -1220,7 +1301,11 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 			const sourceProjectRoot =
 				dispatchPolicy?.sourceProjectRoot ??
 				deps.getSessions().find((s) => s.id === policySessionId)?.projectRoot;
-			const effectivePermissionMode = dispatchPolicy?.permissionMode ?? liveSub?.permission_mode;
+			const effectivePermissionMode = resolveEffectivePermissionMode(
+				liveSub,
+				dispatchPolicy?.permissionMode,
+				event.type
+			);
 			const effectiveWebhookBodyMaxChars =
 				dispatchPolicy?.webhookBodyMaxChars ?? liveSub?.webhook_body_max_chars;
 			const effectiveSusfactorEnabled =
@@ -1331,10 +1416,9 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 				// payload's sourceOutput and the context prompt below. Honors
 				// subscription-configured `max_output_chars` / `source_output_max_chars`.
 				const outputMaxChars = resolveSourceOutputMaxChars(
-					liveSub ??
-						(dispatchPolicy?.sourceOutputMaxChars !== undefined
-							? { source_output_max_chars: dispatchPolicy.sourceOutputMaxChars }
-							: undefined)
+					dispatchPolicy?.sourceOutputMaxChars !== undefined
+						? { source_output_max_chars: dispatchPolicy.sourceOutputMaxChars }
+						: liveSub
 				);
 				const slicedOutput = sliceHeadByChars(result.stdout, outputMaxChars);
 
@@ -1825,9 +1909,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 					return false;
 				}
 				if (chainRootId) {
-					const approvedMaxChain =
-						event.payload?.escalationApproved === true &&
-						event.payload?.approvedGuardKind === 'max_chain_runs';
+					const approvedMaxChain = resolveActiveApprovedGuard(event) === 'max_chain_runs';
 					const maxChainRuns = settings?.max_chain_runs ?? DEFAULT_MAX_CHAIN_RUNS;
 					const chainDecision = approvedMaxChain
 						? { allowed: true }
@@ -2043,7 +2125,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 				}
 			}
 			deps.runtimeGuards?.recordSubscriptionRunStart(
-				subscriptionGuardKey(sessionId, subscriptionName)
+				subscriptionGuardKey(dispatchPolicy?.sourceSessionId ?? sessionId, subscriptionName)
 			);
 			claimLaneSlot(sessionId, lane);
 			const execution = doExecuteCueRun(

@@ -495,6 +495,7 @@ export class CueEngine {
 								turnSettings: hit.turnSettings,
 								projectRoot: effectiveProjectRoot,
 								guardKind: hit.guardKind,
+								...(hit.dispatchPolicy ? { dispatchPolicy: hit.dispatchPolicy } : {}),
 							},
 							violation,
 							guardKind: hit.guardKind,
@@ -534,6 +535,12 @@ export class CueEngine {
 			onStopCueRun: deps.onStopCueRun,
 			onLog: meteredOnLog,
 			runtimeGuards: this.runtimeGuards,
+			isGuardBypassValid: deps.escalationGate
+				? (info) =>
+						typeof deps.escalationGate?.isGuardBypassActive === 'function'
+							? deps.escalationGate.isGuardBypassActive(info)
+							: true
+				: undefined,
 			getGlobalMaxConcurrent: () => {
 				let strictest: number | undefined;
 				for (const state of this.registry.snapshot().values()) {
@@ -1265,6 +1272,9 @@ export class CueEngine {
 			if (this.webhookScoreReplayInFlight === run) {
 				this.webhookScoreReplayInFlight = null;
 			}
+			if (this.webhookScoreReplayQueued && this.enabled && !this.drainInProgress) {
+				this.schedulePendingWebhookScoreReplay();
+			}
 		});
 		this.webhookScoreReplayInFlight = run;
 	}
@@ -1471,6 +1481,7 @@ export class CueEngine {
 	 */
 	resumeApprovedEscalation(info: CueEscalationApprovedQueueInfo): void {
 		const subKey = `${info.sessionId}\u0000${info.subscriptionName}`;
+		const rateSubKey = `${info.sourceSessionId ?? info.sessionId}\u0000${info.subscriptionName}`;
 		const numericOverride =
 			typeof info.overrideValue === 'number' && Number.isFinite(info.overrideValue)
 				? info.overrideValue
@@ -1481,12 +1492,19 @@ export class CueEngine {
 		} else if (info.guardKind === 'circuit_breaker') {
 			this.runtimeGuards.resetCircuitBreaker(subKey);
 		} else if (info.guardKind === 'rate_limit') {
-			this.runtimeGuards.grantRateLimitBump(subKey, numericOverride ?? 10, info.durationMs);
+			this.runtimeGuards.grantRateLimitBump(
+				rateSubKey,
+				numericOverride ?? 10,
+				info.durationMs,
+				undefined,
+				info.expiresAt
+			);
 		} else if (info.guardKind === 'cost_cap') {
 			if (numericOverride !== undefined && numericOverride > 0) {
 				this.runtimeGuards.grantDailyBudgetBump({
 					extraCostUsd: numericOverride,
 					ttlMs: info.durationMs,
+					expiresAt: info.expiresAt,
 				});
 			}
 		}
@@ -2134,9 +2152,12 @@ export class CueEngine {
 			}
 		}
 
-		// Mirror the new settings into in-memory state so getSettings() returns
-		// the updated values immediately (without waiting for a YAML re-read).
-		for (const state of states.values()) {
+		// Mirror the new settings into in-memory state only for roots whose YAML
+		// actually saved, so failed roots remain consistent with disk.
+		const writtenRootSet = new Set(writtenRoots);
+		for (const [sessionId, state] of states) {
+			const root = state.configRoot ?? projectRootById.get(sessionId);
+			if (!root || !writtenRootSet.has(root)) continue;
 			state.config.settings = { ...state.config.settings, ...globalSettings };
 			if (clearCommandLane) delete state.config.settings.max_concurrent_commands;
 		}
@@ -2636,7 +2657,7 @@ export class CueEngine {
 				}
 			}
 			const firingTimestamps = history.firingEvents.map((row) => ({
-				subKey: `${row.sessionId}\u0000${row.subscriptionName}`,
+				subKey: `${row.sourceSessionId ?? row.sessionId}\u0000${row.subscriptionName}`,
 				timestamp: row.timestamp,
 			}));
 			this.runtimeGuards.hydrateFromHistory({ usageSamples, firingTimestamps }, now);

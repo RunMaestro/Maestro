@@ -368,28 +368,38 @@ describe('CommandConfigPanel quote-aware shell template safe fix', () => {
 	});
 
 	it('applies the quote-aware safe fix when clicking the inline floor notice button', () => {
-		const onUpdateNode = vi.fn();
-		render(
-			<CommandConfigPanel
-				node={makeCommandNode({
-					mode: 'shell',
-					shell: "echo 'file {{CUE_FILE_PATH}}'",
-					owningSessionId: 'sess-a',
-					owningSessionName: 'Alpha',
-				})}
-				theme={theme}
-				sessions={sessions}
-				onUpdateNode={onUpdateNode}
-			/>
-		);
+		const originalPlatformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
+		Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+		try {
+			const onUpdateNode = vi.fn();
+			render(
+				<CommandConfigPanel
+					node={makeCommandNode({
+						mode: 'shell',
+						shell: "echo 'file {{CUE_FILE_PATH}}'",
+						owningSessionId: 'sess-a',
+						owningSessionName: 'Alpha',
+					})}
+					theme={theme}
+					sessions={sessions}
+					onUpdateNode={onUpdateNode}
+				/>
+			);
 
-		fireEvent.click(screen.getByTestId('cue-policy-floor-safe-fix'));
-		expect(onUpdateNode).toHaveBeenCalledWith('cmd-1', {
-			shell: `echo 'file '"$CUE_FILE_PATH"''`,
-		});
+			fireEvent.click(screen.getByTestId('cue-policy-floor-safe-fix'));
+			expect(onUpdateNode).toHaveBeenCalledWith('cmd-1', {
+				shell: `echo 'file '"$CUE_FILE_PATH"''`,
+			});
+		} finally {
+			if (originalPlatformDescriptor) {
+				Object.defineProperty(process, 'platform', originalPlatformDescriptor);
+			}
+		}
 	});
 
 	it('cancels pending debounced shell edits when applying the safe fix so neither timer nor flush reverts it', () => {
+		const originalPlatformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
+		Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
 		vi.useFakeTimers();
 		const onUpdateNode = vi.fn();
 		try {
@@ -427,6 +437,9 @@ describe('CommandConfigPanel quote-aware shell template safe fix', () => {
 			expect(onUpdateNode).toHaveBeenCalledTimes(1);
 		} finally {
 			vi.useRealTimers();
+			if (originalPlatformDescriptor) {
+				Object.defineProperty(process, 'platform', originalPlatformDescriptor);
+			}
 		}
 	});
 

@@ -2442,6 +2442,20 @@ export function insertQueuedEventIfAbsent(
 	return { inserted: false, rowId: existing ? Number(existing.rowid) : 0 };
 }
 
+/**
+ * Update `event_json` on an existing `cue_event_queue` row via
+ * `cuePhysicalTable(database, 'cue_event_queue')`. Used by escalation recovery
+ * to strip an inactive guard-bypass marker while preserving the queued run.
+ */
+export function updateQueuedEventJson(
+	id: string,
+	eventJson: string,
+	database: Database.Database = getDb()
+): void {
+	const table = cuePhysicalTable(database, 'cue_event_queue');
+	database.prepare(`UPDATE "${table}" SET event_json = ? WHERE id = ?`).run(eventJson, id);
+}
+
 /** Remove a persisted queued event by id. Missing rows are a no-op (matches
  *  the in-memory queue's tolerance for races between persist and drain). */
 export function removeQueuedEvent(id: string): void {
@@ -3075,7 +3089,12 @@ export function listSusFactorBlocksFiltered(
 
 export interface CueRuntimeGuardHistory {
 	usageSamples: Array<{ timestamp: number; streamUsageJson: string }>;
-	firingEvents: Array<{ sessionId: string; subscriptionName: string; timestamp: number }>;
+	firingEvents: Array<{
+		sessionId: string;
+		sourceSessionId?: string;
+		subscriptionName: string;
+		timestamp: number;
+	}>;
 }
 
 /**
@@ -3115,20 +3134,28 @@ export function getCueRuntimeGuardHistory(now: number = Date.now()): CueRuntimeG
 		payload: string | null;
 	}>;
 
-	const firingEvents: Array<{ sessionId: string; subscriptionName: string; timestamp: number }> =
-		[];
+	const firingEvents: CueRuntimeGuardHistory['firingEvents'] = [];
 	for (const row of firingRows) {
 		if (row.status === 'blocked' || row.status === 'escalated') continue;
+		let sourceSessionId: string | undefined;
 		if (row.payload) {
 			try {
 				const parsed = JSON.parse(row.payload) as Record<string, unknown>;
 				if (parsed && parsed.droppedFromQueue === true) continue;
+				if (
+					parsed &&
+					typeof parsed.sourceSessionId === 'string' &&
+					parsed.sourceSessionId.length > 0
+				) {
+					sourceSessionId = parsed.sourceSessionId;
+				}
 			} catch {
 				// Non-JSON payload: keep as a real run firing.
 			}
 		}
 		firingEvents.push({
 			sessionId: row.session_id,
+			...(sourceSessionId ? { sourceSessionId } : {}),
 			subscriptionName: row.subscription_name,
 			timestamp: row.created_at,
 		});

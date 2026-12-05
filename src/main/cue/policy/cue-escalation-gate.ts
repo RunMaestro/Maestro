@@ -61,10 +61,13 @@ import {
 	insertQueuedEventIfAbsent,
 	listPendingEscalationRows,
 	safeRecordCueEvent,
+	updateQueuedEventJson,
 	upsertCuePolicyWaiverRow,
 	type CuePendingEscalationRecord,
 	type CueQueuedEventRecord,
 } from '../cue-db';
+import { DISPATCH_POLICY_KEY, type CueDispatchPolicyContext } from '../cue-queue-persistence';
+import { captureException } from '../../utils/sentry';
 import { CuePolicyError } from './cue-policy-receipt-ledger';
 import type { CuePolicyService } from './cue-policy-service';
 import type {
@@ -103,6 +106,8 @@ export interface CueEscalationDispatchContext {
 	queuedAt?: number;
 	projectRoot?: string;
 	guardKind?: CueEscalationGuardKind;
+	/** Dispatching subscription identity and policy fields carried through escalation & restore. */
+	dispatchPolicy?: CueDispatchPolicyContext;
 	/** Optional `cue_events.id` written when this escalation was parked. */
 	eventRowId?: string;
 }
@@ -145,6 +150,8 @@ export interface CueEscalationReconcileSummary {
 
 export interface CueEscalationApprovedQueueInfo {
 	sessionId: string;
+	/** Owning/dispatching session ID when different from `sessionId` (cross-project fan-out). */
+	sourceSessionId?: string;
 	queueRowId: string;
 	escalationId: string;
 	policyId: string;
@@ -153,6 +160,8 @@ export interface CueEscalationApprovedQueueInfo {
 	chainRootId?: string;
 	overrideValue?: unknown;
 	durationMs?: number;
+	/** Absolute waiver expiry epoch ms when the underlying waiver is time-bounded. */
+	expiresAt?: number;
 	policyReceiptId: string;
 	/**
 	 * True when invoked from startup crash recovery (`reconcileInFlight`) so the
@@ -260,10 +269,12 @@ function buildEscalationQueueRecord(
 	dispatchCtx: CueEscalationDispatchContext,
 	waiver: CueWaiverRecord,
 	now: number,
-	overrideValue?: unknown
+	overrideValue?: unknown,
+	options: { allowGuardBypass?: boolean } = {}
 ): CueQueuedEventRecord {
 	const parsedEvent = JSON.parse(row.eventJson) as CueEvent;
-	const resumedEvent: CueEvent = {
+	const allowGuardBypass = options.allowGuardBypass !== false;
+	const resumedEvent: CueEvent & { [DISPATCH_POLICY_KEY]?: CueDispatchPolicyContext } = {
 		...parsedEvent,
 		payload: {
 			...(parsedEvent.payload ?? {}),
@@ -272,9 +283,13 @@ function buildEscalationQueueRecord(
 			policyReceiptId: waiver.receiptId,
 			waiverId: waiver.waiverId,
 			policyId: row.policyId,
-			...(dispatchCtx.guardKind ? { approvedGuardKind: dispatchCtx.guardKind } : {}),
+			...(waiver.expiresAt !== null ? { approvedWaiverExpiresAt: waiver.expiresAt } : {}),
+			...(allowGuardBypass && dispatchCtx.guardKind
+				? { approvedGuardKind: dispatchCtx.guardKind }
+				: {}),
 			...(overrideValue !== undefined ? { policyOverrideValue: overrideValue } : {}),
 		},
+		...(dispatchCtx.dispatchPolicy ? { [DISPATCH_POLICY_KEY]: dispatchCtx.dispatchPolicy } : {}),
 	};
 
 	return {
@@ -392,6 +407,7 @@ export class CueEscalationGate implements CueEscalationGateAdapter {
 	private readonly onApprovedQueued?: (info: CueEscalationApprovedQueueInfo) => void;
 	private readonly onApplyRuntimeOverride?: (info: CueEscalationApprovedQueueInfo) => void;
 	private readonly appliedRecoveredEscalationIds = new Set<string>();
+	private readonly inactiveGuardBypassEscalationIds = new Set<string>();
 	private readonly verifyHashes?: (
 		row: CuePendingEscalationRecord
 	) => Promise<{ ok: boolean; reason?: string }> | { ok: boolean; reason?: string };
@@ -931,6 +947,9 @@ export class CueEscalationGate implements CueEscalationGateAdapter {
 			try {
 				this.onApprovedQueued?.({
 					sessionId: row.sessionId,
+					...(dispatchCtx.dispatchPolicy?.sourceSessionId
+						? { sourceSessionId: dispatchCtx.dispatchPolicy.sourceSessionId }
+						: {}),
 					queueRowId: queueRecord.id,
 					escalationId: row.escalationId,
 					policyId: row.policyId,
@@ -939,6 +958,7 @@ export class CueEscalationGate implements CueEscalationGateAdapter {
 					chainRootId: dispatchCtx.chainRootId,
 					overrideValue: input.overrideValue,
 					durationMs: input.durationMs,
+					...(storedWaiver.expiresAt !== null ? { expiresAt: storedWaiver.expiresAt } : {}),
 					policyReceiptId: storedWaiver.receiptId,
 				});
 			} catch {
@@ -1111,15 +1131,58 @@ export class CueEscalationGate implements CueEscalationGateAdapter {
 		}
 	}
 
-	private getActiveRecoveredWaiverDurationMs(
+	/**
+	 * Verify at admission time whether an escalation-approved queued run's guard
+	 * bypass is still backed by an active (unrevoked, unexpired) waiver.
+	 * Preserves the queued run itself: returning `false` routes the run through
+	 * normal runtime-guard admission rather than bypassing guards or deleting it.
+	 */
+	isGuardBypassActive(info: {
+		escalationId?: string;
+		waiverId?: string;
+		approvedWaiverExpiresAt?: number;
+	}): boolean {
+		if (info.escalationId && this.inactiveGuardBypassEscalationIds.has(info.escalationId)) {
+			return false;
+		}
+		const now = this.now();
+		if (typeof info.approvedWaiverExpiresAt === 'number' && info.approvedWaiverExpiresAt <= now) {
+			return false;
+		}
+		if (info.waiverId) {
+			const db = this.getDb();
+			if (db) {
+				try {
+					const row = db
+						.prepare(`SELECT revoked_at, expires_at FROM cue_policy_waivers WHERE waiver_id = ?`)
+						.get(info.waiverId) as
+						| { revoked_at: number | null; expires_at: number | null }
+						| undefined;
+					if (row) {
+						if (row.revoked_at !== null) return false;
+						if (row.expires_at !== null && row.expires_at <= now) return false;
+					}
+				} catch {
+					/* mirror table may be absent in minimal unit tests */
+				}
+			}
+		}
+		return true;
+	}
+
+	private getActiveRecoveredWaiverLifetime(
 		waiver: CueWaiverRecord | null,
 		now: number
-	): { active: true; durationMs?: number } | { active: false } {
+	): { active: true; durationMs?: number; expiresAt?: number } | { active: false } {
 		if (!waiver) return { active: false };
 		if (waiver.revokedAt !== null) return { active: false };
 		if (waiver.expiresAt !== null) {
 			if (waiver.expiresAt <= now) return { active: false };
-			return { active: true, durationMs: Math.max(1, waiver.expiresAt - now) };
+			return {
+				active: true,
+				durationMs: Math.max(1, waiver.expiresAt - now),
+				expiresAt: waiver.expiresAt,
+			};
 		}
 		return { active: true };
 	}
@@ -1246,19 +1309,23 @@ export class CueEscalationGate implements CueEscalationGateAdapter {
 					}
 
 					const dispatchCtx = parseDispatchContext(row.dispatchContextJson);
+					// Check waiver expiry AFTER all awaits so a waiver that expired during
+					// ledger lookup or audit repair never receives a runtime grant or bypass.
+					const applyNow = this.now();
+					const waiverStatus = this.getActiveRecoveredWaiverLifetime(ledgerWaiver, applyNow);
 					const queueRecord = buildEscalationQueueRecord(
 						row,
 						dispatchCtx,
 						ledgerWaiver,
-						now,
-						ledgerWaiver.overrideValue
+						applyNow,
+						ledgerWaiver.overrideValue,
+						{ allowGuardBypass: waiverStatus.active }
 					);
-					this.commitPhase3Transaction(db, row, ledgerWaiver, queueRecord, now);
+					this.commitPhase3Transaction(db, row, ledgerWaiver, queueRecord, applyNow);
 					completed++;
 
 					// Re-apply the stored runtime override effect only while the saved waiver
-					// remains active (not revoked and not expired), using its remaining lifetime.
-					const waiverStatus = this.getActiveRecoveredWaiverDurationMs(ledgerWaiver, now);
+					// remains active (not revoked and not expired), using its absolute expiry.
 					if (waiverStatus.active) {
 						const parsedQueuedEvent = JSON.parse(queueRecord.eventJson) as CueEvent;
 						const storedOverride =
@@ -1267,6 +1334,9 @@ export class CueEscalationGate implements CueEscalationGateAdapter {
 								: undefined;
 						this.applyRecoveredOverride({
 							sessionId: row.sessionId,
+							...(dispatchCtx.dispatchPolicy?.sourceSessionId
+								? { sourceSessionId: dispatchCtx.dispatchPolicy.sourceSessionId }
+								: {}),
 							queueRowId: queueRecord.id,
 							escalationId: row.escalationId,
 							policyId: row.policyId,
@@ -1277,9 +1347,13 @@ export class CueEscalationGate implements CueEscalationGateAdapter {
 							...(waiverStatus.durationMs !== undefined
 								? { durationMs: waiverStatus.durationMs }
 								: {}),
+							...(waiverStatus.expiresAt !== undefined
+								? { expiresAt: waiverStatus.expiresAt }
+								: {}),
 							policyReceiptId: ledgerWaiver.receiptId,
 						});
 					} else {
+						this.inactiveGuardBypassEscalationIds.add(row.escalationId);
 						this.appliedRecoveredEscalationIds.add(row.escalationId);
 					}
 
@@ -1361,16 +1435,56 @@ export class CueEscalationGate implements CueEscalationGateAdapter {
 						typeof payload.waiverId === 'string' && payload.waiverId.length > 0
 							? payload.waiverId
 							: undefined;
-					const ledgerWaiver = await this.resolveRecoveredQueueWaiver(
-						service,
-						db,
-						escalationId,
-						policyId,
-						waiverId,
-						policyReceiptId
-					);
-					const waiverStatus = this.getActiveRecoveredWaiverDurationMs(ledgerWaiver, now);
-					if (!waiverStatus.active || !ledgerWaiver) continue;
+					let ledgerWaiver: CueWaiverRecord | null;
+					try {
+						ledgerWaiver = await this.resolveRecoveredQueueWaiver(
+							service,
+							db,
+							escalationId,
+							policyId,
+							waiverId,
+							policyReceiptId
+						);
+					} catch (err) {
+						void captureException(err, {
+							operation: 'cue.escalation.reconcileQueueWaiver',
+							extra: { escalationId, queueRowId: qRow.id, policyId },
+						});
+						continue;
+					}
+					const applyNow = this.now();
+					const waiverStatus = this.getActiveRecoveredWaiverLifetime(ledgerWaiver, applyNow);
+					if (!waiverStatus.active || !ledgerWaiver) {
+						this.inactiveGuardBypassEscalationIds.add(escalationId);
+						this.appliedRecoveredEscalationIds.add(escalationId);
+						// Preserve the committed approval and queued run, but strip any stale
+						// guard-bypass marker so admission enforces normal runtime guards.
+						if (parsedEvent && payload.approvedGuardKind !== undefined) {
+							const { approvedGuardKind: _stripped, ...restPayload } = payload;
+							const sanitizedEvent = {
+								...parsedEvent,
+								payload: restPayload,
+							};
+							try {
+								updateQueuedEventJson(qRow.id, JSON.stringify(sanitizedEvent), db);
+							} catch (err) {
+								void captureException(err, {
+									operation: 'cue.escalation.stripInactiveGuardBypass',
+									extra: { escalationId, queueRowId: qRow.id },
+								});
+							}
+						}
+						continue;
+					}
+					const rawDispatchPolicy = (parsedEvent as unknown as Record<string, unknown> | null)?.[
+						DISPATCH_POLICY_KEY
+					];
+					const sourceSessionId =
+						rawDispatchPolicy &&
+						typeof rawDispatchPolicy === 'object' &&
+						typeof (rawDispatchPolicy as CueDispatchPolicyContext).sourceSessionId === 'string'
+							? (rawDispatchPolicy as CueDispatchPolicyContext).sourceSessionId
+							: undefined;
 					const guardKind =
 						typeof payload.approvedGuardKind === 'string'
 							? (payload.approvedGuardKind as CueEscalationGuardKind)
@@ -1378,6 +1492,7 @@ export class CueEscalationGate implements CueEscalationGateAdapter {
 					const overrideValue = payload.policyOverrideValue;
 					this.applyRecoveredOverride({
 						sessionId: qRow.session_id,
+						...(sourceSessionId ? { sourceSessionId } : {}),
 						queueRowId: qRow.id,
 						escalationId,
 						policyId,
@@ -1388,6 +1503,7 @@ export class CueEscalationGate implements CueEscalationGateAdapter {
 						...(waiverStatus.durationMs !== undefined
 							? { durationMs: waiverStatus.durationMs }
 							: {}),
+						...(waiverStatus.expiresAt !== undefined ? { expiresAt: waiverStatus.expiresAt } : {}),
 						policyReceiptId: policyReceiptId || ledgerWaiver.receiptId,
 					});
 				}

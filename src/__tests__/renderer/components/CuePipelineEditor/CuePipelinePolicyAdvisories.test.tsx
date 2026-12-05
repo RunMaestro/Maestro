@@ -116,34 +116,42 @@ describe('CuePipelineEditor policy advisories', () => {
 	});
 
 	it('CommandConfigPanel surfaces Tier 0 CuePolicyFloorNotice on {{CUE_FILE_PATH}} with 1-click safeFix', () => {
-		const onUpdateNode = vi.fn();
-		const cmdNode: PipelineNode = {
-			id: 'cmd-1',
-			type: 'command',
-			position: { x: 0, y: 0 },
-			data: {
-				name: 'lint-pr',
-				mode: 'shell',
-				shell: 'npm run lint -- {{CUE_FILE_PATH}}',
-				owningSessionId: 's1',
-				owningSessionName: 'Repo Agent',
-			},
-		};
+		const originalPlatformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
+		Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+		try {
+			const onUpdateNode = vi.fn();
+			const cmdNode: PipelineNode = {
+				id: 'cmd-1',
+				type: 'command',
+				position: { x: 0, y: 0 },
+				data: {
+					name: 'lint-pr',
+					mode: 'shell',
+					shell: 'npm run lint -- {{CUE_FILE_PATH}}',
+					owningSessionId: 's1',
+					owningSessionName: 'Repo Agent',
+				},
+			};
 
-		render(
-			<CommandConfigPanel
-				node={cmdNode}
-				theme={mockTheme}
-				sessions={[{ id: 's1', name: 'Repo Agent', toolType: 'claude-code' }]}
-				onUpdateNode={onUpdateNode}
-			/>
-		);
+			render(
+				<CommandConfigPanel
+					node={cmdNode}
+					theme={mockTheme}
+					sessions={[{ id: 's1', name: 'Repo Agent', toolType: 'claude-code' }]}
+					onUpdateNode={onUpdateNode}
+				/>
+			);
 
-		expect(screen.getByTestId('command-shell-floor-notice')).toHaveTextContent('HARD FLOOR');
-		fireEvent.click(screen.getByTestId('cue-policy-floor-safe-fix'));
-		expect(onUpdateNode).toHaveBeenCalledWith('cmd-1', {
-			shell: 'npm run lint -- "$CUE_FILE_PATH"',
-		});
+			expect(screen.getByTestId('command-shell-floor-notice')).toHaveTextContent('HARD FLOOR');
+			fireEvent.click(screen.getByTestId('cue-policy-floor-safe-fix'));
+			expect(onUpdateNode).toHaveBeenCalledWith('cmd-1', {
+				shell: 'npm run lint -- "$CUE_FILE_PATH"',
+			});
+		} finally {
+			if (originalPlatformDescriptor) {
+				Object.defineProperty(process, 'platform', originalPlatformDescriptor);
+			}
+		}
 	});
 
 	it('TriggerConfig warns on Infinite max_notifications and lets user reset to safe cap', async () => {

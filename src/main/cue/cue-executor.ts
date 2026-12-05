@@ -119,6 +119,12 @@ export interface CueExecutionConfig {
 	susfactorEnabled?: boolean;
 	/** Max scored/injected characters for SusFactor truncation alignment. */
 	susfactorMaxChars?: number;
+	/** Owning/dispatching agent session ID for policy waiver evaluation (defaults to session.id). */
+	policySessionId?: string;
+	/** Owning/dispatching agent project root for policy hash & cue.yaml lookup (defaults to projectRoot). */
+	policyProjectRoot?: string;
+	/** Owning/dispatching agent Auto Run folder for policy hash lookup (defaults to session.autoRunFolderPath). */
+	policyAutoRunFolderPath?: string;
 }
 
 /**

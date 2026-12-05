@@ -396,6 +396,11 @@ function claimScope(path: string, reg: CueWebhookRegistration): string {
 	return `${path}#${reg.id}`;
 }
 
+/** Shared in-flight identity for both live HTTP deliveries and background/replay scoring. */
+function deliveryFlightKey(path: string, reg: CueWebhookRegistration, deliveryId: string): string {
+	return `${claimScope(path, reg)}\u0000${deliveryId}`;
+}
+
 /**
  * Deliveries being handled right now, by dedupe key. A copy of one that
  * arrives meanwhile waits for it instead of firing a second time; the record
@@ -411,6 +416,14 @@ const inFlightDeliveries = new Map<string, Promise<void>>();
  * during `CueEngine.drain()` and trigger source `settle()`.
  */
 const inFlightAsyncScores = new Set<Promise<void>>();
+
+/**
+ * Active background/replay scoring keys (same identity as {@link inFlightDeliveries})
+ * held until the background scorer settles and cleans up its durable pending row,
+ * preventing `replayPendingWebhookScores` from spawning a duplicate scorer while the
+ * original scorer is still running.
+ */
+const inFlightBackgroundScoreKeys = new Set<string>();
 
 function resolveRegistrationOwner(reg: CueWebhookRegistration): {
 	sessionId: string;
@@ -439,6 +452,8 @@ function trackBackgroundScore(
 	options: { hasPendingRow?: boolean } = {}
 ): void {
 	const hasPendingRow = options.hasPendingRow !== false;
+	const flightKey = deliveryFlightKey(path, reg, deliveryId);
+	inFlightBackgroundScoreKeys.add(flightKey);
 	const bg = Promise.resolve(pending)
 		.then(
 			() => {
@@ -470,6 +485,7 @@ function trackBackgroundScore(
 		)
 		.finally(() => {
 			inFlightAsyncScores.delete(bg);
+			inFlightBackgroundScoreKeys.delete(flightKey);
 		});
 	inFlightAsyncScores.add(bg);
 }
@@ -508,7 +524,7 @@ async function deliverTo(
 	dedupe: boolean
 ): Promise<DeliveryResult> {
 	const scope = claimScope(path, reg);
-	const key = `${scope}\u0000${delivery.deliveryId}`;
+	const key = deliveryFlightKey(path, reg, delivery.deliveryId);
 	if (dedupe) {
 		for (;;) {
 			const pending = inFlightDeliveries.get(key);
@@ -1041,6 +1057,10 @@ export async function replayPendingWebhookScores(): Promise<number> {
 			return owner.sessionId === row.sessionId && owner.subscriptionName === row.subscriptionName;
 		});
 		if (!match) continue;
+		const flightKey = deliveryFlightKey(row.path, match, row.deliveryId);
+		if (inFlightDeliveries.has(flightKey) || inFlightBackgroundScoreKeys.has(flightKey)) {
+			continue;
+		}
 
 		let delivery: CueWebhookDelivery;
 		try {
@@ -1082,6 +1102,7 @@ export function resetCueWebhookServerForTests(): void {
 	holds = 0;
 	inFlightDeliveries.clear();
 	inFlightAsyncScores.clear();
+	inFlightBackgroundScoreKeys.clear();
 	bindFailed = false;
 	boundPort = null;
 	if (server) {

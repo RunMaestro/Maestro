@@ -90,6 +90,13 @@ export const CUE_PERMISSION_MODES: readonly CuePermissionMode[] = [
 	'full',
 ] as const;
 
+const UNTRUSTED_EXTERNAL_TRIGGER_PREFIXES = ['github.', 'webhook.', 'plugin.'] as const;
+
+/** True when `eventType` originates from an untrusted external trigger source. */
+export function isUntrustedExternalTrigger(eventType: string): boolean {
+	return UNTRUSTED_EXTERNAL_TRIGGER_PREFIXES.some((prefix) => eventType.startsWith(prefix));
+}
+
 /** Behavior when 0DIN SusFactor scanning is unreachable or unconfigured. */
 export type CueSusFactorFailMode = 'open' | 'closed' | 'escalate';
 

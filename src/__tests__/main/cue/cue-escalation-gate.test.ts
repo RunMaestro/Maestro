@@ -822,6 +822,12 @@ describe('CP5 CueEscalationGate & Durable Async Webhook Scoring (PR-3A)', () => 
 		expect(dup.response().json).toEqual({ accepted: 0, duplicate: true });
 
 		// settleWebhookAsyncScores waits for background scoring and deletes pending row on completion
+		// Calling replayPendingWebhookScores while the original scorer is still in flight MUST NOT
+		// invoke onDelivery a second time (pending row stays durable until original scorer settles).
+		const replayedWhileInFlight = await replayPendingWebhookScores();
+		expect(replayedWhileInFlight).toBe(0);
+		expect(listWebhookPendingScores()).toHaveLength(1);
+
 		let settled = false;
 		const settlePromise = settleWebhookAsyncScores().then(() => {
 			settled = true;
@@ -1274,5 +1280,163 @@ subscriptions:
 		});
 		await restartedAt12m.reconcileInFlight();
 		expect(recoveredAt12m).toHaveLength(0);
+	});
+
+	it('checks waiver expiry after async ledger awaits, isolates per-row lookup failures, and strips inactive guard bypasses while preserving queued runs', async () => {
+		const liveGate = new CueEscalationGate({
+			policyService,
+			now: () => clockMs,
+		});
+
+		// Row A: will fail ledger lookup during recovery (must not abort row B)
+		const parkedA = await liveGate.parkEscalation(
+			buildSampleParkInput({
+				policyId: 'cue.risk.cost-or-rate-cap-bypass',
+				tier: 2,
+				guardKind: 'rate_limit',
+				subscriptionName: 'sub-a',
+				dispatchContext: { prompt: 'Run A', guardKind: 'rate_limit' },
+			})
+		);
+		const approvedA = await liveGate.approveEscalation({
+			escalationId: parkedA.escalation.escalationId,
+			correlationToken: parkedA.escalation.correlationToken,
+			scope: 'duration',
+			durationMs: 10 * 60_000,
+			actorSurface: 'desktop-ui',
+			overrideValue: 5,
+		});
+
+		// Row B: active waiver that should still recover even when Row A's lookup throws
+		const parkedB = await liveGate.parkEscalation(
+			buildSampleParkInput({
+				policyId: 'cue.risk.cost-or-rate-cap-bypass',
+				tier: 2,
+				guardKind: 'rate_limit',
+				subscriptionName: 'sub-b',
+				dispatchContext: { prompt: 'Run B', guardKind: 'rate_limit' },
+			})
+		);
+		await liveGate.approveEscalation({
+			escalationId: parkedB.escalation.escalationId,
+			correlationToken: parkedB.escalation.correlationToken,
+			scope: 'duration',
+			durationMs: 10 * 60_000,
+			actorSurface: 'desktop-ui',
+			overrideValue: 7,
+		});
+
+		// Row C: waiver revoked before restart -> queue row preserved, approvedGuardKind stripped, isGuardBypassActive === false
+		const parkedC = await liveGate.parkEscalation(
+			buildSampleParkInput({
+				policyId: 'cue.risk.cost-or-rate-cap-bypass',
+				tier: 2,
+				guardKind: 'rate_limit',
+				subscriptionName: 'sub-c',
+				dispatchContext: { prompt: 'Run C', guardKind: 'rate_limit' },
+			})
+		);
+		const approvedC = await liveGate.approveEscalation({
+			escalationId: parkedC.escalation.escalationId,
+			correlationToken: parkedC.escalation.correlationToken,
+			scope: 'duration',
+			durationMs: 10 * 60_000,
+			actorSurface: 'desktop-ui',
+			overrideValue: 9,
+		});
+		await policyService.revokeWaiver(approvedC.waiverId!, {
+			actorSurface: 'desktop-ui',
+			reason: 'Revoked before restart',
+		});
+
+		// Row D: expires *during* ledger lookup await (10ms left at start, clock advances 50ms during await)
+		const parkedD = await liveGate.parkEscalation(
+			buildSampleParkInput({
+				policyId: 'cue.risk.cost-or-rate-cap-bypass',
+				tier: 2,
+				guardKind: 'rate_limit',
+				subscriptionName: 'sub-d',
+				dispatchContext: { prompt: 'Run D', guardKind: 'rate_limit' },
+			})
+		);
+		const approvedD = await liveGate.approveEscalation({
+			escalationId: parkedD.escalation.escalationId,
+			correlationToken: parkedD.escalation.correlationToken,
+			scope: 'duration',
+			durationMs: 10,
+			actorSurface: 'desktop-ui',
+			overrideValue: 3,
+		});
+
+		let recoveryClock = clockMs;
+		const origGetLedgerWaiver = policyService.getLedgerWaiver.bind(policyService);
+		const getWaiverSpy = vi
+			.spyOn(policyService, 'getLedgerWaiver')
+			.mockImplementation(async (waiverId: string) => {
+				if (waiverId === approvedA.waiverId) {
+					throw new Error('simulated transient ledger read error');
+				}
+				const record = await origGetLedgerWaiver(waiverId);
+				if (waiverId === approvedD.waiverId) {
+					// Advance clock past Row D's 10ms expiry while the await was in flight
+					recoveryClock += 50;
+				}
+				return record;
+			});
+
+		const recovered: Array<Record<string, unknown>> = [];
+		const recoveredGate = new CueEscalationGate({
+			policyService,
+			now: () => recoveryClock,
+			onApplyRuntimeOverride: (info) => recovered.push(info as unknown as Record<string, unknown>),
+		});
+
+		try {
+			await recoveredGate.reconcileInFlight();
+		} finally {
+			getWaiverSpy.mockRestore();
+		}
+
+		// Row B recovered despite Row A throwing; Row C (revoked) and Row D (expired mid-await) did NOT grant overrides
+		expect(recovered).toHaveLength(1);
+		expect(recovered[0]).toMatchObject({
+			escalationId: parkedB.escalation.escalationId,
+			overrideValue: 7,
+			expiresAt: clockMs + 10 * 60_000,
+		});
+
+		// Row C's queue entry and committed approval metadata are preserved, while its stale guard bypass is stripped
+		const db = getCueDbHandle()!;
+		const rowC = db
+			.prepare(`SELECT event_json FROM cue_event_queue WHERE id = ?`)
+			.get(`esc-q-${parkedC.escalation.escalationId}`) as { event_json: string } | undefined;
+		expect(rowC).toBeDefined();
+		const eventC = JSON.parse(rowC!.event_json) as { payload: Record<string, unknown> };
+		expect(eventC.payload.escalationApproved).toBe(true);
+		expect(eventC.payload.approvedEscalationId).toBe(parkedC.escalation.escalationId);
+		expect(eventC.payload.approvedGuardKind).toBeUndefined();
+		expect(
+			recoveredGate.isGuardBypassActive({
+				escalationId: parkedC.escalation.escalationId,
+				waiverId: approvedC.waiverId,
+			})
+		).toBe(false);
+
+		// Row D's expired bypass is also stripped and inactive
+		const rowD = db
+			.prepare(`SELECT event_json FROM cue_event_queue WHERE id = ?`)
+			.get(`esc-q-${parkedD.escalation.escalationId}`) as { event_json: string } | undefined;
+		expect(rowD).toBeDefined();
+		const eventD = JSON.parse(rowD!.event_json) as { payload: Record<string, unknown> };
+		expect(eventD.payload.escalationApproved).toBe(true);
+		expect(eventD.payload.approvedGuardKind).toBeUndefined();
+
+		// Row A stayed eligible for recovery: a second reconcile now succeeds for Row A
+		await recoveredGate.reconcileInFlight();
+		expect(recovered).toHaveLength(2);
+		expect(recovered[1]).toMatchObject({
+			escalationId: parkedA.escalation.escalationId,
+			overrideValue: 5,
+		});
 	});
 });

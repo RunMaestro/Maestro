@@ -468,7 +468,8 @@ describe('cue-file-watcher', () => {
 				const realProj = path.join(tmpDir, 'real-proj');
 				const linkProj = path.join(tmpDir, 'link-proj');
 				fs.mkdirSync(realProj, { recursive: true });
-				fs.symlinkSync(realProj, linkProj, 'dir');
+				const dirLinkType = process.platform === 'win32' ? 'junction' : 'dir';
+				fs.symlinkSync(realProj, linkProj, dirLinkType);
 
 				const onEvent = vi.fn();
 				const onLog = vi.fn();
@@ -513,7 +514,8 @@ describe('cue-file-watcher', () => {
 				const outsideDir = path.join(tmpDir, 'outside');
 				fs.mkdirSync(realProj, { recursive: true });
 				fs.mkdirSync(outsideDir, { recursive: true });
-				fs.symlinkSync(outsideDir, path.join(realProj, 'escape'), 'dir');
+				const dirLinkType = process.platform === 'win32' ? 'junction' : 'dir';
+				fs.symlinkSync(outsideDir, path.join(realProj, 'escape'), dirLinkType);
 
 				const onEvent = vi.fn();
 				const onLog = vi.fn();
@@ -541,6 +543,49 @@ describe('cue-file-watcher', () => {
 					cleanup();
 				}
 			} finally {
+				fs.rmSync(tmpDir, { recursive: true, force: true });
+			}
+		});
+
+		it('fails closed when ancestor resolution encounters EACCES instead of ENOENT', () => {
+			const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cue-fw-eacces-'));
+			const realProj = path.join(tmpDir, 'real-proj');
+			fs.mkdirSync(realProj, { recursive: true });
+			const realRoot = fs.realpathSync.native(realProj);
+			const nativeSpy = vi.spyOn(fs.realpathSync, 'native').mockImplementation((p) => {
+				const str = String(p);
+				if (str.includes('secret-dir')) {
+					const err = new Error('permission denied') as NodeJS.ErrnoException;
+					err.code = 'EACCES';
+					throw err;
+				}
+				return realRoot;
+			});
+
+			const onEvent = vi.fn();
+			const onLog = vi.fn();
+			const cleanup = createCueFileWatcher({
+				watchGlob: '**/*.md',
+				projectRoot: realProj,
+				debounceMs: 50,
+				onEvent,
+				onLog,
+				triggerName: 'eacces-unlink',
+			});
+
+			try {
+				const unlinkHandler = mockOn.mock.calls.find((c) => c[0] === 'unlink')![1];
+				unlinkHandler('secret-dir/note.md');
+				vi.advanceTimersByTime(50);
+
+				expect(onEvent).not.toHaveBeenCalled();
+				expect(onLog).toHaveBeenCalledWith(
+					'warn',
+					expect.stringContaining('Dropped file event outside projectRoot')
+				);
+			} finally {
+				cleanup();
+				nativeSpy.mockRestore();
 				fs.rmSync(tmpDir, { recursive: true, force: true });
 			}
 		});

@@ -1441,11 +1441,26 @@ async function buildPlan(options: CueBundleImportOptions): Promise<InternalPlan>
 				continue;
 			}
 			// The manifest is the bundle's own word, so the mark counts only on a skill's files.
+			// Also require executable consent when overwriting an existing file on disk that
+			// already carries executable permissions, even if the manifest leaves executable false.
 			const executable = entry.executable === true && isSkillScriptPath(ws[2]);
 			const target = containedTarget(wsRoot, ws[2], source);
-			if (executable) {
+			let targetIsExistingExecutable = false;
+			if (!isWindows()) {
+				try {
+					const existingStat = fs.lstatSync(target);
+					if (existingStat.isFile() && (existingStat.mode & 0o111) !== 0) {
+						const existingBytes = fileBefore(target);
+						targetIsExistingExecutable = existingBytes !== null && !existingBytes.equals(bytes);
+					}
+				} catch {
+					// Target does not exist or cannot be stated yet; handled by planFile.
+				}
+			}
+			if (executable || targetIsExistingExecutable) {
 				executables.push({ workspace: ws[1], source, target });
-			} else if (entry.executable === true) {
+			}
+			if (!executable && entry.executable === true) {
 				warnings.push(
 					`${source} is marked executable in the bundle. Only skill scripts keep that mark, so it was not set.`
 				);

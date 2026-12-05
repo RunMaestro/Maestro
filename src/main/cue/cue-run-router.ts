@@ -159,6 +159,8 @@ export async function executeCueRunAction(
 		webhookBodyMaxChars,
 		susfactorEnabled,
 		susfactorMaxChars,
+		sourceSessionId,
+		sourceProjectRoot,
 		signal,
 	}: OnCueRunParams
 ): Promise<CueRunResult> {
@@ -442,6 +444,17 @@ export async function executeCueRunAction(
 		else deps.onLog('cue', line);
 	}
 
+	const policySession =
+		sourceSessionId && sourceSessionId !== storedSession.id
+			? deps.findSession(sourceSessionId)
+			: undefined;
+	const policySessionId = sourceSessionId ?? storedSession.id;
+	const policyProjectRoot = sourceProjectRoot ?? policySession?.projectRoot ?? projectRoot;
+	const policyAutoRunFolderPath =
+		policySessionId === storedSession.id
+			? storedSession.autoRunFolderPath
+			: policySession?.autoRunFolderPath;
+
 	const result = await deps.executeCuePrompt({
 		runId,
 		session: sessionInfo,
@@ -481,6 +494,11 @@ export async function executeCueRunAction(
 		permissionMode,
 		susfactorEnabled,
 		susfactorMaxChars,
+		...(sourceSessionId ? { policySessionId } : {}),
+		...(sourceProjectRoot || policySession?.projectRoot ? { policyProjectRoot } : {}),
+		...(policyAutoRunFolderPath !== undefined && policySessionId !== storedSession.id
+			? { policyAutoRunFolderPath }
+			: {}),
 		signal,
 	});
 

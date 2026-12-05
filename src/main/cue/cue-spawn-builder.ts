@@ -65,18 +65,17 @@ import { applySystemPromptDelivery } from '../utils/system-prompt-delivery';
 import { resolveSshLaunchTarget } from '../../shared/maestro-lib/launch/ssh-remote-resolver';
 import { newRemotePromptFileDestination } from '../../shared/maestro-lib/launch/ssh-command-builder';
 import type { TurnProcessSpec } from '../../shared/maestro-lib/run/start-turn';
-import type { CuePermissionMode } from '../../shared/cue/policy-contracts';
+import {
+	isUntrustedExternalTrigger,
+	type CuePermissionMode,
+} from '../../shared/cue/policy-contracts';
 import {
 	getActiveCueEscalationGate,
 	getDesktopCuePolicyService,
 } from './policy/cue-policy-runtime';
 import { buildRuntimeEscalationViolation } from './policy/cue-escalation-gate';
 
-const UNTRUSTED_EXTERNAL_TRIGGER_PREFIXES = ['github.', 'webhook.', 'plugin.'] as const;
-
-export function isUntrustedExternalTrigger(eventType: string): boolean {
-	return UNTRUSTED_EXTERNAL_TRIGGER_PREFIXES.some((prefix) => eventType.startsWith(prefix));
-}
+export { isUntrustedExternalTrigger };
 
 export function normalizeCuePermissionMode(raw: unknown): CuePermissionMode | undefined {
 	if (typeof raw !== 'string') return undefined;
@@ -100,16 +99,22 @@ function resolveSavedSubscriptionPolicyIdentity(
 	subscriptionHash: string;
 	configHash?: string;
 } {
+	const policyProjectRoot = config.policyProjectRoot ?? config.projectRoot;
+	const policyAutoRunFolderPath =
+		config.policyAutoRunFolderPath ??
+		(config.policySessionId && config.policySessionId !== config.session.id
+			? undefined
+			: config.session.autoRunFolderPath);
 	const hashOpts = {
-		projectRoot: config.projectRoot,
-		autoRunFolderPath: config.session.autoRunFolderPath,
+		projectRoot: policyProjectRoot,
+		autoRunFolderPath: policyAutoRunFolderPath,
 	};
 	const rawName = config.subscription.name;
 	const baseName = rawName.endsWith(':output') ? rawName.slice(0, -':output'.length) : rawName;
 
-	if (config.projectRoot) {
+	if (policyProjectRoot) {
 		try {
-			const file = readCueConfigFile(config.projectRoot);
+			const file = readCueConfigFile(policyProjectRoot);
 			if (file) {
 				const loaded = yaml.load(file.raw);
 				if (loaded && typeof loaded === 'object' && !Array.isArray(loaded)) {
@@ -214,13 +219,15 @@ export async function resolveCueSpawnPermissionMode(
 		};
 	}
 
+	const policySessionId = config.policySessionId ?? config.session.id;
+	const policyProjectRoot = config.policyProjectRoot ?? config.projectRoot;
 	const { subscriptionName, pipelineName, subscriptionHash, configHash } =
 		resolveSavedSubscriptionPolicyIdentity(config, policyService);
 	const decision = await policyService.evaluateAction({
 		policyId: 'cue.critical.unattended-full-access',
 		chokePoint: 'execute',
-		projectRoot: config.projectRoot,
-		sessionId: config.session.id,
+		projectRoot: policyProjectRoot,
+		sessionId: policySessionId,
 		subscriptionName,
 		pipelineName,
 		subscriptionHash,
@@ -258,6 +265,14 @@ export async function resolveCueSpawnPermissionMode(
 						subscriptionHash,
 						...(configHash ? { configHash } : {}),
 					});
+			const crossSessionPolicy =
+				policySessionId !== config.session.id || policyProjectRoot !== config.projectRoot
+					? {
+							sourceSessionId: policySessionId,
+							...(policyProjectRoot ? { sourceProjectRoot: policyProjectRoot } : {}),
+							permissionMode: 'full' as const,
+						}
+					: undefined;
 			await gate
 				.parkOrBlock({
 					policyId: 'cue.critical.unattended-full-access',
@@ -268,7 +283,7 @@ export async function resolveCueSpawnPermissionMode(
 					toolType: config.session.toolType,
 					subscriptionName,
 					pipelineName,
-					projectRoot: config.projectRoot,
+					projectRoot: policyProjectRoot,
 					event: config.event,
 					dispatchContext: {
 						prompt: config.subscription.prompt ?? '',
@@ -278,8 +293,9 @@ export async function resolveCueSpawnPermissionMode(
 						command: config.subscription.command,
 						notify: config.subscription.notify,
 						autoRun: config.subscription.auto_run,
-						projectRoot: config.projectRoot,
+						projectRoot: policyProjectRoot,
 						guardKind: 'unattended_full_access',
+						...(crossSessionPolicy ? { dispatchPolicy: crossSessionPolicy } : {}),
 					},
 					violation,
 					subscriptionHash,
