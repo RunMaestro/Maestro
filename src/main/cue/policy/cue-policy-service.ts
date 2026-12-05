@@ -224,7 +224,10 @@ export interface CueSusFactorAllowBlockRequest {
 	reason?: string;
 	dispatch?: boolean;
 	/** Optional live event re-dispatcher invoked when `dispatch: true`. */
-	dispatchBlockedEvent?: (block: CueSusFactorBlock) => Promise<boolean> | boolean;
+	dispatchBlockedEvent?: (
+		block: CueSusFactorBlock,
+		policyService?: CuePolicyService
+	) => Promise<boolean> | boolean;
 }
 
 export interface CueSusFactorDismissBlockRequest {
@@ -255,7 +258,10 @@ export interface CuePolicyServiceOptions {
 	platform?: NodeJS.Platform;
 	now?: () => number;
 	/** Optional live event re-dispatcher for `allowSusFactorBlock({ dispatch: true })`. */
-	dispatchBlockedEvent?: (block: CueSusFactorBlock) => Promise<boolean> | boolean;
+	dispatchBlockedEvent?: (
+		block: CueSusFactorBlock,
+		policyService?: CuePolicyService
+	) => Promise<boolean> | boolean;
 }
 
 // ============================================================================
@@ -952,7 +958,10 @@ export class CuePolicyService {
 	private readonly headless: boolean;
 	private readonly platform: NodeJS.Platform;
 	private readonly now: () => number;
-	private readonly dispatchBlockedEvent?: (block: CueSusFactorBlock) => Promise<boolean> | boolean;
+	private readonly dispatchBlockedEvent?: (
+		block: CueSusFactorBlock,
+		policyService?: CuePolicyService
+	) => Promise<boolean> | boolean;
 	private readonly reportedDrifts = new Set<string>();
 
 	constructor(options: CuePolicyServiceOptions) {
@@ -3705,7 +3714,7 @@ export class CuePolicyService {
 		let dispatchError: string | undefined;
 		if (request.dispatch && dispatcher) {
 			try {
-				dispatched = Boolean(await dispatcher(updated));
+				dispatched = Boolean(await dispatcher(updated, this));
 				if (!dispatched) {
 					dispatchError = 'SusFactor event could not be dispatched by the live Cue engine.';
 				}

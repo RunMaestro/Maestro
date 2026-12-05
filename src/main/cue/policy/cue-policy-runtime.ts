@@ -341,11 +341,14 @@ const DEFAULT_ESCALATION_GATE_ADAPTER: CueEscalationGateAdapter = {
 	},
 };
 
-let susFactorDispatchHandler: ((block: CueSusFactorBlock) => Promise<boolean> | boolean) | null =
-	null;
+let susFactorDispatchHandler:
+	| ((block: CueSusFactorBlock, policyService?: CuePolicyService) => Promise<boolean> | boolean)
+	| null = null;
 
 export function setCueSusFactorDispatchHandler(
-	handler: ((block: CueSusFactorBlock) => Promise<boolean> | boolean) | null
+	handler:
+		| ((block: CueSusFactorBlock, policyService?: CuePolicyService) => Promise<boolean> | boolean)
+		| null
 ): void {
 	susFactorDispatchHandler = handler;
 }

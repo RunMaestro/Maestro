@@ -959,7 +959,9 @@ export class CueEngine {
 
 		this.startReason = reason === 'system-boot' ? 'system-boot' : null;
 		this.enabled = true;
-		setCueSusFactorDispatchHandler((block) => this.dispatchApprovedSusFactorBlock(block));
+		setCueSusFactorDispatchHandler((block, policyService) =>
+			this.dispatchApprovedSusFactorBlock(block, policyService)
+		);
 		this.pendingPluginRestoreIds = new Set();
 		this.deferredPluginRestoreOwners.clear();
 		this.confirmedRemovedCueOwners.clear();
@@ -1284,7 +1286,10 @@ export class CueEngine {
 	 * Verifies and consumes the backing `cue.risk.susfactor-bypass` waiver receipt
 	 * when a policy service is active so a once-approval can never run twice.
 	 */
-	async dispatchApprovedSusFactorBlock(block: CueSusFactorBlock): Promise<boolean> {
+	async dispatchApprovedSusFactorBlock(
+		block: CueSusFactorBlock,
+		policyServiceOverride?: ReturnType<typeof getDesktopCuePolicyService>
+	): Promise<boolean> {
 		if (!this.enabled || this.drainInProgress) return false;
 		const state = this.registry.get(block.sessionId);
 		if (!state) return false;
@@ -1304,7 +1309,7 @@ export class CueEngine {
 			return false;
 		}
 
-		const policyService = getDesktopCuePolicyService();
+		const policyService = policyServiceOverride ?? getDesktopCuePolicyService();
 		if (policyService) {
 			const svcWithVerify = policyService as typeof policyService & {
 				verifyAndConsumeSusFactorWaiver?: (input: {

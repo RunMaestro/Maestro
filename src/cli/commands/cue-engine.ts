@@ -32,7 +32,6 @@ import {
 import type { CueStatusServerHandle } from '../../main/cue/cue-status-server';
 import { createSystemdNotifier, watchdogIntervalMs } from '../../main/cue/cue-systemd-notify';
 import { createCueNotifyWebhook, parseNotifyWebhookUrl } from '../../main/cue/cue-notify-webhook';
-import { createCuePolicyServiceForDataDir } from '../../main/cue/policy/cue-policy-runtime';
 import {
 	consoleCueLog,
 	createStandaloneCueEngine,
@@ -255,6 +254,8 @@ export async function cueEngineStart(options: CueEngineStartOptions = {}): Promi
 			} catch {
 				parsedOrigin = undefined;
 			}
+			const { createCuePolicyServiceForDataDir } =
+				await import('../../main/cue/policy/cue-policy-runtime');
 			const handle = await createCuePolicyServiceForDataDir({ dataDir: dataDir.dir });
 			try {
 				const decision = await handle.service.evaluateAction({
