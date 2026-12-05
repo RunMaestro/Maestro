@@ -1015,6 +1015,7 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 				gitPush: shortcuts.gitPush,
 				gitChangeBranch: shortcuts.gitChangeBranch,
 				gitCreatePR: shortcuts.gitCreatePR,
+				gitCheckpoints: shortcuts.gitCheckpoints,
 				refreshGitFileState: shortcuts.refreshGitFileState,
 			},
 			gitService,
