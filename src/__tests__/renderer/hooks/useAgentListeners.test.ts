@@ -2051,8 +2051,9 @@ describe('useAgentListeners', () => {
 			// tab-a is the visible/active tab whose turn is finishing.
 			const tabA = createMockTab({ id: 'tab-a', state: 'busy' });
 			// tab-new was created via Cmd+T, had a message queued, then was closed (Cmd+W).
-			// It now lives in orphanedThinkingTabs.
-			const orphanTab = createMockTab({ id: 'tab-new', state: 'busy', logs: [] });
+			// It now lives in orphanedThinkingTabs, parked idle with its queued work (its
+			// own turn ended; a still-busy orphan holds its item, see the next test).
+			const orphanTab = createMockTab({ id: 'tab-new', state: 'idle', logs: [] });
 			const queueItem = {
 				id: 'q1',
 				tabId: 'tab-new',
@@ -2089,6 +2090,53 @@ describe('useAgentListeners', () => {
 			expect(orphan?.state).toBe('busy');
 			// And the spawn is dispatched for the orphan's item.
 			expect(processQueuedItem).toHaveBeenCalledWith('sess-1', queueItem);
+		});
+
+		it("holds an item whose orphaned tab is still mid-turn, and runs another tab's", async () => {
+			const processQueuedItem = vi.fn().mockResolvedValue(undefined);
+			const deps = createMockDeps({
+				processQueuedItemRef: { current: processQueuedItem },
+			});
+			const tabA = createMockTab({ id: 'tab-a', state: 'busy' });
+			const tabB = createMockTab({ id: 'tab-b', state: 'idle' });
+			// Closed while its turn still runs: dispatching onto it would collide with
+			// that turn's process ("Agent process already running").
+			const orphanTab = createMockTab({ id: 'tab-new', state: 'busy', logs: [] });
+			const orphanItem = {
+				id: 'q1',
+				tabId: 'tab-new',
+				type: 'message' as const,
+				text: 'background message',
+				timestamp: Date.now(),
+			};
+			const otherItem = {
+				id: 'q2',
+				tabId: 'tab-b',
+				type: 'message' as const,
+				text: 'for tab b',
+				timestamp: Date.now(),
+				readOnlyMode: true,
+			};
+			const session = createMockSession({
+				id: 'sess-1',
+				state: 'busy',
+				busySource: 'ai',
+				aiTabs: [tabA, tabB],
+				activeTabId: 'tab-a',
+				orphanedThinkingTabs: [orphanTab],
+				executionQueue: [orphanItem, otherItem],
+			});
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'sess-1' });
+
+			renderHook(() => useAgentListeners(deps));
+
+			await onExitHandler?.('sess-1-ai-tab-a');
+			await new Promise((r) => setTimeout(r, 50));
+
+			expect(processQueuedItem).toHaveBeenCalledTimes(1);
+			expect(processQueuedItem).toHaveBeenCalledWith('sess-1', otherItem);
+			const updated = useSessionStore.getState().sessions.find((s) => s.id === 'sess-1');
+			expect(updated?.executionQueue.map((item) => item.id)).toEqual(['q1']);
 		});
 
 		it('does NOT dequeue write-mode item when another tab is still busy', async () => {

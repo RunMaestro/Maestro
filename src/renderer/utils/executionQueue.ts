@@ -180,10 +180,17 @@ export function dropConsultHold(queue: QueuedItem[], tabId: string | undefined):
  *
  * - a connection hold is a barrier for the whole queue (delivery state unknown);
  * - consult and admission holds are barriers for their tab only;
- * - a paused item, and a hosted agent's host queue item (`hostQueued`), is simply skipped.
+ * - a paused item, and a hosted agent's host queue item (`hostQueued`), is simply skipped;
+ * - an item `isHeld` names (a retry, a busy tab, a collision back-off: see
+ *   `queueItemHold` in `queueHolds.ts`) is a barrier for its tab only, so one
+ *   tab's hold never freezes another tab's work and each tab keeps its order.
  */
-function firstRunnableQueueIndex(queue: QueuedItem[], includeAdmission = false): number {
-	const consultBlockedTabs = new Set<string>();
+function firstRunnableQueueIndex(
+	queue: QueuedItem[],
+	includeAdmission = false,
+	isHeld?: (item: QueuedItem) => boolean
+): number {
+	const blockedTabs = new Set<string>();
 	for (let index = 0; index < queue.length; index += 1) {
 		const item = queue[index];
 		if (item.waitingForConnection) return -1;
@@ -191,12 +198,16 @@ function firstRunnableQueueIndex(queue: QueuedItem[], includeAdmission = false):
 			item.awaitingConsult ||
 			(item.pendingAdmissionId && (!includeAdmission || item.paused || item.admissionRelease))
 		) {
-			consultBlockedTabs.add(item.tabId);
+			blockedTabs.add(item.tabId);
 			continue;
 		}
-		if (consultBlockedTabs.has(item.tabId)) continue;
+		if (blockedTabs.has(item.tabId)) continue;
 		// A hosted agent's host runs its own queue: the card is only a view of it.
 		if (item.paused || item.hostQueued) continue;
+		if (isHeld?.(item)) {
+			blockedTabs.add(item.tabId);
+			continue;
+		}
 		return index;
 	}
 	return -1;
@@ -208,17 +219,28 @@ export function releaseConnectionHeldQueueItems(queue: QueuedItem[]): QueuedItem
 	return queue.map(({ waitingForConnection: _waiting, ...item }) => item);
 }
 
-/** The first item that would actually run, or undefined if all are held/empty. */
-export function nextRunnableQueueItem(queue: QueuedItem[]): QueuedItem | undefined {
-	const index = firstRunnableQueueIndex(queue);
+/**
+ * The first item that would actually run, or undefined if all are held/empty.
+ * `isHeld` skips an item and every later item of its tab (see
+ * {@link firstRunnableQueueIndex}).
+ */
+export function nextRunnableQueueItem(
+	queue: QueuedItem[],
+	isHeld?: (item: QueuedItem) => boolean
+): QueuedItem | undefined {
+	const index = firstRunnableQueueIndex(queue, false, isHeld);
 	return index >= 0 ? queue[index] : undefined;
 }
 
 /** Candidate for the owning queue consumer only. This projection is a hint to
  * the host, never a renderer release: ordinary dequeue/force/resume keep their
- * existing admission barrier. The row stays intact through native admission. */
-export function nextQueueDrainItem(queue: QueuedItem[]): QueuedItem | undefined {
-	const index = firstRunnableQueueIndex(queue, true);
+ * existing admission barrier. The row stays intact through native admission.
+ * `isHeld` as {@link nextRunnableQueueItem}. */
+export function nextQueueDrainItem(
+	queue: QueuedItem[],
+	isHeld?: (item: QueuedItem) => boolean
+): QueuedItem | undefined {
+	const index = firstRunnableQueueIndex(queue, true, isHeld);
 	return index >= 0 ? queue[index] : undefined;
 }
 
@@ -228,16 +250,19 @@ export function hasRunnableQueueItem(queue: QueuedItem[]): boolean {
 }
 
 /**
- * Remove the first runnable (non-paused) item from the queue, preserving the
- * order of everything else (including any paused items ahead of it). Returns
- * the dequeued item plus the remaining queue. When nothing is runnable, `item`
- * is null and `remaining` is the queue unchanged.
+ * Remove the first runnable (non-paused, not `isHeld`) item from the queue,
+ * preserving the order of everything else (including any held items ahead of
+ * it). Returns the dequeued item plus the remaining queue. When nothing is
+ * runnable, `item` is null and `remaining` is the queue unchanged.
  */
-export function takeNextRunnableQueueItem(queue: QueuedItem[]): {
+export function takeNextRunnableQueueItem(
+	queue: QueuedItem[],
+	isHeld?: (item: QueuedItem) => boolean
+): {
 	item: QueuedItem | null;
 	remaining: QueuedItem[];
 } {
-	const index = firstRunnableQueueIndex(queue);
+	const index = firstRunnableQueueIndex(queue, false, isHeld);
 	if (index < 0) return { item: null, remaining: queue };
 	return {
 		item: queue[index],

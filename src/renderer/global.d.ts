@@ -2206,6 +2206,7 @@ interface MaestroAPI {
 			options: {
 				maxDepth: number;
 				maxEntries?: number;
+				alwaysVisibleMaxEntries?: number | null;
 				ignorePatterns?: string[];
 				honorGitignore?: boolean;
 				expandedPaths?: string[];
@@ -2213,6 +2214,7 @@ interface MaestroAPI {
 		) => Promise<{
 			tree: LocalFileScanNode[];
 			truncated: boolean;
+			alwaysVisibleTruncatedOnly?: boolean;
 			filesFound: number;
 			directoriesScanned: number;
 		}>;

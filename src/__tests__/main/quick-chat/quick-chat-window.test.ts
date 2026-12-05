@@ -13,15 +13,21 @@
  * composer. Position persists only once the user drags the window, and a saved
  * spot that no longer lands on a display falls back on screen.
  *
+ * Spaces: the window follows the user across ordinary desktops, enters a
+ * full-screen app's space only when summoned there, and leaves full-screen
+ * spaces again once the active space changes.
+ *
  * The window lives in module state, so each test imports a fresh module.
  */
 
 import { EventEmitter } from 'events';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
-const { created, WORK_AREA } = vi.hoisted(() => ({
+const { created, WORK_AREA, workspaceSubscriptions } = vi.hoisted(() => ({
 	created: [] as unknown[],
 	WORK_AREA: { x: 0, y: 0, width: 1600, height: 1000 },
+	/** Live workspace-notification subscriptions, by id. */
+	workspaceSubscriptions: new Map<number, { event: string; callback: () => void }>(),
 }));
 
 vi.mock('electron', async () => {
@@ -76,8 +82,19 @@ vi.mock('electron', async () => {
 			created.push(this);
 		}
 	}
+	let nextSubscriptionId = 1;
 	return {
 		BrowserWindow: MockBrowserWindow,
+		systemPreferences: {
+			subscribeWorkspaceNotification: (event: string, callback: () => void) => {
+				const id = nextSubscriptionId++;
+				workspaceSubscriptions.set(id, { event, callback });
+				return id;
+			},
+			unsubscribeWorkspaceNotification: (id: number) => {
+				workspaceSubscriptions.delete(id);
+			},
+		},
 		screen: {
 			getCursorScreenPoint: () => ({ x: 0, y: 0 }),
 			getDisplayNearestPoint: () => ({ workArea: WORK_AREA }),
@@ -102,6 +119,7 @@ type Bounds = { x: number; y: number; width: number; height: number };
 type MockWindow = EventEmitter & {
 	show: ReturnType<typeof vi.fn>;
 	setAlwaysOnTop: ReturnType<typeof vi.fn>;
+	setVisibleOnAllWorkspaces: ReturnType<typeof vi.fn>;
 	webContents: EventEmitter & {
 		send: ReturnType<typeof vi.fn>;
 		getZoomFactor: ReturnType<typeof vi.fn>;
@@ -216,6 +234,68 @@ describe('Quick Chat window reveal', () => {
 		expect(created).toHaveLength(1);
 		expect(win.show).toHaveBeenCalledTimes(2);
 		expect(mod.isQuickChatWindowVisible()).toBe(true);
+	});
+});
+
+describe('Quick Chat window spaces', () => {
+	beforeEach(() => {
+		created.length = 0;
+		workspaceSubscriptions.clear();
+		vi.useFakeTimers();
+	});
+
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	/** The full-screen flag of the window's most recent space change. */
+	function joinsFullScreen(win: MockWindow): boolean {
+		const calls = win.setVisibleOnAllWorkspaces.mock.calls;
+		const [visible, opts] = calls[calls.length - 1];
+		expect(visible).toBe(true);
+		// Never transform the process type: that hides the Dock and the main window.
+		expect(opts.skipTransformProcessType).toBe(true);
+		return opts.visibleOnFullScreen;
+	}
+
+	function changeActiveSpace() {
+		for (const { event, callback } of workspaceSubscriptions.values()) {
+			if (event === 'NSWorkspaceActiveSpaceDidChangeNotification') callback();
+		}
+	}
+
+	it('starts on ordinary desktops only, and joins full-screen spaces for the summon', async () => {
+		const mod = await freshModule();
+		mod.showQuickChatWindow(deps);
+		const win = lastWindow();
+
+		expect(win.setVisibleOnAllWorkspaces.mock.calls[0][1].visibleOnFullScreen).toBe(false);
+		win.emit('ready-to-show');
+		expect(joinsFullScreen(win)).toBe(true);
+	});
+
+	it('leaves full-screen spaces once the user switches spaces', async () => {
+		const mod = await freshModule();
+		mod.showQuickChatWindow(deps);
+		const win = lastWindow();
+		win.emit('ready-to-show');
+
+		changeActiveSpace();
+		expect(joinsFullScreen(win)).toBe(false);
+
+		// The next summon lets it into the current full-screen space again.
+		mod.showQuickChatWindow(deps);
+		expect(joinsFullScreen(win)).toBe(true);
+	});
+
+	it('subscribes once and drops the subscription when the window closes', async () => {
+		const mod = await freshModule();
+		mod.showQuickChatWindow(deps);
+		mod.showQuickChatWindow(deps);
+		expect(workspaceSubscriptions.size).toBe(1);
+
+		mod.closeQuickChatWindow();
+		expect(workspaceSubscriptions.size).toBe(0);
 	});
 });
 

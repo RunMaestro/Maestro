@@ -51,6 +51,14 @@ export interface WalkLocalFileTreeOptions {
 	 * an always-visible subtree are exempt. Non-finite means unlimited.
 	 */
 	maxEntries?: number;
+	/**
+	 * Cap on file entries inside always-visible subtrees (`.maestro`).
+	 * Defaults to {@link ALWAYS_VISIBLE_MAX_ENTRIES} (20,000) so automatic scans
+	 * cannot exhaust memory on a runaway `.maestro` (#2208). Pass a positive
+	 * number to raise the ceiling (e.g. "Load more"), or `null` for unlimited
+	 * (JSON-safe over IPC for "Load all").
+	 */
+	alwaysVisibleMaxEntries?: number | null;
 	/** Ignore patterns. When omitted, {@link LOCAL_IGNORE_DEFAULTS} applies. */
 	ignorePatterns?: string[];
 	/** Whether to merge the root `.gitignore` into the ignore patterns. */
@@ -71,6 +79,11 @@ export interface LocalTreeScanResult {
 	tree: LocalTreeNode[];
 	/** True when the entry cap stopped the scan early. */
 	truncated: boolean;
+	/**
+	 * True when truncation was caused solely by the always-visible (`.maestro`)
+	 * cap rather than `maxEntries`.
+	 */
+	alwaysVisibleTruncatedOnly?: boolean;
 	/** Total file entries added to the tree. */
 	filesFound: number;
 	/** Total directories read. */
@@ -82,12 +95,14 @@ interface WalkState {
 	maxDepth: number;
 	expandedPaths: Set<string>;
 	maxEntries: number;
+	alwaysVisibleMaxEntries: number;
 	budgetUsed: number;
-	/** Files loaded from always-visible subtrees, bounded by ALWAYS_VISIBLE_MAX_ENTRIES. */
+	/** Files loaded from always-visible subtrees, bounded by alwaysVisibleMaxEntries. */
 	alwaysVisibleUsed: number;
 	filesFound: number;
 	directoriesScanned: number;
-	truncated: boolean;
+	mainTruncated: boolean;
+	alwaysVisibleTruncated: boolean;
 }
 
 /**
@@ -119,23 +134,36 @@ export async function walkLocalFileTree(
 			? options.maxEntries
 			: Number.POSITIVE_INFINITY;
 
+	const alwaysVisibleMaxEntries =
+		options.alwaysVisibleMaxEntries === null
+			? Number.POSITIVE_INFINITY
+			: typeof options.alwaysVisibleMaxEntries === 'number' && options.alwaysVisibleMaxEntries > 0
+				? options.alwaysVisibleMaxEntries
+				: ALWAYS_VISIBLE_MAX_ENTRIES;
+
 	const state: WalkState = {
 		ignorePatterns,
 		maxDepth: options.maxDepth,
 		expandedPaths: new Set(options.expandedPaths ?? []),
 		maxEntries,
+		alwaysVisibleMaxEntries,
 		budgetUsed: 0,
 		alwaysVisibleUsed: 0,
 		filesFound: 0,
 		directoriesScanned: 0,
-		truncated: false,
+		mainTruncated: false,
+		alwaysVisibleTruncated: false,
 	};
 
 	const tree = await walkDirectory(rootPath, '', 0, state, false);
+	const truncated = state.mainTruncated || state.alwaysVisibleTruncated;
 
 	return {
 		tree,
-		truncated: state.truncated,
+		truncated,
+		...(state.alwaysVisibleTruncated && !state.mainTruncated
+			? { alwaysVisibleTruncatedOnly: true }
+			: {}),
 		filesFound: state.filesFound,
 		directoriesScanned: state.directoriesScanned,
 	};
@@ -201,7 +229,7 @@ async function walkDirectory(
 		const childUnlimited =
 			unlimitedBudget || (resolved.isDirectory && ALWAYS_VISIBLE_FILES.has(entry.name));
 		const hasBudget = childUnlimited
-			? state.alwaysVisibleUsed < ALWAYS_VISIBLE_MAX_ENTRIES
+			? state.alwaysVisibleUsed < state.alwaysVisibleMaxEntries
 			: state.budgetUsed < state.maxEntries;
 
 		if (resolved.isDirectory) {
@@ -222,12 +250,14 @@ async function walkDirectory(
 			} else {
 				// Cap hit before we could descend: show the folder so the user knows
 				// it exists, with nothing under it.
-				state.truncated = true;
+				if (childUnlimited) state.alwaysVisibleTruncated = true;
+				else state.mainTruncated = true;
 			}
 			tree.push({ name, type: 'folder', children });
 		} else if (resolved.isFile || resolved.isBrokenSymlink) {
 			if (!hasBudget) {
-				state.truncated = true;
+				if (childUnlimited) state.alwaysVisibleTruncated = true;
+				else state.mainTruncated = true;
 				continue;
 			}
 			if (childUnlimited) state.alwaysVisibleUsed++;

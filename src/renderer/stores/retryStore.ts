@@ -42,6 +42,7 @@ import {
 	availabilityDelayMs,
 	tokenExhaustionDelayMs,
 	tokenExhaustionResetAt,
+	isLocalStartupFailure,
 	type RetryStrategy,
 	type ClassifiableError,
 } from '../../shared/retryClassification';
@@ -49,6 +50,11 @@ import { resilienceEnabled } from '../../shared/agentConstants';
 import { parseQuotaLimitDetail, type QuotaLimitDetail } from '../../shared/quotaLimitDetail';
 import { generateId } from '../utils/ids';
 import { captureQueuedTurnSettings } from '../utils/providerTabSessions';
+import {
+	agentRetryWallTabId,
+	type QueueRetryHolds,
+	type RetryHoldScope,
+} from '../utils/queueHolds';
 import {
 	applyReplayDispatch,
 	recoverQueuedItem,
@@ -189,7 +195,10 @@ export interface OutageRecord {
 	 * What failed, when it was not the provider: `connection` when the turn never reached the
 	 * agent because its link was down (ssh could not reach the remote, or the hosted agent's
 	 * Maestro host could not be reached). Same backoff as `availability`; the card names the link
-	 * instead of "Service overloaded". Undefined for a provider outage.
+	 * instead of "Service overloaded". `startup` when Claude Code never started the turn on the
+	 * machine that ran it (`isLocalStartupFailure`): nothing reached the provider, so the card says
+	 * so, and the retry holds only its own tab's queue (`queueRetryHolds`). Undefined for a
+	 * provider outage.
 	 */
 	cause?: OutageCause;
 	/**
@@ -226,7 +235,7 @@ export interface OutageRecord {
 }
 
 /** See `OutageRecord.cause`. */
-export type OutageCause = 'connection';
+export type OutageCause = 'connection' | 'startup';
 
 /** See `OutageRecord.notOnHost`. */
 export type NotOnHost = 'tab' | 'message';
@@ -285,9 +294,13 @@ export const CUT_REPLY_TEXT =
 /** `CUT_REPLY_TEXT` for a stopped outage: nothing runs again, so it promises no resend. */
 export const CUT_REPLY_STOPPED_TEXT = 'The link dropped mid-reply: the text above is the cut run.';
 
-/** The cause an outage card names for `error`: the link (SSH or hosted host), or the provider. */
+/**
+ * The cause an outage card names for `error`: the link (SSH or hosted host), Claude Code not
+ * starting on the machine that ran the turn, or (undefined) the provider.
+ */
 export function outageCauseOf(error: AgentError): OutageCause | undefined {
-	return isSshTransportError(error) ? 'connection' : undefined;
+	if (isSshTransportError(error)) return 'connection';
+	return isLocalStartupFailure(error) ? 'startup' : undefined;
 }
 
 interface DispatchSnapshot {
@@ -723,6 +736,41 @@ export function noteDispatch(
  */
 export function hasPendingRetry(sessionId: string, tabId: string): boolean {
 	return !!useRetryStore.getState().retries[keyFor(sessionId, tabId)];
+}
+
+/**
+ * How far a pending retry holds the execution queue (see `queueHolds.ts`). A
+ * provider wall (overload, rate limit, spent quota) or a link that is down
+ * holds the whole agent: every tab reaches the same provider, account and link.
+ * A failure local to the tab (Claude Code did not start, a context compaction)
+ * holds that tab alone.
+ */
+function retryHoldScope(entry: RetryEntry, state: RetryStoreState): RetryHoldScope {
+	if (entry.strategy === 'context-compaction') return 'tab';
+	return state.outages[entry.outageId]?.cause === 'startup' ? 'tab' : 'agent';
+}
+
+/**
+ * Every pending retry of one agent, by tab, with how far each holds the queue.
+ * What both queue drains hand `queueItemHold` (via `QueueHoldContext.retryHolds`).
+ */
+export function queueRetryHolds(
+	sessionId: string,
+	state: RetryStoreState = useRetryStore.getState()
+): QueueRetryHolds {
+	const holds = new Map<string, RetryHoldScope>();
+	for (const entry of Object.values(state.retries)) {
+		if (entry.sessionId === sessionId) holds.set(entry.tabId, retryHoldScope(entry, state));
+	}
+	return holds;
+}
+
+/**
+ * The tab whose pending provider-wall retry holds this agent's whole queue, if
+ * any. Subscribed, so a queued card naming why it waits follows the retry.
+ */
+export function useAgentRetryWallTabId(sessionId: string): string | undefined {
+	return useRetryStore((s) => agentRetryWallTabId(queueRetryHolds(sessionId, s)));
 }
 
 /**

@@ -9,9 +9,10 @@
  * agents; the conversation lives in an AI tab of the app window that owns the
  * chosen agent (see src/shared/quickChat.ts).
  *
- * On macOS it is a `panel`: it floats over full-screen apps and shows without
- * activating Maestro, so summoning it from another app does not pull the main
- * Maestro window forward.
+ * On macOS it is a `panel`: it shows without activating Maestro, so summoning
+ * it from another app does not pull the main Maestro window forward. It follows
+ * the user across ordinary desktops, but enters a full-screen app's space only
+ * when the hotkey summons it there (see src/main/utils/summoned-spaces.ts).
  *
  * The user can resize it and move it, and both survive a restart (see
  * `QuickChatWindowBounds`). Width resizes in both shapes; height only in the
@@ -45,6 +46,7 @@ import {
 } from '../floating-widgets/window-bounds';
 import { debounce, type DebouncedFunction } from '../utils/debounce';
 import { logger } from '../utils/logger';
+import { followSpacesWhenSummoned, type SummonedSpaces } from '../utils/summoned-spaces';
 import type { WindowRegistry } from '../window-registry';
 import { WINDOW_STATE_SAVE_DEBOUNCE_MS } from '../window-state-persistence';
 
@@ -110,6 +112,8 @@ let pendingSave: DebouncedFunction<[Electron.Rectangle, QuickChatLayout, boolean
  * user's, and are never saved.
  */
 let fullViewRestore: { bounds: Electron.Rectangle; layout: QuickChatLayout } | null = null;
+/** Which spaces the live window appears in (see followSpacesWhenSummoned). */
+let quickWindowSpaces: SummonedSpaces | null = null;
 
 /** The Quick Chat window, or null when it has not been created (or was closed). */
 export function getQuickChatWindow(): BrowserWindow | null {
@@ -304,12 +308,7 @@ function createQuickChatWindow(deps: QuickChatWindowDeps): BrowserWindow {
 	});
 
 	win.setAlwaysOnTop(saved?.pinned !== false, 'floating');
-	// skipTransformProcessType: without it Electron 41 turns the whole app into a UIElement
-	// process (no Dock icon, no menu bar, no main window) the moment this runs.
-	win.setVisibleOnAllWorkspaces(true, {
-		visibleOnFullScreen: true,
-		skipTransformProcessType: true,
-	});
+	quickWindowSpaces = followSpacesWhenSummoned(win);
 	applyLayout(win, layout, win.getBounds());
 
 	const url = withQuickChatFlag(
@@ -359,6 +358,7 @@ function createQuickChatWindow(deps: QuickChatWindowDeps): BrowserWindow {
 		}
 		quickWindow = null;
 		revealPending = false;
+		quickWindowSpaces = null;
 		fullViewRestore = null;
 		// The next window reloads the store, so a spot the user chose survives a
 		// close (feature toggled off and on) the same way it survives a restart.
@@ -411,6 +411,9 @@ export function showQuickChatWindow(deps: QuickChatWindowDeps): BrowserWindow {
 		// Maestro. A summon must be seen: float it for the show, and let it settle
 		// back to the normal level once the user clicks away.
 		if (saved?.pinned === false) floatUntilBlur(win);
+		// Summoned over a full-screen app, the window must show in that app's
+		// space, not on a desktop the user cannot see.
+		quickWindowSpaces?.summon();
 		win.show();
 		win.focus();
 		win.webContents.send('quickChat:focusInput');

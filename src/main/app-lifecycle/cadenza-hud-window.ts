@@ -17,11 +17,16 @@
  *
  * Created lazily on the first cadenza so an unused HUD never sits on top of
  * everything.
+ *
+ * It follows the user across ordinary desktops and enters a full-screen app's
+ * space only when a cadenza is delivered there (see
+ * src/main/utils/summoned-spaces.ts).
  */
 
 import { BrowserWindow, ipcMain, screen } from 'electron';
 import type { CadenzaPayload } from '../../shared/cadenza-types';
 import { logger } from '../utils/logger';
+import { followSpacesWhenSummoned, type SummonedSpaces } from '../utils/summoned-spaces';
 import type { WindowRegistry } from '../window-registry';
 import { attachConcertoHtmlNavigationGuard } from '../concerto-html';
 
@@ -48,6 +53,8 @@ export interface CadenzaHudWindowDeps {
 let hudWindow: BrowserWindow | null = null;
 /** Registry id for the HUD window, so its `closed` handler can deregister it. */
 let hudWindowId: string | null = null;
+/** Which spaces the HUD appears in (see followSpacesWhenSummoned). */
+let hudSpaces: SummonedSpaces | null = null;
 /**
  * The Maestro main window that owns the HUD conceptually. The HUD is deliberately
  * NOT an OS child (`parent`) window: on Windows, clicking an owned window can
@@ -281,12 +288,7 @@ export function ensureCadenzaHudWindow(
 
 	// Float above other applications, not merely above the parent window.
 	win.setAlwaysOnTop(true, 'screen-saver');
-	// skipTransformProcessType: without it Electron 41 turns the whole app into a UIElement
-	// process (no Dock icon, no menu bar, no main window) the moment this runs.
-	win.setVisibleOnAllWorkspaces(true, {
-		visibleOnFullScreen: true,
-		skipTransformProcessType: true,
-	});
+	hudSpaces = followSpacesWhenSummoned(win);
 
 	// Click-through by default (see file header). The main-process hover poll
 	// flips this off while the cursor is over a card.
@@ -298,7 +300,9 @@ export function ensureCadenzaHudWindow(
 	win.loadURL(url);
 
 	win.once('ready-to-show', () => {
-		if (!win.isDestroyed()) win.showInactive();
+		if (win.isDestroyed()) return;
+		if (hudWindow === win) hudSpaces?.summon();
+		win.showInactive();
 	});
 
 	win.on('closed', () => {
@@ -311,6 +315,7 @@ export function ensureCadenzaHudWindow(
 				hudWindowId = null;
 			}
 			hudWindow = null;
+			hudSpaces = null;
 			ownerWindow = null;
 			hudReady = false;
 			pendingPayloads = [];
@@ -351,6 +356,8 @@ export function deliverCadenzaToHud(
 ): boolean {
 	const win = ensureCadenzaHudWindow(parent, deps);
 	if (win.isDestroyed()) return false;
+	// A cadenza delivered over a full-screen app shows in that app's space.
+	hudSpaces?.summon();
 	if (hudReady) {
 		win.webContents.send('remote:cadenza', payload);
 	} else {

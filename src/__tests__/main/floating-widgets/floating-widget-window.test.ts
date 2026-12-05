@@ -77,6 +77,10 @@ vi.mock('electron', async () => {
 	}
 	return {
 		BrowserWindow: MockBrowserWindow,
+		systemPreferences: {
+			subscribeWorkspaceNotification: vi.fn(() => 1),
+			unsubscribeWorkspaceNotification: vi.fn(),
+		},
 		screen: {
 			getCursorScreenPoint: () => ({ x: 0, y: 0 }),
 			getDisplayNearestPoint: () => ({ workArea: WORK_AREA }),
@@ -96,6 +100,7 @@ vi.mock('../../../shared/platformDetection', () => ({
 	isLinux: () => false,
 }));
 
+import { systemPreferences } from 'electron';
 import { createFloatingWidgetWindow } from '../../../main/floating-widgets/floating-widget-window';
 
 type Bounds = { x: number; y: number; width: number; height: number };
@@ -120,6 +125,7 @@ type MockWindow = EventEmitter & {
 
 const GAUGE = FLOATING_WIDGET_SPECS['throughput-gauge'];
 const MEDIA = FLOATING_WIDGET_SPECS['media-player'];
+const VOICE = FLOATING_WIDGET_SPECS['acappella-voice'];
 
 /** An in-memory bounds store and registry, standing in for the real ones. */
 function makeDeps(initial?: FloatingWidgetBounds, overrides: { isDevelopment?: boolean } = {}) {
@@ -189,16 +195,56 @@ describe('floating widget window lifecycle', () => {
 		);
 	});
 
-	it('floats on every workspace, full screen included', () => {
+	it('floats on every ordinary desktop, and enters a full-screen space only when shown', () => {
 		const { deps } = makeDeps();
-		createFloatingWidgetWindow(GAUGE, deps).ensureCreated();
+		const widget = createFloatingWidgetWindow(GAUGE, deps);
+		widget.ensureCreated();
 		const win = lastWindow();
 		expect(win.options).toMatchObject({ type: 'panel', frame: false, show: false });
 		expect(win.setAlwaysOnTop).toHaveBeenCalledWith(true, 'floating');
-		expect(win.setVisibleOnAllWorkspaces).toHaveBeenCalledWith(true, {
+		expect(win.setVisibleOnAllWorkspaces).toHaveBeenLastCalledWith(true, {
+			visibleOnFullScreen: false,
+			skipTransformProcessType: true,
+		});
+
+		widget.show();
+		paint(win);
+		expect(win.setVisibleOnAllWorkspaces).toHaveBeenLastCalledWith(true, {
 			visibleOnFullScreen: true,
 			skipTransformProcessType: true,
 		});
+	});
+
+	it('the voice HUD leaves a full-screen space on the next space change, and re-enters only when shown again', () => {
+		const { deps } = makeDeps();
+		const widget = createFloatingWidgetWindow(VOICE, deps);
+		widget.show();
+		const win = lastWindow();
+		paint(win);
+		expect(win.showInactive).toHaveBeenCalledTimes(1);
+		expect(win.setVisibleOnAllWorkspaces).toHaveBeenLastCalledWith(true, {
+			visibleOnFullScreen: true,
+			skipTransformProcessType: true,
+		});
+
+		// The user moves to another space: the HUD stays on ordinary desktops only.
+		const onSpaceChanged = vi.mocked(systemPreferences.subscribeWorkspaceNotification).mock
+			.calls[0][1] as () => void;
+		onSpaceChanged();
+		expect(win.setVisibleOnAllWorkspaces).toHaveBeenLastCalledWith(true, {
+			visibleOnFullScreen: false,
+			skipTransformProcessType: true,
+		});
+
+		// Hidden, then summoned again (a new voice session): it joins the current space.
+		widget.hide();
+		widget.show();
+		expect(win.showInactive).toHaveBeenCalledTimes(2);
+		expect(win.setVisibleOnAllWorkspaces).toHaveBeenLastCalledWith(true, {
+			visibleOnFullScreen: true,
+			skipTransformProcessType: true,
+		});
+		expect(win.focus).not.toHaveBeenCalled();
 	});
 
 	it('loads the renderer with the widget id in the URL', () => {

@@ -5,6 +5,7 @@
 import { describe, it, expect } from 'vitest';
 import {
 	classifyRetryableError,
+	isLocalStartupFailure,
 	availabilityDelayMs,
 	tokenExhaustionResetAt,
 	tokenExhaustionDelayMs,
@@ -752,4 +753,25 @@ describe('Grok retry requires host-owned proof of no dispatch', () => {
 			expect(classifyRetryableError({ ...error, type: 'permission_denied' })).toBeNull();
 		}
 	);
+});
+
+describe('isLocalStartupFailure', () => {
+	const failedResult = (error: unknown) => ({
+		parsedJson: { type: 'result', is_error: true, subtype: 'error_during_execution', error },
+	});
+
+	it('names the maestro-p codes where Claude Code never started the turn', () => {
+		expect(isLocalStartupFailure(failedResult('ready_timeout'))).toBe(true);
+		expect(isLocalStartupFailure(failedResult('first_byte_timeout'))).toBe(true);
+	});
+
+	it('is false for a stall mid-turn, other codes, and provider errors', () => {
+		expect(isLocalStartupFailure(failedResult('timeout'))).toBe(false);
+		expect(isLocalStartupFailure(failedResult('prompt_truncated'))).toBe(false);
+		expect(isLocalStartupFailure({ parsedJson: { type: 'error', error: 'ready_timeout' } })).toBe(
+			false
+		);
+		expect(isLocalStartupFailure({ parsedJson: undefined })).toBe(false);
+		expect(isLocalStartupFailure({ parsedJson: ['ready_timeout'] })).toBe(false);
+	});
 });

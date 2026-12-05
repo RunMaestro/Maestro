@@ -497,6 +497,46 @@ describe('FileExplorerPanel', () => {
 			fireEvent.click(screen.getByLabelText('Show file scan warning'));
 			expect(screen.getByText('Unable to load all files into the file panel.')).toBeInTheDocument();
 		});
+
+		it('passes the configured cap on Load more when truncated solely by .maestro cap', () => {
+			const refreshFileTree = vi.fn().mockResolvedValue(undefined);
+			render(
+				<FileExplorerPanel
+					{...defaultProps}
+					refreshFileTree={refreshFileTree}
+					session={createMockSession({
+						fileTreeTruncated: true,
+						fileTreeLoadedCap: 100_000,
+						fileTreeMaestroTruncatedCap: 20_000,
+					})}
+				/>
+			);
+			expect(
+				screen.getByText('Scan stopped at 20,000 entries inside .maestro to protect memory.')
+			).toBeInTheDocument();
+			fireEvent.click(screen.getByText('Load more (100,000)'));
+			expect(refreshFileTree).toHaveBeenCalledWith(expect.any(String), {
+				maxEntriesOverride: 100_000,
+			});
+		});
+
+		it('falls back to a finite cap on Load more if fileTreeLoadedCap is non-finite', () => {
+			const refreshFileTree = vi.fn().mockResolvedValue(undefined);
+			render(
+				<FileExplorerPanel
+					{...defaultProps}
+					refreshFileTree={refreshFileTree}
+					session={createMockSession({
+						fileTreeTruncated: true,
+						fileTreeLoadedCap: Number.POSITIVE_INFINITY,
+					})}
+				/>
+			);
+			fireEvent.click(screen.getByText('Load more'));
+			expect(refreshFileTree).toHaveBeenCalledWith(expect.any(String), {
+				maxEntriesOverride: 200_000,
+			});
+		});
 	});
 
 	describe('Files Pane icon themes', () => {

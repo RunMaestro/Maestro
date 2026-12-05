@@ -1321,7 +1321,7 @@ Do NOT add a new hard-coded five-digit z-index. If a surface needs to sit above 
 
 ## Floating Widget Windows
 
-A floating widget is a small piece of Maestro in its own frameless, always-on-top desktop window, like Quick Chat. It floats over every app, on every Space and monitor, and stays up while the Maestro window is minimized or behind something else. The Throughput Gauge, media player, and A Cappella voice HUD use this pattern. Design and history: `Plans/floating-widgets.md`.
+A floating widget is a small piece of Maestro in its own frameless, always-on-top desktop window, like Quick Chat. It floats over every app, on every desktop and monitor (a full-screen app's space only when shown there, via `followSpacesWhenSummoned()`), and stays up while the Maestro window is minimized or behind something else. The Throughput Gauge, media player, and A Cappella voice HUD use this pattern. Design and history: `Plans/floating-widgets.md`.
 
 ### When to use it
 

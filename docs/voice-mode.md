@@ -372,7 +372,7 @@ A document conversation is an ordinary AI tab, tagged with the file it is about,
 
 ## While a session is running
 
-A small voice HUD appears without taking focus. It is its own window, floating over other apps and Spaces, even while Maestro is minimized. Drag its title strip to move it; resize its edges to change its size. Both position and size are remembered, and **Reset HUD position** on the **Voice session** card puts it back at the bottom right. The header names where the next sentence goes (the agent and tab, the file, **Quick Chat**, the group chat, or **Conductor**) and, while a long reply is spoken, how far through it is.
+A small voice HUD appears without taking focus. It is its own window, floating over other apps on every desktop, even while Maestro is minimized. It appears over a full-screen app only when the session starts while that app is in front, and it leaves full-screen spaces again once you switch to another space. Drag its title strip to move it; resize its edges to change its size. Both position and size are remembered, and **Reset HUD position** on the **Voice session** card puts it back at the bottom right. The header names where the next sentence goes (the agent and tab, the file, **Quick Chat**, the group chat, or **Conductor**) and, while a long reply is spoken, how far through it is.
 
 `maestro-cli voice status` reports whether A Cappella is on, the live session's state and where it is talking to, whether the microphone is open, the send wait, and whether each slot is ready.
 

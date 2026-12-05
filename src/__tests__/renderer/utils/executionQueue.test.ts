@@ -65,6 +65,24 @@ describe('queued images in every mode (M2)', () => {
 });
 
 describe('executionQueue helpers', () => {
+	it('an isHeld item blocks only its own tab, keeping each tab in order', () => {
+		const heldHead = tabItem('a1', 'tab-a');
+		const behindHeld = tabItem('a2', 'tab-a');
+		const otherTab = tabItem('b1', 'tab-b');
+		const queue = [heldHead, otherTab, behindHeld];
+		const isHeld = (candidate: QueuedItem) => candidate.id === 'a1';
+		expect(nextRunnableQueueItem(queue, isHeld)).toBe(otherTab);
+		expect(nextQueueDrainItem(queue, isHeld)).toBe(otherTab);
+		expect(takeNextRunnableQueueItem(queue, isHeld)).toEqual({
+			item: otherTab,
+			remaining: [heldHead, behindHeld],
+		});
+		// a2 never jumps its held head, even with tab-b drained.
+		expect(nextRunnableQueueItem([heldHead, behindHeld], isHeld)).toBeUndefined();
+		// Without a predicate the walk is unchanged.
+		expect(nextRunnableQueueItem(queue)).toBe(heldHead);
+	});
+
 	it('holds admission work and later work on the same tab while other tabs proceed', () => {
 		const held = { ...tabItem('held', 'tab-1'), pendingAdmissionId: 'dispatch-1' };
 		const sameTab = tabItem('same', 'tab-1');

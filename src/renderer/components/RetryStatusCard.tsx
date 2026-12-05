@@ -125,13 +125,17 @@ export function RetryStatusCard({
 	// is not run again, so it says nothing of the kind.
 	const cutReplyNote =
 		connectionLost && outage.cutReply && !outage.settledByHost ? ` ${CUT_REPLY_TEXT}` : '';
+	// Claude Code never started the turn on the machine that ran it (a busy host, or a startup
+	// prompt it could not get past): nothing reached the provider, so never "Service overloaded".
 	const strategyLabel = connectionLost
 		? 'Connection lost'
-		: outage.strategy === 'availability'
-			? 'Service overloaded'
-			: outage.quota
-				? `${describeQuotaWindow(outage.quota)} reached`
-				: 'Plan quota exhausted';
+		: outage.cause === 'startup'
+			? 'Claude Code did not start'
+			: outage.strategy === 'availability'
+				? 'Service overloaded'
+				: outage.quota
+					? `${describeQuotaWindow(outage.quota)} reached`
+					: 'Plan quota exhausted';
 	// `attempts` is the 0-indexed count of the next resend, so it doubles as the
 	// number of retries already dispatched. Guard the plural.
 	const retryCount = outage.attempts;
@@ -144,9 +148,11 @@ export function RetryStatusCard({
 		const sentCount = retryCount + 1;
 		const headline = connectionLost
 			? 'Connection restored.'
-			: outage.strategy === 'availability'
-				? 'Connection recovered.'
-				: 'Quota restored.';
+			: outage.cause === 'startup'
+				? 'Claude Code started.'
+				: outage.strategy === 'availability'
+					? 'Connection recovered.'
+					: 'Quota restored.';
 		const retries = `${sentCount} ${sentCount === 1 ? 'retry' : 'retries'}`;
 		const over = totalMs > 0 ? ` over ${formatDurationHuman(totalMs)}` : '';
 		return (
