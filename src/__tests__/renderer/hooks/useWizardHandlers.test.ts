@@ -1438,6 +1438,23 @@ describe('useWizardHandlers', () => {
 			expect(useSessionStore.getState().sessions[0].agentCommands).toHaveLength(1);
 		});
 
+		it('clears the list of an agent with no remote picked without waiting for the provider vars', async () => {
+			const agents = (window as any).maestro.agents;
+			agents.getCustomEnvVars.mockReturnValue(new Promise(() => {}));
+			const session = createMockSession({
+				toolType: 'antigravity' as any,
+				sessionSshRemoteConfig: { enabled: true, remoteId: null },
+				agentCommands: [{ command: '/old-skill', description: 'Found elsewhere' }],
+			});
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+
+			renderHook(() => useWizardHandlers(createMockDeps()));
+			await act(async () => {});
+
+			expect(agents.discoverSlashCommands).not.toHaveBeenCalled();
+			expect(useSessionStore.getState().sessions[0].agentCommands).toEqual([]);
+		});
+
 		it('ignores a lookup on this machine that finishes after SSH is turned on', async () => {
 			const session = createMockSession({
 				toolType: 'antigravity' as any,

@@ -471,6 +471,16 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 		// agent that also drops commands an older build collected on this machine.
 		const replacesStored = refreshesStoredCommands(currentSession);
 		const sessionId = currentSession.id;
+		// SSH is on but no remote is picked: there is nowhere to ask, and this
+		// machine is the wrong place. Keep no list that was found anywhere else.
+		// Needs neither the origin nor the provider vars, so it does not wait.
+		if (replacesStored && isSessionRemote(currentSession) && activeSshRemoteId === undefined) {
+			commandsFoundOnRef.current.delete(sessionId);
+			if (currentSession.agentCommands?.length) {
+				updateSessionWith(sessionId, (s) => ({ ...s, agentCommands: [] }));
+			}
+			return;
+		}
 		const usesProviderEnv =
 			discoversWithAgentEnv(currentSession.toolType) && currentSession.customEnvVars === undefined;
 		// Wait for this selection's read of the provider vars, or the list's origin
@@ -488,15 +498,6 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 		}`;
 		const storedFoundOn = commandsFoundOnRef.current.get(sessionId);
 		if (replacesStored) {
-			// SSH is on but no remote is picked: there is nowhere to ask, and this
-			// machine is the wrong place. Keep no list that was found anywhere else.
-			if (isSessionRemote(currentSession) && activeSshRemoteId === undefined) {
-				commandsFoundOnRef.current.delete(sessionId);
-				if (currentSession.agentCommands?.length) {
-					updateSessionWith(sessionId, (s) => ({ ...s, agentCommands: [] }));
-				}
-				return;
-			}
 			// A list found on another machine or account goes now, even if asking
 			// here comes back empty-handed: its prompts point at that machine's files.
 			if (
