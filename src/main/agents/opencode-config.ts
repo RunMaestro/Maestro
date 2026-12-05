@@ -19,12 +19,27 @@ const LOG_CONTEXT = 'OpenCodeConfig';
 // ────────────────────────────────────────────────────
 
 /**
- * Resolve the ordered list of opencode.json config file paths to probe.
+ * Expand each config path whose file name is `opencode.json` into its `.json` and
+ * `.jsonc` variants, keeping order. OpenCode reads both names in every config
+ * location. Other paths (an explicit OPENCODE_CONFIG,
+ * `~/.opencode.json`) pass through unchanged.
+ */
+export function withOpenCodeJsoncVariants(paths: string[]): string[] {
+	return paths.flatMap((p) => (/(^|[\\/])opencode\.json$/.test(p) ? [p, `${p}c`] : [p]));
+}
+
+/**
+ * Resolve the ordered list of OpenCode config file paths to probe.
  *
- * Follows OpenCode's own resolution logic:
+ * Follows OpenCode's own resolution logic (https://opencode.ai/docs/config/):
  *   1. OPENCODE_CONFIG env var (explicit override)
- *   2. Project-local  <cwd>/opencode.json
- *   3. Platform-specific global paths
+ *   2. Project subdirectory  <cwd>/.opencode/opencode.json(c)
+ *   3. Project root          <cwd>/opencode.json(c)
+ *   4. Platform-specific global paths, each as opencode.json and opencode.jsonc
+ *
+ * Callers that merge with first-wins semantics (slash commands) see the
+ * project's `.opencode/` directory before the project root, matching
+ * OpenCode, where `.opencode/` config overrides the root file.
  *
  * @param cwd  Current working directory (for project-local config)
  * @param env  Optional environment overrides (defaults to process.env)
@@ -43,22 +58,30 @@ export function getOpenCodeConfigPaths(
 		paths.push(effectiveEnv.OPENCODE_CONFIG);
 	}
 
-	const projectLocal = cwd ? path.join(cwd, 'opencode.json') : null;
+	const projectLocal = cwd
+		? withOpenCodeJsoncVariants([
+				path.join(cwd, '.opencode', 'opencode.json'),
+				path.join(cwd, 'opencode.json'),
+			])
+		: [];
+	paths.push(...projectLocal);
 
 	if (isWindows()) {
 		const localAppData = effectiveEnv.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
-		if (projectLocal) paths.push(projectLocal);
 		paths.push(
-			path.join(localAppData, 'opencode', 'opencode.json'),
-			path.join(home, '.opencode.json'),
-			path.join(opencodeHome, 'opencode.json')
+			...withOpenCodeJsoncVariants([
+				path.join(localAppData, 'opencode', 'opencode.json'),
+				path.join(home, '.opencode.json'),
+				path.join(opencodeHome, 'opencode.json'),
+			])
 		);
 	} else {
-		if (projectLocal) paths.push(projectLocal);
 		paths.push(
-			path.join(opencodeHome, 'opencode.json'),
-			path.join(home, '.opencode.json'),
-			path.join(globalConfigBase, 'opencode', 'opencode.json')
+			...withOpenCodeJsoncVariants([
+				path.join(opencodeHome, 'opencode.json'),
+				path.join(home, '.opencode.json'),
+				path.join(globalConfigBase, 'opencode', 'opencode.json'),
+			])
 		);
 	}
 
@@ -94,12 +117,73 @@ export function getOpenCodeCommandDirs(cwd?: string): string[] {
 // ────────────────────────────────────────────────────
 
 /**
- * Parse an opencode.json string and return its content as a typed object.
- * Returns `null` on invalid JSON.
+ * Turn JSONC text into plain JSON: drop `//` and `/* *\/` comments and
+ * trailing commas before `}` or `]`. String literals are copied verbatim, so
+ * a URL such as `"https://opencode.ai/config.json"` keeps its `//`.
+ */
+export function stripJsonc(content: string): string {
+	let out = '';
+	let i = 0;
+	const n = content.length;
+	while (i < n) {
+		const ch = content[i];
+		if (ch === '"') {
+			const start = i;
+			i++;
+			while (i < n && content[i] !== '"') {
+				i += content[i] === '\\' ? 2 : 1;
+			}
+			i++;
+			out += content.slice(start, i);
+			continue;
+		}
+		if (ch === '/' && content[i + 1] === '/') {
+			while (i < n && content[i] !== '\n') i++;
+			continue;
+		}
+		if (ch === '/' && content[i + 1] === '*') {
+			const end = content.indexOf('*/', i + 2);
+			i = end === -1 ? n : end + 2;
+			continue;
+		}
+		if (ch === ',') {
+			// Look past whitespace and comments for a closing bracket.
+			let j = i + 1;
+			for (;;) {
+				while (j < n && /\s/.test(content[j])) j++;
+				if (content[j] === '/' && content[j + 1] === '/') {
+					while (j < n && content[j] !== '\n') j++;
+				} else if (content[j] === '/' && content[j + 1] === '*') {
+					const end = content.indexOf('*/', j + 2);
+					j = end === -1 ? n : end + 2;
+				} else {
+					break;
+				}
+			}
+			if (content[j] === '}' || content[j] === ']') {
+				i++;
+				continue;
+			}
+		}
+		out += ch;
+		i++;
+	}
+	return out;
+}
+
+/**
+ * Parse an opencode.json or opencode.jsonc string and return its content as a
+ * typed object. Accepts JSONC (comments, trailing commas), as OpenCode does.
+ * Returns `null` when the content is not valid JSON or JSONC.
  */
 export function parseOpenCodeConfig(content: string): OpenCodeConfig | null {
 	try {
 		return JSON.parse(content) as OpenCodeConfig;
+	} catch {
+		// Not plain JSON: try it as JSONC.
+	}
+	try {
+		return JSON.parse(stripJsonc(content)) as OpenCodeConfig;
 	} catch {
 		return null;
 	}
@@ -170,7 +254,7 @@ export function extractModelsFromConfig(config: OpenCodeConfig): string[] {
 // ────────────────────────────────────────────────────
 
 /**
- * Read and extract models from all local opencode.json config files.
+ * Read and extract models from all local OpenCode config files (.json and .jsonc).
  *
  * Probes each path from {@link getOpenCodeConfigPaths} in order, collecting
  * unique model IDs across all configs. Duplicate model IDs are skipped.
@@ -196,7 +280,10 @@ export async function discoverModelsFromLocalConfigs(cwd?: string): Promise<stri
 
 		const config = parseOpenCodeConfig(content);
 		if (!config) {
-			logger.warn(`OpenCode config has invalid JSON, skipping: ${configPath}`, LOG_CONTEXT);
+			logger.warn(
+				`OpenCode config is not valid JSON or JSONC, skipping: ${configPath}`,
+				LOG_CONTEXT
+			);
 			continue;
 		}
 
