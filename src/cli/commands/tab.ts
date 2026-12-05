@@ -24,6 +24,9 @@
 // "tab compact", "tab merge" and "tab transfer" are the overlay menu's Context:
 // Compact, Merge Into and Send to Agent, sent as summarize_context,
 // merge_context and transfer_context and run by the menu's own handlers.
+// "tab continuity" is the read-only preview of what a continuation must keep,
+// sent as its own continuity_preview message (never a flag on summarize_context,
+// which an older desktop would answer by compacting).
 //
 // Federation: "tab new", "tab close", "tab rename", "tab star" and "tab unstar" take
 // `--agent peer:agent` to act on an agent a peer's host owns. They reach the
@@ -53,13 +56,22 @@ import {
 	TAB_CONTEXT_OP_MESSAGES,
 	TAB_CONTEXT_OP_REPLY_MS,
 	buildTabContextOpMessage,
+	normalizeTabContextOpResult,
 	type TabContextOp,
 	type TabContextOpRequest,
 	type TabContextOpResult,
 } from '../../shared/tabContextOps';
 import { formatError, formatSuccess } from '../output/formatter';
+import { printTranslationReport } from '../services/translation-report';
+import type { TranslationReport } from '../../shared/maestro-lib/translation/types';
+import { limitationsNeedingAcceptance } from '../../shared/maestro-lib/translation/limitations';
+import type { QueuedItemSnapshot } from '../../shared/queueSnapshot';
+import { AGENT_IDS } from '../../shared/agentIds';
+import { AUTO_MODEL, isAutoModel } from '../../shared/autoModel';
 import { asThinkingMode, nextThinkingMode, type ThinkingMode } from '../../shared/types';
 import type { DesktopTabEntry } from '../../shared/desktopTabs';
+import { formatRunOnSpec } from '../../shared/local-models/run-on';
+import { readRunOnFlags, reportedRunOnFlagContext } from '../services/run-on';
 import { resolveBackgroundFlag } from '../../shared/focusPlacement';
 import { formatRelativeTime } from '../../shared/formatters';
 import type { ClosedTabCommandRequest, ClosedTabSummary } from '../../shared/closedTabCommands';
@@ -208,8 +220,7 @@ export async function tabNew(options: TabNewOptions): Promise<void> {
 			if (tabId) console.log(`  Tab: ${tabId}`);
 		}
 	} catch (error) {
-		exitIfMaestroNotRunning(error, { json: options.json });
-		failCommand(error instanceof Error ? error.message : String(error), options.json);
+		failFromError(error, options.json);
 	}
 }
 
@@ -231,8 +242,7 @@ async function tabAction(
 	try {
 		owner = await resolveTabOwner(tabId, options.agent);
 	} catch (error) {
-		exitIfMaestroNotRunning(error, { json: options.json });
-		return failCommand(error instanceof Error ? error.message : String(error), options.json);
+		return failFromError(error, options.json);
 	}
 
 	const { type, responseType, successMessage, extraPayload } = build(owner);
@@ -247,8 +257,7 @@ async function tabAction(
 			jsonExtra: { tabId: owner.tabId, agentId: owner.agentId },
 		});
 	} catch (error) {
-		exitIfMaestroNotRunning(error, { json: options.json });
-		failCommand(error instanceof Error ? error.message : String(error), options.json);
+		failFromError(error, options.json);
 	}
 }
 
@@ -346,8 +355,7 @@ export async function tabMove(
 	try {
 		owner = await resolveTabOwner(tabId, options.agent);
 	} catch (error) {
-		exitIfMaestroNotRunning(error, { json: options.json });
-		return failCommand(error instanceof Error ? error.message : String(error), options.json);
+		return failFromError(error, options.json);
 	}
 
 	let fromIndex: number;
@@ -360,8 +368,7 @@ export async function tabMove(
 			return failCommand(`Tab ${owner.tabId} is no longer open`, options.json);
 		}
 	} catch (error) {
-		exitIfMaestroNotRunning(error, { json: options.json });
-		return failCommand(error instanceof Error ? error.message : String(error), options.json);
+		return failFromError(error, options.json);
 	}
 
 	const raw = (position ?? '').trim().toLowerCase();
@@ -403,8 +410,7 @@ export async function tabMove(
 			jsonExtra: { tabId: owner.tabId, agentId: owner.agentId, fromIndex, toIndex },
 		});
 	} catch (error) {
-		exitIfMaestroNotRunning(error, { json: options.json });
-		failCommand(error instanceof Error ? error.message : String(error), options.json);
+		failFromError(error, options.json);
 	}
 }
 
@@ -437,8 +443,7 @@ async function writeTabPatch(
 			jsonExtra: { tabId: owner.tabId, agentId: owner.agentId, ...patch },
 		});
 	} catch (error) {
-		exitIfMaestroNotRunning(error, { json: options.json });
-		failCommand(error instanceof Error ? error.message : String(error), options.json);
+		failFromError(error, options.json);
 	}
 }
 
@@ -452,8 +457,7 @@ async function tabFlag(
 	try {
 		owner = await resolveTabOwner(tabId, options.agent);
 	} catch (error) {
-		exitIfMaestroNotRunning(error, { json: options.json });
-		return failCommand(error instanceof Error ? error.message : String(error), options.json);
+		return failFromError(error, options.json);
 	}
 	await writeTabPatch(owner, patch, successMessage(owner), options);
 }
@@ -519,8 +523,7 @@ export async function tabThinking(
 	try {
 		entry = await resolveTabEntry(tabId, options.agent);
 	} catch (error) {
-		exitIfMaestroNotRunning(error, { json: options.json });
-		return failCommand(error instanceof Error ? error.message : String(error), options.json);
+		return failFromError(error, options.json);
 	}
 	const next = mode === 'cycle' ? nextThinkingMode(entry.thinking) : mode;
 	await writeTabPatch(
@@ -549,7 +552,8 @@ export async function tabReadOnly(
  * Override the model for one tab, or pass `null` to drop the override so the
  * tab inherits the agent's model again. Values are not validated against the
  * provider's model list - same as `update-agent --model`, which lets you name a
- * model the local install knows about before Maestro has probed for it.
+ * model the local install knows about before Maestro has probed for it. `auto`
+ * is the exception.
  */
 export async function tabModel(
 	tabId: string,
@@ -558,10 +562,10 @@ export async function tabModel(
 ): Promise<void> {
 	await tabFlag(
 		tabId,
-		{ customModel: model },
+		{ customModel: isAutoModel(model) ? AUTO_MODEL : model },
 		(owner) =>
 			model === null
-				? `Tab ${owner.tabId} now inherits the agent's model`
+				? `Tab ${owner.tabId} now inherits its provider's model`
 				: `Set tab ${owner.tabId} model to ${model}`,
 		options
 	);
@@ -580,6 +584,70 @@ export async function tabEffort(
 			effort === null
 				? `Tab ${owner.tabId} now inherits the agent's effort`
 				: `Set tab ${owner.tabId} effort to ${effort}`,
+		options
+	);
+}
+
+interface TabModelSourceOptions extends TabMutateOptions {
+	/** Context size for a source model, as typed. Default: where the picker starts it. */
+	context?: string;
+}
+
+/**
+ * Set one tab's own model source, the composer model menu's source rows: a
+ * source model (`<source id>:<model>`), `provider` to run the tab on its
+ * provider's own models even while the agent runs on a source, or `null`
+ * (`inherit`) to follow the agent's target again. The agent and its other tabs
+ * are left alone; `update-agent --model-source` is the agent-wide verb.
+ *
+ * The spec is read the way `update-agent --model-source` reads it
+ * (`readRunOnFlags`, against the tab's provider and its current target), and the
+ * desktop validates it again in `setTabSettings()` before it is stored.
+ */
+export async function tabModelSource(
+	tabId: string,
+	spec: string | null,
+	options: TabModelSourceOptions
+): Promise<void> {
+	let entry: DesktopTabEntry;
+	try {
+		entry = await resolveTabEntry(tabId, options.agent);
+	} catch (error) {
+		return failFromError(error, options.json);
+	}
+	if (spec === null) {
+		if (options.context !== undefined) {
+			return failCommand('--context sets the size of a source model, not "inherit".', options.json);
+		}
+		return writeTabPatch(
+			entry,
+			{ runOn: null },
+			`Tab ${entry.tabId} now follows its agent's model source`,
+			options
+		);
+	}
+	const flags = { modelSource: spec, modelSourceContext: options.context };
+	const edit = readRunOnFlags(
+		flags,
+		{ toolType: entry.provider ?? entry.toolType, runOn: entry.runOn },
+		await reportedRunOnFlagContext(flags)
+	);
+	if (edit.kind === 'refused') {
+		return failCommand(
+			edit.error
+				.replace(/^--model-source-context\b/, '--context')
+				.replace(/^--model-source\b/, 'model source'),
+			options.json
+		);
+	}
+	if (edit.kind === 'unchanged') return failCommand('Name a model source.', options.json);
+	const target = edit.target ?? { type: 'provider' as const };
+	await writeTabPatch(
+		entry,
+		{ runOn: target },
+		target.type === 'provider'
+			? `Tab ${entry.tabId} now runs on its provider's own models`
+			: `Tab ${entry.tabId} now runs on ${formatRunOnSpec(target)} (${target.contextTokens ?? 'default'} tokens of context)`,
 		options
 	);
 }
@@ -615,8 +683,7 @@ export async function tabShow(tabId: string, options: TabMutateOptions): Promise
 	try {
 		entry = await resolveTabEntry(tabId, options.agent);
 	} catch (error) {
-		exitIfMaestroNotRunning(error, { json: options.json });
-		return failCommand(error instanceof Error ? error.message : String(error), options.json);
+		return failFromError(error, options.json);
 	}
 
 	if (options.json) {
@@ -635,12 +702,16 @@ export async function tabShow(tabId: string, options: TabMutateOptions): Promise
 		console.log(`  ${`${label}:`.padEnd(17)}${value}`);
 	console.log(`Tab ${entry.tabId}${entry.active ? ' (active)' : ''}`);
 	row('Agent', `${entry.agentName} (${entry.agentId})`);
-	row('Provider', entry.toolType);
+	row('Provider', entry.provider ?? entry.toolType);
+	row('Agent default', entry.agentProvider ?? entry.toolType);
+	row('Provider pin', entry.tabProvider ?? 'inherited');
+	row('Turn provider', entry.turnProvider ?? '(unknown)');
 	row('Name', entry.name ?? '(unnamed)');
 	row('State', entry.state);
 	row('Session', entry.agentSessionId ?? '(none yet)');
 	row('Model', inherited(entry.model));
 	row('Effort', inherited(entry.effort));
+	row('Model source', inherited(entry.modelSource));
 	row('Thinking', entry.thinking ?? 'off');
 	row('Read-only', String(entry.readOnly ?? false));
 	row('Save to History', String(entry.saveToHistory ?? false));
@@ -941,6 +1012,7 @@ const TAB_CONTEXT_OP_LABELS: Record<TabContextOp, string> = {
 	compact: 'compaction',
 	merge: 'context merge',
 	transfer: 'context transfer',
+	continuity: 'continuity preview',
 };
 
 /**
@@ -950,9 +1022,14 @@ const TAB_CONTEXT_OP_LABELS: Record<TabContextOp, string> = {
  */
 function failTabContextTimeout(op: TabContextOp, json?: boolean): never {
 	const seconds = Math.round(TAB_CONTEXT_OP_REPLY_MS[op] / 1000);
+	// A preview only reads, so "may still be running" would be wrong for it. What a silent
+	// desktop usually means is an older Maestro: it answers a message it does not know with
+	// an echo, which this request does not wait on.
 	const message =
-		`Timed out after ${seconds}s waiting for the ${TAB_CONTEXT_OP_LABELS[op]} to finish. ` +
-		'It may still be running in Maestro; check with "maestro-cli session list".';
+		op === 'continuity'
+			? `Timed out after ${seconds}s waiting for the continuity preview. Nothing was changed: it only reads. A Maestro that predates "tab continuity" never answers it.`
+			: `Timed out after ${seconds}s waiting for the ${TAB_CONTEXT_OP_LABELS[op]} to finish. ` +
+				'It may still be running in Maestro; check with "maestro-cli session list".';
 	if (json) console.log(JSON.stringify({ success: false, timedOut: true, error: message }));
 	else console.error(`Error: ${message}`);
 	return exitWith(ExitCode.Timeout);
@@ -1042,6 +1119,152 @@ export async function tabCompact(
 		result.reductionPercent !== undefined ? ` (${result.reductionPercent}% smaller)` : '';
 	console.log(formatSuccess(`Compacted tab ${entry.tabId} into a new tab${reduction}`));
 	if (result.newTabId) console.log(`  Tab: ${result.newTabId}`);
+}
+
+interface TabTranslateOptions extends TabMutateOptions {
+	apply?: boolean;
+	acceptTranslationLimitations?: boolean;
+	migrationPlan?: string;
+	provider?: string;
+}
+
+const TRANSLATE_PROVIDERS: ReadonlySet<string> = new Set(
+	AGENT_IDS.filter((id) => id !== 'terminal')
+);
+
+/**
+ * `maestro-cli tab translate [tab-id]` - one tab's context translation review: the review the
+ * Review Translation button on a held queued card (and the review toast) opens in Edit Agent.
+ * Without `--apply` it plans and prints why the tab's sends are held; `--apply` commits the
+ * translation, which releases the held messages to send. Same bridge operation as
+ * `update-agent --provider`, scoped to the tab.
+ */
+export async function tabTranslate(
+	tabId: string | undefined,
+	options: TabTranslateOptions
+): Promise<void> {
+	const provider = options.provider?.trim().toLowerCase();
+	if (provider !== undefined && !TRANSLATE_PROVIDERS.has(provider))
+		failCommand(
+			`Invalid provider "${options.provider}". Must be one of: ${[...TRANSLATE_PROVIDERS].join(', ')}`,
+			options.json
+		);
+	const migrationPlan = options.migrationPlan?.trim();
+	if (options.migrationPlan !== undefined && !migrationPlan)
+		failCommand('--migration-plan must be a nonempty reviewed plan ID.', options.json);
+	if (!options.apply && (options.acceptTranslationLimitations || migrationPlan))
+		failCommand(
+			'--accept-translation-limitations and --migration-plan only apply with --apply.',
+			options.json
+		);
+	const entry = await resolveContextTab(tabId, options.agent, options.json);
+
+	let report: TranslationReport;
+	let held: QueuedItemSnapshot[];
+	try {
+		({ report, held } = await withMaestroClient(async (client) => {
+			const report = await client.sendCommand<TranslationReport>(
+				{
+					type: 'provider_translation',
+					sessionId: entry.agentId,
+					configPatch: {
+						tabId: entry.tabId,
+						migrationAction: options.apply ? 'apply' : 'plan',
+						...(provider && { toolType: provider }),
+						acceptTranslationLimitations: options.acceptTranslationLimitations === true,
+						...(migrationPlan && { migrationPlanId: migrationPlan }),
+					},
+				},
+				'provider_translation_result',
+				120000
+			);
+			// Read after the review: a committed one has already released its messages.
+			const queue = await client.sendCommand<{
+				queues?: Array<{ sessionId: string; items?: QueuedItemSnapshot[] }>;
+			}>({ type: 'list_queue', sessionId: entry.agentId }, 'list_queue_result');
+			return {
+				report,
+				held: (queue.queues ?? [])
+					.flatMap((q) => q.items ?? [])
+					.filter((item) => item.tabId === entry.tabId && item.translationHold),
+			};
+		}));
+	} catch (error) {
+		exitIfMaestroNotRunning(error, { json: options.json });
+		return failFromError(error, options.json);
+	}
+	const bridgeError = errorFrameMessage(report);
+	if (bridgeError)
+		return failCommand(
+			`${bridgeError}. Reviewing a tab's translation needs a matching desktop build.`,
+			options.json
+		);
+
+	if (options.json) {
+		console.log(
+			JSON.stringify({ ...report, agentId: entry.agentId, tabId: entry.tabId, heldMessages: held })
+		);
+	} else {
+		if (held.length === 0) console.log('No message on this tab is held for a translation review.');
+		else {
+			console.log(`Held for a translation review: ${held.length}`);
+			for (const item of held) console.log(`  ${item.id}: ${item.translationHold?.reason}`);
+		}
+		printTranslationReport(report);
+		if (
+			!options.apply &&
+			report.success &&
+			report.plan &&
+			(report.plan.status === 'ready' || report.plan.status === 'deferred')
+		) {
+			const accept =
+				limitationsNeedingAcceptance(report.plan.limitations).length > 0
+					? ' --accept-translation-limitations'
+					: '';
+			console.log(
+				`To apply: maestro-cli tab translate ${entry.tabId} --apply --migration-plan ${report.plan.id}${accept}`
+			);
+		}
+	}
+	if (!report.success) exitWith(ExitCode.GeneralError);
+}
+
+/**
+ * `maestro-cli tab continuity` - the read-only continuity preview of a tab: the
+ * evidence a compaction or continuation must keep (the user's own constraints,
+ * pending work, verified results, unresolved failures), each line with the
+ * entry it came from, and what could not be established. It prints text and
+ * changes nothing: no turn, no compaction, no log entry, no prompt.
+ */
+export async function tabContinuity(
+	tabId: string | undefined,
+	options: TabMutateOptions
+): Promise<void> {
+	const entry = await resolveContextTab(tabId, options.agent, options.json);
+	const result = await sendTabContextOp(
+		{ op: 'continuity', sessionId: entry.agentId, tabId: entry.tabId },
+		options.json
+	);
+	// The desktop cleaned the preview before it left. It is printed to a terminal
+	// here, so the same check runs again on what actually arrived.
+	const { continuity } = normalizeTabContextOpResult({
+		success: true,
+		continuity: result.continuity,
+	});
+	if (!continuity) {
+		return failCommand(
+			'The desktop answered without a preview. It may be an older Maestro that does not know "tab continuity".',
+			options.json
+		);
+	}
+
+	if (options.json) {
+		console.log(
+			JSON.stringify({ success: true, agentId: entry.agentId, tabId: entry.tabId, ...continuity })
+		);
+		return;
+	}
+	console.log(continuity.text);
 }
 
 /**

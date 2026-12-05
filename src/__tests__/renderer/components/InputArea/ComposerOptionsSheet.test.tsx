@@ -10,6 +10,15 @@ import { render, screen, fireEvent } from '@testing-library/react';
 import { ComposerOptionsSheet } from '../../../../renderer/components/InputArea/components/ComposerOptionsSheet';
 import { AGENT_CAPABILITIES } from '../../../../shared/maestro-lib/providers/capabilities';
 import { mockTheme } from '../../../helpers/mockTheme';
+import { useModelSourceMenu } from '../../../../renderer/components/shared/ModelSourceDetails';
+
+// The sources' listings come over IPC; the sheet's own rows are what is tested here.
+vi.mock('../../../../renderer/components/shared/ModelSourceDetails', async (importActual) => ({
+	...(await importActual<
+		typeof import('../../../../renderer/components/shared/ModelSourceDetails')
+	>()),
+	useModelSourceMenu: vi.fn(),
+}));
 
 function renderSheet(overrides: Partial<React.ComponentProps<typeof ComposerOptionsSheet>> = {}) {
 	const props: React.ComponentProps<typeof ComposerOptionsSheet> = {
@@ -38,6 +47,13 @@ function renderSheet(overrides: Partial<React.ComponentProps<typeof ComposerOpti
 }
 
 describe('ComposerOptionsSheet', () => {
+	it('keeps Run on configuration out of the quick model section on phones', () => {
+		renderSheet();
+		fireEvent.click(screen.getByTestId('composer-options-model'));
+		expect(screen.queryByText('Model source')).not.toBeInTheDocument();
+		expect(screen.queryByTestId('composer-run-on')).not.toBeInTheDocument();
+	});
+
 	it('renders nothing while closed', () => {
 		renderSheet({ open: false });
 		expect(screen.queryByTestId('composer-options-sheet')).not.toBeInTheDocument();
@@ -90,6 +106,79 @@ describe('ComposerOptionsSheet', () => {
 		fireEvent.click(screen.getByTestId('composer-options-model'));
 		fireEvent.click(screen.getByRole('button', { name: '(default)' }));
 		expect(onModelChange).toHaveBeenCalledWith('');
+	});
+
+	it('names the model source and explains the override while keeping Auto selectable', () => {
+		const onModelChange = vi.fn();
+		renderSheet({
+			runOn: 'qwen3:latest · Ollama',
+			availableModels: ['', 'auto', 'gpt-5'],
+			onModelChange,
+		});
+		const model = screen.getByTestId('composer-options-model');
+		expect(model).toHaveTextContent('qwen3:latest · Ollama');
+		expect(model).not.toHaveTextContent('gpt-5');
+		fireEvent.click(model);
+		expect(screen.getByText(/This source overrides named provider models/)).toHaveTextContent(
+			'Change the model source in Edit Agent > Models.'
+		);
+		fireEvent.click(screen.getByRole('button', { name: 'Auto' }));
+		expect(onModelChange).toHaveBeenCalledWith('auto');
+	});
+
+	it('shows the model source and its explanation without provider model discovery', () => {
+		renderSheet({
+			runOn: 'qwen3:latest · Ollama',
+			availableModels: [],
+			onModelChange: undefined,
+		});
+		fireEvent.click(screen.getByTestId('composer-options-model'));
+		expect(screen.getByText(/Model source: qwen3:latest · Ollama/)).toBeInTheDocument();
+		expect(screen.queryByRole('button', { name: '(default)' })).not.toBeInTheDocument();
+	});
+
+	// Auto is in `availableModels` like any model (the toolbar adds it for an
+	// agent it can act on); the sheet's part is to draw the word as "Auto" and to
+	// say under it what it does.
+	describe('the Auto model choice', () => {
+		const AUTO_TITLE = 'Auto: picks the model and the effort for each turn. Decided by System One.';
+
+		it('reads Auto on the collapsed section while Auto is the model', () => {
+			renderSheet({ currentModel: 'auto', availableModels: ['', 'auto', 'gpt-5'] });
+			expect(screen.getByTestId('composer-options-model')).toHaveTextContent('Auto');
+			expect(screen.getByTestId('composer-options-model')).not.toHaveTextContent('auto');
+		});
+
+		it('lists Auto with what it does beneath it, and reports the word', () => {
+			const onModelChange = vi.fn();
+			renderSheet({
+				onModelChange,
+				availableModels: ['', 'auto', 'gpt-5'],
+				autoModelTitle: AUTO_TITLE,
+			});
+			fireEvent.click(screen.getByTestId('composer-options-model'));
+
+			const row = screen.getByRole('button', { name: /^Auto/ });
+			expect(row).toHaveTextContent(AUTO_TITLE);
+			fireEvent.click(row);
+			expect(onModelChange).toHaveBeenCalledWith('auto');
+		});
+
+		it('describes the Auto row alone', () => {
+			renderSheet({ availableModels: ['', 'auto', 'gpt-5'], autoModelTitle: AUTO_TITLE });
+			fireEvent.click(screen.getByTestId('composer-options-model'));
+
+			expect(screen.getAllByText(AUTO_TITLE)).toHaveLength(1);
+			expect(screen.getByRole('button', { name: 'gpt-5' })).not.toHaveTextContent(AUTO_TITLE);
+		});
+
+		it('lists no Auto when the list it is handed has none', () => {
+			renderSheet({ autoModelTitle: AUTO_TITLE });
+			fireEvent.click(screen.getByTestId('composer-options-model'));
+
+			expect(screen.queryByRole('button', { name: /^Auto/ })).not.toBeInTheDocument();
+			expect(screen.queryByText(AUTO_TITLE)).not.toBeInTheDocument();
+		});
 	});
 
 	it('names an effort rather than stepping to the next one', () => {
@@ -206,5 +295,60 @@ describe('ComposerOptionsSheet', () => {
 		const extra = screen.getByTestId('extra-row');
 		const model = screen.getByTestId('composer-options-model');
 		expect(model.compareDocumentPosition(extra) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+	});
+
+	describe('model sources', () => {
+		const DEEPSEEK_SPEC = 'ollama:deepseek-v4.1-flash:cloud';
+		const onSelect = vi.fn();
+		function mockMenu(selectedSpec: string | null = null) {
+			vi.mocked(useModelSourceMenu).mockReturnValue({
+				groups: [
+					{
+						label: 'Ollama',
+						options: [{ value: DEEPSEEK_SPEC, label: 'deepseek-v4.1-flash:cloud' }],
+					},
+				],
+				selectedSpec,
+				onSelect,
+				loading: false,
+			});
+		}
+
+		it('lists source models in the open Model section and picks one', () => {
+			mockMenu();
+			const modelSources = {
+				toolType: 'codex',
+				value: { type: 'provider' } as const,
+				onChange: vi.fn(),
+			};
+			renderSheet({ modelSources });
+			expect(useModelSourceMenu).not.toHaveBeenCalled();
+
+			fireEvent.click(screen.getByTestId('composer-options-model'));
+			expect(screen.getByText('Ollama')).toBeInTheDocument();
+			fireEvent.click(screen.getByText('deepseek-v4.1-flash:cloud'));
+
+			expect(onSelect).toHaveBeenCalledWith(DEEPSEEK_SPEC);
+		});
+
+		it('runs on the provider again when a provider model is picked off a source', () => {
+			mockMenu(DEEPSEEK_SPEC);
+			const modelSources = {
+				toolType: 'codex',
+				value: { type: 'source', endpointId: 'ollama', model: 'x' } as const,
+				onChange: vi.fn(),
+			};
+			const { onModelChange } = renderSheet({
+				modelSources,
+				runOn: 'deepseek-v4.1-flash:cloud · Ollama',
+			});
+
+			fireEvent.click(screen.getByTestId('composer-options-model'));
+			expect(screen.queryByText(/Change the model source in Edit Agent/)).not.toBeInTheDocument();
+			fireEvent.click(screen.getByText('gpt-5-mini'));
+
+			expect(onModelChange).toHaveBeenCalledWith('gpt-5-mini');
+			expect(modelSources.onChange).toHaveBeenCalledWith({ type: 'provider' });
+		});
 	});
 });

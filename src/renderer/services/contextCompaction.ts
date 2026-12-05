@@ -20,7 +20,7 @@ import {
 } from '../../shared/contextCompaction';
 import { getClaudeTokenSourceFields } from '../../shared/claudeTokenMode';
 import { selectSessionById, updateAiTab, useSessionStore } from '../stores/sessionStore';
-import { captureQueuedTurnSettings } from '../utils/providerTabSessions';
+import { captureQueuedTurnSettings, projectTabProvider } from '../utils/providerTabSessions';
 import { hostedTargetOf } from './hostedTurns';
 import { generateId } from '../utils/ids';
 import { logger } from '../utils/logger';
@@ -92,15 +92,20 @@ function findTab(session: Session | undefined, tabId: string): AITab | undefined
  * has a compaction command, the tab has a session to resume, and a spawner is
  * wired.
  */
-export function canCompactTabContext(sessionId: string, tabId: string): boolean {
+export function canCompactTabContext(
+	sessionId: string,
+	tabId: string,
+	provider?: ToolType
+): boolean {
 	if (!hiddenTurnSpawner) return false;
 	const session = selectSessionById(sessionId)(useSessionStore.getState());
-	if (!session || !getContextCompactCommand(session.toolType)) return false;
+	if (!session) return false;
 	// A hosted agent's provider session lives on its host, and the hidden compaction turn spawns
 	// here, where a hosted agent's launch is refused: no compaction, so the message is held with
 	// its error (never dropped by a compaction that cannot land; bot review on #2171).
 	if (hostedTargetOf(session)) return false;
-	return !!findTab(session, tabId)?.agentSessionId;
+	const projected = projectTabProvider(session, findTab(session, tabId), provider);
+	return !!getContextCompactCommand(projected.agent.toolType) && !!projected.tab?.agentSessionId;
 }
 
 /**
@@ -127,10 +132,16 @@ export function getTabContextCompactionBlocker(
  */
 export async function compactTabContext(
 	sessionId: string,
-	tabId: string
+	tabId: string,
+	provider?: ToolType
 ): Promise<ContextCompactionResult> {
-	const session = selectSessionById(sessionId)(useSessionStore.getState());
-	const tab = findTab(session, tabId);
+	const savedSession = selectSessionById(sessionId)(useSessionStore.getState());
+	if (!savedSession) return { success: false, error: 'This conversation cannot be compacted.' };
+	const { agent: session, tab } = projectTabProvider(
+		savedSession,
+		findTab(savedSession, tabId),
+		provider
+	);
 	const command = getContextCompactCommand(session?.toolType);
 	// A blocked provider never spawns, whatever else is wired: an unqualified
 	// operation must not run and report success.

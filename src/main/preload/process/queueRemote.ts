@@ -1,6 +1,7 @@
 import type { PianolaQueueControl } from '../../../shared/pianola/pianola-dispatch';
 import { ipcRenderer } from 'electron';
 import type { QueueSteerResult } from '../../../shared/chatSteering';
+import type { ConsultChain } from '../../../shared/consultBudget';
 import type { MentionRouting } from '../../../shared/crossAgentContext';
 import type {
 	QueuedTurnEdit,
@@ -26,6 +27,7 @@ export function createQueueRemoteApi() {
 				images?: string[],
 				background?: boolean,
 				held?: boolean,
+				consultChain?: ConsultChain,
 				mentionRouting?: MentionRouting,
 				dispatchCallback?: boolean,
 				control?: PianolaQueueControl,
@@ -34,7 +36,9 @@ export function createQueueRemoteApi() {
 				/** A Federation sender's agent-only text for this turn (`agentContext`, `agentNotes`). */
 				agentText?: TurnAgentText,
 				/** The id a Federation sender named for the message's entry (`TurnInput.entryId`). */
-				entryId?: string
+				entryId?: string,
+				/** Sent over the client protocol: a hosted agent's turn (`MAESTRO_HOSTED_TURN`). */
+				hostedTurn?: boolean
 			) => void
 		): (() => void) => {
 			/**
@@ -51,12 +55,14 @@ export function createQueueRemoteApi() {
 				images?: string[],
 				background?: boolean,
 				held?: boolean,
+				consultChain?: ConsultChain,
 				mentionRouting?: MentionRouting,
 				dispatchCallback?: boolean,
 				control?: PianolaQueueControl,
 				turnOverrides?: TurnOverrides,
 				agentText?: TurnAgentText,
-				entryId?: string
+				entryId?: string,
+				hostedTurn?: boolean
 			) => {
 				try {
 					const args: Parameters<typeof callback> = [
@@ -68,13 +74,15 @@ export function createQueueRemoteApi() {
 						images,
 						background,
 						held,
+						consultChain,
 						mentionRouting,
 						dispatchCallback,
 						control,
 					];
-					if (turnOverrides || agentText || entryId) args.push(turnOverrides);
-					if (agentText || entryId) args.push(agentText);
-					if (entryId) args.push(entryId);
+					if (turnOverrides || agentText || entryId || hostedTurn) args.push(turnOverrides);
+					if (agentText || entryId || hostedTurn) args.push(agentText);
+					if (entryId || hostedTurn) args.push(entryId);
+					if (hostedTurn) args.push(true);
 					callback(...args);
 				} catch (error) {
 					ipcRenderer.send(responseChannel, { success: false });

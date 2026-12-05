@@ -5,6 +5,7 @@ import type { WebServer } from '../WebServer';
 import type { WebServerFactoryDependencies } from '../web-server-factory';
 import { logger } from '../../utils/logger';
 import { isWebContentsAvailable } from '../../utils/safe-send';
+import type { ConsultChain } from '../../../shared/consultBudget';
 import { requestFromRenderer } from './remoteRequest';
 import {
 	parseQueueSteerResult,
@@ -76,12 +77,14 @@ export function registerQueueCallbacks(
 			images?: string[],
 			background?: boolean,
 			held?: boolean,
+			consultChain?: ConsultChain,
 			mentionRouting?: MentionRouting,
 			dispatchCallback?: boolean,
 			control?: PianolaQueueControl,
 			turnOverrides?: TurnOverrides,
 			agentText?: TurnAgentText,
-			entryId?: string
+			entryId?: string,
+			hostedTurn?: boolean
 		) => {
 			const mainWindow = resolveSessionWindow(sessionId);
 			if (!mainWindow) {
@@ -132,15 +135,17 @@ export function registerQueueCallbacks(
 					images,
 					background,
 					held,
+					consultChain,
 					mentionRouting,
 					dispatchCallback,
-					// Positional: the overrides follow `control`, and the agent-only text follows the
-					// overrides, and the entry id follows the agent-only text; a slot before a sent one
-					// is sent as undefined.
-					...(control || turnOverrides || agentText || entryId ? [control] : []),
-					...(turnOverrides || agentText || entryId ? [turnOverrides] : []),
-					...(agentText || entryId ? [agentText] : []),
-					...(entryId ? [entryId] : [])
+					// Positional: the overrides follow `control`, the agent-only text follows the
+					// overrides, the entry id follows the agent-only text, and the hosted-turn mark
+					// follows the entry id; a slot before a sent one is sent as undefined.
+					...(control || turnOverrides || agentText || entryId || hostedTurn ? [control] : []),
+					...(turnOverrides || agentText || entryId || hostedTurn ? [turnOverrides] : []),
+					...(agentText || entryId || hostedTurn ? [agentText] : []),
+					...(entryId || hostedTurn ? [entryId] : []),
+					...(hostedTurn ? [true] : [])
 				);
 
 				const timeoutId = setTimeout(() => {

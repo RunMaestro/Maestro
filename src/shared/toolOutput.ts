@@ -168,8 +168,12 @@ function discardStaleTurnActivity(logs: unknown[], showThinking: unknown): unkno
 
 /**
  * Normalize one AI tab before saving the merged transcript or loading it
- * back. Remove stale activity before applying the tail cap so it cannot evict
- * the prompt or reply.
+ * back: its tool results and inputs, and its transcript tail to the newest
+ * {@link MAX_PERSISTED_SESSION_LOGS} entries. The renderer trims the tail before
+ * it saves, but rows written by any other path (or before the cap existed) kept
+ * every entry. Remove stale activity before applying the tail cap so it cannot
+ * evict the prompt or reply. A document chat (`documentOrigin`) keeps its whole
+ * transcript: reopening the chat reads its history from this saved copy.
  */
 function compactTab(value: unknown): CompactedValue<unknown> {
 	if (!value || typeof value !== 'object') return { value, count: 0 };
@@ -177,7 +181,8 @@ function compactTab(value: unknown): CompactedValue<unknown> {
 	const logs = Array.isArray(tab.logs)
 		? discardStaleTurnActivity(tab.logs, tab.showThinking)
 		: tab.logs;
-	const overCap = Array.isArray(logs) && logs.length > MAX_PERSISTED_SESSION_LOGS;
+	const overCap =
+		!tab.documentOrigin && Array.isArray(logs) && logs.length > MAX_PERSISTED_SESSION_LOGS;
 	const tail = overCap ? logs.slice(-MAX_PERSISTED_SESSION_LOGS) : logs;
 	const compacted = compactLogs(tail);
 	const count = compacted.count + (tail !== tab.logs ? 1 : 0);

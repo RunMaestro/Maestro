@@ -1,11 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMockAITab, createMockSession } from '../../helpers';
+import { useTabStore } from '../../../renderer/stores/tabStore';
+import { commitTranslationSession } from '../../../shared/maestro-lib/translation/session';
 import { canonicalJson } from '../../../shared/canonicalJson';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import {
+	prepareProviderTranslationForSend,
 	requestProviderTranslation,
 	resumeDeferredProviderTranslations,
+	translationHoldOf,
+	translationReviewDestination,
 } from '../../../renderer/services/providerTranslation';
+import { registerSessionPersistenceFlush } from '../../../renderer/services/sessionPersistenceFlush';
+import { TranslationSendHeldError } from '../../../shared/maestro-lib/translation/send';
+import type { QueuedItem } from '../../../renderer/types';
 import type {
 	TranslationPlan,
 	TranslationReport,
@@ -38,7 +46,12 @@ const plan: TranslationPlan = {
 	counts: { records: 2, artifacts: 1, bytes: 100 },
 	fingerprint: 'synthetic-fingerprint',
 };
-const request: TranslationRequest = { agentId: 'agent', destination: 'codex', action: 'apply' };
+const request: TranslationRequest = {
+	agentId: 'agent',
+	destination: 'codex',
+	action: 'apply',
+	projectResourcesIntoRepo: true,
+};
 const translateProvider = vi.fn<(input: TranslationRequest) => Promise<TranslationReport>>();
 let originalMaestro: typeof window.maestro;
 
@@ -94,6 +107,265 @@ afterEach(async () => {
 });
 
 describe('deferred provider translation client', () => {
+	it.each([false, true])(
+		'reopens and wakes parked tabs, translating on first send (older destination: %s)',
+		async (olderDestination) => {
+			const original = useSessionStore.getState().sessions[0];
+			const closed = createMockAITab({
+				id: 'closed',
+				agentSessionId: 'closed-source',
+				inputValue: 'closed draft',
+				providerSessions: olderDestination
+					? { codex: { agentSessionId: 'older-codex' } }
+					: undefined,
+			});
+			const sleeping = createMockAITab({ id: 'sleeping', agentSessionId: 'sleep-source' });
+			const source = {
+				...original,
+				unifiedClosedTabHistory: [
+					{ type: 'ai' as const, tab: closed, unifiedIndex: 1, closedAt: 1 },
+				],
+				snoozedTabs: [
+					{
+						id: 'snooze',
+						type: 'ai' as const,
+						tab: sleeping,
+						unifiedIndex: 2,
+						snoozedAt: 1,
+						wakeAt: 999999,
+					},
+				],
+			};
+			const switched = commitTranslationSession(source, 'codex', plan.id, [
+				{
+					tabId: 'tab',
+					sourceSessionId: 'source-final',
+					destinationSessionId: 'open-codex',
+					artifacts: [],
+					lineage: {},
+				},
+			]);
+			useSessionStore.setState({ sessions: [switched] });
+			const reopenedTabId = useTabStore.getState().reopenClosedTab()!.tabId;
+			const wokenTabId = useTabStore.getState().unsnoozeTab('agent', 'snooze')!.tabId;
+			expect(translateProvider).not.toHaveBeenCalled();
+			const reopened = useSessionStore.getState().sessions[0];
+			expect(reopened.aiTabs.find((tab) => tab.id === reopenedTabId)?.agentSessionId).toBe(
+				olderDestination ? 'older-codex' : null
+			);
+			expect(reopened.aiTabs.find((tab) => tab.id === reopenedTabId)?.pendingTranslation).toBe(
+				'claude-code'
+			);
+			expect(
+				reopened.aiTabs.find((tab) => tab.id === wokenTabId)?.providerSessions?.['claude-code']
+					?.agentSessionId
+			).toBe('sleep-source');
+			const scoped = {
+				...plan,
+				status: 'ready' as const,
+				tabId: reopenedTabId,
+				tabs: [
+					{ tabId: reopenedTabId, sourceSessionId: 'closed-source', records: 2, newRecords: 2 },
+				],
+			};
+			translateProvider.mockImplementation(async (request) =>
+				request.action === 'plan'
+					? { success: true, plan: scoped }
+					: {
+							success: true,
+							plan: scoped,
+							result: {
+								success: true,
+								state: 'committed',
+								plan: scoped,
+								mappings: [
+									{
+										tabId: reopenedTabId,
+										sourceSessionId: 'closed-source',
+										destinationSessionId: 'closed-codex',
+										artifacts: [],
+										lineage: {},
+									},
+								],
+							},
+						}
+			);
+			expect(await prepareProviderTranslationForSend('agent', reopenedTabId, 'codex')).toBe(
+				'closed-codex'
+			);
+			expect(translateProvider.mock.calls.map(([request]) => request.action)).toEqual([
+				'plan',
+				'apply',
+			]);
+			expect(
+				useSessionStore.getState().sessions[0].aiTabs.find((tab) => tab.id === reopenedTabId)
+					?.inputValue
+			).toBe('closed draft');
+		}
+	);
+	it('prepares a pending destination and returns the translated resume ID', async () => {
+		const original = useSessionStore.getState().sessions[0];
+		const session = {
+			...original,
+			toolType: 'codex' as const,
+			aiTabs: original.aiTabs.map((tab) => ({
+				...tab,
+				agentSessionId: null,
+				providerSessions: { 'claude-code': { agentSessionId: 'source-final' } },
+				state: 'busy' as const,
+			})),
+		};
+		useSessionStore.setState({ sessions: [session] });
+		const scoped = { ...plan, tabId: 'tab', status: 'ready' as const };
+		translateProvider.mockImplementation(async (request) => {
+			expect(useSessionStore.getState().sessions[0].aiTabs[0].translatingFrom).toBe('claude-code');
+			expect(
+				vi.mocked(window.maestro.sessions.setMany).mock.calls.at(-1)?.[0][0].aiTabs?.[0]
+					.translatingFrom
+			).toBeUndefined();
+			return request.action === 'plan'
+				? { success: true, plan: scoped }
+				: {
+						success: true,
+						plan: scoped,
+						result: {
+							success: true,
+							state: 'committed',
+							plan: scoped,
+							mappings: [
+								{
+									tabId: 'tab',
+									sourceSessionId: 'source-final',
+									destinationSessionId: 'resumed',
+									artifacts: [],
+									lineage: {},
+								},
+							],
+						},
+					};
+		});
+		expect(await prepareProviderTranslationForSend('agent', 'tab', 'codex')).toBe('resumed');
+		expect(useSessionStore.getState().sessions[0].aiTabs[0].inputValue).toBe('draft stays');
+		expect(useSessionStore.getState().sessions[0].aiTabs[0].translatingFrom).toBeUndefined();
+	});
+	it('applies one tab mapping without switching the agent or touching another tab', async () => {
+		const original = useSessionStore.getState().sessions[0];
+		const other = createMockAITab({ id: 'other', agentSessionId: 'untouched' });
+		const session = {
+			...original,
+			aiTabs: [...original.aiTabs, other],
+			customModel: 'agent-model',
+		};
+		useSessionStore.setState({ sessions: [session] });
+		const scopedPlan = { ...plan, tabId: 'tab', status: 'ready' as const };
+		const result = {
+			success: true,
+			state: 'committed' as const,
+			plan: scopedPlan,
+			mappings: [
+				{
+					tabId: 'tab',
+					sourceSessionId: 'source-final',
+					destinationSessionId: 'translated-tab',
+					artifacts: [],
+					lineage: {},
+				},
+			],
+		};
+		vi.mocked(window.maestro.sessions.getAll).mockResolvedValue([
+			{
+				...session,
+				providerMigration: {
+					operationId: plan.id,
+					tabId: 'tab',
+					destination: 'codex',
+					state: 'committed',
+					verification: 'unverified',
+				},
+			},
+		] as any);
+		translateProvider.mockResolvedValue({ success: true, plan: scopedPlan, result });
+		await requestProviderTranslation({ ...request, tabId: 'tab' });
+		const updated = useSessionStore.getState().sessions[0];
+		expect(updated.toolType).toBe(session.toolType);
+		expect(updated.customModel).toBe('agent-model');
+		expect(updated.aiTabs[1]).toBe(other);
+		expect(updated.aiTabs[0].providerSessions?.codex?.agentSessionId).toBe('translated-tab');
+		expect(updated.aiTabs[0].agentSessionId).toBe('source-final');
+		expect(updated.aiTabs[0].logs).toEqual([
+			expect.objectContaining({
+				source: 'system',
+				contextTranslation: expect.objectContaining({
+					operationId: scopedPlan.id,
+					source: { provider: 'claude-code', version: scopedPlan.source.version },
+					destination: { provider: 'codex', version: scopedPlan.destination.version },
+				}),
+			}),
+		]);
+		await requestProviderTranslation({ ...request, tabId: 'tab' });
+		expect(useSessionStore.getState().sessions[0].aiTabs[0].logs).toEqual(updated.aiTabs[0].logs);
+		expect(translateProvider).toHaveBeenCalledWith(expect.objectContaining({ tabId: 'tab' }));
+	});
+	it.each([false, true])(
+		'ignores changed and new notes after deferral with warnings=%s',
+		async (withWarning) => {
+			const warning: TranslationLimitation = {
+				code: 'unverified-native-resume',
+				severity: 'warning',
+				message: 'Unverified',
+			};
+			const warnings = withWarning ? [warning] : [];
+			const deferredPlan: TranslationPlan = {
+				...plan,
+				limitations: [
+					...warnings,
+					{ code: 'native-cwd-drift', severity: 'info', message: 'Original note' },
+				],
+			};
+			const readyPlan: TranslationPlan = {
+				...deferredPlan,
+				status: 'ready',
+				limitations: [
+					...warnings,
+					{ code: 'native-cwd-drift', severity: 'info', message: 'Changed note' },
+					{ code: 'historical-instructions', severity: 'info', message: 'New note' },
+				],
+			};
+			translateProvider
+				.mockResolvedValueOnce({
+					success: false,
+					plan: deferredPlan,
+					result: { success: false, state: 'deferred', plan: deferredPlan, mappings: [] },
+				})
+				.mockResolvedValueOnce({ success: true, plan: readyPlan })
+				.mockResolvedValueOnce({
+					success: true,
+					plan: readyPlan,
+					result: {
+						success: true,
+						state: 'committed',
+						plan: readyPlan,
+						mappings: [
+							{
+								tabId: 'tab',
+								sourceSessionId: 'source-final',
+								destinationSessionId: 'destination-native',
+								artifacts: [],
+								lineage: {},
+							},
+						],
+					},
+				});
+			await requestProviderTranslation({ ...request, acceptLimitations: withWarning });
+			expect(
+				useSessionStore.getState().sessions[0].providerMigration?.acceptedLimitationCodes
+			).toEqual(warnings.map(canonicalJson));
+			const completion = requestProviderTranslation(request, { waitForDeferred: true });
+			await vi.runAllTimersAsync();
+			expect((await completion).result?.state).toBe('committed');
+			expect(translateProvider).toHaveBeenCalledTimes(3);
+		}
+	);
 	it.each([undefined, false, true])(
 		'finishes a clean deferral with acceptance=%s and keeps the final source identity',
 		async (acceptLimitations) => {
@@ -128,6 +400,7 @@ describe('deferred provider translation client', () => {
 				state: 'deferred',
 				verification: 'verified',
 				acceptLimitations: acceptLimitations === true,
+				projectResourcesIntoRepo: true,
 			});
 			const completion = requestProviderTranslation(request, { waitForDeferred: true });
 			await vi.runAllTimersAsync();
@@ -147,15 +420,17 @@ describe('deferred provider translation client', () => {
 		}
 	);
 
-	it('resumes a saved clean deferral without granting warning acceptance', async () => {
+	it('resumes saved tab scope and resource consent without granting warning acceptance', async () => {
 		const session = useSessionStore.getState().sessions[0];
 		session.providerMigration = {
 			operationId: plan.id,
+			tabId: 'tab',
 			destination: 'codex',
 			state: 'deferred',
 			verification: 'verified',
 			acceptLimitations: false,
 			acceptedLimitationCodes: [],
+			projectResourcesIntoRepo: true,
 		};
 		translateProvider
 			.mockResolvedValueOnce({ success: true, plan: { ...plan, status: 'ready' } })
@@ -166,8 +441,10 @@ describe('deferred provider translation client', () => {
 		expect((await completion).error).toBe('Synthetic staging refusal');
 		expect(translateProvider).toHaveBeenLastCalledWith({
 			...request,
+			tabId: 'tab',
 			acceptLimitations: false,
 			selectedUserResources: undefined,
+			projectResourcesIntoRepo: true,
 			planId: plan.id,
 		});
 		expect(useSessionStore.getState().sessions[0].toolType).toBe('claude-code');
@@ -193,6 +470,7 @@ describe('deferred provider translation client', () => {
 		const completion = requestProviderTranslation(request, { waitForDeferred: true });
 		await vi.runAllTimersAsync();
 		expect((await completion).error).toContain('new migration limitations');
+		expect(useSessionStore.getState().sessions[0].aiTabs[0].logs).toEqual([]);
 		expect(translateProvider).toHaveBeenCalledTimes(2);
 		expect(useSessionStore.getState().sessions[0]).toMatchObject({
 			toolType: 'claude-code',
@@ -466,4 +744,127 @@ describe('Grok provider translation client', () => {
 			});
 		}
 	);
+});
+
+describe('a held send', () => {
+	const hold = { provider: 'codex' as const, reason: 'Review context translation first.' };
+	const heldItem: QueuedItem = {
+		id: 'held',
+		timestamp: 0,
+		tabId: 'tab',
+		type: 'message',
+		text: 'send me',
+		paused: true,
+		translationHold: hold,
+	};
+	/** The live agent mid-dispatch: the tab marked busy, the message out of the queue. */
+	function dispatching() {
+		const original = useSessionStore.getState().sessions[0];
+		const session = {
+			...original,
+			toolType: 'codex' as const,
+			state: 'busy' as const,
+			thinkingStartTime: 1796062504684,
+			executionQueue: [],
+			aiTabs: original.aiTabs.map((tab) => ({
+				...tab,
+				agentSessionId: null,
+				providerSessions: { 'claude-code': { agentSessionId: 'source-final' } },
+				state: 'busy' as const,
+				thinkingStartTime: 1796062504684,
+			})),
+			orphanedThinkingTabs: [createMockAITab({ id: 'orphan', agentSessionId: 'orphan-source' })],
+		};
+		useSessionStore.setState({ sessions: [session] });
+		translateProvider.mockResolvedValue({ success: true, plan: { ...plan, tabId: 'tab' } });
+		return session;
+	}
+
+	it('plans through the tracked persistence, never a raw write of the busy dispatch', async () => {
+		dispatching();
+		const flush = vi.fn().mockResolvedValue(undefined);
+		registerSessionPersistenceFlush(flush);
+		try {
+			await requestProviderTranslation({ ...request, tabId: 'tab', action: 'plan' });
+		} finally {
+			registerSessionPersistenceFlush(null);
+		}
+		// A raw write put the busy tab and the emptied queue on disk behind the persistence
+		// baseline, so the release after the hold never reached disk.
+		expect(window.maestro.sessions.setMany).not.toHaveBeenCalled();
+		expect(flush).toHaveBeenCalledTimes(1);
+		const [flushed] = flush.mock.calls[0][0];
+		expect(flushed.providerTranslationTabInventory.map((tab: { id: string }) => tab.id)).toEqual(
+			expect.arrayContaining(['tab', 'orphan'])
+		);
+	});
+
+	it('without the tracked persistence, writes only the persisted form', async () => {
+		dispatching();
+		await requestProviderTranslation({ ...request, tabId: 'tab', action: 'plan' });
+		const [[written]] = vi.mocked(window.maestro.sessions.setMany).mock.calls[0];
+		expect(written.aiTabs[0].state).toBe('idle');
+		expect(written.aiTabs[0].thinkingStartTime).toBeUndefined();
+		expect(written.orphanedThinkingTabs).toBeUndefined();
+		// Main still sees the parked tab's native identity through the inventory.
+		expect(
+			written.providerTranslationTabInventory?.find((tab: { id: string }) => tab.id === 'orphan')
+		).toMatchObject({ agentSessionId: 'orphan-source' });
+	});
+
+	it('names the hold only for a refusal that needs review', () => {
+		expect(translationHoldOf(new TranslationSendHeldError(hold.reason), 'codex')).toEqual(hold);
+		// A deferred refusal resumes on its own; any other failure is not a translation hold.
+		expect(translationHoldOf(new TranslationSendHeldError('wait', true), 'codex')).toBeUndefined();
+		expect(translationHoldOf(new Error('spawn refused'), 'codex')).toBeUndefined();
+	});
+
+	it("reviews toward the held message's provider, else the tab's own", () => {
+		const session = dispatching();
+		expect(translationReviewDestination(session as any, 'tab')).toBe('codex');
+		expect(
+			translationReviewDestination(
+				{
+					...session,
+					executionQueue: [{ ...heldItem, translationHold: { ...hold, provider: 'grok' } }],
+				} as any,
+				'tab'
+			)
+		).toBe('grok');
+		expect(() => translationReviewDestination(session as any, 'missing')).toThrow(
+			'Translation tab not found'
+		);
+	});
+
+	it('a committed review of the tab sends the messages it held', async () => {
+		const original = useSessionStore.getState().sessions[0];
+		const other: QueuedItem = { ...heldItem, id: 'other-tab', tabId: 'other' };
+		const session = { ...original, executionQueue: [heldItem, other] };
+		useSessionStore.setState({ sessions: [session] });
+		const scopedPlan = { ...plan, tabId: 'tab', status: 'ready' as const };
+		vi.mocked(window.maestro.sessions.getAll).mockResolvedValue([session] as any);
+		translateProvider.mockResolvedValue({
+			success: true,
+			plan: scopedPlan,
+			result: {
+				success: true,
+				state: 'committed',
+				plan: scopedPlan,
+				mappings: [
+					{
+						tabId: 'tab',
+						sourceSessionId: 'source-final',
+						destinationSessionId: 'translated-tab',
+						artifacts: [],
+						lineage: {},
+					},
+				],
+			},
+		});
+		await requestProviderTranslation({ ...request, tabId: 'tab', planId: scopedPlan.id });
+		const [released, untouched] = useSessionStore.getState().sessions[0].executionQueue;
+		expect(released).toMatchObject({ id: 'held', paused: false });
+		expect(released).not.toHaveProperty('translationHold');
+		expect(untouched).toEqual(other);
+	});
 });

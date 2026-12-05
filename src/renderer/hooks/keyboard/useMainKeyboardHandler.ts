@@ -32,6 +32,7 @@ import { groupChatOutputSearchKey, isActiveOutputSearchOpen } from '../../utils/
 import { toggleGroupChatRightTab } from '../../utils/groupChatRightTab';
 import { OUTPUT_SEARCH_INPUT_SELECTOR } from '../ui/useOutputSearchLayer';
 import { tileNewTabInSession } from '../../services/tileNewTabAction';
+import { requestDictationShortcutPress } from '../../services/dictation';
 import type { TileableTabKind } from '../tabs/tileNewTab';
 import { isMacOSKeyboard } from '../../utils/platformUtils';
 import { editClipboardImage } from '../../components/ImageAnnotator/editClipboardImage';
@@ -452,6 +453,11 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 					!e.shiftKey &&
 					keyLower === 'f';
 
+				// Dictation writes into the focused text box, and a modal's text box
+				// is as much a text box as the composer, so the chord stays live
+				// behind both guards below.
+				const isDictateShortcut = ctx.isShortcut(e, 'dictate');
+
 				if (ctx.hasOpenModal()) {
 					// TRUE MODAL is open - block most shortcuts from App.tsx
 					// The modal's own handler will handle Cmd+Shift+[] if it supports it
@@ -468,7 +474,8 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 						!isMarkdownToggleShortcut &&
 						!isFontSizeShortcut &&
 						!isConcertoToggleShortcut &&
-						!isPromptComposerCycleShortcut
+						!isPromptComposerCycleShortcut &&
+						!isDictateShortcut
 					) {
 						return;
 					}
@@ -501,7 +508,8 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 						!isOutputSearchGlobalShortcut &&
 						!isOutputSearchRefocusShortcut &&
 						!isConcertoToggleShortcut &&
-						!isFontSizeShortcut
+						!isFontSizeShortcut &&
+						!isDictateShortcut
 					) {
 						return;
 					}
@@ -762,6 +770,14 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				e.preventDefault();
 				useModalStore.getState().openModal('snoozedTabs');
 				trackShortcut('showSnoozeList');
+			} else if (ctx.isShortcut(e, 'tabCleanupSuggestions')) {
+				e.preventDefault();
+				useModalStore.getState().openModal('tabCleanup');
+				trackShortcut('tabCleanupSuggestions');
+			} else if (ctx.isShortcut(e, 'openDelegationGraph')) {
+				e.preventDefault();
+				useModalStore.getState().openModal('delegationGraph');
+				trackShortcut('openDelegationGraph');
 			} else if (ctx.isShortcut(e, 'openLeaderboard')) {
 				e.preventDefault();
 				useModalStore.getState().openModal('leaderboard');
@@ -789,6 +805,15 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				e.preventDefault();
 				openMediaPlayerFromShortcut();
 				trackShortcut('openMediaPlayer');
+			} else if (ctx.isShortcut(e, 'dictate')) {
+				// The press is classified elsewhere (DictationHost): a tap toggles
+				// and a hold records while held, so only the FIRST keydown of a held
+				// chord counts. The repeats are swallowed so they do not type.
+				e.preventDefault();
+				if (!e.repeat) {
+					requestDictationShortcutPress();
+					trackShortcut('dictate');
+				}
 			} else if (ctx.isShortcut(e, 'mediaPlayPause')) {
 				e.preventDefault();
 				useMediaPlaybackStore.getState().requestToggle();
@@ -1189,34 +1214,27 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				}
 				trackShortcut('jumpToBottom');
 			} else if (ctx.isShortcut(e, 'toggleMarkdownMode')) {
-				// Toggle markdown raw mode for AI message history
-				// Skip when in AutoRun panel (it has its own Cmd+E handler for edit/preview toggle)
-				// Skip when Auto Run is running (editing is locked)
-				// Note: FilePreview handles its own Cmd+E with stopPropagation when focused,
-				// so if the event reaches here, the user isn't interacting with a file tab.
-				// Check both state-based detection AND DOM-based detection for robustness
-				// Who actually holds focus decides this, not the panel-selection state.
+				// Toggle markdown raw mode for AI message history.
 				//
-				// Two defects lived in these three lines. `?.closest(...) !== null`
-				// evaluated to `undefined !== null`, i.e. TRUE, whenever nothing was
-				// focused - so a moment with no `document.activeElement` silently
-				// claimed the caret was in Auto Run and swallowed the toggle. And
-				// `activeFocus`/`activeRightTab` are a proxy: they describe which
-				// panel was last selected, not where the caret is, so they can still
-				// read 'right'/'autorun' while the user is reading the chat.
+				// The Auto Run panel and FilePreview answer Cmd+E themselves and stop
+				// it while focus is inside them, so an event that gets here belongs to
+				// the chat. The one check left is DOM containment, as a guard for an
+				// Auto Run surface that does not stop the event: only the element
+				// that holds focus can say the user is in Auto Run.
 				//
-				// DOM containment answers the real question, so it wins whenever
-				// there is a genuine focus target. The state pair is consulted only
-				// when nothing meaningful is focused and it is the sole signal left.
+				// Two guards used to sit here and both killed the chord in plain chat:
+				// - A running Auto Run (no worktree) skipped the toggle. That lock is
+				//   for the Auto Run DOCUMENT editor; the chat transcript has nothing
+				//   to do with it, so Cmd+E went dead for the length of every run.
+				// - With nothing focused, `activeFocus`/`activeRightTab` stood in for
+				//   focus and read 'right'/'autorun' from a selection the user had
+				//   long left. The Auto Run panel's own handler needs focus inside the
+				//   panel, so in that state nobody answered the key at all.
 				const activeElement = document.activeElement;
-				const hasRealFocus = activeElement instanceof Element && activeElement !== document.body;
-				const isInAutoRunPanel = hasRealFocus
-					? activeElement.closest('[data-tour="autorun-panel"]') !== null
-					: ctx.activeFocus === 'right' && ctx.activeRightTab === 'autorun';
-				// Check if Auto Run is running and editing is locked (running without worktree)
-				const isAutoRunLocked =
-					ctx.activeBatchRunState?.isRunning && !ctx.activeBatchRunState?.worktreeActive;
-				if (!isInAutoRunPanel && !isAutoRunLocked) {
+				const isInAutoRunPanel =
+					activeElement instanceof Element &&
+					activeElement.closest('[data-tour="autorun-panel"]') !== null;
+				if (!isInAutoRunPanel) {
 					e.preventDefault();
 					// Toggle chat raw text mode (not file preview edit mode)
 					ctx.setChatRawTextMode(!ctx.chatRawTextMode);
