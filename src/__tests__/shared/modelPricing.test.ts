@@ -148,17 +148,17 @@ describe('computeClaudeUsageCost', () => {
 		expect(result.cacheCreationTokens).toBe(400);
 	});
 
-	it('ignores malformed lines, non-usage lines, and synthetic-model usage falls back to default', () => {
+	it('ignores malformed lines, non-usage lines, and prices synthetic-model usage at zero', () => {
 		const content = [
 			'not valid json at all',
 			JSON.stringify({ type: 'user', message: { content: 'hello' } }),
-			assistantLine('<synthetic>', { input_tokens: 1_000_000 }), // unknown -> default $3
+			assistantLine('<synthetic>', { input_tokens: 1_000_000 }), // no model produced it -> free
 			'',
 		].join('\n');
 
 		const result = computeClaudeUsageCost(content);
 		expect(result.inputTokens).toBe(1_000_000);
-		expect(result.costUsd).toBeCloseTo(3, 10); // default Sonnet input rate
+		expect(result.costUsd).toBe(0);
 	});
 
 	it('prices usage with a missing model field at the default tier', () => {
