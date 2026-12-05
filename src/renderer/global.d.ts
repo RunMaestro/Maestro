@@ -5398,6 +5398,9 @@ interface MaestroAPI {
 		validateApiKey: (key: string) => Promise<{ valid: boolean }>;
 	};
 
+	// Memory Agent API (install agent-memory-kit for a new agent)
+	memoryKit: import('../main/preload/memoryKit').MemoryKitApi;
+
 	// Maestro CLI API (status check + install/update)
 	maestroCli: {
 		checkStatus: () => Promise<MaestroCliStatus>;

@@ -1,0 +1,245 @@
+#!/usr/bin/env bash
+# Memory helper for agent-memory-kit. Run from anywhere inside the project.
+#
+#   mem init <agent>              create any missing files in agents/<agent>/ from templates (never overwrites)
+#   mem lock <agent> [secs]       take <agent>'s memory lock (waits up to secs, default 120); prints TOKEN=<t>
+#   mem unlock <agent> <token>    release the lock you took (refused if the token is not the holder's)
+#   mem status [agent]            show lock state (one agent, or all)
+#   mem today <agent>             print (and create) today's daily file path
+#
+# Every agent owns agents/<agent>/ (bank/, MEMORY.md, daily/), so agents never share
+# memory or block each other; the lock only serializes sessions of the SAME agent.
+# The lock is a directory (atomic mkdir) at agents/<agent>/.lock holding the holder's
+# token. A lock older than MEM_LOCK_STALE_SECS (default 600 = 10 min) is abandoned:
+# it is force-cleared and retaken in one guarded step, a WARNING goes to stderr and to
+# agents/<agent>/lock-warnings.log, and the caller takes it. A holder whose lock was
+# force-cleared gets an error from `unlock`, so it knows its edits were unprotected.
+set -euo pipefail
+unset CDPATH
+
+STALE="${MEM_LOCK_STALE_SECS:-600}"
+ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"          # .maestro/memory
+KIT="$ROOT/.kit"
+
+now() { date +%s; }
+stamp() { date '+%Y-%m-%d %H:%M:%S %z'; }
+die() { echo "mem: $*" >&2; exit 1; }
+is_uint() { case "${1:-}" in ""|*[!0-9]*) return 1 ;; *) [ "${#1}" -le 12 ] ;; esac; }
+is_uint "$STALE" || die "MEM_LOCK_STALE_SECS must be a whole number of seconds"
+GUARD_TRIES="${MEM_GUARD_TRIES:-300}"   # x 0.1s
+case "$GUARD_TRIES" in ""|*[!0-9]*) die "MEM_GUARD_TRIES must be a whole number from 1 to 9999" ;; esac
+[ "${#GUARD_TRIES}" -le 4 ] && [ "$((10#$GUARD_TRIES))" -ge 1 ] || die "MEM_GUARD_TRIES must be a whole number from 1 to 9999"
+GUARD_TRIES=$((10#$GUARD_TRIES))
+HOST="$(uname -n)"; LN_ERR=""
+
+agent_dir() {
+	case "${1:-}" in ""|.|..|*[!A-Za-z0-9._-]*) die "agent name: letters, digits, . _ - only" ;; esac
+	local d="$ROOT/agents/$1"
+	[ ! -L "$ROOT/agents" ] && [ ! -L "$d" ] || die "refusing symlinked memory directory: $d"
+	echo "$d"
+}
+
+# Modification time of a path, in epoch seconds (BSD and GNU stat differ).
+mtime() {
+	if [ "$(uname -s)" = Darwin ] || [ "$(uname -s)" = FreeBSD ]; then stat -f %m "$1"; else stat -c %Y "$1"; fi
+}
+
+field() { sed -n "s/^$1=//p" "$LOCK/info" 2>/dev/null | head -1 || true; }
+
+lock_age() {
+	local t; t="$(field since_epoch)"
+	is_uint "$t" || t="$(mtime "$LOCK" 2>/dev/null || true)"
+	is_uint "$t" || { echo "$STALE"; return; }   # unreadable lock: treat as stale
+	local age=$(( $(now) - 10#$t ))
+	[ "$age" -ge 0 ] || age=0
+	echo "$age"
+}
+
+new_token() { printf '%s-%s-%s' "$(now)" "$$" "${RANDOM}${RANDOM}"; }
+
+# Every change to an agent's lock (take, release, reclaim) happens under a short-lived
+# guard, so a release or a stale reclaim can never delete a lock another session just took.
+# The guard is a symlink whose target names its holder (pid, host, token): created in one
+# atomic step, so it never exists without an owner. It is cleared only when its holder's
+# process is gone (never by age, so a holder suspended mid-step keeps it), one clearer at a
+# time ($GUARD.break) with the owner re-read under it. A session only drops its own guard.
+owner_field() { printf '%s\n' "$1" | tr ',' '\n' | sed -n "s/^$2=//p"; }
+# kill -0 is a bash builtin (no ps needed); "not permitted" means the process exists.
+pid_alive() { local e; e="$(LC_ALL=C kill -0 "$1" 2>&1)" && return 0; case "$e" in *ermitted*) return 0 ;; esac; return 1; }
+# Make the lock link $2 (target $1). 0: taken, $2 itself is now that link (-n never follows
+# a symlink to a directory; if $2 is a real directory, ln makes the link inside it, which is
+# removed, and the lock counts as held). 1: held by someone else. Any other failure (no
+# write access, no symlinks, a missing folder) stops at once with the reason.
+link_lock() {
+	local err
+	err="$(LC_ALL=C ln -sn "$1" "$2" 2>&1)" || {
+		case "$err" in *"File exists"*) return 1 ;; esac
+		if [ -L "$2" ] || [ -e "$2" ]; then return 1; fi
+		die "cannot create the lock link $2: $err (memory locks need a writable folder on a file system with symlinks)"
+	}
+	[ "$(readlink "$2" 2>/dev/null || true)" = "$1" ] && return 0
+	rm -f "$2/$1"; return 1
+}
+# True when the lock link at $1 was left by a process on this machine that has exited.
+holder_gone() {
+	local v pid; v="$(readlink "$1" 2>/dev/null)" || return 1
+	pid="$(owner_field "$v" pid)"
+	is_uint "$pid" && [ "$(owner_field "$v" host)" = "$HOST" ] && ! pid_alive "$pid"
+}
+guard_take() {
+	local tries=0
+	GUARD_VALUE="pid=$$,host=$HOST,token=$(new_token)"
+	while ! link_lock "$GUARD_VALUE" "$GUARD"; do
+		guard_clear_if_abandoned
+		tries=$((tries + 1))
+		[ "$tries" -le "$GUARD_TRIES" ] || die "memory guard of $GUARD_AGENT is held by $(readlink "$GUARD" 2>/dev/null || echo '?'); if that process is gone and this persists, remove $GUARD and $GUARD.break (rm or rmdir)"
+		sleep 0.1
+	done
+}
+guard_clear_if_abandoned() {
+	mkdir "$GUARD.break" 2>/dev/null || return 0
+	if holder_gone "$GUARD"; then rm -f "$GUARD"; fi
+	rmdir "$GUARD.break" 2>/dev/null || true
+}
+guard_drop() {
+	if [ "$(readlink "$GUARD" 2>/dev/null || true)" = "$GUARD_VALUE" ]; then rm -f "$GUARD"; fi
+}
+
+# Append to the agent's warning log, never through a symlink planted in its place.
+warn_log() {
+	echo "$1" >&2
+	[ -L "$WARNLOG" ] || echo "$1" >> "$WARNLOG"
+}
+
+write_lock() { # called with the guard held and $LOCK just created
+	TOKEN="$(new_token)"
+	printf 'holder=%s\ntoken=%s\nsince_epoch=%s\nsince=%s\n' "$1" "$TOKEN" "$(now)" "$(stamp)" > "$LOCK/info"
+}
+
+cmd_lock() {
+	local holder="${1:-}" wait="${2:-120}" waited=0 dir
+	is_uint "$wait" || die "wait must be a whole number of seconds"
+	dir="$(agent_dir "$holder")"; mkdir -p "$dir"
+	LOCK="$dir/.lock"; GUARD="$dir/.lock-guard"; GUARD_AGENT="$holder"; WARNLOG="$dir/lock-warnings.log"
+	while :; do
+		guard_take
+		if mkdir "$LOCK" 2>/dev/null; then write_lock "$holder"; guard_drop; break; fi
+		if [ "$(lock_age)" -ge "$STALE" ]; then
+			local msg
+			msg="$(stamp) WARNING: force-cleared stale memory lock of agent '$holder' (held $(lock_age)s, limit ${STALE}s, since $(field since))"
+			warn_log "$msg"
+			rm -rf "$LOCK"
+			mkdir "$LOCK"; write_lock "$holder"; guard_drop; break
+		fi
+		guard_drop
+		[ "$waited" -ge "$wait" ] && die "lock busy: $holder's memory is locked for $(lock_age)s by another session; gave up after ${wait}s"
+		sleep 2; waited=$((waited + 2))
+	done
+	echo "LOCKED memory of $holder"
+	echo "TOKEN=$TOKEN"
+	echo "(release with: mem unlock $holder $TOKEN; force-cleared if held over ${STALE}s)"
+}
+
+cmd_unlock() {
+	local holder="${1:-}" token="${2:-}" dir
+	dir="$(agent_dir "$holder")"
+	LOCK="$dir/.lock"; GUARD="$dir/.lock-guard"; GUARD_AGENT="$holder"
+	[ -n "$token" ] || die "usage: mem unlock <agent> <token> (the TOKEN printed by mem lock)"
+	guard_take
+	if [ ! -d "$LOCK" ]; then
+		guard_drop; die "not locked: $holder's lock was already released or force-cleared; your last edits were not protected"
+	fi
+	if [ "$(field token)" != "$token" ]; then
+		guard_drop; die "lock is held by another session (yours was force-cleared after ${STALE}s); not releasing"
+	fi
+	rm -rf "$LOCK"
+	guard_drop
+	echo "UNLOCKED memory of $holder"
+}
+
+status_line() { # <agent>, with $LOCK set
+	if [ -d "$LOCK" ]; then echo "$1: locked for $(lock_age)s (stale after ${STALE}s)"; else echo "$1: free"; fi
+}
+
+cmd_status() {
+	local a d listed=0
+	if [ -n "${1:-}" ]; then LOCK="$(agent_dir "$1")/.lock"; status_line "$1"; return 0; fi
+	[ ! -L "$ROOT/agents" ] || die "refusing symlinked memory directory: $ROOT/agents"
+	for d in "$ROOT"/agents/*/; do
+		[ -d "$d" ] || continue   # no match leaves the pattern itself
+		a="${d%/}"; a="${a##*/}"
+		case "$a" in .|..|*[!A-Za-z0-9._-]*) continue ;; esac
+		listed=1
+		if [ -L "${d%/}" ]; then echo "$a: skipped (symlinked folder)"; continue; fi
+		LOCK="$ROOT/agents/$a/.lock"; status_line "$a"
+	done
+	[ "$listed" -eq 1 ] || echo "no agents"
+}
+
+# Create dst from template src unless dst exists. All or nothing: the copy is made in a
+# fresh temp file and hard-linked into place, which never replaces a file (or a symlink)
+# another session made meanwhile. Returns 1 if the template could not be read (retried),
+# 2 if the link could not be made and nothing is at dst (no hard links on this file
+# system, or a full disk: no safe way to publish; init stops and says so, with $LN_ERR).
+copy_missing() { # src dst
+	[ -e "$2" ] || [ -L "$2" ] && return 0
+	mkdir -p "$(dirname "$2")" || return 1
+	local tmp; tmp="$(mktemp "$(dirname "$2")/.tmp.XXXXXX")" || return 1
+	if ! sed "s/{{AGENT_NAME}}/$AGENT/g" "$1" > "$tmp" 2>/dev/null; then rm -f "$tmp"; return 1; fi
+	chmod 644 "$tmp"
+	if LN_ERR="$(LC_ALL=C ln -n "$tmp" "$2" 2>&1)" && [ "$2" -ef "$tmp" ]; then
+		echo "created ${2#$ROOT/}"
+	elif [ -d "$2" ] && [ ! -L "$2" ]; then
+		rm -f "$2/${tmp##*/}"   # a directory appeared at dst and ln linked inside it; dst stays taken
+	elif [ ! -e "$2" ] && [ ! -L "$2" ]; then
+		rm -f "$tmp"; return 2
+	fi # else: another session made it meanwhile
+	rm -f "$tmp"
+}
+
+init_once() { # uses $dir; returns copy_missing's code
+	local f rc dst
+	for f in "$KIT"/bank/*.md "$KIT/agent/MEMORY.md"; do
+		case "$f" in */agent/MEMORY.md) dst="$dir/MEMORY.md" ;; *) dst="$dir/bank/$(basename "$f")" ;; esac
+		copy_missing "$f" "$dst" || { rc=$?; return "$rc"; }
+	done
+	mkdir -p "$dir/daily"
+}
+
+cmd_init() {
+	AGENT="${1:-}"
+	local tries=0 dir; dir="$(agent_dir "$AGENT")"
+	[ ! -L "$dir/bank" ] && [ ! -L "$dir/daily" ] || die "refusing symlinked memory directory under $dir"
+	# The installer may swap .kit while this reads it. Copies never overwrite, so a pass
+	# that lost its templates mid-way is simply run again.
+	local rc
+	while :; do
+		rc=1; [ -d "$KIT" ] && { init_once && break; rc=$?; }
+		[ "$rc" -ne 2 ] || die "could not hard-link a memory file into $dir (a file system without hard links such as FAT/exFAT or some network shares, or a full disk): $LN_ERR"
+		tries=$((tries + 1)); [ "$tries" -lt 50 ] || die "could not create $AGENT's memory files in $dir from the templates at $KIT (missing templates, or a folder that cannot be written)"
+		sleep 0.1
+	done
+	echo "memory ready for $AGENT"
+}
+
+cmd_today() {
+	local agent="${1:-}" f dir
+	dir="$(agent_dir "$agent")"
+	[ ! -L "$dir/daily" ] || die "refusing symlinked memory directory: $dir/daily"
+	f="$dir/daily/$(date +%Y-%m-%d).md"
+	mkdir -p "$(dirname "$f")"
+	[ ! -L "$f" ] || die "refusing symlinked daily file: $f"
+	# noclobber: created exclusively, never through a symlink that appears meanwhile.
+	[ -e "$f" ] || (set -C; printf '# %s %s\n\n' "$agent" "$(date +%Y-%m-%d)" > "$f") 2>/dev/null || true
+	[ -f "$f" ] && [ ! -L "$f" ] || die "could not create $f"
+	echo "$f"
+}
+
+case "${1:-}" in
+	init) shift; cmd_init "$@" ;;
+	lock) shift; cmd_lock "$@" ;;
+	unlock) shift; cmd_unlock "$@" ;;
+	status) shift; cmd_status "$@" ;;
+	today) shift; cmd_today "$@" ;;
+	*) sed -n '2,18p' "$0"; exit 2 ;;
+esac

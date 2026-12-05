@@ -2,11 +2,13 @@
  * NewAgentChoiceModal - Presents two large tiles for creating a new agent:
  * 1. Manual Setup - Opens the standard NewInstanceModal
  * 2. Guided Setup (Wizard) - Opens the full onboarding wizard
+ * 3. Memory Agent (optional) - Manual Setup plus agent-memory-kit: installed
+ *    before the agent is created, bound to its id once it exists (see src/main/memory-kit.ts)
  *
  * Includes an informational note about the in-tab wizard alternative.
  */
 
-import { Bot, Wand2, Info } from 'lucide-react';
+import { Bot, Wand2, Info, Brain } from 'lucide-react';
 import type { Theme } from '../types';
 import { Modal } from './ui/Modal';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
@@ -17,6 +19,8 @@ interface NewAgentChoiceModalProps {
 	onClose: () => void;
 	onManualSetup: () => void;
 	onWizardSetup: () => void;
+	/** When set, a third tile creates a Memory Agent. */
+	onMemorySetup?: () => void;
 	wizardAvailable: boolean;
 }
 
@@ -25,6 +29,7 @@ export function NewAgentChoiceModal({
 	onClose,
 	onManualSetup,
 	onWizardSetup,
+	onMemorySetup,
 	wizardAvailable,
 }: NewAgentChoiceModalProps) {
 	const handleManual = () => {
@@ -35,6 +40,11 @@ export function NewAgentChoiceModal({
 	const handleWizard = () => {
 		onClose();
 		onWizardSetup();
+	};
+
+	const handleMemory = () => {
+		onClose();
+		onMemorySetup?.();
 	};
 
 	// Two tiles side by side at 390px wrap their copy into columns a few words
@@ -48,12 +58,14 @@ export function NewAgentChoiceModal({
 			title="New Agent"
 			priority={MODAL_PRIORITIES.NEW_AGENT_CHOICE}
 			onClose={onClose}
-			width={680}
+			width={onMemorySetup ? 960 : 680}
 			testId="new-agent-choice-modal"
 		>
 			<div className="flex flex-col gap-5">
 				{/* Two large tiles */}
-				<div className={`grid gap-4 ${phone ? 'grid-cols-1' : 'grid-cols-2'}`}>
+				<div
+					className={`grid gap-4 ${phone ? 'grid-cols-1' : onMemorySetup ? 'grid-cols-3' : 'grid-cols-2'}`}
+				>
 					{/* Manual Setup Tile */}
 					<button
 						type="button"
@@ -126,6 +138,44 @@ export function NewAgentChoiceModal({
 							</p>
 						</div>
 					</button>
+
+					{/* Memory Agent Tile */}
+					{onMemorySetup && (
+						<button
+							type="button"
+							onClick={handleMemory}
+							className={tileClass}
+							style={{
+								borderColor: theme.colors.border,
+								backgroundColor: theme.colors.bgMain,
+							}}
+							onMouseEnter={(e) => {
+								e.currentTarget.style.borderColor = theme.colors.accent;
+								e.currentTarget.style.backgroundColor = `${theme.colors.accent}10`;
+							}}
+							onMouseLeave={(e) => {
+								e.currentTarget.style.borderColor = theme.colors.border;
+								e.currentTarget.style.backgroundColor = theme.colors.bgMain;
+							}}
+							data-testid="memory-setup-tile"
+						>
+							<div
+								className="w-16 h-16 rounded-2xl flex items-center justify-center"
+								style={{ backgroundColor: `${theme.colors.accent}20` }}
+							>
+								<Brain className="w-8 h-8" style={{ color: theme.colors.accent }} />
+							</div>
+							<div>
+								<h3 className="text-base font-bold mb-1" style={{ color: theme.colors.textMain }}>
+									Memory Agent
+								</h3>
+								<p className="text-xs leading-relaxed" style={{ color: theme.colors.textDim }}>
+									Manual setup plus its own memory bank that it fills as it learns: lessons, design
+									principles, daily notes, and a Cue heartbeat and nightly dream.
+								</p>
+							</div>
+						</button>
+					)}
 				</div>
 
 				{/* Informational note (moved from wizard) */}

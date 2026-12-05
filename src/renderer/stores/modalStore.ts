@@ -93,6 +93,8 @@ export interface NewInstanceModalData {
 	presetWorkingDir?: string | null;
 	/** The SSH remote `presetWorkingDir` is on, so a folder of an SSH or hosted agent seeds an agent on that remote. Ignored when duplicating. */
 	presetSshRemoteId?: string | null;
+	/** The agent being created is a Memory Agent (agent-memory-kit is installed before the agent is created and bound to it after). */
+	memoryAgent?: boolean;
 }
 
 /** Edit agent modal data */

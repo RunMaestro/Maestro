@@ -15,7 +15,8 @@ import React from 'react';
 import { useEventListener } from '../utils/useEventListener';
 import { generateId } from '../../utils/ids';
 import { withFileTreeRoot } from '../../utils/fileTreeRoot';
-import { useSessionStore, selectSessionById } from '../../stores/sessionStore';
+import { useSessionStore, selectSessionById, updateSessionWith } from '../../stores/sessionStore';
+import { stripMemorySessionMessage } from '../../../shared/memoryKit';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { buildNewAgentRecord, newAgentClaudeInteractive } from '../../../shared/newAgentRecord';
 import { asThinkingMode } from '../../../shared/types';
@@ -2043,6 +2044,34 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			window.maestro.process.sendRemoteUpdateSessionConfigResponse(responseChannel, {
 				success: true,
 			});
+			return;
+		}
+
+		// Memory Agent: `maestro-cli create-agent --memory` takes the naming
+		// line back out when binding the memory failed. It is stripped from the CURRENT
+		// message, so an edit made in the meantime is kept.
+		if (patchObj.stripMemoryNamingLine === true) {
+			updateSessionWith(sessionId, (s) => ({
+				...s,
+				newSessionMessage: stripMemorySessionMessage(s.newSessionMessage),
+			}));
+			const stripped = selectSessionById(sessionId)(useSessionStore.getState());
+			try {
+				const saved = stripped
+					? await window.maestro.sessions.setMany([stripped as any], [])
+					: true;
+				window.maestro.process.sendRemoteUpdateSessionConfigResponse(
+					responseChannel,
+					saved === false
+						? { success: false, error: 'the change could not be saved' }
+						: { success: true }
+				);
+			} catch (error) {
+				window.maestro.process.sendRemoteUpdateSessionConfigResponse(responseChannel, {
+					success: false,
+					error: error instanceof Error ? error.message : String(error),
+				});
+			}
 			return;
 		}
 

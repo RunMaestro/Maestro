@@ -49,6 +49,8 @@ import { AppGroupChatModals } from './AppGroupChatModals';
 import { AppAgentModals } from './AppAgentModals';
 import type { GroupChatErrorInfo } from './AppAgentModals';
 import { getPromptComposerInitialValue } from '../../hooks/modal/usePromptComposerHandlers';
+import { isWindowsPlatform } from '../../utils/platformUtils';
+import { isWebDesktop } from '../../utils/runtimeContext';
 
 /**
  * Combined props interface for the unified AppModals component.
@@ -1013,6 +1015,15 @@ export const AppModals = memo(function AppModals(props: AppModalsProps) {
 					useModalStore.getState().openModal('newInstance', { duplicatingSessionId: null })
 				}
 				onOpenWizardSetup={openWizard}
+				onOpenMemorySetup={
+					// The kit needs bash and the desktop's IPC (not on Windows or web-desktop).
+					isWindowsPlatform() || isWebDesktop()
+						? undefined
+						: () =>
+								useModalStore
+									.getState()
+									.openModal('newInstance', { duplicatingSessionId: null, memoryAgent: true })
+				}
 				wizardAvailable={Boolean(openWizard)}
 			/>
 

@@ -48,7 +48,17 @@ interface CreateAgentOptions {
 	autoRunFolder?: string;
 	background?: boolean;
 	focus?: boolean;
+	/** Create a Memory Agent (agent-memory-kit installed before creation, bound to the new id after). */
+	memory?: boolean;
 	json?: boolean;
+}
+
+/** The desktop's `create_session_result`; `memory` is present when `memoryAgent` was requested. */
+export interface CreateSessionReply {
+	success: boolean;
+	sessionId?: string;
+	error?: string;
+	memory?: { success: boolean; memoryName?: string; error?: string };
 }
 
 /**
@@ -56,16 +66,23 @@ interface CreateAgentOptions {
  * `create-agent` and `duplicate-agent` share; throws when the app is absent.
  */
 export async function sendCreateSession(
-	payload: Record<string, unknown>
-): Promise<{ success: boolean; sessionId?: string; error?: string }> {
+	payload: Record<string, unknown>,
+	timeoutMs?: number
+): Promise<CreateSessionReply> {
 	return withMaestroClient((client) =>
-		client.sendCommand<{ type: string; success: boolean; sessionId?: string; error?: string }>(
+		client.sendCommand<CreateSessionReply & { type: string }>(
 			{ ...payload, type: 'create_session' },
 			'create_session_result',
-			AGENT_CREATION_CLI_TIMEOUT_MS
+			timeoutMs ?? AGENT_CREATION_CLI_TIMEOUT_MS
 		)
 	);
 }
+
+/**
+ * A Memory Agent's reply waits for the kit install (up to 60s), the desktop's own wait for
+ * the new agent, and the memory finish step.
+ */
+const MEMORY_CREATE_TIMEOUT_MS = AGENT_CREATION_CLI_TIMEOUT_MS + 75_000;
 
 export async function createAgent(name: string, options: CreateAgentOptions): Promise<void> {
 	if (!VALID_TYPES.has(options.type)) {
@@ -239,19 +256,25 @@ export async function createAgent(name: string, options: CreateAgentOptions): Pr
 	if (codexTransport) payload.codexTransport = codexTransport;
 	if (sessionSshRemoteConfig) payload.sessionSshRemoteConfig = sessionSshRemoteConfig;
 	if (options.autoRunFolder) payload.autoRunFolderPath = path.resolve(options.autoRunFolder);
+	if (options.memory) payload.memoryAgent = true;
 
 	try {
-		const result = await sendCreateSession(payload);
+		const result = await sendCreateSession(
+			payload,
+			options.memory ? MEMORY_CREATE_TIMEOUT_MS : undefined
+		);
 
 		if (result.success) {
 			if (options.json) {
 				console.log(
 					JSON.stringify({
-						success: true,
+						// With --memory, success means the agent AND its memory; agentId is set either way.
+						success: !options.memory || result.memory?.success === true,
 						agentId: result.sessionId,
 						name,
 						type: options.type,
 						background,
+						...(result.memory ? { memory: result.memory } : {}),
 					})
 				);
 			} else {
@@ -262,6 +285,20 @@ export async function createAgent(name: string, options: CreateAgentOptions): Pr
 				);
 				console.log(`  ID: ${result.sessionId}`);
 				console.log(`  CWD: ${cwd}`);
+				if (result.memory?.success) {
+					console.log(`  Memory: .maestro/memory/agents/${result.memory.memoryName}/`);
+				}
+			}
+			if (options.memory && !result.memory?.success) {
+				// The agent exists; only its memory is missing. Report it and fail the command.
+				if (!options.json) {
+					console.error(
+						formatError(
+							`Agent created, but memory was not added: ${result.memory?.error ?? 'the desktop did not report a memory result'}`
+						)
+					);
+				}
+				process.exit(1);
 			}
 		} else {
 			const msg = result.error || 'Failed to create agent';

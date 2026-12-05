@@ -2588,6 +2588,10 @@ program
 	)
 	.option('--background', 'Create the agent without selecting it (Left Bar selection stays put)')
 	.option('--focus', 'Select the new agent after creating it (default)')
+	.option(
+		'--memory',
+		'Create a Memory Agent: install its own memory bank, rules, and Cue heartbeat/dream'
+	)
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(createAgent);
 
